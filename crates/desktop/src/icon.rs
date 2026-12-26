@@ -1,0 +1,275 @@
+use std::sync::LazyLock;
+
+use gpui_kit::{Bounds, IntoElement, Rgba, Styled, canvas, fill, point, px, size, white};
+use mako_model::Metric;
+
+type Arrow = [&'static str; 6];
+
+pub type Icon = [&'static str; 11];
+
+pub const ACTION: Icon = [
+  ".....#.....",
+  "....###....",
+  "...##.##...",
+  "...#.#.#...",
+  "..##.#.##..",
+  "..#..#..#..",
+  ".##..#..##.",
+  ".#.......#.",
+  "##...#...##",
+  "###########",
+  "...........",
+];
+
+pub const CLOSE: Icon = [
+  "...........",
+  "...........",
+  "..#.....#..",
+  "...#...#...",
+  "....#.#....",
+  ".....#.....",
+  "....#.#....",
+  "...#...#...",
+  "..#.....#..",
+  "...........",
+  "...........",
+];
+
+pub const DOT: [&str; 7] = [
+  "..###..", ".#####.", "#######", "#######", "#######", ".#####.", "..###..",
+];
+
+pub const MAXIMIZE: Icon = [
+  "...........",
+  "...........",
+  "..#######..",
+  "..#.....#..",
+  "..#.....#..",
+  "..#.....#..",
+  "..#.....#..",
+  "..#.....#..",
+  "..#######..",
+  "...........",
+  "...........",
+];
+
+pub const MINIMIZE: Icon = [
+  "...........",
+  "...........",
+  "...........",
+  "...........",
+  "...........",
+  "...........",
+  "...........",
+  "...........",
+  "..#######..",
+  "...........",
+  "...........",
+];
+
+pub const UPDATE: Icon = [
+  "###########",
+  "#.........#",
+  "#....#....#",
+  "#...###...#",
+  "#..#####..#",
+  "#....#....#",
+  "#....#....#",
+  "#....#....#",
+  "#.........#",
+  "#.........#",
+  "###########",
+];
+
+const ARROW_DOWN: Arrow = ["...#...", "...#...", "...#...", ".#####.", "..###..", "...#..."];
+const ARROW_LEFT: Arrow = [".......", "..#....", ".##....", "#######", ".##....", "..#...."];
+const ARROW_RIGHT: Arrow = [".......", "....#..", "....##.", "#######", "....##.", "....#.."];
+const ARROW_UP: Arrow = ["...#...", "..###..", ".#####.", "...#...", "...#...", "...#..."];
+
+const CPU: Icon = [
+  "..#.#.#.#..",
+  ".#########.",
+  "##.......##",
+  ".#.#####.#.",
+  "##.#####.##",
+  ".#.#####.#.",
+  "##.#####.##",
+  ".#.#####.#.",
+  "##.......##",
+  ".#########.",
+  "..#.#.#.#..",
+];
+
+const DISK: Icon = [
+  "...........",
+  ".#########.",
+  ".#.......#.",
+  ".#.......#.",
+  ".#.......#.",
+  ".#########.",
+  ".#.......#.",
+  ".#.#...#.#.",
+  ".#.......#.",
+  ".#########.",
+  "...........",
+];
+
+const GEM: [&str; 7] = [
+  "...a...", "..aca..", ".abaaa.", "aaaaaaa", ".aaada.", "..ada..", "...a...",
+];
+
+const GPU: Icon = [
+  "...........",
+  "###########",
+  "#.........#",
+  "#..###....#",
+  "#.#.#.#..##",
+  "#.##.##...#",
+  "#.#.#.#..##",
+  "#..###....#",
+  "#.........#",
+  "###########",
+  ".#.#.......",
+];
+
+const HEAD_DOWN: Arrow = [".......", "#######", ".#####.", "..###..", "...#...", "......."];
+const HEAD_LEFT: Arrow = ["....#..", "...##..", "..###..", "...##..", "....#..", "......."];
+const HEAD_RIGHT: Arrow = ["..#....", "..##...", "..###..", "..##...", "..#....", "......."];
+const HEAD_UP: Arrow = [".......", "...#...", "..###..", ".#####.", "#######", "......."];
+
+const LOAD: Icon = [
+  "...........",
+  "...#####...",
+  "..#.....#..",
+  ".#......##.",
+  "#......#..#",
+  "#.....#...#",
+  "#....#....#",
+  "#....#....#",
+  "###########",
+  "...........",
+  "...........",
+];
+
+const MEMORY: Icon = [
+  "...........",
+  "...........",
+  "###########",
+  "#.........#",
+  "#.##.##.#.#",
+  "#.##.##.#.#",
+  "#.........#",
+  "####.######",
+  ".#.#.#.#.#.",
+  "...........",
+  "...........",
+];
+
+const NETWORK: Icon = [
+  "...........",
+  "..#.....#..",
+  ".###....#..",
+  "#####...#..",
+  "..#.....#..",
+  "..#.....#..",
+  "..#.....#..",
+  "..#...#####",
+  "..#....###.",
+  "..#.....#..",
+  "...........",
+];
+
+/// The app icon as single pixels, each with its place and color.
+static ORB: LazyLock<Vec<(f32, f32, Rgba)>> = LazyLock::new(|| {
+  image::load_from_memory(include_bytes!("../assets/icons/32x32.png"))
+    .map(|icon| {
+      let pixels = icon.into_rgba8();
+      let drawn = pixels.enumerate_pixels().filter(|(_, _, color)| color.0[3] > 0);
+      drawn
+        .map(|(x, y, color)| (x as f32, y as f32, gpui_kit::rgba(u32::from_be_bytes(color.0))))
+        .collect()
+    })
+    .unwrap_or_default()
+});
+
+/// Draws the arrows the text font lacks, or nothing for any other character.
+pub fn arrow(character: char, color: Rgba) -> Option<impl IntoElement> {
+  let rows = match character {
+    '←' => &ARROW_LEFT,
+    '↑' => &ARROW_UP,
+    '→' => &ARROW_RIGHT,
+    '↓' => &ARROW_DOWN,
+    '▲' => &HEAD_UP,
+    '▶' => &HEAD_RIGHT,
+    '▼' => &HEAD_DOWN,
+    '◀' => &HEAD_LEFT,
+    _ => return None,
+  };
+  Some(pixels(rows, 14.0, move |_| [Some(color.into()), None]))
+}
+
+pub fn gem(edge: f32, color: Rgba) -> impl IntoElement {
+  let shade = gpui_kit::black().opacity(0.3);
+  pixels(&GEM, edge, move |pixel| {
+    let overlay = match pixel {
+      b'b' => Some(white().opacity(0.75)),
+      b'c' => Some(white().opacity(0.45)),
+      b'd' => Some(shade),
+      _ => None,
+    };
+    [Some(color.into()), overlay]
+  })
+}
+
+pub fn icon(rows: &'static Icon, color: Rgba) -> impl IntoElement {
+  pixels(rows, 22.0, move |_| [Some(color.into()), None])
+}
+
+pub const fn metric(metric: Metric) -> &'static Icon {
+  match metric {
+    Metric::Cpu => &CPU,
+    Metric::Disk => &DISK,
+    Metric::Gpu => &GPU,
+    Metric::Load => &LOAD,
+    Metric::Memory => &MEMORY,
+    Metric::Network => &NETWORK,
+  }
+}
+
+/// Draws the app icon at 32 pixels.
+pub fn orb() -> impl IntoElement {
+  canvas(
+    |_, _, _| (),
+    |bounds, (), window, _| {
+      for (x, y, color) in ORB.iter() {
+        let origin = bounds.origin + point(px(*x), px(*y));
+        window.paint_quad(fill(Bounds::new(origin, size(px(1.0), px(1.0))), *color));
+      }
+    },
+  )
+  .flex_none()
+  .size(px(32.0))
+}
+
+pub fn pixels(
+  rows: &'static [&'static str],
+  edge: f32,
+  layers: impl Fn(u8) -> [Option<gpui_kit::Hsla>; 2] + 'static,
+) -> impl IntoElement {
+  canvas(
+    |_, _, _| (),
+    move |bounds, (), window, _| {
+      let step = bounds.size.width / rows[0].len() as f32;
+      for (y, row) in rows.iter().enumerate() {
+        for (x, pixel) in row.bytes().enumerate().filter(|(_, pixel)| *pixel != b'.') {
+          let origin = bounds.origin + point(step * x as f32, step * y as f32);
+          for color in layers(pixel).into_iter().flatten() {
+            window.paint_quad(fill(Bounds::new(origin, size(step, step)), color));
+          }
+        }
+      }
+    },
+  )
+  .flex_none()
+  .size(px(edge))
+}

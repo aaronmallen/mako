@@ -1,0 +1,9 @@
+#!/usr/bin/env sh
+#MISE description="Lint all shell files"
+#MISE alias=["l:sh", "l:shell", "lint:sh"]
+
+set -e
+
+shfmt -d scripts crates/collector/src/remote.sh
+shellcheck crates/collector/src/remote.sh
+shfmt -f scripts | xargs shellcheck

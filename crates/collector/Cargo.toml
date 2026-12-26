@@ -1,0 +1,22 @@
+[package]
+description = "Turns a host's raw numbers into Mako snapshots, on the host itself or from the output of a script run over SSH."
+edition.workspace = true
+license.workspace = true
+name = "mako-collector"
+publish = false
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+mako-model.workspace = true
+sysinfo = { features = [
+  "component",
+  "disk",
+  "network",
+  "system",
+  "user",
+], workspace = true }
+thiserror.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true

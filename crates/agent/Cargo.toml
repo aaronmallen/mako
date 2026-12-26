@@ -1,0 +1,39 @@
+[package]
+description = "The small server Mako reads a host's stats from."
+edition.workspace = true
+license.workspace = true
+name = "mako-agent"
+publish = false
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+clap = { features = ["derive", "env"], workspace = true }
+dir_spec.workspace = true
+futures-util = { features = ["sink"], workspace = true }
+mako-collector.workspace = true
+mako-model.workspace = true
+mako-updater.workspace = true
+rcgen.workspace = true
+ring.workspace = true
+rustls = { features = ["ring", "std", "tls12"], workspace = true }
+serde = { features = ["derive"], workspace = true }
+serde_json.workspace = true
+socket2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { features = [
+  "macros",
+  "net",
+  "rt-multi-thread",
+  "sync",
+  "time",
+], workspace = true }
+tokio-rustls = { features = ["ring", "tls12"], workspace = true }
+tokio-tungstenite.workspace = true
+
+[dev-dependencies]
+mako-config.workspace = true
+mako-sources.workspace = true
+pretty_assertions.workspace = true
+zeroize.workspace = true

@@ -1,0 +1,29 @@
+#!/usr/bin/env sh
+#MISE description="Package the agent for a release and put the archive in dist"
+#MISE tools={"cargo:cargo-packager"="0.11.8"}
+#USAGE flag "--target <target>" help="The Rust target to build for" required=#true
+
+set -eu
+
+target="${usage_target:?}"
+
+cargo build --release --locked --package mako-agent --target "$target"
+
+package_id=$(cargo pkgid --package mako-agent)
+name="mako-agent-${package_id##*[#@]}-$target"
+folder=$(mktemp -d)
+mkdir -p dist "$folder/$name"
+cp LICENSE "$folder/$name"
+
+case "$target" in
+*windows*) program=mako-agent.exe ;;
+*) program=mako-agent ;;
+esac
+cp "target/$target/release/$program" "$folder/$name"
+tar -czf "dist/$name.tar.gz" -C "$folder" "$name"
+
+# The agent updates itself from this archive when it has a signature.
+if [ -n "${CARGO_PACKAGER_SIGN_PRIVATE_KEY:-}" ]; then
+  cargo packager signer sign "dist/$name.tar.gz"
+fi
+rm -rf "$folder"

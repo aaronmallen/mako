@@ -1,0 +1,54 @@
+#!/usr/bin/env sh
+#MISE description="Write the checksums of the files in dist, and the manifest that tells Mako and its agents about the release"
+#MISE tools={jq="latest"}
+#USAGE arg "<version>" help="The version to release, such as 26.12.1"
+
+set -eu
+
+version="${usage_version:?}"
+public_key="${MAKO_UPDATE_PUBLIC_KEY:?is the key that Mako checks updates with}"
+page=$(cargo metadata --format-version 1 --locked --no-deps | jq -r '.packages[] | select(.name == "mako").repository')
+notes=$(mise run release:notes "$version")
+
+# A key and a signature are each a text file in base64. Its second line starts with two bytes for the method and eight
+# that name the key pair.
+key_name() {
+  base64 -d | sed -n 2p | base64 -d | od -An -j2 -N8 -tx1
+}
+
+cd dist
+rm -f SHA256SUMS latest.json
+platforms='{}'
+
+# The updater wants a format it knows for each file. The agent does not read it.
+add() {
+  if [ ! -f "$3" ] || [ ! -f "$3.sig" ]; then
+    printf 'dist has no signed %s\n' "$3" >&2
+    exit 1
+  fi
+  if [ "$(key_name <"$3.sig")" != "$(printf %s "$public_key" | key_name)" ]; then
+    printf 'The signature of %s is not from the key pair of MAKO_UPDATE_PUBLIC_KEY\n' "$3" >&2
+    exit 1
+  fi
+  platforms=$(printf %s "$platforms" | jq --arg target "$1" --arg format "$2" --rawfile signature "$3.sig" \
+    --arg url "$page/releases/download/$version/$3" \
+    '.[$target] = {format: $format, signature: ($signature | rtrimstr("\n")), url: $url}')
+}
+
+add agent-linux-aarch64 app "mako-agent-$version-aarch64-unknown-linux-gnu.tar.gz"
+add agent-linux-x86_64 app "mako-agent-$version-x86_64-unknown-linux-gnu.tar.gz"
+add agent-macos-aarch64 app "mako-agent-$version-aarch64-apple-darwin.tar.gz"
+add agent-macos-x86_64 app "mako-agent-$version-x86_64-apple-darwin.tar.gz"
+add agent-windows-x86_64 app "mako-agent-$version-x86_64-pc-windows-msvc.tar.gz"
+add linux-x86_64 appimage "mako_${version}_x86_64.AppImage"
+add macos-aarch64 app "mako_${version}_aarch64.app.tar.gz"
+add macos-x86_64 app "mako_${version}_x86_64.app.tar.gz"
+add windows-x86_64 nsis "mako_${version}_x64-setup.exe"
+
+jq -n --arg version "$version" --arg notes "$notes" --argjson platforms "$platforms" \
+  '{version: $version, notes: $notes, pub_date: (now | todate), platforms: $platforms}' >latest.json
+
+# The manifest already holds the signatures.
+rm -f ./*.sig
+sha256sum -- * >../SHA256SUMS
+mv ../SHA256SUMS .

@@ -1,0 +1,225 @@
+mod linux;
+mod macos;
+
+use std::{
+  collections::{BTreeMap, HashMap},
+  sync::LazyLock,
+};
+
+use mako_model::{Interface, Snapshot};
+
+use crate::gpu;
+
+pub static SCRIPT: LazyLock<String> = LazyLock::new(|| include_str!("remote.sh").replace("#GPU", gpu::SCRIPT));
+
+#[derive(Default)]
+struct Counters {
+  busy: Vec<(u64, u64)>,
+  disk: (u64, u64),
+  network: BTreeMap<String, (u64, u64)>,
+  processes: HashMap<u32, u64>,
+  seconds: f64,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+  #[error("the host sent no {0} readings")]
+  Missing(&'static str),
+  #[error("Mako cannot read {0} hosts over SSH; install the agent there")]
+  Unsupported(String),
+}
+
+struct Frame<'a>(HashMap<&'a str, Vec<&'a str>>);
+
+impl<'a> Frame<'a> {
+  fn parse(lines: &'a [String]) -> Self {
+    let mut sections: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut current = "";
+    for line in lines {
+      match line.strip_prefix("@@ ") {
+        Some(name) => {
+          current = name;
+          sections.entry(name).or_default();
+        }
+        None => sections.entry(current).or_default().push(line),
+      }
+    }
+    Self(sections)
+  }
+
+  fn first(&self, name: &'static str) -> Result<&'a str, Error> {
+    self.lines(name).first().copied().ok_or(Error::Missing(name))
+  }
+
+  fn lines(&self, name: &str) -> &[&'a str] {
+    self.0.get(name).map(Vec::as_slice).unwrap_or_default()
+  }
+}
+
+#[derive(Default)]
+pub struct Parser {
+  lines: Vec<String>,
+  previous: Option<Counters>,
+}
+
+impl Parser {
+  pub fn push(&mut self, line: String) -> Result<Option<Snapshot>, Error> {
+    if let Some(system) = line.strip_prefix("@@ unsupported ") {
+      return Err(Error::Unsupported(system.to_owned()));
+    }
+    if line != "@@ end" {
+      self.lines.push(line);
+      return Ok(None);
+    }
+    let lines = std::mem::take(&mut self.lines);
+    let frame = Frame::parse(&lines);
+    let previous = self.previous.as_ref();
+    let (snapshot, counters) = if frame.0.contains_key("stat") {
+      linux::parse(&frame, previous)?
+    } else {
+      macos::parse(&frame, previous)?
+    };
+    let first = self.previous.replace(counters).is_none();
+    Ok((!first).then(|| {
+      snapshot
+        .with_at(mako_model::now())
+        .with_gpus(gpu::parse(frame.lines("gpu")))
+    }))
+  }
+}
+
+fn interfaces(now: &Counters, previous: Option<&Counters>) -> Vec<Interface> {
+  let elapsed = elapsed(now, previous);
+  crate::filter::interfaces(
+    now
+      .network
+      .iter()
+      .filter(|(_, (received, sent))| received + sent > 0)
+      .map(|(name, (received, sent))| {
+        let before = previous.and_then(|previous| previous.network.get(name));
+        let rate = |now: u64, before: Option<u64>| now.saturating_sub(before.unwrap_or(now)) as f64 / elapsed;
+        Interface::new(
+          name,
+          rate(*received, before.map(|(received, _)| *received)),
+          rate(*sent, before.map(|(_, sent)| *sent)),
+        )
+      })
+      .collect(),
+  )
+}
+
+fn disk_rates(now: &Counters, previous: Option<&Counters>) -> (f64, f64) {
+  let elapsed = elapsed(now, previous);
+  let (read, written) = previous.map_or(now.disk, |previous| previous.disk);
+  (
+    now.disk.0.saturating_sub(read) as f64 / elapsed,
+    now.disk.1.saturating_sub(written) as f64 / elapsed,
+  )
+}
+
+fn elapsed(now: &Counters, previous: Option<&Counters>) -> f64 {
+  previous
+    .map(|previous| now.seconds - previous.seconds)
+    .filter(|elapsed| *elapsed > 0.0)
+    .unwrap_or(1.0)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod parser {
+    use super::*;
+
+    mod push {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      fn feed(parser: &mut Parser, frame: &str) -> Option<Snapshot> {
+        frame
+          .lines()
+          .filter_map(|line| parser.push(line.to_owned()).unwrap())
+          .next()
+      }
+
+      #[test]
+      fn it_measures_rates_between_two_linux_frames() {
+        let frame = |seconds: u64, busy: u64, idle: u64, bytes: u64, ticks: u64| {
+          format!(
+            "@@ uptime\n{seconds}.00 1.00\n@@ stat\ncpu  {busy} 0 0 {idle} 0 0 0 0\ncpu0 {busy} 0 0 {idle} 0 0 0 0\n\
+             @@ memory\nMemTotal: 1000 kB\nMemFree: 200 kB\nMemAvailable: 600 kB\nSwapTotal: 100 kB\nSwapFree: 75 kB\n\
+             @@ load\n0.50 0.40 0.30 1/2 3\n@@ network\n  eth0: {bytes} 0 0 0 0 0 0 0 {bytes} 0\n    lo: 9 0 0 0 0 0 0 0 9 0\n\
+             @@ diskio\n 8 0 sda 1 0 {bytes} 0 1 0 0 0\n 8 1 sda1 1 0 {bytes} 0 1 0 0 0\n\
+             @@ volumes\nFilesystem Type 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 ext4 100 30 60 34% /\n\
+             tmpfs tmpfs 100 1 99 1% /run\n@@ temperature\nk10temp 51000\n@@ pagesize\n4096\n@@ users\n 42 dev\n\
+             @@ processes\n42 (a (b) c) S 1 1 1 0 -1 0 0 0 0 0 {ticks} 0 0 0 20 0 1 0 5 0 10 0\n@@ gpu\n@@ end"
+          )
+        };
+        let mut parser = Parser::default();
+        assert!(feed(&mut parser, &frame(10, 100, 100, 1000, 50)).is_none());
+        let snapshot = feed(&mut parser, &frame(12, 150, 250, 5000, 100)).unwrap();
+        assert_eq!(snapshot.cpu(), 25.0);
+        assert_eq!(snapshot.cores(), &[25.0]);
+        assert_eq!(snapshot.cpu_temperature(), Some(51.0));
+        assert_eq!(snapshot.memory().used(), 400 * 1024);
+        assert_eq!(snapshot.memory().cached(), 400 * 1024);
+        assert_eq!(snapshot.memory().swap_used(), 25 * 1024);
+        assert_eq!(snapshot.interfaces(), &[Interface::new("eth0", 2000.0, 2000.0)]);
+        assert_eq!(snapshot.disk_read(), Some(2000.0 * 512.0));
+        assert_eq!(snapshot.volumes().len(), 1);
+        assert_eq!(snapshot.load(), Some([0.5, 0.4, 0.3]));
+        let mako_model::Tasks::Processes(processes) = snapshot.tasks() else {
+          panic!("a host lists processes");
+        };
+        assert_eq!(processes[0].name(), "a (b) c");
+        assert_eq!(processes[0].user(), "dev");
+        assert_eq!(processes[0].cpu(), 25.0);
+        assert_eq!(processes[0].memory(), 40960);
+      }
+
+      #[test]
+      fn it_reads_macos_frames() {
+        let frame = |seconds: u64, bytes: u64| {
+          format!(
+            "@@ uptime\n{seconds}\n{{ sec = 1000, usec = 0 }} Wed Dec 16 13:28:56 2026\n\
+             @@ cpu\nCPU usage: 7.59% user, 12.41% sys, 80.0% idle\n\
+             @@ memory\nhw.memsize: 16384000\nhw.ncpu: 10\nvm.swapusage: total = 2048.00M  used = 512.00M  free = 1536.00M  (encrypted)\n\
+             Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 100.\nAnonymous pages: 300.\nPages inactive: 400.\n\
+             Pages speculative: 50.\nPages wired down: 100.\nPages purgeable: 0.\nPages occupied by compressor: 50.\n\
+             @@ load\n{{ 2.61 2.65 2.59 }}\n\
+             @@ network\nName Mtu Network Address Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll\n\
+             en0 1500 <Link#8> aa:bb 5 0 {bytes} 5 0 {bytes} 0\nen0 1500 10.0 10.0.0.1 5 - {bytes} 5 - {bytes} -\n\
+             @@ diskio\n\"Statistics\" = {{\"Bytes (Read)\"={bytes},\"Bytes (Write)\"={bytes}}}\n\
+             @@ volumes\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3s1s1 1000 10 400 3% /\n\
+             /dev/disk3s5 1000 590 400 51% /System/Volumes/Data\n\
+             @@ processes\n  341 root 20.0 8752 Google Chrome He\n@@ gpu\n@@ end"
+          )
+        };
+        let mut parser = Parser::default();
+        assert!(feed(&mut parser, &frame(1100, 1000)).is_none());
+        let snapshot = feed(&mut parser, &frame(1104, 5000)).unwrap();
+        assert_eq!(snapshot.cpu(), 20.0);
+        assert_eq!(snapshot.core_count(), 10);
+        assert_eq!(snapshot.uptime(), 104);
+        assert_eq!(snapshot.memory().used(), 450 * 16384);
+        assert_eq!(snapshot.memory().swap_used(), 512 * 1024 * 1024);
+        assert_eq!(snapshot.interfaces(), &[Interface::new("en0", 1000.0, 1000.0)]);
+        assert_eq!(snapshot.disk_write(), Some(1000.0));
+        assert_eq!(snapshot.volumes().len(), 1);
+        assert_eq!(snapshot.volumes()[0].percent(), 60.0);
+        let mako_model::Tasks::Processes(processes) = snapshot.tasks() else {
+          panic!("a host lists processes");
+        };
+        assert_eq!(processes[0].name(), "Google Chrome He");
+        assert_eq!(processes[0].cpu(), 2.0);
+      }
+
+      #[test]
+      fn it_refuses_a_system_it_has_no_commands_for() {
+        let error = Parser::default().push("@@ unsupported FreeBSD".into()).unwrap_err();
+        assert!(error.to_string().contains("FreeBSD"));
+      }
+    }
+  }
+}

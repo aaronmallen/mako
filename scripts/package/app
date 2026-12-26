@@ -1,0 +1,79 @@
+#!/usr/bin/env sh
+#MISE description="Package the desktop app for a release and put the files in dist"
+#MISE tools={"cargo:cargo-packager"="0.11.8"}
+#USAGE flag "--target <target>" help="The Rust target to build for" required=#true
+#USAGE flag "--format <format>" help="The formats to make: app, dmg, nsis, deb, appimage or pacman, split by commas" required=#true
+
+set -eu
+
+target="${usage_target:?}"
+formats="${usage_format:?}"
+out="target/$target/release"
+
+# The AppImage tools are AppImages, which containers cannot mount.
+export APPIMAGE_EXTRACT_AND_RUN=1
+
+# cargo-packager lets only the owner run the AppRun file it fetches, and then appimagetool turns the app down. It uses a
+# copy that is there already, so fetch that first.
+case ",$formats," in
+*,appimage,*)
+  arch="${target%%-*}"
+  tools="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
+  mkdir -p "$tools"
+  if [ ! -f "$tools/AppRun-$arch" ]; then
+    curl --fail --location --retry 3 --silent --show-error --output "$tools/AppRun-$arch" \
+      "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-$arch"
+  fi
+  chmod 755 "$tools/AppRun-$arch"
+  ;;
+esac
+
+mkdir -p dist
+# Old packages in the build folder would go out with the new ones.
+rm -rf "$out/PKGBUILD" "$out"/*.app "$out"/*.AppImage "$out"/*.deb "$out"/*.dmg "$out"/*-setup.exe "$out"/*.sig \
+  "$out"/*.tar.gz
+
+cargo build --release --locked --package mako --target "$target"
+cargo packager --release --packages mako --target "$target" --formats "$formats"
+
+# cargo-packager stops short of a pacman package: it leaves a PKGBUILD and the files.
+case ",$formats," in
+*,pacman,*)
+  folder=$(mktemp -d)
+  cp "$out"/mako_*.tar.gz "$folder"
+  sed 's/^pkgname=.*/pkgname=mako-desktop/' "$out/PKGBUILD" >"$folder/PKGBUILD"
+  # makepkg refuses to run as root, which is who CI jobs run as.
+  if [ "$(id -u)" -eq 0 ]; then
+    chown -R nobody "$folder"
+    as_user="setpriv --reuid=nobody --clear-groups"
+  else
+    as_user=""
+  fi
+  (cd "$folder" && HOME="$folder" CARCH="${target%%-*}" PKGEXT=.pkg.tar.zst $as_user makepkg --nodeps)
+  cp "$folder"/*.pkg.tar.zst dist
+  rm -rf "$folder"
+  ;;
+esac
+
+for file in "$out"/*.AppImage "$out"/*.deb "$out"/*.dmg "$out"/*-setup.exe; do
+  if [ -f "$file" ]; then
+    # Some formats start the name with Mako, and some with mako.
+    name=$(basename "$file")
+    cp "$file" "dist/mako_${name#*_}"
+  fi
+done
+
+# With CARGO_PACKAGER_SIGN_PRIVATE_KEY set, cargo-packager signs what it makes. The updater needs the signatures of the
+# files it can install, and on macOS that file is an archive of the app.
+for file in "$out"/*.AppImage.sig "$out"/*-setup.exe.sig; do
+  if [ -f "$file" ]; then
+    name=$(basename "$file")
+    cp "$file" "dist/mako_${name#*_}"
+  fi
+done
+if [ -f "$out/Mako.app.tar.gz.sig" ]; then
+  package_id=$(cargo pkgid --package mako)
+  name="mako_${package_id##*[#@]}_${target%%-*}.app.tar.gz"
+  cp "$out/Mako.app.tar.gz" "dist/$name"
+  cp "$out/Mako.app.tar.gz.sig" "dist/$name.sig"
+fi

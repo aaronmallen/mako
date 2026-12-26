@@ -1,0 +1,19 @@
+name: Setup
+description: Install the project tools and the system libraries the desktop app needs
+inputs:
+  target:
+    description: The Rust target to build for, when it is not the runner's own
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: https://github.com/jdx/mise-action@v5
+      with:
+        cache: false
+        github_token: ""
+    - if: inputs.target != ''
+      shell: bash
+      run: rustup target add ${{ inputs.target }}
+    - if: runner.os == 'Linux'
+      shell: bash
+      run: bash scripts/ci/linux-libraries "${{ inputs.target }}"

@@ -1,0 +1,210 @@
+use std::collections::HashMap;
+
+use mako_model::{Memory, Process, Snapshot, Tasks, Volume};
+
+use super::{Counters, Error, Frame};
+use crate::{PROCESS_LIMIT, filter};
+
+pub fn parse(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Counters), Error> {
+  let uptime = numbers(frame.first("uptime")?).first().copied().unwrap_or_default();
+  let now = Counters {
+    busy: busy(frame.lines("stat")),
+    disk: disk(frame.lines("diskio")),
+    network: frame
+      .lines("network")
+      .iter()
+      .filter_map(|line| {
+        let (name, rest) = line.split_once(':')?;
+        let fields: Vec<u64> = rest.split_whitespace().filter_map(|field| field.parse().ok()).collect();
+        Some((name.trim().to_owned(), (*fields.first()?, *fields.get(8)?)))
+      })
+      .collect(),
+    processes: HashMap::new(),
+    seconds: uptime,
+  };
+  if now.busy.is_empty() {
+    return Err(Error::Missing("CPU"));
+  }
+  let usage: Vec<f64> = now
+    .busy
+    .iter()
+    .enumerate()
+    .map(|(index, (busy, total))| {
+      let (before_busy, before_total) = previous
+        .and_then(|previous| previous.busy.get(index))
+        .copied()
+        .unwrap_or_default();
+      let elapsed = total.saturating_sub(before_total);
+      if elapsed == 0 {
+        return 0.0;
+      }
+      (busy.saturating_sub(before_busy) as f64 / elapsed as f64 * 100.0).min(100.0)
+    })
+    .collect();
+  let ticks = now.busy[0]
+    .1
+    .saturating_sub(
+      previous
+        .and_then(|previous| previous.busy.first())
+        .map_or(0, |busy| busy.1),
+    )
+    .max(1);
+  let (processes, counters) = processes(frame, previous, ticks);
+  let (read, write) = super::disk_rates(&now, previous);
+  let load = numbers(frame.first("load")?);
+  let snapshot = Snapshot::default()
+    .with_core_count(usage.len() - 1)
+    .with_cores(usage[1..].to_vec())
+    .with_cpu(usage[0])
+    .with_cpu_temperature(temperature(frame.lines("temperature")))
+    .with_disk_read(Some(read))
+    .with_disk_write(Some(write))
+    .with_interfaces(super::interfaces(&now, previous))
+    .with_load(load.first_chunk().copied())
+    .with_memory(memory(frame.lines("memory")))
+    .with_tasks(Tasks::Processes(Process::busiest(processes, PROCESS_LIMIT)))
+    .with_uptime(uptime as u64)
+    .with_volumes(volumes(frame.lines("volumes")));
+  Ok((
+    snapshot,
+    Counters {
+      processes: counters,
+      ..now
+    },
+  ))
+}
+
+fn busy(lines: &[&str]) -> Vec<(u64, u64)> {
+  lines
+    .iter()
+    .map(|line| {
+      let ticks: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .take(8)
+        .filter_map(|field| field.parse().ok())
+        .collect();
+      let total = ticks.iter().sum::<u64>();
+      let idle = ticks.iter().skip(3).take(2).sum::<u64>();
+      (total - idle, total)
+    })
+    .collect()
+}
+
+fn disk(lines: &[&str]) -> (u64, u64) {
+  lines
+    .iter()
+    .filter_map(|line| {
+      let fields: Vec<&str> = line.split_whitespace().collect();
+      let sectors = |index: usize| fields.get(index)?.parse::<u64>().ok();
+      is_whole_disk(fields.get(2)?).then_some((sectors(5)?, sectors(9)?))
+    })
+    .fold((0, 0), |(read, written), sectors| {
+      (read + sectors.0 * 512, written + sectors.1 * 512)
+    })
+}
+
+fn is_whole_disk(name: &str) -> bool {
+  let lettered = ["hd", "sd", "vd", "xvd"]
+    .iter()
+    .filter_map(|prefix| name.strip_prefix(prefix))
+    .any(|rest| rest.chars().all(|character| character.is_ascii_lowercase()));
+  let numbered = ["mmcblk", "nvme"].iter().any(|prefix| name.starts_with(prefix))
+    && !name.contains('p')
+    && !name.contains("boot")
+    && !name.contains("rpmb");
+  lettered || numbered
+}
+
+fn memory(lines: &[&str]) -> Memory {
+  let fields: HashMap<&str, u64> = lines
+    .iter()
+    .filter_map(|line| {
+      let (name, value) = line.split_once(':')?;
+      Some((name, value.split_whitespace().next()?.parse::<u64>().ok()? * 1024))
+    })
+    .collect();
+  let field = |name: &str| fields.get(name).copied().unwrap_or_default();
+  let available = field("MemAvailable").max(field("MemFree"));
+  Memory::default()
+    .with_cached(available - field("MemFree"))
+    .with_swap_total(field("SwapTotal"))
+    .with_swap_used(field("SwapTotal").saturating_sub(field("SwapFree")))
+    .with_total(field("MemTotal"))
+    .with_used(field("MemTotal").saturating_sub(available))
+}
+
+fn numbers(line: &str) -> Vec<f64> {
+  line.split_whitespace().filter_map(|field| field.parse().ok()).collect()
+}
+
+fn processes(frame: &Frame, previous: Option<&Counters>, elapsed: u64) -> (Vec<Process>, HashMap<u32, u64>) {
+  let users: HashMap<u32, &str> = frame
+    .lines("users")
+    .iter()
+    .filter_map(|line| {
+      let mut fields = line.split_whitespace();
+      Some((fields.next()?.parse().ok()?, fields.next()?))
+    })
+    .collect();
+  let page = frame
+    .lines("pagesize")
+    .first()
+    .and_then(|size| size.parse::<u64>().ok())
+    .unwrap_or(4096);
+  let mut counters = HashMap::new();
+  let processes = frame
+    .lines("processes")
+    .iter()
+    .filter_map(|line| {
+      let (pid, rest) = line.split_once(" (")?;
+      let (name, rest) = rest.rsplit_once(") ")?;
+      let pid = pid.parse().ok()?;
+      let fields: Vec<&str> = rest.split_whitespace().collect();
+      let field = |index: usize| fields.get(index)?.parse::<u64>().ok();
+      let ticks = field(11)? + field(12)?;
+      counters.insert(pid, ticks);
+      let before = previous
+        .and_then(|previous| previous.processes.get(&pid))
+        .copied()
+        .unwrap_or(ticks);
+      Some(Process::new(
+        pid,
+        name,
+        users.get(&pid).copied().unwrap_or_default(),
+        ticks.saturating_sub(before) as f64 / elapsed as f64 * 100.0,
+        field(21)? * page,
+      ))
+    })
+    .collect();
+  (processes, counters)
+}
+
+fn temperature(lines: &[&str]) -> Option<f64> {
+  ["coretemp", "k10temp", "zenpower", "cpu_thermal", "zone"]
+    .iter()
+    .find_map(|sensor| {
+      lines.iter().find_map(|line| {
+        let (name, value) = line.split_once(' ')?;
+        (name == *sensor).then(|| value.parse::<f64>().ok())?
+      })
+    })
+    .map(|millidegrees| millidegrees / 1000.0)
+}
+
+fn volumes(lines: &[&str]) -> Vec<Volume> {
+  filter::volumes(
+    lines
+      .iter()
+      .skip(1)
+      .filter_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let size = |index: usize| fields.get(index)?.parse::<u64>().ok();
+        let (total, available) = (size(2)?, size(4)?);
+        let mount = fields.get(6..)?.join(" ");
+        filter::is_storage(fields[1], &mount)
+          .then(|| Volume::new(mount, total.saturating_sub(available) * 1024, total * 1024))
+      })
+      .collect(),
+  )
+}

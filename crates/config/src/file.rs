@@ -1,0 +1,267 @@
+use std::{
+  io::Write,
+  path::{Path, PathBuf},
+};
+
+use compote::{Compote, Env, Serialized, Toml};
+use getset::Getters;
+use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
+
+use crate::{Error, Host, Settings, env};
+
+#[derive(Clone, Debug, Getters)]
+pub struct File {
+  #[getset(get = "pub")]
+  path: PathBuf,
+}
+
+impl File {
+  pub fn new(path: Option<PathBuf>) -> Result<Self, Error> {
+    let path = match path.or_else(|| env::CONFIG_PATH.value().ok()) {
+      Some(path) => std::path::absolute(path)?,
+      None => dir_spec::config_home()
+        .ok_or(Error::XdgDirNotFound("config"))?
+        .join("mako/config.toml"),
+    };
+    Ok(Self {
+      path,
+    })
+  }
+
+  pub fn load(&self) -> Result<Settings, Error> {
+    let settings: Settings = Compote::from(Serialized::defaults(Settings::default()))
+      .merge(Toml::path(&self.path))
+      .merge(Env::prefixed("MAKO_").split("__").ignore(env::COMPOTE_IGNORE))
+      .extract()?;
+    settings.validate()?;
+    Ok(settings.with_colors())
+  }
+
+  pub fn save(&self, before: &Settings, after: &Settings) -> Result<(), Error> {
+    after.validate()?;
+    let source = match std::fs::read_to_string(&self.path) {
+      Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+      source => source?,
+    };
+    let mut document: DocumentMut = source.parse()?;
+    let old = toml_edit::ser::to_document(before)?;
+    for (key, item) in toml_edit::ser::to_document(after)?.iter() {
+      if key == "hosts"
+        || old.get(key).map(ToString::to_string) == Some(item.to_string())
+        || std::env::var_os(format!("MAKO_{}", key.to_uppercase())).is_some()
+      {
+        continue;
+      }
+      let Some(mut value) = item.as_value().cloned() else {
+        continue;
+      };
+      if let Some(existing) = document.get(key).and_then(Item::as_value) {
+        *value.decor_mut() = existing.decor().clone();
+      }
+      document[key] = Item::Value(value);
+    }
+    save_hosts(&mut document, before.hosts(), after.hosts())?;
+    write(&self.path, &document.to_string())
+  }
+}
+
+fn save_hosts(document: &mut DocumentMut, before: &[Host], after: &[Host]) -> Result<(), Error> {
+  if before == after {
+    return Ok(());
+  }
+  let hosts = document
+    .entry("hosts")
+    .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
+    .as_array_of_tables_mut()
+    .ok_or_else(|| Error::Invalid("the config file must list hosts as [[hosts]] tables".into()))?;
+  let mut tables: Vec<Table> = std::mem::take(hosts).into_iter().collect();
+  let mut saved = Vec::new();
+  for (index, host) in after.iter().enumerate() {
+    let old = before.iter().find(|old| old.name() == host.name()).or_else(|| {
+      // A host with a new name keeps its place, and its old name is gone from the list.
+      before
+        .get(index)
+        .filter(|old| before.len() == after.len() && after.iter().all(|host| host.name() != old.name()))
+    });
+    if old.is_none_or(|old| old.name() != host.name()) && tables.iter().any(|table| is_named(table, host)) {
+      return Err(Error::Invalid(format!(
+        "There is already a host named {}.",
+        host.name()
+      )));
+    }
+    let table = old.and_then(|old| {
+      let at = tables.iter().position(|table| is_named(table, old))?;
+      Some((old, tables.remove(at)))
+    });
+    let new = toml_edit::ser::to_document(host)?;
+    saved.push(match table {
+      Some((old, table)) => changed(table, toml_edit::ser::to_document(old)?.as_table(), new.as_table()),
+      None => new.as_table().clone(),
+    });
+  }
+  tables.retain(|table| !before.iter().any(|host| is_named(table, host)));
+  for mut table in saved.into_iter().chain(tables) {
+    table.set_position(None);
+    hosts.push(table);
+  }
+  Ok(())
+}
+
+/// Writes what changed between two versions of a host, and leaves the rest of its table as the user wrote it.
+fn changed(mut table: Table, old: &Table, new: &Table) -> Table {
+  let text = |table: &Table, key: &str| table.get(key).map(ToString::to_string);
+  for (key, item) in new {
+    if table.contains_key(key) && text(old, key) == text(new, key) {
+      continue;
+    }
+    let Some(mut value) = item.as_value().cloned() else {
+      continue;
+    };
+    if let Some(existing) = table.get(key).and_then(Item::as_value) {
+      *value.decor_mut() = existing.decor().clone();
+    }
+    table[key] = Item::Value(value);
+  }
+  for (key, _) in old {
+    if !new.contains_key(key) {
+      table.remove(key);
+    }
+  }
+  table
+}
+
+fn is_named(table: &Table, host: &Host) -> bool {
+  table.get("name").and_then(Item::as_str) == Some(host.name())
+}
+
+fn write(path: &Path, contents: &str) -> Result<(), Error> {
+  let parent = path.parent().unwrap_or(Path::new("."));
+  std::fs::create_dir_all(parent)?;
+  let mut file = tempfile::NamedTempFile::new_in(parent)?;
+  file.write_all(contents.as_bytes())?;
+  file.as_file().sync_all()?;
+  file.persist(path)?;
+  Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::{Gem, SourceType};
+
+  mod file {
+    use super::*;
+
+    fn file(source: &str) -> (tempfile::TempDir, File) {
+      let directory = tempfile::tempdir().unwrap();
+      let path = directory.path().join("nested/config.toml");
+      if !source.is_empty() {
+        write(&path, source).unwrap();
+      }
+      (directory, File::new(Some(path)).unwrap())
+    }
+
+    mod load {
+      use super::*;
+
+      #[test]
+      fn it_refuses_two_hosts_with_one_name() {
+        let host = "[[hosts]]\nname = 'pi'\naddress = 'pi.lan'\nsource = 'ssh'\n";
+        assert!(file(&host.repeat(2)).1.load().is_err());
+      }
+
+      #[test]
+      fn it_starts_without_a_file() {
+        assert!(file("").1.load().unwrap().hosts().is_empty());
+      }
+    }
+
+    mod save {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_adds_and_removes_hosts_without_touching_the_others() {
+        let (_directory, file) =
+          file("# mine\n[[hosts]]\nname = 'pi' # shelf\naddress = 'pi.lan'\nsource = 'ssh'\nextra = 1\n");
+        let before = file.load().unwrap();
+        let nas = Host::new("nas", "nas.lan", SourceType::TrueNas)
+          .unwrap()
+          .with_description("Pools".into());
+        let after = before.clone().with_host(nas).unwrap();
+        file.save(&before, &after).unwrap();
+        assert_eq!(file.load().unwrap(), after);
+        let source = std::fs::read_to_string(file.path()).unwrap();
+        assert!(source.contains("name = 'pi' # shelf") && source.contains("extra = 1"));
+        file.save(&after, &after.clone().without_host("pi")).unwrap();
+        let left = file.load().unwrap();
+        assert_eq!(left.hosts().len(), 1);
+        assert_eq!(left.hosts()[0].name(), "nas");
+      }
+
+      #[test]
+      fn it_edits_and_moves_hosts_and_keeps_their_comments() {
+        let (_directory, file) = file(
+          "[[hosts]]\nname = 'pi' # shelf\naddress = 'pi.lan'\nsource = 'ssh'\nextra = 1\n\n# big one\n\
+           [[hosts]]\nname = 'nas'\naddress = 'nas.lan'\nsource = 'truenas'\n",
+        );
+        let before = file.load().unwrap();
+        let renamed = Host::new("berry", "pi.lan", SourceType::Ssh)
+          .unwrap()
+          .with_color(Gem::Teal);
+        let edited = before.clone().with_changed_host("pi", renamed).unwrap();
+        file.save(&before, &edited).unwrap();
+        assert_eq!(file.load().unwrap(), edited);
+        let moved = edited.clone().with_moved_host("nas", -1);
+        file.save(&edited, &moved).unwrap();
+        assert_eq!(file.load().unwrap(), moved);
+        assert_eq!(moved.hosts()[0].name(), "nas");
+        let source = std::fs::read_to_string(file.path()).unwrap();
+        assert!(
+          source.contains("name = \"berry\" # shelf") && source.contains("extra = 1") && source.contains("# big one"),
+          "{source}"
+        );
+        assert!(source.contains("color = \"gold\""), "{source}");
+      }
+
+      #[test]
+      fn it_keeps_the_layout_and_the_presets_next_to_hosts() {
+        use mako_model::Metric;
+
+        use crate::{Layout, Panel, Place};
+
+        let (_directory, file) = file("[[hosts]]\nname = 'pi'\naddress = 'pi.lan'\nsource = 'ssh'\n");
+        let mut before = file.load().unwrap();
+        for panels in [&[Panel::Cpu][..], &[Panel::Storage, Panel::Tasks]] {
+          let layout = before.overview().moved(Metric::Gpu, Metric::Cpu, Place::Below);
+          let after = before
+            .clone()
+            .with_overview(layout.unwrap_or_default())
+            .with_saved_preset(panels)
+            .with_preset("Preset 1".into());
+          file.save(&before, &after).unwrap();
+          assert_eq!(file.load().unwrap(), after);
+          before = after;
+        }
+        assert_eq!(before.presets().len(), 5);
+        let after = before.clone().with_overview(Layout::default());
+        file.save(&before, &after).unwrap();
+        assert_eq!(file.load().unwrap(), after);
+      }
+
+      #[test]
+      fn it_changes_only_what_changed_and_keeps_comments() {
+        let (_directory, file) = file("# keep\nredraw = \"5s\" # slow\nunknown = 1\n");
+        let before = file.load().unwrap();
+        file
+          .save(&before, &before.clone().with_redraw(crate::Redraw::Two))
+          .unwrap();
+        assert_eq!(
+          std::fs::read_to_string(file.path()).unwrap(),
+          "# keep\nredraw = \"2s\" # slow\nunknown = 1\n"
+        );
+      }
+    }
+  }
+}

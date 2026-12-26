@@ -1,0 +1,130 @@
+#![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
+
+mod app;
+mod chart;
+mod chrome;
+mod format;
+mod icon;
+mod logger;
+mod palette;
+mod screens;
+// gpui opens windows on macOS only from the main thread, which is not where tests run.
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests;
+mod updates;
+mod widget;
+
+use std::{borrow::Cow, path::PathBuf, sync::Arc};
+
+use app::{Broken, Mako};
+use clap::Parser;
+use gpui_kit::{
+  App, AppContext, Bounds, KeyBinding, Menu, MenuItem, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, actions,
+  component::Theme, px, size,
+};
+use image::RgbaImage;
+use logger::Logger;
+use mako_monitor::Monitor;
+use updates::Updates;
+use widget::TEXT_FONT;
+
+actions!(mako, [Quit]);
+
+/// Shows the CPU, GPU, memory, disk, network and load of every host in your home lab.
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+  /// The settings file to use in place of the default
+  #[arg(long, value_name = "FILE")]
+  config: Option<PathBuf>,
+}
+
+fn main() {
+  let cli = Cli::parse();
+  let monitor = Monitor::open(cli.config, None).map(Arc::new);
+  let level = monitor
+    .as_ref()
+    .map_or(log::LevelFilter::Warn, |monitor| monitor.settings().log_level());
+  if let Some(folder) = dir_spec::state_home()
+    && let Err(error) = Logger::start(&folder.join("mako/mako.log"), level)
+  {
+    eprintln!("mako: cannot write a log: {error}");
+  }
+  if let Err(error) = &monitor {
+    eprintln!("mako: {error}");
+    log::error!("cannot start: {error}");
+  }
+  let updates = Updates::new(dir_spec::state_home().map(|folder| folder.join("mako")).as_deref());
+  gpui_kit::application().run(move |cx| {
+    prepare(cx);
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.bind_keys([
+      KeyBinding::new("cmd-q", Quit, None),
+      KeyBinding::new("ctrl-q", Quit, None),
+    ]);
+    cx.set_menus(vec![Menu::new("Mako").items([MenuItem::action("Quit Mako", Quit)])]);
+    cx.on_window_closed(|cx, _| {
+      if cx.windows().is_empty() {
+        cx.quit();
+      }
+    })
+    .detach();
+    let options = WindowOptions {
+      app_id: Some("dev.aaronmallen.mako".into()),
+      icon: cfg!(target_os = "linux").then(window_icon).flatten(),
+      window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+        None,
+        size(px(1360.0), px(960.0)),
+        cx,
+      ))),
+      window_min_size: Some(size(px(560.0), px(400.0))),
+      ..chrome::options()
+    };
+    match monitor {
+      Ok(monitor) => gpui_kit::open_window(options, cx, |window, cx| {
+        cx.new(|cx| Mako::new(monitor, updates, window, cx))
+      })
+      .detach_and_log_err(cx),
+      Err(error) => {
+        let message = error.to_string();
+        // This window has no header, so the system draws its bar.
+        let options = WindowOptions {
+          app_owns_titlebar_drag: false,
+          titlebar: Some(TitlebarOptions {
+            title: Some("Mako".into()),
+            ..TitlebarOptions::default()
+          }),
+          window_decorations: None,
+          ..options
+        };
+        gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Broken::new(message))).detach_and_log_err(cx);
+      }
+    }
+    cx.activate(true);
+  });
+}
+
+/// Sets up the widget kit and the two pixel fonts. The theme names its font first, or the kit looks for a system font
+/// and panics on a machine that has none it knows.
+fn prepare(cx: &mut App) {
+  let mut theme = Theme::default();
+  theme.font_family = TEXT_FONT.into();
+  theme.mono_font_family = TEXT_FONT.into();
+  cx.set_global(theme);
+  gpui_kit::init(cx);
+  let fonts = [
+    &include_bytes!("../assets/fonts/PressStart2P-Regular.ttf")[..],
+    &include_bytes!("../assets/fonts/VT323-Regular.ttf")[..],
+  ];
+  if let Err(error) = cx.text_system().add_fonts(fonts.map(Cow::Borrowed).to_vec()) {
+    log::error!("cannot load the fonts: {error}");
+  }
+}
+
+/// The icon for X11, which is the one system that takes it from the window itself.
+fn window_icon() -> Option<Arc<RgbaImage>> {
+  let icon = image::load_from_memory(include_bytes!("../assets/icons/128x128.png"))
+    .inspect_err(|error| log::error!("cannot read the icon: {error}"))
+    .ok()?;
+  Some(Arc::new(icon.into_rgba8()))
+}

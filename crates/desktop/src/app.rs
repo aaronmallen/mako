@@ -1,0 +1,477 @@
+use std::sync::Arc;
+
+use gpui_kit::{
+  App, Context, FocusHandle, Font, FontFallbacks, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
+  Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window,
+  WindowAppearance, WindowVisibility, component::Theme, div, point, prelude::FluentBuilder, px, relative,
+};
+use mako_config::{Mode, Redraw, Settings};
+use mako_monitor::{HostState, Monitor};
+
+use crate::{
+  chrome::{self, Layout, drag_area, left_buttons, right_buttons},
+  icon::orb,
+  palette::Palette,
+  screens::{Screen, host::HostScreen, options::OptionsScreen, overview::OverviewScreen, servers::ServersScreen},
+  updates::Updates,
+  widget::{self, TEXT_FONT, button, heading},
+};
+
+const LINE: Pixels = px(60.0);
+
+/// The window shown when the settings or the history cannot be opened.
+pub struct Broken(SharedString);
+
+impl Broken {
+  pub fn new(message: String) -> Self {
+    Self(message.into())
+  }
+}
+
+impl Render for Broken {
+  fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    let palette = palette(Mode::System, window.appearance());
+    base(&palette)
+      .gap(px(16.0))
+      .p(px(24.0))
+      .child(heading("Mako cannot start", 18.0, &palette))
+      .child(self.0.clone())
+      .child("Fix this, then start Mako again.")
+  }
+}
+
+/// The main window.
+pub struct Mako {
+  /// When the shown readings were taken. It stands still while Mako is paused.
+  pub(crate) captured_at: i64,
+  pub(crate) error: Option<SharedString>,
+  pub(crate) focus: FocusHandle,
+  pub(crate) host_screen: HostScreen,
+  pub(crate) hosts: Vec<HostState>,
+  /// Whether the left button went down on the header, so that the next move drags the window.
+  pub(crate) is_moving: bool,
+  pub(crate) monitor: Arc<Monitor>,
+  pub(crate) options: OptionsScreen,
+  pub(crate) overview: OverviewScreen,
+  pub(crate) palette: Palette,
+  pub(crate) paused: bool,
+  pub(crate) screen: Screen,
+  pub(crate) scroll: ScrollHandle,
+  pub(crate) servers: ServersScreen,
+  pub(crate) settings: Settings,
+  ticker: Task<()>,
+  pub(crate) updates: Updates,
+}
+
+impl Mako {
+  pub fn new(monitor: Arc<Monitor>, updates: Updates, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    let focus = cx.focus_handle();
+    window.focus(&focus, cx);
+    let settings = monitor.settings();
+    chrome::hide_system_buttons(window);
+    cx.observe_window_bounds(window, |_, window, cx| {
+      chrome::hide_system_buttons(window);
+      cx.notify();
+    })
+    .detach();
+    // The focused button can go away with its panel. The keys have to work all the same.
+    cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx))
+      .detach();
+    cx.observe_button_layout_changed(window, |_, _, cx| cx.notify())
+      .detach();
+    cx.observe_window_appearance(window, |this, window, cx| this.repaint(window, cx))
+      .detach();
+    cx.observe_window_visibility(window, |this, visibility, _, _| {
+      if !this.settings.background_update() {
+        this.monitor.set_collecting(visibility == WindowVisibility::Visible);
+      }
+    })
+    .detach();
+    let mut this = Self {
+      captured_at: mako_model::now(),
+      error: None,
+      focus,
+      host_screen: HostScreen::new(&settings, window, cx),
+      hosts: monitor.hosts(),
+      is_moving: false,
+      monitor,
+      options: OptionsScreen::new(&settings, window, cx),
+      overview: OverviewScreen::default(),
+      palette: Palette::dark(),
+      paused: false,
+      screen: Screen::Overview,
+      scroll: ScrollHandle::new(),
+      servers: ServersScreen::new(window, cx),
+      settings,
+      ticker: Task::ready(()),
+      updates,
+    };
+    cx.on_app_quit(|this, _| {
+      this.updates.finish();
+      std::future::ready(())
+    })
+    .detach();
+    this.repaint(window, cx);
+    this.start_ticker(cx);
+    this.start_update_checks(cx);
+    this
+  }
+
+  /// Changes the settings, saves them and applies what takes effect at once.
+  pub fn change_settings(
+    &mut self,
+    change: impl FnOnce(Settings) -> Settings,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) {
+    match self.monitor.update_settings(change) {
+      Ok(settings) => self.settings = settings,
+      Err(error) => self.error = Some(format!("The settings were not saved: {error}").into()),
+    }
+    log::set_max_level(self.settings.log_level());
+    self.repaint(window, cx);
+    self.start_ticker(cx);
+  }
+
+  pub fn go(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
+    if let Screen::Host(_) = &screen {
+      self.host_screen.reset(&self.settings, window, cx);
+    }
+    self.overview.leave();
+    self.servers.leave();
+    self.screen = screen;
+    self.scroll.set_offset(point(px(0.0), px(0.0)));
+    window.focus(&self.focus, cx);
+    cx.notify();
+  }
+
+  /// Takes the newest readings from the monitor, whether or not Mako is paused.
+  pub fn refresh(&mut self, cx: &mut Context<Self>) {
+    self.captured_at = mako_model::now();
+    self.hosts = self.monitor.hosts();
+    self.load_history(cx);
+    cx.notify();
+  }
+
+  pub fn toggle_pause(&mut self, cx: &mut Context<Self>) {
+    self.paused = !self.paused;
+    if !self.paused {
+      self.refresh(cx);
+    }
+    cx.notify();
+  }
+
+  fn header(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+    let palette = &self.palette;
+    let tabs = [
+      ("Overview", Screen::Overview),
+      ("Servers", Screen::Servers),
+      ("Options", Screen::Options),
+      ("Help", Screen::Help),
+    ];
+    let (state, color) = if self.paused {
+      ("Paused", palette.warn)
+    } else {
+      ("Live", palette.good)
+    };
+    let pause = if self.paused { "Resume" } else { "Pause" };
+    let interval = self.settings.redraw().interval().as_secs();
+    let layout = Layout::of(window);
+    let content = div()
+      .flex()
+      .flex_1()
+      .flex_wrap()
+      .gap_x(px(32.0))
+      .gap_y(px(8.0))
+      .items_center()
+      .min_w(px(0.0))
+      .pl(px(if layout == Layout::Mac { 20.0 } else { 24.0 }))
+      .py(px(12.0))
+      .when(matches!(layout, Layout::Mac | Layout::None), |content| {
+        content.pr(px(24.0))
+      })
+      .child(
+        div()
+          .flex()
+          .gap(px(10.0))
+          .items_center()
+          .child(orb())
+          .child(heading("Mako", 16.0, palette).text_color(palette.accent_ink)),
+      )
+      .child(
+        div()
+          .flex()
+          .flex_1()
+          .gap(px(4.0))
+          .children(tabs.into_iter().map(|(label, screen)| {
+            let is_open =
+              self.screen == screen || (screen == Screen::Overview && matches!(self.screen, Screen::Host(_)));
+            let strong = palette.strong;
+            div()
+              .id(label)
+              .aria_label(label)
+              .aria_selected(is_open)
+              .border_b_2()
+              .border_color(if is_open { palette.accent } else { palette.panel })
+              .cursor_pointer()
+              .flex()
+              .focus_visible(move |style| style.border_color(strong))
+              .h(px(44.0))
+              .hover(move |style| style.text_color(strong))
+              .items_center()
+              .occlude()
+              .px(px(14.0))
+              .role(Role::Tab)
+              .tab_index(0)
+              .text_color(if is_open { palette.accent_ink } else { palette.muted })
+              .text_size(px(19.0))
+              .on_click(cx.listener(move |this, _, window, cx| this.go(screen.clone(), window, cx)))
+              .child(label)
+              .test_support()
+          })),
+      )
+      .child(
+        div()
+          .flex()
+          .gap(px(16.0))
+          .items_center()
+          .text_color(palette.muted)
+          .child(
+            div()
+              .flex()
+              .gap(px(8.0))
+              .items_center()
+              .text_color(color)
+              .child(div().bg(color).rounded_full().size(px(8.0)))
+              .child(state),
+          )
+          .child(
+            button("pause", pause, palette)
+              .occlude()
+              .on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx)))
+              .child(pause)
+              .test_support(),
+          )
+          .children(self.update_chip(cx))
+          .child(format!("redraw {interval}s")),
+      );
+    let header = div()
+      .id("header")
+      .bg(palette.panel)
+      .border_b_2()
+      .border_color(palette.grid)
+      .flex()
+      .flex_none()
+      .children(left_buttons(layout, palette, window, cx))
+      .child(content)
+      .children(right_buttons(layout, palette, window, cx));
+    drag_area(header, cx)
+  }
+
+  fn is_typing(&self, window: &Window, cx: &App) -> bool {
+    self.host_screen.is_typing(window, cx) || self.options.is_typing(window, cx) || self.servers.is_typing(window, cx)
+  }
+
+  fn press(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    let stroke = &event.keystroke;
+    let modifiers = stroke.modifiers;
+    if modifiers.control || modifiers.platform || modifiers.alt || modifiers.function {
+      return;
+    }
+    if !self.focus.is_focused(window) {
+      let is_typing = self.is_typing(window, cx);
+      if stroke.key == "escape" && is_typing {
+        self.host_screen.stop_filter(window, cx);
+        window.focus(&self.focus, cx);
+        cx.notify();
+        return;
+      }
+      if is_typing || matches!(stroke.key.as_str(), "enter" | "space") {
+        return;
+      }
+    }
+    let typed = match &stroke.key_char {
+      Some(typed) if stroke.key.chars().count() == 1 => typed.clone(),
+      _ if modifiers.shift && stroke.key.chars().count() == 1 => stroke.key.to_uppercase(),
+      _ => stroke.key.clone(),
+    };
+    let key = match typed.as_str() {
+      "h" if self.settings.vim_keys() => "left",
+      "j" if self.settings.vim_keys() => "down",
+      "k" if self.settings.vim_keys() => "up",
+      "l" if self.settings.vim_keys() => "right",
+      key => key,
+    };
+    match key {
+      "escape" | "m" => self.go(Screen::Overview, window, cx),
+      "s" => self.go(Screen::Servers, window, cx),
+      "o" | "f2" => self.go(Screen::Options, window, cx),
+      "?" | "f1" => self.go(Screen::Help, window, cx),
+      "space" => self.toggle_pause(cx),
+      "+" | "=" => self.step_redraw(1, window, cx),
+      "-" => self.step_redraw(-1, window, cx),
+      "q" => cx.quit(),
+      key => {
+        let handled = match self.screen {
+          Screen::Host(_) => self.press_on_host(key, window, cx),
+          Screen::Overview => self.press_on_overview(key, window, cx),
+          Screen::Help | Screen::Options | Screen::Servers => false,
+        };
+        if !handled {
+          match key {
+            "down" => self.scroll_by(-LINE),
+            "up" => self.scroll_by(LINE),
+            _ => return,
+          }
+        }
+      }
+    }
+    cx.stop_propagation();
+    cx.notify();
+  }
+
+  fn repaint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    self.palette = palette(self.settings.mode(), window.appearance());
+    let palette = self.palette;
+    Theme::update(cx, |theme| {
+      theme.font_family = TEXT_FONT.into();
+      theme.mono_font_family = TEXT_FONT.into();
+      theme.radius = px(0.0);
+      theme.background = palette.ground.into();
+      theme.border = palette.line.into();
+      theme.popover = palette.panel.into();
+      theme.popover_foreground = palette.text.into();
+      theme.tab_active_foreground = palette.accent_ink.into();
+      theme.tab_bar_segmented = palette.ground.into();
+      theme.tab_foreground = palette.muted.into();
+      theme.window_border = palette.line.into();
+      theme.caret = palette.accent.into();
+      theme.foreground = palette.text.into();
+      theme.muted_foreground = palette.muted.into();
+      theme.selection = palette.line.into();
+    });
+    cx.notify();
+  }
+
+  fn scroll_by(&self, distance: Pixels) {
+    let offset = self.scroll.offset();
+    let y = (offset.y + distance).clamp(-self.scroll.max_offset().y, px(0.0));
+    self.scroll.set_offset(point(offset.x, y));
+  }
+
+  fn start_ticker(&mut self, cx: &Context<Self>) {
+    let interval = self.settings.redraw().interval();
+    self.ticker = cx.spawn(async move |this, cx| {
+      loop {
+        cx.background_executor().timer(interval).await;
+        let is_open = this.update(cx, |this, cx| {
+          if !this.paused {
+            this.refresh(cx);
+          }
+        });
+        if is_open.is_err() {
+          return;
+        }
+      }
+    });
+  }
+
+  fn step_redraw(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+    let now = Redraw::ALL
+      .iter()
+      .position(|redraw| *redraw == self.settings.redraw())
+      .unwrap_or_default();
+    if let Some(next) = now.checked_add_signed(by).and_then(|next| Redraw::ALL.get(next)) {
+      self.change_settings(|settings| settings.with_redraw(*next), window, cx);
+    }
+  }
+}
+
+impl Render for Mako {
+  fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    let palette = self.palette;
+    let width = match self.screen {
+      Screen::Help | Screen::Options => Some(px(1000.0)),
+      Screen::Host(_) | Screen::Servers => Some(px(1360.0)),
+      Screen::Overview => None,
+    };
+    let screen = match self.screen.clone() {
+      Screen::Help => self.render_help(cx).into_any_element(),
+      Screen::Host(name) => self.render_host(&name, window, cx).into_any_element(),
+      Screen::Options => self.render_options(cx).into_any_element(),
+      Screen::Overview => self.render_overview(window, cx).into_any_element(),
+      Screen::Servers => self.render_servers(window, cx).into_any_element(),
+    };
+    base(&palette)
+      .id("mako")
+      .on_key_down(cx.listener(Self::press))
+      .track_focus(&self.focus)
+      .child(self.header(window, cx))
+      .children(self.update_banner(cx))
+      .children(self.error.clone().map(|error| {
+        div()
+          .border_b_2()
+          .border_color(palette.warn)
+          .flex()
+          .flex_none()
+          .gap(px(16.0))
+          .items_center()
+          .px(px(24.0))
+          .py(px(8.0))
+          .text_color(palette.warn)
+          .child(div().flex_1().min_w(px(0.0)).child(error))
+          .child(
+            button("dismiss", "Dismiss", &palette)
+              .on_click(cx.listener(|this, _, _, cx| {
+                this.error = None;
+                cx.notify();
+              }))
+              .child("Dismiss"),
+          )
+      }))
+      .child(
+        div()
+          .id("screen")
+          .flex_1()
+          .min_h(px(0.0))
+          .overflow_y_scroll()
+          .restrict_scroll_to_axis()
+          .track_scroll(&self.scroll)
+          .child(
+            div()
+              .flex()
+              .flex_col()
+              .gap(px(24.0))
+              .when_some(width, |page, width| page.max_w(width))
+              .mx_auto()
+              .p(px(24.0))
+              .w_full()
+              .child(screen),
+          ),
+      )
+  }
+}
+
+fn base(palette: &Palette) -> gpui_kit::Div {
+  div()
+    .bg(palette.ground)
+    .flex()
+    .flex_col()
+    .font(Font {
+      fallbacks: Some(FontFallbacks::from_fonts(vec![widget::PIXEL_FONT.into()])),
+      ..gpui_kit::font(TEXT_FONT)
+    })
+    .line_height(relative(1.1))
+    .size_full()
+    .text_color(palette.text)
+    .text_size(px(20.0))
+}
+
+fn palette(mode: Mode, system: WindowAppearance) -> Palette {
+  let is_dark = match mode {
+    Mode::Dark => true,
+    Mode::Light => false,
+    Mode::System => matches!(system, WindowAppearance::Dark | WindowAppearance::VibrantDark),
+  };
+  if is_dark { Palette::dark() } else { Palette::light() }
+}

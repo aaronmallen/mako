@@ -1,0 +1,139 @@
+name: Release
+
+# See docs/process/release.md. A tag such as 26.12.1-rc.1 does everything but publish. The tag 26.12.1 on the same
+# commit publishes.
+
+on:
+  push:
+    tags:
+      - "[0-9]+.*"
+
+env:
+  GITHUB_TOKEN: ""
+  MAKO_UPDATE_PUBLIC_KEY: ${{ vars.MAKO_UPDATE_PUBLIC_KEY }}
+  MISE_SKILLS_AUTO_SYNC: "false"
+  MISE_SKILLS_FETCH: "false"
+
+jobs:
+  build:
+    uses: ./.forgejo/workflows/build.yml
+
+  check:
+    runs-on: aa-ci-rust-linux
+    timeout-minutes: 15
+    steps:
+      - uses: https://github.com/actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: https://github.com/jdx/mise-action@v5
+        with:
+          cache: false
+          github_token: ""
+      - name: Check the tag, the version and the changelog
+        env:
+          TAG: ${{ forgejo.ref_name }}
+        run: mise run release:notes "$TAG"
+      - name: Check that the update keys are set
+        env:
+          PRIVATE_KEY: ${{ secrets.MAKO_UPDATE_PRIVATE_KEY }}
+        run: |
+          test -n "$MAKO_UPDATE_PUBLIC_KEY" || { echo "The variable MAKO_UPDATE_PUBLIC_KEY is not set"; exit 1; }
+          test -n "$PRIVATE_KEY" || { echo "The secret MAKO_UPDATE_PRIVATE_KEY is not set"; exit 1; }
+
+  package:
+    needs:
+      - build
+      - check
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            formats: app,dmg
+            runner: aa-ci-rust-macos
+          - target: aarch64-unknown-linux-gnu
+            runner: aa-ci-rust-linux
+          - target: x86_64-apple-darwin
+            formats: app,dmg
+            runner: aa-ci-rust-macos
+          - target: x86_64-pc-windows-msvc
+            formats: nsis
+            runner: aa-ci-rust-windows
+          - target: x86_64-unknown-linux-gnu
+            formats: deb,appimage,pacman
+            runner: aa-ci-rust-linux
+    steps:
+      - uses: https://github.com/actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.forgejo/actions/setup
+        with:
+          target: ${{ matrix.target }}
+      - name: Package the agent
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.MAKO_UPDATE_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.MAKO_UPDATE_PRIVATE_KEY_PASSWORD }}
+        run: mise run package:agent --target ${{ matrix.target }}
+      - name: Package the app
+        if: matrix.formats != ''
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.MAKO_UPDATE_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.MAKO_UPDATE_PRIVATE_KEY_PASSWORD }}
+        run: mise run package:app --target ${{ matrix.target }} --format ${{ matrix.formats }}
+      - uses: https://github.com/actions/upload-artifact@v3
+        with:
+          name: ${{ matrix.target }}
+          path: dist
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: aa-ci-rust-linux
+    timeout-minutes: 30
+    steps:
+      - uses: https://github.com/actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: https://github.com/jdx/mise-action@v5
+        with:
+          cache: false
+          github_token: ""
+      - uses: https://github.com/actions/download-artifact@v3
+        with:
+          path: artifacts
+      - name: Write the checksums and the update manifest
+        id: release
+        env:
+          TAG: ${{ forgejo.ref_name }}
+        run: |
+          mkdir dist
+          cp artifacts/*/* dist
+          mise run release:manifest "${TAG%-rc.*}"
+          ls -l dist
+          delimiter=$(cat /proc/sys/kernel/random/uuid)
+          notes=$(mise run release:notes "$TAG")
+          printf 'notes<<%s\n%s\n%s\n' "$delimiter" "$notes" "$delimiter" >>"$FORGEJO_OUTPUT"
+      - uses: https://github.com/actions/upload-artifact@v3
+        with:
+          name: release
+          path: dist
+      # The release stays a draft until it has every file, so that Mako never finds one that is half done.
+      - name: Upload the files to a draft release
+        if: ${{ !contains(forgejo.ref_name, '-rc.') }}
+        uses: https://gitea.com/actions/gitea-release-action@v1
+        with:
+          server_url: https://aaronmallen.dev
+          body: ${{ steps.release.outputs.notes }}
+          draft: true
+          files: dist/*
+          token: ${{ forgejo.token }}
+      - name: Publish the release
+        if: ${{ !contains(forgejo.ref_name, '-rc.') }}
+        uses: https://gitea.com/actions/gitea-release-action@v1
+        with:
+          server_url: https://aaronmallen.dev
+          body: ${{ steps.release.outputs.notes }}
+          draft: false
+          token: ${{ forgejo.token }}

@@ -1,0 +1,1426 @@
+use std::{
+  collections::{BTreeMap, HashMap, HashSet},
+  rc::Rc,
+};
+
+use gpui_kit::{
+  AnyElement, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Rgba,
+  Role, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
+  component::input::{Input, InputState},
+  div,
+  prelude::FluentBuilder,
+  px, relative,
+};
+use mako_config::{DiskScale, NetworkScale, Panel, Preset, SAVED_PRESETS, Settings, SourceType};
+use mako_model::{App as Application, AppState, CacheType, DiskUse, Interface, Metric, Process, Snapshot, Tasks};
+use mako_monitor::{HostState, LIVE_WINDOW_MS, Sample, Status};
+
+use super::{
+  Screen,
+  overview::{cell, row},
+};
+use crate::{
+  app::Mako,
+  chart::{Line, chart},
+  format,
+  icon::{self, gem, icon},
+  widget::{arrows, bar, button, count, heading, meter, panel, panel_header, panel_title, segment, toggled},
+};
+
+const CHART_HEIGHT: f32 = 120.0;
+/// The top of the disk graph when its scale is fixed, in bytes a second.
+const DISK_TOP: f64 = 200e6;
+const LIVE_GAP: i64 = 15_000;
+/// Bytes a second in one megabit a second.
+const MEGABIT: f64 = 125_000.0;
+const TASK_ROWS: usize = 50;
+
+/// What a host moved on each interface before the user asked to count from zero, and when that was.
+struct Baseline {
+  at: i64,
+  totals: BTreeMap<String, (f64, f64)>,
+}
+
+/// What the CPU graph of a host shows.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum CpuGraph {
+  Busiest,
+  Core(usize),
+  #[default]
+  Total,
+}
+
+impl CpuGraph {
+  fn value(self, sample: &Sample) -> Option<f64> {
+    match self {
+      Self::Busiest => sample.cores().iter().copied().reduce(f64::max),
+      Self::Core(core) => sample.cores().get(core).copied(),
+      Self::Total => None,
+    }
+  }
+}
+
+/// How a host view looks. The maps go by host name, so that each host keeps its own.
+pub struct HostScreen {
+  baselines: HashMap<String, Baseline>,
+  cpu_graphs: HashMap<String, CpuGraph>,
+  /// Whether tasks show CPU as a share of one core, and not of the whole host.
+  cpu_of_core: bool,
+  descending: bool,
+  /// The app whose details each host view shows.
+  details: HashMap<String, String>,
+  filter: Entity<InputState>,
+  filtering: bool,
+  interfaces: HashMap<String, String>,
+  /// Whether tasks show memory as a share of all the host has.
+  memory_as_share: bool,
+  panels: Vec<Panel>,
+  /// The name of the preset last chosen.
+  preset: String,
+  /// The hosts that list their containers in place of their apps.
+  showing_containers: HashSet<String>,
+  sort: TaskSort,
+}
+
+impl HostScreen {
+  pub fn new(settings: &Settings, window: &mut Window, cx: &mut Context<Mako>) -> Self {
+    let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name"));
+    cx.observe(&filter, |_, _, cx| cx.notify()).detach();
+    let mut screen = Self {
+      baselines: HashMap::new(),
+      cpu_graphs: HashMap::new(),
+      cpu_of_core: false,
+      descending: true,
+      details: HashMap::new(),
+      filter,
+      filtering: false,
+      interfaces: HashMap::new(),
+      memory_as_share: false,
+      panels: Vec::new(),
+      preset: String::new(),
+      showing_containers: HashSet::new(),
+      sort: TaskSort::Cpu,
+    };
+    screen.step_preset(settings, 0);
+    screen
+  }
+
+  pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+    self.filter.focus_handle(cx).is_focused(window)
+  }
+
+  pub fn reset(&mut self, settings: &Settings, window: &mut Window, cx: &mut App) {
+    self.preset.clone_from(settings.preset());
+    self.step_preset(settings, 0);
+    self.stop_filter(window, cx);
+  }
+
+  pub fn stop_filter(&mut self, window: &mut Window, cx: &mut App) {
+    self.filtering = false;
+    self.filter.update(cx, |filter, cx| filter.set_value("", window, cx));
+  }
+
+  fn sort_by(&mut self, sort: TaskSort) {
+    self.descending = self.sort != sort || !self.descending;
+    self.sort = sort;
+  }
+
+  /// Goes this many presets on, and starts over after the last one.
+  fn step_preset(&mut self, settings: &Settings, by: isize) {
+    let presets = settings.presets();
+    let at = presets.iter().position(|preset| *preset.name() == self.preset);
+    let next = (at.unwrap_or_default() as isize + by).rem_euclid(presets.len() as isize);
+    let preset: &Preset = &presets[next as usize];
+    self.panels.clone_from(preset.panels());
+    self.preset.clone_from(preset.name());
+  }
+
+  fn toggle(&mut self, panel: Panel) {
+    if self.panels.contains(&panel) {
+      self.panels.retain(|open| *open != panel);
+    } else {
+      self.panels.push(panel);
+    }
+  }
+}
+
+struct TaskRow {
+  color: Option<gpui_kit::Rgba>,
+  cpu: f64,
+  flags: Option<Application>,
+  last: String,
+  memory: u64,
+  name: String,
+  second: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TaskSort {
+  Cpu,
+  Memory,
+}
+
+impl Mako {
+  pub(crate) fn press_on_host(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    let screen = &mut self.host_screen;
+    match key {
+      "1" | "2" | "3" | "4" | "5" | "6" => {
+        let index = usize::from(key.as_bytes()[0] - b'1');
+        screen.toggle(Panel::ALL[index]);
+      }
+      "P" => screen.step_preset(&self.settings, -1),
+      "b" => self.step_interface(-1),
+      "f" | "/" => {
+        if !screen.panels.contains(&Panel::Tasks) {
+          screen.panels.push(Panel::Tasks);
+        }
+        screen.filtering = true;
+        let filter = screen.filter.clone();
+        filter.update(cx, |filter, cx| filter.focus(window, cx));
+      }
+      "left" | "right" => {
+        screen.sort = match screen.sort {
+          TaskSort::Cpu => TaskSort::Memory,
+          TaskSort::Memory => TaskSort::Cpu,
+        };
+      }
+      "n" => self.step_interface(1),
+      "p" => screen.step_preset(&self.settings, 1),
+      "r" => screen.descending = !screen.descending,
+      _ => return false,
+    }
+    true
+  }
+
+  pub(crate) fn render_host(
+    &mut self,
+    name: &str,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) -> impl IntoElement + use<> {
+    let palette = self.palette;
+    let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) else {
+      return div().child(format!("There is no host named {name}."));
+    };
+    let snapshot = host.snapshot().as_ref();
+    let description = host.host().description().clone();
+    let meta = snapshot.map(|snapshot| {
+      format!(
+        "{} cores · {} · {}",
+        snapshot.core_count(),
+        self.size(snapshot.memory().total()),
+        format::uptime(snapshot.uptime())
+      )
+    });
+    let title = div()
+      .flex()
+      .flex_wrap()
+      .gap_x(px(20.0))
+      .gap_y(px(12.0))
+      .items_center()
+      .child(
+        button("back", "Back to the overview", &palette)
+          .bg(palette.panel)
+          .on_click(cx.listener(|this, _, window, cx| this.go(Screen::Overview, window, cx)))
+          .child(arrows("← Overview", palette.text))
+          .test_support(),
+      )
+      .child(gem(
+        22.0,
+        if snapshot.is_some() {
+          palette.gem(host.host().color())
+        } else {
+          palette.muted
+        },
+      ))
+      .child(heading(name.to_owned(), 18.0, &palette))
+      .child(self.source_badge(host))
+      .child(div().text_color(palette.muted).children(meta))
+      .when(snapshot.is_some(), |title| {
+        title.child(self.panel_toggles(snapshot, cx))
+      });
+    let body = match snapshot {
+      Some(snapshot) => self.panels(host, snapshot, window, cx),
+      None => self.absence(host),
+    };
+    div()
+      .flex()
+      .flex_col()
+      .gap(px(24.0))
+      .child(title)
+      .when(!description.is_empty(), |page| {
+        page.child(div().line_height(relative(1.4)).max_w(px(900.0)).child(description))
+      })
+      .child(body)
+  }
+
+  fn absence(&self, host: &HostState) -> Div {
+    let palette = &self.palette;
+    let seen = host.last_seen().map(|at| {
+      format!(
+        "Last seen at {}. ",
+        format::moment(at, self.captured_at, self.settings.clock())
+      )
+    });
+    let (title, reason) = match host.status() {
+      Status::CertificateChanged {
+        ..
+      } => {
+        let reason = "Its certificate changed, so Mako stopped talking to it. Open Servers to review it.";
+        ("This host is offline", Some(reason.to_owned()))
+      }
+      Status::Offline(reason) => ("This host is offline", Some(reason.clone())),
+      Status::Connected | Status::Pending => ("Waiting for this host", None),
+    };
+    let promise = match (host.status(), host.host().source()) {
+      (
+        Status::CertificateChanged {
+          ..
+        },
+        _,
+      ) => "",
+      (Status::Connected | Status::Pending, _) => {
+        "Mako has not heard from it yet. Readings will show here after first contact."
+      }
+      (_, SourceType::Agent) => "Its agent will send the readings it kept while away once it reconnects.",
+      (_, SourceType::Local) => "Mako will read this computer again in a moment.",
+      (_, SourceType::Ssh) => "Its history has a gap until Mako reaches it again.",
+      (_, SourceType::TrueNas) => "Mako will read the history TrueNAS kept once it reconnects.",
+    };
+    panel(palette)
+      .gap(px(12.0))
+      .items_center()
+      .px(px(24.0))
+      .py(px(48.0))
+      .text_center()
+      .child(heading(title, 15.0, palette))
+      .child(
+        div()
+          .max_w(px(560.0))
+          .text_color(palette.muted)
+          .child(format!("{}{promise}", seen.unwrap_or_default())),
+      )
+      .children(reason.map(|reason| div().max_w(px(720.0)).text_color(palette.warn).child(reason)))
+  }
+
+  fn app_row(&self, app: &Application) -> TaskRow {
+    let palette = &self.palette;
+    let (state, color) = match app.state() {
+      _ if app.action_required() => ("action required", palette.warn),
+      AppState::Crashed => ("crashed", palette.warn),
+      AppState::Deploying => ("deploying", palette.accent_ink),
+      AppState::Running => ("running", palette.good),
+      AppState::Stopped => ("stopped", palette.muted),
+      AppState::Stopping => ("stopping", palette.muted),
+      AppState::Suspended => ("suspended", palette.muted),
+    };
+    TaskRow {
+      color: Some(color),
+      cpu: app.cpu(),
+      flags: Some(app.clone()),
+      last: match app.update() {
+        Some(update) => format!("{} → {update}", app.version()),
+        None => app.version().clone(),
+      },
+      memory: app.memory(),
+      name: app.name().clone(),
+      second: state.into(),
+    }
+  }
+
+  fn cpu_panel(&self, host: &HostState, snapshot: &Snapshot, width: f32, cx: &Context<Self>) -> Div {
+    let palette = &self.palette;
+    let columns = ((width - 24.0) / 170.0).floor().clamp(1.0, 8.0) as u16;
+    let load = match snapshot.load() {
+      Some([one, five, fifteen]) => format!("Load average  1m {one:.2}  ·  5m {five:.2}  ·  15m {fifteen:.2}"),
+      None => "Load average  n/a".into(),
+    };
+    let name = host.host().name().clone();
+    let cores = snapshot.cores();
+    let graph = self
+      .host_screen
+      .cpu_graphs
+      .get(&name)
+      .copied()
+      .filter(|graph| !matches!(graph, CpuGraph::Core(core) if *core >= cores.len()))
+      .unwrap_or_default();
+    let set_graph = {
+      let name = name.clone();
+      move |this: &mut Self, graph: CpuGraph| {
+        this.host_screen.cpu_graphs.insert(name.clone(), graph);
+      }
+    };
+    let chart = match graph {
+      CpuGraph::Total => self.usage_chart(host, Metric::Cpu).into_any_element(),
+      graph => {
+        let values = host.samples().iter().map(|sample| (sample.at(), graph.value(sample)));
+        self
+          .live_chart(vec![self.live_line(values, 100.0, palette.gem(host.host().color()))])
+          .into_any_element()
+      }
+    };
+    let caption = match graph {
+      CpuGraph::Busiest => {
+        let busiest = cores.iter().enumerate().max_by(|left, right| left.1.total_cmp(right.1));
+        let (core, percent) = busiest.map_or((0, 0.0), |(core, percent)| (core, *percent));
+        format!("Graph shows the busiest core. Right now that is c{core} at {percent:.0}%")
+      }
+      CpuGraph::Core(core) => format!("Graph shows core c{core}. Click it again to go back to the total"),
+      CpuGraph::Total => "Graph shows the total. Click a core to graph it".to_owned(),
+    };
+    let core = |core: usize, percent: f64| {
+      let is_shown = graph == CpuGraph::Core(core);
+      let next = if is_shown {
+        CpuGraph::Total
+      } else {
+        CpuGraph::Core(core)
+      };
+      let (ring, wash) = (palette.strong, palette.wash);
+      div()
+        .id(("core", core))
+        .aria_label(format!("Graph core {core}"))
+        .aria_toggled(toggled(is_shown))
+        .border_2()
+        .border_color(if is_shown { palette.accent } else { palette.panel })
+        .cursor_pointer()
+        .flex()
+        .focus_visible(move |style| style.border_color(ring))
+        .gap(px(8.0))
+        .hover(move |style| style.bg(wash))
+        .items_center()
+        .min_h(px(32.0))
+        .on_click({
+          let set_graph = set_graph.clone();
+          cx.listener(move |this, _, _, cx| {
+            set_graph(this, next);
+            cx.notify();
+          })
+        })
+        .px(px(4.0))
+        .role(Role::Button)
+        .tab_index(0)
+        .when(is_shown, |core| core.bg(wash))
+        .child(
+          div()
+            .min_w(px(30.0))
+            .text_color(palette.muted)
+            .child(format!("c{core}")),
+        )
+        .child(bar(percent, palette))
+        .child(div().min_w(px(44.0)).text_right().child(format::percent(percent)))
+        .test_support()
+    };
+    panel(palette)
+      .child(
+        panel_header(palette)
+          .child(panel_title(Some(icon::metric(Metric::Cpu)), "CPU", palette))
+          .children(
+            host
+              .host()
+              .cpu_name()
+              .clone()
+              .map(|name| div().text_color(palette.muted).child(name)),
+          )
+          .when(!cores.is_empty(), |header| {
+            let choices = [("Total", CpuGraph::Total), ("Busiest core", CpuGraph::Busiest)];
+            header.child(self.switch("CPU graph", graph, &choices, set_graph.clone(), cx))
+          })
+          .child(
+            div().ml_auto().text_color(palette.muted).children(
+              snapshot
+                .cpu_temperature()
+                .map(|celsius| format::temperature(celsius, self.settings.temperature())),
+            ),
+          )
+          .child(self.reading(format::percent(snapshot.cpu()))),
+      )
+      .child(
+        div()
+          .flex()
+          .flex_col()
+          .gap(px(16.0))
+          .px(px(20.0))
+          .py(px(16.0))
+          .child(chart)
+          .child(div().text_color(palette.muted).child(if cores.is_empty() {
+            "This host does not report each core over SSH.".to_owned()
+          } else {
+            caption
+          }))
+          .when(!cores.is_empty(), |body| {
+            let cores = cores.iter().enumerate().map(|(index, percent)| core(index, *percent));
+            body.child(
+              div()
+                .gap_x(px(12.0))
+                .gap_y(px(2.0))
+                .grid()
+                .grid_cols(columns)
+                .children(cores),
+            )
+          })
+          .child(div().text_color(palette.muted).child(load)),
+      )
+  }
+
+  /// Everything known about one app, in a strip above the list.
+  fn details(&self, name: &str, app: &Application, total: u64, is_container: bool, cx: &Context<Self>) -> Div {
+    let palette = &self.palette;
+    let row = self.app_row(app);
+    let mut facts = vec![
+      ("State", row.second),
+      (if is_container { "Description" } else { "Version" }, row.last),
+      ("CPU", self.task_cpu(app.cpu(), name)),
+      (
+        "Memory",
+        format!("{} ({:.1}%)", self.size(app.memory()), share(app.memory(), total)),
+      ),
+    ];
+    if let Some(disk) = app.disk() {
+      facts.push((
+        "Disk",
+        match disk {
+          DiskUse::Rate(read, write) => format!("read {} · write {}", format::rate(read), format::rate(write)),
+          DiskUse::Total(read, written) => {
+            let units = self.settings.units();
+            format!(
+              "read {} · written {}",
+              format::size(read, units),
+              format::size(written, units)
+            )
+          }
+        },
+      ));
+    }
+    if let Some((down, up)) = app.network() {
+      facts.push(("Network", format!("↓ {} · ↑ {}", self.traffic(down), self.traffic(up))));
+    }
+    div()
+      .bg(palette.wash)
+      .border_b_2()
+      .border_color(palette.grid)
+      .flex()
+      .flex_wrap()
+      .gap_x(px(28.0))
+      .gap_y(px(8.0))
+      .items_center()
+      .px(px(20.0))
+      .py(px(12.0))
+      .child(
+        div()
+          .text_color(palette.strong)
+          .text_size(px(24.0))
+          .child(app.name().clone()),
+      )
+      .children(
+        facts
+          .into_iter()
+          .filter(|(_, value)| !value.is_empty())
+          .map(|(label, value)| {
+            div()
+              .flex()
+              .gap(px(8.0))
+              .child(div().text_color(palette.muted).child(label))
+              .child(arrows(&value, palette.strong))
+          }),
+      )
+      .child(
+        button("close-details", "Close the details", palette)
+          .ml_auto()
+          .on_click({
+            let name = name.to_owned();
+            cx.listener(move |this, _, _, cx| {
+              this.host_screen.details.remove(&name);
+              cx.notify();
+            })
+          })
+          .text_size(px(18.0))
+          .child("Close")
+          .test_support(),
+      )
+  }
+
+  fn gpu_panel(&self, host: &HostState, snapshot: &Snapshot) -> Div {
+    let palette = &self.palette;
+    let busiest = snapshot.busiest_gpu();
+    let header = panel_header(palette)
+      .child(panel_title(Some(icon::metric(Metric::Gpu)), "GPU", palette))
+      .child(
+        div().ml_auto().text_color(palette.muted).children(
+          busiest
+            .and_then(|gpu| gpu.temperature())
+            .map(|celsius| format::temperature(celsius, self.settings.temperature())),
+        ),
+      )
+      .child(self.reading(busiest.map_or_else(|| "n/a".into(), |gpu| format::percent(gpu.usage()))));
+    if busiest.is_none() {
+      return panel(palette).child(header).child(
+        div()
+          .px(px(20.0))
+          .py(px(32.0))
+          .text_color(palette.muted)
+          .child("This host reports no GPU."),
+      );
+    }
+    let cards = snapshot.gpus().iter().map(|gpu| {
+      let mut meters = Vec::new();
+      if snapshot.gpus().len() > 1 {
+        meters.push(meter("Usage", gpu.usage(), format::percent(gpu.usage()), palette));
+      }
+      if let (Some(used), Some(total)) = (gpu.memory_used(), gpu.memory_total()) {
+        let text = format!("{} / {}", self.size(used), self.size(total));
+        meters.push(meter("VRAM", share(used, total), text, palette));
+      }
+      if let Some(fan) = gpu.fan() {
+        meters.push(meter("Fan", fan, format::percent(fan), palette));
+      }
+      if let Some(power) = gpu.power() {
+        let (percent, text) = match gpu.power_limit().filter(|limit| *limit > 0.0) {
+          Some(limit) => (power / limit * 100.0, format!("{power:.0} / {limit:.0} W")),
+          None => (0.0, format!("{power:.0} W")),
+        };
+        meters.push(meter("Power", percent, text, palette));
+      }
+      div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(gpu.name().to_owned())
+        .children(meters)
+    });
+    panel(palette).child(header).child(
+      div()
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        .px(px(20.0))
+        .py(px(16.0))
+        .child(self.usage_chart(host, Metric::Gpu))
+        .children(cards),
+    )
+  }
+
+  /// The interface a host view shows: the one the user chose, or the first.
+  fn interface<'a>(&self, host: &HostState, interfaces: &'a [Interface]) -> Option<&'a Interface> {
+    let chosen = self.host_screen.interfaces.get(host.host().name());
+    let chosen = chosen.or(host.host().interface().as_ref());
+    interfaces
+      .iter()
+      .find(|interface| Some(interface.name()) == chosen)
+      .or(interfaces.first())
+  }
+
+  fn live_chart(&self, lines: Vec<Line>) -> impl IntoElement + use<> {
+    chart(lines, 2, CHART_HEIGHT, self.palette.grid, Rc::default())
+  }
+
+  fn live_line(&self, values: impl Iterator<Item = (i64, Option<f64>)>, top: f64, color: Rgba) -> Line {
+    let span = (self.captured_at - LIVE_WINDOW_MS, self.captured_at);
+    Line::new(values, span, top, LIVE_GAP, color)
+  }
+
+  fn memory_panel(&self, host: &HostState, snapshot: &Snapshot) -> Div {
+    let palette = &self.palette;
+    let memory = snapshot.memory();
+    let total = memory.total();
+    let used = share(memory.used(), total);
+    let cache = match memory.cache() {
+      CacheType::Arc => "ZFS ARC",
+      CacheType::Page => "Cached",
+    };
+    let part = |name: &'static str, bytes: u64| meter(name, share(bytes, total), self.size(bytes), palette);
+    let used_text = format!("{} / {}", self.size(memory.used()), self.size(total));
+    let swap = (memory.swap_total() > 0).then(|| {
+      let text = format!("{} / {}", self.size(memory.swap_used()), self.size(memory.swap_total()));
+      meter("Swap", share(memory.swap_used(), memory.swap_total()), text, palette)
+    });
+    panel(palette)
+      .child(
+        panel_header(palette)
+          .child(panel_title(Some(icon::metric(Metric::Memory)), "Memory", palette))
+          .child(self.reading(format::percent(used)).ml_auto()),
+      )
+      .child(
+        div()
+          .flex()
+          .flex_col()
+          .gap(px(16.0))
+          .px(px(20.0))
+          .py(px(16.0))
+          .child(self.usage_chart(host, Metric::Memory))
+          .child(
+            div()
+              .flex()
+              .flex_col()
+              .gap(px(6.0))
+              .child(meter("Used", used, used_text, palette))
+              .child(part(cache, memory.cached()))
+              .children(memory.arc_free().map(|free| part("ARC free", free)))
+              .child(part("Free", memory.free()))
+              .children(swap),
+          ),
+      )
+  }
+
+  fn network_panel(&self, host: &HostState, snapshot: &Snapshot, cx: &Context<Self>) -> Div {
+    let palette = &self.palette;
+    let interfaces = snapshot.interfaces();
+    let header =
+      panel_header(palette)
+        .py(px(8.0))
+        .child(panel_title(Some(icon::metric(Metric::Network)), "Network", palette));
+    let Some(interface) = self.interface(host, interfaces) else {
+      return panel(palette).child(header).child(
+        div()
+          .px(px(20.0))
+          .py(px(32.0))
+          .text_color(palette.muted)
+          .child("This host reports no network traffic."),
+      );
+    };
+    let step = |id: &'static str, label: &'static str, arrow: &'static str, by: isize| {
+      button(id, label, palette)
+        .on_click(cx.listener(move |this, _, _, cx| {
+          this.step_interface(by);
+          cx.notify();
+        }))
+        .w(px(44.0))
+        .child(arrows(arrow, palette.text))
+        .test_support()
+    };
+    let rates = |pick: fn(&Interface) -> f64| {
+      host.samples().iter().map(move |sample| {
+        let mut interfaces = sample.interfaces().iter();
+        let interface = interfaces.find(|other| other.name() == interface.name());
+        (sample.at(), interface.map(pick))
+      })
+    };
+    let units = self.settings.network_units();
+    let fitting = |pick: fn(&Interface) -> f64| {
+      let highest = rates(pick).filter_map(|(_, rate)| rate).fold(0.0, f64::max);
+      format::traffic_ceiling(highest, 1e5, units)
+    };
+    let (down_top, up_top) = (fitting(Interface::download), fitting(Interface::upload));
+    let (down_top, up_top, scale) = match self.settings.network_scale() {
+      NetworkScale::Auto => (down_top, up_top, "auto, each direction"),
+      NetworkScale::Fixed => {
+        let top = f64::from(self.settings.network_maximum()) * MEGABIT;
+        (top, top, "fixed")
+      }
+      NetworkScale::Shared => (down_top.max(up_top), down_top.max(up_top), "auto, shared"),
+    };
+    let scale = if self.settings.network_scale() == NetworkScale::Auto {
+      format!(
+        "Top of graph: ↓ {} · ↑ {} ({scale})",
+        self.traffic(down_top),
+        self.traffic(up_top)
+      )
+    } else {
+      format!("Top of graph: {} ({scale})", self.traffic(down_top))
+    };
+    let lines = vec![
+      self.live_line(rates(Interface::download), down_top, palette.gem(host.host().color())),
+      self.live_line(rates(Interface::upload), up_top, palette.muted).dashed(),
+    ];
+    let name = host.host().name().clone();
+    let (mut down, mut up) = host.totals().get(interface.name()).copied().unwrap_or_default();
+    let baseline = self.host_screen.baselines.get(&name);
+    let since = baseline.map_or_else(
+      || "This session".to_owned(),
+      |baseline| {
+        let before = baseline.totals.get(interface.name()).copied().unwrap_or_default();
+        // The totals of an edited host start at zero again, below what they were at the reset.
+        if down >= before.0 && up >= before.1 {
+          (down, up) = (down - before.0, up - before.1);
+        }
+        format!("Since {}", format::clock(baseline.at, self.settings.clock()))
+      },
+    );
+    let totals = format!(
+      "{since}  ↓ {} · ↑ {}",
+      format::size(down, self.settings.units()),
+      format::size(up, self.settings.units())
+    );
+    let rate = |label: &'static str, bytes: f64| {
+      div()
+        .flex()
+        .gap(px(8.0))
+        .items_baseline()
+        .child(arrows(label, palette.muted))
+        .child(
+          div()
+            .text_color(palette.strong)
+            .text_size(px(26.0))
+            .child(self.traffic(bytes)),
+        )
+    };
+    panel(palette)
+      .child(
+        header.child(
+          div()
+            .flex()
+            .gap(px(8.0))
+            .items_center()
+            .ml_auto()
+            .child(step("previous-interface", "Previous interface", "◀", -1))
+            .child(
+              div()
+                .min_w(px(80.0))
+                .text_center()
+                .text_color(palette.strong)
+                .child(interface.name().clone()),
+            )
+            .child(step("next-interface", "Next interface", "▶", 1)),
+        ),
+      )
+      .child(
+        div()
+          .flex()
+          .flex_col()
+          .gap(px(16.0))
+          .px(px(20.0))
+          .py(px(16.0))
+          .child(
+            div()
+              .flex()
+              .flex_wrap()
+              .gap_x(px(32.0))
+              .gap_y(px(8.0))
+              .child(rate("↓ down", interface.download()))
+              .child(rate("↑ up", interface.upload())),
+          )
+          .child(self.live_chart(lines))
+          .child(
+            div()
+              .flex()
+              .flex_wrap()
+              .child(div().text_color(palette.muted).child("Solid is down, dashed is up. "))
+              .child(arrows(&scale, palette.muted)),
+          )
+          .child(
+            div()
+              .flex()
+              .flex_wrap()
+              .gap_x(px(16.0))
+              .gap_y(px(8.0))
+              .items_center()
+              .child(arrows(&totals, palette.text))
+              .child(
+                button("reset-totals", "Reset totals", palette)
+                  .ml_auto()
+                  .on_click(cx.listener(move |this, _, _, cx| {
+                    let host = this.hosts.iter().find(|host| *host.host().name() == name);
+                    let baseline = host.map(|host| Baseline {
+                      at: mako_model::now(),
+                      totals: host.totals().clone(),
+                    });
+                    if let Some(baseline) = baseline {
+                      this.host_screen.baselines.insert(name.clone(), baseline);
+                    }
+                    cx.notify();
+                  }))
+                  .text_size(px(18.0))
+                  .child("Reset totals")
+                  .test_support(),
+              ),
+          ),
+      )
+  }
+
+  fn panel_toggles(&self, snapshot: Option<&Snapshot>, cx: &Context<Self>) -> Div {
+    let palette = &self.palette;
+    let tasks = match snapshot.map(Snapshot::tasks) {
+      Some(Tasks::Apps(_)) => "Apps",
+      _ => "Processes",
+    };
+    let names = ["CPU", "GPU", "Memory", storage_title(snapshot), "Network", tasks];
+    let saved = self.settings.saved_presets();
+    let has_room = saved < SAVED_PRESETS;
+    let save = match saved {
+      0 => "+ Preset".to_owned(),
+      SAVED_PRESETS.. => format!("Presets full ({SAVED_PRESETS} of {SAVED_PRESETS})"),
+      saved => format!("+ Preset ({saved} of {SAVED_PRESETS})"),
+    };
+    div()
+      .flex()
+      .flex_wrap()
+      .gap(px(6.0))
+      .ml_auto()
+      .children(
+        Panel::ALL
+          .into_iter()
+          .zip(names)
+          .enumerate()
+          .map(|(index, (panel, name))| {
+            let is_open = self.host_screen.panels.contains(&panel);
+            let label = format!("{} {name}", index + 1);
+            button(("panel", index), label.clone(), palette)
+              .aria_toggled(toggled(is_open))
+              .on_click(cx.listener(move |this, _, _, cx| {
+                this.host_screen.toggle(panel);
+                cx.notify();
+              }))
+              .px(px(12.0))
+              .text_size(px(18.0))
+              .map(|toggle| {
+                if is_open {
+                  toggle.bg(palette.wash).text_color(palette.accent_ink)
+                } else {
+                  toggle.bg(palette.ground).text_color(palette.muted)
+                }
+              })
+              .child(label)
+              .test_support()
+          }),
+      )
+      .child(
+        button("save-preset", "Save the panels shown now as a preset", palette)
+          .border_dashed()
+          .px(px(12.0))
+          .text_size(px(18.0))
+          .when(!has_room, |button| button.cursor_default().opacity(0.4))
+          .when(has_room, |button| {
+            button.on_click(cx.listener(|this, _, window, cx| {
+              let panels = this.settings.arranged(&this.host_screen.panels);
+              this.change_settings(|settings| settings.with_saved_preset(&panels), window, cx);
+            }))
+          })
+          .child(save)
+          .test_support(),
+      )
+  }
+
+  fn panels(&self, host: &HostState, snapshot: &Snapshot, window: &Window, cx: &Context<Self>) -> Div {
+    let available = f32::from(window.viewport_size().width).min(1360.0) - 48.0;
+    let columns = if available >= 904.0 { 2 } else { 1 };
+    let width = (available - 24.0 * (columns - 1) as f32) / columns as f32;
+    let mut rows: Vec<Vec<AnyElement>> = Vec::new();
+    // The tasks take a row of their own. The rest go side by side.
+    let mut has_room = false;
+    for open in self.settings.arranged(&self.host_screen.panels) {
+      let panel = match open {
+        Panel::Cpu => self.cpu_panel(host, snapshot, width, cx),
+        Panel::Gpu => self.gpu_panel(host, snapshot),
+        Panel::Memory => self.memory_panel(host, snapshot),
+        Panel::Network => self.network_panel(host, snapshot, cx),
+        Panel::Storage => self.storage_panel(host, snapshot),
+        Panel::Tasks => {
+          rows.push(vec![self.task_panel(host, snapshot, cx).w_full().into_any_element()]);
+          has_room = false;
+          continue;
+        }
+      };
+      let panel = panel.w(px(width)).into_any_element();
+      match rows.last_mut().filter(|row| has_room && row.len() < columns) {
+        Some(row) => row.push(panel),
+        None => rows.push(vec![panel]),
+      }
+      has_room = true;
+    }
+    div().flex().flex_col().gap(px(24.0)).children(
+      rows
+        .into_iter()
+        .map(|row| div().flex().gap(px(24.0)).items_start().children(row)),
+    )
+  }
+
+  fn reading(&self, text: String) -> Div {
+    div()
+      .min_w(px(56.0))
+      .text_color(self.palette.strong)
+      .text_right()
+      .text_size(px(26.0))
+      .child(text)
+  }
+
+  fn size(&self, bytes: u64) -> String {
+    format::size(bytes as f64, self.settings.units())
+  }
+
+  fn step_interface(&mut self, by: isize) {
+    let Screen::Host(name) = &self.screen else {
+      return;
+    };
+    let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) else {
+      return;
+    };
+    let Some(interfaces) = host.snapshot().as_ref().map(Snapshot::interfaces) else {
+      return;
+    };
+    let Some(shown) = self.interface(host, interfaces) else {
+      return;
+    };
+    let at = interfaces.iter().position(|interface| interface.name() == shown.name());
+    let next = (at.unwrap_or_default() as isize + by).rem_euclid(interfaces.len() as isize);
+    let next = interfaces[next as usize].name().clone();
+    if let Err(error) = self.monitor.set_interface(name, next.clone()) {
+      log::warn!("cannot remember the interface of {name}: {error}");
+    }
+    self.host_screen.interfaces.insert(name.clone(), next);
+  }
+
+  fn storage_panel(&self, host: &HostState, snapshot: &Snapshot) -> Div {
+    let palette = &self.palette;
+    let rates = snapshot.disk_read().zip(snapshot.disk_write()).map(|(read, write)| {
+      let highest = host
+        .samples()
+        .iter()
+        .flat_map(|sample| [sample.disk_read(), sample.disk_write()])
+        .flatten()
+        .fold(0.0, f64::max);
+      let (top, scale) = match self.settings.disk_scale() {
+        DiskScale::Auto => (format::ceiling(highest, 1e6), "auto"),
+        DiskScale::Fixed => (DISK_TOP, "fixed"),
+      };
+      let reads = host.samples().iter().map(|sample| (sample.at(), sample.disk_read()));
+      let writes = host.samples().iter().map(|sample| (sample.at(), sample.disk_write()));
+      let lines = vec![
+        self.live_line(reads, top, palette.gem(host.host().color())),
+        self.live_line(writes, top, palette.muted).dashed(),
+      ];
+      let rate = |label: &'static str, bytes: f64| {
+        div()
+          .flex()
+          .gap(px(8.0))
+          .items_baseline()
+          .child(div().text_color(palette.muted).child(label))
+          .child(
+            div()
+              .text_color(palette.strong)
+              .text_size(px(26.0))
+              .child(format::rate(bytes)),
+          )
+      };
+      div()
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        .child(
+          div()
+            .flex()
+            .flex_wrap()
+            .gap_x(px(32.0))
+            .gap_y(px(8.0))
+            .child(rate("read", read))
+            .child(rate("write", write)),
+        )
+        .child(self.live_chart(lines))
+        .child(div().text_color(palette.muted).child(format!(
+          "Solid is read, dashed is write. Top of graph: {} ({scale})",
+          format::rate(top)
+        )))
+    });
+    let volumes = snapshot.volumes().iter().map(|volume| {
+      let percent = volume.percent();
+      let text = format!("{percent:.0}% of {}", self.size(volume.total()));
+      meter(volume.name().clone(), percent, text, palette)
+    });
+    panel(palette)
+      .child(panel_header(palette).child(panel_title(
+        Some(icon::metric(Metric::Disk)),
+        storage_title(Some(snapshot)),
+        palette,
+      )))
+      .child(
+        div()
+          .flex()
+          .flex_col()
+          .gap(px(16.0))
+          .px(px(20.0))
+          .py(px(16.0))
+          .children(rates)
+          .child(div().flex().flex_col().gap(px(6.0)).children(volumes)),
+      )
+  }
+
+  /// A few joined buttons, of which one is on.
+  fn switch<T: Copy + PartialEq + 'static>(
+    &self,
+    label: &'static str,
+    now: T,
+    choices: &[(&'static str, T)],
+    set: impl Fn(&mut Self, T) + Clone + 'static,
+    cx: &Context<Self>,
+  ) -> Div {
+    let palette = &self.palette;
+    div()
+      .border_2()
+      .border_color(palette.line)
+      .flex()
+      .flex_none()
+      .children(choices.iter().enumerate().map(|(index, (name, value))| {
+        let (set, value) = (set.clone(), *value);
+        let id = SharedString::from(format!("{label}: {name}"));
+        segment(id, *name, value == now, index + 1 == choices.len(), palette)
+          .on_click(cx.listener(move |this, _, _, cx| {
+            set(this, value);
+            cx.notify();
+          }))
+          .px(px(12.0))
+          .text_size(px(18.0))
+          .test_support()
+      }))
+  }
+
+  /// A task's CPU in the unit the user chose. Hosts report it as a share of the whole host.
+  fn task_cpu(&self, percent: f64, host: &str) -> String {
+    format!("{:.1}%", percent * self.task_cpu_factor(host))
+  }
+
+  fn task_cpu_factor(&self, host: &str) -> f64 {
+    let host = self.hosts.iter().find(|state| state.host().name() == host);
+    let cores = host.and_then(|host| host.snapshot().as_ref()).map(Snapshot::core_count);
+    match cores {
+      Some(cores) if self.host_screen.cpu_of_core => cores.max(1) as f64,
+      _ => 1.0,
+    }
+  }
+
+  fn task_panel(&self, host: &HostState, snapshot: &Snapshot, cx: &Context<Self>) -> Div {
+    let palette = &self.palette;
+    let screen = &self.host_screen;
+    let name = host.host().name();
+    let tasks = snapshot.tasks();
+    let total = snapshot.memory().total();
+    let containers = snapshot.containers().as_ref();
+    let containers_shown = containers.filter(|_| screen.showing_containers.contains(name));
+    let apps = match (containers_shown, tasks) {
+      (Some(containers), _) => containers.as_slice(),
+      (None, Tasks::Apps(apps)) => apps.as_slice(),
+      (None, Tasks::Processes(_)) => &[],
+    };
+    let details = screen
+      .details
+      .get(name)
+      .and_then(|chosen| apps.iter().find(|app| app.name() == chosen));
+    let filter = screen.filter.read(cx).value().to_lowercase();
+    let (title, second, last, mut rows) = match tasks {
+      _ if containers_shown.is_some() => (
+        "Containers",
+        "State",
+        "Description",
+        apps.iter().map(|app| self.app_row(app)).collect::<Vec<_>>(),
+      ),
+      Tasks::Apps(apps) => (
+        "Apps",
+        "State",
+        "Version",
+        apps.iter().map(|app| self.app_row(app)).collect::<Vec<_>>(),
+      ),
+      Tasks::Processes(processes) => ("Processes", "PID", "User", processes.iter().map(process_row).collect()),
+    };
+    let updates = rows
+      .iter()
+      .filter_map(|row| row.flags.as_ref())
+      .filter(|app| app.update().is_some())
+      .count();
+    let actions = rows
+      .iter()
+      .filter_map(|row| row.flags.as_ref())
+      .filter(|app| app.action_required())
+      .count();
+    rows.retain(|row| filter.is_empty() || row.name.to_lowercase().contains(&filter));
+    rows.sort_by(|left, right| {
+      let order = match screen.sort {
+        TaskSort::Cpu => left.cpu.total_cmp(&right.cpu),
+        TaskSort::Memory => left.memory.cmp(&right.memory),
+      };
+      let order = if screen.descending { order.reverse() } else { order };
+      order.then_with(|| left.name.cmp(&right.name))
+    });
+    let limit = match tasks {
+      Tasks::Apps(_) => rows.len(),
+      Tasks::Processes(_) => TASK_ROWS,
+    };
+    rows.truncate(limit);
+    let capped = matches!(tasks, Tasks::Processes(_)) && rows.len() == limit;
+    let shown = rows.len().to_string();
+    let flag = |symbol, text: String, color| {
+      div()
+        .flex()
+        .gap(px(8.0))
+        .items_center()
+        .text_color(color)
+        .child(icon(symbol, color))
+        .child(text)
+    };
+    let sorter = |label: &'static str, sort: TaskSort| {
+      let arrow = (screen.sort == sort).then_some(if screen.descending { "▼" } else { "▲" });
+      let strong = palette.strong;
+      div()
+        .id(label)
+        .aria_label(format!("Sort by {label}"))
+        .cursor_pointer()
+        .flex()
+        .focus_visible(move |style| style.text_color(strong))
+        .gap(px(6.0))
+        .h(px(44.0))
+        .hover(move |style| style.text_color(strong))
+        .items_center()
+        .on_click(cx.listener(move |this, _, _, cx| {
+          this.host_screen.sort_by(sort);
+          cx.notify();
+        }))
+        .role(Role::Button)
+        .tab_index(0)
+        .child(label)
+        .children(arrow.map(|arrow| arrows(arrow, palette.accent_ink)))
+        .test_support()
+    };
+    let factor = self.task_cpu_factor(name);
+    let head = row(palette)
+      .border_t_0()
+      .text_color(palette.muted)
+      .child(cell(0.28, 20.0, 12.0).child("Name"))
+      .child(cell(0.18, 12.0, 12.0).child(second))
+      .child(cell(0.2, 12.0, 12.0).flex().child(sorter("CPU", TaskSort::Cpu)))
+      .child(
+        cell(0.16, 12.0, 12.0)
+          .flex()
+          .justify_end()
+          .child(sorter("Memory", TaskSort::Memory)),
+      )
+      .child(cell(0.18, 12.0, 20.0).text_right().child(last));
+    let is_empty = rows.is_empty();
+    panel(palette)
+      .child(
+        panel_header(palette)
+          .when(containers.is_none(), |header| {
+            header.child(heading(title, 13.0, palette))
+          })
+          .when(containers.is_some(), |header| {
+            let name = name.clone();
+            let set = move |this: &mut Self, is_shown: bool| {
+              if is_shown {
+                this.host_screen.showing_containers.insert(name.clone());
+              } else {
+                this.host_screen.showing_containers.remove(&name);
+              }
+            };
+            let choices = [("Apps", false), ("Containers", true)];
+            header.child(self.switch("List", containers_shown.is_some(), &choices, set, cx))
+          })
+          .child(count(shown, palette))
+          .when(screen.filtering, |header| {
+            header.child(
+              div()
+                .bg(palette.ground)
+                .border_2()
+                .border_color(palette.line)
+                .w(px(280.0))
+                .child(
+                  Input::new(&screen.filter)
+                    .appearance(false)
+                    .h(px(36.0))
+                    .text_size(px(19.0)),
+                ),
+            )
+          })
+          .child(
+            div()
+              .flex()
+              .flex_wrap()
+              .gap_x(px(20.0))
+              .gap_y(px(8.0))
+              .items_center()
+              .ml_auto()
+              .when(updates > 0, |flags| {
+                let text = format!("{updates} {}", if updates == 1 { "update" } else { "updates" });
+                flags.child(flag(&icon::UPDATE, text, palette.accent_ink))
+              })
+              .when(actions > 0, |flags| {
+                flags.child(flag(&icon::ACTION, format!("{actions} action required"), palette.warn))
+              })
+              .child(
+                div()
+                  .flex()
+                  .gap(px(8.0))
+                  .items_center()
+                  .child(div().text_color(palette.muted).child("CPU of"))
+                  .child(self.switch(
+                    "CPU of",
+                    screen.cpu_of_core,
+                    &[("Host", false), ("One core", true)],
+                    |this, of_core| this.host_screen.cpu_of_core = of_core,
+                    cx,
+                  )),
+              )
+              .child(
+                div()
+                  .flex()
+                  .gap(px(8.0))
+                  .items_center()
+                  .child(div().text_color(palette.muted).child("Memory as"))
+                  .child(self.switch(
+                    "Memory as",
+                    screen.memory_as_share,
+                    &[("Size", false), ("Share", true)],
+                    |this, as_share| this.host_screen.memory_as_share = as_share,
+                    cx,
+                  )),
+              ),
+          ),
+      )
+      .children(details.map(|app| self.details(name, app, total, containers_shown.is_some(), cx)))
+      .child(
+        div().id("tasks").overflow_x_scroll().restrict_scroll_to_axis().child(
+          div()
+            .min_w(px(720.0))
+            .text_size(px(19.0))
+            .w_full()
+            .child(head)
+            .children(
+              rows
+                .into_iter()
+                .enumerate()
+                .map(|(index, task)| self.task_row(index, task, name, (factor, total), cx)),
+            ),
+        ),
+      )
+      .when(is_empty, |panel| {
+        let text = if filter.is_empty() {
+          "Nothing to list."
+        } else {
+          "No name matches this filter."
+        };
+        panel.child(div().p(px(20.0)).text_color(palette.muted).child(text))
+      })
+      .when(capped, |panel| {
+        let sort = match screen.sort {
+          TaskSort::Cpu => "CPU",
+          TaskSort::Memory => "memory",
+        };
+        panel.child(
+          div()
+            .border_color(palette.grid)
+            .border_t_2()
+            .px(px(20.0))
+            .py(px(10.0))
+            .text_color(palette.muted)
+            .text_size(px(18.0))
+            .child(format!("Showing {limit} of the processes, sorted by {sort}.")),
+        )
+      })
+  }
+
+  /// One app, container or process. The scale is what its CPU is multiplied by, and all the memory of its host.
+  fn task_row(&self, index: usize, task: TaskRow, host: &str, scale: (f64, u64), cx: &Context<Self>) -> Div {
+    let palette = &self.palette;
+    let (factor, total) = scale;
+    let cpu = task.cpu * factor;
+    let memory = if self.host_screen.memory_as_share {
+      format!("{:.1}%", share(task.memory, total))
+    } else {
+      self.size(task.memory)
+    };
+    let name = div().min_w(px(0.0)).truncate().child(task.name.clone());
+    let name = if task.flags.is_some() {
+      let is_open = self.host_screen.details.get(host) == Some(&task.name);
+      let (ring, wash) = (palette.strong, palette.wash);
+      name
+        .id(("app", index))
+        .aria_label(format!("Show the details of {}", task.name))
+        .aria_toggled(toggled(is_open))
+        .border_2()
+        .border_color(if is_open { palette.accent } else { palette.panel })
+        .cursor_pointer()
+        .focus_visible(move |style| style.border_color(ring))
+        .hover(move |style| style.bg(wash))
+        .ml(px(-10.0))
+        .on_click({
+          let (host, app) = (host.to_owned(), task.name);
+          cx.listener(move |this, _, _, cx| {
+            if this.host_screen.details.get(&host) == Some(&app) {
+              this.host_screen.details.remove(&host);
+            } else {
+              this.host_screen.details.insert(host.clone(), app.clone());
+            }
+            cx.notify();
+          })
+        })
+        .px(px(8.0))
+        .py(px(4.0))
+        .role(Role::Button)
+        .tab_index(0)
+        .underline()
+        .when(is_open, |name| name.bg(wash))
+        .test_support()
+        .into_any_element()
+    } else {
+      name.into_any_element()
+    };
+    let has_update = task.flags.as_ref().is_some_and(|app| app.update().is_some());
+    let needs_action = task.flags.as_ref().is_some_and(Application::action_required);
+    row(palette)
+      .min_h(px(46.0))
+      .child(
+        cell(0.28, 20.0, 12.0)
+          .flex()
+          .gap(px(10.0))
+          .items_center()
+          .text_color(palette.strong)
+          .child(name)
+          .when(has_update, |name| name.child(icon(&icon::UPDATE, palette.accent_ink)))
+          .when(needs_action, |name| name.child(icon(&icon::ACTION, palette.warn))),
+      )
+      .child(
+        cell(0.18, 12.0, 12.0)
+          .when_some(task.color, Styled::text_color)
+          .child(task.second),
+      )
+      .child(
+        cell(0.2, 12.0, 12.0)
+          .flex()
+          .gap(px(10.0))
+          .items_center()
+          .child(bar(cpu, palette))
+          .child(div().min_w(px(52.0)).text_right().child(format!("{cpu:.1}%"))),
+      )
+      .child(cell(0.16, 12.0, 12.0).text_right().child(memory))
+      .child(
+        cell(0.18, 12.0, 20.0)
+          .flex()
+          .justify_end()
+          .overflow_hidden()
+          .child(arrows(&task.last, palette.muted)),
+      )
+  }
+
+  fn traffic(&self, bytes: f64) -> String {
+    format::traffic(bytes, self.settings.network_units())
+  }
+
+  fn usage_chart(&self, host: &HostState, metric: Metric) -> impl IntoElement + use<> {
+    let values = host.live().iter().map(|reading| (reading.at(), reading.value(metric)));
+    self.live_chart(vec![self.live_line(
+      values,
+      100.0,
+      self.palette.gem(host.host().color()),
+    )])
+  }
+}
+
+fn process_row(process: &Process) -> TaskRow {
+  TaskRow {
+    color: None,
+    cpu: process.cpu(),
+    flags: None,
+    last: process.user().clone(),
+    memory: process.memory(),
+    name: process.name().clone(),
+    second: process.pid().to_string(),
+  }
+}
+
+fn share(part: u64, whole: u64) -> f64 {
+  if whole == 0 {
+    return 0.0;
+  }
+  (part as f64 / whole as f64 * 100.0).min(100.0)
+}
+
+fn storage_title(snapshot: Option<&Snapshot>) -> &'static str {
+  match snapshot.map(Snapshot::tasks) {
+    Some(Tasks::Apps(_)) => "Pools",
+    _ => "Disks",
+  }
+}

@@ -1,0 +1,19 @@
+[package]
+description = "The readings, snapshots and wire messages every Mako crate shares."
+edition.workspace = true
+license.workspace = true
+name = "mako-model"
+publish = false
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+base64.workspace = true
+getset.workspace = true
+ring.workspace = true
+serde = { features = ["derive"], workspace = true }
+thiserror.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+serde_json.workspace = true

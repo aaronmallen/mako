@@ -1,0 +1,578 @@
+use std::{
+  path::PathBuf,
+  sync::{Arc, Mutex, MutexGuard},
+  time::Duration,
+};
+
+use mako_config::{File, Gem, Host, Keyring, Settings, SourceType};
+use mako_model::{Averager, Reading, Token};
+use mako_sources::{Event, Source};
+use mako_store::Store;
+use tokio::{runtime::Runtime, sync::mpsc, task::JoinHandle};
+
+use crate::{HostState, LIVE_WINDOW_MS, Status};
+
+const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+  #[error(transparent)]
+  Configuration(#[from] mako_config::Error),
+  #[error("{0}")]
+  Io(#[from] std::io::Error),
+  #[error(transparent)]
+  Store(#[from] mako_store::Error),
+  #[error("{0}")]
+  Token(String),
+}
+
+/// Watches the hosts in the settings until it is dropped.
+///
+/// Its methods read and write files, the database and the keyring, so a window calls all but `hosts` and `settings`
+/// from a background thread.
+pub struct Monitor {
+  file: File,
+  runtime: Runtime,
+  settings: Arc<Mutex<Settings>>,
+  store: Arc<Store>,
+  watches: Mutex<Vec<Watch>>,
+}
+
+impl Monitor {
+  pub fn add_host(&self, host: Host, token: &str) -> Result<(), Error> {
+    self.settings().with_host(host.clone())?;
+    let token = token.trim();
+    check_token(&host, token)?;
+    self.store.forget(host.name())?;
+    if host.source().needs_token() {
+      Keyring::save(&host, token)?;
+    }
+    let name = host.name().clone();
+    let settings = self
+      .commit(|settings| settings.with_host(host.clone()))
+      .inspect_err(|_| forget_token(&host))?;
+    if let Some(host) = settings.hosts().iter().find(|host| *host.name() == name) {
+      let watch = self.watch(host.clone())?;
+      self.watches().push(watch);
+    }
+    Ok(())
+  }
+
+  /// Changes a host in place. An empty token keeps the saved one, and a new name keeps the history.
+  pub fn edit_host(&self, name: &str, host: Host, token: &str) -> Result<(), Error> {
+    let before = self.settings();
+    let after = before.clone().with_changed_host(name, host.clone())?;
+    let find = |settings: &Settings, name: &str| settings.hosts().iter().find(|host| host.name() == name).cloned();
+    let (Some(old), Some(new)) = (find(&before, name), find(&after, host.name())) else {
+      return Ok(());
+    };
+    let token = token.trim();
+    let connects_alike = old.source() == new.source() && old.address() == new.address();
+    if connects_alike && old.name() == new.name() && token.is_empty() {
+      self.commit(|settings| settings.with_changed_host(name, new.clone()))?;
+      self.show_changes(&[new]);
+      return Ok(());
+    }
+    let is_new_entry = old.name() != new.name() || old.address() != new.address();
+    if new.source().needs_token() {
+      let kept = if token.is_empty() && old.source() == new.source() {
+        Keyring::load(&old)?
+      } else {
+        None
+      };
+      let token = kept.as_ref().map_or(token, |kept| kept.as_str());
+      check_token(&new, token)?;
+      Keyring::save(&new, token)?;
+    }
+    self
+      .commit(|settings| settings.with_changed_host(name, new.clone()))
+      .inspect_err(|_| {
+        if is_new_entry {
+          forget_token(&new);
+        }
+      })?;
+    if is_new_entry || !new.source().needs_token() {
+      forget_token(&old);
+    }
+    self.stop_watch(name);
+    if old.name() != new.name() {
+      self.store.rename(old.name(), new.name())?;
+    }
+    if !connects_alike {
+      self.store.distrust(new.name())?;
+    }
+    self.replace_watch(name, new)
+  }
+
+  pub fn history(&self, host: &str, from: i64, to: i64, points: i64) -> Result<Vec<Reading>, Error> {
+    Ok(self.store.history(host, from, to, points)?)
+  }
+
+  pub fn hosts(&self) -> Vec<HostState> {
+    self.watches().iter().map(|watch| lock(&watch.state).clone()).collect()
+  }
+
+  /// Moves a host up or down the list that every screen follows.
+  pub fn move_host(&self, name: &str, by: isize) -> Result<(), Error> {
+    let settings = self.commit(|settings| Ok(settings.with_moved_host(name, by)))?;
+    self.watches().sort_by_key(|watch| {
+      let state = lock(&watch.state);
+      settings
+        .hosts()
+        .iter()
+        .position(|host| host.name() == state.host().name())
+    });
+    Ok(())
+  }
+
+  pub fn open(config: Option<PathBuf>, history: Option<PathBuf>) -> Result<Self, Error> {
+    let file = File::new(config)?;
+    let settings = file.load()?;
+    let history = match history {
+      Some(path) => path,
+      None => dir_spec::data_home()
+        .ok_or(mako_config::Error::XdgDirNotFound("data"))?
+        .join("mako/history.db"),
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+      .enable_all()
+      .worker_threads(2)
+      .build()?;
+    let monitor = Self {
+      file,
+      runtime,
+      store: Arc::new(Store::open(&history)?),
+      watches: Mutex::new(Vec::new()),
+      settings: Arc::new(Mutex::new(settings.clone())),
+    };
+    for host in settings.hosts() {
+      let watch = monitor.watch(host.clone())?;
+      monitor.watches().push(watch);
+    }
+    monitor.start_pruning();
+    Ok(monitor)
+  }
+
+  pub fn remove_host(&self, name: &str) -> Result<(), Error> {
+    self.commit(|settings| Ok(settings.without_host(name)))?;
+    let removed: Vec<Watch> = self
+      .watches()
+      .extract_if(.., |watch| lock(&watch.state).host().name() == name)
+      .collect();
+    for watch in removed {
+      self.stop(watch.task);
+      let host = lock(&watch.state).host().clone();
+      forget_token(&host);
+      self.store.forget(name)?;
+    }
+    Ok(())
+  }
+
+  /// Stops or restarts every watch, for a window that should not collect while it is hidden.
+  pub fn set_collecting(&self, collecting: bool) {
+    let mut watches = self.watches();
+    for watch in watches.iter_mut() {
+      if collecting && watch.task.is_none() {
+        let host = lock(&watch.state).host().clone();
+        watch.task = Some(self.spawn(host, watch.state.clone()));
+      } else if !collecting {
+        self.stop(watch.task.take());
+      }
+    }
+  }
+
+  pub fn set_color(&self, name: &str, color: Gem) -> Result<(), Error> {
+    self.change_host(name, |host| host.with_color(color))
+  }
+
+  /// Remembers which network interface the view of a host shows.
+  pub fn set_interface(&self, name: &str, interface: String) -> Result<(), Error> {
+    self.change_host(name, |host| host.with_interface(Some(interface)))
+  }
+
+  pub fn settings(&self) -> Settings {
+    lock(&self.settings).clone()
+  }
+
+  /// Trusts the certificate that a TrueNAS host shows now, and connects to it again. An agent has a new token whenever
+  /// it has a new certificate, so there the user pastes that token.
+  pub fn trust_certificate(&self, name: &str) -> Result<(), Error> {
+    let host = self.watches().iter().find_map(|watch| {
+      let state = lock(&watch.state);
+      match state.status() {
+        Status::CertificateChanged {
+          presented, ..
+        } if state.host().name() == name && state.host().source() == SourceType::TrueNas => {
+          Some((state.host().clone(), presented.clone()))
+        }
+        _ => None,
+      }
+    });
+    let Some((host, presented)) = host else {
+      return Ok(());
+    };
+    self.stop_watch(name);
+    self.store.trust(name, &presented)?;
+    self.replace_watch(name, host)
+  }
+
+  pub fn update_settings(&self, change: impl FnOnce(Settings) -> Settings) -> Result<Settings, Error> {
+    self.commit(|settings| Ok(change(settings)))
+  }
+
+  /// Changes how a host is shown, without a new connection.
+  fn change_host(&self, name: &str, change: impl FnOnce(Host) -> Host) -> Result<(), Error> {
+    let settings = self.commit(|settings| {
+      let host = settings.hosts().iter().find(|host| host.name() == name).cloned();
+      match host {
+        Some(host) => settings.with_changed_host(name, change(host)),
+        None => Ok(settings),
+      }
+    })?;
+    self.show_changes(settings.hosts());
+    Ok(())
+  }
+
+  /// Saves one change to the settings, with no other change between reading and writing them.
+  fn commit(&self, change: impl FnOnce(Settings) -> Result<Settings, mako_config::Error>) -> Result<Settings, Error> {
+    let mut settings = lock(&self.settings);
+    let after = change(settings.clone())?;
+    self.file.save(&settings, &after)?;
+    *settings = after.clone();
+    Ok(after)
+  }
+
+  /// Watches a host in the place of the one that had this name.
+  fn replace_watch(&self, name: &str, host: Host) -> Result<(), Error> {
+    let watch = self.watch(host)?;
+    let mut watches = self.watches();
+    if let Some(old) = watches
+      .iter_mut()
+      .find(|watch| lock(&watch.state).host().name() == name)
+    {
+      *old = watch;
+    }
+    Ok(())
+  }
+
+  /// Hands hosts whose color or description changed to their watches, which keep their connections.
+  fn show_changes(&self, hosts: &[Host]) {
+    for watch in self.watches().iter() {
+      let mut state = lock(&watch.state);
+      if let Some(host) = hosts.iter().find(|host| host.name() == state.host().name()) {
+        state.host = host.clone();
+      }
+    }
+  }
+
+  fn spawn(&self, host: Host, state: Arc<Mutex<HostState>>) -> JoinHandle<()> {
+    let store = self.store.clone();
+    self.runtime.spawn(async move {
+      let name = host.name().clone();
+      let credentials = host.clone();
+      let saved = store.clone();
+      let loaded = tokio::task::spawn_blocking(move || {
+        let token = if credentials.source().needs_token() {
+          Keyring::load(&credentials)?
+        } else {
+          None
+        };
+        let certificate = saved.certificate(credentials.name())?;
+        let latest = saved.latest(credentials.name())?;
+        Ok::<_, Error>((token, certificate, latest))
+      })
+      .await;
+      let (token, certificate, latest) = match loaded {
+        Ok(Ok(loaded)) => loaded,
+        Ok(Err(error)) => {
+          log::error!("{name}: {error}");
+          lock(&state).apply(&Event::Disconnected {
+            reason: error.to_string(),
+            retrying: false,
+          });
+          return;
+        }
+        Err(error) => {
+          log::error!("{name}: {error}");
+          return;
+        }
+      };
+      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let source = Source::new(host)
+        .with_certificate(certificate)
+        .with_latest(latest)
+        .with_token(token);
+      let mut averager = Averager::default();
+      let ingest = async {
+        while let Some(event) = receiver.recv().await {
+          lock(&state).apply(&event);
+          let saved = match event {
+            Event::Connected(_) => Ok(()),
+            Event::CertificateChanged {
+              ..
+            }
+            | Event::Disconnected {
+              ..
+            } => record(&store, &name, averager.flush().as_slice()),
+            Event::History(readings) => record(&store, &name, &readings),
+            Event::Snapshot(snapshot) => record(&store, &name, averager.push(snapshot.reading()).as_slice()),
+            Event::Trusted(certificate) => tokio::task::block_in_place(|| store.trust(&name, &certificate)),
+          };
+          if let Err(error) = saved {
+            log::error!("{name}: {error}");
+          }
+        }
+      };
+      tokio::join!(source.run(sender), ingest);
+    })
+  }
+
+  fn start_pruning(&self) {
+    let (settings, store) = (self.settings.clone(), self.store.clone());
+    self.runtime.spawn(async move {
+      let mut timer = tokio::time::interval(PRUNE_EVERY);
+      loop {
+        timer.tick().await;
+        let keep = Duration::from_secs(lock(&settings).history().days() as u64 * 24 * 60 * 60);
+        if let Err(error) = tokio::task::block_in_place(|| store.prune(mako_model::now(), keep)) {
+          log::error!("cannot drop old history: {error}");
+        }
+      }
+    });
+  }
+
+  fn stop(&self, task: Option<JoinHandle<()>>) {
+    if let Some(task) = task {
+      task.abort();
+      let _ = self.runtime.block_on(task);
+    }
+  }
+
+  fn stop_watch(&self, name: &str) {
+    let task = self
+      .watches()
+      .iter_mut()
+      .find(|watch| lock(&watch.state).host().name() == name)
+      .and_then(|watch| watch.task.take());
+    self.stop(task);
+  }
+
+  fn watch(&self, host: Host) -> Result<Watch, Error> {
+    let now = mako_model::now();
+    let recent = self.store.history(host.name(), now - LIVE_WINDOW_MS, now, 12)?;
+    let last_seen = self.store.latest(host.name())?;
+    let state = Arc::new(Mutex::new(HostState::new(host.clone(), last_seen, recent)));
+    Ok(Watch {
+      task: Some(self.spawn(host, state.clone())),
+      state,
+    })
+  }
+
+  fn watches(&self) -> MutexGuard<'_, Vec<Watch>> {
+    lock(&self.watches)
+  }
+}
+
+struct Watch {
+  state: Arc<Mutex<HostState>>,
+  task: Option<JoinHandle<()>>,
+}
+
+fn check_token(host: &Host, token: &str) -> Result<(), Error> {
+  match host.source() {
+    SourceType::Agent => match token.parse::<Token>() {
+      Ok(_) => Ok(()),
+      Err(error) => Err(Error::Token(error.to_string())),
+    },
+    SourceType::TrueNas if token.is_empty() => Err(Error::Token("Paste the API token first.".into())),
+    SourceType::Local | SourceType::Ssh | SourceType::TrueNas => Ok(()),
+  }
+}
+
+fn forget_token(host: &Host) {
+  if host.source().needs_token()
+    && let Err(error) = Keyring::delete(host)
+  {
+    log::warn!("{}: the token is still in the keyring: {error}", host.name());
+  }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+  mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn record(store: &Store, host: &str, readings: &[Reading]) -> Result<(), mako_store::Error> {
+  if readings.is_empty() {
+    return Ok(());
+  }
+  tokio::task::block_in_place(|| store.record(host, readings))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod monitor {
+    use super::*;
+
+    fn open(folder: &tempfile::TempDir) -> Monitor {
+      Monitor::open(
+        Some(folder.path().join("config.toml")),
+        Some(folder.path().join("history.db")),
+      )
+      .unwrap()
+    }
+
+    mod add_host {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_refuses_a_bad_agent_token_before_it_saves_anything() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        let host = Host::new("box", "box.lan", SourceType::Agent).unwrap();
+        let error = monitor.add_host(host, "nonsense").unwrap_err().to_string();
+        assert!(error.contains("mako-agent token"), "{error}");
+        assert!(monitor.hosts().is_empty());
+        assert!(!folder.path().join("config.toml").exists());
+      }
+
+      #[test]
+      fn it_survives_a_restart_until_the_host_is_removed() {
+        let folder = tempfile::tempdir().unwrap();
+        let host = Host::new("pi", "127.0.0.1:1", SourceType::Ssh).unwrap();
+        open(&folder).add_host(host.clone(), "").unwrap();
+        let monitor = open(&folder);
+        assert_eq!(monitor.hosts()[0].host(), &host.clone().with_color(Gem::Blue));
+        assert!(monitor.add_host(host, "").is_err());
+        monitor.remove_host("pi").unwrap();
+        drop(monitor);
+        assert!(open(&folder).hosts().is_empty());
+      }
+    }
+
+    mod edit_host {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_renames_a_host_in_place_and_keeps_its_history() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        for name in ["pi", "nas"] {
+          let host = Host::new(name, "127.0.0.1:1", SourceType::Ssh).unwrap();
+          monitor.add_host(host, "").unwrap();
+        }
+        let at = mako_model::now();
+        monitor
+          .store
+          .record("pi", &[Reading::default().with_at(at).with_cpu(Some(5.0))])
+          .unwrap();
+        let berry = Host::new("berry", "127.0.0.1:2", SourceType::Ssh).unwrap();
+        monitor.edit_host("pi", berry, "").unwrap();
+        let hosts = monitor.hosts();
+        assert_eq!(hosts[0].host().name(), "berry");
+        assert_eq!(hosts[0].host().color(), Gem::Blue);
+        assert_eq!(hosts[0].last_seen(), Some(at));
+        let taken = Host::new("nas", "127.0.0.1:2", SourceType::Ssh).unwrap();
+        assert!(monitor.edit_host("berry", taken, "").is_err());
+        assert_eq!(monitor.hosts().len(), 2);
+      }
+
+      #[test]
+      fn it_keeps_the_connection_when_only_the_looks_change() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        let host = Host::new("desk", "", SourceType::Local).unwrap();
+        monitor.add_host(host.clone(), "").unwrap();
+        let task = monitor.watches()[0].task.as_ref().unwrap().id();
+        monitor
+          .edit_host("desk", host.with_description("Mine".into()), "")
+          .unwrap();
+        monitor.set_color("desk", Gem::Teal).unwrap();
+        assert_eq!(monitor.watches()[0].task.as_ref().unwrap().id(), task);
+        let shown = monitor.hosts()[0].host().clone();
+        assert_eq!((shown.description().as_str(), shown.color()), ("Mine", Gem::Teal));
+        assert_eq!(monitor.settings().hosts(), [shown]);
+      }
+    }
+
+    mod move_host {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_reorders_the_hosts_and_remembers_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        for name in ["a", "b", "c"] {
+          let host = Host::new(name, "127.0.0.1:1", SourceType::Ssh).unwrap();
+          monitor.add_host(host, "").unwrap();
+        }
+        monitor.move_host("c", -1).unwrap();
+        let order = |monitor: &Monitor| {
+          monitor
+            .hosts()
+            .iter()
+            .map(|host| host.host().name().clone())
+            .collect::<String>()
+        };
+        assert_eq!(order(&monitor), "acb");
+        drop(monitor);
+        assert_eq!(order(&open(&folder)), "acb");
+      }
+    }
+
+    mod trust_certificate {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_trusts_what_a_truenas_host_shows_and_connects_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        let changed = Event::CertificateChanged {
+          known: "old".into(),
+          presented: "new".into(),
+        };
+        for (name, source, trusted) in [
+          ("nas", SourceType::TrueNas, Some("new")),
+          ("box", SourceType::Agent, None),
+        ] {
+          let host = Host::new(name, "127.0.0.1:1", source).unwrap();
+          let state = Arc::new(Mutex::new(HostState::new(host, None, Vec::new())));
+          lock(&state).apply(&changed);
+          monitor.watches().push(Watch {
+            state,
+            task: None,
+          });
+          monitor.trust_certificate(name).unwrap();
+          assert_eq!(monitor.store.certificate(name).unwrap().as_deref(), trusted);
+        }
+        let watches = monitor.watches();
+        assert!(watches[0].task.is_some() && watches[1].task.is_none());
+      }
+    }
+
+    mod set_collecting {
+      use super::*;
+
+      #[test]
+      fn it_stops_and_restarts_every_watch() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        let host = Host::new("pi", "127.0.0.1:1", SourceType::Ssh).unwrap();
+        monitor.add_host(host, "").unwrap();
+        monitor.set_collecting(false);
+        assert!(monitor.watches()[0].task.is_none());
+        monitor.set_collecting(true);
+        assert!(monitor.watches()[0].task.is_some());
+      }
+    }
+  }
+}

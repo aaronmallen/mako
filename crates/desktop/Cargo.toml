@@ -1,0 +1,71 @@
+[package]
+description = "A desktop app that shows the CPU, GPU, memory, disk, network and load of every host in a home lab."
+edition.workspace = true
+license.workspace = true
+name = "mako"
+publish = false
+repository.workspace = true
+version.workspace = true
+
+[package.metadata.packager]
+authors = ["Aaron Allen <hello@aaronmallen.me>"]
+category = "Utility"
+homepage = "https://aaronmallen.dev/aaron/mako"
+icons = [
+  "assets/icons/32x32.png",
+  "assets/icons/128x128.png",
+  "assets/icons/256x256.png",
+  "assets/icons/512x512.png",
+  "assets/icons/icon.icns",
+  "assets/icons/icon.ico",
+]
+identifier = "dev.aaronmallen.mako"
+product-name = "Mako"
+resources = [
+  "../../LICENSE",
+  "assets/fonts/PressStart2P-OFL.txt",
+  "assets/fonts/VT323-OFL.txt",
+]
+
+[package.metadata.packager.appimage]
+libs = [
+  "libEGL.so.1",
+  "libGL.so.1",
+  "libGLX.so.0",
+  "libGLdispatch.so.0",
+  "libvulkan.so.1",
+]
+
+# Debian and Arch each have a notification daemon named mako, so the packages take another name.
+[package.metadata.packager.deb]
+depends = ["libvulkan1", "libxcb1", "libxkbcommon-x11-0", "libxkbcommon0"]
+package-name = "mako-desktop"
+
+[package.metadata.packager.macos]
+# An ad hoc signature. macOS calls an app with none damaged and will not offer to open it.
+signing-identity = "-"
+
+[package.metadata.packager.pacman]
+conflicts = ["mako"]
+depends = ["libxcb", "libxkbcommon", "libxkbcommon-x11", "vulkan-icd-loader"]
+
+[dependencies]
+chrono = { features = ["clock"], workspace = true }
+clap = { features = ["derive"], workspace = true }
+dir_spec.workspace = true
+gpui-kit.workspace = true
+image.workspace = true
+log = { features = ["std"], workspace = true }
+mako-config.workspace = true
+mako-model.workspace = true
+mako-monitor.workspace = true
+mako-updater.workspace = true
+
+[build-dependencies]
+winresource.workspace = true
+
+[dev-dependencies]
+gpui-kit = { features = ["test-support"], workspace = true }
+mako-sources.workspace = true
+pretty_assertions.workspace = true
+tempfile.workspace = true

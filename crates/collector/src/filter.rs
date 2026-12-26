@@ -1,0 +1,127 @@
+use mako_model::{Interface, Volume};
+
+pub fn interfaces(all: Vec<Interface>) -> Vec<Interface> {
+  let (physical, rest): (Vec<_>, Vec<_>) = all
+    .into_iter()
+    .filter(|interface| !is_loopback(interface.name()))
+    .partition(|interface| !is_virtual(interface.name()));
+  let mut kept = if physical.is_empty() { rest } else { physical };
+  kept.sort_by(|left, right| left.name().cmp(right.name()));
+  kept
+}
+
+pub fn is_storage(filesystem: &str, mount: &str) -> bool {
+  let pseudo = [
+    "autofs", "cifs", "devfs", "devtmpfs", "efivarfs", "fuse.", "nfs", "none", "nullfs", "overlay", "ramfs", "smb",
+    "squashfs", "tmpfs",
+  ];
+  let system = [
+    "/System/Volumes/",
+    "/boot",
+    "/dev",
+    "/efi",
+    "/private/var/vm",
+    "/run",
+    "/snap/",
+    "/var/lib/docker/",
+    "/var/lib/kubelet/",
+  ];
+  let hidden = system.iter().any(|prefix| mount.starts_with(prefix)) && mount != "/System/Volumes/Data";
+  !hidden && !pseudo.iter().any(|prefix| filesystem.starts_with(prefix))
+}
+
+pub fn volumes(mut all: Vec<Volume>) -> Vec<Volume> {
+  all.retain(|volume| volume.total() > 0);
+  all.sort_by_key(|volume| (volume.name().len(), volume.name().clone()));
+  let mut kept: Vec<Volume> = Vec::new();
+  for volume in all {
+    if !kept
+      .iter()
+      .any(|other| other.total() == volume.total() && other.used() == volume.used())
+    {
+      kept.push(volume);
+    }
+  }
+  kept
+}
+
+fn is_loopback(name: &str) -> bool {
+  name == "lo" || name == "lo0" || name.starts_with("Loopback")
+}
+
+fn is_virtual(name: &str) -> bool {
+  [
+    "anpi",
+    "ap1",
+    "awdl",
+    "bond",
+    "br-",
+    "bridge",
+    "cali",
+    "cni",
+    "docker",
+    "dummy",
+    "flannel",
+    "gif",
+    "llw",
+    "podman",
+    "stf",
+    "tailscale",
+    "tap",
+    "tun",
+    "utun",
+    "vEthernet",
+    "veth",
+    "virbr",
+    "vmenet",
+    "vnet",
+    "wg",
+    "zt",
+  ]
+  .iter()
+  .any(|prefix| name.starts_with(prefix))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod interfaces {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn names(names: &[&str]) -> Vec<String> {
+      super::super::interfaces(names.iter().map(|name| Interface::new(*name, 0.0, 0.0)).collect())
+        .iter()
+        .map(|interface| interface.name().clone())
+        .collect()
+    }
+
+    #[test]
+    fn it_drops_bridges_and_tunnels_that_would_count_traffic_twice() {
+      assert_eq!(names(&["veth1", "eth0", "docker0", "lo", "tailscale0"]), ["eth0"]);
+    }
+
+    #[test]
+    fn it_keeps_virtual_interfaces_when_a_host_has_no_others() {
+      assert_eq!(names(&["lo", "wg0"]), ["wg0"]);
+    }
+  }
+
+  mod volumes {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_counts_one_filesystem_mounted_many_times_once() {
+      let kept = super::super::volumes(vec![
+        Volume::new("/home", 40, 100),
+        Volume::new("/", 40, 100),
+        Volume::new("/media", 10, 900),
+      ]);
+      assert_eq!(kept, [Volume::new("/", 40, 100), Volume::new("/media", 10, 900)]);
+    }
+  }
+}

@@ -1,0 +1,36 @@
+use gpui_kit::Div;
+use mako_monitor::{HostState, Status};
+
+use crate::{app::Mako, widget::badge};
+
+pub mod help;
+pub mod host;
+pub mod options;
+pub mod overview;
+pub mod servers;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Screen {
+  Help,
+  Host(String),
+  Options,
+  Overview,
+  Servers,
+}
+
+impl Mako {
+  /// How a host reports, and whether it does.
+  fn source_badge(&self, host: &HostState) -> Div {
+    let palette = &self.palette;
+    let source = host.host().source();
+    let muted = (palette.muted, palette.muted);
+    match host.status() {
+      Status::CertificateChanged {
+        ..
+      }
+      | Status::Offline(_) => badge(format!("{source} · offline"), muted),
+      Status::Connected => badge(source.to_string(), palette.source(source)),
+      Status::Pending => badge(format!("{source} · pending"), muted),
+    }
+  }
+}

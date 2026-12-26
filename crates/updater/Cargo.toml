@@ -1,0 +1,15 @@
+[package]
+description = "Finds, checks and installs new versions of the Mako desktop app."
+edition.workspace = true
+license.workspace = true
+name = "mako-updater"
+publish = false
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+cargo-packager-updater.workspace = true
+flate2.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true

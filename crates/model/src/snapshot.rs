@@ -1,0 +1,330 @@
+use getset::{CopyGetters, Getters, WithSetters};
+use serde::{Deserialize, Serialize};
+
+use crate::Reading;
+
+#[derive(Clone, CopyGetters, Debug, Default, Deserialize, Getters, PartialEq, Serialize, WithSetters)]
+#[getset(set_with = "pub")]
+#[serde(default)]
+pub struct App {
+  #[getset(get_copy = "pub")]
+  action_required: bool,
+  #[getset(get_copy = "pub")]
+  cpu: f64,
+  #[getset(get_copy = "pub")]
+  disk: Option<DiskUse>,
+  #[getset(get_copy = "pub")]
+  memory: u64,
+  #[getset(get = "pub")]
+  name: String,
+  /// Bytes a second, down and up.
+  #[getset(get_copy = "pub")]
+  network: Option<(f64, f64)>,
+  #[getset(get_copy = "pub")]
+  state: AppState,
+  #[getset(get = "pub")]
+  update: Option<String>,
+  #[getset(get = "pub")]
+  version: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AppState {
+  Crashed,
+  Deploying,
+  Running,
+  #[default]
+  Stopped,
+  Stopping,
+  Suspended,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheType {
+  Arc,
+  #[default]
+  Page,
+}
+
+/// What an app or a container moved on disk, in bytes.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiskUse {
+  /// Bytes read and written a second.
+  Rate(f64, f64),
+  /// Bytes read and written since it started.
+  Total(f64, f64),
+}
+
+#[derive(Clone, CopyGetters, Debug, Default, Deserialize, Getters, PartialEq, Serialize, WithSetters)]
+#[getset(get_copy = "pub", set_with = "pub")]
+pub struct Gpu {
+  fan: Option<f64>,
+  memory_total: Option<u64>,
+  memory_used: Option<u64>,
+  #[getset(skip)]
+  name: String,
+  power: Option<f64>,
+  power_limit: Option<f64>,
+  temperature: Option<f64>,
+  usage: f64,
+}
+
+impl Gpu {
+  pub fn new(name: impl Into<String>, usage: f64) -> Self {
+    Self {
+      name: name.into(),
+      usage,
+      ..Self::default()
+    }
+  }
+
+  pub fn name(&self) -> &str {
+    &self.name
+  }
+}
+
+#[derive(Clone, CopyGetters, Debug, Deserialize, Getters, PartialEq, Serialize)]
+pub struct Interface {
+  #[getset(get_copy = "pub")]
+  download: f64,
+  #[getset(get = "pub")]
+  name: String,
+  #[getset(get_copy = "pub")]
+  upload: f64,
+}
+
+impl Interface {
+  pub fn new(name: impl Into<String>, download: f64, upload: f64) -> Self {
+    Self {
+      download,
+      name: name.into(),
+      upload,
+    }
+  }
+}
+
+#[derive(Clone, Copy, CopyGetters, Debug, Default, Deserialize, PartialEq, Serialize, WithSetters)]
+#[getset(get_copy = "pub", set_with = "pub")]
+#[serde(default)]
+pub struct Memory {
+  /// What the ZFS cache could still grow by.
+  arc_free: Option<u64>,
+  cache: CacheType,
+  cached: u64,
+  swap_total: u64,
+  swap_used: u64,
+  total: u64,
+  used: u64,
+}
+
+impl Memory {
+  pub fn free(&self) -> u64 {
+    self.total.saturating_sub(self.used).saturating_sub(self.cached)
+  }
+}
+
+#[derive(Clone, CopyGetters, Debug, Deserialize, Getters, PartialEq, Serialize)]
+pub struct Process {
+  #[getset(get_copy = "pub")]
+  cpu: f64,
+  #[getset(get_copy = "pub")]
+  memory: u64,
+  #[getset(get = "pub")]
+  name: String,
+  #[getset(get_copy = "pub")]
+  pid: u32,
+  #[getset(get = "pub")]
+  user: String,
+}
+
+impl Process {
+  pub fn new(pid: u32, name: impl Into<String>, user: impl Into<String>, cpu: f64, memory: u64) -> Self {
+    Self {
+      cpu,
+      memory,
+      name: name.into(),
+      pid,
+      user: user.into(),
+    }
+  }
+
+  pub fn busiest(mut processes: Vec<Self>, limit: usize) -> Vec<Self> {
+    processes.sort_by_key(|process| std::cmp::Reverse(process.memory));
+    let split = limit.min(processes.len());
+    let mut rest = processes.split_off(split);
+    rest.sort_by(|left, right| right.cpu.total_cmp(&left.cpu));
+    rest.truncate(limit);
+    processes.append(&mut rest);
+    processes.sort_by(|left, right| right.cpu.total_cmp(&left.cpu).then_with(|| left.pid.cmp(&right.pid)));
+    processes
+  }
+}
+
+#[derive(Clone, CopyGetters, Debug, Default, Deserialize, Getters, PartialEq, Serialize, WithSetters)]
+#[getset(set_with = "pub")]
+#[serde(default)]
+pub struct Snapshot {
+  #[getset(get_copy = "pub")]
+  at: i64,
+  /// Absent on a host that does not run containers beside its apps.
+  #[getset(get = "pub")]
+  containers: Option<Vec<App>>,
+  #[getset(get_copy = "pub")]
+  core_count: usize,
+  #[getset(get = "pub")]
+  cores: Vec<f64>,
+  #[getset(get_copy = "pub")]
+  cpu: f64,
+  #[getset(get_copy = "pub")]
+  cpu_temperature: Option<f64>,
+  #[getset(get_copy = "pub")]
+  disk_read: Option<f64>,
+  #[getset(get_copy = "pub")]
+  disk_write: Option<f64>,
+  #[getset(get = "pub")]
+  gpus: Vec<Gpu>,
+  #[getset(get = "pub")]
+  interfaces: Vec<Interface>,
+  #[getset(get_copy = "pub")]
+  load: Option<[f64; 3]>,
+  #[getset(get_copy = "pub")]
+  memory: Memory,
+  #[getset(get = "pub")]
+  tasks: Tasks,
+  /// Why the agent on this host could not update itself.
+  #[getset(get = "pub")]
+  update_error: Option<String>,
+  #[getset(get_copy = "pub")]
+  uptime: u64,
+  #[getset(get = "pub")]
+  volumes: Vec<Volume>,
+}
+
+impl Snapshot {
+  pub fn busiest_gpu(&self) -> Option<&Gpu> {
+    self
+      .gpus
+      .iter()
+      .max_by(|left, right| left.usage.total_cmp(&right.usage))
+  }
+
+  pub fn reading(&self) -> Reading {
+    let sum = |rate: fn(&Interface) -> f64| self.interfaces.iter().map(rate).sum::<f64>();
+    let (used, total) = self.volumes.iter().fold((0, 0), |(used, total), volume| {
+      (used + volume.used, total + volume.total)
+    });
+    Reading::default()
+      .with_at(self.at)
+      .with_cpu(Some(self.cpu))
+      .with_disk(percent(used, total))
+      .with_download(Some(sum(Interface::download)))
+      .with_gpu(self.busiest_gpu().map(Gpu::usage))
+      .with_load(self.load.map(|[one, ..]| one))
+      .with_memory(percent(self.memory.used, self.memory.total))
+      .with_upload(Some(sum(Interface::upload)))
+  }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "type", content = "items")]
+pub enum Tasks {
+  Apps(Vec<App>),
+  Processes(Vec<Process>),
+}
+
+impl Default for Tasks {
+  fn default() -> Self {
+    Self::Processes(Vec::new())
+  }
+}
+
+#[derive(Clone, CopyGetters, Debug, Deserialize, Getters, PartialEq, Serialize)]
+pub struct Volume {
+  #[getset(get = "pub")]
+  name: String,
+  #[getset(get_copy = "pub")]
+  total: u64,
+  #[getset(get_copy = "pub")]
+  used: u64,
+}
+
+impl Volume {
+  pub fn new(name: impl Into<String>, used: u64, total: u64) -> Self {
+    Self {
+      name: name.into(),
+      total,
+      used,
+    }
+  }
+
+  pub fn percent(&self) -> f64 {
+    percent(self.used, self.total).unwrap_or_default()
+  }
+}
+
+fn percent(part: u64, whole: u64) -> Option<f64> {
+  (whole > 0).then(|| (part as f64 / whole as f64 * 100.0).min(100.0))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod process {
+    use super::*;
+
+    mod busiest {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_keeps_the_top_processes_by_cpu_and_by_memory() {
+        let processes = vec![
+          Process::new(1, "idle", "root", 0.0, 1),
+          Process::new(2, "hungry", "root", 0.0, 900),
+          Process::new(3, "busy", "root", 80.0, 2),
+        ];
+        let pids: Vec<u32> = Process::busiest(processes, 1).iter().map(Process::pid).collect();
+        assert_eq!(pids, [3, 2]);
+      }
+    }
+  }
+
+  mod snapshot {
+    use super::*;
+
+    mod reading {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_leaves_out_what_a_host_does_not_report() {
+        let reading = Snapshot::default().reading();
+        assert_eq!(reading.gpu(), None);
+        assert_eq!(reading.load(), None);
+        assert_eq!(reading.disk(), None);
+      }
+
+      #[test]
+      fn it_sums_volumes_and_interfaces_and_takes_the_busiest_gpu() {
+        let reading = Snapshot::default()
+          .with_volumes(vec![Volume::new("/", 25, 100), Volume::new("/media", 125, 200)])
+          .with_interfaces(vec![
+            Interface::new("eth0", 10.0, 1.0),
+            Interface::new("wlan0", 5.0, 2.0),
+          ])
+          .with_gpus(vec![Gpu::new("small", 12.0), Gpu::new("big", 70.0)])
+          .reading();
+        assert_eq!(reading.disk(), Some(50.0));
+        assert_eq!(reading.download(), Some(15.0));
+        assert_eq!(reading.upload(), Some(3.0));
+        assert_eq!(reading.gpu(), Some(70.0));
+      }
+    }
+  }
+}

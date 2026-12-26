@@ -1,0 +1,38 @@
+[package]
+description = "The ways Mako reads a host: directly, through its agent, over SSH and through the TrueNAS API."
+edition.workspace = true
+license.workspace = true
+name = "mako-sources"
+publish = false
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+futures-util = { features = ["sink"], workspace = true }
+getset.workspace = true
+log.workspace = true
+mako-collector.workspace = true
+mako-config.workspace = true
+mako-model.workspace = true
+rustls = { features = ["ring", "std", "tls12"], workspace = true }
+rustls-native-certs.workspace = true
+serde = { features = ["derive"], workspace = true }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { features = [
+  "io-util",
+  "macros",
+  "net",
+  "process",
+  "rt",
+  "sync",
+  "time",
+], workspace = true }
+tokio-tungstenite = { features = ["rustls-tls-native-roots"], workspace = true }
+url.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+rcgen.workspace = true
+tokio-rustls = { features = ["ring", "tls12"], workspace = true }

@@ -1,0 +1,17 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog], and this project adheres to [CalVer].
+
+## [Unreleased]
+
+## [26.12.1] - 2026-12-26
+
+- Initial release
+
+[Unreleased]: https://aaronmallen.dev/aaron/mako/compare/26.12.1...HEAD
+[26.12.1]: https://aaronmallen.dev/aaron/mako/releases/tag/26.12.1
+
+[CalVer]: https://calver.org/
+[Keep a Changelog]: https://keepachangelog.com/en/1.1.0/

@@ -1,0 +1,218 @@
+use chrono::{DateTime, Local, TimeZone};
+use mako_config::{Clock, NetworkUnits, Temperature, Units};
+use mako_model::Metric;
+
+/// The top of a chart that has no natural limit, and its scale in four even steps.
+pub fn ceiling(highest: f64, floor: f64) -> f64 {
+  let step = highest.max(floor) / 4.0;
+  let magnitude = 10_f64.powf(step.log10().floor());
+  let nice = [1.0, 2.0, 2.5, 5.0, 10.0]
+    .into_iter()
+    .map(|factor| factor * magnitude)
+    .find(|candidate| *candidate >= step * 0.999)
+    .unwrap_or(step);
+  nice * 4.0
+}
+
+pub fn clock(at: i64, clock: &Clock) -> String {
+  local(at)
+    .format(match clock {
+      Clock::Custom(format) => format,
+      Clock::Twelve => "%-I:%M:%S %p",
+      Clock::TwentyFour => "%H:%M:%S",
+    })
+    .to_string()
+}
+
+pub fn day(at: i64) -> String {
+  local(at).format("%b %-d").to_string()
+}
+
+/// A time today, or the day for anything older.
+pub fn moment(at: i64, now: i64, clock: &Clock) -> String {
+  if local(at).date_naive() == local(now).date_naive() {
+    time(at, clock)
+  } else {
+    format!("{} {}", day(at), time(at, clock))
+  }
+}
+
+pub fn percent(value: f64) -> String {
+  format!("{value:.0}%")
+}
+
+pub fn rate(bytes: f64) -> String {
+  let (value, unit) = scale(bytes, 1000.0, 1);
+  let digits = usize::from(unit > 1);
+  format!("{value:.digits$} {}/s", ["B", "KB", "MB", "GB", "TB"][unit])
+}
+
+/// A network rate without its unit, for a table with no room for one.
+pub fn short_traffic(bytes: f64, units: NetworkUnits) -> String {
+  let (value, unit) = scale(bytes * per_byte(units), 1000.0, 1);
+  let digits = usize::from(unit > 1);
+  format!("{value:.digits$}{}", ["B", "K", "M", "G", "T"][unit])
+}
+
+pub fn size(bytes: f64, units: Units) -> String {
+  let (base, names) = match units {
+    Units::Binary => (1024.0, ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]),
+    Units::Decimal => (1000.0, ["B", "KB", "MB", "GB", "TB", "PB"]),
+  };
+  let (value, unit) = scale(bytes, base, 0);
+  let digits = usize::from(unit > 2);
+  format!("{value:.digits$} {}", names[unit])
+}
+
+pub fn temperature(celsius: f64, unit: Temperature) -> String {
+  match unit {
+    Temperature::Celsius => format!("{celsius:.0}°C"),
+    Temperature::Fahrenheit => format!("{:.0}°F", celsius * 1.8 + 32.0),
+    Temperature::Kelvin => format!("{:.0} K", celsius + 273.15),
+    Temperature::Rankine => format!("{:.0}°R", (celsius + 273.15) * 1.8),
+  }
+}
+
+pub fn time(at: i64, clock: &Clock) -> String {
+  local(at)
+    .format(match clock {
+      Clock::Custom(format) => format,
+      Clock::Twelve => "%-I:%M %p",
+      Clock::TwentyFour => "%H:%M",
+    })
+    .to_string()
+}
+
+/// A network rate, in the units the user chose.
+pub fn traffic(bytes: f64, units: NetworkUnits) -> String {
+  if units == NetworkUnits::Bytes {
+    return rate(bytes);
+  }
+  let (value, unit) = scale(bytes * 8.0, 1000.0, 1);
+  let digits = usize::from(unit > 1);
+  format!("{value:.digits$} {}/s", ["bit", "kbit", "Mbit", "Gbit", "Tbit"][unit])
+}
+
+/// The top of a network chart, in bytes, that reads well in the units the user chose.
+pub fn traffic_ceiling(highest: f64, floor: f64, units: NetworkUnits) -> f64 {
+  ceiling(highest * per_byte(units), floor) / per_byte(units)
+}
+
+pub fn uptime(seconds: u64) -> String {
+  let (days, hours, minutes) = (seconds / 86_400, seconds / 3600 % 24, seconds / 60 % 60);
+  if days > 0 {
+    format!("up {days}d {hours}h")
+  } else if hours > 0 {
+    format!("up {hours}h {minutes}m")
+  } else {
+    format!("up {minutes}m")
+  }
+}
+
+pub fn value(metric: Metric, value: f64, units: NetworkUnits) -> String {
+  match metric {
+    Metric::Cpu | Metric::Disk | Metric::Gpu | Metric::Memory => percent(value),
+    Metric::Load => format!("{value:.2}"),
+    Metric::Network => traffic(value, units),
+  }
+}
+
+pub fn weekday(at: i64) -> String {
+  local(at).format("%a").to_string()
+}
+
+fn local(at: i64) -> DateTime<Local> {
+  Local.timestamp_millis_opt(at).single().unwrap_or_default()
+}
+
+const fn per_byte(units: NetworkUnits) -> f64 {
+  match units {
+    NetworkUnits::Bits => 8.0,
+    NetworkUnits::Bytes => 1.0,
+  }
+}
+
+/// Divides a number until it is below its base, starting no lower than the given unit.
+fn scale(value: f64, base: f64, lowest: usize) -> (f64, usize) {
+  let mut unit = lowest;
+  let mut scaled = value / base.powi(lowest as i32);
+  while scaled >= base * 0.9995 && unit < 4 {
+    scaled /= base;
+    unit += 1;
+  }
+  (scaled, unit)
+}
+
+#[cfg(test)]
+mod tests {
+  mod ceiling {
+    use pretty_assertions::assert_eq;
+
+    use crate::format::ceiling;
+
+    #[test]
+    fn it_rounds_up_to_four_readable_steps() {
+      assert_eq!(ceiling(7.1, 1.0), 8.0);
+      assert_eq!(ceiling(0.0, 1.0), 1.0);
+      assert_eq!(ceiling(93e6, 1e6), 100e6);
+      assert_eq!(ceiling(100e6, 1e6), 100e6);
+    }
+  }
+
+  mod rate {
+    use mako_config::NetworkUnits::{Bits, Bytes};
+    use pretty_assertions::assert_eq;
+
+    use crate::format::{rate, short_traffic, traffic};
+
+    #[test]
+    fn it_never_shows_a_thousand_of_a_smaller_unit() {
+      assert_eq!(rate(0.0), "0 KB/s");
+      assert_eq!(rate(999_900.0), "1.0 MB/s");
+      assert_eq!(short_traffic(34_200_000.0, Bytes), "34.2M");
+      assert_eq!(short_traffic(240_000.0, Bytes), "240K");
+      assert_eq!(traffic(125e6, Bits), "1.0 Gbit/s");
+      assert_eq!(short_traffic(1e6, Bits), "8.0M");
+    }
+  }
+
+  mod size {
+    use mako_config::Units;
+    use pretty_assertions::assert_eq;
+
+    use crate::format::size;
+
+    #[test]
+    fn it_follows_the_chosen_units() {
+      let bytes = 64.0 * 1024.0 * 1024.0 * 1024.0;
+      assert_eq!(size(bytes, Units::Binary), "64.0 GiB");
+      assert_eq!(size(bytes, Units::Decimal), "68.7 GB");
+      assert_eq!(size(0.0, Units::Binary), "0 B");
+    }
+  }
+
+  mod temperature {
+    use mako_config::Temperature;
+    use pretty_assertions::assert_eq;
+
+    use crate::format::temperature;
+
+    #[test]
+    fn it_converts_from_celsius() {
+      assert_eq!(temperature(61.0, Temperature::Fahrenheit), "142°F");
+      assert_eq!(temperature(61.0, Temperature::Kelvin), "334 K");
+    }
+  }
+
+  mod uptime {
+    use pretty_assertions::assert_eq;
+
+    use crate::format::uptime;
+
+    #[test]
+    fn it_shows_the_two_largest_parts() {
+      assert_eq!(uptime(41 * 86_400 + 6 * 3600 + 59), "up 41d 6h");
+      assert_eq!(uptime(59), "up 0m");
+    }
+  }
+}

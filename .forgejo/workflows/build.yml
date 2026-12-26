@@ -1,0 +1,45 @@
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_call:
+
+concurrency:
+  group: build-${{ forgejo.ref }}
+  cancel-in-progress: ${{ forgejo.event_name == 'pull_request' }}
+
+env:
+  GITHUB_TOKEN: ""
+  MISE_SKILLS_AUTO_SYNC: "false"
+  MISE_SKILLS_FETCH: "false"
+
+jobs:
+  lint:
+    runs-on: aa-ci-rust-linux
+    timeout-minutes: 30
+    steps:
+      - uses: https://github.com/actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.forgejo/actions/setup
+      - run: mise run lint
+
+  test:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - aa-ci-rust-linux
+          - aa-ci-rust-macos
+          - aa-ci-rust-windows
+    steps:
+      - uses: https://github.com/actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.forgejo/actions/setup
+      - run: mise exec -- cargo nextest run --workspace --locked --no-fail-fast

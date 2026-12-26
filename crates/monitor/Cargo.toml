@@ -1,0 +1,23 @@
+[package]
+description = "Watches every host in the settings, keeps their history and holds what Mako's window shows."
+edition.workspace = true
+license.workspace = true
+name = "mako-monitor"
+publish = false
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+dir_spec.workspace = true
+getset.workspace = true
+log.workspace = true
+mako-config.workspace = true
+mako-model.workspace = true
+mako-sources.workspace = true
+mako-store.workspace = true
+thiserror.workspace = true
+tokio = { features = ["rt-multi-thread", "sync", "time"], workspace = true }
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tempfile.workspace = true

@@ -1,0 +1,528 @@
+use std::{path::Path, sync::Arc, time::Duration};
+
+use gpui_kit::{
+  AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+  StatefulInteractiveElement, Styled, Task, TestSupportExt, div, prelude::FluentBuilder, px, relative,
+};
+use mako_config::InstallUpdates;
+use mako_updater::{Download, Progress, Release, Updater};
+
+use crate::{
+  app::Mako,
+  format,
+  icon::{UPDATE, icon},
+  palette::Palette,
+  widget::button,
+};
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(150);
+/// How often Mako looks at whether a day has passed since the last check.
+const WAKE_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+#[derive(Clone, Copy)]
+enum Action {
+  Cancel,
+  Check,
+  Dismiss,
+  Install,
+  Later,
+  Notes,
+  OpenPage,
+  Restart,
+}
+
+enum Phase {
+  Available(Release),
+  Checking,
+  /// Nothing newer was found.
+  Current,
+  DownloadFailed(Release, SharedString),
+  Downloading(Release, Arc<Progress>),
+  Failed(SharedString),
+  Idle,
+  Ready(Release, Box<Download>),
+}
+
+/// What Mako knows about newer versions of itself.
+pub struct Updates {
+  /// When a check last got an answer.
+  answered_at: Option<i64>,
+  checked_at: Option<i64>,
+  /// Cleared when the user puts the banner off until later.
+  is_shown: bool,
+  /// Whether this is the first start of a new version, until the user dismisses that news.
+  is_updated: bool,
+  phase: Phase,
+  shows_notes: bool,
+  task: Task<()>,
+  /// Absent in tests, which must not reach for the network.
+  updater: Option<Updater>,
+}
+
+impl Updates {
+  /// Compares this version with the one that ran last, which it keeps in a file in this folder.
+  pub fn new(folder: Option<&Path>) -> Self {
+    let is_updated = folder.is_some_and(|folder| {
+      let path = folder.join("version");
+      let last = std::fs::read_to_string(&path).ok();
+      let is_new = last.as_deref().map(str::trim) != Some(Updater::VERSION);
+      if is_new
+        && let Err(error) = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&path, Updater::VERSION))
+      {
+        log::warn!("cannot remember which version ran: {error}");
+        return false;
+      }
+      is_new && last.is_some()
+    });
+    Self {
+      is_updated,
+      updater: Some(Updater::new()),
+      ..Self::off()
+    }
+  }
+
+  /// Installs an update that is waiting, when Mako quits.
+  pub fn finish(&mut self) {
+    self.install(false);
+  }
+
+  #[cfg(all(test, not(target_os = "macos")))]
+  pub const fn is_updated(&self) -> bool {
+    self.is_updated
+  }
+
+  /// Updates that never check for anything.
+  pub fn off() -> Self {
+    Self {
+      answered_at: None,
+      checked_at: None,
+      is_shown: true,
+      is_updated: false,
+      phase: Phase::Idle,
+      shows_notes: false,
+      task: Task::ready(()),
+      updater: None,
+    }
+  }
+
+  #[cfg(all(test, not(target_os = "macos")))]
+  pub fn with(updater: Updater) -> Self {
+    Self {
+      updater: Some(updater),
+      ..Self::off()
+    }
+  }
+
+  fn can_install(&self) -> bool {
+    self.updater.as_ref().is_some_and(Updater::can_install)
+  }
+
+  fn install(&mut self, starts_again: bool) -> bool {
+    match std::mem::replace(&mut self.phase, Phase::Idle) {
+      Phase::Ready(release, download) => match download.install(starts_again) {
+        Ok(()) => return true,
+        Err(error) => {
+          log::error!("cannot install {}: {error}", release.version());
+          self.phase = Phase::Failed(format!("Mako {} was not installed: {error}", release.version()).into());
+        }
+      },
+      phase => self.phase = phase,
+    }
+    false
+  }
+
+  const fn release(&self) -> Option<&Release> {
+    match &self.phase {
+      Phase::Available(release)
+      | Phase::DownloadFailed(release, _)
+      | Phase::Downloading(release, _)
+      | Phase::Ready(release, _) => Some(release),
+      Phase::Checking | Phase::Current | Phase::Failed(_) | Phase::Idle => None,
+    }
+  }
+}
+
+impl Mako {
+  /// Checks for updates now and then once a day, for as long as the setting is on.
+  pub(crate) fn start_update_checks(&self, cx: &Context<Self>) {
+    cx.spawn(async move |this, cx| {
+      loop {
+        let is_open = this.update(cx, |this, cx| {
+          let is_due = this
+            .updates
+            .checked_at
+            .is_none_or(|at| mako_model::now() - at >= DAY_MS);
+          let is_free = matches!(this.updates.phase, Phase::Current | Phase::Failed(_) | Phase::Idle);
+          if this.settings.check_for_updates() && is_due && is_free {
+            this.check_for_updates(cx);
+          }
+        });
+        if is_open.is_err() {
+          return;
+        }
+        cx.background_executor().timer(WAKE_INTERVAL).await;
+      }
+    })
+    .detach();
+  }
+
+  pub(crate) fn update_banner(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+    let palette = &self.palette;
+    let updates = &self.updates;
+    let version = updates.release().map(Release::version).unwrap_or_default();
+    let mut progress = None;
+    let is_quiet = self.settings.install_updates() == InstallUpdates::OnQuit && !updates.is_shown;
+    let (title, detail, actions) = match &updates.phase {
+      Phase::Available(release) if updates.is_shown => {
+        let notes = if updates.shows_notes {
+          "Hide notes"
+        } else {
+          "What’s new"
+        };
+        let mut actions = vec![self.install_action()];
+        if release.notes().is_some() {
+          actions.push((notes, Action::Notes));
+        }
+        actions.push(("Later", Action::Later));
+        (
+          format!("Mako {version} is available"),
+          if updates.can_install() {
+            format!("You have {}.", Updater::VERSION)
+          } else {
+            format!(
+              "You have {}, which does not install updates by itself.",
+              Updater::VERSION
+            )
+          },
+          actions,
+        )
+      }
+      Phase::DownloadFailed(_, error) if updates.is_shown => (
+        "The update did not download".to_owned(),
+        format!("{error}. Nothing was changed."),
+        vec![("Try again", Action::Install), ("Later", Action::Later)],
+      ),
+      Phase::Downloading(_, done) if !is_quiet => {
+        progress = Some(done.percent());
+        (
+          format!("Downloading Mako {version}"),
+          format!("{}%", done.percent()),
+          vec![("Cancel", Action::Cancel)],
+        )
+      }
+      Phase::Ready(..) if updates.is_shown => (
+        format!("Mako {version} is ready to install"),
+        "Restart to finish. Monitoring stops for a few seconds.".to_owned(),
+        vec![("Restart now", Action::Restart), ("Later", Action::Later)],
+      ),
+      _ if updates.is_updated => (
+        format!("Mako was updated to {}", Updater::VERSION),
+        String::new(),
+        vec![("Dismiss", Action::Dismiss)],
+      ),
+      _ => return None,
+    };
+    let notes = updates
+      .release()
+      .and_then(Release::notes)
+      .filter(|_| updates.shows_notes && matches!(updates.phase, Phase::Available(_)))
+      .map(|notes| notes_view(notes, palette));
+    Some(
+      div()
+        .id("update-banner")
+        .bg(palette.wash)
+        .border_b_2()
+        .border_color(palette.line)
+        .flex()
+        .flex_none()
+        .flex_wrap()
+        .gap_x(px(16.0))
+        .gap_y(px(8.0))
+        .items_center()
+        .px(px(24.0))
+        .py(px(10.0))
+        .role(Role::Status)
+        .child(icon(&UPDATE, palette.accent_ink))
+        .child(div().text_color(palette.strong).child(title))
+        .child(detail)
+        .children(progress.map(|percent| {
+          div()
+            .bg(palette.ground)
+            .border_2()
+            .border_color(palette.line)
+            .h(px(14.0))
+            .w(px(204.0))
+            .child(div().bg(palette.accent).h_full().w(relative(percent as f32 / 100.0)))
+        }))
+        .child(
+          div()
+            .flex()
+            .flex_wrap()
+            .gap(px(8.0))
+            .ml_auto()
+            .children(self.update_buttons("banner", actions, cx)),
+        )
+        .children(notes),
+    )
+  }
+
+  /// The button in the header that brings back a banner put off until later.
+  pub(crate) fn update_chip(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    let palette = &self.palette;
+    let label = match self.updates.phase {
+      Phase::Available(_) | Phase::DownloadFailed(..) => "Update",
+      Phase::Ready(..) => "Restart to update",
+      _ => return None,
+    };
+    (!self.updates.is_shown).then(|| {
+      button("update-chip", label, palette)
+        .bg(palette.wash)
+        .border_color(palette.accent)
+        .occlude()
+        .on_click(cx.listener(|this, _, _, cx| {
+          this.updates.is_shown = true;
+          cx.notify();
+        }))
+        .px(px(12.0))
+        .text_color(palette.accent_ink)
+        .child(icon(&UPDATE, palette.accent_ink))
+        .child(label)
+        .test_support()
+        .into_any_element()
+    })
+  }
+
+  /// The version, what is known about newer ones, whether that is a failure, and the buttons that fit, for the options screen.
+  pub(crate) fn update_status(&self, cx: &Context<Self>) -> (String, String, bool, Vec<AnyElement>) {
+    let updates = &self.updates;
+    let check = ("Check now", Action::Check);
+    let (status, actions) = match &updates.phase {
+      Phase::Available(release) => (
+        format!("Version {} is available", release.version()),
+        vec![self.install_action(), check],
+      ),
+      Phase::Checking => ("Checking…".to_owned(), Vec::new()),
+      Phase::Current => (format!("Mako is up to date. {}", self.checked_at()), vec![check]),
+      Phase::DownloadFailed(release, error) => (
+        format!("Mako {} was not downloaded: {error}", release.version()),
+        vec![("Try again", Action::Install)],
+      ),
+      Phase::Downloading(release, progress) => (
+        format!("Downloading {}: {}%", release.version(), progress.percent()),
+        vec![("Cancel", Action::Cancel)],
+      ),
+      Phase::Failed(error) => {
+        let last = updates
+          .answered_at
+          .map(|at| format!(". Last checked at {}", self.moment(at)));
+        (
+          format!("{error}{}", last.unwrap_or_default()),
+          vec![("Try again", Action::Check)],
+        )
+      }
+      Phase::Idle if updates.is_updated => ("Updated just now".to_owned(), vec![check]),
+      Phase::Idle => ("Not checked yet".to_owned(), vec![check]),
+      Phase::Ready(release, _) => (
+        format!("Version {} is downloaded. Restart to finish", release.version()),
+        vec![("Restart now", Action::Restart)],
+      ),
+    };
+    let buttons = self.update_buttons("options", actions, cx);
+    let is_bad = matches!(updates.phase, Phase::DownloadFailed(..) | Phase::Failed(_));
+    (format!("Mako {}", Updater::VERSION), status, is_bad, buttons)
+  }
+
+  fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+    let Some(updater) = self.updates.updater.clone() else {
+      return;
+    };
+    self.updates.checked_at = Some(mako_model::now());
+    self.updates.phase = Phase::Checking;
+    let check = cx.background_executor().spawn(async move { updater.check() });
+    self.updates.task = cx.spawn(async move |this, cx| {
+      let result = check.await;
+      let _ = this.update(cx, |this, cx| this.take_check(result, cx));
+    });
+    cx.notify();
+  }
+
+  fn checked_at(&self) -> String {
+    let at = self.updates.answered_at.unwrap_or_else(mako_model::now);
+    if mako_model::now() - at < 60_000 {
+      "Checked just now".to_owned()
+    } else {
+      format!("Checked at {}", self.moment(at))
+    }
+  }
+
+  fn download_update(&mut self, release: Release, cx: &mut Context<Self>) {
+    let progress = Arc::new(Progress::default());
+    let download = {
+      let (release, progress) = (release.clone(), progress.clone());
+      cx.background_executor()
+        .spawn(async move { release.download(&progress) })
+    };
+    self.updates.phase = Phase::Downloading(release.clone(), progress);
+    self.updates.shows_notes = false;
+    // A cancel drops this task. The thread may go on to the end of the file, and nobody takes what it returns.
+    self.updates.task = cx.spawn(async move |this, cx| {
+      let ticker = cx.spawn({
+        let this = this.clone();
+        async move |cx| {
+          while this.update(cx, |_, cx| cx.notify()).is_ok() {
+            cx.background_executor().timer(PROGRESS_INTERVAL).await;
+          }
+        }
+      });
+      let result = download.await;
+      drop(ticker);
+      let _ = this.update(cx, |this, cx| {
+        this.updates.phase = match result {
+          Ok(download) => Phase::Ready(release, Box::new(download)),
+          Err(error) => {
+            log::error!("cannot download {}: {error}", release.version());
+            this.updates.is_shown = true;
+            Phase::DownloadFailed(release, error.to_string().into())
+          }
+        };
+        cx.notify();
+      });
+    });
+    cx.notify();
+  }
+
+  fn install_action(&self) -> (&'static str, Action) {
+    if self.updates.can_install() {
+      ("Update now", Action::Install)
+    } else {
+      ("Open the release page", Action::OpenPage)
+    }
+  }
+
+  fn moment(&self, at: i64) -> String {
+    format::moment(at, mako_model::now(), self.settings.clock())
+  }
+
+  fn run_update_action(&mut self, action: Action, cx: &mut Context<Self>) {
+    match action {
+      Action::Cancel => {
+        if let Some(release) = self.updates.release().cloned() {
+          self.updates.task = Task::ready(());
+          self.updates.phase = Phase::Available(release);
+          self.updates.is_shown = true;
+        }
+      }
+      Action::Check => self.check_for_updates(cx),
+      Action::Dismiss => self.updates.is_updated = false,
+      Action::Install => {
+        if let Some(release) = self.updates.release().cloned() {
+          self.updates.is_shown = true;
+          self.download_update(release, cx);
+        }
+      }
+      Action::Later => {
+        self.updates.is_shown = false;
+        self.updates.shows_notes = false;
+      }
+      Action::Notes => self.updates.shows_notes = !self.updates.shows_notes,
+      Action::OpenPage => {
+        if let Some(release) = self.updates.release() {
+          cx.open_url(&release.page());
+        }
+      }
+      Action::Restart => {
+        if self.updates.install(true) {
+          if let Some(path) = self.updates.updater.as_ref().and_then(Updater::path)
+            && cfg!(target_os = "linux")
+          {
+            // The program that runs now sits in a folder that goes away with it. The AppImage is what must start.
+            cx.set_restart_path(path.to_owned());
+          }
+          cx.restart();
+        } else if let Phase::Failed(error) = &self.updates.phase {
+          self.error = Some(error.clone());
+        }
+      }
+    }
+    cx.notify();
+  }
+
+  fn take_check(&mut self, result: Result<Option<Release>, mako_updater::Error>, cx: &mut Context<Self>) {
+    if result.is_ok() {
+      self.updates.answered_at = Some(mako_model::now());
+    }
+    match result {
+      Ok(Some(release)) => {
+        let is_quiet = self.settings.install_updates() == InstallUpdates::OnQuit && self.updates.can_install();
+        self.updates.is_shown = !is_quiet;
+        if is_quiet {
+          self.download_update(release, cx);
+        } else {
+          self.updates.phase = Phase::Available(release);
+        }
+      }
+      Ok(None) => self.updates.phase = Phase::Current,
+      Err(error) => {
+        log::warn!("cannot check for updates: {error}");
+        self.updates.phase = Phase::Failed(format!("Mako cannot check for updates: {error}").into());
+      }
+    }
+    cx.notify();
+  }
+
+  fn update_buttons(
+    &self,
+    place: &'static str,
+    actions: Vec<(&'static str, Action)>,
+    cx: &Context<Self>,
+  ) -> Vec<AnyElement> {
+    let palette = &self.palette;
+    actions
+      .into_iter()
+      .map(|(label, action)| {
+        let is_main = matches!(action, Action::Install | Action::OpenPage | Action::Restart);
+        button(SharedString::from(format!("{place}: {label}")), label, palette)
+          .on_click(cx.listener(move |this, _, _, cx| this.run_update_action(action, cx)))
+          .px(px(16.0))
+          .when(is_main, |button| {
+            button.bg(palette.accent).text_color(palette.on_accent)
+          })
+          .child(label)
+          .test_support()
+          .into_any_element()
+      })
+      .collect()
+  }
+}
+
+/// Lays out the changelog section of a release: its headings, and one paragraph for each entry.
+fn notes_view(notes: &str, palette: &Palette) -> Div {
+  let mut blocks: Vec<(bool, String)> = Vec::new();
+  for line in notes.lines().map(str::trim_end).filter(|line| !line.is_empty()) {
+    if let Some(heading) = line.strip_prefix('#') {
+      blocks.push((true, heading.trim_start_matches('#').trim().to_owned()));
+    } else if let Some(entry) = line.strip_prefix("- ") {
+      blocks.push((false, format!("· {entry}")));
+    } else if let Some((false, entry)) = blocks.last_mut() {
+      entry.push(' ');
+      entry.push_str(line.trim_start());
+    } else {
+      blocks.push((false, line.to_owned()));
+    }
+  }
+  div()
+    .flex()
+    .flex_col()
+    .gap(px(4.0))
+    .line_height(relative(1.4))
+    .pb(px(4.0))
+    .pl(px(38.0))
+    .pt(px(8.0))
+    .w_full()
+    .children(blocks.into_iter().map(|(is_heading, text)| {
+      div()
+        .when(is_heading, |line| line.text_color(palette.strong))
+        .child(text.replace('`', ""))
+    }))
+}

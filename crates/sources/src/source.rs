@@ -1,0 +1,97 @@
+use std::time::Duration;
+
+use getset::WithSetters;
+use mako_config::{Host, SourceType};
+use tokio::sync::mpsc::UnboundedSender;
+use zeroize::Zeroizing;
+
+use crate::{Error, Event, agent, local, ssh, truenas};
+
+pub struct Reporter {
+  connected: bool,
+  latest: Option<i64>,
+  sender: UnboundedSender<Event>,
+}
+
+impl Reporter {
+  pub fn latest(&self) -> Option<i64> {
+    self.latest
+  }
+
+  pub fn send(&mut self, event: Event) {
+    match &event {
+      Event::Connected(_) => self.connected = true,
+      Event::Snapshot(snapshot) => self.latest = Some(snapshot.at()),
+      _ => {}
+    }
+    if self.sender.send(event).is_err() {
+      log::debug!("nobody is listening to this host");
+    }
+  }
+}
+
+#[derive(WithSetters)]
+#[getset(set_with = "pub")]
+pub struct Source {
+  certificate: Option<String>,
+  #[getset(skip)]
+  host: Host,
+  latest: Option<i64>,
+  token: Option<Zeroizing<String>>,
+}
+
+impl Source {
+  pub const fn new(host: Host) -> Self {
+    Self {
+      certificate: None,
+      host,
+      latest: None,
+      token: None,
+    }
+  }
+
+  pub async fn run(mut self, sender: UnboundedSender<Event>) {
+    let mut reporter = Reporter {
+      connected: false,
+      latest: self.latest,
+      sender,
+    };
+    let mut delay = 2;
+    loop {
+      let result = match self.host.source() {
+        SourceType::Agent => agent::run(&self.host, self.token.as_deref(), &mut reporter).await,
+        SourceType::Local => local::run(&mut reporter).await,
+        SourceType::Ssh => ssh::run(&self.host, &mut reporter).await,
+        SourceType::TrueNas => {
+          truenas::run(&self.host, self.token.as_deref(), &mut self.certificate, &mut reporter).await
+        }
+      };
+      let error = result.err().unwrap_or(Error::Closed);
+      log::warn!("{}: {error}", self.host.name());
+      if let Error::CertificateChanged {
+        known,
+        presented,
+      } = error
+      {
+        reporter.send(Event::CertificateChanged {
+          known,
+          presented,
+        });
+        return;
+      }
+      let retrying = !error.is_final();
+      reporter.send(Event::Disconnected {
+        reason: error.to_string(),
+        retrying,
+      });
+      if !retrying || reporter.sender.is_closed() {
+        return;
+      }
+      if std::mem::take(&mut reporter.connected) {
+        delay = 2;
+      }
+      tokio::time::sleep(Duration::from_secs(delay)).await;
+      delay = (delay * 2).min(30);
+    }
+  }
+}

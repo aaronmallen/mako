@@ -1,0 +1,56 @@
+use tokio_tungstenite::tungstenite;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+  #[error("the certificate changed since you added this host")]
+  CertificateChanged { known: String, presented: String },
+  #[error("connection closed")]
+  Closed,
+  #[error(transparent)]
+  Configuration(#[from] mako_config::Error),
+  #[error("{0}")]
+  Io(#[from] std::io::Error),
+  #[error("unexpected reply: {0}")]
+  Json(#[from] serde_json::Error),
+  #[error("cannot read this machine: {0}")]
+  Local(String),
+  #[error("no saved token; edit this host on Servers and paste it again")]
+  MissingToken,
+  #[error(transparent)]
+  Parse(#[from] mako_collector::Error),
+  #[error("unexpected reply: {0}")]
+  Protocol(String),
+  #[error("the host refused the token; edit it on Servers and paste a new one")]
+  Refused,
+  #[error("{method} failed (RPC {code}); check the roles of this API key")]
+  Rpc { code: i64, method: String },
+  #[error("{0}")]
+  Ssh(String),
+  #[error("the host stopped answering")]
+  Timeout(#[from] tokio::time::error::Elapsed),
+  #[error("{0}")]
+  Tls(#[from] rustls::Error),
+  #[error(transparent)]
+  Token(#[from] mako_model::TokenError),
+  #[error("{0}")]
+  WebSocket(#[from] Box<tungstenite::Error>),
+}
+
+impl Error {
+  pub const fn is_final(&self) -> bool {
+    matches!(
+      self,
+      Self::CertificateChanged { .. } | Self::Configuration(_) | Self::MissingToken | Self::Refused | Self::Token(_)
+    )
+  }
+}
+
+impl From<tungstenite::Error> for Error {
+  fn from(error: tungstenite::Error) -> Self {
+    match error {
+      tungstenite::Error::AlreadyClosed | tungstenite::Error::ConnectionClosed => Self::Closed,
+      tungstenite::Error::Io(error) => Self::Io(error),
+      error => Self::WebSocket(Box::new(error)),
+    }
+  }
+}

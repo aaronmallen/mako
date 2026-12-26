@@ -1,0 +1,17 @@
+[package]
+description = "Mako's local SQLite history of host readings."
+edition.workspace = true
+license.workspace = true
+name = "mako-store"
+publish = false
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+mako-model.workspace = true
+rusqlite = { features = ["bundled"], workspace = true }
+thiserror.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tempfile.workspace = true
