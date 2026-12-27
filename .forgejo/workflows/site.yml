@@ -1,0 +1,47 @@
+name: Site
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .forgejo/workflows/site.yml
+      - scripts/site/**
+      - site/**
+  workflow_call:
+  workflow_dispatch:
+
+concurrency:
+  group: site
+  cancel-in-progress: false
+
+env:
+  GITHUB_TOKEN: ""
+  MISE_SKILLS_AUTO_SYNC: "false"
+  MISE_SKILLS_FETCH: "false"
+
+jobs:
+  site:
+    runs-on: aa-ci-rust-linux
+    timeout-minutes: 15
+    steps:
+      - uses: https://github.com/actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: https://github.com/jdx/mise-action@v5
+        with:
+          cache: false
+          github_token: ""
+      - run: mise run site:build
+      # The Pages server is on the local network and speaks plain HTTP. Cloudflare gives visitors HTTPS.
+      - name: Publish the site
+        env:
+          PAGES_TOKEN: ${{ forgejo.token }}
+        run: |-
+          cli=$(mktemp)
+          curl --fail --location --retry 3 --silent --show-error --output "$cli" \
+            https://codeberg.org/git-pages/git-pages-cli/releases/download/v1.13.0/git-pages-cli.linux-arm64
+          echo "f4a761e337ab89f68f15c666c879f28e5a096d6794e212ca91001b3c4a8f5e4f  $cli" | sha256sum --check
+          chmod +x "$cli"
+          "$cli" http://mako.aaronmallen.dev/ --server 192.168.1.238:30180 --token "$PAGES_TOKEN" \
+            --upload-dir target/site/ --parents --strict --comment "$GITHUB_SHA"

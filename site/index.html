@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mako home lab monitor</title>
+<meta name="description" content="Mako is a desktop monitor for your home lab. It charts CPU, GPU, memory, disk, network and load for every host on one screen, and it speaks the TrueNAS API.">
+<meta property="og:title" content="Mako">
+<meta property="og:description" content="Every machine in your lab, on one screen. A desktop monitor for macOS, Windows and Linux with TrueNAS support.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://mako.aaronmallen.dev/">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap">
+<style>
+/* Layout idea: one centered column of hard-edged panels, like the app's own screens. Pixel display type, terminal body type. */
+:root{--ground:#efe6d0;--panel:#fffaf0;--line:#25393a;--grid:#d9cfb8;--shadow:#c4b898;--text:#1f2b2c;--strong:#0f1a1c;--muted:#4f6160;--accent:#b4420c;--accent-ink:#9a3412;--wash:#f6dcc6;--on-accent:#ffffff;--good:#1f7a4d;--warn:#8a4a00;--h1:#1d5fb8;--h2:#a36a00;--h3:#1f7a4d;--h4:#c02667;--display:'Press Start 2P','VT323',ui-monospace,monospace;--body:'VT323',ui-monospace,'Courier New',monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--ground:#0f1a1c;--panel:#162628;--line:#4f7a78;--grid:#23393b;--shadow:#060d0e;--text:#f0ead6;--strong:#ffffff;--muted:#a9bdb9;--accent:#ffc83d;--accent-ink:#ffd970;--wash:#1f3d3c;--on-accent:#0f1a1c;--good:#6ee7a8;--warn:#ff9e64;--h1:#6cc6ff;--h2:#ffc83d;--h3:#6ee7a8;--h4:#ff8fb3}}
+:root[data-theme="dark"]{color-scheme:dark;--ground:#0f1a1c;--panel:#162628;--line:#4f7a78;--grid:#23393b;--shadow:#060d0e;--text:#f0ead6;--strong:#ffffff;--muted:#a9bdb9;--accent:#ffc83d;--accent-ink:#ffd970;--wash:#1f3d3c;--on-accent:#0f1a1c;--good:#6ee7a8;--warn:#ff9e64;--h1:#6cc6ff;--h2:#ffc83d;--h3:#6ee7a8;--h4:#ff8fb3}
+*{box-sizing:border-box}
+body{margin:0;background:var(--ground);color:var(--text);font-family:var(--body);font-size:22px;line-height:1.35}
+a{color:var(--accent-ink)}a:hover{color:var(--strong)}
+h1,h2,h3{font-family:var(--display);font-weight:400;color:var(--strong);margin:0;text-wrap:balance}
+h2{font-size:18px;line-height:1.6}h3{font-size:13px;line-height:1.6}
+.wrap{max-width:1120px;margin:0 auto;padding:0 20px}
+.panel{border:2px solid var(--line);background:var(--panel);box-shadow:4px 4px 0 var(--shadow)}
+.btn{display:inline-flex;align-items:center;gap:10px;min-height:52px;padding:0 20px;border:2px solid var(--line);background:var(--ground);color:var(--text);font-family:var(--body);font-size:24px;text-decoration:none;box-shadow:4px 4px 0 var(--shadow)}
+.btn:hover{color:var(--strong);background:var(--wash)}
+.btn.primary{background:var(--accent);color:var(--on-accent)}.btn.primary:hover{filter:brightness(1.08);color:var(--on-accent)}
+a:focus-visible,.btn:focus-visible{outline:3px solid var(--strong);outline-offset:3px}
+canvas.orb{image-rendering:pixelated;display:block}
+section{padding:56px 0}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{border-bottom:2px solid var(--line);background:var(--panel)}
+.top .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:8px 28px;padding-top:10px;padding-bottom:10px}
+.brand{display:flex;align-items:center;gap:10px;text-decoration:none;font-family:var(--display);font-size:16px;color:var(--accent-ink)}
+.top nav{display:flex;flex-wrap:wrap;gap:4px 20px;margin-left:auto}
+.top nav a{display:inline-flex;align-items:center;min-height:44px;color:var(--text);text-decoration:none}
+.top nav a:hover{color:var(--accent-ink)}
+</style>
+<header class="top">
+<div class="wrap">
+<a class="brand" href="#top"><canvas class="orb" data-orb width="32" height="32" style="width:32px;height:32px" aria-hidden="true"></canvas>Mako</a>
+<nav aria-label="Sections">
+<a href="#features">Features</a>
+<a href="#sources">How hosts report</a>
+<a href="#download">Download</a>
+<a data-link="repo" href="https://aaronmallen.dev/aaron/mako">Source</a>
+</nav>
+</div>
+</header>
+
+<style>
+.hero{padding:56px 0 40px}
+.hero .wrap{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:40px;align-items:center}
+.hero h1{font-size:clamp(20px,2.7vw,32px);line-height:1.6}
+.hero p.lead{font-size:26px;max-width:34ch;margin:20px 0 28px;color:var(--text)}
+.cta{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+.fine{margin:18px 0 0;color:var(--muted);font-size:20px}
+@media (max-width:860px){.hero .wrap{grid-template-columns:minmax(0,1fr)}}
+.shot .bar{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:2px solid var(--line);font-family:var(--display);font-size:11px;color:var(--accent-ink)}
+.shot .dots{display:flex;gap:6px;margin-right:4px}.shot .dots i{width:10px;height:10px;border-radius:50%;display:block}
+.shot .tabs{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));border-bottom:2px solid var(--grid);font-size:18px;text-align:center}
+.shot .tabs span{padding:8px 2px;border-right:2px solid var(--line);color:var(--muted);overflow:hidden;white-space:nowrap}
+.shot .tabs span.on{background:var(--wash);color:var(--accent-ink);box-shadow:inset 0 -3px 0 var(--accent)}
+.shot .tabs span:last-child{border-right:none}
+.shot .body{padding:14px 16px;display:flex;flex-direction:column;gap:12px}
+.shot svg{width:100%;height:170px;display:block}
+.shot .legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:18px}
+.shot .legend span{display:inline-flex;align-items:center;gap:6px}
+.shot .legend i{width:10px;height:10px;display:block;transform:rotate(45deg)}
+.shot .rows{display:grid;grid-template-columns:auto 1fr auto;gap:6px 12px;align-items:center;font-size:18px;border-top:2px solid var(--grid);padding-top:12px}
+.shot .rows .track{height:8px;background:var(--grid)}.shot .rows .track b{display:block;height:8px;background:var(--accent)}
+.shot figcaption{padding:6px 12px;border-top:2px solid var(--grid);color:var(--muted);font-size:18px}
+</style>
+<section class="hero" id="top">
+<div class="wrap">
+<div>
+<h1>Every machine in your lab, on one screen.</h1>
+<p class="lead">Mako is a desktop monitor for your home lab. It charts CPU, GPU, memory, disk, network and load for every host, and it speaks the TrueNAS API.</p>
+<div class="cta">
+<a class="btn primary" id="cta" href="#download"><canvas class="orb" data-orb width="32" height="32" style="width:28px;height:28px" aria-hidden="true"></canvas><span id="cta-label">Download Mako</span></a>
+<a class="btn" id="cta-other" href="#download">Other systems</a>
+</div>
+<p class="fine" id="cta-note">For macOS, Windows and Linux. Free and open source under the AGPLv3.</p>
+</div>
+<figure class="panel shot" style="margin:0" aria-label="A drawing of the Mako overview screen with sample data">
+<div class="bar"><span class="dots" aria-hidden="true"><i style="background:#e5484d"></i><i style="background:#e2a336"></i><i style="background:#3fa66b"></i></span>Mako</div>
+<div class="tabs" aria-hidden="true"><span class="on">CPU</span><span>GPU</span><span>Memory</span><span>Disk</span><span>Network</span><span>Load</span></div>
+<div class="body">
+<div class="legend" aria-hidden="true"><span><i style="background:var(--h1)"></i>nas-01</span><span><i style="background:var(--h2)"></i>workstation</span><span><i style="background:var(--h3)"></i>media-box</span><span><i style="background:var(--h4)"></i>pi</span></div>
+<svg id="chart" viewBox="0 0 600 170" preserveAspectRatio="none" role="img" aria-label="Line chart of CPU use, one line per host"></svg>
+<div class="rows" aria-hidden="true">
+<span>nas-01</span><span class="track"><b style="width:38%"></b></span><span>38%</span>
+<span>workstation</span><span class="track"><b style="width:62%"></b></span><span>62%</span>
+<span>media-box</span><span class="track"><b style="width:24%"></b></span><span>24%</span>
+<span>pi</span><span class="track"><b style="width:9%"></b></span><span>9%</span>
+</div>
+</div>
+<figcaption>A drawing of the overview, with sample data.</figcaption>
+</figure>
+</div>
+</section>
+
+<style>
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:24px;margin-top:28px}
+.card{padding:20px}
+.card p{margin:10px 0 0}
+</style>
+<section id="features">
+<div class="wrap">
+<h2>What it does</h2>
+<div class="grid3">
+<div class="panel card"><h3>One chart, every host</h3><p>Pick a metric and each host gets a line. Switch the range from live to 30 days. Drag a tab out to put graphs side by side or in rows.</p></div>
+<div class="panel card"><h3>Built for TrueNAS</h3><p>Mako reads pools, ZFS ARC, apps and containers straight from the TrueNAS API. It marks apps that have an update or need action.</p></div>
+<div class="panel card"><h3>A full view per host</h3><p>Open a host for a graph per core, GPU, memory, disk I/O and each network interface, with its apps or its top processes below.</p></div>
+<div class="panel card"><h3>History without gaps</h3><p>Readings go into a local database on your computer. Agents keep their own while Mako is closed and send them when it opens again.</p></div>
+<div class="panel card"><h3>Set up your way</h3><p>Give each host a gem color, a description and a place in the list. Light and dark modes follow your system or your choice.</p></div>
+<div class="panel card"><h3>Careful by default</h3><p>Keys and tokens live in your system keyring. TrueNAS logins drop to read-only. Updates are signed, and Mako installs them when you say so.</p></div>
+</div>
+</div>
+</section>
+
+<style>
+.sources{margin-top:28px;display:flex;flex-direction:column}
+.sources div{display:grid;grid-template-columns:170px minmax(0,1fr);gap:8px 24px;padding:16px 20px;border-bottom:2px solid var(--grid);align-items:start}
+.sources div:last-child{border-bottom:none}
+.chip{justify-self:start;padding:2px 10px;border:1px solid currentColor;font-size:19px;white-space:nowrap}
+@media (max-width:560px){.sources div{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section id="sources" style="padding-top:0">
+<div class="wrap">
+<h2>Four ways a host can report</h2>
+<div class="panel sources">
+<div><span class="chip" style="color:var(--strong)">This machine</span><span>Mako reads the computer it runs on. Nothing to install and no address to give.</span></div>
+<div><span class="chip" style="color:var(--accent-ink)">TrueNAS API</span><span>Paste an API token. Mako signs in over a WebSocket and reads live stats, pools and apps.</span></div>
+<div><span class="chip" style="color:var(--good)">Agent</span><span>A small agent on the host pushes stats every second and keeps recent history while Mako is closed. It updates itself. <a href="#agent">Get the agent</a></span></div>
+<div><span class="chip" style="color:var(--warn)">SSH</span><span>For hosts where you cannot install anything. Mako logs in with your key and polls. History has gaps while Mako is closed.</span></div>
+</div>
+</div>
+</section>
+
+<style>
+.dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:24px;margin-top:28px}
+.dl .card{display:flex;flex-direction:column;gap:14px}
+.dl .card.yours{border-color:var(--accent);order:-1}
+.dl .tag{display:none;align-self:flex-start;padding:2px 10px;background:var(--accent);color:var(--on-accent);font-size:19px}
+.dl .card.yours .tag{display:inline-block}
+.dl .btns{display:flex;flex-wrap:wrap;gap:12px;margin-top:auto}
+.dl p{margin:0;color:var(--muted);font-size:20px}
+.agent{margin-top:24px;padding:20px;display:flex;flex-wrap:wrap;gap:16px 32px;align-items:center;scroll-margin-top:16px}
+.agent div{flex:1 1 320px}
+.agent p{margin:10px 0 0;color:var(--muted);font-size:20px}
+</style>
+<section id="download" style="padding-top:0">
+<div class="wrap">
+<h2>Download</h2>
+<p style="margin:12px 0 0;max-width:60ch"><span id="release-line">Every build is on the releases page.</span> <a data-link="releases" href="https://aaronmallen.dev/aaron/mako/releases">See all releases</a></p>
+<div class="dl">
+<div class="panel card" data-os="macos"><span class="tag">Your system</span><h3>macOS</h3><p>Not notarized yet, so macOS asks you to allow it in System Settings the first time you open it.</p><div class="btns"><a class="btn" data-file="macosArm" href="https://aaronmallen.dev/aaron/mako/releases">Apple silicon</a><a class="btn" data-file="macosIntel" href="https://aaronmallen.dev/aaron/mako/releases">Intel</a></div></div>
+<div class="panel card" data-os="windows"><span class="tag">Your system</span><h3>Windows</h3><p>An installer for 64-bit Windows.</p><div class="btns"><a class="btn" data-file="windows" href="https://aaronmallen.dev/aaron/mako/releases">Download for Windows</a></div></div>
+<div class="panel card" data-os="linux"><span class="tag">Your system</span><h3>Linux</h3><p>The package is named mako-desktop, since Debian and Arch already ship another program called mako.</p><div class="btns"><a class="btn" data-file="deb" href="https://aaronmallen.dev/aaron/mako/releases">Debian and Ubuntu</a><a class="btn" data-file="pacman" href="https://aaronmallen.dev/aaron/mako/releases">Arch</a></div></div>
+</div>
+<div class="panel agent" id="agent">
+<div><h3>Just the agent</h3><p>For a host you only want to watch. It runs without a window and reports to Mako on another computer. You do not need the app on that host.</p></div>
+<a class="btn" data-file="agent" href="https://aaronmallen.dev/aaron/mako/releases">Download the agent</a>
+</div>
+</div>
+</section>
+
+<style>
+footer{border-top:2px solid var(--line);background:var(--panel);padding:24px 0;color:var(--muted);font-size:20px}
+footer .wrap{display:flex;flex-wrap:wrap;gap:8px 28px;align-items:center}
+footer a{display:inline-flex;align-items:center;min-height:44px}
+</style>
+<footer>
+<div class="wrap">
+<span>Copyright © 2026 <a href="https://aaronmallen.me">Aaron Allen</a>. Mako is free software under the AGPLv3.</span>
+<a data-link="repo" href="https://aaronmallen.dev/aaron/mako">Source</a>
+<a data-link="releases" href="https://aaronmallen.dev/aaron/mako/releases">Releases</a>
+</div>
+</footer>
+
+<script>
+// `mise run site:build` replaces this line with the newest release.
+const RELEASE = { repo: 'https://aaronmallen.dev/aaron/mako', version: '', files: {} };
+
+function detectSystem() {
+  const data = navigator.userAgentData;
+  const text = ((data && data.platform) || navigator.platform || '') + ' ' + navigator.userAgent;
+  if (/android|iphone|ipad|ipod/i.test(text)) return null;
+  if (/mac/i.test(text)) return navigator.maxTouchPoints > 1 ? null : 'macos';
+  if (/win/i.test(text)) return 'windows';
+  if (/linux|x11|cros/i.test(text)) return 'linux';
+  return null;
+}
+
+function wireLinks() {
+  const releases = RELEASE.repo + '/releases';
+  document.querySelectorAll('[data-link="repo"]').forEach((link) => { link.href = RELEASE.repo; });
+  document.querySelectorAll('[data-link="releases"]').forEach((link) => { link.href = releases; });
+  document.querySelectorAll('[data-file]').forEach((link) => { link.href = RELEASE.files[link.dataset.file] || releases; });
+  if (RELEASE.version) document.getElementById('release-line').textContent = 'The latest release is ' + RELEASE.version + '.';
+}
+
+function wireDownload() {
+  const names = { macos: 'macOS', windows: 'Windows', linux: 'Linux' };
+  const system = detectSystem();
+  const button = document.getElementById('cta');
+  const label = document.getElementById('cta-label');
+  const note = document.getElementById('cta-note');
+  if (!system) {
+    label.textContent = 'See downloads';
+    note.textContent = 'Mako runs on macOS, Windows and Linux. Open this page on one of them to download it.';
+    document.getElementById('cta-other').hidden = true;
+    return;
+  }
+  const card = document.querySelector('[data-os="' + system + '"]');
+  card.classList.add('yours');
+  card.querySelectorAll('.btn').forEach((link) => link.classList.add('primary'));
+  label.textContent = 'Download for ' + names[system];
+  // Linux has more than one package, and a browser does not say which chip a Mac has.
+  const direct = RELEASE.files[system];
+  const pick = { macos: 'Pick your chip below. ', linux: 'Pick your package below. ' };
+  button.href = direct || '#download';
+  note.textContent = (pick[system] || '') + 'Also for ' + Object.keys(names).filter((key) => key !== system).map((key) => names[key]).join(' and ') + '. Free and open source under the AGPLv3.';
+}
+
+function orbColor(x, y) {
+  const u = x - 15.5;
+  const v = y - 15.5;
+  const d = Math.hypot(u, v);
+  if (d > 14.5) return null;
+  if (d > 13.4) return '#06100f';
+  const surface = -0.3 + u * 0.30 + 1.7 * Math.sin((u + 12.5) * 0.45);
+  if (v < surface) {
+    if ((u + 6) ** 2 / 6 + (v + 7) ** 2 / 3 <= 1 && d < 12.6) return '#effff9';
+    if (x === 8 && (y === 12 || y === 13)) return '#bfe9df';
+    return d > 12.3 ? '#3b7a70' : '#1d423e';
+  }
+  const depth = v - surface;
+  if (depth < 1) return '#e2ffb0';
+  if ((x === 12 && y === 22) || (x === 19 && y === 20) || (x === 20 && y === 24) || (x === 14 && y === 25)) return '#d4ff9a';
+  if (d > 12.4) return '#0f6a34';
+  if (depth < 3) return '#93ec52';
+  return d > 10.8 || depth > 9.5 ? '#1f9a43' : '#49cc41';
+}
+
+function drawOrbs() {
+  document.querySelectorAll('canvas[data-orb]').forEach((canvas) => {
+    const pen = canvas.getContext('2d');
+    for (let y = 0; y < 32; y++) {
+      for (let x = 0; x < 32; x++) {
+        const color = orbColor(x, y);
+        if (!color) continue;
+        pen.fillStyle = color;
+        pen.fillRect(x, y, 1, 1);
+      }
+    }
+  });
+  const first = document.querySelector('canvas[data-orb]');
+  const icon = document.createElement('link');
+  icon.rel = 'icon';
+  icon.href = first.toDataURL('image/png');
+  document.head.appendChild(icon);
+}
+
+function drawChart() {
+  const chart = document.getElementById('chart');
+  const space = 'http://www.w3.org/2000/svg';
+  [42, 85, 127].forEach((y) => {
+    const rule = document.createElementNS(space, 'line');
+    rule.setAttribute('x1', 0); rule.setAttribute('x2', 600); rule.setAttribute('y1', y); rule.setAttribute('y2', y);
+    rule.setAttribute('stroke-dasharray', '4 6');
+    rule.style.stroke = 'var(--grid)';
+    chart.appendChild(rule);
+  });
+  [[38, 9, 'var(--h1)', 11], [62, 12, 'var(--h2)', 29], [24, 8, 'var(--h3)', 47], [9, 4, 'var(--h4)', 71]].forEach(([base, swing, color, seed]) => {
+    let state = seed;
+    const random = () => { state = (state * 1103515245 + 12345) % 2147483648; return state / 2147483648; };
+    const spike = 15 + Math.floor(random() * 50);
+    let value = base;
+    const points = [];
+    for (let i = 0; i < 80; i++) {
+      value += (random() - 0.5) * swing + (base - value) * 0.15;
+      const lift = Math.abs(i - spike) < 3 ? (3 - Math.abs(i - spike)) * swing * 1.5 : 0;
+      const shown = Math.max(2, Math.min(98, value + lift));
+      points.push((i * 600 / 79).toFixed(1) + ',' + (170 - shown * 1.7).toFixed(1));
+    }
+    const line = document.createElementNS(space, 'polyline');
+    line.setAttribute('points', points.join(' '));
+    line.setAttribute('fill', 'none');
+    line.setAttribute('stroke-width', '2');
+    line.setAttribute('vector-effect', 'non-scaling-stroke');
+    line.style.stroke = color;
+    chart.appendChild(line);
+  });
+}
+
+wireLinks();
+wireDownload();
+drawOrbs();
+drawChart();
+</script>
+</body>
+</html>

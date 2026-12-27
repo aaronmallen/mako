@@ -140,3 +140,9 @@ jobs:
           body: ${{ steps.release.outputs.notes }}
           draft: false
           token: ${{ forgejo.token }}
+
+  # The site links to the files of the newest release by name.
+  site:
+    needs: publish
+    if: ${{ !contains(forgejo.ref_name, '-rc.') }}
+    uses: ./.forgejo/workflows/site.yml

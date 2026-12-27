@@ -41,6 +41,11 @@ in. `mako-agent run --no-update` turns this off, and `mako-agent update` does it
 
 The Linux files need glibc 2.39, which Debian 13 and Ubuntu 24.04 have.
 
+## The website
+
+`site/` holds <https://mako.aaronmallen.dev>. `mise run site:build` fills in the version and the links to the files of
+the newest release. The Site workflow publishes it when `site/` changes on `main`, and after each release.
+
 ## Keys
 
 The app and the agent install an update only when its signature matches the public key they were built with. Make the

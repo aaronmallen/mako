@@ -1,0 +1,30 @@
+#!/usr/bin/env sh
+#MISE description="Build the website in target/site, with links to the files of the newest release"
+#MISE tools={jq="latest"}
+
+set -eu
+
+repo="https://aaronmallen.dev/aaron/mako"
+out="target/site"
+
+release=$(curl --fail --location --retry 3 --silent --show-error \
+  "https://aaronmallen.dev/api/v1/repos/aaron/mako/releases/latest" | jq -c --arg repo "$repo" '
+    def file(ending): (.assets[] | select(.name | endswith(ending)) | .browser_download_url)
+      // error("The release has no file that ends in " + ending);
+    {
+      repo: $repo,
+      version: .tag_name,
+      files: {
+        macosArm: file("_aarch64.dmg"),
+        macosIntel: file("_x64.dmg"),
+        windows: file("-setup.exe"),
+        deb: file(".deb"),
+        pacman: file(".pkg.tar.zst"),
+        agent: .html_url
+      }
+    }')
+
+rm -rf "$out"
+cp -R site "$out"
+sed "s|^const RELEASE = .*|const RELEASE = $release;|" site/index.html >"$out/index.html"
+grep -qF "$release" "$out/index.html"
