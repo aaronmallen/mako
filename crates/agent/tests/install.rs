@@ -1,0 +1,357 @@
+//! Runs `site/install` in a home folder of its own, with stand-ins for the commands that reach the network or the
+//! service manager of this computer.
+#![cfg(unix)]
+
+use std::{
+  collections::HashMap,
+  fs,
+  net::TcpListener,
+  os::unix::fs::{PermissionsExt, symlink},
+  path::{Path, PathBuf},
+  process::{Command, Output, Stdio},
+};
+
+use pretty_assertions::assert_eq;
+
+const AGENT: &str = env!("CARGO_BIN_EXE_mako-agent");
+const LINUX: &str = ".config/systemd/user/mako-agent.service";
+const MACOS: &str = "Library/LaunchAgents/dev.aaronmallen.mako-agent.plist";
+const VERSION: &str = "27.1.1";
+
+/// Gives the files that a release has.
+const CURL: &str = r#"
+while [ $# -gt 1 ]; do [ "$1" = --output ] && out=$2; shift; done
+case "$1" in
+*/releases/latest) printf '{"id":1,"tag_name":"27.1.1","name":"27.1.1"}' >"$out" ;;
+*) cp "$LAB/release/$(basename "$1")" "$out" ;;
+esac
+"#;
+
+/// Starts the program of a service with only what the file of the service gives it.
+const START: &str = r#"
+stop() { [ ! -f "$LAB/pid" ] || kill "$(cat "$LAB/pid")" 2>/dev/null || true; rm -f "$LAB/pid"; }
+start() {
+  log=$(cat "$LAB/log")
+  env -i HOME="$HOME" MAKO_AGENT_STATE="$(cat "$LAB/state")" MAKO_AGENT_LISTEN="$(cat "$LAB/listen")" \
+    MAKO_AGENT_NO_UPDATE=true "$HOME/.local/bin/mako-agent" >/dev/null 2>>"$log" &
+  echo $! >"$LAB/pid"
+}
+runs() { [ -f "$LAB/pid" ] && kill -0 "$(cat "$LAB/pid")" 2>/dev/null; }
+"#;
+
+const SYSTEMCTL: &str = r#"
+echo "$*" >>"$LAB/calls"
+file="$HOME/.config/systemd/user/mako-agent.service"
+value() { sed -n "s/^Environment=\"$1=\(.*\)\"/\1/p" "$file"; }
+case "$*" in
+*firewalld*) exit 3 ;;
+*show-environment) [ ! -f "$LAB/no-systemd" ] ;;
+*" stop "* | *"disable --now"*) stop ;;
+*restart*)
+  value MAKO_AGENT_STATE >"$LAB/state"; value MAKO_AGENT_LISTEN >"$LAB/listen"
+  sed -n 's/^StandardError=append://p' "$file" >"$LAB/log"
+  start ;;
+*is-active*) runs ;;
+esac
+"#;
+
+const LAUNCHCTL: &str = r#"
+echo "$*" >>"$LAB/calls"
+file="$HOME/Library/LaunchAgents/dev.aaronmallen.mako-agent.plist"
+value() { sed -n "/<key>$1</{n;s/.*<string>\(.*\)<.*/\1/p;}" "$file"; }
+case "$*" in
+bootout*) stop ;;
+bootstrap*)
+  value MAKO_AGENT_STATE >"$LAB/state"; value MAKO_AGENT_LISTEN >"$LAB/listen"; value StandardErrorPath >"$LAB/log"
+  start ;;
+"print "*/dev.*) runs && echo "state = running" ;;
+esac
+"#;
+
+struct Lab {
+  folder: tempfile::TempDir,
+  system: &'static str,
+  variables: HashMap<&'static str, String>,
+}
+
+impl Lab {
+  fn new(system: &'static str) -> Self {
+    // A space, since the folder for state on macOS has one.
+    let folder = tempfile::Builder::new().prefix("mako lab").tempdir().unwrap();
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let lab = Self {
+      folder,
+      system,
+      variables: HashMap::from([("MAKO_AGENT_LISTEN", format!("127.0.0.1:{port}"))]),
+    };
+    fs::create_dir_all(lab.path("bin")).unwrap();
+    fs::create_dir_all(lab.path("home")).unwrap();
+    lab.stand_in("curl", CURL);
+    lab.stand_in("launchctl", &format!("{START}{LAUNCHCTL}"));
+    lab.stand_in(
+      "loginctl",
+      "[ \"$1\" != show-user ] || cat \"$LAB/linger\" 2>/dev/null || echo no",
+    );
+    lab.stand_in("sysctl", "echo 1");
+    lab.stand_in("systemctl", &format!("{START}{SYSTEMCTL}"));
+    lab.stand_in(
+      "uname",
+      &format!("case \"$1\" in -s) echo {system} ;; -m) echo x86_64 ;; *) echo squid ;; esac"),
+    );
+    lab.release(AGENT.as_ref());
+    lab
+  }
+
+  fn agent(&self) -> PathBuf {
+    self.path("home/.local/bin/mako-agent")
+  }
+
+  /// Runs the script as `curl | sh` does, and gives what it printed.
+  fn install(&self, arguments: &[&str]) -> (bool, String) {
+    let script = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../site/install")).unwrap();
+    self.pipe(&script, arguments)
+  }
+
+  fn path(&self, name: &str) -> PathBuf {
+    self.folder.path().join(name)
+  }
+
+  fn pipe(&self, script: &str, arguments: &[&str]) -> (bool, String) {
+    fs::write(self.path("script"), script).unwrap();
+    let mut shell = self.shell("/bin/sh");
+    shell.arg("-s").arg("--").args(arguments);
+    shell.stdin(fs::File::open(self.path("script")).unwrap());
+    let output = shell.output().unwrap();
+    (output.status.success(), text(&output))
+  }
+
+  /// Makes a release that holds this program.
+  fn release(&self, program: &Path) {
+    let target = if self.system == "Darwin" {
+      "aarch64-apple-darwin"
+    } else {
+      "x86_64-unknown-linux-gnu"
+    };
+    let name = format!("mako-agent-{VERSION}-{target}");
+    let release = self.path("release");
+    fs::create_dir_all(release.join(&name)).unwrap();
+    fs::copy(program, release.join(&name).join("mako-agent")).unwrap();
+    let packed = Command::new("tar")
+      .current_dir(&release)
+      .args(["-czf", &format!("{name}.tar.gz"), &name])
+      .status();
+    assert!(packed.unwrap().success());
+    let archive = fs::read(release.join(format!("{name}.tar.gz"))).unwrap();
+    let hash = ring::digest::digest(&ring::digest::SHA256, &archive);
+    let hash: String = hash.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+    fs::write(release.join("SHA256SUMS"), format!("{hash}  {name}.tar.gz\n")).unwrap();
+  }
+
+  fn service(&self) -> PathBuf {
+    let file = if self.system == "Darwin" { MACOS } else { LINUX };
+    self.path("home").join(file)
+  }
+
+  /// A command that sees what a shell of this user would.
+  fn shell(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    let path = std::env::var("PATH").unwrap();
+    command
+      .env_clear()
+      .env("HOME", self.path("home"))
+      .env("LAB", self.folder.path())
+      .env("PATH", format!("{}:{path}", self.path("bin").display()))
+      .env("TMPDIR", self.folder.path())
+      .envs(&self.variables)
+      .stdin(Stdio::null());
+    command
+  }
+
+  fn stand_in(&self, name: &str, script: &str) {
+    let file = self.path("bin").join(name);
+    fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+  }
+
+  /// The token of the certificate that an agent finds, which tells two state folders apart.
+  fn token(&self, state: Option<&Path>) -> String {
+    let mut agent = self.shell(self.agent());
+    if let Some(state) = state {
+      agent.arg("--state").arg(state);
+    }
+    let output = agent.arg("token").output().unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    String::from_utf8(output.stdout).unwrap()
+  }
+
+  fn assert_untouched(&self) {
+    assert_eq!(fs::read_dir(self.path("home")).unwrap().count(), 0);
+  }
+}
+
+impl Drop for Lab {
+  fn drop(&mut self) {
+    if let Ok(pid) = fs::read_to_string(self.path("pid")) {
+      let _ = Command::new("kill").arg(pid.trim()).status();
+    }
+  }
+}
+
+fn text(output: &Output) -> String {
+  let both = [&output.stdout[..], &output.stderr[..]].concat();
+  String::from_utf8(both).unwrap()
+}
+
+#[test]
+fn it_shares_one_state_folder_with_a_shell_and_keeps_it() {
+  for system in ["Darwin", "Linux"] {
+    for has_folder in [false, true] {
+      let mut lab = Lab::new(system);
+      let default = if system == "Darwin" {
+        "home/Library/Application Support/mako-agent"
+      } else {
+        "home/.local/state/mako-agent"
+      };
+      let mut state = lab.path(default);
+      if has_folder {
+        let folder = lab.path("own state");
+        lab.variables.insert("XDG_STATE_HOME", folder.display().to_string());
+        state = folder.join("mako-agent");
+      }
+      let (is_installed, said) = lab.install(&[]);
+      assert!(is_installed, "{said}");
+      assert!(said.contains("squid:") && said.contains("can see the stats"), "{said}");
+      let token = lab.token(Some(&state));
+      // The agent here is built for this system, so it has a default of its own when the script plays the other one.
+      if cfg!(target_os = "macos") == (system == "Darwin") || has_folder {
+        assert_eq!(lab.token(None), token);
+      }
+
+      // The next run comes from a shell that knows none of this.
+      let variables = std::mem::take(&mut lab.variables);
+      let before = fs::read_to_string(lab.service()).unwrap();
+      let (is_installed, said) = lab.install(&[]);
+      assert!(is_installed, "{said}");
+      assert_eq!(fs::read_to_string(lab.service()).unwrap(), before);
+      assert_eq!(lab.token(Some(&state)), token);
+
+      lab.variables = variables;
+      let (is_removed, said) = lab.install(&["--uninstall"]);
+      assert!(is_removed && said.contains(&state.display().to_string()), "{said}");
+      assert!(!lab.agent().exists() && !lab.service().exists() && !lab.path("pid").exists());
+      assert!(state.is_dir());
+    }
+  }
+}
+
+#[test]
+fn it_runs_nothing_of_a_script_that_breaks_off() {
+  let lab = Lab::new("Linux");
+  let script = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../site/install")).unwrap();
+  let end = script.trim_end().len();
+  for length in [end / 2, end - 8, end - 1] {
+    let (is_installed, said) = lab.pipe(&script[..length], &[]);
+    assert!(!is_installed, "{said}");
+    lab.assert_untouched();
+  }
+  assert!(!lab.path("calls").exists());
+}
+
+#[test]
+fn it_changes_nothing_when_it_cannot_go_on() {
+  let assert_stops = |lab: &Lab, why: &str| {
+    let (is_installed, said) = lab.install(&[]);
+    assert!(!is_installed && said.contains(why), "{said}");
+    lab.assert_untouched();
+  };
+  assert_stops(&Lab::new("FreeBSD"), "knows Linux and macOS");
+
+  let lab = Lab::new("Linux");
+  lab.stand_in("uname", "case \"$1\" in -s) echo Linux ;; *) echo riscv64 ;; esac");
+  assert_stops(&lab, "no mako-agent for riscv64");
+
+  let lab = Lab::new("Linux");
+  let sums = lab.path("release/SHA256SUMS");
+  let wrong = fs::read_to_string(&sums).unwrap().replace(['0', '1'], "2");
+  fs::write(&sums, wrong).unwrap();
+  assert_stops(&lab, "does not match SHA256SUMS");
+  fs::write(&sums, "").unwrap();
+  assert_stops(&lab, "does not match SHA256SUMS");
+
+  let lab = Lab::new("Linux");
+  lab.stand_in("broken", "echo 'no such library' >&2; exit 1");
+  lab.release(&lab.path("bin/broken"));
+  assert_stops(&lab, "cannot run mako-agent");
+
+  let mut lab = Lab::new("Linux");
+  lab.variables.insert("MAKO_AGENT_VERSION", "../27".into());
+  assert_stops(&lab, "is not a version");
+  lab.variables.insert("MAKO_AGENT_VERSION", "26.12.1".into());
+  assert_stops(&lab, "Cannot download");
+
+  let mut lab = Lab::new("Linux");
+  lab.variables.insert("MAKO_AGENT_STATE", "/tmp/a\"b".into());
+  assert_stops(&lab, "because of a character");
+}
+
+#[test]
+fn it_stops_with_no_tool_to_check_the_download() {
+  let mut lab = Lab::new("Linux");
+  fs::create_dir(lab.path("few")).unwrap();
+  for tool in [
+    "awk", "basename", "cat", "cp", "grep", "id", "mktemp", "rm", "sed", "tar",
+  ] {
+    let found = std::env::split_paths(&std::env::var("PATH").unwrap())
+      .map(|folder| folder.join(tool))
+      .find(|file| file.exists());
+    symlink(found.unwrap(), lab.path("few").join(tool)).unwrap();
+  }
+  let path = format!("{}:{}", lab.path("bin").display(), lab.path("few").display());
+  lab.variables.insert("PATH", path);
+  let (is_installed, said) = lab.install(&[]);
+  assert!(
+    !is_installed && said.contains("needs sha256sum, shasum or openssl"),
+    "{said}"
+  );
+  lab.assert_untouched();
+}
+
+#[test]
+fn it_shows_the_log_of_an_agent_that_does_not_start() {
+  let mut lab = Lab::new("Linux");
+  let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+  let address = taken.local_addr().unwrap().to_string();
+  lab.variables.insert("MAKO_AGENT_LISTEN", address);
+  // It would wait 20 seconds.
+  lab.stand_in("sleep", "exec /bin/sleep 0.05");
+  let (is_installed, said) = lab.install(&[]);
+  assert!(
+    !is_installed && said.contains("in use") && said.contains("did not start"),
+    "{said}"
+  );
+}
+
+#[test]
+fn it_says_how_to_start_the_agent_with_no_systemd() {
+  let lab = Lab::new("Linux");
+  fs::write(lab.path("no-systemd"), "").unwrap();
+  let (is_installed, said) = lab.install(&[]);
+  assert!(
+    is_installed && said.contains("This is not a service") && !said.contains("runs now"),
+    "{said}"
+  );
+  assert!(lab.agent().exists() && !lab.service().exists());
+}
+
+#[test]
+fn it_says_what_an_administrator_has_to_do_for_lingering() {
+  let lab = Lab::new("Linux");
+  let (_, said) = lab.install(&[]);
+  assert!(said.contains("sudo loginctl enable-linger"), "{said}");
+  fs::write(lab.path("linger"), "yes").unwrap();
+  let (_, said) = lab.install(&[]);
+  assert!(
+    !said.contains("sudo") && said.contains("starts with this computer"),
+    "{said}"
+  );
+}

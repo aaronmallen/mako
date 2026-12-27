@@ -1,0 +1,430 @@
+#!/bin/sh
+# Installs mako-agent, which shows this host's stats to Mako, and runs it as a service of the current user.
+#
+#   curl -fsSL https://mako.aaronmallen.dev/install | sh
+#   curl -fsSL https://mako.aaronmallen.dev/install | sh -s -- --uninstall
+#
+# A second run updates the program and the service. These variables change what it does, and the service keeps the last
+# three for the next run:
+#
+#   MAKO_AGENT_VERSION    the release to install, such as 26.12.1, in place of the newest
+#   MAKO_AGENT_STATE      the folder for the certificate and the last seven days of readings
+#   MAKO_AGENT_LISTEN     the address and port to listen on, such as 192.0.2.10:7332
+#   MAKO_AGENT_NO_UPDATE  true to stay on this version
+
+# The shell reads a group to its end before it runs any of it, so a download that breaks off runs nothing.
+{
+  set -eu
+
+  REPO="aaron/mako"
+  SITE="https://aaronmallen.dev"
+  LABEL="dev.aaronmallen.mako-agent"
+
+  main() {
+    [ -n "${HOME:-}" ] || fail "HOME is not set."
+    if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+      fail "Run this without sudo. It needs no root, and the service belongs to your own user."
+    fi
+    program="$HOME/.local/bin/mako-agent"
+    case "$(uname -s)" in
+    Darwin)
+      system="macos"
+      service="$HOME/Library/LaunchAgents/$LABEL.plist"
+      ;;
+    Linux)
+      system="linux"
+      service="$HOME/.config/systemd/user/mako-agent.service"
+      ;;
+    *) fail "This script knows Linux and macOS, and this is $(uname -s). Nothing was changed." ;;
+    esac
+    state=$(setting MAKO_AGENT_STATE)
+    [ -n "$state" ] || state="$(default_state)/mako-agent"
+
+    case "${1:-}" in
+    "") install ;;
+    --uninstall) uninstall ;;
+    *) fail "Unknown option $1. The only one is --uninstall." ;;
+    esac
+  }
+
+  install() {
+    target=$(find_target)
+    hash_tool=$(find_hash_tool)
+    listen=$(setting MAKO_AGENT_LISTEN)
+    no_update=$(setting MAKO_AGENT_NO_UPDATE)
+    for value in "$program" "$state" "$listen" "$no_update"; do
+      check_value "$value"
+    done
+    case "$state" in
+    /*) ;;
+    *) fail "MAKO_AGENT_STATE is $state. Give the whole path, from / on." ;;
+    esac
+
+    folder=$(mktemp -d)
+    trap 'rm -rf "$folder" "$program.new"' EXIT
+    trap 'exit 1' HUP INT TERM
+    version=$(find_version)
+    name="mako-agent-$version-$target"
+    releases="$SITE/$REPO/releases/download/$version"
+    say "Downloading mako-agent $version for $target"
+    download "$releases/$name.tar.gz" "$folder/$name.tar.gz"
+    download "$releases/SHA256SUMS" "$folder/SHA256SUMS"
+    check_hash
+    tar -xzf "$folder/$name.tar.gz" -C "$folder"
+
+    # A new name first, since a program that runs cannot be written to. It is tried here, since some systems run nothing
+    # from the folder for temporary files.
+    mkdir -p "$HOME/.local/bin"
+    cp "$folder/$name/mako-agent" "$program.new"
+    chmod 755 "$program.new"
+    if ! "$program.new" --version >/dev/null 2>"$folder/error"; then
+      cat "$folder/error" >&2
+      rm -f "$program.new"
+      rmdir "$HOME/.local/bin" "$HOME/.local" 2>/dev/null || true
+      fail "This system cannot run mako-agent $version. Nothing was changed."
+    fi
+    mkdir -p "$state"
+    chmod 700 "$state"
+    mv -f "$program.new" "$program"
+    say "Installed $program"
+
+    if [ "$system" = macos ]; then
+      install_launch_agent
+    elif has_systemd; then
+      install_systemd_service
+    else
+      say "" "This is not a service, since this user has no systemd. Start the agent by hand:" \
+        "  $(manual_command)"
+      say_firewall
+      say_next
+      return
+    fi
+    wait_for_agent
+    if [ "$system" = macos ]; then
+      say "The agent runs now, and again each time you log in. It stops when you log out."
+    else
+      say "The agent runs now, and again after a failure."
+      keep_after_logout
+      say_firewall
+    fi
+    say_next
+  }
+
+  uninstall() {
+    if [ ! -e "$service" ] && [ ! -e "$program" ]; then
+      say "mako-agent is not installed for this user."
+      return
+    fi
+    if [ ! -e "$service" ]; then
+      say "There is no service. If you started the agent by hand, stop it yourself."
+    elif [ "$system" = macos ]; then
+      stop_launch_agent
+    else
+      has_systemd || fail "Cannot reach systemd to stop the service. Log in as this user and try again."
+      systemctl --user disable --now mako-agent.service
+    fi
+    rm -f "$program" "$service"
+    if [ "$system" = linux ] && has_systemd; then
+      systemctl --user daemon-reload
+    fi
+    say "Removed mako-agent." \
+      "Its certificate and readings are still in $state"
+  }
+
+  install_launch_agent() {
+    if ! launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
+      fail "Nobody is logged in on the screen of this Mac as this user, and the agent runs only then. Log in and run" \
+        "this again."
+    fi
+    mkdir -p "$HOME/Library/LaunchAgents"
+    {
+      cat <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$program</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+PLIST
+      each_setting '    <key>%s</key>\n    <string>%s</string>\n'
+      cat <<PLIST
+  </dict>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardErrorPath</key>
+  <string>$state/agent.log</string>
+</dict>
+</plist>
+PLIST
+    } >"$folder/service"
+    stop_launch_agent
+    write_service
+    # The old one can take a moment to go, and until then macOS refuses the new one.
+    tries=10
+    until launchctl bootstrap "gui/$(id -u)" "$service" 2>"$folder/error"; do
+      tries=$((tries - 1))
+      [ "$tries" -gt 0 ] || fail "macOS did not take the service: $(cat "$folder/error")"
+      sleep 1
+    done
+  }
+
+  stop_launch_agent() {
+    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+  }
+
+  install_systemd_service() {
+    mkdir -p "$HOME/.config/systemd/user"
+    {
+      cat <<UNIT
+[Unit]
+Description=Mako agent
+Documentation=https://mako.aaronmallen.dev
+StartLimitIntervalSec=0
+
+[Service]
+UNIT
+      each_setting 'Environment="%s=%s"\n'
+      cat <<UNIT
+ExecStart="$program"
+Restart=on-failure
+RestartSec=5
+StandardError=append:$state/agent.log
+
+[Install]
+WantedBy=default.target
+UNIT
+    } >"$folder/service"
+    systemctl --user stop mako-agent.service 2>/dev/null || true
+    write_service
+    systemctl --user daemon-reload
+    systemctl --user enable mako-agent.service 2>/dev/null || fail "systemd did not take the service $service"
+    systemctl --user restart mako-agent.service
+  }
+
+  # An empty log shows what the agent that starts next has to say.
+  write_service() {
+    cp "$folder/service" "$service"
+    rm -f "$state/agent.log"
+  }
+
+  wait_for_agent() {
+    tries=20
+    until grep -q "listens on" "$state/agent.log" 2>/dev/null; do
+      tries=$((tries - 1))
+      [ "$tries" -gt 0 ] || fail_start
+      sleep 1
+    done
+    # It can still fail right after that.
+    sleep 1
+    is_running || fail_start
+  }
+
+  is_running() {
+    if [ "$system" = macos ]; then
+      launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null | grep -q "state = running"
+    else
+      systemctl --user is-active --quiet mako-agent.service
+    fi
+  }
+
+  fail_start() {
+    say "" "The end of $state/agent.log:" >&2
+    tail -n 20 "$state/agent.log" >&2 || true
+    fail "The agent did not start. The service keeps trying. Fix the cause, or run this with --uninstall."
+  }
+
+  # Without lingering, systemd stops the services of a user who logs out, and starts none before they log in.
+  keep_after_logout() {
+    user=$(id -un)
+    if [ "$(lingers)" != yes ]; then
+      loginctl --no-ask-password enable-linger "$user" >/dev/null 2>&1 || true
+    fi
+    if [ "$(lingers)" = yes ]; then
+      say "It starts with this computer and keeps running after you log out."
+    else
+      say "" "It stops when you log out. To keep it running and start it with this computer, an administrator can run:" \
+        "  sudo loginctl enable-linger $user"
+    fi
+  }
+
+  lingers() {
+    loginctl show-user "$user" --property=Linger --value 2>/dev/null || true
+  }
+
+  say_firewall() {
+    if [ "$system" = linux ] && grep -qi '^ENABLED=yes' /etc/ufw/ufw.conf 2>/dev/null; then
+      say "" "The firewall ufw is on. To let Mako in, run:" \
+        "  sudo ufw allow $(port)/tcp"
+    fi
+    if [ "$system" = linux ] && has systemctl && systemctl is-active --quiet firewalld 2>/dev/null; then
+      say "" "The firewall firewalld is on. To let Mako in, run:" \
+        "  sudo firewall-cmd --permanent --add-port=$(port)/tcp && sudo firewall-cmd --reload"
+    fi
+  }
+
+  say_next() {
+    address=$(uname -n)
+    [ "$(port)" = 7332 ] || address="$address:$(port)"
+    say "" "Next, in Mako: open Servers, choose + Add host and Agent, and type the address of this host, such as" \
+      "  $address"
+    # Later versions have no token.
+    if [ "$version" = 26.12.1 ]; then
+      say "Mako also asks for a token. To see it, run:" \
+        "  \"$program\" --state \"$state\" token"
+    else
+      say "Anyone who can reach port $(port) can see the stats of this host, so keep it on a network you trust."
+    fi
+  }
+
+  manual_command() {
+    each_setting '%s="%s" '
+    printf '"%s"\n' "$program"
+  }
+
+  port() {
+    case "$listen" in
+    *:*) printf '%s\n' "${listen##*:}" ;;
+    *) echo 7332 ;;
+    esac
+  }
+
+  # Prints each setting that the service holds, in the form of its file.
+  each_setting() {
+    # shellcheck disable=SC2059 # The format comes from this script.
+    printf "$1" MAKO_AGENT_STATE "$state"
+    # shellcheck disable=SC2059
+    [ -z "$listen" ] || printf "$1" MAKO_AGENT_LISTEN "$listen"
+    # shellcheck disable=SC2059
+    [ -z "$no_update" ] || printf "$1" MAKO_AGENT_NO_UPDATE "$no_update"
+  }
+
+  # Reads a setting from the environment, or from the service that is there already.
+  setting() {
+    eval "value=\${$1:-}"
+    if [ -z "$value" ] && [ -f "$service" ]; then
+      value=$(sed -n -e "s/^Environment=\"\{0,1\}$1=\([^\"]*\)\"\{0,1\}\$/\1/p" \
+        -e "/<key>$1<\/key>/{n;s/^[[:space:]]*<string>\(.*\)<\/string>\$/\1/p;}" "$service")
+    fi
+    printf '%s\n' "$value"
+  }
+
+  # The folder that the agent uses when nobody names one. The service gets it by name, because a service does not see
+  # XDG_STATE_HOME from a shell.
+  default_state() {
+    case "${XDG_STATE_HOME:-}" in
+    /*) printf '%s\n' "$XDG_STATE_HOME" ;;
+    *)
+      if [ "$system" = macos ]; then
+        printf '%s\n' "$HOME/Library/Application Support"
+      else
+        printf '%s\n' "$HOME/.local/state"
+      fi
+      ;;
+    esac
+  }
+
+  # These mean something in a service file, or in a shell.
+  check_value() {
+    case "$1" in
+    *[\"\\\$\`%\&\<\>]* | *"
+"*) fail "A service cannot use $1, because of a character in it." ;;
+    esac
+  }
+
+  find_target() {
+    machine=$(uname -m)
+    # A shell for Intel says x86_64 on Apple silicon too.
+    if [ "$system" = macos ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
+      machine=arm64
+    fi
+    case "$machine" in
+    x86_64 | amd64) machine=x86_64 ;;
+    aarch64 | arm64) machine=aarch64 ;;
+    *) fail "There is no mako-agent for $machine. Nothing was changed." ;;
+    esac
+    case "$system" in
+    macos) echo "$machine-apple-darwin" ;;
+    *) echo "$machine-unknown-linux-gnu" ;;
+    esac
+  }
+
+  find_version() {
+    wanted="${MAKO_AGENT_VERSION:-}"
+    if [ -z "$wanted" ]; then
+      download "$SITE/api/v1/repos/$REPO/releases/latest" "$folder/latest"
+      wanted=$(sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' "$folder/latest")
+    fi
+    case "$wanted" in
+    "" | *[!0-9.]*) fail "\"$wanted\" is not a version such as 26.12.1. Nothing was changed." ;;
+    esac
+    printf '%s\n' "$wanted"
+  }
+
+  find_hash_tool() {
+    for tool in sha256sum shasum openssl; do
+      if has "$tool"; then
+        echo "$tool"
+        return
+      fi
+    done
+    fail "This needs sha256sum, shasum or openssl to check the download. Nothing was changed."
+  }
+
+  check_hash() {
+    expected=$(awk -v name="$name.tar.gz" '$2 == name { print $1 }' "$folder/SHA256SUMS")
+    case "$hash_tool" in
+    sha256sum) actual=$(sha256sum <"$folder/$name.tar.gz") ;;
+    shasum) actual=$(shasum -a 256 <"$folder/$name.tar.gz") ;;
+    openssl) actual=$(openssl dgst -sha256 -r <"$folder/$name.tar.gz") ;;
+    esac
+    if [ -z "$expected" ] || [ "${actual%% *}" != "$expected" ]; then
+      fail "$name.tar.gz does not match SHA256SUMS. Nothing was changed."
+    fi
+  }
+
+  download() {
+    if has curl; then
+      curl --fail --location --retry 3 --silent --show-error --output "$2" "$1" || fail "Cannot download $1"
+    elif has wget; then
+      wget --quiet --output-document="$2" "$1" || fail "Cannot download $1"
+    else
+      fail "This needs curl or wget. Nothing was changed."
+    fi
+  }
+
+  # A login over SSH or su does not always say where the systemd of the user is.
+  has_systemd() {
+    if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ]; then
+      XDG_RUNTIME_DIR="/run/user/$(id -u)"
+      export XDG_RUNTIME_DIR
+    fi
+    has systemctl && systemctl --user show-environment >/dev/null 2>&1
+  }
+
+  has() {
+    command -v "$1" >/dev/null 2>&1
+  }
+
+  say() {
+    printf '%s\n' "$@"
+  }
+
+  fail() {
+    printf 'mako-agent: %s\n' "$*" >&2
+    exit 1
+  }
+
+  main "$@"
+  exit
+}

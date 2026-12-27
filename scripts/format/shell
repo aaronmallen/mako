@@ -4,4 +4,4 @@
 
 set -e
 
-shfmt -w scripts
+shfmt -w scripts site/install

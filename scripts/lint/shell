@@ -4,6 +4,6 @@
 
 set -e
 
-shfmt -d scripts crates/collector/src/remote.sh
-shellcheck crates/collector/src/remote.sh
+shfmt -d scripts site/install crates/collector/src/remote.sh
+shellcheck crates/collector/src/remote.sh site/install
 shfmt -f scripts | xargs shellcheck
