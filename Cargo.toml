@@ -31,8 +31,10 @@ mako-config = { path = "crates/config" }
 mako-model = { path = "crates/model" }
 mako-monitor = { path = "crates/monitor" }
 mako-sources = { path = "crates/sources" }
+mako-stand-in = { path = "crates/stand-in" }
 mako-store = { path = "crates/store" }
 mako-updater = { path = "crates/updater" }
+minisign = "0.11"
 objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"

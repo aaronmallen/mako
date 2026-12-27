@@ -5,7 +5,7 @@ mod snapshot;
 mod token;
 
 pub use metric::Metric;
-pub use protocol::{Request, Response};
+pub use protocol::{Request, Response, Update, UpdateOrders, UpdateState};
 pub use reading::{Averager, Reading};
 pub use snapshot::{App, AppState, CacheType, DiskUse, Gpu, Interface, Memory, Process, Snapshot, Tasks, Volume};
 pub use token::{Token, TokenError, fingerprint};

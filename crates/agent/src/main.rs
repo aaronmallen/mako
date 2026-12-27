@@ -15,7 +15,9 @@ use std::{
 use clap::{Parser, Subcommand};
 use error::Error;
 use identity::Identity;
+use mako_model::UpdateOrders;
 use mako_updater::Updater;
+use update::Orders;
 
 /// Serves this host's stats to Mako.
 #[derive(Parser)]
@@ -50,6 +52,9 @@ struct Run {
 }
 
 fn main() -> ExitCode {
+  if let Ok(program) = std::env::current_exe() {
+    mako_updater::follow(&program);
+  }
   let runtime = match tokio::runtime::Runtime::new() {
     Ok(runtime) => runtime,
     Err(error) => return fail(&error.into()),
@@ -59,7 +64,7 @@ fn main() -> ExitCode {
   runtime.shutdown_timeout(Duration::from_secs(5));
   match result {
     Ok(None) => ExitCode::SUCCESS,
-    Ok(Some(program)) => update::start(&program).unwrap_or_else(|error| fail(&error.into())),
+    Ok(Some(program)) => mako_updater::start(&program).unwrap_or_else(|error| fail(&error.into())),
     Err(error) => fail(&error),
   }
 }
@@ -93,11 +98,17 @@ async fn run(cli: Cli) -> Result<Option<PathBuf>, Error> {
       let listener = server::bind(listen)?;
       eprintln!("mako-agent {} listens on {listen}", Updater::VERSION);
       let samples = sampler::start(&folder)?;
-      let updater = (!no_update).then(Updater::agent).filter(Updater::can_install);
-      tokio::select! {
-        result = server::serve(listener, &identity, samples.clone()) => result.map(|()| None),
-        program = update::watch(updater, &samples.update_error) => Ok(Some(program)),
-      }
+      let updater = (!no_update).then(Updater::agent);
+      let orders = Orders::new(match &updater {
+        None => UpdateOrders::Off,
+        Some(updater) if updater.can_install() => UpdateOrders::Accepted,
+        Some(_) => UpdateOrders::Impossible,
+      });
+      let updater = updater.filter(Updater::can_install);
+      let update = update::watch(updater, &orders, &samples.update_error);
+      server::serve(listener, &identity, &samples, &orders, update)
+        .await
+        .map(Some)
     }
     Command::Token => {
       eprintln!("only Mako 26.12.1 needs this token; a newer one asks for this host's address alone");

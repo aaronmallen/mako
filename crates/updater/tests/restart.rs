@@ -1,0 +1,135 @@
+//! Runs an agent that updates twice in a row. This file is the agent too, since the restart needs a program that calls
+//! `follow` and `start`, and so it has no test harness.
+
+use std::{
+  env::consts::EXE_SUFFIX,
+  fs,
+  io::Write,
+  path::{Path, PathBuf},
+  process::{Command, ExitCode, Stdio},
+  time::{Duration, Instant},
+};
+
+use mako_stand_in::{Fault, Releases};
+use mako_updater::{Progress, Updater};
+
+const KEY: &str = "STAND_IN_KEY";
+const LOG: &str = "STAND_IN_LOG";
+const MANIFEST: &str = "STAND_IN_MANIFEST";
+const NAME: &str = "it_updates_twice_in_a_row_and_leaves_nothing_behind";
+const VERSIONS: [&str; 3] = ["99.9.1", "99.9.2", "99.9.3"];
+/// Comes before the version at the end of a program. Its two halves keep it from being in the program twice.
+const MARK: [&str; 2] = ["stand-in", "-version:"];
+
+fn main() -> ExitCode {
+  let program = std::env::current_exe().unwrap();
+  if let Some(version) = version(&program) {
+    return agent(&program, &version);
+  }
+  // What nextest asks before it runs a test.
+  let arguments: Vec<String> = std::env::args().collect();
+  if arguments.iter().any(|argument| argument == "--list") {
+    if !arguments.iter().any(|argument| argument == "--ignored") {
+      println!("{NAME}: test");
+    }
+    return ExitCode::SUCCESS;
+  }
+  it_updates_twice_in_a_row_and_leaves_nothing_behind();
+  ExitCode::SUCCESS
+}
+
+fn agent(program: &Path, version: &str) -> ExitCode {
+  let arguments: Vec<String> = std::env::args().skip(1).collect();
+  if arguments == ["--version"] {
+    println!("mako-agent {version}");
+    return ExitCode::SUCCESS;
+  }
+  mako_updater::follow(program);
+  let variable = |name| std::env::var(name).unwrap();
+  let updater = Updater::custom(variable(MANIFEST), variable(KEY), program).for_agent();
+  let mut log = fs::File::options().append(true).open(variable(LOG)).unwrap();
+  writeln!(log, "{version} {} {}", arguments.join(" "), std::process::id()).unwrap();
+  loop {
+    let release = updater.check().unwrap().unwrap();
+    if release.version() != version {
+      release
+        .download(&Progress::default())
+        .unwrap()
+        .replace(program)
+        .unwrap();
+      return mako_updater::start(program).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(50));
+  }
+}
+
+fn it_updates_twice_in_a_row_and_leaves_nothing_behind() {
+  let own = fs::read(std::env::current_exe().unwrap()).unwrap();
+  let make = |version: &str| [&own[..], MARK.concat().as_bytes(), version.as_bytes()].concat();
+  // What stops: the program that the user started, or the newest one.
+  for stops_first in [true, false] {
+    let folder = tempfile::tempdir().unwrap();
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let program = folder.path().join(format!("mako-agent{EXE_SUFFIX}"));
+    fs::write(&program, make(VERSIONS[0])).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let releases = Releases::start();
+    releases.offer(VERSIONS[1], &make(VERSIONS[1]), Fault::None);
+    let mut first = Command::new(&program)
+      .args(["run", "two words"])
+      .env(KEY, releases.key())
+      .env(LOG, log.path())
+      .env(MANIFEST, releases.manifest())
+      .stdin(Stdio::null())
+      .spawn()
+      .unwrap();
+    // Waits until this many versions have started, and returns the process of the last.
+    let started = |count: usize| {
+      let lines = || fs::read_to_string(log.path()).unwrap();
+      until(|| lines().ends_with('\n') && lines().lines().count() == count);
+      let mut last = String::new();
+      for (line, version) in lines().lines().zip(VERSIONS) {
+        let (start, process) = line.rsplit_once(' ').unwrap();
+        assert_eq!(start, format!("{version} run two words"));
+        process.clone_into(&mut last);
+      }
+      last
+    };
+    started(2);
+    releases.offer(VERSIONS[2], &make(VERSIONS[2]), Fault::None);
+    let newest = started(3);
+    assert!(first.try_wait().unwrap().is_none());
+    assert_eq!(version(&program).as_deref(), Some(VERSIONS[2]));
+    if cfg!(windows) && !stops_first {
+      let stopped = Command::new("taskkill").args(["/F", "/PID", &newest]).status();
+      assert!(stopped.unwrap().success());
+    } else {
+      first.kill().unwrap();
+    }
+    first.wait().unwrap();
+    until(|| files(folder.path()) == [program.clone()]);
+    // Windows removes no program that still runs.
+    until(|| fs::remove_file(&program).is_ok());
+  }
+}
+
+fn files(folder: &Path) -> Vec<PathBuf> {
+  let entries = fs::read_dir(folder).unwrap();
+  entries.map(|entry| entry.unwrap().path()).collect()
+}
+
+fn until(is_done: impl Fn() -> bool) {
+  let deadline = Instant::now() + Duration::from_secs(60);
+  while !is_done() {
+    assert!(Instant::now() < deadline, "it took too long");
+    std::thread::sleep(Duration::from_millis(50));
+  }
+}
+
+/// The version at the end of a program that `make` made.
+fn version(program: &Path) -> Option<String> {
+  let bytes = fs::read(program).unwrap();
+  let end = String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(64)..]).into_owned();
+  end.split_once(&MARK.concat()).map(|(_, version)| version.to_owned())
+}

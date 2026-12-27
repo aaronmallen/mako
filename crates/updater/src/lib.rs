@@ -1,17 +1,22 @@
+mod place;
+mod restart;
+
 use std::{
   env::consts::{ARCH, EXE_SUFFIX, OS},
   path::{Path, PathBuf},
-  process::Command,
   sync::atomic::{AtomicU64, Ordering},
 };
 
 use cargo_packager_updater::{Config, Update, UpdaterBuilder, WindowsConfig, WindowsUpdateInstallMode, semver, url};
+pub use restart::{follow, start};
 
 /// The manifest that the release workflow adds to each release.
 const MANIFEST: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/download/latest/latest.json");
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+  #[error("another update of this program does not end")]
+  Busy,
   #[error("{0}")]
   Address(#[from] url::ParseError),
   #[error("the new version does not start here ({0})")]
@@ -47,8 +52,9 @@ impl Download {
   }
 
   /// Puts the program inside this archive in the place of the one at `path`, once it has shown that it starts on this
-  /// computer. The caller starts it again.
-  pub fn replace(&self, path: &Path) -> Result<(), Error> {
+  /// computer. If another update put the same version or a newer one there meanwhile, that one stays. It returns the
+  /// version that is there now, and the caller starts it.
+  pub fn replace(&self, path: &Path) -> Result<String, Error> {
     let name = format!("mako-agent{EXE_SUFFIX}");
     let folder = path.parent().unwrap_or(Path::new("."));
     let mut file = tempfile::Builder::new()
@@ -72,29 +78,23 @@ impl Download {
     file.as_file().sync_all()?;
     // A system does not run a file that is still open for writing.
     let new = file.into_temp_path();
-    let output = Command::new(&new).arg("--version").output()?;
-    let printed = String::from_utf8_lossy(&output.stdout);
-    if printed.split_whitespace().last() != Some(self.update.version.as_str()) {
-      let reason = if printed.is_empty() {
-        String::from_utf8_lossy(&output.stderr)
-      } else {
-        printed
-      };
-      return Err(Error::DoesNotStart(reason.trim().to_owned()));
+    let version = &self.update.version;
+    let printed = place::printed_version(&new).map_err(Error::DoesNotStart)?;
+    if printed != *version {
+      return Err(Error::DoesNotStart(format!("it says that it is {printed}")));
     }
-    if cfg!(windows) {
-      // Windows lets a program that runs move, but not be written over.
-      let old = old(path);
-      let _ = std::fs::remove_file(&old);
-      std::fs::rename(path, &old)?;
-      if let Err(error) = new.persist(path) {
-        std::fs::rename(&old, path)?;
-        return Err(error.error.into());
-      }
-    } else {
-      new.persist(path).map_err(|error| error.error)?;
+    let _lock = place::lock(folder)?;
+    if let Ok(current) = place::printed_version(path)
+      && current.parse::<semver::Version>().is_ok_and(|current| {
+        version
+          .parse::<semver::Version>()
+          .is_ok_and(|version| current >= version)
+      })
+    {
+      return Ok(current);
     }
-    Ok(())
+    place::swap(new, path)?;
+    Ok(version.clone())
   }
 }
 
@@ -177,11 +177,8 @@ impl Updater {
       path: std::env::current_exe().ok(),
       ..Self::new()
     };
-    if cfg!(windows)
-      && let Some(path) = &updater.path
-    {
-      // An update leaves the last version here, because it was still running.
-      let _ = std::fs::remove_file(old(path));
+    if let Some(path) = &updater.path {
+      place::remove_old(path);
     }
     updater.for_agent()
   }
@@ -235,10 +232,6 @@ impl Default for Updater {
   fn default() -> Self {
     Self::new()
   }
-}
-
-fn old(path: &Path) -> PathBuf {
-  path.with_extension("old")
 }
 
 /// This program, when it was installed in a way that an update can replace: an AppImage, an app bundle or the Windows

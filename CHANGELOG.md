@@ -14,6 +14,9 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Install the agent on Linux or macOS with one command, which also keeps it running:
   `curl -fsSL https://mako.aaronmallen.dev/install | sh`.
 
+- An agent takes the order to update from any Mako that connects, and tells each of them how it goes. The order names no
+  version, and the agent installs only a newer release with the right signature. `--no-update` turns this off.
+
 ### Changed
 
 - Each host view opens with the panels you last left open on that host, also after a restart.
@@ -33,6 +36,9 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Fixed
 
+- An agent on Windows can update more than once without a restart, and leaves no old files behind.
+- Two updates of an agent at once never leave the older version in place.
+- An update that hangs or ends with an error when it starts no longer replaces a working agent.
 - A change to a host that fails no longer loses its history, its trusted certificate or its saved token.
 - "Trust the new one" trusts only the certificate that was on screen, even if the host shows another one meanwhile.
 - Mako moves to the TrueNAS 25.10 API only when a server has no 27 API, and not when it is only busy.

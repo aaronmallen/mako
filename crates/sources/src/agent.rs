@@ -48,6 +48,7 @@ pub async fn run(host: &Host, token: Option<&String>, reporter: &mut Reporter) -
       interval_ms,
       now,
       version,
+      ..
     } => (interval_ms, clock_gap(mako_model::now() - now), version),
     Response::Refused => return Err(Error::OldAgent),
     _ => return Err(Error::Protocol("the agent did not greet Mako".into())),
@@ -57,6 +58,7 @@ pub async fn run(host: &Host, token: Option<&String>, reporter: &mut Reporter) -
     &mut socket,
     &Request::Stream {
       since,
+      updates: false,
     },
   )
   .await?;
@@ -83,6 +85,7 @@ pub async fn run(host: &Host, token: Option<&String>, reporter: &mut Reporter) -
         let at = snapshot.at() + behind;
         reporter.send(Event::Snapshot(Box::new(snapshot.with_at(at))));
       }
+      Response::Update(_) => {}
       Response::Refused
       | Response::Welcome {
         ..

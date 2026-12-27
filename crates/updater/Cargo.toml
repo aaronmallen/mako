@@ -13,3 +13,10 @@ flate2.workspace = true
 tar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+mako-stand-in.workspace = true
+
+[[test]]
+harness = false
+name = "restart"

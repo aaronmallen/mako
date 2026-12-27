@@ -5,12 +5,12 @@ use std::{
 };
 
 use futures_util::{SinkExt, StreamExt};
-use mako_model::{Request, Response};
+use mako_model::{Reading, Request, Response};
 use rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer};
 use socket2::{Domain, Socket, Type};
 use tokio::{
   net::{TcpListener, TcpStream},
-  sync::{Semaphore, broadcast::error::RecvError},
+  sync::{Semaphore, broadcast::error::RecvError, watch},
   time::timeout,
 };
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
@@ -23,13 +23,23 @@ use crate::{
   Error,
   identity::Identity,
   sampler::{INTERVAL, Samples},
+  update::Orders,
 };
 
 const CONNECTIONS: usize = 32;
 const HISTORY_CHUNK: usize = 2000;
 const PATIENCE: Duration = Duration::from_secs(10);
+/// How long the connections may take to end before an update starts the new version.
+const PARTING: Duration = Duration::from_secs(5);
 
 type Stream = WebSocketStream<TlsStream<TcpStream>>;
+
+/// What a Mako asked for when it connected.
+struct Wish {
+  since: Option<i64>,
+  /// Whether it knows the message about an update.
+  updates: bool,
+}
 
 pub fn bind(address: SocketAddr) -> Result<TcpListener, Error> {
   match listen(address) {
@@ -40,7 +50,15 @@ pub fn bind(address: SocketAddr) -> Result<TcpListener, Error> {
   }
 }
 
-pub async fn serve(listener: TcpListener, identity: &Identity, samples: Samples) -> Result<(), Error> {
+/// Serves every Mako that connects until `end` is done, and returns what that gave. Before that it tells each of them
+/// the last there is to say about an update, and ends the connections.
+pub async fn serve<T>(
+  listener: TcpListener,
+  identity: &Identity,
+  samples: &Samples,
+  orders: &Orders,
+  end: impl Future<Output = T>,
+) -> Result<T, Error> {
   #[expect(deprecated, reason = "aws-lc needs a C toolchain on every target; ring does not")]
   let provider = rustls::crypto::ring::default_provider();
   let config = ServerConfig::builder_with_provider(Arc::new(provider))
@@ -52,8 +70,14 @@ pub async fn serve(listener: TcpListener, identity: &Identity, samples: Samples)
     )?;
   let acceptor = TlsAcceptor::from(Arc::new(config));
   let slots = Arc::new(Semaphore::new(CONNECTIONS));
-  loop {
-    let (stream, peer) = match listener.accept().await {
+  let (open, closing) = watch::channel(());
+  tokio::pin!(end);
+  let result = loop {
+    let accepted = tokio::select! {
+      result = &mut end => break result,
+      accepted = listener.accept() => accepted,
+    };
+    let (stream, peer) = match accepted {
       Ok(connection) => connection,
       Err(error) => {
         eprintln!("mako-agent: {error}");
@@ -64,20 +88,29 @@ pub async fn serve(listener: TcpListener, identity: &Identity, samples: Samples)
     let Ok(slot) = slots.clone().try_acquire_owned() else {
       continue;
     };
-    let (acceptor, samples) = (acceptor.clone(), samples.clone());
+    let (acceptor, closing) = (acceptor.clone(), closing.clone());
+    let (orders, samples) = (orders.clone(), samples.clone());
     tokio::spawn(async move {
-      if let Ok(Ok(Some((socket, since)))) = timeout(PATIENCE, greet(stream, &acceptor)).await {
+      if let Ok(Ok(Some((socket, wish)))) = timeout(PATIENCE, greet(stream, &acceptor, &orders)).await {
         eprintln!("mako-agent: {peer} connected");
-        let _ = push(socket, since, &samples).await;
+        let _ = push(socket, wish, &samples, &orders, closing).await;
         eprintln!("mako-agent: {peer} left");
       }
       drop(slot);
     });
-  }
+  };
+  drop((listener, open));
+  // Each connection gives its slot back once it has ended.
+  let _ = timeout(PARTING, slots.acquire_many(CONNECTIONS as u32)).await;
+  Ok(result)
 }
 
 /// Lets in anyone who says hello. An agent only sends stats, so whoever can reach it may read them.
-async fn greet(stream: TcpStream, acceptor: &TlsAcceptor) -> Result<Option<(Stream, Option<i64>)>, tungstenite::Error> {
+async fn greet(
+  stream: TcpStream,
+  acceptor: &TlsAcceptor,
+  orders: &Orders,
+) -> Result<Option<(Stream, Wish)>, tungstenite::Error> {
   let limits = WebSocketConfig::default()
     .max_frame_size(Some(4096))
     .max_message_size(Some(4096));
@@ -92,13 +125,21 @@ async fn greet(stream: TcpStream, acceptor: &TlsAcceptor) -> Result<Option<(Stre
   let welcome = Response::Welcome {
     interval_ms: INTERVAL.as_millis() as u64,
     now: mako_model::now(),
+    orders: Some(orders.answer()),
     version: env!("CARGO_PKG_VERSION").into(),
   };
   socket.send(message(&welcome)).await?;
   Ok(match request(&mut socket).await? {
     Some(Request::Stream {
       since,
-    }) => Some((socket, since)),
+      updates,
+    }) => Some((
+      socket,
+      Wish {
+        since,
+        updates,
+      },
+    )),
     _ => None,
   })
 }
@@ -120,29 +161,58 @@ fn message(response: &Response) -> Message {
   Message::text(serde_json::to_string(response).unwrap_or_default())
 }
 
-async fn push(mut socket: Stream, since: Option<i64>, samples: &Samples) -> Result<(), tungstenite::Error> {
+/// Sends the history, then a snapshot each second, and takes the orders that arrive meanwhile. The state of an update
+/// goes before all else, so that no long history and no fast update can hide it.
+async fn push(
+  mut socket: Stream,
+  wish: Wish,
+  samples: &Samples,
+  orders: &Orders,
+  mut closing: watch::Receiver<()>,
+) -> Result<(), tungstenite::Error> {
   let mut live = samples.live.subscribe();
-  let history = samples.history.lock().unwrap().since(since);
-  for chunk in history.chunks(HISTORY_CHUNK) {
-    let history = Response::History {
-      readings: chunk.to_vec(),
-    };
-    send(&mut socket, message(&history)).await?;
-  }
+  let mut update = orders.subscribe();
+  update.mark_changed();
+  let history = samples.history.lock().unwrap().since(wish.since);
+  let mut history = history.chunks(HISTORY_CHUNK).map(<[Reading]>::to_vec);
+  let mut chunk = history.next();
   loop {
     tokio::select! {
+      biased;
+      Ok(()) = update.changed(), if wish.updates => {
+        let latest = Response::Update(update.borrow_and_update().clone());
+        send(&mut socket, message(&latest)).await?;
+      }
+      // Nothing is ever sent here. The other end goes when an update is done.
+      _ = closing.changed() => return part(socket).await,
+      incoming = socket.next() => match incoming {
+        Some(Ok(Message::Text(text))) => if matches!(parse(&text), Some(Request::Update)) {
+          orders.begin();
+        },
+        Some(Ok(message)) if !message.is_close() => {}
+        Some(Err(error)) => return Err(error),
+        _ => return Ok(()),
+      },
+      () = std::future::ready(()), if chunk.is_some() => {
+        let readings = chunk.take().unwrap_or_default();
+        send(&mut socket, message(&Response::History { readings })).await?;
+        chunk = history.next();
+      }
       snapshot = live.recv() => match snapshot {
         Ok(text) => send(&mut socket, Message::Text(text)).await?,
         Err(RecvError::Lagged(_)) => {}
         Err(RecvError::Closed) => return Ok(()),
       },
-      incoming = socket.next() => match incoming {
-        Some(Ok(message)) if !message.is_close() => {}
-        Some(Err(error)) => return Err(error),
-        _ => return Ok(()),
-      },
     }
   }
+}
+
+/// Ends the connection, and waits until the other side has read all of it. If this side left first with something
+/// unread, the system could throw away what is still on its way.
+async fn part(mut socket: Stream) -> Result<(), tungstenite::Error> {
+  socket.close(None).await?;
+  while socket.next().await.transpose()?.is_some() {}
+  Ok(())
 }
 
 async fn request(socket: &mut Stream) -> Result<Option<Request>, tungstenite::Error> {
@@ -165,44 +235,88 @@ async fn send(socket: &mut Stream, message: Message) -> Result<(), tungstenite::
 #[cfg(test)]
 mod tests {
   use mako_config::{Host, SourceType};
-  use mako_model::{Reading, Token};
+  use mako_model::{Token, Update, UpdateOrders, UpdateState};
   use mako_sources::{Event, Source};
   use tokio::sync::mpsc;
   use zeroize::Zeroizing;
 
   use super::*;
-  use crate::sampler;
+  use crate::{sampler, update};
 
   mod serve {
+    use std::path::PathBuf;
+
+    use mako_updater::Updater;
     use pretty_assertions::assert_eq;
+    use tokio::sync::oneshot;
 
     use super::*;
+
+    type Client = WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>;
 
     struct Agent {
       address: SocketAddr,
       certificate: Vec<u8>,
       samples: Samples,
+      /// Gives the program to start once an update is done.
+      #[cfg_attr(not(unix), expect(dead_code, reason = "the tests that update need shell scripts"))]
+      serving: oneshot::Receiver<PathBuf>,
       token: Token,
     }
 
     impl Agent {
       fn start() -> Self {
-        let folder = tempfile::tempdir().unwrap();
-        let identity = Identity::create(folder.path()).unwrap();
-        let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let samples = sampler::start(folder.path()).unwrap();
-        let agent = Self {
-          address: listener.local_addr().unwrap(),
-          certificate: identity.certificate.clone(),
-          samples: samples.clone(),
-          token: identity.token(),
+        Self::start_with(UpdateOrders::Off, None)
+      }
+
+      /// Runs an agent as `main` does. Whatever it still has to say when it ends is lost.
+      fn start_with(answer: UpdateOrders, updater: Option<Updater>) -> Self {
+        let (tell, told) = std::sync::mpsc::channel();
+        let (end, serving) = oneshot::channel();
+        std::thread::spawn(move || {
+          let runtime = tokio::runtime::Runtime::new().unwrap();
+          let program = runtime.block_on(async {
+            let folder = tempfile::tempdir().unwrap();
+            let identity = Identity::create(folder.path()).unwrap();
+            let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let samples = sampler::start(folder.path()).unwrap();
+            let address = listener.local_addr().unwrap();
+            tell
+              .send((address, identity.certificate.clone(), samples.clone(), identity.token()))
+              .unwrap();
+            let orders = Orders::new(answer);
+            let end = update::watch(updater, &orders, &samples.update_error);
+            serve(listener, &identity, &samples, &orders, end).await.unwrap()
+          });
+          runtime.shutdown_background();
+          let _ = end.send(program);
+        });
+        let (address, certificate, samples, token) = told.recv().unwrap();
+        Self {
+          address,
+          certificate,
+          samples,
+          serving,
+          token,
+        }
+      }
+
+      /// Connects as a Mako that knows about updates, and returns what the agent does with an order.
+      async fn connect(&self) -> (Client, Option<UpdateOrders>) {
+        let mut socket = self.dial().await;
+        say(&mut socket, r#"{"type":"hello"}"#).await;
+        let Some(Response::Welcome {
+          orders, ..
+        }) = hear(&mut socket).await
+        else {
+          panic!("no welcome");
         };
-        tokio::spawn(async move { serve(listener, &identity, samples).await });
-        agent
+        say(&mut socket, r#"{"type":"stream","since":null,"updates":true}"#).await;
+        (socket, orders)
       }
 
       /// Opens a connection with none of Mako's own code.
-      async fn dial(&self) -> WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>> {
+      async fn dial(&self) -> Client {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(self.certificate.clone().into()).unwrap();
         #[expect(deprecated, reason = "the same provider as the agent")]
@@ -282,24 +396,42 @@ mod tests {
       }
     }
 
-    /// The answers as Mako 26.12.1 reads them.
-    #[derive(Debug, serde::Deserialize)]
-    #[expect(dead_code, reason = "the test reads their shape alone")]
-    #[serde(rename_all = "snake_case", tag = "type")]
-    enum FirstRelease {
-      History {
-        readings: Vec<Reading>,
-      },
-      Refused,
-      Snapshot {
-        snapshot: Box<mako_model::Snapshot>,
-      },
-      Welcome {
-        interval_ms: u64,
-        now: i64,
-        version: String,
-      },
+    async fn say(socket: &mut Client, text: &str) {
+      socket.send(Message::text(text)).await.unwrap();
     }
+
+    /// The next message, or nothing once the agent has ended the connection the right way.
+    async fn hear<T: serde::de::DeserializeOwned>(socket: &mut Client) -> Option<T> {
+      match timeout(PATIENCE, socket.next()).await.unwrap()?.unwrap() {
+        Message::Close(_) => None,
+        message => Some(serde_json::from_str(message.to_text().unwrap()).unwrap()),
+      }
+    }
+
+    async fn hear_update(socket: &mut Client) -> Option<(u64, UpdateState)> {
+      loop {
+        if let Response::Update(Update {
+          attempt,
+          state,
+        }) = hear(socket).await?
+        {
+          return Some((attempt, state));
+        }
+      }
+    }
+
+    async fn hear_snapshot(socket: &mut Client) -> Box<mako_model::Snapshot> {
+      loop {
+        if let Response::Snapshot {
+          snapshot,
+        } = hear(socket).await.unwrap()
+        {
+          return snapshot;
+        }
+      }
+    }
+
+    const ORDER: &str = r#"{"type":"update"}"#;
 
     #[tokio::test]
     async fn it_understands_the_words_of_the_first_release() {
@@ -310,27 +442,389 @@ mod tests {
       }
       let secret = agent.token.secret();
       for hello in [
-        format!(r#"{{"type":"hello","secret":"{secret}"}}"#),
-        r#"{"type":"hello","secret":"wrong"}"#.to_owned(),
-        r#"{"type":"hello","secret":""}"#.to_owned(),
-        r#"{"type":"hello"}"#.to_owned(),
+        &format!(r#"{{"type":"hello","secret":"{secret}"}}"#),
+        r#"{"type":"hello","secret":"wrong"}"#,
+        r#"{"type":"hello","secret":""}"#,
+        r#"{"type":"hello"}"#,
       ] {
         let mut socket = agent.dial().await;
-        socket.send(Message::text(hello)).await.unwrap();
-        let mut answer = async || {
-          let text = timeout(PATIENCE, socket.next()).await.unwrap().unwrap().unwrap();
-          serde_json::from_str::<FirstRelease>(text.to_text().unwrap()).unwrap()
-        };
-        assert!(matches!(answer().await, FirstRelease::Welcome { .. }));
-        drop(answer);
-        let stream = r#"{"type":"stream","since":null}"#;
-        socket.send(Message::text(stream)).await.unwrap();
-        let mut seen = Vec::new();
-        while !matches!(seen.last(), Some(FirstRelease::Snapshot { .. })) {
-          let text = timeout(PATIENCE, socket.next()).await.unwrap().unwrap().unwrap();
-          seen.push(serde_json::from_str(text.to_text().unwrap()).unwrap());
+        say(&mut socket, hello).await;
+        let welcome = hear(&mut socket).await;
+        assert!(matches!(welcome, Some(first_release::Response::Welcome { .. })));
+        say(&mut socket, r#"{"type":"stream","since":null}"#).await;
+        let history = hear(&mut socket).await;
+        assert!(matches!(history, Some(first_release::Response::History { .. })));
+        while !matches!(
+          hear(&mut socket).await.unwrap(),
+          first_release::Response::Snapshot { .. }
+        ) {}
+      }
+    }
+
+    #[tokio::test]
+    async fn it_takes_no_order_when_updates_are_off_or_impossible() {
+      for answer in [UpdateOrders::Off, UpdateOrders::Impossible] {
+        let agent = Agent::start_with(answer, None);
+        let (mut socket, orders) = agent.connect().await;
+        assert_eq!(orders, Some(answer));
+        assert_eq!(hear_update(&mut socket).await, Some((0, UpdateState::Idle)));
+        say(&mut socket, ORDER).await;
+        // The agent reads an order before it sends another snapshot.
+        hear_snapshot(&mut socket).await;
+        hear_snapshot(&mut socket).await;
+        let (mut other, _) = agent.connect().await;
+        assert_eq!(hear_update(&mut other).await, Some((0, UpdateState::Idle)));
+      }
+    }
+
+    /// The programs in these releases are shell scripts.
+    #[cfg(unix)]
+    mod orders {
+      use mako_stand_in::{Fault, Releases};
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      const NEW: &[u8] = b"#!/bin/sh\necho mako-agent 99.9.9\n";
+
+      struct Lab {
+        agent: Agent,
+        folder: tempfile::TempDir,
+        releases: Releases,
+      }
+
+      impl Lab {
+        /// Starts an agent that can update, at a time when this release is on offer.
+        fn start(version: &str, fault: Fault, is_held: bool) -> Self {
+          let folder = tempfile::tempdir().unwrap();
+          let program = folder.path().join("mako-agent");
+          std::fs::write(&program, "the old version").unwrap();
+          std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+          let releases = Releases::start();
+          releases.offer(version, NEW, fault);
+          if is_held {
+            releases.hold();
+          }
+          let updater = Updater::custom(releases.manifest(), releases.key(), program).for_agent();
+          Self {
+            agent: Agent::start_with(UpdateOrders::Accepted, Some(updater)),
+            folder,
+            releases,
+          }
         }
-        assert!(matches!(seen[0], FirstRelease::History { .. }));
+
+        /// An agent whose first look, which it does by itself, found nothing newer.
+        async fn current() -> Self {
+          let lab = Self::start(Updater::VERSION, Fault::None, false);
+          let (mut socket, orders) = lab.agent.connect().await;
+          assert_eq!(orders, Some(UpdateOrders::Accepted));
+          while hear_update(&mut socket).await.unwrap() != (1, UpdateState::Newest) {}
+          lab
+        }
+
+        /// Connects once the agent is in this state.
+        async fn connect(&self, attempt: u64, state: UpdateState) -> Client {
+          let (mut socket, _) = self.agent.connect().await;
+          assert_eq!(hear_update(&mut socket).await, Some((attempt, state)));
+          socket
+        }
+
+        /// Waits until the agent hands over to the new version.
+        async fn finish(self) {
+          let program = timeout(PATIENCE, self.agent.serving).await.unwrap().unwrap();
+          assert_eq!(program, self.folder.path().join("mako-agent"));
+          assert_eq!(std::fs::read(program).unwrap(), NEW);
+          assert_eq!(self.releases.downloads(), 1);
+        }
+      }
+
+      #[tokio::test]
+      async fn it_ends_a_connection_that_orders_before_the_greeting_is_done() {
+        let lab = Lab::current().await;
+        lab.releases.offer("99.9.9", NEW, Fault::None);
+        let mut socket = lab.agent.dial().await;
+        say(&mut socket, ORDER).await;
+        assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+        let mut socket = lab.agent.dial().await;
+        say(&mut socket, r#"{"type":"hello"}"#).await;
+        hear::<Response>(&mut socket).await.unwrap();
+        say(&mut socket, ORDER).await;
+        assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+        lab.connect(1, UpdateState::Newest).await;
+        assert_eq!(lab.releases.downloads(), 0);
+      }
+
+      #[tokio::test]
+      async fn it_installs_once_and_tells_every_mako_before_it_ends() {
+        let lab = Lab::current().await;
+        let mut first = lab.connect(1, UpdateState::Newest).await;
+        let mut second = lab.connect(1, UpdateState::Newest).await;
+        lab.releases.offer("99.9.9", NEW, Fault::None);
+        // The agent takes nothing from an order but its kind.
+        let order = r#"{"type":"update","version":"1.0.0","url":"http://127.0.0.1:1/file"}"#;
+        tokio::join!(say(&mut first, order), say(&mut second, order));
+        for socket in [&mut first, &mut second] {
+          assert_eq!(hear_update(socket).await, Some((2, UpdateState::Installing)));
+          assert_eq!(hear_update(socket).await, None);
+        }
+        lab.finish().await;
+      }
+
+      #[tokio::test]
+      async fn it_joins_an_order_to_the_update_that_runs_and_goes_on_alone() {
+        // The agent looks by itself when it starts.
+        let lab = Lab::start("99.9.9", Fault::None, true);
+        let mut socket = loop {
+          let (mut socket, _) = lab.agent.connect().await;
+          if hear_update(&mut socket).await == Some((1, UpdateState::Installing)) {
+            break socket;
+          }
+        };
+        say(&mut socket, ORDER).await;
+        say(&mut socket, ORDER).await;
+        hear_snapshot(&mut socket).await;
+        hear_snapshot(&mut socket).await;
+        drop(socket);
+        let mut other = lab.connect(1, UpdateState::Installing).await;
+        lab.releases.let_go();
+        assert_eq!(hear_update(&mut other).await, None);
+        lab.finish().await;
+      }
+
+      #[tokio::test]
+      async fn it_says_why_each_try_failed_and_starts_a_new_one_when_told() {
+        let lab = Lab::current().await;
+        let mut socket = lab.connect(1, UpdateState::Newest).await;
+        let mut reasons = Vec::new();
+        for attempt in 2..=4 {
+          lab.releases.offer("99.9.9", NEW, Fault::WrongSignature);
+          say(&mut socket, ORDER).await;
+          loop {
+            match hear_update(&mut socket).await.unwrap() {
+              (number, UpdateState::Installing) => assert_eq!(number, attempt),
+              (number, UpdateState::Failed(reason)) => {
+                assert_eq!(number, attempt);
+                reasons.push(reason);
+                break;
+              }
+              other => panic!("{other:?}"),
+            }
+          }
+          hear_snapshot(&mut socket).await;
+          assert_eq!(hear_snapshot(&mut socket).await.update_error(), &None);
+        }
+        assert_eq!(reasons[0], reasons[2]);
+        let program = std::fs::read_to_string(lab.folder.path().join("mako-agent"));
+        assert_eq!(program.unwrap(), "the old version");
+        lab.connect(4, UpdateState::Failed(reasons[0].clone())).await;
+
+        for version in ["26.1.1", Updater::VERSION] {
+          lab.releases.offer(version, NEW, Fault::None);
+          say(&mut socket, ORDER).await;
+          while hear_update(&mut socket).await.unwrap().1 != UpdateState::Newest {}
+        }
+        // The three with a wrong signature.
+        assert_eq!(lab.releases.downloads(), 3);
+      }
+
+      /// Mako 26.12.1 ends the connection over a message that it does not know.
+      #[tokio::test]
+      async fn it_keeps_the_first_release_connected_through_an_update() {
+        let lab = Lab::start("99.9.9", Fault::MissingSystem, false);
+        let mut old = lab.agent.dial().await;
+        say(&mut old, r#"{"type":"hello","secret":""}"#).await;
+        hear::<first_release::Response>(&mut old).await.unwrap();
+        say(&mut old, r#"{"type":"stream","since":null}"#).await;
+        let mut hear_old = async || loop {
+          if let first_release::Response::Snapshot {
+            snapshot,
+          } = hear(&mut old).await?
+          {
+            return Some(snapshot);
+          }
+        };
+        // The daily look failed, which is the only failure that this Mako hears of.
+        while hear_old().await.unwrap().update_error.is_none() {}
+        let (mut socket, _) = lab.agent.connect().await;
+        lab.releases.offer(Updater::VERSION, NEW, Fault::None);
+        say(&mut socket, ORDER).await;
+        while hear_update(&mut socket).await.unwrap() != (2, UpdateState::Newest) {}
+        while hear_old().await.unwrap().update_error.is_some() {}
+        lab.releases.offer("99.9.9", NEW, Fault::MissingSystem);
+        say(&mut socket, ORDER).await;
+        while !matches!(hear_update(&mut socket).await.unwrap(), (3, UpdateState::Failed(_))) {}
+        for _ in 0..2 {
+          assert_eq!(hear_old().await.unwrap().update_error, None);
+        }
+        lab.releases.offer("99.9.9", NEW, Fault::None);
+        lab.releases.hold();
+        say(&mut socket, ORDER).await;
+        while hear_update(&mut socket).await.unwrap() != (4, UpdateState::Installing) {}
+        for _ in 0..2 {
+          hear_old().await.unwrap();
+        }
+        lab.releases.let_go();
+        timeout(PATIENCE, async { while hear_old().await.is_some() {} })
+          .await
+          .unwrap();
+        lab.finish().await;
+      }
+    }
+
+    /// The answers as Mako 26.12.1 reads them. These stay as they are when the types in `mako-model` change.
+    #[expect(dead_code, reason = "the tests read their shape alone")]
+    mod first_release {
+      use serde::Deserialize;
+
+      #[derive(Debug, Default, Deserialize)]
+      #[serde(default)]
+      pub struct App {
+        action_required: bool,
+        cpu: f64,
+        disk: Option<DiskUse>,
+        memory: u64,
+        name: String,
+        network: Option<(f64, f64)>,
+        state: AppState,
+        update: Option<String>,
+        version: String,
+      }
+
+      #[derive(Debug, Default, Deserialize)]
+      #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+      pub enum AppState {
+        Crashed,
+        Deploying,
+        Running,
+        #[default]
+        Stopped,
+        Stopping,
+        Suspended,
+      }
+
+      #[derive(Debug, Default, Deserialize)]
+      #[serde(rename_all = "snake_case")]
+      pub enum CacheType {
+        Arc,
+        #[default]
+        Page,
+      }
+
+      #[derive(Debug, Deserialize)]
+      #[serde(rename_all = "snake_case")]
+      pub enum DiskUse {
+        Rate(f64, f64),
+        Total(f64, f64),
+      }
+
+      #[derive(Debug, Deserialize)]
+      pub struct Gpu {
+        fan: Option<f64>,
+        memory_total: Option<u64>,
+        memory_used: Option<u64>,
+        name: String,
+        power: Option<f64>,
+        power_limit: Option<f64>,
+        temperature: Option<f64>,
+        usage: f64,
+      }
+
+      #[derive(Debug, Deserialize)]
+      pub struct Interface {
+        download: f64,
+        name: String,
+        upload: f64,
+      }
+
+      #[derive(Debug, Default, Deserialize)]
+      #[serde(default)]
+      pub struct Memory {
+        arc_free: Option<u64>,
+        cache: CacheType,
+        cached: u64,
+        swap_total: u64,
+        swap_used: u64,
+        total: u64,
+        used: u64,
+      }
+
+      #[derive(Debug, Deserialize)]
+      pub struct Process {
+        cpu: f64,
+        memory: u64,
+        name: String,
+        pid: u32,
+        user: String,
+      }
+
+      #[derive(Debug, Deserialize)]
+      pub struct Reading {
+        at: i64,
+        cpu: Option<f64>,
+        disk: Option<f64>,
+        download: Option<f64>,
+        gpu: Option<f64>,
+        load: Option<f64>,
+        memory: Option<f64>,
+        upload: Option<f64>,
+      }
+
+      #[derive(Debug, Deserialize)]
+      #[serde(rename_all = "snake_case", tag = "type")]
+      pub enum Response {
+        History {
+          readings: Vec<Reading>,
+        },
+        Refused,
+        Snapshot {
+          snapshot: Box<Snapshot>,
+        },
+        Welcome {
+          interval_ms: u64,
+          now: i64,
+          version: String,
+        },
+      }
+
+      #[derive(Debug, Default, Deserialize)]
+      #[serde(default)]
+      pub struct Snapshot {
+        at: i64,
+        containers: Option<Vec<App>>,
+        core_count: usize,
+        cores: Vec<f64>,
+        cpu: f64,
+        cpu_temperature: Option<f64>,
+        disk_read: Option<f64>,
+        disk_write: Option<f64>,
+        gpus: Vec<Gpu>,
+        interfaces: Vec<Interface>,
+        load: Option<[f64; 3]>,
+        memory: Memory,
+        tasks: Tasks,
+        pub update_error: Option<String>,
+        uptime: u64,
+        volumes: Vec<Volume>,
+      }
+
+      #[derive(Debug, Deserialize)]
+      #[serde(rename_all = "snake_case", tag = "type", content = "items")]
+      pub enum Tasks {
+        Apps(Vec<App>),
+        Processes(Vec<Process>),
+      }
+
+      impl Default for Tasks {
+        fn default() -> Self {
+          Self::Processes(Vec::new())
+        }
+      }
+
+      #[derive(Debug, Deserialize)]
+      pub struct Volume {
+        name: String,
+        total: u64,
+        used: u64,
       }
     }
   }
