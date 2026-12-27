@@ -20,11 +20,68 @@ pub enum Error {
   Sqlite(#[from] rusqlite::Error),
 }
 
+/// Changes to what is kept for hosts that happen together. Dropping it before `commit` undoes them all.
+pub struct Change<'store> {
+  connection: MutexGuard<'store, Connection>,
+}
+
+impl Change<'_> {
+  pub fn commit(self) -> Result<(), Error> {
+    Ok(self.connection.execute_batch("COMMIT")?)
+  }
+
+  /// Forgets the certificate of a host that moved, so that Mako trusts the next one it shows.
+  pub fn distrust(&self, host: &str) -> Result<(), Error> {
+    self
+      .connection
+      .execute("DELETE FROM certificates WHERE host = ?1", [host])?;
+    Ok(())
+  }
+
+  pub fn forget(&self, host: &str) -> Result<(), Error> {
+    for table in ["certificates", "readings", "rollups"] {
+      self
+        .connection
+        .execute(&format!("DELETE FROM {table} WHERE host = ?1"), [host])?;
+    }
+    Ok(())
+  }
+
+  /// Moves everything kept for one host to another name, over whatever that name held.
+  pub fn rename(&self, from: &str, to: &str) -> Result<(), Error> {
+    self.forget(to)?;
+    for table in ["certificates", "readings", "rollups"] {
+      self
+        .connection
+        .execute(&format!("UPDATE {table} SET host = ?2 WHERE host = ?1"), [from, to])?;
+    }
+    Ok(())
+  }
+}
+
+impl Drop for Change<'_> {
+  fn drop(&mut self) {
+    // A commit that worked leaves nothing to undo.
+    if !self.connection.is_autocommit() {
+      let _ = self.connection.execute_batch("ROLLBACK");
+    }
+  }
+}
+
 pub struct Store {
   connection: Mutex<Connection>,
 }
 
 impl Store {
+  /// Waits for its turn to write, so a database that is locked fails here, before anything changed.
+  pub fn begin(&self) -> Result<Change<'_>, Error> {
+    let connection = self.lock();
+    connection.execute_batch("BEGIN IMMEDIATE")?;
+    Ok(Change {
+      connection,
+    })
+  }
+
   pub fn open(path: &Path) -> Result<Self, Error> {
     if let Some(parent) = path.parent() {
       std::fs::create_dir_all(parent)?;
@@ -57,23 +114,6 @@ impl Store {
         })
         .optional()?,
     )
-  }
-
-  /// Forgets the certificate of a host that moved, so that Mako trusts the next one it shows.
-  pub fn distrust(&self, host: &str) -> Result<(), Error> {
-    self
-      .lock()
-      .execute("DELETE FROM certificates WHERE host = ?1", [host])?;
-    Ok(())
-  }
-
-  pub fn forget(&self, host: &str) -> Result<(), Error> {
-    let mut connection = self.lock();
-    let transaction = connection.transaction()?;
-    for table in ["certificates", "readings", "rollups"] {
-      transaction.execute(&format!("DELETE FROM {table} WHERE host = ?1"), [host])?;
-    }
-    Ok(transaction.commit()?)
   }
 
   pub fn history(&self, host: &str, from: i64, to: i64, points: i64) -> Result<Vec<Reading>, Error> {
@@ -154,17 +194,6 @@ impl Store {
     Ok(transaction.commit()?)
   }
 
-  /// Moves everything kept for one host to another name, over whatever that name held.
-  pub fn rename(&self, from: &str, to: &str) -> Result<(), Error> {
-    let mut connection = self.lock();
-    let transaction = connection.transaction()?;
-    for table in ["certificates", "readings", "rollups"] {
-      transaction.execute(&format!("DELETE FROM {table} WHERE host = ?1"), [to])?;
-      transaction.execute(&format!("UPDATE {table} SET host = ?2 WHERE host = ?1"), [from, to])?;
-    }
-    Ok(transaction.commit()?)
-  }
-
   pub fn trust(&self, host: &str, certificate: &str) -> Result<(), Error> {
     self.lock().execute(
       "INSERT OR REPLACE INTO certificates (host, sha256) VALUES (?1, ?2)",
@@ -222,7 +251,9 @@ mod tests {
         store.record("pi", &[cpu(1, 1.0)]).unwrap();
         store.record("nas", &[cpu(1, 1.0)]).unwrap();
         store.trust("nas", "abc").unwrap();
-        store.forget("nas").unwrap();
+        let change = store.begin().unwrap();
+        change.forget("nas").unwrap();
+        change.commit().unwrap();
         assert_eq!(store.latest("nas").unwrap(), None);
         assert_eq!(store.certificate("nas").unwrap(), None);
         assert_eq!(store.latest("pi").unwrap(), Some(1));
@@ -274,12 +305,26 @@ mod tests {
         store.record("pi", &[cpu(1, 1.0), cpu(2, 1.0)]).unwrap();
         store.record("berry", &[cpu(1, 9.0), cpu(9, 9.0)]).unwrap();
         store.trust("pi", "abc").unwrap();
-        store.rename("pi", "berry").unwrap();
+        let change = store.begin().unwrap();
+        change.rename("pi", "berry").unwrap();
+        change.commit().unwrap();
         assert_eq!(store.latest("pi").unwrap(), None);
         assert_eq!(store.latest("berry").unwrap(), Some(2));
         assert_eq!(store.certificate("berry").unwrap().as_deref(), Some("abc"));
-        store.distrust("berry").unwrap();
+        let change = store.begin().unwrap();
+        change.distrust("berry").unwrap();
+        change.commit().unwrap();
         assert_eq!(store.certificate("berry").unwrap(), None);
+      }
+
+      #[test]
+      fn it_undoes_everything_when_it_is_dropped() {
+        let (_directory, store) = store();
+        store.record("pi", &[cpu(1, 1.0)]).unwrap();
+        store.record("berry", &[cpu(9, 9.0)]).unwrap();
+        store.begin().unwrap().rename("pi", "berry").unwrap();
+        assert_eq!(store.latest("pi").unwrap(), Some(1));
+        assert_eq!(store.latest("berry").unwrap(), Some(9));
       }
     }
 

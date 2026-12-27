@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Mako sends no TrueNAS key to an `http://` address, since TrueNAS cancels a key that arrives that way.
 - A TrueNAS host shows "read-only login" only when TrueNAS agreed to it.
 - Mako remembers a TrueNAS certificate that this computer trusts, and refuses a self-signed one after that.
+- A host keeps its name, history and certificate together when the history database fails, and is always watched.
 
 ## [26.12.1] - 2026-12-26
 

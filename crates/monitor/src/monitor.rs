@@ -10,7 +10,7 @@ use std::{
 use mako_config::{File, Gem, Host, Keyring, Settings, SystemKeyring};
 use mako_model::{Averager, Reading};
 use mako_sources::{Event, Source};
-use mako_store::Store;
+use mako_store::{Change, Store};
 use tokio::{runtime::Runtime, sync::mpsc, task::JoinHandle};
 use zeroize::Zeroizing;
 
@@ -26,6 +26,11 @@ pub enum Error {
   Configuration(#[from] mako_config::Error),
   #[error("{0}")]
   Io(#[from] std::io::Error),
+  #[error("{cause} Mako also could not put the old settings back, so look at this host after a restart: {lost}")]
+  SettingsLost {
+    cause: Box<Error>,
+    lost: mako_config::Error,
+  },
   #[error(transparent)]
   Store(#[from] mako_store::Error),
   #[error("{0}")]
@@ -116,7 +121,7 @@ impl Monitor {
       settings: Arc::new(Mutex::new(settings.clone())),
     };
     for host in settings.hosts() {
-      let watch = monitor.watch(host.clone())?;
+      let watch = monitor.watch(host.clone());
       monitor.watches().push(watch);
     }
     monitor.follow_collecting();
@@ -162,10 +167,14 @@ impl Monitor {
     let token = token.trim();
     check_token(&host, token)?;
     let name = host.name().clone();
-    let settings = self.commit_with_token(&host, token, |settings| settings.with_host(host.clone()))?;
-    self.store.forget(&name)?;
+    let settings = self.commit_with_token(
+      &host,
+      token,
+      |settings| settings.with_host(host.clone()),
+      |store| store.forget(&name),
+    )?;
     if let Some(host) = settings.hosts().iter().find(|host| *host.name() == name) {
-      let watch = self.watch(host.clone())?;
+      let watch = self.watch(host.clone());
       self.watches().push(watch);
     }
     Ok(())
@@ -204,20 +213,45 @@ impl Monitor {
     Ok(after)
   }
 
-  /// Saves a change to the settings and the token of its host. If the settings fail, the keyring goes back to what it
-  /// held, because two sources at one name and address share an entry.
+  /// Saves a change to the settings together with what the database keeps for its host, or neither of them.
+  fn commit_with_store(
+    &self,
+    change: impl FnOnce(Settings) -> Result<Settings, mako_config::Error>,
+    change_store: impl FnOnce(&Change) -> Result<(), mako_store::Error>,
+  ) -> Result<Settings, Error> {
+    let store = self.store.begin()?;
+    change_store(&store)?;
+    let mut settings = lock(&self.settings);
+    let after = change(settings.clone())?;
+    self.file.save(&settings, &after)?;
+    if let Err(error) = store.commit() {
+      return Err(match self.file.save(&after, &settings) {
+        Ok(()) => error.into(),
+        Err(lost) => Error::SettingsLost {
+          cause: Box::new(error.into()),
+          lost,
+        },
+      });
+    }
+    *settings = after.clone();
+    Ok(after)
+  }
+
+  /// Saves a change to the settings and the database, with the token of its host. If that fails, the keyring goes back
+  /// to what it held, because two sources at one name and address share an entry.
   fn commit_with_token(
     &self,
     host: &Host,
     token: &str,
     change: impl FnOnce(Settings) -> Result<Settings, mako_config::Error>,
+    change_store: impl FnOnce(&Change) -> Result<(), mako_store::Error>,
   ) -> Result<Settings, Error> {
     if !host.source().needs_token() {
-      return self.commit(change);
+      return self.commit_with_store(change, change_store);
     }
     let before = self.keyring.load(host)?;
     self.keyring.save(host, token)?;
-    self.commit(change).map_err(|error| {
+    self.commit_with_store(change, change_store).map_err(|error| {
       let Some(before) = before else {
         self.forget_token(host);
         return error;
@@ -254,7 +288,20 @@ impl Monitor {
     };
     let token = kept.as_ref().map_or(token, |kept| kept.as_str());
     check_token(&new, token)?;
-    self.commit_with_token(&new, token, |settings| settings.with_changed_host(name, new.clone()))?;
+    self.commit_with_token(
+      &new,
+      token,
+      |settings| settings.with_changed_host(name, new.clone()),
+      |store| {
+        if old.name() != new.name() {
+          store.rename(old.name(), new.name())?;
+        }
+        if !connects_alike {
+          store.distrust(new.name())?;
+        }
+        Ok(())
+      },
+    )?;
     let has_new_entry = old.name() != new.name() || old.address() != new.address();
     if has_new_entry || !new.source().needs_token() {
       self.forget_token(&old);
@@ -265,13 +312,8 @@ impl Monitor {
     {
       log::warn!("{}: the old agent token is gone: {error}", new.name());
     }
-    if old.name() != new.name() {
-      self.store.rename(old.name(), new.name())?;
-    }
-    if !connects_alike {
-      self.store.distrust(new.name())?;
-    }
-    self.replace_watch(name, new)
+    self.replace_watch(name, new);
+    Ok(())
   }
 
   /// Starts or stops the watches as the last call to `set_collecting` asked. Whoever holds the lock asks again after
@@ -308,23 +350,21 @@ impl Monitor {
   }
 
   fn remove(&self, name: &str) -> Result<(), Error> {
-    self.commit(|settings| Ok(settings.without_host(name)))?;
+    self.stop_watch(name);
+    self.commit_with_store(|settings| Ok(settings.without_host(name)), |store| store.forget(name))?;
     let removed: Vec<Watch> = self
       .watches()
       .extract_if(.., |watch| lock(&watch.state).host().name() == name)
       .collect();
     for watch in removed {
-      self.stop(watch.task);
-      let host = lock(&watch.state).host().clone();
-      self.forget_token(&host);
-      self.store.forget(name)?;
+      self.forget_token(lock(&watch.state).host());
     }
     Ok(())
   }
 
   /// Watches a host in the place of the one that had this name.
-  fn replace_watch(&self, name: &str, host: Host) -> Result<(), Error> {
-    let watch = self.watch(host)?;
+  fn replace_watch(&self, name: &str, host: Host) {
+    let watch = self.watch(host);
     let mut watches = self.watches();
     if let Some(old) = watches
       .iter_mut()
@@ -332,7 +372,6 @@ impl Monitor {
     {
       *old = watch;
     }
-    Ok(())
   }
 
   /// Hands hosts whose color or description changed to their watches, which keep their connections.
@@ -451,18 +490,23 @@ impl Monitor {
     }
     self.stop_watch(name);
     self.store.trust(name, fingerprint)?;
-    self.replace_watch(name, host)
+    self.replace_watch(name, host);
+    Ok(())
   }
 
-  /// Makes the watch of a host. `follow_collecting` starts it.
-  fn watch(&self, host: Host) -> Result<Watch, Error> {
+  /// Makes the watch of a host. `follow_collecting` starts it. A host with history that cannot be read is still watched.
+  fn watch(&self, host: Host) -> Watch {
     let now = mako_model::now();
-    let recent = self.store.history(host.name(), now - LIVE_WINDOW_MS, now, 12)?;
-    let last_seen = self.store.latest(host.name())?;
-    Ok(Watch {
+    let recent = self.store.history(host.name(), now - LIVE_WINDOW_MS, now, 12);
+    let kept = recent.and_then(|recent| Ok((recent, self.store.latest(host.name())?)));
+    let (recent, last_seen) = kept.unwrap_or_else(|error| {
+      log::error!("{}: cannot read its history: {error}", host.name());
+      (Vec::new(), None)
+    });
+    Watch {
       state: Arc::new(Mutex::new(HostState::new(host, last_seen, recent))),
       task: None,
-    })
+    }
   }
 
   fn watches(&self) -> MutexGuard<'_, Vec<Watch>> {
@@ -566,6 +610,30 @@ mod tests {
       let path = folder.path().join("config.toml");
       let _ = std::fs::remove_file(&path);
       std::fs::create_dir(path).unwrap();
+    }
+
+    /// Runs SQL on the history as another program would.
+    fn sql(folder: &tempfile::TempDir, sql: &str) {
+      let history = rusqlite::Connection::open(folder.path().join("history.db")).unwrap();
+      history.execute_batch(sql).unwrap();
+    }
+
+    /// Makes one kind of write to a table of the history fail, at once or only when the transaction ends.
+    fn break_history(folder: &tempfile::TempDir, write: &str, at_the_end: bool) {
+      let fail = if at_the_end {
+        "INSERT INTO child VALUES (1)"
+      } else {
+        "SELECT RAISE(ABORT, 'broken')"
+      };
+      sql(
+        folder,
+        &format!(
+          "CREATE TABLE IF NOT EXISTS parent (id INTEGER PRIMARY KEY);
+           CREATE TABLE IF NOT EXISTS child (id REFERENCES parent (id) DEFERRABLE INITIALLY DEFERRED);
+           DROP TRIGGER IF EXISTS broken;
+           CREATE TRIGGER broken BEFORE {write} BEGIN {fail}; END;"
+        ),
+      );
     }
 
     fn open(folder: &tempfile::TempDir) -> Monitor {
@@ -790,6 +858,83 @@ mod tests {
       }
     }
 
+    mod history {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      const BREAKS: [(&str, bool); 5] = [
+        ("DELETE ON readings", false),
+        ("UPDATE ON readings", false),
+        ("DELETE ON certificates", false),
+        ("DELETE ON certificates", true),
+        ("UPDATE ON readings", true),
+      ];
+
+      fn seed(monitor: &Monitor, name: &str, at: i64) {
+        let reading = Reading::default().with_at(at).with_cpu(Some(5.0));
+        monitor.store.record(name, &[reading]).unwrap();
+        monitor.store.trust(name, "abc").unwrap();
+      }
+
+      #[test]
+      fn it_keeps_a_host_whole_when_the_database_fails() {
+        for (write, at_the_end) in BREAKS {
+          let folder = tempfile::tempdir().unwrap();
+          let keyring = Arc::default();
+          let monitor = open_with(&folder, &keyring);
+          let host = |name, address| Host::new(name, address, SourceType::TrueNas).unwrap();
+          let nas = host("nas", "127.0.0.1:1");
+          monitor.add_host(nas.clone(), "1-key").unwrap();
+          let at = mako_model::now();
+          seed(&monitor, "nas", at);
+          // What an earlier host of that name left behind.
+          seed(&monitor, "tank", at - 1);
+          let settings = std::fs::read(folder.path().join("config.toml")).unwrap();
+          break_history(&folder, write, at_the_end);
+          let is_whole = |what: &str| {
+            let what = format!("{what}: {write}, {at_the_end}");
+            assert_eq!(monitor.store.latest("nas").unwrap(), Some(at), "{what}");
+            assert_eq!(monitor.store.latest("tank").unwrap(), Some(at - 1), "{what}");
+            assert_eq!(
+              monitor.store.certificate("nas").unwrap().as_deref(),
+              Some("abc"),
+              "{what}"
+            );
+            assert_eq!(keyring.token(&nas).as_deref(), Some("1-key"), "{what}");
+            assert_eq!(lock(&keyring.entries).len(), 1, "{what}");
+            assert_eq!(monitor.settings().hosts().len(), 1, "{what}");
+            assert_eq!(
+              std::fs::read(folder.path().join("config.toml")).unwrap(),
+              settings,
+              "{what}"
+            );
+            assert!(monitor.watches()[0].task.is_some(), "{what}");
+          };
+          monitor.edit_host("nas", host("tank", "127.0.0.1:2"), "").unwrap_err();
+          is_whole("edit");
+          if !write.starts_with("UPDATE") {
+            monitor.add_host(host("tank", "127.0.0.1:3"), "2-key").unwrap_err();
+            is_whole("add");
+            monitor.remove_host("nas").unwrap_err();
+            is_whole("remove");
+          }
+          sql(&folder, "DROP TRIGGER broken");
+          monitor.add_host(host("tank", "127.0.0.1:3"), "2-key").unwrap();
+          assert_eq!(monitor.hosts()[1].last_seen(), None);
+        }
+      }
+
+      #[test]
+      fn it_watches_a_host_whose_history_cannot_be_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        sql(&folder, "DROP TABLE readings");
+        let watch = monitor.watch(Host::new("pi", "127.0.0.1:1", SourceType::Ssh).unwrap());
+        assert!(lock(&watch.state).live().is_empty());
+      }
+    }
+
     mod move_host {
       use pretty_assertions::assert_eq;
 
@@ -842,6 +987,12 @@ mod tests {
         assert!(matches!(error, Error::CertificateMoved(_)), "{error}");
         assert_eq!(monitor.store.certificate("nas").unwrap(), None);
         assert!(is_waiting());
+        break_history(&folder, "INSERT ON certificates", false);
+        monitor.trust_certificate("nas", "new").unwrap_err();
+        assert_eq!(monitor.store.certificate("nas").unwrap(), None);
+        assert!(is_waiting() || monitor.watches()[0].task.is_some());
+        sql(&folder, "DROP TRIGGER broken");
+        lock(&monitor.watches()[0].state).apply(&changed);
         monitor.trust_certificate("nas", "new").unwrap();
         assert_eq!(monitor.store.certificate("nas").unwrap().as_deref(), Some("new"));
         assert!(!is_waiting());

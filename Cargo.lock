@@ -4579,6 +4579,7 @@ dependencies = [
  "mako-sources",
  "mako-store",
  "pretty_assertions",
+ "rusqlite",
  "tempfile",
  "thiserror 2.0.24",
  "tokio",

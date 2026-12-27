@@ -21,4 +21,5 @@ zeroize.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true
+rusqlite = { features = ["bundled"], workspace = true }
 tempfile.workspace = true
