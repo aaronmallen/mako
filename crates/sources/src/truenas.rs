@@ -2,6 +2,7 @@ mod client;
 mod history;
 mod model;
 mod scram;
+pub mod sign_in;
 #[cfg(any(test, feature = "stand-in"))]
 pub mod stand_in;
 
@@ -17,7 +18,7 @@ use tokio::{
   time::{Instant, MissedTickBehavior, interval, sleep_until},
 };
 
-use crate::{Error, Event, source::Reporter};
+use crate::{Error, Event, source::Reporter, tls::Trust};
 
 #[derive(Default)]
 struct State {
@@ -109,7 +110,8 @@ pub async fn run(
   if is_plain && owner.is_none() {
     return Err(Error::PlainHttp);
   }
-  let (mut client, version) = Client::connect(&url, certificate.clone()).await?;
+  let mut client = Client::connect(&url, Trust::Remembered(certificate.clone())).await?;
+  let version = client.version();
   let owner = owner.filter(|_| version == NEWEST);
   if is_plain && owner.is_none() {
     return Err(Error::PlainHttp);
@@ -125,7 +127,7 @@ pub async fn run(
     scram::login(&mut client, owner, token).await?;
   } else if version == NEWEST {
     ask_once(&mut client, host, token, reporter).await?;
-  } else if client.call("auth.login_with_api_key", json!([token])).await? != Value::Bool(true) {
+  } else if client.call("auth.login_with_api_key", [token]).await? != Value::Bool(true) {
     return Err(Error::RefusedKey);
   }
   let read_only = become_read_only(&mut client, host).await;
@@ -248,7 +250,7 @@ async fn ask_once(client: &mut Client, host: &mut Host, token: &str, reporter: &
   reporter.send(Event::AskingKeyOwner(saved));
   is_saved.recv().await.ok_or(Error::NotSaved)?;
   *host = host.clone().with_key_owner(Some(String::new()));
-  if client.call("auth.login_with_api_key", json!([token])).await? != Value::Bool(true) {
+  if client.call("auth.login_with_api_key", [token]).await? != Value::Bool(true) {
     return Err(Error::RefusedKey);
   }
   Ok(())
@@ -264,13 +266,18 @@ async fn key_owner(client: &mut Client, host: &Host) -> Option<String> {
       return None;
     }
   };
-  let owner = me["pw_name"].as_str().filter(|owner| !owner.is_empty());
-  if owner.is_none_or(|owner| host.clone().with_key_owner(Some(owner.into())).validate().is_err()) {
+  let owner = owner_name(&me);
+  if owner.is_none() {
     log::warn!("{}: TrueNAS gave no usable name for the owner of the key", host.name());
-    return None;
   }
-  owner
-    .filter(|owner| host.key_owner().as_deref() != Some(owner))
+  owner.filter(|owner| host.key_owner().as_ref() != Some(owner))
+}
+
+/// The name of the account in an answer of `auth.me`.
+fn owner_name(me: &Value) -> Option<String> {
+  me["pw_name"]
+    .as_str()
+    .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
     .map(ToOwned::to_owned)
 }
 

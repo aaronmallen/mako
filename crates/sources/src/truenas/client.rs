@@ -1,13 +1,15 @@
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+use std::{collections::VecDeque, io::Write, sync::Arc, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 use tokio::{net::TcpStream, time::timeout};
 use tokio_tungstenite::{
   MaybeTlsStream, WebSocketStream,
-  tungstenite::{self, Message, http::StatusCode},
+  tungstenite::{self, Bytes, Message, Utf8Bytes, http::StatusCode},
 };
 use url::Url;
+use zeroize::Zeroizing;
 
 use crate::{
   Error,
@@ -21,11 +23,12 @@ pub struct Client {
   pending: VecDeque<Value>,
   socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
   verifier: Arc<Verifier>,
+  version: &'static str,
 }
 
 impl Client {
-  pub async fn connect(url: &Url, certificate: Option<String>) -> Result<(Self, &'static str), Error> {
-    let verifier = Verifier::new(Trust::Remembered(certificate));
+  pub async fn connect(url: &Url, trust: Trust) -> Result<Self, Error> {
+    let verifier = Verifier::new(trust);
     let mut url = url.clone();
     let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
     url
@@ -40,13 +43,13 @@ impl Client {
       .await?;
       match connection {
         Ok((socket, _)) => {
-          let client = Self {
+          return Ok(Self {
             id: 0,
             pending: VecDeque::new(),
             socket,
             verifier,
-          };
-          return Ok((client, version));
+            version,
+          });
         }
         Err(tungstenite::Error::Http(response)) if response.status() == StatusCode::NOT_FOUND => {
           log::debug!("TrueNAS has no {version}");
@@ -61,7 +64,7 @@ impl Client {
     ))
   }
 
-  pub async fn call(&mut self, method: &str, params: Value) -> Result<Value, Error> {
+  pub async fn call(&mut self, method: &str, params: impl Serialize) -> Result<Value, Error> {
     timeout(Duration::from_secs(30), async {
       let id = self.request(method, params).await?;
       loop {
@@ -89,15 +92,21 @@ impl Client {
     self.receive().await
   }
 
-  pub async fn request(&mut self, method: &str, params: Value) -> Result<u64, Error> {
+  pub async fn request(&mut self, method: &str, params: impl Serialize) -> Result<u64, Error> {
     self.id += 1;
-    let request = json!({"id":self.id,"jsonrpc":"2.0","method":method,"params":params});
-    timeout(
-      Duration::from_secs(15),
-      self.socket.send(Message::text(request.to_string())),
-    )
-    .await??;
+    let message = message(&Request {
+      id: self.id,
+      jsonrpc: "2.0",
+      method,
+      params,
+    })?;
+    timeout(Duration::from_secs(15), self.socket.send(message)).await??;
     Ok(self.id)
+  }
+
+  /// The version of the API that this connection speaks.
+  pub const fn version(&self) -> &'static str {
+    self.version
   }
 
   async fn receive(&mut self) -> Result<Value, Error> {
@@ -109,6 +118,40 @@ impl Client {
       }
     }
   }
+}
+
+#[derive(Serialize)]
+struct Request<'a, P> {
+  id: u64,
+  jsonrpc: &'static str,
+  method: &'a str,
+  params: P,
+}
+
+/// Counts what is written, so that a buffer can be made to size.
+#[derive(Default)]
+struct Length(usize);
+
+impl Write for Length {
+  fn flush(&mut self) -> std::io::Result<()> {
+    Ok(())
+  }
+
+  fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+    self.0 += bytes.len();
+    Ok(bytes.len())
+  }
+}
+
+/// Writes a request to memory that is cleared after it is sent, since it may hold a password or a key. The buffer never
+/// grows, because growing would leave a copy behind.
+fn message(request: &impl Serialize) -> Result<Message, Error> {
+  let mut length = Length::default();
+  serde_json::to_writer(&mut length, request)?;
+  let mut text = Zeroizing::new(Vec::with_capacity(length.0));
+  serde_json::to_writer(&mut *text, request)?;
+  let text = Utf8Bytes::try_from(Bytes::from_owner(text)).map_err(|_| Error::Protocol("invalid request".into()))?;
+  Ok(Message::Text(text))
 }
 
 pub fn result(mut message: Value, method: &str) -> Result<Value, Error> {

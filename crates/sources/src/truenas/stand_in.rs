@@ -2,7 +2,10 @@
 
 use std::{
   collections::HashMap,
-  sync::{Arc, Mutex, MutexGuard},
+  sync::{
+    Arc, Mutex, MutexGuard,
+    atomic::{AtomicBool, Ordering},
+  },
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -16,6 +19,7 @@ use serde_json::{Value, json};
 use tokio::{
   io::{AsyncRead, AsyncWrite},
   net::TcpListener,
+  sync::Notify,
   task::JoinHandle,
 };
 use tokio_tungstenite::tungstenite::{
@@ -29,6 +33,9 @@ pub use super::client::NEWEST;
 /// The one key that the server knows, and the user it belongs to.
 pub const KEY: &str = "7-Marked64Secret";
 pub const OWNER: &str = "sam=a,b";
+/// What that user signs in with.
+pub const CODE: &str = "marked-123456";
+pub const PASSWORD: &str = "marked \"pass\" word";
 
 pub enum Answer {
   Error(Value),
@@ -92,6 +99,8 @@ impl Certificate {
 }
 
 pub struct Script {
+  /// Whether the user has two-factor login.
+  pub asks_for_code: bool,
   /// Absent for a server that speaks plain HTTP.
   pub certificate: Option<Certificate>,
   /// Takes the place of the certificate after one connection.
@@ -104,6 +113,7 @@ pub struct Script {
   /// How each API version answers. One that is not here is not found.
   pub versions: HashMap<&'static str, StatusCode>,
   handlers: HashMap<&'static str, Handler>,
+  hang_up: Arc<Notify>,
 }
 
 pub struct StandIn {
@@ -118,8 +128,10 @@ impl StandIn {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let script = Arc::new(Mutex::new(Script {
+      asks_for_code: false,
       certificate: Some(Certificate::self_signed()),
       handlers: HashMap::new(),
+      hang_up: Arc::default(),
       next_certificate: None,
       nonces: Nonces::JoinedText,
       paths: Vec::new(),
@@ -167,6 +179,20 @@ impl StandIn {
       .count()
   }
 
+  /// How many logins came of this kind.
+  pub fn calls_with(&self, mechanism: &str) -> usize {
+    let script = self.script();
+    let calls = script.received.iter();
+    calls.filter(|(_, sent)| sent[0]["mechanism"] == mechanism).count()
+  }
+
+  /// Closes every open connection.
+  pub async fn hang_up(&self) {
+    let hang_up = self.script().hang_up.clone();
+    hang_up.notify_waiters();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+  }
+
   pub fn on(&self, method: &'static str, handler: impl FnMut(&Value) -> Answer + Send + 'static) {
     self.script().handlers.insert(method, Box::new(handler));
   }
@@ -198,6 +224,8 @@ pub fn acceptor(certificate: &Certificate) -> tokio_rustls::TlsAcceptor {
 }
 
 async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script>) {
+  let hang_up = script.lock().unwrap().hang_up.clone();
+  let is_newest = AtomicBool::new(false);
   let choose = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
     let path = request.uri().path().to_owned();
     let mut script = script.lock().unwrap();
@@ -205,6 +233,7 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
       .strip_prefix("/api/")
       .and_then(|version| script.versions.get(version).copied())
       .unwrap_or(StatusCode::NOT_FOUND);
+    is_newest.store(path.ends_with(NEWEST), Ordering::SeqCst);
     script.paths.push(path);
     if status == StatusCode::OK {
       return Ok(response);
@@ -217,16 +246,31 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
     return;
   };
   let mut scram = Scram::default();
-  while let Some(Ok(Message::Text(text))) = socket.next().await {
+  let mut codes = Codes::default();
+  loop {
+    let message = tokio::select! {
+      () = hang_up.notified() => return,
+      message = socket.next() => message,
+    };
+    let Some(Ok(Message::Text(text))) = message else {
+      return;
+    };
     let request: Value = serde_json::from_str(&text).unwrap();
     let method = request["method"].as_str().unwrap();
     let answer = {
       let mut script = script.lock().unwrap();
       script.received.push((method.to_owned(), request["params"].clone()));
-      let nonces = script.nonces;
+      let (asks_for_code, nonces) = (script.asks_for_code, script.nonces);
       let handler = script.handlers.get_mut(method);
       match handler.map_or(Answer::Usual, |handler| handler(&request["params"])) {
-        Answer::Usual if method == "auth.login_ex" => Answer::Result(scram.answer(&request["params"][0], nonces)),
+        Answer::Usual if method == "auth.login_ex" => {
+          let step = &request["params"][0];
+          if step["mechanism"] == "SCRAM" {
+            Answer::Result(scram.answer(step, nonces))
+          } else {
+            codes.answer(step, asks_for_code, is_newest.load(Ordering::SeqCst))
+          }
+        }
         Answer::Usual => reply(method),
         answer => answer,
       }
@@ -246,6 +290,39 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
         let _ = socket.send(Message::text(update.to_string())).await;
       }
     }
+  }
+}
+
+/// The server's side of a sign-in with a password.
+#[derive(Default)]
+struct Codes {
+  is_waiting: bool,
+  wrong: usize,
+}
+
+impl Codes {
+  fn answer(&mut self, step: &Value, asks_for_code: bool, is_newest: bool) -> Answer {
+    let respond = |kind: &str| Answer::Result(json!({"response_type":kind,"username":OWNER}));
+    if step["mechanism"] == "PASSWORD_PLAIN" {
+      if step["username"] != OWNER || step["password"] != PASSWORD {
+        return respond("AUTH_ERR");
+      }
+      self.is_waiting = asks_for_code;
+      self.wrong = 0;
+      return respond(if asks_for_code { "OTP_REQUIRED" } else { "SUCCESS" });
+    }
+    if step["mechanism"] != "OTP_TOKEN" || !std::mem::take(&mut self.is_waiting) {
+      return Answer::Error(json!({"code":-32001,"message":"Method call error","data":{"error":22}}));
+    }
+    if step["otp_token"] == CODE {
+      return respond("SUCCESS");
+    }
+    if is_newest || self.wrong == 3 {
+      return respond("AUTH_ERR");
+    }
+    self.is_waiting = true;
+    self.wrong += 1;
+    respond("OTP_REQUIRED")
   }
 }
 

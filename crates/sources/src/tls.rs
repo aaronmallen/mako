@@ -17,6 +17,8 @@ use crate::Error;
 pub enum Trust {
   /// Takes any certificate, for a host that gets nothing worth stealing.
   Any,
+  /// Takes one certificate alone, or the first that comes when none is known yet.
+  Pinned(Option<String>),
   Remembered(Option<String>),
 }
 
@@ -36,7 +38,7 @@ impl Verifier {
     #[expect(deprecated, reason = "aws-lc needs a C toolchain on every target; ring does not")]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let system = match trust {
-      Trust::Any => None,
+      Trust::Any | Trust::Pinned(_) => None,
       Trust::Remembered(_) => WebPkiServerVerifier::builder_with_provider(Arc::new(system_roots()), provider.clone())
         .build()
         .ok(),
@@ -77,7 +79,7 @@ impl Verifier {
   fn expected(&self) -> Option<String> {
     match &self.trust {
       Trust::Any => None,
-      Trust::Remembered(expected) => self.certificate().or_else(|| expected.clone()),
+      Trust::Pinned(expected) | Trust::Remembered(expected) => self.certificate().or_else(|| expected.clone()),
     }
   }
 }
