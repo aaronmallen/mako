@@ -65,12 +65,17 @@ impl Client {
   }
 
   pub async fn call(&mut self, method: &str, params: impl Serialize) -> Result<Value, Error> {
+    result(self.exchange(method, params).await?, method)
+  }
+
+  /// Sends a request and waits for the whole answer, which holds either a result or an error.
+  pub async fn exchange(&mut self, method: &str, params: impl Serialize) -> Result<Value, Error> {
     timeout(Duration::from_secs(30), async {
       let id = self.request(method, params).await?;
       loop {
         let message = self.receive().await?;
         if message["id"].as_u64() == Some(id) {
-          return result(message, method);
+          return Ok(message);
         }
         if self.pending.len() == 64 {
           self.pending.pop_front();

@@ -77,6 +77,7 @@ pub enum Step {
 
 /// A sign-in that waits for a code. Dropping it ends the sign-in.
 pub struct SignIn {
+  address: String,
   certificate: Option<String>,
   /// The connection on which TrueNAS waits for a code, if there is one.
   client: Option<Client>,
@@ -99,6 +100,7 @@ impl SignIn {
       return Err(SignInError::PlainHttp);
     }
     let mut sign_in = Self {
+      address: host.address().clone(),
       certificate,
       client: None,
       password,
@@ -176,6 +178,7 @@ impl SignIn {
       .certificate()
       .ok_or_else(|| Error::Protocol("TrueNAS showed no certificate".into()))?;
     Ok(Session {
+      address: self.address.clone(),
       certificate,
       client,
       owner,
@@ -211,10 +214,10 @@ impl fmt::Debug for SignIn {
 
 /// A connection that is signed in as a person.
 pub struct Session {
-  certificate: String,
-  #[expect(dead_code, reason = "the next change makes a key with it")]
-  client: Client,
-  owner: String,
+  pub(super) address: String,
+  pub(super) certificate: String,
+  pub(super) client: Client,
+  pub(super) owner: String,
 }
 
 impl Session {

@@ -1,6 +1,7 @@
 mod client;
 mod history;
 mod model;
+pub mod new_key;
 mod scram;
 pub mod sign_in;
 #[cfg(any(test, feature = "stand-in"))]

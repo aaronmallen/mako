@@ -10,6 +10,9 @@ mod truenas;
 pub use error::Error;
 pub use event::Event;
 pub use source::Source;
-pub use truenas::sign_in::{Session, SignIn, SignInError, Step};
 #[cfg(feature = "stand-in")]
 pub use truenas::stand_in;
+pub use truenas::{
+  new_key::{KeyError, NewKey},
+  sign_in::{Session, SignIn, SignInError, Step},
+};

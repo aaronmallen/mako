@@ -33,6 +33,8 @@ pub use super::client::NEWEST;
 /// The one key that the server knows, and the user it belongs to.
 pub const KEY: &str = "7-Marked64Secret";
 pub const OWNER: &str = "sam=a,b";
+/// The key that the server makes.
+pub const NEW_KEY: &str = "8-Made64Secret";
 /// What that user signs in with.
 pub const CODE: &str = "marked-123456";
 pub const PASSWORD: &str = "marked \"pass\" word";
@@ -386,6 +388,8 @@ const SALT: &[u8] = b"sixteen bytes ok";
 
 fn reply(method: &str) -> Answer {
   Answer::Result(match method {
+    "api_key.create" => json!({"id":8,"name":"","key":NEW_KEY}),
+    "api_key.delete" => json!(true),
     "app.query" => json!([
       {"name":"photos","state":"RUNNING","version":"1.0.1","latest_version":"1.0.2","upgrade_available":true,
        "image_updates_available":false,"metadata":{"app_version":"0.9.0"},"latest_app_version":"0.9.1"},
