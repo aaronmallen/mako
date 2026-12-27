@@ -27,6 +27,11 @@ pub enum Error {
   Store(#[from] mako_store::Error),
   #[error("{0}")]
   Token(String),
+  #[error("{cause} Mako also lost the old token, so edit this host and paste it again: {lost}")]
+  TokenLost {
+    cause: Box<Error>,
+    lost: mako_config::Error,
+  },
 }
 
 /// Watches the hosts in the settings until it is dropped.
@@ -154,14 +159,9 @@ impl Monitor {
     self.settings().with_host(host.clone())?;
     let token = token.trim();
     check_token(&host, token)?;
-    self.store.forget(host.name())?;
-    if host.source().needs_token() {
-      self.keyring.save(&host, token)?;
-    }
     let name = host.name().clone();
-    let settings = self
-      .commit(|settings| settings.with_host(host.clone()))
-      .inspect_err(|_| self.forget_token(&host))?;
+    let settings = self.commit_with_token(&host, token, |settings| settings.with_host(host.clone()))?;
+    self.store.forget(&name)?;
     if let Some(host) = settings.hosts().iter().find(|host| *host.name() == name) {
       let watch = self.watch(host.clone())?;
       self.watches().push(watch);
@@ -202,6 +202,34 @@ impl Monitor {
     Ok(after)
   }
 
+  /// Saves a change to the settings and the token of its host. If the settings fail, the keyring goes back to what it
+  /// held, because two sources at one name and address share an entry.
+  fn commit_with_token(
+    &self,
+    host: &Host,
+    token: &str,
+    change: impl FnOnce(Settings) -> Result<Settings, mako_config::Error>,
+  ) -> Result<Settings, Error> {
+    if !host.source().needs_token() {
+      return self.commit(change);
+    }
+    let before = self.keyring.load(host)?;
+    self.keyring.save(host, token)?;
+    self.commit(change).map_err(|error| {
+      let Some(before) = before else {
+        self.forget_token(host);
+        return error;
+      };
+      match self.keyring.save(host, &before) {
+        Ok(()) => error,
+        Err(lost) => Error::TokenLost {
+          cause: Box::new(error),
+          lost,
+        },
+      }
+    })
+  }
+
   fn edit(&self, name: &str, host: Host, token: &str) -> Result<(), Error> {
     let before = self.settings();
     let after = before.clone().with_changed_host(name, host.clone())?;
@@ -217,25 +245,16 @@ impl Monitor {
       return Ok(());
     }
     self.stop_watch(name);
-    let is_new_entry = old.name() != new.name() || old.address() != new.address();
-    if new.source().needs_token() {
-      let kept = if token.is_empty() && old.source() == new.source() {
-        self.keyring.load(&old)?
-      } else {
-        None
-      };
-      let token = kept.as_ref().map_or(token, |kept| kept.as_str());
-      check_token(&new, token)?;
-      self.keyring.save(&new, token)?;
-    }
-    self
-      .commit(|settings| settings.with_changed_host(name, new.clone()))
-      .inspect_err(|_| {
-        if is_new_entry {
-          self.forget_token(&new);
-        }
-      })?;
-    if is_new_entry || !new.source().needs_token() {
+    let kept = if new.source().needs_token() && token.is_empty() && old.source() == new.source() {
+      self.keyring.load(&old)?
+    } else {
+      None
+    };
+    let token = kept.as_ref().map_or(token, |kept| kept.as_str());
+    check_token(&new, token)?;
+    self.commit_with_token(&new, token, |settings| settings.with_changed_host(name, new.clone()))?;
+    let has_new_entry = old.name() != new.name() || old.address() != new.address();
+    if has_new_entry || !new.source().needs_token() {
       self.forget_token(&old);
     }
     if old.name() != new.name() {
@@ -523,6 +542,17 @@ mod tests {
       format!("{} {}", host.name(), host.address())
     }
 
+    /// Puts a folder where the settings file goes, so that no settings can be saved.
+    fn block_settings(folder: &tempfile::TempDir) {
+      let path = folder.path().join("config.toml");
+      let _ = std::fs::remove_file(&path);
+      std::fs::create_dir(path).unwrap();
+    }
+
+    fn agent_token() -> String {
+      Token::new([7; 32], b"certificate").to_string()
+    }
+
     fn open(folder: &tempfile::TempDir) -> Monitor {
       open_with(folder, &Arc::default())
     }
@@ -566,6 +596,37 @@ mod tests {
       }
 
       #[test]
+      fn it_keeps_old_history_when_the_host_is_not_saved() {
+        let folder = tempfile::tempdir().unwrap();
+        let keyring = Arc::default();
+        let monitor = open_with(&folder, &keyring);
+        let at = mako_model::now();
+        let reading = Reading::default().with_at(at).with_cpu(Some(5.0));
+        monitor.store.record("nas", &[reading]).unwrap();
+        monitor.store.trust("nas", "abc").unwrap();
+        let host = Host::new("nas", "127.0.0.1:1", SourceType::TrueNas).unwrap();
+        let keeps_all = || {
+          assert_eq!(monitor.store.latest("nas").unwrap(), Some(at));
+          assert_eq!(monitor.store.certificate("nas").unwrap().as_deref(), Some("abc"));
+          assert_eq!(keyring.token(&host), None);
+          assert!(monitor.hosts().is_empty());
+        };
+        *lock(&keyring.saves_left) = Some(0);
+        assert!(monitor.add_host(host.clone(), "1-key").is_err());
+        keeps_all();
+        *lock(&keyring.saves_left) = None;
+        block_settings(&folder);
+        assert!(monitor.add_host(host.clone(), "1-key").is_err());
+        keeps_all();
+        std::fs::remove_dir(folder.path().join("config.toml")).unwrap();
+        monitor.add_host(host.clone(), "1-key").unwrap();
+        assert_eq!(monitor.store.latest("nas").unwrap(), None);
+        monitor.remove_host("nas").unwrap();
+        monitor.add_host(host.clone(), "2-key").unwrap();
+        assert_eq!(keyring.token(&host).as_deref(), Some("2-key"));
+      }
+
+      #[test]
       fn it_keeps_a_token_until_the_host_is_removed() {
         let folder = tempfile::tempdir().unwrap();
         let keyring = Arc::default();
@@ -585,6 +646,52 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[test]
+      fn it_puts_the_old_token_back_when_a_new_source_is_not_saved() {
+        let agent = agent_token();
+        for (from, to, old, new) in [
+          (SourceType::Agent, SourceType::TrueNas, agent.as_str(), "1-key"),
+          (SourceType::TrueNas, SourceType::Agent, "1-key", agent.as_str()),
+        ] {
+          let folder = tempfile::tempdir().unwrap();
+          let keyring = Arc::default();
+          let monitor = open_with(&folder, &keyring);
+          let host = |source| Host::new("box", "127.0.0.1:1", source).unwrap();
+          monitor.add_host(host(from), old).unwrap();
+          block_settings(&folder);
+          assert!(monitor.edit_host("box", host(to), new).is_err());
+          assert_eq!(keyring.token(&host(from)).as_deref(), Some(old));
+          assert_eq!(monitor.settings().hosts()[0].source(), from);
+          assert!(monitor.watches()[0].task.is_some());
+          *lock(&keyring.saves_left) = Some(1);
+          let error = monitor.edit_host("box", host(to), new).unwrap_err();
+          assert!(matches!(error, Error::TokenLost { .. }), "{error}");
+        }
+      }
+
+      #[test]
+      fn it_moves_the_token_with_the_name_and_the_address() {
+        let folder = tempfile::tempdir().unwrap();
+        let keyring = Arc::default();
+        let monitor = open_with(&folder, &keyring);
+        let host = |name, address| Host::new(name, address, SourceType::TrueNas).unwrap();
+        let (first, second, third) = (
+          host("nas", "127.0.0.1:1"),
+          host("tank", "127.0.0.1:1"),
+          host("tank", "127.0.0.1:2"),
+        );
+        monitor.add_host(first.clone(), "1-key").unwrap();
+        monitor.edit_host("nas", second.clone(), "").unwrap();
+        assert_eq!(keyring.token(&first), None);
+        assert_eq!(keyring.token(&second).as_deref(), Some("1-key"));
+        monitor.edit_host("tank", third.clone(), "").unwrap();
+        assert_eq!(keyring.token(&second), None);
+        assert_eq!(keyring.token(&third).as_deref(), Some("1-key"));
+        let ssh = Host::new("tank", "127.0.0.1:2", SourceType::Ssh).unwrap();
+        monitor.edit_host("tank", ssh, "").unwrap();
+        assert_eq!(keyring.token(&third), None);
+      }
 
       #[test]
       fn it_renames_a_host_in_place_and_keeps_its_history() {

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ## [Unreleased]
 
+### Fixed
+
+- A change to a host that fails no longer loses its history, its trusted certificate or its saved token.
+
 ## [26.12.1] - 2026-12-26
 
 - Initial release
