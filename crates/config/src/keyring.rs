@@ -2,17 +2,25 @@ use zeroize::Zeroizing;
 
 use crate::{Error, Host};
 
-pub struct Keyring;
+/// Where the tokens of the hosts are kept, one for each name and address.
+pub trait Keyring: Send + Sync {
+  fn delete(&self, host: &Host) -> Result<(), Error>;
+  fn load(&self, host: &Host) -> Result<Option<Zeroizing<String>>, Error>;
+  fn save(&self, host: &Host, token: &str) -> Result<(), Error>;
+}
 
-impl Keyring {
-  pub fn delete(host: &Host) -> Result<(), Error> {
+/// The keyring of the operating system.
+pub struct SystemKeyring;
+
+impl Keyring for SystemKeyring {
+  fn delete(&self, host: &Host) -> Result<(), Error> {
     match entry(host)?.delete_credential() {
       Ok(()) | Err(::keyring::Error::NoEntry) => Ok(()),
       Err(error) => Err(error.into()),
     }
   }
 
-  pub fn load(host: &Host) -> Result<Option<Zeroizing<String>>, Error> {
+  fn load(&self, host: &Host) -> Result<Option<Zeroizing<String>>, Error> {
     match entry(host)?.get_password() {
       Ok(token) => Ok(Some(Zeroizing::new(token))),
       Err(::keyring::Error::NoEntry) => Ok(None),
@@ -20,7 +28,7 @@ impl Keyring {
     }
   }
 
-  pub fn save(host: &Host, token: &str) -> Result<(), Error> {
+  fn save(&self, host: &Host, token: &str) -> Result<(), Error> {
     Ok(entry(host)?.set_password(token.trim())?)
   }
 }

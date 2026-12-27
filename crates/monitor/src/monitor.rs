@@ -4,7 +4,7 @@ use std::{
   time::Duration,
 };
 
-use mako_config::{File, Gem, Host, Keyring, Settings, SourceType};
+use mako_config::{File, Gem, Host, Keyring, Settings, SourceType, SystemKeyring};
 use mako_model::{Averager, Reading, Token};
 use mako_sources::{Event, Source};
 use mako_store::Store;
@@ -32,6 +32,7 @@ pub enum Error {
 /// from a background thread.
 pub struct Monitor {
   file: File,
+  keyring: Arc<dyn Keyring>,
   runtime: Runtime,
   settings: Arc<Mutex<Settings>>,
   store: Arc<Store>,
@@ -45,12 +46,12 @@ impl Monitor {
     check_token(&host, token)?;
     self.store.forget(host.name())?;
     if host.source().needs_token() {
-      Keyring::save(&host, token)?;
+      self.keyring.save(&host, token)?;
     }
     let name = host.name().clone();
     let settings = self
       .commit(|settings| settings.with_host(host.clone()))
-      .inspect_err(|_| forget_token(&host))?;
+      .inspect_err(|_| self.forget_token(&host))?;
     if let Some(host) = settings.hosts().iter().find(|host| *host.name() == name) {
       let watch = self.watch(host.clone())?;
       self.watches().push(watch);
@@ -76,23 +77,23 @@ impl Monitor {
     let is_new_entry = old.name() != new.name() || old.address() != new.address();
     if new.source().needs_token() {
       let kept = if token.is_empty() && old.source() == new.source() {
-        Keyring::load(&old)?
+        self.keyring.load(&old)?
       } else {
         None
       };
       let token = kept.as_ref().map_or(token, |kept| kept.as_str());
       check_token(&new, token)?;
-      Keyring::save(&new, token)?;
+      self.keyring.save(&new, token)?;
     }
     self
       .commit(|settings| settings.with_changed_host(name, new.clone()))
       .inspect_err(|_| {
         if is_new_entry {
-          forget_token(&new);
+          self.forget_token(&new);
         }
       })?;
     if is_new_entry || !new.source().needs_token() {
-      forget_token(&old);
+      self.forget_token(&old);
     }
     self.stop_watch(name);
     if old.name() != new.name() {
@@ -126,6 +127,14 @@ impl Monitor {
   }
 
   pub fn open(config: Option<PathBuf>, history: Option<PathBuf>) -> Result<Self, Error> {
+    Self::open_with(config, history, Arc::new(SystemKeyring))
+  }
+
+  pub fn open_with(
+    config: Option<PathBuf>,
+    history: Option<PathBuf>,
+    keyring: Arc<dyn Keyring>,
+  ) -> Result<Self, Error> {
     let file = File::new(config)?;
     let settings = file.load()?;
     let history = match history {
@@ -140,6 +149,7 @@ impl Monitor {
       .build()?;
     let monitor = Self {
       file,
+      keyring,
       runtime,
       store: Arc::new(Store::open(&history)?),
       watches: Mutex::new(Vec::new()),
@@ -162,7 +172,7 @@ impl Monitor {
     for watch in removed {
       self.stop(watch.task);
       let host = lock(&watch.state).host().clone();
-      forget_token(&host);
+      self.forget_token(&host);
       self.store.forget(name)?;
     }
     Ok(())
@@ -242,6 +252,14 @@ impl Monitor {
     Ok(after)
   }
 
+  fn forget_token(&self, host: &Host) {
+    if host.source().needs_token()
+      && let Err(error) = self.keyring.delete(host)
+    {
+      log::warn!("{}: the token is still in the keyring: {error}", host.name());
+    }
+  }
+
   /// Watches a host in the place of the one that had this name.
   fn replace_watch(&self, name: &str, host: Host) -> Result<(), Error> {
     let watch = self.watch(host)?;
@@ -266,14 +284,14 @@ impl Monitor {
   }
 
   fn spawn(&self, host: Host, state: Arc<Mutex<HostState>>) -> JoinHandle<()> {
-    let store = self.store.clone();
+    let (keyring, store) = (self.keyring.clone(), self.store.clone());
     self.runtime.spawn(async move {
       let name = host.name().clone();
       let credentials = host.clone();
       let saved = store.clone();
       let loaded = tokio::task::spawn_blocking(move || {
         let token = if credentials.source().needs_token() {
-          Keyring::load(&credentials)?
+          keyring.load(&credentials)?
         } else {
           None
         };
@@ -389,14 +407,6 @@ fn check_token(host: &Host, token: &str) -> Result<(), Error> {
   }
 }
 
-fn forget_token(host: &Host) {
-  if host.source().needs_token()
-    && let Err(error) = Keyring::delete(host)
-  {
-    log::warn!("{}: the token is still in the keyring: {error}", host.name());
-  }
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
   mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -413,12 +423,60 @@ mod tests {
   use super::*;
 
   mod monitor {
+    use std::collections::BTreeMap;
+
+    use zeroize::Zeroizing;
+
     use super::*;
 
+    /// A keyring in memory that fails when a test asks it to.
+    #[derive(Default)]
+    struct StandIn {
+      entries: Mutex<BTreeMap<String, String>>,
+      /// How many more saves work, or nothing when all do.
+      saves_left: Mutex<Option<usize>>,
+    }
+
+    impl StandIn {
+      fn token(&self, host: &Host) -> Option<String> {
+        self.load(host).unwrap().map(|token| token.to_string())
+      }
+    }
+
+    impl Keyring for StandIn {
+      fn delete(&self, host: &Host) -> Result<(), mako_config::Error> {
+        lock(&self.entries).remove(&entry(host));
+        Ok(())
+      }
+
+      fn load(&self, host: &Host) -> Result<Option<Zeroizing<String>>, mako_config::Error> {
+        Ok(lock(&self.entries).get(&entry(host)).cloned().map(Zeroizing::new))
+      }
+
+      fn save(&self, host: &Host, token: &str) -> Result<(), mako_config::Error> {
+        if let Some(left) = lock(&self.saves_left).as_mut() {
+          *left = left
+            .checked_sub(1)
+            .ok_or_else(|| mako_config::Error::Invalid("the keyring is locked".into()))?;
+        }
+        lock(&self.entries).insert(entry(host), token.to_owned());
+        Ok(())
+      }
+    }
+
+    fn entry(host: &Host) -> String {
+      format!("{} {}", host.name(), host.address())
+    }
+
     fn open(folder: &tempfile::TempDir) -> Monitor {
-      Monitor::open(
+      open_with(folder, &Arc::default())
+    }
+
+    fn open_with(folder: &tempfile::TempDir, keyring: &Arc<StandIn>) -> Monitor {
+      Monitor::open_with(
         Some(folder.path().join("config.toml")),
         Some(folder.path().join("history.db")),
+        keyring.clone(),
       )
       .unwrap()
     }
@@ -450,6 +508,21 @@ mod tests {
         monitor.remove_host("pi").unwrap();
         drop(monitor);
         assert!(open(&folder).hosts().is_empty());
+      }
+
+      #[test]
+      fn it_keeps_a_token_until_the_host_is_removed() {
+        let folder = tempfile::tempdir().unwrap();
+        let keyring = Arc::default();
+        let monitor = open_with(&folder, &keyring);
+        let host = Host::new("nas", "127.0.0.1:1", SourceType::TrueNas).unwrap();
+        monitor.add_host(host.clone(), " 1-key ").unwrap();
+        assert_eq!(keyring.token(&host).as_deref(), Some("1-key"));
+        monitor.remove_host("nas").unwrap();
+        assert_eq!(keyring.token(&host), None);
+        *lock(&keyring.saves_left) = Some(0);
+        assert!(monitor.add_host(host, "1-key").is_err());
+        assert!(monitor.hosts().is_empty());
       }
     }
 
