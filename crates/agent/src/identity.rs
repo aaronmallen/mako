@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::Error;
 
+/// What tells this agent from others. The agent lets anyone in who can reach it, but Mako 26.12.1 checks the
+/// certificate and asks for the secret, so both stay the same for as long as the file does.
 #[derive(Deserialize, Serialize)]
 pub struct Identity {
   pub(crate) certificate: Vec<u8>,
@@ -31,10 +33,10 @@ impl Identity {
     Ok(identity)
   }
 
-  pub fn load(folder: &Path) -> Result<(Self, bool), Error> {
+  pub fn load(folder: &Path) -> Result<Self, Error> {
     match std::fs::read(folder.join("identity.json")) {
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((Self::create(folder)?, true)),
-      contents => Ok((serde_json::from_slice(&contents?)?, false)),
+      Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::create(folder),
+      contents => Ok(serde_json::from_slice(&contents?)?),
     }
   }
 
@@ -56,12 +58,22 @@ mod tests {
       use super::*;
 
       #[test]
+      fn it_reads_a_file_from_the_first_release() {
+        let folder = tempfile::tempdir().unwrap();
+        let saved = include_bytes!("../tests-data/identity-26.12.1.json");
+        std::fs::write(folder.path().join("identity.json"), saved).unwrap();
+        let token = Identity::load(folder.path()).unwrap().token().to_string();
+        assert_eq!(
+          token,
+          "mako1-IBNEQugWJzP-8RQRiVGxWL4VNS4kXXUsTdowHr19J0fhNFYvE9UmGazF0cq8MO3cBVSIiNcaV9ryiiJoMHekdw"
+        );
+      }
+
+      #[test]
       fn it_keeps_one_token_between_runs_and_hides_it_from_other_users() {
         let folder = tempfile::tempdir().unwrap();
-        let (first, is_new) = Identity::load(&folder.path().join("state")).unwrap();
-        assert!(is_new);
-        let (second, is_new) = Identity::load(&folder.path().join("state")).unwrap();
-        assert!(!is_new);
+        let first = Identity::load(&folder.path().join("state")).unwrap();
+        let second = Identity::load(&folder.path().join("state")).unwrap();
         assert_eq!(first.token().to_string(), second.token().to_string());
         #[cfg(unix)]
         {

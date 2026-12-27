@@ -2,13 +2,13 @@
 pub enum Error {
   #[error("cannot make a certificate: {0}")]
   Certificate(#[from] rcgen::Error),
-  #[error("the saved token file is damaged ({0}); run `mako-agent token --renew`")]
+  #[error("identity.json in the state folder is damaged ({0}); delete it and start mako-agent again")]
   Damaged(#[from] serde_json::Error),
   #[error("{0}")]
   Io(#[from] std::io::Error),
   #[error("this build has no key to check an update with")]
   NoKey,
-  #[error("cannot find a folder for the token; pass --state")]
+  #[error("cannot find a folder for the certificate; pass --state")]
   NoStateFolder,
   #[error("{0}")]
   Persist(#[from] tempfile::PersistError),

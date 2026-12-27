@@ -51,7 +51,6 @@ pub async fn serve(listener: TcpListener, identity: &Identity, samples: Samples)
       PrivatePkcs8KeyDer::from(identity.key.clone()).into(),
     )?;
   let acceptor = TlsAcceptor::from(Arc::new(config));
-  let secret: Arc<str> = identity.token().secret().as_str().into();
   let slots = Arc::new(Semaphore::new(CONNECTIONS));
   loop {
     let (stream, peer) = match listener.accept().await {
@@ -65,43 +64,31 @@ pub async fn serve(listener: TcpListener, identity: &Identity, samples: Samples)
     let Ok(slot) = slots.clone().try_acquire_owned() else {
       continue;
     };
-    let (acceptor, samples, secret) = (acceptor.clone(), samples.clone(), secret.clone());
+    let (acceptor, samples) = (acceptor.clone(), samples.clone());
     tokio::spawn(async move {
-      match timeout(PATIENCE, greet(stream, &acceptor, &secret)).await {
-        Ok(Ok(Some((socket, since)))) => {
-          eprintln!("mako-agent: {peer} connected");
-          let _ = push(socket, since, &samples).await;
-          eprintln!("mako-agent: {peer} left");
-        }
-        Ok(Ok(None)) => eprintln!("mako-agent: {peer} sent a wrong token"),
-        Ok(Err(_)) | Err(_) => {}
+      if let Ok(Ok(Some((socket, since)))) = timeout(PATIENCE, greet(stream, &acceptor)).await {
+        eprintln!("mako-agent: {peer} connected");
+        let _ = push(socket, since, &samples).await;
+        eprintln!("mako-agent: {peer} left");
       }
       drop(slot);
     });
   }
 }
 
-async fn greet(
-  stream: TcpStream,
-  acceptor: &TlsAcceptor,
-  secret: &str,
-) -> Result<Option<(Stream, Option<i64>)>, tungstenite::Error> {
+/// Lets in anyone who says hello. An agent only sends stats, so whoever can reach it may read them.
+async fn greet(stream: TcpStream, acceptor: &TlsAcceptor) -> Result<Option<(Stream, Option<i64>)>, tungstenite::Error> {
   let limits = WebSocketConfig::default()
     .max_frame_size(Some(4096))
     .max_message_size(Some(4096));
   let stream = acceptor.accept(stream).await?;
   let mut socket = tokio_tungstenite::accept_async_with_config(stream, Some(limits)).await?;
   let Some(Request::Hello {
-    secret: offered,
+    ..
   }) = request(&mut socket).await?
   else {
     return Ok(None);
   };
-  if !is_same(&offered, secret) {
-    socket.send(message(&Response::Refused)).await?;
-    socket.close(None).await?;
-    return Ok(None);
-  }
   let welcome = Response::Welcome {
     interval_ms: INTERVAL.as_millis() as u64,
     now: mako_model::now(),
@@ -114,11 +101,6 @@ async fn greet(
     }) => Some((socket, since)),
     _ => None,
   })
-}
-
-fn is_same(offered: &str, secret: &str) -> bool {
-  let digest = |text: &str| ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
-  digest(offered).as_ref() == digest(secret).as_ref()
 }
 
 fn listen(address: SocketAddr) -> std::io::Result<TcpListener> {
@@ -198,6 +180,7 @@ mod tests {
 
     struct Agent {
       address: SocketAddr,
+      certificate: Vec<u8>,
       samples: Samples,
       token: Token,
     }
@@ -210,11 +193,35 @@ mod tests {
         let samples = sampler::start(folder.path()).unwrap();
         let agent = Self {
           address: listener.local_addr().unwrap(),
+          certificate: identity.certificate.clone(),
           samples: samples.clone(),
           token: identity.token(),
         };
         tokio::spawn(async move { serve(listener, &identity, samples).await });
         agent
+      }
+
+      /// Opens a connection with none of Mako's own code.
+      async fn dial(&self) -> WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>> {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(self.certificate.clone().into()).unwrap();
+        #[expect(deprecated, reason = "the same provider as the agent")]
+        let provider = rustls::crypto::ring::default_provider();
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+          .with_safe_default_protocol_versions()
+          .unwrap()
+          .with_root_certificates(roots)
+          .with_no_client_auth();
+        let stream = TcpStream::connect(self.address).await.unwrap();
+        let name = "mako-agent".try_into().unwrap();
+        let stream = tokio_rustls::TlsConnector::from(Arc::new(config))
+          .connect(name, stream)
+          .await
+          .unwrap();
+        let (socket, _) = tokio_tungstenite::client_async("wss://mako-agent/", stream)
+          .await
+          .unwrap();
+        socket
       }
 
       async fn events(&self, token: String, count: usize) -> Vec<Event> {
@@ -269,8 +276,71 @@ mod tests {
         matches!(&stranger[..], [Event::CertificateChanged { .. }]),
         "{stranger:?}"
       );
-      assert!(!is_same("", agent.token.secret()));
-      assert!(!is_same(&agent.token.secret()[1..], agent.token.secret()));
+    }
+
+    #[tokio::test]
+    async fn it_serves_every_mako_at_once_whatever_its_secret() {
+      let agent = Agent::start();
+      let stranger = Token::new([9; 32], &agent.certificate);
+      let (known, other) = tokio::join!(
+        agent.events(agent.token.to_string(), 4),
+        agent.events(stranger.to_string(), 4)
+      );
+      for events in [known, other] {
+        assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
+      }
+    }
+
+    /// The answers as Mako 26.12.1 reads them.
+    #[derive(Debug, serde::Deserialize)]
+    #[expect(dead_code, reason = "the test reads their shape alone")]
+    #[serde(rename_all = "snake_case", tag = "type")]
+    enum FirstRelease {
+      History {
+        readings: Vec<Reading>,
+      },
+      Refused,
+      Snapshot {
+        snapshot: Box<mako_model::Snapshot>,
+      },
+      Welcome {
+        interval_ms: u64,
+        now: i64,
+        version: String,
+      },
+    }
+
+    #[tokio::test]
+    async fn it_understands_the_words_of_the_first_release() {
+      let agent = Agent::start();
+      for second in 0..60 {
+        let reading = Reading::default().with_at(second * 1000).with_cpu(Some(1.0));
+        agent.samples.history.lock().unwrap().push(reading);
+      }
+      let secret = agent.token.secret();
+      for hello in [
+        format!(r#"{{"type":"hello","secret":"{secret}"}}"#),
+        r#"{"type":"hello","secret":"wrong"}"#.to_owned(),
+        r#"{"type":"hello","secret":""}"#.to_owned(),
+        r#"{"type":"hello"}"#.to_owned(),
+      ] {
+        let mut socket = agent.dial().await;
+        socket.send(Message::text(hello)).await.unwrap();
+        let mut answer = async || {
+          let text = timeout(PATIENCE, socket.next()).await.unwrap().unwrap().unwrap();
+          serde_json::from_str::<FirstRelease>(text.to_text().unwrap()).unwrap()
+        };
+        assert!(matches!(answer().await, FirstRelease::Welcome { .. }));
+        drop(answer);
+        let stream = r#"{"type":"stream","since":null}"#;
+        socket.send(Message::text(stream)).await.unwrap();
+        let mut seen = Vec::new();
+        while !matches!(seen.last(), Some(FirstRelease::Snapshot { .. })) {
+          let text = timeout(PATIENCE, socket.next()).await.unwrap().unwrap().unwrap();
+          seen.push(serde_json::from_str(text.to_text().unwrap()).unwrap());
+        }
+        assert!(matches!(seen[0], FirstRelease::History { .. }));
+      }
     }
   }
 }

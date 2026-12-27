@@ -23,7 +23,7 @@ use mako_updater::Updater;
 struct Cli {
   #[command(subcommand)]
   command: Option<Command>,
-  /// The folder that holds the token, the certificate and the last seven days of readings
+  /// The folder that holds the certificate and the last seven days of readings
   #[arg(env = "MAKO_AGENT_STATE", global = true, long, value_name = "FOLDER")]
   state: Option<PathBuf>,
 }
@@ -32,12 +32,9 @@ struct Cli {
 enum Command {
   /// Serve stats until stopped (the default)
   Run(Run),
-  /// Print the token to paste into Mako
-  Token {
-    /// Replace the token and certificate; every Mako that used the old token must add this host again
-    #[arg(long)]
-    renew: bool,
-  },
+  /// Print the token that Mako 26.12.1 asks for
+  #[command(hide = true)]
+  Token,
   /// Install the newest version now; a running agent does this by itself once a day
   Update,
 }
@@ -92,12 +89,9 @@ async fn run(cli: Cli) -> Result<Option<PathBuf>, Error> {
       listen,
       no_update,
     }) => {
-      let (identity, is_new) = Identity::load(&folder)?;
+      let identity = Identity::load(&folder)?;
       let listener = server::bind(listen)?;
       eprintln!("mako-agent {} listens on {listen}", Updater::VERSION);
-      if is_new {
-        eprintln!("run `mako-agent token` as this user to print the token for Mako");
-      }
       let samples = sampler::start(&folder)?;
       let updater = (!no_update).then(Updater::agent).filter(Updater::can_install);
       tokio::select! {
@@ -105,16 +99,9 @@ async fn run(cli: Cli) -> Result<Option<PathBuf>, Error> {
         program = update::watch(updater, &samples.update_error) => Ok(Some(program)),
       }
     }
-    Command::Token {
-      renew,
-    } => {
-      let identity = if renew {
-        eprintln!("restart mako-agent so that it uses the new token");
-        Identity::create(&folder)?
-      } else {
-        Identity::load(&folder)?.0
-      };
-      println!("{}", identity.token());
+    Command::Token => {
+      eprintln!("only Mako 26.12.1 needs this token; a newer one asks for this host's address alone");
+      println!("{}", Identity::load(&folder)?.token());
       Ok(None)
     }
     Command::Update => {
