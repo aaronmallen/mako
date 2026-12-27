@@ -7,7 +7,7 @@ use crate::{
   widget::{badge, heading, panel, panel_header},
 };
 
-const KEYS: [(&str, &str, &str); 16] = [
+const KEYS: [(&str, &str, &str); 15] = [
   ("Up and Down", "Select a host, or scroll", "Anywhere"),
   ("Enter", "Open the selected host", "Overview"),
   ("Esc or m", "Back to the overview", "Anywhere"),
@@ -17,7 +17,6 @@ const KEYS: [(&str, &str, &str); 16] = [
   ("Space", "Pause or resume", "Anywhere"),
   ("+ and -", "Change the redraw interval", "Anywhere"),
   ("1 to 6", "Show or hide a panel", "Host view"),
-  ("p and P", "Next or previous preset", "Host view"),
   ("b and n", "Previous or next interface", "Host view"),
   ("f or /", "Filter apps or processes", "Host view"),
   ("Left and Right", "Change the sort column", "Host view"),

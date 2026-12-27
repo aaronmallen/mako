@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Changed
 
+- Each host view opens with the panels you last left open on that host, also after a restart.
 - An agent sends its stats to any Mako that connects. Anyone who can reach port 7332 can now see that host's stats, with
   the names of its processes and the users who run them, so keep the port on a network you trust.
 - `mako-agent token` is only for Mako 26.12.1, and `--renew` is gone.
@@ -25,6 +26,10 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Mako sends a saved key to TrueNAS 27 one last time to learn who owns it. If TrueNAS does not say, the host stops and
   asks for the name of that account.
 - A host that Mako stopped talking to says "Stopped" and why, with a "Fix it" button that opens its form.
+
+### Removed
+
+- Panel presets are gone: the "+ Preset" button, the `p` and `P` keys and the "Panel preset" option.
 
 ### Fixed
 

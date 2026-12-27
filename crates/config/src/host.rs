@@ -4,7 +4,7 @@ use getset::{CopyGetters, Getters, WithSetters};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::Error;
+use crate::{Error, Panel};
 
 /// The color of a host's gem and of its lines.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -103,6 +103,10 @@ pub struct Host {
   pub(crate) key_owner: Option<String>,
   #[getset(get = "pub")]
   name: String,
+  /// The panels its host view opens with. It is absent until the user shows or hides one, and empty when all are hidden.
+  #[getset(get = "pub", set_with = "pub")]
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub(crate) panels: Option<Vec<Panel>>,
   #[getset(get_copy = "pub")]
   source: SourceType,
 }
@@ -122,6 +126,7 @@ impl Host {
       key_name: None,
       key_owner: None,
       name: name.trim().to_owned(),
+      panels: None,
       source,
     };
     host.validate()?;

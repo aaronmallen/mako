@@ -85,7 +85,7 @@ impl Keyring for Shelf {
 /// Mako in an offscreen window, with hosts made up for the test.
 struct Stage {
   cx: HeadlessAppContext,
-  _folder: tempfile::TempDir,
+  folder: tempfile::TempDir,
   keyring: Arc<Shelf>,
   mako: Entity<Mako>,
   monitor: Arc<Monitor>,
@@ -143,7 +143,7 @@ impl Stage {
     });
     let mut stage = Self {
       cx,
-      _folder: folder,
+      folder,
       keyring,
       mako,
       monitor,
@@ -448,7 +448,6 @@ fn hosts() -> Vec<HostState> {
 }
 
 mod mako {
-  use mako_config::Panel;
   use mako_model::Metric::{self, Cpu, Disk, Gpu, Load, Memory, Network};
   use pretty_assertions::assert_eq;
 
@@ -726,15 +725,7 @@ mod mako {
     stage.click(gpui_kit::ElementId::from(("app", 0_usize)));
     stage.click(gpui_kit::ElementId::from(("core", 3_usize)));
     stage.save("host-containers");
-    stage.press(&["1", "2"]);
-    stage.click("save-preset");
-    let settings = stage.monitor.settings();
-    assert_eq!(
-      settings.presets()[3].panels(),
-      &[Panel::Memory, Panel::Storage, Panel::Network, Panel::Tasks]
-    );
     stage.press(&["o"]);
-    stage.click("Panel preset: Preset 1");
     for id in [
       "Network rates in: Bits",
       "Network scale: Fixed",
@@ -743,10 +734,41 @@ mod mako {
       stage.click(id);
     }
     stage.save("options-host");
-    assert_eq!(stage.monitor.settings().preset(), "Preset 1");
-    stage.press(&["m"]);
-    stage.click("host-nas-01");
-    stage.save("host-preset");
+  }
+
+  #[test]
+  fn it_opens_each_host_with_the_panels_it_had() {
+    const CPU: &str = "CPU graph: Total";
+    const NETWORK: &str = "next-interface";
+    const TASKS: &str = "CPU of: Host";
+    let mut stage = Stage::with_size(1360.0, 2400.0, hosts());
+    for name in ["nas-01", "workstation"] {
+      let host = Host::new(name, "127.0.0.1:1", SourceType::Ssh).unwrap();
+      stage.monitor.add_host(host, "").unwrap();
+    }
+    let shown = |stage: &mut Stage| [CPU, NETWORK, TASKS].map(|id| stage.shows(id));
+    let visit = |stage: &mut Stage, name: &str| {
+      stage.press(&["m"]);
+      stage.click(format!("host-{name}"));
+      shown(stage)
+    };
+    assert_eq!(visit(&mut stage, "nas-01"), [true; 3]);
+    stage.click(gpui_kit::ElementId::from(("panel", 0_usize)));
+    stage.press(&["6", "p", "P"]);
+    assert_eq!(shown(&mut stage), [false, true, false]);
+    assert_eq!(visit(&mut stage, "workstation"), [true; 3]);
+    assert_eq!(visit(&mut stage, "nas-01"), [false, true, false]);
+    stage.save("host-panels");
+    stage.press(&["f", "escape"]);
+    assert_eq!(visit(&mut stage, "nas-01"), [false, true, true]);
+    stage.press(&["2", "3", "4", "5", "6"]);
+    assert_eq!(visit(&mut stage, "nas-01"), [false; 3]);
+    let path = stage.folder.path().join("config.toml");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    stage.press(&["1"]);
+    assert_eq!(shown(&mut stage), [true, false, false]);
+    assert_eq!(visit(&mut stage, "nas-01"), [false; 3]);
   }
 
   #[test]

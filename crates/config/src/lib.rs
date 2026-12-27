@@ -12,6 +12,6 @@ pub use host::{Gem, Host, SourceType};
 pub use keyring::{Keyring, SystemKeyring};
 pub use layout::{Layout, Place};
 pub use settings::{
-  Clock, DiskScale, History, InstallUpdates, Mode, NetworkScale, NetworkUnits, Panel, Preset, Redraw, SAVED_PRESETS,
-  Settings, Temperature, Units,
+  Clock, DiskScale, History, InstallUpdates, Mode, NetworkScale, NetworkUnits, Panel, Redraw, Settings, Temperature,
+  Units,
 };

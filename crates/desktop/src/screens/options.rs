@@ -128,20 +128,7 @@ impl Mako {
         cx,
       ),
     ];
-    let presets = settings.presets();
-    let presets: Vec<_> = presets
-      .iter()
-      .map(|preset| (preset.name().as_str(), preset.name().clone()))
-      .collect();
     let host = [
-      self.option(
-        "Panel preset",
-        "Which panels a host view opens with. Save your own with + Preset on a host view, up to nine",
-        settings.preset().clone(),
-        &presets,
-        Settings::with_preset,
-        cx,
-      ),
       self.option(
         "Disk I/O scale",
         "Auto fits the graph to recent activity. Fixed tops out at 200 MB/s",

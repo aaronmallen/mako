@@ -162,7 +162,29 @@ mod tests {
     }
 
     mod load {
+      use pretty_assertions::assert_eq;
+
       use super::*;
+
+      #[test]
+      fn it_reads_the_settings_of_26_12_1_with_its_presets() {
+        let (_directory, file) = file(
+          "redraw = '5s'\npreset = 'Preset 1'\npresets = [{ name = 'Preset 1', panels = ['cpu'] }]\n\n\
+           [[hosts]]\nname = 'pi'\naddress = 'pi.lan'\nsource = 'ssh'\ninterface = 'eth0'\n",
+        );
+        let settings = file.load().unwrap();
+        let host = &settings.hosts()[0];
+        assert_eq!(settings.redraw(), crate::Redraw::Five);
+        assert_eq!(
+          (host.name().as_str(), host.interface().as_deref()),
+          ("pi", Some("eth0"))
+        );
+        assert_eq!(host.panels(), &None);
+        file
+          .save(&settings, &settings.clone().with_redraw(crate::Redraw::Two))
+          .unwrap();
+        assert_eq!(file.load().unwrap(), settings.with_redraw(crate::Redraw::Two));
+      }
 
       #[test]
       fn it_refuses_two_hosts_with_one_name() {
@@ -249,25 +271,20 @@ mod tests {
       }
 
       #[test]
-      fn it_keeps_the_layout_and_the_presets_next_to_hosts() {
+      fn it_keeps_the_layout_next_to_hosts() {
         use mako_model::Metric;
 
-        use crate::{Layout, Panel, Place};
+        use crate::{Layout, Place};
 
         let (_directory, file) = file("[[hosts]]\nname = 'pi'\naddress = 'pi.lan'\nsource = 'ssh'\n");
         let mut before = file.load().unwrap();
-        for panels in [&[Panel::Cpu][..], &[Panel::Storage, Panel::Tasks]] {
+        for _ in 0..2 {
           let layout = before.overview().moved(Metric::Gpu, Metric::Cpu, Place::Below);
-          let after = before
-            .clone()
-            .with_overview(layout.unwrap_or_default())
-            .with_saved_preset(panels)
-            .with_preset("Preset 1".into());
+          let after = before.clone().with_overview(layout.unwrap_or_default());
           file.save(&before, &after).unwrap();
           assert_eq!(file.load().unwrap(), after);
           before = after;
         }
-        assert_eq!(before.presets().len(), 5);
         let after = before.clone().with_overview(Layout::default());
         file.save(&before, &after).unwrap();
         assert_eq!(file.load().unwrap(), after);

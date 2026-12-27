@@ -91,7 +91,7 @@ impl Mako {
       captured_at: mako_model::now(),
       error: None,
       focus,
-      host_screen: HostScreen::new(&settings, window, cx),
+      host_screen: HostScreen::new(window, cx),
       hosts: monitor.hosts(),
       is_moving: false,
       monitor,
@@ -134,8 +134,11 @@ impl Mako {
   }
 
   pub fn go(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
-    if let Screen::Host(_) = &screen {
-      self.host_screen.reset(&self.settings, window, cx);
+    if let Screen::Host(name) = &screen {
+      let settings = self.monitor.settings();
+      let host = settings.hosts().iter().find(|host| host.name() == name);
+      let panels = host.and_then(|host| host.panels().clone());
+      self.host_screen.reset(panels, window, cx);
     }
     if screen != Screen::Servers {
       self.end_try(window, cx);

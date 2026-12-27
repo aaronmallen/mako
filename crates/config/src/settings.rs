@@ -6,9 +6,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, Gem, Host, Layout, SourceType};
 
-/// How many panel presets a user can save.
-pub const SAVED_PRESETS: usize = 9;
-
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(into = "String", try_from = "String")]
 pub enum Clock {
@@ -140,23 +137,6 @@ impl Panel {
   ];
 }
 
-/// A named set of panels that a host view can open with.
-#[derive(Clone, Debug, Deserialize, Eq, Getters, PartialEq, Serialize)]
-#[getset(get = "pub")]
-pub struct Preset {
-  name: String,
-  panels: Vec<Panel>,
-}
-
-impl Preset {
-  fn new(name: impl Into<String>, panels: &[Panel]) -> Self {
-    Self {
-      name: name.into(),
-      panels: panels.to_vec(),
-    }
-  }
-}
-
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub enum Redraw {
   #[default]
@@ -217,12 +197,6 @@ pub struct Settings {
   /// The order of the panels in a host view. Panels it leaves out come last.
   #[getset(get = "pub")]
   panel_order: Vec<Panel>,
-  /// The name of the preset a host view opens with.
-  #[getset(get = "pub")]
-  preset: String,
-  /// The presets the user saved, on top of the ones Mako has.
-  #[getset(skip)]
-  presets: Vec<Preset>,
   #[getset(get_copy = "pub")]
   redraw: Redraw,
   #[getset(get_copy = "pub")]
@@ -253,29 +227,7 @@ impl Settings {
     &self.hosts
   }
 
-  /// The presets Mako has, then the ones the user saved.
-  pub fn presets(&self) -> Vec<Preset> {
-    let mut presets = vec![
-      Preset::new("All panels", &Panel::ALL),
-      Preset::new("CPU and memory", &[Panel::Cpu, Panel::Memory]),
-      Preset::new("Network only", &[Panel::Network]),
-    ];
-    presets.extend_from_slice(&self.presets);
-    presets
-  }
-
-  pub const fn saved_presets(&self) -> usize {
-    self.presets.len()
-  }
-
   pub fn validate(&self) -> Result<(), Error> {
-    let presets = self.presets();
-    let names: HashSet<&String> = presets.iter().map(Preset::name).collect();
-    if names.len() < presets.len() || self.saved_presets() > SAVED_PRESETS {
-      return Err(Error::Invalid(format!(
-        "Give each panel preset a name of its own, and keep at most {SAVED_PRESETS}."
-      )));
-    }
     let mut names = HashSet::new();
     for host in &self.hosts {
       host.validate()?;
@@ -315,7 +267,7 @@ impl Settings {
       .find(|old| old.name() == name)
       .ok_or_else(|| Error::Invalid(format!("There is no host named {name}.")))?;
     let color = host.color.or(old.color);
-    let (cpu_name, interface) = (old.cpu_name.take(), old.interface.take());
+    let (cpu_name, interface, panels) = (old.cpu_name.take(), old.interface.take(), old.panels.take());
     let (key_name, key_owner) = if old.source() == host.source() {
       (old.key_name.take(), old.key_owner.take())
     } else {
@@ -327,6 +279,7 @@ impl Settings {
     old.color = color;
     old.cpu_name = old.cpu_name.take().or(cpu_name);
     old.interface = old.interface.take().or(interface);
+    old.panels = old.panels.take().or(panels);
     self.validate()?;
     Ok(self)
   }
@@ -352,18 +305,6 @@ impl Settings {
       && let Some(to) = at.checked_add_signed(by).filter(|to| *to < self.hosts.len())
     {
       self.hosts.swap(at, to);
-    }
-    self
-  }
-
-  /// Saves the panels shown now as a preset, unless there is no room for one.
-  pub fn with_saved_preset(mut self, panels: &[Panel]) -> Self {
-    let taken = self.presets();
-    let name = (1..=SAVED_PRESETS)
-      .map(|number| format!("Preset {number}"))
-      .find(|name| taken.iter().all(|preset| preset.name != *name));
-    if let Some(name) = name.filter(|_| self.saved_presets() < SAVED_PRESETS) {
-      self.presets.push(Preset::new(name, panels));
     }
     self
   }
@@ -400,8 +341,6 @@ impl Default for Settings {
       network_units: NetworkUnits::default(),
       overview: Layout::default(),
       panel_order: Panel::ALL.to_vec(),
-      preset: "All panels".into(),
-      presets: Vec::new(),
       redraw: Redraw::default(),
       temperature: Temperature::default(),
       units: Units::default(),
@@ -469,22 +408,6 @@ mod tests {
         let settings = Settings::default().with_panel_order(vec![Panel::Memory, Panel::Tasks]);
         let panels = settings.arranged(&[Panel::Cpu, Panel::Network, Panel::Tasks]);
         assert_eq!(panels, [Panel::Tasks, Panel::Cpu, Panel::Network]);
-      }
-    }
-
-    mod with_saved_preset {
-      use pretty_assertions::assert_eq;
-
-      use super::*;
-
-      #[test]
-      fn it_stops_at_nine() {
-        let settings = (0..12).fold(Settings::default(), |settings, _| {
-          settings.with_saved_preset(&[Panel::Gpu])
-        });
-        assert_eq!(settings.saved_presets(), SAVED_PRESETS);
-        assert_eq!(settings.presets()[11].name(), "Preset 9");
-        assert!(settings.validate().is_ok());
       }
     }
 

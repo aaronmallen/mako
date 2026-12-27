@@ -11,7 +11,7 @@ use gpui_kit::{
   prelude::FluentBuilder,
   px, relative,
 };
-use mako_config::{DiskScale, NetworkScale, Panel, Preset, SAVED_PRESETS, Settings, SourceType};
+use mako_config::{DiskScale, NetworkScale, Panel, SourceType};
 use mako_model::{App as Application, AppState, CacheType, DiskUse, Interface, Metric, Process, Snapshot, Tasks};
 use mako_monitor::{HostState, LIVE_WINDOW_MS, Sample, Status};
 use mako_sources::Stop;
@@ -76,18 +76,16 @@ pub struct HostScreen {
   /// Whether tasks show memory as a share of all the host has.
   memory_as_share: bool,
   panels: Vec<Panel>,
-  /// The name of the preset last chosen.
-  preset: String,
   /// The hosts that list their containers in place of their apps.
   showing_containers: HashSet<String>,
   sort: TaskSort,
 }
 
 impl HostScreen {
-  pub fn new(settings: &Settings, window: &mut Window, cx: &mut Context<Mako>) -> Self {
+  pub fn new(window: &mut Window, cx: &mut Context<Mako>) -> Self {
     let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name"));
     cx.observe(&filter, |_, _, cx| cx.notify()).detach();
-    let mut screen = Self {
+    Self {
       baselines: HashMap::new(),
       cpu_graphs: HashMap::new(),
       cpu_of_core: false,
@@ -97,22 +95,19 @@ impl HostScreen {
       filtering: false,
       interfaces: HashMap::new(),
       memory_as_share: false,
-      panels: Vec::new(),
-      preset: String::new(),
+      panels: Panel::ALL.to_vec(),
       showing_containers: HashSet::new(),
       sort: TaskSort::Cpu,
-    };
-    screen.step_preset(settings, 0);
-    screen
+    }
   }
 
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
     self.filter.focus_handle(cx).is_focused(window)
   }
 
-  pub fn reset(&mut self, settings: &Settings, window: &mut Window, cx: &mut App) {
-    self.preset.clone_from(settings.preset());
-    self.step_preset(settings, 0);
+  /// Opens with these panels, or with all of them when none are remembered.
+  pub fn reset(&mut self, panels: Option<Vec<Panel>>, window: &mut Window, cx: &mut App) {
+    self.panels = panels.unwrap_or_else(|| Panel::ALL.to_vec());
     self.stop_filter(window, cx);
   }
 
@@ -126,22 +121,9 @@ impl HostScreen {
     self.sort = sort;
   }
 
-  /// Goes this many presets on, and starts over after the last one.
-  fn step_preset(&mut self, settings: &Settings, by: isize) {
-    let presets = settings.presets();
-    let at = presets.iter().position(|preset| *preset.name() == self.preset);
-    let next = (at.unwrap_or_default() as isize + by).rem_euclid(presets.len() as isize);
-    let preset: &Preset = &presets[next as usize];
-    self.panels.clone_from(preset.panels());
-    self.preset.clone_from(preset.name());
-  }
-
   fn toggle(&mut self, panel: Panel) {
-    if self.panels.contains(&panel) {
-      self.panels.retain(|open| *open != panel);
-    } else {
-      self.panels.push(panel);
-    }
+    let is_open = |open: Panel| self.panels.contains(&open) != (open == panel);
+    self.panels = Panel::ALL.into_iter().filter(|open| is_open(*open)).collect();
   }
 }
 
@@ -163,31 +145,28 @@ enum TaskSort {
 
 impl Mako {
   pub(crate) fn press_on_host(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-    let screen = &mut self.host_screen;
     match key {
       "1" | "2" | "3" | "4" | "5" | "6" => {
         let index = usize::from(key.as_bytes()[0] - b'1');
-        screen.toggle(Panel::ALL[index]);
+        self.toggle_panel(Panel::ALL[index]);
       }
-      "P" => screen.step_preset(&self.settings, -1),
       "b" => self.step_interface(-1),
       "f" | "/" => {
-        if !screen.panels.contains(&Panel::Tasks) {
-          screen.panels.push(Panel::Tasks);
+        if !self.host_screen.panels.contains(&Panel::Tasks) {
+          self.toggle_panel(Panel::Tasks);
         }
-        screen.filtering = true;
-        let filter = screen.filter.clone();
+        self.host_screen.filtering = true;
+        let filter = self.host_screen.filter.clone();
         filter.update(cx, |filter, cx| filter.focus(window, cx));
       }
       "left" | "right" => {
-        screen.sort = match screen.sort {
+        self.host_screen.sort = match self.host_screen.sort {
           TaskSort::Cpu => TaskSort::Memory,
           TaskSort::Memory => TaskSort::Cpu,
         };
       }
       "n" => self.step_interface(1),
-      "p" => screen.step_preset(&self.settings, 1),
-      "r" => screen.descending = !screen.descending,
+      "r" => self.host_screen.descending = !self.host_screen.descending,
       _ => return false,
     }
     true
@@ -854,13 +833,6 @@ impl Mako {
       _ => "Processes",
     };
     let names = ["CPU", "GPU", "Memory", storage_title(snapshot), "Network", tasks];
-    let saved = self.settings.saved_presets();
-    let has_room = saved < SAVED_PRESETS;
-    let save = match saved {
-      0 => "+ Preset".to_owned(),
-      SAVED_PRESETS.. => format!("Presets full ({SAVED_PRESETS} of {SAVED_PRESETS})"),
-      saved => format!("+ Preset ({saved} of {SAVED_PRESETS})"),
-    };
     div()
       .flex()
       .flex_wrap()
@@ -877,7 +849,7 @@ impl Mako {
             button(("panel", index), label.clone(), palette)
               .aria_toggled(toggled(is_open))
               .on_click(cx.listener(move |this, _, _, cx| {
-                this.host_screen.toggle(panel);
+                this.toggle_panel(panel);
                 cx.notify();
               }))
               .px(px(12.0))
@@ -892,21 +864,6 @@ impl Mako {
               .child(label)
               .test_support()
           }),
-      )
-      .child(
-        button("save-preset", "Save the panels shown now as a preset", palette)
-          .border_dashed()
-          .px(px(12.0))
-          .text_size(px(18.0))
-          .when(!has_room, |button| button.cursor_default().opacity(0.4))
-          .when(has_room, |button| {
-            button.on_click(cx.listener(|this, _, window, cx| {
-              let panels = this.settings.arranged(&this.host_screen.panels);
-              this.change_settings(|settings| settings.with_saved_preset(&panels), window, cx);
-            }))
-          })
-          .child(save)
-          .test_support(),
       )
   }
 
@@ -1404,6 +1361,17 @@ impl Mako {
           .overflow_hidden()
           .child(arrows(&task.last, palette.muted)),
       )
+  }
+
+  /// Shows or hides a panel, and remembers it for this host.
+  fn toggle_panel(&mut self, panel: Panel) {
+    self.host_screen.toggle(panel);
+    let Screen::Host(name) = &self.screen else {
+      return;
+    };
+    if let Err(error) = self.monitor.set_panels(name, self.host_screen.panels.clone()) {
+      log::warn!("cannot remember the panels of {name}: {error}");
+    }
   }
 
   fn traffic(&self, bytes: f64) -> String {

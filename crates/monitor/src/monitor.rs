@@ -7,7 +7,7 @@ use std::{
   time::Duration,
 };
 
-use mako_config::{File, Gem, Host, Keyring, Settings, SystemKeyring};
+use mako_config::{File, Gem, Host, Keyring, Panel, Settings, SystemKeyring};
 use mako_model::{Averager, Reading};
 use mako_sources::{Event, Source, Stop};
 use mako_store::{Change, Store};
@@ -149,6 +149,11 @@ impl Monitor {
   /// Remembers which network interface the view of a host shows.
   pub fn set_interface(&self, name: &str, interface: String) -> Result<(), Error> {
     self.change_host(name, |host| host.with_interface(Some(interface)))
+  }
+
+  /// Remembers which panels the view of a host opens with.
+  pub fn set_panels(&self, name: &str, panels: Vec<Panel>) -> Result<(), Error> {
+    self.change_host(name, |host| host.with_panels(Some(panels)))
   }
 
   pub fn settings(&self) -> Settings {
@@ -1831,6 +1836,47 @@ mod tests {
         assert_eq!(order(&monitor), "acb");
         drop(monitor);
         assert_eq!(order(&open(&folder)), "acb");
+      }
+    }
+
+    mod set_panels {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      fn panels(monitor: &Monitor) -> Vec<Option<Vec<Panel>>> {
+        let settings = monitor.settings();
+        settings.hosts().iter().map(|host| host.panels().clone()).collect()
+      }
+
+      #[test]
+      fn it_remembers_the_panels_of_each_host_after_a_restart() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        for name in ["a", "b", "c"] {
+          let host = Host::new(name, "127.0.0.1:1", SourceType::Ssh).unwrap();
+          monitor.add_host(host, "").unwrap();
+        }
+        monitor.set_panels("a", vec![Panel::Cpu, Panel::Tasks]).unwrap();
+        monitor.set_panels("b", Vec::new()).unwrap();
+        let expected = [Some(vec![Panel::Cpu, Panel::Tasks]), Some(Vec::new()), None];
+        assert_eq!(panels(&monitor), expected);
+        drop(monitor);
+        assert_eq!(panels(&open(&folder)), expected);
+      }
+
+      #[test]
+      fn it_keeps_them_when_the_host_gets_another_name_or_address() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        let host = |name, address| Host::new(name, address, SourceType::Ssh).unwrap();
+        monitor.add_host(host("pi", "127.0.0.1:1"), "").unwrap();
+        monitor.set_panels("pi", Vec::new()).unwrap();
+        monitor.edit_host("pi", host("berry", "127.0.0.1:1"), "").unwrap();
+        assert_eq!(panels(&monitor), [Some(Vec::new())]);
+        monitor.edit_host("berry", host("berry", "127.0.0.1:2"), "").unwrap();
+        drop(monitor);
+        assert_eq!(panels(&open(&folder)), [Some(Vec::new())]);
       }
     }
 
