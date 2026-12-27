@@ -6,7 +6,7 @@ resolver = "3"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 repository = "https://aaronmallen.dev/aaron/mako"
-version = "26.12.1"
+version = "26.12.2"
 
 [workspace.dependencies]
 base64 = "0.23"

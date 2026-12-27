@@ -4484,7 +4484,7 @@ checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 
 [[package]]
 name = "mako"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
  "chrono",
  "clap",
@@ -4511,7 +4511,7 @@ dependencies = [
 
 [[package]]
 name = "mako-agent"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
  "clap",
  "dir_spec",
@@ -4540,7 +4540,7 @@ dependencies = [
 
 [[package]]
 name = "mako-collector"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
  "mako-model",
  "pretty_assertions",
@@ -4550,7 +4550,7 @@ dependencies = [
 
 [[package]]
 name = "mako-config"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
  "chrono",
  "compote",
@@ -4571,7 +4571,7 @@ dependencies = [
 
 [[package]]
 name = "mako-model"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
  "base64 0.23.1",
  "getset",
@@ -4584,7 +4584,7 @@ dependencies = [
 
 [[package]]
 name = "mako-monitor"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
  "dir_spec",
  "getset",
@@ -4605,7 +4605,7 @@ dependencies = [
 
 [[package]]
 name = "mako-sources"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -4631,7 +4631,7 @@ dependencies = [
 
 [[package]]
 name = "mako-stand-in"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -4642,7 +4642,7 @@ dependencies = [
 
 [[package]]
 name = "mako-store"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
  "mako-model",
  "pretty_assertions",
@@ -4653,7 +4653,7 @@ dependencies = [
 
 [[package]]
 name = "mako-updater"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
  "cargo-packager-updater",
  "flate2",

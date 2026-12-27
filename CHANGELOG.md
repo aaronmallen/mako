@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ## [Unreleased]
 
+## [26.12.2] - 2026-12-27
+
 ### Added
 
 - When a host goes, or gets another key, Mako names the key it made that is still in TrueNAS.
@@ -13,7 +15,6 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   makes its own API key and never saves the password. You can still paste a key.
 - Install the agent on Linux or macOS with one command, which also keeps it running:
   `curl -fsSL https://mako.aaronmallen.dev/install | sh`.
-
 - An agent takes the order to update from any Mako that connects, and tells each of them how it goes. The order names no
   version, and the agent installs only a newer release with the right signature. `--no-update` turns this off.
 - Servers marks each agent that is behind, and "Update" installs the new version from there. The row shows how it goes,
@@ -61,7 +62,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 - Initial release
 
-[Unreleased]: https://aaronmallen.dev/aaron/mako/compare/26.12.1...HEAD
+[Unreleased]: https://aaronmallen.dev/aaron/mako/compare/26.12.2...HEAD
+[26.12.2]: https://aaronmallen.dev/aaron/mako/compare/26.12.1...26.12.2
 [26.12.1]: https://aaronmallen.dev/aaron/mako/releases/tag/26.12.1
 
 [CalVer]: https://calver.org/
