@@ -15,14 +15,17 @@ use crate::{
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 pub async fn run(host: &Host, token: Option<&String>, reporter: &mut Reporter) -> Result<(), Error> {
-  let token: Token = token.ok_or(Error::MissingToken)?.parse()?;
+  // Only an agent at 26.12.1 asks for the secret, and only a host added by Mako 26.12.1 has one.
+  let secret = token
+    .and_then(|token| token.parse::<Token>().ok())
+    .map_or_else(String::new, |token| token.secret().clone());
   let (address, port) = host.endpoint()?;
   let address = if address.contains(':') {
     format!("[{address}]")
   } else {
     address
   };
-  let verifier = Verifier::new(Trust::Exact(token.certificate().clone()));
+  let verifier = Verifier::new(Trust::Any);
   let (mut socket, _) = timeout(
     Duration::from_secs(15),
     tokio_tungstenite::connect_async_tls_with_config(
@@ -32,12 +35,11 @@ pub async fn run(host: &Host, token: Option<&String>, reporter: &mut Reporter) -
       Some(verifier.connector()?),
     ),
   )
-  .await?
-  .map_err(|error| verifier.explain(error.into()))?;
+  .await??;
   send(
     &mut socket,
     &Request::Hello {
-      secret: token.secret().clone(),
+      secret,
     },
   )
   .await?;
@@ -47,7 +49,7 @@ pub async fn run(host: &Host, token: Option<&String>, reporter: &mut Reporter) -
       now,
       version,
     } => (interval_ms, clock_gap(mako_model::now() - now), version),
-    Response::Refused => return Err(Error::Refused),
+    Response::Refused => return Err(Error::OldAgent),
     _ => return Err(Error::Protocol("the agent did not greet Mako".into())),
   };
   let since = reporter.latest().map(|latest| latest - behind);
@@ -115,7 +117,11 @@ async fn send(socket: &mut Socket, request: &Request) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
+  use mako_config::SourceType;
+  use tokio::sync::mpsc;
+
   use super::*;
+  use crate::truenas::stand_in::{Certificate, acceptor};
 
   mod clock_gap {
     use pretty_assertions::assert_eq;
@@ -125,6 +131,51 @@ mod tests {
     #[test]
     fn it_ignores_network_delay() {
       assert_eq!([12, -1999, 2000, -60_000].map(clock_gap), [0, 0, 2000, -60_000]);
+    }
+  }
+  mod run {
+    use super::*;
+
+    /// Connects once to an agent that acts as 26.12.1 did, and says why that ended.
+    async fn connect_once(secret: &str, token: Option<String>) -> (Error, Option<Event>) {
+      let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+      let host = Host::new("box", &listener.local_addr().unwrap().to_string(), SourceType::Agent).unwrap();
+      let expected = format!(r#"{{"type":"hello","secret":"{secret}"}}"#);
+      tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let stream = acceptor(&Certificate::self_signed()).accept(stream).await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let hello = socket.next().await.unwrap().unwrap();
+        let answer = if hello.to_text().unwrap() == expected {
+          r#"{"type":"welcome","interval_ms":1000,"now":0,"version":"26.12.1"}"#
+        } else {
+          r#"{"type":"refused"}"#
+        };
+        socket.send(Message::text(answer)).await.unwrap();
+        socket.next().await;
+      });
+      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let error = run(&host, token.as_ref(), &mut Reporter::new(sender, None))
+        .await
+        .unwrap_err();
+      (error, receiver.recv().await)
+    }
+
+    #[tokio::test]
+    async fn it_sends_a_first_release_the_token_it_knows() {
+      let token = Token::new([7; 32], b"another certificate");
+      let (_, event) = connect_once(token.secret(), Some(token.to_string())).await;
+      assert!(matches!(event, Some(Event::Connected(_))), "{event:?}");
+    }
+
+    #[tokio::test]
+    async fn it_says_to_update_a_first_release_that_refuses() {
+      for token in [None, Some("1-truenas-key".into())] {
+        let (error, event) = connect_once("secret", token).await;
+        assert!(event.is_none());
+        assert!(!error.is_final());
+        assert!(error.to_string().contains("mako-agent update"), "{error}");
+      }
     }
   }
 }

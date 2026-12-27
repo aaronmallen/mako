@@ -7,11 +7,12 @@ use std::{
   time::Duration,
 };
 
-use mako_config::{File, Gem, Host, Keyring, Settings, SourceType, SystemKeyring};
-use mako_model::{Averager, Reading, Token};
+use mako_config::{File, Gem, Host, Keyring, Settings, SystemKeyring};
+use mako_model::{Averager, Reading};
 use mako_sources::{Event, Source};
 use mako_store::Store;
 use tokio::{runtime::Runtime, sync::mpsc, task::JoinHandle};
+use zeroize::Zeroizing;
 
 use crate::{HostState, LIVE_WINDOW_MS, Status};
 
@@ -147,8 +148,7 @@ impl Monitor {
     lock(&self.settings).clone()
   }
 
-  /// Trusts the certificate that the user saw, if the TrueNAS host still shows it, and connects again. An agent has a
-  /// new token whenever it has a new certificate, so there the user pastes that token.
+  /// Trusts the certificate that the user saw, if the host still shows it, and connects again.
   pub fn trust_certificate(&self, name: &str, fingerprint: &str) -> Result<(), Error> {
     self.change(|| self.trust(name, fingerprint))
   }
@@ -239,7 +239,7 @@ impl Monitor {
     let (Some(old), Some(new)) = (find(&before, name), find(&after, host.name())) else {
       return Ok(());
     };
-    let token = token.trim();
+    let token = if new.source().needs_token() { token.trim() } else { "" };
     let connects_alike = old.source() == new.source() && old.address() == new.address();
     if connects_alike && old.name() == new.name() && token.is_empty() {
       self.commit(|settings| settings.with_changed_host(name, new.clone()))?;
@@ -247,8 +247,8 @@ impl Monitor {
       return Ok(());
     }
     self.stop_watch(name);
-    let kept = if new.source().needs_token() && token.is_empty() && old.source() == new.source() {
-      self.keyring.load(&old)?
+    let kept = if token.is_empty() && old.source() == new.source() {
+      saved_token(&*self.keyring, &old)?
     } else {
       None
     };
@@ -258,6 +258,12 @@ impl Monitor {
     let has_new_entry = old.name() != new.name() || old.address() != new.address();
     if has_new_entry || !new.source().needs_token() {
       self.forget_token(&old);
+    }
+    if !new.source().needs_token()
+      && let Some(kept) = &kept
+      && let Err(error) = self.keyring.save(&new, kept)
+    {
+      log::warn!("{}: the old agent token is gone: {error}", new.name());
     }
     if old.name() != new.name() {
       self.store.rename(old.name(), new.name())?;
@@ -294,7 +300,7 @@ impl Monitor {
   }
 
   fn forget_token(&self, host: &Host) {
-    if host.source().needs_token()
+    if host.source().uses_keyring()
       && let Err(error) = self.keyring.delete(host)
     {
       log::warn!("{}: the token is still in the keyring: {error}", host.name());
@@ -346,11 +352,7 @@ impl Monitor {
       let credentials = host.clone();
       let saved = store.clone();
       let loaded = tokio::task::spawn_blocking(move || {
-        let token = if credentials.source().needs_token() {
-          keyring.load(&credentials)?
-        } else {
-          None
-        };
+        let token = saved_token(&*keyring, &credentials)?;
         let certificate = saved.certificate(credentials.name())?;
         let latest = saved.latest(credentials.name())?;
         Ok::<_, Error>((token, certificate, latest))
@@ -437,9 +439,7 @@ impl Monitor {
       match state.status() {
         Status::CertificateChanged {
           presented, ..
-        } if state.host().name() == name && state.host().source() == SourceType::TrueNas => {
-          Some((state.host().clone(), presented.clone()))
-        }
+        } if state.host().name() == name => Some((state.host().clone(), presented.clone())),
         _ => None,
       }
     });
@@ -476,18 +476,28 @@ struct Watch {
 }
 
 fn check_token(host: &Host, token: &str) -> Result<(), Error> {
-  match host.source() {
-    SourceType::Agent => match token.parse::<Token>() {
-      Ok(_) => Ok(()),
-      Err(error) => Err(Error::Token(error.to_string())),
-    },
-    SourceType::TrueNas if token.is_empty() => Err(Error::Token("Paste the API token first.".into())),
-    SourceType::Local | SourceType::Ssh | SourceType::TrueNas => Ok(()),
+  if host.source().needs_token() && token.is_empty() {
+    return Err(Error::Token("Paste the API token first.".into()));
   }
+  Ok(())
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
   mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Reads the token of a host. An agent does without one, so there a keyring that does not answer is no error.
+fn saved_token(keyring: &dyn Keyring, host: &Host) -> Result<Option<Zeroizing<String>>, Error> {
+  if !host.source().uses_keyring() {
+    return Ok(None);
+  }
+  match keyring.load(host) {
+    Err(error) if !host.source().needs_token() => {
+      log::warn!("{}: no old agent token: {error}", host.name());
+      Ok(None)
+    }
+    token => Ok(token?),
+  }
 }
 
 fn record(store: &Store, host: &str, readings: &[Reading]) -> Result<(), mako_store::Error> {
@@ -504,7 +514,7 @@ mod tests {
   mod monitor {
     use std::collections::BTreeMap;
 
-    use zeroize::Zeroizing;
+    use mako_config::SourceType;
 
     use super::*;
 
@@ -512,6 +522,7 @@ mod tests {
     #[derive(Default)]
     struct StandIn {
       entries: Mutex<BTreeMap<String, String>>,
+      is_locked: AtomicBool,
       /// How many more saves work, or nothing when all do.
       saves_left: Mutex<Option<usize>>,
     }
@@ -529,6 +540,9 @@ mod tests {
       }
 
       fn load(&self, host: &Host) -> Result<Option<Zeroizing<String>>, mako_config::Error> {
+        if self.is_locked.load(Ordering::SeqCst) {
+          return Err(mako_config::Error::Invalid("the keyring is locked".into()));
+        }
         Ok(lock(&self.entries).get(&entry(host)).cloned().map(Zeroizing::new))
       }
 
@@ -554,10 +568,6 @@ mod tests {
       std::fs::create_dir(path).unwrap();
     }
 
-    fn agent_token() -> String {
-      Token::new([7; 32], b"certificate").to_string()
-    }
-
     fn open(folder: &tempfile::TempDir) -> Monitor {
       open_with(folder, &Arc::default())
     }
@@ -577,12 +587,30 @@ mod tests {
       use super::*;
 
       #[test]
-      fn it_refuses_a_bad_agent_token_before_it_saves_anything() {
+      fn it_needs_no_token_and_no_keyring_for_an_agent() {
+        let folder = tempfile::tempdir().unwrap();
+        let keyring: Arc<StandIn> = Arc::default();
+        keyring.is_locked.store(true, Ordering::SeqCst);
+        *lock(&keyring.saves_left) = Some(0);
+        let monitor = open_with(&folder, &keyring);
+        let host = Host::new("box", "127.0.0.1:1", SourceType::Agent).unwrap();
+        monitor.add_host(host, "a key typed for TrueNAS").unwrap();
+        assert!(lock(&keyring.entries).is_empty());
+        let reason = loop {
+          if let Status::Offline(reason) = monitor.hosts()[0].status() {
+            break reason.clone();
+          }
+          std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(!reason.contains("keyring"), "{reason}");
+      }
+
+      #[test]
+      fn it_refuses_a_truenas_host_with_no_token_before_it_saves_anything() {
         let folder = tempfile::tempdir().unwrap();
         let monitor = open(&folder);
-        let host = Host::new("box", "box.lan", SourceType::Agent).unwrap();
-        let error = monitor.add_host(host, "nonsense").unwrap_err().to_string();
-        assert!(error.contains("mako-agent token"), "{error}");
+        let host = Host::new("nas", "nas.lan", SourceType::TrueNas).unwrap();
+        assert!(monitor.add_host(host, " ").is_err());
         assert!(monitor.hosts().is_empty());
         assert!(!folder.path().join("config.toml").exists());
       }
@@ -654,25 +682,47 @@ mod tests {
 
       #[test]
       fn it_puts_the_old_token_back_when_a_new_source_is_not_saved() {
-        let agent = agent_token();
-        for (from, to, old, new) in [
-          (SourceType::Agent, SourceType::TrueNas, agent.as_str(), "1-key"),
-          (SourceType::TrueNas, SourceType::Agent, "1-key", agent.as_str()),
+        for (from, to) in [
+          (SourceType::Agent, SourceType::TrueNas),
+          (SourceType::TrueNas, SourceType::Agent),
         ] {
           let folder = tempfile::tempdir().unwrap();
           let keyring = Arc::default();
           let monitor = open_with(&folder, &keyring);
           let host = |source| Host::new("box", "127.0.0.1:1", source).unwrap();
-          monitor.add_host(host(from), old).unwrap();
+          monitor.add_host(host(from), "old").unwrap();
+          keyring.save(&host(from), "old").unwrap();
           block_settings(&folder);
-          assert!(monitor.edit_host("box", host(to), new).is_err());
-          assert_eq!(keyring.token(&host(from)).as_deref(), Some(old));
+          assert!(monitor.edit_host("box", host(to), "new").is_err());
+          assert_eq!(keyring.token(&host(from)).as_deref(), Some("old"));
           assert_eq!(monitor.settings().hosts()[0].source(), from);
           assert!(monitor.watches()[0].task.is_some());
-          *lock(&keyring.saves_left) = Some(1);
-          let error = monitor.edit_host("box", host(to), new).unwrap_err();
-          assert!(matches!(error, Error::TokenLost { .. }), "{error}");
+          if to == SourceType::TrueNas {
+            *lock(&keyring.saves_left) = Some(1);
+            let error = monitor.edit_host("box", host(to), "new").unwrap_err();
+            assert!(matches!(error, Error::TokenLost { .. }), "{error}");
+          }
         }
+      }
+
+      #[test]
+      fn it_moves_the_token_of_an_old_agent_and_forgets_it_with_the_source() {
+        let folder = tempfile::tempdir().unwrap();
+        let keyring = Arc::default();
+        let monitor = open_with(&folder, &keyring);
+        let host = |name, source| Host::new(name, "127.0.0.1:1", source).unwrap();
+        let (first, second) = (host("box", SourceType::Agent), host("crate", SourceType::Agent));
+        monitor.add_host(first.clone(), "").unwrap();
+        keyring.save(&first, "mako1-old").unwrap();
+        monitor.edit_host("box", second.clone(), "").unwrap();
+        assert_eq!(keyring.token(&first), None);
+        assert_eq!(keyring.token(&second).as_deref(), Some("mako1-old"));
+        monitor
+          .edit_host("crate", host("crate", SourceType::TrueNas), "1-key")
+          .unwrap();
+        assert_eq!(keyring.token(&second).as_deref(), Some("1-key"));
+        monitor.edit_host("crate", second.clone(), "1-key").unwrap();
+        assert_eq!(keyring.token(&second), None);
       }
 
       #[test]
@@ -780,29 +830,21 @@ mod tests {
           known: "old".into(),
           presented: "new".into(),
         };
-        for (name, source, trusted) in [
-          ("nas", SourceType::TrueNas, Some("new")),
-          ("box", SourceType::Agent, None),
-        ] {
-          let host = Host::new(name, "127.0.0.1:1", source).unwrap();
-          let state = Arc::new(Mutex::new(HostState::new(host, None, Vec::new())));
-          lock(&state).apply(&changed);
-          monitor.watches().push(Watch {
-            state,
-            task: Some(monitor.runtime.spawn(async {})),
-          });
-          if source == SourceType::TrueNas {
-            let error = monitor.trust_certificate(name, "seen before").unwrap_err();
-            assert!(matches!(error, Error::CertificateMoved(_)), "{error}");
-            assert_eq!(monitor.store.certificate(name).unwrap(), None);
-            assert!(!matches!(monitor.hosts()[0].status(), Status::Pending));
-          }
-          monitor.trust_certificate(name, "new").unwrap();
-          assert_eq!(monitor.store.certificate(name).unwrap().as_deref(), trusted);
-        }
-        let hosts = monitor.hosts();
-        assert!(!matches!(hosts[0].status(), Status::CertificateChanged { .. }));
-        assert!(matches!(hosts[1].status(), Status::CertificateChanged { .. }));
+        let host = Host::new("nas", "127.0.0.1:1", SourceType::TrueNas).unwrap();
+        let state = Arc::new(Mutex::new(HostState::new(host, None, Vec::new())));
+        lock(&state).apply(&changed);
+        monitor.watches().push(Watch {
+          state,
+          task: Some(monitor.runtime.spawn(async {})),
+        });
+        let is_waiting = || matches!(monitor.hosts()[0].status(), Status::CertificateChanged { .. });
+        let error = monitor.trust_certificate("nas", "seen before").unwrap_err();
+        assert!(matches!(error, Error::CertificateMoved(_)), "{error}");
+        assert_eq!(monitor.store.certificate("nas").unwrap(), None);
+        assert!(is_waiting());
+        monitor.trust_certificate("nas", "new").unwrap();
+        assert_eq!(monitor.store.certificate("nas").unwrap().as_deref(), Some("new"));
+        assert!(!is_waiting());
       }
     }
 

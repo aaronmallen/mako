@@ -3,6 +3,7 @@ use std::{fmt, str::FromStr};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use getset::Getters;
 
+/// What Mako 26.12.1 and an agent of that version share. Later ones need none, and use one only to talk to the other.
 #[derive(Clone, Getters)]
 #[getset(get = "pub")]
 pub struct Token {
@@ -48,7 +49,7 @@ impl FromStr for Token {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("this is not a Mako agent token; run `mako-agent token` on the host and paste all of it")]
+#[error("this is not a Mako agent token")]
 pub struct TokenError;
 
 pub fn fingerprint(certificate: &[u8]) -> String {

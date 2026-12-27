@@ -227,22 +227,15 @@ impl Mako {
     };
     let palette = &self.palette;
     let name = host.host().name().clone();
-    let has_agent = host.host().source() == SourceType::Agent;
     let is_asking = self
       .servers
       .trusting
       .as_ref()
       .is_some_and(|(host, shown)| *host == name && shown == presented);
-    let advice = if has_agent {
-      "An agent makes a new token with each new certificate. If you did that yourself, run `mako-agent token` there and \
-       paste what it prints."
+    let label = if is_asking {
+      "Confirm: trust it"
     } else {
-      "Trust the new one only if you renewed the certificate or reinstalled TrueNAS yourself."
-    };
-    let label = match (has_agent, is_asking) {
-      (true, _) => "Paste the new token",
-      (false, true) => "Confirm: trust it",
-      (false, false) => "Trust the new one",
+      "Trust the new one"
     };
     let answer = button(
       SharedString::from(format!("trust-{name}")),
@@ -250,14 +243,8 @@ impl Mako {
       palette,
     )
     .on_click({
-      let (host, name, presented) = (host.host().clone(), name.clone(), presented.clone());
-      cx.listener(move |this, _, window, cx| {
-        if has_agent {
-          this.show_form(Some(&host), window, cx);
-        } else {
-          this.trust_certificate(&name, &presented, cx);
-        }
-      })
+      let (name, presented) = (name.clone(), presented.clone());
+      cx.listener(move |this, _, _, cx| this.trust_certificate(&name, &presented, cx))
     })
     .px(px(16.0))
     .when(is_asking, |button| button.bg(palette.warn).text_color(palette.ground))
@@ -286,7 +273,8 @@ impl Mako {
                 .child(format!("{name} has a new certificate")),
             )
             .child(div().line_height(relative(1.4)).child(format!(
-              "Mako stopped talking to it. It was {}, and now it is {}. {advice}",
+              "Mako stopped talking to it. It was {}, and now it is {}. Trust the new one only if you renewed the \
+               certificate or reinstalled TrueNAS yourself.",
               fingerprint(known),
               fingerprint(presented)
             ))),
@@ -387,9 +375,7 @@ impl Mako {
     let palette = &self.palette;
     let form = &self.servers.form;
     let hint = match form.source {
-      SourceType::Agent => {
-        "Install mako-agent on the host, then run `mako-agent token` there and paste what it prints."
-      }
+      SourceType::Agent => "Install mako-agent on the host, then type its address here. It needs no token.",
       SourceType::Local => {
         "Reads the computer Mako runs on directly. No agent, no SSH, no address. History is kept only while Mako is \
          open."
@@ -398,10 +384,6 @@ impl Mako {
         "Uses your SSH key and your SSH config. No install on the host. History has gaps while Mako is closed."
       }
       SourceType::TrueNas => "Needs an API token with read access. Paste it below.",
-    };
-    let token = match form.source {
-      SourceType::Agent => "Agent token",
-      SourceType::Local | SourceType::Ssh | SourceType::TrueNas => "API token",
     };
     let is_local = form.source == SourceType::Local;
     let has_local = self
@@ -492,7 +474,7 @@ impl Mako {
           )),
       )
       .when(form.source.needs_token(), |panel| {
-        panel.child(self.field(token, Some(token_hint), &form.token).max_w(px(640.0)))
+        panel.child(self.field("API token", Some(token_hint), &form.token).max_w(px(640.0)))
       })
       .children(
         form

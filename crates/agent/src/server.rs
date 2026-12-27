@@ -224,11 +224,11 @@ mod tests {
         socket
       }
 
-      async fn events(&self, token: String, count: usize) -> Vec<Event> {
+      async fn events(&self, token: Option<String>, count: usize) -> Vec<Event> {
         let host = Host::new("box", &self.address.to_string(), SourceType::Agent).unwrap();
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let source = Source::new(host)
-          .with_token(Some(Zeroizing::new(token)))
+          .with_token(token.map(Zeroizing::new))
           .with_latest(Some(20_000));
         let task = tokio::spawn(source.run(sender));
         let mut events = Vec::new();
@@ -247,7 +247,7 @@ mod tests {
         let reading = Reading::default().with_at(second * 1000).with_cpu(Some(1.0));
         agent.samples.history.lock().unwrap().push(reading);
       }
-      let events = agent.events(agent.token.to_string(), 4).await;
+      let events = agent.events(None, 4).await;
       let [
         Event::Connected(detail),
         Event::History(history),
@@ -268,25 +268,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn it_sends_nothing_to_an_agent_with_another_certificate() {
+    async fn it_serves_every_mako_at_once_whatever_token_it_has() {
       let agent = Agent::start();
-      let other = Identity::create(tempfile::tempdir().unwrap().path()).unwrap();
-      let stranger = agent.events(other.token().to_string(), 1).await;
-      assert!(
-        matches!(&stranger[..], [Event::CertificateChanged { .. }]),
-        "{stranger:?}"
+      // From before the agent was installed again, so its certificate is another one too.
+      let stale = Token::new([9; 32], b"another certificate");
+      let (known, other, none) = tokio::join!(
+        agent.events(Some(agent.token.to_string()), 4),
+        agent.events(Some(stale.to_string()), 4),
+        agent.events(None, 4)
       );
-    }
-
-    #[tokio::test]
-    async fn it_serves_every_mako_at_once_whatever_its_secret() {
-      let agent = Agent::start();
-      let stranger = Token::new([9; 32], &agent.certificate);
-      let (known, other) = tokio::join!(
-        agent.events(agent.token.to_string(), 4),
-        agent.events(stranger.to_string(), 4)
-      );
-      for events in [known, other] {
+      for events in [known, other, none] {
         assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
       }
     }

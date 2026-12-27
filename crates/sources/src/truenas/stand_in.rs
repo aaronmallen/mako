@@ -165,7 +165,7 @@ impl Drop for StandIn {
   }
 }
 
-fn acceptor(certificate: &Certificate) -> tokio_rustls::TlsAcceptor {
+pub fn acceptor(certificate: &Certificate) -> tokio_rustls::TlsAcceptor {
   #[expect(deprecated, reason = "the same provider as the client")]
   let provider = rustls::crypto::ring::default_provider();
   let config = ServerConfig::builder_with_provider(Arc::new(provider))

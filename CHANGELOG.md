@@ -11,6 +11,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - An agent sends its stats to any Mako that connects. Anyone who can reach port 7332 can now see that host's stats, with
   the names of its processes and the users who run them, so keep the port on a network you trust.
 - `mako-agent token` is only for Mako 26.12.1, and `--renew` is gone.
+- An agent host needs only a name and an address. There is no token to copy, and an agent that was installed again
+  connects with no question.
 
 ### Fixed
 

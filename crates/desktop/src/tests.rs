@@ -675,12 +675,10 @@ mod mako {
   #[test]
   fn it_asks_before_it_trusts_a_new_certificate() {
     let mut hosts = hosts();
-    for index in [0, 2] {
-      hosts[index].apply(&Event::CertificateChanged {
-        known: "710be4".repeat(10) + "19aa",
-        presented: "c3559a".repeat(10) + "0d42",
-      });
-    }
+    hosts[0].apply(&Event::CertificateChanged {
+      known: "710be4".repeat(10) + "19aa",
+      presented: "c3559a".repeat(10) + "0d42",
+    });
     let mut stage = Stage::new(hosts);
     stage.press(&["s"]);
     stage.click("trust-nas-01");
@@ -700,8 +698,6 @@ mod mako {
     stage.click("host-nas-01");
     stage.save("host-certificate");
     stage.press(&["s"]);
-    stage.click("trust-media-box");
-    stage.save("servers-new-token");
     stage.click("trust-nas-01");
     assert!(stage.shows("trust-cancel"));
     stage.click("trust-nas-01");

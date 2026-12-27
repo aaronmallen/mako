@@ -17,8 +17,8 @@ mako-sources.workspace = true
 mako-store.workspace = true
 thiserror.workspace = true
 tokio = { features = ["rt-multi-thread", "sync", "time"], workspace = true }
+zeroize.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true
 tempfile.workspace = true
-zeroize.workspace = true

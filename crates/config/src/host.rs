@@ -222,7 +222,13 @@ pub enum SourceType {
 }
 
 impl SourceType {
+  /// Whether this source cannot connect without a token.
   pub const fn needs_token(self) -> bool {
+    matches!(self, Self::TrueNas)
+  }
+
+  /// Whether the keyring may hold a token for this source. An agent host has one if Mako 26.12.1 added it.
+  pub const fn uses_keyring(self) -> bool {
     matches!(self, Self::Agent | Self::TrueNas)
   }
 }

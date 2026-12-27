@@ -2,7 +2,7 @@ mod client;
 mod history;
 mod model;
 #[cfg(test)]
-mod stand_in;
+pub mod stand_in;
 
 use std::{collections::HashMap, time::Duration};
 

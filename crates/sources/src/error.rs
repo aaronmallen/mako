@@ -16,6 +16,8 @@ pub enum Error {
   Local(String),
   #[error("no saved token; edit this host on Servers and paste it again")]
   MissingToken,
+  #[error("This agent is too old. Run `mako-agent update` on the host and restart it.")]
+  OldAgent,
   #[error(transparent)]
   Parse(#[from] mako_collector::Error),
   #[error(
@@ -37,8 +39,6 @@ pub enum Error {
   Timeout(#[from] tokio::time::error::Elapsed),
   #[error("{0}")]
   Tls(#[from] rustls::Error),
-  #[error(transparent)]
-  Token(#[from] mako_model::TokenError),
   #[error("{0}")]
   WebSocket(#[from] Box<tungstenite::Error>),
 }
@@ -47,12 +47,7 @@ impl Error {
   pub const fn is_final(&self) -> bool {
     matches!(
       self,
-      Self::CertificateChanged { .. }
-        | Self::Configuration(_)
-        | Self::MissingToken
-        | Self::PlainHttp
-        | Self::Refused
-        | Self::Token(_)
+      Self::CertificateChanged { .. } | Self::Configuration(_) | Self::MissingToken | Self::PlainHttp | Self::Refused
     )
   }
 }
