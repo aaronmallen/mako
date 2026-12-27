@@ -25,6 +25,7 @@ use tokio_tungstenite::tungstenite::{
 };
 
 pub const OLDER: &str = "v25.10.0";
+pub use super::client::NEWEST;
 /// The one key that the server knows, and the user it belongs to.
 pub const KEY: &str = "7-Marked64Secret";
 pub const OWNER: &str = "sam=a,b";
@@ -57,7 +58,7 @@ pub struct Certificate {
 pub struct Authority(rcgen::Issuer<'static, rcgen::KeyPair>);
 
 impl Authority {
-  pub fn new() -> Self {
+  pub fn generate() -> Self {
     let mut params = rcgen::CertificateParams::default();
     params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     let key = rcgen::KeyPair::generate().unwrap();

@@ -10,3 +10,5 @@ mod truenas;
 pub use error::Error;
 pub use event::Event;
 pub use source::Source;
+#[cfg(feature = "stand-in")]
+pub use truenas::stand_in;

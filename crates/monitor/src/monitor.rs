@@ -266,11 +266,16 @@ impl Monitor {
     let before = self.settings();
     // Reads the settings anew each time it runs, because the old watch may save who owns the key until it stops.
     let has_new_key = !token.trim().is_empty();
+    let shown = self
+      .watches()
+      .iter()
+      .map(|watch| lock(&watch.state).host().clone())
+      .find(|shown| shown.name() == name);
     let change = |settings: Settings| {
       let settings = if has_new_key {
         settings.without_key_owner(name)
       } else {
-        settings
+        settings.with_changed_host_by(name, |saved| with_learned_owner(saved, shown.as_ref()))
       };
       settings.with_changed_host(name, host.clone())
     };
@@ -380,7 +385,10 @@ impl Monitor {
   fn saved_host(&self, host: Host) -> Host {
     let settings = lock(&self.settings);
     let saved = settings.hosts().iter().find(|saved| saved.name() == host.name());
-    saved.cloned().unwrap_or(host)
+    match saved {
+      Some(saved) => with_learned_owner(saved.clone(), Some(&host)),
+      None => host,
+    }
   }
 
   /// Hands hosts whose color or description changed to their watches, which keep their connections.
@@ -388,7 +396,7 @@ impl Monitor {
     for watch in self.watches().iter() {
       let mut state = lock(&watch.state);
       if let Some(host) = hosts.iter().find(|host| host.name() == state.host().name()) {
-        state.host = host.clone();
+        state.host = with_learned_owner(host.clone(), Some(state.host()));
       }
     }
   }
@@ -432,6 +440,13 @@ impl Monitor {
         while let Some(event) = receiver.recv().await {
           lock(&state).apply(&event);
           let saved = match event {
+            Event::AskingKeyOwner(is_saved) => {
+              match tokio::task::block_in_place(|| save_owner(&file, &settings, &name, String::new())) {
+                Ok(()) => drop(is_saved.send(())),
+                Err(error) => log::error!("{name}: cannot save that Mako asks who owns the key: {error}"),
+              }
+              Ok(())
+            }
             Event::KeyOwner(owner) => {
               if let Err(error) = tokio::task::block_in_place(|| save_owner(&file, &settings, &name, owner)) {
                 log::warn!("{name}: cannot save who owns the key: {error}");
@@ -579,10 +594,19 @@ fn save_owner(file: &File, settings: &Mutex<Settings>, name: &str, owner: String
     let host = settings.hosts().iter().find(|host| host.name() == name).cloned();
     match host {
       Some(host) => settings.with_changed_host(name, host.with_key_owner(Some(owner))),
-      None => Ok(settings),
+      None => Err(mako_config::Error::Invalid(format!("There is no host named {name}."))),
     }
   })?;
   Ok(())
+}
+
+/// Fills in who owns the key of a host when Mako learned that and could not save it.
+fn with_learned_owner(saved: Host, shown: Option<&Host>) -> Host {
+  let learned = shown.and_then(|shown| shown.key_owner().clone());
+  match learned.filter(|_| saved.key_owner().as_deref() == Some("")) {
+    Some(owner) => saved.with_key_owner(Some(owner)),
+    None => saved,
+  }
 }
 
 fn record(store: &Store, host: &str, readings: &[Reading]) -> Result<(), mako_store::Error> {
@@ -977,6 +1001,7 @@ mod tests {
     }
 
     mod key_owner {
+      use mako_sources::stand_in::{self, Answer, Certificate, StandIn as Server};
       use pretty_assertions::assert_eq;
 
       use super::*;
@@ -1060,9 +1085,181 @@ mod tests {
         assert_eq!(monitor.watches()[0].task.as_ref().unwrap().id(), task);
         assert_eq!(monitor.saved_host(host.clone()).key_owner().as_deref(), Some("sam"));
         save_owner(&monitor.file, &monitor.settings, "nas", "s\0m".into()).unwrap_err();
-        save_owner(&monitor.file, &monitor.settings, "gone", "alex".into()).unwrap();
+        save_owner(&monitor.file, &monitor.settings, "gone", "alex".into()).unwrap_err();
         assert_eq!(monitor.saved_host(host).key_owner().as_deref(), Some("sam"));
         assert_eq!(saved(&monitor).0.as_deref(), Some("sam"));
+      }
+
+      /// Waits for the one host to stop for this reason.
+      fn assert_stops(monitor: &Monitor, why: &str) {
+        wait(
+          why,
+          || matches!(monitor.hosts()[0].status(), Status::Offline(reason) if reason.contains(why)),
+        );
+      }
+
+      fn wait(what: &str, is_done: impl Fn() -> bool) {
+        for _ in 0..1000 {
+          if is_done() {
+            return;
+          }
+          std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("{what}");
+      }
+
+      fn hide_and_show(monitor: &Monitor) {
+        monitor.set_collecting(false);
+        monitor.set_collecting(true);
+      }
+
+      fn old_logins(server: &Server) -> usize {
+        server.calls("auth.login_with_api_key")
+      }
+
+      #[test]
+      fn it_sends_a_key_the_old_way_once_when_nobody_can_name_the_owner() {
+        let runtime = Runtime::new().unwrap();
+        for is_lost in [false, true] {
+          let server = runtime.block_on(Server::start(stand_in::NEWEST));
+          if is_lost {
+            server.on("auth.login_with_api_key", |_| Answer::HangUp);
+          } else {
+            server.on("auth.me", |_| Answer::HangUp);
+          }
+          let folder = tempfile::tempdir().unwrap();
+          let keyring = Arc::default();
+          let monitor = open_with(&folder, &keyring);
+          let host = nas("nas", &server.address);
+          monitor.add_host(host.clone(), stand_in::KEY).unwrap();
+          assert_stops(&monitor, "owns this key");
+          assert_eq!(saved(&monitor).0.as_deref(), Some(""));
+          hide_and_show(&monitor);
+          drop(monitor);
+          let monitor = open_with(&folder, &keyring);
+          assert_stops(&monitor, "owns this key");
+
+          let renewed = Certificate::self_signed();
+          server.script().certificate = Some(renewed.clone());
+          hide_and_show(&monitor);
+          wait("no other certificate", || {
+            matches!(monitor.hosts()[0].status(), Status::CertificateChanged { .. })
+          });
+          monitor.trust_certificate("nas", &renewed.fingerprint()).unwrap();
+          assert_stops(&monitor, "owns this key");
+          assert_eq!(old_logins(&server), 1);
+          assert_eq!(server.calls("auth.login_ex"), 0);
+
+          let owned = host.with_key_owner(Some(stand_in::OWNER.into()));
+          monitor.edit_host("nas", owned, "").unwrap();
+          wait("no login", || monitor.hosts()[0].is_online());
+          assert_eq!(old_logins(&server), 1);
+          assert_eq!(server.calls("auth.login_ex"), 2);
+        }
+      }
+
+      #[test]
+      fn it_replaces_the_mark_with_the_name() {
+        let runtime = Runtime::new().unwrap();
+        let server = runtime.block_on(Server::start(stand_in::NEWEST));
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("config.toml");
+        let marks = Arc::new(Mutex::new(Vec::new()));
+        let seen = marks.clone();
+        server.on("auth.login_with_api_key", move |_| {
+          lock(&seen).push(std::fs::read_to_string(&path).unwrap().contains("key_owner = \"\""));
+          Answer::Usual
+        });
+        let keyring = Arc::default();
+        let monitor = open_with(&folder, &keyring);
+        monitor.add_host(nas("nas", &server.address), stand_in::KEY).unwrap();
+        wait("no name", || {
+          monitor.settings().hosts()[0].key_owner().as_deref() == Some(stand_in::OWNER)
+        });
+        assert_eq!(*lock(&marks), [true]);
+        hide_and_show(&monitor);
+        wait("no second login", || server.calls("auth.login_ex") == 2);
+        drop(monitor);
+        let monitor = open_with(&folder, &keyring);
+        wait("no third login", || server.calls("auth.login_ex") == 4);
+        assert_eq!((old_logins(&server), server.calls("auth.me")), (1, 1));
+        drop(monitor);
+      }
+
+      #[test]
+      fn it_remembers_a_name_it_could_not_save_until_it_closes() {
+        let runtime = Runtime::new().unwrap();
+        for renames in [false, true] {
+          let server = runtime.block_on(Server::start(stand_in::NEWEST));
+          let folder = tempfile::tempdir().unwrap();
+          let (path, aside) = (folder.path().join("config.toml"), folder.path().join("aside"));
+          let (from, to) = (path.clone(), aside.clone());
+          server.on("auth.me", move |_| {
+            std::fs::rename(&from, &to).unwrap();
+            std::fs::create_dir(&from).unwrap();
+            Answer::Usual
+          });
+          let keyring = Arc::default();
+          let monitor = open_with(&folder, &keyring);
+          monitor.add_host(nas("nas", &server.address), stand_in::KEY).unwrap();
+          wait("no name", || {
+            monitor.hosts()[0].host().key_owner().as_deref() == Some(stand_in::OWNER)
+          });
+          wait("the save did not fail", || server.calls("core.subscribe") > 0);
+          std::fs::remove_dir(&path).unwrap();
+          std::fs::rename(&aside, &path).unwrap();
+          assert_eq!(saved(&monitor).0.as_deref(), Some(""));
+          monitor.set_color("nas", Gem::Teal).unwrap();
+          hide_and_show(&monitor);
+          wait("no second login", || server.calls("auth.login_ex") == 2);
+          if renames {
+            monitor.edit_host("nas", nas("tank", &server.address), "").unwrap();
+            wait("no third login", || server.calls("auth.login_ex") == 4);
+            assert_eq!(saved(&monitor).0.as_deref(), Some(stand_in::OWNER));
+          } else {
+            drop(monitor);
+            let monitor = open_with(&folder, &keyring);
+            assert_stops(&monitor, "owns this key");
+            monitor.edit_host("nas", nas("nas", &server.address), "9-new").unwrap();
+            assert_ne!(saved(&monitor).0.as_deref(), Some(""));
+          }
+          assert_eq!(
+            server
+              .script()
+              .received
+              .iter()
+              .filter(|(_, sent)| sent[0] == stand_in::KEY)
+              .count(),
+            1
+          );
+        }
+      }
+
+      #[test]
+      fn it_sends_no_key_when_the_mark_cannot_be_saved() {
+        let runtime = Runtime::new().unwrap();
+        let server = runtime.block_on(Server::start(stand_in::NEWEST));
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        monitor.set_collecting(false);
+        monitor.add_host(nas("nas", &server.address), stand_in::KEY).unwrap();
+        block_settings(&folder);
+        monitor.set_collecting(true);
+        assert_stops(&monitor, "did not send the key");
+        assert!(server.script().received.is_empty());
+      }
+
+      #[test]
+      fn it_logs_in_each_time_on_the_older_api_whatever_the_mark() {
+        let runtime = Runtime::new().unwrap();
+        let server = runtime.block_on(Server::start(stand_in::OLDER));
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        let host = nas("nas", &server.address).with_key_owner(Some(String::new()));
+        monitor.add_host(host, stand_in::KEY).unwrap();
+        wait("no name", || saved(&monitor).0.as_deref() == Some(stand_in::OWNER));
+        hide_and_show(&monitor);
+        wait("no second login", || old_logins(&server) == 2);
       }
 
       #[test]

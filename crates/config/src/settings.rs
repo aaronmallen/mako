@@ -298,6 +298,14 @@ impl Settings {
     Ok(())
   }
 
+  /// Changes the host with this name, if there is one.
+  pub fn with_changed_host_by(mut self, name: &str, change: impl FnOnce(Host) -> Host) -> Self {
+    if let Some(host) = self.hosts.iter_mut().find(|host| host.name() == name) {
+      *host = change(host.clone());
+    }
+    self
+  }
+
   /// Puts another host in the place of the one with this name. What the new one leaves out stays as it was, but another
   /// source has another key.
   pub fn with_changed_host(mut self, name: &str, host: Host) -> Result<Self, Error> {

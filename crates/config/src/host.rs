@@ -97,7 +97,7 @@ pub struct Host {
   #[getset(get = "pub", set_with = "pub")]
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub(crate) key_name: Option<String>,
-  /// The TrueNAS user that the key belongs to.
+  /// The TrueNAS user that the key belongs to. It is absent until Mako asks, and empty when Mako asked and got no name.
   #[getset(get = "pub", set_with = "pub")]
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub(crate) key_owner: Option<String>,

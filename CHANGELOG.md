@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - An agent host needs only a name and an address. There is no token to copy, and an agent that was installed again
   connects with no question.
 - Mako proves to TrueNAS 27 that it has the key and no longer sends it, once it knows who owns the key.
+- Mako sends a saved key to TrueNAS 27 one last time to learn who owns it. If TrueNAS does not say, the host stops and
+  asks for the name of that account.
 
 ### Fixed
 

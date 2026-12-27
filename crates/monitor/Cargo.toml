@@ -20,6 +20,7 @@ tokio = { features = ["rt-multi-thread", "sync", "time"], workspace = true }
 zeroize.workspace = true
 
 [dev-dependencies]
+mako-sources = { features = ["stand-in"], workspace = true }
 pretty_assertions.workspace = true
 rusqlite = { features = ["bundled"], workspace = true }
 tempfile.workspace = true

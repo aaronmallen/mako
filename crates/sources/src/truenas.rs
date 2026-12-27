@@ -2,7 +2,7 @@ mod client;
 mod history;
 mod model;
 mod scram;
-#[cfg(test)]
+#[cfg(any(test, feature = "stand-in"))]
 pub mod stand_in;
 
 use std::{collections::HashMap, time::Duration};
@@ -12,7 +12,10 @@ use mako_config::Host;
 use mako_model::{CacheType, Interface, Memory, Reading, Snapshot, Tasks, Volume};
 use model::{AppStats, Application, Container, ContainerStats, Metrics, SystemInfo};
 use serde_json::{Value, json};
-use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until};
+use tokio::{
+  sync::mpsc,
+  time::{Instant, MissedTickBehavior, interval, sleep_until},
+};
 
 use crate::{Error, Event, source::Reporter};
 
@@ -120,6 +123,8 @@ pub async fn run(
   }
   if let Some(owner) = &owner {
     scram::login(&mut client, owner, token).await?;
+  } else if version == NEWEST {
+    ask_once(&mut client, host, token, reporter).await?;
   } else if client.call("auth.login_with_api_key", json!([token])).await? != Value::Bool(true) {
     return Err(Error::RefusedKey);
   }
@@ -233,6 +238,22 @@ async fn become_read_only(client: &mut Client, host: &Host) -> bool {
   }
 }
 
+/// Sends the key to TrueNAS 27 the old way, for the one login that can tell who owns it. The empty owner is saved first,
+/// so that no failure after this makes Mako send the key again.
+async fn ask_once(client: &mut Client, host: &mut Host, token: &str, reporter: &mut Reporter) -> Result<(), Error> {
+  if host.key_owner().is_some() {
+    return Err(Error::MissingKeyOwner);
+  }
+  let (saved, mut is_saved) = mpsc::unbounded_channel();
+  reporter.send(Event::AskingKeyOwner(saved));
+  is_saved.recv().await.ok_or(Error::NotSaved)?;
+  *host = host.clone().with_key_owner(Some(String::new()));
+  if client.call("auth.login_with_api_key", json!([token])).await? != Value::Bool(true) {
+    return Err(Error::RefusedKey);
+  }
+  Ok(())
+}
+
 /// Asks whose key this login used, and answers only when Mako did not know. The login of TrueNAS 27 that sends no key
 /// needs that name.
 async fn key_owner(client: &mut Client, host: &Host) -> Option<String> {
@@ -264,7 +285,7 @@ fn decode<T: serde::de::DeserializeOwned>(method: &str, result: Result<Value, Er
 mod tests {
   use mako_config::SourceType;
   use mako_model::{AppState, DiskUse};
-  use tokio::{sync::mpsc, time::timeout};
+  use tokio::time::timeout;
   use tokio_tungstenite::tungstenite::http::StatusCode;
   use zeroize::Zeroizing;
 
@@ -290,6 +311,10 @@ mod tests {
       );
       let mut events = Vec::new();
       while let Some(event) = timeout(Duration::from_secs(10), receiver.recv()).await.unwrap() {
+        if let Event::AskingKeyOwner(saved) = &event {
+          saved.send(()).unwrap();
+          continue;
+        }
         let last = matches!(
           event,
           Event::Snapshot(_) | Event::CertificateChanged { .. } | Event::Disconnected { .. }
@@ -454,18 +479,24 @@ mod tests {
           .with_key_owner(saved.map(Into::into));
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let mut reporter = Reporter::new(sender, None);
-        run(&mut host, Some(&"key".into()), &mut None, &mut reporter)
-          .await
-          .unwrap_err();
-        drop(reporter);
+        let connection = async {
+          run(&mut host, Some(&"key".into()), &mut None, &mut reporter)
+            .await
+            .unwrap_err();
+          drop(reporter);
+        };
         let (mut told, mut is_connected) = (None, false);
-        while let Some(event) = receiver.recv().await {
-          match event {
-            Event::Connected(_) => is_connected = true,
-            Event::KeyOwner(owner) => told = Some(owner),
-            _ => {}
+        let listen = async {
+          while let Some(event) = receiver.recv().await {
+            match event {
+              Event::AskingKeyOwner(saved) => saved.send(()).unwrap(),
+              Event::Connected(_) => is_connected = true,
+              Event::KeyOwner(owner) => told = Some(owner),
+              _ => {}
+            }
           }
-        }
+        };
+        tokio::join!(connection, listen);
         assert!(is_connected);
         assert_eq!(told.as_deref(), learned);
         assert_eq!(host.key_owner().as_deref(), learned.or(saved));
@@ -660,10 +691,37 @@ mod tests {
       assert!(nas.script().received.is_empty());
     }
 
+    #[tokio::test]
+    async fn it_sends_no_key_to_27_when_that_was_not_saved_first() {
+      let nas = StandIn::start(NEWEST).await;
+      let mut host = Host::new("nas", &nas.address, SourceType::TrueNas).unwrap();
+      let (sender, receiver) = mpsc::unbounded_channel();
+      drop(receiver);
+      let mut reporter = Reporter::new(sender, None);
+      let error = run(&mut host, Some(&KEY.into()), &mut None, &mut reporter)
+        .await
+        .unwrap_err();
+      assert!(matches!(error, Error::NotSaved) && !error.is_final(), "{error}");
+      let mut host = host.with_key_owner(Some(String::new()));
+      let error = run(&mut host, Some(&KEY.into()), &mut None, &mut reporter)
+        .await
+        .unwrap_err();
+      assert!(matches!(error, Error::MissingKeyOwner) && error.is_final(), "{error}");
+      assert!(nas.script().received.is_empty());
+    }
+
     /// Connects once, for as long as the server lets it, and says why that ended.
     async fn connect_once(nas: &StandIn, certificate: &mut Option<String>) -> Error {
       let mut host = Host::new("nas", &nas.address, SourceType::TrueNas).unwrap();
-      let mut reporter = Reporter::new(mpsc::unbounded_channel().0, None);
+      let (sender, mut receiver) = mpsc::unbounded_channel();
+      tokio::spawn(async move {
+        while let Some(event) = receiver.recv().await {
+          if let Event::AskingKeyOwner(saved) = event {
+            saved.send(()).unwrap();
+          }
+        }
+      });
+      let mut reporter = Reporter::new(sender, None);
       run(&mut host, Some(&"key".into()), certificate, &mut reporter)
         .await
         .unwrap_err()
@@ -677,7 +735,7 @@ mod tests {
     async fn it_remembers_a_certificate_that_this_computer_trusts() {
       let nas = StandIn::start(NEWEST).await;
       hang_up(&nas);
-      let authority = Authority::new();
+      let authority = Authority::generate();
       let (first, renewed) = (authority.sign(), authority.sign());
       let mut remembered = None;
       nas.script().certificate = Some(first.clone());

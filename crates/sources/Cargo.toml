@@ -7,6 +7,10 @@ publish = false
 repository.workspace = true
 version.workspace = true
 
+[features]
+# A TrueNAS server for the tests of other crates.
+stand-in = ["dep:rcgen", "dep:tokio-rustls"]
+
 [dependencies]
 base64.workspace = true
 futures-util = { features = ["sink"], workspace = true }
@@ -15,6 +19,7 @@ log.workspace = true
 mako-collector.workspace = true
 mako-config.workspace = true
 mako-model.workspace = true
+rcgen = { optional = true, workspace = true }
 ring.workspace = true
 rustls = { features = ["ring", "std", "tls12"], workspace = true }
 rustls-native-certs.workspace = true
@@ -30,6 +35,7 @@ tokio = { features = [
   "sync",
   "time",
 ], workspace = true }
+tokio-rustls = { features = ["ring", "tls12"], optional = true, workspace = true }
 tokio-tungstenite = { features = ["rustls-tls-native-roots"], workspace = true }
 url.workspace = true
 zeroize.workspace = true

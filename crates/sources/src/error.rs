@@ -22,6 +22,8 @@ pub enum Error {
   Login(&'static str),
   #[error("Mako has no saved key for this host. Edit it on Servers and paste the key again.")]
   MissingKey,
+  #[error("Mako needs the name of the account that owns this key. Edit this host to add it.")]
+  MissingKeyOwner,
   #[error("This agent is too old. Run `mako-agent update` on the host and restart it.")]
   OldAgent,
   #[error(transparent)]
@@ -38,6 +40,8 @@ pub enum Error {
      change them."
   )]
   RefusedKey,
+  #[error("Mako could not save that it asks for the owner of this key, so it did not send the key")]
+  NotSaved,
   #[error("{method} failed (RPC {code}); check the roles of this API key")]
   Rpc { code: i64, method: String },
   #[error("{0}")]
@@ -61,6 +65,7 @@ impl Error {
         | Self::KeyFormat
         | Self::Login(_)
         | Self::MissingKey
+        | Self::MissingKeyOwner
         | Self::PlainHttp
         | Self::RefusedKey
     )

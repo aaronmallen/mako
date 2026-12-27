@@ -78,7 +78,7 @@ impl HostState {
       }
       Event::Snapshot(snapshot) => self.record(snapshot),
       Event::KeyOwner(owner) => self.host = self.host.clone().with_key_owner(Some(owner.clone())),
-      Event::Trusted(_) => {}
+      Event::AskingKeyOwner(_) | Event::Trusted(_) => {}
     }
   }
 
