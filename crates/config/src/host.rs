@@ -93,6 +93,14 @@ pub struct Host {
   #[getset(get = "pub", set_with = "pub")]
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub(crate) interface: Option<String>,
+  /// The name that a TrueNAS key has there, for a key that Mako made.
+  #[getset(get = "pub", set_with = "pub")]
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub(crate) key_name: Option<String>,
+  /// The TrueNAS user that the key belongs to.
+  #[getset(get = "pub", set_with = "pub")]
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub(crate) key_owner: Option<String>,
   #[getset(get = "pub")]
   name: String,
   #[getset(get_copy = "pub")]
@@ -111,6 +119,8 @@ impl Host {
       cpu_name: None,
       description: String::new(),
       interface: None,
+      key_name: None,
+      key_owner: None,
       name: name.trim().to_owned(),
       source,
     };
@@ -191,6 +201,8 @@ impl Host {
       .chars()
       .chain(self.address.chars())
       .chain(self.description.chars())
+      .chain(self.key_name.iter().flat_map(|name| name.chars()))
+      .chain(self.key_owner.iter().flat_map(|owner| owner.chars()))
       .any(char::is_control)
     {
       return Err(Error::Invalid(
@@ -310,6 +322,18 @@ mod tests {
         assert!(Host::new("desk", "", SourceType::Local).is_ok());
         assert!(Host::new(" ", "", SourceType::Local).is_err());
         assert!(Host::new("desk", "", SourceType::Agent).is_err());
+      }
+    }
+
+    mod validate {
+      use super::*;
+
+      #[test]
+      fn it_refuses_control_characters_in_the_owner_of_a_key() {
+        let host = Host::new("nas", "nas.lan", SourceType::TrueNas).unwrap();
+        assert!(host.clone().with_key_owner(Some("sam=,é".into())).validate().is_ok());
+        assert!(host.clone().with_key_owner(Some("sam\n".into())).validate().is_err());
+        assert!(host.with_key_name(Some("mako\0".into())).validate().is_err());
       }
     }
 

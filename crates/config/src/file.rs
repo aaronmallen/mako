@@ -226,6 +226,29 @@ mod tests {
       }
 
       #[test]
+      fn it_adds_and_clears_the_owner_of_a_key() {
+        let source = "[[hosts]]\nname = 'nas' # shelf\naddress = 'nas.lan'\nsource = 'truenas'\ncolor = 'gold'\n\n# small\n\
+                      [[hosts]]\nname = 'pi'\naddress = 'pi.lan'\nsource = 'ssh'\n";
+        let (_directory, file) = file(source);
+        let before = file.load().unwrap();
+        assert_eq!(before.hosts()[0].key_owner(), &None);
+        let nas = before.hosts()[0]
+          .clone()
+          .with_key_name(Some("mako".into()))
+          .with_key_owner(Some("sam".into()));
+        let owned = before.clone().with_changed_host("nas", nas).unwrap();
+        file.save(&before, &owned).unwrap();
+        assert_eq!(file.load().unwrap(), owned);
+        let saved = std::fs::read_to_string(file.path()).unwrap();
+        for kept in ["'nas' # shelf", "# small", "key_owner = \"sam\"", "key_name = \"mako\""] {
+          assert!(saved.contains(kept), "{saved}");
+        }
+        file.save(&owned, &owned.clone().without_key_owner("nas")).unwrap();
+        let saved = std::fs::read_to_string(file.path()).unwrap();
+        assert!(!saved.contains("key_"), "{saved}");
+      }
+
+      #[test]
       fn it_keeps_the_layout_and_the_presets_next_to_hosts() {
         use mako_model::Metric;
 

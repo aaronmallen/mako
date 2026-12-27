@@ -206,11 +206,7 @@ impl Monitor {
 
   /// Saves one change to the settings, with no other change between reading and writing them.
   fn commit(&self, change: impl FnOnce(Settings) -> Result<Settings, mako_config::Error>) -> Result<Settings, Error> {
-    let mut settings = lock(&self.settings);
-    let after = change(settings.clone())?;
-    self.file.save(&settings, &after)?;
-    *settings = after.clone();
-    Ok(after)
+    Ok(commit(&self.file, &self.settings, change)?)
   }
 
   /// Saves a change to the settings together with what the database keeps for its host, or neither of them.
@@ -268,16 +264,27 @@ impl Monitor {
 
   fn edit(&self, name: &str, host: Host, token: &str) -> Result<(), Error> {
     let before = self.settings();
-    let after = before.clone().with_changed_host(name, host.clone())?;
+    // Reads the settings anew each time it runs, because the old watch may save who owns the key until it stops.
+    let has_new_key = !token.trim().is_empty();
+    let change = |settings: Settings| {
+      let settings = if has_new_key {
+        settings.without_key_owner(name)
+      } else {
+        settings
+      };
+      settings.with_changed_host(name, host.clone())
+    };
+    let after = change(before.clone())?;
     let find = |settings: &Settings, name: &str| settings.hosts().iter().find(|host| host.name() == name).cloned();
     let (Some(old), Some(new)) = (find(&before, name), find(&after, host.name())) else {
       return Ok(());
     };
     let token = if new.source().needs_token() { token.trim() } else { "" };
     let connects_alike = old.source() == new.source() && old.address() == new.address();
-    if connects_alike && old.name() == new.name() && token.is_empty() {
-      self.commit(|settings| settings.with_changed_host(name, new.clone()))?;
-      self.show_changes(&[new]);
+    let has_new_owner = old.key_owner() != new.key_owner();
+    if connects_alike && old.name() == new.name() && token.is_empty() && !has_new_owner {
+      let settings = self.commit(change)?;
+      self.show_changes(settings.hosts());
       return Ok(());
     }
     self.stop_watch(name);
@@ -288,20 +295,15 @@ impl Monitor {
     };
     let token = kept.as_ref().map_or(token, |kept| kept.as_str());
     check_token(&new, token)?;
-    self.commit_with_token(
-      &new,
-      token,
-      |settings| settings.with_changed_host(name, new.clone()),
-      |store| {
-        if old.name() != new.name() {
-          store.rename(old.name(), new.name())?;
-        }
-        if !connects_alike {
-          store.distrust(new.name())?;
-        }
-        Ok(())
-      },
-    )?;
+    let settings = self.commit_with_token(&new, token, change, |store| {
+      if old.name() != new.name() {
+        store.rename(old.name(), new.name())?;
+      }
+      if !connects_alike {
+        store.distrust(new.name())?;
+      }
+      Ok(())
+    })?;
     let has_new_entry = old.name() != new.name() || old.address() != new.address();
     if has_new_entry || !new.source().needs_token() {
       self.forget_token(&old);
@@ -312,7 +314,7 @@ impl Monitor {
     {
       log::warn!("{}: the old agent token is gone: {error}", new.name());
     }
-    self.replace_watch(name, new);
+    self.replace_watch(name, find(&settings, new.name()).unwrap_or(new));
     Ok(())
   }
 
@@ -329,7 +331,7 @@ impl Monitor {
       for watch in self.watches().iter_mut() {
         if collecting && watch.task.is_none() {
           let host = lock(&watch.state).host().clone();
-          watch.task = Some(self.spawn(host, watch.state.clone()));
+          watch.task = Some(self.spawn(self.saved_host(host), watch.state.clone()));
         } else if !collecting {
           self.stop(watch.task.take());
         }
@@ -374,6 +376,13 @@ impl Monitor {
     }
   }
 
+  /// The host as the settings have it now, which may know more than the copy that a watch shows.
+  fn saved_host(&self, host: Host) -> Host {
+    let settings = lock(&self.settings);
+    let saved = settings.hosts().iter().find(|saved| saved.name() == host.name());
+    saved.cloned().unwrap_or(host)
+  }
+
   /// Hands hosts whose color or description changed to their watches, which keep their connections.
   fn show_changes(&self, hosts: &[Host]) {
     for watch in self.watches().iter() {
@@ -386,6 +395,7 @@ impl Monitor {
 
   fn spawn(&self, host: Host, state: Arc<Mutex<HostState>>) -> JoinHandle<()> {
     let (keyring, store) = (self.keyring.clone(), self.store.clone());
+    let (file, settings) = (self.file.clone(), self.settings.clone());
     self.runtime.spawn(async move {
       let name = host.name().clone();
       let credentials = host.clone();
@@ -422,6 +432,12 @@ impl Monitor {
         while let Some(event) = receiver.recv().await {
           lock(&state).apply(&event);
           let saved = match event {
+            Event::KeyOwner(owner) => {
+              if let Err(error) = tokio::task::block_in_place(|| save_owner(&file, &settings, &name, owner)) {
+                log::warn!("{name}: cannot save who owns the key: {error}");
+              }
+              Ok(())
+            }
             Event::Connected(_) => Ok(()),
             Event::CertificateChanged {
               ..
@@ -490,7 +506,7 @@ impl Monitor {
     }
     self.stop_watch(name);
     self.store.trust(name, fingerprint)?;
-    self.replace_watch(name, host);
+    self.replace_watch(name, self.saved_host(host));
     Ok(())
   }
 
@@ -526,6 +542,18 @@ fn check_token(host: &Host, token: &str) -> Result<(), Error> {
   Ok(())
 }
 
+fn commit(
+  file: &File,
+  settings: &Mutex<Settings>,
+  change: impl FnOnce(Settings) -> Result<Settings, mako_config::Error>,
+) -> Result<Settings, mako_config::Error> {
+  let mut settings = lock(settings);
+  let after = change(settings.clone())?;
+  file.save(&settings, &after)?;
+  *settings = after.clone();
+  Ok(after)
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
   mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -542,6 +570,19 @@ fn saved_token(keyring: &dyn Keyring, host: &Host) -> Result<Option<Zeroizing<St
     }
     token => Ok(token?),
   }
+}
+
+/// Saves whose key a host has. A watch calls this, so it takes no lock but the one on the settings: whoever stops that
+/// watch may hold the others.
+fn save_owner(file: &File, settings: &Mutex<Settings>, name: &str, owner: String) -> Result<(), mako_config::Error> {
+  commit(file, settings, |settings| {
+    let host = settings.hosts().iter().find(|host| host.name() == name).cloned();
+    match host {
+      Some(host) => settings.with_changed_host(name, host.with_key_owner(Some(owner))),
+      None => Ok(settings),
+    }
+  })?;
+  Ok(())
 }
 
 fn record(store: &Store, host: &str, readings: &[Reading]) -> Result<(), mako_store::Error> {
@@ -932,6 +973,122 @@ mod tests {
         sql(&folder, "DROP TABLE readings");
         let watch = monitor.watch(Host::new("pi", "127.0.0.1:1", SourceType::Ssh).unwrap());
         assert!(lock(&watch.state).live().is_empty());
+      }
+    }
+
+    mod key_owner {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      fn nas(name: &str, address: &str) -> Host {
+        Host::new(name, address, SourceType::TrueNas).unwrap()
+      }
+
+      /// The owner and the key name in the settings.
+      fn saved(monitor: &Monitor) -> (Option<String>, Option<String>) {
+        let settings = monitor.settings();
+        assert_eq!(monitor.file.load().unwrap(), settings);
+        let host = &settings.hosts()[0];
+        (host.key_owner().clone(), host.key_name().clone())
+      }
+
+      fn owned(folder: &tempfile::TempDir) -> Monitor {
+        let monitor = open(folder);
+        let host = nas("nas", "127.0.0.1:1")
+          .with_key_name(Some("mako".into()))
+          .with_key_owner(Some("sam".into()));
+        monitor.add_host(host, "1-key").unwrap();
+        monitor
+      }
+
+      #[test]
+      fn it_stays_for_as_long_as_the_key_does() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = owned(&folder);
+        let both = (Some("sam".to_owned()), Some("mako".to_owned()));
+        monitor.edit_host("nas", nas("tank", "127.0.0.1:1"), "").unwrap();
+        assert_eq!(saved(&monitor), both);
+        monitor.edit_host("tank", nas("tank", "127.0.0.1:2"), "").unwrap();
+        assert_eq!(saved(&monitor), both);
+        let described = nas("tank", "127.0.0.1:2").with_description("Pools".into());
+        monitor.edit_host("tank", described, "").unwrap();
+        monitor.set_color("tank", Gem::Teal).unwrap();
+        monitor.set_interface("tank", "eno1".into()).unwrap();
+        assert_eq!(saved(&monitor), both);
+        let theirs = nas("tank", "127.0.0.1:2").with_key_owner(Some("alex".into()));
+        monitor.edit_host("tank", theirs, "2-key").unwrap();
+        assert_eq!(saved(&monitor), (Some("alex".into()), None));
+        monitor.edit_host("tank", nas("tank", "127.0.0.1:2"), "3-key").unwrap();
+        assert_eq!(saved(&monitor), (None, None));
+      }
+
+      #[test]
+      fn it_goes_with_the_source() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = owned(&folder);
+        let agent = Host::new("nas", "127.0.0.1:1", SourceType::Agent).unwrap();
+        monitor.edit_host("nas", agent, "").unwrap();
+        assert_eq!(saved(&monitor), (None, None));
+      }
+
+      #[test]
+      fn it_connects_again_when_only_the_owner_changes() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = owned(&folder);
+        monitor.store.trust("nas", "abc").unwrap();
+        let task = |monitor: &Monitor| monitor.watches()[0].task.as_ref().unwrap().id();
+        let before = task(&monitor);
+        monitor.edit_host("nas", nas("nas", "127.0.0.1:1"), "").unwrap();
+        assert_eq!(task(&monitor), before);
+        let theirs = nas("nas", "127.0.0.1:1").with_key_owner(Some("alex".into()));
+        monitor.edit_host("nas", theirs.clone(), "").unwrap();
+        assert_ne!(task(&monitor), before);
+        assert_eq!(saved(&monitor).0.as_deref(), Some("alex"));
+        assert_eq!(monitor.keyring.load(&theirs).unwrap().unwrap().as_str(), "1-key");
+        assert_eq!(monitor.store.certificate("nas").unwrap().as_deref(), Some("abc"));
+      }
+
+      #[test]
+      fn it_starts_a_watch_with_what_the_settings_know() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        let host = nas("nas", "127.0.0.1:1");
+        monitor.add_host(host.clone(), "1-key").unwrap();
+        let task = monitor.watches()[0].task.as_ref().unwrap().id();
+        save_owner(&monitor.file, &monitor.settings, "nas", "sam".into()).unwrap();
+        assert_eq!(monitor.watches()[0].task.as_ref().unwrap().id(), task);
+        assert_eq!(monitor.saved_host(host.clone()).key_owner().as_deref(), Some("sam"));
+        save_owner(&monitor.file, &monitor.settings, "nas", "s\0m".into()).unwrap_err();
+        save_owner(&monitor.file, &monitor.settings, "gone", "alex".into()).unwrap();
+        assert_eq!(monitor.saved_host(host).key_owner().as_deref(), Some("sam"));
+        assert_eq!(saved(&monitor).0.as_deref(), Some("sam"));
+      }
+
+      #[test]
+      fn it_never_joins_the_owner_of_an_old_key_to_a_new_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        monitor.add_host(nas("nas", "127.0.0.1:1"), "0-key").unwrap();
+        for round in 1..20 {
+          let (file, settings) = (monitor.file.clone(), monitor.settings.clone());
+          let (sender, started) = std::sync::mpsc::channel();
+          let reports = monitor.runtime.spawn(async move {
+            loop {
+              tokio::task::block_in_place(|| save_owner(&file, &settings, "nas", "sam".into())).unwrap();
+              let _ = sender.send(());
+              tokio::task::yield_now().await;
+            }
+          });
+          let old = monitor.watches()[0].task.replace(reports);
+          monitor.stop(old);
+          started.recv().unwrap();
+          assert_eq!(saved(&monitor).0.as_deref(), Some("sam"));
+          monitor
+            .edit_host("nas", nas("nas", "127.0.0.1:1"), &format!("{round}-key"))
+            .unwrap();
+          assert_eq!(saved(&monitor).0, None);
+        }
       }
     }
 

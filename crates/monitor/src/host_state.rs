@@ -77,6 +77,7 @@ impl HostState {
         self.live.make_contiguous().sort_by_key(Reading::at);
       }
       Event::Snapshot(snapshot) => self.record(snapshot),
+      Event::KeyOwner(owner) => self.host = self.host.clone().with_key_owner(Some(owner.clone())),
       Event::Trusted(_) => {}
     }
   }

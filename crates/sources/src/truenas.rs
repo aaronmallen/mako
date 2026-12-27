@@ -92,7 +92,7 @@ impl State {
 }
 
 pub async fn run(
-  host: &Host,
+  host: &mut Host,
   token: Option<&String>,
   certificate: &mut Option<String>,
   reporter: &mut Reporter,
@@ -122,6 +122,10 @@ pub async fn run(
     "API {version}{}",
     if read_only { " · read-only login" } else { "" }
   )));
+  if let Some(owner) = key_owner(&mut client, host).await {
+    *host = host.clone().with_key_owner(Some(owner.clone()));
+    reporter.send(Event::KeyOwner(owner));
+  }
   match history::load(&mut client, reporter.latest()).await {
     Ok(readings) => reporter.send(Event::History(readings)),
     Err(error) => log::warn!("{}: no history: {error}", host.name()),
@@ -217,6 +221,26 @@ async fn become_read_only(client: &mut Client, host: &Host) -> bool {
   }
 }
 
+/// Asks whose key this login used, and answers only when Mako did not know. The login of TrueNAS 27 that sends no key
+/// needs that name.
+async fn key_owner(client: &mut Client, host: &Host) -> Option<String> {
+  let me = match client.call("auth.me", json!([])).await {
+    Ok(me) => me,
+    Err(error) => {
+      log::warn!("{}: cannot ask who owns the key: {error}", host.name());
+      return None;
+    }
+  };
+  let owner = me["pw_name"].as_str().filter(|owner| !owner.is_empty());
+  if owner.is_none_or(|owner| host.clone().with_key_owner(Some(owner.into())).validate().is_err()) {
+    log::warn!("{}: TrueNAS gave no usable name for the owner of the key", host.name());
+    return None;
+  }
+  owner
+    .filter(|owner| host.key_owner().as_deref() != Some(owner))
+    .map(ToOwned::to_owned)
+}
+
 fn decode<T: serde::de::DeserializeOwned>(method: &str, result: Result<Value, Error>) -> Option<T> {
   result
     .and_then(|value| Ok(serde_json::from_value(value)?))
@@ -274,6 +298,7 @@ mod tests {
       let [
         Event::Trusted(certificate),
         Event::Connected(detail),
+        Event::KeyOwner(owner),
         Event::History(history),
         Event::Snapshot(snapshot),
       ] = &events[..]
@@ -283,6 +308,7 @@ mod tests {
       let shown = nas.script().certificate.as_ref().map(Certificate::fingerprint);
       assert_eq!(Some(certificate), shown.as_ref());
       assert_eq!(detail, "API v25.10.0");
+      assert_eq!(owner, "sam");
       assert_eq!(history[0].cpu(), Some(25.0));
       assert_eq!(history[0].memory(), Some(25.0));
       assert_eq!(history[0].download(), Some(1000.0));
@@ -394,11 +420,51 @@ mod tests {
       }
     }
 
+    #[tokio::test]
+    async fn it_learns_who_owns_the_key() {
+      for (version, saved, answer, learned) in [
+        (OLDER, None, json!({"pw_name":"sam"}), Some("sam")),
+        (NEWEST, None, json!({"pw_name":"sam"}), Some("sam")),
+        (OLDER, Some("alex"), json!({"pw_name":"sam"}), Some("sam")),
+        (OLDER, Some("sam"), json!({"pw_name":"sam"}), None),
+        (OLDER, None, json!({"pw_name":"sam\n"}), None),
+        (OLDER, None, json!({"pw_name":""}), None),
+        (OLDER, None, Value::Null, None),
+      ] {
+        let nas = StandIn::start(version).await;
+        nas.on("auth.me", move |_| match &answer {
+          Value::Null => Answer::Error(json!({"code":-32001})),
+          answer => Answer::Result(answer.clone()),
+        });
+        nas.on("core.subscribe", |_| Answer::HangUp);
+        let mut host = Host::new("nas", &nas.address, SourceType::TrueNas)
+          .unwrap()
+          .with_key_owner(saved.map(Into::into));
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let mut reporter = Reporter::new(sender, None);
+        run(&mut host, Some(&"key".into()), &mut None, &mut reporter)
+          .await
+          .unwrap_err();
+        drop(reporter);
+        let (mut told, mut is_connected) = (None, false);
+        while let Some(event) = receiver.recv().await {
+          match event {
+            Event::Connected(_) => is_connected = true,
+            Event::KeyOwner(owner) => told = Some(owner),
+            _ => {}
+          }
+        }
+        assert!(is_connected);
+        assert_eq!(told.as_deref(), learned);
+        assert_eq!(host.key_owner().as_deref(), learned.or(saved));
+      }
+    }
+
     /// Connects once, for as long as the server lets it, and says why that ended.
     async fn connect_once(nas: &StandIn, certificate: &mut Option<String>) -> Error {
-      let host = Host::new("nas", &nas.address, SourceType::TrueNas).unwrap();
+      let mut host = Host::new("nas", &nas.address, SourceType::TrueNas).unwrap();
       let mut reporter = Reporter::new(mpsc::unbounded_channel().0, None);
-      run(&host, Some(&"key".into()), certificate, &mut reporter)
+      run(&mut host, Some(&"key".into()), certificate, &mut reporter)
         .await
         .unwrap_err()
     }

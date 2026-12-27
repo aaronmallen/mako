@@ -239,6 +239,7 @@ fn reply(method: &str) -> Answer {
       {"id":15,"name":"dev-shell","description":"Debian 13","status":{"state":"RUNNING","pid":1}},
       {"id":16,"name":"sandbox","description":"","status":{"state":"SUSPENDED","pid":null}}
     ]),
+    "auth.me" => json!({"pw_name":"sam","pw_uid":3000,"privilege":{}}),
     "auth.login_with_api_key" | "core.subscribe" => json!(true),
     "privilege.become_readonly" => return Answer::Error(json!({"code":-32601,"message":"unknown"})),
     "reporting.graphs" => json!([{"name":"interface","identifiers":["eno1","br-1"]}]),

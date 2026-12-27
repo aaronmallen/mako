@@ -298,7 +298,8 @@ impl Settings {
     Ok(())
   }
 
-  /// Puts another host in the place of the one with this name.
+  /// Puts another host in the place of the one with this name. What the new one leaves out stays as it was, but another
+  /// source has another key.
   pub fn with_changed_host(mut self, name: &str, host: Host) -> Result<Self, Error> {
     let old = self
       .hosts
@@ -307,7 +308,14 @@ impl Settings {
       .ok_or_else(|| Error::Invalid(format!("There is no host named {name}.")))?;
     let color = host.color.or(old.color);
     let (cpu_name, interface) = (old.cpu_name.take(), old.interface.take());
+    let (key_name, key_owner) = if old.source() == host.source() {
+      (old.key_name.take(), old.key_owner.take())
+    } else {
+      (None, None)
+    };
     *old = host;
+    old.key_name = old.key_name.take().or(key_name);
+    old.key_owner = old.key_owner.take().or(key_owner);
     old.color = color;
     old.cpu_name = old.cpu_name.take().or(cpu_name);
     old.interface = old.interface.take().or(interface);
@@ -348,6 +356,15 @@ impl Settings {
       .find(|name| taken.iter().all(|preset| preset.name != *name));
     if let Some(name) = name.filter(|_| self.saved_presets() < SAVED_PRESETS) {
       self.presets.push(Preset::new(name, panels));
+    }
+    self
+  }
+
+  /// Forgets whose key a host has, for one that gets another key.
+  pub fn without_key_owner(mut self, name: &str) -> Self {
+    for host in self.hosts.iter_mut().filter(|host| host.name() == name) {
+      host.key_name = None;
+      host.key_owner = None;
     }
     self
   }

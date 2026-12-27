@@ -67,7 +67,13 @@ impl Source {
         SourceType::Local => local::run(&mut reporter).await,
         SourceType::Ssh => ssh::run(&self.host, &mut reporter).await,
         SourceType::TrueNas => {
-          truenas::run(&self.host, self.token.as_deref(), &mut self.certificate, &mut reporter).await
+          truenas::run(
+            &mut self.host,
+            self.token.as_deref(),
+            &mut self.certificate,
+            &mut reporter,
+          )
+          .await
         }
       };
       let error = result.err().unwrap_or(Error::Closed);
