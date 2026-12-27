@@ -82,7 +82,10 @@ jobs:
           CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.MAKO_UPDATE_PRIVATE_KEY }}
           CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.MAKO_UPDATE_PRIVATE_KEY_PASSWORD }}
         run: mise run package:app --target ${{ matrix.target }} --format ${{ matrix.formats }}
+      # The runner's own address for Forgejo can take 5 seconds to look up on macOS, and the upload gives up by then.
       - uses: https://github.com/actions/upload-artifact@v3
+        env:
+          ACTIONS_RUNTIME_URL: https://aaronmallen.dev/api/actions_pipeline/
         with:
           name: ${{ matrix.target }}
           path: dist
