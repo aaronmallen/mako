@@ -32,12 +32,13 @@ second release of January 2027 is `27.1.2`.
 | macOS, both chips | `.dmg`, and an `.app.tar.gz` for the updater | `.tar.gz` |
 | Windows x86-64 | `-setup.exe` | `.tar.gz` |
 
-It also holds `SHA256SUMS` and `latest.json`. The app and the agent each read `latest.json` from the newest release
-once a day to find updates.
+It also holds `SHA256SUMS` and `latest.json`. The app reads `latest.json` from the newest release once a day to find
+updates for itself and to mark agents that are behind. An agent reads it only when told to update.
 
-The agent installs an update by itself: it checks the signature, makes sure that the new version starts, swaps the
-file and starts it. The history is in a file, so any restart keeps it. It needs leave to write to the folder it sits
-in. `mako-agent run --no-update` turns this off, and `mako-agent update` does it at once.
+That order comes from any Mako that can reach the agent. The agent then checks the signature, makes sure that the new
+version starts, swaps the file and starts it. The history is in a file, so any restart keeps it. It needs leave to write
+to the folder it sits in. `mako-agent run --no-update` refuses the order. `mako-agent update` on the host installs the
+new version too, and the agent runs it after a restart.
 
 The Linux files need glibc 2.39, which Debian 13 and Ubuntu 24.04 have.
 

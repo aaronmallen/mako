@@ -10,7 +10,7 @@
 #   MAKO_AGENT_VERSION    the release to install, such as 26.12.1, in place of the newest
 #   MAKO_AGENT_STATE      the folder for the certificate and the last seven days of readings
 #   MAKO_AGENT_LISTEN     the address and port to listen on, such as 192.0.2.10:7332
-#   MAKO_AGENT_NO_UPDATE  true to stay on this version
+#   MAKO_AGENT_NO_UPDATE  true to refuse the order to update from Mako, false to take it again
 
 # The shell reads a group to its end before it runs any of it, so a download that breaks off runs nothing.
 {
@@ -282,8 +282,11 @@ UNIT
     if [ "$version" = 26.12.1 ]; then
       say "Mako also asks for a token. To see it, run:" \
         "  \"$program\" --state \"$state\" token"
-    else
+    elif [ "$no_update" = true ]; then
       say "Anyone who can reach port $(port) can see the stats of this host, so keep it on a network you trust."
+    else
+      say "Anyone who can reach port $(port) can see the stats of this host and update the agent, so keep it on a" \
+        "network you trust."
     fi
   }
 

@@ -29,14 +29,37 @@ runs it as a service of your user, with no root:
 curl -fsSL https://mako.aaronmallen.dev/install | sh
 ```
 
-Run it again to update, or with `| sh -s -- --uninstall` to remove it. On Windows, download the agent from the
-[releases] and start it yourself.
+End it with `| sh -s -- --uninstall` to remove the agent. On Windows, download the agent from the [releases] and start
+it yourself.
 
 There is no token, and any number of computers can watch one host. An app at 26.12.1 has to update first.
 
 **Anyone who can reach port 7332 can see that host's stats**, with the names of its processes and the users who run
-them. Keep the port on a network you trust, and never open it to the internet. To limit it, use your firewall, or listen
-on one address: put `MAKO_AGENT_LISTEN=192.0.2.10:7332` before `sh` in the command above.
+them. They can also make the agent install the newest signed release and restart, and nothing else. Keep the port on a
+network you trust, and never open it to the internet. To limit it, use your firewall, or listen on one address: put
+`MAKO_AGENT_LISTEN=192.0.2.10:7332` before `sh` in the command above.
+
+## Update an agent
+
+An agent updates only when someone tells it to. Any of these does it:
+
+- Press "Update" in Mako, on Servers or on the page of the host. Mako marks each agent that is behind.
+- Run `mako-agent update` on the host, then restart the agent.
+- Run the install command again.
+
+To make a host refuse the order from Mako, put `MAKO_AGENT_NO_UPDATE=true` before `sh`. This works for a new host and
+for one that has the agent already:
+
+```sh
+curl -fsSL https://mako.aaronmallen.dev/install | MAKO_AGENT_NO_UPDATE=true sh
+```
+
+Later runs of the install command keep that setting. To allow the order again, run it with `MAKO_AGENT_NO_UPDATE=false`.
+If you start the agent yourself, add `--no-update` to refuse the order, and take it out to allow it. The other two ways
+to update work on every host.
+
+An agent at 26.12.1 updates itself one last time, within a day, and then waits as above. One that has `--no-update`, or
+that you built with no update key, does not. Update it with one of the last two ways.
 
 ## License
 

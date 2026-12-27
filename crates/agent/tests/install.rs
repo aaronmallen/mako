@@ -162,14 +162,18 @@ impl Lab {
     (output.status.success(), text(&output))
   }
 
-  /// Makes a release that holds this program.
+  /// Makes the newest release, which holds this program.
   fn release(&self, program: &Path) {
+    self.release_as(VERSION, program);
+  }
+
+  fn release_as(&self, version: &str, program: &Path) {
     let target = if self.system == "Darwin" {
       "aarch64-apple-darwin"
     } else {
       "x86_64-unknown-linux-gnu"
     };
-    let name = format!("mako-agent-{VERSION}-{target}");
+    let name = format!("mako-agent-{version}-{target}");
     let release = self.path("release");
     fs::create_dir_all(release.join(&name)).unwrap();
     fs::copy(program, release.join(&name).join("mako-agent")).unwrap();
@@ -484,4 +488,32 @@ fn it_starts_as_the_first_release_was_started() {
     command.envs(variable.map(|value| ("MAKO_AGENT_NO_UPDATE", value)));
     assert_eq!(lab.orders_of(command), Some(UpdateOrders::Off));
   }
+}
+
+#[test]
+fn it_says_what_others_can_do_with_the_agent() {
+  let last = |setting: Option<&str>, version: &str| {
+    let mut lab = Lab::new("Linux");
+    lab.variables.insert("MAKO_AGENT_LISTEN", "127.0.0.1:7332".into());
+    // Nothing starts, so that the port may be in use here.
+    fs::write(lab.path("no-systemd"), "").unwrap();
+    lab.release_as(version, AGENT.as_ref());
+    lab.variables.insert("MAKO_AGENT_VERSION", version.into());
+    if let Some(setting) = setting {
+      lab.variables.insert("MAKO_AGENT_NO_UPDATE", setting.into());
+    }
+    let (is_installed, said) = lab.install(&[]);
+    assert!(is_installed, "{said}");
+    let (_, last) = said.split_once("  squid\n").unwrap();
+    last.replace(&lab.path("").display().to_string(), "")
+  };
+  let both = "Anyone who can reach port 7332 can see the stats of this host and update the agent, so keep it on a\n\
+              network you trust.\n";
+  let stats = "Anyone who can reach port 7332 can see the stats of this host, so keep it on a network you trust.\n";
+  let token = "Mako also asks for a token. To see it, run:\n  \"home/.local/bin/mako-agent\" --state \
+               \"home/.local/state/mako-agent\" token\n";
+  assert_eq!(last(None, VERSION), both);
+  assert_eq!(last(Some("false"), VERSION), both);
+  assert_eq!(last(Some("true"), VERSION), stats);
+  assert_eq!(last(None, "26.12.1"), token);
 }
