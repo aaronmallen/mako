@@ -42,4 +42,4 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.forgejo/actions/setup
-      - run: mise exec -- cargo nextest run --workspace --locked --no-fail-fast
+      - run: mise run test
