@@ -15,7 +15,7 @@ Mako reads each host in one of three ways:
 
 | Source | Use it for | What you need |
 | --- | --- | --- |
-| TrueNAS API | TrueNAS 25.10 or later | An API key |
+| TrueNAS API | TrueNAS 25.10 or later | A username and password, or an API key |
 | Agent | Linux, macOS and Windows hosts where you can install a program | `mako-agent` |
 | SSH | Linux and macOS hosts where you cannot | A login that works with no password prompt |
 
