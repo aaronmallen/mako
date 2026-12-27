@@ -23,7 +23,7 @@ impl Lab {
     let runtime = Runtime::new().unwrap();
     let server = runtime.block_on(StandIn::start(NEWEST));
     server.script().asks_for_code = asks_for_code;
-    let stage = Stage::with_size(width, 1330.0, Vec::new());
+    let stage = Stage::with_size(width, 2400.0, Vec::new());
     stage.cx.allow_parking();
     Self {
       server,
