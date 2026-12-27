@@ -4,8 +4,8 @@ use std::{
 };
 
 use gpui_kit::{
-  AnyElement, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Rgba,
-  Role, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
+  AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+  ParentElement, Rgba, Role, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
   component::input::{Input, InputState},
   div,
   prelude::FluentBuilder,
@@ -13,11 +13,12 @@ use gpui_kit::{
 };
 use mako_config::{DiskScale, NetworkScale, Panel, SourceType};
 use mako_model::{App as Application, AppState, CacheType, DiskUse, Interface, Metric, Process, Snapshot, Tasks};
-use mako_monitor::{HostState, LIVE_WINDOW_MS, Sample, Status};
+use mako_monitor::{Agent, HostState, LIVE_WINDOW_MS, Sample, Status};
 use mako_sources::Stop;
 
 use super::{
   Screen,
+  agent_update::is_refused,
   overview::{cell, row},
 };
 use crate::{
@@ -75,10 +76,13 @@ pub struct HostScreen {
   interfaces: HashMap<String, String>,
   /// Whether tasks show memory as a share of all the host has.
   memory_as_share: bool,
+  name_focus: FocusHandle,
   panels: Vec<Panel>,
   /// The hosts that list their containers in place of their apps.
   showing_containers: HashSet<String>,
   sort: TaskSort,
+  /// The focus of the button that updates the agent.
+  pub(super) update_focus: FocusHandle,
 }
 
 impl HostScreen {
@@ -95,9 +99,11 @@ impl HostScreen {
       filtering: false,
       interfaces: HashMap::new(),
       memory_as_share: false,
+      name_focus: cx.focus_handle(),
       panels: Panel::ALL.to_vec(),
       showing_containers: HashSet::new(),
       sort: TaskSort::Cpu,
+      update_focus: cx.focus_handle().tab_index(0).tab_stop(true),
     }
   }
 
@@ -114,6 +120,11 @@ impl HostScreen {
   pub fn stop_filter(&mut self, window: &mut Window, cx: &mut App) {
     self.filtering = false;
     self.filter.update(cx, |filter, cx| filter.set_value("", window, cx));
+  }
+
+  #[cfg(test)]
+  pub fn update_focus(&self) -> FocusHandle {
+    self.update_focus.clone()
   }
 
   fn sort_by(&mut self, sort: TaskSort) {
@@ -182,6 +193,10 @@ impl Mako {
     let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) else {
       return div().child(format!("There is no host named {name}."));
     };
+    let notice = self.agent_notice(host);
+    if notice.as_ref().is_none_or(|notice| notice.press.is_none()) && self.host_screen.update_focus.is_focused(window) {
+      window.focus(&self.host_screen.name_focus, cx);
+    }
     let snapshot = host.snapshot().as_ref();
     let description = host.host().description().clone();
     let meta = snapshot.map(|snapshot| {
@@ -207,21 +222,29 @@ impl Mako {
       )
       .child(gem(
         22.0,
-        if snapshot.is_some() {
+        if host.is_up() {
           palette.gem(host.host().color())
         } else {
           palette.muted
         },
       ))
-      .child(heading(name.to_owned(), 18.0, &palette))
+      .child(
+        heading(name.to_owned(), 18.0, &palette)
+          .id("host-name")
+          .aria_label(name.to_owned())
+          .focus_visible(Styled::underline)
+          .role(Role::Heading)
+          .test_support()
+          .track_focus(&self.host_screen.name_focus),
+      )
       .child(self.source_badge(host))
       .child(div().text_color(palette.muted).children(meta))
       .when(snapshot.is_some(), |title| {
         title.child(self.panel_toggles(snapshot, cx))
       });
     let body = match snapshot {
-      Some(snapshot) => self.panels(host, snapshot, window, cx),
-      None => self.absence(host),
+      Some(snapshot) => self.panels(host, snapshot, window, cx).into_any_element(),
+      None => self.absence(host).into_any_element(),
     };
     div()
       .flex()
@@ -231,17 +254,22 @@ impl Mako {
       .when(!description.is_empty(), |page| {
         page.child(div().line_height(relative(1.4)).max_w(px(900.0)).child(description))
       })
+      .children(notice.map(|notice| self.agent_strip(name, &notice, cx)))
       .child(body)
   }
 
-  fn absence(&self, host: &HostState) -> Div {
+  fn absence(&self, host: &HostState) -> impl IntoElement + use<> {
     let palette = &self.palette;
-    let seen = host.last_seen().map(|at| {
+    let seen = host.last_seen().filter(|_| !host.is_up()).map(|at| {
       format!(
         "Last seen at {}. ",
         format::moment(at, self.captured_at, self.settings.clock())
       )
     });
+    let agent = host.agent().as_ref();
+    let updated = agent
+      .map(|agent| format!("Updated to {}", agent.version()))
+      .unwrap_or_default();
     let (title, reason) = match host.status() {
       Status::CertificateChanged {
         ..
@@ -249,6 +277,8 @@ impl Mako {
         let reason = "Its certificate changed, so Mako stopped talking to it. Open Servers to review it.";
         ("This host is offline", Some(reason.to_owned()))
       }
+      // The strip above says why.
+      Status::Offline(_) if is_refused(host) => ("This host is offline", None),
       Status::Offline(reason) => ("This host is offline", Some(reason.clone())),
       Status::Restarting(_) => ("The agent is restarting", None),
       Status::Stopped {
@@ -268,7 +298,9 @@ impl Mako {
         };
         ("Mako stopped talking to this host", Some(reason.to_owned()))
       }
-      Status::Connected | Status::Pending => ("Waiting for this host", None),
+      Status::Connected if agent.is_some_and(Agent::is_updated) => (updated.as_str(), None),
+      Status::Connected => ("Waiting for its first reading", None),
+      Status::Pending => ("Waiting for this host", None),
     };
     let promise = match (host.status(), host.host().source()) {
       (
@@ -280,28 +312,29 @@ impl Mako {
         },
         _,
       ) => "",
-      (Status::Connected | Status::Pending, _) => {
-        "Mako has not heard from it yet. Readings will show here after first contact."
-      }
+      (Status::Connected, SourceType::Agent) => "The agent is back. Waiting for its first reading.",
+      (Status::Connected, _) => "Mako is connected. The first reading comes in a moment.",
+      (Status::Restarting(_), _) => "Readings come back in a few seconds. The history it kept stays.",
+      (Status::Offline(_), _) if is_refused(host) => "",
+      (Status::Pending, _) => "Mako has not heard from it yet. Readings will show here after first contact.",
       (_, SourceType::Agent) => "Its agent will send the readings it kept while away once it reconnects.",
       (_, SourceType::Local) => "Mako will read this computer again in a moment.",
       (_, SourceType::Ssh) => "Its history has a gap until Mako reaches it again.",
       (_, SourceType::TrueNas) => "Mako will read the history TrueNAS kept once it reconnects.",
     };
+    let body = format!("{}{promise}", seen.unwrap_or_default());
     panel(palette)
+      .id("absence")
+      .aria_label(format!("{title}. {body}"))
       .gap(px(12.0))
       .items_center()
       .px(px(24.0))
       .py(px(48.0))
       .text_center()
-      .child(heading(title, 15.0, palette))
-      .child(
-        div()
-          .max_w(px(560.0))
-          .text_color(palette.muted)
-          .child(format!("{}{promise}", seen.unwrap_or_default())),
-      )
+      .child(heading(title.to_owned(), 15.0, palette))
+      .child(div().max_w(px(560.0)).text_color(palette.muted).child(body))
       .children(reason.map(|reason| div().max_w(px(720.0)).text_color(palette.warn).child(reason)))
+      .test_support()
   }
 
   fn app_row(&self, app: &Application) -> TaskRow {

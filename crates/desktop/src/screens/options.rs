@@ -185,15 +185,16 @@ impl Mako {
     let updates = [
       self.option(
         "Check for updates automatically",
-        "Looks once a day and shows a notice when a new version is out",
+        "Looks once a day for a new Mako and for new agents. While this is off, no host is marked as behind",
         settings.check_for_updates(),
         &ON_OFF,
         Settings::with_check_for_updates,
         cx,
       ),
       self.option(
-        "When an update is found",
-        "Ask first, or download it and install when you quit",
+        "When a Mako update is found",
+        "For Mako itself, not its agents. Ask first, or download it and install when you quit Mako. An agent updates only \
+         when you press Update on its host",
         settings.install_updates(),
         &[
           ("Ask me", InstallUpdates::Ask),

@@ -18,6 +18,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   version, and the agent installs only a newer release with the right signature. `--no-update` turns this off.
 - Servers marks each agent that is behind, and "Update" installs the new version from there. The row shows how it goes,
   why it failed, and what to do when an agent cannot update from Mako.
+- Overview marks each host whose agent is behind, and the page of a host has the same words and button as Servers. A
+  host whose agent restarts counts as up.
 
 ### Changed
 

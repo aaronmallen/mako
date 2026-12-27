@@ -1,16 +1,20 @@
-use std::{cell::Cell, collections::HashSet, rc::Rc};
+use std::{
+  cell::Cell,
+  collections::{HashMap, HashSet},
+  rc::Rc,
+};
 
 use gpui_kit::{
-  AnyElement, AppContext, Bounds, Context, Div, DragMoveEvent, InteractiveElement, IntoElement, MouseMoveEvent,
-  ParentElement, Pixels, Render, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Task,
-  TestSupportExt, Window, deferred, div, prelude::FluentBuilder, px, relative,
+  AnyElement, AppContext, Bounds, Context, Div, DragMoveEvent, FocusHandle, InteractiveElement, IntoElement,
+  MouseMoveEvent, ParentElement, Pixels, Render, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement,
+  Styled, Task, TestSupportExt, Window, deferred, div, prelude::FluentBuilder, px, relative,
 };
 use mako_config::Place;
 use mako_model::{Metric, Reading};
-use mako_monitor::{HostState, LIVE_WINDOW_MS, Status};
+use mako_monitor::{AgentUpdate, HostState, LIVE_WINDOW_MS, Status};
 use mako_sources::Stop;
 
-use super::Screen;
+use super::{Screen, agent_update::is_refused};
 use crate::{
   app::Mako,
   chart::{Line, chart},
@@ -26,7 +30,11 @@ const GRAPH_HEIGHT: f32 = 240.0;
 const LEGEND_SIZE: usize = 4;
 /// The least width of a graph that shares its row.
 const NARROWEST: f32 = 340.0;
+/// About 22 characters.
+const NAME_WIDTH: f32 = 168.0;
 const POINTS: i64 = 120;
+/// The share of the table each column takes, from Host to Load.
+const WIDTHS: [f32; 9] = [0.22, 0.13, 0.055, 0.1, 0.1, 0.1, 0.1, 0.125, 0.07];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Column {
@@ -41,6 +49,8 @@ pub struct OverviewScreen {
   areas: [Rc<Cell<Bounds<Pixels>>>; 6],
   /// The tab the user is dragging.
   dragging: Option<Metric>,
+  /// The keyboard focus of the row of each host.
+  focus: HashMap<String, FocusHandle>,
   hidden: HashSet<String>,
   history: Option<History>,
   hover: Option<f32>,
@@ -67,6 +77,11 @@ impl OverviewScreen {
   pub fn leave(&mut self) {
     self.hover = None;
     self.legend_open = false;
+  }
+
+  #[cfg(test)]
+  pub fn selected(&self) -> Option<&str> {
+    self.selected.as_deref()
   }
 
   /// Which of its tabs a graph shows.
@@ -234,6 +249,9 @@ impl Mako {
       _ => return false,
     };
     self.overview.selected = names.get(next).cloned();
+    if let Some(focus) = names.get(next).and_then(|name| self.overview.focus.get(name)) {
+      window.focus(focus, cx);
+    }
     true
   }
 
@@ -242,8 +260,9 @@ impl Mako {
       self.overview.dragging = None;
       self.overview.landing = None;
     }
+    self.follow_focus(window, cx);
     let palette = self.palette;
-    let up = self.hosts.iter().filter(|host| host.is_online()).count();
+    let up = self.hosts.iter().filter(|host| host.is_up()).count();
     let clock = format::clock(self.captured_at, self.settings.clock());
     let width = f32::from(window.viewport_size().width) - 2.0 * GAP;
     let fitting = ((width + GAP) / (NARROWEST + GAP)).floor().max(1.0) as usize;
@@ -272,8 +291,11 @@ impl Mako {
           .justify_between()
           .child(
             div()
+              .id("hosts-up")
+              .aria_label(format!("{up} of {} hosts up", self.hosts.len()))
               .text_color(palette.muted)
-              .child(format!("{up} of {} hosts up · updated {clock}", self.hosts.len())),
+              .child(format!("{up} of {} hosts up · updated {clock}", self.hosts.len()))
+              .test_support(),
           )
           .child(self.ranges(cx)),
       )
@@ -366,6 +388,23 @@ impl Mako {
       .child(zone("Below", Place::Below).h(share).w_full().test_support())
   }
 
+  /// Makes the row with the keyboard focus the selected one.
+  fn follow_focus(&mut self, window: &Window, cx: &Context<Self>) {
+    let names = self.hosts.iter().map(|host| host.host().name());
+    let mut before = std::mem::take(&mut self.overview.focus);
+    let focus = names.map(|name| {
+      let focus = before
+        .remove(name)
+        .unwrap_or_else(|| cx.focus_handle().tab_index(0).tab_stop(true));
+      (name.clone(), focus)
+    });
+    self.overview.focus = focus.collect();
+    let focused = self.overview.focus.iter().find(|(_, focus)| focus.is_focused(window));
+    if focused.is_some() || !self.focus.is_focused(window) {
+      self.overview.selected = focused.map(|(name, _)| name.clone());
+    }
+  }
+
   fn gpu_note(&self) -> Option<String> {
     let names: Vec<&str> = self
       .hosts
@@ -416,10 +455,15 @@ impl Mako {
     )
   }
 
-  fn host_row(&self, host: &HostState, cx: &Context<Self>) -> Stateful<Div> {
+  fn host_row(&self, host: &HostState, cx: &Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
     let name = host.host().name().clone();
-    let is_online = host.is_online();
+    let is_up = host.is_up();
+    let notice = self.agent_notice(host).filter(|notice| notice.tone.has_mark());
+    let has_gone = host
+      .agent()
+      .as_ref()
+      .is_some_and(|agent| *agent.update() == AgentUpdate::NotBack);
     let snapshot = host.snapshot().as_ref();
     let reading = snapshot.map(|snapshot| snapshot.reading());
     let share = |metric: Metric| -> AnyElement {
@@ -456,6 +500,8 @@ impl Mako {
           Stop::PlainHttp => "http:// address".to_owned(),
         },
         (Status::Restarting(_), _) => "restarting".to_owned(),
+        (Status::Offline(_), _) if has_gone => "not back after its update".to_owned(),
+        (Status::Offline(_), _) if is_refused(host) => "agent too old".to_owned(),
         (_, Some(at)) => format!(
           "last seen {}",
           format::moment(at, self.captured_at, self.settings.clock())
@@ -486,7 +532,10 @@ impl Mako {
     let is_selected = self.overview.selected.as_ref() == Some(&name);
     row(palette)
       .id(SharedString::from(format!("host-{name}")))
-      .aria_label(format!("Open {name}"))
+      .aria_label(match &notice {
+        Some(notice) => format!("Open {name}, {}", notice.spoken()),
+        None => format!("Open {name}"),
+      })
       .aria_selected(is_selected)
       .cursor_pointer()
       .focus_visible(move |style| style.bg(wash))
@@ -499,13 +548,13 @@ impl Mako {
       .tab_index(0)
       .when(is_selected, |row| row.bg(wash))
       .child(
-        strong(cell(0.14, 24.0, 12.0))
+        strong(cell(WIDTHS[0], 24.0, 12.0))
           .flex()
           .gap(px(10.0))
           .items_center()
-          .child(div().flex_none().when(!is_online, |gem| gem.opacity(0.6)).child(gem(
+          .child(div().flex_none().when(!is_up, |gem| gem.opacity(0.6)).child(gem(
             14.0,
-            if is_online {
+            if is_up {
               palette.gem(host.host().color())
             } else {
               palette.muted
@@ -513,57 +562,66 @@ impl Mako {
           )))
           .child(
             div()
+              .max_w(px(NAME_WIDTH))
               .min_w(px(0.0))
               .truncate()
-              .when(!is_online, |name| name.text_color(palette.muted))
-              .child(name),
-          ),
+              .when(!is_up, |name| name.text_color(palette.muted))
+              .child(name.clone()),
+          )
+          .children(notice.and_then(|notice| self.agent_mark(&name, &notice, is_selected))),
       )
-      .child(cell(0.13, 12.0, 12.0).flex().child(self.source_badge(host)))
+      .child(cell(WIDTHS[1], 12.0, 12.0).flex().child(self.source_badge(host)))
       .child(
-        cell(0.06, 12.0, 12.0)
+        cell(WIDTHS[2], 12.0, 12.0)
           .text_right()
           .children(snapshot.map(|snapshot| snapshot.core_count().to_string())),
       )
-      .child(cell(0.115, 12.0, 12.0).child(cpu))
-      .child(cell(0.115, 12.0, 12.0).child(share(Metric::Gpu)))
-      .child(cell(0.115, 12.0, 12.0).child(share(Metric::Memory)))
-      .child(cell(0.115, 12.0, 12.0).child(share(Metric::Disk)))
+      .child(cell(WIDTHS[3], 12.0, 12.0).child(cpu))
+      .child(cell(WIDTHS[4], 12.0, 12.0).child(share(Metric::Gpu)))
+      .child(cell(WIDTHS[5], 12.0, 12.0).child(share(Metric::Memory)))
+      .child(cell(WIDTHS[6], 12.0, 12.0).child(share(Metric::Disk)))
       .child(
-        cell(0.13, 12.0, 12.0)
+        cell(WIDTHS[7], 12.0, 12.0)
           .flex()
           .justify_end()
           .children(network.map(|network| arrows(&network, palette.text))),
       )
-      .child(cell(0.08, 12.0, 24.0).text_right().children(load))
+      .child(cell(WIDTHS[8], 12.0, 24.0).text_right().children(load))
+      .test_support()
+      .when_some(self.overview.focus.get(&name), |row, focus| row.track_focus(focus))
   }
 
   fn host_table(&self, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let columns = [
-      ("Host", Some(Column::Name), 0.14, 24.0, false),
-      ("Source", None, 0.13, 12.0, false),
-      ("Cores", Some(Column::Cores), 0.06, 12.0, true),
-      ("CPU", Some(Column::Metric(Metric::Cpu)), 0.115, 12.0, false),
-      ("GPU", Some(Column::Metric(Metric::Gpu)), 0.115, 12.0, false),
-      ("Memory", Some(Column::Metric(Metric::Memory)), 0.115, 12.0, false),
-      ("Disk", Some(Column::Metric(Metric::Disk)), 0.115, 12.0, false),
-      ("Network", Some(Column::Metric(Metric::Network)), 0.13, 12.0, true),
-      ("Load", Some(Column::Metric(Metric::Load)), 0.08, 12.0, true),
+      ("Host", Some(Column::Name), 24.0, false),
+      ("Source", None, 12.0, false),
+      ("Cores", Some(Column::Cores), 12.0, true),
+      ("CPU", Some(Column::Metric(Metric::Cpu)), 12.0, false),
+      ("GPU", Some(Column::Metric(Metric::Gpu)), 12.0, false),
+      ("Memory", Some(Column::Metric(Metric::Memory)), 12.0, false),
+      ("Disk", Some(Column::Metric(Metric::Disk)), 12.0, false),
+      ("Network", Some(Column::Metric(Metric::Network)), 12.0, true),
+      ("Load", Some(Column::Metric(Metric::Load)), 12.0, true),
     ];
     let head = row(palette)
       .border_t_0()
       .text_color(palette.muted)
-      .children(columns.map(|(label, column, width, left, is_right)| {
-        let right = if label == "Load" { 24.0 } else { 12.0 };
-        let cell = cell(width, left, right)
-          .flex()
-          .when(is_right, |cell| cell.justify_end());
-        match column {
-          Some(column) => cell.child(self.sort_button(label, column, cx)).into_any_element(),
-          None => cell.items_center().child(label).into_any_element(),
-        }
-      }));
+      .children(
+        columns
+          .into_iter()
+          .zip(WIDTHS)
+          .map(|((label, column, left, is_right), width)| {
+            let right = if label == "Load" { 24.0 } else { 12.0 };
+            let cell = cell(width, left, right)
+              .flex()
+              .when(is_right, |cell| cell.justify_end());
+            match column {
+              Some(column) => cell.child(self.sort_button(label, column, cx)).into_any_element(),
+              None => cell.items_center().child(label).into_any_element(),
+            }
+          }),
+      );
     let hosts = self.sorted_hosts();
     panel(palette)
       .child(
@@ -612,11 +670,11 @@ impl Mako {
         panel.child(
           div().id("hosts").overflow_x_scroll().restrict_scroll_to_axis().child(
             div()
-              .min_w(px(1180.0))
+              .min_w(px(1280.0))
               .text_size(px(19.0))
               .w_full()
               .child(head)
-              .children(hosts.into_iter().map(|host| self.host_row(host, cx).test_support())),
+              .children(hosts.into_iter().map(|host| self.host_row(host, cx))),
           ),
         )
       })
@@ -691,7 +749,7 @@ impl Mako {
     let name = host.host().name().clone();
     let is_hidden = self.overview.hidden.contains(&name);
     let metric = self.legend_metric();
-    let is_online = host.is_online();
+    let is_up = host.is_up();
     let value = match (self.value_at_cursor(host, metric), host.status()) {
       (Some(value), _) => format::value(metric, value, self.settings.network_units()),
       (
@@ -722,15 +780,15 @@ impl Mako {
       })
       .px(px(12.0))
       .text_size(px(18.0))
-      .when(!is_online, Styled::border_dashed)
-      .when(is_hidden || !is_online, |entry| entry.text_color(palette.muted))
+      .when(!is_up, Styled::border_dashed)
+      .when(is_hidden || !is_up, |entry| entry.text_color(palette.muted))
       .child(
         div()
           .when(is_hidden, |gem| gem.opacity(0.3))
-          .when(!is_online, |gem| gem.opacity(0.6))
+          .when(!is_up, |gem| gem.opacity(0.6))
           .child(gem(
             14.0,
-            if is_online {
+            if is_up {
               palette.gem(host.host().color())
             } else {
               palette.muted

@@ -28,6 +28,9 @@ pub struct Agent {
   /// What it does with the order to update, or nothing when it is at 26.12.1 and takes none.
   #[getset(get_copy = "pub")]
   orders: Option<UpdateOrders>,
+  /// Whether it came back as another version than the one Mako knew.
+  #[getset(get_copy = "pub")]
+  is_updated: bool,
   /// When it was told to update, or went away to restart.
   pub(crate) since: Instant,
   #[getset(get = "pub")]
@@ -219,6 +222,11 @@ impl HostState {
     self.status == Status::Connected
   }
 
+  /// Whether this host works as far as Mako knows. An agent that restarts comes back in a moment.
+  pub fn is_up(&self) -> bool {
+    matches!(self.status, Status::Connected | Status::Restarting(_))
+  }
+
   /// Gives an agent that restarts its whole time again, once Mako looks at hosts after a pause.
   pub(crate) fn look_again(&mut self, now: Instant) {
     if let Some(agent) = &mut self.agent
@@ -273,6 +281,10 @@ impl HostState {
   }
 
   fn greet(&mut self, order: &UnboundedSender<()>, orders: Option<UpdateOrders>, version: &str, now: Instant) {
+    let is_updated = self
+      .agent
+      .as_ref()
+      .is_some_and(|before| before.version != version || before.is_updated);
     let before = self.agent.take().filter(|before| {
       // Another version is a new start. So is one that never says how an update goes.
       before.version == version && orders.is_some()
@@ -280,6 +292,7 @@ impl HostState {
     self.is_update_awaited = true;
     self.agent = Some(Agent {
       heard: before.as_ref().and_then(|before| before.heard.clone()),
+      is_updated,
       order: order.clone(),
       orders,
       since: before.as_ref().map_or(now, |before| before.since),
