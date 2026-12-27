@@ -20,7 +20,11 @@ release=$(curl --fail --location --retry 3 --silent --show-error \
         windows: file("-setup.exe"),
         deb: file(".deb"),
         pacman: file(".pkg.tar.zst"),
-        agent: .html_url
+        agentLinuxArm: file("-aarch64-unknown-linux-gnu.tar.gz"),
+        agentLinuxX86: file("-x86_64-unknown-linux-gnu.tar.gz"),
+        agentMacosArm: file("-aarch64-apple-darwin.tar.gz"),
+        agentMacosIntel: file("-x86_64-apple-darwin.tar.gz"),
+        agentWindows: file("-x86_64-pc-windows-msvc.tar.gz")
       }
     }')
 

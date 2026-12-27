@@ -152,8 +152,8 @@ section{padding:56px 0}
 .dl .card.yours .tag{display:inline-block}
 .dl .btns{display:flex;flex-wrap:wrap;gap:12px;margin-top:auto}
 .dl p{margin:0;color:var(--muted);font-size:20px}
-.agent{margin-top:24px;padding:20px;display:flex;flex-wrap:wrap;gap:16px 32px;align-items:center;scroll-margin-top:16px}
-.agent div{flex:1 1 320px}
+.agent{margin-top:24px;padding:20px;scroll-margin-top:16px}
+.agent .btns{display:flex;flex-wrap:wrap;gap:12px;margin-top:20px}
 .agent p{margin:10px 0 0;color:var(--muted);font-size:20px}
 </style>
 <section id="download" style="padding-top:0">
@@ -167,7 +167,13 @@ section{padding:56px 0}
 </div>
 <div class="panel agent" id="agent">
 <div><h3>Just the agent</h3><p>For a host you only want to watch. It runs without a window and reports to Mako on another computer. You do not need the app on that host.</p></div>
-<a class="btn" data-file="agent" href="https://aaronmallen.dev/aaron/mako/releases">Download the agent</a>
+<div class="btns">
+<a class="btn" data-file="agentLinuxX86" href="https://aaronmallen.dev/aaron/mako/releases">Linux x86-64</a>
+<a class="btn" data-file="agentLinuxArm" href="https://aaronmallen.dev/aaron/mako/releases">Linux ARM64</a>
+<a class="btn" data-file="agentMacosArm" href="https://aaronmallen.dev/aaron/mako/releases">macOS Apple silicon</a>
+<a class="btn" data-file="agentMacosIntel" href="https://aaronmallen.dev/aaron/mako/releases">macOS Intel</a>
+<a class="btn" data-file="agentWindows" href="https://aaronmallen.dev/aaron/mako/releases">Windows</a>
+</div>
 </div>
 </div>
 </section>
