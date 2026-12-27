@@ -16,11 +16,18 @@ Mako reads each host in one of three ways:
 | Source | Use it for | What you need |
 | --- | --- | --- |
 | TrueNAS API | TrueNAS 25.10 or later | An API key |
-| Agent | Linux, macOS and Windows hosts where you can install a program | `mako-agent` and its token |
+| Agent | Linux, macOS and Windows hosts where you can install a program | `mako-agent` |
 | SSH | Linux and macOS hosts where you cannot | A login that works with no password prompt |
 
 An agent sends stats every second and keeps the last seven days, so Mako can fill the gap after you close it.
 SSH hosts have a gap for the time Mako was closed.
+
+To add an agent host, start `mako-agent` on it and type its address in Mako. There is no token, and any number of
+computers can watch one host. An app at 26.12.1 has to update first.
+
+**Anyone who can reach port 7332 can see that host's stats**, with the names of its processes and the users who run
+them. Keep the port on a network you trust, and never open it to the internet. To limit it, use your firewall, or listen
+on one address with `mako-agent run --listen 192.0.2.10:7332`.
 
 ## License
 
