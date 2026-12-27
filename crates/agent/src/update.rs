@@ -60,7 +60,7 @@ impl Orders {
 /// nothing when this one is the newest.
 pub async fn install(updater: Updater) -> Result<Option<(String, PathBuf)>, Error> {
   tokio::task::spawn_blocking(move || {
-    let Some(release) = updater.check()? else {
+    let Some(release) = updater.check().release? else {
       return Ok(None);
     };
     let Some(path) = updater.path() else {

@@ -39,7 +39,7 @@ struct State {
   version: String,
 }
 
-/// Offers one release of the agent at a time, signed with a key of its own.
+/// Offers one release at a time, signed with a key of its own.
 pub struct Releases {
   address: String,
   key: KeyPair,
@@ -65,6 +65,11 @@ impl Releases {
       key: KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).unwrap(),
       state,
     }
+  }
+
+  /// How often a client asked which release is the newest.
+  pub fn checks(&self) -> usize {
+    self.requests().len() - self.downloads()
   }
 
   /// How often a client asked for the file of a release.
@@ -96,7 +101,21 @@ impl Releases {
 
   /// Offers this program as the newest version of the agent.
   pub fn offer(&self, version: &str, program: &[u8], fault: Fault) {
-    let archive = pack(program);
+    self.publish(version, "", &format!("agent-{OS}-{ARCH}"), pack(program), fault);
+  }
+
+  /// Offers this file as the newest version of Mako itself.
+  pub fn offer_app(&self, version: &str, notes: &str, file: &[u8], fault: Fault) {
+    self.publish(version, notes, &format!("{OS}-{ARCH}"), file.to_vec(), fault);
+  }
+
+  /// The paths that clients asked for.
+  pub fn requests(&self) -> Vec<String> {
+    self.state.0.lock().unwrap().requests.clone()
+  }
+
+  fn publish(&self, version: &str, notes: &str, system: &str, archive: Vec<u8>, fault: Fault) {
+    let format = if system.starts_with("agent") { "app" } else { "appimage" };
     let signed: &[u8] = if fault == Fault::WrongSignature {
       b"another file"
     } else {
@@ -104,14 +123,15 @@ impl Releases {
     };
     let signature = minisign::sign(None, &self.key.sk, signed, None, None).unwrap();
     let system = if fault == Fault::MissingSystem {
-      "agent-other-system".to_owned()
+      "another-system"
     } else {
-      format!("agent-{OS}-{ARCH}")
+      system
     };
     let manifest = serde_json::json!({
       "version": version,
+      "notes": notes,
       "platforms": {system: {
-        "format": "app",
+        "format": format,
         "signature": BASE64_STANDARD.encode(signature.into_string()),
         "url": format!("{}/file", self.address),
       }},
@@ -121,11 +141,6 @@ impl Releases {
     state.fault = fault;
     state.manifest = manifest.to_string();
     state.version = version.to_owned();
-  }
-
-  /// The paths that clients asked for.
-  pub fn requests(&self) -> Vec<String> {
-    self.state.0.lock().unwrap().requests.clone()
   }
 }
 
@@ -145,9 +160,8 @@ fn answer(mut stream: TcpStream, (state, changed): &(Mutex<State>, Condvar)) -> 
     state.manifest.clone().into_bytes()
   };
   if is_file {
-    state = changed
-      .wait_while(state, |state| state.held.as_ref() == Some(&version))
-      .unwrap();
+    let held = Some(version);
+    state = changed.wait_while(state, |state| state.held == held).unwrap();
   }
   drop(state);
   if fault == Fault::Silence {

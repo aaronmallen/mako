@@ -4,10 +4,15 @@ mod restart;
 use std::{
   env::consts::{ARCH, EXE_SUFFIX, OS},
   path::{Path, PathBuf},
-  sync::atomic::{AtomicU64, Ordering},
+  sync::{
+    Arc, Mutex, PoisonError,
+    atomic::{AtomicU64, Ordering},
+  },
 };
 
-use cargo_packager_updater::{Config, Update, UpdaterBuilder, WindowsConfig, WindowsUpdateInstallMode, semver, url};
+use cargo_packager_updater::{
+  Config, RemoteRelease, Update, UpdaterBuilder, WindowsConfig, WindowsUpdateInstallMode, semver, url,
+};
 pub use restart::{follow, start};
 
 /// The manifest that the release workflow adds to each release.
@@ -85,17 +90,22 @@ impl Download {
     }
     let _lock = place::lock(folder)?;
     if let Ok(current) = place::printed_version(path)
-      && current.parse::<semver::Version>().is_ok_and(|current| {
-        version
-          .parse::<semver::Version>()
-          .is_ok_and(|version| current >= version)
-      })
+      && (current == *version || is_older(version, &current))
     {
       return Ok(current);
     }
     place::swap(new, path)?;
     Ok(version.clone())
   }
+}
+
+/// The answer to one look for a release.
+pub struct Check {
+  /// The newest version there is, whether or not it is newer than this one. It is here too when that release has no file
+  /// for this system.
+  pub newest: Option<String>,
+  /// The release, when it is newer than this version.
+  pub release: Result<Option<Release>, Error>,
 }
 
 /// How much of a download has arrived, for another thread to read.
@@ -189,21 +199,15 @@ impl Updater {
     self.path.is_some() && !self.key.is_empty()
   }
 
-  /// Asks for the newest release, and returns it when it is newer than this one. It blocks until done.
-  pub fn check(&self) -> Result<Option<Release>, Error> {
-    let config = Config {
-      endpoints: vec![self.manifest.parse()?],
-      pubkey: self.key.clone(),
-      windows: None,
-    };
-    let mut builder = UpdaterBuilder::new(Self::VERSION.parse()?, config);
-    if let Some(path) = &self.path {
-      builder = builder.executable_path(path);
+  /// Asks for the newest release. It blocks until done.
+  pub fn check(&self) -> Check {
+    let newest = Arc::new(Mutex::new(None));
+    let release = self.release(newest.clone());
+    let newest = newest.lock().unwrap_or_else(PoisonError::into_inner).take();
+    Check {
+      newest,
+      release,
     }
-    if let Some(target) = &self.target {
-      builder = builder.target(target);
-    }
-    Ok(builder.build()?.check()?.map(Release))
   }
 
   /// Looks somewhere else for releases, and replaces another program.
@@ -226,11 +230,41 @@ impl Updater {
   pub fn path(&self) -> Option<&Path> {
     self.path.as_deref()
   }
+
+  /// Returns the newest release when it is newer than this version, and puts what version that is into `newest`.
+  fn release(&self, newest: Arc<Mutex<Option<String>>>) -> Result<Option<Release>, Error> {
+    let config = Config {
+      endpoints: vec![self.manifest.parse()?],
+      pubkey: self.key.clone(),
+      windows: None,
+    };
+    // The library calls this before it looks for a file for this system.
+    let is_newer = move |current, release: RemoteRelease| {
+      *newest.lock().unwrap_or_else(PoisonError::into_inner) = Some(release.version.to_string());
+      release.version > current
+    };
+    let mut builder = UpdaterBuilder::new(Self::VERSION.parse()?, config).version_comparator(is_newer);
+    if let Some(path) = &self.path {
+      builder = builder.executable_path(path);
+    }
+    if let Some(target) = &self.target {
+      builder = builder.target(target);
+    }
+    Ok(builder.build()?.check()?.map(Release))
+  }
 }
 
 impl Default for Updater {
   fn default() -> Self {
     Self::new()
+  }
+}
+
+/// Whether the first of two versions is older. One that cannot be read is not.
+pub fn is_older(version: &str, than: &str) -> bool {
+  match (version.parse::<semver::Version>(), than.parse()) {
+    (Ok(version), Ok(than)) => version < than,
+    _ => false,
   }
 }
 
@@ -247,4 +281,28 @@ fn program() -> Option<PathBuf> {
     path.with_file_name("uninstall.exe").exists()
   };
   is_installed.then_some(path)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod is_older {
+    use super::*;
+
+    #[test]
+    fn it_compares_numbers_and_leaves_alone_what_it_cannot_read() {
+      assert!(is_older("26.12.9", "26.12.10"));
+      assert!(is_older("26.12.10", "27.1.1"));
+      for (version, than) in [
+        ("26.12.10", "26.12.9"),
+        ("26.12.1", "26.12.1"),
+        ("", "26.12.1"),
+        ("new", "26.12.1"),
+        ("26.12.1", "?"),
+      ] {
+        assert!(!is_older(version, than), "{version} and {than}");
+      }
+    }
+  }
 }

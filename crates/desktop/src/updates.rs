@@ -5,7 +5,7 @@ use gpui_kit::{
   StatefulInteractiveElement, Styled, Task, TestSupportExt, div, prelude::FluentBuilder, px, relative,
 };
 use mako_config::InstallUpdates;
-use mako_updater::{Download, Progress, Release, Updater};
+use mako_updater::{Check, Download, Progress, Release, Updater};
 
 use crate::{
   app::Mako,
@@ -48,11 +48,18 @@ enum Phase {
 pub struct Updates {
   /// When a check last got an answer.
   answered_at: Option<i64>,
-  checked_at: Option<i64>,
+  /// When Mako last asked for the newest release, by itself or for the user.
+  pub(crate) checked_at: Option<i64>,
+  /// How many checks have started.
+  checks: usize,
   /// Cleared when the user puts the banner off until later.
   is_shown: bool,
   /// Whether this is the first start of a new version, until the user dismisses that news.
   is_updated: bool,
+  /// The newest version that is out, for the agents as much as for Mako. Absent while the automatic check is off.
+  newest: Option<String>,
+  /// The check that `newest` comes from. An answer to an earlier one changes nothing.
+  newest_check: usize,
   phase: Phase,
   shows_notes: bool,
   task: Task<()>,
@@ -97,8 +104,11 @@ impl Updates {
     Self {
       answered_at: None,
       checked_at: None,
+      checks: 0,
       is_shown: true,
       is_updated: false,
+      newest: None,
+      newest_check: 0,
       phase: Phase::Idle,
       shows_notes: false,
       task: Task::ready(()),
@@ -112,6 +122,25 @@ impl Updates {
       updater: Some(updater),
       ..Self::off()
     }
+  }
+
+  /// Whether an agent at this version is behind the newest release, as far as Mako knows.
+  #[cfg_attr(not(test), expect(dead_code, reason = "no screen marks an agent yet"))]
+  pub(crate) fn is_behind(&self, version: &str) -> bool {
+    let newest = self.newest.as_ref();
+    newest.is_some_and(|newest| mako_updater::is_older(version, newest))
+  }
+
+  #[cfg_attr(not(test), expect(dead_code, reason = "no screen marks an agent yet"))]
+  pub(crate) fn newest(&self) -> Option<&str> {
+    self.newest.as_deref()
+  }
+
+  /// Counts a check that starts now, and returns its number.
+  fn begin_check(&mut self) -> usize {
+    self.checked_at = Some(mako_model::now());
+    self.checks += 1;
+    self.checks
   }
 
   fn can_install(&self) -> bool {
@@ -132,6 +161,12 @@ impl Updates {
     false
   }
 
+  /// Forgets the newest version, and takes none from a check that runs now.
+  fn forget_newest(&mut self) {
+    self.newest = None;
+    self.newest_check = self.checks;
+  }
+
   const fn release(&self) -> Option<&Release> {
     match &self.phase {
       Phase::Available(release)
@@ -141,24 +176,47 @@ impl Updates {
       Phase::Checking | Phase::Current | Phase::Failed(_) | Phase::Idle => None,
     }
   }
+
+  /// Keeps the version that a check found. A check that failed found none.
+  fn take_newest(&mut self, number: usize, newest: Option<String>) {
+    if newest.is_some() && number > self.newest_check {
+      self.newest = newest;
+      self.newest_check = number;
+    }
+  }
 }
 
 impl Mako {
+  /// Asks for the newest release, unless the setting is off or Mako asked less than a day ago.
+  pub(crate) fn check_daily(&mut self, cx: &mut Context<Self>) {
+    let checked_at = self.updates.checked_at;
+    let is_due = checked_at.is_none_or(|at| mako_model::now() - at >= DAY_MS);
+    if !self.settings.check_for_updates() || !is_due {
+      return;
+    }
+    if matches!(self.updates.phase, Phase::Current | Phase::Failed(_) | Phase::Idle) {
+      self.check_for_updates(cx);
+    } else {
+      self.learn_newest(cx);
+    }
+  }
+
+  /// Follows a change of the setting. Once it is off, Mako forgets the newest version, and takes none from a check that
+  /// still runs. Once it is on, Mako asks at once.
+  pub(crate) fn switch_update_checks(&mut self, cx: &mut Context<Self>) {
+    if self.settings.check_for_updates() {
+      self.updates.checked_at = None;
+      self.check_daily(cx);
+    } else {
+      self.updates.forget_newest();
+    }
+  }
+
   /// Checks for updates now and then once a day, for as long as the setting is on.
   pub(crate) fn start_update_checks(&self, cx: &Context<Self>) {
     cx.spawn(async move |this, cx| {
       loop {
-        let is_open = this.update(cx, |this, cx| {
-          let is_due = this
-            .updates
-            .checked_at
-            .is_none_or(|at| mako_model::now() - at >= DAY_MS);
-          let is_free = matches!(this.updates.phase, Phase::Current | Phase::Failed(_) | Phase::Idle);
-          if this.settings.check_for_updates() && is_due && is_free {
-            this.check_for_updates(cx);
-          }
-        });
-        if is_open.is_err() {
+        if this.update(cx, Self::check_daily).is_err() {
           return;
         }
         cx.background_executor().timer(WAKE_INTERVAL).await;
@@ -337,12 +395,12 @@ impl Mako {
     let Some(updater) = self.updates.updater.clone() else {
       return;
     };
-    self.updates.checked_at = Some(mako_model::now());
+    let number = self.updates.begin_check();
     self.updates.phase = Phase::Checking;
     let check = cx.background_executor().spawn(async move { updater.check() });
     self.updates.task = cx.spawn(async move |this, cx| {
       let result = check.await;
-      let _ = this.update(cx, |this, cx| this.take_check(result, cx));
+      let _ = this.update(cx, |this, cx| this.take_check(number, result, cx));
     });
     cx.notify();
   }
@@ -400,6 +458,23 @@ impl Mako {
     }
   }
 
+  /// Asks for the newest version alone, while Mako has an update of its own in hand.
+  fn learn_newest(&mut self, cx: &Context<Self>) {
+    let Some(updater) = self.updates.updater.clone() else {
+      return;
+    };
+    let number = self.updates.begin_check();
+    let check = cx.background_executor().spawn(async move { updater.check() });
+    cx.spawn(async move |this, cx| {
+      let result = check.await;
+      let _ = this.update(cx, |this, cx| {
+        this.take_newest(number, result.newest);
+        cx.notify();
+      });
+    })
+    .detach();
+  }
+
   fn moment(&self, at: i64) -> String {
     format::moment(at, mako_model::now(), self.settings.clock())
   }
@@ -448,7 +523,9 @@ impl Mako {
     cx.notify();
   }
 
-  fn take_check(&mut self, result: Result<Option<Release>, mako_updater::Error>, cx: &mut Context<Self>) {
+  fn take_check(&mut self, number: usize, check: Check, cx: &mut Context<Self>) {
+    self.take_newest(number, check.newest);
+    let result = check.release;
     if result.is_ok() {
       self.updates.answered_at = Some(mako_model::now());
     }
@@ -469,6 +546,12 @@ impl Mako {
       }
     }
     cx.notify();
+  }
+
+  fn take_newest(&mut self, number: usize, newest: Option<String>) {
+    if self.settings.check_for_updates() {
+      self.updates.take_newest(number, newest);
+    }
   }
 
   fn update_buttons(
@@ -525,4 +608,43 @@ fn notes_view(notes: &str, palette: &Palette) -> Div {
         .when(is_heading, |line| line.text_color(palette.strong))
         .child(text.replace('`', ""))
     }))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod updates {
+    use super::*;
+
+    mod take_newest {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_takes_nothing_from_a_check_older_than_the_last_answer() {
+        let mut updates = Updates::off();
+        let (first, second) = (updates.begin_check(), updates.begin_check());
+        updates.take_newest(second, Some("26.12.3".into()));
+        updates.take_newest(first, Some("26.12.2".into()));
+        assert_eq!(updates.newest(), Some("26.12.3"));
+        let third = updates.begin_check();
+        updates.take_newest(third, None);
+        assert_eq!(updates.newest(), Some("26.12.3"));
+      }
+
+      #[test]
+      fn it_takes_nothing_from_a_check_older_than_the_switch() {
+        let mut updates = Updates::off();
+        let before = updates.begin_check();
+        updates.forget_newest();
+        updates.take_newest(before, Some("26.12.2".into()));
+        assert_eq!(updates.newest(), None);
+        let after = updates.begin_check();
+        updates.take_newest(after, Some("26.12.3".into()));
+        assert_eq!(updates.newest(), Some("26.12.3"));
+      }
+    }
+  }
 }

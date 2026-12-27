@@ -50,7 +50,7 @@ fn agent(program: &Path, version: &str) -> ExitCode {
   let mut log = fs::File::options().append(true).open(variable(LOG)).unwrap();
   writeln!(log, "{version} {} {}", arguments.join(" "), std::process::id()).unwrap();
   loop {
-    let release = updater.check().unwrap().unwrap();
+    let release = updater.check().release.unwrap().unwrap();
     if release.version() != version {
       release
         .download(&Progress::default())

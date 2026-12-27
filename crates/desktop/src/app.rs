@@ -124,11 +124,15 @@ impl Mako {
     window: &mut Window,
     cx: &mut Context<Self>,
   ) {
+    let checked = self.settings.check_for_updates();
     match self.monitor.update_settings(change) {
       Ok(settings) => self.settings = settings,
       Err(error) => self.error = Some(format!("The settings were not saved: {error}").into()),
     }
     log::set_max_level(self.settings.log_level());
+    if self.settings.check_for_updates() != checked {
+      self.switch_update_checks(cx);
+    }
     self.repaint(window, cx);
     self.start_ticker(cx);
   }

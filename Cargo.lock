@@ -4496,6 +4496,7 @@ dependencies = [
  "mako-model",
  "mako-monitor",
  "mako-sources",
+ "mako-stand-in",
  "mako-updater",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

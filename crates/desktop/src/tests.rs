@@ -18,10 +18,13 @@ use mako_config::{Gem, Host, Keyring, Mode, SourceType};
 use mako_model::{App, AppState, CacheType, DiskUse, Gpu, Interface, Memory, Process, Snapshot, Tasks, Volume};
 use mako_monitor::{HostState, LeftKey, Monitor};
 use mako_sources::{Event, Stop};
+#[cfg(target_os = "linux")]
+use mako_stand_in::{Fault, Releases};
 use zeroize::Zeroizing;
 
 use crate::{app::Mako, screens::Screen, updates::Updates};
 
+mod newest;
 mod sign_in;
 
 struct NoAssets;
@@ -479,39 +482,13 @@ mod mako {
 
   /// Offers version 99.9.9 on this computer, and returns an updater that replaces `program` with it.
   #[cfg(target_os = "linux")]
-  fn offer(file: &'static [u8], program: &std::path::Path) -> mako_updater::Updater {
-    use std::io::{BufRead, BufReader, Write};
-
-    // Made for this test with `cargo packager signer`, and used for nothing else.
-    const KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU3MTlCNjYyNkRBQ0Y0NkEKUldScTlLeHRZcllaVjFLNEFXRDdrOWp6VnF1c1FVbmdyelZiN2poYjBpTjJtSnBJNk5sM3djZlcK";
-    const SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIGNhcmdvLXBhY2thZ2VyIHNlY3JldCBrZXkKUlVScTlLeHRZcllaVjFnbnVjOXJXNk91bjh5b25xempKbWRYZUpPZW8zVElSTGd6RDQvcGFNeG9Da1RCRDNNdkpFT0dWQmtTb1BrdTJRNzFuRlZ1UURBd0ZBWjdGTDQzbmcwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzMxMzUyCWZpbGU6bmV3CnZkS1BRUEo3Mk1CMEFyakR6aWRKd25xQzJ2aUJlWEhGOUhKT1IwTThabEFvTVg0SmJmWFo1NU1HTm56bEp0bkdkUTI0NGkwaHlMdURNbkEwdEEwMkFBPT0K";
-
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
-    let manifest = format!(
-      r####"{{"version": "99.9.9", "notes": "### Added\n\n- A `clock` that\n  runs.\n- More gems.", "platforms": {{"linux-{}":
-      {{"format": "appimage", "signature": "{SIGNATURE}", "url": "{address}/file"}}}}}}"####,
-      std::env::consts::ARCH,
-    );
-    std::thread::spawn(move || {
-      for stream in listener.incoming() {
-        let mut stream = stream.unwrap();
-        let lines = BufReader::new(stream.try_clone().unwrap()).lines();
-        let request: Vec<String> = lines.map(Result::unwrap).take_while(|line| !line.is_empty()).collect();
-        let body = if request[0].contains("/file") {
-          file
-        } else {
-          manifest.as_bytes()
-        };
-        let head = format!(
-          "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {}\r\n\r\n",
-          body.len()
-        );
-        stream.write_all(&[head.as_bytes(), body].concat()).unwrap();
-      }
-    });
+  fn offer(fault: Fault, program: &std::path::Path) -> (Releases, mako_updater::Updater) {
+    let releases = Releases::start();
+    let notes = "### Added\n\n- A `clock` that\n  runs.\n- More gems.";
+    releases.offer_app("99.9.9", notes, b"the new version\n", fault);
     std::fs::write(program, "the old version").unwrap();
-    mako_updater::Updater::custom(format!("{address}/latest.json"), KEY, program)
+    let updater = mako_updater::Updater::custom(releases.manifest(), releases.key(), program);
+    (releases, updater)
   }
 
   #[cfg(target_os = "linux")]
@@ -519,7 +496,7 @@ mod mako {
   fn it_finds_downloads_and_installs_an_update() {
     let folder = tempfile::tempdir().unwrap();
     let program = folder.path().join("mako.AppImage");
-    let updater = offer(b"the new version\n", &program);
+    let (_releases, updater) = offer(Fault::None, &program);
     let mut stage = Stage::with_updates(size(px(1360.0), px(1330.0)), hosts(), Updates::with(updater));
     stage.wait_for_update("Version 99.9.9 is available");
     stage.click("banner: What’s new");
@@ -541,7 +518,7 @@ mod mako {
   fn it_refuses_an_update_with_a_wrong_signature() {
     let folder = tempfile::tempdir().unwrap();
     let program = folder.path().join("mako.AppImage");
-    let updater = offer(b"something else\n", &program);
+    let (_releases, updater) = offer(Fault::WrongSignature, &program);
     let mut stage = Stage::with_updates(size(px(1360.0), px(1330.0)), hosts(), Updates::with(updater));
     stage.wait_for_update("Version 99.9.9 is available");
     stage.click("banner: Update now");
