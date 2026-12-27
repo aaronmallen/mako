@@ -75,21 +75,8 @@ impl Lab {
 }
 
 impl Stage {
-  fn label(&mut self, id: &str) -> Option<String> {
-    self
-      .find(id.to_owned())
-      .and_then(|element| element.label().map(ToOwned::to_owned))
-  }
-
   fn button(&mut self, name: &str) -> Option<ElementSnapshot> {
     self.find(format!("servers: update {name}"))
-  }
-
-  fn find(&mut self, id: String) -> Option<ElementSnapshot> {
-    self
-      .cx
-      .update_window(self.window, |_, window, _| window.try_find(SharedString::from(id)))
-      .unwrap()
   }
 
   fn focus(&mut self, focus: &gpui_kit::FocusHandle) {
@@ -130,19 +117,6 @@ impl Stage {
   fn refresh(&mut self) {
     let mako = self.mako.clone();
     self.cx.update(|cx| mako.update(cx, |mako, cx| mako.refresh(cx)));
-    self.draw();
-  }
-
-  fn turn_theme(&mut self, mode: Mode) {
-    let mako = self.mako.clone();
-    self
-      .cx
-      .update_window(self.window, |_, window, cx| {
-        mako.update(cx, |mako, cx| {
-          mako.change_settings(|settings| settings.with_mode(mode), window, cx)
-        });
-      })
-      .unwrap();
     self.draw();
   }
 

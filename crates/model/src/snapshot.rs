@@ -204,6 +204,15 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+  /// How many apps have an update and how many need action. One app can count in both.
+  pub fn app_counts(&self) -> (usize, usize) {
+    let Tasks::Apps(apps) = &self.tasks else {
+      return (0, 0);
+    };
+    let updates = apps.iter().filter(|app| app.update.is_some()).count();
+    (updates, apps.iter().filter(|app| app.action_required).count())
+  }
+
   pub fn busiest_gpu(&self) -> Option<&Gpu> {
     self
       .gpus

@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   why it failed, and what to do when an agent cannot update from Mako.
 - Overview marks each host whose agent is behind, and the page of a host has the same words and button as Servers. A
   host whose agent restarts counts as up.
+- Overview shows how many apps of each TrueNAS host have an update and how many need action.
 
 ### Changed
 

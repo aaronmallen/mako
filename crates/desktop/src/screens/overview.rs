@@ -5,12 +5,13 @@ use std::{
 };
 
 use gpui_kit::{
-  AnyElement, AppContext, Bounds, Context, Div, DragMoveEvent, FocusHandle, InteractiveElement, IntoElement,
-  MouseMoveEvent, ParentElement, Pixels, Render, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement,
-  Styled, Task, TestSupportExt, Window, deferred, div, prelude::FluentBuilder, px, relative,
+  AnyElement, AppContext, Bounds, Context, Div, DragMoveEvent, FocusHandle, FontWeight, InteractiveElement,
+  IntoElement, MouseMoveEvent, ParentElement, Pixels, Render, Rgba, Role, SharedString, Stateful,
+  StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, component::tooltip::Tooltip, deferred, div,
+  prelude::FluentBuilder, px, relative,
 };
 use mako_config::Place;
-use mako_model::{Metric, Reading};
+use mako_model::{Metric, Reading, Snapshot};
 use mako_monitor::{AgentUpdate, HostState, LIVE_WINDOW_MS, Status};
 use mako_sources::Stop;
 
@@ -19,7 +20,7 @@ use crate::{
   app::Mako,
   chart::{Line, chart},
   format,
-  icon::{self, gem, icon},
+  icon::{self, Icon, gem, icon},
   palette::Palette,
   widget::{TEXT_FONT, arrows, bar, button, count, heading, panel, segment, strong, toggled},
 };
@@ -517,6 +518,26 @@ impl Mako {
     } else {
       share(Metric::Cpu)
     };
+    let (updates, actions) = snapshot.map(Snapshot::app_counts).unwrap_or_default();
+    let app_words = describe_apps(updates, actions);
+    let app_count = |id: &str, shape: &'static Icon, count: usize, color: Rgba| {
+      let words = SharedString::from(app_words.clone());
+      (count > 0).then(|| {
+        div()
+          .id(SharedString::from(format!("{id}-{name}")))
+          .aria_label(count.to_string())
+          .flex()
+          .flex_none()
+          .font_weight(FontWeight::NORMAL)
+          .gap(px(4.0))
+          .items_center()
+          .text_color(color)
+          .tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
+          .child(icon(shape, color))
+          .child(count.to_string())
+          .test_support()
+      })
+    };
     let units = self.settings.network_units();
     let network = reading.as_ref().map(|reading| {
       format!(
@@ -532,9 +553,10 @@ impl Mako {
     let is_selected = self.overview.selected.as_ref() == Some(&name);
     row(palette)
       .id(SharedString::from(format!("host-{name}")))
-      .aria_label(match &notice {
-        Some(notice) => format!("Open {name}, {}", notice.spoken()),
-        None => format!("Open {name}"),
+      .aria_label(match (&notice, app_words.is_empty()) {
+        (Some(notice), _) => format!("Open {name}, {}", notice.spoken()),
+        (None, false) => format!("Open {name}, {app_words}"),
+        (None, true) => format!("Open {name}"),
       })
       .aria_selected(is_selected)
       .cursor_pointer()
@@ -568,7 +590,9 @@ impl Mako {
               .when(!is_up, |name| name.text_color(palette.muted))
               .child(name.clone()),
           )
-          .children(notice.and_then(|notice| self.agent_mark(&name, &notice, is_selected))),
+          .children(notice.and_then(|notice| self.agent_mark(&name, &notice, is_selected)))
+          .children(app_count("app-updates", &icon::UPDATE, updates, palette.accent_ink))
+          .children(app_count("app-actions", &icon::ACTION, actions, palette.warn)),
       )
       .child(cell(WIDTHS[1], 12.0, 12.0).flex().child(self.source_badge(host)))
       .child(
@@ -1196,6 +1220,21 @@ pub fn row(palette: &Palette) -> Div {
     .items_center()
     .min_h(px(52.0))
     .w_full()
+}
+
+/// What the numbers after the name of a host mean.
+fn describe_apps(updates: usize, actions: usize) -> String {
+  let updates = match updates {
+    0 => None,
+    1 => Some("1 app update".to_owned()),
+    count => Some(format!("{count} app updates")),
+  };
+  let actions = match actions {
+    0 => None,
+    1 => Some("1 app needs action".to_owned()),
+    count => Some(format!("{count} apps need action")),
+  };
+  updates.into_iter().chain(actions).collect::<Vec<_>>().join(", ")
 }
 
 const fn describe(metric: Metric) -> (&'static str, &'static str) {

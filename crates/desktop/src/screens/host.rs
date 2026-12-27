@@ -1120,16 +1120,10 @@ impl Mako {
       ),
       Tasks::Processes(processes) => ("Processes", "PID", "User", processes.iter().map(process_row).collect()),
     };
-    let updates = rows
-      .iter()
-      .filter_map(|row| row.flags.as_ref())
-      .filter(|app| app.update().is_some())
-      .count();
-    let actions = rows
-      .iter()
-      .filter_map(|row| row.flags.as_ref())
-      .filter(|app| app.action_required())
-      .count();
+    let (updates, actions) = match containers_shown {
+      Some(_) => (0, 0),
+      None => snapshot.app_counts(),
+    };
     rows.retain(|row| filter.is_empty() || row.name.to_lowercase().contains(&filter));
     rows.sort_by(|left, right| {
       let order = match screen.sort {
@@ -1146,14 +1140,17 @@ impl Mako {
     rows.truncate(limit);
     let capped = matches!(tasks, Tasks::Processes(_)) && rows.len() == limit;
     let shown = rows.len().to_string();
-    let flag = |symbol, text: String, color| {
+    let flag = |id: &'static str, symbol, text: String, color| {
       div()
+        .id(id)
+        .aria_label(text.clone())
         .flex()
         .gap(px(8.0))
         .items_center()
         .text_color(color)
         .child(icon(symbol, color))
         .child(text)
+        .test_support()
     };
     let sorter = |label: &'static str, sort: TaskSort| {
       let arrow = (screen.sort == sort).then_some(if screen.descending { "▼" } else { "▲" });
@@ -1237,10 +1234,15 @@ impl Mako {
               .ml_auto()
               .when(updates > 0, |flags| {
                 let text = format!("{updates} {}", if updates == 1 { "update" } else { "updates" });
-                flags.child(flag(&icon::UPDATE, text, palette.accent_ink))
+                flags.child(flag("task-updates", &icon::UPDATE, text, palette.accent_ink))
               })
               .when(actions > 0, |flags| {
-                flags.child(flag(&icon::ACTION, format!("{actions} action required"), palette.warn))
+                flags.child(flag(
+                  "task-actions",
+                  &icon::ACTION,
+                  format!("{actions} action required"),
+                  palette.warn,
+                ))
               })
               .child(
                 div()

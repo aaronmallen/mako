@@ -12,7 +12,7 @@ use gpui_kit::{
   AnyWindowHandle, AppContext, AssetSource, Entity, HeadlessAppContext, SharedString, WindowBounds, WindowOptions,
   platform::{current_headless_renderer, current_platform},
   px, size,
-  test::TestWindowExt,
+  test::{ElementSnapshot, TestWindowExt},
 };
 use mako_config::{Gem, Host, Keyring, Mode, SourceType};
 use mako_model::{App, AppState, CacheType, DiskUse, Gpu, Interface, Memory, Process, Snapshot, Tasks, Volume};
@@ -25,6 +25,7 @@ use zeroize::Zeroizing;
 use crate::{app::Mako, screens::Screen, updates::Updates};
 
 mod agent_updates;
+mod app_counts;
 mod newest;
 mod sign_in;
 
@@ -288,6 +289,32 @@ impl Stage {
       let image = self.cx.capture_screenshot(self.window).unwrap();
       image.save(PathBuf::from(folder).join(format!("{name}.png"))).unwrap();
     }
+  }
+
+  fn find(&mut self, id: String) -> Option<ElementSnapshot> {
+    self
+      .cx
+      .update_window(self.window, |_, window, _| window.try_find(SharedString::from(id)))
+      .unwrap()
+  }
+
+  fn label(&mut self, id: &str) -> Option<String> {
+    self
+      .find(id.to_owned())
+      .and_then(|element| element.label().map(ToOwned::to_owned))
+  }
+
+  fn turn_theme(&mut self, mode: Mode) {
+    let mako = self.mako.clone();
+    self
+      .cx
+      .update_window(self.window, |_, window, cx| {
+        mako.update(cx, |mako, cx| {
+          mako.change_settings(|settings| settings.with_mode(mode), window, cx)
+        });
+      })
+      .unwrap();
+    self.draw();
   }
 
   /// Draws until this is so.
