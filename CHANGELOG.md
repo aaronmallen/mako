@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - `mako-agent token` is only for Mako 26.12.1, and `--renew` is gone.
 - An agent host needs only a name and an address. There is no token to copy, and an agent that was installed again
   connects with no question.
+- Mako proves to TrueNAS 27 that it has the key and no longer sends it, once it knows who owns the key.
 
 ### Fixed
 

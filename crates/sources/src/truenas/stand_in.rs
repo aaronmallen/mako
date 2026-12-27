@@ -5,7 +5,9 @@ use std::{
   sync::{Arc, Mutex, MutexGuard},
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
+use ring::{digest, hmac, pbkdf2};
 use rustls::{
   ServerConfig,
   pki_types::{CertificateDer, PrivatePkcs8KeyDer},
@@ -23,12 +25,24 @@ use tokio_tungstenite::tungstenite::{
 };
 
 pub const OLDER: &str = "v25.10.0";
+/// The one key that the server knows, and the user it belongs to.
+pub const KEY: &str = "7-Marked64Secret";
+pub const OWNER: &str = "sam=a,b";
 
 pub enum Answer {
   Error(Value),
   /// Closes the connection with no answer.
   HangUp,
   Result(Value),
+  /// What the server says when no test has a say.
+  Usual,
+}
+
+/// How the server adds its nonce to the one that came.
+#[derive(Clone, Copy)]
+pub enum Nonces {
+  JoinedBytes,
+  JoinedText,
 }
 
 type Handler = Box<dyn FnMut(&Value) -> Answer + Send>;
@@ -81,6 +95,7 @@ pub struct Script {
   pub certificate: Option<Certificate>,
   /// Takes the place of the certificate after one connection.
   pub next_certificate: Option<Certificate>,
+  pub nonces: Nonces,
   /// The path of each connection that came, refused ones too.
   pub paths: Vec<String>,
   /// The method and the parameters of each call, in order.
@@ -105,6 +120,7 @@ impl StandIn {
       certificate: Some(Certificate::self_signed()),
       handlers: HashMap::new(),
       next_certificate: None,
+      nonces: Nonces::JoinedText,
       paths: Vec::new(),
       received: Vec::new(),
       versions: HashMap::from([(version, StatusCode::OK)]),
@@ -199,21 +215,26 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
   let Ok(mut socket) = tokio_tungstenite::accept_hdr_async(stream, choose).await else {
     return;
   };
+  let mut scram = Scram::default();
   while let Some(Ok(Message::Text(text))) = socket.next().await {
     let request: Value = serde_json::from_str(&text).unwrap();
     let method = request["method"].as_str().unwrap();
     let answer = {
       let mut script = script.lock().unwrap();
       script.received.push((method.to_owned(), request["params"].clone()));
-      match script.handlers.get_mut(method) {
-        Some(handler) => handler(&request["params"]),
-        None => reply(method),
+      let nonces = script.nonces;
+      let handler = script.handlers.get_mut(method);
+      match handler.map_or(Answer::Usual, |handler| handler(&request["params"])) {
+        Answer::Usual if method == "auth.login_ex" => Answer::Result(scram.answer(&request["params"][0], nonces)),
+        Answer::Usual => reply(method),
+        answer => answer,
       }
     };
     let answer = match answer {
       Answer::Error(error) => json!({"id":request["id"],"error":error}),
       Answer::HangUp => return,
       Answer::Result(result) => json!({"id":request["id"],"result":result}),
+      Answer::Usual => unreachable!("the server always has an answer"),
     };
     if socket.send(Message::text(answer.to_string())).await.is_err() {
       return;
@@ -227,6 +248,64 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
   }
 }
 
+/// The server's side of one login that sends no key.
+#[derive(Default)]
+struct Scram {
+  challenge: String,
+  start: String,
+}
+
+impl Scram {
+  fn answer(&mut self, step: &Value, nonces: Nonces) -> Value {
+    let message = step["rfc_str"].as_str().unwrap();
+    let respond = |kind: &str, text: &str| json!({"response_type":"SCRAM_RESPONSE","scram_type":kind,"rfc_str":text});
+    let refused = json!({"response_type":"AUTH_ERR"});
+    if step["scram_type"] == "CLIENT_FIRST_MESSAGE" {
+      self.start = message.strip_prefix("n,,").unwrap().to_owned();
+      let (user, nonce) = self.start.split_once(",r=").unwrap();
+      let number = KEY.split_once('-').unwrap().0;
+      if user != format!("n={}:{number}", OWNER.replace('=', "=3D").replace(',', "=2C")) {
+        return refused;
+      }
+      let nonce = match nonces {
+        Nonces::JoinedBytes => STANDARD.encode([STANDARD.decode(nonce).unwrap(), vec![9; 32]].concat()),
+        Nonces::JoinedText => format!("{nonce}{}", STANDARD.encode([9; 32])),
+      };
+      self.challenge = format!("r={nonce},s={},i=5000", STANDARD.encode(SALT));
+      return respond("SERVER_FIRST_RESPONSE", &self.challenge);
+    }
+    let sign = |key: &[u8], text: &[u8]| hmac::sign(&hmac::Key::new(hmac::HMAC_SHA512, key), text);
+    let mut salted = [0; 64];
+    let secret = KEY.split_once('-').unwrap().1;
+    pbkdf2::derive(
+      pbkdf2::PBKDF2_HMAC_SHA512,
+      5000.try_into().unwrap(),
+      SALT,
+      secret.as_bytes(),
+      &mut salted,
+    );
+    let (unproven, proof) = message.rsplit_once(",p=").unwrap();
+    let nonce = self.challenge.split(',').next().unwrap();
+    assert_eq!(unproven, format!("c=biws,{nonce}"));
+    let signed = format!("{},{},{unproven}", self.start, self.challenge);
+    let stored = digest::digest(&digest::SHA512, sign(&salted, b"Client Key").as_ref());
+    let client_key: Vec<u8> = STANDARD
+      .decode(proof)
+      .unwrap()
+      .iter()
+      .zip(sign(stored.as_ref(), signed.as_bytes()).as_ref())
+      .map(|(proof, signature)| proof ^ signature)
+      .collect();
+    if digest::digest(&digest::SHA512, &client_key).as_ref() != stored.as_ref() {
+      return refused;
+    }
+    let signature = sign(sign(&salted, b"Server Key").as_ref(), signed.as_bytes());
+    respond("SERVER_FINAL_RESPONSE", &format!("v={}", STANDARD.encode(signature)))
+  }
+}
+
+const SALT: &[u8] = b"sixteen bytes ok";
+
 fn reply(method: &str) -> Answer {
   Answer::Result(match method {
     "app.query" => json!([
@@ -239,7 +318,7 @@ fn reply(method: &str) -> Answer {
       {"id":15,"name":"dev-shell","description":"Debian 13","status":{"state":"RUNNING","pid":1}},
       {"id":16,"name":"sandbox","description":"","status":{"state":"SUSPENDED","pid":null}}
     ]),
-    "auth.me" => json!({"pw_name":"sam","pw_uid":3000,"privilege":{}}),
+    "auth.me" => json!({"pw_name":OWNER,"pw_uid":3000,"privilege":{}}),
     "auth.login_with_api_key" | "core.subscribe" => json!(true),
     "privilege.become_readonly" => return Answer::Error(json!({"code":-32601,"message":"unknown"})),
     "reporting.graphs" => json!([{"name":"interface","identifiers":["eno1","br-1"]}]),

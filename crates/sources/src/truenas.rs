@@ -1,6 +1,7 @@
 mod client;
 mod history;
 mod model;
+mod scram;
 #[cfg(test)]
 pub mod stand_in;
 
@@ -97,12 +98,19 @@ pub async fn run(
   certificate: &mut Option<String>,
   reporter: &mut Reporter,
 ) -> Result<(), Error> {
-  let token = token.ok_or(Error::MissingToken)?;
+  let token = token.ok_or(Error::MissingKey)?;
   let url = host.url()?;
-  if url.scheme() == "http" {
+  // Anyone on the way can read a key that goes over http, so only the login that sends none may use it.
+  let is_plain = url.scheme() == "http";
+  let owner = host.key_owner().clone().filter(|owner| !owner.is_empty());
+  if is_plain && owner.is_none() {
     return Err(Error::PlainHttp);
   }
   let (mut client, version) = Client::connect(&url, certificate.clone()).await?;
+  let owner = owner.filter(|_| version == NEWEST);
+  if is_plain && owner.is_none() {
+    return Err(Error::PlainHttp);
+  }
   // Remembered before the login, so that no other certificate can get the key after this.
   if let Some(presented) = client.certificate()
     && certificate.as_ref() != Some(&presented)
@@ -110,8 +118,10 @@ pub async fn run(
     *certificate = Some(presented.clone());
     reporter.send(Event::Trusted(presented));
   }
-  if client.call("auth.login_with_api_key", json!([token])).await? != Value::Bool(true) {
-    return Err(Error::Refused);
+  if let Some(owner) = &owner {
+    scram::login(&mut client, owner, token).await?;
+  } else if client.call("auth.login_with_api_key", json!([token])).await? != Value::Bool(true) {
+    return Err(Error::RefusedKey);
   }
   let read_only = become_read_only(&mut client, host).await;
   let mut state = State {
@@ -122,7 +132,9 @@ pub async fn run(
     "API {version}{}",
     if read_only { " · read-only login" } else { "" }
   )));
-  if let Some(owner) = key_owner(&mut client, host).await {
+  if owner.is_none()
+    && let Some(owner) = key_owner(&mut client, host).await
+  {
     *host = host.clone().with_key_owner(Some(owner.clone()));
     reporter.send(Event::KeyOwner(owner));
   }
@@ -257,7 +269,7 @@ mod tests {
   use zeroize::Zeroizing;
 
   use super::{
-    stand_in::{Answer, Authority, Certificate, OLDER, StandIn},
+    stand_in::{Answer, Authority, Certificate, KEY, Nonces, OLDER, OWNER, StandIn},
     *,
   };
   use crate::Source;
@@ -308,7 +320,7 @@ mod tests {
       let shown = nas.script().certificate.as_ref().map(Certificate::fingerprint);
       assert_eq!(Some(certificate), shown.as_ref());
       assert_eq!(detail, "API v25.10.0");
-      assert_eq!(owner, "sam");
+      assert_eq!(owner, OWNER);
       assert_eq!(history[0].cpu(), Some(25.0));
       assert_eq!(history[0].memory(), Some(25.0));
       assert_eq!(history[0].download(), Some(1000.0));
@@ -458,6 +470,194 @@ mod tests {
         assert_eq!(told.as_deref(), learned);
         assert_eq!(host.key_owner().as_deref(), learned.or(saved));
       }
+    }
+
+    /// Runs a source with a key that has an owner until it stops, or until a snapshot comes.
+    async fn collect_owned(nas: &StandIn, scheme: &str, key: &str) -> Vec<Event> {
+      let host = Host::new("nas", &format!("{scheme}://{}", nas.address), SourceType::TrueNas)
+        .unwrap()
+        .with_key_owner(Some(OWNER.into()));
+      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let source = Source::new(host).with_token(Some(Zeroizing::new(key.into())));
+      let task = tokio::spawn(source.run(sender));
+      let mut events = Vec::new();
+      while let Some(event) = timeout(Duration::from_secs(10), receiver.recv()).await.unwrap() {
+        events.push(event);
+        if matches!(events.last(), Some(Event::Snapshot(_))) {
+          break;
+        }
+      }
+      task.abort();
+      events
+    }
+
+    fn assert_no_key(nas: &StandIn, events: &[Event]) {
+      let all = format!("{:?} {events:?}", nas.script().received);
+      assert!(!all.contains(KEY.split_once('-').unwrap().1), "{all}");
+      assert_eq!(nas.calls("auth.login_with_api_key"), 0);
+      assert!(!all.contains("API_KEY_PLAIN"));
+    }
+
+    #[tokio::test]
+    async fn it_proves_the_key_to_27_and_never_sends_it() {
+      for scheme in ["https", "http"] {
+        for nonces in [Nonces::JoinedText, Nonces::JoinedBytes] {
+          let nas = StandIn::start(NEWEST).await;
+          nas.script().nonces = nonces;
+          if scheme == "http" {
+            nas.script().certificate = None;
+          }
+          let events = collect_owned(&nas, scheme, KEY).await;
+          assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
+          assert_no_key(&nas, &events);
+          assert_eq!(nas.calls("auth.login_ex"), 2);
+          assert_eq!(nas.script().received[2].0, "privilege.become_readonly");
+          assert_eq!(nas.calls("auth.me"), 0);
+        }
+      }
+    }
+
+    #[tokio::test]
+    async fn it_stops_when_the_login_goes_wrong() {
+      type Break = fn(&Value) -> Answer;
+      fn at_the_end(step: &Value, result: Value) -> Answer {
+        if step[0]["scram_type"] == "CLIENT_FINAL_MESSAGE" {
+          Answer::Result(result)
+        } else {
+          Answer::Usual
+        }
+      }
+      let breaks: [(Break, usize, &str); 9] = [
+        (
+          |_| Answer::Result(json!({"response_type":"AUTH_ERR"})),
+          1,
+          "refused this key",
+        ),
+        (|_| Answer::Result(json!({"response_type":"DENIED"})), 1, "may not use"),
+        (|_| Answer::Result(json!(true)), 1, "cannot read"),
+        (
+          |_| {
+            let long = "r".repeat(8193);
+            Answer::Result(
+              json!({"response_type":"SCRAM_RESPONSE","scram_type":"SERVER_FIRST_RESPONSE","rfc_str":long}),
+            )
+          },
+          1,
+          "cannot read",
+        ),
+        (
+          |_| {
+            Answer::Result(
+              json!({"response_type":"SCRAM_RESPONSE","scram_type":"SERVER_FIRST_RESPONSE","rfc_str":"r=x,s=c2FsdA==,i=1"}),
+            )
+          },
+          1,
+          "another login",
+        ),
+        (
+          |step| at_the_end(step, json!({"response_type":"AUTH_ERR"})),
+          2,
+          "refused this key",
+        ),
+        (
+          |step| {
+            at_the_end(
+              step,
+              json!({"response_type":"SCRAM_RESPONSE","scram_type":"SERVER_FINAL_RESPONSE","rfc_str":"v=AAAA"}),
+            )
+          },
+          2,
+          "did not prove",
+        ),
+        (
+          |step| {
+            at_the_end(
+              step,
+              json!({"response_type":"SCRAM_RESPONSE","scram_type":"SERVER_FINAL_RESPONSE"}),
+            )
+          },
+          2,
+          "cannot read",
+        ),
+        (
+          |step| at_the_end(step, json!({"response_type":"SUCCESS"})),
+          2,
+          "cannot read",
+        ),
+      ];
+      for (handler, count, message) in breaks {
+        let nas = StandIn::start(NEWEST).await;
+        nas.on("auth.login_ex", handler);
+        let events = collect_owned(&nas, "https", KEY).await;
+        let Some(Event::Disconnected {
+          reason,
+          retrying: false,
+        }) = events.last()
+        else {
+          panic!("{message}: {events:?}");
+        };
+        assert!(reason.contains(message), "{reason}");
+        assert_eq!(nas.script().received.len(), count, "{message}");
+        assert_no_key(&nas, &events);
+      }
+    }
+
+    #[tokio::test]
+    async fn it_sends_no_key_that_27_cannot_check() {
+      let nas = StandIn::start(NEWEST).await;
+      let events = collect_owned(&nas, "https", "secret").await;
+      assert!(
+        matches!(events.last(), Some(Event::Disconnected { reason, retrying: false }) if reason.contains("no number")),
+        "{events:?}"
+      );
+      assert!(nas.script().received.is_empty());
+      let events = collect_owned(&nas, "https", "1-another").await;
+      assert!(
+        matches!(events.last(), Some(Event::Disconnected { reason, retrying: false }) if reason.contains("refused")),
+        "{events:?}"
+      );
+    }
+
+    #[tokio::test]
+    async fn it_starts_a_dropped_login_over_with_a_new_nonce() {
+      let nas = StandIn::start(NEWEST).await;
+      let mut is_first = true;
+      nas.on("auth.login_ex", move |step| {
+        if step[0]["scram_type"] == "CLIENT_FINAL_MESSAGE" && std::mem::take(&mut is_first) {
+          Answer::HangUp
+        } else {
+          Answer::Usual
+        }
+      });
+      let events = collect_owned(&nas, "https", KEY).await;
+      assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
+      let script = nas.script();
+      let first = |index: usize| script.received[index].1[0]["rfc_str"].clone();
+      assert_ne!(first(0), first(2));
+      assert_eq!(script.received[2].1[0]["scram_type"], "CLIENT_FIRST_MESSAGE");
+    }
+
+    #[tokio::test]
+    async fn it_follows_a_nas_between_versions() {
+      let nas = StandIn::start(OLDER).await;
+      let events = collect_owned(&nas, "https", KEY).await;
+      assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
+      assert_eq!(nas.calls("auth.login_with_api_key"), 1);
+      nas.script().received.clear();
+      nas.script().versions.insert(NEWEST, StatusCode::OK);
+      let events = collect_owned(&nas, "https", KEY).await;
+      assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
+      assert_no_key(&nas, &events);
+
+      nas.script().versions.remove(NEWEST);
+      nas.script().received.clear();
+      nas.script().certificate = None;
+      let events = collect_owned(&nas, "http", KEY).await;
+      assert!(
+        matches!(events.last(), Some(Event::Disconnected { reason, .. }) if reason.contains("use https://")),
+        "{events:?}"
+      );
+      assert!(nas.script().received.is_empty());
     }
 
     /// Connects once, for as long as the server lets it, and says why that ended.

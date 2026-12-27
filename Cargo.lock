@@ -4590,6 +4590,7 @@ dependencies = [
 name = "mako-sources"
 version = "26.12.1"
 dependencies = [
+ "base64 0.23.1",
  "futures-util",
  "getset",
  "log",
@@ -4598,6 +4599,7 @@ dependencies = [
  "mako-model",
  "pretty_assertions",
  "rcgen",
+ "ring",
  "rustls",
  "rustls-native-certs",
  "serde",

@@ -12,10 +12,16 @@ pub enum Error {
   Io(#[from] std::io::Error),
   #[error("unexpected reply: {0}")]
   Json(#[from] serde_json::Error),
+  #[error(
+    "This key has no number in front, so TrueNAS cannot tell which one it is. Edit this host and paste all of it."
+  )]
+  KeyFormat,
   #[error("cannot read this machine: {0}")]
   Local(String),
-  #[error("no saved token; edit this host on Servers and paste it again")]
-  MissingToken,
+  #[error("Mako stopped the login: {0}.")]
+  Login(&'static str),
+  #[error("Mako has no saved key for this host. Edit it on Servers and paste the key again.")]
+  MissingKey,
   #[error("This agent is too old. Run `mako-agent update` on the host and restart it.")]
   OldAgent,
   #[error(transparent)]
@@ -27,8 +33,11 @@ pub enum Error {
   PlainHttp,
   #[error("unexpected reply: {0}")]
   Protocol(String),
-  #[error("the host refused the token; edit it on Servers and paste a new one")]
-  Refused,
+  #[error(
+    "TrueNAS refused this key. It may be expired, revoked or deleted, or its owner may be wrong. Edit this host to \
+     change them."
+  )]
+  RefusedKey,
   #[error("{method} failed (RPC {code}); check the roles of this API key")]
   Rpc { code: i64, method: String },
   #[error("{0}")]
@@ -47,7 +56,13 @@ impl Error {
   pub const fn is_final(&self) -> bool {
     matches!(
       self,
-      Self::CertificateChanged { .. } | Self::Configuration(_) | Self::MissingToken | Self::PlainHttp | Self::Refused
+      Self::CertificateChanged { .. }
+        | Self::Configuration(_)
+        | Self::KeyFormat
+        | Self::Login(_)
+        | Self::MissingKey
+        | Self::PlainHttp
+        | Self::RefusedKey
     )
   }
 }
