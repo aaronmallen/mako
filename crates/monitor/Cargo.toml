@@ -11,6 +11,7 @@ version.workspace = true
 dir_spec.workspace = true
 getset.workspace = true
 log.workspace = true
+mako-collector.workspace = true
 mako-config.workspace = true
 mako-model.workspace = true
 mako-sources.workspace = true
@@ -22,5 +23,6 @@ zeroize.workspace = true
 [dev-dependencies]
 mako-sources = { features = ["stand-in"], workspace = true }
 pretty_assertions.workspace = true
+serde_json.workspace = true
 rusqlite = { features = ["bundled"], workspace = true }
 tempfile.workspace = true

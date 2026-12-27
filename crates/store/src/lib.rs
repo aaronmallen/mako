@@ -47,6 +47,10 @@ impl Change<'_> {
     Ok(())
   }
 
+  pub fn trust(&self, host: &str, certificate: &str) -> Result<(), Error> {
+    trust(&self.connection, host, certificate)
+  }
+
   /// Moves everything kept for one host to another name, over whatever that name held.
   pub fn rename(&self, from: &str, to: &str) -> Result<(), Error> {
     self.forget(to)?;
@@ -195,11 +199,7 @@ impl Store {
   }
 
   pub fn trust(&self, host: &str, certificate: &str) -> Result<(), Error> {
-    self.lock().execute(
-      "INSERT OR REPLACE INTO certificates (host, sha256) VALUES (?1, ?2)",
-      [host, certificate],
-    )?;
-    Ok(())
+    trust(&self.lock(), host, certificate)
   }
 
   fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -219,6 +219,14 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Reading> {
       .with_memory(row.get(6)?)
       .with_upload(row.get(7)?),
   )
+}
+
+fn trust(connection: &Connection, host: &str, certificate: &str) -> Result<(), Error> {
+  connection.execute(
+    "INSERT OR REPLACE INTO certificates (host, sha256) VALUES (?1, ?2)",
+    [host, certificate],
+  )?;
+  Ok(())
 }
 
 #[cfg(test)]

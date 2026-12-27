@@ -44,6 +44,8 @@ pub enum Answer {
   /// Closes the connection with no answer.
   HangUp,
   Result(Value),
+  /// Leaves the request without an answer.
+  Silence,
   /// What the server says when no test has a say.
   Usual,
 }
@@ -281,6 +283,7 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
       Answer::Error(error) => json!({"id":request["id"],"error":error}),
       Answer::HangUp => return,
       Answer::Result(result) => json!({"id":request["id"],"result":result}),
+      Answer::Silence => continue,
       Answer::Usual => unreachable!("the server always has an answer"),
     };
     if socket.send(Message::text(answer.to_string())).await.is_err() {

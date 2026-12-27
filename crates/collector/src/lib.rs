@@ -8,3 +8,9 @@ pub use local::Collector;
 pub use remote::{Error, Parser, SCRIPT};
 
 const PROCESS_LIMIT: usize = 100;
+
+/// The name of this computer without its domain, or nothing when it has none.
+pub fn computer_name() -> String {
+  let name = sysinfo::System::host_name().unwrap_or_default();
+  name.split('.').next().unwrap_or_default().to_owned()
+}

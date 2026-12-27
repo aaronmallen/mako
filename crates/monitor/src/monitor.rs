@@ -51,21 +51,21 @@ pub struct Monitor {
   changes: Mutex<()>,
   collecting: AtomicBool,
   file: File,
-  keyring: Arc<dyn Keyring>,
-  runtime: Runtime,
+  pub(crate) keyring: Arc<dyn Keyring>,
+  pub(crate) runtime: Runtime,
   settings: Arc<Mutex<Settings>>,
-  store: Arc<Store>,
+  pub(crate) store: Arc<Store>,
   watches: Mutex<Vec<Watch>>,
 }
 
 impl Monitor {
   pub fn add_host(&self, host: Host, token: &str) -> Result<(), Error> {
-    self.change(|| self.add(host, token))
+    self.change(|| self.add(host, token, None))
   }
 
   /// Changes a host in place. An empty token keeps the saved one, and a new name keeps the history.
   pub fn edit_host(&self, name: &str, host: Host, token: &str) -> Result<(), Error> {
-    self.change(|| self.edit(name, host, token))
+    self.change(|| self.edit(name, host, token, None))
   }
 
   pub fn history(&self, host: &str, from: i64, to: i64, points: i64) -> Result<Vec<Reading>, Error> {
@@ -162,7 +162,7 @@ impl Monitor {
     self.commit(|settings| Ok(change(settings)))
   }
 
-  fn add(&self, host: Host, token: &str) -> Result<(), Error> {
+  pub(crate) fn add(&self, host: Host, token: &str, certificate: Option<&str>) -> Result<(), Error> {
     self.settings().with_host(host.clone())?;
     let token = token.trim();
     check_token(&host, token)?;
@@ -171,7 +171,10 @@ impl Monitor {
       &host,
       token,
       |settings| settings.with_host(host.clone()),
-      |store| store.forget(&name),
+      |store| {
+        store.forget(&name)?;
+        certificate.map_or(Ok(()), |certificate| store.trust(&name, certificate))
+      },
     )?;
     if let Some(host) = settings.hosts().iter().find(|host| *host.name() == name) {
       let watch = self.watch(host.clone());
@@ -182,7 +185,7 @@ impl Monitor {
 
   /// Runs one change to the hosts at a time. It ends with a task for every watch that should have one, which also
   /// starts the old watch again when an edit failed.
-  fn change(&self, change: impl FnOnce() -> Result<(), Error>) -> Result<(), Error> {
+  pub(crate) fn change(&self, change: impl FnOnce() -> Result<(), Error>) -> Result<(), Error> {
     let result = {
       let _guard = lock(&self.changes);
       change()
@@ -262,7 +265,7 @@ impl Monitor {
     })
   }
 
-  fn edit(&self, name: &str, host: Host, token: &str) -> Result<(), Error> {
+  pub(crate) fn edit(&self, name: &str, host: Host, token: &str, certificate: Option<&str>) -> Result<(), Error> {
     let before = self.settings();
     // Reads the settings anew each time it runs, because the old watch may save who owns the key until it stops.
     let has_new_key = !token.trim().is_empty();
@@ -307,7 +310,7 @@ impl Monitor {
       if !connects_alike {
         store.distrust(new.name())?;
       }
-      Ok(())
+      certificate.map_or(Ok(()), |certificate| store.trust(new.name(), certificate))
     })?;
     let has_new_entry = old.name() != new.name() || old.address() != new.address();
     if has_new_entry || !new.source().needs_token() {
@@ -494,7 +497,7 @@ impl Monitor {
     }
   }
 
-  fn stop_watch(&self, name: &str) {
+  pub(crate) fn stop_watch(&self, name: &str) {
     let task = self
       .watches()
       .iter_mut()
@@ -540,13 +543,13 @@ impl Monitor {
     }
   }
 
-  fn watches(&self) -> MutexGuard<'_, Vec<Watch>> {
+  pub(crate) fn watches(&self) -> MutexGuard<'_, Vec<Watch>> {
     lock(&self.watches)
   }
 }
 
-struct Watch {
-  state: Arc<Mutex<HostState>>,
+pub(crate) struct Watch {
+  pub(crate) state: Arc<Mutex<HostState>>,
   task: Option<JoinHandle<()>>,
 }
 
@@ -569,12 +572,12 @@ fn commit(
   Ok(after)
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
   mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Reads the token of a host. An agent does without one, so there a keyring that does not answer is no error.
-fn saved_token(keyring: &dyn Keyring, host: &Host) -> Result<Option<Zeroizing<String>>, Error> {
+pub(crate) fn saved_token(keyring: &dyn Keyring, host: &Host) -> Result<Option<Zeroizing<String>>, Error> {
   if !host.source().uses_keyring() {
     return Ok(None);
   }
@@ -1098,7 +1101,7 @@ mod tests {
         );
       }
 
-      fn wait(what: &str, is_done: impl Fn() -> bool) {
+      pub fn wait(what: &str, is_done: impl Fn() -> bool) {
         for _ in 0..1000 {
           if is_done() {
             return;
@@ -1285,6 +1288,387 @@ mod tests {
             .edit_host("nas", nas("nas", "127.0.0.1:1"), &format!("{round}-key"))
             .unwrap();
           assert_eq!(saved(&monitor).0, None);
+        }
+      }
+    }
+
+    mod sign_in {
+      use mako_sources::{
+        SignInError,
+        stand_in::{self, Answer, CODE, Certificate, NEW_KEY, NEWEST, OLDER, OWNER, PASSWORD, StandIn as Server},
+      };
+      use pretty_assertions::assert_eq;
+
+      use super::{key_owner::wait, *};
+      use crate::{Cancel, Cause, LeftKey, Pending, Progress, SignInFailed};
+
+      static LOG: Mutex<String> = Mutex::new(String::new());
+
+      /// Keeps what Mako's own log would.
+      struct Recorder;
+
+      impl log::Log for Recorder {
+        fn enabled(&self, metadata: &log::Metadata) -> bool {
+          metadata.target().starts_with("mako")
+        }
+
+        fn flush(&self) {}
+
+        fn log(&self, record: &log::Record) {
+          if self.enabled(record.metadata()) {
+            lock(&LOG).push_str(&record.args().to_string());
+          }
+        }
+      }
+
+      struct Lab {
+        folder: tempfile::TempDir,
+        keyring: Arc<StandIn>,
+        monitor: Monitor,
+        server: Server,
+        _runtime: Runtime,
+      }
+
+      impl Lab {
+        fn new(version: &'static str, asks_for_code: bool) -> Self {
+          if log::set_logger(&Recorder).is_ok() {
+            log::set_max_level(log::LevelFilter::Trace);
+          }
+          let runtime = Runtime::new().unwrap();
+          let server = runtime.block_on(Server::start(version));
+          server.script().asks_for_code = asks_for_code;
+          // The key that Mako makes is the one that the server knows, so that it can log in with it.
+          server.on("api_key.create", |_| {
+            Answer::Result(serde_json::json!({"id":7,"key":stand_in::KEY}))
+          });
+          let folder = tempfile::tempdir().unwrap();
+          let keyring = Arc::default();
+          Self {
+            monitor: open_with(&folder, &keyring),
+            folder,
+            keyring,
+            server,
+            _runtime: runtime,
+          }
+        }
+
+        fn code(&self, pending: &mut Pending) -> Result<(), SignInFailed> {
+          self.monitor.send_code(pending, Zeroizing::new(CODE.into()))
+        }
+
+        fn nas(&self, name: &str) -> Host {
+          Host::new(name, &self.server.address, SourceType::TrueNas).unwrap()
+        }
+
+        fn pending(&self, name: Option<&str>, host: Host) -> Box<Pending> {
+          match self.sign_in(name, host).unwrap() {
+            Progress::Code(pending) => pending,
+            Progress::Done => panic!("TrueNAS asks for a code"),
+          }
+        }
+
+        fn sign_in(&self, name: Option<&str>, host: Host) -> Result<Progress, SignInFailed> {
+          let password = Zeroizing::new(PASSWORD.into());
+          self.monitor.sign_in(name, host, OWNER, password, Cancel::default())
+        }
+
+        /// Adds the host with a pasted key, history and a certificate of its own.
+        fn seed(&self) -> i64 {
+          let host = self
+            .nas("nas")
+            .with_color(Gem::Teal)
+            .with_description("Pools".into())
+            .with_interface(Some("eno1".into()))
+            // Known already, so that the watch does not save it in the middle of a test.
+            .with_key_owner(Some(OWNER.into()));
+          self.monitor.add_host(host, "3-old").unwrap();
+          let certificate = self.server.script().certificate.as_ref().unwrap().fingerprint();
+          self.monitor.store.trust("nas", &certificate).unwrap();
+          let at = mako_model::now() - 60_000;
+          let reading = Reading::default().with_at(at).with_cpu(Some(5.0));
+          self.monitor.store.record("nas", &[reading]).unwrap();
+          at
+        }
+      }
+
+      fn is_left(failed: &SignInFailed) -> bool {
+        failed
+          .left
+          .as_ref()
+          .is_some_and(|left| left.name.starts_with("Mako on "))
+      }
+
+      #[test]
+      fn it_adds_a_host_that_connects_with_its_own_key() {
+        for (version, asks_for_code) in [(NEWEST, false), (NEWEST, true), (OLDER, false), (OLDER, true)] {
+          let lab = Lab::new(version, asks_for_code);
+          match lab.sign_in(None, lab.nas("nas")).unwrap() {
+            Progress::Code(mut pending) => lab.code(&mut pending).unwrap(),
+            Progress::Done => assert!(!asks_for_code),
+          }
+          let settings = lab.monitor.settings();
+          let host = &settings.hosts()[0];
+          assert_eq!(host.key_owner().as_deref(), Some(OWNER));
+          assert!(host.key_name().as_ref().unwrap().starts_with("Mako on "));
+          assert_eq!(lab.keyring.token(host).as_deref(), Some(stand_in::KEY));
+          let shown = lab.server.script().certificate.as_ref().map(Certificate::fingerprint);
+          assert_eq!(lab.monitor.store.certificate("nas").unwrap(), shown);
+          wait("no connection", || lab.monitor.hosts()[0].is_online());
+          let Lab {
+            folder,
+            keyring,
+            monitor,
+            server,
+            _runtime,
+          } = lab;
+          drop(monitor);
+          let monitor = open_with(&folder, &keyring);
+          wait("no connection after a restart", || monitor.hosts()[0].is_online());
+          let old_logins = if version == NEWEST { 0 } else { 2 };
+          assert_eq!(server.calls("auth.login_with_api_key"), old_logins);
+          assert_eq!(server.calls_with("SCRAM"), 4 - 2 * old_logins);
+          assert_eq!(server.calls_with("PASSWORD_PLAIN"), 1);
+          drop(monitor);
+          let mut kept = format!("{:?} {}", lock(&keyring.entries), lock(&LOG));
+          for file in std::fs::read_dir(folder.path()).unwrap() {
+            kept += &String::from_utf8_lossy(&std::fs::read(file.unwrap().path()).unwrap());
+          }
+          for secret in [PASSWORD, CODE, "marked"] {
+            assert!(!kept.contains(secret), "{secret}");
+          }
+        }
+      }
+
+      #[test]
+      fn it_refuses_a_bad_host_before_it_signs_in() {
+        let lab = Lab::new(NEWEST, false);
+        lab
+          .monitor
+          .add_host(Host::new("pi", "127.0.0.1:1", SourceType::Ssh).unwrap(), "")
+          .unwrap();
+        lab.sign_in(None, lab.nas("pi")).unwrap_err();
+        lab.sign_in(Some("gone"), lab.nas("nas")).unwrap_err();
+        assert!(lab.server.script().paths.is_empty());
+      }
+
+      #[test]
+      fn it_sends_no_login_to_another_certificate_after_the_sign_in() {
+        let lab = Lab::new(NEWEST, false);
+        lab.monitor.set_collecting(false);
+        lab.sign_in(None, lab.nas("nas")).unwrap();
+        let before = lab.server.script().received.len();
+        lab.server.script().certificate = Some(Certificate::self_signed());
+        lab.monitor.set_collecting(true);
+        wait("no notice", || {
+          matches!(lab.monitor.hosts()[0].status(), Status::CertificateChanged { .. })
+        });
+        assert_eq!(lab.server.script().received.len(), before);
+      }
+
+      #[test]
+      fn it_uses_the_saved_certificate_of_a_host_at_the_same_address() {
+        for name in [None, Some("nas")] {
+          let lab = Lab::new(NEWEST, false);
+          lab.monitor.set_collecting(false);
+          lab.seed();
+          lab.server.script().certificate = Some(Certificate::self_signed());
+          let host = lab.nas(name.unwrap_or("second"));
+          let failed = lab.sign_in(name, host).unwrap_err();
+          assert!(matches!(
+            &*failed.cause,
+            Cause::SignIn(SignInError::Connection(mako_sources::Error::CertificateChanged { .. }))
+          ));
+          assert!(matches!(
+            lab.monitor.hosts()[0].status(),
+            Status::CertificateChanged { .. }
+          ));
+          assert!(lab.server.script().received.is_empty());
+          assert_eq!(lab.monitor.hosts().len(), 1);
+        }
+      }
+
+      #[test]
+      fn it_replaces_the_key_and_keeps_the_rest() {
+        let lab = Lab::new(NEWEST, false);
+        let at = lab.seed();
+        let pi = Host::new("pi", "127.0.0.1:1", SourceType::Ssh).unwrap();
+        lab.monitor.add_host(pi, "").unwrap();
+        lab
+          .sign_in(Some("nas"), lab.nas("nas").with_description("Pools".into()))
+          .unwrap();
+        let settings = lab.monitor.settings();
+        let host = &settings.hosts()[0];
+        assert_eq!((host.name().as_str(), host.color()), ("nas", Gem::Teal));
+        assert_eq!(host.interface().as_deref(), Some("eno1"));
+        assert_eq!(lab.keyring.token(host).as_deref(), Some(stand_in::KEY));
+        let kept = lab.monitor.history("nas", at - 1, at + 1, 1).unwrap();
+        assert_eq!(kept.len(), 1);
+        wait("no connection", || lab.monitor.hosts()[0].is_online());
+      }
+
+      #[test]
+      fn it_starts_at_a_new_address_with_no_certificate() {
+        let lab = Lab::new(NEWEST, false);
+        let old = Host::new("nas", "127.0.0.1:1", SourceType::TrueNas).unwrap();
+        lab.monitor.add_host(old, "3-old").unwrap();
+        lab.monitor.store.trust("nas", "abc").unwrap();
+        lab.sign_in(Some("nas"), lab.nas("nas")).unwrap();
+        let shown = lab.server.script().certificate.as_ref().map(Certificate::fingerprint);
+        assert_eq!(lab.monitor.store.certificate("nas").unwrap(), shown);
+      }
+
+      #[test]
+      fn it_changes_a_host_of_another_source_or_leaves_it_alone() {
+        let lab = Lab::new(NEWEST, false);
+        let agent = Host::new("nas", "127.0.0.1:1", SourceType::Agent).unwrap();
+        lab.monitor.add_host(agent.clone(), "").unwrap();
+        lab.keyring.save(&agent, "mako1-old").unwrap();
+        lab.server.on("auth.login_ex", |_| {
+          Answer::Result(serde_json::json!({"response_type":"AUTH_ERR"}))
+        });
+        lab.sign_in(Some("nas"), lab.nas("nas")).unwrap_err();
+        assert_eq!(lab.keyring.token(&agent).as_deref(), Some("mako1-old"));
+        assert_eq!(lab.monitor.settings().hosts()[0].source(), SourceType::Agent);
+        assert!(lab.monitor.watches()[0].task.is_some());
+        lab.server.on("auth.login_ex", |_| Answer::Usual);
+        lab.sign_in(Some("nas"), lab.nas("nas")).unwrap();
+        assert_eq!(lab.keyring.token(&agent), None);
+        assert_eq!(lab.monitor.settings().hosts()[0].source(), SourceType::TrueNas);
+      }
+
+      #[test]
+      fn it_changes_nothing_and_deletes_the_key_when_a_save_fails() {
+        for name in [None, Some("nas")] {
+          for part in ["keyring", "settings", "database"] {
+            for is_left_there in [false, true] {
+              let lab = Lab::new(NEWEST, false);
+              if name.is_some() {
+                lab.seed();
+              }
+              let before = lab.monitor.settings();
+              let certificate = lab.monitor.store.certificate("nas").unwrap();
+              match part {
+                "keyring" => *lock(&lab.keyring.saves_left) = Some(0),
+                "settings" => block_settings(&lab.folder),
+                _ => break_history(&lab.folder, "INSERT ON certificates", false),
+              }
+              if is_left_there {
+                lab.server.on("api_key.delete", |_| Answer::HangUp);
+              }
+              let failed = lab.sign_in(name, lab.nas("nas")).unwrap_err();
+              assert!(matches!(&*failed.cause, Cause::Host(_)), "{part}: {failed}");
+              assert_eq!(is_left(&failed), is_left_there, "{part}");
+              assert_eq!(lab.server.calls("api_key.delete"), 1, "{part}");
+              assert_eq!(lab.monitor.settings(), before, "{part}");
+              assert_eq!(lab.monitor.store.certificate("nas").unwrap(), certificate, "{part}");
+              let token = lab.keyring.token(&lab.nas("nas"));
+              assert_eq!(token.as_deref(), name.map(|_| "3-old"), "{part}");
+              assert_eq!(lab.monitor.hosts().len(), before.hosts().len());
+              assert!(lab.monitor.watches().iter().all(|watch| watch.task.is_some()));
+            }
+          }
+        }
+      }
+
+      #[test]
+      fn it_saves_nothing_when_the_host_changed_meanwhile() {
+        type Change = fn(&Lab);
+        let changes: [Change; 6] = [
+          |lab| {
+            let agent = Host::new("nas", &lab.server.address, SourceType::Agent).unwrap();
+            lab.monitor.edit_host("nas", agent, "").unwrap();
+          },
+          |lab| {
+            let moved = Host::new("nas", "127.0.0.1:1", SourceType::TrueNas).unwrap();
+            lab.monitor.edit_host("nas", moved, "").unwrap();
+          },
+          |lab| lab.monitor.edit_host("nas", lab.nas("nas"), "4-other").unwrap(),
+          |lab| lab.monitor.store.trust("nas", "abc").unwrap(),
+          |lab| lab.monitor.remove_host("nas").unwrap(),
+          |lab| lab.monitor.edit_host("nas", lab.nas("tank"), "").unwrap(),
+        ];
+        for (index, change) in changes.into_iter().enumerate() {
+          let lab = Lab::new(NEWEST, true);
+          lab.monitor.set_collecting(false);
+          lab.seed();
+          let mut pending = lab.pending(Some("nas"), lab.nas("nas"));
+          change(&lab);
+          let settings = lab.monitor.settings();
+          let entries = lock(&lab.keyring.entries).clone();
+          let failed = lab.code(&mut pending).unwrap_err();
+          assert!(matches!(&*failed.cause, Cause::HostChanged), "{index}: {failed}");
+          assert_eq!(failed.left, None);
+          assert_eq!(lab.server.calls("api_key.delete"), 1, "{index}");
+          assert_eq!(lab.monitor.settings(), settings, "{index}");
+          assert_eq!(*lock(&lab.keyring.entries), entries, "{index}");
+        }
+      }
+
+      #[test]
+      fn it_lets_one_of_two_adds_win() {
+        let lab = Lab::new(NEWEST, true);
+        lab.monitor.set_collecting(false);
+        let mut first = lab.pending(None, lab.nas("nas"));
+        let mut second = lab.pending(None, lab.nas("nas"));
+        lab.code(&mut first).unwrap();
+        lab.server.on("api_key.create", |_| Answer::Usual);
+        let failed = lab.code(&mut second).unwrap_err();
+        assert!(failed.to_string().contains("already a host named nas"), "{failed}");
+        assert_eq!(lab.server.script().received.last().unwrap().1, serde_json::json!([8]));
+        assert!(NEW_KEY.starts_with("8-"));
+        assert_eq!(lab.keyring.token(&lab.nas("nas")).as_deref(), Some(stand_in::KEY));
+        assert!(lab.monitor.store.certificate("nas").unwrap().is_some());
+        assert_eq!(lab.monitor.hosts().len(), 1);
+      }
+
+      #[test]
+      fn it_ends_when_it_is_cancelled() {
+        // While TrueNAS keeps Mako waiting.
+        let lab = Lab::new(NEWEST, false);
+        lab.server.on("auth.login_ex", |_| Answer::Silence);
+        let cancel = Cancel::default();
+        std::thread::scope(|scope| {
+          let sign_in = scope.spawn(|| {
+            let password = Zeroizing::new(PASSWORD.into());
+            lab
+              .monitor
+              .sign_in(None, lab.nas("nas"), OWNER, password, cancel.clone())
+          });
+          wait("no call", || lab.server.calls("auth.login_ex") == 1);
+          // Other changes do not wait for the sign-in.
+          let pi = Host::new("pi", "127.0.0.1:1", SourceType::Ssh).unwrap();
+          lab.monitor.add_host(pi, "").unwrap();
+          cancel.cancel();
+          let failed = sign_in.join().unwrap().unwrap_err();
+          assert!(matches!(&*failed.cause, Cause::Cancelled), "{failed}");
+          assert_eq!(failed.left, None);
+        });
+        assert_eq!(lab.server.calls("api_key.create"), 0);
+
+        // While TrueNAS makes the key.
+        for is_lost in [false, true] {
+          let lab = Lab::new(NEWEST, false);
+          let cancel = Cancel::default();
+          let canceller = cancel.clone();
+          lab.server.on("api_key.create", move |_| {
+            canceller.cancel();
+            if is_lost { Answer::HangUp } else { Answer::Usual }
+          });
+          let password = Zeroizing::new(PASSWORD.into());
+          let failed = lab
+            .monitor
+            .sign_in(None, lab.nas("nas"), OWNER, password, cancel)
+            .unwrap_err();
+          assert_eq!(lab.server.calls("api_key.delete"), usize::from(!is_lost));
+          assert_eq!(is_left(&failed), is_lost);
+          if let Some(LeftKey {
+            address, ..
+          }) = failed.left
+          {
+            assert_eq!(address, lab.server.address);
+          }
+          assert!(lab.monitor.hosts().is_empty());
+          assert!(lock(&lab.keyring.entries).is_empty());
         }
       }
     }
