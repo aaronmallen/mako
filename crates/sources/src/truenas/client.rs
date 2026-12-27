@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tokio::{net::TcpStream, time::timeout};
 use tokio_tungstenite::{
   MaybeTlsStream, WebSocketStream,
-  tungstenite::{self, Message},
+  tungstenite::{self, Message, http::StatusCode},
 };
 use url::Url;
 
@@ -48,9 +48,11 @@ impl Client {
           };
           return Ok((client, version));
         }
-        Err(tungstenite::Error::Http(response)) => {
-          log::debug!("TrueNAS answered {} for {version}", response.status());
+        Err(tungstenite::Error::Http(response)) if response.status() == StatusCode::NOT_FOUND => {
+          log::debug!("TrueNAS has no {version}");
         }
+        // Any other answer may pass, so it says nothing about the version.
+        Err(tungstenite::Error::Http(response)) => return Err(Error::Status(response.status())),
         Err(error) => return Err(verifier.explain(error.into())),
       }
     }

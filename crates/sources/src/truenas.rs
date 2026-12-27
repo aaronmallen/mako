@@ -209,6 +209,7 @@ mod tests {
   use mako_config::SourceType;
   use mako_model::{AppState, DiskUse};
   use tokio::{sync::mpsc, time::timeout};
+  use tokio_tungstenite::tungstenite::http::StatusCode;
   use zeroize::Zeroizing;
 
   use super::{
@@ -284,6 +285,36 @@ mod tests {
       assert_eq!(apps[0].update().as_deref(), Some("0.9.1"));
       assert!(apps[1].action_required());
       assert_eq!(nas.calls("auth.login_with_api_key"), 1);
+    }
+
+    #[tokio::test]
+    async fn it_tries_the_older_api_only_when_the_newest_is_not_there() {
+      let nas = StandIn::start(OLDER).await;
+      for status in [401, 403, 500, 502, 503] {
+        let status = StatusCode::from_u16(status).unwrap();
+        nas.script().versions.insert(NEWEST, status);
+        let events = collect(&nas.address, None).await;
+        let [
+          Event::Disconnected {
+            reason,
+            retrying: true,
+          },
+        ] = &events[..]
+        else {
+          panic!("{events:?}");
+        };
+        assert!(reason.contains(status.as_str()), "{reason}");
+      }
+      assert_eq!(nas.script().paths, vec![format!("/api/{NEWEST}"); 5]);
+      assert!(nas.script().received.is_empty());
+      nas.script().versions.insert(NEWEST, StatusCode::OK);
+      let events = collect(&nas.address, None).await;
+      assert!(matches!(&events[1], Event::Connected(detail) if detail == "API v27.0.0"));
+      nas.script().versions.clear();
+      let events = collect(&nas.address, None).await;
+      assert!(
+        matches!(&events[0], Event::Disconnected { reason, .. } if reason.contains("does not serve the TrueNAS API"))
+      );
     }
 
     #[tokio::test]

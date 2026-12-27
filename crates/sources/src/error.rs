@@ -1,4 +1,4 @@
-use tokio_tungstenite::tungstenite;
+use tokio_tungstenite::tungstenite::{self, http::StatusCode};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -26,6 +26,8 @@ pub enum Error {
   Rpc { code: i64, method: String },
   #[error("{0}")]
   Ssh(String),
+  #[error("TrueNAS answered {0}")]
+  Status(StatusCode),
   #[error("the host stopped answering")]
   Timeout(#[from] tokio::time::error::Elapsed),
   #[error("{0}")]
