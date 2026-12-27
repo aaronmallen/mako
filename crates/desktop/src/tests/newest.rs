@@ -20,8 +20,8 @@ impl Lab {
   }
 
   fn open(releases: Releases) -> Self {
-    // A path that no update can replace, and a build with no key.
-    let updater = Updater::custom(releases.manifest(), "", "");
+    // A build with no key, so nothing installs. Windows checks only for a program that is in a folder.
+    let updater = Updater::custom(releases.manifest(), "", "folder/mako");
     let stage = Stage::with_updates(size(px(1360.0), px(2400.0)), Vec::new(), Updates::with(updater));
     let mut lab = Self {
       releases,
