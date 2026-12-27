@@ -11,9 +11,6 @@ runs:
       with:
         cache: false
         github_token: ""
-    - if: inputs.target != ''
-      shell: bash
-      run: rustup target add ${{ inputs.target }}
     - if: runner.os == 'Linux'
       shell: bash
       run: bash scripts/ci/linux-libraries "${{ inputs.target }}"

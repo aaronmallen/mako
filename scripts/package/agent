@@ -7,6 +7,8 @@ set -eu
 
 target="${usage_target:?}"
 
+# Only here is it sure to go to the toolchain that builds.
+rustup target add "$target"
 cargo build --release --locked --package mako-agent --target "$target"
 
 package_id=$(cargo pkgid --package mako-agent)
