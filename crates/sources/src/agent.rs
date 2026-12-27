@@ -3,7 +3,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use mako_config::Host;
 use mako_model::{Request, Response, Token};
-use tokio::{net::TcpStream, time::timeout};
+use tokio::{net::TcpStream, sync::mpsc, time::timeout};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
 use crate::{
@@ -43,13 +43,13 @@ pub async fn run(host: &Host, token: Option<&String>, reporter: &mut Reporter) -
     },
   )
   .await?;
-  let (interval_ms, behind, version) = match receive(&mut socket).await? {
+  let (interval_ms, behind, orders, version) = match receive(&mut socket).await? {
     Response::Welcome {
       interval_ms,
       now,
+      orders,
       version,
-      ..
-    } => (interval_ms, clock_gap(mako_model::now() - now), version),
+    } => (interval_ms, clock_gap(mako_model::now() - now), orders, version),
     Response::Refused => return Err(Error::OldAgent),
     _ => return Err(Error::Protocol("the agent did not greet Mako".into())),
   };
@@ -58,16 +58,30 @@ pub async fn run(host: &Host, token: Option<&String>, reporter: &mut Reporter) -
     &mut socket,
     &Request::Stream {
       since,
-      updates: false,
+      updates: true,
     },
   )
   .await?;
+  let (order, mut ordered) = mpsc::unbounded_channel();
+  reporter.send(Event::Agent {
+    order: order.clone(),
+    orders,
+    version: version.clone(),
+  });
   reporter.send(Event::Connected(format!(
     "agent {version} · pushes every {}s",
     interval_ms as f64 / 1000.0
   )));
   loop {
-    match receive(&mut socket).await? {
+    let response = tokio::select! {
+      response = receive(&mut socket) => response?,
+      // `order` lives as long as this loop, so there is always something to wait for.
+      _ = ordered.recv() => {
+        send(&mut socket, &Request::Update).await?;
+        continue;
+      }
+    };
+    match response {
       Response::History {
         readings,
       } => reporter.send(Event::History(
@@ -85,7 +99,7 @@ pub async fn run(host: &Host, token: Option<&String>, reporter: &mut Reporter) -
         let at = snapshot.at() + behind;
         reporter.send(Event::Snapshot(Box::new(snapshot.with_at(at))));
       }
-      Response::Update(_) => {}
+      Response::Update(update) => reporter.send(Event::Update(update)),
       Response::Refused
       | Response::Welcome {
         ..
@@ -116,6 +130,189 @@ async fn send(socket: &mut Socket, request: &Request) -> Result<(), Error> {
   let text = serde_json::to_string(request)?;
   timeout(Duration::from_secs(15), socket.send(Message::text(text))).await??;
   Ok(())
+}
+
+/// An agent for tests, which says what a test tells it to.
+#[cfg(any(test, feature = "stand-in"))]
+pub mod stand_in {
+  use std::sync::{Arc, Mutex, MutexGuard};
+
+  use mako_model::{Snapshot, Update, UpdateOrders, UpdateState};
+  use tokio::{net::TcpListener, sync::broadcast, task::JoinHandle};
+
+  use super::*;
+  use crate::truenas::stand_in::{Certificate, acceptor};
+
+  type Client = WebSocketStream<tokio_rustls::server::TlsStream<TcpStream>>;
+
+  pub struct Script {
+    /// What it says that it does with an order. An agent at 26.12.1 says nothing.
+    pub answer: Option<UpdateOrders>,
+    /// Whether it ends each new connection at once.
+    pub is_away: bool,
+    /// How many orders came.
+    pub orders: usize,
+    /// What an agent at 26.12.1 asks for.
+    pub secret: Option<String>,
+    pub version: String,
+    update: Update,
+  }
+
+  pub struct StandIn {
+    pub address: String,
+    script: Arc<Mutex<Script>>,
+    /// An update to tell, or nothing to end every connection.
+    tell: broadcast::Sender<Option<Update>>,
+    task: JoinHandle<()>,
+  }
+
+  impl StandIn {
+    pub async fn start(version: &str, answer: Option<UpdateOrders>) -> Self {
+      let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+      let address = listener.local_addr().unwrap().to_string();
+      let script = Arc::new(Mutex::new(Script {
+        answer,
+        is_away: false,
+        orders: 0,
+        secret: None,
+        update: Update::default(),
+        version: version.to_owned(),
+      }));
+      let (shared, tell) = (script.clone(), broadcast::channel(16).0);
+      let teller = tell.clone();
+      let task = tokio::spawn(async move {
+        let acceptor = acceptor(&Certificate::self_signed());
+        while let Ok((stream, _)) = listener.accept().await {
+          if shared.lock().unwrap().is_away {
+            continue;
+          }
+          let (acceptor, script, told) = (acceptor.clone(), shared.clone(), teller.subscribe());
+          tokio::spawn(async move {
+            let stream = acceptor.accept(stream).await.ok()?;
+            let socket = tokio_tungstenite::accept_async(stream).await.ok()?;
+            talk(socket, &script, told).await
+          });
+        }
+      });
+      Self {
+        address,
+        script,
+        tell,
+        task,
+      }
+    }
+
+    /// Ends every connection.
+    pub fn hang_up(&self) {
+      let _ = self.tell.send(None);
+    }
+
+    /// Ends every connection and takes no new one.
+    pub fn leave(&self) {
+      self.script().is_away = true;
+      self.hang_up();
+    }
+
+    /// Takes connections again as another version, which has not tried to update yet.
+    pub fn return_as(&self, version: &str) {
+      let mut script = self.script();
+      script.is_away = false;
+      script.update = Update::default();
+      version.clone_into(&mut script.version);
+    }
+
+    /// Tells every Mako about a try to update, and repeats it to each that connects later.
+    pub fn say(&self, attempt: u64, state: UpdateState) {
+      let update = Update {
+        attempt,
+        state,
+      };
+      self.script().update = update.clone();
+      let _ = self.tell.send(Some(update));
+    }
+
+    pub fn script(&self) -> MutexGuard<'_, Script> {
+      self.script.lock().unwrap()
+    }
+  }
+
+  impl Drop for StandIn {
+    fn drop(&mut self) {
+      self.task.abort();
+    }
+  }
+
+  async fn answer(socket: &mut Client, response: &Response) -> Option<()> {
+    let mut text = serde_json::to_value(response).unwrap();
+    if text["orders"].is_null() {
+      // An agent at 26.12.1 has no such word.
+      text.as_object_mut().unwrap().remove("orders");
+    }
+    socket.send(Message::text(text.to_string())).await.ok()
+  }
+
+  async fn hear(socket: &mut Client) -> Option<Request> {
+    let message = socket.next().await?.ok()?;
+    serde_json::from_str(message.to_text().ok()?).ok()
+  }
+
+  async fn talk(
+    mut socket: Client,
+    script: &Mutex<Script>,
+    mut told: broadcast::Receiver<Option<Update>>,
+  ) -> Option<()> {
+    let Request::Hello {
+      secret,
+    } = hear(&mut socket).await?
+    else {
+      return None;
+    };
+    let greeting = {
+      let script = script.lock().unwrap();
+      if script.secret.as_ref().is_some_and(|expected| *expected != secret) {
+        Response::Refused
+      } else {
+        Response::Welcome {
+          interval_ms: 1000,
+          now: mako_model::now(),
+          orders: script.answer,
+          version: script.version.clone(),
+        }
+      }
+    };
+    answer(&mut socket, &greeting).await?;
+    let Request::Stream {
+      updates, ..
+    } = hear(&mut socket).await?
+    else {
+      return None;
+    };
+    let update = {
+      let script = script.lock().unwrap();
+      (updates && script.answer.is_some()).then(|| script.update.clone())
+    };
+    let hears_updates = update.is_some();
+    if let Some(update) = update {
+      answer(&mut socket, &Response::Update(update)).await?;
+    }
+    let mut timer = tokio::time::interval(Duration::from_millis(100));
+    loop {
+      tokio::select! {
+        update = told.recv() => match update.ok()? {
+          Some(update) if hears_updates => answer(&mut socket, &Response::Update(update)).await?,
+          Some(_) => {}
+          None => return None,
+        },
+        request = hear(&mut socket) => if matches!(request?, Request::Update) {
+          script.lock().unwrap().orders += 1;
+        },
+        _ = timer.tick() => {
+          let snapshot = Box::new(Snapshot::default().with_at(mako_model::now()));
+          answer(&mut socket, &Response::Snapshot { snapshot }).await?;
+        }
+      }
+    }
+  }
 }
 
 #[cfg(test)]
@@ -161,7 +358,16 @@ mod tests {
       let error = run(&host, token.as_ref(), &mut Reporter::new(sender, None))
         .await
         .unwrap_err();
-      (error, receiver.recv().await)
+      while let Some(event) = receiver.recv().await {
+        let Event::Agent {
+          orders, ..
+        } = event
+        else {
+          return (error, Some(event));
+        };
+        assert_eq!(orders, None);
+      }
+      (error, None)
     }
 
     #[tokio::test]

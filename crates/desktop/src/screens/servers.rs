@@ -696,6 +696,7 @@ impl Mako {
         (since, palette.muted, reason.clone())
       }
       Status::Pending => ("Pending".to_owned(), palette.warn, host.detail().clone()),
+      Status::Restarting(_) => ("Restarting".to_owned(), palette.text, host.detail().clone()),
       Status::Stopped {
         ..
       } => ("Stopped".to_owned(), palette.warn, host.detail().clone()),

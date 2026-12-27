@@ -4518,6 +4518,7 @@ dependencies = [
  "mako-collector",
  "mako-config",
  "mako-model",
+ "mako-monitor",
  "mako-sources",
  "mako-stand-in",
  "mako-updater",

@@ -250,6 +250,7 @@ impl Mako {
         ("This host is offline", Some(reason.to_owned()))
       }
       Status::Offline(reason) => ("This host is offline", Some(reason.clone())),
+      Status::Restarting(_) => ("The agent is restarting", None),
       Status::Stopped {
         reason,
         stop,

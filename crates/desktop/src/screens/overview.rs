@@ -455,6 +455,7 @@ impl Mako {
           Stop::Other => "stopped".to_owned(),
           Stop::PlainHttp => "http:// address".to_owned(),
         },
+        (Status::Restarting(_), _) => "restarting".to_owned(),
         (_, Some(at)) => format!(
           "last seen {}",
           format::moment(at, self.captured_at, self.settings.clock())
@@ -704,6 +705,7 @@ impl Mako {
         },
       ) => "offline".to_owned(),
       (None, Status::Pending) => "pending".to_owned(),
+      (None, Status::Restarting(_)) => "restarting".to_owned(),
       (None, Status::Connected) => "n/a".to_owned(),
     };
     button(SharedString::from(format!("legend-{name}")), name.clone(), palette)

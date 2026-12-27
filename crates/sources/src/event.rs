@@ -1,4 +1,4 @@
-use mako_model::{Reading, Snapshot};
+use mako_model::{Reading, Snapshot, Update, UpdateOrders};
 use tokio::sync::mpsc::UnboundedSender;
 
 /// Why Mako stops talking to a host until the user changes something.
@@ -13,6 +13,14 @@ pub enum Stop {
 
 #[derive(Clone, Debug)]
 pub enum Event {
+  /// Comes before `Connected` when an agent greets Mako.
+  Agent {
+    /// Sends the order to update over this connection. It sends nothing once the connection has ended.
+    order: UnboundedSender<()>,
+    /// What the agent does with that order, or nothing from one at 26.12.1, which takes none.
+    orders: Option<UpdateOrders>,
+    version: String,
+  },
   /// Mako is about to send a key the old way to learn who owns it. The source waits until the listener has saved that
   /// and says so here, and sends nothing if the listener drops this instead.
   AskingKeyOwner(UnboundedSender<()>),
@@ -32,4 +40,6 @@ pub enum Event {
   KeyOwner(String),
   Snapshot(Box<Snapshot>),
   Trusted(String),
+  /// What the agent says about its newest try to update. It repeats the last of these to each new connection.
+  Update(Update),
 }

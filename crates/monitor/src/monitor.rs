@@ -4,7 +4,7 @@ use std::{
     Arc, Mutex, MutexGuard, TryLockError,
     atomic::{AtomicBool, Ordering},
   },
-  time::Duration,
+  time::{Duration, Instant},
 };
 
 use mako_config::{File, Gem, Host, Keyring, Panel, Settings, SystemKeyring};
@@ -74,7 +74,14 @@ impl Monitor {
   }
 
   pub fn hosts(&self) -> Vec<HostState> {
-    self.watches().iter().map(|watch| lock(&watch.state).clone()).collect()
+    let now = Instant::now();
+    let watches = self.watches();
+    let states = watches.iter().map(|watch| {
+      let mut state = lock(&watch.state);
+      state.settle(now);
+      state.clone()
+    });
+    states.collect()
   }
 
   /// Moves a host up or down the list that every screen follows.
@@ -163,6 +170,15 @@ impl Monitor {
   /// Trusts the certificate that the user saw, if the host still shows it, and connects again.
   pub fn trust_certificate(&self, name: &str, fingerprint: &str) -> Result<(), Error> {
     self.change(|| self.trust(name, fingerprint))
+  }
+
+  /// Tells the agent of a host to update, and returns whether it did. It sends nothing to a host that is not connected,
+  /// that takes no order or that updates already. `hosts` shows how it goes.
+  pub fn update_agent(&self, name: &str) -> bool {
+    let watches = self.watches();
+    let mut states = watches.iter().map(|watch| lock(&watch.state));
+    let state = states.find(|state| state.host().name() == name);
+    state.is_some_and(|mut state| state.order_update(Instant::now()))
   }
 
   pub fn update_settings(&self, change: impl FnOnce(Settings) -> Settings) -> Result<Settings, Error> {
@@ -352,7 +368,11 @@ impl Monitor {
       let collecting = self.collecting.load(Ordering::SeqCst);
       for watch in self.watches().iter_mut() {
         if collecting && watch.task.is_none() {
-          let host = lock(&watch.state).host().clone();
+          let host = {
+            let mut state = lock(&watch.state);
+            state.look_again(Instant::now());
+            state.host().clone()
+          };
           watch.task = Some(self.spawn(self.saved_host(host), watch.state.clone()));
         } else if !collecting {
           self.stop(watch.task.take());
@@ -471,7 +491,11 @@ impl Monitor {
               }
               Ok(())
             }
-            Event::Connected(_) => Ok(()),
+            Event::Agent {
+              ..
+            }
+            | Event::Connected(_)
+            | Event::Update(_) => Ok(()),
             Event::CertificateChanged {
               ..
             }
@@ -1957,6 +1981,275 @@ mod tests {
         monitor.add_host(host("nas"), "").unwrap();
         monitor.edit_host("nas", host("box"), "").unwrap();
         assert!(monitor.watches().iter().all(|watch| watch.task.is_none()));
+      }
+    }
+
+    mod update_agent {
+      use mako_model::{UpdateOrders, UpdateState};
+      use mako_sources::agent_stand_in::StandIn as Agent;
+      use pretty_assertions::assert_eq;
+
+      use super::{key_owner::wait, *};
+      use crate::AgentUpdate;
+
+      const OLD: &str = "26.12.2";
+      const NEW: &str = "26.12.3";
+
+      struct Lab {
+        agent: Agent,
+        monitor: Monitor,
+        _folder: tempfile::TempDir,
+        _runtime: Runtime,
+      }
+
+      impl Lab {
+        /// Connects to an agent at `OLD` that does this with an order.
+        fn new(answer: Option<UpdateOrders>) -> Self {
+          let runtime = Runtime::new().unwrap();
+          let folder = tempfile::tempdir().unwrap();
+          let lab = Self {
+            agent: runtime.block_on(Agent::start(OLD, answer)),
+            monitor: open(&folder),
+            _folder: folder,
+            _runtime: runtime,
+          };
+          lab.monitor.add_host(lab.host("box"), "").unwrap();
+          lab.connected();
+          lab
+        }
+
+        fn connected(&self) {
+          wait("no connection", || {
+            let host = &self.monitor.hosts()[0];
+            host.is_online() && host.snapshot().is_some()
+          });
+        }
+
+        fn host(&self, name: &str) -> Host {
+          Host::new(name, &self.agent.address, SourceType::Agent).unwrap()
+        }
+
+        /// Sends the order and waits until the agent has it.
+        fn order(&self, count: usize) {
+          assert!(self.monitor.update_agent("box"));
+          wait("no order", || self.agent.script().orders == count);
+        }
+
+        fn until(&self, update: &AgentUpdate) {
+          wait(&format!("never {update:?}"), || self.update().as_ref() == Some(update));
+        }
+
+        fn update(&self) -> Option<AgentUpdate> {
+          self.monitor.hosts()[0]
+            .agent()
+            .as_ref()
+            .map(|agent| agent.update().clone())
+        }
+
+        fn version(&self) -> Option<String> {
+          self.monitor.hosts()[0]
+            .agent()
+            .as_ref()
+            .map(|agent| agent.version().clone())
+        }
+      }
+
+      fn failed(reason: &str) -> UpdateState {
+        UpdateState::Failed(reason.into())
+      }
+
+      #[test]
+      fn it_follows_an_update_through_the_restart_in_every_mako() {
+        let lab = Lab::new(Some(UpdateOrders::Accepted));
+        let folder = tempfile::tempdir().unwrap();
+        let other = open(&folder);
+        other.add_host(lab.host("other"), "").unwrap();
+        wait("no connection", || other.hosts()[0].is_online());
+        let others = || other.hosts()[0].agent().as_ref().unwrap().update().clone();
+        // Two presses at once.
+        let sent = std::thread::scope(|scope| {
+          let presses = [(); 2].map(|()| scope.spawn(|| lab.monitor.update_agent("box")));
+          presses.map(|press| press.join().unwrap())
+        });
+        assert_eq!(sent.iter().filter(|is_sent| **is_sent).count(), 1);
+        assert_eq!(lab.update(), Some(AgentUpdate::Sent));
+        lab.agent.say(1, UpdateState::Installing);
+        lab.until(&AgentUpdate::Installing);
+        wait("the other Mako sees nothing", || others() == AgentUpdate::Installing);
+        assert!(!lab.monitor.update_agent("box") && !other.update_agent("other"));
+        lab.agent.leave();
+        lab.until(&AgentUpdate::Restarting);
+        wait("the other Mako sees no restart", || others() == AgentUpdate::Restarting);
+        assert!(matches!(lab.monitor.hosts()[0].status(), Status::Restarting(_)));
+        assert!(!lab.monitor.update_agent("box"));
+        lab.agent.return_as(NEW);
+        lab.until(&AgentUpdate::None);
+        assert_eq!(lab.version().as_deref(), Some(NEW));
+        assert_eq!(lab.agent.script().orders, 1);
+      }
+
+      #[test]
+      fn it_shows_each_result_and_takes_a_new_order_after_it() {
+        let lab = Lab::new(Some(UpdateOrders::Accepted));
+        lab.agent.say(1, failed("no space"));
+        lab.until(&AgentUpdate::Failed("no space".into()));
+        lab.order(1);
+        // The old failure is no answer to this order.
+        assert_eq!(lab.update(), Some(AgentUpdate::Sent));
+        lab.agent.say(2, failed("no space"));
+        lab.until(&AgentUpdate::Failed("no space".into()));
+        lab.order(2);
+        lab.agent.say(3, UpdateState::Installing);
+        lab.agent.say(3, UpdateState::Newest);
+        lab.until(&AgentUpdate::Newest);
+        lab.order(3);
+      }
+
+      #[test]
+      fn it_has_no_answer_when_the_connection_breaks_first() {
+        let lab = Lab::new(Some(UpdateOrders::Accepted));
+        lab.agent.say(1, failed("no space"));
+        lab.until(&AgentUpdate::Failed("no space".into()));
+        lab.order(1);
+        lab.agent.hang_up();
+        lab.until(&AgentUpdate::NoAnswer);
+        // The agent repeats the old failure to the new connection, and gets no order there.
+        lab.connected();
+        assert_eq!(lab.update(), Some(AgentUpdate::NoAnswer));
+        assert_eq!(lab.agent.script().orders, 1);
+        lab.agent.leave();
+        wait("still online", || !lab.monitor.hosts()[0].is_online());
+        lab.agent.say(2, failed("no space"));
+        lab.agent.script().is_away = false;
+        lab.until(&AgentUpdate::Failed("no space".into()));
+      }
+
+      #[test]
+      fn it_believes_an_agent_that_is_back_with_the_same_version() {
+        let lab = Lab::new(Some(UpdateOrders::Accepted));
+        lab.agent.say(1, UpdateState::Installing);
+        lab.until(&AgentUpdate::Installing);
+        lab.agent.hang_up();
+        lab.until(&AgentUpdate::Restarting);
+        lab.until(&AgentUpdate::Installing);
+        lab.agent.leave();
+        lab.until(&AgentUpdate::Restarting);
+        lab.agent.say(1, failed("no space"));
+        lab.agent.script().is_away = false;
+        lab.until(&AgentUpdate::Failed("no space".into()));
+        assert!(lab.monitor.hosts()[0].is_online());
+      }
+
+      #[test]
+      fn it_sends_nothing_where_no_order_belongs() {
+        for answer in [None, Some(UpdateOrders::Off), Some(UpdateOrders::Impossible)] {
+          let lab = Lab::new(answer);
+          let hosts = lab.monitor.hosts();
+          assert_eq!(hosts[0].agent().as_ref().unwrap().orders(), answer);
+          assert_eq!(lab.version().as_deref(), Some(OLD));
+          assert!(!lab.monitor.update_agent("box") && !lab.monitor.update_agent("nobody"));
+        }
+        let lab = Lab::new(Some(UpdateOrders::Accepted));
+        let pi = Host::new("pi", "127.0.0.1:1", SourceType::Ssh).unwrap();
+        lab.monitor.add_host(pi, "").unwrap();
+        assert!(!lab.monitor.update_agent("pi"));
+        assert!(lab.monitor.hosts()[1].agent().is_none());
+        lab.agent.leave();
+        wait("still online", || !lab.monitor.hosts()[0].is_online());
+        assert!(!lab.monitor.update_agent("box"));
+        assert_eq!(lab.agent.script().orders, 0);
+      }
+
+      #[test]
+      fn it_forgets_an_update_when_the_host_is_another_one() {
+        for state in [AgentUpdate::Sent, AgentUpdate::Restarting] {
+          let lab = Lab::new(Some(UpdateOrders::Accepted));
+          let begin = |name: &str| {
+            lab.agent.script().is_away = false;
+            wait("no connection", || lab.monitor.hosts()[0].is_online());
+            if state == AgentUpdate::Sent {
+              assert!(lab.monitor.update_agent(name));
+            } else {
+              lab.agent.say(1, UpdateState::Installing);
+              lab.until(&AgentUpdate::Installing);
+              lab.agent.leave();
+            }
+            lab.until(&state);
+          };
+          let unreachable = |name| Host::new(name, "127.0.0.1:1", SourceType::Agent).unwrap();
+          begin("box");
+          lab.agent.leave();
+          lab.monitor.edit_host("box", lab.host("new"), "").unwrap();
+          assert_eq!(lab.update(), None);
+          begin("new");
+          lab.monitor.edit_host("new", unreachable("new"), "").unwrap();
+          assert_eq!(lab.update(), None);
+          lab.monitor.remove_host("new").unwrap();
+          lab.monitor.add_host(unreachable("new"), "").unwrap();
+          assert_eq!(lab.update(), None);
+        }
+      }
+
+      #[test]
+      fn it_leaves_no_host_in_the_middle_of_an_update_after_a_pause() {
+        for state in [AgentUpdate::Sent, AgentUpdate::Installing, AgentUpdate::Restarting] {
+          for is_done in [false, true] {
+            let lab = Lab::new(Some(UpdateOrders::Accepted));
+            if state == AgentUpdate::Sent {
+              lab.order(1);
+            } else {
+              lab.agent.say(1, UpdateState::Installing);
+              lab.until(&AgentUpdate::Installing);
+            }
+            if state == AgentUpdate::Restarting {
+              lab.agent.leave();
+            }
+            lab.until(&state);
+            lab.monitor.set_collecting(false);
+            lab.agent.return_as(if is_done { NEW } else { OLD });
+            lab.monitor.set_collecting(true);
+            let expected = if state == AgentUpdate::Sent && !is_done {
+              AgentUpdate::NoAnswer
+            } else {
+              AgentUpdate::None
+            };
+            lab.until(&expected);
+            lab.connected();
+            assert_eq!(lab.update(), Some(expected));
+          }
+        }
+      }
+
+      #[test]
+      fn it_does_not_count_a_pause_as_time_that_an_agent_was_gone() {
+        let lab = Lab::new(Some(UpdateOrders::Accepted));
+        lab.agent.say(1, UpdateState::Installing);
+        lab.until(&AgentUpdate::Installing);
+        lab.agent.leave();
+        lab.until(&AgentUpdate::Restarting);
+        lab.monitor.set_collecting(false);
+        if let Some(agent) = &mut lock(&lab.monitor.watches()[0].state).agent {
+          agent.since -= Duration::from_secs(600);
+        }
+        lab.monitor.set_collecting(true);
+        assert_eq!(lab.update(), Some(AgentUpdate::Restarting));
+      }
+
+      #[test]
+      fn it_reads_an_agent_at_the_first_release_and_connects_once_that_is_updated() {
+        let lab = Lab::new(None);
+        lab.agent.leave();
+        lab.agent.script().secret = Some("secret".into());
+        lab.agent.script().is_away = false;
+        wait("not refused", || match lab.monitor.hosts()[0].status() {
+          Status::Offline(reason) => reason.contains("mako-agent update"),
+          _ => false,
+        });
+        lab.agent.script().secret = None;
+        lab.agent.script().answer = Some(UpdateOrders::Accepted);
+        lab.agent.return_as(NEW);
+        wait("no new version", || lab.version().as_deref() == Some(NEW));
+        assert!(lab.monitor.hosts()[0].is_online());
       }
     }
   }

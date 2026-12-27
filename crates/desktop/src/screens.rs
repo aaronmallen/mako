@@ -36,6 +36,7 @@ impl Mako {
       } => badge(format!("{source} · offline"), muted),
       Status::Connected => badge(source.to_string(), palette.source(source)),
       Status::Pending => badge(format!("{source} · pending"), muted),
+      Status::Restarting(_) => badge(format!("{source} · restarting"), muted),
     }
   }
 }

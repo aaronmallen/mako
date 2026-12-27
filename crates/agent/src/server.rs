@@ -271,6 +271,10 @@ mod tests {
 
       /// Runs an agent as `main` does. Whatever it still has to say when it ends is lost.
       fn start_with(answer: UpdateOrders, updater: Option<Updater>) -> Self {
+        Self::start_at("127.0.0.1:0".parse().unwrap(), answer, updater)
+      }
+
+      fn start_at(address: SocketAddr, answer: UpdateOrders, updater: Option<Updater>) -> Self {
         let (tell, told) = std::sync::mpsc::channel();
         let (end, serving) = oneshot::channel();
         std::thread::spawn(move || {
@@ -278,7 +282,7 @@ mod tests {
           let program = runtime.block_on(async {
             let folder = tempfile::tempdir().unwrap();
             let identity = Identity::create(folder.path()).unwrap();
-            let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let listener = bind(address).unwrap();
             let samples = sampler::start(folder.path()).unwrap();
             let address = listener.local_addr().unwrap();
             tell
@@ -361,9 +365,15 @@ mod tests {
         let reading = Reading::default().with_at(second * 1000).with_cpu(Some(1.0));
         agent.samples.history.lock().unwrap().push(reading);
       }
-      let events = agent.events(None, 4).await;
+      let events = agent.events(None, 6).await;
       let [
+        Event::Agent {
+          orders: Some(UpdateOrders::Off),
+          version,
+          ..
+        },
         Event::Connected(detail),
+        Event::Update(_),
         Event::History(history),
         Event::Snapshot(first),
         Event::Snapshot(second),
@@ -371,6 +381,7 @@ mod tests {
       else {
         panic!("{events:?}");
       };
+      assert_eq!(version, Updater::VERSION);
       assert_eq!(
         detail,
         concat!("agent ", env!("CARGO_PKG_VERSION"), " · pushes every 1s")
@@ -387,9 +398,9 @@ mod tests {
       // From before the agent was installed again, so its certificate is another one too.
       let stale = Token::new([9; 32], b"another certificate");
       let (known, other, none) = tokio::join!(
-        agent.events(Some(agent.token.to_string()), 4),
-        agent.events(Some(stale.to_string()), 4),
-        agent.events(None, 4)
+        agent.events(Some(agent.token.to_string()), 6),
+        agent.events(Some(stale.to_string()), 6),
+        agent.events(None, 6)
       );
       for events in [known, other, none] {
         assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
@@ -480,6 +491,7 @@ mod tests {
     /// The programs in these releases are shell scripts.
     #[cfg(unix)]
     mod orders {
+      use mako_monitor::{AgentUpdate, Monitor};
       use mako_stand_in::{Fault, Releases};
       use pretty_assertions::assert_eq;
 
@@ -625,6 +637,80 @@ mod tests {
         }
         // The three with a wrong signature.
         assert_eq!(lab.releases.downloads(), 3);
+      }
+
+      struct NoKeyring;
+
+      impl mako_config::Keyring for NoKeyring {
+        fn delete(&self, _: &Host) -> Result<(), mako_config::Error> {
+          Ok(())
+        }
+
+        fn load(&self, _: &Host) -> Result<Option<Zeroizing<String>>, mako_config::Error> {
+          Ok(None)
+        }
+
+        fn save(&self, _: &Host, _: &str) -> Result<(), mako_config::Error> {
+          Ok(())
+        }
+      }
+
+      #[test]
+      fn it_shows_two_makos_a_failure_and_then_an_update() {
+        let wait = |what: &str, is_done: &dyn Fn() -> bool| {
+          for _ in 0..1000 {
+            if is_done() {
+              return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+          }
+          panic!("{what}");
+        };
+        let lab = tokio::runtime::Runtime::new().unwrap().block_on(Lab::current());
+        let address = lab.agent.address;
+        let folder = tempfile::tempdir().unwrap();
+        let makos = ["one", "two"].map(|name| {
+          let file = |end: &str| Some(folder.path().join(format!("{name}.{end}")));
+          let mako = Monitor::open_with(file("toml"), file("db"), Arc::new(NoKeyring)).unwrap();
+          let host = Host::new("box", &address.to_string(), SourceType::Agent).unwrap();
+          mako.add_host(host, "").unwrap();
+          mako
+        });
+        let all = |update: &AgentUpdate| {
+          wait(&format!("never {update:?}"), &|| {
+            makos.iter().all(|mako| {
+              let hosts = mako.hosts();
+              hosts[0].agent().as_ref().is_some_and(|agent| agent.update() == update)
+            })
+          });
+        };
+        let are_online = || makos.iter().all(|mako| mako.hosts()[0].snapshot().is_some());
+        wait("not online", &are_online);
+        let agent = makos[0].hosts()[0].agent().clone().unwrap();
+        assert_eq!(agent.version(), Updater::VERSION);
+        assert_eq!(agent.orders(), Some(UpdateOrders::Accepted));
+
+        lab.releases.offer("99.9.9", NEW, Fault::None);
+        std::fs::remove_file(lab.folder.path().join("mako-agent")).unwrap();
+        assert!(makos[0].update_agent("box"));
+        all(&AgentUpdate::Failed("No such file or directory (os error 2)".into()));
+
+        std::fs::write(lab.folder.path().join("mako-agent"), "the old version").unwrap();
+        std::fs::set_permissions(
+          lab.folder.path().join("mako-agent"),
+          std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        lab.releases.hold();
+        // The other one tries again.
+        assert!(makos[1].update_agent("box"));
+        all(&AgentUpdate::Installing);
+        lab.releases.let_go();
+        all(&AgentUpdate::Restarting);
+        lab.agent.serving.blocking_recv().unwrap();
+        let _next = Agent::start_at(address, UpdateOrders::Accepted, None);
+        wait("not online again", &are_online);
+        all(&AgentUpdate::None);
       }
 
       /// Mako 26.12.1 ends the connection over a message that it does not know.

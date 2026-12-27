@@ -1,23 +1,98 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+  collections::{BTreeMap, VecDeque},
+  time::{Duration, Instant},
+};
 
 use getset::{CopyGetters, Getters};
 use mako_config::{Host, SourceType};
-use mako_model::{Interface, Reading, Snapshot};
+use mako_model::{Interface, Reading, Snapshot, Update, UpdateOrders, UpdateState};
 use mako_sources::{Event, Stop};
+use tokio::sync::mpsc::UnboundedSender;
 
 pub const LIVE_WINDOW_MS: i64 = 120_000;
 
 /// Counts a rate for at most this long, so a gap does not add traffic nobody measured.
 const LONGEST_STEP_MS: i64 = 15_000;
 
+/// How long an agent may take to confirm an order.
+const ANSWER_PATIENCE: Duration = Duration::from_secs(10);
+/// How long an agent may be gone while it restarts.
+const RESTART_PATIENCE: Duration = Duration::from_secs(120);
+
+/// What Mako knows about the agent of a host, also while that agent is away.
+#[derive(Clone, CopyGetters, Debug, Getters)]
+pub struct Agent {
+  /// The last thing it said about an update. It says that again to each new connection.
+  heard: Option<Update>,
+  order: UnboundedSender<()>,
+  /// What it does with the order to update, or nothing when it is at 26.12.1 and takes none.
+  #[getset(get_copy = "pub")]
+  orders: Option<UpdateOrders>,
+  /// When it was told to update, or went away to restart.
+  pub(crate) since: Instant,
+  #[getset(get = "pub")]
+  update: AgentUpdate,
+  #[getset(get = "pub")]
+  version: String,
+}
+
+impl Agent {
+  /// Whether an update runs, as far as Mako knows.
+  pub const fn is_updating(&self) -> bool {
+    matches!(
+      self.update,
+      AgentUpdate::Installing | AgentUpdate::Restarting | AgentUpdate::Sent
+    )
+  }
+
+  /// Takes in what the agent says. `is_first` is set for the first words on a connection, which can be old.
+  fn hear(&mut self, update: &Update, is_first: bool) {
+    let is_known = self.heard.as_ref() == Some(update);
+    self.heard = Some(update.clone());
+    if is_first && is_known && self.update == AgentUpdate::NoAnswer {
+      return;
+    }
+    self.update = match &update.state {
+      UpdateState::Failed(reason) => AgentUpdate::Failed(reason.clone()),
+      UpdateState::Installing => AgentUpdate::Installing,
+      // Another release may be out since then.
+      UpdateState::Newest if !is_first || self.update == AgentUpdate::NoAnswer => AgentUpdate::Newest,
+      UpdateState::Idle | UpdateState::Newest => AgentUpdate::None,
+    };
+  }
+}
+
+/// How the update of an agent goes, as Mako sees it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AgentUpdate {
+  /// The reason, as the agent gave it.
+  Failed(String),
+  Installing,
+  /// The agent found nothing newer.
+  Newest,
+  /// The agent did not confirm the order. It may still have taken it.
+  NoAnswer,
+  None,
+  /// The agent went away to restart and is still gone.
+  NotBack,
+  Restarting,
+  /// The order is on its way.
+  Sent,
+}
+
 #[derive(Clone, CopyGetters, Debug, Getters)]
 pub struct HostState {
+  /// Absent until an agent greets Mako, and for every other source.
+  #[getset(get = "pub")]
+  pub(crate) agent: Option<Agent>,
   #[getset(get = "pub")]
   detail: String,
   #[getset(get = "pub")]
   pub(crate) host: Host,
   #[getset(get_copy = "pub")]
   last_seen: Option<i64>,
+  /// Whether this connection has not yet said anything about an update.
+  is_update_awaited: bool,
   #[getset(get = "pub")]
   live: VecDeque<Reading>,
   #[getset(get = "pub")]
@@ -33,11 +108,13 @@ pub struct HostState {
 impl HostState {
   pub fn new(host: Host, last_seen: Option<i64>, recent: Vec<Reading>) -> Self {
     Self {
+      agent: None,
       detail: match host.source() {
         SourceType::Local => "waiting for first reading".into(),
         SourceType::Agent | SourceType::Ssh | SourceType::TrueNas => "waiting for first contact".into(),
       },
       host,
+      is_update_awaited: false,
       last_seen,
       live: recent.into(),
       snapshot: None,
@@ -48,7 +125,16 @@ impl HostState {
   }
 
   pub fn apply(&mut self, event: &Event) {
+    self.apply_at(event, Instant::now());
+  }
+
+  fn apply_at(&mut self, event: &Event, now: Instant) {
     match event {
+      Event::Agent {
+        order,
+        orders,
+        version,
+      } => self.greet(order, *orders, version, now),
       Event::CertificateChanged {
         known,
         presented,
@@ -68,13 +154,28 @@ impl HostState {
         stop,
       } => {
         self.snapshot = None;
+        let is_restarting = self.agent.as_mut().is_some_and(|agent| {
+          agent.update = match std::mem::replace(&mut agent.update, AgentUpdate::None) {
+            AgentUpdate::Installing => {
+              agent.since = now;
+              AgentUpdate::Restarting
+            }
+            AgentUpdate::Sent => AgentUpdate::NoAnswer,
+            update @ (AgentUpdate::NoAnswer | AgentUpdate::NotBack | AgentUpdate::Restarting) => update,
+            // The agent says this again when it is back.
+            AgentUpdate::Failed(_) | AgentUpdate::Newest | AgentUpdate::None => AgentUpdate::None,
+          };
+          agent.update == AgentUpdate::Restarting
+        });
         self.status = match *stop {
           Some(stop) => Status::Stopped {
             reason: reason.clone(),
             stop,
           },
+          None if is_restarting => Status::Restarting(reason.clone()),
           None => Status::Offline(reason.clone()),
         };
+        self.settle(now);
       }
       Event::History(readings) => {
         let oldest = mako_model::now() - LIVE_WINDOW_MS;
@@ -85,12 +186,61 @@ impl HostState {
       }
       Event::Snapshot(snapshot) => self.record(snapshot),
       Event::KeyOwner(owner) => self.host = self.host.clone().with_key_owner(Some(owner.clone())),
+      Event::Update(update) => {
+        let is_first = std::mem::take(&mut self.is_update_awaited);
+        if let Some(agent) = &mut self.agent {
+          agent.hear(update, is_first);
+        }
+      }
       Event::AskingKeyOwner(_) | Event::Trusted(_) => {}
     }
   }
 
   pub fn is_online(&self) -> bool {
     self.status == Status::Connected
+  }
+
+  /// Gives an agent that restarts its whole time again, once Mako looks at hosts after a pause.
+  pub(crate) fn look_again(&mut self, now: Instant) {
+    if let Some(agent) = &mut self.agent
+      && agent.update == AgentUpdate::Restarting
+    {
+      agent.since = now;
+    }
+  }
+
+  /// Sends the order to update, if this host can take it now, and returns whether it did.
+  pub(crate) fn order_update(&mut self, now: Instant) -> bool {
+    self.settle(now);
+    let is_online = self.is_online();
+    let Some(agent) = &mut self.agent else {
+      return false;
+    };
+    let can_send = is_online && agent.orders == Some(UpdateOrders::Accepted) && !agent.is_updating();
+    if !can_send || agent.order.send(()).is_err() {
+      return false;
+    }
+    agent.since = now;
+    agent.update = AgentUpdate::Sent;
+    true
+  }
+
+  /// Gives up on what took too long.
+  pub(crate) fn settle(&mut self, now: Instant) {
+    let Some(agent) = &mut self.agent else {
+      return;
+    };
+    let waited = now.saturating_duration_since(agent.since);
+    match agent.update {
+      AgentUpdate::Restarting if waited >= RESTART_PATIENCE => {
+        agent.update = AgentUpdate::NotBack;
+        if let Status::Restarting(reason) = &self.status {
+          self.status = Status::Offline(reason.clone());
+        }
+      }
+      AgentUpdate::Sent if waited >= ANSWER_PATIENCE => agent.update = AgentUpdate::NoAnswer,
+      _ => {}
+    }
   }
 
   /// Why Mako does not try this host again, if it does not.
@@ -101,6 +251,28 @@ impl HostState {
       } => Some(stop),
       _ => None,
     }
+  }
+
+  fn greet(&mut self, order: &UnboundedSender<()>, orders: Option<UpdateOrders>, version: &str, now: Instant) {
+    let before = self.agent.take().filter(|before| {
+      // Another version is a new start. So is one that never says how an update goes.
+      before.version == version && orders.is_some()
+    });
+    self.is_update_awaited = true;
+    self.agent = Some(Agent {
+      heard: before.as_ref().and_then(|before| before.heard.clone()),
+      order: order.clone(),
+      orders,
+      since: before.as_ref().map_or(now, |before| before.since),
+      update: match before.map(|before| before.update) {
+        // The order was for the connection before this one.
+        Some(AgentUpdate::Sent) => AgentUpdate::NoAnswer,
+        // The agent says next where it is.
+        Some(update) => update,
+        None => AgentUpdate::None,
+      },
+      version: version.to_owned(),
+    });
   }
 
   fn record(&mut self, snapshot: &Snapshot) {
@@ -143,6 +315,8 @@ pub enum Status {
   Connected,
   Offline(String),
   Pending,
+  /// The agent went away to start its new version.
+  Restarting(String),
   /// Mako does not try this host again until the user changes something.
   Stopped {
     reason: String,
@@ -231,6 +405,99 @@ mod tests {
         assert_eq!(state.last_seen(), Some(1000));
         assert!(state.snapshot().is_none());
         assert_eq!(state.live().len(), 1);
+      }
+    }
+
+    mod settle {
+      use pretty_assertions::assert_eq;
+      use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+      use super::*;
+
+      /// A host whose agent takes orders, at a moment that a test moves on from.
+      fn connected() -> (HostState, UnboundedReceiver<()>, Instant) {
+        let (mut state, now) = (state(), Instant::now());
+        let (order, orders) = unbounded_channel();
+        state.apply_at(&greeting(order), now);
+        state.apply_at(&Event::Connected("agent".into()), now);
+        state.apply_at(&Event::Update(Update::default()), now);
+        (state, orders, now)
+      }
+
+      fn greeting(order: UnboundedSender<()>) -> Event {
+        Event::Agent {
+          order,
+          orders: Some(UpdateOrders::Accepted),
+          version: "26.12.2".into(),
+        }
+      }
+
+      fn gone() -> Event {
+        Event::Disconnected {
+          reason: "closed".into(),
+          stop: None,
+        }
+      }
+
+      fn says(attempt: u64, state: UpdateState) -> Event {
+        Event::Update(Update {
+          attempt,
+          state,
+        })
+      }
+
+      fn update(state: &HostState) -> &AgentUpdate {
+        state.agent().as_ref().unwrap().update()
+      }
+
+      #[test]
+      fn it_gives_up_on_an_order_after_ten_seconds_until_the_agent_speaks() {
+        let (mut state, mut orders, start) = connected();
+        assert!(state.order_update(start));
+        assert!(!state.order_update(start));
+        assert_eq!(orders.len(), 1);
+        orders.try_recv().unwrap();
+        state.settle(start + Duration::from_millis(9_900));
+        assert_eq!(update(&state), &AgentUpdate::Sent);
+        state.settle(start + Duration::from_secs(10));
+        assert_eq!(update(&state), &AgentUpdate::NoAnswer);
+        state.apply(&says(1, UpdateState::Installing));
+        assert_eq!(update(&state), &AgentUpdate::Installing);
+      }
+
+      #[test]
+      fn it_gives_up_on_a_restart_after_two_minutes() {
+        let (mut state, _orders, start) = connected();
+        let after = |seconds| start + Duration::from_secs(seconds);
+        state.apply_at(&says(1, UpdateState::Installing), start);
+        state.apply_at(&gone(), after(5));
+        // Each try to connect again fails too, which does not start the time anew.
+        state.apply_at(&gone(), after(60));
+        assert_eq!(state.status(), &Status::Restarting("closed".into()));
+        state.settle(after(124));
+        assert_eq!(update(&state), &AgentUpdate::Restarting);
+        state.settle(after(125));
+        assert_eq!(update(&state), &AgentUpdate::NotBack);
+        assert_eq!(state.status(), &Status::Offline("closed".into()));
+        state.apply_at(&gone(), after(130));
+        assert_eq!(update(&state), &AgentUpdate::NotBack);
+        assert_eq!(state.status(), &Status::Offline("closed".into()));
+        state.apply_at(&greeting(unbounded_channel().0), after(200));
+        state.apply_at(&says(0, UpdateState::Idle), after(200));
+        assert_eq!(update(&state), &AgentUpdate::None);
+      }
+
+      #[test]
+      fn it_waits_the_whole_time_again_after_a_pause() {
+        let (mut state, _orders, start) = connected();
+        state.apply_at(&says(1, UpdateState::Installing), start);
+        state.apply_at(&gone(), start);
+        let shown = start + Duration::from_secs(3600);
+        state.look_again(shown);
+        state.settle(shown + Duration::from_secs(119));
+        assert_eq!(update(&state), &AgentUpdate::Restarting);
+        state.settle(shown + Duration::from_secs(120));
+        assert_eq!(update(&state), &AgentUpdate::NotBack);
       }
     }
   }

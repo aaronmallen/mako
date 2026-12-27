@@ -34,6 +34,7 @@ tokio-tungstenite.workspace = true
 
 [dev-dependencies]
 mako-config.workspace = true
+mako-monitor.workspace = true
 mako-sources.workspace = true
 mako-stand-in.workspace = true
 pretty_assertions.workspace = true
