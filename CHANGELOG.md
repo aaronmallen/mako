@@ -16,6 +16,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 - An agent takes the order to update from any Mako that connects, and tells each of them how it goes. The order names no
   version, and the agent installs only a newer release with the right signature. `--no-update` turns this off.
+- Servers marks each agent that is behind, and "Update" installs the new version from there. The row shows how it goes,
+  why it failed, and what to do when an agent cannot update from Mako.
 
 ### Changed
 

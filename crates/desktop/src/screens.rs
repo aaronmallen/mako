@@ -3,6 +3,7 @@ use mako_monitor::{HostState, Status};
 
 use crate::{app::Mako, widget::badge};
 
+pub mod agent_update;
 pub mod help;
 pub mod host;
 pub mod key_notices;

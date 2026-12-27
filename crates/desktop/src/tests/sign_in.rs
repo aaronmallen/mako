@@ -90,17 +90,6 @@ impl Lab {
   }
 }
 
-impl Stage {
-  fn wait(&mut self, why: &str, mut is_so: impl FnMut(&mut Self) -> bool) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !is_so(self) {
-      assert!(std::time::Instant::now() < deadline, "{why}");
-      std::thread::sleep(Duration::from_millis(20));
-      self.draw();
-    }
-  }
-}
-
 fn nas(owner: Option<&str>) -> Host {
   let host = Host::new("nas", "127.0.0.1:1", SourceType::TrueNas).unwrap();
   host.with_key_owner(owner.map(Into::into))

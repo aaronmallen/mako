@@ -196,6 +196,25 @@ impl HostState {
     }
   }
 
+  /// Takes over how the agent of this host does from a newer state of it, and leaves the readings as they are. It
+  /// returns whether that changed anything.
+  pub(crate) fn follow_agent(&mut self, newer: &Self) -> bool {
+    let shown = |state: &Self| {
+      let agent = state.agent.as_ref();
+      agent.map(|agent| (agent.update.clone(), agent.version.clone(), agent.orders))
+    };
+    // A host that goes away takes its readings off the screen, so that waits until those may change.
+    let is_same_status = self.is_online() || self.status == newer.status;
+    if newer.agent.is_none() || (shown(self) == shown(newer) && is_same_status) {
+      return false;
+    }
+    self.agent.clone_from(&newer.agent);
+    self.detail.clone_from(&newer.detail);
+    self.last_seen = newer.last_seen;
+    self.status = newer.status.clone();
+    true
+  }
+
   pub fn is_online(&self) -> bool {
     self.status == Status::Connected
   }
@@ -226,7 +245,7 @@ impl HostState {
   }
 
   /// Gives up on what took too long.
-  pub(crate) fn settle(&mut self, now: Instant) {
+  pub fn settle(&mut self, now: Instant) {
     let Some(agent) = &mut self.agent else {
       return;
     };

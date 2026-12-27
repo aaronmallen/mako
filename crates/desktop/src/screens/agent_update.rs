@@ -1,0 +1,344 @@
+//! What Mako says about the update of an agent, in the same words on every screen.
+
+use std::collections::HashSet;
+
+use gpui_kit::{
+  Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Rgba, Role, SharedString,
+  StatefulInteractiveElement, Styled, TestSupportExt, base::A11yDisabledExt, div, prelude::FluentBuilder, px, relative,
+};
+use mako_model::UpdateOrders;
+use mako_monitor::{AgentUpdate, HostState, Status};
+use mako_sources::Error;
+
+use crate::{
+  app::Mako,
+  format,
+  icon::{UPDATE, icon},
+  palette::Palette,
+  widget::button,
+};
+
+/// About three lines under the name of a host.
+const REASON_LENGTH: usize = 150;
+
+/// What the button of a notice does.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Press {
+  Again,
+  /// The update runs, so the button does nothing.
+  Busy,
+  Update,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Tone {
+  Bad,
+  Busy,
+  New,
+  /// This gets no mark.
+  Quiet,
+  /// A problem that has no update behind it, so it gets no mark.
+  Refused,
+}
+
+impl Tone {
+  pub const fn color(self, palette: &Palette) -> Rgba {
+    match self {
+      Self::Bad | Self::Refused => palette.warn,
+      Self::Busy => palette.strong,
+      Self::New => palette.accent_ink,
+      Self::Quiet => palette.muted,
+    }
+  }
+}
+
+/// What there is to say about the agent of one host.
+#[derive(Debug)]
+pub struct Notice {
+  pub body: String,
+  pub press: Option<Press>,
+  /// In the words of the agent.
+  pub reason: Option<String>,
+  pub title: String,
+  pub tone: Tone,
+}
+
+impl Notice {
+  fn new(tone: Tone, title: impl Into<String>, body: impl Into<String>) -> Self {
+    Self {
+      body: body.into(),
+      press: None,
+      reason: None,
+      title: title.into(),
+      tone,
+    }
+  }
+
+  /// All of it in one line, for screen readers and tooltips.
+  pub fn spoken(&self) -> String {
+    let parts = [Some(&self.title), self.reason.as_ref(), Some(&self.body)];
+    let mut spoken = String::new();
+    for part in parts.into_iter().flatten().filter(|part| !part.is_empty()) {
+      if !spoken.is_empty() {
+        spoken.push_str(if spoken.ends_with(['.', '…']) { " " } else { ". " });
+      }
+      spoken.push_str(part);
+    }
+    spoken
+  }
+
+  fn with_press(self, press: Press) -> Self {
+    Self {
+      press: Some(press),
+      ..self
+    }
+  }
+
+  fn with_reason(self, reason: &str) -> Self {
+    Self {
+      reason: Some(reason.to_owned()),
+      ..self
+    }
+  }
+}
+
+/// The hosts whose whole reason the user asked to see.
+pub type OpenReasons = HashSet<String>;
+
+/// Whether the agent of a host wants the secret that only an older Mako has.
+pub fn is_refused(host: &HostState) -> bool {
+  matches!(host.status(), Status::Offline(reason) if *reason == Error::OldAgent.to_string())
+}
+
+impl Mako {
+  /// What to say about the agent of a host, or nothing when that is current, away or not there.
+  pub(crate) fn agent_notice(&self, host: &HostState) -> Option<Notice> {
+    if is_refused(host) {
+      return Some(Notice::new(
+        Tone::Refused,
+        "This agent is too old for this Mako",
+        "Run mako-agent update on the host, then restart it.",
+      ));
+    }
+    let agent = host.agent().as_ref()?;
+    let newest = self.updates.newest();
+    let version = agent.version();
+    let is_behind = self.updates.is_behind(version);
+    let notice = match agent.update() {
+      AgentUpdate::Failed(reason) => Notice::new(
+        Tone::Bad,
+        "Agent update failed",
+        format!("Version {version} still runs."),
+      )
+      .with_press(Press::Again)
+      .with_reason(reason),
+      AgentUpdate::Installing => {
+        Notice::new(Tone::Busy, "The agent is installing the update…", "").with_press(Press::Busy)
+      }
+      AgentUpdate::Newest if is_behind || newest.is_none() => {
+        let body = match newest {
+          Some(newest) => {
+            format!("Mako sees {newest}, but the agent’s own check found no newer release. Try again in a while.")
+          }
+          None => "The agent’s own check found no newer release. Try again in a while.".to_owned(),
+        };
+        Notice::new(Tone::New, "The agent found nothing newer", body).with_press(Press::Again)
+      }
+      AgentUpdate::NoAnswer => {
+        let notice = Notice::new(
+          Tone::Bad,
+          "No answer about the update",
+          "The connection broke, or the agent did not confirm. It may still have taken the order. Mako shows the \
+           result if it did.",
+        );
+        // An order needs a connection.
+        if host.is_online() {
+          notice.with_press(Press::Again)
+        } else {
+          notice
+        }
+      }
+      AgentUpdate::NotBack => {
+        let since = self.last_seen(host).map(|at| format!(" at {at}")).unwrap_or_default();
+        Notice::new(
+          Tone::Bad,
+          "The agent has not come back",
+          format!("It stopped to restart{since} and has not answered since. Check the host."),
+        )
+      }
+      AgentUpdate::Restarting => Notice::new(Tone::Busy, "The agent is restarting…", "").with_press(Press::Busy),
+      AgentUpdate::Sent => Notice::new(Tone::Busy, "Asking the agent to update…", "").with_press(Press::Busy),
+      AgentUpdate::Newest | AgentUpdate::None => {
+        return self.idle_notice(host, newest.filter(|_| is_behind));
+      }
+    };
+    Some(notice)
+  }
+
+  /// Sends the order to update to the agent of a host. The screens show how that goes, also while Mako is paused.
+  pub(crate) fn order_update(&mut self, name: &str, cx: &mut Context<Self>) {
+    self.monitor.update_agent(name);
+    self.follow_agents(cx);
+    cx.notify();
+  }
+
+  /// The button of a notice. It keeps its place while the words on it change, so the keyboard stays on it.
+  pub(crate) fn agent_button(
+    &self,
+    place: &'static str,
+    name: &str,
+    press: Press,
+    focus: Option<&FocusHandle>,
+    cx: &Context<Self>,
+  ) -> impl IntoElement + use<> {
+    let palette = &self.palette;
+    let (label, spoken) = match press {
+      Press::Again => ("Try again", format!("Try the agent update on {name} again")),
+      Press::Busy => ("Updating…", format!("Updating the agent on {name}")),
+      Press::Update => {
+        let newest = self.updates.newest().unwrap_or_default();
+        ("Update", format!("Update the agent on {name} to {newest}"))
+      }
+    };
+    let (wash, strong) = (palette.wash, palette.strong);
+    button(SharedString::from(format!("{place}: update {name}")), spoken, palette)
+      .border_color(palette.accent)
+      .px(px(12.0))
+      .text_size(px(18.0))
+      .when_some(focus, |button, focus| button.track_focus(focus))
+      .when(press == Press::Busy, |button| button.cursor_default().opacity(0.45))
+      .when(press != Press::Busy, |button| {
+        let name = name.to_owned();
+        button
+          .hover(move |style| style.bg(wash).text_color(strong))
+          .on_click(cx.listener(move |this, _, _, cx| this.order_update(&name, cx)))
+      })
+      .child(label)
+      .a11y_disabled(press == Press::Busy)
+      .test_support()
+  }
+
+  /// The words of a notice, with the mark before them.
+  pub(crate) fn agent_words(
+    &self,
+    place: &'static str,
+    name: &str,
+    notice: &Notice,
+    cx: &Context<Self>,
+  ) -> impl IntoElement + use<> {
+    let palette = &self.palette;
+    let color = notice.tone.color(palette);
+    let is_long = notice
+      .reason
+      .as_ref()
+      .is_some_and(|reason| reason.chars().count() > REASON_LENGTH);
+    let is_open = self.open_reasons.contains(name);
+    div()
+      .id(SharedString::from(format!("{place}: agent {name}")))
+      .flex()
+      .flex_col()
+      .gap(px(4.0))
+      .items_start()
+      .line_height(relative(1.35))
+      .min_w(px(0.0))
+      .aria_label(notice.spoken())
+      .role(Role::Status)
+      .text_size(px(18.0))
+      .child(
+        div()
+          .flex()
+          .gap(px(6.0))
+          .items_center()
+          .max_w_full()
+          .text_color(color)
+          .when(!matches!(notice.tone, Tone::Quiet | Tone::Refused), |title| {
+            title.child(icon(&UPDATE, color))
+          })
+          .child(div().min_w(px(0.0)).child(notice.title.clone())),
+      )
+      .children(notice.reason.clone().map(|reason| {
+        div()
+          .text_color(palette.text)
+          .w_full()
+          .when(is_long && !is_open, |line| line.line_clamp(3))
+          .child(reason)
+      }))
+      .when(is_long, |words| {
+        let label = if is_open { "Show less" } else { "Show all of it" };
+        let id = SharedString::from(format!("{place}: reason {name}"));
+        let owner = name.to_owned();
+        words.child(
+          button(id, format!("{label}, {name}"), palette)
+            .aria_expanded(is_open)
+            .bg(palette.panel)
+            .border_color(palette.panel)
+            .on_click(cx.listener(move |this, _, _, cx| {
+              if !this.open_reasons.remove(&owner) {
+                this.open_reasons.insert(owner.clone());
+              }
+              cx.notify();
+            }))
+            .px(px(0.0))
+            .text_color(palette.accent_ink)
+            .text_size(px(18.0))
+            .underline()
+            .child(label)
+            .test_support(),
+        )
+      })
+      .when(!notice.body.is_empty(), |words| {
+        words.child(div().text_color(palette.muted).w_full().child(notice.body.clone()))
+      })
+      .test_support()
+  }
+
+  /// When Mako last heard from a host, as the screens write it.
+  pub(crate) fn last_seen(&self, host: &HostState) -> Option<String> {
+    let at = host.last_seen()?;
+    Some(format::moment(at, self.captured_at, self.settings.clock()))
+  }
+
+  /// What to say while no update runs. `newest` is there when the agent is behind it.
+  fn idle_notice(&self, host: &HostState, newest: Option<&str>) -> Option<Notice> {
+    let agent = host.agent().as_ref().filter(|_| host.is_online())?;
+    let own_error = host
+      .snapshot()
+      .as_ref()
+      .and_then(|snapshot| snapshot.update_error().as_ref());
+    let title = |newest: &str| format!("Agent update: {} → {newest}", agent.version());
+    match (agent.orders(), newest) {
+      (None, _) if own_error.is_some() => Some(
+        Notice::new(
+          Tone::Bad,
+          "This agent’s own update failed",
+          "It will try again within an hour. It takes no update order from Mako.",
+        )
+        .with_reason(own_error.map_or("", String::as_str)),
+      ),
+      (Some(UpdateOrders::Off), newest) => {
+        let body =
+          newest.map(|newest| format!("Version {newest} is out. Run mako-agent update on the host to install it."));
+        Some(Notice::new(
+          Tone::Quiet,
+          "Updates are off on this host",
+          body.unwrap_or_default(),
+        ))
+      }
+      (None, Some(newest)) => Some(Notice::new(
+        Tone::New,
+        title(newest),
+        "This agent takes no update order from Mako. Run mako-agent update on the host. If it has not updated within \
+         a day, restart it.",
+      )),
+      (Some(UpdateOrders::Impossible), Some(newest)) => Some(Notice::new(
+        Tone::New,
+        title(newest),
+        "This agent cannot install updates, because its build has no update key. Update it on the host.",
+      )),
+      (Some(UpdateOrders::Accepted), Some(newest)) => {
+        Some(Notice::new(Tone::New, title(newest), "").with_press(Press::Update))
+      }
+      (None | Some(UpdateOrders::Accepted | UpdateOrders::Impossible), None) => None,
+    }
+  }
+}

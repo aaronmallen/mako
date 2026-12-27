@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
   App, Context, FocusHandle, Font, FontFallbacks, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
@@ -12,11 +12,16 @@ use crate::{
   chrome::{self, Layout, drag_area, left_buttons, right_buttons},
   icon::orb,
   palette::Palette,
-  screens::{Screen, host::HostScreen, options::OptionsScreen, overview::OverviewScreen, servers::ServersScreen},
+  screens::{
+    Screen, agent_update::OpenReasons, host::HostScreen, options::OptionsScreen, overview::OverviewScreen,
+    servers::ServersScreen,
+  },
   updates::Updates,
   widget::{self, TEXT_FONT, button, heading},
 };
 
+/// How often the screens catch up with the updates of agents.
+const FOLLOW_INTERVAL: Duration = Duration::from_millis(500);
 const LINE: Pixels = px(60.0);
 
 /// The window shown when the settings or the history cannot be opened.
@@ -51,6 +56,7 @@ pub struct Mako {
   /// Whether the left button went down on the header, so that the next move drags the window.
   pub(crate) is_moving: bool,
   pub(crate) monitor: Arc<Monitor>,
+  pub(crate) open_reasons: OpenReasons,
   pub(crate) options: OptionsScreen,
   pub(crate) overview: OverviewScreen,
   pub(crate) palette: Palette,
@@ -95,6 +101,7 @@ impl Mako {
       hosts: monitor.hosts(),
       is_moving: false,
       monitor,
+      open_reasons: OpenReasons::default(),
       options: OptionsScreen::new(&settings, window, cx),
       overview: OverviewScreen::default(),
       palette: Palette::dark(),
@@ -113,6 +120,7 @@ impl Mako {
     .detach();
     this.repaint(window, cx);
     this.start_ticker(cx);
+    this.start_following_agents(cx);
     this.start_update_checks(cx);
     this
   }
@@ -367,6 +375,25 @@ impl Mako {
     let offset = self.scroll.offset();
     let y = (offset.y + distance).clamp(-self.scroll.max_offset().y, px(0.0));
     self.scroll.set_offset(point(offset.x, y));
+  }
+
+  /// Shows how the agents do, also while Mako is paused and whatever the redraw interval is.
+  pub(crate) fn follow_agents(&mut self, cx: &mut Context<Self>) {
+    if self.monitor.follow_agents(&mut self.hosts) {
+      cx.notify();
+    }
+  }
+
+  fn start_following_agents(&self, cx: &Context<Self>) {
+    cx.spawn(async move |this, cx| {
+      loop {
+        cx.background_executor().timer(FOLLOW_INTERVAL).await;
+        if this.update(cx, Self::follow_agents).is_err() {
+          return;
+        }
+      }
+    })
+    .detach();
   }
 
   fn start_ticker(&mut self, cx: &Context<Self>) {

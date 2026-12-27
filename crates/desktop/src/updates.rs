@@ -125,13 +125,11 @@ impl Updates {
   }
 
   /// Whether an agent at this version is behind the newest release, as far as Mako knows.
-  #[cfg_attr(not(test), expect(dead_code, reason = "no screen marks an agent yet"))]
   pub(crate) fn is_behind(&self, version: &str) -> bool {
     let newest = self.newest.as_ref();
     newest.is_some_and(|newest| mako_updater::is_older(version, newest))
   }
 
-  #[cfg_attr(not(test), expect(dead_code, reason = "no screen marks an agent yet"))]
   pub(crate) fn newest(&self) -> Option<&str> {
     self.newest.as_deref()
   }
@@ -159,6 +157,11 @@ impl Updates {
       phase => self.phase = phase,
     }
     false
+  }
+
+  #[cfg(test)]
+  pub(crate) fn set_newest(&mut self, version: Option<&str>) {
+    self.newest = version.map(ToOwned::to_owned);
   }
 
   /// Forgets the newest version, and takes none from a check that runs now.
@@ -334,7 +337,8 @@ impl Mako {
       _ => return None,
     };
     (!self.updates.is_shown).then(|| {
-      button("update-chip", label, palette)
+      let spoken = if label == "Update" { "Update Mako" } else { label };
+      button("update-chip", spoken, palette)
         .bg(palette.wash)
         .border_color(palette.accent)
         .occlude()

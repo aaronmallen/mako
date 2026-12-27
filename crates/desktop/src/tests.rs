@@ -24,6 +24,7 @@ use zeroize::Zeroizing;
 
 use crate::{app::Mako, screens::Screen, updates::Updates};
 
+mod agent_updates;
 mod newest;
 mod sign_in;
 
@@ -286,6 +287,16 @@ impl Stage {
     if let Some(folder) = std::env::var_os("MAKO_SCREENSHOTS") {
       let image = self.cx.capture_screenshot(self.window).unwrap();
       image.save(PathBuf::from(folder).join(format!("{name}.png"))).unwrap();
+    }
+  }
+
+  /// Draws until this is so.
+  fn wait(&mut self, why: &str, mut is_so: impl FnMut(&mut Self) -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !is_so(self) {
+      assert!(std::time::Instant::now() < deadline, "{why}");
+      std::thread::sleep(Duration::from_millis(20));
+      self.draw();
     }
   }
 

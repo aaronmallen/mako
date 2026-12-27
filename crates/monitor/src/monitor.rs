@@ -69,6 +69,24 @@ impl Monitor {
     self.change(|| self.edit(name, host, token, None))
   }
 
+  /// Brings what `hosts` returned earlier up to date with how the agents do, and leaves the readings as they are. It
+  /// returns whether that changed anything.
+  pub fn follow_agents(&self, hosts: &mut [HostState]) -> bool {
+    let now = Instant::now();
+    let mut has_changed = false;
+    for watch in self.watches().iter() {
+      let mut state = lock(&watch.state);
+      state.settle(now);
+      if let Some(shown) = hosts
+        .iter_mut()
+        .find(|shown| shown.host().name() == state.host().name())
+      {
+        has_changed |= shown.follow_agent(&state);
+      }
+    }
+    has_changed
+  }
+
   pub fn history(&self, host: &str, from: i64, to: i64, points: i64) -> Result<Vec<Reading>, Error> {
     Ok(self.store.history(host, from, to, points)?)
   }

@@ -10,11 +10,12 @@ use gpui_kit::{
   px, relative,
 };
 use mako_config::{Gem, Host, SourceType};
-use mako_monitor::{Cancel, HostState, Removal, Status};
+use mako_monitor::{Agent, AgentUpdate, Cancel, HostState, Removal, Status};
 use mako_sources::Stop;
 use zeroize::Zeroizing;
 
 use super::{
+  agent_update::is_refused,
   key_notices::KeyNotices,
   overview::{cell, row},
   truenas_key::KeyForm,
@@ -33,8 +34,13 @@ const SOURCES: [(&str, SourceType); 4] = [
   ("This machine", SourceType::Local),
 ];
 
-/// The share of the table each column takes, from Order to Actions.
-const WIDTHS: [f32; 8] = [0.09, 0.06, 0.2, 0.13, 0.11, 0.12, 0.1, 0.19];
+/// The share of the table each column takes, from Order to Actions. The buttons, badges and words fit when the table is
+/// at its narrowest.
+const WIDTHS: [f32; 8] = [0.105, 0.05, 0.229, 0.1, 0.105, 0.085, 0.092, 0.234];
+/// The padding of the page and the border of the table.
+const PAGE_EDGES: f32 = 52.0;
+/// The table scrolls sideways in a narrower window.
+const TABLE_WIDTH: f32 = 1100.0;
 
 pub(super) struct Form {
   pub(super) address: Entity<InputState>,
@@ -212,8 +218,9 @@ impl Mako {
     self.show_form(None, window, cx);
   }
 
-  pub(crate) fn render_servers(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+  pub(crate) fn render_servers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
     let palette = self.palette;
+    let is_narrow = window.viewport_size().width < px(TABLE_WIDTH + PAGE_EDGES);
     let is_open = self.servers.is_open;
     let label = if is_open { "Close" } else { "+ Add host" };
     let hosts = match self.hosts.len() {
@@ -253,7 +260,9 @@ impl Mako {
       .children(self.hosts.iter().filter_map(|host| self.certificate_notice(host, cx)))
       .children(self.key_notices(cx))
       .children(self.color_picker(cx))
-      .when(!self.hosts.is_empty(), |page| page.child(self.server_table(cx)))
+      .when(!self.hosts.is_empty(), |page| {
+        page.child(self.server_table(is_narrow, cx))
+      })
       .child(
         div()
           .line_height(relative(1.5))
@@ -672,17 +681,28 @@ impl Mako {
     .detach();
   }
 
-  fn server_row(&self, index: usize, host: &HostState, cx: &Context<Self>) -> Div {
+  fn server_row(&self, index: usize, host: &HostState, is_narrow: bool, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let name = host.host().name().clone();
     let source = host.host().source();
     let is_asking = self.servers.removing.as_ref() == Some(&name);
     let label = if is_asking { "Confirm" } else { "Remove" };
+    let notice = self.agent_notice(host);
+    let press = notice.as_ref().and_then(|notice| notice.press);
+    let agent = host.agent().as_ref();
+    let has_gone = agent.is_some_and(|agent| *agent.update() == AgentUpdate::NotBack);
+    let is_updating = agent.is_some_and(Agent::is_updating);
     let (status, color, detail) = match host.status() {
       Status::CertificateChanged {
         ..
       } => ("Certificate changed".to_owned(), palette.warn, host.detail().clone()),
       Status::Connected => ("Connected".to_owned(), palette.good, host.detail().clone()),
+      Status::Offline(_) if is_refused(host) => ("Refused".to_owned(), palette.warn, "version unknown".to_owned()),
+      Status::Offline(_) if has_gone => {
+        let since = self.last_seen(host).map(|at| format!(" since {at}"));
+        let status = format!("Not back{}", since.unwrap_or_default());
+        (status, palette.warn, host.detail().clone())
+      }
       Status::Offline(reason) => {
         let since = host.last_seen().map_or_else(
           || "Offline".to_owned(),
@@ -696,15 +716,11 @@ impl Mako {
         (since, palette.muted, reason.clone())
       }
       Status::Pending => ("Pending".to_owned(), palette.warn, host.detail().clone()),
-      Status::Restarting(_) => ("Restarting".to_owned(), palette.text, host.detail().clone()),
+      Status::Restarting(_) => ("Restarting".to_owned(), palette.strong, host.detail().clone()),
       Status::Stopped {
         ..
       } => ("Stopped".to_owned(), palette.warn, host.detail().clone()),
     };
-    let update_error = host
-      .snapshot()
-      .as_ref()
-      .and_then(|snapshot| snapshot.update_error().clone());
     let address = match source {
       SourceType::Local => "this computer".to_owned(),
       SourceType::Agent | SourceType::Ssh | SourceType::TrueNas => host.host().address().clone(),
@@ -730,17 +746,57 @@ impl Mako {
       .picking
       .as_ref()
       .is_some_and(|(picking, _)| *picking == name);
+    let actions = div()
+      .flex()
+      .gap(px(8.0))
+      .children(press.map(|press| self.agent_button("servers", &name, press, None, cx)))
+      .child(
+        button(
+          SharedString::from(format!("edit-{name}")),
+          format!("Edit {name}"),
+          palette,
+        )
+        .on_click({
+          let host = host.host().clone();
+          cx.listener(move |this, _, window, cx| this.show_form(Some(&host), window, cx))
+        })
+        .px(px(12.0))
+        .text_size(px(18.0))
+        .child("Edit")
+        .test_support(),
+      )
+      .child(
+        button(
+          SharedString::from(format!("remove-{name}")),
+          format!("{label} {name}"),
+          palette,
+        )
+        .on_click({
+          let name = name.clone();
+          cx.listener(move |this, _, window, cx| this.remove_host(name.clone(), window, cx))
+        })
+        .px(px(12.0))
+        .text_size(px(18.0))
+        .when(is_asking, |button| {
+          button
+            .bg(palette.warn)
+            .border_color(palette.warn)
+            .text_color(palette.ground)
+        })
+        .child(label)
+        .test_support(),
+      );
     row(palette)
       .py(px(8.0))
       .child(
-        cell(WIDTHS[0], 20.0, 12.0)
+        cell(WIDTHS[0], 20.0, 0.0)
           .flex()
           .gap(px(6.0))
           .child(step("▲", "up", -1, index == 0))
           .child(step("▼", "down", 1, index + 1 == self.hosts.len())),
       )
       .child(
-        cell(WIDTHS[1], 12.0, 12.0).child(
+        cell(WIDTHS[1], 12.0, 0.0).child(
           gem_button(
             SharedString::from(format!("color-{name}")),
             format!("Change gem color for {name}"),
@@ -770,7 +826,14 @@ impl Mako {
                 .child(host.host().description().clone()),
             )
           })
-          .children(self.stop_note(host, cx)),
+          .children(self.stop_note(host, cx))
+          .children(notice.map(|notice| div().mt(px(6.0)).child(self.agent_words("servers", &name, &notice, cx))))
+          .when(is_narrow, |cell| {
+            cell.children(press.map(|press| {
+              let update = self.agent_button("servers, narrow", &name, press, None, cx);
+              div().flex().mt(px(6.0)).child(update)
+            }))
+          }),
       )
       .child(cell(WIDTHS[3], 12.0, 12.0).truncate().child(address))
       .child(
@@ -778,63 +841,30 @@ impl Mako {
           .flex()
           .child(badge(source.to_string(), palette.source(source))),
       )
-      .child(
-        cell(WIDTHS[5], 12.0, 12.0)
-          .text_color(palette.muted)
-          .child(detail)
-          .children(update_error.map(|error| {
-            div()
-              .mt(px(4.0))
-              .text_color(palette.warn)
-              .text_size(px(18.0))
-              .child(format!(
-                "It could not update itself and will try again within an hour: {error}"
-              ))
-          })),
-      )
+      .child(cell(WIDTHS[5], 12.0, 12.0).text_color(palette.muted).child(detail))
       .child(cell(WIDTHS[6], 12.0, 12.0).text_color(color).child(status))
       .child(
-        cell(WIDTHS[7], 12.0, 20.0)
+        cell(WIDTHS[7], 0.0, 20.0)
           .flex()
-          .gap(px(8.0))
-          .justify_end()
-          .child(
-            button(
-              SharedString::from(format!("edit-{name}")),
-              format!("Edit {name}"),
-              palette,
+          .flex_col()
+          .gap(px(4.0))
+          .items_end()
+          .child(actions)
+          .when(is_asking && is_updating, |cell| {
+            cell.child(
+              div()
+                .id(SharedString::from(format!("servers: note {name}")))
+                .text_color(palette.muted)
+                .text_right()
+                .text_size(px(18.0))
+                .child("The update goes on at the host.")
+                .test_support(),
             )
-            .on_click({
-              let host = host.host().clone();
-              cx.listener(move |this, _, window, cx| this.show_form(Some(&host), window, cx))
-            })
-            .px(px(12.0))
-            .text_size(px(18.0))
-            .child("Edit")
-            .test_support(),
-          )
-          .child(
-            button(
-              SharedString::from(format!("remove-{name}")),
-              format!("{label} {name}"),
-              palette,
-            )
-            .on_click(cx.listener(move |this, _, window, cx| this.remove_host(name.clone(), window, cx)))
-            .px(px(12.0))
-            .text_size(px(18.0))
-            .when(is_asking, |button| {
-              button
-                .bg(palette.warn)
-                .border_color(palette.warn)
-                .text_color(palette.ground)
-            })
-            .child(label)
-            .test_support(),
-          ),
+          }),
       )
   }
 
-  fn server_table(&self, cx: &Context<Self>) -> Div {
+  fn server_table(&self, is_narrow: bool, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let columns = [
       ("Order", 20.0),
@@ -848,7 +878,7 @@ impl Mako {
     panel(palette).child(
       div().id("servers").overflow_x_scroll().restrict_scroll_to_axis().child(
         div()
-          .min_w(px(1100.0))
+          .min_w(px(TABLE_WIDTH))
           .text_size(px(19.0))
           .w_full()
           .child(
@@ -869,7 +899,7 @@ impl Mako {
               .hosts
               .iter()
               .enumerate()
-              .map(|(index, host)| self.server_row(index, host, cx)),
+              .map(|(index, host)| self.server_row(index, host, is_narrow, cx)),
           ),
       ),
     )
