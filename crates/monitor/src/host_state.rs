@@ -93,6 +93,16 @@ impl HostState {
     self.status == Status::Connected
   }
 
+  /// Why Mako does not try this host again, if it does not.
+  pub fn stop(&self) -> Option<Stop> {
+    match self.status {
+      Status::Stopped {
+        stop, ..
+      } => Some(stop),
+      _ => None,
+    }
+  }
+
   fn record(&mut self, snapshot: &Snapshot) {
     let at = snapshot.at();
     if let Some(before) = self.samples.back() {

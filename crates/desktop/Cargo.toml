@@ -61,12 +61,15 @@ mako-model.workspace = true
 mako-monitor.workspace = true
 mako-sources.workspace = true
 mako-updater.workspace = true
+zeroize.workspace = true
 
 [build-dependencies]
 winresource.workspace = true
 
 [dev-dependencies]
 gpui-kit = { features = ["test-support"], workspace = true }
+mako-sources = { features = ["stand-in"], workspace = true }
 pretty_assertions.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
-zeroize.workspace = true
+tokio = { features = ["rt-multi-thread"], workspace = true }

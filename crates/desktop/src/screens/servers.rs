@@ -3,19 +3,21 @@ use gpui_kit::{
   StatefulInteractiveElement, Styled, TestSupportExt, Window,
   component::{
     color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
   },
   div, point,
   prelude::FluentBuilder,
   px, relative,
 };
 use mako_config::{Gem, Host, SourceType};
-use mako_monitor::{HostState, Removal, Status};
+use mako_monitor::{Cancel, HostState, Removal, Status};
 use mako_sources::Stop;
+use zeroize::Zeroizing;
 
 use super::{
   key_notices::KeyNotices,
   overview::{cell, row},
+  truenas_key::KeyForm,
 };
 use crate::{
   app::Mako,
@@ -34,62 +36,83 @@ const SOURCES: [(&str, SourceType); 4] = [
 /// The share of the table each column takes, from Order to Actions.
 const WIDTHS: [f32; 8] = [0.09, 0.06, 0.2, 0.13, 0.11, 0.12, 0.1, 0.19];
 
-struct Form {
-  address: Entity<InputState>,
+pub(super) struct Form {
+  pub(super) address: Entity<InputState>,
   color: Gem,
   custom: Entity<ColorPickerState>,
   description: Entity<InputState>,
   /// The name of the host to change, or nothing for a new host.
-  editing: Option<String>,
-  error: Option<SharedString>,
-  is_saving: bool,
+  pub(super) editing: Option<String>,
+  pub(super) error: Option<SharedString>,
+  pub(super) is_saving: bool,
+  pub(super) key: KeyForm,
   name: Entity<InputState>,
-  source: SourceType,
-  token: Entity<InputState>,
+  pub(super) source: SourceType,
 }
 
 impl Form {
-  fn new(color: Gem, host: Option<&Host>, window: &mut Window, cx: &mut Context<Mako>) -> Self {
+  fn new(color: Gem, host: Option<&Host>, stop: Option<Stop>, window: &mut Window, cx: &mut Context<Mako>) -> Self {
     let color = host.map_or(color, Host::color);
     let custom = custom_color(
       color,
       |this, color| {
-        this.servers.form.color = color;
+        this.servers.form.recolor(color);
         Ok(())
       },
       window,
       cx,
     );
-    let mut input = |placeholder: &'static str, value: Option<&String>, masked: bool| {
+    let key = KeyForm::new(host, stop, window, cx);
+    let mut input = |placeholder: &'static str, value: Option<&String>| {
       let value = value.cloned().unwrap_or_default();
       cx.new(|cx| {
         InputState::new(window, cx)
           .default_value(value)
-          .masked(masked)
           .placeholder(placeholder)
       })
     };
-    Self {
+    let form = Self {
       custom,
-      address: input("backup-box.lan", host.map(Host::address), false),
+      address: input("backup-box.lan", host.map(Host::address)),
       color,
-      description: input("What this host is for", host.map(Host::description), false),
+      description: input("What this host is for", host.map(Host::description)),
       editing: host.map(|host| host.name().clone()),
       error: None,
       is_saving: false,
-      name: input("backup-box", host.map(Host::name), false),
+      name: input("backup-box", host.map(Host::name)),
       source: host.map(Host::source).unwrap_or_default(),
-      token: input("Paste the token", None, true),
+      key,
+    };
+    // An `http://` address changes what the form says.
+    cx.subscribe(&form.address, |_, _, event: &InputEvent, cx| {
+      if matches!(event, InputEvent::Change) {
+        cx.notify();
+      }
+    })
+    .detach();
+    form
+  }
+
+  fn inputs(&self) -> impl Iterator<Item = &Entity<InputState>> {
+    [&self.name, &self.address, &self.description]
+      .into_iter()
+      .chain(self.key.inputs())
+  }
+
+  fn recolor(&mut self, color: Gem) {
+    if !self.is_busy() {
+      self.color = color;
     }
   }
 
-  fn inputs(&self) -> [&Entity<InputState>; 4] {
-    [&self.name, &self.address, &self.description, &self.token]
+  /// Whether the form waits for an answer, so that what it was sent must stay as it is.
+  pub(super) const fn is_busy(&self) -> bool {
+    self.is_saving || !self.key.is_idle()
   }
 }
 
 pub struct ServersScreen {
-  form: Form,
+  pub(super) form: Form,
   is_open: bool,
   pub key_notices: KeyNotices,
   /// The host whose gem color is being picked.
@@ -97,25 +120,45 @@ pub struct ServersScreen {
   removing: Option<String>,
   /// The host whose new certificate the user is asked to confirm, and the fingerprint they were shown.
   trusting: Option<(String, String)>,
+  /// How many times the form was sent.
+  pub(crate) tries: u64,
+  /// The number of the try that the form waits for, and what ends it.
+  pub(super) waiting: Option<(u64, Cancel)>,
 }
 
 impl ServersScreen {
   pub fn new(window: &mut Window, cx: &mut Context<Mako>) -> Self {
     Self {
-      form: Form::new(Gem::default(), None, window, cx),
+      form: Form::new(Gem::default(), None, None, window, cx),
       is_open: false,
       key_notices: KeyNotices::default(),
       picking: None,
       removing: None,
       trusting: None,
+      tries: 0,
+      waiting: None,
     }
+  }
+
+  #[cfg(test)]
+  pub fn field_named(&self, label: &str) -> Entity<InputState> {
+    let form = &self.form;
+    match label {
+      "Address" => form.address.clone(),
+      label => form.key.field_named(label),
+    }
+  }
+
+  /// What the form says about the key.
+  #[cfg(test)]
+  pub fn message(&self) -> Option<String> {
+    self.form.key.message()
   }
 
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
     self
       .form
       .inputs()
-      .iter()
       .any(|input| input.focus_handle(cx).is_focused(window))
   }
 
@@ -217,8 +260,8 @@ impl Mako {
           .max_w(px(820.0))
           .text_color(palette.muted)
           .child(
-            "Tokens are kept in the operating system keyring, never in the config file. TrueNAS logins drop to a \
-             read-only role after sign-in on versions that offer it.",
+            "Keys are kept in the operating system keyring, never in the config file. Mako never saves a TrueNAS \
+             password or code. TrueNAS logins drop to a read-only role where TrueNAS offers it.",
           ),
       )
   }
@@ -308,8 +351,9 @@ impl Mako {
     )
   }
 
-  fn close_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    self.servers.form = Form::new(Gem::default(), None, window, cx);
+  pub(super) fn close_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    self.end_try(window, cx);
+    self.servers.form = Form::new(Gem::default(), None, None, window, cx);
     self.servers.is_open = false;
     window.focus(&self.focus, cx);
     cx.notify();
@@ -357,8 +401,9 @@ impl Mako {
     )
   }
 
-  fn field(&self, label: &'static str, hint: Option<&'static str>, input: &Entity<InputState>) -> Div {
+  pub(super) fn field(&self, label: &'static str, hint: Option<SharedString>, input: &Entity<InputState>) -> Div {
     let palette = &self.palette;
+    let form = &self.servers.form;
     div()
       .flex()
       .flex_1()
@@ -371,6 +416,7 @@ impl Mako {
           Input::new(input)
             .appearance(false)
             .aria_label(label)
+            .disabled(form.is_busy() && *input != form.key.code)
             .h(px(40.0))
             .text_size(px(19.0)),
         ),
@@ -390,7 +436,7 @@ impl Mako {
       SourceType::Ssh => {
         "Uses your SSH key and your SSH config. No install on the host. History has gaps while Mako is closed."
       }
-      SourceType::TrueNas => "Needs an API token with read access. Paste it below.",
+      SourceType::TrueNas => "Sign in and Mako makes its own API key, or paste a key you made in TrueNAS.",
     };
     let is_local = form.source == SourceType::Local;
     let has_local = self
@@ -407,16 +453,16 @@ impl Mako {
       Some(name) => format!("Edit {name}"),
       None => "Add a host".to_owned(),
     };
+    let is_signing_in = form.source == SourceType::TrueNas && form.key.is_sign_in();
     let save = match &form.editing {
       _ if form.is_saving => "Saving",
+      Some(_) if is_signing_in => "Sign in and save",
+      None if is_signing_in => "Sign in and add",
       Some(_) => "Save changes",
       None => "Save host",
     };
-    let token_hint = if form.editing.is_some() {
-      "Leave this empty to keep the token Mako already has. Kept in the operating system keyring."
-    } else {
-      "Kept in the operating system keyring, never in the config file."
-    };
+    let is_busy = form.is_busy();
+    let is_refused = self.is_address_refused(cx);
     let row = || div().flex().flex_wrap().gap(px(16.0));
     panel(palette)
       .gap(px(16.0))
@@ -429,7 +475,7 @@ impl Mako {
       )
       .child(self.field(
         "Description",
-        Some("Shown at the top of this host’s detail view."),
+        Some("Shown at the top of this host’s detail view.".into()),
         &form.description,
       ))
       .child(
@@ -447,14 +493,14 @@ impl Mako {
                   .border_color(palette.line)
                   .flex()
                   .children(SOURCES.into_iter().enumerate().map(|(index, (label, source))| {
-                    let is_taken = source == SourceType::Local && has_local;
+                    let is_off = is_busy || (source == SourceType::Local && has_local);
                     segment(label, label, source == form.source, index + 1 == SOURCES.len(), palette)
-                      .when(is_taken, |choice| choice.cursor_default().opacity(0.4))
-                      .when(!is_taken, |choice| {
-                        choice.on_click(cx.listener(move |this, _, _, cx| {
+                      .when(is_off, |choice| choice.cursor_default().opacity(0.4))
+                      .when(!is_off, |choice| {
+                        choice.on_click(cx.listener(move |this, _, window, cx| {
+                          this.end_try(window, cx);
                           this.servers.form.error = None;
                           this.servers.form.source = source;
-                          cx.notify();
                         }))
                       })
                       .test_support()
@@ -469,19 +515,23 @@ impl Mako {
           .flex_col()
           .gap(px(6.0))
           .child(div().text_color(palette.muted).child("Gem color"))
-          .child(self.swatches(
-            "form-gem",
-            form.color,
-            &form.custom,
-            |this, color, cx| {
-              this.servers.form.color = color;
-              cx.notify();
-            },
-            cx,
-          )),
+          .child(
+            self
+              .swatches(
+                "form-gem",
+                form.color,
+                &form.custom,
+                |this, color, cx| {
+                  this.servers.form.recolor(color);
+                  cx.notify();
+                },
+                cx,
+              )
+              .when(is_busy, |swatches| swatches.opacity(0.4)),
+          ),
       )
-      .when(form.source.needs_token(), |panel| {
-        panel.child(self.field("API token", Some(token_hint), &form.token).max_w(px(640.0)))
+      .when(form.source == SourceType::TrueNas, |panel| {
+        panel.child(self.key_fields(cx))
       })
       .children(
         form
@@ -489,15 +539,18 @@ impl Mako {
           .clone()
           .map(|error| div().text_color(palette.warn).child(error)),
       )
-      .child(
+      .child(if form.key.is_idle() {
         row()
           .gap(px(12.0))
           .child(
             button("save-host", save, palette)
               .bg(palette.accent)
-              .on_click(cx.listener(|this, _, window, cx| this.save_host(window, cx)))
               .px(px(18.0))
               .text_color(palette.on_accent)
+              .when(is_refused, |button| button.cursor_default().opacity(0.4))
+              .when(!is_refused, |button| {
+                button.on_click(cx.listener(|this, _, window, cx| this.save_host(window, cx)))
+              })
               .child(save)
               .test_support(),
           )
@@ -505,9 +558,12 @@ impl Mako {
             button("cancel-host", "Cancel", palette)
               .on_click(cx.listener(|this, _, window, cx| this.close_form(window, cx)))
               .px(px(18.0))
-              .child("Cancel"),
-          ),
-      )
+              .child("Cancel")
+              .test_support(),
+          )
+      } else {
+        self.sign_in_buttons(cx)
+      })
   }
 
   fn move_host(&mut self, name: &str, by: isize, cx: &mut Context<Self>) {
@@ -553,45 +609,60 @@ impl Mako {
     .detach();
   }
 
-  fn save_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let form = &mut self.servers.form;
-    if form.is_saving {
+  pub(super) fn save_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    if self.servers.form.is_busy() || self.is_address_refused(cx) {
       return;
     }
+    let form = &mut self.servers.form;
     let host = Host::new(&form.name.read(cx).value(), &form.address.read(cx).value(), form.source);
+    form.error = None;
+    cx.notify();
     let host = match host {
       Ok(host) => host
         .with_color(form.color)
         .with_description(form.description.read(cx).value().trim().to_owned()),
       Err(error) => {
         form.error = Some(error.to_string().into());
-        cx.notify();
         return;
       }
     };
-    form.error = None;
-    form.is_saving = true;
-    let editing = form.editing.clone();
-    let token = form.token.read(cx).value();
+    let (host, key) = match form.source {
+      SourceType::TrueNas if form.key.is_sign_in() => return self.sign_in(host, window, cx),
+      SourceType::TrueNas => match self.with_typed_key(host, cx) {
+        Some(typed) => typed,
+        None => return,
+      },
+      SourceType::Agent | SourceType::Local | SourceType::Ssh => (host, Zeroizing::default()),
+    };
+    self.servers.form.is_saving = true;
+    let (number, _) = self.servers.start_try();
+    let editing = self.servers.form.editing.clone();
     let monitor = self.monitor.clone();
     let saving = cx.background_executor().spawn(async move {
       match editing {
-        Some(name) => monitor.edit_host(&name, host, &token),
-        None => monitor.add_host(host, &token).map(|()| None),
+        Some(name) => monitor.edit_host(&name, host, &key),
+        None => monitor.add_host(host, &key).map(|()| None),
       }
     });
     cx.spawn_in(window, async move |this, cx| {
       let result = saving.await;
       let _ = this.update_in(cx, |this, window, cx| {
-        this.servers.form.is_saving = false;
+        let is_waiting = this.servers.is_waiting_for(number);
         match result {
           Ok(left) => {
             if let Some(key) = left {
               this.servers.key_notices.add(key, None);
             }
-            this.close_form(window, cx);
+            if is_waiting {
+              this.close_form(window, cx);
+            }
           }
-          Err(error) => this.servers.form.error = Some(error.to_string().into()),
+          Err(error) if is_waiting => {
+            this.servers.waiting = None;
+            this.servers.form.is_saving = false;
+            this.servers.form.error = Some(error.to_string().into());
+          }
+          Err(error) => this.error = Some(format!("The host was not saved: {error}").into()),
         }
         this.settings = this.monitor.settings();
         this.overview.forget_history();
@@ -599,7 +670,6 @@ impl Mako {
       });
     })
     .detach();
-    cx.notify();
   }
 
   fn server_row(&self, index: usize, host: &HostState, cx: &Context<Self>) -> Div {
@@ -863,7 +933,10 @@ impl Mako {
   }
 
   fn show_form(&mut self, host: Option<&Host>, window: &mut Window, cx: &mut Context<Self>) {
-    self.servers.form = Form::new(self.settings.free_color(), host, window, cx);
+    self.end_try(window, cx);
+    let shown = host.and_then(|host| self.hosts.iter().find(|shown| shown.host().name() == host.name()));
+    let stop = shown.and_then(HostState::stop);
+    self.servers.form = Form::new(self.settings.free_color(), host, stop, window, cx);
     self.servers.is_open = true;
     self.servers.picking = None;
     self.scroll.set_offset(point(px(0.0), px(0.0)));

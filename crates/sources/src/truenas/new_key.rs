@@ -69,7 +69,7 @@ impl Session {
   /// as it is, and this one gets a number.
   pub async fn make_key(&mut self, computer: &str) -> Result<NewKey, KeyError> {
     for number in 1..=MOST_NAMES {
-      let name = name(computer, number);
+      let name = key_name(computer, number);
       let may_remain = KeyError::MayRemain {
         address: self.address.clone(),
         name: name.clone(),
@@ -98,7 +98,7 @@ impl Session {
         owner: self.owner.clone(),
       });
     }
-    Err(KeyError::NamesTaken(name(computer, 1)))
+    Err(KeyError::NamesTaken(key_name(computer, 1)))
   }
 }
 
@@ -148,7 +148,7 @@ fn made(result: &mut Value) -> Option<(u64, Zeroizing<String>)> {
   Some((id, key))
 }
 
-fn name(computer: &str, number: usize) -> String {
+pub fn key_name(computer: &str, number: usize) -> String {
   let computer = one_line(computer);
   let computer = if computer.is_empty() {
     "an unnamed computer"
@@ -326,18 +326,18 @@ mod tests {
     }
   }
 
-  mod name {
+  mod key_name {
     use pretty_assertions::assert_eq;
 
     use super::*;
 
     #[test]
     fn it_gives_every_computer_a_name_that_truenas_takes() {
-      assert_eq!(name(" work\tstation\n", 1), "Mako on work station");
-      assert_eq!(name("\0", 2), "Mako on an unnamed computer 2");
+      assert_eq!(key_name(" work\tstation\n", 1), "Mako on work station");
+      assert_eq!(key_name("\0", 2), "Mako on an unnamed computer 2");
       for computer in ["x".repeat(500), "é ".repeat(300)] {
         for number in [1, 9, 20] {
-          let name = name(&computer, number);
+          let name = key_name(&computer, number);
           assert!((190..=200).contains(&name.chars().count()), "{name}");
           assert!(!name.contains("  "));
           assert_eq!(name.ends_with(&format!(" {number}")), number > 1);

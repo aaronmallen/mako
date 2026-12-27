@@ -4492,7 +4492,9 @@ dependencies = [
  "mako-sources",
  "mako-updater",
  "pretty_assertions",
+ "serde_json",
  "tempfile",
+ "tokio",
  "winresource",
  "zeroize",
 ]

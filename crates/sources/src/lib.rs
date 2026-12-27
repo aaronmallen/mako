@@ -13,6 +13,6 @@ pub use source::Source;
 #[cfg(feature = "stand-in")]
 pub use truenas::stand_in;
 pub use truenas::{
-  new_key::{KeyError, NewKey},
+  new_key::{KeyError, NewKey, key_name},
   sign_in::{Session, SignIn, SignInError, Step},
 };

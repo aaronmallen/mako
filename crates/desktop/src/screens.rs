@@ -9,6 +9,7 @@ pub mod key_notices;
 pub mod options;
 pub mod overview;
 pub mod servers;
+pub mod truenas_key;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Screen {

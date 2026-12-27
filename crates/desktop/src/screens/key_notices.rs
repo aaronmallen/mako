@@ -19,16 +19,28 @@ pub struct KeyNotices {
 struct Notice {
   error: Option<String>,
   id: u64,
+  /// Whether Mako cannot tell if TrueNAS has the key.
+  is_doubtful: bool,
   key: LeftKey,
 }
 
 impl KeyNotices {
   /// Adds a notice, with what else went wrong on the way.
   pub fn add(&mut self, key: LeftKey, error: Option<String>) {
+    self.push(key, error, false);
+  }
+
+  /// Adds a notice for a key that a sign-in made, or may have made, before it failed.
+  pub fn add_doubtful(&mut self, key: LeftKey) {
+    self.push(key, None, true);
+  }
+
+  fn push(&mut self, key: LeftKey, error: Option<String>, is_doubtful: bool) {
     self.next += 1;
     self.shown.push(Notice {
       error,
       id: self.next,
+      is_doubtful,
       key,
     });
   }
@@ -85,6 +97,23 @@ impl Mako {
         name,
       } = &notice.key;
       let id = notice.id;
+      let (title, text) = if notice.is_doubtful {
+        (
+          "A key may still be in TrueNAS",
+          format!(
+            "A sign-in to {address} stopped part way. If TrueNAS made “{name}”, it is still there and Mako does not \
+             use it. Look for it in the TrueNAS web interface and delete it."
+          ),
+        )
+      } else {
+        (
+          "A key is still in TrueNAS",
+          format!(
+            "Mako no longer uses “{name}” at {address}, but TrueNAS still has it. Delete it in the TrueNAS web \
+             interface."
+          ),
+        )
+      };
       row()
         .when(at < last, |row| row.border_b_2())
         .child(
@@ -95,11 +124,8 @@ impl Mako {
             .gap(px(4.0))
             .line_height(relative(1.4))
             .min_w(px(320.0))
-            .child(div().text_color(palette.warn).child("A key is still in TrueNAS"))
-            .child(format!(
-              "Mako no longer uses “{name}” at {address}, but TrueNAS still has it. Delete it in the TrueNAS web \
-               interface."
-            ))
+            .child(div().text_color(palette.warn).child(title))
+            .child(text)
             .children(
               notice
                 .error

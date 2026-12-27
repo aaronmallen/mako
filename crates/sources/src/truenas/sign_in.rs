@@ -117,6 +117,10 @@ impl SignIn {
     }
   }
 
+  pub const fn tries_left(&self) -> u8 {
+    self.tries_left
+  }
+
   /// Sends a code. After `WrongCode`, and after a lost connection, the next one can follow.
   pub async fn send_code(&mut self, code: Zeroizing<String>) -> Result<Session, SignInError> {
     if self.tries_left == 0 {

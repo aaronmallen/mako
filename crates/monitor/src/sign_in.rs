@@ -92,6 +92,18 @@ pub struct Pending {
   sign_in: SignIn,
 }
 
+impl Pending {
+  /// How many codes TrueNAS can still get before the sign-in has to start again.
+  pub fn tries_left(&self) -> u8 {
+    self.sign_in.tries_left()
+  }
+}
+
+/// The name of the key that a sign-in on this computer makes. TrueNAS may already have one, and then a number follows.
+pub fn key_name() -> String {
+  mako_sources::key_name(&mako_collector::computer_name(), 1)
+}
+
 /// What to save after the sign-in, and what must still be true then.
 struct Plan {
   before: Option<Before>,

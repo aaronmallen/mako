@@ -590,7 +590,9 @@ pub(crate) struct Watch {
 
 fn check_token(host: &Host, token: &str) -> Result<(), Error> {
   if host.source().needs_token() && token.is_empty() {
-    return Err(Error::Token("Paste the API token first.".into()));
+    return Err(Error::Token(
+      "Mako has no key for this host. Sign in to TrueNAS or paste a key.".into(),
+    ));
   }
   Ok(())
 }

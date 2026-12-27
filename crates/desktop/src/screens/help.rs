@@ -33,7 +33,8 @@ const SOURCES: [(SourceType, &str); 4] = [
   ),
   (
     SourceType::TrueNas,
-    "Mako signs in to the TrueNAS API over a WebSocket and reads live stats and apps.",
+    "Sign in with a TrueNAS username and password and Mako makes its own API key, or paste a key you made. Mako reads \
+     live stats and apps from the TrueNAS API.",
   ),
   (
     SourceType::Agent,

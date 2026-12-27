@@ -22,6 +22,8 @@ use zeroize::Zeroizing;
 
 use crate::{app::Mako, screens::Screen, updates::Updates};
 
+mod sign_in;
+
 struct NoAssets;
 
 impl AssetSource for NoAssets {
@@ -272,8 +274,13 @@ impl Stage {
 
   /// Saves what the window shows when `MAKO_SCREENSHOTS` names a folder.
   fn save(&mut self, name: &str) {
+    self.draw();
+    self.capture(name);
+  }
+
+  /// Saves the last frame as it is, and lets no waiting work go on.
+  fn capture(&mut self, name: &str) {
     if let Some(folder) = std::env::var_os("MAKO_SCREENSHOTS") {
-      self.draw();
       let image = self.cx.capture_screenshot(self.window).unwrap();
       image.save(PathBuf::from(folder).join(format!("{name}.png"))).unwrap();
     }

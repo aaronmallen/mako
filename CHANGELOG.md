@@ -9,6 +9,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 ### Added
 
 - When a host goes, or gets another key, Mako names the key it made that is still in TrueNAS.
+- Add a TrueNAS host with your TrueNAS username and password, and a two-factor code if the account asks for one. Mako
+  makes its own API key and never saves the password. You can still paste a key.
 
 ### Changed
 

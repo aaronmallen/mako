@@ -137,6 +137,9 @@ impl Mako {
     if let Screen::Host(_) = &screen {
       self.host_screen.reset(&self.settings, window, cx);
     }
+    if screen != Screen::Servers {
+      self.end_try(window, cx);
+    }
     self.overview.leave();
     self.servers.leave();
     self.screen = screen;
