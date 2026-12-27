@@ -25,6 +25,7 @@ release=$(curl --fail --location --retry 3 --silent --show-error \
     }')
 
 rm -rf "$out"
+mkdir -p target
 cp -R site "$out"
 sed "s|^const RELEASE = .*|const RELEASE = $release;|" site/index.html >"$out/index.html"
 grep -qF "$release" "$out/index.html"
