@@ -58,18 +58,6 @@ mod tests {
       use super::*;
 
       #[test]
-      fn it_reads_a_file_from_the_first_release() {
-        let folder = tempfile::tempdir().unwrap();
-        let saved = include_bytes!("../tests-data/identity-26.12.1.json");
-        std::fs::write(folder.path().join("identity.json"), saved).unwrap();
-        let token = Identity::load(folder.path()).unwrap().token().to_string();
-        assert_eq!(
-          token,
-          "mako1-IBNEQugWJzP-8RQRiVGxWL4VNS4kXXUsTdowHr19J0fhNFYvE9UmGazF0cq8MO3cBVSIiNcaV9ryiiJoMHekdw"
-        );
-      }
-
-      #[test]
       fn it_keeps_one_token_between_runs_and_hides_it_from_other_users() {
         let folder = tempfile::tempdir().unwrap();
         let first = Identity::load(&folder.path().join("state")).unwrap();
@@ -81,6 +69,18 @@ mod tests {
           let file = folder.path().join("state/identity.json");
           assert_eq!(file.metadata().unwrap().permissions().mode() & 0o077, 0);
         }
+      }
+
+      #[test]
+      fn it_reads_a_file_from_the_first_release() {
+        let folder = tempfile::tempdir().unwrap();
+        let saved = include_bytes!("../tests-data/identity-26.12.1.json");
+        std::fs::write(folder.path().join("identity.json"), saved).unwrap();
+        let token = Identity::load(folder.path()).unwrap().token().to_string();
+        assert_eq!(
+          token,
+          "mako1-IBNEQugWJzP-8RQRiVGxWL4VNS4kXXUsTdowHr19J0fhNFYvE9UmGazF0cq8MO3cBVSIiNcaV9ryiiJoMHekdw"
+        );
       }
     }
   }

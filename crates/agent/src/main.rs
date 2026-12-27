@@ -51,6 +51,15 @@ struct Run {
   no_update: bool,
 }
 
+fn every_address() -> SocketAddr {
+  SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), mako_model::AGENT_PORT)
+}
+
+fn fail(error: &Error) -> ExitCode {
+  eprintln!("mako-agent: {error}");
+  ExitCode::FAILURE
+}
+
 fn main() -> ExitCode {
   if let Ok(program) = std::env::current_exe() {
     mako_updater::follow(&program);
@@ -67,15 +76,6 @@ fn main() -> ExitCode {
     Ok(Some(program)) => mako_updater::start(&program).unwrap_or_else(|error| fail(&error.into())),
     Err(error) => fail(&error),
   }
-}
-
-fn every_address() -> SocketAddr {
-  SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), mako_model::AGENT_PORT)
-}
-
-fn fail(error: &Error) -> ExitCode {
-  eprintln!("mako-agent: {error}");
-  ExitCode::FAILURE
 }
 
 /// Does what the command line asks. It returns a program when an update put a new version there to start.

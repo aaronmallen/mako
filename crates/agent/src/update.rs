@@ -94,8 +94,6 @@ pub async fn watch(updater: Option<Updater>, orders: &Orders) -> PathBuf {
 
 #[cfg(all(test, unix))]
 mod tests {
-  use super::*;
-
   mod install {
     use std::{os::unix::fs::PermissionsExt, path::Path, time::Duration};
 
@@ -157,6 +155,61 @@ mod tests {
       }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn it_asks_for_no_release_until_an_order_comes() {
+      let place = Place::new();
+      let updater = place.updater();
+      assert!(updater.can_install());
+      place.releases.offer("99.9.9", &says("99.9.9"), Fault::WrongSignature);
+      let orders = Orders::new(UpdateOrders::Accepted);
+      let mut told = orders.subscribe();
+      let watching = tokio::spawn({
+        let orders = orders.clone();
+        async move { watch(Some(updater), &orders).await }
+      });
+      let hour = Duration::from_secs(60 * 60);
+      // Its start, an hour and more than a day.
+      for wait in [Duration::from_secs(1), hour, 25 * hour] {
+        tokio::time::sleep(wait).await;
+        assert_eq!(place.releases.checks() + place.releases.downloads(), 0);
+      }
+      assert!(orders.begin());
+      told
+        .wait_for(|latest| matches!(latest.state, UpdateState::Failed(_)))
+        .await
+        .unwrap();
+      let checks = place.releases.checks();
+      assert!(checks > 0);
+      // It does not try again by itself.
+      for wait in [2 * hour, 25 * hour] {
+        tokio::time::sleep(wait).await;
+        assert_eq!(place.releases.checks(), checks);
+      }
+      place.releases.offer("99.9.9", &says("99.9.9"), Fault::None);
+      assert!(orders.begin());
+      assert_eq!(watching.await.unwrap(), place.program());
+    }
+
+    /// Each of these takes as long as the agent waits.
+    #[tokio::test]
+    async fn it_gives_up_on_what_does_not_move() {
+      let try_with = async |program: &[u8], fault| {
+        let place = Place::new();
+        place.releases.offer("99.9.9", program, fault);
+        place.failure().await
+      };
+      let good = says("99.9.9");
+      let all = async {
+        tokio::join!(
+          try_with(&good, Fault::Silence),
+          try_with(&good, Fault::Stall),
+          try_with(b"#!/bin/sh\nexec sleep 300", Fault::None),
+        )
+      };
+      let (_, _, hung) = tokio::time::timeout(Duration::from_secs(50), all).await.unwrap();
+      assert!(hung.contains("it did not answer in 10 seconds"), "{hung}");
+    }
+
     #[tokio::test]
     async fn it_keeps_the_newer_of_two_versions_that_arrive_at_once() {
       let place = Place::new();
@@ -202,26 +255,6 @@ mod tests {
       assert!(!nothing.is_empty());
     }
 
-    /// Each of these takes as long as the agent waits.
-    #[tokio::test]
-    async fn it_gives_up_on_what_does_not_move() {
-      let try_with = async |program: &[u8], fault| {
-        let place = Place::new();
-        place.releases.offer("99.9.9", program, fault);
-        place.failure().await
-      };
-      let good = says("99.9.9");
-      let all = async {
-        tokio::join!(
-          try_with(&good, Fault::Silence),
-          try_with(&good, Fault::Stall),
-          try_with(b"#!/bin/sh\nexec sleep 300", Fault::None),
-        )
-      };
-      let (_, _, hung) = tokio::time::timeout(Duration::from_secs(50), all).await.unwrap();
-      assert!(hung.contains("it did not answer in 10 seconds"), "{hung}");
-    }
-
     #[tokio::test]
     async fn it_puts_the_new_version_in_place() {
       let place = Place::new();
@@ -244,40 +277,7 @@ mod tests {
       let error = place.failure().await;
       assert!(error.contains("ermission denied"), "{error}");
     }
-
-    #[tokio::test(start_paused = true)]
-    async fn it_asks_for_no_release_until_an_order_comes() {
-      let place = Place::new();
-      let updater = place.updater();
-      assert!(updater.can_install());
-      place.releases.offer("99.9.9", &says("99.9.9"), Fault::WrongSignature);
-      let orders = Orders::new(UpdateOrders::Accepted);
-      let mut told = orders.subscribe();
-      let watching = tokio::spawn({
-        let orders = orders.clone();
-        async move { watch(Some(updater), &orders).await }
-      });
-      let hour = Duration::from_secs(60 * 60);
-      // Its start, an hour and more than a day.
-      for wait in [Duration::from_secs(1), hour, 25 * hour] {
-        tokio::time::sleep(wait).await;
-        assert_eq!(place.releases.checks() + place.releases.downloads(), 0);
-      }
-      assert!(orders.begin());
-      told
-        .wait_for(|latest| matches!(latest.state, UpdateState::Failed(_)))
-        .await
-        .unwrap();
-      let checks = place.releases.checks();
-      assert!(checks > 0);
-      // It does not try again by itself.
-      for wait in [2 * hour, 25 * hour] {
-        tokio::time::sleep(wait).await;
-        assert_eq!(place.releases.checks(), checks);
-      }
-      place.releases.offer("99.9.9", &says("99.9.9"), Fault::None);
-      assert!(orders.begin());
-      assert_eq!(watching.await.unwrap(), place.program());
-    }
   }
+
+  use super::*;
 }

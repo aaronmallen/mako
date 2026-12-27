@@ -20,9 +20,6 @@ use pretty_assertions::assert_eq;
 use zeroize::Zeroizing;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_mako-agent");
-const LINUX: &str = ".config/systemd/user/mako-agent.service";
-const MACOS: &str = "Library/LaunchAgents/dev.aaronmallen.mako-agent.plist";
-const VERSION: &str = "27.1.1";
 
 /// Gives the files that a release has.
 const CURL: &str = r#"
@@ -32,6 +29,23 @@ case "$1" in
 *) cp "$LAB/release/$(basename "$1")" "$out" ;;
 esac
 "#;
+
+const LAUNCHCTL: &str = r#"
+echo "$*" >>"$LAB/calls"
+file="$HOME/Library/LaunchAgents/dev.aaronmallen.mako-agent.plist"
+value() { sed -n "/<key>$1</{n;s/.*<string>\(.*\)<.*/\1/p;}" "$file"; }
+case "$*" in
+bootout*) stop ;;
+bootstrap*)
+  value MAKO_AGENT_STATE >"$LAB/state"; value MAKO_AGENT_LISTEN >"$LAB/listen"
+  value MAKO_AGENT_NO_UPDATE >"$LAB/no-update"; value StandardErrorPath >"$LAB/log"
+  start ;;
+"print "*/dev.*) runs && echo "state = running" ;;
+esac
+"#;
+
+const LINUX: &str = ".config/systemd/user/mako-agent.service";
+const MACOS: &str = "Library/LaunchAgents/dev.aaronmallen.mako-agent.plist";
 
 /// Starts the program of a service with only what the file of the service gives it. An empty setting is not there.
 const START: &str = r#"
@@ -63,19 +77,7 @@ case "$*" in
 esac
 "#;
 
-const LAUNCHCTL: &str = r#"
-echo "$*" >>"$LAB/calls"
-file="$HOME/Library/LaunchAgents/dev.aaronmallen.mako-agent.plist"
-value() { sed -n "/<key>$1</{n;s/.*<string>\(.*\)<.*/\1/p;}" "$file"; }
-case "$*" in
-bootout*) stop ;;
-bootstrap*)
-  value MAKO_AGENT_STATE >"$LAB/state"; value MAKO_AGENT_LISTEN >"$LAB/listen"
-  value MAKO_AGENT_NO_UPDATE >"$LAB/no-update"; value StandardErrorPath >"$LAB/log"
-  start ;;
-"print "*/dev.*) runs && echo "state = running" ;;
-esac
-"#;
+const VERSION: &str = "27.1.1";
 
 struct Lab {
   folder: tempfile::TempDir,
@@ -113,6 +115,10 @@ impl Lab {
 
   fn agent(&self) -> PathBuf {
     self.path("home/.local/bin/mako-agent")
+  }
+
+  fn assert_untouched(&self) {
+    assert_eq!(fs::read_dir(self.path("home")).unwrap().count(), 0);
   }
 
   /// Runs the script as `curl | sh` does, and gives what it printed.
@@ -224,10 +230,6 @@ impl Lab {
     assert!(output.status.success(), "{}", text(&output));
     String::from_utf8(output.stdout).unwrap()
   }
-
-  fn assert_untouched(&self) {
-    assert_eq!(fs::read_dir(self.path("home")).unwrap().count(), 0);
-  }
 }
 
 impl Drop for Lab {
@@ -257,6 +259,130 @@ impl Keyring for NoKeyring {
 fn text(output: &Output) -> String {
   let both = [&output.stdout[..], &output.stderr[..]].concat();
   String::from_utf8(both).unwrap()
+}
+
+#[test]
+fn it_changes_nothing_when_it_cannot_go_on() {
+  let assert_stops = |lab: &Lab, why: &str| {
+    let (is_installed, said) = lab.install(&[]);
+    assert!(!is_installed && said.contains(why), "{said}");
+    lab.assert_untouched();
+  };
+  assert_stops(&Lab::new("FreeBSD"), "knows Linux and macOS");
+
+  let lab = Lab::new("Linux");
+  lab.stand_in("uname", "case \"$1\" in -s) echo Linux ;; *) echo riscv64 ;; esac");
+  assert_stops(&lab, "no mako-agent for riscv64");
+
+  let lab = Lab::new("Linux");
+  let sums = lab.path("release/SHA256SUMS");
+  let wrong = fs::read_to_string(&sums).unwrap().replace(['0', '1'], "2");
+  fs::write(&sums, wrong).unwrap();
+  assert_stops(&lab, "does not match SHA256SUMS");
+  fs::write(&sums, "").unwrap();
+  assert_stops(&lab, "does not match SHA256SUMS");
+
+  let lab = Lab::new("Linux");
+  lab.stand_in("broken", "echo 'no such library' >&2; exit 1");
+  lab.release(&lab.path("bin/broken"));
+  assert_stops(&lab, "cannot run mako-agent");
+
+  let mut lab = Lab::new("Linux");
+  lab.variables.insert("MAKO_AGENT_VERSION", "../27".into());
+  assert_stops(&lab, "is not a version");
+  lab.variables.insert("MAKO_AGENT_VERSION", "26.12.1".into());
+  assert_stops(&lab, "Cannot download");
+
+  let mut lab = Lab::new("Linux");
+  lab.variables.insert("MAKO_AGENT_STATE", "/tmp/a\"b".into());
+  assert_stops(&lab, "because of a character");
+}
+
+#[test]
+fn it_gives_a_command_that_keeps_the_settings() {
+  for (setting, is_refused) in [("true", true), ("false", false)] {
+    let mut lab = Lab::new("Linux");
+    fs::write(lab.path("no-systemd"), "").unwrap();
+    lab.variables.insert("MAKO_AGENT_NO_UPDATE", setting.into());
+    let (_, said) = lab.install(&[]);
+    let command = said
+      .lines()
+      .find(|line| line.trim().starts_with("MAKO_AGENT_STATE="))
+      .unwrap();
+    let mut shell = Command::new("/bin/sh");
+    shell
+      .env_clear()
+      .env("HOME", lab.path("home"))
+      .arg("-c")
+      .arg(format!("exec env {}", command.trim()));
+    assert_eq!(lab.orders_of(shell) == Some(UpdateOrders::Off), is_refused, "{setting}");
+  }
+}
+
+#[test]
+fn it_runs_nothing_of_a_script_that_breaks_off() {
+  let lab = Lab::new("Linux");
+  let script = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../site/install")).unwrap();
+  let end = script.trim_end().len();
+  for length in [end / 2, end - 8, end - 1] {
+    let (is_installed, said) = lab.pipe(&script[..length], &[]);
+    assert!(!is_installed, "{said}");
+    lab.assert_untouched();
+  }
+  assert!(!lab.path("calls").exists());
+}
+
+#[test]
+fn it_says_how_to_start_the_agent_with_no_systemd() {
+  let lab = Lab::new("Linux");
+  fs::write(lab.path("no-systemd"), "").unwrap();
+  let (is_installed, said) = lab.install(&[]);
+  assert!(
+    is_installed && said.contains("This is not a service") && !said.contains("runs now"),
+    "{said}"
+  );
+  assert!(lab.agent().exists() && !lab.service().exists());
+}
+
+#[test]
+fn it_says_what_an_administrator_has_to_do_for_lingering() {
+  let lab = Lab::new("Linux");
+  let (_, said) = lab.install(&[]);
+  assert!(said.contains("sudo loginctl enable-linger"), "{said}");
+  fs::write(lab.path("linger"), "yes").unwrap();
+  let (_, said) = lab.install(&[]);
+  assert!(
+    !said.contains("sudo") && said.contains("starts with this computer"),
+    "{said}"
+  );
+}
+
+#[test]
+fn it_says_what_others_can_do_with_the_agent() {
+  let last = |setting: Option<&str>, version: &str| {
+    let mut lab = Lab::new("Linux");
+    lab.variables.insert("MAKO_AGENT_LISTEN", "127.0.0.1:7332".into());
+    // Nothing starts, so that the port may be in use here.
+    fs::write(lab.path("no-systemd"), "").unwrap();
+    lab.release_as(version, AGENT.as_ref());
+    lab.variables.insert("MAKO_AGENT_VERSION", version.into());
+    if let Some(setting) = setting {
+      lab.variables.insert("MAKO_AGENT_NO_UPDATE", setting.into());
+    }
+    let (is_installed, said) = lab.install(&[]);
+    assert!(is_installed, "{said}");
+    let (_, last) = said.split_once("  squid\n").unwrap();
+    last.replace(&lab.path("").display().to_string(), "")
+  };
+  let both = "Anyone who can reach port 7332 can see the stats of this host and update the agent, so keep it on a\n\
+              network you trust.\n";
+  let stats = "Anyone who can reach port 7332 can see the stats of this host, so keep it on a network you trust.\n";
+  let token = "Mako also asks for a token. To see it, run:\n  \"home/.local/bin/mako-agent\" --state \
+               \"home/.local/state/mako-agent\" token\n";
+  assert_eq!(last(None, VERSION), both);
+  assert_eq!(last(Some("false"), VERSION), both);
+  assert_eq!(last(Some("true"), VERSION), stats);
+  assert_eq!(last(None, "26.12.1"), token);
 }
 
 #[test]
@@ -302,78 +428,6 @@ fn it_shares_one_state_folder_with_a_shell_and_keeps_it() {
 }
 
 #[test]
-fn it_runs_nothing_of_a_script_that_breaks_off() {
-  let lab = Lab::new("Linux");
-  let script = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../site/install")).unwrap();
-  let end = script.trim_end().len();
-  for length in [end / 2, end - 8, end - 1] {
-    let (is_installed, said) = lab.pipe(&script[..length], &[]);
-    assert!(!is_installed, "{said}");
-    lab.assert_untouched();
-  }
-  assert!(!lab.path("calls").exists());
-}
-
-#[test]
-fn it_changes_nothing_when_it_cannot_go_on() {
-  let assert_stops = |lab: &Lab, why: &str| {
-    let (is_installed, said) = lab.install(&[]);
-    assert!(!is_installed && said.contains(why), "{said}");
-    lab.assert_untouched();
-  };
-  assert_stops(&Lab::new("FreeBSD"), "knows Linux and macOS");
-
-  let lab = Lab::new("Linux");
-  lab.stand_in("uname", "case \"$1\" in -s) echo Linux ;; *) echo riscv64 ;; esac");
-  assert_stops(&lab, "no mako-agent for riscv64");
-
-  let lab = Lab::new("Linux");
-  let sums = lab.path("release/SHA256SUMS");
-  let wrong = fs::read_to_string(&sums).unwrap().replace(['0', '1'], "2");
-  fs::write(&sums, wrong).unwrap();
-  assert_stops(&lab, "does not match SHA256SUMS");
-  fs::write(&sums, "").unwrap();
-  assert_stops(&lab, "does not match SHA256SUMS");
-
-  let lab = Lab::new("Linux");
-  lab.stand_in("broken", "echo 'no such library' >&2; exit 1");
-  lab.release(&lab.path("bin/broken"));
-  assert_stops(&lab, "cannot run mako-agent");
-
-  let mut lab = Lab::new("Linux");
-  lab.variables.insert("MAKO_AGENT_VERSION", "../27".into());
-  assert_stops(&lab, "is not a version");
-  lab.variables.insert("MAKO_AGENT_VERSION", "26.12.1".into());
-  assert_stops(&lab, "Cannot download");
-
-  let mut lab = Lab::new("Linux");
-  lab.variables.insert("MAKO_AGENT_STATE", "/tmp/a\"b".into());
-  assert_stops(&lab, "because of a character");
-}
-
-#[test]
-fn it_stops_with_no_tool_to_check_the_download() {
-  let mut lab = Lab::new("Linux");
-  fs::create_dir(lab.path("few")).unwrap();
-  for tool in [
-    "awk", "basename", "cat", "cp", "grep", "id", "mktemp", "rm", "sed", "tar",
-  ] {
-    let found = std::env::split_paths(&std::env::var("PATH").unwrap())
-      .map(|folder| folder.join(tool))
-      .find(|file| file.exists());
-    symlink(found.unwrap(), lab.path("few").join(tool)).unwrap();
-  }
-  let path = format!("{}:{}", lab.path("bin").display(), lab.path("few").display());
-  lab.variables.insert("PATH", path);
-  let (is_installed, said) = lab.install(&[]);
-  assert!(
-    !is_installed && said.contains("needs sha256sum, shasum or openssl"),
-    "{said}"
-  );
-  lab.assert_untouched();
-}
-
-#[test]
 fn it_shows_the_log_of_an_agent_that_does_not_start() {
   let mut lab = Lab::new("Linux");
   let taken = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -386,80 +440,6 @@ fn it_shows_the_log_of_an_agent_that_does_not_start() {
     !is_installed && said.contains("in use") && said.contains("did not start"),
     "{said}"
   );
-}
-
-#[test]
-fn it_says_how_to_start_the_agent_with_no_systemd() {
-  let lab = Lab::new("Linux");
-  fs::write(lab.path("no-systemd"), "").unwrap();
-  let (is_installed, said) = lab.install(&[]);
-  assert!(
-    is_installed && said.contains("This is not a service") && !said.contains("runs now"),
-    "{said}"
-  );
-  assert!(lab.agent().exists() && !lab.service().exists());
-}
-
-#[test]
-fn it_says_what_an_administrator_has_to_do_for_lingering() {
-  let lab = Lab::new("Linux");
-  let (_, said) = lab.install(&[]);
-  assert!(said.contains("sudo loginctl enable-linger"), "{said}");
-  fs::write(lab.path("linger"), "yes").unwrap();
-  let (_, said) = lab.install(&[]);
-  assert!(
-    !said.contains("sudo") && said.contains("starts with this computer"),
-    "{said}"
-  );
-}
-
-#[test]
-fn it_takes_the_order_to_update_unless_the_setting_refuses_it() {
-  // The agent of a test may be built with no update key, and then it says that it cannot update.
-  let accepted = if mako_updater::Updater::agent().can_install() {
-    UpdateOrders::Accepted
-  } else {
-    UpdateOrders::Impossible
-  };
-  for system in ["Darwin", "Linux"] {
-    let mut lab = Lab::new(system);
-    // A run with no setting keeps the one before it.
-    for (setting, expected) in [
-      (None, accepted),
-      (Some("true"), UpdateOrders::Off),
-      (None, UpdateOrders::Off),
-      (Some("false"), accepted),
-    ] {
-      lab.variables.remove("MAKO_AGENT_NO_UPDATE");
-      if let Some(setting) = setting {
-        lab.variables.insert("MAKO_AGENT_NO_UPDATE", setting.into());
-      }
-      let (is_installed, said) = lab.install(&[]);
-      assert!(is_installed, "{said}");
-      assert_eq!(lab.orders(), Some(expected), "{system}, {setting:?}");
-    }
-  }
-}
-
-#[test]
-fn it_gives_a_command_that_keeps_the_settings() {
-  for (setting, is_refused) in [("true", true), ("false", false)] {
-    let mut lab = Lab::new("Linux");
-    fs::write(lab.path("no-systemd"), "").unwrap();
-    lab.variables.insert("MAKO_AGENT_NO_UPDATE", setting.into());
-    let (_, said) = lab.install(&[]);
-    let command = said
-      .lines()
-      .find(|line| line.trim().starts_with("MAKO_AGENT_STATE="))
-      .unwrap();
-    let mut shell = Command::new("/bin/sh");
-    shell
-      .env_clear()
-      .env("HOME", lab.path("home"))
-      .arg("-c")
-      .arg(format!("exec env {}", command.trim()));
-    assert_eq!(lab.orders_of(shell) == Some(UpdateOrders::Off), is_refused, "{setting}");
-  }
 }
 
 /// A service or a script that was made for 26.12.1 can hold any of these.
@@ -491,29 +471,51 @@ fn it_starts_as_the_first_release_was_started() {
 }
 
 #[test]
-fn it_says_what_others_can_do_with_the_agent() {
-  let last = |setting: Option<&str>, version: &str| {
-    let mut lab = Lab::new("Linux");
-    lab.variables.insert("MAKO_AGENT_LISTEN", "127.0.0.1:7332".into());
-    // Nothing starts, so that the port may be in use here.
-    fs::write(lab.path("no-systemd"), "").unwrap();
-    lab.release_as(version, AGENT.as_ref());
-    lab.variables.insert("MAKO_AGENT_VERSION", version.into());
-    if let Some(setting) = setting {
-      lab.variables.insert("MAKO_AGENT_NO_UPDATE", setting.into());
-    }
-    let (is_installed, said) = lab.install(&[]);
-    assert!(is_installed, "{said}");
-    let (_, last) = said.split_once("  squid\n").unwrap();
-    last.replace(&lab.path("").display().to_string(), "")
+fn it_stops_with_no_tool_to_check_the_download() {
+  let mut lab = Lab::new("Linux");
+  fs::create_dir(lab.path("few")).unwrap();
+  for tool in [
+    "awk", "basename", "cat", "cp", "grep", "id", "mktemp", "rm", "sed", "tar",
+  ] {
+    let found = std::env::split_paths(&std::env::var("PATH").unwrap())
+      .map(|folder| folder.join(tool))
+      .find(|file| file.exists());
+    symlink(found.unwrap(), lab.path("few").join(tool)).unwrap();
+  }
+  let path = format!("{}:{}", lab.path("bin").display(), lab.path("few").display());
+  lab.variables.insert("PATH", path);
+  let (is_installed, said) = lab.install(&[]);
+  assert!(
+    !is_installed && said.contains("needs sha256sum, shasum or openssl"),
+    "{said}"
+  );
+  lab.assert_untouched();
+}
+
+#[test]
+fn it_takes_the_order_to_update_unless_the_setting_refuses_it() {
+  // The agent of a test may be built with no update key, and then it says that it cannot update.
+  let accepted = if mako_updater::Updater::agent().can_install() {
+    UpdateOrders::Accepted
+  } else {
+    UpdateOrders::Impossible
   };
-  let both = "Anyone who can reach port 7332 can see the stats of this host and update the agent, so keep it on a\n\
-              network you trust.\n";
-  let stats = "Anyone who can reach port 7332 can see the stats of this host, so keep it on a network you trust.\n";
-  let token = "Mako also asks for a token. To see it, run:\n  \"home/.local/bin/mako-agent\" --state \
-               \"home/.local/state/mako-agent\" token\n";
-  assert_eq!(last(None, VERSION), both);
-  assert_eq!(last(Some("false"), VERSION), both);
-  assert_eq!(last(Some("true"), VERSION), stats);
-  assert_eq!(last(None, "26.12.1"), token);
+  for system in ["Darwin", "Linux"] {
+    let mut lab = Lab::new(system);
+    // A run with no setting keeps the one before it.
+    for (setting, expected) in [
+      (None, accepted),
+      (Some("true"), UpdateOrders::Off),
+      (None, UpdateOrders::Off),
+      (Some("false"), accepted),
+    ] {
+      lab.variables.remove("MAKO_AGENT_NO_UPDATE");
+      if let Some(setting) = setting {
+        lab.variables.insert("MAKO_AGENT_NO_UPDATE", setting.into());
+      }
+      let (is_installed, said) = lab.install(&[]);
+      assert!(is_installed, "{said}");
+      assert_eq!(lab.orders(), Some(expected), "{system}, {setting:?}");
+    }
+  }
 }
