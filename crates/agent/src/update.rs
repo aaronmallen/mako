@@ -1,13 +1,10 @@
-use std::{path::PathBuf, sync::Mutex, time::Duration};
+use std::path::PathBuf;
 
 use mako_model::{Update, UpdateOrders, UpdateState};
 use mako_updater::{Progress, Updater};
 use tokio::sync::watch;
 
 use crate::Error;
-
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-const HOUR: Duration = Duration::from_secs(60 * 60);
 
 /// Takes the orders to update from every connected Mako, and tells them all how it goes.
 #[derive(Clone)]
@@ -73,37 +70,23 @@ pub async fn install(updater: Updater) -> Result<Option<(String, PathBuf)>, Erro
   .await?
 }
 
-/// Looks for an update at each order, once a day, and an hour after a failed try. It returns the program to start once
-/// it has installed one. `failure` keeps why the daily try failed until a later one works. Mako 26.12.1 shows it with
-/// the words "will try again within an hour", so a failed order leaves it alone.
-pub async fn watch(updater: Option<Updater>, orders: &Orders, failure: &Mutex<Option<String>>) -> PathBuf {
+/// Installs the newest version at each order, and does nothing by itself. It returns the program to start once it has
+/// installed one.
+pub async fn watch(updater: Option<Updater>, orders: &Orders) -> PathBuf {
   let Some(updater) = updater else {
     return std::future::pending().await;
   };
-  let mut wait = Duration::ZERO;
   loop {
-    let is_daily = tokio::select! {
-      biased;
-      () = orders.ordered() => false,
-      () = tokio::time::sleep(wait) => orders.begin(),
-    };
+    orders.ordered().await;
     match install(updater.clone()).await {
       Ok(Some((version, path))) => {
         eprintln!("mako-agent: updated to {version}, starting it");
         return path;
       }
-      Ok(None) => {
-        *failure.lock().unwrap() = None;
-        orders.end(UpdateState::Newest);
-        wait = DAY;
-      }
+      Ok(None) => orders.end(UpdateState::Newest),
       Err(error) => {
         eprintln!("mako-agent: cannot update: {error}");
-        if is_daily {
-          *failure.lock().unwrap() = Some(error.to_string());
-        }
         orders.end(UpdateState::Failed(error.to_string()));
-        wait = HOUR;
       }
     }
   }
@@ -114,7 +97,7 @@ mod tests {
   use super::*;
 
   mod install {
-    use std::{os::unix::fs::PermissionsExt, path::Path};
+    use std::{os::unix::fs::PermissionsExt, path::Path, time::Duration};
 
     use mako_stand_in::{Fault, Releases};
     use pretty_assertions::assert_eq;
@@ -148,12 +131,15 @@ mod tests {
       }
 
       async fn install(&self) -> Result<Option<(String, PathBuf)>, Error> {
-        let updater = Updater::custom(self.releases.manifest(), self.releases.key(), self.program());
-        install(updater.for_agent()).await
+        install(self.updater()).await
       }
 
       fn program(&self) -> PathBuf {
         self.folder.path().join("mako-agent")
+      }
+
+      fn updater(&self) -> Updater {
+        Updater::custom(self.releases.manifest(), self.releases.key(), self.program()).for_agent()
       }
     }
 
@@ -257,6 +243,41 @@ mod tests {
       place.releases.offer("99.9.9", &says("99.9.9"), Fault::None);
       let error = place.failure().await;
       assert!(error.contains("ermission denied"), "{error}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn it_asks_for_no_release_until_an_order_comes() {
+      let place = Place::new();
+      let updater = place.updater();
+      assert!(updater.can_install());
+      place.releases.offer("99.9.9", &says("99.9.9"), Fault::WrongSignature);
+      let orders = Orders::new(UpdateOrders::Accepted);
+      let mut told = orders.subscribe();
+      let watching = tokio::spawn({
+        let orders = orders.clone();
+        async move { watch(Some(updater), &orders).await }
+      });
+      let hour = Duration::from_secs(60 * 60);
+      // Its start, an hour and more than a day.
+      for wait in [Duration::from_secs(1), hour, 25 * hour] {
+        tokio::time::sleep(wait).await;
+        assert_eq!(place.releases.checks() + place.releases.downloads(), 0);
+      }
+      assert!(orders.begin());
+      told
+        .wait_for(|latest| matches!(latest.state, UpdateState::Failed(_)))
+        .await
+        .unwrap();
+      let checks = place.releases.checks();
+      assert!(checks > 0);
+      // It does not try again by itself.
+      for wait in [2 * hour, 25 * hour] {
+        tokio::time::sleep(wait).await;
+        assert_eq!(place.releases.checks(), checks);
+      }
+      place.releases.offer("99.9.9", &says("99.9.9"), Fault::None);
+      assert!(orders.begin());
+      assert_eq!(watching.await.unwrap(), place.program());
     }
   }
 }

@@ -27,6 +27,10 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Each host view opens with the panels you last left open on that host, also after a restart.
 - An agent sends its stats to any Mako that connects. Anyone who can reach port 7332 can now see that host's stats, with
   the names of its processes and the users who run them, so keep the port on a network you trust.
+- An agent no longer updates itself. It waits until you press "Update" in Mako or run `mako-agent update` on its host.
+  One at 26.12.1 still updates itself this one time, unless it has `--no-update`.
+- `--no-update` and `MAKO_AGENT_NO_UPDATE` now mean that an agent refuses the order from Mako. A host that has one keeps
+  refusing until you take it out.
 - `mako-agent token` is only for Mako 26.12.1, and `--renew` is gone.
 - An agent host needs only a name and an address. There is no token to copy, and an agent that was installed again
   connects with no question.

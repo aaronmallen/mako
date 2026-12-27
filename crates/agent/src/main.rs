@@ -37,7 +37,7 @@ enum Command {
   /// Print the token that Mako 26.12.1 asks for
   #[command(hide = true)]
   Token,
-  /// Install the newest version now; a running agent does this by itself once a day
+  /// Install the newest version now, also with --no-update; restart the agent to run it
   Update,
 }
 
@@ -46,7 +46,7 @@ struct Run {
   /// The address and port to listen on
   #[arg(default_value_t = every_address(), env = "MAKO_AGENT_LISTEN", long)]
   listen: SocketAddr,
-  /// Stay on this version, and do not look for new ones
+  /// Refuse the order to update that Mako can send; without this, anyone who can reach the port can send it
   #[arg(env = "MAKO_AGENT_NO_UPDATE", long)]
   no_update: bool,
 }
@@ -105,7 +105,7 @@ async fn run(cli: Cli) -> Result<Option<PathBuf>, Error> {
         Some(_) => UpdateOrders::Impossible,
       });
       let updater = updater.filter(Updater::can_install);
-      let update = update::watch(updater, &orders, &samples.update_error);
+      let update = update::watch(updater, &orders);
       server::serve(listener, &identity, &samples, &orders, update)
         .await
         .map(Some)

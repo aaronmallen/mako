@@ -38,4 +38,5 @@ mako-monitor.workspace = true
 mako-sources.workspace = true
 mako-stand-in.workspace = true
 pretty_assertions.workspace = true
+tokio = { features = ["test-util"], workspace = true }
 zeroize.workspace = true

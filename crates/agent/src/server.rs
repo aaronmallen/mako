@@ -289,7 +289,7 @@ mod tests {
               .send((address, identity.certificate.clone(), samples.clone(), identity.token()))
               .unwrap();
             let orders = Orders::new(answer);
-            let end = update::watch(updater, &orders, &samples.update_error);
+            let end = update::watch(updater, &orders);
             serve(listener, &identity, &samples, &orders, end).await.unwrap()
           });
           runtime.shutdown_background();
@@ -525,12 +525,12 @@ mod tests {
           }
         }
 
-        /// An agent whose first look, which it does by itself, found nothing newer.
+        /// An agent at a time when nothing newer is out.
         async fn current() -> Self {
           let lab = Self::start(Updater::VERSION, Fault::None, false);
           let (mut socket, orders) = lab.agent.connect().await;
           assert_eq!(orders, Some(UpdateOrders::Accepted));
-          while hear_update(&mut socket).await.unwrap() != (1, UpdateState::Newest) {}
+          assert_eq!(hear_update(&mut socket).await, Some((0, UpdateState::Idle)));
           lab
         }
 
@@ -562,21 +562,21 @@ mod tests {
         hear::<Response>(&mut socket).await.unwrap();
         say(&mut socket, ORDER).await;
         assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
-        lab.connect(1, UpdateState::Newest).await;
+        lab.connect(0, UpdateState::Idle).await;
         assert_eq!(lab.releases.downloads(), 0);
       }
 
       #[tokio::test]
       async fn it_installs_once_and_tells_every_mako_before_it_ends() {
         let lab = Lab::current().await;
-        let mut first = lab.connect(1, UpdateState::Newest).await;
-        let mut second = lab.connect(1, UpdateState::Newest).await;
+        let mut first = lab.connect(0, UpdateState::Idle).await;
+        let mut second = lab.connect(0, UpdateState::Idle).await;
         lab.releases.offer("99.9.9", NEW, Fault::None);
         // The agent takes nothing from an order but its kind.
         let order = r#"{"type":"update","version":"1.0.0","url":"http://127.0.0.1:1/file"}"#;
         tokio::join!(say(&mut first, order), say(&mut second, order));
         for socket in [&mut first, &mut second] {
-          assert_eq!(hear_update(socket).await, Some((2, UpdateState::Installing)));
+          assert_eq!(hear_update(socket).await, Some((1, UpdateState::Installing)));
           assert_eq!(hear_update(socket).await, None);
         }
         lab.finish().await;
@@ -584,14 +584,10 @@ mod tests {
 
       #[tokio::test]
       async fn it_joins_an_order_to_the_update_that_runs_and_goes_on_alone() {
-        // The agent looks by itself when it starts.
         let lab = Lab::start("99.9.9", Fault::None, true);
-        let mut socket = loop {
-          let (mut socket, _) = lab.agent.connect().await;
-          if hear_update(&mut socket).await == Some((1, UpdateState::Installing)) {
-            break socket;
-          }
-        };
+        let mut socket = lab.connect(0, UpdateState::Idle).await;
+        say(&mut socket, ORDER).await;
+        assert_eq!(hear_update(&mut socket).await, Some((1, UpdateState::Installing)));
         say(&mut socket, ORDER).await;
         say(&mut socket, ORDER).await;
         hear_snapshot(&mut socket).await;
@@ -606,9 +602,9 @@ mod tests {
       #[tokio::test]
       async fn it_says_why_each_try_failed_and_starts_a_new_one_when_told() {
         let lab = Lab::current().await;
-        let mut socket = lab.connect(1, UpdateState::Newest).await;
+        let mut socket = lab.connect(0, UpdateState::Idle).await;
         let mut reasons = Vec::new();
-        for attempt in 2..=4 {
+        for attempt in 1..=3 {
           lab.releases.offer("99.9.9", NEW, Fault::WrongSignature);
           say(&mut socket, ORDER).await;
           loop {
@@ -622,13 +618,11 @@ mod tests {
               other => panic!("{other:?}"),
             }
           }
-          hear_snapshot(&mut socket).await;
-          assert_eq!(hear_snapshot(&mut socket).await.update_error(), &None);
         }
         assert_eq!(reasons[0], reasons[2]);
         let program = std::fs::read_to_string(lab.folder.path().join("mako-agent"));
         assert_eq!(program.unwrap(), "the old version");
-        lab.connect(4, UpdateState::Failed(reasons[0].clone())).await;
+        lab.connect(3, UpdateState::Failed(reasons[0].clone())).await;
 
         for version in ["26.1.1", Updater::VERSION] {
           lab.releases.offer(version, NEW, Fault::None);
@@ -729,23 +723,17 @@ mod tests {
             return Some(snapshot);
           }
         };
-        // The daily look failed, which is the only failure that this Mako hears of.
-        while hear_old().await.unwrap().update_error.is_none() {}
         let (mut socket, _) = lab.agent.connect().await;
-        lab.releases.offer(Updater::VERSION, NEW, Fault::None);
         say(&mut socket, ORDER).await;
-        while hear_update(&mut socket).await.unwrap() != (2, UpdateState::Newest) {}
-        while hear_old().await.unwrap().update_error.is_some() {}
-        lab.releases.offer("99.9.9", NEW, Fault::MissingSystem);
-        say(&mut socket, ORDER).await;
-        while !matches!(hear_update(&mut socket).await.unwrap(), (3, UpdateState::Failed(_))) {}
+        while !matches!(hear_update(&mut socket).await.unwrap(), (1, UpdateState::Failed(_))) {}
+        // It says that an agent tries again within an hour, and this one does not.
         for _ in 0..2 {
           assert_eq!(hear_old().await.unwrap().update_error, None);
         }
         lab.releases.offer("99.9.9", NEW, Fault::None);
         lab.releases.hold();
         say(&mut socket, ORDER).await;
-        while hear_update(&mut socket).await.unwrap() != (4, UpdateState::Installing) {}
+        while hear_update(&mut socket).await.unwrap() != (2, UpdateState::Installing) {}
         for _ in 0..2 {
           hear_old().await.unwrap();
         }

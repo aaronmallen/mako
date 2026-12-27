@@ -194,7 +194,7 @@ pub struct Snapshot {
   memory: Memory,
   #[getset(get = "pub")]
   tasks: Tasks,
-  /// Why the agent on this host could not update itself.
+  /// Why an agent at 26.12.1 could not update itself. Later ones wait for an order and never say this.
   #[getset(get = "pub")]
   update_error: Option<String>,
   #[getset(get_copy = "pub")]

@@ -9,9 +9,15 @@ use std::{
   os::unix::fs::{PermissionsExt, symlink},
   path::{Path, PathBuf},
   process::{Command, Output, Stdio},
+  sync::Arc,
+  time::Duration,
 };
 
+use mako_config::{Host, Keyring, SourceType};
+use mako_model::UpdateOrders;
+use mako_monitor::Monitor;
 use pretty_assertions::assert_eq;
+use zeroize::Zeroizing;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_mako-agent");
 const LINUX: &str = ".config/systemd/user/mako-agent.service";
@@ -27,13 +33,14 @@ case "$1" in
 esac
 "#;
 
-/// Starts the program of a service with only what the file of the service gives it.
+/// Starts the program of a service with only what the file of the service gives it. An empty setting is not there.
 const START: &str = r#"
 stop() { [ ! -f "$LAB/pid" ] || kill "$(cat "$LAB/pid")" 2>/dev/null || true; rm -f "$LAB/pid"; }
 start() {
   log=$(cat "$LAB/log")
+  no_update=$(cat "$LAB/no-update")
   env -i HOME="$HOME" MAKO_AGENT_STATE="$(cat "$LAB/state")" MAKO_AGENT_LISTEN="$(cat "$LAB/listen")" \
-    MAKO_AGENT_NO_UPDATE=true "$HOME/.local/bin/mako-agent" >/dev/null 2>>"$log" &
+    ${no_update:+MAKO_AGENT_NO_UPDATE="$no_update"} "$HOME/.local/bin/mako-agent" >/dev/null 2>>"$log" &
   echo $! >"$LAB/pid"
 }
 runs() { [ -f "$LAB/pid" ] && kill -0 "$(cat "$LAB/pid")" 2>/dev/null; }
@@ -49,6 +56,7 @@ case "$*" in
 *" stop "* | *"disable --now"*) stop ;;
 *restart*)
   value MAKO_AGENT_STATE >"$LAB/state"; value MAKO_AGENT_LISTEN >"$LAB/listen"
+  value MAKO_AGENT_NO_UPDATE >"$LAB/no-update"
   sed -n 's/^StandardError=append://p' "$file" >"$LAB/log"
   start ;;
 *is-active*) runs ;;
@@ -62,7 +70,8 @@ value() { sed -n "/<key>$1</{n;s/.*<string>\(.*\)<.*/\1/p;}" "$file"; }
 case "$*" in
 bootout*) stop ;;
 bootstrap*)
-  value MAKO_AGENT_STATE >"$LAB/state"; value MAKO_AGENT_LISTEN >"$LAB/listen"; value StandardErrorPath >"$LAB/log"
+  value MAKO_AGENT_STATE >"$LAB/state"; value MAKO_AGENT_LISTEN >"$LAB/listen"
+  value MAKO_AGENT_NO_UPDATE >"$LAB/no-update"; value StandardErrorPath >"$LAB/log"
   start ;;
 "print "*/dev.*) runs && echo "state = running" ;;
 esac
@@ -110,6 +119,34 @@ impl Lab {
   fn install(&self, arguments: &[&str]) -> (bool, String) {
     let script = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../site/install")).unwrap();
     self.pipe(&script, arguments)
+  }
+
+  /// Connects to the agent that runs now, as Mako does, and returns what it does with an order to update.
+  fn orders(&self) -> Option<UpdateOrders> {
+    let folder = tempfile::tempdir().unwrap();
+    let file = |name: &str| Some(folder.path().join(name));
+    let mako = Monitor::open_with(file("config.toml"), file("history.db"), Arc::new(NoKeyring)).unwrap();
+    let host = Host::new("box", &self.variables["MAKO_AGENT_LISTEN"], SourceType::Agent).unwrap();
+    mako.add_host(host, "").unwrap();
+    for _ in 0..500 {
+      if let Some(agent) = mako.hosts()[0].agent() {
+        return agent.orders();
+      }
+      std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("no connection");
+  }
+
+  /// Does the same with an agent that this command starts.
+  fn orders_of(&self, mut command: Command) -> Option<UpdateOrders> {
+    let mut agent = command.stderr(Stdio::null()).spawn().unwrap();
+    // The end of the test stops it when nothing answers.
+    fs::write(self.path("pid"), agent.id().to_string()).unwrap();
+    let orders = self.orders();
+    fs::remove_file(self.path("pid")).unwrap();
+    agent.kill().unwrap();
+    agent.wait().unwrap();
+    orders
   }
 
   fn path(&self, name: &str) -> PathBuf {
@@ -194,6 +231,22 @@ impl Drop for Lab {
     if let Ok(pid) = fs::read_to_string(self.path("pid")) {
       let _ = Command::new("kill").arg(pid.trim()).status();
     }
+  }
+}
+
+struct NoKeyring;
+
+impl Keyring for NoKeyring {
+  fn delete(&self, _: &Host) -> Result<(), mako_config::Error> {
+    Ok(())
+  }
+
+  fn load(&self, _: &Host) -> Result<Option<Zeroizing<String>>, mako_config::Error> {
+    Ok(None)
+  }
+
+  fn save(&self, _: &Host, _: &str) -> Result<(), mako_config::Error> {
+    Ok(())
   }
 }
 
@@ -354,4 +407,81 @@ fn it_says_what_an_administrator_has_to_do_for_lingering() {
     !said.contains("sudo") && said.contains("starts with this computer"),
     "{said}"
   );
+}
+
+#[test]
+fn it_takes_the_order_to_update_unless_the_setting_refuses_it() {
+  // The agent of a test may be built with no update key, and then it says that it cannot update.
+  let accepted = if mako_updater::Updater::agent().can_install() {
+    UpdateOrders::Accepted
+  } else {
+    UpdateOrders::Impossible
+  };
+  for system in ["Darwin", "Linux"] {
+    let mut lab = Lab::new(system);
+    // A run with no setting keeps the one before it.
+    for (setting, expected) in [
+      (None, accepted),
+      (Some("true"), UpdateOrders::Off),
+      (None, UpdateOrders::Off),
+      (Some("false"), accepted),
+    ] {
+      lab.variables.remove("MAKO_AGENT_NO_UPDATE");
+      if let Some(setting) = setting {
+        lab.variables.insert("MAKO_AGENT_NO_UPDATE", setting.into());
+      }
+      let (is_installed, said) = lab.install(&[]);
+      assert!(is_installed, "{said}");
+      assert_eq!(lab.orders(), Some(expected), "{system}, {setting:?}");
+    }
+  }
+}
+
+#[test]
+fn it_gives_a_command_that_keeps_the_settings() {
+  for (setting, is_refused) in [("true", true), ("false", false)] {
+    let mut lab = Lab::new("Linux");
+    fs::write(lab.path("no-systemd"), "").unwrap();
+    lab.variables.insert("MAKO_AGENT_NO_UPDATE", setting.into());
+    let (_, said) = lab.install(&[]);
+    let command = said
+      .lines()
+      .find(|line| line.trim().starts_with("MAKO_AGENT_STATE="))
+      .unwrap();
+    let mut shell = Command::new("/bin/sh");
+    shell
+      .env_clear()
+      .env("HOME", lab.path("home"))
+      .arg("-c")
+      .arg(format!("exec env {}", command.trim()));
+    assert_eq!(lab.orders_of(shell) == Some(UpdateOrders::Off), is_refused, "{setting}");
+  }
+}
+
+/// A service or a script that was made for 26.12.1 can hold any of these.
+#[test]
+fn it_starts_as_the_first_release_was_started() {
+  for (arguments, variable) in [
+    (&["run", "--no-update"][..], None),
+    (&["run"], Some("true")),
+    (&[], Some("true")),
+  ] {
+    let lab = Lab::new("Linux");
+    let state = lab.path("state");
+    let listen = &lab.variables["MAKO_AGENT_LISTEN"];
+    let mut command = Command::new(AGENT);
+    command.env_clear().env("HOME", lab.path("home"));
+    if arguments.is_empty() {
+      command.env("MAKO_AGENT_LISTEN", listen).env("MAKO_AGENT_STATE", &state);
+    } else {
+      command
+        .args(arguments)
+        .arg("--listen")
+        .arg(listen)
+        .arg("--state")
+        .arg(&state);
+    }
+    command.envs(variable.map(|value| ("MAKO_AGENT_NO_UPDATE", value)));
+    assert_eq!(lab.orders_of(command), Some(UpdateOrders::Off));
+  }
 }
