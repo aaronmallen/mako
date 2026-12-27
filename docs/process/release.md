@@ -44,7 +44,8 @@ The Linux files need glibc 2.39, which Debian 13 and Ubuntu 24.04 have.
 ## The website
 
 `site/` holds <https://mako.aaronmallen.dev>. `mise run site:build` fills in the version and the links to the files of
-the newest release. The Site workflow publishes it when `site/` changes on `main`, and after each release.
+the newest release. The Site workflow publishes it after each release. To publish a change sooner,
+run that workflow by hand.
 
 ## Keys
 

@@ -1,13 +1,6 @@
 name: Site
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - .forgejo/workflows/site.yml
-      - scripts/site/**
-      - site/**
   workflow_call:
   workflow_dispatch:
 
