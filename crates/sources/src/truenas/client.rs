@@ -79,7 +79,7 @@ impl Client {
   }
 
   pub fn certificate(&self) -> Option<String> {
-    self.verifier.presented()
+    self.verifier.certificate()
   }
 
   pub async fn next(&mut self) -> Result<Value, Error> {

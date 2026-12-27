@@ -14,6 +14,14 @@ pub struct Reporter {
 }
 
 impl Reporter {
+  pub const fn new(sender: UnboundedSender<Event>, latest: Option<i64>) -> Self {
+    Self {
+      connected: false,
+      latest,
+      sender,
+    }
+  }
+
   pub fn latest(&self) -> Option<i64> {
     self.latest
   }
@@ -51,11 +59,7 @@ impl Source {
   }
 
   pub async fn run(mut self, sender: UnboundedSender<Event>) {
-    let mut reporter = Reporter {
-      connected: false,
-      latest: self.latest,
-      sender,
-    };
+    let mut reporter = Reporter::new(sender, self.latest);
     let mut delay = 2;
     loop {
       let result = match self.host.source() {

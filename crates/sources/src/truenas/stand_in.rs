@@ -26,6 +26,8 @@ pub const OLDER: &str = "v25.10.0";
 
 pub enum Answer {
   Error(Value),
+  /// Closes the connection with no answer.
+  HangUp,
   Result(Value),
 }
 
@@ -35,6 +37,29 @@ type Handler = Box<dyn FnMut(&Value) -> Answer + Send>;
 pub struct Certificate {
   pub der: CertificateDer<'static>,
   pub key: Vec<u8>,
+}
+
+/// Signs certificates that this computer trusts, for as long as the tests run.
+pub struct Authority(rcgen::Issuer<'static, rcgen::KeyPair>);
+
+impl Authority {
+  pub fn new() -> Self {
+    let mut params = rcgen::CertificateParams::default();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let key = rcgen::KeyPair::generate().unwrap();
+    let root = params.self_signed(&key).unwrap();
+    crate::tls::TEST_ROOTS.lock().unwrap().push(root.der().clone());
+    Self(rcgen::Issuer::new(params, key))
+  }
+
+  pub fn sign(&self) -> Certificate {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let params = rcgen::CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
+    Certificate {
+      der: params.signed_by(&key, &self.0).unwrap().der().clone(),
+      key: key.serialize_der(),
+    }
+  }
 }
 
 impl Certificate {
@@ -54,6 +79,8 @@ impl Certificate {
 pub struct Script {
   /// Absent for a server that speaks plain HTTP.
   pub certificate: Option<Certificate>,
+  /// Takes the place of the certificate after one connection.
+  pub next_certificate: Option<Certificate>,
   /// The path of each connection that came, refused ones too.
   pub paths: Vec<String>,
   /// The method and the parameters of each call, in order.
@@ -77,6 +104,7 @@ impl StandIn {
     let script = Arc::new(Mutex::new(Script {
       certificate: Some(Certificate::self_signed()),
       handlers: HashMap::new(),
+      next_certificate: None,
       paths: Vec::new(),
       received: Vec::new(),
       versions: HashMap::from([(version, StatusCode::OK)]),
@@ -86,7 +114,14 @@ impl StandIn {
       while let Ok((stream, _)) = listener.accept().await {
         let script = shared.clone();
         tokio::spawn(async move {
-          let acceptor = script.lock().unwrap().certificate.as_ref().map(acceptor);
+          let acceptor = {
+            let mut script = script.lock().unwrap();
+            let acceptor = script.certificate.as_ref().map(acceptor);
+            if let Some(next) = script.next_certificate.take() {
+              script.certificate = Some(next);
+            }
+            acceptor
+          };
           match acceptor {
             Some(acceptor) => {
               if let Ok(stream) = acceptor.accept(stream).await {
@@ -177,6 +212,7 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
     };
     let answer = match answer {
       Answer::Error(error) => json!({"id":request["id"],"error":error}),
+      Answer::HangUp => return,
       Answer::Result(result) => json!({"id":request["id"],"result":result}),
     };
     if socket.send(Message::text(answer.to_string())).await.is_err() {

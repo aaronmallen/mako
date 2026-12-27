@@ -103,14 +103,15 @@ pub async fn run(
     return Err(Error::PlainHttp);
   }
   let (mut client, version) = Client::connect(&url, certificate.clone()).await?;
-  if client.call("auth.login_with_api_key", json!([token])).await? != Value::Bool(true) {
-    return Err(Error::Refused);
-  }
-  if certificate.is_none()
-    && let Some(presented) = client.certificate()
+  // Remembered before the login, so that no other certificate can get the key after this.
+  if let Some(presented) = client.certificate()
+    && certificate.as_ref() != Some(&presented)
   {
     *certificate = Some(presented.clone());
     reporter.send(Event::Trusted(presented));
+  }
+  if client.call("auth.login_with_api_key", json!([token])).await? != Value::Bool(true) {
+    return Err(Error::Refused);
   }
   let read_only = become_read_only(&mut client, host).await;
   let mut state = State {
@@ -232,7 +233,7 @@ mod tests {
   use zeroize::Zeroizing;
 
   use super::{
-    stand_in::{Answer, Certificate, OLDER, StandIn},
+    stand_in::{Answer, Authority, Certificate, OLDER, StandIn},
     *,
   };
   use crate::Source;
@@ -391,6 +392,72 @@ mod tests {
           .collect();
         assert_eq!(first, ["auth.login_with_api_key", "privilege.become_readonly"]);
       }
+    }
+
+    /// Connects once, for as long as the server lets it, and says why that ended.
+    async fn connect_once(nas: &StandIn, certificate: &mut Option<String>) -> Error {
+      let host = Host::new("nas", &nas.address, SourceType::TrueNas).unwrap();
+      let mut reporter = Reporter::new(mpsc::unbounded_channel().0, None);
+      run(&host, Some(&"key".into()), certificate, &mut reporter)
+        .await
+        .unwrap_err()
+    }
+
+    fn hang_up(nas: &StandIn) {
+      nas.on("auth.login_with_api_key", |_| Answer::HangUp);
+    }
+
+    #[tokio::test]
+    async fn it_remembers_a_certificate_that_this_computer_trusts() {
+      let nas = StandIn::start(NEWEST).await;
+      hang_up(&nas);
+      let authority = Authority::new();
+      let (first, renewed) = (authority.sign(), authority.sign());
+      let mut remembered = None;
+      nas.script().certificate = Some(first.clone());
+      assert!(!connect_once(&nas, &mut remembered).await.is_final());
+      assert_eq!(remembered, Some(first.fingerprint()));
+
+      let stranger = Certificate::self_signed();
+      nas.script().certificate = Some(stranger.clone());
+      let error = connect_once(&nas, &mut remembered).await;
+      assert!(
+        matches!(&error, Error::CertificateChanged { known, presented }
+          if *known == first.fingerprint() && *presented == stranger.fingerprint()),
+        "{error}"
+      );
+      assert_eq!(nas.script().received.len(), 1);
+
+      nas.script().certificate = Some(renewed.clone());
+      nas.script().versions.insert(NEWEST, StatusCode::SERVICE_UNAVAILABLE);
+      let error = connect_once(&nas, &mut remembered).await;
+      assert!(matches!(error, Error::Status(_)), "{error}");
+      nas.script().versions.insert(NEWEST, StatusCode::OK);
+      connect_once(&nas, &mut remembered).await;
+      assert_eq!(remembered, Some(renewed.fingerprint()));
+      assert_eq!(nas.script().received.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn it_refuses_a_certificate_that_changed_after_a_lost_login() {
+      let nas = StandIn::start(OLDER).await;
+      hang_up(&nas);
+      let mut remembered = None;
+      connect_once(&nas, &mut remembered).await;
+      nas.script().certificate = Some(Certificate::self_signed());
+      let error = connect_once(&nas, &mut remembered).await;
+      assert!(matches!(error, Error::CertificateChanged { .. }), "{error}");
+      assert_eq!(nas.script().received.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn it_refuses_a_certificate_that_changes_between_two_versions() {
+      let nas = StandIn::start(OLDER).await;
+      nas.script().next_certificate = Some(Certificate::self_signed());
+      let error = connect_once(&nas, &mut None).await;
+      assert!(matches!(error, Error::CertificateChanged { .. }), "{error}");
+      assert_eq!(nas.script().paths, [format!("/api/{NEWEST}")]);
+      assert!(nas.script().received.is_empty());
     }
 
     #[tokio::test]

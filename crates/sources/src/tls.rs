@@ -21,9 +21,12 @@ pub enum Trust {
 
 #[derive(Debug)]
 pub struct Verifier {
-  known: Option<Arc<WebPkiServerVerifier>>,
-  presented: Mutex<Option<String>>,
+  /// The certificate that Mako last took, which is also the one it expects next.
+  accepted: Mutex<Option<String>>,
   provider: Arc<CryptoProvider>,
+  /// The certificate that Mako expected, and the one it got and refused.
+  refused: Mutex<Option<(String, String)>>,
+  system: Option<Arc<WebPkiServerVerifier>>,
   trust: Trust,
 }
 
@@ -31,22 +34,23 @@ impl Verifier {
   pub fn new(trust: Trust) -> Arc<Self> {
     #[expect(deprecated, reason = "aws-lc needs a C toolchain on every target; ring does not")]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let known = match trust {
+    let system = match trust {
       Trust::Exact(_) => None,
-      Trust::Remembered(_) => {
-        let mut roots = RootCertStore::empty();
-        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-        WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
-          .build()
-          .ok()
-      }
+      Trust::Remembered(_) => WebPkiServerVerifier::builder_with_provider(Arc::new(system_roots()), provider.clone())
+        .build()
+        .ok(),
     };
     Arc::new(Self {
-      known,
-      presented: Mutex::new(None),
+      accepted: Mutex::new(None),
       provider,
+      refused: Mutex::new(None),
+      system,
       trust,
     })
+  }
+
+  pub fn certificate(&self) -> Option<String> {
+    self.accepted.lock().unwrap().clone()
   }
 
   pub fn connector(self: &Arc<Self>) -> Result<Connector, Error> {
@@ -58,27 +62,36 @@ impl Verifier {
     Ok(Connector::Rustls(Arc::new(config)))
   }
 
+  /// Names the two certificates when an error comes from refusing one.
   pub fn explain(&self, error: Error) -> Error {
-    match (self.presented(), self.expected()) {
-      (Some(presented), Some(known)) if presented != known => Error::CertificateChanged {
-        known: known.to_owned(),
+    match self.refused.lock().unwrap().clone() {
+      Some((known, presented)) => Error::CertificateChanged {
+        known,
         presented,
       },
-      _ => error,
+      None => error,
     }
   }
 
-  pub fn presented(&self) -> Option<String> {
-    self.presented.lock().unwrap().clone()
-  }
-
-  fn expected(&self) -> Option<&str> {
-    match &self.trust {
-      Trust::Exact(expected) => Some(expected),
-      Trust::Remembered(expected) => expected.as_deref(),
-    }
+  fn expected(&self) -> Option<String> {
+    self.certificate().or_else(|| match &self.trust {
+      Trust::Exact(expected) => Some(expected.clone()),
+      Trust::Remembered(expected) => expected.clone(),
+    })
   }
 }
+
+fn system_roots() -> RootCertStore {
+  let mut roots = RootCertStore::empty();
+  roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+  #[cfg(test)]
+  roots.add_parsable_certificates(TEST_ROOTS.lock().unwrap().iter().cloned());
+  roots
+}
+
+/// Certificates that tests want this computer to trust.
+#[cfg(test)]
+pub static TEST_ROOTS: Mutex<Vec<CertificateDer<'static>>> = Mutex::new(Vec::new());
 
 impl ServerCertVerifier for Verifier {
   fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -93,18 +106,18 @@ impl ServerCertVerifier for Verifier {
     ocsp: &[u8],
     now: UnixTime,
   ) -> Result<ServerCertVerified, rustls::Error> {
-    if let Some(known) = &self.known
-      && let Ok(verified) = known.verify_server_cert(certificate, intermediates, name, ocsp, now)
-    {
-      return Ok(verified);
-    }
     let presented = mako_model::fingerprint(certificate);
-    let trusted = self.expected().is_none_or(|expected| expected == presented);
-    *self.presented.lock().unwrap() = Some(presented);
-    if trusted {
-      return Ok(ServerCertVerified::assertion());
+    let is_known_here = self.system.as_ref().is_some_and(|system| {
+      system
+        .verify_server_cert(certificate, intermediates, name, ocsp, now)
+        .is_ok()
+    });
+    if !is_known_here && let Some(expected) = self.expected().filter(|expected| *expected != presented) {
+      *self.refused.lock().unwrap() = Some((expected, presented));
+      return Err(rustls::Error::General("the certificate changed".into()));
     }
-    Err(rustls::Error::General("the certificate changed".into()))
+    *self.accepted.lock().unwrap() = Some(presented);
+    Ok(ServerCertVerified::assertion())
   }
 
   fn verify_tls12_signature(
