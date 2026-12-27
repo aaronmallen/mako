@@ -11,6 +11,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - When a host goes, or gets another key, Mako names the key it made that is still in TrueNAS.
 - Add a TrueNAS host with your TrueNAS username and password, and a two-factor code if the account asks for one. Mako
   makes its own API key and never saves the password. You can still paste a key.
+- Install the agent on Linux or macOS with one command, which also keeps it running:
+  `curl -fsSL https://mako.aaronmallen.dev/install | sh`.
 
 ### Changed
 

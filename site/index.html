@@ -24,6 +24,7 @@ h2{font-size:18px;line-height:1.6}h3{font-size:13px;line-height:1.6}
 .wrap{max-width:1120px;margin:0 auto;padding:0 20px}
 .panel{border:2px solid var(--line);background:var(--panel);box-shadow:4px 4px 0 var(--shadow)}
 .btn{display:inline-flex;align-items:center;gap:10px;min-height:52px;padding:0 20px;border:2px solid var(--line);background:var(--ground);color:var(--text);font-family:var(--body);font-size:24px;text-decoration:none;box-shadow:4px 4px 0 var(--shadow)}
+.btn[hidden]{display:none}
 .btn:hover{color:var(--strong);background:var(--wash)}
 .btn.primary{background:var(--accent);color:var(--on-accent)}.btn.primary:hover{filter:brightness(1.08);color:var(--on-accent)}
 a:focus-visible,.btn:focus-visible{outline:3px solid var(--strong);outline-offset:3px}
@@ -155,6 +156,9 @@ section{padding:56px 0}
 .agent{margin-top:24px;padding:20px;scroll-margin-top:16px}
 .agent .btns{display:flex;flex-wrap:wrap;gap:12px;margin-top:20px}
 .agent p{margin:10px 0 0;color:var(--muted);font-size:20px}
+.command{display:flex;flex-wrap:wrap;gap:12px;margin-top:20px}
+.command code{flex:1 1 440px;min-width:0;display:flex;align-items:center;min-height:52px;padding:8px 14px;border:2px solid var(--line);background:var(--ground);color:var(--strong);font-family:var(--body);font-size:22px;overflow-wrap:anywhere}
+.command .btn{cursor:pointer;min-width:112px;justify-content:center}
 </style>
 <section id="download" style="padding-top:0">
 <div class="wrap">
@@ -167,6 +171,9 @@ section{padding:56px 0}
 </div>
 <div class="panel agent" id="agent">
 <div><h3>Just the agent</h3><p>For a host you only want to watch. It runs without a window and reports to Mako on another computer. You do not need the app on that host.</p></div>
+<p>On Linux or macOS, run this on the host. It installs the agent for your user, with no root, and keeps it running.</p>
+<div class="command"><code id="install-command">curl -fsSL https://mako.aaronmallen.dev/install | sh</code><button class="btn" id="copy" type="button" aria-live="polite" hidden>Copy</button></div>
+<p>On Windows, or to run it your own way, download the program:</p>
 <div class="btns">
 <a class="btn" data-file="agentLinuxX86" href="https://aaronmallen.dev/aaron/mako/releases">Linux x86-64</a>
 <a class="btn" data-file="agentLinuxArm" href="https://aaronmallen.dev/aaron/mako/releases">Linux ARM64</a>
@@ -234,6 +241,26 @@ function wireDownload() {
   const pick = { macos: 'Pick your chip below. ', linux: 'Pick your package below. ' };
   button.href = direct || '#download';
   note.textContent = (pick[system] || '') + 'Also for ' + Object.keys(names).filter((key) => key !== system).map((key) => names[key]).join(' and ') + '. Free and open source under the AGPLv3.';
+}
+
+// The button shows only where the browser lets a page copy.
+function wireCopy() {
+  if (!navigator.clipboard) return;
+  const button = document.getElementById('copy');
+  const command = document.getElementById('install-command');
+  let timer;
+  button.hidden = false;
+  button.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(command.textContent);
+      button.textContent = 'Copied';
+    } catch {
+      getSelection().selectAllChildren(command);
+      button.textContent = 'Selected';
+    }
+    clearTimeout(timer);
+    timer = setTimeout(() => { button.textContent = 'Copy'; }, 2000);
+  });
 }
 
 function orbColor(x, y) {
@@ -309,6 +336,7 @@ function drawChart() {
 
 wireLinks();
 wireDownload();
+wireCopy();
 drawOrbs();
 drawChart();
 </script>
