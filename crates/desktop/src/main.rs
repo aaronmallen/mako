@@ -57,6 +57,8 @@ fn main() {
   let updates = Updates::new(dir_spec::state_home().map(|folder| folder.join("mako")).as_deref());
   gpui_kit::application().run(move |cx| {
     prepare(cx);
+    #[cfg(target_os = "macos")]
+    set_dock_icon();
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.bind_keys([
       KeyBinding::new("cmd-q", Quit, None),
@@ -119,6 +121,24 @@ fn prepare(cx: &mut App) {
   if let Err(error) = cx.text_system().add_fonts(fonts.map(Cow::Borrowed).to_vec()) {
     log::error!("cannot load the fonts: {error}");
   }
+}
+
+/// Shows the orb without its tile in the Dock while Mako runs. macOS draws a gray tile behind such an icon in a bundle,
+/// but not behind one that the app sets itself.
+#[cfg(target_os = "macos")]
+fn set_dock_icon() {
+  use objc2::{AnyThread, MainThreadMarker};
+  use objc2_app_kit::{NSApplication, NSImage};
+  use objc2_foundation::NSData;
+
+  let data = NSData::with_bytes(include_bytes!("../assets/icons/512x512.png"));
+  let (Some(main_thread), Some(image)) = (MainThreadMarker::new(), NSImage::initWithData(NSImage::alloc(), &data))
+  else {
+    log::error!("cannot set the Dock icon");
+    return;
+  };
+  // SAFETY: the image is not null, which is all that this asks for.
+  unsafe { NSApplication::sharedApplication(main_thread).setApplicationIconImage(Some(&image)) };
 }
 
 /// The icon for X11, which is the one system that takes it from the window itself.

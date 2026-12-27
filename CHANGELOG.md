@@ -33,6 +33,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - A TrueNAS host shows "read-only login" only when TrueNAS agreed to it.
 - Mako remembers a TrueNAS certificate that this computer trusts, and refuses a self-signed one after that.
 - A host keeps its name, history and certificate together when the history database fails, and is always watched.
+- On macOS the Dock shows the orb alone while Mako runs, and Finder shows the icon with no gray tile behind it.
 
 ## [26.12.1] - 2026-12-26
 

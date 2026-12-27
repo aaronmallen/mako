@@ -63,6 +63,11 @@ mako-sources.workspace = true
 mako-updater.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-app-kit = { features = ["NSApplication", "NSImage", "NSResponder"], workspace = true }
+objc2-foundation = { features = ["NSData"], workspace = true }
+
 [build-dependencies]
 winresource.workspace = true
 

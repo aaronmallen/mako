@@ -33,6 +33,9 @@ mako-monitor = { path = "crates/monitor" }
 mako-sources = { path = "crates/sources" }
 mako-store = { path = "crates/store" }
 mako-updater = { path = "crates/updater" }
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
 pretty_assertions = "1"
 rcgen = "0.14"
 ring = "0.17"
