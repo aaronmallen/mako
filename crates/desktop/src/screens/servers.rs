@@ -10,9 +10,12 @@ use gpui_kit::{
   px, relative,
 };
 use mako_config::{Gem, Host, SourceType};
-use mako_monitor::{HostState, Status};
+use mako_monitor::{HostState, Removal, Status};
 
-use super::overview::{cell, row};
+use super::{
+  key_notices::KeyNotices,
+  overview::{cell, row},
+};
 use crate::{
   app::Mako,
   format,
@@ -87,6 +90,7 @@ impl Form {
 pub struct ServersScreen {
   form: Form,
   is_open: bool,
+  pub key_notices: KeyNotices,
   /// The host whose gem color is being picked.
   picking: Option<(String, Entity<ColorPickerState>)>,
   removing: Option<String>,
@@ -99,6 +103,7 @@ impl ServersScreen {
     Self {
       form: Form::new(Gem::default(), None, window, cx),
       is_open: false,
+      key_notices: KeyNotices::default(),
       picking: None,
       removing: None,
       trusting: None,
@@ -202,6 +207,7 @@ impl Mako {
       )
       .when(is_open, |page| page.child(self.form(cx)))
       .children(self.hosts.iter().filter_map(|host| self.certificate_notice(host, cx)))
+      .children(self.key_notices(cx))
       .children(self.color_picker(cx))
       .when(!self.hosts.is_empty(), |page| page.child(self.server_table(cx)))
       .child(
@@ -525,8 +531,19 @@ impl Mako {
     cx.spawn(async move |this, cx| {
       let result = removal.await;
       let _ = this.update(cx, |this, cx| {
-        if let Err(error) = result {
-          this.error = Some(format!("The host was not removed: {error}").into());
+        match result {
+          Ok(Removal {
+            keyring,
+            left: Some(key),
+          }) => {
+            let error = keyring.map(|error| format!("Mako could not delete its own copy of this key: {error}"));
+            this.servers.key_notices.add(key, error);
+          }
+          Ok(Removal {
+            keyring: Some(error), ..
+          }) => this.error = Some(format!("The host is gone, but its token is still in the keyring: {error}").into()),
+          Ok(_) => {}
+          Err(error) => this.error = Some(format!("The host was not removed: {error}").into()),
         }
         this.settings = this.monitor.settings();
         this.refresh(cx);
@@ -559,7 +576,7 @@ impl Mako {
     let saving = cx.background_executor().spawn(async move {
       match editing {
         Some(name) => monitor.edit_host(&name, host, &token),
-        None => monitor.add_host(host, &token),
+        None => monitor.add_host(host, &token).map(|()| None),
       }
     });
     cx.spawn_in(window, async move |this, cx| {
@@ -567,7 +584,12 @@ impl Mako {
       let _ = this.update_in(cx, |this, window, cx| {
         this.servers.form.is_saving = false;
         match result {
-          Ok(()) => this.close_form(window, cx),
+          Ok(left) => {
+            if let Some(key) = left {
+              this.servers.key_notices.add(key, None);
+            }
+            this.close_form(window, cx);
+          }
           Err(error) => this.servers.form.error = Some(error.to_string().into()),
         }
         this.settings = this.monitor.settings();

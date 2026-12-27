@@ -69,3 +69,4 @@ gpui-kit = { features = ["test-support"], workspace = true }
 mako-sources.workspace = true
 pretty_assertions.workspace = true
 tempfile.workspace = true
+zeroize.workspace = true

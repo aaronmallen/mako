@@ -7,7 +7,7 @@ use zeroize::Zeroizing;
 
 use crate::{
   Error, Monitor,
-  monitor::{lock, saved_token},
+  monitor::{LeftKey, lock, saved_token},
 };
 
 /// Ends a sign-in from another thread. Clones end the same one.
@@ -49,17 +49,11 @@ pub enum Cause {
   SignIn(#[from] SignInError),
 }
 
-/// A key that Mako made and that may still be in TrueNAS.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct LeftKey {
-  pub address: String,
-  pub name: String,
-}
-
 #[derive(Debug, thiserror::Error)]
 #[error("{cause}")]
 pub struct SignInFailed {
   pub cause: Box<Cause>,
+  /// A key that Mako made and that may still be in TrueNAS.
   pub left: Option<LeftKey>,
 }
 
@@ -87,7 +81,8 @@ impl<E: Into<Cause>> From<E> for SignInFailed {
 pub enum Progress {
   /// The account has two-factor login. `Monitor::send_code` goes on from here, and dropping this ends the sign-in.
   Code(Box<Pending>),
-  Done,
+  /// The host is saved. This holds the key that it used before, if Mako made that one too.
+  Done(Option<LeftKey>),
 }
 
 /// A sign-in that waits for a code.
@@ -159,13 +154,13 @@ impl Monitor {
         plan,
         sign_in,
       }))),
-      Ok(Step::Done(session)) => self.save_key(&plan, session).map(|()| Progress::Done),
+      Ok(Step::Done(session)) => self.save_key(&plan, session).map(Progress::Done),
       Err(cause) => Err(self.report(&plan, cause)),
     }
   }
 
-  /// Sends a two-factor code. After a wrong one, `pending` can take another.
-  pub fn send_code(&self, pending: &mut Pending, code: Zeroizing<String>) -> Result<(), SignInFailed> {
+  /// Sends a two-factor code. After a wrong one, `pending` can take another. This returns what `Progress::Done` holds.
+  pub fn send_code(&self, pending: &mut Pending, code: Zeroizing<String>) -> Result<Option<LeftKey>, SignInFailed> {
     let Pending {
       plan,
       sign_in,
@@ -250,7 +245,7 @@ impl Monitor {
   }
 
   /// Makes a key and saves the host with it. A key that is not saved is deleted in TrueNAS again.
-  fn save_key(&self, plan: &Plan, mut session: Session) -> Result<(), SignInFailed> {
+  fn save_key(&self, plan: &Plan, mut session: Session) -> Result<Option<LeftKey>, SignInFailed> {
     if plan.cancel.is_cancelled() {
       return Err(Cause::Cancelled.into());
     }
@@ -258,13 +253,10 @@ impl Monitor {
     let key = self
       .runtime
       .block_on(session.make_key(&mako_collector::computer_name()))?;
-    let mut cause = None;
-    let saved = self.change(|| {
-      cause = self.save_signed_in(plan, &key).err();
-      Ok(())
-    });
-    let Some(cause) = cause.or_else(|| saved.err().map(Cause::from)) else {
-      return Ok(());
+    let cause = match self.change(|| Ok(self.save_signed_in(plan, &key))) {
+      Ok(Ok(replaced)) => return Ok(replaced),
+      Ok(Err(cause)) => cause,
+      Err(error) => error.into(),
     };
     let left = self.runtime.block_on(session.delete_key(&key)).err().map(|_| LeftKey {
       address: key.address().clone(),
@@ -276,7 +268,7 @@ impl Monitor {
     })
   }
 
-  fn save_signed_in(&self, plan: &Plan, key: &NewKey) -> Result<(), Cause> {
+  fn save_signed_in(&self, plan: &Plan, key: &NewKey) -> Result<Option<LeftKey>, Cause> {
     if plan.cancel.is_cancelled() {
       return Err(Cause::Cancelled);
     }
@@ -287,7 +279,8 @@ impl Monitor {
       .with_key_owner(Some(key.owner().clone()));
     let certificate = Some(key.certificate().as_str());
     let Some(before) = &plan.before else {
-      return Ok(self.add(host, key.key(), certificate)?);
+      self.add(host, key.key(), certificate)?;
+      return Ok(None);
     };
     if !self.is_unchanged(before, key.certificate())? {
       return Err(Cause::HostChanged);

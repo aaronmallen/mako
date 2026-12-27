@@ -5,6 +5,7 @@ use crate::{app::Mako, widget::badge};
 
 pub mod help;
 pub mod host;
+pub mod key_notices;
 pub mod options;
 pub mod overview;
 pub mod servers;

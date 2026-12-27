@@ -1,4 +1,12 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+  collections::HashMap,
+  path::PathBuf,
+  sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+  },
+  time::Duration,
+};
 
 use gpui_kit::{
   AnyWindowHandle, AppContext, AssetSource, Entity, HeadlessAppContext, SharedString, WindowBounds, WindowOptions,
@@ -6,10 +14,11 @@ use gpui_kit::{
   px, size,
   test::TestWindowExt,
 };
-use mako_config::{Gem, Host, Mode, SourceType};
+use mako_config::{Gem, Host, Keyring, Mode, SourceType};
 use mako_model::{App, AppState, CacheType, DiskUse, Gpu, Interface, Memory, Process, Snapshot, Tasks, Volume};
-use mako_monitor::{HostState, Monitor};
+use mako_monitor::{HostState, LeftKey, Monitor};
 use mako_sources::Event;
+use zeroize::Zeroizing;
 
 use crate::{app::Mako, screens::Screen, updates::Updates};
 
@@ -25,10 +34,57 @@ impl AssetSource for NoAssets {
   }
 }
 
+/// A keyring that lasts as long as its test.
+#[derive(Default)]
+struct Shelf {
+  is_locked: AtomicBool,
+  tokens: Mutex<HashMap<String, String>>,
+}
+
+impl Shelf {
+  fn check(&self) -> Result<(), mako_config::Error> {
+    if self.is_locked.load(Ordering::SeqCst) {
+      return Err(mako_config::Error::Invalid("the keyring is locked".into()));
+    }
+    Ok(())
+  }
+}
+
+impl Keyring for Shelf {
+  fn delete(&self, host: &Host) -> Result<(), mako_config::Error> {
+    self.check()?;
+    self
+      .tokens
+      .lock()
+      .unwrap()
+      .remove(&format!("{} {}", host.name(), host.address()));
+    Ok(())
+  }
+
+  fn load(&self, host: &Host) -> Result<Option<Zeroizing<String>>, mako_config::Error> {
+    self.check()?;
+    let tokens = self.tokens.lock().unwrap();
+    Ok(
+      tokens
+        .get(&format!("{} {}", host.name(), host.address()))
+        .cloned()
+        .map(Zeroizing::new),
+    )
+  }
+
+  fn save(&self, host: &Host, token: &str) -> Result<(), mako_config::Error> {
+    self.check()?;
+    let entry = format!("{} {}", host.name(), host.address());
+    self.tokens.lock().unwrap().insert(entry, token.to_owned());
+    Ok(())
+  }
+}
+
 /// Mako in an offscreen window, with hosts made up for the test.
 struct Stage {
   cx: HeadlessAppContext,
   _folder: tempfile::TempDir,
+  keyring: Arc<Shelf>,
   mako: Entity<Mako>,
   monitor: Arc<Monitor>,
   window: AnyWindowHandle,
@@ -45,9 +101,11 @@ impl Stage {
 
   fn with_updates(size: gpui_kit::Size<gpui_kit::Pixels>, hosts: Vec<HostState>, updates: Updates) -> Self {
     let folder = tempfile::tempdir().unwrap();
-    let monitor = Monitor::open(
+    let keyring: Arc<Shelf> = Arc::default();
+    let monitor = Monitor::open_with(
       Some(folder.path().join("config.toml")),
       Some(folder.path().join("history.db")),
+      keyring.clone(),
     );
     let monitor = Arc::new(monitor.unwrap());
     let mut cx = HeadlessAppContext::with_platform(
@@ -84,6 +142,7 @@ impl Stage {
     let mut stage = Self {
       cx,
       _folder: folder,
+      keyring,
       mako,
       monitor,
       window,
@@ -670,6 +729,64 @@ mod mako {
     stage.press(&["m"]);
     stage.click("host-nas-01");
     stage.save("host-preset");
+  }
+
+  #[test]
+  fn it_names_each_key_that_stays_in_truenas_until_told_to_stop() {
+    let mut stage = Stage::new(Vec::new());
+    for (name, key) in [
+      ("attic", Some("Mako on desk")),
+      ("lab", Some("Mako on desk 2")),
+      ("shed", None),
+    ] {
+      let host = Host::new(name, "127.0.0.1:1", SourceType::TrueNas).unwrap();
+      let host = host.with_key_name(key.map(Into::into));
+      stage.monitor.add_host(host, "1-key").unwrap();
+    }
+    stage.press(&["s", "space"]);
+    stage.wait_for_hosts(&["attic", "lab", "shed"]);
+    let remove = |stage: &mut Stage, name: &str, left: &[&str]| {
+      stage.click(SharedString::from(format!("remove-{name}")));
+      stage.click(SharedString::from(format!("remove-{name}")));
+      stage.wait_for_hosts(left);
+    };
+    remove(&mut stage, "attic", &["lab", "shed"]);
+    assert!(stage.shows("dismiss-key-0") && !stage.shows("dismiss-keys"));
+    stage.keyring.is_locked.store(true, Ordering::SeqCst);
+    remove(&mut stage, "lab", &["shed"]);
+    assert!(stage.read(|mako| mako.error.is_none()));
+    remove(&mut stage, "shed", &[]);
+    let error = stage.read(|mako| mako.error.clone()).unwrap();
+    assert!(error.starts_with("The host is gone"), "{error}");
+    stage.press(&["m", "s"]);
+    stage.save("servers-keys");
+    let mut narrow = Stage::with_size(560.0, 1330.0, Vec::new());
+    let mako = narrow.mako.clone();
+    narrow.cx.update(|cx| {
+      mako.update(cx, |mako, _| {
+        for error in [
+          None,
+          Some("Mako could not delete its own copy of this key: the keyring is locked".into()),
+        ] {
+          let key = LeftKey {
+            address: "https://attic-nas.lan".into(),
+            name: "Mako on workstation".into(),
+          };
+          mako.servers.key_notices.add(key, error);
+        }
+      });
+    });
+    narrow.press(&["s"]);
+    narrow.save("servers-keys-narrow");
+    let names = stage.read(|mako| {
+      let keys = mako.servers.key_notices.keys();
+      keys.iter().map(|key| key.name.clone()).collect::<Vec<_>>()
+    });
+    assert_eq!(names, ["Mako on desk", "Mako on desk 2"]);
+    stage.click("dismiss-key-0");
+    assert!(stage.shows("dismiss-key-0") && !stage.shows("dismiss-keys"));
+    stage.click("dismiss-key-0");
+    assert!(!stage.shows("dismiss-key-0"));
   }
 
   #[test]

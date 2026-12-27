@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ## [Unreleased]
 
+### Added
+
+- When a host goes, or gets another key, Mako names the key it made that is still in TrueNAS.
+
 ### Changed
 
 - An agent sends its stats to any Mako that connects. Anyone who can reach port 7332 can now see that host's stats, with
