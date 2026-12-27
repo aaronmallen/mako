@@ -17,7 +17,7 @@ use gpui_kit::{
 use mako_config::{Gem, Host, Keyring, Mode, SourceType};
 use mako_model::{App, AppState, CacheType, DiskUse, Gpu, Interface, Memory, Process, Snapshot, Tasks, Volume};
 use mako_monitor::{HostState, LeftKey, Monitor};
-use mako_sources::Event;
+use mako_sources::{Event, Stop};
 use zeroize::Zeroizing;
 
 use crate::{app::Mako, screens::Screen, updates::Updates};
@@ -207,6 +207,17 @@ impl Stage {
       self.save(shot);
     }
     self.release(end);
+  }
+
+  fn open(&mut self, screen: Screen) {
+    let mako = self.mako.clone();
+    self
+      .cx
+      .update_window(self.window, |_, window, cx| {
+        mako.update(cx, |mako, cx| mako.go(screen, window, cx));
+      })
+      .unwrap();
+    self.draw();
   }
 
   fn press(&mut self, keys: &[&str]) {
@@ -411,7 +422,7 @@ fn hosts() -> Vec<HostState> {
   let mut laptop = host("laptop", SourceType::Agent, Gem::Pink, 20.0, &desk);
   laptop.apply(&Event::Disconnected {
     reason: "No route to host (os error 113)".into(),
-    retrying: true,
+    stop: None,
   });
   vec![
     host("nas-01", SourceType::TrueNas, Gem::Blue, 38.0, &nas),
@@ -787,6 +798,37 @@ mod mako {
     assert!(stage.shows("dismiss-key-0") && !stage.shows("dismiss-keys"));
     stage.click("dismiss-key-0");
     assert!(!stage.shows("dismiss-key-0"));
+  }
+
+  #[test]
+  fn it_says_why_it_stopped_talking_to_a_host() {
+    let stopped = |name: &str, address: &str, stop, reason: &str| {
+      let host = Host::new(name, address, SourceType::TrueNas).unwrap();
+      let mut state = HostState::new(host.with_description("Offsite copy.".into()), None, Vec::new());
+      state.apply(&Event::Disconnected {
+        reason: reason.into(),
+        stop: Some(stop),
+      });
+      state
+    };
+    let hosts = || {
+      vec![
+        stopped("nas-03", "https://nas-03.lan", Stop::KeyOwner, "no owner"),
+        stopped("old-nas", "http://old-nas.lan", Stop::PlainHttp, "http"),
+        stopped("attic", "attic.lan", Stop::Other, "TrueNAS refused this key."),
+      ]
+    };
+    let mut narrow = Stage::with_size(560.0, 1330.0, hosts());
+    narrow.press(&["s"]);
+    narrow.save("servers-stopped-narrow");
+    let mut stage = Stage::new(hosts());
+    stage.save("overview-stopped");
+    stage.press(&["s"]);
+    stage.save("servers-stopped");
+    stage.click("fix-nas-03");
+    assert!(stage.shows("save-host"));
+    stage.open(Screen::Host("nas-03".into()));
+    stage.save("host-stopped");
   }
 
   #[test]

@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Mako proves to TrueNAS 27 that it has the key and no longer sends it, once it knows who owns the key.
 - Mako sends a saved key to TrueNAS 27 one last time to learn who owns it. If TrueNAS does not say, the host stops and
   asks for the name of that account.
+- A host that Mako stopped talking to says "Stopped" and why, with a "Fix it" button that opens its form.
 
 ### Fixed
 

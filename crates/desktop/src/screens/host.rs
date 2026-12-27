@@ -14,6 +14,7 @@ use gpui_kit::{
 use mako_config::{DiskScale, NetworkScale, Panel, Preset, SAVED_PRESETS, Settings, SourceType};
 use mako_model::{App as Application, AppState, CacheType, DiskUse, Interface, Metric, Process, Snapshot, Tasks};
 use mako_monitor::{HostState, LIVE_WINDOW_MS, Sample, Status};
+use mako_sources::Stop;
 
 use super::{
   Screen,
@@ -270,11 +271,31 @@ impl Mako {
         ("This host is offline", Some(reason.to_owned()))
       }
       Status::Offline(reason) => ("This host is offline", Some(reason.clone())),
+      Status::Stopped {
+        reason,
+        stop,
+      } => {
+        let reason = match stop {
+          Stop::KeyOwner => {
+            "Mako needs the name of the account that owns its key, so it stopped talking to this host. Open Servers and \
+             choose Fix it."
+          }
+          Stop::Other => reason,
+          Stop::PlainHttp => {
+            "Its address starts with http://, and Mako sends no key there. Open Servers and change the address to \
+             https://."
+          }
+        };
+        ("Mako stopped talking to this host", Some(reason.to_owned()))
+      }
       Status::Connected | Status::Pending => ("Waiting for this host", None),
     };
     let promise = match (host.status(), host.host().source()) {
       (
         Status::CertificateChanged {
+          ..
+        }
+        | Status::Stopped {
           ..
         },
         _,

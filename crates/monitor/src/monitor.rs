@@ -9,7 +9,7 @@ use std::{
 
 use mako_config::{File, Gem, Host, Keyring, Settings, SystemKeyring};
 use mako_model::{Averager, Reading};
-use mako_sources::{Event, Source};
+use mako_sources::{Event, Source, Stop};
 use mako_store::{Change, Store};
 use tokio::{runtime::Runtime, sync::mpsc, task::JoinHandle};
 use zeroize::Zeroizing;
@@ -434,7 +434,7 @@ impl Monitor {
           log::error!("{name}: {error}");
           lock(&state).apply(&Event::Disconnected {
             reason: error.to_string(),
-            retrying: false,
+            stop: Some(Stop::Other),
           });
           return;
         }
@@ -1135,7 +1135,7 @@ mod tests {
       fn assert_stops(monitor: &Monitor, why: &str) {
         wait(
           why,
-          || matches!(monitor.hosts()[0].status(), Status::Offline(reason) if reason.contains(why)),
+          || matches!(monitor.hosts()[0].status(), Status::Offline(reason) | Status::Stopped { reason, .. } if reason.contains(why)),
         );
       }
 

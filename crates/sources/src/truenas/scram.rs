@@ -241,7 +241,7 @@ mod tests {
     fn it_needs_a_key_with_a_number() {
       for key in ["", "-", "secret", "-secret", "7-", "a7-secret", "7secret"] {
         let error = Exchange::new("sam", key, [0; 32]).err().unwrap();
-        assert!(matches!(error, Error::KeyFormat) && error.is_final(), "{key}");
+        assert!(matches!(error, Error::KeyFormat) && error.stop().is_some(), "{key}");
       }
     }
   }

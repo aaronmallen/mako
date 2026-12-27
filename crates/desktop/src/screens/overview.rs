@@ -8,6 +8,7 @@ use gpui_kit::{
 use mako_config::Place;
 use mako_model::{Metric, Reading};
 use mako_monitor::{HostState, LIVE_WINDOW_MS, Status};
+use mako_sources::Stop;
 
 use super::Screen;
 use crate::{
@@ -437,14 +438,29 @@ impl Mako {
         .into_any_element()
     };
     let cpu = if reading.is_none() {
-      let text = match host.last_seen() {
-        _ if matches!(host.status(), Status::CertificateChanged { .. }) => "certificate changed".to_owned(),
-        Some(at) => format!(
+      let text = match (host.status(), host.last_seen()) {
+        (
+          Status::CertificateChanged {
+            ..
+          },
+          _,
+        ) => "certificate changed".to_owned(),
+        (
+          Status::Stopped {
+            stop, ..
+          },
+          _,
+        ) => match stop {
+          Stop::KeyOwner => "needs the key owner".to_owned(),
+          Stop::Other => "stopped".to_owned(),
+          Stop::PlainHttp => "http:// address".to_owned(),
+        },
+        (_, Some(at)) => format!(
           "last seen {}",
           format::moment(at, self.captured_at, self.settings.clock())
         ),
-        None if *host.status() == Status::Pending => host.detail().clone(),
-        None => "never seen".to_owned(),
+        (Status::Pending, None) => host.detail().clone(),
+        (_, None) => "never seen".to_owned(),
       };
       div()
         .text_color(palette.muted)
@@ -682,7 +698,10 @@ impl Mako {
         Status::CertificateChanged {
           ..
         }
-        | Status::Offline(_),
+        | Status::Offline(_)
+        | Status::Stopped {
+          ..
+        },
       ) => "offline".to_owned(),
       (None, Status::Pending) => "pending".to_owned(),
       (None, Status::Connected) => "n/a".to_owned(),

@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 use mako_config::{Gem, Host, SourceType};
 use mako_monitor::{HostState, Removal, Status};
+use mako_sources::Stop;
 
 use super::{
   key_notices::KeyNotices,
@@ -625,6 +626,9 @@ impl Mako {
         (since, palette.muted, reason.clone())
       }
       Status::Pending => ("Pending".to_owned(), palette.warn, host.detail().clone()),
+      Status::Stopped {
+        ..
+      } => ("Stopped".to_owned(), palette.warn, host.detail().clone()),
     };
     let update_error = host
       .snapshot()
@@ -694,7 +698,8 @@ impl Mako {
                 .text_size(px(18.0))
                 .child(host.host().description().clone()),
             )
-          }),
+          })
+          .children(self.stop_note(host, cx)),
       )
       .child(cell(WIDTHS[3], 12.0, 12.0).truncate().child(address))
       .child(
@@ -796,6 +801,54 @@ impl Mako {
               .map(|(index, host)| self.server_row(index, host, cx)),
           ),
       ),
+    )
+  }
+
+  /// Says why Mako stopped talking to a host. It sits under the name, where a narrow window shows it.
+  fn stop_note(&self, host: &HostState, cx: &Context<Self>) -> Option<Div> {
+    let Status::Stopped {
+      reason,
+      stop,
+    } = host.status()
+    else {
+      return None;
+    };
+    let palette = &self.palette;
+    let name = host.host().name();
+    let reason = match stop {
+      Stop::KeyOwner => "Stopped. Mako needs the name of the account that owns its key.",
+      Stop::Other => reason,
+      Stop::PlainHttp => "Stopped. The address starts with http://, and Mako sends no key there.",
+    };
+    let fix = button(
+      SharedString::from(format!("fix-{name}")),
+      format!("Fix {name}"),
+      palette,
+    )
+    .border_color(palette.warn)
+    .on_click({
+      let host = host.host().clone();
+      cx.listener(move |this, _, window, cx| this.show_form(Some(&host), window, cx))
+    })
+    .px(px(12.0))
+    .text_size(px(18.0))
+    .child("Fix it")
+    .test_support();
+    Some(
+      div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .items_start()
+        .mt(px(6.0))
+        .text_size(px(18.0))
+        .child(
+          div()
+            .line_height(relative(1.35))
+            .text_color(palette.warn)
+            .child(reason.to_owned()),
+        )
+        .child(fix),
     )
   }
 

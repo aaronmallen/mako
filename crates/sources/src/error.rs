@@ -1,5 +1,7 @@
 use tokio_tungstenite::tungstenite::{self, http::StatusCode};
 
+use crate::Stop;
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
   #[error("the certificate changed since you added this host")]
@@ -13,14 +15,15 @@ pub enum Error {
   #[error("unexpected reply: {0}")]
   Json(#[from] serde_json::Error),
   #[error(
-    "This key has no number in front, so TrueNAS cannot tell which one it is. Edit this host and paste all of it."
+    "This key has no number in front, so TrueNAS cannot tell which one it is. Edit this host, then sign in or paste \
+     all of the key."
   )]
   KeyFormat,
   #[error("cannot read this machine: {0}")]
   Local(String),
   #[error("Mako stopped the login: {0}.")]
   Login(&'static str),
-  #[error("Mako has no saved key for this host. Edit it on Servers and paste the key again.")]
+  #[error("Mako has no saved key for this host. Edit it on Servers, then sign in or paste a key.")]
   MissingKey,
   #[error("Mako needs the name of the account that owns this key. Edit this host to add it.")]
   MissingKeyOwner,
@@ -30,14 +33,14 @@ pub enum Error {
   Parse(#[from] mako_collector::Error),
   #[error(
     "TrueNAS cancels a key that is sent over http://. Edit this host and use https://. If Mako used this key over \
-     http:// before, it needs a new key."
+     http:// before, sign in again or paste a new one."
   )]
   PlainHttp,
   #[error("unexpected reply: {0}")]
   Protocol(String),
   #[error(
     "TrueNAS refused this key. It may be expired, revoked or deleted, or its owner may be wrong. Edit this host to \
-     change them."
+     sign in again, paste another key or correct the owner."
   )]
   RefusedKey,
   #[error("Mako could not save that it asks for the owner of this key, so it did not send the key")]
@@ -57,18 +60,21 @@ pub enum Error {
 }
 
 impl Error {
-  pub const fn is_final(&self) -> bool {
-    matches!(
-      self,
-      Self::CertificateChanged { .. }
-        | Self::Configuration(_)
-        | Self::KeyFormat
-        | Self::Login(_)
-        | Self::MissingKey
-        | Self::MissingKeyOwner
-        | Self::PlainHttp
-        | Self::RefusedKey
-    )
+  /// Why another try would fail the same way, or nothing when it may not.
+  pub const fn stop(&self) -> Option<Stop> {
+    match self {
+      Self::MissingKeyOwner => Some(Stop::KeyOwner),
+      Self::PlainHttp => Some(Stop::PlainHttp),
+      Self::CertificateChanged {
+        ..
+      }
+      | Self::Configuration(_)
+      | Self::KeyFormat
+      | Self::Login(_)
+      | Self::MissingKey
+      | Self::RefusedKey => Some(Stop::Other),
+      _ => None,
+    }
   }
 }
 

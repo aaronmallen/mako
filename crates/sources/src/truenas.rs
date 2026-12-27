@@ -388,7 +388,7 @@ mod tests {
         let [
           Event::Disconnected {
             reason,
-            retrying: true,
+            stop: None,
           },
         ] = &events[..]
         else {
@@ -419,7 +419,7 @@ mod tests {
           let [
             Event::Disconnected {
               reason,
-              retrying: false,
+              stop: Some(_),
             },
           ] = &events[..]
           else {
@@ -630,7 +630,7 @@ mod tests {
         let events = collect_owned(&nas, "https", KEY).await;
         let Some(Event::Disconnected {
           reason,
-          retrying: false,
+          stop: Some(_),
         }) = events.last()
         else {
           panic!("{message}: {events:?}");
@@ -646,13 +646,13 @@ mod tests {
       let nas = StandIn::start(NEWEST).await;
       let events = collect_owned(&nas, "https", "secret").await;
       assert!(
-        matches!(events.last(), Some(Event::Disconnected { reason, retrying: false }) if reason.contains("no number")),
+        matches!(events.last(), Some(Event::Disconnected { reason, stop: Some(_) }) if reason.contains("no number")),
         "{events:?}"
       );
       assert!(nas.script().received.is_empty());
       let events = collect_owned(&nas, "https", "1-another").await;
       assert!(
-        matches!(events.last(), Some(Event::Disconnected { reason, retrying: false }) if reason.contains("refused")),
+        matches!(events.last(), Some(Event::Disconnected { reason, stop: Some(_) }) if reason.contains("refused")),
         "{events:?}"
       );
     }
@@ -709,12 +709,15 @@ mod tests {
       let error = run(&mut host, Some(&KEY.into()), &mut None, &mut reporter)
         .await
         .unwrap_err();
-      assert!(matches!(error, Error::NotSaved) && !error.is_final(), "{error}");
+      assert!(matches!(error, Error::NotSaved) && !error.stop().is_some(), "{error}");
       let mut host = host.with_key_owner(Some(String::new()));
       let error = run(&mut host, Some(&KEY.into()), &mut None, &mut reporter)
         .await
         .unwrap_err();
-      assert!(matches!(error, Error::MissingKeyOwner) && error.is_final(), "{error}");
+      assert!(
+        matches!(error, Error::MissingKeyOwner) && error.stop().is_some(),
+        "{error}"
+      );
       assert!(nas.script().received.is_empty());
     }
 
@@ -747,7 +750,7 @@ mod tests {
       let (first, renewed) = (authority.sign(), authority.sign());
       let mut remembered = None;
       nas.script().certificate = Some(first.clone());
-      assert!(!connect_once(&nas, &mut remembered).await.is_final());
+      assert!(!connect_once(&nas, &mut remembered).await.stop().is_some());
       assert_eq!(remembered, Some(first.fingerprint()));
 
       let stranger = Certificate::self_signed();

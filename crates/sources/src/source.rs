@@ -89,12 +89,12 @@ impl Source {
         });
         return;
       }
-      let retrying = !error.is_final();
+      let stop = error.stop();
       reporter.send(Event::Disconnected {
         reason: error.to_string(),
-        retrying,
+        stop,
       });
-      if !retrying || reporter.sender.is_closed() {
+      if stop.is_some() || reporter.sender.is_closed() {
         return;
       }
       if std::mem::take(&mut reporter.connected) {

@@ -29,7 +29,10 @@ impl Mako {
       Status::CertificateChanged {
         ..
       }
-      | Status::Offline(_) => badge(format!("{source} · offline"), muted),
+      | Status::Offline(_)
+      | Status::Stopped {
+        ..
+      } => badge(format!("{source} · offline"), muted),
       Status::Connected => badge(source.to_string(), palette.source(source)),
       Status::Pending => badge(format!("{source} · pending"), muted),
     }

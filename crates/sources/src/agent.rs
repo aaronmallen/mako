@@ -173,7 +173,7 @@ mod tests {
       for token in [None, Some("1-truenas-key".into())] {
         let (error, event) = connect_once("secret", token).await;
         assert!(event.is_none());
-        assert!(!error.is_final());
+        assert!(!error.stop().is_some());
         assert!(error.to_string().contains("mako-agent update"), "{error}");
       }
     }

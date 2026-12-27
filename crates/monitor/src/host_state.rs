@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, VecDeque};
 use getset::{CopyGetters, Getters};
 use mako_config::{Host, SourceType};
 use mako_model::{Interface, Reading, Snapshot};
-use mako_sources::Event;
+use mako_sources::{Event, Stop};
 
 pub const LIVE_WINDOW_MS: i64 = 120_000;
 
@@ -64,10 +64,17 @@ impl HostState {
         self.status = Status::Connected;
       }
       Event::Disconnected {
-        reason, ..
+        reason,
+        stop,
       } => {
         self.snapshot = None;
-        self.status = Status::Offline(reason.clone());
+        self.status = match *stop {
+          Some(stop) => Status::Stopped {
+            reason: reason.clone(),
+            stop,
+          },
+          None => Status::Offline(reason.clone()),
+        };
       }
       Event::History(readings) => {
         let oldest = mako_model::now() - LIVE_WINDOW_MS;
@@ -126,6 +133,11 @@ pub enum Status {
   Connected,
   Offline(String),
   Pending,
+  /// Mako does not try this host again until the user changes something.
+  Stopped {
+    reason: String,
+    stop: Stop,
+  },
 }
 
 /// The parts of a snapshot that a host view graphs and the history does not keep.
@@ -194,9 +206,18 @@ mod tests {
         assert!(state.is_online());
         state.apply(&Event::Disconnected {
           reason: "no route".into(),
-          retrying: true,
+          stop: None,
         });
         assert_eq!(state.status(), &Status::Offline("no route".into()));
+        state.apply(&Event::Disconnected {
+          reason: "no owner".into(),
+          stop: Some(Stop::KeyOwner),
+        });
+        let stopped = Status::Stopped {
+          reason: "no owner".into(),
+          stop: Stop::KeyOwner,
+        };
+        assert_eq!(state.status(), &stopped);
         assert_eq!(state.last_seen(), Some(1000));
         assert!(state.snapshot().is_none());
         assert_eq!(state.live().len(), 1);
