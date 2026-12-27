@@ -121,7 +121,7 @@ section{padding:56px 0}
 <div class="panel card"><h3>A full view per host</h3><p>Open a host for a graph per core, GPU, memory, disk I/O and each network interface, with its apps or its top processes below.</p></div>
 <div class="panel card"><h3>History without gaps</h3><p>Readings go into a local database on your computer. Agents keep their own while Mako is closed and send them when it opens again.</p></div>
 <div class="panel card"><h3>Set up your way</h3><p>Give each host a gem color, a description and a place in the list. Light and dark modes follow your system or your choice.</p></div>
-<div class="panel card"><h3>Careful by default</h3><p>Keys and tokens live in your system keyring. TrueNAS logins drop to read-only. Updates are signed, and Mako installs them when you say so.</p></div>
+<div class="panel card"><h3>Careful by default</h3><p>Keys live in your system keyring, and Mako never saves your TrueNAS password. TrueNAS logins drop to a read-only role where TrueNAS offers it. Updates are signed, and Mako installs them when you say so.</p></div>
 </div>
 </div>
 </section>
@@ -138,7 +138,7 @@ section{padding:56px 0}
 <h2>Four ways a host can report</h2>
 <div class="panel sources">
 <div><span class="chip" style="color:var(--strong)">This machine</span><span>Mako reads the computer it runs on. Nothing to install and no address to give.</span></div>
-<div><span class="chip" style="color:var(--accent-ink)">TrueNAS API</span><span>Paste an API token. Mako signs in over a WebSocket and reads live stats, pools and apps.</span></div>
+<div><span class="chip" style="color:var(--accent-ink)">TrueNAS API</span><span>Sign in with your TrueNAS username and password, and Mako makes its own API key. Or paste a key you made. Mako reads live stats, pools and apps.</span></div>
 <div><span class="chip" style="color:var(--good)">Agent</span><span>A small agent on the host pushes stats every second and keeps recent history while Mako is closed. It updates itself. <a href="#agent">Get the agent</a></span></div>
 <div><span class="chip" style="color:var(--warn)">SSH</span><span>For hosts where you cannot install anything. Mako logs in with your key and polls. History has gaps while Mako is closed.</span></div>
 </div>
