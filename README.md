@@ -1,6 +1,12 @@
 # Mako
 
-A desktop app that shows the CPU, GPU, memory, disk, network and load of every host in your home lab.
+[![Build][build-badge]][build-workflow]
+[![Version][release-badge]][releases]
+[![GitHub Sponsors][sponsor-badge]][sponsor-link]
+[![Discord][discord-badge]][discord-link]
+
+A desktop app that shows the CPU, GPU, memory, disk, network and load of every host in your home lab. Download it from
+[mako.aaronmallen.dev].
 
 > [!WARNING]
 > Mako is in active development. Features and settings may change without notice, and you may meet bugs.
@@ -25,5 +31,15 @@ The [Press Start 2P] and [VT323] fonts are under the SIL Open Font License. Thei
 
 [Aaron Allen]: https://aaronmallen.me
 [AGPLv3 License]: LICENSE
+[build-badge]: https://aaronmallen.dev/aaron/mako/actions/workflows/build.yml/badge.svg?branch=main&style=for-the-badge
+[build-workflow]: https://aaronmallen.dev/aaron/mako/actions?workflow=build.yml
+[discord-badge]:
+https://img.shields.io/discord/1441938388780585062?style=for-the-badge&logo=discord&logoColor=white&label=Discord&labelColor=%235865F2
+[discord-link]: https://discord.gg/PqQdhf9VMF
+[mako.aaronmallen.dev]: https://mako.aaronmallen.dev
 [Press Start 2P]: https://fonts.google.com/specimen/Press+Start+2P
+[release-badge]: https://aaronmallen.dev/aaron/mako/badges/release.svg?style=for-the-badge
+[releases]: https://aaronmallen.dev/aaron/mako/releases
+[sponsor-badge]: https://img.shields.io/github/sponsors/aaronmallen?style=for-the-badge
+[sponsor-link]: https://github.com/sponsors/aaronmallen
 [VT323]: https://fonts.google.com/specimen/VT323
