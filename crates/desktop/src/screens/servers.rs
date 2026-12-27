@@ -90,8 +90,8 @@ pub struct ServersScreen {
   /// The host whose gem color is being picked.
   picking: Option<(String, Entity<ColorPickerState>)>,
   removing: Option<String>,
-  /// The host whose new certificate the user is asked to confirm.
-  trusting: Option<String>,
+  /// The host whose new certificate the user is asked to confirm, and the fingerprint they were shown.
+  trusting: Option<(String, String)>,
 }
 
 impl ServersScreen {
@@ -228,7 +228,11 @@ impl Mako {
     let palette = &self.palette;
     let name = host.host().name().clone();
     let has_agent = host.host().source() == SourceType::Agent;
-    let is_asking = self.servers.trusting.as_ref() == Some(&name);
+    let is_asking = self
+      .servers
+      .trusting
+      .as_ref()
+      .is_some_and(|(host, shown)| *host == name && shown == presented);
     let advice = if has_agent {
       "An agent makes a new token with each new certificate. If you did that yourself, run `mako-agent token` there and \
        paste what it prints."
@@ -246,12 +250,12 @@ impl Mako {
       palette,
     )
     .on_click({
-      let (host, name) = (host.host().clone(), name.clone());
+      let (host, name, presented) = (host.host().clone(), name.clone(), presented.clone());
       cx.listener(move |this, _, window, cx| {
         if has_agent {
           this.show_form(Some(&host), window, cx);
         } else {
-          this.trust_certificate(&name, cx);
+          this.trust_certificate(&name, &presented, cx);
         }
       })
     })
@@ -301,7 +305,8 @@ impl Mako {
                     cx.notify();
                   }))
                   .px(px(16.0))
-                  .child("Cancel"),
+                  .child("Cancel")
+                  .test_support(),
               )
             }),
         ),
@@ -850,17 +855,19 @@ impl Mako {
     )
   }
 
-  fn trust_certificate(&mut self, name: &str, cx: &mut Context<Self>) {
-    if self.servers.trusting.as_deref() != Some(name) {
-      self.servers.trusting = Some(name.to_owned());
+  fn trust_certificate(&mut self, name: &str, presented: &str, cx: &mut Context<Self>) {
+    let shown = (name.to_owned(), presented.to_owned());
+    if self.servers.trusting.as_ref() != Some(&shown) {
+      self.servers.trusting = Some(shown);
       cx.notify();
       return;
     }
     self.servers.trusting = None;
-    let (monitor, name) = (self.monitor.clone(), name.to_owned());
-    let trust = cx
-      .background_executor()
-      .spawn(async move { monitor.trust_certificate(&name) });
+    let monitor = self.monitor.clone();
+    let trust = cx.background_executor().spawn(async move {
+      let (name, fingerprint) = shown;
+      monitor.trust_certificate(&name, &fingerprint)
+    });
     cx.spawn(async move |this, cx| {
       let result = trust.await;
       let _ = this.update(cx, |this, cx| this.show_change(result, cx));

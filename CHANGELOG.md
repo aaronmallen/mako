@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 ### Fixed
 
 - A change to a host that fails no longer loses its history, its trusted certificate or its saved token.
+- "Trust the new one" trusts only the certificate that was on screen, even if the host shows another one meanwhile.
 
 ## [26.12.1] - 2026-12-26
 

@@ -19,6 +19,8 @@ const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+  #[error("{0} shows another certificate now. Look at it again.")]
+  CertificateMoved(String),
   #[error(transparent)]
   Configuration(#[from] mako_config::Error),
   #[error("{0}")]
@@ -145,10 +147,10 @@ impl Monitor {
     lock(&self.settings).clone()
   }
 
-  /// Trusts the certificate that a TrueNAS host shows now, and connects to it again. An agent has a new token whenever
-  /// it has a new certificate, so there the user pastes that token.
-  pub fn trust_certificate(&self, name: &str) -> Result<(), Error> {
-    self.change(|| self.trust(name))
+  /// Trusts the certificate that the user saw, if the TrueNAS host still shows it, and connects again. An agent has a
+  /// new token whenever it has a new certificate, so there the user pastes that token.
+  pub fn trust_certificate(&self, name: &str, fingerprint: &str) -> Result<(), Error> {
+    self.change(|| self.trust(name, fingerprint))
   }
 
   pub fn update_settings(&self, change: impl FnOnce(Settings) -> Settings) -> Result<Settings, Error> {
@@ -429,7 +431,7 @@ impl Monitor {
     self.stop(task);
   }
 
-  fn trust(&self, name: &str) -> Result<(), Error> {
+  fn trust(&self, name: &str, fingerprint: &str) -> Result<(), Error> {
     let host = self.watches().iter().find_map(|watch| {
       let state = lock(&watch.state);
       match state.status() {
@@ -444,8 +446,11 @@ impl Monitor {
     let Some((host, presented)) = host else {
       return Ok(());
     };
+    if presented != fingerprint {
+      return Err(Error::CertificateMoved(name.to_owned()));
+    }
     self.stop_watch(name);
-    self.store.trust(name, &presented)?;
+    self.store.trust(name, fingerprint)?;
     self.replace_watch(name, host)
   }
 
@@ -786,7 +791,13 @@ mod tests {
             state,
             task: Some(monitor.runtime.spawn(async {})),
           });
-          monitor.trust_certificate(name).unwrap();
+          if source == SourceType::TrueNas {
+            let error = monitor.trust_certificate(name, "seen before").unwrap_err();
+            assert!(matches!(error, Error::CertificateMoved(_)), "{error}");
+            assert_eq!(monitor.store.certificate(name).unwrap(), None);
+            assert!(!matches!(monitor.hosts()[0].status(), Status::Pending));
+          }
+          monitor.trust_certificate(name, "new").unwrap();
           assert_eq!(monitor.store.certificate(name).unwrap().as_deref(), trusted);
         }
         let hosts = monitor.hosts();

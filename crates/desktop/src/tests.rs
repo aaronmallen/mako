@@ -92,6 +92,17 @@ impl Stage {
     stage
   }
 
+  fn change_host(&mut self, index: usize, event: &Event) {
+    let mako = self.mako.clone();
+    self.cx.update(|cx| {
+      mako.update(cx, |mako, cx| {
+        mako.hosts[index].apply(event);
+        cx.notify();
+      });
+    });
+    self.draw();
+  }
+
   fn center(&mut self, id: SharedString) -> gpui_kit::Point<gpui_kit::Pixels> {
     self
       .cx
@@ -106,6 +117,13 @@ impl Stage {
       .update_window(self.window, |_, window, cx| window.click(id, cx))
       .unwrap();
     self.draw();
+  }
+
+  fn shows(&mut self, id: &'static str) -> bool {
+    self
+      .cx
+      .update_window(self.window, |_, window, _| window.try_find(id).is_some())
+      .unwrap()
   }
 
   fn draw(&mut self) {
@@ -666,7 +684,16 @@ mod mako {
     let mut stage = Stage::new(hosts);
     stage.press(&["s"]);
     stage.click("trust-nas-01");
+    assert!(stage.shows("trust-cancel"));
     stage.save("servers-certificate");
+    stage.change_host(
+      0,
+      &Event::CertificateChanged {
+        known: "710be4".repeat(10) + "19aa",
+        presented: "9f0c21".repeat(10) + "77e0",
+      },
+    );
+    assert!(!stage.shows("trust-cancel"));
     assert_eq!(stage.read(|mako| mako.hosts.len()), 6);
     stage.press(&["m"]);
     stage.save("overview-certificate");
@@ -675,6 +702,10 @@ mod mako {
     stage.press(&["s"]);
     stage.click("trust-media-box");
     stage.save("servers-new-token");
+    stage.click("trust-nas-01");
+    assert!(stage.shows("trust-cancel"));
+    stage.click("trust-nas-01");
+    assert!(!stage.shows("trust-cancel"));
   }
 
   #[test]
