@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - "Trust the new one" trusts only the certificate that was on screen, even if the host shows another one meanwhile.
 - Mako moves to the TrueNAS 25.10 API only when a server has no 27 API, and not when it is only busy.
 - Mako sends no TrueNAS key to an `http://` address, since TrueNAS cancels a key that arrives that way.
+- A TrueNAS host shows "read-only login" only when TrueNAS agreed to it.
 
 ## [26.12.1] - 2026-12-26
 

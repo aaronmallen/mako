@@ -112,7 +112,7 @@ pub async fn run(
     *certificate = Some(presented.clone());
     reporter.send(Event::Trusted(presented));
   }
-  let read_only = client.call("privilege.become_readonly", json!([])).await.is_ok();
+  let read_only = become_read_only(&mut client, host).await;
   let mut state = State {
     info: decode("system.info", client.call("system.info", json!([])).await),
     ..State::default()
@@ -201,6 +201,21 @@ pub async fn run(
   }
 }
 
+/// Asks TrueNAS to let this login change nothing. Only `null` means that it agreed.
+async fn become_read_only(client: &mut Client, host: &Host) -> bool {
+  match client.call("privilege.become_readonly", json!([])).await {
+    Ok(Value::Null) => true,
+    Ok(_) => {
+      log::warn!("{}: TrueNAS did not agree to a read-only login", host.name());
+      false
+    }
+    Err(error) => {
+      log::warn!("{}: no read-only login: {error}", host.name());
+      false
+    }
+  }
+}
+
 fn decode<T: serde::de::DeserializeOwned>(method: &str, result: Result<Value, Error>) -> Option<T> {
   result
     .and_then(|value| Ok(serde_json::from_value(value)?))
@@ -217,7 +232,7 @@ mod tests {
   use zeroize::Zeroizing;
 
   use super::{
-    stand_in::{Certificate, OLDER, StandIn},
+    stand_in::{Answer, Certificate, OLDER, StandIn},
     *,
   };
   use crate::Source;
@@ -341,6 +356,40 @@ mod tests {
           assert!(reason.contains("use https://"), "{reason}");
         }
         assert!(nas.script().received.is_empty());
+      }
+    }
+
+    #[tokio::test]
+    async fn it_says_read_only_only_when_truenas_agreed() {
+      let refusal = json!({"code":-32001,"message":"no"});
+      for (version, answer, detail) in [
+        (NEWEST, Some(Ok(Value::Null)), "API v27.0.0 · read-only login"),
+        (NEWEST, Some(Ok(json!(false))), "API v27.0.0"),
+        (NEWEST, Some(Ok(json!({"readonly":true}))), "API v27.0.0"),
+        (NEWEST, Some(Err(refusal)), "API v27.0.0"),
+        (OLDER, None, "API v25.10.0"),
+      ] {
+        let nas = StandIn::start(version).await;
+        if let Some(answer) = answer {
+          nas.on("privilege.become_readonly", move |_| match answer.clone() {
+            Ok(result) => Answer::Result(result),
+            Err(error) => Answer::Error(error),
+          });
+        }
+        let events = collect(&nas.address, None).await;
+        assert!(
+          matches!(&events[1], Event::Connected(shown) if shown == detail),
+          "{events:?}"
+        );
+        assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
+        let script = nas.script();
+        let first: Vec<&str> = script
+          .received
+          .iter()
+          .take(2)
+          .map(|(method, _)| method.as_str())
+          .collect();
+        assert_eq!(first, ["auth.login_with_api_key", "privilege.become_readonly"]);
       }
     }
 

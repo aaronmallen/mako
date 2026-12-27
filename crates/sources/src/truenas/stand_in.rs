@@ -29,6 +29,8 @@ pub enum Answer {
   Result(Value),
 }
 
+type Handler = Box<dyn FnMut(&Value) -> Answer + Send>;
+
 #[derive(Clone)]
 pub struct Certificate {
   pub der: CertificateDer<'static>,
@@ -58,6 +60,7 @@ pub struct Script {
   pub received: Vec<(String, Value)>,
   /// How each API version answers. One that is not here is not found.
   pub versions: HashMap<&'static str, StatusCode>,
+  handlers: HashMap<&'static str, Handler>,
 }
 
 pub struct StandIn {
@@ -73,6 +76,7 @@ impl StandIn {
     let address = listener.local_addr().unwrap().to_string();
     let script = Arc::new(Mutex::new(Script {
       certificate: Some(Certificate::self_signed()),
+      handlers: HashMap::new(),
       paths: Vec::new(),
       received: Vec::new(),
       versions: HashMap::from([(version, StatusCode::OK)]),
@@ -109,6 +113,10 @@ impl StandIn {
       .iter()
       .filter(|(received, _)| received == method)
       .count()
+  }
+
+  pub fn on(&self, method: &'static str, handler: impl FnMut(&Value) -> Answer + Send + 'static) {
+    self.script().handlers.insert(method, Box::new(handler));
   }
 
   pub fn script(&self) -> MutexGuard<'_, Script> {
@@ -159,9 +167,15 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
   while let Some(Ok(Message::Text(text))) = socket.next().await {
     let request: Value = serde_json::from_str(&text).unwrap();
     let method = request["method"].as_str().unwrap();
-    let call = (method.to_owned(), request["params"].clone());
-    script.lock().unwrap().received.push(call);
-    let answer = match reply(method) {
+    let answer = {
+      let mut script = script.lock().unwrap();
+      script.received.push((method.to_owned(), request["params"].clone()));
+      match script.handlers.get_mut(method) {
+        Some(handler) => handler(&request["params"]),
+        None => reply(method),
+      }
+    };
+    let answer = match answer {
       Answer::Error(error) => json!({"id":request["id"],"error":error}),
       Answer::Result(result) => json!({"id":request["id"],"result":result}),
     };
