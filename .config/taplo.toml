@@ -1,2 +1,10 @@
-exclude = [".git/**", ".jj/**", ".mise/**", ".mise-data/**", "target/**"]
+# `cargo sort` formats and checks `Cargo.toml`.
+exclude = [
+  ".git/**",
+  ".jj/**",
+  ".mise/**",
+  ".mise-data/**",
+  "**/Cargo.toml",
+  "target/**",
+]
 include = ["**/*.toml"]
