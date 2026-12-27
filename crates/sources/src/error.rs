@@ -18,6 +18,11 @@ pub enum Error {
   MissingToken,
   #[error(transparent)]
   Parse(#[from] mako_collector::Error),
+  #[error(
+    "TrueNAS cancels a key that is sent over http://. Edit this host and use https://. If Mako used this key over \
+     http:// before, it needs a new key."
+  )]
+  PlainHttp,
   #[error("unexpected reply: {0}")]
   Protocol(String),
   #[error("the host refused the token; edit it on Servers and paste a new one")]
@@ -42,7 +47,12 @@ impl Error {
   pub const fn is_final(&self) -> bool {
     matches!(
       self,
-      Self::CertificateChanged { .. } | Self::Configuration(_) | Self::MissingToken | Self::Refused | Self::Token(_)
+      Self::CertificateChanged { .. }
+        | Self::Configuration(_)
+        | Self::MissingToken
+        | Self::PlainHttp
+        | Self::Refused
+        | Self::Token(_)
     )
   }
 }

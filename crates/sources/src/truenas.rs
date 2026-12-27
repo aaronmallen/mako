@@ -98,7 +98,11 @@ pub async fn run(
   reporter: &mut Reporter,
 ) -> Result<(), Error> {
   let token = token.ok_or(Error::MissingToken)?;
-  let (mut client, version) = Client::connect(&host.url()?, certificate.clone()).await?;
+  let url = host.url()?;
+  if url.scheme() == "http" {
+    return Err(Error::PlainHttp);
+  }
+  let (mut client, version) = Client::connect(&url, certificate.clone()).await?;
   if client.call("auth.login_with_api_key", json!([token])).await? != Value::Bool(true) {
     return Err(Error::Refused);
   }
@@ -315,6 +319,29 @@ mod tests {
       assert!(
         matches!(&events[0], Event::Disconnected { reason, .. } if reason.contains("does not serve the TrueNAS API"))
       );
+    }
+
+    #[tokio::test]
+    async fn it_sends_no_key_over_plain_http() {
+      for version in [OLDER, NEWEST] {
+        let nas = StandIn::start(version).await;
+        nas.script().certificate = None;
+        let port = nas.address.rsplit(':').next().unwrap();
+        for address in [format!("http://{}", nas.address), format!("http://localhost:{port}")] {
+          let events = collect(&address, None).await;
+          let [
+            Event::Disconnected {
+              reason,
+              retrying: false,
+            },
+          ] = &events[..]
+          else {
+            panic!("{events:?}");
+          };
+          assert!(reason.contains("use https://"), "{reason}");
+        }
+        assert!(nas.script().received.is_empty());
+      }
     }
 
     #[tokio::test]
