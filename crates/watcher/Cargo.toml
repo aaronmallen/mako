@@ -15,13 +15,14 @@ mako-updater.workspace = true
 reqwest = { features = ["rustls-tls-native-roots"], workspace = true }
 rustls = { features = ["ring", "std", "tls12"], workspace = true }
 serde = { features = ["derive"], workspace = true }
+serde_json.workspace = true
 thiserror.workspace = true
-time = { features = ["macros", "parsing"], workspace = true }
+time = { features = ["formatting", "macros", "parsing"], workspace = true }
 tokio = { features = ["macros", "net", "rt", "sync", "time"], workspace = true }
 unicode-segmentation.workspace = true
 
 [dev-dependencies]
 mako-stand-in.workspace = true
 pretty_assertions.workspace = true
-serde_json.workspace = true
 tokio = { features = ["rt", "test-util"], workspace = true }
+url.workspace = true

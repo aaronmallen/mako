@@ -84,6 +84,18 @@ impl Call {
   }
 }
 
+#[cfg(test)]
+impl Call {
+  /// The same request to a server of the test, with the path as it was.
+  pub(crate) fn to(mut self, site: &mako_stand_in::Site) -> Self {
+    let url = Url::parse(self.url.expose()).unwrap();
+    let rest = &url[url::Position::BeforePath..];
+    self.url = Secret::new(site.url() + rest);
+    self.is_fixed = false;
+    self
+  }
+}
+
 /// Makes the calls. It keeps no connection and no cookie from one call to the next.
 pub struct Caller {
   fixed: Option<Client>,

@@ -3,8 +3,9 @@
 use std::time::Duration;
 
 use getset::{CopyGetters, Getters};
-use mako_model::{AlertId, Bytes, Trouble};
+use mako_model::{AlertId, Bytes, DownReason, RuleMetric, Sensor, Trouble};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{alerts::Change, call::Failure};
@@ -31,6 +32,153 @@ pub struct Facts {
   rule: String,
   /// Its names and versions are cleaned and cut. An end holds no value when none ended it.
   trouble: Trouble,
+}
+
+impl Facts {
+  /// The name of the disk, pool or app.
+  pub fn item(&self) -> Option<&str> {
+    match &self.trouble {
+      Trouble::AppCrashed {
+        app,
+      }
+      | Trouble::AppNeedsAction {
+        app,
+      }
+      | Trouble::AppUpdate {
+        app, ..
+      } => Some(app),
+      Trouble::DiskFull {
+        disk, ..
+      } => Some(disk),
+      _ => None,
+    }
+  }
+
+  pub const fn kind(&self) -> Kind {
+    match self.trouble {
+      Trouble::AgentUpdate {
+        ..
+      } => Kind::AgentUpdate,
+      Trouble::AppCrashed {
+        ..
+      } => Kind::AppCrashed,
+      Trouble::AppNeedsAction {
+        ..
+      } => Kind::AppNeedsAction,
+      Trouble::AppUpdate {
+        ..
+      } => Kind::AppUpdate,
+      Trouble::DiskFull {
+        ..
+      } => Kind::Disk,
+      Trouble::HostDown {
+        ..
+      } => Kind::HostDown,
+      Trouble::Metric {
+        metric, ..
+      } => match metric {
+        RuleMetric::Cpu => Kind::Cpu,
+        RuleMetric::Download => Kind::Download,
+        RuleMetric::Gpu => Kind::Gpu,
+        RuleMetric::Load => Kind::Load,
+        RuleMetric::Memory => Kind::Memory,
+        RuleMetric::Upload => Kind::Upload,
+      },
+      Trouble::Temperature {
+        sensor, ..
+      } => match sensor {
+        Sensor::Cpu => Kind::CpuTemperature,
+        Sensor::Gpu => Kind::GpuTemperature,
+      },
+    }
+  }
+
+  pub const fn limit(&self) -> Option<f64> {
+    match self.trouble {
+      Trouble::DiskFull {
+        limit, ..
+      }
+      | Trouble::Metric {
+        limit, ..
+      }
+      | Trouble::Temperature {
+        limit, ..
+      } => Some(limit),
+      _ => None,
+    }
+  }
+
+  /// How long the value has to stay over the limit.
+  pub const fn minutes(&self) -> Option<u32> {
+    match self.trouble {
+      Trouble::Metric {
+        minutes, ..
+      }
+      | Trouble::Temperature {
+        minutes, ..
+      } => Some(minutes),
+      _ => None,
+    }
+  }
+
+  /// Why the host is down.
+  pub const fn reason(&self) -> Option<DownReason> {
+    match self.trouble {
+      Trouble::HostDown {
+        reason,
+      } => Some(reason),
+      _ => None,
+    }
+  }
+
+  /// The version that is there now, and the one that an update brings.
+  pub fn versions(&self) -> (Option<&str>, Option<&str>) {
+    match &self.trouble {
+      Trouble::AgentUpdate {
+        current,
+        newest,
+      } => (Some(current), Some(newest)),
+      Trouble::AppUpdate {
+        current,
+        newest,
+        ..
+      } => (current.as_deref(), newest.as_deref()),
+      _ => (None, None),
+    }
+  }
+}
+
+/// What kind of trouble an alert is about.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+  AgentUpdate,
+  AppCrashed,
+  AppNeedsAction,
+  AppUpdate,
+  Cpu,
+  CpuTemperature,
+  Disk,
+  Download,
+  Gpu,
+  GpuTemperature,
+  HostDown,
+  Load,
+  Memory,
+  Upload,
+}
+
+impl Kind {
+  /// What its value and its limit count, if it has them.
+  pub const fn unit(self) -> Option<Unit> {
+    match self {
+      Self::Cpu | Self::Disk | Self::Gpu | Self::Memory => Some(Unit::Percent),
+      Self::CpuTemperature | Self::GpuTemperature => Some(Unit::Celsius),
+      Self::Download | Self::Upload => Some(Unit::MegabitsPerSecond),
+      Self::Load => Some(Unit::Load),
+      Self::AgentUpdate | Self::AppCrashed | Self::AppNeedsAction | Self::AppUpdate | Self::HostDown => None,
+    }
+  }
 }
 
 /// One start, end or test, as it goes to every destination. It holds nothing but what the spec lets out of the network,
@@ -63,6 +211,11 @@ impl Message {
       state,
       time,
     }
+  }
+
+  /// The time, for a person to read. It is the start of 1970 for a time that no calendar has.
+  pub fn date(&self) -> OffsetDateTime {
+    date(self.time)
   }
 
   /// What it says about the alert. A test is about none.
@@ -126,6 +279,15 @@ pub enum State {
   Test,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unit {
+  Celsius,
+  Load,
+  MegabitsPerSecond,
+  Percent,
+}
+
 /// What to do after a message was sent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Verdict {
@@ -145,6 +307,11 @@ pub enum Verdict {
 pub struct Wait {
   pub scope: Scope,
   pub time: Duration,
+}
+
+/// The time that many milliseconds after the start of 1970.
+pub(crate) fn date(time: i64) -> OffsetDateTime {
+  OffsetDateTime::from_unix_timestamp(time.div_euclid(1000)).unwrap_or(OffsetDateTime::UNIX_EPOCH)
 }
 
 /// Takes out all that shows nothing or turns the direction of the text, and cuts the rest to so many characters as a
@@ -263,12 +430,23 @@ fn shown(value: Option<f64>) -> Option<f64> {
 }
 
 #[cfg(test)]
-mod tests {
-  use mako_model::{Alert, DownReason, ItemId, RuleMetric};
+impl Message {
+  pub(crate) fn with_id(self, id: AlertId) -> Self {
+    Self {
+      id,
+      ..self
+    }
+  }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+  use mako_model::{Alert, ItemId};
+  use mako_stand_in::leaks::Place;
 
   use super::*;
 
-  fn change(trouble: Trouble, is_end: bool) -> Change {
+  pub(crate) fn change(trouble: Trouble, is_end: bool) -> Change {
     Change {
       alert: Alert {
         host: ItemId::random().unwrap(),
@@ -284,12 +462,69 @@ mod tests {
     }
   }
 
-  fn disk(disk: &str, value: Option<f64>) -> Trouble {
+  pub(crate) fn disk(disk: &str, value: Option<f64>) -> Trouble {
     Trouble::DiskFull {
       disk: disk.into(),
       limit: 90.0,
       value,
     }
+  }
+
+  /// The start and the end of an alert of each kind, and a test.
+  pub(crate) fn messages() -> Vec<Message> {
+    let alerts = troubles().into_iter().flat_map(|trouble| {
+      let start = change(trouble, false);
+      let end = Change {
+        at: 9000,
+        is_end: true,
+        ..start.clone()
+      };
+      [start.into(), end.into()]
+    });
+    alerts.chain([Message::test(5000)]).collect()
+  }
+
+  /// One alert of each kind. The names and versions hold the marks of the leak helper.
+  pub(crate) fn troubles() -> Vec<Trouble> {
+    use RuleMetric::{Cpu, Download, Gpu, Load, Memory, Upload};
+    let (app, version) = (|| Place::App.mark(), Place::AppVersion.mark());
+    let metric = |metric| Trouble::Metric {
+      limit: 90.0,
+      metric,
+      minutes: 5,
+      value: Some(93.4),
+    };
+    let temperature = |sensor| Trouble::Temperature {
+      limit: 80.0,
+      minutes: 1,
+      sensor,
+      value: Some(84.5),
+    };
+    let mut troubles = vec![
+      Trouble::AgentUpdate {
+        current: "26.12.1".into(),
+        newest: "27.1.0".into(),
+      },
+      Trouble::AppCrashed {
+        app: app(),
+      },
+      Trouble::AppNeedsAction {
+        app: app(),
+      },
+      Trouble::AppUpdate {
+        app: app(),
+        current: Some(version),
+        newest: Some(Place::NewAppVersion.mark()),
+      },
+      disk(&Place::Disk.mark(), Some(93.0)),
+      Trouble::HostDown {
+        reason: DownReason::NoAnswer,
+      },
+      temperature(Sensor::Cpu),
+      temperature(Sensor::Gpu),
+    ];
+    troubles.extend([Cpu, Download, Gpu, Load, Memory, Upload].map(metric));
+    troubles
   }
 
   mod clean {

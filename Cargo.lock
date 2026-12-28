@@ -4693,6 +4693,7 @@ dependencies = [
  "time",
  "tokio",
  "unicode-segmentation",
+ "url",
 ]
 
 [[package]]
