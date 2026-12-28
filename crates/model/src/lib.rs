@@ -4,6 +4,7 @@ mod protocol;
 mod reading;
 mod secret;
 mod snapshot;
+mod temperature;
 mod token;
 
 pub use approval::{ApprovalError, ApprovalId, Bytes, Code, Introduction, Key, PublicKey, Purpose, clean, clean_name};
@@ -12,6 +13,7 @@ pub use protocol::{Request, Response, Update, UpdateOrders, UpdateState};
 pub use reading::{Averager, Reading};
 pub use secret::Secret;
 pub use snapshot::{App, AppState, CacheType, DiskUse, Gpu, Interface, Memory, Process, Snapshot, Tasks, Volume};
+pub use temperature::Temperature;
 pub use token::{Token, TokenError, fingerprint};
 
 pub const AGENT_PORT: u16 = 7332;

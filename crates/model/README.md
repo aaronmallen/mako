@@ -14,6 +14,7 @@ those types live in one place. This crate depends on no other Mako crate, so eac
 - **`Reading`** is the part of a snapshot that goes into the history. `Averager` turns many readings into fewer.
 - **`Metric`** names the six graphs. The order of its variants matters, since the app uses it as an index.
 - **`Request` and `Response`** are the messages between Mako and an agent.
+- **`Temperature`** is the unit that temperatures show in. It also turns the limit of a rule into °C and back.
 - **`Token`** is what an agent at 26.12.1 asks for. Later ones ask for none.
 - **`Key` and `PublicKey`** are the two halves of the key that proves which Mako this is. **`Purpose`** keeps a proof
   for one use from passing for another.

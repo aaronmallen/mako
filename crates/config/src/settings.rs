@@ -4,7 +4,7 @@ use chrono::format::{Item, StrftimeItems};
 use getset::{CopyGetters, Getters, WithSetters};
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Gem, Host, Layout, SourceType};
+use crate::{Error, Gem, Host, Layout, SourceType, Temperature};
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(into = "String", try_from = "String")]
@@ -383,16 +383,6 @@ impl Default for Settings {
       vim_keys: false,
     }
   }
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Temperature {
-  #[default]
-  Celsius,
-  Fahrenheit,
-  Kelvin,
-  Rankine,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

@@ -78,12 +78,13 @@ pub fn size(bytes: f64, units: Units) -> String {
 }
 
 pub fn temperature(celsius: f64, unit: Temperature) -> String {
-  match unit {
-    Temperature::Celsius => format!("{celsius:.0}°C"),
-    Temperature::Fahrenheit => format!("{:.0}°F", celsius * 1.8 + 32.0),
-    Temperature::Kelvin => format!("{:.0} K", celsius + 273.15),
-    Temperature::Rankine => format!("{:.0}°R", (celsius + 273.15) * 1.8),
-  }
+  let sign = match unit {
+    Temperature::Celsius => "°C",
+    Temperature::Fahrenheit => "°F",
+    Temperature::Kelvin => " K",
+    Temperature::Rankine => "°R",
+  };
+  format!("{:.0}{sign}", unit.from_celsius(celsius))
 }
 
 pub fn time(at: i64, clock: &Clock) -> String {
