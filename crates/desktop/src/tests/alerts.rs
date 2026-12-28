@@ -515,3 +515,57 @@ mod watcher_panel {
     }
   }
 }
+
+mod tab {
+  use pretty_assertions::assert_eq;
+
+  use super::*;
+
+  #[test]
+  fn it_opens_alerts_by_its_key_but_not_while_the_user_types() {
+    let mut stage = Stage::new(Vec::new());
+    stage.press(&["a"]);
+    assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Alerts);
+    stage.press(&["u"]);
+    assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Lookup);
+    stage.press(&["/"]);
+    assert!(stage.is_typing());
+    stage.write("a");
+    assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Lookup);
+    stage.press(&["escape", "escape", "?"]);
+    assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Help);
+  }
+
+  #[test]
+  fn it_marks_the_tab_while_something_needs_a_look_and_drops_the_mark_by_itself() {
+    let mut stage = Stage::with_size(560.0, 900.0, Vec::new());
+    let mut fine = watching();
+    for health in &mut fine.destinations {
+      health.delivery = Delivery::Works;
+    }
+    stage.show_watcher(watcher(WatcherState::Watching, Some((fine.clone(), 0))));
+    assert_eq!(stage.label("Alerts").as_deref(), Some("Alerts"));
+    let mut failing = fine.clone();
+    failing.destinations[0].delivery = Delivery::Fails;
+    for (state, shown) in [
+      (WatcherState::Watching, Some((failing, 0))),
+      (
+        WatcherState::NoAnswer {
+          since: None,
+        },
+        Some((fine.clone(), 5)),
+      ),
+      (WatcherState::Stopped, None),
+    ] {
+      stage.show_watcher(watcher(state.clone(), shown));
+      assert_eq!(
+        stage.label("Alerts").as_deref(),
+        Some("Alerts, needs a look"),
+        "{state:?}"
+      );
+    }
+    stage.save("alerts-tab-needs-a-look");
+    stage.show_watcher(watcher(WatcherState::Watching, Some((fine, 0))));
+    assert_eq!(stage.label("Alerts").as_deref(), Some("Alerts"));
+  }
+}

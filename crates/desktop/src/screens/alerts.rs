@@ -20,7 +20,8 @@ use gpui_kit::{
   App, Context, ElementId, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Rgba, Role,
   SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px,
 };
-use mako_monitor::{Monitor, Watcher};
+use mako_model::Delivery;
+use mako_monitor::{Monitor, Watcher, WatcherState};
 
 use self::{
   destinations::DestinationsPart,
@@ -120,6 +121,24 @@ impl AlertsScreen {
       }
     }
     self.watcher = watcher;
+  }
+
+  /// Whether Mako cannot reach the watcher, the watcher cannot do its job, or a destination fails.
+  pub fn needs_look(&self) -> bool {
+    match self.watcher.state() {
+      WatcherState::Connecting => false,
+      WatcherState::Watching => self.watcher.shown().as_ref().is_some_and(|shown| {
+        let watching = &shown.watching;
+        let fails = |delivery| matches!(delivery, Delivery::Fails | Delivery::Gone | Delivery::Refused);
+        !watching.can_write || watching.destinations.iter().any(|health| fails(health.delivery))
+      }),
+      WatcherState::CannotRead(_)
+      | WatcherState::MakoTooOld
+      | WatcherState::NoAnswer {
+        ..
+      }
+      | WatcherState::Stopped => true,
+    }
   }
 
   /// The title of the page, where the focus goes first.

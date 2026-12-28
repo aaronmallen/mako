@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Added
 
+- Alerts, a new page in the header. Press a to open it. Mako tells you when a host goes down, a disk fills up, a host
+  runs hot or busy, an app has trouble or an update waits. A watcher that Mako starts on this computer reads your hosts
+  and sends each alert to PagerDuty, Discord, Sentry or a webhook of your own. It keeps watching while Mako is closed,
+  but not while the computer sleeps or is off. To turn alerts on, open Alerts, add a destination, then add the starter
+  rules or write your own. "Send a test" shows that a destination works. "Alerts !" in the header means that something
+  there needs a look.
 - `mako-agent approve` shows the Makos that ask an agent for approval, each with a code to compare, and approves the one
   you confirm. No other way approves one.
 - The install command says how to approve a Mako, with the folder and the program of your agent.

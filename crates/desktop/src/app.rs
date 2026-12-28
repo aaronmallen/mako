@@ -245,6 +245,7 @@ impl Mako {
     let tabs = [
       ("Overview", Screen::Overview),
       ("Lookup", Screen::Lookup),
+      ("Alerts", Screen::Alerts),
       ("Servers", Screen::Servers),
       ("Options", Screen::Options),
       ("Help", Screen::Help),
@@ -287,9 +288,12 @@ impl Mako {
             let is_open =
               self.screen == screen || (screen == Screen::Overview && matches!(self.screen, Screen::Host(_)));
             let strong = palette.strong;
+            // A fault at the watcher shows on the tab, so that it does not hide behind another page.
+            let needs_look = screen == Screen::Alerts && self.alerts.needs_look();
+            let spoken = if needs_look { "Alerts, needs a look" } else { label };
             div()
               .id(label)
-              .aria_label(label)
+              .aria_label(spoken)
               .aria_selected(is_open)
               .border_b_2()
               .border_color(if is_open { palette.accent } else { palette.panel })
@@ -310,6 +314,9 @@ impl Mako {
                 screen => this.go(screen.clone(), window, cx),
               }))
               .child(label)
+              .when(needs_look, |tab| {
+                tab.child(div().pl(px(6.0)).text_color(palette.warn).child("!"))
+              })
               .test_support()
           })),
       )
@@ -432,6 +439,7 @@ impl Mako {
     };
     match key {
       "escape" | "m" => self.go(Screen::Overview, window, cx),
+      "a" => self.go(Screen::Alerts, window, cx),
       "s" => self.go(Screen::Servers, window, cx),
       "u" => self.open_lookup(None, window, cx),
       "o" | "f2" => self.go(Screen::Options, window, cx),

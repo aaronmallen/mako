@@ -7,12 +7,13 @@ use crate::{
   widget::{badge, heading, panel, panel_header},
 };
 
-const KEYS: [(&str, &str, &str); 27] = [
+const KEYS: [(&str, &str, &str); 28] = [
   ("Up and Down", "Select a host, or scroll", "Anywhere"),
   ("Page Up, Page Down, Home and End", "Move the page", "Anywhere"),
   ("Enter", "Open the selected host", "Overview"),
   ("Esc or m", "Back to the overview", "Anywhere"),
   ("u", "Open Lookup, the containers and ports of every host", "Anywhere"),
+  ("a", "Alerts, and the watcher that sends them", "Anywhere"),
   ("s", "Servers", "Anywhere"),
   ("o or F2", "Options", "Anywhere"),
   ("? or F1", "Help", "Anywhere"),
