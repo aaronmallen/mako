@@ -85,6 +85,17 @@ Run 'route' {
   Get-NetRoute | Where-Object { $_.DestinationPrefix -in '0.0.0.0/0', '::/0' } |
     Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | ForEach-Object { $_.InterfaceAlias }
 }
+Run 'ports' {
+  $names = @{}
+  Get-Process | ForEach-Object { $names[[int]$_.Id] = $_.ProcessName }
+  Get-NetTCPConnection -State Listen |
+    ForEach-Object { 'tcp|{0}|{1}|{2}' -f $_.LocalAddress, $_.LocalPort, $names[[int]$_.OwningProcess] }
+  Get-NetUDPEndpoint |
+    ForEach-Object { 'udp|{0}|{1}|{2}' -f $_.LocalAddress, $_.LocalPort, $names[[int]$_.OwningProcess] }
+  $range = Get-NetUDPSetting | Select-Object -First 1
+  $first = [int]$range.DynamicPortRangeStartPort
+  'range {0} {1}' -f $first, ($first + $range.DynamicPortRangeNumberOfPorts - 1)
+}
 $docker = Find-Program 'docker.exe'
 if ($docker) { Run 'docker' { Containers $docker '.Config.Image' } }
 $podman = Find-Program 'podman.exe'

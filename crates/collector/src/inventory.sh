@@ -132,6 +132,27 @@ linux_memory() {
     printf 'blocks %s %s\n' "$(cat "$blocks/block_size_bytes")" "$(cat "$blocks"/memory[0-9]*/state | grep -c '^online')"
 }
 
+# Only the user that runs a program, and root, may see which one holds a socket. `comm` is its name alone, with none of
+# what it was started with.
+linux_ports() {
+  if [ ! -r /proc/net/tcp ]; then
+    echo 'cannot read /proc/net/tcp' >&2
+    return 1
+  fi
+  # 0A is a TCP port that listens, and 07 a UDP port that is tied to no other computer.
+  for table in tcp tcp6 udp udp6; do
+    [ ! -r "/proc/net/$table" ] ||
+      awk -v table="$table" '$4 == "0A" || $4 == "07" { print table, $2, $10 }' "/proc/net/$table"
+  done
+  echo "range $(cat /proc/sys/net/ipv4/ip_local_port_range)"
+  # shellcheck disable=SC2010
+  ls -l /proc/[0-9]*/fd 2>/dev/null | awk '
+    /^\/proc\// { split($0, path, "/") }
+    / socket:\[/ { gsub(/.*\[|\].*/, ""); print "holds", path[3], $0 }
+  '
+  grep -H . /proc/[0-9]*/comm 2>/dev/null | sed 's/^/named /'
+}
+
 linux_route() {
   if has ip; then ip route show default; elif has route; then route -n; fi
 }
@@ -218,6 +239,7 @@ linux() {
   run gpus linux_gpus
   run addresses linux_addresses
   run route linux_route
+  run ports linux_ports
   [ ! -s /var/lib/dpkg/status ] || run apt linux_apt
   if [ -r /lib/apk/db/installed ] || [ -r /usr/lib/apk/db/installed ]; then run apk linux_apk; fi
   ! has flatpak || run flatpak linux_flatpak
@@ -236,6 +258,14 @@ darwin_disks() {
 
 darwin_gpus() { system_profiler SPDisplaysDataType | grep -E '^ *Chipset Model:|^$'; }
 
+# `netstat` lists every port, and `lsof` names the programs of this user.
+darwin_ports() {
+  netstat -anl -f inet || return
+  netstat -anl -f inet6 || return
+  echo "range $(sysctl -n net.inet.ip.portrange.hifirst) $(sysctl -n net.inet.ip.portrange.hilast)"
+  lsof +c 0 -nP -iTCP -sTCP:LISTEN -iUDP -FcPn 2>/dev/null | sed 's/^/lsof /'
+}
+
 darwin_route() { route -n get default | grep '^ *interface:'; }
 
 darwin() {
@@ -248,6 +278,7 @@ darwin() {
   run gpus darwin_gpus
   run addresses ifconfig
   run route darwin_route
+  run ports darwin_ports
   engines
 }
 

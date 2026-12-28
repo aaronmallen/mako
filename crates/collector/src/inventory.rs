@@ -141,6 +141,7 @@ pub fn parse(text: &str) -> Result<Inventory, Error> {
     Inventory::default()
       .with_containers(containers::parse(&frame))
       .with_facts(facts::parse(&frame))
+      .with_ports(ports::parse(&frame))
       .with_software(software::parse(&frame)),
   )
 }
