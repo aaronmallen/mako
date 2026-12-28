@@ -315,6 +315,7 @@ mod tests {
 
       use mako_stand_in::{Certificate, Reply, Site};
       use pretty_assertions::assert_eq;
+      use tokio::net::TcpSocket;
 
       use super::*;
 
@@ -357,10 +358,12 @@ mod tests {
         })
       }
 
-      /// The address of a port where nothing listens.
-      fn nowhere() -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().to_string()
+      /// An address where nothing listens. The socket holds the port, or a server of another test could get it.
+      fn nowhere() -> (TcpSocket, String) {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let url = format!("http://{}", socket.local_addr().unwrap());
+        (socket, url)
       }
 
       #[tokio::test]
@@ -411,12 +414,13 @@ mod tests {
         let place = |url: String| url.replacen("://", &format!("://sam:{MARK}@"), 1) + &format!("/{MARK}?key={MARK}");
         let own = |url: String| Call::own(Method::Post, &place(url));
         let mut said = String::new();
+        let (_held, closed) = nowhere();
         for (call, expected) in [
           (own(site.url()), Failure::NoAnswer),
           (own(site.url()), Failure::NoAnswer),
           (own(site.url()), Failure::Redirect),
           (own(site.url()), Failure::Status(403)),
-          (own(format!("http://{}", nowhere())), Failure::NoConnection),
+          (own(closed), Failure::NoConnection),
           (own("http://nobody.invalid".into()), Failure::NoSuchAddress),
           (Call::fixed(Method::Post, &place(secure.url())), Failure::NotTrusted),
         ] {
@@ -519,7 +523,8 @@ mod tests {
         let site = Site::http();
         site.answer([Reply::Hangup]);
         let cut = get(&site.url()).await.err().unwrap();
-        let closed = get(&format!("http://{}", nowhere())).await.err().unwrap();
+        let (_held, closed) = nowhere();
+        let closed = get(&closed).await.err().unwrap();
         let unknown = get("http://nobody.invalid").await.err().unwrap();
         assert_eq!(
           [cut, closed, unknown],
