@@ -172,6 +172,21 @@ impl Deliveries {
     }
   }
 
+  /// Asks for a test of a destination, which `take` gives out before all that waits there. It gives the ID of the test
+  /// for `test_result`, or nothing if there is no such destination. Another call shortly after it gives the same test.
+  pub fn test(&mut self, now: Now, destination: ItemId) -> Option<AlertId> {
+    let test = self.current(destination)?.test(now);
+    self.sweep(now);
+    Some(test)
+  }
+
+  /// What came of a test, or nothing while it is under way. That takes no more than two calls to a service.
+  pub fn test_result(&self, test: AlertId) -> Option<TestResult> {
+    let known = self.places.iter().find_map(|place| place.test_result(test));
+    // Somebody took the destination away in the meantime.
+    known.unwrap_or(Some(TestResult::Gone))
+  }
+
   /// The place where messages for a destination go now.
   fn current(&mut self, destination: ItemId) -> Option<&mut Place> {
     let mut places = self.places.iter_mut();
@@ -187,6 +202,10 @@ impl Deliveries {
   /// Forgets each wait that is over, and each old address with nothing left to do, together with its secret.
   fn sweep(&mut self, now: Now) {
     self.told.retain(|(_, timer)| !timer.is_over(now));
+    let told: HashMap<_, _> = self.told.iter().map(|(kind, timer)| (*kind, *timer)).collect();
+    for place in &mut self.places {
+      place.refuse_test(now, told.get(&place.service().kind()).copied());
+    }
     let left = &mut self.left;
     self.places.retain(|place| match place.old(now) {
       Some(old) if old.until.is_none() => {
@@ -209,6 +228,8 @@ impl Deliveries {
 /// A message that goes out now.
 #[derive(Clone, Debug)]
 pub struct Job {
+  /// It closes a test.
+  is_test_end: bool,
   message: Arc<Message>,
   /// Where the outcome goes.
   pub place: PlaceId,
@@ -218,6 +239,9 @@ pub struct Job {
 impl Job {
   /// Sends the message once. `clock` is the time in milliseconds since 1970.
   pub async fn send(&self, caller: &Caller, clock: i64) -> Outcome {
+    if self.is_test_end {
+      return destination::send_test_end(caller, &self.service, &self.message).await;
+    }
     destination::send(caller, &self.service, &self.message, clock).await
   }
 }
@@ -259,11 +283,26 @@ pub struct Status {
   /// Why the last try failed.
   pub failure: Option<Failure>,
   pub lost: Option<Lost>,
+  /// The end of a test did not arrive yet, so the test may still be open there.
+  pub may_have_open_test: bool,
   pub next_try: Option<i64>,
   /// How many messages wait.
   pub waiting: usize,
   /// The time in the oldest one.
   pub waiting_since: Option<i64>,
+}
+
+/// What came of a test.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestResult {
+  /// The number of the answer.
+  Arrived(u16),
+  Failed(Failure),
+  /// The address will never work again, so the destination needs another.
+  Gone,
+  /// The service asked to be left alone until this time, so nothing went out.
+  ToldToWait(i64),
 }
 
 /// Whether two forms of a destination lead to the same address, so that what one knows the other knows too.
@@ -468,7 +507,7 @@ mod tests {
     let (word, facts) = match job.message.state() {
       State::Ended(facts) => ("end", facts),
       State::Started(facts) => ("start", facts),
-      State::Test => return "test".into(),
+      State::Test => return if job.is_test_end { "close" } else { "test" }.into(),
     };
     format!("{word} {}", facts.host())
   }
@@ -1105,6 +1144,162 @@ mod tests {
       lab.deliveries.statuses(lab.now).for_each(drop);
       // It takes a few milliseconds. The limit leaves room for a busy build machine.
       assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    }
+  }
+
+  mod test {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn pager(lab: &mut Lab) {
+      let service = Service::PagerDuty {
+        key: Some(Secret::new("0")),
+        region: Region::Us,
+      };
+      lab.setup.destinations[0] = Item::new(id(1), Destination::new("Pager", service));
+      lab.set_setup();
+    }
+
+    fn result(lab: &mut Lab, test: AlertId) -> Option<TestResult> {
+      lab.deliveries.test_result(test)
+    }
+
+    fn ask(lab: &mut Lab) -> AlertId {
+      lab.deliveries.test(lab.now, id(1)).unwrap()
+    }
+
+    #[test]
+    fn it_closes_a_test_with_its_own_id_and_goes_on_until_that_arrives() {
+      let mut lab = Lab::new(1);
+      pager(&mut lab);
+      lab.start("nas");
+      let test = ask(&mut lab);
+      let job = lab.deliveries.take(lab.now).remove(0);
+      assert_eq!((text(&job), job.message.id()), ("test".to_owned(), test));
+      // The end is noted before the test goes out.
+      assert!(lab.status(1).may_have_open_test);
+      lab.deliveries.done(lab.now, job.place, ARRIVED);
+      let end = lab.deliveries.take(lab.now).remove(0);
+      assert_eq!((text(&end), end.message.id()), ("close".to_owned(), test));
+      lab.deliveries.done(lab.now, end.place, OFF);
+      assert_eq!(result(&mut lab, test), Some(TestResult::Arrived(200)));
+      lab.pass(10);
+      lab.run(1, |_, _| LOST_ANSWER);
+      assert!(lab.status(1).may_have_open_test);
+      lab.restart(60);
+      assert!(lab.status(1).may_have_open_test);
+      lab.run(1, |_, _| ARRIVED);
+      let texts: Vec<_> = lab.sent.iter().map(|(.., text)| text.as_str()).collect();
+      assert_eq!(texts, ["close", "close", "start nas"]);
+      assert_eq!((lab.status(1).may_have_open_test, lab.status(1).lost), (false, None));
+    }
+
+    #[test]
+    fn it_closes_only_what_may_be_open() {
+      for (outcome, expected) in [
+        (OFF, vec!["test"]),
+        (REFUSED, vec!["test"]),
+        (LOST_ANSWER, vec!["test", "close"]),
+      ] {
+        let mut lab = Lab::new(1);
+        pager(&mut lab);
+        let test = ask(&mut lab);
+        lab.run(1, |_, text| if text == "test" { outcome } else { ARRIVED });
+        let texts: Vec<_> = lab.sent.iter().map(|(.., text)| text.as_str()).collect();
+        assert_eq!(texts, expected);
+        assert_eq!(
+          result(&mut lab, test),
+          Some(TestResult::Failed(outcome.answer.unwrap_err()))
+        );
+        assert_eq!(lab.status(1).lost, None);
+      }
+    }
+
+    #[test]
+    fn it_counts_an_open_test_when_the_destination_goes() {
+      let mut lab = Lab::new(1);
+      pager(&mut lab);
+      ask(&mut lab);
+      lab.run(1, |_, text| if text == "test" { ARRIVED } else { OFF });
+      lab.setup.destinations.clear();
+      lab.set_setup();
+      lab.run(1000, |_, _| OFF);
+      let left: Vec<_> = lab.deliveries.old_places(lab.now).collect();
+      assert_eq!((left.len(), left[0].may_be_open, left[0].until), (1, 1, None));
+    }
+
+    #[test]
+    fn it_goes_before_all_that_waits_and_sets_a_destination_going_again() {
+      let mut lab = Lab::new(1);
+      lab.start("a");
+      lab.start("b");
+      let refused = Outcome {
+        answer: Err(Failure::Status(401)),
+        verdict: Verdict::KeyRefused,
+      };
+      lab.run(100, |_, _| refused);
+      let test = ask(&mut lab);
+      assert_eq!(result(&mut lab, test), None);
+      lab.run(1, |_, _| ARRIVED);
+      assert_eq!(
+        lab.sent(),
+        ["0 1 start a", "100 1 test", "100 1 start a", "100 1 start b"]
+      );
+      assert_eq!(lab.status(1).condition, Condition::Works);
+    }
+
+    #[test]
+    fn it_keeps_the_next_try_when_it_fails() {
+      let mut lab = Lab::new(1);
+      lab.start("nas");
+      lab.run(1, |_, _| OFF);
+      ask(&mut lab);
+      lab.run(20, |_, _| LOST_ANSWER);
+      assert_eq!(lab.sent(), ["0 1 start nas", "1 1 test", "10 1 start nas"]);
+      assert_eq!(lab.status(1).failure, Some(Failure::NoAnswer));
+    }
+
+    #[test]
+    fn it_says_at_once_when_nothing_may_go_out() {
+      let mut lab = Lab::new(2);
+      lab.start("nas");
+      let busy = lab.deliveries.take(lab.now);
+      // This one waits for the message that is on its way, and the answer to that one asks for a pause.
+      let test = ask(&mut lab);
+      assert!(lab.deliveries.take(lab.now).is_empty());
+      lab.deliveries.done(lab.now, busy[0].place, told(100, Scope::Service));
+      assert_eq!(result(&mut lab, test), Some(TestResult::ToldToWait(1_100_000)));
+      lab.pass(10);
+      let other = lab.deliveries.test(lab.now, id(2)).unwrap();
+      assert_eq!(result(&mut lab, other), Some(TestResult::ToldToWait(1_100_000)));
+      lab.pass(100);
+      let gone = Outcome {
+        answer: Err(Failure::Status(404)),
+        verdict: Verdict::Gone,
+      };
+      lab.deliveries.done(lab.now, busy[1].place, gone);
+      let other = lab.deliveries.test(lab.now, id(2)).unwrap();
+      assert_eq!(result(&mut lab, other), Some(TestResult::Gone));
+      assert_eq!(lab.deliveries.test(lab.now, id(9)), None);
+    }
+
+    #[test]
+    fn it_sends_one_test_for_several_calls_within_five_seconds() {
+      let mut lab = Lab::new(1);
+      let first = ask(&mut lab);
+      let job = lab.deliveries.take(lab.now).remove(0);
+      lab.pass(9);
+      assert_eq!(ask(&mut lab), first);
+      lab.deliveries.done(lab.now, job.place, ARRIVED);
+      lab.pass(4);
+      assert_eq!(ask(&mut lab), first);
+      assert!(lab.deliveries.take(lab.now).is_empty());
+      lab.pass(1);
+      assert_ne!(ask(&mut lab), first);
+      assert_eq!(lab.deliveries.take(lab.now).len(), 1);
+      // It is no alert.
+      assert_eq!((lab.status(1).waiting, lab.status(1).lost), (0, None));
     }
   }
 

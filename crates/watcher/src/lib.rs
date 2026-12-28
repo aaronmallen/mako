@@ -7,4 +7,4 @@ pub mod newest;
 pub mod outside;
 
 pub use alerts::{Alerts, Change, Now, Report};
-pub use deliveries::{Condition, Deliveries, Job, Lost, OldPlace, PlaceId, Status};
+pub use deliveries::{Condition, Deliveries, Job, Lost, OldPlace, PlaceId, Status, TestResult};

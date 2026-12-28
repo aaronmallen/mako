@@ -8,10 +8,11 @@ use getset::{CopyGetters, Getters};
 use mako_model::{AlertId, ItemId, Service, ServiceKind};
 use serde::{Deserialize, Serialize};
 
-use super::{Condition, Job, Lost, OldPlace, PlaceId, Status, timer::Timer};
+use super::{Condition, Job, Lost, OldPlace, PlaceId, Status, TestResult, timer::Timer};
 use crate::{
   alerts::Now,
   call::Failure,
+  destination,
   message::{Message, Outcome, Scope, Verdict, Wait},
 };
 
@@ -26,6 +27,8 @@ pub(super) const LINE: usize = 10_000;
 /// How long the watcher tries to end alerts at an address that the user took away.
 const LEAVING: Duration = Duration::from_secs(10 * 60);
 const LONGEST: Duration = Duration::from_secs(15 * 60);
+/// How long after a test the next one can go out.
+const PAUSE: Duration = Duration::from_secs(5);
 /// The shortest time between two tries, also when a service asks for less.
 const SHORTEST: Duration = Duration::from_secs(1);
 
@@ -98,6 +101,8 @@ pub(super) struct Place {
   sending: Option<(i64, bool)>,
   #[getset(get = "pub(super)")]
   service: Service,
+  #[serde(skip)]
+  test: Option<Test>,
 }
 
 impl Place {
@@ -117,6 +122,7 @@ impl Place {
       name: name.to_owned(),
       sending: None,
       service,
+      test: None,
     }
   }
 
@@ -127,7 +133,9 @@ impl Place {
 
   /// Takes in what came of the message that was on its way. It gives a wait that holds for the whole service.
   pub(super) fn done(&mut self, now: Now, outcome: Outcome) -> Option<Timer> {
-    let (at, was_unsure) = self.sending.take()?;
+    let Some((at, was_unsure)) = self.sending.take() else {
+      return self.done_test(now, outcome);
+    };
     let told = self.judge(now, outcome);
     match outcome.verdict {
       Verdict::Arrived(_) => self.arrive(at, now),
@@ -199,7 +207,19 @@ impl Place {
 
   /// When something may go out, by the steady clock. It is nothing when nothing can.
   pub(super) fn next_try(&self) -> Option<Duration> {
-    let is_waiting = !self.is_gone && self.sending.is_none() && !self.line.is_empty();
+    if self.is_busy() {
+      return None;
+    }
+    if matches!(
+      self.test,
+      Some(Test {
+        stage: Stage::Waits,
+        ..
+      })
+    ) {
+      return Some(Duration::ZERO);
+    }
+    let is_waiting = !self.is_gone && !self.line.is_empty();
     is_waiting.then(|| self.hold.map_or(Duration::ZERO, |(_, timer)| timer.until()))
   }
 
@@ -208,7 +228,7 @@ impl Place {
     let leaving = self.leaving?;
     // The last tries can take a while when many ends are left and nobody answers.
     let is_late = now.steady > leaving.until.until() + LEAVING;
-    let is_over = self.is_gone || is_late || self.line.is_empty() && self.sending.is_none();
+    let is_over = self.is_gone || is_late || self.line.is_empty() && !self.is_busy();
     let may_be_open = match self.service.kind() {
       // Nothing that the watcher sends can close an issue.
       ServiceKind::Sentry => leaving.had,
@@ -312,6 +332,7 @@ impl Place {
       failing_since: self.failing.map(|(since, _)| since),
       failure: self.failing.map(|(_, failure)| failure),
       lost: self.lost,
+      may_have_open_test: self.line.values().any(|step| matches!(step.what, What::TestEnd(_))),
       next_try: until.filter(|_| !self.is_gone).map(|timer| timer.wall(now)),
       waiting: self.line.len(),
       waiting_since: self.line.values().next().map(|step| self.message(step).time()),
@@ -332,8 +353,14 @@ impl Place {
       leaving.is_last = true;
       self.hold = None;
     }
+    if self.is_busy() {
+      return None;
+    }
+    if let Some(job) = self.take_test() {
+      return Some(job);
+    }
     let is_held = self.hold.is_some_and(|(_, timer)| !timer.is_over(now));
-    if self.is_gone || is_held || self.sending.is_some() {
+    if self.is_gone || is_held {
       return None;
     }
     let (&at, step) = self.line.first_key_value()?;
@@ -343,9 +370,37 @@ impl Place {
     // If the watcher stops from here on, it never hears the answer. The file has to say so before the message goes out.
     step.is_unsure = true;
     Some(Job {
+      is_test_end: matches!(step.what, What::TestEnd(_)),
       message,
       place: self.id,
       service: self.service.clone(),
+    })
+  }
+
+  /// Asks for a test, which goes out before all that waits, and gives its ID. While one is under way and shortly after
+  /// it, that is the ID of the same one.
+  pub(super) fn test(&mut self, now: Now) -> AlertId {
+    if let Some(test) = &self.test {
+      let is_over = matches!(test.stage, Stage::Done(_, at) if now.steady >= at + PAUSE);
+      if !is_over {
+        return test.message.id();
+      }
+    }
+    let message = Arc::new(Message::test(now.wall));
+    let id = message.id();
+    self.test = Some(Test {
+      message,
+      stage: Stage::Waits,
+    });
+    id
+  }
+
+  /// What came of a test, or nothing while it is under way.
+  pub(super) fn test_result(&self, test: AlertId) -> Option<Option<TestResult>> {
+    let known = self.test.as_ref().filter(|known| known.message.id() == test)?;
+    Some(match known.stage {
+      Stage::Done(result, _) => Some(result),
+      Stage::Sent(_) | Stage::Waits => None,
     })
   }
 
@@ -355,11 +410,48 @@ impl Place {
     let step = self.line.remove(&at).expect("a message on its way stays in the line");
     match step.what {
       What::End(_) => self.forget(step.alert, now),
+      What::TestEnd(_) => {}
       What::Start => {
         if let Some(known) = self.alerts.get_mut(&step.alert) {
           known.has = true;
           known.start = None;
         }
+      }
+    }
+  }
+
+  /// Takes in what came of a test.
+  fn done_test(&mut self, now: Now, outcome: Outcome) -> Option<Timer> {
+    let test = self.test.as_mut()?;
+    let Stage::Sent(closing) = test.stage else {
+      return None;
+    };
+    let result = match (outcome.verdict, outcome.answer) {
+      (Verdict::Gone, _) => TestResult::Gone,
+      (_, Ok(status)) => TestResult::Arrived(status),
+      (_, Err(failure)) => TestResult::Failed(failure),
+    };
+    test.stage = Stage::Done(result, now.steady);
+    if let Some(closing) = closing
+      && !matches!(outcome.verdict, Verdict::Arrived(_))
+      && !is_unsure(outcome)
+    {
+      self.line.remove(&closing);
+    }
+    match (outcome.verdict, outcome.answer) {
+      // The service works. It has something against this one message.
+      (Verdict::MessageRefused, _) => None,
+      // The messages that wait keep the times of their next tries.
+      (Verdict::TryLater(None), Err(failure)) => {
+        let since = self.failing.map_or(now.wall, |(since, _)| since);
+        self.failing = Some((since, failure));
+        None
+      }
+      (verdict, _) => {
+        if let Verdict::Arrived(_) = verdict {
+          self.arrived = Some(now.wall);
+        }
+        self.judge(now, outcome)
       }
     }
   }
@@ -404,7 +496,7 @@ impl Place {
       .remove(&at)
       .expect("a message that is given up is in the line");
     if let Some(leaving) = &mut self.leaving {
-      leaving.missed += usize::from(matches!(step.what, What::End(_)));
+      leaving.missed += usize::from(!matches!(step.what, What::Start));
     }
     let lost = self.lost.map_or(0, |lost| lost.count);
     self.lost = Some(Lost {
@@ -416,6 +508,7 @@ impl Place {
     };
     match step.what {
       What::End(_) => self.forget(step.alert, now),
+      What::TestEnd(_) => {}
       What::Start => {
         known.start = None;
         // An earlier try may be there, and then its end has to follow.
@@ -426,6 +519,18 @@ impl Place {
         }
       }
     }
+  }
+
+  /// Whether a message is on its way.
+  const fn is_busy(&self) -> bool {
+    let is_testing = matches!(
+      self.test,
+      Some(Test {
+        stage: Stage::Sent(_),
+        ..
+      })
+    );
+    self.sending.is_some() || is_testing
   }
 
   /// Sets when the next message goes out, and gives a wait that holds for the whole service.
@@ -474,6 +579,53 @@ impl Place {
     (scope == Scope::Service).then_some(timer)
   }
 
+  /// Answers a test that may not go out. `told` is a wait that holds for the whole service.
+  pub(super) fn refuse_test(&mut self, now: Now, told: Option<Timer>) {
+    let own = self
+      .hold
+      .filter(|(hold, _)| *hold == Hold::Told)
+      .map(|(_, timer)| timer);
+    let waits = [own, told].into_iter().flatten().filter(|timer| !timer.is_over(now));
+    let wait = waits.max_by_key(|timer| timer.until());
+    let Some(test) = &mut self.test else {
+      return;
+    };
+    if !matches!(test.stage, Stage::Waits) {
+      return;
+    }
+    if self.is_gone || self.leaving.is_some() {
+      test.stage = Stage::Done(TestResult::Gone, now.steady);
+    } else if let Some(wait) = wait {
+      test.stage = Stage::Done(TestResult::ToldToWait(wait.wall(now)), now.steady);
+    }
+  }
+
+  /// Gives the test that waits, if there is one.
+  fn take_test(&mut self) -> Option<Job> {
+    let test = self.test.as_mut()?;
+    if !matches!(test.stage, Stage::Waits) {
+      return None;
+    }
+    // The end is in the line before the test goes out, so that nothing stays open if the watcher stops in between.
+    let closing = destination::test_stays_open(&self.service).then(|| {
+      let at = self.line.first_key_value().map_or(0, |(at, _)| at - 1);
+      let step = Step {
+        alert: test.message.id(),
+        is_unsure: false,
+        what: What::TestEnd(test.message.clone()),
+      };
+      self.line.insert(at, step);
+      at
+    });
+    test.stage = Stage::Sent(closing);
+    Some(Job {
+      is_test_end: false,
+      message: test.message.clone(),
+      place: self.id,
+      service: self.service.clone(),
+    })
+  }
+
   /// Makes room when too many messages wait: the oldest start that was never tried goes, with its end.
   fn limit(&mut self, now: Now) {
     while self.line.len() > LINE {
@@ -487,7 +639,7 @@ impl Place {
 
   fn message<'a>(&'a self, step: &'a Step) -> &'a Arc<Message> {
     match &step.what {
-      What::End(message) => message,
+      What::End(message) | What::TestEnd(message) => message,
       What::Start => &self.alerts[&step.alert].text,
     }
   }
@@ -521,6 +673,14 @@ impl Place {
   }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Stage {
+  Done(TestResult, Duration),
+  /// It is on its way. Its end has this place in the line, where the service needs one.
+  Sent(Option<i64>),
+  Waits,
+}
+
 /// One message in the line.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct Step {
@@ -530,12 +690,21 @@ struct Step {
   what: What,
 }
 
+/// The last test that somebody asked for. It does not outlive the watcher, but its end in the line does.
+#[derive(Clone, Debug)]
+struct Test {
+  message: Arc<Message>,
+  stage: Stage,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum What {
   End(Arc<Message>),
   /// `Known` has its text.
   Start,
+  /// It closes a test.
+  TestEnd(Arc<Message>),
 }
 
 /// Whether the service may have taken a message without a word that says so.
