@@ -62,7 +62,7 @@ pub enum ItemKind {
 /// How a change to the log went.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Noted {
-  /// Somebody else changed the same words, so nothing was written. This is what they say now.
+  /// Somebody else changed the same words or deleted them, so nothing was written. This is what they say now.
   Changed(Option<String>),
   /// It is in the file. An entry of the person has this ID.
   Done(String),
@@ -207,7 +207,7 @@ pub fn change(text: &str, change: &Change) -> Result<(String, Noted), Problem> {
       return Ok((text.into(), Noted::Done(id)));
     }
   }
-  if now.is_some() && now != change.before {
+  if now != change.before {
     return Ok((text.into(), Noted::Changed(now)));
   }
   let mut file = File {
@@ -868,6 +868,12 @@ mod tests {
       let moved = "Moved the backups to the new disk.";
       let theirs = sample().replace(moved, "Theirs");
       assert_eq!(apply(&theirs, &own, Some(moved), Some("Mine")).1, changed);
+      let gone = apply(sample(), &place, Some(words), None).0;
+      assert_eq!(
+        apply(&gone, &place, Some(words), Some("Mine")),
+        (gone.clone(), Noted::Changed(None))
+      );
+      assert_eq!(apply(&gone, &place, Some(words), None).0, gone);
       // A change elsewhere stays.
       let (after, _) = apply(&theirs, &place, Some(words), Some("Mine"));
       assert_eq!(after, theirs.replace(words, "Mine"));
@@ -931,7 +937,7 @@ mod tests {
       let (changed, _) = apply(&lost, &place, Some("Mine"), Some("Mine too"));
       assert_eq!(changed, lost.replace("Comment: Mine", "Comment: Mine too"));
       let (gone, _) = apply(&lost, &place, Some("Mine"), None);
-      let (again, _) = apply(&gone, &place, Some("Mine"), Some("Mine"));
+      let (again, _) = apply(&gone, &place, None, Some("Mine"));
       assert!(short(&again).contains(&format!("20 lost {id} > Mine")));
     }
 
@@ -959,7 +965,12 @@ mod tests {
       let words = "Moved the backups to the new disk.";
       let (gone, _) = apply(sample(), &own, Some(words), None);
       assert_eq!(apply(&gone, &own, Some(words), None).0, gone);
-      assert_eq!(apply(&gone, &own, Some(words), Some(words)).0, sample());
+      assert_eq!(
+        apply(&gone, &own, Some(words), Some(words)),
+        (gone.clone(), Noted::Changed(None))
+      );
+      // The person was asked and wants it.
+      assert_eq!(apply(&gone, &own, None, Some(words)).0, sample());
     }
   }
 

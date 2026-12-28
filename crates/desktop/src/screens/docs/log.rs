@@ -22,7 +22,11 @@ use mako_docs::{Item, ItemKind, Page, Problem, Stamp};
 use mako_model::{Entry, EntryKind, Line, Sign};
 use mako_monitor::{Fetched, HostState};
 
-use super::{DocsState, notes::reason};
+use super::{
+  DocsState,
+  entries::{Undo, Writing},
+  notes::reason,
+};
 use crate::{
   app::Mako,
   format,
@@ -167,7 +171,7 @@ impl Find {
 #[derive(Debug, Eq, PartialEq)]
 pub struct Thing {
   /// The day of this computer. The file has the day in UTC.
-  day: Option<NaiveDate>,
+  pub(super) day: Option<NaiveDate>,
   pub(super) item: Item,
   /// What tells it from the others, also after the file changed.
   pub(super) key: SharedString,
@@ -175,7 +179,7 @@ pub struct Thing {
 
 impl Thing {
   /// An entry with changes, or nothing for a line that is none.
-  fn changes(&self) -> Option<&Entry> {
+  pub(super) fn changes(&self) -> Option<&Entry> {
     match &self.item.kind {
       ItemKind::Found {
         entry, ..
@@ -194,6 +198,8 @@ pub enum Row {
   Older(SharedString),
   Thing {
     find: Option<Arc<Find>>,
+    /// The form that is open in it.
+    form: Option<FocusHandle>,
     /// How many of its folded changes show.
     open: Option<usize>,
     thing: Arc<Thing>,
@@ -216,6 +222,15 @@ impl long_page::Row for Row {
       _ => false,
     }
   }
+
+  fn focus(&self) -> Option<FocusHandle> {
+    match self {
+      Self::Thing {
+        form, ..
+      } => form.clone(),
+      _ => None,
+    }
+  }
 }
 
 /// What the rows are made of.
@@ -223,6 +238,8 @@ impl long_page::Row for Row {
 struct Made {
   count: usize,
   find: Find,
+  /// The entry that has the open form, and the focus of that.
+  form: Option<(SharedString, FocusHandle)>,
   opened: HashMap<SharedString, usize>,
   things: usize,
   today: NaiveDate,
@@ -249,6 +266,7 @@ struct Read {
 }
 
 pub struct LogScreen {
+  pub(super) add_focus: FocusHandle,
   /// When Mako last asked for the log, and whether the answer is on its way.
   asked: Option<(Instant, bool)>,
   /// How many entries show.
@@ -266,13 +284,21 @@ pub struct LogScreen {
   pub(super) page: LongPage<Row>,
   /// Why the file cannot be read.
   problem: Option<Problem>,
+  /// The entry to go to once the file has it.
+  reveal: Option<SharedString>,
   row_focus: FocusHandle,
+  /// What happened to the words that the user wrote last.
+  pub(super) said: Option<String>,
   seen: Option<Read>,
   shown: Shown,
   /// Whether the next log shows at once, since the user changed it.
   takes_next: bool,
+  /// Which read of the log this is, so that a late answer of an older one does not count.
+  turn: u64,
   /// A log with entries that the user did not see yet, and how many. It waits, so that nothing moves.
+  pub(super) undo: Option<Undo>,
   waiting: Option<(Read, usize)>,
+  pub(super) writing: Option<Writing>,
 }
 
 impl LogScreen {
@@ -290,6 +316,7 @@ impl LogScreen {
     })
     .detach();
     Self {
+      add_focus: cx.focus_handle().tab_index(0).tab_stop(true),
       asked: None,
       count: STEP,
       current: None,
@@ -302,11 +329,16 @@ impl LogScreen {
       opened: HashMap::new(),
       page: LongPage::new(cx),
       problem: None,
+      reveal: None,
       row_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+      said: None,
       seen: None,
       shown: Shown::default(),
       takes_next: false,
+      turn: 0,
+      undo: None,
       waiting: None,
+      writing: None,
     }
   }
 
@@ -321,9 +353,60 @@ impl LogScreen {
   }
 
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
-    [&self.find, &self.go_to]
-      .iter()
-      .any(|field| field.focus_handle(cx).is_focused(window))
+    let is_writing = self
+      .writing
+      .as_ref()
+      .is_some_and(|writing| writing.is_typing(window, cx));
+    is_writing
+      || [&self.find, &self.go_to]
+        .iter()
+        .any(|field| field.focus_handle(cx).is_focused(window))
+  }
+
+  pub fn host(&self) -> &str {
+    &self.host
+  }
+
+  pub const fn is_writing(&self) -> bool {
+    self.writing.is_some()
+  }
+
+  /// The entry that the keyboard is on, or the first one.
+  pub(super) fn here(&self) -> Option<Arc<Thing>> {
+    let rows = self.page.rows();
+    let key = self.current.as_ref().or_else(|| first(rows))?;
+    rows.iter().find_map(|row| match row {
+      Row::Thing {
+        thing, ..
+      } if thing.key == *key => Some(thing.clone()),
+      _ => None,
+    })
+  }
+
+  /// Brings the entry with the open form into view.
+  pub(super) fn reveal_form(&self) {
+    let has_form = |row: &Row| {
+      matches!(
+        row,
+        Row::Thing {
+          form: Some(_),
+          ..
+        }
+      )
+    };
+    if let Some(row) = self.page.rows().iter().position(has_form) {
+      self.page.state().scroll_to_reveal_item(row + 1);
+    }
+  }
+
+  /// Puts the keyboard on this entry.
+  pub(super) fn focus_row(&mut self, key: SharedString, window: &mut Window, cx: &mut App) {
+    self.current = Some(key);
+    self.take_focus(window, cx);
+  }
+
+  pub(super) fn take_focus(&self, window: &mut Window, cx: &mut App) {
+    window.focus(&self.row_focus, cx);
   }
 
   /// Turns to the log of another host, from its top.
@@ -338,6 +421,10 @@ impl LogScreen {
     self.count = STEP;
     self.current = None;
     self.found = None;
+    self.reveal = None;
+    self.said = None;
+    self.undo = None;
+    self.writing = None;
     self.kind = Kind::All;
     self.opened.clear();
     self.stop_search(window, cx);
@@ -384,6 +471,7 @@ impl LogScreen {
         kind: self.kind,
         words: self.find.read(cx).value().trim().to_lowercase(),
       },
+      form: self.form(),
       opened: self.opened.clone(),
       things: Arc::as_ptr(&read.things) as usize,
       today: today(),
@@ -395,6 +483,11 @@ impl LogScreen {
     self.page.set_rows(rows);
     self.shown = shown;
     self.made = Some(made);
+  }
+
+  fn form(&self) -> Option<(SharedString, FocusHandle)> {
+    let writing = self.writing.as_ref()?;
+    Some((writing.key()?, writing.form().clone()))
   }
 
   /// Goes to the newest entry on this day or before it.
@@ -421,6 +514,7 @@ impl LogScreen {
     let mut made = self.made.clone().unwrap_or_else(|| Made {
       count: self.count,
       find: Find::default(),
+      form: self.form(),
       opened: self.opened.clone(),
       things: 0,
       today: today(),
@@ -501,6 +595,14 @@ impl LogScreen {
       self.waiting = None;
       self.seen = Some(read);
     }
+    let seen = self.seen.as_ref().map(|seen| seen.things.clone()).unwrap_or_default();
+    if let Some(key) = &self.reveal
+      && let Some(at) = seen.iter().position(|thing| thing.key == *key)
+    {
+      let key = key.clone();
+      self.reveal = None;
+      self.show(&key, at);
+    }
   }
 }
 
@@ -517,6 +619,8 @@ impl Mako {
     }
     let log = &mut self.docs.log;
     log.asked = Some((Instant::now(), true));
+    log.turn += 1;
+    let turn = log.turn;
     let latest = log.waiting.as_ref().map(|(read, _)| read).or(log.seen.as_ref());
     let stamp = latest.map(|read| read.stamp);
     let (monitor, host) = (self.monitor.clone(), log.host.clone());
@@ -532,8 +636,8 @@ impl Mako {
     cx.spawn(async move |this, cx| {
       let (host, read) = reading.await;
       let _ = this.update(cx, |this, cx| {
-        // The answer of a host that the user left, or of a folder that is another one now.
-        if this.docs.log.host == host && this.docs.log.asked.is_some_and(|(_, is_waiting)| is_waiting) {
+        // Any other answer is of a host that the user left, of another folder, or from before a change of the user.
+        if this.docs.log.turn == turn && this.docs.log.asked.is_some() {
           this.docs.log.asked = Some((Instant::now(), false));
           let is_fetching = this.fetched(&host).is_some_and(|fetched| !fetched.is_done);
           this.docs.log.take(read, is_fetching);
@@ -544,9 +648,32 @@ impl Mako {
     .detach();
   }
 
+  /// Reads the log again at once, since the user changed it, and goes to this entry.
+  pub(super) fn read_log_now(&mut self, key: Option<SharedString>, cx: &mut Context<Self>) {
+    let log = &mut self.docs.log;
+    log.asked = None;
+    log.reveal = key;
+    log.takes_next = true;
+    self.follow_log(cx);
+    cx.notify();
+  }
+
+  /// Whether the user can write in the log of a host now.
+  pub(super) fn can_write_log(&self, host: &str) -> bool {
+    let docs = self.docs_folder.now.hosts.get(host);
+    let is_blocked = docs
+      .and_then(|docs| docs.problem.as_ref())
+      .and_then(unwritten)
+      .is_some();
+    !is_blocked && !self.docs_folder.has_folder_problem()
+  }
+
   /// What the keyboard does in the log. It returns whether the key was one of its own.
   pub(super) fn press_in_log(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    let can_write = self.settings.docs().is_some() && self.can_write_log(self.docs.log.host());
     match key {
+      "c" if can_write => self.comment_here(window, cx),
+      "w" if can_write => self.add_entry(window, cx),
       "/" | "f" => self.docs.log.search(window, cx),
       "g" => {
         self.docs.log.page.reset();
@@ -702,6 +829,7 @@ impl Mako {
           .child(count)
           .test_support()
       }))
+      .child(self.log_writer(self.can_write_log(name), cx))
       .children(state_box)
       .children(unwritten.map(|reason| {
         let title = format!("Mako cannot write the change log of {name}");
@@ -839,9 +967,10 @@ impl Mako {
         .into_any_element(),
       Some(Row::Thing {
         find,
+        form,
         open,
         thing,
-      }) => self.log_thing(thing, find.as_deref(), *open, cx),
+      }) => self.log_thing(thing, find.as_deref(), *open, form.is_some(), cx),
     }
   }
 
@@ -871,7 +1000,14 @@ impl Mako {
     Some(format!("{entries}{}. Mako looks {looks}.", since.unwrap_or_default()))
   }
 
-  fn log_thing(&self, thing: &Arc<Thing>, find: Option<&Find>, open: Option<usize>, cx: &Context<Self>) -> AnyElement {
+  fn log_thing(
+    &self,
+    thing: &Arc<Thing>,
+    find: Option<&Find>,
+    open: Option<usize>,
+    has_form: bool,
+    cx: &Context<Self>,
+  ) -> AnyElement {
     let palette = &self.palette;
     let clock = self.settings.clock();
     let log = &self.docs.log;
@@ -911,6 +1047,12 @@ impl Mako {
         .when(is_current, |article| article.track_focus(&log.row_focus))
     };
     let outer = div().px(px(10.0)).py(px(2.0));
+    let buttons = || {
+      self
+        .log_buttons(thing, self.can_write_log(log.host()), cx)
+        .filter(|_| !has_form)
+    };
+    let form = || has_form.then(|| self.log_form(cx)).flatten();
     let small = |text: String| div().text_color(palette.muted).text_size(px(18.0)).child(text);
     match &thing.item.kind {
       ItemKind::Found {
@@ -1026,11 +1168,13 @@ impl Mako {
                     .test_support(),
                 )
               })
-              .children(
-                comment
-                  .as_ref()
-                  .map(|comment| yours("Your comment", comment, palette).mt(px(4.0))),
-              )
+              .map(|article| match comment {
+                Some(comment) if !has_form => {
+                  article.child(yours("Your comment", comment, palette).mt(px(4.0)).children(buttons()))
+                }
+                _ => article.children(buttons()),
+              })
+              .children(form())
               .test_support(),
           )
           .into_any_element()
@@ -1102,7 +1246,10 @@ impl Mako {
         outer
           .child(
             article(format!("Your entry of {day}: {first}"))
-              .child(yours("Your entry", text, palette))
+              .map(|article| match form() {
+                Some(form) => article.child(form),
+                None => article.child(yours("Your entry", text, palette).children(buttons())),
+              })
               .test_support(),
           )
           .into_any_element()
@@ -1292,11 +1439,12 @@ fn rows(things: &[Arc<Thing>], made: &Made) -> (Vec<Row>, Shown) {
   for thing in things.iter().take(count) {
     if let Some(find) = &find {
       let hits = find.hits(thing);
-      if hits == 0 {
+      let has_form = made.form.as_ref().is_some_and(|(key, _)| *key == thing.key);
+      if hits == 0 && !has_form {
         continue;
       }
       shown.hits += hits;
-      shown.entries += 1;
+      shown.entries += usize::from(hits > 0);
     }
     if last != Some(thing.day) {
       last = Some(thing.day);
@@ -1307,6 +1455,11 @@ fn rows(things: &[Arc<Thing>], made: &Made) -> (Vec<Row>, Shown) {
     }
     rows.push(Row::Thing {
       find: find.clone(),
+      form: made
+        .form
+        .as_ref()
+        .filter(|(key, _)| *key == thing.key)
+        .map(|(_, form)| form.clone()),
       open: made.opened.get(&thing.key).copied(),
       thing: thing.clone(),
     });
@@ -1497,7 +1650,7 @@ fn verb(lines: &[Line]) -> &'static str {
 }
 
 /// When the look was that found this. No look knows the exact time of a change.
-fn when(entry: &Entry, clock: &Clock) -> String {
+pub(super) fn when(entry: &Entry, clock: &Clock) -> String {
   let (from, to) = (entry.from(), entry.to());
   let time = |at| format::time(at, clock);
   if entry.id().starts_with('a') && to - from <= HOUR_MS {

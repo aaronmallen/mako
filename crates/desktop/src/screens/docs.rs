@@ -1,5 +1,6 @@
 //! The docs of a host on its page: what it is, what runs on it and what people wrote about it.
 
+mod entries;
 mod log;
 mod notes;
 mod software;
@@ -80,22 +81,22 @@ impl DocsScreen {
     self.is_open && matches!(self.tab, DocsTab::Log | DocsTab::Software)
   }
 
-  /// Whether the user writes notes.
+  /// Whether the user writes notes, or in the log.
   pub const fn is_editing(&self) -> bool {
-    self.notes.is_editing()
+    self.notes.is_editing() || self.log.is_writing()
   }
 
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
     self.log.is_typing(window, cx) || self.notes.is_typing(window, cx) || self.software.is_typing(window, cx)
   }
 
-  /// Goes from the text of the notes to their buttons. It returns whether the user was in the text.
+  /// Goes from the text that the user writes to its buttons. It returns whether the user was in the text.
   pub fn leave_text(&self, window: &mut Window, cx: &mut App) -> bool {
     let is_typing = self.notes.is_typing(window, cx);
     if is_typing {
       window.focus(&self.notes.focus, cx);
     }
-    is_typing
+    is_typing || self.log.leave_text(window, cx)
   }
 
   /// The entry that the keyboard is on.
@@ -108,6 +109,11 @@ impl DocsScreen {
   #[cfg(test)]
   pub fn open_changes(&self, key: &str) -> Option<usize> {
     self.log.opened(key)
+  }
+
+  #[cfg(test)]
+  pub fn entry_field(&self) -> Option<gpui_kit::Entity<gpui_kit::base::input::TextareaState>> {
+    self.log.field()
   }
 
   #[cfg(test)]
@@ -214,7 +220,7 @@ impl Mako {
 
   pub(super) fn render_docs(&self, host: &HostState, window: &Window, cx: &Context<Self>) -> Div {
     let state = self.docs_state(host);
-    let is_wide = window.viewport_size().width >= px(TWO_COLUMNS) && !self.docs.is_editing();
+    let is_wide = window.viewport_size().width >= px(TWO_COLUMNS) && !self.docs.notes.is_editing();
     let panels = [self.notes_panel(host, cx), self.facts_panel(host, &state, cx)];
     let panels = panels.map(|panel| {
       if is_wide {

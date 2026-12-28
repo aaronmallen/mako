@@ -84,7 +84,7 @@ fn packages(count: usize) -> Vec<String> {
 }
 
 /// Each kind of entry and each kind of change.
-fn sample() -> String {
+pub(super) fn sample() -> String {
   let noon = noon();
   let mut file = File::new();
   file.day(noon);
@@ -137,7 +137,7 @@ fn sample() -> String {
   file.0
 }
 
-fn lab(width: f32, log: &str) -> Lab {
+pub(super) fn lab(width: f32, log: &str) -> Lab {
   let mut lab = Lab::with_file(width, Some(("log.md", log)));
   lab.stage.press(&["3"]);
   lab.stage.wait("the log shows", |stage| stage.shows("log-count"));

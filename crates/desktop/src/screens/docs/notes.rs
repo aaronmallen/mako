@@ -100,6 +100,8 @@ pub struct NotesScreen {
   /// The focus of the button that starts an edit or saves it.
   pub(super) focus: FocusHandle,
   seen: Option<Result<Seen, Problem>>,
+  /// Which read of the notes this is, so that a late answer of an older one does not count.
+  turn: u64,
 }
 
 impl NotesScreen {
@@ -113,6 +115,7 @@ impl NotesScreen {
       host: String::new(),
       line: None,
       seen: None,
+      turn: 0,
     }
   }
 
@@ -163,23 +166,24 @@ impl Mako {
     }
     let notes = &mut self.docs.notes;
     notes.asked = Some((Instant::now(), true));
+    notes.turn += 1;
+    let turn = notes.turn;
     let (monitor, host) = (self.monitor.clone(), notes.host.clone());
     let known = notes.seen.as_ref().and_then(|seen| seen.as_ref().ok()).cloned();
     let reading = cx.background_executor().spawn(async move {
-      let read = monitor.notes(&host).map(|notes| match known {
+      monitor.notes(&host).map(|notes| match known {
         Some(known) if known.notes == notes => known,
         _ => Seen {
           document: Arc::new(Document::parse(&notes.text())),
           notes,
         },
-      });
-      (host, read)
+      })
     });
     cx.spawn(async move |this, cx| {
-      let (host, read) = reading.await;
+      let read = reading.await;
       let _ = this.update(cx, |this, cx| {
-        // The answer of a host that the user left, or of a folder that is another one now.
-        if this.docs.notes.host == host && this.docs.notes.asked.is_some_and(|(_, is_waiting)| is_waiting) {
+        // Any other answer is of a host that the user left, or of a folder that is another one now.
+        if this.docs.notes.turn == turn && this.docs.notes.asked.is_some() {
           this.docs.notes.asked = Some((Instant::now(), false));
           this.take_notes(read, cx);
         }
@@ -192,7 +196,7 @@ impl Mako {
   /// goes on after the answer.
   pub(crate) fn may_leave(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) -> bool {
     let Some(edit) = &mut self.docs.notes.edit else {
-      return true;
+      return self.may_leave_log(leave, window, cx);
     };
     if !edit.is_dirty(cx) && edit.saving.is_none() {
       self.docs.notes.edit = None;
@@ -210,6 +214,7 @@ impl Mako {
 
   /// Keeps text that is not saved in a file beside the notes, when the system ends Mako and nobody can answer.
   pub(crate) fn rescue_notes(&self, cx: &App) {
+    self.rescue_entry(cx);
     let notes = &self.docs.notes;
     if let Some(edit) = notes.edit.as_ref().filter(|edit| edit.is_dirty(cx))
       && let Err(problem) = self.monitor.keep_aside(&notes.host, FILE, &edit.field.read(cx).value())
@@ -221,6 +226,15 @@ impl Mako {
   pub(crate) fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     if self.may_leave(Leave::Quit, window, cx) {
       cx.quit();
+    }
+  }
+
+  /// Saves what the user writes, in the notes or in the log.
+  pub(crate) fn save_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    if self.docs.log.is_writing() {
+      self.save_entry(window, cx);
+    } else {
+      self.save_notes(window, cx);
     }
   }
 
@@ -403,7 +417,7 @@ impl Mako {
     cx.notify();
   }
 
-  fn finish_leave(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
+  pub(super) fn finish_leave(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
     self.docs.notes.edit = None;
     match leave {
       Leave::Close => window.remove_window(),

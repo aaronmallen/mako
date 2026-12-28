@@ -11,6 +11,11 @@ const ROW: Pixels = px(39.0);
 pub trait Row: PartialEq {
   /// Whether this is the same row with other words.
   fn is_same(&self, other: &Self) -> bool;
+
+  /// What the user types in inside this row. The row stays alive as long as that has the keyboard.
+  fn focus(&self) -> Option<FocusHandle> {
+    None
+  }
 }
 
 /// The rows of a page and how far down it the user is. The first item of its list is the top of the page and the last one
@@ -55,7 +60,8 @@ impl<T: Row> LongPage<T> {
       return;
     }
     let at = self.state.logical_scroll_top();
-    self.state.splice(start + 1..old_end + 1, new_end - start);
+    let focus = new[start..new_end].iter().map(Row::focus);
+    self.state.splice_focusable(start + 1..old_end + 1, focus);
     if at.item_ix <= start || at.item_ix > old_end {
       return;
     }

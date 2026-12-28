@@ -351,7 +351,7 @@ impl Mako {
     let stroke = &event.keystroke;
     let modifiers = stroke.modifiers;
     if modifiers.secondary(cx) && stroke.key == "s" && self.docs.is_editing() {
-      self.save_notes(window, cx);
+      self.save_docs(window, cx);
       cx.stop_propagation();
       return;
     }

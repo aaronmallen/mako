@@ -518,6 +518,7 @@ mod approvals;
 mod change_log;
 mod docs;
 mod docs_folder;
+mod entries;
 mod graphs;
 
 mod mako {

@@ -146,6 +146,10 @@ impl Lab {
     self.write("notes.md", text);
   }
 
+  pub fn log(&self) -> String {
+    std::fs::read_to_string(self.docs.path().join("box/log.md")).unwrap_or_default()
+  }
+
   pub fn write_log(&self, text: &str) {
     self.write("log.md", text);
   }
