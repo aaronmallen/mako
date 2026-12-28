@@ -30,8 +30,14 @@ make each agent twice as large.
   installs nothing.
 - **`outside`** calls the outside address every minute, and stops when `Alerts` takes no more steps, so that a service
   there can tell that the watcher is gone.
-- **`Store`** keeps the setup in one file, `watcher.json`, in the state folder of the agent. A change counts only once
-  it is saved. A file that it cannot use stays as it is, and the watcher does not run.
+- **`Watcher`** keeps the setup, the open alerts and the unsent messages together in one file, `watcher.json`, in the
+  state folder of the agent. A change to the setup counts only once it is saved, together with what follows from it. A
+  message is in the file before it goes out, so after a restart its end still follows. A file that it cannot use stays
+  as it is, and the watcher does not run.
+
+  While it cannot write the file, as on a full disk, alerts go out all the same and no change to the setup counts. If
+  the process stops before a save works again, messages can go out twice, and an alert that started in that time can
+  stay open at a service. After a save that worked, neither happens.
 
 ## Who uses it
 

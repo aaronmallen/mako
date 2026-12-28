@@ -230,7 +230,7 @@ impl Deliveries {
 pub struct Job {
   /// It closes a test.
   is_test_end: bool,
-  message: Arc<Message>,
+  pub(crate) message: Arc<Message>,
   /// Where the outcome goes.
   pub place: PlaceId,
   service: Service,

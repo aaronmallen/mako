@@ -18,7 +18,7 @@ use watched::Watched;
 
 /// Decides which alerts start and end. It takes in the setup, what each host reports and the time. It sends nothing,
 /// reads no file and never asks for the time itself.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Alerts {
   hosts: HashMap<ItemId, Watched>,
   /// When it last heard the time.
@@ -31,6 +31,21 @@ pub struct Alerts {
 }
 
 impl Alerts {
+  /// Goes on after a restart, with the setup and the open alerts from the file.
+  pub fn restore(now: Now, setup: Setup, open: impl IntoIterator<Item = Alert>) -> Self {
+    let mut alerts = Self::default();
+    alerts.set_setup(now, setup);
+    for alert in open {
+      let (rule, host) = (alert.rule, alert.host);
+      let is_covered = find(&alerts.setup.rules, rule).is_some_and(|rule| covers(rule, host));
+      if is_covered && let Some(track) = alerts.tracks.get_mut(&(rule, host)) {
+        let subject = Subject::of(&alert.trouble);
+        track.parts.entry(subject).or_default().open = Some(alert);
+      }
+    }
+    alerts
+  }
+
   /// How each host of the setup is, and what it reports.
   pub fn health(&self, now: Now) -> impl Iterator<Item = (ItemId, HostHealth)> {
     let hosts = self.setup.hosts.iter();
@@ -343,6 +358,7 @@ pub enum Report {
 }
 
 /// What a rule knows about one host.
+#[derive(Clone)]
 struct RuleTrack {
   parts: BTreeMap<Subject, Track>,
   /// Since when this rule covers this host.

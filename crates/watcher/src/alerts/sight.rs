@@ -80,6 +80,38 @@ impl Sight {
   }
 }
 
+impl Subject {
+  /// What an alert with this trouble is about.
+  pub(super) fn of(trouble: &Trouble) -> Self {
+    match trouble {
+      Trouble::AgentUpdate {
+        ..
+      } => Self::Agent,
+      Trouble::AppCrashed {
+        app,
+      } => Self::AppCrash(app.clone()),
+      Trouble::AppNeedsAction {
+        app,
+      } => Self::AppNeed(app.clone()),
+      Trouble::AppUpdate {
+        app, ..
+      } => Self::AppUpdate(app.clone()),
+      Trouble::DiskFull {
+        disk, ..
+      } => Self::Disk(disk.clone()),
+      Trouble::HostDown {
+        ..
+      } => Self::Host,
+      Trouble::Metric {
+        ..
+      }
+      | Trouble::Temperature {
+        ..
+      } => Self::Value,
+    }
+  }
+}
+
 /// What is known about a host at the moment of a reading.
 #[derive(Clone, Copy)]
 pub(super) struct Facts<'a> {

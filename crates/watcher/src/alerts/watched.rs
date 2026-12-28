@@ -11,6 +11,7 @@ use super::{Now, Report, minutes_long, reported::Counts, sight::Agent};
 const RESTART: Duration = Duration::from_secs(120);
 
 /// What is known about a host, whatever the rules say.
+#[derive(Clone)]
 pub(super) struct Watched {
   pub(super) agent: Option<Agent>,
   /// Why it is lost, until the next reading.

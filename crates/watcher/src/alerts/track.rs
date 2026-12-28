@@ -8,6 +8,7 @@ use super::sight::Side;
 pub(super) const GAP: Duration = Duration::from_secs(30);
 
 /// How long a value has been on one side of its limit.
+#[derive(Clone)]
 struct Run {
   last: Duration,
   side: Side,
@@ -15,7 +16,7 @@ struct Run {
 }
 
 /// What a rule knows about one thing on a host.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Track {
   /// The last value that was seen, while the alert is open.
   pub(super) last: Option<f64>,

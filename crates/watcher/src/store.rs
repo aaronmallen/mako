@@ -1,16 +1,17 @@
 //! The one file of the watcher. Two files could disagree after a crash, so each save writes all of it.
 
 use std::{
+  hash::{DefaultHasher, Hasher},
   io::{ErrorKind, Result},
   path::PathBuf,
   time::Duration,
 };
 
 use mako_files::rights;
-use mako_model::{Bytes, Edit, EditRefusal, ItemId, Setup};
+use mako_model::{Alert, Bytes, Setup};
 use serde::{Deserialize, Serialize};
 
-use crate::edit::edit;
+use crate::deliveries::Deliveries;
 
 /// The number of the format that this version writes. A file with a higher one is from a newer version.
 const FORMAT: u32 = 1;
@@ -71,70 +72,61 @@ pub trait Storage: Send {
   fn write(&self, contents: &[u8]) -> Result<()>;
 }
 
-/// All that the watcher keeps. It has one owner, which makes one change at a time, so nothing gets between a check, a
-/// save and the moment when the change counts.
-pub struct Store {
-  contents: Contents,
+/// Writes the file, and knows whether that works.
+pub(crate) struct Store {
   /// When the last save failed, if it did.
   failed: Option<Duration>,
   storage: Box<dyn Storage>,
+  /// The hash of what the file holds.
+  written: Option<u64>,
 }
 
 impl Store {
   /// Reads the file, or starts with an empty setup when there is none. It leaves a file that it cannot use as it is.
   /// `now` is the time by a clock that never goes back.
-  pub fn open(storage: impl Storage + 'static, now: Duration) -> std::result::Result<Self, Unusable> {
+  pub(crate) fn open(
+    storage: impl Storage + 'static,
+    now: Duration,
+  ) -> std::result::Result<(Self, Contents), Unusable> {
     let read = storage
       .read()
       .map_err(|_| Unusable::Unreadable)
       .and_then(|file| file.as_deref().map(parse).transpose());
     let contents = read.inspect_err(|reason| log::error!("the watcher does not run, since {reason}"))?;
     let is_new = contents.is_none();
+    let contents = contents.unwrap_or_else(Contents::new);
     let mut store = Self {
-      contents: contents.unwrap_or_else(Contents::new),
       failed: None,
       storage: Box::new(storage),
+      written: None,
     };
     if is_new {
-      store.save(now);
+      store.save(now, &contents);
     }
-    Ok(store)
+    Ok((store, contents))
   }
 
   /// Whether the last save worked.
-  pub const fn can_write(&self) -> bool {
+  pub(crate) const fn can_write(&self) -> bool {
     self.failed.is_none()
   }
 
-  /// Makes one change and saves it. It counts only once it is saved.
-  pub fn edit(&mut self, now: Duration, change: Edit) -> std::result::Result<ItemId, EditRefusal> {
-    let edited = edit(&self.contents.setup, change)?;
-    let old = std::mem::replace(&mut self.contents.setup, edited.setup);
-    if self.save(now) {
-      return Ok(edited.id);
-    }
-    self.contents.setup = old;
-    Err(EditRefusal::CannotWrite)
-  }
-
-  pub const fn id(&self) -> FileId {
-    self.contents.id
-  }
-
-  pub const fn setup(&self) -> &Setup {
-    &self.contents.setup
-  }
-
-  /// Tries a save that failed again, once a minute. Call it at least every few seconds.
-  pub fn step(&mut self, now: Duration) {
-    if self.failed.is_some_and(|failed| now.saturating_sub(failed) >= PAUSE) {
-      self.save(now);
+  /// Saves what is not in the file yet. After a save that failed, it tries again once a minute.
+  pub(crate) fn keep(&mut self, now: Duration, contents: &Contents) {
+    if self.failed.is_none_or(|failed| now.saturating_sub(failed) >= PAUSE) {
+      self.save(now, contents);
     }
   }
 
-  /// Writes the file, and says whether that worked.
-  fn save(&mut self, now: Duration) -> bool {
-    let bytes = serde_json::to_vec(&self.contents).expect("all of it can be JSON");
+  /// Saves what is not in the file yet, and says whether the file holds it now.
+  pub(crate) fn save(&mut self, now: Duration, contents: &Contents) -> bool {
+    let bytes = serde_json::to_vec(contents).expect("all of it can be JSON");
+    let mut hasher = DefaultHasher::new();
+    hasher.write(&bytes);
+    let hash = Some(hasher.finish());
+    if self.can_write() && self.written == hash {
+      return true;
+    }
     let is_saved = self.storage.write(&bytes).is_ok();
     if is_saved != self.can_write() {
       if is_saved {
@@ -144,6 +136,8 @@ impl Store {
       }
     }
     self.failed = (!is_saved).then_some(now);
+    // After a save that failed, nobody knows which of the two is there.
+    self.written = hash.filter(|_| is_saved);
     is_saved
   }
 }
@@ -160,16 +154,23 @@ pub enum Unusable {
 }
 
 /// The file as it is written.
-#[derive(Deserialize, Serialize)]
-struct Contents {
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct Contents {
+  /// The alerts that are open.
+  #[serde(default)]
+  pub(crate) alerts: Vec<Alert>,
+  #[serde(default)]
+  pub(crate) deliveries: Deliveries,
   format: u32,
-  id: FileId,
-  setup: Setup,
+  pub(crate) id: FileId,
+  pub(crate) setup: Setup,
 }
 
 impl Contents {
   fn new() -> Self {
     Self {
+      alerts: Vec::new(),
+      deliveries: Deliveries::default(),
       format: FORMAT,
       id: FileId::random().expect("the system gives random numbers"),
       setup: Setup::default(),
@@ -197,21 +198,21 @@ fn parse(bytes: &[u8]) -> std::result::Result<Contents, Unusable> {
 mod tests {
   use std::{path::Path, sync::LazyLock};
 
-  use mako_model::{HostSource, ItemEdit, WatchedHost};
+  use mako_model::{Edit, EditRefusal, HostSource, ItemEdit, WatchedHost};
   use mako_stand_in::leaks;
 
   use super::*;
-  use crate::recorder::LINES;
+  use crate::{Now, Watcher, recorder::LINES};
 
-  /// The file as this version writes it. It stays, so that each later version proves that it can read it.
+  /// The file as the first version wrote it. It stays, so that each later version proves that it can read it.
   const WRITTEN: &str = include_str!("../tests-data/watcher-1.json");
 
   fn add(name: &str) -> Edit {
     Edit::Host(ItemEdit::Add(WatchedHost::new(name, "192.0.2.1", HostSource::Agent)))
   }
 
-  fn names(store: &Store) -> Vec<&str> {
-    store
+  fn names(watcher: &Watcher) -> Vec<&str> {
+    watcher
       .setup()
       .hosts
       .iter()
@@ -219,8 +220,8 @@ mod tests {
       .collect()
   }
 
-  fn open(folder: &Path) -> std::result::Result<Store, Unusable> {
-    Store::open(StateFile::new(folder), Duration::ZERO)
+  fn open(folder: &Path) -> std::result::Result<Watcher, Unusable> {
+    Watcher::open(StateFile::new(folder), Now::default())
   }
 
   mod store {
@@ -263,19 +264,23 @@ mod tests {
           file: StateFile::new(folder.path()),
           is_full: is_full.clone(),
         };
-        let mut store = Store::open(disk, Duration::ZERO).unwrap();
-        store.edit(Duration::ZERO, add("one")).unwrap();
+        let mut store = Watcher::open(disk, Now::default()).unwrap();
+        store.edit(Now::default(), add("one")).unwrap();
         is_full.store(true, Ordering::Relaxed);
-        let start = Duration::from_secs(100);
+        let at = |seconds| Now {
+          steady: Duration::from_secs(seconds),
+          wall: 0,
+        };
+        let start = at(100);
         assert_eq!(store.edit(start, add("two")), Err(EditRefusal::CannotWrite));
         assert_eq!((names(&store), store.can_write()), (vec!["one"], false));
         assert_eq!(names(&open(folder.path()).unwrap()), ["one"]);
         // A change that is wrong hears so first.
         assert!(matches!(store.edit(start, add("one")), Err(EditRefusal::Check(_))));
         is_full.store(false, Ordering::Relaxed);
-        store.step(start + Duration::from_secs(59));
+        store.step(at(159));
         assert!(!store.can_write());
-        store.step(start + Duration::from_secs(60));
+        store.step(at(160));
         assert!(store.can_write());
         // A change does not wait for the minute.
         is_full.store(true, Ordering::Relaxed);
@@ -292,7 +297,7 @@ mod tests {
         std::thread::scope(|scope| {
           for name in ["one", "two"] {
             let store = &store;
-            scope.spawn(move || store.lock().unwrap().edit(Duration::ZERO, add(name)).unwrap());
+            scope.spawn(move || store.lock().unwrap().edit(Now::default(), add(name)).unwrap());
           }
         });
         let id = store.lock().unwrap().id();
@@ -369,10 +374,9 @@ mod tests {
       }
 
       #[test]
-      fn it_reads_the_file_that_this_version_wrote() {
+      fn it_reads_a_file_from_before_it_kept_alerts() {
         let contents = parse(WRITTEN.as_bytes()).unwrap();
         assert_eq!(contents.setup, leaks::setup());
-        assert_eq!(serde_json::to_string(&contents).unwrap(), WRITTEN.trim_end());
       }
 
       #[test]
