@@ -1762,6 +1762,8 @@ pub mod tests {
         lab.pick(&docs);
         lab.look(&ssh("pi", 1), "6.1");
         lab.wait_for("docs/pi", "Kernel: 6.1");
+        // Mako stores which folder is that of `pi` once it wrote all of its first files.
+        lab.wait("pi", |docs| docs.folder.is_some());
         std::fs::rename(&docs, &away).unwrap();
         lab.look(&ssh("pi", 1), "6.2");
         lab.monitor.edit_host("pi", ssh("berry", 1), "").unwrap();
