@@ -188,21 +188,41 @@ impl Mako {
     true
   }
 
+  /// Does what the page of a host needs before it is drawn.
+  pub(super) fn prepare_host(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    self.prepare_approvals(Place::Page, window, cx);
+    let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) else {
+      return;
+    };
+    let has_button = self.agent_notice(host).is_some_and(|notice| notice.press.is_some());
+    if !has_button && self.host_screen.update_focus.is_focused(window) {
+      window.focus(&self.host_screen.name_focus, cx);
+    }
+  }
+
   pub(crate) fn render_host(
     &mut self,
     name: &str,
     window: &mut Window,
     cx: &mut Context<Self>,
   ) -> impl IntoElement + use<> {
-    self.prepare_approvals(Place::Page, window, cx);
-    let palette = self.palette;
+    self.prepare_host(name, window, cx);
     let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) else {
       return div().child(format!("There is no host named {name}."));
     };
+    let body = match host.snapshot() {
+      _ if self.docs.is_open => self.render_docs(host, cx).into_any_element(),
+      Some(snapshot) => self.panels(host, snapshot, window, cx).into_any_element(),
+      None => self.absence(host, cx).into_any_element(),
+    };
+    self.host_top(host, cx).child(body)
+  }
+
+  /// What the live panels and the docs of a host have above them: its name, and the boxes that need the user.
+  pub(super) fn host_top(&self, host: &HostState, cx: &Context<Self>) -> Div {
+    let palette = self.palette;
+    let name = host.host().name();
     let notice = self.agent_notice(host);
-    if notice.as_ref().is_none_or(|notice| notice.press.is_none()) && self.host_screen.update_focus.is_focused(window) {
-      window.focus(&self.host_screen.name_focus, cx);
-    }
     let snapshot = host.snapshot().as_ref();
     let description = host.host().description().clone();
     let meta = snapshot.map(|snapshot| {
@@ -235,7 +255,7 @@ impl Mako {
         },
       ))
       .child(
-        heading(name.to_owned(), 18.0, &palette)
+        heading(name.clone(), 18.0, &palette)
           .id("host-name")
           .aria_label(name.to_owned())
           .focus_visible(Styled::underline)
@@ -249,11 +269,6 @@ impl Mako {
       .when(snapshot.is_some() && !self.docs.is_open, |title| {
         title.child(self.panel_toggles(snapshot, cx))
       });
-    let body = match snapshot {
-      _ if self.docs.is_open => self.render_docs(host, cx).into_any_element(),
-      Some(snapshot) => self.panels(host, snapshot, window, cx).into_any_element(),
-      None => self.absence(host, cx).into_any_element(),
-    };
     div()
       .flex()
       .flex_col()
@@ -264,7 +279,6 @@ impl Mako {
       })
       .children(self.approval_box(Place::Page, host, cx))
       .children(notice.map(|notice| self.agent_strip(name, &notice, cx)))
-      .child(body)
   }
 
   fn absence(&self, host: &HostState, cx: &Context<Self>) -> impl IntoElement + use<> {

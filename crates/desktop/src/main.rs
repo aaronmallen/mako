@@ -6,6 +6,7 @@ mod chrome;
 mod format;
 mod icon;
 mod logger;
+mod long_page;
 mod palette;
 mod screens;
 #[cfg_attr(

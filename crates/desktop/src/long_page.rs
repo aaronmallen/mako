@@ -1,0 +1,87 @@
+//! A page with too many rows to draw at once.
+
+use gpui_kit::{App, FocusHandle, ListAlignment, ListOffset, ListState, Pixels, px};
+
+/// How much of the page is ready above and below what shows.
+const OVERDRAW: Pixels = px(400.0);
+/// How high a row counts that nobody has seen yet.
+const ROW: Pixels = px(39.0);
+
+/// One row of a long page.
+pub trait Row: PartialEq {
+  /// Whether this is the same row with other words.
+  fn is_same(&self, other: &Self) -> bool;
+}
+
+/// The rows of a page and how far down it the user is. The first item of its list is the top of the page and the last one
+/// is its foot. The rows are between them.
+pub struct LongPage<T> {
+  rows: Vec<T>,
+  state: ListState,
+  /// The focus of the top, which stays there while the user types in it.
+  top: FocusHandle,
+}
+
+impl<T: Row> LongPage<T> {
+  pub fn new(cx: &App) -> Self {
+    let page = Self {
+      rows: Vec::new(),
+      state: ListState::new(0, ListAlignment::Top, OVERDRAW),
+      top: cx.focus_handle(),
+    };
+    page.reset();
+    page
+  }
+
+  /// Goes back to the top.
+  pub fn reset(&self) {
+    self.state.reset_with_uniform_height(self.rows.len() + 2, ROW);
+    self.state.splice_focusable(0..1, [Some(self.top.clone())]);
+  }
+
+  pub const fn rows(&self) -> &Vec<T> {
+    &self.rows
+  }
+
+  /// Puts new rows in the place of the old ones. What the user reads stays where it is.
+  pub fn set_rows(&mut self, rows: Vec<T>) {
+    let old = std::mem::replace(&mut self.rows, rows);
+    let new = &self.rows;
+    let start = old.iter().zip(new).take_while(|(old, new)| old == new).count();
+    let rest = old[start..].iter().rev().zip(new[start..].iter().rev());
+    let end = rest.take_while(|(old, new)| old == new).count();
+    let (old_end, new_end) = (old.len() - end, new.len() - end);
+    if start == old_end && start == new_end {
+      return;
+    }
+    let at = self.state.logical_scroll_top();
+    self.state.splice(start + 1..old_end + 1, new_end - start);
+    if at.item_ix <= start || at.item_ix > old_end {
+      return;
+    }
+    // The first row that shows, or else the next one that is still there.
+    let shown = at.item_ix - 1;
+    let find = |row: &T| new[start..new_end].iter().position(|new| new.is_same(row));
+    let kept = old[shown..old_end]
+      .iter()
+      .enumerate()
+      .find_map(|(index, row)| Some((index, find(row)?)));
+    let (item_ix, offset_in_item) = match kept {
+      Some((0, index)) => (start + index + 1, at.offset_in_item),
+      Some((_, index)) => (start + index + 1, px(0.0)),
+      None => (new_end + 1, px(0.0)),
+    };
+    self.state.scroll_to(ListOffset {
+      item_ix,
+      offset_in_item,
+    });
+  }
+
+  pub const fn state(&self) -> &ListState {
+    &self.state
+  }
+
+  pub const fn top(&self) -> &FocusHandle {
+    &self.top
+  }
+}

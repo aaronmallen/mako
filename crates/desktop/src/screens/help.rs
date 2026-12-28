@@ -7,8 +7,9 @@ use crate::{
   widget::{badge, heading, panel, panel_header},
 };
 
-const KEYS: [(&str, &str, &str); 16] = [
+const KEYS: [(&str, &str, &str); 20] = [
   ("Up and Down", "Select a host, or scroll", "Anywhere"),
+  ("Page Up, Page Down, Home and End", "Move the page", "Anywhere"),
   ("Enter", "Open the selected host", "Overview"),
   ("Esc or m", "Back to the overview", "Anywhere"),
   ("s", "Servers", "Anywhere"),
@@ -22,6 +23,9 @@ const KEYS: [(&str, &str, &str); 16] = [
   ("f or /", "Filter apps or processes", "Host view"),
   ("Left and Right", "Change the sort column", "Host view"),
   ("r", "Reverse the sort", "Host view"),
+  ("1 and 2", "Open a part of the docs", "Docs of a host"),
+  ("Left and Right", "Previous or next part of the docs", "Docs of a host"),
+  ("/ or f", "Find by name in the software", "Docs of a host"),
   ("Tab", "Move between buttons and fields", "Anywhere"),
   ("q", "Quit", "Anywhere"),
 ];

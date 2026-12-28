@@ -22,6 +22,8 @@ use crate::{
 
 /// How often the screens catch up with the updates of agents.
 const FOLLOW_INTERVAL: Duration = Duration::from_millis(500);
+/// Further than any page goes.
+const END: Pixels = px(1e9);
 const LINE: Pixels = px(60.0);
 
 /// The window shown when the settings or the history cannot be opened.
@@ -101,7 +103,7 @@ impl Mako {
     let mut this = Self {
       approvals: Approvals::default(),
       captured_at: mako_model::now(),
-      docs: DocsScreen::new(cx),
+      docs: DocsScreen::new(window, cx),
       error: None,
       focus,
       host_screen: HostScreen::new(window, cx),
@@ -166,9 +168,8 @@ impl Mako {
       let host = settings.hosts().iter().find(|host| host.name() == name);
       let panels = host.and_then(|host| host.panels().clone());
       self.host_screen.reset(panels, window, cx);
-      self
-        .docs
-        .reset(host.is_some_and(Host::shows_docs), host.and_then(Host::docs_tab));
+      let (is_open, tab) = (host.is_some_and(Host::shows_docs), host.and_then(Host::docs_tab));
+      self.docs.reset(is_open, tab, window, cx);
     }
     if screen != Screen::Servers {
       self.end_try(window, cx);
@@ -306,8 +307,16 @@ impl Mako {
     drag_area(header, cx)
   }
 
+  /// Whether the screen has too many rows to draw them all, and moves its rows by itself.
+  fn is_long(&self) -> bool {
+    matches!(self.screen, Screen::Host(_)) && self.docs.is_long()
+  }
+
   fn is_typing(&self, window: &Window, cx: &App) -> bool {
-    self.host_screen.is_typing(window, cx) || self.options.is_typing(window, cx) || self.servers.is_typing(window, cx)
+    self.docs.is_typing(window, cx)
+      || self.host_screen.is_typing(window, cx)
+      || self.options.is_typing(window, cx)
+      || self.servers.is_typing(window, cx)
   }
 
   fn press(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -319,6 +328,7 @@ impl Mako {
     if !self.focus.is_focused(window) {
       let is_typing = self.is_typing(window, cx);
       if stroke.key == "escape" && is_typing {
+        self.docs.stop_search(window, cx);
         self.host_screen.stop_filter(window, cx);
         window.focus(&self.focus, cx);
         cx.notify();
@@ -358,6 +368,10 @@ impl Mako {
         if !handled {
           match key {
             "down" => self.scroll_by(-LINE),
+            "end" => self.scroll_by(-END),
+            "home" => self.scroll_by(END),
+            "pagedown" => self.scroll_by(-self.page_height(window)),
+            "pageup" => self.scroll_by(self.page_height(window)),
             "up" => self.scroll_by(LINE),
             _ => return,
           }
@@ -391,7 +405,17 @@ impl Mako {
     cx.notify();
   }
 
+  /// How far a page up or down goes. A few lines stay in view.
+  fn page_height(&self, window: &Window) -> Pixels {
+    (window.viewport_size().height - px(200.0)).max(LINE)
+  }
+
+  /// Moves what shows. A positive distance goes up.
   fn scroll_by(&self, distance: Pixels) {
+    if self.is_long() {
+      self.docs.scroll_by(-distance);
+      return;
+    }
     let offset = self.scroll.offset();
     let y = (offset.y + distance).clamp(-self.scroll.max_offset().y, px(0.0));
     self.scroll.set_offset(point(offset.x, y));
@@ -447,6 +471,7 @@ impl Render for Mako {
     };
     let screen = match self.screen.clone() {
       Screen::Help => self.render_help(cx).into_any_element(),
+      Screen::Host(name) if self.is_long() => self.render_long_docs(&name, window, cx),
       Screen::Host(name) => self.render_host(&name, window, cx).into_any_element(),
       Screen::Options => self.render_options(cx).into_any_element(),
       Screen::Overview => self.render_overview(window, cx).into_any_element(),
@@ -479,7 +504,9 @@ impl Render for Mako {
               .child("Dismiss"),
           )
       }))
-      .child(
+      .child(if self.is_long() {
+        div().flex_1().min_h(px(0.0)).child(screen).into_any_element()
+      } else {
         div()
           .id("screen")
           .flex_1()
@@ -497,8 +524,9 @@ impl Render for Mako {
               .p(px(24.0))
               .w_full()
               .child(screen),
-          ),
-      )
+          )
+          .into_any_element()
+      })
   }
 }
 

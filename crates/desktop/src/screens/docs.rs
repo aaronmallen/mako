@@ -1,16 +1,19 @@
 //! The docs of a host on its page: what it is, what runs on it and what people wrote about it.
 
+mod software;
+
 use std::collections::HashSet;
 
 use gpui_kit::{
-  App, ClipboardItem, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-  Stateful, StatefulInteractiveElement, Styled, TestSupportExt, Window, base::SelectableText,
-  component::tooltip::Tooltip, div, prelude::FluentBuilder, px, relative,
+  AnyElement, App, ClipboardItem, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels,
+  Role, SharedString, Stateful, StatefulInteractiveElement, Styled, TestSupportExt, Window, base::SelectableText,
+  component::tooltip::Tooltip, div, list, prelude::FluentBuilder, px, relative,
 };
 use mako_config::{DocsTab, SourceType};
 use mako_model::{Part, UpdateOrders, size};
 use mako_monitor::{Agent, AgentUpdate, HostState, Status};
 use mako_sources::Stop;
+use software::Software;
 
 use super::{Screen, agent_update::is_refused};
 use crate::{
@@ -23,7 +26,7 @@ use crate::{
 /// How many disks or addresses show before the user asks for all.
 const FEW: usize = 4;
 /// Each tab with its name, in the order of the keys 1 to 3.
-const TABS: [(DocsTab, &str); 1] = [(DocsTab::Notes, "Notes and facts")];
+const TABS: [(DocsTab, &str); 2] = [(DocsTab::Notes, "Notes and facts"), (DocsTab::Software, "Software")];
 
 /// How the docs of a host look on its page.
 pub struct DocsScreen {
@@ -33,17 +36,19 @@ pub struct DocsScreen {
   pub(super) is_open: bool,
   /// The hosts and the facts whose whole list shows.
   open_facts: HashSet<(String, &'static str)>,
+  software: Software,
   switch_focus: FocusHandle,
   tab: DocsTab,
   tab_focus: FocusHandle,
 }
 
 impl DocsScreen {
-  pub fn new(cx: &App) -> Self {
+  pub fn new(window: &mut Window, cx: &mut Context<Mako>) -> Self {
     Self {
       copied: None,
       is_open: false,
       open_facts: HashSet::new(),
+      software: Software::new(window, cx),
       switch_focus: cx.focus_handle().tab_index(0).tab_stop(true),
       tab: DocsTab::default(),
       tab_focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -55,9 +60,28 @@ impl DocsScreen {
     self.is_open
   }
 
+  /// Whether what shows has too many rows for the page to draw them all.
+  pub fn is_long(&self) -> bool {
+    self.is_open && self.tab == DocsTab::Software
+  }
+
+  pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+    self.software.is_typing(window, cx)
+  }
+
+  /// Moves a long page. A positive distance goes down.
+  pub fn scroll_by(&self, distance: Pixels) {
+    self.software.page.state().scroll_by(distance);
+  }
+
+  pub fn stop_search(&self, window: &mut Window, cx: &mut App) {
+    self.software.stop_search(window, cx);
+  }
+
   /// Opens the page of a host as it was left.
-  pub fn reset(&mut self, is_open: bool, tab: Option<DocsTab>) {
+  pub fn reset(&mut self, is_open: bool, tab: Option<DocsTab>, window: &mut Window, cx: &mut App) {
     self.copied = None;
+    self.software.reset(window, cx);
     self.is_open = is_open;
     let is_known = |tab: &DocsTab| TABS.iter().any(|(known, _)| known == tab);
     self.tab = tab.filter(is_known).unwrap_or_default();
@@ -104,6 +128,10 @@ impl Mako {
       "1" | "2" | "3" => usize::from(key.as_bytes()[0] - b'1'),
       "left" => now.saturating_sub(1),
       "right" => now + 1,
+      "/" | "f" if self.docs.tab == DocsTab::Software => {
+        self.docs.software.search(window, cx);
+        return true;
+      }
       _ => return false,
     };
     if let Some((tab, _)) = TABS.get(next) {
@@ -113,8 +141,81 @@ impl Mako {
   }
 
   pub(super) fn render_docs(&self, host: &HostState, cx: &Context<Self>) -> Div {
-    let palette = &self.palette;
     let state = self.docs_state(host);
+    self
+      .docs_top(host, &state, cx)
+      .child(self.facts_panel(host, &state, cx))
+  }
+
+  /// The page of a host whose open part has many rows. It draws only those in view.
+  pub(crate) fn render_long_docs(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    self.prepare_host(name, window, cx);
+    let look = self.hosts.iter().find(|host| host.host().name() == name);
+    let look = look.and_then(|host| host.look().clone());
+    self.docs.software.follow(look.as_ref(), cx);
+    let name = name.to_owned();
+    let draw = cx.processor(move |this, index: usize, _, cx| this.long_docs_item(&name, index, cx));
+    list(self.docs.software.page.state().clone(), draw)
+      .size_full()
+      .into_any_element()
+  }
+
+  /// The top of a long page, one of its rows, or its foot.
+  fn long_docs_item(&self, name: &str, index: usize, cx: &Context<Self>) -> AnyElement {
+    let palette = &self.palette;
+    let page = &self.docs.software.page;
+    let frame = |part: Div| {
+      let part = part.border_color(palette.line).border_x_2();
+      div()
+        .px(px(24.0))
+        .w_full()
+        .child(div().max_w(px(1312.0)).mx_auto().w_full().child(part))
+    };
+    if index > page.rows().len() {
+      let foot = panel(palette).border_t_0().h(px(2.0));
+      return div().pb(px(24.0)).child(frame(foot)).into_any_element();
+    }
+    let part = || panel(palette).border_y_0();
+    if index > 0 {
+      return frame(part().child(self.software_row(index - 1, cx))).into_any_element();
+    }
+    let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) else {
+      return div()
+        .p(px(24.0))
+        .child(format!("There is no host named {name}."))
+        .into_any_element();
+    };
+    let state = self.docs_state(host);
+    let head = part()
+      .border_t_2()
+      .child(self.software_head(host, &state, cx).id("software-top").test_support());
+    div()
+      .flex()
+      .flex_col()
+      .gap(px(24.0))
+      .pt(px(24.0))
+      .track_focus(page.top())
+      .w_full()
+      .child(
+        div().px(px(24.0)).w_full().child(
+          div()
+            .flex()
+            .flex_col()
+            .gap(px(24.0))
+            .max_w(px(1312.0))
+            .mx_auto()
+            .w_full()
+            .child(self.host_top(host, cx))
+            .child(self.docs_top(host, &state, cx)),
+        ),
+      )
+      .child(frame(head))
+      .into_any_element()
+  }
+
+  /// The tabs, and the box that says how the host is.
+  fn docs_top(&self, host: &HostState, state: &DocsState, cx: &Context<Self>) -> Div {
+    let palette = &self.palette;
     div()
       .flex()
       .flex_col()
@@ -152,9 +253,6 @@ impl Mako {
           )
           .test_support()
       }))
-      .child(match self.docs.tab {
-        DocsTab::Log | DocsTab::Notes | DocsTab::Software => self.facts_panel(host, &state, cx),
-      })
   }
 
   /// Shows the docs of the open host, or its live panels, and remembers that.
@@ -175,12 +273,18 @@ impl Mako {
 
   fn docs_state(&self, host: &HostState) -> DocsState {
     let agent = host.agent().as_ref();
+    let is_software = self.docs.tab == DocsTab::Software;
+    let notes = if is_software { "" } else { " Notes still work." };
     let is_agent = host.host().source() == SourceType::Agent;
     if is_agent && agent.and_then(Agent::looks) == Some(false) {
       return DocsState::blank(
         "Docs are turned off on this host",
-        "Its agent was started with --no-inventory, so it sends no facts, software or changes. Notes still work. \
-         Files already in the docs folder stay as they are.",
+        if is_software {
+          "Its agent was started with --no-inventory, so it sends no facts, software or changes."
+        } else {
+          "Its agent was started with --no-inventory, so it sends no facts, software or changes. Notes still work. \
+           Files already in the docs folder stay as they are."
+        },
       );
     }
     let is_old = agent.is_some_and(|agent| agent.looks().is_none());
@@ -188,13 +292,13 @@ impl Mako {
       let has_button = self.agent_notice(host).is_some_and(|notice| notice.press.is_some());
       let takes_orders = agent.and_then(Agent::orders) == Some(UpdateOrders::Accepted);
       let body = if has_button {
-        "Update it with the Update button on this page. Notes still work."
+        "Update it with the Update button on this page."
       } else if takes_orders {
-        "Run mako-agent update on the host. Notes still work."
+        "Run mako-agent update on the host."
       } else {
-        "It takes no update order from Mako. Run mako-agent update on the host. Notes still work."
+        "It takes no update order from Mako. Run mako-agent update on the host."
       };
-      return DocsState::blank("This agent is too old for docs", body);
+      return DocsState::blank("This agent is too old for docs", format!("{body}{notes}"));
     }
     let failure = host.look_failure().as_deref();
     let Some(look) = host.look() else {
@@ -205,13 +309,21 @@ impl Mako {
         ),
         (Status::Connected, None) => DocsState::blank(
           "Mako is taking its first look at this host",
-          "The facts show here in a moment.",
+          if is_software {
+            "The list shows here in a moment."
+          } else {
+            "The facts show here in a moment."
+          },
         ),
         (Status::Restarting(_), _) => DocsState::none(),
         _ if host.last_seen().is_some() => DocsState::none(),
         _ => DocsState::blank(
           "Mako has not reached this host yet",
-          "It has no facts for it. Notes still work.",
+          if is_software {
+            "It has no software list for it."
+          } else {
+            "It has no facts for it. Notes still work."
+          },
         ),
       };
     };

@@ -50,6 +50,19 @@ pub fn moment(at: i64, now: i64, clock: &Clock) -> String {
   }
 }
 
+/// A number with a comma at each thousand.
+pub fn count(number: usize) -> String {
+  let digits = number.to_string();
+  let mut text = String::new();
+  for (index, digit) in digits.chars().enumerate() {
+    if index > 0 && (digits.len() - index).is_multiple_of(3) {
+      text.push(',');
+    }
+    text.push(digit);
+  }
+  text
+}
+
 /// A day in the past, with the year when that is another one.
 pub fn on_day(at: i64, now: i64, clock: &Clock) -> String {
   let (day, today) = (local(at), local(now));
