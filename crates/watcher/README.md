@@ -22,6 +22,8 @@ make each agent twice as large.
   says what came of sending them, without a word from the service.
 - **`newest`** learns once a day which release of the agent is the newest, while a rule needs that. It downloads and
   installs nothing.
+- **`outside`** calls the outside address every minute, and stops when `Alerts` takes no more steps, so that a service
+  there can tell that the watcher is gone.
 
 ## Who uses it
 
