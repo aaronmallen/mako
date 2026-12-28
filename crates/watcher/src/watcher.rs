@@ -1,4 +1,8 @@
-use mako_model::{Edit, EditRefusal, ItemId, PlaceId, Setup, Unusable, WatcherId};
+use std::cmp::Reverse;
+
+use mako_model::{
+  Edit, EditRefusal, ItemId, Pings, PlaceId, Setup, Unusable, WatchedHealth, WatcherId, WatcherReport, Watching,
+};
 
 use crate::{
   alerts::{Alerts, Now, Report},
@@ -74,6 +78,37 @@ impl Watcher {
     let has_changed = !changes.is_empty();
     self.contents.deliveries.take_changes(now, changes);
     has_changed
+  }
+
+  /// How the watcher does, for a Mako that may know.
+  pub fn report_on(&self, now: Now, pings: Pings) -> WatcherReport {
+    let mut alerts: Vec<_> = self.alerts.open().collect();
+    let all_alerts = alerts.len();
+    alerts.sort_by_key(|alert| Reverse(alert.started));
+    alerts.truncate(Watching::ALERTS);
+    let deliveries = &self.contents.deliveries;
+    let hosts = self.alerts.health(now).map(|(host, health)| WatchedHealth {
+      health,
+      host,
+    });
+    WatcherReport::Watching(Box::new(Watching {
+      alerts: alerts.into_iter().cloned().collect(),
+      all_alerts,
+      can_write: self.can_write(),
+      destinations: deliveries.statuses(now).collect(),
+      hosts: hosts.collect(),
+      id: self.id(),
+      now: now.wall,
+      old_places: deliveries.old_places(now).collect(),
+      pings,
+      setup: self.setup().shown(),
+    }))
+  }
+
+  /// Saves what is new without a step, for a watcher that stops now.
+  pub fn save(&mut self, now: Now) {
+    note_alerts(&mut self.contents, &self.alerts);
+    self.store.save(now.steady, &self.contents);
   }
 
   /// Takes in the newest release of the agent.

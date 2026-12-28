@@ -24,6 +24,11 @@ can fill the gap for the time it was closed. It also works on Windows, which Mak
 - **Installs a signed release when told to**, by Mako or by `mako-agent update`. `--no-update` refuses the order from
   Mako.
 
+- **Watches other hosts and sends alerts about them**, once somebody at this host turned that on with `--watch` or
+  `MAKO_AGENT_WATCH=true`. Mako cannot turn it on, and without it the agent calls nobody by itself. `mako-watcher` does
+  the work on a thread of its own, so a fault there does not stop the stats. Only the agent that holds the state folder
+  watches.
+
 ## The state folder
 
 The folder decides who the agent is and which Makos it trusts, so the agent offers approval only from a safe one. The
@@ -39,6 +44,7 @@ default is `mako-agent` in the user's folder for state, and `--state` or `MAKO_A
 | `history.jsonl`  | The last seven days of readings                              |
 | `identity.json`  | The certificate and its key, and the secret for Mako 26.12.1 |
 | `inventory.json` | The last look at this host, to compare the next one with     |
+| `watcher.json`   | The setup of the watcher, its keys, and what is still open   |
 
 `changes.jsonl` only grows, with one entry a line, and only its owner can read it. Each entry has a name that stays the
 same: one for the folder, which starts with `a`, and a number. The agent writes `inventory.json` first, with the new
@@ -131,6 +137,7 @@ since the agent could then not read its own file.
 | `server.rs`      | The connections                                            |
 | `update.rs`      | The order to update                                        |
 | `visitor.rs`     | Which Mako is connected, and what it may ask for           |
+| `watch.rs`       | The start of the watcher, and what it may write to the log |
 
 `tests/approval.rs` runs the built agent. `tests/install.rs` tests the script in `site/install` that people install the
 agent with.

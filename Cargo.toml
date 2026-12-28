@@ -36,6 +36,7 @@ mako-sources = { path = "crates/sources" }
 mako-stand-in = { path = "crates/stand-in" }
 mako-store = { path = "crates/store" }
 mako-updater = { path = "crates/updater" }
+mako-watcher = { path = "crates/watcher" }
 markdown = "1"
 minisign = "0.11"
 objc2 = "0.6"

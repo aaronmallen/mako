@@ -30,6 +30,9 @@ make each agent twice as large.
   installs nothing.
 - **`outside`** calls the outside address every minute, and stops when `Alerts` takes no more steps, so that a service
   there can tell that the watcher is gone.
+- **`Running`** is the watcher as it runs, on a thread of its own. It reads the hosts, sends the messages and tells
+  through its **`Handle`** how it does. When its code fails, all of it stops, also the calls to the outside address,
+  and the agent goes on.
 - **`Watcher`** keeps the setup, the open alerts and the unsent messages together in one file, `watcher.json`, in the
   state folder of the agent. A change to the setup counts only once it is saved, together with what follows from it. A
   message is in the file before it goes out, so after a restart its end still follows. A file that it cannot use stays
@@ -41,4 +44,4 @@ make each agent twice as large.
 
 ## Who uses it
 
-Nothing yet. `mako-agent` will.
+`mako-agent`, when somebody turned the job on.
