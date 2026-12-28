@@ -1,5 +1,6 @@
 //! The docs of a host on its page: what it is, what runs on it and what people wrote about it.
 
+mod log;
 mod notes;
 mod software;
 
@@ -10,6 +11,7 @@ use gpui_kit::{
   Role, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window, base::SelectableText,
   component::tooltip::Tooltip, div, list, prelude::FluentBuilder, px, relative,
 };
+use log::LogScreen;
 use mako_config::{DocsTab, SourceType};
 use mako_model::{Part, UpdateOrders, size};
 use mako_monitor::{Agent, AgentUpdate, HostState, Status};
@@ -31,7 +33,11 @@ const FEW: usize = 4;
 /// The width of a window from which the notes and the facts stand side by side.
 const TWO_COLUMNS: f32 = 960.0;
 /// Each tab with its name, in the order of the keys 1 to 3.
-const TABS: [(DocsTab, &str); 2] = [(DocsTab::Notes, "Notes and facts"), (DocsTab::Software, "Software")];
+const TABS: [(DocsTab, &str); 3] = [
+  (DocsTab::Notes, "Notes and facts"),
+  (DocsTab::Software, "Software"),
+  (DocsTab::Log, "Change log"),
+];
 
 /// How the docs of a host look on its page.
 pub struct DocsScreen {
@@ -39,6 +45,7 @@ pub struct DocsScreen {
   copied: Option<String>,
   /// Whether the page shows the docs in place of the live panels.
   pub(super) is_open: bool,
+  log: LogScreen,
   notes: NotesScreen,
   /// The hosts and the facts whose whole list shows.
   open_facts: HashSet<(String, &'static str)>,
@@ -53,6 +60,7 @@ impl DocsScreen {
     Self {
       copied: None,
       is_open: false,
+      log: LogScreen::new(window, cx),
       notes: NotesScreen::new(cx),
       open_facts: HashSet::new(),
       software: Software::new(window, cx),
@@ -69,7 +77,7 @@ impl DocsScreen {
 
   /// Whether what shows has too many rows for the page to draw them all.
   pub fn is_long(&self) -> bool {
-    self.is_open && self.tab == DocsTab::Software
+    self.is_open && matches!(self.tab, DocsTab::Log | DocsTab::Software)
   }
 
   /// Whether the user writes notes.
@@ -78,7 +86,7 @@ impl DocsScreen {
   }
 
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
-    self.notes.is_typing(window, cx) || self.software.is_typing(window, cx)
+    self.log.is_typing(window, cx) || self.notes.is_typing(window, cx) || self.software.is_typing(window, cx)
   }
 
   /// Goes from the text of the notes to their buttons. It returns whether the user was in the text.
@@ -90,13 +98,26 @@ impl DocsScreen {
     is_typing
   }
 
+  /// The entry that the keyboard is on.
+  #[cfg(test)]
+  pub fn current_change(&self) -> Option<String> {
+    self.log.current()
+  }
+
+  /// How many folded changes of an entry show.
+  #[cfg(test)]
+  pub fn open_changes(&self, key: &str) -> Option<usize> {
+    self.log.opened(key)
+  }
+
   #[cfg(test)]
   pub fn notes_field(&self) -> Option<gpui_kit::Entity<gpui_kit::base::input::TextareaState>> {
     self.notes.field()
   }
 
-  /// Reads the notes anew, as after a change of folder.
-  pub fn forget_notes(&mut self) {
+  /// Reads the files anew, as after a change of folder.
+  pub fn forget(&mut self) {
+    self.log.forget();
     self.notes.forget();
   }
 
@@ -107,16 +128,23 @@ impl DocsScreen {
 
   /// Moves a long page. A positive distance goes down.
   pub fn scroll_by(&self, distance: Pixels) {
-    self.software.page.state().scroll_by(distance);
+    let page = if self.tab == DocsTab::Log {
+      self.log.page.state()
+    } else {
+      self.software.page.state()
+    };
+    page.scroll_by(distance);
   }
 
   pub fn stop_search(&self, window: &mut Window, cx: &mut App) {
+    self.log.stop_search(window, cx);
     self.software.stop_search(window, cx);
   }
 
   /// Opens the page of a host as it was left.
   pub fn reset(&mut self, host: &str, is_open: bool, tab: Option<DocsTab>, window: &mut Window, cx: &mut App) {
     self.copied = None;
+    self.log.open(host, window, cx);
     self.notes.open(host);
     self.software.reset(window, cx);
     self.is_open = is_open;
@@ -161,6 +189,9 @@ impl Mako {
       .iter()
       .position(|(tab, _)| *tab == self.docs.tab)
       .unwrap_or_default();
+    if self.docs.tab == DocsTab::Log && self.press_in_log(key, window, cx) {
+      return true;
+    }
     let next = match key {
       "1" | "2" | "3" => usize::from(key.as_bytes()[0] - b'1'),
       "left" => now.saturating_sub(1),
@@ -207,18 +238,42 @@ impl Mako {
     self.prepare_host(name, window, cx);
     let look = self.hosts.iter().find(|host| host.host().name() == name);
     let look = look.and_then(|host| host.look().clone());
-    self.docs.software.follow(look.as_ref(), cx);
-    let name = name.to_owned();
-    let draw = cx.processor(move |this, index: usize, _, cx| this.long_docs_item(&name, index, cx));
-    list(self.docs.software.page.state().clone(), draw)
+    let is_log = self.docs.tab == DocsTab::Log;
+    let state = if is_log {
+      self.docs.log.follow(cx);
+      self.docs.log.page.state().clone()
+    } else {
+      self.docs.software.follow(look.as_ref(), cx);
+      self.docs.software.page.state().clone()
+    };
+    let draw = {
+      let name = name.to_owned();
+      cx.processor(move |this, index: usize, _, cx| this.long_docs_item(&name, index, cx))
+    };
+    div()
+      .id("long-docs")
+      .relative()
       .size_full()
+      .when(is_log, |docs| {
+        docs
+          .aria_label(format!("Change log of {name}, newest first"))
+          .role(Role::Feed)
+      })
+      .child(list(state, draw).size_full())
+      .children(is_log.then(|| self.log_news(cx)).flatten())
+      .test_support()
       .into_any_element()
   }
 
   /// The top of a long page, one of its rows, or its foot.
   fn long_docs_item(&self, name: &str, index: usize, cx: &Context<Self>) -> AnyElement {
     let palette = &self.palette;
-    let page = &self.docs.software.page;
+    let is_log = self.docs.tab == DocsTab::Log;
+    let (count, top) = if is_log {
+      (self.docs.log.page.rows().len(), self.docs.log.page.top())
+    } else {
+      (self.docs.software.page.rows().len(), self.docs.software.page.top())
+    };
     let frame = |part: Div| {
       let part = part.border_color(palette.line).border_x_2();
       div()
@@ -226,13 +281,18 @@ impl Mako {
         .w_full()
         .child(div().max_w(px(1312.0)).mx_auto().w_full().child(part))
     };
-    if index > page.rows().len() {
-      let foot = panel(palette).border_t_0().h(px(2.0));
+    if index > count {
+      let foot = panel(palette).border_t_0().h(px(if is_log { 16.0 } else { 2.0 }));
       return div().pb(px(24.0)).child(frame(foot)).into_any_element();
     }
     let part = || panel(palette).border_y_0();
     if index > 0 {
-      return frame(part().child(self.software_row(index - 1, cx))).into_any_element();
+      let row = if is_log {
+        self.log_row(index - 1, cx)
+      } else {
+        self.software_row(index - 1, cx)
+      };
+      return frame(part().child(row)).into_any_element();
     }
     let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) else {
       return div()
@@ -241,15 +301,18 @@ impl Mako {
         .into_any_element();
     };
     let state = self.docs_state(host);
-    let head = part()
-      .border_t_2()
-      .child(self.software_head(host, &state, cx).id("software-top").test_support());
+    let (id, head) = if is_log {
+      ("log-top", self.log_head(host, &state, cx))
+    } else {
+      ("software-top", self.software_head(host, &state, cx))
+    };
+    let head = part().border_t_2().child(head.id(id).test_support());
     div()
       .flex()
       .flex_col()
       .gap(px(24.0))
       .pt(px(24.0))
-      .track_focus(page.top())
+      .track_focus(top)
       .w_full()
       .child(
         div().px(px(24.0)).w_full().child(
@@ -324,23 +387,31 @@ impl Mako {
     window.focus(focus, cx);
     self.remember_docs();
     self.follow_notes(cx);
+    self.follow_log(cx);
     cx.notify();
   }
 
   fn docs_state(&self, host: &HostState) -> DocsState {
     let agent = host.agent().as_ref();
-    let is_software = self.docs.tab == DocsTab::Software;
-    let notes = if is_software { "" } else { " Notes still work." };
+    let tab = self.docs.tab;
+    // Each part of the docs says what it lacks.
+    let pick = |log: &'static str, notes: &'static str, software: &'static str| match tab {
+      DocsTab::Log => log,
+      DocsTab::Notes => notes,
+      DocsTab::Software => software,
+    };
+    let notes = pick("", " Notes still work.", "");
     let is_agent = host.host().source() == SourceType::Agent;
     if is_agent && agent.and_then(Agent::looks) == Some(false) {
       return DocsState::blank(
         "Docs are turned off on this host",
-        if is_software {
-          "Its agent was started with --no-inventory, so it sends no facts, software or changes."
-        } else {
+        pick(
+          "Its agent was started with --no-inventory, so it sends no facts, software or changes. Files already in the \
+           docs folder stay as they are.",
           "Its agent was started with --no-inventory, so it sends no facts, software or changes. Notes still work. \
-           Files already in the docs folder stay as they are."
-        },
+           Files already in the docs folder stay as they are.",
+          "Its agent was started with --no-inventory, so it sends no facts, software or changes.",
+        ),
       );
     }
     let is_old = agent.is_some_and(|agent| agent.looks().is_none());
@@ -365,21 +436,21 @@ impl Mako {
         ),
         (Status::Connected, None) => DocsState::blank(
           "Mako is taking its first look at this host",
-          if is_software {
-            "The list shows here in a moment."
-          } else {
-            "The facts show here in a moment."
-          },
+          pick(
+            "The log starts with it.",
+            "The facts show here in a moment.",
+            "The list shows here in a moment.",
+          ),
         ),
         (Status::Restarting(_), _) => DocsState::none(),
         _ if host.last_seen().is_some() => DocsState::none(),
         _ => DocsState::blank(
           "Mako has not reached this host yet",
-          if is_software {
-            "It has no software list for it."
-          } else {
-            "It has no facts for it. Notes still work."
-          },
+          pick(
+            "It found no changes on it.",
+            "It has no facts for it. Notes still work.",
+            "It has no software list for it.",
+          ),
         ),
       };
     };
@@ -630,7 +701,7 @@ impl Mako {
       return;
     };
     if let Err(error) = self.monitor.set_docs_tab(name, self.docs.is_open, self.docs.tab) {
-      log::warn!("cannot remember the docs of {name}: {error}");
+      ::log::warn!("cannot remember the docs of {name}: {error}");
     }
   }
 
@@ -643,6 +714,7 @@ impl Mako {
       self.docs.tab = tab;
       self.remember_docs();
       self.follow_notes(cx);
+      self.follow_log(cx);
     }
     cx.notify();
   }

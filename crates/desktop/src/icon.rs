@@ -36,6 +36,20 @@ const ARROW_DOWN: Arrow = ["...#...", "...#...", "...#...", ".#####.", "..###.."
 const ARROW_LEFT: Arrow = [".......", "..#....", ".##....", "#######", ".##....", "..#...."];
 const ARROW_RIGHT: Arrow = [".......", "....#..", "....##.", "#######", "....##.", "....#.."];
 const ARROW_OUT: Arrow = [".######", ".....##", "....#.#", "...#..#", "..#...#", ".#....."];
+const PEN: Icon = [
+  "........##.",
+  ".......####",
+  "......#.###",
+  ".....#...#.",
+  "....#...#..",
+  "...#...#...",
+  "..#...#....",
+  ".#...#.....",
+  ".##.#......",
+  ".###.......",
+  "...........",
+];
+
 const ARROW_UP: Arrow = ["...#...", "..###..", ".#####.", "...#...", "...#...", "...#..."];
 
 pub const CLOSE: Icon = [
@@ -280,6 +294,11 @@ pub fn gem(edge: f32, color: Rgba) -> impl IntoElement {
     };
     [Some(color.into()), overlay]
   })
+}
+
+/// The mark of what the user wrote.
+pub fn pen(edge: f32, color: Rgba) -> impl IntoElement {
+  pixels(&PEN, edge, move |_| [Some(color.into()), None])
 }
 
 pub fn icon(rows: &'static Icon, color: Rgba) -> impl IntoElement {

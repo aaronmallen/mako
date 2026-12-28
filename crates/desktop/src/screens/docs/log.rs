@@ -1,0 +1,1552 @@
+//! What changed on a host and when, newest first.
+
+use std::{
+  collections::{HashMap, HashSet},
+  sync::Arc,
+  time::{Duration, Instant},
+};
+
+use chrono::{Datelike, NaiveDate};
+use gpui_kit::{
+  AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement,
+  IntoElement, ListOffset, ParentElement, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+  TestSupportExt, Window,
+  base::input::InputEvent,
+  component::input::{Input, InputState},
+  div,
+  prelude::FluentBuilder,
+  px, relative,
+};
+use mako_config::{Clock, DocsTab, SourceType};
+use mako_docs::{Item, ItemKind, Page, Problem, Stamp};
+use mako_model::{Entry, EntryKind, Line, Sign};
+use mako_monitor::{Fetched, HostState};
+
+use super::{DocsState, notes::reason};
+use crate::{
+  app::Mako,
+  format,
+  long_page::{self, LongPage},
+  palette::Palette,
+  screens::Screen,
+  widget::{arrows, button, heading, panel_header},
+};
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// How often Mako looks for a change to the file while the log shows.
+const EVERY: Duration = Duration::from_secs(2);
+/// How many folded changes show at first, and how many more with each press.
+const FOLD: usize = 50;
+/// The longest time between two looks that is still an hour, since a look can start late.
+const HOUR_MS: i64 = 65 * 60 * 1000;
+/// How many entries an agent sends before Mako says how that goes.
+const MANY: usize = 100;
+/// How many of the packages that nobody chose have their name in the sentence about them.
+const NAMED: usize = 4;
+/// The longest time between two looks that needs no reason.
+const SHORT_MS: i64 = 90 * 60 * 1000;
+/// How many entries show at first, and how many more with each press.
+const STEP: usize = 100;
+
+/// What the log can be narrowed to.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Kind {
+  #[default]
+  All,
+  Apps,
+  Containers,
+  Facts,
+  Ports,
+  Software,
+  Yours,
+}
+
+impl Kind {
+  /// The kinds that a source can give.
+  const fn of_source(source: SourceType) -> &'static [Self] {
+    match source {
+      SourceType::TrueNas => &[Self::All, Self::Apps, Self::Facts, Self::Yours],
+      _ => &[
+        Self::All,
+        Self::Software,
+        Self::Containers,
+        Self::Ports,
+        Self::Facts,
+        Self::Yours,
+      ],
+    }
+  }
+
+  /// What a change is about, by the words that Mako starts it with.
+  fn of(change: &str) -> Self {
+    let starts = |words: &[&str]| words.iter().any(|word| change.starts_with(word));
+    if starts(&["Installed ", "Removed ", "Set back ", "Updated "]) {
+      Self::Software
+    } else if starts(&["Container "]) {
+      Self::Containers
+    } else if starts(&["Port "]) {
+      Self::Ports
+    } else if starts(&["App "]) {
+      Self::Apps
+    } else {
+      Self::Facts
+    }
+  }
+
+  const fn label(self) -> &'static str {
+    match self {
+      Self::All => "All",
+      Self::Apps => "Apps",
+      Self::Containers => "Containers",
+      Self::Facts => "Facts",
+      Self::Ports => "Ports",
+      Self::Software => "Software",
+      Self::Yours => "Yours",
+    }
+  }
+}
+
+/// What the user looks for in the log.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Find {
+  kind: Kind,
+  /// In small letters.
+  words: String,
+}
+
+impl Find {
+  fn fits(&self, line: &Line) -> bool {
+    (self.kind == Kind::All || self.kind == Kind::of(line.text())) && self.has(line.text())
+  }
+
+  fn has(&self, text: &str) -> bool {
+    self.words.is_empty() || text.to_lowercase().contains(&self.words)
+  }
+
+  /// How many changes of this it finds.
+  fn hits(&self, thing: &Thing) -> usize {
+    let takes_yours = matches!(self.kind, Kind::All | Kind::Yours);
+    match &thing.item.kind {
+      ItemKind::Found {
+        entry, ..
+      } => {
+        if self.is_whole(thing) {
+          return 1;
+        }
+        let lines = entry.lines().iter().chain(entry.others());
+        lines.filter(|line| self.fits(line)).count()
+      }
+      ItemKind::Lost {
+        comment, ..
+      } => usize::from(takes_yours && self.has(comment)),
+      ItemKind::Typed(text) => usize::from(self.kind == Kind::All && self.has(text)),
+      ItemKind::Yours {
+        text, ..
+      } => usize::from(takes_yours && self.has(text)),
+    }
+  }
+
+  /// Whether this finds the comment on an entry. Then all of the entry shows.
+  fn is_whole(&self, thing: &Thing) -> bool {
+    let ItemKind::Found {
+      comment: Some(comment),
+      ..
+    } = &thing.item.kind
+    else {
+      return false;
+    };
+    match self.kind {
+      Kind::All => !self.words.is_empty() && self.has(comment),
+      Kind::Yours => self.has(comment),
+      _ => false,
+    }
+  }
+}
+
+/// One thing in the log, where the screen has it.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Thing {
+  /// The day of this computer. The file has the day in UTC.
+  day: Option<NaiveDate>,
+  pub(super) item: Item,
+  /// What tells it from the others, also after the file changed.
+  pub(super) key: SharedString,
+}
+
+impl Thing {
+  /// An entry with changes, or nothing for a line that is none.
+  fn changes(&self) -> Option<&Entry> {
+    match &self.item.kind {
+      ItemKind::Found {
+        entry, ..
+      } if *entry.kind() == EntryKind::Changes => Some(entry),
+      _ => None,
+    }
+  }
+}
+
+pub type Things = Arc<Vec<Arc<Thing>>>;
+
+/// A row of the log.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Row {
+  Day(SharedString),
+  Older(SharedString),
+  Thing {
+    find: Option<Arc<Find>>,
+    /// How many of its folded changes show.
+    open: Option<usize>,
+    thing: Arc<Thing>,
+  },
+}
+
+impl long_page::Row for Row {
+  fn is_same(&self, other: &Self) -> bool {
+    match (self, other) {
+      (Self::Day(day), Self::Day(other)) => day == other,
+      (Self::Older(_), Self::Older(_)) => true,
+      (
+        Self::Thing {
+          thing, ..
+        },
+        Self::Thing {
+          thing: other, ..
+        },
+      ) => thing.key == other.key,
+      _ => false,
+    }
+  }
+}
+
+/// What the rows are made of.
+#[derive(Clone, Debug, PartialEq)]
+struct Made {
+  count: usize,
+  find: Find,
+  opened: HashMap<SharedString, usize>,
+  things: usize,
+  today: NaiveDate,
+}
+
+/// What one log and one search give.
+#[derive(Debug, Default)]
+struct Shown {
+  /// How many entries have a hit.
+  entries: usize,
+  hits: usize,
+  is_narrowed: bool,
+  /// How many looks found a change.
+  looks: usize,
+  /// The first day that the log knows.
+  since: Option<NaiveDate>,
+}
+
+/// A log from the file.
+#[derive(Clone)]
+struct Read {
+  stamp: Stamp,
+  things: Things,
+}
+
+pub struct LogScreen {
+  /// When Mako last asked for the log, and whether the answer is on its way.
+  asked: Option<(Instant, bool)>,
+  /// How many entries show.
+  count: usize,
+  /// The entry that the keyboard is on.
+  current: Option<SharedString>,
+  find: Entity<InputState>,
+  /// The entry that the user went to by its date.
+  found: Option<SharedString>,
+  go_to: Entity<InputState>,
+  host: String,
+  kind: Kind,
+  made: Option<Made>,
+  opened: HashMap<SharedString, usize>,
+  pub(super) page: LongPage<Row>,
+  /// Why the file cannot be read.
+  problem: Option<Problem>,
+  row_focus: FocusHandle,
+  seen: Option<Read>,
+  shown: Shown,
+  /// Whether the next log shows at once, since the user changed it.
+  takes_next: bool,
+  /// A log with entries that the user did not see yet, and how many. It waits, so that nothing moves.
+  waiting: Option<(Read, usize)>,
+}
+
+impl LogScreen {
+  pub fn new(window: &mut Window, cx: &mut Context<Mako>) -> Self {
+    let find = cx.new(|cx| InputState::new(window, cx).placeholder("Search the log"));
+    let go_to = cx.new(|cx| InputState::new(window, cx).placeholder("27 Dec 2026"));
+    cx.observe(&find, |_, _, cx| cx.notify()).detach();
+    cx.subscribe(&go_to, |this, field, event: &InputEvent, cx| {
+      if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. })
+        && let Some(day) = format::read_day(&field.read(cx).value(), today())
+      {
+        this.docs.log.go_to_day(day);
+        cx.notify();
+      }
+    })
+    .detach();
+    Self {
+      asked: None,
+      count: STEP,
+      current: None,
+      find,
+      found: None,
+      go_to,
+      host: String::new(),
+      kind: Kind::All,
+      made: None,
+      opened: HashMap::new(),
+      page: LongPage::new(cx),
+      problem: None,
+      row_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+      seen: None,
+      shown: Shown::default(),
+      takes_next: false,
+      waiting: None,
+    }
+  }
+
+  #[cfg(test)]
+  pub fn current(&self) -> Option<String> {
+    self.current.as_ref().map(ToString::to_string)
+  }
+
+  #[cfg(test)]
+  pub fn opened(&self, key: &str) -> Option<usize> {
+    self.opened.get(key).copied()
+  }
+
+  pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+    [&self.find, &self.go_to]
+      .iter()
+      .any(|field| field.focus_handle(cx).is_focused(window))
+  }
+
+  /// Turns to the log of another host, from its top.
+  pub fn open(&mut self, host: &str, window: &mut Window, cx: &mut App) {
+    if self.host != host {
+      host.clone_into(&mut self.host);
+      self.forget();
+    }
+    if let Some((read, _)) = self.waiting.take() {
+      self.seen = Some(read);
+    }
+    self.count = STEP;
+    self.current = None;
+    self.found = None;
+    self.kind = Kind::All;
+    self.opened.clear();
+    self.stop_search(window, cx);
+    self.go_to.update(cx, |field, cx| field.set_value("", window, cx));
+    self.page.reset();
+  }
+
+  /// Reads the log again from the start, as after a change of folder.
+  pub fn forget(&mut self) {
+    self.asked = None;
+    self.made = None;
+    self.problem = None;
+    self.seen = None;
+    self.waiting = None;
+  }
+
+  pub fn search(&self, window: &mut Window, cx: &mut App) {
+    self.page.reset();
+    self.find.update(cx, |find, cx| find.focus(window, cx));
+  }
+
+  pub fn stop_search(&self, window: &mut Window, cx: &mut App) {
+    if !self.find.read(cx).value().is_empty() {
+      self.find.update(cx, |find, cx| find.set_value("", window, cx));
+    }
+  }
+
+  /// Whether new entries wait for the user to ask for them.
+  pub fn waiting(&self) -> usize {
+    self.waiting.as_ref().map_or(0, |(_, count)| *count)
+  }
+
+  /// Brings the rows up to date with the file and the search.
+  pub fn follow(&mut self, cx: &App) {
+    let Some(read) = &self.seen else {
+      self.made = None;
+      self.shown = Shown::default();
+      self.page.set_rows(Vec::new());
+      return;
+    };
+    let made = Made {
+      count: self.count,
+      find: Find {
+        kind: self.kind,
+        words: self.find.read(cx).value().trim().to_lowercase(),
+      },
+      opened: self.opened.clone(),
+      things: Arc::as_ptr(&read.things) as usize,
+      today: today(),
+    };
+    if self.made.as_ref() == Some(&made) {
+      return;
+    }
+    let (rows, shown) = rows(&read.things, &made);
+    self.page.set_rows(rows);
+    self.shown = shown;
+    self.made = Some(made);
+  }
+
+  /// Goes to the newest entry on this day or before it.
+  fn go_to_day(&mut self, day: NaiveDate) {
+    let Some(read) = &self.seen else {
+      return;
+    };
+    let is_there = |thing: &Arc<Thing>| thing.day.is_some_and(|at| at <= day);
+    let last = read.things.iter().rposition(|thing| thing.day.is_some());
+    if let Some(at) = read.things.iter().position(is_there).or(last) {
+      let key = read.things[at].key.clone();
+      self.found = Some(key.clone());
+      self.show(&key, at);
+    }
+  }
+
+  /// Scrolls to an entry that is this far down the log.
+  fn show(&mut self, key: &SharedString, at: usize) {
+    self.count = self.count.max(at + 1);
+    self.current = Some(key.clone());
+    let Some(read) = &self.seen else {
+      return;
+    };
+    let mut made = self.made.clone().unwrap_or_else(|| Made {
+      count: self.count,
+      find: Find::default(),
+      opened: self.opened.clone(),
+      things: 0,
+      today: today(),
+    });
+    made.count = self.count;
+    made.things = Arc::as_ptr(&read.things) as usize;
+    let (rows, shown) = rows(&read.things, &made);
+    self.page.set_rows(rows);
+    self.shown = shown;
+    self.made = Some(made);
+    let rows = self.page.rows();
+    if let Some(row) = rows.iter().position(|row| is_key(row, key)) {
+      // The day above it says when it was.
+      let row = row
+        .checked_sub(1)
+        .filter(|above| matches!(rows[*above], Row::Day(_)))
+        .unwrap_or(row);
+      self.page.state().scroll_to(ListOffset {
+        item_ix: row + 1,
+        offset_in_item: px(0.0),
+      });
+    }
+  }
+
+  /// Moves the keyboard to the next entry, or to the one before.
+  fn step(&mut self, by: isize, window: &mut Window, cx: &mut App) -> bool {
+    let rows = self.page.rows();
+    let things: Vec<(usize, &SharedString)> = rows
+      .iter()
+      .enumerate()
+      .filter_map(|(at, row)| match row {
+        Row::Thing {
+          thing, ..
+        } => Some((at, &thing.key)),
+        _ => None,
+      })
+      .collect();
+    let now = things.iter().position(|(_, key)| Some(*key) == self.current.as_ref());
+    let is_there = self.row_focus.is_focused(window);
+    let next = match now {
+      Some(now) if is_there => now.checked_add_signed(by),
+      Some(now) => Some(now),
+      None => Some(0),
+    };
+    let Some(next) = next else {
+      // Above the first entry is the top of the page.
+      self.page.reset();
+      return false;
+    };
+    let Some((row, key)) = things.get(next) else {
+      return true;
+    };
+    let row = *row;
+    self.current = Some((*key).clone());
+    self.page.state().scroll_to_reveal_item(row + 1);
+    window.focus(&self.row_focus, cx);
+    true
+  }
+
+  /// Takes what Mako read from the file.
+  fn take(&mut self, read: Result<Option<Read>, Problem>, is_fetching: bool) {
+    let read = match read {
+      Ok(Some(read)) => read,
+      Ok(None) => return,
+      Err(problem) => {
+        self.problem = Some(problem);
+        self.seen = None;
+        self.waiting = None;
+        return;
+      }
+    };
+    self.problem = None;
+    let takes_next = std::mem::take(&mut self.takes_next);
+    let count = self.seen.as_ref().map_or(0, |seen| news(&seen.things, &read.things));
+    if count > 0 && !takes_next && !is_fetching {
+      self.waiting = Some((read, count));
+    } else {
+      self.waiting = None;
+      self.seen = Some(read);
+    }
+  }
+}
+
+impl Mako {
+  /// Reads the log that shows when its file changed. The answer comes later, since a share can be slow.
+  pub(crate) fn follow_log(&mut self, cx: &mut Context<Self>) {
+    let log = &self.docs.log;
+    let is_due = log
+      .asked
+      .is_none_or(|(at, is_waiting)| !is_waiting && at.elapsed() >= EVERY);
+    let is_shown = matches!(&self.screen, Screen::Host(name) if *name == log.host);
+    if !is_due || !is_shown || !self.docs.shows(DocsTab::Log) || self.settings.docs().is_none() {
+      return;
+    }
+    let log = &mut self.docs.log;
+    log.asked = Some((Instant::now(), true));
+    let latest = log.waiting.as_ref().map(|(read, _)| read).or(log.seen.as_ref());
+    let stamp = latest.map(|read| read.stamp);
+    let (monitor, host) = (self.monitor.clone(), log.host.clone());
+    let reading = cx.background_executor().spawn(async move {
+      let read = monitor.log(&host, stamp).map(|read| {
+        read.map(|(stamp, page)| Read {
+          stamp,
+          things: things(page),
+        })
+      });
+      (host, read)
+    });
+    cx.spawn(async move |this, cx| {
+      let (host, read) = reading.await;
+      let _ = this.update(cx, |this, cx| {
+        // The answer of a host that the user left, or of a folder that is another one now.
+        if this.docs.log.host == host && this.docs.log.asked.is_some_and(|(_, is_waiting)| is_waiting) {
+          this.docs.log.asked = Some((Instant::now(), false));
+          let is_fetching = this.fetched(&host).is_some_and(|fetched| !fetched.is_done);
+          this.docs.log.take(read, is_fetching);
+          cx.notify();
+        }
+      });
+    })
+    .detach();
+  }
+
+  /// What the keyboard does in the log. It returns whether the key was one of its own.
+  pub(super) fn press_in_log(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    match key {
+      "/" | "f" => self.docs.log.search(window, cx),
+      "g" => {
+        self.docs.log.page.reset();
+        self.docs.log.go_to.update(cx, |field, cx| field.focus(window, cx));
+      }
+      "down" | "j" => {
+        self.docs.log.step(1, window, cx);
+      }
+      "k" | "up" => {
+        if !self.docs.log.step(-1, window, cx) {
+          self.focus_page(window, cx);
+        }
+      }
+      _ => return false,
+    }
+    true
+  }
+
+  /// What is above the entries.
+  pub(super) fn log_head(&self, host: &HostState, state: &DocsState, cx: &Context<Self>) -> Div {
+    let palette = &self.palette;
+    let log = &self.docs.log;
+    let name = host.host().name();
+    let head = div().child(panel_header(palette).child(heading("Change log", 13.0, palette)));
+    if self.settings.docs().is_none() {
+      return head.child(self.docs_first_use(cx));
+    }
+    let head = head.children(self.docs_folder.has_folder_problem().then(|| {
+      let problems = self.docs_problems(cx).into_iter();
+      div().children(problems.map(|problem| problem.mt(px(16.0)).mx(px(20.0)).test_support()))
+    }));
+    let state_box = state.blank.as_ref().map(|(title, body)| {
+      let last = host.look().is_some().then(|| self.last_look(host));
+      let body = format!("{body} {}", last.unwrap_or_default());
+      notice("log-state", title, body.trim(), palette.line, palette.strong).test_support()
+    });
+    if let Some(problem) = &log.problem {
+      let (title, body) = unread(name, problem);
+      let is_question = *problem == Problem::Unanswered;
+      return head
+        .children(state_box)
+        .when(!self.docs_folder.has_folder_problem(), |head| {
+          head.child(
+            notice("log-problem", &title, &body, palette.warn, palette.warn)
+              .when(is_question, |notice| {
+                notice.child(
+                  button("docs-answer", "Open Servers", palette)
+                    .on_click(cx.listener(|this, _, window, cx| this.go(Screen::Servers, window, cx)))
+                    .child("Open Servers")
+                    .test_support(),
+                )
+              })
+              .test_support(),
+          )
+        })
+        .child(div().h(px(16.0)));
+    }
+    let field = |entity: &Entity<InputState>, label: String| {
+      div().bg(palette.ground).border_2().border_color(palette.line).child(
+        Input::new(entity)
+          .appearance(false)
+          .aria_label(label)
+          .h(px(40.0))
+          .text_size(px(19.0)),
+      )
+    };
+    let kinds = Kind::of_source(host.host().source()).iter().map(|kind| {
+      let is_on = log.kind == *kind;
+      button(
+        SharedString::from(format!("log-{}", kind.label())),
+        kind.label(),
+        palette,
+      )
+      .aria_toggled(if is_on {
+        gpui_kit::Toggled::True
+      } else {
+        gpui_kit::Toggled::False
+      })
+      .on_click(cx.listener(move |this, _, _, cx| {
+        this.docs.log.kind = *kind;
+        cx.notify();
+      }))
+      .text_size(px(18.0))
+      .when(is_on, |button| {
+        button
+          .bg(palette.wash)
+          .border_color(palette.accent)
+          .text_color(palette.strong)
+      })
+      .child(kind.label())
+      .test_support()
+    });
+    let looks = if host.host().source() == SourceType::Agent {
+      "every hour, also while Mako is closed"
+    } else {
+      "only while it is open"
+    };
+    let count = self.log_count(looks, cx);
+    let is_empty = log
+      .seen
+      .as_ref()
+      .is_some_and(|read| read.things.iter().all(|thing| is_mark(thing)));
+    let docs = self.docs_folder.now.hosts.get(name);
+    let unwritten = docs.and_then(|docs| docs.problem.as_ref()).and_then(unwritten);
+    head
+      .child(
+        div()
+          .border_b_2()
+          .border_color(palette.grid)
+          .flex()
+          .flex_wrap()
+          .gap_x(px(12.0))
+          .gap_y(px(8.0))
+          .items_center()
+          .px(px(20.0))
+          .py(px(12.0))
+          .child(
+            field(&log.find, "Search the change log".into())
+              .flex_1()
+              .min_w(px(220.0)),
+          )
+          .child(
+            div()
+              .flex()
+              .gap(px(8.0))
+              .items_center()
+              .text_color(palette.muted)
+              .child("Go to")
+              .child(field(&log.go_to, "Go to a date, such as 27 Dec 2026".into()).w(px(160.0))),
+          ),
+      )
+      .child(
+        div()
+          .id("log-kinds")
+          .aria_label("Kinds of change to show")
+          .flex()
+          .flex_wrap()
+          .gap(px(8.0))
+          .pt(px(12.0))
+          .px(px(20.0))
+          .role(Role::Group)
+          .children(kinds),
+      )
+      .children(count.map(|count| {
+        div()
+          .id("log-count")
+          .aria_label(count.clone())
+          .line_height(relative(1.4))
+          .pt(px(10.0))
+          .px(px(20.0))
+          .role(Role::Status)
+          .text_color(palette.muted)
+          .child(count)
+          .test_support()
+      }))
+      .children(state_box)
+      .children(unwritten.map(|reason| {
+        let title = format!("Mako cannot write the change log of {name}");
+        let body = format!(
+          "{reason} The entries so far show below. New changes wait in Mako and go into the file once it can be written."
+        );
+        notice("log-unwritten", &title, &body, palette.warn, palette.warn).test_support()
+      }))
+      .children(self.fetched(name).filter(|fetched| fetched.entries >= MANY).map(|fetched| {
+        let text = progress(name, &fetched);
+        div()
+          .id("log-progress")
+          .aria_label(text.clone())
+          .border_2()
+          .border_color(palette.grid)
+          .line_height(relative(1.4))
+          .mt(px(12.0))
+          .mx(px(20.0))
+          .px(px(14.0))
+          .py(px(10.0))
+          .role(Role::Status)
+          .child(text)
+          .test_support()
+      }))
+      .when(is_empty && !log.shown.is_narrowed, |head| {
+        let body = format!("Mako looks {looks}, and writes here what is different from the look before.");
+        head.child(
+          div()
+            .id("log-empty")
+            .aria_label(format!("No changes yet. {body}"))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .line_height(relative(1.4))
+            .px(px(20.0))
+            .py(px(24.0))
+            .role(Role::Status)
+            .child(div().text_color(palette.strong).child("No changes yet"))
+            .child(div().text_color(palette.muted).child(body))
+            .test_support(),
+        )
+      })
+      .when(log.seen.is_none(), |head| {
+        head.child(div().px(px(20.0)).py(px(24.0)).text_color(palette.muted).child("Reading the change log…"))
+      })
+      .child(div().h(px(8.0)))
+  }
+
+  /// The button that shows entries that came while the user reads. It stays at the bottom of the window.
+  pub(super) fn log_news(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+    let palette = &self.palette;
+    let label = match self.docs.log.waiting() {
+      0 => return None,
+      1 => "1 new entry. Show it".to_owned(),
+      count => format!("{} new entries. Show them", format::count(count)),
+    };
+    Some(
+      div()
+        .absolute()
+        .bottom(px(16.0))
+        .flex()
+        .justify_center()
+        .left_0()
+        .w_full()
+        .child(
+          button("log-news", label.clone(), palette)
+            .bg(palette.wash)
+            .border_color(palette.accent)
+            .on_click(cx.listener(|this, _, window, cx| {
+              let log = &mut this.docs.log;
+              if let Some((read, _)) = log.waiting.take() {
+                let newest = read.things.iter().find(|thing| thing.changes().is_some());
+                let newest = newest.map(|thing| thing.key.clone());
+                log.seen = Some(read);
+                log.current = newest;
+                log.follow(cx);
+                log.page.reset();
+                window.focus(&log.row_focus, cx);
+              }
+              cx.notify();
+            }))
+            .px(px(14.0))
+            .role(Role::Status)
+            .text_color(palette.strong)
+            .child(label)
+            .test_support(),
+        ),
+    )
+  }
+
+  pub(super) fn log_row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
+    let palette = &self.palette;
+    let log = &self.docs.log;
+    let row = log.page.rows().get(index);
+    match row {
+      None => div().into_any_element(),
+      Some(Row::Day(label)) => div()
+        .px(px(20.0))
+        .child(
+          div()
+            .id(SharedString::from(format!("log day {label}")))
+            .aria_label(label.clone())
+            .aria_level(3)
+            .border_b_2()
+            .border_color(palette.grid)
+            .mb(px(6.0))
+            .mt(px(16.0))
+            .pb(px(4.0))
+            .role(Role::Heading)
+            .text_color(palette.muted)
+            .text_size(px(21.0))
+            .child(label.clone())
+            .test_support(),
+        )
+        .into_any_element(),
+      Some(Row::Older(line)) => div()
+        .flex()
+        .flex_wrap()
+        .gap_x(px(16.0))
+        .gap_y(px(8.0))
+        .items_center()
+        .px(px(20.0))
+        .py(px(16.0))
+        .child(
+          button("log-older", "Show older", palette)
+            .on_click(cx.listener(|this, _, _, cx| {
+              this.docs.log.count += STEP;
+              cx.notify();
+            }))
+            .px(px(14.0))
+            .child("Show older")
+            .test_support(),
+        )
+        .child(div().text_color(palette.muted).child(line.clone()))
+        .into_any_element(),
+      Some(Row::Thing {
+        find,
+        open,
+        thing,
+      }) => self.log_thing(thing, find.as_deref(), *open, cx),
+    }
+  }
+
+  fn fetched(&self, host: &str) -> Option<Fetched> {
+    self.docs_folder.now.hosts.get(host)?.fetched
+  }
+
+  fn log_count(&self, looks: &str, cx: &App) -> Option<String> {
+    let log = &self.docs.log;
+    let shown = &log.shown;
+    log.seen.as_ref()?;
+    if shown.is_narrowed {
+      let words = log.find.read(cx).value();
+      return Some(match (shown.hits, words.trim()) {
+        (0, "") => "No change of this kind in this log.".into(),
+        (0, words) => format!("No change in this log has \"{words}\" in it."),
+        (hits, _) => {
+          let hits = counted(hits, "change", "changes");
+          let entries = counted(shown.entries, "entry", "entries");
+          format!("{hits} in {entries}, from the whole log")
+        }
+      });
+    }
+    // An empty log says so further down.
+    let entries = (shown.looks > 0).then(|| counted(shown.looks, "entry", "entries"))?;
+    let since = shown.since.map(|day| format!(" since {}", short_day(day, today())));
+    Some(format!("{entries}{}. Mako looks {looks}.", since.unwrap_or_default()))
+  }
+
+  fn log_thing(&self, thing: &Arc<Thing>, find: Option<&Find>, open: Option<usize>, cx: &Context<Self>) -> AnyElement {
+    let palette = &self.palette;
+    let clock = self.settings.clock();
+    let log = &self.docs.log;
+    let is_current = log.current.as_ref().map_or_else(
+      || first(log.page.rows()).is_some_and(|key| *key == thing.key),
+      |current| *current == thing.key,
+    );
+    let is_found = log.found.as_ref() == Some(&thing.key);
+    let day = thing
+      .day
+      .map_or_else(|| "No date".to_owned(), |day| day_name(day, today()));
+    let ring = palette.strong;
+    let key = thing.key.clone();
+    let article = |say: String| {
+      let key = key.clone();
+      div()
+        .id(SharedString::from(format!("log {key}")))
+        .aria_label(say)
+        .border_2()
+        .border_color(if is_found { palette.accent } else { palette.panel })
+        .flex()
+        .flex_col()
+        .focus_visible(move |style| style.border_color(ring))
+        .gap(px(4.0))
+        .line_height(relative(1.4))
+        .min_w(px(0.0))
+        .on_mouse_down(
+          gpui_kit::MouseButton::Left,
+          cx.listener({
+            let key = key.clone();
+            move |this, _, _, _| this.docs.log.current = Some(key.clone())
+          }),
+        )
+        .px(px(8.0))
+        .py(px(8.0))
+        .role(Role::Article)
+        .when(is_current, |article| article.track_focus(&log.row_focus))
+    };
+    let outer = div().px(px(10.0)).py(px(2.0));
+    let small = |text: String| div().text_color(palette.muted).text_size(px(18.0)).child(text);
+    match &thing.item.kind {
+      ItemKind::Found {
+        comment,
+        entry,
+      } if *entry.kind() == EntryKind::Changes => {
+        let when = when(entry, clock);
+        let whole = find.is_some_and(|find| find.is_whole(thing));
+        let fits = |line: &&Line| whole || find.is_none_or(|find| find.fits(line));
+        let lines: Vec<&Line> = entry.lines().iter().filter(fits).collect();
+        let others: Vec<&Line> = entry.others().iter().filter(fits).collect();
+        let is_narrowed = find.is_some() && !whole;
+        // A search opens the fold with its hits.
+        let open = open.or_else(|| (is_narrowed && !others.is_empty()).then_some(FOLD));
+        let total = entry.lines().len() + entry.others().len();
+        let limit = open.unwrap_or(FOLD).max(FOLD * 2);
+        let has_fold = !others.is_empty() && !is_narrowed;
+        let fold = fold_words(entry);
+        let more = open.map_or(0, |open| others.len().saturating_sub(open));
+        let more_lines = lines.len().saturating_sub(limit);
+        let toggle = {
+          let key = key.clone();
+          move |this: &mut Self, cx: &mut Context<Self>| {
+            let opened = &mut this.docs.log.opened;
+            if opened.remove(&key).is_none() {
+              opened.insert(key.clone(), FOLD);
+            }
+            cx.notify();
+          }
+        };
+        let press = toggle.clone();
+        let list = |id: &'static str| {
+          div()
+            .id(SharedString::from(format!("{id} {key}")))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .role(Role::List)
+        };
+        let changes = |lines: &[&Line], count: usize, part: &str| -> Vec<AnyElement> {
+          let lines = lines.iter().take(count).enumerate();
+          lines
+            .map(|(index, line)| change(line, format!("log line {key} {part}{index}"), palette).into_any_element())
+            .collect()
+        };
+        outer
+          .child(
+            article(format!("{day}, {when}, {}", counted(total, "change", "changes")))
+              // Enter opens the fold of the entry in focus. A press of the mouse does not, since it can start a choice of text.
+              .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if has_fold && matches!(event, ClickEvent::Keyboard(_)) {
+                  press(this, cx);
+                }
+              }))
+              .child(
+                div()
+                  .flex()
+                  .flex_wrap()
+                  .gap_x(px(12.0))
+                  .gap_y(px(4.0))
+                  .items_baseline()
+                  .child(div().text_color(palette.strong).child(when))
+                  .children(why(entry).map(|why| small(why.into()))),
+              )
+              .children(
+                (!is_narrowed)
+                  .then(|| summary(entry))
+                  .flatten()
+                  .map(|summary| div().max_w_full().child(summary)),
+              )
+              .when(!lines.is_empty(), |article| {
+                article.child(list("log lines").children(changes(&lines, limit, "")))
+              })
+              .when(has_fold, |article| {
+                let mark = if open.is_some() { "▼" } else { "▶" };
+                article.child(
+                  button(SharedString::from(format!("log fold {key}")), fold.clone(), palette)
+                    .aria_expanded(open.is_some())
+                    .bg(palette.panel)
+                    .border_color(palette.panel)
+                    .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
+                    .px(px(0.0))
+                    .self_start()
+                    .text_color(palette.accent_ink)
+                    .child(arrows(mark, palette.accent_ink))
+                    .child(div().underline().child(fold.clone()))
+                    .test_support(),
+                )
+              })
+              .when_some(open.filter(|_| !others.is_empty()), |article, open| {
+                article.child(
+                  list("log others")
+                    .aria_label(fold)
+                    .border_color(palette.grid)
+                    .border_l_2()
+                    .pl(px(12.0))
+                    .children(changes(&others, open, "other ")),
+                )
+              })
+              .when(more > 0 || more_lines > 0, |article| {
+                let label = format!("Show {FOLD} more of {}", format::count(others.len().max(lines.len())));
+                let next = open.unwrap_or(FOLD).max(if more_lines > 0 { limit } else { 0 }) + FOLD;
+                let key = key.clone();
+                article.child(
+                  button(SharedString::from(format!("log more {key}")), label.clone(), palette)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                      this.docs.log.opened.insert(key.clone(), next);
+                      cx.notify();
+                    }))
+                    .px(px(14.0))
+                    .self_start()
+                    .child(label)
+                    .test_support(),
+                )
+              })
+              .children(
+                comment
+                  .as_ref()
+                  .map(|comment| yours("Your comment", comment, palette).mt(px(4.0))),
+              )
+              .test_support(),
+          )
+          .into_any_element()
+      }
+      ItemKind::Found {
+        entry, ..
+      } => {
+        let text = mark_words(entry, clock);
+        div()
+          .px(px(20.0))
+          .py(px(6.0))
+          .child(
+            div()
+              .id(SharedString::from(format!("log {key}")))
+              .aria_label(text.clone())
+              .border_b_2()
+              .border_color(palette.line)
+              .border_dashed()
+              .border_t_2()
+              .line_height(relative(1.4))
+              .px(px(12.0))
+              .py(px(8.0))
+              .role(Role::Note)
+              .text_color(palette.muted)
+              .child(text)
+              .test_support(),
+          )
+          .into_any_element()
+      }
+      ItemKind::Lost {
+        comment,
+        entry,
+      } => {
+        let when = when(entry, clock);
+        let label = format!("Your comment on an entry that is no longer in the file ({when})");
+        outer
+          .child(
+            article(format!("{label}: {comment}"))
+              .child(yours(&label, comment, palette))
+              .test_support(),
+          )
+          .into_any_element()
+      }
+      ItemKind::Typed(text) => {
+        let label = "Typed into the file, not by Mako";
+        let line = || div().border_color(palette.line).border_l_2();
+        outer
+          .child(
+            article(format!("{day}, {label}: {text}"))
+              .child(
+                line().pl(px(2.0)).child(
+                  line()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .px(px(12.0))
+                    .child(small(label.into()))
+                    .child(div().max_w_full().child(text.clone())),
+                ),
+              )
+              .test_support(),
+          )
+          .into_any_element()
+      }
+      ItemKind::Yours {
+        text, ..
+      } => {
+        let first = text.lines().next().unwrap_or_default();
+        outer
+          .child(
+            article(format!("Your entry of {day}: {first}"))
+              .child(yours("Your entry", text, palette))
+              .test_support(),
+          )
+          .into_any_element()
+      }
+    }
+  }
+}
+
+/// One change with its mark. The arrow between two versions is drawn, since the font lacks it.
+fn change(line: &Line, id: String, palette: &Palette) -> impl IntoElement + use<> {
+  let color = match line.sign() {
+    Sign::Came => palette.good,
+    Sign::Changed => palette.accent_ink,
+    Sign::Went => palette.bad,
+  };
+  let mark = div()
+    .border_2()
+    .border_color(color)
+    .flex()
+    .flex_none()
+    .items_center()
+    .justify_center()
+    .line_height(relative(1.0))
+    .mt(px(5.0))
+    .size(px(18.0))
+    .text_color(color)
+    .text_size(px(18.0))
+    .when(line.sign() == Sign::Changed, Styled::border_dashed)
+    .child(match line.sign() {
+      Sign::Went => "-".to_owned(),
+      sign => sign.to_string(),
+    });
+  let text = line.text();
+  let words = if text.contains('→') {
+    let words = text.split_inclusive(' ').map(|word| {
+      if word.trim() == "→" {
+        div().flex().items_center().pr(px(8.0)).child(arrows("→", palette.text))
+      } else {
+        div().max_w_full().child(word.to_owned())
+      }
+    });
+    div().flex().flex_wrap().children(words)
+  } else {
+    div().child(text.clone())
+  };
+  div()
+    .id(SharedString::from(id))
+    .aria_label(text.clone())
+    .flex()
+    .gap(px(10.0))
+    .min_w(px(0.0))
+    .role(Role::ListItem)
+    .child(mark)
+    .child(words.flex_1().min_w(px(0.0)))
+    .test_support()
+}
+
+fn counted(number: usize, one: &str, more: &str) -> String {
+  format!("{} {}", format::count(number), if number == 1 { one } else { more })
+}
+
+/// The heading of a day.
+pub(super) fn day_name(day: NaiveDate, today: NaiveDate) -> String {
+  match (today - day).num_days() {
+    0 => "Today".into(),
+    1 => "Yesterday".into(),
+    _ if day.year() == today.year() => day.format("%a %-d %b").to_string(),
+    _ => day.format("%-d %b %Y").to_string(),
+  }
+}
+
+/// The entry that the keyboard comes to first.
+fn first(rows: &[Row]) -> Option<&SharedString> {
+  rows.iter().find_map(|row| match row {
+    Row::Thing {
+      thing, ..
+    } => Some(&thing.key),
+    _ => None,
+  })
+}
+
+/// What the line says that opens the changes to software that nobody chose.
+fn fold_words(entry: &Entry) -> String {
+  let count = entry.others().len();
+  if entry.lines().is_empty() {
+    return format!("Show the {}", counted(count, "package", "packages"));
+  }
+  format!(
+    "and {} {}",
+    counted(count, "other package", "other packages"),
+    verb(entry.others())
+  )
+}
+
+fn is_key(row: &Row, key: &SharedString) -> bool {
+  matches!(row, Row::Thing { thing, .. } if thing.key == *key)
+}
+
+/// Whether this says something about the log, and not what changed.
+fn is_mark(thing: &Thing) -> bool {
+  matches!(&thing.item.kind, ItemKind::Found { .. }) && thing.changes().is_none()
+}
+
+/// The words of an entry that is no change.
+fn mark_words(entry: &Entry, clock: &Clock) -> String {
+  let (from, to) = (
+    short_day(local_day(entry.from()), today()),
+    short_day(local_day(entry.to()), today()),
+  );
+  let at = format!("{to} at {}", format::time(entry.to(), clock));
+  match entry.kind() {
+    EntryKind::Changes => String::new(),
+    EntryKind::Known(parts) => {
+      let parts = match parts.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        Some((last, _)) => last.clone(),
+        None => "More parts".into(),
+      };
+      format!("{parts} are known from {at}. Those that were there then are not listed as new.")
+    }
+    EntryKind::Off => format!(
+      "Docs were turned off on this host from {from} to {to}. The log starts anew on {at}. What changed meanwhile is not \
+       listed."
+    ),
+    EntryKind::Started => format!("The log starts here, on {at}. Nothing before it is known."),
+  }
+}
+
+/// How many looks of the new log found something and are not in the old one.
+fn news(old: &[Arc<Thing>], new: &[Arc<Thing>]) -> usize {
+  let old: HashSet<&SharedString> = old.iter().map(|thing| &thing.key).collect();
+  let new = new.iter().filter(|thing| thing.changes().is_some());
+  new.filter(|thing| !old.contains(&thing.key)).count()
+}
+
+fn local_day(at: i64) -> NaiveDate {
+  format::local_day(at)
+}
+
+/// A box that says what is wrong, or why there is no log.
+fn notice(id: &'static str, title: &str, body: &str, line: Rgba, ink: Rgba) -> Stateful<Div> {
+  div()
+    .id(id)
+    .aria_label(format!("{title}. {body}"))
+    .border_2()
+    .border_color(line)
+    .flex()
+    .flex_col()
+    .gap(px(6.0))
+    .items_start()
+    .line_height(relative(1.4))
+    .mt(px(12.0))
+    .mx(px(20.0))
+    .px(px(16.0))
+    .py(px(12.0))
+    .role(Role::Alert)
+    .child(div().max_w_full().text_color(ink).child(title.to_owned()))
+    .child(div().max_w_full().child(body.to_owned()))
+}
+
+fn progress(name: &str, fetched: &Fetched) -> String {
+  let entries = counted(fetched.entries, "entry", "entries");
+  if fetched.is_done {
+    let back = local_day(fetched.from).format("%-d %b %Y");
+    return format!("Got {entries} from the agent of {name}, back to {back}.");
+  }
+  let so_far = local_day(fetched.to).format("%B %Y");
+  format!(
+    "Getting the log from the agent of {name}: up to {so_far} so far, {entries}. You can read while it runs. Newer \
+     entries join at the top."
+  )
+}
+
+/// The rows of a log that fit a search. Without one, only the newest entries show.
+fn rows(things: &[Arc<Thing>], made: &Made) -> (Vec<Row>, Shown) {
+  let is_narrowed = made.find != Find::default();
+  let find = is_narrowed.then(|| Arc::new(made.find.clone()));
+  let mut shown = Shown {
+    is_narrowed,
+    looks: things.iter().filter(|thing| thing.changes().is_some()).count(),
+    since: things.iter().rev().find_map(|thing| thing.day),
+    ..Shown::default()
+  };
+  let mut rows = Vec::new();
+  let mut last: Option<Option<NaiveDate>> = None;
+  let count = if is_narrowed { things.len() } else { made.count };
+  for thing in things.iter().take(count) {
+    if let Some(find) = &find {
+      let hits = find.hits(thing);
+      if hits == 0 {
+        continue;
+      }
+      shown.hits += hits;
+      shown.entries += 1;
+    }
+    if last != Some(thing.day) {
+      last = Some(thing.day);
+      let label = thing
+        .day
+        .map_or_else(|| "No date".into(), |day| day_name(day, made.today));
+      rows.push(Row::Day(label.into()));
+    }
+    rows.push(Row::Thing {
+      find: find.clone(),
+      open: made.opened.get(&thing.key).copied(),
+      thing: thing.clone(),
+    });
+  }
+  if things.len() > count {
+    let back = last.flatten().map(|day| match day_name(day, made.today) {
+      name if name == "Today" || name == "Yesterday" => name.to_lowercase(),
+      name => name,
+    });
+    let since = shown.since.map(|day| short_day(day, made.today));
+    let line = match (back, since) {
+      (Some(back), Some(since)) => format!("Showing back to {back}. The log goes back to {since}."),
+      _ => String::new(),
+    };
+    rows.push(Row::Older(line.into()));
+  }
+  (rows, shown)
+}
+
+/// A day inside a sentence, with the year when that is another one.
+pub(super) fn short_day(day: NaiveDate, today: NaiveDate) -> String {
+  let style = if day.year() == today.year() {
+    "%-d %b"
+  } else {
+    "%-d %b %Y"
+  };
+  day.format(style).to_string()
+}
+
+/// The sentence about an entry that has only software that nobody chose. It names each kernel and driver.
+fn summary(entry: &Entry) -> Option<String> {
+  if !entry.lines().is_empty() || entry.others().is_empty() {
+    return None;
+  }
+  let others = entry.others();
+  let was = if others.len() == 1 { "was" } else { "were" };
+  let count = counted(others.len(), "package", "packages");
+  let mut summary = format!("{count} that nobody chose {was} {}.", verb(others));
+  let mut named = Vec::new();
+  for (words, is_one) in [
+    ("the kernel package", is_kernel as fn(&str) -> bool),
+    ("the driver", is_driver),
+  ] {
+    for line in others {
+      let name = package(line.text());
+      if is_one(name) {
+        let is_new = if line.sign() == Sign::Came { " (new)" } else { "" };
+        named.push(format!("{words} {name}{is_new}"));
+      }
+    }
+  }
+  if let Some((last, rest)) = named.split_last() {
+    let list = if named.len() > NAMED {
+      format!(
+        "{} and {} more like them",
+        named[..NAMED].join(", "),
+        named.len() - NAMED
+      )
+    } else if rest.is_empty() {
+      last.clone()
+    } else {
+      format!("{} and {last}", rest.join(", "))
+    };
+    summary.push_str(&format!(" Among them: {list}."));
+  }
+  Some(summary)
+}
+
+fn is_driver(package: &str) -> bool {
+  let parts = ["driver", "firmware", "nvidia"];
+  parts.iter().any(|part| package.contains(part))
+}
+
+fn is_kernel(package: &str) -> bool {
+  let starts = [
+    "kernel-core",
+    "kernel-default",
+    "linux-image",
+    "pve-kernel",
+    "proxmox-kernel",
+  ];
+  let names = [
+    "kernel",
+    "linux",
+    "linux-hardened",
+    "linux-lts",
+    "linux-virt",
+    "linux-zen",
+  ];
+  starts.iter().any(|start| package.starts_with(start)) || names.contains(&package)
+}
+
+/// The package that a line about software names.
+fn package(change: &str) -> &str {
+  let rest = ["Installed ", "Removed ", "Set back ", "Updated "]
+    .iter()
+    .find_map(|word| change.strip_prefix(word));
+  rest.unwrap_or(change).split(' ').next().unwrap_or_default()
+}
+
+/// Puts the log in the order of the screen: the days of this computer, with the entries of the user first in each.
+fn things(page: Page) -> Things {
+  let mut typed = 0;
+  let mut things: Vec<Arc<Thing>> = page
+    .items
+    .into_iter()
+    .map(|item| {
+      let (day, key) = match &item.kind {
+        ItemKind::Found {
+          entry, ..
+        } => (Some(local_day(entry.to())), entry.id().clone()),
+        ItemKind::Lost {
+          entry, ..
+        } => (Some(local_day(entry.to())), format!("lost {}", entry.id())),
+        ItemKind::Yours {
+          id, ..
+        } if !id.is_empty() => (item.day, id.clone()),
+        ItemKind::Typed(_)
+        | ItemKind::Yours {
+          ..
+        } => {
+          typed += 1;
+          (item.day, format!("typed {typed}"))
+        }
+      };
+      Arc::new(Thing {
+        day,
+        item,
+        key: key.into(),
+      })
+    })
+    .collect();
+  let is_yours = |thing: &Thing| matches!(thing.item.kind, ItemKind::Yours { .. });
+  // What has no day comes last.
+  things.sort_by_key(|thing| (std::cmp::Reverse(thing.day), !is_yours(thing)));
+  Arc::new(things)
+}
+
+pub(super) fn today() -> NaiveDate {
+  local_day(mako_model::now())
+}
+
+/// Why the log does not show, as a title and what to do.
+fn unread(name: &str, problem: &Problem) -> (String, String) {
+  let title = format!("Mako cannot read the change log of {name}");
+  match problem {
+    Problem::Broken(_) => (
+      title,
+      "log.md is not text Mako can read. Mako leaves the file alone and writes no new entries to it. Open the docs \
+       folder to look at it."
+        .into(),
+    ),
+    Problem::TooLarge(_) => (
+      title,
+      "log.md is too large for Mako. Open it in another program.".into(),
+    ),
+    Problem::Unanswered => (
+      format!("Docs named {name} are in the folder already"),
+      "Say on Servers whether they are of this host. Then the change log shows here.".into(),
+    ),
+    problem => (title, format::sentence(&format!("The reason: {}", reason(problem)))),
+  }
+}
+
+/// Why the log takes no new entries, when it can still be read.
+fn unwritten(problem: &Problem) -> Option<String> {
+  match problem {
+    Problem::Full => Some("The disk with the docs folder is full.".into()),
+    Problem::ReadOnly => Some("The file may not be written.".into()),
+    Problem::Other(reason) => Some(format::sentence(reason)),
+    _ => None,
+  }
+}
+
+/// What happened to these packages, in one word.
+fn verb(lines: &[Line]) -> &'static str {
+  let all = |word: &str| lines.iter().all(|line| line.text().starts_with(word));
+  if all("Installed ") {
+    "installed"
+  } else if all("Removed ") {
+    "removed"
+  } else if lines.iter().any(|line| line.sign() == Sign::Went) {
+    "changed"
+  } else {
+    // A new kernel comes beside the old one, and that is part of an update.
+    "updated"
+  }
+}
+
+/// When the look was that found this. No look knows the exact time of a change.
+fn when(entry: &Entry, clock: &Clock) -> String {
+  let (from, to) = (entry.from(), entry.to());
+  let time = |at| format::time(at, clock);
+  if entry.id().starts_with('a') && to - from <= HOUR_MS {
+    return format!("In the hour before {}", time(to));
+  }
+  let days = [from, to].map(local_day);
+  if days[0] == days[1] {
+    return format!("Between {} and {}", time(from), time(to));
+  }
+  let [first, last] = days.map(|day| short_day(day, today()));
+  let apart = match (to - from + DAY_MS / 2) / DAY_MS {
+    days if to - from < DAY_MS || days < 1 => String::new(),
+    1 => ", 1 day apart".into(),
+    days => format!(", {days} days apart"),
+  };
+  format!("Between {first} at {} and {last} at {}{apart}", time(from), time(to))
+}
+
+/// Why the time of a change is not known closer.
+fn why(entry: &Entry) -> Option<&'static str> {
+  (entry.to() - entry.from() > SHORT_MS).then(|| {
+    if entry.id().starts_with('a') {
+      "The agent was off, so the time is not known closer."
+    } else {
+      "Mako was closed, so the time is not known closer."
+    }
+  })
+}
+
+/// Words of the user, which no other part of the log looks like.
+fn yours(label: &str, text: &str, palette: &Palette) -> Div {
+  div()
+    .border_color(palette.accent)
+    .border_l_4()
+    .flex()
+    .flex_col()
+    .gap(px(2.0))
+    .min_w(px(0.0))
+    .px(px(12.0))
+    .py(px(6.0))
+    .child(
+      div()
+        .flex()
+        .gap(px(6.0))
+        .items_center()
+        .text_color(palette.muted)
+        .text_size(px(18.0))
+        .child(crate::icon::pen(14.0, palette.muted))
+        .child(div().min_w(px(0.0)).child(label.to_owned())),
+    )
+    .child(div().max_w_full().child(text.to_owned()))
+}

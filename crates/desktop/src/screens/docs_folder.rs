@@ -89,6 +89,11 @@ impl DocsFolder {
     }
   }
 
+  /// Whether something is wrong with the whole folder.
+  pub const fn has_folder_problem(&self) -> bool {
+    self.now.problem.is_some()
+  }
+
   /// Whether a box says what is wrong with the folder or with the docs of a host.
   pub fn has_problem(&self) -> bool {
     self.now.problem.is_some() || self.now.hosts.values().any(|docs| docs.problem.is_some())
@@ -741,8 +746,9 @@ impl Mako {
     self.docs_folder.is_hosts_open = false;
     // What was wrong with the old folder says nothing about this one.
     self.docs_folder.now = Docs::default();
-    self.docs.forget_notes();
+    self.docs.forget();
     self.follow_notes(cx);
+    self.follow_log(cx);
     cx.notify();
   }
 

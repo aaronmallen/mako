@@ -857,7 +857,7 @@ impl Mako {
 }
 
 /// A problem in the middle of a sentence.
-fn reason(problem: &Problem) -> String {
+pub(super) fn reason(problem: &Problem) -> String {
   match problem {
     Problem::Broken(file) => format!("{file} is not text any more"),
     Problem::Full | Problem::Newer | Problem::Other(_) | Problem::TooLarge(_) | Problem::Unanswered => {

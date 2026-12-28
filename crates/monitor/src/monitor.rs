@@ -788,11 +788,10 @@ impl Monitor {
               Ok(())
             }),
             Event::Changes {
-              entries, ..
+              entries,
+              is_last,
             } => {
-              if !entries.is_empty() {
-                keeper.take_changes(&name, entries);
-              }
+              keeper.take_changes(&name, entries, is_last);
               Ok(())
             }
             Event::Newest(newest) => {

@@ -36,13 +36,18 @@ systemctl restart jellyfin
 ";
 
 /// A Mako with a docs folder, open at the docs of a host that is offline.
-struct Lab {
-  docs: tempfile::TempDir,
-  stage: Stage,
+pub(super) struct Lab {
+  pub docs: tempfile::TempDir,
+  pub stage: Stage,
 }
 
 impl Lab {
-  fn new(width: f32, notes: Option<&str>) -> Self {
+  pub fn new(width: f32, notes: Option<&str>) -> Self {
+    Self::with_file(width, notes.map(|notes| ("notes.md", notes)))
+  }
+
+  /// Has this file in the folder of the host from the start.
+  pub fn with_file(width: f32, file: Option<(&str, &str)>) -> Self {
     let docs = tempfile::tempdir().unwrap();
     let host = Host::new("box", "127.0.0.1:1", SourceType::Ssh).unwrap();
     let stage = Stage::with_size(width, 1500.0, Vec::new());
@@ -52,13 +57,13 @@ impl Lab {
       docs,
       stage,
     };
-    if let Some(notes) = notes {
-      lab.write_file(notes);
+    if let Some((name, text)) = file {
+      lab.write(name, text);
     }
     lab.use_folder(true);
     lab.stage.open(Screen::Host("box".into()));
     lab.stage.press(&["d"]);
-    if notes.is_some() {
+    if file.is_some() {
       // The folder was not put there by this Mako, so it asks first.
       lab.stage.wait("the question", |stage| {
         stage
@@ -114,7 +119,7 @@ impl Lab {
     self.stage.cx.update(|cx| field.read(cx).value().to_string())
   }
 
-  fn use_folder(&mut self, uses: bool) {
+  pub fn use_folder(&mut self, uses: bool) {
     let folder = uses.then(|| self.docs.path().to_owned());
     let mako = self.stage.mako.clone();
     self
@@ -131,9 +136,18 @@ impl Lab {
     self.stage.draw();
   }
 
+  fn write(&self, name: &str, text: &str) {
+    let folder = self.docs.path().join("box");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(name), text).unwrap();
+  }
+
   fn write_file(&self, text: &str) {
-    std::fs::create_dir_all(self.docs.path().join("box")).unwrap();
-    std::fs::write(self.docs.path().join("box/notes.md"), text).unwrap();
+    self.write("notes.md", text);
+  }
+
+  pub fn write_log(&self, text: &str) {
+    self.write("log.md", text);
   }
 }
 

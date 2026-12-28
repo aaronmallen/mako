@@ -1,4 +1,4 @@
-use chrono::{DateTime, Datelike, Local, TimeZone};
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 use mako_config::{Clock, NetworkUnits, Temperature, Units};
 use mako_model::Metric;
 
@@ -174,6 +174,27 @@ pub fn value(metric: Metric, value: f64, units: NetworkUnits) -> String {
 
 pub fn weekday(at: i64) -> String {
   local(at).format("%a").to_string()
+}
+
+/// The day of a time, on this computer.
+pub fn local_day(at: i64) -> NaiveDate {
+  local(at).date_naive()
+}
+
+/// Reads a day that a person typed. Without a year it is one of this year.
+pub fn read_day(text: &str, today: NaiveDate) -> Option<NaiveDate> {
+  let text = text.trim().replace(',', "");
+  let with_year = format!("{text} {}", today.year());
+  let styles = ["%Y-%m-%d", "%d %b %Y", "%b %d %Y"];
+  let read = |text: &str| {
+    styles
+      .iter()
+      .find_map(|style| NaiveDate::parse_from_str(text, style).ok())
+  };
+  // A year of two digits would be one of long ago.
+  read(&text)
+    .or_else(|| read(&with_year))
+    .filter(|day| day.year() >= 1000)
 }
 
 fn local(at: i64) -> DateTime<Local> {

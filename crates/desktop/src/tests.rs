@@ -329,6 +329,14 @@ impl Stage {
     self.draw();
   }
 
+  fn is_typing(&mut self) -> bool {
+    let mako = self.mako.clone();
+    self
+      .cx
+      .update_window(self.window, |_, window, cx| mako.read(cx).is_typing(window, cx))
+      .unwrap()
+  }
+
   /// Draws until this is so.
   fn wait(&mut self, why: &str, mut is_so: impl FnMut(&mut Self) -> bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -507,6 +515,7 @@ fn hosts() -> Vec<HostState> {
 mod agent_updates;
 mod app_counts;
 mod approvals;
+mod change_log;
 mod docs;
 mod docs_folder;
 mod graphs;

@@ -201,6 +201,7 @@ impl Mako {
     self.scroll.set_offset(point(px(0.0), px(0.0)));
     window.focus(&self.focus, cx);
     self.follow_notes(cx);
+    self.follow_log(cx);
     cx.notify();
   }
 
@@ -333,7 +334,12 @@ impl Mako {
     matches!(self.screen, Screen::Host(_)) && self.docs.is_long()
   }
 
-  fn is_typing(&self, window: &Window, cx: &App) -> bool {
+  /// Takes the keyboard away from what has it.
+  pub(crate) fn focus_page(&self, window: &mut Window, cx: &mut App) {
+    window.focus(&self.focus, cx);
+  }
+
+  pub(crate) fn is_typing(&self, window: &Window, cx: &App) -> bool {
     self.docs.is_typing(window, cx)
       || self.docs_folder.is_typing(window, cx)
       || self.host_screen.is_typing(window, cx)
@@ -459,6 +465,7 @@ impl Mako {
         let followed = this.update(cx, |this, cx| {
           this.follow_agents(cx);
           this.follow_notes(cx);
+          this.follow_log(cx);
         });
         if followed.is_err() {
           return;

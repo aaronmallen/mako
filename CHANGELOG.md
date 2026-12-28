@@ -22,6 +22,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   addresses and software versions, so keep the folder out of public places. `MAKO_DOCS` sets the folder too.
 - The docs of a host hold your notes too: what the host is for and how to fix it. Write them in Markdown on its page or
   in any other program. Press e to edit.
+- The docs of a host have a change log, newest first: what was installed, updated or removed, which containers and ports
+  came and went, and when. Search it, narrow it to one kind, or go to a day. Press 3 to open it.
 - "Docs" also lists the software of a host, first what a person chose and then the rest, with a search by name.
 - An agent looks at its host each hour and keeps what changed: its hardware, software, containers and open ports. It
   shares that with any Mako that connects, so anyone who can reach port 7332 can read it, with the version of each

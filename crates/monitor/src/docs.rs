@@ -34,10 +34,23 @@ pub struct Docs {
   pub returned: Option<Returned>,
 }
 
+/// How far Mako is with what it lacked of the log of an agent.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Fetched {
+  pub entries: usize,
+  /// The time of the oldest entry that came.
+  pub from: i64,
+  pub is_done: bool,
+  /// The time of the newest entry that came.
+  pub to: i64,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HostDocs {
   /// The names of second copies that a sync tool made.
   pub copies: Vec<String>,
+  /// What came from its agent since Mako last asked.
+  pub fetched: Option<Fetched>,
   /// The folder of this host, once there is one.
   pub folder: Option<PathBuf>,
   pub problem: Option<Problem>,
@@ -163,10 +176,11 @@ impl Keeper {
   }
 
   /// Writes entries that came from the log of an agent.
-  pub fn take_changes(&self, host: &str, entries: Vec<Entry>) {
+  pub fn take_changes(&self, host: &str, entries: Vec<Entry>, is_last: bool) {
     let _ = self.orders.send(Order::Changes {
       entries,
       host: host.into(),
+      is_last,
     });
   }
 
@@ -193,6 +207,7 @@ struct AgentLog {
   ask: Ask,
   /// What came and is not in the docs yet.
   entries: Vec<Entry>,
+  fetched: Option<Fetched>,
   /// Whether this Mako asked for what it lacks since it heard of the newest entry.
   is_asked: bool,
   newest: String,
@@ -267,10 +282,18 @@ impl Files {
 
 enum Order {
   All,
-  Changes { entries: Vec<Entry>, host: String },
+  Changes {
+    entries: Vec<Entry>,
+    host: String,
+    is_last: bool,
+  },
   Host(String),
   Look(String),
-  Newest { ask: Ask, host: String, newest: String },
+  Newest {
+    ask: Ask,
+    host: String,
+    newest: String,
+  },
 }
 
 /// The docs of one host.
@@ -318,8 +341,20 @@ impl Writer {
           Order::Changes {
             entries,
             host,
+            is_last,
           } => {
             if let Some(agent) = self.agents.get_mut(&host) {
+              let fetched = agent.fetched.get_or_insert_with(Fetched::default);
+              for entry in &entries {
+                fetched.from = if fetched.entries == 0 {
+                  entry.to()
+                } else {
+                  fetched.from.min(entry.to())
+                };
+                fetched.to = fetched.to.max(entry.to());
+                fetched.entries += 1;
+              }
+              fetched.is_done = is_last;
               agent.entries.extend(entries);
             }
             new.entry(host).or_insert(false);
@@ -341,6 +376,7 @@ impl Writer {
               AgentLog {
                 ask,
                 entries: before.unwrap_or_default(),
+                fetched: None,
                 is_asked: false,
                 newest,
               },
@@ -401,6 +437,7 @@ impl Writer {
         problem: Some(problem),
         ..before.clone().unwrap_or_default()
       });
+      after.fetched = self.agents.get(host.name()).and_then(|agent| agent.fetched);
       if let Some(question) = &mut after.question {
         let asked = before.as_ref().and_then(|before| before.question.as_ref());
         // A host that had docs a moment ago is a new one now, when the user removed the old one and added it again.
