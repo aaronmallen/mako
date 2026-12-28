@@ -11,7 +11,7 @@ use mako_model::{
   UpdateOrders, WatchedHost,
 };
 use sight::{Agent, Facts, Side, Sight, Subject};
-use track::Track;
+use track::{GAP, Track};
 
 /// How long an agent may be gone while it restarts after an update.
 ///
@@ -24,6 +24,8 @@ const RESTART: Duration = Duration::from_secs(120);
 #[derive(Default)]
 pub struct Alerts {
   hosts: HashMap<ItemId, Watched>,
+  /// When it last heard the time.
+  last: Option<Now>,
   /// The newest release of the agent that is known.
   newest: Option<String>,
   setup: Setup,
@@ -61,6 +63,7 @@ impl Alerts {
 
   /// Takes in what the source of a host says. One that is not in the setup counts for nothing.
   pub fn report(&mut self, now: Now, host: ItemId, report: Report) -> Vec<Change> {
+    self.keep_time(now);
     let Some(watched) = self.hosts.get_mut(&host) else {
       return Vec::new();
     };
@@ -80,6 +83,7 @@ impl Alerts {
   /// Watches what this setup says from now on. An alert whose rule or host no longer covers it ends at once, and one
   /// that still holds stays the same alert.
   pub fn set_setup(&mut self, now: Now, setup: Setup) -> Vec<Change> {
+    self.keep_time(now);
     let mut changes = Vec::new();
     let old = std::mem::replace(&mut self.setup, setup);
     let mut hosts = HashMap::new();
@@ -132,7 +136,21 @@ impl Alerts {
 
   /// Lets time pass. Call it at least every few seconds, since a host that is down says nothing.
   pub fn step(&mut self, now: Now) -> Vec<Change> {
+    self.keep_time(now);
     self.look(now, None, None)
+  }
+
+  /// Starts all counting at zero after a gap on either clock. The computer of the watcher slept, or somebody set its
+  /// clock forward, and on some systems the two look alike. The hosts did nothing wrong meanwhile.
+  fn keep_time(&mut self, now: Now) {
+    let has_gap = self.last.replace(now).is_some_and(|last| {
+      let wall = u64::try_from(now.wall.saturating_sub(last.wall)).unwrap_or_default();
+      now.steady.saturating_sub(last.steady).max(Duration::from_millis(wall)) >= GAP
+    });
+    if has_gap {
+      self.hosts.values_mut().for_each(|host| host.forget_time(now));
+      self.tracks.values_mut().for_each(|track| track.forget_time(now));
+    }
   }
 
   /// Holds the hosts against the rules that cover them: one host or all, and with or without a new reading.
@@ -408,6 +426,11 @@ impl Watched {
     }
     let silent = now.steady.saturating_sub(self.left.unwrap_or(self.heard).max(covered));
     (silent >= minutes_long(minutes)).then(|| self.cause.unwrap_or(Cause::NoAnswer).into())
+  }
+
+  fn forget_time(&mut self, now: Now) {
+    self.heard = now.steady;
+    self.left = self.left.map(|_| now.steady);
   }
 
   fn take(&mut self, now: Now, report: &Report) {
@@ -917,6 +940,107 @@ mod tests {
       });
       assert_eq!(told, NONE);
       assert_eq!(lab.pass_with(3600, reading), NONE);
+    }
+  }
+
+  mod keep_time {
+    use mako_model::RuleMetric;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    const HOUR: i64 = 3600;
+
+    /// Moves the two clocks by so many seconds, each its own way.
+    fn jump(lab: &mut Lab, steady: i64, wall: i64) -> Vec<String> {
+      lab.now.steady += Duration::from_secs(steady.unsigned_abs());
+      lab.now.wall += wall * 1000;
+      let changes = lab.alerts.step(lab.now);
+      lab.tell(&changes)
+    }
+
+    fn lab() -> Lab {
+      let mut lab = Lab::new();
+      let metric = RuleMetric::Cpu;
+      lab.add_rule(
+        8,
+        Condition::Metric {
+          limit: 50.0,
+          metric,
+          minutes: 1,
+        },
+      );
+      lab.add_rule(
+        9,
+        Condition::HostDown {
+          minutes: 1,
+        },
+      );
+      lab
+    }
+
+    /// Lets seconds pass, with a reading every ten of them. The clock of the host is a day behind.
+    fn stay(lab: &mut Lab, seconds: u64, percent: f64) -> Vec<String> {
+      lab.pass_with(seconds, |lab, second| {
+        let snapshot = Snapshot::default()
+          .with_at(lab.now.wall - 24 * HOUR * 1000)
+          .with_cpu(percent);
+        second.is_multiple_of(10).then(|| Report::Reading(Box::new(snapshot)))
+      })
+    }
+
+    #[test]
+    fn it_counts_from_zero_after_a_gap_on_either_clock() {
+      for (steady, wall) in [(HOUR, HOUR), (0, HOUR), (HOUR, 0), (30, 1), (1, 30)] {
+        // Towards a start, and then towards an end.
+        let mut lab = lab();
+        assert_eq!(stay(&mut lab, 60, 95.0), NONE);
+        assert_eq!(jump(&mut lab, steady, wall), NONE);
+        assert_eq!(stay(&mut lab, 60, 95.0), NONE);
+        assert_eq!(stay(&mut lab, 10, 95.0), ["start Cpu over 50 for 1: 95"]);
+        assert_eq!(jump(&mut lab, steady, wall), NONE);
+        assert_eq!(stay(&mut lab, 60, 10.0), NONE);
+        assert_eq!(jump(&mut lab, steady, wall), NONE);
+        assert_eq!(stay(&mut lab, 60, 10.0), NONE);
+        assert_eq!(stay(&mut lab, 10, 10.0), ["end Cpu over 50 for 1: 10"]);
+        // A host that is silent.
+        lab.lose(Cause::NoAnswer);
+        assert_eq!(lab.pass(50), NONE);
+        assert_eq!(jump(&mut lab, steady, wall), NONE);
+        assert_eq!(lab.pass(59), NONE);
+        assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
+        assert_eq!(jump(&mut lab, steady, wall), NONE);
+        lab.read(Snapshot::default());
+        // An agent that restarts after an update.
+        lab.report(Report::Installing(true));
+        lab.lose(Cause::NoAnswer);
+        assert_eq!(lab.pass(110), NONE);
+        assert_eq!(jump(&mut lab, steady, wall), NONE);
+        assert_eq!(lab.pass(119), NONE);
+        assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
+      }
+    }
+
+    #[test]
+    fn it_goes_on_counting_when_the_clock_of_the_system_goes_back() {
+      let mut lab = lab();
+      assert_eq!(stay(&mut lab, 60, 95.0), NONE);
+      assert_eq!(jump(&mut lab, 0, -24 * HOUR), NONE);
+      assert_eq!(stay(&mut lab, 10, 95.0), ["start Cpu over 50 for 1: 95"]);
+      assert_eq!(stay(&mut lab, 60, 10.0), NONE);
+      assert_eq!(jump(&mut lab, 0, -24 * HOUR), NONE);
+      assert_eq!(stay(&mut lab, 10, 10.0), ["end Cpu over 50 for 1: 10"]);
+      lab.lose(Cause::NoAnswer);
+      assert_eq!(lab.pass(50), NONE);
+      assert_eq!(jump(&mut lab, 0, -24 * HOUR), NONE);
+      assert_eq!(lab.pass(10), ["start down: NoAnswer"]);
+      lab.read(Snapshot::default());
+      lab.report(Report::Installing(true));
+      lab.lose(Cause::NoAnswer);
+      assert_eq!(lab.pass(60), NONE);
+      assert_eq!(jump(&mut lab, 0, -24 * HOUR), NONE);
+      assert_eq!(lab.pass(59), NONE);
+      assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
     }
   }
 
