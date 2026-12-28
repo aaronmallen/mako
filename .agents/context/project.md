@@ -5,8 +5,8 @@ What the skills need to know about Mako.
 ## Commit scopes
 
 The scope is the crate that the change touches, by its folder name under `crates/`: `agent`, `collector`, `config`,
-`desktop`, `model`, `monitor`, `sources`, `stand-in`, `store` or `updater`. A change that crosses crates takes the one
-it is about.
+`desktop`, `model`, `monitor`, `sources`, `stand-in`, `store`, `updater` or `watcher`. A change that crosses crates
+takes the one it is about.
 
 A change outside `crates/` takes `agents` (the files in `./.agents/`), `ci`, `docs`, `release`, `scripts` or `site`.
 

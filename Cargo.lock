@@ -4672,6 +4672,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mako-watcher"
+version = "26.12.2"
+dependencies = [
+ "log",
+ "mako-stand-in",
+ "mako-updater",
+ "pretty_assertions",
+ "tokio",
+]
+
+[[package]]
 name = "markdown"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

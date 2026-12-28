@@ -1,0 +1,18 @@
+[package]
+description = "Watches hosts for an agent and decides which alerts start and end."
+edition.workspace = true
+license.workspace = true
+name = "mako-watcher"
+publish = false
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+log.workspace = true
+mako-updater.workspace = true
+tokio = { features = ["macros", "sync", "time"], workspace = true }
+
+[dev-dependencies]
+mako-stand-in.workspace = true
+pretty_assertions.workspace = true
+tokio = { features = ["rt", "test-util"], workspace = true }

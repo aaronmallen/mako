@@ -56,6 +56,11 @@ impl Releases {
     }
   }
 
+  /// Takes the release away, so that each check fails until another is on offer.
+  pub fn break_down(&self) {
+    self.state.0.lock().unwrap().manifest.clear();
+  }
+
   /// How often a client asked which release is the newest.
   pub fn checks(&self) -> usize {
     self.requests().len() - self.downloads()
