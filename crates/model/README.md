@@ -20,6 +20,8 @@ those types live in one place. This crate depends on no other Mako crate, so eac
 - **`Request` and `Response`** are the messages between Mako and an agent.
 - **`Target`** is a host to read: its name, address and source, and who owns its key. It holds the rules for an
   address, which Mako and the agent share.
+- **`Protected`** is what an agent does only for a Mako that it approved. **`Outcome`** is its answer, and
+  **`Standing`** says whether this Mako is approved.
 - **`Temperature`** is the unit that temperatures show in. It also turns the limit of a rule into °C and back.
 - **`Token`** is what an agent at 26.12.1 asks for. Later ones ask for none.
 - **`Key` and `PublicKey`** are the two halves of the key that proves which Mako this is. **`Purpose`** keeps a proof
@@ -46,8 +48,20 @@ Each side has fixed its number before it learns the other. That leaves one blind
 The caller gives a proof the bytes that belong to one connection. They come from TLS 1.3, as RFC 9266 describes them. A
 proof that somebody passes on to another connection is wrong there.
 
+## How to add a protected request
+
+A protected request is one that an agent does only for a Mako that a person approved on its host.
+
+- Add a variant to `Protected`, before `Unknown`, and one to `Outcome` if the agent has more to say than `Done`.
+- Give it its code in `Visitor::carry_out` in `mako-agent`. The compiler asks for it. Nothing else reads a `Protected`,
+  and `Visitor::check` looks at the list of approvals before each one gets there.
+- Send it from Mako only to an agent that said "approved" on the same connection. An agent that is too old for it
+  answers `Refused::UnknownRequest`.
+
+Do not add a protected order to `Request` itself, since nothing would check it there.
+
 ## Before you change a message
 
 An older agent must still understand a newer Mako, and the other way round. Give a new field a default, and send a new
 kind of message only to a side that said it knows it. The tests of `mako-agent` check this against the messages of
-26.12.1.
+26.12.1 and 26.12.2.

@@ -60,6 +60,7 @@ pub async fn run(
       now,
       orders,
       version,
+      ..
     } => (interval_ms, clock_gap(mako_model::now() - now), orders, version),
     Response::Refused => return Err(Error::OldAgent),
     _ => return Err(Error::Protocol("the agent did not greet Mako".into())),
@@ -118,6 +119,11 @@ pub async fn run(
         reporter.send(Event::Snapshot(Box::new(snapshot.with_at(at))));
       }
       Response::Update(update) => reporter.send(Event::Update(update)),
+      // An agent sends these only to a Mako that proved its key, and this one does not yet.
+      Response::Approval(_)
+      | Response::Outcome {
+        ..
+      } => {}
       Response::Refused
       | Response::Welcome {
         ..
@@ -268,9 +274,11 @@ pub mod stand_in {
 
   async fn answer(socket: &mut Client, response: &Response) -> Option<()> {
     let mut text = serde_json::to_value(response).unwrap();
-    if text["orders"].is_null() {
-      // An agent at 26.12.1 has no such word.
-      text.as_object_mut().unwrap().remove("orders");
+    for word in ["approval", "orders"] {
+      if text[word].is_null() {
+        // An older agent has no such word.
+        text.as_object_mut().unwrap().remove(word);
+      }
     }
     socket.send(Message::text(text.to_string())).await.ok()
   }
@@ -297,6 +305,7 @@ pub mod stand_in {
         Response::Refused
       } else {
         Response::Welcome {
+          approval: None,
           interval_ms: 1000,
           now: mako_model::now(),
           orders: script.answer,

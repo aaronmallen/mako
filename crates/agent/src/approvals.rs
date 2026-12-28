@@ -7,7 +7,7 @@ use std::{
   sync::{Arc, Mutex},
 };
 
-use mako_model::{ApprovalId, PublicKey, clean_name};
+use mako_model::{ApprovalId, GaveUp, PublicKey, clean_name};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -96,6 +96,31 @@ impl Approvals {
       .iter()
       .find(|approval| approval.key == *key && !approval.is_taken_back)?;
     Some(approval.id)
+  }
+
+  /// Takes back the approval with this ID for the Mako that has this key, and never the one of another Mako.
+  pub fn give_up(&self, id: ApprovalId, key: &PublicKey) -> GaveUp {
+    let is_own = self
+      .list()
+      .iter()
+      .any(|approval| approval.id == id && approval.key == *key);
+    match is_own.then(|| self.take_back(id)).flatten() {
+      None => GaveUp::NotListed {
+        // Without a list to go by, the file may still hold it.
+        is_saved: self.refusal().is_none(),
+      },
+      Some(TakenBack {
+        approval,
+        saved,
+      }) if approval.is_taken_back => GaveUp::NotListed {
+        is_saved: saved.is_ok(),
+      },
+      Some(TakenBack {
+        saved, ..
+      }) => GaveUp::Gone {
+        not_saved: saved.err(),
+      },
+    }
   }
 
   /// Whether no approval has this ID.
@@ -354,6 +379,60 @@ mod tests {
         assert_eq!(approvals.list().len(), 1);
         approvals.approve(second, key(), "laptop").unwrap_err();
         assert_eq!(approvals.list().len(), 1);
+      }
+    }
+
+    mod give_up {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_says_what_became_of_it() {
+        let lab = Lab::new();
+        let approvals = lab.start();
+        let (one, known) = (id(), key());
+        approvals.approve(one, known, "desk").unwrap();
+        let not_listed = |is_saved| GaveUp::NotListed {
+          is_saved,
+        };
+        // Neither an ID that is gone nor the approval of another Mako.
+        assert_eq!(approvals.give_up(id(), &known), not_listed(true));
+        assert_eq!(approvals.give_up(one, &key()), not_listed(true));
+        assert_eq!(approvals.approved(&known), Some(one));
+        let block = lab.block();
+        let GaveUp::Gone {
+          not_saved: Some(reason),
+        } = approvals.give_up(one, &known)
+        else {
+          panic!("it was saved");
+        };
+        assert!(!reason.is_empty());
+        assert_eq!(approvals.give_up(one, &known), not_listed(false));
+        drop(block);
+        assert_eq!(approvals.give_up(one, &known), not_listed(true));
+        assert!(approvals.list().is_empty());
+        let other = Approvals::open(Err(Refusal::Damaged));
+        assert_eq!(other.give_up(one, &known), not_listed(false));
+      }
+
+      #[test]
+      fn it_takes_off_an_approval_and_saves_that() {
+        let lab = Lab::new();
+        let approvals = lab.start();
+        let (one, known, other) = (id(), key(), key());
+        approvals.approve(one, known, "desk").unwrap();
+        approvals.approve(id(), other, "laptop").unwrap();
+        assert_eq!(
+          approvals.give_up(one, &known),
+          GaveUp::Gone {
+            not_saved: None
+          }
+        );
+        drop(approvals);
+        let approvals = lab.start();
+        assert_eq!(approvals.approved(&known), None);
+        assert!(approvals.approved(&other).is_some());
       }
     }
 

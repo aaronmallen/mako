@@ -1,6 +1,71 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Reading, Snapshot};
+use crate::{ApprovalId, Bytes, PublicKey, Reading, Snapshot};
+
+/// What Mako and an agent export from TLS 1.3 for a proof, as RFC 9266 names it. No other connection has the same bytes.
+pub const CONNECTION_LABEL: &[u8] = b"EXPORTER-Channel-Binding";
+
+/// How giving up an approval went.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "result")]
+pub enum GaveUp {
+  /// This request took it off the list.
+  Gone {
+    /// Why the agent could not save that, if it could not. The approval then comes back when the agent starts again.
+    not_saved: Option<String>,
+  },
+  /// No approval of this Mako with that ID counted any more.
+  NotListed {
+    /// Whether the saved list has none either.
+    is_saved: bool,
+  },
+}
+
+/// Whether an agent offers approval now. An older one says nothing about it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Offer {
+  Offered,
+  /// It knows approval and cannot offer it. Its log has the reason.
+  Unavailable,
+}
+
+/// The answer to a protected request.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "type")]
+pub enum Outcome {
+  /// The agent did it, and there is nothing more to say.
+  Done,
+  GaveUp(GaveUp),
+  Refused(Refused),
+}
+
+/// What an agent does only for a Mako that it approved.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "type")]
+pub enum Protected {
+  /// Takes the approval with this ID off the list, if it belongs to the sender. An old request with an old ID so leaves
+  /// a newer approval alone.
+  GiveUp { id: ApprovalId },
+  /// A kind that only a later version knows. The agent refuses it. It has to be the last one.
+  #[serde(other)]
+  Unknown,
+}
+
+/// Why an agent did not do what a protected request asks.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "why")]
+pub enum Refused {
+  /// This connection has proven no key.
+  NoProof,
+  /// The key of this connection is not approved now.
+  NotApproved,
+  /// This agent is too old for the request.
+  UnknownRequest,
+  /// A reason that this version does not know. It has to be the last one.
+  #[serde(other)]
+  Other,
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
@@ -10,6 +75,10 @@ pub enum Request {
     #[serde(default)]
     secret: String,
   },
+  /// Asks for something that only an approved Mako may have. The answer has the same ticket.
+  Protected { request: Protected, ticket: u64 },
+  /// Proves which Mako this is, with a proof that `Purpose::Connect` made for this connection.
+  Prove { key: PublicKey, proof: Bytes<64> },
   Stream {
     /// How long the client wants the agent to wait between two snapshots: one to ten seconds. Without it, one comes each
     /// second. An agent at 26.12.2 does not know this field and always sends one each second.
@@ -28,8 +97,14 @@ pub enum Request {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum Response {
+  /// Whether this Mako is approved. It answers a proof, and comes again with each change after that.
+  Approval(Standing),
   History {
     readings: Vec<Reading>,
+  },
+  Outcome {
+    outcome: Outcome,
+    ticket: u64,
   },
   /// What an agent at 26.12.1 answers to a wrong secret. Later ones never send it.
   Refused,
@@ -38,6 +113,9 @@ pub enum Response {
   },
   Update(Update),
   Welcome {
+    /// Absent from an agent at 26.12.2 or older, which knows no approval.
+    #[serde(default)]
+    approval: Option<Offer>,
     interval_ms: u64,
     now: i64,
     /// Absent from an agent at 26.12.1, which takes no orders.
@@ -45,6 +123,22 @@ pub enum Response {
     orders: Option<UpdateOrders>,
     version: String,
   },
+}
+
+/// What an agent says to the proof of a Mako.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "state")]
+pub enum Standing {
+  Approved {
+    id: ApprovalId,
+  },
+  NotApproved,
+  /// The connection has an older TLS than 1.3, so nothing ties a proof to it.
+  OldTls,
+  /// A connection takes one proof. The first one still counts.
+  SecondProof,
+  /// The proof belongs to another key, connection or purpose, and changed nothing.
+  WrongProof,
 }
 
 /// Where an agent is with its newest try to update.
@@ -78,4 +172,55 @@ pub enum UpdateState {
   Installing,
   /// It found nothing newer.
   Newest,
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod protected {
+    use super::*;
+
+    mod deserialize {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_reads_what_a_later_version_sends() {
+        let read = |text: &str| serde_json::from_str::<Protected>(text).unwrap();
+        let id = "3fa9c21e".parse().unwrap();
+        assert_eq!(
+          read(r#"{"type":"give_up","id":"3fa9c21e","new":{"a":1}}"#),
+          Protected::GiveUp {
+            id,
+          }
+        );
+        assert_eq!(read(r#"{"type":"dance","new":{"a":[1]}}"#), Protected::Unknown);
+      }
+    }
+  }
+
+  mod refused {
+    use super::*;
+
+    mod deserialize {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_reads_a_reason_of_a_later_version() {
+        let read = |text: &str| serde_json::from_str::<Outcome>(text).unwrap();
+        assert_eq!(
+          read(r#"{"type":"refused","why":"full_moon","new":1}"#),
+          Outcome::Refused(Refused::Other)
+        );
+        assert_eq!(
+          read(r#"{"type":"refused","why":"not_approved"}"#),
+          Outcome::Refused(Refused::NotApproved)
+        );
+      }
+    }
+  }
 }

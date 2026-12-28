@@ -46,6 +46,14 @@ it offers none.
 On Windows, the system and its administrators may have access, as root has on Unix. On macOS, the agent looks at the
 mode of a file and not at an access list that somebody added with `chmod +a`.
 
+## What an approved Mako can do that others cannot
+
+A Mako proves its key once for each connection, over TLS 1.3 alone. A proof holds for that connection and no other, so
+a program in between cannot pass it on. The agent then looks at its list again for each protected request, and tells
+the Mako when its approval ends. So far there is one protected request: a Mako gives up its own approval.
+
+Every Mako, approved or not, still gets stats and can order an update.
+
 ## How a command reaches the agent
 
 A command on the host talks to the agent through a port that only this computer can reach. The agent takes a free one at
@@ -72,6 +80,7 @@ If the agent cannot open that port, it sends stats and offers no approval.
 | `ring_buffer.rs` | The last seven days                                        |
 | `server.rs`      | The connections                                            |
 | `update.rs`      | The order to update                                        |
+| `visitor.rs`     | Which Mako is connected, and what it may ask for           |
 
 `tests/approval.rs` runs the built agent. `tests/install.rs` tests the script in `site/install` that people install the
 agent with.

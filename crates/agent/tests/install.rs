@@ -134,7 +134,8 @@ impl Lab {
     let mako = Monitor::open_with(file("config.toml"), file("history.db"), Arc::new(NoKeyring)).unwrap();
     let host = Host::new("box", &self.variables["MAKO_AGENT_LISTEN"], SourceType::Agent).unwrap();
     mako.add_host(host, "").unwrap();
-    for _ in 0..500 {
+    // Mako waits longer after each try, and a busy computer starts an agent slowly.
+    for _ in 0..3000 {
       if let Some(agent) = mako.hosts()[0].agent() {
         return agent.orders();
       }

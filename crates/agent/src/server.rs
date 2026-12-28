@@ -5,13 +5,14 @@ use std::{
 };
 
 use futures_util::{SinkExt, StreamExt};
-use mako_model::{Reading, Request, Response};
-use rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer};
+use mako_model::{CONNECTION_LABEL, Offer, Protected, Reading, Request, Response};
+use rustls::{ProtocolVersion, ServerConfig, pki_types::PrivatePkcs8KeyDer};
+use serde::Deserialize;
 use socket2::{Domain, Socket, Type};
 use tokio::{
   net::{TcpListener, TcpStream},
   sync::{Semaphore, watch},
-  time::timeout,
+  time::{Instant, sleep_until, timeout},
 };
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
 use tokio_tungstenite::{
@@ -21,9 +22,11 @@ use tokio_tungstenite::{
 
 use crate::{
   Error,
+  approvals::Approvals,
   identity::Identity,
   sampler::{INTERVAL, Samples},
   update::Orders,
+  visitor::Visitor,
 };
 
 const CONNECTIONS: usize = 32;
@@ -34,12 +37,46 @@ const PATIENCE: Duration = Duration::from_secs(10);
 
 type Stream = WebSocketStream<TlsStream<TcpStream>>;
 
-/// What a Mako asked for when it connected.
-struct Wish {
-  interval_ms: Option<u64>,
-  since: Option<i64>,
-  /// Whether it knows the message about an update.
-  updates: bool,
+/// The stats that a Mako asked for.
+struct Feed {
+  /// The next part of the history to send.
+  chunk: Option<Vec<Reading>>,
+  history: std::vec::IntoIter<Vec<Reading>>,
+  live: watch::Receiver<Option<Utf8Bytes>>,
+}
+
+impl Feed {
+  fn new(samples: &Samples, since: Option<i64>, interval_ms: Option<u64>) -> Self {
+    // It listens first, so that no reading falls between the history and the first snapshot.
+    let live = samples.subscribe(interval_ms);
+    let readings = samples.history.lock().unwrap().since(since);
+    let mut history = readings
+      .chunks(HISTORY_CHUNK)
+      .map(<[Reading]>::to_vec)
+      .collect::<Vec<_>>()
+      .into_iter();
+    Self {
+      chunk: history.next(),
+      history,
+      live,
+    }
+  }
+
+  /// The next part of the history, and after the last one each snapshot. It ends when the agent does.
+  async fn next(&mut self) -> Option<Message> {
+    if let Some(readings) = self.chunk.take() {
+      self.chunk = self.history.next();
+      return Some(message(&Response::History {
+        readings,
+      }));
+    }
+    loop {
+      self.live.changed().await.ok()?;
+      if let Some(text) = self.live.borrow_and_update().clone() {
+        return Some(Message::Text(text));
+      }
+    }
+  }
 }
 
 pub fn bind(address: SocketAddr) -> Result<TcpListener, Error> {
@@ -58,6 +95,7 @@ pub async fn serve<T>(
   identity: &Identity,
   samples: &Samples,
   orders: &Orders,
+  approvals: &Approvals,
   end: impl Future<Output = T>,
 ) -> Result<T, Error> {
   #[expect(deprecated, reason = "aws-lc needs a C toolchain on every target; ring does not")]
@@ -90,11 +128,12 @@ pub async fn serve<T>(
       continue;
     };
     let (acceptor, closing) = (acceptor.clone(), closing.clone());
-    let (orders, samples) = (orders.clone(), samples.clone());
+    let (approvals, orders, samples) = (approvals.clone(), orders.clone(), samples.clone());
     tokio::spawn(async move {
-      if let Ok(Ok(Some((socket, wish)))) = timeout(PATIENCE, greet(stream, &acceptor, &orders)).await {
+      let greeting = greet(stream, &acceptor, &orders, &approvals);
+      if let Ok(Ok(Some(socket))) = timeout(PATIENCE, greeting).await {
         eprintln!("mako-agent: {peer} connected");
-        let _ = push(socket, wish, &samples, &orders, closing).await;
+        let _ = talk(socket, &samples, &orders, &approvals, closing).await;
         eprintln!("mako-agent: {peer} left");
       }
       drop(slot);
@@ -106,12 +145,23 @@ pub async fn serve<T>(
   Ok(result)
 }
 
+/// The bytes that this connection has and no other. An older TLS than 1.3 has none that a program in between could not
+/// share.
+fn connection(socket: &Stream) -> Option<[u8; 32]> {
+  let (_, session) = socket.get_ref().get_ref();
+  if session.protocol_version() != Some(ProtocolVersion::TLSv1_3) {
+    return None;
+  }
+  session.export_keying_material([0; 32], CONNECTION_LABEL, None).ok()
+}
+
 /// Lets in anyone who says hello. An agent only sends stats, so whoever can reach it may read them.
 async fn greet(
   stream: TcpStream,
   acceptor: &TlsAcceptor,
   orders: &Orders,
-) -> Result<Option<(Stream, Wish)>, tungstenite::Error> {
+  approvals: &Approvals,
+) -> Result<Option<Stream>, tungstenite::Error> {
   let limits = WebSocketConfig::default()
     .max_frame_size(Some(4096))
     .max_message_size(Some(4096));
@@ -123,28 +173,21 @@ async fn greet(
   else {
     return Ok(None);
   };
+  // It does not say who is approved, or how many are.
+  let approval = if approvals.refusal().is_none() {
+    Offer::Offered
+  } else {
+    Offer::Unavailable
+  };
   let welcome = Response::Welcome {
+    approval: Some(approval),
     interval_ms: INTERVAL.as_millis() as u64,
     now: mako_model::now(),
     orders: Some(orders.answer()),
     version: env!("CARGO_PKG_VERSION").into(),
   };
   socket.send(message(&welcome)).await?;
-  Ok(match request(&mut socket).await? {
-    Some(Request::Stream {
-      interval_ms,
-      since,
-      updates,
-    }) => Some((
-      socket,
-      Wish {
-        interval_ms,
-        since,
-        updates,
-      },
-    )),
-    _ => None,
-  })
+  Ok(Some(socket))
 }
 
 fn listen(address: SocketAddr) -> std::io::Result<TcpListener> {
@@ -165,7 +208,22 @@ fn message(response: &Response) -> Message {
 }
 
 fn parse(text: &Utf8Bytes) -> Option<Request> {
-  serde_json::from_str(text).ok()
+  /// What every version puts into a protected request.
+  #[derive(Deserialize)]
+  #[serde(rename_all = "snake_case", tag = "type")]
+  enum Later {
+    Protected { ticket: u64 },
+  }
+
+  let later = || match serde_json::from_str(text).ok()? {
+    Later::Protected {
+      ticket,
+    } => Some(Request::Protected {
+      request: Protected::Unknown,
+      ticket,
+    }),
+  };
+  serde_json::from_str(text).ok().or_else(later)
 }
 
 /// Ends the connection, and waits until the other side has read all of it. If this side left first with something
@@ -174,53 +232,6 @@ async fn part(mut socket: Stream) -> Result<(), tungstenite::Error> {
   socket.close(None).await?;
   while socket.next().await.transpose()?.is_some() {}
   Ok(())
-}
-
-/// Sends the history, then snapshots at the pace that the client asked for, and takes the orders that arrive meanwhile. The state of an update
-/// goes before all else, so that no long history and no fast update can hide it.
-async fn push(
-  mut socket: Stream,
-  wish: Wish,
-  samples: &Samples,
-  orders: &Orders,
-  mut closing: watch::Receiver<()>,
-) -> Result<(), tungstenite::Error> {
-  let mut live = samples.subscribe(wish.interval_ms);
-  let mut update = orders.subscribe();
-  update.mark_changed();
-  let history = samples.history.lock().unwrap().since(wish.since);
-  let mut history = history.chunks(HISTORY_CHUNK).map(<[Reading]>::to_vec);
-  let mut chunk = history.next();
-  loop {
-    tokio::select! {
-      biased;
-      Ok(()) = update.changed(), if wish.updates => {
-        let latest = Response::Update(update.borrow_and_update().clone());
-        send(&mut socket, message(&latest)).await?;
-      }
-      // Nothing is ever sent here. The other end goes when an update is done.
-      _ = closing.changed() => return part(socket).await,
-      incoming = socket.next() => match incoming {
-        Some(Ok(Message::Text(text))) => if matches!(parse(&text), Some(Request::Update)) {
-          orders.begin();
-        },
-        Some(Ok(message)) if !message.is_close() => {}
-        Some(Err(error)) => return Err(error),
-        _ => return Ok(()),
-      },
-      () = std::future::ready(()), if chunk.is_some() => {
-        let readings = chunk.take().unwrap_or_default();
-        send(&mut socket, message(&Response::History { readings })).await?;
-        chunk = history.next();
-      }
-      Ok(()) = live.changed() => {
-        let snapshot = live.borrow_and_update().clone();
-        if let Some(text) = snapshot {
-          send(&mut socket, Message::Text(text)).await?;
-        }
-      }
-    }
-  }
 }
 
 async fn request(socket: &mut Stream) -> Result<Option<Request>, tungstenite::Error> {
@@ -236,6 +247,69 @@ async fn send(socket: &mut Stream, message: Message) -> Result<(), tungstenite::
     .map_err(|_| tungstenite::Error::ConnectionClosed)?
 }
 
+/// Sends the stats once a Mako asks for them, and takes the orders and proofs that arrive meanwhile. An answer goes
+/// before the history, and the state of an update before all else, so that no long history and no fast update can hide
+/// them. A Mako that asks for no stats has to say something every ten seconds.
+async fn talk(
+  mut socket: Stream,
+  samples: &Samples,
+  orders: &Orders,
+  approvals: &Approvals,
+  mut closing: watch::Receiver<()>,
+) -> Result<(), tungstenite::Error> {
+  let mut visitor = Visitor::new(approvals, connection(&socket));
+  let mut deadline = Instant::now() + PATIENCE;
+  let mut feed: Option<Feed> = None;
+  let mut hears_updates = false;
+  let mut update = orders.subscribe();
+  loop {
+    tokio::select! {
+      biased;
+      Ok(()) = update.changed(), if hears_updates => {
+        let latest = Response::Update(update.borrow_and_update().clone());
+        send(&mut socket, message(&latest)).await?;
+      }
+      // Nothing is ever sent here. The other end goes when an update is done.
+      _ = closing.changed() => return part(socket).await,
+      standing = visitor.news() => send(&mut socket, message(&Response::Approval(standing))).await?,
+      incoming = socket.next() => {
+        let text = match incoming.transpose()? {
+          Some(Message::Text(text)) => text,
+          Some(message) if !message.is_close() => continue,
+          _ => return Ok(()),
+        };
+        deadline = Instant::now() + PATIENCE;
+        match parse(&text) {
+          Some(Request::Protected { request, ticket }) => {
+            let outcome = visitor.ask(request, ticket).await;
+            send(&mut socket, message(&Response::Outcome { outcome, ticket })).await?;
+          }
+          Some(Request::Prove { key, proof }) => {
+            let standing = visitor.prove(key, &proof);
+            send(&mut socket, message(&Response::Approval(standing))).await?;
+          }
+          Some(Request::Stream { interval_ms, since, updates }) if feed.is_none() => {
+            feed = Some(Feed::new(samples, since, interval_ms));
+            hears_updates = updates;
+            update.mark_changed();
+          }
+          Some(Request::Update) if feed.is_some() => {
+            orders.begin();
+          }
+          // A Mako that streams may know messages that this agent does not.
+          _ if feed.is_some() => {}
+          _ => return Ok(()),
+        }
+      }
+      () = sleep_until(deadline), if feed.is_none() => return Ok(()),
+      next = async { feed.as_mut()?.next().await }, if feed.is_some() => match next {
+        Some(message) => send(&mut socket, message).await?,
+        None => return Ok(()),
+      },
+    }
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use mako_config::{Host, SourceType};
@@ -245,7 +319,7 @@ mod tests {
   use zeroize::Zeroizing;
 
   use super::*;
-  use crate::{sampler, update};
+  use crate::{folder, sampler, update};
 
   mod serve {
     use std::path::PathBuf;
@@ -260,6 +334,7 @@ mod tests {
 
     struct Agent {
       address: SocketAddr,
+      approvals: Approvals,
       certificate: Vec<u8>,
       samples: Samples,
       /// Gives the program to start once an update is done.
@@ -284,19 +359,29 @@ mod tests {
             let listener = bind(address).unwrap();
             let samples = sampler::start(folder.path()).unwrap();
             let address = listener.local_addr().unwrap();
+            let approvals = Approvals::open(folder::hold(folder.path()));
             tell
-              .send((address, identity.certificate.clone(), samples.clone(), identity.token()))
+              .send((
+                address,
+                approvals.clone(),
+                identity.certificate.clone(),
+                samples.clone(),
+                identity.token(),
+              ))
               .unwrap();
             let orders = Orders::new(answer);
             let end = update::watch(updater, &orders);
-            serve(listener, &identity, &samples, &orders, end).await.unwrap()
+            serve(listener, &identity, &samples, &orders, &approvals, end)
+              .await
+              .unwrap()
           });
           runtime.shutdown_background();
           let _ = end.send(program);
         });
-        let (address, certificate, samples, token) = told.recv().unwrap();
+        let (address, approvals, certificate, samples, token) = told.recv().unwrap();
         Self {
           address,
+          approvals,
           certificate,
           samples,
           serving,
@@ -325,25 +410,7 @@ mod tests {
 
       /// Opens a connection with none of Mako's own code.
       async fn dial(&self) -> Client {
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add(self.certificate.clone().into()).unwrap();
-        #[expect(deprecated, reason = "the same provider as the agent")]
-        let provider = rustls::crypto::ring::default_provider();
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
-          .with_safe_default_protocol_versions()
-          .unwrap()
-          .with_root_certificates(roots)
-          .with_no_client_auth();
-        let stream = TcpStream::connect(self.address).await.unwrap();
-        let name = "mako-agent".try_into().unwrap();
-        let stream = tokio_rustls::TlsConnector::from(Arc::new(config))
-          .connect(name, stream)
-          .await
-          .unwrap();
-        let (socket, _) = tokio_tungstenite::client_async("wss://mako-agent/", stream)
-          .await
-          .unwrap();
-        socket
+        dial_at(self.address, &self.certificate, rustls::DEFAULT_VERSIONS).await
       }
 
       async fn events(&self, token: Option<String>, count: usize) -> Vec<Event> {
@@ -363,6 +430,19 @@ mod tests {
     }
 
     type Client = WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>;
+
+    /// Opens a connection to what shows this certificate.
+    async fn dial_at(
+      address: SocketAddr,
+      certificate: &[u8],
+      versions: &[&'static rustls::SupportedProtocolVersion],
+    ) -> Client {
+      let stream = secure(address, certificate, versions).await;
+      let (socket, _) = tokio_tungstenite::client_async("wss://mako-agent/", stream)
+        .await
+        .unwrap();
+      socket
+    }
 
     /// The next message, or nothing once the agent has ended the connection the right way.
     async fn hear<T: serde::de::DeserializeOwned>(socket: &mut Client) -> Option<T> {
@@ -395,8 +475,365 @@ mod tests {
       }
     }
 
+    async fn secure(
+      address: SocketAddr,
+      certificate: &[u8],
+      versions: &[&'static rustls::SupportedProtocolVersion],
+    ) -> tokio_rustls::client::TlsStream<TcpStream> {
+      let mut roots = rustls::RootCertStore::empty();
+      roots.add(certificate.to_vec().into()).unwrap();
+      #[expect(deprecated, reason = "the same provider as the agent")]
+      let provider = rustls::crypto::ring::default_provider();
+      let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(versions)
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+      let stream = TcpStream::connect(address).await.unwrap();
+      tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect("mako-agent".try_into().unwrap(), stream)
+        .await
+        .unwrap()
+    }
+
     async fn say(socket: &mut Client, text: &str) {
       socket.send(Message::text(text)).await.unwrap();
+    }
+
+    mod approval {
+      use mako_model::{ApprovalId, GaveUp, Key, Outcome, Purpose, Refused, Standing};
+      use pretty_assertions::assert_eq;
+      use tokio::io::copy_bidirectional;
+
+      use super::*;
+      use crate::visitor::tests::HARMLESS;
+
+      /// Approves a Mako at the host, and gives its key and the ID.
+      fn approve(agent: &Agent) -> (Key, ApprovalId) {
+        let (id, key) = (ApprovalId::random().unwrap(), Key::random().unwrap());
+        agent.approvals.approve(id, *key.public(), "desk").unwrap();
+        (key, id)
+      }
+
+      async fn ask(socket: &mut Client, request: Protected, ticket: u64) -> Outcome {
+        tell(
+          socket,
+          &Request::Protected {
+            request,
+            ticket,
+          },
+        )
+        .await;
+        loop {
+          if let Response::Outcome {
+            outcome,
+            ticket: answered,
+          } = hear(socket).await.unwrap()
+          {
+            assert_eq!(answered, ticket);
+            return outcome;
+          }
+        }
+      }
+
+      fn exported(socket: &Client) -> [u8; 32] {
+        let (_, session) = socket.get_ref().get_ref();
+        session.export_keying_material([0; 32], CONNECTION_LABEL, None).unwrap()
+      }
+
+      /// Greets the agent and asks for no stats.
+      async fn greet(mut socket: Client) -> (Client, Option<Offer>) {
+        say(&mut socket, r#"{"type":"hello"}"#).await;
+        let Some(Response::Welcome {
+          approval, ..
+        }) = hear(&mut socket).await
+        else {
+          panic!("no welcome");
+        };
+        (socket, approval)
+      }
+
+      async fn hear_standing(socket: &mut Client) -> Standing {
+        loop {
+          if let Response::Approval(standing) = hear(socket).await.unwrap() {
+            return standing;
+          }
+        }
+      }
+
+      async fn prove(socket: &mut Client, key: &Key, purpose: Purpose, connection: &[u8; 32]) -> Standing {
+        tell(
+          socket,
+          &Request::Prove {
+            key: *key.public(),
+            proof: key.prove(purpose, connection).unwrap(),
+          },
+        )
+        .await;
+        hear_standing(socket).await
+      }
+
+      /// Connects as this Mako does, for the stats or without them.
+      async fn prove_to(agent: &Agent, key: &Key, has_stats: bool) -> (Client, Standing) {
+        let mut socket = if has_stats {
+          agent.connect().await.0
+        } else {
+          greet(agent.dial().await).await.0
+        };
+        let connection = exported(&socket);
+        let standing = prove(&mut socket, key, Purpose::Connect, &connection).await;
+        (socket, standing)
+      }
+
+      async fn tell(socket: &mut Client, request: &Request) {
+        say(socket, &serde_json::to_string(request).unwrap()).await;
+      }
+
+      #[tokio::test]
+      async fn it_answers_a_proof_before_the_history() {
+        let agent = Agent::start();
+        let (key, id) = approve(&agent);
+        for second in 0..60 {
+          let reading = Reading::default().with_at(second * 1000).with_cpu(Some(1.0));
+          agent.samples.history.lock().unwrap().push(reading);
+        }
+        let (mut socket, _) = greet(agent.dial().await).await;
+        let prove = Request::Prove {
+          key: *key.public(),
+          proof: key.prove(Purpose::Connect, &exported(&socket)).unwrap(),
+        };
+        // Both arrive at once, so the history waits when the agent reads the proof.
+        let stream = Message::text(r#"{"type":"stream","since":null}"#);
+        socket.feed(stream).await.unwrap();
+        tell(&mut socket, &prove).await;
+        let answer = hear(&mut socket).await.unwrap();
+        assert!(matches!(answer, Response::Approval(Standing::Approved { id: heard }) if heard == id));
+        assert!(matches!(hear(&mut socket).await.unwrap(), Response::History { .. }));
+      }
+
+      #[tokio::test]
+      async fn it_ends_a_connection_that_wants_nothing() {
+        let agent = Agent::start();
+        let (mut socket, offer) = greet(agent.dial().await).await;
+        assert_eq!(offer, Some(Offer::Offered));
+        let ended = timeout(2 * PATIENCE, socket.next()).await.unwrap();
+        assert!(!matches!(ended, Some(Ok(Message::Text(_)))));
+      }
+
+      #[tokio::test]
+      async fn it_refuses_a_protected_request_and_says_why() {
+        let agent = Agent::start();
+        let (key, _) = approve(&agent);
+        // Another Mako is approved and connected all the time.
+        let (_other, _) = prove_to(&agent, &key, true).await;
+        for has_stats in [true, false] {
+          let mut socket = if has_stats {
+            agent.connect().await.0
+          } else {
+            greet(agent.dial().await).await.0
+          };
+          let refused = |why| Outcome::Refused(why);
+          assert_eq!(
+            ask(&mut socket, Protected::Unknown, HARMLESS).await,
+            refused(Refused::NoProof)
+          );
+          let stranger = Key::random().unwrap();
+          let connection = exported(&socket);
+          for (purpose, connection) in [(Purpose::Connect, [0; 32]), (Purpose::Ask, connection)] {
+            let standing = prove(&mut socket, &stranger, purpose, &connection).await;
+            assert_eq!(standing, Standing::WrongProof);
+          }
+          assert_eq!(
+            ask(&mut socket, Protected::Unknown, HARMLESS).await,
+            refused(Refused::NoProof)
+          );
+          let standing = prove(&mut socket, &stranger, Purpose::Connect, &connection).await;
+          assert_eq!(standing, Standing::NotApproved);
+          assert_eq!(
+            ask(&mut socket, Protected::Unknown, HARMLESS).await,
+            refused(Refused::NotApproved)
+          );
+          // The key of the other Mako, which is approved, comes too late here.
+          let standing = prove(&mut socket, &key, Purpose::Connect, &connection).await;
+          assert_eq!(standing, Standing::SecondProof);
+          assert_eq!(
+            ask(&mut socket, Protected::Unknown, HARMLESS).await,
+            refused(Refused::NotApproved)
+          );
+        }
+      }
+
+      #[tokio::test]
+      async fn it_refuses_what_only_a_later_version_knows() {
+        let agent = Agent::start();
+        let (key, _) = approve(&agent);
+        let (mut socket, _) = prove_to(&agent, &key, true).await;
+        for request in [
+          r#"{"type":"protected","request":{"type":"dance","to":1},"ticket":7,"new":1}"#,
+          r#"{"type":"protected","request":{"type":"give_up","id":7},"ticket":7}"#,
+          r#"{"type":"protected","ticket":7}"#,
+        ] {
+          say(&mut socket, request).await;
+          loop {
+            if let Response::Outcome {
+              outcome,
+              ticket,
+            } = hear(&mut socket).await.unwrap()
+            {
+              assert_eq!((outcome, ticket), (Outcome::Refused(Refused::UnknownRequest), 7));
+              break;
+            }
+          }
+        }
+      }
+
+      #[tokio::test]
+      async fn it_takes_a_mako_off_the_list_when_that_asks() {
+        let agent = Agent::start();
+        let (key, old) = approve(&agent);
+        let (other_key, other_id) = approve(&agent);
+        let (mut stats, _) = prove_to(&agent, &key, true).await;
+        let (mut other, _) = prove_to(&agent, &other_key, true).await;
+        // The same Mako was approved again, so the first ID is an old one.
+        let new = ApprovalId::random().unwrap();
+        agent.approvals.approve(new, *key.public(), "desk").unwrap();
+        let approved = Standing::Approved {
+          id: new,
+        };
+        assert_eq!(hear_standing(&mut stats).await, approved);
+        let (mut socket, standing) = prove_to(&agent, &key, false).await;
+        assert_eq!(standing, approved);
+        for id in [old, other_id] {
+          let request = Protected::GiveUp {
+            id,
+          };
+          let not_listed = Outcome::GaveUp(GaveUp::NotListed {
+            is_saved: true,
+          });
+          assert_eq!(ask(&mut socket, request, 1).await, not_listed);
+        }
+        assert_eq!(agent.approvals.approved(key.public()), Some(new));
+        let request = Protected::GiveUp {
+          id: new,
+        };
+        let gone = Outcome::GaveUp(GaveUp::Gone {
+          not_saved: None,
+        });
+        assert_eq!(ask(&mut socket, request, 2).await, gone);
+        assert_eq!(hear_standing(&mut stats).await, Standing::NotApproved);
+        assert_eq!(agent.approvals.approved(other_key.public()), Some(other_id));
+        // The other one hears nothing of this but its stats.
+        for _ in 0..3 {
+          let message = hear(&mut other).await.unwrap();
+          assert!(!matches!(message, Response::Approval(_)), "{message:?}");
+        }
+      }
+
+      #[tokio::test]
+      async fn it_takes_a_proof_for_its_own_connection_alone() {
+        let agent = Agent::start();
+        let (key, id) = approve(&agent);
+        let (mut one, _) = greet(agent.dial().await).await;
+        let (mut two, _) = greet(agent.dial().await).await;
+        let (first, second) = (exported(&one), exported(&two));
+        assert_eq!(
+          prove(&mut one, &key, Purpose::Connect, &second).await,
+          Standing::WrongProof
+        );
+        assert_eq!(
+          prove(&mut two, &key, Purpose::Connect, &first).await,
+          Standing::WrongProof
+        );
+        // They still take their own.
+        for (socket, connection) in [(&mut one, first), (&mut two, second)] {
+          let standing = prove(socket, &key, Purpose::Connect, &connection).await;
+          assert_eq!(
+            standing,
+            Standing::Approved {
+              id
+            }
+          );
+        }
+      }
+
+      /// A program in between has a certificate of its own and passes on all that each side says.
+      #[tokio::test]
+      async fn it_takes_no_proof_from_a_program_in_between() {
+        let agent = Agent::start();
+        let (key, _) = approve(&agent);
+        let certified = rcgen::generate_simple_self_signed(vec!["mako-agent".into()]).unwrap();
+        let certificate = certified.cert.der().to_vec();
+        #[expect(deprecated, reason = "the same provider as the agent")]
+        let provider = rustls::crypto::ring::default_provider();
+        let config = ServerConfig::builder_with_provider(Arc::new(provider))
+          .with_safe_default_protocol_versions()
+          .unwrap()
+          .with_no_client_auth()
+          .with_single_cert(
+            vec![certificate.clone().into()],
+            PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der()).into(),
+          )
+          .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (real, own) = (agent.address, agent.certificate.clone());
+        tokio::spawn(async move {
+          let (stream, _) = listener.accept().await.unwrap();
+          let mut near = TlsAcceptor::from(Arc::new(config)).accept(stream).await.unwrap();
+          let mut far = secure(real, &own, rustls::DEFAULT_VERSIONS).await;
+          let _ = copy_bidirectional(&mut near, &mut far).await;
+        });
+        let (mut socket, _) = greet(dial_at(address, &certificate, rustls::DEFAULT_VERSIONS).await).await;
+        let connection = exported(&socket);
+        let standing = prove(&mut socket, &key, Purpose::Connect, &connection).await;
+        assert_eq!(standing, Standing::WrongProof);
+      }
+
+      #[tokio::test]
+      async fn it_takes_no_proof_over_an_older_tls_and_still_sends_stats() {
+        let agent = Agent::start();
+        let (key, _) = approve(&agent);
+        let socket = dial_at(agent.address, &agent.certificate, &[&rustls::version::TLS12]).await;
+        let (mut socket, _) = greet(socket).await;
+        let connection = exported(&socket);
+        let standing = prove(&mut socket, &key, Purpose::Connect, &connection).await;
+        assert_eq!(standing, Standing::OldTls);
+        say(&mut socket, r#"{"type":"stream","since":null}"#).await;
+        hear_snapshot(&mut socket).await;
+      }
+
+      #[tokio::test]
+      async fn it_tells_an_open_connection_of_each_change() {
+        let agent = Agent::start();
+        let (key, id) = approve(&agent);
+        for has_stats in [true, false] {
+          let (mut socket, standing) = prove_to(&agent, &key, has_stats).await;
+          let id = agent.approvals.approved(key.public()).unwrap_or(id);
+          assert_eq!(
+            standing,
+            Standing::Approved {
+              id
+            }
+          );
+          assert_eq!(ask(&mut socket, Protected::Unknown, HARMLESS).await, Outcome::Done);
+          agent.approvals.take_back(id).unwrap();
+          assert_eq!(
+            ask(&mut socket, Protected::Unknown, HARMLESS).await,
+            Outcome::Refused(Refused::NotApproved)
+          );
+          let id = ApprovalId::random().unwrap();
+          agent.approvals.approve(id, *key.public(), "desk").unwrap();
+          let approved = timeout(PATIENCE, async {
+            while hear_standing(&mut socket).await
+              != (Standing::Approved {
+                id,
+              })
+            {}
+          });
+          approved.await.unwrap();
+          assert_eq!(ask(&mut socket, Protected::Unknown, HARMLESS).await, Outcome::Done);
+        }
+      }
     }
 
     /// The answers as Mako 26.12.1 reads them. These stay as they are when the types in `mako-model` change.
@@ -813,6 +1250,57 @@ mod tests {
       }
     }
 
+    /// The answers as Mako 26.12.2 reads them. Its snapshots and readings are those of 26.12.1.
+    #[expect(dead_code, reason = "the tests read their shape alone")]
+    mod second_release {
+      use serde::Deserialize;
+
+      use super::first_release::{Reading, Snapshot};
+
+      #[derive(Debug, Deserialize)]
+      #[serde(rename_all = "snake_case", tag = "type")]
+      pub enum Response {
+        History {
+          readings: Vec<Reading>,
+        },
+        Refused,
+        Snapshot {
+          snapshot: Box<Snapshot>,
+        },
+        Update(Update),
+        Welcome {
+          interval_ms: u64,
+          now: i64,
+          #[serde(default)]
+          orders: Option<UpdateOrders>,
+          version: String,
+        },
+      }
+
+      #[derive(Debug, Deserialize)]
+      pub struct Update {
+        attempt: u64,
+        state: UpdateState,
+      }
+
+      #[derive(Debug, Deserialize)]
+      #[serde(rename_all = "snake_case")]
+      pub enum UpdateOrders {
+        Accepted,
+        Impossible,
+        Off,
+      }
+
+      #[derive(Debug, Deserialize)]
+      #[serde(rename_all = "snake_case")]
+      pub enum UpdateState {
+        Failed(String),
+        Idle,
+        Installing,
+        Newest,
+      }
+    }
+
     #[tokio::test]
     async fn it_fills_the_gap_and_then_pushes_snapshots() {
       let agent = Agent::start();
@@ -860,6 +1348,31 @@ mod tests {
       // The one that it gets at once is from before it came.
       let newest = hear_snapshot(&mut fast).await;
       assert!(first.at() < newest.at());
+    }
+
+    #[tokio::test]
+    async fn it_keeps_older_makos_connected_while_an_approval_changes() {
+      let agent = Agent::start();
+      let mut first = agent.dial().await;
+      say(&mut first, r#"{"type":"hello","secret":""}"#).await;
+      say(&mut first, r#"{"type":"stream","since":null}"#).await;
+      let mut second = agent.dial().await;
+      say(&mut second, r#"{"type":"hello","secret":""}"#).await;
+      say(&mut second, r#"{"type":"stream","since":null,"updates":true}"#).await;
+      let key = *mako_model::Key::random().unwrap().public();
+      for _ in 0..3 {
+        let id = mako_model::ApprovalId::random().unwrap();
+        agent.approvals.approve(id, key, "desk").unwrap();
+        while !matches!(
+          hear(&mut first).await.unwrap(),
+          first_release::Response::Snapshot { .. }
+        ) {}
+        while !matches!(
+          hear(&mut second).await.unwrap(),
+          second_release::Response::Snapshot { .. }
+        ) {}
+        agent.approvals.take_back(id).unwrap();
+      }
     }
 
     #[tokio::test]

@@ -18,7 +18,10 @@ pub use cause::Cause;
 pub use entry::{Entry, EntryKind, Line, Sign};
 pub use inventory::{Container, Disk, Facts, Inventory, Look, Package, Part, Port, Protocol, Reach, Source, size};
 pub use metric::Metric;
-pub use protocol::{Request, Response, Update, UpdateOrders, UpdateState};
+pub use protocol::{
+  CONNECTION_LABEL, GaveUp, Offer, Outcome, Protected, Refused, Request, Response, Standing, Update, UpdateOrders,
+  UpdateState,
+};
 pub use reading::{Averager, Reading};
 pub use secret::Secret;
 pub use snapshot::{App, AppState, CacheType, DiskUse, Gpu, Interface, Memory, Process, Snapshot, Tasks, Volume};

@@ -1,4 +1,4 @@
-#[cfg_attr(not(test), expect(dead_code, reason = "no command and no message uses the list yet"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "nothing adds to the list yet"))]
 mod approvals;
 #[cfg_attr(not(test), expect(dead_code, reason = "no command asks anything yet"))]
 mod control;
@@ -10,6 +10,7 @@ mod ring_buffer;
 mod sampler;
 mod server;
 mod update;
+mod visitor;
 
 use std::{
   net::{IpAddr, Ipv6Addr, SocketAddr},
@@ -130,7 +131,7 @@ async fn run(cli: Cli) -> Result<Option<PathBuf>, Error> {
       });
       let updater = updater.filter(Updater::can_install);
       let update = update::watch(updater, &orders);
-      server::serve(listener, &identity, &samples, &orders, update)
+      server::serve(listener, &identity, &samples, &orders, &approvals, update)
         .await
         .map(Some)
     }

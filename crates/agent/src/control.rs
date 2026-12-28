@@ -569,14 +569,17 @@ mod tests {
       #[tokio::test]
       async fn it_answers_while_strangers_hold_every_connection_of_the_agent() {
         let lab = Lab::new();
-        let _agent = lab.start().await;
+        let approvals = Approvals::open(folder::hold(&lab.state));
+        let control = Control::open(&lab.state).await.unwrap();
+        tokio::spawn(control.serve(approvals.clone()));
         let listener = server::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = listener.local_addr().unwrap();
         let identity = Identity::load(&lab.state).unwrap();
         let samples = sampler::start(&lab.state).unwrap();
         tokio::spawn(async move {
           let orders = Orders::new(UpdateOrders::Off);
-          server::serve(listener, &identity, &samples, &orders, std::future::pending::<()>()).await
+          let end = std::future::pending::<()>();
+          server::serve(listener, &identity, &samples, &orders, &approvals, end).await
         });
         let mut strangers = Vec::new();
         for _ in 0..40 {
