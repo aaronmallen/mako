@@ -119,8 +119,9 @@ pub async fn run(
         reporter.send(Event::Snapshot(Box::new(snapshot.with_at(at))));
       }
       Response::Update(update) => reporter.send(Event::Update(update)),
-      // An agent sends these only to a Mako that proved its key, and this one does not yet.
+      // An agent sends these only to a Mako that asked for them, and this one does not yet.
       Response::Approval(_)
+      | Response::Asking(_)
       | Response::Outcome {
         ..
       } => {}

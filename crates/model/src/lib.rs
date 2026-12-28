@@ -19,8 +19,8 @@ pub use entry::{Entry, EntryKind, Line, Sign};
 pub use inventory::{Container, Disk, Facts, Inventory, Look, Package, Part, Port, Protocol, Reach, Source, size};
 pub use metric::Metric;
 pub use protocol::{
-  CONNECTION_LABEL, GaveUp, Offer, Outcome, Protected, Refused, Request, Response, Standing, Update, UpdateOrders,
-  UpdateState,
+  Asking, CONNECTION_LABEL, Ending, GaveUp, Offer, Outcome, Protected, Refused, Request, Response, Standing, Update,
+  UpdateOrders, UpdateState,
 };
 pub use reading::{Averager, Reading};
 pub use secret::Secret;

@@ -1,9 +1,46 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{ApprovalId, Bytes, PublicKey, Reading, Snapshot};
+use crate::{ApprovalId, Bytes, Introduction, PublicKey, Reading, Snapshot};
 
 /// What Mako and an agent export from TLS 1.3 for a proof, as RFC 9266 names it. No other connection has the same bytes.
 pub const CONNECTION_LABEL: &[u8] = b"EXPORTER-Channel-Binding";
+
+/// What an agent says to a Mako that asks for approval.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "step")]
+pub enum Asking {
+  /// The answer to the hash. Only now may the Mako say what the hash fixed.
+  Answered {
+    /// The ID that the approval will have.
+    id: ApprovalId,
+    random: Bytes<32>,
+  },
+  Ended(Ending),
+  /// Both sides can work out the code now, and the request waits for a person at the host.
+  Waits {
+    seconds: u64,
+  },
+}
+
+/// How a request for approval ended.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "ending")]
+pub enum Ending {
+  /// Somebody at the host confirmed the code, and the approval is saved.
+  Confirmed,
+  /// The Mako left out a step, or sent something that does not fit what it sent before.
+  Malformed,
+  /// Somebody confirmed the code, but the agent could not save that, so nobody is approved.
+  NotSaved { reason: String },
+  /// Nobody answered in time.
+  RanOut,
+  /// Somebody at the host said no.
+  Refused,
+  /// The agent is about to restart for an update.
+  Restarting,
+  /// This agent offers no approval now.
+  Unavailable,
+}
 
 /// How giving up an approval went.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -70,10 +107,18 @@ pub enum Refused {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum Request {
+  /// Begins to ask for approval, with the hash that `Introduction::commitment` gives.
+  Ask { commitment: Bytes<32> },
   Hello {
     /// The secret that an agent at 26.12.1 asks for. Later ones let anyone in who can reach them.
     #[serde(default)]
     secret: String,
+  },
+  /// Says what the hash in `Ask` fixed, with a proof that `Purpose::Ask` made for this connection. A Mako sends it only
+  /// after it got the number of the agent.
+  Introduce {
+    introduction: Introduction,
+    proof: Bytes<64>,
   },
   /// Asks for something that only an approved Mako may have. The answer has the same ticket.
   Protected { request: Protected, ticket: u64 },
@@ -99,6 +144,8 @@ pub enum Request {
 pub enum Response {
   /// Whether this Mako is approved. It answers a proof, and comes again with each change after that.
   Approval(Standing),
+  /// How a request for approval goes on. Only a Mako that asks gets it.
+  Asking(Asking),
   History {
     readings: Vec<Reading>,
   },

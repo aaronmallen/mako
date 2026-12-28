@@ -54,6 +54,17 @@ the Mako when its approval ends. So far there is one protected request: a Mako g
 
 Every Mako, approved or not, still gets stats and can order an update.
 
+## How a Mako asks for approval
+
+Anyone who can reach the port can ask, and asking approves nobody. `Asker` takes one request for each connection:
+
+- The Mako sends a hash that fixes its number, key and name. The agent answers with a number of its own and an ID.
+- The Mako then says what it fixed, with a proof of its key for this connection. Both sides work out the code from this
+  and the certificate that they see. A program in between has another certificate, so the two codes differ.
+- The request waits ten minutes for a person at the host, or until its connection ends.
+
+`Requests::confirm` takes an ID and never a code, and saves the approval before the Mako hears of it.
+
 ## How a command reaches the agent
 
 A command on the host talks to the agent through a port that only this computer can reach. The agent takes a free one at
@@ -77,6 +88,7 @@ If the agent cannot open that port, it sends stats and offers no approval.
 | `main.rs`        | The command line                                           |
 | `rights.rs`      | Who may use a file, on Unix and on Windows                 |
 | `sampler.rs`     | The thread that reads the host                             |
+| `requests.rs`    | The Makos that ask for approval and wait for an answer     |
 | `ring_buffer.rs` | The last seven days                                        |
 | `server.rs`      | The connections                                            |
 | `update.rs`      | The order to update                                        |

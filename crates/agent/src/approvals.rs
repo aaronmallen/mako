@@ -247,7 +247,7 @@ fn write(folder: &Path, approvals: &[Approval]) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
   use std::io::Write;
 
   use mako_model::Key;
@@ -256,7 +256,7 @@ mod tests {
   use crate::{identity::Identity, rights::share};
 
   /// Something in the way of the list, until it goes.
-  struct Block {
+  pub struct Block {
     file: std::path::PathBuf,
     kept: std::path::PathBuf,
   }
@@ -269,17 +269,17 @@ mod tests {
   }
 
   /// A state folder that an agent has used before.
-  struct Lab(tempfile::TempDir);
+  pub struct Lab(tempfile::TempDir);
 
   impl Lab {
-    fn new() -> Self {
+    pub fn new() -> Self {
       let lab = Self(tempfile::tempdir().unwrap());
       Identity::load(lab.0.path()).unwrap();
       lab
     }
 
     /// Lets no list be saved until the returned value goes.
-    fn block(&self) -> Block {
+    pub fn block(&self) -> Block {
       let file = self.0.path().join(FILE);
       let kept = file.with_extension("kept");
       let _ = std::fs::rename(&file, &kept);
@@ -290,7 +290,7 @@ mod tests {
       }
     }
 
-    fn start(&self) -> Approvals {
+    pub fn start(&self) -> Approvals {
       Approvals::open(folder::hold(self.0.path()))
     }
 

@@ -328,7 +328,7 @@ mod tests {
   use mako_model::UpdateOrders;
 
   use super::*;
-  use crate::{identity::Identity, rights::share, sampler, server, update::Orders};
+  use crate::{identity::Identity, requests::Requests, rights::share, sampler, server, update::Orders};
 
   /// A state folder with a long path, a space and letters outside ASCII.
   struct Lab {
@@ -575,11 +575,12 @@ mod tests {
         let listener = server::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = listener.local_addr().unwrap();
         let identity = Identity::load(&lab.state).unwrap();
+        let requests = Requests::new(&approvals, mako_model::fingerprint(&identity.certificate));
         let samples = sampler::start(&lab.state).unwrap();
         tokio::spawn(async move {
           let orders = Orders::new(UpdateOrders::Off);
           let end = std::future::pending::<()>();
-          server::serve(listener, &identity, &samples, &orders, &approvals, end).await
+          server::serve(listener, &identity, &samples, &orders, &requests, end).await
         });
         let mut strangers = Vec::new();
         for _ in 0..40 {

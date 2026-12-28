@@ -5,6 +5,8 @@ mod control;
 mod error;
 mod folder;
 mod identity;
+#[cfg_attr(not(test), expect(dead_code, reason = "no command answers a request yet"))]
+mod requests;
 mod rights;
 mod ring_buffer;
 mod sampler;
@@ -26,6 +28,7 @@ use error::Error;
 use identity::Identity;
 use mako_model::UpdateOrders;
 use mako_updater::Updater;
+use requests::Requests;
 use update::Orders;
 
 /// Serves this host's stats to Mako.
@@ -122,6 +125,7 @@ async fn run(cli: Cli) -> Result<Option<PathBuf>, Error> {
       if let Some(refusal) = approvals.refusal() {
         eprintln!("mako-agent: offering no approval: {refusal}");
       }
+      let requests = Requests::new(&approvals, mako_model::fingerprint(&identity.certificate));
       let samples = sampler::start(&folder)?;
       let updater = (!no_update).then(Updater::agent);
       let orders = Orders::new(match &updater {
@@ -131,7 +135,7 @@ async fn run(cli: Cli) -> Result<Option<PathBuf>, Error> {
       });
       let updater = updater.filter(Updater::can_install);
       let update = update::watch(updater, &orders);
-      server::serve(listener, &identity, &samples, &orders, &approvals, update)
+      server::serve(listener, &identity, &samples, &orders, &requests, update)
         .await
         .map(Some)
     }
