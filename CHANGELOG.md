@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 - `mako-agent approve` shows the Makos that ask an agent for approval, each with a code to compare, and approves the one
   you confirm. No other way approves one.
+- The install command says how to approve a Mako, with the folder and the program of your agent.
 - `mako-agent approvals` lists the Makos that an agent approved, and `mako-agent revoke <ID>` takes one back at once.
   Both also work while no agent runs.
 - Servers shows whether each agent approved this Mako. When an approval is lost, Servers and the page of the host say

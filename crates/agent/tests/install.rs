@@ -14,9 +14,9 @@ use std::{
 };
 
 use mako_config::{Host, Keyring, SourceType};
-use mako_model::{Target, UpdateOrders};
+use mako_model::{Key, Target, UpdateOrders};
 use mako_monitor::Monitor;
-use mako_sources::{Event, Source};
+use mako_sources::{ApprovalRequest, Cancel, Event, Source};
 use pretty_assertions::assert_eq;
 use zeroize::Zeroizing;
 
@@ -131,6 +131,17 @@ impl Lab {
     self.path("home/.local/bin/mako-agent")
   }
 
+  /// Asks the agent for approval as Mako does, and gives what this command says to the code that it got.
+  fn approve(&self, command: &str) -> String {
+    let target = Target::new("box", &self.variables["MAKO_AGENT_LISTEN"], SourceType::Agent);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (key, cancel) = (Key::random().unwrap(), Cancel::default());
+    let request = runtime
+      .block_on(ApprovalRequest::start(&target, &key, "desk", &cancel))
+      .unwrap();
+    self.paste(&format!("{command} {}", request.code))
+  }
+
   fn assert_untouched(&self) {
     assert_eq!(fs::read_dir(self.path("home")).unwrap().count(), 0);
   }
@@ -195,6 +206,15 @@ impl Lab {
     agent.kill().unwrap();
     agent.wait().unwrap();
     orders
+  }
+
+  /// Runs a line in a shell of this user that knows nothing of the install.
+  fn paste(&self, line: &str) -> String {
+    let mut shell = self.shell("/bin/sh");
+    for name in self.variables.keys().filter(|name| name.starts_with("MAKO_")) {
+      shell.env_remove(name);
+    }
+    text(&shell.arg("-c").arg(line).output().unwrap())
   }
 
   fn path(&self, name: &str) -> PathBuf {
@@ -313,6 +333,12 @@ impl Keyring for NoKeyring {
   }
 }
 
+/// The command that the script names for approving a Mako.
+fn approve_command(said: &str) -> Option<&str> {
+  let (_, rest) = said.split_once("To approve one, run:\n")?;
+  rest.lines().next().map(str::trim)
+}
+
 fn text(output: &Output) -> String {
   let both = [&output.stdout[..], &output.stderr[..]].concat();
   String::from_utf8(both).unwrap()
@@ -390,6 +416,41 @@ fn it_gives_a_command_that_keeps_the_settings() {
 }
 
 #[test]
+fn it_keeps_the_approvals_for_the_next_run() {
+  for system in ["Darwin", "Linux"] {
+    let mut lab = Lab::new(system);
+    let state = lab.path("own 'state' folder");
+    lab.variables.insert("MAKO_AGENT_STATE", state.display().to_string());
+    let (is_installed, said) = lab.install(&[]);
+    assert!(is_installed, "{said}");
+    let (program, state) = (lab.agent(), state.display().to_string());
+    let command = format!("\"{}\" approve --state \"{state}\"", program.display());
+    assert_eq!(approve_command(&said), Some(command.as_str()));
+    let approved = lab.approve(&command);
+    assert!(approved.starts_with("Approved."), "{approved}");
+
+    for version in [VERSION, "99.1.1"] {
+      lab.release_as(version, AGENT.as_ref());
+      lab.variables.insert("MAKO_AGENT_VERSION", version.into());
+      let (is_installed, said) = lab.install(&[]);
+      assert!(is_installed, "{said}");
+      let list = lab.paste(&command.replace(" approve ", " approvals "));
+      assert!(list.starts_with("1 Mako is approved on this agent."), "{list}");
+    }
+    let (_, said) = lab.install(&["--uninstall"]);
+    assert!(
+      said.contains("its approvals and the changes it found are still in"),
+      "{said}"
+    );
+    assert!(
+      said.ends_with("An agent installed there again knows the same Makos.\n"),
+      "{said}"
+    );
+    assert!(Path::new(&state).join("approvals.json").exists());
+  }
+}
+
+#[test]
 fn it_runs_nothing_of_a_script_that_breaks_off() {
   let lab = Lab::new("Linux");
   let script = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../site/install")).unwrap();
@@ -403,6 +464,42 @@ fn it_runs_nothing_of_a_script_that_breaks_off() {
 }
 
 #[test]
+fn it_says_how_to_approve_a_mako() {
+  for system in ["Darwin", "Linux"] {
+    let mut lab = Lab::new(system);
+    let (_, said) = lab.install(&[]);
+    // The program is not on the path.
+    let command = format!("\"{}\" approve", lab.agent().display());
+    let words = format!(
+      "A Mako can ask this agent for approval later, for features that change this host. To approve one, run:\n  \
+       {command}\nNothing needs that now.\nAnyone who can reach port"
+    );
+    assert!(said.contains(&words), "{said}");
+    // The agent here is built for this system, so it has a default of its own when the script plays the other one.
+    if cfg!(target_os = "macos") == (system == "Darwin") {
+      let approved = lab.approve(&command);
+      assert!(approved.starts_with("Approved."), "{approved}");
+    }
+    let path = std::env::var("PATH").unwrap();
+    let bin = lab.path("bin").display().to_string();
+    let programs = lab.path("home/.local/bin").display().to_string();
+    lab.variables.insert("PATH", format!("{bin}:{programs}:{path}"));
+    let (_, said) = lab.install(&[]);
+    assert_eq!(approve_command(&said), Some("mako-agent approve"));
+
+    // A release that cannot do it.
+    lab.stand_in(
+      "old",
+      &format!("case \"$1\" in approve) exit 2 ;; esac; exec \"{AGENT}\" \"$@\""),
+    );
+    lab.release_as("26.12.2", &lab.path("bin/old"));
+    lab.variables.insert("MAKO_AGENT_VERSION", "26.12.2".into());
+    let (is_installed, said) = lab.install(&[]);
+    assert!(is_installed && !said.contains("approv"), "{said}");
+  }
+}
+
+#[test]
 fn it_says_how_to_start_the_agent_with_no_systemd() {
   let lab = Lab::new("Linux");
   fs::write(lab.path("no-systemd"), "").unwrap();
@@ -411,6 +508,8 @@ fn it_says_how_to_start_the_agent_with_no_systemd() {
     is_installed && said.contains("This is not a service") && !said.contains("runs now"),
     "{said}"
   );
+  let words = "Once the agent runs, a Mako can ask it for approval later, for features that change this host.";
+  assert!(said.contains(words), "{said}");
   assert!(lab.agent().exists() && !lab.service().exists());
 }
 
@@ -441,7 +540,7 @@ fn it_says_what_others_can_do_with_the_agent() {
     }
     let (is_installed, said) = lab.install(&[]);
     assert!(is_installed, "{said}");
-    let (_, last) = said.split_once("  squid\n").unwrap();
+    let (_, last) = said.split_once("Nothing needs that now.\n").unwrap();
     last.replace(&lab.path("").display().to_string(), "")
   };
   let all = "the stats, hardware, software, containers and open ports of this host";
@@ -552,6 +651,7 @@ fn it_shows_the_log_of_an_agent_that_does_not_start() {
     !is_installed && said.contains("in use") && said.contains("did not start"),
     "{said}"
   );
+  assert!(!said.contains("approv"), "{said}");
 }
 
 /// A service or a script that was made for 26.12.1 can hold any of these.

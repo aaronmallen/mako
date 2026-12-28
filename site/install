@@ -8,8 +8,8 @@
 # four for the next run:
 #
 #   MAKO_AGENT_VERSION       the release to install, such as 26.12.1, in place of the newest
-#   MAKO_AGENT_STATE         the folder for the certificate, the last seven days of readings and every change to this
-#                            host that the agent found
+#   MAKO_AGENT_STATE         the folder for the certificate, the last seven days of readings, every change to this host
+#                            that the agent found and the Makos that the agent approved
 #   MAKO_AGENT_LISTEN        the address and port to listen on, such as 192.0.2.10:7332
 #   MAKO_AGENT_NO_INVENTORY  true to keep the hardware, software, containers and open ports of this host from Mako, false
 #                            to share them again
@@ -100,7 +100,7 @@
       say "" "This is not a service, since this user has no systemd. Start the agent by hand:" \
         "  $(manual_command)"
       say_firewall
-      say_next
+      say_next "Once the agent runs, a Mako can ask it for approval later"
       return
     fi
     wait_for_agent
@@ -111,7 +111,7 @@
       keep_after_logout
       say_firewall
     fi
-    say_next
+    say_next "A Mako can ask this agent for approval later"
   }
 
   uninstall() {
@@ -132,7 +132,8 @@
       systemctl --user daemon-reload
     fi
     say "Removed mako-agent." \
-      "Its certificate, its readings and the changes it found are still in $state"
+      "Its certificate, its readings, its approvals and the changes it found are still in $state" \
+      "An agent installed there again knows the same Makos."
   }
 
   install_launch_agent() {
@@ -287,6 +288,12 @@ UNIT
     esac
     say "" "Next, in Mako: open Servers, choose + Add host and Agent, and type the address of this host, such as" \
       "  $address"
+    # Older versions cannot approve a Mako.
+    if "$program" approve --help >/dev/null 2>&1; then
+      say "$1, for features that change this host. To approve one, run:" \
+        "  $(approve_command)" \
+        "Nothing needs that now."
+    fi
     # Later versions have no token.
     if [ "$version" = 26.12.1 ]; then
       say "Mako also asks for a token. To see it, run:" \
@@ -303,6 +310,14 @@ UNIT
   manual_command() {
     each_setting '%s="%s" '
     printf '"%s"\n' "$program"
+  }
+
+  # The shell and the agent have to mean the same program and the same folder.
+  approve_command() {
+    command="mako-agent approve"
+    [ "$(command -v mako-agent 2>/dev/null)" = "$program" ] || command="\"$program\" approve"
+    [ "$state" = "$(default_state)/mako-agent" ] || command="$command --state \"$state\""
+    printf '%s\n' "$command"
   }
 
   port() {
