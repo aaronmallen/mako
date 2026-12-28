@@ -30,6 +30,18 @@ run() {
   printf '%s\n' "$complaint" | head -n 3 | cut -c 1-300 | sed 's/^/!/'
 }
 
+# Fails while a package manager holds one of these lock files. Another user cannot open them, but Linux lists every lock
+# with the number of its file.
+unlocked() {
+  for lock in "$@"; do
+    number=$(stat -c %i "$lock" 2>/dev/null) || continue
+    if grep -q ":$number " /proc/locks 2>/dev/null; then
+      echo 'a package manager is at work' >&2
+      return 1
+    fi
+  done
+}
+
 linux_addresses() {
   if has ip; then ip -o addr show; elif has ifconfig; then ifconfig; fi
 }
@@ -85,6 +97,78 @@ linux_route() {
   if has ip; then ip route show default; elif has route; then route -n; fi
 }
 
+# apt keeps a list of the packages that nobody asked for by name. Asking apt itself would write its cache as root.
+linux_apt() {
+  unlocked /var/lib/dpkg/lock /var/lib/dpkg/lock-frontend || return
+  if dpkg-query -W -f '${db:Status-Abbrev}\n' | grep -q '^.[HU]'; then
+    echo 'an update of dpkg stopped half way' >&2
+    return 1
+  fi
+  echo "native|$(dpkg --print-architecture)"
+  dpkg-query -W -f '${db:Status-Abbrev}|${Package}|${Architecture}|${Version}\n' || return
+  if has apt-get; then
+    echo marked
+    [ ! -r /var/lib/apt/extended_states ] || awk '
+      /^Package:/ { name = $2 }
+      /^Architecture:/ { arch = $2 }
+      /^Auto-Installed: 1/ { print "auto|" name "|" arch }
+    ' /var/lib/apt/extended_states || return
+  fi
+  unlocked /var/lib/dpkg/lock /var/lib/dpkg/lock-frontend
+}
+
+linux_apk() {
+  database=/lib/apk/db
+  [ -r "$database/installed" ] || database=/usr/lib/apk/db
+  unlocked "$database/lock" || return
+  grep '^[PV]:' "$database/installed" || return
+  sed 's/^/world /' /etc/apk/world || return
+  unlocked "$database/lock"
+}
+
+linux_flatpak() {
+  flatpak list --app --columns=name,version,branch | sed 's/^/app|/' &&
+    flatpak list --runtime --columns=name,version,branch | sed 's/^/runtime|/'
+}
+
+linux_pacman() {
+  database=$(pacman-conf DBPath 2>/dev/null || echo /var/lib/pacman/)
+  if [ -e "$database/db.lck" ]; then
+    echo 'a package manager is at work' >&2
+    return 1
+  fi
+  pacman -Q || return
+  pacman -Qqe | sed 's/^/chosen /'
+}
+
+# dnf says who asked for a package in a file, and an older one in a database. Asking dnf itself would write its log.
+linux_rpm() {
+  unlocked /var/lib/rpm/.rpm.lock /usr/lib/sysimage/rpm/.rpm.lock || return
+  echo "native|$(uname -m)"
+  rpm -qa --qf '%{NAME}|%{ARCH}|%{VERSION}-%{RELEASE}\n' || return
+  if [ -r /usr/lib/sysimage/libdnf5/packages.toml ]; then
+    echo dnf
+    sed -n 's/^"\(.*\)" = {reason = "\(.*\)"}$/reason|\1|\2/p' /usr/lib/sysimage/libdnf5/packages.toml || return
+  elif [ -r /var/lib/dnf/history.sqlite ]; then
+    python=/usr/libexec/platform-python
+    [ -x "$python" ] || python=python3
+    echo dnf
+    "$python" -c '
+import sqlite3
+def read(options):
+    history = sqlite3.connect("file:/var/lib/dnf/history.sqlite?" + options, uri=True)
+    return history.execute("SELECT name, arch, reason FROM trans_item JOIN rpm USING (item_id) ORDER BY id").fetchall()
+try:
+    rows = read("mode=ro")
+except sqlite3.OperationalError:
+    rows = read("mode=ro&immutable=1")
+for name, arch, reason in rows:
+    print("reason|%s.%s|%s" % (name, arch, reason))
+' || return
+  fi
+  unlocked /var/lib/rpm/.rpm.lock /usr/lib/sysimage/rpm/.rpm.lock
+}
+
 linux() {
   if [ -r /etc/os-release ]; then run system cat /etc/os-release; else run system uname -s; fi
   run kernel uname -r
@@ -95,6 +179,12 @@ linux() {
   run gpus linux_gpus
   run addresses linux_addresses
   run route linux_route
+  [ ! -s /var/lib/dpkg/status ] || run apt linux_apt
+  if [ -r /lib/apk/db/installed ] || [ -r /usr/lib/apk/db/installed ]; then run apk linux_apk; fi
+  ! has flatpak || run flatpak linux_flatpak
+  ! has pacman || run pacman linux_pacman
+  ! has rpm || run rpm linux_rpm
+  ! has snap || run snap snap list
 }
 
 darwin_computer() { system_profiler SPHardwareDataType | grep -E '^ *Model (Name|Identifier):'; }

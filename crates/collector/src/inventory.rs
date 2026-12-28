@@ -1,4 +1,5 @@
 mod facts;
+mod software;
 
 use std::{
   collections::HashMap,
@@ -134,7 +135,11 @@ enum System {
 /// Reads what `SCRIPT` printed.
 pub fn parse(text: &str) -> Result<Inventory, Error> {
   let frame = Frame::parse(text)?;
-  Ok(Inventory::default().with_facts(facts::parse(&frame)))
+  Ok(
+    Inventory::default()
+      .with_facts(facts::parse(&frame))
+      .with_software(software::parse(&frame)),
+  )
 }
 
 /// Looks at the computer this runs on. It takes some seconds, so call it from a thread of its own.
