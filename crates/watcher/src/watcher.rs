@@ -1,8 +1,8 @@
 use std::cmp::Reverse;
 
 use mako_model::{
-  ChangeId, ChangeResult, Edit, EditRefusal, Fate, Instruction, Item, ItemId, Pings, PlaceId, Saved, Setup, Unusable,
-  WatchedHealth, WatchedHost, WatcherId, WatcherReport, Watching,
+  AlertId, ChangeId, ChangeResult, Edit, EditRefusal, Fate, Instruction, Item, ItemId, Pings, PlaceId, Saved, Setup,
+  TestAnswer, Unusable, WatchedHealth, WatchedHost, WatcherId, WatcherReport, Watching,
 };
 
 use crate::{
@@ -162,6 +162,25 @@ impl Watcher {
     note_alerts(&mut self.contents, &self.alerts);
     self.store.keep(now.steady, &self.contents);
     jobs
+  }
+
+  /// Asks for a test of a destination, which `step` gives out before all else. It gives the ID for `test_answer`, or
+  /// nothing if there is no such destination.
+  pub fn test(&mut self, now: Now, destination: ItemId) -> Option<AlertId> {
+    self.contents.deliveries.test(now, destination)
+  }
+
+  /// What came of a test, or nothing while it is under way.
+  pub fn test_answer(&self, now: Now, destination: ItemId, test: AlertId) -> Option<TestAnswer> {
+    let deliveries = &self.contents.deliveries;
+    let result = deliveries.test_result(test)?;
+    let has_open_test = deliveries
+      .statuses(now)
+      .any(|status| status.destination == destination && status.may_have_open_test);
+    Some(TestAnswer::Tested {
+      may_stay_open: has_open_test && !self.can_write(),
+      result,
+    })
   }
 
   /// Takes a notice away for every Mako. One that is gone already is no fault.
@@ -701,6 +720,44 @@ mod tests {
         lab.run(1, ARRIVED);
       }
       assert_eq!(lab.writes(), writes);
+    }
+  }
+
+  mod test {
+    use mako_model::{Region, TestResult};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_works_while_the_file_cannot_be_written_and_says_what_can_stay_open() {
+      let mut lab = Lab::new(&[]);
+      let service = Service::PagerDuty {
+        key: Some(Secret::new("0".repeat(32))),
+        region: Region::Us,
+      };
+      let pager = Edit::Destination(ItemEdit::Add(Destination::new("Pager", service)));
+      let pager = lab.watcher.try_edit(lab.now, pager).unwrap().item;
+      for (destination, is_full, may_stay_open) in
+        [(pager, false, false), (pager, true, true), (lab.place, true, false)]
+      {
+        lab.disk.0.lock().unwrap().is_full = is_full;
+        // Long enough for another test and for another try to save.
+        lab.now.steady += Duration::from_secs(61);
+        let test = lab.watcher.test(lab.now, destination).unwrap();
+        let jobs = lab.watcher.step(lab.now);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(lab.watcher.test_answer(lab.now, destination, test), None);
+        lab.watcher.done(lab.now, jobs[0].place, ARRIVED);
+        let expected = TestAnswer::Tested {
+          may_stay_open,
+          result: TestResult::Arrived(200),
+        };
+        assert_eq!(lab.watcher.test_answer(lab.now, destination, test), Some(expected));
+        for job in lab.watcher.step(lab.now) {
+          lab.watcher.done(lab.now, job.place, ARRIVED);
+        }
+      }
     }
   }
 }

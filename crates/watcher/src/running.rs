@@ -10,7 +10,8 @@ use std::{
 };
 
 use mako_model::{
-  ChangeId, ChangeResult, Fate, Instruction, Item, Pings, PlaceId, Secret, Setup, WatchedHost, WatcherReport,
+  AlertId, ChangeId, ChangeResult, Fate, Instruction, Item, ItemId, Pings, PlaceId, Secret, Setup, TestAnswer,
+  WatchedHost, WatcherReport,
 };
 use mako_updater::Updater;
 use tokio::{
@@ -80,6 +81,18 @@ impl Handle {
   /// Watches these hosts from now on, the hosts of Mako.
   pub fn set_hosts(&self, hosts: Vec<Item<WatchedHost>>) {
     let _ = self.orders.send(Order::Hosts(hosts));
+  }
+
+  /// Asks for a test of a destination, which goes on also when nobody waits for its result. The watcher looks at `may_ask`
+  /// before the test goes out. If that says no, none does and there is no result.
+  pub fn test(&self, destination: ItemId, may_ask: MayAsk) -> impl Future<Output = Option<TestAnswer>> + use<> {
+    let (answer, result) = oneshot::channel();
+    let _ = self.orders.send(Order::Test {
+      answer,
+      destination,
+      may_ask,
+    });
+    async { result.await.unwrap_or(Some(TestAnswer::NotRunning)) }
   }
 }
 
@@ -180,6 +193,11 @@ enum Order {
   /// Somebody new wants to hear how the watcher does.
   Report,
   Stop,
+  Test {
+    answer: oneshot::Sender<Option<TestAnswer>>,
+    destination: ItemId,
+    may_ask: MayAsk,
+  },
 }
 
 /// Whether two reports say the same, apart from when they say it.
@@ -226,6 +244,8 @@ async fn work(
     pending::<()>().await;
   });
   let mut sends: JoinSet<(PlaceId, Outcome)> = JoinSet::new();
+  // The tests that are under way, and who waits for each. Two Makos can wait for one test.
+  let mut tests: Vec<(ItemId, AlertId, oneshot::Sender<Option<TestAnswer>>)> = Vec::new();
   let mut seconds = interval(SECOND);
   seconds.set_missed_tick_behavior(MissedTickBehavior::Delay);
   loop {
@@ -274,6 +294,18 @@ async fn work(
           reports.send_replace(Arc::new(report));
           false
         }
+        Some(Order::Test { answer, destination, may_ask }) => {
+          match may_ask().then(|| watcher.test(clock.now(), destination)) {
+            Some(Some(test)) => tests.push((destination, test, answer)),
+            Some(None) => {
+              let _ = answer.send(Some(TestAnswer::NoDestination));
+            }
+            None => {
+              let _ = answer.send(None);
+            }
+          }
+          true
+        }
         Some(Order::Stop) | None => break,
       },
     };
@@ -285,6 +317,14 @@ async fn work(
       sends.spawn(async move { (job.place, job.send(&caller, mako_model::now()).await) });
     }
     stepped.send_replace(Instant::now());
+    for (destination, test, answer) in std::mem::take(&mut tests) {
+      match watcher.test_answer(clock.now(), destination, test) {
+        Some(result) => {
+          let _ = answer.send(Some(result));
+        }
+        None => tests.push((destination, test, answer)),
+      }
+    }
     if tells {
       let report = watcher.report_on(clock.now(), *has_called.borrow());
       reports.send_if_modified(|last| {

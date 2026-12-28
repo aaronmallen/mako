@@ -1079,6 +1079,7 @@ mod tests {
   }
 
   mod test {
+    use mako_model::TestState;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -1218,16 +1219,28 @@ mod tests {
     #[test]
     fn it_sends_one_test_for_several_calls_within_five_seconds() {
       let mut lab = Lab::new(1);
+      assert_eq!(lab.status(1).test, None);
       let first = ask(&mut lab);
+      let mut state = TestState {
+        is_shared: false,
+        result: None,
+        started: lab.now.wall,
+      };
+      assert_eq!(lab.status(1).test, Some(state));
       let job = lab.deliveries.take(lab.now).remove(0);
       lab.pass(9);
       assert_eq!(ask(&mut lab), first);
+      state.is_shared = true;
+      assert_eq!(lab.status(1).test, Some(state));
       lab.deliveries.done(lab.now, job.place, ARRIVED);
+      state.result = Some(TestResult::Arrived(200));
+      assert_eq!(lab.status(1).test, Some(state));
       lab.pass(4);
       assert_eq!(ask(&mut lab), first);
       assert!(lab.deliveries.take(lab.now).is_empty());
       lab.pass(1);
       assert_ne!(ask(&mut lab), first);
+      assert!(!lab.status(1).test.unwrap().is_shared);
       assert_eq!(lab.deliveries.take(lab.now).len(), 1);
       // It is no alert.
       assert_eq!((lab.status(1).waiting, lab.status(1).lost), (0, None));

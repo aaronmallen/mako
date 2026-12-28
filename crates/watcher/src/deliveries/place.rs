@@ -7,6 +7,7 @@ use std::{
 use getset::{CopyGetters, Getters};
 use mako_model::{
   AlertId, CallFailure, Delivery, DestinationHealth, ItemId, Lost, OldPlace, PlaceId, Service, ServiceKind, TestResult,
+  TestState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -335,6 +336,7 @@ impl Place {
       lost: self.lost,
       may_have_open_test: self.line.values().any(|step| matches!(step.what, What::TestEnd(_))),
       next_try: until.filter(|_| !self.is_gone).map(|timer| timer.wall(now)),
+      test: self.test.as_ref().map(Test::state),
       waiting: self.line.len(),
       waiting_since: self.line.values().next().map(|step| self.message(step).time()),
     }
@@ -381,15 +383,17 @@ impl Place {
   /// Asks for a test, which goes out before all that waits, and gives its ID. While one is under way and shortly after
   /// it, that is the ID of the same one.
   pub(super) fn test(&mut self, now: Now) -> AlertId {
-    if let Some(test) = &self.test {
+    if let Some(test) = &mut self.test {
       let is_over = matches!(test.stage, Stage::Done(_, at) if now.steady >= at + PAUSE);
       if !is_over {
+        test.is_shared = true;
         return test.message.id();
       }
     }
     let message = Arc::new(Message::test(now.wall));
     let id = message.id();
     self.test = Some(Test {
+      is_shared: false,
       message,
       stage: Stage::Waits,
     });
@@ -399,10 +403,7 @@ impl Place {
   /// What came of a test, or nothing while it is under way.
   pub(super) fn test_result(&self, test: AlertId) -> Option<Option<TestResult>> {
     let known = self.test.as_ref().filter(|known| known.message.id() == test)?;
-    Some(match known.stage {
-      Stage::Done(result, _) => Some(result),
-      Stage::Sent(_) | Stage::Waits => None,
-    })
+    Some(known.result())
   }
 
   /// A message arrived.
@@ -694,8 +695,27 @@ struct Step {
 /// The last test that somebody asked for. It does not outlive the watcher, but its end in the line does.
 #[derive(Clone, Debug)]
 struct Test {
+  /// Somebody else asked too, and got this one.
+  is_shared: bool,
   message: Arc<Message>,
   stage: Stage,
+}
+
+impl Test {
+  const fn result(&self) -> Option<TestResult> {
+    match self.stage {
+      Stage::Done(result, _) => Some(result),
+      Stage::Sent(_) | Stage::Waits => None,
+    }
+  }
+
+  fn state(&self) -> TestState {
+    TestState {
+      is_shared: self.is_shared,
+      result: self.result(),
+      started: self.message.time(),
+    }
+  }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

@@ -81,6 +81,8 @@ pub struct DestinationHealth {
   /// The end of a test did not arrive yet, so the test may still be open there.
   pub may_have_open_test: bool,
   pub next_try: Option<i64>,
+  /// The last test since the watcher started, for each Mako to see.
+  pub test: Option<TestState>,
   /// How many messages wait.
   pub waiting: usize,
   /// The time in the oldest one.
@@ -201,6 +203,16 @@ pub enum TestResult {
   Gone,
   /// The service asked to be left alone until this time, so nothing went out.
   ToldToWait(i64),
+}
+
+/// A test that is under way or over.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct TestState {
+  /// Somebody asked for a test while this one was under way or just over, and got this one.
+  pub is_shared: bool,
+  /// It is nothing while the test is under way.
+  pub result: Option<TestResult>,
+  pub started: i64,
 }
 
 /// What the running watcher shows. Each time in it is by the clock of the watcher.

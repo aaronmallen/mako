@@ -7,7 +7,7 @@
 
 use std::{io::ErrorKind, net::Ipv4Addr, path::Path, time::Duration};
 
-use mako_model::{Bytes, ChangeId, ChangeResult, Fate, Instruction, WatcherReport};
+use mako_model::{Bytes, ChangeId, ChangeResult, Fate, Instruction, ItemId, TestAnswer, WatcherReport};
 use mako_updater::Updater;
 use mako_watcher::Handle;
 use ring::hmac;
@@ -44,6 +44,10 @@ pub enum Answer {
   },
   /// The watcher stops, so that another can take its place.
   Stopping,
+  /// What came of a test. Nothing when the watcher stopped before it.
+  Tested {
+    answer: Option<TestAnswer>,
+  },
   /// It does not know this question, so a newer Mako asked it.
   Unknown,
 }
@@ -131,6 +135,10 @@ pub enum Question {
   /// Hears how the watcher does for as long as the connection is open.
   Follow,
   Stop,
+  /// Sends a test to a destination. Two that come at once get the same test.
+  Test {
+    destination: ItemId,
+  },
 }
 
 /// A random number from each side, which ties every proof to one connection.
@@ -337,6 +345,17 @@ async fn answer(mut line: Line, version: String, handle: Handle, stop: mpsc::Sen
       let _ = stop.send(()).await;
       line.say(&Answer::Stopping).await
     }
+    Question::Test {
+      destination,
+    } => {
+      // The test goes on also when this Mako is gone.
+      let answer = handle.test(destination, Box::new(|| true)).await;
+      line
+        .say(&Answer::Tested {
+          answer,
+        })
+        .await
+    }
   }
 }
 
@@ -471,6 +490,35 @@ mod tests {
       let answer = line.hear::<Answer>(ANSWER_LIMIT).await;
       assert_eq!(answer.unwrap_err().kind(), ErrorKind::UnexpectedEof);
       assert!(places(&lab.ask(&Question::Follow).await).is_empty());
+    }
+
+    #[tokio::test]
+    async fn it_sends_a_test_to_a_destination_that_is_there() {
+      let lab = Lab::start().await;
+      let Answer::Changed {
+        result: Some(ChangeResult::Saved(saved)),
+      } = lab.ask(&add("Hook")).await
+      else {
+        panic!("not saved");
+      };
+      let test = |destination| Question::Test {
+        destination,
+      };
+      let answer = lab.ask(&test(saved.item)).await;
+      assert!(matches!(
+        answer,
+        Answer::Tested {
+          answer: Some(TestAnswer::Tested { .. })
+        }
+      ));
+      let answer = lab.ask(&test(ItemId::random().unwrap())).await;
+      assert_eq!(
+        answer,
+        Answer::Tested {
+          answer: Some(TestAnswer::NoDestination)
+        }
+      );
+      lab.running.stop().await;
     }
 
     #[tokio::test]
