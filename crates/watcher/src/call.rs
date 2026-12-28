@@ -86,6 +86,11 @@ impl Call {
 
 #[cfg(test)]
 impl Call {
+  /// The address, if Mako knows it and checks its certificate.
+  pub(crate) fn fixed_url(&self) -> Option<&str> {
+    self.is_fixed.then(|| self.url.expose())
+  }
+
   /// The same request to a server of the test, with the path as it was.
   pub(crate) fn to(mut self, site: &mako_stand_in::Site) -> Self {
     let url = Url::parse(self.url.expose()).unwrap();

@@ -309,23 +309,24 @@ pub struct Wait {
   pub time: Duration,
 }
 
+/// The start of a text: so many characters at most, as a person counts them, and none of them in half.
+pub(crate) fn cut(text: &str, limit: usize) -> &str {
+  let ends = text
+    .grapheme_indices(true)
+    .take(limit)
+    .map(|(start, letter)| start + letter.len());
+  &text[..ends.take_while(|end| *end <= limit * BYTES).last().unwrap_or_default()]
+}
+
 /// The time that many milliseconds after the start of 1970.
 pub(crate) fn date(time: i64) -> OffsetDateTime {
   OffsetDateTime::from_unix_timestamp(time.div_euclid(1000)).unwrap_or(OffsetDateTime::UNIX_EPOCH)
 }
 
-/// Takes out all that shows nothing or turns the direction of the text, and cuts the rest to so many characters as a
-/// person counts them.
+/// Takes out all that shows nothing or turns the direction of the text, and cuts the rest.
 fn clean(text: &str, limit: usize) -> String {
   let text: String = text.chars().filter(|&letter| !is_hidden(letter)).collect();
-  let mut end = 0;
-  for (start, letter) in text.trim().grapheme_indices(true).take(limit) {
-    if start + letter.len() > limit * BYTES {
-      break;
-    }
-    end = start + letter.len();
-  }
-  text.trim()[..end].trim_end().to_owned()
+  cut(text.trim(), limit).trim_end().to_owned()
 }
 
 fn clean_trouble(trouble: Trouble) -> Trouble {

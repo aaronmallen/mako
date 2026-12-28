@@ -3,9 +3,8 @@
 
 use mako_model::{DownReason, Header, Secret};
 use serde::Serialize;
-use time::macros::format_description;
 
-use super::wait;
+use super::{wait, words};
 use crate::{
   call::{Answer, Call, Method},
   message::{Facts, Kind, Message, State, Unit, Verdict},
@@ -66,7 +65,6 @@ fn body(message: &Message) -> Body<'_> {
   let facts = message.facts();
   let kind = facts.map(Facts::kind);
   let (current_version, new_version) = facts.map(Facts::versions).unwrap_or_default();
-  let format = format_description!("[year]-[month]-[day]T[hour]:[minute]:[second]Z");
   Body {
     format: 1,
     id: message.id().to_string(),
@@ -76,7 +74,7 @@ fn body(message: &Message) -> Body<'_> {
       State::Test => "test",
     },
     kind,
-    time: message.date().format(format).expect("the date has all its parts"),
+    time: words::stamp(message.date()),
     host: facts.map(|facts| facts.host().as_str()),
     rule: facts.map(|facts| facts.rule().as_str()),
     item: facts.and_then(Facts::item),
@@ -89,7 +87,7 @@ fn body(message: &Message) -> Body<'_> {
     new_version,
     sender: Sender {
       name: "Mako",
-      version: env!("CARGO_PKG_VERSION"),
+      version: words::VERSION,
     },
   }
 }
@@ -106,7 +104,7 @@ mod tests {
   use crate::{
     destination::{
       send,
-      tests::{exchange, marked},
+      tests::{NOW, marked, try_message},
     },
     message::tests::{change, disk, messages},
   };
@@ -144,7 +142,7 @@ mod tests {
       let listed: Vec<_> = names.collect();
       assert_eq!(listed.len(), 18);
       for message in messages() {
-        let (request, _) = exchange(&service, &message, Reply::status(200)).await;
+        let (request, _) = try_message(&service, &message, Reply::status(200)).await;
         assert_eq!(leaks::forbidden(&request.body), BTreeSet::new());
         assert_eq!(leaks::unlisted(&request.body, &listed), BTreeSet::new());
         assert_eq!(
@@ -165,7 +163,7 @@ mod tests {
     #[tokio::test]
     async fn it_posts_the_header_in_place_of_a_password() {
       let service = hook("http://sam:pw@box.lan/hook?a=b", Some(("Authorization", "Bearer 0000")));
-      let (request, _) = exchange(&service, &Message::test(0), Reply::status(200)).await;
+      let (request, _) = try_message(&service, &Message::test(0), Reply::status(200)).await;
       assert_eq!((request.method.as_str(), request.path.as_str()), ("POST", "/hook?a=b"));
       assert_eq!(request.header("authorization"), Some("Bearer 0000"));
       assert_eq!(request.header("content-type"), Some("application/json"));
@@ -210,7 +208,7 @@ mod tests {
       ];
       for site in sites {
         let address = site.url().replace("://", "://sam:pw@") + "/hook";
-        let outcome = send(&Caller::new(), &hook(&address, None), &Message::test(0)).await;
+        let outcome = send(&Caller::new(), &hook(&address, None), &Message::test(0), NOW).await;
         assert_eq!((outcome.answer, outcome.verdict), (Ok(200), Verdict::Arrived(None)));
         assert_eq!(site.requests()[0].header("authorization"), Some("Basic c2FtOnB3"));
       }
@@ -244,7 +242,7 @@ mod tests {
         (429, Verdict::TryLater(None)),
         (500, Verdict::TryLater(None)),
       ] {
-        let (_, outcome) = exchange(&service, &Message::test(0), Reply::status(status)).await;
+        let (_, outcome) = try_message(&service, &Message::test(0), Reply::status(status)).await;
         assert_eq!(outcome.verdict, expected, "{status}");
         let is_there = expected == Verdict::Arrived(None);
         assert_eq!(
@@ -257,7 +255,7 @@ mod tests {
         );
       }
       let busy = Reply::status(503).with_header("retry-after", "120");
-      let (_, outcome) = exchange(&service, &Message::test(0), busy).await;
+      let (_, outcome) = try_message(&service, &Message::test(0), busy).await;
       assert_eq!(outcome.verdict, Verdict::TryLater(wait(Some(Duration::from_secs(120)))));
     }
   }

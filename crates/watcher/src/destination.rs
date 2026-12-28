@@ -1,6 +1,8 @@
 //! Sends a message to a destination, each in its own form, and reads what the answer means.
 
+mod pager_duty;
 mod webhook;
+mod words;
 
 use mako_model::Service;
 
@@ -9,23 +11,52 @@ use crate::{
   message::{Message, Outcome, Scope, Verdict, Wait},
 };
 
-/// Sends a message once.
-pub async fn send(caller: &Caller, service: &Service, message: &Message) -> Outcome {
-  let Some(call) = call(service, message) else {
-    // The setup was checked before, so its secrets are there.
-    return failed(Failure::NoSuchAddress, Verdict::KeyRefused);
-  };
-  outcome(service, caller.send(call, &[]).await)
+/// Sends a message once. `now` is the time by the same clock as the one in the message.
+pub async fn send(caller: &Caller, service: &Service, message: &Message, now: i64) -> Outcome {
+  exchange(caller, service, call(service, message, now)).await
+}
+
+/// Ends what a test opened. Without it, the test stays open at a service where `test_stays_open`.
+pub async fn send_test_end(caller: &Caller, service: &Service, test: &Message) -> Outcome {
+  exchange(caller, service, end(service, test)).await
+}
+
+/// Whether a test opens something at this service that has to be closed again, with `send_test_end`.
+pub const fn test_stays_open(service: &Service) -> bool {
+  matches!(service, Service::PagerDuty { .. })
 }
 
 /// The request for a message, or nothing if the destination lacks its secret.
-fn call(service: &Service, message: &Message) -> Option<Call> {
+fn call(service: &Service, message: &Message, now: i64) -> Option<Call> {
   match service {
+    Service::PagerDuty {
+      key,
+      region,
+    } => Some(pager_duty::call(key.as_ref()?, *region, message, now)),
     Service::Webhook {
       address,
       header,
     } => Some(webhook::call(address.as_ref()?, header.as_ref(), message)),
     _ => None,
+  }
+}
+
+/// The request that closes a test, where one is needed.
+fn end(service: &Service, test: &Message) -> Option<Call> {
+  match service {
+    Service::PagerDuty {
+      key,
+      region,
+    } => Some(pager_duty::end(key.as_ref()?, *region, test)),
+    _ => None,
+  }
+}
+
+async fn exchange(caller: &Caller, service: &Service, call: Option<Call>) -> Outcome {
+  match call {
+    Some(call) => outcome(service, caller.send(call, &[]).await),
+    // The setup was checked before, so its secrets are there.
+    None => failed(Failure::NoSuchAddress, Verdict::KeyRefused),
   }
 }
 
@@ -42,6 +73,9 @@ fn outcome(service: &Service, answer: Result<Answer, Failure>) -> Outcome {
     Err(failure) => return failed(failure, Verdict::TryLater(None)),
   };
   let verdict = match service {
+    Service::PagerDuty {
+      ..
+    } => pager_duty::verdict(&answer),
     Service::Webhook {
       ..
     } => webhook::verdict(&answer),
@@ -70,12 +104,23 @@ mod tests {
 
   use super::*;
 
+  /// When the messages of the tests go out: at once.
+  pub(super) const NOW: i64 = 9000;
+
   /// Sends a message to a server of the test in place of the real one, and gives the request and what came of it.
-  pub(super) async fn exchange(service: &Service, message: &Message, reply: Reply) -> (Received, Outcome) {
+  pub(super) async fn try_message(service: &Service, message: &Message, reply: Reply) -> (Received, Outcome) {
+    try_call(service, call(service, message, NOW), reply).await
+  }
+
+  /// The same for the end of a test.
+  pub(super) async fn try_end(service: &Service, test: &Message, reply: Reply) -> (Received, Outcome) {
+    try_call(service, end(service, test), reply).await
+  }
+
+  async fn try_call(service: &Service, call: Option<Call>, reply: Reply) -> (Received, Outcome) {
     let site = Site::http();
     site.answer([reply]);
-    let call = call(service, message).unwrap().to(&site);
-    let outcome = outcome(service, Caller::new().send(call, &[]).await);
+    let outcome = exchange(&Caller::new(), service, Some(call.unwrap().to(&site))).await;
     (site.requests().remove(0), outcome)
   }
 
@@ -99,7 +144,7 @@ mod tests {
         address: Some(mako_model::Secret::new(site.url())),
         header: None,
       };
-      let outcome = send(&Caller::new(), &service, &Message::test(0)).await;
+      let outcome = send(&Caller::new(), &service, &Message::test(0), NOW).await;
       assert_eq!(outcome, failed(Failure::NoAnswer, Verdict::TryLater(None)));
       assert!(outcome.may_have_arrived());
     }
