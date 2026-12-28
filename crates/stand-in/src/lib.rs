@@ -28,17 +28,6 @@ pub enum Fault {
   WrongSignature,
 }
 
-#[derive(Default)]
-struct State {
-  archive: Vec<u8>,
-  fault: Fault,
-  /// The version whose downloads wait before their first byte.
-  held: Option<String>,
-  manifest: String,
-  requests: Vec<String>,
-  version: String,
-}
-
 /// Offers one release at a time, signed with a key of its own.
 pub struct Releases {
   address: String,
@@ -142,6 +131,17 @@ impl Releases {
     state.manifest = manifest.to_string();
     state.version = version.to_owned();
   }
+}
+
+#[derive(Default)]
+struct State {
+  archive: Vec<u8>,
+  fault: Fault,
+  /// The version whose downloads wait before their first byte.
+  held: Option<String>,
+  manifest: String,
+  requests: Vec<String>,
+  version: String,
 }
 
 fn answer(mut stream: TcpStream, (state, changed): &(Mutex<State>, Condvar)) -> std::io::Result<()> {
