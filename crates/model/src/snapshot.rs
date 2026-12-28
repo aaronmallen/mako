@@ -141,16 +141,6 @@ pub struct Process {
 }
 
 impl Process {
-  pub fn new(pid: u32, name: impl Into<String>, user: impl Into<String>, cpu: f64, memory: u64) -> Self {
-    Self {
-      cpu,
-      memory,
-      name: name.into(),
-      pid,
-      user: user.into(),
-    }
-  }
-
   pub fn busiest(mut processes: Vec<Self>, limit: usize) -> Vec<Self> {
     processes.sort_by_key(|process| std::cmp::Reverse(process.memory));
     let split = limit.min(processes.len());
@@ -160,6 +150,16 @@ impl Process {
     processes.append(&mut rest);
     processes.sort_by(|left, right| right.cpu.total_cmp(&left.cpu).then_with(|| left.pid.cmp(&right.pid)));
     processes
+  }
+
+  pub fn new(pid: u32, name: impl Into<String>, user: impl Into<String>, cpu: f64, memory: u64) -> Self {
+    Self {
+      cpu,
+      memory,
+      name: name.into(),
+      pid,
+      user: user.into(),
+    }
   }
 }
 
