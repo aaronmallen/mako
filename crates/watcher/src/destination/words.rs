@@ -131,6 +131,30 @@ pub(super) fn sender() -> Field {
   }
 }
 
+/// What a message says below its first line.
+pub(super) fn sentence(message: &Message) -> &'static str {
+  let facts = match message.state() {
+    State::Ended(_) => {
+      return "This alert is over. The trouble may be gone, or the rule, the host or the destination changed. This \
+              message cannot say which.";
+    }
+    State::Started(facts) => facts,
+    State::Test => return "A test from Mako. Nothing is wrong. Somebody sent it from the Alerts page.",
+  };
+  match facts.kind() {
+    Kind::AgentUpdate => "A newer version of the agent is out.",
+    Kind::AppCrashed => "An app on TrueNAS crashed.",
+    Kind::AppNeedsAction => "An app on TrueNAS needs action.",
+    Kind::AppUpdate => "A newer version of an app on TrueNAS is out.",
+    Kind::Cpu | Kind::Download | Kind::Gpu | Kind::Load | Kind::Memory | Kind::Upload => {
+      "The value stayed over its limit for the whole time."
+    }
+    Kind::CpuTemperature | Kind::GpuTemperature => "The temperature stayed over its limit for the whole time.",
+    Kind::Disk => "A disk or pool is over its limit.",
+    Kind::HostDown => "The watcher has no reading from this host.",
+  }
+}
+
 /// The time as the services take it, to the second.
 pub(super) fn stamp(date: OffsetDateTime) -> String {
   let format = format_description!("[year]-[month]-[day]T[hour]:[minute]:[second]Z");

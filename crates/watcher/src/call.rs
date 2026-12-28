@@ -189,6 +189,9 @@ pub enum Failure {
   NoConnection,
   #[error("no such address")]
   NoSuchAddress,
+  /// The channel is there, and the thread in the address is not.
+  #[error("no such thread")]
+  NoThread,
   #[error("certificate not trusted")]
   NotTrusted,
   /// The watcher follows no redirect, since a secret would then go to another place.
@@ -202,7 +205,7 @@ impl Failure {
   /// Whether the request can have reached the other side. A message may then be there, though nobody said so.
   pub const fn may_have_arrived(self) -> bool {
     match self {
-      Self::NoAnswer | Self::Redirect | Self::Status(_) => true,
+      Self::NoAnswer | Self::NoThread | Self::Redirect | Self::Status(_) => true,
       Self::NoConnection | Self::NoSuchAddress | Self::NotTrusted => false,
     }
   }

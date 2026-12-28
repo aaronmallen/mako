@@ -1,5 +1,6 @@
 //! Sends a message to a destination, each in its own form, and reads what the answer means.
 
+mod discord;
 mod pager_duty;
 mod webhook;
 mod words;
@@ -29,6 +30,9 @@ pub const fn test_stays_open(service: &Service) -> bool {
 /// The request for a message, or nothing if the destination lacks its secret.
 fn call(service: &Service, message: &Message, now: i64) -> Option<Call> {
   match service {
+    Service::Discord {
+      address,
+    } => Some(discord::call(address.as_ref()?, message, now)),
     Service::PagerDuty {
       key,
       region,
@@ -54,7 +58,7 @@ fn end(service: &Service, test: &Message) -> Option<Call> {
 
 async fn exchange(caller: &Caller, service: &Service, call: Option<Call>) -> Outcome {
   match call {
-    Some(call) => outcome(service, caller.send(call, &[]).await),
+    Some(call) => outcome(service, caller.send(call, &discord::HEADERS).await),
     // The setup was checked before, so its secrets are there.
     None => failed(Failure::NoSuchAddress, Verdict::KeyRefused),
   }
@@ -73,6 +77,12 @@ fn outcome(service: &Service, answer: Result<Answer, Failure>) -> Outcome {
     Err(failure) => return failed(failure, Verdict::TryLater(None)),
   };
   let verdict = match service {
+    Service::Discord {
+      address: Some(address),
+    } if discord::lacks_thread(address, &answer) => return failed(Failure::NoThread, Verdict::KeyRefused),
+    Service::Discord {
+      ..
+    } => discord::verdict(&answer),
     Service::PagerDuty {
       ..
     } => pager_duty::verdict(&answer),
