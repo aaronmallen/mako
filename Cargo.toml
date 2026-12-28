@@ -59,6 +59,7 @@ tokio-rustls = { default-features = false, version = "0.26" }
 tokio-tungstenite = "0.30"
 toml_edit = "0.25"
 typed-env = "0.3"
+unicode-segmentation = "1"
 url = "2"
 windows-sys = "0.61"
 winresource = "0.1"

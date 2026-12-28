@@ -4678,6 +4678,7 @@ dependencies = [
 name = "mako-watcher"
 version = "26.12.2"
 dependencies = [
+ "getset",
  "log",
  "mako-model",
  "mako-stand-in",
@@ -4685,9 +4686,12 @@ dependencies = [
  "pretty_assertions",
  "reqwest",
  "rustls",
+ "serde",
+ "serde_json",
  "thiserror 2.0.24",
  "time",
  "tokio",
+ "unicode-segmentation",
 ]
 
 [[package]]
