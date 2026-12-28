@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 ### Added
 
 - Options has "Graph style". Smooth draws each line as it is, and 16-bit draws it in hard pixel steps.
+- Point at a graph on Overview to see the time and the value of each host there, highest first.
 
 ## [26.12.2] - 2026-12-27
 

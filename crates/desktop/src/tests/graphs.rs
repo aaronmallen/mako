@@ -3,6 +3,35 @@ use pretty_assertions::assert_eq;
 
 use super::*;
 
+impl Stage {
+  /// Moves the pointer to this share of the width and height of a graph.
+  fn point_at(&mut self, chart: &'static str, x: f32, y: f32) {
+    let area = self
+      .cx
+      .update_window(self.window, |_, window, _| window.find(chart).bounds())
+      .unwrap();
+    let at = gpui_kit::point(area.size.width * x, area.size.height * y);
+    self.pointer(area.origin + at, false, false);
+  }
+
+  /// Sets the clock of Mako to the newest reading, however long the window took to open.
+  fn set_clock(&mut self) {
+    let mako = self.mako.clone();
+    self.cx.update(|cx| {
+      mako.update(cx, |mako, cx| {
+        let readings = mako.hosts.iter().flat_map(|host| host.live().iter());
+        mako.captured_at = readings.map(|reading| reading.at()).max().unwrap_or_default();
+        cx.notify();
+      });
+    });
+    self.draw();
+  }
+
+  fn tip(&mut self) -> String {
+    self.label("graph-tip").unwrap_or_default()
+  }
+}
+
 /// Hosts with a pause in their readings, a reading that stands alone, and values at both ends of the graph.
 fn broken_hosts() -> Vec<HostState> {
   let mut hosts = hosts();
@@ -49,4 +78,77 @@ fn it_draws_every_graph_in_the_style_from_options() {
     }
     assert_eq!(stage.monitor.settings().graph_style(), GraphStyle::SixteenBit);
   }
+}
+
+#[test]
+fn it_keeps_the_box_inside_a_narrow_window_with_many_hosts() {
+  let snapshot = Snapshot::default().with_core_count(4);
+  let hosts = || {
+    let host = |index: u8| {
+      let name = format!("a-host-with-a-long-name-in-the-rack-{index}");
+      let base = f64::from(index) * 7.0 + 10.0;
+      host(
+        &name,
+        SourceType::Agent,
+        Gem::ALL[usize::from(index) % 8],
+        base,
+        &snapshot,
+      )
+    };
+    (0..12).map(host).collect::<Vec<_>>()
+  };
+  for (width, height, mode) in [(560.0, 860.0, Mode::Light), (1200.0, 1330.0, Mode::Dark)] {
+    let mut stage = Stage::with_size(width, height, hosts());
+    stage.turn_theme(mode);
+    for (x, name) in [(0.02, "left"), (0.49, "middle"), (0.51, "past"), (0.98, "right")] {
+      stage.point_at("chart-CPU", x, 0.5);
+      stage.save(&format!("tip-many-{name}-{width}"));
+      assert_eq!(stage.tip().matches("rack").count(), 12);
+      let tip = stage.find("graph-tip".into()).unwrap().bounds();
+      let line = stage.find("chart-CPU".into()).unwrap().bounds();
+      let line = line.left() + line.size.width * x;
+      assert!(
+        tip.left() >= px(0.0) && tip.right() <= px(width),
+        "{name} at {width}: {tip:?}"
+      );
+      assert!(
+        tip.top() >= px(0.0) && tip.bottom() <= px(height),
+        "{name} at {width}: {tip:?}"
+      );
+      assert!(tip.right() < line || tip.left() > line, "{name} at {width}: {tip:?}");
+    }
+  }
+}
+
+#[test]
+fn it_shows_the_values_at_the_pointer_in_a_box() {
+  let mut stage = Stage::with_size(1360.0, 1800.0, broken_hosts());
+  stage.set_clock();
+  stage.drag("GPU", "Right: CPU", "");
+  assert_eq!(stage.tip(), "");
+  stage.point_at("chart-CPU", 0.999, 0.01);
+  let tip = stage.tip();
+  assert!(tip.starts_with("now: workstation 66%, nearest; build-01 "), "{tip}");
+  assert!(tip.contains("; gaps 45%; ") && !tip.contains("laptop 57%"), "{tip}");
+  stage.save("tip-overview");
+  // The host with the pause has no reading near here.
+  stage.point_at("chart-CPU", 0.358, 0.5);
+  let tip = stage.tip();
+  assert!(tip.starts_with("77s ago: ") && !tip.contains("gaps"), "{tip}");
+  stage.click("legend-workstation");
+  stage.point_at("chart-GPU", 0.25, 0.5);
+  let tip = stage.tip();
+  assert!(tip.starts_with("90s ago: ") && tip.contains("media-box 57%"), "{tip}");
+  assert!(!tip.contains("workstation") && !tip.contains("nas-01"), "{tip}");
+  stage.save("tip-overview-gpu");
+  for name in ["gaps", "media-box"] {
+    stage.click(SharedString::from(format!("legend-{name}")));
+  }
+  stage.click("1h");
+  assert_eq!(stage.tip(), "");
+  stage.click("Live");
+  stage.point_at("chart-CPU", 0.5, 0.5);
+  assert_ne!(stage.tip(), "");
+  stage.pointer(gpui_kit::point(px(2.0), px(2.0)), false, false);
+  assert_eq!(stage.tip(), "");
 }

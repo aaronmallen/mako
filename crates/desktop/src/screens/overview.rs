@@ -18,10 +18,11 @@ use mako_sources::Stop;
 use super::{Screen, agent_update::is_refused};
 use crate::{
   app::Mako,
-  chart::{Frame, Line, chart},
+  chart::{Frame, Line, chart, spot},
   format,
   icon::{self, Icon, gem, icon},
   palette::Palette,
+  tip::{Mark, Pointer, tip},
   widget::{TEXT_FONT, arrows, bar, button, count, heading, panel, segment, strong, toggled},
 };
 
@@ -184,7 +185,7 @@ impl Mako {
           .flex()
           .gap(px(GAP))
           .items_start()
-          .children(row.iter().map(|tabs| self.graph(tabs, row.len(), cx).flex_1()))
+          .children(row.iter().map(|tabs| self.graph(tabs, row.len(), window, cx).flex_1()))
       }))
       .child(self.host_table(cx))
   }
@@ -297,7 +298,7 @@ impl Mako {
   }
 
   /// One graph of the overview, with its tabs.
-  fn graph(&self, tabs: &[Metric], row: usize, cx: &Context<Self>) -> Div {
+  fn graph(&self, tabs: &[Metric], row: usize, window: &Window, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let metric = self.overview.metric(tabs);
     let (title, subtitle) = describe(metric);
@@ -318,7 +319,7 @@ impl Mako {
             .child(heading(title, 15.0, palette))
             .child(div().text_color(palette.muted).child(subtitle)),
         )
-        .child(self.plot(metric, cx))
+        .child(self.plot(metric, window, cx))
         .children(note.map(|note| div().text_color(palette.muted).text_size(px(18.0)).child(note)))
         .children(self.overview.dragging.map(|tab| self.drop_zones(tab, tabs, row, cx))),
     )
@@ -574,7 +575,7 @@ impl Mako {
 
   fn legend(&self, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
-    let mut entries: Vec<Stateful<Div>> = self.hosts.iter().map(|host| self.legend_entry(host, cx)).collect();
+    let mut entries: Vec<_> = self.hosts.iter().map(|host| self.legend_entry(host, cx)).collect();
     let rest = entries.split_off(entries.len().min(LEGEND_SIZE));
     let hidden = self
       .hosts
@@ -636,7 +637,7 @@ impl Mako {
       })
   }
 
-  fn legend_entry(&self, host: &HostState, cx: &Context<Self>) -> Stateful<Div> {
+  fn legend_entry(&self, host: &HostState, cx: &Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
     let name = host.host().name().clone();
     let is_hidden = self.overview.hidden.contains(&name);
@@ -689,6 +690,7 @@ impl Mako {
       )
       .child(name)
       .child(strong(div()).min_w(px(64.0)).ml_auto().text_right().child(value))
+      .test_support()
   }
 
   /// What the legend shows values of: the graph the pointer was last over.
@@ -704,6 +706,25 @@ impl Mako {
       .history
       .as_ref()
       .filter(|history| history.range == self.overview.range)
+  }
+
+  /// The value of each shown host at the pointer, on a graph with this top.
+  fn marks(&self, pointer: Pointer, metric: Metric, top: f64) -> Vec<Mark> {
+    let hosts = self.hosts.iter();
+    let shown = hosts.filter(|host| !self.overview.hidden.contains(host.host().name()));
+    let marks = shown.filter_map(|host| {
+      let reading = self.reading_at(pointer, host)?;
+      let value = reading.value(metric)?;
+      let (x, y) = spot(reading.at(), value, self.shown_span(), top);
+      Some(Mark {
+        color: self.palette.gem(host.host().color()),
+        name: host.host().name().clone().into(),
+        spot: (x.clamp(0.0, 1.0), y),
+        text: format::value(metric, value, self.settings.network_units()),
+        value,
+      })
+    });
+    marks.collect()
   }
 
   fn metric_tab(
@@ -833,7 +854,7 @@ impl Mako {
       })
   }
 
-  fn plot(&self, metric: Metric, cx: &Context<Self>) -> Div {
+  fn plot(&self, metric: Metric, window: &Window, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let overview = &self.overview;
     let units = self.settings.network_units();
@@ -870,6 +891,7 @@ impl Mako {
       steps: GRAPH_STEPS,
       style: self.settings.graph_style(),
     };
+    let drawn = area.get();
     let y_labels = (0..=4).rev().map(|step| match (metric, step) {
       (Metric::Load | Metric::Network, 0) => "0".to_owned(),
       (Metric::Load, _) => format!("{}", top / 4.0 * f64::from(step)),
@@ -913,24 +935,19 @@ impl Mako {
               }))
               .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 let area = this.overview.areas[metric as usize].get();
-                if area.size.width > px(0.0) && !cx.has_active_drag() {
-                  let share = (event.position.x - area.left()) / area.size.width;
-                  this.overview.hover = Some(share.clamp(0.0, 1.0));
+                if let Some(pointer) = Pointer::over(area, event.position).filter(|_| !cx.has_active_drag()) {
+                  this.overview.hover = Some(pointer);
                   this.overview.pointed = metric;
                   cx.notify();
                 }
               }))
               .relative()
               .child(chart(lines, frame, area))
-              .children(overview.hover.map(|share| {
-                div()
-                  .absolute()
-                  .bg(palette.strong)
-                  .bottom_0()
-                  .left(relative(share))
-                  .opacity(0.6)
-                  .top_0()
-                  .w(px(1.0))
+              .children(overview.hover.map(|pointer| {
+                let is_here = self.legend_metric() == metric;
+                let time = is_here.then(|| format::ago(self.captured_at - self.time_at(pointer)));
+                let marks = self.marks(pointer, metric, top);
+                tip(pointer, time, marks, frame, drawn, window.viewport_size(), palette)
               }))
               .test_support(),
           )
@@ -957,6 +974,13 @@ impl Mako {
           .px(px(16.0))
           .test_support()
       }))
+  }
+
+  /// The reading of a host nearest to the pointer, unless its line has a gap there.
+  fn reading_at<'a>(&'a self, pointer: Pointer, host: &'a HostState) -> Option<&'a Reading> {
+    let at = self.time_at(pointer);
+    let nearest = self.readings(host).min_by_key(|reading| (reading.at() - at).abs())?;
+    ((nearest.at() - at).abs() <= self.overview.range.gap()).then_some(nearest)
   }
 
   /// The readings behind one host's line, from memory for the live view and from the database for the rest.
@@ -1037,6 +1061,11 @@ impl Mako {
     hosts
   }
 
+  fn time_at(&self, pointer: Pointer) -> i64 {
+    let (from, to) = self.shown_span();
+    from + ((to - from) as f64 * f64::from(pointer.x)) as i64
+  }
+
   fn time_labels(&self, (from, to): (i64, i64)) -> Vec<String> {
     let clock = self.settings.clock();
     (0..=4)
@@ -1054,16 +1083,10 @@ impl Mako {
   }
 
   fn value_at_cursor(&self, host: &HostState, metric: Metric) -> Option<f64> {
-    let Some(share) = self.overview.hover else {
-      return host.snapshot().as_ref()?.reading().value(metric);
-    };
-    let (from, to) = self.shown_span();
-    let at = from + ((to - from) as f64 * f64::from(share)) as i64;
-    let nearest = self.readings(host).min_by_key(|reading| (reading.at() - at).abs())?;
-    if (nearest.at() - at).abs() > self.overview.range.gap() {
-      return None;
+    match self.overview.hover {
+      Some(pointer) => self.reading_at(pointer, host)?.value(metric),
+      None => host.snapshot().as_ref()?.reading().value(metric),
     }
-    nearest.value(metric)
   }
 }
 
@@ -1077,7 +1100,8 @@ pub struct OverviewScreen {
   focus: HashMap<String, FocusHandle>,
   hidden: HashSet<String>,
   history: Option<History>,
-  hover: Option<f32>,
+  /// Where the pointer is on the graph it was last over.
+  hover: Option<Pointer>,
   /// The tab under a dragged one, and whether that one would land after it.
   landing: Option<(Metric, bool)>,
   legend_open: bool,

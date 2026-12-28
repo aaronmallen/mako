@@ -2,6 +2,19 @@ use chrono::{DateTime, Local, TimeZone};
 use mako_config::{Clock, NetworkUnits, Temperature, Units};
 use mako_model::Metric;
 
+/// How long ago something was, in the largest unit that still tells two moments apart.
+pub fn ago(milliseconds: i64) -> String {
+  let seconds = (milliseconds.max(0) as f64 / 1000.0).round();
+  let (count, unit) = match seconds {
+    0.0 => return "now".to_owned(),
+    ..120.0 => (seconds, "s"),
+    ..7200.0 => (seconds / 60.0, "m"),
+    ..172_800.0 => (seconds / 3600.0, "h"),
+    _ => (seconds / 86_400.0, "d"),
+  };
+  format!("{count:.0}{unit} ago")
+}
+
 /// The top of a chart that has no natural limit, and its scale in four even steps.
 pub fn ceiling(highest: f64, floor: f64) -> f64 {
   let step = highest.max(floor) / 4.0;
@@ -146,6 +159,23 @@ fn scale(value: f64, base: f64, lowest: usize) -> (f64, usize) {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  mod ago {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_moves_to_a_larger_unit_at_two_of_it() {
+      let words = [-5, 0, 1, 76, 119, 120, 300, 7199, 7200, 10_800, 172_799, 172_800]
+        .map(|seconds| ago(seconds * 1000))
+        .join(", ");
+      assert_eq!(
+        words,
+        "now, now, 1s ago, 76s ago, 119s ago, 2m ago, 5m ago, 120m ago, 2h ago, 3h ago, 48h ago, 2d ago"
+      );
+    }
+  }
 
   mod ceiling {
     use pretty_assertions::assert_eq;

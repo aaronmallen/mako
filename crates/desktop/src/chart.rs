@@ -22,6 +22,18 @@ pub struct Frame {
 }
 
 impl Frame {
+  /// How far below the top of the graph the middle of a line is at this share of its height.
+  pub fn top(self, share: f32) -> Pixels {
+    let (share, edge) = match self.style {
+      GraphStyle::SixteenBit => {
+        let steps = f32::from(self.steps);
+        ((share * steps).round() / steps, PEN / 2.0)
+      }
+      GraphStyle::Smooth => (share, 1.0),
+    };
+    px(self.height - edge - (self.height - PEN) * share)
+  }
+
   fn draw_grid(self, bounds: Bounds<Pixels>, window: &mut Window) {
     let row = (bounds.size.height - px(1.0)) / self.rows as f32;
     for index in 0..self.rows {
@@ -37,7 +49,7 @@ impl Frame {
     window.paint_quad(fill(Bounds::new(bottom, size(bounds.size.width, px(1.0))), self.grid));
   }
 
-  fn draw_smooth(self, part: &[(f32, f32)], line: &Line, bounds: Bounds<Pixels>, window: &mut Window) {
+  fn draw_smooth(self, part: &[Spot], line: &Line, bounds: Bounds<Pixels>, window: &mut Window) {
     let mut path = PathBuilder::stroke(px(2.0));
     if line.dashed {
       path = path.dash_array(&[px(6.0), px(4.0)]);
@@ -56,7 +68,7 @@ impl Frame {
   }
 
   /// Draws a line of level and upright runs with a square pen, on whole pixels of the screen.
-  fn draw_steps(self, corners: &[(f32, f32)], line: &Line, bounds: Bounds<Pixels>, window: &mut Window) {
+  fn draw_steps(self, corners: &[Spot], line: &Line, bounds: Bounds<Pixels>, window: &mut Window) {
     let scale = window.scale_factor();
     let whole = |at: Pixels| px((f32::from(at) * scale).round() / scale);
     let half = px(PEN / 2.0);
@@ -91,27 +103,20 @@ impl Frame {
   }
 
   /// Where a point of a line is on the screen, by the middle of the line.
-  fn place(self, (x, y): (f32, f32), bounds: Bounds<Pixels>) -> Point<Pixels> {
-    let (y, edge) = match self.style {
-      GraphStyle::SixteenBit => {
-        let steps = f32::from(self.steps);
-        ((y * steps).round() / steps, PEN / 2.0)
-      }
-      GraphStyle::Smooth => (y, 1.0),
-    };
+  fn place(self, spot: Spot, bounds: Bounds<Pixels>) -> Point<Pixels> {
     point(
-      bounds.left() + bounds.size.width * x,
-      bounds.bottom() - px(edge) - (bounds.size.height - px(PEN)) * y,
+      bounds.left() + bounds.size.width * spot.0,
+      bounds.top() + self.top(spot.1),
     )
   }
 }
 
-/// One line of a chart, as points between 0 and 1. Each part of the line stands on its own, with a gap between.
+/// One line of a chart. Each part of the line stands on its own, with a gap between.
 #[derive(Clone)]
 pub struct Line {
   color: Rgba,
   dashed: bool,
-  parts: Vec<Vec<(f32, f32)>>,
+  parts: Vec<Vec<Spot>>,
 }
 
 impl Line {
@@ -123,9 +128,8 @@ impl Line {
     gap: i64,
     color: Rgba,
   ) -> Self {
-    let mut parts: Vec<Vec<(f32, f32)>> = Vec::new();
+    let mut parts: Vec<Vec<Spot>> = Vec::new();
     let mut before = None;
-    let span = (to - from).max(1) as f64;
     for (at, value) in values {
       let Some(value) = value.filter(|_| (from - gap..=to + gap).contains(&at)) else {
         continue;
@@ -135,8 +139,7 @@ impl Line {
       }
       before = Some(at);
       if let Some(part) = parts.last_mut() {
-        let x = (at - from) as f64 / span;
-        part.push((x as f32, (value / top).clamp(0.0, 1.0) as f32));
+        part.push(spot(at, value, (from, to), top));
       }
     }
     Self {
@@ -152,10 +155,13 @@ impl Line {
   }
 
   #[cfg(test)]
-  pub fn parts(&self) -> &[Vec<(f32, f32)>] {
+  pub fn parts(&self) -> &[Vec<Spot>] {
     &self.parts
   }
 }
+
+/// A point of a line, as shares of the width of its graph from the left and of its height from the bottom.
+pub type Spot = (f32, f32);
 
 /// Draws lines over a grid, and records where it was drawn so a pointer can be matched to a time.
 pub fn chart(lines: Vec<Line>, frame: Frame, area: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
@@ -185,6 +191,12 @@ pub fn chart(lines: Vec<Line>, frame: Frame, area: Rc<Cell<Bounds<Pixels>>>) -> 
   .w_full()
 }
 
+/// Places a reading between two times and below the top of its graph.
+pub fn spot(at: i64, value: f64, (from, to): (i64, i64), top: f64) -> Spot {
+  let x = (at - from) as f64 / (to - from).max(1) as f64;
+  (x as f32, (value / top).clamp(0.0, 1.0) as f32)
+}
+
 /// The parts of a run that a dashed 16-bit line draws, when the line is already this long.
 fn dashes(walked: f32, length: f32) -> Vec<(f32, f32)> {
   let mut parts = Vec::new();
@@ -201,7 +213,7 @@ fn dashes(walked: f32, length: f32) -> Vec<(f32, f32)> {
 }
 
 /// Holds each value until the next reading, then goes straight up or down to it.
-fn stairs(part: &[(f32, f32)]) -> Vec<(f32, f32)> {
+fn stairs(part: &[Spot]) -> Vec<Spot> {
   let held = part.windows(2).flat_map(|pair| [pair[0], (pair[1].0, pair[0].1)]);
   held.chain(part.last().copied()).collect()
 }

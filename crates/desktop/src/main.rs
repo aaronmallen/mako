@@ -11,6 +11,7 @@ mod screens;
 // gpui opens windows on macOS only from the main thread, which is not where tests run.
 #[cfg(all(test, not(target_os = "macos")))]
 mod tests;
+mod tip;
 mod updates;
 mod widget;
 
