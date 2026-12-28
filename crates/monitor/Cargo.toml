@@ -14,12 +14,17 @@ log.workspace = true
 mako-collector.workspace = true
 mako-config.workspace = true
 mako-docs.workspace = true
+mako-files.workspace = true
 mako-model.workspace = true
 mako-sources.workspace = true
 mako-store.workspace = true
+mako-updater.workspace = true
+mako-watcher.workspace = true
+ring.workspace = true
+serde = { features = ["derive"], workspace = true }
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { features = ["rt-multi-thread", "sync", "time"], workspace = true }
+tokio = { features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"], workspace = true }
 zeroize.workspace = true
 
 [dev-dependencies]

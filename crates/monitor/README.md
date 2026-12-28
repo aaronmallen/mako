@@ -27,6 +27,11 @@ prove those rules without one.
 - **Giving up an approval** tells the agent to take this Mako off its list. It counts as gone only when the agent says
   that its saved list is without it. When a host goes, the note that its approval may be left is in the settings before
   Mako tells the agent, so a crash cannot lose it.
+- **`daemon`** is the watcher that sends alerts, as `mako --watcher` runs it without a window, also while Mako is
+  closed. One runs for each user and settings file, with its own folder in the state folder. It takes the hosts of the
+  settings file, the keys in the keyring and the trusted certificates in the history, and looks again after each
+  change. It sends no host or key anywhere. Mako reaches it on a **`way`** that only this computer can use, where each
+  side proves that it knows a secret in a file that only this user can read.
 - **The sign-in** adds or repairs a TrueNAS host with a username and a password. Mako makes a key of its own there. If
   it cannot save that key, it deletes it again, or names it so that the user can.
 

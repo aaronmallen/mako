@@ -49,10 +49,17 @@ struct Cli {
   /// The settings file to use in place of the default
   #[arg(long, value_name = "FILE")]
   config: Option<PathBuf>,
+  /// Runs the watcher of these settings without a window. Mako starts it itself
+  #[arg(hide = true, long)]
+  watcher: bool,
 }
 
 fn main() {
   let cli = Cli::parse();
+  if cli.watcher {
+    run_watcher(cli.config);
+    return;
+  }
   // The log starts first, so that it holds what is wrong with the settings, which also set its level.
   if let Some(folder) = dir_spec::state_home()
     && let Err(error) = Logger::start(&folder.join("mako/mako.log"), log::LevelFilter::Warn)
@@ -133,6 +140,21 @@ fn prepare(cx: &mut App) {
   ];
   if let Err(error) = cx.text_system().add_fonts(fonts.map(Cow::Borrowed).to_vec()) {
     log::error!("cannot load the fonts: {error}");
+  }
+}
+
+/// Runs the watcher until a Mako stops it, with a log of its own beside that of the window.
+fn run_watcher(config: Option<PathBuf>) {
+  let file = mako_config::File::new(config.clone()).ok();
+  if let Some(folder) = file.as_ref().and_then(mako_monitor::daemon::folder)
+    && let Err(error) = Logger::start(&folder.with_extension("log"), log::LevelFilter::Info)
+  {
+    eprintln!("mako: cannot write a log: {error}");
+  }
+  if let Err(error) = mako_monitor::daemon::run(config) {
+    eprintln!("mako: the watcher cannot run: {error}");
+    log::error!("the watcher cannot run: {error}");
+    std::process::exit(1);
   }
 }
 

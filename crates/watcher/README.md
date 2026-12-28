@@ -1,14 +1,13 @@
 # mako-watcher
 
-`mako-watcher` is the job of an agent that watches other hosts and sends alerts, also while Mako is closed. Mako sets it
-up over the network.
+`mako-watcher` watches the hosts of Mako and sends alerts, also while Mako is closed.
 
 ## Why it exists
 
-Closing the window quits Mako, so an alert that Mako sent would stop with it. An agent runs all the time. The code for
-this job is a crate of its own, since most agents never turn it on, and so that its rules can be tested without a
-network. It may not use `mako-monitor`, `mako-config` or `mako-store`: those hold what Mako's window needs, and would
-make each agent twice as large.
+Closing the window quits Mako, so an alert that Mako sent would stop with it. So Mako starts a watcher of its own that
+runs without a window. The rules of the alerts are a crate of their own, so that they can be tested without a network
+and without a window. It may not use `mako-monitor`, `mako-config` or `mako-store`: the watcher gets its hosts from the
+caller, and keeps no settings of its own.
 
 ## What it holds
 
@@ -32,10 +31,9 @@ make each agent twice as large.
 - **`outside`** calls the outside address every minute, and stops when `Alerts` takes no more steps, so that a service
   there can tell that the watcher is gone.
 - **`Running`** is the watcher as it runs, on a thread of its own. It reads the hosts, sends the messages and tells
-  through its **`Handle`** how it does. When its code fails, all of it stops, also the calls to the outside address,
-  and the agent goes on.
+  through its **`Handle`** how it does. When its code fails, all of it stops, also the calls to the outside address.
 - **`Watcher`** keeps the setup, the open alerts and the unsent messages together in one file, `watcher.json`, in the
-  state folder of the agent. A change to the setup counts only once it is saved, together with what follows from it. A
+  folder of the watcher. A change to the setup counts only once it is saved, together with what follows from it. A
   message is in the file before it goes out, so after a restart its end still follows. A file that it cannot use stays
   as it is, and the watcher does not run. The file keeps no key of a host, since Mako gives the hosts at each start.
 
@@ -48,4 +46,4 @@ make each agent twice as large.
 
 ## Who uses it
 
-`mako-agent`, when somebody turned the job on.
+`mako-monitor`, whose `daemon` runs it.

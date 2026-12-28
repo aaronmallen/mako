@@ -1,4 +1,5 @@
 mod approval;
+pub mod daemon;
 mod docs;
 mod give_up;
 mod host_state;

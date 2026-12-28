@@ -115,9 +115,7 @@ impl Monitor {
     let settings = file.load()?;
     let history = match history {
       Some(path) => path,
-      None => dir_spec::data_home()
-        .ok_or(mako_config::Error::XdgDirNotFound("data"))?
-        .join("mako/history.db"),
+      None => history_path()?,
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
       .enable_all()
@@ -912,6 +910,12 @@ pub(crate) fn commit(
   file.save(&settings, &after)?;
   *settings = after.clone();
   Ok(after)
+}
+
+/// Where the history of all hosts is kept, whatever the settings file.
+pub(crate) fn history_path() -> Result<PathBuf, Error> {
+  let folder = dir_spec::data_home().ok_or(mako_config::Error::XdgDirNotFound("data"))?;
+  Ok(folder.join("mako/history.db"))
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
