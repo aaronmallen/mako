@@ -17,7 +17,9 @@ use mako_monitor::{ChangeNews, Shown, WatcherState};
 use super::{
   hosts::{name, row, tag},
   rows::Rows,
-  said, words,
+  said,
+  trial::Trials,
+  words,
 };
 use crate::{
   app::Mako,
@@ -33,6 +35,7 @@ const LATE: i64 = 10_000;
 pub struct DestinationsPart {
   dismissals: HashMap<ItemId, Dismissal>,
   rows: Rows,
+  pub(super) trials: Trials,
 }
 
 impl DestinationsPart {
@@ -40,6 +43,7 @@ impl DestinationsPart {
     Self {
       dismissals: HashMap::new(),
       rows: Rows::new(cx),
+      trials: Trials::new(),
     }
   }
 
@@ -208,7 +212,7 @@ impl State {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Tone {
+pub(super) enum Tone {
   Bad,
   Good,
   Quiet,
@@ -216,7 +220,7 @@ enum Tone {
 }
 
 impl Tone {
-  const fn color(self, palette: &Palette) -> Rgba {
+  pub(super) const fn color(self, palette: &Palette) -> Rgba {
     match self {
       Self::Bad => palette.bad,
       Self::Good => palette.good,
@@ -236,7 +240,8 @@ impl Mako {
     let (palette, part) = (&self.palette, &self.alerts.destinations);
     let watching = &*shown.watching;
     let items = &watching.setup.destinations;
-    let can_change = *self.alerts.watcher.state() == WatcherState::Watching && watching.can_write;
+    let can_test = *self.alerts.watcher.state() == WatcherState::Watching && !shown.is_old;
+    let can_change = can_test && watching.can_write;
     part.move_on(watching, can_change, window, cx);
     let failing = items.iter().filter(|item| watching.is_failing(item.id())).count();
     let mut summary = match items.len() {
@@ -299,7 +304,7 @@ impl Mako {
     });
     let rows: Vec<_> = items
       .iter()
-      .map(|item| self.destination_row(item, shown, can_change, cx))
+      .map(|item| self.destination_row(item, shown, can_test, can_change, cx))
       .collect();
     panel(palette)
       .child(header)
@@ -312,6 +317,7 @@ impl Mako {
     &self,
     item: &Item<ShownDestination>,
     shown: &Shown,
+    can_test: bool,
     can_change: bool,
     cx: &Context<Self>,
   ) -> impl IntoElement + use<> {
@@ -381,6 +387,7 @@ impl Mako {
       .child(line)
       .children(help)
       .children(lost)
+      .child(self.trial_part(item, shown, can_test, cx))
   }
 
   fn dismiss_lost(&mut self, id: ItemId, cx: &mut Context<Self>) {
@@ -645,7 +652,7 @@ fn place(service: &ShownService) -> String {
   }
 }
 
-fn reason(failure: CallFailure) -> String {
+pub(super) fn reason(failure: CallFailure) -> String {
   match failure {
     CallFailure::NoAnswer => "no answer in 10 seconds".into(),
     CallFailure::NoConnection => "no connection".into(),

@@ -11,6 +11,7 @@ mod rule_form;
 mod rules;
 mod starters;
 mod ticks;
+mod trial;
 mod words;
 
 use gpui_kit::{
@@ -74,7 +75,14 @@ impl AlertsScreen {
     let was_saved = self.saved.is_some();
     self.saved = self.saved.filter(|(_, at)| !form::is_saved_over(*at, now));
     let was_added = self.rules.starters.tidy(now);
-    self.open.tidy(now) || was_added || has_changed || was_saved != self.saved.is_some()
+    let has_paused = self.destinations.trials.tidy(now);
+    self.open.tidy(now) || was_added || has_paused || has_changed || was_saved != self.saved.is_some()
+  }
+
+  /// Forgets what the user saw on the page, as they leave it.
+  pub fn leave(&mut self) {
+    self.form = None;
+    self.destinations.trials.leave();
   }
 
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
@@ -96,6 +104,7 @@ impl AlertsScreen {
     self
       .destinations
       .follow(self.watcher.shown().as_ref(), watcher.shown().as_ref(), cx);
+    self.destinations.trials.follow(watcher.shown().as_ref(), now, cx);
     self
       .open
       .follow(self.watcher.shown().as_ref(), watcher.shown().as_ref(), now, cx);

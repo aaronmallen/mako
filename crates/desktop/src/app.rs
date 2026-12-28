@@ -205,7 +205,7 @@ impl Mako {
     self.approvals.leave(was_shown);
     self.docs_folder.leave();
     if screen != Screen::Alerts {
-      self.alerts.form = None;
+      self.alerts.leave();
     }
     self.overview.leave();
     self.servers.leave();

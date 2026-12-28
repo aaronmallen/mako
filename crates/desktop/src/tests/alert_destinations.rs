@@ -1,13 +1,16 @@
 use gpui_kit::Role;
 use mako_model::{
   CallFailure, Delivery, Destination, DestinationHealth, EditRefusal, Header, Item, Lost, Region, Rule, RuleHosts,
-  Secret, Service, Setup, Watching,
+  Secret, Service, Setup, TestAnswer, TestResult, TestState, Watching,
 };
-use mako_monitor::WatcherState;
+use mako_monitor::{
+  WatcherState,
+  daemon::way::{Answer, stand_in::Reaction},
+};
 use pretty_assertions::assert_eq;
 
 use super::{
-  alert_forms::{Lab, refused, saved_as},
+  alert_forms::{Lab, asked, refused, saved_as},
   alerts::{id, watcher, watching},
   *,
 };
@@ -423,4 +426,142 @@ fn it_dismisses_messages_that_never_arrived_for_every_mako() {
   lab.show(list);
   lab.pass("the row stays", |stage| stage.find(of("", 10)).is_none());
   assert_eq!(lab.stage.find(of("", 11)).unwrap().focused(), Some(true));
+}
+
+fn tested(result: TestResult) -> Answer {
+  Answer::Tested {
+    answer: Some(TestAnswer::Tested {
+      may_stay_open: false,
+      result,
+    }),
+  }
+}
+
+/// How many tests went out.
+fn tests(lab: &Lab) -> usize {
+  asked(&lab.watcher, "\"type\":\"test\"")
+}
+
+#[test]
+fn it_sends_a_test_and_says_what_came_of_it() {
+  let mut lab = Lab::new(1360.0);
+  lab.watcher.script().answers = [tested(TestResult::Arrived(204))].into();
+  let send = SharedString::from(of("test-", 11));
+  lab.stage.click(send.clone());
+  lab.pass("no result came", |stage| stage.find(of("result-", 11)).is_some());
+  let result = lab.stage.label(&of("result-", 11)).unwrap();
+  assert!(result.starts_with("Pager: Arrived at "), "{result}");
+  assert!(
+    result.contains(". It works again. Arrived means that the service took it."),
+    "{result}"
+  );
+  assert!(result.contains("look in the channel of this webhook"), "{result}");
+  assert_eq!(lab.stage.find(of("result-", 11)).unwrap().focused(), Some(true));
+  assert_eq!(
+    lab.stage.label(&of("test-", 11)).as_deref(),
+    Some("Wait 5 seconds: Pager")
+  );
+  lab.stage.save("destinations-tested");
+  // A press in the pause sends nothing.
+  lab.stage.click(send);
+  lab.stage.draw();
+  assert_eq!(tests(&lab), 1);
+  let sent = format!("\"destination\":\"{}\"", String::from(id(11)));
+  assert_eq!(asked(&lab.watcher, &sent), 1);
+
+  // A change to the destination ends what shows of its test.
+  let mut list = watching();
+  let changed = list.setup.destinations[1].changed(list.setup.destinations[1].value().clone());
+  list.setup.destinations[1] = changed;
+  lab.show(list);
+  lab.pass("the result stays", |stage| stage.find(of("result-", 11)).is_none());
+}
+
+#[test]
+fn it_says_while_a_test_runs_and_when_no_answer_came() {
+  let mut lab = Lab::new(1360.0);
+  lab.watcher.script().reaction = Reaction::Silent;
+  lab.stage.click(SharedString::from(of("test-", 10)));
+  lab.pass("nothing says that it runs", |stage| {
+    stage.find(of("testing-", 10)).is_some()
+  });
+  assert_eq!(lab.stage.label(&of("test-", 10)).as_deref(), Some("Sending…: Home"));
+  lab.stage.save("destinations-testing");
+  lab.watcher.leave();
+  lab.pass("no result came", |stage| stage.find(of("result-", 10)).is_some());
+  let result = lab.stage.label(&of("result-", 10)).unwrap();
+  assert!(
+    result.starts_with("Home: No answer from the watcher. Mako does not know"),
+    "{result}"
+  );
+  assert!(lab.stage.find(of("testing-", 10)).is_none());
+}
+
+#[test]
+fn it_shows_the_test_of_another_mako() {
+  let mut lab = Lab::new(1360.0);
+  let mut list = watching();
+  let started = mako_model::now();
+  list.destinations[0].test = Some(TestState {
+    is_shared: false,
+    result: None,
+    started,
+  });
+  lab.show(list.clone());
+  lab.pass("its test does not show", |stage| {
+    stage.find(of("testing-", 10)).is_some()
+  });
+  list.destinations[0].test = Some(TestState {
+    is_shared: true,
+    result: Some(TestResult::Failed(CallFailure::NoConnection)),
+    started,
+  });
+  lab.show(list);
+  lab.pass("its result does not show", |stage| {
+    stage.find(of("result-", 10)).is_some()
+  });
+  let result = lab.stage.label(&of("result-", 10)).unwrap();
+  assert!(
+    result.starts_with("Home: The test did not arrive: no connection."),
+    "{result}"
+  );
+  assert!(
+    result.ends_with("One test went out, and this is its result."),
+    "{result}"
+  );
+  assert_eq!(tests(&lab), 0);
+
+  // Leaving Alerts forgets it.
+  lab.stage.open(Screen::Overview);
+  lab.stage.open(Screen::Alerts);
+  lab.stage.draw();
+  assert!(lab.stage.find(of("result-", 10)).is_none());
+}
+
+#[test]
+fn it_sends_no_test_where_none_can_go() {
+  let mut lab = Lab::new(1360.0);
+  let mut list = watching();
+  let until = list.now + 10 * MINUTE;
+  list.destinations[0] = DestinationHealth {
+    next_try: Some(until),
+    ..health(Delivery::ToldToWait)
+  };
+  list.destinations[0].destination = id(10);
+  list.destinations[1].delivery = Delivery::Gone;
+  lab.show(list.clone());
+  lab.pass("nothing says why", |stage| stage.find(of("no-test-", 10)).is_some());
+  let time = lab.stage.moment(until, list.now);
+  assert_eq!(
+    lab.stage.label(&of("no-test-", 10)),
+    Some(format!("No test now: Discord said to wait until {time}."))
+  );
+  assert_eq!(
+    lab.stage.label(&of("no-test-", 11)).as_deref(),
+    Some("No test: the webhook is gone.")
+  );
+  lab.stage.click(SharedString::from(of("test-", 10)));
+  lab.stage.click(SharedString::from(of("test-", 11)));
+  lab.stage.draw();
+  assert_eq!(tests(&lab), 0);
 }

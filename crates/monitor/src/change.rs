@@ -361,6 +361,7 @@ mod tests {
 
   use mako_model::{
     Condition, Destination, Field, ItemEdit, Problem, Rule, RuleHosts, RuleMetric, Secret, Sensor, Service, Starter,
+    TestResult,
   };
   use mako_updater::Updater;
   use mako_watcher::{Running, StateFile};
@@ -678,6 +679,57 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_sends_a_test_that_every_mako_sees() {
+      let lab = Lab::start().await;
+      let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+      let port = server.local_addr().unwrap().port();
+      tokio::spawn(async move {
+        while let Ok((mut stream, _)) = server.accept().await {
+          tokio::spawn(async move {
+            let mut buffer = [0; 8192];
+            let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buffer).await;
+            let _ = stream
+              .write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n")
+              .await;
+          });
+        }
+      });
+      let service = Service::Webhook {
+        address: Some(Secret::new(format!("http://127.0.0.1:{port}/zq-hook"))),
+        header: None,
+      };
+      let add = Instruction::Edit(Edit::Destination(ItemEdit::Add(Destination::new("Mine", service))));
+      let Some(ChangeNews::Saved(saved)) = next(&mut lab.change(add)).await else {
+        panic!("not saved");
+      };
+      let between = Some(lab.folder.path().join("between"));
+      let answer = test(between, lab.watcher.clone(), saved.item).await;
+      let TestNews::Answer(TestAnswer::Tested {
+        result: TestResult::Arrived(204),
+        ..
+      }) = answer
+      else {
+        panic!("{answer:?}");
+      };
+      let seen = || {
+        let watcher = lab.watcher.lock().unwrap().clone();
+        let shown = watcher.shown().clone();
+        shown.and_then(|shown| {
+          let health = shown
+            .watching
+            .destinations
+            .iter()
+            .find(|health| health.destination == saved.item);
+          health.and_then(|health| health.test)
+        })
+      };
+      lab
+        .until(|| seen().is_some_and(|test| test.result == Some(TestResult::Arrived(204))))
+        .await;
+      lab.running.stop().await;
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn it_gives_one_answer() {
