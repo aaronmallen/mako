@@ -411,7 +411,7 @@ fn is_hidden(letter: char) -> bool {
 }
 
 /// A name, which is never empty.
-fn name(text: &str, limit: usize) -> String {
+pub(crate) fn name(text: &str, limit: usize) -> String {
   let text = clean(text, limit);
   if text.is_empty() { UNNAMED.to_owned() } else { text }
 }

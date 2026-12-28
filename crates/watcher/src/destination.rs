@@ -2,6 +2,7 @@
 
 mod discord;
 mod pager_duty;
+mod sentry;
 mod webhook;
 mod words;
 
@@ -37,11 +38,13 @@ fn call(service: &Service, message: &Message, now: i64) -> Option<Call> {
       key,
       region,
     } => Some(pager_duty::call(key.as_ref()?, *region, message, now)),
+    Service::Sentry {
+      dsn,
+    } => sentry::call(dsn.as_ref()?, message, now),
     Service::Webhook {
       address,
       header,
     } => Some(webhook::call(address.as_ref()?, header.as_ref(), message)),
-    _ => None,
   }
 }
 
@@ -57,8 +60,9 @@ fn end(service: &Service, test: &Message) -> Option<Call> {
 }
 
 async fn exchange(caller: &Caller, service: &Service, call: Option<Call>) -> Outcome {
+  let headers = [&discord::HEADERS[..], &sentry::HEADERS].concat();
   match call {
-    Some(call) => outcome(service, caller.send(call, &discord::HEADERS).await),
+    Some(call) => outcome(service, caller.send(call, &headers).await),
     // The setup was checked before, so its secrets are there.
     None => failed(Failure::NoSuchAddress, Verdict::KeyRefused),
   }
@@ -86,10 +90,12 @@ fn outcome(service: &Service, answer: Result<Answer, Failure>) -> Outcome {
     Service::PagerDuty {
       ..
     } => pager_duty::verdict(&answer),
+    Service::Sentry {
+      ..
+    } => sentry::verdict(&answer),
     Service::Webhook {
       ..
     } => webhook::verdict(&answer),
-    _ => Verdict::TryLater(None),
   };
   Outcome {
     answer: match verdict {
