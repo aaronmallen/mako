@@ -8,7 +8,7 @@ use std::{
 };
 
 use mako_config::{File, Gem, Host, KeyError, Keyring, LeftReason, Panel, Settings, SourceType, SystemKeyring};
-use mako_docs::{Answer, Record};
+use mako_docs::{Answer, Notes, Problem, Record, Saved};
 use mako_model::{ApprovalId, Averager, Cause, Key, KnownAgent, Look, Reading};
 use mako_sources::{Approval as Heard, AskKey, Event, KeyMissing, Looks, Source, Stop};
 use mako_store::{Change, Store};
@@ -202,6 +202,22 @@ impl Monitor {
   /// How the docs folder does.
   pub fn docs(&self) -> Docs {
     self.keeper.docs()
+  }
+
+  /// Keeps a text that the user did not choose in a file beside `file`, and returns the name of the new one.
+  pub fn keep_aside(&self, host: &str, file: &str, text: &str) -> Result<String, Problem> {
+    self.keeper.set_aside(host, file, text)
+  }
+
+  /// Reads the notes of a host from the docs folder. A share can hold this up, so call it away from the screen. While
+  /// notes are open, call it again now and then: that sees every change from outside, which a share does not announce.
+  pub fn notes(&self, host: &str) -> Result<Notes, Problem> {
+    self.keeper.notes(host)
+  }
+
+  /// Saves the notes of a host, unless somebody changed them since `before`.
+  pub fn save_notes(&self, host: &str, before: &Notes, text: &str) -> Result<Saved, Problem> {
+    self.keeper.save_notes(host, before, text)
   }
 
   /// Whether `MAKO_DOCS` sets the docs folder, so that nobody can change it here.
@@ -1812,6 +1828,41 @@ pub mod tests {
       }
 
       #[test]
+      fn it_keeps_the_notes_of_a_host_that_nobody_reached() {
+        let lab = Lab::new();
+        let none = lab.monitor.notes("pi").unwrap();
+        assert!(none.is_empty() && !none.is_there());
+        assert_eq!(lab.names(), [""; 0]);
+        let Saved::Done(first) = lab.monitor.save_notes("pi", &none, "Mine\n").unwrap() else {
+          panic!("they changed");
+        };
+        lab.wait_for("pi", "Mako could not read this yet.");
+        // Somebody else writes them, and the host gets another name.
+        let path = |host: &str| lab.docs.path().join(host).join("notes.md");
+        std::fs::write(path("pi"), "Theirs\n").unwrap();
+        lab.monitor.edit_host("pi", ssh("berry", 1), "").unwrap();
+        let Saved::Changed(theirs) = lab.monitor.save_notes("berry", &first, "Mine too\n").unwrap() else {
+          panic!("they did not change");
+        };
+        assert_eq!(theirs.text(), "Theirs\n");
+        assert_eq!(lab.monitor.notes("berry"), Ok(theirs.clone()));
+        let aside = lab.monitor.keep_aside("berry", "notes.md", &theirs.text()).unwrap();
+        assert!(matches!(
+          lab.monitor.save_notes("berry", &theirs, "Mine too\n"),
+          Ok(Saved::Done(_))
+        ));
+        assert_eq!(std::fs::read_to_string(path("berry")).unwrap(), "Mine too\n");
+        assert_eq!(
+          std::fs::read_to_string(path("berry").with_file_name(aside)).unwrap(),
+          "Theirs\n"
+        );
+        assert_eq!(lab.names(), ["berry"]);
+        lab.pick(&lab.docs.path().join("gone"));
+        assert_eq!(lab.monitor.notes("berry"), Err(Problem::Gone));
+        assert_eq!(lab.monitor.save_notes("berry", &theirs, "x"), Err(Problem::Gone));
+      }
+
+      #[test]
       fn it_starts_the_log_again_in_another_folder() {
         let lab = Lab::new();
         lab.look(&ssh("pi", 1), "6.1");
@@ -2129,8 +2180,9 @@ pub mod tests {
 
       /// The owner and the key name in the settings.
       fn saved(monitor: &Monitor) -> (Option<String>, Option<String>) {
-        let settings = monitor.settings();
-        assert_eq!(monitor.file.load().unwrap(), settings);
+        // A save changes the file first, and holds this until both are the same.
+        let settings = lock(&monitor.settings);
+        assert_eq!(monitor.file.load().unwrap(), *settings);
         let host = &settings.hosts()[0];
         (host.key_owner().clone(), host.key_name().clone())
       }

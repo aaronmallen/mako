@@ -18,6 +18,12 @@ pub enum Problem {
   Other(String),
   #[error("cannot write to the docs folder")]
   ReadOnly,
+  /// The file with this name is too large to be what it should be.
+  #[error("{0} is too large")]
+  TooLarge(String),
+  /// Docs under the name of a host may be of another computer, and the user did not say yet.
+  #[error("nobody said yet if the docs under this name are of this host")]
+  Unanswered,
 }
 
 impl From<io::Error> for Problem {

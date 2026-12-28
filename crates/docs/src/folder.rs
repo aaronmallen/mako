@@ -15,11 +15,12 @@ use crate::{
   file::{self, Lock},
   log::{self, Log},
   name::folder_name,
+  notes,
   record::Retired,
 };
 
 /// The files that make a folder the docs of a host.
-const FILES: [&str; 3] = [facts::NAME, log::NAME, "notes.md"];
+const FILES: [&str; 3] = [facts::NAME, log::NAME, notes::NAME];
 
 /// The folder that the user picked.
 #[derive(Clone, Debug)]
@@ -36,6 +37,20 @@ impl Folder {
     Ok(Self {
       root: root.into(),
     })
+  }
+
+  /// Refuses to write among files that a newer Mako wrote.
+  pub fn check(&self, record: &Record) -> Result<(), Problem> {
+    let folder = self.path(record);
+    let is_newer = |result: Result<bool, Problem>| result == Err(Problem::Newer);
+    let facts =
+      file::read(&folder, facts::NAME).and_then(|text| text.map_or(Ok(true), |text| Facts::parse(&text).map(|_| true)));
+    let log =
+      file::read(&folder, log::NAME).and_then(|text| text.map_or(Ok(true), |text| Log::parse(&text).map(|_| true)));
+    if is_newer(facts) || is_newer(log) {
+      return Err(Problem::Newer);
+    }
+    Ok(())
   }
 
   /// The names of second copies that a sync tool made when two computers changed one file. Mako leaves them alone.
@@ -117,6 +132,11 @@ impl Folder {
   pub fn logged(&self, record: &Record) -> Result<BTreeMap<String, u64>, Problem> {
     let text = file::read(&self.path(record), log::NAME)?;
     text.map_or_else(|| Ok(BTreeMap::new()), |text| Ok(Log::parse(&text)?.has()))
+  }
+
+  /// The folder of a host that has one.
+  pub fn path(&self, record: &Record) -> PathBuf {
+    self.root.join(record.folder.as_deref().unwrap_or_default())
   }
 
   /// Removes what a Mako that stopped in the middle left behind.
@@ -301,10 +321,6 @@ impl Folder {
       .find(|folder| self.id(folder).is_some_and(|other| other == id))
   }
 
-  fn path(&self, record: &Record) -> PathBuf {
-    self.root.join(record.folder.as_deref().unwrap_or_default())
-  }
-
   /// Names a folder after the day on which its host turned into another computer.
   fn retire(&self, retired: &Retired) -> Result<(), Problem> {
     let Some(folder) = self.locate(&retired.folder, &retired.id) else {
@@ -442,6 +458,29 @@ mod tests {
 
   mod folder {
     use super::*;
+
+    mod check {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_refuses_the_docs_of_a_newer_mako() {
+        let shared = tempfile::tempdir().unwrap();
+        let mut mako = Mako::new(shared.path());
+        mako.sync("pi", "6.1", 1, true).unwrap();
+        let folder = Folder::open(shared.path()).unwrap();
+        assert_eq!(folder.check(mako.record("pi")), Ok(()));
+        fs::write(shared.path().join("pi/log.md"), "Mine").unwrap();
+        assert_eq!(folder.check(mako.record("pi")), Ok(()));
+        fs::write(
+          shared.path().join("pi/log.md"),
+          log::empty("pi").replace("log 1", "log 2"),
+        )
+        .unwrap();
+        assert_eq!(folder.check(mako.record("pi")), Err(Problem::Newer));
+      }
+    }
 
     mod copies {
       use pretty_assertions::assert_eq;
