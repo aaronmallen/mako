@@ -1,3 +1,6 @@
+mod sight;
+mod track;
+
 use std::{
   collections::{BTreeMap, HashMap},
   time::Duration,
@@ -6,6 +9,8 @@ use std::{
 use mako_model::{
   Alert, AlertId, Cause, Condition, DownReason, Item, ItemId, Rule, RuleHosts, Setup, Snapshot, Trouble, WatchedHost,
 };
+use sight::{Side, Sight, Subject};
+use track::Track;
 
 /// How long an agent may be gone while it restarts after an update.
 ///
@@ -38,9 +43,12 @@ impl Alerts {
     let Some(watched) = self.hosts.get_mut(&host) else {
       return Vec::new();
     };
-    let is_reading = matches!(report, Report::Reading(_));
-    watched.take(now, report);
-    self.look(now, Some(host), is_reading)
+    watched.take(now, &report);
+    let snapshot = match &report {
+      Report::Reading(snapshot) => Some(&**snapshot),
+      _ => None,
+    };
+    self.look(now, Some(host), snapshot)
   }
 
   /// Watches what this setup says from now on.
@@ -52,16 +60,16 @@ impl Alerts {
       self.hosts.entry(host.id()).or_insert_with(|| Watched::new(now));
     }
     self.setup = setup;
-    self.look(now, None, false)
+    self.look(now, None, None)
   }
 
   /// Lets time pass. Call it at least every few seconds, since a host that is down says nothing.
   pub fn step(&mut self, now: Now) -> Vec<Change> {
-    self.look(now, None, false)
+    self.look(now, None, None)
   }
 
   /// Holds the hosts against the rules that cover them: one host or all, and with or without a new reading.
-  fn look(&mut self, now: Now, only: Option<ItemId>, is_reading: bool) -> Vec<Change> {
+  fn look(&mut self, now: Now, only: Option<ItemId>, snapshot: Option<&Snapshot>) -> Vec<Change> {
     let mut changes = Vec::new();
     for host in self
       .setup
@@ -80,9 +88,9 @@ impl Alerts {
         let mut look = Look {
           changes: &mut changes,
           host,
-          is_reading,
           now,
           rule,
+          snapshot,
           track,
           watched,
         };
@@ -107,27 +115,39 @@ pub struct Change {
 struct Look<'a> {
   changes: &'a mut Vec<Change>,
   host: &'a Item<WatchedHost>,
-  /// Whether the host sent a reading just now.
-  is_reading: bool,
   now: Now,
   rule: &'a Item<Rule>,
+  /// The reading that the host sent just now.
+  snapshot: Option<&'a Snapshot>,
   track: &'a mut RuleTrack,
   watched: &'a Watched,
 }
 
 impl Look<'_> {
-  fn end(&mut self, subject: &Subject, trouble: Option<Trouble>) {
+  fn end(&mut self, subject: &Subject, value: Option<f64>) {
     let Some(mut alert) = self.track.parts.remove(subject).and_then(|part| part.open) else {
       return;
     };
-    if let Some(trouble) = trouble {
-      alert.trouble = trouble;
-    }
+    alert.trouble.set_value(value);
     self.changes.push(Change {
       alert,
       at: self.now.wall,
       is_end: true,
     });
+  }
+
+  /// Counts how long one thing is on this side of the limit, and starts or ends its alert once that is long enough.
+  fn see(&mut self, subject: Subject, sight: Sight) {
+    let track = self.track.parts.entry(subject.clone()).or_default();
+    let is_open = track.open.is_some();
+    if track.held(self.now.steady, sight.side) < sight.wait || is_open == (sight.side == Side::Over) {
+      return;
+    }
+    if is_open {
+      self.end(&subject, sight.trouble.value());
+    } else {
+      self.start(subject, sight.trouble);
+    }
   }
 
   fn start(&mut self, subject: Subject, trouble: Trouble) {
@@ -149,17 +169,26 @@ impl Look<'_> {
   }
 
   fn take(&mut self) {
-    if let Condition::HostDown {
-      minutes,
-    } = self.rule.value().condition()
-    {
-      self.take_host_down(minutes)
+    match (self.rule.value().condition(), self.snapshot) {
+      (
+        Condition::HostDown {
+          minutes,
+        },
+        _,
+      ) => self.take_host_down(minutes),
+      (condition, Some(snapshot)) => {
+        for (subject, sight) in sight::all(condition, snapshot) {
+          self.see(subject, sight);
+        }
+      }
+      // While a host is down, nobody knows how it is.
+      (_, None) => {}
     }
   }
 
   fn take_host_down(&mut self, minutes: u32) {
     let is_open = self.track.is_open(&Subject::Host);
-    if self.is_reading {
+    if self.snapshot.is_some() {
       self.end(&Subject::Host, None);
     } else if !is_open && let Some(reason) = self.watched.down(self.now, self.track.since, minutes) {
       self.start(
@@ -211,18 +240,6 @@ impl RuleTrack {
   }
 }
 
-/// What an alert is about: the host itself, or one thing on it.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-enum Subject {
-  Host,
-}
-
-/// What a rule knows about one thing on a host.
-#[derive(Default)]
-struct Track {
-  open: Option<Alert>,
-}
-
 /// What is known about a host, whatever the rules say.
 struct Watched {
   /// Why it is lost, until the next reading.
@@ -257,11 +274,11 @@ impl Watched {
     (silent >= minutes_long(minutes)).then(|| self.cause.unwrap_or(Cause::NoAnswer).into())
   }
 
-  fn take(&mut self, now: Now, report: Report) {
+  fn take(&mut self, now: Now, report: &Report) {
     match report {
-      Report::Installing(is_installing) => self.is_installing = is_installing,
+      Report::Installing(is_installing) => self.is_installing = *is_installing,
       Report::Lost(cause) => {
-        self.cause = Some(cause);
+        self.cause = Some(*cause);
         if std::mem::take(&mut self.is_installing) {
           self.left = Some(now.steady);
         }
@@ -317,14 +334,14 @@ mod tests {
     fn add_host(&mut self, number: u8) {
       let host = WatchedHost::new(&format!("host-{number}"), "192.0.2.1", HostSource::Agent);
       self.setup.hosts.push(Item::new(id(number), host));
-      assert_eq!(self.apply(), [] as [String; 0]);
+      assert_eq!(self.apply(), NONE);
     }
 
     /// Adds a rule for every host.
     fn add_rule(&mut self, number: u8, condition: Condition) {
       let rule = Rule::new(&format!("rule-{number}"), condition, RuleHosts::Every, Vec::new(), None);
       self.setup.rules.push(Item::new(id(number), rule));
-      assert_eq!(self.apply(), [] as [String; 0]);
+      assert_eq!(self.apply(), NONE);
     }
 
     /// Puts the setup in force.
@@ -386,19 +403,32 @@ mod tests {
   }
 
   fn words(trouble: &Trouble) -> String {
+    let shown = |value: &Option<f64>| value.map_or("?".into(), |value| value.to_string());
     match trouble {
       Trouble::HostDown {
         reason,
       } => format!("down: {reason:?}"),
+      Trouble::Metric {
+        limit,
+        metric,
+        minutes,
+        value,
+      } => format!("{metric:?} over {limit} for {minutes}: {}", shown(value)),
+      Trouble::Temperature {
+        limit,
+        minutes,
+        sensor,
+        value,
+      } => format!("{sensor:?} over {limit} °C for {minutes}: {}", shown(value)),
     }
   }
+
+  const NONE: [String; 0] = [];
 
   mod host_down {
     use pretty_assertions::assert_eq;
 
     use super::*;
-
-    const NONE: [String; 0] = [];
 
     fn lab(minutes: u32) -> Lab {
       let mut lab = Lab::new();
@@ -517,6 +547,171 @@ mod tests {
       });
       assert_eq!(told, NONE);
       assert_eq!(lab.pass_with(3600, reading), NONE);
+    }
+  }
+
+  mod metric {
+    use mako_model::{Gpu, RuleMetric, Sensor};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn cpu(limit: f64, minutes: u32) -> Condition {
+      Condition::Metric {
+        limit,
+        metric: RuleMetric::Cpu,
+        minutes,
+      }
+    }
+
+    fn busy(percent: f64) -> Option<Report> {
+      Some(Report::Reading(Box::new(Snapshot::default().with_cpu(percent))))
+    }
+
+    fn lab(condition: Condition) -> Lab {
+      let mut lab = Lab::new();
+      lab.add_rule(9, condition);
+      lab
+    }
+
+    /// Lets seconds pass, with a reading every ten of them.
+    fn stay(lab: &mut Lab, seconds: u64, percent: f64) -> Vec<String> {
+      lab.pass_with(seconds, |_, second| {
+        second.is_multiple_of(10).then(|| busy(percent)).flatten()
+      })
+    }
+
+    #[test]
+    fn it_ends_after_the_same_time_at_or_under_the_limit() {
+      let mut lab = lab(cpu(90.0, 5));
+      assert_eq!(stay(&mut lab, 310, 95.0), ["start Cpu over 90 for 5: 95"]);
+      let id = lab.alerts.open().next().unwrap().id;
+      // It moves around the limit for an hour.
+      for _ in 0..12 {
+        assert_eq!(stay(&mut lab, 290, 90.0), NONE);
+        assert_eq!(stay(&mut lab, 10, 91.0), NONE);
+      }
+      assert_eq!(lab.alerts.open().next().unwrap().id, id);
+      assert_eq!(stay(&mut lab, 300, 90.0), NONE);
+      assert_eq!(stay(&mut lab, 10, 40.0), ["end Cpu over 90 for 5: 40"]);
+    }
+
+    #[test]
+    fn it_gives_the_same_result_at_each_pace() {
+      for pace in [1, 2, 10] {
+        let mut lab = lab(cpu(90.0, 1));
+        let mut at = Vec::new();
+        for second in 1..=400 {
+          let told = lab.pass_with(1, |_, _| {
+            let percent = if (100..=250).contains(&second) { 95.0 } else { 10.0 };
+            (second % pace == 0).then(|| busy(percent)).flatten()
+          });
+          at.extend(told.into_iter().map(|told| (second, told)));
+        }
+        let ended = if pace == 1 {
+          311
+        } else if pace == 2 {
+          312
+        } else {
+          320
+        };
+        assert_eq!(
+          at,
+          [
+            (160, "start Cpu over 90 for 1: 95".to_owned()),
+            (ended, "end Cpu over 90 for 1: 10".to_owned()),
+          ]
+        );
+      }
+    }
+
+    #[test]
+    fn it_keeps_two_limits_apart() {
+      let mut lab = lab(cpu(50.0, 1));
+      lab.add_rule(8, cpu(90.0, 2));
+      assert_eq!(
+        stay(&mut lab, 130, 95.0),
+        ["start Cpu over 50 for 1: 95", "start Cpu over 90 for 2: 95"]
+      );
+      assert_eq!(stay(&mut lab, 300, 60.0), ["end Cpu over 90 for 2: 60"]);
+    }
+
+    #[test]
+    fn it_needs_every_value_over_the_limit_for_the_whole_time() {
+      let mut lab = lab(cpu(90.0, 5));
+      assert_eq!(stay(&mut lab, 600, 90.0), NONE);
+      assert_eq!(stay(&mut lab, 300, 90.1), NONE);
+      assert_eq!(stay(&mut lab, 10, 90.0), NONE);
+      assert_eq!(stay(&mut lab, 300, 100.0), NONE);
+      assert_eq!(stay(&mut lab, 10, 99.0), ["start Cpu over 90 for 5: 99"]);
+    }
+
+    #[test]
+    fn it_never_alerts_about_what_a_host_does_not_report() {
+      let mut lab = Lab::new();
+      for (number, metric) in [(2, RuleMetric::Gpu), (3, RuleMetric::Load), (4, RuleMetric::Memory)] {
+        lab.add_rule(
+          number,
+          Condition::Metric {
+            limit: 1.0,
+            metric,
+            minutes: 1,
+          },
+        );
+      }
+      for (number, sensor) in [(5, Sensor::Cpu), (6, Sensor::Gpu)] {
+        lab.add_rule(
+          number,
+          Condition::Temperature {
+            limit: 1.0,
+            minutes: 1,
+            sensor,
+          },
+        );
+      }
+      assert_eq!(stay(&mut lab, 600, 100.0), NONE);
+    }
+
+    #[test]
+    fn it_starts_the_time_again_after_thirty_seconds_without_a_value() {
+      let mut lab = lab(cpu(90.0, 1));
+      // Readings that lack the value are no better than none, so these two high values prove nothing.
+      lab.pass_with(1, |_, _| busy(95.0));
+      assert_eq!(stay(&mut lab, 180, f64::NAN), NONE);
+      assert_eq!(stay(&mut lab, 10, 95.0), NONE);
+      // 29 seconds are still fine.
+      assert_eq!(lab.pass(19), NONE);
+      assert_eq!(stay(&mut lab, 10, 95.0), NONE);
+      assert_eq!(stay(&mut lab, 40, 95.0), ["start Cpu over 90 for 1: 95"]);
+      // The same holds towards an end.
+      assert_eq!(stay(&mut lab, 50, 10.0), NONE);
+      assert_eq!(lab.pass(20), NONE);
+      assert_eq!(stay(&mut lab, 60, 10.0), NONE);
+      assert_eq!(stay(&mut lab, 10, 10.0), ["end Cpu over 90 for 1: 10"]);
+    }
+
+    #[test]
+    fn it_ends_without_a_value_when_the_host_lost_it() {
+      let mut lab = lab(Condition::Temperature {
+        limit: 80.0,
+        minutes: 1,
+        sensor: Sensor::Gpu,
+      });
+      let hot = |_: &Lab, second: u64| {
+        let gpus = vec![
+          Gpu::new("cool", 100.0).with_temperature(Some(40.0)),
+          Gpu::new("hot", 0.0).with_temperature(Some(85.5)),
+          Gpu::new("mute", 0.0),
+        ];
+        let snapshot = Snapshot::default().with_gpus(gpus);
+        second.is_multiple_of(10).then(|| Report::Reading(Box::new(snapshot)))
+      };
+      assert_eq!(lab.pass_with(70, hot), ["start Gpu over 80 °C for 1: 85.5"]);
+      assert_eq!(stay(&mut lab, 60, 0.0), NONE);
+      // The host was away for a while, so that time does not count.
+      assert_eq!(lab.pass(30), NONE);
+      assert_eq!(stay(&mut lab, 60, 0.0), NONE);
+      assert_eq!(stay(&mut lab, 10, 0.0), ["end Gpu over 80 °C for 1: ?"]);
     }
   }
 

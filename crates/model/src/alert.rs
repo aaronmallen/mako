@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Bytes, Cause, ItemId};
+use crate::{Bytes, Cause, ItemId, RuleMetric, Sensor};
 
 /// One alert that is open, and the facts that may be told about it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -42,9 +42,57 @@ impl From<Cause> for DownReason {
   }
 }
 
-/// What is wrong.
+/// What is wrong. A `value` is the one that started the alert, or after its end the one that ended it, and nothing if no
+/// value did.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Trouble {
-  HostDown { reason: DownReason },
+  HostDown {
+    reason: DownReason,
+  },
+  Metric {
+    limit: f64,
+    metric: RuleMetric,
+    minutes: u32,
+    value: Option<f64>,
+  },
+  /// The limit and the value are in °C.
+  Temperature {
+    limit: f64,
+    minutes: u32,
+    sensor: Sensor,
+    value: Option<f64>,
+  },
+}
+
+impl Trouble {
+  /// Puts another value in, where there is a place for one.
+  pub fn set_value(&mut self, new: Option<f64>) {
+    match self {
+      Self::HostDown {
+        ..
+      } => {}
+      Self::Metric {
+        value, ..
+      }
+      | Self::Temperature {
+        value, ..
+      } => *value = new,
+    }
+  }
+
+  /// The value, when there is one.
+  pub const fn value(&self) -> Option<f64> {
+    match self {
+      Self::HostDown {
+        ..
+      } => None,
+      Self::Metric {
+        value, ..
+      }
+      | Self::Temperature {
+        value, ..
+      } => *value,
+    }
+  }
 }
