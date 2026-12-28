@@ -167,7 +167,7 @@ pub async fn revoke(folder: &Path, id: Option<&str>) -> Reply {
         Some(reply) => reply,
         None => continue,
       },
-      Err(problem) => trouble(folder, problem, "revoke"),
+      Err(problem) => trouble(folder, problem, &format!("revoke {id}")),
     };
     return reply;
   }
@@ -293,22 +293,18 @@ fn damaged(folder: &Path) -> Reply {
   ))
 }
 
-/// Says which user can run this command. Another one would leave files that the agent cannot read.
+/// Says which user can run this command, on this folder. Another one would leave files that the agent cannot read.
 fn foreign(folder: &Path, path: &Path, command: &str) -> String {
   let shown = folder.display();
   match rights::owner(path) {
-    Some(user) => {
-      // A shell would take a bare # for a comment.
-      let quoted = if user.starts_with('#') {
-        format!("'{user}'")
-      } else {
-        user.clone()
-      };
-      format!(
-        "{shown} belongs to the user {user}, and these commands work only for that user. Run: {}",
-        whole(&format!("sudo -u {quoted} mako-agent {command}"))
-      )
-    }
+    Some(user) => format!(
+      "{shown} belongs to the user {user}, and these commands work only for that user. Run: {}",
+      whole(&format!(
+        "sudo -u {} mako-agent {command} --state {}",
+        quote(&user),
+        quote(&folder.to_string_lossy())
+      ))
+    ),
     None => format!("{shown} belongs to another user, and these commands work only for that user."),
   }
 }
@@ -429,7 +425,7 @@ fn revoke_alone(folder: &Path, id: ApprovalId) -> Option<Reply> {
     Ok(hold) => Approvals::open(Ok(hold)),
     Err(Refusal::Busy(_)) => return None,
     Err(Refusal::Unknown(_, error)) => return Some(not_written(&approvals::reason(&error))),
-    Err(refusal) => return Some(trouble(folder, refusal.into(), "revoke")),
+    Err(refusal) => return Some(trouble(folder, refusal.into(), &format!("revoke {id}"))),
   };
   if approvals.refusal().is_some() {
     return Some(damaged(folder));
@@ -548,7 +544,7 @@ fn trouble(folder: &Path, trouble: Trouble, command: &str) -> Reply {
        just updated, restart it.\nIf no agent runs on this host, start one.",
       whole("--state <folder>")
     ),
-    Trouble::NoAnswer if command == "revoke" => format!(
+    Trouble::NoAnswer if command.starts_with("revoke") => format!(
       "an agent holds {shown} but does not answer. Nothing changed. Stop or restart the agent, then run this again."
     ),
     Trouble::NoAnswer => {
@@ -573,7 +569,7 @@ fn trouble(folder: &Path, trouble: Trouble, command: &str) -> Reply {
       "others can write to {shown}, or read the key of the agent in it, so the agent offers no approval.\nOn Linux and \
        macOS: {}, and {} on the files in it.\nOn Windows: in the Security tab of the folder, leave only the user that \
        the agent runs as, SYSTEM and Administrators.\nThen restart the agent.",
-      whole(&format!("chmod 700 {shown}")),
+      whole(&format!("chmod 700 {}", quote(&folder.to_string_lossy()))),
       whole("chmod 600")
     ),
     Trouble::Refused(Refusal::NoLock(_)) => format!(
@@ -613,6 +609,15 @@ fn waiting(seen: &[Waiting]) -> String {
     "{head} this agent for approval. A name proves nothing: pick by code.\n\n{}",
     columns(&rows)
   )
+}
+
+/// A word as a shell takes it, in single quotes when it holds more than letters, digits and `-./_:@+=,%`.
+fn quote(word: &str) -> String {
+  let is_plain = |sign: char| sign.is_ascii_alphanumeric() || "-./_:@+=,%".contains(sign);
+  if !word.is_empty() && word.chars().all(is_plain) {
+    return word.to_owned();
+  }
+  format!("'{}'", word.replace('\'', r"'\''"))
 }
 
 /// Keeps a command on one line, so that a person can copy it.
@@ -702,6 +707,40 @@ mod tests {
       };
       assert!(say("26.12.2").contains("The agent is the older one."));
       assert!(say("99.1.0").contains("This command is the older one."));
+    }
+  }
+
+  mod quote {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_quotes_a_word_that_a_shell_would_split_or_change() {
+      let cases = [
+        ("/home/one/state", "/home/one/state"),
+        ("/home/one/my state", "'/home/one/my state'"),
+        ("#1001", "'#1001'"),
+        ("it's", r"'it'\''s'"),
+        ("$HOME", "'$HOME'"),
+        ("", "''"),
+      ];
+      for (word, quoted) in cases {
+        assert_eq!(quote(word), quoted, "{word}");
+      }
+    }
+
+    #[test]
+    fn it_gives_the_folder_and_the_id_in_the_command_for_another_user() {
+      let folder = Path::new("/home/one/my state");
+      let said = wrap(&foreign(folder, Path::new("/"), "revoke 3fa9c21e"));
+      assert!(
+        said.contains("mako-agent revoke 3fa9c21e --state '/home/one/my state'"),
+        "{said}"
+      );
+      let trouble = Trouble::Refused(Refusal::Open(folder.into()));
+      let said = wrap(&super::super::trouble(folder, trouble, "approvals").text);
+      assert!(said.contains("chmod 700 '/home/one/my state'"), "{said}");
     }
   }
 
