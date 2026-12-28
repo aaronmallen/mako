@@ -253,6 +253,35 @@ impl Mako {
       }))
   }
 
+  /// Leads to what runs on this host.
+  pub(super) fn software_foot(&self, host: &HostState, cx: &Context<Self>) -> Div {
+    let palette = &self.palette;
+    let words = if host.host().source() == SourceType::TrueNas {
+      "The Containers switch on Live shows what each container uses right now. Lookup shows which ones exist on every \
+       host and what each runs."
+    } else {
+      "Containers and open ports are on a screen of their own, for all hosts at once."
+    };
+    let name = host.host().name().clone();
+    div()
+      .border_color(palette.grid)
+      .border_t_2()
+      .flex()
+      .flex_wrap()
+      .gap_x(px(16.0))
+      .gap_y(px(8.0))
+      .items_center()
+      .px(px(20.0))
+      .py(px(12.0))
+      .child(small(words, palette).flex_1().min_w(px(280.0)))
+      .child(
+        button("software-lookup", "Containers and ports of this host", palette)
+          .on_click(cx.listener(move |this, _, window, cx| this.open_lookup(Some(name.clone()), window, cx)))
+          .child("Containers and ports of this host")
+          .test_support(),
+      )
+  }
+
   pub(super) fn software_row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
     let palette = &self.palette;
     let Some(row) = self.docs.software.page.rows().get(index) else {

@@ -11,7 +11,7 @@ use super::*;
 const HOUR: i64 = 3_600_000;
 
 /// What the agent of a host says first.
-fn greeting(looks: Option<bool>, orders: Option<UpdateOrders>) -> Event {
+pub(super) fn greeting(looks: Option<bool>, orders: Option<UpdateOrders>) -> Event {
   Event::Agent {
     changes: mpsc::unbounded_channel().0,
     looks,
@@ -49,13 +49,13 @@ fn look(facts: Facts) -> Event {
 }
 
 /// A host that did these things, in order.
-fn made(name: &str, source: SourceType, events: &[Event]) -> HostState {
+pub(super) fn made(name: &str, source: SourceType, events: &[Event]) -> HostState {
   let mut state = HostState::new(Host::new(name, "box.lan", source).unwrap(), None, Vec::new());
   events.iter().for_each(|event| state.apply(event));
   state
 }
 
-fn offline() -> Event {
+pub(super) fn offline() -> Event {
   Event::Disconnected {
     cause: Cause::NoAnswer,
     reason: "No route to host".into(),

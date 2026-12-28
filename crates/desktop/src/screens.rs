@@ -6,6 +6,7 @@ pub mod docs_folder;
 pub mod help;
 pub mod host;
 pub mod key_notices;
+pub mod lookup;
 pub mod options;
 pub mod overview;
 pub mod servers;
@@ -41,6 +42,7 @@ impl Mako {
 pub enum Screen {
   Help,
   Host(String),
+  Lookup,
   Options,
   Overview,
   Servers,

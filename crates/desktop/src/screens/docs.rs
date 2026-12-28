@@ -288,6 +288,10 @@ impl Mako {
         .child(div().max_w(px(1312.0)).mx_auto().w_full().child(part))
     };
     if index > count {
+      if !is_log && let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) {
+        let foot = panel(palette).border_t_0().child(self.software_foot(host, cx));
+        return div().pb(px(24.0)).child(frame(foot)).into_any_element();
+      }
       let foot = panel(palette).border_t_0().h(px(if is_log { 16.0 } else { 2.0 }));
       return div().pb(px(24.0)).child(frame(foot)).into_any_element();
     }

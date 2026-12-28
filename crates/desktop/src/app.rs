@@ -20,6 +20,7 @@ use crate::{
     docs::{DocsScreen, Leave},
     docs_folder::DocsFolder,
     host::HostScreen,
+    lookup::Lookup,
     options::OptionsScreen,
     overview::OverviewScreen,
     servers::ServersScreen,
@@ -65,6 +66,7 @@ pub struct Mako {
   pub(crate) error: Option<SharedString>,
   pub(crate) focus: FocusHandle,
   pub(crate) host_screen: HostScreen,
+  pub(crate) lookup: Lookup,
   pub(crate) hosts: Vec<HostState>,
   /// Whether the left button went down on the header, so that the next move drags the window.
   pub(crate) is_moving: bool,
@@ -117,6 +119,7 @@ impl Mako {
       error: None,
       focus,
       host_screen: HostScreen::new(window, cx),
+      lookup: Lookup::new(window, cx),
       hosts: monitor.hosts(),
       is_moving: false,
       monitor,
@@ -226,6 +229,7 @@ impl Mako {
     let palette = &self.palette;
     let tabs = [
       ("Overview", Screen::Overview),
+      ("Lookup", Screen::Lookup),
       ("Servers", Screen::Servers),
       ("Options", Screen::Options),
       ("Help", Screen::Help),
@@ -286,7 +290,10 @@ impl Mako {
               .tab_index(0)
               .text_color(if is_open { palette.accent_ink } else { palette.muted })
               .text_size(px(19.0))
-              .on_click(cx.listener(move |this, _, window, cx| this.go(screen.clone(), window, cx)))
+              .on_click(cx.listener(move |this, _, window, cx| match &screen {
+                Screen::Lookup => this.open_lookup(None, window, cx),
+                screen => this.go(screen.clone(), window, cx),
+              }))
               .child(label)
               .test_support()
           })),
@@ -331,7 +338,11 @@ impl Mako {
 
   /// Whether the screen has too many rows to draw them all, and moves its rows by itself.
   fn is_long(&self) -> bool {
-    matches!(self.screen, Screen::Host(_)) && self.docs.is_long()
+    match self.screen {
+      Screen::Host(_) => self.docs.is_long(),
+      Screen::Lookup => true,
+      _ => false,
+    }
   }
 
   /// Takes the keyboard away from what has it.
@@ -343,6 +354,7 @@ impl Mako {
     self.docs.is_typing(window, cx)
       || self.docs_folder.is_typing(window, cx)
       || self.host_screen.is_typing(window, cx)
+      || self.lookup.is_typing(window, cx)
       || self.options.is_typing(window, cx)
       || self.servers.is_typing(window, cx)
   }
@@ -361,6 +373,17 @@ impl Mako {
     if !self.focus.is_focused(window) {
       let is_typing = self.is_typing(window, cx);
       if stroke.key == "escape" && self.docs.leave_text(window, cx) {
+        cx.notify();
+        return;
+      }
+      if self.screen == Screen::Lookup && self.lookup.is_typing(window, cx) {
+        // The search keeps the keyboard, also while the rows are one press away.
+        match stroke.key.as_str() {
+          "down" => self.lookup.step(1, window, cx),
+          "escape" if self.lookup.clear(window, cx) => {}
+          "escape" => window.focus(&self.focus, cx),
+          _ => return,
+        }
         cx.notify();
         return;
       }
@@ -390,6 +413,7 @@ impl Mako {
     match key {
       "escape" | "m" => self.go(Screen::Overview, window, cx),
       "s" => self.go(Screen::Servers, window, cx),
+      "u" => self.open_lookup(None, window, cx),
       "o" | "f2" => self.go(Screen::Options, window, cx),
       "?" | "f1" => self.go(Screen::Help, window, cx),
       "space" => self.toggle_pause(cx),
@@ -399,6 +423,7 @@ impl Mako {
       key => {
         let handled = match self.screen {
           Screen::Host(_) => self.press_on_host(key, window, cx),
+          Screen::Lookup => self.press_on_lookup(key, window, cx),
           Screen::Overview => self.press_on_overview(key, window, cx),
           Screen::Help | Screen::Options | Screen::Servers => false,
         };
@@ -449,6 +474,10 @@ impl Mako {
 
   /// Moves what shows. A positive distance goes up.
   fn scroll_by(&self, distance: Pixels) {
+    if self.screen == Screen::Lookup {
+      self.lookup.scroll_by(-distance);
+      return;
+    }
     if self.is_long() {
       self.docs.scroll_by(-distance);
       return;
@@ -508,13 +537,14 @@ impl Render for Mako {
     let palette = self.palette;
     let width = match self.screen {
       Screen::Help | Screen::Options => Some(px(1000.0)),
-      Screen::Host(_) | Screen::Servers => Some(px(1360.0)),
+      Screen::Host(_) | Screen::Lookup | Screen::Servers => Some(px(1360.0)),
       Screen::Overview => None,
     };
     let screen = match self.screen.clone() {
       Screen::Help => self.render_help(cx).into_any_element(),
       Screen::Host(name) if self.is_long() => self.render_long_docs(&name, window, cx),
       Screen::Host(name) => self.render_host(&name, window, cx).into_any_element(),
+      Screen::Lookup => self.render_lookup(window, cx),
       Screen::Options => self.render_options(cx).into_any_element(),
       Screen::Overview => self.render_overview(window, cx).into_any_element(),
       Screen::Servers => self.render_servers(window, cx).into_any_element(),

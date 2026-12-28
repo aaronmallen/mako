@@ -987,6 +987,7 @@ mod mako {
   }
 }
 
+mod lookup;
 mod newest;
 mod notes;
 mod secret_field;
