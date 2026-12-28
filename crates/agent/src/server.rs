@@ -1435,7 +1435,19 @@ mod tests {
           Ok(None)
         }
 
+        fn load_key(&self) -> Result<Option<Zeroizing<String>>, mako_config::Error> {
+          Ok(None)
+        }
+
+        fn lock_path(&self) -> Option<PathBuf> {
+          None
+        }
+
         fn save(&self, _: &Host, _: &str) -> Result<(), mako_config::Error> {
+          Ok(())
+        }
+
+        fn save_key(&self, _: &str) -> Result<(), mako_config::Error> {
           Ok(())
         }
       }

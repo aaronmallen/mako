@@ -721,6 +721,8 @@ mod tests {
     struct StandIn {
       entries: Mutex<BTreeMap<String, String>>,
       is_locked: AtomicBool,
+      /// The key of this Mako, which a test can damage.
+      own_key: Mutex<Option<String>>,
       /// How many more saves work, or nothing when all do.
       saves_left: Mutex<Option<usize>>,
     }
@@ -747,6 +749,17 @@ mod tests {
         Ok(lock(&self.entries).get(&entry(host)).cloned().map(Zeroizing::new))
       }
 
+      fn load_key(&self) -> Result<Option<Zeroizing<String>>, mako_config::Error> {
+        if self.is_locked.load(Ordering::SeqCst) {
+          return Err(mako_config::Error::Invalid("the keyring is locked".into()));
+        }
+        Ok(lock(&self.own_key).clone().map(Zeroizing::new))
+      }
+
+      fn lock_path(&self) -> Option<PathBuf> {
+        None
+      }
+
       fn save(&self, host: &Host, token: &str) -> Result<(), mako_config::Error> {
         if let Some(left) = lock(&self.saves_left).as_mut() {
           *left = left
@@ -754,6 +767,14 @@ mod tests {
             .ok_or_else(|| mako_config::Error::Invalid("the keyring is locked".into()))?;
         }
         lock(&self.entries).insert(entry(host), token.to_owned());
+        Ok(())
+      }
+
+      fn save_key(&self, text: &str) -> Result<(), mako_config::Error> {
+        if self.is_locked.load(Ordering::SeqCst) {
+          return Err(mako_config::Error::Invalid("the keyring is locked".into()));
+        }
+        *lock(&self.own_key) = Some(text.into());
         Ok(())
       }
     }

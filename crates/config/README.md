@@ -17,7 +17,11 @@ changed and leaves comments and the rest of the file as they were. It also keeps
   names it.
 - **`Layout`** holds the order of the graphs on Overview.
 - **`Keyring`** is where the tokens go. `SystemKeyring` uses the keyring of the operating system. Tests use one in
-  memory, since a build machine may have none.
+  memory, since a build machine may have none. The entry of a host is its name and address.
+- **The key of this Mako** proves to an agent which Mako this is. It sits in the same keyring under the service
+  `dev.aaronmallen.mako` and the user `approval-key`, which no host can have. `make_key` makes it when there is none,
+  and only `replace_key` writes over a damaged one. The file `mako/key.lock` in the state folder of the user lets one
+  Mako at a time do so.
 
 ## Who uses it
 

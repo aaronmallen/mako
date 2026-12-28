@@ -40,6 +40,8 @@ impl AssetSource for NoAssets {
 #[derive(Default)]
 struct Shelf {
   is_locked: AtomicBool,
+  /// The key of this Mako, which a test can damage.
+  own_key: Mutex<Option<String>>,
   tokens: Mutex<HashMap<String, String>>,
 }
 
@@ -74,10 +76,25 @@ impl Keyring for Shelf {
     )
   }
 
+  fn load_key(&self) -> Result<Option<Zeroizing<String>>, mako_config::Error> {
+    self.check()?;
+    Ok(self.own_key.lock().unwrap().clone().map(Zeroizing::new))
+  }
+
+  fn lock_path(&self) -> Option<std::path::PathBuf> {
+    None
+  }
+
   fn save(&self, host: &Host, token: &str) -> Result<(), mako_config::Error> {
     self.check()?;
     let entry = format!("{} {}", host.name(), host.address());
     self.tokens.lock().unwrap().insert(entry, token.to_owned());
+    Ok(())
+  }
+
+  fn save_key(&self, text: &str) -> Result<(), mako_config::Error> {
+    self.check()?;
+    *self.own_key.lock().unwrap() = Some(text.into());
     Ok(())
   }
 }
