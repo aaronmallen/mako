@@ -1,5 +1,5 @@
 [package]
-description = "Stands in for the release server in the tests of the other crates."
+description = "Stands in for servers on the internet in the tests of the other crates."
 edition.workspace = true
 license.workspace = true
 name = "mako-stand-in"
@@ -11,5 +11,10 @@ version.workspace = true
 base64.workspace = true
 flate2.workspace = true
 minisign.workspace = true
+rcgen.workspace = true
+rustls = { features = ["ring", "std", "tls12"], workspace = true }
 serde_json.workspace = true
 tar.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true

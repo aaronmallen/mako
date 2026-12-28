@@ -4644,6 +4644,9 @@ dependencies = [
  "base64 0.23.1",
  "flate2",
  "minisign",
+ "pretty_assertions",
+ "rcgen",
+ "rustls",
  "serde_json",
  "tar",
 ]
