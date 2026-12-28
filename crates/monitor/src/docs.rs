@@ -30,6 +30,8 @@ pub struct Docs {
   pub hosts: BTreeMap<String, HostDocs>,
   /// What concerns the whole folder. Then each host shows what it had before.
   pub problem: Option<Problem>,
+  /// What Mako did once the folder was back, for hosts that changed meanwhile. The user puts it away.
+  pub returned: Option<Returned>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -39,9 +41,35 @@ pub struct HostDocs {
   /// The folder of this host, once there is one.
   pub folder: Option<PathBuf>,
   pub problem: Option<Problem>,
-  /// The name of a folder with docs that this Mako did not put there. It writes nothing until the user says whether
-  /// they are of this host.
-  pub question: Option<String>,
+  /// Mako writes nothing until the user answers this.
+  pub question: Option<Question>,
+}
+
+/// What led to a question about docs that were there before.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Lead {
+  /// The user added the host.
+  Added,
+  /// The host is the computer that Mako runs on.
+  Local,
+  /// The user picked a folder that holds them.
+  Picked,
+  /// The user gave the host this name.
+  Renamed,
+}
+
+/// Docs under the name of a host that this Mako did not put there. Only the user knows whether they are of this host.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Question {
+  pub folder: String,
+  pub lead: Lead,
+}
+
+/// The hosts that changed while the docs folder was gone, by the names from before.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Returned {
+  pub removed: Vec<String>,
+  pub renamed: Vec<String>,
 }
 
 /// Tells the thread that writes the docs what to do. The thread ends with the last of these.
@@ -65,6 +93,7 @@ impl Keeper {
       agents: BTreeMap::new(),
       docs: Arc::clone(&docs),
       files: Arc::clone(&files),
+      known: None,
       swept: PathBuf::new(),
     };
     std::thread::Builder::new()
@@ -119,6 +148,11 @@ impl Keeper {
   /// reached.
   pub fn save_notes(&self, host: &str, before: &Notes, text: &str) -> Result<Saved, Problem> {
     self.write(host, |_, folder| notes::save(folder, before, text))
+  }
+
+  /// Puts away what Mako did once the folder was back.
+  pub fn forget_return(&self) {
+    lock(&self.docs).returned = None;
   }
 
   /// Keeps a text that the user did not choose in a file beside the one with this name.
@@ -261,6 +295,8 @@ struct Writer {
   agents: BTreeMap<String, AgentLog>,
   docs: Arc<Mutex<Docs>>,
   files: Arc<Files>,
+  /// The folder and the hosts of the last time that the folder was there.
+  known: Option<(PathBuf, BTreeSet<String>)>,
   /// The folder that has nothing left from a Mako that stopped in the middle.
   swept: PathBuf,
 }
@@ -322,6 +358,7 @@ impl Writer {
   fn follow(&mut self, new: &BTreeMap<String, bool>, is_all: bool) {
     let settings = lock(&self.files.settings).clone();
     let Some(root) = settings.docs() else {
+      self.known = None;
       *lock(&self.docs) = Docs::default();
       return;
     };
@@ -342,9 +379,17 @@ impl Writer {
       return;
     }
     let is_back = lock(&self.docs).problem.take().is_some();
-    let names: BTreeSet<&str> = settings.hosts().iter().map(|host| host.name().as_str()).collect();
-    lock(&self.docs).hosts.retain(|name, _| names.contains(name.as_str()));
-    self.agents.retain(|name, _| names.contains(name.as_str()));
+    let names: BTreeSet<String> = settings.hosts().iter().map(|host| host.name().clone()).collect();
+    let known = self.known.replace((root.clone(), names.clone()));
+    let known = known.filter(|(known, _)| known == root).map(|(_, names)| names);
+    if is_back && let Some(known) = &known {
+      let returned = self.returned(&settings, known, &names);
+      if returned != Returned::default() {
+        lock(&self.docs).returned = Some(returned);
+      }
+    }
+    lock(&self.docs).hosts.retain(|name, _| names.contains(name));
+    self.agents.retain(|name, _| names.contains(name));
     for host in settings.hosts() {
       let before = lock(&self.docs).hosts.get(host.name()).cloned();
       let news = new.get(host.name()).copied();
@@ -352,10 +397,20 @@ impl Writer {
       if !(is_all || is_back || news.is_some() || has_problem) {
         continue;
       }
-      let after = self.sync(host, news == Some(true)).unwrap_or_else(|problem| HostDocs {
+      let mut after = self.sync(host, news == Some(true)).unwrap_or_else(|problem| HostDocs {
         problem: Some(problem),
         ..before.clone().unwrap_or_default()
       });
+      if let Some(question) = &mut after.question {
+        let asked = before.as_ref().and_then(|before| before.question.as_ref());
+        // A host that had docs a moment ago is a new one now, when the user removed the old one and added it again.
+        let had_docs = before.as_ref().is_some_and(|before| before.folder.is_some());
+        let known = known.as_ref().map(|known| {
+          let known = known.iter().filter(|name| !had_docs || *name != host.name());
+          known.cloned().collect::<BTreeSet<_>>()
+        });
+        question.lead = asked.map_or_else(|| lead(host, known.as_ref(), &names), |asked| asked.lead);
+      }
       if let Some(problem) = &after.problem
         && before.is_none_or(|before| before.problem.as_ref() != Some(problem))
       {
@@ -363,6 +418,27 @@ impl Writer {
       }
       lock(&self.docs).hosts.insert(host.name().clone(), after);
     }
+  }
+
+  /// Tells the hosts that were renamed from those that were removed while the folder was gone. A host that has the
+  /// folder of an old name is that host.
+  fn returned(&self, settings: &Settings, known: &BTreeSet<String>, names: &BTreeSet<String>) -> Returned {
+    let new = settings.hosts().iter().filter(|host| !known.contains(host.name()));
+    let folders: BTreeSet<String> = new
+      .filter_map(|host| self.files.record(host).ok()?.1.folder().clone())
+      .collect();
+    let mut returned = Returned::default();
+    for name in known.difference(names) {
+      let docs = lock(&self.docs).hosts.get(name).and_then(|docs| docs.folder.clone());
+      let folder = docs.as_deref().and_then(Path::file_name).and_then(|name| name.to_str());
+      // A host that had no docs yet has none to rename or to leave.
+      match folder {
+        Some(folder) if folders.contains(folder) => returned.renamed.push(name.clone()),
+        Some(_) => returned.removed.push(name.clone()),
+        None => {}
+      }
+    }
+    returned
   }
 
   /// Writes what waits for one host.
@@ -375,7 +451,10 @@ impl Writer {
       match place.spot.clone()? {
         Spot::Nothing => return Ok(docs),
         Spot::Question(found) => {
-          docs.question = Some(found);
+          docs.question = Some(Question {
+            folder: found,
+            lead: Lead::Picked,
+          });
           return Ok(docs);
         }
         Spot::Ready(path) => docs.folder = Some(path),
@@ -438,6 +517,17 @@ impl Writer {
       }
     }
     Ok(())
+  }
+}
+
+/// What led to docs under the name of this host. `known` holds the hosts of before, when the folder is still the same.
+fn lead(host: &Host, known: Option<&BTreeSet<String>>, names: &BTreeSet<String>) -> Lead {
+  match known {
+    _ if host.source() == SourceType::Local => Lead::Local,
+    Some(known) if known.contains(host.name()) => Lead::Picked,
+    Some(known) if known.is_subset(names) => Lead::Added,
+    Some(_) => Lead::Renamed,
+    None => Lead::Picked,
   }
 }
 

@@ -62,6 +62,7 @@ gpui-kit.workspace = true
 image.workspace = true
 log = { features = ["std"], workspace = true }
 mako-config.workspace = true
+mako-docs.workspace = true
 mako-model.workspace = true
 mako-monitor.workspace = true
 mako-sources.workspace = true

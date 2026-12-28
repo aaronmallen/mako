@@ -9,7 +9,7 @@ use gpui_kit::{
   px, relative,
 };
 use mako_config::{Host, SourceType};
-use mako_monitor::{Cancel, Cause, LeftKey, Pending, Progress, SignInFailed};
+use mako_monitor::{Cancel, Cause, Computer, LeftKey, Pending, Progress, SignInFailed};
 use mako_sources::{KeyError, SignInError, Stop};
 use zeroize::Zeroizing;
 
@@ -417,7 +417,7 @@ impl Mako {
     cx.notify();
   }
 
-  pub(super) fn sign_in(&mut self, host: Host, window: &mut Window, cx: &mut Context<Self>) {
+  pub(super) fn sign_in(&mut self, host: Host, computer: Computer, window: &mut Window, cx: &mut Context<Self>) {
     let editing = self.servers.form.editing.clone();
     let settings = self.monitor.settings();
     let checked = match &editing {
@@ -441,7 +441,7 @@ impl Mako {
     let monitor = self.monitor.clone();
     let signing_in = cx
       .background_executor()
-      .spawn(async move { monitor.sign_in(editing.as_deref(), host, &username, password, cancel) });
+      .spawn(async move { monitor.sign_in(editing.as_deref(), host, &username, password, cancel, computer) });
     cx.spawn_in(window, async move |this, cx| {
       let result = signing_in.await;
       let _ = this.update_in(cx, |this, window, cx| match result {

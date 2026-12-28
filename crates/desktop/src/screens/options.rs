@@ -194,6 +194,7 @@ impl Mako {
       .child(self.group("Refresh and history", refresh))
       .child(self.group("Host view", host))
       .child(self.group("Input and logging", input))
+      .child(self.docs_options(cx))
       .child(self.group("Overview", [self.graph_layout(cx)]))
       .child(self.group("Updates", std::iter::once(status).chain(updates)))
   }

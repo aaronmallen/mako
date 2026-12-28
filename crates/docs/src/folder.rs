@@ -22,6 +22,56 @@ use crate::{
 /// The files that make a folder the docs of a host.
 const FILES: [&str; 3] = [facts::NAME, log::NAME, notes::NAME];
 
+/// What is in a folder that the user may pick.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Holds {
+  /// Docs for this many of the hosts.
+  Docs(usize),
+  Nothing,
+  Other,
+}
+
+/// Why the user cannot pick a folder.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum Unfit {
+  #[error("That is a file, not a folder.")]
+  File,
+  #[error("That folder does not exist. Make it first, then try again.")]
+  Missing,
+  #[error("Mako may not read that folder.")]
+  NoAccess,
+}
+
+/// Looks what a folder holds, before the user picks it.
+pub fn look_into(root: &Path, hosts: &[&str]) -> Result<Holds, Unfit> {
+  let data = fs::metadata(root).map_err(|error| match error.kind() {
+    ErrorKind::PermissionDenied => Unfit::NoAccess,
+    _ => Unfit::Missing,
+  })?;
+  if !data.is_dir() {
+    return Err(Unfit::File);
+  }
+  if !root.is_absolute() {
+    return Err(Unfit::Missing);
+  }
+  let mut entries = fs::read_dir(root).map_err(|_| Unfit::NoAccess)?;
+  if entries.next().is_none() {
+    return Ok(Holds::Nothing);
+  }
+  let folder = Folder {
+    root: root.into(),
+  };
+  let has_docs = |host: &&&str| {
+    folder
+      .existing(&folder_name(host))
+      .is_some_and(|found| folder.has_docs(&found))
+  };
+  Ok(match hosts.iter().filter(has_docs).count() {
+    0 => Holds::Other,
+    hosts => Holds::Docs(hosts),
+  })
+}
+
 /// The folder that the user picked.
 #[derive(Clone, Debug)]
 pub struct Folder {

@@ -4493,6 +4493,7 @@ dependencies = [
  "image",
  "log",
  "mako-config",
+ "mako-docs",
  "mako-model",
  "mako-monitor",
  "mako-sources",

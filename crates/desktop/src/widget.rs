@@ -108,6 +108,19 @@ pub fn heading(text: impl Into<SharedString>, size: f32, palette: &Palette) -> D
     .child(text.into())
 }
 
+/// A button that looks like underlined text.
+pub fn link(id: String, label: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
+  let label = label.into();
+  button(SharedString::from(id), label.clone(), palette)
+    .bg(palette.panel)
+    .border_color(palette.panel)
+    .px(px(0.0))
+    .text_color(palette.accent_ink)
+    .text_size(px(18.0))
+    .underline()
+    .child(label)
+}
+
 /// A name, a bar and a value on one row.
 pub fn meter(name: impl Into<SharedString>, percent: f64, value: impl Into<SharedString>, palette: &Palette) -> Div {
   div()

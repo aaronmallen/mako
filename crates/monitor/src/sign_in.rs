@@ -49,8 +49,9 @@ impl Monitor {
     }
   }
 
-  /// Signs in to TrueNAS, makes a key and saves the host with it, in the place of `name` or as a new one. This waits for
-  /// TrueNAS, and other changes to hosts go on meanwhile.
+  /// Signs in to TrueNAS, makes a key and saves the host with it, in the place of `name` or as a new one. When that
+  /// changes its address or its source, `computer` says which one it is. This waits for TrueNAS, and other changes to
+  /// hosts go on meanwhile.
   pub fn sign_in(
     &self,
     name: Option<&str>,
@@ -58,6 +59,7 @@ impl Monitor {
     username: &str,
     password: Zeroizing<String>,
     cancel: Cancel,
+    computer: Computer,
   ) -> Result<Progress, SignInFailed> {
     let settings = self.settings();
     match name {
@@ -74,6 +76,7 @@ impl Monitor {
     let plan = Plan {
       before,
       cancel,
+      computer,
       host,
     };
     let target = plan.host.target();
@@ -201,7 +204,7 @@ impl Monitor {
     if !self.is_unchanged(before, key.certificate())? {
       return Err(Cause::HostChanged);
     }
-    Ok(self.edit(before.host.name(), host, key.key(), certificate, Computer::New)?)
+    Ok(self.edit(before.host.name(), host, key.key(), certificate, plan.computer)?)
   }
 }
 
@@ -223,6 +226,7 @@ impl Pending {
 struct Plan {
   before: Option<Before>,
   cancel: Cancel,
+  computer: Computer,
   host: Host,
 }
 

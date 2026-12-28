@@ -63,6 +63,11 @@ pub fn count(number: usize) -> String {
   text
 }
 
+/// A day with its year, as in 27 Dec 2026.
+pub fn whole_day(at: i64) -> String {
+  local(at).format("%-d %b %Y").to_string()
+}
+
 /// A day in the past, with the year when that is another one.
 pub fn on_day(at: i64, now: i64, clock: &Clock) -> String {
   let (day, today) = (local(at), local(now));

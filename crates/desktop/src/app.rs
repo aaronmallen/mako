@@ -13,8 +13,8 @@ use crate::{
   icon::orb,
   palette::Palette,
   screens::{
-    Screen, agent_update::OpenReasons, approval::Approvals, docs::DocsScreen, host::HostScreen, options::OptionsScreen,
-    overview::OverviewScreen, servers::ServersScreen,
+    Screen, agent_update::OpenReasons, approval::Approvals, docs::DocsScreen, docs_folder::DocsFolder,
+    host::HostScreen, options::OptionsScreen, overview::OverviewScreen, servers::ServersScreen,
   },
   updates::Updates,
   widget::{self, TEXT_FONT, button, heading},
@@ -53,6 +53,7 @@ pub struct Mako {
   /// When the shown readings were taken. It stands still while Mako is paused.
   pub(crate) captured_at: i64,
   pub(crate) docs: DocsScreen,
+  pub(crate) docs_folder: DocsFolder,
   pub(crate) error: Option<SharedString>,
   pub(crate) focus: FocusHandle,
   pub(crate) host_screen: HostScreen,
@@ -104,6 +105,7 @@ impl Mako {
       approvals: Approvals::default(),
       captured_at: mako_model::now(),
       docs: DocsScreen::new(window, cx),
+      docs_folder: DocsFolder::new(window, cx),
       error: None,
       focus,
       host_screen: HostScreen::new(window, cx),
@@ -157,7 +159,7 @@ impl Mako {
 
   /// Shows how the agents do, also while Mako is paused and whatever the redraw interval is.
   pub(crate) fn follow_agents(&mut self, cx: &mut Context<Self>) {
-    if self.monitor.follow_agents(&mut self.hosts) | self.follow_approval_notices() {
+    if self.monitor.follow_agents(&mut self.hosts) | self.follow_approval_notices() | self.follow_docs() {
       cx.notify();
     }
   }
@@ -175,6 +177,7 @@ impl Mako {
       self.end_try(window, cx);
     }
     self.approvals.leave();
+    self.docs_folder.leave();
     self.overview.leave();
     self.servers.leave();
     self.screen = screen;
@@ -314,6 +317,7 @@ impl Mako {
 
   fn is_typing(&self, window: &Window, cx: &App) -> bool {
     self.docs.is_typing(window, cx)
+      || self.docs_folder.is_typing(window, cx)
       || self.host_screen.is_typing(window, cx)
       || self.options.is_typing(window, cx)
       || self.servers.is_typing(window, cx)

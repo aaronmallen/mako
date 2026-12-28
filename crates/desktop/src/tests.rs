@@ -505,6 +505,7 @@ mod agent_updates;
 mod app_counts;
 mod approvals;
 mod docs;
+mod docs_folder;
 mod graphs;
 
 mod mako {

@@ -206,6 +206,18 @@ impl Monitor {
     self.keeper.docs()
   }
 
+  /// Puts away what `docs` says about the return of the folder.
+  pub fn forget_docs_return(&self) {
+    self.keeper.forget_return();
+  }
+
+  /// What a folder holds that the user may pick for the docs. A share can hold this up, so call it away from the screen.
+  pub fn docs_in(&self, folder: &std::path::Path) -> Result<mako_docs::Holds, mako_docs::Unfit> {
+    let settings = self.settings();
+    let hosts: Vec<&str> = settings.hosts().iter().map(|host| host.name().as_str()).collect();
+    mako_docs::look_into(folder, &hosts)
+  }
+
   /// Keeps a text that the user did not choose in a file beside `file`, and returns the name of the new one.
   pub fn keep_aside(&self, host: &str, file: &str, text: &str) -> Result<String, Problem> {
     self.keeper.set_aside(host, file, text)
@@ -1582,7 +1594,7 @@ pub mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
-      use crate::HostDocs;
+      use crate::{HostDocs, Lead, Returned};
 
       struct Lab {
         docs: tempfile::TempDir,
@@ -1686,7 +1698,12 @@ pub mod tests {
         let before = lab.facts("pi");
         lab.monitor.add_host(ssh("pi", 1), "").unwrap();
         lab.look(&ssh("pi", 1), "6.2");
-        lab.wait("pi", |docs| docs.question.as_deref() == Some("pi"));
+        lab.wait("pi", |docs| {
+          docs
+            .question
+            .as_ref()
+            .is_some_and(|question| question.lead == Lead::Added)
+        });
         assert_eq!(lab.facts("pi"), before);
         lab.monitor.answer_docs(&["pi".into()], Answer::KeepApart).unwrap();
         lab.wait_for("pi (2)", "Kernel: 6.2");
@@ -1774,6 +1791,45 @@ pub mod tests {
         assert!(lab.facts("docs/berry").contains("Kernel: 6.2"));
         assert_eq!(names(&docs), ["berry"]);
         assert_eq!(lab.monitor.docs().problem, None);
+      }
+
+      #[test]
+      fn it_tells_what_changed_while_the_folder_was_gone() {
+        let lab = Lab::new();
+        let docs = lab.docs.path().join("docs");
+        let away = lab.docs.path().join("away");
+        std::fs::create_dir(&docs).unwrap();
+        lab.pick(&docs);
+        lab.monitor.add_host(ssh("nas", 3), "").unwrap();
+        for host in [ssh("pi", 1), ssh("nas", 3)] {
+          lab.look(&host, "6.1");
+          lab.wait(host.name(), |docs| docs.folder.is_some());
+        }
+        std::fs::rename(&docs, &away).unwrap();
+        lab.monitor.keeper.follow_settings();
+        let until = |is_so: &dyn Fn(&crate::Docs) -> bool| {
+          for _ in 0..1000 {
+            if is_so(&lab.monitor.docs()) {
+              return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+          }
+          panic!("{:?}", lab.monitor.docs());
+        };
+        until(&|docs| docs.problem.is_some());
+        lab.monitor.edit_host("pi", ssh("berry", 1), "").unwrap();
+        lab.monitor.remove_host("nas").unwrap();
+        std::fs::rename(&away, &docs).unwrap();
+        lab.monitor.keeper.follow_settings();
+        let expected = Returned {
+          removed: vec!["nas".into()],
+          renamed: vec!["pi".into()],
+        };
+        until(&|docs| docs.problem.is_none() && docs.returned.as_ref() == Some(&expected));
+        lab.wait("berry", |docs| docs.folder.is_some());
+        assert_eq!(names(&docs), ["berry", "nas"]);
+        lab.monitor.forget_docs_return();
+        assert_eq!(lab.monitor.docs().returned, None);
       }
 
       #[test]
@@ -2842,7 +2898,9 @@ pub mod tests {
 
         fn sign_in(&self, name: Option<&str>, host: Host) -> Result<Progress, SignInFailed> {
           let password = Zeroizing::new(PASSWORD.into());
-          self.monitor.sign_in(name, host, OWNER, password, Cancel::default())
+          self
+            .monitor
+            .sign_in(name, host, OWNER, password, Cancel::default(), Computer::New)
         }
       }
 
@@ -2972,7 +3030,7 @@ pub mod tests {
             let password = Zeroizing::new(PASSWORD.into());
             lab
               .monitor
-              .sign_in(None, lab.nas("nas"), OWNER, password, cancel.clone())
+              .sign_in(None, lab.nas("nas"), OWNER, password, cancel.clone(), Computer::New)
           });
           wait("no call", || lab.server.calls("auth.login_ex") == 1);
           // Other changes do not wait for the sign-in.
@@ -2997,7 +3055,7 @@ pub mod tests {
           let password = Zeroizing::new(PASSWORD.into());
           let failed = lab
             .monitor
-            .sign_in(None, lab.nas("nas"), OWNER, password, cancel)
+            .sign_in(None, lab.nas("nas"), OWNER, password, cancel, Computer::New)
             .unwrap_err();
           assert_eq!(lab.server.calls("api_key.delete"), usize::from(!is_lost));
           assert_eq!(is_left(&failed), is_lost);

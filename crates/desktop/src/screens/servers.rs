@@ -1,5 +1,5 @@
 use gpui_kit::{
-  App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels,
+  App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Role,
   ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
   component::{
     color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
@@ -10,7 +10,7 @@ use gpui_kit::{
   px, relative,
 };
 use mako_config::{Gem, Host, SourceType};
-use mako_monitor::{Agent, AgentUpdate, Cancel, HostState, Removal, Status};
+use mako_monitor::{Agent, AgentUpdate, Cancel, Computer, HostState, Removal, Status};
 use mako_sources::Stop;
 use zeroize::Zeroizing;
 
@@ -48,12 +48,16 @@ const WIDTHS: [f32; 8] = [0.105, 0.05, 0.198, 0.1, 0.105, 0.116, 0.092, 0.234];
 pub(super) struct Form {
   pub(super) address: Entity<InputState>,
   color: Gem,
+  /// Whether the host is the computer that it was, once the user said so.
+  computer: Option<Computer>,
   custom: Entity<ColorPickerState>,
   description: Entity<InputState>,
   /// The name of the host to change, or nothing for a new host.
   pub(super) editing: Option<String>,
   pub(super) error: Option<SharedString>,
   pub(super) is_saving: bool,
+  /// Whether the user tried to save without saying which computer it is.
+  lacks_computer: bool,
   pub(super) key: KeyForm,
   name: Entity<InputState>,
   pub(super) source: SourceType,
@@ -84,10 +88,12 @@ impl Form {
       custom,
       address: input("backup-box.lan", host.map(Host::address)),
       color,
+      computer: None,
       description: input("What this host is for", host.map(Host::description)),
       editing: host.map(|host| host.name().clone()),
       error: None,
       is_saving: false,
+      lacks_computer: false,
       name: input("backup-box", host.map(Host::name)),
       source: host.map(Host::source).unwrap_or_default(),
       key,
@@ -198,6 +204,7 @@ impl Mako {
       )
       .when(is_open, |page| page.child(self.form(cx)))
       .children(self.hosts.iter().filter_map(|host| self.certificate_notice(host, cx)))
+      .children(self.docs_questions(cx))
       .children(self.telling_notices())
       .children(self.approval_notices(cx))
       .children(self.key_notices(cx))
@@ -221,6 +228,15 @@ impl Mako {
     if self.servers.form.is_busy() || self.is_address_refused(cx) {
       return;
     }
+    let computer = match self.servers.form.computer {
+      _ if !self.asks_for_computer(cx) => Computer::New,
+      Some(computer) => computer,
+      None => {
+        self.servers.form.lacks_computer = true;
+        cx.notify();
+        return;
+      }
+    };
     let form = &mut self.servers.form;
     let host = Host::new(&form.name.read(cx).value(), &form.address.read(cx).value(), form.source);
     form.error = None;
@@ -235,7 +251,7 @@ impl Mako {
       }
     };
     let (host, key) = match form.source {
-      SourceType::TrueNas if form.key.is_sign_in() => return self.sign_in(host, window, cx),
+      SourceType::TrueNas if form.key.is_sign_in() => return self.sign_in(host, computer, window, cx),
       SourceType::TrueNas => match self.with_typed_key(host, cx) {
         Some(typed) => typed,
         None => return,
@@ -248,7 +264,7 @@ impl Mako {
     let monitor = self.monitor.clone();
     let saving = cx.background_executor().spawn(async move {
       match editing {
-        Some(name) => monitor.edit_host(&name, host, &key),
+        Some(name) => monitor.edit_host_as(&name, host, &key, computer),
         None => monitor.add_host(host, &key).map(|()| None),
       }
     });
@@ -278,6 +294,72 @@ impl Mako {
       });
     })
     .detach();
+  }
+
+  /// Whether an edit may turn a host into another computer, while there are docs that would go on or start anew.
+  fn asks_for_computer(&self, cx: &App) -> bool {
+    let form = &self.servers.form;
+    let Some(name) = form.editing.as_ref().filter(|_| self.settings.docs().is_some()) else {
+      return false;
+    };
+    let mut hosts = self.settings.hosts().iter();
+    hosts.find(|host| host.name() == name).is_some_and(|host| {
+      let is_local = form.source == SourceType::Local;
+      form.source != host.source() || (!is_local && form.address.read(cx).value().trim() != host.address())
+    })
+  }
+
+  /// Asks whether the host that the user edits is still the same computer.
+  fn computer_choice(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    let palette = &self.palette;
+    let form = &self.servers.form;
+    let is_missing = form.lacks_computer && form.computer.is_none();
+    let hint = match form.computer {
+      None if is_missing => "Say whether this is the same computer.".into(),
+      None => "Mako asks because its docs either go on or start anew.".into(),
+      Some(Computer::New) => format!(
+        "Its docs start anew. The old docs stay in the folder as \"{} (until {})\".",
+        form.editing.as_deref().unwrap_or_default(),
+        format::whole_day(mako_model::now())
+      ),
+      Some(Computer::Same) => "Its docs go on: notes, facts and the change log stay with it.".into(),
+    };
+    let choices = [("The same computer", Computer::Same), ("A new computer", Computer::New)];
+    div()
+      .flex()
+      .flex_col()
+      .gap(px(6.0))
+      .items_start()
+      .child(
+        div()
+          .text_color(palette.muted)
+          .child("The address or the source changed. Is this still the same computer?"),
+      )
+      .child(
+        div()
+          .border_2()
+          .border_color(palette.line)
+          .flex()
+          .children(choices.into_iter().enumerate().map(|(index, (label, computer))| {
+            segment(label, label, form.computer == Some(computer), index == 1, palette)
+              .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.servers.form.is_busy() {
+                  this.servers.form.computer = Some(computer);
+                  cx.notify();
+                }
+              }))
+              .test_support()
+          })),
+      )
+      .child(
+        div()
+          .id("computer-hint")
+          .aria_label(hint.clone())
+          .role(if is_missing { Role::Alert } else { Role::Status })
+          .text_color(if is_missing { palette.warn } else { palette.muted })
+          .child(hint)
+          .test_support(),
+      )
   }
 
   /// Says that a host has a new certificate, and what to do about it.
@@ -522,6 +604,9 @@ impl Mako {
           .clone()
           .map(|error| div().text_color(palette.warn).child(error)),
       )
+      .when(self.asks_for_computer(cx), |panel| {
+        panel.child(self.computer_choice(cx))
+      })
       .child(if form.key.is_idle() {
         row()
           .gap(px(12.0))
@@ -603,6 +688,15 @@ impl Mako {
     let agent = host.agent().as_ref();
     let has_gone = agent.is_some_and(|agent| *agent.update() == AgentUpdate::NotBack);
     let is_updating = agent.is_some_and(Agent::is_updating);
+    let note = [
+      is_updating.then_some("The update goes on at the host."),
+      self
+        .settings
+        .docs()
+        .is_some()
+        .then_some("Its docs stay in the docs folder."),
+    ];
+    let note = note.into_iter().flatten().collect::<Vec<_>>().join(" ");
     let (status, color, detail) = match host.status() {
       Status::CertificateChanged {
         ..
@@ -767,14 +861,15 @@ impl Mako {
           .gap(px(4.0))
           .items_end()
           .child(actions)
-          .when(is_asking && is_updating, |cell| {
+          .when(is_asking && !note.is_empty(), |cell| {
             cell.child(
               div()
                 .id(SharedString::from(format!("servers: note {name}")))
                 .text_color(palette.muted)
                 .text_right()
                 .text_size(px(18.0))
-                .child("The update goes on at the host.")
+                .aria_label(note.clone())
+                .child(note)
                 .test_support(),
             )
           }),

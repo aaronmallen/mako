@@ -17,6 +17,9 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Options has "Graph style". Smooth draws each line as it is, and 16-bit draws it in hard pixel steps.
 - The page of a host has "Docs", with what the host is: its system, hardware, disks and addresses, and when Mako last
   looked. It also shows while the host is offline. Press d to switch.
+- Options has "Docs", where you pick a folder for the docs of your hosts. Mako keeps the facts, the software and a log
+  of what changed on each host there, as plain files that you can keep in Git or in a synced folder. The files hold
+  addresses and software versions, so keep the folder out of public places. `MAKO_DOCS` sets the folder too.
 - "Docs" also lists the software of a host, first what a person chose and then the rest, with a search by name.
 - An agent looks at its host each hour and keeps what changed: its hardware, software, containers and open ports. It
   shares that with any Mako that connects, so anyone who can reach port 7332 can read it, with the version of each

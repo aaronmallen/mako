@@ -8,7 +8,7 @@ mod page;
 mod problem;
 mod record;
 
-pub use folder::{Folder, Spot, Stamp};
+pub use folder::{Folder, Holds, Spot, Stamp, Unfit, look_into};
 pub use log::Id;
 pub use name::folder_name;
 pub use notes::{Notes, Saved};
