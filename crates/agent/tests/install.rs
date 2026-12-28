@@ -92,6 +92,8 @@ const VERSION: &str = "27.1.1";
 
 struct Lab {
   folder: tempfile::TempDir,
+  /// Keeps the port for this test. The lock goes with the file.
+  _port: fs::File,
   system: &'static str,
   variables: HashMap<&'static str, String>,
 }
@@ -100,9 +102,10 @@ impl Lab {
   fn new(system: &'static str) -> Self {
     // A space, since the folder for state on macOS has one.
     let folder = tempfile::Builder::new().prefix("mako lab").tempdir().unwrap();
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (port, lock) = take_port();
     let lab = Self {
       folder,
+      _port: lock,
       system,
       variables: HashMap::from([("MAKO_AGENT_LISTEN", format!("127.0.0.1:{port}"))]),
     };
@@ -313,6 +316,19 @@ impl Keyring for NoKeyring {
 fn text(output: &Output) -> String {
   let both = [&output.stdout[..], &output.stderr[..]].concat();
   String::from_utf8(both).unwrap()
+}
+
+/// Finds a port that stays free while the agent stops and starts. Systems give the ports from 32768 on to whoever asks
+/// for any, so one from there can be gone before the next start. Each test locks the one it takes.
+fn take_port() -> (u16, fs::File) {
+  let folder = std::env::temp_dir().join("mako-test-ports");
+  fs::create_dir_all(&folder).unwrap();
+  let is_free = |port| TcpListener::bind(("127.0.0.1", port)).is_ok();
+  let mut ports = (20_000..30_000).filter_map(|port| {
+    let lock = fs::File::create(folder.join(port.to_string())).unwrap();
+    (lock.try_lock().is_ok() && is_free(port)).then_some((port, lock))
+  });
+  ports.next().expect("one of these ports is free")
 }
 
 #[test]
