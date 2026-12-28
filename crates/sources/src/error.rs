@@ -1,4 +1,5 @@
-use tokio_tungstenite::tungstenite::{self, http::StatusCode};
+use mako_model::Cause;
+use tokio_tungstenite::tungstenite::{self, error::ProtocolError, http::StatusCode};
 
 use crate::Stop;
 
@@ -56,6 +57,9 @@ pub enum Error {
   /// The last line of `ssh` when the host took none of the keys of this user.
   #[error("{0}")]
   SshLogin(String),
+  /// This computer cannot start `ssh`.
+  #[error("{0}")]
+  SshProgram(std::io::Error),
   #[error("the login works, but the host cannot run sh: {0}")]
   SshShell(String),
   #[error("TrueNAS answered {0}")]
@@ -69,6 +73,44 @@ pub enum Error {
 }
 
 impl Error {
+  /// Says what went wrong as one of a fixed list. It has no arm for the rest, so that a new error has to choose.
+  pub fn cause(&self) -> Cause {
+    match self {
+      Self::Address(_)
+      | Self::Json(_)
+      | Self::Local(_)
+      | Self::Login(_)
+      | Self::NotSaved
+      | Self::Parse(_)
+      | Self::Protocol(_)
+      | Self::Rpc {
+        ..
+      }
+      | Self::SshProgram(_)
+      | Self::SshShell(_)
+      | Self::Status(_)
+      | Self::Tls(_) => Cause::CannotRead,
+      Self::CertificateChanged {
+        ..
+      } => Cause::CertificateChanged,
+      Self::Closed | Self::Io(_) | Self::Ssh(_) | Self::Timeout(_) => Cause::NoAnswer,
+      Self::KeyFormat | Self::RefusedKey => Cause::KeyRefused,
+      Self::MissingKey => Cause::KeyMissing,
+      Self::MissingKeyOwner => Cause::KeyOwnerMissing,
+      Self::OldAgent => Cause::OldAgent,
+      Self::PlainHttp => Cause::PlainHttp,
+      Self::SshHostKey(_) => Cause::SshHostKeyChanged,
+      Self::SshLogin(_) => Cause::SshLoginRefused,
+      // A host that goes away in the middle of a message.
+      Self::WebSocket(error) => match **error {
+        tungstenite::Error::Protocol(
+          ProtocolError::HandshakeIncomplete | ProtocolError::ResetWithoutClosingHandshake,
+        ) => Cause::NoAnswer,
+        _ => Cause::CannotRead,
+      },
+    }
+  }
+
   /// Why another try would fail the same way, or nothing when it may not.
   pub const fn stop(&self) -> Option<Stop> {
     match self {

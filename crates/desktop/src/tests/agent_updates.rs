@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use gpui_kit::{Role, test::ElementSnapshot};
 use mako_config::Redraw;
-use mako_model::{Update, UpdateOrders, UpdateState};
+use mako_model::{Cause, Update, UpdateOrders, UpdateState};
 use mako_sources::agent_stand_in::StandIn as Agent;
 use pretty_assertions::assert_eq;
 use tokio::{runtime::Runtime, sync::mpsc};
@@ -159,6 +159,7 @@ fn agent(name: &str, version: &str, orders: Option<UpdateOrders>, events: &[Even
 
 fn gone(reason: &str) -> Event {
   Event::Disconnected {
+    cause: Cause::NoAnswer,
     reason: reason.into(),
     stop: None,
   }

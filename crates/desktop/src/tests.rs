@@ -15,7 +15,7 @@ use gpui_kit::{
   test::{ElementSnapshot, TestWindowExt},
 };
 use mako_config::{Gem, Host, Keyring, Mode, SourceType};
-use mako_model::{App, AppState, CacheType, DiskUse, Gpu, Interface, Memory, Process, Snapshot, Tasks, Volume};
+use mako_model::{App, AppState, CacheType, Cause, DiskUse, Gpu, Interface, Memory, Process, Snapshot, Tasks, Volume};
 use mako_monitor::{HostState, LeftKey, Monitor};
 use mako_sources::{Event, Stop};
 #[cfg(target_os = "linux")]
@@ -464,6 +464,7 @@ fn hosts() -> Vec<HostState> {
     ]));
   let mut laptop = host("laptop", SourceType::Agent, Gem::Pink, 20.0, &desk);
   laptop.apply(&Event::Disconnected {
+    cause: Cause::NoAnswer,
     reason: "No route to host (os error 113)".into(),
     stop: None,
   });
@@ -856,6 +857,7 @@ mod mako {
       let host = Host::new(name, address, SourceType::TrueNas).unwrap();
       let mut state = HostState::new(host.with_description("Offsite copy.".into()), None, Vec::new());
       state.apply(&Event::Disconnected {
+        cause: Cause::NoAnswer,
         reason: reason.into(),
         stop: Some(stop),
       });

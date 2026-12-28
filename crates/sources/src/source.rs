@@ -97,6 +97,7 @@ impl Source {
       }
       let stop = error.stop();
       reporter.send(Event::Disconnected {
+        cause: error.cause(),
         reason: error.to_string(),
         stop,
       });
@@ -108,6 +109,119 @@ impl Source {
       }
       tokio::time::sleep(Duration::from_secs(delay)).await;
       delay = (delay * 2).min(30);
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use mako_model::Cause;
+  use tokio::{sync::mpsc, time::timeout};
+
+  use super::*;
+  use crate::{
+    agent::stand_in::StandIn as Agent,
+    truenas::stand_in::{Answer, KEY, NEWEST, OLDER, OWNER, StandIn as Nas},
+  };
+
+  mod source {
+    use super::*;
+
+    mod run {
+      use pretty_assertions::assert_eq;
+      use serde_json::json;
+
+      use super::*;
+
+      /// Runs a source until it loses the host, and returns the cause and whether it stopped.
+      async fn lose(source: Source) -> (Cause, bool) {
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let task = tokio::spawn(source.run(sender));
+        loop {
+          let event = timeout(Duration::from_secs(20), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+          let Some(cause) = event.cause() else {
+            continue;
+          };
+          let is_stopped = matches!(
+            event,
+            Event::CertificateChanged { .. }
+              | Event::Disconnected {
+                stop: Some(_),
+                ..
+              }
+          );
+          task.abort();
+          return (cause, is_stopped);
+        }
+      }
+
+      #[tokio::test]
+      async fn it_gives_the_cause_of_a_lost_agent() {
+        let agent = Agent::start("26.12.1", None).await;
+        let source = || Source::new(Target::new("box", &agent.address, SourceType::Agent));
+        agent.script().secret = Some("0".repeat(64));
+        assert_eq!(lose(source()).await, (Cause::OldAgent, false));
+        agent.leave();
+        assert_eq!(lose(source()).await, (Cause::NoAnswer, false));
+        let wrong = Source::new(Target::new("box", "box.lan/path", SourceType::Agent));
+        assert_eq!(lose(wrong).await, (Cause::CannotRead, true));
+      }
+
+      #[tokio::test]
+      async fn it_gives_the_cause_of_a_lost_truenas() {
+        for version in [OLDER, NEWEST] {
+          let nas = Nas::start(version).await;
+          let source = |scheme: &str, owner: Option<&str>, key: &str| {
+            let address = format!("{scheme}://{}", nas.address);
+            let host = Target::new("nas", &address, SourceType::TrueNas).with_key_owner(owner.map(Into::into));
+            Source::new(host).with_token((!key.is_empty()).then(|| Zeroizing::new(key.into())))
+          };
+          let owned = || source("https", Some(OWNER), KEY);
+          assert_eq!(lose(source("http", None, KEY)).await, (Cause::PlainHttp, true));
+          assert_eq!(lose(source("https", Some(OWNER), "")).await, (Cause::KeyMissing, true));
+          let other = owned().with_certificate(Some("another".into()));
+          assert_eq!(lose(other).await, (Cause::CertificateChanged, true));
+          if version == NEWEST {
+            let unowned = source("https", Some(""), KEY);
+            assert_eq!(lose(unowned).await, (Cause::KeyOwnerMissing, true));
+          }
+          nas.on("core.subscribe", |_| Answer::Error(json!({"code":-32001})));
+          assert_eq!(lose(owned()).await, (Cause::CannotRead, false));
+          nas.on("core.subscribe", |_| Answer::HangUp);
+          assert_eq!(lose(owned()).await, (Cause::NoAnswer, false));
+          nas.on("auth.login_with_api_key", |_| Answer::Result(json!(false)));
+          assert_eq!(
+            lose(source("https", Some(OWNER), "7-another")).await,
+            (Cause::KeyRefused, true)
+          );
+        }
+      }
+
+      #[cfg(unix)]
+      #[tokio::test]
+      async fn it_gives_the_cause_of_a_lost_ssh_login() {
+        let folder = tempfile::tempdir().unwrap();
+        let ssh = crate::ssh::stand_in::StandIn::new(folder.path());
+        let source = |ssh| Source::new(Target::new("pi", "pi.lan", SourceType::Ssh)).with_ssh(ssh);
+        for (complaint, code, cause) in [
+          ("me@pi.lan: Permission denied (publickey).", 255, Cause::SshLoginRefused),
+          ("Host key verification failed.", 255, Cause::SshHostKeyChanged),
+          (
+            "ssh: connect to host pi.lan port 22: No route to host",
+            255,
+            Cause::NoAnswer,
+          ),
+          ("sh: not found", 127, Cause::CannotRead),
+        ] {
+          ssh.fail(complaint, code);
+          assert_eq!(lose(source(ssh.path())).await, (cause, false), "{complaint}");
+        }
+        let missing = source(folder.path().join("missing"));
+        assert_eq!(lose(missing).await, (Cause::CannotRead, false));
+      }
     }
   }
 }

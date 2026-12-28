@@ -677,6 +677,7 @@ mod tests {
             Event::Disconnected {
               reason,
               stop: Some(_),
+              ..
             },
           ] = &events[..]
           else {
@@ -693,13 +694,13 @@ mod tests {
       let nas = StandIn::start(NEWEST).await;
       let events = collect_owned(&nas, "https", "secret").await;
       assert!(
-        matches!(events.last(), Some(Event::Disconnected { reason, stop: Some(_) }) if reason.contains("no number")),
+        matches!(events.last(), Some(Event::Disconnected { reason, stop: Some(_), .. }) if reason.contains("no number")),
         "{events:?}"
       );
       assert!(nas.script().received.is_empty());
       let events = collect_owned(&nas, "https", "1-another").await;
       assert!(
-        matches!(events.last(), Some(Event::Disconnected { reason, stop: Some(_) }) if reason.contains("refused")),
+        matches!(events.last(), Some(Event::Disconnected { reason, stop: Some(_), .. }) if reason.contains("refused")),
         "{events:?}"
       );
     }
@@ -837,6 +838,7 @@ mod tests {
         let Some(Event::Disconnected {
           reason,
           stop: Some(_),
+          ..
         }) = events.last()
         else {
           panic!("{message}: {events:?}");
@@ -858,6 +860,7 @@ mod tests {
           Event::Disconnected {
             reason,
             stop: None,
+            ..
           },
         ] = &events[..]
         else {

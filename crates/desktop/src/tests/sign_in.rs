@@ -293,6 +293,7 @@ fn it_wants_the_owner_that_a_stopped_host_lacks() {
   let open = |lab: &mut Lab, stop| {
     let mut state = HostState::new(nas(None), None, Vec::new());
     state.apply(&Event::Disconnected {
+      cause: mako_model::Cause::NoAnswer,
       reason: "no".into(),
       stop,
     });

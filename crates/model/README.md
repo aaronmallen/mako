@@ -15,6 +15,7 @@ those types live in one place. This crate depends on no other Mako crate, so eac
 - **`Baseline`** is what the looks at a host so far add up to. It compares a new look and gives each **`Entry`** for the
   log.
 - **`Reading`** is the part of a snapshot that goes into the history. `Averager` turns many readings into fewer.
+- **`Cause`** says why a host cannot be read, as one of a fixed list with no text.
 - **`Metric`** names the six graphs. The order of its variants matters, since the app uses it as an index.
 - **`Request` and `Response`** are the messages between Mako and an agent.
 - **`Target`** is a host to read: its name, address and source, and who owns its key. It holds the rules for an

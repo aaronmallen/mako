@@ -1,5 +1,6 @@
 mod approval;
 mod baseline;
+mod cause;
 mod entry;
 mod inventory;
 mod metric;
@@ -13,6 +14,7 @@ mod token;
 
 pub use approval::{ApprovalError, ApprovalId, Bytes, Code, Introduction, Key, PublicKey, Purpose, clean, clean_name};
 pub use baseline::Baseline;
+pub use cause::Cause;
 pub use entry::{Entry, EntryKind, Line, Sign};
 pub use inventory::{Container, Disk, Facts, Inventory, Look, Package, Part, Port, Protocol, Reach, Source, size};
 pub use metric::Metric;

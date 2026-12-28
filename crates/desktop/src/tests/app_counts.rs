@@ -41,6 +41,7 @@ fn nas(name: &str, snapshot: &Snapshot) -> HostState {
 fn it_counts_the_apps_of_each_truenas_host() {
   let mut offline = nas("offline", &apps(3, 2, 0));
   offline.apply(&Event::Disconnected {
+    cause: mako_model::Cause::NoAnswer,
     reason: "No route to host".into(),
     stop: None,
   });

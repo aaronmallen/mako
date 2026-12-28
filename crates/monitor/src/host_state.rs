@@ -237,6 +237,7 @@ impl HostState {
       Event::Disconnected {
         reason,
         stop,
+        ..
       } => {
         self.snapshot = None;
         let is_restarting = self.agent.as_mut().is_some_and(|agent| {
@@ -374,6 +375,8 @@ pub enum Status {
 
 #[cfg(test)]
 mod tests {
+  use mako_model::Cause;
+
   use super::*;
 
   mod host_state {
@@ -422,11 +425,13 @@ mod tests {
         state.apply(&snapshot(1000, 5.0));
         assert!(state.is_online());
         state.apply(&Event::Disconnected {
+          cause: Cause::NoAnswer,
           reason: "no route".into(),
           stop: None,
         });
         assert_eq!(state.status(), &Status::Offline("no route".into()));
         state.apply(&Event::Disconnected {
+          cause: Cause::KeyOwnerMissing,
           reason: "no owner".into(),
           stop: Some(Stop::KeyOwner),
         });
@@ -459,6 +464,7 @@ mod tests {
 
       fn gone() -> Event {
         Event::Disconnected {
+          cause: Cause::NoAnswer,
           reason: "closed".into(),
           stop: None,
         }

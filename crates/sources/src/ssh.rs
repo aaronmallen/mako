@@ -40,7 +40,8 @@ pub async fn run(program: &Path, host: &Target, reporter: &mut Reporter) -> Resu
     .stderr(Stdio::piped())
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
-    .spawn()?;
+    .spawn()
+    .map_err(Error::SshProgram)?;
   let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
   else {
     return Err(Error::Closed);
@@ -285,6 +286,7 @@ Host key verification failed.\r
       let Event::Disconnected {
         reason,
         stop: None,
+        ..
       } = next().await
       else {
         panic!("it stopped");

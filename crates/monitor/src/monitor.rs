@@ -8,7 +8,7 @@ use std::{
 };
 
 use mako_config::{File, Gem, Host, Keyring, Panel, Settings, SystemKeyring};
-use mako_model::{Averager, Reading};
+use mako_model::{Averager, Cause, Reading};
 use mako_sources::{Event, Source, Stop};
 use mako_store::{Change, Store};
 use tokio::{runtime::Runtime, sync::mpsc, task::JoinHandle};
@@ -506,6 +506,7 @@ impl Monitor {
         Ok(Err(error)) => {
           log::error!("{name}: {error}");
           lock(&state).apply(&Event::Disconnected {
+            cause: Cause::CannotRead,
             reason: error.to_string(),
             stop: Some(Stop::Other),
           });
