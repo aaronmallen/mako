@@ -5,9 +5,11 @@ use std::{
 
 use getset::{CopyGetters, Getters};
 use mako_config::{Host, SourceType};
-use mako_model::{Interface, Reading, Snapshot, Update, UpdateOrders, UpdateState};
-use mako_sources::{Event, Stop};
+use mako_model::{Interface, KnownAgent, Reading, Snapshot, Update, UpdateOrders, UpdateState};
+use mako_sources::{Approval as Heard, Event, ProtectedRequests, Stop};
 use tokio::sync::mpsc::UnboundedSender;
+
+use crate::approval::{Approval, Link, Offering};
 
 /// How long an agent may take to confirm an order.
 const ANSWER_PATIENCE: Duration = Duration::from_secs(10);
@@ -97,6 +99,8 @@ pub struct HostState {
   is_update_awaited: bool,
   #[getset(get_copy = "pub")]
   last_seen: Option<i64>,
+  /// What the agent said about approval on this connection.
+  link: Link,
   #[getset(get = "pub")]
   live: VecDeque<Reading>,
   #[getset(get = "pub")]
@@ -120,6 +124,7 @@ impl HostState {
       host,
       is_update_awaited: false,
       last_seen,
+      link: Link::default(),
       live: recent.into(),
       snapshot: None,
       status: Status::Pending,
@@ -130,6 +135,15 @@ impl HostState {
 
   pub fn apply(&mut self, event: &Event) {
     self.apply_at(event, Instant::now());
+  }
+
+  /// How the approval of the agent stands. Every other source has none.
+  pub fn approval(&self) -> Option<Approval> {
+    let is_agent = self.host.source() == SourceType::Agent;
+    is_agent.then(|| match self.host.approval() {
+      Some(_) => self.link.state(),
+      None => Approval::Never,
+    })
   }
 
   /// Takes over how the agent of this host does from a newer state of it, and leaves the readings as they are. It
@@ -151,6 +165,23 @@ impl HostState {
     true
   }
 
+  /// Takes over how the approval of this host stands from a newer state of it, also while its readings must not change.
+  /// It returns whether that changed anything.
+  pub(crate) fn follow_approval(&mut self, newer: &Self) -> bool {
+    let shown = |state: &Self| (state.host.approval().cloned(), state.approval(), state.offering());
+    if self.host.source() != newer.host.source() || shown(self) == shown(newer) {
+      return false;
+    }
+    self.host = self.host.clone().with_approval(newer.host.approval().cloned());
+    self.link = newer.link.clone();
+    true
+  }
+
+  /// Forgets what the agent said about approval, since the connection has ended.
+  pub(crate) fn hang_up(&mut self) {
+    self.link = Link::default();
+  }
+
   pub fn is_online(&self) -> bool {
     self.status == Status::Connected
   }
@@ -169,6 +200,11 @@ impl HostState {
     }
   }
 
+  /// Whether the agent of this host can approve a Mako, as far as this connection says.
+  pub const fn offering(&self) -> Offering {
+    self.link.offering()
+  }
+
   /// Sends the order to update, if this host can take it now, and returns whether it did.
   pub(crate) fn order_update(&mut self, now: Instant) -> bool {
     self.settle(now);
@@ -183,6 +219,12 @@ impl HostState {
     agent.since = now;
     agent.update = AgentUpdate::Sent;
     true
+  }
+
+  /// The way to ask the agent for something that needs approval, while the approval holds.
+  pub fn protected(&self) -> Option<&ProtectedRequests> {
+    let is_approved = self.approval() == Some(Approval::Approved);
+    is_approved.then(|| self.link.requests())
   }
 
   /// Gives up on what took too long.
@@ -216,11 +258,26 @@ impl HostState {
   fn apply_at(&mut self, event: &Event, now: Instant) {
     match event {
       Event::Agent {
+        offer,
         order,
         orders,
+        protected,
         version,
-        ..
-      } => self.greet(order, *orders, version, now),
+      } => {
+        self.greet(order, *orders, version, now);
+        self.link.greet(*offer, protected);
+      }
+      Event::Approval(approval) => {
+        self.link.hear(approval);
+        // The agent approved this Mako again, as another host in the list.
+        if let (Heard::Approved(id), Some(known)) = (approval, self.host.approval()) {
+          let known = KnownAgent {
+            id: *id,
+            ..known.clone()
+          };
+          self.host = self.host.clone().with_approval(Some(known));
+        }
+      }
       Event::CertificateChanged {
         known,
         presented,
@@ -240,6 +297,7 @@ impl HostState {
         stop,
         ..
       } => {
+        self.hang_up();
         self.snapshot = None;
         let is_restarting = self.agent.as_mut().is_some_and(|agent| {
           agent.update = match std::mem::replace(&mut agent.update, AgentUpdate::None) {
@@ -280,7 +338,7 @@ impl HostState {
           agent.hear(update, is_first);
         }
       }
-      Event::Approval(_) | Event::AskingKeyOwner(_) | Event::Trusted(_) => {}
+      Event::AskingKeyOwner(_) | Event::Trusted(_) => {}
     }
   }
 
@@ -378,7 +436,6 @@ pub enum Status {
 #[cfg(test)]
 mod tests {
   use mako_model::Cause;
-  use mako_sources::ProtectedRequests;
 
   use super::*;
 

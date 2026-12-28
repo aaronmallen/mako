@@ -14,6 +14,9 @@ prove those rules without one.
   drops the ones that are older than the settings keep.
 - **`HostState`** is what Mako knows about a host now: its status, its last snapshot and the last two minutes.
 - **`Agent` and `AgentUpdate`** follow an agent through an update, also while it restarts.
+- **`Approval`** says how the approval of an agent stands: never given, approved, lost and why, or not heard yet on
+  this connection. The settings hold the approval, and each connection says whether it holds. `HostState::protected`
+  gives the way to use it only while the agent says so.
 - **The sign-in** adds or repairs a TrueNAS host with a username and a password. Mako makes a key of its own there. If
   it cannot save that key, it deletes it again, or names it so that the user can.
 

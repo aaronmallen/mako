@@ -243,7 +243,7 @@ pub mod stand_in {
     pub answer: Option<UpdateOrders>,
     /// The Makos that it approved.
     pub approved: Vec<(PublicKey, ApprovalId)>,
-    certificate: Certificate,
+    pub certificate: Certificate,
     /// Every message that came, as it came.
     pub heard: Vec<String>,
     /// The start of the history that each connection asked for.

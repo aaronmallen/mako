@@ -1405,6 +1405,133 @@ mod tests {
       }
     }
 
+    /// The whole of Mako but its window, against this agent.
+    mod makos {
+      use mako_model::{ApprovalId, Key, KnownAgent};
+      use mako_monitor::{Approval, HostState, LostApproval, Monitor};
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      struct Mako {
+        folder: tempfile::TempDir,
+        key: Key,
+        monitor: Monitor,
+      }
+
+      impl Mako {
+        fn new() -> Self {
+          let (folder, key) = (tempfile::tempdir().unwrap(), Key::random().unwrap());
+          Self {
+            monitor: open(&folder, &key),
+            folder,
+            key,
+          }
+        }
+
+        /// Approves this Mako at the host and adds that host.
+        fn approved_on(agent: &Agent) -> (Self, ApprovalId) {
+          let (mako, id) = (Self::new(), ApprovalId::random().unwrap());
+          agent.approvals.approve(id, *mako.key.public(), "desk").unwrap();
+          let known = KnownAgent {
+            certificate: mako_model::fingerprint(&agent.certificate).try_into().unwrap(),
+            id,
+            key: mako.key.public().id(),
+          };
+          mako.add(agent, Some(known));
+          (mako, id)
+        }
+
+        fn add(&self, agent: &Agent, known: Option<KnownAgent>) {
+          let host = Host::new("box", &agent.address.to_string(), SourceType::Agent).unwrap();
+          self.monitor.add_host(host.with_approval(known), "").unwrap();
+        }
+
+        fn state(&self) -> HostState {
+          self.monitor.hosts().remove(0)
+        }
+
+        fn until(&self, approval: &Approval) {
+          self.until_so(&format!("never {approval:?}"), |state| {
+            state.approval().as_ref() == Some(approval)
+          });
+        }
+
+        fn until_so(&self, what: &str, is_so: impl Fn(&HostState) -> bool) {
+          let end = std::time::Instant::now() + PATIENCE;
+          while !is_so(&self.state()) {
+            assert!(std::time::Instant::now() < end, "{what}: {:?}", self.state().status());
+            std::thread::sleep(Duration::from_millis(10));
+          }
+        }
+      }
+
+      /// A keyring that has the key of this Mako alone.
+      struct OwnKey(Zeroizing<String>);
+
+      impl mako_config::Keyring for OwnKey {
+        fn delete(&self, _: &Host) -> Result<(), mako_config::Error> {
+          Ok(())
+        }
+
+        fn load(&self, _: &Host) -> Result<Option<Zeroizing<String>>, mako_config::Error> {
+          Ok(None)
+        }
+
+        fn load_key(&self) -> Result<Option<Zeroizing<String>>, mako_config::Error> {
+          Ok(Some(self.0.clone()))
+        }
+
+        fn lock_path(&self) -> Option<PathBuf> {
+          None
+        }
+
+        fn save(&self, _: &Host, _: &str) -> Result<(), mako_config::Error> {
+          Ok(())
+        }
+
+        fn save_key(&self, _: &str) -> Result<(), mako_config::Error> {
+          Ok(())
+        }
+      }
+
+      fn open(folder: &tempfile::TempDir, key: &Key) -> Monitor {
+        let file = |name| Some(folder.path().join(name));
+        Monitor::open_with(file("config.toml"), file("history.db"), Arc::new(OwnKey(key.to_text()))).unwrap()
+      }
+
+      #[test]
+      fn it_knows_which_of_two_the_agent_approved() {
+        let agent = Agent::start();
+        let (approved, id) = Mako::approved_on(&agent);
+        let other = Mako::new();
+        other.add(&agent, None);
+        approved.until(&Approval::Approved);
+        other.until_so("no stats", |state| state.snapshot().is_some());
+        assert_eq!(other.state().approval(), Some(Approval::Never));
+        assert!(other.state().protected().is_none());
+
+        let Mako {
+          folder,
+          key,
+          monitor,
+        } = approved;
+        drop(monitor);
+        let approved = Mako {
+          monitor: open(&folder, &key),
+          folder,
+          key,
+        };
+        approved.until(&Approval::Approved);
+        assert_eq!(approved.state().host().approval().unwrap().id, id);
+        agent.approvals.revoke(id).unwrap();
+        approved.until(&Approval::Lost(LostApproval::NotListed));
+        assert!(approved.state().is_online());
+        approved.monitor.forget_approval("box").unwrap();
+        assert_eq!(approved.state().approval(), Some(Approval::Never));
+      }
+    }
+
     /// The programs in these releases are shell scripts.
     #[cfg(unix)]
     mod orders {

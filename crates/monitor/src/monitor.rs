@@ -7,19 +7,21 @@ use std::{
   time::{Duration, Instant},
 };
 
-use mako_config::{File, Gem, Host, Keyring, Panel, Settings, SystemKeyring};
-use mako_model::{Averager, Cause, Reading};
-use mako_sources::{Event, Source, Stop};
+use mako_config::{File, Gem, Host, KeyError, Keyring, Panel, Settings, SystemKeyring};
+use mako_model::{ApprovalId, Averager, Cause, Key, KnownAgent, Reading};
+use mako_sources::{Approval as Heard, AskKey, Event, KeyMissing, Source, Stop};
 use mako_store::{Change, Store};
 use tokio::{runtime::Runtime, sync::mpsc, task::JoinHandle};
 use zeroize::Zeroizing;
 
-use crate::{HostState, LIVE_WINDOW_MS, Status};
+use crate::{Approval, HostState, LIVE_WINDOW_MS, Status};
 
 const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+  #[error("{0} has no lost approval.")]
+  ApprovalNotLost(String),
   #[error("{0} shows another certificate now. Look at it again.")]
   CertificateMoved(String),
   #[error(transparent)]
@@ -238,10 +240,25 @@ impl Monitor {
         .iter_mut()
         .find(|shown| shown.host().name() == state.host().name())
       {
-        has_changed |= shown.follow_agent(&state);
+        has_changed |= shown.follow_agent(&state) | shown.follow_approval(&state);
       }
     }
     has_changed
+  }
+
+  /// Forgets a lost approval. The agent hears nothing, and the host then reads as never approved.
+  pub fn forget_approval(&self, name: &str) -> Result<(), Error> {
+    self.change(|| {
+      let approval = self.state(name).and_then(|state| state.approval());
+      if !matches!(approval, Some(Approval::Lost(_))) {
+        return Err(Error::ApprovalNotLost(name.to_owned()));
+      }
+      let settings = self.commit(|settings| Ok(settings.without_approval(name)))?;
+      // The next connection has no key to show, so it does not tell the agent which Mako this is.
+      self.stop_watch(name);
+      self.show_changes(settings.hosts());
+      Ok(())
+    })
   }
 
   pub fn history(&self, host: &str, from: i64, to: i64, points: i64) -> Result<Vec<Reading>, Error> {
@@ -303,12 +320,14 @@ impl Monitor {
   }
 
   pub(crate) fn stop_watch(&self, name: &str) {
-    let task = self
+    let watch = self
       .watches()
       .iter_mut()
       .find(|watch| lock(&watch.state).host().name() == name)
-      .and_then(|watch| watch.task.take());
-    self.stop(task);
+      .map(|watch| (watch.task.take(), watch.state.clone()));
+    if let Some((task, state)) = watch {
+      self.stop(task, &state);
+    }
   }
 
   /// Trusts the certificate that the user saw, if the host still shows it, and connects again.
@@ -423,7 +442,7 @@ impl Monitor {
           };
           watch.task = Some(self.spawn(self.saved_host(host), watch.state.clone()));
         } else if !collecting {
-          self.stop(watch.task.take());
+          self.stop(watch.task.take(), &watch.state);
         }
       }
       drop(guard);
@@ -489,6 +508,7 @@ impl Monitor {
 
   fn spawn(&self, host: Host, state: Arc<Mutex<HostState>>) -> JoinHandle<()> {
     let (keyring, store) = (self.keyring.clone(), self.store.clone());
+    let own_key = self.keyring.clone();
     let (file, settings) = (self.file.clone(), self.settings.clone());
     self.runtime.spawn(async move {
       let name = host.name().clone();
@@ -518,7 +538,10 @@ impl Monitor {
         }
       };
       let (sender, mut receiver) = mpsc::unbounded_channel();
+      let known = host.approval().cloned();
       let source = Source::new(host.target())
+        .with_approval(known.clone())
+        .with_key(AskKey::new(move || ask_key(&*own_key)))
         .with_certificate(certificate)
         .with_latest(latest)
         .with_token(token);
@@ -537,6 +560,15 @@ impl Monitor {
             Event::KeyOwner(owner) => {
               if let Err(error) = tokio::task::block_in_place(|| save_owner(&file, &settings, &name, owner)) {
                 log::warn!("{name}: cannot save who owns the key: {error}");
+              }
+              Ok(())
+            }
+            // Two hosts in the list can be one agent, which gave the newer approval through the other one.
+            Event::Approval(Heard::Approved(id)) => {
+              if let Some(known) = known.as_ref().filter(|known| known.id != id)
+                && let Err(error) = tokio::task::block_in_place(|| save_approval(&file, &settings, &name, known, id))
+              {
+                log::warn!("{name}: cannot save the new ID of its approval: {error}");
               }
               Ok(())
             }
@@ -580,10 +612,20 @@ impl Monitor {
     });
   }
 
-  fn stop(&self, task: Option<JoinHandle<()>>) {
+  /// What Mako knows about one host now.
+  fn state(&self, name: &str) -> Option<HostState> {
+    let watches = self.watches();
+    let mut states = watches.iter().map(|watch| lock(&watch.state));
+    states
+      .find(|state| state.host().name() == name)
+      .map(|state| state.clone())
+  }
+
+  fn stop(&self, task: Option<JoinHandle<()>>, state: &Mutex<HostState>) {
     if let Some(task) = task {
       task.abort();
       let _ = self.runtime.block_on(task);
+      lock(state).hang_up();
     }
   }
 
@@ -656,6 +698,15 @@ pub(crate) fn saved_token(keyring: &dyn Keyring, host: &Host) -> Result<Option<Z
   }
 }
 
+/// Reads the key of this Mako for an agent that approved it.
+fn ask_key(keyring: &dyn Keyring) -> Result<Key, KeyMissing> {
+  match mako_config::load_key(keyring) {
+    Err(KeyError::Damaged) => Err(KeyMissing::Damaged),
+    Err(KeyError::NoAnswer(reason) | KeyError::NotSaved(reason)) => Err(KeyMissing::Locked(reason)),
+    Ok(key) => key.ok_or(KeyMissing::None),
+  }
+}
+
 fn check_token(host: &Host, token: &str) -> Result<(), Error> {
   if host.source().needs_token() && token.is_empty() {
     return Err(Error::Token(
@@ -682,6 +733,30 @@ fn record(store: &Store, host: &str, readings: &[Reading]) -> Result<(), mako_st
     return Ok(());
   }
   tokio::task::block_in_place(|| store.record(host, readings))
+}
+
+/// Saves the ID that an approval has now, if the host still has that approval. It takes the same one lock as
+/// `save_owner`.
+fn save_approval(
+  file: &File,
+  settings: &Mutex<Settings>,
+  name: &str,
+  known: &KnownAgent,
+  id: ApprovalId,
+) -> Result<(), mako_config::Error> {
+  commit(file, settings, |settings| {
+    Ok(settings.with_changed_host_by(name, |host| match host.approval() {
+      Some(saved) if saved.certificate == known.certificate && saved.key == known.key => {
+        let saved = KnownAgent {
+          id,
+          ..saved.clone()
+        };
+        host.with_approval(Some(saved))
+      }
+      _ => host,
+    }))
+  })?;
+  Ok(())
 }
 
 /// Saves whose key a host has. A watch calls this, so it takes no lock but the one on the settings: whoever stops that
@@ -711,17 +786,38 @@ mod tests {
   use super::*;
 
   mod monitor {
-    use std::collections::BTreeMap;
+    use std::{collections::BTreeMap, sync::atomic::AtomicUsize};
 
     use mako_config::SourceType;
 
     use super::*;
+
+    static LOG: Mutex<String> = Mutex::new(String::new());
+
+    /// Keeps what Mako's own log would.
+    struct Recorder;
+
+    impl log::Log for Recorder {
+      fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.target().starts_with("mako")
+      }
+
+      fn flush(&self) {}
+
+      fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+          lock(&LOG).push_str(&record.args().to_string());
+        }
+      }
+    }
 
     /// A keyring in memory that fails when a test asks it to.
     #[derive(Default)]
     struct StandIn {
       entries: Mutex<BTreeMap<String, String>>,
       is_locked: AtomicBool,
+      /// How often somebody asked for the key of this Mako.
+      key_loads: AtomicUsize,
       /// The key of this Mako, which a test can damage.
       own_key: Mutex<Option<String>>,
       /// How many more saves work, or nothing when all do.
@@ -751,6 +847,7 @@ mod tests {
       }
 
       fn load_key(&self) -> Result<Option<Zeroizing<String>>, mako_config::Error> {
+        self.key_loads.fetch_add(1, Ordering::SeqCst);
         if self.is_locked.load(Ordering::SeqCst) {
           return Err(mako_config::Error::Invalid("the keyring is locked".into()));
         }
@@ -820,6 +917,12 @@ mod tests {
         keyring.clone(),
       )
       .unwrap()
+    }
+
+    fn record_log() {
+      if log::set_logger(&Recorder).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+      }
     }
 
     /// Runs SQL on the history as another program would.
@@ -919,6 +1022,345 @@ mod tests {
         monitor.remove_host("pi").unwrap();
         drop(monitor);
         assert!(open(&folder).hosts().is_empty());
+      }
+    }
+
+    mod approval {
+      use mako_model::{Offer, Protected};
+      use mako_sources::{NotSent, ProtectedError, agent_stand_in::StandIn as Agent};
+      use pretty_assertions::assert_eq;
+
+      use super::{key_owner::wait, *};
+      use crate::{LostApproval as Lost, Offering};
+
+      const PATIENCE: Duration = Duration::from_secs(5);
+
+      struct Lab {
+        folder: tempfile::TempDir,
+        key: Key,
+        keyring: Arc<StandIn>,
+        monitor: Monitor,
+        runtime: Runtime,
+      }
+
+      impl Lab {
+        fn new() -> Self {
+          let folder = tempfile::tempdir().unwrap();
+          let (key, keyring) = (Key::random().unwrap(), Arc::<StandIn>::default());
+          *lock(&keyring.own_key) = Some(key.to_text().to_string());
+          Self {
+            monitor: open_with(&folder, &keyring),
+            folder,
+            key,
+            keyring,
+            runtime: Runtime::new().unwrap(),
+          }
+        }
+
+        /// Adds a host whose agent approved this Mako, and waits until it says so.
+        fn add(&self, name: &str) -> (Agent, KnownAgent) {
+          let agent = self.agent();
+          let known = agent.approve(self.key.public());
+          self.add_with(name, &agent, Some(known.clone()));
+          self.until_approved(name, &known);
+          (agent, known)
+        }
+
+        fn add_with(&self, name: &str, agent: &Agent, known: Option<KnownAgent>) {
+          self
+            .monitor
+            .add_host(host(name, agent).with_approval(known), "")
+            .unwrap();
+        }
+
+        fn agent(&self) -> Agent {
+          let agent = self.runtime.block_on(Agent::start("26.12.3", None));
+          agent.script().offer = Some(Offer::Offered);
+          agent
+        }
+
+        /// Asks the agent of a host for something that needs approval.
+        fn ask(&self, requests: &mako_sources::ProtectedRequests) -> ProtectedError {
+          let answer = requests.ask(Protected::Unknown, PATIENCE);
+          self.runtime.block_on(answer).unwrap_err()
+        }
+
+        fn lose_key(&self) {
+          *lock(&self.keyring.own_key) = None;
+        }
+
+        fn saved(&self, name: &str) -> Option<KnownAgent> {
+          let settings = File::new(Some(self.folder.path().join("config.toml")))
+            .unwrap()
+            .load()
+            .unwrap();
+          let host = settings.hosts().iter().find(|host| host.name() == name)?;
+          host.approval().cloned()
+        }
+
+        fn state(&self, name: &str) -> HostState {
+          self.monitor.state(name).unwrap()
+        }
+
+        /// Waits until the approval of a host stands like this.
+        fn until(&self, name: &str, expected: &Approval) {
+          wait(&format!("{name}: never {expected:?}"), || {
+            self.state(name).approval().as_ref() == Some(expected)
+          });
+        }
+
+        fn until_approved(&self, name: &str, known: &KnownAgent) {
+          wait(&format!("{name}: never approved"), || {
+            let state = self.state(name);
+            state.approval() == Some(Approval::Approved) && state.host().approval() == Some(known)
+          });
+        }
+
+        /// Waits until the approval is lost for this reason, on a host that works as before.
+        fn until_lost(&self, name: &str, why: Lost) {
+          self.until(name, &Approval::Lost(why));
+          wait("no stats", || self.state(name).snapshot().is_some());
+          let state = self.state(name);
+          assert!(state.is_online() && state.protected().is_none());
+          assert!(state.host().approval().is_some());
+        }
+      }
+
+      fn host(name: &str, agent: &Agent) -> Host {
+        Host::new(name, &agent.address, SourceType::Agent).unwrap()
+      }
+
+      #[test]
+      fn it_comes_back_by_itself_when_the_old_agent_answers_again() {
+        let lab = Lab::new();
+        let (agent, known) = lab.add("box");
+        let old = agent.script().certificate.clone();
+        let presented = agent.change_certificate();
+        agent.script().offer = None;
+        agent.hang_up();
+        let changed = Lost::CertificateChanged {
+          known: known.certificate.to_string(),
+          presented,
+        };
+        lab.until_lost("box", changed.clone());
+        assert_eq!(lab.state("box").offering(), Offering::OldAgent);
+        agent.script().offer = Some(Offer::Unavailable);
+        agent.hang_up();
+        wait("the offer did not change", || {
+          lab.state("box").offering() == Offering::Unavailable
+        });
+        lab.until_lost("box", changed);
+        {
+          let mut script = agent.script();
+          script.certificate = old;
+          script.offer = Some(Offer::Offered);
+        }
+        agent.hang_up();
+        lab.until_approved("box", &known);
+      }
+
+      #[test]
+      fn it_follows_the_agent_and_the_keyring() {
+        let lab = Lab::new();
+        let (agent, known) = lab.add("box");
+        assert_eq!(lab.state("box").offering(), Offering::Offered);
+        agent.take_back();
+        lab.until_lost("box", Lost::NotListed);
+        let again = agent.approve(lab.key.public());
+        lab.until_approved("box", &again);
+        assert!(again.id != known.id);
+        wait("the new ID was not saved", || lab.saved("box").as_ref() == Some(&again));
+        assert_eq!(lab.state("box").host().approval(), Some(&again));
+
+        *lock(&lab.keyring.own_key) = Some("mako-key1-damaged".into());
+        agent.hang_up();
+        lab.until_lost("box", Lost::DamagedKey);
+        lab.lose_key();
+        agent.hang_up();
+        lab.until_lost("box", Lost::NoKey);
+        *lock(&lab.keyring.own_key) = Some(Key::random().unwrap().to_text().to_string());
+        agent.hang_up();
+        lab.until_lost("box", Lost::AnotherKey);
+        lab.keyring.is_locked.store(true, Ordering::SeqCst);
+        agent.hang_up();
+        lab.until_lost("box", Lost::KeyringLocked("the keyring is locked".into()));
+
+        lab.keyring.is_locked.store(false, Ordering::SeqCst);
+        *lock(&lab.keyring.own_key) = Some(lab.key.to_text().to_string());
+        agent.script().offer = None;
+        agent.hang_up();
+        lab.until_lost("box", Lost::OldAgent);
+        agent.script().offer = Some(Offer::Unavailable);
+        agent.hang_up();
+        lab.until_lost("box", Lost::Unavailable);
+        agent.script().offer = Some(Offer::Offered);
+        agent.hang_up();
+        lab.until_approved("box", &again);
+      }
+
+      #[test]
+      fn it_is_not_known_while_nobody_can_hear_the_agent() {
+        let lab = Lab::new();
+        let (agent, known) = lab.add("box");
+        // What a paused window has on screen.
+        let mut shown = lab.monitor.hosts();
+        let requests = lab.state("box").protected().unwrap().clone();
+        lab.monitor.set_collecting(false);
+        assert_eq!(lab.state("box").approval(), Some(Approval::NotKnown));
+        assert!(lab.state("box").protected().is_none());
+        assert_eq!(lab.ask(&requests), ProtectedError::NotSent(NotSent::NotConnected));
+        assert!(lab.monitor.follow_agents(&mut shown));
+        assert_eq!(shown[0].approval(), Some(Approval::NotKnown));
+        assert!(shown[0].is_online() && !lab.monitor.follow_agents(&mut shown));
+
+        lab.monitor.set_collecting(true);
+        lab.until_approved("box", &known);
+        assert!(lab.monitor.follow_agents(&mut shown));
+        let requests = lab.state("box").protected().unwrap().clone();
+        agent.leave();
+        lab.until("box", &Approval::NotKnown);
+        assert_eq!(lab.ask(&requests), ProtectedError::NotSent(NotSent::NotConnected));
+        assert!(lab.monitor.follow_agents(&mut shown));
+        assert_eq!(shown[0].approval(), Some(Approval::NotKnown));
+        assert!(shown[0].host().approval().is_some() && shown[0].snapshot().is_some());
+        agent.return_as("26.12.4");
+        lab.until_approved("box", &known);
+        assert!(!agent.script().heard.concat().contains("protected"));
+      }
+
+      #[test]
+      fn it_is_of_each_host_alone() {
+        let lab = Lab::new();
+        let (agent, known) = lab.add("box");
+        lab.add_with("box again", &agent, Some(known.clone()));
+        lab.add_with("box, never approved", &agent, None);
+        lab.until_approved("box again", &known);
+        wait("no greeting", || {
+          lab.state("box, never approved").offering() == Offering::Offered
+        });
+        let again = agent.approve(lab.key.public());
+        for name in ["box", "box again"] {
+          lab.until_approved(name, &again);
+          wait("the new ID was not saved", || lab.saved(name).as_ref() == Some(&again));
+        }
+        let state = lab.state("box, never approved");
+        assert_eq!(state.approval(), Some(Approval::Never));
+        assert!(state.protected().is_none());
+        assert_eq!(lab.saved("box, never approved"), None);
+        lab.monitor.remove_host("box").unwrap();
+        assert_eq!(lab.state("box again").approval(), Some(Approval::Approved));
+      }
+
+      #[test]
+      fn it_is_never_there_for_a_host_that_only_has_an_old_name() {
+        let lab = Lab::new();
+        let (agent, _known) = lab.add("box");
+        lab.monitor.remove_host("box").unwrap();
+        lab.add_with("box", &agent, None);
+        assert_eq!(lab.state("box").approval(), Some(Approval::Never));
+        let pi = Host::new("pi", "127.0.0.1:1", SourceType::Ssh).unwrap();
+        lab.monitor.add_host(pi, "").unwrap();
+        assert_eq!(lab.state("pi").approval(), None);
+        let Lab {
+          folder,
+          keyring,
+          monitor,
+          ..
+        } = lab;
+        drop(monitor);
+        let path = folder.path().join("config.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"ssh\""), "{text}");
+        std::fs::write(&path, text.replace("\"ssh\"", "\"agent\"")).unwrap();
+        let monitor = open_with(&folder, &keyring);
+        for state in monitor.hosts() {
+          assert_eq!(state.approval(), Some(Approval::Never));
+        }
+      }
+
+      #[test]
+      fn it_lasts_through_a_restart_and_a_new_address() {
+        let mut lab = Lab::new();
+        let (agent, known) = lab.add("box");
+        // A window of its own opens the same files, as the next start of Mako does.
+        drop(std::mem::replace(
+          &mut lab.monitor,
+          open_with(&tempfile::tempdir().unwrap(), &Arc::default()),
+        ));
+        lab.monitor = open_with(&lab.folder, &lab.keyring);
+        lab.until_approved("box", &known);
+
+        let moved = lab.agent();
+        lab.monitor.edit_host("box", host("crate", &moved), "").unwrap();
+        let changed = Lost::CertificateChanged {
+          known: known.certificate.to_string(),
+          presented: moved.script().certificate.fingerprint(),
+        };
+        lab.until_lost("crate", changed);
+        {
+          let (mut new, old) = (moved.script(), agent.script());
+          new.certificate = old.certificate.clone();
+          new.approved.clone_from(&old.approved);
+        }
+        moved.hang_up();
+        lab.until_approved("crate", &known);
+
+        block_settings(&lab.folder);
+        assert!(lab.monitor.edit_host("crate", host("box", &agent), "").is_err());
+        lab.until_approved("crate", &known);
+      }
+
+      #[test]
+      fn it_needs_the_key_only_where_an_agent_approved_it_and_puts_it_nowhere() {
+        record_log();
+        let lab = Lab::new();
+        let agent = lab.agent();
+        lab.add_with("never", &agent, None);
+        wait("no stats", || lab.state("never").snapshot().is_some());
+        assert_eq!(lab.keyring.key_loads.load(Ordering::SeqCst), 0);
+        let (_agent, _known) = lab.add("box");
+        assert_eq!(lab.keyring.key_loads.load(Ordering::SeqCst), 1);
+        wait("no stats", || lab.state("box").snapshot().is_some());
+        let key = lab.key.to_text();
+        let secret = key.rsplit('-').next().unwrap();
+        let mut files = 0;
+        for file in std::fs::read_dir(lab.folder.path()).unwrap() {
+          let bytes = std::fs::read(file.unwrap().path()).unwrap();
+          let text = String::from_utf8_lossy(&bytes);
+          assert!(!text.contains(&secret[..20]));
+          files += 1;
+        }
+        assert!(files >= 2);
+        assert!(!lock(&LOG).contains(&secret[..20]));
+      }
+
+      #[test]
+      fn it_reads_another_key_until_each_host_approves_the_new_one() {
+        let lab = Lab::new();
+        let hosts = ["one", "two", "three"].map(|name| (name, lab.add(name).0));
+        lab.lose_key();
+        for (name, agent) in &hosts {
+          agent.hang_up();
+          lab.until_lost(name, Lost::NoKey);
+        }
+        let key = mako_config::make_key(&*lab.keyring).unwrap();
+        for (name, agent) in &hosts {
+          agent.hang_up();
+          lab.until_lost(name, Lost::AnotherKey);
+        }
+        let known = hosts[1].1.approve(key.public());
+        lab
+          .monitor
+          .update_settings(|settings| {
+            settings.with_changed_host_by("two", |host| host.with_approval(Some(known.clone())))
+          })
+          .unwrap();
+        lab.monitor.set_collecting(false);
+        lab.monitor.show_changes(lab.monitor.settings().hosts());
+        lab.monitor.set_collecting(true);
+        lab.until_approved("two", &known);
+        lab.until_lost("one", Lost::AnotherKey);
+        lab.until_lost("three", Lost::AnotherKey);
       }
     }
 
@@ -1034,6 +1476,58 @@ mod tests {
         let taken = Host::new("nas", "127.0.0.1:2", SourceType::Ssh).unwrap();
         assert!(monitor.edit_host("berry", taken, "").is_err());
         assert_eq!(monitor.hosts().len(), 2);
+      }
+    }
+
+    mod forget_approval {
+      use mako_model::Offer;
+      use mako_sources::agent_stand_in::StandIn as Agent;
+      use pretty_assertions::assert_eq;
+
+      use super::{key_owner::wait, *};
+
+      #[test]
+      fn it_forgets_only_a_lost_approval_and_tells_the_agent_nothing() {
+        let (folder, runtime) = (tempfile::tempdir().unwrap(), Runtime::new().unwrap());
+        let (key, keyring) = (Key::random().unwrap(), Arc::<StandIn>::default());
+        *lock(&keyring.own_key) = Some(key.to_text().to_string());
+        let agent = runtime.block_on(Agent::start("26.12.3", None));
+        agent.script().offer = Some(Offer::Offered);
+        let known = agent.approve(key.public());
+        let host = Host::new("box", &agent.address, SourceType::Agent).unwrap();
+        let monitor = open_with(&folder, &keyring);
+        let state = || monitor.hosts()[0].approval().unwrap();
+        monitor.add_host(host.with_approval(Some(known.clone())), "").unwrap();
+        wait("not approved", || state() == Approval::Approved);
+        assert!(monitor.forget_approval("box").is_err());
+        assert!(monitor.forget_approval("shed").is_err());
+        monitor.set_collecting(false);
+        assert!(monitor.forget_approval("box").is_err());
+        monitor.set_collecting(true);
+        wait("not approved", || state() == Approval::Approved);
+        agent.take_back();
+        wait("not lost", || matches!(state(), Approval::Lost(_)));
+
+        block_settings(&folder);
+        assert!(monitor.forget_approval("box").is_err());
+        assert!(matches!(state(), Approval::Lost(_)));
+        std::fs::remove_dir(folder.path().join("config.toml")).unwrap();
+        agent.script().heard.clear();
+        monitor.forget_approval("box").unwrap();
+        assert_eq!(state(), Approval::Never);
+        // It says so also when the agent lists this Mako again.
+        agent.approve(key.public());
+        wait("no stats", || agent.script().heard.len() >= 2);
+        wait("no greeting", || {
+          monitor.hosts()[0].offering() == crate::Offering::Offered
+        });
+        assert_eq!(state(), Approval::Never);
+        assert!(!agent.script().heard.concat().contains("prove"));
+        drop(monitor);
+        assert_eq!(
+          open_with(&folder, &keyring).hosts()[0].approval(),
+          Some(Approval::Never)
+        );
       }
     }
 
@@ -1223,7 +1717,8 @@ mod tests {
             }
           });
           let old = monitor.watches()[0].task.replace(reports);
-          monitor.stop(old);
+          let state = monitor.watches()[0].state.clone();
+          monitor.stop(old, &state);
           started.recv().unwrap();
           assert_eq!(saved(&monitor).0.as_deref(), Some("sam"));
           monitor
@@ -1607,8 +2102,6 @@ mod tests {
       use super::{key_owner::wait, *};
       use crate::{Cancel, Cause, LeftKey, Pending, Progress, SignInFailed};
 
-      static LOG: Mutex<String> = Mutex::new(String::new());
-
       struct Lab {
         folder: tempfile::TempDir,
         keyring: Arc<StandIn>,
@@ -1619,9 +2112,7 @@ mod tests {
 
       impl Lab {
         fn new(version: &'static str, asks_for_code: bool) -> Self {
-          if log::set_logger(&Recorder).is_ok() {
-            log::set_max_level(log::LevelFilter::Trace);
-          }
+          record_log();
           let runtime = Runtime::new().unwrap();
           let server = runtime.block_on(Server::start(version));
           server.script().asks_for_code = asks_for_code;
@@ -1676,23 +2167,6 @@ mod tests {
         fn sign_in(&self, name: Option<&str>, host: Host) -> Result<Progress, SignInFailed> {
           let password = Zeroizing::new(PASSWORD.into());
           self.monitor.sign_in(name, host, OWNER, password, Cancel::default())
-        }
-      }
-
-      /// Keeps what Mako's own log would.
-      struct Recorder;
-
-      impl log::Log for Recorder {
-        fn enabled(&self, metadata: &log::Metadata) -> bool {
-          metadata.target().starts_with("mako")
-        }
-
-        fn flush(&self) {}
-
-        fn log(&self, record: &log::Record) {
-          if self.enabled(record.metadata()) {
-            lock(&LOG).push_str(&record.args().to_string());
-          }
         }
       }
 
