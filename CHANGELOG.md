@@ -16,6 +16,11 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Point at a graph on Overview to see the time and the value of each host there, highest first.
 - Point at a graph on the page of a host to see the time and its values there.
 
+### Fixed
+
+- One computer that opens many connections to an agent no longer keeps Makos on other computers out, and no longer fills
+  the agent's log.
+
 ## [26.12.2] - 2026-12-27
 
 ### Added

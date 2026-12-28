@@ -11,7 +11,7 @@ use serde::Deserialize;
 use socket2::{Domain, Socket, Type};
 use tokio::{
   net::{TcpListener, TcpStream},
-  sync::{Semaphore, watch},
+  sync::watch,
   time::{Instant, MissedTickBehavior, interval, sleep_until, timeout},
 };
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
@@ -25,12 +25,12 @@ use crate::{
   approvals::Approvals,
   identity::Identity,
   requests::{Asker, Requests},
+  room::{Log, Place, Room, Stage},
   sampler::{INTERVAL, Samples},
   update::Orders,
   visitor::Visitor,
 };
 
-const CONNECTIONS: usize = 32;
 const HISTORY_CHUNK: usize = 2000;
 /// How long the connections may take to end before an update starts the new version.
 const PARTING: Duration = Duration::from_secs(5);
@@ -49,18 +49,19 @@ struct Feed {
   chunk: Option<Vec<Reading>>,
   history: std::vec::IntoIter<Vec<Reading>>,
   live: watch::Receiver<Option<Utf8Bytes>>,
+  log: Log,
   peer: SocketAddr,
 }
 
 impl Drop for Feed {
   fn drop(&mut self) {
-    eprintln!("mako-agent: {} left", self.peer);
+    self.log.line(&format!("{} left", self.peer));
   }
 }
 
 impl Feed {
-  fn new(peer: SocketAddr, samples: &Samples, since: Option<i64>, interval_ms: Option<u64>) -> Self {
-    eprintln!("mako-agent: {peer} connected");
+  fn new(peer: SocketAddr, log: &Log, samples: &Samples, since: Option<i64>, interval_ms: Option<u64>) -> Self {
+    log.line(&format!("{peer} connected"));
     // It listens first, so that no reading falls between the history and the first snapshot.
     let live = samples.subscribe(interval_ms);
     let readings = samples.history.lock().unwrap().since(since);
@@ -73,6 +74,7 @@ impl Feed {
       chunk: history.next(),
       history,
       live,
+      log: log.clone(),
       peer,
     }
   }
@@ -123,7 +125,8 @@ pub async fn serve<T>(
       PrivatePkcs8KeyDer::from(identity.key.clone()).into(),
     )?;
   let acceptor = TlsAcceptor::from(Arc::new(config));
-  let slots = Arc::new(Semaphore::new(CONNECTIONS));
+  let log = Log::new(|text| eprintln!("mako-agent: {text}"));
+  let mut room = Room::new();
   let (open, closing) = watch::channel(());
   tokio::pin!(end);
   let result = loop {
@@ -134,27 +137,32 @@ pub async fn serve<T>(
     let (stream, peer) = match accepted {
       Ok(connection) => connection,
       Err(error) => {
-        eprintln!("mako-agent: {error}");
+        log.line(&error.to_string());
         tokio::time::sleep(Duration::from_secs(1)).await;
         continue;
       }
     };
-    let Ok(slot) = slots.clone().try_acquire_owned() else {
+    let Some(place) = room.admit(peer.ip()).await else {
       continue;
     };
-    let (acceptor, closing) = (acceptor.clone(), closing.clone());
+    let (acceptor, closing, log) = (acceptor.clone(), closing.clone(), log.clone());
     let (orders, requests, samples) = (orders.clone(), requests.clone(), samples.clone());
     tokio::spawn(async move {
-      let greeting = greet(stream, &acceptor, &orders, requests.approvals());
-      if let Ok(Ok(Some(socket))) = timeout(PATIENCE, greeting).await {
-        let _ = talk(socket, peer, &samples, &orders, &requests, closing).await;
+      let serve = async {
+        let greeting = greet(stream, &acceptor, &orders, requests.approvals(), &place);
+        if let Ok(Ok(Some(socket))) = timeout(PATIENCE, greeting).await {
+          let _ = talk(socket, (peer, &log), &samples, &orders, &requests, closing).await;
+        }
+      };
+      // The other end gets no goodbye when another address needs the place, since it could keep the agent waiting.
+      tokio::select! {
+        () = place.lost() => {}
+        () = serve => {}
       }
-      drop(slot);
     });
   };
   drop((listener, open));
-  // Each connection gives its slot back once it has ended.
-  let _ = timeout(PARTING, slots.acquire_many(CONNECTIONS as u32)).await;
+  let _ = timeout(PARTING, room.empty()).await;
   Ok(result)
 }
 
@@ -174,11 +182,13 @@ async fn greet(
   acceptor: &TlsAcceptor,
   orders: &Orders,
   approvals: &Approvals,
+  place: &Place,
 ) -> Result<Option<Stream>, tungstenite::Error> {
   let limits = WebSocketConfig::default()
     .max_frame_size(Some(4096))
     .max_message_size(Some(4096));
   let stream = acceptor.accept(stream).await?;
+  place.reach(Stage::Secured);
   let mut socket = tokio_tungstenite::accept_async_with_config(stream, Some(limits)).await?;
   let Some(Request::Hello {
     ..
@@ -186,6 +196,7 @@ async fn greet(
   else {
     return Ok(None);
   };
+  place.reach(Stage::Greeted);
   // It does not say who is approved, or how many are.
   let approval = if approvals.refusal().is_none() {
     Offer::Offered
@@ -265,7 +276,7 @@ async fn send(socket: &mut Stream, message: Message) -> Result<(), tungstenite::
 /// them. A Mako that asks for neither stats nor approval has to say something every ten seconds.
 async fn talk(
   mut socket: Stream,
-  peer: SocketAddr,
+  (peer, log): (SocketAddr, &Log),
   samples: &Samples,
   orders: &Orders,
   requests: &Requests,
@@ -332,7 +343,7 @@ async fn talk(
             send(&mut socket, message(&Response::Approval(standing))).await?;
           }
           Some(Request::Stream { interval_ms, since, updates }) if feed.is_none() => {
-            feed = Some(Feed::new(peer, samples, since, interval_ms));
+            feed = Some(Feed::new(peer, log, samples, since, interval_ms));
             hears_updates = updates;
             update.mark_changed();
           }
@@ -828,6 +839,82 @@ mod tests {
         timeout(PATIENCE, forget(1)).await.unwrap();
         assert_eq!(agent.requests.list()[0].name, "silent");
         timeout(Duration::from_secs(30), forget(0)).await.unwrap();
+      }
+
+      /// A stranger at one address of this computer does all it can to hold every place, and a Mako comes from another.
+      #[tokio::test(flavor = "multi_thread")]
+      async fn it_has_room_for_a_mako_while_a_stranger_holds_every_connection() {
+        let agent = Agent::start_at("[::]:0".parse().unwrap(), UpdateOrders::Off, None);
+        let port = agent.address.port();
+        let stranger = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let own = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port));
+        let certificate = agent.certificate.clone();
+        let streams = async |address| {
+          let mut socket = dial_at(address, &certificate, rustls::DEFAULT_VERSIONS).await;
+          say(&mut socket, r#"{"type":"hello"}"#).await;
+          say(&mut socket, r#"{"type":"stream","since":null}"#).await;
+          socket
+        };
+        let mut held = Vec::new();
+        for _ in 0..crate::room::LIMIT {
+          held.push(streams(stranger).await);
+        }
+        for socket in &mut held {
+          hear_snapshot(socket).await;
+        }
+        let attacks = tokio::spawn({
+          let certificate = certificate.clone();
+          async move {
+            let mut open = std::collections::VecDeque::new();
+            let mut index = 0_u64;
+            loop {
+              index += 1;
+              let mut stream = TcpStream::connect(stranger).await.unwrap();
+              match index % 4 {
+                0 => {}
+                // The start of a greeting in TLS that never goes on.
+                1 => drop(tokio::io::AsyncWriteExt::write_all(&mut stream, &[22, 3, 1]).await),
+                2 => continue,
+                _ => {
+                  let greets = tokio::spawn({
+                    let certificate = certificate.clone();
+                    async move {
+                      let mut socket = dial_at(stranger, &certificate, rustls::DEFAULT_VERSIONS).await;
+                      say(&mut socket, r#"{"type":"hello"}"#).await;
+                      say(&mut socket, r#"{"type":"stream","since":null}"#).await;
+                      std::future::pending::<()>().await;
+                    }
+                  });
+                  // The agent drops it, and then this task ends with an error.
+                  drop(greets);
+                }
+              }
+              open.push_back(stream);
+              if open.len() > 100 {
+                open.pop_front();
+              }
+              tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+          }
+        });
+        let mut stats = streams(own).await;
+        hear_snapshot(&mut stats).await;
+        let socket = dial_at(own, &certificate, rustls::DEFAULT_VERSIONS).await;
+        let mut mako = Petition::new(socket, &certificate, "desk").await;
+        assert!(matches!(hear_asking(&mut mako.socket).await, Asking::Waits { .. }));
+        // A third one has room too.
+        let mut next = streams(own).await;
+        for _ in 0..5 {
+          let snapshot = timeout(Duration::from_secs(5), hear_snapshot(&mut stats));
+          snapshot.await.unwrap();
+        }
+        hear_snapshot(&mut next).await;
+        assert!(!attacks.is_finished());
+        assert_eq!(agent.requests.list().len(), 1);
+        assert_eq!(agent.requests.confirm(mako.id), Ok(None));
+        let confirmed = Asking::Ended(Ending::Confirmed);
+        assert_eq!(hear_asking(&mut mako.socket).await, confirmed);
+        attacks.abort();
       }
 
       #[tokio::test]

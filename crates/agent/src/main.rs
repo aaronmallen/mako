@@ -7,6 +7,7 @@ mod identity;
 mod requests;
 mod rights;
 mod ring_buffer;
+mod room;
 mod sampler;
 mod server;
 mod update;

@@ -66,6 +66,19 @@ Anyone who can reach the port can ask, and asking approves nobody. `Asker` takes
 `Requests::confirm`, which `mako-agent approve` calls, takes an ID and never a code, and saves the approval before the
 Mako hears of it.
 
+## Who gets a connection
+
+The agent takes 32 connections. When a new one finds no place, `Room` ends one of the address that has the most, and
+drops the new one when that is its own address. Of one address it ends the connection that said the least, and of those
+the newest. So a stranger with one address cannot keep a Mako with another one out, and whoever was there first stays.
+IPv6 addresses with the same first 64 bits count as one.
+
+This does not help a new Mako at the address that a stranger keeps full, such as behind one router, nor against a
+stranger with more than 32 addresses.
+
+A stranger who comes and goes all day cannot fill the log either. It gets ten lines about connections in a minute, and
+one that counts the rest.
+
 ## How a command reaches the agent
 
 A command on the host talks to the agent through a port that only this computer can reach. The agent takes a free one at
@@ -99,6 +112,7 @@ since the agent could then not read its own file.
 | `sampler.rs`     | The thread that reads the host                             |
 | `requests.rs`    | The Makos that ask for approval and wait for an answer     |
 | `ring_buffer.rs` | The last seven days                                        |
+| `room.rs`        | Which connections stay when there are too many             |
 | `server.rs`      | The connections                                            |
 | `update.rs`      | The order to update                                        |
 | `visitor.rs`     | Which Mako is connected, and what it may ask for           |
