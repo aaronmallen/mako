@@ -110,6 +110,10 @@ impl Running {
   /// Starts the watcher from its file. The caller has to hold the folder of that file alone. `updater` finds the newest
   /// agent.
   pub fn start(storage: impl Storage + 'static, updater: Updater) -> std::io::Result<Self> {
+    Self::start_with(storage, updater, Caller::new())
+  }
+
+  fn start_with(storage: impl Storage + 'static, updater: Updater, caller: Caller) -> std::io::Result<Self> {
     let clock = Clock::new();
     let (orders, ordered) = mpsc::unbounded_channel();
     let (alive, ended) = oneshot::channel();
@@ -130,7 +134,7 @@ impl Running {
       let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
       let tell = reports.clone();
       let run = move || {
-        let work = work(watcher, clock, ordered, &tell, updater);
+        let work = work(watcher, clock, ordered, &tell, updater, caller);
         let result = catch_unwind(AssertUnwindSafe(|| runtime.block_on(work)));
         // This ends all that the watcher started, such as the calls to the outside address.
         runtime.shutdown_background();
@@ -227,8 +231,9 @@ async fn work(
   mut orders: UnboundedReceiver<Order>,
   reports: &watch::Sender<Arc<WatcherReport>>,
   updater: Updater,
+  caller: Caller,
 ) {
-  let caller = Arc::new(Caller::new());
+  let caller = Arc::new(caller);
   let mut hosts = Hosts::default();
   hosts.set(&watcher.alerts().covered());
   let (set_address, address) = watch::channel(outside_address(watcher.setup()));
@@ -489,6 +494,263 @@ mod tests {
         );
         let late = handle.change(id(), add("three"), Box::new(|| true)).await;
         assert_eq!(late, Some(ChangeResult::NotRunning));
+      }
+    }
+
+    mod services {
+      use mako_model::{
+        Alert, Condition, Destination, DownReason, Edit, HostSource, Item, ItemEdit, Region, Rule, RuleHosts, Service,
+        TestResult, Trouble, WatchedHost,
+      };
+      use mako_stand_in::{Received, Reply, Site};
+      use pretty_assertions::assert_eq;
+      use serde_json::Value;
+
+      use super::*;
+      use crate::StateFile;
+
+      /// A watcher with one open alert, which no destination has heard of. So its start goes out at once.
+      struct Lab {
+        folder: tempfile::TempDir,
+        running: Option<Running>,
+        stand_ins: String,
+      }
+
+      impl Lab {
+        /// The rule sends to so many of the services, the first ones. `stand_ins` says who is in the place of whom.
+        fn new(services: Vec<Service>, count: usize, stand_ins: &[(&str, &Site)]) -> Self {
+          let destinations = (1..).zip(services);
+          let destinations = destinations.map(|(at, service)| Item::new(id(at), Destination::new(&name(at), service)));
+          let host = WatchedHost::new("box", "127.0.0.1:9", HostSource::Agent);
+          let alert = Alert {
+            host: id(20),
+            host_name: "box".into(),
+            id: AlertId::random().unwrap(),
+            rule: id(30),
+            rule_name: "Down".into(),
+            started: mako_model::now(),
+            trouble: Trouble::HostDown {
+              reason: DownReason::NoAnswer,
+            },
+          };
+          let setup = Setup {
+            destinations: destinations.collect(),
+            hosts: vec![Item::new(id(20), host)],
+            rules: vec![Item::new(id(30), rule(count))],
+            ..Setup::default()
+          };
+          let contents = serde_json::json!({ "alerts": [alert], "format": 1, "id": "0".repeat(32), "setup": setup });
+          let folder = tempfile::tempdir().unwrap();
+          StateFile::new(folder.path())
+            .write(contents.to_string().as_bytes())
+            .unwrap();
+          let pairs = stand_ins.iter().map(|(host, site)| format!("{host}={} ", site.url()));
+          let mut lab = Self {
+            folder,
+            running: None,
+            stand_ins: pairs.collect(),
+          };
+          lab.start();
+          lab
+        }
+
+        async fn edit(&self, edit: ItemEdit<Rule>) {
+          let instruction = Instruction::Edit(Edit::Rule(edit));
+          let change = ChangeId::random().unwrap();
+          let handle = self.running.as_ref().unwrap().handle();
+          let result = handle.change(change, instruction, Box::new(|| true)).await;
+          assert!(matches!(result, Some(ChangeResult::Saved(_))), "{result:?}");
+        }
+
+        async fn restart(&mut self) {
+          self.running.take().unwrap().stop().await;
+          self.start();
+        }
+
+        fn start(&mut self) {
+          let caller = Caller::new().with_stand_ins(&self.stand_ins);
+          let file = StateFile::new(self.folder.path());
+          self.running = Some(Running::start_with(file, updater(), caller).unwrap());
+        }
+
+        async fn test(&self, destination: u8) -> TestResult {
+          let handle = self.running.as_ref().unwrap().handle();
+          let answer = handle.test(id(destination), Box::new(|| true)).await;
+          let Some(TestAnswer::Tested {
+            result, ..
+          }) = answer
+          else {
+            panic!("{answer:?}");
+          };
+          result
+        }
+      }
+
+      fn discord(number: u8) -> Service {
+        Service::Discord {
+          address: Some(Secret::new(format!("https://discord.com/api/webhooks/{number}/token"))),
+        }
+      }
+
+      fn id(number: u8) -> ItemId {
+        format!("{number:016x}").try_into().unwrap()
+      }
+
+      fn json(request: &Received) -> Value {
+        serde_json::from_slice(&request.body).unwrap()
+      }
+
+      fn name(number: u8) -> String {
+        format!("Place {number}")
+      }
+
+      fn pager_duty() -> Service {
+        Service::PagerDuty {
+          key: Some(Secret::new("k".repeat(32))),
+          region: Region::Us,
+        }
+      }
+
+      fn rule(count: usize) -> Rule {
+        let condition = Condition::HostDown {
+          minutes: 1,
+        };
+        let destinations = (1..).take(count).map(id).collect();
+        Rule::new("Down", condition, RuleHosts::Every, destinations, None)
+      }
+
+      fn webhook(site: &Site) -> Service {
+        Service::Webhook {
+          address: Some(Secret::new(site.url())),
+          header: None,
+        }
+      }
+
+      /// Waits for so many requests, while the other tasks go on.
+      async fn wait_for(site: &Arc<Site>, count: usize) -> Vec<Received> {
+        let site = site.clone();
+        tokio::task::spawn_blocking(move || site.wait_for(count)).await.unwrap()
+      }
+
+      #[tokio::test]
+      async fn it_closes_a_test_after_a_restart_when_that_failed_before() {
+        let site = Arc::new(Site::http());
+        site.answer([Reply::status(202), Reply::status(503), Reply::status(202)]);
+        let mut lab = Lab::new(vec![pager_duty()], 0, &[("events.pagerduty.com", &site)]);
+        assert_eq!(lab.test(1).await, TestResult::Arrived(202));
+        wait_for(&site, 2).await;
+        lab.restart().await;
+        let told: Vec<_> = wait_for(&site, 3).await.iter().map(json).collect();
+        let actions: Vec<_> = told
+          .iter()
+          .map(|event| event["event_action"].as_str().unwrap())
+          .collect();
+        assert_eq!(actions, ["trigger", "resolve", "resolve"]);
+        for field in ["dedup_key", "routing_key"] {
+          assert!(told.iter().all(|event| event[field] == told[0][field]), "{told:?}");
+        }
+      }
+
+      #[tokio::test]
+      async fn it_holds_a_wait_of_discord_for_as_many_as_it_names() {
+        const WAIT: Duration = Duration::from_secs(6);
+        for is_global in [true, false] {
+          let (site, other) = (Arc::new(Site::http()), Site::http());
+          let body = serde_json::json!({ "global": is_global, "message": "slow", "retry_after": WAIT.as_secs() });
+          site.answer([Reply::status(429).with_body(body.to_string()), Reply::status(200)]);
+          let services = vec![discord(1), discord(2), webhook(&other)];
+          let mut lab = Lab::new(services, 1, &[("discord.com", &site)]);
+          wait_for(&site, 1).await;
+          let asked = Instant::now();
+          for _ in 0..2 {
+            // The answer may still be on its way.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(matches!(lab.test(1).await, TestResult::ToldToWait(_)));
+            lab.restart().await;
+          }
+          assert_eq!(lab.test(3).await, TestResult::Arrived(200));
+          let result = lab.test(2).await;
+          if is_global {
+            assert!(matches!(result, TestResult::ToldToWait(_)), "{result:?}");
+          } else {
+            assert_eq!(result, TestResult::Arrived(200));
+          }
+          // The second one gets the alert too from now on.
+          let count = site.requests().len();
+          let replace = ItemEdit::Replace {
+            id: id(30),
+            value: rule(2),
+            version: 1,
+          };
+          lab.edit(replace).await;
+          let requests = wait_for(&site, count + 1).await;
+          let (first, took) = (&requests[count].path, asked.elapsed());
+          if is_global {
+            assert!(took + Duration::from_millis(100) >= WAIT, "{took:?}");
+          } else {
+            assert!(first.starts_with("/api/webhooks/2/"), "{first}");
+            assert!(took < WAIT, "{took:?}");
+          }
+          let requests = wait_for(&site, count + 2).await;
+          let mut targets: Vec<_> = requests[count..].iter().map(|request| request.path.clone()).collect();
+          targets.sort();
+          assert_eq!(targets, [1, 2].map(|at| format!("/api/webhooks/{at}/token?wait=true")));
+        }
+      }
+
+      #[tokio::test]
+      async fn it_never_calls_a_webhook_again_that_discord_removed() {
+        let site = Arc::new(Site::http());
+        site.answer([Reply::status(404).with_body(r#"{"code":10015,"message":"Unknown Webhook"}"#)]);
+        let mut lab = Lab::new(vec![discord(1)], 1, &[("discord.com", &site)]);
+        wait_for(&site, 1).await;
+        for _ in 0..2 {
+          tokio::time::sleep(Duration::from_millis(300)).await;
+          assert_eq!(lab.test(1).await, TestResult::Gone);
+          lab.restart().await;
+        }
+        let remove = ItemEdit::Remove {
+          id: id(30),
+          rules: Vec::new(),
+          version: 1,
+        };
+        lab.edit(remove).await;
+        tokio::time::sleep(2 * SECOND).await;
+        assert_eq!(site.requests().len(), 1);
+      }
+
+      #[tokio::test]
+      async fn it_tells_three_services_in_time_while_the_fourth_hangs() {
+        let sites = [(); 4].map(|()| Arc::new(Site::http()));
+        let [pager, chat, sentry, own] = &sites;
+        chat.answer([Reply::Silence]);
+        let dsn = Service::Sentry {
+          dsn: Some(Secret::new("https://key@o1.ingest.sentry.io/1")),
+        };
+        let stand_ins = [
+          ("events.pagerduty.com", &**pager),
+          ("discord.com", &**chat),
+          ("o1.ingest.sentry.io", &**sentry),
+        ];
+        let started = Instant::now();
+        let lab = Lab::new(vec![pager_duty(), discord(1), dsn, webhook(own)], 4, &stand_ins);
+        for site in [pager, sentry, own] {
+          wait_for(site, 1).await;
+        }
+        let remove = ItemEdit::Remove {
+          id: id(30),
+          rules: Vec::new(),
+          version: 1,
+        };
+        lab.edit(remove).await;
+        for site in [pager, sentry, own] {
+          wait_for(site, 2).await;
+        }
+        // Discord has ten seconds to answer, and nobody waited for that.
+        assert!(started.elapsed() < 8 * SECOND, "{:?}", started.elapsed());
+        assert_eq!(wait_for(chat, 1).await.len(), 1);
+        let action = |at: usize| json(&pager.requests()[at])["event_action"].clone();
+        assert_eq!([action(0), action(1)], ["trigger", "resolve"]);
       }
     }
 

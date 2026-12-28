@@ -7,6 +7,10 @@ publish = false
 repository.workspace = true
 version.workspace = true
 
+[features]
+# Lets a test send the calls to PagerDuty, Discord and Sentry to a server of its own.
+stand-in = []
+
 [dependencies]
 getset.workspace = true
 log.workspace = true

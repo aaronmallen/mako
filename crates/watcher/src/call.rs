@@ -18,6 +18,10 @@ use time::{OffsetDateTime, PrimitiveDateTime, macros::format_description};
 const ANSWER: usize = 64 * 1024;
 /// How long a call takes at most, from the lookup of the name to the end of the answer.
 const PATIENCE: Duration = Duration::from_secs(10);
+/// The variable that sends the calls to a fixed address to a server of a test: `host=url`, with a space between two. No
+/// release has it, and `scripts/package/agent` looks for its name in the program.
+#[cfg(any(test, feature = "stand-in"))]
+pub const STAND_INS: &str = "MAKO_STAND_IN_SERVICES";
 
 /// What a service said. Its text can repeat what it was sent, so this has no way to print it.
 pub struct Answer {
@@ -106,6 +110,9 @@ pub struct Caller {
   fixed: Option<Client>,
   own: Option<Client>,
   patience: Duration,
+  /// Which host is where.
+  #[cfg(any(test, feature = "stand-in"))]
+  stand_ins: Vec<(String, Url)>,
 }
 
 impl Caller {
@@ -120,6 +127,8 @@ impl Caller {
         .build()
         .ok(),
       patience: PATIENCE,
+      #[cfg(any(test, feature = "stand-in"))]
+      stand_ins: stand_ins(&std::env::var(STAND_INS).unwrap_or_default()),
     }
   }
 
@@ -134,7 +143,10 @@ impl Caller {
     if call.is_fixed && url.scheme() != "https" {
       return Err(CallFailure::NotTrusted);
     }
-    let client = if call.is_fixed { &self.fixed } else { &self.own };
+    let is_fixed = call.is_fixed;
+    #[cfg(any(test, feature = "stand-in"))]
+    let (url, is_fixed) = self.stand_in(url, is_fixed);
+    let client = if is_fixed { &self.fixed } else { &self.own };
     let client = client.as_ref().ok_or(CallFailure::NotTrusted)?;
     let method = match call.method {
       Method::Get => reqwest::Method::GET,
@@ -170,6 +182,28 @@ impl Caller {
       retry_after,
       status,
     })
+  }
+}
+
+#[cfg(any(test, feature = "stand-in"))]
+impl Caller {
+  /// The address to call for this one. A server of a test has no certificate that the system trusts.
+  fn stand_in(&self, mut url: Url, is_fixed: bool) -> (Url, bool) {
+    let mut known = self.stand_ins.iter();
+    let Some((_, site)) = known.find(|(host, _)| is_fixed && url.host_str() == Some(host)) else {
+      return (url, is_fixed);
+    };
+    let place = "a stand-in has a scheme, a host and a port";
+    url.set_scheme(site.scheme()).expect(place);
+    url.set_host(site.host_str()).expect(place);
+    url.set_port(site.port()).expect(place);
+    (url, false)
+  }
+
+  #[cfg(test)]
+  pub(crate) fn with_stand_ins(mut self, text: &str) -> Self {
+    self.stand_ins = stand_ins(text);
+    self
   }
 }
 
@@ -266,6 +300,15 @@ fn retry_after(value: &str, now: OffsetDateTime) -> Option<Duration> {
   let date = PrimitiveDateTime::parse(value, format).ok()?.assume_utc();
   // A date that has passed asks for no wait.
   Some((date - now).try_into().unwrap_or_default())
+}
+
+#[cfg(any(test, feature = "stand-in"))]
+fn stand_ins(text: &str) -> Vec<(String, Url)> {
+  let pairs = text.split_whitespace().map(|pair| {
+    let (host, url) = pair.split_once('=').expect("a stand-in is host=url");
+    (host.to_owned(), url.parse().expect("a stand-in has an address"))
+  });
+  pairs.collect()
 }
 
 #[cfg(test)]
