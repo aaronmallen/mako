@@ -6,11 +6,11 @@ pub struct Palette {
   pub accent: Rgba,
   pub accent_ink: Rgba,
   pub bad: Rgba,
+  /// One color for each gem, in the order of `Gem::ALL`.
+  gems: [Rgba; 8],
   pub good: Rgba,
   pub grid: Rgba,
   pub ground: Rgba,
-  /// One color for each gem, in the order of `Gem::ALL`.
-  gems: [Rgba; 8],
   pub line: Rgba,
   pub muted: Rgba,
   pub on_accent: Rgba,
@@ -81,6 +81,16 @@ impl Palette {
     }
   }
 
+  /// The border and text colors of a badge for one kind of source.
+  pub fn source(&self, source: SourceType) -> (Rgba, Rgba) {
+    match source {
+      SourceType::Agent => (self.good, self.good),
+      SourceType::Local => (self.text, self.strong),
+      SourceType::Ssh => (self.warn, self.warn),
+      SourceType::TrueNas => (self.accent, self.accent_ink),
+    }
+  }
+
   /// Moves a color toward white or black until it stands out from a panel. It keeps its hue.
   fn readable(&self, color: Rgba) -> Rgba {
     let target = if brightness(self.panel) < 0.5 { 1.0 } else { 0.0 };
@@ -97,16 +107,13 @@ impl Palette {
       .find(|mixed| contrast(*mixed, self.panel) >= 3.0)
       .unwrap_or(color)
   }
+}
 
-  /// The border and text colors of a badge for one kind of source.
-  pub fn source(&self, source: SourceType) -> (Rgba, Rgba) {
-    match source {
-      SourceType::Agent => (self.good, self.good),
-      SourceType::Local => (self.text, self.strong),
-      SourceType::Ssh => (self.warn, self.warn),
-      SourceType::TrueNas => (self.accent, self.accent_ink),
-    }
-  }
+/// A color as red, green and blue bytes.
+pub fn hex(color: Rgba) -> u32 {
+  [color.r, color.g, color.b].into_iter().fold(0, |bytes, part| {
+    bytes << 8 | (part.clamp(0.0, 1.0) * 255.0).round() as u32
+  })
 }
 
 /// How bright a color looks, from 0 for black to 1 for white, as WCAG measures it.
@@ -121,20 +128,13 @@ fn brightness(color: Rgba) -> f32 {
   0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
 }
 
-fn contrast(one: Rgba, other: Rgba) -> f32 {
-  let (one, other) = (brightness(one) + 0.05, brightness(other) + 0.05);
-  one.max(other) / one.min(other)
-}
-
 fn color(hex: u32) -> Rgba {
   gpui_kit::rgb(hex)
 }
 
-/// A color as red, green and blue bytes.
-pub fn hex(color: Rgba) -> u32 {
-  [color.r, color.g, color.b].into_iter().fold(0, |bytes, part| {
-    bytes << 8 | (part.clamp(0.0, 1.0) * 255.0).round() as u32
-  })
+fn contrast(one: Rgba, other: Rgba) -> f32 {
+  let (one, other) = (brightness(one) + 0.05, brightness(other) + 0.05);
+  one.max(other) / one.min(other)
 }
 
 #[cfg(test)]

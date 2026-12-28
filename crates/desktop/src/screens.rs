@@ -1,8 +1,3 @@
-use gpui_kit::Div;
-use mako_monitor::{HostState, Status};
-
-use crate::{app::Mako, widget::badge};
-
 pub mod agent_update;
 pub mod help;
 pub mod host;
@@ -12,14 +7,10 @@ pub mod overview;
 pub mod servers;
 pub mod truenas_key;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Screen {
-  Help,
-  Host(String),
-  Options,
-  Overview,
-  Servers,
-}
+use gpui_kit::Div;
+use mako_monitor::{HostState, Status};
+
+use crate::{app::Mako, widget::badge};
 
 impl Mako {
   /// How a host reports, and whether it does.
@@ -40,4 +31,13 @@ impl Mako {
       Status::Restarting(_) => badge(format!("{source} · restarting"), (palette.text, palette.strong)),
     }
   }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Screen {
+  Help,
+  Host(String),
+  Options,
+  Overview,
+  Servers,
 }

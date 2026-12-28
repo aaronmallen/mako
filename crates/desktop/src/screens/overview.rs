@@ -29,10 +29,10 @@ use crate::{
 const GAP: f32 = 24.0;
 const GRAPH_HEIGHT: f32 = 240.0;
 const LEGEND_SIZE: usize = 4;
-/// The least width of a graph that shares its row.
-const NARROWEST: f32 = 340.0;
 /// About 22 characters.
 const NAME_WIDTH: f32 = 168.0;
+/// The least width of a graph that shares its row.
+const NARROWEST: f32 = 340.0;
 const POINTS: i64 = 120;
 /// The share of the table each column takes, from Host to Load.
 const WIDTHS: [f32; 9] = [0.22, 0.13, 0.055, 0.1, 0.1, 0.1, 0.1, 0.125, 0.07];
@@ -44,144 +44,10 @@ pub enum Column {
   Name,
 }
 
-#[derive(Default)]
-pub struct OverviewScreen {
-  /// Where the graph of each metric was drawn, in the order of `Metric::ALL`.
-  areas: [Rc<Cell<Bounds<Pixels>>>; 6],
-  /// The tab the user is dragging.
-  dragging: Option<Metric>,
-  /// The keyboard focus of the row of each host.
-  focus: HashMap<String, FocusHandle>,
-  hidden: HashSet<String>,
-  history: Option<History>,
-  hover: Option<f32>,
-  /// The tab under a dragged one, and whether that one would land after it.
-  landing: Option<(Metric, bool)>,
-  legend_open: bool,
-  loading: Option<Task<()>>,
-  /// The tabs the user opened, newest first. Each graph shows the newest of its own.
-  opened: Vec<Metric>,
-  /// A metric of the graph the pointer was last over, whose values the legend shows.
-  pointed: Metric,
-  range: Range,
-  selected: Option<String>,
-  sort: Option<(Column, bool)>,
-}
-
-impl OverviewScreen {
-  /// Drops the loaded history, for when the names it goes by have changed.
-  pub fn forget_history(&mut self) {
-    self.history = None;
-    self.loading = None;
-  }
-
-  pub fn leave(&mut self) {
-    self.hover = None;
-    self.legend_open = false;
-  }
-
-  #[cfg(test)]
-  pub fn selected(&self) -> Option<&str> {
-    self.selected.as_deref()
-  }
-
-  /// Which of its tabs a graph shows.
-  fn metric(&self, tabs: &[Metric]) -> Metric {
-    let newest = self.opened.iter().find(|metric| tabs.contains(metric));
-    newest.or(tabs.first()).copied().unwrap_or_default()
-  }
-
-  fn open(&mut self, metric: Metric) {
-    self.opened.retain(|opened| *opened != metric);
-    self.opened.insert(0, metric);
-    self.pointed = metric;
-  }
-}
-
-/// A metric tab on its way to another place, which is also what the pointer carries.
-#[derive(Clone, Copy)]
-struct Tab {
-  metric: Metric,
-  palette: Palette,
-}
-
-impl Render for Tab {
-  fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-    let palette = &self.palette;
-    div()
-      .bg(palette.wash)
-      .border_2()
-      .border_color(palette.accent)
-      .flex()
-      .font_family(TEXT_FONT)
-      .gap(px(10.0))
-      .items_center()
-      .opacity(0.9)
-      .px(px(14.0))
-      .py(px(8.0))
-      .text_color(palette.accent_ink)
-      .text_size(px(20.0))
-      .child(icon(icon::metric(self.metric), palette.accent_ink))
-      .child(name(self.metric))
-  }
-}
-
 struct History {
   hosts: Vec<(String, Vec<Reading>)>,
   range: Range,
   span: (i64, i64),
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum Range {
-  #[default]
-  Live,
-  Hour,
-  SixHours,
-  Day,
-  Week,
-  Month,
-}
-
-impl Range {
-  const ALL: [(&'static str, Self); 6] = [
-    ("Live", Self::Live),
-    ("1h", Self::Hour),
-    ("6h", Self::SixHours),
-    ("24h", Self::Day),
-    ("7d", Self::Week),
-    ("30d", Self::Month),
-  ];
-
-  /// How far apart two points may be before the line breaks.
-  const fn gap(self) -> i64 {
-    match self {
-      Self::Live => 15_000,
-      _ => self.length() / POINTS * 5 / 2,
-    }
-  }
-
-  const fn length(self) -> i64 {
-    const HOUR: i64 = 60 * 60 * 1000;
-    match self {
-      Self::Day => 24 * HOUR,
-      Self::Hour => HOUR,
-      Self::Live => LIVE_WINDOW_MS,
-      Self::Month => 30 * 24 * HOUR,
-      Self::SixHours => 6 * HOUR,
-      Self::Week => 7 * 24 * HOUR,
-    }
-  }
-
-  /// The span that ends at the next whole point, so points keep their place between two loads.
-  const fn span(self, now: i64) -> (i64, i64) {
-    let step = self.length() / POINTS;
-    let to = match self {
-      Self::Live => now,
-      _ => (now / step + 1) * step,
-    };
-    (to - self.length(), to)
-  }
 }
 
 impl Mako {
@@ -1192,6 +1058,140 @@ impl Mako {
   }
 }
 
+#[derive(Default)]
+pub struct OverviewScreen {
+  /// Where the graph of each metric was drawn, in the order of `Metric::ALL`.
+  areas: [Rc<Cell<Bounds<Pixels>>>; 6],
+  /// The tab the user is dragging.
+  dragging: Option<Metric>,
+  /// The keyboard focus of the row of each host.
+  focus: HashMap<String, FocusHandle>,
+  hidden: HashSet<String>,
+  history: Option<History>,
+  hover: Option<f32>,
+  /// The tab under a dragged one, and whether that one would land after it.
+  landing: Option<(Metric, bool)>,
+  legend_open: bool,
+  loading: Option<Task<()>>,
+  /// The tabs the user opened, newest first. Each graph shows the newest of its own.
+  opened: Vec<Metric>,
+  /// A metric of the graph the pointer was last over, whose values the legend shows.
+  pointed: Metric,
+  range: Range,
+  selected: Option<String>,
+  sort: Option<(Column, bool)>,
+}
+
+impl OverviewScreen {
+  /// Drops the loaded history, for when the names it goes by have changed.
+  pub fn forget_history(&mut self) {
+    self.history = None;
+    self.loading = None;
+  }
+
+  pub fn leave(&mut self) {
+    self.hover = None;
+    self.legend_open = false;
+  }
+
+  /// Which of its tabs a graph shows.
+  fn metric(&self, tabs: &[Metric]) -> Metric {
+    let newest = self.opened.iter().find(|metric| tabs.contains(metric));
+    newest.or(tabs.first()).copied().unwrap_or_default()
+  }
+
+  fn open(&mut self, metric: Metric) {
+    self.opened.retain(|opened| *opened != metric);
+    self.opened.insert(0, metric);
+    self.pointed = metric;
+  }
+
+  #[cfg(test)]
+  pub fn selected(&self) -> Option<&str> {
+    self.selected.as_deref()
+  }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Range {
+  Day,
+  Hour,
+  #[default]
+  Live,
+  Month,
+  SixHours,
+  Week,
+}
+
+impl Range {
+  const ALL: [(&'static str, Self); 6] = [
+    ("Live", Self::Live),
+    ("1h", Self::Hour),
+    ("6h", Self::SixHours),
+    ("24h", Self::Day),
+    ("7d", Self::Week),
+    ("30d", Self::Month),
+  ];
+
+  /// How far apart two points may be before the line breaks.
+  const fn gap(self) -> i64 {
+    match self {
+      Self::Live => 15_000,
+      _ => self.length() / POINTS * 5 / 2,
+    }
+  }
+
+  const fn length(self) -> i64 {
+    const HOUR: i64 = 60 * 60 * 1000;
+    match self {
+      Self::Day => 24 * HOUR,
+      Self::Hour => HOUR,
+      Self::Live => LIVE_WINDOW_MS,
+      Self::Month => 30 * 24 * HOUR,
+      Self::SixHours => 6 * HOUR,
+      Self::Week => 7 * 24 * HOUR,
+    }
+  }
+
+  /// The span that ends at the next whole point, so points keep their place between two loads.
+  const fn span(self, now: i64) -> (i64, i64) {
+    let step = self.length() / POINTS;
+    let to = match self {
+      Self::Live => now,
+      _ => (now / step + 1) * step,
+    };
+    (to - self.length(), to)
+  }
+}
+
+/// A metric tab on its way to another place, which is also what the pointer carries.
+#[derive(Clone, Copy)]
+struct Tab {
+  metric: Metric,
+  palette: Palette,
+}
+
+impl Render for Tab {
+  fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    let palette = &self.palette;
+    div()
+      .bg(palette.wash)
+      .border_2()
+      .border_color(palette.accent)
+      .flex()
+      .font_family(TEXT_FONT)
+      .gap(px(10.0))
+      .items_center()
+      .opacity(0.9)
+      .px(px(14.0))
+      .py(px(8.0))
+      .text_color(palette.accent_ink)
+      .text_size(px(20.0))
+      .child(icon(icon::metric(self.metric), palette.accent_ink))
+      .child(name(self.metric))
+  }
+}
+
 pub fn cell(width: f32, left: f32, right: f32) -> Div {
   div()
     .flex_none()
@@ -1222,6 +1222,17 @@ pub fn row(palette: &Palette) -> Div {
     .w_full()
 }
 
+const fn describe(metric: Metric) -> (&'static str, &'static str) {
+  match metric {
+    Metric::Cpu => ("CPU usage", "Total busy time per host"),
+    Metric::Disk => ("Disk usage", "Used space across each host’s disks and pools"),
+    Metric::Gpu => ("GPU usage", "Utilization of the busiest GPU per host"),
+    Metric::Load => ("Load average", "1 minute load average per host"),
+    Metric::Memory => ("Memory usage", "Used RAM per host. ZFS ARC counts as cache"),
+    Metric::Network => ("Network traffic", "Download rate summed over each host’s interfaces"),
+  }
+}
+
 /// What the numbers after the name of a host mean.
 fn describe_apps(updates: usize, actions: usize) -> String {
   let updates = match updates {
@@ -1235,15 +1246,4 @@ fn describe_apps(updates: usize, actions: usize) -> String {
     count => Some(format!("{count} apps need action")),
   };
   updates.into_iter().chain(actions).collect::<Vec<_>>().join(", ")
-}
-
-const fn describe(metric: Metric) -> (&'static str, &'static str) {
-  match metric {
-    Metric::Cpu => ("CPU usage", "Total busy time per host"),
-    Metric::Disk => ("Disk usage", "Used space across each host’s disks and pools"),
-    Metric::Gpu => ("GPU usage", "Utilization of the busiest GPU per host"),
-    Metric::Load => ("Load average", "1 minute load average per host"),
-    Metric::Memory => ("Memory usage", "Used RAM per host. ZFS ARC counts as cache"),
-    Metric::Network => ("Network traffic", "Download rate summed over each host’s interfaces"),
-  }
 }

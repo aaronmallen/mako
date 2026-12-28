@@ -2,6 +2,17 @@ use pretty_assertions::assert_eq;
 
 use super::*;
 
+impl Stage {
+  fn change_apps(&mut self, snapshot: Snapshot) {
+    self.change_host(0, &Event::Snapshot(Box::new(snapshot)));
+  }
+
+  fn counts(&mut self, name: &str) -> (Option<String>, Option<String>) {
+    let mut count = |id: &str| self.label(&format!("{id}-{name}"));
+    (count("app-updates"), count("app-actions"))
+  }
+}
+
 /// This many apps with an update, with a need for action, and with both.
 fn apps(updates: usize, actions: usize, both: usize) -> Snapshot {
   let app = |index: usize, has_update: bool, needs_action: bool| {
@@ -24,17 +35,6 @@ fn apps(updates: usize, actions: usize, both: usize) -> Snapshot {
 
 fn nas(name: &str, snapshot: &Snapshot) -> HostState {
   host(name, SourceType::TrueNas, Gem::Blue, 38.0, snapshot)
-}
-
-impl Stage {
-  fn counts(&mut self, name: &str) -> (Option<String>, Option<String>) {
-    let mut count = |id: &str| self.label(&format!("{id}-{name}"));
-    (count("app-updates"), count("app-actions"))
-  }
-
-  fn change_apps(&mut self, snapshot: Snapshot) {
-    self.change_host(0, &Event::Snapshot(Box::new(snapshot)));
-  }
 }
 
 #[test]

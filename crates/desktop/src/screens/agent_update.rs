@@ -22,103 +22,74 @@ use crate::{
 /// About three lines under the name of a host.
 const REASON_LENGTH: usize = 150;
 
-/// What the button of a notice does.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Press {
-  Again,
-  /// The update runs, so the button does nothing.
-  Busy,
-  Update,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Tone {
-  Bad,
-  Busy,
-  New,
-  /// This gets no mark.
-  Quiet,
-  /// A problem that has no update behind it, so it gets no mark.
-  Refused,
-}
-
-impl Tone {
-  pub const fn color(self, palette: &Palette) -> Rgba {
-    match self {
-      Self::Bad | Self::Refused => palette.warn,
-      Self::Busy => palette.strong,
-      Self::New => palette.accent_ink,
-      Self::Quiet => palette.muted,
-    }
-  }
-
-  pub const fn has_mark(self) -> bool {
-    matches!(self, Self::Bad | Self::Busy | Self::New)
-  }
-}
-
-/// What there is to say about the agent of one host.
-#[derive(Debug)]
-pub struct Notice {
-  pub body: String,
-  pub press: Option<Press>,
-  /// In the words of the agent.
-  pub reason: Option<String>,
-  /// A word or two for a row that has no space for more.
-  pub short: String,
-  pub title: String,
-  pub tone: Tone,
-}
-
-impl Notice {
-  fn new(tone: Tone, short: &str, title: impl Into<String>, body: impl Into<String>) -> Self {
-    Self {
-      body: body.into(),
-      press: None,
-      reason: None,
-      short: short.to_owned(),
-      title: title.into(),
-      tone,
-    }
-  }
-
-  /// All of it in one line, for screen readers and tooltips.
-  pub fn spoken(&self) -> String {
-    let parts = [Some(&self.title), self.reason.as_ref(), Some(&self.body)];
-    let mut spoken = String::new();
-    for part in parts.into_iter().flatten().filter(|part| !part.is_empty()) {
-      if !spoken.is_empty() {
-        spoken.push_str(if spoken.ends_with(['.', '…']) { " " } else { ". " });
-      }
-      spoken.push_str(part);
-    }
-    spoken
-  }
-
-  fn with_press(self, press: Press) -> Self {
-    Self {
-      press: Some(press),
-      ..self
-    }
-  }
-
-  fn with_reason(self, reason: &str) -> Self {
-    Self {
-      reason: Some(reason.to_owned()),
-      ..self
-    }
-  }
-}
-
-/// The hosts whose whole reason the user asked to see.
-pub type OpenReasons = HashSet<String>;
-
-/// Whether the agent of a host wants the secret that only an older Mako has.
-pub fn is_refused(host: &HostState) -> bool {
-  matches!(host.status(), Status::Offline(reason) if *reason == Error::OldAgent.to_string())
-}
-
 impl Mako {
+  /// The button of a notice. It keeps its place while the words on it change, so the keyboard stays on it.
+  pub(crate) fn agent_button(
+    &self,
+    place: &'static str,
+    name: &str,
+    press: Press,
+    focus: Option<&FocusHandle>,
+    cx: &Context<Self>,
+  ) -> impl IntoElement + use<> {
+    let palette = &self.palette;
+    let (label, spoken) = match press {
+      Press::Again => ("Try again", format!("Try the agent update on {name} again")),
+      Press::Busy => ("Updating…", format!("Updating the agent on {name}")),
+      Press::Update => {
+        let newest = self.updates.newest().unwrap_or_default();
+        ("Update", format!("Update the agent on {name} to {newest}"))
+      }
+    };
+    let (wash, strong) = (palette.wash, palette.strong);
+    button(SharedString::from(format!("{place}: update {name}")), spoken, palette)
+      .border_color(palette.accent)
+      .px(px(if focus.is_some() { 16.0 } else { 12.0 }))
+      .text_size(px(if focus.is_some() { 19.0 } else { 18.0 }))
+      .when_some(focus, |button, focus| button.track_focus(focus))
+      .when(press == Press::Busy, |button| button.cursor_default().opacity(0.45))
+      .when(press != Press::Busy, |button| {
+        let name = name.to_owned();
+        button
+          .hover(move |style| style.bg(wash).text_color(strong))
+          .on_click(cx.listener(move |this, _, _, cx| this.order_update(&name, cx)))
+      })
+      .child(label)
+      .a11y_disabled(press == Press::Busy)
+      .test_support()
+  }
+
+  /// The mark that a row of Overview shows after the name of a host. The words are there when the row is selected.
+  pub(crate) fn agent_mark(&self, name: &str, notice: &Notice, is_selected: bool) -> Option<impl IntoElement + use<>> {
+    let color = notice.tone.color(&self.palette);
+    let sign = match notice.tone {
+      Tone::Bad => "!",
+      Tone::Busy => "…",
+      Tone::New | Tone::Quiet | Tone::Refused => "",
+    };
+    let words = SharedString::from(notice.spoken());
+    let text = if is_selected {
+      notice.short.clone()
+    } else {
+      sign.to_owned()
+    };
+    notice.tone.has_mark().then(|| {
+      div()
+        .id(SharedString::from(format!("mark-{name}")))
+        .aria_label(text.clone())
+        .flex()
+        .flex_none()
+        .font_weight(FontWeight::NORMAL)
+        .gap(px(4.0))
+        .items_center()
+        .text_color(color)
+        .tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
+        .child(icon(&UPDATE, color))
+        .when(!text.is_empty(), |mark| mark.child(text))
+        .test_support()
+    })
+  }
+
   /// What to say about the agent of a host, or nothing when that is current, away or not there.
   pub(crate) fn agent_notice(&self, host: &HostState) -> Option<Notice> {
     if is_refused(host) {
@@ -195,80 +166,6 @@ impl Mako {
       }
     };
     Some(notice)
-  }
-
-  /// Sends the order to update to the agent of a host. The screens show how that goes, also while Mako is paused.
-  pub(crate) fn order_update(&mut self, name: &str, cx: &mut Context<Self>) {
-    self.monitor.update_agent(name);
-    self.follow_agents(cx);
-    cx.notify();
-  }
-
-  /// The button of a notice. It keeps its place while the words on it change, so the keyboard stays on it.
-  pub(crate) fn agent_button(
-    &self,
-    place: &'static str,
-    name: &str,
-    press: Press,
-    focus: Option<&FocusHandle>,
-    cx: &Context<Self>,
-  ) -> impl IntoElement + use<> {
-    let palette = &self.palette;
-    let (label, spoken) = match press {
-      Press::Again => ("Try again", format!("Try the agent update on {name} again")),
-      Press::Busy => ("Updating…", format!("Updating the agent on {name}")),
-      Press::Update => {
-        let newest = self.updates.newest().unwrap_or_default();
-        ("Update", format!("Update the agent on {name} to {newest}"))
-      }
-    };
-    let (wash, strong) = (palette.wash, palette.strong);
-    button(SharedString::from(format!("{place}: update {name}")), spoken, palette)
-      .border_color(palette.accent)
-      .px(px(if focus.is_some() { 16.0 } else { 12.0 }))
-      .text_size(px(if focus.is_some() { 19.0 } else { 18.0 }))
-      .when_some(focus, |button, focus| button.track_focus(focus))
-      .when(press == Press::Busy, |button| button.cursor_default().opacity(0.45))
-      .when(press != Press::Busy, |button| {
-        let name = name.to_owned();
-        button
-          .hover(move |style| style.bg(wash).text_color(strong))
-          .on_click(cx.listener(move |this, _, _, cx| this.order_update(&name, cx)))
-      })
-      .child(label)
-      .a11y_disabled(press == Press::Busy)
-      .test_support()
-  }
-
-  /// The mark that a row of Overview shows after the name of a host. The words are there when the row is selected.
-  pub(crate) fn agent_mark(&self, name: &str, notice: &Notice, is_selected: bool) -> Option<impl IntoElement + use<>> {
-    let color = notice.tone.color(&self.palette);
-    let sign = match notice.tone {
-      Tone::Bad => "!",
-      Tone::Busy => "…",
-      Tone::New | Tone::Quiet | Tone::Refused => "",
-    };
-    let words = SharedString::from(notice.spoken());
-    let text = if is_selected {
-      notice.short.clone()
-    } else {
-      sign.to_owned()
-    };
-    notice.tone.has_mark().then(|| {
-      div()
-        .id(SharedString::from(format!("mark-{name}")))
-        .aria_label(text.clone())
-        .flex()
-        .flex_none()
-        .font_weight(FontWeight::NORMAL)
-        .gap(px(4.0))
-        .items_center()
-        .text_color(color)
-        .tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
-        .child(icon(&UPDATE, color))
-        .when(!text.is_empty(), |mark| mark.child(text))
-        .test_support()
-    })
   }
 
   /// The strip on the page of a host, with the words and the button.
@@ -382,6 +279,13 @@ impl Mako {
     Some(format::moment(at, self.captured_at, self.settings.clock()))
   }
 
+  /// Sends the order to update to the agent of a host. The screens show how that goes, also while Mako is paused.
+  pub(crate) fn order_update(&mut self, name: &str, cx: &mut Context<Self>) {
+    self.monitor.update_agent(name);
+    self.follow_agents(cx);
+    cx.notify();
+  }
+
   /// What to say while no update runs. `newest` is there when the agent is behind it.
   fn idle_notice(&self, host: &HostState, newest: Option<&str>) -> Option<Notice> {
     let agent = host.agent().as_ref().filter(|_| host.is_online())?;
@@ -429,4 +333,100 @@ impl Mako {
       (None | Some(UpdateOrders::Accepted | UpdateOrders::Impossible), None) => None,
     }
   }
+}
+
+/// What there is to say about the agent of one host.
+#[derive(Debug)]
+pub struct Notice {
+  pub body: String,
+  pub press: Option<Press>,
+  /// In the words of the agent.
+  pub reason: Option<String>,
+  /// A word or two for a row that has no space for more.
+  pub short: String,
+  pub title: String,
+  pub tone: Tone,
+}
+
+impl Notice {
+  fn new(tone: Tone, short: &str, title: impl Into<String>, body: impl Into<String>) -> Self {
+    Self {
+      body: body.into(),
+      press: None,
+      reason: None,
+      short: short.to_owned(),
+      title: title.into(),
+      tone,
+    }
+  }
+
+  /// All of it in one line, for screen readers and tooltips.
+  pub fn spoken(&self) -> String {
+    let parts = [Some(&self.title), self.reason.as_ref(), Some(&self.body)];
+    let mut spoken = String::new();
+    for part in parts.into_iter().flatten().filter(|part| !part.is_empty()) {
+      if !spoken.is_empty() {
+        spoken.push_str(if spoken.ends_with(['.', '…']) { " " } else { ". " });
+      }
+      spoken.push_str(part);
+    }
+    spoken
+  }
+
+  fn with_press(self, press: Press) -> Self {
+    Self {
+      press: Some(press),
+      ..self
+    }
+  }
+
+  fn with_reason(self, reason: &str) -> Self {
+    Self {
+      reason: Some(reason.to_owned()),
+      ..self
+    }
+  }
+}
+
+/// The hosts whose whole reason the user asked to see.
+pub type OpenReasons = HashSet<String>;
+
+/// What the button of a notice does.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Press {
+  Again,
+  /// The update runs, so the button does nothing.
+  Busy,
+  Update,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Tone {
+  Bad,
+  Busy,
+  New,
+  /// This gets no mark.
+  Quiet,
+  /// A problem that has no update behind it, so it gets no mark.
+  Refused,
+}
+
+impl Tone {
+  pub const fn color(self, palette: &Palette) -> Rgba {
+    match self {
+      Self::Bad | Self::Refused => palette.warn,
+      Self::Busy => palette.strong,
+      Self::New => palette.accent_ink,
+      Self::Quiet => palette.muted,
+    }
+  }
+
+  pub const fn has_mark(self) -> bool {
+    matches!(self, Self::Bad | Self::Busy | Self::New)
+  }
+}
+
+/// Whether the agent of a host wants the secret that only an older Mako has.
+pub fn is_refused(host: &HostState) -> bool {
+  matches!(host.status(), Status::Offline(reason) if *reason == Error::OldAgent.to_string())
 }

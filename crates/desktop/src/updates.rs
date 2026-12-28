@@ -32,163 +32,6 @@ enum Action {
   Restart,
 }
 
-enum Phase {
-  Available(Release),
-  Checking,
-  /// Nothing newer was found.
-  Current,
-  DownloadFailed(Release, SharedString),
-  Downloading(Release, Arc<Progress>),
-  Failed(SharedString),
-  Idle,
-  Ready(Release, Box<Download>),
-}
-
-/// What Mako knows about newer versions of itself.
-pub struct Updates {
-  /// When a check last got an answer.
-  answered_at: Option<i64>,
-  /// When Mako last asked for the newest release, by itself or for the user.
-  pub(crate) checked_at: Option<i64>,
-  /// How many checks have started.
-  checks: usize,
-  /// Cleared when the user puts the banner off until later.
-  is_shown: bool,
-  /// Whether this is the first start of a new version, until the user dismisses that news.
-  is_updated: bool,
-  /// The newest version that is out, for the agents as much as for Mako. Absent while the automatic check is off.
-  newest: Option<String>,
-  /// The check that `newest` comes from. An answer to an earlier one changes nothing.
-  newest_check: usize,
-  phase: Phase,
-  shows_notes: bool,
-  task: Task<()>,
-  /// Absent in tests, which must not reach for the network.
-  updater: Option<Updater>,
-}
-
-impl Updates {
-  /// Compares this version with the one that ran last, which it keeps in a file in this folder.
-  pub fn new(folder: Option<&Path>) -> Self {
-    let is_updated = folder.is_some_and(|folder| {
-      let path = folder.join("version");
-      let last = std::fs::read_to_string(&path).ok();
-      let is_new = last.as_deref().map(str::trim) != Some(Updater::VERSION);
-      if is_new
-        && let Err(error) = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&path, Updater::VERSION))
-      {
-        log::warn!("cannot remember which version ran: {error}");
-        return false;
-      }
-      is_new && last.is_some()
-    });
-    Self {
-      is_updated,
-      updater: Some(Updater::new()),
-      ..Self::off()
-    }
-  }
-
-  /// Installs an update that is waiting, when Mako quits.
-  pub fn finish(&mut self) {
-    self.install(false);
-  }
-
-  #[cfg(all(test, not(target_os = "macos")))]
-  pub const fn is_updated(&self) -> bool {
-    self.is_updated
-  }
-
-  /// Updates that never check for anything.
-  pub fn off() -> Self {
-    Self {
-      answered_at: None,
-      checked_at: None,
-      checks: 0,
-      is_shown: true,
-      is_updated: false,
-      newest: None,
-      newest_check: 0,
-      phase: Phase::Idle,
-      shows_notes: false,
-      task: Task::ready(()),
-      updater: None,
-    }
-  }
-
-  #[cfg(all(test, not(target_os = "macos")))]
-  pub fn with(updater: Updater) -> Self {
-    Self {
-      updater: Some(updater),
-      ..Self::off()
-    }
-  }
-
-  /// Whether an agent at this version is behind the newest release, as far as Mako knows.
-  pub(crate) fn is_behind(&self, version: &str) -> bool {
-    let newest = self.newest.as_ref();
-    newest.is_some_and(|newest| mako_updater::is_older(version, newest))
-  }
-
-  pub(crate) fn newest(&self) -> Option<&str> {
-    self.newest.as_deref()
-  }
-
-  /// Counts a check that starts now, and returns its number.
-  fn begin_check(&mut self) -> usize {
-    self.checked_at = Some(mako_model::now());
-    self.checks += 1;
-    self.checks
-  }
-
-  fn can_install(&self) -> bool {
-    self.updater.as_ref().is_some_and(Updater::can_install)
-  }
-
-  fn install(&mut self, starts_again: bool) -> bool {
-    match std::mem::replace(&mut self.phase, Phase::Idle) {
-      Phase::Ready(release, download) => match download.install(starts_again) {
-        Ok(()) => return true,
-        Err(error) => {
-          log::error!("cannot install {}: {error}", release.version());
-          self.phase = Phase::Failed(format!("Mako {} was not installed: {error}", release.version()).into());
-        }
-      },
-      phase => self.phase = phase,
-    }
-    false
-  }
-
-  #[cfg(test)]
-  pub(crate) fn set_newest(&mut self, version: Option<&str>) {
-    self.newest = version.map(ToOwned::to_owned);
-  }
-
-  /// Forgets the newest version, and takes none from a check that runs now.
-  fn forget_newest(&mut self) {
-    self.newest = None;
-    self.newest_check = self.checks;
-  }
-
-  const fn release(&self) -> Option<&Release> {
-    match &self.phase {
-      Phase::Available(release)
-      | Phase::DownloadFailed(release, _)
-      | Phase::Downloading(release, _)
-      | Phase::Ready(release, _) => Some(release),
-      Phase::Checking | Phase::Current | Phase::Failed(_) | Phase::Idle => None,
-    }
-  }
-
-  /// Keeps the version that a check found. A check that failed found none.
-  fn take_newest(&mut self, number: usize, newest: Option<String>) {
-    if newest.is_some() && number > self.newest_check {
-      self.newest = newest;
-      self.newest_check = number;
-    }
-  }
-}
-
 impl Mako {
   /// Asks for the newest release, unless the setting is off or Mako asked less than a day ago.
   pub(crate) fn check_daily(&mut self, cx: &mut Context<Self>) {
@@ -204,17 +47,6 @@ impl Mako {
     }
   }
 
-  /// Follows a change of the setting. Once it is off, Mako forgets the newest version, and takes none from a check that
-  /// still runs. Once it is on, Mako asks at once.
-  pub(crate) fn switch_update_checks(&mut self, cx: &mut Context<Self>) {
-    if self.settings.check_for_updates() {
-      self.updates.checked_at = None;
-      self.check_daily(cx);
-    } else {
-      self.updates.forget_newest();
-    }
-  }
-
   /// Checks for updates now and then once a day, for as long as the setting is on.
   pub(crate) fn start_update_checks(&self, cx: &Context<Self>) {
     cx.spawn(async move |this, cx| {
@@ -226,6 +58,17 @@ impl Mako {
       }
     })
     .detach();
+  }
+
+  /// Follows a change of the setting. Once it is off, Mako forgets the newest version, and takes none from a check that
+  /// still runs. Once it is on, Mako asks at once.
+  pub(crate) fn switch_update_checks(&mut self, cx: &mut Context<Self>) {
+    if self.settings.check_for_updates() {
+      self.updates.checked_at = None;
+      self.check_daily(cx);
+    } else {
+      self.updates.forget_newest();
+    }
   }
 
   pub(crate) fn update_banner(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -580,6 +423,163 @@ impl Mako {
           .into_any_element()
       })
       .collect()
+  }
+}
+
+enum Phase {
+  Available(Release),
+  Checking,
+  /// Nothing newer was found.
+  Current,
+  DownloadFailed(Release, SharedString),
+  Downloading(Release, Arc<Progress>),
+  Failed(SharedString),
+  Idle,
+  Ready(Release, Box<Download>),
+}
+
+/// What Mako knows about newer versions of itself.
+pub struct Updates {
+  /// When a check last got an answer.
+  answered_at: Option<i64>,
+  /// When Mako last asked for the newest release, by itself or for the user.
+  pub(crate) checked_at: Option<i64>,
+  /// How many checks have started.
+  checks: usize,
+  /// Cleared when the user puts the banner off until later.
+  is_shown: bool,
+  /// Whether this is the first start of a new version, until the user dismisses that news.
+  is_updated: bool,
+  /// The newest version that is out, for the agents as much as for Mako. Absent while the automatic check is off.
+  newest: Option<String>,
+  /// The check that `newest` comes from. An answer to an earlier one changes nothing.
+  newest_check: usize,
+  phase: Phase,
+  shows_notes: bool,
+  task: Task<()>,
+  /// Absent in tests, which must not reach for the network.
+  updater: Option<Updater>,
+}
+
+impl Updates {
+  /// Compares this version with the one that ran last, which it keeps in a file in this folder.
+  pub fn new(folder: Option<&Path>) -> Self {
+    let is_updated = folder.is_some_and(|folder| {
+      let path = folder.join("version");
+      let last = std::fs::read_to_string(&path).ok();
+      let is_new = last.as_deref().map(str::trim) != Some(Updater::VERSION);
+      if is_new
+        && let Err(error) = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&path, Updater::VERSION))
+      {
+        log::warn!("cannot remember which version ran: {error}");
+        return false;
+      }
+      is_new && last.is_some()
+    });
+    Self {
+      is_updated,
+      updater: Some(Updater::new()),
+      ..Self::off()
+    }
+  }
+
+  /// Updates that never check for anything.
+  pub fn off() -> Self {
+    Self {
+      answered_at: None,
+      checked_at: None,
+      checks: 0,
+      is_shown: true,
+      is_updated: false,
+      newest: None,
+      newest_check: 0,
+      phase: Phase::Idle,
+      shows_notes: false,
+      task: Task::ready(()),
+      updater: None,
+    }
+  }
+
+  #[cfg(all(test, not(target_os = "macos")))]
+  pub fn with(updater: Updater) -> Self {
+    Self {
+      updater: Some(updater),
+      ..Self::off()
+    }
+  }
+
+  /// Installs an update that is waiting, when Mako quits.
+  pub fn finish(&mut self) {
+    self.install(false);
+  }
+
+  /// Whether an agent at this version is behind the newest release, as far as Mako knows.
+  pub(crate) fn is_behind(&self, version: &str) -> bool {
+    let newest = self.newest.as_ref();
+    newest.is_some_and(|newest| mako_updater::is_older(version, newest))
+  }
+
+  #[cfg(all(test, not(target_os = "macos")))]
+  pub const fn is_updated(&self) -> bool {
+    self.is_updated
+  }
+
+  pub(crate) fn newest(&self) -> Option<&str> {
+    self.newest.as_deref()
+  }
+
+  /// Counts a check that starts now, and returns its number.
+  fn begin_check(&mut self) -> usize {
+    self.checked_at = Some(mako_model::now());
+    self.checks += 1;
+    self.checks
+  }
+
+  fn can_install(&self) -> bool {
+    self.updater.as_ref().is_some_and(Updater::can_install)
+  }
+
+  /// Forgets the newest version, and takes none from a check that runs now.
+  fn forget_newest(&mut self) {
+    self.newest = None;
+    self.newest_check = self.checks;
+  }
+
+  fn install(&mut self, starts_again: bool) -> bool {
+    match std::mem::replace(&mut self.phase, Phase::Idle) {
+      Phase::Ready(release, download) => match download.install(starts_again) {
+        Ok(()) => return true,
+        Err(error) => {
+          log::error!("cannot install {}: {error}", release.version());
+          self.phase = Phase::Failed(format!("Mako {} was not installed: {error}", release.version()).into());
+        }
+      },
+      phase => self.phase = phase,
+    }
+    false
+  }
+
+  const fn release(&self) -> Option<&Release> {
+    match &self.phase {
+      Phase::Available(release)
+      | Phase::DownloadFailed(release, _)
+      | Phase::Downloading(release, _)
+      | Phase::Ready(release, _) => Some(release),
+      Phase::Checking | Phase::Current | Phase::Failed(_) | Phase::Idle => None,
+    }
+  }
+
+  /// Keeps the version that a check found. A check that failed found none.
+  fn take_newest(&mut self, number: usize, newest: Option<String>) {
+    if newest.is_some() && number > self.newest_check {
+      self.newest = newest;
+      self.newest_check = number;
+    }
+  }
+
+  #[cfg(test)]
+  pub(crate) fn set_newest(&mut self, version: Option<&str>) {
+    self.newest = version.map(ToOwned::to_owned);
   }
 }
 

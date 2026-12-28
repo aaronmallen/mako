@@ -11,6 +11,19 @@ use crate::{
 pub const PIXEL_FONT: &str = "Press Start 2P";
 pub const TEXT_FONT: &str = "VT323";
 
+/// Text on one line whose arrows are drawn as pixels, since the text font has none.
+pub fn arrows(text: &str, color: Rgba) -> Div {
+  let mut line = div().flex().items_center().text_color(color).whitespace_nowrap();
+  let mut plain = String::new();
+  for character in text.chars() {
+    match arrow(character, color) {
+      Some(arrow) => line = line.child(std::mem::take(&mut plain)).child(arrow),
+      None => plain.push(character),
+    }
+  }
+  line.child(plain)
+}
+
 pub fn badge(text: impl Into<SharedString>, (edge, ink): (Rgba, Rgba)) -> Div {
   div()
     .border_1()
@@ -32,19 +45,6 @@ pub fn bar(percent: f64, palette: &Palette) -> Div {
     .h(px(8.0))
     .min_w(px(0.0))
     .child(div().bg(palette.accent).h_full().w(relative(share)))
-}
-
-/// Text on one line whose arrows are drawn as pixels, since the text font has none.
-pub fn arrows(text: &str, color: Rgba) -> Div {
-  let mut line = div().flex().items_center().text_color(color).whitespace_nowrap();
-  let mut plain = String::new();
-  for character in text.chars() {
-    match arrow(character, color) {
-      Some(arrow) => line = line.child(std::mem::take(&mut plain)).child(arrow),
-      None => plain.push(character),
-    }
-  }
-  line.child(plain)
 }
 
 /// A flat 44 pixel button. The label is what a screen reader says. A click leaves the focus where it was.
@@ -81,6 +81,22 @@ pub fn count(text: impl Into<SharedString>, palette: &Palette) -> Div {
     .text_color(palette.strong)
     .text_size(px(17.0))
     .child(text.into())
+}
+
+/// A square button that shows a gem.
+pub fn gem_button(
+  id: impl Into<ElementId>,
+  label: impl Into<SharedString>,
+  color: Rgba,
+  chosen: bool,
+  palette: &Palette,
+) -> Stateful<Div> {
+  button(id, label, palette)
+    .aria_toggled(toggled(chosen))
+    .px(px(0.0))
+    .w(px(44.0))
+    .when(chosen, |button| button.bg(palette.wash).border_color(palette.accent))
+    .child(gem(18.0, color))
 }
 
 pub fn heading(text: impl Into<SharedString>, size: f32, palette: &Palette) -> Div {
@@ -153,22 +169,6 @@ pub fn panel_title(symbol: Option<&'static Icon>, text: impl Into<SharedString>,
     .items_center()
     .children(symbol.map(|symbol| icon(symbol, palette.accent_ink)))
     .child(heading(text, 13.0, palette))
-}
-
-/// A square button that shows a gem.
-pub fn gem_button(
-  id: impl Into<ElementId>,
-  label: impl Into<SharedString>,
-  color: Rgba,
-  chosen: bool,
-  palette: &Palette,
-) -> Stateful<Div> {
-  button(id, label, palette)
-    .aria_toggled(toggled(chosen))
-    .px(px(0.0))
-    .w(px(44.0))
-    .when(chosen, |button| button.bg(palette.wash).border_color(palette.accent))
-    .child(gem(18.0, color))
 }
 
 /// One choice in a row of joined buttons.

@@ -19,39 +19,6 @@ use crate::{
 
 const ON_OFF: [(&str, bool); 2] = [("On", true), ("Off", false)];
 
-pub struct OptionsScreen {
-  network_maximum: Entity<InputState>,
-}
-
-impl OptionsScreen {
-  pub fn new(settings: &Settings, window: &mut Window, cx: &mut Context<Mako>) -> Self {
-    let maximum = settings.network_maximum().to_string();
-    let network_maximum = cx.new(|cx| InputState::new(window, cx).default_value(maximum));
-    cx.subscribe_in(
-      &network_maximum,
-      window,
-      |this, input, event: &InputEvent, window, cx| {
-        if !matches!(event, InputEvent::Change) {
-          return;
-        }
-        let maximum = input.read(cx).value().trim().parse::<u32>().ok();
-        if let Some(maximum) = maximum.filter(|maximum| (1..1_000_000).contains(maximum)) {
-          this.change_settings(|settings| settings.with_network_maximum(maximum), window, cx);
-        }
-        cx.notify();
-      },
-    )
-    .detach();
-    Self {
-      network_maximum,
-    }
-  }
-
-  pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
-    self.network_maximum.focus_handle(cx).is_focused(window)
-  }
-}
-
 impl Mako {
   pub(crate) fn render_options(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
     let settings = &self.settings;
@@ -332,5 +299,38 @@ impl Mako {
           .child(div().text_color(palette.strong).child(label.into()))
           .child(div().text_color(color).text_size(px(18.0)).child(hint.into())),
       )
+  }
+}
+
+pub struct OptionsScreen {
+  network_maximum: Entity<InputState>,
+}
+
+impl OptionsScreen {
+  pub fn new(settings: &Settings, window: &mut Window, cx: &mut Context<Mako>) -> Self {
+    let maximum = settings.network_maximum().to_string();
+    let network_maximum = cx.new(|cx| InputState::new(window, cx).default_value(maximum));
+    cx.subscribe_in(
+      &network_maximum,
+      window,
+      |this, input, event: &InputEvent, window, cx| {
+        if !matches!(event, InputEvent::Change) {
+          return;
+        }
+        let maximum = input.read(cx).value().trim().parse::<u32>().ok();
+        if let Some(maximum) = maximum.filter(|maximum| (1..1_000_000).contains(maximum)) {
+          this.change_settings(|settings| settings.with_network_maximum(maximum), window, cx);
+        }
+        cx.notify();
+      },
+    )
+    .detach();
+    Self {
+      network_maximum,
+    }
+  }
+
+  pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+    self.network_maximum.focus_handle(cx).is_focused(window)
   }
 }

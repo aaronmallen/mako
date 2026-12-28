@@ -122,11 +122,6 @@ impl HostScreen {
     self.filter.update(cx, |filter, cx| filter.set_value("", window, cx));
   }
 
-  #[cfg(test)]
-  pub fn update_focus(&self) -> FocusHandle {
-    self.update_focus.clone()
-  }
-
   fn sort_by(&mut self, sort: TaskSort) {
     self.descending = self.sort != sort || !self.descending;
     self.sort = sort;
@@ -136,22 +131,11 @@ impl HostScreen {
     let is_open = |open: Panel| self.panels.contains(&open) != (open == panel);
     self.panels = Panel::ALL.into_iter().filter(|open| is_open(*open)).collect();
   }
-}
 
-struct TaskRow {
-  color: Option<gpui_kit::Rgba>,
-  cpu: f64,
-  flags: Option<Application>,
-  last: String,
-  memory: u64,
-  name: String,
-  second: String,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum TaskSort {
-  Cpu,
-  Memory,
+  #[cfg(test)]
+  pub fn update_focus(&self) -> FocusHandle {
+    self.update_focus.clone()
+  }
 }
 
 impl Mako {
@@ -1422,6 +1406,22 @@ impl Mako {
       self.palette.gem(host.host().color()),
     )])
   }
+}
+
+struct TaskRow {
+  color: Option<gpui_kit::Rgba>,
+  cpu: f64,
+  flags: Option<Application>,
+  last: String,
+  memory: u64,
+  name: String,
+  second: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TaskSort {
+  Cpu,
+  Memory,
 }
 
 fn process_row(process: &Process) -> TaskRow {

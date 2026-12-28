@@ -145,6 +145,13 @@ impl Mako {
     self.start_ticker(cx);
   }
 
+  /// Shows how the agents do, also while Mako is paused and whatever the redraw interval is.
+  pub(crate) fn follow_agents(&mut self, cx: &mut Context<Self>) {
+    if self.monitor.follow_agents(&mut self.hosts) {
+      cx.notify();
+    }
+  }
+
   pub fn go(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
     if let Screen::Host(name) = &screen {
       let settings = self.monitor.settings();
@@ -375,13 +382,6 @@ impl Mako {
     let offset = self.scroll.offset();
     let y = (offset.y + distance).clamp(-self.scroll.max_offset().y, px(0.0));
     self.scroll.set_offset(point(offset.x, y));
-  }
-
-  /// Shows how the agents do, also while Mako is paused and whatever the redraw interval is.
-  pub(crate) fn follow_agents(&mut self, cx: &mut Context<Self>) {
-    if self.monitor.follow_agents(&mut self.hosts) {
-      cx.notify();
-    }
   }
 
   fn start_following_agents(&self, cx: &Context<Self>) {

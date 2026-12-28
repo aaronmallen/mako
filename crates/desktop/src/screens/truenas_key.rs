@@ -21,87 +21,13 @@ use crate::{
 const OWNER_MISSING: &str = "Enter the name of the account that owns the key. TrueNAS 27 needs it to log in.";
 const PLAIN_ADDRESS: &str = "Mako sends no password or key to an http:// address. Change the address to https://.";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum KeyMode {
-  Keep,
-  Paste,
-  SignIn,
-}
-
-/// What a button next to a message does.
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum Remedy {
-  Address(String),
-  Paste,
-}
-
-pub struct Message {
-  remedy: Option<Remedy>,
-  text: SharedString,
-}
-
-impl Message {
-  fn new(text: impl Into<SharedString>) -> Self {
-    Self {
-      remedy: None,
-      text: text.into(),
-    }
-  }
-
-  fn of(failed: &SignInFailed, is_editing: bool) -> Self {
-    let mut remedy = None;
-    let mut text = match &*failed.cause {
-      Cause::Host(error @ mako_monitor::Error::Configuration(mako_config::Error::Keyring(_))) => {
-        format!("Mako saved nothing, because it could not use {error}. Unlock the keyring, then sign in again.")
-      }
-      Cause::Key(KeyError::NotAllowed) => {
-        remedy = Some(Remedy::Paste);
-        failed.to_string()
-      }
-      Cause::SignIn(SignInError::AnotherAddress(urls)) => {
-        remedy = urls.iter().find(|url| is_secure(url)).cloned().map(Remedy::Address);
-        failed.to_string()
-      }
-      Cause::SignIn(SignInError::Connection(mako_sources::Error::CertificateChanged {
-        ..
-      })) => {
-        let advice = if is_editing {
-          "Review the certificate notice under this form, then sign in again."
-        } else {
-          "Check the address."
-        };
-        format!(
-          "This host showed a certificate that is not the one Mako saved for this address. Mako sent it no password. \
-           {advice}"
-        )
-      }
-      Cause::SignIn(SignInError::Connection(error)) => format!("Mako could not sign in: {error}"),
-      _ => failed.to_string(),
-    };
-    if failed.left.is_some() {
-      text.push_str(" See the notice under this form.");
-    }
-    Self {
-      remedy,
-      text: text.into(),
-    }
-  }
-}
-
-enum Phase {
-  Code(Box<Pending>),
-  Idle,
-  /// Waits for TrueNAS, and says what for.
-  Waiting(SharedString),
-}
-
 pub struct KeyForm {
   pub(super) code: Entity<InputState>,
-  /// The name that the key Mako makes will have.
-  new_name: String,
   key: Entity<InputState>,
   message: Option<Message>,
   mode: KeyMode,
+  /// The name that the key Mako makes will have.
+  new_name: String,
   owner: Entity<InputState>,
   password: Entity<InputState>,
   phase: Phase,
@@ -172,6 +98,19 @@ impl KeyForm {
     matches!(self.phase, Phase::Idle)
   }
 
+  pub fn is_sign_in(&self) -> bool {
+    self.mode == KeyMode::SignIn
+  }
+
+  /// Forgets what must not stay in a field, and what TrueNAS said last.
+  fn reset(&mut self, window: &mut Window, cx: &mut Context<Mako>) {
+    for input in [&self.code, &self.key, &self.password] {
+      take(input, window, cx);
+    }
+    self.message = None;
+    self.phase = Phase::Idle;
+  }
+
   #[cfg(test)]
   pub fn field_named(&self, label: &str) -> Entity<InputState> {
     let field = match label {
@@ -189,40 +128,13 @@ impl KeyForm {
   pub fn message(&self) -> Option<String> {
     self.message.as_ref().map(|message| message.text.to_string())
   }
-
-  pub fn is_sign_in(&self) -> bool {
-    self.mode == KeyMode::SignIn
-  }
-
-  /// Forgets what must not stay in a field, and what TrueNAS said last.
-  fn reset(&mut self, window: &mut Window, cx: &mut Context<Mako>) {
-    for input in [&self.code, &self.key, &self.password] {
-      take(input, window, cx);
-    }
-    self.message = None;
-    self.phase = Phase::Idle;
-  }
 }
 
-/// Reads a field and empties it. This leaves copies in memory.
-fn take(input: &Entity<InputState>, window: &mut Window, cx: &mut Context<Mako>) -> Zeroizing<String> {
-  let text = Zeroizing::new(input.read(cx).value().to_string());
-  input.update(cx, |input, cx| input.set_value("", window, cx));
-  text
-}
-
-fn known_owner(host: &Host) -> String {
-  host.key_owner().clone().unwrap_or_default()
-}
-
-fn is_plain(address: &str) -> bool {
-  let scheme = address.trim().as_bytes().get(..7);
-  scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case(b"http://"))
-}
-
-fn is_secure(url: &str) -> bool {
-  let host = Host::new("new", url, SourceType::TrueNas).and_then(|host| host.url());
-  host.is_ok_and(|url| url.scheme() == "https")
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeyMode {
+  Keep,
+  Paste,
+  SignIn,
 }
 
 impl Mako {
@@ -233,149 +145,6 @@ impl Mako {
     }
     self.servers.form.is_saving = false;
     self.servers.form.key.reset(window, cx);
-    cx.notify();
-  }
-
-  /// Why Mako does not talk to the host that the form changes, as it is now.
-  fn stop_of_edited(&self) -> Option<Stop> {
-    let name = self.servers.form.editing.as_ref()?;
-    self.hosts.iter().find(|host| host.host().name() == name)?.stop()
-  }
-
-  /// Whether the form shows an address that Mako sends nothing secret to. A saved key can stay on such an address while
-  /// it works there, because TrueNAS 27 gets a proof and not the key.
-  pub(super) fn is_address_refused(&self, cx: &App) -> bool {
-    let form = &self.servers.form;
-    let needs_https = form.key.mode != KeyMode::Keep || self.stop_of_edited() == Some(Stop::PlainHttp);
-    form.source == SourceType::TrueNas && needs_https && is_plain(&form.address.read(cx).value())
-  }
-
-  /// What to save for a TrueNAS host that gets no new key from a sign-in, or nothing when the form says what is missing.
-  pub(super) fn with_typed_key(&mut self, host: Host, cx: &App) -> Option<(Host, Zeroizing<String>)> {
-    let is_stopped = self.stop_of_edited() == Some(Stop::KeyOwner);
-    let form = &mut self.servers.form.key;
-    let owner = form.owner.read(cx).value().trim().to_owned();
-    let is_pasting = form.mode == KeyMode::Paste;
-    let had_owner = form.saved.as_ref().is_some_and(|host| !known_owner(host).is_empty());
-    let key = if is_pasting {
-      Zeroizing::new(form.key.read(cx).value().trim().to_owned())
-    } else {
-      Zeroizing::default()
-    };
-    let missing = if is_pasting && key.is_empty() {
-      Some("Paste the key first.")
-    } else if owner.is_empty() && (is_pasting || is_stopped || had_owner) {
-      Some(OWNER_MISSING)
-    } else {
-      None
-    };
-    form.message = missing.map(Message::new);
-    if missing.is_some() {
-      return None;
-    }
-    Some((host.with_key_owner((!owner.is_empty()).then_some(owner)), key))
-  }
-
-  pub(super) fn sign_in(&mut self, host: Host, window: &mut Window, cx: &mut Context<Self>) {
-    let editing = self.servers.form.editing.clone();
-    let settings = self.monitor.settings();
-    let checked = match &editing {
-      Some(name) => settings.with_changed_host(name, host.clone()),
-      None => settings.with_host(host.clone()),
-    };
-    if let Err(error) = checked {
-      self.servers.form.error = Some(error.to_string().into());
-      return;
-    }
-    let form = &mut self.servers.form.key;
-    let username = form.username.read(cx).value().trim().to_owned();
-    if username.is_empty() || form.password.read(cx).value().is_empty() {
-      form.message = Some(Message::new("Enter a username and a password."));
-      return;
-    }
-    let password = take(&form.password, window, cx);
-    form.message = None;
-    form.phase = Phase::Waiting(format!("Signing in to {} as {username}…", host.address()).into());
-    let (number, cancel) = self.servers.start_try();
-    let monitor = self.monitor.clone();
-    let signing_in = cx
-      .background_executor()
-      .spawn(async move { monitor.sign_in(editing.as_deref(), host, &username, password, cancel) });
-    cx.spawn_in(window, async move |this, cx| {
-      let result = signing_in.await;
-      let _ = this.update_in(cx, |this, window, cx| match result {
-        Ok(Progress::Code(pending)) => {
-          if this.servers.is_waiting_for(number) {
-            this.servers.form.key.tries_left = pending.tries_left();
-            this.ask_for_code(pending, window, cx);
-          }
-        }
-        Ok(Progress::Done(left)) => this.finish_try(number, Ok(left), window, cx),
-        Err(failed) => this.finish_try(number, Err(failed), window, cx),
-      });
-    })
-    .detach();
-  }
-
-  pub(super) fn send_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let form = &mut self.servers.form.key;
-    if !matches!(form.phase, Phase::Code(_)) {
-      return;
-    }
-    let code = Zeroizing::new(take(&form.code, window, cx).trim().to_owned());
-    if code.is_empty() {
-      form.message = Some(Message::new("Enter the code first."));
-      cx.notify();
-      return;
-    }
-    let Phase::Code(mut pending) = std::mem::replace(&mut form.phase, Phase::Waiting("Checking the code…".into()))
-    else {
-      return;
-    };
-    form.message = None;
-    let Some(number) = self.servers.waiting.as_ref().map(|(number, _)| *number) else {
-      return;
-    };
-    let monitor = self.monitor.clone();
-    let checking = cx.background_executor().spawn(async move {
-      let result = monitor.send_code(&mut pending, code);
-      (pending, result)
-    });
-    cx.spawn_in(window, async move |this, cx| {
-      let (pending, result) = checking.await;
-      let _ = this.update_in(cx, |this, window, cx| {
-        let left = pending.tries_left();
-        let text = match &result {
-          Err(failed) if left > 0 => match &*failed.cause {
-            Cause::SignIn(SignInError::WrongCode {
-              ..
-            }) => Some("That code was wrong. Enter a new one.".to_owned()),
-            Cause::SignIn(SignInError::Connection(error)) if error.stop().is_none() => {
-              Some(format!("Mako could not send the code: {error}. Enter a new one."))
-            }
-            _ => None,
-          },
-          _ => None,
-        };
-        match text {
-          Some(text) if this.servers.is_waiting_for(number) => {
-            this.servers.form.key.message = Some(Message::new(text));
-            this.servers.form.key.tries_left = left;
-            this.ask_for_code(pending, window, cx);
-          }
-          _ => this.finish_try(number, result, window, cx),
-        }
-      });
-    })
-    .detach();
-    cx.notify();
-  }
-
-  fn ask_for_code(&mut self, pending: Box<Pending>, window: &mut Window, cx: &mut Context<Self>) {
-    let form = &mut self.servers.form.key;
-    form.phase = Phase::Code(pending);
-    let code = form.code.clone();
-    code.update(cx, |code, cx| code.focus(window, cx));
     cx.notify();
   }
 
@@ -415,36 +184,12 @@ impl Mako {
     self.refresh(cx);
   }
 
-  fn pick_key_mode(&mut self, mode: KeyMode, window: &mut Window, cx: &mut Context<Self>) {
-    if self.servers.form.is_busy() || self.servers.form.key.mode == mode {
-      return;
-    }
-    self.end_try(window, cx);
-    let form = &mut self.servers.form.key;
-    form.mode = mode;
-    // Another key may have another owner.
-    let owner = form.saved.as_ref().filter(|_| mode == KeyMode::Keep);
-    let owner = owner.map(known_owner).unwrap_or_default();
-    form.owner.update(cx, |input, cx| input.set_value(owner, window, cx));
-  }
-
-  fn remedy(&mut self, remedy: Remedy, window: &mut Window, cx: &mut Context<Self>) {
-    match remedy {
-      Remedy::Address(address) => {
-        self.end_try(window, cx);
-        let form = &self.servers.form;
-        form
-          .address
-          .update(cx, |input, cx| input.set_value(address, window, cx));
-        let password = form.key.password.clone();
-        password.update(cx, |password, cx| password.focus(window, cx));
-      }
-      Remedy::Paste => {
-        self.pick_key_mode(KeyMode::Paste, window, cx);
-        let key = self.servers.form.key.key.clone();
-        key.update(cx, |key, cx| key.focus(window, cx));
-      }
-    }
+  /// Whether the form shows an address that Mako sends nothing secret to. A saved key can stay on such an address while
+  /// it works there, because TrueNAS 27 gets a proof and not the key.
+  pub(super) fn is_address_refused(&self, cx: &App) -> bool {
+    let form = &self.servers.form;
+    let needs_https = form.key.mode != KeyMode::Keep || self.stop_of_edited() == Some(Stop::PlainHttp);
+    form.source == SourceType::TrueNas && needs_https && is_plain(&form.address.read(cx).value())
   }
 
   pub(super) fn key_fields(&self, cx: &Context<Self>) -> Div {
@@ -618,6 +363,101 @@ impl Mako {
       }))
   }
 
+  pub(super) fn send_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let form = &mut self.servers.form.key;
+    if !matches!(form.phase, Phase::Code(_)) {
+      return;
+    }
+    let code = Zeroizing::new(take(&form.code, window, cx).trim().to_owned());
+    if code.is_empty() {
+      form.message = Some(Message::new("Enter the code first."));
+      cx.notify();
+      return;
+    }
+    let Phase::Code(mut pending) = std::mem::replace(&mut form.phase, Phase::Waiting("Checking the code…".into()))
+    else {
+      return;
+    };
+    form.message = None;
+    let Some(number) = self.servers.waiting.as_ref().map(|(number, _)| *number) else {
+      return;
+    };
+    let monitor = self.monitor.clone();
+    let checking = cx.background_executor().spawn(async move {
+      let result = monitor.send_code(&mut pending, code);
+      (pending, result)
+    });
+    cx.spawn_in(window, async move |this, cx| {
+      let (pending, result) = checking.await;
+      let _ = this.update_in(cx, |this, window, cx| {
+        let left = pending.tries_left();
+        let text = match &result {
+          Err(failed) if left > 0 => match &*failed.cause {
+            Cause::SignIn(SignInError::WrongCode {
+              ..
+            }) => Some("That code was wrong. Enter a new one.".to_owned()),
+            Cause::SignIn(SignInError::Connection(error)) if error.stop().is_none() => {
+              Some(format!("Mako could not send the code: {error}. Enter a new one."))
+            }
+            _ => None,
+          },
+          _ => None,
+        };
+        match text {
+          Some(text) if this.servers.is_waiting_for(number) => {
+            this.servers.form.key.message = Some(Message::new(text));
+            this.servers.form.key.tries_left = left;
+            this.ask_for_code(pending, window, cx);
+          }
+          _ => this.finish_try(number, result, window, cx),
+        }
+      });
+    })
+    .detach();
+    cx.notify();
+  }
+
+  pub(super) fn sign_in(&mut self, host: Host, window: &mut Window, cx: &mut Context<Self>) {
+    let editing = self.servers.form.editing.clone();
+    let settings = self.monitor.settings();
+    let checked = match &editing {
+      Some(name) => settings.with_changed_host(name, host.clone()),
+      None => settings.with_host(host.clone()),
+    };
+    if let Err(error) = checked {
+      self.servers.form.error = Some(error.to_string().into());
+      return;
+    }
+    let form = &mut self.servers.form.key;
+    let username = form.username.read(cx).value().trim().to_owned();
+    if username.is_empty() || form.password.read(cx).value().is_empty() {
+      form.message = Some(Message::new("Enter a username and a password."));
+      return;
+    }
+    let password = take(&form.password, window, cx);
+    form.message = None;
+    form.phase = Phase::Waiting(format!("Signing in to {} as {username}…", host.address()).into());
+    let (number, cancel) = self.servers.start_try();
+    let monitor = self.monitor.clone();
+    let signing_in = cx
+      .background_executor()
+      .spawn(async move { monitor.sign_in(editing.as_deref(), host, &username, password, cancel) });
+    cx.spawn_in(window, async move |this, cx| {
+      let result = signing_in.await;
+      let _ = this.update_in(cx, |this, window, cx| match result {
+        Ok(Progress::Code(pending)) => {
+          if this.servers.is_waiting_for(number) {
+            this.servers.form.key.tries_left = pending.tries_left();
+            this.ask_for_code(pending, window, cx);
+          }
+        }
+        Ok(Progress::Done(left)) => this.finish_try(number, Ok(left), window, cx),
+        Err(failed) => this.finish_try(number, Err(failed), window, cx),
+      });
+    })
+    .detach();
+  }
+
   /// The buttons that take the place of Save and Cancel during a sign-in.
   pub(super) fn sign_in_buttons(&self, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
@@ -645,9 +485,152 @@ impl Mako {
           .test_support(),
       )
   }
+
+  /// What to save for a TrueNAS host that gets no new key from a sign-in, or nothing when the form says what is missing.
+  pub(super) fn with_typed_key(&mut self, host: Host, cx: &App) -> Option<(Host, Zeroizing<String>)> {
+    let is_stopped = self.stop_of_edited() == Some(Stop::KeyOwner);
+    let form = &mut self.servers.form.key;
+    let owner = form.owner.read(cx).value().trim().to_owned();
+    let is_pasting = form.mode == KeyMode::Paste;
+    let had_owner = form.saved.as_ref().is_some_and(|host| !known_owner(host).is_empty());
+    let key = if is_pasting {
+      Zeroizing::new(form.key.read(cx).value().trim().to_owned())
+    } else {
+      Zeroizing::default()
+    };
+    let missing = if is_pasting && key.is_empty() {
+      Some("Paste the key first.")
+    } else if owner.is_empty() && (is_pasting || is_stopped || had_owner) {
+      Some(OWNER_MISSING)
+    } else {
+      None
+    };
+    form.message = missing.map(Message::new);
+    if missing.is_some() {
+      return None;
+    }
+    Some((host.with_key_owner((!owner.is_empty()).then_some(owner)), key))
+  }
+
+  fn ask_for_code(&mut self, pending: Box<Pending>, window: &mut Window, cx: &mut Context<Self>) {
+    let form = &mut self.servers.form.key;
+    form.phase = Phase::Code(pending);
+    let code = form.code.clone();
+    code.update(cx, |code, cx| code.focus(window, cx));
+    cx.notify();
+  }
+
+  fn pick_key_mode(&mut self, mode: KeyMode, window: &mut Window, cx: &mut Context<Self>) {
+    if self.servers.form.is_busy() || self.servers.form.key.mode == mode {
+      return;
+    }
+    self.end_try(window, cx);
+    let form = &mut self.servers.form.key;
+    form.mode = mode;
+    // Another key may have another owner.
+    let owner = form.saved.as_ref().filter(|_| mode == KeyMode::Keep);
+    let owner = owner.map(known_owner).unwrap_or_default();
+    form.owner.update(cx, |input, cx| input.set_value(owner, window, cx));
+  }
+
+  fn remedy(&mut self, remedy: Remedy, window: &mut Window, cx: &mut Context<Self>) {
+    match remedy {
+      Remedy::Address(address) => {
+        self.end_try(window, cx);
+        let form = &self.servers.form;
+        form
+          .address
+          .update(cx, |input, cx| input.set_value(address, window, cx));
+        let password = form.key.password.clone();
+        password.update(cx, |password, cx| password.focus(window, cx));
+      }
+      Remedy::Paste => {
+        self.pick_key_mode(KeyMode::Paste, window, cx);
+        let key = self.servers.form.key.key.clone();
+        key.update(cx, |key, cx| key.focus(window, cx));
+      }
+    }
+  }
+
+  /// Why Mako does not talk to the host that the form changes, as it is now.
+  fn stop_of_edited(&self) -> Option<Stop> {
+    let name = self.servers.form.editing.as_ref()?;
+    self.hosts.iter().find(|host| host.host().name() == name)?.stop()
+  }
+}
+
+pub struct Message {
+  remedy: Option<Remedy>,
+  text: SharedString,
+}
+
+impl Message {
+  fn new(text: impl Into<SharedString>) -> Self {
+    Self {
+      remedy: None,
+      text: text.into(),
+    }
+  }
+
+  fn of(failed: &SignInFailed, is_editing: bool) -> Self {
+    let mut remedy = None;
+    let mut text = match &*failed.cause {
+      Cause::Host(error @ mako_monitor::Error::Configuration(mako_config::Error::Keyring(_))) => {
+        format!("Mako saved nothing, because it could not use {error}. Unlock the keyring, then sign in again.")
+      }
+      Cause::Key(KeyError::NotAllowed) => {
+        remedy = Some(Remedy::Paste);
+        failed.to_string()
+      }
+      Cause::SignIn(SignInError::AnotherAddress(urls)) => {
+        remedy = urls.iter().find(|url| is_secure(url)).cloned().map(Remedy::Address);
+        failed.to_string()
+      }
+      Cause::SignIn(SignInError::Connection(mako_sources::Error::CertificateChanged {
+        ..
+      })) => {
+        let advice = if is_editing {
+          "Review the certificate notice under this form, then sign in again."
+        } else {
+          "Check the address."
+        };
+        format!(
+          "This host showed a certificate that is not the one Mako saved for this address. Mako sent it no password. \
+           {advice}"
+        )
+      }
+      Cause::SignIn(SignInError::Connection(error)) => format!("Mako could not sign in: {error}"),
+      _ => failed.to_string(),
+    };
+    if failed.left.is_some() {
+      text.push_str(" See the notice under this form.");
+    }
+    Self {
+      remedy,
+      text: text.into(),
+    }
+  }
+}
+
+enum Phase {
+  Code(Box<Pending>),
+  Idle,
+  /// Waits for TrueNAS, and says what for.
+  Waiting(SharedString),
+}
+
+/// What a button next to a message does.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Remedy {
+  Address(String),
+  Paste,
 }
 
 impl super::servers::ServersScreen {
+  pub(super) fn is_waiting_for(&self, number: u64) -> bool {
+    self.waiting.as_ref().is_some_and(|(waiting, _)| *waiting == number)
+  }
+
   /// Numbers a try, so that its answer cannot be taken for the answer to another one.
   pub(super) fn start_try(&mut self) -> (u64, Cancel) {
     let cancel = Cancel::default();
@@ -655,8 +638,25 @@ impl super::servers::ServersScreen {
     self.waiting = Some((self.tries, cancel.clone()));
     (self.tries, cancel)
   }
+}
 
-  pub(super) fn is_waiting_for(&self, number: u64) -> bool {
-    self.waiting.as_ref().is_some_and(|(waiting, _)| *waiting == number)
-  }
+fn is_plain(address: &str) -> bool {
+  let scheme = address.trim().as_bytes().get(..7);
+  scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case(b"http://"))
+}
+
+fn is_secure(url: &str) -> bool {
+  let host = Host::new("new", url, SourceType::TrueNas).and_then(|host| host.url());
+  host.is_ok_and(|url| url.scheme() == "https")
+}
+
+fn known_owner(host: &Host) -> String {
+  host.key_owner().clone().unwrap_or_default()
+}
+
+/// Reads a field and empties it. This leaves copies in memory.
+fn take(input: &Entity<InputState>, window: &mut Window, cx: &mut Context<Mako>) -> Zeroizing<String> {
+  let text = Zeroizing::new(input.read(cx).value().to_string());
+  input.update(cx, |input, cx| input.set_value("", window, cx));
+  text
 }

@@ -42,6 +42,12 @@ impl Lab {
     });
   }
 
+  fn assert_no_secrets(&mut self) {
+    for label in SECRETS {
+      assert_eq!(self.value(label), "", "{label}");
+    }
+  }
+
   fn fill(&mut self, label: &str, text: &str) {
     let input = self.stage.read(|mako| mako.servers.field_named(label));
     self
@@ -58,6 +64,10 @@ impl Lab {
     self.stage.write(text);
   }
 
+  fn message(&mut self) -> Option<String> {
+    self.stage.read(|mako| mako.servers.message())
+  }
+
   /// Opens the form for a new TrueNAS host, up to its password.
   fn open(&mut self) {
     self.stage.press(&["s"]);
@@ -69,10 +79,6 @@ impl Lab {
     self.fill("TrueNAS username", OWNER);
   }
 
-  fn message(&mut self) -> Option<String> {
-    self.stage.read(|mako| mako.servers.message())
-  }
-
   fn sign_in(&mut self) {
     self.fill("Password", PASSWORD);
     self.stage.press(&["enter"]);
@@ -81,12 +87,6 @@ impl Lab {
   fn value(&mut self, label: &str) -> String {
     let input = self.stage.read(|mako| mako.servers.field_named(label));
     self.stage.cx.update(|cx| input.read(cx).value().to_string())
-  }
-
-  fn assert_no_secrets(&mut self) {
-    for label in SECRETS {
-      assert_eq!(self.value(label), "", "{label}");
-    }
   }
 }
 
@@ -133,6 +133,75 @@ fn it_adds_a_host_from_the_keyboard_with_a_code() {
     let settings = lab.stage.monitor.settings();
     assert_eq!(settings.hosts()[0].key_owner().as_deref(), Some(OWNER));
   }
+}
+
+#[test]
+fn it_forgets_a_try_that_the_user_left() {
+  let leave: [fn(&mut Stage); 3] = [
+    |stage| stage.click("cancel-sign-in"),
+    |stage| stage.click("add-host"),
+    |stage| stage.press(&["m"]),
+  ];
+  for leave in leave {
+    let mut lab = Lab::new(1360.0, false);
+    lab.open();
+    lab.fill("Password", PASSWORD);
+    // Without `draw`, which would run the sign-in to its end.
+    let window = lab.stage.window;
+    let render = |_, window: &mut Window, cx: &mut App| window.render_frame(cx);
+    for _ in 0..2 {
+      let press = |_, window: &mut Window, cx: &mut App| window.press("enter", cx);
+      lab.stage.cx.update_window(window, press).unwrap();
+      lab.stage.cx.update_window(window, render).unwrap();
+    }
+    lab.stage.capture("sign-in-wait");
+    let number = lab.stage.read(|mako| mako.servers.tries);
+    assert_eq!(number, 1);
+    assert!(lab.stage.shows("cancel-sign-in"));
+    leave(&mut lab.stage);
+    lab.assert_no_secrets();
+    assert_eq!(lab.server.calls("api_key.create"), 0);
+    assert!(lab.stage.monitor.settings().hosts().is_empty());
+
+    // An answer that was on its way all the same.
+    let mako = lab.stage.mako.clone();
+    let failed: SignInFailed = KeyError::MayRemain {
+      address: "https://nas.lan".into(),
+      name: "Mako on workstation".into(),
+    }
+    .into();
+    let finish = |_, window: &mut Window, cx: &mut App| {
+      mako.update(cx, |mako, cx| mako.finish_try(number, Err(failed), window, cx));
+    };
+    lab.stage.cx.update_window(window, finish).unwrap();
+    lab.stage.draw();
+    assert_eq!(lab.message(), None);
+    lab.stage.press(&["m", "s"]);
+    assert!(lab.stage.shows("dismiss-key-0"));
+    lab.stage.save("sign-in-late");
+  }
+}
+
+#[test]
+fn it_keeps_or_replaces_a_saved_key() {
+  let mut lab = Lab::new(1360.0, false);
+  let made = nas(Some("sam")).with_key_name(Some("Mako on desk".into()));
+  lab.stage.monitor.add_host(made, "7-key").unwrap();
+  lab.stage.press(&["s", "space"]);
+  lab.stage.wait_for_hosts(&["nas"]);
+  lab.stage.click("edit-nas");
+  assert_eq!(lab.value("Key owner"), "sam");
+  lab.stage.save("sign-in-keep");
+  lab.stage.click("Paste another key");
+  assert_eq!(lab.value("Key owner"), "");
+  lab.fill("API key", "8-key");
+  lab.fill("Key owner", "ana");
+  lab.stage.press(&["enter"]);
+  lab.stage.wait("a notice", |stage| stage.shows("dismiss-key-0"));
+  let settings = lab.stage.monitor.settings();
+  let host = &settings.hosts()[0];
+  assert_eq!((host.key_name(), host.key_owner().as_deref()), (&None, Some("ana")));
+  assert_eq!(lab.stage.keyring.tokens.lock().unwrap()["nas 127.0.0.1:1"], "8-key");
 }
 
 #[test]
@@ -199,50 +268,22 @@ fn it_says_what_went_wrong_and_what_to_do() {
 }
 
 #[test]
-fn it_forgets_a_try_that_the_user_left() {
-  let leave: [fn(&mut Stage); 3] = [
-    |stage| stage.click("cancel-sign-in"),
-    |stage| stage.click("add-host"),
-    |stage| stage.press(&["m"]),
-  ];
-  for leave in leave {
-    let mut lab = Lab::new(1360.0, false);
-    lab.open();
-    lab.fill("Password", PASSWORD);
-    // Without `draw`, which would run the sign-in to its end.
-    let window = lab.stage.window;
-    let render = |_, window: &mut Window, cx: &mut App| window.render_frame(cx);
-    for _ in 0..2 {
-      let press = |_, window: &mut Window, cx: &mut App| window.press("enter", cx);
-      lab.stage.cx.update_window(window, press).unwrap();
-      lab.stage.cx.update_window(window, render).unwrap();
-    }
-    lab.stage.capture("sign-in-wait");
-    let number = lab.stage.read(|mako| mako.servers.tries);
-    assert_eq!(number, 1);
-    assert!(lab.stage.shows("cancel-sign-in"));
-    leave(&mut lab.stage);
-    lab.assert_no_secrets();
-    assert_eq!(lab.server.calls("api_key.create"), 0);
-    assert!(lab.stage.monitor.settings().hosts().is_empty());
-
-    // An answer that was on its way all the same.
-    let mako = lab.stage.mako.clone();
-    let failed: SignInFailed = KeyError::MayRemain {
-      address: "https://nas.lan".into(),
-      name: "Mako on workstation".into(),
-    }
-    .into();
-    let finish = |_, window: &mut Window, cx: &mut App| {
-      mako.update(cx, |mako, cx| mako.finish_try(number, Err(failed), window, cx));
-    };
-    lab.stage.cx.update_window(window, finish).unwrap();
-    lab.stage.draw();
-    assert_eq!(lab.message(), None);
-    lab.stage.press(&["m", "s"]);
-    assert!(lab.stage.shows("dismiss-key-0"));
-    lab.stage.save("sign-in-late");
-  }
+fn it_sends_nothing_secret_to_an_http_address() {
+  let mut lab = Lab::new(1360.0, false);
+  lab.server.script().certificate = None;
+  lab.open();
+  let address = format!("HTTP://{}", lab.server.address);
+  lab.fill("Address", &address);
+  lab.stage.save("sign-in-http");
+  lab.sign_in();
+  lab.stage.click("save-host");
+  lab.stage.click("Paste a key");
+  lab.fill("API key", "7-key");
+  lab.fill("Key owner", OWNER);
+  lab.stage.press(&["enter"]);
+  lab.stage.draw();
+  assert!(lab.server.script().paths.is_empty());
+  assert!(lab.stage.monitor.settings().hosts().is_empty());
 }
 
 #[test]
@@ -287,45 +328,4 @@ fn it_wants_the_owner_that_a_stopped_host_lacks() {
     lab.stage.monitor.settings().hosts()[0].key_owner().as_deref(),
     Some(OWNER)
   );
-}
-
-#[test]
-fn it_sends_nothing_secret_to_an_http_address() {
-  let mut lab = Lab::new(1360.0, false);
-  lab.server.script().certificate = None;
-  lab.open();
-  let address = format!("HTTP://{}", lab.server.address);
-  lab.fill("Address", &address);
-  lab.stage.save("sign-in-http");
-  lab.sign_in();
-  lab.stage.click("save-host");
-  lab.stage.click("Paste a key");
-  lab.fill("API key", "7-key");
-  lab.fill("Key owner", OWNER);
-  lab.stage.press(&["enter"]);
-  lab.stage.draw();
-  assert!(lab.server.script().paths.is_empty());
-  assert!(lab.stage.monitor.settings().hosts().is_empty());
-}
-
-#[test]
-fn it_keeps_or_replaces_a_saved_key() {
-  let mut lab = Lab::new(1360.0, false);
-  let made = nas(Some("sam")).with_key_name(Some("Mako on desk".into()));
-  lab.stage.monitor.add_host(made, "7-key").unwrap();
-  lab.stage.press(&["s", "space"]);
-  lab.stage.wait_for_hosts(&["nas"]);
-  lab.stage.click("edit-nas");
-  assert_eq!(lab.value("Key owner"), "sam");
-  lab.stage.save("sign-in-keep");
-  lab.stage.click("Paste another key");
-  assert_eq!(lab.value("Key owner"), "");
-  lab.fill("API key", "8-key");
-  lab.fill("Key owner", "ana");
-  lab.stage.press(&["enter"]);
-  lab.stage.wait("a notice", |stage| stage.shows("dismiss-key-0"));
-  let settings = lab.stage.monitor.settings();
-  let host = &settings.hosts()[0];
-  assert_eq!((host.key_name(), host.key_owner().as_deref()), (&None, Some("ana")));
-  assert_eq!(lab.stage.keyring.tokens.lock().unwrap()["nas 127.0.0.1:1"], "8-key");
 }

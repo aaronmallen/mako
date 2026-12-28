@@ -119,6 +119,12 @@ pub fn drag_area(header: Stateful<Div>, cx: &Context<Mako>) -> Stateful<Div> {
     })
 }
 
+/// Hides the buttons macOS draws, because the header has its own. In full screen the header has none, so they return.
+pub fn hide_system_buttons(#[cfg_attr(not(target_os = "macos"), expect(unused_variables))] window: &Window) {
+  #[cfg(target_os = "macos")]
+  window.set_native_titlebar_visibility(window.is_fullscreen());
+}
+
 /// The buttons left of the header: on macOS, and on a Linux desktop that wants some there.
 pub fn left_buttons(layout: Layout, palette: &Palette, window: &Window, cx: &App) -> Option<Div> {
   if layout == Layout::Linux {
@@ -144,12 +150,6 @@ pub fn left_buttons(layout: Layout, palette: &Palette, window: &Window, cx: &App
       .child(dot(Action::Minimize, palette.warn))
       .child(dot(Action::Maximize, palette.good))
   })
-}
-
-/// Hides the buttons macOS draws, because the header has its own. In full screen the header has none, so they return.
-pub fn hide_system_buttons(#[cfg_attr(not(target_os = "macos"), expect(unused_variables))] window: &Window) {
-  #[cfg(target_os = "macos")]
-  window.set_native_titlebar_visibility(window.is_fullscreen());
 }
 
 /// The window settings that let Mako draw its own window bar.

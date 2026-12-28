@@ -24,11 +24,6 @@ use zeroize::Zeroizing;
 
 use crate::{app::Mako, screens::Screen, updates::Updates};
 
-mod agent_updates;
-mod app_counts;
-mod newest;
-mod sign_in;
-
 struct NoAssets;
 
 impl AssetSource for NoAssets {
@@ -158,6 +153,21 @@ impl Stage {
     stage
   }
 
+  /// Saves the last frame as it is, and lets no waiting work go on.
+  fn capture(&mut self, name: &str) {
+    if let Some(folder) = std::env::var_os("MAKO_SCREENSHOTS") {
+      let image = self.cx.capture_screenshot(self.window).unwrap();
+      image.save(PathBuf::from(folder).join(format!("{name}.png"))).unwrap();
+    }
+  }
+
+  fn center(&mut self, id: SharedString) -> gpui_kit::Point<gpui_kit::Pixels> {
+    self
+      .cx
+      .update_window(self.window, |_, window, _| window.find(id).bounds().center())
+      .unwrap()
+  }
+
   fn change_host(&mut self, index: usize, event: &Event) {
     let mako = self.mako.clone();
     self.cx.update(|cx| {
@@ -169,13 +179,6 @@ impl Stage {
     self.draw();
   }
 
-  fn center(&mut self, id: SharedString) -> gpui_kit::Point<gpui_kit::Pixels> {
-    self
-      .cx
-      .update_window(self.window, |_, window, _| window.find(id).bounds().center())
-      .unwrap()
-  }
-
   fn click(&mut self, id: impl Into<gpui_kit::ElementId>) {
     let id = id.into();
     self
@@ -183,21 +186,6 @@ impl Stage {
       .update_window(self.window, |_, window, cx| window.click(id, cx))
       .unwrap();
     self.draw();
-  }
-
-  fn shows(&mut self, id: &'static str) -> bool {
-    self
-      .cx
-      .update_window(self.window, |_, window, _| window.try_find(id).is_some())
-      .unwrap()
-  }
-
-  fn draw(&mut self) {
-    self.cx.run_until_parked();
-    self
-      .cx
-      .update_window(self.window, |_, window, cx| window.render_frame(cx))
-      .unwrap();
   }
 
   /// Drags one element onto another with the mouse, by way of where the pointer is halfway.
@@ -216,6 +204,27 @@ impl Stage {
     self.release(end);
   }
 
+  fn draw(&mut self) {
+    self.cx.run_until_parked();
+    self
+      .cx
+      .update_window(self.window, |_, window, cx| window.render_frame(cx))
+      .unwrap();
+  }
+
+  fn find(&mut self, id: String) -> Option<ElementSnapshot> {
+    self
+      .cx
+      .update_window(self.window, |_, window, _| window.try_find(SharedString::from(id)))
+      .unwrap()
+  }
+
+  fn label(&mut self, id: &str) -> Option<String> {
+    self
+      .find(id.to_owned())
+      .and_then(|element| element.label().map(ToOwned::to_owned))
+  }
+
   fn open(&mut self, screen: Screen) {
     let mako = self.mako.clone();
     self
@@ -225,16 +234,6 @@ impl Stage {
       })
       .unwrap();
     self.draw();
-  }
-
-  fn press(&mut self, keys: &[&str]) {
-    for key in keys {
-      self
-        .cx
-        .update_window(self.window, |_, window, cx| window.press(key, cx))
-        .unwrap();
-      self.draw();
-    }
   }
 
   /// Moves the pointer, or presses the left button where it is.
@@ -255,6 +254,16 @@ impl Stage {
     }
   }
 
+  fn press(&mut self, keys: &[&str]) {
+    for key in keys {
+      self
+        .cx
+        .update_window(self.window, |_, window, cx| window.press(key, cx))
+        .unwrap();
+      self.draw();
+    }
+  }
+
   fn read<T>(&mut self, read: impl FnOnce(&Mako) -> T) -> T {
     let mako = self.mako.clone();
     self.cx.update(|cx| read(mako.read(cx)))
@@ -269,6 +278,12 @@ impl Stage {
     }));
   }
 
+  /// Saves what the window shows when `MAKO_SCREENSHOTS` names a folder.
+  fn save(&mut self, name: &str) {
+    self.draw();
+    self.capture(name);
+  }
+
   fn send(&mut self, event: gpui_kit::PlatformInput) {
     self
       .cx
@@ -277,31 +292,11 @@ impl Stage {
     self.draw();
   }
 
-  /// Saves what the window shows when `MAKO_SCREENSHOTS` names a folder.
-  fn save(&mut self, name: &str) {
-    self.draw();
-    self.capture(name);
-  }
-
-  /// Saves the last frame as it is, and lets no waiting work go on.
-  fn capture(&mut self, name: &str) {
-    if let Some(folder) = std::env::var_os("MAKO_SCREENSHOTS") {
-      let image = self.cx.capture_screenshot(self.window).unwrap();
-      image.save(PathBuf::from(folder).join(format!("{name}.png"))).unwrap();
-    }
-  }
-
-  fn find(&mut self, id: String) -> Option<ElementSnapshot> {
+  fn shows(&mut self, id: &'static str) -> bool {
     self
       .cx
-      .update_window(self.window, |_, window, _| window.try_find(SharedString::from(id)))
+      .update_window(self.window, |_, window, _| window.try_find(id).is_some())
       .unwrap()
-  }
-
-  fn label(&mut self, id: &str) -> Option<String> {
-    self
-      .find(id.to_owned())
-      .and_then(|element| element.label().map(ToOwned::to_owned))
   }
 
   fn turn_theme(&mut self, mode: Mode) {
@@ -327,24 +322,6 @@ impl Stage {
     }
   }
 
-  /// Draws until the status line under Updates starts with this.
-  fn wait_for_update(&mut self, status: &str) {
-    self.cx.allow_parking();
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-      self.draw();
-      let mako = self.mako.clone();
-      let shown = self
-        .cx
-        .update(|cx| mako.update(cx, |mako, cx| mako.update_status(cx).1));
-      if shown.starts_with(status) {
-        return;
-      }
-      assert!(std::time::Instant::now() < deadline, "{shown:?} is not {status:?}");
-      std::thread::sleep(Duration::from_millis(20));
-    }
-  }
-
   /// Draws until the names of the saved hosts, in order, are these.
   fn wait_for_hosts(&mut self, names: &[&str]) {
     self.cx.allow_parking();
@@ -359,6 +336,24 @@ impl Stage {
         return;
       }
       assert!(std::time::Instant::now() < deadline, "{shown:?} are not {names:?}");
+      std::thread::sleep(Duration::from_millis(20));
+    }
+  }
+
+  /// Draws until the status line under Updates starts with this.
+  fn wait_for_update(&mut self, status: &str) {
+    self.cx.allow_parking();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+      self.draw();
+      let mako = self.mako.clone();
+      let shown = self
+        .cx
+        .update(|cx| mako.update(cx, |mako, cx| mako.update_status(cx).1));
+      if shown.starts_with(status) {
+        return;
+      }
+      assert!(std::time::Instant::now() < deadline, "{shown:?} is not {status:?}");
       std::thread::sleep(Duration::from_millis(20));
     }
   }
@@ -488,11 +483,25 @@ fn hosts() -> Vec<HostState> {
   ]
 }
 
+mod agent_updates;
+mod app_counts;
+
 mod mako {
   use mako_model::Metric::{self, Cpu, Disk, Gpu, Load, Memory, Network};
   use pretty_assertions::assert_eq;
 
   use super::*;
+
+  /// Offers version 99.9.9 on this computer, and returns an updater that replaces `program` with it.
+  #[cfg(target_os = "linux")]
+  fn offer(fault: Fault, program: &std::path::Path) -> (Releases, mako_updater::Updater) {
+    let releases = Releases::start();
+    let notes = "### Added\n\n- A `clock` that\n  runs.\n- More gems.";
+    releases.offer_app("99.9.9", notes, b"the new version\n", fault);
+    std::fs::write(program, "the old version").unwrap();
+    let updater = mako_updater::Updater::custom(releases.manifest(), releases.key(), program);
+    (releases, updater)
+  }
 
   #[test]
   fn it_adds_and_removes_a_host_from_the_servers_screen() {
@@ -518,64 +527,73 @@ mod mako {
     assert!(stage.monitor.settings().hosts().is_empty());
   }
 
-  /// Offers version 99.9.9 on this computer, and returns an updater that replaces `program` with it.
-  #[cfg(target_os = "linux")]
-  fn offer(fault: Fault, program: &std::path::Path) -> (Releases, mako_updater::Updater) {
-    let releases = Releases::start();
-    let notes = "### Added\n\n- A `clock` that\n  runs.\n- More gems.";
-    releases.offer_app("99.9.9", notes, b"the new version\n", fault);
-    std::fs::write(program, "the old version").unwrap();
-    let updater = mako_updater::Updater::custom(releases.manifest(), releases.key(), program);
-    (releases, updater)
-  }
-
-  #[cfg(target_os = "linux")]
   #[test]
-  fn it_finds_downloads_and_installs_an_update() {
-    let folder = tempfile::tempdir().unwrap();
-    let program = folder.path().join("mako.AppImage");
-    let (_releases, updater) = offer(Fault::None, &program);
-    let mut stage = Stage::with_updates(size(px(1360.0), px(1330.0)), hosts(), Updates::with(updater));
-    stage.wait_for_update("Version 99.9.9 is available");
-    stage.click("banner: What’s new");
-    stage.save("update-notes");
-    stage.click("banner: Later");
-    stage.save("update-chip");
-    stage.click("update-chip");
-    stage.press(&["o"]);
-    stage.click("banner: Update now");
-    stage.wait_for_update("Version 99.9.9 is downloaded");
-    stage.save("update-ready");
-    let mako = stage.mako.clone();
-    stage.cx.update(|cx| mako.update(cx, |mako, _| mako.updates.finish()));
-    assert_eq!(std::fs::read_to_string(&program).unwrap(), "the new version\n");
-  }
-
-  #[cfg(target_os = "linux")]
-  #[test]
-  fn it_refuses_an_update_with_a_wrong_signature() {
-    let folder = tempfile::tempdir().unwrap();
-    let program = folder.path().join("mako.AppImage");
-    let (_releases, updater) = offer(Fault::WrongSignature, &program);
-    let mut stage = Stage::with_updates(size(px(1360.0), px(1330.0)), hosts(), Updates::with(updater));
-    stage.wait_for_update("Version 99.9.9 is available");
-    stage.click("banner: Update now");
-    stage.wait_for_update("Mako 99.9.9 was not downloaded");
-    stage.save("update-failed");
-    assert!(stage.read(|mako| mako.error.is_none()));
-    let mako = stage.mako.clone();
-    stage.cx.update(|cx| mako.update(cx, |mako, _| mako.updates.finish()));
-    assert_eq!(std::fs::read_to_string(&program).unwrap(), "the old version");
+  fn it_asks_before_it_trusts_a_new_certificate() {
+    let mut hosts = hosts();
+    hosts[0].apply(&Event::CertificateChanged {
+      known: "710be4".repeat(10) + "19aa",
+      presented: "c3559a".repeat(10) + "0d42",
+    });
+    let mut stage = Stage::new(hosts);
+    stage.press(&["s"]);
+    stage.click("trust-nas-01");
+    assert!(stage.shows("trust-cancel"));
+    stage.save("servers-certificate");
+    stage.change_host(
+      0,
+      &Event::CertificateChanged {
+        known: "710be4".repeat(10) + "19aa",
+        presented: "9f0c21".repeat(10) + "77e0",
+      },
+    );
+    assert!(!stage.shows("trust-cancel"));
+    assert_eq!(stage.read(|mako| mako.hosts.len()), 6);
+    stage.press(&["m"]);
+    stage.save("overview-certificate");
+    stage.click("host-nas-01");
+    stage.save("host-certificate");
+    stage.press(&["s"]);
+    stage.click("trust-nas-01");
+    assert!(stage.shows("trust-cancel"));
+    stage.click("trust-nas-01");
+    assert!(!stage.shows("trust-cancel"));
   }
 
   #[test]
-  fn it_says_once_that_a_new_version_runs() {
-    let folder = tempfile::tempdir().unwrap();
-    let is_updated = || Updates::new(Some(folder.path())).is_updated();
-    assert!(!is_updated());
-    std::fs::write(folder.path().join("version"), "0.0.1").unwrap();
-    assert!(is_updated());
-    assert!(!is_updated());
+  fn it_draws_every_screen_in_both_modes() {
+    let mut stage = Stage::new(hosts());
+    for (mode, name) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
+      stage.press(&["o"]);
+      stage.click(if mode == Mode::Dark {
+        "Mode: Dark"
+      } else {
+        "Mode: Light"
+      });
+      assert_eq!(stage.monitor.settings().mode(), mode);
+      stage.save(&format!("{name}-options"));
+      for (key, screen) in [("m", "overview"), ("s", "servers"), ("?", "help")] {
+        stage.press(&[key]);
+        stage.save(&format!("{name}-{screen}"));
+      }
+      for host in ["nas-01", "workstation", "laptop"] {
+        stage.press(&["m"]);
+        stage.click(format!("host-{host}"));
+        assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Host(host.into()));
+        stage.save(&format!("{name}-{host}"));
+      }
+    }
+    stage.press(&["m"]);
+    stage.click("sort-CPU");
+    stage
+      .cx
+      .update_window(stage.window, |_, window, cx| window.hover("chart-CPU", cx))
+      .unwrap();
+    stage.save("overview-hover");
+    stage.click("GPU");
+    stage.click("more-hosts");
+    stage.save("overview-gpu");
+    stage.click("Network");
+    stage.save("overview-network");
   }
 
   #[test]
@@ -644,146 +662,26 @@ mod mako {
     assert_eq!(wide - narrow, px(1040.0));
   }
 
+  #[cfg(target_os = "linux")]
   #[test]
-  fn it_draws_every_screen_in_both_modes() {
-    let mut stage = Stage::new(hosts());
-    for (mode, name) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
-      stage.press(&["o"]);
-      stage.click(if mode == Mode::Dark {
-        "Mode: Dark"
-      } else {
-        "Mode: Light"
-      });
-      assert_eq!(stage.monitor.settings().mode(), mode);
-      stage.save(&format!("{name}-options"));
-      for (key, screen) in [("m", "overview"), ("s", "servers"), ("?", "help")] {
-        stage.press(&[key]);
-        stage.save(&format!("{name}-{screen}"));
-      }
-      for host in ["nas-01", "workstation", "laptop"] {
-        stage.press(&["m"]);
-        stage.click(format!("host-{host}"));
-        assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Host(host.into()));
-        stage.save(&format!("{name}-{host}"));
-      }
-    }
-    stage.press(&["m"]);
-    stage.click("sort-CPU");
-    stage
-      .cx
-      .update_window(stage.window, |_, window, cx| window.hover("chart-CPU", cx))
-      .unwrap();
-    stage.save("overview-hover");
-    stage.click("GPU");
-    stage.click("more-hosts");
-    stage.save("overview-gpu");
-    stage.click("Network");
-    stage.save("overview-network");
-  }
-
-  #[test]
-  fn it_splits_merges_and_reorders_graphs_by_dragging_tabs() {
-    let mut stage = Stage::with_size(1360.0, 2400.0, hosts());
-    let rows = |stage: &Stage| stage.monitor.settings().overview().rows().to_vec();
-    stage.drag("GPU", "Right: CPU", "drag-split");
-    assert_eq!(rows(&stage), [vec![vec![Cpu, Memory, Disk, Network, Load], vec![Gpu]]]);
-    stage.drag("Memory", "Left: CPU", "");
-    stage.drag("Network", "Below: GPU", "drag-full");
-    stage.save("overview-split");
-    assert_eq!(
-      rows(&stage),
-      [
-        vec![vec![Memory], vec![Cpu, Disk, Load], vec![Gpu]],
-        vec![vec![Network]]
-      ]
-    );
-    stage.drag("Disk", "Right: GPU", "");
-    assert_eq!(rows(&stage)[0].len(), 3);
-    stage.drag("Network", "Disk", "drag-merge");
-    assert_eq!(
-      rows(&stage),
-      [vec![vec![Memory], vec![Cpu, Disk, Network, Load], vec![Gpu]]]
-    );
-    stage.click("CPU");
-    assert_eq!(rows(&stage)[0].len(), 3);
+  fn it_finds_downloads_and_installs_an_update() {
+    let folder = tempfile::tempdir().unwrap();
+    let program = folder.path().join("mako.AppImage");
+    let (_releases, updater) = offer(Fault::None, &program);
+    let mut stage = Stage::with_updates(size(px(1360.0), px(1330.0)), hosts(), Updates::with(updater));
+    stage.wait_for_update("Version 99.9.9 is available");
+    stage.click("banner: What’s new");
+    stage.save("update-notes");
+    stage.click("banner: Later");
+    stage.save("update-chip");
+    stage.click("update-chip");
     stage.press(&["o"]);
-    stage.click("reset-layout");
-    assert_eq!(rows(&stage), [vec![Metric::ALL.to_vec()]]);
-  }
-
-  #[test]
-  fn it_stacks_graphs_that_do_not_fit_a_narrow_window() {
-    let mut stage = Stage::with_size(800.0, 1330.0, hosts());
-    stage.drag("GPU", "Right: CPU", "");
-    stage.drag("Load", "Right: GPU", "");
-    stage.save("overview-narrow");
-    let [cpu, gpu, load] = ["chart-CPU", "chart-GPU", "chart-Load"].map(|id| stage.center(id.into()));
-    assert!(cpu.x < gpu.x && load.y > cpu.y + px(240.0) && load.y > gpu.y + px(240.0));
-  }
-
-  #[test]
-  fn it_shows_more_of_a_host_on_request() {
-    let mut stage = Stage::with_size(1360.0, 2400.0, hosts());
-    stage.click("host-nas-01");
-    for id in [
-      "CPU graph: Busiest core",
-      "reset-totals",
-      "next-interface",
-      "CPU of: One core",
-      "Memory as: Share",
-    ] {
-      stage.click(id);
-    }
-    stage.click(gpui_kit::ElementId::from(("app", 0_usize)));
-    stage.save("host-details");
-    stage.click("List: Containers");
-    stage.click(gpui_kit::ElementId::from(("app", 0_usize)));
-    stage.click(gpui_kit::ElementId::from(("core", 3_usize)));
-    stage.save("host-containers");
-    stage.press(&["o"]);
-    for id in [
-      "Network rates in: Bits",
-      "Network scale: Fixed",
-      "Disk I/O scale: Fixed",
-    ] {
-      stage.click(id);
-    }
-    stage.save("options-host");
-  }
-
-  #[test]
-  fn it_opens_each_host_with_the_panels_it_had() {
-    const CPU: &str = "CPU graph: Total";
-    const NETWORK: &str = "next-interface";
-    const TASKS: &str = "CPU of: Host";
-    let mut stage = Stage::with_size(1360.0, 2400.0, hosts());
-    for name in ["nas-01", "workstation"] {
-      let host = Host::new(name, "127.0.0.1:1", SourceType::Ssh).unwrap();
-      stage.monitor.add_host(host, "").unwrap();
-    }
-    let shown = |stage: &mut Stage| [CPU, NETWORK, TASKS].map(|id| stage.shows(id));
-    let visit = |stage: &mut Stage, name: &str| {
-      stage.press(&["m"]);
-      stage.click(format!("host-{name}"));
-      shown(stage)
-    };
-    assert_eq!(visit(&mut stage, "nas-01"), [true; 3]);
-    stage.click(gpui_kit::ElementId::from(("panel", 0_usize)));
-    stage.press(&["6", "p", "P"]);
-    assert_eq!(shown(&mut stage), [false, true, false]);
-    assert_eq!(visit(&mut stage, "workstation"), [true; 3]);
-    assert_eq!(visit(&mut stage, "nas-01"), [false, true, false]);
-    stage.save("host-panels");
-    stage.press(&["f", "escape"]);
-    assert_eq!(visit(&mut stage, "nas-01"), [false, true, true]);
-    stage.press(&["2", "3", "4", "5", "6"]);
-    assert_eq!(visit(&mut stage, "nas-01"), [false; 3]);
-    let path = stage.folder.path().join("config.toml");
-    std::fs::remove_file(&path).unwrap();
-    std::fs::create_dir(&path).unwrap();
-    stage.press(&["1"]);
-    assert_eq!(shown(&mut stage), [true, false, false]);
-    assert_eq!(visit(&mut stage, "nas-01"), [false; 3]);
+    stage.click("banner: Update now");
+    stage.wait_for_update("Version 99.9.9 is downloaded");
+    stage.save("update-ready");
+    let mako = stage.mako.clone();
+    stage.cx.update(|cx| mako.update(cx, |mako, _| mako.updates.finish()));
+    assert_eq!(std::fs::read_to_string(&program).unwrap(), "the new version\n");
   }
 
   #[test]
@@ -845,69 +743,6 @@ mod mako {
   }
 
   #[test]
-  fn it_says_why_it_stopped_talking_to_a_host() {
-    let stopped = |name: &str, address: &str, stop, reason: &str| {
-      let host = Host::new(name, address, SourceType::TrueNas).unwrap();
-      let mut state = HostState::new(host.with_description("Offsite copy.".into()), None, Vec::new());
-      state.apply(&Event::Disconnected {
-        reason: reason.into(),
-        stop: Some(stop),
-      });
-      state
-    };
-    let hosts = || {
-      vec![
-        stopped("nas-03", "https://nas-03.lan", Stop::KeyOwner, "no owner"),
-        stopped("old-nas", "http://old-nas.lan", Stop::PlainHttp, "http"),
-        stopped("attic", "attic.lan", Stop::Other, "TrueNAS refused this key."),
-      ]
-    };
-    let mut narrow = Stage::with_size(560.0, 1330.0, hosts());
-    narrow.press(&["s"]);
-    narrow.save("servers-stopped-narrow");
-    let mut stage = Stage::new(hosts());
-    stage.save("overview-stopped");
-    stage.press(&["s"]);
-    stage.save("servers-stopped");
-    stage.click("fix-nas-03");
-    assert!(stage.shows("save-host"));
-    stage.open(Screen::Host("nas-03".into()));
-    stage.save("host-stopped");
-  }
-
-  #[test]
-  fn it_asks_before_it_trusts_a_new_certificate() {
-    let mut hosts = hosts();
-    hosts[0].apply(&Event::CertificateChanged {
-      known: "710be4".repeat(10) + "19aa",
-      presented: "c3559a".repeat(10) + "0d42",
-    });
-    let mut stage = Stage::new(hosts);
-    stage.press(&["s"]);
-    stage.click("trust-nas-01");
-    assert!(stage.shows("trust-cancel"));
-    stage.save("servers-certificate");
-    stage.change_host(
-      0,
-      &Event::CertificateChanged {
-        known: "710be4".repeat(10) + "19aa",
-        presented: "9f0c21".repeat(10) + "77e0",
-      },
-    );
-    assert!(!stage.shows("trust-cancel"));
-    assert_eq!(stage.read(|mako| mako.hosts.len()), 6);
-    stage.press(&["m"]);
-    stage.save("overview-certificate");
-    stage.click("host-nas-01");
-    stage.save("host-certificate");
-    stage.press(&["s"]);
-    stage.click("trust-nas-01");
-    assert!(stage.shows("trust-cancel"));
-    stage.click("trust-nas-01");
-    assert!(!stage.shows("trust-cancel"));
-  }
-
-  #[test]
   fn it_obeys_the_keys_that_help_lists() {
     let mut stage = Stage::new(hosts());
     let mut screen_after = |key: &str| {
@@ -951,4 +786,170 @@ mod mako {
     stage.press(&["-"]);
     assert_eq!(stage.monitor.settings().redraw(), mako_config::Redraw::One);
   }
+
+  #[test]
+  fn it_opens_each_host_with_the_panels_it_had() {
+    const CPU: &str = "CPU graph: Total";
+    const NETWORK: &str = "next-interface";
+    const TASKS: &str = "CPU of: Host";
+    let mut stage = Stage::with_size(1360.0, 2400.0, hosts());
+    for name in ["nas-01", "workstation"] {
+      let host = Host::new(name, "127.0.0.1:1", SourceType::Ssh).unwrap();
+      stage.monitor.add_host(host, "").unwrap();
+    }
+    let shown = |stage: &mut Stage| [CPU, NETWORK, TASKS].map(|id| stage.shows(id));
+    let visit = |stage: &mut Stage, name: &str| {
+      stage.press(&["m"]);
+      stage.click(format!("host-{name}"));
+      shown(stage)
+    };
+    assert_eq!(visit(&mut stage, "nas-01"), [true; 3]);
+    stage.click(gpui_kit::ElementId::from(("panel", 0_usize)));
+    stage.press(&["6", "p", "P"]);
+    assert_eq!(shown(&mut stage), [false, true, false]);
+    assert_eq!(visit(&mut stage, "workstation"), [true; 3]);
+    assert_eq!(visit(&mut stage, "nas-01"), [false, true, false]);
+    stage.save("host-panels");
+    stage.press(&["f", "escape"]);
+    assert_eq!(visit(&mut stage, "nas-01"), [false, true, true]);
+    stage.press(&["2", "3", "4", "5", "6"]);
+    assert_eq!(visit(&mut stage, "nas-01"), [false; 3]);
+    let path = stage.folder.path().join("config.toml");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    stage.press(&["1"]);
+    assert_eq!(shown(&mut stage), [true, false, false]);
+    assert_eq!(visit(&mut stage, "nas-01"), [false; 3]);
+  }
+
+  #[cfg(target_os = "linux")]
+  #[test]
+  fn it_refuses_an_update_with_a_wrong_signature() {
+    let folder = tempfile::tempdir().unwrap();
+    let program = folder.path().join("mako.AppImage");
+    let (_releases, updater) = offer(Fault::WrongSignature, &program);
+    let mut stage = Stage::with_updates(size(px(1360.0), px(1330.0)), hosts(), Updates::with(updater));
+    stage.wait_for_update("Version 99.9.9 is available");
+    stage.click("banner: Update now");
+    stage.wait_for_update("Mako 99.9.9 was not downloaded");
+    stage.save("update-failed");
+    assert!(stage.read(|mako| mako.error.is_none()));
+    let mako = stage.mako.clone();
+    stage.cx.update(|cx| mako.update(cx, |mako, _| mako.updates.finish()));
+    assert_eq!(std::fs::read_to_string(&program).unwrap(), "the old version");
+  }
+
+  #[test]
+  fn it_says_once_that_a_new_version_runs() {
+    let folder = tempfile::tempdir().unwrap();
+    let is_updated = || Updates::new(Some(folder.path())).is_updated();
+    assert!(!is_updated());
+    std::fs::write(folder.path().join("version"), "0.0.1").unwrap();
+    assert!(is_updated());
+    assert!(!is_updated());
+  }
+
+  #[test]
+  fn it_says_why_it_stopped_talking_to_a_host() {
+    let stopped = |name: &str, address: &str, stop, reason: &str| {
+      let host = Host::new(name, address, SourceType::TrueNas).unwrap();
+      let mut state = HostState::new(host.with_description("Offsite copy.".into()), None, Vec::new());
+      state.apply(&Event::Disconnected {
+        reason: reason.into(),
+        stop: Some(stop),
+      });
+      state
+    };
+    let hosts = || {
+      vec![
+        stopped("nas-03", "https://nas-03.lan", Stop::KeyOwner, "no owner"),
+        stopped("old-nas", "http://old-nas.lan", Stop::PlainHttp, "http"),
+        stopped("attic", "attic.lan", Stop::Other, "TrueNAS refused this key."),
+      ]
+    };
+    let mut narrow = Stage::with_size(560.0, 1330.0, hosts());
+    narrow.press(&["s"]);
+    narrow.save("servers-stopped-narrow");
+    let mut stage = Stage::new(hosts());
+    stage.save("overview-stopped");
+    stage.press(&["s"]);
+    stage.save("servers-stopped");
+    stage.click("fix-nas-03");
+    assert!(stage.shows("save-host"));
+    stage.open(Screen::Host("nas-03".into()));
+    stage.save("host-stopped");
+  }
+
+  #[test]
+  fn it_shows_more_of_a_host_on_request() {
+    let mut stage = Stage::with_size(1360.0, 2400.0, hosts());
+    stage.click("host-nas-01");
+    for id in [
+      "CPU graph: Busiest core",
+      "reset-totals",
+      "next-interface",
+      "CPU of: One core",
+      "Memory as: Share",
+    ] {
+      stage.click(id);
+    }
+    stage.click(gpui_kit::ElementId::from(("app", 0_usize)));
+    stage.save("host-details");
+    stage.click("List: Containers");
+    stage.click(gpui_kit::ElementId::from(("app", 0_usize)));
+    stage.click(gpui_kit::ElementId::from(("core", 3_usize)));
+    stage.save("host-containers");
+    stage.press(&["o"]);
+    for id in [
+      "Network rates in: Bits",
+      "Network scale: Fixed",
+      "Disk I/O scale: Fixed",
+    ] {
+      stage.click(id);
+    }
+    stage.save("options-host");
+  }
+
+  #[test]
+  fn it_splits_merges_and_reorders_graphs_by_dragging_tabs() {
+    let mut stage = Stage::with_size(1360.0, 2400.0, hosts());
+    let rows = |stage: &Stage| stage.monitor.settings().overview().rows().to_vec();
+    stage.drag("GPU", "Right: CPU", "drag-split");
+    assert_eq!(rows(&stage), [vec![vec![Cpu, Memory, Disk, Network, Load], vec![Gpu]]]);
+    stage.drag("Memory", "Left: CPU", "");
+    stage.drag("Network", "Below: GPU", "drag-full");
+    stage.save("overview-split");
+    assert_eq!(
+      rows(&stage),
+      [
+        vec![vec![Memory], vec![Cpu, Disk, Load], vec![Gpu]],
+        vec![vec![Network]]
+      ]
+    );
+    stage.drag("Disk", "Right: GPU", "");
+    assert_eq!(rows(&stage)[0].len(), 3);
+    stage.drag("Network", "Disk", "drag-merge");
+    assert_eq!(
+      rows(&stage),
+      [vec![vec![Memory], vec![Cpu, Disk, Network, Load], vec![Gpu]]]
+    );
+    stage.click("CPU");
+    assert_eq!(rows(&stage)[0].len(), 3);
+    stage.press(&["o"]);
+    stage.click("reset-layout");
+    assert_eq!(rows(&stage), [vec![Metric::ALL.to_vec()]]);
+  }
+
+  #[test]
+  fn it_stacks_graphs_that_do_not_fit_a_narrow_window() {
+    let mut stage = Stage::with_size(800.0, 1330.0, hosts());
+    stage.drag("GPU", "Right: CPU", "");
+    stage.drag("Load", "Right: GPU", "");
+    stage.save("overview-narrow");
+    let [cpu, gpu, load] = ["chart-CPU", "chart-GPU", "chart-Load"].map(|id| stage.center(id.into()));
+    assert!(cpu.x < gpu.x && load.y > cpu.y + px(240.0) && load.y > gpu.y + px(240.0));
+  }
 }
+
+mod newest;
+mod sign_in;

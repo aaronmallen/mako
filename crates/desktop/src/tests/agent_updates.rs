@@ -9,13 +9,13 @@ use tokio::{runtime::Runtime, sync::mpsc};
 
 use super::*;
 
-const LEGACY: &str = "26.12.1";
-const OLD: &str = "26.12.2";
-const NEW: &str = "26.12.3";
 const ACCEPTED: Option<UpdateOrders> = Some(UpdateOrders::Accepted);
+const LEGACY: &str = "26.12.1";
 const LONG_REASON: &str = "The new version did not start. mako-agent 26.12.3 exited with status 127: error while \
   loading shared libraries: libssl.so.3: cannot open shared object file: No such file or directory. The agent ran the \
   new file once with --version, waited 10 seconds for an answer, removed the new file and kept 26.12.2 in place.";
+const NEW: &str = "26.12.3";
+const OLD: &str = "26.12.2";
 
 /// Mako with hosts that connect to real test agents.
 struct Lab {
@@ -127,6 +127,19 @@ impl Stage {
   }
 }
 
+impl Stage {
+  fn know(&mut self, newest: Option<&str>) {
+    let mako = self.mako.clone();
+    self.cx.update(|cx| {
+      mako.update(cx, |mako, cx| {
+        mako.updates.set_newest(newest);
+        cx.notify();
+      });
+    });
+    self.draw();
+  }
+}
+
 /// A host whose agent greeted Mako, with what it said since then.
 fn agent(name: &str, version: &str, orders: Option<UpdateOrders>, events: &[Event]) -> HostState {
   let mut state = host(name, SourceType::Agent, Gem::Green, 24.0, &Snapshot::default());
@@ -200,17 +213,134 @@ fn stage(width: f32, hosts: Vec<HostState>) -> Stage {
   stage
 }
 
-impl Stage {
-  fn know(&mut self, newest: Option<&str>) {
-    let mako = self.mako.clone();
-    self.cx.update(|cx| {
-      mako.update(cx, |mako, cx| {
-        mako.updates.set_newest(newest);
-        cx.notify();
-      });
-    });
-    self.draw();
+#[test]
+fn it_keeps_the_mark_beside_a_long_name() {
+  let name = "render-farm-node-with-a-very-long-name-01";
+  let mut stage = stage(560.0, vec![agent(name, OLD, ACCEPTED, &[])]);
+  stage.open(Screen::Overview);
+  let row = stage.find(format!("host-{name}")).unwrap();
+  let mark = stage.find(format!("mark-{name}")).unwrap();
+  assert!(mark.bounds().right() < px(24.0 + 281.0), "{:?}", mark.bounds());
+  assert!(mark.bounds().size.width >= px(18.0));
+  assert!(row.bounds().contains(&mark.bounds().center()));
+  stage.press(&["down"]);
+  stage.save("agents-overview-narrow");
+}
+
+#[test]
+fn it_marks_no_agent_while_mako_knows_no_newest_version() {
+  let mut stage = stage(1360.0, samples());
+  stage.know(None);
+  for name in ["behind", "legacy", "no-key", "current", "offline"] {
+    assert_eq!((stage.words(name), stage.offers(name)), (None, None), "{name}");
   }
+  assert_eq!(stage.words("off").unwrap(), "Updates are off on this host");
+  for name in ["installing", "restarting", "failed"] {
+    assert!(stage.words(name).is_some() && stage.offers(name).is_some(), "{name}");
+  }
+}
+
+#[test]
+fn it_marks_the_hosts_on_overview() {
+  let mut stage = stage(1360.0, samples());
+  stage.press(&["1"]);
+  let expected = [
+    ("behind", Some(""), NEW),
+    ("legacy", Some(""), NEW),
+    ("no-key", Some(""), NEW),
+    ("installing", Some("…"), "updating…"),
+    ("restarting", Some("…"), "restarting…"),
+    ("failed", Some("!"), "update failed"),
+    ("failed-long", Some("!"), "update failed"),
+    ("not-back", Some("!"), "not back"),
+    ("nothing-newer", Some(""), NEW),
+    ("own-failed", Some("!"), "own update failed"),
+    ("off", None, ""),
+    ("off-current", None, ""),
+    ("refused", None, ""),
+    ("current", None, ""),
+    ("offline", None, ""),
+    ("never-reached", None, ""),
+    ("nas", None, ""),
+  ];
+  stage.open(Screen::Overview);
+  // All but the four that are away: "not-back", "refused", "offline" and "never-reached".
+  assert_eq!(stage.label("hosts-up").unwrap(), "13 of 17 hosts up");
+  for (name, sign, _) in expected {
+    assert_eq!(stage.label(&format!("mark-{name}")).as_deref(), sign, "{name}");
+  }
+  let failed = "Open failed, Agent update failed. The download stopped. Version 26.12.2 still runs.";
+  assert_eq!(stage.label("host-failed").unwrap(), failed);
+  assert_eq!(stage.label("host-off").unwrap(), "Open off");
+  stage.turn_theme(Mode::Dark);
+  stage.save("agents-overview-dark");
+  // The selected row has the keyboard, and its mark says more.
+  for (name, sign, words) in expected {
+    stage.press(&["down"]);
+    let words = sign.map(|_| words);
+    assert_eq!(stage.label(&format!("mark-{name}")).as_deref(), words, "{name}");
+    assert_eq!(
+      stage.find(format!("host-{name}")).unwrap().focused(),
+      Some(true),
+      "{name}"
+    );
+    if name == "failed" {
+      stage.turn_theme(Mode::Light);
+      stage.save("agents-overview-light");
+    }
+  }
+  stage.press(&["shift-tab"]);
+  assert_eq!(
+    stage
+      .read(|mako| mako.overview.selected().map(ToOwned::to_owned))
+      .unwrap(),
+    "never-reached"
+  );
+  stage.press(&["enter"]);
+  assert_eq!(
+    stage.read(|mako| mako.screen.clone()),
+    Screen::Host("never-reached".into())
+  );
+  stage.open(Screen::Overview);
+  stage.click("host-failed");
+  assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Host("failed".into()));
+}
+
+#[test]
+fn it_offers_to_try_again_when_an_agent_does_not_answer() {
+  let mut lab = Lab::new(&["box"]);
+  lab.stage.order("box");
+  lab.until_ordered(&[1]);
+  lab.agents[0].leave();
+  lab.until_says("box", "No answer about the update. The connection broke");
+  // Nothing can take an order now.
+  assert_eq!(lab.stage.offers("box"), None);
+  lab.agents[0].script().is_away = false;
+  lab.stage.wait("no way to try again", |stage| {
+    stage.cx.advance_clock(Duration::from_millis(500));
+    stage.draw();
+    stage.offers("box").as_deref() == Some("Try the agent update on box again")
+  });
+  lab.stage.order("box");
+  lab.until_ordered(&[2]);
+}
+
+#[test]
+fn it_opens_a_long_reason_in_place() {
+  let mut stage = stage(1360.0, samples());
+  assert!(!stage.shows("servers: reason failed"));
+  let height = |stage: &mut Stage| {
+    let words = stage.find("servers: agent failed-long".into()).unwrap();
+    words.bounds().size.height
+  };
+  let short = height(&mut stage);
+  stage.click("servers: reason failed-long");
+  assert!(height(&mut stage) > short + px(20.0));
+  let toggle = stage.find("servers: reason failed-long".into()).unwrap();
+  assert_eq!(toggle.expanded(), Some(true));
+  stage.save("agents-reason");
+  stage.click("servers: reason failed-long");
+  assert_eq!(height(&mut stage), short);
 }
 
 #[test]
@@ -320,16 +450,93 @@ fn it_says_how_each_agent_does() {
 }
 
 #[test]
-fn it_marks_no_agent_while_mako_knows_no_newest_version() {
-  let mut stage = stage(1360.0, samples());
-  stage.know(None);
-  for name in ["behind", "legacy", "no-key", "current", "offline"] {
-    assert_eq!((stage.words(name), stage.offers(name)), (None, None), "{name}");
+fn it_says_how_the_agent_does_on_the_page_of_its_host() {
+  let hosts = samples();
+  let names: Vec<String> = hosts.iter().map(|host| host.host().name().clone()).collect();
+  let mut stage = stage(1360.0, hosts);
+  for name in names {
+    stage.open(Screen::Servers);
+    let expected = (stage.words(&name), stage.offers(&name));
+    stage.open(Screen::Host(name.clone()));
+    let words = stage.label(&format!("host: agent {name}"));
+    assert_eq!(
+      (words, stage.label(&format!("host: update {name}"))),
+      expected,
+      "{name}"
+    );
+    let absence = stage.label("absence");
+    match name.as_str() {
+      "restarting" => assert_eq!(
+        absence.unwrap(),
+        "The agent is restarting. Readings come back in a few seconds. The history it kept stays."
+      ),
+      "not-back" | "offline" => assert!(absence.unwrap().starts_with("This host is offline. Last seen at ")),
+      "refused" => assert_eq!(absence.unwrap(), "This host is offline. "),
+      "never-reached" => assert!(
+        absence
+          .unwrap()
+          .starts_with("Waiting for this host. Mako has not heard")
+      ),
+      _ => assert_eq!(absence, None, "{name}"),
+    }
+    if matches!(
+      name.as_str(),
+      "failed-long" | "restarting" | "not-back" | "off" | "behind" | "refused"
+    ) {
+      stage.save(&format!("agent-page-{name}"));
+    }
   }
-  assert_eq!(stage.words("off").unwrap(), "Updates are off on this host");
-  for name in ["installing", "restarting", "failed"] {
-    assert!(stage.words(name).is_some() && stage.offers(name).is_some(), "{name}");
+}
+
+#[test]
+fn it_says_that_an_updated_agent_has_no_reading_yet() {
+  let installing = [said(UpdateState::Installing, 1), gone("closed")];
+  let back = |version: &str| {
+    let mut state = agent("box", OLD, ACCEPTED, &installing);
+    state.apply(&Event::Agent {
+      order: mpsc::unbounded_channel().0,
+      orders: ACCEPTED,
+      version: version.into(),
+    });
+    state.apply(&Event::Connected(format!("agent {version}")));
+    state
+  };
+  for (version, title) in [(NEW, "Updated to 26.12.3"), (OLD, "Waiting for its first reading")] {
+    let mut stage = stage(1360.0, vec![back(version)]);
+    stage.open(Screen::Host("box".into()));
+    let words = format!("{title}. The agent is back. Waiting for its first reading.");
+    assert_eq!(stage.label("absence").unwrap(), words);
   }
+}
+
+#[test]
+fn it_shows_each_state_between_two_slow_redraws() {
+  let mut lab = Lab::new(&["box"]);
+  let mako = lab.stage.mako.clone();
+  lab
+    .stage
+    .cx
+    .update_window(lab.stage.window, |_, window, cx| {
+      mako.update(cx, |mako, cx| {
+        mako.paused = false;
+        mako.change_settings(|settings| settings.with_redraw(Redraw::Ten), window, cx);
+      });
+    })
+    .unwrap();
+  lab.agents[0].say(1, UpdateState::Installing);
+  let monitor = lab.stage.monitor.clone();
+  lab.stage.wait("no state", |_| {
+    monitor.hosts()[0]
+      .agent()
+      .as_ref()
+      .is_some_and(mako_monitor::Agent::is_updating)
+  });
+  lab.stage.cx.advance_clock(Duration::from_secs(1));
+  lab.stage.draw();
+  assert_eq!(
+    lab.stage.words("box").as_deref(),
+    Some("The agent is installing the update…")
+  );
 }
 
 #[test]
@@ -346,21 +553,17 @@ fn it_shows_the_button_under_the_words_in_a_narrow_window() {
 }
 
 #[test]
-fn it_opens_a_long_reason_in_place() {
-  let mut stage = stage(1360.0, samples());
-  assert!(!stage.shows("servers: reason failed"));
-  let height = |stage: &mut Stage| {
-    let words = stage.find("servers: agent failed-long".into()).unwrap();
-    words.bounds().size.height
-  };
-  let short = height(&mut stage);
-  stage.click("servers: reason failed-long");
-  assert!(height(&mut stage) > short + px(20.0));
-  let toggle = stage.find("servers: reason failed-long".into()).unwrap();
-  assert_eq!(toggle.expanded(), Some(true));
-  stage.save("agents-reason");
-  stage.click("servers: reason failed-long");
-  assert_eq!(height(&mut stage), short);
+fn it_shows_the_page_of_a_host_in_a_narrow_window() {
+  let mut stage = stage(560.0, samples());
+  stage.turn_theme(Mode::Dark);
+  for name in ["failed-long", "behind"] {
+    stage.open(Screen::Host(name.into()));
+    let button = stage.find(format!("host: update {name}")).unwrap();
+    assert!(button.bounds().right() < px(560.0 - 24.0));
+    stage.save(&format!("agent-page-narrow-{name}"));
+  }
+  stage.open(Screen::Options);
+  stage.save("agent-options-narrow");
 }
 
 #[test]
@@ -405,214 +608,6 @@ fn it_updates_an_agent_from_the_keyboard_while_mako_is_paused() {
   // The keys of Mako work again now that the button is gone.
   lab.stage.press(&["o"]);
   assert_eq!(lab.stage.read(|mako| mako.screen.clone()), Screen::Options);
-}
-
-#[test]
-fn it_offers_to_try_again_when_an_agent_does_not_answer() {
-  let mut lab = Lab::new(&["box"]);
-  lab.stage.order("box");
-  lab.until_ordered(&[1]);
-  lab.agents[0].leave();
-  lab.until_says("box", "No answer about the update. The connection broke");
-  // Nothing can take an order now.
-  assert_eq!(lab.stage.offers("box"), None);
-  lab.agents[0].script().is_away = false;
-  lab.stage.wait("no way to try again", |stage| {
-    stage.cx.advance_clock(Duration::from_millis(500));
-    stage.draw();
-    stage.offers("box").as_deref() == Some("Try the agent update on box again")
-  });
-  lab.stage.order("box");
-  lab.until_ordered(&[2]);
-}
-
-#[test]
-fn it_shows_each_state_between_two_slow_redraws() {
-  let mut lab = Lab::new(&["box"]);
-  let mako = lab.stage.mako.clone();
-  lab
-    .stage
-    .cx
-    .update_window(lab.stage.window, |_, window, cx| {
-      mako.update(cx, |mako, cx| {
-        mako.paused = false;
-        mako.change_settings(|settings| settings.with_redraw(Redraw::Ten), window, cx);
-      });
-    })
-    .unwrap();
-  lab.agents[0].say(1, UpdateState::Installing);
-  let monitor = lab.stage.monitor.clone();
-  lab.stage.wait("no state", |_| {
-    monitor.hosts()[0]
-      .agent()
-      .as_ref()
-      .is_some_and(mako_monitor::Agent::is_updating)
-  });
-  lab.stage.cx.advance_clock(Duration::from_secs(1));
-  lab.stage.draw();
-  assert_eq!(
-    lab.stage.words("box").as_deref(),
-    Some("The agent is installing the update…")
-  );
-}
-
-#[test]
-fn it_updates_two_hosts_at_once_and_keeps_them_apart() {
-  let mut lab = Lab::new(&["one", "two", "three"]);
-  lab.stage.order("one");
-  lab.stage.order("two");
-  lab.until_ordered(&[1, 1, 0]);
-  lab.agents[0].say(1, UpdateState::Installing);
-  lab.until_says("one", "The agent is installing");
-  assert_eq!(lab.stage.words("two").unwrap(), "Asking the agent to update…");
-  lab.stage.click("down-one");
-  lab.stage.wait_for_hosts(&["two", "one", "three"]);
-  assert!(lab.stage.words("one").unwrap().starts_with("The agent is installing"));
-  // Another address is another agent.
-  let host = Host::new("one", "127.0.0.1:1", SourceType::Agent).unwrap();
-  lab.stage.monitor.edit_host("one", host, "").unwrap();
-  lab.stage.refresh();
-  assert_eq!((lab.stage.words("one"), lab.stage.offers("one")), (None, None));
-  lab.stage.click("remove-two");
-  assert!(lab.stage.shows("servers: note two"));
-  lab.stage.save("agent-remove");
-  lab.stage.click("remove-two");
-  lab.stage.wait_for_hosts(&["one", "three"]);
-  assert!(lab.stage.words("three").unwrap().starts_with("Agent update:"));
-  assert_eq!(lab.orders(), [1, 1, 0]);
-}
-
-#[test]
-fn it_marks_the_hosts_on_overview() {
-  let mut stage = stage(1360.0, samples());
-  stage.press(&["1"]);
-  let expected = [
-    ("behind", Some(""), NEW),
-    ("legacy", Some(""), NEW),
-    ("no-key", Some(""), NEW),
-    ("installing", Some("…"), "updating…"),
-    ("restarting", Some("…"), "restarting…"),
-    ("failed", Some("!"), "update failed"),
-    ("failed-long", Some("!"), "update failed"),
-    ("not-back", Some("!"), "not back"),
-    ("nothing-newer", Some(""), NEW),
-    ("own-failed", Some("!"), "own update failed"),
-    ("off", None, ""),
-    ("off-current", None, ""),
-    ("refused", None, ""),
-    ("current", None, ""),
-    ("offline", None, ""),
-    ("never-reached", None, ""),
-    ("nas", None, ""),
-  ];
-  stage.open(Screen::Overview);
-  // All but the four that are away: "not-back", "refused", "offline" and "never-reached".
-  assert_eq!(stage.label("hosts-up").unwrap(), "13 of 17 hosts up");
-  for (name, sign, _) in expected {
-    assert_eq!(stage.label(&format!("mark-{name}")).as_deref(), sign, "{name}");
-  }
-  let failed = "Open failed, Agent update failed. The download stopped. Version 26.12.2 still runs.";
-  assert_eq!(stage.label("host-failed").unwrap(), failed);
-  assert_eq!(stage.label("host-off").unwrap(), "Open off");
-  stage.turn_theme(Mode::Dark);
-  stage.save("agents-overview-dark");
-  // The selected row has the keyboard, and its mark says more.
-  for (name, sign, words) in expected {
-    stage.press(&["down"]);
-    let words = sign.map(|_| words);
-    assert_eq!(stage.label(&format!("mark-{name}")).as_deref(), words, "{name}");
-    assert_eq!(
-      stage.find(format!("host-{name}")).unwrap().focused(),
-      Some(true),
-      "{name}"
-    );
-    if name == "failed" {
-      stage.turn_theme(Mode::Light);
-      stage.save("agents-overview-light");
-    }
-  }
-  stage.press(&["shift-tab"]);
-  assert_eq!(
-    stage
-      .read(|mako| mako.overview.selected().map(ToOwned::to_owned))
-      .unwrap(),
-    "never-reached"
-  );
-  stage.press(&["enter"]);
-  assert_eq!(
-    stage.read(|mako| mako.screen.clone()),
-    Screen::Host("never-reached".into())
-  );
-  stage.open(Screen::Overview);
-  stage.click("host-failed");
-  assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Host("failed".into()));
-}
-
-#[test]
-fn it_keeps_the_mark_beside_a_long_name() {
-  let name = "render-farm-node-with-a-very-long-name-01";
-  let mut stage = stage(560.0, vec![agent(name, OLD, ACCEPTED, &[])]);
-  stage.open(Screen::Overview);
-  let row = stage.find(format!("host-{name}")).unwrap();
-  let mark = stage.find(format!("mark-{name}")).unwrap();
-  assert!(mark.bounds().right() < px(24.0 + 281.0), "{:?}", mark.bounds());
-  assert!(mark.bounds().size.width >= px(18.0));
-  assert!(row.bounds().contains(&mark.bounds().center()));
-  stage.press(&["down"]);
-  stage.save("agents-overview-narrow");
-}
-
-#[test]
-fn it_says_how_the_agent_does_on_the_page_of_its_host() {
-  let hosts = samples();
-  let names: Vec<String> = hosts.iter().map(|host| host.host().name().clone()).collect();
-  let mut stage = stage(1360.0, hosts);
-  for name in names {
-    stage.open(Screen::Servers);
-    let expected = (stage.words(&name), stage.offers(&name));
-    stage.open(Screen::Host(name.clone()));
-    let words = stage.label(&format!("host: agent {name}"));
-    assert_eq!(
-      (words, stage.label(&format!("host: update {name}"))),
-      expected,
-      "{name}"
-    );
-    let absence = stage.label("absence");
-    match name.as_str() {
-      "restarting" => assert_eq!(
-        absence.unwrap(),
-        "The agent is restarting. Readings come back in a few seconds. The history it kept stays."
-      ),
-      "not-back" | "offline" => assert!(absence.unwrap().starts_with("This host is offline. Last seen at ")),
-      "refused" => assert_eq!(absence.unwrap(), "This host is offline. "),
-      "never-reached" => assert!(
-        absence
-          .unwrap()
-          .starts_with("Waiting for this host. Mako has not heard")
-      ),
-      _ => assert_eq!(absence, None, "{name}"),
-    }
-    if matches!(
-      name.as_str(),
-      "failed-long" | "restarting" | "not-back" | "off" | "behind" | "refused"
-    ) {
-      stage.save(&format!("agent-page-{name}"));
-    }
-  }
-}
-
-#[test]
-fn it_shows_the_page_of_a_host_in_a_narrow_window() {
-  let mut stage = stage(560.0, samples());
-  stage.turn_theme(Mode::Dark);
-  for name in ["failed-long", "behind"] {
-    stage.open(Screen::Host(name.into()));
-    let button = stage.find(format!("host: update {name}")).unwrap();
-    assert!(button.bounds().right() < px(560.0 - 24.0));
-    stage.save(&format!("agent-page-narrow-{name}"));
-  }
-  stage.open(Screen::Options);
-  stage.save("agent-options-narrow");
 }
 
 #[test]
@@ -664,22 +659,27 @@ fn it_updates_an_agent_from_the_page_of_its_host() {
 }
 
 #[test]
-fn it_says_that_an_updated_agent_has_no_reading_yet() {
-  let installing = [said(UpdateState::Installing, 1), gone("closed")];
-  let back = |version: &str| {
-    let mut state = agent("box", OLD, ACCEPTED, &installing);
-    state.apply(&Event::Agent {
-      order: mpsc::unbounded_channel().0,
-      orders: ACCEPTED,
-      version: version.into(),
-    });
-    state.apply(&Event::Connected(format!("agent {version}")));
-    state
-  };
-  for (version, title) in [(NEW, "Updated to 26.12.3"), (OLD, "Waiting for its first reading")] {
-    let mut stage = stage(1360.0, vec![back(version)]);
-    stage.open(Screen::Host("box".into()));
-    let words = format!("{title}. The agent is back. Waiting for its first reading.");
-    assert_eq!(stage.label("absence").unwrap(), words);
-  }
+fn it_updates_two_hosts_at_once_and_keeps_them_apart() {
+  let mut lab = Lab::new(&["one", "two", "three"]);
+  lab.stage.order("one");
+  lab.stage.order("two");
+  lab.until_ordered(&[1, 1, 0]);
+  lab.agents[0].say(1, UpdateState::Installing);
+  lab.until_says("one", "The agent is installing");
+  assert_eq!(lab.stage.words("two").unwrap(), "Asking the agent to update…");
+  lab.stage.click("down-one");
+  lab.stage.wait_for_hosts(&["two", "one", "three"]);
+  assert!(lab.stage.words("one").unwrap().starts_with("The agent is installing"));
+  // Another address is another agent.
+  let host = Host::new("one", "127.0.0.1:1", SourceType::Agent).unwrap();
+  lab.stage.monitor.edit_host("one", host, "").unwrap();
+  lab.stage.refresh();
+  assert_eq!((lab.stage.words("one"), lab.stage.offers("one")), (None, None));
+  lab.stage.click("remove-two");
+  assert!(lab.stage.shows("servers: note two"));
+  lab.stage.save("agent-remove");
+  lab.stage.click("remove-two");
+  lab.stage.wait_for_hosts(&["one", "three"]);
+  assert!(lab.stage.words("three").unwrap().starts_with("Agent update:"));
+  assert_eq!(lab.orders(), [1, 1, 0]);
 }

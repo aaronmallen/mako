@@ -16,14 +16,6 @@ pub struct KeyNotices {
   shown: Vec<Notice>,
 }
 
-struct Notice {
-  error: Option<String>,
-  id: u64,
-  /// Whether Mako cannot tell if TrueNAS has the key.
-  is_doubtful: bool,
-  key: LeftKey,
-}
-
 impl KeyNotices {
   /// Adds a notice, with what else went wrong on the way.
   pub fn add(&mut self, key: LeftKey, error: Option<String>) {
@@ -154,4 +146,12 @@ impl Mako {
         .children(notices),
     )
   }
+}
+
+struct Notice {
+  error: Option<String>,
+  id: u64,
+  /// Whether Mako cannot tell if TrueNAS has the key.
+  is_doubtful: bool,
+  key: LeftKey,
 }

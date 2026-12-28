@@ -27,6 +27,9 @@ use crate::{
   widget::{arrows, badge, button, gem_button, heading, panel, segment},
 };
 
+/// The padding of the page and the border of the table.
+const PAGE_EDGES: f32 = 52.0;
+
 const SOURCES: [(&str, SourceType); 4] = [
   ("TrueNAS API", SourceType::TrueNas),
   ("Agent", SourceType::Agent),
@@ -34,13 +37,12 @@ const SOURCES: [(&str, SourceType); 4] = [
   ("This machine", SourceType::Local),
 ];
 
+/// The table scrolls sideways in a narrower window.
+const TABLE_WIDTH: f32 = 1100.0;
+
 /// The share of the table each column takes, from Order to Actions. The buttons, badges and words fit when the table is
 /// at its narrowest.
 const WIDTHS: [f32; 8] = [0.105, 0.05, 0.229, 0.1, 0.105, 0.085, 0.092, 0.234];
-/// The padding of the page and the border of the table.
-const PAGE_EDGES: f32 = 52.0;
-/// The table scrolls sideways in a narrower window.
-const TABLE_WIDTH: f32 = 1100.0;
 
 pub(super) struct Form {
   pub(super) address: Entity<InputState>,
@@ -99,6 +101,11 @@ impl Form {
     form
   }
 
+  /// Whether the form waits for an answer, so that what it was sent must stay as it is.
+  pub(super) const fn is_busy(&self) -> bool {
+    self.is_saving || !self.key.is_idle()
+  }
+
   fn inputs(&self) -> impl Iterator<Item = &Entity<InputState>> {
     [&self.name, &self.address, &self.description]
       .into_iter()
@@ -110,110 +117,40 @@ impl Form {
       self.color = color;
     }
   }
-
-  /// Whether the form waits for an answer, so that what it was sent must stay as it is.
-  pub(super) const fn is_busy(&self) -> bool {
-    self.is_saving || !self.key.is_idle()
-  }
-}
-
-pub struct ServersScreen {
-  pub(super) form: Form,
-  is_open: bool,
-  pub key_notices: KeyNotices,
-  /// The host whose gem color is being picked.
-  picking: Option<(String, Entity<ColorPickerState>)>,
-  removing: Option<String>,
-  /// The host whose new certificate the user is asked to confirm, and the fingerprint they were shown.
-  trusting: Option<(String, String)>,
-  /// How many times the form was sent.
-  pub(crate) tries: u64,
-  /// The number of the try that the form waits for, and what ends it.
-  pub(super) waiting: Option<(u64, Cancel)>,
-}
-
-impl ServersScreen {
-  pub fn new(window: &mut Window, cx: &mut Context<Mako>) -> Self {
-    Self {
-      form: Form::new(Gem::default(), None, None, window, cx),
-      is_open: false,
-      key_notices: KeyNotices::default(),
-      picking: None,
-      removing: None,
-      trusting: None,
-      tries: 0,
-      waiting: None,
-    }
-  }
-
-  #[cfg(test)]
-  pub fn field_named(&self, label: &str) -> Entity<InputState> {
-    let form = &self.form;
-    match label {
-      "Address" => form.address.clone(),
-      label => form.key.field_named(label),
-    }
-  }
-
-  /// What the form says about the key.
-  #[cfg(test)]
-  pub fn message(&self) -> Option<String> {
-    self.form.key.message()
-  }
-
-  pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
-    self
-      .form
-      .inputs()
-      .any(|input| input.focus_handle(cx).is_focused(window))
-  }
-
-  pub fn leave(&mut self) {
-    self.picking = None;
-    self.removing = None;
-    self.trusting = None;
-  }
-
-  #[cfg(all(test, not(target_os = "macos")))]
-  pub fn picker(&self) -> Option<Entity<ColorPickerState>> {
-    self.picking.as_ref().map(|(_, picker)| picker.clone())
-  }
-}
-
-/// A picker for a color of the user's own, and what to do with the one they pick.
-fn custom_color(
-  color: Gem,
-  pick: impl Fn(&mut Mako, Gem) -> Result<(), mako_monitor::Error> + 'static,
-  window: &mut Window,
-  cx: &mut Context<Mako>,
-) -> Entity<ColorPickerState> {
-  let start = match color {
-    Gem::Custom(color) => color,
-    _ => 0x88_88_88,
-  };
-  let picker = cx.new(|cx| ColorPickerState::new(window, cx).default_value(gpui_kit::rgb(start)));
-  cx.subscribe(&picker, move |this, _, event: &ColorPickerEvent, cx| {
-    if let ColorPickerEvent::Change(Some(color)) = event {
-      // The last byte is how see-through the color is, which a gem never is.
-      let result = pick(this, Gem::Custom(hex(color.to_rgb())));
-      this.show_change(result, cx);
-    }
-  })
-  .detach();
-  picker
-}
-
-fn panel_color(name: &str, color: Gem, window: &mut Window, cx: &mut Context<Mako>) -> Entity<ColorPickerState> {
-  let name = name.to_owned();
-  custom_color(
-    color,
-    move |this, color| this.monitor.set_color(&name, color),
-    window,
-    cx,
-  )
 }
 
 impl Mako {
+  pub(super) fn close_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    self.end_try(window, cx);
+    self.servers.form = Form::new(Gem::default(), None, None, window, cx);
+    self.servers.is_open = false;
+    window.focus(&self.focus, cx);
+    cx.notify();
+  }
+
+  pub(super) fn field(&self, label: &'static str, hint: Option<SharedString>, input: &Entity<InputState>) -> Div {
+    let palette = &self.palette;
+    let form = &self.servers.form;
+    div()
+      .flex()
+      .flex_1()
+      .flex_col()
+      .gap(px(6.0))
+      .min_w(px(300.0))
+      .child(div().text_color(palette.muted).child(label))
+      .child(
+        div().bg(palette.ground).border_2().border_color(palette.line).child(
+          Input::new(input)
+            .appearance(false)
+            .aria_label(label)
+            .disabled(form.is_busy() && *input != form.key.code)
+            .h(px(40.0))
+            .text_size(px(19.0)),
+        ),
+      )
+      .children(hint.map(|hint| div().text_color(palette.muted).text_size(px(18.0)).child(hint)))
+  }
+
   pub(crate) fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     self.show_form(None, window, cx);
   }
@@ -273,6 +210,69 @@ impl Mako {
              password or code. TrueNAS logins drop to a read-only role where TrueNAS offers it.",
           ),
       )
+  }
+
+  pub(super) fn save_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    if self.servers.form.is_busy() || self.is_address_refused(cx) {
+      return;
+    }
+    let form = &mut self.servers.form;
+    let host = Host::new(&form.name.read(cx).value(), &form.address.read(cx).value(), form.source);
+    form.error = None;
+    cx.notify();
+    let host = match host {
+      Ok(host) => host
+        .with_color(form.color)
+        .with_description(form.description.read(cx).value().trim().to_owned()),
+      Err(error) => {
+        form.error = Some(error.to_string().into());
+        return;
+      }
+    };
+    let (host, key) = match form.source {
+      SourceType::TrueNas if form.key.is_sign_in() => return self.sign_in(host, window, cx),
+      SourceType::TrueNas => match self.with_typed_key(host, cx) {
+        Some(typed) => typed,
+        None => return,
+      },
+      SourceType::Agent | SourceType::Local | SourceType::Ssh => (host, Zeroizing::default()),
+    };
+    self.servers.form.is_saving = true;
+    let (number, _) = self.servers.start_try();
+    let editing = self.servers.form.editing.clone();
+    let monitor = self.monitor.clone();
+    let saving = cx.background_executor().spawn(async move {
+      match editing {
+        Some(name) => monitor.edit_host(&name, host, &key),
+        None => monitor.add_host(host, &key).map(|()| None),
+      }
+    });
+    cx.spawn_in(window, async move |this, cx| {
+      let result = saving.await;
+      let _ = this.update_in(cx, |this, window, cx| {
+        let is_waiting = this.servers.is_waiting_for(number);
+        match result {
+          Ok(left) => {
+            if let Some(key) = left {
+              this.servers.key_notices.add(key, None);
+            }
+            if is_waiting {
+              this.close_form(window, cx);
+            }
+          }
+          Err(error) if is_waiting => {
+            this.servers.waiting = None;
+            this.servers.form.is_saving = false;
+            this.servers.form.error = Some(error.to_string().into());
+          }
+          Err(error) => this.error = Some(format!("The host was not saved: {error}").into()),
+        }
+        this.settings = this.monitor.settings();
+        this.overview.forget_history();
+        this.refresh(cx);
+      });
+    })
+    .detach();
   }
 
   /// Says that a host has a new certificate, and what to do about it.
@@ -360,14 +360,6 @@ impl Mako {
     )
   }
 
-  pub(super) fn close_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    self.end_try(window, cx);
-    self.servers.form = Form::new(Gem::default(), None, None, window, cx);
-    self.servers.is_open = false;
-    window.focus(&self.focus, cx);
-    cx.notify();
-  }
-
   fn color_picker(&self, cx: &Context<Self>) -> Option<Div> {
     let palette = &self.palette;
     let (name, custom) = self.servers.picking.as_ref()?;
@@ -408,29 +400,6 @@ impl Mako {
             .test_support(),
         ),
     )
-  }
-
-  pub(super) fn field(&self, label: &'static str, hint: Option<SharedString>, input: &Entity<InputState>) -> Div {
-    let palette = &self.palette;
-    let form = &self.servers.form;
-    div()
-      .flex()
-      .flex_1()
-      .flex_col()
-      .gap(px(6.0))
-      .min_w(px(300.0))
-      .child(div().text_color(palette.muted).child(label))
-      .child(
-        div().bg(palette.ground).border_2().border_color(palette.line).child(
-          Input::new(input)
-            .appearance(false)
-            .aria_label(label)
-            .disabled(form.is_busy() && *input != form.key.code)
-            .h(px(40.0))
-            .text_size(px(19.0)),
-        ),
-      )
-      .children(hint.map(|hint| div().text_color(palette.muted).text_size(px(18.0)).child(hint)))
   }
 
   fn form(&self, cx: &Context<Self>) -> Div {
@@ -612,69 +581,6 @@ impl Mako {
           Err(error) => this.error = Some(format!("The host was not removed: {error}").into()),
         }
         this.settings = this.monitor.settings();
-        this.refresh(cx);
-      });
-    })
-    .detach();
-  }
-
-  pub(super) fn save_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    if self.servers.form.is_busy() || self.is_address_refused(cx) {
-      return;
-    }
-    let form = &mut self.servers.form;
-    let host = Host::new(&form.name.read(cx).value(), &form.address.read(cx).value(), form.source);
-    form.error = None;
-    cx.notify();
-    let host = match host {
-      Ok(host) => host
-        .with_color(form.color)
-        .with_description(form.description.read(cx).value().trim().to_owned()),
-      Err(error) => {
-        form.error = Some(error.to_string().into());
-        return;
-      }
-    };
-    let (host, key) = match form.source {
-      SourceType::TrueNas if form.key.is_sign_in() => return self.sign_in(host, window, cx),
-      SourceType::TrueNas => match self.with_typed_key(host, cx) {
-        Some(typed) => typed,
-        None => return,
-      },
-      SourceType::Agent | SourceType::Local | SourceType::Ssh => (host, Zeroizing::default()),
-    };
-    self.servers.form.is_saving = true;
-    let (number, _) = self.servers.start_try();
-    let editing = self.servers.form.editing.clone();
-    let monitor = self.monitor.clone();
-    let saving = cx.background_executor().spawn(async move {
-      match editing {
-        Some(name) => monitor.edit_host(&name, host, &key),
-        None => monitor.add_host(host, &key).map(|()| None),
-      }
-    });
-    cx.spawn_in(window, async move |this, cx| {
-      let result = saving.await;
-      let _ = this.update_in(cx, |this, window, cx| {
-        let is_waiting = this.servers.is_waiting_for(number);
-        match result {
-          Ok(left) => {
-            if let Some(key) = left {
-              this.servers.key_notices.add(key, None);
-            }
-            if is_waiting {
-              this.close_form(window, cx);
-            }
-          }
-          Err(error) if is_waiting => {
-            this.servers.waiting = None;
-            this.servers.form.is_saving = false;
-            this.servers.form.error = Some(error.to_string().into());
-          }
-          Err(error) => this.error = Some(format!("The host was not saved: {error}").into()),
-        }
-        this.settings = this.monitor.settings();
-        this.overview.forget_history();
         this.refresh(cx);
       });
     })
@@ -905,6 +811,29 @@ impl Mako {
     )
   }
 
+  /// Shows the hosts as a change left them, even while Mako is paused.
+  fn show_change(&mut self, result: Result<(), mako_monitor::Error>, cx: &mut Context<Self>) {
+    if let Err(error) = result {
+      self.error = Some(format!("The change was not saved: {error}").into());
+    }
+    self.settings = self.monitor.settings();
+    self.overview.forget_history();
+    self.refresh(cx);
+  }
+
+  fn show_form(&mut self, host: Option<&Host>, window: &mut Window, cx: &mut Context<Self>) {
+    self.end_try(window, cx);
+    let shown = host.and_then(|host| self.hosts.iter().find(|shown| shown.host().name() == host.name()));
+    let stop = shown.and_then(HostState::stop);
+    self.servers.form = Form::new(self.settings.free_color(), host, stop, window, cx);
+    self.servers.is_open = true;
+    self.servers.picking = None;
+    self.scroll.set_offset(point(px(0.0), px(0.0)));
+    let name = self.servers.form.name.clone();
+    name.update(cx, |name, cx| name.focus(window, cx));
+    cx.notify();
+  }
+
   /// Says why Mako stopped talking to a host. It sits under the name, where a narrow window shows it.
   fn stop_note(&self, host: &HostState, cx: &Context<Self>) -> Option<Div> {
     let Status::Stopped {
@@ -951,29 +880,6 @@ impl Mako {
         )
         .child(fix),
     )
-  }
-
-  /// Shows the hosts as a change left them, even while Mako is paused.
-  fn show_change(&mut self, result: Result<(), mako_monitor::Error>, cx: &mut Context<Self>) {
-    if let Err(error) = result {
-      self.error = Some(format!("The change was not saved: {error}").into());
-    }
-    self.settings = self.monitor.settings();
-    self.overview.forget_history();
-    self.refresh(cx);
-  }
-
-  fn show_form(&mut self, host: Option<&Host>, window: &mut Window, cx: &mut Context<Self>) {
-    self.end_try(window, cx);
-    let shown = host.and_then(|host| self.hosts.iter().find(|shown| shown.host().name() == host.name()));
-    let stop = shown.and_then(HostState::stop);
-    self.servers.form = Form::new(self.settings.free_color(), host, stop, window, cx);
-    self.servers.is_open = true;
-    self.servers.picking = None;
-    self.scroll.set_offset(point(px(0.0), px(0.0)));
-    let name = self.servers.form.name.clone();
-    name.update(cx, |name, cx| name.focus(window, cx));
-    cx.notify();
   }
 
   /// A row of the eight gems to pick from.
@@ -1037,6 +943,92 @@ impl Mako {
   }
 }
 
+pub struct ServersScreen {
+  pub(super) form: Form,
+  is_open: bool,
+  pub key_notices: KeyNotices,
+  /// The host whose gem color is being picked.
+  picking: Option<(String, Entity<ColorPickerState>)>,
+  removing: Option<String>,
+  /// How many times the form was sent.
+  pub(crate) tries: u64,
+  /// The host whose new certificate the user is asked to confirm, and the fingerprint they were shown.
+  trusting: Option<(String, String)>,
+  /// The number of the try that the form waits for, and what ends it.
+  pub(super) waiting: Option<(u64, Cancel)>,
+}
+
+impl ServersScreen {
+  pub fn new(window: &mut Window, cx: &mut Context<Mako>) -> Self {
+    Self {
+      form: Form::new(Gem::default(), None, None, window, cx),
+      is_open: false,
+      key_notices: KeyNotices::default(),
+      picking: None,
+      removing: None,
+      trusting: None,
+      tries: 0,
+      waiting: None,
+    }
+  }
+
+  pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+    self
+      .form
+      .inputs()
+      .any(|input| input.focus_handle(cx).is_focused(window))
+  }
+
+  pub fn leave(&mut self) {
+    self.picking = None;
+    self.removing = None;
+    self.trusting = None;
+  }
+
+  #[cfg(all(test, not(target_os = "macos")))]
+  pub fn picker(&self) -> Option<Entity<ColorPickerState>> {
+    self.picking.as_ref().map(|(_, picker)| picker.clone())
+  }
+
+  #[cfg(test)]
+  pub fn field_named(&self, label: &str) -> Entity<InputState> {
+    let form = &self.form;
+    match label {
+      "Address" => form.address.clone(),
+      label => form.key.field_named(label),
+    }
+  }
+
+  /// What the form says about the key.
+  #[cfg(test)]
+  pub fn message(&self) -> Option<String> {
+    self.form.key.message()
+  }
+}
+
+/// A picker for a color of the user's own, and what to do with the one they pick.
+fn custom_color(
+  color: Gem,
+  pick: impl Fn(&mut Mako, Gem) -> Result<(), mako_monitor::Error> + 'static,
+  window: &mut Window,
+  cx: &mut Context<Mako>,
+) -> Entity<ColorPickerState> {
+  let start = match color {
+    Gem::Custom(color) => color,
+    _ => 0x88_88_88,
+  };
+  let picker = cx.new(|cx| ColorPickerState::new(window, cx).default_value(gpui_kit::rgb(start)));
+  cx.subscribe(&picker, move |this, _, event: &ColorPickerEvent, cx| {
+    if let ColorPickerEvent::Change(Some(color)) = event {
+      // The last byte is how see-through the color is, which a gem never is.
+      let result = pick(this, Gem::Custom(hex(color.to_rgb())));
+      this.show_change(result, cx);
+    }
+  })
+  .detach();
+  picker
+}
+
 /// The ends of a certificate's SHA-256 fingerprint, which is enough to compare two by eye.
 fn fingerprint(hex: &str) -> String {
   let bytes: Vec<&str> = (0..hex.len() / 2)
@@ -1046,4 +1038,14 @@ fn fingerprint(hex: &str) -> String {
     [one, two, three, .., four, five] => format!("SHA-256 {one}:{two}:{three}:…:{four}:{five}"),
     _ => hex.to_owned(),
   }
+}
+
+fn panel_color(name: &str, color: Gem, window: &mut Window, cx: &mut Context<Mako>) -> Entity<ColorPickerState> {
+  let name = name.to_owned();
+  custom_color(
+    color,
+    move |this, color| this.monitor.set_color(&name, color),
+    window,
+    cx,
+  )
 }

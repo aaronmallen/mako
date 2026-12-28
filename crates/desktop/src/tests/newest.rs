@@ -48,6 +48,12 @@ impl Lab {
     self.stage.read(|mako| mako.updates.newest().map(ToOwned::to_owned))
   }
 
+  fn turn(&mut self, state: &str) {
+    self
+      .stage
+      .click(SharedString::from(format!("Check for updates automatically: {state}")));
+  }
+
   fn until(&mut self, what: &str, is_done: impl Fn(&mut Self) -> bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while !is_done(self) {
@@ -60,32 +66,6 @@ impl Lab {
   fn until_newest(&mut self, version: &str) {
     self.until(version, |lab| lab.newest().as_deref() == Some(version));
   }
-
-  fn turn(&mut self, state: &str) {
-    self
-      .stage
-      .click(SharedString::from(format!("Check for updates automatically: {state}")));
-  }
-}
-
-#[test]
-fn it_learns_the_newest_version_whatever_its_own_is() {
-  // Newer, the same, and older, as for a build from the source.
-  for version in ["99.9.9", Updater::VERSION, "26.1.1"] {
-    let mut lab = Lab::new(version);
-    lab.until_newest(version);
-    let is_behind = |lab: &mut Lab, agent: &str| lab.stage.read(|mako| mako.updates.is_behind(agent));
-    assert!(is_behind(&mut lab, "25.12.10"));
-    assert!(!is_behind(&mut lab, version));
-    assert!(!is_behind(&mut lab, "unknown"));
-  }
-}
-
-#[test]
-fn it_learns_a_version_that_has_no_file_for_this_system() {
-  let releases = Releases::start();
-  releases.offer_app("99.9.9", "", b"new", Fault::MissingSystem);
-  Lab::open(releases).until_newest("99.9.9");
 }
 
 #[test]
@@ -106,6 +86,21 @@ fn it_goes_on_learning_while_an_update_of_its_own_waits() {
 }
 
 #[test]
+fn it_keeps_the_last_version_when_a_check_fails() {
+  let mut lab = Lab::new(Updater::VERSION);
+  lab.until_newest(Updater::VERSION);
+  // The next version of the manifest is no version at all.
+  lab.releases.offer_app("broken", "", b"new", Fault::None);
+  lab.after(DAY_MS);
+  lab.stage.wait_for_update("Mako cannot check for updates");
+  assert_eq!(lab.newest().as_deref(), Some(Updater::VERSION));
+
+  let mut lab = Lab::open(Releases::start());
+  lab.stage.wait_for_update("Mako cannot check for updates");
+  assert_eq!(lab.newest(), None);
+}
+
+#[test]
 fn it_knows_nothing_while_the_check_is_off() {
   let mut lab = Lab::new(Updater::VERSION);
   lab.until_newest(Updater::VERSION);
@@ -123,16 +118,21 @@ fn it_knows_nothing_while_the_check_is_off() {
 }
 
 #[test]
-fn it_keeps_the_last_version_when_a_check_fails() {
-  let mut lab = Lab::new(Updater::VERSION);
-  lab.until_newest(Updater::VERSION);
-  // The next version of the manifest is no version at all.
-  lab.releases.offer_app("broken", "", b"new", Fault::None);
-  lab.after(DAY_MS);
-  lab.stage.wait_for_update("Mako cannot check for updates");
-  assert_eq!(lab.newest().as_deref(), Some(Updater::VERSION));
+fn it_learns_a_version_that_has_no_file_for_this_system() {
+  let releases = Releases::start();
+  releases.offer_app("99.9.9", "", b"new", Fault::MissingSystem);
+  Lab::open(releases).until_newest("99.9.9");
+}
 
-  let mut lab = Lab::open(Releases::start());
-  lab.stage.wait_for_update("Mako cannot check for updates");
-  assert_eq!(lab.newest(), None);
+#[test]
+fn it_learns_the_newest_version_whatever_its_own_is() {
+  // Newer, the same, and older, as for a build from the source.
+  for version in ["99.9.9", Updater::VERSION, "26.1.1"] {
+    let mut lab = Lab::new(version);
+    lab.until_newest(version);
+    let is_behind = |lab: &mut Lab, agent: &str| lab.stage.read(|mako| mako.updates.is_behind(agent));
+    assert!(is_behind(&mut lab, "25.12.10"));
+    assert!(!is_behind(&mut lab, version));
+    assert!(!is_behind(&mut lab, "unknown"));
+  }
 }
