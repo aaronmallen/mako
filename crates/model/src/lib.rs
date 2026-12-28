@@ -5,6 +5,7 @@ mod protocol;
 mod reading;
 mod secret;
 mod snapshot;
+mod target;
 mod temperature;
 mod token;
 
@@ -15,6 +16,7 @@ pub use protocol::{Request, Response, Update, UpdateOrders, UpdateState};
 pub use reading::{Averager, Reading};
 pub use secret::Secret;
 pub use snapshot::{App, AppState, CacheType, DiskUse, Gpu, Interface, Memory, Process, Snapshot, Tasks, Volume};
+pub use target::{AddressError, SourceType, Target};
 pub use temperature::Temperature;
 pub use token::{Token, TokenError, fingerprint};
 

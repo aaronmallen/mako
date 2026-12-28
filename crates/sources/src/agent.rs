@@ -1,8 +1,7 @@
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use mako_config::Host;
-use mako_model::{Request, Response, Token};
+use mako_model::{Request, Response, Target, Token};
 use tokio::{net::TcpStream, sync::mpsc, time::timeout};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
@@ -14,7 +13,7 @@ use crate::{
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-pub async fn run(host: &Host, token: Option<&String>, reporter: &mut Reporter) -> Result<(), Error> {
+pub async fn run(host: &Target, token: Option<&String>, reporter: &mut Reporter) -> Result<(), Error> {
   // Only an agent at 26.12.1 asks for the secret, and only a host added by Mako 26.12.1 has one.
   let secret = token
     .and_then(|token| token.parse::<Token>().ok())
@@ -317,7 +316,7 @@ pub mod stand_in {
 
 #[cfg(test)]
 mod tests {
-  use mako_config::SourceType;
+  use mako_model::SourceType;
   use tokio::sync::mpsc;
 
   use super::*;
@@ -339,7 +338,7 @@ mod tests {
     /// Connects once to an agent that acts as 26.12.1 did, and says why that ended.
     async fn connect_once(secret: &str, token: Option<String>) -> (Error, Option<Event>) {
       let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-      let host = Host::new("box", &listener.local_addr().unwrap().to_string(), SourceType::Agent).unwrap();
+      let host = Target::new("box", &listener.local_addr().unwrap().to_string(), SourceType::Agent);
       let expected = format!(r#"{{"type":"hello","secret":"{secret}"}}"#);
       tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();

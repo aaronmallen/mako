@@ -8,8 +8,7 @@ pub mod sign_in;
 use std::{collections::HashMap, time::Duration};
 
 use client::{Client, NEWEST};
-use mako_config::Host;
-use mako_model::{CacheType, Interface, Memory, Reading, Snapshot, Tasks, Volume};
+use mako_model::{CacheType, Interface, Memory, Reading, Snapshot, Target, Tasks, Volume};
 use model::{AppStats, Application, Container, ContainerStats, Metrics, SystemInfo};
 use serde_json::{Value, json};
 use tokio::{
@@ -96,7 +95,7 @@ impl State {
 }
 
 pub async fn run(
-  host: &mut Host,
+  host: &mut Target,
   token: Option<&String>,
   certificate: &mut Option<String>,
   reporter: &mut Reporter,
@@ -226,7 +225,7 @@ pub async fn run(
 
 /// Sends the key to TrueNAS 27 the old way, for the one login that can tell who owns it. The empty owner is saved first,
 /// so that no failure after this makes Mako send the key again.
-async fn ask_once(client: &mut Client, host: &mut Host, token: &str, reporter: &mut Reporter) -> Result<(), Error> {
+async fn ask_once(client: &mut Client, host: &mut Target, token: &str, reporter: &mut Reporter) -> Result<(), Error> {
   if host.key_owner().is_some() {
     return Err(Error::MissingKeyOwner);
   }
@@ -241,7 +240,7 @@ async fn ask_once(client: &mut Client, host: &mut Host, token: &str, reporter: &
 }
 
 /// Asks TrueNAS to let this login change nothing. Only `null` means that it agreed.
-async fn become_read_only(client: &mut Client, host: &Host) -> bool {
+async fn become_read_only(client: &mut Client, host: &Target) -> bool {
   match client.call("privilege.become_readonly", json!([])).await {
     Ok(Value::Null) => true,
     Ok(_) => {
@@ -264,7 +263,7 @@ fn decode<T: serde::de::DeserializeOwned>(method: &str, result: Result<Value, Er
 
 /// Asks whose key this login used, and answers only when Mako did not know. The login of TrueNAS 27 that sends no key
 /// needs that name.
-async fn key_owner(client: &mut Client, host: &Host) -> Option<String> {
+async fn key_owner(client: &mut Client, host: &Target) -> Option<String> {
   let me = match client.call("auth.me", json!([])).await {
     Ok(me) => me,
     Err(error) => {
@@ -292,8 +291,7 @@ pub mod stand_in;
 
 #[cfg(test)]
 mod tests {
-  use mako_config::SourceType;
-  use mako_model::{AppState, DiskUse};
+  use mako_model::{AppState, DiskUse, SourceType};
   use tokio::time::timeout;
   use tokio_tungstenite::tungstenite::http::StatusCode;
   use zeroize::Zeroizing;
@@ -317,7 +315,7 @@ mod tests {
     }
 
     async fn collect(address: &str, certificate: Option<String>) -> Vec<Event> {
-      let host = Host::new("nas", address, SourceType::TrueNas).unwrap();
+      let host = Target::new("nas", address, SourceType::TrueNas);
       let (sender, mut receiver) = mpsc::unbounded_channel();
       let task = tokio::spawn(
         Source::new(host)
@@ -346,8 +344,7 @@ mod tests {
 
     /// Runs a source with a key that has an owner until it stops, or until a snapshot comes.
     async fn collect_owned(nas: &StandIn, scheme: &str, key: &str) -> Vec<Event> {
-      let host = Host::new("nas", &format!("{scheme}://{}", nas.address), SourceType::TrueNas)
-        .unwrap()
+      let host = Target::new("nas", &format!("{scheme}://{}", nas.address), SourceType::TrueNas)
         .with_key_owner(Some(OWNER.into()));
       let (sender, mut receiver) = mpsc::unbounded_channel();
       let source = Source::new(host).with_token(Some(Zeroizing::new(key.into())));
@@ -365,7 +362,7 @@ mod tests {
 
     /// Connects once, for as long as the server lets it, and says why that ended.
     async fn connect_once(nas: &StandIn, certificate: &mut Option<String>) -> Error {
-      let mut host = Host::new("nas", &nas.address, SourceType::TrueNas).unwrap();
+      let mut host = Target::new("nas", &nas.address, SourceType::TrueNas);
       let (sender, mut receiver) = mpsc::unbounded_channel();
       tokio::spawn(async move {
         while let Some(event) = receiver.recv().await {
@@ -466,9 +463,7 @@ mod tests {
           answer => Answer::Result(answer.clone()),
         });
         nas.on("core.subscribe", |_| Answer::HangUp);
-        let mut host = Host::new("nas", &nas.address, SourceType::TrueNas)
-          .unwrap()
-          .with_key_owner(saved.map(Into::into));
+        let mut host = Target::new("nas", &nas.address, SourceType::TrueNas).with_key_owner(saved.map(Into::into));
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let mut reporter = Reporter::new(sender, None);
         let connection = async {
@@ -657,7 +652,7 @@ mod tests {
     #[tokio::test]
     async fn it_sends_no_key_to_27_when_that_was_not_saved_first() {
       let nas = StandIn::start(NEWEST).await;
-      let mut host = Host::new("nas", &nas.address, SourceType::TrueNas).unwrap();
+      let mut host = Target::new("nas", &nas.address, SourceType::TrueNas);
       let (sender, receiver) = mpsc::unbounded_channel();
       drop(receiver);
       let mut reporter = Reporter::new(sender, None);

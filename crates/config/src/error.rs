@@ -17,3 +17,9 @@ pub enum Error {
   #[error("cannot find your {0} directory")]
   XdgDirNotFound(&'static str),
 }
+
+impl From<mako_model::AddressError> for Error {
+  fn from(error: mako_model::AddressError) -> Self {
+    Self::Invalid(error.to_string())
+  }
+}

@@ -102,10 +102,11 @@ impl Monitor {
       cancel,
       host,
     };
+    let target = plan.host.target();
     let step = self.runtime.block_on(async {
       tokio::select! {
         () = plan.cancel.wait() => Err(Cause::Cancelled),
-        step = SignIn::start(&plan.host, username, password, certificate) => Ok(step?),
+        step = SignIn::start(&target, username, password, certificate) => Ok(step?),
       }
     });
     match step {

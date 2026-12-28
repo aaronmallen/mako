@@ -39,7 +39,7 @@ pub async fn run(reporter: &mut Reporter) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-  use mako_config::{Host, SourceType};
+  use mako_model::{SourceType, Target};
   use tokio::time::timeout;
 
   use super::*;
@@ -51,7 +51,7 @@ mod tests {
     #[tokio::test]
     async fn it_reads_the_computer_it_runs_on() {
       let (sender, mut receiver) = mpsc::unbounded_channel();
-      let source = Source::new(Host::new("desk", "", SourceType::Local).unwrap());
+      let source = Source::new(Target::new("desk", "", SourceType::Local));
       let task = tokio::spawn(source.run(sender));
       let mut next = async || {
         timeout(Duration::from_secs(20), receiver.recv())

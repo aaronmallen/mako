@@ -13,6 +13,7 @@ getset.workspace = true
 ring.workspace = true
 serde = { features = ["derive"], workspace = true }
 thiserror.workspace = true
+url.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]

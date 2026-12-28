@@ -15,10 +15,12 @@ Each way has its own login, messages and errors, and the rest of Mako should not
 all four into the same `Event`s. It also holds the code that handles keys and certificates, so that there is one place
 to check it.
 
+It needs nothing of Mako's own: no settings file and no keyring. So an agent can use it too.
+
 ## What it holds
 
-- **`Source`** reads one host and sends each `Event` to a channel. It connects again after an error, and waits longer
-  each time, up to 30 seconds.
+- **`Source`** reads one host, given as a `Target`, and sends each `Event` to a channel. It connects again after an
+  error, and waits longer each time, up to 30 seconds.
 - **`Stop`** says why another try would fail the same way, such as a refused key. `Source` then stops.
 - **`SignIn` and `Session`** sign in to TrueNAS once with a password, to make a key for Mako.
 

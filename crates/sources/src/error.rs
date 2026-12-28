@@ -4,12 +4,12 @@ use crate::Stop;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+  #[error(transparent)]
+  Address(#[from] mako_model::AddressError),
   #[error("the certificate changed since you added this host")]
   CertificateChanged { known: String, presented: String },
   #[error("connection closed")]
   Closed,
-  #[error(transparent)]
-  Configuration(#[from] mako_config::Error),
   #[error("{0}")]
   Io(#[from] std::io::Error),
   #[error("unexpected reply: {0}")]
@@ -65,10 +65,10 @@ impl Error {
     match self {
       Self::MissingKeyOwner => Some(Stop::KeyOwner),
       Self::PlainHttp => Some(Stop::PlainHttp),
-      Self::CertificateChanged {
+      Self::Address(_)
+      | Self::CertificateChanged {
         ..
       }
-      | Self::Configuration(_)
       | Self::KeyFormat
       | Self::Login(_)
       | Self::MissingKey

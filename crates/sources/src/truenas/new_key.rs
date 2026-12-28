@@ -174,7 +174,7 @@ fn refusal(error: &Value) -> Refusal {
 
 #[cfg(test)]
 mod tests {
-  use mako_config::{Host, SourceType};
+  use mako_model::{SourceType, Target};
 
   use super::{
     super::{
@@ -199,7 +199,7 @@ mod tests {
   }
 
   async fn session(nas: &StandIn) -> Session {
-    let host = Host::new("nas", &nas.address, SourceType::TrueNas).unwrap();
+    let host = Target::new("nas", &nas.address, SourceType::TrueNas);
     let password = Zeroizing::new(PASSWORD.into());
     let Step::Done(session) = SignIn::start(&host, OWNER, password, None).await.unwrap() else {
       panic!("TrueNAS asked for a code");

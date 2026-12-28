@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use getset::WithSetters;
-use mako_config::{Host, SourceType};
+use mako_model::{SourceType, Target};
 use tokio::sync::mpsc::UnboundedSender;
 use zeroize::Zeroizing;
 
@@ -43,13 +43,13 @@ impl Reporter {
 pub struct Source {
   certificate: Option<String>,
   #[getset(skip)]
-  host: Host,
+  host: Target,
   latest: Option<i64>,
   token: Option<Zeroizing<String>>,
 }
 
 impl Source {
-  pub const fn new(host: Host) -> Self {
+  pub const fn new(host: Target) -> Self {
     Self {
       certificate: None,
       host,

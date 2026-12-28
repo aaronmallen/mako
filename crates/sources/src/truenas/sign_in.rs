@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use mako_config::Host;
+use mako_model::Target;
 use serde::Serialize;
 use serde_json::{Value, json};
 use url::Url;
@@ -88,7 +88,7 @@ pub struct SignIn {
 impl SignIn {
   /// Signs in to the address of a host. With the certificate that Mako saved for it, no other one gets the password.
   pub async fn start(
-    host: &Host,
+    host: &Target,
     username: &str,
     password: Zeroizing<String>,
     certificate: Option<String>,
@@ -273,7 +273,7 @@ fn read(answer: &Value) -> Result<Answer, SignInError> {
 mod tests {
   use std::sync::Mutex;
 
-  use mako_config::SourceType;
+  use mako_model::SourceType;
   use tokio_tungstenite::tungstenite::http::StatusCode;
 
   use super::{
@@ -338,7 +338,7 @@ mod tests {
     }
 
     async fn start(nas: &StandIn, password: &str, certificate: Option<String>) -> Result<Step, SignInError> {
-      let host = Host::new("nas", &nas.address, SourceType::TrueNas).unwrap();
+      let host = Target::new("nas", &nas.address, SourceType::TrueNas);
       SignIn::start(&host, OWNER, Zeroizing::new(password.into()), certificate).await
     }
 
@@ -441,7 +441,7 @@ mod tests {
     async fn it_sends_no_password_over_http() {
       let nas = server(NEWEST, false).await;
       nas.script().certificate = None;
-      let host = Host::new("nas", &format!("http://{}", nas.address), SourceType::TrueNas).unwrap();
+      let host = Target::new("nas", &format!("http://{}", nas.address), SourceType::TrueNas);
       let error = SignIn::start(&host, OWNER, Zeroizing::new(PASSWORD.into()), None)
         .await
         .unwrap_err();

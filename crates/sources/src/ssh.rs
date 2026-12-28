@@ -1,7 +1,7 @@
 use std::{process::Stdio, time::Duration};
 
 use mako_collector::{Parser, SCRIPT};
-use mako_config::Host;
+use mako_model::Target;
 use tokio::{
   io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
   process::Command,
@@ -10,7 +10,7 @@ use tokio::{
 
 use crate::{Error, Event, source::Reporter};
 
-pub async fn run(host: &Host, reporter: &mut Reporter) -> Result<(), Error> {
+pub async fn run(host: &Target, reporter: &mut Reporter) -> Result<(), Error> {
   let (destination, port) = host.endpoint()?;
   let mut command = Command::new("ssh");
   command.args([

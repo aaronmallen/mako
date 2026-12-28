@@ -17,7 +17,6 @@ futures-util = { features = ["sink"], workspace = true }
 getset.workspace = true
 log.workspace = true
 mako-collector.workspace = true
-mako-config.workspace = true
 mako-model.workspace = true
 rcgen = { optional = true, workspace = true }
 ring.workspace = true

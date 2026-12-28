@@ -517,7 +517,7 @@ impl Monitor {
         }
       };
       let (sender, mut receiver) = mpsc::unbounded_channel();
-      let source = Source::new(host)
+      let source = Source::new(host.target())
         .with_certificate(certificate)
         .with_latest(latest)
         .with_token(token);

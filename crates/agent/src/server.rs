@@ -345,7 +345,7 @@ mod tests {
       async fn events(&self, token: Option<String>, count: usize) -> Vec<Event> {
         let host = Host::new("box", &self.address.to_string(), SourceType::Agent).unwrap();
         let (sender, mut receiver) = mpsc::unbounded_channel();
-        let source = Source::new(host)
+        let source = Source::new(host.target())
           .with_token(token.map(Zeroizing::new))
           .with_latest(Some(20_000));
         let task = tokio::spawn(source.run(sender));
