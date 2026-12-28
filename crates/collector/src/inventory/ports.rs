@@ -159,21 +159,35 @@ fn linux_address(hex: &str) -> Option<IpAddr> {
 
 fn mac(lines: &[&str]) -> Vec<Listener> {
   let mut programs: HashMap<(Protocol, u16), BTreeSet<String>> = HashMap::new();
-  let (mut name, mut kind) = ("", None);
+  let mut listeners = Vec::new();
+  let (mut name, mut kind, mut any) = (String::new(), None, None);
   for field in lines.iter().filter_map(|line| line.strip_prefix("lsof ")) {
     match field.split_at_checked(1) {
-      Some(("c", rest)) => name = rest,
+      Some(("c", rest)) => name = rest.replace("\\x20", " "),
+      Some(("t", "IPv4")) => any = Some(IpAddr::from(Ipv4Addr::UNSPECIFIED)),
+      Some(("t", "IPv6")) => any = Some(IpAddr::from(Ipv6Addr::UNSPECIFIED)),
       Some(("P", rest)) => kind = protocol(&rest.to_lowercase()),
       Some(("n", rest)) => {
-        let number = rest.rsplit_once(':').and_then(|(_, number)| number.parse().ok());
-        if let Some(port) = kind.zip(number) {
-          programs.entry(port).or_default().insert(name.replace("\\x20", " "));
-        }
+        // One with an arrow is connected and waits for nobody.
+        let local = rest.rsplit_once(':').filter(|_| !rest.contains("->"));
+        let Some((address, number)) = local.and_then(|(address, number)| Some((address, number.parse().ok()?))) else {
+          continue;
+        };
+        let Some((protocol, any)) = kind.zip(any) else {
+          continue;
+        };
+        programs.entry((protocol, number)).or_default().insert(name.clone());
+        let any = any.to_string();
+        let address = if address == "*" {
+          &any
+        } else {
+          address.trim_matches(['[', ']'])
+        };
+        listeners.extend(Listener::new(protocol, address, number, Some(name.clone())));
       }
       _ => {}
     }
   }
-  let mut listeners = Vec::new();
   for line in lines {
     let fields: Vec<&str> = line.split_whitespace().collect();
     let (Some(kind), Some(local), Some(peer)) = (fields.first(), fields.get(3), fields.get(4)) else {
@@ -356,7 +370,7 @@ mod tests {
                    udp4       0      0  *.5353                 *.*\nudp4       0      0  *.61022                *.*\n\
                    udp4       0      0  *.*                    *.*\n\
                    tcp6       0      0  ::1.631                *.*                    LISTEN\n\
-                   range 49152 65535\nlsof p501\nlsof cControl\\x20Center\nlsof f9\nlsof PTCP\nlsof n*:5000";
+                   range 49152 65535\nlsof p501\nlsof cControl\\x20Center\nlsof f9\nlsof tIPv6\nlsof PTCP\nlsof n*:5000";
       assert_eq!(
         ports("Darwin", lines),
         [
@@ -365,6 +379,16 @@ mod tests {
           "5353/udp not known Any",
         ]
       );
+    }
+
+    #[test]
+    fn it_reads_a_mac_that_hides_its_ports_from_netstat() {
+      let lines = "Active Multipath Internet connections\nrange 49152 65535\nlsof p501\nlsof cnode\nlsof f9\n\
+                   lsof tIPv4\nlsof PTCP\nlsof n127.0.0.1:3000\nlsof f10\nlsof tIPv6\nlsof PTCP\nlsof n[::1]:3000\n\
+                   lsof f11\nlsof tIPv6\nlsof PTCP\nlsof n*:8080\nlsof f12\nlsof tIPv4\nlsof PUDP\nlsof n*:61022\n\
+                   lsof f13\nlsof tIPv4\nlsof PUDP\nlsof n*:*\nlsof f14\nlsof tIPv4\nlsof PUDP\n\
+                   lsof n192.0.2.40:5000->203.0.113.9:443";
+      assert_eq!(ports("Darwin", lines), ["3000/tcp node Local", "8080/tcp node Any"]);
     }
 
     #[test]

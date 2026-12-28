@@ -291,12 +291,13 @@ darwin_disks() {
 
 darwin_gpus() { system_profiler SPDisplaysDataType | grep -E '^ *Chipset Model:|^$'; }
 
-# `netstat` lists every port, and `lsof` names the programs of this user.
+# `netstat` lists every port, but may hide them all from a program that Apple did not sign. `lsof` lists the ports of
+# this user and names their programs.
 darwin_ports() {
   netstat -anl -f inet || return
   netstat -anl -f inet6 || return
   echo "range $(sysctl -n net.inet.ip.portrange.hifirst) $(sysctl -n net.inet.ip.portrange.hilast)"
-  lsof +c 0 -nP -iTCP -sTCP:LISTEN -iUDP -FcPn 2>/dev/null | sed 's/^/lsof /'
+  lsof +c 0 -nP -iTCP -sTCP:LISTEN -iUDP -FcPnt 2>/dev/null | sed 's/^/lsof /'
 }
 
 darwin_route() { route -n get default | grep '^ *interface:'; }
