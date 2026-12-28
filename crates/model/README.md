@@ -15,6 +15,28 @@ those types live in one place. This crate depends on no other Mako crate, so eac
 - **`Metric`** names the six graphs. The order of its variants matters, since the app uses it as an index.
 - **`Request` and `Response`** are the messages between Mako and an agent.
 - **`Token`** is what an agent at 26.12.1 asks for. Later ones ask for none.
+- **`Key` and `PublicKey`** are the two halves of the key that proves which Mako this is. **`Purpose`** keeps a proof
+  for one use from passing for another.
+- **`Introduction`** is what a Mako says about itself when it asks an agent for approval. It gives the **`Code`** that a
+  person compares on both sides.
+- **`ApprovalId`** names one approval. **`Bytes`** is a random number, a hash or a proof in a message.
+- **`clean` and `clean_name`** make text from a stranger safe to show.
+
+## Why the order of the messages matters
+
+Mako takes any certificate from an agent that has not approved it. So a program in between can have one connection to
+Mako and another to the agent, and see every message on both. The code depends on the certificate, so the two codes
+differ, unless that program finds numbers that make them match. The order takes away the chance to look for some:
+
+1. Mako sends the hash of its `Introduction`, which holds its key, its name and a random number.
+2. The agent answers with a random number of its own.
+3. Only then does Mako send the introduction, and the agent checks it against the hash.
+
+Each side has fixed its number before it learns the other. That leaves one blind guess for each request, and a code has
+40 bits.
+
+The caller gives a proof the bytes that belong to one connection. They come from TLS 1.3, as RFC 9266 describes them.
+A proof that somebody passes on to another connection is wrong there.
 
 ## Before you change a message
 

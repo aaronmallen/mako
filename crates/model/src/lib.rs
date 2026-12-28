@@ -1,9 +1,11 @@
+mod approval;
 mod metric;
 mod protocol;
 mod reading;
 mod snapshot;
 mod token;
 
+pub use approval::{ApprovalError, ApprovalId, Bytes, Code, Introduction, Key, PublicKey, Purpose, clean, clean_name};
 pub use metric::Metric;
 pub use protocol::{Request, Response, Update, UpdateOrders, UpdateState};
 pub use reading::{Averager, Reading};
