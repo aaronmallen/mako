@@ -7,7 +7,7 @@ use gpui_kit::{
   StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, base::A11yDisabledExt, canvas, div, point,
   prelude::FluentBuilder, px, relative,
 };
-use mako_model::{CheckError, Edit, EditRefusal, Instruction, Item, ItemId, Rule, ShownItem, Watching};
+use mako_model::{CheckError, Edit, EditRefusal, Instruction, Item, ItemId, ListKind, Rule, ShownItem, Watching};
 use mako_monitor::{AskNow, ChangeNews, WatcherState};
 
 use crate::{app::Mako, leave::Way, screens::Screen, widget::button};
@@ -31,11 +31,17 @@ pub trait Fields {
   /// The change, or nothing when a field is wrong. That field then says so.
   fn edit(&mut self, base: Base, cx: &mut App) -> Option<Edit>;
 
-  /// Takes in what the watcher has now.
-  fn follow(&mut self, _: &Arc<Watching>, _: &mut App) {}
+  /// Takes in what the watcher has now. It gives the version of the item when the item is as the user saw it, but for
+  /// what the form says about it.
+  fn follow(&mut self, _: &Arc<Watching>, _: &mut App) -> Option<u64> {
+    None
+  }
 
   /// Overwrites a secret that was typed, if there is one, and returns whether there was.
   fn forget_secret(&mut self, cx: &mut App) -> bool;
+
+  /// Takes out something that the item names and that is gone from the watcher.
+  fn forget_gone(&mut self, _: ListKind, _: ItemId, _: &mut App) {}
 
   /// Whether there is anything to save.
   fn has_changed(&self, cx: &App) -> bool;
@@ -223,7 +229,10 @@ impl Form {
 
   /// Shows the form what the watcher has now, and each one that waits under it.
   pub fn see(&mut self, watching: &Arc<Watching>, cx: &mut App) {
-    self.fields.follow(watching, cx);
+    let version = self.fields.follow(watching, cx);
+    if let (Stage::Open, Some((id, _)), Some(version)) = (self.stage, self.base, version) {
+      self.base = Some((id, version));
+    }
     if let Some(under) = &mut self.under {
       under.see(watching, cx);
     }
@@ -392,8 +401,12 @@ impl Mako {
           Notice::Refused(error.to_string())
         }
         EditRefusal::Gone {
-          ..
-        } => Notice::Refused("this names something that is gone from the watcher".into()),
+          id,
+          list,
+        } => {
+          form.fields.forget_gone(list, id, cx);
+          Notice::Refused("this names something that is gone from the watcher".into())
+        }
         EditRefusal::Moved(None) if form.is_removal => return self.finish_form(None, window, cx),
         EditRefusal::Moved(None) => Notice::Removed,
         EditRefusal::Moved(Some(theirs)) if form.base.is_none() => Notice::Added(theirs),

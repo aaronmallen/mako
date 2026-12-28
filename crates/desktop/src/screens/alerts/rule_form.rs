@@ -12,14 +12,16 @@ use gpui_kit::{
 };
 use mako_config::Temperature;
 use mako_model::{
-  CheckError, Condition, Edit, Field, Item, ItemEdit, ItemId, Limits, Problem, Rule, RuleHosts, RuleMetric, Sensor,
-  ShownItem, Watching,
+  CheckError, Condition, Edit, Field, Item, ItemEdit, ItemId, Limits, ListKind, Named, Problem, Reported, Rule,
+  RuleHosts, RuleMetric, Sensor, ShownDestination, ShownHost, ShownItem, ShownSource, Watching,
 };
 use mako_monitor::{NameProblem, check_names, propose_names};
 
 use super::{
   form::{Base, Fields, Form, Part},
-  said, words,
+  said,
+  ticks::{Choice, Ticks},
+  words,
 };
 use crate::{
   app::Mako,
@@ -78,10 +80,14 @@ struct Errors {
 
 /// A rule while somebody edits it.
 struct Draft {
+  destinations: Ticks,
   errors: Errors,
   /// The name that Mako filled in. The field follows the condition for as long as this stays there.
   filled: String,
+  hosts: Ticks,
   id: Option<ItemId>,
+  /// Whether the rule covers every host, whatever is ticked.
+  is_every: bool,
   is_locked: bool,
   kind: Kind,
   limit: Entity<InputState>,
@@ -119,11 +125,26 @@ impl Draft {
       None,
     );
     let was = item.map_or(start, |item| item.value().clone());
+    let destinations = &watching.setup.destinations;
+    let chosen = match (item, destinations.as_slice()) {
+      // With only one place to send to, that is where a new rule sends.
+      (None, [only]) => vec![only.id()],
+      _ => was.destinations().clone(),
+    };
+    let destinations = Ticks::new(chosen, destinations, window, cx);
+    let hosts = match was.hosts() {
+      RuleHosts::Every => Vec::new(),
+      RuleHosts::Some(hosts) => hosts.clone(),
+    };
+    let hosts = Ticks::new(hosts, &watching.setup.hosts, window, cx);
     let mut field = |text: &str| cx.new(|cx| InputState::new(window, cx).default_value(text.to_owned()));
     let mut draft = Self {
+      destinations,
       errors: Errors::default(),
       filled: String::new(),
+      hosts,
       id: item.map(Item::id),
+      is_every: *was.hosts() == RuleHosts::Every,
       is_locked: false,
       kind: Kind::Metric,
       limit: field(PERCENT),
@@ -146,7 +167,7 @@ impl Draft {
   }
 
   /// Changes what the rule alerts on. The numbers stay where the new condition counts the same.
-  fn choose(&mut self, kind: Kind, metric: RuleMetric, sensor: Sensor, window: &mut Window, cx: &mut App) {
+  fn choose(&mut self, (kind, metric, sensor): (Kind, RuleMetric, Sensor), window: &mut Window, cx: &mut App) {
     if self.is_locked {
       return;
     }
@@ -224,6 +245,67 @@ impl Draft {
     }
   }
 
+  /// Which hosts the rule covers.
+  fn covers(&self) -> RuleHosts {
+    if self.is_every {
+      RuleHosts::Every
+    } else {
+      RuleHosts::Some(self.hosts.chosen.clone())
+    }
+  }
+
+  /// The destinations to tick.
+  fn destination_choices(&self) -> Vec<Choice> {
+    let choice = |item: &Item<ShownDestination>| {
+      let is_bad = self.watching.is_failing(item.id());
+      let kind = words::service(item.value().service());
+      Choice {
+        id: item.id(),
+        is_bad,
+        name: item.value().name().clone(),
+        note: if is_bad {
+          format!("{kind}, fails now")
+        } else {
+          kind.to_owned()
+        },
+      }
+    };
+    self.watching.setup.destinations.iter().map(choice).collect()
+  }
+
+  /// What the user has to know about the ticked destinations.
+  fn destination_note(&self) -> Option<(String, bool)> {
+    if self.watching.setup.destinations.is_empty() {
+      let note = "There is no destination yet, so this rule sends nothing until it gets one. It still saves.";
+      return Some((note.into(), true));
+    }
+    if self.destinations.chosen.is_empty() {
+      return Some((
+        "No destination is chosen, so this rule sends nothing. It still saves.".into(),
+        true,
+      ));
+    }
+    let is_new = |id: &ItemId| !self.was.destinations().contains(id);
+    let joins = self.id.is_some() && self.destinations.chosen.iter().any(is_new);
+    let alerts = self
+      .watching
+      .alerts
+      .iter()
+      .filter(|alert| Some(alert.rule) == self.id)
+      .count();
+    let alerts = match alerts {
+      0 => return None,
+      1 => "its 1 open alert".to_owned(),
+      count => format!("its {} open alerts", format::thousands(count)),
+    };
+    joins.then(|| {
+      (
+        format!("A destination that joins this rule hears about {alerts} at once."),
+        false,
+      )
+    })
+  }
+
   /// Names the rule after its condition, until the user types a name.
   fn fill_name(&mut self, window: &mut Window, cx: &mut App) {
     let now = self.name.read(cx).value();
@@ -246,6 +328,139 @@ impl Draft {
     self.unit = unit;
     if let Some(limit) = limit {
       self.show_temperature(limit, window, cx);
+    }
+  }
+
+  /// Takes in what the watcher has now. It gives the version of the rule if nobody changed it, but for what left it with
+  /// an item that went.
+  fn follow(&mut self, watching: &Arc<Watching>, cx: &App) -> Option<u64> {
+    let old = std::mem::replace(&mut self.watching, watching.clone());
+    self.hosts.follow(&old.setup.hosts, &watching.setup.hosts, cx);
+    self
+      .destinations
+      .follow(&old.setup.destinations, &watching.setup.destinations, cx);
+    let now = watching.setup.rules.iter().find(|rule| Some(rule.id()) == self.id)?;
+    let hosts = match self.was.hosts() {
+      RuleHosts::Every => RuleHosts::Every,
+      RuleHosts::Some(hosts) => RuleHosts::Some(still(hosts, &watching.setup.hosts)),
+    };
+    let was = Rule::new(
+      self.was.name(),
+      self.was.condition(),
+      hosts,
+      still(self.was.destinations(), &watching.setup.destinations),
+      self.was.starter(),
+    );
+    (*now.value() == was).then(|| {
+      self.was = was;
+      now.version()
+    })
+  }
+
+  /// The hosts to tick, each with whether it can report what the condition needs.
+  fn host_choices(&self) -> Vec<Choice> {
+    let condition = self.shape();
+    let choice = |item: &Item<ShownHost>| {
+      let host = item.value();
+      let (note, is_bad) = match self.watching.reports(item.id(), condition) {
+        Reported::No => (
+          format!("cannot report this: {}", words::cannot_report(host.source(), condition)),
+          true,
+        ),
+        Reported::Unknown => ("not known yet".to_owned(), false),
+        Reported::Yes if self.crashes_only(item.id()) => {
+          ("crashes only: “needs action” starts with TrueNAS 27".to_owned(), false)
+        }
+        Reported::Yes => (String::new(), false),
+      };
+      let source = match host.source() {
+        ShownSource::Agent => "Agent",
+        ShownSource::Ssh => "SSH",
+        ShownSource::TrueNas {
+          ..
+        } => "TrueNAS API",
+      };
+      Choice {
+        id: item.id(),
+        is_bad,
+        name: host.name().clone(),
+        note: if note.is_empty() {
+          source.to_owned()
+        } else {
+          format!("{source}, {note}")
+        },
+      }
+    };
+    self.watching.setup.hosts.iter().map(choice).collect()
+  }
+
+  /// What the user has to know about the hosts that the rule covers.
+  fn host_note(&self) -> Option<(String, bool)> {
+    let all = &self.watching.setup.hosts;
+    if all.is_empty() {
+      let note = "This Mako has no host yet. “Every host” still works: the rule covers hosts as they are added. Add \
+                  them on Servers.";
+      return Some((note.into(), false));
+    }
+    if !self.is_every && self.hosts.chosen.is_empty() {
+      return Some((
+        "No host is chosen, so this rule sends nothing. It still saves.".into(),
+        true,
+      ));
+    }
+    let covered = all
+      .iter()
+      .filter(|host| self.is_every || self.hosts.chosen.contains(&host.id()));
+    let covered: Vec<_> = covered.collect();
+    let cannot: Vec<_> = covered
+      .iter()
+      .filter(|host| self.watching.reports(host.id(), self.shape()) == Reported::No)
+      .map(|host| host.value().name().as_str())
+      .collect();
+    if cannot.is_empty() {
+      return None;
+    }
+    if cannot.len() == covered.len() {
+      let which = if self.is_every { "hosts" } else { "chosen hosts" };
+      let note = format!("None of the {which} can report this, so the rule sends nothing. It still saves.");
+      return Some((note, true));
+    }
+    let count = words::counted(cannot.len(), "host");
+    let note = format!(
+      "{count} cannot report this: {}. The rule works for the others.",
+      words::listed(&cannot)
+    );
+    Some((note, false))
+  }
+
+  /// Whether a TrueNAS host says which app crashed, and not which one needs action.
+  fn crashes_only(&self, id: ItemId) -> bool {
+    let health = self.watching.hosts.iter().find(|health| health.host == id);
+    self.kind == Kind::AppTrouble && health.is_some_and(|host| host.health.reports.needs_action == Reported::No)
+  }
+
+  /// The condition with made-up numbers, for what does not follow from them.
+  fn shape(&self) -> Condition {
+    let (limit, minutes) = (50.0, 5);
+    match self.kind {
+      Kind::AppTrouble => Condition::AppTrouble,
+      Kind::Disk => Condition::Disk {
+        limit,
+      },
+      Kind::HostDown => Condition::HostDown {
+        minutes,
+      },
+      Kind::Metric => Condition::Metric {
+        limit,
+        metric: self.metric,
+        minutes,
+      },
+      Kind::Temperature => Condition::Temperature {
+        limit,
+        minutes,
+        sensor: self.sensor,
+      },
+      Kind::Update => Condition::Update,
     }
   }
 
@@ -396,8 +611,8 @@ impl Draft {
     Ok(Rule::new(
       &self.name.read(cx).value(),
       condition,
-      self.was.hosts().clone(),
-      self.was.destinations().clone(),
+      self.covers(),
+      self.destinations.chosen.clone(),
       self.was.starter(),
     ))
   }
@@ -408,11 +623,12 @@ impl Draft {
       return "This rule is not complete yet. Type each number.".into();
     };
     let condition = words::condition(condition, self.unit);
-    let hosts = match self.was.hosts() {
+    let hosts = match self.covers() {
       RuleHosts::Every => "every host".to_owned(),
-      RuleHosts::Some(hosts) => words::counted(hosts.len(), "host"),
+      RuleHosts::Some(hosts) => words::listed_or(&names(&hosts, &self.watching.setup.hosts), "no host"),
     };
-    let destinations = words::counted(self.was.destinations().len(), "destination");
+    let destinations = names(&self.destinations.chosen, &self.watching.setup.destinations);
+    let destinations = words::listed_or(&destinations, "no destination");
     format!("This rule says: {condition}, on {hosts}, to {destinations}.")
   }
 
@@ -534,6 +750,9 @@ impl Draft {
   }
 }
 
+/// Finds one of the two lists in the form.
+type Of = fn(&mut Draft) -> &mut Ticks;
+
 /// The form of one rule.
 struct RuleFields(Entity<Draft>);
 
@@ -585,8 +804,23 @@ impl Fields for RuleFields {
     }))
   }
 
-  fn follow(&mut self, watching: &Arc<Watching>, cx: &mut App) {
-    self.0.update(cx, |draft, _| draft.watching = watching.clone());
+  fn follow(&mut self, watching: &Arc<Watching>, cx: &mut App) -> Option<u64> {
+    self.0.update(cx, |draft, cx| draft.follow(watching, cx))
+  }
+
+  fn forget_gone(&mut self, list: ListKind, id: ItemId, cx: &mut App) {
+    self.0.update(cx, |draft, _| {
+      let (ticks, what) = match list {
+        ListKind::Destinations => (&mut draft.destinations, "destinations"),
+        ListKind::Hosts => (&mut draft.hosts, "hosts"),
+        ListKind::Rules => return,
+      };
+      ticks.chosen.retain(|chosen| *chosen != id);
+      ticks.error = Some(format!(
+        "One of the chosen {what} is gone from the watcher. It is no longer part of the rule. Save again if that is \
+         fine."
+      ));
+    });
   }
 
   fn forget_secret(&mut self, _: &mut App) -> bool {
@@ -595,7 +829,7 @@ impl Fields for RuleFields {
 
   fn has_changed(&self, cx: &App) -> bool {
     let draft = self.0.read(cx);
-    draft.rule(cx).as_ref() != Ok(&draft.was)
+    draft.rule(cx).is_ok_and(|rule| !is_same(&rule, &draft.was)) || draft.rule(cx).is_err()
   }
 
   fn item(&self) -> String {
@@ -605,7 +839,13 @@ impl Fields for RuleFields {
 
   fn render(&self, mako: &Mako, window: &mut Window, cx: &mut Context<Mako>) -> AnyElement {
     let unit = mako.settings.temperature();
-    self.0.update(cx, |draft, cx| draft.follow_unit(unit, window, cx));
+    self.0.update(cx, |draft, cx| {
+      draft.follow_unit(unit, window, cx);
+      let choices = draft.host_choices();
+      draft.hosts.look(&choices, window, cx);
+      let choices = draft.destination_choices();
+      draft.destinations.look(&choices, window, cx);
+    });
     let (palette, draft) = (&mako.palette, self.0.read(cx));
     let (kind, metric, sensor) = (draft.kind, draft.metric, draft.sensor);
     let kinds = Kind::ALL.map(|(choice, label)| (label, choice == kind, (choice, metric, sensor)));
@@ -672,12 +912,12 @@ impl Fields for RuleFields {
           .py(px(8.0))
           .child(said("rule-sentence", draft.sentence(cx), palette.strong, Role::Status)),
       )
-      .child(self.choices("What it alerts on", kinds, draft, palette, cx))
+      .child(self.choices("What it alerts on", kinds, Draft::choose, draft, palette, cx))
       .when(kind == Kind::Metric, |form| {
-        form.child(self.choices("Which metric", metrics, draft, palette, cx))
+        form.child(self.choices("Which metric", metrics, Draft::choose, draft, palette, cx))
       })
       .when(kind == Kind::Temperature, |form| {
-        form.child(self.choices("Whose temperature", sensors, draft, palette, cx))
+        form.child(self.choices("Whose temperature", sensors, Draft::choose, draft, palette, cx))
       })
       .when(limit.is_some() || minutes.is_some(), |form| {
         form.child(div().flex().flex_wrap().gap(px(24.0)).children(limit).children(minutes))
@@ -706,6 +946,8 @@ impl Fields for RuleFields {
             field.child(said("rule-name-hint", name_hint, palette.muted, Role::Label))
           }),
       )
+      .child(self.hosts(draft, palette, cx))
+      .child(self.destinations(draft, palette, cx))
       .children(
         draft
           .ends(cx)
@@ -736,6 +978,12 @@ impl Fields for RuleFields {
 
   fn start(&self, cx: &App) -> FocusHandle {
     let draft = self.0.read(cx);
+    if draft.hosts.error.is_some() && !draft.is_every {
+      return draft.hosts.start(&draft.host_choices(), cx);
+    }
+    if draft.destinations.error.is_some() {
+      return draft.destinations.start(&draft.destination_choices(), cx);
+    }
     let field = if draft.errors.limit.is_some() {
       &draft.limit
     } else if draft.errors.minutes.is_some() {
@@ -750,11 +998,12 @@ impl Fields for RuleFields {
 }
 
 impl RuleFields {
-  /// A row of joined buttons, each of which changes the condition.
-  fn choices<const COUNT: usize>(
+  /// A row of joined buttons, each of which changes the rule.
+  fn choices<T: Copy + 'static, const COUNT: usize>(
     &self,
     title: &'static str,
-    choices: [(&'static str, bool, (Kind, RuleMetric, Sensor)); COUNT],
+    choices: [(&'static str, bool, T); COUNT],
+    choose: fn(&mut Draft, T, &mut Window, &mut App),
     draft: &Draft,
     palette: &Palette,
     cx: &Context<Mako>,
@@ -769,8 +1018,7 @@ impl RuleFields {
         segment(id, label, is_chosen, index + 1 == COUNT, palette)
           .when(is_locked, |button| button.cursor_default().opacity(0.6))
           .on_click(cx.listener(move |_, _, window, cx| {
-            let (kind, metric, sensor) = choice;
-            form.update(cx, |draft, cx| draft.choose(kind, metric, sensor, window, cx));
+            form.update(cx, |draft, cx| choose(draft, choice, window, cx));
             cx.notify();
           }))
           .test_support()
@@ -785,6 +1033,52 @@ impl RuleFields {
           .children(buttons),
       ),
     )
+  }
+
+  fn destinations(&self, draft: &Draft, palette: &Palette, cx: &Context<Mako>) -> Div {
+    let (choices, owner) = (
+      draft.destination_choices(),
+      (&self.0, (|draft| &mut draft.destinations) as Of),
+    );
+    let list = draft
+      .destinations
+      .render("destination", &choices, owner, draft.is_locked, palette, cx);
+    labelled("Destinations", palette)
+      .child(list)
+      .children(draft.destination_note().map(|(note, is_bad)| {
+        let color = if is_bad { palette.warn } else { palette.muted };
+        said("rule-destinations-note", note, color, Role::Status)
+      }))
+  }
+
+  fn hosts(&self, draft: &Draft, palette: &Palette, cx: &Context<Mako>) -> Div {
+    let every = [
+      ("Every host", draft.is_every, true),
+      ("Some hosts", !draft.is_every, false),
+    ];
+    let choose = |draft: &mut Draft, is_every, _: &mut Window, _: &mut App| {
+      if !draft.is_locked {
+        draft.is_every = is_every;
+      }
+    };
+    let choices = draft.host_choices();
+    let list = (!draft.is_every).then(|| {
+      let owner = (&self.0, (|draft| &mut draft.hosts) as Of);
+      draft
+        .hosts
+        .render("host", &choices, owner, draft.is_locked, palette, cx)
+    });
+    let later = "Also covers hosts that are added on Servers later.";
+    self
+      .choices("Hosts", every, choose, draft, palette, cx)
+      .when(draft.is_every, |hosts| {
+        hosts.child(said("rule-hosts-later", later, palette.muted, Role::Label))
+      })
+      .children(list)
+      .children(draft.host_note().map(|(note, is_bad)| {
+        let color = if is_bad { palette.warn } else { palette.muted };
+        said("rule-hosts-note", note, color, Role::Status)
+      }))
   }
 }
 
@@ -810,6 +1104,9 @@ impl Mako {
     let unit = self.settings.temperature();
     let draft = Draft::new(item, watching.clone(), unit, window, cx);
     let fields = [draft.limit.clone(), draft.minutes.clone(), draft.name.clone()];
+    for filter in [draft.hosts.filter(), draft.destinations.filter()] {
+      cx.observe(filter, |_, _, cx| cx.notify()).detach();
+    }
     let draft = cx.new(|_| draft);
     for (index, field) in fields.iter().enumerate() {
       let draft = draft.clone();
@@ -828,6 +1125,19 @@ impl Mako {
     let form = Form::new(Part::Rules, base, RuleFields(draft), opener, cx);
     self.open_alert_form(form, window, cx);
   }
+}
+
+/// Whether two rules say the same, in whatever order they name things.
+fn is_same(one: &Rule, other: &Rule) -> bool {
+  let is_same = |one: &[ItemId], other: &[ItemId]| one.len() == other.len() && one.iter().all(|id| other.contains(id));
+  let has_same_hosts = match (one.hosts(), other.hosts()) {
+    (RuleHosts::Some(one), RuleHosts::Some(other)) => is_same(one, other),
+    (one, other) => one == other,
+  };
+  has_same_hosts
+    && one.name() == other.name()
+    && one.condition() == other.condition()
+    && is_same(one.destinations(), other.destinations())
 }
 
 fn labelled(label: &'static str, palette: &Palette) -> Div {
@@ -854,6 +1164,12 @@ fn minutes_problem(problem: &Problem, text: &str) -> String {
     } => "Only whole minutes work here.".into(),
     problem => format!("This time does not work: {problem}."),
   }
+}
+
+/// The names of these items, in the order of the watcher.
+fn names<'a, T: Named>(ids: &[ItemId], items: &'a [Item<T>]) -> Vec<&'a str> {
+  let named = items.iter().filter(|item| ids.contains(&item.id()));
+  named.map(|item| item.value().name()).collect()
 }
 
 /// A number with commas between the thousands.
@@ -905,6 +1221,12 @@ const fn own_name(kind: Kind, metric: RuleMetric, sensor: Sensor) -> &'static st
     (Kind::Temperature, _, Sensor::Gpu) => "High GPU temperature",
     (Kind::Update, ..) => "Updates",
   }
+}
+
+/// Those of the items that are still there.
+fn still<T>(ids: &[ItemId], items: &[Item<T>]) -> Vec<ItemId> {
+  let is_there = |id: &&ItemId| items.iter().any(|item| item.id() == **id);
+  ids.iter().filter(is_there).copied().collect()
 }
 
 fn text_box(

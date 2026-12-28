@@ -1,6 +1,7 @@
 use mako_config::Temperature;
 use mako_model::{
-  Alert, Condition, DownReason, EditRefusal, Item, Rule, RuleHosts, Sensor, ShownItem, Trouble, Watching,
+  Alert, Condition, DownReason, EditRefusal, Item, ListKind, Reported, Rule, RuleHosts, Sensor, ShownItem, Trouble,
+  Watching,
 };
 use pretty_assertions::assert_eq;
 
@@ -18,6 +19,28 @@ const UNITS: [Temperature; 4] = [
 ];
 
 impl Lab {
+  /// What a tick row says and whether it is ticked.
+  fn tick(&mut self, what: &str, number: u8) -> (String, bool) {
+    let row = format!("rule-{what}-{}", String::from(id(number)));
+    let row = self.stage.find(row).unwrap();
+    let is_ticked = row.checked() == Some(true);
+    (row.label().unwrap().to_owned(), is_ticked)
+  }
+
+  fn toggle(&mut self, what: &str, number: u8) {
+    let row = format!("rule-{what}-{}", String::from(id(number)));
+    self.stage.click(SharedString::from(row));
+  }
+
+  fn last_sent(&self) -> String {
+    let script = self.watcher.script();
+    let mut changes = script.heard.iter().rev();
+    changes
+      .find(|heard| heard.contains("\"type\":\"change\""))
+      .unwrap()
+      .clone()
+  }
+
   fn alerts_on(&mut self, kind: &str) {
     self.pick("What it alerts on", kind);
   }
@@ -62,6 +85,21 @@ impl Lab {
     });
     set.unwrap();
     self.stage.draw();
+  }
+}
+
+/// An alert of the rule 20 on `pi`.
+fn down_alert(started: i64) -> Alert {
+  Alert {
+    host: id(2),
+    host_name: "pi".into(),
+    id: "00000000000000000000000000000009".to_owned().try_into().unwrap(),
+    rule: id(20),
+    rule_name: "Down".into(),
+    started,
+    trouble: Trouble::HostDown {
+      reason: DownReason::NoAnswer,
+    },
   }
 }
 
@@ -374,17 +412,7 @@ fn it_says_which_alerts_end_and_settles_a_clash() {
     minutes: 5,
   };
   let mut list = with_rule("Down", down);
-  list.alerts = vec![Alert {
-    host: id(2),
-    host_name: "pi".into(),
-    id: "00000000000000000000000000000009".to_owned().try_into().unwrap(),
-    rule: id(20),
-    rule_name: "Down".into(),
-    started: list.now,
-    trouble: Trouble::HostDown {
-      reason: DownReason::NoAnswer,
-    },
-  }];
+  list.alerts = vec![down_alert(list.now)];
   list.all_alerts = 1;
   lab.show(list.clone());
   lab.pass("the rule did not come", |stage| {
@@ -444,4 +472,284 @@ fn it_adds_no_rule_to_100() {
   });
   lab.stage.click("rules-add");
   assert!(!lab.stage.shows("alert-form"));
+}
+
+#[test]
+fn it_chooses_hosts_and_destinations() {
+  let mut lab = Lab::new(1360.0);
+  lab.stage.click("rules-add");
+  assert!(
+    lab
+      .stage
+      .label("rule-hosts-later")
+      .unwrap()
+      .contains("added on Servers later")
+  );
+  assert_eq!(lab.tick("destination", 10), ("Home, Discord".into(), false));
+  assert_eq!(lab.tick("destination", 11), ("Pager, Discord, fails now".into(), false));
+  let nowhere = "No destination is chosen, so this rule sends nothing. It still saves.";
+  assert_eq!(lab.stage.label("rule-destinations-note").as_deref(), Some(nowhere));
+  lab.pick("Hosts", "Some hosts");
+  let none = "No host is chosen, so this rule sends nothing. It still saves.";
+  assert_eq!(lab.stage.label("rule-hosts-note").as_deref(), Some(none));
+  let says = "This rule says: CPU over 90% for 5 minutes, on no host, to no destination.";
+  assert_eq!(lab.sentence(), says);
+  lab.save_rule();
+  assert!(
+    lab.last_sent().contains("\"destinations\":[],\"hosts\":{\"some\":[]}"),
+    "{}",
+    lab.last_sent()
+  );
+
+  lab.stage.click("rules-add");
+  lab.pick("Hosts", "Some hosts");
+  for number in [1, 2, 3, 2] {
+    lab.toggle("host", number);
+  }
+  lab.toggle("destination", 10);
+  lab.toggle("destination", 11);
+  assert!(
+    lab.sentence().ends_with("on nas and tower, to Home and Pager."),
+    "{}",
+    lab.sentence()
+  );
+  assert!(lab.stage.find("rule-destinations-note".into()).is_none());
+  // What is ticked waits while the rule covers every host.
+  lab.pick("Hosts", "Every host");
+  assert!(lab.sentence().contains("on every host"));
+  lab.pick("Hosts", "Some hosts");
+  assert!(lab.tick("host", 1).1);
+  lab.stage.save("rule-form-lists");
+  lab.save_rule();
+  let [nas, tower, home, pager] = [1, 3, 10, 11].map(|number| String::from(id(number)));
+  let sent = format!(r#""destinations":["{home}","{pager}"],"hosts":{{"some":["{nas}","{tower}"]}}"#);
+  assert!(lab.last_sent().contains(&sent), "{}", lab.last_sent());
+}
+
+#[test]
+fn it_says_which_hosts_cannot_report() {
+  let mut lab = Lab::with_size(560.0, 4000.0);
+  let long = "h".repeat(100);
+  let mut list = watching();
+  let old = list.setup.hosts[1].value().clone();
+  let mut value = serde_json::to_value(&old).unwrap();
+  value["name"] = long.clone().into();
+  let host = serde_json::from_value(value).unwrap();
+  list.setup.hosts[1] = list.setup.hosts[1].changed(host);
+  for (health, can) in list
+    .hosts
+    .iter_mut()
+    .zip([Reported::Yes, Reported::No, Reported::Unknown])
+  {
+    health.health.reports.gpu = can;
+  }
+  lab.show(list);
+  lab.pass("the hosts did not come", |stage| {
+    stage.label("hosts-summary").is_some() || stage.shows("rules-add")
+  });
+  lab.stage.click("rules-add");
+  lab.pick("Which metric", "GPU");
+  lab.pass("the new reports did not come", |stage| {
+    stage.label("rule-hosts-note").is_some_and(|note| note.contains(&long))
+  });
+  let note = lab.stage.label("rule-hosts-note").unwrap();
+  assert_eq!(
+    note,
+    format!("1 host cannot report this: {long}. The rule works for the others.")
+  );
+  lab.pick("Hosts", "Some hosts");
+  assert_eq!(lab.tick("host", 1).0, "nas, Agent");
+  assert!(
+    lab
+      .tick("host", 2)
+      .0
+      .starts_with(&format!("{long}, Agent, cannot report this: "))
+  );
+  assert_eq!(lab.tick("host", 3).0, "tower, Agent, not known yet");
+  lab.toggle("host", 2);
+  let note = lab.stage.label("rule-hosts-note").unwrap();
+  assert!(note.starts_with("None of the chosen hosts can report this"), "{note}");
+  let right = lab.stage.find("alert-form".into()).unwrap().bounds().right();
+  assert!(right <= px(560.0));
+  lab.stage.save("rule-form-cannot");
+  lab.save_rule();
+}
+
+#[test]
+fn it_ticks_among_200_hosts_with_the_keyboard() {
+  let mut lab = Lab::with_size(1360.0, 6000.0);
+  let mut list = watching();
+  let host = list.setup.hosts[0].value().clone();
+  let named = |number: usize| {
+    let mut value = serde_json::to_value(&host).unwrap();
+    value["name"] = format!("host-{number:03}").into();
+    Item::new(
+      id(u8::try_from(number).unwrap()),
+      serde_json::from_value(value).unwrap(),
+    )
+  };
+  list.setup.hosts = (1..=200).map(named).collect();
+  let pager = list.setup.destinations[0].value().clone();
+  let named = |number: u8| {
+    let mut value = serde_json::to_value(&pager).unwrap();
+    value["name"] = format!("place-{number}").into();
+    Item::new(id(number), serde_json::from_value(value).unwrap())
+  };
+  list.setup.destinations = (221..=240).map(named).collect();
+  lab.show(list);
+  lab.stage.click("rules-add");
+  lab.pick("Hosts", "Some hosts");
+  let last = format!("rule-host-{}", String::from(id(200)));
+  lab.pass("the hosts did not come", |stage| stage.find(last.clone()).is_some());
+  // A click leaves the focus in the limit. From there it is minutes, name, two buttons, the filter, and the rows.
+  for _ in 0..5 + 30 {
+    lab.stage.press(&["tab"]);
+  }
+  let at = (1..=200).find(|number| {
+    let row = format!("rule-host-{}", String::from(id(*number)));
+    lab.stage.find(row).and_then(|row| row.focused()) == Some(true)
+  });
+  assert_eq!(at, Some(30));
+  lab.stage.press(&["space"]);
+  assert!(lab.tick("host", 30).1);
+  lab.stage.draw();
+  let row = format!("rule-host-{}", String::from(id(30)));
+  let row = lab.stage.find(row).unwrap().bounds();
+  let frame = lab.stage.find("rule-host-list".into()).unwrap().bounds();
+  assert!(
+    row.top() >= frame.top() && row.bottom() <= frame.bottom(),
+    "{row:?} {frame:?}"
+  );
+  lab.stage.save("rule-form-many");
+  lab.fill("rule-host-filter", "HOST-19");
+  let gone = format!("rule-host-{}", String::from(id(30)));
+  assert!(lab.stage.find(gone).is_none());
+  lab.toggle("host", 195);
+  lab.fill("rule-host-filter", "nothing");
+  assert!(lab.sentence().contains("on host-030 and host-195"));
+  for number in 221..=240 {
+    lab.fill("rule-destination-filter", &format!("place-{number}"));
+    lab.toggle("destination", number);
+  }
+  lab.save_rule();
+  let sent = lab.last_sent();
+  assert!((221..=240).all(|number| sent.contains(&String::from(id(number)))));
+}
+
+#[test]
+fn it_lets_go_of_what_another_mako_removes() {
+  let mut lab = Lab::new(1360.0);
+  let mut list = watching();
+  let rule = Rule::new(
+    "Both",
+    Condition::Update,
+    RuleHosts::Some(vec![id(1), id(2)]),
+    vec![id(10), id(11)],
+    None,
+  );
+  list.setup.rules = vec![Item::new(id(20), rule)];
+  lab.show(list.clone());
+  lab.pass("the rule did not come", |stage| {
+    stage.label("rules-summary").as_deref() == Some("1 rule.")
+  });
+  lab.edit(20);
+  assert_eq!(lab.status(), "No changes");
+  // The watcher takes both out of the rule, which gives the rule a new version.
+  list.setup.hosts.remove(1);
+  list.setup.destinations.remove(1);
+  let less = Rule::new(
+    "Both",
+    Condition::Update,
+    RuleHosts::Some(vec![id(1)]),
+    vec![id(10)],
+    None,
+  );
+  list.setup.rules[0] = list.setup.rules[0].changed(less);
+  let version = list.setup.rules[0].version();
+  let new = list.setup.hosts[1].clone();
+  list.setup.hosts[1] = Item::new(id(4), new.value().clone());
+  lab.show(list);
+  lab.pass("nothing says that it is gone", |stage| stage.shows("rule-host-gone-0"));
+  let gone = " is gone from the watcher since this form opened. It is no longer part of the rule.";
+  assert_eq!(lab.stage.label("rule-host-gone-0").unwrap(), format!("“pi”{gone}"));
+  assert_eq!(
+    lab.stage.label("rule-destination-gone-0").unwrap(),
+    format!("“Pager”{gone}")
+  );
+  assert!(!lab.tick("host", 4).1);
+  assert_eq!(lab.status(), "No changes");
+
+  // One goes between the check and the save.
+  lab.toggle("host", 4);
+  lab.say(refused(EditRefusal::Gone {
+    id: id(4),
+    list: ListKind::Hosts,
+  }));
+  lab.stage.click("alert-form-save");
+  lab.pass("the list does not say it", |stage| stage.shows("rule-host-error"));
+  assert!(
+    lab.last_sent().contains(&format!("\"version\":{version}")),
+    "{}",
+    lab.last_sent()
+  );
+  assert!(!lab.tick("host", 4).1);
+  lab.stage.save("rule-form-gone");
+}
+
+#[test]
+fn it_says_what_a_rule_with_open_alerts_does_next() {
+  let mut lab = Lab::new(1360.0);
+  let down = Condition::HostDown {
+    minutes: 5,
+  };
+  let mut list = with_rule("Down", down);
+  list.alerts = vec![down_alert(list.now)];
+  list.all_alerts = 1;
+  lab.show(list.clone());
+  lab.pass("the rule did not come", |stage| {
+    stage.label("rules-summary").as_deref() == Some("1 rule.")
+  });
+  lab.edit(20);
+  lab.toggle("destination", 11);
+  assert_eq!(
+    lab.stage.label("rule-destinations-note").as_deref(),
+    Some("A destination that joins this rule hears about its 1 open alert at once.")
+  );
+  lab.pick("Hosts", "Some hosts");
+  lab.toggle("host", 1);
+  assert_eq!(
+    lab.stage.label("rule-ends").as_deref(),
+    Some("Saving ends 1 open alert, since the rule will no longer cover pi. Each destination hears that.")
+  );
+}
+
+#[test]
+fn it_starts_with_the_only_destination() {
+  let mut lab = Lab::new(1360.0);
+  let mut list = watching();
+  list.setup.destinations.truncate(1);
+  list.setup.hosts.clear();
+  list.setup.rules.clear();
+  lab.show(list.clone());
+  let row = format!("rule-{}", String::from(id(21)));
+  lab.pass("the setup did not come", |stage| stage.find(row.clone()).is_none());
+  lab.stage.click("rules-add");
+  assert!(lab.tick("destination", 10).1);
+  assert!(
+    lab
+      .stage
+      .label("rule-hosts-note")
+      .unwrap()
+      .starts_with("This Mako has no host yet.")
+  );
+  lab.stage.click("alert-form-cancel");
+  assert!(!lab.stage.shows("alert-form"));
+  list.setup.destinations.clear();
+  lab.show(list);
+  lab.stage.click("rules-add");
+  lab.pass("nothing says that there is none", |stage| {
+    stage
+      .label("rule-destinations-note")
+      .is_some_and(|note| note.starts_with("There is no destination yet"))
+  });
 }

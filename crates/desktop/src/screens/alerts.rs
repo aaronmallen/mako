@@ -8,6 +8,7 @@ mod panel;
 mod rows;
 mod rule_form;
 mod rules;
+mod ticks;
 mod words;
 
 use gpui_kit::{

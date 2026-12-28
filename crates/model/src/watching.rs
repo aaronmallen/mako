@@ -264,6 +264,15 @@ impl Watching {
     })
   }
 
+  /// Whether messages do not arrive at a destination now.
+  pub fn is_failing(&self, destination: ItemId) -> bool {
+    let health = self
+      .destinations
+      .iter()
+      .find(|health| health.destination == destination);
+    health.is_some_and(|health| !matches!(health.delivery, Delivery::NeverUsed | Delivery::Works))
+  }
+
   /// Whether a host reports what a condition needs.
   pub fn reports(&self, host: ItemId, condition: Condition) -> Reported {
     let health = self.hosts.iter().find(|health| health.host == host);

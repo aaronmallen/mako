@@ -7,9 +7,7 @@ use gpui_kit::{
   StatefulInteractiveElement, Styled, TestSupportExt, Window, base::A11yDisabledExt, div, prelude::FluentBuilder, px,
   relative,
 };
-use mako_model::{
-  Condition, Delivery, Edit, Item, ItemEdit, ItemId, ListKind, Reported, Rule, RuleHosts, ShownHost, Watching,
-};
+use mako_model::{Condition, Edit, Item, ItemEdit, ItemId, ListKind, Reported, Rule, RuleHosts, ShownHost, Watching};
 use mako_monitor::{Shown, WatcherState};
 
 use super::{
@@ -105,10 +103,8 @@ impl Notes {
       .then(|| format!("{} The rule works for the others.", why_not(&cannot, condition)));
     let fails = match rule.destinations().as_slice() {
       [only] => {
-        let health = watching.destinations.iter().find(|health| health.destination == *only);
-        let is_well = health.is_none_or(|health| matches!(health.delivery, Delivery::NeverUsed | Delivery::Works));
-        let all = &watching.setup.destinations;
-        let only = all.iter().find(|item| item.id() == *only).filter(|_| !is_well);
+        let mut all = watching.setup.destinations.iter();
+        let only = all.find(|item| item.id() == *only && watching.is_failing(item.id()));
         only.map(|only| {
           format!(
             "Its only destination, {}, fails now. Alerts from this rule do not arrive. Look at Destinations.",

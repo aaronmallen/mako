@@ -129,7 +129,7 @@ impl Lab {
     Self::with_size(width, 2600.0)
   }
 
-  fn with_size(width: f32, height: f32) -> Self {
+  pub(super) fn with_size(width: f32, height: f32) -> Self {
     let runtime = Runtime::new().unwrap();
     let mut stage = Stage::with_size(width, height, hosts());
     stage.cx.allow_parking();
