@@ -4576,6 +4576,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "mako-docs"
+version = "26.12.2"
+dependencies = [
+ "chrono",
+ "getset",
+ "mako-model",
+ "pretty_assertions",
+ "ring",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "mako-model"
 version = "26.12.2"
 dependencies = [
@@ -4599,6 +4613,7 @@ dependencies = [
  "log",
  "mako-collector",
  "mako-config",
+ "mako-docs",
  "mako-model",
  "mako-sources",
  "mako-store",

@@ -5,7 +5,7 @@ use std::{
 };
 
 use getset::{CopyGetters, Getters, WithSetters};
-use mako_model::{Baseline, Entry, Look, Reading};
+use mako_model::{Baseline, Entry, Inventory, Look, Reading};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +39,11 @@ impl Change<'_> {
     self.forget_docs(host)
   }
 
+  /// What Mako remembers about the files of a host, or an empty text.
+  pub fn files(&self, host: &str) -> Result<String, Error> {
+    files(&self.connection, host)
+  }
+
   /// Forgets what a host is and the changes that wait for its docs, for one that is another computer now.
   pub fn forget_docs(&self, host: &str) -> Result<(), Error> {
     self.connection.execute(
@@ -65,6 +70,20 @@ impl Change<'_> {
       )?;
     }
     Ok(())
+  }
+
+  /// Keeps what Mako remembers about the files of a host.
+  pub fn keep_files(&self, host: &str, files: &str) -> Result<(), Error> {
+    self.connection.execute(
+      "INSERT INTO docs (host, files) VALUES (?1, ?2) ON CONFLICT (host) DO UPDATE SET files = excluded.files",
+      [host, files],
+    )?;
+    Ok(())
+  }
+
+  /// What the looks at a host left, or nothing before the first one.
+  pub fn looked(&self, host: &str) -> Result<Looked, Error> {
+    looked(&self.connection, host)
   }
 
   /// Moves everything kept for one host to another name, over whatever that name held.
@@ -124,6 +143,9 @@ pub struct Looked {
   /// What the names of those changes start with.
   #[getset(get = "pub")]
   series: String,
+  /// What the docs say about the host.
+  #[getset(get = "pub")]
+  shown: Option<Inventory>,
 }
 
 pub struct Store {
@@ -185,6 +207,11 @@ impl Store {
     entries.map(|entry| Ok(serde_json::from_str(&entry?)?)).collect()
   }
 
+  /// What Mako remembers about the files of a host, or an empty text.
+  pub fn files(&self, host: &str) -> Result<String, Error> {
+    files(&self.lock(), host)
+  }
+
   pub fn history(&self, host: &str, from: i64, to: i64, points: i64) -> Result<Vec<Reading>, Error> {
     let bucket = ((to - from) / points.max(1)).max(1);
     let table = if to - from > DETAIL_MS / 2 {
@@ -208,6 +235,20 @@ impl Store {
     Ok(rows.collect::<Result<_, _>>()?)
   }
 
+  /// Keeps what Mako remembers about the files of a host, unless that is no longer what it was. It returns whether it
+  /// did.
+  pub fn keep_files(&self, host: &str, before: &str, files: &str) -> Result<bool, Error> {
+    let connection = self.lock();
+    if before.is_empty() {
+      connection.execute("INSERT OR IGNORE INTO docs (host) VALUES (?1)", [host])?;
+    }
+    let kept = connection.execute(
+      "UPDATE docs SET files = ?3 WHERE host = ?1 AND files = ?2",
+      [host, before, files],
+    )?;
+    Ok(kept > 0)
+  }
+
   pub fn latest(&self, host: &str) -> Result<Option<i64>, Error> {
     Ok(
       self
@@ -218,11 +259,7 @@ impl Store {
 
   /// What the looks at a host left, or nothing before the first one.
   pub fn looked(&self, host: &str) -> Result<Looked, Error> {
-    let looked: Option<String> = self
-      .lock()
-      .query_row("SELECT looked FROM docs WHERE host = ?1", [host], |row| row.get(0))
-      .optional()?;
-    looked.map_or_else(|| Ok(Looked::default()), |looked| Ok(serde_json::from_str(&looked)?))
+    looked(&self.lock(), host)
   }
 
   pub fn prune(&self, now: i64, keep: Duration) -> Result<(), Error> {
@@ -279,6 +316,20 @@ impl Store {
   fn lock(&self) -> MutexGuard<'_, Connection> {
     self.connection.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
   }
+}
+
+fn files(connection: &Connection, host: &str) -> Result<String, Error> {
+  let files = connection.query_row("SELECT files FROM docs WHERE host = ?1", [host], |row| row.get(0));
+  Ok(files.optional()?.unwrap_or_default())
+}
+
+fn looked(connection: &Connection, host: &str) -> Result<Looked, Error> {
+  let looked = connection.query_row("SELECT looked FROM docs WHERE host = ?1", [host], |row| {
+    row.get::<_, String>(0)
+  });
+  looked
+    .optional()?
+    .map_or_else(|| Ok(Looked::default()), |looked| Ok(serde_json::from_str(&looked)?))
 }
 
 fn read(row: &Row<'_>) -> rusqlite::Result<Reading> {
@@ -377,7 +428,7 @@ mod tests {
     }
 
     mod keep_look {
-      use mako_model::{EntryKind, Inventory};
+      use mako_model::EntryKind;
       use pretty_assertions::assert_eq;
 
       use super::*;

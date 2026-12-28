@@ -50,7 +50,7 @@ The name is not enough. Two computers can have one name, one computer can have a
 machine" is another computer in each Mako. So each folder has a random ID, in the first comment of `facts.md`:
 
 ```text
-<!-- mako facts 1 docs=5e0c41d29ab7 sum=91f2c06b7d3e -->
+<!-- mako facts 1 docs=5e0c41d29ab7 sum=e31097633f6f -->
 ```
 
 Each Mako remembers the ID of the docs of each of its hosts, in its own database.
@@ -78,7 +78,8 @@ Mako shows the times in your time zone and as Options says.
 
 It has four parts, "Facts", "Software", "Containers" and "Ports". Mako writes a part only after its own look differs
 from its look before, or when the part is missing. So a Mako that was closed for a week does not put old facts over
-newer ones. A part that could not be read keeps its text.
+newer ones. A part that could not be read keeps its text, or says "Mako could not read this yet." when it has none. A
+port comes into the list and goes out of it once two looks in a row agree, as in the log.
 
 `sum` in the first comment is a checksum of the letters and digits of the file. A Markdown formatter does not change
 those. When the sum is wrong, a person changed the file, and Mako leaves it alone and says so. Rename or delete it, and
@@ -184,7 +185,7 @@ reads every older version.
 ```markdown
 # media-box
 
-<!-- mako facts 1 docs=5e0c41d29ab7 sum=91f2c06b7d3e -->
+<!-- mako facts 1 docs=5e0c41d29ab7 sum=e31097633f6f -->
 
 Mako writes this file. Put your own words in `notes.md`.
 

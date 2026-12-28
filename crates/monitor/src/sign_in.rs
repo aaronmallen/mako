@@ -5,7 +5,7 @@ use mako_sources::{Cancel, Event, KeyError, NewKey, Session, SignIn, SignInError
 use zeroize::Zeroizing;
 
 use crate::{
-  Error, Monitor,
+  Computer, Error, Monitor,
   monitor::{LeftKey, lock, saved_token},
 };
 
@@ -201,7 +201,7 @@ impl Monitor {
     if !self.is_unchanged(before, key.certificate())? {
       return Err(Cause::HostChanged);
     }
-    Ok(self.edit(before.host.name(), host, key.key(), certificate)?)
+    Ok(self.edit(before.host.name(), host, key.key(), certificate, Computer::New)?)
   }
 }
 

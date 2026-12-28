@@ -1,0 +1,622 @@
+use std::{
+  collections::BTreeSet,
+  fs,
+  io::ErrorKind,
+  path::{Path, PathBuf},
+  time::UNIX_EPOCH,
+};
+
+use chrono::DateTime;
+use mako_model::Inventory;
+
+use crate::{
+  Answer, Problem, Record,
+  facts::{self, Facts},
+  file::{self, Lock},
+  name::folder_name,
+  record::Retired,
+};
+
+/// The files that make a folder the docs of a host.
+const FILES: [&str; 3] = [facts::NAME, "log.md", "notes.md"];
+
+/// The folder that the user picked.
+#[derive(Clone, Debug)]
+pub struct Folder {
+  root: PathBuf,
+}
+
+impl Folder {
+  /// Finds the folder. Mako never makes it, since a drive that is unplugged looks the same.
+  pub fn open(root: &Path) -> Result<Self, Problem> {
+    if !root.is_absolute() || !fs::metadata(root).is_ok_and(|data| data.is_dir()) {
+      return Err(Problem::Gone);
+    }
+    Ok(Self {
+      root: root.into(),
+    })
+  }
+
+  /// Finds the docs of a host, and first does what waits for them: a new name, or an end. `others` holds the folders of
+  /// the other hosts of this Mako. Without docs, `makes` tells whether to make a folder.
+  pub fn find(&self, record: &mut Record, host: &str, others: &BTreeSet<String>, makes: bool) -> Result<Spot, Problem> {
+    while let Some(retired) = record.retired.last() {
+      self.retire(retired)?;
+      record.retired.pop();
+    }
+    if record.root != self.root {
+      record.root.clone_from(&self.root);
+      let found = record
+        .folder
+        .as_ref()
+        .and_then(|folder| self.locate(folder, &record.id));
+      if found.is_none() {
+        record.answer = None;
+        record.folder = None;
+        record.written.clear();
+      }
+    }
+    if let Some(folder) = &record.folder {
+      if let Some(found) = self.locate(folder, &record.id) {
+        record.folder = Some(found);
+        self.follow_name(record, host)?;
+        return Ok(Spot::Ready(self.path(record)));
+      }
+      record.folder = None;
+      record.written.clear();
+    }
+    let name = folder_name(host);
+    let existing = self.existing(&name);
+    let is_taken = others.iter().any(|other| is_same(other, &name));
+    let folder = match existing {
+      Some(existing) if !is_taken && self.has_docs(&existing) => {
+        let id = self.id(&existing);
+        let is_known = id.as_ref().is_some_and(|id| *id == record.id);
+        match record.answer {
+          Some(Answer::KeepApart) if !is_known => makes.then(|| self.free(&name)),
+          None if !is_known => return Ok(Spot::Question(existing)),
+          _ => {
+            record.id = id.unwrap_or_default();
+            Some(existing)
+          }
+        }
+      }
+      Some(existing) if !is_taken => makes.then_some(existing),
+      _ => makes.then(|| self.free(&name)),
+    };
+    let Some(folder) = folder else {
+      return Ok(Spot::Nothing);
+    };
+    match fs::create_dir(self.root.join(&folder)) {
+      Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error.into()),
+      _ => {}
+    }
+    if record.id.is_empty() {
+      record.id = mako_model::random_digits()?;
+    }
+    record.answer = None;
+    record.folder = Some(folder);
+    host.clone_into(&mut record.name);
+    record.written.clear();
+    Ok(Spot::Ready(self.path(record)))
+  }
+
+  /// Removes what a Mako that stopped in the middle left behind.
+  pub fn sweep(&self) -> Result<(), Problem> {
+    for folder in self.folders()? {
+      file::sweep(&self.root.join(folder))?;
+    }
+    Ok(())
+  }
+
+  /// Writes each part of the facts that is new to this Mako, and each that is missing. `at` is the time of the look,
+  /// and `is_new` tells that it just came. An older one gives way to a file that is newer.
+  pub fn write_facts(
+    &self,
+    record: &mut Record,
+    inventory: Option<&Inventory>,
+    at: i64,
+    is_new: bool,
+  ) -> Result<(), Problem> {
+    let folder = self.path(record);
+    let modified = fs::metadata(folder.join(facts::NAME)).and_then(|data| data.modified());
+    let modified = modified.map_or(0, |time| {
+      time
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_millis() as i64)
+    });
+    let is_newest = is_new || at >= modified;
+    let parts = facts::parts(inventory);
+    let mut lock = None;
+    loop {
+      let old = file::read(&folder, facts::NAME)?;
+      let mut facts = match &old {
+        Some(text) => Facts::parse(text)?,
+        None => Facts {
+          id: record.id.clone(),
+          parts: Vec::new(),
+          title: record.name.clone(),
+        },
+      };
+      if record.is_renamed {
+        facts.title.clone_from(&record.name);
+      }
+      let mut written = record.written.clone();
+      for (name, text) in &parts {
+        let sum = text.as_ref().map(|text| facts::checksum(text));
+        let is_known = sum.as_ref() == record.written.get(*name);
+        if facts.part(name).is_none() {
+          facts.set_part(name, text.clone().unwrap_or_else(facts::unread));
+        } else if let Some(text) = text
+          && !is_known
+          && is_newest
+        {
+          facts.set_part(name, text.clone());
+        } else {
+          continue;
+        }
+        written.extend(sum.map(|sum| ((*name).to_owned(), sum)));
+      }
+      let is_same = match &old {
+        Some(old) => Facts::parse(old).as_ref() == Ok(&facts),
+        None => false,
+      };
+      if !is_same {
+        // Another Mako may write it at this moment, so look at the file again.
+        let Some(lock) = &lock else {
+          lock = Some(Lock::take(&folder)?);
+          continue;
+        };
+        lock.write(facts::NAME, &facts.text())?;
+      }
+      record.is_renamed = false;
+      record.written = written;
+      return Ok(());
+    }
+  }
+
+  /// The folder with this name, or with one that macOS and Windows take for the same.
+  fn existing(&self, name: &str) -> Option<String> {
+    let folders = self.folders().unwrap_or_default();
+    let exact = folders.iter().find(|folder| *folder == name);
+    exact
+      .or_else(|| folders.iter().find(|folder| is_same(folder, name)))
+      .cloned()
+  }
+
+  /// Gives the folder the name that its host has now.
+  fn follow_name(&self, record: &mut Record, host: &str) -> Result<(), Problem> {
+    if record.name == host {
+      return Ok(());
+    }
+    let (Some(old), name) = (&record.folder, folder_name(host)) else {
+      return Ok(());
+    };
+    if *old != name {
+      let is_free = self.existing(&name).is_none_or(|existing| existing == *old);
+      let new = if is_free { name } else { self.free(&name) };
+      Lock::take(&self.root.join(old))?.move_to(&self.root.join(&new))?;
+      record.folder = Some(new);
+    }
+    record.is_renamed = true;
+    host.clone_into(&mut record.name);
+    Ok(())
+  }
+
+  fn folders(&self) -> Result<Vec<String>, Problem> {
+    let mut folders = Vec::new();
+    for entry in fs::read_dir(&self.root)? {
+      let entry = entry?;
+      if fs::metadata(entry.path()).is_ok_and(|data| data.is_dir())
+        && let Ok(name) = entry.file_name().into_string()
+      {
+        folders.push(name);
+      }
+    }
+    folders.sort();
+    Ok(folders)
+  }
+
+  /// The first name with a number that nothing has.
+  fn free(&self, name: &str) -> String {
+    let taken: Vec<String> = fs::read_dir(&self.root)
+      .into_iter()
+      .flatten()
+      .flatten()
+      .map(|entry| entry.file_name().to_string_lossy().into_owned())
+      .collect();
+    let names = std::iter::once(name.to_owned()).chain((2..).map(|number| format!("{name} ({number})")));
+    let is_free = |name: &String| !taken.iter().any(|taken| is_same(taken, name));
+    names.into_iter().find(is_free).unwrap_or_default()
+  }
+
+  fn has_docs(&self, folder: &str) -> bool {
+    FILES.iter().any(|file| self.root.join(folder).join(file).exists())
+  }
+
+  fn id(&self, folder: &str) -> Option<String> {
+    let text = file::read(&self.root.join(folder), facts::NAME).ok()??;
+    facts::id(&text)
+  }
+
+  /// Finds the docs with this ID: in the folder where they were, or in the one that somebody renamed it to.
+  fn locate(&self, folder: &str, id: &str) -> Option<String> {
+    let known = self.existing(folder);
+    if known
+      .as_ref()
+      .is_some_and(|known| self.id(known).is_none_or(|other| other == id))
+    {
+      return known;
+    }
+    let folders = self.folders().unwrap_or_default();
+    folders
+      .into_iter()
+      .find(|folder| self.id(folder).is_some_and(|other| other == id))
+  }
+
+  fn path(&self, record: &Record) -> PathBuf {
+    self.root.join(record.folder.as_deref().unwrap_or_default())
+  }
+
+  /// Names a folder after the day on which its host turned into another computer.
+  fn retire(&self, retired: &Retired) -> Result<(), Problem> {
+    let Some(folder) = self.locate(&retired.folder, &retired.id) else {
+      return Ok(());
+    };
+    let day = DateTime::from_timestamp_millis(retired.at).unwrap_or_default();
+    let name = format!("{} (until {})", folder_name(&retired.name), day.format("%-d %b %Y"));
+    let name = self.free(&name);
+    Ok(Lock::take(&self.root.join(folder))?.move_to(&self.root.join(name))?)
+  }
+}
+
+/// Where the docs of a host are.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Spot {
+  /// There are none, and nothing asks for any yet.
+  Nothing,
+  /// A folder with this name has docs that this Mako did not put there, and the user has to say what to do.
+  Question(String),
+  Ready(PathBuf),
+}
+
+fn is_same(left: &str, right: &str) -> bool {
+  left.to_lowercase() == right.to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+  use mako_model::{Facts as Hardware, Part};
+
+  use super::*;
+  use crate::facts::tests::sample;
+
+  /// One Mako with some hosts and the folder that it shares.
+  struct Mako<'a> {
+    folder: &'a Path,
+    records: Vec<(String, Record)>,
+  }
+
+  impl<'a> Mako<'a> {
+    fn new(folder: &'a Path) -> Self {
+      Self {
+        folder,
+        records: Vec::new(),
+      }
+    }
+
+    /// Uses the docs that another Mako wrote for this host.
+    fn join(&mut self, host: &str, kernel: &str, at: i64) {
+      assert!(matches!(self.sync(host, kernel, at, true), Ok(Spot::Question(_))));
+      self.record(host).answer(Answer::Use);
+      assert!(matches!(self.sync(host, kernel, at, true), Ok(Spot::Ready(_))));
+    }
+
+    fn record(&mut self, host: &str) -> &mut Record {
+      if !self.records.iter().any(|(name, _)| name == host) {
+        self.records.push((host.into(), Record::default()));
+      }
+      let mut records = self.records.iter_mut();
+      &mut records.find(|(name, _)| name == host).unwrap().1
+    }
+
+    fn rename(&mut self, from: &str, to: &str) {
+      self.record(from);
+      let mut records = self.records.iter_mut();
+      records.find(|(name, _)| name == from).unwrap().0 = to.into();
+    }
+
+    /// Writes the docs after a look at a host with this kernel, and returns the name of its folder.
+    fn sync(&mut self, host: &str, kernel: &str, at: i64, is_new: bool) -> Result<Spot, Problem> {
+      self.record(host);
+      let others = self.records.iter().filter(|(name, _)| name != host);
+      let others = others.filter_map(|(_, record)| record.folder().clone()).collect();
+      let folder = Folder::open(self.folder)?;
+      let record = self.record(host);
+      let spot = folder.find(record, host, &others, true)?;
+      if matches!(spot, Spot::Ready(_)) {
+        folder.write_facts(record, Some(&with_kernel(kernel)), at, is_new)?;
+      }
+      Ok(match spot {
+        Spot::Ready(path) => Spot::Ready(path.strip_prefix(self.folder).unwrap().into()),
+        spot => spot,
+      })
+    }
+  }
+
+  fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(folder)
+      .unwrap()
+      .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+      .collect();
+    names.sort();
+    names
+  }
+
+  fn read(folder: &Path, host: &str) -> String {
+    fs::read_to_string(folder.join(host).join("facts.md")).unwrap()
+  }
+
+  fn ready(name: &str) -> Result<Spot, Problem> {
+    Ok(Spot::Ready(name.into()))
+  }
+
+  /// Gives a file an age, as if nobody wrote it since.
+  fn set_time(folder: &Path, host: &str, at: i64) {
+    let file = fs::OpenOptions::new()
+      .write(true)
+      .open(folder.join(host).join("facts.md"))
+      .unwrap();
+    let time = UNIX_EPOCH + std::time::Duration::from_millis(at as u64);
+    file.set_modified(time).unwrap();
+  }
+
+  fn with_kernel(kernel: &str) -> Inventory {
+    let host = sample();
+    let facts: Hardware = host.facts().clone().with_kernel(Part::Read(kernel.into()));
+    host.with_facts(facts)
+  }
+
+  mod folder {
+    use super::*;
+
+    mod find {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_asks_before_it_uses_docs_that_it_did_not_write() {
+        let shared = tempfile::tempdir().unwrap();
+        let (mut first, mut second) = (Mako::new(shared.path()), Mako::new(shared.path()));
+        assert_eq!(first.sync("pi", "6.1", 1, true), ready("pi"));
+        assert_eq!(second.sync("Pi", "9.9", 2, true), Ok(Spot::Question("pi".into())));
+        assert!(read(shared.path(), "pi").contains("6.1"));
+        second.record("Pi").answer(Answer::KeepApart);
+        assert_eq!(second.sync("Pi", "9.9", 3, true), ready("Pi (2)"));
+        assert_eq!(second.sync("Pi", "9.9", 4, true), ready("Pi (2)"));
+        assert_eq!(names(shared.path()), ["Pi (2)", "pi"]);
+        let mut third = Mako::new(shared.path());
+        assert_eq!(third.sync("pi", "6.1", 5, true), Ok(Spot::Question("pi".into())));
+        third.record("pi").answer(Answer::Use);
+        let before = read(shared.path(), "pi");
+        assert_eq!(third.sync("pi", "6.1", 5, true), ready("pi"));
+        assert_eq!(read(shared.path(), "pi"), before);
+      }
+
+      #[test]
+      fn it_finishes_a_rename_once_the_folder_is_back() {
+        let shared = tempfile::tempdir().unwrap();
+        let (docs, away) = (shared.path().join("docs"), shared.path().join("away"));
+        fs::create_dir(&docs).unwrap();
+        let mut mako = Mako::new(&docs);
+        mako.sync("pi", "6.1", 1, true).unwrap();
+        fs::write(docs.join("pi/notes.md"), "Mine").unwrap();
+        fs::rename(&docs, &away).unwrap();
+        mako.rename("pi", "berry");
+        assert_eq!(mako.sync("berry", "6.2", 2, true), Err(Problem::Gone));
+        assert!(!docs.exists());
+        fs::rename(&away, &docs).unwrap();
+        assert_eq!(mako.sync("berry", "6.2", 2, true), ready("berry"));
+        assert_eq!(names(&docs), ["berry"]);
+        assert_eq!(names(&docs.join("berry")), ["facts.md", "notes.md"]);
+        let text = read(&docs, "berry");
+        assert!(text.starts_with("# berry\n") && text.contains("Kernel: 6.2"), "{text}");
+      }
+
+      #[test]
+      fn it_follows_a_rename_of_another_mako() {
+        let shared = tempfile::tempdir().unwrap();
+        let (mut first, mut second) = (Mako::new(shared.path()), Mako::new(shared.path()));
+        first.sync("pi", "6.1", 1, true).unwrap();
+        second.join("pi", "6.1", 1);
+        first.rename("pi", "berry");
+        assert_eq!(first.sync("berry", "6.1", 2, false), ready("berry"));
+        assert_eq!(second.sync("pi", "6.2", 3, true), ready("berry"));
+        assert_eq!(second.sync("pi", "6.2", 3, false), ready("berry"));
+        assert_eq!(names(shared.path()), ["berry"]);
+        assert!(read(shared.path(), "berry").starts_with("# berry\n"));
+      }
+
+      #[test]
+      fn it_goes_on_in_another_folder_with_what_that_holds() {
+        let shared = tempfile::tempdir().unwrap();
+        let (old, new) = (shared.path().join("old"), shared.path().join("new"));
+        fs::create_dir(&old).unwrap();
+        fs::create_dir(&new).unwrap();
+        let mut mako = Mako::new(&old);
+        mako.sync("pi", "6.1", 1, true).unwrap();
+        mako.sync("nas", "6.1", 1, true).unwrap();
+        // The user took one of them along, and gave it another name.
+        fs::create_dir(new.join("berry")).unwrap();
+        fs::copy(old.join("pi/facts.md"), new.join("berry/facts.md")).unwrap();
+        mako.folder = &new;
+        assert_eq!(mako.sync("pi", "6.1", 1, false), ready("berry"));
+        assert_eq!(mako.sync("nas", "6.1", 1, false), ready("nas"));
+        assert_eq!(names(&new), ["berry", "nas"]);
+        mako.folder = &old;
+        assert_eq!(mako.sync("pi", "6.2", 2, true), ready("pi"));
+        assert_eq!(names(&old), ["nas", "pi"]);
+      }
+
+      #[test]
+      fn it_leaves_the_docs_of_another_computer_with_the_day_they_end() {
+        let shared = tempfile::tempdir().unwrap();
+        let mut mako = Mako::new(shared.path());
+        mako.sync("pi", "6.1", 1, true).unwrap();
+        let old = read(shared.path(), "pi");
+        for _ in 0..2 {
+          mako.record("pi").start_anew(1_798_362_000_000);
+          assert_eq!(mako.sync("pi", "7.0", 2, true), ready("pi"));
+        }
+        assert_eq!(
+          names(shared.path()),
+          ["pi", "pi (until 27 Dec 2026)", "pi (until 27 Dec 2026) (2)"]
+        );
+        assert_eq!(read(shared.path(), "pi (until 27 Dec 2026)"), old);
+        assert_ne!(facts::id(&read(shared.path(), "pi")), facts::id(&old));
+      }
+
+      #[test]
+      fn it_makes_a_folder_again_that_somebody_deleted() {
+        let shared = tempfile::tempdir().unwrap();
+        let mut mako = Mako::new(shared.path());
+        mako.sync("pi", "6.1", 1, true).unwrap();
+        let text = read(shared.path(), "pi");
+        fs::remove_file(shared.path().join("pi/facts.md")).unwrap();
+        mako.sync("pi", "6.1", 1, false).unwrap();
+        assert_eq!(read(shared.path(), "pi"), text);
+        fs::remove_dir_all(shared.path().join("pi")).unwrap();
+        mako.sync("pi", "6.1", 1, false).unwrap();
+        assert_eq!(read(shared.path(), "pi"), text);
+      }
+
+      #[test]
+      fn it_numbers_a_new_name_that_is_taken() {
+        let shared = tempfile::tempdir().unwrap();
+        fs::create_dir(shared.path().join("berry")).unwrap();
+        fs::write(shared.path().join("berry/notes.md"), "Mine").unwrap();
+        let mut mako = Mako::new(shared.path());
+        mako.sync("pi", "6.1", 1, true).unwrap();
+        mako.rename("pi", "berry");
+        assert_eq!(mako.sync("berry", "6.1", 1, false), ready("berry (2)"));
+        mako.rename("berry", "Berry (2)");
+        assert_eq!(mako.sync("Berry (2)", "6.1", 1, false), ready("Berry (2)"));
+        // Two hosts whose names give one folder.
+        assert_eq!(mako.sync("a/b", "6.1", 1, true), ready("a-b"));
+        assert_eq!(mako.sync("a:b", "6.1", 1, true), ready("a-b (2)"));
+        assert_eq!(names(&shared.path().join("berry")), ["notes.md"]);
+      }
+
+      #[test]
+      fn it_uses_a_folder_with_other_files_and_leaves_those() {
+        let shared = tempfile::tempdir().unwrap();
+        fs::create_dir(shared.path().join("pi")).unwrap();
+        fs::write(shared.path().join("pi/map.png"), "Mine").unwrap();
+        fs::write(shared.path().join("nas"), "A file").unwrap();
+        let mut mako = Mako::new(shared.path());
+        let folder = Folder::open(shared.path()).unwrap();
+        let spot = folder.find(mako.record("pi"), "pi", &BTreeSet::new(), false);
+        assert_eq!(spot, Ok(Spot::Nothing));
+        assert_eq!(mako.sync("pi", "6.1", 1, true), ready("pi"));
+        assert_eq!(names(&shared.path().join("pi")), ["facts.md", "map.png"]);
+        assert_eq!(mako.sync("nas", "6.1", 1, true), ready("nas (2)"));
+      }
+    }
+
+    mod open {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_makes_no_folder() {
+        let shared = tempfile::tempdir().unwrap();
+        fs::write(shared.path().join("file"), "").unwrap();
+        for name in ["gone", "file"] {
+          assert_eq!(Folder::open(&shared.path().join(name)).err(), Some(Problem::Gone));
+        }
+        assert_eq!(Folder::open(Path::new("docs")).err(), Some(Problem::Gone));
+        assert_eq!(names(shared.path()), ["file"]);
+      }
+    }
+
+    mod write_facts {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_leaves_newer_facts_of_another_mako_alone() {
+        let shared = tempfile::tempdir().unwrap();
+        let week = 7 * 24 * 3_600_000;
+        let (mut first, mut second) = (Mako::new(shared.path()), Mako::new(shared.path()));
+        first.sync("pi", "6.1", 1, true).unwrap();
+        second.join("pi", "6.1", 1);
+        first.sync("pi", "6.2", week, true).unwrap();
+        set_time(shared.path(), "pi", week);
+        let text = read(shared.path(), "pi");
+        // The second one was closed for a week, and starts with what it saw before.
+        second.sync("pi", "6.1", 1, false).unwrap();
+        // It also has no idea what it wrote, as after a pick of this folder.
+        second.record("pi").written.clear();
+        second.sync("pi", "6.1", 1, false).unwrap();
+        assert_eq!(read(shared.path(), "pi"), text);
+        second.sync("pi", "6.2", week + 1, true).unwrap();
+        assert_eq!(read(shared.path(), "pi"), text);
+      }
+
+      #[test]
+      fn it_stops_at_what_it_does_not_understand() {
+        let shared = tempfile::tempdir().unwrap();
+        let mut mako = Mako::new(shared.path());
+        mako.sync("pi", "6.1", 1, true).unwrap();
+        let text = read(shared.path(), "pi");
+        for (changed, problem) in [
+          (text.replace("NUC", "Nuc"), Problem::Broken("facts.md".into())),
+          (text.replace("mako facts 1", "mako facts 7"), Problem::Newer),
+        ] {
+          fs::write(shared.path().join("pi/facts.md"), &changed).unwrap();
+          assert_eq!(mako.sync("pi", "6.2", 2, true), Err(problem));
+          assert_eq!(read(shared.path(), "pi"), changed);
+        }
+        fs::remove_file(shared.path().join("pi/facts.md")).unwrap();
+        mako.sync("pi", "6.2", 2, false).unwrap();
+        assert_eq!(
+          read(shared.path(), "pi"),
+          text
+            .replace("6.1", "6.2")
+            .replace(sum(&text), sum(&read(shared.path(), "pi")))
+        );
+      }
+
+      #[test]
+      fn it_writes_only_what_changed() {
+        let shared = tempfile::tempdir().unwrap();
+        let mut mako = Mako::new(shared.path());
+        mako.sync("pi", "6.1", 1, true).unwrap();
+        set_time(shared.path(), "pi", 5000);
+        let text = read(shared.path(), "pi");
+        let modified = || {
+          let data = fs::metadata(shared.path().join("pi/facts.md")).unwrap();
+          data.modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_millis()
+        };
+        for (at, is_new) in [(9000, true), (9000, false)] {
+          mako.sync("pi", "6.1", at, is_new).unwrap();
+          assert_eq!((read(shared.path(), "pi"), modified()), (text.clone(), 5000));
+        }
+        // Another Mako knows more of the software, and the kernel is the news here.
+        let mut other = Facts::parse(&text).unwrap();
+        other.set_part("Software", "- more".into());
+        fs::write(shared.path().join("pi/facts.md"), other.text()).unwrap();
+        mako.sync("pi", "6.2", 10_000, true).unwrap();
+        let text = read(shared.path(), "pi");
+        assert!(text.contains("- more") && text.contains("Kernel: 6.2"), "{text}");
+      }
+
+      fn sum(text: &str) -> &str {
+        text.split("sum=").nth(1).unwrap().split(' ').next().unwrap()
+      }
+    }
+  }
+}

@@ -1,8 +1,11 @@
 //! Keeps what the looks at a host found, for its docs.
 
 use mako_config::{Host, SourceType};
+use mako_docs::Record;
 use mako_model::Look;
-use mako_store::{Error, Looked, Store};
+use mako_store::{Change, Error, Looked, Store};
+
+use crate::Computer;
 
 /// Forgets the inventory of a host whose agent does not look.
 pub fn forget(store: &Store, host: &Host) -> Result<(), Error> {
@@ -11,7 +14,8 @@ pub fn forget(store: &Store, host: &Host) -> Result<(), Error> {
     return Ok(());
   }
   let change = store.begin()?;
-  change.keep_look(host.name(), &looked.with_baseline(None).with_look(None), &[])?;
+  let looked = looked.with_baseline(None).with_look(None).with_shown(None);
+  change.keep_look(host.name(), &looked, &[])?;
   change.commit()
 }
 
@@ -42,11 +46,8 @@ pub fn keep(store: &Store, host: &Host, look: Look, has_log: bool) -> Result<(),
     .zip(found)
     .map(|(number, entry)| entry.with_id(format!("{}-{number}", looked.series())))
     .collect();
-  let looked = looked
-    .clone()
-    .with_baseline(baseline)
-    .with_look(Some(look))
-    .with_number(looked.number() + found.len() as u32);
+  let number = looked.number() + found.len() as u32;
+  let looked = with_look(looked, look).with_baseline(baseline).with_number(number);
   let change = store.begin()?;
   change.keep_look(host.name(), &looked, &found)?;
   change.commit()
@@ -59,7 +60,7 @@ pub fn keep_time(store: &Store, host: &Host, at: i64) -> Result<(), Error> {
     return Ok(());
   };
   let change = store.begin()?;
-  change.keep_look(host.name(), &looked.with_look(Some(look.with_at(at))), &[])?;
+  change.keep_look(host.name(), &with_look(looked, look.with_at(at)), &[])?;
   change.commit()
 }
 
@@ -75,8 +76,31 @@ pub fn load(store: &Store, host: &Host) -> Result<Looked, Error> {
   })
 }
 
+/// Takes a host to another address or source. Another computer starts anew, and its new docs too.
+pub fn move_to(store: &Change, host: &Host, computer: Computer) -> Result<(), Error> {
+  let name = host.name();
+  if computer == Computer::Same {
+    let looked = store.looked(name)?.with_origin(origin(host));
+    return store.keep_look(name, &looked, &[]);
+  }
+  let files = store.files(name)?;
+  store.forget_docs(name)?;
+  if !files.is_empty() {
+    let mut record: Record = serde_json::from_str(&files).unwrap_or_default();
+    record.start_anew(mako_model::now());
+    store.keep_files(name, &serde_json::to_string(&record)?)?;
+  }
+  Ok(())
+}
+
 fn origin(host: &Host) -> String {
   format!("{:?} {}", host.source(), host.address())
+}
+
+fn with_look(looked: Looked, look: Look) -> Looked {
+  let before = looked.look().as_ref().map(Look::inventory);
+  let shown = look.inventory().shown_after(before, looked.shown().as_ref());
+  looked.with_look(Some(look)).with_shown(Some(shown))
 }
 
 #[cfg(test)]

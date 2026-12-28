@@ -28,6 +28,7 @@ keyring = "4.2"
 log = "0.4"
 mako-collector = { path = "crates/collector" }
 mako-config = { path = "crates/config" }
+mako-docs = { path = "crates/docs" }
 mako-model = { path = "crates/model" }
 mako-monitor = { path = "crates/monitor" }
 mako-sources = { path = "crates/sources" }

@@ -15,6 +15,8 @@ prove those rules without one.
 - **`HostState`** is what Mako knows about a host now: its status, its last snapshot and the last two minutes.
 - **The looks** at what a host is run once an hour while Mako watches it. Mako compares them itself for each host with
   no agent, once there is a docs folder.
+- **`Docs`** says how the docs folder does. A thread of its own writes there, so that a slow share holds nothing else
+  up. `mako-docs` has the rules.
 - **`Agent` and `AgentUpdate`** follow an agent through an update, also while it restarts.
 - **`Approval`** says how the approval of an agent stands: never given, approved, lost and why, or not heard yet on
   this connection. The settings hold the approval, and each connection says whether it holds. `HostState::protected`

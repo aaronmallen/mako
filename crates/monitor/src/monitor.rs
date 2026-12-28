@@ -8,6 +8,7 @@ use std::{
 };
 
 use mako_config::{File, Gem, Host, KeyError, Keyring, LeftReason, Panel, Settings, SourceType, SystemKeyring};
+use mako_docs::{Answer, Record};
 use mako_model::{ApprovalId, Averager, Cause, Key, KnownAgent, Look, Reading};
 use mako_sources::{Approval as Heard, AskKey, Event, KeyMissing, Looks, Source, Stop};
 use mako_store::{Change, Store};
@@ -15,13 +16,23 @@ use tokio::{runtime::Runtime, sync::mpsc, task::JoinHandle};
 use zeroize::Zeroizing;
 
 use crate::{
-  Approval, HostState, LIVE_WINDOW_MS, SeenApproval, Status,
+  Approval, Docs, HostState, LIVE_WINDOW_MS, SeenApproval, Status,
+  docs::Keeper,
   give_up::{Telling, left_behind},
   looks,
   petition::Petitions,
 };
 
 const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// Which computer a host is after its address or its source changed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Computer {
+  /// Another one, which starts new docs.
+  New,
+  /// The one that it was, so its docs go on.
+  Same,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -77,6 +88,7 @@ pub struct Monitor {
   changes: Mutex<()>,
   collecting: AtomicBool,
   pub(crate) file: File,
+  keeper: Keeper,
   pub(crate) keyring: Arc<dyn Keyring>,
   pub(crate) petitions: Petitions,
   pub(crate) runtime: Runtime,
@@ -109,17 +121,20 @@ impl Monitor {
       .enable_all()
       .worker_threads(2)
       .build()?;
+    let store = Arc::new(Store::open(&history)?);
+    let shared = Arc::new(Mutex::new(settings.clone()));
     let monitor = Self {
       changes: Mutex::new(()),
       collecting: AtomicBool::new(true),
       file,
+      keeper: Keeper::start(shared.clone(), store.clone())?,
       keyring,
       petitions: Petitions::default(),
       runtime,
-      store: Arc::new(Store::open(&history)?),
+      settings: shared,
+      store,
       telling: Telling::default(),
       watches: Arc::default(),
-      settings: Arc::new(Mutex::new(settings.clone())),
     };
     for host in settings.hosts() {
       let watch = monitor.watch(host.clone());
@@ -155,6 +170,23 @@ impl Monitor {
     self.change(|| self.add(host, token, None))
   }
 
+  /// Says what to do with docs that were there before, under the name of each of these hosts.
+  pub fn answer_docs(&self, hosts: &[String], answer: Answer) -> Result<(), Error> {
+    for host in hosts {
+      loop {
+        let files = self.store.files(host)?;
+        let mut record: Record = serde_json::from_str(&files).unwrap_or_default();
+        record.answer(answer);
+        let record = serde_json::to_string(&record).map_err(mako_store::Error::from)?;
+        if self.store.keep_files(host, &files, &record)? {
+          break;
+        }
+      }
+    }
+    self.keeper.follow_settings();
+    Ok(())
+  }
+
   /// Runs one change to the hosts at a time. It ends with a task for every watch that should have one, which also
   /// starts the old watch again when an edit failed.
   pub(crate) fn change<T>(&self, change: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
@@ -163,7 +195,18 @@ impl Monitor {
       change()
     };
     self.follow_collecting();
+    self.keeper.follow_settings();
     result
+  }
+
+  /// How the docs folder does.
+  pub fn docs(&self) -> Docs {
+    self.keeper.docs()
+  }
+
+  /// Whether `MAKO_DOCS` sets the docs folder, so that nobody can change it here.
+  pub fn has_docs_from_outside() -> bool {
+    File::is_set_outside("docs")
   }
 
   pub(crate) fn edit(
@@ -172,6 +215,7 @@ impl Monitor {
     host: Host,
     token: &str,
     certificate: Option<&str>,
+    computer: Computer,
   ) -> Result<Option<LeftKey>, Error> {
     let before = self.settings();
     let note = self
@@ -221,7 +265,7 @@ impl Monitor {
       }
       if !connects_alike {
         store.distrust(new.name())?;
-        store.forget_docs(new.name())?;
+        looks::move_to(store, &new, computer)?;
       }
       certificate.map_or(Ok(()), |certificate| store.trust(new.name(), certificate))
     })?;
@@ -246,7 +290,18 @@ impl Monitor {
   /// Changes a host in place. An empty token keeps the saved one, and a new name keeps the history. This returns the key
   /// that Mako made for the host and no longer uses.
   pub fn edit_host(&self, name: &str, host: Host, token: &str) -> Result<Option<LeftKey>, Error> {
-    self.change(|| self.edit(name, host, token, None))
+    self.edit_host_as(name, host, token, Computer::New)
+  }
+
+  /// Changes a host as `edit_host` does. When its address or its source changes, the user says which computer it is.
+  pub fn edit_host_as(
+    &self,
+    name: &str,
+    host: Host,
+    token: &str,
+    computer: Computer,
+  ) -> Result<Option<LeftKey>, Error> {
+    self.change(|| self.edit(name, host, token, None, computer))
   }
 
   /// Brings what `hosts` returned earlier up to date with how the agents do, and leaves the readings as they are. It
@@ -399,7 +454,9 @@ impl Monitor {
   }
 
   pub fn update_settings(&self, change: impl FnOnce(Settings) -> Settings) -> Result<Settings, Error> {
-    self.commit(|settings| Ok(change(settings)))
+    let settings = self.commit(|settings| Ok(change(settings)))?;
+    self.keeper.follow_settings();
+    Ok(settings)
   }
 
   pub(crate) fn watches(&self) -> MutexGuard<'_, Vec<Watch>> {
@@ -575,7 +632,7 @@ impl Monitor {
   fn spawn(&self, host: Host, state: Arc<Mutex<HostState>>) -> JoinHandle<()> {
     let (keyring, store) = (self.keyring.clone(), self.store.clone());
     let own_key = self.keyring.clone();
-    let (file, settings) = (self.file.clone(), self.settings.clone());
+    let (file, keeper, settings) = (self.file.clone(), self.keeper.clone(), self.settings.clone());
     self.runtime.spawn(async move {
       let name = host.name().clone();
       let credentials = host.clone();
@@ -665,13 +722,19 @@ impl Monitor {
             Event::Snapshot(snapshot) => record(&store, &name, averager.push(snapshot.reading()).as_slice()),
             Event::Look(Ok(look)) => tokio::task::block_in_place(|| {
               let has_log = lock(&settings).docs().is_some();
-              looks::keep(&store, &host, *look, has_log)
+              looks::keep(&store, &host, *look, has_log)?;
+              keeper.take_look(&name);
+              Ok(())
             }),
             Event::Look(Err(reason)) => {
               log::warn!("{name}: the look at what it is failed: {reason}");
               Ok(())
             }
-            Event::Looked(at) => tokio::task::block_in_place(|| looks::keep_time(&store, &host, at)),
+            Event::Looked(at) => tokio::task::block_in_place(|| {
+              looks::keep_time(&store, &host, at)?;
+              keeper.take_look(&name);
+              Ok(())
+            }),
             Event::Changes {
               ..
             }
@@ -1459,6 +1522,205 @@ pub mod tests {
         lab.until_approved("two", &known);
         lab.until_lost("one", Lost::AnotherKey);
         lab.until_lost("three", Lost::AnotherKey);
+      }
+    }
+
+    mod docs {
+      use std::path::Path;
+
+      use mako_model::{Facts, Inventory, Part};
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+      use crate::HostDocs;
+
+      struct Lab {
+        docs: tempfile::TempDir,
+        folder: tempfile::TempDir,
+        monitor: Monitor,
+      }
+
+      impl Lab {
+        /// A Mako with a docs folder and one host that nobody can reach.
+        fn new() -> Self {
+          let (docs, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+          let monitor = open(&folder);
+          let lab = Self {
+            docs,
+            folder,
+            monitor,
+          };
+          lab.pick(lab.docs.path());
+          lab.monitor.add_host(ssh("pi", 1), "").unwrap();
+          lab
+        }
+
+        fn facts(&self, folder: &str) -> String {
+          std::fs::read_to_string(self.docs.path().join(folder).join("facts.md")).unwrap_or_default()
+        }
+
+        /// The look of an hour finds this kernel.
+        fn look(&self, host: &Host, kernel: &str) {
+          let facts = Facts::default().with_kernel(Part::Read(kernel.into()));
+          let look = Look::new(mako_model::now(), Inventory::default().with_facts(facts));
+          crate::looks::keep(&self.monitor.store, host, look, true).unwrap();
+          self.monitor.keeper.take_look(host.name());
+        }
+
+        fn names(&self) -> Vec<String> {
+          names(self.docs.path())
+        }
+
+        fn pick(&self, folder: &Path) {
+          let folder = Some(folder.to_owned());
+          self
+            .monitor
+            .update_settings(|settings| settings.with_docs(folder))
+            .unwrap();
+        }
+
+        /// Waits until this holds for the docs of a host.
+        fn wait(&self, host: &str, until: impl Fn(&HostDocs) -> bool) {
+          for _ in 0..1000 {
+            if self.monitor.docs().hosts.get(host).is_some_and(&until) {
+              return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+          }
+          panic!("{:?}, {:?}", self.monitor.docs(), self.names());
+        }
+
+        fn wait_for(&self, folder: &str, text: &str) {
+          for _ in 0..1000 {
+            if self.facts(folder).contains(text) {
+              return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+          }
+          panic!("{:?}, {:?}, {}", self.monitor.docs(), self.names(), self.facts(folder));
+        }
+      }
+
+      fn names(folder: &Path) -> Vec<String> {
+        let entries = std::fs::read_dir(folder).unwrap().flatten();
+        let mut names: Vec<String> = entries.map(|entry| entry.file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+      }
+
+      fn ssh(name: &str, port: u16) -> Host {
+        Host::new(name, &format!("127.0.0.1:{port}"), SourceType::Ssh).unwrap()
+      }
+
+      #[test]
+      fn it_asks_about_docs_that_were_there() {
+        let lab = Lab::new();
+        lab.look(&ssh("pi", 1), "6.1");
+        lab.wait_for("pi", "Kernel: 6.1");
+        lab.monitor.remove_host("pi").unwrap();
+        let before = lab.facts("pi");
+        lab.monitor.add_host(ssh("pi", 1), "").unwrap();
+        lab.look(&ssh("pi", 1), "6.2");
+        lab.wait("pi", |docs| docs.question.as_deref() == Some("pi"));
+        assert_eq!(lab.facts("pi"), before);
+        lab.monitor.answer_docs(&["pi".into()], Answer::KeepApart).unwrap();
+        lab.wait_for("pi (2)", "Kernel: 6.2");
+        lab.wait("pi", |docs| docs.question.is_none());
+        assert_eq!(lab.facts("pi"), before);
+      }
+
+      #[test]
+      fn it_catches_up_when_the_folder_is_back() {
+        let lab = Lab::new();
+        let docs = lab.docs.path().join("docs");
+        let away = lab.docs.path().join("away");
+        std::fs::create_dir(&docs).unwrap();
+        lab.pick(&docs);
+        lab.look(&ssh("pi", 1), "6.1");
+        lab.wait_for("docs/pi", "Kernel: 6.1");
+        std::fs::rename(&docs, &away).unwrap();
+        lab.look(&ssh("pi", 1), "6.2");
+        lab.monitor.edit_host("pi", ssh("berry", 1), "").unwrap();
+        for _ in 0..1000 {
+          if lab.monitor.docs().problem == Some(mako_docs::Problem::Gone) {
+            break;
+          }
+          std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!docs.exists());
+        std::fs::rename(&away, &docs).unwrap();
+        lab.monitor.keeper.follow_settings();
+        lab.wait_for("docs/berry", "Kernel: 6.2");
+        assert_eq!(names(&docs), ["berry"]);
+        assert_eq!(lab.monitor.docs().problem, None);
+      }
+
+      #[test]
+      fn it_goes_on_with_the_computer_that_the_user_chose() {
+        let lab = Lab::new();
+        lab.look(&ssh("pi", 1), "6.1");
+        lab.wait_for("pi", "Kernel: 6.1");
+        lab
+          .monitor
+          .edit_host_as("pi", ssh("pi", 2), "", Computer::Same)
+          .unwrap();
+        lab.look(&ssh("pi", 2), "6.2");
+        lab.wait_for("pi", "Kernel: 6.2");
+        assert_eq!(lab.monitor.store.changes("pi").unwrap().len(), 2);
+        lab.monitor.edit_host_as("pi", ssh("pi", 3), "", Computer::New).unwrap();
+        lab.look(&ssh("pi", 3), "7.0");
+        lab.wait_for("pi", "Kernel: 7.0");
+        let names = lab.names();
+        assert_eq!((names.len(), names[0].as_str()), (2, "pi"));
+        assert!(lab.facts(&names[1]).contains("Kernel: 6.2") && names[1].starts_with("pi (until "));
+      }
+
+      #[test]
+      fn it_keeps_the_files_of_a_host_as_they_are_after_a_restart_and_a_removal() {
+        let lab = Lab::new();
+        lab.look(&ssh("pi", 1), "6.1");
+        lab.wait_for("pi", "Kernel: 6.1");
+        lab.wait("pi", |docs| docs.folder.is_some());
+        let state = || {
+          let data = std::fs::metadata(lab.docs.path().join("pi/facts.md")).unwrap();
+          (lab.facts("pi"), data.modified().unwrap())
+        };
+        let before = state();
+        let monitor = open(&lab.folder);
+        for _ in 0..1000 {
+          if monitor.docs().hosts.contains_key("pi") {
+            break;
+          }
+          std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(monitor.docs().hosts["pi"].folder, Some(lab.docs.path().join("pi")));
+        // The agent of the host does not look any more.
+        crate::looks::forget(&monitor.store, &ssh("pi", 1)).unwrap();
+        monitor.keeper.take_look("pi");
+        monitor.remove_host("pi").unwrap();
+        while monitor.docs().hosts.contains_key("pi") {
+          std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(state(), before);
+      }
+
+      #[test]
+      fn it_names_what_is_wrong_and_goes_on_with_the_others() {
+        let lab = Lab::new();
+        lab.monitor.add_host(ssh("nas", 1), "").unwrap();
+        lab.look(&ssh("pi", 1), "6.1");
+        lab.wait_for("pi", "Kernel: 6.1");
+        std::fs::write(lab.docs.path().join("pi/facts.md"), "Mine").unwrap();
+        lab.look(&ssh("pi", 1), "6.2");
+        lab.look(&ssh("nas", 1), "6.2");
+        let broken = Some(mako_docs::Problem::Broken("facts.md".into()));
+        lab.wait("pi", |docs| docs.problem == broken);
+        lab.wait_for("nas", "Kernel: 6.2");
+        assert_eq!(lab.facts("pi"), "Mine");
+        std::fs::remove_file(lab.docs.path().join("pi/facts.md")).unwrap();
+        lab.monitor.keeper.follow_settings();
+        lab.wait_for("pi", "Kernel: 6.2");
+        lab.wait("pi", |docs| docs.problem.is_none());
       }
     }
 

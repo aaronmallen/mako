@@ -1,0 +1,56 @@
+use std::io::{self, ErrorKind};
+
+/// Why Mako does not read or write some docs. The files stay as they are.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum Problem {
+  /// The file with this name is not text, or it is not as Mako wrote it.
+  #[error("cannot read {0} any more")]
+  Broken(String),
+  #[error("the disk with the docs folder is full")]
+  Full,
+  /// The docs folder is not there.
+  #[error("cannot find the docs folder")]
+  Gone,
+  /// A newer Mako wrote them.
+  #[error("a newer Mako wrote these docs")]
+  Newer,
+  #[error("{0}")]
+  Other(String),
+  #[error("cannot write to the docs folder")]
+  ReadOnly,
+}
+
+impl From<io::Error> for Problem {
+  fn from(error: io::Error) -> Self {
+    match error.kind() {
+      ErrorKind::NotFound => Self::Gone,
+      ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => Self::ReadOnly,
+      ErrorKind::QuotaExceeded | ErrorKind::StorageFull => Self::Full,
+      _ => Self::Other(error.to_string()),
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod from_error {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_tells_a_full_disk_from_one_that_may_not_be_written() {
+      for (kind, problem) in [
+        (ErrorKind::NotFound, Problem::Gone),
+        (ErrorKind::PermissionDenied, Problem::ReadOnly),
+        (ErrorKind::QuotaExceeded, Problem::Full),
+        (ErrorKind::ReadOnlyFilesystem, Problem::ReadOnly),
+        (ErrorKind::StorageFull, Problem::Full),
+      ] {
+        assert_eq!(Problem::from(io::Error::from(kind)), problem);
+      }
+    }
+  }
+}

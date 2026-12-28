@@ -1,7 +1,8 @@
 CREATE TABLE docs (
   id INTEGER PRIMARY KEY,
   host TEXT NOT NULL UNIQUE,
-  looked TEXT NOT NULL
+  files TEXT NOT NULL DEFAULT '',
+  looked TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE TABLE changes (

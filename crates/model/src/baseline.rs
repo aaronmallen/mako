@@ -11,7 +11,7 @@ use crate::{Container, Disk, Entry, EntryKind, Inventory, Line, Look, Package, P
 /// part of the memory is no change.
 const MEMORY_DRIFT: u64 = 33;
 /// The programs that hold a port for another one until somebody connects.
-const STARTERS: [&str; 2] = ["launchd", "systemd"];
+pub(crate) const STARTERS: [&str; 2] = ["launchd", "systemd"];
 
 /// What the looks at a host so far add up to. A new look is compared with this, and gives the next one.
 ///
