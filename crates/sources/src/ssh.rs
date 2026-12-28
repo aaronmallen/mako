@@ -89,15 +89,19 @@ async fn read(program: &Path, host: &Target) -> Result<Inventory, Error> {
     // A host that ends early closes this, and then the end of the look is missing.
     let _ = stdin.write_all(inventory::SCRIPT.as_bytes()).await;
     let _ = stdin.shutdown().await;
+    std::future::pending().await
   };
-  let mut stdout = stdout.take(inventory::OUTPUT_LIMIT + 1);
   let output = async {
-    let result = stdout.read_to_end(&mut bytes).await;
+    let result = stdout.take(inventory::OUTPUT_LIMIT + 1).read_to_end(&mut bytes).await;
     // Ends one that has more to send, which would else wait for a reader.
     let _ = child.start_kill();
     result
   };
-  let (output, complaint, ()) = tokio::join!(output, complaint(stderr), write);
+  // Once the host is done, nobody may be left to read the rest of the script.
+  let (output, complaint) = tokio::select! {
+    heard = async { tokio::join!(output, complaint(stderr)) } => heard,
+    never = write => never,
+  };
   output?;
   if bytes.len() as u64 > inventory::OUTPUT_LIMIT {
     return Err(Error::Ssh(inventory::Error::TooLong.to_string()));
