@@ -17,6 +17,8 @@ make each agent twice as large.
 - **`call`** is the one way to call a service on the network. It ends in time, follows no redirect, and gives a
   **`Failure`** from a fixed list, so no secret of a call can get into an error. A program that sets up a log must keep
   the lines of other crates out of it: `reqwest` logs the host and port that it calls.
+- **`Deliveries`** decides which message goes to which destination, and when. Each destination has a line of its own,
+  and a message stays in it until it arrived or never can. Like `Alerts`, it sends nothing and never asks for the time.
 - **`destination`** sends a `Message` to a service, and says in an `Outcome` what to do next. Each service has a module.
 - **`message`** holds the facts that a destination may get about an alert, each text cleaned and cut. An **`Outcome`**
   says what came of sending them, without a word from the service.

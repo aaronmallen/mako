@@ -1,0 +1,437 @@
+use std::{
+  collections::{BTreeMap, HashMap},
+  sync::Arc,
+  time::Duration,
+};
+
+use getset::{CopyGetters, Getters};
+use mako_model::{AlertId, ItemId, Service};
+use serde::{Deserialize, Serialize};
+
+use super::{Condition, Job, Lost, PlaceId, Status, timer::Timer};
+use crate::{
+  alerts::Now,
+  call::Failure,
+  message::{Message, Outcome, Scope, Verdict, Wait},
+};
+
+/// The longest wait that a service can ask for.
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long to wait after the first failure. It doubles with each one that follows.
+const FIRST: Duration = Duration::from_secs(10);
+/// How long to wait after a service refused the key or the address.
+const HOUR: Duration = Duration::from_secs(60 * 60);
+/// How many messages may wait.
+pub(super) const LINE: usize = 10_000;
+const LONGEST: Duration = Duration::from_secs(15 * 60);
+/// The shortest time between two tries, also when a service asks for less.
+const SHORTEST: Duration = Duration::from_secs(1);
+
+/// Why nothing goes out for a while.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Hold {
+  /// It did not work, and the watcher tries again by itself.
+  Failed,
+  /// The key or the address was refused.
+  Refused,
+  /// The service said how long.
+  Told,
+}
+
+/// An alert that a destination heard of, or should hear of.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct Known {
+  /// The end of the alert, while it waits.
+  end: Option<i64>,
+  /// Whether the start arrived.
+  has: bool,
+  /// Its rule sends it here, or did when the alert ended. Otherwise this destination only has to hear that it is over.
+  is_wanted: bool,
+  /// It came back while its end was on its way, so a new start has to follow.
+  returns: bool,
+  /// The start of the alert, while it waits. A start that was given up does not come back.
+  start: Option<i64>,
+  /// What the start says.
+  text: Arc<Message>,
+}
+
+/// The line of messages that wait for one address, and what is known there.
+#[derive(Clone, CopyGetters, Debug, Deserialize, Getters, Serialize)]
+pub(super) struct Place {
+  alerts: HashMap<AlertId, Known>,
+  /// When a message last arrived.
+  arrived: Option<i64>,
+  #[getset(get_copy = "pub(super)")]
+  destination: ItemId,
+  /// Since when it fails, and why the last time.
+  failing: Option<(i64, Failure)>,
+  /// How often it failed in a row.
+  failures: u32,
+  hold: Option<(Hold, Timer)>,
+  #[getset(get_copy = "pub(super)")]
+  id: PlaceId,
+  /// The service says that this address will never work again.
+  is_gone: bool,
+  /// What waits, the oldest first.
+  line: BTreeMap<i64, Step>,
+  lost: Option<Lost>,
+  /// The message that is on its way, and whether an earlier try of it may have arrived.
+  #[serde(skip)]
+  sending: Option<(i64, bool)>,
+  #[getset(get = "pub(super)")]
+  service: Service,
+}
+
+impl Place {
+  pub(super) fn new(destination: ItemId, service: Service) -> Self {
+    Self {
+      alerts: HashMap::new(),
+      arrived: None,
+      destination,
+      failing: None,
+      failures: 0,
+      hold: None,
+      id: PlaceId::random().expect("the system gives random numbers"),
+      is_gone: false,
+      line: BTreeMap::new(),
+      lost: None,
+      sending: None,
+      service,
+    }
+  }
+
+  /// Forgets how many messages never arrived.
+  pub(super) fn dismiss_lost(&mut self) {
+    self.lost = None;
+  }
+
+  /// Takes in what came of the message that was on its way. It gives a wait that holds for the whole service.
+  pub(super) fn done(&mut self, now: Now, outcome: Outcome) -> Option<Timer> {
+    let (at, was_unsure) = self.sending.take()?;
+    let told = self.judge(now, outcome);
+    match outcome.verdict {
+      Verdict::Arrived(_) => self.arrive(at, now),
+      Verdict::MessageRefused => self.give_up(at, was_unsure, now),
+      Verdict::Gone | Verdict::KeyRefused | Verdict::TryLater(_) => {
+        let step = self.line.get_mut(&at).expect("a message on its way stays in the line");
+        // An answer that was lost once stays lost, whatever the next try brings.
+        step.is_unsure = was_unsure || is_unsure(outcome);
+      }
+    }
+    self.settle(now);
+    told
+  }
+
+  /// Puts the end of an alert in the line, if its start is there or before it in the line.
+  pub(super) fn end(&mut self, message: &Arc<Message>, now: Now) {
+    let Some(known) = self.alerts.get_mut(&message.id()) else {
+      return;
+    };
+    known.returns = false;
+    if known.end.is_some() {
+      return;
+    }
+    if known.start.is_none() && !known.has {
+      self.alerts.remove(&message.id());
+      return;
+    }
+    known.is_wanted = true;
+    known.end = Some(push(&mut self.line, message.id(), What::End(message.clone())));
+    self.limit(now);
+  }
+
+  /// When something may go out, by the steady clock. It is nothing when nothing can.
+  pub(super) fn next_try(&self) -> Option<Duration> {
+    let is_waiting = !self.is_gone && self.sending.is_none() && !self.line.is_empty();
+    is_waiting.then(|| self.hold.map_or(Duration::ZERO, |(_, timer)| timer.until()))
+  }
+
+  /// Goes on after a restart.
+  pub(super) fn resume(&mut self, now: Now) {
+    if let Some((_, timer)) = &mut self.hold {
+      timer.resume(now);
+    }
+  }
+
+  /// Brings what this destination knows in line with the alerts that it should know, by the text of their starts.
+  pub(super) fn set_alerts(&mut self, open: &HashMap<AlertId, Arc<Message>>, now: Now) {
+    for (id, text) in open {
+      let Some(known) = self.alerts.get_mut(id) else {
+        self.start(text, now);
+        continue;
+      };
+      let Some(end) = known.end else {
+        known.is_wanted = true;
+        continue;
+      };
+      if self.sending.is_some_and(|(at, _)| at == end) || self.line[&end].is_unsure {
+        known.returns = true;
+      } else {
+        known.is_wanted = true;
+        known.end = None;
+        self.line.remove(&end);
+      }
+    }
+    for (id, known) in &mut self.alerts {
+      if !open.contains_key(id) {
+        known.returns = false;
+        // An alert with its end in the line is over already.
+        known.is_wanted = known.end.is_some();
+      }
+    }
+    self.settle(now);
+  }
+
+  /// Takes a change that leaves the address as it is, such as another header.
+  pub(super) fn set_service(&mut self, service: &Service) {
+    if self.service == *service {
+      return;
+    }
+    self.service = service.clone();
+    if matches!(self.hold, Some((Hold::Refused, _))) {
+      self.hold = None;
+    }
+  }
+
+  /// Puts the start of an alert in the line.
+  pub(super) fn start(&mut self, text: &Arc<Message>, now: Now) {
+    let known = Known {
+      end: None,
+      has: false,
+      is_wanted: true,
+      returns: false,
+      start: Some(push(&mut self.line, text.id(), What::Start)),
+      text: text.clone(),
+    };
+    self.alerts.insert(text.id(), known);
+    self.limit(now);
+  }
+
+  /// How it does. `told` is a wait that holds for its whole service.
+  pub(super) fn status(&self, now: Now, told: Option<Timer>) -> Status {
+    let told = told.filter(|timer| !timer.is_over(now));
+    let hold = self.hold.filter(|(_, timer)| !timer.is_over(now));
+    let condition = match (self.hold, self.failing) {
+      _ if self.is_gone => Condition::Gone,
+      (Some((Hold::Refused, _)), _) => Condition::Refused,
+      _ if told.is_some() || matches!(hold, Some((Hold::Told, _))) => Condition::ToldToWait,
+      (_, Some(_)) => Condition::Fails,
+      _ if self.arrived.is_some() => Condition::Works,
+      _ => Condition::NeverUsed,
+    };
+    let until = hold.map(|(_, timer)| timer).into_iter().chain(told);
+    let until = until.max_by_key(|timer| timer.until());
+    Status {
+      arrived: self.arrived,
+      condition,
+      destination: self.destination,
+      failing_since: self.failing.map(|(since, _)| since),
+      failure: self.failing.map(|(_, failure)| failure),
+      lost: self.lost,
+      next_try: until.filter(|_| !self.is_gone).map(|timer| timer.wall(now)),
+      waiting: self.line.len(),
+      waiting_since: self.line.values().next().map(|step| self.message(step).time()),
+    }
+  }
+
+  /// Gives the next message to send, if one may go out now.
+  pub(super) fn take(&mut self, now: Now) -> Option<Job> {
+    let is_held = self.hold.is_some_and(|(_, timer)| !timer.is_over(now));
+    if self.is_gone || is_held || self.sending.is_some() {
+      return None;
+    }
+    let (&at, step) = self.line.first_key_value()?;
+    let message = self.message(step).clone();
+    let step = self.line.get_mut(&at)?;
+    self.sending = Some((at, step.is_unsure));
+    // If the watcher stops from here on, it never hears the answer. The file has to say so before the message goes out.
+    step.is_unsure = true;
+    Some(Job {
+      message,
+      place: self.id,
+      service: self.service.clone(),
+    })
+  }
+
+  /// A message arrived.
+  fn arrive(&mut self, at: i64, now: Now) {
+    self.arrived = Some(now.wall);
+    let step = self.line.remove(&at).expect("a message on its way stays in the line");
+    match step.what {
+      What::End(_) => self.forget(step.alert, now),
+      What::Start => {
+        if let Some(known) = self.alerts.get_mut(&step.alert) {
+          known.has = true;
+          known.start = None;
+        }
+      }
+    }
+  }
+
+  /// The end of an alert went out, or never will.
+  fn forget(&mut self, alert: AlertId, now: Now) {
+    if let Some(known) = self.alerts.remove(&alert)
+      && known.returns
+    {
+      self.start(&Arc::new(known.text.again()), now);
+    }
+  }
+
+  /// Takes a message out of the line that will never arrive.
+  fn give_up(&mut self, at: i64, was_unsure: bool, now: Now) {
+    let step = self
+      .line
+      .remove(&at)
+      .expect("a message that is given up is in the line");
+    let lost = self.lost.map_or(0, |lost| lost.count);
+    self.lost = Some(Lost {
+      count: lost + 1,
+      last: now.wall,
+    });
+    let Some(known) = self.alerts.get_mut(&step.alert) else {
+      return;
+    };
+    match step.what {
+      What::End(_) => self.forget(step.alert, now),
+      What::Start => {
+        known.start = None;
+        // An earlier try may be there, and then its end has to follow.
+        known.has = was_unsure;
+        if let (false, Some(end)) = (was_unsure, known.end) {
+          self.line.remove(&end);
+          self.alerts.remove(&step.alert);
+        }
+      }
+    }
+  }
+
+  /// Sets when the next message goes out, and gives a wait that holds for the whole service.
+  fn judge(&mut self, now: Now, outcome: Outcome) -> Option<Timer> {
+    let asked = match outcome.verdict {
+      Verdict::Arrived(asked) | Verdict::TryLater(asked) => asked,
+      Verdict::Gone | Verdict::KeyRefused | Verdict::MessageRefused => None,
+    };
+    let failure = outcome.answer.err();
+    self.hold = None;
+    match outcome.verdict {
+      Verdict::Arrived(_) | Verdict::MessageRefused => {
+        self.failing = None;
+        self.failures = 0;
+      }
+      Verdict::Gone | Verdict::KeyRefused | Verdict::TryLater(_) => {
+        let since = self.failing.map_or(now.wall, |(since, _)| since);
+        self.failing = failure.map(|failure| (since, failure));
+        self.failures += 1;
+      }
+    }
+    let pause = match outcome.verdict {
+      Verdict::Arrived(_) | Verdict::MessageRefused => Duration::ZERO,
+      Verdict::Gone => {
+        self.is_gone = true;
+        return None;
+      }
+      Verdict::KeyRefused => {
+        self.hold = Some((Hold::Refused, Timer::new(now, HOUR)));
+        return None;
+      }
+      Verdict::TryLater(_) => FIRST.saturating_mul(1 << (self.failures - 1).min(10)).min(LONGEST),
+    };
+    let Some(Wait {
+      scope,
+      time,
+    }) = asked
+    else {
+      self.hold = (!pause.is_zero()).then(|| (Hold::Failed, Timer::new(now, pause)));
+      return None;
+    };
+    // The time of the service counts, unless it asks again and again for less than it needs.
+    let least = if self.failures > 1 { pause } else { SHORTEST };
+    let timer = Timer::new(now, time.clamp(least, DAY));
+    self.hold = Some((Hold::Told, timer));
+    (scope == Scope::Service).then_some(timer)
+  }
+
+  /// Makes room when too many messages wait: the oldest start that was never tried goes, with its end.
+  fn limit(&mut self, now: Now) {
+    while self.line.len() > LINE {
+      let is_untried = |step: &Step| matches!(step.what, What::Start) && !step.is_unsure;
+      let Some((&oldest, _)) = self.line.iter().find(|(_, step)| is_untried(step)) else {
+        return;
+      };
+      self.give_up(oldest, false, now);
+    }
+  }
+
+  fn message<'a>(&'a self, step: &'a Step) -> &'a Arc<Message> {
+    match &step.what {
+      What::End(message) => message,
+      What::Start => &self.alerts[&step.alert].text,
+    }
+  }
+
+  /// Ends the alerts here that this destination should no longer have.
+  fn settle(&mut self, now: Now) {
+    let is_left = |known: &&Known| !known.is_wanted && known.end.is_none();
+    let left: Vec<_> = self
+      .alerts
+      .values()
+      .filter(is_left)
+      .map(|known| known.text.id())
+      .collect();
+    for id in left {
+      let known = &self.alerts[&id];
+      match known.start {
+        // Its answer says whether an end has to follow.
+        Some(at) if self.sending.is_some_and(|(sending, _)| sending == at) => {}
+        Some(at) if !self.line[&at].is_unsure => {
+          self.line.remove(&at);
+          self.alerts.remove(&id);
+        }
+        None if !known.has => {
+          self.alerts.remove(&id);
+        }
+        _ => {
+          let end = Arc::new(known.text.ended(now.wall));
+          let at = push(&mut self.line, id, What::End(end));
+          self.alerts.get_mut(&id).expect("it was there").end = Some(at);
+        }
+      }
+    }
+  }
+}
+
+/// One message in the line.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct Step {
+  alert: AlertId,
+  /// A try went out whose answer never came, so the message may be there.
+  is_unsure: bool,
+  what: What,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum What {
+  End(Arc<Message>),
+  /// `Known` has its text.
+  Start,
+}
+
+/// Whether the service may have taken a message without a word that says so.
+fn is_unsure(outcome: Outcome) -> bool {
+  let has_answer = matches!(outcome.answer, Err(Failure::Redirect | Failure::Status(429)));
+  matches!(outcome.verdict, Verdict::TryLater(_)) && outcome.may_have_arrived() && !has_answer
+}
+
+/// Puts a message at the end of the line, and gives its place there.
+fn push(line: &mut BTreeMap<i64, Step>, alert: AlertId, what: What) -> i64 {
+  let at = line.last_key_value().map_or(0, |(at, _)| at + 1);
+  let step = Step {
+    alert,
+    is_unsure: false,
+    what,
+  };
+  line.insert(at, step);
+  at
+}

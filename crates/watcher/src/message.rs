@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use getset::{CopyGetters, Getters};
-use mako_model::{AlertId, Bytes, DownReason, RuleMetric, Sensor, Trouble};
+use mako_model::{Alert, AlertId, Bytes, DownReason, RuleMetric, Sensor, Trouble};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use unicode_segmentation::UnicodeSegmentation;
@@ -148,6 +148,16 @@ impl Facts {
   }
 }
 
+impl From<&Alert> for Facts {
+  fn from(alert: &Alert) -> Self {
+    Self {
+      host: name(&alert.host_name, NAME),
+      rule: name(&alert.rule_name, NAME),
+      trouble: clean_trouble(alert.trouble.clone()),
+    }
+  }
+}
+
 /// What kind of trouble an alert is about.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -200,6 +210,11 @@ pub struct Message {
 }
 
 impl Message {
+  /// The start of an alert that is open.
+  pub(crate) fn start(alert: &Alert) -> Self {
+    Self::new(alert.id, State::Started(Facts::from(alert)), alert.started)
+  }
+
   pub fn test(time: i64) -> Self {
     Self::new(new_id(), State::Test, time)
   }
@@ -211,6 +226,23 @@ impl Message {
       state,
       time,
     }
+  }
+
+  /// The same start for a destination that heard of the end of this alert. It is a message of its own.
+  pub(crate) fn again(&self) -> Self {
+    Self::new(self.id, self.state.clone(), self.time)
+  }
+
+  /// The end of the alert that this message starts, when no value ended it.
+  pub(crate) fn ended(&self, time: i64) -> Self {
+    let state = match self.state.clone() {
+      State::Ended(mut facts) | State::Started(mut facts) => {
+        facts.trouble.set_value(None);
+        State::Ended(facts)
+      }
+      State::Test => State::Test,
+    };
+    Self::new(self.id, state, time)
   }
 
   /// The time, for a person to read. It is the start of 1970 for a time that no calendar has.
@@ -229,18 +261,13 @@ impl Message {
 
 impl From<Change> for Message {
   fn from(change: Change) -> Self {
-    let alert = change.alert;
-    let facts = Facts {
-      host: name(&alert.host_name, NAME),
-      rule: name(&alert.rule_name, NAME),
-      trouble: clean_trouble(alert.trouble),
-    };
+    let facts = Facts::from(&change.alert);
     let state = if change.is_end {
       State::Ended(facts)
     } else {
       State::Started(facts)
     };
-    Self::new(alert.id, state, change.at)
+    Self::new(change.alert.id, state, change.at)
   }
 }
 
@@ -442,7 +469,7 @@ impl Message {
 
 #[cfg(test)]
 pub(crate) mod tests {
-  use mako_model::{Alert, ItemId};
+  use mako_model::ItemId;
   use mako_stand_in::leaks::Place;
 
   use super::*;

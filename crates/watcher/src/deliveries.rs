@@ -1,0 +1,895 @@
+mod place;
+mod timer;
+
+use std::{
+  collections::{HashMap, HashSet},
+  mem::discriminant,
+  sync::Arc,
+  time::Duration,
+};
+
+use mako_model::{Alert, AlertId, Bytes, ItemId, Service, Setup};
+use place::Place;
+use serde::{Deserialize, Serialize};
+use timer::Timer;
+
+use crate::{
+  alerts::{Change, Now},
+  call::{Caller, Failure},
+  destination,
+  message::{Message, Outcome},
+};
+
+/// How a destination does.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Condition {
+  /// Messages do not arrive, and the watcher goes on trying.
+  Fails,
+  /// The service says that this address will never work again.
+  Gone,
+  NeverUsed,
+  /// The key or the address is refused. The watcher tries once an hour.
+  Refused,
+  /// The service asked the watcher to leave it alone for a while.
+  ToldToWait,
+  Works,
+}
+
+/// Decides which message goes to which destination, and when. It takes in the setup, the alerts, the time and what came
+/// of each message. It sends nothing itself, and never asks for the time.
+///
+/// Each destination has a line of its own, so none waits for another. A line goes out one message at a time, the oldest
+/// first. A message stays in it until it arrived or never can.
+///
+/// It turns into JSON and back. Call `resume` after that.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Deliveries {
+  places: Vec<Place>,
+  /// The destinations of each rule.
+  #[serde(skip)]
+  routes: HashMap<ItemId, Vec<ItemId>>,
+  /// The waits that hold for every destination at a service. The destination is one of them.
+  told: Vec<(PlaceId, Timer)>,
+}
+
+impl Deliveries {
+  /// Forgets how many messages never arrived at a destination.
+  pub fn dismiss_lost(&mut self, destination: ItemId) {
+    let mut places = self.places.iter_mut();
+    if let Some(place) = places.find(|place| place.destination() == destination) {
+      place.dismiss_lost();
+    }
+  }
+
+  /// Takes in what came of a message that `take` gave out.
+  pub fn done(&mut self, now: Now, place: PlaceId, outcome: Outcome) {
+    let Some(found) = self.places.iter_mut().find(|known| known.id() == place) else {
+      return;
+    };
+    if let Some(timer) = found.done(now, outcome) {
+      self.told.push((place, timer));
+    }
+  }
+
+  /// When `take` may have something to give, by the steady clock, if nothing else happens before.
+  pub fn next_try(&self) -> Option<Duration> {
+    let tries = self.places.iter().filter_map(|place| {
+      let told = self.told(place.service()).map_or(Duration::ZERO, Timer::until);
+      Some(place.next_try()?.max(told))
+    });
+    tries.min()
+  }
+
+  /// Goes on after a restart, with what the file held.
+  pub fn resume(&mut self, now: Now) {
+    self.told.iter_mut().for_each(|(_, timer)| timer.resume(now));
+    self.places.iter_mut().for_each(|place| place.resume(now));
+  }
+
+  /// Follows the setup from now on. `open` holds the alerts that are open under this setup, after the changes that it
+  /// caused went into `take_changes`.
+  pub fn set_setup<'a>(&mut self, now: Now, setup: &Setup, open: impl Iterator<Item = &'a Alert>) {
+    let rules = setup.rules.iter();
+    self.routes = rules
+      .map(|rule| (rule.id(), rule.value().destinations().clone()))
+      .collect();
+    let is_there = |place: &Place| setup.destinations.iter().any(|item| item.id() == place.destination());
+    self.places.retain(is_there);
+    for item in &setup.destinations {
+      let service = item.value().service();
+      let place = self.places.iter_mut().find(|place| place.destination() == item.id());
+      match place {
+        Some(place) if is_same_place(place.service(), service) => place.set_service(service),
+        Some(place) => *place = Place::new(item.id(), service.clone()),
+        None => self.places.push(Place::new(item.id(), service.clone())),
+      }
+    }
+    let mut wanted: HashMap<ItemId, HashMap<AlertId, Arc<Message>>> = HashMap::new();
+    for alert in open {
+      let text = Arc::new(Message::start(alert));
+      for destination in self.destinations(alert.rule) {
+        wanted.entry(destination).or_default().insert(alert.id, text.clone());
+      }
+    }
+    let none = HashMap::new();
+    for place in &mut self.places {
+      place.set_alerts(wanted.get(&place.destination()).unwrap_or(&none), now);
+    }
+    self.told.retain(|(_, timer)| !timer.is_over(now));
+  }
+
+  /// How each destination of the setup does.
+  pub fn statuses(&self, now: Now) -> impl Iterator<Item = Status> {
+    let places = self.places.iter();
+    places.map(move |place| place.status(now, self.told(place.service())))
+  }
+
+  /// Gives the messages that go out now, one for each destination at most. Save this before you send them, and give what
+  /// comes of each to `done`.
+  pub fn take(&mut self, now: Now) -> Vec<Job> {
+    self.told.retain(|(_, timer)| !timer.is_over(now));
+    let told: HashSet<_> = self
+      .places
+      .iter()
+      .filter(|place| self.told(place.service()).is_some())
+      .map(Place::id)
+      .collect();
+    let free = self.places.iter_mut().filter(|place| !told.contains(&place.id()));
+    free.filter_map(|place| place.take(now)).collect()
+  }
+
+  /// Puts the starts and ends of alerts in the lines of the destinations that their rules name.
+  pub fn take_changes(&mut self, now: Now, changes: Vec<Change>) {
+    for change in changes {
+      let destinations: Vec<_> = self.destinations(change.alert.rule).collect();
+      let is_end = change.is_end;
+      let message = Arc::new(Message::from(change));
+      for place in &mut self.places {
+        if is_end {
+          place.end(&message, now);
+        } else if destinations.contains(&place.destination()) {
+          place.start(&message, now);
+        }
+      }
+    }
+  }
+
+  /// The destinations of a rule, each once.
+  fn destinations(&self, rule: ItemId) -> impl Iterator<Item = ItemId> {
+    let named: HashSet<_> = self.routes.get(&rule).into_iter().flatten().copied().collect();
+    named.into_iter()
+  }
+
+  /// The wait that holds for every destination at this service.
+  fn told(&self, service: &Service) -> Option<Timer> {
+    let is_same = |place: &&Place| discriminant(place.service()) == discriminant(service);
+    let places: HashSet<_> = self.places.iter().filter(is_same).map(Place::id).collect();
+    let timers = self.told.iter().filter(|(place, _)| places.contains(place));
+    timers.map(|(_, timer)| *timer).max_by_key(|timer| timer.until())
+  }
+}
+
+/// A message that goes out now.
+#[derive(Clone, Debug)]
+pub struct Job {
+  message: Arc<Message>,
+  /// Where the outcome goes.
+  pub place: PlaceId,
+  service: Service,
+}
+
+impl Job {
+  /// Sends the message once. `clock` is the time in milliseconds since 1970.
+  pub async fn send(&self, caller: &Caller, clock: i64) -> Outcome {
+    destination::send(caller, &self.service, &self.message, clock).await
+  }
+}
+
+/// How many messages never arrived.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Lost {
+  pub count: u64,
+  /// When the last of them was given up.
+  pub last: i64,
+}
+
+/// A destination with one address. With another address it is another place, though the user still calls it the same.
+pub type PlaceId = Bytes<8>;
+
+/// What Mako can know about a destination. Each time is in milliseconds since 1970.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Status {
+  /// When a message last arrived.
+  pub arrived: Option<i64>,
+  pub condition: Condition,
+  pub destination: ItemId,
+  pub failing_since: Option<i64>,
+  /// Why the last try failed.
+  pub failure: Option<Failure>,
+  pub lost: Option<Lost>,
+  pub next_try: Option<i64>,
+  /// How many messages wait.
+  pub waiting: usize,
+  /// The time in the oldest one.
+  pub waiting_since: Option<i64>,
+}
+
+/// Whether two forms of a destination lead to the same address, so that what one knows the other knows too.
+fn is_same_place(one: &Service, other: &Service) -> bool {
+  let address = |service: &Service| match service.clone() {
+    Service::Webhook {
+      address, ..
+    } => Service::Webhook {
+      address,
+      header: None,
+    },
+    service => service,
+  };
+  address(one) == address(other)
+}
+
+#[cfg(test)]
+mod tests {
+  use mako_model::{Condition as Trouble, Destination, DownReason, Header, Item, Region, Rule, RuleHosts, Secret};
+  use pretty_assertions::assert_eq;
+
+  use super::*;
+  use crate::message::{Scope, State, Verdict, Wait};
+
+  const ARRIVED: Outcome = Outcome {
+    answer: Ok(200),
+    verdict: Verdict::Arrived(None),
+  };
+  const LOST_ANSWER: Outcome = later(Failure::NoAnswer);
+  const OFF: Outcome = later(Failure::NoConnection);
+  const REFUSED: Outcome = Outcome {
+    answer: Err(Failure::Status(400)),
+    verdict: Verdict::MessageRefused,
+  };
+
+  /// The deliveries with a clock that the test moves, and made-up services.
+  struct Lab {
+    deliveries: Deliveries,
+    now: Now,
+    open: Vec<Alert>,
+    /// What went out: the seconds since the start, the destination, and the state with the name of the host.
+    sent: Vec<(u64, u8, String)>,
+    setup: Setup,
+  }
+
+  impl Lab {
+    /// A setup with so many destinations, which the one rule names.
+    fn new(destinations: u8) -> Self {
+      let mut lab = Self {
+        deliveries: Deliveries::default(),
+        now: Now {
+          steady: Duration::from_secs(1000),
+          wall: 1_000_000,
+        },
+        open: Vec::new(),
+        sent: Vec::new(),
+        setup: Setup::default(),
+      };
+      for number in 1..=destinations {
+        lab
+          .setup
+          .destinations
+          .push(webhook(number, &format!("http://box.lan/{number}")));
+      }
+      lab.name(&(1..=destinations).collect::<Vec<_>>());
+      lab
+    }
+
+    /// Ends the alert of a host.
+    fn end(&mut self, host: &str) {
+      let at = self.open.iter().position(|alert| alert.host_name == host).unwrap();
+      let alert = self.open.remove(at);
+      let change = Change {
+        alert,
+        at: self.now.wall,
+        is_end: true,
+      };
+      self.deliveries.take_changes(self.now, vec![change]);
+    }
+
+    /// Lets the rule name these destinations.
+    fn name(&mut self, destinations: &[u8]) {
+      let condition = Trouble::HostDown {
+        minutes: 1,
+      };
+      let destinations = destinations.iter().copied().map(id).collect();
+      let rule = Rule::new("Down", condition, RuleHosts::Every, destinations, None);
+      self.setup.rules = vec![Item::new(id(100), rule)];
+      self.set_setup();
+    }
+
+    /// Writes the state to the file and reads it again so many seconds later.
+    fn restart(&mut self, seconds: u64) {
+      let file = serde_json::to_string(&self.deliveries).unwrap();
+      self.now.wall += seconds as i64 * 1000;
+      self.now.steady = Duration::from_secs(5);
+      self.deliveries = serde_json::from_str(&file).unwrap();
+      self.deliveries.resume(self.now);
+      self.set_setup();
+    }
+
+    /// Lets so many seconds pass. Each message gets the outcome that the destination has for the state in it.
+    fn run(&mut self, seconds: u64, outcome: impl Fn(u8, &str) -> Outcome) {
+      for passed in 0..seconds {
+        // A line goes on as soon as an answer came.
+        loop {
+          let jobs = self.deliveries.take(self.now);
+          if jobs.is_empty() {
+            break;
+          }
+          for job in jobs {
+            let number = self.number(&job);
+            let text = text(&job);
+            let outcome = outcome(number, &text);
+            self.sent.push((self.now.steady.as_secs() - 1000, number, text));
+            self.deliveries.done(self.now, job.place, outcome);
+          }
+        }
+        let next = self.deliveries.next_try();
+        assert!(
+          next.is_none_or(|next| next > self.now.steady),
+          "something can go out after {passed} seconds"
+        );
+        self.pass(1);
+      }
+    }
+
+    fn number(&self, job: &Job) -> u8 {
+      let place = self
+        .deliveries
+        .places
+        .iter()
+        .find(|place| place.id() == job.place)
+        .unwrap();
+      (1..200).find(|number| id(*number) == place.destination()).unwrap()
+    }
+
+    fn pass(&mut self, seconds: u64) {
+      self.now.steady += Duration::from_secs(seconds);
+      self.now.wall += seconds as i64 * 1000;
+    }
+
+    /// What went out since the last call.
+    fn sent(&mut self) -> Vec<String> {
+      let sent = std::mem::take(&mut self.sent);
+      sent
+        .into_iter()
+        .map(|(at, number, text)| format!("{at} {number} {text}"))
+        .collect()
+    }
+
+    fn set_setup(&mut self) {
+      self.deliveries.set_setup(self.now, &self.setup, self.open.iter());
+    }
+
+    /// Starts an alert about a host.
+    fn start(&mut self, host: &str) {
+      let alert = alert(host, self.now.wall);
+      self.open.push(alert.clone());
+      let change = Change {
+        alert,
+        at: self.now.wall,
+        is_end: false,
+      };
+      self.deliveries.take_changes(self.now, vec![change]);
+    }
+
+    fn status(&self, number: u8) -> Status {
+      let mut statuses = self.deliveries.statuses(self.now);
+      statuses.find(|status| status.destination == id(number)).unwrap()
+    }
+  }
+
+  fn alert(host: &str, started: i64) -> Alert {
+    Alert {
+      host: id(150),
+      host_name: host.into(),
+      id: AlertId::random().unwrap(),
+      rule: id(100),
+      rule_name: "Down".into(),
+      started,
+      trouble: mako_model::Trouble::HostDown {
+        reason: DownReason::NoAnswer,
+      },
+    }
+  }
+
+  fn id(number: u8) -> ItemId {
+    format!("{number:016x}").try_into().unwrap()
+  }
+
+  const fn later(failure: Failure) -> Outcome {
+    Outcome {
+      answer: Err(failure),
+      verdict: Verdict::TryLater(None),
+    }
+  }
+
+  fn text(job: &Job) -> String {
+    let (word, facts) = match job.message.state() {
+      State::Ended(facts) => ("end", facts),
+      State::Started(facts) => ("start", facts),
+      State::Test => return "test".into(),
+    };
+    format!("{word} {}", facts.host())
+  }
+
+  fn told(seconds: u64, scope: Scope) -> Outcome {
+    Outcome {
+      answer: Err(Failure::Status(429)),
+      verdict: Verdict::TryLater(Some(Wait {
+        scope,
+        time: Duration::from_secs(seconds),
+      })),
+    }
+  }
+
+  fn webhook(number: u8, address: &str) -> Item<Destination> {
+    let service = Service::Webhook {
+      address: Some(Secret::new(address)),
+      header: None,
+    };
+    Item::new(id(number), Destination::new(&format!("Place {number}"), service))
+  }
+
+  mod done {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_doubles_the_wait_up_to_fifteen_minutes() {
+      let mut lab = Lab::new(1);
+      lab.start("nas");
+      lab.run(4000, |_, _| OFF);
+      let times: Vec<_> = lab.sent.iter().map(|(at, ..)| *at).collect();
+      assert_eq!(times, [0, 10, 30, 70, 150, 310, 630, 1270, 2170, 3070, 3970]);
+      let status = lab.status(1);
+      assert_eq!(
+        (status.condition, status.failure),
+        (Condition::Fails, Some(Failure::NoConnection))
+      );
+      assert_eq!(
+        (status.failing_since, status.waiting_since),
+        (Some(1_000_000), Some(1_000_000))
+      );
+      assert_eq!((status.next_try, status.waiting), (Some(1_000_000 + 4_870_000), 1));
+      lab.run(1000, |_, _| ARRIVED);
+      let status = lab.status(1);
+      assert_eq!(
+        (status.condition, status.arrived),
+        (Condition::Works, Some(1_000_000 + 4_870_000))
+      );
+      assert_eq!(
+        (status.failure, status.failing_since, status.next_try),
+        (None, None, None)
+      );
+      assert_eq!((status.waiting, status.waiting_since), (0, None));
+    }
+
+    #[test]
+    fn it_gives_up_a_message_that_is_refused_and_counts_it() {
+      let mut lab = Lab::new(1);
+      lab.start("bad");
+      lab.start("good");
+      lab.run(5, |_, text| if text == "start bad" { REFUSED } else { ARRIVED });
+      lab.end("bad");
+      lab.end("good");
+      lab.run(5, |_, _| ARRIVED);
+      assert_eq!(lab.sent(), ["0 1 start bad", "0 1 start good", "5 1 end good"]);
+      let lost = Lost {
+        count: 1,
+        last: 1_000_000,
+      };
+      assert_eq!(lab.status(1).lost, Some(lost));
+      lab.set_setup();
+      lab.run(5, |_, _| ARRIVED);
+      assert_eq!(lab.sent(), Vec::<String>::new());
+      lab.restart(10);
+      assert_eq!(lab.status(1).lost, Some(lost));
+      lab.deliveries.dismiss_lost(id(1));
+      assert_eq!(lab.status(1).lost, None);
+    }
+
+    #[test]
+    fn it_goes_on_with_a_destination_that_fails_every_second_time() {
+      let mut lab = Lab::new(1);
+      for host in ["a", "b", "c"] {
+        lab.start(host);
+      }
+      let count = std::cell::Cell::new(0);
+      lab.run(60, |_, _| {
+        count.set(count.get() + 1);
+        if count.get() % 2 == 1 { OFF } else { ARRIVED }
+      });
+      let expected = [
+        "0 1 start a",
+        "10 1 start a",
+        "10 1 start b",
+        "20 1 start b",
+        "20 1 start c",
+        "30 1 start c",
+      ];
+      assert_eq!(lab.sent(), expected);
+    }
+
+    #[test]
+    fn it_leaves_a_service_alone_for_as_long_as_it_asks() {
+      let mut lab = Lab::new(3);
+      let discord = Service::Discord {
+        address: Some(Secret::new("https://discord.com/api/webhooks/1/a")),
+      };
+      lab.setup.destinations[2] = Item::new(id(3), Destination::new("Chat", discord));
+      lab.set_setup();
+      lab.start("nas");
+      let limited = |scope| move |number, _: &str| if number == 1 { told(100, scope) } else { ARRIVED };
+      lab.run(50, limited(Scope::Destination));
+      assert_eq!(lab.sent(), ["0 1 start nas", "0 2 start nas", "0 3 start nas"]);
+      let status = lab.status(1);
+      assert_eq!(
+        (status.condition, status.next_try),
+        (Condition::ToldToWait, Some(1_100_000))
+      );
+      assert_eq!(lab.status(2).condition, Condition::Works);
+      // Now it says so for every webhook.
+      lab.run(60, limited(Scope::Service));
+      lab.end("nas");
+      assert_eq!(lab.status(2).condition, Condition::ToldToWait);
+      lab.run(200, |_, _| ARRIVED);
+      let expected = [
+        "100 1 start nas",
+        "110 3 end nas",
+        "200 1 start nas",
+        "200 2 end nas",
+        "200 1 end nas",
+      ];
+      assert_eq!(lab.sent(), expected);
+    }
+
+    #[test]
+    fn it_never_waits_more_than_a_day_for_a_service() {
+      let mut lab = Lab::new(1);
+      lab.start("nas");
+      lab.run(1, |_, _| told(1_000_000, Scope::Destination));
+      assert_eq!(lab.deliveries.next_try(), Some(Duration::from_secs(1000 + 86_400)));
+    }
+
+    #[test]
+    fn it_stops_when_the_address_is_gone_until_there_is_another() {
+      let mut lab = Lab::new(1);
+      lab.start("nas");
+      let gone = Outcome {
+        answer: Err(Failure::Status(404)),
+        verdict: Verdict::Gone,
+      };
+      lab.run(100_000, |_, _| gone);
+      assert_eq!(lab.sent(), ["0 1 start nas"]);
+      let status = lab.status(1);
+      assert_eq!(
+        (status.condition, status.next_try, status.waiting),
+        (Condition::Gone, None, 1)
+      );
+      lab.setup.destinations[0] = webhook(1, "http://box.lan/new");
+      lab.set_setup();
+      lab.run(5, |_, _| ARRIVED);
+      assert_eq!(lab.sent(), ["100000 1 start nas"]);
+    }
+
+    #[test]
+    fn it_tries_a_refused_key_once_an_hour() {
+      let mut lab = Lab::new(1);
+      lab.start("nas");
+      let refused = Outcome {
+        answer: Err(Failure::Status(401)),
+        verdict: Verdict::KeyRefused,
+      };
+      lab.run(7300, move |_, _| refused);
+      assert_eq!(lab.sent(), ["0 1 start nas", "3600 1 start nas", "7200 1 start nas"]);
+      assert_eq!(lab.status(1).condition, Condition::Refused);
+      // Another header is worth a try at once.
+      let service = Service::Webhook {
+        address: Some(Secret::new("http://box.lan/1")),
+        header: Some(Header {
+          name: "Token".into(),
+          value: Some(Secret::new("0000")),
+        }),
+      };
+      lab.setup.destinations[0] = Item::new(id(1), Destination::new("Place 1", service));
+      lab.set_setup();
+      lab.run(1, |_, _| ARRIVED);
+      assert_eq!(lab.sent(), ["7300 1 start nas"]);
+    }
+  }
+
+  mod resume {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_goes_on_where_it_was() {
+      let mut lab = Lab::new(1);
+      for host in ["a", "b", "c"] {
+        lab.start(host);
+      }
+      lab.run(20, |_, text| {
+        if text == "start a" {
+          ARRIVED
+        } else {
+          told(3600, Scope::Service)
+        }
+      });
+      lab.end("a");
+      lab.sent();
+      lab.restart(600);
+      assert_eq!(lab.deliveries.next_try(), Some(Duration::from_secs(5 + 3600 - 620)));
+      lab.pass(3600);
+      lab.run(1, |_, _| ARRIVED);
+      let texts: Vec<_> = lab.sent.iter().map(|(.., text)| text.as_str()).collect();
+      assert_eq!(texts, ["start b", "start c", "end a"]);
+    }
+
+    #[test]
+    fn it_repeats_only_the_message_whose_answer_it_missed() {
+      let mut lab = Lab::new(1);
+      lab.start("a");
+      lab.start("b");
+      let first = lab.deliveries.take(lab.now).remove(0);
+      lab.end("a");
+      lab.restart(1);
+      lab.pass(1000);
+      let again = lab.deliveries.take(lab.now).remove(0);
+      assert_eq!(first.message, again.message);
+      lab.deliveries.done(lab.now, again.place, ARRIVED);
+      lab.run(1, |_, _| ARRIVED);
+      let texts: Vec<_> = lab.sent.iter().map(|(.., text)| text.as_str()).collect();
+      assert_eq!(texts, ["start b", "end a"]);
+    }
+  }
+
+  mod set_setup {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_ends_at_a_destination_that_leaves_only_what_that_one_can_have() {
+      let mut lab = Lab::new(4);
+      lab.start("nas");
+      // The first has it, the second may have it, the third cannot, and the fourth hears of it at this moment.
+      lab.run(1, |number, _| match number {
+        1 | 4 => ARRIVED,
+        2 => LOST_ANSWER,
+        _ => OFF,
+      });
+      lab.sent();
+      lab.name(&[4]);
+      lab.run(100, |_, _| ARRIVED);
+      assert_eq!(lab.sent(), ["1 1 end nas", "10 2 start nas", "10 2 end nas"]);
+      assert_eq!(lab.status(3).waiting, 0);
+    }
+
+    #[test]
+    fn it_ends_a_start_that_was_on_its_way_when_the_destination_left() {
+      for (outcome, expected) in [
+        (ARRIVED, vec!["0 1 end nas"]),
+        (LOST_ANSWER, vec!["10 1 start nas", "10 1 end nas"]),
+        (OFF, vec![]),
+        (REFUSED, vec![]),
+      ] {
+        let mut lab = Lab::new(1);
+        lab.start("nas");
+        let job = lab.deliveries.take(lab.now).remove(0);
+        lab.name(&[]);
+        lab.deliveries.done(lab.now, job.place, outcome);
+        lab.run(100, |_, _| ARRIVED);
+        assert_eq!(lab.sent(), expected);
+      }
+    }
+
+    #[test]
+    fn it_sends_the_open_alerts_to_a_destination_that_joins() {
+      let mut lab = Lab::new(2);
+      lab.name(&[1]);
+      lab.start("nas");
+      lab.run(60, |_, _| ARRIVED);
+      lab.name(&[1, 2, 2]);
+      lab.run(1, |_, _| ARRIVED);
+      lab.name(&[1]);
+      lab.run(1, |_, _| ARRIVED);
+      lab.name(&[1, 2]);
+      lab.run(1, |_, _| ARRIVED);
+      assert_eq!(
+        lab.sent(),
+        ["0 1 start nas", "60 2 start nas", "61 2 end nas", "62 2 start nas"]
+      );
+    }
+
+    #[test]
+    fn it_takes_back_an_end_only_before_it_went_out() {
+      let mut lab = Lab::new(1);
+      lab.start("nas");
+      lab.run(1, |_, _| ARRIVED);
+      lab.name(&[]);
+      lab.name(&[1]);
+      lab.run(1, |_, _| ARRIVED);
+      assert_eq!(lab.sent(), ["0 1 start nas"]);
+      lab.name(&[]);
+      let job = lab.deliveries.take(lab.now).remove(0);
+      lab.name(&[1]);
+      lab.deliveries.done(lab.now, job.place, ARRIVED);
+      lab.run(1, |_, _| ARRIVED);
+      assert_eq!(lab.sent(), ["2 1 start nas"]);
+    }
+  }
+
+  mod take {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_gives_one_message_at_a_time_and_holds_up_nobody_else() {
+      let mut lab = Lab::new(2);
+      lab.start("a");
+      let hangs = lab.deliveries.take(lab.now);
+      assert_eq!(hangs.len(), 2);
+      let works = hangs[1].place;
+      lab.deliveries.done(lab.now, works, ARRIVED);
+      lab.end("a");
+      lab.start("b");
+      for expected in ["end a", "start b"] {
+        let jobs = lab.deliveries.take(lab.now);
+        assert_eq!(jobs.iter().map(text).collect::<Vec<_>>(), [expected]);
+        lab.deliveries.done(lab.now, works, ARRIVED);
+      }
+      assert!(lab.deliveries.take(lab.now).is_empty());
+      assert_eq!(lab.deliveries.next_try(), None);
+      assert_eq!(lab.status(1).waiting, 3);
+    }
+
+    #[test]
+    fn it_keeps_messages_and_their_times_for_days() {
+      let mut lab = Lab::new(1);
+      lab.start("nas");
+      lab.run(10, |_, _| OFF);
+      lab.end("nas");
+      for _ in 0..3 * 24 * 4 {
+        lab.pass(900);
+        for job in lab.deliveries.take(lab.now) {
+          lab.deliveries.done(lab.now, job.place, OFF);
+        }
+      }
+      lab.pass(900);
+      let mut times = Vec::new();
+      while let Some(job) = lab.deliveries.take(lab.now).pop() {
+        times.push((text(&job), job.message.time()));
+        lab.deliveries.done(lab.now, job.place, ARRIVED);
+      }
+      assert_eq!(
+        times,
+        [("start nas".to_owned(), 1_000_000), ("end nas".to_owned(), 1_010_000)]
+      );
+    }
+  }
+
+  mod take_changes {
+    use std::time::Instant;
+
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_gives_up_the_oldest_start_that_was_never_tried_when_too_many_wait() {
+      let mut lab = Lab::new(1);
+      lab.start("has");
+      lab.run(1, |_, _| ARRIVED);
+      lab.start("unsure");
+      lab.run(1, |_, _| LOST_ANSWER);
+      lab.start("old");
+      lab.end("old");
+      lab.end("has");
+      lab.end("unsure");
+      for number in 0..place::LINE - 5 {
+        lab.start(&number.to_string());
+      }
+      assert_eq!((lab.status(1).waiting, lab.status(1).lost), (place::LINE, None));
+      lab.start("one more");
+      // The start and the end of "old" went as one.
+      assert_eq!(
+        (lab.status(1).waiting, lab.status(1).lost.unwrap().count),
+        (place::LINE - 1, 1)
+      );
+      for _ in 0..3 {
+        lab.start("more");
+      }
+      assert_eq!(
+        (lab.status(1).waiting, lab.status(1).lost.unwrap().count),
+        (place::LINE, 3)
+      );
+      lab.sent();
+      lab.pass(100);
+      lab.run(1, |_, _| ARRIVED);
+      let texts: Vec<_> = lab.sent.iter().map(|(.., text)| text.as_str()).collect();
+      assert_eq!(texts[..4], ["start unsure", "end has", "end unsure", "start 2"]);
+      // What was given up does not come back while its alert is open.
+      lab.set_setup();
+      lab.end("0");
+      assert!(lab.deliveries.take(lab.now).is_empty());
+    }
+
+    #[test]
+    fn it_keeps_every_end_that_somebody_waits_for() {
+      let mut lab = Lab::new(1);
+      let hosts: Vec<_> = (0..place::LINE + 5).map(|number| number.to_string()).collect();
+      for host in &hosts {
+        lab.start(host);
+      }
+      let mut open = std::mem::take(&mut lab.open);
+      while let Some(job) = lab.deliveries.take(lab.now).pop() {
+        lab.deliveries.done(lab.now, job.place, ARRIVED);
+      }
+      assert_eq!(lab.status(1).lost.unwrap().count, 5);
+      lab.deliveries.dismiss_lost(id(1));
+      for _ in 0..5 {
+        lab.start("late");
+      }
+      let now = lab.now;
+      let ends = open.drain(5..).map(|alert| Change {
+        alert,
+        at: now.wall,
+        is_end: true,
+      });
+      lab.deliveries.take_changes(now, ends.collect());
+      lab.start("last");
+      // All starts went, and each end stays.
+      assert_eq!(
+        (lab.status(1).waiting, lab.status(1).lost.unwrap().count),
+        (place::LINE, 6)
+      );
+    }
+
+    #[test]
+    fn it_stays_quick_with_full_lines_everywhere() {
+      let mut lab = Lab::new(20);
+      let changes = |count: usize| {
+        let alerts = (0..count).map(|number| alert(&number.to_string(), 0));
+        let changes = alerts.map(|alert| Change {
+          alert,
+          at: 0,
+          is_end: false,
+        });
+        changes.collect::<Vec<_>>()
+      };
+      lab.deliveries.take_changes(lab.now, changes(place::LINE));
+      let start = Instant::now();
+      lab.deliveries.take_changes(lab.now, changes(10));
+      let jobs = lab.deliveries.take(lab.now);
+      assert_eq!(jobs.len(), 20);
+      for job in jobs {
+        lab.deliveries.done(lab.now, job.place, ARRIVED);
+      }
+      lab.deliveries.statuses(lab.now).for_each(drop);
+      // It takes a few milliseconds. The limit leaves room for a busy build machine.
+      assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    }
+  }
+
+  #[test]
+  fn it_reads_a_file_from_before_it() {
+    let deliveries: Deliveries = serde_json::from_str("{}").unwrap();
+    assert_eq!(deliveries.next_try(), None);
+    let regions = [Region::Eu, Region::Us].map(|region| Service::PagerDuty {
+      key: None,
+      region,
+    });
+    assert!(!is_same_place(&regions[0], &regions[1]));
+  }
+}

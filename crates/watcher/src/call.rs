@@ -12,6 +12,7 @@ use reqwest::{
   header::{HeaderMap, HeaderName, HeaderValue, RETRY_AFTER},
   redirect::Policy,
 };
+use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, PrimitiveDateTime, macros::format_description};
 
 /// How much of an answer the watcher reads.
@@ -180,7 +181,8 @@ impl Default for Caller {
 }
 
 /// Why a call did not work. It holds no part of the call and none of the answer but its number.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
 pub enum Failure {
   /// The time ran out, or the connection broke off once it was there.
   #[error("no answer in time")]

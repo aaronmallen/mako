@@ -48,7 +48,7 @@ rusqlite = "0.44"
 rustix = "1.1"
 rustls = { default-features = false, version = "0.23" }
 rustls-native-certs = "0.8"
-serde = "1"
+serde = { features = ["rc"], version = "1" }
 serde_json = "1"
 socket2 = "0.6"
 sysinfo = { default-features = false, version = "0.40" }
