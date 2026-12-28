@@ -53,7 +53,9 @@ pub fn parse(frame: &Frame) -> Part<Vec<Port>> {
       System::Linux => linux(lines),
       System::Windows => lines.iter().filter_map(|line| windows(line)).collect(),
     };
-    leave_out_senders(&mut listeners, lines.iter().find_map(|line| range(line)));
+    let range = lines.iter().find_map(|line| range(line)).unwrap_or(49_152..=u16::MAX);
+    leave_out_agent(&mut listeners, &range);
+    leave_out_senders(&mut listeners, &range);
     let ports = join(listeners);
     (!ports.is_empty()).then_some(ports)
   })
@@ -67,11 +69,19 @@ pub fn protocol(name: &str) -> Option<Protocol> {
   }
 }
 
+/// Drops the port on which `mako-agent` hears the commands on its own host. It has a new number at each start, so the
+/// change log would tell of Mako in place of the host.
+fn leave_out_agent(listeners: &mut Vec<Listener>, range: &RangeInclusive<u16>) {
+  listeners.retain(|listener| {
+    let is_agent = listener.program.as_deref() == Some("mako-agent");
+    !(is_agent && listener.address.is_loopback() && range.contains(&listener.number))
+  });
+}
+
 /// Drops the UDP ports that a program opened only to send, such as for a question to a name server. The system picks
 /// their numbers from a range of its own, a new one for each socket. A program that wants others to find it there takes
 /// one number for both IPv4 and IPv6.
-fn leave_out_senders(listeners: &mut Vec<Listener>, range: Option<RangeInclusive<u16>>) {
-  let range = range.unwrap_or(49_152..=u16::MAX);
+fn leave_out_senders(listeners: &mut Vec<Listener>, range: &RangeInclusive<u16>) {
   let numbers = |is_ipv4| -> HashSet<u16> {
     listeners
       .iter()
@@ -301,6 +311,17 @@ mod tests {
       assert!(
         text.contains(&format!("number: {number}")) && !text.contains("hunter2"),
         "{text}"
+      );
+    }
+
+    #[test]
+    fn it_leaves_out_the_port_that_the_agent_opens_for_itself() {
+      // 7332 and 40441 of the agent, 40442 of another program, all on this host only.
+      let lines = "tcp 0100007F:1CA4 100\ntcp 0100007F:9DF9 101\ntcp 0100007F:9DFA 102\nrange 32768\t60999\n\
+                   holds 7 100\nholds 7 101\nholds 8 102\nnamed /proc/7/comm:mako-agent\nnamed /proc/8/comm:node";
+      assert_eq!(
+        ports("Linux", lines),
+        ["7332/tcp mako-agent Local", "40442/tcp node Local"]
       );
     }
 
