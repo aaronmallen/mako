@@ -22,10 +22,24 @@ pub struct App {
   network: Option<(f64, f64)>,
   #[getset(get_copy = "pub")]
   state: AppState,
+  /// The new version, or `NEWER_IMAGE` or `NEWER_VERSION` when TrueNAS says only that there is one.
   #[getset(get = "pub")]
   update: Option<String>,
   #[getset(get = "pub")]
   version: String,
+}
+
+impl App {
+  pub const NEWER_IMAGE: &str = "newer image";
+  pub const NEWER_VERSION: &str = "newer version";
+
+  /// The version that an update brings, when TrueNAS says which one it is.
+  pub fn new_version(&self) -> Option<&str> {
+    self
+      .update
+      .as_deref()
+      .filter(|update| !update.is_empty() && ![Self::NEWER_IMAGE, Self::NEWER_VERSION].contains(update))
+  }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

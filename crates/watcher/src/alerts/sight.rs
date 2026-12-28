@@ -1,11 +1,19 @@
 use std::{collections::BTreeMap, time::Duration};
 
-use mako_model::{App, AppState, Condition, RuleMetric, Sensor, Snapshot, Tasks, Trouble};
+use mako_model::{App, AppState, Condition, RuleMetric, Sensor, Snapshot, Tasks, Trouble, UpdateOrders};
+use mako_updater::is_older;
 
 use super::minutes_long;
 
 /// How long a disk or an app has to be fine, or gone, before its alert ends.
 const SETTLED: Duration = Duration::from_secs(300);
+
+/// What an agent said about itself when it greeted the watcher.
+#[derive(Clone, Debug)]
+pub(super) struct Agent {
+  pub(super) orders: Option<UpdateOrders>,
+  pub(super) version: String,
+}
 
 /// Where a value is, held against the limit of its rule.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -29,10 +37,14 @@ pub(super) struct Sight {
 /// What an alert is about: the host itself, its one value for the rule, or one thing on it.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Subject {
+  /// The agent on the host, which has an update.
+  Agent,
   /// An app that crashed.
   AppCrash(String),
   /// An app that needs action.
   AppNeed(String),
+  /// An app that has an update.
+  AppUpdate(String),
   Disk(String),
   Host,
   Value,
@@ -57,11 +69,31 @@ impl Sight {
       wait: SETTLED,
     }
   }
+
+  /// For trouble that ends with the first reading without it.
+  const fn no_more(trouble: Trouble) -> Self {
+    Self {
+      side: Side::Under,
+      trouble,
+      wait: Duration::ZERO,
+    }
+  }
+}
+
+/// What is known about a host at the moment of a reading.
+#[derive(Clone, Copy)]
+pub(super) struct Facts<'a> {
+  /// Nothing on a host that has no agent.
+  pub(super) agent: Option<&'a Agent>,
+  /// The newest release of the agent, once a look for it worked.
+  pub(super) newest: Option<&'a str>,
+  pub(super) snapshot: &'a Snapshot,
 }
 
 /// Holds a reading against a condition. It gives nothing while the reading cannot tell, as when TrueNAS has not sent its
 /// app list yet.
-pub(super) fn all(condition: Condition, snapshot: &Snapshot) -> Option<BTreeMap<Subject, Sight>> {
+pub(super) fn all(condition: Condition, facts: Facts<'_>) -> Option<BTreeMap<Subject, Sight>> {
+  let snapshot = facts.snapshot;
   let sights = match condition {
     Condition::AppTrouble => app_troubles(apps(snapshot)?, snapshot.can_need_action()),
     Condition::Disk {
@@ -95,9 +127,29 @@ pub(super) fn all(condition: Condition, snapshot: &Snapshot) -> Option<BTreeMap<
       };
       BTreeMap::from([(Subject::Value, timed(value, limit, minutes, trouble))])
     }
-    _ => BTreeMap::new(),
+    Condition::Update => match facts.agent {
+      Some(agent) => BTreeMap::from([(Subject::Agent, agent_update(agent, facts.newest?))]),
+      None => app_updates(apps(snapshot)?),
+    },
+    // This one needs no reading.
+    Condition::HostDown {
+      ..
+    } => return None,
   };
   Some(sights)
+}
+
+/// Whether an agent is behind. Mako does not mark one with updates turned off either.
+fn agent_update(agent: &Agent, newest: &str) -> Sight {
+  let trouble = Trouble::AgentUpdate {
+    current: agent.version.clone(),
+    newest: newest.to_owned(),
+  };
+  if is_older(&agent.version, newest) && agent.orders != Some(UpdateOrders::Off) {
+    Sight::at_once(trouble)
+  } else {
+    Sight::no_more(trouble)
+  }
 }
 
 /// What is wrong with each app. An app without a name is left out, and two with one name count as one.
@@ -116,6 +168,25 @@ fn app_troubles(apps: &[App], can_need_action: bool) -> BTreeMap<Subject, Sight>
         app: name(),
       };
       sights.insert(Subject::AppNeed(name()), Sight::at_once(trouble));
+    }
+  }
+  sights
+}
+
+/// The update of each app, also of one that has none, since that ends an alert at once.
+fn app_updates(apps: &[App]) -> BTreeMap<Subject, Sight> {
+  let mut sights = BTreeMap::new();
+  for app in apps.iter().filter(|app| !app.name().is_empty()) {
+    let trouble = Trouble::AppUpdate {
+      app: app.name().clone(),
+      current: Some(app.version().clone()).filter(|version| !version.is_empty()),
+      newest: app.new_version().map(str::to_owned),
+    };
+    let subject = Subject::AppUpdate(app.name().clone());
+    if app.update().is_some() {
+      sights.insert(subject, Sight::at_once(trouble));
+    } else {
+      sights.entry(subject).or_insert_with(|| Sight::no_more(trouble));
     }
   }
   sights

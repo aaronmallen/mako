@@ -63,13 +63,13 @@ impl Application {
         Some(latest) => (app_version, Some(latest.clone())),
         None => (
           None,
-          self.latest_version.clone().or_else(|| Some("newer version".into())),
+          self.latest_version.clone().or_else(|| Some(App::NEWER_VERSION.into())),
         ),
       }
     } else {
       (
         app_version,
-        self.image_updates_available.then(|| "newer image".to_owned()),
+        self.image_updates_available.then(|| App::NEWER_IMAGE.to_owned()),
       )
     };
     App::default()

@@ -7,9 +7,10 @@ use std::{
 };
 
 use mako_model::{
-  Alert, AlertId, Cause, Condition, DownReason, Item, ItemId, Rule, RuleHosts, Setup, Snapshot, Trouble, WatchedHost,
+  Alert, AlertId, Cause, Condition, DownReason, HostSource, Item, ItemId, Rule, RuleHosts, Setup, Snapshot, Trouble,
+  UpdateOrders, WatchedHost,
 };
-use sight::{Side, Sight, Subject};
+use sight::{Agent, Facts, Side, Sight, Subject};
 use track::Track;
 
 /// How long an agent may be gone while it restarts after an update.
@@ -23,12 +24,32 @@ const RESTART: Duration = Duration::from_secs(120);
 #[derive(Default)]
 pub struct Alerts {
   hosts: HashMap<ItemId, Watched>,
+  /// The newest release of the agent that is known.
+  newest: Option<String>,
   setup: Setup,
   /// What each rule knows about each host that it covers.
   tracks: HashMap<(ItemId, ItemId), RuleTrack>,
 }
 
 impl Alerts {
+  /// Whether a rule about updates covers an agent, so that somebody has to look for the newest release.
+  pub fn needs_newest(&self) -> bool {
+    let is_agent = |host: &&Item<WatchedHost>| *host.value().source() == HostSource::Agent;
+    self
+      .setup
+      .rules
+      .iter()
+      .filter(|rule| rule.value().condition() == Condition::Update)
+      .any(|rule| {
+        self
+          .setup
+          .hosts
+          .iter()
+          .filter(is_agent)
+          .any(|host| covers(rule.value(), host.id()))
+      })
+  }
+
   /// The alerts that are open now.
   pub fn open(&self) -> impl Iterator<Item = &Alert> {
     self
@@ -49,6 +70,11 @@ impl Alerts {
       _ => None,
     };
     self.look(now, Some(host), snapshot)
+  }
+
+  /// Takes in the newest release of the agent. The next reading of each agent is held against it.
+  pub fn set_newest(&mut self, version: String) {
+    self.newest = Some(version);
   }
 
   /// Watches what this setup says from now on.
@@ -88,6 +114,7 @@ impl Alerts {
         let mut look = Look {
           changes: &mut changes,
           host,
+          newest: self.newest.as_deref(),
           now,
           rule,
           snapshot,
@@ -115,6 +142,7 @@ pub struct Change {
 struct Look<'a> {
   changes: &'a mut Vec<Change>,
   host: &'a Item<WatchedHost>,
+  newest: Option<&'a str>,
   now: Now,
   rule: &'a Item<Rule>,
   /// The reading that the host sent just now.
@@ -177,7 +205,12 @@ impl Look<'_> {
         _,
       ) => self.take_host_down(minutes),
       (condition, Some(snapshot)) => {
-        let Some(mut sights) = sight::all(condition, snapshot) else {
+        let facts = Facts {
+          agent: self.watched.agent.as_ref(),
+          newest: self.newest,
+          snapshot,
+        };
+        let Some(mut sights) = sight::all(condition, facts) else {
           return;
         };
         for (subject, track) in &self.track.parts {
@@ -229,6 +262,11 @@ pub struct Now {
 /// What the source of a host says about it. No error text fits in here.
 #[derive(Clone, Debug)]
 pub enum Report {
+  /// An agent said this about itself. It comes before the readings of each connection.
+  Agent {
+    orders: Option<UpdateOrders>,
+    version: String,
+  },
   /// Whether the agent installs an update now, after which it goes away for a moment.
   Installing(bool),
   Lost(Cause),
@@ -257,6 +295,7 @@ impl RuleTrack {
 
 /// What is known about a host, whatever the rules say.
 struct Watched {
+  agent: Option<Agent>,
   /// Why it is lost, until the next reading.
   cause: Option<Cause>,
   /// The time of the last reading, or when the watcher began to watch it.
@@ -269,6 +308,7 @@ struct Watched {
 impl Watched {
   const fn new(now: Now) -> Self {
     Self {
+      agent: None,
       cause: None,
       heard: now.steady,
       is_installing: false,
@@ -291,6 +331,15 @@ impl Watched {
 
   fn take(&mut self, now: Now, report: &Report) {
     match report {
+      Report::Agent {
+        orders,
+        version,
+      } => {
+        self.agent = Some(Agent {
+          orders: *orders,
+          version: version.clone(),
+        });
+      }
       Report::Installing(is_installing) => self.is_installing = *is_installing,
       Report::Lost(cause) => {
         self.cause = Some(*cause);
@@ -320,8 +369,6 @@ const fn minutes_long(minutes: u32) -> Duration {
 
 #[cfg(test)]
 mod tests {
-  use mako_model::HostSource;
-
   use super::*;
 
   /// Watches made-up hosts with a clock that a test moves.
@@ -420,12 +467,21 @@ mod tests {
   fn words(trouble: &Trouble) -> String {
     let shown = |value: &Option<f64>| value.map_or("?".into(), |value| value.to_string());
     match trouble {
+      Trouble::AgentUpdate {
+        current,
+        newest,
+      } => format!("agent {current} to {newest}"),
       Trouble::AppCrashed {
         app,
       } => format!("{app} crashed"),
       Trouble::AppNeedsAction {
         app,
       } => format!("{app} needs action"),
+      Trouble::AppUpdate {
+        app,
+        current,
+        newest,
+      } => format!("{app} {current:?} to {newest:?}"),
       Trouble::DiskFull {
         disk,
         limit,
@@ -943,6 +999,150 @@ mod tests {
       // Only a release build has to be fast.
       assert!(cfg!(debug_assertions) || took < Duration::from_millis(10), "{took:?}");
       println!("one step took {took:?}");
+    }
+  }
+
+  mod update {
+    use mako_model::{App, Tasks};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn app(name: &str, version: &str, update: Option<&str>) -> App {
+      App::default()
+        .with_name(name.into())
+        .with_version(version.into())
+        .with_update(update.map(str::to_owned))
+    }
+
+    /// An agent greets the watcher and sends a reading.
+    fn greet(lab: &mut Lab, version: &str, orders: UpdateOrders) -> Vec<String> {
+      let told = lab.report(Report::Agent {
+        orders: Some(orders),
+        version: version.into(),
+      });
+      assert_eq!(told, NONE);
+      lab.read(Snapshot::default())
+    }
+
+    fn lab() -> Lab {
+      let mut lab = Lab::new();
+      lab.add_rule(9, Condition::Update);
+      lab
+    }
+
+    fn list(apps: &[App]) -> Snapshot {
+      Snapshot::default()
+        .with_apps_known(true)
+        .with_tasks(Tasks::Apps(apps.to_vec()))
+    }
+
+    #[test]
+    fn it_counts_the_agents_that_mako_marks_as_behind() {
+      for (version, orders, is_behind) in [
+        ("26.12.2", UpdateOrders::Accepted, true),
+        ("26.12.2", UpdateOrders::Impossible, true),
+        ("26.12.2", UpdateOrders::Off, false),
+        ("26.12.9", UpdateOrders::Accepted, false),
+        ("27.1.0", UpdateOrders::Accepted, false),
+        ("nonsense", UpdateOrders::Accepted, false),
+      ] {
+        let mut lab = lab();
+        assert_eq!(greet(&mut lab, version, orders), NONE);
+        lab.alerts.set_newest("26.12.9".into());
+        // Only a reading shows that the agent is still there.
+        assert_eq!(lab.pass(20), NONE);
+        let told = lab.read(Snapshot::default());
+        assert_eq!(
+          told,
+          if is_behind {
+            vec!["start agent 26.12.2 to 26.12.9"]
+          } else {
+            vec![]
+          }
+        );
+      }
+    }
+
+    #[test]
+    fn it_ends_at_the_first_reading_of_an_agent_that_is_not_behind() {
+      for (version, orders) in [
+        ("26.12.9", UpdateOrders::Accepted),
+        ("27.1.0", UpdateOrders::Accepted),
+        ("26.12.2", UpdateOrders::Off),
+      ] {
+        let mut lab = lab();
+        lab.alerts.set_newest("26.12.9".into());
+        assert_eq!(
+          greet(&mut lab, "26.12.2", UpdateOrders::Accepted),
+          ["start agent 26.12.2 to 26.12.9"]
+        );
+        lab.lose(Cause::NoAnswer);
+        assert_eq!(lab.pass(3600), NONE);
+        assert_eq!(greet(&mut lab, version, orders), ["end agent 26.12.2 to 26.12.9"]);
+      }
+    }
+
+    #[test]
+    fn it_follows_the_updates_of_each_app() {
+      let mut lab = lab();
+      let apps = [
+        app("photos", "1.0", Some("1.1")),
+        app("music", "", Some(App::NEWER_VERSION)),
+        app("files", "3", Some(App::NEWER_IMAGE)),
+        app("", "3", Some("4")),
+        app("mail", "5", None),
+      ];
+      assert_eq!(lab.read(list(&apps).with_apps_known(false)), NONE);
+      assert_eq!(
+        lab.read(list(&apps)),
+        [
+          "start files Some(\"3\") to None",
+          "start music None to None",
+          "start photos Some(\"1.0\") to Some(\"1.1\")",
+        ]
+      );
+      // A still newer one is no news. An app that is up to date ends its alert at once, and one that is gone later.
+      let apps = [app("photos", "1.0", Some("1.2")), app("music", "9", None)];
+      assert_eq!(lab.read(list(&apps)), ["end music None to None"]);
+      let told = lab.pass_with(300, |_, second| {
+        second
+          .is_multiple_of(10)
+          .then(|| Report::Reading(Box::new(list(&apps))))
+      });
+      assert_eq!(told, ["end files Some(\"3\") to None"]);
+      lab.lose(Cause::NoAnswer);
+      assert_eq!(lab.pass(3600), NONE);
+      assert_eq!(lab.alerts.open().count(), 1);
+    }
+
+    #[test]
+    fn it_needs_the_newest_release_only_for_an_agent_in_such_a_rule() {
+      let mut lab = Lab::new();
+      assert!(!lab.alerts.needs_newest());
+      lab.add_rule(8, Condition::AppTrouble);
+      assert!(!lab.alerts.needs_newest());
+      lab.add_rule(9, Condition::Update);
+      assert!(lab.alerts.needs_newest());
+      lab.setup.hosts[0] = Item::new(id(1), WatchedHost::new("host-1", "192.0.2.1", HostSource::Ssh));
+      lab.apply();
+      assert!(!lab.alerts.needs_newest());
+    }
+
+    #[test]
+    fn it_stays_one_alert_when_a_still_newer_release_comes() {
+      let mut lab = lab();
+      // Nothing is known yet, or the look failed.
+      assert_eq!(greet(&mut lab, "26.12.2", UpdateOrders::Accepted), NONE);
+      lab.alerts.set_newest("26.12.9".into());
+      assert_eq!(lab.read(Snapshot::default()), ["start agent 26.12.2 to 26.12.9"]);
+      lab.alerts.set_newest("26.12.10".into());
+      assert_eq!(lab.read(Snapshot::default()), NONE);
+      assert_eq!(greet(&mut lab, "26.12.9", UpdateOrders::Accepted), NONE);
+      assert_eq!(
+        greet(&mut lab, "26.12.10", UpdateOrders::Accepted),
+        ["end agent 26.12.2 to 26.12.9"]
+      );
     }
   }
 }

@@ -47,11 +47,22 @@ impl From<Cause> for DownReason {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Trouble {
+  /// An agent is older than the newest release.
+  AgentUpdate {
+    current: String,
+    newest: String,
+  },
   AppCrashed {
     app: String,
   },
   AppNeedsAction {
     app: String,
+  },
+  /// TrueNAS reports a newer version of an app. It does not always say which one.
+  AppUpdate {
+    app: String,
+    current: Option<String>,
+    newest: Option<String>,
   },
   /// One disk or pool, by the name that Mako shows.
   DiskFull {
@@ -81,10 +92,16 @@ impl Trouble {
   /// Puts another value in, where there is a place for one.
   pub fn set_value(&mut self, new: Option<f64>) {
     match self {
-      Self::AppCrashed {
+      Self::AgentUpdate {
+        ..
+      }
+      | Self::AppCrashed {
         ..
       }
       | Self::AppNeedsAction {
+        ..
+      }
+      | Self::AppUpdate {
         ..
       }
       | Self::HostDown {
@@ -105,10 +122,16 @@ impl Trouble {
   /// The value, when there is one.
   pub const fn value(&self) -> Option<f64> {
     match self {
-      Self::AppCrashed {
+      Self::AgentUpdate {
+        ..
+      }
+      | Self::AppCrashed {
         ..
       }
       | Self::AppNeedsAction {
+        ..
+      }
+      | Self::AppUpdate {
         ..
       }
       | Self::HostDown {
