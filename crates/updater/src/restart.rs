@@ -1,28 +1,5 @@
 //! How a program gives way to its new version.
 
-use std::{
-  io::Error,
-  path::Path,
-  process::{Command, ExitCode},
-};
-
-/// Starts the new version with the arguments this one got. It becomes the new program, so that whatever started this
-/// one sees no change.
-#[cfg(unix)]
-pub fn start(program: &Path) -> Result<ExitCode, Error> {
-  use std::os::unix::process::CommandExt;
-
-  Err(Command::new(program).args(std::env::args_os().skip(1)).exec())
-}
-
-/// A program calls this first, with its own path. It does nothing here, since only Windows runs a new version as the
-/// child of the old one.
-#[cfg(unix)]
-pub fn follow(_program: &Path) {}
-
-#[cfg(windows)]
-pub use windows::{follow, start};
-
 /// Windows cannot turn one program into another, so the first version stays and starts each later one. A later version
 /// that has an update ends with `AGAIN`, and the first one starts what is there now. So there are never more than two.
 #[cfg(windows)]
@@ -37,15 +14,16 @@ mod windows {
   use super::*;
   use crate::place;
 
-  /// Every later version has to keep this code and these words, since the first one stays until the computer or the
-  /// user stops it.
+  /// Every later version has to keep this code and the words of `ROLE`, since the first one stays until the computer or
+  /// the user stops it.
   const AGAIN: u8 = 75;
-  const ROLE: &str = "MAKO_AGENT_ROLE";
-  const ROLE_CHILD: &str = "child";
-  const ROLE_TIDY: &str = "tidy";
 
   /// Keeps Ctrl+C from a child. It ends when the first version does, after it removed the old files.
   const NEW_PROCESS_GROUP: u32 = 0x200;
+
+  const ROLE: &str = "MAKO_AGENT_ROLE";
+  const ROLE_CHILD: &str = "child";
+  const ROLE_TIDY: &str = "tidy";
 
   /// A program calls this first, with its own path. In a child it ends the program once the first version is gone.
   pub fn follow(program: &Path) {
@@ -103,4 +81,27 @@ mod windows {
       .stdin(Stdio::piped())
       .spawn()
   }
+}
+
+use std::{
+  io::Error,
+  path::Path,
+  process::{Command, ExitCode},
+};
+
+#[cfg(windows)]
+pub use windows::{follow, start};
+
+/// A program calls this first, with its own path. It does nothing here, since only Windows runs a new version as the
+/// child of the old one.
+#[cfg(unix)]
+pub fn follow(_program: &Path) {}
+
+/// Starts the new version with the arguments this one got. It becomes the new program, so that whatever started this
+/// one sees no change.
+#[cfg(unix)]
+pub fn start(program: &Path) -> Result<ExitCode, Error> {
+  use std::os::unix::process::CommandExt;
+
+  Err(Command::new(program).args(std::env::args_os().skip(1)).exec())
 }

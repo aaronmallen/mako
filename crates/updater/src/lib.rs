@@ -18,22 +18,13 @@ pub use restart::{follow, start};
 /// The manifest that the release workflow adds to each release.
 const MANIFEST: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/download/latest/latest.json");
 
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-  #[error("another update of this program does not end")]
-  Busy,
-  #[error("{0}")]
-  Address(#[from] url::ParseError),
-  #[error("the new version does not start here ({0})")]
-  DoesNotStart(String),
-  #[error("{0}")]
-  Io(#[from] std::io::Error),
-  #[error("the download holds no {0}")]
-  Missing(String),
-  #[error("{0}")]
-  Update(#[from] cargo_packager_updater::Error),
-  #[error("{0}")]
-  Version(#[from] semver::Error),
+/// The answer to one look for a release.
+pub struct Check {
+  /// The newest version there is, whether or not it is newer than this one. It is here too when that release has no file
+  /// for this system.
+  pub newest: Option<String>,
+  /// The release, when it is newer than this version.
+  pub release: Result<Option<Release>, Error>,
 }
 
 /// An update that is on this computer and has the right signature.
@@ -99,13 +90,22 @@ impl Download {
   }
 }
 
-/// The answer to one look for a release.
-pub struct Check {
-  /// The newest version there is, whether or not it is newer than this one. It is here too when that release has no file
-  /// for this system.
-  pub newest: Option<String>,
-  /// The release, when it is newer than this version.
-  pub release: Result<Option<Release>, Error>,
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+  #[error("{0}")]
+  Address(#[from] url::ParseError),
+  #[error("another update of this program does not end")]
+  Busy,
+  #[error("the new version does not start here ({0})")]
+  DoesNotStart(String),
+  #[error("{0}")]
+  Io(#[from] std::io::Error),
+  #[error("the download holds no {0}")]
+  Missing(String),
+  #[error("{0}")]
+  Update(#[from] cargo_packager_updater::Error),
+  #[error("{0}")]
+  Version(#[from] semver::Error),
 }
 
 /// How much of a download has arrived, for another thread to read.
@@ -169,18 +169,6 @@ pub struct Updater {
 impl Updater {
   pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-  pub fn new() -> Self {
-    Self {
-      key: option_env!("MAKO_UPDATE_PUBLIC_KEY")
-        .unwrap_or_default()
-        .trim()
-        .to_owned(),
-      manifest: MANIFEST.into(),
-      path: program(),
-      target: None,
-    }
-  }
-
   /// Looks for new versions of the agent, which is the program that runs now.
   pub fn agent() -> Self {
     let updater = Self {
@@ -191,6 +179,28 @@ impl Updater {
       place::remove_old(path);
     }
     updater.for_agent()
+  }
+
+  /// Looks somewhere else for releases, and replaces another program.
+  pub fn custom(manifest: impl Into<String>, key: impl Into<String>, path: impl Into<PathBuf>) -> Self {
+    Self {
+      key: key.into(),
+      manifest: manifest.into(),
+      path: Some(path.into()),
+      target: None,
+    }
+  }
+
+  pub fn new() -> Self {
+    Self {
+      key: option_env!("MAKO_UPDATE_PUBLIC_KEY")
+        .unwrap_or_default()
+        .trim()
+        .to_owned(),
+      manifest: MANIFEST.into(),
+      path: program(),
+      target: None,
+    }
   }
 
   /// Whether Mako can replace itself. It cannot when a package manager owns it, or when this build holds no key to check
@@ -207,16 +217,6 @@ impl Updater {
     Check {
       newest,
       release,
-    }
-  }
-
-  /// Looks somewhere else for releases, and replaces another program.
-  pub fn custom(manifest: impl Into<String>, key: impl Into<String>, path: impl Into<PathBuf>) -> Self {
-    Self {
-      key: key.into(),
-      manifest: manifest.into(),
-      path: Some(path.into()),
-      target: None,
     }
   }
 

@@ -16,27 +16,10 @@ use mako_updater::{Progress, Updater};
 const KEY: &str = "STAND_IN_KEY";
 const LOG: &str = "STAND_IN_LOG";
 const MANIFEST: &str = "STAND_IN_MANIFEST";
-const NAME: &str = "it_updates_twice_in_a_row_and_leaves_nothing_behind";
-const VERSIONS: [&str; 3] = ["99.9.1", "99.9.2", "99.9.3"];
 /// Comes before the version at the end of a program. Its two halves keep it from being in the program twice.
 const MARK: [&str; 2] = ["stand-in", "-version:"];
-
-fn main() -> ExitCode {
-  let program = std::env::current_exe().unwrap();
-  if let Some(version) = version(&program) {
-    return agent(&program, &version);
-  }
-  // What nextest asks before it runs a test.
-  let arguments: Vec<String> = std::env::args().collect();
-  if arguments.iter().any(|argument| argument == "--list") {
-    if !arguments.iter().any(|argument| argument == "--ignored") {
-      println!("{NAME}: test");
-    }
-    return ExitCode::SUCCESS;
-  }
-  it_updates_twice_in_a_row_and_leaves_nothing_behind();
-  ExitCode::SUCCESS
-}
+const NAME: &str = "it_updates_twice_in_a_row_and_leaves_nothing_behind";
+const VERSIONS: [&str; 3] = ["99.9.1", "99.9.2", "99.9.3"];
 
 fn agent(program: &Path, version: &str) -> ExitCode {
   let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -61,6 +44,11 @@ fn agent(program: &Path, version: &str) -> ExitCode {
     }
     std::thread::sleep(Duration::from_millis(50));
   }
+}
+
+fn files(folder: &Path) -> Vec<PathBuf> {
+  let entries = fs::read_dir(folder).unwrap();
+  entries.map(|entry| entry.unwrap().path()).collect()
 }
 
 fn it_updates_twice_in_a_row_and_leaves_nothing_behind() {
@@ -114,9 +102,21 @@ fn it_updates_twice_in_a_row_and_leaves_nothing_behind() {
   }
 }
 
-fn files(folder: &Path) -> Vec<PathBuf> {
-  let entries = fs::read_dir(folder).unwrap();
-  entries.map(|entry| entry.unwrap().path()).collect()
+fn main() -> ExitCode {
+  let program = std::env::current_exe().unwrap();
+  if let Some(version) = version(&program) {
+    return agent(&program, &version);
+  }
+  // What nextest asks before it runs a test.
+  let arguments: Vec<String> = std::env::args().collect();
+  if arguments.iter().any(|argument| argument == "--list") {
+    if !arguments.iter().any(|argument| argument == "--ignored") {
+      println!("{NAME}: test");
+    }
+    return ExitCode::SUCCESS;
+  }
+  it_updates_twice_in_a_row_and_leaves_nothing_behind();
+  ExitCode::SUCCESS
 }
 
 fn until(is_done: impl Fn() -> bool) {
