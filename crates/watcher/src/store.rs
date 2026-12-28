@@ -8,7 +8,7 @@ use std::{
 };
 
 use mako_files::rights;
-use mako_model::{Alert, Bytes, Setup};
+use mako_model::{Alert, Setup, Unusable, WatcherId};
 use serde::{Deserialize, Serialize};
 
 use crate::deliveries::Deliveries;
@@ -18,9 +18,6 @@ const FORMAT: u32 = 1;
 const NAME: &str = "watcher.json";
 /// How long to wait after a save that failed.
 const PAUSE: Duration = Duration::from_secs(60);
-
-/// It stays the same for as long as the file lives, so a Mako can tell whether it still talks to the same setup.
-pub type FileId = Bytes<16>;
 
 /// `watcher.json` in a state folder that this process holds alone.
 pub struct StateFile(PathBuf);
@@ -145,17 +142,6 @@ impl Store {
   }
 }
 
-/// Why the watcher cannot use its file. It holds no word of the error, since that can quote the file.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum Unusable {
-  #[error("{NAME} is damaged. To start with an empty setup, move the file away and start the agent again")]
-  Damaged,
-  #[error("a newer version wrote {NAME}. Update this agent, or move the file away and start the agent again")]
-  Newer,
-  #[error("the agent may not read {NAME}")]
-  Unreadable,
-}
-
 /// The file as it is written.
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct Contents {
@@ -165,7 +151,7 @@ pub(crate) struct Contents {
   #[serde(default)]
   pub(crate) deliveries: Deliveries,
   format: u32,
-  pub(crate) id: FileId,
+  pub(crate) id: WatcherId,
   pub(crate) setup: Setup,
 }
 
@@ -175,7 +161,7 @@ impl Contents {
       alerts: Vec::new(),
       deliveries: Deliveries::default(),
       format: FORMAT,
-      id: FileId::random().expect("the system gives random numbers"),
+      id: WatcherId::random().expect("the system gives random numbers"),
       setup: Setup::default(),
     }
   }

@@ -1,11 +1,11 @@
-use mako_model::{Edit, EditRefusal, ItemId, Setup};
+use mako_model::{Edit, EditRefusal, ItemId, PlaceId, Setup, Unusable, WatcherId};
 
 use crate::{
   alerts::{Alerts, Now, Report},
-  deliveries::{Job, PlaceId},
+  deliveries::Job,
   edit::edit,
   message::Outcome,
-  store::{Contents, FileId, Storage, Store, Unusable},
+  store::{Contents, Storage, Store},
 };
 
 /// Keeps the setup, the alerts, the messages and the file in step. It has one owner, which makes one change at a time,
@@ -64,7 +64,7 @@ impl Watcher {
     Ok(edited.id)
   }
 
-  pub const fn id(&self) -> FileId {
+  pub const fn id(&self) -> WatcherId {
     self.contents.id
   }
 
@@ -113,15 +113,12 @@ mod tests {
   };
 
   use mako_model::{
-    AlertId, Cause, Condition, Destination, HostSource, ItemEdit, Rule, RuleHosts, Secret, Service, Snapshot,
-    WatchedHost,
+    AlertId, CallFailure, Cause, Condition, Destination, HostSource, ItemEdit, Rule, RuleHosts, Secret, Service,
+    Snapshot, WatchedHost,
   };
 
   use super::*;
-  use crate::{
-    call::Failure,
-    message::{State, Verdict},
-  };
+  use crate::message::{State, Verdict};
 
   const ARRIVED: Outcome = Outcome {
     answer: Ok(200),
@@ -129,7 +126,7 @@ mod tests {
   };
   const NOTHING: [&str; 0] = [];
   const OFF: Outcome = Outcome {
-    answer: Err(Failure::NoConnection),
+    answer: Err(CallFailure::NoConnection),
     verdict: Verdict::TryLater(None),
   };
 

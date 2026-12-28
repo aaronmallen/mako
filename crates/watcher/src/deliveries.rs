@@ -7,32 +7,19 @@ use std::{
   time::Duration,
 };
 
-use mako_model::{Alert, AlertId, Bytes, ItemId, Service, ServiceKind, Setup};
+use mako_model::{
+  Alert, AlertId, DestinationHealth, ItemId, OldPlace, PlaceId, Service, ServiceKind, Setup, TestResult,
+};
 use place::Place;
 use serde::{Deserialize, Serialize};
 use timer::Timer;
 
 use crate::{
   alerts::{Change, Now},
-  call::{Caller, Failure},
+  call::Caller,
   destination,
   message::{Message, Outcome},
 };
-
-/// How a destination does.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Condition {
-  /// Messages do not arrive, and the watcher goes on trying.
-  Fails,
-  /// The service says that this address will never work again.
-  Gone,
-  NeverUsed,
-  /// The key or the address is refused. The watcher tries once an hour.
-  Refused,
-  /// The service asked the watcher to leave it alone for a while.
-  ToldToWait,
-  Works,
-}
 
 /// Decides which message goes to which destination, and when. It takes in the setup, the alerts, the time and what came
 /// of each message. It sends nothing itself, and never asks for the time.
@@ -141,7 +128,7 @@ impl Deliveries {
   }
 
   /// How each destination of the setup does.
-  pub fn statuses(&self, now: Now) -> impl Iterator<Item = Status> {
+  pub fn statuses(&self, now: Now) -> impl Iterator<Item = DestinationHealth> {
     let places = self.places.iter().filter(|place| !place.is_leaving());
     places.map(move |place| place.status(now, self.told(place.service())))
   }
@@ -246,65 +233,6 @@ impl Job {
   }
 }
 
-/// How many messages never arrived.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct Lost {
-  pub count: u64,
-  /// When the last of them was given up.
-  pub last: i64,
-}
-
-/// An address that the user took away from the setup, with a new address or with the whole destination.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct OldPlace {
-  pub id: PlaceId,
-  /// How many alerts may be open there if nothing more arrives.
-  pub may_be_open: usize,
-  /// What the user called it.
-  pub name: String,
-  pub service: ServiceKind,
-  /// How many ends still have to go there.
-  pub to_end: usize,
-  /// When the watcher gives up. It is nothing once that is over.
-  pub until: Option<i64>,
-}
-
-/// A destination with one address. With another address it is another place, though the user still calls it the same.
-pub type PlaceId = Bytes<8>;
-
-/// What Mako can know about a destination. Each time is in milliseconds since 1970.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Status {
-  /// When a message last arrived.
-  pub arrived: Option<i64>,
-  pub condition: Condition,
-  pub destination: ItemId,
-  pub failing_since: Option<i64>,
-  /// Why the last try failed.
-  pub failure: Option<Failure>,
-  pub lost: Option<Lost>,
-  /// The end of a test did not arrive yet, so the test may still be open there.
-  pub may_have_open_test: bool,
-  pub next_try: Option<i64>,
-  /// How many messages wait.
-  pub waiting: usize,
-  /// The time in the oldest one.
-  pub waiting_since: Option<i64>,
-}
-
-/// What came of a test.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TestResult {
-  /// The number of the answer.
-  Arrived(u16),
-  Failed(Failure),
-  /// The address will never work again, so the destination needs another.
-  Gone,
-  /// The service asked to be left alone until this time, so nothing went out.
-  ToldToWait(i64),
-}
-
 /// Whether two forms of a destination lead to the same address, so that what one knows the other knows too.
 fn is_same_place(one: &Service, other: &Service) -> bool {
   let address = |service: &Service| match service.clone() {
@@ -321,7 +249,10 @@ fn is_same_place(one: &Service, other: &Service) -> bool {
 
 #[cfg(test)]
 mod tests {
-  use mako_model::{Condition as Trouble, Destination, DownReason, Header, Item, Region, Rule, RuleHosts, Secret};
+  use mako_model::{
+    CallFailure, Condition as Trouble, Delivery, Destination, DownReason, Header, Item, Lost, Region, Rule, RuleHosts,
+    Secret,
+  };
   use pretty_assertions::assert_eq;
 
   use super::*;
@@ -331,10 +262,10 @@ mod tests {
     answer: Ok(200),
     verdict: Verdict::Arrived(None),
   };
-  const LOST_ANSWER: Outcome = later(Failure::NoAnswer);
-  const OFF: Outcome = later(Failure::NoConnection);
+  const LOST_ANSWER: Outcome = later(CallFailure::NoAnswer);
+  const OFF: Outcome = later(CallFailure::NoConnection);
   const REFUSED: Outcome = Outcome {
-    answer: Err(Failure::Status(400)),
+    answer: Err(CallFailure::Status(400)),
     verdict: Verdict::MessageRefused,
   };
 
@@ -472,7 +403,7 @@ mod tests {
       self.deliveries.take_changes(self.now, vec![change]);
     }
 
-    fn status(&self, number: u8) -> Status {
+    fn status(&self, number: u8) -> DestinationHealth {
       let mut statuses = self.deliveries.statuses(self.now);
       statuses.find(|status| status.destination == id(number)).unwrap()
     }
@@ -496,7 +427,7 @@ mod tests {
     format!("{number:016x}").try_into().unwrap()
   }
 
-  const fn later(failure: Failure) -> Outcome {
+  const fn later(failure: CallFailure) -> Outcome {
     Outcome {
       answer: Err(failure),
       verdict: Verdict::TryLater(None),
@@ -514,7 +445,7 @@ mod tests {
 
   fn told(seconds: u64, scope: Scope) -> Outcome {
     Outcome {
-      answer: Err(Failure::Status(429)),
+      answer: Err(CallFailure::Status(429)),
       verdict: Verdict::TryLater(Some(Wait {
         scope,
         time: Duration::from_secs(seconds),
@@ -544,8 +475,8 @@ mod tests {
       assert_eq!(times, [0, 10, 30, 70, 150, 310, 630, 1270, 2170, 3070, 3970]);
       let status = lab.status(1);
       assert_eq!(
-        (status.condition, status.failure),
-        (Condition::Fails, Some(Failure::NoConnection))
+        (status.delivery, status.failure),
+        (Delivery::Fails, Some(CallFailure::NoConnection))
       );
       assert_eq!(
         (status.failing_since, status.waiting_since),
@@ -555,8 +486,8 @@ mod tests {
       lab.run(1000, |_, _| ARRIVED);
       let status = lab.status(1);
       assert_eq!(
-        (status.condition, status.arrived),
-        (Condition::Works, Some(1_000_000 + 4_870_000))
+        (status.delivery, status.arrived),
+        (Delivery::Works, Some(1_000_000 + 4_870_000))
       );
       assert_eq!(
         (status.failure, status.failing_since, status.next_try),
@@ -625,14 +556,14 @@ mod tests {
       assert_eq!(lab.sent(), ["0 1 start nas", "0 2 start nas", "0 3 start nas"]);
       let status = lab.status(1);
       assert_eq!(
-        (status.condition, status.next_try),
-        (Condition::ToldToWait, Some(1_100_000))
+        (status.delivery, status.next_try),
+        (Delivery::ToldToWait, Some(1_100_000))
       );
-      assert_eq!(lab.status(2).condition, Condition::Works);
+      assert_eq!(lab.status(2).delivery, Delivery::Works);
       // Now it says so for every webhook.
       lab.run(60, limited(Scope::Service));
       lab.end("nas");
-      assert_eq!(lab.status(2).condition, Condition::ToldToWait);
+      assert_eq!(lab.status(2).delivery, Delivery::ToldToWait);
       lab.run(200, |_, _| ARRIVED);
       let expected = [
         "100 1 start nas",
@@ -657,15 +588,15 @@ mod tests {
       let mut lab = Lab::new(1);
       lab.start("nas");
       let gone = Outcome {
-        answer: Err(Failure::Status(404)),
+        answer: Err(CallFailure::Status(404)),
         verdict: Verdict::Gone,
       };
       lab.run(100_000, |_, _| gone);
       assert_eq!(lab.sent(), ["0 1 start nas"]);
       let status = lab.status(1);
       assert_eq!(
-        (status.condition, status.next_try, status.waiting),
-        (Condition::Gone, None, 1)
+        (status.delivery, status.next_try, status.waiting),
+        (Delivery::Gone, None, 1)
       );
       lab.setup.destinations[0] = webhook(1, "http://box.lan/new");
       lab.set_setup();
@@ -678,12 +609,12 @@ mod tests {
       let mut lab = Lab::new(1);
       lab.start("nas");
       let refused = Outcome {
-        answer: Err(Failure::Status(401)),
+        answer: Err(CallFailure::Status(401)),
         verdict: Verdict::KeyRefused,
       };
       lab.run(7300, move |_, _| refused);
       assert_eq!(lab.sent(), ["0 1 start nas", "3600 1 start nas", "7200 1 start nas"]);
-      assert_eq!(lab.status(1).condition, Condition::Refused);
+      assert_eq!(lab.status(1).delivery, Delivery::Refused);
       // Another header is worth a try at once.
       let service = Service::Webhook {
         address: Some(Secret::new("http://box.lan/1")),
@@ -795,7 +726,7 @@ mod tests {
         let new = lab.deliveries.take(lab.now).remove(0);
         assert_eq!((text(&new), new.place == late.place), ("start nas".to_owned(), false));
         lab.deliveries.done(lab.now, late.place, outcome);
-        assert_eq!(lab.status(1).condition, Condition::NeverUsed);
+        assert_eq!(lab.status(1).delivery, Delivery::NeverUsed);
         lab.deliveries.done(lab.now, new.place, ARRIVED);
         assert_eq!(old(&lab).len(), ends);
         lab.run(20, |_, _| ARRIVED);
@@ -864,7 +795,7 @@ mod tests {
       lab.setup.destinations.clear();
       lab.set_setup();
       let gone = Outcome {
-        answer: Err(Failure::Status(404)),
+        answer: Err(CallFailure::Status(404)),
         verdict: Verdict::Gone,
       };
       lab.run(1, |_, _| gone);
@@ -1235,7 +1166,7 @@ mod tests {
       lab.start("a");
       lab.start("b");
       let refused = Outcome {
-        answer: Err(Failure::Status(401)),
+        answer: Err(CallFailure::Status(401)),
         verdict: Verdict::KeyRefused,
       };
       lab.run(100, |_, _| refused);
@@ -1246,7 +1177,7 @@ mod tests {
         lab.sent(),
         ["0 1 start a", "100 1 test", "100 1 start a", "100 1 start b"]
       );
-      assert_eq!(lab.status(1).condition, Condition::Works);
+      assert_eq!(lab.status(1).delivery, Delivery::Works);
     }
 
     #[test]
@@ -1257,7 +1188,7 @@ mod tests {
       ask(&mut lab);
       lab.run(20, |_, _| LOST_ANSWER);
       assert_eq!(lab.sent(), ["0 1 start nas", "1 1 test", "10 1 start nas"]);
-      assert_eq!(lab.status(1).failure, Some(Failure::NoAnswer));
+      assert_eq!(lab.status(1).failure, Some(CallFailure::NoAnswer));
     }
 
     #[test]
@@ -1275,7 +1206,7 @@ mod tests {
       assert_eq!(result(&mut lab, other), Some(TestResult::ToldToWait(1_100_000)));
       lab.pass(100);
       let gone = Outcome {
-        answer: Err(Failure::Status(404)),
+        answer: Err(CallFailure::Status(404)),
         verdict: Verdict::Gone,
       };
       lab.deliveries.done(lab.now, busy[1].place, gone);

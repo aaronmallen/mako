@@ -5,13 +5,14 @@ use std::{
 };
 
 use getset::{CopyGetters, Getters};
-use mako_model::{AlertId, ItemId, Service, ServiceKind};
+use mako_model::{
+  AlertId, CallFailure, Delivery, DestinationHealth, ItemId, Lost, OldPlace, PlaceId, Service, ServiceKind, TestResult,
+};
 use serde::{Deserialize, Serialize};
 
-use super::{Condition, Job, Lost, OldPlace, PlaceId, Status, TestResult, timer::Timer};
+use super::{Job, timer::Timer};
 use crate::{
   alerts::Now,
-  call::Failure,
   destination,
   message::{Message, Outcome, Scope, Verdict, Wait},
 };
@@ -82,7 +83,7 @@ pub(super) struct Place {
   #[getset(get_copy = "pub(super)")]
   destination: ItemId,
   /// Since when it fails, and why the last time.
-  failing: Option<(i64, Failure)>,
+  failing: Option<(i64, CallFailure)>,
   /// How often it failed in a row.
   failures: u32,
   hold: Option<(Hold, Timer)>,
@@ -312,22 +313,22 @@ impl Place {
   }
 
   /// How it does. `told` is a wait that holds for its whole service.
-  pub(super) fn status(&self, now: Now, told: Option<Timer>) -> Status {
+  pub(super) fn status(&self, now: Now, told: Option<Timer>) -> DestinationHealth {
     let told = told.filter(|timer| !timer.is_over(now));
     let hold = self.hold.filter(|(_, timer)| !timer.is_over(now));
-    let condition = match (self.hold, self.failing) {
-      _ if self.is_gone => Condition::Gone,
-      (Some((Hold::Refused, _)), _) => Condition::Refused,
-      _ if told.is_some() || matches!(hold, Some((Hold::Told, _))) => Condition::ToldToWait,
-      (_, Some(_)) => Condition::Fails,
-      _ if self.arrived.is_some() => Condition::Works,
-      _ => Condition::NeverUsed,
+    let delivery = match (self.hold, self.failing) {
+      _ if self.is_gone => Delivery::Gone,
+      (Some((Hold::Refused, _)), _) => Delivery::Refused,
+      _ if told.is_some() || matches!(hold, Some((Hold::Told, _))) => Delivery::ToldToWait,
+      (_, Some(_)) => Delivery::Fails,
+      _ if self.arrived.is_some() => Delivery::Works,
+      _ => Delivery::NeverUsed,
     };
     let until = hold.map(|(_, timer)| timer).into_iter().chain(told);
     let until = until.max_by_key(|timer| timer.until());
-    Status {
+    DestinationHealth {
       arrived: self.arrived,
-      condition,
+      delivery,
       destination: self.destination,
       failing_since: self.failing.map(|(since, _)| since),
       failure: self.failing.map(|(_, failure)| failure),
@@ -709,7 +710,7 @@ enum What {
 
 /// Whether the service may have taken a message without a word that says so.
 fn is_unsure(outcome: Outcome) -> bool {
-  let has_answer = matches!(outcome.answer, Err(Failure::Redirect | Failure::Status(429)));
+  let has_answer = matches!(outcome.answer, Err(CallFailure::Redirect | CallFailure::Status(429)));
   matches!(outcome.verdict, Verdict::TryLater(_)) && outcome.may_have_arrived() && !has_answer
 }
 

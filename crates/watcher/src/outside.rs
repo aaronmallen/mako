@@ -2,41 +2,17 @@
 
 use std::time::Duration;
 
-use mako_model::Secret;
+use mako_model::{CallFailure, Ping, Pings, Secret};
 use tokio::{
   sync::watch,
   time::{Instant, MissedTickBehavior, interval},
 };
 
-use crate::call::{Answer, Call, Caller, Failure, Method};
+use crate::call::{Answer, Call, Caller, Method};
 
 const MINUTE: Duration = Duration::from_secs(60);
 /// How long ago the part that decides about alerts may have taken its last step.
 const STUCK: Duration = Duration::from_secs(30);
-
-/// One call to the outside address.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Ping {
-  /// The number of an answer that counts, or why none came.
-  pub answer: Result<u16, Failure>,
-  /// When it went out, in milliseconds since 1970.
-  pub at: i64,
-}
-
-/// How the calls to the outside address go. A new address starts from nothing.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Pings {
-  /// When the first of the calls went out that have failed since the last good one.
-  pub failing_since: Option<i64>,
-  pub last: Option<Ping>,
-}
-
-impl Pings {
-  fn add(&mut self, ping: Ping) {
-    self.failing_since = ping.answer.is_err().then(|| self.failing_since.unwrap_or(ping.at));
-    self.last = Some(ping);
-  }
-}
 
 /// Calls the address every minute for as long as there is one. It ends when nobody can set an address any more.
 ///
@@ -60,7 +36,7 @@ async fn follow_with(
   stepped: watch::Receiver<Instant>,
   pings: watch::Sender<Pings>,
   clock: impl Fn() -> i64,
-  call: impl AsyncFn(Secret) -> Result<u16, Failure>,
+  call: impl AsyncFn(Secret) -> Result<u16, CallFailure>,
 ) {
   loop {
     let current = address.borrow_and_update().clone();
@@ -82,7 +58,7 @@ async fn follow_with(
 }
 
 /// Asks for the address and nothing more. A redirect is no answer that counts, as with every call.
-async fn ping(caller: &Caller, address: &Secret) -> Result<u16, Failure> {
+async fn ping(caller: &Caller, address: &Secret) -> Result<u16, CallFailure> {
   let answer = caller.send(Call::own(Method::Get, address.expose()), &[]).await;
   answer.and_then(Answer::success).map(|answer| answer.status)
 }
@@ -93,7 +69,7 @@ async fn repeat(
   mut stepped: watch::Receiver<Instant>,
   pings: &watch::Sender<Pings>,
   clock: &impl Fn() -> i64,
-  call: &impl AsyncFn(Secret) -> Result<u16, Failure>,
+  call: &impl AsyncFn(Secret) -> Result<u16, CallFailure>,
 ) {
   let mut minutes = interval(MINUTE);
   // After a sleep, one call goes out for all the minutes that were missed.
@@ -147,7 +123,7 @@ mod tests {
 
     impl Lab {
       /// Follows an address where each call takes so long and gets this answer.
-      fn start(address: Option<&str>, takes: Duration, answer: Result<u16, Failure>) -> Self {
+      fn start(address: Option<&str>, takes: Duration, answer: Result<u16, CallFailure>) -> Self {
         let (address, mut addresses) = watch::channel(address.map(Secret::new));
         let (stepped, steps) = watch::channel(Instant::now());
         let (tell, pings) = watch::channel(Pings::default());
@@ -216,7 +192,7 @@ mod tests {
       for (takes, answer) in [
         (Duration::ZERO, Ok(200)),
         (SECOND * 10, Ok(204)),
-        (SECOND * 10, Err(Failure::NoAnswer)),
+        (SECOND * 10, Err(CallFailure::NoAnswer)),
       ] {
         let test = async {
           let lab = Lab::start(Some("a"), takes, answer);
@@ -274,7 +250,7 @@ mod tests {
 
     use super::*;
 
-    async fn call(site: &Site, path: &str) -> Result<u16, Failure> {
+    async fn call(site: &Site, path: &str) -> Result<u16, CallFailure> {
       let address = site.url().replace("://", "://sam:pw@") + path;
       ping(&Caller::new(), &Secret::new(address)).await
     }
@@ -319,9 +295,9 @@ mod tests {
       }
       let expected = [
         Ok(299),
-        Err(Failure::Status(404)),
-        Err(Failure::Redirect),
-        Err(Failure::NoAnswer),
+        Err(CallFailure::Status(404)),
+        Err(CallFailure::Redirect),
+        Err(CallFailure::NoAnswer),
       ];
       assert_eq!(answers, expected);
     }
@@ -343,10 +319,10 @@ mod tests {
         pings.failing_since
       };
       assert_eq!(since(Ok(200), 1), None);
-      assert_eq!(since(Err(Failure::NoAnswer), 2), Some(2));
-      assert_eq!(since(Err(Failure::Status(500)), 3), Some(2));
+      assert_eq!(since(Err(CallFailure::NoAnswer), 2), Some(2));
+      assert_eq!(since(Err(CallFailure::Status(500)), 3), Some(2));
       assert_eq!(since(Ok(200), 4), None);
-      assert_eq!(since(Err(Failure::NoAnswer), 5), Some(5));
+      assert_eq!(since(Err(CallFailure::NoAnswer), 5), Some(5));
     }
   }
 }

@@ -3,12 +3,12 @@
 use std::time::Duration;
 
 use getset::{CopyGetters, Getters};
-use mako_model::{Alert, AlertId, Bytes, DownReason, RuleMetric, Sensor, Trouble};
+use mako_model::{Alert, AlertId, Bytes, CallFailure, DownReason, RuleMetric, Sensor, Trouble};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{alerts::Change, call::Failure};
+use crate::alerts::Change;
 
 /// How many bytes a text has at most for each character that it may have. One character that a person sees can hold any
 /// number of marks.
@@ -275,7 +275,7 @@ impl From<Change> for Message {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Outcome {
   /// The number of the answer, or why there is none to go by.
-  pub answer: Result<u16, Failure>,
+  pub answer: Result<u16, CallFailure>,
   pub verdict: Verdict,
 }
 
@@ -727,9 +727,9 @@ pub(crate) mod tests {
     fn it_says_whether_the_message_can_be_there() {
       for (answer, expected) in [
         (Ok(200), true),
-        (Err(Failure::Status(500)), true),
-        (Err(Failure::NoAnswer), true),
-        (Err(Failure::NoConnection), false),
+        (Err(CallFailure::Status(500)), true),
+        (Err(CallFailure::NoAnswer), true),
+        (Err(CallFailure::NoConnection), false),
       ] {
         let outcome = Outcome {
           answer,

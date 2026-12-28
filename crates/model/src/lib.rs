@@ -16,6 +16,7 @@ mod snapshot;
 mod target;
 mod temperature;
 mod token;
+mod watching;
 
 pub use alert::{Alert, AlertId, DownReason, Trouble};
 pub use approval::{
@@ -44,6 +45,9 @@ pub use snapshot::{App, AppState, CacheType, DiskUse, Gpu, Interface, Memory, Pr
 pub use target::{AddressError, SourceType, Target};
 pub use temperature::Temperature;
 pub use token::{Token, TokenError, fingerprint};
+pub use watching::{
+  CallFailure, Delivery, DestinationHealth, Lost, OldPlace, Ping, Pings, PlaceId, TestResult, Unusable, WatcherId,
+};
 
 pub const AGENT_PORT: u16 = 7332;
 

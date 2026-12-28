@@ -6,10 +6,10 @@ mod sentry;
 mod webhook;
 mod words;
 
-use mako_model::Service;
+use mako_model::{CallFailure, Service};
 
 use crate::{
-  call::{Answer, Call, Caller, Failure},
+  call::{Answer, Call, Caller},
   message::{Message, Outcome, Scope, Verdict, Wait},
 };
 
@@ -64,18 +64,18 @@ async fn exchange(caller: &Caller, service: &Service, call: Option<Call>) -> Out
   match call {
     Some(call) => outcome(service, caller.send(call, &headers).await),
     // The setup was checked before, so its secrets are there.
-    None => failed(Failure::NoSuchAddress, Verdict::KeyRefused),
+    None => failed(CallFailure::NoSuchAddress, Verdict::KeyRefused),
   }
 }
 
-const fn failed(failure: Failure, verdict: Verdict) -> Outcome {
+const fn failed(failure: CallFailure, verdict: Verdict) -> Outcome {
   Outcome {
     answer: Err(failure),
     verdict,
   }
 }
 
-fn outcome(service: &Service, answer: Result<Answer, Failure>) -> Outcome {
+fn outcome(service: &Service, answer: Result<Answer, CallFailure>) -> Outcome {
   let answer = match answer {
     Ok(answer) => answer,
     Err(failure) => return failed(failure, Verdict::TryLater(None)),
@@ -83,7 +83,7 @@ fn outcome(service: &Service, answer: Result<Answer, Failure>) -> Outcome {
   let verdict = match service {
     Service::Discord {
       address: Some(address),
-    } if discord::lacks_thread(address, &answer) => return failed(Failure::NoThread, Verdict::KeyRefused),
+    } if discord::lacks_thread(address, &answer) => return failed(CallFailure::NoThread, Verdict::KeyRefused),
     Service::Discord {
       ..
     } => discord::verdict(&answer),
@@ -100,7 +100,7 @@ fn outcome(service: &Service, answer: Result<Answer, Failure>) -> Outcome {
   Outcome {
     answer: match verdict {
       Verdict::Arrived(_) => Ok(answer.status),
-      _ => Err(Failure::Status(answer.status)),
+      _ => Err(CallFailure::Status(answer.status)),
     },
     verdict,
   }
@@ -161,7 +161,7 @@ mod tests {
         header: None,
       };
       let outcome = send(&Caller::new(), &service, &Message::test(0), NOW).await;
-      assert_eq!(outcome, failed(Failure::NoAnswer, Verdict::TryLater(None)));
+      assert_eq!(outcome, failed(CallFailure::NoAnswer, Verdict::TryLater(None)));
       assert!(outcome.may_have_arrived());
     }
   }

@@ -13,8 +13,8 @@ mod store;
 mod watcher;
 
 pub use alerts::{Alerts, Change, Now, Report};
-pub use deliveries::{Condition, Deliveries, Job, Lost, OldPlace, PlaceId, Status, TestResult};
+pub use deliveries::{Deliveries, Job};
 pub use edit::{Edited, edit};
 pub use hosts::Hosts;
-pub use store::{FileId, StateFile, Storage, Unusable};
+pub use store::{StateFile, Storage};
 pub use watcher::Watcher;

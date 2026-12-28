@@ -349,10 +349,11 @@ mod tests {
   }
 
   mod verdict {
+    use mako_model::CallFailure;
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::{call::Failure, message::Outcome};
+    use crate::message::Outcome;
 
     async fn verdict(address: &str, reply: Reply) -> Outcome {
       try_message(&service(address), &Message::test(0), reply).await.1
@@ -387,7 +388,7 @@ mod tests {
       let outcome = verdict(&threaded, answer(10_003)).await;
       assert_eq!(
         (outcome.answer, outcome.verdict),
-        (Err(Failure::NoThread), Verdict::KeyRefused)
+        (Err(CallFailure::NoThread), Verdict::KeyRefused)
       );
     }
 

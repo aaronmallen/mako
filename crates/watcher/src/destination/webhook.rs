@@ -218,10 +218,10 @@ mod tests {
   mod verdict {
     use std::time::Duration;
 
+    use mako_model::CallFailure;
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::call::Failure;
 
     #[tokio::test]
     async fn it_reads_the_number_and_how_long_to_wait() {
@@ -250,7 +250,7 @@ mod tests {
           if is_there {
             Ok(status)
           } else {
-            Err(Failure::Status(status))
+            Err(CallFailure::Status(status))
           }
         );
       }

@@ -5,14 +5,13 @@
 
 use std::{error::Error, fmt, io, sync::Arc, time::Duration};
 
-use mako_model::Secret;
+use mako_model::{CallFailure, Secret};
 use reqwest::{
   Client, ClientBuilder, Url,
   dns::{Addrs, Name, Resolve, Resolving},
   header::{HeaderMap, HeaderName, HeaderValue, RETRY_AFTER},
   redirect::Policy,
 };
-use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, PrimitiveDateTime, macros::format_description};
 
 /// How much of an answer the watcher reads.
@@ -33,11 +32,11 @@ pub struct Answer {
 
 impl Answer {
   /// Turns an answer that is no success into a failure, for a caller that needs no more than its number.
-  pub fn success(self) -> Result<Self, Failure> {
+  pub fn success(self) -> Result<Self, CallFailure> {
     if (200..300).contains(&self.status) {
       return Ok(self);
     }
-    Err(Failure::Status(self.status))
+    Err(CallFailure::Status(self.status))
   }
 }
 
@@ -125,18 +124,18 @@ impl Caller {
   }
 
   /// Makes a call, and gives the answer with the headers that `wanted` names.
-  pub async fn send(&self, call: Call, wanted: &[&str]) -> Result<Answer, Failure> {
+  pub async fn send(&self, call: Call, wanted: &[&str]) -> Result<Answer, CallFailure> {
     let answer = tokio::time::timeout(self.patience, self.exchange(call, wanted));
-    answer.await.unwrap_or(Err(Failure::NoAnswer))
+    answer.await.unwrap_or(Err(CallFailure::NoAnswer))
   }
 
-  async fn exchange(&self, call: Call, wanted: &[&str]) -> Result<Answer, Failure> {
-    let url = Url::parse(call.url.expose()).map_err(|_| Failure::NoSuchAddress)?;
+  async fn exchange(&self, call: Call, wanted: &[&str]) -> Result<Answer, CallFailure> {
+    let url = Url::parse(call.url.expose()).map_err(|_| CallFailure::NoSuchAddress)?;
     if call.is_fixed && url.scheme() != "https" {
-      return Err(Failure::NotTrusted);
+      return Err(CallFailure::NotTrusted);
     }
     let client = if call.is_fixed { &self.fixed } else { &self.own };
-    let client = client.as_ref().ok_or(Failure::NotTrusted)?;
+    let client = client.as_ref().ok_or(CallFailure::NotTrusted)?;
     let method = match call.method {
       Method::Get => reqwest::Method::GET,
       Method::Post => reqwest::Method::POST,
@@ -147,10 +146,10 @@ impl Caller {
     } else {
       request.body(call.body)
     };
-    let mut answer = request.send().await.map_err(|error| Failure::of(&error))?;
+    let mut answer = request.send().await.map_err(|error| failure(&error))?;
     let status = answer.status().as_u16();
     if (300..400).contains(&status) {
-      return Err(Failure::Redirect);
+      return Err(CallFailure::Redirect);
     }
     let header = |name: &str| answer.headers().get(name).and_then(|value| value.to_str().ok());
     let found = wanted
@@ -161,7 +160,7 @@ impl Caller {
     let mut body = Vec::new();
     // A connection that breaks off here gives a part of the answer, which would mislead the caller.
     while body.len() < ANSWER
-      && let Some(chunk) = answer.chunk().await.map_err(|error| Failure::of(&error))?
+      && let Some(chunk) = answer.chunk().await.map_err(|error| failure(&error))?
     {
       body.extend_from_slice(&chunk[..chunk.len().min(ANSWER - body.len())]);
     }
@@ -177,59 +176,6 @@ impl Caller {
 impl Default for Caller {
   fn default() -> Self {
     Self::new()
-  }
-}
-
-/// Why a call did not work. It holds no part of the call and none of the answer but its number.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, thiserror::Error)]
-#[serde(rename_all = "snake_case")]
-pub enum Failure {
-  /// The time ran out, or the connection broke off once it was there.
-  #[error("no answer in time")]
-  NoAnswer,
-  #[error("no connection")]
-  NoConnection,
-  #[error("no such address")]
-  NoSuchAddress,
-  /// The channel is there, and the thread in the address is not.
-  #[error("no such thread")]
-  NoThread,
-  #[error("certificate not trusted")]
-  NotTrusted,
-  /// The watcher follows no redirect, since a secret would then go to another place.
-  #[error("points to another address")]
-  Redirect,
-  #[error("answered {0}")]
-  Status(u16),
-}
-
-impl Failure {
-  /// Whether the request can have reached the other side. A message may then be there, though nobody said so.
-  pub const fn may_have_arrived(self) -> bool {
-    match self {
-      Self::NoAnswer | Self::NoThread | Self::Redirect | Self::Status(_) => true,
-      Self::NoConnection | Self::NoSuchAddress | Self::NotTrusted => false,
-    }
-  }
-
-  fn of(error: &reqwest::Error) -> Self {
-    let mut cause: Option<&(dyn Error + 'static)> = Some(error);
-    while let Some(error) = cause {
-      if error.is::<Unknown>() {
-        return Self::NoSuchAddress;
-      }
-      if let Some(rustls::Error::InvalidCertificate(_)) = error.downcast_ref() {
-        return Self::NotTrusted;
-      }
-      // An `io::Error` gives the source of what it holds, and leaves out what it holds.
-      let held = error.downcast_ref::<io::Error>().and_then(io::Error::get_ref);
-      cause = held.map(|held| held as _).or_else(|| error.source());
-    }
-    if error.is_connect() {
-      Self::NoConnection
-    } else {
-      Self::NoAnswer
-    }
   }
 }
 
@@ -277,12 +223,32 @@ fn client() -> ClientBuilder {
     .user_agent(concat!("Mako/", env!("CARGO_PKG_VERSION")))
 }
 
-fn headers(headers: &[(String, Secret)]) -> Result<HeaderMap, Failure> {
+fn failure(error: &reqwest::Error) -> CallFailure {
+  let mut cause: Option<&(dyn Error + 'static)> = Some(error);
+  while let Some(error) = cause {
+    if error.is::<Unknown>() {
+      return CallFailure::NoSuchAddress;
+    }
+    if let Some(rustls::Error::InvalidCertificate(_)) = error.downcast_ref() {
+      return CallFailure::NotTrusted;
+    }
+    // An `io::Error` gives the source of what it holds, and leaves out what it holds.
+    let held = error.downcast_ref::<io::Error>().and_then(io::Error::get_ref);
+    cause = held.map(|held| held as _).or_else(|| error.source());
+  }
+  if error.is_connect() {
+    CallFailure::NoConnection
+  } else {
+    CallFailure::NoAnswer
+  }
+}
+
+fn headers(headers: &[(String, Secret)]) -> Result<HeaderMap, CallFailure> {
   let mut map = HeaderMap::new();
   for (name, value) in headers {
     // The setup was checked before, so this is a mistake of Mako, and nothing goes out.
-    let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| Failure::NoConnection)?;
-    let mut value = HeaderValue::from_str(value.expose()).map_err(|_| Failure::NoConnection)?;
+    let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| CallFailure::NoConnection)?;
+    let mut value = HeaderValue::from_str(value.expose()).map_err(|_| CallFailure::NoConnection)?;
     value.set_sensitive(true);
     map.insert(name, value);
   }
@@ -329,7 +295,7 @@ mod tests {
         }
       }
 
-      async fn get(url: &str) -> Result<Answer, Failure> {
+      async fn get(url: &str) -> Result<Answer, CallFailure> {
         caller(PATIENCE).send(Call::own(Method::Get, url), &[]).await
       }
 
@@ -346,12 +312,15 @@ mod tests {
         for kind in [Certificate::Expired, Certificate::OtherName, Certificate::SelfSigned] {
           let site = Site::https(kind);
           let answer = caller(PATIENCE).send(Call::fixed(Method::Post, &site.url()), &[]).await;
-          assert_eq!(answer.err(), Some(Failure::NotTrusted), "{kind:?}");
+          assert_eq!(answer.err(), Some(CallFailure::NotTrusted), "{kind:?}");
           assert_eq!(site.requests().len(), 0);
         }
         let site = Site::http();
         let answer = caller(PATIENCE).send(Call::fixed(Method::Get, &site.url()), &[]).await;
-        assert_eq!((answer.err(), site.requests().len()), (Some(Failure::NotTrusted), 0));
+        assert_eq!(
+          (answer.err(), site.requests().len()),
+          (Some(CallFailure::NotTrusted), 0)
+        );
       }
 
       #[tokio::test]
@@ -362,7 +331,7 @@ mod tests {
           let start = std::time::Instant::now();
           let call = Call::own(Method::Get, &site.url());
           let answer = caller(Duration::from_millis(500)).send(call, &[]).await;
-          assert_eq!(answer.err(), Some(Failure::NoAnswer));
+          assert_eq!(answer.err(), Some(CallFailure::NoAnswer));
           assert!(start.elapsed() >= Duration::from_millis(500));
         }
       }
@@ -372,7 +341,10 @@ mod tests {
         let (site, other) = (Site::http(), Site::http());
         site.answer([Reply::redirect(&other.url())]);
         let call = Call::own(Method::Post, &site.url()).with_header("authorization", MARK);
-        assert_eq!(caller(PATIENCE).send(call, &[]).await.err(), Some(Failure::Redirect));
+        assert_eq!(
+          caller(PATIENCE).send(call, &[]).await.err(),
+          Some(CallFailure::Redirect)
+        );
         assert_eq!((site.requests().len(), other.requests().len()), (1, 0));
       }
 
@@ -391,13 +363,13 @@ mod tests {
         let mut said = String::new();
         let (_held, closed) = nowhere();
         for (call, expected) in [
-          (own(site.url()), Failure::NoAnswer),
-          (own(site.url()), Failure::NoAnswer),
-          (own(site.url()), Failure::Redirect),
-          (own(site.url()), Failure::Status(403)),
-          (own(closed), Failure::NoConnection),
-          (own("http://nobody.invalid".into()), Failure::NoSuchAddress),
-          (Call::fixed(Method::Post, &place(secure.url())), Failure::NotTrusted),
+          (own(site.url()), CallFailure::NoAnswer),
+          (own(site.url()), CallFailure::NoAnswer),
+          (own(site.url()), CallFailure::Redirect),
+          (own(site.url()), CallFailure::Status(403)),
+          (own(closed), CallFailure::NoConnection),
+          (own("http://nobody.invalid".into()), CallFailure::NoSuchAddress),
+          (Call::fixed(Method::Post, &place(secure.url())), CallFailure::NotTrusted),
         ] {
           let call = call.with_body(MARK).with_header("x-token", MARK);
           let answer = caller(Duration::from_secs(2)).send(call, &[]).await;
@@ -503,10 +475,14 @@ mod tests {
         let unknown = get("http://nobody.invalid").await.err().unwrap();
         assert_eq!(
           [cut, closed, unknown],
-          [Failure::NoAnswer, Failure::NoConnection, Failure::NoSuchAddress]
+          [
+            CallFailure::NoAnswer,
+            CallFailure::NoConnection,
+            CallFailure::NoSuchAddress
+          ]
         );
         assert_eq!(
-          [cut, closed, unknown].map(Failure::may_have_arrived),
+          [cut, closed, unknown].map(CallFailure::may_have_arrived),
           [true, false, false]
         );
       }
