@@ -1788,7 +1788,7 @@ pub mod tests {
         lab.monitor.keeper.follow_settings();
         lab.wait_for_log("docs/berry", "Kernel: 6.1 → 6.2");
         assert!(lab.facts("docs/berry").contains("Kernel: 6.2"));
-        assert_eq!(names(&docs), ["berry"]);
+        key_owner::wait("the folder holds more", || names(&docs) == ["berry"]);
         assert_eq!(lab.monitor.docs().problem, None);
       }
 
@@ -3481,7 +3481,7 @@ pub mod tests {
         lab.agent.script().answer = Some(UpdateOrders::Accepted);
         lab.agent.return_as(NEW);
         wait("no new version", || lab.version().as_deref() == Some(NEW));
-        assert!(lab.monitor.hosts()[0].is_online());
+        wait("not connected", || lab.monitor.hosts()[0].is_online());
       }
 
       #[test]
