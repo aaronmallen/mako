@@ -177,9 +177,22 @@ impl Look<'_> {
         _,
       ) => self.take_host_down(minutes),
       (condition, Some(snapshot)) => {
-        for (subject, sight) in sight::all(condition, snapshot) {
+        let mut sights = sight::all(condition, snapshot);
+        for (subject, track) in &self.track.parts {
+          if let Some(alert) = &track.open
+            && !sights.contains_key(subject)
+          {
+            sights.insert(subject.clone(), Sight::gone(alert.trouble.clone()));
+          }
+        }
+        for (subject, sight) in sights {
           self.see(subject, sight);
         }
+        // Only the one value of a rule counts towards a start. A thing on a host starts an alert at once.
+        self
+          .track
+          .parts
+          .retain(|subject, track| track.open.is_some() || *subject == Subject::Value);
       }
       // While a host is down, nobody knows how it is.
       (_, None) => {}
@@ -405,6 +418,11 @@ mod tests {
   fn words(trouble: &Trouble) -> String {
     let shown = |value: &Option<f64>| value.map_or("?".into(), |value| value.to_string());
     match trouble {
+      Trouble::DiskFull {
+        disk,
+        limit,
+        value,
+      } => format!("{disk} over {limit}: {}", shown(value)),
       Trouble::HostDown {
         reason,
       } => format!("down: {reason:?}"),
@@ -424,6 +442,86 @@ mod tests {
   }
 
   const NONE: [String; 0] = [];
+
+  mod disk {
+    use mako_model::Volume;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn lab() -> Lab {
+      let mut lab = Lab::new();
+      lab.add_rule(
+        9,
+        Condition::Disk {
+          limit: 90.0,
+        },
+      );
+      lab
+    }
+
+    /// Lets seconds pass, with these disks and how full they are in a reading every ten of them.
+    fn stay(lab: &mut Lab, seconds: u64, disks: &[(&str, u64)]) -> Vec<String> {
+      let volumes: Vec<Volume> = disks
+        .iter()
+        .map(|(name, percent)| Volume::new(*name, *percent, 100))
+        .collect();
+      lab.pass_with(seconds, |_, second| {
+        let snapshot = Snapshot::default().with_volumes(volumes.clone());
+        second.is_multiple_of(10).then(|| Report::Reading(Box::new(snapshot)))
+      })
+    }
+
+    #[test]
+    fn it_ends_after_five_minutes_in_a_row_at_the_limit() {
+      let mut lab = lab();
+      assert_eq!(stay(&mut lab, 10, &[("/srv", 91)]), ["start /srv over 90: 91"]);
+      for _ in 0..5 {
+        assert_eq!(stay(&mut lab, 300, &[("/srv", 90)]), NONE);
+        assert_eq!(stay(&mut lab, 10, &[("/srv", 95)]), NONE);
+      }
+      assert_eq!(stay(&mut lab, 300, &[("/srv", 90)]), NONE);
+      assert_eq!(stay(&mut lab, 10, &[("/srv", 89)]), ["end /srv over 90: 89"]);
+    }
+
+    #[test]
+    fn it_ends_without_a_value_when_the_disk_is_gone() {
+      let mut lab = lab();
+      stay(&mut lab, 10, &[("tank", 95), ("C:\\", 96)]);
+      assert_eq!(stay(&mut lab, 300, &[("C:\\", 96)]), NONE);
+      // It is back in time.
+      assert_eq!(stay(&mut lab, 10, &[("tank", 95), ("C:\\", 96)]), NONE);
+      assert_eq!(stay(&mut lab, 300, &[("C:\\", 96)]), NONE);
+      assert_eq!(stay(&mut lab, 10, &[("C:\\", 96)]), ["end tank over 90: ?"]);
+    }
+
+    #[test]
+    fn it_looks_at_each_disk_by_itself() {
+      let mut lab = lab();
+      let volumes = vec![
+        Volume::new("/", 99, 100),
+        Volume::new("/media", 0, 100_000),
+        Volume::new("/none", 5, 0),
+        Volume::new("/twice", 1, 100),
+        Volume::new("/twice", 92, 100),
+        Volume::new("/twice", 3, 100),
+      ];
+      let snapshot = Snapshot::default().with_volumes(volumes);
+      assert!(snapshot.reading().disk().unwrap() < 1.0);
+      assert_eq!(lab.read(snapshot), ["start / over 90: 99", "start /twice over 90: 92"]);
+    }
+
+    #[test]
+    fn it_waits_while_the_host_is_down() {
+      let mut lab = lab();
+      stay(&mut lab, 10, &[("/", 95)]);
+      assert_eq!(stay(&mut lab, 290, &[("/", 10)]), NONE);
+      lab.lose(Cause::NoAnswer);
+      assert_eq!(lab.pass(3600), NONE);
+      assert_eq!(stay(&mut lab, 300, &[("/", 10)]), NONE);
+      assert_eq!(stay(&mut lab, 10, &[("/", 10)]), ["end / over 90: 10"]);
+    }
+  }
 
   mod host_down {
     use pretty_assertions::assert_eq;

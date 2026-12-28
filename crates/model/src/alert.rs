@@ -47,6 +47,12 @@ impl From<Cause> for DownReason {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Trouble {
+  /// One disk or pool, by the name that Mako shows.
+  DiskFull {
+    disk: String,
+    limit: f64,
+    value: Option<f64>,
+  },
   HostDown {
     reason: DownReason,
   },
@@ -72,7 +78,10 @@ impl Trouble {
       Self::HostDown {
         ..
       } => {}
-      Self::Metric {
+      Self::DiskFull {
+        value, ..
+      }
+      | Self::Metric {
         value, ..
       }
       | Self::Temperature {
@@ -87,7 +96,10 @@ impl Trouble {
       Self::HostDown {
         ..
       } => None,
-      Self::Metric {
+      Self::DiskFull {
+        value, ..
+      }
+      | Self::Metric {
         value, ..
       }
       | Self::Temperature {

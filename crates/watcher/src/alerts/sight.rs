@@ -4,6 +4,9 @@ use mako_model::{Condition, RuleMetric, Sensor, Snapshot, Trouble};
 
 use super::minutes_long;
 
+/// How long a disk has to be fine, or gone, before its alert ends.
+const SETTLED: Duration = Duration::from_secs(300);
+
 /// Where a value is, held against the limit of its rule.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Side {
@@ -26,13 +29,29 @@ pub(super) struct Sight {
 /// What an alert is about: the host itself, its one value for the rule, or one thing on it.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Subject {
+  Disk(String),
   Host,
   Value,
+}
+
+impl Sight {
+  /// For a thing that the reading no longer names.
+  pub(super) fn gone(mut trouble: Trouble) -> Self {
+    trouble.set_value(None);
+    Self {
+      side: Side::Under,
+      trouble,
+      wait: SETTLED,
+    }
+  }
 }
 
 /// Holds a reading against a condition.
 pub(super) fn all(condition: Condition, snapshot: &Snapshot) -> BTreeMap<Subject, Sight> {
   match condition {
+    Condition::Disk {
+      limit,
+    } => disks(snapshot, limit),
     Condition::Metric {
       limit,
       metric,
@@ -63,6 +82,31 @@ pub(super) fn all(condition: Condition, snapshot: &Snapshot) -> BTreeMap<Subject
     }
     _ => BTreeMap::new(),
   }
+}
+
+/// Each disk and pool that has a size. The fuller one counts for two with one name.
+fn disks(snapshot: &Snapshot, limit: f64) -> BTreeMap<Subject, Sight> {
+  let mut fullest = BTreeMap::new();
+  for volume in snapshot.volumes().iter().filter(|volume| volume.total() > 0) {
+    let percent = fullest.entry(volume.name()).or_insert(0.0_f64);
+    *percent = percent.max(volume.percent());
+  }
+  fullest
+    .into_iter()
+    .map(|(disk, percent)| {
+      let is_over = percent > limit;
+      let sight = Sight {
+        side: if is_over { Side::Over } else { Side::Under },
+        trouble: Trouble::DiskFull {
+          disk: disk.clone(),
+          limit,
+          value: Some(percent),
+        },
+        wait: if is_over { Duration::ZERO } else { SETTLED },
+      };
+      (Subject::Disk(disk.clone()), sight)
+    })
+    .collect()
 }
 
 fn finite(value: Option<f64>) -> Option<f64> {
