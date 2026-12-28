@@ -1,6 +1,7 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, net::Ipv4Addr};
 
-use mako_model::{App, AppState, DiskUse};
+use mako_collector::inventory::{Listener, join};
+use mako_model::{App, AppState, DiskUse, Protocol};
 use serde::Deserialize;
 
 /// Bytes a second, not totals.
@@ -21,10 +22,19 @@ pub struct AppStats {
   networks: Vec<AppNetwork>,
 }
 
+/// A port of an app, and where it is on the host.
+#[derive(Deserialize)]
+struct AppPort {
+  host_ports: Vec<HostPort>,
+  protocol: String,
+}
+
 #[derive(Deserialize)]
 pub struct Application {
   #[serde(default)]
   action_required: bool,
+  #[serde(default)]
+  active_workloads: Workloads,
   #[serde(default)]
   image_updates_available: bool,
   #[serde(default)]
@@ -81,6 +91,30 @@ impl Application {
       .with_update(update)
       .with_version(version.unwrap_or(&self.version).clone())
   }
+
+  /// What the docs say about this app. Whether there is an update changes nothing in it.
+  pub fn installed(&self) -> mako_model::Container {
+    let listeners = self.active_workloads.used_ports.iter().flat_map(|port| {
+      let protocol = match port.protocol.as_str() {
+        "udp" => Protocol::Udp,
+        _ => Protocol::Tcp,
+      };
+      port.host_ports.iter().filter_map(move |host| {
+        Some(Listener {
+          address: host.host_ip.parse().unwrap_or(Ipv4Addr::UNSPECIFIED.into()),
+          number: u16::try_from(host.host_port).ok().filter(|number| *number > 0)?,
+          program: None,
+          protocol,
+        })
+      })
+    });
+    let version = self.metadata.app_version.as_ref().unwrap_or(&self.version);
+    mako_model::Container::default()
+      .with_is_running(self.state == AppState::Running)
+      .with_name(self.name.clone())
+      .with_ports(join(listeners.collect()))
+      .with_version(Some(version.clone()).filter(|version| !version.is_empty()))
+  }
 }
 
 /// Bytes since the app started.
@@ -115,6 +149,15 @@ impl Container {
       .with_name(self.name.clone())
       .with_state(self.status.state)
       .with_version(self.description.lines().next().unwrap_or_default().to_owned())
+  }
+
+  /// TrueNAS keeps no name of an image for these.
+  pub fn installed(&self) -> mako_model::Container {
+    let description = self.description.lines().next().map(str::to_owned);
+    mako_model::Container::default()
+      .with_description(description.filter(|description| !description.is_empty()))
+      .with_is_running(self.status.state == AppState::Running)
+      .with_name(self.name.clone())
   }
 }
 
@@ -165,6 +208,13 @@ pub struct Disks {
 }
 
 #[derive(Deserialize)]
+struct HostPort {
+  #[serde(default)]
+  host_ip: String,
+  host_port: u32,
+}
+
+#[derive(Deserialize)]
 pub struct Interface {
   #[serde(default)]
   pub(super) received_bytes_rate: f64,
@@ -210,4 +260,10 @@ pub struct Pool {
 pub struct SystemInfo {
   pub(super) loadavg: [f64; 3],
   pub(super) uptime_seconds: f64,
+}
+
+#[derive(Default, Deserialize)]
+struct Workloads {
+  #[serde(default)]
+  used_ports: Vec<AppPort>,
 }

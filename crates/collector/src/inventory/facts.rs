@@ -1,4 +1,7 @@
-use std::net::IpAddr;
+use std::{
+  collections::{BTreeSet, HashSet},
+  net::IpAddr,
+};
 
 use mako_model::{Disk, Facts};
 
@@ -48,7 +51,7 @@ pub fn parse(frame: &Frame) -> Facts {
   let system = frame.system;
   let main = frame.lines("route").iter().find_map(|line| route(line, system));
   Facts::default()
-    .with_addresses(frame.part("addresses", |lines| addresses(lines, system, main)))
+    .with_addresses(frame.part("addresses", |lines| listed(lines, system, main)))
     .with_computer(frame.part("computer", |lines| computer(lines, system)))
     .with_cpu(frame.part("cpu", cpu))
     .with_disks(frame.part("disks", |lines| disks(lines, system)))
@@ -65,7 +68,36 @@ pub fn parse(frame: &Frame) -> Facts {
     .with_system(frame.part("system", |lines| name(lines, system)))
 }
 
-fn addresses(lines: &[&str], system: System, main: Option<&str>) -> Option<Vec<String>> {
+/// Puts addresses in an order that stays, without those that say little about the host or change by themselves.
+pub fn addresses<'a>(addresses: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+  let addresses = addresses
+    .into_iter()
+    .filter_map(|address| Address::new("", address, ""));
+  let addresses: BTreeSet<IpAddr> = addresses.map(|address| address.ip).collect();
+  addresses.iter().map(ToString::to_string).collect()
+}
+
+/// Joins what a maker says about a computer, or gives nothing when it says nothing of use.
+pub fn computer_name(vendor: &str, model: &str) -> Option<String> {
+  let (vendor, model) = (format!("sys_vendor={vendor}"), format!("product_name={model}"));
+  computer(&[&vendor, &model], System::Linux)
+}
+
+pub fn cpu_name(name: &str, threads: usize) -> String {
+  let name = short(name);
+  let threads = if threads == 1 {
+    "1 thread".to_owned()
+  } else {
+    format!("{threads} threads")
+  };
+  if name.is_empty() {
+    threads
+  } else {
+    format!("{name}, {threads}")
+  }
+}
+
+fn listed(lines: &[&str], system: System, main: Option<&str>) -> Option<Vec<String>> {
   let mut interface = "";
   let mut found: Vec<Address> = Vec::new();
   for line in lines {
@@ -90,7 +122,7 @@ fn addresses(lines: &[&str], system: System, main: Option<&str>) -> Option<Vec<S
   }
   found.sort_by_key(|address| (Some(address.interface) != main, address.ip));
   let mut found: Vec<String> = found.iter().map(|address| address.ip.to_string()).collect();
-  let mut seen = std::collections::HashSet::new();
+  let mut seen = HashSet::new();
   found.retain(|address| seen.insert(address.clone()));
   (!found.is_empty()).then_some(found)
 }
@@ -149,18 +181,9 @@ fn cpu(lines: &[&str]) -> Option<String> {
     (threads.trim().parse().ok()?, names)
   };
   names.iter_mut().for_each(|name| *name = short(name));
-  let mut seen = std::collections::HashSet::new();
+  let mut seen = HashSet::new();
   names.retain(|name| !name.is_empty() && name != "-" && seen.insert(name.clone()));
-  let threads = if threads == 1 {
-    "1 thread".to_owned()
-  } else {
-    format!("{threads} threads")
-  };
-  Some(if names.is_empty() {
-    threads
-  } else {
-    format!("{}, {threads}", names.join(" + "))
-  })
+  Some(cpu_name(&names.join(" + "), threads))
 }
 
 fn disks(lines: &[&str], system: System) -> Option<Vec<Disk>> {

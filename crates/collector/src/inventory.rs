@@ -11,7 +11,9 @@ use std::{
   time::Duration,
 };
 
+pub use facts::{addresses, computer_name, cpu_name};
 use mako_model::{Inventory, Part};
+pub use ports::{Listener, join};
 
 /// How much a host may send. One with 10,000 packages sends less than a tenth of this.
 pub const OUTPUT_LIMIT: u64 = 16 * 1024 * 1024;

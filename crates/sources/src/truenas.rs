@@ -1,5 +1,6 @@
 mod client;
 mod history;
+mod look;
 mod model;
 pub mod new_key;
 mod scram;
@@ -8,6 +9,7 @@ pub mod sign_in;
 use std::{collections::HashMap, time::Duration};
 
 use client::{Client, NEWEST};
+use look::Look;
 use mako_model::{CacheType, Interface, Memory, Reading, Snapshot, Target, Tasks, Volume};
 use model::{AppStats, Application, Container, ContainerStats, Metrics, SystemInfo};
 use serde_json::{Value, json};
@@ -188,8 +190,20 @@ pub async fn run(
   refresh.set_missed_tick_behavior(MissedTickBehavior::Skip);
   let mut updated = Instant::now();
   let mut requests: Vec<(u64, &str)> = Vec::new();
+  let mut look: Option<Look> = None;
+  let mut has_stats = false;
   loop {
+    if look.as_ref().is_some_and(Look::is_done)
+      && let Some(look) = look.take()
+    {
+      reporter.look(look.finish());
+    }
+    let looks = reporter.looks();
     tokio::select! {
+      () = looks.due(), if has_stats && look.is_none() => look = Some(Look::start(&mut client).await?),
+      () = async { if let Some(look) = &look { look.end().await } }, if look.is_some() => {
+        reporter.look(look.take().map_or_else(|| Err(String::new()), Look::finish));
+      }
       _ = refresh.tick() => {
         requests.clear();
         for &method in &methods {
@@ -198,6 +212,13 @@ pub async fn run(
       }
       message = client.next() => {
         let message = message?;
+        let message = match &mut look {
+          Some(look) => match look.hear(message) {
+            Some(message) => message,
+            None => continue,
+          },
+          None => message,
+        };
         if let Some(index) = requests.iter().position(|(id, _)| message["id"].as_u64() == Some(*id)) {
           let (_, method) = requests.swap_remove(index);
           state.learn(method, client::result(message, method));
@@ -208,6 +229,7 @@ pub async fn run(
           Some("collection_update") if collection.starts_with("reporting.realtime") => {
             let metrics: Metrics = serde_json::from_value(message["params"]["fields"].clone())?;
             updated = Instant::now();
+            has_stats = true;
             reporter.send(Event::Snapshot(Box::new(state.snapshot(&metrics))));
           }
           Some("collection_update") if collection.starts_with("app.stats") => {
@@ -439,12 +461,14 @@ mod tests {
       let events = collect_owned(&nas, "https", KEY).await;
       assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
       assert_eq!(nas.calls("auth.login_with_api_key"), 1);
+      nas.hang_up().await;
       nas.script().received.clear();
       nas.script().versions.insert(NEWEST, StatusCode::OK);
       let events = collect_owned(&nas, "https", KEY).await;
       assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
       assert_no_key(&nas, &events);
 
+      nas.hang_up().await;
       nas.script().versions.remove(NEWEST);
       nas.script().received.clear();
       nas.script().certificate = None;
