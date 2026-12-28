@@ -1,9 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{
-  ApprovalId, Bytes, ChangeId, ChangeResult, Entry, Fate, Instruction, Introduction, ItemId, Look, Piece, PublicKey,
-  Reading, Snapshot, TestAnswer,
-};
+use crate::{ApprovalId, Bytes, Entry, Introduction, Look, PublicKey, Reading, Snapshot};
 
 /// What Mako and an agent export from TLS 1.3 for a proof, as RFC 9266 names it. No other connection has the same bytes.
 pub const CONNECTION_LABEL: &[u8] = b"EXPORTER-Channel-Binding";
@@ -71,52 +68,22 @@ pub enum Offer {
 }
 
 /// The answer to a protected request.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum Outcome {
-  /// The answer to `Protected::Change`.
-  Changed {
-    result: ChangeResult,
-  },
   /// The agent did it, and there is nothing more to say.
   Done,
-  /// The answer to `Protected::AskChange`.
-  Fate {
-    fate: Fate,
-  },
   GaveUp(GaveUp),
-  /// The two sides speak another version of the part about the watcher. This is the one that the agent speaks. If it is
-  /// the higher one, the Mako is older.
-  OtherWatcherProtocol {
-    protocol: u32,
-  },
   Refused(Refused),
-  /// The answer to `Protected::Test`.
-  Tested {
-    answer: TestAnswer,
-  },
 }
 
 /// What an agent does only for a Mako that it approved.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum Protected {
-  /// Asks what became of a change whose answer got lost.
-  AskChange { change: ChangeId, protocol: u32 },
-  /// Changes what the watcher keeps. The same change again does nothing and gets the same answer.
-  Change {
-    change: ChangeId,
-    instruction: Instruction,
-    protocol: u32,
-  },
   /// Takes the approval with this ID off the list, if it belongs to the sender. An old request with an old ID so leaves
   /// a newer approval alone.
   GiveUp { id: ApprovalId },
-  /// Sends a test to a destination, and waits for what comes of it.
-  Test { destination: ItemId, protocol: u32 },
-  /// Asks how the job of watcher does. `Outcome::Done` comes first, and then the report as `Response::Watcher`. With
-  /// `follows`, another report comes with each change from then on, at most one each second. Without it, no more come.
-  Watcher { follows: bool, protocol: u32 },
   /// A kind that only a later version knows. The agent refuses it. It has to be the last one.
   #[serde(other)]
   Unknown,
@@ -219,10 +186,6 @@ pub enum Response {
     snapshot: Box<Snapshot>,
   },
   Update(Update),
-  /// A piece of what the watcher shows. Only a Mako that asked for it gets one.
-  Watcher {
-    piece: Piece,
-  },
   Welcome {
     /// Absent from an agent at 26.12.2 or older, which knows no approval.
     #[serde(default)]

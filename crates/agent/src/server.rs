@@ -4,8 +4,8 @@ use std::{
   time::Duration,
 };
 
-use futures_util::{SinkExt, StreamExt, stream::FuturesUnordered};
-use mako_model::{CONNECTION_LABEL, Ending, Offer, Protected, Reading, Request, Response, WATCHER_PROTOCOL};
+use futures_util::{SinkExt, StreamExt};
+use mako_model::{CONNECTION_LABEL, Ending, Offer, Protected, Reading, Request, Response};
 use rustls::{ProtocolVersion, ServerConfig, pki_types::PrivatePkcs8KeyDer};
 use serde::Deserialize;
 use socket2::{Domain, Socket, Type};
@@ -29,16 +29,9 @@ use crate::{
   room::{Log, Place, Room, Stage},
   sampler::{INTERVAL, Samples},
   update::Orders,
-  viewer::Viewer,
-  visitor::{Answer, Visitor},
-  watch::Job,
+  visitor::Visitor,
 };
 
-/// How long a message of an approved Mako may be, such as a change with a long list. The library takes one limit for a
-/// whole connection, so `SHORT` counts by hand.
-const LONG: usize = 64 * 1024 + 1024;
-/// How long a message of any other Mako may be.
-const SHORT: usize = 4096;
 const HISTORY_CHUNK: usize = 2000;
 /// How long the connections may take to end before an update starts the new version.
 const PARTING: Duration = Duration::from_secs(5);
@@ -118,10 +111,10 @@ pub fn bind(address: SocketAddr) -> Result<TcpListener, Error> {
 pub async fn serve<T>(
   listener: TcpListener,
   identity: &Identity,
-  (samples, looks): (&Samples, Option<&Looks>),
+  samples: &Samples,
+  looks: Option<&Looks>,
   orders: &Orders,
   requests: &Requests,
-  job: &Job,
   end: impl Future<Output = T>,
 ) -> Result<T, Error> {
   #[expect(deprecated, reason = "aws-lc needs a C toolchain on every target; ring does not")]
@@ -155,8 +148,7 @@ pub async fn serve<T>(
       continue;
     };
     let (acceptor, closing, log) = (acceptor.clone(), closing.clone(), log.clone());
-    let (job, looks, samples) = (job.clone(), looks.cloned(), samples.clone());
-    let (orders, requests) = (orders.clone(), requests.clone());
+    let (looks, orders, requests, samples) = (looks.cloned(), orders.clone(), requests.clone(), samples.clone());
     tokio::spawn(async move {
       let serve = async {
         let greeting = greet(
@@ -168,8 +160,7 @@ pub async fn serve<T>(
           &place,
         );
         if let Ok(Ok(Some(socket))) = timeout(PATIENCE, greeting).await {
-          let shown = (&samples, looks);
-          let _ = talk(socket, (peer, &log), shown, &orders, &requests, &job, closing).await;
+          let _ = talk(socket, (peer, &log), &samples, looks, &orders, &requests, closing).await;
         }
       };
       // The other end gets no goodbye when another address needs the place, since it could keep the agent waiting.
@@ -204,8 +195,8 @@ async fn greet(
   place: &Place,
 ) -> Result<Option<Stream>, tungstenite::Error> {
   let limits = WebSocketConfig::default()
-    .max_frame_size(Some(LONG))
-    .max_message_size(Some(LONG));
+    .max_frame_size(Some(4096))
+    .max_message_size(Some(4096));
   let stream = acceptor.accept(stream).await?;
   place.reach(Stage::Secured);
   let mut socket = tokio_tungstenite::accept_async_with_config(stream, Some(limits)).await?;
@@ -256,30 +247,14 @@ fn parse(text: &Utf8Bytes) -> Option<Request> {
   #[derive(Deserialize)]
   #[serde(rename_all = "snake_case", tag = "type")]
   enum Later {
-    Protected {
-      #[serde(default)]
-      request: serde_json::Value,
-      ticket: u64,
-    },
+    Protected { ticket: u64 },
   }
 
   let later = || match serde_json::from_str(text).ok()? {
     Later::Protected {
-      request,
       ticket,
     } => Some(Request::Protected {
-      request: match request["protocol"]
-        .as_u64()
-        .and_then(|protocol| protocol.try_into().ok())
-      {
-        // Every request about the watcher has this number. With another one than ours they all get the same answer, so
-        // this one can stand for each of them.
-        Some(protocol) if protocol != WATCHER_PROTOCOL => Protected::Watcher {
-          follows: false,
-          protocol,
-        },
-        _ => Protected::Unknown,
-      },
+      request: Protected::Unknown,
       ticket,
     }),
   };
@@ -296,7 +271,7 @@ async fn part(mut socket: Stream) -> Result<(), tungstenite::Error> {
 
 async fn request(socket: &mut Stream) -> Result<Option<Request>, tungstenite::Error> {
   match socket.next().await.transpose()? {
-    Some(Message::Text(text)) if text.len() <= SHORT => Ok(parse(&text)),
+    Some(Message::Text(text)) => Ok(parse(&text)),
     _ => Ok(None),
   }
 }
@@ -310,21 +285,19 @@ async fn send(socket: &mut Stream, message: Message) -> Result<(), tungstenite::
 /// Sends the stats once a Mako asks for them, and takes the orders and proofs that arrive meanwhile. An answer goes
 /// before the history, and the state of an update before all else, so that no long history and no fast update can hide
 /// them. The change log goes last, so that years of it hold no snapshot up. A Mako that asks for neither stats nor
-/// approval, and does not look at the watcher, has to say something every ten seconds.
+/// approval has to say something every ten seconds.
 async fn talk(
   mut socket: Stream,
   (peer, log): (SocketAddr, &Log),
-  (samples, looks): (&Samples, Option<Looks>),
+  samples: &Samples,
+  looks: Option<Looks>,
   orders: &Orders,
   requests: &Requests,
-  job: &Job,
   mut closing: watch::Receiver<()>,
 ) -> Result<(), tungstenite::Error> {
   let mut asker = Asker::new(requests, peer.ip(), connection(&socket));
-  let mut visitor = Visitor::new(requests.approvals(), job, connection(&socket));
-  let mut viewer: Option<Viewer> = None;
+  let mut visitor = Visitor::new(requests.approvals(), connection(&socket));
   let mut deadline = Instant::now() + PATIENCE;
-  let mut later = FuturesUnordered::new();
   let mut feed: Option<Feed> = None;
   let mut heard = Instant::now();
   let mut hears_updates = false;
@@ -351,22 +324,18 @@ async fn talk(
         deadline = Instant::now() + PATIENCE;
         send(&mut socket, message(&Response::Asking(asking))).await?;
       }
-      _ = ping.tick(), if asker.is_open() || viewer.is_some() => {
+      _ = ping.tick(), if asker.is_open() => {
         if heard.elapsed() > SILENCE {
           return Ok(());
         }
         send(&mut socket, Message::Ping(Default::default())).await?;
       }
       standing = visitor.news() => send(&mut socket, message(&Response::Approval(standing))).await?,
-      // Without its approval, a Mako does not even hear what came of its own request.
-      Some((outcome, ticket)) = later.next() => if visitor.is_approved() {
-        send(&mut socket, message(&Response::Outcome { outcome, ticket })).await?;
-      },
       incoming = socket.next() => {
         heard = Instant::now();
         let text = match incoming.transpose()? {
-          Some(Message::Text(text)) if text.len() <= SHORT || visitor.is_approved() => text,
-          Some(message) if !message.is_text() && !message.is_close() => continue,
+          Some(Message::Text(text)) => text,
+          Some(message) if !message.is_close() => continue,
           _ => return Ok(()),
         };
         deadline = Instant::now() + PATIENCE;
@@ -380,11 +349,8 @@ async fn talk(
             send(&mut socket, message(&Response::Asking(asking))).await?;
           }
           Some(Request::Protected { request, ticket }) => {
-            match visitor.ask(request, ticket).await {
-              Answer::Later(outcome) => later.push(async move { (outcome.await, ticket) }),
-              Answer::Now(outcome) => send(&mut socket, message(&Response::Outcome { outcome, ticket })).await?,
-            }
-            viewer = visitor.viewer().or(viewer);
+            let outcome = visitor.ask(request, ticket).await;
+            send(&mut socket, message(&Response::Outcome { outcome, ticket })).await?;
           }
           Some(Request::Prove { key, proof }) => {
             let standing = visitor.prove(key, &proof);
@@ -409,18 +375,10 @@ async fn talk(
           _ => return Ok(()),
         }
       }
-      () = sleep_until(deadline), if feed.is_none() && viewer.is_none() && later.is_empty() && !asker.is_open() => return Ok(()),
+      () = sleep_until(deadline), if feed.is_none() && !asker.is_open() => return Ok(()),
       next = async { feed.as_mut()?.next().await }, if feed.is_some() => match next {
         Some(message) => send(&mut socket, message).await?,
         None => return Ok(()),
-      },
-      // This comes after the stats, so that a long report on a slow network does not hold them up.
-      next = async { viewer.as_mut()?.next().await }, if viewer.is_some() => match next {
-        Some(piece) => send(&mut socket, message(&Response::Watcher { piece })).await?,
-        None => {
-          deadline = Instant::now() + PATIENCE;
-          viewer = None;
-        }
       },
       next = async { news.as_mut()?.next().await }, if news.is_some() => match next {
         Some(next) => send(&mut socket, message(&next)).await?,
@@ -485,13 +443,7 @@ mod tests {
         Self::start_with(UpdateOrders::Off, None)
       }
 
-      fn start_as(
-        address: SocketAddr,
-        answer: UpdateOrders,
-        updater: Option<Updater>,
-        job: Job,
-        has_looks: bool,
-      ) -> Self {
+      fn start_at(address: SocketAddr, answer: UpdateOrders, updater: Option<Updater>, has_looks: bool) -> Self {
         let (tell, told) = std::sync::mpsc::channel();
         let (end, serving) = oneshot::channel();
         std::thread::spawn(move || {
@@ -534,17 +486,9 @@ mod tests {
               .unwrap();
             let orders = Orders::new(answer);
             let end = update::watch(updater, &orders);
-            serve(
-              listener,
-              &identity,
-              (&samples, looks.as_ref()),
-              &orders,
-              &requests,
-              &job,
-              end,
-            )
-            .await
-            .unwrap()
+            serve(listener, &identity, &samples, looks.as_ref(), &orders, &requests, end)
+              .await
+              .unwrap()
           });
           runtime.shutdown_background();
           let _ = end.send(program);
@@ -560,10 +504,6 @@ mod tests {
           serving,
           token,
         }
-      }
-
-      fn start_at(address: SocketAddr, answer: UpdateOrders, updater: Option<Updater>, has_looks: bool) -> Self {
-        Self::start_as(address, answer, updater, Job::NoFolder, has_looks)
       }
 
       /// Runs an agent as `main` does. Whatever it still has to say when it ends is lost.
@@ -583,11 +523,6 @@ mod tests {
         };
         say(&mut socket, r#"{"type":"stream","docs":true,"since":null}"#).await;
         (socket, looks)
-      }
-
-      /// Runs an agent that does this about the job of watcher.
-      fn start_with_job(job: Job) -> Self {
-        Self::start_as("127.0.0.1:0".parse().unwrap(), UpdateOrders::Off, None, job, false)
       }
 
       /// Connects as a Mako that knows about updates, and returns what the agent does with an order.
@@ -917,794 +852,6 @@ mod tests {
 
       async fn tell(socket: &mut Client, request: &Request) {
         say(socket, &serde_json::to_string(request).unwrap()).await;
-      }
-
-      mod watcher {
-        use std::collections::BTreeSet;
-
-        use mako_model::{
-          Alert, ChangeResult, Condition, Contact, Destination, Edit, EditRefusal, Fate, HostSource, Instruction, Item,
-          ItemEdit, ItemId, Joiner, Outside, Piece, Rule, RuleHosts, Saved, Secret, Service, Setup, ShownItem, Trouble,
-          Unusable, WatchedHost, WatcherReport, Watching,
-        };
-        use mako_stand_in::leaks::{self, Place};
-        use mako_updater::Updater;
-        use mako_watcher::{Now, Running, StateFile, Storage, Watcher};
-        use pretty_assertions::assert_eq;
-        use serde_json::json;
-
-        use super::*;
-
-        const LOOK: Protected = Protected::Watcher {
-          follows: false,
-          protocol: WATCHER_PROTOCOL,
-        };
-        const FOLLOW: Protected = Protected::Watcher {
-          follows: true,
-          protocol: WATCHER_PROTOCOL,
-        };
-
-        /// How the first host is.
-        fn contact(report: &WatcherReport) -> Contact {
-          let WatcherReport::Watching(watching) = report else {
-            panic!("{report:?}");
-          };
-          watching.hosts[0].health.contact
-        }
-
-        /// A folder with this in its `watcher.json`.
-        fn file(setup: &Setup, alerts: &[Alert]) -> tempfile::TempDir {
-          let folder = tempfile::tempdir().unwrap();
-          let contents = json!({ "alerts": alerts, "format": 1, "id": "0".repeat(32), "setup": setup });
-          StateFile::new(folder.path())
-            .write(contents.to_string().as_bytes())
-            .unwrap();
-          folder
-        }
-
-        /// The next whole report, and how many readings came before it.
-        async fn hear_report(socket: &mut Client, joiner: &mut Joiner) -> (WatcherReport, usize) {
-          let mut readings = 0;
-          loop {
-            match hear(socket).await.unwrap() {
-              Response::Watcher {
-                piece,
-              } => {
-                if let Some(report) = joiner.add(piece) {
-                  return (report.unwrap(), readings);
-                }
-              }
-              Response::Snapshot {
-                ..
-              } => readings += 1,
-              _ => {}
-            }
-          }
-        }
-
-        fn id(number: usize) -> ItemId {
-          format!("{number:016x}").try_into().unwrap()
-        }
-
-        /// What a watcher with this file says. It calls nobody.
-        fn report(setup: &Setup, alerts: &[Alert]) -> WatcherReport {
-          let folder = file(setup, alerts);
-          let watcher = Watcher::open(StateFile::new(folder.path()), Now::default()).unwrap();
-          watcher.report_on(Now::default(), Default::default())
-        }
-
-        fn told(report: WatcherReport) -> (watch::Sender<Arc<WatcherReport>>, Agent) {
-          let reports = watch::Sender::new(Arc::new(report));
-          let agent = Agent::start_with_job(Job::Told(reports.clone()));
-          (reports, agent)
-        }
-
-        fn updater() -> Updater {
-          Updater::custom("http://127.0.0.1:9", "", "nowhere")
-        }
-
-        /// One change with an ID of its own.
-        fn change(instruction: Instruction) -> Protected {
-          Protected::Change {
-            change: mako_model::Bytes::random().unwrap(),
-            instruction,
-            protocol: WATCHER_PROTOCOL,
-          }
-        }
-
-        fn rule(name: &str) -> Rule {
-          Rule::new(name, Condition::AppTrouble, RuleHosts::Every, Vec::new(), None)
-        }
-
-        /// The setup in the file, as the next start of the agent finds it. It opens a copy, since `Watcher::open` deletes
-        /// what a watcher that runs is about to save.
-        fn saved(folder: &tempfile::TempDir) -> Setup {
-          let copy = tempfile::tempdir().unwrap();
-          let name = "watcher.json";
-          std::fs::copy(folder.path().join(name), copy.path().join(name)).unwrap();
-          let watcher = Watcher::open(StateFile::new(copy.path()), Now::default()).unwrap();
-          watcher.setup().clone()
-        }
-
-        /// One change of each kind to a setup with an item 1 in each list, and what is left of it afterwards.
-        fn each_change() -> Vec<Instruction> {
-          let host = |name| WatchedHost::new(name, "127.0.0.1:9", HostSource::Agent);
-          let place = |name| {
-            let service = Service::Webhook {
-              address: Some(Secret::new("http://127.0.0.1:9/")),
-              header: None,
-            };
-            Destination::new(name, service)
-          };
-          let outside = |port| Outside {
-            address: Secret::new(format!("http://127.0.0.1:{port}/")),
-          };
-          fn edits<T>(id: ItemId, value: T, wrap: fn(ItemEdit<T>) -> Edit) -> [Instruction; 2] {
-            let replace = ItemEdit::Replace {
-              id,
-              value,
-              version: 1,
-            };
-            let remove = ItemEdit::Remove {
-              id,
-              rules: Vec::new(),
-              version: 2,
-            };
-            [replace, remove].map(|edit| Instruction::Edit(wrap(edit)))
-          }
-          let mut all = vec![
-            Instruction::Edit(Edit::Host(ItemEdit::Add(host("new")))),
-            Instruction::Edit(Edit::Destination(ItemEdit::Add(place("new")))),
-            Instruction::Edit(Edit::Rule(ItemEdit::Add(rule("new")))),
-          ];
-          all.extend(edits(id(1), host("other"), Edit::Host));
-          all.extend(edits(id(2), place("other"), Edit::Destination));
-          all.extend(edits(id(3), rule("other"), Edit::Rule));
-          all.extend(edits(id(4), outside(8), Edit::Outside));
-          all.extend([
-            Instruction::Edit(Edit::Outside(ItemEdit::Add(outside(9)))),
-            Instruction::DismissLost(id(2)),
-            Instruction::DismissOldPlace(id(9)),
-          ]);
-          all
-        }
-
-        fn small_setup() -> Setup {
-          let service = Service::Webhook {
-            address: Some(Secret::new("http://127.0.0.1:9/")),
-            header: None,
-          };
-          let host = WatchedHost::new("one", "127.0.0.1:9", HostSource::Agent);
-          let outside = Outside {
-            address: Secret::new("http://127.0.0.1:9/"),
-          };
-          Setup {
-            destinations: vec![Item::new(id(2), Destination::new("one", service))],
-            hosts: vec![Item::new(id(1), host)],
-            outside: Some(Item::new(id(4), outside)),
-            rules: vec![Item::new(id(3), rule("one"))],
-          }
-        }
-
-        #[tokio::test]
-        async fn it_takes_each_change_from_an_approved_mako_only() {
-          let folder = file(&small_setup(), &[]);
-          let running = Running::start(StateFile::new(folder.path()), updater()).unwrap();
-          let agent = Agent::start_with_job(Job::On(running.handle()));
-          let (mut stranger, _) = prove_to(&agent, &Key::random().unwrap(), false).await;
-          for instruction in each_change() {
-            let outcome = ask(&mut stranger, change(instruction), 1).await;
-            assert_eq!(outcome, Outcome::Refused(Refused::NotApproved));
-          }
-          assert_eq!(saved(&folder), small_setup());
-          let (mut other, _) = prove_to(&agent, &approve(&agent).0, false).await;
-          assert_eq!(ask(&mut other, FOLLOW, 1).await, Outcome::Done);
-          let (mut mako, _) = prove_to(&agent, &approve(&agent).0, false).await;
-          for instruction in each_change() {
-            let is_edit = matches!(instruction, Instruction::Edit(_));
-            let before = saved(&folder);
-            let outcome = ask(&mut mako, change(instruction), 1).await;
-            assert!(
-              matches!(
-                outcome,
-                Outcome::Changed {
-                  result: ChangeResult::Saved(_)
-                }
-              ),
-              "{outcome:?}"
-            );
-            // It is on the disk when the answer comes.
-            assert_eq!(saved(&folder) != before, is_edit);
-          }
-          let after = saved(&folder);
-          assert_eq!(
-            (after.hosts.len(), after.destinations.len(), after.rules.len()),
-            (1, 1, 1)
-          );
-          assert_eq!(after.rules[0].value().name(), "new");
-          let mut joiner = Joiner::default();
-          loop {
-            let (report, _) = hear_report(&mut other, &mut joiner).await;
-            if matches!(report, WatcherReport::Watching(watching) if watching.setup == after.shown()) {
-              break;
-            }
-          }
-          running.stop().await;
-        }
-
-        #[tokio::test]
-        async fn it_takes_no_change_when_the_watcher_does_not_run() {
-          let folder = file(&small_setup(), &[]);
-          let damaged = tempfile::tempdir().unwrap();
-          StateFile::new(damaged.path()).write(b"{").unwrap();
-          let running = Running::start(StateFile::new(damaged.path()), updater()).unwrap();
-          for job in [
-            Job::NoFolder,
-            Job::Off(StateFile::new(folder.path())),
-            Job::On(running.handle()),
-          ] {
-            let agent = Agent::start_with_job(job);
-            let (mut socket, _) = prove_to(&agent, &approve(&agent).0, false).await;
-            for instruction in each_change() {
-              let outcome = ask(&mut socket, change(instruction), 1).await;
-              let expected = Outcome::Changed {
-                result: ChangeResult::NotRunning,
-              };
-              assert_eq!(outcome, expected);
-            }
-          }
-          assert_eq!(saved(&folder), small_setup());
-        }
-
-        #[tokio::test]
-        async fn it_takes_a_long_message_from_an_approved_mako_only() {
-          let folder = file(&small_setup(), &[]);
-          let running = Running::start(StateFile::new(folder.path()), updater()).unwrap();
-          let agent = Agent::start_with_job(Job::On(running.handle()));
-          let long = |length: usize| change(Instruction::Edit(Edit::Rule(ItemEdit::Add(rule(&"x".repeat(length))))));
-          let (mut mako, _) = prove_to(&agent, &approve(&agent).0, true).await;
-          // The watcher reads it, and finds the name too long.
-          let outcome = ask(&mut mako, long(64 * 1024 - 200), 1).await;
-          assert!(
-            matches!(
-              outcome,
-              Outcome::Changed {
-                result: ChangeResult::Refused(EditRefusal::Check(_))
-              }
-            ),
-            "{outcome:?}"
-          );
-          let (stranger, _) = prove_to(&agent, &Key::random().unwrap(), false).await;
-          let (second, _) = prove_to(&agent, &approve(&agent).0, false).await;
-          for (mut socket, length) in [(stranger, 5000), (second, 70 * 1024)] {
-            let request = Request::Protected {
-              request: long(length),
-              ticket: 1,
-            };
-            // The agent may end the connection before all of it is out.
-            let _ = socket
-              .send(Message::text(serde_json::to_string(&request).unwrap()))
-              .await;
-            // The connection ends, with a goodbye or without one.
-            while let Ok(Some(Ok(message))) = timeout(PATIENCE, socket.next()).await {
-              assert!(!message.is_text(), "{message}");
-            }
-          }
-          hear_snapshot(&mut mako).await;
-          running.stop().await;
-        }
-
-        #[tokio::test]
-        async fn it_repeats_no_secret_of_a_change() {
-          // This one calls nobody, since the watcher refuses each change.
-          let folder = file(&small_setup(), &[]);
-          let running = Running::start(StateFile::new(folder.path()), updater()).unwrap();
-          let agent = Agent::start_with_job(Job::On(running.handle()));
-          let (mut mako, _) = prove_to(&agent, &approve(&agent).0, false).await;
-          let marked = leaks::setup();
-          let mut requests = Vec::new();
-          let protected = |instruction: serde_json::Value| {
-            json!({
-              "type": "protected",
-              "request": {
-                "type": "change",
-                "change": "0".repeat(32),
-                "instruction": { "edit": instruction },
-                "protocol": 1,
-              },
-              "ticket": 1,
-            })
-          };
-          for destination in &marked.destinations {
-            // The name is taken, the item is gone, somebody changed it, and it cannot be read at all.
-            let taken = Destination::new("one", destination.value().service().clone());
-            requests.push(json!({ "destination": { "add": taken } }));
-            for (id, version) in [(id(99), 1), (id(2), 7)] {
-              let edit = json!({ "id": id, "value": taken, "version": version });
-              requests.push(json!({ "destination": { "replace": edit } }));
-            }
-            requests.push(json!({ "destination": { "replace": { "value": taken } } }));
-          }
-          let outside = marked.outside.as_ref().unwrap().value();
-          requests.push(json!({ "outside": { "add": outside } }));
-          requests.push(json!({ "outside": outside }));
-          for host in &marked.hosts {
-            let host = WatchedHost::new("one", host.value().address(), host.value().source().clone());
-            requests.push(json!({ "host": { "add": host } }));
-            requests.push(json!({ "host": { "add": [host] } }));
-          }
-          for request in requests {
-            say(&mut mako, &protected(request).to_string()).await;
-            let answer: serde_json::Value = hear(&mut mako).await.unwrap();
-            let kind = answer["outcome"]["type"].as_str().unwrap();
-            assert!(["changed", "refused"].contains(&kind), "{answer}");
-            assert!(answer["outcome"]["result"]["saved"].is_null(), "{answer}");
-            assert_eq!(leaks::find(answer.to_string().as_bytes()), BTreeSet::new());
-          }
-          assert_eq!(saved(&folder), small_setup());
-          running.stop().await;
-        }
-
-        #[tokio::test]
-        async fn it_knows_what_became_of_a_change_whose_answer_got_lost() {
-          for restarts in [false, true] {
-            let folder = file(&small_setup(), &[]);
-            let start = || Running::start(StateFile::new(folder.path()), updater()).unwrap();
-            let mut running = start();
-            let mut agent = Agent::start_with_job(Job::On(running.handle()));
-            let mut key = approve(&agent).0;
-            let instruction = Instruction::Edit(Edit::Rule(ItemEdit::Add(rule("new"))));
-            let request = change(instruction);
-            let Protected::Change {
-              change, ..
-            } = &request
-            else {
-              unreachable!("it is a change");
-            };
-            let question = Protected::AskChange {
-              change: *change,
-              protocol: WATCHER_PROTOCOL,
-            };
-            // The connection breaks before the change arrives, and then between the save and the answer.
-            for arrives in [false, true] {
-              let (mut socket, _) = prove_to(&agent, &key, false).await;
-              if arrives {
-                let request = Request::Protected {
-                  request: request.clone(),
-                  ticket: 1,
-                };
-                tell(&mut socket, &request).await;
-                while saved(&folder).rules.len() < 2 {
-                  tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-              }
-              drop(socket);
-              if restarts {
-                running.stop().await;
-                running = start();
-                agent = Agent::start_with_job(Job::On(running.handle()));
-                key = approve(&agent).0;
-              }
-              let (mut stranger, _) = prove_to(&agent, &Key::random().unwrap(), false).await;
-              let refused = Outcome::Refused(Refused::NotApproved);
-              assert_eq!(ask(&mut stranger, question.clone(), 1).await, refused);
-              let (mut socket, _) = prove_to(&agent, &key, false).await;
-              let fate = ask(&mut socket, question.clone(), 1).await;
-              if arrives {
-                let Outcome::Fate {
-                  fate:
-                    Fate::Saved {
-                      has_moved_on: false,
-                      saved: known,
-                    },
-                } = fate
-                else {
-                  panic!("{fate:?}");
-                };
-                let expected = Outcome::Changed {
-                  result: ChangeResult::Saved(known),
-                };
-                assert_eq!(ask(&mut socket, request.clone(), 2).await, expected);
-                assert_eq!(saved(&folder).rules.len(), 2);
-              } else {
-                let expected = Outcome::Fate {
-                  fate: Fate::NotKnown {
-                    changes: 0,
-                  },
-                };
-                assert_eq!(fate, expected);
-              }
-            }
-            running.stop().await;
-          }
-        }
-
-        #[tokio::test]
-        async fn it_loses_no_change_of_two_makos() {
-          let mut setup = small_setup();
-          setup.rules.push(Item::new(id(5), rule("two")));
-          let folder = file(&setup, &[]);
-          let running = Running::start(StateFile::new(folder.path()), updater()).unwrap();
-          let agent = Agent::start_with_job(Job::On(running.handle()));
-          let (mut one, _) = prove_to(&agent, &approve(&agent).0, false).await;
-          let (mut two, _) = prove_to(&agent, &approve(&agent).0, false).await;
-          let replace = |number, name: &str, version| {
-            change(Instruction::Edit(Edit::Rule(ItemEdit::Replace {
-              id: id(number),
-              value: rule(name),
-              version,
-            })))
-          };
-          // Both change the same rule.
-          let (first, second) = tokio::join!(
-            ask(&mut one, replace(3, "by one", 1), 1),
-            ask(&mut two, replace(3, "by two", 1), 2)
-          );
-          let now = saved(&folder).rules[0].clone();
-          let refused = Outcome::Changed {
-            result: ChangeResult::Refused(EditRefusal::Moved(Some(ShownItem::Rule(now.clone())))),
-          };
-          let done = Outcome::Changed {
-            result: ChangeResult::Saved(Saved {
-              item: id(3),
-              version: Some(2),
-            }),
-          };
-          let (winner, loser) = if now.value().name() == "by one" {
-            (first, second)
-          } else {
-            (second, first)
-          };
-          assert_eq!((winner, loser), (done, refused));
-          // Both change a rule of their own.
-          tokio::join!(
-            ask(&mut one, replace(3, "three", 2), 3),
-            ask(&mut two, replace(5, "five", 1), 4)
-          );
-          running.stop().await;
-          let names: Vec<_> = saved(&folder)
-            .rules
-            .iter()
-            .map(|rule| rule.value().name().clone())
-            .collect();
-          assert_eq!(names, ["three", "five"]);
-        }
-
-        #[tokio::test]
-        async fn it_answers_each_other_version_with_its_own() {
-          let (_, agent) = told(report(&leaks::setup(), &[]));
-          let (key, _) = approve(&agent);
-          let (mut socket, _) = prove_to(&agent, &key, false).await;
-          let newer = json!({ "type": "watcher", "follows": false, "protocol": 2, "moon": "full" });
-          let older = json!({ "type": "watcher", "follows": false, "protocol": 0 });
-          let condition = json!({ "tide": { "limit": 3 } });
-          let rule = json!({ "name": "Tide", "condition": condition, "hosts": "every", "destinations": [] });
-          let instruction = json!({ "edit": { "rule": { "add": rule } } });
-          let change = |protocol: u32| {
-            json!({
-              "type": "change",
-              "change": "0".repeat(32),
-              "instruction": instruction,
-              "protocol": protocol,
-            })
-          };
-          let other = Outcome::OtherWatcherProtocol {
-            protocol: 1,
-          };
-          let unknown = Outcome::Refused(Refused::UnknownRequest);
-          for (request, expected) in [
-            (newer, &other),
-            (older, &other),
-            (change(2), &other),
-            // It says that both speak the same, and they do not.
-            (change(1), &unknown),
-            (json!({ "type": "tide" }), &unknown),
-          ] {
-            let request = json!({ "type": "protected", "request": request, "ticket": 5 });
-            say(&mut socket, &request.to_string()).await;
-            let answer: Response = hear(&mut socket).await.unwrap();
-            assert!(
-              matches!(&answer, Response::Outcome { outcome, ticket: 5 } if outcome == expected),
-              "{request}: {answer:?}"
-            );
-          }
-        }
-
-        #[tokio::test]
-        async fn it_lets_a_second_request_take_the_place_of_the_first() {
-          let (reports, agent) = told(WatcherReport::NoFolder);
-          let (key, _) = approve(&agent);
-          let (mut socket, _) = prove_to(&agent, &key, true).await;
-          let mut joiner = Joiner::default();
-          for (request, ticket) in [(FOLLOW, 1), (FOLLOW, 2), (LOOK, 3)] {
-            assert_eq!(ask(&mut socket, request, ticket).await, Outcome::Done);
-            assert_eq!(hear_report(&mut socket, &mut joiner).await.0, WatcherReport::NoFolder);
-            if ticket == 2 {
-              // One report comes for each change, and not one for each request.
-              for report in [WatcherReport::Stopped, WatcherReport::NoFolder] {
-                reports.send_replace(Arc::new(report.clone()));
-                assert_eq!(hear_report(&mut socket, &mut joiner).await.0, report);
-              }
-            }
-          }
-          reports.send_replace(Arc::new(WatcherReport::Stopped));
-          // A report would come within a second, and so does each reading.
-          let mut readings = 0;
-          while readings < 4 {
-            match hear(&mut socket).await.unwrap() {
-              Response::Snapshot {
-                ..
-              } => readings += 1,
-              Response::Watcher {
-                piece,
-              } => panic!("{piece:?}"),
-              _ => {}
-            }
-          }
-        }
-
-        #[tokio::test]
-        async fn it_says_nothing_to_others_whether_the_job_is_on() {
-          let folder = file(&leaks::setup(), &[]);
-          let empty = tempfile::tempdir().unwrap();
-          let (_, on) = told(report(&leaks::setup(), &[]));
-          let mut said = Vec::new();
-          for agent in [
-            on,
-            Agent::start_with_job(Job::NoFolder),
-            Agent::start_with_job(Job::Off(StateFile::new(folder.path()))),
-            Agent::start_with_job(Job::Off(StateFile::new(empty.path()))),
-          ] {
-            // Nothing in the greeting or in the stats tells it either.
-            let mut socket = agent.dial().await;
-            say(&mut socket, r#"{"type":"hello"}"#).await;
-            let mut welcome: serde_json::Value = hear(&mut socket).await.unwrap();
-            welcome["now"] = json!(0);
-            say(&mut socket, r#"{"type":"stream","since":null,"updates":true}"#).await;
-            let mut kinds = BTreeSet::new();
-            let reading = loop {
-              let message: serde_json::Value = hear(&mut socket).await.unwrap();
-              kinds.insert(message["type"].to_string());
-              if message["type"] == "snapshot" {
-                break message;
-              }
-            };
-            let fields: Vec<_> = reading["snapshot"].as_object().unwrap().keys().cloned().collect();
-            let before = ask(&mut socket, LOOK, 1).await;
-            let (mut stranger, _) = prove_to(&agent, &Key::random().unwrap(), false).await;
-            let after = ask(&mut stranger, FOLLOW, 1).await;
-            assert_eq!(before, Outcome::Refused(Refused::NoProof));
-            assert_eq!(after, Outcome::Refused(Refused::NotApproved));
-            said.push((welcome, kinds, fields));
-          }
-          assert!(said.iter().all(|one| *one == said[0]), "{said:#?}");
-        }
-
-        #[tokio::test]
-        async fn it_says_why_there_is_nothing_to_show() {
-          let folder = file(&leaks::setup(), &[]);
-          let empty = tempfile::tempdir().unwrap();
-          let damaged = tempfile::tempdir().unwrap();
-          StateFile::new(damaged.path()).write(b"{").unwrap();
-          let running = Running::start(StateFile::new(damaged.path()), updater()).unwrap();
-          let off = |folder: &tempfile::TempDir| Job::Off(StateFile::new(folder.path()));
-          for (job, expected) in [
-            (Job::NoFolder, WatcherReport::NoFolder),
-            (
-              off(&folder),
-              WatcherReport::Off {
-                has_setup: true,
-              },
-            ),
-            (
-              off(&empty),
-              WatcherReport::Off {
-                has_setup: false,
-              },
-            ),
-            (Job::On(running.handle()), WatcherReport::CannotRead(Unusable::Damaged)),
-          ] {
-            let agent = Agent::start_with_job(job);
-            let (key, _) = approve(&agent);
-            let (mut socket, _) = prove_to(&agent, &key, false).await;
-            for protected in [LOOK, FOLLOW] {
-              assert_eq!(ask(&mut socket, protected, 1).await, Outcome::Done);
-              assert_eq!(hear_report(&mut socket, &mut Joiner::default()).await.0, expected);
-            }
-          }
-        }
-
-        #[tokio::test]
-        async fn it_shows_an_approved_mako_the_setup_without_its_secrets() {
-          let (_, agent) = told(report(&leaks::setup(), &[]));
-          let (key, _) = approve(&agent);
-          let (mut socket, _) = prove_to(&agent, &key, false).await;
-          assert_eq!(ask(&mut socket, LOOK, 1).await, Outcome::Done);
-          let (report, _) = hear_report(&mut socket, &mut Joiner::default()).await;
-          let WatcherReport::Watching(watching) = &report else {
-            panic!("{report:?}");
-          };
-          assert_eq!(watching.setup, leaks::setup().shown());
-          assert_eq!((watching.hosts.len(), watching.destinations.len()), (3, 4));
-          let shown = leaks::find(&serde_json::to_vec(&report).unwrap());
-          // The address of a host as it is, and of the others the host alone.
-          let may_show = BTreeSet::from([
-            Place::AgentAddress,
-            Place::KeyOwner,
-            Place::OutsideAddress,
-            Place::SentryAddress,
-            Place::SshAddress,
-            Place::SshUser,
-            Place::TrueNasAddress,
-            Place::WebhookAddress,
-          ]);
-          assert!(shown.is_subset(&may_show), "{shown:?}");
-        }
-
-        #[tokio::test]
-        async fn it_gives_the_newest_state_and_goes_on_with_the_stats() {
-          let watching = |now| {
-            let WatcherReport::Watching(mut watching) = report(&leaks::setup(), &[]) else {
-              unreachable!("it runs");
-            };
-            watching.now = now;
-            WatcherReport::Watching(watching)
-          };
-          let (last, (reports, agent)) = (watching(300), told(watching(0)));
-          let (key, _) = approve(&agent);
-          let (mut socket, _) = prove_to(&agent, &key, true).await;
-          assert_eq!(ask(&mut socket, FOLLOW, 1).await, Outcome::Done);
-          let changes = tokio::spawn(async move {
-            for now in 1..=300 {
-              reports.send_replace(Arc::new(watching(now)));
-              tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-          });
-          let (mut count, mut readings) = (0, 0);
-          let mut joiner = Joiner::default();
-          loop {
-            let (report, before) = hear_report(&mut socket, &mut joiner).await;
-            count += 1;
-            readings += before;
-            if report == last {
-              break;
-            }
-          }
-          changes.await.unwrap();
-          assert!((3..=12).contains(&count), "{count} reports");
-          assert!(readings >= 2, "{readings} readings");
-        }
-
-        #[tokio::test]
-        async fn it_sends_a_large_setup_whole() {
-          let mut setup = leaks::setup();
-          let service = setup.destinations[0].value().service().clone();
-          setup.hosts = (1000..1200)
-            .map(|number| {
-              let host = WatchedHost::new(&format!("host-{number}"), "192.0.2.1", HostSource::Agent);
-              Item::new(id(number), host)
-            })
-            .collect();
-          setup.rules = (2000..2100)
-            .map(|number| {
-              let name = format!("rule-{number}");
-              let rule = Rule::new(&name, Condition::AppTrouble, RuleHosts::Every, Vec::new(), None);
-              Item::new(id(number), rule)
-            })
-            .collect();
-          setup.destinations = (3000..3020)
-            .map(|number| {
-              let destination = Destination::new(&format!("place-{number}"), service.clone());
-              Item::new(id(number), destination)
-            })
-            .collect();
-          let alerts: Vec<_> = (0..5000)
-            .map(|number| Alert {
-              host: id(1000 + number % 200),
-              host_name: "häuschen".into(),
-              id: format!("{number:032x}").try_into().unwrap(),
-              rule: id(2000 + number / 200),
-              rule_name: "rule".into(),
-              started: number as i64,
-              trouble: Trouble::AppCrashed {
-                app: "größe".into(),
-              },
-            })
-            .collect();
-          let (_, agent) = told(report(&setup, &alerts));
-          let (key, _) = approve(&agent);
-          let (mut socket, _) = prove_to(&agent, &key, true).await;
-          assert_eq!(ask(&mut socket, FOLLOW, 1).await, Outcome::Done);
-          let (report, _) = hear_report(&mut socket, &mut Joiner::default()).await;
-          let WatcherReport::Watching(watching) = report else {
-            panic!("{report:?}");
-          };
-          assert_eq!(watching.setup, setup.shown());
-          assert_eq!((watching.hosts.len(), watching.all_alerts), (200, 5000));
-          let started: Vec<_> = watching.alerts.iter().map(|alert| alert.started).collect();
-          assert_eq!(started, (4000..5000).rev().collect::<Vec<_>>());
-        }
-
-        #[tokio::test]
-        async fn it_stops_in_the_middle_of_a_report_when_the_approval_goes() {
-          let WatcherReport::Watching(mut watching) = report(&leaks::setup(), &[]) else {
-            unreachable!("it runs");
-          };
-          // Far more than the system keeps for a reader that does not read.
-          watching.alerts = (0..Watching::ALERTS as i64)
-            .map(|number| Alert {
-              host: id(1),
-              host_name: "x".repeat(14_000),
-              id: "0".repeat(32).try_into().unwrap(),
-              rule: id(1),
-              rule_name: String::new(),
-              started: number,
-              trouble: Trouble::AppCrashed {
-                app: String::new(),
-              },
-            })
-            .collect();
-          let whole = Piece::cut(1, &WatcherReport::Watching(watching.clone())).count();
-          let (reports, agent) = told(WatcherReport::Watching(watching));
-          let (key, approval) = approve(&agent);
-          let (mut slow, _) = prove_to(&agent, &key, false).await;
-          let (mut other, _) = prove_to(&agent, &approve(&agent).0, false).await;
-          let request = Request::Protected {
-            request: FOLLOW,
-            ticket: 1,
-          };
-          tell(&mut slow, &request).await;
-          // It reads nothing, and the agent cannot send more. That holds up no other Mako.
-          assert_eq!(ask(&mut other, FOLLOW, 1).await, Outcome::Done);
-          hear_report(&mut other, &mut Joiner::default()).await;
-          agent.approvals.take_back(approval).unwrap();
-          reports.send_replace(Arc::new(WatcherReport::Stopped));
-          assert_eq!(
-            hear_report(&mut other, &mut Joiner::default()).await.0,
-            WatcherReport::Stopped
-          );
-          let mut pieces = 0;
-          loop {
-            match hear(&mut slow).await.unwrap() {
-              Response::Approval(standing) => {
-                assert_eq!(standing, Standing::NotApproved);
-                break;
-              }
-              Response::Watcher {
-                ..
-              } => pieces += 1,
-              _ => {}
-            }
-          }
-          assert!(pieces < whole, "all {whole} pieces came");
-          assert_eq!(ask(&mut slow, LOOK, 2).await, Outcome::Refused(Refused::NotApproved));
-        }
-
-        #[tokio::test]
-        async fn it_tells_two_makos_of_what_happens_at_a_host() {
-          let mut setup = Setup::default();
-          let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
-          let host = WatchedHost::new("box", &gone.local_addr().unwrap().to_string(), HostSource::Agent);
-          setup.hosts = vec![Item::new(id(1), host)];
-          let folder = file(&setup, &[]);
-          let running = Running::start(StateFile::new(folder.path()), updater()).unwrap();
-          let agent = Agent::start_with_job(Job::On(running.handle()));
-          let mut makos = Vec::new();
-          for _ in 0..2 {
-            let (mut socket, _) = prove_to(&agent, &approve(&agent).0, false).await;
-            assert_eq!(ask(&mut socket, FOLLOW, 1).await, Outcome::Done);
-            let mut joiner = Joiner::default();
-            let (first, _) = hear_report(&mut socket, &mut joiner).await;
-            assert_eq!(contact(&first), Contact::Waiting);
-            makos.push((socket, joiner));
-          }
-          // The host takes a connection and says nothing. Now it is gone.
-          drop(gone);
-          for (socket, joiner) in &mut makos {
-            while contact(&hear_report(socket, joiner).await.0) != Contact::NoAnswer {}
-          }
-          running.stop().await;
-        }
       }
 
       #[tokio::test]

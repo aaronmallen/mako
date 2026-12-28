@@ -12,12 +12,10 @@ chrono = { features = ["clock"], workspace = true }
 clap = { features = ["derive", "env"], workspace = true }
 dir_spec.workspace = true
 futures-util = { features = ["sink"], workspace = true }
-log.workspace = true
 mako-collector.workspace = true
 mako-files.workspace = true
 mako-model.workspace = true
 mako-updater.workspace = true
-mako-watcher.workspace = true
 rcgen.workspace = true
 ring.workspace = true
 rustls = { features = ["ring", "std", "tls12"], workspace = true }

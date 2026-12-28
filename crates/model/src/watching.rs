@@ -4,14 +4,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Alert, Bytes, Edit, EditRefusal, HostHealth, ItemId, ServiceKind, ShownSetup};
 
-/// The number of the part of the protocol about the watcher. It goes up with each change that the other side has to know
-/// about, such as a new condition of a rule.
-pub const WATCHER_PROTOCOL: u32 = 1;
-/// How many characters one `Response::Watcher` holds at most.
-const PIECE: usize = 48 * 1024;
-/// How long a report can be. The longest one of a real watcher is far below that.
-const LONGEST: usize = 16 * 1024 * 1024;
-
 /// Why a call to a service did not work. It holds no part of the call and none of the answer but its number.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, thiserror::Error)]
 #[serde(rename_all = "snake_case")]
@@ -124,32 +116,6 @@ pub enum Instruction {
   Edit(Edit),
 }
 
-/// Puts a report together from the pieces in which it comes. It never gives a part for the whole.
-#[derive(Clone, Debug, Default)]
-pub struct Joiner {
-  number: u64,
-  text: String,
-}
-
-impl Joiner {
-  /// Takes the next piece, and gives the report once it is whole. A piece of another report starts from nothing.
-  pub fn add(&mut self, piece: Piece) -> Option<Result<WatcherReport, serde_json::Error>> {
-    if piece.number != self.number || piece.start == 0 {
-      self.text.clear();
-      self.number = piece.number;
-    }
-    if piece.start != self.text.len() || piece.start + piece.text.len() > LONGEST {
-      // A piece is missing, or this is no report, so it never gets whole.
-      self.text = String::new();
-      self.number = 0;
-      return None;
-    }
-    self.text.push_str(&piece.text);
-    let is_whole = piece.is_last;
-    is_whole.then(|| serde_json::from_str(&std::mem::take(&mut self.text)))
-  }
-}
-
 /// The messages that never arrived at a destination, until the user dismisses them.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Lost {
@@ -171,37 +137,6 @@ pub struct OldPlace {
   pub to_end: usize,
   /// When the watcher gives up. It is nothing once that is over.
   pub until: Option<i64>,
-}
-
-/// A piece of a report, which can be too long for one message.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct Piece {
-  pub is_last: bool,
-  /// It is the same for each piece of one report, never zero, and higher for each later report on a connection.
-  pub number: u64,
-  /// How many bytes came before it.
-  pub start: usize,
-  pub text: String,
-}
-
-impl Piece {
-  /// Cuts a report into pieces. `number` must not be zero.
-  pub fn cut(number: u64, report: &WatcherReport) -> impl Iterator<Item = Self> + use<> {
-    let text = serde_json::to_string(report).expect("a report can be JSON");
-    let mut start = 0;
-    std::iter::from_fn(move || {
-      let rest = text.get(start..).filter(|rest| !rest.is_empty())?;
-      let end = start + rest.floor_char_boundary(PIECE);
-      let piece = Self {
-        is_last: end == text.len(),
-        number,
-        start,
-        text: text[start..end].to_owned(),
-      };
-      start = end;
-      Some(piece)
-    })
-  }
 }
 
 /// One call to the outside address.
@@ -339,73 +274,6 @@ pub type WatcherId = Bytes<16>;
 #[cfg(test)]
 mod tests {
   use super::*;
-
-  /// A report with so many alerts, each with a name of more than one byte for each letter.
-  fn report(alerts: usize) -> WatcherReport {
-    let id = |number: usize| format!("{number:032x}").try_into().unwrap();
-    let item: ItemId = "0000000000000001".to_owned().try_into().unwrap();
-    let alert = |number| Alert {
-      host: item,
-      host_name: "häuschen".into(),
-      id: id(number),
-      rule: item,
-      rule_name: "Überall".into(),
-      started: 1,
-      trouble: crate::Trouble::AppCrashed {
-        app: "größe".into(),
-      },
-    };
-    WatcherReport::Watching(Box::new(Watching {
-      alerts: (0..alerts).map(alert).collect(),
-      all_alerts: alerts,
-      can_write: true,
-      changes: 0,
-      destinations: Vec::new(),
-      hosts: Vec::new(),
-      id: id(1),
-      now: 5,
-      old_places: Vec::new(),
-      pings: Pings::default(),
-      setup: ShownSetup::default(),
-    }))
-  }
-
-  mod joiner {
-    use super::*;
-
-    mod add {
-      use pretty_assertions::assert_eq;
-
-      use super::*;
-
-      #[test]
-      fn it_gives_a_report_only_when_it_is_whole() {
-        let (long, short) = (report(1000), report(1));
-        let pieces: Vec<_> = Piece::cut(1, &long).collect();
-        assert!(pieces.len() > 3 && pieces.iter().all(|piece| piece.text.len() <= PIECE));
-        let mut joiner = Joiner::default();
-        let (last, first) = pieces.split_last().unwrap();
-        for piece in first {
-          assert!(joiner.add(piece.clone()).is_none());
-        }
-        assert_eq!(joiner.add(last.clone()).unwrap().unwrap(), long);
-        // The next report starts before this one is whole.
-        assert!(joiner.add(first[0].clone()).is_none());
-        let mut next = Piece::cut(2, &short);
-        assert_eq!(joiner.add(next.next().unwrap()).unwrap().unwrap(), short);
-        assert!(next.next().is_none());
-      }
-
-      #[test]
-      fn it_gives_nothing_when_a_piece_is_missing() {
-        let mut joiner = Joiner::default();
-        let pieces = Piece::cut(1, &report(1000)).enumerate();
-        for (_, piece) in pieces.filter(|(at, _)| *at != 1) {
-          assert!(joiner.add(piece).is_none());
-        }
-      }
-    }
-  }
 
   mod pings {
     use super::*;

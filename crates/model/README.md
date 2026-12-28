@@ -11,8 +11,7 @@ those types live in one place. This crate depends on no other Mako crate, so eac
 
 - **`HostHealth`** is how a host is, as the watcher sees it, and what it `Reports`.
 - **`Edit`** is one change to one part of a `Setup`, and **`EditRefusal`** says why the watcher did not do it.
-- **`WatcherReport`** is what an approved Mako hears of the job of watcher. It can be too long for one message, so it
-  comes in `Piece`s, and a `Joiner` puts them together. **`Instruction`** is a change that such a Mako asks for.
+- **`WatcherReport`** is what Mako hears of its watcher, and **`Instruction`** is a change that Mako asks for.
 - **`Setup`** is all that the watcher keeps about what to do: hosts, rules, destinations and the outside address, which
   the watcher calls to say that it is alive. **`ShownSetup`** is what a Mako gets to see of it, and has no place for a
   secret. Mako and the watcher check both with the same code, and a **`CheckError`** names the field that is wrong.

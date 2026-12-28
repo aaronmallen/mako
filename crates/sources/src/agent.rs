@@ -205,11 +205,8 @@ pub async fn run(
         outcome,
         ticket,
       } => session.answer(ticket, outcome),
-      // This connection asks for neither.
-      Response::Asking(_)
-      | Response::Watcher {
-        ..
-      } => {}
+      // This connection does not ask for approval.
+      Response::Asking(_) => {}
       Response::Refused
       | Response::Welcome {
         ..
@@ -621,8 +618,7 @@ pub mod stand_in {
           }
         }))
       }
-      // This agent has no watcher.
-      (Reaction::Act, _) => Some(Outcome::Refused(Refused::UnknownRequest)),
+      (Reaction::Act, Protected::Unknown) => Some(Outcome::Refused(Refused::UnknownRequest)),
     }
   }
 

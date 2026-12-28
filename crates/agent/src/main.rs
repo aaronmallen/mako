@@ -12,9 +12,7 @@ mod room;
 mod sampler;
 mod server;
 mod update;
-mod viewer;
 mod visitor;
-mod watch;
 
 use std::{
   net::{IpAddr, Ipv6Addr, SocketAddr},
@@ -30,10 +28,8 @@ use error::Error;
 use identity::Identity;
 use mako_model::UpdateOrders;
 use mako_updater::Updater;
-use mako_watcher::StateFile;
 use requests::Requests;
 use update::Orders;
-use watch::Job;
 
 const APPROVALS_HELP: &str = "\
 List the Makos that this agent approved, with the ID that revoke takes.
@@ -86,10 +82,6 @@ struct Cli {
   /// The folder that holds the certificate, the last seven days of readings and the change log
   #[arg(env = "MAKO_AGENT_STATE", global = true, long, value_name = "FOLDER")]
   state: Option<PathBuf>,
-  /// Watch other hosts and send alerts about them, also while Mako is closed; you set it up in Mako
-  // `run` has it too, with its environment.
-  #[arg(long)]
-  watch: bool,
 }
 
 #[derive(Subcommand)]
@@ -137,9 +129,6 @@ struct Run {
   /// Refuse the order to update that Mako can send; without this, anyone who can reach the port can send it
   #[arg(env = "MAKO_AGENT_NO_UPDATE", long)]
   no_update: bool,
-  /// Watch other hosts and send alerts about them, also while Mako is closed; you set it up in Mako
-  #[arg(env = "MAKO_AGENT_WATCH", long)]
-  watch: bool,
 }
 
 fn every_address() -> SocketAddr {
@@ -198,9 +187,7 @@ async fn run(cli: Cli) -> Result<End, Error> {
       listen,
       no_inventory,
       no_update,
-      watch,
     }) => {
-      let watches = watch || cli.watch;
       let identity = Identity::load(&folder)?;
       let listener = server::bind(listen)?;
       eprintln!("mako-agent {} listens on {}", Updater::VERSION, listener.local_addr()?);
@@ -213,7 +200,6 @@ async fn run(cli: Cli) -> Result<End, Error> {
         },
         Err(refusal) => (Err(refusal), None),
       };
-      let is_held = hold.is_ok();
       let approvals = Approvals::open(hold);
       if let Some(refusal) = approvals.refusal() {
         eprintln!("mako-agent: offering no approval: {refusal}");
@@ -222,19 +208,6 @@ async fn run(cli: Cli) -> Result<End, Error> {
       if let Some(control) = control {
         tokio::spawn(control.serve(requests.clone()));
       }
-      let watcher = if watches && is_held {
-        Some(watch::start(&folder)?)
-      } else {
-        None
-      };
-      let job = match &watcher {
-        Some(watcher) => Job::On(watcher.handle()),
-        None if watches => {
-          eprintln!("mako-agent: watching no host and sending no alert, since this agent does not hold its folder");
-          Job::NoFolder
-        }
-        None => Job::Off(StateFile::new(&folder)),
-      };
       let samples = sampler::start(&folder)?;
       let looks = if no_inventory {
         looks::turn_off(&folder);
@@ -250,21 +223,17 @@ async fn run(cli: Cli) -> Result<End, Error> {
       });
       let updater = updater.filter(Updater::can_install);
       let update = update::watch(updater, &orders);
-      let end = server::serve(
+      server::serve(
         listener,
         &identity,
-        (&samples, looks.as_ref()),
+        &samples,
+        looks.as_ref(),
         &orders,
         &requests,
-        &job,
         update,
       )
-      .await;
-      // It has to be done with its file before the next version gets the folder.
-      if let Some(watcher) = watcher {
-        watcher.stop().await;
-      }
-      end.map(End::Restart)
+      .await
+      .map(End::Restart)
     }
     Command::Token => {
       eprintln!("only Mako 26.12.1 needs this token; a newer one asks for this host's address alone");

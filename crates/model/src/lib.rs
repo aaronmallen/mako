@@ -46,9 +46,8 @@ pub use target::{AddressError, SourceType, Target};
 pub use temperature::Temperature;
 pub use token::{Token, TokenError, fingerprint};
 pub use watching::{
-  CallFailure, ChangeId, ChangeResult, Delivery, DestinationHealth, Fate, Instruction, Joiner, Lost, OldPlace, Piece,
-  Ping, Pings, PlaceId, Saved, TestAnswer, TestResult, Unusable, WATCHER_PROTOCOL, WatchedHealth, WatcherId,
-  WatcherReport, Watching,
+  CallFailure, ChangeId, ChangeResult, Delivery, DestinationHealth, Fate, Instruction, Lost, OldPlace, Ping, Pings,
+  PlaceId, Saved, TestAnswer, TestResult, Unusable, WatchedHealth, WatcherId, WatcherReport, Watching,
 };
 
 pub const AGENT_PORT: u16 = 7332;

@@ -24,11 +24,6 @@ can fill the gap for the time it was closed. It also works on Windows, which Mak
 - **Installs a signed release when told to**, by Mako or by `mako-agent update`. `--no-update` refuses the order from
   Mako.
 
-- **Watches other hosts and sends alerts about them**, once somebody at this host turned that on with `--watch` or
-  `MAKO_AGENT_WATCH=true`. Mako cannot turn it on, and without it the agent calls nobody by itself. `mako-watcher` does
-  the work on a thread of its own, so a fault there does not stop the stats. Only the agent that holds the state folder
-  watches.
-
 ## The state folder
 
 The folder decides who the agent is and which Makos it trusts, so the agent offers approval only from a safe one. The
@@ -44,7 +39,6 @@ default is `mako-agent` in the user's folder for state, and `--state` or `MAKO_A
 | `history.jsonl`  | The last seven days of readings                              |
 | `identity.json`  | The certificate and its key, and the secret for Mako 26.12.1 |
 | `inventory.json` | The last look at this host, to compare the next one with     |
-| `watcher.json`   | The setup of the watcher, its keys, and what is still open   |
 
 `changes.jsonl` only grows, with one entry a line, and only its owner can read it. Each entry has a name that stays the
 same: one for the folder, which starts with `a`, and a number. The agent writes `inventory.json` first, with the new
@@ -70,12 +64,7 @@ mode of a file and not at an access list that somebody added with `chmod +a`.
 
 A Mako proves its key once for each connection, over TLS 1.3 alone. A proof holds for that connection and no other, so
 a program in between cannot pass it on. The agent then looks at its list again for each protected request, and tells
-the Mako when its approval ends. A Mako can give up its own approval, and it can see how the watcher at this host does.
-That report holds the setup with no secret in it. With `follows`, another report comes with each change.
-
-An approved Mako can also change the setup of the watcher. "Saved" comes once the change is on the disk, and it is in
-force from then on. The agent looks at its list right before the save, and again before the answer goes out. An answer
-never repeats a key. Such a message can be 64 KiB long. One from any other Mako ends the connection beyond 4 KiB.
+the Mako when its approval ends. So far there is one protected request: a Mako gives up its own approval.
 
 Every Mako, approved or not, still gets stats and can order an update.
 
@@ -141,9 +130,7 @@ since the agent could then not read its own file.
 | `room.rs`        | Which connections stay when there are too many             |
 | `server.rs`      | The connections                                            |
 | `update.rs`      | The order to update                                        |
-| `viewer.rs`      | What an approved Mako hears of the watcher                 |
 | `visitor.rs`     | Which Mako is connected, and what it may ask for           |
-| `watch.rs`       | The start of the watcher, and what it may write to the log |
 
 `tests/approval.rs` runs the built agent. `tests/install.rs` tests the script in `site/install` that people install the
 agent with.
