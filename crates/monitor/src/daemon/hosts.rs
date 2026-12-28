@@ -1,27 +1,44 @@
 //! The hosts of Mako as the watcher reads them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mako_config::{Host, Keyring, Settings, SourceType};
-use mako_model::{HostSource, Item, ItemId, Secret, WatchedHost};
+use mako_model::{HostSource, Item, ItemId, RuleHosts, Secret, WatchedHost};
 use mako_store::Store;
 
 /// The keys that the keyring gave last, so that a keyring that locks stops no host that runs.
+///
+/// The system can ask the user each time a key is read, so the watcher reads the key of a host only once a rule covers
+/// it, and then not again until the settings change.
 #[derive(Default)]
-pub struct Keys(HashMap<ItemId, Secret>);
+pub struct Keys {
+  kept: HashMap<ItemId, Secret>,
+  /// The hosts whose key it read since the settings changed.
+  read: HashSet<ItemId>,
+}
 
 impl Keys {
+  /// Reads each key again when a rule needs it. Mako changed the settings, and maybe a key with them.
+  pub fn forget_reads(&mut self) {
+    self.read.clear();
+  }
+
   /// The hosts of these settings that the watcher can read. It leaves out this computer, which has no address, and a
   /// TrueNAS host that Mako did not finish: one with no trusted certificate or no owner of its key. A host whose key the
-  /// keyring does not give has none, and waits for it.
+  /// keyring does not give has none, and waits for it. `rules` are the hosts that each rule covers.
   pub fn watched(
     &mut self,
     settings: &Settings,
     keyring: &dyn Keyring,
     store: &Store,
+    rules: &[RuleHosts],
   ) -> Result<Vec<Item<WatchedHost>>, mako_store::Error> {
     let mut watched = Vec::new();
     for host in settings.hosts() {
+      let is_covered = rules.iter().any(|hosts| match hosts {
+        RuleHosts::Every => true,
+        RuleHosts::Some(ids) => ids.contains(&host.id()),
+      });
       let source = match host.source() {
         SourceType::Agent => HostSource::Agent,
         SourceType::Local => continue,
@@ -35,7 +52,7 @@ impl Keys {
           };
           HostSource::TrueNas {
             certificate,
-            key: self.key(keyring, host),
+            key: self.key(keyring, host, is_covered),
             key_owner,
           }
         }
@@ -46,25 +63,29 @@ impl Keys {
         Err(error) => log::warn!("the watcher leaves out {}, since this is wrong: {error}", host.name()),
       }
     }
-    self.0.retain(|id, _| watched.iter().any(|host| host.id() == *id));
+    self.kept.retain(|id, _| watched.iter().any(|host| host.id() == *id));
     Ok(watched)
   }
 
-  /// The key of a host from the keyring, or the one it gave last while it does not answer.
-  fn key(&mut self, keyring: &dyn Keyring, host: &Host) -> Option<Secret> {
+  /// The key of a host from the keyring, or the one it gave last while it does not answer or no rule needs it.
+  fn key(&mut self, keyring: &dyn Keyring, host: &Host, is_covered: bool) -> Option<Secret> {
+    // Also after an error, so that a keyring that asks the user does not ask again and again.
+    if !is_covered || !self.read.insert(host.id()) {
+      return self.kept.get(&host.id()).cloned();
+    }
     match keyring.load(host) {
       Ok(Some(key)) => {
         let key = Secret::new(key.as_str());
-        self.0.insert(host.id(), key.clone());
+        self.kept.insert(host.id(), key.clone());
         Some(key)
       }
       Ok(None) => {
-        self.0.remove(&host.id());
+        self.kept.remove(&host.id());
         None
       }
       Err(error) => {
         log::warn!("the keyring does not give the key of a host: {error}");
-        self.0.get(&host.id()).cloned()
+        self.kept.get(&host.id()).cloned()
       }
     }
   }
@@ -102,25 +123,64 @@ mod tests {
         }
       }
 
-      #[test]
-      fn it_keeps_the_last_key_while_the_keyring_does_not_answer() {
-        let folder = tempfile::tempdir().unwrap();
-        let store = Store::open(&folder.path().join("history.db")).unwrap();
-        store.trust("nas", &"ab".repeat(32)).unwrap();
+      fn nas() -> (Host, Settings) {
         let nas = Host::new("nas", "nas.lan", SourceType::TrueNas)
           .unwrap()
           .with_key_owner(Some("root".into()));
         let settings = Settings::default().with_host(nas.clone()).unwrap();
+        (nas, settings)
+      }
+
+      fn store(folder: &tempfile::TempDir) -> Store {
+        let store = Store::open(&folder.path().join("history.db")).unwrap();
+        store.trust("nas", &"ab".repeat(32)).unwrap();
+        store
+      }
+
+      #[test]
+      fn it_keeps_the_last_key_while_the_keyring_does_not_answer() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = store(&folder);
+        let (nas, settings) = nas();
         let keyring = StandIn::default();
         keyring.save(&nas, "zq-key").unwrap();
         let mut keys = Keys::default();
-        let mut watched = || keys.watched(&settings, &keyring, &store).unwrap();
+        let mut watched = || {
+          keys.forget_reads();
+          keys.watched(&settings, &keyring, &store, &[RuleHosts::Every]).unwrap()
+        };
         assert_eq!(sources(&watched()), [("nas", &true_nas(Some("zq-key")))]);
         keyring.is_locked.store(true, Ordering::SeqCst);
         assert_eq!(sources(&watched()), [("nas", &true_nas(Some("zq-key")))]);
         keyring.is_locked.store(false, Ordering::SeqCst);
         keyring.delete(&nas).unwrap();
         assert_eq!(sources(&watched()), [("nas", &true_nas(None))]);
+      }
+
+      #[test]
+      fn it_reads_a_key_once_a_rule_covers_the_host_and_again_after_a_change() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = store(&folder);
+        let (nas, settings) = nas();
+        let keyring = StandIn::default();
+        keyring.save(&nas, "zq-key").unwrap();
+        let mut keys = Keys::default();
+        let loads = || keyring.loads.load(Ordering::SeqCst);
+        let other = RuleHosts::Some(vec![ItemId::random().unwrap()]);
+        let watched = keys.watched(&settings, &keyring, &store, &[other]).unwrap();
+        assert_eq!(sources(&watched), [("nas", &true_nas(None))]);
+        assert_eq!(loads(), 0);
+        let covered = [RuleHosts::Some(vec![nas.id()])];
+        for _ in 0..3 {
+          let watched = keys.watched(&settings, &keyring, &store, &covered).unwrap();
+          assert_eq!(sources(&watched), [("nas", &true_nas(Some("zq-key")))]);
+        }
+        assert_eq!(loads(), 1);
+        keyring.save(&nas, "zq-new").unwrap();
+        keys.forget_reads();
+        let watched = keys.watched(&settings, &keyring, &store, &covered).unwrap();
+        assert_eq!(sources(&watched), [("nas", &true_nas(Some("zq-new")))]);
+        assert_eq!(loads(), 2);
       }
 
       #[test]
@@ -140,7 +200,8 @@ mod tests {
         });
         // The owner of the key is missing on one, and the trusted certificate on the other.
         store.trust("nas", &"ab".repeat(32)).unwrap();
-        let watched = Keys::default().watched(&settings, &StandIn::default(), &store).unwrap();
+        let keys = Keys::default().watched(&settings, &StandIn::default(), &store, &[RuleHosts::Every]);
+        let watched = keys.unwrap();
         assert_eq!(
           sources(&watched),
           [("pi", &HostSource::Agent), ("box", &HostSource::Ssh)]

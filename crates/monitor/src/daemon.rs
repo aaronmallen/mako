@@ -15,6 +15,7 @@ use std::{
 
 use hosts::Keys;
 use mako_config::{File, Keyring, SystemKeyring};
+use mako_model::{RuleHosts, WatcherReport};
 use mako_store::Store;
 use mako_updater::Updater;
 use mako_watcher::{Handle, Running, StateFile};
@@ -101,19 +102,27 @@ pub(crate) fn run_with(file: File, folder: &Path, keyring: Arc<dyn Keyring>, his
 async fn follow(file: File, keyring: Arc<dyn Keyring>, store: Arc<Store>, handle: Handle, ready: oneshot::Sender<()>) {
   let mut ready = Some(ready);
   let keys = Arc::new(std::sync::Mutex::new(Keys::default()));
+  let reports = handle.follow();
   let mut seen: Option<(SystemTime, u64)> = None;
+  let mut seen_rules = None;
   let mut looked = Instant::now();
   let mut is_first = true;
   loop {
     let stamp = std::fs::metadata(file.path()).and_then(|file| Ok((file.modified()?, file.len())));
     let stamp = stamp.ok();
-    if is_first || stamp != seen || looked.elapsed() >= LOOK {
+    let rules = rules(&reports.borrow());
+    let is_changed = is_first || stamp != seen;
+    if is_changed || seen_rules.as_ref() != Some(&rules) || looked.elapsed() >= LOOK {
       let (file, keyring, store, keys) = (file.clone(), keyring.clone(), store.clone(), keys.clone());
+      let given = rules.clone();
       // The keyring and the history can block.
       let hosts = tokio::task::spawn_blocking(move || {
         let settings = file.load()?;
         let mut keys = keys.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok::<_, Error>(keys.watched(&settings, keyring.as_ref(), &store)?)
+        if is_changed {
+          keys.forget_reads();
+        }
+        Ok::<_, Error>(keys.watched(&settings, keyring.as_ref(), &store, &given)?)
       });
       match hosts.await {
         Ok(Ok(hosts)) => handle.set_hosts(hosts),
@@ -121,12 +130,23 @@ async fn follow(file: File, keyring: Arc<dyn Keyring>, store: Arc<Store>, handle
         Ok(Err(error)) => log::warn!("the watcher cannot read the hosts of Mako: {error}"),
         Err(_) => log::error!("the watcher failed to read the hosts of Mako"),
       }
-      (seen, looked, is_first) = (stamp, Instant::now(), false);
+      (seen, seen_rules, looked, is_first) = (stamp, Some(rules), Instant::now(), false);
       if let Some(ready) = ready.take() {
         let _ = ready.send(());
       }
     }
     tokio::time::sleep(GLANCE).await;
+  }
+}
+
+/// The hosts that each rule of the watcher covers.
+fn rules(report: &WatcherReport) -> Vec<RuleHosts> {
+  match report {
+    WatcherReport::Watching(watching) => {
+      let rules = watching.setup.rules.iter();
+      rules.map(|rule| rule.value().hosts().clone()).collect()
+    }
+    WatcherReport::CannotRead(_) | WatcherReport::Stopped => Vec::new(),
   }
 }
 
