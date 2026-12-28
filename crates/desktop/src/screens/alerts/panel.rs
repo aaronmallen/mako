@@ -302,7 +302,8 @@ fn facts(watcher: &Watcher, clock: &Clock) -> Vec<(&'static str, String)> {
 }
 
 fn hosts(watching: &Watching) -> String {
-  let count = watching.setup.hosts.len();
+  let count = watching.covered().count();
+  // The watcher gives the health of the hosts that it reads alone.
   let reached = watching
     .hosts
     .iter()

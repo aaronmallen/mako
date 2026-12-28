@@ -1,6 +1,7 @@
 //! The page that says whether somebody watches, and what they watch.
 
 pub(crate) mod form;
+mod hosts;
 mod open;
 mod outside;
 mod panel;
@@ -125,6 +126,7 @@ impl Mako {
         .gap(px(24.0))
         .track_focus(&alerts.setup)
         .child(self.open_alerts(shown, window, cx))
+        .child(self.hosts_part(shown, cx))
         .child(self.outside_part(shown, window, cx)),
     )
   }

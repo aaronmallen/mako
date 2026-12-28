@@ -245,6 +245,17 @@ impl Watching {
   /// How many changes the watcher remembers, the last ones.
   pub const REMEMBERED: usize = 200;
 
+  /// The hosts that some rule covers, which are the ones that the watcher reads.
+  pub fn covered(&self) -> impl Iterator<Item = &Item<ShownHost>> {
+    let rules = &self.setup.rules;
+    self.setup.hosts.iter().filter(move |host| {
+      rules.iter().any(|rule| match rule.value().hosts() {
+        RuleHosts::Every => true,
+        RuleHosts::Some(hosts) => hosts.contains(&host.id()),
+      })
+    })
+  }
+
   /// The hosts that a rule is about.
   pub fn hosts_of<'a>(&'a self, rule: &'a Rule) -> impl Iterator<Item = &'a Item<ShownHost>> {
     self.setup.hosts.iter().filter(move |host| match rule.hosts() {
@@ -370,6 +381,7 @@ mod tests {
         let rule = |hosts, destinations, condition| Rule::new("Rule", condition, hosts, destinations, None);
         let (apps, update) = (Condition::AppTrouble, Condition::Update);
         assert!(watching.sends_nothing(&rule(RuleHosts::Every, vec![id(9)], update)));
+        assert_eq!(watching.covered().count(), 0);
         watching.setup.hosts = [1, 2]
           .map(|number| {
             let host = WatchedHost::new(&number.to_string(), "box.lan", HostSource::Agent);
@@ -377,6 +389,10 @@ mod tests {
           })
           .into();
         assert!(!watching.sends_nothing(&rule(RuleHosts::Every, vec![id(9)], apps)));
+        assert_eq!(watching.covered().count(), 0);
+        watching.setup.rules = vec![Item::new(id(8), rule(RuleHosts::Some(vec![id(2)]), Vec::new(), apps))];
+        let covered: Vec<_> = watching.covered().map(Item::id).collect();
+        assert_eq!(covered, [id(2)]);
         assert!(watching.sends_nothing(&rule(RuleHosts::Every, Vec::new(), apps)));
         assert!(watching.sends_nothing(&rule(RuleHosts::Some(Vec::new()), vec![id(9)], apps)));
         let health = |number, apps| WatchedHealth {

@@ -207,7 +207,7 @@ impl Mako {
       )
     });
     let nothing = list.is_empty().then(|| {
-      let count = watching.setup.hosts.len();
+      let count = watching.covered().count();
       let line = if count == 0 {
         "Nothing is open, and nothing can open yet: no rule covers a host.".to_owned()
       } else {
