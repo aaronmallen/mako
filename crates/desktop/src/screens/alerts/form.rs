@@ -671,8 +671,12 @@ impl Mako {
         Some(after) => form.opener = after,
         None => {
           self.alerts.saved = Some((form.part, mako_model::now()));
-          if let Some(saved) = saved.filter(|_| form.part == Part::Rules) {
-            self.alerts.rules.rows.land(saved, &form.opener);
+          if let Some(saved) = saved {
+            match form.part {
+              Part::Destinations => self.alerts.destinations.rows.land(saved, &form.opener),
+              Part::Rules => self.alerts.rules.rows.land(saved, &form.opener),
+              Part::Outside => {}
+            }
           }
         }
       }

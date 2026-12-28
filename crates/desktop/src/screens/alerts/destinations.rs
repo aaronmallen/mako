@@ -35,15 +35,18 @@ const LATE: i64 = 10_000;
 
 /// What this part holds between two frames.
 pub struct DestinationsPart {
+  /// The button that adds one.
+  pub(super) add: FocusHandle,
   dismissals: HashMap<ItemId, Dismissal>,
   pub(super) old_places: OldPlaces,
-  rows: Rows,
+  pub(super) rows: Rows,
   pub(super) trials: Trials,
 }
 
 impl DestinationsPart {
   pub fn new(cx: &App) -> Self {
     Self {
+      add: cx.focus_handle().tab_index(0).tab_stop(true),
       dismissals: HashMap::new(),
       old_places: OldPlaces::default(),
       rows: Rows::new(cx),
@@ -279,7 +282,27 @@ impl Mako {
         summary,
         color,
         Role::Label,
-      )));
+      )))
+      .children(self.saved_badge(Part::Destinations))
+      .when(!shown.is_old, |header| {
+        let can_add = can_change && items.len() < ListKind::Destinations.most() && self.alerts.form.is_none();
+        let label = if items.len() >= ListKind::Destinations.most() {
+          "Add a destination. The watcher holds 20 destinations, which is the most. Remove one to add another."
+        } else {
+          "Add a destination"
+        };
+        header.child(
+          button("destinations-add", label, palette)
+            .when(!can_add, |button| button.text_color(palette.muted))
+            .when(can_add, |button| {
+              button.on_click(cx.listener(|this, _, window, cx| this.add_destination(window, cx)))
+            })
+            .child("+ Add a destination")
+            .test_support()
+            .track_focus(&part.add)
+            .a11y_disabled(!can_add),
+        )
+      });
     let lead = if shown.is_old {
       Some((
         "Mako cannot reach the watcher. These are the destinations as Mako last knew them. Nothing can be pressed now.",
@@ -314,11 +337,10 @@ impl Mako {
       .filter(|form| form.part() == Part::Destinations);
     let open = open.and_then(Form::item);
     let mut form = self.render_form(Part::Destinations, window, cx);
-    let above = items
-      .iter()
-      .all(|item| Some(item.id()) != open)
-      .then(|| form.take())
-      .flatten();
+    // Only the question of a removal stands at its destination.
+    let is_edit = self.alerts.form.as_ref().is_some_and(Form::is_edit);
+    let is_above = is_edit || items.iter().all(|item| Some(item.id()) != open);
+    let above = is_above.then(|| form.take()).flatten();
     let rows: Vec<_> = items
       .iter()
       .map(|item| {
@@ -398,6 +420,17 @@ impl Mako {
       .test_support()
       .when_some(focus, |button, focus| button.track_focus(&focus.remove))
     });
+    let edit = (can_change && !is_open).then(|| {
+      button(
+        SharedString::from(format!("destination-edit-{number}")),
+        format!("Edit the destination {}", destination.name()),
+        palette,
+      )
+      .on_click(cx.listener(move |this, _, window, cx| this.edit_destination(id, window, cx)))
+      .child("Edit")
+      .test_support()
+      .when_some(focus, |button, focus| button.track_focus(&focus.main))
+    });
     let buttons = (!shown.is_old && !is_open).then(|| {
       div()
         .flex()
@@ -405,6 +438,7 @@ impl Mako {
         .gap(px(8.0))
         .pt(px(4.0))
         .child(send)
+        .children(edit)
         .children(remove)
     });
     let form = form.map(|form| div().pt(px(8.0)).child(form));

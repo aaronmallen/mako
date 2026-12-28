@@ -1,5 +1,6 @@
 //! The page that says whether somebody watches, and what they watch.
 
+mod destination_form;
 mod destinations;
 pub(crate) mod form;
 mod hosts;

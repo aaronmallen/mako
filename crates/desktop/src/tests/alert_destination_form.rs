@@ -1,0 +1,153 @@
+use mako_model::{CheckError, EditRefusal, Field, Item, Problem};
+use pretty_assertions::assert_eq;
+
+use super::{
+  alert_forms::{Lab, MARK, asked, refused, saved_as},
+  alerts::{id, watching},
+};
+
+const ADDRESS: &str = "https://discord.com/api/webhooks/123/";
+
+impl Lab {
+  fn fill_secret(&mut self, text: &str) {
+    self.stage.click("destination-form-secret");
+    self.paste(text);
+  }
+
+  fn fill_destination_name(&mut self, text: &str) {
+    self.stage.click("destination-form-name");
+    if text.is_empty() {
+      self.stage.press(&["ctrl-a", "backspace"]);
+    } else {
+      self.paste(text);
+    }
+  }
+
+  fn field_error(&mut self, field: &str) -> Option<String> {
+    self.stage.label(&format!("destination-form-{field}-error"))
+  }
+}
+
+#[test]
+fn it_adds_a_discord_destination_and_says_what_is_wrong() {
+  let mut lab = Lab::new(1360.0);
+  lab.stage.click("destinations-add");
+  assert!(lab.stage.shows("destination-form-no-test"));
+  lab.stage.save("destination-form-new");
+  lab.stage.click("alert-form-save");
+  assert_eq!(lab.field_error("name").as_deref(), Some("A destination needs a name."));
+  assert_eq!(lab.field_error("secret").as_deref(), Some("Paste the webhook address."));
+  assert_eq!(lab.sent(), 0);
+
+  lab.fill_destination_name("home");
+  lab.fill_secret(&format!("{ADDRESS}{MARK}"));
+  lab.stage.click("alert-form-save");
+  assert_eq!(
+    lab.field_error("name").as_deref(),
+    Some("Another destination is named “home”. Pick another name.")
+  );
+  lab.fill_destination_name(&"n".repeat(101));
+  lab.stage.click("alert-form-save");
+  assert_eq!(
+    lab.field_error("name").as_deref(),
+    Some("A name has 100 characters at most. This one has 101.")
+  );
+  lab.fill_destination_name("Alerts");
+  for (typed, words) in [
+    (
+      "https://example.com/api/webhooks/1/a",
+      "This is not a Discord webhook address. It starts with https://discord.com/api/webhooks/.",
+    ),
+    (
+      "http://discord.com/api/webhooks/1/a",
+      "A Discord webhook address starts with https://, not http://.",
+    ),
+    (
+      "https://discord.com/api/webhooks/123",
+      "The address is cut short: the number or the code after it is missing. Copy it again with “Copy Webhook URL”.",
+    ),
+  ] {
+    lab.fill_secret(typed);
+    lab.stage.click("alert-form-save");
+    assert_eq!(lab.field_error("secret").as_deref(), Some(words), "{typed}");
+  }
+  assert_eq!(lab.sent(), 0);
+  lab.fill_secret(&format!("{ADDRESS}{MARK}?thread_id=77"));
+  lab.say(saved_as(id(12), Some(1)));
+  lab.stage.click("alert-form-save");
+  let watcher = &lab.watcher;
+  lab.stage.wait("it did not go out", |_| asked(watcher, MARK) == 1);
+  assert_eq!(asked(&lab.watcher, "\"name\":\"Alerts\""), 1);
+  assert_eq!(asked(&lab.watcher, "thread_id=77"), 1);
+}
+
+#[test]
+fn it_edits_the_name_without_the_secret_and_replaces_the_secret() {
+  let mut lab = Lab::new(1360.0);
+  let mut list = watching();
+  // An open alert sends to Home.
+  list.alerts = vec![super::alert_rules::alert(1, 1)];
+  list.all_alerts = 1;
+  lab.show(list.clone());
+  let to_alerts = format!("rule-alerts-{}", String::from(id(20)));
+  lab.pass("the alert did not come", |stage| {
+    stage.find(to_alerts.clone()).is_some()
+  });
+  lab.stage.click(format!("destination-edit-{}", String::from(id(10))));
+  assert_eq!(
+    lab.stage.label("destination-form-saved").as_deref(),
+    Some("Saved: discord.com. The rest cannot be shown.")
+  );
+  assert_eq!(
+    lab.stage.label("destination-form-kind-note").as_deref(),
+    Some("The kind cannot change once saved. Add a new destination for another kind.")
+  );
+  lab.fill_destination_name("House");
+  assert!(!lab.stage.shows("destination-form-moves"));
+  lab.say(saved_as(id(10), Some(2)));
+  lab.stage.click("alert-form-save");
+  lab.pass("the form stays", |stage| !stage.shows("alert-form"));
+  let sent = lab.watcher.script().heard.last().cloned().unwrap();
+  assert!(
+    sent.contains("\"name\":\"House\"") && sent.contains("\"address\":null"),
+    "{sent}"
+  );
+
+  lab.stage.click(format!("destination-edit-{}", String::from(id(10))));
+  lab.fill_secret(&format!("{ADDRESS}{MARK}"));
+  let moves = lab.stage.label("destination-form-moves").unwrap();
+  assert!(
+    moves.starts_with("Saving moves this destination to a new place while 1 alert is open.")
+      && moves.contains("The old channel gets the end messages."),
+    "{moves}"
+  );
+  lab.stage.save("destination-form-edit");
+  lab.say(refused(EditRefusal::Check(CheckError::new(
+    Field::Address,
+    Problem::CutShort,
+  ))));
+  lab.stage.click("alert-form-save");
+  lab.pass("the error did not come", |stage| {
+    stage.shows("destination-form-secret-error")
+  });
+  lab.say(saved_as(id(10), Some(3)));
+  lab.stage.click("alert-form-save");
+  let watcher = &lab.watcher;
+  lab.stage.wait("it did not go out", |_| asked(watcher, MARK) == 2);
+}
+
+#[test]
+fn it_says_why_add_is_off_with_twenty() {
+  let mut lab = Lab::new(1360.0);
+  let mut list = watching();
+  let value = list.setup.destinations[0].value().clone();
+  list.setup.destinations = (40..60).map(|number| Item::new(id(number), value.clone())).collect();
+  lab.show(list);
+  lab.pass("the list did not come", |stage| {
+    stage
+      .label("destinations-add")
+      .is_some_and(|label| label.contains("which is the most"))
+  });
+  lab.stage.click("destinations-add");
+  assert!(!lab.stage.shows("alert-form"));
+}

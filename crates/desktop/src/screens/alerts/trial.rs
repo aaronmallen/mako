@@ -188,11 +188,13 @@ impl Mako {
       "Send a test"
     };
     let is_off = !can_test || is_running || is_paused || no_test.is_some();
+    let is_fresh = health.is_some_and(|health| health.delivery == Delivery::NeverUsed) && result.is_none();
     let send = button(
       SharedString::from(format!("destination-test-{number}")),
       format!("{label}: {name}"),
       palette,
     )
+    .when(is_fresh && !is_off, |button| button.border_color(palette.accent))
     .when(is_off, |button| button.text_color(palette.muted))
     .when(!is_off, |button| {
       button.on_click(cx.listener(move |this, _, _, cx| this.send_test(id, cx)))
