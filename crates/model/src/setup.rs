@@ -12,7 +12,9 @@ mod rule;
 
 pub use address::Dsn;
 pub use check::{CheckError, Field, Limits, Problem, check_name};
-pub use destination::{Destination, Header, Origin, Outside, Region, Service, ShownDestination, ShownService};
+pub use destination::{
+  Destination, Header, Origin, Outside, Region, Service, ServiceKind, ShownDestination, ShownService,
+};
 use getset::{CopyGetters, Getters};
 pub use host::{HostSource, ShownHost, ShownSource, WatchedHost};
 pub use rule::{Condition, Rule, RuleHosts, RuleMetric, Sensor, Starter};

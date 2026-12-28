@@ -3,12 +3,11 @@ mod timer;
 
 use std::{
   collections::{HashMap, HashSet},
-  mem::discriminant,
   sync::Arc,
   time::Duration,
 };
 
-use mako_model::{Alert, AlertId, Bytes, ItemId, Service, Setup};
+use mako_model::{Alert, AlertId, Bytes, ItemId, Service, ServiceKind, Setup};
 use place::Place;
 use serde::{Deserialize, Serialize};
 use timer::Timer;
@@ -45,19 +44,25 @@ pub enum Condition {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Deliveries {
+  /// The addresses that the user took away and that may still have open alerts.
+  left: Vec<OldPlace>,
   places: Vec<Place>,
   /// The destinations of each rule.
   #[serde(skip)]
   routes: HashMap<ItemId, Vec<ItemId>>,
-  /// The waits that hold for every destination at a service. The destination is one of them.
-  told: Vec<(PlaceId, Timer)>,
+  /// The waits that hold for every destination at a service.
+  told: Vec<(ServiceKind, Timer)>,
 }
 
 impl Deliveries {
+  /// Forgets that alerts may be open at an address that the user took away.
+  pub fn dismiss_left(&mut self, place: PlaceId) {
+    self.left.retain(|left| left.id != place);
+  }
+
   /// Forgets how many messages never arrived at a destination.
   pub fn dismiss_lost(&mut self, destination: ItemId) {
-    let mut places = self.places.iter_mut();
-    if let Some(place) = places.find(|place| place.destination() == destination) {
+    if let Some(place) = self.current(destination) {
       place.dismiss_lost();
     }
   }
@@ -68,17 +73,25 @@ impl Deliveries {
       return;
     };
     if let Some(timer) = found.done(now, outcome) {
-      self.told.push((place, timer));
+      self.told.push((found.service().kind(), timer));
     }
+    self.sweep(now);
   }
 
   /// When `take` may have something to give, by the steady clock, if nothing else happens before.
   pub fn next_try(&self) -> Option<Duration> {
     let tries = self.places.iter().filter_map(|place| {
       let told = self.told(place.service()).map_or(Duration::ZERO, Timer::until);
-      Some(place.next_try()?.max(told))
+      let next = place.next_try()?.max(told);
+      Some(place.last_try().map_or(next, |last| last.min(next)))
     });
     tries.min()
+  }
+
+  /// The addresses that the user took away: those where the watcher still ends alerts, and those where some may be open.
+  pub fn old_places(&self, now: Now) -> impl Iterator<Item = OldPlace> {
+    let leaving = self.places.iter().filter_map(move |place| place.old(now));
+    leaving.chain(self.left.iter().cloned())
   }
 
   /// Goes on after a restart, with what the file held.
@@ -95,15 +108,23 @@ impl Deliveries {
       .map(|rule| (rule.id(), rule.value().destinations().clone()))
       .collect();
     let is_there = |place: &Place| setup.destinations.iter().any(|item| item.id() == place.destination());
-    self.places.retain(is_there);
-    for item in &setup.destinations {
-      let service = item.value().service();
-      let place = self.places.iter_mut().find(|place| place.destination() == item.id());
-      match place {
-        Some(place) if is_same_place(place.service(), service) => place.set_service(service),
-        Some(place) => *place = Place::new(item.id(), service.clone()),
-        None => self.places.push(Place::new(item.id(), service.clone())),
+    for place in self.places.iter_mut().filter(|place| !place.is_leaving()) {
+      if !is_there(place) {
+        place.leave(now);
       }
+    }
+    for item in &setup.destinations {
+      let (name, service) = (item.value().name(), item.value().service());
+      let mut place = Place::new(item.id(), name, service.clone());
+      if let Some(known) = self.current(item.id()) {
+        if is_same_place(known.service(), service) {
+          known.set_service(name, service);
+          continue;
+        }
+        place.take_lost(known);
+        known.leave(now);
+      }
+      self.places.push(place);
     }
     let mut wanted: HashMap<ItemId, HashMap<AlertId, Arc<Message>>> = HashMap::new();
     for alert in open {
@@ -113,29 +134,25 @@ impl Deliveries {
       }
     }
     let none = HashMap::new();
-    for place in &mut self.places {
+    for place in self.places.iter_mut().filter(|place| !place.is_leaving()) {
       place.set_alerts(wanted.get(&place.destination()).unwrap_or(&none), now);
     }
-    self.told.retain(|(_, timer)| !timer.is_over(now));
+    self.sweep(now);
   }
 
   /// How each destination of the setup does.
   pub fn statuses(&self, now: Now) -> impl Iterator<Item = Status> {
-    let places = self.places.iter();
+    let places = self.places.iter().filter(|place| !place.is_leaving());
     places.map(move |place| place.status(now, self.told(place.service())))
   }
 
   /// Gives the messages that go out now, one for each destination at most. Save this before you send them, and give what
   /// comes of each to `done`.
   pub fn take(&mut self, now: Now) -> Vec<Job> {
-    self.told.retain(|(_, timer)| !timer.is_over(now));
-    let told: HashSet<_> = self
-      .places
-      .iter()
-      .filter(|place| self.told(place.service()).is_some())
-      .map(Place::id)
-      .collect();
-    let free = self.places.iter_mut().filter(|place| !told.contains(&place.id()));
+    self.sweep(now);
+    let told: HashSet<_> = self.told.iter().map(|(kind, _)| *kind).collect();
+    let is_free = |place: &&mut Place| place.is_last(now) || !told.contains(&place.service().kind());
+    let free = self.places.iter_mut().filter(is_free);
     free.filter_map(|place| place.take(now)).collect()
   }
 
@@ -148,11 +165,17 @@ impl Deliveries {
       for place in &mut self.places {
         if is_end {
           place.end(&message, now);
-        } else if destinations.contains(&place.destination()) {
+        } else if !place.is_leaving() && destinations.contains(&place.destination()) {
           place.start(&message, now);
         }
       }
     }
+  }
+
+  /// The place where messages for a destination go now.
+  fn current(&mut self, destination: ItemId) -> Option<&mut Place> {
+    let mut places = self.places.iter_mut();
+    places.find(|place| place.destination() == destination && !place.is_leaving())
   }
 
   /// The destinations of a rule, each once.
@@ -161,11 +184,24 @@ impl Deliveries {
     named.into_iter()
   }
 
+  /// Forgets each wait that is over, and each old address with nothing left to do, together with its secret.
+  fn sweep(&mut self, now: Now) {
+    self.told.retain(|(_, timer)| !timer.is_over(now));
+    let left = &mut self.left;
+    self.places.retain(|place| match place.old(now) {
+      Some(old) if old.until.is_none() => {
+        if old.may_be_open > 0 {
+          left.push(old);
+        }
+        false
+      }
+      _ => true,
+    });
+  }
+
   /// The wait that holds for every destination at this service.
   fn told(&self, service: &Service) -> Option<Timer> {
-    let is_same = |place: &&Place| discriminant(place.service()) == discriminant(service);
-    let places: HashSet<_> = self.places.iter().filter(is_same).map(Place::id).collect();
-    let timers = self.told.iter().filter(|(place, _)| places.contains(place));
+    let timers = self.told.iter().filter(|(kind, _)| *kind == service.kind());
     timers.map(|(_, timer)| *timer).max_by_key(|timer| timer.until())
   }
 }
@@ -192,6 +228,21 @@ pub struct Lost {
   pub count: u64,
   /// When the last of them was given up.
   pub last: i64,
+}
+
+/// An address that the user took away from the setup, with a new address or with the whole destination.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct OldPlace {
+  pub id: PlaceId,
+  /// How many alerts may be open there if nothing more arrives.
+  pub may_be_open: usize,
+  /// What the user called it.
+  pub name: String,
+  pub service: ServiceKind,
+  /// How many ends still have to go there.
+  pub to_end: usize,
+  /// When the watcher gives up. It is nothing once that is over.
+  pub until: Option<i64>,
 }
 
 /// A destination with one address. With another address it is another place, though the user still calls it the same.
@@ -327,7 +378,9 @@ mod tests {
             let number = self.number(&job);
             let text = text(&job);
             let outcome = outcome(number, &text);
-            self.sent.push((self.now.steady.as_secs() - 1000, number, text));
+            self
+              .sent
+              .push((self.now.steady.as_secs().saturating_sub(1000), number, text));
             self.deliveries.done(self.now, job.place, outcome);
           }
         }
@@ -604,6 +657,179 @@ mod tests {
       lab.set_setup();
       lab.run(1, |_, _| ARRIVED);
       assert_eq!(lab.sent(), ["7300 1 start nas"]);
+    }
+  }
+
+  mod old_places {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    /// Gives the destination another address.
+    fn move_away(lab: &mut Lab) {
+      lab.setup.destinations[0] = webhook(1, &format!("http://box.lan/{}", lab.now.steady.as_secs()));
+      lab.set_setup();
+    }
+
+    fn old(lab: &Lab) -> Vec<(usize, Option<i64>, usize)> {
+      let places = lab.deliveries.old_places(lab.now);
+      places
+        .map(|place| (place.to_end, place.until, place.may_be_open))
+        .collect()
+    }
+
+    /// Whether a secret of the first address is still in the file.
+    fn has_secret(lab: &Lab) -> bool {
+      serde_json::to_string(&lab.deliveries).unwrap().contains("box.lan/1\"")
+    }
+
+    #[test]
+    fn it_counts_all_alerts_at_a_service_that_closes_nothing() {
+      let mut lab = Lab::new(1);
+      let sentry = Service::Sentry {
+        dsn: Some(Secret::new("https://a@errors.lan/1")),
+      };
+      lab.setup.destinations[0] = Item::new(id(1), Destination::new("Errors", sentry));
+      lab.set_setup();
+      lab.start("a");
+      lab.pass(1);
+      lab.start("b");
+      lab.run(1, |_, _| ARRIVED);
+      lab.setup.destinations.clear();
+      lab.set_setup();
+      lab.run(1, |_, _| ARRIVED);
+      assert_eq!(lab.sent(), ["1 1 start a", "1 1 start b", "2 1 end a", "2 1 end b"]);
+      let left = lab.deliveries.old_places(lab.now).next().unwrap();
+      assert_eq!(
+        (left.name.as_str(), left.service, left.may_be_open),
+        ("Errors", ServiceKind::Sentry, 2)
+      );
+    }
+
+    #[test]
+    fn it_does_not_take_another_name_or_header_for_a_new_address() {
+      let mut lab = Lab::new(1);
+      lab.start("nas");
+      lab.run(1, |_, _| ARRIVED);
+      let service = Service::Webhook {
+        address: Some(Secret::new("http://box.lan/1")),
+        header: Some(Header {
+          name: "Token".into(),
+          value: Some(Secret::new("0000")),
+        }),
+      };
+      lab.setup.destinations[0] = Item::new(id(1), Destination::new("Other", service.clone()));
+      lab.set_setup();
+      lab.end("nas");
+      assert_eq!(lab.deliveries.take(lab.now)[0].service, service);
+      assert_eq!(old(&lab), []);
+    }
+
+    #[test]
+    fn it_ends_what_the_old_address_can_have_and_starts_it_at_the_new_one() {
+      let mut lab = Lab::new(1);
+      lab.start("has");
+      lab.run(1, |_, _| ARRIVED);
+      lab.start("unsure");
+      lab.run(1, |_, _| LOST_ANSWER);
+      lab.start("waits");
+      lab.end("has");
+      lab.sent();
+      move_away(&mut lab);
+      assert_eq!(old(&lab), [(2, Some(1_000_000 + 602_000), 2)]);
+      lab.run(1, |_, _| ARRIVED);
+      // Both places belong to the one destination. The old one goes on after the wait that it was in.
+      assert_eq!(lab.sent(), ["2 1 start unsure", "2 1 start waits"]);
+      assert_eq!((lab.status(1).lost, has_secret(&lab)), (None, true));
+      lab.run(10, |_, _| ARRIVED);
+      assert_eq!(lab.sent(), ["11 1 end has", "11 1 end unsure"]);
+      assert_eq!((old(&lab), has_secret(&lab)), (vec![], false));
+    }
+
+    #[test]
+    fn it_gives_an_answer_that_comes_late_to_the_old_address() {
+      for (outcome, ends) in [(ARRIVED, 1), (LOST_ANSWER, 1), (OFF, 0), (REFUSED, 0)] {
+        let mut lab = Lab::new(1);
+        lab.start("nas");
+        let late = lab.deliveries.take(lab.now).remove(0);
+        move_away(&mut lab);
+        let new = lab.deliveries.take(lab.now).remove(0);
+        assert_eq!((text(&new), new.place == late.place), ("start nas".to_owned(), false));
+        lab.deliveries.done(lab.now, late.place, outcome);
+        assert_eq!(lab.status(1).condition, Condition::NeverUsed);
+        lab.deliveries.done(lab.now, new.place, ARRIVED);
+        assert_eq!(old(&lab).len(), ends);
+        lab.run(20, |_, _| ARRIVED);
+        assert_eq!((lab.sent().len(), old(&lab).len()), (ends, 0));
+      }
+    }
+
+    #[test]
+    fn it_gives_each_old_address_its_own_time_and_says_what_may_stay_open() {
+      let mut lab = Lab::new(1);
+      lab.start("nas");
+      lab.run(1, |_, _| ARRIVED);
+      move_away(&mut lab);
+      lab.run(300, |_, text| if text.starts_with("start") { ARRIVED } else { OFF });
+      lab.setup.destinations.clear();
+      lab.set_setup();
+      let start = 1_000_000 + 1000;
+      assert_eq!(
+        old(&lab),
+        [(1, Some(start + 600_000), 1), (1, Some(start + 900_000), 1)]
+      );
+      lab.run(310, |_, _| OFF);
+      assert_eq!(old(&lab), [(1, Some(start + 900_000), 1), (0, None, 1)]);
+      assert!(!has_secret(&lab));
+      lab.run(300, |_, _| OFF);
+      assert_eq!(old(&lab), [(0, None, 1), (0, None, 1)]);
+      assert_eq!(lab.deliveries.next_try(), None);
+      lab.restart(1);
+      let left: Vec<_> = lab.deliveries.old_places(lab.now).map(|place| place.id).collect();
+      lab.deliveries.dismiss_left(left[0]);
+      assert_eq!(old(&lab), [(0, None, 1)]);
+    }
+
+    #[test]
+    fn it_tries_each_end_once_more_when_the_time_is_up() {
+      for restarts in [false, true] {
+        let mut lab = Lab::new(1);
+        lab.start("a");
+        lab.run(1, |_, _| ARRIVED);
+        lab.start("b");
+        lab.run(1, |_, _| ARRIVED);
+        lab.setup.destinations.clear();
+        lab.set_setup();
+        lab.run(5, |_, _| told(50_000, Scope::Service));
+        assert_eq!(lab.sent(), ["0 1 start a", "1 1 start b", "2 1 end a"]);
+        assert_eq!(lab.deliveries.next_try(), Some(Duration::from_secs(1602)));
+        if restarts {
+          // A week later, after the job was off.
+          lab.restart(7 * 86_400);
+          assert!(has_secret(&lab));
+        } else {
+          lab.pass(600);
+        }
+        lab.run(1, |_, text| if text == "end a" { OFF } else { ARRIVED });
+        let texts: Vec<_> = lab.sent.iter().map(|(.., text)| text.as_str()).collect();
+        assert_eq!(texts, ["end a", "end b"]);
+        assert_eq!((old(&lab), has_secret(&lab)), (vec![(0, None, 1)], false));
+      }
+    }
+
+    #[test]
+    fn it_waits_no_longer_when_the_old_address_is_gone() {
+      let mut lab = Lab::new(1);
+      lab.start("nas");
+      lab.run(1, |_, _| ARRIVED);
+      lab.setup.destinations.clear();
+      lab.set_setup();
+      let gone = Outcome {
+        answer: Err(Failure::Status(404)),
+        verdict: Verdict::Gone,
+      };
+      lab.run(1, |_, _| gone);
+      assert_eq!(old(&lab), [(0, None, 1)]);
     }
   }
 

@@ -174,6 +174,23 @@ pub enum Service {
 }
 
 impl Service {
+  pub const fn kind(&self) -> ServiceKind {
+    match self {
+      Self::Discord {
+        ..
+      } => ServiceKind::Discord,
+      Self::PagerDuty {
+        ..
+      } => ServiceKind::PagerDuty,
+      Self::Sentry {
+        ..
+      } => ServiceKind::Sentry,
+      Self::Webhook {
+        ..
+      } => ServiceKind::Webhook,
+    }
+  }
+
   /// Whether others on the network can read what goes there. A form says so, and it is no error.
   pub fn is_plain(&self) -> bool {
     match self {
@@ -267,6 +284,15 @@ impl Service {
       },
     }
   }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceKind {
+  Discord,
+  PagerDuty,
+  Sentry,
+  Webhook,
 }
 
 /// A destination as a Mako sees it.

@@ -5,10 +5,10 @@ use std::{
 };
 
 use getset::{CopyGetters, Getters};
-use mako_model::{AlertId, ItemId, Service};
+use mako_model::{AlertId, ItemId, Service, ServiceKind};
 use serde::{Deserialize, Serialize};
 
-use super::{Condition, Job, Lost, PlaceId, Status, timer::Timer};
+use super::{Condition, Job, Lost, OldPlace, PlaceId, Status, timer::Timer};
 use crate::{
   alerts::Now,
   call::Failure,
@@ -23,6 +23,8 @@ const FIRST: Duration = Duration::from_secs(10);
 const HOUR: Duration = Duration::from_secs(60 * 60);
 /// How many messages may wait.
 pub(super) const LINE: usize = 10_000;
+/// How long the watcher tries to end alerts at an address that the user took away.
+const LEAVING: Duration = Duration::from_secs(10 * 60);
 const LONGEST: Duration = Duration::from_secs(15 * 60);
 /// The shortest time between two tries, also when a service asks for less.
 const SHORTEST: Duration = Duration::from_secs(1);
@@ -56,6 +58,18 @@ struct Known {
   text: Arc<Message>,
 }
 
+/// An address that the user took away, while the watcher ends what is open there.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+struct Leaving {
+  /// How many alerts it has or may have.
+  had: usize,
+  /// The time is up. Each end that is left gets one last try.
+  is_last: bool,
+  /// How many ends it never got.
+  missed: usize,
+  until: Timer,
+}
+
 /// The line of messages that wait for one address, and what is known there.
 #[derive(Clone, CopyGetters, Debug, Deserialize, Getters, Serialize)]
 pub(super) struct Place {
@@ -73,9 +87,12 @@ pub(super) struct Place {
   id: PlaceId,
   /// The service says that this address will never work again.
   is_gone: bool,
+  leaving: Option<Leaving>,
   /// What waits, the oldest first.
   line: BTreeMap<i64, Step>,
   lost: Option<Lost>,
+  /// What the user calls it.
+  name: String,
   /// The message that is on its way, and whether an earlier try of it may have arrived.
   #[serde(skip)]
   sending: Option<(i64, bool)>,
@@ -84,7 +101,7 @@ pub(super) struct Place {
 }
 
 impl Place {
-  pub(super) fn new(destination: ItemId, service: Service) -> Self {
+  pub(super) fn new(destination: ItemId, name: &str, service: Service) -> Self {
     Self {
       alerts: HashMap::new(),
       arrived: None,
@@ -94,8 +111,10 @@ impl Place {
       hold: None,
       id: PlaceId::random().expect("the system gives random numbers"),
       is_gone: false,
+      leaving: None,
       line: BTreeMap::new(),
       lost: None,
+      name: name.to_owned(),
       sending: None,
       service,
     }
@@ -117,6 +136,13 @@ impl Place {
         let step = self.line.get_mut(&at).expect("a message on its way stays in the line");
         // An answer that was lost once stays lost, whatever the next try brings.
         step.is_unsure = was_unsure || is_unsure(outcome);
+      }
+    }
+    // The last try leaves nothing behind, however it went.
+    if self.leaving.is_some_and(|leaving| leaving.is_last) {
+      self.hold = None;
+      if self.line.contains_key(&at) {
+        self.give_up(at, false, now);
       }
     }
     self.settle(now);
@@ -141,10 +167,61 @@ impl Place {
     self.limit(now);
   }
 
+  /// Whether the time is up at an address that the user took away.
+  pub(super) fn is_last(&self, now: Now) -> bool {
+    self.leaving.is_some_and(|leaving| leaving.until.is_over(now))
+  }
+
+  /// Whether the user took this address away.
+  pub(super) const fn is_leaving(&self) -> bool {
+    self.leaving.is_some()
+  }
+
+  /// When the time is up at an address that the user took away, by the steady clock.
+  pub(super) fn last_try(&self) -> Option<Duration> {
+    self.leaving.map(|leaving| leaving.until.until())
+  }
+
+  /// Follows an address no more that the user took away, but for the ends of what it has or may have.
+  pub(super) fn leave(&mut self, now: Now) {
+    for known in self.alerts.values_mut() {
+      known.is_wanted = false;
+      known.returns = false;
+    }
+    self.leaving = Some(Leaving {
+      had: 0,
+      is_last: false,
+      missed: 0,
+      until: Timer::new(now, LEAVING),
+    });
+    self.settle(now);
+  }
+
   /// When something may go out, by the steady clock. It is nothing when nothing can.
   pub(super) fn next_try(&self) -> Option<Duration> {
     let is_waiting = !self.is_gone && self.sending.is_none() && !self.line.is_empty();
     is_waiting.then(|| self.hold.map_or(Duration::ZERO, |(_, timer)| timer.until()))
+  }
+
+  /// What is left to do at an address that the user took away, or what stays open there once that is over.
+  pub(super) fn old(&self, now: Now) -> Option<OldPlace> {
+    let leaving = self.leaving?;
+    // The last tries can take a while when many ends are left and nobody answers.
+    let is_late = now.steady > leaving.until.until() + LEAVING;
+    let is_over = self.is_gone || is_late || self.line.is_empty() && self.sending.is_none();
+    let may_be_open = match self.service.kind() {
+      // Nothing that the watcher sends can close an issue.
+      ServiceKind::Sentry => leaving.had,
+      _ => leaving.missed + self.line.len(),
+    };
+    Some(OldPlace {
+      id: self.id,
+      may_be_open,
+      name: self.name.clone(),
+      service: self.service.kind(),
+      to_end: if is_over { 0 } else { self.line.len() },
+      until: (!is_over).then(|| leaving.until.wall(now)),
+    })
   }
 
   /// Goes on after a restart.
@@ -152,11 +229,16 @@ impl Place {
     if let Some((_, timer)) = &mut self.hold {
       timer.resume(now);
     }
+    if let Some(leaving) = &mut self.leaving {
+      leaving.until.resume(now);
+    }
   }
 
   /// Brings what this destination knows in line with the alerts that it should know, by the text of their starts.
   pub(super) fn set_alerts(&mut self, open: &HashMap<AlertId, Arc<Message>>, now: Now) {
-    for (id, text) in open {
+    let mut texts: Vec<_> = open.iter().collect();
+    texts.sort_unstable_by_key(|(_, text)| text.time());
+    for (id, text) in texts {
       let Some(known) = self.alerts.get_mut(id) else {
         self.start(text, now);
         continue;
@@ -183,8 +265,9 @@ impl Place {
     self.settle(now);
   }
 
-  /// Takes a change that leaves the address as it is, such as another header.
-  pub(super) fn set_service(&mut self, service: &Service) {
+  /// Takes a change that leaves the address as it is, such as another name or header.
+  pub(super) fn set_service(&mut self, name: &str, service: &Service) {
+    name.clone_into(&mut self.name);
     if self.service == *service {
       return;
     }
@@ -235,8 +318,20 @@ impl Place {
     }
   }
 
+  /// Takes over how many messages never arrived at the last address of the same destination.
+  pub(super) fn take_lost(&mut self, other: &mut Self) {
+    self.lost = other.lost.take();
+  }
+
   /// Gives the next message to send, if one may go out now.
   pub(super) fn take(&mut self, now: Now) -> Option<Job> {
+    if let Some(leaving) = &mut self.leaving
+      && leaving.until.is_over(now)
+      && !leaving.is_last
+    {
+      leaving.is_last = true;
+      self.hold = None;
+    }
     let is_held = self.hold.is_some_and(|(_, timer)| !timer.is_over(now));
     if self.is_gone || is_held || self.sending.is_some() {
       return None;
@@ -269,6 +364,30 @@ impl Place {
     }
   }
 
+  /// Takes the starts out of the line of an address that the user took away. It only gets the ends of those that it may
+  /// have.
+  fn drop_starts(&mut self) {
+    let Some(leaving) = &mut self.leaving else {
+      return;
+    };
+    self.alerts.retain(|_, known| {
+      if let Some(start) = known.start {
+        if self.sending.is_some_and(|(at, _)| at == start) {
+          return true;
+        }
+        known.start = None;
+        known.has = self.line.remove(&start).is_some_and(|step| step.is_unsure);
+      }
+      if !known.has
+        && let Some(end) = known.end
+      {
+        self.line.remove(&end);
+      }
+      known.has
+    });
+    leaving.had = leaving.had.max(self.alerts.len());
+  }
+
   /// The end of an alert went out, or never will.
   fn forget(&mut self, alert: AlertId, now: Now) {
     if let Some(known) = self.alerts.remove(&alert)
@@ -284,6 +403,9 @@ impl Place {
       .line
       .remove(&at)
       .expect("a message that is given up is in the line");
+    if let Some(leaving) = &mut self.leaving {
+      leaving.missed += usize::from(matches!(step.what, What::End(_)));
+    }
     let lost = self.lost.map_or(0, |lost| lost.count);
     self.lost = Some(Lost {
       count: lost + 1,
@@ -372,14 +494,12 @@ impl Place {
 
   /// Ends the alerts here that this destination should no longer have.
   fn settle(&mut self, now: Now) {
+    self.drop_starts();
     let is_left = |known: &&Known| !known.is_wanted && known.end.is_none();
-    let left: Vec<_> = self
-      .alerts
-      .values()
-      .filter(is_left)
-      .map(|known| known.text.id())
-      .collect();
-    for id in left {
+    let left = self.alerts.values().filter(is_left);
+    let mut left: Vec<_> = left.map(|known| (known.text.time(), known.text.id())).collect();
+    left.sort_unstable_by_key(|(time, _)| *time);
+    for (_, id) in left {
       let known = &self.alerts[&id];
       match known.start {
         // Its answer says whether an end has to follow.
