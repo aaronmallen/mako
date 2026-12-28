@@ -38,6 +38,9 @@ make each agent twice as large.
   message is in the file before it goes out, so after a restart its end still follows. A file that it cannot use stays
   as it is, and the watcher does not run.
 
+  It also keeps the IDs and results of the last 200 changes, and counts all of them. A Mako whose answer got lost can
+  ask what became of a change, or send it again: the watcher does each change once.
+
   While it cannot write the file, as on a full disk, alerts go out all the same and no change to the setup counts. If
   the process stops before a save works again, messages can go out twice, and an alert that started in that time can
   stay open at a service. After a save that worked, neither happens.

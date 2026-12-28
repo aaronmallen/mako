@@ -9,7 +9,7 @@ use std::{
 };
 
 use log::{LevelFilter, Log, Metadata, Record};
-use mako_model::{ChangeResult, Instruction, WatcherReport};
+use mako_model::{ChangeId, ChangeResult, Fate, Instruction, WatcherReport};
 use mako_updater::Updater;
 use mako_watcher::{Handle, MayAsk, Running, StateFile};
 use tokio::sync::watch;
@@ -30,12 +30,21 @@ impl Job {
   /// Asks for a change. The result is nothing when `may_ask` said no right before the change was saved.
   pub fn change(
     &self,
+    change: ChangeId,
     instruction: Instruction,
     may_ask: MayAsk,
   ) -> Pin<Box<dyn Future<Output = Option<ChangeResult>> + Send>> {
     match self {
-      Self::On(handle) => Box::pin(handle.change(instruction, may_ask)),
+      Self::On(handle) => Box::pin(handle.change(change, instruction, may_ask)),
       _ => Box::pin(ready(Some(ChangeResult::NotRunning))),
+    }
+  }
+
+  /// Asks what became of a change.
+  pub fn fate(&self, change: ChangeId) -> Pin<Box<dyn Future<Output = Fate> + Send>> {
+    match self {
+      Self::On(handle) => Box::pin(handle.fate(change)),
+      _ => Box::pin(ready(Fate::NotRunning)),
     }
   }
 

@@ -9,7 +9,7 @@ use std::{
   time::Duration,
 };
 
-use mako_model::{ChangeResult, Instruction, Pings, PlaceId, Secret, Setup, WatcherReport};
+use mako_model::{ChangeId, ChangeResult, Fate, Instruction, Pings, PlaceId, Secret, Setup, WatcherReport};
 use mako_updater::Updater;
 use tokio::{
   sync::{
@@ -39,17 +39,30 @@ impl Handle {
   /// it saves the change. If that says no, nothing changes and there is no result.
   pub fn change(
     &self,
+    change: ChangeId,
     instruction: Instruction,
     may_ask: MayAsk,
   ) -> impl Future<Output = Option<ChangeResult>> + use<> {
     let (answer, result) = oneshot::channel();
     let _ = self.orders.send(Order::Change {
       answer,
+      change,
       instruction,
       may_ask,
     });
     // A watcher that does not run drops the order, and the way for the answer with it.
     async { result.await.unwrap_or(Some(ChangeResult::NotRunning)) }
+  }
+
+  /// Asks what became of a change. One that is still being saved gets the answer once that is done, since the watcher
+  /// does one thing after the other.
+  pub fn fate(&self, change: ChangeId) -> impl Future<Output = Fate> + use<> {
+    let (answer, fate) = oneshot::channel();
+    let _ = self.orders.send(Order::Fate {
+      answer,
+      change,
+    });
+    async { fate.await.unwrap_or(Fate::NotRunning) }
   }
 
   /// Hears how the watcher does: at once, and with each change after that, once a second at most.
@@ -148,8 +161,13 @@ impl Clock {
 enum Order {
   Change {
     answer: oneshot::Sender<Option<ChangeResult>>,
+    change: ChangeId,
     instruction: Instruction,
     may_ask: MayAsk,
+  },
+  Fate {
+    answer: oneshot::Sender<Fate>,
+    change: ChangeId,
   },
   /// Somebody new wants to hear how the watcher does.
   Report,
@@ -224,14 +242,18 @@ async fn work(
         false
       }
       order = orders.recv() => match order {
-        Some(Order::Change { answer, instruction, may_ask }) => {
-          let result = may_ask().then(|| watcher.change(clock.now(), instruction));
+        Some(Order::Change { answer, change, instruction, may_ask }) => {
+          let result = may_ask().then(|| watcher.change(clock.now(), change, instruction));
           // The Mako may be gone.
           let _ = answer.send(result);
           hosts.set(&watcher.setup().hosts);
           set_address.send_replace(outside_address(watcher.setup()));
           set_needs_newest.send_replace(watcher.alerts().needs_newest());
           true
+        }
+        Some(Order::Fate { answer, change }) => {
+          let _ = answer.send(watcher.fate(change));
+          false
         }
         Some(Order::Report) => {
           let report = watcher.report_on(clock.now(), *has_called.borrow());
@@ -396,10 +418,11 @@ mod tests {
           let host = WatchedHost::new(name, "127.0.0.1:9", HostSource::Agent);
           Instruction::Edit(Edit::Host(ItemEdit::Add(host)))
         };
+        let id = || ChangeId::random().unwrap();
         let handle = running.handle();
-        assert_eq!(handle.change(add("one"), Box::new(|| false)).await, None);
+        assert_eq!(handle.change(id(), add("one"), Box::new(|| false)).await, None);
         // Nobody waits for this one, and it happens all the same.
-        drop(handle.change(add("two"), Box::new(|| true)));
+        drop(handle.change(id(), add("two"), Box::new(|| true)));
         running.stop().await;
         let watcher = Watcher::open(StateFile::new(folder.path()), Now::default()).unwrap();
         let hosts = watcher.setup().hosts.iter();
@@ -407,7 +430,7 @@ mod tests {
           hosts.map(|host| host.value().name().as_str()).collect::<Vec<_>>(),
           ["two"]
         );
-        let late = handle.change(add("three"), Box::new(|| true)).await;
+        let late = handle.change(id(), add("three"), Box::new(|| true)).await;
         assert_eq!(late, Some(ChangeResult::NotRunning));
       }
     }
@@ -438,7 +461,7 @@ mod tests {
           wall: mako_model::now(),
         };
         let mut watcher = Watcher::open(StateFile::new(folder.path()), at(0)).unwrap();
-        let mut add = |edit| watcher.edit(at(0), edit).unwrap().item;
+        let mut add = |edit| watcher.try_edit(at(0), edit).unwrap().item;
         let service = Service::Webhook {
           address: Some(Secret::new(site.url())),
           header: None,

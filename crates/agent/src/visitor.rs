@@ -138,12 +138,24 @@ impl Visitor {
         self.viewer = Some(Viewer::new(&self.approvals, admitted.key, follows, self.job.follow()));
         Outcome::Done
       }
+      Protected::AskChange {
+        change, ..
+      } => {
+        let fate = self.job.fate(change);
+        return Answer::Later(Box::pin(async {
+          Outcome::Fate {
+            fate: fate.await,
+          }
+        }));
+      }
       Protected::Change {
-        instruction, ..
+        change,
+        instruction,
+        ..
       } => {
         let approvals = self.approvals.clone();
         let may_ask = move || approvals.approved(&admitted.key).is_some();
-        let result = self.job.change(instruction, Box::new(may_ask));
+        let result = self.job.change(change, instruction, Box::new(may_ask));
         return Answer::Later(Box::pin(async {
           match result.await {
             Some(result) => Outcome::Changed {
@@ -153,11 +165,8 @@ impl Visitor {
           }
         }));
       }
-      // This agent cannot do these yet, so it answers as one that does not know them.
-      Protected::AskChange {
-        ..
-      }
-      | Protected::Test {
+      // This agent cannot do that yet, so it answers as one that does not know it.
+      Protected::Test {
         ..
       } => Outcome::Refused(Refused::UnknownRequest),
       #[cfg(test)]

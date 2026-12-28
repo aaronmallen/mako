@@ -99,8 +99,12 @@ pub struct DestinationHealth {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Fate {
-  /// It was never saved here, or so long ago that the watcher forgot.
-  NotKnown,
+  /// It was never saved here, or so long ago that the watcher forgot. If `Watching::changes` went up by less than
+  /// `Watching::REMEMBERED` since the Mako sent the change, it was never saved.
+  NotKnown {
+    /// The same number as `Watching::changes`, as it is now.
+    changes: u64,
+  },
   NotRunning,
   Saved {
     /// Whether somebody changed or removed the item since.
@@ -273,6 +277,8 @@ pub struct Watching {
   pub all_alerts: usize,
   /// Whether the last save worked. If not, the watcher goes on from memory and takes no change.
   pub can_write: bool,
+  /// How many changes the watcher has saved in this file. It only goes up.
+  pub changes: u64,
   pub destinations: Vec<DestinationHealth>,
   pub hosts: Vec<WatchedHealth>,
   pub id: WatcherId,
@@ -286,6 +292,8 @@ pub struct Watching {
 impl Watching {
   /// How many open alerts a report holds at most.
   pub const ALERTS: usize = 1000;
+  /// How many changes the watcher remembers, the last ones.
+  pub const REMEMBERED: usize = 200;
 }
 
 /// How one host of the setup is.
@@ -351,6 +359,7 @@ mod tests {
       alerts: (0..alerts).map(alert).collect(),
       all_alerts: alerts,
       can_write: true,
+      changes: 0,
       destinations: Vec::new(),
       hosts: Vec::new(),
       id: id(1),

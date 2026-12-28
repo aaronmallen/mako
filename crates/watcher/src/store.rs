@@ -1,6 +1,7 @@
 //! The one file of the watcher. Two files could disagree after a crash, so each save writes all of it.
 
 use std::{
+  collections::VecDeque,
   hash::{DefaultHasher, Hasher},
   io::{ErrorKind, Result},
   path::PathBuf,
@@ -8,7 +9,7 @@ use std::{
 };
 
 use mako_files::rights;
-use mako_model::{Alert, Setup, Unusable, WatcherId};
+use mako_model::{Alert, ChangeId, Saved, Setup, Unusable, WatcherId};
 use serde::{Deserialize, Serialize};
 
 use crate::deliveries::Deliveries;
@@ -154,10 +155,16 @@ pub(crate) struct Contents {
   /// The alerts that are open.
   #[serde(default)]
   pub(crate) alerts: Vec<Alert>,
+  /// How many changes were saved in this file.
+  #[serde(default)]
+  pub(crate) changes: u64,
   #[serde(default)]
   pub(crate) deliveries: Deliveries,
   format: u32,
   pub(crate) id: WatcherId,
+  /// The last changes, the oldest first.
+  #[serde(default)]
+  pub(crate) remembered: VecDeque<Remembered>,
   pub(crate) setup: Setup,
 }
 
@@ -165,12 +172,21 @@ impl Contents {
   fn new() -> Self {
     Self {
       alerts: Vec::new(),
+      changes: 0,
       deliveries: Deliveries::default(),
       format: FORMAT,
       id: WatcherId::random().expect("the system gives random numbers"),
+      remembered: VecDeque::new(),
       setup: Setup::default(),
     }
   }
+}
+
+/// A change that was saved.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+pub(crate) struct Remembered {
+  pub(crate) change: ChangeId,
+  pub(crate) saved: Saved,
 }
 
 fn parse(bytes: &[u8]) -> std::result::Result<Contents, Unusable> {
@@ -260,18 +276,18 @@ mod tests {
           is_full: is_full.clone(),
         };
         let mut store = Watcher::open(disk, Now::default()).unwrap();
-        store.edit(Now::default(), add("one")).unwrap();
+        store.try_edit(Now::default(), add("one")).unwrap();
         is_full.store(true, Ordering::Relaxed);
         let at = |seconds| Now {
           steady: Duration::from_secs(seconds),
           wall: 0,
         };
         let start = at(100);
-        assert_eq!(store.edit(start, add("two")), Err(EditRefusal::CannotWrite));
+        assert_eq!(store.try_edit(start, add("two")), Err(EditRefusal::CannotWrite));
         assert_eq!((names(&store), store.can_write()), (vec!["one"], false));
         assert_eq!(names(&open(folder.path()).unwrap()), ["one"]);
         // A change that is wrong hears so first.
-        assert!(matches!(store.edit(start, add("one")), Err(EditRefusal::Check(_))));
+        assert!(matches!(store.try_edit(start, add("one")), Err(EditRefusal::Check(_))));
         is_full.store(false, Ordering::Relaxed);
         store.step(at(159));
         assert!(!store.can_write());
@@ -279,9 +295,9 @@ mod tests {
         assert!(store.can_write());
         // A change does not wait for the minute.
         is_full.store(true, Ordering::Relaxed);
-        store.edit(start, add("two")).unwrap_err();
+        store.try_edit(start, add("two")).unwrap_err();
         is_full.store(false, Ordering::Relaxed);
-        store.edit(start, add("two")).unwrap();
+        store.try_edit(start, add("two")).unwrap();
         assert_eq!((names(&store), store.can_write()), (vec!["one", "two"], true));
       }
 
@@ -292,7 +308,7 @@ mod tests {
         std::thread::scope(|scope| {
           for name in ["one", "two"] {
             let store = &store;
-            scope.spawn(move || store.lock().unwrap().edit(Now::default(), add(name)).unwrap());
+            scope.spawn(move || store.lock().unwrap().try_edit(Now::default(), add(name)).unwrap());
           }
         });
         let id = store.lock().unwrap().id();

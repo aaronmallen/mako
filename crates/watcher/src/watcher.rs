@@ -1,8 +1,8 @@
 use std::cmp::Reverse;
 
 use mako_model::{
-  ChangeResult, Edit, EditRefusal, Instruction, Item, ItemId, Pings, PlaceId, Saved, Setup, Unusable, WatchedHealth,
-  WatcherId, WatcherReport, Watching,
+  ChangeId, ChangeResult, Edit, EditRefusal, Fate, Instruction, Item, ItemId, Pings, PlaceId, Saved, Setup, Unusable,
+  WatchedHealth, WatcherId, WatcherReport, Watching,
 };
 
 use crate::{
@@ -10,7 +10,7 @@ use crate::{
   deliveries::{Deliveries, Job},
   edit::edit,
   message::Outcome,
-  store::{Contents, Storage, Store},
+  store::{Contents, Remembered, Storage, Store},
 };
 
 /// Keeps the setup, the alerts, the messages and the file in step. It has one owner, which makes one change at a time,
@@ -46,14 +46,19 @@ impl Watcher {
     self.store.can_write()
   }
 
-  /// Makes one change that a Mako asks for. It counts only once it is saved.
-  pub fn change(&mut self, now: Now, instruction: Instruction) -> ChangeResult {
+  /// Makes one change that a Mako asks for. It counts only once it is saved, together with all that follows from it.
+  /// One that was saved already gets the old result, and nothing happens. So a Mako can send it again when it does not
+  /// know whether the first one arrived.
+  pub fn change(&mut self, now: Now, id: ChangeId, instruction: Instruction) -> ChangeResult {
+    if let Some(known) = self.remembered(id) {
+      return ChangeResult::Saved(known);
+    }
     let result = match instruction {
       Instruction::DismissLost(destination) => {
-        self.dismiss(now, destination, |deliveries| deliveries.dismiss_lost(destination))
+        self.dismiss(now, id, destination, |deliveries| deliveries.dismiss_lost(destination))
       }
-      Instruction::DismissOldPlace(place) => self.dismiss(now, place, |deliveries| deliveries.dismiss_left(place)),
-      Instruction::Edit(change) => self.edit(now, change),
+      Instruction::DismissOldPlace(place) => self.dismiss(now, id, place, |deliveries| deliveries.dismiss_left(place)),
+      Instruction::Edit(change) => self.edit(now, id, change),
     };
     match result {
       Ok(saved) => ChangeResult::Saved(saved),
@@ -66,23 +71,17 @@ impl Watcher {
     self.contents.deliveries.done(now, place, outcome);
   }
 
-  /// Makes one change to the setup. It counts only once it is saved, together with all that follows from it.
-  pub fn edit(&mut self, now: Now, change: Edit) -> Result<Saved, EditRefusal> {
-    let edited = edit(&self.contents.setup, change)?;
-    let mut alerts = self.alerts.clone();
-    let mut contents = self.contents.clone();
-    let changes = alerts.set_setup(now, edited.setup.clone());
-    contents.deliveries.take_changes(now, changes);
-    contents.deliveries.set_setup(now, &edited.setup, alerts.open());
-    contents.setup = edited.setup;
-    note_alerts(&mut contents, &alerts);
-    let saved = Saved {
-      item: edited.id,
-      version: version(&contents.setup, edited.id),
+  /// What became of a change.
+  pub fn fate(&self, change: ChangeId) -> Fate {
+    let Some(saved) = self.remembered(change) else {
+      return Fate::NotKnown {
+        changes: self.contents.changes,
+      };
     };
-    self.put(now, contents)?;
-    self.alerts = alerts;
-    Ok(saved)
+    Fate::Saved {
+      has_moved_on: saved.version.is_some() && saved.version != version(self.setup(), saved.item),
+      saved,
+    }
   }
 
   pub const fn id(&self) -> WatcherId {
@@ -112,6 +111,7 @@ impl Watcher {
       alerts: alerts.into_iter().cloned().collect(),
       all_alerts,
       can_write: self.can_write(),
+      changes: self.contents.changes,
       destinations: deliveries.statuses(now).collect(),
       hosts: hosts.collect(),
       id: self.id(),
@@ -150,23 +150,61 @@ impl Watcher {
   }
 
   /// Takes a notice away for every Mako. One that is gone already is no fault.
-  fn dismiss(&mut self, now: Now, item: ItemId, dismiss: impl FnOnce(&mut Deliveries)) -> Result<Saved, EditRefusal> {
+  fn dismiss(
+    &mut self,
+    now: Now,
+    id: ChangeId,
+    item: ItemId,
+    dismiss: impl FnOnce(&mut Deliveries),
+  ) -> Result<Saved, EditRefusal> {
     let mut contents = self.contents.clone();
     dismiss(&mut contents.deliveries);
-    self.put(now, contents)?;
-    Ok(Saved {
+    let saved = Saved {
       item,
       version: None,
-    })
+    };
+    self.put(now, contents, id, saved)?;
+    Ok(saved)
   }
 
-  /// Saves these contents and goes on with them, or changes nothing.
-  fn put(&mut self, now: Now, contents: Contents) -> Result<(), EditRefusal> {
+  fn edit(&mut self, now: Now, id: ChangeId, change: Edit) -> Result<Saved, EditRefusal> {
+    let edited = edit(&self.contents.setup, change)?;
+    let mut alerts = self.alerts.clone();
+    let mut contents = self.contents.clone();
+    let changes = alerts.set_setup(now, edited.setup.clone());
+    contents.deliveries.take_changes(now, changes);
+    contents.deliveries.set_setup(now, &edited.setup, alerts.open());
+    contents.setup = edited.setup;
+    note_alerts(&mut contents, &alerts);
+    let saved = Saved {
+      item: edited.id,
+      version: version(&contents.setup, edited.id),
+    };
+    self.put(now, contents, id, saved)?;
+    self.alerts = alerts;
+    Ok(saved)
+  }
+
+  /// Saves these contents, with what became of the change that led to them, and goes on with them. Or it changes nothing.
+  fn put(&mut self, now: Now, mut contents: Contents, change: ChangeId, saved: Saved) -> Result<(), EditRefusal> {
+    contents.changes += 1;
+    contents.remembered.push_back(Remembered {
+      change,
+      saved,
+    });
+    while contents.remembered.len() > Watching::REMEMBERED {
+      contents.remembered.pop_front();
+    }
     if !self.store.save(now.steady, &contents) {
       return Err(EditRefusal::CannotWrite);
     }
     self.contents = contents;
     Ok(())
+  }
+
+  fn remembered(&self, change: ChangeId) -> Option<Saved> {
+    let mut all = self.contents.remembered.iter();
+    all.find(|known| known.change == change).map(|known| known.saved)
   }
 }
 
@@ -186,6 +224,14 @@ fn version(setup: &Setup, id: ItemId) -> Option<u64> {
     .or_else(|| find(&setup.hosts, id))
     .or_else(|| find(&setup.rules, id))
     .or_else(|| find(setup.outside.as_slice(), id))
+}
+
+/// Makes one change to the setup for a test.
+#[cfg(test)]
+impl Watcher {
+  pub(crate) fn try_edit(&mut self, now: Now, change: Edit) -> Result<Saved, EditRefusal> {
+    self.edit(now, ChangeId::random().unwrap(), change)
+  }
 }
 
 #[cfg(test)]
@@ -261,7 +307,7 @@ mod tests {
         wall: 1_800_000_000_000,
       };
       let mut watcher = Watcher::open(disk.clone(), now).unwrap();
-      let mut add = |edit| watcher.edit(now, edit).unwrap().item;
+      let mut add = |edit| watcher.try_edit(now, edit).unwrap().item;
       let place = add(Edit::Destination(ItemEdit::Add(webhook("http://box.lan/one"))));
       let hosts = hosts
         .iter()
@@ -360,6 +406,118 @@ mod tests {
     Destination::new("Place", service)
   }
 
+  mod change {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn add(name: &str) -> Instruction {
+      Instruction::Edit(Edit::Host(ItemEdit::Add(WatchedHost::new(
+        name,
+        "192.0.2.1",
+        HostSource::Agent,
+      ))))
+    }
+
+    #[test]
+    fn it_does_the_same_change_once_whatever_happened_since() {
+      let mut lab = Lab::new(&["nas"]);
+      let id = ChangeId::random().unwrap();
+      let first = lab.watcher.change(lab.now, id, add("pi"));
+      let ChangeResult::Saved(saved) = first else {
+        panic!("{first:?}");
+      };
+      let count = lab.watcher.contents.changes;
+      let again = |lab: &mut Lab, has_moved_on| {
+        for _ in 0..2 {
+          let hosts = lab.watcher.setup().hosts.len();
+          assert_eq!(lab.watcher.change(lab.now, id, add("pi")), first);
+          assert_eq!(lab.watcher.setup().hosts.len(), hosts);
+          let fate = Fate::Saved {
+            has_moved_on,
+            saved,
+          };
+          assert_eq!(lab.watcher.fate(id), fate);
+          lab.restart();
+        }
+      };
+      again(&mut lab, false);
+      assert_eq!(lab.watcher.contents.changes, count);
+      // Another Mako changes the host, and later takes it away.
+      let replace = ItemEdit::Replace {
+        id: saved.item,
+        value: WatchedHost::new("berry", "192.0.2.1", HostSource::Agent),
+        version: 1,
+      };
+      lab.watcher.try_edit(lab.now, Edit::Host(replace)).unwrap();
+      again(&mut lab, true);
+      let remove = ItemEdit::Remove {
+        id: saved.item,
+        rules: Vec::new(),
+        version: 2,
+      };
+      lab.watcher.try_edit(lab.now, Edit::Host(remove)).unwrap();
+      again(&mut lab, true);
+      assert_eq!(lab.watcher.setup().hosts.len(), 1);
+    }
+
+    #[test]
+    fn it_remembers_the_last_changes_and_counts_all() {
+      let mut lab = Lab::new(&[]);
+      let before = lab.watcher.contents.changes;
+      let ids: Vec<_> = (0..=Watching::REMEMBERED)
+        .map(|_| ChangeId::random().unwrap())
+        .collect();
+      for id in &ids {
+        lab.watcher.change(lab.now, *id, Instruction::DismissLost(lab.place));
+      }
+      lab.restart();
+      let changes = before + ids.len() as u64;
+      assert_eq!(
+        lab.watcher.fate(ids[0]),
+        Fate::NotKnown {
+          changes,
+        }
+      );
+      for id in &ids[1..] {
+        // A notice is of no version, so nothing can move on.
+        assert!(matches!(
+          lab.watcher.fate(*id),
+          Fate::Saved {
+            has_moved_on: false,
+            ..
+          }
+        ));
+      }
+      // A new file knows nothing.
+      let other = Watcher::open(Disk::default(), lab.now).unwrap();
+      let unknown = Fate::NotKnown {
+        changes: 0,
+      };
+      assert_eq!(other.fate(ids[5]), unknown);
+    }
+
+    #[test]
+    fn it_tries_a_change_again_that_it_did_not_save() {
+      let mut lab = Lab::new(&["nas"]);
+      let (full, taken) = (ChangeId::random().unwrap(), ChangeId::random().unwrap());
+      let refused = lab.watcher.change(lab.now, taken, add("nas"));
+      assert!(matches!(refused, ChangeResult::Refused(EditRefusal::Check(_))));
+      lab.disk.0.lock().unwrap().is_full = true;
+      let refused = lab.watcher.change(lab.now, full, add("pi"));
+      assert_eq!(refused, ChangeResult::Refused(EditRefusal::CannotWrite));
+      for id in [full, taken] {
+        assert!(matches!(lab.watcher.fate(id), Fate::NotKnown { .. }));
+      }
+      lab.disk.0.lock().unwrap().is_full = false;
+      for id in [full, taken] {
+        let name = id.to_string();
+        let saved = lab.watcher.change(lab.now, id, add(&name[..8]));
+        assert!(matches!(saved, ChangeResult::Saved(_)), "{saved:?}");
+      }
+    }
+  }
+
   mod edit {
     use pretty_assertions::assert_eq;
 
@@ -402,14 +560,17 @@ mod tests {
         let edit = edit(&lab);
         // It stops before the save.
         lab.disk.0.lock().unwrap().is_full = true;
-        assert_eq!(lab.watcher.edit(lab.now, edit.clone()), Err(EditRefusal::CannotWrite));
+        assert_eq!(
+          lab.watcher.try_edit(lab.now, edit.clone()),
+          Err(EditRefusal::CannotWrite)
+        );
         lab.disk.0.lock().unwrap().is_full = false;
         lab.restart();
         lab.run(30, ARRIVED);
         assert_eq!((lab.watcher.alerts().open().count(), lab.sent()), (1, Vec::new()));
         // It stops right after the save.
         let writes = lab.writes();
-        lab.watcher.edit(lab.now, edit).unwrap();
+        lab.watcher.try_edit(lab.now, edit).unwrap();
         assert_eq!(lab.writes(), writes + 1);
         lab.restart();
         lab.run(30, ARRIVED);
@@ -480,7 +641,7 @@ mod tests {
         lab.lose_all(ARRIVED);
         assert_eq!((lab.sent(), lab.watcher.can_write()), (vec!["start nas".into()], false));
         let edit = Edit::Destination(ItemEdit::Add(webhook("http://box.lan/two")));
-        assert!(lab.watcher.edit(lab.now, edit).is_err());
+        assert!(lab.watcher.try_edit(lab.now, edit).is_err());
         lab.disk.0.lock().unwrap().is_full = false;
         if is_saved_in_time {
           lab.run(61, ARRIVED);

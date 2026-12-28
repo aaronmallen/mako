@@ -923,7 +923,7 @@ mod tests {
         use std::collections::BTreeSet;
 
         use mako_model::{
-          Alert, ChangeResult, Condition, Contact, Destination, Edit, EditRefusal, HostSource, Instruction, Item,
+          Alert, ChangeResult, Condition, Contact, Destination, Edit, EditRefusal, Fate, HostSource, Instruction, Item,
           ItemEdit, ItemId, Joiner, Outside, Piece, Rule, RuleHosts, Saved, Secret, Service, Setup, ShownItem, Trouble,
           Unusable, WatchedHost, WatcherReport, Watching,
         };
@@ -1243,6 +1243,80 @@ mod tests {
           }
           assert_eq!(saved(&folder), small_setup());
           running.stop().await;
+        }
+
+        #[tokio::test]
+        async fn it_knows_what_became_of_a_change_whose_answer_got_lost() {
+          for restarts in [false, true] {
+            let folder = file(&small_setup(), &[]);
+            let start = || Running::start(StateFile::new(folder.path()), updater()).unwrap();
+            let mut running = start();
+            let mut agent = Agent::start_with_job(Job::On(running.handle()));
+            let mut key = approve(&agent).0;
+            let instruction = Instruction::Edit(Edit::Rule(ItemEdit::Add(rule("new"))));
+            let request = change(instruction);
+            let Protected::Change {
+              change, ..
+            } = &request
+            else {
+              unreachable!("it is a change");
+            };
+            let question = Protected::AskChange {
+              change: *change,
+              protocol: WATCHER_PROTOCOL,
+            };
+            // The connection breaks before the change arrives, and then between the save and the answer.
+            for arrives in [false, true] {
+              let (mut socket, _) = prove_to(&agent, &key, false).await;
+              if arrives {
+                let request = Request::Protected {
+                  request: request.clone(),
+                  ticket: 1,
+                };
+                tell(&mut socket, &request).await;
+                while saved(&folder).rules.len() < 2 {
+                  tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+              }
+              drop(socket);
+              if restarts {
+                running.stop().await;
+                running = start();
+                agent = Agent::start_with_job(Job::On(running.handle()));
+                key = approve(&agent).0;
+              }
+              let (mut stranger, _) = prove_to(&agent, &Key::random().unwrap(), false).await;
+              let refused = Outcome::Refused(Refused::NotApproved);
+              assert_eq!(ask(&mut stranger, question.clone(), 1).await, refused);
+              let (mut socket, _) = prove_to(&agent, &key, false).await;
+              let fate = ask(&mut socket, question.clone(), 1).await;
+              if arrives {
+                let Outcome::Fate {
+                  fate:
+                    Fate::Saved {
+                      has_moved_on: false,
+                      saved: known,
+                    },
+                } = fate
+                else {
+                  panic!("{fate:?}");
+                };
+                let expected = Outcome::Changed {
+                  result: ChangeResult::Saved(known),
+                };
+                assert_eq!(ask(&mut socket, request.clone(), 2).await, expected);
+                assert_eq!(saved(&folder).rules.len(), 2);
+              } else {
+                let expected = Outcome::Fate {
+                  fate: Fate::NotKnown {
+                    changes: 0,
+                  },
+                };
+                assert_eq!(fate, expected);
+              }
+            }
+            running.stop().await;
+          }
         }
 
         #[tokio::test]
