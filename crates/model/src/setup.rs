@@ -153,6 +153,18 @@ pub struct ShownSetup {
   pub rules: Vec<Item<Rule>>,
 }
 
+impl ShownSetup {
+  /// The version of the item with this ID, whatever it is.
+  pub fn version_of(&self, id: ItemId) -> Option<u64> {
+    let destinations = self.destinations.iter().map(|item| (item.id, item.version));
+    let hosts = self.hosts.iter().map(|item| (item.id, item.version));
+    let outside = self.outside.iter().map(|item| (item.id, item.version));
+    let rules = self.rules.iter().map(|item| (item.id, item.version));
+    let mut items = destinations.chain(hosts).chain(outside).chain(rules);
+    items.find(|(there, _)| *there == id).map(|(_, version)| version)
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;

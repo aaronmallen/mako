@@ -42,7 +42,7 @@ pub type Start = Box<dyn Fn() -> std::io::Result<()> + Send + Sync>;
 #[getset(get = "pub")]
 pub struct Watcher {
   shown: Option<Shown>,
-  state: WatcherState,
+  pub(crate) state: WatcherState,
 }
 
 impl Watcher {

@@ -1,7 +1,7 @@
 use std::{
   path::PathBuf,
   sync::{
-    Arc, Mutex, MutexGuard, TryLockError,
+    Arc, Mutex, MutexGuard, OnceLock, TryLockError,
     atomic::{AtomicBool, Ordering},
   },
   time::{Duration, Instant},
@@ -100,6 +100,8 @@ pub struct Monitor {
   /// The removals that tell an agent about an approval now.
   pub(crate) telling: Telling,
   pub(crate) watcher: Arc<Mutex<Watcher>>,
+  /// The folder of the watcher, once Mako follows it.
+  pub(crate) watcher_folder: OnceLock<PathBuf>,
   pub(crate) watches: Arc<Mutex<Vec<Watch>>>,
 }
 
@@ -137,6 +139,7 @@ impl Monitor {
       store,
       telling: Telling::default(),
       watcher: Arc::default(),
+      watcher_folder: OnceLock::new(),
       watches: Arc::default(),
     };
     for host in settings.hosts() {
@@ -366,6 +369,7 @@ impl Monitor {
   /// Keeps the watcher in this folder running, and follows it from now on. `start` starts it when none runs.
   pub fn follow_watcher(&self, folder: PathBuf, start: Start) {
     let watcher = self.watcher.clone();
+    let _ = self.watcher_folder.set(folder.clone());
     self.runtime.spawn(watcher::follow(folder, start, watcher));
   }
 

@@ -1,4 +1,5 @@
 mod approval;
+mod change;
 pub mod daemon;
 mod docs;
 mod give_up;
@@ -10,6 +11,7 @@ mod sign_in;
 mod watcher;
 
 pub use approval::{Approval, LostApproval, Offering};
+pub use change::{Change, ChangeNews, TestNews};
 pub use docs::{Docs, Fetched, HostDocs, Lead, Question, Returned};
 pub use give_up::{GiveUpEnd, SeenApproval};
 pub use host_state::{Agent, AgentUpdate, HostState, LIVE_WINDOW_MS, Sample, Status};

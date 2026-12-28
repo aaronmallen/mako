@@ -34,6 +34,8 @@ prove those rules without one.
   side proves that it knows a secret in a file that only this user can read.
 - **`Watcher`** is that watcher as the window sees it. `Monitor::follow_watcher` starts it when none runs, puts it in
   the place of an older one, starts it once more when its code failed, and keeps the last report that it gave.
+- **`Change`** is one change on its way to the watcher. When the answer gets lost, Mako asks what became of it and
+  never sends it again by itself. It keeps the ID and no secret while it waits.
 - **The sign-in** adds or repairs a TrueNAS host with a username and a password. Mako makes a key of its own there. If
   it cannot save that key, it deletes it again, or names it so that the user can.
 
