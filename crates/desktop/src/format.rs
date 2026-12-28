@@ -145,10 +145,12 @@ fn scale(value: f64, base: f64, lowest: usize) -> (f64, usize) {
 
 #[cfg(test)]
 mod tests {
+  use super::*;
+
   mod ceiling {
     use pretty_assertions::assert_eq;
 
-    use crate::format::ceiling;
+    use super::*;
 
     #[test]
     fn it_rounds_up_to_four_readable_steps() {
@@ -163,7 +165,7 @@ mod tests {
     use mako_config::NetworkUnits::{Bits, Bytes};
     use pretty_assertions::assert_eq;
 
-    use crate::format::{rate, short_traffic, traffic};
+    use super::*;
 
     #[test]
     fn it_never_shows_a_thousand_of_a_smaller_unit() {
@@ -180,7 +182,7 @@ mod tests {
     use mako_config::Units;
     use pretty_assertions::assert_eq;
 
-    use crate::format::size;
+    use super::*;
 
     #[test]
     fn it_follows_the_chosen_units() {
@@ -195,7 +197,7 @@ mod tests {
     use mako_config::Temperature;
     use pretty_assertions::assert_eq;
 
-    use crate::format::temperature;
+    use super::*;
 
     #[test]
     fn it_converts_from_celsius() {
@@ -207,7 +209,7 @@ mod tests {
   mod uptime {
     use pretty_assertions::assert_eq;
 
-    use crate::format::uptime;
+    use super::*;
 
     #[test]
     fn it_shows_the_two_largest_parts() {

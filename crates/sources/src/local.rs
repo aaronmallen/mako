@@ -39,12 +39,11 @@ pub async fn run(reporter: &mut Reporter) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-  use std::time::Duration;
-
   use mako_config::{Host, SourceType};
-  use tokio::{sync::mpsc, time::timeout};
+  use tokio::time::timeout;
 
-  use crate::{Event, Source};
+  use super::*;
+  use crate::Source;
 
   mod run {
     use super::*;

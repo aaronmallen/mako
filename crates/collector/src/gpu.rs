@@ -74,14 +74,16 @@ fn apple(line: &str) -> Option<Gpu> {
 
 #[cfg(test)]
 mod tests {
+  use super::*;
+
   mod parse {
     use pretty_assertions::assert_eq;
 
-    use crate::gpu;
+    use super::*;
 
     #[test]
     fn it_leaves_out_readings_a_card_does_not_have() {
-      let gpus = gpu::parse(&[
+      let gpus = parse(&[
         "nvidia Tesla P4, 5, 40, 10, 7680, [N/A], [N/A], 75.00",
         "amd 12|100|200|45000||||",
       ]);
@@ -94,7 +96,7 @@ mod tests {
 
     #[test]
     fn it_reads_nvidia_amd_and_apple_lines() {
-      let gpus = gpu::parse(&[
+      let gpus = parse(&[
         "nvidia NVIDIA GeForce RTX 3080 Ti, 78, 85.47, 6461, 12288, 0, 252.56, 350.00",
         "amd 40|1024|4096|61000|35000000|70000000|51|255",
         r#"apple "PerformanceStatistics" = {"Tiler Utilization %"=14,"Device Utilization %"=23,"recoveryCount"=0}"#,
