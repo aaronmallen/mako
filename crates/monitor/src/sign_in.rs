@@ -10,6 +10,13 @@ use crate::{
   monitor::{LeftKey, lock, saved_token},
 };
 
+/// A host as it was when the sign-in began.
+struct Before {
+  certificate: Option<String>,
+  host: Host,
+  token: Option<Zeroizing<String>>,
+}
+
 /// Ends a sign-in from another thread. Clones end the same one.
 #[derive(Clone, Debug)]
 pub struct Cancel(watch::Sender<bool>);
@@ -49,85 +56,25 @@ pub enum Cause {
   SignIn(#[from] SignInError),
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("{cause}")]
-pub struct SignInFailed {
-  pub cause: Box<Cause>,
-  /// A key that Mako made and that may still be in TrueNAS.
-  pub left: Option<LeftKey>,
-}
-
-impl<E: Into<Cause>> From<E> for SignInFailed {
-  fn from(cause: E) -> Self {
-    let cause = cause.into();
-    let left = match &cause {
-      Cause::Key(KeyError::MayRemain {
-        address,
-        name,
-      }) => Some(LeftKey {
-        address: address.clone(),
-        name: name.clone(),
-      }),
-      _ => None,
-    };
-    Self {
-      cause: Box::new(cause),
-      left,
+impl Monitor {
+  /// Sends a two-factor code. After a wrong one, `pending` can take another. This returns what `Progress::Done` holds.
+  pub fn send_code(&self, pending: &mut Pending, code: Zeroizing<String>) -> Result<Option<LeftKey>, SignInFailed> {
+    let Pending {
+      plan,
+      sign_in,
+    } = pending;
+    let session = self.runtime.block_on(async {
+      tokio::select! {
+        () = plan.cancel.wait() => Err(Cause::Cancelled),
+        session = sign_in.send_code(code) => Ok(session?),
+      }
+    });
+    match session {
+      Ok(session) => self.save_key(plan, session),
+      Err(cause) => Err(self.report(plan, cause)),
     }
   }
-}
 
-#[derive(Debug)]
-pub enum Progress {
-  /// The account has two-factor login. `Monitor::send_code` goes on from here, and dropping this ends the sign-in.
-  Code(Box<Pending>),
-  /// The host is saved. This holds the key that it used before, if Mako made that one too.
-  Done(Option<LeftKey>),
-}
-
-/// A sign-in that waits for a code.
-#[derive(Debug)]
-pub struct Pending {
-  plan: Plan,
-  sign_in: SignIn,
-}
-
-impl Pending {
-  /// How many codes TrueNAS can still get before the sign-in has to start again.
-  pub fn tries_left(&self) -> u8 {
-    self.sign_in.tries_left()
-  }
-}
-
-/// The name of the key that a sign-in on this computer makes. TrueNAS may already have one, and then a number follows.
-pub fn key_name() -> String {
-  mako_sources::key_name(&mako_collector::computer_name(), 1)
-}
-
-/// What to save after the sign-in, and what must still be true then.
-struct Plan {
-  before: Option<Before>,
-  cancel: Cancel,
-  host: Host,
-}
-
-impl std::fmt::Debug for Plan {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    formatter
-      .debug_struct("Plan")
-      .field("host", &self.host)
-      .finish_non_exhaustive()
-  }
-}
-
-/// A host as it was when the sign-in began.
-struct Before {
-  certificate: Option<String>,
-  host: Host,
-  token: Option<Zeroizing<String>>,
-}
-
-impl Monitor {
   /// Signs in to TrueNAS, makes a key and saves the host with it, in the place of `name` or as a new one. This waits for
   /// TrueNAS, and other changes to hosts go on meanwhile.
   pub fn sign_in(
@@ -168,24 +115,6 @@ impl Monitor {
       }))),
       Ok(Step::Done(session)) => self.save_key(&plan, session).map(Progress::Done),
       Err(cause) => Err(self.report(&plan, cause)),
-    }
-  }
-
-  /// Sends a two-factor code. After a wrong one, `pending` can take another. This returns what `Progress::Done` holds.
-  pub fn send_code(&self, pending: &mut Pending, code: Zeroizing<String>) -> Result<Option<LeftKey>, SignInFailed> {
-    let Pending {
-      plan,
-      sign_in,
-    } = pending;
-    let session = self.runtime.block_on(async {
-      tokio::select! {
-        () = plan.cancel.wait() => Err(Cause::Cancelled),
-        session = sign_in.send_code(code) => Ok(session?),
-      }
-    });
-    match session {
-      Ok(session) => self.save_key(plan, session),
-      Err(cause) => Err(self.report(plan, cause)),
     }
   }
 
@@ -299,4 +228,75 @@ impl Monitor {
     }
     Ok(self.edit(before.host.name(), host, key.key(), certificate)?)
   }
+}
+
+/// A sign-in that waits for a code.
+#[derive(Debug)]
+pub struct Pending {
+  plan: Plan,
+  sign_in: SignIn,
+}
+
+impl Pending {
+  /// How many codes TrueNAS can still get before the sign-in has to start again.
+  pub fn tries_left(&self) -> u8 {
+    self.sign_in.tries_left()
+  }
+}
+
+/// What to save after the sign-in, and what must still be true then.
+struct Plan {
+  before: Option<Before>,
+  cancel: Cancel,
+  host: Host,
+}
+
+impl std::fmt::Debug for Plan {
+  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    formatter
+      .debug_struct("Plan")
+      .field("host", &self.host)
+      .finish_non_exhaustive()
+  }
+}
+
+#[derive(Debug)]
+pub enum Progress {
+  /// The account has two-factor login. `Monitor::send_code` goes on from here, and dropping this ends the sign-in.
+  Code(Box<Pending>),
+  /// The host is saved. This holds the key that it used before, if Mako made that one too.
+  Done(Option<LeftKey>),
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{cause}")]
+pub struct SignInFailed {
+  pub cause: Box<Cause>,
+  /// A key that Mako made and that may still be in TrueNAS.
+  pub left: Option<LeftKey>,
+}
+
+impl<E: Into<Cause>> From<E> for SignInFailed {
+  fn from(cause: E) -> Self {
+    let cause = cause.into();
+    let left = match &cause {
+      Cause::Key(KeyError::MayRemain {
+        address,
+        name,
+      }) => Some(LeftKey {
+        address: address.clone(),
+        name: name.clone(),
+      }),
+      _ => None,
+    };
+    Self {
+      cause: Box::new(cause),
+      left,
+    }
+  }
+}
+
+/// The name of the key that a sign-in on this computer makes. TrueNAS may already have one, and then a number follows.
+pub fn key_name() -> String {
+  mako_sources::key_name(&mako_collector::computer_name(), 1)
 }

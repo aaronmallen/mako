@@ -9,13 +9,14 @@ use mako_model::{Interface, Reading, Snapshot, Update, UpdateOrders, UpdateState
 use mako_sources::{Event, Stop};
 use tokio::sync::mpsc::UnboundedSender;
 
+/// How long an agent may take to confirm an order.
+const ANSWER_PATIENCE: Duration = Duration::from_secs(10);
+
 pub const LIVE_WINDOW_MS: i64 = 120_000;
 
 /// Counts a rate for at most this long, so a gap does not add traffic nobody measured.
 const LONGEST_STEP_MS: i64 = 15_000;
 
-/// How long an agent may take to confirm an order.
-const ANSWER_PATIENCE: Duration = Duration::from_secs(10);
 /// How long an agent may be gone while it restarts.
 const RESTART_PATIENCE: Duration = Duration::from_secs(120);
 
@@ -24,13 +25,13 @@ const RESTART_PATIENCE: Duration = Duration::from_secs(120);
 pub struct Agent {
   /// The last thing it said about an update. It says that again to each new connection.
   heard: Option<Update>,
+  /// Whether it came back as another version than the one Mako knew.
+  #[getset(get_copy = "pub")]
+  is_updated: bool,
   order: UnboundedSender<()>,
   /// What it does with the order to update, or nothing when it is at 26.12.1 and takes none.
   #[getset(get_copy = "pub")]
   orders: Option<UpdateOrders>,
-  /// Whether it came back as another version than the one Mako knew.
-  #[getset(get_copy = "pub")]
-  is_updated: bool,
   /// When it was told to update, or went away to restart.
   pub(crate) since: Instant,
   #[getset(get = "pub")]
@@ -92,20 +93,20 @@ pub struct HostState {
   detail: String,
   #[getset(get = "pub")]
   pub(crate) host: Host,
-  #[getset(get_copy = "pub")]
-  last_seen: Option<i64>,
   /// Whether this connection has not yet said anything about an update.
   is_update_awaited: bool,
+  #[getset(get_copy = "pub")]
+  last_seen: Option<i64>,
   #[getset(get = "pub")]
   live: VecDeque<Reading>,
+  #[getset(get = "pub")]
+  samples: VecDeque<Sample>,
   #[getset(get = "pub")]
   snapshot: Option<Snapshot>,
   #[getset(get = "pub")]
   status: Status,
   #[getset(get = "pub")]
   totals: BTreeMap<String, (f64, f64)>,
-  #[getset(get = "pub")]
-  samples: VecDeque<Sample>,
 }
 
 impl HostState {
@@ -129,74 +130,6 @@ impl HostState {
 
   pub fn apply(&mut self, event: &Event) {
     self.apply_at(event, Instant::now());
-  }
-
-  fn apply_at(&mut self, event: &Event, now: Instant) {
-    match event {
-      Event::Agent {
-        order,
-        orders,
-        version,
-      } => self.greet(order, *orders, version, now),
-      Event::CertificateChanged {
-        known,
-        presented,
-      } => {
-        self.snapshot = None;
-        self.status = Status::CertificateChanged {
-          known: known.clone(),
-          presented: presented.clone(),
-        };
-      }
-      Event::Connected(detail) => {
-        self.detail.clone_from(detail);
-        self.status = Status::Connected;
-      }
-      Event::Disconnected {
-        reason,
-        stop,
-      } => {
-        self.snapshot = None;
-        let is_restarting = self.agent.as_mut().is_some_and(|agent| {
-          agent.update = match std::mem::replace(&mut agent.update, AgentUpdate::None) {
-            AgentUpdate::Installing => {
-              agent.since = now;
-              AgentUpdate::Restarting
-            }
-            AgentUpdate::Sent => AgentUpdate::NoAnswer,
-            update @ (AgentUpdate::NoAnswer | AgentUpdate::NotBack | AgentUpdate::Restarting) => update,
-            // The agent says this again when it is back.
-            AgentUpdate::Failed(_) | AgentUpdate::Newest | AgentUpdate::None => AgentUpdate::None,
-          };
-          agent.update == AgentUpdate::Restarting
-        });
-        self.status = match *stop {
-          Some(stop) => Status::Stopped {
-            reason: reason.clone(),
-            stop,
-          },
-          None if is_restarting => Status::Restarting(reason.clone()),
-          None => Status::Offline(reason.clone()),
-        };
-        self.settle(now);
-      }
-      Event::History(readings) => {
-        let oldest = mako_model::now() - LIVE_WINDOW_MS;
-        self
-          .live
-          .extend(readings.iter().filter(|reading| reading.at() >= oldest));
-        self.live.make_contiguous().sort_by_key(Reading::at);
-      }
-      Event::Snapshot(snapshot) => self.record(snapshot),
-      Event::KeyOwner(owner) => self.host = self.host.clone().with_key_owner(Some(owner.clone())),
-      Event::Update(update) => {
-        let is_first = std::mem::take(&mut self.is_update_awaited);
-        if let Some(agent) = &mut self.agent {
-          agent.hear(update, is_first);
-        }
-      }
-      Event::AskingKeyOwner(_) | Event::Trusted(_) => {}
-    }
   }
 
   /// Takes over how the agent of this host does from a newer state of it, and leaves the readings as they are. It
@@ -280,6 +213,74 @@ impl HostState {
     }
   }
 
+  fn apply_at(&mut self, event: &Event, now: Instant) {
+    match event {
+      Event::Agent {
+        order,
+        orders,
+        version,
+      } => self.greet(order, *orders, version, now),
+      Event::CertificateChanged {
+        known,
+        presented,
+      } => {
+        self.snapshot = None;
+        self.status = Status::CertificateChanged {
+          known: known.clone(),
+          presented: presented.clone(),
+        };
+      }
+      Event::Connected(detail) => {
+        self.detail.clone_from(detail);
+        self.status = Status::Connected;
+      }
+      Event::Disconnected {
+        reason,
+        stop,
+      } => {
+        self.snapshot = None;
+        let is_restarting = self.agent.as_mut().is_some_and(|agent| {
+          agent.update = match std::mem::replace(&mut agent.update, AgentUpdate::None) {
+            AgentUpdate::Installing => {
+              agent.since = now;
+              AgentUpdate::Restarting
+            }
+            AgentUpdate::Sent => AgentUpdate::NoAnswer,
+            update @ (AgentUpdate::NoAnswer | AgentUpdate::NotBack | AgentUpdate::Restarting) => update,
+            // The agent says this again when it is back.
+            AgentUpdate::Failed(_) | AgentUpdate::Newest | AgentUpdate::None => AgentUpdate::None,
+          };
+          agent.update == AgentUpdate::Restarting
+        });
+        self.status = match *stop {
+          Some(stop) => Status::Stopped {
+            reason: reason.clone(),
+            stop,
+          },
+          None if is_restarting => Status::Restarting(reason.clone()),
+          None => Status::Offline(reason.clone()),
+        };
+        self.settle(now);
+      }
+      Event::History(readings) => {
+        let oldest = mako_model::now() - LIVE_WINDOW_MS;
+        self
+          .live
+          .extend(readings.iter().filter(|reading| reading.at() >= oldest));
+        self.live.make_contiguous().sort_by_key(Reading::at);
+      }
+      Event::Snapshot(snapshot) => self.record(snapshot),
+      Event::KeyOwner(owner) => self.host = self.host.clone().with_key_owner(Some(owner.clone())),
+      Event::Update(update) => {
+        let is_first = std::mem::take(&mut self.is_update_awaited);
+        if let Some(agent) = &mut self.agent {
+          agent.hear(update, is_first);
+        }
+      }
+      Event::AskingKeyOwner(_) | Event::Trusted(_) => {}
+    }
+  }
+
   fn greet(&mut self, order: &UnboundedSender<()>, orders: Option<UpdateOrders>, version: &str, now: Instant) {
     let is_updated = self
       .agent
@@ -337,6 +338,21 @@ impl HostState {
   }
 }
 
+/// The parts of a snapshot that a host view graphs and the history does not keep.
+#[derive(Clone, CopyGetters, Debug, Getters)]
+pub struct Sample {
+  #[getset(get_copy = "pub")]
+  at: i64,
+  #[getset(get = "pub")]
+  cores: Vec<f64>,
+  #[getset(get_copy = "pub")]
+  disk_read: Option<f64>,
+  #[getset(get_copy = "pub")]
+  disk_write: Option<f64>,
+  #[getset(get = "pub")]
+  interfaces: Vec<Interface>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Status {
   /// Mako stopped talking to this host until the user trusts what it shows now.
@@ -356,21 +372,6 @@ pub enum Status {
   },
 }
 
-/// The parts of a snapshot that a host view graphs and the history does not keep.
-#[derive(Clone, CopyGetters, Debug, Getters)]
-pub struct Sample {
-  #[getset(get_copy = "pub")]
-  at: i64,
-  #[getset(get = "pub")]
-  cores: Vec<f64>,
-  #[getset(get_copy = "pub")]
-  disk_read: Option<f64>,
-  #[getset(get_copy = "pub")]
-  disk_write: Option<f64>,
-  #[getset(get = "pub")]
-  interfaces: Vec<Interface>,
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -378,16 +379,16 @@ mod tests {
   mod host_state {
     use super::*;
 
-    fn state() -> HostState {
-      HostState::new(Host::new("pi", "pi.lan", SourceType::Ssh).unwrap(), None, Vec::new())
-    }
-
     fn snapshot(at: i64, download: f64) -> Event {
       Event::Snapshot(Box::new(
         Snapshot::default()
           .with_at(at)
           .with_interfaces(vec![Interface::new("eth0", download, 1.0)]),
       ))
+    }
+
+    fn state() -> HostState {
+      HostState::new(Host::new("pi", "pi.lan", SourceType::Ssh).unwrap(), None, Vec::new())
     }
 
     mod apply {
@@ -456,18 +457,18 @@ mod tests {
         (state, orders, now)
       }
 
+      fn gone() -> Event {
+        Event::Disconnected {
+          reason: "closed".into(),
+          stop: None,
+        }
+      }
+
       fn greeting(order: UnboundedSender<()>) -> Event {
         Event::Agent {
           order,
           orders: Some(UpdateOrders::Accepted),
           version: "26.12.2".into(),
-        }
-      }
-
-      fn gone() -> Event {
-        Event::Disconnected {
-          reason: "closed".into(),
-          stop: None,
         }
       }
 
@@ -480,21 +481,6 @@ mod tests {
 
       fn update(state: &HostState) -> &AgentUpdate {
         state.agent().as_ref().unwrap().update()
-      }
-
-      #[test]
-      fn it_gives_up_on_an_order_after_ten_seconds_until_the_agent_speaks() {
-        let (mut state, mut orders, start) = connected();
-        assert!(state.order_update(start));
-        assert!(!state.order_update(start));
-        assert_eq!(orders.len(), 1);
-        orders.try_recv().unwrap();
-        state.settle(start + Duration::from_millis(9_900));
-        assert_eq!(update(&state), &AgentUpdate::Sent);
-        state.settle(start + Duration::from_secs(10));
-        assert_eq!(update(&state), &AgentUpdate::NoAnswer);
-        state.apply(&says(1, UpdateState::Installing));
-        assert_eq!(update(&state), &AgentUpdate::Installing);
       }
 
       #[test]
@@ -517,6 +503,21 @@ mod tests {
         state.apply_at(&greeting(unbounded_channel().0), after(200));
         state.apply_at(&says(0, UpdateState::Idle), after(200));
         assert_eq!(update(&state), &AgentUpdate::None);
+      }
+
+      #[test]
+      fn it_gives_up_on_an_order_after_ten_seconds_until_the_agent_speaks() {
+        let (mut state, mut orders, start) = connected();
+        assert!(state.order_update(start));
+        assert!(!state.order_update(start));
+        assert_eq!(orders.len(), 1);
+        orders.try_recv().unwrap();
+        state.settle(start + Duration::from_millis(9_900));
+        assert_eq!(update(&state), &AgentUpdate::Sent);
+        state.settle(start + Duration::from_secs(10));
+        assert_eq!(update(&state), &AgentUpdate::NoAnswer);
+        state.apply(&says(1, UpdateState::Installing));
+        assert_eq!(update(&state), &AgentUpdate::Installing);
       }
 
       #[test]
