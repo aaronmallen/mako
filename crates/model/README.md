@@ -12,6 +12,8 @@ those types live in one place. This crate depends on no other Mako crate, so eac
 - **`Snapshot`** is all that Mako knows about a host at one moment: its load, disks, interfaces, GPUs, and processes or
   apps.
 - **`Inventory`** is what a host is and what runs on it. Each part says whether it was read, and why not if it was not.
+- **`Baseline`** is what the looks at a host so far add up to. It compares a new look and gives each **`Entry`** for the
+  log.
 - **`Reading`** is the part of a snapshot that goes into the history. `Averager` turns many readings into fewer.
 - **`Metric`** names the six graphs. The order of its variants matters, since the app uses it as an index.
 - **`Request` and `Response`** are the messages between Mako and an agent.
@@ -40,8 +42,8 @@ differ, unless that program finds numbers that make them match. The order takes 
 Each side has fixed its number before it learns the other. That leaves one blind guess for each request, and a code has
 40 bits.
 
-The caller gives a proof the bytes that belong to one connection. They come from TLS 1.3, as RFC 9266 describes them.
-A proof that somebody passes on to another connection is wrong there.
+The caller gives a proof the bytes that belong to one connection. They come from TLS 1.3, as RFC 9266 describes them. A
+proof that somebody passes on to another connection is wrong there.
 
 ## Before you change a message
 

@@ -29,6 +29,17 @@ pub struct Container {
   version: Option<String>,
 }
 
+impl Container {
+  /// The image with its tag, or nothing when the host gives no image.
+  pub fn image_name(&self) -> Option<String> {
+    let image = self.image.as_ref()?;
+    Some(match &self.version {
+      Some(version) => format!("{image}:{version}"),
+      None => image.clone(),
+    })
+  }
+}
+
 #[derive(Clone, CopyGetters, Debug, Deserialize, Eq, Getters, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct Disk {
   #[getset(get = "pub")]
@@ -42,6 +53,15 @@ impl Disk {
     Self {
       name: name.into(),
       size,
+    }
+  }
+}
+
+impl fmt::Display for Disk {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self.size {
+      Some(bytes) => write!(formatter, "{}, {}", self.name, size(bytes)),
+      None => formatter.write_str(&self.name),
     }
   }
 }
@@ -233,4 +253,18 @@ impl<T> Source<T> {
       name: name.into(),
     }
   }
+}
+
+/// Writes a size the same way on every computer, whatever its settings say.
+pub fn size(bytes: u64) -> String {
+  let gibibytes = bytes as f64 / f64::from(1 << 30);
+  let (value, unit) = if gibibytes >= 1024.0 {
+    (gibibytes / 1024.0, "TiB")
+  } else if gibibytes >= 0.95 {
+    (gibibytes, "GiB")
+  } else {
+    (gibibytes * 1024.0, "MiB")
+  };
+  let text = format!("{value:.1}");
+  format!("{} {unit}", text.strip_suffix(".0").unwrap_or(&text))
 }

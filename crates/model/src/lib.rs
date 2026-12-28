@@ -1,4 +1,6 @@
 mod approval;
+mod baseline;
+mod entry;
 mod inventory;
 mod metric;
 mod protocol;
@@ -10,7 +12,9 @@ mod temperature;
 mod token;
 
 pub use approval::{ApprovalError, ApprovalId, Bytes, Code, Introduction, Key, PublicKey, Purpose, clean, clean_name};
-pub use inventory::{Container, Disk, Facts, Inventory, Look, Package, Part, Port, Protocol, Reach, Source};
+pub use baseline::Baseline;
+pub use entry::{Entry, EntryKind, Line, Sign};
+pub use inventory::{Container, Disk, Facts, Inventory, Look, Package, Part, Port, Protocol, Reach, Source, size};
 pub use metric::Metric;
 pub use protocol::{Request, Response, Update, UpdateOrders, UpdateState};
 pub use reading::{Averager, Reading};
