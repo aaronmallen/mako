@@ -10,7 +10,7 @@ use gpui_kit::{
 use mako_config::Clock;
 use mako_model::{
   CallFailure, Delivery, DestinationHealth, Edit, EditRefusal, Instruction, Item, ItemEdit, ItemId, ListKind, Lost,
-  Origin, Region, Rule, ShownDestination, ShownService, Watching,
+  Origin, Region, Rule, ServiceKind, ShownDestination, ShownService, Watching,
 };
 use mako_monitor::{ChangeNews, Shown, WatcherState};
 
@@ -295,7 +295,9 @@ impl Mako {
           button("destinations-add", label, palette)
             .when(!can_add, |button| button.text_color(palette.muted))
             .when(can_add, |button| {
-              button.on_click(cx.listener(|this, _, window, cx| this.add_destination(window, cx)))
+              button.on_click(cx.listener(|this, _, window, cx| {
+                this.add_destination(ServiceKind::Discord, window, cx);
+              }))
             })
             .child("+ Add a destination")
             .test_support()
@@ -354,7 +356,11 @@ impl Mako {
       .children(lead)
       .children(above.map(|form| div().px(px(20.0)).pt(px(14.0)).child(form)))
       .children(old_places)
-      .children(items.is_empty().then(|| kinds(palette)))
+      .children(
+        items
+          .is_empty()
+          .then(|| self.kinds(can_change && self.alerts.form.is_none(), cx)),
+      )
       .children(rows)
   }
 
@@ -511,6 +517,70 @@ impl Mako {
     self.open_alert_form(form, window, cx);
   }
 
+  /// What a destination is, with a card for each kind that opens the form on it.
+  fn kinds(&self, can_add: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+    let palette = &self.palette;
+    let kinds = [
+      (
+        ServiceKind::PagerDuty,
+        "PagerDuty",
+        "Opens an incident on a service, and closes it when the alert ends.",
+      ),
+      (
+        ServiceKind::Discord,
+        "Discord",
+        "Posts a message in a channel at the start and at the end.",
+      ),
+      (
+        ServiceKind::Sentry,
+        "Sentry",
+        "Makes an issue in a project. Mako cannot close it.",
+      ),
+      (ServiceKind::Webhook, "Webhook", "Sends JSON to an address of your own."),
+    ];
+    let cards = kinds.map(|(service, kind, what)| {
+      div()
+        .id(SharedString::from(format!("destination-kind-{kind}")))
+        .aria_label(format!("{kind}. {what}"))
+        .border_2()
+        .border_color(palette.line)
+        .flex()
+        .flex_1()
+        .flex_col()
+        .focus_visible(|style| style.border_color(palette.strong))
+        .gap(px(6.0))
+        .min_w(px(220.0))
+        .px(px(14.0))
+        .py(px(12.0))
+        .role(Role::Button)
+        .when(can_add, |card| {
+          card
+            .cursor_pointer()
+            .tab_index(0)
+            .on_click(cx.listener(move |this, _, window, cx| this.add_destination(service, window, cx)))
+        })
+        .child(
+          div()
+            .flex()
+            .gap(px(10.0))
+            .items_center()
+            .child(mark_of(kind, palette))
+            .child(div().text_color(palette.strong).child(kind)),
+        )
+        .child(div().text_color(palette.muted).child(what))
+        .test_support()
+    });
+    div()
+      .flex()
+      .flex_col()
+      .gap(px(10.0))
+      .line_height(relative(1.4))
+      .px(px(20.0))
+      .py(px(16.0))
+      .child("A destination is where alerts go. Without one, no alert leaves the watcher. Pick the kind you use:")
+      .child(div().flex().flex_wrap().gap(px(10.0)).children(cards))
+  }
+
   fn dismiss_lost(&mut self, id: ItemId, cx: &mut Context<Self>) {
     let mut change = self.monitor.change_watcher(Instruction::DismissLost(id));
     let Some(dismissal) = self.alerts.destinations.dismissals.get_mut(&id) else {
@@ -638,53 +708,6 @@ fn health(watching: &Watching, id: ItemId) -> Option<&DestinationHealth> {
 fn joined(sentences: &[&str]) -> String {
   let sentences: Vec<_> = sentences.iter().filter(|text| !text.is_empty()).copied().collect();
   sentences.join(" ")
-}
-
-/// What there is to choose from, while the list is empty.
-fn kinds(palette: &Palette) -> impl IntoElement + use<> {
-  let kinds = [
-    (
-      "PagerDuty",
-      "Opens an incident on a service, and closes it when the alert ends.",
-    ),
-    ("Discord", "Posts a message in a channel at the start and at the end."),
-    ("Sentry", "Makes an issue in a project. Mako cannot close it."),
-    ("Webhook", "Sends JSON to an address of your own."),
-  ];
-  let cards = kinds.map(|(kind, what)| {
-    div()
-      .id(SharedString::from(format!("destination-kind-{kind}")))
-      .aria_label(format!("{kind}. {what}"))
-      .border_2()
-      .border_color(palette.line)
-      .flex()
-      .flex_1()
-      .flex_col()
-      .gap(px(6.0))
-      .min_w(px(220.0))
-      .px(px(14.0))
-      .py(px(12.0))
-      .role(Role::ListItem)
-      .child(
-        div()
-          .flex()
-          .gap(px(10.0))
-          .items_center()
-          .child(mark_of(kind, palette))
-          .child(div().text_color(palette.strong).child(kind)),
-      )
-      .child(div().text_color(palette.muted).child(what))
-      .test_support()
-  });
-  div()
-    .flex()
-    .flex_col()
-    .gap(px(10.0))
-    .line_height(relative(1.4))
-    .px(px(20.0))
-    .py(px(16.0))
-    .child("A destination is where alerts go. Without one, no alert leaves the watcher.")
-    .child(div().flex().flex_wrap().gap(px(10.0)).children(cards))
 }
 
 fn mark(service: &ShownService, palette: &Palette) -> impl IntoElement + use<> {

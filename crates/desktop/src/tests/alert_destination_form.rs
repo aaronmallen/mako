@@ -358,3 +358,74 @@ fn it_adds_pager_duty_and_asks_for_the_key_again_in_another_region() {
     .stage
     .wait("it did not go out", |_| asked(watcher, "\"key\":null") == 1);
 }
+
+#[test]
+fn it_adds_sentry_and_says_that_mako_cannot_close_its_issues() {
+  let mut lab = Lab::new(1360.0);
+  lab.stage.click("destinations-add");
+  lab.stage.click("destination-form-kind-Sentry");
+  lab.fill_destination_name("Errors");
+  let does = lab.stage.label("destination-form-does").unwrap();
+  assert!(does.contains("Mako cannot close the issue"), "{does}");
+  for (typed, words) in [
+    (
+      "https://example.com/x",
+      "This is not a DSN. A DSN looks like https://key@o0.ingest.sentry.io/0.",
+    ),
+    (
+      "https://00000000000000000000000000000000@o0.ingest.sentry.io/",
+      "This DSN has no project number at its end.",
+    ),
+  ] {
+    lab.fill_secret(typed);
+    lab.stage.click("alert-form-save");
+    assert_eq!(lab.field_error("secret").as_deref(), Some(words), "{typed}");
+  }
+  lab.fill_secret("http://00000000000000000000000000000000@o0.ingest.sentry.io/7");
+  assert!(!lab.stage.shows("destination-form-plain"));
+  lab.fill_secret(&format!("http://{MARK}@192.168.1.5:9000/7"));
+  let plain = lab.stage.label("destination-form-plain").unwrap();
+  assert!(plain.contains("the key included"), "{plain}");
+  lab.stage.save("destination-form-sentry");
+  lab.say(saved_as(id(12), Some(1)));
+  lab.stage.click("alert-form-save");
+  let watcher = &lab.watcher;
+  lab
+    .stage
+    .wait("it did not go out", |_| asked(watcher, "\"sentry\":{\"dsn\":") == 1);
+
+  let mut list = watching();
+  let service = Service::Sentry {
+    dsn: Some(Secret::new(
+      "https://00000000000000000000000000000000@o0.ingest.sentry.io/7",
+    )),
+  };
+  list
+    .setup
+    .destinations
+    .push(Item::new(id(12), Destination::new("Errors", service)).map(Destination::shown));
+  lab.show(list);
+  let edit = format!("destination-edit-{}", String::from(id(12)));
+  lab.pass("it did not come", |stage| stage.find(edit.clone()).is_some());
+  lab.stage.click(edit);
+  assert_eq!(
+    lab.stage.label("destination-form-saved").as_deref(),
+    Some("A DSN is saved for o0.ingest.sentry.io. The rest cannot be shown.")
+  );
+}
+
+#[test]
+fn it_opens_the_form_on_the_kind_of_a_card() {
+  let mut lab = Lab::new(1360.0);
+  let mut list = watching();
+  list.setup.destinations.clear();
+  list.destinations.clear();
+  list.setup.rules.clear();
+  lab.show(list);
+  lab.pass("the cards did not come", |stage| {
+    stage.shows("destination-kind-Webhook")
+  });
+  lab.stage.click("destination-kind-Webhook");
+  let find = lab.stage.label("destination-form-find").unwrap();
+  assert!(find.starts_with("Any http:// or https:// address"), "{find}");
+}

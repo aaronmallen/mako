@@ -29,7 +29,12 @@ use crate::{
 };
 
 /// The kinds that the form offers so far, in the order in which it shows them.
-const OFFERED: [ServiceKind; 3] = [ServiceKind::PagerDuty, ServiceKind::Discord, ServiceKind::Webhook];
+const OFFERED: [ServiceKind; 4] = [
+  ServiceKind::PagerDuty,
+  ServiceKind::Discord,
+  ServiceKind::Sentry,
+  ServiceKind::Webhook,
+];
 /// Where the README says what a webhook gets.
 const WEBHOOK_PAGE: &str = "https://aaronmallen.dev/aaron/mako/src/branch/main/docs/alerts.md";
 
@@ -101,8 +106,11 @@ impl Draft {
     };
     let secret = self.secret.read(cx).secret();
     let service = match self.kind {
-      ServiceKind::Discord | ServiceKind::Sentry => Service::Discord {
+      ServiceKind::Discord => Service::Discord {
         address: secret,
+      },
+      ServiceKind::Sentry => Service::Sentry {
+        dsn: secret,
       },
       ServiceKind::PagerDuty => {
         if self.region_changed() && secret.is_none() {
@@ -430,11 +438,20 @@ impl Fields for DestinationFields {
     let is_plain = typed
       .get(..7)
       .is_some_and(|start| start.eq_ignore_ascii_case("http://"));
-    let plain = (kind == ServiceKind::Webhook && is_plain).then(|| {
-      let header = if header.is_empty() {
-        ""
-      } else {
-        ", the secret header included"
+    // Sentry's own service always goes over https.
+    let is_own_sentry = typed.split_once('@').is_some_and(|(_, rest)| {
+      rest
+        .split(['/', ':'])
+        .next()
+        .is_some_and(|host| host.ends_with("sentry.io"))
+    });
+    let is_plain = is_plain && !(kind == ServiceKind::Sentry && is_own_sentry);
+    let plain = matches!(kind, ServiceKind::Sentry | ServiceKind::Webhook) && is_plain;
+    let plain = plain.then(|| {
+      let header = match kind {
+        ServiceKind::Sentry => ", the key included",
+        _ if header.is_empty() => "",
+        _ => ", the secret header included",
       };
       format!(
         "This address starts with http://. Others on the network can read all that Mako sends there{header}. Mako \
@@ -735,21 +752,23 @@ impl DestinationFields {
 }
 
 impl Mako {
-  pub(super) fn add_destination(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+  /// Opens the form for a new destination, on this kind.
+  pub(super) fn add_destination(&mut self, kind: ServiceKind, window: &mut Window, cx: &mut Context<Self>) {
     let opener = self.alerts.destinations.add.clone();
-    self.open_destination_form(None, &opener, window, cx);
+    self.open_destination_form(None, kind, &opener, window, cx);
   }
 
   pub(super) fn edit_destination(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
     let row = self.alerts.destinations.rows.get(id);
     if let Some(opener) = row.map(|row| row.main.clone()) {
-      self.open_destination_form(Some(id), &opener, window, cx);
+      self.open_destination_form(Some(id), ServiceKind::Discord, &opener, window, cx);
     }
   }
 
   fn open_destination_form(
     &mut self,
     id: Option<ItemId>,
+    kind: ServiceKind,
     opener: &FocusHandle,
     window: &mut Window,
     cx: &mut Context<Self>,
@@ -760,9 +779,7 @@ impl Mako {
     let item = id.and_then(|id| watching.setup.destinations.iter().find(|item| item.id() == id));
     let base = item.map(|item| (item.id(), item.version()));
     let saved = item.map(Item::value).cloned();
-    let kind = saved
-      .as_ref()
-      .map_or(ServiceKind::Discord, |saved| shown_kind(saved.service()));
+    let kind = saved.as_ref().map_or(kind, |saved| shown_kind(saved.service()));
     let name = saved.as_ref().map_or(String::new(), |saved| saved.name().clone());
     let name = cx.new(|cx| InputState::new(window, cx).default_value(name));
     let secret = cx.new(|cx| SecretField::new(saved.is_some(), cx));
@@ -909,6 +926,13 @@ fn header_value_words(problem: &Problem) -> String {
 /// What is saved, as far as it can be shown.
 fn saved_words(service: &ShownService) -> String {
   match service {
+    ShownService::Sentry {
+      address: Some(origin),
+    } => {
+      let origin = origin.to_string();
+      let site = origin.strip_prefix("https://").unwrap_or(&origin);
+      format!("A DSN is saved for {site}. The rest cannot be shown.")
+    }
     ShownService::PagerDuty {
       ..
     } => "A key is saved. It cannot be shown.".into(),
@@ -938,7 +962,12 @@ const fn secret_hint(kind: ServiceKind) -> (&'static str, &'static str) {
       "In PagerDuty: Services, Service Directory, your service, the Integrations tab, “Add another integration”, \
        then “Events API V2”. The Integration Key is 32 letters and digits.",
     ),
-    ServiceKind::Discord | ServiceKind::Sentry => (
+    ServiceKind::Sentry => (
+      "DSN",
+      "In Sentry: the project, Settings, SDK Setup, “Client Keys (DSN)”. It looks like \
+       https://key@o0.ingest.sentry.io/0.",
+    ),
+    ServiceKind::Discord => (
       "Webhook address",
       "In Discord: Edit Channel, Integrations, Webhooks, “New Webhook”, then “Copy Webhook URL”. It starts with \
        https://discord.com/api/webhooks/. For a forum channel, add ?thread_id= and the number of a thread.",
@@ -949,6 +978,9 @@ const fn secret_hint(kind: ServiceKind) -> (&'static str, &'static str) {
 /// What is wrong with the secret, in the words of its kind.
 fn secret_words(kind: ServiceKind, problem: &Problem) -> String {
   match (kind, problem) {
+    (ServiceKind::Sentry, Problem::Missing) => "Paste the DSN.".into(),
+    (ServiceKind::Sentry, Problem::NoProject) => "This DSN has no project number at its end.".into(),
+    (ServiceKind::Sentry, _) => "This is not a DSN. A DSN looks like https://key@o0.ingest.sentry.io/0.".into(),
     (ServiceKind::PagerDuty, Problem::Missing) => "Paste the integration key.".into(),
     (
       ServiceKind::PagerDuty,
