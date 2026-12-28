@@ -16,6 +16,7 @@ use tokio::sync::oneshot;
 
 use crate::{
   Approval, Error, LostApproval, Monitor, Offering,
+  give_up::{is_told, left_approval},
   monitor::{Watch, commit, lock},
 };
 
@@ -102,12 +103,7 @@ impl Errand {
       });
     }
     // The note comes first, so that it is there however Mako ends.
-    let note = LeftApproval {
-      address: self.host.address().clone(),
-      host: self.host.name().clone(),
-      id,
-      why: LeftReason::Asked,
-    };
+    let note = left_approval(&self.host, id, LeftReason::Asked);
     let noted = tokio::task::block_in_place(|| {
       commit(&self.file, &self.settings, |settings| {
         Ok(settings.with_left_approval(note))
@@ -363,7 +359,8 @@ impl Monitor {
     entries.retain(|entry| entry.petition.host != host || entry.is_open());
   }
 
-  /// The approvals that may be left on hosts. One that the user still has to answer for is not left yet.
+  /// The approvals that may be left on hosts. One that the user still has to answer for is not left yet, and neither is
+  /// one that Mako tells the agent about now.
   pub fn left_approvals(&self) -> Vec<LeftApproval> {
     let settings = self.settings();
     let entries = &self.petitions.lock().1;
@@ -371,8 +368,12 @@ impl Monitor {
       let mut open = entries.iter().filter(|entry| entry.is_open());
       open.any(|entry| entry.known.as_ref().is_some_and(|known| known.id == left.id))
     };
+    let telling = lock(&self.telling);
     let left = settings.left_approvals().iter();
-    left.filter(|left| !is_open(left)).cloned().collect()
+    left
+      .filter(|left| !is_open(left) && !is_told(&telling, left))
+      .cloned()
+      .collect()
   }
 
   pub fn petitions(&self) -> Vec<Petition> {
@@ -443,18 +444,14 @@ impl Monitor {
     let Some(host) = host.filter(|host| *host.address() == petition.address && self.petitions.is_open(serial)) else {
       return Ok(None);
     };
+    let asked = host.clone();
     let old = host.approval().filter(|old| old.key != known.key).map(|old| old.id);
     let settings = self.update_settings(|settings| {
       let settings = settings
         .without_left_approval(&petition.address, known.id)
         .with_changed_host_by(&petition.host, |host| host.with_approval(Some(known.clone())));
       match old {
-        Some(id) => settings.with_left_approval(LeftApproval {
-          address: petition.address.clone(),
-          host: petition.host.clone(),
-          id,
-          why: LeftReason::OldKey,
-        }),
+        Some(id) => settings.with_left_approval(left_approval(&asked, id, LeftReason::OldKey)),
         None => settings,
       }
     })?;

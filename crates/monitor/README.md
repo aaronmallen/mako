@@ -20,6 +20,9 @@ prove those rules without one.
 - **`Petition`** is a request for the approval of one host. It runs by itself, also while the window is hidden. When the
   agent says that somebody confirmed the code, Mako saves no approval until the user says that they compared the codes.
   A note in the settings meanwhile says that the host may list one.
+- **Giving up an approval** tells the agent to take this Mako off its list. It counts as gone only when the agent says
+  that its saved list is without it. When a host goes, the note that its approval may be left is in the settings before
+  Mako tells the agent, so a crash cannot lose it.
 - **The sign-in** adds or repairs a TrueNAS host with a username and a password. Mako makes a key of its own there. If
   it cannot save that key, it deletes it again, or names it so that the user can.
 

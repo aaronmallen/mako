@@ -149,6 +149,8 @@ pub struct Session {
   /// The bytes that belong to this connection alone, or nothing on a TLS that has none.
   connection: Option<[u8; 32]>,
   errands: mpsc::UnboundedReceiver<Errand>,
+  /// Whether the agent took the proof, also when it does not list this Mako.
+  is_known: bool,
   is_proven: bool,
   key: Option<oneshot::Receiver<Result<Key, KeyMissing>>>,
   /// The agent that approved this Mako, if one did, and whether this is it.
@@ -171,6 +173,7 @@ impl Session {
       approved: None,
       connection,
       errands,
+      is_known: false,
       is_proven: false,
       key: None,
       known,
@@ -245,6 +248,7 @@ impl Session {
       // Mako sends one proof, so no agent has a reason to say this. The first proof still counts.
       Standing::SecondProof => return None,
     };
+    self.is_known = matches!(approval, Approval::Approved(_) | Approval::NotApproved);
     self.approved = match approval {
       Approval::Approved(id) => Some(id),
       _ => None,
@@ -276,6 +280,8 @@ impl Session {
     let why = match self.offer {
       _ if self.is_other_agent() => Some(NotSent::CertificateChanged),
       None => Some(NotSent::OldAgent),
+      // An approval that somebody took back may still be in the file of the agent.
+      Some(_) if self.is_known && matches!(errand.request, Protected::GiveUp { .. }) => None,
       Some(_) if self.approved.is_none() => Some(NotSent::NotApproved),
       Some(_) => None,
     };

@@ -1,10 +1,12 @@
 mod approval;
+mod give_up;
 mod host_state;
 mod monitor;
 mod petition;
 mod sign_in;
 
 pub use approval::{Approval, LostApproval, Offering};
+pub use give_up::{GiveUpEnd, SeenApproval};
 pub use host_state::{Agent, AgentUpdate, HostState, LIVE_WINDOW_MS, Sample, Status};
 pub use mako_sources::Cancel;
 pub use monitor::{Error, LeftKey, Monitor, Removal};

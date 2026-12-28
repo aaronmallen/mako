@@ -7,19 +7,25 @@ use std::{
   time::{Duration, Instant},
 };
 
-use mako_config::{File, Gem, Host, KeyError, Keyring, Panel, Settings, SystemKeyring};
+use mako_config::{File, Gem, Host, KeyError, Keyring, LeftReason, Panel, Settings, SourceType, SystemKeyring};
 use mako_model::{ApprovalId, Averager, Cause, Key, KnownAgent, Reading};
 use mako_sources::{Approval as Heard, AskKey, Event, KeyMissing, Source, Stop};
 use mako_store::{Change, Store};
 use tokio::{runtime::Runtime, sync::mpsc, task::JoinHandle};
 use zeroize::Zeroizing;
 
-use crate::{Approval, HostState, LIVE_WINDOW_MS, Status, petition::Petitions};
+use crate::{
+  Approval, HostState, LIVE_WINDOW_MS, SeenApproval, Status,
+  give_up::{Telling, left_behind},
+  petition::Petitions,
+};
 
 const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+  #[error("The approval of {0} is not as it was a moment ago.")]
+  ApprovalChanged(String),
   #[error("{0} has no lost approval.")]
   ApprovalNotLost(String),
   #[error("{0} shows another certificate now. Look at it again.")]
@@ -75,6 +81,8 @@ pub struct Monitor {
   pub(crate) runtime: Runtime,
   pub(crate) settings: Arc<Mutex<Settings>>,
   pub(crate) store: Arc<Store>,
+  /// The removals that tell an agent about an approval now.
+  pub(crate) telling: Telling,
   pub(crate) watches: Arc<Mutex<Vec<Watch>>>,
 }
 
@@ -108,6 +116,7 @@ impl Monitor {
       petitions: Petitions::default(),
       runtime,
       store: Arc::new(Store::open(&history)?),
+      telling: Telling::default(),
       watches: Arc::default(),
       settings: Arc::new(Mutex::new(settings.clone())),
     };
@@ -164,6 +173,10 @@ impl Monitor {
     certificate: Option<&str>,
   ) -> Result<Option<LeftKey>, Error> {
     let before = self.settings();
+    let note = self
+      .state(name)
+      .filter(|_| host.source() != SourceType::Agent)
+      .and_then(|state| left_behind(&before, &state, LeftReason::OtherSource));
     // Reads the settings anew each time it runs, because the old watch may save who owns the key until it stops.
     let has_new_key = !token.trim().is_empty();
     let shown = self
@@ -177,7 +190,8 @@ impl Monitor {
       } else {
         settings.with_changed_host_by(name, |saved| with_learned_owner(saved, shown.as_ref()))
       };
-      settings.with_changed_host(name, host.clone())
+      let settings = settings.with_changed_host(name, host.clone())?;
+      Ok(note.clone().into_iter().fold(settings, Settings::with_left_approval))
     };
     let after = change(before.clone())?;
     let find = |settings: &Settings, name: &str| settings.hosts().iter().find(|host| host.name() == name).cloned();
@@ -294,9 +308,23 @@ impl Monitor {
     Ok(())
   }
 
-  /// Removes a host. Once the settings are without it, nothing that goes wrong brings it back.
+  /// Removes a host, and gives up its approval or leaves it as the user chose. The user saw the approval stand like
+  /// this. When that has changed, nothing happens. Mako tells the agent only after the settings are without the host,
+  /// and without holding up anything.
+  pub fn remove_approved_host(&self, name: &str, seen: &SeenApproval, gives_up: bool) -> Result<Removal, Error> {
+    self.change(|| {
+      let state = self.state(name);
+      if state.is_none_or(|state| SeenApproval::of(&state) != *seen) {
+        return Err(Error::ApprovalChanged(name.to_owned()));
+      }
+      self.remove(name, gives_up)
+    })
+  }
+
+  /// Removes a host. Once the settings are without it, nothing that goes wrong brings it back. An approval stays on the
+  /// agent, and a note says so.
   pub fn remove_host(&self, name: &str) -> Result<Removal, Error> {
-    self.change(|| self.remove(name))
+    self.change(|| self.remove(name, false))
   }
 
   /// Stops or restarts every watch, for a window that should not collect while it is hidden. While a host is being
@@ -484,11 +512,32 @@ impl Monitor {
     }
   }
 
-  fn remove(&self, name: &str) -> Result<Removal, Error> {
-    self.stop_watch(name);
+  fn remove(&self, name: &str, gives_up: bool) -> Result<Removal, Error> {
+    let state = self.state(name);
+    let is_approved = state.as_ref().and_then(HostState::approval) == Some(Approval::Approved);
+    let why = match (is_approved, gives_up) {
+      (true, true) => LeftReason::Telling,
+      (true, false) => LeftReason::Removed,
+      (false, _) => LeftReason::NotTold,
+    };
     let settings = self.settings();
+    let note = state.and_then(|state| left_behind(&settings, &state, why));
+    self.stop_watch(name);
     let host = settings.hosts().iter().find(|host| host.name() == name);
-    self.commit_with_store(|settings| Ok(settings.without_host(name)), |store| store.forget(name))?;
+    let noted = note.clone();
+    self.commit_with_store(
+      |settings| {
+        let settings = settings.without_host(name);
+        Ok(noted.into_iter().fold(settings, Settings::with_left_approval))
+      },
+      |store| store.forget(name),
+    )?;
+    if note.is_some_and(|note| note.why == LeftReason::Telling)
+      && let Some(host) = host
+      && let Some(known) = host.approval()
+    {
+      self.tell_agent(host, known.clone());
+    }
     self.petitions.host_changed(name);
     self.watches().retain(|watch| lock(&watch.state).host().name() != name);
     Ok(Removal {
@@ -686,6 +735,15 @@ pub(crate) struct Watch {
   task: Option<JoinHandle<()>>,
 }
 
+/// Reads the key of this Mako for an agent that approved it.
+pub(crate) fn ask_key(keyring: &dyn Keyring) -> Result<Key, KeyMissing> {
+  match mako_config::load_key(keyring) {
+    Err(KeyError::Damaged) => Err(KeyMissing::Damaged),
+    Err(KeyError::NoAnswer(reason) | KeyError::NotSaved(reason)) => Err(KeyMissing::Locked(reason)),
+    Ok(key) => key.ok_or(KeyMissing::None),
+  }
+}
+
 pub(crate) fn commit(
   file: &File,
   settings: &Mutex<Settings>,
@@ -713,15 +771,6 @@ pub(crate) fn saved_token(keyring: &dyn Keyring, host: &Host) -> Result<Option<Z
       Ok(None)
     }
     token => Ok(token?),
-  }
-}
-
-/// Reads the key of this Mako for an agent that approved it.
-fn ask_key(keyring: &dyn Keyring) -> Result<Key, KeyMissing> {
-  match mako_config::load_key(keyring) {
-    Err(KeyError::Damaged) => Err(KeyMissing::Damaged),
-    Err(KeyError::NoAnswer(reason) | KeyError::NotSaved(reason)) => Err(KeyMissing::Locked(reason)),
-    Ok(key) => key.ok_or(KeyMissing::None),
   }
 }
 
@@ -2240,7 +2289,13 @@ pub mod tests {
       fn it_changes_a_host_of_another_source_or_leaves_it_alone() {
         let lab = Lab::new(NEWEST, false);
         let agent = Host::new("nas", "127.0.0.1:1", SourceType::Agent).unwrap();
-        lab.monitor.add_host(agent.clone(), "").unwrap();
+        let known = KnownAgent {
+          certificate: [1; 32].into(),
+          id: ApprovalId::random().unwrap(),
+          key: [2; 32].into(),
+        };
+        let approved = agent.clone().with_approval(Some(known.clone()));
+        lab.monitor.add_host(approved, "").unwrap();
         lab.keyring.save(&agent, "mako1-old").unwrap();
         lab.server.on("auth.login_ex", |_| {
           Answer::Result(serde_json::json!({"response_type":"AUTH_ERR"}))
@@ -2249,8 +2304,13 @@ pub mod tests {
         assert_eq!(lab.keyring.token(&agent).as_deref(), Some("mako1-old"));
         assert_eq!(lab.monitor.settings().hosts()[0].source(), SourceType::Agent);
         assert!(lab.monitor.watches()[0].task.is_some());
+        assert_eq!(lab.monitor.settings().hosts()[0].approval(), Some(&known));
+        assert!(lab.monitor.left_approvals().is_empty());
         lab.server.on("auth.login_ex", |_| Answer::Usual);
         lab.sign_in(Some("nas"), lab.nas("nas")).unwrap();
+        let left = lab.monitor.left_approvals();
+        assert_eq!((left[0].id, &left[0].address), (known.id, agent.address()));
+        assert_eq!(left[0].why, LeftReason::OtherSource);
         assert_eq!(lab.keyring.token(&agent), None);
         assert_eq!(lab.monitor.settings().hosts()[0].source(), SourceType::TrueNas);
       }

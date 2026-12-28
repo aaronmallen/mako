@@ -890,8 +890,13 @@ mod tests {
         };
         assert_eq!(requests.ask(request.clone(), PATIENCE).await, Ok(gone));
         assert_eq!(hear().await.0, Approval::NotApproved);
+        // Mako can ask again whether it is off the saved list too, and nothing else.
+        let not_listed = Outcome::GaveUp(GaveUp::NotListed {
+          is_saved: true,
+        });
+        assert_eq!(requests.ask(request, PATIENCE).await, Ok(not_listed));
         let not_sent = ProtectedError::NotSent(NotSent::NotApproved);
-        assert_eq!(requests.ask(request, PATIENCE).await, Err(not_sent));
+        assert_eq!(requests.ask(Protected::Unknown, PATIENCE).await, Err(not_sent));
       }
 
       #[tokio::test]
@@ -1446,7 +1451,9 @@ mod tests {
     /// The whole of Mako but its window, against this agent.
     mod makos {
       use mako_model::{ApprovalId, Key, KnownAgent};
-      use mako_monitor::{Approval, HostState, LostApproval, Monitor, Offering, PetitionEnd, PetitionStep};
+      use mako_monitor::{
+        Approval, GiveUpEnd, HostState, LostApproval, Monitor, Offering, PetitionEnd, PetitionStep, SeenApproval,
+      };
       use pretty_assertions::assert_eq;
 
       use super::*;
@@ -1585,6 +1592,32 @@ mod tests {
         }
         makos[0].until(&Approval::Approved);
         assert_eq!(agent.approvals.list().len(), 2);
+      }
+
+      #[test]
+      fn it_gives_up_the_approval_of_one_and_leaves_the_other() {
+        let agent = Agent::start();
+        let (first, id) = Mako::approved_on(&agent);
+        let (second, second_id) = Mako::approved_on(&agent);
+        first.until(&Approval::Approved);
+        second.until(&Approval::Approved);
+        assert_eq!(first.monitor.give_up_approval("box", id), GiveUpEnd::Gone);
+        assert_eq!(first.state().approval(), Some(Approval::Never));
+        assert_eq!(agent.approvals.list().len(), 1);
+        first.until_so("no stats", HostState::is_online);
+        assert_eq!(second.state().approval(), Some(Approval::Approved));
+        assert!(second.state().is_online());
+
+        let seen = SeenApproval::of(&second.state());
+        second.monitor.remove_approved_host("box", &seen, true).unwrap();
+        assert_eq!(second.monitor.telling()[0].id, second_id);
+        let end = std::time::Instant::now() + PATIENCE;
+        while !second.monitor.telling().is_empty() {
+          assert!(std::time::Instant::now() < end);
+          std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(agent.approvals.list().is_empty());
+        assert!(second.monitor.left_approvals().is_empty());
       }
 
       #[test]

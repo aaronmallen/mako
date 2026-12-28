@@ -49,6 +49,13 @@ impl Link {
     }
   }
 
+  /// Takes in that the agent has just taken the approval off its list.
+  pub fn lose(&mut self) {
+    if self.said.is_some() {
+      self.said = Some(Heard::NotApproved);
+    }
+  }
+
   pub const fn requests(&self) -> &ProtectedRequests {
     &self.requests
   }

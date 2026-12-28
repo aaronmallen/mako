@@ -5,11 +5,11 @@ use std::{
 
 use getset::{CopyGetters, Getters};
 use mako_config::{Host, SourceType};
-use mako_model::{Bytes, Interface, KnownAgent, Reading, Snapshot, Update, UpdateOrders, UpdateState};
+use mako_model::{ApprovalId, Bytes, Interface, KnownAgent, Reading, Snapshot, Update, UpdateOrders, UpdateState};
 use mako_sources::{Approval as Heard, Event, ProtectedRequests, Stop};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::approval::{Approval, Link, Offering};
+use crate::approval::{Approval, Link, LostApproval, Offering};
 
 /// How long an agent may take to confirm an order.
 const ANSWER_PATIENCE: Duration = Duration::from_secs(10);
@@ -111,6 +111,8 @@ pub struct HostState {
   status: Status,
   #[getset(get = "pub")]
   totals: BTreeMap<String, (f64, f64)>,
+  /// The approval that the agent took off its list and could not save. It is still in the file of the agent.
+  unsaved: Option<ApprovalId>,
 }
 
 impl HostState {
@@ -130,6 +132,7 @@ impl HostState {
       status: Status::Pending,
       totals: BTreeMap::new(),
       samples: VecDeque::new(),
+      unsaved: None,
     }
   }
 
@@ -198,12 +201,25 @@ impl HostState {
     matches!(self.status, Status::Connected | Status::Restarting(_))
   }
 
+  /// Whether the approval that the agent does not list any more is still in its file.
+  pub(crate) fn is_unsaved(&self) -> bool {
+    self.unsaved.is_some() && self.unsaved == self.host.approval().map(|known| known.id)
+  }
+
   /// Gives an agent that restarts its whole time again, once Mako looks at hosts after a pause.
   pub(crate) fn look_again(&mut self, now: Instant) {
     if let Some(agent) = &mut self.agent
       && agent.update == AgentUpdate::Restarting
     {
       agent.since = now;
+    }
+  }
+
+  /// Takes in that the agent has just taken this approval off its list, and whether it could not save that.
+  pub(crate) fn lose_approval(&mut self, id: ApprovalId, is_unsaved: bool) {
+    if self.host.approval().is_some_and(|known| known.id == id) {
+      self.link.lose();
+      self.unsaved = is_unsaved.then_some(id);
     }
   }
 
@@ -232,6 +248,15 @@ impl HostState {
   pub fn protected(&self) -> Option<&ProtectedRequests> {
     let is_approved = self.approval() == Some(Approval::Approved);
     is_approved.then(|| self.link.requests())
+  }
+
+  /// The way to give up the approval. It is open also when the agent does not list it any more, for another try to save.
+  pub(crate) fn requests_to_give_up(&self) -> Option<&ProtectedRequests> {
+    let is_known = matches!(
+      self.approval(),
+      Some(Approval::Approved | Approval::Lost(LostApproval::NotListed))
+    );
+    is_known.then(|| self.link.requests())
   }
 
   /// Gives up on what took too long.
