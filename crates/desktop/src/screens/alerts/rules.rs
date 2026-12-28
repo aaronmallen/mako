@@ -39,6 +39,8 @@ enum Names {
 pub struct RulesPart {
   /// The button that adds a rule.
   pub(super) add: FocusHandle,
+  /// The button in the form of a rule that adds a destination.
+  pub(super) add_destination: FocusHandle,
   /// The lists that the user opened.
   expanded: HashSet<(ItemId, Names)>,
   is_unfolded: bool,
@@ -50,6 +52,7 @@ impl RulesPart {
   pub fn new(cx: &App) -> Self {
     Self {
       add: cx.focus_handle().tab_index(0).tab_stop(true),
+      add_destination: cx.focus_handle().tab_index(0).tab_stop(true),
       expanded: HashSet::new(),
       is_unfolded: false,
       rows: Rows::new(cx),

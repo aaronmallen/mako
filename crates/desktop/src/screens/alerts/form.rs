@@ -62,6 +62,14 @@ pub trait Fields {
 
   /// Asks again with these rules, since more of them name the item than the user saw.
   fn use_rules(&mut self, _: Vec<Item<Rule>>) {}
+
+  /// Takes in what came of a form for a new item that this form waited for.
+  fn came_back(&mut self, _: Back, _: &mut App) {}
+
+  /// The name that the user gave the item, if it has one.
+  fn typed_name(&self, _: &App) -> Option<String> {
+    None
+  }
 }
 
 type MakeEdit = Box<dyn Fn(ItemId, u64, Vec<ItemId>) -> Edit>;
@@ -134,6 +142,14 @@ pub enum Part {
   Rules,
 }
 
+/// What came of a form that another one waited for.
+pub enum Back {
+  Cancelled,
+  NotSaved,
+  /// The new item, and its name.
+  Saved(ListKind, ItemId, String),
+}
+
 /// The form that is open on the page.
 pub struct Form {
   after_removal: Option<FocusHandle>,
@@ -142,6 +158,8 @@ pub struct Form {
   fields: Box<dyn Fields>,
   fields_focus: FocusHandle,
   focus: FocusHandle,
+  /// Whether a save of it went wrong.
+  has_failed: bool,
   /// Whether the page has yet to scroll to the form.
   hides: Rc<Cell<bool>>,
   /// Whether it removes the item, and asks for a second press.
@@ -154,6 +172,8 @@ pub struct Form {
   opener: FocusHandle,
   part: Part,
   stage: Stage,
+  /// Whether the form under this one heard what came of it.
+  told_under: bool,
   /// Waits for what comes of a change. Mako stops asking when this goes.
   task: Task<()>,
   /// The form that handed over to this one. It comes back when this one closes.
@@ -173,6 +193,7 @@ impl Form {
       fields: Box::new(fields),
       fields_focus: cx.focus_handle(),
       focus: cx.focus_handle(),
+      has_failed: false,
       hides: Rc::new(Cell::new(true)),
       is_removal: false,
       notice: None,
@@ -182,6 +203,7 @@ impl Form {
       part,
       stage: Stage::Open,
       task: Task::ready(()),
+      told_under: false,
       under: None,
       was_at: None,
       way: None,
@@ -242,6 +264,10 @@ impl Form {
   /// Whether the focus is in one of the fields, so that no key means anything but itself.
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
     self.fields_focus.contains_focused(window, cx)
+  }
+
+  pub fn fields(&self) -> &dyn Fields {
+    self.fields.as_ref()
   }
 
   /// The item that it changes. A new one has none.
@@ -440,10 +466,6 @@ impl Mako {
   }
 
   /// Opens a form over the one that is open, which comes back as it was when the new one closes.
-  #[cfg_attr(
-    any(not(test), target_os = "macos"),
-    expect(dead_code, reason = "the form of a rule comes next")
-  )]
   pub(crate) fn hand_over(&mut self, mut form: Form, window: &mut Window, cx: &mut Context<Self>) {
     form.under = self.alerts.form.take().map(Box::new);
     self.show_alert_form(form, window, cx);
@@ -655,7 +677,17 @@ impl Mako {
   /// Closes the form, and goes where the user wanted to go meanwhile.
   fn close_alert_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     if let Some(form) = self.alerts.form.take() {
-      self.alerts.form = form.under.map(|under| *under);
+      self.alerts.form = form.under.map(|mut under| {
+        if !form.told_under {
+          let back = if form.has_failed {
+            Back::NotSaved
+          } else {
+            Back::Cancelled
+          };
+          under.fields.came_back(back, cx);
+        }
+        *under
+      });
       window.focus(&form.opener, cx);
       cx.notify();
       // A form that waited under this one can hold something too.
@@ -671,12 +703,21 @@ impl Mako {
         Some(after) => form.opener = after,
         None => {
           self.alerts.saved = Some((form.part, mako_model::now()));
-          if let Some(saved) = saved {
-            match form.part {
+          match (saved, form.under.as_mut()) {
+            // The form under this one waited for the new item, and the focus goes back there.
+            (Some(saved), Some(under)) if form.part == Part::Destinations => {
+              let name = form.fields.typed_name(cx).unwrap_or_default();
+              under
+                .fields
+                .came_back(Back::Saved(ListKind::Destinations, saved, name), cx);
+              form.told_under = true;
+            }
+            (Some(saved), _) => match form.part {
               Part::Destinations => self.alerts.destinations.rows.land(saved, &form.opener),
               Part::Rules => self.alerts.rules.rows.land(saved, &form.opener),
               Part::Outside => {}
-            }
+            },
+            (None, _) => {}
           }
         }
       }
@@ -836,6 +877,15 @@ impl Mako {
 
   fn show_notice(&mut self, notice: Notice, window: &mut Window, cx: &mut Context<Self>) {
     if let Some(form) = &mut self.alerts.form {
+      form.has_failed |= matches!(
+        notice,
+        Notice::CannotTell(_)
+          | Notice::CannotWrite
+          | Notice::NoAnswer
+          | Notice::NotSaved
+          | Notice::NotSent { .. }
+          | Notice::Refused(_)
+      );
       form.notice = Some(notice);
       form.notice_hides.set(true);
       window.focus(&form.notice_focus, cx);
@@ -907,6 +957,21 @@ impl Notice {
         "Discard what you typed?",
         &["Nothing on the watcher changes."],
         &[("Discard", Press::Close), ("Keep editing", Press::KeepEditing)],
+      ),
+      Self::Leave if form.under.is_some() => words(
+        "This change is not saved",
+        &[&format!(
+          "Neither {item} nor {} that waits for it is saved. Save {item} before you go on, or drop both.",
+          form
+            .under
+            .as_ref()
+            .map_or_else(String::new, |under| under.fields.item())
+        )],
+        &[
+          ("Save", Press::Save),
+          ("Discard", Press::Leave),
+          ("Keep editing", Press::KeepEditing),
+        ],
       ),
       Self::Leave => words(
         "This change is not saved",

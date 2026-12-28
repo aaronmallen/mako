@@ -62,6 +62,8 @@ struct Draft {
   saved: Option<ShownDestination>,
   /// The address or the key, whichever the kind needs.
   secret: Entity<SecretField>,
+  /// The rule that waits for this destination, by the name that the user typed.
+  waits: Option<String>,
   /// The kind before the user picked another one, whose typing is gone.
   was_kind: Option<ServiceKind>,
   watching: Arc<Watching>,
@@ -373,6 +375,10 @@ impl Fields for DestinationFields {
     "the destination".into()
   }
 
+  fn typed_name(&self, cx: &App) -> Option<String> {
+    Some(self.0.read(cx).name.read(cx).value().trim().to_owned())
+  }
+
   fn render(&self, mako: &Mako, window: &mut Window, cx: &mut Context<Mako>) -> AnyElement {
     let (palette, draft) = (&mako.palette, self.0.read(cx));
     let kind = draft.kind;
@@ -475,6 +481,27 @@ impl Fields for DestinationFields {
       .flex_col()
       .gap(px(14.0))
       .child(heading(title, 11.0, palette))
+      .children(draft.waits.as_ref().map(|rule| {
+        let rule = if rule.is_empty() {
+          "The rule".to_owned()
+        } else {
+          format!("The rule “{rule}”")
+        };
+        div()
+          .border_1()
+          .border_color(palette.line)
+          .border_dashed()
+          .px(px(12.0))
+          .py(px(8.0))
+          .child(said(
+            "destination-form-waits",
+            format!(
+              "{rule} waits for this destination. What you typed there is kept. Save and Cancel both lead back to it."
+            ),
+            palette.text,
+            Role::Label,
+          ))
+      }))
       .child(
         labelled("Kind", palette)
           .child(
@@ -755,13 +782,27 @@ impl Mako {
   /// Opens the form for a new destination, on this kind.
   pub(super) fn add_destination(&mut self, kind: ServiceKind, window: &mut Window, cx: &mut Context<Self>) {
     let opener = self.alerts.destinations.add.clone();
-    self.open_destination_form(None, kind, &opener, window, cx);
+    self.open_destination_form(None, kind, &opener, None, window, cx);
+  }
+
+  /// Opens the form for a new destination over the form of a rule, which waits for it.
+  pub(super) fn add_destination_for_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let waits = self.alerts.form.as_ref().and_then(|form| form.fields().typed_name(cx));
+    let opener = self.alerts.rules.add_destination.clone();
+    self.open_destination_form(
+      None,
+      ServiceKind::Discord,
+      &opener,
+      Some(waits.unwrap_or_default()),
+      window,
+      cx,
+    );
   }
 
   pub(super) fn edit_destination(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
     let row = self.alerts.destinations.rows.get(id);
     if let Some(opener) = row.map(|row| row.main.clone()) {
-      self.open_destination_form(Some(id), ServiceKind::Discord, &opener, window, cx);
+      self.open_destination_form(Some(id), ServiceKind::Discord, &opener, None, window, cx);
     }
   }
 
@@ -770,6 +811,7 @@ impl Mako {
     id: Option<ItemId>,
     kind: ServiceKind,
     opener: &FocusHandle,
+    waits: Option<String>,
     window: &mut Window,
     cx: &mut Context<Self>,
   ) {
@@ -803,6 +845,7 @@ impl Mako {
       region,
       saved,
       secret: secret.clone(),
+      waits: waits.clone(),
       was_kind: None,
       watching,
     });
@@ -838,7 +881,12 @@ impl Mako {
       .detach();
     }
     let form = Form::new(Part::Destinations, base, DestinationFields(draft), opener, cx);
-    self.open_alert_form(form, window, cx);
+    if waits.is_some() {
+      // What was typed in the rule stays under this form, so nothing asks about it.
+      self.hand_over(form, window, cx);
+    } else {
+      self.open_alert_form(form, window, cx);
+    }
   }
 }
 

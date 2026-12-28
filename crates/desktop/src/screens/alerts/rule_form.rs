@@ -5,6 +5,7 @@ use std::sync::Arc;
 use gpui_kit::{
   AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
   ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
+  base::A11yDisabledExt,
   component::input::{Input, InputEvent, InputState},
   div,
   prelude::FluentBuilder,
@@ -18,7 +19,7 @@ use mako_model::{
 use mako_monitor::{NameProblem, check_names, propose_names};
 
 use super::{
-  form::{Base, Fields, Form, Part},
+  form::{Back, Base, Fields, Form, Part},
   said,
   ticks::{Choice, Ticks},
   words,
@@ -27,7 +28,7 @@ use crate::{
   app::Mako,
   format,
   palette::Palette,
-  widget::{heading, segment},
+  widget::{button, heading, segment},
 };
 
 /// The limit in percent that a condition starts with.
@@ -80,6 +81,8 @@ struct Errors {
 
 /// A rule while somebody edits it.
 struct Draft {
+  /// What came of the destination form that this rule waited for.
+  back: Option<String>,
   destinations: Ticks,
   errors: Errors,
   /// The name that Mako filled in. The field follows the condition for as long as this stays there.
@@ -139,6 +142,7 @@ impl Draft {
     let hosts = Ticks::new(hosts, &watching.setup.hosts, window, cx);
     let mut field = |text: &str| cx.new(|cx| InputState::new(window, cx).default_value(text.to_owned()));
     let mut draft = Self {
+      back: None,
       destinations,
       errors: Errors::default(),
       filled: String::new(),
@@ -827,6 +831,28 @@ impl Fields for RuleFields {
     false
   }
 
+  fn came_back(&mut self, back: Back, cx: &mut App) {
+    self.0.update(cx, |draft, _| {
+      draft.back = Some(match back {
+        Back::Saved(ListKind::Destinations, id, name) => {
+          if !draft.destinations.chosen.contains(&id) {
+            draft.destinations.toggle(id);
+          }
+          format!("“{name}” was saved and is chosen for this rule.")
+        }
+        Back::Saved(..) | Back::Cancelled => "You are back from Destinations. Nothing changed.".into(),
+        Back::NotSaved => {
+          "The destination could not be saved, so it is not here. What you typed in this rule is as you left it.".into()
+        }
+      });
+    });
+  }
+
+  fn typed_name(&self, cx: &App) -> Option<String> {
+    let draft = self.0.read(cx);
+    Some(draft.name.read(cx).value().trim().to_owned())
+  }
+
   fn has_changed(&self, cx: &App) -> bool {
     let draft = self.0.read(cx);
     draft.rule(cx).is_ok_and(|rule| !is_same(&rule, &draft.was)) || draft.rule(cx).is_err()
@@ -947,7 +973,7 @@ impl Fields for RuleFields {
           }),
       )
       .child(self.hosts(draft, palette, cx))
-      .child(self.destinations(draft, palette, cx))
+      .child(self.destinations(draft, &mako.alerts.rules.add_destination, palette, cx))
       .children(
         draft
           .ends(cx)
@@ -1035,7 +1061,7 @@ impl RuleFields {
     )
   }
 
-  fn destinations(&self, draft: &Draft, palette: &Palette, cx: &Context<Mako>) -> Div {
+  fn destinations(&self, draft: &Draft, add: &FocusHandle, palette: &Palette, cx: &Context<Mako>) -> Div {
     let (choices, owner) = (
       draft.destination_choices(),
       (&self.0, (|draft| &mut draft.destinations) as Of),
@@ -1043,8 +1069,25 @@ impl RuleFields {
     let list = draft
       .destinations
       .render("destination", &choices, owner, draft.is_locked, palette, cx);
+    let can_add = !draft.is_locked && draft.watching.setup.destinations.len() < ListKind::Destinations.most();
+    let add = button("rule-add-destination", "Add a destination for this rule", palette)
+      .when(!can_add, |button| button.text_color(palette.muted))
+      .when(can_add, |button| {
+        button.on_click(cx.listener(|this, _, window, cx| this.add_destination_for_rule(window, cx)))
+      })
+      .child("+ Add a destination")
+      .test_support()
+      .track_focus(add)
+      .a11y_disabled(!can_add);
     labelled("Destinations", palette)
       .child(list)
+      .child(div().flex().child(add))
+      .children(
+        draft
+          .back
+          .clone()
+          .map(|back| said("rule-back", back, palette.text, Role::Status)),
+      )
       .children(draft.destination_note().map(|(note, is_bad)| {
         let color = if is_bad { palette.warn } else { palette.muted };
         said("rule-destinations-note", note, color, Role::Status)

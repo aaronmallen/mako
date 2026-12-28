@@ -429,3 +429,99 @@ fn it_opens_the_form_on_the_kind_of_a_card() {
   let find = lab.stage.label("destination-form-find").unwrap();
   assert!(find.starts_with("Any http:// or https:// address"), "{find}");
 }
+
+#[test]
+fn it_adds_a_destination_from_a_rule_and_goes_back_to_it() {
+  let mut lab = Lab::new(1360.0);
+  lab.stage.click("rules-add");
+  lab.stage.click("rule-name");
+  lab.paste("High CPU");
+  lab.stage.click("rule-add-destination");
+  // No question about the rule comes.
+  assert!(!lab.stage.shows("alert-form-notice"));
+  assert_eq!(
+    lab.stage.label("destination-form-waits").as_deref(),
+    Some(
+      "The rule “High CPU” waits for this destination. What you typed there is kept. Save and Cancel both lead back \
+       to it."
+    )
+  );
+  lab.stage.save("destination-form-from-rule");
+  // Cancel goes back with nothing changed, and asks nothing.
+  lab.stage.click("alert-form-cancel");
+  assert_eq!(
+    lab.stage.label("rule-back").as_deref(),
+    Some("You are back from Destinations. Nothing changed.")
+  );
+  assert_eq!(
+    lab.stage.find("rule-add-destination".into()).unwrap().focused(),
+    Some(true)
+  );
+  // A failed save keeps the user there, and Cancel says so in the rule.
+  lab.stage.click("rule-add-destination");
+  lab.fill_destination_name("Phone");
+  lab.fill_secret(&format!("{ADDRESS}{MARK}"));
+  lab.say(refused(EditRefusal::CannotWrite));
+  lab.stage.click("alert-form-save");
+  lab.box_says("");
+  assert!(lab.stage.shows("destination-form-waits"));
+  lab.stage.click("alert-form-cancel");
+  if lab.stage.shows("notice-Discard") {
+    lab.stage.click("notice-Discard");
+  }
+  lab.pass("the rule did not come back", |stage| stage.shows("rule-back"));
+  assert_eq!(
+    lab.stage.label("rule-back").as_deref(),
+    Some("The destination could not be saved, so it is not here. What you typed in this rule is as you left it.")
+  );
+  // Save goes back with the new one chosen.
+  lab.stage.click("rule-add-destination");
+  lab.fill_destination_name("Phone");
+  lab.fill_secret(&format!("{ADDRESS}{MARK}"));
+  lab.say(saved_as(id(12), Some(1)));
+  lab.stage.click("alert-form-save");
+  lab.pass("the rule did not come back", |stage| {
+    stage.label("rule-back").as_deref() == Some("“Phone” was saved and is chosen for this rule.")
+  });
+  let mut list = watching();
+  let service = Service::Discord {
+    address: Some(Secret::new(format!("{ADDRESS}{MARK}"))),
+  };
+  list
+    .setup
+    .destinations
+    .push(Item::new(id(12), Destination::new("Phone", service)).map(Destination::shown));
+  lab.show(list);
+  let row = format!("rule-destination-{}", String::from(id(12)));
+  lab.pass("the destination did not come", |stage| {
+    stage.find(row.clone()).is_some()
+  });
+  assert_eq!(lab.stage.find(row).unwrap().checked(), Some(true));
+  // What was typed in the rule is still there, with the new destination.
+  lab.say(saved_as(id(40), Some(2)));
+  lab.stage.click("alert-form-save");
+  let watcher = &lab.watcher;
+  let chosen = format!("\"destinations\":[\"{}\"]", String::from(id(12)));
+  lab.stage.wait("the rule did not go out", |_| {
+    asked(watcher, "\"name\":\"High CPU\"") == 1 && asked(watcher, &chosen) == 1
+  });
+}
+
+#[test]
+fn it_asks_once_and_names_both_when_the_user_leaves_from_a_rule() {
+  let mut lab = Lab::new(1360.0);
+  lab.stage.click("rules-add");
+  lab.stage.click("rule-name");
+  lab.paste("High CPU");
+  lab.stage.click("rule-add-destination");
+  lab.fill_destination_name("Phone");
+  lab.stage.click("Servers");
+  let said = lab.box_says("This change is not saved");
+  assert!(
+    said.contains("Neither the destination nor the rule that waits for it is saved."),
+    "{said}"
+  );
+  lab.stage.click("notice-Discard");
+  lab.pass("Mako did not leave", |stage| !stage.shows("alert-form"));
+  assert!(!lab.stage.shows("alert-form-notice"));
+}
