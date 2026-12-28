@@ -1,8 +1,8 @@
 use gpui_kit::Role;
 use mako_model::{
-  CallFailure, Condition, Contact, Delivery, Destination, DestinationHealth, HostHealth, HostSource, Item, ItemId,
-  Outside, Ping, Pings, Reports, Rule, RuleHosts, Secret, Service, Setup, Unusable, WatchedHealth, WatchedHost,
-  Watching,
+  Alert, CallFailure, Condition, Contact, Delivery, Destination, DestinationHealth, DownReason, HostHealth, HostSource,
+  Item, ItemId, Outside, Ping, Pings, Reports, Rule, RuleHosts, Secret, Service, Setup, Trouble, Unusable,
+  WatchedHealth, WatchedHost, Watching,
 };
 use mako_monitor::{Shown, Watcher, WatcherState};
 
@@ -25,7 +25,7 @@ impl Stage {
     let mako = self.mako.clone();
     self.cx.update(|cx| {
       mako.update(cx, |mako, cx| {
-        mako.alerts.watcher = watcher;
+        mako.alerts.show(watcher, mako_model::now(), cx);
         cx.notify();
       });
     });
@@ -126,6 +126,232 @@ fn watcher(state: WatcherState, shown: Option<(Watching, i64)>) -> Watcher {
     watching: Arc::new(watching),
   });
   Watcher::new(shown, state)
+}
+
+mod open_alerts {
+  use pretty_assertions::assert_eq;
+
+  use super::*;
+
+  /// An open alert of the host with this number, from so many minutes ago.
+  fn alert(number: u8, host: u8, minutes: i64, trouble: Trouble) -> Alert {
+    Alert {
+      host: id(host),
+      host_name: ["nas", "pi", "tower"][usize::from(host) - 1].into(),
+      id: format!("{number:032x}").try_into().unwrap(),
+      rule: id(20),
+      rule_name: "Busy".into(),
+      started: mako_model::now() - minutes * MINUTE,
+      trouble,
+    }
+  }
+
+  fn crashed(app: &str) -> Trouble {
+    Trouble::AppCrashed {
+      app: app.into(),
+    }
+  }
+
+  fn down() -> Trouble {
+    Trouble::HostDown {
+      reason: DownReason::NoAnswer,
+    }
+  }
+
+  fn name(part: &str, number: u8) -> String {
+    format!("{part}-{number:032x}")
+  }
+
+  fn with(alerts: Vec<Alert>) -> Watcher {
+    let mut watching = watching();
+    watching.all_alerts = alerts.len();
+    watching.alerts = alerts;
+    watcher(WatcherState::Watching, Some((watching, 0)))
+  }
+
+  #[test]
+  fn it_leads_only_to_a_host_of_this_mako() {
+    let mut stage = Stage::new(hosts());
+    let host = Host::new("my-nas", "other.lan:1", SourceType::Agent).unwrap();
+    stage.monitor.add_host(host, "").unwrap();
+    let settings = stage.monitor.settings();
+    let mine = settings
+      .hosts()
+      .iter()
+      .find(|host| host.name() == "my-nas")
+      .unwrap()
+      .id();
+    stage.open(Screen::Alerts);
+    let mut alerts: Vec<_> = (1..=3).map(|host| alert(host, host, 1, down())).collect();
+    alerts[0].host = mine;
+    stage.show_watcher(with(alerts));
+    assert_eq!(stage.label(&name("alert-host", 1)).as_deref(), Some("Page of my-nas"));
+    for other in [2, 3] {
+      assert_eq!(stage.label(&name("alert-host", other)), None);
+      stage.click(SharedString::from(name("alert", other)));
+      assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Alerts);
+    }
+    stage.click(SharedString::from(name("alert-host", 1)));
+    assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Host("my-nas".into()));
+  }
+
+  #[test]
+  fn it_tells_nothing_wrong_from_nothing_watched() {
+    let mut stage = Stage::new(hosts());
+    stage.open(Screen::Alerts);
+    stage.show_watcher(with(Vec::new()));
+    assert_eq!(
+      stage.label("no-open-alerts").as_deref(),
+      Some("Nothing is wrong. The watcher watches 3 hosts and no rule is over its limit.")
+    );
+    assert_eq!(stage.label("open-alerts-count").as_deref(), Some("Open now: none"));
+    let mut empty = watching();
+    empty.setup.hosts.clear();
+    stage.show_watcher(watcher(WatcherState::Watching, Some((empty, 0))));
+    assert_eq!(
+      stage.label("no-open-alerts").as_deref(),
+      Some("Nothing is open, and nothing can open yet: no rule covers a host.")
+    );
+    stage.show_watcher(watcher(WatcherState::Connecting, None));
+    assert!(!stage.shows("no-open-alerts"));
+    assert!(!stage.shows("open-alerts-count"));
+  }
+
+  #[test]
+  fn it_shows_20_at_a_time_and_narrows() {
+    let mut stage = Stage::new(hosts());
+    stage.open(Screen::Alerts);
+    let many = |count: u16| -> Vec<_> {
+      let alerts = (0..count).map(|number| {
+        let mut alert = alert(0, 1, number.into(), crashed(&format!("app-{number}")));
+        alert.id = format!("{number:032x}").try_into().unwrap();
+        alert
+      });
+      alerts.collect()
+    };
+    let shows = |stage: &mut Stage, number: u16| stage.label(&format!("alert-{number:032x}")).is_some();
+    stage.show_watcher(with(many(1)));
+    assert_eq!(stage.label("open-alerts-count").as_deref(), Some("Open now: 1 alert"));
+    assert!(!stage.shows("open-alerts-filter"));
+    stage.show_watcher(with(many(60)));
+    assert!(shows(&mut stage, 19) && !shows(&mut stage, 20));
+    assert_eq!(stage.label("more-open-alerts").as_deref(), Some("Show 20 more of 60"));
+    for _ in 0..2 {
+      let mako = stage.mako.clone();
+      let window = stage.window;
+      stage
+        .cx
+        .update_window(window, |_, _, cx| {
+          mako.update(cx, |mako, _| mako.scroll.scroll_to_bottom())
+        })
+        .unwrap();
+      stage.draw();
+      stage.click("more-open-alerts");
+    }
+    assert!(shows(&mut stage, 59));
+    assert!(!stage.shows("more-open-alerts"));
+    stage.show_watcher(with(many(500)));
+    assert_eq!(stage.label("more-open-alerts").as_deref(), Some("Show 20 more of 500"));
+    let mut cut = watching();
+    (cut.alerts, cut.all_alerts) = (many(1000), 1240);
+    stage.show_watcher(watcher(WatcherState::Watching, Some((cut, 0))));
+    assert_eq!(
+      stage.label("open-alerts-count").as_deref(),
+      Some("Open now: 1240 alerts, of which the newest 1000 are here")
+    );
+    let mako = stage.mako.clone();
+    let window = stage.window;
+    stage
+      .cx
+      .update_window(window, |_, window, cx| {
+        mako.update(cx, |mako, cx| {
+          mako.scroll.set_offset(gpui_kit::Point::default());
+          let filter = mako.alerts.filter().clone();
+          filter.update(cx, |filter, cx| filter.set_value("APP-77", window, cx));
+        });
+      })
+      .unwrap();
+    stage.draw();
+    assert!(stage.label("open-alerts-count").unwrap().ends_with(", 11 shown"));
+    assert!(shows(&mut stage, 77) && shows(&mut stage, 779) && !shows(&mut stage, 78));
+    stage.save("alerts-many");
+  }
+
+  #[test]
+  fn it_marks_what_starts_and_ends_and_keeps_the_focus() {
+    let mut stage = Stage::new(hosts());
+    stage.open(Screen::Alerts);
+    let (first, second) = (alert(1, 1, 5, down()), alert(2, 1, 9, crashed("plex")));
+    stage.show_watcher(with(vec![first.clone(), second.clone()]));
+    let spoken = stage.label(&name("alert", 1)).unwrap();
+    assert!(
+      spoken.starts_with("Host down on nas. nas is down: no answer. since "),
+      "{spoken}"
+    );
+    assert!(spoken.ends_with(". Rule Busy."), "{spoken}");
+    assert!(!spoken.contains("new"));
+    let focused = |stage: &mut Stage| {
+      [name("alert", 1), name("alert", 2), "open-alerts-title".to_owned()]
+        .into_iter()
+        .find(|id| {
+          stage
+            .find(id.clone())
+            .is_some_and(|element| element.focused() == Some(true))
+        })
+    };
+    stage.press(&["tab"]);
+    assert_eq!(focused(&mut stage), Some(name("alert", 1)));
+    let third = alert(3, 1, 0, crashed("photos"));
+    stage.show_watcher(with(vec![third.clone(), second.clone()]));
+    assert!(stage.label(&name("alert", 3)).unwrap().contains(", new. Rule"));
+    assert!(stage.label(&name("alert", 1)).unwrap().contains(", ended at "));
+    assert_eq!(focused(&mut stage), Some(name("alert", 2)));
+    assert_eq!(stage.label("open-alerts-count").as_deref(), Some("Open now: 2 alerts"));
+    stage.save("alerts-ended");
+    stage.show_watcher(with(vec![third]));
+    assert_eq!(focused(&mut stage).as_deref(), Some("open-alerts-title"));
+    let mako = stage.mako.clone();
+    let later = mako_model::now() + MINUTE;
+    let has_changed = stage
+      .cx
+      .update(|cx| mako.update(cx, |mako, cx| mako.alerts.follow(Watcher::default(), later, cx)));
+    assert!(has_changed);
+    stage.cx.update(|cx| mako.update(cx, |_, cx| cx.notify()));
+    stage.draw();
+    assert_eq!(stage.label(&name("alert", 1)), None);
+    assert!(!stage.label(&name("alert", 3)).unwrap().contains("new"));
+    stage.show_watcher(watcher(WatcherState::Stopped, None));
+    assert_eq!(stage.find("watcher-title".into()).unwrap().focused(), Some(true));
+  }
+
+  #[test]
+  fn it_cuts_a_long_name_until_somebody_presses_it() {
+    let mut stage = Stage::with_size(560.0, 1400.0, hosts());
+    stage.turn_theme(Mode::Light);
+    stage.open(Screen::Alerts);
+    let long = "photo-library-with-face-search-".repeat(6);
+    let disk = Trouble::DiskFull {
+      disk: "/srv".into(),
+      limit: 90.0,
+      value: None,
+    };
+    stage.show_watcher(with(vec![
+      alert(1, 1, 1, crashed(&long)),
+      alert(2, 2, 2, disk),
+      alert(3, 3, 3, down()),
+    ]));
+    let height = |stage: &mut Stage| stage.find(name("alert-text", 1)).unwrap().bounds().size.height;
+    let short = height(&mut stage);
+    assert!(stage.label(&name("alert", 1)).unwrap().contains(&long));
+    assert_eq!(stage.label(&name("alert-text", 1)).as_deref(), Some("Show all of it"));
+    stage.save("alerts-long");
+    stage.click(SharedString::from(name("alert-text", 1)));
+    assert!(height(&mut stage) > short * 2.0);
+    let right = stage.find(name("alert", 1)).unwrap().bounds().right();
+    assert!(right <= px(560.0));
+    stage.click(SharedString::from(name("alert-text", 1)));
+    assert_eq!(height(&mut stage), short);
+  }
 }
 
 mod watcher_panel {

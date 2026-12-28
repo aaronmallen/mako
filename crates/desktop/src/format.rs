@@ -1,4 +1,4 @@
-use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
+use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone};
 use mako_config::{Clock, NetworkUnits, Temperature, Units};
 use mako_model::Metric;
 
@@ -105,6 +105,24 @@ pub fn sentence(text: &str) -> String {
     text.to_owned()
   } else {
     format!("{text}.")
+  }
+}
+
+/// Since when something is so, as it stands behind a sentence.
+pub fn since(at: i64, now: i64, clock: &Clock) -> String {
+  let (day, today) = (local(at).date_naive(), local(now).date_naive());
+  let time = time(at, clock);
+  if day == today {
+    format!("since {time}")
+  } else if day.checked_add_days(Days::new(1)) == Some(today) {
+    format!("since yesterday at {time}")
+  } else {
+    let format = if day.year() == today.year() {
+      "%-d %B"
+    } else {
+      "%-d %B %Y"
+    };
+    format!("since {}, {time}", day.format(format))
   }
 }
 
@@ -268,6 +286,28 @@ mod tests {
       assert_eq!(short_traffic(240_000.0, Bytes), "240K");
       assert_eq!(traffic(125e6, Bits), "1.0 Gbit/s");
       assert_eq!(short_traffic(1e6, Bits), "8.0M");
+    }
+  }
+
+  mod since {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_names_the_day_only_when_it_is_another_one() {
+      let at = |month, day, hour| {
+        let time = Local.with_ymd_and_hms(2026, month, day, hour, 5, 0);
+        time.unwrap().timestamp_millis()
+      };
+      let since = |then| since(then, at(12, 27, 23), &Clock::TwentyFour);
+      assert_eq!(since(at(12, 27, 0)), "since 00:05");
+      assert_eq!(since(at(12, 26, 23)), "since yesterday at 23:05");
+      assert_eq!(since(at(12, 24, 8)), "since 24 December, 08:05");
+      assert_eq!(
+        super::since(at(12, 24, 8), at(12, 27, 8) + 366 * 86_400_000, &Clock::Twelve),
+        "since 24 December 2026, 8:05 AM"
+      );
     }
   }
 

@@ -84,7 +84,15 @@ impl Mako {
     panel(palette)
       .child(
         panel_header(palette)
-          .child(panel_title(None, "Watcher", palette))
+          .child(
+            panel_title(None, "Watcher", palette)
+              .id("watcher-title")
+              .aria_label("Watcher")
+              .focus_visible(Styled::underline)
+              .role(Role::Heading)
+              .test_support()
+              .track_focus(&self.alerts.watcher_title),
+          )
           .child(badge)
           .children(side),
       )

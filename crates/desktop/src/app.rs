@@ -114,7 +114,7 @@ impl Mako {
     })
     .detach();
     let mut this = Self {
-      alerts: AlertsScreen::new(&monitor, cx),
+      alerts: AlertsScreen::new(&monitor, window, cx),
       approvals: Approvals::default(),
       captured_at: mako_model::now(),
       docs: DocsScreen::new(window, cx),
@@ -181,7 +181,7 @@ impl Mako {
   pub(crate) fn follow_agents(&mut self, cx: &mut Context<Self>) {
     let watcher = self.monitor.watcher();
     if self.monitor.follow_agents(&mut self.hosts)
-      | self.alerts.follow(watcher)
+      | self.alerts.follow(watcher, mako_model::now(), cx)
       | self.follow_approval_notices()
       | self.follow_docs()
       | self.follow_petitions()
@@ -368,7 +368,8 @@ impl Mako {
   }
 
   pub(crate) fn is_typing(&self, window: &Window, cx: &App) -> bool {
-    self.docs.is_typing(window, cx)
+    self.alerts.is_typing(window, cx)
+      || self.docs.is_typing(window, cx)
       || self.docs_folder.is_typing(window, cx)
       || self.host_screen.is_typing(window, cx)
       || self.lookup.is_typing(window, cx)
@@ -558,7 +559,7 @@ impl Render for Mako {
       Screen::Overview => None,
     };
     let screen = match self.screen.clone() {
-      Screen::Alerts => self.render_alerts().into_any_element(),
+      Screen::Alerts => self.render_alerts(window, cx).into_any_element(),
       Screen::Help => self.render_help(cx).into_any_element(),
       Screen::Host(name) if self.is_long() => self.render_long_docs(&name, window, cx),
       Screen::Host(name) => self.render_host(&name, window, cx).into_any_element(),
