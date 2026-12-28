@@ -1,14 +1,14 @@
 use std::{path::PathBuf, time::Duration};
 
 use getset::WithSetters;
-use mako_model::{Inventory, Look, SourceType, Target};
+use mako_model::{Inventory, KnownAgent, Look, SourceType, Target};
 use tokio::{
   sync::mpsc::UnboundedSender,
   time::{Instant, sleep},
 };
 use zeroize::Zeroizing;
 
-use crate::{Error, Event, agent, local, ssh, truenas};
+use crate::{AskKey, Error, Event, agent, local, ssh, truenas};
 
 /// How long Mako waits after a look that failed.
 const LOOK_AGAIN: Duration = Duration::from_secs(600);
@@ -117,6 +117,8 @@ impl Reporter {
 #[derive(WithSetters)]
 #[getset(set_with = "pub")]
 pub struct Source {
+  /// The agent that approved this Mako, for a host that has one.
+  approval: Option<KnownAgent>,
   certificate: Option<String>,
   #[getset(skip)]
   host: Target,
@@ -124,6 +126,9 @@ pub struct Source {
   interval: Option<Duration>,
   #[getset(skip)]
   is_watcher: bool,
+  /// Gives the key that proves which Mako this is. Mako asks for it anew on each connection with the agent in
+  /// `approval`, and at no other time.
+  key: AskKey,
   latest: Option<i64>,
   looks: Looks,
   /// The `ssh` program, which only tests change.
@@ -145,10 +150,12 @@ impl Source {
 
   pub fn new(host: Target) -> Self {
     Self {
+      approval: None,
       certificate: None,
       host,
       interval: None,
       is_watcher: false,
+      key: AskKey::default(),
       latest: None,
       looks: Looks {
         is_on: false,
@@ -167,7 +174,17 @@ impl Source {
     let mut delay = 2;
     loop {
       let result = match self.host.source() {
-        SourceType::Agent => agent::run(&self.host, self.token.as_deref(), self.interval, &mut reporter).await,
+        SourceType::Agent => {
+          let approval = (self.approval.as_ref(), &self.key);
+          agent::run(
+            &self.host,
+            self.token.as_deref(),
+            approval,
+            self.interval,
+            &mut reporter,
+          )
+          .await
+        }
         SourceType::Local => local::run(&mut reporter).await,
         SourceType::Ssh => ssh::run(&self.ssh, &self.host, &mut reporter).await,
         SourceType::TrueNas => {

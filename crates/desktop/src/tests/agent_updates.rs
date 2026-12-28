@@ -3,7 +3,7 @@ use std::time::Instant;
 use gpui_kit::{Role, test::ElementSnapshot};
 use mako_config::Redraw;
 use mako_model::{Cause, Update, UpdateOrders, UpdateState};
-use mako_sources::agent_stand_in::StandIn as Agent;
+use mako_sources::{ProtectedRequests, agent_stand_in::StandIn as Agent};
 use pretty_assertions::assert_eq;
 use tokio::{runtime::Runtime, sync::mpsc};
 
@@ -144,8 +144,10 @@ impl Stage {
 fn agent(name: &str, version: &str, orders: Option<UpdateOrders>, events: &[Event]) -> HostState {
   let mut state = host(name, SourceType::Agent, Gem::Green, 24.0, &Snapshot::default());
   let greeting = Event::Agent {
+    offer: None,
     order: mpsc::unbounded_channel().0,
     orders,
+    protected: ProtectedRequests::default(),
     version: version.into(),
   };
   state.apply(&greeting);
@@ -495,8 +497,10 @@ fn it_says_that_an_updated_agent_has_no_reading_yet() {
   let back = |version: &str| {
     let mut state = agent("box", OLD, ACCEPTED, &installing);
     state.apply(&Event::Agent {
+      offer: None,
       order: mpsc::unbounded_channel().0,
       orders: ACCEPTED,
+      protected: ProtectedRequests::default(),
       version: version.into(),
     });
     state.apply(&Event::Connected(format!("agent {version}")));

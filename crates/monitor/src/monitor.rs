@@ -543,6 +543,7 @@ impl Monitor {
             Event::Agent {
               ..
             }
+            | Event::Approval(_)
             | Event::Connected(_)
             | Event::Update(_) => Ok(()),
             Event::CertificateChanged {

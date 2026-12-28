@@ -311,10 +311,17 @@ impl Drop for StandIn {
 }
 
 pub fn acceptor(certificate: &Certificate) -> tokio_rustls::TlsAcceptor {
+  acceptor_with(certificate, rustls::DEFAULT_VERSIONS)
+}
+
+pub fn acceptor_with(
+  certificate: &Certificate,
+  versions: &[&'static rustls::SupportedProtocolVersion],
+) -> tokio_rustls::TlsAcceptor {
   #[expect(deprecated, reason = "the same provider as the client")]
   let provider = rustls::crypto::ring::default_provider();
   let config = ServerConfig::builder_with_provider(Arc::new(provider))
-    .with_safe_default_protocol_versions()
+    .with_protocol_versions(versions)
     .unwrap()
     .with_no_client_auth()
     .with_single_cert(

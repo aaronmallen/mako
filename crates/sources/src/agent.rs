@@ -1,12 +1,13 @@
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use mako_model::{Request, Response, Target, Token};
+use mako_model::{KnownAgent, Request, Response, Target, Token};
 use tokio::{net::TcpStream, sync::mpsc, time::timeout};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
 use crate::{
-  Error, Event,
+  Approval, AskKey, Error, Event,
+  approval::{self, Session},
   source::Reporter,
   tls::{Trust, Verifier},
 };
@@ -20,16 +21,16 @@ const SLOW_PATIENCE: Duration = Duration::from_secs(30);
 
 /// Reads an agent. With an interval, it asks for a snapshot that often alone, and drops what comes sooner from an agent
 /// that does not know such a wish.
+///
+/// Mako takes any certificate, since stats are worth nothing to a thief. When an agent approved this Mako, the approval
+/// has the certificate of that one, and any other agent hears nothing that tells which Mako this is.
 pub async fn run(
   host: &Target,
   token: Option<&String>,
+  (known, key): (Option<&KnownAgent>, &AskKey),
   interval: Option<Duration>,
   reporter: &mut Reporter,
 ) -> Result<(), Error> {
-  // Only an agent at 26.12.1 asks for the secret, and only a host added by Mako 26.12.1 has one.
-  let secret = token
-    .and_then(|token| token.parse::<Token>().ok())
-    .map_or_else(String::new, |token| token.secret().clone());
   let (address, port) = host.endpoint()?;
   let address = if address.contains(':') {
     format!("[{address}]")
@@ -47,6 +48,19 @@ pub async fn run(
     ),
   )
   .await??;
+  let certificate = verifier.certificate();
+  let mut session = Session::new(known.cloned(), certificate.as_deref(), exported(&socket));
+  if let Some(known) = known.filter(|_| session.is_other_agent()) {
+    reporter.send(Event::Approval(Approval::CertificateChanged {
+      known: known.certificate.to_string(),
+      presented: certificate.unwrap_or_default(),
+    }));
+  }
+  // Only an agent at 26.12.1 asks for the secret, and only a host added by Mako 26.12.1 has one.
+  let secret = token
+    .filter(|_| !session.is_other_agent())
+    .and_then(|token| token.parse::<Token>().ok())
+    .map_or_else(String::new, |token| token.secret().clone());
   send(
     &mut socket,
     &Request::Hello {
@@ -54,14 +68,20 @@ pub async fn run(
     },
   )
   .await?;
-  let (interval_ms, behind, orders, version) = match receive(&mut socket, PATIENCE).await? {
+  let (interval_ms, behind, offer, orders, version) = match receive(&mut socket, PATIENCE).await? {
     Response::Welcome {
+      approval,
       interval_ms,
       now,
       orders,
       version,
-      ..
-    } => (interval_ms, clock_gap(mako_model::now() - now), orders, version),
+    } => (
+      interval_ms,
+      clock_gap(mako_model::now() - now),
+      approval,
+      orders,
+      version,
+    ),
     Response::Refused => return Err(Error::OldAgent),
     _ => return Err(Error::Protocol("the agent did not greet Mako".into())),
   };
@@ -82,19 +102,31 @@ pub async fn run(
   .await?;
   let (order, mut ordered) = mpsc::unbounded_channel();
   reporter.send(Event::Agent {
+    offer,
     order: order.clone(),
     orders,
+    protected: session.requests(),
     version: version.clone(),
   });
   reporter.send(Event::Connected(format!(
     "agent {version} · pushes every {}s",
     interval_ms as f64 / 1000.0
   )));
+  if let Some(approval) = session.greet(offer, key) {
+    reporter.send(Event::Approval(approval));
+  }
   let patience = if interval.is_some() { SLOW_PATIENCE } else { PATIENCE };
   let mut last = None;
   loop {
     let response = tokio::select! {
       response = receive(&mut socket, patience) => response?,
+      next = session.next() => {
+        match next {
+          Ok(request) => send(&mut socket, &request).await?,
+          Err(approval) => reporter.send(Event::Approval(approval)),
+        }
+        continue;
+      }
       // `order` lives as long as this loop, so there is always something to wait for.
       _ = ordered.recv() => {
         send(&mut socket, &Request::Update).await?;
@@ -124,17 +156,30 @@ pub async fn run(
         reporter.send(Event::Snapshot(Box::new(snapshot.with_at(at))));
       }
       Response::Update(update) => reporter.send(Event::Update(update)),
-      // An agent sends these only to a Mako that asked for them, and this one does not yet.
-      Response::Approval(_)
-      | Response::Asking(_)
-      | Response::Outcome {
-        ..
-      } => {}
+      Response::Approval(standing) => {
+        if let Some(approval) = session.stand(standing) {
+          reporter.send(Event::Approval(approval));
+        }
+      }
+      Response::Outcome {
+        outcome,
+        ticket,
+      } => session.answer(ticket, outcome),
+      // This connection does not ask for approval.
+      Response::Asking(_) => {}
       Response::Refused
       | Response::Welcome {
         ..
       } => return Err(Error::Protocol("the agent greeted Mako twice".into())),
     }
+  }
+}
+
+/// The bytes that this connection has and no other.
+fn exported(socket: &Socket) -> Option<[u8; 32]> {
+  match socket.get_ref() {
+    MaybeTlsStream::Rustls(stream) => approval::connection(stream.get_ref().1),
+    _ => None,
   }
 }
 
@@ -173,35 +218,65 @@ async fn send(socket: &mut Socket, request: &Request) -> Result<(), Error> {
 pub mod stand_in {
   use std::sync::{Arc, Mutex, MutexGuard};
 
-  use mako_model::{Snapshot, Update, UpdateOrders, UpdateState};
+  use mako_model::{
+    ApprovalId, GaveUp, Offer, Outcome, Protected, PublicKey, Purpose, Refused, Snapshot, Standing, Update,
+    UpdateOrders, UpdateState,
+  };
   use tokio::{net::TcpListener, sync::broadcast, task::JoinHandle};
 
   use super::*;
-  use crate::truenas::stand_in::{Certificate, acceptor};
+  use crate::truenas::stand_in::{Certificate, acceptor_with};
 
   type Client = WebSocketStream<tokio_rustls::server::TlsStream<TcpStream>>;
+
+  /// What it does with a protected request of a Mako that it approved.
+  #[derive(Clone, Debug)]
+  pub enum Reaction {
+    /// It does what the request asks.
+    Act,
+    Say(Outcome),
+    Silent,
+  }
 
   pub struct Script {
     /// What it says that it does with an order. An agent at 26.12.1 says nothing.
     pub answer: Option<UpdateOrders>,
+    /// The Makos that it approved.
+    pub approved: Vec<(PublicKey, ApprovalId)>,
+    certificate: Certificate,
+    /// Every message that came, as it came.
+    pub heard: Vec<String>,
     /// The start of the history that each connection asked for.
     pub histories: Vec<Option<i64>>,
     /// Whether it ends each new connection at once.
     pub is_away: bool,
+    /// Whether it knows no TLS newer than 1.2.
+    pub is_old_tls: bool,
+    /// Whether it offers approval. An older agent says nothing.
+    pub offer: Option<Offer>,
     /// How many orders came.
     pub orders: usize,
+    pub reaction: Reaction,
     /// What an agent at 26.12.1 asks for.
     pub secret: Option<String>,
     update: Update,
     pub version: String,
   }
 
+  impl Script {
+    fn standing(&self, key: &PublicKey) -> Standing {
+      let approved = self.approved.iter().find(|(approved, _)| approved == key);
+      approved.map_or(Standing::NotApproved, |(_, id)| Standing::Approved {
+        id: *id,
+      })
+    }
+  }
+
   pub struct StandIn {
     pub address: String,
     script: Arc<Mutex<Script>>,
     task: JoinHandle<()>,
-    /// An update to tell, or nothing to end every connection.
-    tell: broadcast::Sender<Option<Update>>,
+    tell: broadcast::Sender<Tell>,
   }
 
   impl StandIn {
@@ -210,9 +285,15 @@ pub mod stand_in {
       let address = listener.local_addr().unwrap().to_string();
       let script = Arc::new(Mutex::new(Script {
         answer,
+        approved: Vec::new(),
+        certificate: Certificate::self_signed(),
+        heard: Vec::new(),
         histories: Vec::new(),
         is_away: false,
+        is_old_tls: false,
+        offer: None,
         orders: 0,
+        reaction: Reaction::Act,
         secret: None,
         update: Update::default(),
         version: version.to_owned(),
@@ -220,16 +301,24 @@ pub mod stand_in {
       let (shared, tell) = (script.clone(), broadcast::channel(16).0);
       let teller = tell.clone();
       let task = tokio::spawn(async move {
-        let acceptor = acceptor(&Certificate::self_signed());
         while let Ok((stream, _)) = listener.accept().await {
-          if shared.lock().unwrap().is_away {
-            continue;
-          }
-          let (acceptor, script, told) = (acceptor.clone(), shared.clone(), teller.subscribe());
+          let acceptor = {
+            let script = shared.lock().unwrap();
+            if script.is_away {
+              continue;
+            }
+            let versions = if script.is_old_tls {
+              &[&rustls::version::TLS12]
+            } else {
+              rustls::DEFAULT_VERSIONS
+            };
+            acceptor_with(&script.certificate, versions)
+          };
+          let (script, teller) = (shared.clone(), teller.clone());
           tokio::spawn(async move {
             let stream = acceptor.accept(stream).await.ok()?;
             let socket = tokio_tungstenite::accept_async(stream).await.ok()?;
-            talk(socket, &script, told).await
+            talk(socket, &script, &teller).await
           });
         }
       });
@@ -241,9 +330,38 @@ pub mod stand_in {
       }
     }
 
+    /// Approves the Mako with this key, and tells it when it is connected.
+    pub fn approve(&self, key: &PublicKey) -> KnownAgent {
+      let id = ApprovalId::random().unwrap();
+      let certificate = {
+        let mut script = self.script();
+        script.approved.retain(|(approved, _)| approved != key);
+        script.approved.push((*key, id));
+        script.certificate.fingerprint()
+      };
+      let _ = self.tell.send(Tell::Standing);
+      KnownAgent {
+        certificate: certificate.try_into().unwrap(),
+        id,
+        key: key.id(),
+      }
+    }
+
+    pub fn certificate(&self) -> rustls::pki_types::CertificateDer<'static> {
+      self.script().certificate.der.clone()
+    }
+
+    /// Shows another certificate from the next connection on, as an agent does that was installed anew.
+    pub fn change_certificate(&self) -> String {
+      let certificate = Certificate::self_signed();
+      let fingerprint = certificate.fingerprint();
+      self.script().certificate = certificate;
+      fingerprint
+    }
+
     /// Ends every connection.
     pub fn hang_up(&self) {
-      let _ = self.tell.send(None);
+      let _ = self.tell.send(Tell::HangUp);
     }
 
     /// Ends every connection and takes no new one.
@@ -267,11 +385,22 @@ pub mod stand_in {
         state,
       };
       self.script().update = update.clone();
-      let _ = self.tell.send(Some(update));
+      let _ = self.tell.send(Tell::Update(update));
     }
 
     pub fn script(&self) -> MutexGuard<'_, Script> {
       self.script.lock().unwrap()
+    }
+
+    /// Takes every approval back, and tells the Makos that are connected.
+    pub fn take_back(&self) {
+      self.script().approved.clear();
+      let _ = self.tell.send(Tell::Standing);
+    }
+
+    /// Sends this to every Mako, asked or not.
+    pub fn whisper(&self, response: &Response) {
+      let _ = self.tell.send(Tell::Text(serde_json::to_string(response).unwrap()));
     }
   }
 
@@ -279,6 +408,16 @@ pub mod stand_in {
     fn drop(&mut self) {
       self.task.abort();
     }
+  }
+
+  /// What every connection hears of.
+  #[derive(Clone, Debug)]
+  enum Tell {
+    HangUp,
+    /// The list of approvals changed.
+    Standing,
+    Text(String),
+    Update(Update),
   }
 
   async fn answer(socket: &mut Client, response: &Response) -> Option<()> {
@@ -292,19 +431,48 @@ pub mod stand_in {
     socket.send(Message::text(text.to_string())).await.ok()
   }
 
-  async fn hear(socket: &mut Client) -> Option<Request> {
+  async fn hear(socket: &mut Client, script: &Mutex<Script>) -> Option<Request> {
     let message = socket.next().await?.ok()?;
-    serde_json::from_str(message.to_text().ok()?).ok()
+    let text = message.to_text().ok()?;
+    script.lock().unwrap().heard.push(text.to_owned());
+    serde_json::from_str(text).ok()
   }
 
-  async fn talk(
-    mut socket: Client,
-    script: &Mutex<Script>,
-    mut told: broadcast::Receiver<Option<Update>>,
-  ) -> Option<()> {
+  fn react(script: &mut Script, key: Option<&PublicKey>, request: &Protected) -> Option<Outcome> {
+    let Some(key) = key else {
+      return Some(Outcome::Refused(Refused::NoProof));
+    };
+    match (&script.reaction, request) {
+      (Reaction::Say(outcome), _) => Some(outcome.clone()),
+      (Reaction::Silent, _) => None,
+      (
+        Reaction::Act,
+        Protected::GiveUp {
+          id,
+        },
+      ) => {
+        let before = script.approved.len();
+        script.approved.retain(|approved| approved != &(*key, *id));
+        Some(Outcome::GaveUp(if script.approved.len() < before {
+          GaveUp::Gone {
+            not_saved: None,
+          }
+        } else {
+          GaveUp::NotListed {
+            is_saved: true,
+          }
+        }))
+      }
+      (Reaction::Act, Protected::Unknown) => Some(Outcome::Refused(Refused::UnknownRequest)),
+    }
+  }
+
+  async fn talk(mut socket: Client, script: &Mutex<Script>, tell: &broadcast::Sender<Tell>) -> Option<()> {
+    let mut told = tell.subscribe();
+    let connection = approval::connection(socket.get_ref().get_ref().1);
     let Request::Hello {
       secret,
-    } = hear(&mut socket).await?
+    } = hear(&mut socket, script).await?
     else {
       return None;
     };
@@ -314,7 +482,7 @@ pub mod stand_in {
         Response::Refused
       } else {
         Response::Welcome {
-          approval: None,
+          approval: script.offer,
           interval_ms: 1000,
           now: mako_model::now(),
           orders: script.answer,
@@ -323,35 +491,60 @@ pub mod stand_in {
       }
     };
     answer(&mut socket, &greeting).await?;
-    let Request::Stream {
-      since,
-      updates,
-      ..
-    } = hear(&mut socket).await?
-    else {
-      return None;
-    };
-    let update = {
-      let mut script = script.lock().unwrap();
-      script.histories.push(since);
-      (updates && script.answer.is_some()).then(|| script.update.clone())
-    };
-    let hears_updates = update.is_some();
-    if let Some(update) = update {
-      answer(&mut socket, &Response::Update(update)).await?;
-    }
+    let (mut hears_updates, mut is_streaming) = (false, false);
+    let mut key = None;
+    let mut standing = None;
     let mut timer = tokio::time::interval(Duration::from_millis(100));
     loop {
       tokio::select! {
-        update = told.recv() => match update.ok()? {
-          Some(update) if hears_updates => answer(&mut socket, &Response::Update(update)).await?,
-          Some(_) => {}
-          None => return None,
+        news = told.recv() => match news.ok()? {
+          Tell::HangUp => return None,
+          Tell::Standing => {
+            let new = key.as_ref().map(|key| script.lock().unwrap().standing(key));
+            if let Some(new) = new.filter(|_| new != standing) {
+              standing = Some(new);
+              answer(&mut socket, &Response::Approval(new)).await?;
+            }
+          }
+          Tell::Text(text) => socket.send(Message::text(text)).await.ok()?,
+          Tell::Update(update) if hears_updates => answer(&mut socket, &Response::Update(update)).await?,
+          Tell::Update(_) => {}
         },
-        request = hear(&mut socket) => if matches!(request?, Request::Update) {
-          script.lock().unwrap().orders += 1;
+        request = hear(&mut socket, script) => match request? {
+          Request::Protected { request, ticket } => {
+            let outcome = react(&mut script.lock().unwrap(), key.as_ref(), &request);
+            if let Some(outcome) = outcome {
+              answer(&mut socket, &Response::Outcome { outcome, ticket }).await?;
+            }
+            let _ = tell.send(Tell::Standing);
+          }
+          Request::Prove { key: shown, proof } => {
+            let is_proven = connection.is_some_and(|bytes| shown.is_proven(Purpose::Connect, &bytes, &proof));
+            let new = if is_proven {
+              key = Some(shown);
+              script.lock().unwrap().standing(&shown)
+            } else {
+              Standing::WrongProof
+            };
+            standing = Some(new);
+            answer(&mut socket, &Response::Approval(new)).await?;
+          }
+          Request::Stream { since, updates, .. } => {
+            is_streaming = true;
+            let update = {
+              let mut script = script.lock().unwrap();
+              script.histories.push(since);
+              hears_updates = updates && script.answer.is_some();
+              script.update.clone()
+            };
+            if hears_updates {
+              answer(&mut socket, &Response::Update(update)).await?;
+            }
+          }
+          Request::Update => script.lock().unwrap().orders += 1,
+          _ => return None,
         },
-        _ = timer.tick() => {
+        _ = timer.tick(), if is_streaming => {
           let snapshot = Box::new(Snapshot::default().with_at(mako_model::now()));
           answer(&mut socket, &Response::Snapshot { snapshot }).await?;
         }
@@ -418,7 +611,8 @@ mod tests {
       });
       let (sender, mut receiver) = mpsc::unbounded_channel();
       let mut reporter = Reporter::new(sender, None);
-      let connection = run(&host, None, interval, &mut reporter);
+      let key = AskKey::default();
+      let connection = run(&host, None, (None, &key), interval, &mut reporter);
       let (ended, wish) = tokio::join!(
         async {
           let result = connection.await;
@@ -461,9 +655,15 @@ mod tests {
         socket.next().await;
       });
       let (sender, mut receiver) = mpsc::unbounded_channel();
-      let error = run(&host, token.as_ref(), interval, &mut Reporter::new(sender, None))
-        .await
-        .unwrap_err();
+      let error = run(
+        &host,
+        token.as_ref(),
+        (None, &AskKey::default()),
+        interval,
+        &mut Reporter::new(sender, None),
+      )
+      .await
+      .unwrap_err();
       while let Some(event) = receiver.recv().await {
         let Event::Agent {
           orders, ..

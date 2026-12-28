@@ -1,4 +1,5 @@
 mod agent;
+mod approval;
 mod error;
 mod event;
 mod local;
@@ -9,6 +10,7 @@ mod truenas;
 
 #[cfg(feature = "stand-in")]
 pub use agent::stand_in as agent_stand_in;
+pub use approval::{Approval, AskKey, KeyMissing, NotSent, ProtectedError, ProtectedRequests};
 pub use error::Error;
 pub use event::{Event, Stop};
 pub use source::{Looks, Source};

@@ -31,6 +31,14 @@ It needs nothing of Mako's own: no settings file and no keyring. So an agent can
 Mako remembers the certificate that a TrueNAS host showed first. If another one comes that this computer does not trust,
 Mako stops and sends no key.
 
+Mako takes any certificate from an agent, since stats are worth nothing to a thief. When an agent approved this Mako,
+`Source::with_approval` has the certificate of that one. Mako compares it on each connection, also when this computer
+trusts the other one. Only a match gets the key's proof, the secret of 26.12.1 and what needs approval. With another
+certificate the stats still flow, and `Event::Approval` says so.
+
+`ProtectedRequests` is the one way to ask an agent for something that needs approval. It sends nothing until the agent
+has said on that connection that it approved this Mako.
+
 ## Test servers
 
 The `stand-in` feature adds a TrueNAS server, an agent and an `ssh` program that do what a test tells them to. The tests

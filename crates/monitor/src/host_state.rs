@@ -219,6 +219,7 @@ impl HostState {
         order,
         orders,
         version,
+        ..
       } => self.greet(order, *orders, version, now),
       Event::CertificateChanged {
         known,
@@ -279,7 +280,7 @@ impl HostState {
           agent.hear(update, is_first);
         }
       }
-      Event::AskingKeyOwner(_) | Event::Trusted(_) => {}
+      Event::Approval(_) | Event::AskingKeyOwner(_) | Event::Trusted(_) => {}
     }
   }
 
@@ -377,6 +378,7 @@ pub enum Status {
 #[cfg(test)]
 mod tests {
   use mako_model::Cause;
+  use mako_sources::ProtectedRequests;
 
   use super::*;
 
@@ -473,8 +475,10 @@ mod tests {
 
       fn greeting(order: UnboundedSender<()>) -> Event {
         Event::Agent {
+          offer: None,
           order,
           orders: Some(UpdateOrders::Accepted),
+          protected: ProtectedRequests::default(),
           version: "26.12.2".into(),
         }
       }

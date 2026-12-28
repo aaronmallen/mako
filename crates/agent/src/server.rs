@@ -815,6 +815,49 @@ mod tests {
         assert_eq!(standing, Standing::NotApproved);
       }
 
+      /// The code of Mako itself is at the other end here.
+      #[tokio::test]
+      async fn it_does_what_mako_asks_once_it_approved_it() {
+        use mako_sources::{Approval, AskKey, NotSent, ProtectedError};
+
+        let agent = Agent::start();
+        let (key, id) = approve(&agent);
+        let known = mako_model::KnownAgent {
+          certificate: mako_model::fingerprint(&agent.certificate).try_into().unwrap(),
+          id,
+          key: key.public().id(),
+        };
+        let seed = key.to_text();
+        let target = mako_model::Target::new("box", &agent.address.to_string(), mako_model::SourceType::Agent);
+        let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let source = Source::new(target)
+          .with_approval(Some(known))
+          .with_key(AskKey::new(move || Ok(seed.parse().unwrap())));
+        tokio::spawn(source.run(sender));
+        let mut protected = None;
+        let mut hear = async || loop {
+          match timeout(PATIENCE, events.recv()).await.unwrap().unwrap() {
+            Event::Agent {
+              protected: requests, ..
+            } => protected = Some(requests),
+            Event::Approval(approval) => return (approval, protected.clone().unwrap()),
+            _ => {}
+          }
+        };
+        let (approval, requests) = hear().await;
+        assert_eq!(approval, Approval::Approved(id));
+        let gone = Outcome::GaveUp(GaveUp::Gone {
+          not_saved: None,
+        });
+        let request = Protected::GiveUp {
+          id,
+        };
+        assert_eq!(requests.ask(request.clone(), PATIENCE).await, Ok(gone));
+        assert_eq!(hear().await.0, Approval::NotApproved);
+        let not_sent = ProtectedError::NotSent(NotSent::NotApproved);
+        assert_eq!(requests.ask(request, PATIENCE).await, Err(not_sent));
+      }
+
       #[tokio::test]
       async fn it_ends_a_connection_that_wants_nothing() {
         let agent = Agent::start();

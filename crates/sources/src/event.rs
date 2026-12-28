@@ -1,16 +1,25 @@
-use mako_model::{Cause, Look, Reading, Snapshot, Update, UpdateOrders};
+use mako_model::{Cause, Look, Offer, Reading, Snapshot, Update, UpdateOrders};
 use tokio::sync::mpsc::UnboundedSender;
+
+use crate::{Approval, ProtectedRequests};
 
 #[derive(Clone, Debug)]
 pub enum Event {
   /// Comes before `Connected` when an agent greets Mako.
   Agent {
+    /// Whether the agent offers approval, or nothing from one that is too old for it.
+    offer: Option<Offer>,
     /// Sends the order to update over this connection. It sends nothing once the connection has ended.
     order: UnboundedSender<()>,
     /// What the agent does with that order, or nothing from one at 26.12.1, which takes none.
     orders: Option<UpdateOrders>,
+    /// Sends what only an approved Mako may ask for over this connection.
+    protected: ProtectedRequests,
     version: String,
   },
+  /// Where the approval of an agent stands. It comes only for a host that a `KnownAgent` is saved with. One about the
+  /// certificate comes before `Agent`, and the others once Mako knows them.
+  Approval(Approval),
   /// Mako is about to send a key the old way to learn who owns it. The source waits until the listener has saved that
   /// and says so here, and sends nothing if the listener drops this instead.
   AskingKeyOwner(UnboundedSender<()>),
