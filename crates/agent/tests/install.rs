@@ -182,7 +182,10 @@ impl Lab {
     let name = format!("mako-agent-{version}-{target}");
     let release = self.path("release");
     fs::create_dir_all(release.join(&name)).unwrap();
-    fs::copy(program, release.join(&name).join("mako-agent")).unwrap();
+    let copy = release.join(&name).join("mako-agent");
+    // A build cache can make the program read-only, and so its last copy too.
+    let _ = fs::remove_file(&copy);
+    fs::copy(program, copy).unwrap();
     let packed = Command::new("tar")
       .current_dir(&release)
       .args(["-czf", &format!("{name}.tar.gz"), &name])
