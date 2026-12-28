@@ -11,8 +11,8 @@ use gpui_kit::{
   px,
 };
 use mako_model::{
-  CheckError, Delivery, Destination, Edit, Field, Header, Item, ItemEdit, ItemId, Problem, Service, ServiceKind,
-  ShownDestination, ShownItem, ShownService, Watching,
+  CheckError, Delivery, Destination, Edit, Field, Header, Item, ItemEdit, ItemId, Problem, Region, Service,
+  ServiceKind, ShownDestination, ShownItem, ShownService, Watching,
 };
 use mako_monitor::{NameProblem, check_names};
 
@@ -29,7 +29,7 @@ use crate::{
 };
 
 /// The kinds that the form offers so far, in the order in which it shows them.
-const OFFERED: [ServiceKind; 2] = [ServiceKind::Discord, ServiceKind::Webhook];
+const OFFERED: [ServiceKind; 3] = [ServiceKind::PagerDuty, ServiceKind::Discord, ServiceKind::Webhook];
 /// Where the README says what a webhook gets.
 const WEBHOOK_PAGE: &str = "https://aaronmallen.dev/aaron/mako/src/branch/main/docs/alerts.md";
 
@@ -51,6 +51,8 @@ struct Draft {
   is_locked: bool,
   kind: ServiceKind,
   name: Entity<InputState>,
+  /// The region of a PagerDuty account.
+  region: Region,
   /// The destination as it was when the form opened.
   saved: Option<ShownDestination>,
   /// The address or the key, whichever the kind needs.
@@ -99,9 +101,21 @@ impl Draft {
     };
     let secret = self.secret.read(cx).secret();
     let service = match self.kind {
-      ServiceKind::Discord | ServiceKind::PagerDuty | ServiceKind::Sentry => Service::Discord {
+      ServiceKind::Discord | ServiceKind::Sentry => Service::Discord {
         address: secret,
       },
+      ServiceKind::PagerDuty => {
+        if self.region_changed() && secret.is_none() {
+          errors.secret = Some(
+            "The region changed, so paste the integration key again. Mako does not send a saved key to a new place."
+              .into(),
+          );
+        }
+        Service::PagerDuty {
+          key: secret,
+          region: self.region,
+        }
+      }
       ServiceKind::Webhook => Service::Webhook {
         address: secret,
         header: self.header(&mut errors, cx),
@@ -178,6 +192,16 @@ impl Draft {
           }),
         }
       }
+    }
+  }
+
+  /// Whether the user picked another region than the saved one.
+  fn region_changed(&self) -> bool {
+    match self.saved.as_ref().map(ShownDestination::service) {
+      Some(ShownService::PagerDuty {
+        region, ..
+      }) => *region != self.region,
+      _ => false,
     }
   }
 
@@ -334,6 +358,7 @@ impl Fields for DestinationFields {
       || is_typed(&draft.header_value)
       || !draft.header_name.read(cx).value().trim().is_empty()
       || draft.header_mode != HeaderMode::Keep
+      || draft.region_changed()
   }
 
   fn item(&self) -> String {
@@ -383,7 +408,7 @@ impl Fields for DestinationFields {
     let (label, find) = secret_hint(kind);
     let needs_new = matches!(draft.health(), Some(Delivery::Gone | Delivery::Refused));
     let open = draft.open_alerts();
-    let moves = (typed && draft.id.is_some() && open > 0).then(|| {
+    let moves = ((typed || draft.region_changed()) && draft.id.is_some() && open > 0).then(|| {
       let alerts = if open == 1 {
         "1 alert is open".to_owned()
       } else {
@@ -467,6 +492,9 @@ impl Fields for DestinationFields {
               .map(|error| said("destination-form-name-error", error, palette.warn, Role::Alert)),
           ),
       )
+      .when(kind == ServiceKind::PagerDuty, |form| {
+        form.child(self.region_part(draft, palette, cx))
+      })
       .child(
         labelled(label, palette)
           .children(saved.map(|saved| said("destination-form-saved", saved, palette.muted, Role::Label)))
@@ -572,6 +600,36 @@ impl Fields for DestinationFields {
 }
 
 impl DestinationFields {
+  fn region_part(&self, draft: &Draft, palette: &Palette, cx: &Context<Mako>) -> Div {
+    let regions = [("US", Region::Us), ("EU", Region::Eu)];
+    let buttons = regions.into_iter().enumerate().map(|(index, (label, region))| {
+      let form = self.0.clone();
+      segment(
+        SharedString::from(format!("destination-form-region-{label}")),
+        label,
+        draft.region == region,
+        index == 1,
+        palette,
+      )
+      .when(draft.is_locked, |button| button.cursor_default().opacity(0.6))
+      .on_click(cx.listener(move |_, _, _, cx| {
+        form.update(cx, |draft, _| {
+          if !draft.is_locked {
+            draft.region = region;
+            draft.errors.secret = None;
+          }
+        });
+        cx.notify();
+      }))
+      .test_support()
+    });
+    labelled("Region of the PagerDuty account", palette).child(
+      div()
+        .flex()
+        .child(div().border_2().border_color(palette.line).flex().children(buttons)),
+    )
+  }
+
   /// The secret header of a webhook: the saved one with what becomes of it, or the fields of a new one.
   fn header_part(&self, draft: &Draft, palette: &Palette, window: &Window, cx: &Context<Mako>) -> Div {
     let saved = draft.saved_header();
@@ -702,12 +760,20 @@ impl Mako {
     let item = id.and_then(|id| watching.setup.destinations.iter().find(|item| item.id() == id));
     let base = item.map(|item| (item.id(), item.version()));
     let saved = item.map(Item::value).cloned();
-    let kind = saved.as_ref().map_or(OFFERED[0], |saved| shown_kind(saved.service()));
+    let kind = saved
+      .as_ref()
+      .map_or(ServiceKind::Discord, |saved| shown_kind(saved.service()));
     let name = saved.as_ref().map_or(String::new(), |saved| saved.name().clone());
     let name = cx.new(|cx| InputState::new(window, cx).default_value(name));
     let secret = cx.new(|cx| SecretField::new(saved.is_some(), cx));
     let header_name = cx.new(|cx| InputState::new(window, cx));
     let header_value = cx.new(|cx| SecretField::new(false, cx));
+    let region = match saved.as_ref().map(ShownDestination::service) {
+      Some(ShownService::PagerDuty {
+        region, ..
+      }) => *region,
+      _ => Region::Us,
+    };
     let draft = cx.new(|_| Draft {
       errors: Errors::default(),
       header_mode: HeaderMode::Keep,
@@ -717,6 +783,7 @@ impl Mako {
       is_locked: false,
       kind,
       name: name.clone(),
+      region,
       saved,
       secret: secret.clone(),
       was_kind: None,
@@ -842,6 +909,9 @@ fn header_value_words(problem: &Problem) -> String {
 /// What is saved, as far as it can be shown.
 fn saved_words(service: &ShownService) -> String {
   match service {
+    ShownService::PagerDuty {
+      ..
+    } => "A key is saved. It cannot be shown.".into(),
     ShownService::Webhook {
       address: Some(origin), ..
     } => format!("Saved: {origin}/… The rest cannot be shown, also not a user name and password in it."),
@@ -863,7 +933,12 @@ const fn secret_hint(kind: ServiceKind) -> (&'static str, &'static str) {
       "Address",
       "Any http:// or https:// address of up to 2,000 characters, also on your own network.",
     ),
-    ServiceKind::Discord | ServiceKind::PagerDuty | ServiceKind::Sentry => (
+    ServiceKind::PagerDuty => (
+      "Integration key",
+      "In PagerDuty: Services, Service Directory, your service, the Integrations tab, “Add another integration”, \
+       then “Events API V2”. The Integration Key is 32 letters and digits.",
+    ),
+    ServiceKind::Discord | ServiceKind::Sentry => (
       "Webhook address",
       "In Discord: Edit Channel, Integrations, Webhooks, “New Webhook”, then “Copy Webhook URL”. It starts with \
        https://discord.com/api/webhooks/. For a forum channel, add ?thread_id= and the number of a thread.",
@@ -874,6 +949,14 @@ const fn secret_hint(kind: ServiceKind) -> (&'static str, &'static str) {
 /// What is wrong with the secret, in the words of its kind.
 fn secret_words(kind: ServiceKind, problem: &Problem) -> String {
   match (kind, problem) {
+    (ServiceKind::PagerDuty, Problem::Missing) => "Paste the integration key.".into(),
+    (
+      ServiceKind::PagerDuty,
+      Problem::WrongLength {
+        length, ..
+      },
+    ) => format!("An integration key has 32 letters and digits. This one has {length}."),
+    (ServiceKind::PagerDuty, _) => "An integration key holds only letters and digits.".into(),
     (ServiceKind::Webhook, Problem::Missing) => "Type the address.".into(),
     (ServiceKind::Webhook, Problem::NotWeb | Problem::WrongAddress) => {
       "The address must start with http:// or https://.".into()

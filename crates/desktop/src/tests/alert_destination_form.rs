@@ -1,4 +1,4 @@
-use mako_model::{CheckError, Destination, EditRefusal, Field, Header, Item, Problem, Secret, Service};
+use mako_model::{CheckError, Destination, EditRefusal, Field, Header, Item, Problem, Region, Secret, Service};
 use pretty_assertions::assert_eq;
 
 use super::{
@@ -287,4 +287,74 @@ fn it_keeps_replaces_and_removes_a_saved_header() {
   lab
     .stage
     .wait("it did not go out", |_| asked(watcher, "\"header\":null") == 1);
+}
+
+#[test]
+fn it_adds_pager_duty_and_asks_for_the_key_again_in_another_region() {
+  let mut lab = Lab::new(1360.0);
+  lab.stage.click("destinations-add");
+  lab.stage.click("destination-form-kind-PagerDuty");
+  lab.fill_destination_name("Pager duty");
+  let key = "0".repeat(32);
+  for (typed, words) in [
+    ("", "Paste the integration key."),
+    (
+      "00000000000000000000",
+      "An integration key has 32 letters and digits. This one has 20.",
+    ),
+    (
+      "0000000000000000-000000000000000",
+      "An integration key holds only letters and digits.",
+    ),
+  ] {
+    if typed.is_empty() {
+      lab.stage.click("destination-form-secret");
+      lab.stage.press(&["ctrl-a", "backspace"]);
+    } else {
+      lab.fill_secret(typed);
+    }
+    lab.stage.click("alert-form-save");
+    assert_eq!(lab.field_error("secret").as_deref(), Some(words), "{typed}");
+  }
+  lab.fill_secret(&key);
+  lab.stage.click("destination-form-region-EU");
+  lab.stage.save("destination-form-pager-duty");
+  lab.say(saved_as(id(12), Some(1)));
+  lab.stage.click("alert-form-save");
+  let watcher = &lab.watcher;
+  lab
+    .stage
+    .wait("it did not go out", |_| asked(watcher, "\"region\":\"eu\"") == 1);
+
+  let mut list = watching();
+  let service = Service::PagerDuty {
+    key: Some(Secret::new(&key)),
+    region: Region::Us,
+  };
+  list
+    .setup
+    .destinations
+    .push(Item::new(id(12), Destination::new("Pager duty", service)).map(Destination::shown));
+  lab.show(list);
+  let edit = format!("destination-edit-{}", String::from(id(12)));
+  lab.pass("it did not come", |stage| stage.find(edit.clone()).is_some());
+  lab.stage.click(edit);
+  assert_eq!(
+    lab.stage.label("destination-form-saved").as_deref(),
+    Some("A key is saved. It cannot be shown.")
+  );
+  lab.stage.click("destination-form-region-EU");
+  lab.stage.click("alert-form-save");
+  assert_eq!(
+    lab.field_error("secret").as_deref(),
+    Some("The region changed, so paste the integration key again. Mako does not send a saved key to a new place.")
+  );
+  lab.stage.click("destination-form-region-US");
+  lab.fill_destination_name("On call");
+  lab.say(saved_as(id(12), Some(2)));
+  lab.stage.click("alert-form-save");
+  let watcher = &lab.watcher;
+  lab
+    .stage
+    .wait("it did not go out", |_| asked(watcher, "\"key\":null") == 1);
 }
