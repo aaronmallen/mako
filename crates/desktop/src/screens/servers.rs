@@ -198,6 +198,8 @@ impl Mako {
       )
       .when(is_open, |page| page.child(self.form(cx)))
       .children(self.hosts.iter().filter_map(|host| self.certificate_notice(host, cx)))
+      .children(self.telling_notices())
+      .children(self.approval_notices(cx))
       .children(self.key_notices(cx))
       .children(self.color_picker(cx))
       .when(!self.hosts.is_empty(), |page| {
@@ -798,6 +800,7 @@ impl Mako {
         .overflow_x_scroll()
         .restrict_scroll_to_axis()
         .track_scroll(&self.servers.table)
+        .when_some(self.approvals.table(), |table, focus| table.track_focus(focus))
         .child(
           div()
             .min_w(px(TABLE_WIDTH))

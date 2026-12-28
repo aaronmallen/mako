@@ -1,5 +1,5 @@
 use gpui_kit::Role;
-use mako_config::Redraw;
+use mako_config::{File, LeftApproval, LeftReason, Redraw};
 use mako_model::{ApprovalId, Bytes, KnownAgent, Offer, UpdateOrders, UpdateState};
 use mako_monitor::Approval;
 use mako_sources::{Approval as Heard, KeyMissing, ProtectedRequests, agent_stand_in::StandIn as Agent};
@@ -61,6 +61,12 @@ impl Lab {
 }
 
 impl Stage {
+  /// The words of each notice about an approval, and the line about one that Mako tells an agent about.
+  fn approval_notices(&mut self) -> Vec<String> {
+    let ids = ["approval-notice", "telling"].map(|id| (0..9).map(move |at| format!("{id}-{at}")));
+    ids.into_iter().flatten().filter_map(|id| self.label(&id)).collect()
+  }
+
   /// The words of the box of a host.
   fn details(&mut self, place: &str, name: &str) -> Option<String> {
     let details = self.find(format!("{place}: approval {name}"))?;
@@ -115,6 +121,15 @@ fn known() -> KnownAgent {
     certificate: Bytes::from([1; 32]),
     id: id(),
     key: Bytes::from([2; 32]),
+  }
+}
+
+fn left(host: &str, id: &str, why: LeftReason) -> LeftApproval {
+  LeftApproval {
+    address: format!("{host}.lan"),
+    host: host.into(),
+    id: id.parse().unwrap(),
+    why,
   }
 }
 
@@ -464,4 +479,197 @@ fn it_shows_a_change_between_two_slow_redraws_and_while_mako_is_paused() {
     line("box", "Approval on hold: the certificate changed")
   );
   assert!(lab.stage.read(|mako| mako.hosts[0].is_online()));
+}
+
+#[test]
+fn it_shows_a_notice_for_each_approval_that_stayed() {
+  let mut stage = Stage::new(hosts());
+  stage.press(&["s"]);
+  assert!(stage.approval_notices().is_empty());
+  let still =
+    "Mako does not use it any more, but the host lists it. To take it back, run on the host: mako-agent revoke";
+  let may = "The host may still list the approval. To be sure, run on the host: mako-agent revoke";
+  let kinds = [
+    (LeftReason::Removed, "You removed the host and left its approval.", true),
+    (
+      LeftReason::NotTold,
+      "Mako could not tell the host when you removed it.",
+      true,
+    ),
+    (LeftReason::OtherSource, "The host reports in another way now.", true),
+    (
+      LeftReason::NoAnswer,
+      "The agent did not answer when Mako told it to take this Mako off its list.",
+      false,
+    ),
+    (
+      LeftReason::NotSaved,
+      "The agent took this Mako off its list and could not save that.",
+      false,
+    ),
+    (
+      LeftReason::Telling,
+      "Mako was closed while it told the agent to take this Mako off its list.",
+      false,
+    ),
+    (LeftReason::OldKey, "It is for a key that Mako had before.", false),
+  ];
+  let mut expected = Vec::new();
+  for (at, (why, reason, is_certain)) in kinds.into_iter().enumerate() {
+    let id = format!("3fa9c2{at:02}");
+    let new = left(&format!("old-{at}"), &id, why);
+    // This is what another part of Mako does.
+    stage
+      .monitor
+      .update_settings(|settings| settings.with_left_approval(new))
+      .unwrap();
+    let title = if is_certain {
+      "The approval is still"
+    } else {
+      "An approval may still be"
+    };
+    let words = if is_certain { still } else { may };
+    expected.push(format!("{title} on old-{at} (old-{at}.lan). {reason} {words} {id}"));
+  }
+  let asked = left("media-box", "3fa9c21e", LeftReason::Asked);
+  stage
+    .monitor
+    .update_settings(|settings| settings.with_left_approval(asked))
+    .unwrap();
+  expected.push(
+    "An approval may be left on media-box (media-box.lan). That host said yes, and the request ended before Mako saved \
+     the approval. Mako does not use it, but the host may still list it. To take it back, run on the host: mako-agent \
+     revoke 3fa9c21e"
+      .into(),
+  );
+  assert!(stage.read(|mako| mako.paused));
+  stage.cx.advance_clock(Duration::from_secs(1));
+  stage.draw();
+  assert_eq!(stage.approval_notices(), expected);
+  stage.save("approval-notices");
+  stage.turn_theme(Mode::Dark);
+  stage.save("approval-notices-dark");
+
+  // One that goes by itself takes its notice along.
+  stage
+    .monitor
+    .update_settings(|settings| settings.without_left_approval("old-0.lan", "3fa9c200".parse().unwrap()))
+    .unwrap();
+  stage.cx.advance_clock(Duration::from_secs(1));
+  stage.draw();
+  assert_eq!(stage.approval_notices(), expected[1..]);
+
+  let key = LeftKey {
+    address: "https://nas-01.lan".into(),
+    name: "mako".into(),
+  };
+  let mako = stage.mako.clone();
+  stage
+    .cx
+    .update(|cx| mako.update(cx, |mako, _| mako.servers.key_notices.add(key, None)));
+  stage.click("dismiss-approvals");
+  assert!(stage.approval_notices().is_empty());
+  assert!(stage.monitor.settings().left_approvals().is_empty());
+  assert_eq!(stage.read(|mako| mako.servers.key_notices.keys().len()), 1);
+}
+
+#[test]
+fn it_shows_a_notice_whatever_somebody_wrote_into_the_settings_file() {
+  let mut stage = Stage::with_size(560.0, 1330.0, hosts());
+  let path = stage.folder.path().join("config.toml");
+  let list = format!(
+    "left_approvals = [\n{}]\n",
+    [
+      ("a\\u0007\\n\\u202Eb", "", "3fa9c21e"),
+      (&"x".repeat(5000), &"y".repeat(5000), "3fa9c21f"),
+      ("", "", "3fa9c220"),
+      ("pi", "pi.lan", "; rm -rf"),
+    ]
+    .map(|(host, address, id)| format!(
+      "  {{ address = \"{address}\", host = \"{host}\", id = \"{id}\", why = \"removed\" }},\n"
+    ))
+    .concat()
+  );
+  std::fs::write(&path, list).unwrap();
+  let settings = File::new(Some(path)).unwrap().load().unwrap();
+  stage.monitor.update_settings(|_| settings).unwrap();
+  stage.press(&["s"]);
+  stage.cx.advance_clock(Duration::from_secs(1));
+  stage.draw();
+  let notices = stage.approval_notices();
+  assert_eq!(notices.len(), 3);
+  assert!(notices[0].starts_with("The approval is still on a b. You removed"));
+  assert!(notices[1].starts_with(&format!(
+    "The approval is still on {} ({}).",
+    "x".repeat(200),
+    "y".repeat(200)
+  )));
+  assert!(notices[2].starts_with("The approval is still on a host. You removed"));
+  for at in 0..3 {
+    let button = stage.find(format!("dismiss-approval-{at}")).unwrap();
+    assert!(button.bounds().right() <= px(560.0 - 24.0));
+  }
+  stage.turn_theme(Mode::Light);
+  stage.save("approval-notices-narrow");
+}
+
+#[test]
+fn it_takes_a_dismissed_notice_out_of_the_settings_file() {
+  let mut stage = Stage::new(hosts());
+  for (host, id) in [("one", "3fa9c201"), ("two", "3fa9c202"), ("three", "3fa9c203")] {
+    let new = left(host, id, LeftReason::Removed);
+    stage
+      .monitor
+      .update_settings(|settings| settings.with_left_approval(new))
+      .unwrap();
+  }
+  let path = stage.folder.path().join("config.toml");
+  let saved = || {
+    let settings = File::new(Some(path.clone())).unwrap().load().unwrap();
+    let left = settings.left_approvals().iter();
+    left.map(|left| left.host.clone()).collect::<Vec<_>>()
+  };
+  stage.press(&["s"]);
+  stage.cx.advance_clock(Duration::from_secs(1));
+  stage.draw();
+  assert_eq!(saved(), ["one", "two", "three"]);
+
+  // A dismissed notice gives the keyboard to the next one, the last to the one before it, and the only one to the table.
+  let focused = |stage: &mut Stage| {
+    let at = (0..3).find(|at| {
+      let button = stage.find(format!("dismiss-approval-{at}"));
+      button.is_some_and(|button| button.focused() == Some(true))
+    })?;
+    stage.label(&format!("dismiss-approval-{at}"))
+  };
+  while focused(&mut stage).as_deref() != Some("Dismiss the notice about two") {
+    stage.press(&["tab"]);
+  }
+  stage.press(&["enter"]);
+  assert_eq!(saved(), ["one", "three"]);
+  assert_eq!(focused(&mut stage).unwrap(), "Dismiss the notice about three");
+  stage.press(&["enter"]);
+  assert_eq!(focused(&mut stage).unwrap(), "Dismiss the notice about one");
+
+  let settings = std::fs::read(&path).unwrap();
+  std::fs::remove_file(&path).unwrap();
+  std::fs::create_dir(&path).unwrap();
+  stage.press(&["enter"]);
+  let notices = stage.approval_notices();
+  let stuck = "Mako could not take this notice out of its settings file. It shows again at the next start.";
+  assert!(notices.len() == 1 && notices[0].ends_with(stuck), "{notices:?}");
+  assert_eq!(focused(&mut stage).unwrap(), "Dismiss the notice about one");
+  std::fs::remove_dir(&path).unwrap();
+  std::fs::write(&path, settings).unwrap();
+  stage.press(&["enter"]);
+  assert!(stage.approval_notices().is_empty());
+  assert!(saved().is_empty());
+  let table = stage.read(|mako| mako.approvals.table().unwrap().clone());
+  let is_focused = stage
+    .cx
+    .update_window(stage.window, |_, window, _| table.is_focused(window))
+    .unwrap();
+  assert!(is_focused);
+  stage.press(&["o"]);
+  assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Options);
 }

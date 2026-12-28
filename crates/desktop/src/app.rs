@@ -123,6 +123,7 @@ impl Mako {
       std::future::ready(())
     })
     .detach();
+    this.follow_approval_notices();
     this.repaint(window, cx);
     this.start_ticker(cx);
     this.start_following_agents(cx);
@@ -152,7 +153,7 @@ impl Mako {
 
   /// Shows how the agents do, also while Mako is paused and whatever the redraw interval is.
   pub(crate) fn follow_agents(&mut self, cx: &mut Context<Self>) {
-    if self.monitor.follow_agents(&mut self.hosts) {
+    if self.monitor.follow_agents(&mut self.hosts) | self.follow_approval_notices() {
       cx.notify();
     }
   }
@@ -180,6 +181,7 @@ impl Mako {
   pub fn refresh(&mut self, cx: &mut Context<Self>) {
     self.captured_at = mako_model::now();
     self.hosts = self.monitor.hosts();
+    self.follow_approval_notices();
     self.load_history(cx);
     cx.notify();
   }

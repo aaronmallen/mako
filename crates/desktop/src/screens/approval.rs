@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 use mako_monitor::{Agent, Approval, HostState, LostApproval, Offering};
 
-use super::{agent_update::Press, servers::fingerprint};
+use super::{agent_update::Press, approval_notices::ApprovalNotices, servers::fingerprint};
 use crate::{
   app::Mako,
   icon::{APPROVED, Icon, LOST, NOT_APPROVED, WAITING, icon},
@@ -29,6 +29,9 @@ pub struct Approvals {
   forget_failed: Option<(String, Approval)>,
   /// The lost approval that the user is asked to forget, by its host.
   forgetting: Option<(String, Approval)>,
+  pub(super) notices: ApprovalNotices,
+  /// The table on Servers, which takes the keyboard when no notice is left.
+  table: Option<FocusHandle>,
   /// The hosts whose box the user opened or closed, each with whether the approval was lost then.
   turned: HashSet<(String, bool)>,
 }
@@ -43,6 +46,10 @@ impl Approvals {
   /// Takes the place for the keyboard after its control has gone.
   pub fn take_fallback(&mut self) -> Option<FocusHandle> {
     self.fallback.take()
+  }
+
+  pub const fn table(&self) -> Option<&FocusHandle> {
+    self.table.as_ref()
   }
 }
 
@@ -175,10 +182,14 @@ impl Mako {
       });
     }
     let held = focus.values().find(|focus| focus.details.contains_focused(window, cx));
-    self.approvals.fallback = held.map(|focus| match place {
+    let held = held.map(|focus| match place {
       Place::Page => self.host_screen.name_focus.clone(),
       Place::Servers => focus.line.clone(),
     });
+    let table = self.approvals.table.get_or_insert_with(|| cx.focus_handle()).clone();
+    let after = if self.hosts.is_empty() { &self.focus } else { &table };
+    let next = self.approvals.notices.prepare(after, window, cx);
+    self.approvals.fallback = held.or(next);
   }
 
   fn approval_control(
@@ -477,7 +488,7 @@ enum Control {
   Forget { is_sure: bool },
 }
 
-enum Line {
+pub(super) enum Line {
   /// Something to run on the host.
   Command(String),
   Quiet(String),
@@ -486,7 +497,7 @@ enum Line {
 }
 
 impl Line {
-  fn draw(&self, palette: &Palette) -> Div {
+  pub(super) fn draw(&self, palette: &Palette) -> Div {
     let line = div().max_w_full().min_w(px(0.0)).child(self.text().to_owned());
     match self {
       Self::Command(_) => line
@@ -501,7 +512,7 @@ impl Line {
     }
   }
 
-  fn text(&self) -> &str {
+  pub(super) fn text(&self) -> &str {
     let (Self::Command(text) | Self::Quiet(text) | Self::Text(text) | Self::Warning(text)) = self;
     text
   }
