@@ -35,9 +35,12 @@ it yourself.
 There is no token, and any number of computers can watch one host. An app at 26.12.1 has to update first.
 
 **Anyone who can reach port 7332 can see that host's stats**, with the names of its processes and the users who run
-them. They can also make the agent install the newest signed release and restart, and nothing else. Keep the port on a
-network you trust, and never open it to the internet. To limit it, use your firewall, or listen on one address: put
-`MAKO_AGENT_LISTEN=192.0.2.10:7332` before `sh` in the command above.
+them. They can also read its hardware, its software with the version of each program, its containers and open ports, and
+every change to these. Put `MAKO_AGENT_NO_INVENTORY=true` before `sh` to keep all of that on the host, or `false` to
+share it again. If you start the agent yourself, add `--no-inventory`. And they can make the agent install the newest
+signed release and restart, and nothing else. Keep the port on a network you trust, and never open it to the internet.
+To limit it, use your firewall, or listen on one address: put `MAKO_AGENT_LISTEN=192.0.2.10:7332` before `sh` in the
+command above.
 
 ## Update an agent
 

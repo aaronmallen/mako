@@ -14,8 +14,9 @@ use std::{
 };
 
 use mako_config::{Host, Keyring, SourceType};
-use mako_model::UpdateOrders;
+use mako_model::{Target, UpdateOrders};
 use mako_monitor::Monitor;
+use mako_sources::{Event, Source};
 use pretty_assertions::assert_eq;
 use zeroize::Zeroizing;
 
@@ -38,7 +39,8 @@ case "$*" in
 bootout*) stop ;;
 bootstrap*)
   value MAKO_AGENT_STATE >"$LAB/state"; value MAKO_AGENT_LISTEN >"$LAB/listen"
-  value MAKO_AGENT_NO_UPDATE >"$LAB/no-update"; value StandardErrorPath >"$LAB/log"
+  value MAKO_AGENT_NO_INVENTORY >"$LAB/no-inventory"; value MAKO_AGENT_NO_UPDATE >"$LAB/no-update"
+  value StandardErrorPath >"$LAB/log"
   start ;;
 "print "*/dev.*) runs && echo "state = running" ;;
 esac
@@ -59,9 +61,11 @@ stop() {
 }
 start() {
   log=$(cat "$LAB/log")
+  no_inventory=$(cat "$LAB/no-inventory")
   no_update=$(cat "$LAB/no-update")
   env -i HOME="$HOME" MAKO_AGENT_STATE="$(cat "$LAB/state")" MAKO_AGENT_LISTEN="$(cat "$LAB/listen")" \
-    ${no_update:+MAKO_AGENT_NO_UPDATE="$no_update"} "$HOME/.local/bin/mako-agent" >/dev/null 2>>"$log" &
+    ${no_inventory:+MAKO_AGENT_NO_INVENTORY="$no_inventory"} ${no_update:+MAKO_AGENT_NO_UPDATE="$no_update"} \
+    "$HOME/.local/bin/mako-agent" >/dev/null 2>>"$log" &
   echo $! >"$LAB/pid"
 }
 runs() { [ -f "$LAB/pid" ] && kill -0 "$(cat "$LAB/pid")" 2>/dev/null; }
@@ -77,7 +81,7 @@ case "$*" in
 *" stop "* | *"disable --now"*) stop ;;
 *restart*)
   value MAKO_AGENT_STATE >"$LAB/state"; value MAKO_AGENT_LISTEN >"$LAB/listen"
-  value MAKO_AGENT_NO_UPDATE >"$LAB/no-update"
+  value MAKO_AGENT_NO_INVENTORY >"$LAB/no-inventory"; value MAKO_AGENT_NO_UPDATE >"$LAB/no-update"
   sed -n 's/^StandardError=append://p' "$file" >"$LAB/log"
   start ;;
 *is-active*) runs ;;
@@ -132,6 +136,33 @@ impl Lab {
   fn install(&self, arguments: &[&str]) -> (bool, String) {
     let script = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../site/install")).unwrap();
     self.pipe(&script, arguments)
+  }
+
+  /// Whether the agent that runs now says that it looks at this host.
+  fn looks(&self) -> Option<bool> {
+    let target = Target::new("box", &self.variables["MAKO_AGENT_LISTEN"], SourceType::Agent);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+      .enable_all()
+      .build()
+      .unwrap();
+    runtime.block_on(async {
+      let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+      let source = tokio::spawn(Source::new(target).run(sender));
+      let looks = loop {
+        let event = tokio::time::timeout(Duration::from_secs(20), receiver.recv())
+          .await
+          .unwrap()
+          .unwrap();
+        if let Event::Agent {
+          looks, ..
+        } = event
+        {
+          break looks;
+        }
+      };
+      source.abort();
+      looks
+    })
   }
 
   /// Connects to the agent that runs now, as Mako does, and returns what it does with an order to update.
@@ -382,30 +413,66 @@ fn it_says_what_an_administrator_has_to_do_for_lingering() {
 
 #[test]
 fn it_says_what_others_can_do_with_the_agent() {
-  let last = |setting: Option<&str>, version: &str| {
+  let last = |settings: &[(&'static str, &str)], version: &str| {
     let mut lab = Lab::new("Linux");
     lab.variables.insert("MAKO_AGENT_LISTEN", "127.0.0.1:7332".into());
     // Nothing starts, so that the port may be in use here.
     fs::write(lab.path("no-systemd"), "").unwrap();
     lab.release_as(version, AGENT.as_ref());
     lab.variables.insert("MAKO_AGENT_VERSION", version.into());
-    if let Some(setting) = setting {
-      lab.variables.insert("MAKO_AGENT_NO_UPDATE", setting.into());
+    for (name, setting) in settings {
+      lab.variables.insert(name, (*setting).into());
     }
     let (is_installed, said) = lab.install(&[]);
     assert!(is_installed, "{said}");
     let (_, last) = said.split_once("  squid\n").unwrap();
     last.replace(&lab.path("").display().to_string(), "")
   };
-  let both = "Anyone who can reach port 7332 can see the stats of this host and update the agent, so keep it on a\n\
-              network you trust.\n";
-  let stats = "Anyone who can reach port 7332 can see the stats of this host, so keep it on a network you trust.\n";
+  let all = "the stats, hardware, software, containers and open ports of this host";
+  let stats = "the stats of this host";
+  let says = |sees: &str, can_update: bool| {
+    let more = if can_update { ",\nand update the agent. " } else { ".\n" };
+    format!("Anyone who can reach port 7332 can see {sees}{more}So keep it on a network you trust.\n")
+  };
   let token = "Mako also asks for a token. To see it, run:\n  \"home/.local/bin/mako-agent\" --state \
                \"home/.local/state/mako-agent\" token\n";
-  assert_eq!(last(None, VERSION), both);
-  assert_eq!(last(Some("false"), VERSION), both);
-  assert_eq!(last(Some("true"), VERSION), stats);
-  assert_eq!(last(None, "26.12.1"), token);
+  let (inventory, update) = ("MAKO_AGENT_NO_INVENTORY", "MAKO_AGENT_NO_UPDATE");
+  assert_eq!(last(&[], VERSION), says(all, true));
+  assert_eq!(
+    last(&[(inventory, "false"), (update, "false")], VERSION),
+    says(all, true)
+  );
+  assert_eq!(last(&[(update, "true")], VERSION), says(all, false));
+  assert_eq!(last(&[(inventory, "true")], VERSION), says(stats, true));
+  assert_eq!(
+    last(&[(inventory, "true"), (update, "true")], VERSION),
+    says(stats, false)
+  );
+  assert_eq!(last(&[], "26.12.2"), says(stats, true));
+  assert_eq!(last(&[], "26.12.1"), token);
+}
+
+#[test]
+fn it_shares_an_inventory_unless_the_setting_keeps_it() {
+  for system in ["Darwin", "Linux"] {
+    let mut lab = Lab::new(system);
+    // A run with no setting keeps the one before it.
+    for (setting, expected) in [
+      (None, true),
+      (Some("true"), false),
+      (None, false),
+      (Some("false"), true),
+      (None, true),
+    ] {
+      lab.variables.remove("MAKO_AGENT_NO_INVENTORY");
+      if let Some(setting) = setting {
+        lab.variables.insert("MAKO_AGENT_NO_INVENTORY", setting.into());
+      }
+      let (is_installed, said) = lab.install(&[]);
+      assert!(is_installed, "{said}");
+      assert_eq!(lab.looks(), Some(expected), "{system}, {setting:?}");
+    }
+  }
 }
 
 #[test]
@@ -442,7 +509,13 @@ fn it_shares_one_state_folder_with_a_shell_and_keeps_it() {
       assert_eq!(lab.token(Some(&state)), token);
 
       lab.variables = variables;
+      let changes = state.join("changes.jsonl");
+      fs::write(&changes, "").unwrap();
       let (is_removed, said) = lab.install(&["--uninstall"]);
+      assert!(
+        changes.exists() && said.contains("the changes it found are still in"),
+        "{said}"
+      );
       assert!(is_removed && said.contains(&state.display().to_string()), "{said}");
       assert!(!lab.agent().exists() && !lab.service().exists() && !lab.path("pid").exists());
       assert!(state.is_dir());
