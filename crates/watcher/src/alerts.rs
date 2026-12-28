@@ -77,16 +77,57 @@ impl Alerts {
     self.newest = Some(version);
   }
 
-  /// Watches what this setup says from now on.
+  /// Watches what this setup says from now on. An alert whose rule or host no longer covers it ends at once, and one
+  /// that still holds stays the same alert.
   pub fn set_setup(&mut self, now: Now, setup: Setup) -> Vec<Change> {
-    self
-      .hosts
-      .retain(|id, _| setup.hosts.iter().any(|host| host.id() == *id));
-    for host in &setup.hosts {
-      self.hosts.entry(host.id()).or_insert_with(|| Watched::new(now));
+    let mut changes = Vec::new();
+    let old = std::mem::replace(&mut self.setup, setup);
+    let mut hosts = HashMap::new();
+    for host in &self.setup.hosts {
+      let before = find(&old.hosts, host.id());
+      let watched = self.hosts.remove(&host.id()).filter(|_| {
+        // What a host said at another address, or with another source, says nothing about this one.
+        before.is_some_and(|before| {
+          before.address() == host.value().address() && is_same_kind(before.source(), host.value().source())
+        })
+      });
+      let mut watched = watched.unwrap_or_else(|| Watched::new(now));
+      if before.is_some_and(|before| before.source() != host.value().source()) {
+        // The login may work now.
+        watched.cause = None;
+      }
+      hosts.insert(host.id(), watched);
     }
-    self.setup = setup;
-    self.look(now, None, None)
+    self.hosts = hosts;
+    for ((rule_id, host_id), mut track) in std::mem::take(&mut self.tracks) {
+      let rule = find(&self.setup.rules, rule_id).filter(|rule| covers(rule, host_id));
+      let host = find(&self.setup.hosts, host_id);
+      let before = find(&old.hosts, host_id);
+      let (Some(rule), Some(host), Some(before)) = (rule, host, before) else {
+        track.end_all(now, &mut changes);
+        continue;
+      };
+      let is_same_alert = is_same_kind(before.source(), host.source())
+        && find(&old.rules, rule_id).is_some_and(|old| is_same_trouble(old.condition(), rule.condition()));
+      if !is_same_alert {
+        track.end_all(now, &mut changes);
+        continue;
+      }
+      if before.address() != host.address() {
+        track.forget_time(now);
+      }
+      if find(&old.rules, rule_id).is_some_and(|old| old.condition() != rule.condition()) {
+        track.forget_time(now);
+        track.set_condition(now, rule.condition(), &mut changes);
+      }
+      for alert in track.parts.values_mut().filter_map(|part| part.open.as_mut()) {
+        alert.host_name.clone_from(host.name());
+        alert.rule_name.clone_from(rule.name());
+      }
+      self.tracks.insert((rule_id, host_id), track);
+    }
+    changes.append(&mut self.look(now, None, None));
+    changes
   }
 
   /// Lets time pass. Call it at least every few seconds, since a host that is down says nothing.
@@ -138,6 +179,16 @@ pub struct Change {
   pub is_end: bool,
 }
 
+impl Change {
+  const fn end(alert: Alert, now: Now) -> Self {
+    Self {
+      alert,
+      at: now.wall,
+      is_end: true,
+    }
+  }
+}
+
 /// One host held against one rule.
 struct Look<'a> {
   changes: &'a mut Vec<Change>,
@@ -157,17 +208,14 @@ impl Look<'_> {
       return;
     };
     alert.trouble.set_value(value);
-    self.changes.push(Change {
-      alert,
-      at: self.now.wall,
-      is_end: true,
-    });
+    self.changes.push(Change::end(alert, self.now));
   }
 
   /// Counts how long one thing is on this side of the limit, and starts or ends its alert once that is long enough.
   fn see(&mut self, subject: Subject, sight: Sight) {
     let track = self.track.parts.entry(subject.clone()).or_default();
     let is_open = track.open.is_some();
+    track.last = sight.trouble.value().or(track.last);
     if track.held(self.now.steady, sight.side) < sight.wait || is_open == (sight.side == Side::Over) {
       return;
     }
@@ -288,8 +336,41 @@ impl RuleTrack {
     }
   }
 
+  /// Ends each open alert, since the rule no longer covers it. No value caused that.
+  fn end_all(self, now: Now, changes: &mut Vec<Change>) {
+    for mut alert in self.parts.into_values().filter_map(|part| part.open) {
+      alert.trouble.set_value(None);
+      changes.push(Change::end(alert, now));
+    }
+  }
+
+  /// Starts all counting at zero. Open alerts stay open.
+  fn forget_time(&mut self, now: Now) {
+    self.since = now.steady;
+    self.parts.values_mut().for_each(Track::forget_time);
+  }
+
   fn is_open(&self, subject: &Subject) -> bool {
     self.parts.get(subject).is_some_and(|part| part.open.is_some())
+  }
+
+  /// Holds the open alerts against another limit or time of the same rule.
+  fn set_condition(&mut self, now: Now, condition: Condition, changes: &mut Vec<Change>) {
+    self.parts.retain(|_, part| {
+      let Some(alert) = &mut part.open else {
+        return true;
+      };
+      let limit = alert.trouble.set_condition(condition);
+      // Without a new limit or a last value, the next readings tell.
+      if let (Some(limit), Some(last)) = (limit, part.last)
+        && last <= limit
+      {
+        alert.trouble.set_value(Some(last));
+        changes.push(Change::end(alert.clone(), now));
+        return false;
+      }
+      true
+    });
   }
 }
 
@@ -360,6 +441,37 @@ fn covers(rule: &Rule, host: ItemId) -> bool {
   match rule.hosts() {
     RuleHosts::Every => true,
     RuleHosts::Some(hosts) => hosts.contains(&host),
+  }
+}
+
+fn find<T>(items: &[Item<T>], id: ItemId) -> Option<&T> {
+  items.iter().find(|item| item.id() == id).map(Item::value)
+}
+
+fn is_same_kind(left: &HostSource, right: &HostSource) -> bool {
+  std::mem::discriminant(left) == std::mem::discriminant(right)
+}
+
+/// Whether two conditions are about the same thing, whatever their limits and times.
+fn is_same_trouble(left: Condition, right: Condition) -> bool {
+  match (left, right) {
+    (
+      Condition::Metric {
+        metric: left, ..
+      },
+      Condition::Metric {
+        metric: right, ..
+      },
+    ) => left == right,
+    (
+      Condition::Temperature {
+        sensor: left, ..
+      },
+      Condition::Temperature {
+        sensor: right, ..
+      },
+    ) => left == right,
+    _ => std::mem::discriminant(&left) == std::mem::discriminant(&right),
   }
 }
 
@@ -970,6 +1082,270 @@ mod tests {
       assert_eq!(lab.pass(20), NONE);
       assert_eq!(stay(&mut lab, 60, 10.0), NONE);
       assert_eq!(stay(&mut lab, 10, 10.0), ["end Cpu over 90 for 1: 10"]);
+    }
+  }
+
+  mod set_setup {
+    use mako_model::{App, AppState, RuleMetric, Tasks, Volume};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn cpu(limit: f64, minutes: u32) -> Condition {
+      Condition::Metric {
+        limit,
+        metric: RuleMetric::Cpu,
+        minutes,
+      }
+    }
+
+    /// The IDs of the open alerts, by rule.
+    fn ids(lab: &Lab) -> Vec<(ItemId, AlertId)> {
+      let mut ids: Vec<_> = lab.alerts.open().map(|alert| (alert.rule, alert.id)).collect();
+      ids.sort_by_key(|(rule, _)| rule.to_string());
+      ids
+    }
+
+    /// Lets a minute and ten seconds pass, with this reading every ten of them.
+    fn minute(lab: &mut Lab, snapshot: &Snapshot) -> Vec<String> {
+      lab.pass_with(70, |_, second| {
+        second
+          .is_multiple_of(10)
+          .then(|| Report::Reading(Box::new(snapshot.clone())))
+      })
+    }
+
+    /// A host in trouble of each kind, with a rule for each and all alerts open.
+    fn open_lab() -> Lab {
+      let mut lab = Lab::new();
+      lab.add_rule(3, Condition::AppTrouble);
+      lab.add_rule(
+        4,
+        Condition::Disk {
+          limit: 90.0,
+        },
+      );
+      lab.add_rule(5, cpu(50.0, 1));
+      lab.add_rule(
+        6,
+        Condition::HostDown {
+          minutes: 1,
+        },
+      );
+      lab.add_rule(7, Condition::Update);
+      minute(&mut lab, &trouble());
+      lab.pass(70);
+      assert_eq!(lab.alerts.open().count(), 5);
+      lab
+    }
+
+    fn set_host(lab: &mut Lab, name: &str, address: &str, source: HostSource) -> Vec<String> {
+      lab.setup.hosts[0] = Item::new(id(1), WatchedHost::new(name, address, source));
+      sorted(lab.apply())
+    }
+
+    fn set_rule(lab: &mut Lab, number: u8, name: &str, condition: Condition, hosts: RuleHosts) -> Vec<String> {
+      let place = lab.setup.rules.iter().position(|rule| rule.id() == id(number)).unwrap();
+      lab.setup.rules[place] = Item::new(id(number), Rule::new(name, condition, hosts, Vec::new(), None));
+      lab.apply()
+    }
+
+    fn sorted(mut told: Vec<String>) -> Vec<String> {
+      told.sort();
+      told
+    }
+
+    fn trouble() -> Snapshot {
+      let app = App::default()
+        .with_name("photos".into())
+        .with_state(AppState::Crashed)
+        .with_update(Some("2".into()));
+      Snapshot::default()
+        .with_cpu(95.0)
+        .with_volumes(vec![Volume::new("/", 95, 100)])
+        .with_apps_known(true)
+        .with_tasks(Tasks::Apps(vec![app]))
+    }
+
+    const ALL_ENDED: [&str; 5] = [
+      "end / over 90: ?",
+      "end Cpu over 50 for 1: ?",
+      "end down: NoAnswer",
+      "end photos None to Some(\"2\")",
+      "end photos crashed",
+    ];
+
+    #[test]
+    fn it_covers_a_host_that_is_added_later() {
+      let mut lab = Lab::new();
+      lab.add_rule(
+        9,
+        Condition::HostDown {
+          minutes: 1,
+        },
+      );
+      lab.pass_with(300, |_, _| Some(Report::Reading(Box::default())));
+      lab.add_host(2);
+      let told = lab.pass_with(59, |_, _| Some(Report::Reading(Box::default())));
+      assert_eq!(told, NONE);
+      let told = lab.pass_with(60, |_, _| Some(Report::Reading(Box::default())));
+      assert_eq!(told, ["start down: NoAnswer"]);
+      assert_eq!(lab.alerts.open().next().unwrap().host, id(2));
+    }
+
+    #[test]
+    fn it_does_nothing_for_a_rule_without_a_host() {
+      let mut lab = Lab::new();
+      lab.add_rule(9, cpu(50.0, 1));
+      set_rule(&mut lab, 9, "rule", cpu(50.0, 1), RuleHosts::Some(Vec::new()));
+      assert_eq!(minute(&mut lab, &trouble()), NONE);
+    }
+
+    #[test]
+    fn it_ends_all_alerts_of_what_is_gone() {
+      let mut lab = open_lab();
+      lab.setup.hosts.clear();
+      assert_eq!(sorted(lab.apply()), ALL_ENDED);
+      let mut lab = open_lab();
+      lab.setup.rules.clear();
+      assert_eq!(sorted(lab.apply()), ALL_ENDED);
+      let mut lab = open_lab();
+      let told = set_rule(&mut lab, 5, "rule", cpu(50.0, 1), RuleHosts::Some(vec![id(2)]));
+      assert_eq!(told, ["end Cpu over 50 for 1: ?"]);
+      assert_eq!(lab.alerts.open().count(), 4);
+    }
+
+    #[test]
+    fn it_ends_all_alerts_when_the_source_is_another_one() {
+      let mut lab = open_lab();
+      assert_eq!(set_host(&mut lab, "nas", "192.0.2.1", HostSource::Ssh), ALL_ENDED);
+      assert_eq!(lab.pass(59), NONE);
+      assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
+    }
+
+    #[test]
+    fn it_holds_an_open_alert_against_the_new_limit() {
+      let mut lab = open_lab();
+      let before = ids(&lab);
+      assert_eq!(set_rule(&mut lab, 5, "cpu", cpu(94.0, 7), RuleHosts::Every), NONE);
+      assert_eq!(ids(&lab), before);
+      let alert = lab.alerts.open().find(|alert| alert.rule == id(5)).unwrap();
+      assert_eq!(words(&alert.trouble), "Cpu over 94 for 7: 95");
+      let told = set_rule(&mut lab, 5, "cpu", cpu(95.0, 7), RuleHosts::Every);
+      assert_eq!(told, ["end Cpu over 95 for 7: 95"]);
+      let disk = Condition::Disk {
+        limit: 96.0,
+      };
+      assert_eq!(
+        set_rule(&mut lab, 4, "disk", disk, RuleHosts::Every),
+        ["end / over 96: 95"]
+      );
+    }
+
+    #[test]
+    fn it_starts_new_alerts_for_another_condition() {
+      let mut lab = open_lab();
+      let memory = Condition::Metric {
+        limit: 50.0,
+        metric: RuleMetric::Memory,
+        minutes: 1,
+      };
+      let told = set_rule(&mut lab, 5, "rule", memory, RuleHosts::Every);
+      assert_eq!(told, ["end Cpu over 50 for 1: ?"]);
+      let told = set_rule(&mut lab, 4, "rule", Condition::Update, RuleHosts::Every);
+      assert_eq!(told, ["end / over 90: ?"]);
+      let told = lab.read(trouble());
+      assert_eq!(told, ["start photos None to Some(\"2\")", "end down: NoAnswer"]);
+    }
+
+    #[test]
+    fn it_starts_what_counts_at_zero_with_a_new_limit_time_or_address() {
+      type Edit = fn(&mut Lab) -> Vec<String>;
+      let edits: [Edit; 3] = [
+        |lab| set_rule(lab, 9, "rule", cpu(60.0, 1), RuleHosts::Every),
+        |lab| set_rule(lab, 9, "rule", cpu(50.0, 2), RuleHosts::Every),
+        |lab| set_host(lab, "host", "192.0.2.9", HostSource::Agent),
+      ];
+      for (number, (edit, seconds)) in edits.into_iter().zip([60, 120, 60]).enumerate() {
+        for is_open in [false, true] {
+          let mut lab = Lab::new();
+          lab.add_rule(9, cpu(50.0, 1));
+          let mut percent = 95.0;
+          let stay = |lab: &mut Lab, seconds: u64, percent: f64| {
+            lab.pass_with(seconds, |_, second| {
+              second
+                .is_multiple_of(10)
+                .then(|| Report::Reading(Box::new(Snapshot::default().with_cpu(percent))))
+            })
+          };
+          if is_open {
+            assert_eq!(stay(&mut lab, 70, percent).len(), 1);
+            percent = 10.0;
+          }
+          assert_eq!(stay(&mut lab, 50, percent), NONE);
+          let told = edit(&mut lab);
+          if is_open && number == 0 {
+            // Its last value was not over the new limit either.
+            assert_eq!(told, ["end Cpu over 60 for 1: 10"]);
+            continue;
+          }
+          assert_eq!(told, NONE);
+          assert_eq!(stay(&mut lab, seconds, percent), NONE);
+          assert_eq!(stay(&mut lab, 10, percent).len(), 1);
+        }
+      }
+    }
+
+    #[test]
+    fn it_stays_the_same_alert_with_a_new_name_address_or_key() {
+      let mut lab = open_lab();
+      let before = ids(&lab);
+      assert_eq!(set_host(&mut lab, "nas", "192.0.2.1", HostSource::Agent), NONE);
+      assert_eq!(set_rule(&mut lab, 5, "busy", cpu(50.0, 1), RuleHosts::Every), NONE);
+      assert_eq!(set_host(&mut lab, "nas", "192.0.2.9", HostSource::Agent), NONE);
+      assert_eq!(ids(&lab), before);
+      let alert = lab.alerts.open().find(|alert| alert.rule == id(5)).unwrap();
+      assert_eq!((alert.host_name.as_str(), alert.rule_name.as_str()), ("nas", "busy"));
+      // The host at the new address has no such app or disk.
+      assert_eq!(lab.read(Snapshot::default().with_cpu(95.0)), ["end down: NoAnswer"]);
+      let told = lab.pass_with(290, |_, second| {
+        second
+          .is_multiple_of(10)
+          .then(|| Report::Reading(Box::new(Snapshot::default().with_cpu(95.0))))
+      });
+      assert_eq!(told, NONE);
+      let told = lab.pass_with(10, |_, second| {
+        (second == 10).then(|| Report::Reading(Box::new(Snapshot::default().with_cpu(95.0))))
+      });
+      assert_eq!(
+        sorted(told),
+        [
+          "end / over 90: ?",
+          "end photos None to Some(\"2\")",
+          "end photos crashed",
+        ]
+      );
+    }
+
+    #[test]
+    fn it_waits_for_a_reading_after_a_new_key() {
+      let source = |owner: &str| HostSource::TrueNas {
+        certificate: "ab".into(),
+        key: None,
+        key_owner: owner.into(),
+      };
+      let mut lab = Lab::new();
+      set_host(&mut lab, "nas", "192.0.2.1", source("root"));
+      lab.add_rule(
+        9,
+        Condition::HostDown {
+          minutes: 5,
+        },
+      );
+      assert_eq!(lab.lose(Cause::KeyRefused), ["start down: LoginRefused"]);
+      assert_eq!(set_host(&mut lab, "nas", "192.0.2.1", source("mako")), NONE);
+      assert_eq!(lab.pass(1000), NONE);
+      assert_eq!(lab.read(Snapshot::default()), ["end down: LoginRefused"]);
     }
   }
 

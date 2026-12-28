@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Bytes, Cause, ItemId, RuleMetric, Sensor};
+use crate::{Bytes, Cause, Condition, ItemId, RuleMetric, Sensor};
 
 /// One alert that is open, and the facts that may be told about it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -89,6 +89,48 @@ pub enum Trouble {
 }
 
 impl Trouble {
+  /// Takes over the limit and the time of a condition of the same kind, and gives that limit if it is another one.
+  pub fn set_condition(&mut self, condition: Condition) -> Option<f64> {
+    match (self, condition) {
+      (
+        Self::DiskFull {
+          limit, ..
+        },
+        Condition::Disk {
+          limit: new,
+        },
+      ) => (std::mem::replace(limit, new) != new).then_some(new),
+      (
+        Self::Metric {
+          limit,
+          minutes,
+          ..
+        },
+        Condition::Metric {
+          limit: new,
+          minutes: new_minutes,
+          ..
+        },
+      )
+      | (
+        Self::Temperature {
+          limit,
+          minutes,
+          ..
+        },
+        Condition::Temperature {
+          limit: new,
+          minutes: new_minutes,
+          ..
+        },
+      ) => {
+        *minutes = new_minutes;
+        (std::mem::replace(limit, new) != new).then_some(new)
+      }
+      _ => None,
+    }
+  }
+
   /// Puts another value in, where there is a place for one.
   pub fn set_value(&mut self, new: Option<f64>) {
     match self {
