@@ -61,3 +61,23 @@ pub enum ShownItem {
   Outside(Item<Option<Origin>>),
   Rule(Item<Rule>),
 }
+
+impl ShownItem {
+  pub const fn id(&self) -> ItemId {
+    match self {
+      Self::Destination(item) => item.id,
+      Self::Host(item) => item.id,
+      Self::Outside(item) => item.id,
+      Self::Rule(item) => item.id,
+    }
+  }
+
+  pub const fn version(&self) -> u64 {
+    match self {
+      Self::Destination(item) => item.version,
+      Self::Host(item) => item.version,
+      Self::Outside(item) => item.version,
+      Self::Rule(item) => item.version,
+    }
+  }
+}

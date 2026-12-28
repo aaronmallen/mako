@@ -42,6 +42,8 @@ prove those rules without one.
 Most methods of `Monitor` read or write files, the database or the keyring. Call all but `hosts` and `settings` from a
 background thread.
 
+The `stand-in` feature adds a watcher that speaks the way between Mako and its watcher, and answers as a test tells it.
+
 ## Who uses it
 
 `mako` (the desktop app). The tests of `mako-agent` use it too.

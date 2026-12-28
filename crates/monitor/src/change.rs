@@ -31,17 +31,26 @@ const REPORT_PATIENCE: Duration = Duration::from_secs(5);
 /// How long a test may take. The service at the other end has its own time to answer.
 const TEST_PATIENCE: Duration = Duration::from_secs(30);
 
+/// Asks at once what became of a change whose answer got lost, and does not wait for the next time.
+#[derive(Clone, Debug, Default)]
+pub struct AskNow(Arc<Notify>);
+
+impl AskNow {
+  pub fn ask(&self) {
+    self.0.notify_one();
+  }
+}
+
 /// A change on its way to the watcher. When this is dropped, Mako stops asking about it.
 #[derive(Debug)]
 pub struct Change {
-  ask_now: Arc<Notify>,
+  ask_now: AskNow,
   news: mpsc::UnboundedReceiver<ChangeNews>,
 }
 
 impl Change {
-  /// Asks at once what became of a change whose answer got lost, and does not wait for the next time.
-  pub fn ask_now(&self) {
-    self.ask_now.notify_one();
+  pub fn ask_now(&self) -> AskNow {
+    self.ask_now.clone()
   }
 
   /// Waits for what came of it. More news comes only after `ChangeNews::NoAnswer`.
@@ -255,7 +264,7 @@ pub(crate) fn change(
   runtime: &tokio::runtime::Handle,
 ) -> Change {
   let (tell, news) = mpsc::unbounded_channel();
-  let ask_now = Arc::<Notify>::default();
+  let ask_now = AskNow::default();
   match reach(folder.as_deref(), &watcher) {
     Err(state) => drop(tell.send(ChangeNews::NotSent(state))),
     Ok(folder) => {
@@ -271,7 +280,7 @@ pub(crate) fn change(
       let ask_now = ask_now.clone();
       runtime.spawn(async move {
         tokio::select! {
-          () = sent.run(instruction, &tell, &ask_now) => {}
+          () = sent.run(instruction, &tell, &ask_now.0) => {}
           // Nobody waits for it any more.
           () = tell.closed() => {}
         }
@@ -537,7 +546,7 @@ mod tests {
         let mut change = lab.change(add("Hook"));
         assert_eq!(next(&mut change).await, Some(ChangeNews::NoAnswer));
         lab.set(Mode::Pass);
-        change.ask_now();
+        change.ask_now().ask();
         match next(&mut change).await {
           Some(ChangeNews::Saved(_)) if is_saved => {}
           Some(ChangeNews::NotSaved) if !is_saved => {}

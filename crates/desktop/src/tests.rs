@@ -513,6 +513,7 @@ fn hosts() -> Vec<HostState> {
 }
 
 mod agent_updates;
+mod alert_forms;
 mod alerts;
 mod app_counts;
 mod approvals;

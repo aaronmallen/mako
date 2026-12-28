@@ -7,6 +7,10 @@ publish = false
 repository.workspace = true
 version.workspace = true
 
+[features]
+# A watcher for the tests of other crates.
+stand-in = []
+
 [dependencies]
 dir_spec.workspace = true
 getset.workspace = true

@@ -154,6 +154,19 @@ pub struct ShownSetup {
 }
 
 impl ShownSetup {
+  /// The item with this ID, whatever it is.
+  pub fn item(&self, id: ItemId) -> Option<ShownItem> {
+    let destination = || self.destinations.iter().find(|item| item.id == id).cloned();
+    let host = || self.hosts.iter().find(|item| item.id == id).cloned();
+    let outside = || self.outside.clone().filter(|item| item.id == id);
+    let rule = || self.rules.iter().find(|item| item.id == id).cloned();
+    destination()
+      .map(ShownItem::Destination)
+      .or_else(|| host().map(ShownItem::Host))
+      .or_else(|| outside().map(ShownItem::Outside))
+      .or_else(|| rule().map(ShownItem::Rule))
+  }
+
   /// The version of the item with this ID, whatever it is.
   pub fn version_of(&self, id: ItemId) -> Option<u64> {
     let destinations = self.destinations.iter().map(|item| (item.id, item.version));

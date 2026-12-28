@@ -27,8 +27,11 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// More than the longest change, with all the secrets of a destination.
 const QUESTION_LIMIT: u64 = 1024 * 1024;
 
+#[cfg(any(test, feature = "stand-in"))]
+pub mod stand_in;
+
 /// What the watcher says.
-#[derive(Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum Answer {
   /// What came of a change. Nothing when the watcher stopped before it.

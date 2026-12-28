@@ -33,12 +33,12 @@ impl Stage {
   }
 }
 
-fn id(number: u8) -> ItemId {
+pub(super) fn id(number: u8) -> ItemId {
   format!("{number:016x}").try_into().unwrap()
 }
 
 /// A watcher of three hosts with two rules, two destinations and an outside address.
-fn watching() -> Watching {
+pub(super) fn watching() -> Watching {
   let hosts = [("nas", "nas.lan"), ("pi", "pi.lan"), ("tower", "tower.lan")];
   let hosts = (1..)
     .zip(hosts)
