@@ -6,6 +6,7 @@ mod open;
 mod outside;
 mod panel;
 mod rows;
+mod rule_form;
 mod rules;
 mod words;
 
@@ -93,6 +94,9 @@ impl AlertsScreen {
       .follow(self.watcher.shown().as_ref(), watcher.shown().as_ref(), cx);
     if let Some(form) = &mut self.form {
       form.follow(watcher.state());
+      if let Some(shown) = watcher.shown() {
+        form.see(&shown.watching, cx);
+      }
     }
     self.watcher = watcher;
   }

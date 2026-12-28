@@ -12,7 +12,7 @@ mod host;
 mod rule;
 
 pub use address::Dsn;
-pub use check::{CheckError, Field, Limits, Problem, check_name};
+pub use check::{CheckError, Field, Limits, NAME, Problem, check_name};
 pub use destination::{
   Destination, Header, Origin, Outside, Region, Service, ServiceKind, ShownDestination, ShownService,
 };

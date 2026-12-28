@@ -35,6 +35,29 @@ pub enum Condition {
 }
 
 impl Condition {
+  /// Whether both are about the same trouble, whatever their numbers. An open alert goes on when only a number changes.
+  pub fn is_same_trouble(self, other: Self) -> bool {
+    match (self, other) {
+      (
+        Self::Metric {
+          metric: left, ..
+        },
+        Self::Metric {
+          metric: right, ..
+        },
+      ) => left == right,
+      (
+        Self::Temperature {
+          sensor: left, ..
+        },
+        Self::Temperature {
+          sensor: right, ..
+        },
+      ) => left == right,
+      _ => std::mem::discriminant(&self) == std::mem::discriminant(&other),
+    }
+  }
+
   /// The limits that this condition takes, if it has one.
   pub const fn limits(self) -> Option<Limits> {
     match self {

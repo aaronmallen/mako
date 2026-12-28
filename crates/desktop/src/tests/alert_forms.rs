@@ -201,6 +201,19 @@ impl Lab {
     });
   }
 
+  /// Puts a text in the place of the one in the field with the focus.
+  pub(super) fn paste(&mut self, text: &str) {
+    let window = self.stage.window;
+    self
+      .stage
+      .cx
+      .update_window(window, |_, _, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.into()));
+      })
+      .unwrap();
+    self.stage.press(&["ctrl-a", "ctrl-v"]);
+  }
+
   fn sample(&mut self, base: Base) -> Sample {
     let window = self.stage.window;
     let sample = self.stage.cx.update_window(window, |_, window, cx| Sample {

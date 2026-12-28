@@ -136,7 +136,7 @@ impl Alerts {
         continue;
       };
       let is_same_alert = is_same_kind(before.source(), host.source())
-        && find(&old.rules, rule_id).is_some_and(|old| is_same_trouble(old.condition(), rule.condition()));
+        && find(&old.rules, rule_id).is_some_and(|old| old.condition().is_same_trouble(rule.condition()));
       if !is_same_alert {
         track.end_all(now, &mut changes);
         continue;
@@ -437,28 +437,6 @@ fn is_same_kind(left: &HostSource, right: &HostSource) -> bool {
 }
 
 /// Whether two conditions are about the same thing, whatever their limits and times.
-fn is_same_trouble(left: Condition, right: Condition) -> bool {
-  match (left, right) {
-    (
-      Condition::Metric {
-        metric: left, ..
-      },
-      Condition::Metric {
-        metric: right, ..
-      },
-    ) => left == right,
-    (
-      Condition::Temperature {
-        sensor: left, ..
-      },
-      Condition::Temperature {
-        sensor: right, ..
-      },
-    ) => left == right,
-    _ => std::mem::discriminant(&left) == std::mem::discriminant(&right),
-  }
-}
-
 const fn minutes_long(minutes: u32) -> Duration {
   Duration::from_secs(minutes as u64 * 60)
 }

@@ -185,6 +185,14 @@ pub fn listed(names: &[&str]) -> String {
   }
 }
 
+pub fn listed_or(names: &[&str], none: &str) -> String {
+  if names.is_empty() {
+    none.to_owned()
+  } else {
+    listed(names)
+  }
+}
+
 pub fn minutes(count: u32) -> String {
   if count == 1 {
     "1 minute".into()
@@ -240,6 +248,15 @@ pub fn percent(value: f64) -> String {
   format!("{}%", decimal(value))
 }
 
+/// So many of something, or none.
+pub fn counted(count: usize, what: &str) -> String {
+  match count {
+    0 => format!("no {what}"),
+    1 => format!("1 {what}"),
+    count => format!("{} {what}s", crate::format::thousands(count)),
+  }
+}
+
 /// The kind of a destination.
 pub const fn service(service: &ShownService) -> &'static str {
   match service {
@@ -255,6 +272,15 @@ pub const fn service(service: &ShownService) -> &'static str {
     ShownService::Webhook {
       ..
     } => "Webhook",
+  }
+}
+
+pub const fn sign(unit: Temperature) -> &'static str {
+  match unit {
+    Temperature::Celsius => "°C",
+    Temperature::Fahrenheit => "°F",
+    Temperature::Kelvin => "K",
+    Temperature::Rankine => "°R",
   }
 }
 
@@ -286,13 +312,7 @@ fn over(name: &str, limit: &str, value: Option<String>) -> String {
 }
 
 fn with_unit(value: f64, unit: Temperature) -> String {
-  let sign = match unit {
-    Temperature::Celsius => "°C",
-    Temperature::Fahrenheit => "°F",
-    Temperature::Kelvin => "K",
-    Temperature::Rankine => "°R",
-  };
-  format!("{value} {sign}")
+  format!("{value} {}", sign(unit))
 }
 
 #[cfg(test)]

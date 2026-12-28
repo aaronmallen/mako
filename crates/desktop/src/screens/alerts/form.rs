@@ -1,13 +1,13 @@
 //! The one way in which each form on the Alerts page saves, fails and clashes.
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui_kit::{
   AnyElement, App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
   StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, base::A11yDisabledExt, canvas, div, point,
   prelude::FluentBuilder, px, relative,
 };
-use mako_model::{CheckError, Edit, EditRefusal, Instruction, Item, ItemId, Rule, ShownItem};
+use mako_model::{CheckError, Edit, EditRefusal, Instruction, Item, ItemId, Rule, ShownItem, Watching};
 use mako_monitor::{AskNow, ChangeNews, WatcherState};
 
 use crate::{app::Mako, leave::Way, screens::Screen, widget::button};
@@ -20,11 +20,19 @@ pub type Base = Option<(ItemId, u64)>;
 
 /// What a form holds above its buttons.
 pub trait Fields {
+  /// Whether the watcher can get it as it is. A new item can be good from the start.
+  fn can_save(&self, cx: &App) -> bool {
+    self.has_changed(cx)
+  }
+
   /// What the user has and what the watcher has, for a clash. It is nothing when one of the two cannot be shown.
   fn compare(&self, theirs: &ShownItem, cx: &App) -> Option<[String; 2]>;
 
   /// The change, or nothing when a field is wrong. That field then says so.
   fn edit(&mut self, base: Base, cx: &mut App) -> Option<Edit>;
+
+  /// Takes in what the watcher has now.
+  fn follow(&mut self, _: &Arc<Watching>, _: &mut App) {}
 
   /// Overwrites a secret that was typed, if there is one, and returns whether there was.
   fn forget_secret(&mut self, cx: &mut App) -> bool;
@@ -127,6 +135,8 @@ pub struct Form {
   fields: Box<dyn Fields>,
   fields_focus: FocusHandle,
   focus: FocusHandle,
+  /// Whether the page has yet to scroll to the form.
+  hides: Rc<Cell<bool>>,
   /// Whether it removes the item, and asks for a second press.
   is_removal: bool,
   notice: Option<Notice>,
@@ -156,6 +166,7 @@ impl Form {
       fields: Box::new(fields),
       fields_focus: cx.focus_handle(),
       focus: cx.focus_handle(),
+      hides: Rc::new(Cell::new(true)),
       is_removal: false,
       notice: None,
       notice_focus: cx.focus_handle(),
@@ -208,6 +219,14 @@ impl Form {
       self.notice = Some(notice);
     }
     has_changed
+  }
+
+  /// Shows the form what the watcher has now, and each one that waits under it.
+  pub fn see(&mut self, watching: &Arc<Watching>, cx: &mut App) {
+    self.fields.follow(watching, cx);
+    if let Some(under) = &mut self.under {
+      under.see(watching, cx);
+    }
   }
 
   /// Whether the focus is in one of the fields, so that no key means anything but itself.
@@ -347,7 +366,7 @@ impl Mako {
         Notice::CannotTell(theirs)
       }
       ChangeNews::MovedOn(saved) => match now(Some(saved.item)) {
-        None if form.is_removal => return self.finish_form(window, cx),
+        None if form.is_removal => return self.finish_form(None, window, cx),
         theirs => {
           form.base = theirs.as_ref().map(|theirs| (theirs.id(), theirs.version()));
           Notice::MovedOn(theirs)
@@ -375,7 +394,7 @@ impl Mako {
         EditRefusal::Gone {
           ..
         } => Notice::Refused("this names something that is gone from the watcher".into()),
-        EditRefusal::Moved(None) if form.is_removal => return self.finish_form(window, cx),
+        EditRefusal::Moved(None) if form.is_removal => return self.finish_form(None, window, cx),
         EditRefusal::Moved(None) => Notice::Removed,
         EditRefusal::Moved(Some(theirs)) if form.base.is_none() => Notice::Added(theirs),
         EditRefusal::Moved(Some(theirs)) => Notice::Changed(theirs),
@@ -387,7 +406,7 @@ impl Mako {
           Notice::StillUsed
         }
       },
-      ChangeNews::Saved(_) => return self.finish_form(window, cx),
+      ChangeNews::Saved(saved) => return self.finish_form(Some(saved.item), window, cx),
     };
     self.show_notice(notice, window, cx);
   }
@@ -464,7 +483,7 @@ impl Mako {
     );
     let is_watching = *self.alerts.watcher.state() == WatcherState::Watching;
     let is_busy = form.stage != Stage::Open;
-    let is_changed = form.is_removal || form.fields.has_changed(cx);
+    let is_changed = form.is_removal || form.fields.can_save(cx);
     let can_save = !is_busy && is_changed && is_watching;
     let (status, status_color) = match (form.stage, is_changed) {
       (Stage::Saving, _) if form.way.is_some() => (
@@ -550,7 +569,9 @@ impl Mako {
         .px(px(16.0))
         .py(px(14.0))
         .test_support()
+        .relative()
         .track_focus(&form.focus)
+        .child(self.scroll_into_view(&form.hides))
         .child(
           // A form that removes has no field to start at, so the focus goes to its question.
           div()
@@ -570,7 +591,7 @@ impl Mako {
     let Some(form) = &mut self.alerts.form else {
       return;
     };
-    if form.stage != Stage::Open || !is_watching || !(form.is_removal || form.fields.has_changed(cx)) {
+    if form.stage != Stage::Open || !is_watching || !(form.is_removal || form.fields.can_save(cx)) {
       return;
     }
     let Some(edit) = form.fields.edit(form.base, cx) else {
@@ -630,11 +651,16 @@ impl Mako {
     }
   }
 
-  fn finish_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+  fn finish_form(&mut self, saved: Option<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
     if let Some(form) = &mut self.alerts.form {
       match form.after_removal.take() {
         Some(after) => form.opener = after,
-        None => self.alerts.saved = Some((form.part, mako_model::now())),
+        None => {
+          self.alerts.saved = Some((form.part, mako_model::now()));
+          if let Some(saved) = saved.filter(|_| form.part == Part::Rules) {
+            self.alerts.rules.rows.land(saved, &form.opener);
+          }
+        }
       }
     }
     self.close_alert_form(window, cx);

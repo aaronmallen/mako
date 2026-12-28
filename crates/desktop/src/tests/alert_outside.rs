@@ -29,18 +29,6 @@ fn failing(failure: CallFailure, minutes: i64) -> Watching {
 }
 
 impl Lab {
-  fn paste(&mut self, text: &str) {
-    let window = self.stage.window;
-    self
-      .stage
-      .cx
-      .update_window(window, |_, _, cx| {
-        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.into()));
-      })
-      .unwrap();
-    self.stage.press(&["ctrl-a", "ctrl-v"]);
-  }
-
   fn says(&mut self, id: &str) -> String {
     self.stage.label(id).unwrap_or_default()
   }

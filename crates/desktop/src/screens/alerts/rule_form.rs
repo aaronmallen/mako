@@ -1,0 +1,932 @@
+//! The form of a rule.
+
+use std::sync::Arc;
+
+use gpui_kit::{
+  AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+  ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
+  component::input::{Input, InputEvent, InputState},
+  div,
+  prelude::FluentBuilder,
+  px,
+};
+use mako_config::Temperature;
+use mako_model::{
+  CheckError, Condition, Edit, Field, Item, ItemEdit, ItemId, Limits, Problem, Rule, RuleHosts, RuleMetric, Sensor,
+  ShownItem, Watching,
+};
+use mako_monitor::{NameProblem, check_names, propose_names};
+
+use super::{
+  form::{Base, Fields, Form, Part},
+  said, words,
+};
+use crate::{
+  app::Mako,
+  format,
+  palette::Palette,
+  widget::{heading, segment},
+};
+
+/// The limit in percent that a condition starts with.
+const PERCENT: &str = "90";
+/// How long a value has to stay over its limit in a new rule, in minutes.
+const MINUTES: &str = "5";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Kind {
+  AppTrouble,
+  Disk,
+  HostDown,
+  Metric,
+  Temperature,
+  Update,
+}
+
+impl Kind {
+  /// In the order in which the form shows them.
+  const ALL: [(Self, &str); 6] = [
+    (Self::HostDown, "Host down"),
+    (Self::Metric, "A metric"),
+    (Self::Disk, "Disk nearly full"),
+    (Self::Temperature, "Temperature"),
+    (Self::AppTrouble, "App trouble"),
+    (Self::Update, "Update"),
+  ];
+
+  const fn has_minutes(self) -> bool {
+    matches!(self, Self::HostDown | Self::Metric | Self::Temperature)
+  }
+}
+
+/// What the number of a limit counts. A limit stays when the condition changes to one that counts the same.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Measure {
+  Load,
+  Network,
+  Percent,
+  Temperature,
+}
+
+/// What is wrong with each field.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct Errors {
+  limit: Option<String>,
+  minutes: Option<String>,
+  name: Option<String>,
+}
+
+/// A rule while somebody edits it.
+struct Draft {
+  errors: Errors,
+  /// The name that Mako filled in. The field follows the condition for as long as this stays there.
+  filled: String,
+  id: Option<ItemId>,
+  is_locked: bool,
+  kind: Kind,
+  limit: Entity<InputState>,
+  /// What the text in the field of the limit counts.
+  measure: Measure,
+  metric: RuleMetric,
+  minutes: Entity<InputState>,
+  name: Entity<InputState>,
+  sensor: Sensor,
+  /// The exact limit in °C, and the whole number that shows for it. It holds for as long as that number stays there.
+  typed: Option<(f64, String)>,
+  unit: Temperature,
+  /// The rule that the form started with.
+  was: Rule,
+  watching: Arc<Watching>,
+}
+
+impl Draft {
+  fn new(
+    item: Option<&Item<Rule>>,
+    watching: Arc<Watching>,
+    unit: Temperature,
+    window: &mut Window,
+    cx: &mut App,
+  ) -> Self {
+    let start = Rule::new(
+      "",
+      Condition::Metric {
+        limit: 90.0,
+        metric: RuleMetric::Cpu,
+        minutes: 5,
+      },
+      RuleHosts::Every,
+      Vec::new(),
+      None,
+    );
+    let was = item.map_or(start, |item| item.value().clone());
+    let mut field = |text: &str| cx.new(|cx| InputState::new(window, cx).default_value(text.to_owned()));
+    let mut draft = Self {
+      errors: Errors::default(),
+      filled: String::new(),
+      id: item.map(Item::id),
+      is_locked: false,
+      kind: Kind::Metric,
+      limit: field(PERCENT),
+      measure: Measure::Percent,
+      metric: RuleMetric::Cpu,
+      minutes: field(MINUTES),
+      name: field(was.name()),
+      sensor: Sensor::Cpu,
+      typed: None,
+      unit,
+      was,
+      watching,
+    };
+    draft.take(window, cx);
+    if draft.id.is_none() {
+      draft.fill_name(window, cx);
+      draft.was = draft.rule(cx).unwrap_or(draft.was);
+    }
+    draft
+  }
+
+  /// Changes what the rule alerts on. The numbers stay where the new condition counts the same.
+  fn choose(&mut self, kind: Kind, metric: RuleMetric, sensor: Sensor, window: &mut Window, cx: &mut App) {
+    if self.is_locked {
+      return;
+    }
+    (self.kind, self.metric, self.sensor) = (kind, metric, sensor);
+    self.errors = Errors::default();
+    if let Some(measure) = self.counts().filter(|measure| *measure != self.measure) {
+      self.measure = measure;
+      self.typed = None;
+      let start = match measure {
+        Measure::Load | Measure::Network => String::new(),
+        Measure::Percent => PERCENT.to_owned(),
+        Measure::Temperature => self.unit.starting_limit().to_string(),
+      };
+      self.limit.update(cx, |limit, cx| limit.set_value(start, window, cx));
+    }
+    self.fill_name(window, cx);
+  }
+
+  /// The condition, or what is wrong with its numbers.
+  fn condition(&self, cx: &App) -> Result<Condition, Errors> {
+    let limit = self.limit(cx);
+    let minutes = Limits::MINUTES.parse(&self.minutes.read(cx).value());
+    let errors = Errors {
+      limit: (self.counts().is_some())
+        .then(|| limit.as_ref().err().map(|problem| self.limit_problem(problem, cx)))
+        .flatten(),
+      minutes: self
+        .kind
+        .has_minutes()
+        .then(|| {
+          let text = self.minutes.read(cx).value();
+          minutes.as_ref().err().map(|problem| minutes_problem(problem, &text))
+        })
+        .flatten(),
+      name: None,
+    };
+    if errors != Errors::default() {
+      return Err(errors);
+    }
+    // A number that the condition has no field for does not get into it.
+    let (limit, minutes) = (limit.unwrap_or_default(), minutes.unwrap_or_default() as u32);
+    Ok(match self.kind {
+      Kind::AppTrouble => Condition::AppTrouble,
+      Kind::Disk => Condition::Disk {
+        limit,
+      },
+      Kind::HostDown => Condition::HostDown {
+        minutes,
+      },
+      Kind::Metric => Condition::Metric {
+        limit,
+        metric: self.metric,
+        minutes,
+      },
+      Kind::Temperature => Condition::Temperature {
+        limit,
+        minutes,
+        sensor: self.sensor,
+      },
+      Kind::Update => Condition::Update,
+    })
+  }
+
+  /// What the limit of the condition counts, if it has one.
+  const fn counts(&self) -> Option<Measure> {
+    match self.kind {
+      Kind::AppTrouble | Kind::HostDown | Kind::Update => None,
+      Kind::Disk => Some(Measure::Percent),
+      Kind::Metric => Some(match self.metric {
+        RuleMetric::Cpu | RuleMetric::Gpu | RuleMetric::Memory => Measure::Percent,
+        RuleMetric::Download | RuleMetric::Upload => Measure::Network,
+        RuleMetric::Load => Measure::Load,
+      }),
+      Kind::Temperature => Some(Measure::Temperature),
+    }
+  }
+
+  /// Names the rule after its condition, until the user types a name.
+  fn fill_name(&mut self, window: &mut Window, cx: &mut App) {
+    let now = self.name.read(cx).value();
+    if !now.trim().is_empty() && now.as_str() != self.filled {
+      return;
+    }
+    let taken: Vec<_> = self.others().map(|rule| rule.name().as_str()).collect();
+    let name = own_name(self.kind, self.metric, self.sensor).to_owned();
+    self.filled = propose_names(&[name], &taken).remove(0);
+    let filled = self.filled.clone();
+    self.name.update(cx, |name, cx| name.set_value(filled, window, cx));
+  }
+
+  /// Shows the same temperature in another unit.
+  fn follow_unit(&mut self, unit: Temperature, window: &mut Window, cx: &mut App) {
+    if self.unit == unit {
+      return;
+    }
+    let limit = self.limit(cx).ok().filter(|_| self.measure == Measure::Temperature);
+    self.unit = unit;
+    if let Some(limit) = limit {
+      self.show_temperature(limit, window, cx);
+    }
+  }
+
+  /// What the user has to know about the condition.
+  fn hint(&self) -> String {
+    match (self.kind, self.metric, self.sensor) {
+      (Kind::AppTrouble, ..) => {
+        "Each app counts by itself, when it crashed or needs action. “Needs action” exists from TrueNAS 27.".into()
+      }
+      (Kind::Disk, ..) => {
+        "Each disk or pool counts by itself, so one full disk alerts though the others are empty. The \
+                           alert ends after five minutes at or under the limit."
+          .into()
+      }
+      (Kind::HostDown, ..) => "The watcher had no reading from the host for that time. A refused login or a changed \
+                               certificate counts at once. A restart after an agent update does not count."
+        .into(),
+      (Kind::Metric, RuleMetric::Cpu | RuleMetric::Memory, _) => {
+        "The value has to stay over the limit for the whole time. The alert ends once it stayed at or under it for the \
+         same time."
+          .into()
+      }
+      (Kind::Metric, RuleMetric::Gpu, _) => {
+        "The busiest GPU counts. It has to stay over the limit for the whole time.".into()
+      }
+      (Kind::Metric, RuleMetric::Load, _) => "The 1 minute average. A host with 8 cores is busy at about 8.".into(),
+      (Kind::Metric, RuleMetric::Download | RuleMetric::Upload, _) => {
+        "The number on Overview: the network interfaces of a host together, without loopback and most virtual ones. \
+         Always in Mbit/s here, whatever Options says about rates."
+          .into()
+      }
+      (Kind::Temperature, _, sensor) => {
+        let (range, sign) = (self.unit.limits(), words::sign(self.unit));
+        let hottest = if sensor == Sensor::Gpu {
+          "The hottest GPU counts. "
+        } else {
+          ""
+        };
+        format!(
+          "{hottest}The value has to stay over the limit for the whole time. The limit is in {sign}, the unit from \
+           Options, from {} to {}.",
+          range.start(),
+          range.end()
+        )
+      }
+      (Kind::Update, ..) => {
+        "An agent or a TrueNAS app has a newer version. Agents that refuse updates make no alert.".into()
+      }
+    }
+  }
+
+  /// The limit as the watcher keeps it, which is in °C for a temperature.
+  fn limit(&self, cx: &App) -> Result<f64, Problem> {
+    let text = self.limit.read(cx).value();
+    if self.measure == Measure::Temperature {
+      if let Some((celsius, _)) = self.typed.as_ref().filter(|(_, shown)| shown == text.trim()) {
+        return Ok(*celsius);
+      }
+      let typed = self.limits().parse(&text)?;
+      return Ok(self.unit.limit_to_celsius(typed as u16));
+    }
+    self.limits().parse(&text)
+  }
+
+  fn limit_problem(&self, problem: &Problem, cx: &App) -> String {
+    let sign = match self.measure {
+      Measure::Load => String::new(),
+      Measure::Network => " Mbit/s".into(),
+      Measure::Percent => " %".into(),
+      Measure::Temperature => format!(" {}", words::sign(self.unit)),
+    };
+    let text = self.limit.read(cx).value();
+    match problem {
+      Problem::Missing => "Type a limit.".into(),
+      Problem::NotANumber => format!("“{}” is not a number.", text.trim()),
+      Problem::TooHigh {
+        highest,
+      } => format!("The highest is {}{sign}.", number(*highest)),
+      Problem::TooLow {
+        lowest,
+      } => format!("The lowest is {}{sign}.", number(*lowest)),
+      Problem::TooManyDecimals {
+        most: 0,
+      } => {
+        let near = text.trim().parse::<f64>().unwrap_or_default().round();
+        format!("Only whole numbers work here, such as {}.", number(near))
+      }
+      Problem::TooManyDecimals {
+        ..
+      } => "A load takes one decimal at most, such as 8.5.".into(),
+      problem => format!("This limit does not work: {problem}."),
+    }
+  }
+
+  /// The numbers that the field of the limit takes, in the unit that shows.
+  fn limits(&self) -> Limits {
+    match self.measure {
+      Measure::Load => RuleMetric::Load.limits(),
+      Measure::Network => RuleMetric::Download.limits(),
+      Measure::Percent => Limits::PERCENT,
+      Measure::Temperature => {
+        let range = self.unit.limits();
+        Limits::whole(f64::from(*range.start()), f64::from(*range.end()))
+      }
+    }
+  }
+
+  fn name_problem(&self, cx: &App) -> Option<String> {
+    let name = self.name.read(cx).value().trim().to_owned();
+    let taken: Vec<_> = self.others().map(|rule| rule.name().as_str()).collect();
+    let problem = check_names(std::slice::from_ref(&name), &taken).remove(0)?;
+    Some(match problem {
+      NameProblem::Missing => "A rule needs a name.".into(),
+      NameProblem::Taken | NameProblem::Twice => format!("Another rule is named “{name}”. Pick another name."),
+      NameProblem::TooLong {
+        length,
+      } => format!(
+        "A name has 100 characters at most. This one has {}.",
+        format::thousands(length)
+      ),
+    })
+  }
+
+  /// The other rules of the watcher.
+  fn others(&self) -> impl Iterator<Item = &Rule> {
+    let rules = self.watching.setup.rules.iter();
+    rules.filter(|rule| Some(rule.id()) != self.id).map(Item::value)
+  }
+
+  /// The rule as the form has it, or what is wrong with it.
+  fn rule(&self, cx: &App) -> Result<Rule, Errors> {
+    let name = self.name_problem(cx);
+    let condition = match (self.condition(cx), name) {
+      (Ok(condition), None) => condition,
+      (Ok(_), name) => {
+        return Err(Errors {
+          name,
+          ..Errors::default()
+        });
+      }
+      (Err(errors), name) => {
+        return Err(Errors {
+          name,
+          ..errors
+        });
+      }
+    };
+    Ok(Rule::new(
+      &self.name.read(cx).value(),
+      condition,
+      self.was.hosts().clone(),
+      self.was.destinations().clone(),
+      self.was.starter(),
+    ))
+  }
+
+  /// Reads the rule back as a sentence.
+  fn sentence(&self, cx: &App) -> String {
+    let Ok(condition) = self.condition(cx) else {
+      return "This rule is not complete yet. Type each number.".into();
+    };
+    let condition = words::condition(condition, self.unit);
+    let hosts = match self.was.hosts() {
+      RuleHosts::Every => "every host".to_owned(),
+      RuleHosts::Some(hosts) => words::counted(hosts.len(), "host"),
+    };
+    let destinations = words::counted(self.was.destinations().len(), "destination");
+    format!("This rule says: {condition}, on {hosts}, to {destinations}.")
+  }
+
+  fn show_temperature(&mut self, celsius: f64, window: &mut Window, cx: &mut App) {
+    let shown = self.unit.limit(celsius).to_string();
+    self.typed = Some((celsius, shown.clone()));
+    self.limit.update(cx, |limit, cx| limit.set_value(shown, window, cx));
+  }
+
+  /// Puts the condition of the rule into the fields.
+  fn take(&mut self, window: &mut Window, cx: &mut App) {
+    let (limit, minutes) = match self.was.condition() {
+      Condition::AppTrouble => {
+        self.kind = Kind::AppTrouble;
+        (None, None)
+      }
+      Condition::Disk {
+        limit,
+      } => {
+        self.kind = Kind::Disk;
+        (Some(limit), None)
+      }
+      Condition::HostDown {
+        minutes,
+      } => {
+        self.kind = Kind::HostDown;
+        (None, Some(minutes))
+      }
+      Condition::Metric {
+        limit,
+        metric,
+        minutes,
+      } => {
+        (self.kind, self.metric) = (Kind::Metric, metric);
+        (Some(limit), Some(minutes))
+      }
+      Condition::Temperature {
+        limit,
+        minutes,
+        sensor,
+      } => {
+        (self.kind, self.sensor) = (Kind::Temperature, sensor);
+        (Some(limit), Some(minutes))
+      }
+      Condition::Update => {
+        self.kind = Kind::Update;
+        (None, None)
+      }
+    };
+    self.measure = self.counts().unwrap_or(self.measure);
+    match limit {
+      Some(limit) if self.measure == Measure::Temperature => self.show_temperature(limit, window, cx),
+      Some(limit) => {
+        let limit = limit.to_string();
+        self.limit.update(cx, |field, cx| field.set_value(limit, window, cx));
+      }
+      None => {}
+    }
+    if let Some(minutes) = minutes {
+      let minutes = minutes.to_string();
+      self
+        .minutes
+        .update(cx, |field, cx| field.set_value(minutes, window, cx));
+    }
+  }
+
+  /// Says in which unit somebody typed a temperature that this one can only show rounded.
+  fn typed_elsewhere(&self, cx: &App) -> Option<String> {
+    let shown = self.limit.read(cx).value();
+    let (celsius, _) = self
+      .typed
+      .as_ref()
+      .filter(|(_, text)| self.kind == Kind::Temperature && text == shown.trim())?;
+    let gives = |unit: Temperature| (unit.limit_to_celsius(unit.limit(*celsius)) - celsius).abs() < 1e-6;
+    let units = [
+      Temperature::Celsius,
+      Temperature::Fahrenheit,
+      Temperature::Kelvin,
+      Temperature::Rankine,
+    ];
+    let unit = units
+      .into_iter()
+      .find(|unit| gives(*unit))
+      .filter(|_| !gives(self.unit))?;
+    Some(format!(
+      "This limit was typed as {} and shows as the nearest whole number. Saving does not change it unless you type a \
+       new one.",
+      words::temperature(*celsius, unit)
+    ))
+  }
+
+  /// Says which open alerts a save ends.
+  fn ends(&self, cx: &App) -> Option<String> {
+    let rule = self.rule(cx).ok()?;
+    let id = self.id?;
+    let is_other = !rule.condition().is_same_trouble(self.was.condition());
+    let covers = |host| match rule.hosts() {
+      RuleHosts::Every => true,
+      RuleHosts::Some(hosts) => hosts.contains(&host),
+    };
+    let ended = self.watching.alerts.iter().filter(|alert| alert.rule == id);
+    let ended: Vec<_> = ended.filter(|alert| is_other || !covers(alert.host)).collect();
+    let mut hosts: Vec<_> = ended.iter().map(|alert| alert.host_name.as_str()).collect();
+    hosts.sort_unstable();
+    hosts.dedup();
+    let count = match ended.len() {
+      0 => return None,
+      1 => "1 open alert".to_owned(),
+      count => format!("{} open alerts", format::thousands(count)),
+    };
+    let why = if is_other {
+      "will alert on something else".to_owned()
+    } else {
+      format!("will no longer cover {}", words::listed(&hosts))
+    };
+    Some(format!(
+      "Saving ends {count}, since the rule {why}. Each destination hears that."
+    ))
+  }
+}
+
+/// The form of one rule.
+struct RuleFields(Entity<Draft>);
+
+impl Fields for RuleFields {
+  fn can_save(&self, cx: &App) -> bool {
+    self.0.read(cx).id.is_none() || self.has_changed(cx)
+  }
+
+  fn compare(&self, theirs: &ShownItem, cx: &App) -> Option<[String; 2]> {
+    let ShownItem::Rule(theirs) = theirs else {
+      return None;
+    };
+    let draft = self.0.read(cx);
+    let lines = |rule: &Rule| {
+      let hosts = match rule.hosts() {
+        RuleHosts::Every => "every host".to_owned(),
+        RuleHosts::Some(_) => {
+          let hosts = draft.watching.hosts_of(rule).map(|host| host.value().name().as_str());
+          words::listed_or(&hosts.collect::<Vec<_>>(), "no host")
+        }
+      };
+      let all = draft.watching.setup.destinations.iter();
+      let destinations = all.filter(|item| rule.destinations().contains(&item.id()));
+      let destinations: Vec<_> = destinations.map(|item| item.value().name().as_str()).collect();
+      format!(
+        "{}\n{}\nOn {hosts}\nTo {}",
+        rule.name(),
+        words::condition(rule.condition(), draft.unit),
+        words::listed_or(&destinations, "no destination")
+      )
+    };
+    Some([lines(&draft.rule(cx).ok()?), lines(theirs.value())])
+  }
+
+  fn edit(&mut self, base: Base, cx: &mut App) -> Option<Edit> {
+    let rule = self.0.read(cx).rule(cx);
+    self.0.update(cx, |draft, cx| {
+      draft.errors = rule.as_ref().err().cloned().unwrap_or_default();
+      cx.notify();
+    });
+    let value = rule.ok()?;
+    Some(Edit::Rule(match base {
+      None => ItemEdit::Add(value),
+      Some((id, version)) => ItemEdit::Replace {
+        id,
+        value,
+        version,
+      },
+    }))
+  }
+
+  fn follow(&mut self, watching: &Arc<Watching>, cx: &mut App) {
+    self.0.update(cx, |draft, _| draft.watching = watching.clone());
+  }
+
+  fn forget_secret(&mut self, _: &mut App) -> bool {
+    false
+  }
+
+  fn has_changed(&self, cx: &App) -> bool {
+    let draft = self.0.read(cx);
+    draft.rule(cx).as_ref() != Ok(&draft.was)
+  }
+
+  fn item(&self) -> String {
+    // The name can be another one by now than the one that was typed, and this says which rule it is about.
+    "the rule".into()
+  }
+
+  fn render(&self, mako: &Mako, window: &mut Window, cx: &mut Context<Mako>) -> AnyElement {
+    let unit = mako.settings.temperature();
+    self.0.update(cx, |draft, cx| draft.follow_unit(unit, window, cx));
+    let (palette, draft) = (&mako.palette, self.0.read(cx));
+    let (kind, metric, sensor) = (draft.kind, draft.metric, draft.sensor);
+    let kinds = Kind::ALL.map(|(choice, label)| (label, choice == kind, (choice, metric, sensor)));
+    let metrics = [
+      RuleMetric::Cpu,
+      RuleMetric::Gpu,
+      RuleMetric::Memory,
+      RuleMetric::Load,
+      RuleMetric::Download,
+      RuleMetric::Upload,
+    ]
+    .map(|choice| (words::metric(choice), choice == metric, (kind, choice, sensor)));
+    let sensors = [(Sensor::Cpu, "CPU"), (Sensor::Gpu, "GPU")]
+      .map(|(choice, label)| (label, choice == sensor, (kind, metric, choice)));
+    let limit = draft.counts().map(|measure| {
+      let (label, after) = match measure {
+        Measure::Load => ("Over", "(the 1 minute average)"),
+        Measure::Network => ("Over", "Mbit/s"),
+        Measure::Percent if kind == Kind::Disk => ("Full over", "%"),
+        Measure::Percent => ("Over", "%"),
+        Measure::Temperature => ("Over", words::sign(unit)),
+      };
+      number_field(
+        "rule-limit",
+        label,
+        after,
+        &draft.limit,
+        draft,
+        draft.errors.limit.as_ref(),
+        palette,
+      )
+    });
+    let minutes = kind.has_minutes().then(|| {
+      let error = draft.errors.minutes.as_ref();
+      number_field(
+        "rule-minutes",
+        "For how long",
+        "minutes",
+        &draft.minutes,
+        draft,
+        error,
+        palette,
+      )
+    });
+    let title = if draft.id.is_some() {
+      "Edit the rule"
+    } else {
+      "A new rule"
+    };
+    let name = draft.errors.name.as_ref();
+    let name_hint = "Mako names it after what it alerts on, until you type a name.";
+    let is_filled = draft.name.read(cx).value().as_str() == draft.filled;
+    div()
+      .flex()
+      .flex_col()
+      .gap(px(14.0))
+      .child(heading(title, 11.0, palette))
+      .child(
+        div()
+          .border_1()
+          .border_color(palette.line)
+          .border_dashed()
+          .px(px(12.0))
+          .py(px(8.0))
+          .child(said("rule-sentence", draft.sentence(cx), palette.strong, Role::Status)),
+      )
+      .child(self.choices("What it alerts on", kinds, draft, palette, cx))
+      .when(kind == Kind::Metric, |form| {
+        form.child(self.choices("Which metric", metrics, draft, palette, cx))
+      })
+      .when(kind == Kind::Temperature, |form| {
+        form.child(self.choices("Whose temperature", sensors, draft, palette, cx))
+      })
+      .when(limit.is_some() || minutes.is_some(), |form| {
+        form.child(div().flex().flex_wrap().gap(px(24.0)).children(limit).children(minutes))
+      })
+      .child(said("rule-hint", draft.hint(), palette.muted, Role::Label))
+      .children(
+        draft
+          .typed_elsewhere(cx)
+          .map(|note| said("rule-typed", note, palette.muted, Role::Label)),
+      )
+      .child(
+        labelled("Name", palette)
+          .child(
+            text_box(
+              "rule-name",
+              &draft.name,
+              "Name of the rule",
+              name.is_some(),
+              draft.is_locked,
+              palette,
+            )
+            .max_w(px(560.0)),
+          )
+          .children(name.map(|error| said("rule-name-error", error.clone(), palette.warn, Role::Alert)))
+          .when(is_filled && draft.id.is_none(), |field| {
+            field.child(said("rule-name-hint", name_hint, palette.muted, Role::Label))
+          }),
+      )
+      .children(
+        draft
+          .ends(cx)
+          .map(|note| said("rule-ends", note, palette.warn, Role::Status)),
+      )
+      .into_any_element()
+  }
+
+  fn set_locked(&mut self, is_locked: bool, cx: &mut App) {
+    self.0.update(cx, |draft, _| draft.is_locked = is_locked);
+  }
+
+  fn show_error(&mut self, error: CheckError, cx: &mut App) {
+    self.0.update(cx, |draft, cx| {
+      let text = Some(match (error.field, error.problem) {
+        (Field::Limit, problem) => draft.limit_problem(&problem, cx),
+        (Field::Name, Problem::Taken) => "Another rule has this name. Pick another name.".into(),
+        (_, problem) => format!("The watcher says: {problem}."),
+      });
+      match error.field {
+        Field::Limit => draft.errors.limit = text,
+        Field::Minutes => draft.errors.minutes = text,
+        Field::Name => draft.errors.name = text,
+        _ => {}
+      }
+    });
+  }
+
+  fn start(&self, cx: &App) -> FocusHandle {
+    let draft = self.0.read(cx);
+    let field = if draft.errors.limit.is_some() {
+      &draft.limit
+    } else if draft.errors.minutes.is_some() {
+      &draft.minutes
+    } else if draft.errors.name.is_some() || draft.counts().is_none() {
+      &draft.name
+    } else {
+      &draft.limit
+    };
+    field.focus_handle(cx)
+  }
+}
+
+impl RuleFields {
+  /// A row of joined buttons, each of which changes the condition.
+  fn choices<const COUNT: usize>(
+    &self,
+    title: &'static str,
+    choices: [(&'static str, bool, (Kind, RuleMetric, Sensor)); COUNT],
+    draft: &Draft,
+    palette: &Palette,
+    cx: &Context<Mako>,
+  ) -> Div {
+    let is_locked = draft.is_locked;
+    let buttons = choices
+      .into_iter()
+      .enumerate()
+      .map(|(index, (label, is_chosen, choice))| {
+        let form = self.0.clone();
+        let id = SharedString::from(format!("{title}: {label}"));
+        segment(id, label, is_chosen, index + 1 == COUNT, palette)
+          .when(is_locked, |button| button.cursor_default().opacity(0.6))
+          .on_click(cx.listener(move |_, _, window, cx| {
+            let (kind, metric, sensor) = choice;
+            form.update(cx, |draft, cx| draft.choose(kind, metric, sensor, window, cx));
+            cx.notify();
+          }))
+          .test_support()
+      });
+    labelled(title, palette).child(
+      div().flex().child(
+        div()
+          .border_2()
+          .border_color(palette.line)
+          .flex()
+          .flex_wrap()
+          .children(buttons),
+      ),
+    )
+  }
+}
+
+impl Mako {
+  pub(super) fn add_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let opener = self.alerts.rules.add.clone();
+    self.open_rule_form(None, &opener, window, cx);
+  }
+
+  pub(super) fn edit_rule(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
+    let row = self.alerts.rules.rows.get(id);
+    if let Some(opener) = row.map(|row| row.main.clone()) {
+      self.open_rule_form(Some(id), &opener, window, cx);
+    }
+  }
+
+  fn open_rule_form(&mut self, id: Option<ItemId>, opener: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
+    let Some(watching) = self.alerts.watcher.shown().as_ref().map(|shown| shown.watching.clone()) else {
+      return;
+    };
+    let item = id.and_then(|id| watching.setup.rules.iter().find(|rule| rule.id() == id));
+    let base = item.map(|item| (item.id(), item.version()));
+    let unit = self.settings.temperature();
+    let draft = Draft::new(item, watching.clone(), unit, window, cx);
+    let fields = [draft.limit.clone(), draft.minutes.clone(), draft.name.clone()];
+    let draft = cx.new(|_| draft);
+    for (index, field) in fields.iter().enumerate() {
+      let draft = draft.clone();
+      // An error goes as soon as its field changes.
+      cx.subscribe(field, move |_, _, event: &InputEvent, cx| {
+        if matches!(event, InputEvent::Change) {
+          draft.update(cx, |draft, _| {
+            let errors = &mut draft.errors;
+            *[&mut errors.limit, &mut errors.minutes, &mut errors.name][index] = None;
+          });
+          cx.notify();
+        }
+      })
+      .detach();
+    }
+    let form = Form::new(Part::Rules, base, RuleFields(draft), opener, cx);
+    self.open_alert_form(form, window, cx);
+  }
+}
+
+fn labelled(label: &'static str, palette: &Palette) -> Div {
+  div()
+    .flex()
+    .flex_col()
+    .gap(px(6.0))
+    .min_w(px(0.0))
+    .child(div().text_color(palette.muted).child(label))
+}
+
+fn minutes_problem(problem: &Problem, text: &str) -> String {
+  match problem {
+    Problem::Missing => "Type how many minutes.".into(),
+    Problem::NotANumber => format!("“{}” is not a number.", text.trim()),
+    Problem::TooHigh {
+      ..
+    } => "The longest is 1,440 minutes, which is a day.".into(),
+    Problem::TooLow {
+      ..
+    } => "The shortest is 1 minute.".into(),
+    Problem::TooManyDecimals {
+      ..
+    } => "Only whole minutes work here.".into(),
+    problem => format!("This time does not work: {problem}."),
+  }
+}
+
+/// A number with commas between the thousands.
+fn number(number: f64) -> String {
+  if number.fract() == 0.0 && number >= 0.0 {
+    format::thousands(number as usize)
+  } else {
+    number.to_string()
+  }
+}
+
+fn number_field(
+  id: &'static str,
+  label: &'static str,
+  after: &'static str,
+  field: &Entity<InputState>,
+  draft: &Draft,
+  error: Option<&String>,
+  palette: &Palette,
+) -> Div {
+  labelled(label, palette)
+    .child(
+      div()
+        .flex()
+        .gap(px(10.0))
+        .items_center()
+        .child(text_box(id, field, label, error.is_some(), draft.is_locked, palette).w(px(120.0)))
+        .child(div().text_color(palette.muted).child(after)),
+    )
+    .children(error.map(|error| {
+      let id = SharedString::from(format!("{id}-error"));
+      said(id, error.clone(), palette.warn, Role::Alert)
+    }))
+}
+
+/// The name that a rule gets until the user types one.
+const fn own_name(kind: Kind, metric: RuleMetric, sensor: Sensor) -> &'static str {
+  match (kind, metric, sensor) {
+    (Kind::AppTrouble, ..) => "App trouble",
+    (Kind::Disk, ..) => "Disk nearly full",
+    (Kind::HostDown, ..) => "Host down",
+    (Kind::Metric, RuleMetric::Cpu, _) => "High CPU",
+    (Kind::Metric, RuleMetric::Download, _) => "High download",
+    (Kind::Metric, RuleMetric::Gpu, _) => "High GPU",
+    (Kind::Metric, RuleMetric::Load, _) => "High load",
+    (Kind::Metric, RuleMetric::Memory, _) => "High memory",
+    (Kind::Metric, RuleMetric::Upload, _) => "High upload",
+    (Kind::Temperature, _, Sensor::Cpu) => "High CPU temperature",
+    (Kind::Temperature, _, Sensor::Gpu) => "High GPU temperature",
+    (Kind::Update, ..) => "Updates",
+  }
+}
+
+fn text_box(
+  id: &'static str,
+  field: &Entity<InputState>,
+  label: &'static str,
+  is_wrong: bool,
+  is_locked: bool,
+  palette: &Palette,
+) -> impl IntoElement + Styled + use<> {
+  div()
+    .id(id)
+    .bg(palette.ground)
+    .border_2()
+    .border_color(if is_wrong { palette.warn } else { palette.line })
+    .child(
+      Input::new(field)
+        .appearance(false)
+        .aria_label(label)
+        .disabled(is_locked)
+        .h(px(40.0))
+        .text_size(px(19.0)),
+    )
+    .test_support()
+}

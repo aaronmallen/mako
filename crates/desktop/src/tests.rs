@@ -516,6 +516,7 @@ mod agent_updates;
 mod alert_forms;
 mod alert_hosts;
 mod alert_outside;
+mod alert_rule_form;
 mod alert_rules;
 mod alerts;
 mod app_counts;

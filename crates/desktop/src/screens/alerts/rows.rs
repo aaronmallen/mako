@@ -1,6 +1,10 @@
 //! Where the focus can be in a list whose items another Mako can remove at any time.
 
-use std::{cell::Cell, collections::HashMap, rc::Rc};
+use std::{
+  cell::{Cell, RefCell},
+  collections::HashMap,
+  rc::Rc,
+};
 
 use gpui_kit::{App, FocusHandle, Window};
 use mako_model::{Item, ItemId};
@@ -10,18 +14,21 @@ pub struct Rows {
   /// The items that went away since the report before, each with the one that comes after it.
   gone: Vec<(Row, Option<ItemId>)>,
   /// The row that the page scrolls to, until it did.
-  reveal: Option<(ItemId, Rc<Cell<bool>>)>,
+  reveal: RefCell<Option<(ItemId, Rc<Cell<bool>>)>>,
   rows: HashMap<ItemId, Row>,
   title: FocusHandle,
+  /// The item that was saved a moment ago, which gets the focus once it is on the list. The focus waits here meanwhile.
+  wanted: RefCell<Option<(ItemId, FocusHandle)>>,
 }
 
 impl Rows {
   pub fn new(cx: &App) -> Self {
     Self {
       gone: Vec::new(),
-      reveal: None,
+      reveal: RefCell::default(),
       rows: HashMap::new(),
       title: cx.focus_handle(),
+      wanted: RefCell::default(),
     }
   }
 
@@ -48,9 +55,9 @@ impl Rows {
   }
 
   /// Puts the focus on the row of an item, and scrolls the page to it.
-  pub fn focus(&mut self, id: ItemId, window: &mut Window, cx: &mut App) {
+  pub fn focus(&self, id: ItemId, window: &mut Window, cx: &mut App) {
     window.focus(self.get(id).map_or(&self.title, |row| &row.row), cx);
-    self.reveal = Some((id, Rc::new(Cell::new(true))));
+    self.reveal.replace(Some((id, Rc::new(Cell::new(true)))));
   }
 
   pub fn get(&self, id: ItemId) -> Option<&Row> {
@@ -62,8 +69,21 @@ impl Rows {
     row.is_some_and(|row| row.row.contains_focused(window, cx))
   }
 
-  /// Moves the focus on from an item that is gone.
+  /// Notes that this item was saved, while the focus is at what opened its form.
+  pub fn land(&self, id: ItemId, opener: &FocusHandle) {
+    self.wanted.replace(Some((id, opener.clone())));
+  }
+
+  /// Moves the focus on from an item that is gone, and to one that was saved.
   pub fn move_on(&self, window: &mut Window, cx: &mut App) {
+    let landed = self.wanted.borrow().clone().filter(|(id, _)| self.get(*id).is_some());
+    if let Some((id, opener)) = landed {
+      self.wanted.take();
+      // The user can have gone elsewhere before the list came.
+      if opener.is_focused(window) {
+        self.focus(id, window, cx);
+      }
+    }
     for (row, next) in &self.gone {
       if row.row.contains_focused(window, cx) || row.remove.is_focused(window) {
         let next = next.and_then(|next| self.get(next));
@@ -73,8 +93,12 @@ impl Rows {
   }
 
   /// Whether the page has yet to scroll to this row.
-  pub fn reveal(&self, id: ItemId) -> Option<&Rc<Cell<bool>>> {
-    self.reveal.as_ref().filter(|(at, _)| *at == id).map(|(_, hides)| hides)
+  pub fn reveal(&self, id: ItemId) -> Option<Rc<Cell<bool>>> {
+    let reveal = self.reveal.borrow();
+    reveal
+      .as_ref()
+      .filter(|(at, _)| *at == id)
+      .map(|(_, hides)| hides.clone())
   }
 
   pub const fn title(&self) -> &FocusHandle {
@@ -84,6 +108,8 @@ impl Rows {
 
 /// Where the focus can be in one row.
 pub struct Row {
+  /// The button that edits the item.
+  pub main: FocusHandle,
   pub remove: FocusHandle,
   pub row: FocusHandle,
 }
@@ -91,6 +117,7 @@ pub struct Row {
 impl Row {
   fn new(cx: &App) -> Self {
     Self {
+      main: cx.focus_handle().tab_index(0).tab_stop(true),
       remove: cx.focus_handle().tab_index(0).tab_stop(true),
       row: cx.focus_handle(),
     }

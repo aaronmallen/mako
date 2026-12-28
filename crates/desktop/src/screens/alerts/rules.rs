@@ -3,10 +3,13 @@
 use std::collections::HashSet;
 
 use gpui_kit::{
-  App, Context, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
-  TestSupportExt, Window, div, prelude::FluentBuilder, px, relative,
+  App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+  StatefulInteractiveElement, Styled, TestSupportExt, Window, base::A11yDisabledExt, div, prelude::FluentBuilder, px,
+  relative,
 };
-use mako_model::{Condition, Delivery, Edit, Item, ItemEdit, ItemId, Reported, Rule, RuleHosts, ShownHost, Watching};
+use mako_model::{
+  Condition, Delivery, Edit, Item, ItemEdit, ItemId, ListKind, Reported, Rule, RuleHosts, ShownHost, Watching,
+};
 use mako_monitor::{Shown, WatcherState};
 
 use super::{
@@ -34,6 +37,8 @@ enum Names {
 
 /// What this part holds between two frames.
 pub struct RulesPart {
+  /// The button that adds a rule.
+  pub(super) add: FocusHandle,
   /// The lists that the user opened.
   expanded: HashSet<(ItemId, Names)>,
   is_unfolded: bool,
@@ -43,6 +48,7 @@ pub struct RulesPart {
 impl RulesPart {
   pub fn new(cx: &App) -> Self {
     Self {
+      add: cx.focus_handle().tab_index(0).tab_stop(true),
       expanded: HashSet::new(),
       is_unfolded: false,
       rows: Rows::new(cx),
@@ -144,6 +150,9 @@ impl Mako {
     if shown.is_old {
       summary = format!("As of the last contact: {summary}");
     }
+    let can_change = *self.alerts.watcher.state() == WatcherState::Watching && watching.can_write;
+    let is_full = rules.len() >= ListKind::Rules.most();
+    let can_add = can_change && !is_full;
     let color = if silent == 0 { palette.muted } else { palette.warn };
     let header = panel_header(palette)
       .child(
@@ -160,7 +169,21 @@ impl Mako {
         summary,
         color,
         Role::Status,
-      )));
+      )))
+      .children(self.saved_badge(Part::Rules))
+      .when(!shown.is_old, |header| {
+        header.child(
+          button("rules-add", "Add a rule", palette)
+            .when(!can_add, |button| button.text_color(palette.muted))
+            .when(can_add, |button| {
+              button.on_click(cx.listener(|this, _, window, cx| this.add_rule(window, cx)))
+            })
+            .child("+ Add a rule")
+            .test_support()
+            .track_focus(&part.add)
+            .a11y_disabled(!can_add),
+        )
+      });
     let lead = if shown.is_old {
       Some("Mako cannot reach the watcher. These are the rules as Mako last knew them. Nothing can be changed now.")
     } else if !watching.can_write {
@@ -168,6 +191,8 @@ impl Mako {
         "The watcher cannot write its file, so no rule can be added, changed or removed now. The top of this page says \
          what to do.",
       )
+    } else if is_full {
+      Some("The watcher holds 100 rules, which is the most. Remove one to add another.")
     } else {
       None
     };
@@ -182,18 +207,18 @@ impl Mako {
     let open = open.and_then(Form::item);
     let mut form = self.render_form(Part::Rules, window, cx);
     let is_unfolded = part.is_unfolded
-      || rules
-        .iter()
-        .skip(FOLD)
-        .any(|rule| Some(rule.id()) == open || part.rows.has_focus(rule.id(), window, cx));
+      || rules.iter().skip(FOLD).any(|rule| {
+        Some(rule.id()) == open || part.rows.reveal(rule.id()).is_some() || part.rows.has_focus(rule.id(), window, cx)
+      });
     let count = if is_unfolded {
       rules.len()
     } else {
       FOLD.min(rules.len())
     };
-    // The rule can go while its form is open. The form then says so, and needs a place.
-    let is_lost = rules.iter().all(|rule| Some(rule.id()) != open);
-    let lost_form = is_lost.then(|| form.take()).flatten();
+    // Only the question of a removal stands at its rule, which can go while it stands.
+    let is_edit = self.alerts.form.as_ref().is_some_and(Form::is_edit);
+    let is_above = is_edit || rules.iter().all(|rule| Some(rule.id()) != open);
+    let above = is_above.then(|| form.take()).flatten();
     let rows: Vec<_> = rules
       .iter()
       .zip(notes)
@@ -226,7 +251,7 @@ impl Mako {
     panel(palette)
       .child(header)
       .children(lead)
-      .children(lost_form.map(|form| div().px(px(20.0)).py(px(14.0)).child(form)))
+      .children(above.map(|form| div().px(px(20.0)).py(px(14.0)).child(form)))
       .children(rows)
       .children(more)
   }
@@ -400,6 +425,14 @@ impl Mako {
         .test_support()
         .when_some(focus, |button, focus| button.track_focus(&focus.remove))
     });
+    let edit = can_change.then(|| {
+      let label = format!("Edit the rule {}", rule.name());
+      button(SharedString::from(format!("rule-edit-{number}")), label, palette)
+        .on_click(cx.listener(move |this, _, window, cx| this.edit_rule(id, window, cx)))
+        .child("Edit")
+        .test_support()
+        .when_some(focus, |button, focus| button.track_focus(&focus.main))
+    });
     let has_buttons = !shown.is_old && !is_open && (to_alerts.is_some() || remove.is_some());
     let buttons = has_buttons.then(|| {
       div()
@@ -407,6 +440,7 @@ impl Mako {
         .flex_wrap()
         .gap(px(8.0))
         .pt(px(4.0))
+        .children(edit)
         .children(to_alerts)
         .children(remove)
     });
@@ -420,7 +454,7 @@ impl Mako {
           .rules
           .rows
           .reveal(id)
-          .map(|hides| self.scroll_into_view(hides)),
+          .map(|hides| self.scroll_into_view(&hides)),
       )
       .when_some(focus, |row, focus| row.track_focus(&focus.row))
       .when(shown.is_old, |row| row.opacity(0.6))

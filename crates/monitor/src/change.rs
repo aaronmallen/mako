@@ -359,7 +359,7 @@ async fn why_not(watcher: &Mutex<Watcher>) -> WatcherState {
 mod tests {
   use std::sync::atomic::{AtomicUsize, Ordering};
 
-  use mako_model::{Destination, ItemEdit, Secret, Service};
+  use mako_model::{Condition, Destination, ItemEdit, Rule, RuleHosts, RuleMetric, Secret, Sensor, Service};
   use mako_updater::Updater;
   use mako_watcher::{Running, StateFile};
   use tokio::{
@@ -516,6 +516,47 @@ mod tests {
         next(&mut lab.change(remove)).await,
         Some(ChangeNews::Refused(EditRefusal::Moved(None)))
       );
+      lab.running.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_saves_one_rule_of_each_condition() {
+      let lab = Lab::start().await;
+      let conditions = [
+        Condition::AppTrouble,
+        Condition::Disk {
+          limit: 90.0,
+        },
+        Condition::HostDown {
+          minutes: 5,
+        },
+        Condition::Metric {
+          limit: 8.5,
+          metric: RuleMetric::Load,
+          minutes: 5,
+        },
+        Condition::Temperature {
+          // 184 °F, which has decimals in °C.
+          limit: 84.444,
+          minutes: 1440,
+          sensor: Sensor::Gpu,
+        },
+        Condition::Update,
+      ];
+      let rule = |name: &str, condition| {
+        let rule = Rule::new(name, condition, RuleHosts::Every, Vec::new(), None);
+        Instruction::Edit(Edit::Rule(ItemEdit::Add(rule)))
+      };
+      for (number, condition) in conditions.into_iter().enumerate() {
+        let news = next(&mut lab.change(rule(&format!("Rule {number}"), condition))).await;
+        assert!(matches!(news, Some(ChangeNews::Saved(_))), "{news:?}");
+      }
+      let watcher = lab.watcher.lock().unwrap().clone();
+      let rules = &watcher.shown().as_ref().unwrap().watching.setup.rules;
+      let there: Vec<_> = rules.iter().map(|rule| rule.value().condition()).collect();
+      assert_eq!(there, conditions);
+      let news = next(&mut lab.change(rule("RULE 1", Condition::Update))).await;
+      assert!(matches!(news, Some(ChangeNews::Refused(_))), "{news:?}");
       lab.running.stop().await;
     }
 
