@@ -4,12 +4,14 @@ mod folder;
 mod log;
 mod name;
 pub mod notes;
+mod page;
 mod problem;
 mod record;
 
-pub use folder::{Folder, Spot};
+pub use folder::{Folder, Spot, Stamp};
 pub use log::Id;
 pub use name::folder_name;
 pub use notes::{Notes, Saved};
+pub use page::{Change, Item, ItemKind, Noted, Page, Place};
 pub use problem::Problem;
 pub use record::{Answer, Record};

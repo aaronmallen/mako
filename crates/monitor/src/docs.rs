@@ -11,7 +11,7 @@ use std::{
 };
 
 use mako_config::{Host, Settings, SourceType};
-use mako_docs::{Folder, Id, Notes, Problem, Record, Saved, Spot, notes};
+use mako_docs::{Change, Folder, Id, Noted, Notes, Page, Problem, Record, Saved, Spot, Stamp, notes};
 use mako_model::{Entry, Look};
 use mako_store::Store;
 use tokio::sync::mpsc::UnboundedSender;
@@ -81,6 +81,20 @@ impl Keeper {
     lock(&self.docs).clone()
   }
 
+  /// Reads the log of a host, unless it is as it was at `seen`.
+  pub fn log(&self, host: &str, seen: Option<Stamp>) -> Result<Option<(Stamp, Page)>, Problem> {
+    self.files.read(
+      host,
+      |folder, record| folder.log(record, seen),
+      || Ok(Some(Default::default())),
+    )
+  }
+
+  /// Puts the words of the user in the log of a host, unless somebody changed the same words meanwhile.
+  pub fn note(&self, host: &str, change: &Change) -> Result<Noted, Problem> {
+    self.write(host, |place, _| place.folder.change_log(place.record, change))
+  }
+
   /// Notes the newest entry in the log of an agent, and how to ask for the entries after one.
   pub fn follow_agent(&self, host: &str, newest: String, ask: Ask) {
     let _ = self.orders.send(Order::Newest {
@@ -97,27 +111,21 @@ impl Keeper {
 
   /// Reads the notes of a host. This waits for the disk or the share.
   pub fn notes(&self, host: &str) -> Result<Notes, Problem> {
-    self.files.with(host, false, |place| match place.spot.clone() {
-      Ok(Spot::Ready(folder)) => notes::read(&folder),
-      Ok(Spot::Nothing) => Ok(Notes::default()),
-      Ok(Spot::Question(_)) => Err(Problem::Unanswered),
-      // A folder that cannot take its new name can still be read.
-      Err(problem) if place.record.folder().is_some() => {
-        notes::read(&place.folder.path(place.record)).map_err(|_| problem)
-      }
-      Err(problem) => Err(problem),
-    })
+    let read = |folder: &Folder, record: &Record| notes::read(&folder.path(record));
+    self.files.read(host, read, || Ok(Notes::default()))
   }
 
   /// Saves the notes of a host, unless they changed since `before`. This makes the first file of a host that Mako never
   /// reached.
   pub fn save_notes(&self, host: &str, before: &Notes, text: &str) -> Result<Saved, Problem> {
-    self.write(host, |folder| notes::save(folder, before, text))
+    self.write(host, |_, folder| notes::save(folder, before, text))
   }
 
   /// Keeps a text that the user did not choose in a file beside the one with this name.
   pub fn set_aside(&self, host: &str, name: &str, text: &str) -> Result<String, Problem> {
-    self.write(host, |folder| notes::set_aside(folder, name, text, mako_model::now()))
+    self.write(host, |_, folder| {
+      notes::set_aside(folder, name, text, mako_model::now())
+    })
   }
 
   /// Writes entries that came from the log of an agent.
@@ -134,11 +142,11 @@ impl Keeper {
   }
 
   /// Writes something of the user in the folder of a host.
-  fn write<T>(&self, host: &str, write: impl FnOnce(&Path) -> Result<T, Problem>) -> Result<T, Problem> {
+  fn write<T>(&self, host: &str, write: impl FnOnce(&Place, &Path) -> Result<T, Problem>) -> Result<T, Problem> {
     let result = self.files.with(host, true, |place| {
       let folder = place.ready()?;
       place.folder.check(place.record)?;
-      write(&folder)
+      write(place, &folder)
     });
     // The other files of a new folder follow, and the screens learn where it is.
     let _ = self.orders.send(Order::Host(host.into()));
@@ -164,6 +172,23 @@ struct Files {
 }
 
 impl Files {
+  /// Reads something of a host, or takes what stands for no docs.
+  fn read<T>(
+    &self,
+    name: &str,
+    read: impl FnOnce(&Folder, &Record) -> Result<T, Problem>,
+    none: impl FnOnce() -> Result<T, Problem>,
+  ) -> Result<T, Problem> {
+    self.with(name, false, |place| match place.spot.clone() {
+      Ok(Spot::Ready(_)) => read(place.folder, place.record),
+      Ok(Spot::Nothing) => none(),
+      Ok(Spot::Question(_)) => Err(Problem::Unanswered),
+      // A folder that cannot take its new name can still be read.
+      Err(problem) if place.record.folder().is_some() => read(place.folder, place.record).map_err(|_| problem),
+      Err(problem) => Err(problem),
+    })
+  }
+
   /// Does something with the docs of a host, after what waits for its folder. `makes` tells whether to make a folder.
   fn with<T>(&self, name: &str, makes: bool, act: impl FnOnce(&mut Place) -> Result<T, Problem>) -> Result<T, Problem> {
     let _turn = lock(&self.turn);

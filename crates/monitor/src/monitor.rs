@@ -8,7 +8,7 @@ use std::{
 };
 
 use mako_config::{File, Gem, Host, KeyError, Keyring, LeftReason, Panel, Settings, SourceType, SystemKeyring};
-use mako_docs::{Answer, Notes, Problem, Record, Saved};
+use mako_docs::{Answer, Noted, Notes, Page, Problem, Record, Saved, Stamp};
 use mako_model::{ApprovalId, Averager, Cause, Key, KnownAgent, Look, Reading};
 use mako_sources::{Approval as Heard, AskKey, Event, KeyMissing, Looks, Source, Stop};
 use mako_store::{Change, Store};
@@ -207,6 +207,16 @@ impl Monitor {
   /// Keeps a text that the user did not choose in a file beside `file`, and returns the name of the new one.
   pub fn keep_aside(&self, host: &str, file: &str, text: &str) -> Result<String, Problem> {
     self.keeper.set_aside(host, file, text)
+  }
+
+  /// Reads the change log of a host, unless it is as it was at `seen`. Call it as `notes` is called.
+  pub fn log(&self, host: &str, seen: Option<Stamp>) -> Result<Option<(Stamp, Page)>, Problem> {
+    self.keeper.log(host, seen)
+  }
+
+  /// Writes, changes or deletes an entry or a comment of the user in the change log of a host.
+  pub fn note(&self, host: &str, change: &mako_docs::Change) -> Result<Noted, Problem> {
+    self.keeper.note(host, change)
   }
 
   /// Reads the notes of a host from the docs folder. A share can hold this up, so call it away from the screen. While
@@ -1837,6 +1847,15 @@ pub mod tests {
           panic!("they changed");
         };
         lab.wait_for("pi", "Mako could not read this yet.");
+        let change = mako_docs::Change {
+          before: None,
+          place: mako_docs::Place::Yours {
+            day: "2026-12-27".parse().unwrap(),
+            id: String::new(),
+          },
+          text: Some("Bought it".into()),
+        };
+        assert!(matches!(lab.monitor.note("pi", &change), Ok(Noted::Done(_))));
         // Somebody else writes them, and the host gets another name.
         let path = |host: &str| lab.docs.path().join(host).join("notes.md");
         std::fs::write(path("pi"), "Theirs\n").unwrap();
@@ -1846,6 +1865,9 @@ pub mod tests {
         };
         assert_eq!(theirs.text(), "Theirs\n");
         assert_eq!(lab.monitor.notes("berry"), Ok(theirs.clone()));
+        let (stamp, page) = lab.monitor.log("berry", None).unwrap().unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(lab.monitor.log("berry", Some(stamp)), Ok(None));
         let aside = lab.monitor.keep_aside("berry", "notes.md", &theirs.text()).unwrap();
         assert!(matches!(
           lab.monitor.save_notes("berry", &theirs, "Mine too\n"),

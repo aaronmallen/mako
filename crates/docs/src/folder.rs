@@ -3,19 +3,19 @@ use std::{
   fs,
   io::ErrorKind,
   path::{Path, PathBuf},
-  time::UNIX_EPOCH,
+  time::{SystemTime, UNIX_EPOCH},
 };
 
 use chrono::DateTime;
 use mako_model::{Entry, Inventory};
 
 use crate::{
-  Answer, Problem, Record,
+  Answer, Change, Noted, Page, Problem, Record,
   facts::{self, Facts},
   file::{self, Lock},
   log::{self, Log},
   name::folder_name,
-  notes,
+  notes, page,
   record::Retired,
 };
 
@@ -37,6 +37,19 @@ impl Folder {
     Ok(Self {
       root: root.into(),
     })
+  }
+
+  /// Puts the words of a person in the log of a host, unless somebody changed the same words meanwhile.
+  pub fn change_log(&self, record: &Record, change: &Change) -> Result<Noted, Problem> {
+    let folder = self.path(record);
+    let lock = Lock::take(&folder)?;
+    let old = file::read(&folder, log::NAME)?;
+    let text = old.clone().unwrap_or_else(|| log::empty(&record.name));
+    let (new, noted) = page::change(&text, change)?;
+    if new != text {
+      lock.write(log::NAME, &new)?;
+    }
+    Ok(noted)
   }
 
   /// Refuses to write among files that a newer Mako wrote.
@@ -126,6 +139,25 @@ impl Folder {
     host.clone_into(&mut record.name);
     record.written.clear();
     Ok(Spot::Ready(self.path(record)))
+  }
+
+  /// Reads the log of a host, unless it is as it was at `seen`.
+  pub fn log(&self, record: &Record, seen: Option<Stamp>) -> Result<Option<(Stamp, Page)>, Problem> {
+    let folder = self.path(record);
+    // Before the read, so that a change during it counts as new the next time.
+    let stamp = match fs::metadata(folder.join(log::NAME)) {
+      Err(error) if error.kind() == ErrorKind::NotFound => Stamp::default(),
+      data => {
+        let data = data?;
+        Stamp(data.len(), data.modified().ok())
+      }
+    };
+    if seen == Some(stamp) {
+      return Ok(None);
+    }
+    let text = file::read(&folder, log::NAME)?;
+    let page = text.map_or_else(|| Ok(Page::default()), |text| Page::parse(&text))?;
+    Ok(Some((stamp, page)))
   }
 
   /// The number of the newest entry of each series that the log of a host has had.
@@ -342,6 +374,10 @@ pub enum Spot {
   Question(String),
   Ready(PathBuf),
 }
+
+/// How a file was when Mako read it: its size and the time of its last change.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Stamp(u64, Option<SystemTime>);
 
 /// Whether a name is what Syncthing, Dropbox, Nextcloud, iCloud and others give a second copy.
 fn is_copy(name: &str) -> bool {
@@ -759,6 +795,7 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+      use crate::{Item, ItemKind, Place};
 
       const HOUR: i64 = 3_600_000;
 
@@ -796,6 +833,46 @@ mod tests {
           }
         }
         assert_eq!(names(&shared.path().join("pi")), ["facts.md", "log.md"]);
+      }
+
+      #[test]
+      fn it_keeps_what_a_person_writes_at_the_same_moment() {
+        let shared = tempfile::tempdir().unwrap();
+        let mut mako = Mako::new(shared.path());
+        mako.sync("pi", "6.1", 1, true).unwrap();
+        let record = mako.record("pi").clone();
+        let folder = Folder::open(shared.path()).unwrap();
+        std::thread::scope(|scope| {
+          let mut found = record.clone();
+          let folder = &folder;
+          scope.spawn(move || {
+            for number in 1..=20 {
+              folder
+                .write_log(&mut found, &[change(format!("a1-{number}"), number)])
+                .unwrap();
+            }
+          });
+          for number in 1..=20 {
+            let change = Change {
+              before: None,
+              place: Place::Yours {
+                day: "1970-01-01".parse().unwrap(),
+                id: String::new(),
+              },
+              text: Some(format!("Mine {number}")),
+            };
+            assert!(matches!(folder.change_log(&record, &change), Ok(Noted::Done(_))));
+          }
+        });
+        let (stamp, page) = folder.log(&record, None).unwrap().unwrap();
+        assert_eq!(page.items.len(), 40);
+        assert_eq!(folder.log(&record, Some(stamp)), Ok(None));
+        let path = shared.path().join("pi/log.md");
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, text.replace("Mine 7\n", "Theirs\n")).unwrap();
+        let (_, page) = folder.log(&record, Some(stamp)).unwrap().unwrap();
+        let is_theirs = |item: &Item| matches!(&item.kind, ItemKind::Yours { text, .. } if text == "Theirs");
+        assert!(page.items.iter().any(is_theirs));
       }
 
       #[test]

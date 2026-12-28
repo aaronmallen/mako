@@ -15,14 +15,18 @@ use mako_model::{Entry, EntryKind, Line};
 use crate::Problem;
 
 pub const NAME: &str = "log.md";
-const COMMENT: &str = "<!-- mako ";
+pub const COMMENT: &str = "<!-- mako ";
 /// The longest time between two looks that is still an hour, since a look can start late.
 const HOUR_MS: i64 = 65 * 60 * 1000;
 /// How the heading of a mark about parts ends.
-const KNOWN: &str = " known from here";
+pub const KNOWN: &str = " known from here";
 /// The longest time between two looks that needs no reason.
 const SHORT_MS: i64 = 90 * 60 * 1000;
-const TITLE: &str = "# Change log of ";
+pub const OFF: &str = "Docs were turned off";
+pub const STARTED: &str = "The log starts here";
+/// The only words above the first day.
+pub const TIMES: &str = "All times are in UTC.";
+pub const TITLE: &str = "# Change log of ";
 const VERSION: u32 = 1;
 
 /// The name of an entry that a look gave: a series and a number.
@@ -434,7 +438,7 @@ impl Out {
 
 /// A log with nothing in it.
 pub fn empty(host: &str) -> String {
-  format!("{TITLE}{host}\n\n<!-- mako log {VERSION} -->\n\nAll times are in UTC.\n")
+  format!("{TITLE}{host}\n\n<!-- mako log {VERSION} -->\n\n{TIMES}\n")
 }
 
 /// The file with another name of the host at its top, unless a person changed that line.
@@ -453,24 +457,18 @@ fn change(line: &Line) -> String {
   format!("`{}` {}", line.sign(), line.text().replace(char::is_control, " "))
 }
 
-fn day(at: i64) -> NaiveDate {
+pub fn day(at: i64) -> NaiveDate {
   time(at).date_naive()
 }
 
 /// The comment that names an entry.
 fn found(line: &str) -> Option<Found<'_>> {
-  let mut words = line
-    .trim()
-    .strip_prefix(COMMENT)?
-    .strip_suffix("-->")?
-    .split_whitespace();
-  let id = Id::parse(words.next()?)?;
-  let mut time = || Some(DateTime::parse_from_rfc3339(words.next()?).ok()?.timestamp_millis());
+  let (id, from, to) = marked_entry(line.trim(), COMMENT)?;
   Some(Found {
-    from: time()?,
-    id,
+    from,
+    id: Id::parse(id)?,
     text: "",
-    to: time()?,
+    to,
   })
 }
 
@@ -489,8 +487,8 @@ fn heading(entry: &Entry, is_agent: bool) -> String {
       to.format("%Y-%m-%d %H:%M")
     ),
     EntryKind::Known(parts) => format!("{} are{KNOWN}", list(parts)),
-    EntryKind::Off => "Docs were turned off".into(),
-    EntryKind::Started => "The log starts here".into(),
+    EntryKind::Off => OFF.into(),
+    EntryKind::Started => STARTED.into(),
   }
 }
 
@@ -513,6 +511,15 @@ fn mark(line: &str) -> Option<(&str, u64)> {
   Some((words.next()?, words.next()?.parse().ok()?))
 }
 
+/// The name of an entry and its two times, in a mark that starts with these words.
+pub fn marked_entry<'a>(line: &'a str, start: &str) -> Option<(&'a str, i64, i64)> {
+  let mut words = line.strip_prefix(start)?.strip_suffix("-->")?.split_whitespace();
+  let id = words.next()?;
+  Id::parse(id)?;
+  let mut time = || Some(DateTime::parse_from_rfc3339(words.next()?).ok()?.timestamp_millis());
+  Some((id, time()?, time()?))
+}
+
 fn marked(series: &str, number: u64) -> String {
   format!("<!-- mako has {series} {number} -->")
 }
@@ -525,18 +532,22 @@ fn sorted(mut entries: Vec<(Key, String)>) -> Vec<(Key, String)> {
   entries
 }
 
+/// A time in a mark.
+pub fn stamp(at: i64) -> String {
+  time(at).format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
 /// An entry as the file has it, with an empty line at its end.
 fn text(entry: &Entry, id: Id) -> String {
   let is_agent = id.series.starts_with('a');
   let (from, to) = (time(entry.from()), time(entry.to()));
-  let stamp = |time: DateTime<Utc>| time.format("%Y-%m-%dT%H:%M:%SZ").to_string();
   let mut text = format!(
     "### {}\n\n{COMMENT}{}-{} {} {} -->\n\n",
     heading(entry, is_agent),
     id.series,
     id.number,
-    stamp(from),
-    stamp(to)
+    stamp(entry.from()),
+    stamp(entry.to())
   );
   let paragraph = match entry.kind() {
     EntryKind::Changes if entry.to() - entry.from() <= SHORT_MS => String::new(),
@@ -596,7 +607,7 @@ fn time(at: i64) -> DateTime<Utc> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
   use mako_model::Sign;
 
   use super::*;
@@ -636,7 +647,7 @@ mod tests {
   }
 
   /// The log on the page about the docs folder.
-  fn sample() -> &'static str {
+  pub fn sample() -> &'static str {
     let page = include_str!("../../../docs/docs-folder.md");
     let start = page.find("### `media-box/log.md`").unwrap();
     let sample = page[start..].split("```").nth(1).unwrap();
