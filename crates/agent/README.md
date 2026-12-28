@@ -13,6 +13,8 @@ can fill the gap for the time it was closed. It also works on Windows, which Mak
 - **Reads the host** through `mako-collector`: every second while a Mako is connected, and every ten seconds while none
   is. A watcher can ask for a reading every ten seconds, and then costs the host no more than nobody.
 - **Keeps seven days of readings** in `history.jsonl`, one for each ten seconds.
+- **Looks at what the host is** each hour: its hardware, software, containers and open ports. It keeps every change for
+  good.
 - **Serves them** over a WebSocket with TLS on port 7332. It asks for no token, so anyone who can reach the port can see
   the stats. The [main README] says how to limit that.
 - **Installs a signed release when told to**, by Mako or by `mako-agent update`. `--no-update` refuses the order from
@@ -27,8 +29,16 @@ default is `mako-agent` in the user's folder for state, and `--state` or `MAKO_A
 | ---------------- | ------------------------------------------------------------ |
 | `agent.lock`     | Nothing. The agent that runs has it locked                   |
 | `approvals.json` | The approved Makos: the ID, key, name and time of each       |
+| `changes.jsonl`  | Every change on this host since the first look               |
+| `changes.lock`   | Nothing. The agent that writes the change log has it locked  |
 | `history.jsonl`  | The last seven days of readings                              |
 | `identity.json`  | The certificate and its key, and the secret for Mako 26.12.1 |
+| `inventory.json` | The last look at this host, to compare the next one with     |
+
+`changes.jsonl` only grows, with one entry a line, and only its owner can read it. Each entry has a name that stays the
+same: one for the folder, which starts with `a`, and a number. The agent writes `inventory.json` first, with the new
+entries in it, so a stop in between loses none. A look that finds nothing new changes no file but the time of
+`inventory.json`.
 
 The agent offers approval only when all of this is true. In every other case it sends stats, and its log says once why
 it offers none.
@@ -103,10 +113,12 @@ since the agent could then not read its own file.
 | File             | Holds                                                      |
 | ---------------- | ---------------------------------------------------------- |
 | `approvals.rs`   | The list of approved Makos                                 |
+| `change_log.rs`  | The last look and every change, in their two files         |
 | `commands.rs`    | What the commands for approval do and say                  |
 | `control.rs`     | The way from a command on this host to the agent           |
 | `folder.rs`      | The lock on the state folder, and who else may use it      |
 | `identity.rs`    | The certificate, and the secret that Mako 26.12.1 asks for |
+| `looks.rs`       | The thread that looks at the host each hour                |
 | `main.rs`        | The command line                                           |
 | `rights.rs`      | Who may use a file, on Unix and on Windows                 |
 | `sampler.rs`     | The thread that reads the host                             |

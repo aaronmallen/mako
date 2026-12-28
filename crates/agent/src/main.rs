@@ -1,9 +1,13 @@
 mod approvals;
+#[cfg_attr(not(test), expect(dead_code, reason = "no message sends the log yet"))]
+mod change_log;
 mod commands;
 mod control;
 mod error;
 mod folder;
 mod identity;
+#[expect(dead_code, reason = "no message sends the last look yet")]
+mod looks;
 mod requests;
 mod rights;
 mod ring_buffer;
@@ -78,7 +82,7 @@ Options:
 struct Cli {
   #[command(subcommand)]
   command: Option<Command>,
-  /// The folder that holds the certificate and the last seven days of readings
+  /// The folder that holds the certificate, the last seven days of readings and the change log
   #[arg(env = "MAKO_AGENT_STATE", global = true, long, value_name = "FOLDER")]
   state: Option<PathBuf>,
 }
@@ -203,6 +207,7 @@ async fn run(cli: Cli) -> Result<End, Error> {
         tokio::spawn(control.serve(requests.clone()));
       }
       let samples = sampler::start(&folder)?;
+      let _looks = looks::start(&folder);
       let updater = (!no_update).then(Updater::agent);
       let orders = Orders::new(match &updater {
         None => UpdateOrders::Off,

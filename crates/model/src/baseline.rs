@@ -77,6 +77,11 @@ impl Baseline {
     (next, found.entries())
   }
 
+  /// Whether another look that finds the same would change nothing but the time.
+  pub const fn is_settled(&self) -> bool {
+    self.has_started && self.waiting.is_empty()
+  }
+
   /// Takes a port as open once two looks in a row saw it, and as closed once two in a row did not.
   fn compare_ports(&mut self, found: &mut Found, ports: Option<Vec<Port>>) {
     let Some(ports) = ports else {

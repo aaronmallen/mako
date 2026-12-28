@@ -1,0 +1,203 @@
+//! Looks at what this host is each hour, whether or not a Mako is connected.
+
+use std::{
+  path::{Path, PathBuf},
+  sync::Arc,
+  time::{Duration, Instant},
+};
+
+use mako_collector::inventory;
+use mako_model::{Inventory, Look};
+use tokio::sync::watch;
+
+use crate::change_log::ChangeLog;
+
+/// How long to wait after a look that failed or that could not be saved.
+const RETRY: Duration = Duration::from_secs(600);
+/// How often to check the clock. A timer stands still while a computer sleeps, so one for an hour would come late.
+const STEP: Duration = Duration::from_secs(5);
+
+/// What the looks found so far.
+#[derive(Clone, Debug, Default)]
+pub struct Latest {
+  /// Why the newest look failed, if it did.
+  pub failure: Option<String>,
+  pub look: Option<Arc<Look>>,
+}
+
+/// The looks of this agent, for as long as anyone holds this.
+#[derive(Clone, Debug)]
+pub struct Looks {
+  /// The folder with the change log.
+  pub folder: PathBuf,
+  pub latest: watch::Receiver<Latest>,
+}
+
+/// The thread that looks.
+struct Watcher {
+  folder: PathBuf,
+  latest: watch::Sender<Latest>,
+  log: Option<ChangeLog>,
+  not_before: Option<Instant>,
+}
+
+impl Watcher {
+  /// Looks if that is due. It opens the log again and again, since the agent before this one may still hold it.
+  fn step(&mut self, now: i64, read: &mut impl FnMut() -> Result<Inventory, String>) {
+    if self.not_before.is_some_and(|not_before| Instant::now() < not_before) {
+      return;
+    }
+    let log = match &mut self.log {
+      Some(log) => log,
+      log => match ChangeLog::open(&self.folder) {
+        Ok(opened) => {
+          let look = opened.look().cloned().map(Arc::new);
+          self.latest.send_modify(|latest| latest.look = look);
+          log.insert(opened)
+        }
+        Err(error) => {
+          self.fail(format!("cannot open the change log: {error}"));
+          return;
+        }
+      },
+    };
+    if !log.is_due(now) {
+      return;
+    }
+    let result = read().and_then(|inventory| {
+      let saved = log.push(mako_model::now().max(now), inventory);
+      saved.map_err(|error| format!("cannot save the change log: {error}"))
+    });
+    match result {
+      Ok(()) => {
+        let look = log.look().cloned().map(Arc::new);
+        self.latest.send_replace(Latest {
+          failure: None,
+          look,
+        });
+      }
+      Err(reason) => {
+        self.not_before = Some(Instant::now() + RETRY);
+        self.fail(reason);
+      }
+    }
+  }
+
+  /// Says so once, and not again with each try.
+  fn fail(&self, reason: String) {
+    self.latest.send_if_modified(|latest| {
+      let is_new = latest.failure.as_ref() != Some(&reason);
+      if is_new {
+        eprintln!("mako-agent: the look at this host failed: {reason}");
+        latest.failure = Some(reason);
+      }
+      is_new
+    });
+  }
+}
+
+/// Looks at this host from now on, in a thread of its own, and keeps what changed in this folder.
+pub fn start(folder: &Path) -> Looks {
+  start_with(folder, || inventory::read().map_err(|error| error.to_string()))
+}
+
+pub fn start_with(folder: &Path, mut read: impl FnMut() -> Result<Inventory, String> + Send + 'static) -> Looks {
+  let (sender, latest) = watch::channel(Latest::default());
+  let mut watcher = Watcher {
+    folder: folder.into(),
+    latest: sender,
+    log: None,
+    not_before: None,
+  };
+  std::thread::spawn(move || {
+    while !watcher.latest.is_closed() {
+      watcher.step(mako_model::now(), &mut read);
+      std::thread::sleep(STEP);
+    }
+  });
+  Looks {
+    folder: folder.into(),
+    latest,
+  }
+}
+
+/// Forgets the last look, for an agent that takes none. It tries until that works, or a later agent would tell what
+/// changed meanwhile.
+pub fn turn_off(folder: &Path) {
+  let folder = folder.to_owned();
+  let mut told = false;
+  std::thread::spawn(move || {
+    while let Err(error) = ChangeLog::turn_off(&folder) {
+      if !std::mem::replace(&mut told, true) {
+        eprintln!("mako-agent: cannot forget the last look, and will try again: {error}");
+      }
+      std::thread::sleep(STEP);
+    }
+  });
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod step {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    const HOUR: i64 = 3_600_000;
+
+    #[test]
+    fn it_looks_when_due_and_not_after_a_restart() {
+      let folder = tempfile::tempdir().unwrap();
+      let mut looks = 0;
+      let mut read = || {
+        looks += 1;
+        Ok(Inventory::default())
+      };
+      let start = mako_model::now();
+      let watcher = || {
+        let (latest, receiver) = watch::channel(Latest::default());
+        let watcher = Watcher {
+          folder: folder.path().into(),
+          latest,
+          log: None,
+          not_before: None,
+        };
+        (watcher, receiver)
+      };
+      let (mut first, _receiver) = watcher();
+      first.step(start, &mut read);
+      first.step(start + HOUR / 2, &mut read);
+      drop(first);
+      let (mut second, receiver) = watcher();
+      second.step(start + HOUR / 2, &mut read);
+      assert!(receiver.borrow().look.is_some());
+      // The computer slept, and wakes hours later.
+      second.step(start + 9 * HOUR, &mut read);
+      second.step(start + 9 * HOUR + 1000, &mut read);
+      assert_eq!(looks, 2);
+    }
+
+    #[test]
+    fn it_waits_after_a_failure_and_keeps_the_last_look() {
+      let folder = tempfile::tempdir().unwrap();
+      let (latest, receiver) = watch::channel(Latest::default());
+      let mut watcher = Watcher {
+        folder: folder.path().into(),
+        latest,
+        log: None,
+        not_before: None,
+      };
+      let start = mako_model::now();
+      watcher.step(start, &mut || Ok(Inventory::default()));
+      watcher.step(start + 2 * HOUR, &mut || Err("no".into()));
+      watcher.step(start + 2 * HOUR, &mut || panic!("it looked again at once"));
+      assert_eq!(receiver.borrow().failure.as_deref(), Some("no"));
+      assert!(receiver.borrow().look.is_some());
+      watcher.not_before = None;
+      watcher.step(start + 2 * HOUR, &mut || Ok(Inventory::default()));
+      assert_eq!(receiver.borrow().failure, None);
+    }
+  }
+}
