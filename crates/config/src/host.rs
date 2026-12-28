@@ -2,13 +2,10 @@ use std::fmt;
 
 use getset::{CopyGetters, Getters, WithSetters};
 use mako_model::{ItemId, KnownAgent, SourceType, Target};
-use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
+use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::{
-  DocsTab, Error, Panel,
-  watched::{self, Watched},
-};
+use crate::{DocsTab, Error, Panel};
 
 /// The color of a host's gem and of its lines.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -133,12 +130,6 @@ pub struct Host {
   pub(crate) shows_docs: bool,
   #[getset(get_copy = "pub")]
   source: SourceType,
-  /// What it is at each watcher that this Mako had.
-  #[serde(default, deserialize_with = "watched::read", skip_serializing_if = "Vec::is_empty")]
-  pub(crate) watched: Vec<Watched>,
-  /// Whether the user chose this host as the watcher. `Settings::watcher` says whether that counts.
-  #[serde(default, deserialize_with = "flag", skip_serializing_if = "std::ops::Not::not")]
-  pub(crate) watcher: bool,
 }
 
 impl Host {
@@ -162,8 +153,6 @@ impl Host {
       panels: None,
       shows_docs: false,
       source,
-      watched: Vec::new(),
-      watcher: false,
     };
     host.validate()?;
     Ok(host)
@@ -228,18 +217,6 @@ impl Host {
     self.color = Some(color);
     self
   }
-}
-
-/// Reads a flag, and takes anything else that somebody wrote there as off.
-fn flag<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-  #[derive(Deserialize)]
-  #[serde(untagged)]
-  enum Flag {
-    Is(bool),
-    Other(IgnoredAny),
-  }
-
-  Ok(matches!(Flag::deserialize(deserializer)?, Flag::Is(true)))
 }
 
 /// The ID of a host that has none in the file, made from its name by FNV-1a, which gives the same in every version.
