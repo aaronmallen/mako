@@ -8,8 +8,8 @@ use gpui_kit::{
 };
 use log::LevelFilter;
 use mako_config::{
-  Clock, DiskScale, History, InstallUpdates, Layout, Mode, NetworkScale, NetworkUnits, Redraw, Settings, Temperature,
-  Units,
+  Clock, DiskScale, GraphStyle, History, InstallUpdates, Layout, Mode, NetworkScale, NetworkUnits, Redraw, Settings,
+  Temperature, Units,
 };
 
 use crate::{
@@ -49,6 +49,15 @@ impl Mako {
           ("K", Temperature::Kelvin),
         ],
         Settings::with_temperature,
+        cx,
+      ),
+      self.option(
+        "Graph style",
+        "Smooth draws each line as it is. 16-bit draws it in hard pixel steps. Pointing at a graph shows its values in \
+         both",
+        settings.graph_style(),
+        &[("Smooth", GraphStyle::Smooth), ("16-bit", GraphStyle::SixteenBit)],
+        Settings::with_graph_style,
         cx,
       ),
       self.option(

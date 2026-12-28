@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ## [Unreleased]
 
+### Added
+
+- Options has "Graph style". Smooth draws each line as it is, and 16-bit draws it in hard pixel steps.
+
 ## [26.12.2] - 2026-12-27
 
 ### Added

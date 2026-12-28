@@ -1,6 +1,110 @@
 use std::{cell::Cell, rc::Rc};
 
-use gpui_kit::{Bounds, IntoElement, PathBuilder, Pixels, Rgba, Styled, canvas, fill, point, px, size};
+use gpui_kit::{
+  Bounds, ContentMask, IntoElement, PathBuilder, Pixels, Point, Rgba, Styled, Window, canvas, fill, point, px, size,
+};
+use mako_config::GraphStyle;
+
+/// The length of a dash of a 16-bit line, and of the space after it.
+const DASH: f32 = 6.0;
+/// The width of a 16-bit line.
+const PEN: f32 = 3.0;
+
+/// The look of a graph, apart from its lines.
+#[derive(Clone, Copy)]
+pub struct Frame {
+  pub grid: Rgba,
+  pub height: f32,
+  pub rows: usize,
+  /// How many heights a line can have in 16-bit.
+  pub steps: u8,
+  pub style: GraphStyle,
+}
+
+impl Frame {
+  fn draw_grid(self, bounds: Bounds<Pixels>, window: &mut Window) {
+    let row = (bounds.size.height - px(1.0)) / self.rows as f32;
+    for index in 0..self.rows {
+      let y = bounds.top() + (row * index as f32).round();
+      let mut x = bounds.left();
+      while x < bounds.right() {
+        let width = px(2.0).min(bounds.right() - x);
+        window.paint_quad(fill(Bounds::new(point(x, y), size(width, px(2.0))), self.grid));
+        x += px(8.0);
+      }
+    }
+    let bottom = point(bounds.left(), bounds.bottom() - px(1.0));
+    window.paint_quad(fill(Bounds::new(bottom, size(bounds.size.width, px(1.0))), self.grid));
+  }
+
+  fn draw_smooth(self, part: &[(f32, f32)], line: &Line, bounds: Bounds<Pixels>, window: &mut Window) {
+    let mut path = PathBuilder::stroke(px(2.0));
+    if line.dashed {
+      path = path.dash_array(&[px(6.0), px(4.0)]);
+    }
+    for (index, spot) in part.iter().enumerate() {
+      let spot = self.place(*spot, bounds);
+      if index == 0 {
+        path.move_to(spot);
+      } else {
+        path.line_to(spot);
+      }
+    }
+    if let Ok(path) = path.build() {
+      window.paint_path(path, line.color);
+    }
+  }
+
+  /// Draws a line of level and upright runs with a square pen, on whole pixels of the screen.
+  fn draw_steps(self, corners: &[(f32, f32)], line: &Line, bounds: Bounds<Pixels>, window: &mut Window) {
+    let scale = window.scale_factor();
+    let whole = |at: Pixels| px((f32::from(at) * scale).round() / scale);
+    let half = px(PEN / 2.0);
+    let mut stamp = |from: Point<Pixels>, to: Point<Pixels>| {
+      let (low, high) = (from.min(&to), from.max(&to));
+      let corner = point(whole(low.x - half), whole(low.y - half));
+      let run = size(high.x - low.x + px(PEN), high.y - low.y + px(PEN));
+      let run = size(whole(run.width), whole(run.height));
+      window.paint_quad(fill(Bounds::new(corner, run), line.color));
+    };
+    if let [only] = corners {
+      let spot = self.place(*only, bounds);
+      let inside = spot.y.clamp(bounds.top() + half, bounds.bottom() - half);
+      stamp(point(spot.x, inside), point(spot.x, inside));
+      return;
+    }
+    // How far the pen is into a dash and the space after it.
+    let mut walked = 0.0;
+    for pair in corners.windows(2) {
+      let (from, to) = (self.place(pair[0], bounds), self.place(pair[1], bounds));
+      let length = f32::from((to.x - from.x).abs() + (to.y - from.y).abs());
+      if !line.dashed {
+        stamp(from, to);
+        continue;
+      }
+      for (start, end) in dashes(walked, length) {
+        let along = |at: f32| from + (to - from) * (at / length);
+        stamp(along(start), along(end));
+      }
+      walked += length;
+    }
+  }
+
+  /// Where a point of a line is on the screen, by the middle of the line.
+  fn place(self, (x, y): (f32, f32), bounds: Bounds<Pixels>) -> Point<Pixels> {
+    let (y, edge) = match self.style {
+      GraphStyle::SixteenBit => {
+        let steps = f32::from(self.steps);
+        ((y * steps).round() / steps, PEN / 2.0)
+      }
+      GraphStyle::Smooth => (y, 1.0),
+    };
+    point(
+      bounds.left() + bounds.size.width * x,
+      bounds.bottom() - px(edge) - (bounds.size.height - px(PEN)) * y,
+    )
+  }
+}
 
 /// One line of a chart, as points between 0 and 1. Each part of the line stands on its own, with a gap between.
 #[derive(Clone)]
@@ -53,65 +157,23 @@ impl Line {
   }
 }
 
-/// Draws lines over a grid with this many rows, and records where it was drawn so a pointer can be matched to a time.
-pub fn chart(
-  lines: Vec<Line>,
-  rows: usize,
-  height: f32,
-  grid: Rgba,
-  area: Rc<Cell<Bounds<Pixels>>>,
-) -> impl IntoElement {
+/// Draws lines over a grid, and records where it was drawn so a pointer can be matched to a time.
+pub fn chart(lines: Vec<Line>, frame: Frame, area: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
   canvas(
     move |bounds, _, _| area.set(bounds),
     move |bounds, (), window, _| {
-      let row = (bounds.size.height - px(1.0)) / rows as f32;
-      for index in 0..=rows {
-        let y = bounds.top() + row * index as f32;
-        if index == rows {
-          window.paint_quad(fill(
-            Bounds::new(point(bounds.left(), y), size(bounds.size.width, px(1.0))),
-            grid,
-          ));
-          continue;
-        }
-        let mut x = bounds.left();
-        while x < bounds.right() {
-          let width = px(4.0).min(bounds.right() - x);
-          window.paint_quad(fill(Bounds::new(point(x, y), size(width, px(1.0))), grid));
-          x += px(10.0);
-        }
-      }
+      frame.draw_grid(bounds, window);
       window.with_content_mask(
-        Some(gpui_kit::ContentMask {
+        Some(ContentMask {
           bounds,
         }),
         |window| {
           for line in &lines {
             for part in &line.parts {
-              let place = |(x, y): (f32, f32)| {
-                point(
-                  bounds.left() + bounds.size.width * x,
-                  bounds.bottom() - px(1.0) - (bounds.size.height - px(3.0)) * y,
-                )
-              };
-              if let [only] = part[..] {
-                let dot = Bounds::centered_at(place(only), size(px(3.0), px(3.0)));
-                window.paint_quad(fill(dot, line.color));
-                continue;
-              }
-              let mut path = PathBuilder::stroke(px(2.0));
-              if line.dashed {
-                path = path.dash_array(&[px(6.0), px(4.0)]);
-              }
-              for (index, spot) in part.iter().enumerate() {
-                if index == 0 {
-                  path.move_to(place(*spot));
-                } else {
-                  path.line_to(place(*spot));
-                }
-              }
-              if let Ok(path) = path.build() {
-                window.paint_path(path, line.color);
+              match (&part[..], frame.style) {
+                ([only], _) => frame.draw_steps(&[*only], line, bounds, window),
+                (part, GraphStyle::SixteenBit) => frame.draw_steps(&stairs(part), line, bounds, window),
+                (part, GraphStyle::Smooth) => frame.draw_smooth(part, line, bounds, window),
               }
             }
           }
@@ -119,13 +181,47 @@ pub fn chart(
       );
     },
   )
-  .h(px(height))
+  .h(px(frame.height))
   .w_full()
+}
+
+/// The parts of a run that a dashed 16-bit line draws, when the line is already this long.
+fn dashes(walked: f32, length: f32) -> Vec<(f32, f32)> {
+  let mut parts = Vec::new();
+  let mut start = -(walked % (DASH * 2.0));
+  while start < length {
+    // The square pen adds half its width at both ends.
+    let (from, to) = (start.max(0.0), (start + DASH - PEN).min(length));
+    if from <= to {
+      parts.push((from, to));
+    }
+    start += DASH * 2.0;
+  }
+  parts
+}
+
+/// Holds each value until the next reading, then goes straight up or down to it.
+fn stairs(part: &[(f32, f32)]) -> Vec<(f32, f32)> {
+  let held = part.windows(2).flat_map(|pair| [pair[0], (pair[1].0, pair[0].1)]);
+  held.chain(part.last().copied()).collect()
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  mod dashes {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_goes_on_with_the_dash_where_the_last_run_ended() {
+      assert_eq!(dashes(0.0, 20.0), [(0.0, 3.0), (12.0, 15.0)]);
+      assert_eq!(dashes(8.0, 10.0), [(4.0, 7.0)]);
+      assert_eq!(dashes(14.0, 2.0), [(0.0, 1.0)]);
+    }
+  }
 
   mod line {
     use super::*;
@@ -147,6 +243,35 @@ mod tests {
         let line = Line::new(values.into_iter(), (0, 100), 100.0, 20, gpui_kit::rgb(0));
         assert_eq!(line.parts(), &[vec![(0.0, 0.5), (0.1, 1.0)], vec![(0.8, 1.0)]]);
       }
+    }
+  }
+
+  mod stairs {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_holds_a_value_until_the_next_reading() {
+      let part = [(0.0, 0.5), (0.25, 1.0), (0.5, 1.0), (1.0, 0.0)];
+      let corners = [
+        (0.0, 0.5),
+        (0.25, 0.5),
+        (0.25, 1.0),
+        (0.5, 1.0),
+        (0.5, 1.0),
+        (1.0, 1.0),
+        (1.0, 0.0),
+      ];
+      assert_eq!(stairs(&part), corners);
+    }
+
+    #[test]
+    fn it_keeps_a_gap_and_a_reading_that_stands_alone() {
+      let values = [(0, Some(50.0)), (10, Some(100.0)), (80, Some(25.0))];
+      let line = Line::new(values.into_iter(), (0, 100), 100.0, 20, gpui_kit::rgb(0));
+      let parts = line.parts().iter().map(|part| stairs(part)).collect::<Vec<_>>();
+      assert_eq!(parts, [vec![(0.0, 0.5), (0.1, 0.5), (0.1, 1.0)], vec![(0.8, 0.25)]]);
     }
   }
 }

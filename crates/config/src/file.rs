@@ -259,6 +259,20 @@ mod tests {
       }
 
       #[test]
+      fn it_draws_smooth_graphs_until_the_file_says_otherwise() {
+        let (_directory, file) = file("redraw = '5s' # slow\n");
+        let before = file.load().unwrap();
+        assert_eq!(before.graph_style(), crate::GraphStyle::Smooth);
+        let after = before.clone().with_graph_style(crate::GraphStyle::SixteenBit);
+        file.save(&before, &after).unwrap();
+        assert_eq!(
+          std::fs::read_to_string(file.path()).unwrap(),
+          "redraw = '5s' # slow\ngraph_style = \"16-bit\"\n"
+        );
+        assert_eq!(file.load().unwrap(), after);
+      }
+
+      #[test]
       fn it_edits_and_moves_hosts_and_keeps_their_comments() {
         let (_directory, file) = file(
           "[[hosts]]\nname = 'pi' # shelf\naddress = 'pi.lan'\nsource = 'ssh'\nextra = 1\n\n# big one\n\

@@ -23,13 +23,15 @@ use super::{
 };
 use crate::{
   app::Mako,
-  chart::{Line, chart},
+  chart::{Frame, Line, chart},
   format,
   icon::{self, gem, icon},
   widget::{arrows, bar, button, count, heading, meter, panel, panel_header, panel_title, segment, toggled},
 };
 
 const CHART_HEIGHT: f32 = 120.0;
+/// How many heights a line can have in 16-bit.
+const CHART_STEPS: u8 = 39;
 /// The top of the disk graph when its scale is fixed, in bytes a second.
 const DISK_TOP: f64 = 200e6;
 const LIVE_GAP: i64 = 15_000;
@@ -628,7 +630,14 @@ impl Mako {
   }
 
   fn live_chart(&self, lines: Vec<Line>) -> impl IntoElement + use<> {
-    chart(lines, 2, CHART_HEIGHT, self.palette.grid, Rc::default())
+    let frame = Frame {
+      grid: self.palette.grid,
+      height: CHART_HEIGHT,
+      rows: 2,
+      steps: CHART_STEPS,
+      style: self.settings.graph_style(),
+    };
+    chart(lines, frame, Rc::default())
   }
 
   fn live_line(&self, values: impl Iterator<Item = (i64, Option<f64>)>, top: f64, color: Rgba) -> Line {

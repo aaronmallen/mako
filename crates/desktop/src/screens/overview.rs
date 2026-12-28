@@ -18,7 +18,7 @@ use mako_sources::Stop;
 use super::{Screen, agent_update::is_refused};
 use crate::{
   app::Mako,
-  chart::{Line, chart},
+  chart::{Frame, Line, chart},
   format,
   icon::{self, Icon, gem, icon},
   palette::Palette,
@@ -28,6 +28,8 @@ use crate::{
 /// The space between graphs.
 const GAP: f32 = 24.0;
 const GRAPH_HEIGHT: f32 = 240.0;
+/// How many heights a line can have in 16-bit.
+const GRAPH_STEPS: u8 = 70;
 const LEGEND_SIZE: usize = 4;
 /// About 22 characters.
 const NAME_WIDTH: f32 = 168.0;
@@ -861,6 +863,13 @@ impl Mako {
       .map(|(color, values)| Line::new(values.into_iter(), span, top, overview.range.gap(), color))
       .collect();
     let area = overview.areas[metric as usize].clone();
+    let frame = Frame {
+      grid: palette.grid,
+      height: GRAPH_HEIGHT,
+      rows: 4,
+      steps: GRAPH_STEPS,
+      style: self.settings.graph_style(),
+    };
     let y_labels = (0..=4).rev().map(|step| match (metric, step) {
       (Metric::Load | Metric::Network, 0) => "0".to_owned(),
       (Metric::Load, _) => format!("{}", top / 4.0 * f64::from(step)),
@@ -912,7 +921,7 @@ impl Mako {
                 }
               }))
               .relative()
-              .child(chart(lines, 4, GRAPH_HEIGHT, palette.grid, area))
+              .child(chart(lines, frame, area))
               .children(overview.hover.map(|share| {
                 div()
                   .absolute()

@@ -485,6 +485,7 @@ fn hosts() -> Vec<HostState> {
 
 mod agent_updates;
 mod app_counts;
+mod graphs;
 
 mod mako {
   use mako_model::Metric::{self, Cpu, Disk, Gpu, Load, Memory, Network};

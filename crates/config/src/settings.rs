@@ -58,6 +58,16 @@ pub enum DiskScale {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum GraphStyle {
+  /// Hard pixel steps.
+  #[serde(rename = "16-bit")]
+  SixteenBit,
+  #[default]
+  #[serde(rename = "smooth")]
+  Smooth,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub enum History {
   #[default]
   #[serde(rename = "30d")]
@@ -175,6 +185,8 @@ pub struct Settings {
   clock: Clock,
   #[getset(get_copy = "pub")]
   disk_scale: DiskScale,
+  #[getset(get_copy = "pub")]
+  graph_style: GraphStyle,
   #[getset(get_copy = "pub")]
   history: History,
   #[getset(skip)]
@@ -331,6 +343,7 @@ impl Default for Settings {
       check_for_updates: true,
       clock: Clock::default(),
       disk_scale: DiskScale::default(),
+      graph_style: GraphStyle::default(),
       history: History::default(),
       hosts: Vec::new(),
       install_updates: InstallUpdates::default(),
