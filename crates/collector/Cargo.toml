@@ -9,6 +9,8 @@ version.workspace = true
 
 [dependencies]
 mako-model.workspace = true
+serde = { features = ["derive"], workspace = true }
+serde_json.workspace = true
 sysinfo = { features = [
   "component",
   "disk",
@@ -20,3 +22,4 @@ thiserror.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true
+tempfile.workspace = true

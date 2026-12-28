@@ -4546,7 +4546,10 @@ version = "26.12.2"
 dependencies = [
  "mako-model",
  "pretty_assertions",
+ "serde",
+ "serde_json",
  "sysinfo 0.40.5",
+ "tempfile",
  "thiserror 2.0.24",
 ]
 

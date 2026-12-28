@@ -13,9 +13,12 @@ connection, so the agent can use it without the rest of Mako.
 - **`Collector`** reads the computer it runs on.
 - **`SCRIPT` and `Parser`** read a Linux or macOS host that has no agent. `SCRIPT` is a shell script that prints raw
   numbers, and `Parser` turns the lines into snapshots. `mako-sources` runs the script over SSH.
-- **`inventory`** says what a computer is made of: its system, hardware and addresses. `inventory.sh` prints that on
-  Linux and macOS and `inventory.ps1` on Windows, and `parse` turns it into an `Inventory`. It gives no serial number
-  and no other number that names one device.
+- **`inventory`** says what a computer is made of: its system, hardware and addresses, the installed software and the
+  containers. `inventory.sh` prints that on Linux and macOS and `inventory.ps1` on Windows, and `parse` turns it into an
+  `Inventory`. It gives no serial number and no other number that names one device. From a container it takes the name,
+  the image, whether it runs and its ports, and never the environment, the command, the labels or the mounts. Podman
+  gives only the containers of the user that runs the script. Docker Desktop on macOS and Windows gives its containers
+  while it runs.
 - **`interfaces`** picks the network interfaces worth showing: the physical ones when there are any.
 - **`computer_name`** gives the name of this computer without its domain.
 

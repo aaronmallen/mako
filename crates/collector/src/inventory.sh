@@ -6,12 +6,15 @@ exec 3>&1
 
 has() { command -v "$1" >/dev/null 2>&1; }
 
-# A command that hangs must not stop those after it.
+# Ends a command after so many seconds. It ends a program, but not what a function here has started, so a function that
+# calls a program that may hang needs another limit inside.
 limit() {
+  patience=$1
+  shift
   "$@" 3>&- &
   child=$!
   (
-    sleep 20 &
+    sleep "$patience" &
     nap=$!
     trap 'kill "$nap"' TERM
     wait "$nap" && kill "$child"
@@ -26,7 +29,7 @@ limit() {
 run() {
   printf '@@ %s\n' "$1"
   shift
-  complaint=$({ { limit "$@"; printf '\n%s\n' "$?"; } | sed 's/^/ /' >&3; } 2>&1)
+  complaint=$({ { limit 60 "$@"; printf '\n%s\n' "$?"; } | sed 's/^/ /' >&3; } 2>&1)
   printf '%s\n' "$complaint" | head -n 3 | cut -c 1-300 | sed 's/^/!/'
 }
 
@@ -40,6 +43,42 @@ unlocked() {
       return 1
     fi
   done
+}
+
+# Takes the name of the program and the field with the name of an image. It names each field that it reads, since the
+# others, such as the environment, the command, the labels and the mounts, often hold secrets.
+containers() {
+  fields="{{.Name}}|{{$2}}|{{.Image}}|{{.State.Running}}|{{json .NetworkSettings.Ports}}"
+  for _ in 1 2; do
+    ids=$(limit 10 "$1" ps -aq --no-trunc) || return
+    [ -n "$ids" ] || return 0
+    # shellcheck disable=SC2086
+    found=$(limit 10 "$1" container inspect --format "$fields" $ids)
+    code=$?
+    # One that went between the two commands makes the second fail.
+    [ "$code" != 0 ] || break
+  done
+  printf '%s\n' "$found"
+  return "$code"
+}
+
+docker_containers() {
+  # Another computer has docs of its own.
+  case "$(limit 10 docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null)" in
+  ssh://* | tcp://*) return ;;
+  esac
+  containers docker .Config.Image
+}
+
+podman_containers() { containers podman .ImageName; }
+
+engines() {
+  # On some systems `docker` is another name for Podman.
+  if has docker && ! limit 10 docker --version 2>/dev/null | grep -qi podman; then run docker docker_containers; fi
+  # The first use of Podman makes folders in the home of the user, so this looks for those first.
+  if has podman && { [ "$(id -u)" = 0 ] || [ -d "$HOME/.local/share/containers" ]; }; then
+    run podman podman_containers
+  fi
 }
 
 linux_addresses() {
@@ -185,6 +224,7 @@ linux() {
   ! has pacman || run pacman linux_pacman
   ! has rpm || run rpm linux_rpm
   ! has snap || run snap snap list
+  engines
 }
 
 darwin_computer() { system_profiler SPHardwareDataType | grep -E '^ *Model (Name|Identifier):'; }
@@ -208,6 +248,7 @@ darwin() {
   run gpus darwin_gpus
   run addresses ifconfig
   run route darwin_route
+  engines
 }
 
 system=$(uname -s)

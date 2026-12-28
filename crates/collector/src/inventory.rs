@@ -1,4 +1,6 @@
+mod containers;
 mod facts;
+mod ports;
 mod software;
 
 use std::{
@@ -137,6 +139,7 @@ pub fn parse(text: &str) -> Result<Inventory, Error> {
   let frame = Frame::parse(text)?;
   Ok(
     Inventory::default()
+      .with_containers(containers::parse(&frame))
       .with_facts(facts::parse(&frame))
       .with_software(software::parse(&frame)),
   )
@@ -186,14 +189,14 @@ fn end(child: &mut Child) {
 }
 
 /// Runs a script and returns what it printed.
-fn output((mut command, script): (Command, &'static str), patience: Duration) -> Result<String, Error> {
+fn output((mut command, script): (Command, &str), patience: Duration) -> Result<String, Error> {
   let mut child = command
     .stderr(Stdio::null())
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .spawn()?;
   let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
-  let (sender, receiver) = mpsc::channel();
+  let (script, (sender, receiver)) = (script.to_owned(), mpsc::channel());
   std::thread::spawn(move || {
     // A shell that ends early closes this, and then the output is cut off too.
     let _ = stdin.map(|mut stdin| stdin.write_all(script.as_bytes()));
@@ -217,7 +220,51 @@ mod tests {
   use super::*;
 
   mod output {
+    use pretty_assertions::assert_eq;
+
     use super::*;
+
+    /// Looks at this computer as if it had this `docker`.
+    #[cfg(unix)]
+    fn look_with_docker(program: &str) -> Inventory {
+      use std::os::unix::fs::PermissionsExt;
+      let folder = tempfile::tempdir().unwrap();
+      let path = folder.path().join("docker");
+      std::fs::write(&path, format!("#!/bin/sh\n{program}")).unwrap();
+      std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+      let (mut command, script) = command();
+      let paths = std::env::var("PATH").unwrap();
+      command.env("PATH", format!("{}:{paths}", folder.path().display()));
+      let text = super::super::output((command, &script.replace("limit 10 ", "limit 1 ")), PATIENCE).unwrap();
+      super::super::parse(&text).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn it_asks_docker_for_nothing_that_holds_secrets() {
+      // It fills in the fields that it is asked for, and puts a secret in each that Mako has no use for.
+      let inventory = look_with_docker(
+        r#"case "$1 $2" in
+          "ps -aq") echo 0a1b ;;
+          "container inspect") printf '%s\n' "$4" | sed \
+            -e 's|{{.Name}}|/web|' -e 's|{{.Config.Image}}|nginx:1.27|' -e 's|{{.Image}}|sha256:aa|' \
+            -e 's|{{.State.Running}}|true|' -e 's|{{json .NetworkSettings.Ports}}|{}|' -e 's|{{[^}]*}}|hunter2|g' ;;
+          *) echo hunter2 ;;
+        esac"#,
+      );
+      let containers = inventory.containers()[0].items().read().unwrap();
+      assert_eq!(containers[0].name(), "web");
+      assert!(!format!("{inventory:?}").contains("hunter2"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn it_ends_a_docker_that_hangs_and_reads_the_rest() {
+      let inventory = look_with_docker("exec sleep 600");
+      let docker = inventory.containers()[0].items();
+      assert_eq!(docker, &Part::Failed("it did not answer in time".into()));
+      assert!(inventory.facts().kernel().read().is_some());
+    }
 
     #[cfg(unix)]
     #[test]

@@ -14,6 +14,37 @@ function Run($name, [scriptblock]$block) {
   }
 }
 
+# Runs a program and ends it after ten seconds.
+function Ask($program, $arguments) {
+  $start = New-Object Diagnostics.ProcessStartInfo $program, $arguments
+  $start.CreateNoWindow = $true
+  $start.RedirectStandardError = $true
+  $start.RedirectStandardOutput = $true
+  $start.StandardOutputEncoding = [Text.Encoding]::UTF8
+  $start.UseShellExecute = $false
+  $process = [Diagnostics.Process]::Start($start)
+  $output = $process.StandardOutput.ReadToEndAsync()
+  $complaint = $process.StandardError.ReadToEndAsync()
+  if (-not $process.WaitForExit(10000)) {
+    $process.Kill()
+    throw 'it did not answer in time'
+  }
+  if ($process.ExitCode -ne 0) { throw $complaint.Result }
+  $output.Result -split "`r?`n" | Where-Object { $_ }
+}
+
+# Names each field that it reads, since the others often hold secrets.
+function Containers($program, $image) {
+  $ids = @(Ask $program 'ps -aq --no-trunc')
+  if ($ids.Count -eq 0) { return }
+  $fields = '{{.Name}}|{{' + $image + '}}|{{.Image}}|{{.State.Running}}|{{json .NetworkSettings.Ports}}'
+  Ask $program ('container inspect --format "' + $fields + '" ' + ($ids -join ' '))
+}
+
+function Find-Program($name) {
+  (Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+}
+
 '@@ on Windows'
 Run 'system' {
   $release = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
@@ -54,4 +85,8 @@ Run 'route' {
   Get-NetRoute | Where-Object { $_.DestinationPrefix -in '0.0.0.0/0', '::/0' } |
     Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | ForEach-Object { $_.InterfaceAlias }
 }
+$docker = Find-Program 'docker.exe'
+if ($docker) { Run 'docker' { Containers $docker '.Config.Image' } }
+$podman = Find-Program 'podman.exe'
+if ($podman) { Run 'podman' { Containers $podman '.ImageName' } }
 '@@ end'
