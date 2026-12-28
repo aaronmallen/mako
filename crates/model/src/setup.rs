@@ -105,7 +105,8 @@ pub struct Setup {
 }
 
 impl Setup {
-  /// Checks every part, and that no secret is missing. This is for a setup that comes from a file.
+  /// Checks every part, and that no secret is missing but the keys of hosts, which come from Mako. This is for a setup
+  /// that comes from a file.
   pub fn check(&self) -> Result<(), CheckError> {
     for item in &self.destinations {
       item.value.clone().checked()?;
@@ -114,7 +115,6 @@ impl Setup {
     }
     for item in &self.hosts {
       item.value.check()?;
-      item.value.check_secrets()?;
       check::check_name(&item.value, Some(item.id), &self.hosts)?;
     }
     for item in &self.rules {
@@ -463,11 +463,11 @@ mod tests {
       use super::*;
 
       #[test]
-      fn it_finds_a_missing_secret_and_a_starter_that_is_there_twice() {
+      fn it_finds_a_starter_that_is_there_twice_and_needs_no_key_of_a_host() {
         assert_eq!(setup().check(), Ok(()));
         let mut keyless = setup();
         keyless.hosts[2] = keyless.hosts[2].changed(WatchedHost::new("nas", "nas.lan", true_nas(None)));
-        assert_eq!(keyless.check(), Err(CheckError::new(Field::Key, Problem::Missing)));
+        assert_eq!(keyless.check(), Ok(()));
         let mut twice = setup();
         let rule = twice.rules[0].value();
         let copy = Rule::new("Other", rule.condition(), RuleHosts::Every, Vec::new(), rule.starter());

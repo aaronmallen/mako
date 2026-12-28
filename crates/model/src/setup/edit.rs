@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{
   CheckError, Destination, Field, Item, ItemId, ListKind, Origin, Outside, Rule, ShownDestination, ShownHost,
-  WatchedHost,
 };
 
 /// One change to one part of the setup, as a Mako asks for it.
@@ -10,7 +9,6 @@ use super::{
 #[serde(rename_all = "snake_case")]
 pub enum Edit {
   Destination(ItemEdit<Destination>),
-  Host(ItemEdit<WatchedHost>),
   Outside(ItemEdit<Outside>),
   Rule(ItemEdit<Rule>),
 }

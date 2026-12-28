@@ -15,7 +15,7 @@ mod watcher;
 
 pub use alerts::{Alerts, Change, Now, Report};
 pub use deliveries::{Deliveries, Job};
-pub use edit::{Edited, edit};
+pub use edit::{Edited, edit, with_hosts};
 pub use hosts::Hosts;
 pub use running::{Handle, MayAsk, Running};
 pub use store::{StateFile, Storage};

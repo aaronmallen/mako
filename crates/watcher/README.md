@@ -21,9 +21,10 @@ make each agent twice as large.
   and a message stays in it until it arrived or never can. Like `Alerts`, it sends nothing and never asks for the time.
 - **`destination`** sends a `Message` to a service, and says in an `Outcome` what to do next. Each service has a module.
 - **`edit`** changes one part of the setup, or says why not: a wrong field, or another Mako that was first. A saved
-  secret stays, but never goes to a new place.
+  secret stays, but never goes to a new place. The hosts are no part of that: **`with_hosts`** puts those of Mako in
+  the place of the old ones, and takes a host that is gone out of each rule.
 - **`Hosts`** reads each host of the setup in a task of its own, and gives a `Report` for each thing that an alert
-  needs. A host that stops starts again after a while.
+  needs. A host that stops starts again after a while. One that needs a key waits until Mako gives it.
 - **`message`** holds the facts that a destination may get about an alert, each text cleaned and cut. An **`Outcome`**
   says what came of sending them, without a word from the service.
 - **`newest`** learns once a day which release of the agent is the newest, while a rule needs that. It downloads and
@@ -36,7 +37,7 @@ make each agent twice as large.
 - **`Watcher`** keeps the setup, the open alerts and the unsent messages together in one file, `watcher.json`, in the
   state folder of the agent. A change to the setup counts only once it is saved, together with what follows from it. A
   message is in the file before it goes out, so after a restart its end still follows. A file that it cannot use stays
-  as it is, and the watcher does not run.
+  as it is, and the watcher does not run. The file keeps no key of a host, since Mako gives the hosts at each start.
 
   It also keeps the IDs and results of the last 200 changes, and counts all of them. A Mako whose answer got lost can
   ask what became of a change, or send it again: the watcher does each change once.

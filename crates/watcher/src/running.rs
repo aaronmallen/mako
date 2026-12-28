@@ -9,7 +9,9 @@ use std::{
   time::Duration,
 };
 
-use mako_model::{ChangeId, ChangeResult, Fate, Instruction, Pings, PlaceId, Secret, Setup, WatcherReport};
+use mako_model::{
+  ChangeId, ChangeResult, Fate, Instruction, Item, Pings, PlaceId, Secret, Setup, WatchedHost, WatcherReport,
+};
 use mako_updater::Updater;
 use tokio::{
   sync::{
@@ -73,6 +75,11 @@ impl Handle {
       reports.mark_changed();
     }
     reports
+  }
+
+  /// Watches these hosts from now on, the hosts of Mako.
+  pub fn set_hosts(&self, hosts: Vec<Item<WatchedHost>>) {
+    let _ = self.orders.send(Order::Hosts(hosts));
   }
 }
 
@@ -169,6 +176,7 @@ enum Order {
     answer: oneshot::Sender<Fate>,
     change: ChangeId,
   },
+  Hosts(Vec<Item<WatchedHost>>),
   /// Somebody new wants to hear how the watcher does.
   Report,
   Stop,
@@ -254,6 +262,12 @@ async fn work(
         Some(Order::Fate { answer, change }) => {
           let _ = answer.send(watcher.fate(change));
           false
+        }
+        Some(Order::Hosts(new)) => {
+          watcher.set_hosts(clock.now(), &new);
+          hosts.set(&watcher.setup().hosts);
+          set_needs_newest.send_replace(watcher.alerts().needs_newest());
+          true
         }
         Some(Order::Report) => {
           let report = watcher.report_on(clock.now(), *has_called.borrow());
@@ -404,7 +418,7 @@ mod tests {
     }
 
     mod change {
-      use mako_model::{Edit, HostSource, ItemEdit, WatchedHost};
+      use mako_model::{Destination, Edit, ItemEdit, Secret, Service};
       use pretty_assertions::assert_eq;
 
       use super::*;
@@ -415,8 +429,11 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let running = Running::start(StateFile::new(folder.path()), updater()).unwrap();
         let add = |name: &str| {
-          let host = WatchedHost::new(name, "127.0.0.1:9", HostSource::Agent);
-          Instruction::Edit(Edit::Host(ItemEdit::Add(host)))
+          let service = Service::Webhook {
+            address: Some(Secret::new("http://127.0.0.1:9")),
+            header: None,
+          };
+          Instruction::Edit(Edit::Destination(ItemEdit::Add(Destination::new(name, service))))
         };
         let id = || ChangeId::random().unwrap();
         let handle = running.handle();
@@ -425,9 +442,9 @@ mod tests {
         drop(handle.change(id(), add("two"), Box::new(|| true)));
         running.stop().await;
         let watcher = Watcher::open(StateFile::new(folder.path()), Now::default()).unwrap();
-        let hosts = watcher.setup().hosts.iter();
+        let places = watcher.setup().destinations.iter();
         assert_eq!(
-          hosts.map(|host| host.value().name().as_str()).collect::<Vec<_>>(),
+          places.map(|place| place.value().name().as_str()).collect::<Vec<_>>(),
           ["two"]
         );
         let late = handle.change(id(), add("three"), Box::new(|| true)).await;
@@ -437,7 +454,8 @@ mod tests {
 
     mod stop {
       use mako_model::{
-        Cause, Condition, Destination, Edit, HostSource, ItemEdit, Rule, RuleHosts, Secret, Service, WatchedHost,
+        Cause, Condition, Destination, Edit, HostSource, ItemEdit, ItemId, Rule, RuleHosts, Secret, Service,
+        WatchedHost,
       };
       use mako_stand_in::{Reply, Site};
       use pretty_assertions::assert_eq;
@@ -461,16 +479,18 @@ mod tests {
           wall: mako_model::now(),
         };
         let mut watcher = Watcher::open(StateFile::new(folder.path()), at(0)).unwrap();
+        let hosts = ["one", "two"].map(|name| {
+          let host = WatchedHost::new(name, "127.0.0.1:9", HostSource::Agent);
+          Item::new(ItemId::random().unwrap(), host)
+        });
+        watcher.set_hosts(at(0), &hosts);
+        let hosts = hosts.map(|host| host.id());
         let mut add = |edit| watcher.try_edit(at(0), edit).unwrap().item;
         let service = Service::Webhook {
           address: Some(Secret::new(site.url())),
           header: None,
         };
         let place = add(Edit::Destination(ItemEdit::Add(Destination::new("Webhook", service))));
-        let hosts = ["one", "two"].map(|name| {
-          let host = WatchedHost::new(name, "127.0.0.1:9", HostSource::Agent);
-          add(Edit::Host(ItemEdit::Add(host)))
-        });
         let condition = Condition::HostDown {
           minutes: 1,
         };

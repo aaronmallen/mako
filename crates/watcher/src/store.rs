@@ -9,8 +9,8 @@ use std::{
 };
 
 use mako_files::rights;
-use mako_model::{Alert, ChangeId, Saved, Setup, Unusable, WatcherId};
-use serde::{Deserialize, Serialize};
+use mako_model::{Alert, ChangeId, Saved, Setup, Unusable, WatchedHost, WatcherId};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::deliveries::Deliveries;
 
@@ -165,6 +165,7 @@ pub(crate) struct Contents {
   /// The last changes, the oldest first.
   #[serde(default)]
   pub(crate) remembered: VecDeque<Remembered>,
+  #[serde(serialize_with = "keyless")]
   pub(crate) setup: Setup,
 }
 
@@ -189,6 +190,15 @@ pub(crate) struct Remembered {
   pub(crate) saved: Saved,
 }
 
+/// Writes the setup without the keys of the hosts, which come from Mako at each start.
+fn keyless<S: Serializer>(setup: &Setup, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+  let mut setup = setup.clone();
+  for host in &mut setup.hosts {
+    *host = host.map(WatchedHost::without_key);
+  }
+  setup.serialize(serializer)
+}
+
 fn parse(bytes: &[u8]) -> std::result::Result<Contents, Unusable> {
   #[derive(Deserialize)]
   struct Head {
@@ -209,7 +219,7 @@ fn parse(bytes: &[u8]) -> std::result::Result<Contents, Unusable> {
 mod tests {
   use std::{path::Path, sync::LazyLock};
 
-  use mako_model::{Edit, EditRefusal, HostSource, ItemEdit, WatchedHost};
+  use mako_model::{Destination, Edit, EditRefusal, ItemEdit, Secret, Service};
   use mako_stand_in::leaks;
 
   use super::*;
@@ -219,13 +229,17 @@ mod tests {
   const WRITTEN: &str = include_str!("../tests-data/watcher-1.json");
 
   fn add(name: &str) -> Edit {
-    Edit::Host(ItemEdit::Add(WatchedHost::new(name, "192.0.2.1", HostSource::Agent)))
+    let service = Service::Webhook {
+      address: Some(Secret::new("http://192.0.2.1")),
+      header: None,
+    };
+    Edit::Destination(ItemEdit::Add(Destination::new(name, service)))
   }
 
   fn names(watcher: &Watcher) -> Vec<&str> {
     watcher
       .setup()
-      .hosts
+      .destinations
       .iter()
       .map(|item| item.value().name().as_str())
       .collect()
@@ -399,6 +413,32 @@ mod tests {
         let rights = rights::read(&folder.path().join(NAME)).unwrap();
         assert!(rights.is_own && !rights.is_read_by_others && !rights.is_written_by_others);
         assert_eq!(open(folder.path()).unwrap().id(), store.id());
+      }
+    }
+
+    mod save {
+      use mako_model::{HostSource, Item, ItemId, WatchedHost};
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_writes_no_key_of_a_host() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut watcher = open(folder.path()).unwrap();
+        let source = HostSource::TrueNas {
+          certificate: "0".repeat(64),
+          key: Some(Secret::new("zq-host-key")),
+          key_owner: "root".into(),
+        };
+        let host = Item::new(ItemId::random().unwrap(), WatchedHost::new("nas", "nas.lan", source));
+        watcher.set_hosts(Now::default(), std::slice::from_ref(&host));
+        let file = std::fs::read_to_string(folder.path().join(NAME)).unwrap();
+        assert!(file.contains("nas.lan") && !file.contains("zq-host-key"), "{file}");
+        assert_eq!(
+          open(folder.path()).unwrap().setup().hosts,
+          [host.map(WatchedHost::without_key)]
+        );
       }
     }
   }

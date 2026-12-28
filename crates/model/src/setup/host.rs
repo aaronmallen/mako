@@ -97,7 +97,7 @@ impl WatchedHost {
     Ok(())
   }
 
-  /// Checks that the key is there, for a host that the watcher is about to keep.
+  /// Checks that the key is there, for a host that the watcher is about to read.
   pub fn check_secrets(&self) -> Result<(), CheckError> {
     match &self.source {
       HostSource::TrueNas {
@@ -139,6 +139,18 @@ impl WatchedHost {
       }
     };
     Target::new(&self.name, &self.address, source)
+  }
+
+  /// The same host with no key, as the file of the watcher keeps it.
+  pub fn without_key(&self) -> Self {
+    let mut host = self.clone();
+    if let HostSource::TrueNas {
+      key, ..
+    } = &mut host.source
+    {
+      *key = None;
+    }
+    host
   }
 }
 

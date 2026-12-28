@@ -2,13 +2,13 @@ use std::cmp::Reverse;
 
 use mako_model::{
   ChangeId, ChangeResult, Edit, EditRefusal, Fate, Instruction, Item, ItemId, Pings, PlaceId, Saved, Setup, Unusable,
-  WatchedHealth, WatcherId, WatcherReport, Watching,
+  WatchedHealth, WatchedHost, WatcherId, WatcherReport, Watching,
 };
 
 use crate::{
   alerts::{Alerts, Now, Report},
   deliveries::{Deliveries, Job},
-  edit::edit,
+  edit::{edit, with_hosts},
   message::Outcome,
   store::{Contents, Remembered, Storage, Store},
 };
@@ -126,6 +126,21 @@ impl Watcher {
   pub fn save(&mut self, now: Now) {
     note_alerts(&mut self.contents, &self.alerts);
     self.store.save(now.steady, &self.contents);
+  }
+
+  /// Watches the hosts of Mako from now on, which no Mako has to ask for. The alerts that no longer apply end, as after a
+  /// change.
+  pub fn set_hosts(&mut self, now: Now, hosts: &[Item<WatchedHost>]) {
+    let setup = with_hosts(&self.contents.setup, hosts);
+    if setup == self.contents.setup {
+      return;
+    }
+    let changes = self.alerts.set_setup(now, setup.clone());
+    self.contents.deliveries.take_changes(now, changes);
+    self.contents.deliveries.set_setup(now, &setup, self.alerts.open());
+    self.contents.setup = setup;
+    note_alerts(&mut self.contents, &self.alerts);
+    self.store.keep(now.steady, &self.contents);
   }
 
   /// Takes in the newest release of the agent.
@@ -307,18 +322,17 @@ mod tests {
         wall: 1_800_000_000_000,
       };
       let mut watcher = Watcher::open(disk.clone(), now).unwrap();
-      let mut add = |edit| watcher.try_edit(now, edit).unwrap().item;
-      let place = add(Edit::Destination(ItemEdit::Add(webhook("http://box.lan/one"))));
-      let hosts = hosts
+      let hosts: Vec<_> = hosts
         .iter()
         .map(|name| {
-          add(Edit::Host(ItemEdit::Add(WatchedHost::new(
-            name,
-            "192.0.2.1",
-            HostSource::Agent,
-          ))))
+          let host = WatchedHost::new(name, "192.0.2.1", HostSource::Agent);
+          Item::new(ItemId::random().unwrap(), host)
         })
         .collect();
+      watcher.set_hosts(now, &hosts);
+      let hosts = hosts.iter().map(Item::id).collect();
+      let mut add = |edit| watcher.try_edit(now, edit).unwrap().item;
+      let place = add(Edit::Destination(ItemEdit::Add(webhook("http://box.lan/one"))));
       let condition = Condition::HostDown {
         minutes: 1,
       };
@@ -412,11 +426,11 @@ mod tests {
     use super::*;
 
     fn add(name: &str) -> Instruction {
-      Instruction::Edit(Edit::Host(ItemEdit::Add(WatchedHost::new(
-        name,
-        "192.0.2.1",
-        HostSource::Agent,
-      ))))
+      Instruction::Edit(Edit::Destination(ItemEdit::Add(named(name, "http://192.0.2.1"))))
+    }
+
+    fn named(name: &str, address: &str) -> Destination {
+      Destination::new(name, webhook(address).service().clone())
     }
 
     #[test]
@@ -430,9 +444,9 @@ mod tests {
       let count = lab.watcher.contents.changes;
       let again = |lab: &mut Lab, has_moved_on| {
         for _ in 0..2 {
-          let hosts = lab.watcher.setup().hosts.len();
+          let places = lab.watcher.setup().destinations.len();
           assert_eq!(lab.watcher.change(lab.now, id, add("pi")), first);
-          assert_eq!(lab.watcher.setup().hosts.len(), hosts);
+          assert_eq!(lab.watcher.setup().destinations.len(), places);
           let fate = Fate::Saved {
             has_moved_on,
             saved,
@@ -443,22 +457,22 @@ mod tests {
       };
       again(&mut lab, false);
       assert_eq!(lab.watcher.contents.changes, count);
-      // Another Mako changes the host, and later takes it away.
+      // Another Mako changes the destination, and later takes it away.
       let replace = ItemEdit::Replace {
         id: saved.item,
-        value: WatchedHost::new("berry", "192.0.2.1", HostSource::Agent),
+        value: named("berry", "http://192.0.2.1"),
         version: 1,
       };
-      lab.watcher.try_edit(lab.now, Edit::Host(replace)).unwrap();
+      lab.watcher.try_edit(lab.now, Edit::Destination(replace)).unwrap();
       again(&mut lab, true);
       let remove = ItemEdit::Remove {
         id: saved.item,
         rules: Vec::new(),
         version: 2,
       };
-      lab.watcher.try_edit(lab.now, Edit::Host(remove)).unwrap();
+      lab.watcher.try_edit(lab.now, Edit::Destination(remove)).unwrap();
       again(&mut lab, true);
-      assert_eq!(lab.watcher.setup().hosts.len(), 1);
+      assert_eq!(lab.watcher.setup().destinations.len(), 1);
     }
 
     #[test]
@@ -501,7 +515,7 @@ mod tests {
     fn it_tries_a_change_again_that_it_did_not_save() {
       let mut lab = Lab::new(&["nas"]);
       let (full, taken) = (ChangeId::random().unwrap(), ChangeId::random().unwrap());
-      let refused = lab.watcher.change(lab.now, taken, add("nas"));
+      let refused = lab.watcher.change(lab.now, taken, add("Place"));
       assert!(matches!(refused, ChangeResult::Refused(EditRefusal::Check(_))));
       lab.disk.0.lock().unwrap().is_full = true;
       let refused = lab.watcher.change(lab.now, full, add("pi"));
@@ -625,6 +639,23 @@ mod tests {
       lab.restart();
       lab.run(60, ARRIVED);
       assert_eq!(lab.sent, [first.clone(), first]);
+    }
+  }
+
+  mod set_hosts {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_ends_the_alerts_of_a_host_that_is_gone() {
+      let mut lab = Lab::new(&["nas", "pi"]);
+      lab.lose_all(ARRIVED);
+      let started = std::mem::take(&mut lab.sent);
+      let pi = lab.watcher.setup().hosts[1].clone();
+      lab.watcher.set_hosts(lab.now, &[pi]);
+      lab.run(1, ARRIVED);
+      assert_eq!(lab.sent, [("end nas".into(), started[0].1)]);
     }
   }
 

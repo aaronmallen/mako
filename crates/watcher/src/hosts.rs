@@ -48,14 +48,15 @@ impl Hosts {
   }
 
   /// Reads these hosts from now on. One that is gone stops at once, and one that is read in another way starts again. A
-  /// new name changes nothing. It has to run inside a runtime.
+  /// new name changes nothing, and a host that needs a key and has none is not read. It has to run inside a runtime.
   pub fn set(&mut self, hosts: &[Item<WatchedHost>]) {
     self.running.retain(|id, running| {
       hosts
         .iter()
         .any(|host| host.id() == *id && running.is_for(host.value()))
     });
-    for host in hosts {
+    // A host whose key Mako cannot read now waits for it.
+    for host in hosts.iter().filter(|host| host.value().check_secrets().is_ok()) {
       if self.running.contains_key(&host.id()) {
         continue;
       }
@@ -390,6 +391,18 @@ mod tests {
           hosts.set(&[host]);
           assert_eq!(hosts.number - before, starts);
         }
+      }
+
+      #[tokio::test]
+      async fn it_reads_no_host_that_lacks_its_key() {
+        let source = HostSource::TrueNas {
+          certificate: "0".repeat(64),
+          key: None,
+          key_owner: "root".into(),
+        };
+        let mut hosts = Hosts::default();
+        hosts.set(&[item(1, WatchedHost::new("nas", "127.0.0.1:1", source))]);
+        assert!(hosts.running.is_empty());
       }
     }
   }

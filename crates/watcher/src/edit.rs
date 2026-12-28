@@ -1,6 +1,6 @@
 use mako_model::{
-  Destination, Edit, EditRefusal, Field, Header, HostSource, Item, ItemEdit, ItemId, ListKind, Named, Outside, Rule,
-  RuleHosts, Secret, Service, Setup, ShownItem, WatchedHost, check_name,
+  Destination, Edit, EditRefusal, Field, Header, Item, ItemEdit, ItemId, ListKind, Named, Outside, Rule, RuleHosts,
+  Secret, Service, Setup, ShownItem, WatchedHost, check_name,
 };
 
 /// What came out of a change.
@@ -19,7 +19,6 @@ pub fn edit(setup: &Setup, edit: Edit) -> Result<Edited, EditRefusal> {
   let mut setup = setup.clone();
   let id = match edit {
     Edit::Destination(edit) => edit_destination(&mut setup, edit)?,
-    Edit::Host(edit) => edit_host(&mut setup, edit)?,
     Edit::Outside(edit) => edit_outside(&mut setup.outside, edit)?,
     Edit::Rule(edit) => edit_rule(&mut setup, edit)?,
   };
@@ -27,6 +26,29 @@ pub fn edit(setup: &Setup, edit: Edit) -> Result<Edited, EditRefusal> {
     id,
     setup,
   })
+}
+
+/// Puts the hosts of Mako in the place of those in a setup. A host that changed gets a new version, and a rule that named
+/// a host that is gone names it no more.
+pub fn with_hosts(setup: &Setup, hosts: &[Item<WatchedHost>]) -> Setup {
+  let mut setup = setup.clone();
+  let old = std::mem::take(&mut setup.hosts);
+  for host in hosts {
+    let before = old.iter().find(|item| item.id() == host.id());
+    setup.hosts.push(match before {
+      Some(before) if before.value() == host.value() => before.clone(),
+      Some(before) => before.changed(host.value().clone()),
+      None => Item::new(host.id(), host.value().clone()),
+    });
+  }
+  let all: Vec<ItemId> = setup.rules.iter().map(Item::id).collect();
+  for gone in old
+    .iter()
+    .filter(|item| !hosts.iter().any(|host| host.id() == item.id()))
+  {
+    leave_rules(&mut setup.rules, gone.id(), ListKind::Hosts, &all).expect("each rule counts as seen");
+  }
+  setup
 }
 
 /// Finds an item that is still at the version that the user saw.
@@ -68,35 +90,6 @@ fn edit_destination(setup: &mut Setup, edit: ItemEdit<Destination>) -> Result<It
       (Some(id), Destination::new(value.name(), service))
     }
   };
-  value.check_secrets().map_err(EditRefusal::Check)?;
-  put(list, id, value)
-}
-
-fn edit_host(setup: &mut Setup, edit: ItemEdit<WatchedHost>) -> Result<ItemId, EditRefusal> {
-  let show = |item: &Item<WatchedHost>| ShownItem::Host(item.map(WatchedHost::shown));
-  let list = &mut setup.hosts;
-  let (id, value) = match edit {
-    ItemEdit::Add(value) => (None, value),
-    ItemEdit::Remove {
-      id,
-      rules,
-      version,
-    } => {
-      at_version(list, id, version, show)?;
-      leave_rules(&mut setup.rules, id, ListKind::Hosts, &rules)?;
-      list.retain(|item| item.id() != id);
-      return Ok(id);
-    }
-    ItemEdit::Replace {
-      id,
-      value,
-      version,
-    } => {
-      let old = at_version(list, id, version, show)?;
-      (Some(id), keep_host_key(value, old.value())?)
-    }
-  };
-  value.check().map_err(EditRefusal::Check)?;
   value.check_secrets().map_err(EditRefusal::Check)?;
   put(list, id, value)
 }
@@ -167,34 +160,6 @@ fn edit_rule(setup: &mut Setup, edit: ItemEdit<Rule>) -> Result<ItemId, EditRefu
 
 fn is_same_address(new: Option<&Secret>, old: Option<&Secret>) -> bool {
   new.is_none() || new == old
-}
-
-/// Takes over the saved key of a TrueNAS host, which may only go where it went before.
-fn keep_host_key(value: WatchedHost, old: &WatchedHost) -> Result<WatchedHost, EditRefusal> {
-  let (
-    HostSource::TrueNas {
-      certificate,
-      key: None,
-      key_owner,
-    },
-    HostSource::TrueNas {
-      certificate: old_certificate,
-      key: Some(key),
-      ..
-    },
-  ) = (value.source(), old.source())
-  else {
-    return Ok(value);
-  };
-  if value.address() != old.address() || certificate != old_certificate {
-    return Err(EditRefusal::SecretAgain(Field::Key));
-  }
-  let source = HostSource::TrueNas {
-    certificate: certificate.clone(),
-    key: Some(key.clone()),
-    key_owner: key_owner.clone(),
-  };
-  Ok(WatchedHost::new(value.name(), value.address(), source))
 }
 
 /// Takes over the saved secrets of a destination, which may only go where they went before.
@@ -348,7 +313,7 @@ mod tests {
   use super::*;
 
   mod edit {
-    use mako_model::{CheckError, Condition, Problem, Region, Starter};
+    use mako_model::{CheckError, Condition, HostSource, Problem, Region, Starter};
     use pretty_assertions::assert_eq;
 
     use super::{super::edit as change, *};
@@ -365,7 +330,11 @@ mod tests {
       }
 
       fn add_host(&mut self, name: &str) -> ItemId {
-        self.ok(Edit::Host(ItemEdit::Add(agent(name))))
+        let id = ItemId::random().unwrap();
+        let mut hosts = self.0.hosts.clone();
+        hosts.push(Item::new(id, agent(name)));
+        self.0 = with_hosts(&self.0, &hosts);
+        id
       }
 
       fn add_rule(&mut self, name: &str, hosts: RuleHosts, destinations: Vec<ItemId>) -> ItemId {
@@ -434,15 +403,6 @@ mod tests {
       Rule::new(name, condition, hosts, destinations, None)
     }
 
-    fn true_nas(address: &str, certificate: char, key: Option<&str>, owner: &str) -> WatchedHost {
-      let source = HostSource::TrueNas {
-        certificate: certificate.to_string().repeat(64),
-        key: key.map(Secret::new),
-        key_owner: owner.into(),
-      };
-      WatchedHost::new("nas", address, source)
-    }
-
     fn webhook(address: Option<&str>, header: Option<(&str, Option<&str>)>) -> Service {
       Service::Webhook {
         address: address.map(Secret::new),
@@ -472,26 +432,6 @@ mod tests {
         lab.refused(Edit::Rule(ItemEdit::Add(taken))),
         check(Field::Name, Problem::Taken)
       );
-    }
-
-    #[test]
-    fn it_keeps_the_key_of_a_host_only_for_the_same_place() {
-      let mut lab = Lab::default();
-      let id = lab.ok(Edit::Host(ItemEdit::Add(true_nas("nas.lan", '0', Some("0000"), "sam"))));
-      lab.ok(Edit::Host(replace(id, 1, true_nas("nas.lan", '0', None, "root"))));
-      assert_eq!(*lab.0.hosts[0].value(), true_nas("nas.lan", '0', Some("0000"), "root"));
-      for moved in [
-        true_nas("other.lan", '0', None, "root"),
-        true_nas("nas.lan", '1', None, "root"),
-      ] {
-        let refusal = lab.refused(Edit::Host(replace(id, 2, moved)));
-        assert_eq!(refusal, EditRefusal::SecretAgain(Field::Key));
-      }
-      lab.ok(Edit::Host(replace(
-        id,
-        2,
-        true_nas("other.lan", '1', Some("0001"), "root"),
-      )));
     }
 
     #[test]
@@ -547,28 +487,36 @@ mod tests {
     #[test]
     fn it_lets_only_the_first_of_two_change_an_item() {
       let mut lab = Lab::default();
-      let id = lab.add_host("one");
-      lab.ok(Edit::Host(replace(id, 1, agent("two"))));
-      let now = lab.0.hosts[0].map(WatchedHost::shown);
+      let place = |name| Destination::new(name, discord(Some(DISCORD)));
+      let id = lab.add_destination("one", discord(Some(DISCORD)));
+      lab.ok(Edit::Destination(replace(id, 1, place("two"))));
+      let now = lab.0.destinations[0].map(Destination::shown);
       assert_eq!(now.version(), 2);
-      let moved = EditRefusal::Moved(Some(ShownItem::Host(now)));
-      assert_eq!(lab.refused(Edit::Host(replace(id, 1, agent("three")))), moved);
-      assert_eq!(lab.refused(Edit::Host(remove(id, 1, &[]))), moved);
-      lab.ok(Edit::Host(remove(id, 2, &[])));
+      let moved = EditRefusal::Moved(Some(ShownItem::Destination(now)));
+      assert_eq!(lab.refused(Edit::Destination(replace(id, 1, place("three")))), moved);
+      assert_eq!(lab.refused(Edit::Destination(remove(id, 1, &[]))), moved);
+      lab.ok(Edit::Destination(remove(id, 2, &[])));
       assert_eq!(
-        lab.refused(Edit::Host(replace(id, 2, agent("three")))),
+        lab.refused(Edit::Destination(replace(id, 2, place("three")))),
         EditRefusal::Moved(None)
       );
-      assert_eq!(lab.refused(Edit::Host(remove(id, 2, &[]))), EditRefusal::Moved(None));
+      assert_eq!(
+        lab.refused(Edit::Destination(remove(id, 2, &[]))),
+        EditRefusal::Moved(None)
+      );
     }
 
     #[test]
     fn it_lets_two_change_different_items_in_any_order() {
       let mut lab = Lab::default();
-      let (one, two) = (lab.add_host("one"), lab.add_host("two"));
+      let place = |name| Destination::new(name, discord(Some(DISCORD)));
+      let (one, two) = (
+        lab.add_destination("one", discord(Some(DISCORD))),
+        lab.add_destination("two", discord(Some(DISCORD))),
+      );
       let edits = [
-        Edit::Host(replace(one, 1, agent("uno"))),
-        Edit::Host(replace(two, 1, agent("due"))),
+        Edit::Destination(replace(one, 1, place("uno"))),
+        Edit::Destination(replace(two, 1, place("due"))),
       ];
       let start = lab.0;
       let after = |order: [usize; 2]| {
@@ -580,7 +528,7 @@ mod tests {
       };
       assert_eq!(after([0, 1]), after([1, 0]));
       let names: Vec<String> = after([0, 1])
-        .hosts
+        .destinations
         .iter()
         .map(|item| item.value().name().clone())
         .collect();
@@ -590,19 +538,17 @@ mod tests {
     #[test]
     fn it_names_the_field_that_is_wrong() {
       let mut lab = Lab::default();
-      let id = lab.add_host("one");
+      lab.add_destination("one", discord(Some(DISCORD)));
       let missing = |field| check(field, Problem::Missing);
+      let place = |name| Destination::new(name, discord(Some(DISCORD)));
       assert_eq!(
-        lab.refused(Edit::Host(ItemEdit::Add(agent("ONE")))),
+        lab.refused(Edit::Destination(ItemEdit::Add(place("ONE")))),
         check(Field::Name, Problem::Taken)
       );
-      assert_eq!(lab.refused(Edit::Host(ItemEdit::Add(agent(" ")))), missing(Field::Name));
-      let keyless = true_nas("nas.lan", '0', None, "sam");
       assert_eq!(
-        lab.refused(Edit::Host(ItemEdit::Add(keyless.clone()))),
-        missing(Field::Key)
+        lab.refused(Edit::Destination(ItemEdit::Add(place(" ")))),
+        missing(Field::Name)
       );
-      assert_eq!(lab.refused(Edit::Host(replace(id, 1, keyless))), missing(Field::Key));
       let place = Destination::new("place", discord(None));
       assert_eq!(
         lab.refused(Edit::Destination(ItemEdit::Add(place))),
@@ -621,7 +567,7 @@ mod tests {
       let id = lab.add_rule("rule", RuleHosts::Some(vec![host, host]), vec![place, place]);
       assert_eq!(*lab.0.rules[0].value().hosts(), RuleHosts::Some(vec![host]));
       assert_eq!(*lab.0.rules[0].value().destinations(), [place]);
-      lab.ok(Edit::Host(remove(host, 1, &[id])));
+      lab.0 = with_hosts(&lab.0, &[]);
       let edit = Edit::Rule(ItemEdit::Add(rule("other", RuleHosts::Some(vec![host]), vec![])));
       assert_eq!(
         lab.refused(edit),
@@ -667,16 +613,16 @@ mod tests {
       let place = lab.add_destination("place", discord(Some(DISCORD)));
       let first = lab.add_rule("first", RuleHosts::Some(vec![one]), vec![place]);
       let every = lab.add_rule("every", RuleHosts::Every, vec![place]);
-      // Another Mako adds a rule with that host meanwhile.
-      let second = lab.add_rule("second", RuleHosts::Some(vec![one, two]), vec![]);
-      let now = vec![lab.0.rules[0].clone(), lab.0.rules[2].clone()];
+      // Another Mako adds a rule with that destination meanwhile.
+      let second = lab.add_rule("second", RuleHosts::Some(vec![one, two]), vec![place]);
+      let now = lab.0.rules.clone();
       let before = lab.0.clone();
       assert_eq!(
-        lab.refused(Edit::Host(remove(one, 1, &[first]))),
+        lab.refused(Edit::Destination(remove(place, 1, &[first, every]))),
         EditRefusal::StillUsed(now)
       );
       assert_eq!(lab.0, before);
-      lab.ok(Edit::Host(remove(one, 1, &[first, second])));
+      lab.ok(Edit::Destination(remove(place, 1, &[first, every, second])));
       let state = |lab: &Lab| -> Vec<(u64, RuleHosts, usize)> {
         let rules = lab.0.rules.iter();
         rules
@@ -692,23 +638,64 @@ mod tests {
       assert_eq!(
         state(&lab),
         [
-          (2, RuleHosts::Some(vec![]), 1),
-          (1, RuleHosts::Every, 1),
-          (2, RuleHosts::Some(vec![two]), 0),
-        ]
-      );
-      lab.ok(Edit::Destination(remove(place, 1, &[first, every])));
-      assert_eq!(
-        state(&lab),
-        [
-          (3, RuleHosts::Some(vec![]), 0),
+          (2, RuleHosts::Some(vec![one]), 0),
           (2, RuleHosts::Every, 0),
-          (2, RuleHosts::Some(vec![two]), 0),
+          (2, RuleHosts::Some(vec![one, two]), 0),
         ]
       );
       // The other Mako still has the rule from before.
       let late = Edit::Rule(replace(first, 1, rule("first", RuleHosts::Every, vec![])));
       assert!(matches!(lab.refused(late), EditRefusal::Moved(Some(_))));
+    }
+  }
+
+  mod with_hosts {
+    use mako_model::{Condition, HostSource};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn hosts(names: &[(u8, &str)]) -> Vec<Item<WatchedHost>> {
+      let host = |(number, name): &(u8, &str)| {
+        let id = format!("{number:016x}").try_into().unwrap();
+        Item::new(id, WatchedHost::new(name, "box.lan", HostSource::Agent))
+      };
+      names.iter().map(host).collect()
+    }
+
+    #[test]
+    fn it_changes_the_version_of_a_changed_host_alone() {
+      let setup = with_hosts(&Setup::default(), &hosts(&[(1, "one"), (2, "two")]));
+      let setup = with_hosts(&setup, &hosts(&[(1, "uno"), (2, "two")]));
+      let state: Vec<_> = setup
+        .hosts
+        .iter()
+        .map(|item| (item.value().name().as_str(), item.version()))
+        .collect();
+      assert_eq!(state, [("uno", 2), ("two", 1)]);
+    }
+
+    #[test]
+    fn it_takes_a_gone_host_out_of_each_rule() {
+      let both = hosts(&[(1, "one"), (2, "two")]);
+      let mut setup = with_hosts(&Setup::default(), &both);
+      let condition = Condition::HostDown {
+        minutes: 5,
+      };
+      let some = RuleHosts::Some(both.iter().map(Item::id).collect());
+      for (number, hosts) in [(1_u8, some), (2, RuleHosts::Every)] {
+        let rule = Rule::new(&number.to_string(), condition, hosts, Vec::new(), None);
+        setup
+          .rules
+          .push(Item::new(format!("{number:016x}").try_into().unwrap(), rule));
+      }
+      let setup = with_hosts(&setup, &both[1..]);
+      let rules: Vec<_> = setup
+        .rules
+        .iter()
+        .map(|item| (item.value().hosts().clone(), item.version()))
+        .collect();
+      assert_eq!(rules, [(RuleHosts::Some(vec![both[1].id()]), 2), (RuleHosts::Every, 1)]);
     }
   }
 }
