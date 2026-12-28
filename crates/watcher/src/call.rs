@@ -280,7 +280,6 @@ mod tests {
 
       use mako_stand_in::{Certificate, Reply, Site};
       use pretty_assertions::assert_eq;
-      use tokio::net::TcpSocket;
 
       use super::*;
       use crate::recorder::LINES;
@@ -299,13 +298,9 @@ mod tests {
         caller(PATIENCE).send(Call::own(Method::Get, url), &[]).await
       }
 
-      /// An address where nothing listens. The socket holds the port, or a server of another test could get it.
-      fn nowhere() -> (TcpSocket, String) {
-        let socket = TcpSocket::new_v4().unwrap();
-        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let url = format!("http://{}", socket.local_addr().unwrap());
-        (socket, url)
-      }
+      /// An address where nothing listens. The system gives this port to no server of another test. A port that a socket
+      /// holds without listening would not do, as macOS does not refuse a connection to it.
+      const NOWHERE: &str = "http://127.0.0.1:1";
 
       #[tokio::test]
       async fn it_checks_the_certificate_of_a_fixed_address() {
@@ -361,13 +356,12 @@ mod tests {
         let place = |url: String| url.replacen("://", &format!("://sam:{MARK}@"), 1) + &format!("/{MARK}?key={MARK}");
         let own = |url: String| Call::own(Method::Post, &place(url));
         let mut said = String::new();
-        let (_held, closed) = nowhere();
         for (call, expected) in [
           (own(site.url()), CallFailure::NoAnswer),
           (own(site.url()), CallFailure::NoAnswer),
           (own(site.url()), CallFailure::Redirect),
           (own(site.url()), CallFailure::Status(403)),
-          (own(closed), CallFailure::NoConnection),
+          (own(NOWHERE.into()), CallFailure::NoConnection),
           (own("http://nobody.invalid".into()), CallFailure::NoSuchAddress),
           (Call::fixed(Method::Post, &place(secure.url())), CallFailure::NotTrusted),
         ] {
@@ -470,8 +464,7 @@ mod tests {
         let site = Site::http();
         site.answer([Reply::Hangup]);
         let cut = get(&site.url()).await.err().unwrap();
-        let (_held, closed) = nowhere();
-        let closed = get(&closed).await.err().unwrap();
+        let closed = get(NOWHERE).await.err().unwrap();
         let unknown = get("http://nobody.invalid").await.err().unwrap();
         assert_eq!(
           [cut, closed, unknown],
