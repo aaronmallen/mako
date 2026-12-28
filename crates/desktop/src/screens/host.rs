@@ -21,6 +21,7 @@ use mako_sources::Stop;
 use super::{
   Screen,
   agent_update::is_refused,
+  approval::Place,
   overview::{self, cell, row},
 };
 use crate::{
@@ -85,7 +86,7 @@ pub struct HostScreen {
   interfaces: HashMap<String, String>,
   /// Whether tasks show memory as a share of all the host has.
   memory_as_share: bool,
-  name_focus: FocusHandle,
+  pub(super) name_focus: FocusHandle,
   panels: Vec<Panel>,
   /// The hosts that list their containers in place of their apps.
   showing_containers: HashSet<String>,
@@ -186,6 +187,7 @@ impl Mako {
     window: &mut Window,
     cx: &mut Context<Self>,
   ) -> impl IntoElement + use<> {
+    self.prepare_approvals(Place::Page, window, cx);
     let palette = self.palette;
     let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) else {
       return div().child(format!("There is no host named {name}."));
@@ -251,6 +253,7 @@ impl Mako {
       .when(!description.is_empty(), |page| {
         page.child(div().line_height(relative(1.4)).max_w(px(900.0)).child(description))
       })
+      .children(self.approval_box(Place::Page, host, cx))
       .children(notice.map(|notice| self.agent_strip(name, &notice, cx)))
       .child(body)
   }

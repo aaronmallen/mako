@@ -13,8 +13,8 @@ use crate::{
   icon::orb,
   palette::Palette,
   screens::{
-    Screen, agent_update::OpenReasons, host::HostScreen, options::OptionsScreen, overview::OverviewScreen,
-    servers::ServersScreen,
+    Screen, agent_update::OpenReasons, approval::Approvals, host::HostScreen, options::OptionsScreen,
+    overview::OverviewScreen, servers::ServersScreen,
   },
   updates::Updates,
   widget::{self, TEXT_FONT, button, heading},
@@ -47,6 +47,7 @@ impl Render for Broken {
 
 /// The main window.
 pub struct Mako {
+  pub(crate) approvals: Approvals,
   /// When the shown readings were taken. It stands still while Mako is paused.
   pub(crate) captured_at: i64,
   pub(crate) error: Option<SharedString>,
@@ -81,8 +82,11 @@ impl Mako {
     })
     .detach();
     // The focused button can go away with its panel. The keys have to work all the same.
-    cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx))
-      .detach();
+    cx.on_focus_lost(window, |this, window, cx| {
+      let focus = this.approvals.take_fallback().unwrap_or_else(|| this.focus.clone());
+      window.focus(&focus, cx);
+    })
+    .detach();
     cx.observe_button_layout_changed(window, |_, _, cx| cx.notify())
       .detach();
     cx.observe_window_appearance(window, |this, window, cx| this.repaint(window, cx))
@@ -94,6 +98,7 @@ impl Mako {
     })
     .detach();
     let mut this = Self {
+      approvals: Approvals::default(),
       captured_at: mako_model::now(),
       error: None,
       focus,
@@ -162,6 +167,7 @@ impl Mako {
     if screen != Screen::Servers {
       self.end_try(window, cx);
     }
+    self.approvals.leave();
     self.overview.leave();
     self.servers.leave();
     self.screen = screen;

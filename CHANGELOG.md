@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   you confirm. No other way approves one.
 - `mako-agent approvals` lists the Makos that an agent approved, and `mako-agent revoke <ID>` takes one back at once.
   Both also work while no agent runs.
+- Servers shows whether each agent approved this Mako. When an approval is lost, Servers and the page of the host say
+  why, and "Forget it" clears it.
 - Options has "Graph style". Smooth draws each line as it is, and 16-bit draws it in hard pixel steps.
 - Point at a graph on Overview to see the time and the value of each host there, highest first.
 - Point at a graph on the page of a host to see the time and its values there.

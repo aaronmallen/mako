@@ -1,6 +1,6 @@
 use gpui_kit::{
-  App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, SharedString,
-  StatefulInteractiveElement, Styled, TestSupportExt, Window,
+  App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels,
+  ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
   component::{
     color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
     input::{Input, InputEvent, InputState},
@@ -16,6 +16,7 @@ use zeroize::Zeroizing;
 
 use super::{
   agent_update::is_refused,
+  approval::Place,
   key_notices::KeyNotices,
   overview::{cell, row},
   truenas_key::KeyForm,
@@ -42,7 +43,7 @@ const TABLE_WIDTH: f32 = 1100.0;
 
 /// The share of the table each column takes, from Order to Actions. The buttons, badges and words fit when the table is
 /// at its narrowest.
-const WIDTHS: [f32; 8] = [0.105, 0.05, 0.229, 0.1, 0.105, 0.085, 0.092, 0.234];
+const WIDTHS: [f32; 8] = [0.105, 0.05, 0.198, 0.1, 0.105, 0.116, 0.092, 0.234];
 
 pub(super) struct Form {
   pub(super) address: Entity<InputState>,
@@ -156,8 +157,10 @@ impl Mako {
   }
 
   pub(crate) fn render_servers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    self.prepare_approvals(Place::Servers, window, cx);
     let palette = self.palette;
-    let is_narrow = window.viewport_size().width < px(TABLE_WIDTH + PAGE_EDGES);
+    let width = window.viewport_size().width;
+    let is_narrow = width < px(TABLE_WIDTH + PAGE_EDGES);
     let is_open = self.servers.is_open;
     let label = if is_open { "Close" } else { "+ Add host" };
     let hosts = match self.hosts.len() {
@@ -198,7 +201,7 @@ impl Mako {
       .children(self.key_notices(cx))
       .children(self.color_picker(cx))
       .when(!self.hosts.is_empty(), |page| {
-        page.child(self.server_table(is_narrow, cx))
+        page.child(self.server_table(is_narrow, width, cx))
       })
       .child(
         div()
@@ -739,7 +742,8 @@ impl Mako {
               let update = self.agent_button("servers, narrow", &name, press, None, cx);
               div().flex().mt(px(6.0)).child(update)
             }))
-          }),
+          })
+          .children(self.approval_warning(host, cx)),
       )
       .child(cell(WIDTHS[3], 12.0, 12.0).truncate().child(address))
       .child(
@@ -747,7 +751,12 @@ impl Mako {
           .flex()
           .child(badge(source.to_string(), palette.source(source))),
       )
-      .child(cell(WIDTHS[5], 12.0, 12.0).text_color(palette.muted).child(detail))
+      .child(
+        cell(WIDTHS[5], 12.0, 12.0)
+          .text_color(palette.muted)
+          .child(detail)
+          .children(self.approval_line(host, cx)),
+      )
       .child(cell(WIDTHS[6], 12.0, 12.0).text_color(color).child(status))
       .child(
         cell(WIDTHS[7], 0.0, 20.0)
@@ -770,8 +779,10 @@ impl Mako {
       )
   }
 
-  fn server_table(&self, is_narrow: bool, cx: &Context<Self>) -> Div {
+  fn server_table(&self, is_narrow: bool, width: Pixels, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
+    // The box about an approval stays in view while the table scrolls under it.
+    let details_width = (width - px(PAGE_EDGES + 40.0)).min(px(760.0));
     let columns = [
       ("Order", 20.0),
       ("Gem", 12.0),
@@ -782,32 +793,46 @@ impl Mako {
       ("Status", 12.0),
     ];
     panel(palette).child(
-      div().id("servers").overflow_x_scroll().restrict_scroll_to_axis().child(
-        div()
-          .min_w(px(TABLE_WIDTH))
-          .text_size(px(19.0))
-          .w_full()
-          .child(
-            row(palette)
-              .border_t_0()
-              .min_h(px(44.0))
-              .text_color(palette.muted)
-              .children(
-                columns
-                  .into_iter()
-                  .zip(WIDTHS)
-                  .map(|((label, left), width)| cell(width, left, 12.0).child(label)),
-              )
-              .child(cell(WIDTHS[7], 12.0, 20.0).text_right().child("Actions")),
-          )
-          .children(
-            self
-              .hosts
-              .iter()
-              .enumerate()
-              .map(|(index, host)| self.server_row(index, host, is_narrow, cx)),
-          ),
-      ),
+      div()
+        .id("servers")
+        .overflow_x_scroll()
+        .restrict_scroll_to_axis()
+        .track_scroll(&self.servers.table)
+        .child(
+          div()
+            .min_w(px(TABLE_WIDTH))
+            .text_size(px(19.0))
+            .w_full()
+            .child(
+              row(palette)
+                .border_t_0()
+                .min_h(px(44.0))
+                .text_color(palette.muted)
+                .children(
+                  columns
+                    .into_iter()
+                    .zip(WIDTHS)
+                    .map(|((label, left), width)| cell(width, left, 12.0).child(label)),
+                )
+                .child(cell(WIDTHS[7], 12.0, 20.0).text_right().child("Actions")),
+            )
+            .children(
+              self
+                .hosts
+                .iter()
+                .enumerate()
+                .flat_map(|(index, host)| {
+                  let details = self.approval_box(Place::Servers, host, cx).map(|details| {
+                    div()
+                      .pb(px(12.0))
+                      .pl(-self.servers.table.offset().x + px(20.0))
+                      .child(div().w(details_width).child(details))
+                  });
+                  [Some(self.server_row(index, host, is_narrow, cx)), details]
+                })
+                .flatten(),
+            ),
+        ),
     )
   }
 
@@ -950,6 +975,8 @@ pub struct ServersScreen {
   /// The host whose gem color is being picked.
   picking: Option<(String, Entity<ColorPickerState>)>,
   removing: Option<String>,
+  /// How far the table is scrolled sideways.
+  table: ScrollHandle,
   /// How many times the form was sent.
   pub(crate) tries: u64,
   /// The host whose new certificate the user is asked to confirm, and the fingerprint they were shown.
@@ -966,6 +993,7 @@ impl ServersScreen {
       key_notices: KeyNotices::default(),
       picking: None,
       removing: None,
+      table: ScrollHandle::new(),
       trusting: None,
       tries: 0,
       waiting: None,
@@ -1006,6 +1034,17 @@ impl ServersScreen {
   }
 }
 
+/// The ends of a certificate's SHA-256 fingerprint, which is enough to compare two by eye.
+pub(super) fn fingerprint(hex: &str) -> String {
+  let bytes: Vec<&str> = (0..hex.len() / 2)
+    .filter_map(|at| hex.get(at * 2..at * 2 + 2))
+    .collect();
+  match bytes[..] {
+    [one, two, three, .., four, five] => format!("SHA-256 {one}:{two}:{three}:…:{four}:{five}"),
+    _ => hex.to_owned(),
+  }
+}
+
 /// A picker for a color of the user's own, and what to do with the one they pick.
 fn custom_color(
   color: Gem,
@@ -1027,17 +1066,6 @@ fn custom_color(
   })
   .detach();
   picker
-}
-
-/// The ends of a certificate's SHA-256 fingerprint, which is enough to compare two by eye.
-fn fingerprint(hex: &str) -> String {
-  let bytes: Vec<&str> = (0..hex.len() / 2)
-    .filter_map(|at| hex.get(at * 2..at * 2 + 2))
-    .collect();
-  match bytes[..] {
-    [one, two, three, .., four, five] => format!("SHA-256 {one}:{two}:{three}:…:{four}:{five}"),
-    _ => hex.to_owned(),
-  }
 }
 
 fn panel_color(name: &str, color: Gem, window: &mut Window, cx: &mut Context<Mako>) -> Entity<ColorPickerState> {
