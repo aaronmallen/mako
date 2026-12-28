@@ -990,5 +990,6 @@ mod mako {
 mod lookup;
 mod newest;
 mod notes;
+mod petitions;
 mod secret_field;
 mod sign_in;

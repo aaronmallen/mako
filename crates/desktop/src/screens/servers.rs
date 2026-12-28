@@ -207,6 +207,7 @@ impl Mako {
       .children(self.docs_questions(cx))
       .children(self.telling_notices())
       .children(self.approval_notices(cx))
+      .children(self.petition_panels(window, cx))
       .children(self.key_notices(cx))
       .children(self.color_picker(cx))
       .when(!self.hosts.is_empty(), |page| {

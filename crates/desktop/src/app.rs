@@ -176,7 +176,11 @@ impl Mako {
 
   /// Shows how the agents do, also while Mako is paused and whatever the redraw interval is.
   pub(crate) fn follow_agents(&mut self, cx: &mut Context<Self>) {
-    if self.monitor.follow_agents(&mut self.hosts) | self.follow_approval_notices() | self.follow_docs() {
+    if self.monitor.follow_agents(&mut self.hosts)
+      | self.follow_approval_notices()
+      | self.follow_docs()
+      | self.follow_petitions()
+    {
       cx.notify();
     }
   }
@@ -195,6 +199,7 @@ impl Mako {
     }
     if screen != Screen::Servers {
       self.end_try(window, cx);
+      self.leave_petitions();
     }
     self.approvals.leave();
     self.docs_folder.leave();
@@ -213,6 +218,7 @@ impl Mako {
     self.captured_at = mako_model::now();
     self.hosts = self.monitor.hosts();
     self.follow_approval_notices();
+    self.follow_petitions();
     self.load_history(cx);
     cx.notify();
   }

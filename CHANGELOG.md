@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   Both also work while no agent runs.
 - Servers shows whether each agent approved this Mako. When an approval is lost, Servers and the page of the host say
   why, and "Forget it" clears it.
+- Press "Not approved" of a host on Servers, then "Ask for approval", to approve this Mako there. Mako shows a code, and
+  you compare it with the one that `mako-agent approve` shows on the host. Approval turns nothing on yet.
 - Options has "Graph style". Smooth draws each line as it is, and 16-bit draws it in hard pixel steps.
 - The page of a host has "Docs", with what the host is: its system, hardware, disks and addresses, and when Mako last
   looked. It also shows while the host is offline. Press d to switch.

@@ -4,11 +4,17 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{
   Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Rgba, Role, SharedString, Stateful,
-  StatefulInteractiveElement, Styled, TestSupportExt, Window, div, prelude::FluentBuilder, px, relative,
+  StatefulInteractiveElement, Styled, TestSupportExt, Window, base::A11yDisabledExt, div, prelude::FluentBuilder, px,
+  relative,
 };
-use mako_monitor::{Agent, Approval, HostState, LostApproval, Offering};
+use mako_monitor::{Approval, HostState, LostApproval, Offering};
 
-use super::{agent_update::Press, approval_notices::ApprovalNotices, servers::fingerprint};
+use super::{
+  agent_update::Press,
+  approval_notices::ApprovalNotices,
+  petition::{Petitions, is_reached},
+  servers::fingerprint,
+};
 use crate::{
   app::Mako,
   icon::{APPROVED, Icon, LOST, NOT_APPROVED, WAITING, icon},
@@ -30,6 +36,7 @@ pub struct Approvals {
   /// The lost approval that the user is asked to forget, by its host.
   forgetting: Option<(String, Approval)>,
   pub(super) notices: ApprovalNotices,
+  pub(super) petitions: Petitions,
   /// The table on Servers, which takes the keyboard when no notice is left.
   table: Option<FocusHandle>,
   /// The hosts whose box the user opened or closed, each with whether the approval was lost then.
@@ -50,6 +57,11 @@ impl Approvals {
 
   pub const fn table(&self) -> Option<&FocusHandle> {
     self.table.as_ref()
+  }
+
+  #[cfg(test)]
+  pub fn show_petitions(&mut self, petitions: Vec<mako_monitor::Petition>) {
+    self.petitions.show(petitions);
   }
 }
 
@@ -171,7 +183,8 @@ impl Mako {
   }
 
   /// Gives each agent on the screen its places for the keyboard, and notes where that goes when a control leaves.
-  pub(crate) fn prepare_approvals(&mut self, place: Place, window: &Window, cx: &mut Context<Self>) {
+  pub(crate) fn prepare_approvals(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+    let held_panel = self.approvals.petitions.prepare(&self.focus, window, cx);
     let names: Vec<String> = self.hosts.iter().map(|host| host.host().name().clone()).collect();
     let focus = &mut self.approvals.focus;
     focus.retain(|name, _| names.contains(name));
@@ -188,8 +201,13 @@ impl Mako {
     });
     let table = self.approvals.table.get_or_insert_with(|| cx.focus_handle()).clone();
     let after = if self.hosts.is_empty() { &self.focus } else { &table };
+    // A panel that goes gives the keyboard to the line of its host.
+    let held_panel = held_panel.map(|(host, title)| {
+      let line = self.approvals.focus.get(&host).map(|focus| focus.line.clone());
+      title.or(line).unwrap_or_else(|| after.clone())
+    });
     let next = self.approvals.notices.prepare(after, window, cx);
-    self.approvals.fallback = held.or(next);
+    self.approvals.fallback = held.or(held_panel).or(next);
   }
 
   fn approval_control(
@@ -202,27 +220,46 @@ impl Mako {
     let palette = &self.palette;
     let owner = name.to_owned();
     let (id, label, edge) = match control {
+      Control::Ask {
+        label, ..
+      } => ("ask", label, palette.accent),
       Control::Forget {
         is_sure: false,
       } => ("forget", "Forget it", palette.line),
       Control::Forget {
         is_sure: true,
       } => ("forget", "Confirm: forget it", palette.warn),
+      Control::Show => ("show", "Show the request", palette.accent),
     };
+    let is_on = !matches!(
+      control,
+      Control::Ask {
+        is_on: false,
+        ..
+      }
+    );
     button(
       SharedString::from(format!("{}: {id} {name}", place.id())),
       format!("{label}, {name}"),
       palette,
     )
     .border_color(edge)
-    .on_click(cx.listener(move |this, _, _, cx| match control {
-      Control::Forget {
-        ..
-      } => this.forget_approval(&owner, cx),
-    }))
+    .when(!is_on, |button| button.cursor_default().opacity(0.45))
+    .when(is_on, |button| {
+      button.on_click(cx.listener(move |this, _, window, cx| match control {
+        Control::Ask {
+          ..
+        } => this.ask_approval(&owner, false, window, cx),
+        Control::Forget {
+          ..
+        } => this.forget_approval(&owner, cx),
+        Control::Show => this.show_petition(&owner, window, cx),
+      }))
+    })
     .px(px(12.0))
     .text_size(px(18.0))
     .child(label)
+    .a11y_disabled(!is_on)
     .test_support()
   }
 
@@ -279,8 +316,16 @@ impl Mako {
     let name = host.host().name();
     let id = host.host().approval().map(|known| known.id).map(|id| id.to_string());
     let id = id.unwrap_or_default();
-    let is_here = host.is_online() && !host.agent().as_ref().is_some_and(Agent::is_updating);
+    let is_here = is_reached(host);
+    let is_asking = self.approvals.petitions.running(name);
+    let asking = match place {
+      Place::Page => "A request for this host runs. Its code is on Servers.",
+      Place::Servers => "A request for this host runs. Its code is in the panel above the table.",
+    };
+    let is_certificate = matches!(approval, Approval::Lost(LostApproval::CertificateChanged { .. }));
     let mut view = match &approval {
+      // A changed certificate shows whatever else goes on.
+      _ if is_asking && !is_certificate => View::new(Tone::Waiting, "Asking for approval…", vec![asking.into()]),
       Approval::Approved if is_here => {
         let line = format!("This host approved this Mako. ID {id}.");
         View::new(Tone::Good, "Approved", vec![Line::Text(line)])
@@ -295,22 +340,62 @@ impl Mako {
         View::new(Tone::Quiet, "Approved when last connected", vec![Line::Text(line)])
       }
       Approval::Lost(lost) => self.lost_view(place, host, lost, &id),
-      Approval::Never => View::new(
-        Tone::Quiet,
-        "Not approved",
-        vec![
-          "Approval lets this agent know this Mako from any other program. It is optional, and it turns nothing on by \
-           itself."
-            .into(),
-        ],
-      ),
+      Approval::Never => {
+        let lines = match host.offering() {
+          _ if !is_here => vec!["Mako can ask for approval once it reaches this host.".into()],
+          Offering::NotHeard => vec!["Mako can ask for approval once it has heard from the agent.".into()],
+          Offering::Offered => vec![
+            "Approval lets this agent know this Mako from any other program. It is optional, and it turns nothing on \
+             by itself. Features that change a host, such as alerts, ask for it."
+              .into(),
+          ],
+          Offering::OldAgent => vec![
+            "This agent is too old for approval.".into(),
+            self.update_first(place, host),
+          ],
+          Offering::Unavailable => {
+            vec!["This agent cannot offer approval now. The log of the agent on the host has the reason.".into()]
+          }
+        };
+        View::new(Tone::Quiet, "Not approved", lines)
+      }
     };
+    let is_on = self.can_ask_approval(host);
+    match &approval {
+      _ if is_asking => {
+        if is_certificate {
+          view.lines.push(asking.into());
+        }
+        view.controls.push(Control::Show);
+      }
+      Approval::Never if is_on => view.controls.push(Control::Ask {
+        is_on,
+        label: "Ask for approval",
+      }),
+      Approval::Lost(LostApproval::DamagedKey) => view.controls.push(Control::Ask {
+        is_on,
+        label: "Replace the key and ask again",
+      }),
+      Approval::Lost(
+        LostApproval::AnotherKey
+        | LostApproval::CertificateChanged {
+          ..
+        }
+        | LostApproval::NoKey
+        | LostApproval::NotListed,
+      ) => view.controls.push(Control::Ask {
+        is_on,
+        label: "Ask again",
+      }),
+      _ => {}
+    }
     let is_this = |noted: &Option<(String, Approval)>| {
       let noted = noted.as_ref();
       noted.is_some_and(|(host, noted)| host == name && *noted == approval)
     };
     if let Approval::Lost(lost) = &approval
       && !matches!(lost, LostApproval::KeyringLocked(_))
+      && !is_asking
     {
       let is_sure = is_this(&self.approvals.forgetting);
       view.controls.push(Control::Forget {
@@ -363,7 +448,7 @@ impl Mako {
   fn is_approval_open(&self, place: Place, name: &str, view: &View) -> bool {
     let is_lost = view.tone.is_lost();
     match place {
-      Place::Page => is_lost,
+      Place::Page => is_lost || self.approvals.petitions.running(name),
       Place::Servers => is_lost != self.approvals.turned.contains(&(name.to_owned(), is_lost)),
     }
   }
@@ -377,9 +462,10 @@ impl Mako {
         Tone::Warn,
         "Mako has another key now",
         vec![
-          "This host approved the key that Mako had before, and may still list that approval. To take it back, run on \
-           the host:"
+          "This host approved the key that Mako had before, so it does not know this Mako now. Ask again to change \
+           that."
             .into(),
+          "The host may still list the old approval. To take it back, run on the host:".into(),
           revoke,
         ],
       ),
@@ -391,24 +477,46 @@ impl Mako {
           HOLD.into(),
           Line::Quiet(format!("Saved: {}", fingerprint(known))),
           Line::Quiet(format!("Now: {}", fingerprint(presented))),
-          "If the agent was installed again with an empty folder, this is expected. If not, another computer may answer \
-           at this address."
-            .into(),
         ];
+        let find_out = "Find out why the certificate changed before you ask again.";
         match host.offering() {
-          Offering::OldAgent => lines.push(Line::Warning(format!(
-            "This agent is also too old for approval ({version})."
-          ))),
-          Offering::Unavailable => lines.push(Line::Warning("This agent also cannot offer approval now.".into())),
-          Offering::NotHeard | Offering::Offered => {}
+          Offering::NotHeard | Offering::Offered => lines.push(
+            "If the agent was installed again with an empty folder, this is expected. If not, another computer may \
+             answer at this address. Find out which, then ask again."
+              .into(),
+          ),
+          Offering::OldAgent => {
+            lines.push(find_out.into());
+            lines.push(Line::Warning(format!(
+              "This agent is also too old for approval ({version}). Asking again has to wait for its update."
+            )));
+          }
+          Offering::Unavailable => {
+            lines.push(find_out.into());
+            lines.push(Line::Warning(
+              "This agent also cannot offer approval now. Asking again has to wait until it can.".into(),
+            ));
+          }
         }
         View::new(Tone::Bad, "Approval on hold: the certificate changed", lines)
       }
-      LostApproval::DamagedKey => View::new(
-        Tone::Warn,
-        "Mako’s key in the keyring is damaged",
-        vec!["Mako cannot read its entry in the keyring, so it cannot show this host who it is.".into()],
-      ),
+      LostApproval::DamagedKey => {
+        let others = self.others_approved(host.host().name());
+        let names = others.join(", ");
+        let others = match others.len() {
+          0 => "No other host has approved this Mako, so nothing else is lost.".to_owned(),
+          1 => format!("1 other host that approved this Mako then needs a new approval too: {names}."),
+          count => format!("{count} other hosts that approved this Mako then need a new approval too: {names}."),
+        };
+        View::new(
+          Tone::Warn,
+          "Mako’s key in the keyring is damaged",
+          vec![
+            "Mako cannot read its entry in the keyring. Asking again replaces the key on purpose.".into(),
+            Line::Text(others),
+          ],
+        )
+      }
       LostApproval::KeyringLocked(reason) => View::new(
         Tone::Warn,
         "The keyring is locked",
@@ -423,7 +531,9 @@ impl Mako {
         Tone::Warn,
         "Mako’s key is gone from the keyring",
         vec![
-          "Without it Mako cannot show this host who it is. The host may still list the old approval.".into(),
+          "Without it Mako cannot show this host who it is. The host may still list the old approval. Asking \
+           again makes a new key."
+            .into(),
           "To see and take back the old one, run on the host:".into(),
           Line::Command("mako-agent approvals".into()),
           revoke,
@@ -432,7 +542,11 @@ impl Mako {
       LostApproval::NotListed => View::new(
         Tone::Warn,
         "This host no longer lists this Mako",
-        vec!["The approval was taken back at the host, or the host lost its list. Mako cannot tell which.".into()],
+        vec![
+          "The approval was taken back at the host, or the host lost its list. Mako cannot tell which. Ask \
+           again if you still want it."
+            .into(),
+        ],
       ),
       LostApproval::OldAgent => View::new(
         Tone::Warn,
@@ -485,7 +599,9 @@ impl Place {
 
 #[derive(Clone, Copy)]
 enum Control {
+  Ask { is_on: bool, label: &'static str },
   Forget { is_sure: bool },
+  Show,
 }
 
 pub(super) enum Line {

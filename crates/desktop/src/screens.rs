@@ -9,6 +9,7 @@ pub mod key_notices;
 pub mod lookup;
 pub mod options;
 pub mod overview;
+pub mod petition;
 pub mod servers;
 pub mod truenas_key;
 

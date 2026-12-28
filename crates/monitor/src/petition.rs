@@ -144,7 +144,7 @@ impl Errand {
 }
 
 /// A request of this Mako for the approval of one host.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Petition {
   pub address: String,
   /// The host as it was called when the request began.
@@ -198,7 +198,7 @@ impl From<RequestEnd> for PetitionEnd {
 }
 
 /// Where a request is.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PetitionStep {
   /// Mako has no code yet.
   Asking,

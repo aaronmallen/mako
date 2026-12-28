@@ -11,35 +11,45 @@ use super::*;
 const LONG_NAME: &str = "the-long-named-render-node-in-the-rack-by-the-window-number-seven";
 const LONG_REASON: &str = "org.freedesktop.Secret.Error.IsLocked: Cannot get secret of a locked object \
   /org/freedesktop/secrets/collection/login/42 after 3 tries over 15 seconds";
-const OFFERED: Option<Offer> = Some(Offer::Offered);
+pub const OFFERED: Option<Offer> = Some(Offer::Offered);
 const OLD: &str = "26.11.0";
-const VERSION: &str = "27.1.0";
+pub const VERSION: &str = "27.1.0";
 
 /// Mako with one host that a test agent approved.
-struct Lab {
-  agent: Agent,
-  stage: Stage,
+pub struct Lab {
+  pub agent: Agent,
+  pub stage: Stage,
   _runtime: Runtime,
 }
 
 impl Lab {
   fn new() -> Self {
+    Self::with(true)
+  }
+
+  /// A host whose agent has approved this Mako or not.
+  pub fn with(is_approved: bool) -> Self {
     let runtime = Runtime::new().unwrap();
     let agent = runtime.block_on(Agent::start(VERSION, Some(UpdateOrders::Accepted)));
     agent.script().offer = OFFERED;
-    let mut stage = Stage::with_size(1360.0, 1100.0, Vec::new());
+    let mut stage = Stage::with_size(1360.0, 1700.0, Vec::new());
     stage.cx.allow_parking();
     let key = mako_config::make_key(&*stage.keyring).unwrap();
-    let known = agent.approve(key.public());
+    let known = is_approved.then(|| agent.approve(key.public()));
     let host = Host::new("box", &agent.address, SourceType::Agent).unwrap();
-    stage.monitor.add_host(host.with_approval(Some(known)), "").unwrap();
+    stage.monitor.add_host(host.with_approval(known), "").unwrap();
     stage.wait("not approved", |stage| {
       let mako = stage.mako.clone();
       stage.cx.update(|cx| mako.update(cx, |mako, cx| mako.refresh(cx)));
       stage.draw();
       stage.read(|mako| {
         let host = &mako.hosts[0];
-        host.approval() == Some(Approval::Approved) && host.snapshot().is_some()
+        let approval = if is_approved {
+          Approval::Approved
+        } else {
+          Approval::Never
+        };
+        host.approval() == Some(approval) && host.snapshot().is_some()
       })
     });
     stage.press(&["s"]);
@@ -50,8 +60,25 @@ impl Lab {
     }
   }
 
+  /// Adds a host whose agent has not approved this Mako, and gives that agent.
+  pub fn agent_named(&mut self, name: &str) -> Agent {
+    let agent = self
+      ._runtime
+      .block_on(Agent::start(VERSION, Some(UpdateOrders::Accepted)));
+    agent.script().offer = OFFERED;
+    let host = Host::new(name, &agent.address, SourceType::Agent).unwrap();
+    self.stage.monitor.add_host(host, "").unwrap();
+    self.stage.wait("the agent offers nothing", |stage| {
+      let mako = stage.mako.clone();
+      stage.cx.update(|cx| mako.update(cx, |mako, cx| mako.refresh(cx)));
+      stage.draw();
+      stage.read(|mako| mako.hosts[1].offering() == mako_monitor::Offering::Offered)
+    });
+    agent
+  }
+
   /// Lets time pass as the window sees it until the line of the host reads like this.
-  fn until_line(&mut self, title: &str) {
+  pub fn until_line(&mut self, title: &str) {
     self.stage.wait(title, |stage| {
       stage.cx.advance_clock(Duration::from_millis(500));
       stage.draw();
@@ -62,25 +89,25 @@ impl Lab {
 
 impl Stage {
   /// The words of each notice about an approval, and the line about one that Mako tells an agent about.
-  fn approval_notices(&mut self) -> Vec<String> {
+  pub fn approval_notices(&mut self) -> Vec<String> {
     let ids = ["approval-notice", "telling"].map(|id| (0..9).map(move |at| format!("{id}-{at}")));
     ids.into_iter().flatten().filter_map(|id| self.label(&id)).collect()
   }
 
   /// The words of the box of a host.
-  fn details(&mut self, place: &str, name: &str) -> Option<String> {
+  pub fn details(&mut self, place: &str, name: &str) -> Option<String> {
     let details = self.find(format!("{place}: approval {name}"))?;
     assert_eq!(details.role(), Some(Role::Status));
     details.label().map(ToOwned::to_owned)
   }
 
-  fn line(&mut self, name: &str) -> Option<String> {
+  pub fn line(&mut self, name: &str) -> Option<String> {
     self.label(&format!("approval line {name}"))
   }
 }
 
 /// A connected agent that greeted Mako with this version and offer, and then said this.
-fn agent(name: &str, is_approved: bool, version: &str, offer: Option<Offer>, events: &[Event]) -> HostState {
+pub fn agent(name: &str, is_approved: bool, version: &str, offer: Option<Offer>, events: &[Event]) -> HostState {
   let state = host(name, SourceType::Agent, Gem::Green, 24.0, &Snapshot::default());
   let host = state.host().clone().with_approval(is_approved.then(known));
   let mut state = HostState::new(host, None, Vec::new());
@@ -135,7 +162,7 @@ fn left(host: &str, id: &str, why: LeftReason) -> LeftApproval {
   }
 }
 
-fn line(name: &str, title: &str) -> String {
+pub fn line(name: &str, title: &str) -> String {
   format!("Approval of {name}: {} Shows the details.", ended(title))
 }
 
@@ -267,7 +294,7 @@ fn it_moves_the_keyboard_to_the_line_when_the_box_goes() {
   let mut lab = Lab::new();
   lab.agent.take_back();
   lab.until_line("This host no longer lists this Mako");
-  // Back past "Remove" and "Edit" of the row. The box comes after them.
+  // "Forget it" is the last control of the page.
   lab.stage.press(&["shift-tab"]);
   lab.stage.press(&["enter"]);
   assert_eq!(
@@ -281,8 +308,13 @@ fn it_moves_the_keyboard_to_the_line_when_the_box_goes() {
     Some(true)
   );
   lab.stage.press(&["enter"]);
-  let details = lab.stage.details("servers", "box").unwrap();
-  assert!(details.starts_with("Approval of box: Not approved. Approval lets this agent know"));
+  // Mako connects anew without the approval.
+  lab.stage.wait("no words", |stage| {
+    stage.cx.advance_clock(Duration::from_millis(500));
+    stage.draw();
+    let details = stage.details("servers", "box").unwrap();
+    details.starts_with("Approval of box: Not approved. Approval lets this agent know")
+  });
 }
 
 #[test]
@@ -304,18 +336,30 @@ fn it_opens_and_closes_the_box() {
 #[test]
 fn it_says_how_each_approval_stands() {
   let mut stage = stage(1360.0);
-  let hold = "Mako sends this agent nothing that needs approval, and does not tell it who it is. Stats still show. \
-              Saved: SHA-256 71:71:71:…:71:71. Now: SHA-256 c3:c3:c3:…:c3:c3. If the agent was installed again with an \
-              empty folder, this is expected. If not, another computer may answer at this address.";
-  let hold = |more: &str| format!("{hold}{more}");
+  let hold = |more: &str| {
+    format!(
+      "Mako sends this agent nothing that needs approval, and does not tell it who it is. Stats still show. Saved: \
+       SHA-256 71:71:71:…:71:71. Now: SHA-256 c3:c3:c3:…:c3:c3. {more}"
+    )
+  };
+  let others = format!(
+    "14 other hosts that approved this Mako then need a new approval too: approved, just-connected, approved-away, \
+     updating, with-update, cert, unlisted, key-gone, other-key, went-back, no-offer, cert-and-old, cert-no-offer, \
+     {LONG_NAME}."
+  );
   let changed = "Approval on hold: the certificate changed";
   let revoke = "run on the host: mako-agent revoke 3fa9c21e";
   let optional = "Approval lets this agent know this Mako from any other program. It is optional, and it turns \
-                  nothing on by itself.";
+                  nothing on by itself. Features that change a host, such as alerts, ask for it.";
   let away = "Mako checks again once it reaches this host. ID 3fa9c21e.";
   let expected: [(&str, bool, &str, String); 17] = [
     ("ready", false, "Not approved", optional.into()),
-    ("too-old", false, "Not approved", optional.into()),
+    (
+      "too-old",
+      false,
+      "Not approved",
+      "This agent is too old for approval. Update the agent first. “Update” is in this row.".into(),
+    ),
     (
       "approved",
       false,
@@ -336,19 +380,24 @@ fn it_says_how_each_approval_stands() {
       "Approved",
       "This host approved this Mako. ID 3fa9c21e.".into(),
     ),
-    ("cert", true, changed, hold("")),
+    ("cert", true, changed, hold(
+        "If the agent was installed again with an empty folder, this is expected. If not, another computer may answer \
+         at this address. Find out which, then ask again.",
+      )),
     (
       "unlisted",
       true,
       "This host no longer lists this Mako",
-      "The approval was taken back at the host, or the host lost its list. Mako cannot tell which.".into(),
+      "The approval was taken back at the host, or the host lost its list. Mako cannot tell which. Ask again if \
+       you still want it."
+        .into(),
     ),
     (
       "key-gone",
       true,
       "Mako’s key is gone from the keyring",
-      "Without it Mako cannot show this host who it is. The host may still list the old approval. To see and take back \
-       the old one, run on the host: mako-agent approvals. mako-agent revoke 3fa9c21e"
+      "Without it Mako cannot show this host who it is. The host may still list the old approval. Asking again \
+       makes a new key. To see and take back the old one, run on the host: mako-agent approvals. mako-agent revoke 3fa9c21e"
         .into(),
     ),
     (
@@ -356,14 +405,15 @@ fn it_says_how_each_approval_stands() {
       true,
       "Mako has another key now",
       format!(
-        "This host approved the key that Mako had before, and may still list that approval. To take it back, {revoke}"
+        "This host approved the key that Mako had before, so it does not know this Mako now. Ask again to change that. \
+         The host may still list the old approval. To take it back, {revoke}"
       ),
     ),
     (
       "key-damaged",
       true,
       "Mako’s key in the keyring is damaged",
-      "Mako cannot read its entry in the keyring, so it cannot show this host who it is.".into(),
+      format!("Mako cannot read its entry in the keyring. Asking again replaces the key on purpose. {others}"),
     ),
     (
       "went-back",
@@ -383,13 +433,19 @@ fn it_says_how_each_approval_stands() {
       "cert-and-old",
       true,
       changed,
-      hold(" This agent is also too old for approval (26.11.0)."),
+      hold(
+        "Find out why the certificate changed before you ask again. This agent is also too old for approval \
+         (26.11.0). Asking again has to wait for its update.",
+      ),
     ),
     (
       "cert-no-offer",
       true,
       changed,
-      hold(" This agent also cannot offer approval now."),
+      hold(
+        "Find out why the certificate changed before you ask again. This agent also cannot offer approval now. Asking \
+         again has to wait until it can.",
+      ),
     ),
     (
       LONG_NAME,
@@ -412,6 +468,17 @@ fn it_says_how_each_approval_stands() {
     assert_eq!(details, format!("Approval of {name}: {} {words}", ended(title)));
     let can_forget = stage.label(&format!("servers: forget {name}")).is_some();
     assert_eq!(can_forget, *is_lost && *name != LONG_NAME, "{name}");
+    let ask = stage.find(format!("servers: ask {name}"));
+    let ask = ask.map(|ask| (ask.label().unwrap().to_owned(), ask.disabled().unwrap_or_default()));
+    let (label, is_off) = match *name {
+      "ready" => ("Ask for approval", false),
+      "cert" | "unlisted" | "key-gone" | "other-key" => ("Ask again", false),
+      "cert-and-old" | "cert-no-offer" => ("Ask again", true),
+      "key-damaged" => ("Replace the key and ask again", false),
+      _ => ("", false),
+    };
+    let expected = (!label.is_empty()).then(|| (format!("{label}, {name}"), is_off));
+    assert_eq!(ask, expected, "{name}");
   }
   stage.turn_theme(Mode::Dark);
   stage.save("approvals-dark");
