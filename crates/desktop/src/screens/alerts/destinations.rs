@@ -1,0 +1,736 @@
+//! The places that alerts go to, and how each does.
+
+use std::collections::HashMap;
+
+use gpui_kit::{
+  App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Rgba, Role, SharedString,
+  StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, base::A11yDisabledExt, div, prelude::FluentBuilder,
+  px, relative,
+};
+use mako_config::Clock;
+use mako_model::{
+  CallFailure, Delivery, DestinationHealth, EditRefusal, Instruction, Item, ItemId, ListKind, Lost, Origin, Region,
+  ShownDestination, ShownService, Watching,
+};
+use mako_monitor::{ChangeNews, Shown, WatcherState};
+
+use super::{
+  hosts::{name, row, tag},
+  rows::Rows,
+  said, words,
+};
+use crate::{
+  app::Mako,
+  format,
+  palette::Palette,
+  widget::{button, panel, panel_header, panel_title},
+};
+
+/// From this age on, a message that waits is one that did not arrive at first. The watcher waits as long after a failure.
+const LATE: i64 = 10_000;
+
+/// What this part holds between two frames.
+pub struct DestinationsPart {
+  dismissals: HashMap<ItemId, Dismissal>,
+  rows: Rows,
+}
+
+impl DestinationsPart {
+  pub fn new(cx: &App) -> Self {
+    Self {
+      dismissals: HashMap::new(),
+      rows: Rows::new(cx),
+    }
+  }
+
+  /// Takes in a new list.
+  pub fn follow(&mut self, old: Option<&Shown>, new: Option<&Shown>, cx: &App) {
+    let destinations = |shown: Option<&Shown>| -> Vec<ItemId> {
+      let destinations = shown.map(|shown| shown.watching.setup.destinations.iter());
+      destinations.into_iter().flatten().map(Item::id).collect()
+    };
+    let (old, new) = (destinations(old), destinations(new));
+    self.rows.follow(&old, &new, cx);
+    self.dismissals.retain(|id, _| new.contains(id));
+    for id in new {
+      self.dismissals.entry(id).or_insert_with(|| Dismissal::new(cx));
+    }
+  }
+
+  /// Moves the focus on from what is gone, to the row that it was in or to the next one.
+  fn move_on(&self, watching: &Watching, can_dismiss: bool, window: &mut Window, cx: &mut App) {
+    self.rows.move_on(window, cx);
+    for item in &watching.setup.destinations {
+      let (Some(row), Some(dismissal)) = (self.rows.get(item.id()), self.dismissals.get(&item.id())) else {
+        continue;
+      };
+      let has_lost = health(watching, item.id()).is_some_and(|health| health.lost.is_some());
+      let is_lost = dismissal.focus.is_focused(window) && !(has_lost && can_dismiss);
+      if is_lost || row.remove.is_focused(window) {
+        window.focus(&row.row, cx);
+      }
+    }
+  }
+}
+
+/// The button that clears the messages that never arrived, and what came of it.
+struct Dismissal {
+  focus: FocusHandle,
+  /// What went wrong, or what is not known yet.
+  note: Option<String>,
+  /// Hears what comes of it while it is on its way.
+  task: Option<Task<()>>,
+}
+
+impl Dismissal {
+  fn new(cx: &App) -> Self {
+    Self {
+      focus: cx.focus_handle().tab_index(0).tab_stop(true),
+      note: None,
+      task: None,
+    }
+  }
+}
+
+/// How a destination does, in words.
+#[derive(Debug, PartialEq)]
+struct State {
+  help: String,
+  title: String,
+  tone: Tone,
+}
+
+impl State {
+  fn new(tone: Tone, title: impl Into<String>, help: impl Into<String>) -> Self {
+    Self {
+      help: help.into(),
+      title: title.into(),
+      tone,
+    }
+  }
+
+  fn of(item: &Item<ShownDestination>, watching: &Watching, clock: &Clock) -> Self {
+    let Some(health) = health(watching, item.id()) else {
+      return Self::new(Tone::Quiet, "Not known yet", "");
+    };
+    let service = item.value().service();
+    let time = |at| format::moment(at, watching.now, clock);
+    let since = health
+      .failing_since
+      .map_or("now".to_owned(), |at| format!("since {}", time(at)));
+    let waiting = waiting(health, &time);
+    match health.delivery {
+      Delivery::Fails => {
+        let title = match health.failure {
+          Some(failure) => format!("Fails {since}: {}", reason(failure)),
+          None => format!("Fails {since}"),
+        };
+        let help = match (health.waiting, health.next_try) {
+          (0, _) => "Nothing waits. The watcher tries again with the next alert.".to_owned(),
+          (_, Some(at)) => format!(
+            "The watcher tries again at {}, with longer waits up to 15 minutes. {waiting} {} The other destinations are \
+             not held up.",
+            time(at),
+            go_out(health.waiting)
+          ),
+          (_, None) => format!(
+            "The watcher tries again now, with longer waits up to 15 minutes. {waiting} {} The other destinations are \
+             not held up.",
+            go_out(health.waiting)
+          ),
+        };
+        Self::new(Tone::Warning, title, help)
+      }
+      Delivery::Gone => Self::new(
+        Tone::Bad,
+        "Gone",
+        "Discord says that this webhook does not exist, and asks not to call it again. The watcher stopped trying, and a \
+         test is not possible. Edit it and give it a new address.",
+      ),
+      Delivery::NeverUsed => Self::new(
+        Tone::Quiet,
+        "Never used",
+        "Nothing was sent yet. Send a test to see that it arrives.",
+      ),
+      Delivery::Refused => refused(service, health, &since, &waiting, &time),
+      Delivery::ToldToWait => {
+        let title = match health.next_try {
+          Some(at) => format!("Told to wait until {}", time(at)),
+          None => "Told to wait".into(),
+        };
+        let why = match service {
+          ShownService::Discord {
+            ..
+          } if shares_wait(item.id(), health, watching) => {
+            "Discord had too many messages and named this time. It says so for all its webhooks at once, so each Discord \
+             destination waits."
+          }
+          ShownService::Discord {
+            ..
+          } => "Discord had too many messages and named this time.",
+          ShownService::PagerDuty {
+            ..
+          } => "PagerDuty asked for this pause.",
+          ShownService::Sentry {
+            ..
+          } => "Sentry asked for this pause.",
+          ShownService::Webhook {
+            ..
+          } => "Your server asked for this pause.",
+        };
+        Self::new(
+          Tone::Warning,
+          title,
+          joined(&[why, "Nothing to do but wait.", &waiting]),
+        )
+      }
+      // A message that just came is on its way, and says nothing about a failure before.
+      Delivery::Works if health.waiting_since.is_some_and(|at| watching.now - at >= LATE) => {
+        let help = if health.waiting == 1 {
+          "1 waiting message goes out now. It keeps the time at which its alert started or ended.".to_owned()
+        } else {
+          format!(
+            "{} waiting messages go out now, oldest first. Each keeps the time at which its alert started or ended.",
+            format::thousands(health.waiting)
+          )
+        };
+        Self::new(Tone::Good, "Works again", help)
+      }
+      Delivery::Works => {
+        let title = match health.arrived {
+          Some(at) => format!("Works, last sent {}", time(at)),
+          None => "Works".into(),
+        };
+        Self::new(Tone::Good, title, "")
+      }
+    }
+  }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Tone {
+  Bad,
+  Good,
+  Quiet,
+  Warning,
+}
+
+impl Tone {
+  const fn color(self, palette: &Palette) -> Rgba {
+    match self {
+      Self::Bad => palette.bad,
+      Self::Good => palette.good,
+      Self::Quiet => palette.muted,
+      Self::Warning => palette.warn,
+    }
+  }
+}
+
+impl Mako {
+  pub(super) fn destinations_part(
+    &self,
+    shown: &Shown,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) -> impl IntoElement + use<> {
+    let (palette, part) = (&self.palette, &self.alerts.destinations);
+    let watching = &*shown.watching;
+    let items = &watching.setup.destinations;
+    let can_change = *self.alerts.watcher.state() == WatcherState::Watching && watching.can_write;
+    part.move_on(watching, can_change, window, cx);
+    let failing = items.iter().filter(|item| watching.is_failing(item.id())).count();
+    let mut summary = match items.len() {
+      0 => "None yet. Without one, no alert leaves the watcher.".to_owned(),
+      1 => "1 destination.".to_owned(),
+      count => format!("{count} destinations."),
+    };
+    match failing {
+      0 => {}
+      1 => summary += " 1 does not take messages now.",
+      failing => summary += &format!(" {failing} do not take messages now."),
+    }
+    if shown.is_old {
+      summary = format!("As of the last contact: {summary}");
+    }
+    let color = if failing == 0 { palette.muted } else { palette.warn };
+    let header = panel_header(palette)
+      .child(
+        panel_title(None, "Destinations", palette)
+          .id("destinations-title")
+          .aria_label("Destinations")
+          .focus_visible(Styled::underline)
+          .role(Role::Heading)
+          .test_support()
+          .track_focus(part.rows.title()),
+      )
+      // Each row says by itself when it starts to fail, so this is not read out too.
+      .child(div().flex_1().line_height(relative(1.4)).min_w(px(200.0)).child(said(
+        "destinations-summary",
+        summary,
+        color,
+        Role::Label,
+      )));
+    let lead = if shown.is_old {
+      Some((
+        "Mako cannot reach the watcher. These are the destinations as Mako last knew them. Nothing can be pressed now.",
+        palette.warn,
+      ))
+    } else if !watching.can_write {
+      Some((
+        "The watcher cannot write its file, so nothing can be added, changed or removed now. The top of this page says \
+         what to do.",
+        palette.warn,
+      ))
+    } else if items.len() >= ListKind::Destinations.most() {
+      Some((
+        "The watcher holds 20 destinations, which is the most. Remove one to add another.",
+        palette.muted,
+      ))
+    } else {
+      None
+    };
+    let lead = lead.map(|(text, color)| {
+      div().px(px(20.0)).pt(px(14.0)).line_height(relative(1.4)).child(said(
+        "destinations-lead",
+        text,
+        color,
+        Role::Label,
+      ))
+    });
+    let rows: Vec<_> = items
+      .iter()
+      .map(|item| self.destination_row(item, shown, can_change, cx))
+      .collect();
+    panel(palette)
+      .child(header)
+      .children(lead)
+      .children(items.is_empty().then(|| kinds(palette)))
+      .children(rows)
+  }
+
+  fn destination_row(
+    &self,
+    item: &Item<ShownDestination>,
+    shown: &Shown,
+    can_change: bool,
+    cx: &Context<Self>,
+  ) -> impl IntoElement + use<> {
+    let (palette, watching, id, destination) = (&self.palette, &*shown.watching, item.id(), item.value());
+    let (number, service) = (String::from(id), destination.service());
+    let kind = words::service(service);
+    let clock = self.settings.clock();
+    let state = State::of(item, watching, clock);
+    let rules = watching.setup.rules.iter();
+    let rules = match rules.filter(|rule| rule.value().destinations().contains(&id)).count() {
+      0 => "no rule uses it".to_owned(),
+      1 => "1 rule uses it".to_owned(),
+      count => format!("{count} rules use it"),
+    };
+    let place = place(service);
+    let is_plain = origin(service).is_some_and(Origin::is_plain);
+    let plain = "http: others on the network can read what it sends";
+    let mut spoken = format!("{}, {kind}, {place}. ", destination.name());
+    if is_plain {
+      spoken += &format!("{plain}. ");
+    }
+    spoken += joined(&[&format!("{rules}. {}.", state.title), &state.help]).as_str();
+    // The time of the last message changes with each one, which nobody has to hear.
+    let is_steady = state.title.starts_with("Works,");
+    let role = if is_steady { Role::Label } else { Role::Status };
+    let line = div()
+      .id(SharedString::from(format!("destination-state-{number}")))
+      .aria_label(format!("{}: {}", destination.name(), state.title))
+      .role(role)
+      .text_color(state.tone.color(palette))
+      .child(state.title)
+      .test_support();
+    let help = (!state.help.is_empty()).then(|| {
+      said(
+        SharedString::from(format!("destination-help-{number}")),
+        state.help,
+        palette.muted,
+        Role::Label,
+      )
+    });
+    let lost = health(watching, id).and_then(|health| health.lost);
+    let lost = lost.map(|lost| self.lost_box(item, lost, watching.now, can_change, cx));
+    row(SharedString::from(format!("destination-{number}")), spoken, palette)
+      .when_some(self.alerts.destinations.rows.get(id), |row, focus| {
+        row.track_focus(&focus.row)
+      })
+      .when(shown.is_old, |row| row.opacity(0.6))
+      .child(
+        div()
+          .flex()
+          .flex_wrap()
+          .gap_x(px(12.0))
+          .gap_y(px(4.0))
+          .items_center()
+          .min_w(px(0.0))
+          .child(mark(service, palette))
+          .child(name(destination.name(), palette))
+          .child(div().child(kind))
+          .child(div().min_w(px(0.0)).text_color(palette.muted).child(place))
+          .children(is_plain.then(|| {
+            tag(plain.into(), palette)
+              .border_color(palette.warn)
+              .text_color(palette.warn)
+          }))
+          .child(tag(rules, palette)),
+      )
+      .child(line)
+      .children(help)
+      .children(lost)
+  }
+
+  fn dismiss_lost(&mut self, id: ItemId, cx: &mut Context<Self>) {
+    let mut change = self.monitor.change_watcher(Instruction::DismissLost(id));
+    let Some(dismissal) = self.alerts.destinations.dismissals.get_mut(&id) else {
+      return;
+    };
+    dismissal.note = None;
+    dismissal.task = Some(cx.spawn(async move |this, cx| {
+      while let Some(news) = change.next().await {
+        let is_last = news != ChangeNews::NoAnswer;
+        let is_open = this.update(cx, |this, cx| this.hear_dismissal(id, &news, cx));
+        if is_last || is_open.is_err() {
+          return;
+        }
+      }
+    }));
+    cx.notify();
+  }
+
+  fn hear_dismissal(&mut self, id: ItemId, news: &ChangeNews, cx: &mut Context<Self>) {
+    if let Some(dismissal) = self.alerts.destinations.dismissals.get_mut(&id) {
+      dismissal.note = not_dismissed(news);
+      if *news != ChangeNews::NoAnswer {
+        dismissal.task = None;
+      }
+    }
+    self.follow_agents(cx);
+    cx.notify();
+  }
+
+  /// The box about the messages that never arrived.
+  fn lost_box(
+    &self,
+    item: &Item<ShownDestination>,
+    lost: Lost,
+    now: i64,
+    can_change: bool,
+    cx: &Context<Self>,
+  ) -> impl IntoElement + use<> {
+    let (palette, id) = (&self.palette, item.id());
+    let number = String::from(id);
+    let last = format::moment(lost.last, now, self.settings.clock());
+    let count = if lost.count == 1 {
+      format!("1 message never arrived, given up {last}.")
+    } else {
+      let count = format::thousands(usize::try_from(lost.count).unwrap_or(usize::MAX));
+      format!("{count} messages never arrived, the last one {last}.")
+    };
+    let text = format!(
+      "{count} The service said it would never take them, or too many waited. This stays for every Mako until somebody \
+       dismisses it."
+    );
+    let dismissal = self.alerts.destinations.dismissals.get(&id);
+    let is_going = dismissal.is_some_and(|dismissal| dismissal.task.is_some());
+    let note = dismissal.and_then(|dismissal| dismissal.note.clone());
+    let dismiss = can_change.then(|| {
+      let label = if is_going { "Dismissing…" } else { "Dismiss" };
+      let spoken = format!(
+        "{label}: the count of messages that never arrived at {}",
+        item.value().name()
+      );
+      button(
+        SharedString::from(format!("destination-dismiss-{number}")),
+        spoken,
+        palette,
+      )
+      .when(is_going, |button| button.text_color(palette.muted))
+      .when(!is_going, |button| {
+        button.on_click(cx.listener(move |this, _, _, cx| this.dismiss_lost(id, cx)))
+      })
+      .child(label)
+      .test_support()
+      .when_some(dismissal, |button, dismissal| button.track_focus(&dismissal.focus))
+      .a11y_disabled(is_going)
+    });
+    div()
+      .border_2()
+      .border_color(palette.warn)
+      .flex()
+      .flex_wrap()
+      .gap_x(px(14.0))
+      .gap_y(px(8.0))
+      .items_center()
+      .min_w(px(0.0))
+      .px(px(10.0))
+      .py(px(8.0))
+      .child(
+        div()
+          .flex()
+          .flex_1()
+          .flex_col()
+          .gap(px(4.0))
+          .min_w(px(240.0))
+          .child(said(
+            SharedString::from(format!("destination-lost-{number}")),
+            text,
+            palette.warn,
+            Role::Label,
+          ))
+          .children(note.map(|note| {
+            said(
+              SharedString::from(format!("destination-lost-note-{number}")),
+              note,
+              palette.warn,
+              Role::Status,
+            )
+          })),
+      )
+      .children(dismiss)
+  }
+}
+
+const fn go_out(waiting: usize) -> &'static str {
+  if waiting == 1 {
+    "It goes out once this works."
+  } else {
+    "They go out once this works."
+  }
+}
+
+fn health(watching: &Watching, id: ItemId) -> Option<&DestinationHealth> {
+  watching.destinations.iter().find(|health| health.destination == id)
+}
+
+/// Puts sentences behind one another, without the empty ones.
+fn joined(sentences: &[&str]) -> String {
+  let sentences: Vec<_> = sentences.iter().filter(|text| !text.is_empty()).copied().collect();
+  sentences.join(" ")
+}
+
+/// What there is to choose from, while the list is empty.
+fn kinds(palette: &Palette) -> impl IntoElement + use<> {
+  let kinds = [
+    (
+      "PagerDuty",
+      "Opens an incident on a service, and closes it when the alert ends.",
+    ),
+    ("Discord", "Posts a message in a channel at the start and at the end."),
+    ("Sentry", "Makes an issue in a project. Mako cannot close it."),
+    ("Webhook", "Sends JSON to an address of your own."),
+  ];
+  let cards = kinds.map(|(kind, what)| {
+    div()
+      .id(SharedString::from(format!("destination-kind-{kind}")))
+      .aria_label(format!("{kind}. {what}"))
+      .border_2()
+      .border_color(palette.line)
+      .flex()
+      .flex_1()
+      .flex_col()
+      .gap(px(6.0))
+      .min_w(px(220.0))
+      .px(px(14.0))
+      .py(px(12.0))
+      .role(Role::ListItem)
+      .child(
+        div()
+          .flex()
+          .gap(px(10.0))
+          .items_center()
+          .child(mark_of(kind, palette))
+          .child(div().text_color(palette.strong).child(kind)),
+      )
+      .child(div().text_color(palette.muted).child(what))
+      .test_support()
+  });
+  div()
+    .flex()
+    .flex_col()
+    .gap(px(10.0))
+    .line_height(relative(1.4))
+    .px(px(20.0))
+    .py(px(16.0))
+    .child("A destination is where alerts go. Without one, no alert leaves the watcher.")
+    .child(div().flex().flex_wrap().gap(px(10.0)).children(cards))
+}
+
+fn mark(service: &ShownService, palette: &Palette) -> impl IntoElement + use<> {
+  mark_of(words::service(service), palette)
+}
+
+/// A mark of Mako's own for each kind, and no logo.
+fn mark_of(kind: &str, palette: &Palette) -> impl IntoElement + use<> {
+  let sign = match kind {
+    "PagerDuty" => "!",
+    "Discord" => "#",
+    "Sentry" => "◇",
+    _ => "↗",
+  };
+  div()
+    .border_2()
+    .border_color(palette.line)
+    .flex()
+    .flex_none()
+    .items_center()
+    .justify_center()
+    .line_height(relative(1.0))
+    .size(px(22.0))
+    .text_color(palette.strong)
+    .text_size(px(18.0))
+    .when(kind == "PagerDuty", Styled::rounded_full)
+    .when(kind == "Webhook", Styled::border_dashed)
+    .child(sign)
+}
+
+/// What the user reads when a press on "Dismiss" did not simply work.
+fn not_dismissed(news: &ChangeNews) -> Option<String> {
+  let text = match news {
+    ChangeNews::MovedOn(_) | ChangeNews::Saved(_) => return None,
+    ChangeNews::CannotTell => "Mako cannot tell whether the watcher dismissed it. If it still shows, press again.",
+    ChangeNews::NoAnswer => {
+      "The watcher did not answer. It may or may not have dismissed this. Mako asks once it reaches the watcher."
+    }
+    ChangeNews::NotRunning => "Not dismissed: the watcher does not run now.",
+    ChangeNews::NotSaved => "Not dismissed: the watcher did not answer. Try again.",
+    ChangeNews::NotSent(_) => "Not dismissed: Mako cannot reach the watcher.",
+    ChangeNews::Refused(EditRefusal::CannotWrite) => "Not dismissed: the watcher could not write its file.",
+    ChangeNews::Refused(_) => "Not dismissed: the watcher refused it.",
+  };
+  Some(text.into())
+}
+
+const fn origin(service: &ShownService) -> Option<&Origin> {
+  match service {
+    ShownService::Discord {
+      address,
+    }
+    | ShownService::Sentry {
+      address,
+    }
+    | ShownService::Webhook {
+      address, ..
+    } => address.as_ref(),
+    ShownService::PagerDuty {
+      ..
+    } => None,
+  }
+}
+
+/// Where the messages go, which is never more than the start of an address.
+fn place(service: &ShownService) -> String {
+  if let ShownService::PagerDuty {
+    region, ..
+  } = service
+  {
+    let place = match region {
+      Region::Eu => "events.eu.pagerduty.com, EU",
+      Region::Us => "events.pagerduty.com, US",
+    };
+    return place.into();
+  }
+  let Some(origin) = origin(service).map(ToString::to_string) else {
+    return "no address".into();
+  };
+  match service {
+    ShownService::Webhook {
+      ..
+    } => format!("{origin}/…"),
+    // It is always https there, but for a Sentry of one's own.
+    _ => origin.strip_prefix("https://").unwrap_or(&origin).to_owned(),
+  }
+}
+
+fn reason(failure: CallFailure) -> String {
+  match failure {
+    CallFailure::NoAnswer => "no answer in 10 seconds".into(),
+    CallFailure::NoConnection => "no connection".into(),
+    CallFailure::NoSuchAddress => "there is no such address".into(),
+    CallFailure::NoThread => "the thread in Discord is not there".into(),
+    CallFailure::NotTrusted => "its certificate is not trusted".into(),
+    CallFailure::Redirect => "it points to another address".into(),
+    CallFailure::Status(status) => {
+      let what = match status {
+        400 | 413 | 415 | 422 => "the service did not accept this message",
+        401 | 403 => "the key was refused",
+        404 | 410 => "nothing is at that address",
+        429 => "too many messages",
+        500.. => "an error at the service",
+        _ => "an answer that the watcher does not know",
+      };
+      format!("{what} (answer {status})")
+    }
+  }
+}
+
+fn refused(
+  service: &ShownService,
+  health: &DestinationHealth,
+  since: &str,
+  waiting: &str,
+  time: &impl Fn(i64) -> String,
+) -> State {
+  let title = match health.failure {
+    None => format!("Refused {since}"),
+    Some(CallFailure::Status(status)) if !matches!(status, 404 | 410) => format!("Refused {since}, answer {status}"),
+    Some(failure) => format!("Refused {since}: {}", reason(failure)),
+  };
+  let is_thread = health.failure == Some(CallFailure::NoThread);
+  let what = match service {
+    ShownService::PagerDuty {
+      ..
+    } => "The service does not accept the key.",
+    ShownService::Sentry {
+      ..
+    } => "The service does not accept the DSN.",
+    ShownService::Discord {
+      ..
+    } if is_thread => "The channel is there, but the thread in the address is not.",
+    ShownService::Webhook {
+      header: Some(_), ..
+    } => "The service does not accept the address or its secret header.",
+    ShownService::Discord {
+      ..
+    }
+    | ShownService::Webhook {
+      ..
+    } => "The service does not accept the address.",
+  };
+  let next = match (health.waiting, health.next_try) {
+    (0, _) => "The watcher tries again with the next alert, once an hour at most.".to_owned(),
+    (_, Some(at)) => format!("The watcher tries once an hour, next at {}.", time(at)),
+    (_, None) => "The watcher tries once an hour, and does so now.".to_owned(),
+  };
+  let advice = if is_thread {
+    "Edit it and type an address with a thread that is there, or with none."
+  } else {
+    "Edit it and type a new one."
+  };
+  State::new(Tone::Bad, title, joined(&[what, &next, advice, waiting]))
+}
+
+/// Whether another Discord destination waits for the same time.
+fn shares_wait(id: ItemId, health: &DestinationHealth, watching: &Watching) -> bool {
+  let mut others = watching.setup.destinations.iter().filter(|item| item.id() != id);
+  others.any(|item| {
+    let is_discord = matches!(item.value().service(), ShownService::Discord { .. });
+    let other = self::health(watching, item.id());
+    is_discord && other.is_some_and(|other| other.delivery == health.delivery && other.next_try == health.next_try)
+  })
+}
+
+/// Says how many messages wait and since when, or nothing.
+fn waiting(health: &DestinationHealth, time: &impl Fn(i64) -> String) -> String {
+  let since = health.waiting_since.map(time);
+  match (health.waiting, since) {
+    (0, _) => String::new(),
+    (1, Some(since)) => format!("1 message waits, since {since}."),
+    (1, None) => "1 message waits.".into(),
+    (count, Some(since)) => format!("{} messages wait, the oldest since {since}.", format::thousands(count)),
+    (count, None) => format!("{} messages wait.", format::thousands(count)),
+  }
+}

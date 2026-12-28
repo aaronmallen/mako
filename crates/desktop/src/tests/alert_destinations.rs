@@ -1,0 +1,426 @@
+use gpui_kit::Role;
+use mako_model::{
+  CallFailure, Delivery, Destination, DestinationHealth, EditRefusal, Header, Item, Lost, Region, Rule, RuleHosts,
+  Secret, Service, Setup, Watching,
+};
+use mako_monitor::WatcherState;
+use pretty_assertions::assert_eq;
+
+use super::{
+  alert_forms::{Lab, refused, saved_as},
+  alerts::{id, watcher, watching},
+  *,
+};
+
+const MINUTE: i64 = 60_000;
+
+fn discord() -> Service {
+  Service::Discord {
+    address: secret("https://discord.com/api/webhooks/1/SECRET"),
+  }
+}
+
+fn pager_duty(region: Region) -> Service {
+  Service::PagerDuty {
+    key: secret("SECRETSECRETSECRETSECRETSECRET00"),
+    region,
+  }
+}
+
+fn sentry() -> Service {
+  Service::Sentry {
+    dsn: secret("https://SECRET@o0.ingest.sentry.io/77"),
+  }
+}
+
+fn webhook(address: &str) -> Service {
+  Service::Webhook {
+    address: secret(address),
+    header: None,
+  }
+}
+
+fn secret(text: &str) -> Option<Secret> {
+  Some(Secret::new(text))
+}
+
+fn of(kind: &str, number: u8) -> String {
+  format!("destination-{kind}{}", String::from(id(number)))
+}
+
+/// A watcher with these destinations, from number 40 on, and no rules.
+fn with(destinations: Vec<(&str, Service, DestinationHealth)>) -> Watching {
+  let mut watching = watching();
+  let setup = Setup {
+    destinations: (40..)
+      .zip(&destinations)
+      .map(|(number, (name, service, _))| Item::new(id(number), Destination::new(name, service.clone())))
+      .collect(),
+    ..Setup::default()
+  };
+  watching.setup.destinations = setup.shown().destinations;
+  watching.setup.rules.clear();
+  watching.destinations = (40..)
+    .zip(destinations)
+    .map(|(number, (.., health))| DestinationHealth {
+      destination: id(number),
+      ..health
+    })
+    .collect();
+  watching
+}
+
+fn health(delivery: Delivery) -> DestinationHealth {
+  DestinationHealth {
+    delivery,
+    ..watching().destinations[0]
+  }
+}
+
+/// One that got nothing through for five minutes, with two messages that wait.
+fn failing(delivery: Delivery, failure: CallFailure) -> DestinationHealth {
+  let now = mako_model::now();
+  DestinationHealth {
+    failing_since: Some(now - 5 * MINUTE),
+    failure: Some(failure),
+    next_try: Some(now + MINUTE),
+    waiting: 2,
+    waiting_since: Some(now - 6 * MINUTE),
+    ..health(delivery)
+  }
+}
+
+impl Stage {
+  fn destinations(&mut self, watching: Watching) {
+    self.show_watcher(watcher(WatcherState::Watching, Some((watching, 0))));
+  }
+
+  fn moment(&mut self, at: i64, now: i64) -> String {
+    self.read(|mako| crate::format::moment(at, now, mako.settings.clock()))
+  }
+}
+
+#[test]
+fn it_says_how_each_does_and_what_to_do() {
+  let now = mako_model::now();
+  let works = DestinationHealth {
+    arrived: Some(now - MINUTE),
+    ..health(Delivery::Works)
+  };
+  let secret_header = Service::Webhook {
+    address: secret("https://sam:SECRET@hooks.example.com:8443/SECRET?key=SECRET"),
+    header: Some(Header {
+      name: "x-token".into(),
+      value: secret("SECRET"),
+    }),
+  };
+  let list = with(vec![
+    ("New", discord(), health(Delivery::NeverUsed)),
+    ("Good", pager_duty(Region::Eu), works),
+    (
+      "Again",
+      discord(),
+      DestinationHealth {
+        waiting: 40,
+        waiting_since: Some(now - 9 * MINUTE),
+        ..works
+      },
+    ),
+    // This one is just on its way.
+    (
+      "Busy",
+      discord(),
+      DestinationHealth {
+        waiting: 1,
+        waiting_since: Some(now),
+        ..works
+      },
+    ),
+    (
+      "Down",
+      webhook("http://192.0.2.20:8123/SECRET"),
+      failing(Delivery::Fails, CallFailure::NoConnection),
+    ),
+    ("Key", sentry(), failing(Delivery::Refused, CallFailure::Status(403))),
+    (
+      "Header",
+      secret_header,
+      failing(Delivery::Refused, CallFailure::Status(404)),
+    ),
+    ("Thread", discord(), failing(Delivery::Refused, CallFailure::NoThread)),
+    (
+      "Gone",
+      discord(),
+      DestinationHealth {
+        next_try: None,
+        waiting: 0,
+        waiting_since: None,
+        ..failing(Delivery::Gone, CallFailure::Status(404))
+      },
+    ),
+  ]);
+  for (width, theme) in [(1360.0, Mode::Dark), (560.0, Mode::Light)] {
+    let mut stage = Stage::with_size(width, 4200.0, hosts());
+    stage.turn_theme(theme);
+    stage.open(Screen::Alerts);
+    stage.destinations(list.clone());
+    let (sent, since) = (
+      stage.moment(now - MINUTE, list.now),
+      stage.moment(now - 5 * MINUTE, list.now),
+    );
+    let (next, oldest) = (
+      stage.moment(now + MINUTE, list.now),
+      stage.moment(now - 6 * MINUTE, list.now),
+    );
+    let waits = format!("2 messages wait, the oldest since {oldest}.");
+    let expected = [
+      (
+        "discord.com",
+        "Never used".to_owned(),
+        "Nothing was sent yet. Send a test to see that it arrives.".to_owned(),
+      ),
+      (
+        "events.eu.pagerduty.com, EU",
+        format!("Works, last sent {sent}"),
+        String::new(),
+      ),
+      (
+        "discord.com",
+        "Works again".into(),
+        "40 waiting messages go out now, oldest first. Each keeps the time at which its alert started or ended.".into(),
+      ),
+      ("discord.com", format!("Works, last sent {sent}"), String::new()),
+      (
+        "http://192.0.2.20:8123/…",
+        format!("Fails since {since}: no connection"),
+        format!(
+          "The watcher tries again at {next}, with longer waits up to 15 minutes. {waits} They go out once this works. \
+           The other destinations are not held up."
+        ),
+      ),
+      (
+        "o0.ingest.sentry.io",
+        format!("Refused since {since}, answer 403"),
+        format!(
+          "The service does not accept the DSN. The watcher tries once an hour, next at {next}. Edit it and type a new \
+           one. {waits}"
+        ),
+      ),
+      (
+        "https://hooks.example.com:8443/…",
+        format!("Refused since {since}: nothing is at that address (answer 404)"),
+        format!(
+          "The service does not accept the address or its secret header. The watcher tries once an hour, next at {next}. \
+           Edit it and type a new one. {waits}"
+        ),
+      ),
+      (
+        "discord.com",
+        format!("Refused since {since}: the thread in Discord is not there"),
+        format!(
+          "The channel is there, but the thread in the address is not. The watcher tries once an hour, next at {next}. \
+           Edit it and type an address with a thread that is there, or with none. {waits}"
+        ),
+      ),
+      (
+        "discord.com",
+        "Gone".into(),
+        "Discord says that this webhook does not exist, and asks not to call it again. The watcher stopped trying, and \
+         a test is not possible. Edit it and give it a new address."
+          .into(),
+      ),
+    ];
+    assert_eq!(
+      stage.label("destinations-summary").as_deref(),
+      Some("9 destinations. 5 do not take messages now.")
+    );
+    for (number, (place, title, help)) in (40..).zip(expected) {
+      let said = stage.label(&of("", number)).unwrap();
+      assert!(said.contains(&format!(", {place}. ")), "{said}");
+      assert!(said.contains(&title) && said.contains(&help), "{said}");
+      assert!(!said.contains("SECRET") && !said.contains("sam"), "{said}");
+      assert_eq!(said.contains("others on the network can read"), number == 44);
+      let state = stage.find(of("state-", number)).unwrap();
+      assert!(state.label().unwrap().ends_with(&format!(": {title}")));
+      let is_quiet = title.starts_with("Works,");
+      assert_eq!(state.role() == Some(Role::Label), is_quiet, "{title}");
+      assert_eq!(stage.label(&of("help-", number)).unwrap_or_default(), help);
+      assert!(stage.find(of("", number)).unwrap().bounds().right() <= px(width));
+    }
+    stage.save(&format!("destinations-{width}"));
+  }
+}
+
+#[test]
+fn it_has_words_for_each_reason() {
+  let mut stage = Stage::with_size(1360.0, 2600.0, hosts());
+  stage.open(Screen::Alerts);
+  for (failure, words) in [
+    (CallFailure::NoAnswer, "no answer in 10 seconds"),
+    (CallFailure::NoConnection, "no connection"),
+    (CallFailure::NoSuchAddress, "there is no such address"),
+    (CallFailure::NoThread, "the thread in Discord is not there"),
+    (CallFailure::NotTrusted, "its certificate is not trusted"),
+    (CallFailure::Redirect, "it points to another address"),
+    (
+      CallFailure::Status(400),
+      "the service did not accept this message (answer 400)",
+    ),
+    (CallFailure::Status(401), "the key was refused (answer 401)"),
+    (CallFailure::Status(404), "nothing is at that address (answer 404)"),
+    (
+      CallFailure::Status(418),
+      "an answer that the watcher does not know (answer 418)",
+    ),
+    (CallFailure::Status(429), "too many messages (answer 429)"),
+    (CallFailure::Status(502), "an error at the service (answer 502)"),
+  ] {
+    stage.destinations(with(vec![(
+      "Home",
+      webhook("https://hooks.example.com/x"),
+      failing(Delivery::Fails, failure),
+    )]));
+    let said = stage.label(&of("state-", 40)).unwrap();
+    assert!(said.ends_with(&format!(": {words}")), "{said}");
+  }
+}
+
+#[test]
+fn it_says_when_discord_makes_all_its_destinations_wait() {
+  let mut stage = Stage::with_size(1360.0, 2600.0, hosts());
+  stage.open(Screen::Alerts);
+  let told = failing(Delivery::ToldToWait, CallFailure::Status(429));
+  let alone = with(vec![
+    ("Home", discord(), told),
+    ("Den", discord(), health(Delivery::Works)),
+    ("Box", webhook("https://hooks.example.com/x"), told),
+  ]);
+  stage.destinations(alone);
+  assert!(!stage.label(&of("help-", 40)).unwrap().contains("for all its webhooks"));
+  let own = stage.label(&of("help-", 42)).unwrap();
+  assert!(own.starts_with("Your server asked for this pause."), "{own}");
+  let both = with(vec![("Home", discord(), told), ("Den", discord(), told)]);
+  let until = stage.moment(told.next_try.unwrap(), both.now);
+  stage.destinations(both);
+  for number in [40, 41] {
+    let state = stage.label(&of("state-", number)).unwrap();
+    assert!(state.ends_with(&format!("Told to wait until {until}")), "{state}");
+    let help = stage.label(&of("help-", number)).unwrap();
+    assert!(help.contains("so each Discord destination waits. Nothing to do but wait. 2 messages wait"));
+  }
+}
+
+#[test]
+fn it_shows_none_one_five_and_twenty() {
+  let mut stage = Stage::with_size(560.0, 6000.0, hosts());
+  stage.open(Screen::Alerts);
+  stage.destinations(with(Vec::new()));
+  assert_eq!(
+    stage.label("destinations-summary").as_deref(),
+    Some("None yet. Without one, no alert leaves the watcher.")
+  );
+  for kind in ["PagerDuty", "Discord", "Sentry", "Webhook"] {
+    let card = stage.label(&format!("destination-kind-{kind}")).unwrap();
+    assert!(card.starts_with(kind), "{card}");
+  }
+  stage.save("destinations-none");
+  let long = "n".repeat(100);
+  for (count, summary) in [(1, "1 destination."), (5, "5 destinations."), (20, "20 destinations.")] {
+    let list = (0..count).map(|_| (&*long, discord(), health(Delivery::NeverUsed)));
+    let mut list = with(list.collect());
+    let down = watching().setup.rules[0].value().condition();
+    let rule = |name, to| Rule::new(name, down, RuleHosts::Every, to, None);
+    list.setup.rules = vec![
+      Item::new(id(20), rule("One", vec![id(40)])),
+      Item::new(id(21), rule("Two", vec![id(40)])),
+    ];
+    stage.destinations(list);
+    assert_eq!(stage.label("destinations-summary").as_deref(), Some(summary));
+    assert!(!stage.shows("destination-kind-Discord"));
+    assert_eq!(stage.shows("destinations-lead"), count == 20);
+    assert!(stage.label(&of("", 40)).unwrap().contains("2 rules use it."));
+    for number in (40..).take(count) {
+      assert!(stage.find(of("", number)).unwrap().bounds().right() <= px(560.0));
+    }
+  }
+  assert!(stage.label(&of("", 41)).unwrap().contains("no rule uses it."));
+  stage.save("destinations-twenty");
+}
+
+#[test]
+fn it_lets_nobody_press_anything_in_an_old_list_or_one_that_cannot_be_saved() {
+  let mut stage = Stage::with_size(1360.0, 2600.0, hosts());
+  stage.open(Screen::Alerts);
+  let lost = DestinationHealth {
+    lost: Some(Lost {
+      count: 3,
+      last: mako_model::now(),
+    }),
+    ..health(Delivery::Works)
+  };
+  let mut list = with(vec![("Home", discord(), lost)]);
+  let gone = WatcherState::NoAnswer {
+    since: None,
+  };
+  stage.show_watcher(watcher(gone, Some((list.clone(), 5))));
+  let summary = stage.label("destinations-summary").unwrap();
+  assert_eq!(summary, "As of the last contact: 1 destination.");
+  assert!(stage.label("destinations-lead").unwrap().contains("last knew them"));
+  assert!(stage.find(of("lost-", 40)).is_some() && stage.find(of("dismiss-", 40)).is_none());
+  list.can_write = false;
+  stage.destinations(list.clone());
+  assert!(stage.label("destinations-lead").unwrap().contains("cannot write"));
+  assert!(stage.find(of("dismiss-", 40)).is_none());
+  list.can_write = true;
+  stage.destinations(list);
+  assert!(stage.find(of("dismiss-", 40)).is_some());
+}
+
+#[test]
+fn it_dismisses_messages_that_never_arrived_for_every_mako() {
+  let mut lab = Lab::new(1360.0);
+  let mut list = watching();
+  let last = list.now - MINUTE;
+  for health in &mut list.destinations {
+    health.lost = Some(Lost {
+      count: 3,
+      last,
+    });
+  }
+  lab.show(list.clone());
+  lab.pass("the box did not come", |stage| stage.find(of("lost-", 10)).is_some());
+  let time = lab.stage.moment(last, list.now);
+  let text = lab.stage.label(&of("lost-", 10)).unwrap();
+  assert!(
+    text.starts_with(&format!("3 messages never arrived, the last one {time}.")),
+    "{text}"
+  );
+  lab.stage.save("destinations-lost");
+
+  let dismiss = SharedString::from(of("dismiss-", 10));
+  // A click does not move the focus, and a key does.
+  while lab.stage.find(dismiss.to_string()).unwrap().focused() != Some(true) {
+    lab.stage.press(&["tab"]);
+  }
+  lab.say(refused(EditRefusal::CannotWrite));
+  lab.stage.click(dismiss.clone());
+  lab.pass("the refusal did not come", |stage| {
+    stage.label(&of("lost-note-", 10)).as_deref() == Some("Not dismissed: the watcher could not write its file.")
+  });
+  lab.say(saved_as(id(10), None));
+  lab.stage.click(dismiss.clone());
+  list.changes += 1;
+  list.destinations[0].lost = None;
+  lab.show(list.clone());
+  lab.pass("the box stays", |stage| stage.find(of("lost-", 10)).is_none());
+  assert_eq!(lab.sent(), 2);
+  // Its button is gone, so the focus is on its row.
+  assert_eq!(lab.stage.find(of("", 10)).unwrap().focused(), Some(true));
+
+  // Another Mako removes it, and the focus goes to the next one.
+  list.setup.destinations.remove(0);
+  list.destinations.remove(0);
+  lab.show(list);
+  lab.pass("the row stays", |stage| stage.find(of("", 10)).is_none());
+  assert_eq!(lab.stage.find(of("", 11)).unwrap().focused(), Some(true));
+}

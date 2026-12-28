@@ -126,7 +126,7 @@ pub(super) struct Lab {
 
 impl Lab {
   pub(super) fn new(width: f32) -> Self {
-    Self::with_size(width, 2600.0)
+    Self::with_size(width, 3600.0)
   }
 
   pub(super) fn with_size(width: f32, height: f32) -> Self {

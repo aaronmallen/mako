@@ -1,5 +1,6 @@
 //! The page that says whether somebody watches, and what they watch.
 
+mod destinations;
 pub(crate) mod form;
 mod hosts;
 mod open;
@@ -19,6 +20,7 @@ use gpui_kit::{
 use mako_monitor::{Monitor, Watcher};
 
 use self::{
+  destinations::DestinationsPart,
   form::{Form, Part},
   open::OpenAlerts,
   outside::OutsidePart,
@@ -28,6 +30,7 @@ use crate::{app::Mako, widget::heading};
 
 /// What the Alerts page holds between two frames.
 pub struct AlertsScreen {
+  destinations: DestinationsPart,
   pub(crate) form: Option<Form>,
   /// The watcher as the monitor gave it last.
   heard: Watcher,
@@ -47,6 +50,7 @@ impl AlertsScreen {
   pub fn new(monitor: &Monitor, window: &mut Window, cx: &mut Context<Mako>) -> Self {
     let watcher = monitor.watcher();
     Self {
+      destinations: DestinationsPart::new(cx),
       form: None,
       heard: watcher.clone(),
       open: OpenAlerts::new(window, cx),
@@ -89,6 +93,9 @@ impl AlertsScreen {
   }
 
   pub(crate) fn show(&mut self, watcher: Watcher, now: i64, cx: &mut App) {
+    self
+      .destinations
+      .follow(self.watcher.shown().as_ref(), watcher.shown().as_ref(), cx);
     self
       .open
       .follow(self.watcher.shown().as_ref(), watcher.shown().as_ref(), now, cx);
@@ -143,6 +150,7 @@ impl Mako {
         .child(self.open_alerts(shown, window, cx))
         .child(self.hosts_part(shown, cx))
         .child(self.rules_part(shown, window, cx))
+        .child(self.destinations_part(shown, window, cx))
         .child(self.outside_part(shown, window, cx)),
     )
   }
