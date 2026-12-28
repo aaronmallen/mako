@@ -204,7 +204,7 @@ pub struct Settings {
   #[getset(get_copy = "pub")]
   history: History,
   #[getset(skip)]
-  hosts: Vec<Host>,
+  pub(crate) hosts: Vec<Host>,
   #[getset(get_copy = "pub")]
   install_updates: InstallUpdates,
   /// The approvals that Mako left on agents it does not watch any more.
@@ -309,6 +309,7 @@ impl Settings {
     };
     let approval = old.approval().cloned().filter(|_| host.source() == SourceType::Agent);
     let watcher = old.watcher && host.source() == SourceType::Agent;
+    let watched = std::mem::take(&mut old.watched);
     *old = host;
     old.key_name = old.key_name.take().or(key_name);
     old.key_owner = old.key_owner.take().or(key_owner);
@@ -319,6 +320,7 @@ impl Settings {
     old.docs_tab = old.docs_tab.or(docs_tab);
     old.shows_docs |= shows_docs;
     old.approval = old.approval.take().or(approval);
+    old.watched = watched;
     old.watcher = watcher;
     self.validate()?;
     Ok(self)
@@ -342,6 +344,7 @@ impl Settings {
 
   pub fn with_host(mut self, mut host: Host) -> Result<Self, Error> {
     host.color = host.color.or(Some(self.free_color()));
+    host.watched.clear();
     host.watcher = false;
     self.hosts.push(host);
     self.validate()?;

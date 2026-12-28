@@ -18,6 +18,8 @@ changed and leaves comments and the rest of the file as they were. It also keeps
   An agent that approved this Mako sits with its host as a `KnownAgent`: the certificate, the ID and the key.
 - **`LeftApproval`** is an approval that stays on an agent while Mako does not watch the host any more. `Settings` has a
   list of them, so that a notice about one outlasts quitting.
+- **`Matches`** says which hosts on the watcher are hosts of this Mako. A host is linked once this Mako sent it or the
+  user said so. One that only has the same name or address is a question for the user.
 - **`Layout`** holds the order of the graphs on Overview.
 - **`Keyring`** is where the tokens go. `SystemKeyring` uses the keyring of the operating system. Tests use one in
   memory, since a build machine may have none. The entry of a host is its name and address.

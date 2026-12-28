@@ -5,7 +5,10 @@ use mako_model::{KnownAgent, SourceType, Target};
 use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
 use url::Url;
 
-use crate::{DocsTab, Error, Panel};
+use crate::{
+  DocsTab, Error, Panel,
+  watched::{self, Watched},
+};
 
 /// The color of a host's gem and of its lines.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -126,6 +129,9 @@ pub struct Host {
   pub(crate) shows_docs: bool,
   #[getset(get_copy = "pub")]
   source: SourceType,
+  /// What it is at each watcher that this Mako had.
+  #[serde(default, deserialize_with = "watched::read", skip_serializing_if = "Vec::is_empty")]
+  pub(crate) watched: Vec<Watched>,
   /// Whether the user chose this host as the watcher. `Settings::watcher` says whether that counts.
   #[serde(default, deserialize_with = "flag", skip_serializing_if = "std::ops::Not::not")]
   pub(crate) watcher: bool,
@@ -151,6 +157,7 @@ impl Host {
       panels: None,
       shows_docs: false,
       source,
+      watched: Vec::new(),
       watcher: false,
     };
     host.validate()?;
