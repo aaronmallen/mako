@@ -1,11 +1,9 @@
-#[cfg_attr(not(test), expect(dead_code, reason = "nothing adds to the list yet"))]
 mod approvals;
 mod commands;
 mod control;
 mod error;
 mod folder;
 mod identity;
-#[cfg_attr(not(test), expect(dead_code, reason = "no command answers a request yet"))]
 mod requests;
 mod rights;
 mod ring_buffer;
@@ -38,12 +36,24 @@ Usage: mako-agent approvals [--state <folder>]
 
 Options:
   --state <folder>   The folder of the agent, when it is not the usual one";
+const APPROVE_HELP: &str = "\
+Approve a Mako that asks this agent for approval.
+
+Usage: mako-agent approve [CODE] [--state <folder>]
+
+With no CODE it shows the requests that wait and asks. With the CODE that
+Mako shows, such as 7KQM-2XRD, it approves that request and asks nothing.
+Run it as the user that the agent runs as.
+
+Options:
+  --state <folder>   The folder of the agent, when it is not the usual one";
 const HELP: &str = "\
 {about}
 
 {usage-heading} {usage}
 
 Commands:
+  approve [CODE]   Approve a Mako that asks, after you compare its code
   approvals        List the Makos that this agent approved
   revoke <ID>      Take back one approval
   run              Serve stats until stopped (the default)
@@ -77,6 +87,12 @@ enum Command {
   /// List the Makos that this agent approved
   #[command(override_help = APPROVALS_HELP)]
   Approvals,
+  /// Approve a Mako that asks, after you compare its code
+  #[command(override_help = APPROVE_HELP)]
+  Approve {
+    #[arg(value_name = "CODE")]
+    code: Vec<String>,
+  },
   /// Take back one approval
   #[command(override_help = REVOKE_HELP)]
   Revoke {
@@ -150,6 +166,14 @@ async fn run(cli: Cli) -> Result<End, Error> {
   };
   match command {
     Command::Approvals => Ok(End::Code(commands::approvals(&folder).await.print())),
+    Command::Approve {
+      code,
+    } => {
+      // A code with a space between its groups arrives as two arguments.
+      let code = (!code.is_empty()).then(|| code.join(" "));
+      let reply = commands::approve(&folder, code.as_deref()).await;
+      Ok(End::Code(reply.print()))
+    }
     Command::Revoke {
       id,
     } => Ok(End::Code(commands::revoke(&folder, id.as_deref()).await.print())),
@@ -170,13 +194,13 @@ async fn run(cli: Cli) -> Result<End, Error> {
         Err(refusal) => (Err(refusal), None),
       };
       let approvals = Approvals::open(hold);
-      if let Some(control) = control {
-        tokio::spawn(control.serve(approvals.clone()));
-      }
       if let Some(refusal) = approvals.refusal() {
         eprintln!("mako-agent: offering no approval: {refusal}");
       }
       let requests = Requests::new(&approvals, mako_model::fingerprint(&identity.certificate));
+      if let Some(control) = control {
+        tokio::spawn(control.serve(requests.clone()));
+      }
       let samples = sampler::start(&folder)?;
       let updater = (!no_update).then(Updater::agent);
       let orders = Orders::new(match &updater {

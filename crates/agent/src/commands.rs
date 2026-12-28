@@ -1,15 +1,22 @@
 //! What the commands for approval on this host do and say.
 
-use std::{collections::BTreeMap, io::Write, path::Path, process::ExitCode, time::Duration};
+use std::{
+  collections::BTreeMap,
+  io::{IsTerminal, Write},
+  path::Path,
+  process::ExitCode,
+  time::Duration,
+};
 
 use chrono::{DateTime, Local};
-use mako_model::{ApprovalId, clean};
+use mako_model::{ApprovalId, Code, clean};
 use mako_updater::Updater;
 
 use crate::{
   approvals::{self, Approvals, TakenBack},
   control::{self, Answer, Listed, Question, Trouble},
   folder::{self, Refusal},
+  requests::{Ended, Waiting},
   rights,
 };
 
@@ -89,6 +96,50 @@ pub async fn approvals(folder: &Path) -> Reply {
   Reply::shown(text)
 }
 
+/// Approves the Mako that shows this code. With no code it shows what waits, and asks the person at the terminal.
+pub async fn approve(folder: &Path, code: Option<&str>) -> Reply {
+  let code = match code.map(|typed| typed.parse().map_err(|_| no_code(typed))).transpose() {
+    Ok(code) => code,
+    Err(reply) => return reply,
+  };
+  let seen = match requests(folder).await {
+    Ok(seen) => seen,
+    Err(reply) => return reply,
+  };
+  match (code, &seen[..]) {
+    (_, []) => {
+      let text = "No Mako asks for approval right now.\nIn Mako, open Servers, press the approval line of this host, \
+                  then \"Ask for approval\". Then run this again within 10 minutes.";
+      Reply::shown(text.into()).with_code(1)
+    }
+    (Some(code), _) => confirm_code(folder, &seen, code).await,
+    _ if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() => Reply::shown(format!(
+      "{}\nThis is not a terminal, so nothing was asked and nothing changed. Pass the code: {}",
+      waiting(&seen),
+      whole("mako-agent approve <CODE>")
+    ))
+    .with_code(1),
+    (None, [only]) => match ask_person(&question(only)).as_deref() {
+      Some("y" | "yes") => confirm(folder, &seen, only.id).await,
+      Some("" | "n" | "no") => refuse(folder, only.id).await,
+      _ => not_approved(),
+    },
+    _ => {
+      let text = format!(
+        "{}\nType the code that your Mako shows, or press Enter to approve none: ",
+        waiting(&seen)
+      );
+      match ask_person(&text) {
+        Some(typed) if !typed.is_empty() => match typed.parse() {
+          Ok(code) => confirm_code(folder, &seen, code).await,
+          Err(_) => no_code(&typed),
+        },
+        _ => Reply::shown("Approved none. Nothing changed.".into()).with_code(1),
+      }
+    }
+  }
+}
+
 /// Takes back the approval with this ID, through the agent when one holds the folder.
 pub async fn revoke(folder: &Path, id: Option<&str>) -> Reply {
   let Some(typed) = id else {
@@ -123,6 +174,42 @@ pub async fn revoke(folder: &Path, id: Option<&str>) -> Reply {
   trouble(folder, Trouble::NoAnswer, "revoke")
 }
 
+/// The text for a request that is approved now.
+fn approved(id: ApprovalId, before: Option<ApprovalId>) -> Reply {
+  let before = before.map_or_else(String::new, |before| {
+    format!("This Mako was approved before, as {before}. The new approval takes its place.\n")
+  });
+  Reply::shown(format!(
+    "Approved. This Mako can use features that need approval, once you turn\nthem on at this host. Approval alone turns \
+     nothing on.\n\n{before}  ID      {id}\n\nGo back to Mako. It asks you one more thing before it saves the \
+     approval.\nTo take this back later: {}",
+    whole(&format!("mako-agent revoke {id}"))
+  ))
+}
+
+/// Says that somebody else confirmed the request before this person answered.
+fn approved_by_another(id: ApprovalId, code: u8) -> Reply {
+  let next = if code == 0 {
+    "Go back to Mako.".into()
+  } else {
+    format!("To take that back: {}", whole(&format!("mako-agent revoke {id}")))
+  };
+  Reply::shown(format!(
+    "Somebody else on this host approved this request a moment ago. ID {id}. {next}"
+  ))
+  .with_code(code)
+}
+
+/// Shows this and reads one line in small letters, or nothing at the end of the input.
+fn ask_person(text: &str) -> Option<String> {
+  let mut output = std::io::stdout();
+  let _ = write!(output, "{} ", wrap(text).trim_end()).and_then(|()| output.flush());
+  let mut typed = String::new();
+  let length = std::io::stdin().read_line(&mut typed).ok()?;
+  let _ = writeln!(output);
+  (length > 0).then(|| typed.trim().to_lowercase())
+}
+
 /// Lines up the columns, with two spaces between them and before the first.
 fn columns(rows: &[Vec<String>]) -> String {
   let count = rows.first().map_or(0, Vec::len);
@@ -139,6 +226,63 @@ fn columns(rows: &[Vec<String>]) -> String {
     text.push('\n');
   }
   text
+}
+
+/// Approves the request that the person saw, by its ID. Another one with the same code or name is not meant.
+async fn confirm(folder: &Path, seen: &[Waiting], id: ApprovalId) -> Reply {
+  let question = Question::Confirm {
+    id,
+  };
+  let how = match control::ask(folder, question).await {
+    Ok(Answer::Answered {
+      before,
+    }) => return approved(id, before),
+    Ok(Answer::Damaged) => return damaged(folder),
+    Ok(Answer::Ended {
+      how,
+    }) => how,
+    Ok(_) => return trouble(folder, Trouble::Unsure, "approve"),
+    Err(problem) => return trouble(folder, problem, "approve"),
+  };
+  let how = match how {
+    Ended::Approved => return approved_by_another(id, 0),
+    Ended::NotSaved(reason) => {
+      return Reply::error(&format!(
+        "the agent could not save the approval: {reason}. Nobody was approved. Fix that, then ask again from Mako."
+      ));
+    }
+    Ended::RanOut => "it ran out",
+    Ended::Refused => {
+      return Reply::error("somebody else on this host answered this request first, with no. Nobody was approved.");
+    }
+    Ended::SameCode => {
+      let code = seen.iter().find(|waiting| waiting.id == id).map(|waiting| waiting.code);
+      return same_code(code.map_or_else(String::new, |code| code.to_string()).as_str());
+    }
+    Ended::WentAway => "that Mako went away",
+  };
+  let mut text = format!("that request ended while you looked: {how}. Nobody was approved. Ask again from Mako.");
+  let now = requests(folder).await.unwrap_or_default();
+  if now.iter().any(|waiting| seen.iter().all(|seen| seen.id != waiting.id)) {
+    text += &format!(
+      "\nAnother request came meanwhile. It is not approved. Run {} again to see it.",
+      whole("mako-agent approve")
+    );
+  }
+  Reply::error(&text)
+}
+
+/// Approves the one request that has this code.
+async fn confirm_code(folder: &Path, seen: &[Waiting], code: Code) -> Reply {
+  let mut same = seen.iter().filter(|waiting| waiting.code == code);
+  match (same.next(), same.next()) {
+    (None, _) => Reply::error(&format!(
+      "no request has the code {code}. Run {} to see what waits.",
+      whole("mako-agent approve")
+    )),
+    (Some(waiting), None) => confirm(folder, seen, waiting.id).await,
+    _ => same_code(&code.to_string()),
+  }
 }
 
 fn damaged(folder: &Path) -> Reply {
@@ -180,11 +324,86 @@ fn is_older(version: &str) -> bool {
   parts(version) <= parts(Updater::VERSION)
 }
 
+fn no_code(typed: &str) -> Reply {
+  Reply::error(&format!(
+    "\"{}\" is not a code. A code looks like 7KQM-2XRD: eight letters and digits, without I, L, O and U.",
+    clean(typed, 40)
+  ))
+  .with_code(2)
+}
+
+fn not_approved() -> Reply {
+  Reply::shown(format!(
+    "Not approved. Nothing changed.\nIf the codes differed, somebody may be between that Mako and this host.\nDo not \
+     ask again over the same network until you know why.\nTo see who is approved here: {}",
+    whole("mako-agent approvals")
+  ))
+  .with_code(1)
+}
+
 fn not_listed(id: &str) -> Reply {
   Reply::error(&format!(
     "no approval has the ID {id}. Run {} to see the IDs.",
     whole("mako-agent approvals")
   ))
+}
+
+/// What a person has to compare before one request is approved.
+fn question(waiting: &Waiting) -> String {
+  let Waiting {
+    address,
+    code,
+    left,
+    name,
+    ..
+  } = waiting;
+  let left = match left.as_secs() / 60 {
+    0 => "less than a minute".into(),
+    1 => "1 more minute".into(),
+    minutes => format!("{minutes} more minutes"),
+  };
+  format!(
+    "A Mako asks this agent for approval.\n\n  Code    {code}\n  Name    {name} (a name it gave itself, which proves \
+     nothing)\n  From    {address}\n  Waits   {left}\n\nLook at the window of the Mako you asked from. Does it show the \
+     code\n{code}, in both groups?\nAnswer no if the codes differ, or if you did not just ask from a Mako.\nSomebody may \
+     then be between that Mako and this host.\n\nSame code? [y/N]"
+  )
+}
+
+/// Ends this request, since the person said no.
+async fn refuse(folder: &Path, id: ApprovalId) -> Reply {
+  let question = Question::Refuse {
+    id,
+  };
+  match control::ask(folder, question).await {
+    Ok(Answer::Ended {
+      how: Ended::Approved,
+    }) => approved_by_another(id, 1),
+    // It is over in every other case, so nobody was approved.
+    Ok(
+      Answer::Answered {
+        ..
+      }
+      | Answer::Ended {
+        ..
+      },
+    ) => not_approved(),
+    Ok(Answer::Damaged) => damaged(folder),
+    Ok(_) => trouble(folder, Trouble::Unsure, "approve"),
+    Err(problem) => trouble(folder, problem, "approve"),
+  }
+}
+
+/// What waits for an answer now, with the longest time left first.
+async fn requests(folder: &Path) -> Result<Vec<Waiting>, Reply> {
+  match control::ask(folder, Question::Requests).await {
+    Ok(Answer::Damaged) => Err(damaged(folder)),
+    Ok(Answer::Requests {
+      requests,
+    }) => Ok(requests),
+    Ok(_) => Err(trouble(folder, Trouble::NoAnswer, "approve")),
+    Err(problem) => Err(trouble(folder, problem, "approve")),
+  }
 }
 
 /// Changes the file itself. No agent can start to read it meanwhile. It gives nothing when an agent was faster.
@@ -255,11 +474,14 @@ fn revoked(folder: &Path, id: ApprovalId, answer: Answer) -> Reply {
       "took back {id} in the running agent, but could not save that: {reason}. The approval would come back at the \
        next start of the agent. Fix that, then run this again."
     )),
-    Answer::Approvals {
-      ..
-    }
-    | Answer::Unknown => trouble(folder, Trouble::Unsure, "revoke"),
+    _ => trouble(folder, Trouble::Unsure, "revoke"),
   }
+}
+
+fn same_code(code: &str) -> Reply {
+  Reply::error(&format!(
+    "two requests have the code {code}, so neither can be approved. Cancel in Mako and ask again. That gives a new code."
+  ))
 }
 
 /// The list as a person reads it, with the newest approval first.
@@ -366,6 +588,31 @@ fn trouble(folder: &Path, trouble: Trouble, command: &str) -> Reply {
     ),
   };
   Reply::error(&text)
+}
+
+/// Every request that waits, in columns.
+fn waiting(seen: &[Waiting]) -> String {
+  let mut rows = vec![vec!["Code".into(), "Name".into(), "From".into(), "Waits".into()]];
+  rows.extend(seen.iter().map(|waiting| {
+    let left = match waiting.left.as_secs() / 60 {
+      0 => "<1 min".into(),
+      minutes => format!("{minutes} min"),
+    };
+    vec![
+      waiting.code.to_string(),
+      waiting.name.clone(),
+      waiting.address.to_string(),
+      left,
+    ]
+  }));
+  let head = match seen.len() {
+    1 => "1 Mako asks".into(),
+    count => format!("{count} Makos ask"),
+  };
+  format!(
+    "{head} this agent for approval. A name proves nothing: pick by code.\n\n{}",
+    columns(&rows)
+  )
 }
 
 /// Keeps a command on one line, so that a person can copy it.

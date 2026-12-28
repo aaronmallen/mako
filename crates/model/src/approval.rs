@@ -126,7 +126,8 @@ impl<const N: usize> TryFrom<String> for Bytes<N> {
 }
 
 /// What Mako and the host both show, for a person to compare. It holds 40 bits.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(into = "String", try_from = "String")]
 pub struct Code([u8; 8]);
 
 impl fmt::Display for Code {
@@ -138,6 +139,12 @@ impl fmt::Display for Code {
       write!(formatter, "{}", char::from(*character))?;
     }
     Ok(())
+  }
+}
+
+impl From<Code> for String {
+  fn from(code: Code) -> Self {
+    code.to_string()
   }
 }
 
@@ -165,6 +172,14 @@ impl FromStr for Code {
       .filter(|code| code.iter().all(|character| ALPHABET.contains(character)))
       .map(Self)
       .ok_or(ApprovalError::Code)
+  }
+}
+
+impl TryFrom<String> for Code {
+  type Error = ApprovalError;
+
+  fn try_from(source: String) -> Result<Self, Self::Error> {
+    source.parse()
   }
 }
 

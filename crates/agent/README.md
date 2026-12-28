@@ -63,7 +63,8 @@ Anyone who can reach the port can ask, and asking approves nobody. `Asker` takes
   and the certificate that they see. A program in between has another certificate, so the two codes differ.
 - The request waits ten minutes for a person at the host, or until its connection ends.
 
-`Requests::confirm` takes an ID and never a code, and saves the approval before the Mako hears of it.
+`Requests::confirm`, which `mako-agent approve` calls, takes an ID and never a code, and saves the approval before the
+Mako hears of it.
 
 ## How a command reaches the agent
 
@@ -76,6 +77,9 @@ that is gone learns nothing and cannot answer. A command looks at the lock on `a
 since a killed agent leaves its files there.
 
 If the agent cannot open that port, it sends stats and offers no approval.
+
+`mako-agent approve` shows what waits and asks. It sends the ID of the request that was on the screen, so another one
+that came meanwhile is never meant. It is the only way that an approval comes into being.
 
 `mako-agent approvals` and `mako-agent revoke <ID>` ask the agent that holds the folder. When none does, they work on
 the file, and `revoke` holds the folder meanwhile. A command never works for another user than the owner of the folder,

@@ -17,8 +17,9 @@ use tokio::{
 };
 
 use crate::{
-  approvals::{Approval, Approvals, TakenBack},
+  approvals::{Approval, TakenBack},
   folder::{self, Refusal},
+  requests::{Ended, Requests, Waiting},
 };
 
 /// More than the longest list that a command can get.
@@ -38,10 +39,23 @@ pub enum Answer {
   Approvals {
     approvals: Vec<Listed>,
   },
+  /// The request got the answer that the command gave.
+  Answered {
+    /// The ID of the approval that this Mako had before.
+    before: Option<ApprovalId>,
+  },
   /// The list is damaged, so nobody counts as approved.
   Damaged,
   /// No approval has this ID.
   NotListed,
+  /// The request had ended before the command answered it, or no answer can end it.
+  Ended {
+    how: Ended,
+  },
+  /// The Makos that wait for an answer.
+  Requests {
+    requests: Vec<Waiting>,
+  },
   /// The approval counts no more.
   Revoked {
     is_connected: bool,
@@ -80,17 +94,17 @@ impl Control {
   }
 
   /// Answers commands for as long as the agent runs.
-  pub async fn serve(self, approvals: Approvals) {
+  pub async fn serve(self, requests: Requests) {
     loop {
       let Ok((stream, _)) = self.listener.accept().await else {
         tokio::time::sleep(Duration::from_secs(1)).await;
         continue;
       };
-      let (approvals, secret) = (approvals.clone(), self.secret);
+      let (requests, secret) = (requests.clone(), self.secret);
       // A command that hangs holds up nothing but its own task, and that ends soon.
       tokio::spawn(async move {
         let line = Line::new(stream, secret);
-        let _ = answer(line, approvals).await;
+        let _ = answer(line, requests).await;
       });
     }
   }
@@ -184,13 +198,16 @@ struct Place {
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum Question {
   Approvals,
+  Confirm { id: ApprovalId },
+  Refuse { id: ApprovalId },
+  Requests,
   Revoke { id: ApprovalId },
 }
 
 impl Question {
   /// Whether something can be different once the agent has read this.
   const fn is_change(self) -> bool {
-    matches!(self, Self::Revoke { .. })
+    matches!(self, Self::Confirm { .. } | Self::Refuse { .. } | Self::Revoke { .. })
   }
 }
 
@@ -302,11 +319,11 @@ pub async fn ask(folder: &Path, question: Question) -> Result<Answer, Trouble> {
 }
 
 /// Lets a command that knows the secret ask one question.
-async fn answer(mut line: Line, approvals: Approvals) -> std::io::Result<()> {
+async fn answer(mut line: Line, requests: Requests) -> std::io::Result<()> {
   let (question, randoms) = timeout(PATIENCE, hear_question(&mut line)).await??;
   let said = match serde_json::from_str(&question) {
     // A disk can block, and the change goes on even when the command has gone.
-    Ok(question) => tokio::task::spawn_blocking(move || carry_out(question, &approvals)).await?,
+    Ok(question) => tokio::task::spawn_blocking(move || carry_out(question, &requests)).await?,
     Err(_) => Answer::Unknown,
   };
   let answer = Versioned {
@@ -317,7 +334,11 @@ async fn answer(mut line: Line, approvals: Approvals) -> std::io::Result<()> {
   timeout(PATIENCE, line.say_signed(Step::Answer, &randoms, text)).await?
 }
 
-fn carry_out(question: Question, approvals: &Approvals) -> Answer {
+fn carry_out(question: Question, requests: &Requests) -> Answer {
+  let approvals = requests.approvals();
+  let ended = |how| Answer::Ended {
+    how,
+  };
   if approvals.refusal().is_some() {
     return Answer::Damaged;
   }
@@ -331,6 +352,19 @@ fn carry_out(question: Question, approvals: &Approvals) -> Answer {
         approvals: approvals.list().into_iter().map(listed).collect(),
       }
     }
+    Question::Confirm {
+      id,
+    } => requests.confirm(id).map_or_else(ended, |before| Answer::Answered {
+      before,
+    }),
+    Question::Refuse {
+      id,
+    } => requests.refuse(id).map_or_else(ended, |()| Answer::Answered {
+      before: None,
+    }),
+    Question::Requests => Answer::Requests {
+      requests: requests.list(),
+    },
     Question::Revoke {
       id,
     } => match approvals.revoke(id) {
@@ -410,7 +444,7 @@ mod tests {
   use mako_model::UpdateOrders;
 
   use super::*;
-  use crate::{identity::Identity, requests::Requests, rights::share, sampler, server, update::Orders};
+  use crate::{approvals::Approvals, identity::Identity, rights::share, sampler, server, update::Orders};
 
   /// A state folder with a long path, a space and letters outside ASCII.
   struct Lab {
@@ -433,7 +467,7 @@ mod tests {
     async fn start(&self) -> tokio::task::JoinHandle<()> {
       let approvals = Approvals::open(folder::hold(&self.state));
       let control = Control::open(&self.state).await.unwrap();
-      tokio::spawn(control.serve(approvals))
+      tokio::spawn(control.serve(Requests::new(&approvals, String::new())))
     }
 
     async fn list(&self) -> Result<Answer, Trouble> {
@@ -648,11 +682,11 @@ mod tests {
         let lab = Lab::new();
         let approvals = Approvals::open(folder::hold(&lab.state));
         let control = Control::open(&lab.state).await.unwrap();
-        tokio::spawn(control.serve(approvals.clone()));
         let listener = server::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = listener.local_addr().unwrap();
         let identity = Identity::load(&lab.state).unwrap();
         let requests = Requests::new(&approvals, mako_model::fingerprint(&identity.certificate));
+        tokio::spawn(control.serve(requests.clone()));
         let samples = sampler::start(&lab.state).unwrap();
         tokio::spawn(async move {
           let orders = Orders::new(UpdateOrders::Off);

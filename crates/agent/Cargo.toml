@@ -46,6 +46,9 @@ tokio = { features = [
 tokio-rustls = { features = ["ring", "tls12"], workspace = true }
 tokio-tungstenite.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { features = ["process", "pty"], workspace = true }
+
 [dev-dependencies]
 mako-config.workspace = true
 mako-monitor.workspace = true

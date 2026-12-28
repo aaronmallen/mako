@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Added
 
+- `mako-agent approve` shows the Makos that ask an agent for approval, each with a code to compare, and approves the one
+  you confirm. No other way approves one.
 - `mako-agent approvals` lists the Makos that an agent approved, and `mako-agent revoke <ID>` takes one back at once.
   Both also work while no agent runs.
 - Options has "Graph style". Smooth draws each line as it is, and 16-bit draws it in hard pixel steps.

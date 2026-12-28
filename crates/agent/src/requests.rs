@@ -11,6 +11,7 @@ use std::{
 };
 
 use mako_model::{ApprovalId, Asking, Bytes, Code, Ending, Introduction, Purpose, clean_name};
+use serde::{Deserialize, Serialize};
 use tokio::{
   sync::oneshot,
   time::{Instant, sleep_until},
@@ -164,7 +165,8 @@ impl Drop for Asker {
 }
 
 /// How a request ended, for whoever answers it too late.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Ended {
   Approved,
   /// The agent could not save the approval, so nobody was approved.
@@ -219,7 +221,7 @@ impl Requests {
   /// once it is saved. It can block for as long as the disk does.
   pub fn confirm(&self, id: ApprovalId) -> Result<Option<ApprovalId>, Ended> {
     let _answering = self.answering.lock().unwrap();
-    let introduction = {
+    let (address, introduction) = {
       let mut state = self.state.lock().unwrap();
       let request = state.find(id)?;
       let code = request.code;
@@ -228,17 +230,22 @@ impl Requests {
       }
       let request = state.waiting.get_mut(&id).ok_or(Ended::WentAway)?;
       request.is_deciding = true;
-      request.introduction.clone()
+      (request.address, request.introduction.clone())
     };
     let result = self.approvals.approve(id, *introduction.key(), introduction.name());
     let (ending, ended) = match &result {
-      Ok(_) => (Ending::Confirmed, Ended::Approved),
-      Err(reason) => (
-        Ending::NotSaved {
+      Ok(_) => {
+        let name = clean_name(introduction.name());
+        eprintln!("mako-agent: approved a Mako: {id} {name} from {address}");
+        (Ending::Confirmed, Ended::Approved)
+      }
+      Err(reason) => {
+        eprintln!("mako-agent: could not save the approvals: {reason}. {id} is not approved");
+        let ending = Ending::NotSaved {
           reason: reason.clone(),
-        },
-        Ended::NotSaved(reason.clone()),
-      ),
+        };
+        (ending, Ended::NotSaved(reason.clone()))
+      }
     };
     self.state.lock().unwrap().close(id, ending, ended);
     result.map_err(Ended::NotSaved)
@@ -363,7 +370,7 @@ impl State {
 }
 
 /// A request as a person sees it. Nothing in it proves who asks.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Waiting {
   pub address: IpAddr,
   pub code: Code,
