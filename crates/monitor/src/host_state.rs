@@ -295,6 +295,7 @@ impl HostState {
         orders,
         protected,
         version,
+        ..
       } => {
         self.greet(order, *orders, version, now);
         self.link.greet(*offer, protected);
@@ -361,7 +362,12 @@ impl HostState {
           .extend(readings.iter().filter(|reading| reading.at() >= oldest));
         self.live.make_contiguous().sort_by_key(Reading::at);
       }
-      Event::Look(_) => {}
+      Event::Changes {
+        ..
+      }
+      | Event::Look(_)
+      | Event::Looked(_)
+      | Event::Newest(_) => {}
       Event::Snapshot(snapshot) => self.record(snapshot),
       Event::KeyOwner(owner) => self.host = self.host.clone().with_key_owner(Some(owner.clone())),
       Event::Update(update) => {
@@ -564,6 +570,8 @@ mod tests {
 
       fn greeting(order: UnboundedSender<()>) -> Event {
         Event::Agent {
+          changes: tokio::sync::mpsc::unbounded_channel().0,
+          looks: None,
           offer: None,
           order,
           orders: Some(UpdateOrders::Accepted),

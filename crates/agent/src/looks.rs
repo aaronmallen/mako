@@ -1,17 +1,20 @@
 //! Looks at what this host is each hour, whether or not a Mako is connected.
 
 use std::{
+  collections::VecDeque,
   path::{Path, PathBuf},
   sync::Arc,
   time::{Duration, Instant},
 };
 
 use mako_collector::inventory;
-use mako_model::{Inventory, Look};
+use mako_model::{Inventory, Look, Response};
 use tokio::sync::watch;
 
-use crate::change_log::ChangeLog;
+use crate::change_log::{ChangeLog, Entries};
 
+/// About how many bytes of the change log go into one message.
+const CHANGES_CHUNK: usize = 256 * 1024;
 /// How long to wait after a look that failed or that could not be saved.
 const RETRY: Duration = Duration::from_secs(600);
 /// How often to check the clock. A timer stands still while a computer sleeps, so one for an hour would come late.
@@ -23,6 +26,94 @@ pub struct Latest {
   /// Why the newest look failed, if it did.
   pub failure: Option<String>,
   pub look: Option<Arc<Look>>,
+  /// The name of the newest entry in the change log.
+  pub newest: Option<String>,
+}
+
+impl Latest {
+  pub fn of(log: &ChangeLog) -> Self {
+    Self {
+      failure: None,
+      look: log.look().cloned().map(Arc::new),
+      newest: log.newest(),
+    }
+  }
+}
+
+/// What one Mako hears about the looks and the change log.
+pub struct News {
+  /// The part of the change log that this Mako asked for and that it does not have yet.
+  changes: Option<Entries>,
+  looks: Looks,
+  /// The look that it got last.
+  sent: Option<Arc<Look>>,
+  waiting: VecDeque<Response>,
+}
+
+impl News {
+  pub fn new(mut looks: Looks) -> Self {
+    looks.latest.mark_changed();
+    Self {
+      changes: None,
+      looks,
+      sent: None,
+      waiting: VecDeque::new(),
+    }
+  }
+
+  /// Sends the entries after the one with this name, or all of them.
+  pub fn ask(&mut self, after: Option<&str>) {
+    self.changes = ChangeLog::entries(&self.looks.folder, after)
+      .inspect_err(|error| eprintln!("mako-agent: cannot read the change log: {error}"))
+      .ok();
+  }
+
+  /// The next message, or nothing when the agent stopped looking.
+  pub async fn next(&mut self) -> Option<Response> {
+    loop {
+      if self.looks.latest.has_changed().ok()? {
+        let latest = self.looks.latest.borrow_and_update().clone();
+        self.waiting = self.compare(&latest).into();
+        self.sent = latest.look.or(self.sent.take());
+      }
+      if let Some(response) = self.waiting.pop_front() {
+        return Some(response);
+      }
+      if let Some(changes) = &mut self.changes {
+        let entries = changes.next_part(CHANGES_CHUNK);
+        let is_last = entries.is_empty();
+        if is_last {
+          self.changes = None;
+        }
+        return Some(Response::Changes {
+          entries,
+          is_last,
+        });
+      }
+      self.looks.latest.changed().await.ok()?;
+      self.looks.latest.mark_changed();
+    }
+  }
+
+  /// Says what is new since the last look that this Mako got. The whole inventory goes out only when it changed.
+  fn compare(&self, latest: &Latest) -> Vec<Response> {
+    let newest = || latest.newest.clone();
+    let look = latest.look.as_deref().and_then(|look| match self.sent.as_deref() {
+      Some(sent) if sent == look && latest.failure.is_some() => None,
+      Some(sent) if sent.inventory() == look.inventory() => Some(Response::Looked {
+        at: look.at(),
+        newest: newest(),
+      }),
+      _ => Some(Response::Look {
+        look: Box::new(look.clone()),
+        newest: newest(),
+      }),
+    });
+    let failure = latest.failure.clone().map(|reason| Response::LookFailed {
+      reason,
+    });
+    look.into_iter().chain(failure).collect()
+  }
 }
 
 /// The looks of this agent, for as long as anyone holds this.
@@ -51,8 +142,7 @@ impl Watcher {
       Some(log) => log,
       log => match ChangeLog::open(&self.folder) {
         Ok(opened) => {
-          let look = opened.look().cloned().map(Arc::new);
-          self.latest.send_modify(|latest| latest.look = look);
+          self.latest.send_replace(Latest::of(&opened));
           log.insert(opened)
         }
         Err(error) => {
@@ -70,11 +160,7 @@ impl Watcher {
     });
     match result {
       Ok(()) => {
-        let look = log.look().cloned().map(Arc::new);
-        self.latest.send_replace(Latest {
-          failure: None,
-          look,
-        });
+        self.latest.send_replace(Latest::of(log));
       }
       Err(reason) => {
         self.not_before = Some(Instant::now() + RETRY);

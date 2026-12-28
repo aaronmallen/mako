@@ -1,12 +1,10 @@
 mod approvals;
-#[cfg_attr(not(test), expect(dead_code, reason = "no message sends the log yet"))]
 mod change_log;
 mod commands;
 mod control;
 mod error;
 mod folder;
 mod identity;
-#[expect(dead_code, reason = "no message sends the last look yet")]
 mod looks;
 mod requests;
 mod rights;
@@ -125,6 +123,10 @@ struct Run {
   /// The address and port to listen on
   #[arg(default_value_t = every_address(), env = "MAKO_AGENT_LISTEN", long)]
   listen: SocketAddr,
+  /// Keep to yourself what this host is and what runs on it: its hardware, software, containers and open ports; without
+  /// this, anyone who can reach the port can read that and every change to it
+  #[arg(env = "MAKO_AGENT_NO_INVENTORY", long)]
+  no_inventory: bool,
   /// Refuse the order to update that Mako can send; without this, anyone who can reach the port can send it
   #[arg(env = "MAKO_AGENT_NO_UPDATE", long)]
   no_update: bool,
@@ -184,6 +186,7 @@ async fn run(cli: Cli) -> Result<End, Error> {
     } => Ok(End::Code(commands::revoke(&folder, id.as_deref()).await.print())),
     Command::Run(Run {
       listen,
+      no_inventory,
       no_update,
     }) => {
       let identity = Identity::load(&folder)?;
@@ -207,7 +210,12 @@ async fn run(cli: Cli) -> Result<End, Error> {
         tokio::spawn(control.serve(requests.clone()));
       }
       let samples = sampler::start(&folder)?;
-      let _looks = looks::start(&folder);
+      let looks = if no_inventory {
+        looks::turn_off(&folder);
+        None
+      } else {
+        Some(looks::start(&folder))
+      };
       let updater = (!no_update).then(Updater::agent);
       let orders = Orders::new(match &updater {
         None => UpdateOrders::Off,
@@ -216,9 +224,17 @@ async fn run(cli: Cli) -> Result<End, Error> {
       });
       let updater = updater.filter(Updater::can_install);
       let update = update::watch(updater, &orders);
-      server::serve(listener, &identity, &samples, &orders, &requests, update)
-        .await
-        .map(End::Restart)
+      server::serve(
+        listener,
+        &identity,
+        &samples,
+        looks.as_ref(),
+        &orders,
+        &requests,
+        update,
+      )
+      .await
+      .map(End::Restart)
     }
     Command::Token => {
       eprintln!("only Mako 26.12.1 needs this token; a newer one asks for this host's address alone");

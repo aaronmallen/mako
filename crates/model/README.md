@@ -21,7 +21,8 @@ those types live in one place. This crate depends on no other Mako crate, so eac
 - **`Alert`** is one open alert, with no more than the facts that may be told about it. `Trouble` says what is wrong.
 - **`Cause`** says why a host cannot be read, as one of a fixed list with no text.
 - **`Metric`** names the six graphs. The order of its variants matters, since the app uses it as an index.
-- **`Request` and `Response`** are the messages between Mako and an agent.
+- **`Request` and `Response`** are the messages between Mako and an agent. None of them holds notes or any other text
+  that a person wrote about a host.
 - **`Target`** is a host to read: its name, address and source, and who owns its key. It holds the rules for an
   address, which Mako and the agent share.
 - **`Protected`** is what an agent does only for a Mako that it approved. **`Outcome`** is its answer, and

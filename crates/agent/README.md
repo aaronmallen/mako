@@ -1,7 +1,7 @@
 # mako-agent
 
-`mako-agent` is a small server that runs on a host and sends its CPU, GPU, memory, disk, network and load to Mako. It
-is a program of its own, and people install it on each host they want to watch.
+`mako-agent` is a small server that runs on a host and sends its CPU, GPU, memory, disk, network and load to Mako. It is
+a program of its own, and people install it on each host they want to watch.
 
 ## Why it exists
 
@@ -14,7 +14,9 @@ can fill the gap for the time it was closed. It also works on Windows, which Mak
   is. A watcher can ask for a reading every ten seconds, and then costs the host no more than nobody.
 - **Keeps seven days of readings** in `history.jsonl`, one for each ten seconds.
 - **Looks at what the host is** each hour: its hardware, software, containers and open ports. It keeps every change for
-  good.
+  good, and sends both to a Mako that asks. `--no-inventory` turns that off: the agent does not look, sends nothing and
+  forgets the last look. The changes from before stay in the folder. Once it is on again, the log says for which time it
+  was off and starts anew.
 - **Serves them** over a WebSocket with TLS on port 7332. It asks for no token, so anyone who can reach the port can see
   the stats. The [main README] says how to limit that.
 - **Installs a signed release when told to**, by Mako or by `mako-agent update`. `--no-update` refuses the order from

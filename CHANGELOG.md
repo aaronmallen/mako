@@ -15,6 +15,9 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Servers shows whether each agent approved this Mako. When an approval is lost, Servers and the page of the host say
   why, and "Forget it" clears it.
 - Options has "Graph style". Smooth draws each line as it is, and 16-bit draws it in hard pixel steps.
+- An agent looks at its host each hour and keeps what changed: its hardware, software, containers and open ports. It
+  shares that with any Mako that connects, so anyone who can reach port 7332 can read it, with the version of each
+  program. `--no-inventory` or `MAKO_AGENT_NO_INVENTORY=true` turns all of it off.
 - Point at a graph on Overview to see the time and the value of each host there, highest first.
 - Point at a graph on the page of a host to see the time and its values there.
 

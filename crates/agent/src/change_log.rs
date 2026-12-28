@@ -84,6 +84,11 @@ impl ChangeLog {
     self.state.look.as_ref()
   }
 
+  /// The name of the newest entry.
+  pub fn newest(&self) -> Option<String> {
+    (self.state.number > 0).then(|| self.state.name(self.state.number))
+  }
+
   /// Compares a new look with those before it, and keeps what changed. When that fails, the log is as if this look never
   /// was, and the next one finds the same changes.
   pub fn push(&mut self, at: i64, inventory: Inventory) -> Result<(), Error> {
@@ -109,7 +114,7 @@ impl ChangeLog {
     };
     for entry in entries {
       next.number += 1;
-      let id = format!("{}-{}", next.series, next.number);
+      let id = next.name(next.number);
       next.pending.push(entry.with_id(id));
     }
     self.save(next)?;
@@ -232,6 +237,10 @@ impl State {
       series: format!("a{digits}"),
       ..Self::default()
     })
+  }
+
+  fn name(&self, number: u64) -> String {
+    format!("{}-{number}", self.series)
   }
 
   /// The entries that come after the last one of the log.

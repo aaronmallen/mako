@@ -42,6 +42,10 @@ impl Looks {
     }
   }
 
+  pub const fn is_on(self) -> bool {
+    self.is_on
+  }
+
   pub fn is_due(self) -> bool {
     let may_try = self.not_before.is_none_or(|not_before| not_before <= Instant::now());
     self.is_on && may_try && Look::is_due(self.last, mako_model::now())

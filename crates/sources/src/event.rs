@@ -1,4 +1,4 @@
-use mako_model::{Cause, Look, Offer, Reading, Snapshot, Update, UpdateOrders};
+use mako_model::{Cause, Entry, Look, Offer, Reading, Snapshot, Update, UpdateOrders};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{Approval, ProtectedRequests};
@@ -7,6 +7,11 @@ use crate::{Approval, ProtectedRequests};
 pub enum Event {
   /// Comes before `Connected` when an agent greets Mako.
   Agent {
+    /// Asks for the entries of the change log after the one with this name, or for all of them. The answers come as
+    /// `Changes`.
+    changes: UnboundedSender<Option<String>>,
+    /// Whether it looks at what its host is. An agent at 26.12.2 or before says nothing, since it cannot.
+    looks: Option<bool>,
     /// Whether the agent offers approval, or nothing from one that is too old for it.
     offer: Option<Offer>,
     /// Sends the order to update over this connection. It sends nothing once the connection has ended.
@@ -28,6 +33,11 @@ pub enum Event {
     known: String,
     presented: String,
   },
+  /// Entries of the change log of an agent, the oldest first, and whether the log ends there.
+  Changes {
+    entries: Vec<Entry>,
+    is_last: bool,
+  },
   Connected(String),
   Disconnected {
     cause: Cause,
@@ -40,6 +50,10 @@ pub enum Event {
   KeyOwner(String),
   /// What the host is and what runs on it, or why Mako could not look.
   Look(Result<Box<Look>, String>),
+  /// Another look of an agent found the same host at this time.
+  Looked(i64),
+  /// The name of the newest entry in the change log of an agent.
+  Newest(String),
   Snapshot(Box<Snapshot>),
   Trusted(String),
   /// What the agent says about its newest try to update. It repeats the last of these to each new connection.

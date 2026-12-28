@@ -85,6 +85,8 @@ fn agent(name: &str, is_approved: bool, version: &str, offer: Option<Offer>, eve
   let host = state.host().clone().with_approval(is_approved.then(known));
   let mut state = HostState::new(host, None, Vec::new());
   state.apply(&Event::Agent {
+    changes: mpsc::unbounded_channel().0,
+    looks: None,
     offer,
     order: mpsc::unbounded_channel().0,
     orders: Some(UpdateOrders::Accepted),

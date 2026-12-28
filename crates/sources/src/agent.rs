@@ -63,16 +63,18 @@ pub async fn run(
     },
   )
   .await?;
-  let (interval_ms, behind, offer, orders, version) = match receive(&mut socket, PATIENCE).await? {
+  let (interval_ms, behind, looks, offer, orders, version) = match receive(&mut socket, PATIENCE).await? {
     Response::Welcome {
       approval,
       interval_ms,
+      looks,
       now,
       orders,
       version,
     } => (
       interval_ms,
       clock_gap(mako_model::now() - now),
+      looks,
       approval,
       orders,
       version,
@@ -89,6 +91,7 @@ pub async fn run(
   send(
     &mut socket,
     &Request::Stream {
+      docs: reporter.looks().is_on(),
       interval_ms: interval.map(|interval| interval.as_millis() as u64),
       since,
       updates: true,
@@ -96,7 +99,10 @@ pub async fn run(
   )
   .await?;
   let (order, mut ordered) = mpsc::unbounded_channel();
+  let (changes, mut wanted) = mpsc::unbounded_channel();
   reporter.send(Event::Agent {
+    changes: changes.clone(),
+    looks,
     offer,
     order: order.clone(),
     orders,
@@ -122,9 +128,13 @@ pub async fn run(
         }
         continue;
       }
-      // `order` lives as long as this loop, so there is always something to wait for.
+      // `order` and `changes` live as long as this loop, so there is always something to wait for.
       _ = ordered.recv() => {
         send(&mut socket, &Request::Update).await?;
+        continue;
+      }
+      Some(after) = wanted.recv() => {
+        send(&mut socket, &Request::Changes { after }).await?;
         continue;
       }
     };
@@ -140,6 +150,41 @@ pub async fn run(
           })
           .collect(),
       )),
+      Response::Changes {
+        entries,
+        is_last,
+      } => {
+        let entries = entries.into_iter().map(|entry| {
+          let (from, to) = (entry.from() + behind, entry.to() + behind);
+          entry.with_from(from).with_to(to)
+        });
+        reporter.send(Event::Changes {
+          entries: entries.collect(),
+          is_last,
+        });
+      }
+      Response::Look {
+        look,
+        newest,
+      } => {
+        let at = look.at() + behind;
+        reporter.send(Event::Look(Ok(Box::new(look.with_at(at)))));
+        newest
+          .into_iter()
+          .for_each(|newest| reporter.send(Event::Newest(newest)));
+      }
+      Response::LookFailed {
+        reason,
+      } => reporter.send(Event::Look(Err(reason))),
+      Response::Looked {
+        at,
+        newest,
+      } => {
+        reporter.send(Event::Looked(at + behind));
+        newest
+          .into_iter()
+          .for_each(|newest| reporter.send(Event::Newest(newest)));
+      }
       Response::Snapshot {
         snapshot,
       } => {
@@ -225,8 +270,8 @@ pub mod stand_in {
   use std::sync::{Arc, Mutex, MutexGuard};
 
   use mako_model::{
-    ApprovalId, Asking, Bytes, Code, Ending, GaveUp, Offer, Outcome, Protected, PublicKey, Purpose, Refused, Snapshot,
-    Standing, Update, UpdateOrders, UpdateState,
+    ApprovalId, Asking, Bytes, Code, Ending, Entry, GaveUp, Look, Offer, Outcome, Protected, PublicKey, Purpose,
+    Refused, Snapshot, Standing, Update, UpdateOrders, UpdateState,
   };
   use tokio::{net::TcpListener, sync::broadcast, task::JoinHandle};
 
@@ -268,6 +313,10 @@ pub mod stand_in {
     pub approved: Vec<(PublicKey, ApprovalId)>,
     pub asked: Asked,
     pub certificate: Certificate,
+    /// How far its clock is ahead, in milliseconds.
+    pub clock: i64,
+    /// Its change log.
+    pub entries: Vec<Entry>,
     /// Every message that came, as it came.
     pub heard: Vec<String>,
     /// The start of the history that each connection asked for.
@@ -276,6 +325,9 @@ pub mod stand_in {
     pub is_away: bool,
     /// Whether it knows no TLS newer than 1.2.
     pub is_old_tls: bool,
+    pub look: Option<Look>,
+    /// What it says about looking at its host.
+    pub looks: Option<bool>,
     /// Whether it offers approval. An older agent says nothing.
     pub offer: Option<Offer>,
     /// How many orders came.
@@ -287,9 +339,24 @@ pub mod stand_in {
     pub secret: Option<String>,
     update: Update,
     pub version: String,
+    /// After which entry each request for the change log asked.
+    pub wanted: Vec<Option<String>>,
   }
 
   impl Script {
+    fn changes(&mut self, after: Option<String>) -> Vec<Entry> {
+      let known = self.entries.iter().position(|entry| Some(entry.id()) == after.as_ref());
+      self.wanted.push(after);
+      self.entries[known.map_or(0, |at| at + 1)..].to_vec()
+    }
+
+    fn news(&self) -> Option<Response> {
+      Some(Response::Look {
+        look: Box::new(self.look.clone()?),
+        newest: self.entries.last().map(|entry| entry.id().clone()),
+      })
+    }
+
     fn standing(&self, key: &PublicKey) -> Standing {
       let approved = self.approved.iter().find(|(approved, _)| approved == key);
       approved.map_or(Standing::NotApproved, |(_, id)| Standing::Approved {
@@ -314,10 +381,14 @@ pub mod stand_in {
         approved: Vec::new(),
         asked: Asked::Follow,
         certificate: Certificate::self_signed(),
+        clock: 0,
+        entries: Vec::new(),
         heard: Vec::new(),
         histories: Vec::new(),
         is_away: false,
         is_old_tls: false,
+        look: None,
+        looks: None,
         offer: None,
         orders: 0,
         petitions: Vec::new(),
@@ -325,6 +396,7 @@ pub mod stand_in {
         secret: None,
         update: Update::default(),
         version: version.to_owned(),
+        wanted: Vec::new(),
       }));
       let (shared, tell) = (script.clone(), broadcast::channel(16).0);
       let teller = tell.clone();
@@ -418,6 +490,17 @@ pub mod stand_in {
       self.hang_up();
     }
 
+    /// Tells every Mako about a look and what it added to the change log, and repeats it to each that connects later.
+    pub fn look(&self, look: Look, entries: impl IntoIterator<Item = Entry>) {
+      {
+        let mut script = self.script();
+        script.entries.extend(entries);
+        script.look = Some(look);
+        script.looks = Some(true);
+      }
+      let _ = self.tell.send(Tell::Look);
+    }
+
     /// Takes connections again as another version, which has not tried to update yet.
     pub fn return_as(&self, version: &str) {
       let mut script = self.script();
@@ -480,6 +563,7 @@ pub mod stand_in {
   enum Tell {
     Ended(ApprovalId, Ending),
     HangUp,
+    Look,
     /// The list of approvals changed.
     Standing,
     Text(String),
@@ -488,9 +572,9 @@ pub mod stand_in {
 
   async fn answer(socket: &mut Client, response: &Response) -> Option<()> {
     let mut text = serde_json::to_value(response).unwrap();
-    for word in ["approval", "orders"] {
+    // An older agent has no such words.
+    for word in ["approval", "looks", "orders"] {
       if text[word].is_null() {
-        // An older agent has no such word.
         text.as_object_mut().unwrap().remove(word);
       }
     }
@@ -560,14 +644,15 @@ pub mod stand_in {
         Response::Welcome {
           approval: script.offer,
           interval_ms: 1000,
-          now: mako_model::now(),
+          looks: script.looks,
+          now: mako_model::now() + script.clock,
           orders: script.answer,
           version: script.version.clone(),
         }
       }
     };
     answer(&mut socket, &greeting).await?;
-    let (mut hears_updates, mut is_streaming) = (false, false);
+    let (mut has_docs, mut hears_updates, mut is_streaming) = (false, false, false);
     let mut key = None;
     let mut standing = None;
     // The hash of a request for approval, its ID and the number that it got.
@@ -583,6 +668,12 @@ pub mod stand_in {
             answer(&mut socket, &Response::Asking(Asking::Ended(ending))).await?;
           },
           Tell::HangUp => return None,
+          Tell::Look => {
+            let news = script.lock().unwrap().news().filter(|_| has_docs);
+            if let Some(news) = news {
+              answer(&mut socket, &news).await?;
+            }
+          }
           Tell::Standing => {
             let new = key.as_ref().map(|key| script.lock().unwrap().standing(key));
             if let Some(new) = new.filter(|_| new != standing) {
@@ -601,6 +692,14 @@ pub mod stand_in {
             fixed = Some((commitment, id, random));
             answer(&mut socket, &Response::Asking(Asking::Answered { id, random })).await?;
           },
+          Request::Changes { after } => {
+            let entries = script.lock().unwrap().changes(after);
+            // One at a time, as a long log comes in parts.
+            for entry in entries {
+              answer(&mut socket, &Response::Changes { entries: vec![entry], is_last: false }).await?;
+            }
+            answer(&mut socket, &Response::Changes { entries: Vec::new(), is_last: true }).await?;
+          }
           Request::Introduce { introduction, proof } => if let Some((commitment, id, random)) = fixed.take() {
             let key = *introduction.key();
             let is_proven = connection.is_some_and(|bytes| key.is_proven(Purpose::Ask, &bytes, &proof));
@@ -631,8 +730,8 @@ pub mod stand_in {
             standing = Some(new);
             answer(&mut socket, &Response::Approval(new)).await?;
           }
-          Request::Stream { since, updates, .. } => {
-            is_streaming = true;
+          Request::Stream { docs, since, updates, .. } => {
+            (has_docs, is_streaming) = (docs, true);
             let update = {
               let mut script = script.lock().unwrap();
               script.histories.push(since);
@@ -641,6 +740,10 @@ pub mod stand_in {
             };
             if hears_updates {
               answer(&mut socket, &Response::Update(update)).await?;
+            }
+            let news = script.lock().unwrap().news().filter(|_| has_docs);
+            if let Some(news) = news {
+              answer(&mut socket, &news).await?;
             }
           }
           Request::Update => script.lock().unwrap().orders += 1,
@@ -657,7 +760,7 @@ pub mod stand_in {
 
 #[cfg(test)]
 mod tests {
-  use mako_model::SourceType;
+  use mako_model::{Entry, EntryKind, Inventory, Look, SourceType};
   use tokio::sync::mpsc;
 
   use super::*;
@@ -795,6 +898,42 @@ mod tests {
       );
       assert_eq!(times, [0, 10_000, 20_000, 30_000]);
       assert!((25..=30).contains(&waited.as_secs()), "{waited:?}");
+    }
+
+    #[tokio::test]
+    async fn it_moves_the_times_of_a_look_by_the_gap_between_the_clocks() {
+      let agent = stand_in::StandIn::start("26.12.3", None).await;
+      agent.script().clock = 3_600_000;
+      let entry = Entry::new(EntryKind::Started, 3_601_000, 3_602_000).with_id("a1-1".into());
+      agent.look(Look::new(3_602_000, Inventory::default()), [entry]);
+      let host = Target::new("box", &agent.address, SourceType::Agent);
+      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let task = tokio::spawn(
+        crate::Source::new(host)
+          .with_looks(crate::Looks::after(None))
+          .run(sender),
+      );
+      let (mut ask, mut looked) = (None, 0);
+      let entry = loop {
+        match receiver.recv().await.unwrap() {
+          Event::Agent {
+            changes, ..
+          } => ask = Some(changes),
+          Event::Look(look) => looked = look.unwrap().at(),
+          Event::Newest(newest) => ask.as_ref().unwrap().send(Some(format!("not {newest}"))).unwrap(),
+          Event::Changes {
+            entries, ..
+          } => break entries[0].clone(),
+          _ => {}
+        }
+      };
+      task.abort();
+      // The two clocks are read a moment apart.
+      let near = |time: i64, wanted: i64| (time - wanted).abs() < 1000;
+      assert!(
+        near(looked, 2000) && near(entry.from(), 1000) && near(entry.to(), 2000),
+        "{looked} {entry:?}"
+      );
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{ApprovalId, Bytes, Introduction, PublicKey, Reading, Snapshot};
+use crate::{ApprovalId, Bytes, Entry, Introduction, Look, PublicKey, Reading, Snapshot};
 
 /// What Mako and an agent export from TLS 1.3 for a proof, as RFC 9266 names it. No other connection has the same bytes.
 pub const CONNECTION_LABEL: &[u8] = b"EXPORTER-Channel-Binding";
@@ -109,6 +109,8 @@ pub enum Refused {
 pub enum Request {
   /// Begins to ask for approval, with the hash that `Introduction::commitment` gives.
   Ask { commitment: Bytes<32> },
+  /// Asks for the entries of the change log after the one with this name, or for all of them.
+  Changes { after: Option<String> },
   Hello {
     /// The secret that an agent at 26.12.1 asks for. Later ones let anyone in who can reach them.
     #[serde(default)]
@@ -125,6 +127,10 @@ pub enum Request {
   /// Proves which Mako this is, with a proof that `Purpose::Connect` made for this connection.
   Prove { key: PublicKey, proof: Bytes<64> },
   Stream {
+    /// Whether this Mako knows the messages about looks and the change log, which one at 26.12.2 would end the
+    /// connection over.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    docs: bool,
     /// How long the client wants the agent to wait between two snapshots: one to ten seconds. Without it, one comes each
     /// second. An agent at 26.12.2 does not know this field and always sends one each second.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -146,8 +152,29 @@ pub enum Response {
   Approval(Standing),
   /// How a request for approval goes on. Only a Mako that asks gets it.
   Asking(Asking),
+  /// Some entries of the change log, the oldest first. A long log takes many of these.
+  Changes {
+    entries: Vec<Entry>,
+    /// Whether the log ends here.
+    is_last: bool,
+  },
   History {
     readings: Vec<Reading>,
+  },
+  /// What the host is and what runs on it.
+  Look {
+    look: Box<Look>,
+    /// The name of the newest entry in the change log.
+    newest: Option<String>,
+  },
+  /// Why the newest look failed.
+  LookFailed {
+    reason: String,
+  },
+  /// Another look found the same host.
+  Looked {
+    at: i64,
+    newest: Option<String>,
   },
   Outcome {
     outcome: Outcome,
@@ -164,6 +191,10 @@ pub enum Response {
     #[serde(default)]
     approval: Option<Offer>,
     interval_ms: u64,
+    /// Whether it looks at what its host is, or whoever runs it turned that off. An agent at 26.12.2 says nothing here,
+    /// since it cannot.
+    #[serde(default)]
+    looks: Option<bool>,
     now: i64,
     /// Absent from an agent at 26.12.1, which takes no orders.
     #[serde(default)]

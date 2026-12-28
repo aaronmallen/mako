@@ -144,6 +144,8 @@ impl Stage {
 fn agent(name: &str, version: &str, orders: Option<UpdateOrders>, events: &[Event]) -> HostState {
   let mut state = host(name, SourceType::Agent, Gem::Green, 24.0, &Snapshot::default());
   let greeting = Event::Agent {
+    changes: mpsc::unbounded_channel().0,
+    looks: None,
     offer: None,
     order: mpsc::unbounded_channel().0,
     orders,
@@ -497,6 +499,8 @@ fn it_says_that_an_updated_agent_has_no_reading_yet() {
   let back = |version: &str| {
     let mut state = agent("box", OLD, ACCEPTED, &installing);
     state.apply(&Event::Agent {
+      changes: mpsc::unbounded_channel().0,
+      looks: None,
       offer: None,
       order: mpsc::unbounded_channel().0,
       orders: ACCEPTED,

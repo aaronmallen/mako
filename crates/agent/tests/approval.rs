@@ -697,6 +697,7 @@ mod revoke {
     // The other one hears nothing, and is still approved.
     other
       .say(&Request::Stream {
+        docs: false,
         interval_ms: None,
         since: None,
         updates: false,

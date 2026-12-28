@@ -691,7 +691,7 @@ mod tests {
         tokio::spawn(async move {
           let orders = Orders::new(UpdateOrders::Off);
           let end = std::future::pending::<()>();
-          server::serve(listener, &identity, &samples, &orders, &requests, end).await
+          server::serve(listener, &identity, &samples, None, &orders, &requests, end).await
         });
         let mut strangers = Vec::new();
         for _ in 0..40 {
