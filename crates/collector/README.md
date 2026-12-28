@@ -1,0 +1,23 @@
+# mako-collector
+
+`mako-collector` turns the raw numbers of a computer into a `Snapshot` from `mako-model`.
+
+## Why it exists
+
+Mako reads its own computer, the agent reads the host it runs on, and SSH reads a host from outside. All three must
+agree on what counts as a disk, a network interface or a busy process. This crate holds those rules once. It opens no
+connection, so the agent can use it without the rest of Mako.
+
+## What it holds
+
+- **`Collector`** reads the computer it runs on.
+- **`SCRIPT` and `Parser`** read a Linux or macOS host that has no agent. `SCRIPT` is a shell script that prints raw
+  numbers, and `Parser` turns the lines into snapshots. `mako-sources` runs the script over SSH.
+- **`interfaces`** picks the network interfaces worth showing: the physical ones when there are any.
+- **`computer_name`** gives the name of this computer without its domain.
+
+It reads NVIDIA, AMD and Apple GPUs.
+
+## Who uses it
+
+`mako-agent`, `mako-monitor` and `mako-sources`.

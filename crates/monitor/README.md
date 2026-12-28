@@ -1,0 +1,25 @@
+# mako-monitor
+
+`mako-monitor` watches every host in the settings, keeps their history and holds what the window shows.
+
+## Why it exists
+
+A change to a host touches the settings file, the keyring, the history and the open connection. If one of them fails,
+the others must go back to what they were. This crate makes such a change as one step. It needs no window, so tests can
+prove those rules without one.
+
+## What it holds
+
+- **`Monitor`** starts a watch for each host, and adds, edits, moves and removes hosts. It stores the readings, and
+  drops the ones that are older than the settings keep.
+- **`HostState`** is what Mako knows about a host now: its status, its last snapshot and the last two minutes.
+- **`Agent` and `AgentUpdate`** follow an agent through an update, also while it restarts.
+- **The sign-in** adds or repairs a TrueNAS host with a username and a password. Mako makes a key of its own there. If
+  it cannot save that key, it deletes it again, or names it so that the user can.
+
+Most methods of `Monitor` read or write files, the database or the keyring. Call all but `hosts` and `settings` from a
+background thread.
+
+## Who uses it
+
+`mako` (the desktop app). The tests of `mako-agent` use it too.

@@ -1,0 +1,31 @@
+# mako-sources
+
+`mako-sources` connects to a host and reads it, in one of four ways.
+
+| Source  | How it reads the host                                                     |
+| ------- | ------------------------------------------------------------------------- |
+| Agent   | Through `mako-agent`, over a WebSocket with TLS                           |
+| Local   | Directly, for the computer that Mako runs on                              |
+| SSH     | With a script that it runs through the `ssh` program, for Linux and macOS |
+| TrueNAS | Through the TrueNAS API, with a key                                       |
+
+## Why it exists
+
+Each way has its own login, messages and errors, and the rest of Mako should not have to know them. This crate turns
+all four into the same `Event`s. It also holds the code that handles keys and certificates, so that there is one place
+to check it.
+
+## What it holds
+
+- **`Source`** reads one host and sends each `Event` to a channel. It connects again after an error, and waits longer
+  each time, up to 30 seconds.
+- **`Stop`** says why another try would fail the same way, such as a refused key. `Source` then stops.
+- **`SignIn` and `Session`** sign in to TrueNAS once with a password, to make a key for Mako.
+
+Mako remembers the certificate that a TrueNAS host showed first. If another one comes that this computer does not trust,
+Mako stops and sends no key.
+
+## Test servers
+
+The `stand-in` feature adds a TrueNAS server and an agent that do what a test tells them to. The tests of `mako` and
+`mako-monitor` turn it on. No release build does.
