@@ -29,5 +29,5 @@ Mako stops and sends no key.
 
 ## Test servers
 
-The `stand-in` feature adds a TrueNAS server and an agent that do what a test tells them to. The tests of `mako` and
-`mako-monitor` turn it on. No release build does.
+The `stand-in` feature adds a TrueNAS server, an agent and an `ssh` program that do what a test tells them to. The tests
+of `mako` and `mako-monitor` turn it on. No release build does.

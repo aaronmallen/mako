@@ -47,8 +47,17 @@ pub enum Error {
   RefusedKey,
   #[error("{method} failed (RPC {code}); check the roles of this API key")]
   Rpc { code: i64, method: String },
+  /// The last line of `ssh` when it got no answer, or when the connection broke.
   #[error("{0}")]
   Ssh(String),
+  /// The last line of `ssh` when the host shows another key than the one that `ssh` knows.
+  #[error("{0}")]
+  SshHostKey(String),
+  /// The last line of `ssh` when the host took none of the keys of this user.
+  #[error("{0}")]
+  SshLogin(String),
+  #[error("the login works, but the host cannot run sh: {0}")]
+  SshShell(String),
   #[error("TrueNAS answered {0}")]
   Status(StatusCode),
   #[error("the host stopped answering")]

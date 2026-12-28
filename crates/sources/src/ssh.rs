@@ -1,4 +1,4 @@
-use std::{process::Stdio, time::Duration};
+use std::{path::Path, process::Stdio, time::Duration};
 
 use mako_collector::{Parser, SCRIPT};
 use mako_model::Target;
@@ -10,9 +10,12 @@ use tokio::{
 
 use crate::{Error, Event, source::Reporter};
 
-pub async fn run(host: &Target, reporter: &mut Reporter) -> Result<(), Error> {
+/// How `ssh` ends when something of its own failed. Any other number comes from the host.
+const SSH_FAILED: i32 = 255;
+
+pub async fn run(program: &Path, host: &Target, reporter: &mut Reporter) -> Result<(), Error> {
   let (destination, port) = host.endpoint()?;
-  let mut command = Command::new("ssh");
+  let mut command = Command::new(program);
   command.args([
     "-T",
     "-o",
@@ -64,12 +67,232 @@ pub async fn run(host: &Target, reporter: &mut Reporter) -> Result<(), Error> {
     }
   }
   let complaint = timeout(Duration::from_secs(5), complaint).await?.unwrap_or_default();
-  Err(Error::Ssh(
-    complaint
-      .lines()
-      .map(str::trim)
-      .rfind(|line| !line.is_empty())
-      .unwrap_or("connection closed")
-      .to_owned(),
-  ))
+  let status = timeout(Duration::from_secs(5), child.wait()).await??;
+  Err(if connected {
+    Error::Ssh(last_line(&complaint))
+  } else {
+    explain(&complaint, status.code().unwrap_or(SSH_FAILED))
+  })
+}
+
+/// Says why `ssh` ended before the host sent anything. It ends with the same number for a refused login and for a host
+/// that does not answer, so its words decide. They are English on every system. A host can send a text of its own
+/// before them, so only the last two lines count.
+fn explain(complaint: &str, code: i32) -> Error {
+  let last = last_line(complaint);
+  if code != SSH_FAILED {
+    return Error::SshShell(last);
+  }
+  let mut end = complaint
+    .lines()
+    .map(str::trim)
+    .filter(|line| !line.is_empty())
+    .rev()
+    .take(2);
+  if last == "Host key verification failed." {
+    Error::SshHostKey(last)
+  } else if end.any(is_refusal) {
+    Error::SshLogin(last)
+  } else {
+    Error::Ssh(last)
+  }
+}
+
+/// Whether `ssh` says here that the host took no key, such as `me@pi.lan: Permission denied (publickey,password).`
+fn is_refusal(line: &str) -> bool {
+  let methods = line
+    .strip_suffix(").")
+    .and_then(|line| line.rsplit_once("Permission denied ("));
+  let is_denied = methods.is_some_and(|(who, methods)| {
+    (who.is_empty() || who.ends_with(": "))
+      && methods
+        .chars()
+        .all(|letter| letter.is_ascii_alphanumeric() || ",-".contains(letter))
+  });
+  is_denied || line.starts_with("Received disconnect from ") && line.ends_with(": Too many authentication failures")
+}
+
+fn last_line(complaint: &str) -> String {
+  complaint
+    .lines()
+    .map(str::trim)
+    .rfind(|line| !line.is_empty())
+    .unwrap_or("connection closed")
+    .to_owned()
+}
+
+/// A stand-in for the `ssh` program in tests, which does what a test tells it to.
+#[cfg(all(unix, any(test, feature = "stand-in")))]
+pub mod stand_in {
+  use std::path::PathBuf;
+
+  use super::Path;
+
+  pub struct StandIn<'folder>(&'folder Path);
+
+  impl<'folder> StandIn<'folder> {
+    /// Puts the program into this folder, where it lets everyone in and runs the script on this computer.
+    pub fn new(folder: &'folder Path) -> Self {
+      std::os::unix::fs::symlink(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests-data/ssh"),
+        folder.join("ssh"),
+      )
+      .unwrap();
+      let program = Self(folder);
+      program.let_in();
+      program
+    }
+
+    /// Prints this and ends with this number from now on.
+    pub fn fail(&self, complaint: &str, code: i32) {
+      std::fs::write(self.0.join("stderr"), complaint).unwrap();
+      std::fs::write(self.0.join("code"), code.to_string()).unwrap();
+    }
+
+    pub fn let_in(&self) {
+      std::fs::write(self.0.join("stderr"), "").unwrap();
+      let _ = std::fs::remove_file(self.0.join("code"));
+    }
+
+    pub fn path(&self) -> PathBuf {
+      self.0.join("ssh")
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod explain {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    const BANNER: &str = "Welcome.\nme@pi.lan: Permission denied (publickey).\nHost key verification failed.\n\n";
+    const CHANGED: &str = "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\r
+@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r
+@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\r
+Someone could be eavesdropping on you right now (man-in-the-middle attack)!\r
+Host key for pi.lan has changed and you have requested strict checking.\r
+Host key verification failed.\r
+";
+
+    fn kind(complaint: &str, code: i32) -> &'static str {
+      match explain(complaint, code) {
+        Error::Ssh(_) => "offline",
+        Error::SshHostKey(_) => "host key",
+        Error::SshLogin(_) => "login",
+        Error::SshShell(_) => "shell",
+        other => panic!("{other}"),
+      }
+    }
+
+    #[test]
+    fn it_keeps_the_last_line_for_the_screen() {
+      let refused = explain("a banner\r\nme@pi.lan: Permission denied (publickey).\r\n\r\n", 255);
+      assert_eq!(refused.to_string(), "me@pi.lan: Permission denied (publickey).");
+      assert_eq!(explain(CHANGED, 255).to_string(), "Host key verification failed.");
+      assert_eq!(explain("", 255).to_string(), "connection closed");
+      assert_eq!(
+        explain("sh: not found\n", 127).to_string(),
+        "the login works, but the host cannot run sh: sh: not found"
+      );
+    }
+
+    #[test]
+    fn it_names_a_changed_host_key() {
+      assert_eq!(kind(CHANGED, 255), "host key");
+      assert_eq!(kind(&format!("{BANNER}{CHANGED}"), 255), "host key");
+    }
+
+    #[test]
+    fn it_names_a_refused_login() {
+      for complaint in [
+        "Permission denied (publickey).\n",
+        "me@pi.lan: Permission denied (publickey,keyboard-interactive).\r\n",
+        "Received disconnect from 192.0.2.7 port 22:2: Too many authentication failures\nDisconnected from 192.0.2.7 \
+         port 22\n",
+        "me@jump.lan: Permission denied (publickey,password).\nConnection closed by UNKNOWN port 65535\n",
+      ] {
+        assert_eq!(kind(complaint, 255), "login", "{complaint}");
+        assert_eq!(
+          kind(&format!("Welcome.\nNo entry.\n{complaint}"), 255),
+          "login",
+          "{complaint}"
+        );
+      }
+    }
+
+    #[test]
+    fn it_says_when_the_host_cannot_run_the_script() {
+      for (complaint, code) in [
+        ("bash: line 1: sh: command not found\n", 127),
+        ("sh: Permission denied\n", 126),
+        (
+          "'sh' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n",
+          1,
+        ),
+      ] {
+        assert_eq!(kind(complaint, code), "shell", "{complaint}");
+      }
+    }
+
+    #[test]
+    fn it_takes_everything_else_as_no_answer() {
+      for complaint in [
+        "ssh: Could not resolve hostname pi.lan: Name or service not known\n",
+        "ssh: connect to host pi.lan port 22: Verbindungsaufbau abgelehnt\n",
+        "ssh: connect to host pi.lan port 22: Permission denied\n",
+        "Connection timed out during banner exchange\nConnection to 192.0.2.7 port 22 timed out\n",
+        "kex_exchange_identification: Connection closed by remote host\nConnection closed by 192.0.2.7 port 22\n",
+        "Timeout, server pi.lan not responding.\n",
+        "",
+      ] {
+        assert_eq!(
+          kind(&format!("{BANNER}\nMore of it.\n{complaint}"), 255),
+          "offline",
+          "{complaint}"
+        );
+      }
+    }
+  }
+
+  #[cfg(unix)]
+  mod run {
+    use mako_model::SourceType;
+    use pretty_assertions::assert_eq;
+    use tokio::sync::mpsc;
+
+    use super::*;
+
+    const REFUSED: &str = "me@pi.lan: Permission denied (publickey).";
+
+    #[tokio::test]
+    async fn it_comes_back_by_itself_once_the_key_is_right() {
+      let folder = tempfile::tempdir().unwrap();
+      let ssh = stand_in::StandIn::new(folder.path());
+      ssh.fail(&format!("No entry.\n{REFUSED}\n"), 255);
+      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let source = crate::Source::new(Target::new("pi", "pi.lan", SourceType::Ssh)).with_ssh(ssh.path());
+      let task = tokio::spawn(source.run(sender));
+      let mut next = async || {
+        timeout(Duration::from_secs(20), receiver.recv())
+          .await
+          .unwrap()
+          .unwrap()
+      };
+      let Event::Disconnected {
+        reason,
+        stop: None,
+      } = next().await
+      else {
+        panic!("it stopped");
+      };
+      assert_eq!(reason, REFUSED);
+      ssh.let_in();
+      while !matches!(next().await, Event::Snapshot(_)) {}
+      task.abort();
+    }
+  }
 }

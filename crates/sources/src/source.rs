@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use getset::WithSetters;
 use mako_model::{SourceType, Target};
@@ -47,16 +47,19 @@ pub struct Source {
   /// How long to wait between two snapshots of an agent, for a caller that needs fewer than one each second.
   interval: Option<Duration>,
   latest: Option<i64>,
+  /// The `ssh` program, which only tests change.
+  ssh: PathBuf,
   token: Option<Zeroizing<String>>,
 }
 
 impl Source {
-  pub const fn new(host: Target) -> Self {
+  pub fn new(host: Target) -> Self {
     Self {
       certificate: None,
       host,
       interval: None,
       latest: None,
+      ssh: "ssh".into(),
       token: None,
     }
   }
@@ -68,7 +71,7 @@ impl Source {
       let result = match self.host.source() {
         SourceType::Agent => agent::run(&self.host, self.token.as_deref(), self.interval, &mut reporter).await,
         SourceType::Local => local::run(&mut reporter).await,
-        SourceType::Ssh => ssh::run(&self.host, &mut reporter).await,
+        SourceType::Ssh => ssh::run(&self.ssh, &self.host, &mut reporter).await,
         SourceType::TrueNas => {
           truenas::run(
             &mut self.host,
