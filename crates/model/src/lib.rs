@@ -24,7 +24,7 @@ pub use approval::{
 pub use baseline::Baseline;
 pub use cause::Cause;
 pub use entry::{Entry, EntryKind, Line, Sign};
-pub use health::{Contact, HostHealth};
+pub use health::{Contact, HostHealth, Reported, Reports};
 pub use inventory::{Container, Disk, Facts, Inventory, Look, Package, Part, Port, Protocol, Reach, Source, size};
 pub use metric::Metric;
 pub use protocol::{

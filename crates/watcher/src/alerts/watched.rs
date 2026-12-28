@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use mako_model::{Cause, Contact, DownReason, HostHealth};
 
-use super::{Now, Report, minutes_long, sight::Agent};
+use super::{Now, Report, minutes_long, reported::Counts, sight::Agent};
 
 /// How long an agent may be gone while it restarts after an update.
 ///
@@ -15,6 +15,7 @@ pub(super) struct Watched {
   pub(super) agent: Option<Agent>,
   /// Why it is lost, until the next reading.
   cause: Option<Cause>,
+  counts: Counts,
   /// The time of the last reading, or when the watcher began to watch it.
   heard: Duration,
   is_installing: bool,
@@ -29,10 +30,11 @@ pub(super) struct Watched {
 }
 
 impl Watched {
-  pub(super) const fn new(now: Now) -> Self {
+  pub(super) fn new(now: Now) -> Self {
     Self {
       agent: None,
       cause: None,
+      counts: Counts::default(),
       heard: now.steady,
       is_installing: false,
       is_waiting: true,
@@ -80,6 +82,7 @@ impl Watched {
       contact,
       last_reading: self.last_reading,
       lost_since: self.lost,
+      reports: self.counts.reports(self.agent.as_ref()),
     }
   }
 
@@ -110,7 +113,8 @@ impl Watched {
           self.left = Some(now.steady);
         }
       }
-      Report::Reading(_) => {
+      Report::Reading(snapshot) => {
+        self.counts.take(snapshot, self.agent.as_ref());
         self.cause = None;
         self.heard = now.steady;
         self.is_waiting = false;

@@ -1,3 +1,4 @@
+mod reported;
 mod sight;
 mod track;
 mod watched;
@@ -30,7 +31,7 @@ pub struct Alerts {
 }
 
 impl Alerts {
-  /// How each host of the setup is.
+  /// How each host of the setup is, and what it reports.
   pub fn health(&self, now: Now) -> impl Iterator<Item = (ItemId, HostHealth)> {
     let hosts = self.setup.hosts.iter();
     hosts.filter_map(move |host| Some((host.id(), self.hosts.get(&host.id())?.health(now))))

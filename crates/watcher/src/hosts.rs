@@ -238,9 +238,6 @@ mod tests {
     }
 
     mod next {
-      #[cfg(unix)]
-      use std::collections::HashSet;
-
       use pretty_assertions::assert_eq;
 
       use super::*;
@@ -286,19 +283,21 @@ mod tests {
       #[cfg(unix)]
       #[tokio::test]
       async fn it_reads_an_agent_a_truenas_host_and_one_over_ssh_beside_one_that_hangs() {
-        use mako_model::Secret;
+        use mako_model::{Contact, Reported, Secret, Setup};
         use mako_sources::{ssh_stand_in::StandIn as Ssh, stand_in};
+
+        use crate::{Alerts, Now};
 
         let agent_host = Agent::start("26.12.2", Some(UpdateOrders::Accepted)).await;
         let nas = stand_in::StandIn::start(stand_in::NEWEST).await;
+        let older = stand_in::StandIn::start(stand_in::OLDER).await;
         let folder = tempfile::tempdir().unwrap();
         // It asks nobody for a password.
         let ssh = Ssh::new(folder.path());
         // It takes connections and never says a word.
         let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let certificate = nas.script().certificate.as_ref().unwrap().fingerprint();
-        let source = HostSource::TrueNas {
-          certificate,
+        let source = |nas: &stand_in::StandIn| HostSource::TrueNas {
+          certificate: nas.script().certificate.as_ref().unwrap().fingerprint(),
           key: Some(Secret::new(stand_in::KEY)),
           key_owner: stand_in::OWNER.into(),
         };
@@ -306,23 +305,47 @@ mod tests {
           ssh: Some(ssh.path()),
           ..Hosts::default()
         };
-        hosts.set(&[
-          item(1, agent("silent", &silent.local_addr().unwrap().to_string())),
-          item(2, agent("agent", &agent_host.address)),
-          item(3, WatchedHost::new("nas", &nas.address, source)),
-          item(4, WatchedHost::new("pi", "sam@pi.lan", HostSource::Ssh)),
-        ]);
-        let mut seen = HashSet::new();
-        while seen.len() < 3 {
-          match next(&mut hosts).await {
-            (host, Report::Reading(_)) => drop(seen.insert(host)),
-            (host, report) => assert!(
-              matches!(report, Report::Agent { .. } | Report::Installing(false)),
-              "{host}"
-            ),
-          }
+        let setup = Setup {
+          hosts: vec![
+            item(1, agent("silent", &silent.local_addr().unwrap().to_string())),
+            item(2, agent("agent", &agent_host.address)),
+            item(3, WatchedHost::new("nas", &nas.address, source(&nas))),
+            item(4, WatchedHost::new("pi", "sam@pi.lan", HostSource::Ssh)),
+            item(5, WatchedHost::new("older", &older.address, source(&older))),
+          ],
+          ..Setup::default()
+        };
+        hosts.set(&setup.hosts);
+        let mut alerts = Alerts::default();
+        alerts.set_setup(Now::default(), setup);
+        let health = |alerts: &Alerts| {
+          let health: Vec<_> = alerts.health(Now::default()).map(|(_, health)| health).collect();
+          health
+        };
+        // All of them are connected, and both app lists have arrived.
+        while !(1..5).all(|at| health(&alerts)[at].contact == Contact::Connected)
+          || [2, 4]
+            .iter()
+            .any(|at| health(&alerts)[*at].reports.apps != Reported::Yes)
+        {
+          let (host, report) = next(&mut hosts).await;
+          alerts.report(Now::default(), host, report);
         }
-        assert_eq!(seen, HashSet::from([id(2), id(3), id(4)]));
+        let needs_action = health(&alerts)
+          .iter()
+          .map(|health| health.reports.needs_action)
+          .collect::<Vec<_>>();
+        assert_eq!(
+          needs_action,
+          [
+            Reported::Unknown,
+            Reported::No,
+            Reported::Yes,
+            Reported::No,
+            Reported::No
+          ]
+        );
+        assert_eq!(health(&alerts)[0].contact, Contact::Waiting);
       }
     }
 

@@ -31,4 +31,32 @@ pub struct HostHealth {
   pub last_reading: Option<i64>,
   /// Since when the host is lost, by the same clock.
   pub lost_since: Option<i64>,
+  #[serde(default)]
+  pub reports: Reports,
+}
+
+/// Whether a host reports something, so that a rule about it can ever start an alert.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reported {
+  No,
+  #[default]
+  Unknown,
+  Yes,
+}
+
+/// What a host reports, of the things that not every host has.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Reports {
+  /// An agent that can be behind. One with updates turned off cannot.
+  pub agent_update: Reported,
+  /// Apps on TrueNAS, with whether they crashed and have updates.
+  pub apps: Reported,
+  pub cpu_temperature: Reported,
+  pub gpu: Reported,
+  pub gpu_temperature: Reported,
+  pub load: Reported,
+  /// Whether an app needs action, which TrueNAS says from version 27 on.
+  pub needs_action: Reported,
 }
