@@ -1,10 +1,10 @@
 use std::{collections::BTreeMap, time::Duration};
 
-use mako_model::{Condition, RuleMetric, Sensor, Snapshot, Trouble};
+use mako_model::{App, AppState, Condition, RuleMetric, Sensor, Snapshot, Tasks, Trouble};
 
 use super::minutes_long;
 
-/// How long a disk has to be fine, or gone, before its alert ends.
+/// How long a disk or an app has to be fine, or gone, before its alert ends.
 const SETTLED: Duration = Duration::from_secs(300);
 
 /// Where a value is, held against the limit of its rule.
@@ -29,13 +29,26 @@ pub(super) struct Sight {
 /// What an alert is about: the host itself, its one value for the rule, or one thing on it.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Subject {
+  /// An app that crashed.
+  AppCrash(String),
+  /// An app that needs action.
+  AppNeed(String),
   Disk(String),
   Host,
   Value,
 }
 
 impl Sight {
-  /// For a thing that the reading no longer names.
+  /// For trouble that starts an alert with the first reading that shows it.
+  fn at_once(trouble: Trouble) -> Self {
+    Self {
+      side: Side::Over,
+      trouble,
+      wait: Duration::ZERO,
+    }
+  }
+
+  /// For a thing that the reading no longer names, or no longer names as trouble.
   pub(super) fn gone(mut trouble: Trouble) -> Self {
     trouble.set_value(None);
     Self {
@@ -46,9 +59,11 @@ impl Sight {
   }
 }
 
-/// Holds a reading against a condition.
-pub(super) fn all(condition: Condition, snapshot: &Snapshot) -> BTreeMap<Subject, Sight> {
-  match condition {
+/// Holds a reading against a condition. It gives nothing while the reading cannot tell, as when TrueNAS has not sent its
+/// app list yet.
+pub(super) fn all(condition: Condition, snapshot: &Snapshot) -> Option<BTreeMap<Subject, Sight>> {
+  let sights = match condition {
+    Condition::AppTrouble => app_troubles(apps(snapshot)?, snapshot.can_need_action()),
     Condition::Disk {
       limit,
     } => disks(snapshot, limit),
@@ -81,6 +96,36 @@ pub(super) fn all(condition: Condition, snapshot: &Snapshot) -> BTreeMap<Subject
       BTreeMap::from([(Subject::Value, timed(value, limit, minutes, trouble))])
     }
     _ => BTreeMap::new(),
+  };
+  Some(sights)
+}
+
+/// What is wrong with each app. An app without a name is left out, and two with one name count as one.
+fn app_troubles(apps: &[App], can_need_action: bool) -> BTreeMap<Subject, Sight> {
+  let mut sights = BTreeMap::new();
+  for app in apps.iter().filter(|app| !app.name().is_empty()) {
+    let name = || app.name().clone();
+    if app.state() == AppState::Crashed {
+      let trouble = Trouble::AppCrashed {
+        app: name(),
+      };
+      sights.insert(Subject::AppCrash(name()), Sight::at_once(trouble));
+    }
+    if can_need_action && app.action_required() {
+      let trouble = Trouble::AppNeedsAction {
+        app: name(),
+      };
+      sights.insert(Subject::AppNeed(name()), Sight::at_once(trouble));
+    }
+  }
+  sights
+}
+
+/// The apps, or nothing while the list is not known. A host that is no TrueNAS host has none.
+fn apps(snapshot: &Snapshot) -> Option<&[App]> {
+  match snapshot.tasks() {
+    Tasks::Apps(_) => snapshot.apps(),
+    Tasks::Processes(_) => Some(&[]),
   }
 }
 

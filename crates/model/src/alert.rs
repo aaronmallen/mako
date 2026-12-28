@@ -47,6 +47,12 @@ impl From<Cause> for DownReason {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Trouble {
+  AppCrashed {
+    app: String,
+  },
+  AppNeedsAction {
+    app: String,
+  },
   /// One disk or pool, by the name that Mako shows.
   DiskFull {
     disk: String,
@@ -75,7 +81,13 @@ impl Trouble {
   /// Puts another value in, where there is a place for one.
   pub fn set_value(&mut self, new: Option<f64>) {
     match self {
-      Self::HostDown {
+      Self::AppCrashed {
+        ..
+      }
+      | Self::AppNeedsAction {
+        ..
+      }
+      | Self::HostDown {
         ..
       } => {}
       Self::DiskFull {
@@ -93,7 +105,13 @@ impl Trouble {
   /// The value, when there is one.
   pub const fn value(&self) -> Option<f64> {
     match self {
-      Self::HostDown {
+      Self::AppCrashed {
+        ..
+      }
+      | Self::AppNeedsAction {
+        ..
+      }
+      | Self::HostDown {
         ..
       } => None,
       Self::DiskFull {

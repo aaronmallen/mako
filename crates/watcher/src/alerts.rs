@@ -177,7 +177,9 @@ impl Look<'_> {
         _,
       ) => self.take_host_down(minutes),
       (condition, Some(snapshot)) => {
-        let mut sights = sight::all(condition, snapshot);
+        let Some(mut sights) = sight::all(condition, snapshot) else {
+          return;
+        };
         for (subject, track) in &self.track.parts {
           if let Some(alert) = &track.open
             && !sights.contains_key(subject)
@@ -418,6 +420,12 @@ mod tests {
   fn words(trouble: &Trouble) -> String {
     let shown = |value: &Option<f64>| value.map_or("?".into(), |value| value.to_string());
     match trouble {
+      Trouble::AppCrashed {
+        app,
+      } => format!("{app} crashed"),
+      Trouble::AppNeedsAction {
+        app,
+      } => format!("{app} needs action"),
       Trouble::DiskFull {
         disk,
         limit,
@@ -442,6 +450,102 @@ mod tests {
   }
 
   const NONE: [String; 0] = [];
+
+  mod app_trouble {
+    use mako_model::{App, AppState, Tasks};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn app(name: &str, state: AppState, needs_action: bool) -> App {
+      App::default()
+        .with_name(name.into())
+        .with_state(state)
+        .with_action_required(needs_action)
+    }
+
+    fn lab() -> Lab {
+      let mut lab = Lab::new();
+      lab.add_rule(9, Condition::AppTrouble);
+      lab
+    }
+
+    fn list(apps: &[App]) -> Snapshot {
+      Snapshot::default()
+        .with_apps_known(true)
+        .with_can_need_action(true)
+        .with_tasks(Tasks::Apps(apps.to_vec()))
+    }
+
+    /// Lets seconds pass, with this reading every ten of them.
+    fn stay(lab: &mut Lab, seconds: u64, snapshot: &Snapshot) -> Vec<String> {
+      lab.pass_with(seconds, |_, second| {
+        second
+          .is_multiple_of(10)
+          .then(|| Report::Reading(Box::new(snapshot.clone())))
+      })
+    }
+
+    #[test]
+    fn it_ends_after_five_minutes_in_a_row_without_the_trouble() {
+      let mut lab = lab();
+      let bad = list(&[app("photos", AppState::Crashed, true)]);
+      assert_eq!(
+        stay(&mut lab, 10, &bad),
+        ["start photos crashed", "start photos needs action"]
+      );
+      let half = list(&[app("photos", AppState::Running, true)]);
+      for _ in 0..5 {
+        assert_eq!(stay(&mut lab, 300, &half), NONE);
+        assert_eq!(stay(&mut lab, 10, &bad), NONE);
+      }
+      assert_eq!(stay(&mut lab, 310, &half), ["end photos crashed"]);
+      let good = list(&[app("photos", AppState::Running, false)]);
+      assert_eq!(stay(&mut lab, 310, &good), ["end photos needs action"]);
+    }
+
+    #[test]
+    fn it_ends_when_the_app_or_all_of_truenas_is_gone() {
+      for after in [list(&[]), Snapshot::default()] {
+        let mut lab = lab();
+        stay(&mut lab, 10, &list(&[app("photos", AppState::Crashed, false)]));
+        assert_eq!(stay(&mut lab, 300, &after), NONE);
+        assert_eq!(stay(&mut lab, 10, &after), ["end photos crashed"]);
+      }
+    }
+
+    #[test]
+    fn it_leaves_out_what_is_no_app_with_a_name() {
+      let mut lab = lab();
+      let crashed = |name| app(name, AppState::Crashed, false);
+      let snapshot = list(&[
+        crashed(""),
+        crashed("photos"),
+        app("photos", AppState::Running, false),
+        crashed("photos"),
+      ])
+      .with_containers(Some(vec![crashed("box")]));
+      assert_eq!(lab.read(snapshot), ["start photos crashed"]);
+      // This TrueNAS cannot say that an app needs action.
+      let old = list(&[app("music", AppState::Running, true)]).with_can_need_action(false);
+      assert_eq!(lab.read(old), NONE);
+    }
+
+    #[test]
+    fn it_waits_until_the_list_is_known() {
+      let mut lab = lab();
+      let bad = list(&[app("photos", AppState::Crashed, false)]);
+      stay(&mut lab, 10, &bad);
+      lab.lose(Cause::NoAnswer);
+      assert_eq!(lab.pass(3600), NONE);
+      let unknown = list(&[]).with_apps_known(false);
+      assert_eq!(stay(&mut lab, 3600, &unknown), NONE);
+      assert_eq!(stay(&mut lab, 10, &bad), NONE);
+      let early = bad.with_apps_known(false);
+      let mut other = super::app_trouble::lab();
+      assert_eq!(stay(&mut other, 3600, &early), NONE);
+    }
+  }
 
   mod disk {
     use mako_model::Volume;
