@@ -51,15 +51,6 @@ pub(super) enum Subject {
 }
 
 impl Sight {
-  /// For trouble that starts an alert with the first reading that shows it.
-  fn at_once(trouble: Trouble) -> Self {
-    Self {
-      side: Side::Over,
-      trouble,
-      wait: Duration::ZERO,
-    }
-  }
-
   /// For a thing that the reading no longer names, or no longer names as trouble.
   pub(super) fn gone(mut trouble: Trouble) -> Self {
     trouble.set_value(None);
@@ -67,6 +58,15 @@ impl Sight {
       side: Side::Under,
       trouble,
       wait: SETTLED,
+    }
+  }
+
+  /// For trouble that starts an alert with the first reading that shows it.
+  fn at_once(trouble: Trouble) -> Self {
+    Self {
+      side: Side::Over,
+      trouble,
+      wait: Duration::ZERO,
     }
   }
 

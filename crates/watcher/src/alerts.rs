@@ -721,6 +721,17 @@ mod tests {
     }
 
     #[test]
+    fn it_counts_from_when_the_agent_left_once_the_two_minutes_are_over() {
+      let mut lab = lab(5);
+      lab.read(Snapshot::default());
+      lab.pass(8);
+      lab.report(Report::Installing(true));
+      lab.lose(Cause::NoAnswer);
+      assert_eq!(lab.pass(299), NONE);
+      assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
+    }
+
+    #[test]
     fn it_ends_with_the_first_reading_and_keeps_its_id() {
       let mut lab = lab(1);
       lab.pass(60);
@@ -764,17 +775,6 @@ mod tests {
     }
 
     #[test]
-    fn it_counts_from_when_the_agent_left_once_the_two_minutes_are_over() {
-      let mut lab = lab(5);
-      lab.read(Snapshot::default());
-      lab.pass(8);
-      lab.report(Report::Installing(true));
-      lab.lose(Cause::NoAnswer);
-      assert_eq!(lab.pass(299), NONE);
-      assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
-    }
-
-    #[test]
     fn it_starts_at_once_when_only_the_user_can_help() {
       for (cause, reason) in [
         (Cause::CertificateChanged, "CertificateChanged"),
@@ -814,16 +814,16 @@ mod tests {
 
     use super::*;
 
+    fn busy(percent: f64) -> Option<Report> {
+      Some(Report::Reading(Box::new(Snapshot::default().with_cpu(percent))))
+    }
+
     fn cpu(limit: f64, minutes: u32) -> Condition {
       Condition::Metric {
         limit,
         metric: RuleMetric::Cpu,
         minutes,
       }
-    }
-
-    fn busy(percent: f64) -> Option<Report> {
-      Some(Report::Reading(Box::new(Snapshot::default().with_cpu(percent))))
     }
 
     fn lab(condition: Condition) -> Lab {
@@ -852,6 +852,30 @@ mod tests {
       assert_eq!(lab.alerts.open().next().unwrap().id, id);
       assert_eq!(stay(&mut lab, 300, 90.0), NONE);
       assert_eq!(stay(&mut lab, 10, 40.0), ["end Cpu over 90 for 5: 40"]);
+    }
+
+    #[test]
+    fn it_ends_without_a_value_when_the_host_lost_it() {
+      let mut lab = lab(Condition::Temperature {
+        limit: 80.0,
+        minutes: 1,
+        sensor: Sensor::Gpu,
+      });
+      let hot = |_: &Lab, second: u64| {
+        let gpus = vec![
+          Gpu::new("cool", 100.0).with_temperature(Some(40.0)),
+          Gpu::new("hot", 0.0).with_temperature(Some(85.5)),
+          Gpu::new("mute", 0.0),
+        ];
+        let snapshot = Snapshot::default().with_gpus(gpus);
+        second.is_multiple_of(10).then(|| Report::Reading(Box::new(snapshot)))
+      };
+      assert_eq!(lab.pass_with(70, hot), ["start Gpu over 80 °C for 1: 85.5"]);
+      assert_eq!(stay(&mut lab, 60, 0.0), NONE);
+      // The host was away for a while, so that time does not count.
+      assert_eq!(lab.pass(30), NONE);
+      assert_eq!(stay(&mut lab, 60, 0.0), NONE);
+      assert_eq!(stay(&mut lab, 10, 0.0), ["end Gpu over 80 °C for 1: ?"]);
     }
 
     #[test]
@@ -946,30 +970,6 @@ mod tests {
       assert_eq!(lab.pass(20), NONE);
       assert_eq!(stay(&mut lab, 60, 10.0), NONE);
       assert_eq!(stay(&mut lab, 10, 10.0), ["end Cpu over 90 for 1: 10"]);
-    }
-
-    #[test]
-    fn it_ends_without_a_value_when_the_host_lost_it() {
-      let mut lab = lab(Condition::Temperature {
-        limit: 80.0,
-        minutes: 1,
-        sensor: Sensor::Gpu,
-      });
-      let hot = |_: &Lab, second: u64| {
-        let gpus = vec![
-          Gpu::new("cool", 100.0).with_temperature(Some(40.0)),
-          Gpu::new("hot", 0.0).with_temperature(Some(85.5)),
-          Gpu::new("mute", 0.0),
-        ];
-        let snapshot = Snapshot::default().with_gpus(gpus);
-        second.is_multiple_of(10).then(|| Report::Reading(Box::new(snapshot)))
-      };
-      assert_eq!(lab.pass_with(70, hot), ["start Gpu over 80 °C for 1: 85.5"]);
-      assert_eq!(stay(&mut lab, 60, 0.0), NONE);
-      // The host was away for a while, so that time does not count.
-      assert_eq!(lab.pass(30), NONE);
-      assert_eq!(stay(&mut lab, 60, 0.0), NONE);
-      assert_eq!(stay(&mut lab, 10, 0.0), ["end Gpu over 80 °C for 1: ?"]);
     }
   }
 
