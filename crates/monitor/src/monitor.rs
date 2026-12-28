@@ -1927,9 +1927,14 @@ pub mod tests {
         };
         assert_eq!(theirs.text(), "Theirs\n");
         assert_eq!(lab.monitor.notes("berry"), Ok(theirs.clone()));
-        let (stamp, page) = lab.monitor.log("berry", None).unwrap().unwrap();
-        assert_eq!(page.items.len(), 1);
-        assert_eq!(lab.monitor.log("berry", Some(stamp)), Ok(None));
+        // Mako writes the new name into the log by itself, so the file can still change once.
+        let is_settled = (0..500).any(|_| {
+          std::thread::sleep(Duration::from_millis(10));
+          let (stamp, page) = lab.monitor.log("berry", None).unwrap().unwrap();
+          assert_eq!(page.items.len(), 1);
+          lab.monitor.log("berry", Some(stamp)) == Ok(None)
+        });
+        assert!(is_settled);
         let aside = lab.monitor.keep_aside("berry", "notes.md", &theirs.text()).unwrap();
         assert!(matches!(
           lab.monitor.save_notes("berry", &theirs, "Mine too\n"),
