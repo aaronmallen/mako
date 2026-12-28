@@ -5,7 +5,7 @@ use mako_model::{KnownAgent, SourceType, Target};
 use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
 use url::Url;
 
-use crate::{Error, Panel};
+use crate::{DocsTab, Error, Panel};
 
 /// The color of a host's gem and of its lines.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -98,6 +98,10 @@ pub struct Host {
   #[getset(get = "pub", set_with = "pub")]
   #[serde(default)]
   description: String,
+  /// The part of its docs that its page showed last.
+  #[getset(get_copy = "pub", set_with = "pub")]
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub(crate) docs_tab: Option<DocsTab>,
   /// The network interface its host view shows.
   #[getset(get = "pub", set_with = "pub")]
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,6 +120,10 @@ pub struct Host {
   #[getset(get = "pub", set_with = "pub")]
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub(crate) panels: Option<Vec<Panel>>,
+  /// Whether its page showed its docs last, in place of the live panels.
+  #[getset(get_copy = "pub", set_with = "pub")]
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub(crate) shows_docs: bool,
   #[getset(get_copy = "pub")]
   source: SourceType,
   /// Whether the user chose this host as the watcher. `Settings::watcher` says whether that counts.
@@ -135,11 +143,13 @@ impl Host {
       color: None,
       cpu_name: None,
       description: String::new(),
+      docs_tab: None,
       interface: None,
       key_name: None,
       key_owner: None,
       name: name.trim().to_owned(),
       panels: None,
+      shows_docs: false,
       source,
       watcher: false,
     };

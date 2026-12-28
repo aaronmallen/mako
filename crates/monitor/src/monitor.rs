@@ -7,7 +7,9 @@ use std::{
   time::{Duration, Instant},
 };
 
-use mako_config::{File, Gem, Host, KeyError, Keyring, LeftReason, Panel, Settings, SourceType, SystemKeyring};
+use mako_config::{
+  DocsTab, File, Gem, Host, KeyError, Keyring, LeftReason, Panel, Settings, SourceType, SystemKeyring,
+};
 use mako_docs::{Answer, Noted, Notes, Page, Problem, Record, Saved, Stamp};
 use mako_model::{ApprovalId, Averager, Cause, Key, KnownAgent, Look, Reading};
 use mako_sources::{Approval as Heard, AskKey, Event, KeyMissing, Looks, Source, Stop};
@@ -330,7 +332,7 @@ impl Monitor {
     self.change(|| self.edit(name, host, token, None, computer))
   }
 
-  /// Brings what `hosts` returned earlier up to date with how the agents do, and leaves the readings as they are. It
+  /// Brings what `hosts` returned earlier up to date with how the agents do and what the last looks saw, and leaves the readings as they are. It
   /// returns whether that changed anything.
   pub fn follow_agents(&self, hosts: &mut [HostState]) -> bool {
     let now = Instant::now();
@@ -342,7 +344,7 @@ impl Monitor {
         .iter_mut()
         .find(|shown| shown.host().name() == state.host().name())
       {
-        has_changed |= shown.follow_agent(&state) | shown.follow_approval(&state);
+        has_changed |= shown.follow_agent(&state) | shown.follow_approval(&state) | shown.follow_look(&state);
       }
     }
     has_changed
@@ -419,6 +421,11 @@ impl Monitor {
 
   pub fn set_color(&self, name: &str, color: Gem) -> Result<(), Error> {
     self.change_host(name, |host| host.with_color(color))
+  }
+
+  /// Remembers whether the page of a host shows its docs, and which part of them.
+  pub fn set_docs_tab(&self, name: &str, shows_docs: bool, tab: DocsTab) -> Result<(), Error> {
+    self.change_host(name, |host| host.with_docs_tab(Some(tab)).with_shows_docs(shows_docs))
   }
 
   /// Remembers which network interface the view of a host shows.
@@ -2693,6 +2700,30 @@ pub mod tests {
         monitor.add_host(host("nas"), "").unwrap();
         monitor.edit_host("nas", host("box"), "").unwrap();
         assert!(monitor.watches().iter().all(|watch| watch.task.is_none()));
+      }
+    }
+
+    mod set_docs_tab {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_remembers_what_the_page_of_a_host_showed() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        for name in ["a", "b"] {
+          let host = Host::new(name, "127.0.0.1:1", SourceType::Ssh).unwrap();
+          monitor.add_host(host, "").unwrap();
+        }
+        monitor.set_docs_tab("a", true, DocsTab::Software).unwrap();
+        let renamed = Host::new("c", "127.0.0.1:1", SourceType::Ssh).unwrap();
+        monitor.edit_host("a", renamed, "").unwrap();
+        drop(monitor);
+        let settings = open(&folder).settings();
+        let shown = settings.hosts().iter().map(|host| (host.shows_docs(), host.docs_tab()));
+        let expected = [(true, Some(DocsTab::Software)), (false, None)];
+        assert_eq!(shown.collect::<Vec<_>>(), expected);
       }
     }
 

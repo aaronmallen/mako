@@ -1,0 +1,596 @@
+//! The docs of a host on its page: what it is, what runs on it and what people wrote about it.
+
+use std::collections::HashSet;
+
+use gpui_kit::{
+  App, ClipboardItem, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+  Stateful, StatefulInteractiveElement, Styled, TestSupportExt, Window, base::SelectableText,
+  component::tooltip::Tooltip, div, prelude::FluentBuilder, px, relative,
+};
+use mako_config::{DocsTab, SourceType};
+use mako_model::{Part, UpdateOrders, size};
+use mako_monitor::{Agent, AgentUpdate, HostState, Status};
+use mako_sources::Stop;
+
+use super::{Screen, agent_update::is_refused};
+use crate::{
+  app::Mako,
+  format,
+  palette::Palette,
+  widget::{button, heading, panel, panel_header, segment},
+};
+
+/// How many disks or addresses show before the user asks for all.
+const FEW: usize = 4;
+/// Each tab with its name, in the order of the keys 1 to 3.
+const TABS: [(DocsTab, &str); 1] = [(DocsTab::Notes, "Notes and facts")];
+
+/// How the docs of a host look on its page.
+pub struct DocsScreen {
+  /// The address that was copied last.
+  copied: Option<String>,
+  /// Whether the page shows the docs in place of the live panels.
+  pub(super) is_open: bool,
+  /// The hosts and the facts whose whole list shows.
+  open_facts: HashSet<(String, &'static str)>,
+  switch_focus: FocusHandle,
+  tab: DocsTab,
+  tab_focus: FocusHandle,
+}
+
+impl DocsScreen {
+  pub fn new(cx: &App) -> Self {
+    Self {
+      copied: None,
+      is_open: false,
+      open_facts: HashSet::new(),
+      switch_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+      tab: DocsTab::default(),
+      tab_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+    }
+  }
+
+  #[cfg(test)]
+  pub const fn is_open(&self) -> bool {
+    self.is_open
+  }
+
+  /// Opens the page of a host as it was left.
+  pub fn reset(&mut self, is_open: bool, tab: Option<DocsTab>) {
+    self.copied = None;
+    self.is_open = is_open;
+    let is_known = |tab: &DocsTab| TABS.iter().any(|(known, _)| known == tab);
+    self.tab = tab.filter(is_known).unwrap_or_default();
+  }
+}
+
+impl Mako {
+  /// The two buttons that pick what the page of a host shows.
+  pub(super) fn docs_switch(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    let palette = &self.palette;
+    let choices = [
+      ("Live", false, "The live panels of this host. Press d to switch"),
+      (
+        "Docs",
+        true,
+        "Notes, facts, software and the change log. Press d to switch",
+      ),
+    ];
+    div()
+      .id("docs-switch")
+      .aria_label("What this page shows")
+      .border_2()
+      .border_color(palette.line)
+      .flex()
+      .flex_none()
+      .role(Role::Group)
+      .children(choices.map(|(name, is_docs, hint)| {
+        let is_on = self.docs.is_open == is_docs;
+        segment(name, name, is_on, is_docs, palette)
+          .on_click(cx.listener(move |this, _, window, cx| this.show_docs(is_docs, window, cx)))
+          .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
+          .when(is_on, |button| button.track_focus(&self.docs.switch_focus))
+          .test_support()
+      }))
+      .test_support()
+  }
+
+  pub(super) fn press_on_docs(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    let now = TABS
+      .iter()
+      .position(|(tab, _)| *tab == self.docs.tab)
+      .unwrap_or_default();
+    let next = match key {
+      "1" | "2" | "3" => usize::from(key.as_bytes()[0] - b'1'),
+      "left" => now.saturating_sub(1),
+      "right" => now + 1,
+      _ => return false,
+    };
+    if let Some((tab, _)) = TABS.get(next) {
+      self.show_tab(*tab, window, cx);
+    }
+    true
+  }
+
+  pub(super) fn render_docs(&self, host: &HostState, cx: &Context<Self>) -> Div {
+    let palette = &self.palette;
+    let state = self.docs_state(host);
+    div()
+      .flex()
+      .flex_col()
+      .gap(px(24.0))
+      .when(TABS.len() > 1, |docs| docs.child(self.docs_tabs(cx)))
+      .children(state.notice.as_ref().map(|notice| {
+        let last = format!("{} {}", notice.body, self.last_look(host));
+        let body = if notice.names_look { last } else { notice.body.clone() };
+        let color = if notice.is_bad { palette.warn } else { palette.line };
+        div()
+          .id("docs-notice")
+          .aria_label(format!("{} {}", notice.title, body.trim()))
+          .bg(palette.panel)
+          .border_2()
+          .border_color(color)
+          .flex()
+          .flex_wrap()
+          .gap_x(px(12.0))
+          .gap_y(px(4.0))
+          .line_height(relative(1.4))
+          .px(px(16.0))
+          .py(px(12.0))
+          .role(Role::Status)
+          .child(
+            div()
+              .max_w_full()
+              .text_color(if notice.is_bad { palette.warn } else { palette.strong })
+              .child(notice.title.clone()),
+          )
+          .child(
+            div()
+              .max_w_full()
+              .text_color(palette.muted)
+              .child(body.trim().to_owned()),
+          )
+          .test_support()
+      }))
+      .child(match self.docs.tab {
+        DocsTab::Log | DocsTab::Notes | DocsTab::Software => self.facts_panel(host, &state, cx),
+      })
+  }
+
+  /// Shows the docs of the open host, or its live panels, and remembers that.
+  pub(super) fn show_docs(&mut self, is_open: bool, window: &mut Window, cx: &mut Context<Self>) {
+    if self.docs.is_open == is_open {
+      return;
+    }
+    self.docs.is_open = is_open;
+    let focus = if is_open && TABS.len() > 1 {
+      &self.docs.tab_focus
+    } else {
+      &self.docs.switch_focus
+    };
+    window.focus(focus, cx);
+    self.remember_docs();
+    cx.notify();
+  }
+
+  fn docs_state(&self, host: &HostState) -> DocsState {
+    let agent = host.agent().as_ref();
+    let is_agent = host.host().source() == SourceType::Agent;
+    if is_agent && agent.and_then(Agent::looks) == Some(false) {
+      return DocsState::blank(
+        "Docs are turned off on this host",
+        "Its agent was started with --no-inventory, so it sends no facts, software or changes. Notes still work. \
+         Files already in the docs folder stay as they are.",
+      );
+    }
+    let is_old = agent.is_some_and(|agent| agent.looks().is_none());
+    if is_agent && (is_old || is_refused(host)) {
+      let has_button = self.agent_notice(host).is_some_and(|notice| notice.press.is_some());
+      let takes_orders = agent.and_then(Agent::orders) == Some(UpdateOrders::Accepted);
+      let body = if has_button {
+        "Update it with the Update button on this page. Notes still work."
+      } else if takes_orders {
+        "Run mako-agent update on the host. Notes still work."
+      } else {
+        "It takes no update order from Mako. Run mako-agent update on the host. Notes still work."
+      };
+      return DocsState::blank("This agent is too old for docs", body);
+    }
+    let failure = host.look_failure().as_deref();
+    let Some(look) = host.look() else {
+      return match (host.status(), failure) {
+        (Status::Connected, Some(reason)) => DocsState::blank(
+          "The first look failed",
+          format!("{} Mako tries again within the hour.", format::sentence(reason)),
+        ),
+        (Status::Connected, None) => DocsState::blank(
+          "Mako is taking its first look at this host",
+          "The facts show here in a moment.",
+        ),
+        (Status::Restarting(_), _) => DocsState::none(),
+        _ if host.last_seen().is_some() => DocsState::none(),
+        _ => DocsState::blank(
+          "Mako has not reached this host yet",
+          "It has no facts for it. Notes still work.",
+        ),
+      };
+    };
+    let away = |title: String| Notice {
+      body: String::new(),
+      is_bad: true,
+      names_look: true,
+      title,
+    };
+    let notice = match host.status() {
+      Status::CertificateChanged {
+        ..
+      } => Some(away(
+        "This host showed a new certificate, so Mako stopped talking to it.".into(),
+      )),
+      Status::Connected => {
+        let facts = look.inventory().facts();
+        let has_failed = [
+          facts.addresses().failure(),
+          facts.computer().failure(),
+          facts.cpu().failure(),
+          facts.disks().failure(),
+          facts.gpus().failure(),
+          facts.kernel().failure(),
+          facts.memory().failure(),
+          facts.system().failure(),
+        ];
+        let failed = |title: String, body: String| Notice {
+          body,
+          is_bad: true,
+          names_look: false,
+          title,
+        };
+        match failure {
+          Some(reason) => Some(failed(
+            format!("The last look failed: {}", format::sentence(reason)),
+            format!(
+              "Mako tries again within the hour. These facts are from the look before, {}.",
+              self.looked_at(host)
+            ),
+          )),
+          None if has_failed.iter().any(Option::is_some) => Some(failed(
+            "The last look could not read everything.".into(),
+            "What it could not read says why. Mako tries again within the hour.".into(),
+          )),
+          None => None,
+        }
+      }
+      Status::Offline(_) if agent.is_some_and(|agent| *agent.update() == AgentUpdate::NotBack) => {
+        Some(away("The agent has not come back after its update.".into()))
+      }
+      Status::Offline(_) => Some(away("This host is offline.".into())),
+      Status::Pending => Some(Notice {
+        is_bad: false,
+        ..away("Waiting for this host.".into())
+      }),
+      Status::Restarting(_) => Some(Notice {
+        is_bad: false,
+        ..away("The agent is restarting.".into())
+      }),
+      Status::Stopped {
+        reason,
+        stop,
+      } => Some(away(match stop {
+        Stop::KeyOwner => {
+          "Mako stopped talking to this host, because it needs the name of the account that owns its key.".into()
+        }
+        Stop::Other => format!("Mako stopped talking to this host: {}", format::sentence(reason)),
+        Stop::PlainHttp => "Mako stopped talking to this host, because its address starts with http://.".into(),
+      })),
+    };
+    DocsState {
+      blank: None,
+      notice,
+    }
+  }
+
+  fn docs_tabs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    let palette = &self.palette;
+    div()
+      .id("docs-tabs")
+      .aria_label("Docs of this host")
+      .border_2()
+      .border_color(palette.line)
+      .flex()
+      .flex_wrap()
+      .role(Role::TabList)
+      .self_start()
+      .children(TABS.into_iter().enumerate().map(|(index, (tab, name))| {
+        let is_on = self.docs.tab == tab;
+        segment(name, name, is_on, index + 1 == TABS.len(), palette)
+          .aria_selected(is_on)
+          .on_click(cx.listener(move |this, _, window, cx| this.show_tab(tab, window, cx)))
+          .role(Role::Tab)
+          .when(is_on, |button| button.track_focus(&self.docs.tab_focus))
+          .test_support()
+      }))
+      .test_support()
+  }
+
+  fn fact(&self, host: &str, fact: Fact, cx: &Context<Self>) -> impl IntoElement + use<> {
+    let palette = &self.palette;
+    let label = fact.label;
+    let key = (host.to_owned(), label);
+    let is_open = self.docs.open_facts.contains(&key);
+    let count = fact.values.len();
+    let shown = if is_open { count } else { FEW };
+    let lines = fact.values.iter().take(shown).enumerate().map(|(index, value)| {
+      let id = SharedString::from(format!("{label} {index}"));
+      let copy = fact.is_copied.then(|| {
+        let is_done = self.docs.copied.as_ref() == Some(value);
+        let text = value.clone();
+        button(
+          SharedString::from(format!("copy {value}")),
+          format!("Copy the address {value}"),
+          palette,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+          cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+          this.docs.copied = Some(text.clone());
+          cx.notify();
+        }))
+        .px(px(10.0))
+        .text_size(px(18.0))
+        .child(if is_done { "Copied" } else { "Copy" })
+        .test_support()
+      });
+      div()
+        .flex()
+        .gap(px(10.0))
+        .items_center()
+        .max_w_full()
+        .child(div().min_w(px(0.0)).child(SelectableText::new(id, value.clone())))
+        .children(copy)
+    });
+    let spoken = fact.problem.clone().unwrap_or_else(|| fact.values.join(", "));
+    div()
+      .id(SharedString::from(format!("fact {label}")))
+      .aria_label(format!("{label}: {spoken}"))
+      .border_b_2()
+      .border_color(palette.grid)
+      .flex()
+      .gap(px(16.0))
+      .px(px(20.0))
+      .py(px(10.0))
+      .role(Role::Group)
+      .child(
+        div()
+          .flex_none()
+          .text_color(palette.muted)
+          .w(relative(0.24))
+          .min_w(px(90.0))
+          .child(label),
+      )
+      .child(
+        div()
+          .flex()
+          .flex_1()
+          .flex_col()
+          .gap(px(4.0))
+          .items_start()
+          .min_w(px(0.0))
+          .children(
+            fact
+              .problem
+              .map(|problem| div().max_w_full().text_color(palette.warn).child(problem)),
+          )
+          .children(lines)
+          .when(count > FEW, |values| {
+            let text = if is_open {
+              "Show fewer".to_owned()
+            } else {
+              format!("Show all {count}")
+            };
+            values.child(
+              link(format!("more {label}"), text, palette)
+                .aria_expanded(is_open)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                  if !this.docs.open_facts.remove(&key) {
+                    this.docs.open_facts.insert(key.clone());
+                  }
+                  cx.notify();
+                }))
+                .test_support(),
+            )
+          }),
+      )
+      .test_support()
+  }
+
+  fn facts_panel(&self, host: &HostState, state: &DocsState, cx: &Context<Self>) -> Div {
+    let palette = &self.palette;
+    let head = panel_header(palette).child(heading("Facts", 13.0, palette));
+    if let Some((title, body)) = &state.blank {
+      return panel(palette)
+        .child(head)
+        .child(blank("no-facts", title, body, palette));
+    }
+    let is_nas = host.host().source() == SourceType::TrueNas;
+    let foot = if is_nas {
+      "TrueNAS gives its version and hardware. A fact it does not give is left out. No serial numbers are kept."
+    } else {
+      "A fact the host does not give is left out. No serial numbers are kept."
+    };
+    panel(palette)
+      .child(
+        head.child(
+          div()
+            .ml_auto()
+            .text_color(palette.muted)
+            .text_size(px(18.0))
+            .child(format!("Last looked {}", self.looked_at(host))),
+        ),
+      )
+      .children(
+        facts(host)
+          .into_iter()
+          .map(|fact| self.fact(host.host().name(), fact, cx)),
+      )
+      .child(
+        div()
+          .line_height(relative(1.4))
+          .px(px(20.0))
+          .py(px(10.0))
+          .text_color(palette.muted)
+          .text_size(px(18.0))
+          .child(foot),
+      )
+  }
+
+  /// What the box about a host that is away says of the open tab.
+  fn last_look(&self, host: &HostState) -> String {
+    let at = self.looked_at(host);
+    match self.docs.tab {
+      DocsTab::Log => format!("The log ends at the last look, {at}."),
+      DocsTab::Notes => format!("These facts are from the last look, {at}."),
+      DocsTab::Software => format!("This list is from the last look, {at}."),
+    }
+  }
+
+  fn looked_at(&self, host: &HostState) -> String {
+    let at = host.look().as_ref().map_or(0, |look| look.at());
+    format::on_day(at, mako_model::now(), self.settings.clock())
+  }
+
+  fn remember_docs(&self) {
+    let Screen::Host(name) = &self.screen else {
+      return;
+    };
+    if let Err(error) = self.monitor.set_docs_tab(name, self.docs.is_open, self.docs.tab) {
+      log::warn!("cannot remember the docs of {name}: {error}");
+    }
+  }
+
+  fn show_tab(&mut self, tab: DocsTab, window: &mut Window, cx: &mut Context<Self>) {
+    window.focus(&self.docs.tab_focus, cx);
+    if self.docs.tab != tab {
+      self.docs.tab = tab;
+      self.remember_docs();
+    }
+    cx.notify();
+  }
+}
+
+/// What the docs of a host say about that host as a whole.
+struct DocsState {
+  /// The title and the text in the place of what a look gives.
+  blank: Option<(String, String)>,
+  notice: Option<Notice>,
+}
+
+impl DocsState {
+  fn blank(title: &str, body: impl Into<String>) -> Self {
+    Self {
+      blank: Some((title.into(), body.into())),
+      notice: None,
+    }
+  }
+
+  fn none() -> Self {
+    Self::blank(
+      "Mako has no facts for this host yet",
+      "They show here after its first look.",
+    )
+  }
+}
+
+/// One row of the facts.
+struct Fact {
+  /// Whether each value has a button that copies it.
+  is_copied: bool,
+  label: &'static str,
+  problem: Option<String>,
+  values: Vec<String>,
+}
+
+/// The box above the docs of a host that is not as usual.
+struct Notice {
+  body: String,
+  is_bad: bool,
+  /// Whether it goes on with the time of the last look.
+  names_look: bool,
+  title: String,
+}
+
+/// Two lines in the place of a list that is not there.
+fn blank(id: &'static str, title: &str, body: &str, palette: &Palette) -> impl IntoElement + use<> {
+  div()
+    .id(id)
+    .aria_label(format!("{title}. {body}"))
+    .flex()
+    .flex_col()
+    .gap(px(8.0))
+    .line_height(relative(1.4))
+    .px(px(20.0))
+    .py(px(32.0))
+    .role(Role::Status)
+    .child(div().text_color(palette.strong).child(title.to_owned()))
+    .child(div().text_color(palette.muted).child(body.to_owned()))
+    .test_support()
+}
+
+/// The facts that a host gives, and those that could not be read.
+fn facts(host: &HostState) -> Vec<Fact> {
+  fn row<T>(labels: [&'static str; 2], part: &Part<T>, values: impl Fn(&T) -> Vec<String>) -> Option<Fact> {
+    let (values, problem) = match part {
+      Part::Failed(reason) | Part::NoAccess(reason) => (
+        Vec::new(),
+        Some(format!("Could not be read: {}", format::sentence(reason))),
+      ),
+      Part::Missing | Part::NotOffered => return None,
+      Part::Read(value) => (values(value), None),
+    };
+    (problem.is_some() || !values.is_empty()).then(|| Fact {
+      is_copied: false,
+      label: labels[usize::from(values.len() != 1)],
+      problem,
+      values,
+    })
+  }
+
+  let Some(look) = host.look() else {
+    return Vec::new();
+  };
+  let facts = look.inventory().facts();
+  let one = |value: &String| vec![value.clone()];
+  let system = if host.host().source() == SourceType::TrueNas {
+    "Version"
+  } else {
+    "System"
+  };
+  let addresses = row(["Address", "Addresses"], facts.addresses(), Vec::clone);
+  let rows = [
+    row([system; 2], facts.system(), one),
+    row(["Kernel"; 2], facts.kernel(), one),
+    row(["Computer"; 2], facts.computer(), one),
+    row(["CPU"; 2], facts.cpu(), one),
+    row(["Memory"; 2], facts.memory(), |bytes| vec![size(*bytes)]),
+    row(["Disk", "Disks"], facts.disks(), |disks| {
+      disks.iter().map(ToString::to_string).collect()
+    }),
+    row(["GPU", "GPUs"], facts.gpus(), Vec::clone),
+    addresses.map(|fact| Fact {
+      is_copied: true,
+      ..fact
+    }),
+  ];
+  rows.into_iter().flatten().collect()
+}
+
+/// A button that looks like underlined text.
+fn link(id: String, label: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
+  let label = label.into();
+  button(SharedString::from(id), label.clone(), palette)
+    .bg(palette.panel)
+    .border_color(palette.panel)
+    .px(px(0.0))
+    .text_color(palette.accent_ink)
+    .text_size(px(18.0))
+    .underline()
+    .child(label)
+}

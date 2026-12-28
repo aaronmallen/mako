@@ -124,6 +124,16 @@ pub enum NetworkUnits {
   Bytes,
 }
 
+/// A part of the docs of a host.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DocsTab {
+  Log,
+  #[default]
+  Notes,
+  Software,
+}
+
 /// A panel of the host view.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -291,6 +301,7 @@ impl Settings {
       .ok_or_else(|| Error::Invalid(format!("There is no host named {name}.")))?;
     let color = host.color.or(old.color);
     let (cpu_name, interface, panels) = (old.cpu_name.take(), old.interface.take(), old.panels.take());
+    let (docs_tab, shows_docs) = (old.docs_tab, old.shows_docs);
     let (key_name, key_owner) = if old.source() == host.source() {
       (old.key_name.take(), old.key_owner.take())
     } else {
@@ -305,6 +316,8 @@ impl Settings {
     old.cpu_name = old.cpu_name.take().or(cpu_name);
     old.interface = old.interface.take().or(interface);
     old.panels = old.panels.take().or(panels);
+    old.docs_tab = old.docs_tab.or(docs_tab);
+    old.shows_docs |= shows_docs;
     old.approval = old.approval.take().or(approval);
     old.watcher = watcher;
     self.validate()?;

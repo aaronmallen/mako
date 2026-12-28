@@ -1,4 +1,4 @@
-use chrono::{DateTime, Local, TimeZone};
+use chrono::{DateTime, Datelike, Local, TimeZone};
 use mako_config::{Clock, NetworkUnits, Temperature, Units};
 use mako_model::Metric;
 
@@ -50,6 +50,19 @@ pub fn moment(at: i64, now: i64, clock: &Clock) -> String {
   }
 }
 
+/// A day in the past, with the year when that is another one.
+pub fn on_day(at: i64, now: i64, clock: &Clock) -> String {
+  let (day, today) = (local(at), local(now));
+  let time = time(at, clock);
+  if day.date_naive() == today.date_naive() {
+    format!("today at {time}")
+  } else if day.year() == today.year() {
+    format!("on {} at {time}", day.format("%-d %b"))
+  } else {
+    format!("on {} at {time}", day.format("%-d %b %Y"))
+  }
+}
+
 pub fn percent(value: f64) -> String {
   format!("{value:.0}%")
 }
@@ -65,6 +78,16 @@ pub fn short_traffic(bytes: f64, units: NetworkUnits) -> String {
   let (value, unit) = scale(bytes * per_byte(units), 1000.0, 1);
   let digits = usize::from(unit > 1);
   format!("{value:.digits$}{}", ["B", "K", "M", "G", "T"][unit])
+}
+
+/// The words of a program or a host as a sentence that others can follow.
+pub fn sentence(text: &str) -> String {
+  let text = text.trim();
+  if text.ends_with(['.', '!', '?']) {
+    text.to_owned()
+  } else {
+    format!("{text}.")
+  }
 }
 
 pub fn size(bytes: f64, units: Units) -> String {

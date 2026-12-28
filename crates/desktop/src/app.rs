@@ -5,7 +5,7 @@ use gpui_kit::{
   Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window,
   WindowAppearance, WindowVisibility, component::Theme, div, point, prelude::FluentBuilder, px, relative,
 };
-use mako_config::{Mode, Redraw, Settings};
+use mako_config::{Host, Mode, Redraw, Settings};
 use mako_monitor::{HostState, Monitor};
 
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
   icon::orb,
   palette::Palette,
   screens::{
-    Screen, agent_update::OpenReasons, approval::Approvals, host::HostScreen, options::OptionsScreen,
+    Screen, agent_update::OpenReasons, approval::Approvals, docs::DocsScreen, host::HostScreen, options::OptionsScreen,
     overview::OverviewScreen, servers::ServersScreen,
   },
   updates::Updates,
@@ -50,6 +50,7 @@ pub struct Mako {
   pub(crate) approvals: Approvals,
   /// When the shown readings were taken. It stands still while Mako is paused.
   pub(crate) captured_at: i64,
+  pub(crate) docs: DocsScreen,
   pub(crate) error: Option<SharedString>,
   pub(crate) focus: FocusHandle,
   pub(crate) host_screen: HostScreen,
@@ -100,6 +101,7 @@ impl Mako {
     let mut this = Self {
       approvals: Approvals::default(),
       captured_at: mako_model::now(),
+      docs: DocsScreen::new(cx),
       error: None,
       focus,
       host_screen: HostScreen::new(window, cx),
@@ -164,6 +166,9 @@ impl Mako {
       let host = settings.hosts().iter().find(|host| host.name() == name);
       let panels = host.and_then(|host| host.panels().clone());
       self.host_screen.reset(panels, window, cx);
+      self
+        .docs
+        .reset(host.is_some_and(Host::shows_docs), host.and_then(Host::docs_tab));
     }
     if screen != Screen::Servers {
       self.end_try(window, cx);

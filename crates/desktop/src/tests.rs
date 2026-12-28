@@ -504,6 +504,7 @@ fn hosts() -> Vec<HostState> {
 mod agent_updates;
 mod app_counts;
 mod approvals;
+mod docs;
 mod graphs;
 
 mod mako {

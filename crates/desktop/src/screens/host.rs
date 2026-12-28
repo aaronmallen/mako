@@ -154,6 +154,13 @@ impl HostScreen {
 
 impl Mako {
   pub(crate) fn press_on_host(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    if key == "d" {
+      self.show_docs(!self.docs.is_open, window, cx);
+      return true;
+    }
+    if self.docs.is_open {
+      return self.press_on_docs(key, window, cx);
+    }
     match key {
       "1" | "2" | "3" | "4" | "5" | "6" => {
         let index = usize::from(key.as_bytes()[0] - b'1');
@@ -238,12 +245,14 @@ impl Mako {
       )
       .child(self.source_badge(host))
       .child(div().text_color(palette.muted).children(meta))
-      .when(snapshot.is_some(), |title| {
+      .child(self.docs_switch(cx))
+      .when(snapshot.is_some() && !self.docs.is_open, |title| {
         title.child(self.panel_toggles(snapshot, cx))
       });
     let body = match snapshot {
+      _ if self.docs.is_open => self.render_docs(host, cx).into_any_element(),
       Some(snapshot) => self.panels(host, snapshot, window, cx).into_any_element(),
-      None => self.absence(host).into_any_element(),
+      None => self.absence(host, cx).into_any_element(),
     };
     div()
       .flex()
@@ -258,7 +267,7 @@ impl Mako {
       .child(body)
   }
 
-  fn absence(&self, host: &HostState) -> impl IntoElement + use<> {
+  fn absence(&self, host: &HostState, cx: &Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
     let seen = host.last_seen().filter(|_| !host.is_up()).map(|at| {
       format!(
@@ -334,6 +343,13 @@ impl Mako {
       .child(heading(title.to_owned(), 15.0, palette))
       .child(div().max_w(px(560.0)).text_color(palette.muted).child(body))
       .children(reason.map(|reason| div().max_w(px(720.0)).text_color(palette.warn).child(reason)))
+      .child(
+        button("read-docs", "Read its docs", palette)
+          .mt(px(8.0))
+          .on_click(cx.listener(|this, _, window, cx| this.show_docs(true, window, cx)))
+          .child("Read its docs")
+          .test_support(),
+      )
       .test_support()
   }
 

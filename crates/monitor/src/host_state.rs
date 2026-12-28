@@ -175,7 +175,7 @@ impl HostState {
   pub(crate) fn follow_agent(&mut self, newer: &Self) -> bool {
     let shown = |state: &Self| {
       let agent = state.agent.as_ref();
-      agent.map(|agent| (agent.update.clone(), agent.version.clone(), agent.orders))
+      agent.map(|agent| (agent.update.clone(), agent.version.clone(), agent.orders, agent.looks))
     };
     // A host that goes away takes its readings off the screen, so that waits until those may change.
     let is_same_status = self.is_online() || self.status == newer.status;
@@ -198,6 +198,20 @@ impl HostState {
     }
     self.host = self.host.clone().with_approval(newer.host.approval().cloned());
     self.link = newer.link.clone();
+    true
+  }
+
+  /// Takes over the last look from a newer state of this host. What a host is does not stand still with the readings.
+  pub(crate) fn follow_look(&mut self, newer: &Self) -> bool {
+    let is_same = match (&self.look, &newer.look) {
+      (Some(shown), Some(newer)) => Arc::ptr_eq(shown, newer),
+      (shown, newer) => shown.is_none() && newer.is_none(),
+    };
+    if is_same && self.look_failure == newer.look_failure {
+      return false;
+    }
+    self.look.clone_from(&newer.look);
+    self.look_failure.clone_from(&newer.look_failure);
     true
   }
 

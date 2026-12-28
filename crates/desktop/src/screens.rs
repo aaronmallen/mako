@@ -1,6 +1,7 @@
 pub mod agent_update;
 pub mod approval;
 pub mod approval_notices;
+pub mod docs;
 pub mod help;
 pub mod host;
 pub mod key_notices;
