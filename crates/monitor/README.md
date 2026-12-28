@@ -16,11 +16,11 @@ prove those rules without one.
 - **The looks** at what a host is run once an hour while Mako watches it. Mako compares them itself for each host with
   no agent, once there is a docs folder.
 - **`Docs`** says how the docs folder does. A thread of its own writes there, so that a slow share holds nothing else
-  up. `mako-docs` has the rules.
+  up. `mako-docs` has the rules. `Monitor` also reads and saves the notes and the log there for the window.
 - **`Agent` and `AgentUpdate`** follow an agent through an update, also while it restarts.
-- **`Approval`** says how the approval of an agent stands: never given, approved, lost and why, or not heard yet on
-  this connection. The settings hold the approval, and each connection says whether it holds. `HostState::protected`
-  gives the way to use it only while the agent says so.
+- **`Approval`** says how the approval of an agent stands: never given, approved, lost and why, or not heard yet on this
+  connection. The settings hold the approval, and each connection says whether it holds. `HostState::protected` gives
+  the way to use it only while the agent says so.
 - **`Petition`** is a request for the approval of one host. It runs by itself, also while the window is hidden. When the
   agent says that somebody confirmed the code, Mako saves no approval until the user says that they compared the codes.
   A note in the settings meanwhile says that the host may list one.

@@ -48,6 +48,7 @@ section{padding:56px 0}
 <a class="brand" href="#top"><canvas class="orb" data-orb width="32" height="32" style="width:32px;height:32px" aria-hidden="true"></canvas>Mako</a>
 <nav aria-label="Sections">
 <a href="#features">Features</a>
+<a href="#docs">Docs</a>
 <a href="#pieces">App and agent</a>
 <a href="#download">Download</a>
 <a data-link="repo" href="https://aaronmallen.dev/aaron/mako">Source</a>
@@ -146,7 +147,7 @@ section{padding:56px 0}
 <h2>Two programs, two jobs</h2>
 <div class="two">
 <div class="panel card"><span class="kind">Install once</span><h3>Mako, the app</h3><p>The window with the graphs. Install it on the computer you sit at. It keeps the history, and it is where you add hosts and change settings.</p><ul><li>Has a window</li><li>One copy is enough</li><li>Comes as an installer for macOS, Windows and Linux</li></ul><a class="btn" href="#download">Download the app</a></div>
-<div class="panel card"><span class="kind">Install on each host</span><h3>mako-agent</h3><p>A small program with no window. Install it on each machine you want to watch, such as a server, a mini PC or a Pi. It sends stats to the app and keeps history while the app is closed.</p><ul><li>No window and no setup screen</li><li>One command installs it on Linux and macOS, with no root</li><li>For Linux, macOS and Windows</li></ul><a class="btn" href="#agent">Get the agent</a></div>
+<div class="panel card"><span class="kind">Install on each host</span><h3>mako-agent</h3><p>A small program with no window. Install it on each machine you want to watch, such as a server, a mini PC or a Pi. It sends stats to the app and keeps history and a change log while the app is closed.</p><ul><li>No window and no setup screen</li><li>One command installs it on Linux and macOS, with no root</li><li>For Linux, macOS and Windows</li></ul><a class="btn" href="#agent">Get the agent</a></div>
 </div>
 <div class="panel map" role="img" aria-label="Hosts with an agent, a TrueNAS server and an SSH host all report to the Mako app on your computer">
 <div class="stack"><div class="box"><b>server</b><span>runs mako-agent</span></div><div class="box"><b>mini PC</b><span>runs mako-agent</span></div></div>
@@ -211,6 +212,18 @@ section{padding:56px 0}
 .command code{flex:1 1 440px;min-width:0;display:flex;align-items:center;min-height:52px;padding:8px 14px;border:2px solid var(--line);background:var(--ground);color:var(--strong);font-family:var(--body);font-size:22px;overflow-wrap:anywhere}
 .command .btn{cursor:pointer;min-width:112px;justify-content:center}
 </style>
+<section id="docs" style="padding-top:0">
+<div class="wrap">
+<h2>Docs for every host</h2>
+<div class="grid3" style="grid-template-columns:repeat(auto-fit,minmax(min(440px,100%),1fr))">
+<div class="panel card"><h3>A page per host</h3><p>Each host's page shows its system, CPU, memory, disks and addresses beside your own notes. Mako fills in what it can read, and you write the rest.</p></div>
+<div class="panel card"><h3>A log of what changed</h3><p>Software installed, removed or updated, and containers and ports that come and go. Agents keep the log while Mako is closed. You can add entries of your own.</p></div>
+<div class="panel card"><h3>What runs where</h3><p>One screen lists the containers and open ports of every host, with search.</p></div>
+<div class="panel card"><h3>Plain files you keep</h3><p>Docs live in a folder of Markdown files that you pick. They need no Mako to read, and Mako never replaces text that you wrote.</p></div>
+</div>
+</div>
+</section>
+
 <section id="download" style="padding-top:0">
 <div class="wrap">
 <h2>Download</h2>
