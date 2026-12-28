@@ -1,11 +1,13 @@
 use std::{
+  cell::Cell,
   collections::{BTreeMap, HashMap, HashSet},
   rc::Rc,
 };
 
 use gpui_kit::{
-  AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-  ParentElement, Rgba, Role, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
+  AnyElement, App, AppContext, Bounds, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+  MouseMoveEvent, ParentElement, Pixels, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+  TestSupportExt, Window,
   component::input::{Input, InputState},
   div,
   prelude::FluentBuilder,
@@ -19,13 +21,14 @@ use mako_sources::Stop;
 use super::{
   Screen,
   agent_update::is_refused,
-  overview::{cell, row},
+  overview::{self, cell, row},
 };
 use crate::{
   app::Mako,
-  chart::{Frame, Line, chart},
+  chart::{Frame, Line, chart, spot},
   format,
   icon::{self, gem, icon},
+  tip::{Mark, Pointer, tip},
   widget::{arrows, bar, button, count, heading, meter, panel, panel_header, panel_title, segment, toggled},
 };
 
@@ -66,6 +69,8 @@ impl CpuGraph {
 
 /// How a host view looks. The maps go by host name, so that each host keeps its own.
 pub struct HostScreen {
+  /// Where the graph of each panel was drawn, in the order of `Panel`.
+  areas: [Rc<Cell<Bounds<Pixels>>>; 6],
   baselines: HashMap<String, Baseline>,
   cpu_graphs: HashMap<String, CpuGraph>,
   /// Whether tasks show CPU as a share of one core, and not of the whole host.
@@ -75,6 +80,8 @@ pub struct HostScreen {
   details: HashMap<String, String>,
   filter: Entity<InputState>,
   filtering: bool,
+  /// Where the pointer is, and on the graph of which panel.
+  hover: Option<(Panel, Pointer)>,
   interfaces: HashMap<String, String>,
   /// Whether tasks show memory as a share of all the host has.
   memory_as_share: bool,
@@ -92,6 +99,7 @@ impl HostScreen {
     let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name"));
     cx.observe(&filter, |_, _, cx| cx.notify()).detach();
     Self {
+      areas: Default::default(),
       baselines: HashMap::new(),
       cpu_graphs: HashMap::new(),
       cpu_of_core: false,
@@ -99,6 +107,7 @@ impl HostScreen {
       details: HashMap::new(),
       filter,
       filtering: false,
+      hover: None,
       interfaces: HashMap::new(),
       memory_as_share: false,
       name_focus: cx.focus_handle(),
@@ -115,6 +124,7 @@ impl HostScreen {
 
   /// Opens with these panels, or with all of them when none are remembered.
   pub fn reset(&mut self, panels: Option<Vec<Panel>>, window: &mut Window, cx: &mut App) {
+    self.hover = None;
     self.panels = panels.unwrap_or_else(|| Panel::ALL.to_vec());
     self.stop_filter(window, cx);
   }
@@ -132,6 +142,7 @@ impl HostScreen {
   fn toggle(&mut self, panel: Panel) {
     let is_open = |open: Panel| self.panels.contains(&open) != (open == panel);
     self.panels = Panel::ALL.into_iter().filter(|open| is_open(*open)).collect();
+    self.hover = None;
   }
 
   #[cfg(test)]
@@ -348,7 +359,7 @@ impl Mako {
     }
   }
 
-  fn cpu_panel(&self, host: &HostState, snapshot: &Snapshot, width: f32, cx: &Context<Self>) -> Div {
+  fn cpu_panel(&self, host: &HostState, snapshot: &Snapshot, width: f32, window: &Window, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let columns = ((width - 24.0) / 170.0).floor().clamp(1.0, 8.0) as u16;
     let load = match snapshot.load() {
@@ -371,12 +382,10 @@ impl Mako {
       }
     };
     let chart = match graph {
-      CpuGraph::Total => self.usage_chart(host, Metric::Cpu).into_any_element(),
+      CpuGraph::Total => self.usage_chart(host, Panel::Cpu, Metric::Cpu, window, cx),
       graph => {
         let values = host.samples().iter().map(|sample| (sample.at(), graph.value(sample)));
-        self
-          .live_chart(vec![self.live_line(values, 100.0, palette.gem(host.host().color()))])
-          .into_any_element()
+        self.live_chart(Panel::Cpu, vec![self.usage(host, "CPU", values)], window, cx)
       }
     };
     let caption = match graph {
@@ -461,7 +470,7 @@ impl Mako {
           .gap(px(16.0))
           .px(px(20.0))
           .py(px(16.0))
-          .child(chart)
+          .child(chart.test_support())
           .child(div().text_color(palette.muted).child(if cores.is_empty() {
             "This host does not report each core over SSH.".to_owned()
           } else {
@@ -559,7 +568,7 @@ impl Mako {
       )
   }
 
-  fn gpu_panel(&self, host: &HostState, snapshot: &Snapshot) -> Div {
+  fn gpu_panel(&self, host: &HostState, snapshot: &Snapshot, window: &Window, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let busiest = snapshot.busiest_gpu();
     let header = panel_header(palette)
@@ -614,7 +623,11 @@ impl Mako {
         .gap(px(16.0))
         .px(px(20.0))
         .py(px(16.0))
-        .child(self.usage_chart(host, Metric::Gpu))
+        .child(
+          self
+            .usage_chart(host, Panel::Gpu, Metric::Gpu, window, cx)
+            .test_support(),
+        )
         .children(cards),
     )
   }
@@ -629,23 +642,60 @@ impl Mako {
       .or(interfaces.first())
   }
 
-  fn live_chart(&self, lines: Vec<Line>) -> impl IntoElement + use<> {
+  /// The graph of a panel over the last two minutes, with the values at the pointer while that is over it.
+  fn live_chart(&self, panel: Panel, lines: Vec<Series>, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
+    let palette = &self.palette;
+    let area = self.host_screen.areas[panel as usize].clone();
+    let drawn = area.get();
     let frame = Frame {
-      grid: self.palette.grid,
+      grid: palette.grid,
       height: CHART_HEIGHT,
       rows: 2,
       steps: CHART_STEPS,
       style: self.settings.graph_style(),
     };
-    chart(lines, frame, Rc::default())
-  }
-
-  fn live_line(&self, values: impl Iterator<Item = (i64, Option<f64>)>, top: f64, color: Rgba) -> Line {
     let span = (self.captured_at - LIVE_WINDOW_MS, self.captured_at);
-    Line::new(values, span, top, LIVE_GAP, color)
+    let pointer = self.host_screen.hover.filter(|(over, _)| *over == panel);
+    let values = pointer.map(|(_, pointer)| {
+      let back = (LIVE_WINDOW_MS as f64 * f64::from(1.0 - pointer.x)) as i64;
+      let marks = lines.iter().filter_map(|line| line.mark(self.captured_at - back, span));
+      let time = Some(format::ago(back));
+      tip(
+        pointer,
+        time,
+        marks.collect(),
+        frame,
+        drawn,
+        window.viewport_size(),
+        palette,
+      )
+    });
+    let lines = lines.into_iter().map(|series| {
+      let line = Line::new(series.values.into_iter(), span, series.top, LIVE_GAP, series.color);
+      if series.dashed { line.dashed() } else { line }
+    });
+    div()
+      .id(SharedString::from(format!("chart-{panel:?}")))
+      .cursor_crosshair()
+      .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
+        if !is_over && this.host_screen.hover.is_some_and(|(over, _)| over == panel) {
+          this.host_screen.hover = None;
+          cx.notify();
+        }
+      }))
+      .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+        let area = this.host_screen.areas[panel as usize].get();
+        if let Some(pointer) = Pointer::over(area, event.position) {
+          this.host_screen.hover = Some((panel, pointer));
+          cx.notify();
+        }
+      }))
+      .relative()
+      .child(chart(lines.collect(), frame, area))
+      .children(values)
   }
 
-  fn memory_panel(&self, host: &HostState, snapshot: &Snapshot) -> Div {
+  fn memory_panel(&self, host: &HostState, snapshot: &Snapshot, window: &Window, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let memory = snapshot.memory();
     let total = memory.total();
@@ -673,7 +723,11 @@ impl Mako {
           .gap(px(16.0))
           .px(px(20.0))
           .py(px(16.0))
-          .child(self.usage_chart(host, Metric::Memory))
+          .child(
+            self
+              .usage_chart(host, Panel::Memory, Metric::Memory, window, cx)
+              .test_support(),
+          )
           .child(
             div()
               .flex()
@@ -688,7 +742,7 @@ impl Mako {
       )
   }
 
-  fn network_panel(&self, host: &HostState, snapshot: &Snapshot, cx: &Context<Self>) -> Div {
+  fn network_panel(&self, host: &HostState, snapshot: &Snapshot, window: &Window, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let interfaces = snapshot.interfaces();
     let header =
@@ -744,9 +798,18 @@ impl Mako {
     } else {
       format!("Top of graph: {} ({scale})", self.traffic(down_top))
     };
+    let line = |name, color, top, pick: fn(&Interface) -> f64| Series {
+      color,
+      dashed: false,
+      name,
+      text: Box::new(move |rate| format::traffic(rate, units)),
+      top,
+      values: rates(pick).collect(),
+    };
+    let color = palette.gem(host.host().color());
     let lines = vec![
-      self.live_line(rates(Interface::download), down_top, palette.gem(host.host().color())),
-      self.live_line(rates(Interface::upload), up_top, palette.muted).dashed(),
+      line("Down", color, down_top, Interface::download),
+      line("Up", palette.muted, up_top, Interface::upload).dashed(),
     ];
     let name = host.host().name().clone();
     let (mut down, mut up) = host.totals().get(interface.name()).copied().unwrap_or_default();
@@ -815,7 +878,7 @@ impl Mako {
               .child(rate("↓ down", interface.download()))
               .child(rate("↑ up", interface.upload())),
           )
-          .child(self.live_chart(lines))
+          .child(self.live_chart(Panel::Network, lines, window, cx).test_support())
           .child(
             div()
               .flex()
@@ -903,11 +966,11 @@ impl Mako {
     let mut has_room = false;
     for open in self.settings.arranged(&self.host_screen.panels) {
       let panel = match open {
-        Panel::Cpu => self.cpu_panel(host, snapshot, width, cx),
-        Panel::Gpu => self.gpu_panel(host, snapshot),
-        Panel::Memory => self.memory_panel(host, snapshot),
-        Panel::Network => self.network_panel(host, snapshot, cx),
-        Panel::Storage => self.storage_panel(host, snapshot),
+        Panel::Cpu => self.cpu_panel(host, snapshot, width, window, cx),
+        Panel::Gpu => self.gpu_panel(host, snapshot, window, cx),
+        Panel::Memory => self.memory_panel(host, snapshot, window, cx),
+        Panel::Network => self.network_panel(host, snapshot, window, cx),
+        Panel::Storage => self.storage_panel(host, snapshot, window, cx),
         Panel::Tasks => {
           rows.push(vec![self.task_panel(host, snapshot, cx).w_full().into_any_element()]);
           has_room = false;
@@ -963,7 +1026,7 @@ impl Mako {
     self.host_screen.interfaces.insert(name.clone(), next);
   }
 
-  fn storage_panel(&self, host: &HostState, snapshot: &Snapshot) -> Div {
+  fn storage_panel(&self, host: &HostState, snapshot: &Snapshot, window: &Window, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let rates = snapshot.disk_read().zip(snapshot.disk_write()).map(|(read, write)| {
       let highest = host
@@ -976,11 +1039,21 @@ impl Mako {
         DiskScale::Auto => (format::ceiling(highest, 1e6), "auto"),
         DiskScale::Fixed => (DISK_TOP, "fixed"),
       };
-      let reads = host.samples().iter().map(|sample| (sample.at(), sample.disk_read()));
-      let writes = host.samples().iter().map(|sample| (sample.at(), sample.disk_write()));
+      let line = |name, color, pick: fn(&Sample) -> Option<f64>| Series {
+        color,
+        dashed: false,
+        name,
+        text: Box::new(format::rate),
+        top,
+        values: host
+          .samples()
+          .iter()
+          .map(|sample| (sample.at(), pick(sample)))
+          .collect(),
+      };
       let lines = vec![
-        self.live_line(reads, top, palette.gem(host.host().color())),
-        self.live_line(writes, top, palette.muted).dashed(),
+        line("Read", palette.gem(host.host().color()), Sample::disk_read),
+        line("Write", palette.muted, Sample::disk_write).dashed(),
       ];
       let rate = |label: &'static str, bytes: f64| {
         div()
@@ -1008,7 +1081,7 @@ impl Mako {
             .child(rate("read", read))
             .child(rate("write", write)),
         )
-        .child(self.live_chart(lines))
+        .child(self.live_chart(Panel::Storage, lines, window, cx).test_support())
         .child(div().text_color(palette.muted).child(format!(
           "Solid is read, dashed is write. Top of graph: {} ({scale})",
           format::rate(top)
@@ -1407,13 +1480,64 @@ impl Mako {
     format::traffic(bytes, self.settings.network_units())
   }
 
-  fn usage_chart(&self, host: &HostState, metric: Metric) -> impl IntoElement + use<> {
+  /// A share of the whole over time, as the only line of its graph.
+  fn usage(&self, host: &HostState, name: &'static str, values: impl Iterator<Item = (i64, Option<f64>)>) -> Series {
+    Series {
+      color: self.palette.gem(host.host().color()),
+      dashed: false,
+      name,
+      text: Box::new(format::percent),
+      top: 100.0,
+      values: values.collect(),
+    }
+  }
+
+  fn usage_chart(
+    &self,
+    host: &HostState,
+    panel: Panel,
+    metric: Metric,
+    window: &Window,
+    cx: &Context<Self>,
+  ) -> Stateful<Div> {
     let values = host.live().iter().map(|reading| (reading.at(), reading.value(metric)));
-    self.live_chart(vec![self.live_line(
-      values,
-      100.0,
-      self.palette.gem(host.host().color()),
-    )])
+    self.live_chart(
+      panel,
+      vec![self.usage(host, overview::name(metric), values)],
+      window,
+      cx,
+    )
+  }
+}
+
+/// One line of a live graph, and how to write its values.
+struct Series {
+  color: Rgba,
+  dashed: bool,
+  name: &'static str,
+  text: Box<dyn Fn(f64) -> String>,
+  top: f64,
+  values: Vec<(i64, Option<f64>)>,
+}
+
+impl Series {
+  fn dashed(mut self) -> Self {
+    self.dashed = true;
+    self
+  }
+
+  /// The value nearest to a moment, unless the line has a gap there or that reading has no value.
+  fn mark(&self, at: i64, span: (i64, i64)) -> Option<Mark> {
+    let (read, value) = self.values.iter().min_by_key(|(read, _)| (read - at).abs())?;
+    let value = value.filter(|_| (read - at).abs() <= LIVE_GAP)?;
+    let (x, y) = spot(*read, value, span, self.top);
+    Some(Mark {
+      color: self.color,
+      name: self.name.into(),
+      spot: (x.clamp(0.0, 1.0), y),
+      text: (self.text)(value),
+      value,
+    })
   }
 }
 
@@ -1456,5 +1580,51 @@ fn storage_title(snapshot: Option<&Snapshot>) -> &'static str {
   match snapshot.map(Snapshot::tasks) {
     Some(Tasks::Apps(_)) => "Pools",
     _ => "Disks",
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod series {
+    use super::*;
+
+    mod mark {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      fn series(top: f64, values: Vec<(i64, Option<f64>)>) -> Series {
+        Series {
+          color: gpui_kit::rgb(0),
+          dashed: false,
+          name: "Down",
+          text: Box::new(format::rate),
+          top,
+          values,
+        }
+      }
+
+      #[test]
+      fn it_places_each_line_on_its_own_scale() {
+        let down = series(100e6, vec![(50, Some(20e6))]);
+        let up = series(1e6, vec![(50, Some(5e5))]);
+        let marks = [down, up].map(|line| line.mark(50, (0, 100)).unwrap());
+        assert_eq!(marks.each_ref().map(|mark| mark.spot), [(0.5, 0.2), (0.5, 0.5)]);
+        assert_eq!(
+          marks.each_ref().map(|mark| mark.text.as_str()),
+          ["20.0 MB/s", "500 KB/s"]
+        );
+      }
+
+      #[test]
+      fn it_takes_no_value_from_another_moment() {
+        let line = series(100.0, vec![(0, Some(1.0)), (1000, None), (2000, Some(3.0))]);
+        assert!(line.mark(1100, (0, 2000)).is_none());
+        assert_eq!(line.mark(1600, (0, 2000)).unwrap().value, 3.0);
+        assert!(line.mark(2001 + LIVE_GAP, (0, 2000)).is_none());
+      }
+    }
   }
 }

@@ -152,3 +152,48 @@ fn it_shows_the_values_at_the_pointer_in_a_box() {
   stage.pointer(gpui_kit::point(px(2.0), px(2.0)), false, false);
   assert_eq!(stage.tip(), "");
 }
+
+#[test]
+fn it_shows_the_values_at_the_pointer_on_the_page_of_a_host() {
+  let page = |width, mode| {
+    let mut stage = Stage::with_size(width, 2600.0, hosts());
+    stage.set_clock();
+    stage.turn_theme(mode);
+    stage.open(Screen::Host("workstation".into()));
+    stage
+  };
+  let mut stage = page(1200.0, Mode::Dark);
+  for (chart, words) in [
+    ("chart-Cpu", "60s ago: CPU 6"),
+    ("chart-Gpu", "60s ago: GPU 57%, nearest"),
+    ("chart-Memory", "60s ago: Memory 59%, nearest"),
+    ("chart-Storage", "60s ago: Read 34.0 MB/s, nearest; Write 13.0 MB/s"),
+    ("chart-Network", "60s ago: Down "),
+  ] {
+    stage.point_at(chart, 0.5, 0.05);
+    let tip = stage.tip();
+    assert!(tip.starts_with(words), "{chart}: {tip}");
+    stage.save(&format!("tip-{chart}"));
+  }
+  stage.press(&["o"]);
+  stage.click("Network rates in: Bits");
+  stage.click("Graph style: 16-bit");
+  stage.open(Screen::Host("workstation".into()));
+  assert_eq!(stage.tip(), "");
+  stage.point_at("chart-Network", 0.5, 0.95);
+  let tip = stage.tip();
+  assert!(tip.contains("Mbit/s") && tip.find("Down") < tip.find("Up"), "{tip}");
+  stage.save("tip-network-16-bit");
+  stage.press(&["5"]);
+  assert_eq!(stage.tip(), "");
+  stage.click(gpui_kit::ElementId::from(("core", 3_usize)));
+  stage.point_at("chart-Cpu", 0.25, 0.5);
+  assert_eq!(stage.tip(), "90s ago: CPU 18%, nearest");
+  stage.open(Screen::Host("media-box".into()));
+  assert_eq!(stage.tip(), "");
+  let mut narrow = page(560.0, Mode::Light);
+  narrow.point_at("chart-Storage", 0.7, 0.5);
+  narrow.save("tip-host-narrow");
+  let tip = narrow.find("graph-tip".into()).unwrap().bounds();
+  assert!(tip.left() > px(0.0) && tip.right() < px(560.0), "{tip:?}");
+}
