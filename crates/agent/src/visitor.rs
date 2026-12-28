@@ -90,6 +90,19 @@ impl Visitor {
         let given_up = tokio::task::spawn_blocking(move || approvals.give_up(id, &admitted.key)).await;
         given_up.map_or(Outcome::Refused(Refused::Other), Outcome::GaveUp)
       }
+      // This agent has no job of watcher yet, so it answers as one that does not know the request.
+      Protected::AskChange {
+        ..
+      }
+      | Protected::Change {
+        ..
+      }
+      | Protected::Test {
+        ..
+      }
+      | Protected::Watcher {
+        ..
+      } => Outcome::Refused(Refused::UnknownRequest),
       #[cfg(test)]
       Protected::Unknown if ticket == tests::HARMLESS => Outcome::Done,
       Protected::Unknown => Outcome::Refused(Refused::UnknownRequest),
