@@ -22,6 +22,8 @@ make each agent twice as large.
 - **`destination`** sends a `Message` to a service, and says in an `Outcome` what to do next. Each service has a module.
 - **`edit`** changes one part of the setup, or says why not: a wrong field, or another Mako that was first. A saved
   secret stays, but never goes to a new place.
+- **`Hosts`** reads each host of the setup in a task of its own, and gives a `Report` for each thing that an alert
+  needs. A host that stops starts again after a while.
 - **`message`** holds the facts that a destination may get about an alert, each text cleaned and cut. An **`Outcome`**
   says what came of sending them, without a word from the service.
 - **`newest`** learns once a day which release of the agent is the newest, while a rule needs that. It downloads and

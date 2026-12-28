@@ -1,0 +1,402 @@
+use std::{collections::HashMap, future::Future, time::Duration};
+
+use mako_model::{Cause, HostSource, Item, ItemId, Target, UpdateState, WatchedHost};
+use mako_sources::{Event, Source};
+use tokio::{
+  sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
+  task::{AbortHandle, JoinSet},
+  time::sleep,
+};
+use zeroize::Zeroizing;
+
+use crate::alerts::Report;
+
+/// How long to wait before a host starts again that stopped until somebody helps, such as after a refused login. The
+/// help can come at the host, where the watcher does not see it.
+const PATIENCE: Duration = Duration::from_secs(300);
+/// How long to wait before a host starts again whose code failed.
+const REST: Duration = Duration::from_secs(10);
+
+/// Reads the hosts of a setup, each in a task of its own, so that none holds up another.
+pub struct Hosts {
+  events: UnboundedReceiver<Heard>,
+  /// Goes up with each start. What comes with the number of an older start counts for nothing.
+  number: u64,
+  running: HashMap<ItemId, Running>,
+  sender: UnboundedSender<Heard>,
+  /// The `ssh` program, which only tests change.
+  #[cfg(test)]
+  ssh: Option<std::path::PathBuf>,
+}
+
+impl Hosts {
+  /// Waits for what the next host says. It is safe to drop this and call it again.
+  pub async fn next(&mut self) -> (ItemId, Report) {
+    loop {
+      // This never ends, since `self` holds a sender.
+      let Some(heard) = self.events.recv().await else {
+        continue;
+      };
+      let is_current = self
+        .running
+        .get(&heard.host)
+        .is_some_and(|running| running.number == heard.number);
+      if let Some(report) = heard.report.filter(|_| is_current) {
+        return (heard.host, report);
+      }
+    }
+  }
+
+  /// Reads these hosts from now on. One that is gone stops at once, and one that is read in another way starts again. A
+  /// new name changes nothing. It has to run inside a runtime.
+  pub fn set(&mut self, hosts: &[Item<WatchedHost>]) {
+    self.running.retain(|id, running| {
+      hosts
+        .iter()
+        .any(|host| host.id() == *id && running.is_for(host.value()))
+    });
+    for host in hosts {
+      if self.running.contains_key(&host.id()) {
+        continue;
+      }
+      self.number += 1;
+      let (id, number, sender) = (host.id(), self.number, self.sender.clone());
+      let tell = move |event| {
+        let _ = sender.send(Heard {
+          host: id,
+          number,
+          report: report(event),
+        });
+      };
+      let value = host.value().clone();
+      #[cfg(test)]
+      let ssh = self.ssh.clone();
+      let run = move |events| {
+        let source = source(id, &value);
+        #[cfg(test)]
+        let source = match &ssh {
+          Some(ssh) => source.with_ssh(ssh.clone()),
+          None => source,
+        };
+        source.run(events)
+      };
+      let running = Running {
+        number,
+        task: tokio::spawn(keep(id, run, tell)).abort_handle(),
+        value: host.value().clone(),
+      };
+      self.running.insert(id, running);
+    }
+  }
+}
+
+impl Default for Hosts {
+  fn default() -> Self {
+    let (sender, events) = mpsc::unbounded_channel();
+    Self {
+      events,
+      number: 0,
+      running: HashMap::new(),
+      sender,
+      #[cfg(test)]
+      ssh: None,
+    }
+  }
+}
+
+/// What a host said, with the start that it belongs to.
+struct Heard {
+  host: ItemId,
+  number: u64,
+  /// Nothing for an event that no alert needs.
+  report: Option<Report>,
+}
+
+/// A host that is read now. It stops when this is dropped.
+struct Running {
+  number: u64,
+  task: AbortHandle,
+  value: WatchedHost,
+}
+
+impl Running {
+  /// Whether it reads this host in the same way.
+  fn is_for(&self, host: &WatchedHost) -> bool {
+    self.value.address() == host.address() && self.value.source() == host.source()
+  }
+}
+
+impl Drop for Running {
+  fn drop(&mut self) {
+    self.task.abort();
+  }
+}
+
+/// Reads one host for as long as it is wanted, and starts again when that ends in any way.
+async fn keep<F>(id: ItemId, run: impl Fn(UnboundedSender<Event>) -> F, tell: impl Fn(Event))
+where
+  F: Future<Output = ()> + Send + 'static,
+{
+  loop {
+    let (sender, mut events) = mpsc::unbounded_channel();
+    // The set stops its task when this function is dropped.
+    let mut tasks = JoinSet::new();
+    tasks.spawn(run(sender));
+    while let Some(event) = events.recv().await {
+      tell(event);
+    }
+    if tasks.join_next().await.is_some_and(|result| result.is_err()) {
+      log::error!("{id}: the code that reads this host failed, and starts again");
+      tell(Event::Disconnected {
+        cause: Cause::CannotRead,
+        reason: String::new(),
+        stop: None,
+      });
+      sleep(REST).await;
+    } else {
+      sleep(PATIENCE).await;
+    }
+  }
+}
+
+/// What an event means for alerts. The text of an error ends here.
+fn report(event: Event) -> Option<Report> {
+  if let Some(cause) = event.cause() {
+    return Some(Report::Lost(cause));
+  }
+  match event {
+    Event::Agent {
+      orders,
+      version,
+      ..
+    } => Some(Report::Agent {
+      orders,
+      version,
+    }),
+    Event::Snapshot(snapshot) => Some(Report::Reading(snapshot)),
+    Event::Update(update) => Some(Report::Installing(update.state == UpdateState::Installing)),
+    _ => None,
+  }
+}
+
+/// The log of a source names the host as its target does. So the target gets the ID.
+fn source(id: ItemId, host: &WatchedHost) -> Source {
+  let target = host.target();
+  let target =
+    Target::new(&id.to_string(), target.address(), target.source()).with_key_owner(target.key_owner().clone());
+  let source = Source::for_watcher(target);
+  match host.source() {
+    HostSource::TrueNas {
+      certificate,
+      key,
+      ..
+    } => source
+      .with_certificate(Some(certificate.clone()))
+      .with_token(key.as_ref().map(|key| Zeroizing::new(key.expose().to_owned()))),
+    HostSource::Agent | HostSource::Ssh => source,
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use mako_model::UpdateOrders;
+  use tokio::time::timeout;
+
+  use super::*;
+
+  fn id(number: u8) -> ItemId {
+    format!("{number:016x}").try_into().unwrap()
+  }
+
+  /// Waits for the next report, but not forever.
+  async fn next(hosts: &mut Hosts) -> (ItemId, Report) {
+    timeout(Duration::from_secs(20), hosts.next()).await.unwrap()
+  }
+
+  mod hosts {
+    use mako_sources::agent_stand_in::StandIn as Agent;
+
+    use super::*;
+
+    fn agent(name: &str, address: &str) -> WatchedHost {
+      WatchedHost::new(name, address, HostSource::Agent)
+    }
+
+    fn item(number: u8, host: WatchedHost) -> Item<WatchedHost> {
+      Item::new(id(number), host)
+    }
+
+    /// Waits for a reading of this host.
+    async fn read(hosts: &mut Hosts, number: u8) {
+      loop {
+        if let (host, Report::Reading(_)) = next(hosts).await
+          && host == id(number)
+        {
+          return;
+        }
+      }
+    }
+
+    mod next {
+      #[cfg(unix)]
+      use std::collections::HashSet;
+
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[tokio::test]
+      async fn it_drops_what_an_old_connection_still_says() {
+        let mut hosts = Hosts::default();
+        // Nothing answers at these addresses.
+        hosts.set(&[item(1, agent("nas", "127.0.0.1:1"))]);
+        let old = hosts.running[&id(1)].number;
+        hosts.set(&[
+          item(1, agent("nas", "127.0.0.1:2")),
+          item(2, agent("pi", "127.0.0.1:3")),
+        ]);
+        for host in [id(1), id(3)] {
+          for event in [
+            Event::Snapshot(Box::default()),
+            Event::Disconnected {
+              cause: Cause::KeyRefused,
+              reason: String::new(),
+              stop: None,
+            },
+            Event::CertificateChanged {
+              known: String::new(),
+              presented: String::new(),
+            },
+          ] {
+            let late = Heard {
+              host,
+              number: old,
+              report: report(event),
+            };
+            assert!(late.report.is_some());
+            hosts.sender.send(late).unwrap();
+          }
+        }
+        // The new connections fail, and nothing else comes.
+        for _ in 0..2 {
+          assert!(matches!(next(&mut hosts).await, (_, Report::Lost(Cause::NoAnswer))));
+        }
+      }
+
+      #[cfg(unix)]
+      #[tokio::test]
+      async fn it_reads_an_agent_a_truenas_host_and_one_over_ssh_beside_one_that_hangs() {
+        use mako_model::Secret;
+        use mako_sources::{ssh_stand_in::StandIn as Ssh, stand_in};
+
+        let agent_host = Agent::start("26.12.2", Some(UpdateOrders::Accepted)).await;
+        let nas = stand_in::StandIn::start(stand_in::NEWEST).await;
+        let folder = tempfile::tempdir().unwrap();
+        // It asks nobody for a password.
+        let ssh = Ssh::new(folder.path());
+        // It takes connections and never says a word.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let certificate = nas.script().certificate.as_ref().unwrap().fingerprint();
+        let source = HostSource::TrueNas {
+          certificate,
+          key: Some(Secret::new(stand_in::KEY)),
+          key_owner: stand_in::OWNER.into(),
+        };
+        let mut hosts = Hosts {
+          ssh: Some(ssh.path()),
+          ..Hosts::default()
+        };
+        hosts.set(&[
+          item(1, agent("silent", &silent.local_addr().unwrap().to_string())),
+          item(2, agent("agent", &agent_host.address)),
+          item(3, WatchedHost::new("nas", &nas.address, source)),
+          item(4, WatchedHost::new("pi", "sam@pi.lan", HostSource::Ssh)),
+        ]);
+        let mut seen = HashSet::new();
+        while seen.len() < 3 {
+          match next(&mut hosts).await {
+            (host, Report::Reading(_)) => drop(seen.insert(host)),
+            (host, report) => assert!(
+              matches!(report, Report::Agent { .. } | Report::Installing(false)),
+              "{host}"
+            ),
+          }
+        }
+        assert_eq!(seen, HashSet::from([id(2), id(3), id(4)]));
+      }
+    }
+
+    mod set {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[tokio::test]
+      async fn it_connects_again_only_for_what_changes_the_way_to_a_host() {
+        let first = Agent::start("26.12.2", Some(UpdateOrders::Accepted)).await;
+        let second = Agent::start("26.12.2", Some(UpdateOrders::Accepted)).await;
+        let connections = |agent: &Agent| agent.script().histories.len();
+        let mut hosts = Hosts::default();
+        hosts.set(&[item(1, agent("nas", &first.address))]);
+        read(&mut hosts, 1).await;
+        hosts.set(&[item(1, agent("other", &first.address))]);
+        assert_eq!((hosts.number, connections(&first)), (1, 1));
+        hosts.set(&[item(1, agent("other", &second.address))]);
+        read(&mut hosts, 1).await;
+        assert_eq!((connections(&first), connections(&second)), (1, 1));
+        hosts.set(&[item(2, agent("late", &first.address))]);
+        read(&mut hosts, 2).await;
+        assert!(!hosts.running.contains_key(&id(1)));
+        let way = |owner: &str, certificate: &str, key: &str| {
+          let source = HostSource::TrueNas {
+            certificate: certificate.into(),
+            key: Some(mako_model::Secret::new(key)),
+            key_owner: owner.into(),
+          };
+          item(3, WatchedHost::new("nas", "127.0.0.1:1", source))
+        };
+        let before = hosts.number;
+        for (host, starts) in [
+          (way("sam", "00", "0"), 1),
+          (way("sam", "00", "0"), 1),
+          (way("root", "00", "0"), 2),
+          (way("root", "01", "0"), 3),
+          (way("root", "01", "1"), 4),
+          (item(3, WatchedHost::new("nas", "127.0.0.1:1", HostSource::Ssh)), 5),
+        ] {
+          hosts.set(&[host]);
+          assert_eq!(hosts.number - before, starts);
+        }
+      }
+    }
+  }
+
+  mod keep {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn it_starts_again_after_a_failure_and_after_a_stop() {
+      let starts = AtomicUsize::new(0);
+      let run = |events: UnboundedSender<Event>| {
+        let start = starts.fetch_add(1, Ordering::Relaxed);
+        async move {
+          assert!(start > 0, "nobody planned this");
+          events.send(Event::Snapshot(Box::default())).unwrap();
+        }
+      };
+      let told = std::cell::RefCell::new(Vec::new());
+      let tell = |event| {
+        told.borrow_mut().push(match report(event).unwrap() {
+          Report::Lost(cause) => format!("{cause:?}"),
+          _ => "reading".into(),
+        });
+      };
+      let _ = timeout(REST + PATIENCE + Duration::from_secs(1), keep(id(1), run, tell)).await;
+      assert_eq!(*told.borrow(), ["CannotRead", "reading", "reading"]);
+    }
+  }
+}

@@ -1,5 +1,6 @@
 mod sight;
 mod track;
+mod watched;
 
 use std::{
   collections::{BTreeMap, HashMap},
@@ -7,17 +8,12 @@ use std::{
 };
 
 use mako_model::{
-  Alert, AlertId, Cause, Condition, DownReason, HostSource, Item, ItemId, Rule, RuleHosts, Setup, Snapshot, Trouble,
+  Alert, AlertId, Cause, Condition, HostHealth, HostSource, Item, ItemId, Rule, RuleHosts, Setup, Snapshot, Trouble,
   UpdateOrders, WatchedHost,
 };
-use sight::{Agent, Facts, Side, Sight, Subject};
+use sight::{Facts, Side, Sight, Subject};
 use track::{GAP, Track};
-
-/// How long an agent may be gone while it restarts after an update.
-///
-/// `RESTART_PATIENCE` in `mako-monitor` is the same time. The rule here differs from the one there, since it counts
-/// readings and shows nothing, and an agent cannot use that crate.
-const RESTART: Duration = Duration::from_secs(120);
+use watched::Watched;
 
 /// Decides which alerts start and end. It takes in the setup, what each host reports and the time. It sends nothing,
 /// reads no file and never asks for the time itself.
@@ -34,6 +30,12 @@ pub struct Alerts {
 }
 
 impl Alerts {
+  /// How each host of the setup is.
+  pub fn health(&self, now: Now) -> impl Iterator<Item = (ItemId, HostHealth)> {
+    let hosts = self.setup.hosts.iter();
+    hosts.filter_map(move |host| Some((host.id(), self.hosts.get(&host.id())?.health(now))))
+  }
+
   /// Whether a rule about updates covers an agent, so that somebody has to look for the newest release.
   pub fn needs_newest(&self) -> bool {
     let is_agent = |host: &&Item<WatchedHost>| *host.value().source() == HostSource::Agent;
@@ -98,7 +100,7 @@ impl Alerts {
       let mut watched = watched.unwrap_or_else(|| Watched::new(now));
       if before.is_some_and(|before| before.source() != host.value().source()) {
         // The login may work now.
-        watched.cause = None;
+        watched.start_again();
       }
       hosts.insert(host.id(), watched);
     }
@@ -389,74 +391,6 @@ impl RuleTrack {
       }
       true
     });
-  }
-}
-
-/// What is known about a host, whatever the rules say.
-struct Watched {
-  agent: Option<Agent>,
-  /// Why it is lost, until the next reading.
-  cause: Option<Cause>,
-  /// The time of the last reading, or when the watcher began to watch it.
-  heard: Duration,
-  is_installing: bool,
-  /// When its agent went away to restart after an update, until the next reading.
-  left: Option<Duration>,
-}
-
-impl Watched {
-  const fn new(now: Now) -> Self {
-    Self {
-      agent: None,
-      cause: None,
-      heard: now.steady,
-      is_installing: false,
-      left: None,
-    }
-  }
-
-  /// Why the host counts as down for a rule that waits so many minutes and covers it since then, or nothing while it
-  /// does not.
-  fn down(&self, now: Now, covered: Duration, minutes: u32) -> Option<DownReason> {
-    if let Some(cause) = self.cause.filter(|cause| cause.needs_user()) {
-      return Some(cause.into());
-    }
-    if self.left.is_some_and(|left| now.steady.saturating_sub(left) < RESTART) {
-      return None;
-    }
-    let silent = now.steady.saturating_sub(self.left.unwrap_or(self.heard).max(covered));
-    (silent >= minutes_long(minutes)).then(|| self.cause.unwrap_or(Cause::NoAnswer).into())
-  }
-
-  fn forget_time(&mut self, now: Now) {
-    self.heard = now.steady;
-    self.left = self.left.map(|_| now.steady);
-  }
-
-  fn take(&mut self, now: Now, report: &Report) {
-    match report {
-      Report::Agent {
-        orders,
-        version,
-      } => {
-        self.agent = Some(Agent {
-          orders: *orders,
-          version: version.clone(),
-        });
-      }
-      Report::Installing(is_installing) => self.is_installing = *is_installing,
-      Report::Lost(cause) => {
-        self.cause = Some(*cause);
-        if std::mem::take(&mut self.is_installing) {
-          self.left = Some(now.steady);
-        }
-      }
-      Report::Reading(_) => {
-        self.cause = None;
-        self.heard = now.steady;
-        self.left = None;
-      }
-    }
   }
 }
 
@@ -815,6 +749,56 @@ mod tests {
       assert_eq!(lab.pass(3600), NONE);
       assert_eq!(stay(&mut lab, 300, &[("/", 10)]), NONE);
       assert_eq!(stay(&mut lab, 10, &[("/", 10)]), ["end / over 90: 10"]);
+    }
+  }
+
+  mod health {
+    use mako_model::Contact;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn health(lab: &Lab) -> HostHealth {
+      lab.alerts.health(lab.now).next().unwrap().1
+    }
+
+    fn told(lab: &Lab) -> (Contact, Option<i64>) {
+      let health = health(lab);
+      (health.contact, health.lost_since)
+    }
+
+    #[test]
+    fn it_gives_a_restart_two_minutes() {
+      let mut lab = Lab::new();
+      lab.read(Snapshot::default());
+      let read = lab.now.wall;
+      lab.report(Report::Installing(true));
+      lab.pass(5);
+      let left = Some(lab.now.wall);
+      lab.lose(Cause::NoAnswer);
+      assert_eq!(told(&lab), (Contact::Restarting, left));
+      lab.pass(119);
+      lab.lose(Cause::NoAnswer);
+      assert_eq!(told(&lab), (Contact::Restarting, left));
+      lab.pass(1);
+      assert_eq!(told(&lab), (Contact::NoAnswer, left));
+      assert_eq!(health(&lab).last_reading, Some(read));
+      lab.read(Snapshot::default());
+      assert_eq!(told(&lab), (Contact::Connected, None));
+    }
+
+    #[test]
+    fn it_waits_for_the_first_contact_also_after_a_change() {
+      let mut lab = Lab::new();
+      assert_eq!(health(&lab), HostHealth::default());
+      lab.lose(Cause::KeyRefused);
+      assert_eq!(told(&lab), (Contact::KeyRefused, Some(lab.now.wall)));
+      lab.setup.hosts[0] = Item::new(id(1), WatchedHost::new("other", "192.0.2.1", HostSource::Agent));
+      lab.apply();
+      assert_eq!(health(&lab).contact, Contact::KeyRefused);
+      lab.setup.hosts[0] = Item::new(id(1), WatchedHost::new("other", "192.0.2.2", HostSource::Agent));
+      lab.apply();
+      assert_eq!(health(&lab), HostHealth::default());
     }
   }
 

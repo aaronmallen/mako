@@ -9,6 +9,7 @@ those types live in one place. This crate depends on no other Mako crate, so eac
 
 ## What it holds
 
+- **`HostHealth`** is how a host is, as the watcher sees it.
 - **`Edit`** is one change to one part of a `Setup`, and **`EditRefusal`** says why the watcher did not do it.
 - **`Setup`** is all that the watcher keeps about what to do: hosts, rules, destinations and the outside address, which
   the watcher calls to say that it is alive. **`ShownSetup`** is what a Mako gets to see of it, and has no place for a

@@ -4714,6 +4714,7 @@ dependencies = [
  "log",
  "mako-files",
  "mako-model",
+ "mako-sources",
  "mako-stand-in",
  "mako-updater",
  "pretty_assertions",
@@ -4727,6 +4728,7 @@ dependencies = [
  "tokio",
  "unicode-segmentation",
  "url",
+ "zeroize",
 ]
 
 [[package]]
