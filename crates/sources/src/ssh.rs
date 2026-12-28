@@ -1,19 +1,118 @@
 use std::{path::Path, process::Stdio, time::Duration};
 
-use mako_collector::{Parser, SCRIPT};
-use mako_model::Target;
+use mako_collector::{Parser, SCRIPT, inventory};
+use mako_model::{Inventory, Target};
 use tokio::{
   io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-  process::Command,
+  pin,
+  process::{Child, Command},
   time::timeout,
 };
 
-use crate::{Error, Event, source::Reporter};
+use crate::{
+  Error, Event,
+  source::{Looks, Reporter},
+};
 
 /// How `ssh` ends when something of its own failed. Any other number comes from the host.
 const SSH_FAILED: i32 = 255;
 
 pub async fn run(program: &Path, host: &Target, reporter: &mut Reporter) -> Result<(), Error> {
+  let mut child = shell(program, host)?;
+  let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
+  else {
+    return Err(Error::Closed);
+  };
+  let complaint = tokio::spawn(complaint(stderr));
+  if stdin.write_all(SCRIPT.as_bytes()).await.is_ok() {
+    let _ = stdin.shutdown().await;
+  }
+  drop(stdin);
+  let mut lines = BufReader::new(stdout).lines();
+  let mut parser = Parser::default();
+  let mut connected = false;
+  let next = look(program, host, reporter.looks());
+  pin!(next);
+  loop {
+    tokio::select! {
+      line = timeout(Duration::from_secs(45), lines.next_line()) => {
+        let Some(line) = line?? else {
+          break;
+        };
+        if let Some(snapshot) = parser.push(line)? {
+          if !connected {
+            reporter.send(Event::Connected("key login · polls every 2s".into()));
+            connected = true;
+          }
+          reporter.send(Event::Snapshot(Box::new(snapshot)));
+        }
+      }
+      result = &mut next, if connected => {
+        reporter.look(result);
+        next.set(look(program, host, reporter.looks()));
+      }
+    }
+  }
+  let complaint = timeout(Duration::from_secs(5), complaint).await?.unwrap_or_default();
+  let status = timeout(Duration::from_secs(5), child.wait()).await??;
+  Err(if connected {
+    Error::Ssh(last_line(&complaint))
+  } else {
+    explain(&complaint, status.code().unwrap_or(SSH_FAILED))
+  })
+}
+
+/// What `ssh` or the host complained about.
+async fn complaint(stderr: impl AsyncReadExt + Unpin) -> String {
+  let mut text = String::new();
+  let _ = stderr.take(64 * 1024).read_to_string(&mut text).await;
+  text
+}
+
+/// Looks at the host when that is due, over a connection of its own. So a look that takes long holds no reading up.
+async fn look(program: &Path, host: &Target, looks: Looks) -> Result<Inventory, String> {
+  looks.due().await;
+  let look = timeout(inventory::PATIENCE, read(program, host)).await;
+  look
+    .map_err(|_| inventory::Error::Slow.to_string())?
+    .map_err(|error| error.to_string())
+}
+
+async fn read(program: &Path, host: &Target) -> Result<Inventory, Error> {
+  let mut child = shell(program, host)?;
+  let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
+  else {
+    return Err(Error::Closed);
+  };
+  let mut bytes = Vec::new();
+  let write = async move {
+    // A host that ends early closes this, and then the end of the look is missing.
+    let _ = stdin.write_all(inventory::SCRIPT.as_bytes()).await;
+    let _ = stdin.shutdown().await;
+  };
+  let mut stdout = stdout.take(inventory::OUTPUT_LIMIT + 1);
+  let output = async {
+    let result = stdout.read_to_end(&mut bytes).await;
+    // Ends one that has more to send, which would else wait for a reader.
+    let _ = child.start_kill();
+    result
+  };
+  let (output, complaint, ()) = tokio::join!(output, complaint(stderr), write);
+  output?;
+  if bytes.len() as u64 > inventory::OUTPUT_LIMIT {
+    return Err(Error::Ssh(inventory::Error::TooLong.to_string()));
+  }
+  inventory::parse(&String::from_utf8_lossy(&bytes)).map_err(|error| {
+    Error::Ssh(if complaint.trim().is_empty() {
+      error.to_string()
+    } else {
+      last_line(&complaint)
+    })
+  })
+}
+
+/// Starts a shell on the host that reads a script.
+fn shell(program: &Path, host: &Target) -> Result<Child, Error> {
   let (destination, port) = host.endpoint()?;
   let mut command = Command::new(program);
   command.args([
@@ -34,7 +133,7 @@ pub async fn run(program: &Path, host: &Target, reporter: &mut Reporter) -> Resu
   }
   #[cfg(windows)]
   command.creation_flags(0x0800_0000);
-  let mut child = command
+  let child = command
     .args(["--", &destination, "sh -s"])
     .kill_on_drop(true)
     .stderr(Stdio::piped())
@@ -42,38 +141,7 @@ pub async fn run(program: &Path, host: &Target, reporter: &mut Reporter) -> Resu
     .stdout(Stdio::piped())
     .spawn()
     .map_err(Error::SshProgram)?;
-  let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
-  else {
-    return Err(Error::Closed);
-  };
-  let complaint = tokio::spawn(async move {
-    let mut text = String::new();
-    let _ = stderr.take(64 * 1024).read_to_string(&mut text).await;
-    text
-  });
-  if stdin.write_all(SCRIPT.as_bytes()).await.is_ok() {
-    let _ = stdin.shutdown().await;
-  }
-  drop(stdin);
-  let mut lines = BufReader::new(stdout).lines();
-  let mut parser = Parser::default();
-  let mut connected = false;
-  while let Some(line) = timeout(Duration::from_secs(45), lines.next_line()).await?? {
-    if let Some(snapshot) = parser.push(line)? {
-      if !connected {
-        reporter.send(Event::Connected("key login · polls every 2s".into()));
-        connected = true;
-      }
-      reporter.send(Event::Snapshot(Box::new(snapshot)));
-    }
-  }
-  let complaint = timeout(Duration::from_secs(5), complaint).await?.unwrap_or_default();
-  let status = timeout(Duration::from_secs(5), child.wait()).await??;
-  Err(if connected {
-    Error::Ssh(last_line(&complaint))
-  } else {
-    explain(&complaint, status.code().unwrap_or(SSH_FAILED))
-  })
+  Ok(child)
 }
 
 /// Says why `ssh` ended before the host sent anything. It ends with the same number for a refused login and for a host
@@ -256,6 +324,63 @@ Host key verification failed.\r
           "{complaint}"
         );
       }
+    }
+  }
+
+  #[cfg(unix)]
+  mod look {
+    use std::{os::unix::fs::PermissionsExt, path::PathBuf};
+
+    use mako_model::SourceType;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    /// Another test that starts a program would hold the new one open for a moment, and then it cannot start.
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Looks through a program that takes the place of `ssh`. `$last` is the command for the host.
+    async fn look_with(name: &str, script: &str) -> Result<Inventory, String> {
+      let _turn = ONE_AT_A_TIME.lock().await;
+      let path: PathBuf = std::env::temp_dir().join(format!("mako-ssh-{}-{name}", std::process::id()));
+      let text = format!("#!/bin/sh\nfor last; do :; done\n{script}\n");
+      std::fs::write(&path, text).unwrap();
+      std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+      let host = Target::new("pi", "pi@192.0.2.7", SourceType::Ssh);
+      let result = super::super::look(&path, &host, Looks::after(None)).await;
+      std::fs::remove_file(&path).unwrap();
+      result
+    }
+
+    #[tokio::test]
+    async fn it_reads_the_same_as_an_agent_would() {
+      let over_ssh = look_with("same", "exec sh -c \"$last\"").await.unwrap();
+      let direct = inventory::read().unwrap();
+      assert_eq!(over_ssh.facts(), direct.facts());
+      assert_eq!(over_ssh.software(), direct.software());
+      let names = |inventory: &Inventory| {
+        let sources = inventory.containers().iter();
+        sources
+          .map(|source| (source.name().clone(), source.items().read().is_some()))
+          .collect::<Vec<_>>()
+      };
+      assert_eq!(names(&over_ssh), names(&direct));
+      assert!(over_ssh.ports().failure().is_none(), "{:?}", over_ssh.ports());
+    }
+
+    #[tokio::test]
+    async fn it_fails_when_the_connection_breaks_half_way() {
+      let half = "cat > /dev/null; printf '@@ on Linux\\n@@ kernel\\n 6.1\\n 0\\n'";
+      assert_eq!(look_with("half", half).await, Err("the look ended half way".into()));
+      let broken = format!("{half}; echo 'client_loop: send disconnect: Broken pipe' >&2; exit 255");
+      let error = look_with("broken", &broken).await.unwrap_err();
+      assert_eq!(error, "client_loop: send disconnect: Broken pipe");
+    }
+
+    #[tokio::test]
+    async fn it_refuses_far_too_much() {
+      let error = look_with("much", "echo '@@ on Linux'; echo '@@ kernel'; yes 2>/dev/null").await;
+      assert_eq!(error, Err(inventory::Error::TooLong.to_string()));
     }
   }
 

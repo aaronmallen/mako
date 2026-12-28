@@ -110,6 +110,12 @@ pub struct Look {
 }
 
 impl Look {
+  /// Whether it is time for the next look at a host, an hour after the last one. A clock that was set back also makes it
+  /// due, since that hour could take years.
+  pub fn is_due(last: Option<i64>, now: i64) -> bool {
+    last.is_none_or(|last| !(0..3_600_000).contains(&(now - last)))
+  }
+
   pub const fn new(at: i64, inventory: Inventory) -> Self {
     Self {
       at,
@@ -267,4 +273,35 @@ pub fn size(bytes: u64) -> String {
   };
   let text = format!("{value:.1}");
   format!("{} {unit}", text.strip_suffix(".0").unwrap_or(&text))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod is_due {
+    use super::*;
+
+    #[test]
+    fn it_waits_an_hour_and_not_for_a_clock_that_went_back() {
+      let hour = 3_600_000;
+      assert!(Look::is_due(None, 0));
+      assert!(!Look::is_due(Some(hour), hour));
+      assert!(!Look::is_due(Some(hour), 2 * hour - 1));
+      assert!(Look::is_due(Some(hour), 2 * hour));
+      assert!(Look::is_due(Some(hour), hour - 1));
+    }
+  }
+
+  mod size {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_writes_a_size_in_the_largest_unit_that_fits() {
+      let sizes = [16 << 30, 1_000_204_886_016, 2_000_398_934_016, 512 << 20].map(size);
+      assert_eq!(sizes, ["16 GiB", "931.5 GiB", "1.8 TiB", "512 MiB"]);
+    }
+  }
 }

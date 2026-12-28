@@ -1,29 +1,87 @@
 use std::{path::PathBuf, time::Duration};
 
 use getset::WithSetters;
-use mako_model::{SourceType, Target};
-use tokio::sync::mpsc::UnboundedSender;
+use mako_model::{Inventory, Look, SourceType, Target};
+use tokio::{
+  sync::mpsc::UnboundedSender,
+  time::{Instant, sleep},
+};
 use zeroize::Zeroizing;
 
 use crate::{Error, Event, agent, local, ssh, truenas};
 
+/// How long Mako waits after a look that failed.
+const LOOK_AGAIN: Duration = Duration::from_secs(600);
+
+/// When a host needs its next look. It outlives a connection, so that a host that comes and goes is not read each time.
+///
+/// The default never looks, for one who watches only the load of a host.
+#[derive(Clone, Copy, Default)]
+pub struct Looks {
+  is_on: bool,
+  last: Option<i64>,
+  not_before: Option<Instant>,
+}
+
+impl Looks {
+  /// Looks when the last look is an hour old or there is none.
+  pub const fn after(last: Option<i64>) -> Self {
+    Self {
+      is_on: true,
+      last,
+      not_before: None,
+    }
+  }
+
+  /// Returns when the next look is due. It checks the clock each minute, since a timer stands still while a computer
+  /// sleeps.
+  pub async fn due(self) {
+    while !self.is_due() {
+      sleep(Duration::from_secs(60)).await;
+    }
+  }
+
+  pub fn is_due(self) -> bool {
+    let may_try = self.not_before.is_none_or(|not_before| not_before <= Instant::now());
+    self.is_on && may_try && Look::is_due(self.last, mako_model::now())
+  }
+}
+
 pub struct Reporter {
   connected: bool,
   latest: Option<i64>,
+  looks: Looks,
   sender: UnboundedSender<Event>,
 }
 
 impl Reporter {
-  pub const fn new(sender: UnboundedSender<Event>, latest: Option<i64>) -> Self {
+  pub fn new(sender: UnboundedSender<Event>, latest: Option<i64>) -> Self {
     Self {
       connected: false,
       latest,
+      looks: Looks::default(),
       sender,
     }
   }
 
   pub fn latest(&self) -> Option<i64> {
     self.latest
+  }
+
+  pub fn look(&mut self, result: Result<Inventory, String>) {
+    let at = mako_model::now();
+    self.looks = match result {
+      Ok(_) => Looks::after(Some(at)),
+      Err(_) => Looks {
+        not_before: Some(Instant::now() + LOOK_AGAIN),
+        ..self.looks
+      },
+    };
+    self.send(Event::Look(result.map(|inventory| Box::new(Look::new(at, inventory)))));
+  }
+
+  pub const fn looks(&self) -> Looks {
+    self.looks
   }
 
   pub fn send(&mut self, event: Event) {
@@ -47,6 +105,7 @@ pub struct Source {
   /// How long to wait between two snapshots of an agent, for a caller that needs fewer than one each second.
   interval: Option<Duration>,
   latest: Option<i64>,
+  looks: Looks,
   /// The `ssh` program, which only tests change.
   ssh: PathBuf,
   token: Option<Zeroizing<String>>,
@@ -59,6 +118,11 @@ impl Source {
       host,
       interval: None,
       latest: None,
+      looks: Looks {
+        is_on: false,
+        last: None,
+        not_before: None,
+      },
       ssh: "ssh".into(),
       token: None,
     }
@@ -66,6 +130,7 @@ impl Source {
 
   pub async fn run(mut self, sender: UnboundedSender<Event>) {
     let mut reporter = Reporter::new(sender, self.latest);
+    reporter.looks = self.looks;
     let mut delay = 2;
     loop {
       let result = match self.host.source() {
@@ -107,7 +172,7 @@ impl Source {
       if std::mem::take(&mut reporter.connected) {
         delay = 2;
       }
-      tokio::time::sleep(Duration::from_secs(delay)).await;
+      sleep(Duration::from_secs(delay)).await;
       delay = (delay * 2).min(30);
     }
   }

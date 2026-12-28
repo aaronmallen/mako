@@ -553,6 +553,7 @@ impl Monitor {
             } => record(&store, &name, averager.flush().as_slice()),
             Event::History(readings) => record(&store, &name, &readings),
             Event::Snapshot(snapshot) => record(&store, &name, averager.push(snapshot.reading()).as_slice()),
+            Event::Look(_) => Ok(()),
             Event::Trusted(certificate) => tokio::task::block_in_place(|| store.trust(&name, &certificate)),
           };
           if let Err(error) = saved {

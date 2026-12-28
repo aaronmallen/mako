@@ -1,4 +1,4 @@
-use mako_model::{Cause, Reading, Snapshot, Update, UpdateOrders};
+use mako_model::{Cause, Look, Reading, Snapshot, Update, UpdateOrders};
 use tokio::sync::mpsc::UnboundedSender;
 
 #[derive(Clone, Debug)]
@@ -29,6 +29,8 @@ pub enum Event {
   History(Vec<Reading>),
   /// The user that the key of a TrueNAS host belongs to, when it is not the one Mako knew.
   KeyOwner(String),
+  /// What the host is and what runs on it, or why Mako could not look.
+  Look(Result<Box<Look>, String>),
   Snapshot(Box<Snapshot>),
   Trusted(String),
   /// What the agent says about its newest try to update. It repeats the last of these to each new connection.

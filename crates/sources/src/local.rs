@@ -1,9 +1,16 @@
 use std::time::Duration;
 
-use mako_collector::Collector;
-use tokio::sync::mpsc;
+use mako_collector::{Collector, inventory};
+use mako_model::Inventory;
+use tokio::{
+  pin,
+  sync::{mpsc, oneshot},
+};
 
-use crate::{Error, Event, source::Reporter};
+use crate::{
+  Error, Event,
+  source::{Looks, Reporter},
+};
 
 const INTERVAL: Duration = Duration::from_secs(1);
 
@@ -26,15 +33,35 @@ pub async fn run(reporter: &mut Reporter) -> Result<(), Error> {
     }
   });
   let mut connected = false;
-  while let Some(snapshot) = receiver.recv().await {
-    let snapshot = snapshot?;
-    if !connected {
-      reporter.send(Event::Connected("read directly · no agent".into()));
-      connected = true;
+  let next = look(reporter.looks());
+  pin!(next);
+  loop {
+    tokio::select! {
+      snapshot = receiver.recv() => {
+        let snapshot = snapshot.ok_or(Error::Closed)??;
+        if !connected {
+          reporter.send(Event::Connected("read directly · no agent".into()));
+          connected = true;
+        }
+        reporter.send(Event::Snapshot(Box::new(snapshot)));
+      }
+      result = &mut next, if connected => {
+        reporter.look(result);
+        next.set(look(reporter.looks()));
+      }
     }
-    reporter.send(Event::Snapshot(Box::new(snapshot)));
   }
-  Err(Error::Closed)
+}
+
+/// Looks at this computer when that is due, from a thread, so that Mako can quit in the middle.
+async fn look(looks: Looks) -> Result<Inventory, String> {
+  looks.due().await;
+  let (sender, receiver) = oneshot::channel();
+  std::thread::spawn(move || {
+    let _ = sender.send(inventory::read());
+  });
+  let result = receiver.await.map_err(|_| "the look broke off")?;
+  result.map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

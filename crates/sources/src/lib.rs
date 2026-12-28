@@ -11,7 +11,7 @@ mod truenas;
 pub use agent::stand_in as agent_stand_in;
 pub use error::Error;
 pub use event::{Event, Stop};
-pub use source::Source;
+pub use source::{Looks, Source};
 #[cfg(all(feature = "stand-in", unix))]
 pub use ssh::stand_in as ssh_stand_in;
 #[cfg(feature = "stand-in")]
