@@ -13,7 +13,9 @@ mod target;
 mod temperature;
 mod token;
 
-pub use approval::{ApprovalError, ApprovalId, Bytes, Code, Introduction, Key, PublicKey, Purpose, clean, clean_name};
+pub use approval::{
+  ApprovalError, ApprovalId, Bytes, Code, Introduction, Key, KnownAgent, PublicKey, Purpose, clean, clean_name,
+};
 pub use baseline::Baseline;
 pub use cause::Cause;
 pub use entry::{Entry, EntryKind, Line, Sign};

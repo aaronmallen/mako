@@ -52,7 +52,7 @@ impl File {
       {
         continue;
       }
-      let Some(mut value) = item.as_value().cloned() else {
+      let Ok(mut value) = item.clone().into_value() else {
         continue;
       };
       if let Some(existing) = document.get(key).and_then(Item::as_value) {
@@ -65,14 +65,15 @@ impl File {
   }
 }
 
-/// Writes what changed between two versions of a host, and leaves the rest of its table as the user wrote it.
+/// Writes what changed between two versions of a host, and leaves the rest of its table as the user wrote it. A part
+/// with several values goes on one line, so that it stays with its host.
 fn changed(mut table: Table, old: &Table, new: &Table) -> Table {
   let text = |table: &Table, key: &str| table.get(key).map(ToString::to_string);
   for (key, item) in new {
     if table.contains_key(key) && text(old, key) == text(new, key) {
       continue;
     }
-    let Some(mut value) = item.as_value().cloned() else {
+    let Ok(mut value) = item.clone().into_value() else {
       continue;
     };
     if let Some(existing) = table.get(key).and_then(Item::as_value) {
@@ -123,7 +124,7 @@ fn save_hosts(document: &mut DocumentMut, before: &[Host], after: &[Host]) -> Re
     let new = toml_edit::ser::to_document(host)?;
     saved.push(match table {
       Some((old, table)) => changed(table, toml_edit::ser::to_document(old)?.as_table(), new.as_table()),
-      None => new.as_table().clone(),
+      None => changed(Table::new(), &Table::new(), new.as_table()),
     });
   }
   tables.retain(|table| !before.iter().any(|host| is_named(table, host)));
@@ -146,8 +147,10 @@ fn write(path: &Path, contents: &str) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
+  use mako_model::{ApprovalId, Bytes, KnownAgent};
+
   use super::*;
-  use crate::{Gem, SourceType};
+  use crate::{Gem, LeftApproval, SourceType};
 
   mod file {
     use super::*;
@@ -165,10 +168,68 @@ mod tests {
       (directory, File::new(Some(path)).unwrap())
     }
 
+    fn known() -> KnownAgent {
+      KnownAgent {
+        certificate: Bytes::random().unwrap(),
+        id: ApprovalId::random().unwrap(),
+        key: Bytes::random().unwrap(),
+      }
+    }
+
+    fn left(address: &str, id: ApprovalId) -> LeftApproval {
+      LeftApproval {
+        address: address.into(),
+        host: "pi".into(),
+        id,
+        is_certain: false,
+      }
+    }
+
     mod load {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[test]
+      fn it_counts_a_damaged_approval_as_none() {
+        let good = "{ certificate = 'CC', id = '3fa9c21e', key = 'CC' }".replace("CC", &"ab".repeat(32));
+        let approval = |settings: &Settings, host: usize| settings.hosts()[host].approval().map(|known| known.id);
+        let id = "3fa9c21e".parse().unwrap();
+        let bad = [
+          "'yes'".to_owned(),
+          "{ id = '3fa9c21e' }".into(),
+          good.replacen("ab", "xx", 1),
+          good.replace("3fa9c21e", "3FA9"),
+          format!("[{good}]"),
+        ];
+        for bad in bad {
+          // The one on the NAS is sound and counts for nothing, since no agent is there.
+          let source = HOSTS
+            .replace("# pi", &format!("approval = {good}"))
+            .replace("# box", &format!("approval = {bad}"))
+            .replace("# nas", &format!("approval = {good}"));
+          let settings = file(&source).1.load().unwrap();
+          assert_eq!(settings.hosts().len(), 3);
+          assert_eq!([0, 1, 2].map(|host| approval(&settings, host)), [Some(id), None, None]);
+        }
+      }
+
+      #[test]
+      fn it_leaves_out_what_is_damaged_in_the_list_of_left_approvals() {
+        let good = "{ address = 'pi.lan', host = 'pi', id = '3fa9c21e', is_certain = false }";
+        for (list, expected) in [
+          (format!("[{good}, 7, {{ id = '3fa9c21e' }}]"), 1),
+          ("'none'".into(), 0),
+          ("[]".into(), 0),
+        ] {
+          let settings = file(&format!("left_approvals = {list}\n{HOSTS}")).1.load().unwrap();
+          assert_eq!(
+            settings.left_approvals(),
+            vec![left("pi.lan", "3fa9c21e".parse().unwrap()); expected]
+          );
+          assert_eq!(settings.hosts().len(), 3);
+        }
+      }
 
       #[test]
       fn it_counts_a_damaged_watcher_as_none() {
@@ -296,6 +357,36 @@ mod tests {
       }
 
       #[test]
+      fn it_drops_an_approval_with_its_host_or_its_source() {
+        let (_directory, file) = file(HOSTS);
+        let before = file.load().unwrap();
+        let ssh = Host::new("pi", "pi.lan", SourceType::Ssh).unwrap();
+        let approved = before
+          .clone()
+          .with_changed_host_by("pi", |host| host.with_approval(Some(known())));
+        for after in [
+          approved.clone().without_host("pi"),
+          approved.clone().without_approval("pi"),
+          approved.clone().with_changed_host("pi", ssh.clone()).unwrap(),
+        ] {
+          file.save(&file.load().unwrap(), &before).unwrap();
+          file.save(&before, &approved).unwrap();
+          file.save(&approved, &after).unwrap();
+          assert_eq!(file.load().unwrap(), after);
+          let saved = std::fs::read_to_string(file.path()).unwrap();
+          assert!(!saved.contains("approval"), "{saved}");
+        }
+        // It does not come back with the agent.
+        let agent = Host::new("pi", "pi.lan", SourceType::Agent).unwrap();
+        let changed = approved.with_changed_host("pi", ssh).unwrap();
+        assert!(
+          changed.with_changed_host("pi", agent).unwrap().hosts()[0]
+            .approval()
+            .is_none()
+        );
+      }
+
+      #[test]
       fn it_drops_the_watcher_with_its_host_or_its_source() {
         let (_directory, file) = file(HOSTS);
         let before = file.load().unwrap();
@@ -357,6 +448,74 @@ mod tests {
         write(file.path(), &taken).unwrap();
         assert!(file.save(&renamed, &chosen).is_err());
         assert_eq!(file.load().unwrap().watcher().unwrap().name(), "berry");
+      }
+
+      /// It is one line in the table of its host. A table of its own would have no place in a file that somebody edits.
+      #[test]
+      fn it_keeps_an_approval_with_its_host() {
+        let (_directory, file) = file(HOSTS);
+        let before = file.load().unwrap();
+        let known = known();
+        let approved = before
+          .clone()
+          .with_changed_host_by("pi", |host| host.with_approval(Some(known.clone())));
+        file.save(&before, &approved).unwrap();
+        let saved = std::fs::read_to_string(file.path()).unwrap();
+        assert!(
+          saved.contains("\napproval = { certificate = \"") && saved.contains("# pi\n"),
+          "{saved}"
+        );
+        assert!(!saved.contains("[hosts."), "{saved}");
+        // The form gives a host that knows nothing of an approval.
+        let host = Host::new("attic", "10.0.0.7:99", SourceType::Agent)
+          .unwrap()
+          .with_color(Gem::Lime)
+          .with_description("Up there".into());
+        let changed = approved.clone().with_changed_host("pi", host).unwrap();
+        file.save(&approved, &changed).unwrap();
+        let settings = file.load().unwrap();
+        assert_eq!(settings, changed);
+        assert_eq!(settings.hosts()[0].approval(), Some(&known));
+        let new = Host::new("new", "new.lan", SourceType::Agent)
+          .unwrap()
+          .with_approval(Some(known.clone()));
+        let more = settings.clone().with_host(new).unwrap();
+        file.save(&settings, &more).unwrap();
+        assert_eq!(file.load().unwrap(), more);
+        assert_eq!(more.hosts()[3].approval(), Some(&known));
+      }
+
+      #[test]
+      fn it_remembers_an_approval_that_a_host_leaves_behind() {
+        let (_directory, file) = file(&format!("# mine\nextra = 1\n{HOSTS}"));
+        let before = file.load().unwrap();
+        let (one, two) = (known().id, known().id);
+        let after = before
+          .clone()
+          .without_host("pi")
+          .with_left_approval(left("pi.lan", one))
+          .with_left_approval(left("pi.lan", two))
+          .with_left_approval(left("box.lan", one))
+          .with_left_approval(LeftApproval {
+            is_certain: true,
+            ..left("pi.lan", one)
+          });
+        file.save(&before, &after).unwrap();
+        let settings = file.load().unwrap();
+        assert_eq!(settings, after);
+        assert_eq!(settings.left_approvals().len(), 3);
+        let less = settings.clone().without_left_approval("pi.lan", one);
+        file.save(&settings, &less).unwrap();
+        let settings = file.load().unwrap();
+        assert_eq!(settings.left_approvals(), [left("pi.lan", two), left("box.lan", one)]);
+        let none = settings
+          .clone()
+          .without_left_approval("pi.lan", two)
+          .without_left_approval("box.lan", one);
+        file.save(&settings, &none).unwrap();
+        assert!(file.load().unwrap().left_approvals().is_empty());
+        let saved = std::fs::read_to_string(file.path()).unwrap();
+        assert!(saved.contains("# mine\nextra = 1"), "{saved}");
       }
 
       #[test]

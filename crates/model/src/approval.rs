@@ -302,6 +302,17 @@ impl FromStr for Key {
   }
 }
 
+/// What Mako keeps of an agent that approved it. None of it is a secret.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct KnownAgent {
+  /// The `fingerprint` of the agent's certificate.
+  pub certificate: Bytes<32>,
+  /// The ID that the approval has on the agent.
+  pub id: ApprovalId,
+  /// The `id` of the key that the agent approved.
+  pub key: Bytes<32>,
+}
+
 /// The half of a key that everybody may know.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(transparent)]
@@ -309,8 +320,8 @@ pub struct PublicKey(Bytes<32>);
 
 impl PublicKey {
   /// A name for this key that stays the same.
-  pub fn id(&self) -> String {
-    hash("mako key id 1", &[&self.0.0]).to_string()
+  pub fn id(&self) -> Bytes<32> {
+    hash("mako key id 1", &[&self.0.0])
   }
 
   /// Whether this proof was made with this key, for this purpose and this connection.
@@ -689,7 +700,7 @@ mod tests {
       #[test]
       fn it_stays_the_same_in_later_versions() {
         assert_eq!(
-          key().public().id(),
+          key().public().id().to_string(),
           "248018f3d2665c0273909e277bfd13d4043b8743e5b4afc0fcbbfbfcc2408213"
         );
       }

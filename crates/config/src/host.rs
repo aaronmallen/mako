@@ -1,7 +1,7 @@
 use std::fmt;
 
 use getset::{CopyGetters, Getters, WithSetters};
-use mako_model::{SourceType, Target};
+use mako_model::{KnownAgent, SourceType, Target};
 use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
 use url::Url;
 
@@ -80,6 +80,14 @@ pub struct Host {
   #[getset(get = "pub")]
   #[serde(default, skip_serializing_if = "String::is_empty")]
   address: String,
+  /// The agent that approved this Mako. `approval` says whether that counts.
+  #[getset(set_with = "pub")]
+  #[serde(
+    default,
+    deserialize_with = "crate::left_approval::lenient",
+    skip_serializing_if = "Option::is_none"
+  )]
+  pub(crate) approval: Option<KnownAgent>,
   /// Absent only until the settings that hold this host pick one.
   #[serde(default)]
   pub(crate) color: Option<Gem>,
@@ -123,6 +131,7 @@ impl Host {
     };
     let host = Self {
       address: address.to_owned(),
+      approval: None,
       color: None,
       cpu_name: None,
       description: String::new(),
@@ -136,6 +145,11 @@ impl Host {
     };
     host.validate()?;
     Ok(host)
+  }
+
+  /// The agent that approved this Mako, for a host that has one.
+  pub fn approval(&self) -> Option<&KnownAgent> {
+    self.approval.as_ref().filter(|_| self.source == SourceType::Agent)
   }
 
   pub fn color(&self) -> Gem {

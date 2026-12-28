@@ -2,9 +2,10 @@ use std::{collections::HashSet, fmt, time::Duration};
 
 use chrono::format::{Item, StrftimeItems};
 use getset::{CopyGetters, Getters, WithSetters};
+use mako_model::ApprovalId;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Gem, Host, Layout, SourceType, Temperature};
+use crate::{Error, Gem, Host, Layout, LeftApproval, SourceType, Temperature};
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(into = "String", try_from = "String")]
@@ -193,6 +194,10 @@ pub struct Settings {
   hosts: Vec<Host>,
   #[getset(get_copy = "pub")]
   install_updates: InstallUpdates,
+  /// The approvals that Mako left on agents it does not watch any more.
+  #[getset(skip)]
+  #[serde(deserialize_with = "crate::left_approval::lenient_list")]
+  left_approvals: Vec<LeftApproval>,
   #[getset(get_copy = "pub")]
   log_level: log::LevelFilter,
   #[getset(get_copy = "pub")]
@@ -237,6 +242,10 @@ impl Settings {
 
   pub fn hosts(&self) -> &[Host] {
     &self.hosts
+  }
+
+  pub fn left_approvals(&self) -> &[LeftApproval] {
+    &self.left_approvals
   }
 
   pub fn validate(&self) -> Result<(), Error> {
@@ -284,6 +293,7 @@ impl Settings {
     } else {
       (None, None)
     };
+    let approval = old.approval().cloned().filter(|_| host.source() == SourceType::Agent);
     let watcher = old.watcher && host.source() == SourceType::Agent;
     *old = host;
     old.key_name = old.key_name.take().or(key_name);
@@ -292,6 +302,7 @@ impl Settings {
     old.cpu_name = old.cpu_name.take().or(cpu_name);
     old.interface = old.interface.take().or(interface);
     old.panels = old.panels.take().or(panels);
+    old.approval = old.approval.take().or(approval);
     old.watcher = watcher;
     self.validate()?;
     Ok(self)
@@ -321,6 +332,13 @@ impl Settings {
     Ok(self)
   }
 
+  /// Remembers an approval that stays on its agent. One with the same address and ID takes the place of the first.
+  pub fn with_left_approval(self, approval: LeftApproval) -> Self {
+    let mut settings = self.without_left_approval(&approval.address, approval.id);
+    settings.left_approvals.push(approval);
+    settings
+  }
+
   /// Moves a host up or down the list, and leaves the list alone at its ends.
   pub fn with_moved_host(mut self, name: &str, by: isize) -> Self {
     if let Some(at) = self.hosts.iter().position(|host| host.name() == name)
@@ -344,8 +362,20 @@ impl Settings {
     Ok(self)
   }
 
+  /// Forgets the approval of a host, and leaves the host.
+  pub fn without_approval(self, name: &str) -> Self {
+    self.with_changed_host_by(name, |host| host.with_approval(None))
+  }
+
   pub fn without_host(mut self, name: &str) -> Self {
     self.hosts.retain(|host| host.name() != name);
+    self
+  }
+
+  pub fn without_left_approval(mut self, address: &str, id: ApprovalId) -> Self {
+    self
+      .left_approvals
+      .retain(|left| left.address != address || left.id != id);
     self
   }
 
@@ -370,6 +400,7 @@ impl Default for Settings {
       history: History::default(),
       hosts: Vec::new(),
       install_updates: InstallUpdates::default(),
+      left_approvals: Vec::new(),
       log_level: log::LevelFilter::Warn,
       mode: Mode::default(),
       network_maximum: 1000,

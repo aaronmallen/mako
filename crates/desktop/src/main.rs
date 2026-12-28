@@ -47,14 +47,15 @@ struct Cli {
 
 fn main() {
   let cli = Cli::parse();
-  let monitor = Monitor::open(cli.config, None).map(Arc::new);
-  let level = monitor
-    .as_ref()
-    .map_or(log::LevelFilter::Warn, |monitor| monitor.settings().log_level());
+  // The log starts first, so that it holds what is wrong with the settings, which also set its level.
   if let Some(folder) = dir_spec::state_home()
-    && let Err(error) = Logger::start(&folder.join("mako/mako.log"), level)
+    && let Err(error) = Logger::start(&folder.join("mako/mako.log"), log::LevelFilter::Warn)
   {
     eprintln!("mako: cannot write a log: {error}");
+  }
+  let monitor = Monitor::open(cli.config, None).map(Arc::new);
+  if let Ok(monitor) = &monitor {
+    log::set_max_level(monitor.settings().log_level());
   }
   if let Err(error) = &monitor {
     eprintln!("mako: {error}");
