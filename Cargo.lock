@@ -4676,6 +4676,7 @@ name = "mako-watcher"
 version = "26.12.2"
 dependencies = [
  "log",
+ "mako-model",
  "mako-stand-in",
  "mako-updater",
  "pretty_assertions",

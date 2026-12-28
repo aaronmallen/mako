@@ -1,3 +1,4 @@
+mod alert;
 mod approval;
 mod baseline;
 mod cause;
@@ -13,6 +14,7 @@ mod target;
 mod temperature;
 mod token;
 
+pub use alert::{Alert, AlertId, DownReason, Trouble};
 pub use approval::{
   ApprovalError, ApprovalId, Bytes, Code, Introduction, Key, KnownAgent, PublicKey, Purpose, clean, clean_name,
 };

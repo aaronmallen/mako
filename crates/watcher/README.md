@@ -12,6 +12,8 @@ make each agent twice as large.
 
 ## What it holds
 
+- **`Alerts`** decides which alerts start and end. It takes in the setup, a `Report` from each host and the time, and
+  answers with each `Change`. It sends nothing, reads no file and never asks for the time, so its tests need no waiting.
 - **`newest`** learns once a day which release of the agent is the newest, while a rule needs that. It downloads and
   installs nothing.
 

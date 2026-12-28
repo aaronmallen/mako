@@ -9,6 +9,7 @@ version.workspace = true
 
 [dependencies]
 log.workspace = true
+mako-model.workspace = true
 mako-updater.workspace = true
 tokio = { features = ["macros", "sync", "time"], workspace = true }
 

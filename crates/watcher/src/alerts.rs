@@ -1,0 +1,551 @@
+use std::{
+  collections::{BTreeMap, HashMap},
+  time::Duration,
+};
+
+use mako_model::{
+  Alert, AlertId, Cause, Condition, DownReason, Item, ItemId, Rule, RuleHosts, Setup, Snapshot, Trouble, WatchedHost,
+};
+
+/// How long an agent may be gone while it restarts after an update.
+///
+/// `RESTART_PATIENCE` in `mako-monitor` is the same time. The rule here differs from the one there, since it counts
+/// readings and shows nothing, and an agent cannot use that crate.
+const RESTART: Duration = Duration::from_secs(120);
+
+/// Decides which alerts start and end. It takes in the setup, what each host reports and the time. It sends nothing,
+/// reads no file and never asks for the time itself.
+#[derive(Default)]
+pub struct Alerts {
+  hosts: HashMap<ItemId, Watched>,
+  setup: Setup,
+  /// What each rule knows about each host that it covers.
+  tracks: HashMap<(ItemId, ItemId), RuleTrack>,
+}
+
+impl Alerts {
+  /// The alerts that are open now.
+  pub fn open(&self) -> impl Iterator<Item = &Alert> {
+    self
+      .tracks
+      .values()
+      .flat_map(|track| track.parts.values())
+      .filter_map(|part| part.open.as_ref())
+  }
+
+  /// Takes in what the source of a host says. One that is not in the setup counts for nothing.
+  pub fn report(&mut self, now: Now, host: ItemId, report: Report) -> Vec<Change> {
+    let Some(watched) = self.hosts.get_mut(&host) else {
+      return Vec::new();
+    };
+    let is_reading = matches!(report, Report::Reading(_));
+    watched.take(now, report);
+    self.look(now, Some(host), is_reading)
+  }
+
+  /// Watches what this setup says from now on.
+  pub fn set_setup(&mut self, now: Now, setup: Setup) -> Vec<Change> {
+    self
+      .hosts
+      .retain(|id, _| setup.hosts.iter().any(|host| host.id() == *id));
+    for host in &setup.hosts {
+      self.hosts.entry(host.id()).or_insert_with(|| Watched::new(now));
+    }
+    self.setup = setup;
+    self.look(now, None, false)
+  }
+
+  /// Lets time pass. Call it at least every few seconds, since a host that is down says nothing.
+  pub fn step(&mut self, now: Now) -> Vec<Change> {
+    self.look(now, None, false)
+  }
+
+  /// Holds the hosts against the rules that cover them: one host or all, and with or without a new reading.
+  fn look(&mut self, now: Now, only: Option<ItemId>, is_reading: bool) -> Vec<Change> {
+    let mut changes = Vec::new();
+    for host in self
+      .setup
+      .hosts
+      .iter()
+      .filter(|host| only.is_none_or(|only| host.id() == only))
+    {
+      let Some(watched) = self.hosts.get(&host.id()) else {
+        continue;
+      };
+      for rule in self.setup.rules.iter().filter(|rule| covers(rule.value(), host.id())) {
+        let track = self
+          .tracks
+          .entry((rule.id(), host.id()))
+          .or_insert_with(|| RuleTrack::new(now));
+        let mut look = Look {
+          changes: &mut changes,
+          host,
+          is_reading,
+          now,
+          rule,
+          track,
+          watched,
+        };
+        look.take();
+      }
+    }
+    changes
+  }
+}
+
+/// An alert that started or ended.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+  /// The facts as they are now. An end has no value when none caused it.
+  pub alert: Alert,
+  /// When it happened, by the clock of the system.
+  pub at: i64,
+  pub is_end: bool,
+}
+
+/// One host held against one rule.
+struct Look<'a> {
+  changes: &'a mut Vec<Change>,
+  host: &'a Item<WatchedHost>,
+  /// Whether the host sent a reading just now.
+  is_reading: bool,
+  now: Now,
+  rule: &'a Item<Rule>,
+  track: &'a mut RuleTrack,
+  watched: &'a Watched,
+}
+
+impl Look<'_> {
+  fn end(&mut self, subject: &Subject, trouble: Option<Trouble>) {
+    let Some(mut alert) = self.track.parts.remove(subject).and_then(|part| part.open) else {
+      return;
+    };
+    if let Some(trouble) = trouble {
+      alert.trouble = trouble;
+    }
+    self.changes.push(Change {
+      alert,
+      at: self.now.wall,
+      is_end: true,
+    });
+  }
+
+  fn start(&mut self, subject: Subject, trouble: Trouble) {
+    let alert = Alert {
+      host: self.host.id(),
+      host_name: self.host.value().name().clone(),
+      id: AlertId::random().expect("the system gives random numbers"),
+      rule: self.rule.id(),
+      rule_name: self.rule.value().name().clone(),
+      started: self.now.wall,
+      trouble,
+    };
+    self.track.parts.entry(subject).or_default().open = Some(alert.clone());
+    self.changes.push(Change {
+      alert,
+      at: self.now.wall,
+      is_end: false,
+    });
+  }
+
+  fn take(&mut self) {
+    if let Condition::HostDown {
+      minutes,
+    } = self.rule.value().condition()
+    {
+      self.take_host_down(minutes)
+    }
+  }
+
+  fn take_host_down(&mut self, minutes: u32) {
+    let is_open = self.track.is_open(&Subject::Host);
+    if self.is_reading {
+      self.end(&Subject::Host, None);
+    } else if !is_open && let Some(reason) = self.watched.down(self.now, self.track.since, minutes) {
+      self.start(
+        Subject::Host,
+        Trouble::HostDown {
+          reason,
+        },
+      );
+    }
+  }
+}
+
+/// The time by two clocks. The one of the system goes into messages and can jump. The other one never goes back, so all
+/// counting uses that.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Now {
+  /// The time since some moment in the past, which stays the same moment while the watcher runs.
+  pub steady: Duration,
+  /// Milliseconds since 1970.
+  pub wall: i64,
+}
+
+/// What the source of a host says about it. No error text fits in here.
+#[derive(Clone, Debug)]
+pub enum Report {
+  /// Whether the agent installs an update now, after which it goes away for a moment.
+  Installing(bool),
+  Lost(Cause),
+  Reading(Box<Snapshot>),
+}
+
+/// What a rule knows about one host.
+struct RuleTrack {
+  parts: BTreeMap<Subject, Track>,
+  /// Since when this rule covers this host.
+  since: Duration,
+}
+
+impl RuleTrack {
+  const fn new(now: Now) -> Self {
+    Self {
+      parts: BTreeMap::new(),
+      since: now.steady,
+    }
+  }
+
+  fn is_open(&self, subject: &Subject) -> bool {
+    self.parts.get(subject).is_some_and(|part| part.open.is_some())
+  }
+}
+
+/// What an alert is about: the host itself, or one thing on it.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Subject {
+  Host,
+}
+
+/// What a rule knows about one thing on a host.
+#[derive(Default)]
+struct Track {
+  open: Option<Alert>,
+}
+
+/// What is known about a host, whatever the rules say.
+struct Watched {
+  /// Why it is lost, until the next reading.
+  cause: Option<Cause>,
+  /// The time of the last reading, or when the watcher began to watch it.
+  heard: Duration,
+  is_installing: bool,
+  /// When its agent went away to restart after an update, until the next reading.
+  left: Option<Duration>,
+}
+
+impl Watched {
+  const fn new(now: Now) -> Self {
+    Self {
+      cause: None,
+      heard: now.steady,
+      is_installing: false,
+      left: None,
+    }
+  }
+
+  /// Why the host counts as down for a rule that waits so many minutes and covers it since then, or nothing while it
+  /// does not.
+  fn down(&self, now: Now, covered: Duration, minutes: u32) -> Option<DownReason> {
+    if let Some(cause) = self.cause.filter(|cause| cause.needs_user()) {
+      return Some(cause.into());
+    }
+    if self.left.is_some_and(|left| now.steady.saturating_sub(left) < RESTART) {
+      return None;
+    }
+    let silent = now.steady.saturating_sub(self.left.unwrap_or(self.heard).max(covered));
+    (silent >= minutes_long(minutes)).then(|| self.cause.unwrap_or(Cause::NoAnswer).into())
+  }
+
+  fn take(&mut self, now: Now, report: Report) {
+    match report {
+      Report::Installing(is_installing) => self.is_installing = is_installing,
+      Report::Lost(cause) => {
+        self.cause = Some(cause);
+        if std::mem::take(&mut self.is_installing) {
+          self.left = Some(now.steady);
+        }
+      }
+      Report::Reading(_) => {
+        self.cause = None;
+        self.heard = now.steady;
+        self.left = None;
+      }
+    }
+  }
+}
+
+fn covers(rule: &Rule, host: ItemId) -> bool {
+  match rule.hosts() {
+    RuleHosts::Every => true,
+    RuleHosts::Some(hosts) => hosts.contains(&host),
+  }
+}
+
+const fn minutes_long(minutes: u32) -> Duration {
+  Duration::from_secs(minutes as u64 * 60)
+}
+
+#[cfg(test)]
+mod tests {
+  use mako_model::HostSource;
+
+  use super::*;
+
+  /// Watches made-up hosts with a clock that a test moves.
+  struct Lab {
+    alerts: Alerts,
+    now: Now,
+    setup: Setup,
+  }
+
+  impl Lab {
+    /// Watches one agent.
+    fn new() -> Self {
+      let mut lab = Self {
+        alerts: Alerts::default(),
+        now: Now {
+          steady: Duration::from_secs(1000),
+          wall: 1_800_000_000_000,
+        },
+        setup: Setup::default(),
+      };
+      lab.add_host(1);
+      lab
+    }
+
+    fn add_host(&mut self, number: u8) {
+      let host = WatchedHost::new(&format!("host-{number}"), "192.0.2.1", HostSource::Agent);
+      self.setup.hosts.push(Item::new(id(number), host));
+      assert_eq!(self.apply(), [] as [String; 0]);
+    }
+
+    /// Adds a rule for every host.
+    fn add_rule(&mut self, number: u8, condition: Condition) {
+      let rule = Rule::new(&format!("rule-{number}"), condition, RuleHosts::Every, Vec::new(), None);
+      self.setup.rules.push(Item::new(id(number), rule));
+      assert_eq!(self.apply(), [] as [String; 0]);
+    }
+
+    /// Puts the setup in force.
+    fn apply(&mut self) -> Vec<String> {
+      let changes = self.alerts.set_setup(self.now, self.setup.clone());
+      self.tell(&changes)
+    }
+
+    fn lose(&mut self, cause: Cause) -> Vec<String> {
+      self.report(Report::Lost(cause))
+    }
+
+    /// Lets so many seconds pass, one by one.
+    fn pass(&mut self, seconds: u64) -> Vec<String> {
+      self.pass_with(seconds, |_, _| None)
+    }
+
+    /// Lets so many seconds pass. In each of them the first host may say something.
+    fn pass_with(&mut self, seconds: u64, mut say: impl FnMut(&Self, u64) -> Option<Report>) -> Vec<String> {
+      let mut told = Vec::new();
+      for second in 1..=seconds {
+        self.now.steady += Duration::from_secs(1);
+        self.now.wall += 1000;
+        let changes = self.alerts.step(self.now);
+        told.extend(self.tell(&changes));
+        if let Some(report) = say(self, second) {
+          told.extend(self.report(report));
+        }
+      }
+      told
+    }
+
+    fn read(&mut self, snapshot: Snapshot) -> Vec<String> {
+      self.report(Report::Reading(Box::new(snapshot)))
+    }
+
+    fn report(&mut self, report: Report) -> Vec<String> {
+      let changes = self.alerts.report(self.now, id(1), report);
+      self.tell(&changes)
+    }
+
+    /// Says what started and ended in few words, and checks what holds for each change.
+    fn tell(&self, changes: &[Change]) -> Vec<String> {
+      changes
+        .iter()
+        .map(|change| {
+          assert_eq!(change.at, self.now.wall);
+          let is_open = self.alerts.open().any(|alert| alert.id == change.alert.id);
+          assert_eq!(is_open, !change.is_end);
+          let word = if change.is_end { "end" } else { "start" };
+          format!("{word} {}", words(&change.alert.trouble))
+        })
+        .collect()
+    }
+  }
+
+  fn id(number: u8) -> ItemId {
+    format!("{number:016x}").try_into().unwrap()
+  }
+
+  fn words(trouble: &Trouble) -> String {
+    match trouble {
+      Trouble::HostDown {
+        reason,
+      } => format!("down: {reason:?}"),
+    }
+  }
+
+  mod host_down {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    const NONE: [String; 0] = [];
+
+    fn lab(minutes: u32) -> Lab {
+      let mut lab = Lab::new();
+      lab.add_rule(
+        9,
+        Condition::HostDown {
+          minutes,
+        },
+      );
+      lab
+    }
+
+    fn reading(_: &Lab, second: u64) -> Option<Report> {
+      second.is_multiple_of(10).then(|| Report::Reading(Box::default()))
+    }
+
+    #[test]
+    fn it_counts_a_host_that_sends_nonsense() {
+      let mut lab = lab(5);
+      lab.read(Snapshot::default());
+      assert_eq!(lab.lose(Cause::CannotRead), NONE);
+      assert_eq!(lab.pass(299), NONE);
+      assert_eq!(lab.pass(1), ["start down: CannotRead"]);
+    }
+
+    #[test]
+    fn it_counts_a_host_that_was_never_there_from_when_the_watch_began() {
+      let mut lab = lab(5);
+      assert_eq!(lab.pass(299), NONE);
+      assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
+      assert_eq!(lab.pass(10_000), NONE);
+    }
+
+    #[test]
+    fn it_ends_with_the_first_reading_and_keeps_its_id() {
+      let mut lab = lab(1);
+      lab.pass(60);
+      let started = lab.alerts.open().next().unwrap().clone();
+      assert_eq!(
+        (started.host_name.as_str(), started.rule_name.as_str()),
+        ("host-1", "rule-9")
+      );
+      assert_eq!(started.id.to_string().len(), 32);
+      lab.pass(5);
+      let changes = lab.alerts.report(lab.now, id(1), Report::Reading(Box::default()));
+      assert_eq!(changes.len(), 1);
+      assert!(changes[0].is_end);
+      assert_eq!(changes[0].alert, started);
+      assert_eq!(lab.pass(59), NONE);
+      assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
+      assert_ne!(lab.alerts.open().next().unwrap().id, started.id);
+    }
+
+    #[test]
+    fn it_gives_an_agent_two_minutes_to_restart_after_an_update() {
+      let mut lab = lab(1);
+      let update = |lab: &mut Lab| {
+        lab.read(Snapshot::default());
+        lab.report(Report::Installing(true));
+        lab.lose(Cause::NoAnswer);
+      };
+      update(&mut lab);
+      assert_eq!(lab.pass(119), NONE);
+      assert_eq!(lab.read(Snapshot::default()), NONE);
+      update(&mut lab);
+      lab.pass(30);
+      // It tries again meanwhile.
+      lab.lose(Cause::NoAnswer);
+      assert_eq!(lab.pass(89), NONE);
+      assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
+      lab.read(Snapshot::default());
+      // The next time it goes without a word.
+      lab.lose(Cause::NoAnswer);
+      assert_eq!(lab.pass(60), ["start down: NoAnswer"]);
+    }
+
+    #[test]
+    fn it_counts_from_when_the_agent_left_once_the_two_minutes_are_over() {
+      let mut lab = lab(5);
+      lab.read(Snapshot::default());
+      lab.pass(8);
+      lab.report(Report::Installing(true));
+      lab.lose(Cause::NoAnswer);
+      assert_eq!(lab.pass(299), NONE);
+      assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
+    }
+
+    #[test]
+    fn it_starts_at_once_when_only_the_user_can_help() {
+      for (cause, reason) in [
+        (Cause::CertificateChanged, "CertificateChanged"),
+        (Cause::KeyMissing, "LoginRefused"),
+        (Cause::KeyOwnerMissing, "LoginRefused"),
+        (Cause::KeyRefused, "LoginRefused"),
+        (Cause::OldAgent, "AgentTooOld"),
+        (Cause::SshHostKeyChanged, "CannotRead"),
+        (Cause::SshLoginRefused, "LoginRefused"),
+      ] {
+        let mut lab = lab(1440);
+        lab.read(Snapshot::default());
+        assert_eq!(lab.lose(cause), [format!("start down: {reason}")]);
+        // Another reason does not make it another alert.
+        assert_eq!(lab.lose(Cause::NoAnswer), NONE);
+        assert_eq!(lab.pass(3600), NONE);
+        assert_eq!(lab.read(Snapshot::default()), [format!("end down: {reason}")]);
+      }
+    }
+
+    #[test]
+    fn it_starts_nothing_for_a_host_that_comes_and_goes() {
+      let mut lab = lab(5);
+      let told = lab.pass_with(3600, |_, second| match second % 60 {
+        0 => Some(Report::Lost(Cause::NoAnswer)),
+        30 => Some(Report::Reading(Box::default())),
+        _ => None,
+      });
+      assert_eq!(told, NONE);
+      assert_eq!(lab.pass_with(3600, reading), NONE);
+    }
+  }
+
+  mod step {
+    use std::time::Instant;
+
+    use super::*;
+
+    #[test]
+    fn it_is_fast_with_a_full_setup() {
+      let mut lab = Lab::new();
+      for number in 2..=200 {
+        lab.add_host(number);
+      }
+      for number in 1..=100 {
+        lab.add_rule(
+          number,
+          Condition::HostDown {
+            minutes: 5,
+          },
+        );
+      }
+      lab.pass(1);
+      let started = Instant::now();
+      assert_eq!(lab.alerts.step(lab.now), []);
+      let took = started.elapsed();
+      // Only a release build has to be fast.
+      assert!(cfg!(debug_assertions) || took < Duration::from_millis(10), "{took:?}");
+      println!("one step took {took:?}");
+    }
+  }
+}

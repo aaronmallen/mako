@@ -20,3 +20,20 @@ pub enum Cause {
   SshHostKeyChanged,
   SshLoginRefused,
 }
+
+impl Cause {
+  /// Whether the host stays lost until the user changes something, so that waiting is of no use.
+  pub const fn needs_user(self) -> bool {
+    match self {
+      Self::CannotRead | Self::NoAnswer => false,
+      Self::CertificateChanged
+      | Self::KeyMissing
+      | Self::KeyOwnerMissing
+      | Self::KeyRefused
+      | Self::OldAgent
+      | Self::PlainHttp
+      | Self::SshHostKeyChanged
+      | Self::SshLoginRefused => true,
+    }
+  }
+}
