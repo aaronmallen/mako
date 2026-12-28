@@ -1,4 +1,5 @@
 pub mod agent_update;
+pub mod alerts;
 pub mod approval;
 pub mod approval_notices;
 pub mod docs;
@@ -42,6 +43,7 @@ impl Mako {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Screen {
+  Alerts,
   Help,
   Host(String),
   Lookup,

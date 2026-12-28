@@ -16,6 +16,7 @@ use crate::{
   screens::{
     Screen,
     agent_update::OpenReasons,
+    alerts::AlertsScreen,
     approval::Approvals,
     docs::{DocsScreen, Leave},
     docs_folder::DocsFolder,
@@ -58,6 +59,7 @@ impl Render for Broken {
 
 /// The main window.
 pub struct Mako {
+  pub(crate) alerts: AlertsScreen,
   pub(crate) approvals: Approvals,
   /// When the shown readings were taken. It stands still while Mako is paused.
   pub(crate) captured_at: i64,
@@ -112,6 +114,7 @@ impl Mako {
     })
     .detach();
     let mut this = Self {
+      alerts: AlertsScreen::new(&monitor, cx),
       approvals: Approvals::default(),
       captured_at: mako_model::now(),
       docs: DocsScreen::new(window, cx),
@@ -176,7 +179,9 @@ impl Mako {
 
   /// Shows how the agents do, also while Mako is paused and whatever the redraw interval is.
   pub(crate) fn follow_agents(&mut self, cx: &mut Context<Self>) {
+    let watcher = self.monitor.watcher();
     if self.monitor.follow_agents(&mut self.hosts)
+      | self.alerts.follow(watcher)
       | self.follow_approval_notices()
       | self.follow_docs()
       | self.follow_petitions()
@@ -208,7 +213,12 @@ impl Mako {
     self.servers.leave();
     self.screen = screen;
     self.scroll.set_offset(point(px(0.0), px(0.0)));
-    window.focus(&self.focus, cx);
+    let focus = if self.screen == Screen::Alerts {
+      self.alerts.title()
+    } else {
+      &self.focus
+    };
+    window.focus(focus, cx);
     self.follow_notes(cx);
     self.follow_log(cx);
     cx.notify();
@@ -432,7 +442,7 @@ impl Mako {
           Screen::Host(_) => self.press_on_host(key, window, cx),
           Screen::Lookup => self.press_on_lookup(key, window, cx),
           Screen::Overview => self.press_on_overview(key, window, cx),
-          Screen::Help | Screen::Options | Screen::Servers => false,
+          Screen::Alerts | Screen::Help | Screen::Options | Screen::Servers => false,
         };
         if !handled {
           match key {
@@ -543,11 +553,12 @@ impl Render for Mako {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let palette = self.palette;
     let width = match self.screen {
-      Screen::Help | Screen::Options => Some(px(1000.0)),
+      Screen::Alerts | Screen::Help | Screen::Options => Some(px(1000.0)),
       Screen::Host(_) | Screen::Lookup | Screen::Servers => Some(px(1360.0)),
       Screen::Overview => None,
     };
     let screen = match self.screen.clone() {
+      Screen::Alerts => self.render_alerts().into_any_element(),
       Screen::Help => self.render_help(cx).into_any_element(),
       Screen::Host(name) if self.is_long() => self.render_long_docs(&name, window, cx),
       Screen::Host(name) => self.render_host(&name, window, cx).into_any_element(),

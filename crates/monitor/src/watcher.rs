@@ -46,6 +46,14 @@ pub struct Watcher {
 }
 
 impl Watcher {
+  /// A watcher as the window could see it, for a test of the window.
+  pub const fn new(shown: Option<Shown>, state: WatcherState) -> Self {
+    Self {
+      shown,
+      state,
+    }
+  }
+
   /// Takes in what the watcher said.
   fn hear(&mut self, report: WatcherReport) {
     self.state = match report {

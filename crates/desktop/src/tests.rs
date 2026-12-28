@@ -14,7 +14,7 @@ use gpui_kit::{
   px, size,
   test::{ElementSnapshot, TestWindowExt},
 };
-use mako_config::{Gem, Host, Keyring, Mode, SourceType};
+use mako_config::{Clock, Gem, Host, Keyring, Mode, SourceType};
 use mako_model::{App, AppState, CacheType, Cause, DiskUse, Gpu, Interface, Memory, Process, Snapshot, Tasks, Volume};
 use mako_monitor::{HostState, LeftKey, Monitor};
 use mako_sources::{Event, Stop};
@@ -513,6 +513,7 @@ fn hosts() -> Vec<HostState> {
 }
 
 mod agent_updates;
+mod alerts;
 mod app_counts;
 mod approvals;
 mod change_log;

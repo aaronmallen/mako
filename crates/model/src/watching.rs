@@ -2,7 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Alert, Bytes, Edit, EditRefusal, HostHealth, ItemId, ServiceKind, ShownSetup};
+use crate::{
+  Alert, Bytes, Condition, Edit, EditRefusal, HostHealth, Item, ItemId, Reported, Reports, Rule, RuleHosts, RuleMetric,
+  Sensor, ServiceKind, ShownHost, ShownSetup,
+};
 
 /// Why a call to a service did not work. It holds no part of the call and none of the answer but its number.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, thiserror::Error)]
@@ -241,6 +244,60 @@ impl Watching {
   pub const ALERTS: usize = 1000;
   /// How many changes the watcher remembers, the last ones.
   pub const REMEMBERED: usize = 200;
+
+  /// The hosts that a rule is about.
+  pub fn hosts_of<'a>(&'a self, rule: &'a Rule) -> impl Iterator<Item = &'a Item<ShownHost>> {
+    self.setup.hosts.iter().filter(move |host| match rule.hosts() {
+      RuleHosts::Every => true,
+      RuleHosts::Some(hosts) => hosts.contains(&host.id()),
+    })
+  }
+
+  /// Whether a host reports what a condition needs.
+  pub fn reports(&self, host: ItemId, condition: Condition) -> Reported {
+    let health = self.hosts.iter().find(|health| health.host == host);
+    health.map_or(Reported::Unknown, |host| host.health.reports.has(condition))
+  }
+
+  /// Whether nothing can ever come of a rule as it is: it covers no host, it has no destination, or no host that it
+  /// covers reports what it needs.
+  pub fn sends_nothing(&self, rule: &Rule) -> bool {
+    let mut hosts = self.hosts_of(rule);
+    rule.destinations().is_empty() || hosts.all(|host| self.reports(host.id(), rule.condition()) == Reported::No)
+  }
+}
+
+impl Reports {
+  /// Whether it has what a condition needs.
+  pub const fn has(&self, condition: Condition) -> Reported {
+    match condition {
+      Condition::AppTrouble => self.apps,
+      Condition::Disk {
+        ..
+      }
+      | Condition::HostDown {
+        ..
+      } => Reported::Yes,
+      Condition::Metric {
+        metric, ..
+      } => match metric {
+        RuleMetric::Cpu | RuleMetric::Download | RuleMetric::Memory | RuleMetric::Upload => Reported::Yes,
+        RuleMetric::Gpu => self.gpu,
+        RuleMetric::Load => self.load,
+      },
+      Condition::Temperature {
+        sensor, ..
+      } => match sensor {
+        Sensor::Cpu => self.cpu_temperature,
+        Sensor::Gpu => self.gpu_temperature,
+      },
+      Condition::Update => match (self.agent_update, self.apps) {
+        (Reported::Yes, _) | (_, Reported::Yes) => Reported::Yes,
+        (Reported::No, Reported::No) => Reported::No,
+        _ => Reported::Unknown,
+      },
+    }
+  }
 }
 
 /// How one host of the setup is.
@@ -280,6 +337,67 @@ pub type WatcherId = Bytes<16>;
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  fn watching() -> Watching {
+    Watching {
+      alerts: Vec::new(),
+      all_alerts: 0,
+      can_write: true,
+      changes: 0,
+      destinations: Vec::new(),
+      hosts: Vec::new(),
+      id: "00000000000000000000000000000001".to_owned().try_into().unwrap(),
+      now: 5,
+      old_places: Vec::new(),
+      pings: Pings::default(),
+      setup: ShownSetup::default(),
+    }
+  }
+
+  mod watching {
+    use super::*;
+
+    mod sends_nothing {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+      use crate::{HostSource, WatchedHost};
+
+      #[test]
+      fn it_looks_at_hosts_destinations_and_what_the_hosts_report() {
+        let mut watching = watching();
+        let id = |number: u8| format!("{number:016x}").try_into().unwrap();
+        let rule = |hosts, destinations, condition| Rule::new("Rule", condition, hosts, destinations, None);
+        let (apps, update) = (Condition::AppTrouble, Condition::Update);
+        assert!(watching.sends_nothing(&rule(RuleHosts::Every, vec![id(9)], update)));
+        watching.setup.hosts = [1, 2]
+          .map(|number| {
+            let host = WatchedHost::new(&number.to_string(), "box.lan", HostSource::Agent);
+            Item::new(id(number), host.shown())
+          })
+          .into();
+        assert!(!watching.sends_nothing(&rule(RuleHosts::Every, vec![id(9)], apps)));
+        assert!(watching.sends_nothing(&rule(RuleHosts::Every, Vec::new(), apps)));
+        assert!(watching.sends_nothing(&rule(RuleHosts::Some(Vec::new()), vec![id(9)], apps)));
+        let health = |number, apps| WatchedHealth {
+          health: HostHealth {
+            reports: Reports {
+              agent_update: Reported::Yes,
+              apps,
+              ..Reports::default()
+            },
+            ..HostHealth::default()
+          },
+          host: id(number),
+        };
+        watching.hosts = vec![health(1, Reported::No), health(2, Reported::Yes)];
+        assert_eq!(watching.reports(id(1), apps), Reported::No);
+        assert!(!watching.sends_nothing(&rule(RuleHosts::Every, vec![id(9)], apps)));
+        assert!(watching.sends_nothing(&rule(RuleHosts::Some(vec![id(1)]), vec![id(9)], apps)));
+        assert!(!watching.sends_nothing(&rule(RuleHosts::Some(vec![id(1)]), vec![id(9)], update)));
+      }
+    }
+  }
 
   mod pings {
     use super::*;
