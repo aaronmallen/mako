@@ -1,14 +1,16 @@
 //! The one way in which each form on the Alerts page saves, fails and clashes.
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui_kit::{
   AnyElement, App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-  StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, base::A11yDisabledExt, div, prelude::FluentBuilder,
-  px, relative,
+  StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, base::A11yDisabledExt, canvas, div, point,
+  prelude::FluentBuilder, px, relative,
 };
 use mako_model::{CheckError, Edit, EditRefusal, Instruction, ItemId, ShownItem};
 use mako_monitor::{AskNow, ChangeNews, WatcherState};
 
-use crate::{app::Mako, widget::button};
+use crate::{app::Mako, leave::Way, screens::Screen, widget::button};
 
 /// How long "Saved" shows beside the title of a part.
 const SAVED: i64 = 4000;
@@ -59,17 +61,26 @@ pub struct Form {
   ask_now: AskNow,
   base: Base,
   fields: Box<dyn Fields>,
+  fields_focus: FocusHandle,
   focus: FocusHandle,
   /// Whether it removes the item, and asks for a second press.
   is_removal: bool,
   notice: Option<Notice>,
   notice_focus: FocusHandle,
+  /// Whether the box has yet to scroll into view.
+  notice_hides: Rc<Cell<bool>>,
   /// Where the focus goes once the form is gone.
   opener: FocusHandle,
   part: Part,
   stage: Stage,
   /// Waits for what comes of a change. Mako stops asking when this goes.
   task: Task<()>,
+  /// The form that handed over to this one. It comes back when this one closes.
+  under: Option<Box<Self>>,
+  /// Where the focus was when Mako asked what to do with what was typed.
+  was_at: Option<FocusHandle>,
+  /// Where the user wants to go once this form is settled.
+  way: Option<Way>,
 }
 
 impl Form {
@@ -78,14 +89,19 @@ impl Form {
       ask_now: AskNow::default(),
       base,
       fields: Box::new(fields),
+      fields_focus: cx.focus_handle(),
       focus: cx.focus_handle(),
       is_removal: false,
       notice: None,
       notice_focus: cx.focus_handle(),
+      notice_hides: Rc::default(),
       opener: opener.clone(),
       part,
       stage: Stage::Open,
       task: Task::ready(()),
+      under: None,
+      was_at: None,
+      way: None,
     }
   }
 
@@ -94,6 +110,10 @@ impl Form {
   pub fn follow(&mut self, state: &WatcherState) -> bool {
     // A change that went out hears by itself what came of it.
     if self.stage != Stage::Open {
+      return false;
+    }
+    // The question whether to leave stays up, or nobody could leave while the watcher comes and goes.
+    if matches!(self.notice, Some(Notice::Discard | Notice::Leave)) {
       return false;
     }
     let notice = match state {
@@ -125,12 +145,23 @@ impl Form {
     has_changed
   }
 
+  /// Whether the focus is in one of the fields, so that no key means anything but itself.
+  pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+    self.fields_focus.contains_focused(window, cx)
+  }
+
   /// Makes this a form that removes the item once the user confirms that.
   pub fn removing(self) -> Self {
     Self {
       is_removal: true,
       ..self
     }
+  }
+
+  /// Whether this form, or one that waits under it, holds something that is not saved.
+  fn has_unsaved(&self, cx: &App) -> bool {
+    let is_unsaved = self.stage != Stage::Open || (!self.is_removal && self.fields.has_changed(cx));
+    is_unsaved || self.under.as_ref().is_some_and(|under| under.has_unsaved(cx))
   }
 }
 
@@ -144,6 +175,10 @@ enum Notice {
   /// Another Mako changed the item.
   Changed(ShownItem),
   Discard,
+  /// The user wants to go elsewhere, and what they typed is not saved.
+  Leave,
+  /// The user wants to go elsewhere while nobody knows whether the change was saved.
+  LeaveUnknown,
   /// It was saved, and another Mako changed it since.
   MovedOn(Option<ShownItem>),
   NoAnswer,
@@ -165,8 +200,12 @@ enum Press {
   /// Saves over what is there now.
   KeepMine,
   KeepEditing,
+  /// Drops what was typed and goes where the user wanted.
+  Leave,
   Save,
   SaveAsNew,
+  /// Goes back to waiting for the watcher.
+  Stay,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -213,6 +252,10 @@ impl Mako {
       Stage::Open
     };
     form.fields.set_locked(form.stage != Stage::Open, cx);
+    let is_leaving = form.way.is_some();
+    if form.stage == Stage::Open && !matches!(news, ChangeNews::Saved(_)) {
+      form.way = None;
+    }
     let notice = match news {
       ChangeNews::CannotTell => {
         form.fields.forget_secret(cx);
@@ -229,6 +272,7 @@ impl Mako {
           Notice::MovedOn(theirs)
         }
       },
+      ChangeNews::NoAnswer if is_leaving => Notice::LeaveUnknown,
       ChangeNews::NoAnswer => Notice::NoAnswer,
       // The report about the watcher can come a moment later than this.
       ChangeNews::NotRunning if state == WatcherState::Watching => Notice::NotSent {
@@ -266,7 +310,56 @@ impl Mako {
     self.show_notice(notice, window, cx);
   }
 
+  /// Leaves a field with `Esc`, or asks when what was typed is not saved. It returns whether there was anything to do.
+  pub(crate) fn escape_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    let Some(form) = &self.alerts.form else {
+      return false;
+    };
+    match form.notice {
+      Some(Notice::Discard | Notice::Leave) => self.press_notice(Press::KeepEditing, window, cx),
+      Some(Notice::LeaveUnknown) => self.press_notice(Press::Stay, window, cx),
+      _ if form.is_typing(window, cx) && form.has_unsaved(cx) => self.leave(Way::Up, window, cx),
+      _ => return false,
+    }
+    true
+  }
+
+  /// Opens a form over the one that is open, which comes back as it was when the new one closes.
+  pub(crate) fn hand_over(&mut self, mut form: Form, window: &mut Window, cx: &mut Context<Self>) {
+    form.under = self.alerts.form.take().map(Box::new);
+    self.show_alert_form(form, window, cx);
+  }
+
+  /// Keeps the user here while something is not saved, and asks what to do with it. Otherwise it gives the way back.
+  pub(crate) fn hold_for_form(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) -> Option<Way> {
+    let Some(form) = &mut self.alerts.form else {
+      return Some(way);
+    };
+    if matches!(way, Way::Screen(Screen::Alerts)) || !form.has_unsaved(cx) {
+      return Some(way);
+    }
+    if form.way.is_none() {
+      form.was_at = window.focused(cx);
+    }
+    form.way = Some(way);
+    match form.stage {
+      Stage::Open => self.show_notice(Notice::Leave, window, cx),
+      // Mako goes on as soon as the watcher answers.
+      Stage::Saving => {}
+      Stage::Unknown => self.show_notice(Notice::LeaveUnknown, window, cx),
+    }
+    cx.activate(true);
+    window.activate_window();
+    cx.notify();
+    None
+  }
+
+  /// Opens a form, and asks first when another one holds something that is not saved.
   pub(crate) fn open_alert_form(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) {
+    self.leave(Way::Form(Box::new(form)), window, cx);
+  }
+
+  pub(crate) fn show_alert_form(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) {
     let start = if form.is_removal {
       form.notice_focus.clone()
     } else {
@@ -285,6 +378,10 @@ impl Mako {
     let is_changed = form.is_removal || form.fields.has_changed(cx);
     let can_save = !is_busy && is_changed && is_watching;
     let (status, status_color) = match (form.stage, is_changed) {
+      (Stage::Saving, _) if form.way.is_some() => (
+        "Saving. This can take up to 10 seconds. Mako goes on once it is saved.",
+        palette.muted,
+      ),
       (Stage::Saving, _) if form.is_removal => ("Removing. This can take up to 10 seconds.", palette.muted),
       (Stage::Saving, _) => (
         "Saving. This can take up to 10 seconds. The fields cannot change meanwhile.",
@@ -371,7 +468,7 @@ impl Mako {
             .when(form.is_removal && form.notice.is_none(), |fields| {
               fields.track_focus(&form.notice_focus)
             })
-            .child(fields),
+            .child(div().track_focus(&form.fields_focus).child(fields)),
         )
         .children(notice)
         .child(bar)
@@ -389,6 +486,7 @@ impl Mako {
     }
     let Some(edit) = form.fields.edit(form.base, cx) else {
       form.notice = None;
+      form.way = None;
       let start = form.fields.start(cx);
       window.focus(&start, cx);
       cx.notify();
@@ -430,10 +528,16 @@ impl Mako {
     })
   }
 
+  /// Closes the form, and goes where the user wanted to go meanwhile.
   fn close_alert_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     if let Some(form) = self.alerts.form.take() {
+      self.alerts.form = form.under.map(|under| *under);
       window.focus(&form.opener, cx);
       cx.notify();
+      // A form that waited under this one can hold something too.
+      if let Some(way) = form.way {
+        self.leave(way, window, cx);
+      }
     }
   }
 
@@ -505,6 +609,8 @@ impl Mako {
       .role(Role::Alert)
       .test_support()
       .track_focus(&form.notice_focus)
+      .relative()
+      .child(self.scroll_into_view(&form.notice_hides))
       .child(
         div()
           .text_color(if *notice == Notice::Discard {
@@ -520,6 +626,7 @@ impl Mako {
   }
 
   fn press_notice(&mut self, press: Press, window: &mut Window, cx: &mut Context<Self>) {
+    let state = self.alerts.watcher.state().clone();
     let Some(form) = &mut self.alerts.form else {
       return;
     };
@@ -528,15 +635,41 @@ impl Mako {
       Press::Close => self.close_alert_form(window, cx),
       Press::KeepEditing => {
         form.notice = None;
-        let start = form.fields.start(cx);
+        form.way = None;
+        let start = form.was_at.take().unwrap_or_else(|| form.fields.start(cx));
+        form.follow(&state);
         window.focus(&start, cx);
         cx.notify();
+      }
+      Press::Leave => {
+        let way = form.way.take();
+        // The ones under it go too, since the user chose to drop what they typed.
+        form.under = None;
+        self.close_alert_form(window, cx);
+        if let Some(way) = way {
+          self.go_on(way, window, cx);
+        }
+      }
+      Press::Stay => {
+        form.way = None;
+        form.was_at = None;
+        self.show_notice(Notice::NoAnswer, window, cx);
       }
       Press::KeepMine => {
         if let Some(Notice::Added(theirs) | Notice::Changed(theirs)) = &form.notice {
           form.base = Some((theirs.id(), theirs.version()));
         }
         self.save_form(window, cx);
+      }
+      Press::Save if state != WatcherState::Watching => {
+        form.way = None;
+        self.show_notice(
+          Notice::NotSent {
+            state,
+          },
+          window,
+          cx,
+        );
       }
       Press::Save => self.save_form(window, cx),
       Press::SaveAsNew => {
@@ -546,9 +679,31 @@ impl Mako {
     }
   }
 
+  /// Lies over the box and scrolls the page to it once, since the box can come up where the user does not look.
+  fn scroll_into_view(&self, hides: &Rc<Cell<bool>>) -> impl IntoElement + use<> {
+    let (hides, scroll) = (hides.clone(), self.scroll.clone());
+    canvas(
+      move |bounds, window, cx| {
+        if hides.take() {
+          let (page, offset) = (scroll.bounds(), scroll.offset());
+          let below = (bounds.bottom() - page.bottom()).min(bounds.top() - page.top());
+          let by = below.max(px(0.0)) + (bounds.top() - page.top()).min(px(0.0));
+          if by != px(0.0) {
+            scroll.set_offset(point(offset.x, offset.y - by));
+            window.defer(cx, |window, _| window.refresh());
+          }
+        }
+      },
+      |_, (), _, _| {},
+    )
+    .absolute()
+    .size_full()
+  }
+
   fn show_notice(&mut self, notice: Notice, window: &mut Window, cx: &mut Context<Self>) {
     if let Some(form) = &mut self.alerts.form {
       form.notice = Some(notice);
+      form.notice_hides.set(true);
       window.focus(&form.notice_focus, cx);
       cx.notify();
     }
@@ -618,6 +773,20 @@ impl Notice {
         "Discard what you typed?",
         &["Nothing on the watcher changes."],
         &[("Discard", Press::Close), ("Keep editing", Press::KeepEditing)],
+      ),
+      Self::Leave => words(
+        "This change is not saved",
+        &["Save it before you go on, or drop it."],
+        &[
+          ("Save", Press::Save),
+          ("Discard", Press::Leave),
+          ("Keep editing", Press::KeepEditing),
+        ],
+      ),
+      Self::LeaveUnknown => words(
+        "Not known yet whether this is saved",
+        &["The watcher did not answer. If you leave now, Mako stops asking, and you have to look for yourself later."],
+        &[("Stay", Press::Stay), ("Leave", Press::Leave)],
       ),
       Self::MovedOn(theirs) => words(
         "Saved, but another Mako changed it since",

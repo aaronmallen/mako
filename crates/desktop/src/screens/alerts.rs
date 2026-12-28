@@ -61,12 +61,18 @@ impl AlertsScreen {
   }
 
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
-    self.open.filter().focus_handle(cx).is_focused(window)
+    let is_in_form = self.form.as_ref().is_some_and(|form| form.is_typing(window, cx));
+    is_in_form || self.open.filter().focus_handle(cx).is_focused(window)
   }
 
   #[cfg(test)]
   pub const fn filter(&self) -> &gpui_kit::Entity<gpui_kit::component::input::InputState> {
     self.open.filter()
+  }
+
+  #[cfg(test)]
+  pub const fn watcher(&self) -> &Watcher {
+    &self.watcher
   }
 
   pub(crate) fn show(&mut self, watcher: Watcher, now: i64, cx: &mut App) {

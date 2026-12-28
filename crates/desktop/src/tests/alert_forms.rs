@@ -19,6 +19,7 @@ use super::{
   *,
 };
 use crate::{
+  leave::Way,
   screens::alerts::form::{Base, Fields, Form, Part},
   secret_field::{SecretField, SecretState, secret_input},
 };
@@ -125,8 +126,12 @@ struct Lab {
 
 impl Lab {
   fn new(width: f32) -> Self {
+    Self::with_size(width, 1500.0)
+  }
+
+  fn with_size(width: f32, height: f32) -> Self {
     let runtime = Runtime::new().unwrap();
-    let mut stage = Stage::with_size(width, 1500.0, hosts());
+    let mut stage = Stage::with_size(width, height, hosts());
     stage.cx.allow_parking();
     let folder = tempfile::tempdir().unwrap();
     let watcher = runtime.block_on(StandIn::start(folder.path()));
@@ -166,26 +171,22 @@ impl Lab {
     self.pass("the setup did not come", |stage| stage.shows("open-alerts-count"));
   }
 
-  /// Opens the made-up form for an item, or for a new one, and types a name.
+  /// Opens the made-up form for an item, or for a new one.
   fn open(&mut self, base: Base) -> Sample {
-    let mako = self.stage.mako.clone();
-    let window = self.stage.window;
-    let sample = self.stage.cx.update_window(window, |_, window, cx| {
-      let sample = Sample {
-        error: cx.new(|_| None),
-        is_locked: cx.new(|_| false),
-        name: cx.new(|cx| InputState::new(window, cx).default_value("Home")),
-        secret: cx.new(|cx| SecretField::new(base.is_some(), cx)),
-        was: "Home".into(),
-      };
-      mako.update(cx, |mako, cx| {
-        let opener = mako.alerts.title().clone();
-        let form = Form::new(Part::Destinations, base, sample.clone(), &opener, cx);
-        mako.open_alert_form(form, window, cx);
-      });
-      sample
-    });
-    let sample = sample.unwrap();
+    let sample = self.sample(base);
+    let (mako, window) = (self.stage.mako.clone(), self.stage.window);
+    let shown = sample.clone();
+    self
+      .stage
+      .cx
+      .update_window(window, |_, window, cx| {
+        mako.update(cx, |mako, cx| {
+          let opener = mako.alerts.title().clone();
+          let form = Form::new(Part::Destinations, base, shown, &opener, cx);
+          mako.open_alert_form(form, window, cx);
+        });
+      })
+      .unwrap();
     self.stage.draw();
     assert!(self.stage.shows("alert-form"));
     sample
@@ -198,6 +199,18 @@ impl Lab {
       stage.draw();
       is_so(stage)
     });
+  }
+
+  fn sample(&mut self, base: Base) -> Sample {
+    let window = self.stage.window;
+    let sample = self.stage.cx.update_window(window, |_, window, cx| Sample {
+      error: cx.new(|_| None),
+      is_locked: cx.new(|_| false),
+      name: cx.new(|cx| InputState::new(window, cx).default_value("Home")),
+      secret: cx.new(|cx| SecretField::new(base.is_some(), cx)),
+      was: "Home".into(),
+    });
+    sample.unwrap()
   }
 
   /// Lets the watcher answer each change with this.
@@ -496,4 +509,260 @@ fn it_removes_after_a_second_press() {
   lab.say(refused(EditRefusal::Moved(None)));
   lab.stage.click("alert-form-save");
   lab.pass("the form stays", |stage| !stage.shows("alert-form"));
+}
+
+/// Every way out of a form but its own Cancel, and what Mako notes when it goes there.
+const WAYS: [(&str, &str); 9] = [
+  ("tab", "screen"),
+  ("page key", "screen"),
+  ("other form", "form"),
+  ("escape", "up"),
+  ("close button", "close"),
+  ("system close", "close"),
+  ("q", "quit"),
+  ("Quit", "quit"),
+  ("restart", "restart"),
+];
+
+impl Lab {
+  /// The ways that Mako went so far.
+  fn gone(&mut self) -> Vec<&'static str> {
+    self.stage.read(|mako| mako.gone.clone())
+  }
+
+  /// Tries one way out, as the user would.
+  fn try_way(&mut self, way: &str, sample: &Sample) {
+    // A key that opens a page works only outside the fields.
+    let has_field = way == "escape";
+    let (mako, window) = (self.stage.mako.clone(), self.stage.window);
+    let focus = if has_field {
+      self.stage.cx.update(|cx| sample.name.focus_handle(cx))
+    } else {
+      self.stage.read(|mako| mako.focus.clone())
+    };
+    self
+      .stage
+      .cx
+      .update_window(window, |_, window, cx| window.focus(&focus, cx))
+      .unwrap();
+    self.stage.draw();
+    match way {
+      "tab" => self.stage.click("Servers"),
+      "page key" => self.stage.press(&["s"]),
+      "other form" => drop(self.open(None)),
+      "escape" => self.stage.press(&["escape"]),
+      "q" => self.stage.press(&["q"]),
+      "Quit" => {
+        self.stage.cx.update(|cx| cx.dispatch_action(&crate::Quit));
+        self.stage.draw();
+      }
+      _ => {
+        self
+          .stage
+          .cx
+          .update_window(window, |_, window, cx| {
+            mako.update(cx, |mako, cx| match way {
+              "restart" => mako.leave(Way::Restart, window, cx),
+              "close button" => mako.leave(Way::CloseWindow, window, cx),
+              _ => {
+                if mako.may_close(window, cx) {
+                  mako.gone.push("close");
+                }
+              }
+            });
+          })
+          .unwrap();
+        // The window is gone once it closed.
+        if self.gone().last() != Some(&"close") {
+          self.stage.draw();
+        }
+      }
+    }
+  }
+}
+
+#[test]
+fn it_asks_on_each_way_out_and_goes_on_from_there() {
+  for (way, goes) in WAYS {
+    let mut lab = Lab::new(1360.0);
+    let sample = lab.open(Some((id(10), 1)));
+    lab.type_name(&sample, "Flat");
+    let before = lab.gone();
+    lab.try_way(way, &sample);
+    lab.box_says("This change is not saved");
+    assert_eq!(lab.gone(), before, "{way}");
+    if way == "tab" {
+      lab.stage.save("form-leave");
+    }
+    lab.stage.click("notice-Keep editing");
+    assert!(!lab.stage.shows("alert-form-notice"), "{way}");
+    let name = lab.stage.cx.update(|cx| sample.name.read(cx).value().to_string());
+    assert_eq!((name.as_str(), lab.gone()), ("Flat", before.clone()), "{way}");
+    if way == "escape" {
+      let window = lab.stage.window;
+      let focus = lab.stage.cx.update(|cx| sample.name.focus_handle(cx));
+      let is_back = lab
+        .stage
+        .cx
+        .update_window(window, |_, window, _| focus.is_focused(window));
+      assert!(is_back.unwrap());
+    }
+
+    lab.try_way(way, &sample);
+    lab.box_says("This change is not saved");
+    let mako = lab.stage.mako.clone();
+    // The window of some of these goes away, so nothing is drawn after this.
+    lab
+      .stage
+      .cx
+      .update_window(lab.stage.window, |_, window, cx| window.click("notice-Discard", cx))
+      .unwrap();
+    let (gone, is_open) = lab
+      .stage
+      .cx
+      .update(|cx| (mako.read(cx).gone.clone(), mako.read(cx).alerts.form.is_some()));
+    assert_eq!((gone.last(), gone.len()), (Some(&goes), before.len() + 1), "{way}");
+    assert_eq!(is_open, way == "other form", "{way}");
+    assert_eq!(lab.sent(), 0, "{way}");
+  }
+}
+
+#[test]
+fn it_asks_nothing_when_nothing_would_be_lost() {
+  for (way, goes) in WAYS {
+    let mut lab = Lab::new(1360.0);
+    let sample = lab.open(Some((id(10), 1)));
+    let before = lab.gone().len();
+    let mako = lab.stage.mako.clone();
+    lab.try_way(way, &sample);
+    let gone = lab.stage.cx.update(|cx| mako.read(cx).gone.clone());
+    // Out of a field that did not change, `Esc` only takes the focus along.
+    let expected = if way == "escape" { None } else { Some(&goes) };
+    assert_eq!(gone.get(before), expected, "{way}");
+  }
+}
+
+#[test]
+fn it_goes_on_once_the_change_is_saved() {
+  let mut lab = Lab::new(1360.0);
+  let sample = lab.open(Some((id(10), 1)));
+  lab.type_name(&sample, "Flat");
+  lab.stage.click("Servers");
+  lab.say(refused(EditRefusal::CannotWrite));
+  lab.stage.click("notice-Save");
+  lab.box_says("The watcher could not write its file.");
+  assert_eq!(lab.stage.read(|mako| mako.screen.clone()), Screen::Alerts);
+
+  // It stays here now, since it was not saved.
+  lab.say(saved(1));
+  lab.stage.click("notice-Save again");
+  lab.pass("the form stays", |stage| !stage.shows("alert-form"));
+  assert_eq!(lab.stage.read(|mako| mako.screen.clone()), Screen::Alerts);
+
+  let sample = lab.open(Some((id(10), 1)));
+  lab.type_name(&sample, "Flat");
+  lab.stage.click("Servers");
+  lab.stage.click("notice-Save");
+  lab.pass("Mako stays", |stage| stage.read(|mako| mako.screen == Screen::Servers));
+}
+
+#[test]
+fn it_waits_with_the_way_out_while_a_change_is_on_its_way() {
+  let mut lab = Lab::new(1360.0);
+  let sample = lab.open(Some((id(10), 1)));
+  lab.type_name(&sample, "Flat");
+  lab.watcher.script().reaction = Reaction::Silent;
+  lab.stage.click("alert-form-save");
+  lab.stage.click("Servers");
+  assert!(lab.status().ends_with("Mako goes on once it is saved."));
+  let watcher = &lab.watcher;
+  lab.stage.wait("nothing went out", |_| asked(watcher, "Flat") == 1);
+  lab.watcher.leave();
+  lab.box_says("Not known yet whether this is saved.");
+  lab.stage.save("form-leave-unknown");
+  lab.stage.click("notice-Stay");
+  lab.box_says("The watcher did not answer.");
+  lab.stage.click("Servers");
+  lab.box_says("Not known yet whether this is saved.");
+  lab.stage.click("notice-Leave");
+  assert_eq!(lab.stage.read(|mako| mako.screen.clone()), Screen::Servers);
+}
+
+#[test]
+fn it_asks_the_same_while_the_watcher_is_away() {
+  let mut lab = Lab::new(1360.0);
+  let sample = lab.open(Some((id(10), 1)));
+  lab.type_name(&sample, "Flat");
+  lab.stage.click("Servers");
+  lab.watcher.leave();
+  lab.pass("the watcher stays", |stage| {
+    stage.read(|mako| *mako.alerts.watcher().state() != mako_monitor::WatcherState::Watching)
+  });
+  lab.box_says("This change is not saved");
+  lab.stage.click("notice-Save");
+  lab.box_says("Mako cannot reach the watcher");
+  assert_eq!(lab.sent(), 0);
+  lab.stage.click("Servers");
+  lab.stage.click("notice-Discard");
+  assert_eq!(lab.stage.read(|mako| mako.screen.clone()), Screen::Servers);
+}
+
+#[test]
+fn it_hands_over_to_another_form_and_back() {
+  let mut lab = Lab::new(1360.0);
+  let first = lab.open(Some((id(10), 1)));
+  lab.type_name(&first, "Flat");
+  let (mako, window) = (lab.stage.mako.clone(), lab.stage.window);
+  let second = lab.sample(None);
+  let form = second.clone();
+  lab
+    .stage
+    .cx
+    .update_window(window, |_, window, cx| {
+      mako.update(cx, |mako, cx| {
+        let opener = mako.alerts.title().clone();
+        let form = Form::new(Part::Destinations, None, form, &opener, cx);
+        mako.hand_over(form, window, cx);
+      });
+    })
+    .unwrap();
+  lab.stage.draw();
+  assert!(!lab.stage.shows("alert-form-notice"));
+  assert_eq!(lab.status(), "No changes");
+  // What waits under this form is not lost without a question.
+  lab.stage.click("Servers");
+  lab.box_says("This change is not saved");
+  lab.stage.click("notice-Keep editing");
+  lab.stage.click("alert-form-cancel");
+  assert_eq!(lab.status(), "Not saved yet");
+  let name = lab.stage.cx.update(|cx| first.name.read(cx).value().to_string());
+  assert_eq!(name, "Flat");
+}
+
+#[test]
+fn it_takes_no_key_for_a_page_while_the_user_types() {
+  let mut lab = Lab::new(1360.0);
+  let sample = lab.open(Some((id(10), 1)));
+  let before = lab.gone();
+  lab.stage.press(&["s", "o", "q", "m", "?", "space"]);
+  lab.type_secret(&sample);
+  lab.stage.press(&["s", "o", "q", "m", "?"]);
+  assert_eq!(lab.gone(), before);
+  assert!(!lab.stage.shows("alert-form-notice"));
+}
+
+#[test]
+fn it_scrolls_to_the_question() {
+  let mut lab = Lab::with_size(1360.0, 500.0);
+  let sample = lab.open(Some((id(10), 1)));
+  lab.type_name(&sample, "Flat");
+  lab
+    .stage
+    .read(|mako| mako.scroll.set_offset(gpui_kit::Point::default()));
+  lab.stage.draw();
+  lab.stage.press(&["escape"]);
+  lab.box_says("This change is not saved");
+  lab.stage.draw();
+  let bounds = lab.stage.find("alert-form-notice".into()).unwrap().bounds();
+  assert!(bounds.top() >= px(0.0) && bounds.bottom() <= px(500.0), "{bounds:?}");
 }

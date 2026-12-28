@@ -223,12 +223,6 @@ impl Mako {
     }
   }
 
-  pub(crate) fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    if self.may_leave(Leave::Quit, window, cx) {
-      cx.quit();
-    }
-  }
-
   /// Saves what the user writes, in the notes or in the log.
   pub(crate) fn save_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     if self.docs.log.is_writing() {

@@ -11,8 +11,8 @@ use crate::{
   app::Mako,
   format,
   icon::{UPDATE, icon},
+  leave::Way,
   palette::Palette,
-  screens::docs::Leave,
   widget::button,
 };
 
@@ -328,6 +328,21 @@ impl Mako {
     format::moment(at, mako_model::now(), self.settings.clock())
   }
 
+  pub(crate) fn restart_for_update(&mut self, cx: &mut Context<Self>) {
+    if self.updates.install(true) {
+      if let Some(path) = self.updates.updater.as_ref().and_then(Updater::path)
+        && cfg!(target_os = "linux")
+      {
+        // The program that runs now sits in a folder that goes away with it. The AppImage is what must start.
+        cx.set_restart_path(path.to_owned());
+      }
+      cx.restart();
+    } else if let Phase::Failed(error) = &self.updates.phase {
+      self.error = Some(error.clone());
+    }
+    cx.notify();
+  }
+
   pub(crate) fn run_update_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
     match action {
       Action::Cancel => {
@@ -355,22 +370,7 @@ impl Mako {
           cx.open_url(&release.page());
         }
       }
-      Action::Restart => {
-        if !self.may_leave(Leave::Restart, window, cx) {
-          return;
-        }
-        if self.updates.install(true) {
-          if let Some(path) = self.updates.updater.as_ref().and_then(Updater::path)
-            && cfg!(target_os = "linux")
-          {
-            // The program that runs now sits in a folder that goes away with it. The AppImage is what must start.
-            cx.set_restart_path(path.to_owned());
-          }
-          cx.restart();
-        } else if let Phase::Failed(error) = &self.updates.phase {
-          self.error = Some(error.clone());
-        }
-      }
+      Action::Restart => self.leave(Way::Restart, window, cx),
     }
     cx.notify();
   }

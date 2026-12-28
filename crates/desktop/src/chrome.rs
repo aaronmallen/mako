@@ -1,13 +1,13 @@
 use gpui_kit::{
-  App, Context, Decorations, Div, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Rgba, Role, Stateful,
+  Context, Decorations, Div, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Rgba, Role, Stateful,
   StatefulInteractiveElement, Styled, TestSupportExt, TitlebarOptions, Window, WindowButton, WindowControlArea,
   WindowDecorations, WindowOptions, div, prelude::FluentBuilder, px, white,
 };
 
 use crate::{
-  CloseWindow,
   app::Mako,
   icon::{CLOSE, DOT, Icon, MAXIMIZE, MINIMIZE, icon, pixels},
+  leave::Way,
   palette::Palette,
 };
 
@@ -53,10 +53,9 @@ impl Action {
     }
   }
 
-  fn run(self, window: &mut Window, cx: &mut App) {
+  fn run(self, mako: &mut Mako, window: &mut Window, cx: &mut Context<Mako>) {
     match self {
-      // Text that is not saved can hold the window open.
-      Self::Close => window.dispatch_action(Box::new(CloseWindow), cx),
+      Self::Close => mako.leave(Way::CloseWindow, window, cx),
       Self::Maximize => window.zoom_window(),
       Self::Minimize => window.minimize_window(),
     }
@@ -128,14 +127,14 @@ pub fn hide_system_buttons(#[cfg_attr(not(target_os = "macos"), expect(unused_va
 }
 
 /// The buttons left of the header: on macOS, and on a Linux desktop that wants some there.
-pub fn left_buttons(layout: Layout, palette: &Palette, window: &Window, cx: &App) -> Option<Div> {
+pub fn left_buttons(layout: Layout, palette: &Palette, window: &Window, cx: &Context<Mako>) -> Option<Div> {
   if layout == Layout::Linux {
     let left = cx.button_layout().map(|layout| layout.left)?;
-    return linux_buttons(left, palette, window).map(|buttons| buttons.pl(px(24.0)));
+    return linux_buttons(left, palette, window, cx).map(|buttons| buttons.pl(px(24.0)));
   }
   (layout == Layout::Mac).then(|| {
     let dot = |action: Action, color: Rgba| {
-      control(action)
+      control(action, cx)
         .h(px(44.0))
         .hover(|button| button.opacity(0.8))
         .w(px(20.0))
@@ -169,7 +168,7 @@ pub fn options() -> WindowOptions {
 }
 
 /// The buttons right of the header on Windows and Linux. A Linux desktop says which ones it wants and in what order.
-pub fn right_buttons(layout: Layout, palette: &Palette, window: &Window, cx: &App) -> Option<Div> {
+pub fn right_buttons(layout: Layout, palette: &Palette, window: &Window, cx: &Context<Mako>) -> Option<Div> {
   const USUAL: [Option<WindowButton>; 3] = [
     Some(WindowButton::Minimize),
     Some(WindowButton::Maximize),
@@ -178,7 +177,7 @@ pub fn right_buttons(layout: Layout, palette: &Palette, window: &Window, cx: &Ap
   match layout {
     Layout::Linux => {
       let right = cx.button_layout().map_or(USUAL, |layout| layout.right);
-      linux_buttons(right, palette, window).map(|buttons| buttons.pl(px(32.0)).pr(px(24.0)))
+      linux_buttons(right, palette, window, cx).map(|buttons| buttons.pl(px(32.0)).pr(px(24.0)))
     }
     Layout::Mac | Layout::None => None,
     Layout::Windows => {
@@ -188,16 +187,16 @@ pub fn right_buttons(layout: Layout, palette: &Palette, window: &Window, cx: &Ap
           .flex()
           .flex_none()
           .pl(px(32.0))
-          .children(buttons.map(|action| boxed(action, palette).min_h(px(44.0)).w(px(46.0)).test_support())),
+          .children(buttons.map(|action| boxed(action, palette, cx).min_h(px(44.0)).w(px(46.0)).test_support())),
       )
     }
   }
 }
 
 /// A button that lights up under the pointer, red when it closes the window.
-fn boxed(action: Action, palette: &Palette) -> Stateful<Div> {
+fn boxed(action: Action, palette: &Palette, cx: &Context<Mako>) -> Stateful<Div> {
   let (bad, wash) = (palette.bad, palette.wash);
-  control(action)
+  control(action, cx)
     .hover(move |button| match action {
       Action::Close => button.bg(bad).text_color(white()),
       Action::Maximize | Action::Minimize => button.bg(wash),
@@ -205,7 +204,7 @@ fn boxed(action: Action, palette: &Palette) -> Stateful<Div> {
     .child(icon(action.icon(), palette.text))
 }
 
-fn control(action: Action) -> Stateful<Div> {
+fn control(action: Action, cx: &Context<Mako>) -> Stateful<Div> {
   div()
     .id(action.id())
     .aria_label(action.label())
@@ -221,7 +220,7 @@ fn control(action: Action) -> Stateful<Div> {
       if cfg!(target_os = "windows") {
         button.window_control_area(action.area())
       } else {
-        button.on_click(move |_, window, cx| action.run(window, cx))
+        button.on_click(cx.listener(move |this, _, window, cx| action.run(this, window, cx)))
       }
     })
 }
@@ -230,6 +229,7 @@ fn linux_buttons(
   wanted: impl IntoIterator<Item = Option<WindowButton>>,
   palette: &Palette,
   window: &Window,
+  cx: &Context<Mako>,
 ) -> Option<Div> {
   let supported = window.window_controls();
   let buttons: Vec<_> = wanted
@@ -241,7 +241,7 @@ fn linux_buttons(
       WindowButton::Minimize => supported.minimize.then_some(Action::Minimize),
     })
     .map(|action| {
-      boxed(action, palette)
+      boxed(action, palette, cx)
         .border_2()
         .border_color(palette.line)
         .size(px(36.0))

@@ -9,21 +9,13 @@ use mako_config::{Host, Mode, Redraw, Settings};
 use mako_monitor::{HostState, Monitor};
 
 use crate::{
-  CloseWindow, Quit,
   chrome::{self, Layout, drag_area, left_buttons, right_buttons},
   icon::orb,
+  leave::Way,
   palette::Palette,
   screens::{
-    Screen,
-    agent_update::OpenReasons,
-    alerts::AlertsScreen,
-    approval::Approvals,
-    docs::{DocsScreen, Leave},
-    docs_folder::DocsFolder,
-    host::HostScreen,
-    lookup::Lookup,
-    options::OptionsScreen,
-    overview::OverviewScreen,
+    Screen, agent_update::OpenReasons, alerts::AlertsScreen, approval::Approvals, docs::DocsScreen,
+    docs_folder::DocsFolder, host::HostScreen, lookup::Lookup, options::OptionsScreen, overview::OverviewScreen,
     servers::ServersScreen,
   },
   updates::Updates,
@@ -70,6 +62,9 @@ pub struct Mako {
   pub(crate) host_screen: HostScreen,
   pub(crate) lookup: Lookup,
   pub(crate) hosts: Vec<HostState>,
+  /// Each way that Mako went, without a question or after one.
+  #[cfg(test)]
+  pub(crate) gone: Vec<&'static str>,
   /// Whether the left button went down on the header, so that the next move drags the window.
   pub(crate) is_moving: bool,
   pub(crate) monitor: Arc<Monitor>,
@@ -121,6 +116,8 @@ impl Mako {
       docs_folder: DocsFolder::new(window, cx),
       error: None,
       focus,
+      #[cfg(test)]
+      gone: Vec::new(),
       host_screen: HostScreen::new(window, cx),
       lookup: Lookup::new(window, cx),
       hosts: monitor.hosts(),
@@ -138,17 +135,13 @@ impl Mako {
       ticker: Task::ready(()),
       updates,
     };
+    Self::watch_ways_out(window, cx);
     cx.on_app_quit(|this, cx| {
       this.rescue_notes(cx);
       this.updates.finish();
       std::future::ready(())
     })
     .detach();
-    let view = cx.entity().downgrade();
-    window.on_window_should_close(cx, move |window, cx| {
-      let may_leave = view.update(cx, |this, cx| this.may_leave(Leave::Close, window, cx));
-      may_leave.unwrap_or(true)
-    });
     this.follow_approval_notices();
     this.repaint(window, cx);
     this.start_ticker(cx);
@@ -191,9 +184,11 @@ impl Mako {
   }
 
   pub fn go(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
-    if !self.may_leave(Leave::Go(screen.clone()), window, cx) {
-      return;
-    }
+    self.leave(Way::Screen(screen), window, cx);
+  }
+
+  /// Shows this screen, whatever is on the one before it.
+  pub(crate) fn show_screen(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
     if let Screen::Host(name) = &screen {
       let settings = self.monitor.settings();
       let host = settings.hosts().iter().find(|host| host.name() == name);
@@ -209,6 +204,9 @@ impl Mako {
     let was_shown = matches!(self.screen, Screen::Host(_) | Screen::Servers);
     self.approvals.leave(was_shown);
     self.docs_folder.leave();
+    if screen != Screen::Alerts {
+      self.alerts.form = None;
+    }
     self.overview.leave();
     self.servers.leave();
     self.screen = screen;
@@ -405,6 +403,10 @@ impl Mako {
         cx.notify();
         return;
       }
+      if stroke.key == "escape" && self.escape_form(window, cx) {
+        cx.stop_propagation();
+        return;
+      }
       if stroke.key == "escape" && is_typing {
         self.docs.stop_search(window, cx);
         self.host_screen.stop_filter(window, cx);
@@ -437,7 +439,7 @@ impl Mako {
       "space" => self.toggle_pause(cx),
       "+" | "=" => self.step_redraw(1, window, cx),
       "-" => self.step_redraw(-1, window, cx),
-      "q" => self.quit(window, cx),
+      "q" => self.leave(Way::Quit, window, cx),
       key => {
         let handled = match self.screen {
           Screen::Host(_) => self.press_on_host(key, window, cx),
@@ -570,12 +572,6 @@ impl Render for Mako {
     };
     base(&palette)
       .id("mako")
-      .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
-        if this.may_leave(Leave::Close, window, cx) {
-          window.remove_window();
-        }
-      }))
-      .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(window, cx)))
       .on_key_down(cx.listener(Self::press))
       .track_focus(&self.focus)
       .child(self.header(window, cx))

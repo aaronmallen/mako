@@ -9,6 +9,7 @@ mod chart;
 mod chrome;
 mod format;
 mod icon;
+mod leave;
 mod logger;
 mod long_page;
 mod markdown;
@@ -40,7 +41,7 @@ use mako_monitor::Monitor;
 use updates::Updates;
 use widget::TEXT_FONT;
 
-actions!(mako, [CloseWindow, Quit]);
+actions!(mako, [Quit]);
 
 /// Shows the CPU, GPU, memory, disk, network and load of every host in your home lab.
 #[derive(Parser)]
@@ -99,7 +100,6 @@ fn main() {
     prepare(cx);
     #[cfg(target_os = "macos")]
     set_dock_icon();
-    cx.on_action(|_: &Quit, cx| cx.quit());
     cx.bind_keys([
       KeyBinding::new("cmd-q", Quit, None),
       KeyBinding::new("ctrl-q", Quit, None),
@@ -128,6 +128,7 @@ fn main() {
       })
       .detach_and_log_err(cx),
       Err(error) => {
+        cx.on_action(|_: &Quit, cx| cx.quit());
         let message = error.to_string();
         // This window has no header, so the system draws its bar.
         let options = WindowOptions {
