@@ -271,8 +271,6 @@ fn read(answer: &Value) -> Result<Answer, SignInError> {
 
 #[cfg(test)]
 mod tests {
-  use std::sync::Mutex;
-
   use mako_model::SourceType;
   use tokio_tungstenite::tungstenite::http::StatusCode;
 
@@ -280,31 +278,14 @@ mod tests {
     super::stand_in::{self, Certificate, OLDER, OWNER, PASSWORD, StandIn},
     *,
   };
+  use crate::recorder;
 
   mod sign_in {
     use pretty_assertions::assert_eq;
 
     use super::*;
 
-    static LOG: Mutex<String> = Mutex::new(String::new());
     const WRONG: &str = "marked-000000";
-
-    /// Keeps what Mako's own log would.
-    struct Recorder;
-
-    impl log::Log for Recorder {
-      fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.target().starts_with("mako")
-      }
-
-      fn flush(&self) {}
-
-      fn log(&self, record: &log::Record) {
-        if self.enabled(record.metadata()) {
-          LOG.lock().unwrap().push_str(&record.args().to_string());
-        }
-      }
-    }
 
     fn assert_changed(error: &SignInError, first: &str, second: &Certificate) {
       let SignInError::Connection(Error::CertificateChanged {
@@ -318,7 +299,7 @@ mod tests {
     }
 
     fn assert_secret(shown: &impl fmt::Debug) {
-      let all = format!("{shown:?} {}", LOG.lock().unwrap());
+      let all = format!("{shown:?} {}", recorder::text());
       for secret in [PASSWORD, stand_in::CODE, WRONG] {
         assert!(!all.contains(secret), "{all}");
       }
@@ -329,9 +310,7 @@ mod tests {
     }
 
     async fn server(version: &'static str, asks_for_code: bool) -> StandIn {
-      if log::set_logger(&Recorder).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-      }
+      recorder::start();
       let nas = StandIn::start(version).await;
       nas.script().asks_for_code = asks_for_code;
       nas

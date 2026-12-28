@@ -24,6 +24,9 @@ pub enum Error {
   Local(String),
   #[error("Mako stopped the login: {0}.")]
   Login(&'static str),
+  /// Only a watcher says this. Mako trusts the first certificate that a new host shows.
+  #[error("no certificate of this host is trusted yet")]
+  MissingCertificate,
   #[error("Mako has no saved key for this host. Edit it on Servers, then sign in or paste a key.")]
   MissingKey,
   #[error("Mako needs the name of the account that owns this key. Edit this host to add it.")]
@@ -92,7 +95,8 @@ impl Error {
       | Self::Tls(_) => Cause::CannotRead,
       Self::CertificateChanged {
         ..
-      } => Cause::CertificateChanged,
+      }
+      | Self::MissingCertificate => Cause::CertificateChanged,
       Self::Closed | Self::Io(_) | Self::Ssh(_) | Self::Timeout(_) => Cause::NoAnswer,
       Self::KeyFormat | Self::RefusedKey => Cause::KeyRefused,
       Self::MissingKey => Cause::KeyMissing,
@@ -122,6 +126,7 @@ impl Error {
       }
       | Self::KeyFormat
       | Self::Login(_)
+      | Self::MissingCertificate
       | Self::MissingKey
       | Self::RefusedKey => Some(Stop::Other),
       _ => None,

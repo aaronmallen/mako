@@ -65,7 +65,12 @@ pub async fn run(
     Response::Refused => return Err(Error::OldAgent),
     _ => return Err(Error::Protocol("the agent did not greet Mako".into())),
   };
-  let since = reporter.latest().map(|latest| latest - behind);
+  let since = if reporter.is_watcher() {
+    // No reading is newer than this, so the agent has none to send.
+    Some(i64::MAX)
+  } else {
+    reporter.latest().map(|latest| latest - behind)
+  };
   send(
     &mut socket,
     &Request::Stream {
@@ -179,6 +184,8 @@ pub mod stand_in {
   pub struct Script {
     /// What it says that it does with an order. An agent at 26.12.1 says nothing.
     pub answer: Option<UpdateOrders>,
+    /// The start of the history that each connection asked for.
+    pub histories: Vec<Option<i64>>,
     /// Whether it ends each new connection at once.
     pub is_away: bool,
     /// How many orders came.
@@ -203,6 +210,7 @@ pub mod stand_in {
       let address = listener.local_addr().unwrap().to_string();
       let script = Arc::new(Mutex::new(Script {
         answer,
+        histories: Vec::new(),
         is_away: false,
         orders: 0,
         secret: None,
@@ -316,13 +324,16 @@ pub mod stand_in {
     };
     answer(&mut socket, &greeting).await?;
     let Request::Stream {
-      updates, ..
+      since,
+      updates,
+      ..
     } = hear(&mut socket).await?
     else {
       return None;
     };
     let update = {
-      let script = script.lock().unwrap();
+      let mut script = script.lock().unwrap();
+      script.histories.push(since);
       (updates && script.answer.is_some()).then(|| script.update.clone())
     };
     let hears_updates = update.is_some();

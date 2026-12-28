@@ -20,3 +20,6 @@ pub use truenas::{
   new_key::{KeyError, NewKey, key_name},
   sign_in::{Session, SignIn, SignInError, Step},
 };
+
+#[cfg(test)]
+mod recorder;

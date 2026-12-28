@@ -34,11 +34,11 @@ struct State {
 
 impl State {
   /// Takes the answer to one of the requests that Mako repeats. What it knew stays when that holds nothing to read.
-  fn learn(&mut self, method: &str, result: Result<Value, Error>) {
+  fn learn(&mut self, reporter: &Reporter, method: &str, result: Result<Value, Error>) {
     match method {
-      "app.query" => self.applications = decode(method, result).or(self.applications.take()),
-      "container.query" => self.containers = decode(method, result).or(self.containers.take()),
-      _ => self.info = decode(method, result).or(self.info.take()),
+      "app.query" => self.applications = decode(reporter, method, result).or(self.applications.take()),
+      "container.query" => self.containers = decode(reporter, method, result).or(self.containers.take()),
+      _ => self.info = decode(reporter, method, result).or(self.info.take()),
     }
   }
 
@@ -121,8 +121,16 @@ pub async fn run(
   // Anyone on the way can read a key that goes over http, so only the login that sends none may use it.
   let is_plain = url.scheme() == "http";
   let owner = host.key_owner().clone().filter(|owner| !owner.is_empty());
-  if is_plain && owner.is_none() {
+  if is_plain && (owner.is_none() || reporter.is_watcher()) {
     return Err(Error::PlainHttp);
+  }
+  if reporter.is_watcher() {
+    if owner.is_none() {
+      return Err(Error::MissingKeyOwner);
+    }
+    if certificate.is_none() {
+      return Err(Error::MissingCertificate);
+    }
   }
   let mut client = Client::connect(&url, Trust::Remembered(certificate.clone())).await?;
   let version = client.version();
@@ -131,7 +139,8 @@ pub async fn run(
     return Err(Error::PlainHttp);
   }
   // Remembered before the login, so that no other certificate can get the key after this.
-  if let Some(presented) = client.certificate()
+  if !reporter.is_watcher()
+    && let Some(presented) = client.certificate()
     && certificate.as_ref() != Some(&presented)
   {
     *certificate = Some(presented.clone());
@@ -144,10 +153,10 @@ pub async fn run(
   } else if client.call("auth.login_with_api_key", [token]).await? != Value::Bool(true) {
     return Err(Error::RefusedKey);
   }
-  let read_only = become_read_only(&mut client, host).await;
+  let read_only = become_read_only(&mut client, host, reporter).await;
   let mut state = State {
     can_need_action: version == NEWEST,
-    info: decode("system.info", client.call("system.info", json!([])).await),
+    info: decode(reporter, "system.info", client.call("system.info", json!([])).await),
     ..State::default()
   };
   reporter.send(Event::Connected(format!(
@@ -155,14 +164,17 @@ pub async fn run(
     if read_only { " · read-only login" } else { "" }
   )));
   if owner.is_none()
+    && !reporter.is_watcher()
     && let Some(owner) = key_owner(&mut client, host).await
   {
     *host = host.clone().with_key_owner(Some(owner.clone()));
     reporter.send(Event::KeyOwner(owner));
   }
-  match history::load(&mut client, reporter.latest()).await {
-    Ok(readings) => reporter.send(Event::History(readings)),
-    Err(error) => log::warn!("{}: no history: {error}", host.name()),
+  if !reporter.is_watcher() {
+    match history::load(&mut client, reporter.latest()).await {
+      Ok(readings) => reporter.send(Event::History(readings)),
+      Err(error) => log::warn!("{}: no history: {error}", host.name()),
+    }
   }
   client
     .call("core.subscribe", json!(["reporting.realtime:{\"interval\":2}"]))
@@ -171,11 +183,15 @@ pub async fn run(
     .call("core.subscribe", json!(["app.stats:{\"interval\":2}"]))
     .await
   {
-    log::warn!("{}: no app stats: {error}", host.name());
+    log::warn!("{}: no app stats: {}", host.name(), reporter.explain(&error));
   }
   let mut methods = vec!["system.info", "app.query"];
   if version == NEWEST {
-    state.containers = decode("container.query", client.call("container.query", json!([])).await);
+    state.containers = decode(
+      reporter,
+      "container.query",
+      client.call("container.query", json!([])).await,
+    );
   }
   if state.containers.is_some() {
     methods.push("container.query");
@@ -183,7 +199,7 @@ pub async fn run(
       .call("core.subscribe", json!(["container.metrics:{\"interval\":2}"]))
       .await
     {
-      log::warn!("{}: no container stats: {error}", host.name());
+      log::warn!("{}: no container stats: {}", host.name(), reporter.explain(&error));
     }
   }
   let mut refresh = interval(Duration::from_secs(10));
@@ -221,7 +237,7 @@ pub async fn run(
         };
         if let Some(index) = requests.iter().position(|(id, _)| message["id"].as_u64() == Some(*id)) {
           let (_, method) = requests.swap_remove(index);
-          state.learn(method, client::result(message, method));
+          state.learn(reporter, method, client::result(message, method));
           continue;
         }
         let collection = message["params"]["collection"].as_str().unwrap_or_default();
@@ -233,12 +249,12 @@ pub async fn run(
             reporter.send(Event::Snapshot(Box::new(state.snapshot(&metrics))));
           }
           Some("collection_update") if collection.starts_with("app.stats") => {
-            if let Some(stats) = decode("app.stats", Ok(message["params"]["fields"].clone())) {
+            if let Some(stats) = decode(reporter, "app.stats", Ok(message["params"]["fields"].clone())) {
               state.stats = stats;
             }
           }
           Some("collection_update") if collection.starts_with("container.metrics") => {
-            if let Some(stats) = decode("container.metrics", Ok(message["params"]["fields"].clone())) {
+            if let Some(stats) = decode(reporter, "container.metrics", Ok(message["params"]["fields"].clone())) {
               state.container_stats = stats;
             }
           }
@@ -272,7 +288,7 @@ async fn ask_once(client: &mut Client, host: &mut Target, token: &str, reporter:
 }
 
 /// Asks TrueNAS to let this login change nothing. Only `null` means that it agreed.
-async fn become_read_only(client: &mut Client, host: &Target) -> bool {
+async fn become_read_only(client: &mut Client, host: &Target, reporter: &Reporter) -> bool {
   match client.call("privilege.become_readonly", json!([])).await {
     Ok(Value::Null) => true,
     Ok(_) => {
@@ -280,16 +296,20 @@ async fn become_read_only(client: &mut Client, host: &Target) -> bool {
       false
     }
     Err(error) => {
-      log::warn!("{}: no read-only login: {error}", host.name());
+      log::warn!("{}: no read-only login: {}", host.name(), reporter.explain(&error));
       false
     }
   }
 }
 
-fn decode<T: serde::de::DeserializeOwned>(method: &str, result: Result<Value, Error>) -> Option<T> {
+fn decode<T: serde::de::DeserializeOwned>(
+  reporter: &Reporter,
+  method: &str,
+  result: Result<Value, Error>,
+) -> Option<T> {
   result
     .and_then(|value| Ok(serde_json::from_value(value)?))
-    .inspect_err(|error| log::warn!("{method}: {error}"))
+    .inspect_err(|error| log::warn!("{method}: {}", reporter.explain(error)))
     .ok()
 }
 
@@ -915,20 +935,21 @@ mod tests {
 
       #[test]
       fn it_keeps_the_last_app_list_when_the_next_cannot_be_read() {
+        let reporter = Reporter::new(mpsc::unbounded_channel().0, None);
         let mut state = State::default();
         let count = |state: &State| state.applications.as_ref().map(Vec::len);
-        state.learn("app.query", Err(Error::Closed));
+        state.learn(&reporter, "app.query", Err(Error::Closed));
         assert_eq!(count(&state), None);
-        state.learn("app.query", Ok(json!([{"name":"photos","state":"RUNNING"}])));
+        state.learn(&reporter, "app.query", Ok(json!([{"name":"photos","state":"RUNNING"}])));
         for answer in [
           Err(Error::Closed),
           Ok(Value::Null),
           Ok(json!([{"name":"photos","state":"DREAMING"}])),
         ] {
-          state.learn("app.query", answer);
+          state.learn(&reporter, "app.query", answer);
           assert_eq!(count(&state), Some(1));
         }
-        state.learn("app.query", Ok(json!([])));
+        state.learn(&reporter, "app.query", Ok(json!([])));
         assert_eq!(count(&state), Some(0));
       }
     }

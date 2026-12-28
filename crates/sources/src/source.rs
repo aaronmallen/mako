@@ -12,6 +12,7 @@ use crate::{Error, Event, agent, local, ssh, truenas};
 
 /// How long Mako waits after a look that failed.
 const LOOK_AGAIN: Duration = Duration::from_secs(600);
+const WATCHER_INTERVAL: Duration = Duration::from_secs(10);
 
 /// When a host needs its next look. It outlives a connection, so that a host that comes and goes is not read each time.
 ///
@@ -49,6 +50,7 @@ impl Looks {
 
 pub struct Reporter {
   connected: bool,
+  is_watcher: bool,
   latest: Option<i64>,
   looks: Looks,
   sender: UnboundedSender<Event>,
@@ -58,10 +60,26 @@ impl Reporter {
   pub fn new(sender: UnboundedSender<Event>, latest: Option<i64>) -> Self {
     Self {
       connected: false,
+      is_watcher: false,
       latest,
       looks: Looks::default(),
       sender,
     }
+  }
+
+  /// The error as the log may show it. The log of a watcher holds no error text, since that can name an address or
+  /// repeat what a host sent.
+  pub fn explain(&self, error: &Error) -> String {
+    if self.is_watcher {
+      format!("{:?}", error.cause())
+    } else {
+      error.to_string()
+    }
+  }
+
+  /// Whether this source runs for a watcher, which asks for no history and learns nothing about keys by itself.
+  pub const fn is_watcher(&self) -> bool {
+    self.is_watcher
   }
 
   pub fn latest(&self) -> Option<i64> {
@@ -104,6 +122,8 @@ pub struct Source {
   host: Target,
   /// How long to wait between two snapshots of an agent, for a caller that needs fewer than one each second.
   interval: Option<Duration>,
+  #[getset(skip)]
+  is_watcher: bool,
   latest: Option<i64>,
   looks: Looks,
   /// The `ssh` program, which only tests change.
@@ -112,11 +132,23 @@ pub struct Source {
 }
 
 impl Source {
+  /// Reads a host for a watcher, which runs alone for months. It asks for few snapshots and no history, and guesses
+  /// nothing: a TrueNAS host needs a key, its owner and a trusted certificate. The log names the host as the target
+  /// does, so give that the ID from the setup as its name.
+  pub fn for_watcher(host: Target) -> Self {
+    Self {
+      interval: Some(WATCHER_INTERVAL),
+      is_watcher: true,
+      ..Self::new(host)
+    }
+  }
+
   pub fn new(host: Target) -> Self {
     Self {
       certificate: None,
       host,
       interval: None,
+      is_watcher: false,
       latest: None,
       looks: Looks {
         is_on: false,
@@ -130,6 +162,7 @@ impl Source {
 
   pub async fn run(mut self, sender: UnboundedSender<Event>) {
     let mut reporter = Reporter::new(sender, self.latest);
+    reporter.is_watcher = self.is_watcher;
     reporter.looks = self.looks;
     let mut delay = 2;
     loop {
@@ -148,7 +181,7 @@ impl Source {
         }
       };
       let error = result.err().unwrap_or(Error::Closed);
-      log::warn!("{}: {error}", self.host.name());
+      log::warn!("{}: {}", self.host.name(), reporter.explain(&error));
       if let Error::CertificateChanged {
         known,
         presented,
@@ -191,6 +224,225 @@ mod tests {
 
   mod source {
     use super::*;
+
+    mod for_watcher {
+      use mako_model::Snapshot;
+      use pretty_assertions::assert_eq;
+      use serde_json::json;
+
+      use super::*;
+      use crate::{recorder, truenas::stand_in::Certificate};
+
+      /// The ID of the host in the setup of a watcher.
+      const ID: &str = "00000000000000000000000000000001";
+      const MARK: &str = "marked-text";
+
+      struct Watch {
+        receiver: mpsc::UnboundedReceiver<Event>,
+        task: tokio::task::JoinHandle<()>,
+      }
+
+      impl Watch {
+        fn start(source: Source) -> Self {
+          let (sender, receiver) = mpsc::unbounded_channel();
+          Self {
+            receiver,
+            task: tokio::spawn(source.run(sender)),
+          }
+        }
+
+        /// Waits until the host is lost, and fails on an event that a watcher has no use for.
+        async fn lose(&mut self) -> Cause {
+          loop {
+            let event = self.next().await;
+            if let Some(cause) = event.cause() {
+              return cause;
+            }
+          }
+        }
+
+        async fn next(&mut self) -> Event {
+          let event = timeout(Duration::from_secs(20), self.receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+          assert!(
+            !matches!(
+              event,
+              Event::AskingKeyOwner(_) | Event::History(_) | Event::KeyOwner(_) | Event::Trusted(_)
+            ),
+            "{event:?}"
+          );
+          event
+        }
+
+        async fn snapshot(&mut self) -> Box<Snapshot> {
+          loop {
+            if let Event::Snapshot(snapshot) = self.next().await {
+              return snapshot;
+            }
+          }
+        }
+      }
+
+      impl Drop for Watch {
+        fn drop(&mut self) {
+          self.task.abort();
+        }
+      }
+
+      /// A source with all that a TrueNAS host needs.
+      fn trusted(nas: &Nas) -> Source {
+        let host = Target::new(ID, &nas.address, SourceType::TrueNas).with_key_owner(Some(OWNER.into()));
+        let certificate = nas.script().certificate.as_ref().map(Certificate::fingerprint);
+        Source::for_watcher(host)
+          .with_certificate(certificate)
+          .with_token(Some(Zeroizing::new(KEY.into())))
+      }
+
+      #[tokio::test]
+      async fn it_asks_for_no_history_at_any_connection() {
+        for version in [OLDER, NEWEST] {
+          let nas = Nas::start(version).await;
+          let mut watch = Watch::start(trusted(&nas));
+          for _ in 0..2 {
+            watch.snapshot().await;
+            nas.hang_up().await;
+            assert_eq!(watch.lose().await, Cause::NoAnswer);
+          }
+          assert_eq!(nas.calls("reporting.graphs") + nas.calls("reporting.get_data"), 0);
+          assert_eq!(nas.calls("auth.me"), 0);
+        }
+        let agent = Agent::start("26.12.2", None).await;
+        let mut watch = Watch::start(Source::for_watcher(Target::new(ID, &agent.address, SourceType::Agent)));
+        for _ in 0..2 {
+          watch.snapshot().await;
+          agent.hang_up();
+          assert_eq!(watch.lose().await, Cause::NoAnswer);
+        }
+        assert_eq!(agent.script().histories, [Some(i64::MAX); 2]);
+      }
+
+      #[tokio::test]
+      async fn it_logs_an_id_and_a_cause_and_no_word_of_an_error() {
+        recorder::start();
+        let refusal = || Answer::Error(json!({"code":-32001,"message":MARK,"data":{"reason":MARK}}));
+        for version in [OLDER, NEWEST] {
+          let nas = Nas::start(version).await;
+          let source = trusted(&nas);
+          nas.script().certificate = Some(Certificate::self_signed());
+          assert_eq!(Watch::start(source).lose().await, Cause::CertificateChanged);
+
+          for method in ["auth.login_with_api_key", "auth.login_ex"] {
+            nas.on(method, move |_| refusal());
+          }
+          assert_eq!(Watch::start(trusted(&nas)).lose().await, Cause::CannotRead);
+          for method in ["auth.login_with_api_key", "auth.login_ex"] {
+            nas.on(method, |_| Answer::Usual);
+          }
+
+          nas.on("privilege.become_readonly", move |_| refusal());
+          for method in ["app.query", "container.query", "system.info"] {
+            nas.on(method, |_| Answer::Result(json!({MARK:[MARK]})));
+          }
+          nas.on("core.subscribe", move |request| {
+            if request.to_string().contains("realtime") {
+              Answer::Usual
+            } else {
+              refusal()
+            }
+          });
+          Watch::start(trusted(&nas)).snapshot().await;
+          nas.on("core.subscribe", move |_| refusal());
+          assert_eq!(Watch::start(trusted(&nas)).lose().await, Cause::CannotRead);
+        }
+        let agent = Agent::start("26.12.1", None).await;
+        agent.script().secret = Some(MARK.into());
+        let target = || Target::new(ID, &agent.address, SourceType::Agent);
+        assert_eq!(
+          Watch::start(Source::for_watcher(target())).lose().await,
+          Cause::OldAgent
+        );
+        agent.leave();
+        assert_eq!(
+          Watch::start(Source::for_watcher(target())).lose().await,
+          Cause::NoAnswer
+        );
+        #[cfg(unix)]
+        {
+          let folder = tempfile::tempdir().unwrap();
+          let ssh = crate::ssh::stand_in::StandIn::new(folder.path());
+          ssh.fail(&format!("{MARK}@127.0.0.1: Permission denied (publickey)."), 255);
+          let source = Source::for_watcher(Target::new(ID, "127.0.0.1", SourceType::Ssh)).with_ssh(ssh.path());
+          assert_eq!(Watch::start(source).lose().await, Cause::SshLoginRefused);
+        }
+        let log = recorder::text();
+        let lines: Vec<&str> = log.lines().filter(|line| line.contains(ID)).collect();
+        for cause in ["CertificateChanged", "OldAgent", "NoAnswer", "no app stats: CannotRead"] {
+          assert!(lines.contains(&format!("{ID}: {cause}").as_str()), "{log}");
+        }
+        for secret in [MARK, "127.0.0.1", KEY, OWNER] {
+          assert!(lines.iter().all(|line| !line.contains(secret)), "{secret} is in {log}");
+        }
+        assert!(!log.contains(MARK), "{log}");
+      }
+
+      #[tokio::test]
+      async fn it_reads_an_agent_from_the_second_release_on() {
+        let agent = Agent::start("26.12.2", None).await;
+        let source = || Source::for_watcher(Target::new(ID, &agent.address, SourceType::Agent));
+        Watch::start(source()).snapshot().await;
+        agent.script().secret = Some("0".repeat(64));
+        assert_eq!(Watch::start(source()).lose().await, Cause::OldAgent);
+      }
+
+      #[tokio::test]
+      async fn it_sends_a_truenas_host_nothing_until_all_is_known() {
+        for version in [OLDER, NEWEST] {
+          let nas = Nas::start(version).await;
+          let unowned = |owner: Option<&str>| {
+            let mut source = trusted(&nas);
+            source.host = source.host.with_key_owner(owner.map(Into::into));
+            source
+          };
+          for (source, cause) in [
+            (trusted(&nas).with_token(None), Cause::KeyMissing),
+            (unowned(None), Cause::KeyOwnerMissing),
+            (unowned(Some("")), Cause::KeyOwnerMissing),
+            (trusted(&nas).with_certificate(None), Cause::CertificateChanged),
+          ] {
+            assert_eq!(Watch::start(source).lose().await, cause);
+          }
+          assert!(nas.script().paths.is_empty());
+
+          let other = trusted(&nas).with_certificate(Some("another".into()));
+          assert_eq!(Watch::start(other).lose().await, Cause::CertificateChanged);
+          let mut plain = trusted(&nas);
+          plain.host =
+            Target::new(ID, &format!("http://{}", nas.address), SourceType::TrueNas).with_key_owner(Some(OWNER.into()));
+          assert_eq!(Watch::start(plain).lose().await, Cause::PlainHttp);
+          assert!(nas.script().received.is_empty());
+        }
+      }
+
+      #[tokio::test]
+      async fn it_takes_a_certificate_that_this_computer_trusts_and_remembers_none() {
+        let nas = Nas::start(NEWEST).await;
+        let source = trusted(&nas);
+        let first = nas.script().certificate.clone();
+        let trusted_here = crate::truenas::stand_in::Authority::generate().sign();
+        nas.script().certificate = Some(trusted_here);
+        let mut watch = Watch::start(source);
+        watch.snapshot().await;
+        nas.hang_up().await;
+        assert_eq!(watch.lose().await, Cause::NoAnswer);
+        // The one from the setup still counts.
+        nas.script().certificate = first;
+        watch.snapshot().await;
+        // The key went out in no login.
+        assert_eq!(nas.calls("auth.login_with_api_key"), 0);
+      }
+    }
 
     mod run {
       use pretty_assertions::assert_eq;

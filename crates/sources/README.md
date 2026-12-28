@@ -23,6 +23,8 @@ It needs nothing of Mako's own: no settings file and no keyring. So an agent can
   error, and waits longer each time, up to 30 seconds.
 - **`Event::Look`** is what a host is and what runs on it. With `Looks::after`, Mako looks when the last look is an hour
   old or there is none, next to the live stats. Over SSH that takes a second connection, which ends after the look.
+- **`Source::for_watcher`** reads a host for a watcher. It asks for no history, sends no key to learn who owns it,
+  trusts no new certificate, and logs no more than an ID and a `Cause`.
 - **`Stop`** says why another try would fail the same way, such as a refused key. `Source` then stops.
 - **`SignIn` and `Session`** sign in to TrueNAS once with a password, to make a key for Mako.
 
