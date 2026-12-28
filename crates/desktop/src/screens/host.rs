@@ -211,7 +211,7 @@ impl Mako {
       return div().child(format!("There is no host named {name}."));
     };
     let body = match host.snapshot() {
-      _ if self.docs.is_open => self.render_docs(host, cx).into_any_element(),
+      _ if self.docs.is_open => self.render_docs(host, window, cx).into_any_element(),
       Some(snapshot) => self.panels(host, snapshot, window, cx).into_any_element(),
       None => self.absence(host, cx).into_any_element(),
     };

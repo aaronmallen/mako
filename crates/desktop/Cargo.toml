@@ -67,6 +67,7 @@ mako-model.workspace = true
 mako-monitor.workspace = true
 mako-sources.workspace = true
 mako-updater.workspace = true
+markdown.workspace = true
 zeroize.workspace = true
 
 [build-dependencies]

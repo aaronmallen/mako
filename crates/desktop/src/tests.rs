@@ -334,7 +334,10 @@ impl Stage {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while !is_so(self) {
       assert!(std::time::Instant::now() < deadline, "{why}");
-      std::thread::sleep(Duration::from_millis(20));
+      let pause = Duration::from_millis(20);
+      std::thread::sleep(pause);
+      // The timers of the app follow a clock of the test.
+      self.cx.background_executor.advance_clock(pause);
       self.draw();
     }
   }
@@ -975,5 +978,6 @@ mod mako {
 }
 
 mod newest;
+mod notes;
 mod secret_field;
 mod sign_in;

@@ -7,6 +7,7 @@ mod format;
 mod icon;
 mod logger;
 mod long_page;
+mod markdown;
 mod palette;
 mod screens;
 #[cfg_attr(
@@ -35,7 +36,7 @@ use mako_monitor::Monitor;
 use updates::Updates;
 use widget::TEXT_FONT;
 
-actions!(mako, [Quit]);
+actions!(mako, [CloseWindow, Quit]);
 
 /// Shows the CPU, GPU, memory, disk, network and load of every host in your home lab.
 #[derive(Parser)]

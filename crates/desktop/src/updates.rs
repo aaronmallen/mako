@@ -2,7 +2,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use gpui_kit::{
   AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-  StatefulInteractiveElement, Styled, Task, TestSupportExt, div, prelude::FluentBuilder, px, relative,
+  StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, div, prelude::FluentBuilder, px, relative,
 };
 use mako_config::InstallUpdates;
 use mako_updater::{Check, Download, Progress, Release, Updater};
@@ -12,6 +12,7 @@ use crate::{
   format,
   icon::{UPDATE, icon},
   palette::Palette,
+  screens::docs::Leave,
   widget::button,
 };
 
@@ -21,7 +22,7 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(150);
 const WAKE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Copy)]
-enum Action {
+pub enum Action {
   Cancel,
   Check,
   Dismiss,
@@ -198,7 +199,8 @@ impl Mako {
     })
   }
 
-  /// The version, what is known about newer ones, whether that is a failure, and the buttons that fit, for the options screen.
+  /// The version, what is known about newer ones, whether that is a failure, and the buttons that fit, for the options
+  /// screen.
   pub(crate) fn update_status(&self, cx: &Context<Self>) -> (String, String, bool, Vec<AnyElement>) {
     let updates = &self.updates;
     let check = ("Check now", Action::Check);
@@ -326,7 +328,7 @@ impl Mako {
     format::moment(at, mako_model::now(), self.settings.clock())
   }
 
-  fn run_update_action(&mut self, action: Action, cx: &mut Context<Self>) {
+  pub(crate) fn run_update_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
     match action {
       Action::Cancel => {
         if let Some(release) = self.updates.release().cloned() {
@@ -354,6 +356,9 @@ impl Mako {
         }
       }
       Action::Restart => {
+        if !self.may_leave(Leave::Restart, window, cx) {
+          return;
+        }
         if self.updates.install(true) {
           if let Some(path) = self.updates.updater.as_ref().and_then(Updater::path)
             && cfg!(target_os = "linux")
@@ -413,7 +418,7 @@ impl Mako {
       .map(|(label, action)| {
         let is_main = matches!(action, Action::Install | Action::OpenPage | Action::Restart);
         button(SharedString::from(format!("{place}: {label}")), label, palette)
-          .on_click(cx.listener(move |this, _, _, cx| this.run_update_action(action, cx)))
+          .on_click(cx.listener(move |this, _, window, cx| this.run_update_action(action, window, cx)))
           .px(px(16.0))
           .when(is_main, |button| {
             button.bg(palette.accent).text_color(palette.on_accent)

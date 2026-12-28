@@ -5,6 +5,7 @@ use gpui_kit::{
 };
 
 use crate::{
+  CloseWindow,
   app::Mako,
   icon::{CLOSE, DOT, Icon, MAXIMIZE, MINIMIZE, icon, pixels},
   palette::Palette,
@@ -52,9 +53,10 @@ impl Action {
     }
   }
 
-  fn run(self, window: &mut Window) {
+  fn run(self, window: &mut Window, cx: &mut App) {
     match self {
-      Self::Close => window.remove_window(),
+      // Text that is not saved can hold the window open.
+      Self::Close => window.dispatch_action(Box::new(CloseWindow), cx),
       Self::Maximize => window.zoom_window(),
       Self::Minimize => window.minimize_window(),
     }
@@ -219,7 +221,7 @@ fn control(action: Action) -> Stateful<Div> {
       if cfg!(target_os = "windows") {
         button.window_control_area(action.area())
       } else {
-        button.on_click(move |_, window, _| action.run(window))
+        button.on_click(move |_, window, cx| action.run(window, cx))
       }
     })
 }

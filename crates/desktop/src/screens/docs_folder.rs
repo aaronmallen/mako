@@ -20,6 +20,7 @@ use gpui_kit::{
 use mako_docs::{Answer, Holds, Problem};
 use mako_monitor::{Docs, Lead, Monitor, Returned};
 
+use super::Screen;
 use crate::{
   app::Mako,
   format,
@@ -28,6 +29,8 @@ use crate::{
 
 /// How many letters of a long path show, from its end.
 const PATH_END: usize = 44;
+const WAITING: &str =
+  "The folder window of your system is open. Mako waits for your pick. Cancel there changes nothing.";
 const WARNING: &str = "The files hold addresses and software versions. Keep the folder out of public places, such as a \
                        public Git repository. Mako writes plain files and never commits to Git.";
 
@@ -84,6 +87,11 @@ impl DocsFolder {
       typed,
       typed_error: None,
     }
+  }
+
+  /// Whether a box says what is wrong with the folder or with the docs of a host.
+  pub fn has_problem(&self) -> bool {
+    self.now.problem.is_some() || self.now.hosts.values().any(|docs| docs.problem.is_some())
   }
 
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
@@ -221,6 +229,66 @@ impl Mako {
       .collect()
   }
 
+  /// Asks for a folder on the page of a host, in the place of what needs one.
+  pub(super) fn docs_first_use(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    let palette = &self.palette;
+    let state = &self.docs_folder;
+    let why = "Notes and the change log live in a folder of plain files that you pick. Facts and software show without \
+               one.";
+    let label = if state.has_window {
+      "Pick a folder…"
+    } else {
+      "Pick a folder in Options"
+    };
+    let is_waiting = state.is_waiting;
+    div()
+      .id("docs-first-use")
+      .aria_label(format!("Pick a folder for your docs. {why} {WARNING}"))
+      .border_2()
+      .border_color(palette.line)
+      .border_dashed()
+      .flex()
+      .flex_col()
+      .gap(px(10.0))
+      .items_start()
+      .line_height(relative(1.4))
+      .m(px(20.0))
+      .px(px(20.0))
+      .py(px(24.0))
+      .role(Role::Group)
+      .child(div().text_color(palette.strong).child("Pick a folder for your docs"))
+      .child(div().max_w_full().text_color(palette.muted).child(why))
+      .child(div().max_w_full().text_color(palette.muted).child(WARNING))
+      .child(
+        button("docs-first-pick", label, palette)
+          .border_color(palette.accent)
+          .when(is_waiting, |button| button.cursor_default().opacity(0.4))
+          .on_click(cx.listener(|this, _, window, cx| {
+            if this.docs_folder.has_window {
+              this.pick_folder(cx);
+            } else {
+              this.go(Screen::Options, window, cx);
+            }
+          }))
+          .child(label)
+          .test_support()
+          .a11y_disabled(is_waiting),
+      )
+      .when(is_waiting, |notice| {
+        notice.child(
+          div()
+            .id("docs-waiting")
+            .aria_label(WAITING)
+            .max_w_full()
+            .role(Role::Status)
+            .text_color(palette.strong)
+            .child(WAITING)
+            .test_support(),
+        )
+      })
+      .test_support()
+  }
+
   /// The group "Docs" in Options.
   pub(super) fn docs_options(&self, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
@@ -295,14 +363,13 @@ impl Mako {
         group.child(part().child(self.docs_path_field(cx)))
       })
       .when(state.is_waiting, |group| {
-        let text = "The folder window of your system is open. Mako waits for your pick. Cancel there changes nothing.";
         group.child(
           part()
             .id("docs-waiting")
-            .aria_label(text)
+            .aria_label(WAITING)
             .role(Role::Status)
             .text_color(palette.strong)
-            .child(text)
+            .child(WAITING)
             .test_support(),
         )
       })
@@ -674,6 +741,8 @@ impl Mako {
     self.docs_folder.is_hosts_open = false;
     // What was wrong with the old folder says nothing about this one.
     self.docs_folder.now = Docs::default();
+    self.docs.forget_notes();
+    self.follow_notes(cx);
     cx.notify();
   }
 

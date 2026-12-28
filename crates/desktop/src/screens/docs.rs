@@ -1,5 +1,6 @@
 //! The docs of a host on its page: what it is, what runs on it and what people wrote about it.
 
+mod notes;
 mod software;
 
 use std::collections::HashSet;
@@ -13,6 +14,8 @@ use mako_config::{DocsTab, SourceType};
 use mako_model::{Part, UpdateOrders, size};
 use mako_monitor::{Agent, AgentUpdate, HostState, Status};
 use mako_sources::Stop;
+pub use notes::Leave;
+use notes::NotesScreen;
 use software::Software;
 
 use super::{Screen, agent_update::is_refused};
@@ -25,6 +28,8 @@ use crate::{
 
 /// How many disks or addresses show before the user asks for all.
 const FEW: usize = 4;
+/// The width of a window from which the notes and the facts stand side by side.
+const TWO_COLUMNS: f32 = 960.0;
 /// Each tab with its name, in the order of the keys 1 to 3.
 const TABS: [(DocsTab, &str); 2] = [(DocsTab::Notes, "Notes and facts"), (DocsTab::Software, "Software")];
 
@@ -34,6 +39,7 @@ pub struct DocsScreen {
   copied: Option<String>,
   /// Whether the page shows the docs in place of the live panels.
   pub(super) is_open: bool,
+  notes: NotesScreen,
   /// The hosts and the facts whose whole list shows.
   open_facts: HashSet<(String, &'static str)>,
   software: Software,
@@ -47,6 +53,7 @@ impl DocsScreen {
     Self {
       copied: None,
       is_open: false,
+      notes: NotesScreen::new(cx),
       open_facts: HashSet::new(),
       software: Software::new(window, cx),
       switch_focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -65,8 +72,37 @@ impl DocsScreen {
     self.is_open && self.tab == DocsTab::Software
   }
 
+  /// Whether the user writes notes.
+  pub const fn is_editing(&self) -> bool {
+    self.notes.is_editing()
+  }
+
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
-    self.software.is_typing(window, cx)
+    self.notes.is_typing(window, cx) || self.software.is_typing(window, cx)
+  }
+
+  /// Goes from the text of the notes to their buttons. It returns whether the user was in the text.
+  pub fn leave_text(&self, window: &mut Window, cx: &mut App) -> bool {
+    let is_typing = self.notes.is_typing(window, cx);
+    if is_typing {
+      window.focus(&self.notes.focus, cx);
+    }
+    is_typing
+  }
+
+  #[cfg(test)]
+  pub fn notes_field(&self) -> Option<gpui_kit::Entity<gpui_kit::base::input::TextareaState>> {
+    self.notes.field()
+  }
+
+  /// Reads the notes anew, as after a change of folder.
+  pub fn forget_notes(&mut self) {
+    self.notes.forget();
+  }
+
+  /// Whether this part of the docs shows.
+  pub fn shows(&self, tab: DocsTab) -> bool {
+    self.is_open && self.tab == tab
   }
 
   /// Moves a long page. A positive distance goes down.
@@ -79,8 +115,9 @@ impl DocsScreen {
   }
 
   /// Opens the page of a host as it was left.
-  pub fn reset(&mut self, is_open: bool, tab: Option<DocsTab>, window: &mut Window, cx: &mut App) {
+  pub fn reset(&mut self, host: &str, is_open: bool, tab: Option<DocsTab>, window: &mut Window, cx: &mut App) {
     self.copied = None;
+    self.notes.open(host);
     self.software.reset(window, cx);
     self.is_open = is_open;
     let is_known = |tab: &DocsTab| TABS.iter().any(|(known, _)| known == tab);
@@ -132,6 +169,10 @@ impl Mako {
         self.docs.software.search(window, cx);
         return true;
       }
+      "e" if self.docs.tab == DocsTab::Notes => {
+        self.edit_notes(window, cx);
+        return true;
+      }
       _ => return false,
     };
     if let Some((tab, _)) = TABS.get(next) {
@@ -140,11 +181,25 @@ impl Mako {
     true
   }
 
-  pub(super) fn render_docs(&self, host: &HostState, cx: &Context<Self>) -> Div {
+  pub(super) fn render_docs(&self, host: &HostState, window: &Window, cx: &Context<Self>) -> Div {
     let state = self.docs_state(host);
-    self
-      .docs_top(host, &state, cx)
-      .child(self.facts_panel(host, &state, cx))
+    let is_wide = window.viewport_size().width >= px(TWO_COLUMNS) && !self.docs.is_editing();
+    let panels = [self.notes_panel(host, cx), self.facts_panel(host, &state, cx)];
+    let panels = panels.map(|panel| {
+      if is_wide {
+        panel.flex_1()
+      } else {
+        panel.flex_none().w_full()
+      }
+    });
+    self.docs_top(host, &state, cx).child(
+      div()
+        .flex()
+        .gap(px(24.0))
+        .items_start()
+        .when(!is_wide, Styled::flex_col)
+        .children(panels),
+    )
   }
 
   /// The page of a host whose open part has many rows. It draws only those in view.
@@ -257,7 +312,7 @@ impl Mako {
 
   /// Shows the docs of the open host, or its live panels, and remembers that.
   pub(super) fn show_docs(&mut self, is_open: bool, window: &mut Window, cx: &mut Context<Self>) {
-    if self.docs.is_open == is_open {
+    if self.docs.is_open == is_open || !self.may_leave(Leave::Live, window, cx) {
       return;
     }
     self.docs.is_open = is_open;
@@ -268,6 +323,7 @@ impl Mako {
     };
     window.focus(focus, cx);
     self.remember_docs();
+    self.follow_notes(cx);
     cx.notify();
   }
 
@@ -579,10 +635,14 @@ impl Mako {
   }
 
   fn show_tab(&mut self, tab: DocsTab, window: &mut Window, cx: &mut Context<Self>) {
+    if self.docs.tab != tab && !self.may_leave(Leave::Tab(tab), window, cx) {
+      return;
+    }
     window.focus(&self.docs.tab_focus, cx);
     if self.docs.tab != tab {
       self.docs.tab = tab;
       self.remember_docs();
+      self.follow_notes(cx);
     }
     cx.notify();
   }

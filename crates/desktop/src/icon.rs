@@ -35,6 +35,7 @@ pub const APPROVED: Icon = [
 const ARROW_DOWN: Arrow = ["...#...", "...#...", "...#...", ".#####.", "..###..", "...#..."];
 const ARROW_LEFT: Arrow = [".......", "..#....", ".##....", "#######", ".##....", "..#...."];
 const ARROW_RIGHT: Arrow = [".......", "....#..", "....##.", "#######", "....##.", "....#.."];
+const ARROW_OUT: Arrow = [".######", ".....##", "....#.#", "...#..#", "..#...#", ".#....."];
 const ARROW_UP: Arrow = ["...#...", "..###..", ".#####.", "...#...", "...#...", "...#..."];
 
 pub const CLOSE: Icon = [
@@ -257,6 +258,7 @@ pub fn arrow(character: char, color: Rgba) -> Option<impl IntoElement> {
     '←' => &ARROW_LEFT,
     '↑' => &ARROW_UP,
     '→' => &ARROW_RIGHT,
+    '↗' => &ARROW_OUT,
     '↓' => &ARROW_DOWN,
     '▲' => &HEAD_UP,
     '▶' => &HEAD_RIGHT,
