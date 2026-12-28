@@ -7,19 +7,12 @@ pub const NVIDIA_QUERY: [&str; 2] = [
 
 pub const SCRIPT: &str = include_str!("gpu.sh");
 
-pub fn parse(lines: &[&str]) -> Vec<Gpu> {
-  lines
-    .iter()
-    .filter_map(|line| {
-      let (source, rest) = line.split_once(' ')?;
-      match source {
-        "amd" => amd(rest),
-        "apple" => apple(rest),
-        "nvidia" => nvidia(rest),
-        _ => None,
-      }
-    })
-    .collect()
+pub(crate) fn number_after(line: &str, key: &str) -> Option<f64> {
+  let rest = &line[line.find(key)? + key.len()..];
+  let end = rest
+    .find(|character: char| !character.is_ascii_digit() && character != '.')
+    .unwrap_or(rest.len());
+  rest[..end].parse().ok()
 }
 
 pub fn nvidia(line: &str) -> Option<Gpu> {
@@ -37,6 +30,21 @@ pub fn nvidia(line: &str) -> Option<Gpu> {
       .with_power_limit(limit.parse().ok())
       .with_temperature(temperature.parse().ok()),
   )
+}
+
+pub fn parse(lines: &[&str]) -> Vec<Gpu> {
+  lines
+    .iter()
+    .filter_map(|line| {
+      let (source, rest) = line.split_once(' ')?;
+      match source {
+        "amd" => amd(rest),
+        "apple" => apple(rest),
+        "nvidia" => nvidia(rest),
+        _ => None,
+      }
+    })
+    .collect()
 }
 
 fn amd(line: &str) -> Option<Gpu> {
@@ -62,14 +70,6 @@ fn amd(line: &str) -> Option<Gpu> {
 
 fn apple(line: &str) -> Option<Gpu> {
   Some(Gpu::new("Apple GPU", number_after(line, "\"Device Utilization %\"=")?))
-}
-
-pub(crate) fn number_after(line: &str, key: &str) -> Option<f64> {
-  let rest = &line[line.find(key)? + key.len()..];
-  let end = rest
-    .find(|character: char| !character.is_ascii_digit() && character != '.')
-    .unwrap_or(rest.len());
-  rest[..end].parse().ok()
 }
 
 #[cfg(test)]

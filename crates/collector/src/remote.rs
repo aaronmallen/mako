@@ -88,6 +88,22 @@ impl Parser {
   }
 }
 
+fn disk_rates(now: &Counters, previous: Option<&Counters>) -> (f64, f64) {
+  let elapsed = elapsed(now, previous);
+  let (read, written) = previous.map_or(now.disk, |previous| previous.disk);
+  (
+    now.disk.0.saturating_sub(read) as f64 / elapsed,
+    now.disk.1.saturating_sub(written) as f64 / elapsed,
+  )
+}
+
+fn elapsed(now: &Counters, previous: Option<&Counters>) -> f64 {
+  previous
+    .map(|previous| now.seconds - previous.seconds)
+    .filter(|elapsed| *elapsed > 0.0)
+    .unwrap_or(1.0)
+}
+
 fn interfaces(now: &Counters, previous: Option<&Counters>) -> Vec<Interface> {
   let elapsed = elapsed(now, previous);
   crate::filter::interfaces(
@@ -106,22 +122,6 @@ fn interfaces(now: &Counters, previous: Option<&Counters>) -> Vec<Interface> {
       })
       .collect(),
   )
-}
-
-fn disk_rates(now: &Counters, previous: Option<&Counters>) -> (f64, f64) {
-  let elapsed = elapsed(now, previous);
-  let (read, written) = previous.map_or(now.disk, |previous| previous.disk);
-  (
-    now.disk.0.saturating_sub(read) as f64 / elapsed,
-    now.disk.1.saturating_sub(written) as f64 / elapsed,
-  )
-}
-
-fn elapsed(now: &Counters, previous: Option<&Counters>) -> f64 {
-  previous
-    .map(|previous| now.seconds - previous.seconds)
-    .filter(|elapsed| *elapsed > 0.0)
-    .unwrap_or(1.0)
 }
 
 #[cfg(test)]
