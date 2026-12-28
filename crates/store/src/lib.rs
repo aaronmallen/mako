@@ -10,16 +10,6 @@ use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 const DETAIL_MS: i64 = 48 * 60 * 60 * 1000;
 const ROLLUP_MS: i64 = 10 * 60 * 1000;
 
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-  #[error("cannot create the history folder: {0}")]
-  Io(#[from] std::io::Error),
-  #[error("this history was written by a newer Mako (version {0})")]
-  Newer(i64),
-  #[error("history database: {0}")]
-  Sqlite(#[from] rusqlite::Error),
-}
-
 /// Changes to what is kept for hosts that happen together. Dropping it before `commit` undoes them all.
 pub struct Change<'store> {
   connection: MutexGuard<'store, Connection>,
@@ -47,10 +37,6 @@ impl Change<'_> {
     Ok(())
   }
 
-  pub fn trust(&self, host: &str, certificate: &str) -> Result<(), Error> {
-    trust(&self.connection, host, certificate)
-  }
-
   /// Moves everything kept for one host to another name, over whatever that name held.
   pub fn rename(&self, from: &str, to: &str) -> Result<(), Error> {
     self.forget(to)?;
@@ -60,6 +46,10 @@ impl Change<'_> {
         .execute(&format!("UPDATE {table} SET host = ?2 WHERE host = ?1"), [from, to])?;
     }
     Ok(())
+  }
+
+  pub fn trust(&self, host: &str, certificate: &str) -> Result<(), Error> {
+    trust(&self.connection, host, certificate)
   }
 }
 
@@ -72,20 +62,21 @@ impl Drop for Change<'_> {
   }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+  #[error("cannot create the history folder: {0}")]
+  Io(#[from] std::io::Error),
+  #[error("this history was written by a newer Mako (version {0})")]
+  Newer(i64),
+  #[error("history database: {0}")]
+  Sqlite(#[from] rusqlite::Error),
+}
+
 pub struct Store {
   connection: Mutex<Connection>,
 }
 
 impl Store {
-  /// Waits for its turn to write, so a database that is locked fails here, before anything changed.
-  pub fn begin(&self) -> Result<Change<'_>, Error> {
-    let connection = self.lock();
-    connection.execute_batch("BEGIN IMMEDIATE")?;
-    Ok(Change {
-      connection,
-    })
-  }
-
   pub fn open(path: &Path) -> Result<Self, Error> {
     if let Some(parent) = path.parent() {
       std::fs::create_dir_all(parent)?;
@@ -106,6 +97,15 @@ impl Store {
     transaction.commit()?;
     Ok(Self {
       connection: Mutex::new(connection),
+    })
+  }
+
+  /// Waits for its turn to write, so a database that is locked fails here, before anything changed.
+  pub fn begin(&self) -> Result<Change<'_>, Error> {
+    let connection = self.lock();
+    connection.execute_batch("BEGIN IMMEDIATE")?;
+    Ok(Change {
+      connection,
     })
   }
 
@@ -238,14 +238,14 @@ mod tests {
   mod store {
     use super::*;
 
+    fn cpu(at: i64, cpu: f64) -> Reading {
+      Reading::default().with_at(at).with_cpu(Some(cpu))
+    }
+
     fn store() -> (tempfile::TempDir, Store) {
       let directory = tempfile::tempdir().unwrap();
       let store = Store::open(&directory.path().join("nested/history.db")).unwrap();
       (directory, store)
-    }
-
-    fn cpu(at: i64, cpu: f64) -> Reading {
-      Reading::default().with_at(at).with_cpu(Some(cpu))
     }
 
     mod forget {
@@ -302,6 +302,24 @@ mod tests {
       }
     }
 
+    mod open {
+      use super::*;
+
+      #[test]
+      fn it_keeps_history_across_restarts_and_refuses_newer_files() {
+        let (directory, store) = store();
+        store.record("pi", &[cpu(1, 1.0)]).unwrap();
+        drop(store);
+        let path = directory.path().join("nested/history.db");
+        assert!(Store::open(&path).unwrap().latest("pi").unwrap().is_some());
+        Connection::open(&path)
+          .unwrap()
+          .pragma_update(None, "user_version", 9)
+          .unwrap();
+        assert!(matches!(Store::open(&path), Err(Error::Newer(9))));
+      }
+    }
+
     mod rename {
       use pretty_assertions::assert_eq;
 
@@ -333,24 +351,6 @@ mod tests {
         store.begin().unwrap().rename("pi", "berry").unwrap();
         assert_eq!(store.latest("pi").unwrap(), Some(1));
         assert_eq!(store.latest("berry").unwrap(), Some(9));
-      }
-    }
-
-    mod open {
-      use super::*;
-
-      #[test]
-      fn it_keeps_history_across_restarts_and_refuses_newer_files() {
-        let (directory, store) = store();
-        store.record("pi", &[cpu(1, 1.0)]).unwrap();
-        drop(store);
-        let path = directory.path().join("nested/history.db");
-        assert!(Store::open(&path).unwrap().latest("pi").unwrap().is_some());
-        Connection::open(&path)
-          .unwrap()
-          .pragma_update(None, "user_version", 9)
-          .unwrap();
-        assert!(matches!(Store::open(&path), Err(Error::Newer(9))));
       }
     }
   }
