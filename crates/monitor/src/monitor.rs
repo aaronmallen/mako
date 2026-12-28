@@ -1997,6 +1997,10 @@ mod tests {
         assert_eq!(monitor.store.certificate("nas").unwrap(), None);
         assert!(is_waiting() || monitor.watches()[0].task.is_some());
         sql(&folder, "DROP TRIGGER broken");
+        // The source that started again cannot connect, and must not say so between the next two lines.
+        let task = monitor.watches()[0].task.take().unwrap();
+        task.abort();
+        monitor.runtime.block_on(task).ok();
         lock(&monitor.watches()[0].state).apply(&changed);
         monitor.trust_certificate("nas", "new").unwrap();
         assert_eq!(monitor.store.certificate("nas").unwrap().as_deref(), Some("new"));
