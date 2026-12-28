@@ -3,19 +3,21 @@
 use std::collections::HashMap;
 
 use gpui_kit::{
-  App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Rgba, Role, SharedString,
+  AnyElement, App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Rgba, Role, SharedString,
   StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, base::A11yDisabledExt, div, prelude::FluentBuilder,
   px, relative,
 };
 use mako_config::Clock;
 use mako_model::{
-  CallFailure, Delivery, DestinationHealth, EditRefusal, Instruction, Item, ItemId, ListKind, Lost, Origin, Region,
-  ShownDestination, ShownService, Watching,
+  CallFailure, Delivery, DestinationHealth, Edit, EditRefusal, Instruction, Item, ItemEdit, ItemId, ListKind, Lost,
+  Origin, Region, Rule, ShownDestination, ShownService, Watching,
 };
 use mako_monitor::{ChangeNews, Shown, WatcherState};
 
 use super::{
+  form::{Form, Part, Removal},
   hosts::{name, row, tag},
+  old_places::OldPlaces,
   rows::Rows,
   said,
   trial::Trials,
@@ -34,6 +36,7 @@ const LATE: i64 = 10_000;
 /// What this part holds between two frames.
 pub struct DestinationsPart {
   dismissals: HashMap<ItemId, Dismissal>,
+  pub(super) old_places: OldPlaces,
   rows: Rows,
   pub(super) trials: Trials,
 }
@@ -42,6 +45,7 @@ impl DestinationsPart {
   pub fn new(cx: &App) -> Self {
     Self {
       dismissals: HashMap::new(),
+      old_places: OldPlaces::default(),
       rows: Rows::new(cx),
       trials: Trials::new(),
     }
@@ -53,6 +57,7 @@ impl DestinationsPart {
       let destinations = shown.map(|shown| shown.watching.setup.destinations.iter());
       destinations.into_iter().flatten().map(Item::id).collect()
     };
+    self.old_places.follow(new.map(|shown| &*shown.watching), cx);
     let (old, new) = (destinations(old), destinations(new));
     self.rows.follow(&old, &new, cx);
     self.dismissals.retain(|id, _| new.contains(id));
@@ -302,13 +307,31 @@ impl Mako {
         Role::Label,
       ))
     });
+    let open = self
+      .alerts
+      .form
+      .as_ref()
+      .filter(|form| form.part() == Part::Destinations);
+    let open = open.and_then(Form::item);
+    let mut form = self.render_form(Part::Destinations, window, cx);
+    let above = items
+      .iter()
+      .all(|item| Some(item.id()) != open)
+      .then(|| form.take())
+      .flatten();
     let rows: Vec<_> = items
       .iter()
-      .map(|item| self.destination_row(item, shown, can_test, can_change, cx))
+      .map(|item| {
+        let form = if Some(item.id()) == open { form.take() } else { None };
+        self.destination_row(item, shown, can_test, can_change, form, cx)
+      })
       .collect();
+    let old_places = self.old_places(watching, can_change, cx);
     panel(palette)
       .child(header)
       .children(lead)
+      .children(above.map(|form| div().px(px(20.0)).pt(px(14.0)).child(form)))
+      .children(old_places)
       .children(items.is_empty().then(|| kinds(palette)))
       .children(rows)
   }
@@ -319,6 +342,7 @@ impl Mako {
     shown: &Shown,
     can_test: bool,
     can_change: bool,
+    form: Option<AnyElement>,
     cx: &Context<Self>,
   ) -> impl IntoElement + use<> {
     let (palette, watching, id, destination) = (&self.palette, &*shown.watching, item.id(), item.value());
@@ -360,6 +384,30 @@ impl Mako {
     });
     let lost = health(watching, id).and_then(|health| health.lost);
     let lost = lost.map(|lost| self.lost_box(item, lost, watching.now, can_change, cx));
+    let (trial, send) = self.trial_part(item, shown, can_test, cx);
+    let focus = self.alerts.destinations.rows.get(id);
+    let is_open = form.is_some();
+    let remove = (can_change && !is_open).then(|| {
+      button(
+        SharedString::from(format!("destination-remove-{number}")),
+        format!("Remove the destination {}", destination.name()),
+        palette,
+      )
+      .on_click(cx.listener(move |this, _, window, cx| this.remove_destination(id, window, cx)))
+      .child("Remove")
+      .test_support()
+      .when_some(focus, |button, focus| button.track_focus(&focus.remove))
+    });
+    let buttons = (!shown.is_old && !is_open).then(|| {
+      div()
+        .flex()
+        .flex_wrap()
+        .gap(px(8.0))
+        .pt(px(4.0))
+        .child(send)
+        .children(remove)
+    });
+    let form = form.map(|form| div().pt(px(8.0)).child(form));
     row(SharedString::from(format!("destination-{number}")), spoken, palette)
       .when_some(self.alerts.destinations.rows.get(id), |row, focus| {
         row.track_focus(&focus.row)
@@ -387,7 +435,46 @@ impl Mako {
       .child(line)
       .children(help)
       .children(lost)
-      .child(self.trial_part(item, shown, can_test, cx))
+      .child(trial)
+      .children(buttons)
+      .children(form)
+  }
+
+  fn remove_destination(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
+    let Some(shown) = self.alerts.watcher.shown() else {
+      return;
+    };
+    let watching = shown.watching.clone();
+    let item = watching.setup.destinations.iter().find(|item| item.id() == id);
+    let (Some(item), Some(row)) = (item, self.alerts.destinations.rows.get(id)) else {
+      return;
+    };
+    let name = item.value().name().clone();
+    let users: Vec<_> = watching
+      .setup
+      .rules
+      .iter()
+      .filter(|rule| rule.value().destinations().contains(&id))
+      .cloned()
+      .collect();
+    let waiting = health(&watching, id).map_or(0, |health| health.waiting);
+    let open = open_alerts(&watching, id);
+    let asked = name.clone();
+    let removal = Removal {
+      edit: Box::new(|id, version, rules| {
+        Edit::Destination(ItemEdit::Remove {
+          id,
+          rules,
+          version,
+        })
+      }),
+      item: format!("“{name}”"),
+      question: Box::new(move |rules| removal_question(&asked, rules, id, waiting, open)),
+      rules: users,
+    };
+    let after = self.alerts.destinations.rows.after(&watching.setup.destinations, id);
+    let form = Form::new(Part::Destinations, Some((id, item.version())), removal, &row.remove, cx).removing(after);
+    self.open_alert_form(form, window, cx);
   }
 
   fn dismiss_lost(&mut self, id: ItemId, cx: &mut Context<Self>) {
@@ -595,7 +682,7 @@ fn mark_of(kind: &str, palette: &Palette) -> impl IntoElement + use<> {
 }
 
 /// What the user reads when a press on "Dismiss" did not simply work.
-fn not_dismissed(news: &ChangeNews) -> Option<String> {
+pub(super) fn not_dismissed(news: &ChangeNews) -> Option<String> {
   let text = match news {
     ChangeNews::MovedOn(_) | ChangeNews::Saved(_) => return None,
     ChangeNews::CannotTell => "Mako cannot tell whether the watcher dismissed it. If it still shows, press again.",
@@ -740,4 +827,48 @@ fn waiting(health: &DestinationHealth, time: &impl Fn(i64) -> String) -> String 
     (count, Some(since)) => format!("{} messages wait, the oldest since {since}.", format::thousands(count)),
     (count, None) => format!("{} messages wait.", format::thousands(count)),
   }
+}
+
+/// How many open alerts send to a destination.
+fn open_alerts(watching: &Watching, id: ItemId) -> usize {
+  let sends_there = |rule: ItemId| {
+    let rule = watching.setup.rules.iter().find(|item| item.id() == rule);
+    rule.is_some_and(|rule| rule.value().destinations().contains(&id))
+  };
+  watching.alerts.iter().filter(|alert| sends_there(alert.rule)).count()
+}
+
+/// The question before a destination goes, with the rules that use it now.
+fn removal_question(name: &str, rules: &[Item<Rule>], id: ItemId, waiting: usize, open: usize) -> String {
+  let mut said = format!("Remove “{name}”?");
+  match rules.len() {
+    0 => said += " No rule uses it.",
+    1 => said += " 1 rule uses it and loses it.",
+    count => said += &format!(" {count} rules use it and lose it."),
+  }
+  let silent: Vec<_> = rules
+    .iter()
+    .filter(|rule| rule.value().destinations().iter().all(|other| *other == id))
+    .map(|rule| format!("“{}”", rule.value().name()))
+    .collect();
+  match silent.as_slice() {
+    [] => {}
+    [one] => said += &format!(" Then {one} sends nothing."),
+    [first @ .., last] => said += &format!(" Then {} and {last} send nothing.", first.join(", ")),
+  }
+  match waiting {
+    0 => {}
+    1 => said += " 1 message that waits there is dropped.",
+    count => said += &format!(" {} messages that wait there are dropped.", format::thousands(count)),
+  }
+  match open {
+    0 => {}
+    1 => said += " For 10 minutes the watcher tries to send the end of its 1 open alert. Then it forgets the key.",
+    count => {
+      said += &format!(
+        " For 10 minutes the watcher tries to send the ends of its {count} open alerts. Then it forgets the key."
+      );
+    }
+  }
+  said
 }

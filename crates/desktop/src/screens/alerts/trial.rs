@@ -146,14 +146,14 @@ impl Said {
 }
 
 impl Mako {
-  /// The button, and what shows of the test of a destination.
+  /// What shows of the test of a destination, and the button that sends one.
   pub(super) fn trial_part(
     &self,
     item: &Item<ShownDestination>,
     shown: &Shown,
     can_test: bool,
     cx: &Context<Self>,
-  ) -> impl IntoElement + use<> {
+  ) -> (impl IntoElement + use<>, impl IntoElement + use<>) {
     let (palette, watching, id) = (&self.palette, &*shown.watching, item.id());
     let number = String::from(id);
     let name = item.value().name().clone();
@@ -263,14 +263,14 @@ impl Mako {
         Role::Label,
       )
     });
-    div()
+    let boxes = div()
       .flex()
       .flex_col()
       .gap(px(8.0))
       .children(running)
       .children(result)
-      .children(no_test)
-      .child(div().flex().pt(px(4.0)).child(send))
+      .children(no_test);
+    (boxes, send)
   }
 
   fn send_test(&mut self, id: ItemId, cx: &mut Context<Self>) {

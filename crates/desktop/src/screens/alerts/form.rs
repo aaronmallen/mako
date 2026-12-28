@@ -129,6 +129,7 @@ impl Fields for Removal {
 /// The part of the page that a form belongs to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Part {
+  Destinations,
   Outside,
   Rules,
 }

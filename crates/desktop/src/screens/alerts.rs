@@ -3,6 +3,7 @@
 mod destinations;
 pub(crate) mod form;
 mod hosts;
+mod old_places;
 mod open;
 mod outside;
 mod panel;

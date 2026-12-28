@@ -1,7 +1,7 @@
 use gpui_kit::Role;
 use mako_model::{
-  CallFailure, Delivery, Destination, DestinationHealth, EditRefusal, Header, Item, Lost, Region, Rule, RuleHosts,
-  Secret, Service, Setup, TestAnswer, TestResult, TestState, Watching,
+  CallFailure, Condition, Delivery, Destination, DestinationHealth, EditRefusal, Header, Item, Lost, OldPlace, PlaceId,
+  Region, Rule, RuleHosts, Secret, Service, ServiceKind, Setup, TestAnswer, TestResult, TestState, Watching,
 };
 use mako_monitor::{
   WatcherState,
@@ -564,4 +564,138 @@ fn it_sends_no_test_where_none_can_go() {
   lab.stage.click(SharedString::from(of("test-", 11)));
   lab.stage.draw();
   assert_eq!(tests(&lab), 0);
+}
+
+fn old_place(name: &str, service: ServiceKind, to_end: usize, may_be_open: usize, until: Option<i64>) -> OldPlace {
+  OldPlace {
+    id: PlaceId::random().unwrap(),
+    may_be_open,
+    name: name.into(),
+    service,
+    to_end,
+    until,
+  }
+}
+
+#[test]
+fn it_removes_one_that_no_rule_uses() {
+  let mut lab = Lab::new(1360.0);
+  let remove = SharedString::from(of("remove-", 11));
+  lab.stage.click(remove);
+  assert_eq!(
+    lab.stage.label("removal-question").as_deref(),
+    Some("Remove “Pager”? No rule uses it.")
+  );
+  lab.say(saved_as(id(11), None));
+  lab.stage.click("alert-form-save");
+  lab.pass("the form stays", |stage| !stage.shows("alert-form"));
+  assert_eq!(asked(&lab.watcher, "\"remove\""), 1);
+}
+
+#[test]
+fn it_names_the_rules_that_use_one_and_asks_again_when_more_do() {
+  let mut lab = Lab::new(1360.0);
+  let mut list = watching();
+  let down = Condition::HostDown {
+    minutes: 5,
+  };
+  let rule = |name: &str, destinations| Rule::new(name, down, RuleHosts::Every, destinations, None);
+  list.setup.rules = vec![
+    Item::new(id(20), rule("Host down", vec![id(10)])),
+    Item::new(id(22), rule("Both", vec![id(10), id(11)])),
+    Item::new(id(23), rule("Only", vec![id(10)])),
+  ];
+  list.alerts = vec![super::alert_rules::alert(1, 1)];
+  list.all_alerts = 1;
+  list.destinations[0].waiting = 2;
+  lab.show(list.clone());
+  lab.pass("the rules did not come", |stage| {
+    stage.find("rule-".to_owned() + &String::from(id(23))).is_some()
+  });
+  lab.stage.click(SharedString::from(of("remove-", 10)));
+  assert_eq!(
+    lab.stage.label("removal-question").as_deref(),
+    Some(
+      "Remove “Home”? 3 rules use it and lose it. Then “Host down” and “Only” send nothing. 2 messages that wait \
+       there are dropped. For 10 minutes the watcher tries to send the end of its 1 open alert. Then it forgets the key."
+    )
+  );
+  lab.stage.save("destinations-remove");
+  let mut now = list.setup.rules.clone();
+  now.push(Item::new(id(24), rule("New", vec![id(10)])));
+  lab.say(refused(EditRefusal::StillUsed(now)));
+  lab.stage.click("alert-form-save");
+  lab.box_says("More rules use “Home” now");
+  let question = lab.stage.label("removal-question").unwrap();
+  assert!(
+    question.starts_with("Remove “Home”? 4 rules use it and lose it. Then “Host down”, “Only” and “New”"),
+    "{question}"
+  );
+}
+
+#[test]
+fn it_shows_where_alerts_may_still_be_open() {
+  let mut lab = Lab::new(1360.0);
+  let mut list = watching();
+  let now = list.now;
+  list.old_places = vec![
+    old_place("Pager", ServiceKind::PagerDuty, 1, 1, Some(now + 9 * MINUTE - 1000)),
+    old_place("Home", ServiceKind::Discord, 2, 2, Some(now + 4 * MINUTE)),
+    old_place("Errors", ServiceKind::Sentry, 0, 0, Some(now + MINUTE)),
+    old_place("Done", ServiceKind::Webhook, 0, 0, Some(now + MINUTE)),
+  ];
+  let ids: Vec<_> = list
+    .old_places
+    .iter()
+    .map(|place| format!("old-place-{}", String::from(place.id)))
+    .collect();
+  lab.show(list.clone());
+  lab.pass("the boxes did not come", |stage| stage.find(ids[0].clone()).is_some());
+  let said = |lab: &mut Lab, index: usize| lab.stage.label(&ids[index]);
+  assert_eq!(
+    said(&mut lab, 0).as_deref(),
+    Some("Pager (PagerDuty) is removed. The watcher still tries to end 1 alert there, for 9 more minutes.")
+  );
+  assert_eq!(
+    said(&mut lab, 1).as_deref(),
+    Some("Home (Discord) got a new key or address. The watcher still tries to end 2 alerts there, for 4 more minutes.")
+  );
+  assert_eq!(
+    said(&mut lab, 2).as_deref(),
+    Some("Errors (Sentry) is removed. Its issues stay open in any case: Mako cannot close an issue in Sentry.")
+  );
+  // All its alerts ended, so there is nothing to say.
+  assert_eq!(said(&mut lab, 3), None);
+  assert!(
+    lab
+      .stage
+      .find(format!("old-place-dismiss-{}", String::from(list.old_places[0].id)))
+      .is_none()
+  );
+  lab.stage.save("destinations-old-places");
+
+  // Ten minutes on, Pager never answered.
+  list.now += 10 * MINUTE;
+  list.old_places.truncate(1);
+  list.old_places[0].until = None;
+  list.old_places[0].to_end = 0;
+  lab.show(list.clone());
+  let text =
+    "1 alert may still be open at Pager (PagerDuty). The watcher forgot the old key, so close it there by hand.";
+  lab.pass("the box did not change", |stage| {
+    stage.label(&ids[0]).as_deref() == Some(text)
+  });
+  let dismiss = SharedString::from(format!("old-place-dismiss-{}", String::from(list.old_places[0].id)));
+  lab.say(refused(EditRefusal::CannotWrite));
+  lab.stage.click(dismiss.clone());
+  lab.pass("the refusal did not come", |stage| {
+    let note = format!("old-place-note-{}", String::from(list.old_places[0].id));
+    stage.label(&note).as_deref() == Some("Not dismissed: the watcher could not write its file.")
+  });
+  lab.say(saved_as(id(10), None));
+  lab.stage.click(dismiss);
+  list.changes += 1;
+  list.old_places.clear();
+  lab.show(list);
+  lab.pass("the box stays", |stage| stage.find(ids[0].clone()).is_none());
 }

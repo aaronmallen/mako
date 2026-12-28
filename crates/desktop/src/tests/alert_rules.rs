@@ -44,7 +44,7 @@ fn with(rules: Vec<Rule>) -> Watching {
 }
 
 /// An open alert of the first rule.
-fn alert(number: u8, minutes: i64) -> Alert {
+pub(super) fn alert(number: u8, minutes: i64) -> Alert {
   Alert {
     host: id(2),
     host_name: "pi".into(),
