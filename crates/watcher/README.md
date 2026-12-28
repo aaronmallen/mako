@@ -28,6 +28,8 @@ make each agent twice as large.
   installs nothing.
 - **`outside`** calls the outside address every minute, and stops when `Alerts` takes no more steps, so that a service
   there can tell that the watcher is gone.
+- **`Store`** keeps the setup in one file, `watcher.json`, in the state folder of the agent. A change counts only once
+  it is saved. A file that it cannot use stays as it is, and the watcher does not run.
 
 ## Who uses it
 

@@ -19,6 +19,8 @@ pub enum Edit {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EditRefusal {
+  /// The watcher cannot write its file, so it keeps the setup that it has.
+  CannotWrite,
   /// A field is wrong.
   Check(CheckError),
   /// The rule names a host or a destination that is gone.

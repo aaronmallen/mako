@@ -10,6 +10,7 @@ version.workspace = true
 [dependencies]
 getset.workspace = true
 log.workspace = true
+mako-files.workspace = true
 mako-model.workspace = true
 mako-updater.workspace = true
 reqwest = { features = ["rustls-tls-native-roots"], workspace = true }
@@ -22,7 +23,9 @@ tokio = { features = ["macros", "net", "rt", "sync", "time"], workspace = true }
 unicode-segmentation.workspace = true
 
 [dev-dependencies]
+mako-files = { features = ["stand-in"], workspace = true }
 mako-stand-in.workspace = true
 pretty_assertions.workspace = true
+tempfile.workspace = true
 tokio = { features = ["rt", "test-util"], workspace = true }
 url.workspace = true

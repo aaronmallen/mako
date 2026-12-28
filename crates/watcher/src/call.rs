@@ -310,34 +310,17 @@ mod tests {
     use super::*;
 
     mod send {
-      use std::{
-        net::TcpListener,
-        sync::{Mutex, OnceLock},
-      };
+      use std::net::TcpListener;
 
       use mako_stand_in::{Certificate, Reply, Site};
       use pretty_assertions::assert_eq;
       use tokio::net::TcpSocket;
 
       use super::*;
+      use crate::recorder::LINES;
 
       /// It stands in each part of a call that can hold a secret.
       const MARK: &str = "00MARKED00";
-
-      /// Keeps every line that any crate in this test program logs.
-      struct Lines(Mutex<String>);
-
-      impl log::Log for Lines {
-        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-          true
-        }
-
-        fn flush(&self) {}
-
-        fn log(&self, record: &log::Record<'_>) {
-          *self.0.lock().unwrap() += &format!("{} {}\n", record.target(), record.args());
-        }
-      }
 
       fn caller(patience: Duration) -> Caller {
         Caller {
@@ -348,16 +331,6 @@ mod tests {
 
       async fn get(url: &str) -> Result<Answer, Failure> {
         caller(PATIENCE).send(Call::own(Method::Get, url), &[]).await
-      }
-
-      fn lines() -> &'static Lines {
-        static LINES: OnceLock<&'static Lines> = OnceLock::new();
-        LINES.get_or_init(|| {
-          let lines: &'static Lines = Box::leak(Box::new(Lines(Mutex::default())));
-          log::set_logger(lines).unwrap();
-          log::set_max_level(log::LevelFilter::Trace);
-          lines
-        })
       }
 
       /// An address where nothing listens. The socket holds the port, or a server of another test could get it.
@@ -405,7 +378,7 @@ mod tests {
 
       #[tokio::test]
       async fn it_leaks_nothing_with_any_failure() {
-        let lines = lines();
+        let lines = *LINES;
         let (site, secure) = (Site::http(), Site::https(Certificate::SelfSigned));
         site.answer([
           Reply::Hangup,
@@ -432,7 +405,7 @@ mod tests {
           assert_eq!(failure, expected);
           said += &format!("{failure} {failure:?} ");
         }
-        let logged = lines.0.lock().unwrap().clone();
+        let logged = lines.text();
         // The crates below do log, or this test would prove nothing.
         assert!(logged.contains("reqwest"), "{logged}");
         for text in [said, logged] {

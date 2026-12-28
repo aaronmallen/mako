@@ -4712,6 +4712,7 @@ version = "26.12.2"
 dependencies = [
  "getset",
  "log",
+ "mako-files",
  "mako-model",
  "mako-stand-in",
  "mako-updater",
@@ -4720,6 +4721,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.24",
  "time",
  "tokio",

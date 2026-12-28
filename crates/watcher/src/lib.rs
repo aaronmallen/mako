@@ -6,7 +6,11 @@ mod edit;
 pub mod message;
 pub mod newest;
 pub mod outside;
+#[cfg(test)]
+mod recorder;
+mod store;
 
 pub use alerts::{Alerts, Change, Now, Report};
 pub use deliveries::{Condition, Deliveries, Job, Lost, OldPlace, PlaceId, Status, TestResult};
 pub use edit::{Edited, edit};
+pub use store::{FileId, StateFile, Storage, Store, Unusable};
