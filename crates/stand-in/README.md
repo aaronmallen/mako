@@ -16,7 +16,9 @@ This crate is only a dev-dependency, and no release holds it.
 
 ## What it holds
 
-- **`Releases`** is the server. It makes a new key for each test, offers a version with `offer` or `offer_app`, and
+- **`leaks`** has a setup, readings and an error with a mark in each secret, address and name. It then finds each mark
+  in what comes out, also as Base64 or with escapes, and names each field of a JSON message that is not on a list.
+- **`Releases`** offers releases. It makes a new key for each test, offers a version with `offer` or `offer_app`, and
   counts what a client asked for. `hold` makes downloads wait until `let_go`.
 - **`Fault`** says what goes wrong with a release.
 - **`Site`** is the server for all else, over `http` or `https`. It gives each request the next **`Reply`** that the

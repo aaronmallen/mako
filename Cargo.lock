@@ -4643,6 +4643,7 @@ version = "26.12.2"
 dependencies = [
  "base64 0.23.1",
  "flate2",
+ "mako-model",
  "minisign",
  "pretty_assertions",
  "rcgen",

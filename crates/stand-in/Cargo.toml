@@ -1,5 +1,5 @@
 [package]
-description = "Stands in for servers on the internet in the tests of the other crates."
+description = "Holds servers and a search for leaked secrets, for the tests of the other crates."
 edition.workspace = true
 license.workspace = true
 name = "mako-stand-in"
@@ -10,6 +10,7 @@ version.workspace = true
 [dependencies]
 base64.workspace = true
 flate2.workspace = true
+mako-model.workspace = true
 minisign.workspace = true
 rcgen.workspace = true
 rustls = { features = ["ring", "std", "tls12"], workspace = true }

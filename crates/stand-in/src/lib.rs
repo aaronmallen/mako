@@ -1,5 +1,6 @@
-//! Servers on this computer, for the tests of the other crates.
+//! Servers on this computer and a search for leaked secrets, for the tests of the other crates.
 
+pub mod leaks;
 mod releases;
 mod request;
 mod site;
