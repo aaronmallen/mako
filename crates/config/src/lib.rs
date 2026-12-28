@@ -11,7 +11,7 @@ mod settings;
 pub use error::Error;
 pub use file::File;
 pub use host::{Gem, Host};
-pub use keyring::{Keyring, SystemKeyring};
+pub use keyring::{Keyring, Remembering, SystemKeyring};
 pub use layout::{Layout, Place};
 pub use left_approval::{LeftApproval, LeftReason};
 pub use mako_model::{SourceType, Temperature};

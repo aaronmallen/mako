@@ -8,7 +8,7 @@ use std::{
 };
 
 use mako_config::{
-  DocsTab, File, Gem, Host, KeyError, Keyring, LeftReason, Panel, Settings, SourceType, SystemKeyring,
+  DocsTab, File, Gem, Host, KeyError, Keyring, LeftReason, Panel, Remembering, Settings, SourceType, SystemKeyring,
 };
 use mako_docs::{Answer, Noted, Notes, Page, Problem, Record, Saved, Stamp};
 use mako_model::{ApprovalId, Averager, Cause, Key, KnownAgent, Look, Reading};
@@ -26,6 +26,8 @@ use crate::{
   watcher::{self, Start},
 };
 
+/// How long Mako uses the key of this Mako that it read, before it reads it again.
+const KEY_TIME: Duration = Duration::from_secs(10 * 60);
 const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// Which computer a host is after its address or its source changed.
@@ -107,7 +109,7 @@ pub struct Monitor {
 
 impl Monitor {
   pub fn open(config: Option<PathBuf>, history: Option<PathBuf>) -> Result<Self, Error> {
-    Self::open_with(config, history, Arc::new(SystemKeyring))
+    Self::open_with(config, history, Arc::new(Remembering::new(SystemKeyring, KEY_TIME)))
   }
 
   pub fn open_with(
@@ -940,9 +942,11 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
   mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Reads the token of a host. An agent does without one, so there a keyring that does not answer is no error.
+/// Reads the token of a host. An agent does without one, so there a keyring that does not answer is no error. An agent
+/// that approved this Mako is past 26.12.1 and never asks for its token, so the keyring is not read for it.
 pub(crate) fn saved_token(keyring: &dyn Keyring, host: &Host) -> Result<Option<Zeroizing<String>>, Error> {
-  if !host.source().uses_keyring() {
+  let is_approved_agent = host.source() == SourceType::Agent && host.approval().is_some();
+  if !host.source().uses_keyring() || is_approved_agent {
     return Ok(None);
   }
   match keyring.load(host) {
@@ -1053,6 +1057,8 @@ pub mod tests {
       pub is_locked: AtomicBool,
       /// How often somebody asked for the key of this Mako.
       pub key_loads: AtomicUsize,
+      /// How often somebody asked for the token of a host.
+      pub loads: AtomicUsize,
       /// The key of this Mako, which a test can damage.
       pub own_key: Mutex<Option<String>>,
       /// How many more saves work, or nothing when all do.
@@ -1075,6 +1081,7 @@ pub mod tests {
       }
 
       fn load(&self, host: &Host) -> Result<Option<Zeroizing<String>>, mako_config::Error> {
+        self.loads.fetch_add(1, Ordering::SeqCst);
         if self.is_locked.load(Ordering::SeqCst) {
           return Err(mako_config::Error::Invalid("the keyring is locked".into()));
         }
@@ -1392,6 +1399,16 @@ pub mod tests {
         }
         agent.hang_up();
         lab.until_approved("box", &known);
+      }
+
+      #[test]
+      fn it_reads_no_token_for_an_agent_that_approved_it() {
+        let lab = Lab::new();
+        let (agent, known) = lab.add("box");
+        agent.hang_up();
+        lab.until_approved("box", &known);
+        wait("no stats", || lab.state("box").snapshot().is_some());
+        assert_eq!(lab.keyring.loads.load(Ordering::SeqCst), 0);
       }
 
       #[test]
