@@ -21,7 +21,7 @@ impl Stage {
   }
 
   /// Shows a watcher as if the monitor had heard this of it.
-  fn show_watcher(&mut self, watcher: Watcher) {
+  pub(super) fn show_watcher(&mut self, watcher: Watcher) {
     let mako = self.mako.clone();
     self.cx.update(|cx| {
       mako.update(cx, |mako, cx| {
@@ -118,7 +118,7 @@ pub(super) fn watching() -> Watching {
 }
 
 /// A watcher in this state, with a setup from so many minutes ago if there is one.
-fn watcher(state: WatcherState, shown: Option<(Watching, i64)>) -> Watcher {
+pub(super) fn watcher(state: WatcherState, shown: Option<(Watching, i64)>) -> Watcher {
   let is_old = state != WatcherState::Watching;
   let shown = shown.map(|(watching, minutes)| Shown {
     at: mako_model::now() - minutes * MINUTE,

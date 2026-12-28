@@ -47,17 +47,64 @@ pub trait Fields {
   fn start(&self, cx: &App) -> FocusHandle;
 }
 
+/// The question before an item goes.
+pub struct Removal {
+  pub edit: fn(ItemId, u64) -> Edit,
+  /// What goes, as it stands in a sentence.
+  pub item: String,
+  pub question: String,
+}
+
+impl Fields for Removal {
+  fn compare(&self, _: &ShownItem, _: &App) -> Option<[String; 2]> {
+    None
+  }
+
+  fn edit(&mut self, base: Base, _: &mut App) -> Option<Edit> {
+    base.map(|(id, version)| (self.edit)(id, version))
+  }
+
+  fn forget_secret(&mut self, _: &mut App) -> bool {
+    false
+  }
+
+  fn has_changed(&self, _: &App) -> bool {
+    false
+  }
+
+  fn item(&self) -> String {
+    self.item.clone()
+  }
+
+  fn render(&self, mako: &Mako, _: &mut Window, _: &mut Context<Mako>) -> AnyElement {
+    div()
+      .id("removal-question")
+      .aria_label(self.question.clone())
+      .role(Role::Label)
+      .text_color(mako.palette.warn)
+      .child(self.question.clone())
+      .test_support()
+      .into_any_element()
+  }
+
+  fn set_locked(&mut self, _: bool, _: &mut App) {}
+
+  fn show_error(&mut self, _: CheckError, _: &mut App) {}
+
+  fn start(&self, cx: &App) -> FocusHandle {
+    cx.focus_handle()
+  }
+}
+
 /// The part of the page that a form belongs to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Part {
-  Destinations,
-  Hosts,
   Outside,
-  Rules,
 }
 
 /// The form that is open on the page.
 pub struct Form {
+  after_removal: Option<FocusHandle>,
   ask_now: AskNow,
   base: Base,
   fields: Box<dyn Fields>,
@@ -86,6 +133,7 @@ pub struct Form {
 impl Form {
   pub fn new(part: Part, base: Base, fields: impl Fields + 'static, opener: &FocusHandle, cx: &App) -> Self {
     Self {
+      after_removal: None,
       ask_now: AskNow::default(),
       base,
       fields: Box::new(fields),
@@ -150,9 +198,20 @@ impl Form {
     self.fields_focus.contains_focused(window, cx)
   }
 
-  /// Makes this a form that removes the item once the user confirms that.
-  pub fn removing(self) -> Self {
+  /// Whether it shows fields to type in, and not the question of a removal.
+  pub const fn is_edit(&self) -> bool {
+    !self.is_removal
+  }
+
+  pub const fn part(&self) -> Part {
+    self.part
+  }
+
+  /// Makes this a form that removes the item once the user confirms that. The focus then goes to `after`, since what
+  /// opened the form goes with the item.
+  pub fn removing(self, after: &FocusHandle) -> Self {
     Self {
+      after_removal: Some(after.clone()),
       is_removal: true,
       ..self
     }
@@ -325,6 +384,10 @@ impl Mako {
   }
 
   /// Opens a form over the one that is open, which comes back as it was when the new one closes.
+  #[cfg_attr(
+    any(not(test), target_os = "macos"),
+    expect(dead_code, reason = "the form of a rule comes next")
+  )]
   pub(crate) fn hand_over(&mut self, mut form: Form, window: &mut Window, cx: &mut Context<Self>) {
     form.under = self.alerts.form.take().map(Box::new);
     self.show_alert_form(form, window, cx);
@@ -371,8 +434,11 @@ impl Mako {
   }
 
   /// The form, for the part of the page that it belongs to.
-  pub(super) fn render_form(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-    let (palette, form) = (&self.palette, self.alerts.form.as_ref()?);
+  pub(super) fn render_form(&self, part: Part, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    let (palette, form) = (
+      &self.palette,
+      self.alerts.form.as_ref().filter(|form| form.part == part)?,
+    );
     let is_watching = *self.alerts.watcher.state() == WatcherState::Watching;
     let is_busy = form.stage != Stage::Open;
     let is_changed = form.is_removal || form.fields.has_changed(cx);
@@ -542,10 +608,11 @@ impl Mako {
   }
 
   fn finish_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    if let Some(form) = &self.alerts.form
-      && !form.is_removal
-    {
-      self.alerts.saved = Some((form.part, mako_model::now()));
+    if let Some(form) = &mut self.alerts.form {
+      match form.after_removal.take() {
+        Some(after) => form.opener = after,
+        None => self.alerts.saved = Some((form.part, mako_model::now())),
+      }
     }
     self.close_alert_form(window, cx);
   }

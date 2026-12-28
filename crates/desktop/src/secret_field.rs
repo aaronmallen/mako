@@ -95,6 +95,10 @@ impl SecretField {
   }
 
   /// Gives what was typed to whoever sends it, and overwrites it here.
+  #[cfg_attr(
+    any(not(test), target_os = "macos"),
+    expect(dead_code, reason = "the forms of the destinations come next")
+  )]
   pub fn take(&mut self, cx: &mut Context<Self>) -> Option<Secret> {
     let secret = self.secret();
     self.clear(cx);

@@ -1,8 +1,8 @@
 //! The page that says whether somebody watches, and what they watch.
 
-#[expect(dead_code, reason = "the forms on Alerts come next")]
 pub(crate) mod form;
 mod open;
+mod outside;
 mod panel;
 mod words;
 
@@ -15,6 +15,7 @@ use mako_monitor::{Monitor, Watcher};
 use self::{
   form::{Form, Part},
   open::OpenAlerts,
+  outside::OutsidePart,
 };
 use crate::{app::Mako, widget::heading};
 
@@ -24,6 +25,7 @@ pub struct AlertsScreen {
   /// The watcher as the monitor gave it last.
   heard: Watcher,
   open: OpenAlerts,
+  outside: OutsidePart,
   /// The part that was saved a moment ago, and when.
   saved: Option<(Part, i64)>,
   /// Everything on the page that comes from the setup.
@@ -40,6 +42,7 @@ impl AlertsScreen {
       form: None,
       heard: watcher.clone(),
       open: OpenAlerts::new(window, cx),
+      outside: OutsidePart::new(cx),
       saved: None,
       setup: cx.focus_handle(),
       title: cx.focus_handle(),
@@ -106,9 +109,10 @@ impl Mako {
       .gap(px(24.0))
       .child(title)
       .child(self.watcher_panel());
-    // A form stays when the setup leaves, since it says what became of it.
-    let form = self.render_form(window, cx);
     let Some(shown) = alerts.watcher.shown() else {
+      // A form stays when the setup leaves, since it says what became of it.
+      let part = alerts.form.as_ref().map(Form::part);
+      let form = part.and_then(|part| self.render_form(part, window, cx));
       if form.is_none() && alerts.setup.contains_focused(window, cx) {
         window.focus(&alerts.watcher_title, cx);
       }
@@ -121,7 +125,7 @@ impl Mako {
         .gap(px(24.0))
         .track_focus(&alerts.setup)
         .child(self.open_alerts(shown, window, cx))
-        .children(form),
+        .child(self.outside_part(shown, window, cx)),
     )
   }
 }

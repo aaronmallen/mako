@@ -24,7 +24,7 @@ use crate::{
   secret_field::{SecretField, SecretState, secret_input},
 };
 
-const MARK: &str = "00MARKED00";
+pub(super) const MARK: &str = "00MARKED00";
 
 /// A made-up form with one plain field and one secret.
 #[derive(Clone)]
@@ -117,15 +117,15 @@ impl Fields for Sample {
 }
 
 /// Mako on the Alerts page, with a watcher.
-struct Lab {
+pub(super) struct Lab {
   _folder: tempfile::TempDir,
   _runtime: Runtime,
-  stage: Stage,
-  watcher: StandIn,
+  pub(super) stage: Stage,
+  pub(super) watcher: StandIn,
 }
 
 impl Lab {
-  fn new(width: f32) -> Self {
+  pub(super) fn new(width: f32) -> Self {
     Self::with_size(width, 1500.0)
   }
 
@@ -150,7 +150,7 @@ impl Lab {
   }
 
   /// What the box above the buttons says, once it starts with these words.
-  fn box_says(&mut self, words: &str) -> String {
+  pub(super) fn box_says(&mut self, words: &str) -> String {
     self.pass("the box did not come", |stage| {
       stage
         .label("alert-form-notice")
@@ -182,7 +182,7 @@ impl Lab {
       .update_window(window, |_, window, cx| {
         mako.update(cx, |mako, cx| {
           let opener = mako.alerts.title().clone();
-          let form = Form::new(Part::Destinations, base, shown, &opener, cx);
+          let form = Form::new(Part::Outside, base, shown, &opener, cx);
           mako.open_alert_form(form, window, cx);
         });
       })
@@ -193,7 +193,7 @@ impl Lab {
   }
 
   /// Lets time pass as the window sees it until this is so.
-  fn pass(&mut self, why: &str, mut is_so: impl FnMut(&mut Stage) -> bool) {
+  pub(super) fn pass(&mut self, why: &str, mut is_so: impl FnMut(&mut Stage) -> bool) {
     self.stage.wait(why, |stage| {
       stage.cx.advance_clock(Duration::from_millis(500));
       stage.draw();
@@ -214,22 +214,22 @@ impl Lab {
   }
 
   /// Lets the watcher answer each change with this.
-  fn say(&self, answer: Answer) {
+  pub(super) fn say(&self, answer: Answer) {
     self.watcher.script().reaction = Reaction::Say(answer);
   }
 
   /// How many changes went out.
-  fn sent(&self) -> usize {
+  pub(super) fn sent(&self) -> usize {
     asked(&self.watcher, "\"type\":\"change\"")
   }
 
-  fn show(&self, watching: Watching) {
+  pub(super) fn show(&self, watching: Watching) {
     self
       .watcher
       .show(mako_model::WatcherReport::Watching(Box::new(watching)));
   }
 
-  fn status(&mut self) -> String {
+  pub(super) fn status(&mut self) -> String {
     self.stage.label("alert-form-status").unwrap()
   }
 
@@ -263,22 +263,26 @@ impl Lab {
   }
 }
 
-fn asked(watcher: &StandIn, word: &str) -> usize {
+pub(super) fn asked(watcher: &StandIn, word: &str) -> usize {
   let script = watcher.script();
   script.heard.iter().filter(|heard| heard.contains(word)).count()
 }
 
-fn refused(why: EditRefusal) -> Answer {
+pub(super) fn refused(why: EditRefusal) -> Answer {
   Answer::Changed {
     result: Some(ChangeResult::Refused(why)),
   }
 }
 
 fn saved(version: u64) -> Answer {
+  saved_as(id(10), Some(version))
+}
+
+pub(super) fn saved_as(item: mako_model::ItemId, version: Option<u64>) -> Answer {
   Answer::Changed {
     result: Some(ChangeResult::Saved(Saved {
-      item: id(10),
-      version: Some(version),
+      item,
+      version,
     })),
   }
 }
@@ -499,7 +503,8 @@ fn it_removes_after_a_second_press() {
   let mako = lab.stage.mako.clone();
   lab.stage.cx.update(|cx| {
     mako.update(cx, |mako, cx| {
-      mako.alerts.form = mako.alerts.form.take().map(Form::removing);
+      let opener = mako.alerts.title().clone();
+      mako.alerts.form = mako.alerts.form.take().map(|form| form.removing(&opener));
       cx.notify();
     });
   });
@@ -721,7 +726,7 @@ fn it_hands_over_to_another_form_and_back() {
     .update_window(window, |_, window, cx| {
       mako.update(cx, |mako, cx| {
         let opener = mako.alerts.title().clone();
-        let form = Form::new(Part::Destinations, None, form, &opener, cx);
+        let form = Form::new(Part::Outside, None, form, &opener, cx);
         mako.hand_over(form, window, cx);
       });
     })

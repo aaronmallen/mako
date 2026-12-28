@@ -15,10 +15,6 @@ mod long_page;
 mod markdown;
 mod palette;
 mod screens;
-#[cfg_attr(
-  any(not(test), target_os = "macos"),
-  expect(dead_code, reason = "the forms on Alerts come next")
-)]
 mod secret_field;
 // gpui opens windows on macOS only from the main thread, which is not where tests run.
 #[cfg(all(test, not(target_os = "macos")))]
