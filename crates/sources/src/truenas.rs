@@ -20,7 +20,9 @@ use crate::{Error, Event, source::Reporter, tls::Trust};
 
 #[derive(Default)]
 struct State {
-  applications: Vec<Application>,
+  /// Absent until the first answer that Mako can read.
+  applications: Option<Vec<Application>>,
+  can_need_action: bool,
   container_stats: HashMap<String, ContainerStats>,
   /// Absent on a version that has none, or for a key that may not list them.
   containers: Option<Vec<Container>>,
@@ -29,6 +31,15 @@ struct State {
 }
 
 impl State {
+  /// Takes the answer to one of the requests that Mako repeats. What it knew stays when that holds nothing to read.
+  fn learn(&mut self, method: &str, result: Result<Value, Error>) {
+    match method {
+      "app.query" => self.applications = decode(method, result).or(self.applications.take()),
+      "container.query" => self.containers = decode(method, result).or(self.containers.take()),
+      _ => self.info = decode(method, result).or(self.info.take()),
+    }
+  }
+
   fn snapshot(&self, metrics: &Metrics) -> Snapshot {
     let total = metrics.memory.physical_memory_total;
     let arc = metrics.memory.arc_size;
@@ -44,7 +55,9 @@ impl State {
       .and_then(|cpu| cpu.temp)
       .or_else(|| cores.iter().filter_map(|core| core.temp).max_by(f64::total_cmp));
     Snapshot::default()
+      .with_apps_known(self.applications.is_some())
       .with_at(mako_model::now())
+      .with_can_need_action(self.can_need_action)
       .with_containers(self.containers.as_ref().map(|containers| {
         containers
           .iter()
@@ -77,6 +90,7 @@ impl State {
         self
           .applications
           .iter()
+          .flatten()
           .map(|application| {
             let stats = self.stats.iter().find(|stats| stats.app_name == application.name);
             application.app(stats)
@@ -130,6 +144,7 @@ pub async fn run(
   }
   let read_only = become_read_only(&mut client, host).await;
   let mut state = State {
+    can_need_action: version == NEWEST,
     info: decode("system.info", client.call("system.info", json!([])).await),
     ..State::default()
   };
@@ -185,12 +200,7 @@ pub async fn run(
         let message = message?;
         if let Some(index) = requests.iter().position(|(id, _)| message["id"].as_u64() == Some(*id)) {
           let (_, method) = requests.swap_remove(index);
-          let result = client::result(message, method);
-          match method {
-            "app.query" => state.applications = decode(method, result).unwrap_or(state.applications),
-            "container.query" => state.containers = decode(method, result).or(state.containers),
-            _ => state.info = decode(method, result).or(state.info),
-          }
+          state.learn(method, client::result(message, method));
           continue;
         }
         let collection = message["params"]["collection"].as_str().unwrap_or_default();
@@ -577,6 +587,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn it_says_when_the_app_list_has_not_arrived() {
+      let app = json!({"name":"photos","state":"RUNNING"});
+      type Case = (&'static str, fn(Value) -> Answer, Value, &'static [Option<usize>]);
+      let cases: [Case; 4] = [
+        (OLDER, Answer::Late, json!([app]), &[None, Some(1)]),
+        (NEWEST, Answer::Late, json!([]), &[None, Some(0)]),
+        (OLDER, Answer::Result, json!([]), &[Some(0)]),
+        (NEWEST, Answer::Error, json!({"code":-32001}), &[None]),
+      ];
+      for (version, kind, answer, expected) in cases {
+        let nas = StandIn::start(version).await;
+        nas.on("app.query", move |_| kind(answer.clone()));
+        let host = Target::new("nas", &nas.address, SourceType::TrueNas).with_key_owner(Some(OWNER.into()));
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let source = Source::new(host).with_token(Some(Zeroizing::new(KEY.into())));
+        let task = tokio::spawn(source.run(sender));
+        // The second connection starts with no more than the first did.
+        for _ in 0..2 {
+          let mut lists = Vec::new();
+          while lists.len() < expected.len() {
+            match timeout(Duration::from_secs(10), receiver.recv())
+              .await
+              .unwrap()
+              .unwrap()
+            {
+              Event::Snapshot(snapshot) => {
+                assert_eq!(snapshot.can_need_action(), version == NEWEST);
+                assert!(matches!(snapshot.tasks(), Tasks::Apps(_)));
+                lists.push(snapshot.apps().map(<[_]>::len));
+              }
+              Event::Disconnected {
+                reason, ..
+              } => panic!("{reason}"),
+              _ => {}
+            }
+          }
+          assert_eq!(lists, expected);
+          nas.hang_up().await;
+          while !matches!(receiver.recv().await.unwrap(), Event::Disconnected { .. }) {}
+        }
+        task.abort();
+      }
+    }
+
+    #[tokio::test]
     async fn it_says_read_only_only_when_truenas_agreed() {
       let refusal = json!({"code":-32001,"message":"no"});
       for (version, answer, detail) in [
@@ -820,6 +875,35 @@ mod tests {
       assert!(
         matches!(&events[0], Event::Disconnected { reason, .. } if reason.contains("does not serve the TrueNAS API"))
       );
+    }
+  }
+
+  mod state {
+    use super::*;
+
+    mod learn {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_keeps_the_last_app_list_when_the_next_cannot_be_read() {
+        let mut state = State::default();
+        let count = |state: &State| state.applications.as_ref().map(Vec::len);
+        state.learn("app.query", Err(Error::Closed));
+        assert_eq!(count(&state), None);
+        state.learn("app.query", Ok(json!([{"name":"photos","state":"RUNNING"}])));
+        for answer in [
+          Err(Error::Closed),
+          Ok(Value::Null),
+          Ok(json!([{"name":"photos","state":"DREAMING"}])),
+        ] {
+          state.learn("app.query", answer);
+          assert_eq!(count(&state), Some(1));
+        }
+        state.learn("app.query", Ok(json!([])));
+        assert_eq!(count(&state), Some(0));
+      }
     }
   }
 }

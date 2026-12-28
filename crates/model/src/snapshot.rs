@@ -167,8 +167,13 @@ impl Process {
 #[getset(set_with = "pub")]
 #[serde(default)]
 pub struct Snapshot {
+  /// Whether `tasks` holds the app list of the host. Until TrueNAS has sent it, the list there is empty.
+  apps_known: bool,
   #[getset(get_copy = "pub")]
   at: i64,
+  /// Whether the host can say that an app needs action, which TrueNAS does from version 27 on.
+  #[getset(get_copy = "pub")]
+  can_need_action: bool,
   /// Absent on a host that does not run containers beside its apps.
   #[getset(get = "pub")]
   containers: Option<Vec<App>>,
@@ -211,6 +216,14 @@ impl Snapshot {
     };
     let updates = apps.iter().filter(|app| app.update.is_some()).count();
     (updates, apps.iter().filter(|app| app.action_required).count())
+  }
+
+  /// The apps, or nothing while the host has not sent its list yet and on a host that has no apps.
+  pub fn apps(&self) -> Option<&[App]> {
+    match &self.tasks {
+      Tasks::Apps(apps) if self.apps_known => Some(apps),
+      _ => None,
+    }
   }
 
   pub fn busiest_gpu(&self) -> Option<&Gpu> {
@@ -305,6 +318,43 @@ mod tests {
 
   mod snapshot {
     use super::*;
+
+    mod apps {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      /// A snapshot as it was at 26.12.2, before a host could say that its apps are not known.
+      #[derive(Deserialize, Serialize)]
+      struct SecondRelease {
+        at: i64,
+        tasks: Tasks,
+      }
+
+      #[test]
+      fn it_reads_a_snapshot_from_before_it_and_the_other_way_round() {
+        let tasks = Tasks::Apps(vec![App::default().with_name("photos".into())]);
+        let old = serde_json::to_string(&SecondRelease {
+          at: 5,
+          tasks: tasks.clone(),
+        })
+        .unwrap();
+        let read: Snapshot = serde_json::from_str(&old).unwrap();
+        assert_eq!(read, Snapshot::default().with_at(5).with_tasks(tasks.clone()));
+        assert_eq!((read.apps(), read.can_need_action()), (None, false));
+        let new = read.with_apps_known(true).with_can_need_action(true);
+        let read: SecondRelease = serde_json::from_str(&serde_json::to_string(&new).unwrap()).unwrap();
+        assert_eq!((read.at, read.tasks), (5, tasks));
+      }
+
+      #[test]
+      fn it_tells_a_list_that_has_not_arrived_from_an_empty_one() {
+        let snapshot = Snapshot::default().with_tasks(Tasks::Apps(Vec::new()));
+        assert_eq!(snapshot.apps(), None);
+        assert_eq!(snapshot.with_apps_known(true).apps(), Some(&[][..]));
+        assert_eq!(Snapshot::default().with_apps_known(true).apps(), None);
+      }
+    }
 
     mod reading {
       use pretty_assertions::assert_eq;

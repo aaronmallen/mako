@@ -22,10 +22,13 @@ use tokio::{
   sync::Notify,
   task::JoinHandle,
 };
-use tokio_tungstenite::tungstenite::{
-  Message,
-  handshake::server::{ErrorResponse, Request, Response},
-  http::StatusCode,
+use tokio_tungstenite::{
+  WebSocketStream,
+  tungstenite::{
+    Message,
+    handshake::server::{ErrorResponse, Request, Response},
+    http::StatusCode,
+  },
 };
 
 pub use super::client::NEWEST;
@@ -47,6 +50,8 @@ pub enum Answer {
   Error(Value),
   /// Closes the connection with no answer.
   HangUp,
+  /// Sends the live stats that follow `app.query` before this answer too.
+  Late(Value),
   Result(Value),
   /// Leaves the request without an answer.
   Silence,
@@ -349,6 +354,13 @@ fn reply(method: &str) -> Answer {
   })
 }
 
+async fn send_updates(socket: &mut WebSocketStream<impl AsyncRead + AsyncWrite + Unpin>) {
+  for (collection, fields) in updates() {
+    let update = json!({"method":"collection_update","params":{"collection":collection,"fields":fields}});
+    let _ = socket.send(Message::text(update.to_string())).await;
+  }
+}
+
 async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script>) {
   let hang_up = script.lock().unwrap().hang_up.clone();
   let is_newest = AtomicBool::new(false);
@@ -404,6 +416,10 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
     let answer = match answer {
       Answer::Error(error) => json!({"id":request["id"],"error":error}),
       Answer::HangUp => return,
+      Answer::Late(result) => {
+        send_updates(&mut socket).await;
+        json!({"id":request["id"],"result":result})
+      }
       Answer::Result(result) => json!({"id":request["id"],"result":result}),
       Answer::Silence => continue,
       Answer::Usual => unreachable!("the server always has an answer"),
@@ -412,10 +428,7 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
       return;
     }
     if method == "app.query" {
-      for (collection, fields) in updates() {
-        let update = json!({"method":"collection_update","params":{"collection":collection,"fields":fields}});
-        let _ = socket.send(Message::text(update.to_string())).await;
-      }
+      send_updates(&mut socket).await;
     }
   }
 }
