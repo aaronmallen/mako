@@ -7,6 +7,7 @@ mod looks;
 mod monitor;
 mod petition;
 mod sign_in;
+mod watcher;
 
 pub use approval::{Approval, LostApproval, Offering};
 pub use docs::{Docs, Fetched, HostDocs, Lead, Question, Returned};
@@ -16,3 +17,4 @@ pub use mako_sources::Cancel;
 pub use monitor::{Computer, Error, LeftKey, Monitor, Removal};
 pub use petition::{Petition, PetitionEnd, PetitionStep};
 pub use sign_in::{Cause, Pending, Progress, SignInFailed, key_name};
+pub use watcher::{Shown, Start, Watcher, WatcherState};

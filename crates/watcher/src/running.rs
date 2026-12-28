@@ -122,7 +122,7 @@ impl Running {
         // This ends all that the watcher started, such as the calls to the outside address.
         runtime.shutdown_background();
         if result.is_err() {
-          log::error!("the watcher failed and has stopped. Start the agent again to go on");
+          log::error!("the watcher failed and has stopped. Open Mako again to go on");
           tell.send_replace(Arc::new(WatcherReport::Stopped));
         }
         drop(alive);

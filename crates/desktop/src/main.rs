@@ -54,6 +54,23 @@ struct Cli {
   watcher: bool,
 }
 
+/// Keeps the watcher of these settings running, and follows it.
+fn follow_watcher(monitor: &Monitor, config: Option<PathBuf>) {
+  let file = match mako_config::File::new(config) {
+    Ok(file) => file,
+    Err(error) => return log::error!("cannot start the watcher: {error}"),
+  };
+  // An AppImage is gone from its mount once Mako quits, so the watcher starts from the file itself.
+  let program = std::env::var_os("APPIMAGE")
+    .map(PathBuf::from)
+    .map_or_else(std::env::current_exe, Ok);
+  match (mako_monitor::daemon::folder(&file), program) {
+    (Some(folder), Ok(program)) => monitor.follow_watcher(folder, mako_monitor::daemon::launcher(program, &file)),
+    (None, _) => log::error!("cannot start the watcher: there is no state folder"),
+    (_, Err(error)) => log::error!("cannot start the watcher: {error}"),
+  }
+}
+
 fn main() {
   let cli = Cli::parse();
   if cli.watcher {
@@ -66,13 +83,16 @@ fn main() {
   {
     eprintln!("mako: cannot write a log: {error}");
   }
-  let monitor = Monitor::open(cli.config, None).map(Arc::new);
+  let monitor = Monitor::open(cli.config.clone(), None).map(Arc::new);
   if let Ok(monitor) = &monitor {
     log::set_max_level(monitor.settings().log_level());
   }
   if let Err(error) = &monitor {
     eprintln!("mako: {error}");
     log::error!("cannot start: {error}");
+  }
+  if let Ok(monitor) = &monitor {
+    follow_watcher(monitor, cli.config);
   }
   let updates = Updates::new(dir_spec::state_home().map(|folder| folder.join("mako")).as_deref());
   gpui_kit::application().run(move |cx| {

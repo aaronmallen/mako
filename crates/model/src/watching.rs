@@ -44,7 +44,7 @@ pub type ChangeId = Bytes<16>;
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChangeResult {
-  /// The job is off, or the watcher does not run, so nothing changed.
+  /// The watcher does not run, so nothing changed.
   NotRunning,
   Refused(EditRefusal),
   /// It is on the disk and in force.
@@ -238,19 +238,13 @@ pub struct WatchedHealth {
   pub host: ItemId,
 }
 
-/// How the job of watcher does at an agent.
+/// How the watcher does.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WatcherReport {
-  /// The job is on, and the watcher cannot use its file.
+  /// The watcher cannot use its file.
   CannotRead(Unusable),
-  /// The job is on, and another agent holds the state folder.
-  NoFolder,
-  Off {
-    /// Whether a file with a setup is there from before.
-    has_setup: bool,
-  },
-  /// The job is on, and its code failed.
+  /// Its code failed.
   Stopped,
   Watching(Box<Watching>),
 }
@@ -259,11 +253,11 @@ pub enum WatcherReport {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, thiserror::Error)]
 #[serde(rename_all = "snake_case")]
 pub enum Unusable {
-  #[error("watcher.json is damaged. To start with an empty setup, move the file away and start the agent again")]
+  #[error("watcher.json is damaged. To start with an empty setup, move the file away and open Mako again")]
   Damaged,
-  #[error("a newer version wrote watcher.json. Update this agent, or move the file away and start the agent again")]
+  #[error("a newer version wrote watcher.json. Update Mako, or move the file away and open Mako again")]
   Newer,
-  #[error("the agent may not read watcher.json")]
+  #[error("Mako may not read watcher.json")]
   Unreadable,
 }
 

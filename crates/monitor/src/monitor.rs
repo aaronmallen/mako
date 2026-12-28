@@ -18,11 +18,12 @@ use tokio::{runtime::Runtime, sync::mpsc, task::JoinHandle};
 use zeroize::Zeroizing;
 
 use crate::{
-  Approval, Docs, HostState, LIVE_WINDOW_MS, SeenApproval, Status,
+  Approval, Docs, HostState, LIVE_WINDOW_MS, SeenApproval, Status, Watcher,
   docs::Keeper,
   give_up::{Telling, left_behind},
   looks,
   petition::Petitions,
+  watcher::{self, Start},
 };
 
 const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
@@ -98,6 +99,7 @@ pub struct Monitor {
   pub(crate) store: Arc<Store>,
   /// The removals that tell an agent about an approval now.
   pub(crate) telling: Telling,
+  pub(crate) watcher: Arc<Mutex<Watcher>>,
   pub(crate) watches: Arc<Mutex<Vec<Watch>>>,
 }
 
@@ -134,6 +136,7 @@ impl Monitor {
       settings: shared,
       store,
       telling: Telling::default(),
+      watcher: Arc::default(),
       watches: Arc::default(),
     };
     for host in settings.hosts() {
@@ -360,6 +363,12 @@ impl Monitor {
     has_changed
   }
 
+  /// Keeps the watcher in this folder running, and follows it from now on. `start` starts it when none runs.
+  pub fn follow_watcher(&self, folder: PathBuf, start: Start) {
+    let watcher = self.watcher.clone();
+    self.runtime.spawn(watcher::follow(folder, start, watcher));
+  }
+
   /// Forgets a lost approval. The agent hears nothing, and the host then reads as never approved.
   pub fn forget_approval(&self, name: &str) -> Result<(), Error> {
     self.change(|| {
@@ -500,6 +509,11 @@ impl Monitor {
     let settings = self.commit(|settings| Ok(change(settings)))?;
     self.keeper.follow_settings();
     Ok(settings)
+  }
+
+  /// How the watcher does now.
+  pub fn watcher(&self) -> Watcher {
+    lock(&self.watcher).clone()
   }
 
   pub(crate) fn watches(&self) -> MutexGuard<'_, Vec<Watch>> {

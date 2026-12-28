@@ -32,6 +32,8 @@ prove those rules without one.
   settings file, the keys in the keyring and the trusted certificates in the history, and looks again after each
   change. It sends no host or key anywhere. Mako reaches it on a **`way`** that only this computer can use, where each
   side proves that it knows a secret in a file that only this user can read.
+- **`Watcher`** is that watcher as the window sees it. `Monitor::follow_watcher` starts it when none runs, puts it in
+  the place of an older one, starts it once more when its code failed, and keeps the last report that it gave.
 - **The sign-in** adds or repairs a TrueNAS host with a username and a password. Mako makes a key of its own there. If
   it cannot save that key, it deletes it again, or names it so that the user can.
 

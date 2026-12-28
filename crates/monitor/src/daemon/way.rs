@@ -205,6 +205,8 @@ impl Talk {
 pub struct Way {
   listener: TcpListener,
   secret: Bytes<32>,
+  /// The version that it says it is, which a test can change.
+  version: String,
 }
 
 impl Way {
@@ -220,6 +222,7 @@ impl Way {
     Ok(Self {
       listener,
       secret,
+      version: Updater::VERSION.into(),
     })
   }
 
@@ -230,10 +233,10 @@ impl Way {
         tokio::time::sleep(Duration::from_secs(1)).await;
         continue;
       };
-      let (handle, stop, secret) = (handle.clone(), stop.clone(), self.secret);
+      let (handle, stop, secret, version) = (handle.clone(), stop.clone(), self.secret, self.version.clone());
       // One Mako that hangs holds up nothing but its own task.
       tokio::spawn(async move {
-        let _ = answer(Line::new(stream, secret), handle, stop).await;
+        let _ = answer(Line::new(stream, secret), version, handle, stop).await;
       });
     }
   }
@@ -272,7 +275,7 @@ pub async fn meet(folder: &Path) -> std::io::Result<Talk> {
 }
 
 /// Greets a Mako, and answers what it asks once it proved that it knows the secret.
-async fn answer(mut line: Line, handle: Handle, stop: mpsc::Sender<()>) -> std::io::Result<()> {
+async fn answer(mut line: Line, version: String, handle: Handle, stop: mpsc::Sender<()>) -> std::io::Result<()> {
   let greet = async {
     let randoms = Randoms {
       mako: line.hear(QUESTION_LIMIT).await?,
@@ -280,7 +283,7 @@ async fn answer(mut line: Line, handle: Handle, stop: mpsc::Sender<()>) -> std::
     };
     let greeting = Greeting {
       random: randoms.watcher,
-      version: Updater::VERSION.into(),
+      version,
     };
     line
       .say_signed(Step::Greeting, &randoms, serde_json::to_string(&greeting)?)
@@ -334,6 +337,15 @@ async fn answer(mut line: Line, handle: Handle, stop: mpsc::Sender<()>) -> std::
       let _ = stop.send(()).await;
       line.say(&Answer::Stopping).await
     }
+  }
+}
+
+#[cfg(test)]
+impl Way {
+  /// Says that it is another version.
+  pub(crate) fn with_version(mut self, version: &str) -> Self {
+    self.version = version.into();
+    self
   }
 }
 

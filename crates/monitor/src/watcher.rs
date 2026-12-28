@@ -1,0 +1,295 @@
+//! The watcher of this Mako, as the window sees it. Mako starts it when none runs, puts a newer one in the place of an
+//! older one, and follows what it says.
+
+use std::{
+  io::ErrorKind,
+  path::PathBuf,
+  sync::{Arc, Mutex},
+  time::Duration,
+};
+
+use getset::Getters;
+use mako_model::{Unusable, WatcherReport, Watching};
+use mako_updater::{Updater, is_older};
+use tokio::time::Instant;
+
+use crate::{
+  daemon::way::{self, Answer, Question},
+  monitor::lock,
+};
+
+/// How long a watcher that Mako started may take before it answers.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// How long Mako waits before it starts a watcher once more that did not come.
+const RETRY: Duration = Duration::from_secs(60);
+const STEP: Duration = Duration::from_secs(1);
+
+/// The setup that Mako last got from the watcher. Mako keeps it in memory alone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+  /// When it came, by the clock of this computer, in milliseconds since 1970.
+  pub at: i64,
+  /// Whether the watcher may have moved on since.
+  pub is_old: bool,
+  pub watching: Arc<Watching>,
+}
+
+/// How Mako starts its watcher, as a program of its own that goes on after Mako.
+pub type Start = Box<dyn Fn() -> std::io::Result<()> + Send + Sync>;
+
+/// The watcher as the window shows it.
+#[derive(Clone, Debug, Default, Getters, PartialEq)]
+#[getset(get = "pub")]
+pub struct Watcher {
+  shown: Option<Shown>,
+  state: WatcherState,
+}
+
+impl Watcher {
+  /// Takes in what the watcher said.
+  fn hear(&mut self, report: WatcherReport) {
+    self.state = match report {
+      WatcherReport::CannotRead(reason) => WatcherState::CannotRead(reason),
+      WatcherReport::Stopped => WatcherState::Stopped,
+      WatcherReport::Watching(watching) => {
+        self.shown = Some(Shown {
+          at: mako_model::now(),
+          is_old: false,
+          watching: Arc::new(*watching),
+        });
+        WatcherState::Watching
+      }
+    };
+  }
+
+  /// Takes in that Mako lost the watcher.
+  fn lose(&mut self, state: WatcherState) {
+    if let Some(shown) = &mut self.shown {
+      shown.is_old = true;
+    }
+    self.state = state;
+  }
+}
+
+/// How the watcher does, as far as this Mako can tell. The window has words for each.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum WatcherState {
+  /// The watcher cannot use its file.
+  CannotRead(Unusable),
+  /// Mako has not heard from it yet.
+  #[default]
+  Connecting,
+  /// A newer Mako started the watcher, and this one cannot read what it says.
+  MakoTooOld,
+  /// Mako cannot reach it, or start it.
+  NoAnswer {
+    /// The last contact, by the clock of this computer. It is nothing when there was none since Mako started.
+    since: Option<i64>,
+  },
+  /// Its code failed.
+  Stopped,
+  /// It does its job, and Mako has its newest setup.
+  Watching,
+}
+
+/// Keeps the watcher of this folder running and follows it, for as long as Mako runs.
+pub(crate) async fn follow(folder: PathBuf, start: Start, watcher: Arc<Mutex<Watcher>>) {
+  let mut since = None;
+  // A watcher whose code failed gets one more start each time that Mako opens.
+  let mut may_restart = true;
+  let mut started: Option<Instant> = None;
+  loop {
+    let talk = way::meet(&folder).await;
+    let (state, did_stop) = match talk {
+      Ok(talk) if is_older(&talk.version, Updater::VERSION) => {
+        log::info!("Mako puts its own watcher in the place of an older one");
+        (None, stop(talk).await)
+      }
+      Ok(talk) => {
+        let is_newer = is_older(Updater::VERSION, &talk.version);
+        let before = since;
+        let heard = hear(talk, &watcher, &mut since, &mut may_restart, is_newer).await;
+        if since != before {
+          // It came, so the next one may start at once.
+          started = None;
+        }
+        heard
+      }
+      Err(_) => (None, true),
+    };
+    if did_stop && started.is_none_or(|at| at.elapsed() >= RETRY) {
+      match start() {
+        Ok(()) => started = Some(Instant::now()),
+        Err(error) => log::error!("cannot start the watcher: {error}"),
+      }
+    }
+    let is_starting = started.is_some_and(|at| at.elapsed() < PATIENCE);
+    let state = state.unwrap_or(if is_starting {
+      WatcherState::Connecting
+    } else {
+      WatcherState::NoAnswer {
+        since,
+      }
+    });
+    lock(&watcher).lose(state);
+    tokio::time::sleep(STEP).await;
+  }
+}
+
+/// Follows a watcher that runs until the connection ends. It gives what to show then, and whether the watcher stops.
+async fn hear(
+  talk: way::Talk,
+  watcher: &Mutex<Watcher>,
+  since: &mut Option<i64>,
+  may_restart: &mut bool,
+  is_newer: bool,
+) -> (Option<WatcherState>, bool) {
+  let Ok((mut answer, mut talk)) = talk.ask(&Question::Follow).await else {
+    return (None, false);
+  };
+  loop {
+    let report = match answer {
+      Answer::Report {
+        report,
+      } => report,
+      // It does not know how to follow, so it is not one that this Mako can read.
+      _ => return (Some(WatcherState::MakoTooOld), false),
+    };
+    *since = Some(mako_model::now());
+    if report == WatcherReport::Stopped && std::mem::take(may_restart) {
+      log::warn!("the watcher had stopped, and Mako starts it again");
+      return (None, stop(talk).await);
+    }
+    lock(watcher).hear(report);
+    answer = match talk.next().await {
+      Ok(answer) => answer,
+      Err(error) if error.kind() == ErrorKind::InvalidData && is_newer => {
+        return (Some(WatcherState::MakoTooOld), false);
+      }
+      Err(_) => return (None, false),
+    };
+  }
+}
+
+/// Asks a watcher to stop, and says whether it does.
+async fn stop(talk: way::Talk) -> bool {
+  matches!(talk.ask(&Question::Stop).await, Ok((Answer::Stopping, _)))
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::atomic::{AtomicUsize, Ordering};
+
+  use mako_config::File;
+  use mako_watcher::{Running, StateFile};
+  use tokio::{sync::mpsc, time::timeout};
+
+  use super::*;
+  use crate::{
+    daemon::{self, way::Way},
+    monitor::tests::monitor::StandIn,
+  };
+
+  /// A settings file, a history and the folder of a watcher, with a way to start one in this process.
+  struct Lab {
+    folder: PathBuf,
+    starts: Arc<AtomicUsize>,
+    watcher: Arc<Mutex<Watcher>>,
+    _temp: tempfile::TempDir,
+  }
+
+  impl Lab {
+    fn new() -> Self {
+      let temp = tempfile::tempdir().unwrap();
+      let config = temp.path().join("config.toml");
+      std::fs::write(
+        &config,
+        "[[hosts]]\nname = 'pi'\naddress = '127.0.0.1:9'\nsource = 'agent'\n",
+      )
+      .unwrap();
+      Self {
+        folder: temp.path().join("watcher"),
+        starts: Arc::default(),
+        watcher: Arc::default(),
+        _temp: temp,
+      }
+    }
+
+    fn follow(&self) {
+      let (folder, starts) = (self.folder.clone(), self.starts.clone());
+      let config = folder.with_file_name("config.toml");
+      let history = folder.with_file_name("history.db");
+      let start: Start = Box::new(move || {
+        starts.fetch_add(1, Ordering::SeqCst);
+        let (file, folder, history) = (
+          File::new(Some(config.clone())).unwrap(),
+          folder.clone(),
+          history.clone(),
+        );
+        std::thread::spawn(move || daemon::run_with(file, &folder, Arc::new(StandIn::default()), &history).unwrap());
+        Ok(())
+      });
+      tokio::spawn(follow(self.folder.clone(), start, self.watcher.clone()));
+    }
+
+    async fn until(&self, state: &WatcherState) {
+      let until = async {
+        while lock(&self.watcher).state() != state {
+          tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+      };
+      timeout(Duration::from_secs(20), until).await.unwrap();
+    }
+  }
+
+  mod follow {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn it_puts_its_own_watcher_in_the_place_of_an_older_one() {
+      let lab = Lab::new();
+      std::fs::create_dir(&lab.folder).unwrap();
+      let old = Running::start(StateFile::new(&lab.folder), Updater::new()).unwrap();
+      let (stop, mut stopped) = mpsc::channel(1);
+      let way = Way::open(&lab.folder).await.unwrap().with_version("0.0.1");
+      tokio::spawn(way.serve(old.handle(), stop));
+      lab.follow();
+      timeout(Duration::from_secs(20), stopped.recv()).await.unwrap().unwrap();
+      old.stop().await;
+      lab.until(&WatcherState::Watching).await;
+      assert_eq!(way::meet(&lab.folder).await.unwrap().version, Updater::VERSION);
+      assert_eq!(lab.starts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn it_starts_the_watcher_again_once_it_is_gone() {
+      let lab = Lab::new();
+      lab.follow();
+      let hosts = || {
+        lock(&lab.watcher)
+          .shown()
+          .as_ref()
+          .map(|shown| shown.watching.setup.hosts.len())
+      };
+      let has_host = async {
+        while hosts() != Some(1) {
+          tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+      };
+      timeout(Duration::from_secs(20), has_host).await.unwrap();
+      assert_eq!(lock(&lab.watcher).state(), &WatcherState::Watching);
+      let talk = way::meet(&lab.folder).await.unwrap();
+      assert!(stop(talk).await);
+      let again = async {
+        while lab.starts.load(Ordering::SeqCst) < 2 {
+          tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+      };
+      timeout(Duration::from_secs(20), again).await.unwrap();
+      lab.until(&WatcherState::Watching).await;
+      assert_eq!(lab.starts.load(Ordering::SeqCst), 2);
+    }
+  }
+}
