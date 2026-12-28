@@ -20,6 +20,7 @@ those types live in one place. This crate depends on no other Mako crate, so eac
 - **`Introduction`** is what a Mako says about itself when it asks an agent for approval. It gives the **`Code`** that a
   person compares on both sides.
 - **`ApprovalId`** names one approval. **`Bytes`** is a random number, a hash or a proof in a message.
+- **`Secret`** holds a key or an address that can hold one. It overwrites its memory, and no log can print it.
 - **`clean` and `clean_name`** make text from a stranger safe to show.
 
 ## Why the order of the messages matters
