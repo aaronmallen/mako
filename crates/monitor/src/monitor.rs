@@ -1204,6 +1204,7 @@ mod tests {
         let (agent, known) = lab.add("box");
         wait("no stats", || lab.state("box").snapshot().is_some());
         // What a paused window has on screen.
+        wait("no stats", || lab.state("box").snapshot().is_some());
         let mut shown = lab.monitor.hosts();
         let requests = lab.state("box").protected().unwrap().clone();
         lab.monitor.set_collecting(false);

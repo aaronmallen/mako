@@ -49,7 +49,14 @@ const MACOS: &str = "Library/LaunchAgents/dev.aaronmallen.mako-agent.plist";
 
 /// Starts the program of a service with only what the file of the service gives it. An empty setting is not there.
 const START: &str = r#"
-stop() { [ ! -f "$LAB/pid" ] || kill "$(cat "$LAB/pid")" 2>/dev/null || true; rm -f "$LAB/pid"; }
+stop() {
+  if [ -f "$LAB/pid" ] && kill "$(cat "$LAB/pid")" 2>/dev/null; then
+    # A real service manager waits too, so the port is free for the next start.
+    tries=0
+    while runs && [ $((tries += 1)) -lt 400 ]; do /bin/sleep 0.05; done
+  fi
+  rm -f "$LAB/pid"
+}
 start() {
   log=$(cat "$LAB/log")
   no_update=$(cat "$LAB/no-update")
