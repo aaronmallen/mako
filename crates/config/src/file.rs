@@ -65,6 +65,33 @@ impl File {
   }
 }
 
+/// Writes what changed between two versions of a host, and leaves the rest of its table as the user wrote it.
+fn changed(mut table: Table, old: &Table, new: &Table) -> Table {
+  let text = |table: &Table, key: &str| table.get(key).map(ToString::to_string);
+  for (key, item) in new {
+    if table.contains_key(key) && text(old, key) == text(new, key) {
+      continue;
+    }
+    let Some(mut value) = item.as_value().cloned() else {
+      continue;
+    };
+    if let Some(existing) = table.get(key).and_then(Item::as_value) {
+      *value.decor_mut() = existing.decor().clone();
+    }
+    table[key] = Item::Value(value);
+  }
+  for (key, _) in old {
+    if !new.contains_key(key) {
+      table.remove(key);
+    }
+  }
+  table
+}
+
+fn is_named(table: &Table, host: &Host) -> bool {
+  table.get("name").and_then(Item::as_str) == Some(host.name())
+}
+
 fn save_hosts(document: &mut DocumentMut, before: &[Host], after: &[Host]) -> Result<(), Error> {
   if before == after {
     return Ok(());
@@ -105,33 +132,6 @@ fn save_hosts(document: &mut DocumentMut, before: &[Host], after: &[Host]) -> Re
     hosts.push(table);
   }
   Ok(())
-}
-
-/// Writes what changed between two versions of a host, and leaves the rest of its table as the user wrote it.
-fn changed(mut table: Table, old: &Table, new: &Table) -> Table {
-  let text = |table: &Table, key: &str| table.get(key).map(ToString::to_string);
-  for (key, item) in new {
-    if table.contains_key(key) && text(old, key) == text(new, key) {
-      continue;
-    }
-    let Some(mut value) = item.as_value().cloned() else {
-      continue;
-    };
-    if let Some(existing) = table.get(key).and_then(Item::as_value) {
-      *value.decor_mut() = existing.decor().clone();
-    }
-    table[key] = Item::Value(value);
-  }
-  for (key, _) in old {
-    if !new.contains_key(key) {
-      table.remove(key);
-    }
-  }
-  table
-}
-
-fn is_named(table: &Table, host: &Host) -> bool {
-  table.get("name").and_then(Item::as_str) == Some(host.name())
 }
 
 fn write(path: &Path, contents: &str) -> Result<(), Error> {
@@ -204,6 +204,29 @@ mod tests {
       use super::*;
 
       #[test]
+      fn it_adds_and_clears_the_owner_of_a_key() {
+        let source = "[[hosts]]\nname = 'nas' # shelf\naddress = 'nas.lan'\nsource = 'truenas'\ncolor = 'gold'\n\n# small\n\
+                      [[hosts]]\nname = 'pi'\naddress = 'pi.lan'\nsource = 'ssh'\n";
+        let (_directory, file) = file(source);
+        let before = file.load().unwrap();
+        assert_eq!(before.hosts()[0].key_owner(), &None);
+        let nas = before.hosts()[0]
+          .clone()
+          .with_key_name(Some("mako".into()))
+          .with_key_owner(Some("sam".into()));
+        let owned = before.clone().with_changed_host("nas", nas).unwrap();
+        file.save(&before, &owned).unwrap();
+        assert_eq!(file.load().unwrap(), owned);
+        let saved = std::fs::read_to_string(file.path()).unwrap();
+        for kept in ["'nas' # shelf", "# small", "key_owner = \"sam\"", "key_name = \"mako\""] {
+          assert!(saved.contains(kept), "{saved}");
+        }
+        file.save(&owned, &owned.clone().without_key_owner("nas")).unwrap();
+        let saved = std::fs::read_to_string(file.path()).unwrap();
+        assert!(!saved.contains("key_"), "{saved}");
+      }
+
+      #[test]
       fn it_adds_and_removes_hosts_without_touching_the_others() {
         let (_directory, file) =
           file("# mine\n[[hosts]]\nname = 'pi' # shelf\naddress = 'pi.lan'\nsource = 'ssh'\nextra = 1\n");
@@ -220,6 +243,19 @@ mod tests {
         let left = file.load().unwrap();
         assert_eq!(left.hosts().len(), 1);
         assert_eq!(left.hosts()[0].name(), "nas");
+      }
+
+      #[test]
+      fn it_changes_only_what_changed_and_keeps_comments() {
+        let (_directory, file) = file("# keep\nredraw = \"5s\" # slow\nunknown = 1\n");
+        let before = file.load().unwrap();
+        file
+          .save(&before, &before.clone().with_redraw(crate::Redraw::Two))
+          .unwrap();
+        assert_eq!(
+          std::fs::read_to_string(file.path()).unwrap(),
+          "# keep\nredraw = \"2s\" # slow\nunknown = 1\n"
+        );
       }
 
       #[test]
@@ -248,29 +284,6 @@ mod tests {
       }
 
       #[test]
-      fn it_adds_and_clears_the_owner_of_a_key() {
-        let source = "[[hosts]]\nname = 'nas' # shelf\naddress = 'nas.lan'\nsource = 'truenas'\ncolor = 'gold'\n\n# small\n\
-                      [[hosts]]\nname = 'pi'\naddress = 'pi.lan'\nsource = 'ssh'\n";
-        let (_directory, file) = file(source);
-        let before = file.load().unwrap();
-        assert_eq!(before.hosts()[0].key_owner(), &None);
-        let nas = before.hosts()[0]
-          .clone()
-          .with_key_name(Some("mako".into()))
-          .with_key_owner(Some("sam".into()));
-        let owned = before.clone().with_changed_host("nas", nas).unwrap();
-        file.save(&before, &owned).unwrap();
-        assert_eq!(file.load().unwrap(), owned);
-        let saved = std::fs::read_to_string(file.path()).unwrap();
-        for kept in ["'nas' # shelf", "# small", "key_owner = \"sam\"", "key_name = \"mako\""] {
-          assert!(saved.contains(kept), "{saved}");
-        }
-        file.save(&owned, &owned.clone().without_key_owner("nas")).unwrap();
-        let saved = std::fs::read_to_string(file.path()).unwrap();
-        assert!(!saved.contains("key_"), "{saved}");
-      }
-
-      #[test]
       fn it_keeps_the_layout_next_to_hosts() {
         use mako_model::Metric;
 
@@ -288,19 +301,6 @@ mod tests {
         let after = before.clone().with_overview(Layout::default());
         file.save(&before, &after).unwrap();
         assert_eq!(file.load().unwrap(), after);
-      }
-
-      #[test]
-      fn it_changes_only_what_changed_and_keeps_comments() {
-        let (_directory, file) = file("# keep\nredraw = \"5s\" # slow\nunknown = 1\n");
-        let before = file.load().unwrap();
-        file
-          .save(&before, &before.clone().with_redraw(crate::Redraw::Two))
-          .unwrap();
-        assert_eq!(
-          std::fs::read_to_string(file.path()).unwrap(),
-          "# keep\nredraw = \"2s\" # slow\nunknown = 1\n"
-        );
       }
     }
   }

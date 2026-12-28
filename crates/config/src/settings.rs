@@ -59,13 +59,13 @@ pub enum DiskScale {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub enum History {
-  #[serde(rename = "7d")]
-  Week,
   #[default]
   #[serde(rename = "30d")]
   Month,
   #[serde(rename = "90d")]
   Quarter,
+  #[serde(rename = "7d")]
+  Week,
 }
 
 impl History {
@@ -120,8 +120,8 @@ pub enum Panel {
   Cpu,
   Gpu,
   Memory,
-  Storage,
   Network,
+  Storage,
   /// Apps on TrueNAS, and processes elsewhere.
   Tasks,
 }
@@ -139,15 +139,15 @@ impl Panel {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub enum Redraw {
+  #[serde(rename = "5s")]
+  Five,
   #[default]
   #[serde(rename = "1s")]
   One,
-  #[serde(rename = "2s")]
-  Two,
-  #[serde(rename = "5s")]
-  Five,
   #[serde(rename = "10s")]
   Ten,
+  #[serde(rename = "2s")]
+  Two,
 }
 
 impl Redraw {
@@ -250,14 +250,6 @@ impl Settings {
     Ok(())
   }
 
-  /// Changes the host with this name, if there is one.
-  pub fn with_changed_host_by(mut self, name: &str, change: impl FnOnce(Host) -> Host) -> Self {
-    if let Some(host) = self.hosts.iter_mut().find(|host| host.name() == name) {
-      *host = change(host.clone());
-    }
-    self
-  }
-
   /// Puts another host in the place of the one with this name. What the new one leaves out stays as it was, but another
   /// source has another key.
   pub fn with_changed_host(mut self, name: &str, host: Host) -> Result<Self, Error> {
@@ -282,6 +274,14 @@ impl Settings {
     old.panels = old.panels.take().or(panels);
     self.validate()?;
     Ok(self)
+  }
+
+  /// Changes the host with this name, if there is one.
+  pub fn with_changed_host_by(mut self, name: &str, change: impl FnOnce(Host) -> Host) -> Self {
+    if let Some(host) = self.hosts.iter_mut().find(|host| host.name() == name) {
+      *host = change(host.clone());
+    }
+    self
   }
 
   /// Gives a color to each host that has none, by its place in the list.
@@ -309,17 +309,17 @@ impl Settings {
     self
   }
 
+  pub fn without_host(mut self, name: &str) -> Self {
+    self.hosts.retain(|host| host.name() != name);
+    self
+  }
+
   /// Forgets whose key a host has, for one that gets another key.
   pub fn without_key_owner(mut self, name: &str) -> Self {
     for host in self.hosts.iter_mut().filter(|host| host.name() == name) {
       host.key_name = None;
       host.key_owner = None;
     }
-    self
-  }
-
-  pub fn without_host(mut self, name: &str) -> Self {
-    self.hosts.retain(|host| host.name() != name);
     self
   }
 }

@@ -12,15 +12,15 @@ use crate::{Error, Panel};
 pub enum Gem {
   #[default]
   Blue,
-  Gold,
-  Green,
-  Pink,
-  Coral,
-  Lime,
-  Teal,
   Bone,
+  Coral,
   /// A color of the user's own, as red, green and blue bytes.
   Custom(u32),
+  Gold,
+  Green,
+  Lime,
+  Pink,
+  Teal,
 }
 
 impl Gem {
@@ -330,18 +330,6 @@ mod tests {
       }
     }
 
-    mod validate {
-      use super::*;
-
-      #[test]
-      fn it_refuses_control_characters_in_the_owner_of_a_key() {
-        let host = Host::new("nas", "nas.lan", SourceType::TrueNas).unwrap();
-        assert!(host.clone().with_key_owner(Some("sam=,é".into())).validate().is_ok());
-        assert!(host.clone().with_key_owner(Some("sam\n".into())).validate().is_err());
-        assert!(host.with_key_name(Some("mako\0".into())).validate().is_err());
-      }
-    }
-
     mod url {
       use pretty_assertions::assert_eq;
 
@@ -363,6 +351,18 @@ mod tests {
         ] {
           assert!(Host::new("nas", address, SourceType::TrueNas).is_err(), "{address}");
         }
+      }
+    }
+
+    mod validate {
+      use super::*;
+
+      #[test]
+      fn it_refuses_control_characters_in_the_owner_of_a_key() {
+        let host = Host::new("nas", "nas.lan", SourceType::TrueNas).unwrap();
+        assert!(host.clone().with_key_owner(Some("sam=,é".into())).validate().is_ok());
+        assert!(host.clone().with_key_owner(Some("sam\n".into())).validate().is_err());
+        assert!(host.with_key_name(Some("mako\0".into())).validate().is_err());
       }
     }
   }
