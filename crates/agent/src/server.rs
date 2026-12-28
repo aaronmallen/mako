@@ -5,7 +5,7 @@ use std::{
 };
 
 use futures_util::{SinkExt, StreamExt};
-use mako_model::{CONNECTION_LABEL, Ending, Offer, Protected, Reading, Request, Response};
+use mako_model::{CONNECTION_LABEL, Ending, Offer, Protected, Reading, Request, Response, WATCHER_PROTOCOL};
 use rustls::{ProtocolVersion, ServerConfig, pki_types::PrivatePkcs8KeyDer};
 use serde::Deserialize;
 use socket2::{Domain, Socket, Type};
@@ -29,7 +29,9 @@ use crate::{
   room::{Log, Place, Room, Stage},
   sampler::{INTERVAL, Samples},
   update::Orders,
+  viewer::Viewer,
   visitor::Visitor,
+  watch::Job,
 };
 
 const HISTORY_CHUNK: usize = 2000;
@@ -111,10 +113,10 @@ pub fn bind(address: SocketAddr) -> Result<TcpListener, Error> {
 pub async fn serve<T>(
   listener: TcpListener,
   identity: &Identity,
-  samples: &Samples,
-  looks: Option<&Looks>,
+  (samples, looks): (&Samples, Option<&Looks>),
   orders: &Orders,
   requests: &Requests,
+  job: &Job,
   end: impl Future<Output = T>,
 ) -> Result<T, Error> {
   #[expect(deprecated, reason = "aws-lc needs a C toolchain on every target; ring does not")]
@@ -148,7 +150,8 @@ pub async fn serve<T>(
       continue;
     };
     let (acceptor, closing, log) = (acceptor.clone(), closing.clone(), log.clone());
-    let (looks, orders, requests, samples) = (looks.cloned(), orders.clone(), requests.clone(), samples.clone());
+    let (job, looks, samples) = (job.clone(), looks.cloned(), samples.clone());
+    let (orders, requests) = (orders.clone(), requests.clone());
     tokio::spawn(async move {
       let serve = async {
         let greeting = greet(
@@ -160,7 +163,8 @@ pub async fn serve<T>(
           &place,
         );
         if let Ok(Ok(Some(socket))) = timeout(PATIENCE, greeting).await {
-          let _ = talk(socket, (peer, &log), &samples, looks, &orders, &requests, closing).await;
+          let shown = (&samples, looks);
+          let _ = talk(socket, (peer, &log), shown, &orders, &requests, &job, closing).await;
         }
       };
       // The other end gets no goodbye when another address needs the place, since it could keep the agent waiting.
@@ -247,14 +251,30 @@ fn parse(text: &Utf8Bytes) -> Option<Request> {
   #[derive(Deserialize)]
   #[serde(rename_all = "snake_case", tag = "type")]
   enum Later {
-    Protected { ticket: u64 },
+    Protected {
+      #[serde(default)]
+      request: serde_json::Value,
+      ticket: u64,
+    },
   }
 
   let later = || match serde_json::from_str(text).ok()? {
     Later::Protected {
+      request,
       ticket,
     } => Some(Request::Protected {
-      request: Protected::Unknown,
+      request: match request["protocol"]
+        .as_u64()
+        .and_then(|protocol| protocol.try_into().ok())
+      {
+        // Every request about the watcher has this number. With another one than ours they all get the same answer, so
+        // this one can stand for each of them.
+        Some(protocol) if protocol != WATCHER_PROTOCOL => Protected::Watcher {
+          follows: false,
+          protocol,
+        },
+        _ => Protected::Unknown,
+      },
       ticket,
     }),
   };
@@ -285,18 +305,19 @@ async fn send(socket: &mut Stream, message: Message) -> Result<(), tungstenite::
 /// Sends the stats once a Mako asks for them, and takes the orders and proofs that arrive meanwhile. An answer goes
 /// before the history, and the state of an update before all else, so that no long history and no fast update can hide
 /// them. The change log goes last, so that years of it hold no snapshot up. A Mako that asks for neither stats nor
-/// approval has to say something every ten seconds.
+/// approval, and does not look at the watcher, has to say something every ten seconds.
 async fn talk(
   mut socket: Stream,
   (peer, log): (SocketAddr, &Log),
-  samples: &Samples,
-  looks: Option<Looks>,
+  (samples, looks): (&Samples, Option<Looks>),
   orders: &Orders,
   requests: &Requests,
+  job: &Job,
   mut closing: watch::Receiver<()>,
 ) -> Result<(), tungstenite::Error> {
   let mut asker = Asker::new(requests, peer.ip(), connection(&socket));
-  let mut visitor = Visitor::new(requests.approvals(), connection(&socket));
+  let mut visitor = Visitor::new(requests.approvals(), job, connection(&socket));
+  let mut viewer: Option<Viewer> = None;
   let mut deadline = Instant::now() + PATIENCE;
   let mut feed: Option<Feed> = None;
   let mut heard = Instant::now();
@@ -324,7 +345,7 @@ async fn talk(
         deadline = Instant::now() + PATIENCE;
         send(&mut socket, message(&Response::Asking(asking))).await?;
       }
-      _ = ping.tick(), if asker.is_open() => {
+      _ = ping.tick(), if asker.is_open() || viewer.is_some() => {
         if heard.elapsed() > SILENCE {
           return Ok(());
         }
@@ -351,6 +372,7 @@ async fn talk(
           Some(Request::Protected { request, ticket }) => {
             let outcome = visitor.ask(request, ticket).await;
             send(&mut socket, message(&Response::Outcome { outcome, ticket })).await?;
+            viewer = visitor.viewer().or(viewer);
           }
           Some(Request::Prove { key, proof }) => {
             let standing = visitor.prove(key, &proof);
@@ -375,10 +397,18 @@ async fn talk(
           _ => return Ok(()),
         }
       }
-      () = sleep_until(deadline), if feed.is_none() && !asker.is_open() => return Ok(()),
+      () = sleep_until(deadline), if feed.is_none() && viewer.is_none() && !asker.is_open() => return Ok(()),
       next = async { feed.as_mut()?.next().await }, if feed.is_some() => match next {
         Some(message) => send(&mut socket, message).await?,
         None => return Ok(()),
+      },
+      // This comes after the stats, so that a long report on a slow network does not hold them up.
+      next = async { viewer.as_mut()?.next().await }, if viewer.is_some() => match next {
+        Some(piece) => send(&mut socket, message(&Response::Watcher { piece })).await?,
+        None => {
+          deadline = Instant::now() + PATIENCE;
+          viewer = None;
+        }
       },
       next = async { news.as_mut()?.next().await }, if news.is_some() => match next {
         Some(next) => send(&mut socket, message(&next)).await?,
@@ -443,7 +473,13 @@ mod tests {
         Self::start_with(UpdateOrders::Off, None)
       }
 
-      fn start_at(address: SocketAddr, answer: UpdateOrders, updater: Option<Updater>, has_looks: bool) -> Self {
+      fn start_as(
+        address: SocketAddr,
+        answer: UpdateOrders,
+        updater: Option<Updater>,
+        job: Job,
+        has_looks: bool,
+      ) -> Self {
         let (tell, told) = std::sync::mpsc::channel();
         let (end, serving) = oneshot::channel();
         std::thread::spawn(move || {
@@ -486,9 +522,17 @@ mod tests {
               .unwrap();
             let orders = Orders::new(answer);
             let end = update::watch(updater, &orders);
-            serve(listener, &identity, &samples, looks.as_ref(), &orders, &requests, end)
-              .await
-              .unwrap()
+            serve(
+              listener,
+              &identity,
+              (&samples, looks.as_ref()),
+              &orders,
+              &requests,
+              &job,
+              end,
+            )
+            .await
+            .unwrap()
           });
           runtime.shutdown_background();
           let _ = end.send(program);
@@ -504,6 +548,10 @@ mod tests {
           serving,
           token,
         }
+      }
+
+      fn start_at(address: SocketAddr, answer: UpdateOrders, updater: Option<Updater>, has_looks: bool) -> Self {
+        Self::start_as(address, answer, updater, Job::NoFolder, has_looks)
       }
 
       /// Runs an agent as `main` does. Whatever it still has to say when it ends is lost.
@@ -523,6 +571,11 @@ mod tests {
         };
         say(&mut socket, r#"{"type":"stream","docs":true,"since":null}"#).await;
         (socket, looks)
+      }
+
+      /// Runs an agent that does this about the job of watcher.
+      fn start_with_job(job: Job) -> Self {
+        Self::start_as("127.0.0.1:0".parse().unwrap(), UpdateOrders::Off, None, job, false)
       }
 
       /// Connects as a Mako that knows about updates, and returns what the agent does with an order.
@@ -852,6 +905,201 @@ mod tests {
 
       async fn tell(socket: &mut Client, request: &Request) {
         say(socket, &serde_json::to_string(request).unwrap()).await;
+      }
+
+      mod watcher {
+        use std::collections::BTreeSet;
+
+        use mako_model::{Alert, Joiner, Setup, Unusable, WatcherReport};
+        use mako_stand_in::leaks::{self, Place};
+        use mako_updater::Updater;
+        use mako_watcher::{Now, Running, StateFile, Storage, Watcher};
+        use pretty_assertions::assert_eq;
+        use serde_json::json;
+
+        use super::*;
+
+        const LOOK: Protected = Protected::Watcher {
+          follows: false,
+          protocol: WATCHER_PROTOCOL,
+        };
+
+        /// A folder with this in its `watcher.json`.
+        fn file(setup: &Setup, alerts: &[Alert]) -> tempfile::TempDir {
+          let folder = tempfile::tempdir().unwrap();
+          let contents = json!({ "alerts": alerts, "format": 1, "id": "0".repeat(32), "setup": setup });
+          StateFile::new(folder.path())
+            .write(contents.to_string().as_bytes())
+            .unwrap();
+          folder
+        }
+
+        /// The next whole report.
+        async fn hear_report(socket: &mut Client) -> WatcherReport {
+          let mut joiner = Joiner::default();
+          loop {
+            if let Response::Watcher {
+              piece,
+            } = hear(socket).await.unwrap()
+              && let Some(report) = joiner.add(piece)
+            {
+              return report.unwrap();
+            }
+          }
+        }
+
+        /// What a watcher with this file says. It calls nobody.
+        fn report(setup: &Setup, alerts: &[Alert]) -> WatcherReport {
+          let folder = file(setup, alerts);
+          let watcher = Watcher::open(StateFile::new(folder.path()), Now::default()).unwrap();
+          watcher.report_on(Now::default(), Default::default())
+        }
+
+        fn told(report: WatcherReport) -> (watch::Sender<Arc<WatcherReport>>, Agent) {
+          let reports = watch::Sender::new(Arc::new(report));
+          let agent = Agent::start_with_job(Job::Told(reports.clone()));
+          (reports, agent)
+        }
+
+        fn updater() -> Updater {
+          Updater::custom("http://127.0.0.1:9", "", "nowhere")
+        }
+
+        #[tokio::test]
+        async fn it_answers_each_other_version_with_its_own() {
+          let (_, agent) = told(report(&leaks::setup(), &[]));
+          let (key, _) = approve(&agent);
+          let (mut socket, _) = prove_to(&agent, &key, false).await;
+          let newer = json!({ "type": "watcher", "follows": false, "protocol": 2, "moon": "full" });
+          let older = json!({ "type": "watcher", "follows": false, "protocol": 0 });
+          let condition = json!({ "tide": { "limit": 3 } });
+          let rule = json!({ "name": "Tide", "condition": condition, "hosts": "every", "destinations": [] });
+          let instruction = json!({ "edit": { "rule": { "add": rule } } });
+          let change = |protocol: u32| {
+            json!({
+              "type": "change",
+              "change": "0".repeat(32),
+              "instruction": instruction,
+              "protocol": protocol,
+            })
+          };
+          let other = Outcome::OtherWatcherProtocol {
+            protocol: 1,
+          };
+          let unknown = Outcome::Refused(Refused::UnknownRequest);
+          for (request, expected) in [
+            (newer, &other),
+            (older, &other),
+            (change(2), &other),
+            // It says that both speak the same, and they do not.
+            (change(1), &unknown),
+            (json!({ "type": "tide" }), &unknown),
+          ] {
+            let request = json!({ "type": "protected", "request": request, "ticket": 5 });
+            say(&mut socket, &request.to_string()).await;
+            let answer: Response = hear(&mut socket).await.unwrap();
+            assert!(
+              matches!(&answer, Response::Outcome { outcome, ticket: 5 } if outcome == expected),
+              "{request}: {answer:?}"
+            );
+          }
+        }
+
+        #[tokio::test]
+        async fn it_says_nothing_to_others_whether_the_job_is_on() {
+          let folder = file(&leaks::setup(), &[]);
+          let empty = tempfile::tempdir().unwrap();
+          let (_, on) = told(report(&leaks::setup(), &[]));
+          let mut said = Vec::new();
+          for agent in [
+            on,
+            Agent::start_with_job(Job::NoFolder),
+            Agent::start_with_job(Job::Off(StateFile::new(folder.path()))),
+            Agent::start_with_job(Job::Off(StateFile::new(empty.path()))),
+          ] {
+            // Nothing in the greeting or in the stats tells it either.
+            let mut socket = agent.dial().await;
+            say(&mut socket, r#"{"type":"hello"}"#).await;
+            let mut welcome: serde_json::Value = hear(&mut socket).await.unwrap();
+            welcome["now"] = json!(0);
+            say(&mut socket, r#"{"type":"stream","since":null,"updates":true}"#).await;
+            let mut kinds = BTreeSet::new();
+            let reading = loop {
+              let message: serde_json::Value = hear(&mut socket).await.unwrap();
+              kinds.insert(message["type"].to_string());
+              if message["type"] == "snapshot" {
+                break message;
+              }
+            };
+            let fields: Vec<_> = reading["snapshot"].as_object().unwrap().keys().cloned().collect();
+            let before = ask(&mut socket, LOOK, 1).await;
+            let (mut stranger, _) = prove_to(&agent, &Key::random().unwrap(), false).await;
+            let after = ask(&mut stranger, LOOK, 1).await;
+            assert_eq!(before, Outcome::Refused(Refused::NoProof));
+            assert_eq!(after, Outcome::Refused(Refused::NotApproved));
+            said.push((welcome, kinds, fields));
+          }
+          assert!(said.iter().all(|one| *one == said[0]), "{said:#?}");
+        }
+
+        #[tokio::test]
+        async fn it_says_why_there_is_nothing_to_show() {
+          let folder = file(&leaks::setup(), &[]);
+          let empty = tempfile::tempdir().unwrap();
+          let damaged = tempfile::tempdir().unwrap();
+          StateFile::new(damaged.path()).write(b"{").unwrap();
+          let running = Running::start(StateFile::new(damaged.path()), updater()).unwrap();
+          let off = |folder: &tempfile::TempDir| Job::Off(StateFile::new(folder.path()));
+          for (job, expected) in [
+            (Job::NoFolder, WatcherReport::NoFolder),
+            (
+              off(&folder),
+              WatcherReport::Off {
+                has_setup: true,
+              },
+            ),
+            (
+              off(&empty),
+              WatcherReport::Off {
+                has_setup: false,
+              },
+            ),
+            (Job::On(running.handle()), WatcherReport::CannotRead(Unusable::Damaged)),
+          ] {
+            let agent = Agent::start_with_job(job);
+            let (key, _) = approve(&agent);
+            let (mut socket, _) = prove_to(&agent, &key, false).await;
+            assert_eq!(ask(&mut socket, LOOK, 1).await, Outcome::Done);
+            assert_eq!(hear_report(&mut socket).await, expected);
+          }
+        }
+
+        #[tokio::test]
+        async fn it_shows_an_approved_mako_the_setup_without_its_secrets() {
+          let (_, agent) = told(report(&leaks::setup(), &[]));
+          let (key, _) = approve(&agent);
+          let (mut socket, _) = prove_to(&agent, &key, false).await;
+          assert_eq!(ask(&mut socket, LOOK, 1).await, Outcome::Done);
+          let report = hear_report(&mut socket).await;
+          let WatcherReport::Watching(watching) = &report else {
+            panic!("{report:?}");
+          };
+          assert_eq!(watching.setup, leaks::setup().shown());
+          assert_eq!((watching.hosts.len(), watching.destinations.len()), (3, 4));
+          let shown = leaks::find(&serde_json::to_vec(&report).unwrap());
+          // The address of a host as it is, and of the others the host alone.
+          let may_show = BTreeSet::from([
+            Place::AgentAddress,
+            Place::KeyOwner,
+            Place::OutsideAddress,
+            Place::SentryAddress,
+            Place::SshAddress,
+            Place::SshUser,
+            Place::TrueNasAddress,
+            Place::WebhookAddress,
+          ]);
+          assert!(shown.is_subset(&may_show), "{shown:?}");
+        }
       }
 
       #[tokio::test]

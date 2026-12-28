@@ -445,7 +445,7 @@ mod tests {
   use mako_model::UpdateOrders;
 
   use super::*;
-  use crate::{approvals::Approvals, identity::Identity, sampler, server, update::Orders};
+  use crate::{approvals::Approvals, identity::Identity, sampler, server, update::Orders, watch::Job};
 
   /// A state folder with a long path, a space and letters outside ASCII.
   struct Lab {
@@ -692,7 +692,16 @@ mod tests {
         tokio::spawn(async move {
           let orders = Orders::new(UpdateOrders::Off);
           let end = std::future::pending::<()>();
-          server::serve(listener, &identity, &samples, None, &orders, &requests, end).await
+          server::serve(
+            listener,
+            &identity,
+            (&samples, None),
+            &orders,
+            &requests,
+            &Job::NoFolder,
+            end,
+          )
+          .await
         });
         let mut strangers = Vec::new();
         for _ in 0..40 {

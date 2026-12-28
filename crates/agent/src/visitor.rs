@@ -1,9 +1,13 @@
 //! Who is at the other end of a connection, and what this Mako may ask for.
 
-use mako_model::{ApprovalId, Bytes, Outcome, Protected, PublicKey, Purpose, Refused, Standing};
+use mako_model::{ApprovalId, Bytes, Outcome, Protected, PublicKey, Purpose, Refused, Standing, WATCHER_PROTOCOL};
 use tokio::sync::watch;
 
-use crate::approvals::{Approval, Approvals, Presence};
+use crate::{
+  approvals::{Approval, Approvals, Presence},
+  viewer::Viewer,
+  watch::Job,
+};
 
 /// A Mako that may have what it asked for. Only `Visitor::check` makes one, so no protected request gets around it.
 struct Admitted {
@@ -17,27 +21,32 @@ pub struct Visitor {
   changes: watch::Receiver<Vec<Approval>>,
   /// The bytes that belong to this connection alone, or nothing on a TLS that has none.
   connection: Option<[u8; 32]>,
+  job: Job,
   /// The key that this Mako has proven.
   key: Option<PublicKey>,
   presence: Option<Presence>,
   /// The approval that this Mako heard of last.
   told: Option<ApprovalId>,
+  /// What this Mako asked to see of the watcher, until `viewer` takes it.
+  viewer: Option<Viewer>,
 }
 
 impl Visitor {
-  pub fn new(approvals: &Approvals, connection: Option<[u8; 32]>) -> Self {
+  pub fn new(approvals: &Approvals, job: &Job, connection: Option<[u8; 32]>) -> Self {
     Self {
       approvals: approvals.clone(),
       changes: approvals.subscribe(),
       connection,
+      job: job.clone(),
       key: None,
       presence: None,
       told: None,
+      viewer: None,
     }
   }
 
   /// Does what a protected request asks, or says why not.
-  pub async fn ask(&self, request: Protected, ticket: u64) -> Outcome {
+  pub async fn ask(&mut self, request: Protected, ticket: u64) -> Outcome {
     match self.check(&request) {
       Ok(admitted) => self.carry_out(request, ticket, admitted).await,
       Err(refused) => Outcome::Refused(refused),
@@ -78,8 +87,13 @@ impl Visitor {
     standing(self.told)
   }
 
+  /// What this Mako asked to see of the watcher with its last request, if it did.
+  pub fn viewer(&mut self) -> Option<Viewer> {
+    self.viewer.take()
+  }
+
   /// Every kind of protected request has its code here, behind the check.
-  async fn carry_out(&self, request: Protected, ticket: u64, admitted: Admitted) -> Outcome {
+  async fn carry_out(&mut self, request: Protected, ticket: u64, admitted: Admitted) -> Outcome {
     #[cfg(not(test))]
     let _ = ticket;
     match request {
@@ -90,7 +104,28 @@ impl Visitor {
         let given_up = tokio::task::spawn_blocking(move || approvals.give_up(id, &admitted.key)).await;
         given_up.map_or(Outcome::Refused(Refused::Other), Outcome::GaveUp)
       }
-      // This agent has no job of watcher yet, so it answers as one that does not know the request.
+      Protected::AskChange {
+        protocol, ..
+      }
+      | Protected::Change {
+        protocol, ..
+      }
+      | Protected::Test {
+        protocol, ..
+      }
+      | Protected::Watcher {
+        protocol, ..
+      } if protocol != WATCHER_PROTOCOL => Outcome::OtherWatcherProtocol {
+        protocol: WATCHER_PROTOCOL,
+      },
+      // It hears of one state. Those that follow come later.
+      Protected::Watcher {
+        ..
+      } => {
+        self.viewer = Some(Viewer::new(&self.approvals, admitted.key, self.job.follow()));
+        Outcome::Done
+      }
+      // This agent cannot do these yet, so it answers as one that does not know them.
       Protected::AskChange {
         ..
       }
@@ -98,9 +133,6 @@ impl Visitor {
         ..
       }
       | Protected::Test {
-        ..
-      }
-      | Protected::Watcher {
         ..
       } => Outcome::Refused(Refused::UnknownRequest),
       #[cfg(test)]
@@ -162,7 +194,7 @@ pub mod tests {
         let (_folder, approvals) = list();
         let (id, key) = (ApprovalId::random().unwrap(), Key::random().unwrap());
         approvals.approve(id, *key.public(), "desk").unwrap();
-        let mut visitor = Visitor::new(&approvals, Some(CONNECTION));
+        let mut visitor = Visitor::new(&approvals, &Job::NoFolder, Some(CONNECTION));
         let proof = key.prove(Purpose::Connect, &CONNECTION).unwrap();
         let approved = Standing::Approved {
           id,
@@ -183,7 +215,7 @@ pub mod tests {
         let (_folder, approvals) = list();
         let key = Key::random().unwrap();
         let proof = key.prove(Purpose::Connect, &CONNECTION).unwrap();
-        let mut visitor = Visitor::new(&approvals, None);
+        let mut visitor = Visitor::new(&approvals, &Job::NoFolder, None);
         assert_eq!(visitor.prove(*key.public(), &proof), Standing::OldTls);
         assert!(matches!(visitor.check(&Protected::Unknown), Err(Refused::NoProof)));
       }

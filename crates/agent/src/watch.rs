@@ -1,11 +1,47 @@
 //! The job of a watcher, which looks after other hosts and sends alerts. It is off unless somebody turns it on at this
 //! host.
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use log::{LevelFilter, Log, Metadata, Record};
+use mako_model::WatcherReport;
 use mako_updater::Updater;
-use mako_watcher::{Running, StateFile};
+use mako_watcher::{Handle, Running, StateFile};
+use tokio::sync::watch;
+
+/// What an approved Mako can reach of the watcher at this host.
+#[derive(Clone)]
+pub enum Job {
+  /// Somebody turned it on, and another agent holds the state folder.
+  NoFolder,
+  Off(StateFile),
+  On(Handle),
+  /// Says what a test tells it.
+  #[cfg(test)]
+  Told(watch::Sender<Arc<WatcherReport>>),
+}
+
+impl Job {
+  /// Hears how the watcher does. The first report waits already or comes at once.
+  pub fn follow(&self) -> watch::Receiver<Arc<WatcherReport>> {
+    let report = match self {
+      Self::NoFolder => WatcherReport::NoFolder,
+      Self::Off(file) => WatcherReport::Off {
+        has_setup: file.is_there(),
+      },
+      Self::On(handle) => return handle.follow(),
+      #[cfg(test)]
+      Self::Told(reports) => {
+        let mut reports = reports.subscribe();
+        reports.mark_changed();
+        return reports;
+      }
+    };
+    let mut reports = watch::Sender::new(Arc::new(report)).subscribe();
+    reports.mark_changed();
+    reports
+  }
+}
 
 /// Passes on what the crates of Mako log. The lines of other crates can name the host of a call.
 struct Logger;

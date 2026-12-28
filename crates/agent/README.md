@@ -70,7 +70,8 @@ mode of a file and not at an access list that somebody added with `chmod +a`.
 
 A Mako proves its key once for each connection, over TLS 1.3 alone. A proof holds for that connection and no other, so
 a program in between cannot pass it on. The agent then looks at its list again for each protected request, and tells
-the Mako when its approval ends. So far there is one protected request: a Mako gives up its own approval.
+the Mako when its approval ends. A Mako can give up its own approval, and it can see how the watcher at this host does.
+That report holds the setup with no secret in it.
 
 Every Mako, approved or not, still gets stats and can order an update.
 
@@ -136,6 +137,7 @@ since the agent could then not read its own file.
 | `room.rs`        | Which connections stay when there are too many             |
 | `server.rs`      | The connections                                            |
 | `update.rs`      | The order to update                                        |
+| `viewer.rs`      | What an approved Mako hears of the watcher                 |
 | `visitor.rs`     | Which Mako is connected, and what it may ask for           |
 | `watch.rs`       | The start of the watcher, and what it may write to the log |
 

@@ -20,11 +20,17 @@ const NAME: &str = "watcher.json";
 const PAUSE: Duration = Duration::from_secs(60);
 
 /// `watcher.json` in a state folder that this process holds alone.
+#[derive(Clone)]
 pub struct StateFile(PathBuf);
 
 impl StateFile {
   pub fn new(folder: &std::path::Path) -> Self {
     Self(folder.join(NAME))
+  }
+
+  /// Whether there is a file, without a look at what it holds.
+  pub fn is_there(&self) -> bool {
+    self.0.exists()
   }
 
   /// Puts a file that only this user can open in the place of one that others can.

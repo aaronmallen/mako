@@ -12,6 +12,7 @@ mod room;
 mod sampler;
 mod server;
 mod update;
+mod viewer;
 mod visitor;
 mod watch;
 
@@ -29,8 +30,10 @@ use error::Error;
 use identity::Identity;
 use mako_model::UpdateOrders;
 use mako_updater::Updater;
+use mako_watcher::StateFile;
 use requests::Requests;
 use update::Orders;
+use watch::Job;
 
 const APPROVALS_HELP: &str = "\
 List the Makos that this agent approved, with the ID that revoke takes.
@@ -219,13 +222,18 @@ async fn run(cli: Cli) -> Result<End, Error> {
       if let Some(control) = control {
         tokio::spawn(control.serve(requests.clone()));
       }
-      let watcher = match (watches, is_held) {
-        (false, _) => None,
-        (true, true) => Some(watch::start(&folder)?),
-        (true, false) => {
+      let watcher = if watches && is_held {
+        Some(watch::start(&folder)?)
+      } else {
+        None
+      };
+      let job = match &watcher {
+        Some(watcher) => Job::On(watcher.handle()),
+        None if watches => {
           eprintln!("mako-agent: watching no host and sending no alert, since this agent does not hold its folder");
-          None
+          Job::NoFolder
         }
+        None => Job::Off(StateFile::new(&folder)),
       };
       let samples = sampler::start(&folder)?;
       let looks = if no_inventory {
@@ -245,10 +253,10 @@ async fn run(cli: Cli) -> Result<End, Error> {
       let end = server::serve(
         listener,
         &identity,
-        &samples,
-        looks.as_ref(),
+        (&samples, looks.as_ref()),
         &orders,
         &requests,
+        &job,
         update,
       )
       .await;
