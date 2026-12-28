@@ -1,4 +1,4 @@
-use std::{collections::HashSet, fmt, time::Duration};
+use std::{collections::HashSet, fmt, path::PathBuf, time::Duration};
 
 use chrono::format::{Item, StrftimeItems};
 use getset::{CopyGetters, Getters, WithSetters};
@@ -186,6 +186,9 @@ pub struct Settings {
   clock: Clock,
   #[getset(get_copy = "pub")]
   disk_scale: DiskScale,
+  /// The folder with the docs of the hosts, if the user picked one.
+  #[getset(get = "pub")]
+  docs: Option<PathBuf>,
   #[getset(get_copy = "pub")]
   graph_style: GraphStyle,
   #[getset(get_copy = "pub")]
@@ -396,6 +399,7 @@ impl Default for Settings {
       check_for_updates: true,
       clock: Clock::default(),
       disk_scale: DiskScale::default(),
+      docs: None,
       graph_style: GraphStyle::default(),
       history: History::default(),
       hosts: Vec::new(),

@@ -21,6 +21,11 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Point at a graph on Overview to see the time and the value of each host there, highest first.
 - Point at a graph on the page of a host to see the time and its values there.
 
+### Changed
+
+- Mako adds a part to its history database. Mako 26.12.2 and older do not open it after that, so copy `history.db` first
+  if you may want to go back.
+
 ### Fixed
 
 - One computer that opens many connections to an agent no longer keeps Makos on other computers out, and no longer fills

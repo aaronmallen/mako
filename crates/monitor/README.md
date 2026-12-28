@@ -13,6 +13,8 @@ prove those rules without one.
 - **`Monitor`** starts a watch for each host, and adds, edits, moves and removes hosts. It stores the readings, and
   drops the ones that are older than the settings keep.
 - **`HostState`** is what Mako knows about a host now: its status, its last snapshot and the last two minutes.
+- **The looks** at what a host is run once an hour while Mako watches it. Mako compares them itself for each host with
+  no agent, once there is a docs folder.
 - **`Agent` and `AgentUpdate`** follow an agent through an update, also while it restarts.
 - **`Approval`** says how the approval of an agent stands: never given, approved, lost and why, or not heard yet on
   this connection. The settings hold the approval, and each connection says whether it holds. `HostState::protected`

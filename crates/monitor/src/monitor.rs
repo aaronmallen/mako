@@ -8,8 +8,8 @@ use std::{
 };
 
 use mako_config::{File, Gem, Host, KeyError, Keyring, LeftReason, Panel, Settings, SourceType, SystemKeyring};
-use mako_model::{ApprovalId, Averager, Cause, Key, KnownAgent, Reading};
-use mako_sources::{Approval as Heard, AskKey, Event, KeyMissing, Source, Stop};
+use mako_model::{ApprovalId, Averager, Cause, Key, KnownAgent, Look, Reading};
+use mako_sources::{Approval as Heard, AskKey, Event, KeyMissing, Looks, Source, Stop};
 use mako_store::{Change, Store};
 use tokio::{runtime::Runtime, sync::mpsc, task::JoinHandle};
 use zeroize::Zeroizing;
@@ -17,6 +17,7 @@ use zeroize::Zeroizing;
 use crate::{
   Approval, HostState, LIVE_WINDOW_MS, SeenApproval, Status,
   give_up::{Telling, left_behind},
+  looks,
   petition::Petitions,
 };
 
@@ -220,6 +221,7 @@ impl Monitor {
       }
       if !connects_alike {
         store.distrust(new.name())?;
+        store.forget_docs(new.name())?;
       }
       certificate.map_or(Ok(()), |certificate| store.trust(new.name(), certificate))
     })?;
@@ -582,10 +584,17 @@ impl Monitor {
         let token = saved_token(&*keyring, &credentials)?;
         let certificate = saved.certificate(credentials.name())?;
         let latest = saved.latest(credentials.name())?;
-        Ok::<_, Error>((token, certificate, latest))
+        let last_look = looks::load(&saved, &credentials).map_or_else(
+          |error| {
+            log::error!("{}: cannot read its last look: {error}", credentials.name());
+            None
+          },
+          |looked| looked.look().as_ref().map(Look::at),
+        );
+        Ok::<_, Error>((token, certificate, latest, last_look))
       })
       .await;
-      let (token, certificate, latest) = match loaded {
+      let (token, certificate, latest, last_look) = match loaded {
         Ok(Ok(loaded)) => loaded,
         Ok(Err(error)) => {
           log::error!("{name}: {error}");
@@ -608,6 +617,7 @@ impl Monitor {
         .with_key(AskKey::new(move || ask_key(&*own_key)))
         .with_certificate(certificate)
         .with_latest(latest)
+        .with_looks(Looks::after(last_look))
         .with_token(token);
       let mut averager = Averager::default();
       let ingest = async {
@@ -637,6 +647,9 @@ impl Monitor {
               Ok(())
             }
             Event::Agent {
+              looks: Some(false), ..
+            } => tokio::task::block_in_place(|| looks::forget(&store, &host)),
+            Event::Agent {
               ..
             }
             | Event::Approval(_)
@@ -650,11 +663,18 @@ impl Monitor {
             } => record(&store, &name, averager.flush().as_slice()),
             Event::History(readings) => record(&store, &name, &readings),
             Event::Snapshot(snapshot) => record(&store, &name, averager.push(snapshot.reading()).as_slice()),
+            Event::Look(Ok(look)) => tokio::task::block_in_place(|| {
+              let has_log = lock(&settings).docs().is_some();
+              looks::keep(&store, &host, *look, has_log)
+            }),
+            Event::Look(Err(reason)) => {
+              log::warn!("{name}: the look at what it is failed: {reason}");
+              Ok(())
+            }
+            Event::Looked(at) => tokio::task::block_in_place(|| looks::keep_time(&store, &host, at)),
             Event::Changes {
               ..
             }
-            | Event::Look(_)
-            | Event::Looked(_)
             | Event::Newest(_) => Ok(()),
             Event::Trusted(certificate) => tokio::task::block_in_place(|| store.trust(&name, &certificate)),
           };
@@ -720,8 +740,17 @@ impl Monitor {
       log::error!("{}: cannot read its history: {error}", host.name());
       (Vec::new(), None)
     });
+    let look = match looks::load(&self.store, &host) {
+      Ok(looked) => looked.look().clone(),
+      Err(error) => {
+        log::error!("{}: cannot read its last look: {error}", host.name());
+        None
+      }
+    };
+    let mut state = HostState::new(host, last_seen, recent);
+    state.look = look.map(Arc::new);
     Watch {
-      state: Arc::new(Mutex::new(HostState::new(host, last_seen, recent))),
+      state: Arc::new(Mutex::new(state)),
       task: None,
     }
   }
@@ -1605,11 +1634,13 @@ pub mod tests {
 
       use super::*;
 
-      const BREAKS: [(&str, bool); 5] = [
+      const BREAKS: [(&str, bool); 7] = [
         ("DELETE ON readings", false),
         ("UPDATE ON readings", false),
         ("DELETE ON certificates", false),
         ("DELETE ON certificates", true),
+        ("DELETE ON docs", true),
+        ("UPDATE ON docs", false),
         ("UPDATE ON readings", true),
       ];
 
@@ -1617,6 +1648,13 @@ pub mod tests {
         let reading = Reading::default().with_at(at).with_cpu(Some(5.0));
         monitor.store.record(name, &[reading]).unwrap();
         monitor.store.trust(name, "abc").unwrap();
+        let change = monitor.store.begin().unwrap();
+        change.keep_look(name, &looked(at), &[]).unwrap();
+        change.commit().unwrap();
+      }
+
+      fn looked(at: i64) -> mako_store::Looked {
+        mako_store::Looked::default().with_look(Some(Look::new(at, mako_model::Inventory::default())))
       }
 
       #[test]
@@ -1638,6 +1676,8 @@ pub mod tests {
             let what = format!("{what}: {write}, {at_the_end}");
             assert_eq!(monitor.store.latest("nas").unwrap(), Some(at), "{what}");
             assert_eq!(monitor.store.latest("tank").unwrap(), Some(at - 1), "{what}");
+            assert_eq!(monitor.store.looked("nas").unwrap(), looked(at), "{what}");
+            assert_eq!(monitor.store.looked("tank").unwrap(), looked(at - 1), "{what}");
             assert_eq!(
               monitor.store.certificate("nas").unwrap().as_deref(),
               Some("abc"),
@@ -2047,6 +2087,94 @@ pub mod tests {
         monitor.remove_host("nas").unwrap_err();
         assert_eq!(monitor.hosts().len(), 1);
         assert!(monitor.watches()[0].task.is_some());
+      }
+    }
+
+    mod looks {
+      use mako_model::{Entry, EntryKind, Facts, Inventory, Part};
+      use mako_sources::agent_stand_in::StandIn as Agent;
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      fn look(kernel: &str) -> Look {
+        let facts = Facts::default().with_kernel(Part::Read(kernel.into()));
+        Look::new(mako_model::now(), Inventory::default().with_facts(facts))
+      }
+
+      /// The kernel that a host shows, once this holds for it.
+      fn wait(monitor: &Monitor, until: impl Fn(&HostState) -> bool) -> Option<String> {
+        for _ in 0..3000 {
+          let hosts = monitor.hosts();
+          if until(&hosts[0]) {
+            let look = hosts[0].look().as_ref()?;
+            return look.inventory().facts().kernel().read().cloned();
+          }
+          std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("{:?}", monitor.hosts()[0].status());
+      }
+
+      #[test]
+      fn it_forgets_the_look_at_another_computer_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        let ssh = |name, address| Host::new(name, address, SourceType::Ssh).unwrap();
+        monitor.add_host(ssh("pi", "127.0.0.1:1"), "").unwrap();
+        crate::looks::keep(&monitor.store, &ssh("pi", "127.0.0.1:1"), look("6.1"), true).unwrap();
+        let kernel = || wait(&monitor, |_| true);
+        monitor
+          .edit_host("pi", ssh("pi", "127.0.0.1:1").with_description("Shelf".into()), "")
+          .unwrap();
+        monitor.set_color("pi", Gem::Teal).unwrap();
+        monitor.edit_host("pi", ssh("berry", "127.0.0.1:1"), "").unwrap();
+        assert_eq!(kernel().as_deref(), Some("6.1"));
+        assert_eq!(monitor.store.changes("berry").unwrap().len(), 1);
+        monitor.edit_host("berry", ssh("berry", "127.0.0.1:2"), "").unwrap();
+        assert_eq!(kernel(), None);
+        assert_eq!(monitor.store.changes("berry").unwrap(), []);
+      }
+
+      #[test]
+      fn it_keeps_the_look_of_an_agent_until_that_looks_no_more() {
+        let folder = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let agent = runtime.block_on(Agent::start("26.12.3", None));
+        let entry = Entry::new(EntryKind::Started, 1, 1).with_id("a1-1".into());
+        agent.look(look("6.1"), [entry]);
+        let monitor = open(&folder);
+        let host = Host::new("box", &agent.address, SourceType::Agent).unwrap();
+        monitor.add_host(host, "").unwrap();
+        assert_eq!(wait(&monitor, |host| host.look().is_some()).as_deref(), Some("6.1"));
+        agent.leave();
+        wait(&monitor, |host| !host.is_online());
+        drop(monitor);
+        let monitor = open(&folder);
+        assert_eq!(wait(&monitor, |_| true).as_deref(), Some("6.1"));
+        {
+          let mut script = agent.script();
+          (script.is_away, script.look, script.looks) = (false, None, Some(false));
+        }
+        assert_eq!(wait(&monitor, HostState::is_online), None);
+        drop(monitor);
+        assert_eq!(wait(&open(&folder), |_| true), None);
+      }
+
+      #[test]
+      fn it_reads_this_computer_once_an_hour() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        monitor
+          .add_host(Host::new("desk", "", SourceType::Local).unwrap(), "")
+          .unwrap();
+        wait(&monitor, |host| host.look().is_some());
+        let at = || monitor.hosts()[0].look().as_ref().map(|look| look.at());
+        let first = at();
+        monitor.set_collecting(false);
+        monitor.set_collecting(true);
+        let samples = monitor.hosts()[0].samples().len();
+        wait(&monitor, |host| host.samples().len() > samples + 1);
+        assert_eq!(at(), first);
       }
     }
 

@@ -12,7 +12,6 @@ use std::{
 };
 
 use mako_model::{Baseline, Entry, EntryKind, Inventory, Look};
-use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, folder, rights};
@@ -229,12 +228,8 @@ struct State {
 
 impl State {
   fn new() -> Result<Self, Error> {
-    let mut bytes = [0; 6];
-    let random = SystemRandom::new().fill(&mut bytes);
-    random.map_err(|_| std::io::Error::other("the system gives no random numbers"))?;
-    let digits: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
     Ok(Self {
-      series: format!("a{digits}"),
+      series: format!("a{}", mako_model::random_digits()?),
       ..Self::default()
     })
   }

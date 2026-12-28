@@ -1,11 +1,14 @@
 use std::{
   collections::{BTreeMap, VecDeque},
+  sync::Arc,
   time::{Duration, Instant},
 };
 
 use getset::{CopyGetters, Getters};
 use mako_config::{Host, SourceType};
-use mako_model::{ApprovalId, Bytes, Interface, KnownAgent, Reading, Snapshot, Update, UpdateOrders, UpdateState};
+use mako_model::{
+  ApprovalId, Bytes, Interface, KnownAgent, Look, Reading, Snapshot, Update, UpdateOrders, UpdateState,
+};
 use mako_sources::{Approval as Heard, Event, ProtectedRequests, Stop};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -30,6 +33,9 @@ pub struct Agent {
   /// Whether it came back as another version than the one Mako knew.
   #[getset(get_copy = "pub")]
   is_updated: bool,
+  /// Whether it looks at what its host is, or nothing when it is too old for that.
+  #[getset(get_copy = "pub")]
+  looks: Option<bool>,
   order: UnboundedSender<()>,
   /// What it does with the order to update, or nothing when it is at 26.12.1 and takes none.
   #[getset(get_copy = "pub")]
@@ -103,6 +109,12 @@ pub struct HostState {
   link: Link,
   #[getset(get = "pub")]
   live: VecDeque<Reading>,
+  /// What the host is and what runs on it, as the last look that worked saw it.
+  #[getset(get = "pub")]
+  pub(crate) look: Option<Arc<Look>>,
+  /// Why the newest look failed, if it did.
+  #[getset(get = "pub")]
+  look_failure: Option<String>,
   #[getset(get = "pub")]
   samples: VecDeque<Sample>,
   #[getset(get = "pub")]
@@ -128,6 +140,8 @@ impl HostState {
       last_seen,
       link: Link::default(),
       live: recent.into(),
+      look: None,
+      look_failure: None,
       snapshot: None,
       status: Status::Pending,
       totals: BTreeMap::new(),
@@ -290,6 +304,7 @@ impl HostState {
   fn apply_at(&mut self, event: &Event, now: Instant) {
     match event {
       Event::Agent {
+        looks,
         offer,
         order,
         orders,
@@ -299,6 +314,13 @@ impl HostState {
       } => {
         self.greet(order, *orders, version, now);
         self.link.greet(*offer, protected);
+        if let Some(agent) = &mut self.agent {
+          agent.looks = *looks;
+        }
+        if *looks == Some(false) {
+          self.look = None;
+        }
+        self.look_failure = None;
       }
       Event::Approval(approval) => {
         self.link.hear(approval);
@@ -362,12 +384,18 @@ impl HostState {
           .extend(readings.iter().filter(|reading| reading.at() >= oldest));
         self.live.make_contiguous().sort_by_key(Reading::at);
       }
-      Event::Changes {
-        ..
+      Event::Look(Ok(look)) => {
+        self.look = Some(Arc::new(look.as_ref().clone()));
+        self.look_failure = None;
       }
-      | Event::Look(_)
-      | Event::Looked(_)
-      | Event::Newest(_) => {}
+      Event::Look(Err(reason)) => self.look_failure = Some(reason.clone()),
+      Event::Looked(at) => {
+        self.look = self
+          .look
+          .take()
+          .map(|look| Arc::new(Arc::unwrap_or_clone(look).with_at(*at)));
+        self.look_failure = None;
+      }
       Event::Snapshot(snapshot) => self.record(snapshot),
       Event::KeyOwner(owner) => self.host = self.host.clone().with_key_owner(Some(owner.clone())),
       Event::Update(update) => {
@@ -376,7 +404,12 @@ impl HostState {
           agent.hear(update, is_first);
         }
       }
-      Event::AskingKeyOwner(_) | Event::Trusted(_) => {}
+      Event::AskingKeyOwner(_)
+      | Event::Changes {
+        ..
+      }
+      | Event::Newest(_)
+      | Event::Trusted(_) => {}
     }
   }
 
@@ -393,6 +426,7 @@ impl HostState {
     self.agent = Some(Agent {
       heard: before.as_ref().and_then(|before| before.heard.clone()),
       is_updated,
+      looks: None,
       order: order.clone(),
       orders,
       since: before.as_ref().map_or(now, |before| before.since),

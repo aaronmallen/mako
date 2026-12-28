@@ -4,8 +4,10 @@ use std::{
   time::Duration,
 };
 
-use mako_model::Reading;
+use getset::{CopyGetters, Getters, WithSetters};
+use mako_model::{Baseline, Entry, Look, Reading};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
+use serde::{Deserialize, Serialize};
 
 const DETAIL_MS: i64 = 48 * 60 * 60 * 1000;
 const ROLLUP_MS: i64 = 10 * 60 * 1000;
@@ -34,13 +36,41 @@ impl Change<'_> {
         .connection
         .execute(&format!("DELETE FROM {table} WHERE host = ?1"), [host])?;
     }
+    self.forget_docs(host)
+  }
+
+  /// Forgets what a host is and the changes that wait for its docs, for one that is another computer now.
+  pub fn forget_docs(&self, host: &str) -> Result<(), Error> {
+    self.connection.execute(
+      "DELETE FROM changes WHERE docs IN (SELECT id FROM docs WHERE host = ?1)",
+      [host],
+    )?;
+    self.connection.execute("DELETE FROM docs WHERE host = ?1", [host])?;
+    Ok(())
+  }
+
+  /// Keeps what the last look at a host left, with what it found.
+  pub fn keep_look(&self, host: &str, looked: &Looked, found: &[Entry]) -> Result<(), Error> {
+    let docs: i64 = self.connection.query_row(
+      "INSERT INTO docs (host, looked) VALUES (?1, ?2)
+       ON CONFLICT (host) DO UPDATE SET looked = excluded.looked
+       RETURNING id",
+      [host, &serde_json::to_string(looked)?],
+      |row| row.get(0),
+    )?;
+    for entry in found {
+      self.connection.execute(
+        "INSERT INTO changes (docs, entry) VALUES (?1, ?2)",
+        params![docs, serde_json::to_string(entry)?],
+      )?;
+    }
     Ok(())
   }
 
   /// Moves everything kept for one host to another name, over whatever that name held.
   pub fn rename(&self, from: &str, to: &str) -> Result<(), Error> {
     self.forget(to)?;
-    for table in ["certificates", "readings", "rollups"] {
+    for table in ["certificates", "docs", "readings", "rollups"] {
       self
         .connection
         .execute(&format!("UPDATE {table} SET host = ?2 WHERE host = ?1"), [from, to])?;
@@ -66,10 +96,34 @@ impl Drop for Change<'_> {
 pub enum Error {
   #[error("cannot create the history folder: {0}")]
   Io(#[from] std::io::Error),
+  #[error("the docs in the history database: {0}")]
+  Json(#[from] serde_json::Error),
   #[error("this history was written by a newer Mako (version {0})")]
-  Newer(i64),
+  Newer(u32),
   #[error("history database: {0}")]
   Sqlite(#[from] rusqlite::Error),
+}
+
+/// What the looks at a host so far left.
+#[derive(Clone, CopyGetters, Debug, Default, Deserialize, Eq, Getters, PartialEq, Serialize, WithSetters)]
+#[getset(set_with = "pub")]
+#[serde(default)]
+pub struct Looked {
+  /// What to compare the next look with. An agent compares its own, and with no docs folder there is no log.
+  #[getset(get = "pub")]
+  baseline: Option<Baseline>,
+  /// The last look that worked.
+  #[getset(get = "pub")]
+  look: Option<Look>,
+  /// The number of the newest change that Mako found itself.
+  #[getset(get_copy = "pub")]
+  number: u32,
+  /// Where Mako read the host. At another place it is another computer.
+  #[getset(get = "pub")]
+  origin: String,
+  /// What the names of those changes start with.
+  #[getset(get = "pub")]
+  series: String,
 }
 
 pub struct Store {
@@ -86,14 +140,15 @@ impl Store {
     connection.pragma_update(None, "journal_mode", "WAL")?;
     connection.pragma_update(None, "synchronous", "NORMAL")?;
     let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    match transaction.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? {
-      0 => {
-        transaction.execute_batch(include_str!("schema.sql"))?;
-        transaction.pragma_update(None, "user_version", 1)?;
-      }
-      1 => {}
-      newer => return Err(Error::Newer(newer)),
+    let parts = [include_str!("schema.sql"), include_str!("docs.sql")];
+    let version = transaction.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
+    if version > parts.len() as u32 {
+      return Err(Error::Newer(version));
     }
+    for part in &parts[version as usize..] {
+      transaction.execute_batch(part)?;
+    }
+    transaction.pragma_update(None, "user_version", parts.len() as u32)?;
     transaction.commit()?;
     Ok(Self {
       connection: Mutex::new(connection),
@@ -118,6 +173,16 @@ impl Store {
         })
         .optional()?,
     )
+  }
+
+  /// The changes of a host that wait for its docs, the oldest first.
+  pub fn changes(&self, host: &str) -> Result<Vec<Entry>, Error> {
+    let connection = self.lock();
+    let mut statement = connection.prepare_cached(
+      "SELECT entry FROM changes JOIN docs ON docs.id = changes.docs WHERE host = ?1 ORDER BY changes.id",
+    )?;
+    let entries = statement.query_map([host], |row| row.get::<_, String>(0))?;
+    entries.map(|entry| Ok(serde_json::from_str(&entry?)?)).collect()
   }
 
   pub fn history(&self, host: &str, from: i64, to: i64, points: i64) -> Result<Vec<Reading>, Error> {
@@ -149,6 +214,15 @@ impl Store {
         .lock()
         .query_row("SELECT max(at) FROM readings WHERE host = ?1", [host], |row| row.get(0))?,
     )
+  }
+
+  /// What the looks at a host left, or nothing before the first one.
+  pub fn looked(&self, host: &str) -> Result<Looked, Error> {
+    let looked: Option<String> = self
+      .lock()
+      .query_row("SELECT looked FROM docs WHERE host = ?1", [host], |row| row.get(0))
+      .optional()?;
+    looked.map_or_else(|| Ok(Looked::default()), |looked| Ok(serde_json::from_str(&looked)?))
   }
 
   pub fn prune(&self, now: i64, keep: Duration) -> Result<(), Error> {
@@ -302,8 +376,74 @@ mod tests {
       }
     }
 
+    mod keep_look {
+      use mako_model::{EntryKind, Inventory};
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_keeps_a_look_and_its_changes_with_the_host() {
+        let (directory, store) = store();
+        let looked = Looked::default()
+          .with_look(Some(Look::new(7, Inventory::default())))
+          .with_series("m1".into());
+        let entry = |id: &str| Entry::new(EntryKind::Changes, 1, 7).with_id(id.into());
+        for (at, found) in [["m1-1", "m1-2"], ["m1-3", "m1-4"]].iter().enumerate() {
+          let change = store.begin().unwrap();
+          change
+            .keep_look("pi", &looked.clone().with_number(at as u32), &found.map(entry))
+            .unwrap();
+          change.commit().unwrap();
+        }
+        drop(store);
+        let store = Store::open(&directory.path().join("nested/history.db")).unwrap();
+        let entries = ["m1-1", "m1-2", "m1-3", "m1-4"].map(entry);
+        let change = store.begin().unwrap();
+        change.rename("pi", "berry").unwrap();
+        change.commit().unwrap();
+        assert_eq!(store.looked("pi").unwrap(), Looked::default());
+        assert_eq!(store.looked("berry").unwrap(), looked.with_number(1));
+        assert_eq!(store.changes("berry").unwrap(), entries);
+        let change = store.begin().unwrap();
+        change.forget("berry").unwrap();
+        change.commit().unwrap();
+        assert_eq!(store.looked("berry").unwrap(), Looked::default());
+        assert_eq!(store.changes("berry").unwrap(), []);
+        let left: u32 = (store.lock())
+          .query_row("SELECT count(*) FROM changes", [], |row| row.get(0))
+          .unwrap();
+        assert_eq!(left, 0);
+      }
+    }
+
     mod open {
       use super::*;
+
+      #[test]
+      fn it_adds_what_a_database_of_26_12_2_lacks() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("history.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(include_str!("schema.sql")).unwrap();
+        old.pragma_update(None, "user_version", 1).unwrap();
+        old
+          .execute("INSERT INTO readings (host, at, cpu) VALUES ('pi', 7, 5.0)", [])
+          .unwrap();
+        // What Mako does first when it opens it, until the power goes.
+        old.execute_batch("PRAGMA journal_mode = WAL; BEGIN IMMEDIATE").unwrap();
+        old.execute_batch(include_str!("docs.sql")).unwrap();
+        for ending in ["", "-wal", "-shm"] {
+          let name = |stem: &str| directory.path().join(format!("{stem}.db{ending}"));
+          std::fs::copy(name("history"), name("after")).unwrap();
+        }
+        let store = Store::open(&directory.path().join("after.db")).unwrap();
+        assert_eq!(store.latest("pi").unwrap(), Some(7));
+        let change = store.begin().unwrap();
+        change.keep_look("pi", &Looked::default().with_number(3), &[]).unwrap();
+        change.commit().unwrap();
+        assert_eq!(store.looked("pi").unwrap().number(), 3);
+      }
 
       #[test]
       fn it_keeps_history_across_restarts_and_refuses_newer_files() {

@@ -6,6 +6,7 @@ mod entry;
 mod inventory;
 mod metric;
 mod protocol;
+mod random;
 mod reading;
 mod secret;
 mod setup;
@@ -27,6 +28,7 @@ pub use protocol::{
   Asking, CONNECTION_LABEL, Ending, GaveUp, Offer, Outcome, Protected, Refused, Request, Response, Standing, Update,
   UpdateOrders, UpdateState,
 };
+pub use random::random_digits;
 pub use reading::{Averager, Reading};
 pub use secret::Secret;
 pub use setup::{

@@ -28,6 +28,11 @@ impl File {
     })
   }
 
+  /// Whether a variable such as `MAKO_CLOCK` sets this key, so that Mako cannot change it.
+  pub fn is_set_outside(key: &str) -> bool {
+    std::env::var_os(format!("MAKO_{}", key.to_uppercase())).is_some()
+  }
+
   pub fn load(&self) -> Result<Settings, Error> {
     let settings: Settings = Compote::from(Serialized::defaults(Settings::default()))
       .merge(Toml::path(&self.path))
@@ -45,10 +50,9 @@ impl File {
     };
     let mut document: DocumentMut = source.parse()?;
     let old = toml_edit::ser::to_document(before)?;
-    for (key, item) in toml_edit::ser::to_document(after)?.iter() {
-      if key == "hosts"
-        || old.get(key).map(ToString::to_string) == Some(item.to_string())
-        || std::env::var_os(format!("MAKO_{}", key.to_uppercase())).is_some()
+    let new = toml_edit::ser::to_document(after)?;
+    for (key, item) in new.iter() {
+      if key == "hosts" || old.get(key).map(ToString::to_string) == Some(item.to_string()) || Self::is_set_outside(key)
       {
         continue;
       }
@@ -59,6 +63,11 @@ impl File {
         *value.decor_mut() = existing.decor().clone();
       }
       document[key] = Item::Value(value);
+    }
+    for (key, _) in old.iter() {
+      if key != "hosts" && !new.contains_key(key) && !Self::is_set_outside(key) {
+        document.remove(key);
+      }
     }
     save_hosts(&mut document, before.hosts(), after.hosts())?;
     write(&self.path, &document.to_string())
@@ -316,6 +325,18 @@ mod tests {
         file.save(&owned, &owned.clone().without_key_owner("nas")).unwrap();
         let saved = std::fs::read_to_string(file.path()).unwrap();
         assert!(!saved.contains("key_"), "{saved}");
+      }
+
+      #[test]
+      fn it_adds_and_clears_the_docs_folder() {
+        let (_directory, file) = file("clock = '12h' # mine\n");
+        let before = file.load().unwrap();
+        assert_eq!(before.docs(), &None);
+        let picked = before.with_docs(Some("/srv/docs of the lab".into()));
+        file.save(&file.load().unwrap(), &picked).unwrap();
+        assert_eq!(file.load().unwrap(), picked);
+        file.save(&picked, &picked.clone().with_docs(None)).unwrap();
+        assert_eq!(std::fs::read_to_string(file.path()).unwrap(), "clock = '12h' # mine\n");
       }
 
       #[test]

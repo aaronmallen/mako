@@ -4656,9 +4656,12 @@ dependencies = [
 name = "mako-store"
 version = "26.12.2"
 dependencies = [
+ "getset",
  "mako-model",
  "pretty_assertions",
  "rusqlite",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.24",
 ]
