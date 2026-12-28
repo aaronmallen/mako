@@ -19,6 +19,8 @@ can fill the gap for the time it was closed. It also works on Windows, which Mak
   was off and starts anew.
 - **Serves them** over a WebSocket with TLS on port 7332. It asks for no token, so anyone who can reach the port can see
   the stats. The [main README] says how to limit that.
+- **Knows which Makos a person approved** on this host, and does what a protected request asks only for those. The stats
+  and the order to update need no approval.
 - **Installs a signed release when told to**, by Mako or by `mako-agent update`. `--no-update` refuses the order from
   Mako.
 
@@ -33,6 +35,7 @@ default is `mako-agent` in the user's folder for state, and `--state` or `MAKO_A
 | `approvals.json` | The approved Makos: the ID, key, name and time of each       |
 | `changes.jsonl`  | Every change on this host since the first look               |
 | `changes.lock`   | Nothing. The agent that writes the change log has it locked  |
+| `control.json`   | The port and the secret for commands on this host            |
 | `history.jsonl`  | The last seven days of readings                              |
 | `identity.json`  | The certificate and its key, and the secret for Mako 26.12.1 |
 | `inventory.json` | The last look at this host, to compare the next one with     |
@@ -51,7 +54,6 @@ it offers none.
   write from an older folder by itself.
 - **Nobody else can read `identity.json`.** The agent does not repair this, since somebody may know the key by then. To
   start with a new one, stop the agent, delete the file and start the agent again.
-
 - **`approvals.json` is sound.** With a wrong or repeated ID or key, or when others can write to it, nobody counts as
   approved, and the agent leaves the file as it is.
 

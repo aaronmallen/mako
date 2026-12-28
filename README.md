@@ -60,6 +60,67 @@ curl -fsSL https://mako.aaronmallen.dev/install | MAKO_AGENT_NO_INVENTORY=true s
 Later runs of the install command keep that setting. To share it all again, run it with `MAKO_AGENT_NO_INVENTORY=false`.
 If you start the agent yourself, add `--no-inventory`.
 
+## Approve a Mako
+
+An agent can learn which Mako is yours. You approve that Mako once, on the host itself, and the agent then knows it by
+its key.
+
+- **It protects** what later features send to an agent: orders that change the host, and keys that it has to keep.
+- **It does not protect** the stats, the rest of what an agent shares, or the order to update. Anyone who can reach port
+  7332 still has those.
+- **It turns nothing on.** Nothing in Mako needs it yet.
+
+Both Mako and the agent have to be newer than 26.12.2.
+
+### Give it
+
+1. In Mako, open Servers. Press "Not approved" of the host, then "Ask for approval". Mako shows a code.
+2. On the host, run `mako-agent approve` in a terminal.
+3. Compare the two codes, both groups of each. If they match, type `y`.
+4. Mako asks whether you did that yourself. Tick the box and press "Yes, save the approval".
+
+**If the codes differ, say no on both sides.** Another computer may then sit between Mako and the host. Do not ask again
+over the same network until you know why.
+
+If a shell does not find `mako-agent`, type its whole path. The install command puts it in `~/.local/bin`, and prints
+the command that works on that host. On Windows, open a terminal in the folder where you keep the program:
+
+```powershell
+.\mako-agent.exe approve
+```
+
+Run these commands as the user that the agent runs as. If the agent has a folder of its own, pass that too:
+
+```sh
+mako-agent approve --state /srv/mako-agent
+```
+
+### Take it back
+
+If you lose a computer that has an approved Mako, take its approval back on each host. List the approvals, then take one
+back by its ID:
+
+```sh
+mako-agent approvals
+mako-agent revoke 3fa9c21e
+```
+
+Both also work while the agent is stopped. A Mako that is connected loses its approval at once, and still sees the
+stats. To give one up from Mako, press "Approved" of the host on Servers, then "Give up approval".
+
+### When you need a new one
+
+- You installed the agent again with an empty folder.
+- Mako lost its key, which is in the keyring of your computer. Every host then needs a new approval.
+
+A restart, an update, or another name or address of the host needs none.
+
+### The folder of the agent
+
+The folder holds the certificate of the agent and its list of approved Makos. Whoever has a copy of it, or can write to
+it, can pass as that agent. So keep it out of shared places and treat a backup of it as a secret. The agent offers no
+approval while other users can write to its folder. It still sends stats, and its log says why.
+
 ## Docs for each host
 
 The page of a host has "Docs" beside its live stats: what the host is, its software, and a log of what changed. "Lookup"
