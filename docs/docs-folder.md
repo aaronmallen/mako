@@ -106,7 +106,8 @@ And 2 other packages:
 ```
 
 The mark says what happened: `+` came, `−` went and `~` changed. Software that a person chose comes first. The lines
-after "And 2 other packages:" are the ones that Mako folds on its screen. The file always lists all of them.
+after "And 2 other packages:" are the ones that Mako folds on its screen. The file always lists all of them. When a
+person chose none of the changed packages, that line reads "2 packages that nobody chose:".
 
 ### What marks an entry as one that Mako has
 
@@ -117,8 +118,8 @@ twice. A comment is plain text to a Markdown formatter, which leaves it as it is
 
 Two Makos that both watch one host over SSH look at different times and give their entries different names. Mako leaves
 out a change when the log has the same line from another series and the two times overlap. The same rule holds when a
-host goes from SSH to an agent. Two looks that do not overlap give two entries, since Mako cannot tell one change from
-two.
+host goes from SSH to an agent, and only the first series in a log says "The log starts here". Two looks that do not
+overlap give two entries, since Mako cannot tell one change from two.
 
 ### An entry that you delete
 

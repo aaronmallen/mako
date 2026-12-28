@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  path::PathBuf,
+};
 
 use getset::Getters;
 use serde::{Deserialize, Serialize};
@@ -21,10 +24,10 @@ pub struct Record {
   pub(crate) folder: Option<String>,
   /// The ID of its docs.
   pub(crate) id: String,
-  /// Whether the files still have the name from before.
-  pub(crate) is_renamed: bool,
   /// The name of the host that the folder follows.
   pub(crate) name: String,
+  /// The files that still have the name from before in them.
+  pub(crate) renamed: BTreeSet<String>,
   /// The docs that were for another computer, until their folder has its last name.
   pub(crate) retired: Vec<Retired>,
   pub(crate) root: PathBuf,

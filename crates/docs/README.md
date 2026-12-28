@@ -15,7 +15,8 @@ writes.
 ## What it holds
 
 - **`Folder`** is the folder that the user picked. It finds the docs of a host, renames them with the host, and writes
-  `facts.md`. It never makes the folder itself.
+  `facts.md`. It adds entries to `log.md` and leaves all else in there as it is. It never makes the folder itself.
+- **`Id`** is the name of an entry in the log: a series and a number.
 - **`Record`** is what one Mako remembers about the docs of one host. The caller keeps it.
 - **`Spot`** is where the docs of a host are, or the question to ask first when another Mako put docs there.
 - **`Problem`** is why Mako does not read or write some docs. It then leaves the files as they are.

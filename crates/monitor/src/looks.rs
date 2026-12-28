@@ -2,18 +2,39 @@
 
 use mako_config::{Host, SourceType};
 use mako_docs::Record;
-use mako_model::Look;
+use mako_model::{Baseline, Entry, EntryKind, Look};
 use mako_store::{Change, Error, Looked, Store};
 
 use crate::Computer;
 
+/// Starts the log of a host that was read before there was one, and starts it again when the docs have none of it. An
+/// agent has a log of its own.
+pub fn begin(store: &Store, host: &Host, is_again: bool) -> Result<(), Error> {
+  let change = store.begin()?;
+  let looked = current(&change, host)?;
+  let Some(look) = looked.look().clone().filter(|_| host.source() != SourceType::Agent) else {
+    return Ok(());
+  };
+  let (looked, found) = if looked.baseline().is_none() {
+    let (baseline, found) = Baseline::default().compare(&look);
+    (looked.with_baseline(Some(baseline)), found)
+  } else if is_again {
+    (looked, vec![Entry::new(EntryKind::Started, look.at(), look.at())])
+  } else {
+    return Ok(());
+  };
+  let (looked, found) = named(looked, found)?;
+  change.keep_look(host.name(), &looked, &found)?;
+  change.commit()
+}
+
 /// Forgets the inventory of a host whose agent does not look.
 pub fn forget(store: &Store, host: &Host) -> Result<(), Error> {
-  let looked = load(store, host)?;
+  let change = store.begin()?;
+  let looked = current(&change, host)?;
   if looked.look().is_none() {
     return Ok(());
   }
-  let change = store.begin()?;
   let looked = looked.with_baseline(None).with_look(None).with_shown(None);
   change.keep_look(host.name(), &looked, &[])?;
   change.commit()
@@ -22,10 +43,8 @@ pub fn forget(store: &Store, host: &Host) -> Result<(), Error> {
 /// Keeps a look. Only an agent compares its looks itself. Without a log there is nothing to compare for, so the next
 /// one starts at the look before it.
 pub fn keep(store: &Store, host: &Host, look: Look, has_log: bool) -> Result<(), Error> {
-  let mut looked = load(store, host).or_else(|error| match error {
-    Error::Json(_) => Ok(Looked::default().with_origin(origin(host))),
-    error => Err(error),
-  })?;
+  let change = store.begin()?;
+  let looked = current(&change, host)?;
   let mut found = Vec::new();
   let mut baseline = None;
   if has_log && host.source() != SourceType::Agent {
@@ -38,28 +57,18 @@ pub fn keep(store: &Store, host: &Host, look: Look, has_log: bool) -> Result<(),
     }
     baseline = Some(next);
   }
-  if looked.series().is_empty() && !found.is_empty() {
-    looked = looked.with_series(format!("m{}", mako_model::random_digits()?));
-  }
-  let first = looked.number() + 1;
-  let found: Vec<_> = (first..)
-    .zip(found)
-    .map(|(number, entry)| entry.with_id(format!("{}-{number}", looked.series())))
-    .collect();
-  let number = looked.number() + found.len() as u32;
-  let looked = with_look(looked, look).with_baseline(baseline).with_number(number);
-  let change = store.begin()?;
+  let (looked, found) = named(with_look(looked, look).with_baseline(baseline), found)?;
   change.keep_look(host.name(), &looked, &found)?;
   change.commit()
 }
 
 /// Notes that an agent looked again and found the same.
 pub fn keep_time(store: &Store, host: &Host, at: i64) -> Result<(), Error> {
-  let looked = load(store, host)?;
+  let change = store.begin()?;
+  let looked = current(&change, host)?;
   let Some(look) = looked.look().clone() else {
     return Ok(());
   };
-  let change = store.begin()?;
   change.keep_look(host.name(), &with_look(looked, look.with_at(at)), &[])?;
   change.commit()
 }
@@ -67,13 +76,7 @@ pub fn keep_time(store: &Store, host: &Host, at: i64) -> Result<(), Error> {
 /// What Mako knows from the looks at a host so far. A host with another address or source, also one that somebody
 /// changed in the settings file, starts anew.
 pub fn load(store: &Store, host: &Host) -> Result<Looked, Error> {
-  let origin = origin(host);
-  let looked = store.looked(host.name())?;
-  Ok(if looked.origin() == &origin {
-    looked
-  } else {
-    Looked::default().with_origin(origin)
-  })
+  Ok(at_origin(store.looked(host.name())?, host))
 }
 
 /// Takes a host to another address or source. Another computer starts anew, and its new docs too.
@@ -93,6 +96,38 @@ pub fn move_to(store: &Change, host: &Host, computer: Computer) -> Result<(), Er
   Ok(())
 }
 
+fn at_origin(looked: Looked, host: &Host) -> Looked {
+  let origin = origin(host);
+  if looked.origin() == &origin {
+    looked
+  } else {
+    Looked::default().with_origin(origin)
+  }
+}
+
+/// The same as `load`, while nobody else can change it. What Mako cannot read starts anew.
+fn current(change: &Change, host: &Host) -> Result<Looked, Error> {
+  let looked = change.looked(host.name()).or_else(|error| match error {
+    Error::Json(_) => Ok(Looked::default()),
+    error => Err(error),
+  })?;
+  Ok(at_origin(looked, host))
+}
+
+/// Gives each change that Mako found its name for good.
+fn named(mut looked: Looked, found: Vec<Entry>) -> Result<(Looked, Vec<Entry>), Error> {
+  if looked.series().is_empty() && !found.is_empty() {
+    looked = looked.with_series(format!("m{}", mako_model::random_digits()?));
+  }
+  let first = looked.number() + 1;
+  let found: Vec<Entry> = (first..)
+    .zip(found)
+    .map(|(number, entry)| entry.with_id(format!("{}-{number}", looked.series())))
+    .collect();
+  let number = looked.number() + found.len() as u32;
+  Ok((looked.with_number(number), found))
+}
+
 fn origin(host: &Host) -> String {
   format!("{:?} {}", host.source(), host.address())
 }
@@ -105,7 +140,7 @@ fn with_look(looked: Looked, look: Look) -> Looked {
 
 #[cfg(test)]
 mod tests {
-  use mako_model::{EntryKind, Facts, Inventory, Part, Port, Protocol, Reach};
+  use mako_model::{Facts, Inventory, Part, Port, Protocol, Reach};
 
   use super::*;
 
@@ -131,7 +166,7 @@ mod tests {
   fn waiting(store: &Store) -> Vec<(String, i64, i64, Vec<String>)> {
     let entries = store.changes("pi").unwrap().into_iter();
     entries
-      .map(|entry| {
+      .map(|(_, entry)| {
         let number = entry.id().rsplit_once('-').unwrap().1.to_owned();
         let lines = match entry.kind() {
           EntryKind::Started => vec!["started".into()],

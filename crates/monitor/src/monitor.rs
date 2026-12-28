@@ -676,10 +676,17 @@ impl Monitor {
         .with_latest(latest)
         .with_looks(Looks::after(last_look))
         .with_token(token);
+      let mut ask = None;
       let mut averager = Averager::default();
       let ingest = async {
         while let Some(event) = receiver.recv().await {
           lock(&state).apply(&event);
+          if let Event::Agent {
+            changes, ..
+          } = &event
+          {
+            ask = Some(changes.clone());
+          }
           let saved = match event {
             Event::AskingKeyOwner(is_saved) => {
               match tokio::task::block_in_place(|| save_owner(&file, &settings, &name, String::new())) {
@@ -736,9 +743,19 @@ impl Monitor {
               Ok(())
             }),
             Event::Changes {
-              ..
+              entries, ..
+            } => {
+              if !entries.is_empty() {
+                keeper.take_changes(&name, entries);
+              }
+              Ok(())
             }
-            | Event::Newest(_) => Ok(()),
+            Event::Newest(newest) => {
+              if let Some(ask) = &ask {
+                keeper.follow_agent(&name, newest, ask.clone());
+              }
+              Ok(())
+            }
             Event::Trusted(certificate) => tokio::task::block_in_place(|| store.trust(&name, &certificate)),
           };
           if let Err(error) = saved {
@@ -1528,7 +1545,7 @@ pub mod tests {
     mod docs {
       use std::path::Path;
 
-      use mako_model::{Facts, Inventory, Part};
+      use mako_model::{Entry, EntryKind, Facts, Inventory, Line, Part, Sign};
       use pretty_assertions::assert_eq;
 
       use super::*;
@@ -1557,6 +1574,10 @@ pub mod tests {
 
         fn facts(&self, folder: &str) -> String {
           std::fs::read_to_string(self.docs.path().join(folder).join("facts.md")).unwrap_or_default()
+        }
+
+        fn log(&self, folder: &str) -> String {
+          std::fs::read_to_string(self.docs.path().join(folder).join("log.md")).unwrap_or_default()
         }
 
         /// The look of an hour finds this kernel.
@@ -1590,6 +1611,16 @@ pub mod tests {
           panic!("{:?}, {:?}", self.monitor.docs(), self.names());
         }
 
+        fn wait_for_log(&self, folder: &str, text: &str) {
+          for _ in 0..1000 {
+            if self.log(folder).contains(text) {
+              return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+          }
+          panic!("{:?}, {:?}, {}", self.monitor.docs(), self.names(), self.log(folder));
+        }
+
         fn wait_for(&self, folder: &str, text: &str) {
           for _ in 0..1000 {
             if self.facts(folder).contains(text) {
@@ -1617,6 +1648,7 @@ pub mod tests {
         let lab = Lab::new();
         lab.look(&ssh("pi", 1), "6.1");
         lab.wait_for("pi", "Kernel: 6.1");
+        lab.wait("pi", |docs| docs.folder.is_some());
         lab.monitor.remove_host("pi").unwrap();
         let before = lab.facts("pi");
         lab.monitor.add_host(ssh("pi", 1), "").unwrap();
@@ -1627,6 +1659,49 @@ pub mod tests {
         lab.wait_for("pi (2)", "Kernel: 6.2");
         lab.wait("pi", |docs| docs.question.is_none());
         assert_eq!(lab.facts("pi"), before);
+      }
+
+      #[test]
+      fn it_brings_the_whole_log_of_an_agent_to_an_empty_folder() {
+        let lab = Lab::new();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let agent = runtime.block_on(mako_sources::agent_stand_in::StandIn::start("26.12.3", None));
+        let entry = |number: i64| {
+          let line = Line::new(Sign::Came, format!("Installed tool-{number}"));
+          Entry::new(EntryKind::Changes, (number - 1) * 3_600_000, number * 3_600_000)
+            .with_id(format!("a1-{number}"))
+            .with_lines(vec![line])
+        };
+        let look = |at| Look::new(at, Inventory::default());
+        agent.look(look(1), (1..=5).map(entry));
+        let host = Host::new("box", &agent.address, SourceType::Agent).unwrap();
+        lab.monitor.add_host(host, "").unwrap();
+        lab.wait_for_log("box", "tool-5");
+        agent.look(look(2), [entry(6)]);
+        lab.wait_for_log("box", "tool-6");
+        assert_eq!(agent.script().wanted, [None, Some("a1-5".into())]);
+        let text = lab.log("box");
+        // A sync tool puts an older file of another Mako in its place.
+        let older = text.replace("a1 6 -->", "a1 5 -->");
+        let (start, end) = (
+          older.find("### In the hour before 06:00"),
+          older.find("### In the hour before 05:00"),
+        );
+        std::fs::write(
+          lab.docs.path().join("box/log.md"),
+          format!("{}{}", &older[..start.unwrap()], &older[end.unwrap()..]),
+        )
+        .unwrap();
+        agent.look(look(3), []);
+        lab.wait_for_log("box", "tool-6");
+        assert_eq!(lab.log("box"), text);
+        // Another folder has none of it.
+        let other = lab.docs.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        lab.pick(&other);
+        agent.look(look(4), []);
+        lab.wait_for_log("other/box", "tool-6");
+        assert_eq!(lab.log("other/box"), text);
       }
 
       #[test]
@@ -1648,9 +1723,22 @@ pub mod tests {
           std::thread::sleep(Duration::from_millis(10));
         }
         assert!(!docs.exists());
+        // Mako is closed and opened while the folder is gone.
+        let Lab {
+          docs: shared,
+          folder,
+          monitor,
+        } = lab;
+        drop(monitor);
+        let lab = Lab {
+          docs: shared,
+          monitor: open(&folder),
+          folder,
+        };
         std::fs::rename(&away, &docs).unwrap();
         lab.monitor.keeper.follow_settings();
-        lab.wait_for("docs/berry", "Kernel: 6.2");
+        lab.wait_for_log("docs/berry", "Kernel: 6.1 → 6.2");
+        assert!(lab.facts("docs/berry").contains("Kernel: 6.2"));
         assert_eq!(names(&docs), ["berry"]);
         assert_eq!(lab.monitor.docs().problem, None);
       }
@@ -1665,8 +1753,8 @@ pub mod tests {
           .edit_host_as("pi", ssh("pi", 2), "", Computer::Same)
           .unwrap();
         lab.look(&ssh("pi", 2), "6.2");
-        lab.wait_for("pi", "Kernel: 6.2");
-        assert_eq!(lab.monitor.store.changes("pi").unwrap().len(), 2);
+        lab.wait_for_log("pi", "Kernel: 6.1 → 6.2");
+        assert_eq!(lab.log("pi").matches("Kernel: 6.1 → 6.2").count(), 1);
         lab.monitor.edit_host_as("pi", ssh("pi", 3), "", Computer::New).unwrap();
         lab.look(&ssh("pi", 3), "7.0");
         lab.wait_for("pi", "Kernel: 7.0");
@@ -1721,6 +1809,30 @@ pub mod tests {
         lab.monitor.keeper.follow_settings();
         lab.wait_for("pi", "Kernel: 6.2");
         lab.wait("pi", |docs| docs.problem.is_none());
+      }
+
+      #[test]
+      fn it_starts_the_log_again_in_another_folder() {
+        let lab = Lab::new();
+        lab.look(&ssh("pi", 1), "6.1");
+        lab.look(&ssh("pi", 1), "6.2");
+        lab.wait_for_log("pi", "Kernel: 6.1 → 6.2");
+        assert!(lab.log("pi").contains("The log starts here, on "));
+        // The next look takes what is in the file off the list.
+        lab.look(&ssh("pi", 1), "6.2");
+        for _ in 0..1000 {
+          if lab.monitor.store.changes("pi").unwrap().is_empty() {
+            break;
+          }
+          std::thread::sleep(Duration::from_millis(10));
+        }
+        let other = lab.docs.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        lab.pick(&other);
+        lab.wait_for_log("other/pi", "The log starts here, on ");
+        lab.look(&ssh("pi", 1), "6.3");
+        lab.wait_for_log("other/pi", "Kernel: 6.2 → 6.3");
+        assert!(!lab.log("pi").contains("6.3"));
       }
     }
 

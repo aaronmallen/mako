@@ -1,5 +1,5 @@
 use std::{
-  collections::BTreeSet,
+  collections::{BTreeMap, BTreeSet},
   fs,
   io::ErrorKind,
   path::{Path, PathBuf},
@@ -7,18 +7,19 @@ use std::{
 };
 
 use chrono::DateTime;
-use mako_model::Inventory;
+use mako_model::{Entry, Inventory};
 
 use crate::{
   Answer, Problem, Record,
   facts::{self, Facts},
   file::{self, Lock},
+  log::{self, Log},
   name::folder_name,
   record::Retired,
 };
 
 /// The files that make a folder the docs of a host.
-const FILES: [&str; 3] = [facts::NAME, "log.md", "notes.md"];
+const FILES: [&str; 3] = [facts::NAME, log::NAME, "notes.md"];
 
 /// The folder that the user picked.
 #[derive(Clone, Debug)]
@@ -35,6 +36,17 @@ impl Folder {
     Ok(Self {
       root: root.into(),
     })
+  }
+
+  /// The names of second copies that a sync tool made when two computers changed one file. Mako leaves them alone.
+  pub fn copies(&self, record: &Record) -> Vec<String> {
+    let entries = fs::read_dir(self.path(record)).into_iter().flatten().flatten();
+    let mut copies: Vec<String> = entries
+      .filter_map(|entry| entry.file_name().into_string().ok())
+      .filter(|name| is_copy(name))
+      .collect();
+    copies.sort();
+    copies
   }
 
   /// Finds the docs of a host, and first does what waits for them: a new name, or an end. `others` holds the folders of
@@ -101,6 +113,12 @@ impl Folder {
     Ok(Spot::Ready(self.path(record)))
   }
 
+  /// The number of the newest entry of each series that the log of a host has had.
+  pub fn logged(&self, record: &Record) -> Result<BTreeMap<String, u64>, Problem> {
+    let text = file::read(&self.path(record), log::NAME)?;
+    text.map_or_else(|| Ok(BTreeMap::new()), |text| Ok(Log::parse(&text)?.has()))
+  }
+
   /// Removes what a Mako that stopped in the middle left behind.
   pub fn sweep(&self) -> Result<(), Problem> {
     for folder in self.folders()? {
@@ -138,7 +156,7 @@ impl Folder {
           title: record.name.clone(),
         },
       };
-      if record.is_renamed {
+      if record.renamed.contains(facts::NAME) {
         facts.title.clone_from(&record.name);
       }
       let mut written = record.written.clone();
@@ -169,10 +187,39 @@ impl Folder {
         };
         lock.write(facts::NAME, &facts.text())?;
       }
-      record.is_renamed = false;
+      record.renamed.remove(facts::NAME);
       record.written = written;
       return Ok(());
     }
+  }
+
+  /// Adds entries to the log of a host. It passes over those that the log has had.
+  pub fn write_log(&self, record: &mut Record, entries: &[Entry]) -> Result<(), Problem> {
+    let folder = self.path(record);
+    let mut lock = None;
+    loop {
+      let old = file::read(&folder, log::NAME)?;
+      if old.is_none() && entries.is_empty() {
+        break;
+      }
+      let mut text = old.clone().unwrap_or_else(|| log::empty(&record.name));
+      text = Log::parse(&text)?.with(entries);
+      if record.renamed.contains(log::NAME) {
+        text = log::renamed(&text, &record.name);
+      }
+      if old.as_ref() == Some(&text) {
+        break;
+      }
+      // Another Mako may write it at this moment, so look at the file again.
+      let Some(lock) = &lock else {
+        lock = Some(Lock::take(&folder)?);
+        continue;
+      };
+      lock.write(log::NAME, &text)?;
+      break;
+    }
+    record.renamed.remove(log::NAME);
+    Ok(())
   }
 
   /// The folder with this name, or with one that macOS and Windows take for the same.
@@ -198,7 +245,7 @@ impl Folder {
       Lock::take(&self.root.join(old))?.move_to(&self.root.join(&new))?;
       record.folder = Some(new);
     }
-    record.is_renamed = true;
+    record.renamed = [facts::NAME, log::NAME].map(Into::into).into();
     host.clone_into(&mut record.name);
     Ok(())
   }
@@ -278,6 +325,22 @@ pub enum Spot {
   /// A folder with this name has docs that this Mako did not put there, and the user has to say what to do.
   Question(String),
   Ready(PathBuf),
+}
+
+/// Whether a name is what Syncthing, Dropbox, Nextcloud, iCloud and others give a second copy.
+fn is_copy(name: &str) -> bool {
+  let name = name.to_lowercase();
+  let Some(stem) = name.strip_suffix(".md") else {
+    return false;
+  };
+  let Some(rest) = stem.strip_prefix("log").or_else(|| stem.strip_prefix("notes")) else {
+    return false;
+  };
+  let is_number = |text: &str| !text.is_empty() && text.chars().all(|character| character.is_ascii_digit());
+  let in_brackets = rest.strip_prefix(" (").and_then(|rest| rest.strip_suffix(')'));
+  rest.starts_with(".sync-conflict-")
+    || rest.strip_prefix(' ').is_some_and(is_number)
+    || in_brackets.is_some_and(|words| is_number(words) || words.contains("conflict"))
 }
 
 fn is_same(left: &str, right: &str) -> bool {
@@ -379,6 +442,39 @@ mod tests {
 
   mod folder {
     use super::*;
+
+    mod copies {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_names_the_second_copies_of_sync_tools_alone() {
+        let shared = tempfile::tempdir().unwrap();
+        let mut mako = Mako::new(shared.path());
+        mako.sync("pi", "6.1", 1, true).unwrap();
+        let copies = [
+          "log (1).md",
+          "log (Sam's conflicted copy 2026-12-27).md",
+          "log 2.md",
+          "log.sync-conflict-20261227-101500-ABCDEFG.md",
+          "notes (conflicted copy 2026-12-27 101500).md",
+        ];
+        let others = [
+          "log.md",
+          "log (not kept, 27 Dec 22-43).md",
+          "log 2.txt",
+          "logbook.md",
+          "notes of mine.md",
+          "notes (not kept, 27 Dec 22-43).md",
+        ];
+        for name in copies.iter().chain(&others) {
+          fs::write(shared.path().join("pi").join(name), "").unwrap();
+        }
+        let folder = Folder::open(shared.path()).unwrap();
+        assert_eq!(folder.copies(mako.record("pi")), copies);
+      }
+    }
 
     mod find {
       use pretty_assertions::assert_eq;
@@ -616,6 +712,71 @@ mod tests {
 
       fn sum(text: &str) -> &str {
         text.split("sum=").nth(1).unwrap().split(' ').next().unwrap()
+      }
+    }
+
+    mod write_log {
+      use mako_model::{EntryKind, Line, Sign};
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      const HOUR: i64 = 3_600_000;
+
+      fn change(id: String, hour: i64) -> Entry {
+        let line = Line::new(Sign::Came, format!("Installed {id}"));
+        Entry::new(EntryKind::Changes, (hour - 1) * HOUR, hour * HOUR)
+          .with_id(id)
+          .with_lines(vec![line])
+      }
+
+      #[test]
+      fn it_keeps_what_two_makos_write_at_the_same_moment() {
+        let shared = tempfile::tempdir().unwrap();
+        let mut first = Mako::new(shared.path());
+        first.sync("pi", "6.1", 1, true).unwrap();
+        let record = first.record("pi").clone();
+        let folder = Folder::open(shared.path()).unwrap();
+        std::thread::scope(|scope| {
+          for own in ["m1", "m2"] {
+            let (folder, mut record) = (&folder, record.clone());
+            scope.spawn(move || {
+              for number in 1..=20 {
+                let both = change(format!("a1-{number}"), number);
+                let mine = change(format!("{own}-{number}"), number);
+                folder.write_log(&mut record, &[both, mine]).unwrap();
+              }
+            });
+          }
+        });
+        let text = fs::read_to_string(shared.path().join("pi/log.md")).unwrap();
+        for series in ["a1", "m1", "m2"] {
+          for number in 1..=20 {
+            let line = format!("Installed {series}-{number}\n");
+            assert_eq!(text.matches(&line).count(), 1, "{line}");
+          }
+        }
+        assert_eq!(names(&shared.path().join("pi")), ["facts.md", "log.md"]);
+      }
+
+      #[test]
+      fn it_renames_the_log_with_its_host() {
+        let shared = tempfile::tempdir().unwrap();
+        let mut mako = Mako::new(shared.path());
+        mako.sync("pi", "6.1", 1, true).unwrap();
+        let folder = Folder::open(shared.path()).unwrap();
+        folder.write_log(mako.record("pi"), &[]).unwrap();
+        assert_eq!(names(&shared.path().join("pi")), ["facts.md"]);
+        folder
+          .write_log(mako.record("pi"), &[change("a1-1".into(), 5)])
+          .unwrap();
+        mako.rename("pi", "berry");
+        mako.sync("berry", "6.1", 1, false).unwrap();
+        folder.write_log(mako.record("berry"), &[]).unwrap();
+        let text = fs::read_to_string(shared.path().join("berry/log.md")).unwrap();
+        assert!(text.starts_with("# Change log of berry\n") && text.contains("Installed a1-1"));
+        let has = folder.logged(mako.record("berry")).unwrap();
+        assert_eq!(has, [("a1".to_owned(), 1)].into());
       }
     }
   }

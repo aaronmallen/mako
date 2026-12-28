@@ -197,14 +197,29 @@ impl Store {
     )
   }
 
-  /// The changes of a host that wait for its docs, the oldest first.
-  pub fn changes(&self, host: &str) -> Result<Vec<Entry>, Error> {
+  /// The changes of a host that wait for its docs, the oldest first, each with a number to drop it by.
+  pub fn changes(&self, host: &str) -> Result<Vec<(i64, Entry)>, Error> {
     let connection = self.lock();
     let mut statement = connection.prepare_cached(
-      "SELECT entry FROM changes JOIN docs ON docs.id = changes.docs WHERE host = ?1 ORDER BY changes.id",
+      "SELECT changes.id, entry FROM changes JOIN docs ON docs.id = changes.docs WHERE host = ?1 ORDER BY changes.id",
     )?;
-    let entries = statement.query_map([host], |row| row.get::<_, String>(0))?;
-    entries.map(|entry| Ok(serde_json::from_str(&entry?)?)).collect()
+    let entries = statement.query_map([host], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?;
+    entries
+      .map(|row| {
+        let (id, entry) = row?;
+        Ok((id, serde_json::from_str(&entry)?))
+      })
+      .collect()
+  }
+
+  /// Drops changes that are in the docs.
+  pub fn drop_changes(&self, changes: &[i64]) -> Result<(), Error> {
+    let mut connection = self.lock();
+    let transaction = connection.transaction()?;
+    for change in changes {
+      transaction.execute("DELETE FROM changes WHERE id = ?1", [change])?;
+    }
+    Ok(transaction.commit()?)
   }
 
   /// What Mako remembers about the files of a host, or an empty text.
@@ -455,7 +470,11 @@ mod tests {
         change.commit().unwrap();
         assert_eq!(store.looked("pi").unwrap(), Looked::default());
         assert_eq!(store.looked("berry").unwrap(), looked.with_number(1));
-        assert_eq!(store.changes("berry").unwrap(), entries);
+        let waiting = store.changes("berry").unwrap();
+        let (numbers, waiting): (Vec<i64>, Vec<Entry>) = waiting.into_iter().unzip();
+        assert_eq!(waiting, entries);
+        store.drop_changes(&numbers[..3]).unwrap();
+        assert_eq!(store.changes("berry").unwrap(), [(numbers[3], entry("m1-4"))]);
         let change = store.begin().unwrap();
         change.forget("berry").unwrap();
         change.commit().unwrap();
