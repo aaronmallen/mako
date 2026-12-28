@@ -241,11 +241,16 @@ fn prepare(state: &Path, approved: &[(&str, &Key, &str)]) {
   std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
 }
 
-/// An agent that has opened the way for commands.
+/// An agent that has read its list and answers commands. Before that, the command reads the list by itself and says that
+/// no agent holds the folder.
 fn started(state: &Path) -> Agent {
   let agent = Agent::start(state, "log");
   until(|| agent.log().contains("listens on"));
-  until(|| command(state, &["approvals"]).code == 0 || agent.log().contains("no approval"));
+  let is_answered = || {
+    let said = command(state, &["approvals"]);
+    said.code == 0 && !said.output.contains("No agent holds")
+  };
+  until(|| is_answered() || agent.log().contains("no approval"));
   agent
 }
 
