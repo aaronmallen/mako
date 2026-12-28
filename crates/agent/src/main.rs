@@ -1,5 +1,7 @@
 mod error;
+mod folder;
 mod identity;
+mod rights;
 mod ring_buffer;
 mod sampler;
 mod server;
@@ -97,6 +99,8 @@ async fn run(cli: Cli) -> Result<Option<PathBuf>, Error> {
       let identity = Identity::load(&folder)?;
       let listener = server::bind(listen)?;
       eprintln!("mako-agent {} listens on {listen}", Updater::VERSION);
+      // This agent holds the folder until this function returns, so that the version after an update can have it.
+      let _hold = folder::hold(&folder).inspect_err(|reason| eprintln!("mako-agent: offering no approval: {reason}"));
       let samples = sampler::start(&folder)?;
       let updater = (!no_update).then(Updater::agent);
       let orders = Orders::new(match &updater {

@@ -1,10 +1,15 @@
-use std::{io::Write, path::Path};
+use std::{
+  io::{ErrorKind, Write},
+  path::Path,
+};
 
 use mako_model::Token;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 
-use crate::Error;
+use crate::{Error, rights};
+
+pub const FILE: &str = "identity.json";
 
 /// What tells this agent from others. The agent lets anyone in who can reach it, but Mako 26.12.1 checks the
 /// certificate and asks for the secret, so both stay the same for as long as the file does.
@@ -16,6 +21,7 @@ pub struct Identity {
 }
 
 impl Identity {
+  /// Makes an identity, or gives the one that another program made in the same moment.
   pub fn create(folder: &Path) -> Result<Self, Error> {
     let certified = rcgen::generate_simple_self_signed(vec!["mako-agent".into()])?;
     let mut secret = [0; 32];
@@ -25,19 +31,31 @@ impl Identity {
       key: certified.signing_key.serialize_der(),
       secret,
     };
-    std::fs::create_dir_all(folder)?;
-    let mut file = tempfile::NamedTempFile::new_in(folder)?;
+    rights::create_folder(folder)?;
+    let mut file = tempfile::Builder::new().make_in(folder, rights::create_file)?;
     file.write_all(&serde_json::to_vec(&identity)?)?;
     file.as_file().sync_all()?;
-    file.persist(folder.join("identity.json"))?;
-    Ok(identity)
+    match file.persist_noclobber(folder.join(FILE)) {
+      Err(error) if error.error.kind() == ErrorKind::AlreadyExists => Self::read(folder),
+      Err(error) => {
+        // Not every file system can move a file only when there is none.
+        error.file.persist(folder.join(FILE))?;
+        Ok(identity)
+      }
+      Ok(_) => Ok(identity),
+    }
   }
 
+  /// The identity in this folder, which is a new one at the first start.
   pub fn load(folder: &Path) -> Result<Self, Error> {
-    match std::fs::read(folder.join("identity.json")) {
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::create(folder),
-      contents => Ok(serde_json::from_slice(&contents?)?),
+    match Self::read(folder) {
+      Err(Error::Io(error)) if error.kind() == ErrorKind::NotFound => Self::create(folder),
+      identity => identity,
     }
+  }
+
+  fn read(folder: &Path) -> Result<Self, Error> {
+    Ok(serde_json::from_slice(&std::fs::read(folder.join(FILE))?)?)
   }
 
   pub fn token(&self) -> Token {
@@ -56,6 +74,27 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[test]
+      fn it_gives_programs_that_start_at_once_the_same_identity() {
+        let folder = tempfile::tempdir().unwrap();
+        let start = std::sync::Barrier::new(8);
+        let tokens = std::thread::scope(|scope| {
+          let load = || {
+            start.wait();
+            Identity::load(&folder.path().join("state"))
+              .unwrap()
+              .token()
+              .to_string()
+          };
+          let threads: Vec<_> = (0..8).map(|_| scope.spawn(load)).collect();
+          threads
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .collect::<std::collections::HashSet<_>>()
+        });
+        assert_eq!(tokens.len(), 1);
+      }
 
       #[test]
       fn it_keeps_one_token_between_runs_and_hides_it_from_other_users() {

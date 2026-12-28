@@ -1,0 +1,345 @@
+use std::{
+  ffi::{OsStr, c_void},
+  fs::File,
+  io::{Error, ErrorKind, Result},
+  os::windows::{ffi::OsStrExt, io::FromRawHandle},
+  path::Path,
+  ptr::{null, null_mut},
+};
+
+use windows_sys::Win32::{
+  Foundation::{
+    CloseHandle, GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree,
+  },
+  Security::{
+    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+    Authorization::{
+      ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW,
+      SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    },
+    DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetTokenInformation, INHERIT_ONLY_ACE, INHERITED_ACE, IsWellKnownSid,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+    TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid, WinCreatorOwnerSid,
+    WinLocalSystemSid,
+  },
+  Storage::FileSystem::{
+    CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL, FILE_DELETE_CHILD,
+    FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
+    FILE_WRITE_EA, WRITE_DAC, WRITE_OWNER,
+  },
+  System::Threading::{GetCurrentProcess, OpenProcessToken},
+};
+
+use super::Rights;
+
+/// The kinds of entry in an access list, from `winnt.h`. The kinds that deny only take rights away.
+const ALLOWED: u8 = 0;
+const ALLOWED_CALLBACK: u8 = 9;
+const DENIED: [u8; 4] = [1, 6, 10, 12];
+const READ: u32 = FILE_READ_DATA | GENERIC_READ | GENERIC_ALL;
+/// Windows takes about 250 characters for a folder, unless the path starts with `\\\\?\\`.
+const SHORT_PATH: usize = 240;
+/// Each right that changes a file or a folder, what is in it, or who may do so.
+const WRITE: u32 = FILE_WRITE_DATA
+  | FILE_APPEND_DATA
+  | FILE_WRITE_EA
+  | FILE_WRITE_ATTRIBUTES
+  | FILE_DELETE_CHILD
+  | DELETE
+  | WRITE_DAC
+  | WRITE_OWNER
+  | GENERIC_WRITE
+  | GENERIC_ALL;
+
+/// Memory that Windows made and that this program has to free.
+struct Local(*mut c_void);
+
+impl Drop for Local {
+  fn drop(&mut self) {
+    // SAFETY: Windows gave this pointer as one to free with `LocalFree`, and nothing else frees it.
+    unsafe {
+      LocalFree(self.0);
+    }
+  }
+}
+
+/// The owner and the access list of a file or folder.
+struct Security {
+  list: *mut ACL,
+  owner: PSID,
+  /// Holds the memory that the other two point into.
+  _descriptor: Local,
+}
+
+impl Security {
+  fn read(path: &Path) -> Result<Self> {
+    let (mut descriptor, mut list, mut owner) = (null_mut(), null_mut(), null_mut());
+    // SAFETY: the path ends with a zero, and each pointer is to a variable that lives longer than the call.
+    let code = unsafe {
+      GetNamedSecurityInfoW(
+        name(path).as_ptr(),
+        SE_FILE_OBJECT,
+        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+        &mut owner,
+        null_mut(),
+        &mut list,
+        null_mut(),
+        &mut descriptor,
+      )
+    };
+    check(code)?;
+    Ok(Self {
+      list,
+      owner,
+      _descriptor: Local(descriptor),
+    })
+  }
+
+  /// The entries of the access list, or nothing when there is no list and so everybody may do everything.
+  fn entries(&self) -> Result<Option<Vec<*mut ACCESS_ALLOWED_ACE>>> {
+    if self.list.is_null() {
+      return Ok(None);
+    }
+    // SAFETY: the list lives as long as `self`.
+    let count = unsafe { (*self.list).AceCount };
+    (0..u32::from(count))
+      .map(|index| {
+        let mut entry = null_mut();
+        // SAFETY: the index is within the list.
+        ok(unsafe { GetAce(self.list, index, &mut entry) })?;
+        Ok(entry.cast())
+      })
+      .collect::<Result<_>>()
+      .map(Some)
+  }
+}
+
+/// The user that this program runs as.
+struct User(Vec<u64>);
+
+impl User {
+  fn new() -> Result<Self> {
+    // Words of eight bytes, since the buffer starts with a pointer. A SID has at most 68 bytes.
+    let mut buffer = vec![0_u64; 32];
+    let mut token = null_mut();
+    let mut length = 0;
+    // SAFETY: the buffer is as long as the call hears, and the token is closed once.
+    unsafe {
+      ok(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token))?;
+      let result = ok(GetTokenInformation(
+        token,
+        TokenUser,
+        buffer.as_mut_ptr().cast(),
+        (buffer.len() * 8) as u32,
+        &mut length,
+      ));
+      CloseHandle(token);
+      result?;
+    }
+    Ok(Self(buffer))
+  }
+
+  /// Whether this is the user, the system or its administrators, who can do everything anyway.
+  fn is_trusted(&self, sid: PSID) -> bool {
+    // SAFETY: the callers pass a SID that Windows gave them and that still lives.
+    unsafe {
+      EqualSid(sid, self.sid()) != 0
+        || [
+          WinBuiltinAdministratorsSid,
+          WinCreatorOwnerRightsSid,
+          WinCreatorOwnerSid,
+          WinLocalSystemSid,
+        ]
+        .into_iter()
+        .any(|known| IsWellKnownSid(sid, known) != 0)
+    }
+  }
+
+  fn sid(&self) -> PSID {
+    // SAFETY: `new` filled the buffer with a `TOKEN_USER`.
+    unsafe { (*self.0.as_ptr().cast::<TOKEN_USER>()).User.Sid }
+  }
+}
+
+/// Makes a new file that only this user, the system and its administrators can open.
+pub fn create_file(path: &Path) -> Result<File> {
+  let descriptor = private()?;
+  // SAFETY: the path ends with a zero, and the descriptor lives longer than the call.
+  let handle = unsafe {
+    CreateFileW(
+      name(path).as_ptr(),
+      GENERIC_READ | GENERIC_WRITE,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+      &attributes(&descriptor),
+      CREATE_NEW,
+      FILE_ATTRIBUTE_NORMAL,
+      null_mut(),
+    )
+  };
+  if handle == INVALID_HANDLE_VALUE {
+    return Err(Error::last_os_error());
+  }
+  // SAFETY: the handle is open, and the file is the only one to close it.
+  Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+/// Makes a folder that only this user, the system and its administrators can open, unless it is there.
+pub fn create_folder(path: &Path) -> Result<()> {
+  if let Some(parent) = path.parent() {
+    std::fs::create_dir_all(parent)?;
+  }
+  let descriptor = private()?;
+  // SAFETY: the path ends with a zero, and the descriptor lives longer than the call.
+  match ok(unsafe { CreateDirectoryW(name(path).as_ptr(), &attributes(&descriptor)) }) {
+    Err(error) if error.kind() == ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
+    result => result,
+  }
+}
+
+pub fn read(path: &Path) -> Result<Rights> {
+  let (security, user) = (Security::read(path)?, User::new()?);
+  let mut rights = Rights {
+    is_own: user.is_trusted(security.owner),
+    is_read_by_others: false,
+    is_written_by_others: false,
+  };
+  let Some(entries) = security.entries()? else {
+    return Ok(Rights {
+      is_read_by_others: true,
+      is_written_by_others: true,
+      ..rights
+    });
+  };
+  for entry in entries {
+    if let Some(mask) = others_mask(entry, &user) {
+      rights.is_read_by_others |= mask & READ != 0;
+      rights.is_written_by_others |= mask & WRITE != 0;
+    }
+  }
+  Ok(rights)
+}
+
+/// Takes the right of others to write, and leaves all else as it is.
+pub fn stop_others_writing(path: &Path) -> Result<()> {
+  let (security, user) = (Security::read(path)?, User::new()?);
+  let Some(entries) = security.entries()? else {
+    // There is no list to change, and one for this user alone would take more than the right to write.
+    return Err(ErrorKind::PermissionDenied.into());
+  };
+  for entry in entries {
+    // SAFETY: the entry lives as long as `security`, and nothing else reads it now. Its kind has a mask in this place.
+    unsafe {
+      let header = &mut (*entry).Header;
+      header.AceFlags &= !(INHERITED_ACE as u8);
+      let has_sid = matches!(header.AceType, ALLOWED | ALLOWED_CALLBACK);
+      if has_sid && !user.is_trusted(sid(entry)) {
+        if (*entry).Mask & GENERIC_ALL != 0 {
+          (*entry).Mask |= GENERIC_EXECUTE | GENERIC_READ;
+        }
+        (*entry).Mask &= !WRITE;
+      }
+    }
+  }
+  // SAFETY: the path ends with a zero, and the list lives as long as `security`.
+  check(unsafe {
+    SetNamedSecurityInfoW(
+      name(path).as_ptr(),
+      SE_FILE_OBJECT,
+      DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+      null_mut(),
+      null_mut(),
+      security.list,
+      null(),
+    )
+  })
+}
+
+fn attributes(descriptor: &Local) -> SECURITY_ATTRIBUTES {
+  SECURITY_ATTRIBUTES {
+    bInheritHandle: 0,
+    lpSecurityDescriptor: descriptor.0,
+    nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+  }
+}
+
+fn check(code: u32) -> Result<()> {
+  if code == 0 {
+    Ok(())
+  } else {
+    Err(Error::from_raw_os_error(code as i32))
+  }
+}
+
+/// The path as Windows takes it. A long one has to be written in full.
+fn name(path: &Path) -> Vec<u16> {
+  let full = || Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?));
+  if path.as_os_str().len() > SHORT_PATH
+    && let Some(full) = full()
+  {
+    return wide(full.as_os_str());
+  }
+  wide(path.as_os_str())
+}
+
+fn ok(result: i32) -> Result<()> {
+  if result == 0 {
+    Err(Error::last_os_error())
+  } else {
+    Ok(())
+  }
+}
+
+/// What an entry lets somebody else do here, or nothing when it gives nobody else a right.
+fn others_mask(entry: *mut ACCESS_ALLOWED_ACE, user: &User) -> Option<u32> {
+  // SAFETY: the entry comes from a list that still lives, and each kind of entry starts with a header.
+  let ACE_HEADER {
+    AceFlags: flags,
+    AceType: kind,
+    ..
+  } = unsafe { (*entry).Header };
+  if u32::from(flags) & INHERIT_ONLY_ACE != 0 || DENIED.contains(&kind) {
+    return None;
+  }
+  if !matches!(kind, ALLOWED | ALLOWED_CALLBACK) {
+    // Nobody knows whom it lets in.
+    return Some(READ | WRITE);
+  }
+  // SAFETY: these two kinds have a mask and a SID in these places.
+  (!user.is_trusted(sid(entry))).then(|| unsafe { (*entry).Mask })
+}
+
+/// The rights of what this program makes: all for its user, the system and its administrators, and none from above.
+fn private() -> Result<Local> {
+  let user = User::new()?;
+  let mut text = null_mut();
+  // SAFETY: the SID lives as long as `user`.
+  ok(unsafe { ConvertSidToStringSidW(user.sid(), &mut text) })?;
+  let text = Local(text.cast());
+  // SAFETY: the text ends with a zero.
+  let sid = unsafe {
+    let start = text.0.cast::<u16>();
+    let length = (0..).take_while(|index| *start.add(*index) != 0).count();
+    String::from_utf16_lossy(std::slice::from_raw_parts(start, length))
+  };
+  let rights = format!("O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+  let mut descriptor = null_mut();
+  // SAFETY: the text ends with a zero, and the descriptor outlives the call.
+  ok(unsafe {
+    ConvertStringSecurityDescriptorToSecurityDescriptorW(
+      wide(rights.as_ref()).as_ptr(),
+      SDDL_REVISION_1,
+      &mut descriptor,
+      null_mut(),
+    )
+  })?;
+  Ok(Local(descriptor))
+}
+
+const fn sid(entry: *mut ACCESS_ALLOWED_ACE) -> PSID {
+  // SAFETY: this only works out an address. The SID starts where `SidStart` is.
+  unsafe { (&raw mut (*entry).SidStart).cast() }
+}
+
+fn wide(text: &OsStr) -> Vec<u16> {
+  text.encode_wide().chain([0]).collect()
+}

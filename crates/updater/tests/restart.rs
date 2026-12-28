@@ -14,6 +14,8 @@ use mako_stand_in::{Fault, Releases};
 use mako_updater::{Progress, Updater};
 
 const KEY: &str = "STAND_IN_KEY";
+/// A file that each version locks, as `mako-agent` does with its folder.
+const LOCK: &str = "STAND_IN_LOCK";
 const LOG: &str = "STAND_IN_LOG";
 const MANIFEST: &str = "STAND_IN_MANIFEST";
 /// Comes before the version at the end of a program. Its two halves keep it from being in the program twice.
@@ -29,6 +31,8 @@ fn agent(program: &Path, version: &str) -> ExitCode {
   }
   mako_updater::follow(program);
   let variable = |name| std::env::var(name).unwrap();
+  let lock = fs::File::open(variable(LOCK)).unwrap();
+  until(|| lock.try_lock().is_ok());
   let updater = Updater::custom(variable(MANIFEST), variable(KEY), program).for_agent();
   let mut log = fs::File::options().append(true).open(variable(LOG)).unwrap();
   writeln!(log, "{version} {} {}", arguments.join(" "), std::process::id()).unwrap();
@@ -40,6 +44,8 @@ fn agent(program: &Path, version: &str) -> ExitCode {
         .unwrap()
         .replace(program)
         .unwrap();
+      // On Windows this version stays while the new one runs.
+      drop(lock);
       return mako_updater::start(program).unwrap();
     }
     std::thread::sleep(Duration::from_millis(50));
@@ -57,7 +63,10 @@ fn it_updates_twice_in_a_row_and_leaves_nothing_behind() {
   // What stops: the program that the user started, or the newest one.
   for stops_first in [true, false] {
     let folder = tempfile::tempdir().unwrap();
-    let log = tempfile::NamedTempFile::new().unwrap();
+    let (lock, log) = (
+      tempfile::NamedTempFile::new().unwrap(),
+      tempfile::NamedTempFile::new().unwrap(),
+    );
     let program = folder.path().join(format!("mako-agent{EXE_SUFFIX}"));
     fs::write(&program, make(VERSIONS[0])).unwrap();
     #[cfg(unix)]
@@ -67,6 +76,7 @@ fn it_updates_twice_in_a_row_and_leaves_nothing_behind() {
     let mut first = Command::new(&program)
       .args(["run", "two words"])
       .env(KEY, releases.key())
+      .env(LOCK, lock.path())
       .env(LOG, log.path())
       .env(MANIFEST, releases.manifest())
       .stdin(Stdio::null())

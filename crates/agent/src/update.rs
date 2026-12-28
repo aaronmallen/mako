@@ -101,6 +101,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::{folder, identity::Identity};
 
     const OLD: &str = "#!/bin/sh\necho mako-agent 26.12.1\n";
 
@@ -258,6 +259,9 @@ mod tests {
     #[tokio::test]
     async fn it_puts_the_new_version_in_place() {
       let place = Place::new();
+      // An agent can run from the folder that holds its state, and has that folder for itself.
+      Identity::load(place.folder.path()).unwrap();
+      let _hold = folder::hold(place.folder.path()).unwrap();
       place.releases.offer("99.9.9", &says("99.9.9"), Fault::None);
       let installed = place.install().await.unwrap();
       assert_eq!(installed, Some(("99.9.9".into(), place.program())));

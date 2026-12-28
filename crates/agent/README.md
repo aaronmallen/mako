@@ -18,17 +18,44 @@ can fill the gap for the time it was closed. It also works on Windows, which Mak
 - **Installs a signed release when told to**, by Mako or by `mako-agent update`. `--no-update` refuses the order from
   Mako.
 
+## The state folder
+
+The folder decides who the agent is and which Makos it trusts, so the agent offers approval only from a safe one. The
+default is `mako-agent` in the user's folder for state, and `--state` or `MAKO_AGENT_STATE` names another.
+
+| File            | Holds                                                             |
+| --------------- | ----------------------------------------------------------------- |
+| `agent.lock`    | Nothing. The agent that runs has it locked                        |
+| `history.jsonl` | The last seven days of readings                                   |
+| `identity.json` | The certificate and its key, and the secret for Mako 26.12.1      |
+
+The agent offers approval only when all of this is true. In every other case it sends stats, and its log says once why
+it offers none.
+
+- **It holds the folder alone.** It locks `agent.lock` for as long as it runs. A second agent on the folder waits 10
+  seconds for the lock and then goes on without it. So does one on a file system with no locks.
+- **Its user owns the folder and `identity.json`,** and nobody else can write to either. The agent takes that right to
+  write from an older folder by itself.
+- **Nobody else can read `identity.json`.** The agent does not repair this, since somebody may know the key by then. To
+  start with a new one, stop the agent, delete the file and start the agent again.
+
+On Windows, the system and its administrators may have access, as root has on Unix. On macOS, the agent looks at the
+mode of a file and not at an access list that somebody added with `chmod +a`.
+
 ## Where things are
 
 | File             | Holds                                                      |
 | ---------------- | ---------------------------------------------------------- |
-| `main.rs`        | The command line                                           |
+| `folder.rs`      | The lock on the state folder, and who else may use it      |
 | `identity.rs`    | The certificate, and the secret that Mako 26.12.1 asks for |
+| `main.rs`        | The command line                                           |
+| `rights.rs`      | Who may use a file, on Unix and on Windows                 |
 | `sampler.rs`     | The thread that reads the host                             |
 | `ring_buffer.rs` | The last seven days                                        |
 | `server.rs`      | The connections                                            |
 | `update.rs`      | The order to update                                        |
 
-`tests/install.rs` tests the script in `site/install` that people install the agent with.
+`tests/approval.rs` runs the built agent. `tests/install.rs` tests the script in `site/install` that people install the
+agent with.
 
 [main README]: ../../README.md
