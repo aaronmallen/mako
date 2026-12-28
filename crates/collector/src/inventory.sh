@@ -249,6 +249,39 @@ linux() {
   engines
 }
 
+# The name of an app is that of its folder. Reading its version asks the user nothing.
+darwin_apps() {
+  for app in /Applications/*.app /Applications/*/*.app "$HOME"/Applications/*.app; do
+    [ -r "$app/Contents/Info.plist" ] || continue
+    printf '%s\t%s\n' "$(basename "$app" .app)" \
+      "$(defaults read "$app/Contents/Info" CFBundleShortVersionString 2>/dev/null)"
+  done
+}
+
+# Homebrew keeps all of this in folders. Asking `brew` could update it and use the network. A package has a link in `opt`
+# to the version in use, and a receipt that says who asked for it. An app has a link where its installer put it.
+darwin_brew() {
+  for link in "$1"/opt/*; do
+    [ -d "$link" ] || continue
+    keg=$(readlink "$link")
+    version=${keg##*/}
+    keg=${keg%/*}
+    asked=no
+    ! grep -q '"installed_on_request": *true' "$link/INSTALL_RECEIPT.json" 2>/dev/null || asked=yes
+    printf 'formula\t%s\t%s\t%s\n' "${keg##*/}" "$version" "$asked"
+  done
+  for folder in "$1"/Caskroom/*/*/; do
+    [ -d "$folder" ] || continue
+    folder=${folder%/}
+    cask=${folder%/*}
+    app=
+    for link in "$folder"/*.app; do
+      if [ -e "$link" ] || [ -L "$link" ]; then app=$(basename "$link" .app); fi
+    done
+    printf 'cask\t%s\t%s\t%s\n' "${cask##*/}" "${folder##*/}" "$app"
+  done
+}
+
 darwin_computer() { system_profiler SPHardwareDataType | grep -E '^ *Model (Name|Identifier):'; }
 
 # The rest of this output holds the IDs of volumes.
@@ -279,6 +312,10 @@ darwin() {
   run addresses ifconfig
   run route darwin_route
   run ports darwin_ports
+  run apps darwin_apps
+  for prefix in /opt/homebrew /usr/local; do
+    if [ -d "$prefix/Cellar" ] || [ -d "$prefix/Caskroom" ]; then run "brew$prefix" darwin_brew "$prefix"; fi
+  done
   engines
 }
 

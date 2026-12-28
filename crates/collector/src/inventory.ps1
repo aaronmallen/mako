@@ -96,6 +96,19 @@ Run 'ports' {
   $first = [int]$range.DynamicPortRangeStartPort
   'range {0} {1}' -f $first, ($first + $range.DynamicPortRangeNumberOfPorts - 1)
 }
+# The lists of the computer, of its 32-bit programs and of this user.
+Run 'programs' {
+  $lists = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+  foreach ($list in $lists) {
+    if (-not (Test-Path $list)) { continue }
+    Get-ItemProperty $list | Where-Object {
+      # Windows hides the rest from its own list too.
+      $_.DisplayName -and $_.SystemComponent -ne 1 -and -not $_.ParentKeyName -and -not $_.ReleaseType
+    } | ForEach-Object { ('{0}' -f $_.DisplayName).Trim() + "`t" + $_.DisplayVersion }
+  }
+}
 $docker = Find-Program 'docker.exe'
 if ($docker) { Run 'docker' { Containers $docker '.Config.Image' } }
 $podman = Find-Program 'podman.exe'

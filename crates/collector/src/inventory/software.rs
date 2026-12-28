@@ -1,9 +1,11 @@
 use std::collections::{HashMap, HashSet};
 
-use mako_model::{Package, Source};
+use mako_model::{Package, Part, Source};
 
 use super::{Frame, System};
 
+/// The places of Homebrew, on Apple chips and on Intel.
+const BREW: [&str; 2] = ["brew/opt/homebrew", "brew/usr/local"];
 /// What the kinds of snap that only carry others say in their notes.
 const SNAP_BASES: [&str; 6] = ["base", "core", "gadget", "kernel", "os", "snapd"];
 /// The snaps that hold the libraries of a desktop. Nothing in the list of snaps tells them from others.
@@ -23,7 +25,8 @@ pub fn parse(frame: &Frame) -> Vec<Source<Package>> {
         source(frame, "snap", "Snap", snap),
       ]
     }
-    System::Darwin | System::Windows => Vec::new(),
+    System::Darwin => mac(frame),
+    System::Windows => vec![source(frame, "programs", "Windows", programs)],
   }
 }
 
@@ -91,6 +94,58 @@ fn flatpak(lines: &[&str]) -> Vec<Package> {
     .collect()
 }
 
+fn homebrew(lines: &[&str], apps: &[Package]) -> Vec<Package> {
+  lines
+    .iter()
+    .filter_map(|line| {
+      let mut fields = line.split('\t');
+      let (kind, name, version, detail) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
+      let app = apps.iter().find(|app| kind == "cask" && app.name() == detail);
+      let own = || Package::new(name, Some(version.to_owned()), Some(kind == "cask" || detail == "yes"));
+      Some(app.cloned().unwrap_or_else(own))
+    })
+    .collect()
+}
+
+/// An app that Homebrew installed counts there alone, with the version that it has now. Many update themselves, and
+/// Homebrew does not notice.
+fn mac(frame: &Frame) -> Vec<Source<Package>> {
+  let casks: Vec<&str> = BREW
+    .iter()
+    .flat_map(|section| frame.lines(section))
+    .filter_map(|line| line.strip_prefix("cask\t")?.split('\t').nth(2))
+    .collect();
+  let apps = frame.part("apps", |lines| Some(programs(lines)));
+  let (brewed, own): (Vec<Package>, Vec<Package>) = apps
+    .read()
+    .cloned()
+    .unwrap_or_default()
+    .into_iter()
+    .partition(|app| casks.contains(&app.name().as_str()));
+  let mut brew: Part<Vec<Package>> = Part::Missing;
+  // A Mac with an Apple chip can have a second Homebrew for the programs of Intel.
+  for section in BREW {
+    let packages = frame.part(section, |lines| Some(homebrew(lines, &brewed)));
+    brew = match (brew, packages) {
+      (Part::Read(mut all), Part::Read(more)) => {
+        all.extend(more);
+        Part::Read(all)
+      }
+      (failed @ Part::Failed(_), _) => failed,
+      (all, Part::Missing) => all,
+      (_, packages) => packages,
+    };
+  }
+  let apps = match apps {
+    Part::Read(_) => Part::Read(own),
+    part => part,
+  };
+  vec![
+    Source::new("Applications", tidy(apps)),
+    Source::new("Homebrew", tidy(brew)),
+  ]
+}
+
 fn native<'a>(lines: &[&'a str]) -> &'a str {
   lines
     .iter()
@@ -105,6 +160,18 @@ fn pacman(lines: &[&str]) -> Vec<Package> {
     .iter()
     .filter_map(|line| line.split_once(' '))
     .map(|(name, version)| Package::new(name, Some(version.to_owned()), Some(chosen.contains(name))))
+    .collect()
+}
+
+/// Reads a name and a version from each line. Every program that a person installs by hand is one they chose.
+fn programs(lines: &[&str]) -> Vec<Package> {
+  lines
+    .iter()
+    .filter_map(|line| {
+      let (name, version) = line.split_once('\t')?;
+      let version = Some(version.trim()).filter(|version| !version.is_empty());
+      Some(Package::new(name, version.map(str::to_owned), Some(true)))
+    })
     .collect()
 }
 
@@ -161,13 +228,19 @@ fn snap(lines: &[&str]) -> Vec<Package> {
 }
 
 fn source(frame: &Frame, section: &str, name: &str, read: fn(&[&str]) -> Vec<Package>) -> Source<Package> {
-  let part = frame.part(section, |lines| {
-    let mut packages = read(lines);
-    packages.sort();
-    packages.dedup();
-    (!packages.is_empty()).then_some(packages)
-  });
-  Source::new(name, part)
+  Source::new(name, tidy(frame.part(section, |lines| Some(read(lines)))))
+}
+
+fn tidy(packages: Part<Vec<Package>>) -> Part<Vec<Package>> {
+  match packages {
+    Part::Read(packages) if packages.is_empty() => Part::Missing,
+    Part::Read(mut packages) => {
+      packages.sort();
+      packages.dedup();
+      Part::Read(packages)
+    }
+    part => part,
+  }
 }
 
 /// Names the architecture only of a package that is not for that of the host, so that both can be there.
@@ -181,8 +254,6 @@ fn with_arch(name: &str, arch: &str, native: &str, mark: char) -> String {
 
 #[cfg(test)]
 mod tests {
-  use mako_model::Part;
-
   use super::*;
 
   mod parse {
@@ -213,6 +284,56 @@ mod tests {
         "{sources:?}"
       );
       assert!(!sources.is_empty());
+    }
+
+    #[test]
+    fn it_reads_a_mac_and_shows_an_app_of_homebrew_once() {
+      let text = "@@ on Darwin\n@@ apps\n Firefox\t146.0.1\n Keynote\t14.5\n Odd\t\n Keynote\t14.5\n 0\n\
+                  @@ brew/opt/homebrew\n formula\topenssl@3\t3.6.0\tno\n formula\topenssl@3\t3.6.0\tno\n \
+                  formula\tripgrep\t15.1.0\tyes\n cask\tfirefox\t145.0\tFirefox\n cask\tfont-hack\t3.003\t\n 0\n@@ end";
+      let sources = super::super::parse(&Frame::parse(text).unwrap());
+      let named: Vec<_> = sources
+        .iter()
+        .map(|source| (source.name().as_str(), source.items().clone()))
+        .collect();
+      assert_eq!(
+        named,
+        [
+          (
+            "Applications",
+            Part::Read(vec![
+              package("Keynote", "14.5", Some(true)),
+              Package::new("Odd", None, Some(true)),
+            ])
+          ),
+          (
+            "Homebrew",
+            Part::Read(vec![
+              package("openssl@3", "3.6.0", Some(false)),
+              package("Firefox", "146.0.1", Some(true)),
+              package("font-hack", "3.003", Some(true)),
+              package("ripgrep", "15.1.0", Some(true)),
+            ])
+          ),
+        ]
+      );
+      let bare = super::super::parse(&Frame::parse("@@ on Darwin\n@@ apps\n 0\n@@ end").unwrap());
+      assert!(bare.iter().all(|source| source.items() == &Part::Missing), "{bare:?}");
+    }
+
+    #[test]
+    fn it_reads_a_windows_host() {
+      let text = "@@ on Windows\n@@ programs\n Git\t2.52.0\n Runtime\t14.40\n Runtime\t14.44\n Tool | x\t\n 0\n@@ end";
+      let sources = super::super::parse(&Frame::parse(text).unwrap());
+      assert_eq!(
+        sources[0].items(),
+        &Part::Read(vec![
+          package("Git", "2.52.0", Some(true)),
+          package("Runtime", "14.40", Some(true)),
+          package("Runtime", "14.44", Some(true)),
+          Package::new("Tool | x", None, Some(true)),
+        ])
+      );
     }
 
     #[test]
