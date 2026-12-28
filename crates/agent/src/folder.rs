@@ -43,6 +43,16 @@ pub enum Refusal {
   Open(PathBuf),
   #[error("cannot tell who may use {}: {}", .0.display(), .1)]
   Unknown(PathBuf, std::io::Error),
+  #[error("the commands on this host cannot reach this agent: {0}")]
+  Way(std::io::Error),
+}
+
+/// Makes sure that nobody else can use this folder, as a command sees it. It repairs nothing.
+pub fn check_private(folder: &Path) -> Result<(), Refusal> {
+  if check(folder)?.is_written_by_others {
+    return Err(Refusal::Open(folder.into()));
+  }
+  check_key(folder)
 }
 
 /// Takes the folder for this agent alone. The identity has to be there already.
@@ -74,6 +84,21 @@ pub fn hold(folder: &Path) -> Result<Hold, Refusal> {
       _lock: file,
     }),
     Err(TryLockError::WouldBlock) => Err(Refusal::Busy(folder.into())),
+    Err(TryLockError::Error(_)) => Err(Refusal::NoLock(folder.into())),
+  }
+}
+
+/// Whether an agent holds this folder now.
+pub fn is_held(folder: &Path) -> Result<bool, Refusal> {
+  let path = folder.join(LOCK);
+  let file = match OpenOptions::new().read(true).write(true).open(&path) {
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+    file => file.map_err(|error| Refusal::Unknown(path, error))?,
+  };
+  // Closing the file gives the lock back at once, and an agent that starts waits longer than that.
+  match file.try_lock() {
+    Ok(()) => Ok(false),
+    Err(TryLockError::WouldBlock) => Ok(true),
     Err(TryLockError::Error(_)) => Err(Refusal::NoLock(folder.into())),
   }
 }

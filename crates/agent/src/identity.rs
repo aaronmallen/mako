@@ -35,14 +35,16 @@ impl Identity {
     let mut file = tempfile::Builder::new().make_in(folder, rights::create_file)?;
     file.write_all(&serde_json::to_vec(&identity)?)?;
     file.as_file().sync_all()?;
-    match file.persist_noclobber(folder.join(FILE)) {
-      Err(error) if error.error.kind() == ErrorKind::AlreadyExists => Self::read(folder),
-      Err(error) => {
-        // Not every file system can move a file only when there is none.
-        error.file.persist(folder.join(FILE))?;
+    let (new, path) = (file.into_temp_path(), folder.join(FILE));
+    // The library moves no file to a long path on Windows.
+    match std::fs::hard_link(&new, &path) {
+      Ok(()) => Ok(identity),
+      Err(error) if error.kind() == ErrorKind::AlreadyExists => Self::read(folder),
+      Err(_) => {
+        // Not every file system lets a file have two names.
+        std::fs::rename(new, path)?;
         Ok(identity)
       }
-      Ok(_) => Ok(identity),
     }
   }
 

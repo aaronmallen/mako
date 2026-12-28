@@ -87,6 +87,12 @@ impl<const N: usize> Bytes<N> {
   }
 }
 
+impl<const N: usize> AsRef<[u8]> for Bytes<N> {
+  fn as_ref(&self) -> &[u8] {
+    &self.0
+  }
+}
+
 impl<const N: usize> fmt::Debug for Bytes<N> {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     fmt::Display::fmt(self, formatter)
@@ -96,6 +102,12 @@ impl<const N: usize> fmt::Debug for Bytes<N> {
 impl<const N: usize> fmt::Display for Bytes<N> {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     self.0.iter().try_for_each(|byte| write!(formatter, "{byte:02x}"))
+  }
+}
+
+impl<const N: usize> From<[u8; N]> for Bytes<N> {
+  fn from(bytes: [u8; N]) -> Self {
+    Self(bytes)
   }
 }
 

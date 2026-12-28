@@ -1,5 +1,7 @@
 #[cfg_attr(not(test), expect(dead_code, reason = "no command and no message uses the list yet"))]
 mod approvals;
+#[cfg_attr(not(test), expect(dead_code, reason = "no command asks anything yet"))]
+mod control;
 mod error;
 mod folder;
 mod identity;
@@ -18,6 +20,7 @@ use std::{
 
 use approvals::Approvals;
 use clap::{Parser, Subcommand};
+use control::Control;
 use error::Error;
 use identity::Identity;
 use mako_model::UpdateOrders;
@@ -103,7 +106,18 @@ async fn run(cli: Cli) -> Result<Option<PathBuf>, Error> {
       let listener = server::bind(listen)?;
       eprintln!("mako-agent {} listens on {listen}", Updater::VERSION);
       // This agent holds the folder until this function returns, so that the version after an update can have it.
-      let approvals = Approvals::open(folder::hold(&folder));
+      // Without a way to confirm one, there is no approval to offer.
+      let (hold, control) = match folder::hold(&folder) {
+        Ok(hold) => match Control::open(&hold.folder).await {
+          Ok(control) => (Ok(hold), Some(control)),
+          Err(refusal) => (Err(refusal), None),
+        },
+        Err(refusal) => (Err(refusal), None),
+      };
+      let approvals = Approvals::open(hold);
+      if let Some(control) = control {
+        tokio::spawn(control.serve(approvals.clone()));
+      }
       if let Some(refusal) = approvals.refusal() {
         eprintln!("mako-agent: offering no approval: {refusal}");
       }

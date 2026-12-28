@@ -46,11 +46,24 @@ it offers none.
 On Windows, the system and its administrators may have access, as root has on Unix. On macOS, the agent looks at the
 mode of a file and not at an access list that somebody added with `chmod +a`.
 
+## How a command reaches the agent
+
+A command on the host talks to the agent through a port that only this computer can reach. The agent takes a free one at
+each start, and writes it to `control.json` with a new secret. Only the user of the agent can read that file, so whoever
+knows the secret is that user.
+
+Each side proves that it knows the secret, and the agent goes first. So another program that got the port of an agent
+that is gone learns nothing and cannot answer. A command looks at the lock on `agent.lock` before it looks at the port,
+since a killed agent leaves its files there.
+
+If the agent cannot open that port, it sends stats and offers no approval.
+
 ## Where things are
 
 | File             | Holds                                                      |
 | ---------------- | ---------------------------------------------------------- |
 | `approvals.rs`   | The list of approved Makos                                 |
+| `control.rs`     | The way from a command on this host to the agent           |
 | `folder.rs`      | The lock on the state folder, and who else may use it      |
 | `identity.rs`    | The certificate, and the secret that Mako 26.12.1 asks for |
 | `main.rs`        | The command line                                           |
