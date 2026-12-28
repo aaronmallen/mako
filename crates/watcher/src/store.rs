@@ -132,7 +132,10 @@ impl Store {
       if is_saved {
         log::info!("the watcher can write {NAME} again");
       } else {
-        log::error!("the watcher cannot write {NAME}, and will try again each minute");
+        log::error!(
+          "the watcher cannot write {NAME}. It goes on from memory and tries again each minute. If it stops before \
+           that works, messages can go out twice, and an alert can stay open at a service"
+        );
       }
     }
     self.failed = (!is_saved).then_some(now);

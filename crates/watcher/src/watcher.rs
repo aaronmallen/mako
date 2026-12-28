@@ -392,6 +392,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn it_goes_on_while_it_cannot_write() {
+      for is_saved_in_time in [false, true] {
+        let mut lab = Lab::new(&["nas"]);
+        lab.disk.0.lock().unwrap().is_full = true;
+        lab.lose_all(ARRIVED);
+        assert_eq!((lab.sent(), lab.watcher.can_write()), (vec!["start nas".into()], false));
+        let edit = Edit::Destination(ItemEdit::Add(webhook("http://box.lan/two")));
+        assert!(lab.watcher.edit(lab.now, edit).is_err());
+        lab.disk.0.lock().unwrap().is_full = false;
+        if is_saved_in_time {
+          lab.run(61, ARRIVED);
+          assert!(lab.watcher.can_write());
+        }
+        lab.restart();
+        lab.report(lab.hosts[0], Report::Lost(Cause::NoAnswer));
+        lab.run(300, ARRIVED);
+        // The file knows nothing of a start that it could not hold, so the alert starts once more.
+        assert_eq!(lab.sent().len(), usize::from(!is_saved_in_time));
+      }
+    }
+
+    #[test]
     fn it_writes_nothing_when_only_readings_come() {
       let mut lab = Lab::new(&["nas", "pi"]);
       lab.lose_all(ARRIVED);
