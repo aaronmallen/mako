@@ -1,3 +1,5 @@
+#[cfg_attr(not(test), expect(dead_code, reason = "no command and no message uses the list yet"))]
+mod approvals;
 mod error;
 mod folder;
 mod identity;
@@ -14,6 +16,7 @@ use std::{
   time::Duration,
 };
 
+use approvals::Approvals;
 use clap::{Parser, Subcommand};
 use error::Error;
 use identity::Identity;
@@ -100,7 +103,10 @@ async fn run(cli: Cli) -> Result<Option<PathBuf>, Error> {
       let listener = server::bind(listen)?;
       eprintln!("mako-agent {} listens on {listen}", Updater::VERSION);
       // This agent holds the folder until this function returns, so that the version after an update can have it.
-      let _hold = folder::hold(&folder).inspect_err(|reason| eprintln!("mako-agent: offering no approval: {reason}"));
+      let approvals = Approvals::open(folder::hold(&folder));
+      if let Some(refusal) = approvals.refusal() {
+        eprintln!("mako-agent: offering no approval: {refusal}");
+      }
       let samples = sampler::start(&folder)?;
       let updater = (!no_update).then(Updater::agent);
       let orders = Orders::new(match &updater {

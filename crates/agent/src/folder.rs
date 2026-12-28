@@ -3,7 +3,7 @@
 
 use std::{
   fs::{File, OpenOptions, TryLockError},
-  io::ErrorKind,
+  io::{ErrorKind, Write},
   path::{Path, PathBuf},
   time::{Duration, Instant},
 };
@@ -18,6 +18,7 @@ const STEP: Duration = Duration::from_millis(50);
 /// The right of one agent to this folder. The system takes it back when the process ends in any way.
 #[derive(Debug)]
 pub struct Hold {
+  pub folder: PathBuf,
   _lock: File,
 }
 
@@ -26,6 +27,9 @@ pub struct Hold {
 pub enum Refusal {
   #[error("another agent holds {}", .0.display())]
   Busy(PathBuf),
+  /// The list itself says who may give orders, so a part of it could be worse than nothing.
+  #[error("the list of approvals is damaged, so nobody counts as approved")]
+  Damaged,
   #[error("{} belongs to another user", .0.display())]
   Foreign(PathBuf),
   #[error(
@@ -66,11 +70,27 @@ pub fn hold(folder: &Path) -> Result<Hold, Refusal> {
   }
   match wait(PATIENCE, || file.try_lock()) {
     Ok(()) => Ok(Hold {
+      folder: folder.into(),
       _lock: file,
     }),
     Err(TryLockError::WouldBlock) => Err(Refusal::Busy(folder.into())),
     Err(TryLockError::Error(_)) => Err(Refusal::NoLock(folder.into())),
   }
+}
+
+/// Writes a file that only this user can open. It goes to a new file, which then takes the place of the old one. So a
+/// stop leaves the one or the other, and never a part.
+pub fn save(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+  let folder = path.parent().unwrap_or(Path::new("."));
+  let mut file = tempfile::Builder::new().make_in(folder, rights::create_file)?;
+  file.write_all(contents)?;
+  file.as_file().sync_all()?;
+  // The library moves no file to a long path on Windows.
+  std::fs::rename(file.into_temp_path(), path)?;
+  // Without this, a power cut could bring the old file back.
+  #[cfg(unix)]
+  let _ = File::open(folder).and_then(|folder| folder.sync_all());
+  Ok(())
 }
 
 /// What others may do with a file or a folder of this user.

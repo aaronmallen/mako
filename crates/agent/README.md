@@ -23,11 +23,12 @@ can fill the gap for the time it was closed. It also works on Windows, which Mak
 The folder decides who the agent is and which Makos it trusts, so the agent offers approval only from a safe one. The
 default is `mako-agent` in the user's folder for state, and `--state` or `MAKO_AGENT_STATE` names another.
 
-| File            | Holds                                                             |
-| --------------- | ----------------------------------------------------------------- |
-| `agent.lock`    | Nothing. The agent that runs has it locked                        |
-| `history.jsonl` | The last seven days of readings                                   |
-| `identity.json` | The certificate and its key, and the secret for Mako 26.12.1      |
+| File             | Holds                                                        |
+| ---------------- | ------------------------------------------------------------ |
+| `agent.lock`     | Nothing. The agent that runs has it locked                   |
+| `approvals.json` | The approved Makos: the ID, key, name and time of each       |
+| `history.jsonl`  | The last seven days of readings                              |
+| `identity.json`  | The certificate and its key, and the secret for Mako 26.12.1 |
 
 The agent offers approval only when all of this is true. In every other case it sends stats, and its log says once why
 it offers none.
@@ -39,6 +40,9 @@ it offers none.
 - **Nobody else can read `identity.json`.** The agent does not repair this, since somebody may know the key by then. To
   start with a new one, stop the agent, delete the file and start the agent again.
 
+- **`approvals.json` is sound.** With a wrong or repeated ID or key, or when others can write to it, nobody counts as
+  approved, and the agent leaves the file as it is.
+
 On Windows, the system and its administrators may have access, as root has on Unix. On macOS, the agent looks at the
 mode of a file and not at an access list that somebody added with `chmod +a`.
 
@@ -46,6 +50,7 @@ mode of a file and not at an access list that somebody added with `chmod +a`.
 
 | File             | Holds                                                      |
 | ---------------- | ---------------------------------------------------------- |
+| `approvals.rs`   | The list of approved Makos                                 |
 | `folder.rs`      | The lock on the state folder, and who else may use it      |
 | `identity.rs`    | The certificate, and the secret that Mako 26.12.1 asks for |
 | `main.rs`        | The command line                                           |
