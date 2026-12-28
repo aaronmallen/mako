@@ -159,7 +159,7 @@ fn it_says_when_another_mako_was_first() {
 
 #[test]
 fn it_says_how_the_calls_go() {
-  let mut stage = Stage::new(hosts());
+  let mut stage = Stage::with_size(1360.0, 2600.0, hosts());
   stage.open(Screen::Alerts);
   let mut new = watching();
   new.pings = Pings::default();

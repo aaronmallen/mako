@@ -1,7 +1,7 @@
 //! The words for a kind of trouble, a value and a limit. The open alerts and the rules share them.
 
 use mako_config::Temperature;
-use mako_model::{DownReason, RuleMetric, Sensor, Trouble};
+use mako_model::{Condition, DownReason, RuleMetric, Sensor, ShownService, ShownSource, Trouble};
 
 /// What is wrong, as one or two sentences that do not name the host, except for a host that is down.
 pub fn trouble(host: &str, trouble: &Trouble, unit: Temperature) -> String {
@@ -83,6 +83,116 @@ pub fn amount(metric: RuleMetric, value: f64) -> String {
   }
 }
 
+/// What a rule alerts on.
+pub fn condition(condition: Condition, unit: Temperature) -> String {
+  match condition {
+    Condition::AppTrouble => "A TrueNAS app crashed or needs action".into(),
+    Condition::Disk {
+      limit,
+    } => format!("A disk or pool over {} full", percent(limit)),
+    Condition::HostDown {
+      minutes,
+    } => format!("Host down for {}", self::minutes(minutes)),
+    Condition::Metric {
+      limit,
+      metric,
+      minutes,
+    } => format!(
+      "{} over {} for {}",
+      self::metric(metric),
+      amount(metric, limit),
+      self::minutes(minutes)
+    ),
+    Condition::Temperature {
+      limit,
+      minutes,
+      sensor,
+    } => {
+      let name = match sensor {
+        Sensor::Cpu => "CPU",
+        Sensor::Gpu => "GPU",
+      };
+      format!(
+        "{name} temperature over {} for {}",
+        temperature(limit, unit),
+        self::minutes(minutes)
+      )
+    }
+    Condition::Update => "An update is available for an agent or a TrueNAS app".into(),
+  }
+}
+
+/// Why a host cannot report what a condition needs.
+pub const fn cannot_report(source: &ShownSource, condition: Condition) -> &'static str {
+  match (condition, source) {
+    (
+      Condition::Metric {
+        metric: RuleMetric::Gpu,
+        ..
+      }
+      | Condition::Temperature {
+        sensor: Sensor::Gpu, ..
+      },
+      ShownSource::TrueNas {
+        ..
+      },
+    ) => "TrueNAS gives no GPU readings",
+    (
+      Condition::Metric {
+        metric: RuleMetric::Gpu,
+        ..
+      },
+      _,
+    ) => "no GPU that the watcher can read",
+    (
+      Condition::Metric {
+        metric: RuleMetric::Load,
+        ..
+      },
+      _,
+    ) => "no load, as on Windows",
+    (
+      Condition::Temperature {
+        ..
+      },
+      _,
+    ) => "no sensor that the watcher can read",
+    (Condition::AppTrouble, _) => "not a TrueNAS host",
+    (Condition::Update, ShownSource::Ssh) => "Mako sees no updates over SSH",
+    (Condition::Update, _) => "its updates are turned off",
+    (
+      Condition::Disk {
+        ..
+      }
+      | Condition::HostDown {
+        ..
+      }
+      | Condition::Metric {
+        ..
+      },
+      _,
+    ) => "the watcher does not get this from it",
+  }
+}
+
+/// Names in a sentence. Of many, only the first ones show.
+pub fn listed(names: &[&str]) -> String {
+  match names {
+    [] => String::new(),
+    [name] => (*name).to_owned(),
+    [first @ .., last] if first.len() < 4 => format!("{} and {last}", first.join(", ")),
+    names => format!("{} and {} more", names[..3].join(", "), names.len() - 3),
+  }
+}
+
+pub fn minutes(count: u32) -> String {
+  if count == 1 {
+    "1 minute".into()
+  } else {
+    format!("{} minutes", crate::format::thousands(count as usize))
+  }
+}
+
 pub const fn kind(trouble: &Trouble) -> &'static str {
   match trouble {
     Trouble::AgentUpdate {
@@ -130,6 +240,24 @@ pub fn percent(value: f64) -> String {
   format!("{}%", decimal(value))
 }
 
+/// The kind of a destination.
+pub const fn service(service: &ShownService) -> &'static str {
+  match service {
+    ShownService::Discord {
+      ..
+    } => "Discord",
+    ShownService::PagerDuty {
+      ..
+    } => "PagerDuty",
+    ShownService::Sentry {
+      ..
+    } => "Sentry",
+    ShownService::Webhook {
+      ..
+    } => "Webhook",
+  }
+}
+
 /// A temperature in the unit from Options, as a whole number.
 pub fn temperature(celsius: f64, unit: Temperature) -> String {
   with_unit(unit.from_celsius(celsius).round(), unit)
@@ -170,6 +298,65 @@ fn with_unit(value: f64, unit: Temperature) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  mod condition {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_has_words_for_each_kind() {
+      let metric = |metric, limit, minutes| Condition::Metric {
+        limit,
+        metric,
+        minutes,
+      };
+      for (condition, words) in [
+        (Condition::AppTrouble, "A TrueNAS app crashed or needs action"),
+        (
+          Condition::Disk {
+            limit: 90.0,
+          },
+          "A disk or pool over 90% full",
+        ),
+        (
+          Condition::HostDown {
+            minutes: 1440,
+          },
+          "Host down for 1,440 minutes",
+        ),
+        (metric(RuleMetric::Cpu, 90.0, 5), "CPU over 90% for 5 minutes"),
+        (metric(RuleMetric::Load, 8.5, 1), "Load over 8.5 for 1 minute"),
+        (
+          metric(RuleMetric::Upload, 40.0, 30),
+          "Upload over 40 Mbit/s for 30 minutes",
+        ),
+        (
+          Condition::Update,
+          "An update is available for an agent or a TrueNAS app",
+        ),
+      ] {
+        assert_eq!(super::super::condition(condition, Temperature::Celsius), words);
+      }
+    }
+  }
+
+  mod listed {
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn it_cuts_a_long_list() {
+      let names = ["a", "b", "c", "d", "e"];
+      for (count, words) in [
+        (1, "a"),
+        (2, "a and b"),
+        (4, "a, b, c and d"),
+        (5, "a, b, c and 2 more"),
+      ] {
+        assert_eq!(super::super::listed(&names[..count]), words);
+      }
+    }
+  }
 
   mod trouble {
     use pretty_assertions::assert_eq;

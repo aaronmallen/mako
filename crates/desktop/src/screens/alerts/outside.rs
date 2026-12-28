@@ -8,9 +8,7 @@ use gpui_kit::{
   component::input::InputEvent, div, prelude::FluentBuilder, px, relative,
 };
 use mako_config::Clock;
-use mako_model::{
-  CallFailure, CheckError, Edit, Field, ItemEdit, ItemId, Origin, Outside, Problem, ShownItem, Watching,
-};
+use mako_model::{CallFailure, CheckError, Edit, Field, ItemEdit, Origin, Outside, Problem, ShownItem, Watching};
 use mako_monitor::{Shown, WatcherState};
 
 use super::form::{Base, Fields, Form, Part, Removal};
@@ -300,17 +298,20 @@ impl Mako {
     let base = self.outside_base();
     let part = &self.alerts.outside;
     let removal = Removal {
-      edit: |id: ItemId, version| {
+      edit: Box::new(|id, version, rules| {
         Edit::Outside(ItemEdit::Remove {
           id,
-          rules: Vec::new(),
+          rules,
           version,
         })
-      },
+      }),
       item: "the outside address".into(),
-      question: "Remove the outside address? The watcher stops calling it, and the service behind it will raise its \
-                 alarm unless you pause it there."
-        .into(),
+      question: Box::new(|_| {
+        "Remove the outside address? The watcher stops calling it, and the service behind it will raise its alarm \
+         unless you pause it there."
+          .into()
+      }),
+      rules: Vec::new(),
     };
     let form = Form::new(Part::Outside, base, removal, &part.remove, cx).removing(&part.main);
     self.open_alert_form(form, window, cx);

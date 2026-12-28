@@ -5,11 +5,13 @@ mod hosts;
 mod open;
 mod outside;
 mod panel;
+mod rows;
+mod rules;
 mod words;
 
 use gpui_kit::{
-  App, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Role,
-  StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px,
+  App, Context, ElementId, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Rgba, Role,
+  SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px,
 };
 use mako_monitor::{Monitor, Watcher};
 
@@ -17,6 +19,7 @@ use self::{
   form::{Form, Part},
   open::OpenAlerts,
   outside::OutsidePart,
+  rules::RulesPart,
 };
 use crate::{app::Mako, widget::heading};
 
@@ -27,6 +30,7 @@ pub struct AlertsScreen {
   heard: Watcher,
   open: OpenAlerts,
   outside: OutsidePart,
+  rules: RulesPart,
   /// The part that was saved a moment ago, and when.
   saved: Option<(Part, i64)>,
   /// Everything on the page that comes from the setup.
@@ -44,6 +48,7 @@ impl AlertsScreen {
       heard: watcher.clone(),
       open: OpenAlerts::new(window, cx),
       outside: OutsidePart::new(cx),
+      rules: RulesPart::new(cx),
       saved: None,
       setup: cx.focus_handle(),
       title: cx.focus_handle(),
@@ -83,6 +88,9 @@ impl AlertsScreen {
     self
       .open
       .follow(self.watcher.shown().as_ref(), watcher.shown().as_ref(), now, cx);
+    self
+      .rules
+      .follow(self.watcher.shown().as_ref(), watcher.shown().as_ref(), cx);
     if let Some(form) = &mut self.form {
       form.follow(watcher.state());
     }
@@ -127,7 +135,25 @@ impl Mako {
         .track_focus(&alerts.setup)
         .child(self.open_alerts(shown, window, cx))
         .child(self.hosts_part(shown, cx))
+        .child(self.rules_part(shown, window, cx))
         .child(self.outside_part(shown, window, cx)),
     )
   }
+}
+
+/// A line of text that a screen reader finds.
+fn said<I: Into<ElementId>, T: Into<SharedString>>(
+  id: I,
+  text: T,
+  color: Rgba,
+  role: Role,
+) -> impl IntoElement + use<I, T> {
+  let (id, text): (ElementId, SharedString) = (id.into(), text.into());
+  div()
+    .id(id)
+    .aria_label(text.clone())
+    .role(role)
+    .text_color(color)
+    .child(text)
+    .test_support()
 }

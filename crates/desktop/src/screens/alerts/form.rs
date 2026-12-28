@@ -7,7 +7,7 @@ use gpui_kit::{
   StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, base::A11yDisabledExt, canvas, div, point,
   prelude::FluentBuilder, px, relative,
 };
-use mako_model::{CheckError, Edit, EditRefusal, Instruction, ItemId, ShownItem};
+use mako_model::{CheckError, Edit, EditRefusal, Instruction, Item, ItemId, Rule, ShownItem};
 use mako_monitor::{AskNow, ChangeNews, WatcherState};
 
 use crate::{app::Mako, leave::Way, screens::Screen, widget::button};
@@ -45,14 +45,24 @@ pub trait Fields {
 
   /// Where the focus goes first: a field that is wrong, or else the first one.
   fn start(&self, cx: &App) -> FocusHandle;
+
+  /// Asks again with these rules, since more of them name the item than the user saw.
+  fn use_rules(&mut self, _: Vec<Item<Rule>>) {}
 }
+
+type MakeEdit = Box<dyn Fn(ItemId, u64, Vec<ItemId>) -> Edit>;
+type MakeQuestion = Box<dyn Fn(&[Item<Rule>]) -> String>;
 
 /// The question before an item goes.
 pub struct Removal {
-  pub edit: fn(ItemId, u64) -> Edit,
+  /// Makes the change, with the rules that the user saw.
+  pub edit: MakeEdit,
   /// What goes, as it stands in a sentence.
   pub item: String,
-  pub question: String,
+  /// Asks, and says what the change does to these rules.
+  pub question: MakeQuestion,
+  /// The rules that name it.
+  pub rules: Vec<Item<Rule>>,
 }
 
 impl Fields for Removal {
@@ -61,7 +71,8 @@ impl Fields for Removal {
   }
 
   fn edit(&mut self, base: Base, _: &mut App) -> Option<Edit> {
-    base.map(|(id, version)| (self.edit)(id, version))
+    let rules = self.rules.iter().map(Item::id).collect();
+    base.map(|(id, version)| (self.edit)(id, version, rules))
   }
 
   fn forget_secret(&mut self, _: &mut App) -> bool {
@@ -77,12 +88,13 @@ impl Fields for Removal {
   }
 
   fn render(&self, mako: &Mako, _: &mut Window, _: &mut Context<Mako>) -> AnyElement {
+    let question = (self.question)(&self.rules);
     div()
       .id("removal-question")
-      .aria_label(self.question.clone())
+      .aria_label(question.clone())
       .role(Role::Label)
       .text_color(mako.palette.warn)
-      .child(self.question.clone())
+      .child(question)
       .test_support()
       .into_any_element()
   }
@@ -94,12 +106,17 @@ impl Fields for Removal {
   fn start(&self, cx: &App) -> FocusHandle {
     cx.focus_handle()
   }
+
+  fn use_rules(&mut self, rules: Vec<Item<Rule>>) {
+    self.rules = rules;
+  }
 }
 
 /// The part of the page that a form belongs to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Part {
   Outside,
+  Rules,
 }
 
 /// The form that is open on the page.
@@ -198,6 +215,11 @@ impl Form {
     self.fields_focus.contains_focused(window, cx)
   }
 
+  /// The item that it changes. A new one has none.
+  pub fn item(&self) -> Option<ItemId> {
+    self.base.map(|(id, _)| id)
+  }
+
   /// Whether it shows fields to type in, and not the question of a removal.
   pub const fn is_edit(&self) -> bool {
     !self.is_removal
@@ -248,7 +270,7 @@ enum Notice {
   Refused(String),
   Removed,
   /// More rules name the item than the user saw.
-  StillUsed(Vec<String>),
+  StillUsed,
 }
 
 /// What a button in the box does.
@@ -361,7 +383,8 @@ impl Mako {
           Notice::Refused(format!("the saved {field} would go to a new place, so type it again"))
         }
         EditRefusal::StillUsed(rules) => {
-          Notice::StillUsed(rules.iter().map(|rule| rule.value().name().clone()).collect())
+          form.fields.use_rules(rules);
+          Notice::StillUsed
         }
       },
       ChangeNews::Saved(_) => return self.finish_form(window, cx),
@@ -746,8 +769,8 @@ impl Mako {
     }
   }
 
-  /// Lies over the box and scrolls the page to it once, since the box can come up where the user does not look.
-  fn scroll_into_view(&self, hides: &Rc<Cell<bool>>) -> impl IntoElement + use<> {
+  /// Lies over a part of the page and scrolls to it once, since it can come up where the user does not look.
+  pub(super) fn scroll_into_view(&self, hides: &Rc<Cell<bool>>) -> impl IntoElement + use<> {
     let (hides, scroll) = (hides.clone(), self.scroll.clone());
     canvas(
       move |bounds, window, cx| {
@@ -889,13 +912,10 @@ impl Notice {
           ("Leave it removed", Press::Close),
         ],
       ),
-      Self::StillUsed(rules) => words(
+      Self::StillUsed => words(
         &format!("More rules use {item} now"),
-        &[&format!(
-          "Nothing was removed. These rules use it: {}. Close this and look at them first.",
-          rules.join(", ")
-        )],
-        &[("Close", Press::Close)],
+        &["Nothing was removed. The question above names the rules of now."],
+        &[(mine, Press::Save), ("Keep it", Press::Close)],
       ),
     }
   }

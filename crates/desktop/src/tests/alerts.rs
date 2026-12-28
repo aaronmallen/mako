@@ -219,7 +219,7 @@ mod open_alerts {
 
   #[test]
   fn it_shows_20_at_a_time_and_narrows() {
-    let mut stage = Stage::new(hosts());
+    let mut stage = Stage::with_size(1360.0, 7000.0, hosts());
     stage.open(Screen::Alerts);
     let many = |count: u16| -> Vec<_> {
       let alerts = (0..count).map(|number| {
@@ -237,15 +237,6 @@ mod open_alerts {
     assert!(shows(&mut stage, 19) && !shows(&mut stage, 20));
     assert_eq!(stage.label("more-open-alerts").as_deref(), Some("Show 20 more of 60"));
     for _ in 0..2 {
-      let mako = stage.mako.clone();
-      let window = stage.window;
-      stage
-        .cx
-        .update_window(window, |_, _, cx| {
-          mako.update(cx, |mako, _| mako.scroll.scroll_to_bottom())
-        })
-        .unwrap();
-      stage.draw();
       stage.click("more-open-alerts");
     }
     assert!(shows(&mut stage, 59));

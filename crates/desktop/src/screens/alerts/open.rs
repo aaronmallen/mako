@@ -1,8 +1,10 @@
 //! The panel that lists which alerts are open now.
 
 use std::{
+  cell::Cell,
   cmp::Reverse,
   collections::{HashMap, HashSet},
+  rc::Rc,
 };
 
 use gpui_kit::{
@@ -14,7 +16,7 @@ use gpui_kit::{
   px, relative,
 };
 use mako_config::Settings;
-use mako_model::{Alert, AlertId, Trouble, Watching};
+use mako_model::{Alert, AlertId, ItemId, Trouble, Watching};
 use mako_monitor::Shown;
 
 use super::words;
@@ -45,6 +47,8 @@ pub struct OpenAlerts {
   filter: Entity<InputState>,
   /// The new alerts, and when Mako saw them first.
   new: HashMap<AlertId, i64>,
+  /// The alert that the page scrolls to, until it did.
+  reveal: Option<(AlertId, Rc<Cell<bool>>)>,
   rows: HashMap<AlertId, FocusHandle>,
   shown: usize,
   title: FocusHandle,
@@ -59,6 +63,7 @@ impl OpenAlerts {
       expanded: HashSet::new(),
       filter,
       new: HashMap::new(),
+      reveal: None,
       rows: HashMap::new(),
       shown: PAGE,
       title: cx.focus_handle(),
@@ -173,7 +178,7 @@ impl Mako {
     let settings = self.monitor.settings();
     let rows: Vec<_> = page
       .iter()
-      .map(|(alert, ended)| self.alert_row(alert, *ended, &settings, cx))
+      .map(|(alert, ended)| self.alert_row(alert, *ended, &settings, watching, cx))
       .collect();
     let count = div()
       .id("open-alerts-count")
@@ -261,11 +266,40 @@ impl Mako {
       .children(more)
   }
 
+  /// Goes from a rule to the newest of its open alerts.
+  pub(super) fn go_to_alerts(&mut self, rule: ItemId, window: &mut Window, cx: &mut Context<Self>) {
+    let Some(shown) = self.alerts.watcher.shown() else {
+      return;
+    };
+    let watching = shown.watching.clone();
+    let open = &mut self.alerts.open;
+    let list = open.list(&watching);
+    let is_of = |(alert, ended): &(&Alert, Option<i64>)| alert.rule == rule && ended.is_none();
+    let Some(at) = list.iter().position(is_of) else {
+      return;
+    };
+    let id = list[at].0.id;
+    // Among many alerts, those of the rule would be hard to find.
+    let query = if list.len() > PAGE {
+      list[at].0.rule_name.clone()
+    } else {
+      String::new()
+    };
+    open.shown = open.shown.max(at + 1);
+    open.filter.update(cx, |filter, cx| filter.set_value(query, window, cx));
+    if let Some(row) = open.rows.get(&id) {
+      window.focus(row, cx);
+    }
+    open.reveal = Some((id, Rc::new(Cell::new(true))));
+    cx.notify();
+  }
+
   fn alert_row(
     &self,
     alert: &Alert,
     ended: Option<i64>,
     settings: &Settings,
+    watching: &Watching,
     cx: &Context<Self>,
   ) -> impl IntoElement + use<> {
     let (palette, open) = (&self.palette, &self.alerts.open);
@@ -337,12 +371,23 @@ impl Mako {
       }
       None => div().child("No longer a host of this Mako").into_any_element(),
     };
+    let has_rule = watching.setup.rules.iter().any(|rule| rule.id() == alert.rule);
+    let rule = if has_rule {
+      let rule = alert.rule;
+      text_link(name("alert-rule"), format!("Rule: {}", alert.rule_name), palette)
+        .on_click(cx.listener(move |this, _, window, cx| this.go_to_rule(rule, window, cx)))
+        .test_support()
+        .into_any_element()
+    } else {
+      div().child(format!("Rule: {}", alert.rule_name)).into_any_element()
+    };
     let tag_colors = if ended.is_some() {
       (palette.muted, palette.muted)
     } else {
       (palette.accent, palette.accent_ink)
     };
     let strong = palette.strong;
+    let reveal = open.reveal.as_ref().filter(|(at, _)| *at == id);
     div()
       .id(name("alert"))
       .aria_label(spoken)
@@ -356,8 +401,10 @@ impl Mako {
       .min_w(px(0.0))
       .px(px(20.0))
       .py(px(10.0))
+      .relative()
       .role(Role::ListItem)
       .tab_index(0)
+      .children(reveal.map(|(_, hides)| self.scroll_into_view(hides)))
       .child(
         div()
           .border_2()
@@ -391,7 +438,7 @@ impl Mako {
               .text_size(px(18.0))
               .child(since)
               .child(host)
-              .child(format!("Rule: {}", alert.rule_name))
+              .child(rule)
               .children(tag.map(|tag| {
                 div()
                   .border_1()

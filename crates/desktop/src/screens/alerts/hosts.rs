@@ -182,24 +182,15 @@ impl Mako {
     ]
     .concat();
     let said = format!("{}. {}", said.join(", "), state.text);
-    let tags = tags.into_iter().map(|tag| {
-      div()
-        .border_1()
-        .border_color(palette.grid)
-        .border_dashed()
-        .px(px(6.0))
-        .text_color(palette.muted)
-        .text_size(px(17.0))
-        .child(tag)
-    });
+    let tags = tags.into_iter().map(|text| tag(text, palette));
     let number = String::from(id);
-    let name = host.name().clone();
+    let page = host.name().clone();
     let open = button(
       SharedString::from(format!("host-page-{number}")),
-      format!("Open the page of {name}"),
+      format!("Open the page of {page}"),
       palette,
     )
-    .on_click(cx.listener(move |this, _, window, cx| this.go(Screen::Host(name.clone()), window, cx)))
+    .on_click(cx.listener(move |this, _, window, cx| this.go(Screen::Host(page.clone()), window, cx)))
     .child("Open its page")
     .test_support();
     let command = state.command.clone().map(|command| {
@@ -226,7 +217,7 @@ impl Mako {
           .gap_y(px(4.0))
           .items_center()
           .min_w(px(0.0))
-          .child(name_of(host.name(), palette))
+          .child(name(host.name(), palette))
           .child(badge(host.source().to_string(), palette.source(host.source())))
           .child(
             div()
@@ -267,8 +258,19 @@ fn is_covered(watching: &Watching, id: ItemId) -> bool {
   watching.covered().any(|host| host.id() == id)
 }
 
-fn name_of(name: &str, palette: &Palette) -> Div {
+pub(super) fn name(name: &str, palette: &Palette) -> Div {
   div().min_w(px(0.0)).text_color(palette.strong).child(name.to_owned())
+}
+
+pub(super) fn tag(text: String, palette: &Palette) -> Div {
+  div()
+    .border_1()
+    .border_color(palette.grid)
+    .border_dashed()
+    .px(px(6.0))
+    .text_color(palette.muted)
+    .text_size(px(17.0))
+    .child(text)
 }
 
 /// A host of this Mako that the watcher does not watch, and why.
@@ -288,14 +290,14 @@ fn own_row(index: usize, host: &Host, why: &str, palette: &Palette) -> impl Into
         .gap_y(px(4.0))
         .items_center()
         .min_w(px(0.0))
-        .child(name_of(host.name(), palette))
+        .child(name(host.name(), palette))
         .child(badge(host.source().to_string(), palette.source(host.source())))
         .child(div().min_w(px(0.0)).text_color(palette.muted).child(address.to_owned())),
     )
     .child(div().text_color(palette.muted).child(why.to_owned()))
 }
 
-fn row<I: Into<ElementId>>(
+pub(super) fn row<I: Into<ElementId>>(
   id: I,
   said: String,
   palette: &Palette,
