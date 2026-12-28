@@ -284,7 +284,7 @@ mod tests {
       #[cfg(unix)]
       #[tokio::test]
       async fn it_reads_an_agent_a_truenas_host_and_one_over_ssh_beside_one_that_hangs() {
-        use mako_model::{Contact, Reported, Secret, Setup};
+        use mako_model::{Condition, Contact, Reported, Rule, RuleHosts, Secret, Setup};
         use mako_sources::{ssh_stand_in::StandIn as Ssh, stand_in};
 
         use crate::{Alerts, Now};
@@ -297,6 +297,9 @@ mod tests {
         let ssh = Ssh::new(folder.path());
         // It takes connections and never says a word.
         let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let condition = Condition::HostDown {
+          minutes: 5,
+        };
         let source = |nas: &stand_in::StandIn| HostSource::TrueNas {
           certificate: nas.script().certificate.as_ref().unwrap().fingerprint(),
           key: Some(Secret::new(stand_in::KEY)),
@@ -314,6 +317,10 @@ mod tests {
             item(4, WatchedHost::new("pi", "sam@pi.lan", HostSource::Ssh)),
             item(5, WatchedHost::new("older", &older.address, source(&older))),
           ],
+          rules: vec![Item::new(
+            id(9),
+            Rule::new("All", condition, RuleHosts::Every, Vec::new(), None),
+          )],
           ..Setup::default()
         };
         hosts.set(&setup.hosts);

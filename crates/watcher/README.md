@@ -22,7 +22,7 @@ caller, and keeps no settings of its own.
 - **`edit`** changes one part of the setup, or says why not: a wrong field, or another Mako that was first. A saved
   secret stays, but never goes to a new place. The hosts are no part of that: **`with_hosts`** puts those of Mako in
   the place of the old ones, and takes a host that is gone out of each rule.
-- **`Hosts`** reads each host of the setup in a task of its own, and gives a `Report` for each thing that an alert
+- **`Hosts`** reads each host that a rule covers in a task of its own, and gives a `Report` for each thing that an alert
   needs. A host that stops starts again after a while. One that needs a key waits until Mako gives it.
 - **`message`** holds the facts that a destination may get about an alert, each text cleaned and cut. An **`Outcome`**
   says what came of sending them, without a word from the service.

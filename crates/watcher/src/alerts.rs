@@ -46,9 +46,15 @@ impl Alerts {
     alerts
   }
 
+  /// The hosts that a rule covers. The watcher reads only those, so with no rule it calls nobody.
+  pub fn covered(&self) -> Vec<Item<WatchedHost>> {
+    let hosts = self.setup.hosts.iter().filter(|host| self.is_covered(host.id()));
+    hosts.cloned().collect()
+  }
+
   /// How each host of the setup is, and what it reports.
   pub fn health(&self, now: Now) -> impl Iterator<Item = (ItemId, HostHealth)> {
-    let hosts = self.setup.hosts.iter();
+    let hosts = self.setup.hosts.iter().filter(|host| self.is_covered(host.id()));
     hosts.filter_map(move |host| Some((host.id(), self.hosts.get(&host.id())?.health(now))))
   }
 
@@ -156,6 +162,10 @@ impl Alerts {
   pub fn step(&mut self, now: Now) -> Vec<Change> {
     self.keep_time(now);
     self.look(now, None, None)
+  }
+
+  fn is_covered(&self, host: ItemId) -> bool {
+    self.setup.rules.iter().any(|rule| covers(rule.value(), host))
   }
 
   /// Starts all counting at zero after a gap on either clock. The computer of the watcher slept, or somebody set its
@@ -779,6 +789,18 @@ mod tests {
       lab.alerts.health(lab.now).next().unwrap().1
     }
 
+    /// Watches one agent that a rule covers.
+    fn lab() -> Lab {
+      let mut lab = Lab::new();
+      lab.add_rule(
+        9,
+        Condition::HostDown {
+          minutes: 60,
+        },
+      );
+      lab
+    }
+
     fn told(lab: &Lab) -> (Contact, Option<i64>) {
       let health = health(lab);
       (health.contact, health.lost_since)
@@ -786,7 +808,7 @@ mod tests {
 
     #[test]
     fn it_gives_a_restart_two_minutes() {
-      let mut lab = Lab::new();
+      let mut lab = lab();
       lab.read(Snapshot::default());
       let read = lab.now.wall;
       lab.report(Report::Installing(true));
@@ -805,8 +827,23 @@ mod tests {
     }
 
     #[test]
-    fn it_waits_for_the_first_contact_also_after_a_change() {
+    fn it_says_nothing_of_a_host_that_no_rule_covers() {
       let mut lab = Lab::new();
+      assert_eq!(lab.alerts.health(lab.now).count(), 0);
+      assert!(lab.alerts.covered().is_empty());
+      lab.add_rule(
+        9,
+        Condition::HostDown {
+          minutes: 60,
+        },
+      );
+      assert_eq!(lab.alerts.health(lab.now).count(), 1);
+      assert_eq!(lab.alerts.covered(), lab.setup.hosts);
+    }
+
+    #[test]
+    fn it_waits_for_the_first_contact_also_after_a_change() {
+      let mut lab = lab();
       assert_eq!(health(&lab), HostHealth::default());
       lab.lose(Cause::KeyRefused);
       assert_eq!(told(&lab), (Contact::KeyRefused, Some(lab.now.wall)));

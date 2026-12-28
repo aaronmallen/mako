@@ -212,7 +212,7 @@ async fn work(
 ) {
   let caller = Arc::new(Caller::new());
   let mut hosts = Hosts::default();
-  hosts.set(&watcher.setup().hosts);
+  hosts.set(&watcher.alerts().covered());
   let (set_address, address) = watch::channel(outside_address(watcher.setup()));
   let (stepped, has_stepped) = watch::channel(Instant::now());
   let (pings, has_called) = watch::channel(Pings::default());
@@ -254,7 +254,7 @@ async fn work(
           let result = may_ask().then(|| watcher.change(clock.now(), change, instruction));
           // The Mako may be gone.
           let _ = answer.send(result);
-          hosts.set(&watcher.setup().hosts);
+          hosts.set(&watcher.alerts().covered());
           set_address.send_replace(outside_address(watcher.setup()));
           set_needs_newest.send_replace(watcher.alerts().needs_newest());
           true
@@ -265,7 +265,7 @@ async fn work(
         }
         Some(Order::Hosts(new)) => {
           watcher.set_hosts(clock.now(), &new);
-          hosts.set(&watcher.setup().hosts);
+          hosts.set(&watcher.alerts().covered());
           set_needs_newest.send_replace(watcher.alerts().needs_newest());
           true
         }
