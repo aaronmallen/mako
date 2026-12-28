@@ -1,4 +1,4 @@
-use mako_model::{CheckError, EditRefusal, Field, Item, Problem};
+use mako_model::{CheckError, Destination, EditRefusal, Field, Header, Item, Problem, Secret, Service};
 use pretty_assertions::assert_eq;
 
 use super::{
@@ -150,4 +150,141 @@ fn it_says_why_add_is_off_with_twenty() {
   });
   lab.stage.click("destinations-add");
   assert!(!lab.stage.shows("alert-form"));
+}
+
+impl Lab {
+  fn fill_header(&mut self, name: &str, value: &str) {
+    self.stage.click("destination-form-header-name");
+    if name.is_empty() {
+      self.stage.press(&["ctrl-a", "backspace"]);
+    } else {
+      self.paste(name);
+    }
+    self.stage.click("destination-form-header-value");
+    if value.is_empty() {
+      self.stage.press(&["ctrl-a", "backspace"]);
+    } else {
+      self.paste(value);
+    }
+  }
+}
+
+#[test]
+fn it_adds_a_webhook_with_a_secret_header() {
+  let mut lab = Lab::new(1360.0);
+  lab.stage.click("destinations-add");
+  lab.fill_destination_name("Hook");
+  lab.fill_secret(&format!("{ADDRESS}{MARK}"));
+  lab.stage.click("destination-form-kind-Webhook");
+  assert_eq!(
+    lab.stage.label("destination-form-kind-note").as_deref(),
+    Some("What you typed for Discord is dropped. The name stays.")
+  );
+  for (typed, words) in [
+    ("ftp://a.example", "The address must start with http:// or https://."),
+    ("https://a.example/a b", "An address cannot hold a space."),
+  ] {
+    lab.fill_secret(typed);
+    lab.stage.click("alert-form-save");
+    assert_eq!(lab.field_error("secret").as_deref(), Some(words), "{typed}");
+  }
+  lab.fill_secret(&format!("http://ann:{MARK}@192.0.2.20:8123/hook"));
+  let plain = lab.stage.label("destination-form-plain").unwrap();
+  assert!(
+    plain.ends_with("all that Mako sends there. Mako does not stop you."),
+    "{plain}"
+  );
+  for (name, value, field, words) in [
+    ("", MARK, "header-name", "A header value needs a header name."),
+    ("X-Token", "", "header-value", "The header needs a value."),
+    (
+      "a b",
+      MARK,
+      "header-name",
+      "A header name holds only letters, digits and these signs: ! # $ % & ' * + - . ^ _ ` | ~",
+    ),
+    (
+      "Host",
+      MARK,
+      "header-name",
+      "Mako sets “Host” itself, so it cannot be the secret header. The same holds for Host, Content-Length, \
+       Content-Type, Transfer-Encoding, Connection and User-Agent.",
+    ),
+    (
+      "X-Token",
+      "é",
+      "header-value",
+      "A header value holds only letters, digits, signs and spaces of plain ASCII.",
+    ),
+  ] {
+    lab.fill_header(name, value);
+    lab.stage.click("alert-form-save");
+    assert_eq!(lab.field_error(field).as_deref(), Some(words), "{name}");
+  }
+  assert_eq!(lab.sent(), 0);
+  lab.fill_header("Authorization", &format!("Bearer {MARK}"));
+  let plain = lab.stage.label("destination-form-plain").unwrap();
+  assert!(plain.contains("the secret header included"), "{plain}");
+  assert!(lab.stage.shows("destination-form-authorization"));
+  assert!(lab.stage.shows("destination-form-readme"));
+  lab.stage.save("destination-form-webhook");
+  lab.say(saved_as(id(12), Some(1)));
+  lab.stage.click("alert-form-save");
+  let watcher = &lab.watcher;
+  lab.stage.wait("it did not go out", |_| {
+    asked(watcher, "\"name\":\"Authorization\"") == 1
+  });
+  assert_eq!(asked(&lab.watcher, MARK), 1);
+}
+
+#[test]
+fn it_keeps_replaces_and_removes_a_saved_header() {
+  let mut lab = Lab::new(1360.0);
+  let mut list = watching();
+  let service = Service::Webhook {
+    address: Some(Secret::new("https://hooks.example.com/zq")),
+    header: Some(Header {
+      name: "X-Token".into(),
+      value: Some(Secret::new("zq-value")),
+    }),
+  };
+  let hook = Item::new(id(12), Destination::new("Hook", service)).map(Destination::shown);
+  list.setup.destinations.push(hook);
+  lab.show(list);
+  let edit = format!("destination-edit-{}", String::from(id(12)));
+  lab.pass("the hook did not come", |stage| stage.find(edit.clone()).is_some());
+  lab.stage.click(edit);
+  assert_eq!(
+    lab.stage.label("destination-form-saved").as_deref(),
+    Some("Saved: https://hooks.example.com/… The rest cannot be shown, also not a user name and password in it.")
+  );
+  assert_eq!(
+    lab.stage.label("destination-form-header-saved").as_deref(),
+    Some("A header named “X-Token” is saved. Its value cannot be shown.")
+  );
+  assert!(!lab.stage.shows("destination-form-header-name"));
+  lab.stage.save("destination-form-webhook-edit");
+  // A saved value does not go to a new address.
+  lab.fill_secret("https://other.example.com/zq");
+  lab.stage.click("alert-form-save");
+  let error = lab.field_error("header-value").unwrap();
+  assert!(
+    error.starts_with("The address changed, so type the header value again"),
+    "{error}"
+  );
+  lab.stage.click("destination-form-header-replace-it");
+  lab.fill_header("X-Other", "");
+  lab.stage.click("alert-form-save");
+  assert_eq!(
+    lab.field_error("header-value").as_deref(),
+    Some("The header name changed, so type its value again.")
+  );
+  assert_eq!(lab.sent(), 0);
+  lab.stage.click("destination-form-header-remove-it");
+  lab.say(saved_as(id(12), Some(2)));
+  lab.stage.click("alert-form-save");
+  let watcher = &lab.watcher;
+  lab
+    .stage
+    .wait("it did not go out", |_| asked(watcher, "\"header\":null") == 1);
 }

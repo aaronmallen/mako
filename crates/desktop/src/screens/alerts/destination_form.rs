@@ -11,7 +11,7 @@ use gpui_kit::{
   px,
 };
 use mako_model::{
-  CheckError, Delivery, Destination, Edit, Field, Item, ItemEdit, ItemId, Problem, Service, ServiceKind,
+  CheckError, Delivery, Destination, Edit, Field, Header, Item, ItemEdit, ItemId, Problem, Service, ServiceKind,
   ShownDestination, ShownItem, ShownService, Watching,
 };
 use mako_monitor::{NameProblem, check_names};
@@ -25,15 +25,28 @@ use crate::{
   format,
   palette::Palette,
   secret_field::{SecretField, SecretState, secret_input},
-  widget::{heading, segment},
+  widget::{heading, segment, text_link},
 };
 
 /// The kinds that the form offers so far, in the order in which it shows them.
-const OFFERED: [ServiceKind; 1] = [ServiceKind::Discord];
+const OFFERED: [ServiceKind; 2] = [ServiceKind::Discord, ServiceKind::Webhook];
+/// Where the README says what a webhook gets.
+const WEBHOOK_PAGE: &str = "https://aaronmallen.dev/aaron/mako/src/branch/main/docs/alerts.md";
+
+/// What becomes of the saved header of a webhook.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HeaderMode {
+  Keep,
+  Remove,
+  Replace,
+}
 
 /// What the user typed, and what is wrong with it.
 struct Draft {
   errors: Errors,
+  header_mode: HeaderMode,
+  header_name: Entity<InputState>,
+  header_value: Entity<SecretField>,
   id: Option<ItemId>,
   is_locked: bool,
   kind: ServiceKind,
@@ -47,10 +60,34 @@ struct Draft {
   watching: Arc<Watching>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Errors {
+  header_name: Option<String>,
+  header_value: Option<String>,
   name: Option<String>,
   secret: Option<String>,
+}
+
+impl Errors {
+  /// Puts what the watcher or the model said at its field.
+  fn take(&mut self, kind: ServiceKind, error: CheckError, name: &str, header: &str) {
+    let text = Some(match error.field {
+      Field::Name => name_words(&error.problem, name),
+      Field::HeaderName => header_name_words(&error.problem, header),
+      Field::HeaderValue => header_value_words(&error.problem),
+      _ => secret_words(kind, &error.problem),
+    });
+    match error.field {
+      Field::Name => self.name = self.name.take().or(text),
+      Field::HeaderName => self.header_name = text,
+      Field::HeaderValue => self.header_value = text,
+      _ => self.secret = text,
+    }
+  }
+
+  const fn is_empty(&self) -> bool {
+    self.header_name.is_none() && self.header_value.is_none() && self.name.is_none() && self.secret.is_none()
+  }
 }
 
 impl Draft {
@@ -58,12 +95,16 @@ impl Draft {
     let name = self.name.read(cx).value().trim().to_owned();
     let mut errors = Errors {
       name: self.name_problem(&name),
-      secret: None,
+      ..Errors::default()
     };
     let secret = self.secret.read(cx).secret();
     let service = match self.kind {
-      ServiceKind::Discord | ServiceKind::PagerDuty | ServiceKind::Sentry | ServiceKind::Webhook => Service::Discord {
+      ServiceKind::Discord | ServiceKind::PagerDuty | ServiceKind::Sentry => Service::Discord {
         address: secret,
+      },
+      ServiceKind::Webhook => Service::Webhook {
+        address: secret,
+        header: self.header(&mut errors, cx),
       },
     };
     // A wrong name would hide what is wrong with the rest, so the rest is checked under a good one.
@@ -76,15 +117,76 @@ impl Draft {
       Ok(destination)
     });
     match checked {
-      Ok(destination) if errors.name.is_none() => Ok(destination),
+      Ok(destination) if errors.is_empty() => Ok(destination),
       Ok(_) => Err(errors),
       Err(error) => {
-        match error.field {
-          Field::Name => errors.name = errors.name.or_else(|| Some(name_words(&error.problem, &name))),
-          _ => errors.secret = Some(secret_words(self.kind, &error.problem)),
-        }
+        let header = self.header_name.read(cx).value().trim().to_owned();
+        errors.take(self.kind, error, &name, &header);
         Err(errors)
       }
+    }
+  }
+
+  /// The header of a webhook as the user left it. What is wrong with it goes into `errors`.
+  fn header(&self, errors: &mut Errors, cx: &App) -> Option<Header> {
+    let is_new_address = self.secret.read(cx).state() == SecretState::Typed;
+    let saved = self.saved_header();
+    match (saved, self.header_mode) {
+      (Some(name), HeaderMode::Keep) => {
+        if is_new_address {
+          errors.header_value = Some(
+            "The address changed, so type the header value again, or remove the header. Mako does not send a saved \
+             secret to a new place."
+              .into(),
+          );
+        }
+        Some(Header {
+          name: name.to_owned(),
+          value: None,
+        })
+      }
+      (Some(_), HeaderMode::Remove) => None,
+      (saved, _) => {
+        let name = self.header_name.read(cx).value().trim().to_owned();
+        let value = self.header_value.read(cx).secret();
+        let is_same = saved.is_some_and(|saved| saved.eq_ignore_ascii_case(&name));
+        match (name.is_empty(), value) {
+          (true, None) if saved.is_some() => {
+            errors.header_name = Some("Type the header name, or keep or remove the saved header.".into());
+            None
+          }
+          (true, None) => None,
+          (true, Some(_)) => {
+            errors.header_name = Some("A header value needs a header name.".into());
+            None
+          }
+          (false, None) if is_same && !is_new_address => Some(Header {
+            name,
+            value: None,
+          }),
+          (false, None) => {
+            errors.header_value = Some(if saved.is_some() {
+              "The header name changed, so type its value again.".into()
+            } else {
+              "The header needs a value.".into()
+            });
+            None
+          }
+          (false, Some(value)) => Some(Header {
+            name,
+            value: Some(value),
+          }),
+        }
+      }
+    }
+  }
+
+  fn saved_header(&self) -> Option<&str> {
+    match self.saved.as_ref()?.service() {
+      ShownService::Webhook {
+        header: Some(name), ..
+      } => Some(name),
+      _ => None,
     }
   }
 
@@ -141,18 +243,25 @@ impl Draft {
   }
 
   /// Picks another kind. The name stays, and the rest goes.
-  fn pick(&mut self, kind: ServiceKind, cx: &mut App) {
+  fn pick(&mut self, kind: ServiceKind, window: &mut Window, cx: &mut App) {
     if self.is_locked || self.id.is_some() || kind == self.kind {
       return;
     }
-    let was_typed = self.secret.update(cx, |field, cx| {
-      let was_typed = field.state() == SecretState::Typed;
-      field.clear(cx);
-      was_typed
+    let was_typed = [&self.secret, &self.header_value].map(|field| {
+      field.update(cx, |field, cx| {
+        let was_typed = field.state() == SecretState::Typed;
+        field.clear(cx);
+        was_typed
+      })
     });
-    self.was_kind = was_typed.then_some(self.kind);
+    let has_name = !self.header_name.read(cx).value().is_empty();
+    self.header_name.update(cx, |field, cx| field.set_value("", window, cx));
+    self.was_kind = (was_typed.contains(&true) || has_name).then_some(self.kind);
     self.kind = kind;
-    self.errors.secret = None;
+    self.errors = Errors {
+      name: self.errors.name.take(),
+      ..Errors::default()
+    };
   }
 }
 
@@ -184,13 +293,7 @@ impl Fields for DestinationFields {
   fn edit(&mut self, base: Base, cx: &mut App) -> Option<Edit> {
     let destination = self.0.read(cx).destination(cx);
     self.0.update(cx, |draft, cx| {
-      draft.errors = destination
-        .as_ref()
-        .err()
-        .map_or_else(Errors::default, |errors| Errors {
-          name: errors.name.clone(),
-          secret: errors.secret.clone(),
-        });
+      draft.errors = destination.as_ref().err().cloned().unwrap_or_default();
       cx.notify();
     });
     let value = destination.ok()?;
@@ -209,19 +312,28 @@ impl Fields for DestinationFields {
   }
 
   fn forget_secret(&mut self, cx: &mut App) -> bool {
-    let secret = self.0.read(cx).secret.clone();
-    secret.update(cx, |field, cx| {
-      let was_typed = field.state() == SecretState::Typed;
-      field.clear(cx);
-      was_typed
-    })
+    let draft = self.0.read(cx);
+    let fields = [draft.secret.clone(), draft.header_value.clone()];
+    let was_typed = fields.map(|field| {
+      field.update(cx, |field, cx| {
+        let was_typed = field.state() == SecretState::Typed;
+        field.clear(cx);
+        was_typed
+      })
+    });
+    was_typed.contains(&true)
   }
 
   fn has_changed(&self, cx: &App) -> bool {
     let draft = self.0.read(cx);
     let name = draft.name.read(cx).value().trim().to_owned();
     let was = draft.saved.as_ref().map_or("", |saved| saved.name().as_str());
-    name != was || draft.secret.read(cx).state() == SecretState::Typed
+    let is_typed = |field: &Entity<SecretField>| field.read(cx).state() == SecretState::Typed;
+    name != was
+      || is_typed(&draft.secret)
+      || is_typed(&draft.header_value)
+      || !draft.header_name.read(cx).value().trim().is_empty()
+      || draft.header_mode != HeaderMode::Keep
   }
 
   fn item(&self) -> String {
@@ -248,8 +360,8 @@ impl Fields for DestinationFields {
         palette,
       )
       .when(is_off, |button| button.cursor_default().opacity(0.6))
-      .on_click(cx.listener(move |_, _, _, cx| {
-        form.update(cx, |draft, cx| draft.pick(choice, cx));
+      .on_click(cx.listener(move |_, _, window, cx| {
+        form.update(cx, |draft, cx| draft.pick(choice, window, cx));
         cx.notify();
       }))
       .test_support()
@@ -283,6 +395,34 @@ impl Fields for DestinationFields {
         old_place(kind)
       )
     });
+    let typed = draft.secret.read(cx).secret();
+    let typed = typed.as_ref().map_or("", |typed| typed.expose()).trim().to_owned();
+    let header = match (draft.saved_header(), draft.header_mode) {
+      (Some(name), HeaderMode::Keep) => name.to_owned(),
+      (Some(_), HeaderMode::Remove) => String::new(),
+      _ => draft.header_name.read(cx).value().trim().to_owned(),
+    };
+    let is_plain = typed
+      .get(..7)
+      .is_some_and(|start| start.eq_ignore_ascii_case("http://"));
+    let plain = (kind == ServiceKind::Webhook && is_plain).then(|| {
+      let header = if header.is_empty() {
+        ""
+      } else {
+        ", the secret header included"
+      };
+      format!(
+        "This address starts with http://. Others on the network can read all that Mako sends there{header}. Mako \
+         does not stop you."
+      )
+    });
+    let has_user = typed.split_once("://").is_some_and(|(_, rest)| {
+      rest
+        .split(['/', '?', '#'])
+        .next()
+        .is_some_and(|authority| authority.contains('@'))
+    });
+    let authorization = has_user && header.eq_ignore_ascii_case("authorization");
     let errors = &draft.errors;
     let new_note = draft.id.is_none().then_some(
       "There is no test before saving: the test runs from the watcher, with what it has saved. After Save, “Send a \
@@ -365,40 +505,174 @@ impl Fields for DestinationFields {
           ))
           .child(said("destination-form-find", find, palette.muted, Role::Label)),
       )
+      .when(kind == ServiceKind::Webhook, |form| {
+        form.child(self.header_part(draft, palette, window, cx))
+      })
+      .children(plain.map(|text| said("destination-form-plain", text, palette.warn, Role::Status)))
       .child(said("destination-form-does", does(kind), palette.text, Role::Label))
+      .when(kind == ServiceKind::Webhook, |form| {
+        form
+          .children(authorization.then(|| {
+            said(
+              "destination-form-authorization",
+              "If the address holds a user name and password and the header is Authorization, the header is sent and \
+             the other two are not.",
+              palette.muted,
+              Role::Label,
+            )
+          }))
+          .child(
+            div().flex().child(
+              text_link("destination-form-readme", "What Mako sends to a webhook ↗", palette)
+                .on_click(|_, _, cx| cx.open_url(WEBHOOK_PAGE))
+                .test_support(),
+            ),
+          )
+      })
       .children(moves.map(|text| said("destination-form-moves", text, palette.warn, Role::Status)))
       .children(new_note.map(|note| said("destination-form-no-test", note, palette.muted, Role::Label)))
       .into_any_element()
   }
 
   fn set_locked(&mut self, is_locked: bool, cx: &mut App) {
-    let secret = self.0.update(cx, |draft, _| {
+    let fields = self.0.update(cx, |draft, _| {
       draft.is_locked = is_locked;
-      draft.secret.clone()
+      [draft.secret.clone(), draft.header_value.clone()]
     });
-    secret.update(cx, |field, cx| field.set_locked(is_locked, cx));
+    for field in fields {
+      field.update(cx, |field, cx| field.set_locked(is_locked, cx));
+    }
   }
 
   fn show_error(&mut self, error: CheckError, cx: &mut App) {
     self.0.update(cx, |draft, cx| {
       let name = draft.name.read(cx).value().trim().to_owned();
-      match error.field {
-        Field::Name => draft.errors.name = Some(name_words(&error.problem, &name)),
-        _ => draft.errors.secret = Some(secret_words(draft.kind, &error.problem)),
-      }
+      let header = draft.header_name.read(cx).value().trim().to_owned();
+      draft.errors.name = None;
+      draft.errors.take(draft.kind, error, &name, &header);
     });
   }
 
   fn start(&self, cx: &App) -> FocusHandle {
     let draft = self.0.read(cx);
     let needs_new = matches!(draft.health(), Some(Delivery::Gone | Delivery::Refused));
-    if draft.errors.name.is_some() {
+    let errors = &draft.errors;
+    if errors.name.is_some() {
       draft.name.focus_handle(cx)
-    } else if draft.errors.secret.is_some() || needs_new {
+    } else if errors.secret.is_some() || (needs_new && errors.is_empty()) {
       draft.secret.focus_handle(cx)
+    } else if errors.header_name.is_some() {
+      draft.header_name.focus_handle(cx)
+    } else if errors.header_value.is_some() {
+      draft.header_value.focus_handle(cx)
     } else {
       draft.name.focus_handle(cx)
     }
+  }
+}
+
+impl DestinationFields {
+  /// The secret header of a webhook: the saved one with what becomes of it, or the fields of a new one.
+  fn header_part(&self, draft: &Draft, palette: &Palette, window: &Window, cx: &Context<Mako>) -> Div {
+    let saved = draft.saved_header();
+    let modes = saved.map(|_| {
+      let modes = [
+        ("Keep it", HeaderMode::Keep),
+        ("Replace it", HeaderMode::Replace),
+        ("Remove it", HeaderMode::Remove),
+      ];
+      let buttons = modes.into_iter().enumerate().map(|(index, (label, mode))| {
+        let form = self.0.clone();
+        segment(
+          SharedString::from(format!(
+            "destination-form-header-{}",
+            label.to_lowercase().replace(' ', "-")
+          )),
+          label,
+          draft.header_mode == mode,
+          index == 2,
+          palette,
+        )
+        .when(draft.is_locked, |button| button.cursor_default().opacity(0.6))
+        .on_click(cx.listener(move |_, _, _, cx| {
+          form.update(cx, |draft, _| {
+            if !draft.is_locked {
+              draft.header_mode = mode;
+              draft.errors.header_name = None;
+              draft.errors.header_value = None;
+            }
+          });
+          cx.notify();
+        }))
+        .test_support()
+      });
+      div().flex().child(
+        div()
+          .border_2()
+          .border_color(palette.line)
+          .flex()
+          .flex_wrap()
+          .children(buttons),
+      )
+    });
+    let shows_fields = saved.is_none() || draft.header_mode == HeaderMode::Replace;
+    let errors = &draft.errors;
+    let fields = shows_fields.then(|| {
+      div()
+        .flex()
+        .flex_wrap()
+        .gap(px(12.0))
+        .child(
+          labelled("Name, not a secret", palette)
+            .w(px(260.0))
+            .child(text_box(
+              "destination-form-header-name",
+              &draft.header_name,
+              "Name of the secret header",
+              errors.header_name.is_some(),
+              draft.is_locked,
+              palette,
+            ))
+            .children(
+              errors
+                .header_name
+                .clone()
+                .map(|error| said("destination-form-header-name-error", error, palette.warn, Role::Alert)),
+            ),
+        )
+        .child(
+          labelled("Value, a secret", palette).flex_1().min_w(px(260.0)).child(
+            div()
+              .id("destination-form-header-value")
+              .child(secret_input(
+                &draft.header_value,
+                "Value of the secret header".into(),
+                SharedString::default(),
+                palette,
+                window,
+                cx,
+              ))
+              .test_support(),
+          ),
+        )
+    });
+    // The value can be wrong also while the saved header stays, when the address changes.
+    let value_error = errors
+      .header_value
+      .clone()
+      .map(|error| said("destination-form-header-value-error", error, palette.warn, Role::Alert));
+    labelled("Secret header, if your server wants one", palette)
+      .children(saved.map(|name| {
+        said(
+          "destination-form-header-saved",
+          format!("A header named “{name}” is saved. Its value cannot be shown."),
+          palette.muted,
+          Role::Label,
+        )
+      }))
+      .children(modes)
+      .children(fields)
+      .children(value_error)
   }
 }
 
@@ -432,8 +706,13 @@ impl Mako {
     let name = saved.as_ref().map_or(String::new(), |saved| saved.name().clone());
     let name = cx.new(|cx| InputState::new(window, cx).default_value(name));
     let secret = cx.new(|cx| SecretField::new(saved.is_some(), cx));
+    let header_name = cx.new(|cx| InputState::new(window, cx));
+    let header_value = cx.new(|cx| SecretField::new(false, cx));
     let draft = cx.new(|_| Draft {
       errors: Errors::default(),
+      header_mode: HeaderMode::Keep,
+      header_name: header_name.clone(),
+      header_value: header_value.clone(),
       id,
       is_locked: false,
       kind,
@@ -452,12 +731,28 @@ impl Mako {
       }
     })
     .detach();
-    let of_secret = draft.clone();
-    cx.subscribe(&secret, move |_, _, _: &InputEvent, cx| {
-      of_secret.update(cx, |draft, _| draft.errors.secret = None);
-      cx.notify();
+    let of_header = draft.clone();
+    cx.subscribe(&header_name, move |_, _, event: &InputEvent, cx| {
+      if matches!(event, InputEvent::Change) {
+        of_header.update(cx, |draft, _| draft.errors.header_name = None);
+        cx.notify();
+      }
     })
     .detach();
+    for (field, is_value) in [(&secret, false), (&header_value, true)] {
+      let draft = draft.clone();
+      cx.subscribe(field, move |_, _, _: &InputEvent, cx| {
+        draft.update(cx, |draft, _| {
+          if is_value {
+            draft.errors.header_value = None;
+          } else {
+            draft.errors.secret = None;
+          }
+        });
+        cx.notify();
+      })
+      .detach();
+    }
     let form = Form::new(Part::Destinations, base, DestinationFields(draft), opener, cx);
     self.open_alert_form(form, window, cx);
   }
@@ -520,9 +815,36 @@ const fn old_place(kind: ServiceKind) -> &'static str {
   }
 }
 
+fn header_name_words(problem: &Problem, name: &str) -> String {
+  match problem {
+    Problem::ReservedHeader => format!(
+      "Mako sets “{name}” itself, so it cannot be the secret header. The same holds for Host, Content-Length, \
+       Content-Type, Transfer-Encoding, Connection and User-Agent."
+    ),
+    Problem::Missing => "A header value needs a header name.".into(),
+    _ => "A header name holds only letters, digits and these signs: ! # $ % & ' * + - . ^ _ ` | ~".into(),
+  }
+}
+
+fn header_value_words(problem: &Problem) -> String {
+  match problem {
+    Problem::Missing => "The header needs a value.".into(),
+    Problem::TooLong {
+      length, ..
+    } => format!(
+      "A header value has 4,000 characters at most. This one has {}.",
+      format::thousands(*length)
+    ),
+    _ => "A header value holds only letters, digits, signs and spaces of plain ASCII.".into(),
+  }
+}
+
 /// What is saved, as far as it can be shown.
 fn saved_words(service: &ShownService) -> String {
   match service {
+    ShownService::Webhook {
+      address: Some(origin), ..
+    } => format!("Saved: {origin}/… The rest cannot be shown, also not a user name and password in it."),
     ShownService::Discord {
       address: Some(origin),
     } => {
@@ -537,7 +859,11 @@ fn saved_words(service: &ShownService) -> String {
 /// The label of the secret field, and where to find what goes in it.
 const fn secret_hint(kind: ServiceKind) -> (&'static str, &'static str) {
   match kind {
-    ServiceKind::Discord | ServiceKind::PagerDuty | ServiceKind::Sentry | ServiceKind::Webhook => (
+    ServiceKind::Webhook => (
+      "Address",
+      "Any http:// or https:// address of up to 2,000 characters, also on your own network.",
+    ),
+    ServiceKind::Discord | ServiceKind::PagerDuty | ServiceKind::Sentry => (
       "Webhook address",
       "In Discord: Edit Channel, Integrations, Webhooks, “New Webhook”, then “Copy Webhook URL”. It starts with \
        https://discord.com/api/webhooks/. For a forum channel, add ?thread_id= and the number of a thread.",
@@ -548,6 +874,22 @@ const fn secret_hint(kind: ServiceKind) -> (&'static str, &'static str) {
 /// What is wrong with the secret, in the words of its kind.
 fn secret_words(kind: ServiceKind, problem: &Problem) -> String {
   match (kind, problem) {
+    (ServiceKind::Webhook, Problem::Missing) => "Type the address.".into(),
+    (ServiceKind::Webhook, Problem::NotWeb | Problem::WrongAddress) => {
+      "The address must start with http:// or https://.".into()
+    }
+    (ServiceKind::Webhook, Problem::Space) => "An address cannot hold a space.".into(),
+    (
+      ServiceKind::Webhook,
+      Problem::TooLong {
+        length,
+        most,
+      },
+    ) => format!(
+      "This address is {} characters long. The most is {}.",
+      format::thousands(*length),
+      format::thousands(*most)
+    ),
     (_, Problem::Missing) => "Paste the webhook address.".into(),
     (_, Problem::NotDiscord | Problem::NotWeb | Problem::WrongAddress) => {
       "This is not a Discord webhook address. It starts with https://discord.com/api/webhooks/.".into()
