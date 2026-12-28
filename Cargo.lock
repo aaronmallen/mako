@@ -4623,6 +4623,7 @@ dependencies = [
 name = "mako-monitor"
 version = "26.12.2"
 dependencies = [
+ "base64 0.23.1",
  "dir_spec",
  "getset",
  "log",
@@ -4632,6 +4633,7 @@ dependencies = [
  "mako-files",
  "mako-model",
  "mako-sources",
+ "mako-stand-in",
  "mako-store",
  "mako-updater",
  "mako-watcher",

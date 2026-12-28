@@ -113,7 +113,8 @@ impl Running {
     Self::start_with(storage, updater, Caller::new())
   }
 
-  fn start_with(storage: impl Storage + 'static, updater: Updater, caller: Caller) -> std::io::Result<Self> {
+  /// Starts the watcher as `start` does, with this caller for its messages.
+  pub fn start_with(storage: impl Storage + 'static, updater: Updater, caller: Caller) -> std::io::Result<Self> {
     let clock = Clock::new();
     let (orders, ordered) = mpsc::unbounded_channel();
     let (alive, ended) = oneshot::channel();

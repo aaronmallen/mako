@@ -189,7 +189,7 @@ mod tests {
   use std::sync::atomic::{AtomicUsize, Ordering};
 
   use mako_config::File;
-  use mako_watcher::{Running, StateFile};
+  use mako_watcher::{Running, StateFile, call::Caller};
   use tokio::{sync::mpsc, time::timeout};
 
   use super::*;
@@ -234,7 +234,9 @@ mod tests {
           folder.clone(),
           history.clone(),
         );
-        std::thread::spawn(move || daemon::run_with(file, &folder, Arc::new(StandIn::default()), &history).unwrap());
+        std::thread::spawn(move || {
+          daemon::run_with(file, &folder, Arc::new(StandIn::default()), &history, Caller::new()).unwrap()
+        });
         Ok(())
       });
       tokio::spawn(follow(self.folder.clone(), start, self.watcher.clone()));

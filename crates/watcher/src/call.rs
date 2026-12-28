@@ -200,8 +200,8 @@ impl Caller {
     (url, false)
   }
 
-  #[cfg(test)]
-  pub(crate) fn with_stand_ins(mut self, text: &str) -> Self {
+  /// Sends the calls to the fixed addresses to these servers: `host=url`, with a space between two.
+  pub fn with_stand_ins(mut self, text: &str) -> Self {
     self.stand_ins = stand_ins(text);
     self
   }

@@ -180,12 +180,28 @@ fn report(event: Event) -> Option<Report> {
   }
 }
 
+/// The program that a test puts in the place of `ssh`, for every watcher in the process.
+#[cfg(any(test, feature = "stand-in"))]
+static SSH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Puts this program in the place of `ssh`, for every watcher in the process from now on. A second call changes
+/// nothing.
+#[cfg(any(test, feature = "stand-in"))]
+pub fn use_ssh(program: std::path::PathBuf) {
+  let _ = SSH.set(program);
+}
+
 /// The log of a source names the host as its target does. So the target gets the ID.
 fn source(id: ItemId, host: &WatchedHost) -> Source {
   let target = host.target();
   let target =
     Target::new(&id.to_string(), target.address(), target.source()).with_key_owner(target.key_owner().clone());
   let source = Source::for_watcher(target);
+  #[cfg(any(test, feature = "stand-in"))]
+  let source = match SSH.get() {
+    Some(program) => source.with_ssh(program.clone()),
+    None => source,
+  };
   match host.source() {
     HostSource::TrueNas {
       certificate,

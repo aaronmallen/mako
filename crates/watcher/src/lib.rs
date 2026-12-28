@@ -17,6 +17,8 @@ pub use alerts::{Alerts, Change, Now, Report};
 pub use deliveries::{Deliveries, Job};
 pub use edit::{Edited, edit, with_hosts};
 pub use hosts::Hosts;
+#[cfg(any(test, feature = "stand-in"))]
+pub use hosts::use_ssh;
 pub use running::{Handle, MayAsk, Running};
 pub use store::{StateFile, Storage};
 pub use watcher::Watcher;

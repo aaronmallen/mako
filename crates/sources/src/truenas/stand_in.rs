@@ -35,7 +35,7 @@ pub use super::client::NEWEST;
 
 /// The two-factor code of `OWNER`.
 pub const CODE: &str = "marked-123456";
-/// The one key that the server knows. It belongs to `OWNER`.
+/// The one key that the server knows, unless a test sets another. It belongs to `OWNER`.
 pub const KEY: &str = "7-Marked64Secret";
 /// The key that the server makes.
 pub const NEW_KEY: &str = "8-Made64Secret";
@@ -152,15 +152,15 @@ struct Scram {
 }
 
 impl Scram {
-  fn answer(&mut self, step: &Value, nonces: Nonces) -> Value {
+  fn answer(&mut self, step: &Value, nonces: Nonces, (key, owner): (&str, &str)) -> Value {
+    let (number, secret) = key.split_once('-').unwrap();
     let message = step["rfc_str"].as_str().unwrap();
     let respond = |kind: &str, text: &str| json!({"response_type":"SCRAM_RESPONSE","scram_type":kind,"rfc_str":text});
     let refused = json!({"response_type":"AUTH_ERR"});
     if step["scram_type"] == "CLIENT_FIRST_MESSAGE" {
       self.start = message.strip_prefix("n,,").unwrap().to_owned();
       let (user, nonce) = self.start.split_once(",r=").unwrap();
-      let number = KEY.split_once('-').unwrap().0;
-      if user != format!("n={}:{number}", OWNER.replace('=', "=3D").replace(',', "=2C")) {
+      if user != format!("n={}:{number}", owner.replace('=', "=3D").replace(',', "=2C")) {
         return refused;
       }
       let nonce = match nonces {
@@ -172,7 +172,6 @@ impl Scram {
     }
     let sign = |key: &[u8], text: &[u8]| hmac::sign(&hmac::Key::new(hmac::HMAC_SHA512, key), text);
     let mut salted = [0; 64];
-    let secret = KEY.split_once('-').unwrap().1;
     pbkdf2::derive(
       pbkdf2::PBKDF2_HMAC_SHA512,
       5000.try_into().unwrap(),
@@ -207,6 +206,8 @@ pub struct Script {
   pub certificate: Option<Certificate>,
   handlers: HashMap<&'static str, Handler>,
   hang_up: Arc<Notify>,
+  /// The key that it takes, and who owns that.
+  pub key: (String, String),
   /// Takes the place of the certificate after one connection.
   pub next_certificate: Option<Certificate>,
   pub nonces: Nonces,
@@ -214,6 +215,8 @@ pub struct Script {
   pub paths: Vec<String>,
   /// The method and the parameters of each call, in order.
   pub received: Vec<(String, Value)>,
+  /// The live stats: the name of each collection and its fields.
+  pub updates: Vec<(&'static str, Value)>,
   /// How each API version answers. One that is not here is not found.
   pub versions: HashMap<&'static str, StatusCode>,
 }
@@ -234,10 +237,12 @@ impl StandIn {
       certificate: Some(Certificate::self_signed()),
       handlers: HashMap::new(),
       hang_up: Arc::default(),
+      key: (KEY.into(), OWNER.into()),
       next_certificate: None,
       nonces: Nonces::JoinedText,
       paths: Vec::new(),
       received: Vec::new(),
+      updates: updates().into(),
       versions: HashMap::from([(version, StatusCode::OK)]),
     }));
     let shared = script.clone();
@@ -361,8 +366,9 @@ fn reply(method: &str) -> Answer {
   })
 }
 
-async fn send_updates(socket: &mut WebSocketStream<impl AsyncRead + AsyncWrite + Unpin>) {
-  for (collection, fields) in updates() {
+async fn send_updates(socket: &mut WebSocketStream<impl AsyncRead + AsyncWrite + Unpin>, script: &Mutex<Script>) {
+  let updates = script.lock().unwrap().updates.clone();
+  for (collection, fields) in updates {
     let update = json!({"method":"collection_update","params":{"collection":collection,"fields":fields}});
     let _ = socket.send(Message::text(update.to_string())).await;
   }
@@ -405,13 +411,13 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
     let answer = {
       let mut script = script.lock().unwrap();
       script.received.push((method.to_owned(), request["params"].clone()));
-      let (asks_for_code, nonces) = (script.asks_for_code, script.nonces);
+      let (asks_for_code, nonces, key) = (script.asks_for_code, script.nonces, script.key.clone());
       let handler = script.handlers.get_mut(method);
       match handler.map_or(Answer::Usual, |handler| handler(&request["params"])) {
         Answer::Usual if method == "auth.login_ex" => {
           let step = &request["params"][0];
           if step["mechanism"] == "SCRAM" {
-            Answer::Result(scram.answer(step, nonces))
+            Answer::Result(scram.answer(step, nonces, (&key.0, &key.1)))
           } else {
             codes.answer(step, asks_for_code, is_newest.load(Ordering::SeqCst))
           }
@@ -424,7 +430,7 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
       Answer::Error(error) => json!({"id":request["id"],"error":error}),
       Answer::HangUp => return,
       Answer::Late(result) => {
-        send_updates(&mut socket).await;
+        send_updates(&mut socket, script).await;
         json!({"id":request["id"],"result":result})
       }
       Answer::Result(result) => json!({"id":request["id"],"result":result}),
@@ -435,7 +441,7 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
       return;
     }
     if method == "app.query" {
-      send_updates(&mut socket).await;
+      send_updates(&mut socket, script).await;
     }
   }
 }

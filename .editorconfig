@@ -11,3 +11,7 @@ trim_trailing_whitespace = true
 [*.rs]
 # rustfmt sets the indent, and strings line up their own text
 indent_size = unset
+
+[crates/monitor/tests-data/ssh]
+# The readings line up as the programs on a host print them
+indent_size = unset

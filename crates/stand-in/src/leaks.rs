@@ -12,7 +12,7 @@ use base64::{
 };
 use mako_model::{
   App, AppState, Condition, Destination, Gpu, Header, HostSource, Interface, Item, ItemId, Memory, Outside, Process,
-  Region, Rule, RuleHosts, RuleMetric, Secret, Service, Setup, Snapshot, Tasks, Volume, WatchedHost,
+  Region, Rule, RuleHosts, RuleMetric, Secret, Sensor, Service, Setup, Snapshot, Tasks, Volume, WatchedHost,
 };
 use serde_json::Value;
 
@@ -105,16 +105,17 @@ pub fn error() -> String {
 /// Every place whose mark is in these bytes: as it is, in capital or small letters, as Base64, in the form of a web
 /// address, with JSON escapes, or in two of those at once.
 pub fn find(bytes: &[u8]) -> BTreeSet<Place> {
-  let once: Vec<_> = forms(bytes);
-  let twice = once.iter().flat_map(|form| forms(form));
-  let texts: Vec<_> = [bytes.to_vec()]
-    .into_iter()
-    .chain(twice)
-    .chain(once.iter().cloned())
-    .map(|form| String::from_utf8_lossy(&form).to_lowercase())
-    .collect();
+  let texts = readings(bytes);
   let is_there = |place: &Place| texts.iter().any(|text| text.contains(&place.mark()));
   Place::ALL.into_iter().filter(is_there).collect()
+}
+
+/// Those of the texts that are in these bytes, in one of the forms that `find` knows. It is for addresses that a test
+/// cannot choose, such as those of its own servers.
+pub fn find_texts(bytes: &[u8], texts: &[String]) -> BTreeSet<String> {
+  let readings = readings(bytes);
+  let is_there = |text: &&String| readings.iter().any(|reading| reading.contains(&text.to_lowercase()));
+  texts.iter().filter(is_there).cloned().collect()
 }
 
 /// Every place whose mark is in these bytes and may not leave the network.
@@ -181,6 +182,11 @@ pub fn setup() -> Setup {
       minutes: 1,
     },
     Condition::Update,
+    Condition::Temperature {
+      limit: 50.0,
+      minutes: 1,
+      sensor: Sensor::Cpu,
+    },
   ];
   let places: Vec<_> = (1..=services.len() as u8).map(id).collect();
   let rule = |(at, condition)| {
@@ -219,6 +225,7 @@ pub fn snapshots() -> [Snapshot; 2] {
     .with_can_need_action(true)
     .with_containers(Some(vec![app(Place::Container)]))
     .with_cpu(90.0)
+    .with_cpu_temperature(Some(90.0))
     .with_gpus(vec![Gpu::new(Place::Gpu.mark(), 90.0)])
     .with_interfaces(vec![Interface::new(Place::Interface.mark(), 1.0, 1.0)])
     .with_memory(Memory::default().with_total(100).with_used(90))
@@ -346,6 +353,18 @@ fn id(number: u8) -> ItemId {
   format!("{number:016x}").try_into().unwrap()
 }
 
+/// These bytes as a text in small letters, in each form that a text in them can have.
+fn readings(bytes: &[u8]) -> Vec<String> {
+  let once: Vec<_> = forms(bytes);
+  let twice = once.iter().flat_map(|form| forms(form));
+  [bytes.to_vec()]
+    .into_iter()
+    .chain(twice)
+    .chain(once.iter().cloned())
+    .map(|form| String::from_utf8_lossy(&form).to_lowercase())
+    .collect()
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -400,6 +419,21 @@ mod tests {
     #[test]
     fn it_finds_nothing_in_other_bytes() {
       assert_eq!(find(b"% \\u \\ %z %\xff\xfe zq29mark28qz zq2=="), BTreeSet::new());
+    }
+  }
+
+  mod find_texts {
+    use base64::prelude::BASE64_STANDARD;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_finds_each_text_in_any_form() {
+      let texts = ["127.0.0.1:80", "127.0.0.1:81", "Box.lan"].map(str::to_owned);
+      let bytes = format!("{} http%3A%2F%2FBOX.lan", BASE64_STANDARD.encode("a 127.0.0.1:81"));
+      let found: Vec<_> = find_texts(bytes.as_bytes(), &texts).into_iter().collect();
+      assert_eq!(found, texts[1..]);
     }
   }
 

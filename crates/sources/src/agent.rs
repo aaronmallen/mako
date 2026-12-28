@@ -337,6 +337,8 @@ pub mod stand_in {
     pub reaction: Reaction,
     /// What an agent at 26.12.1 asks for.
     pub secret: Option<String>,
+    /// What it reads from its host, apart from the time.
+    pub snapshot: Snapshot,
     update: Update,
     pub version: String,
     /// After which entry each request for the change log asked.
@@ -394,6 +396,7 @@ pub mod stand_in {
         petitions: Vec::new(),
         reaction: Reaction::Act,
         secret: None,
+        snapshot: Snapshot::default(),
         update: Update::default(),
         version: version.to_owned(),
         wanted: Vec::new(),
@@ -750,7 +753,8 @@ pub mod stand_in {
           _ => return None,
         },
         _ = timer.tick(), if is_streaming => {
-          let snapshot = Box::new(Snapshot::default().with_at(mako_model::now()));
+          let snapshot = script.lock().unwrap().snapshot.clone().with_at(mako_model::now());
+          let snapshot = Box::new(snapshot);
           answer(&mut socket, &Response::Snapshot { snapshot }).await?;
         }
       }

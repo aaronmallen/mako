@@ -2,6 +2,8 @@
 //! It watches the hosts of one settings file, with the keys in the keyring, and stops while the computer sleeps.
 
 mod hosts;
+#[cfg(test)]
+mod leaks;
 pub mod way;
 
 use std::{
@@ -18,7 +20,7 @@ use mako_config::{File, Keyring, SystemKeyring};
 use mako_model::{RuleHosts, WatcherReport};
 use mako_store::Store;
 use mako_updater::Updater;
-use mako_watcher::{Handle, Running, StateFile};
+use mako_watcher::{Handle, Running, StateFile, call::Caller};
 use tokio::{
   sync::{mpsc, oneshot},
   time::Instant,
@@ -68,11 +70,17 @@ pub fn launcher(program: PathBuf, settings: &File) -> Start {
 pub fn run(config: Option<PathBuf>) -> Result<(), Error> {
   let file = File::new(config)?;
   let folder = folder(&file).ok_or(mako_config::Error::XdgDirNotFound("state"))?;
-  run_with(file, &folder, Arc::new(SystemKeyring), &history_path()?)
+  run_with(file, &folder, Arc::new(SystemKeyring), &history_path()?, Caller::new())
 }
 
-/// Runs the watcher as `run` does, with this folder, keyring and history.
-pub(crate) fn run_with(file: File, folder: &Path, keyring: Arc<dyn Keyring>, history: &Path) -> Result<(), Error> {
+/// Runs the watcher as `run` does, with this folder, keyring and history, and this caller for its messages.
+pub(crate) fn run_with(
+  file: File,
+  folder: &Path,
+  keyring: Arc<dyn Keyring>,
+  history: &Path,
+  caller: Caller,
+) -> Result<(), Error> {
   let Some(_lock) = hold(folder, PATIENCE)? else {
     log::info!("another watcher runs for these settings");
     return Ok(());
@@ -80,7 +88,7 @@ pub(crate) fn run_with(file: File, folder: &Path, keyring: Arc<dyn Keyring>, his
   let store = Store::open(history)?;
   let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
   runtime.block_on(async {
-    let running = Running::start(StateFile::new(folder), Updater::new())?;
+    let running = Running::start_with(StateFile::new(folder), Updater::new(), caller)?;
     let (ready, is_ready) = oneshot::channel();
     let following = tokio::spawn(follow(file, keyring, Arc::new(store), running.handle(), ready));
     // So the first report that Mako gets has the hosts.
