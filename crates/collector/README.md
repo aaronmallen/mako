@@ -13,6 +13,9 @@ connection, so the agent can use it without the rest of Mako.
 - **`Collector`** reads the computer it runs on.
 - **`SCRIPT` and `Parser`** read a Linux or macOS host that has no agent. `SCRIPT` is a shell script that prints raw
   numbers, and `Parser` turns the lines into snapshots. `mako-sources` runs the script over SSH.
+- **`inventory`** says what a computer is made of: its system, hardware and addresses. `inventory.sh` prints that on
+  Linux and macOS and `inventory.ps1` on Windows, and `parse` turns it into an `Inventory`. It gives no serial number
+  and no other number that names one device.
 - **`interfaces`** picks the network interfaces worth showing: the physical ones when there are any.
 - **`computer_name`** gives the name of this computer without its domain.
 

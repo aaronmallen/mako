@@ -1,0 +1,236 @@
+use std::fmt;
+
+use getset::{CopyGetters, Getters, WithSetters};
+use serde::{Deserialize, Serialize};
+
+/// A container, or an app of TrueNAS.
+#[derive(Clone, CopyGetters, Debug, Default, Deserialize, Eq, Getters, PartialEq, Serialize, WithSetters)]
+#[getset(set_with = "pub")]
+#[serde(default)]
+pub struct Container {
+  /// What a host that gives no image says about it.
+  #[getset(get = "pub")]
+  description: Option<String>,
+  /// The image itself, for one whose tag can name another image tomorrow.
+  #[getset(get = "pub")]
+  digest: Option<String>,
+  /// The image without its tag.
+  #[getset(get = "pub")]
+  image: Option<String>,
+  #[getset(get_copy = "pub")]
+  is_running: bool,
+  #[getset(get = "pub")]
+  name: String,
+  /// What it opens on the host. The program behind each is this container.
+  #[getset(get = "pub")]
+  ports: Vec<Port>,
+  /// The tag of the image, or the version of an app.
+  #[getset(get = "pub")]
+  version: Option<String>,
+}
+
+#[derive(Clone, CopyGetters, Debug, Deserialize, Eq, Getters, Ord, PartialEq, PartialOrd, Serialize)]
+pub struct Disk {
+  #[getset(get = "pub")]
+  name: String,
+  #[getset(get_copy = "pub")]
+  size: Option<u64>,
+}
+
+impl Disk {
+  pub fn new(name: impl Into<String>, size: Option<u64>) -> Self {
+    Self {
+      name: name.into(),
+      size,
+    }
+  }
+}
+
+/// What a computer is made of. It holds no serial number and nothing else that names one device.
+#[derive(Clone, Debug, Default, Deserialize, Eq, Getters, PartialEq, Serialize, WithSetters)]
+#[getset(get = "pub", set_with = "pub")]
+#[serde(default)]
+pub struct Facts {
+  /// The main one first.
+  addresses: Part<Vec<String>>,
+  /// Its maker and model.
+  computer: Part<String>,
+  /// Its name and how many threads it has.
+  cpu: Part<String>,
+  disks: Part<Vec<Disk>>,
+  gpus: Part<Vec<String>>,
+  kernel: Part<String>,
+  /// In bytes.
+  memory: Part<u64>,
+  system: Part<String>,
+}
+
+/// What a host is and what runs on it. Unlike a `Snapshot`, two looks at a host that did not change give the same one.
+#[derive(Clone, Debug, Default, Deserialize, Eq, Getters, PartialEq, Serialize, WithSetters)]
+#[getset(get = "pub", set_with = "pub")]
+#[serde(default)]
+pub struct Inventory {
+  /// The apps of a TrueNAS host.
+  apps: Part<Vec<Container>>,
+  /// One source for each program that runs containers.
+  containers: Vec<Source<Container>>,
+  facts: Facts,
+  ports: Part<Vec<Port>>,
+  /// One source for each package manager that Mako knows on this system, also those the host does not have.
+  software: Vec<Source<Package>>,
+}
+
+/// An inventory and when Mako or an agent took it.
+#[derive(Clone, CopyGetters, Debug, Default, Deserialize, Eq, Getters, PartialEq, Serialize)]
+pub struct Look {
+  #[getset(get_copy = "pub")]
+  at: i64,
+  #[getset(get = "pub")]
+  inventory: Inventory,
+}
+
+impl Look {
+  pub const fn new(at: i64, inventory: Inventory) -> Self {
+    Self {
+      at,
+      inventory,
+    }
+  }
+
+  pub const fn with_at(mut self, at: i64) -> Self {
+    self.at = at;
+    self
+  }
+}
+
+#[derive(Clone, CopyGetters, Debug, Deserialize, Eq, Getters, Ord, PartialEq, PartialOrd, Serialize)]
+pub struct Package {
+  /// Whether a person asked for it by name, or nothing when its source cannot say.
+  #[getset(get_copy = "pub")]
+  is_chosen: Option<bool>,
+  /// It ends in the architecture when that is not the one of the host.
+  #[getset(get = "pub")]
+  name: String,
+  /// Absent when the program names none.
+  #[getset(get = "pub")]
+  version: Option<String>,
+}
+
+impl Package {
+  pub fn new(name: impl Into<String>, version: Option<String>, is_chosen: Option<bool>) -> Self {
+    Self {
+      is_chosen,
+      name: name.into(),
+      version,
+    }
+  }
+}
+
+/// One part of an inventory, or why it is not there.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(content = "value", rename_all = "snake_case", tag = "state")]
+pub enum Part<T> {
+  /// Why it could not be read, for Mako to show.
+  Failed(String),
+  /// The host has none of it.
+  Missing,
+  /// The user that reads this host may not see it. This says why.
+  NoAccess(String),
+  /// This kind of host never gives it.
+  #[default]
+  NotOffered,
+  Read(T),
+}
+
+impl<T> Part<T> {
+  /// Why it could not be read this time, if it could not.
+  pub fn failure(&self) -> Option<&str> {
+    match self {
+      Self::Failed(reason) => Some(reason),
+      _ => None,
+    }
+  }
+
+  pub const fn read(&self) -> Option<&T> {
+    match self {
+      Self::Read(value) => Some(value),
+      _ => None,
+    }
+  }
+}
+
+/// A port that listens.
+#[derive(Clone, CopyGetters, Debug, Deserialize, Eq, Getters, PartialEq, Serialize, WithSetters)]
+pub struct Port {
+  #[getset(get_copy = "pub")]
+  number: u16,
+  /// The name of the program behind it, or nothing when the user that reads this host may not see that.
+  #[getset(get = "pub", set_with = "pub")]
+  program: Option<String>,
+  #[getset(get_copy = "pub")]
+  protocol: Protocol,
+  #[getset(get = "pub")]
+  reach: Reach,
+}
+
+impl Port {
+  pub const fn new(number: u16, protocol: Protocol, reach: Reach) -> Self {
+    Self {
+      number,
+      program: None,
+      protocol,
+      reach,
+    }
+  }
+}
+
+impl fmt::Display for Port {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(formatter, "{}/{}", self.number, self.protocol)
+  }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+  Tcp,
+  Udp,
+}
+
+impl fmt::Display for Protocol {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str(match self {
+      Self::Tcp => "tcp",
+      Self::Udp => "udp",
+    })
+  }
+}
+
+/// Who can reach a port.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(content = "addresses", rename_all = "snake_case", tag = "from")]
+pub enum Reach {
+  /// Whoever reaches one of these addresses of the host.
+  Addresses(Vec<String>),
+  /// Whoever reaches the host.
+  Any,
+  /// The host itself alone.
+  Local,
+}
+
+/// What one package manager or one container program gave.
+#[derive(Clone, Debug, Deserialize, Eq, Getters, PartialEq, Serialize)]
+#[getset(get = "pub")]
+pub struct Source<T> {
+  items: Part<Vec<T>>,
+  name: String,
+}
+
+impl<T> Source<T> {
+  pub fn new(name: impl Into<String>, items: Part<Vec<T>>) -> Self {
+    Self {
+      items,
+      name: name.into(),
+    }
+  }
+}

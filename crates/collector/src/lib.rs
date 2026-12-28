@@ -1,5 +1,6 @@
 mod filter;
 mod gpu;
+pub mod inventory;
 mod local;
 mod remote;
 

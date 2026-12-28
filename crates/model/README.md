@@ -11,6 +11,7 @@ those types live in one place. This crate depends on no other Mako crate, so eac
 
 - **`Snapshot`** is all that Mako knows about a host at one moment: its load, disks, interfaces, GPUs, and processes or
   apps.
+- **`Inventory`** is what a host is and what runs on it. Each part says whether it was read, and why not if it was not.
 - **`Reading`** is the part of a snapshot that goes into the history. `Averager` turns many readings into fewer.
 - **`Metric`** names the six graphs. The order of its variants matters, since the app uses it as an index.
 - **`Request` and `Response`** are the messages between Mako and an agent.
