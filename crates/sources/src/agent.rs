@@ -12,7 +12,7 @@ use crate::{
   tls::{Trust, Verifier},
 };
 
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// How long the client waits for the next message of an agent.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -31,17 +31,12 @@ pub async fn run(
   interval: Option<Duration>,
   reporter: &mut Reporter,
 ) -> Result<(), Error> {
-  let (address, port) = host.endpoint()?;
-  let address = if address.contains(':') {
-    format!("[{address}]")
-  } else {
-    address
-  };
+  let (address, port) = endpoint(host)?;
   let verifier = Verifier::new(Trust::Any);
   let (mut socket, _) = timeout(
     Duration::from_secs(15),
     tokio_tungstenite::connect_async_tls_with_config(
-      format!("wss://{address}:{}/", port.unwrap_or(mako_model::AGENT_PORT)),
+      format!("wss://{address}:{port}/"),
       None,
       true,
       Some(verifier.connector()?),
@@ -175,8 +170,19 @@ pub async fn run(
   }
 }
 
+/// The address and the port of an agent, as a URL has them.
+pub fn endpoint(host: &Target) -> Result<(String, u16), Error> {
+  let (address, port) = host.endpoint()?;
+  let address = if address.contains(':') {
+    format!("[{address}]")
+  } else {
+    address
+  };
+  Ok((address, port.unwrap_or(mako_model::AGENT_PORT)))
+}
+
 /// The bytes that this connection has and no other.
-fn exported(socket: &Socket) -> Option<[u8; 32]> {
+pub fn exported(socket: &Socket) -> Option<[u8; 32]> {
   match socket.get_ref() {
     MaybeTlsStream::Rustls(stream) => approval::connection(stream.get_ref().1),
     _ => None,
@@ -219,8 +225,8 @@ pub mod stand_in {
   use std::sync::{Arc, Mutex, MutexGuard};
 
   use mako_model::{
-    ApprovalId, GaveUp, Offer, Outcome, Protected, PublicKey, Purpose, Refused, Snapshot, Standing, Update,
-    UpdateOrders, UpdateState,
+    ApprovalId, Asking, Bytes, Code, Ending, GaveUp, Offer, Outcome, Protected, PublicKey, Purpose, Refused, Snapshot,
+    Standing, Update, UpdateOrders, UpdateState,
   };
   use tokio::{net::TcpListener, sync::broadcast, task::JoinHandle};
 
@@ -238,11 +244,29 @@ pub mod stand_in {
     Silent,
   }
 
+  /// What it does when a Mako asks for approval.
+  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+  pub enum Asked {
+    /// It goes through all steps, and then waits for `confirm` or `end`.
+    Follow,
+    /// It says nothing by itself, so that a test can `whisper` what it wants.
+    Silent,
+  }
+
+  /// A request that waits for `confirm` or `end`.
+  #[derive(Clone, Copy, Debug)]
+  pub struct Petition {
+    pub code: Code,
+    pub id: ApprovalId,
+    pub key: PublicKey,
+  }
+
   pub struct Script {
     /// What it says that it does with an order. An agent at 26.12.1 says nothing.
     pub answer: Option<UpdateOrders>,
     /// The Makos that it approved.
     pub approved: Vec<(PublicKey, ApprovalId)>,
+    pub asked: Asked,
     pub certificate: Certificate,
     /// Every message that came, as it came.
     pub heard: Vec<String>,
@@ -256,6 +280,8 @@ pub mod stand_in {
     pub offer: Option<Offer>,
     /// How many orders came.
     pub orders: usize,
+    /// The requests for approval that wait.
+    pub petitions: Vec<Petition>,
     pub reaction: Reaction,
     /// What an agent at 26.12.1 asks for.
     pub secret: Option<String>,
@@ -286,6 +312,7 @@ pub mod stand_in {
       let script = Arc::new(Mutex::new(Script {
         answer,
         approved: Vec::new(),
+        asked: Asked::Follow,
         certificate: Certificate::self_signed(),
         heard: Vec::new(),
         histories: Vec::new(),
@@ -293,6 +320,7 @@ pub mod stand_in {
         is_old_tls: false,
         offer: None,
         orders: 0,
+        petitions: Vec::new(),
         reaction: Reaction::Act,
         secret: None,
         update: Update::default(),
@@ -302,7 +330,7 @@ pub mod stand_in {
       let teller = tell.clone();
       let task = tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
-          let acceptor = {
+          let (acceptor, certificate) = {
             let script = shared.lock().unwrap();
             if script.is_away {
               continue;
@@ -312,13 +340,16 @@ pub mod stand_in {
             } else {
               rustls::DEFAULT_VERSIONS
             };
-            acceptor_with(&script.certificate, versions)
+            (
+              acceptor_with(&script.certificate, versions),
+              script.certificate.fingerprint(),
+            )
           };
           let (script, teller) = (shared.clone(), teller.clone());
           tokio::spawn(async move {
             let stream = acceptor.accept(stream).await.ok()?;
             let socket = tokio_tungstenite::accept_async(stream).await.ok()?;
-            talk(socket, &script, &teller).await
+            talk(socket, &certificate, &script, &teller).await
           });
         }
       });
@@ -357,6 +388,23 @@ pub mod stand_in {
       let fingerprint = certificate.fingerprint();
       self.script().certificate = certificate;
       fingerprint
+    }
+
+    /// Confirms a request that waits, as a person at the host does.
+    pub fn confirm(&self, id: ApprovalId) {
+      {
+        let mut script = self.script();
+        let petition = *script.petitions.iter().find(|petition| petition.id == id).unwrap();
+        script.approved.retain(|(approved, _)| *approved != petition.key);
+        script.approved.push((petition.key, id));
+      }
+      self.end(id, Ending::Confirmed);
+      let _ = self.tell.send(Tell::Standing);
+    }
+
+    /// Ends a request that waits, and tells its Mako this.
+    pub fn end(&self, id: ApprovalId, ending: Ending) {
+      let _ = self.tell.send(Tell::Ended(id, ending));
     }
 
     /// Ends every connection.
@@ -400,7 +448,11 @@ pub mod stand_in {
 
     /// Sends this to every Mako, asked or not.
     pub fn whisper(&self, response: &Response) {
-      let _ = self.tell.send(Tell::Text(serde_json::to_string(response).unwrap()));
+      self.whisper_text(serde_json::to_string(response).unwrap());
+    }
+
+    pub fn whisper_text(&self, text: String) {
+      let _ = self.tell.send(Tell::Text(text));
     }
   }
 
@@ -410,9 +462,23 @@ pub mod stand_in {
     }
   }
 
+  /// Keeps a request on the list for as long as its connection holds this.
+  struct Listed<'a> {
+    id: ApprovalId,
+    script: &'a Mutex<Script>,
+  }
+
+  impl Drop for Listed<'_> {
+    fn drop(&mut self) {
+      let mut script = self.script.lock().unwrap();
+      script.petitions.retain(|petition| petition.id != self.id);
+    }
+  }
+
   /// What every connection hears of.
   #[derive(Clone, Debug)]
   enum Tell {
+    Ended(ApprovalId, Ending),
     HangUp,
     /// The list of approvals changed.
     Standing,
@@ -432,7 +498,12 @@ pub mod stand_in {
   }
 
   async fn hear(socket: &mut Client, script: &Mutex<Script>) -> Option<Request> {
-    let message = socket.next().await?.ok()?;
+    let message = loop {
+      let message = socket.next().await?.ok()?;
+      if !message.is_pong() {
+        break message;
+      }
+    };
     let text = message.to_text().ok()?;
     script.lock().unwrap().heard.push(text.to_owned());
     serde_json::from_str(text).ok()
@@ -467,7 +538,12 @@ pub mod stand_in {
     }
   }
 
-  async fn talk(mut socket: Client, script: &Mutex<Script>, tell: &broadcast::Sender<Tell>) -> Option<()> {
+  async fn talk(
+    mut socket: Client,
+    certificate: &str,
+    script: &Mutex<Script>,
+    tell: &broadcast::Sender<Tell>,
+  ) -> Option<()> {
     let mut told = tell.subscribe();
     let connection = approval::connection(socket.get_ref().get_ref().1);
     let Request::Hello {
@@ -494,10 +570,18 @@ pub mod stand_in {
     let (mut hears_updates, mut is_streaming) = (false, false);
     let mut key = None;
     let mut standing = None;
+    // The hash of a request for approval, its ID and the number that it got.
+    let mut fixed = None;
+    let mut listed: Option<Listed> = None;
+    let mut ping = tokio::time::interval(Duration::from_secs(8));
     let mut timer = tokio::time::interval(Duration::from_millis(100));
     loop {
       tokio::select! {
         news = told.recv() => match news.ok()? {
+          Tell::Ended(id, ending) => if listed.as_ref().is_some_and(|listed| listed.id == id) {
+            listed = None;
+            answer(&mut socket, &Response::Asking(Asking::Ended(ending))).await?;
+          },
           Tell::HangUp => return None,
           Tell::Standing => {
             let new = key.as_ref().map(|key| script.lock().unwrap().standing(key));
@@ -510,7 +594,25 @@ pub mod stand_in {
           Tell::Update(update) if hears_updates => answer(&mut socket, &Response::Update(update)).await?,
           Tell::Update(_) => {}
         },
+        _ = ping.tick(), if listed.is_some() => socket.send(Message::Ping(Default::default())).await.ok()?,
         request = hear(&mut socket, script) => match request? {
+          Request::Ask { commitment } => if script.lock().unwrap().asked == Asked::Follow {
+            let (id, random) = (ApprovalId::random().unwrap(), Bytes::random().unwrap());
+            fixed = Some((commitment, id, random));
+            answer(&mut socket, &Response::Asking(Asking::Answered { id, random })).await?;
+          },
+          Request::Introduce { introduction, proof } => if let Some((commitment, id, random)) = fixed.take() {
+            let key = *introduction.key();
+            let is_proven = connection.is_some_and(|bytes| key.is_proven(Purpose::Ask, &bytes, &proof));
+            assert!(is_proven && introduction.commitment() == commitment);
+            {
+              let mut script = script.lock().unwrap();
+              let code = introduction.code(certificate, &random);
+              script.petitions.push(Petition { code, id, key });
+            }
+            listed = Some(Listed { id, script });
+            answer(&mut socket, &Response::Asking(Asking::Waits { seconds: 600 })).await?;
+          },
           Request::Protected { request, ticket } => {
             let outcome = react(&mut script.lock().unwrap(), key.as_ref(), &request);
             if let Some(outcome) = outcome {

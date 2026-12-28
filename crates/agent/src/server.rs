@@ -563,6 +563,7 @@ mod tests {
 
     mod approval {
       use mako_model::{ApprovalId, Asking, Code, GaveUp, Introduction, Key, Outcome, Purpose, Refused, Standing};
+      use mako_sources::{ApprovalRequest, Cancel, RequestEnd};
       use pretty_assertions::assert_eq;
       use tokio::io::copy_bidirectional;
 
@@ -762,6 +763,10 @@ mod tests {
         (socket, standing)
       }
 
+      fn target(address: SocketAddr) -> mako_model::Target {
+        mako_model::Target::new("box", &address.to_string(), mako_model::SourceType::Agent)
+      }
+
       async fn tell(socket: &mut Client, request: &Request) {
         say(socket, &serde_json::to_string(request).unwrap()).await;
       }
@@ -817,6 +822,38 @@ mod tests {
 
       /// The code of Mako itself is at the other end here.
       #[tokio::test]
+      async fn it_approves_a_mako_and_tells_it_how_the_request_ended() {
+        let agent = Agent::start();
+        let (cancel, key) = (Cancel::default(), Key::random().unwrap());
+        let ask = async || {
+          let request = ApprovalRequest::start(&target(agent.address), &key, "desk", &cancel).await;
+          let request = request.unwrap();
+          let waiting = agent.requests.list().remove(0);
+          assert_eq!((request.code, request.id), (waiting.code, waiting.id));
+          assert_eq!(waiting.name, "desk");
+          assert_eq!(request.certificate, mako_model::fingerprint(&agent.certificate));
+          request
+        };
+        let request = ask().await;
+        agent.requests.refuse(request.id).unwrap();
+        assert_eq!(request.end(&cancel).await, RequestEnd::Refused);
+        let request = ask().await;
+        agent.requests.confirm(request.id).unwrap();
+        assert_eq!(agent.approvals.approved(key.public()), Some(request.id));
+        assert_eq!(request.end(&cancel).await, RequestEnd::Confirmed);
+        let request = ask().await;
+        cancel.cancel();
+        assert_eq!(request.end(&cancel).await, RequestEnd::Cancelled);
+        let gone = async {
+          while !agent.requests.list().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+          }
+        };
+        timeout(PATIENCE, gone).await.unwrap();
+      }
+
+      /// The code of Mako itself is at the other end here.
+      #[tokio::test]
       async fn it_does_what_mako_asks_once_it_approved_it() {
         use mako_sources::{Approval, AskKey, NotSent, ProtectedError};
 
@@ -828,9 +865,8 @@ mod tests {
           key: key.public().id(),
         };
         let seed = key.to_text();
-        let target = mako_model::Target::new("box", &agent.address.to_string(), mako_model::SourceType::Agent);
         let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
-        let source = Source::new(target)
+        let source = Source::new(target(agent.address))
           .with_approval(Some(known))
           .with_key(AskKey::new(move || Ok(seed.parse().unwrap())));
         tokio::spawn(source.run(sender));
@@ -994,11 +1030,11 @@ mod tests {
       async fn it_shows_another_code_when_a_program_in_between_asks_for_itself() {
         let agent = Agent::start();
         let proxy = Proxy::new().await;
-        let (near, certificate) = (proxy.address, proxy.certificate.clone());
-        let certificate_seen = certificate.clone();
+        let (near, certificate) = (proxy.address, mako_model::fingerprint(&proxy.certificate));
+        // The code of Mako itself is at the other end here.
         let mako = tokio::spawn(async move {
-          let socket = dial_at(near, &certificate, rustls::DEFAULT_VERSIONS).await;
-          Petition::new(socket, &certificate, "desk").await
+          let key = Key::random().unwrap();
+          ApprovalRequest::start(&target(near), &key, "desk", &Cancel::default()).await
         });
         let mut victim = tokio_tungstenite::accept_async(proxy.accept().await).await.unwrap();
         let mut hear = async || {
@@ -1031,12 +1067,14 @@ mod tests {
         else {
           panic!("no introduction");
         };
-        let mako = mako.await.unwrap();
+        let waits = Asking::Waits {
+          seconds: 600,
+        };
+        answer(&mut victim, Response::Asking(waits)).await;
+        let mako = mako.await.unwrap().unwrap();
         // The program can work out the code that the Mako shows, and the host shows another.
-        assert_eq!(
-          introduction.code(&mako_model::fingerprint(&certificate_seen), &random),
-          mako.code
-        );
+        assert_eq!(introduction.code(&certificate, &random), mako.code);
+        assert_eq!(mako.certificate, certificate);
         let list = agent.requests.list();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].code, between.code);

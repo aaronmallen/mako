@@ -1,8 +1,7 @@
 //! Adds a TrueNAS host, or repairs one, by signing in and making a key.
 
 use mako_config::{Host, SourceType};
-use mako_sources::{Event, KeyError, NewKey, Session, SignIn, SignInError, Step};
-use tokio::sync::watch;
+use mako_sources::{Cancel, Event, KeyError, NewKey, Session, SignIn, SignInError, Step};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -15,31 +14,6 @@ struct Before {
   certificate: Option<String>,
   host: Host,
   token: Option<Zeroizing<String>>,
-}
-
-/// Ends a sign-in from another thread. Clones end the same one.
-#[derive(Clone, Debug)]
-pub struct Cancel(watch::Sender<bool>);
-
-impl Cancel {
-  pub fn cancel(&self) {
-    self.0.send_replace(true);
-  }
-
-  fn is_cancelled(&self) -> bool {
-    *self.0.borrow()
-  }
-
-  async fn wait(&self) {
-    // This holds a sender, so the channel stays open.
-    let _ = self.0.subscribe().wait_for(|is_cancelled| *is_cancelled).await;
-  }
-}
-
-impl Default for Cancel {
-  fn default() -> Self {
-    Self(watch::Sender::new(false))
-  }
 }
 
 #[derive(Debug, thiserror::Error)]

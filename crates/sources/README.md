@@ -36,6 +36,10 @@ Mako takes any certificate from an agent, since stats are worth nothing to a thi
 trusts the other one. Only a match gets the key's proof, the secret of 26.12.1 and what needs approval. With another
 certificate the stats still flow, and `Event::Approval` says so.
 
+`ApprovalRequest` asks one agent for approval over a connection of its own, and gives the code for a person to compare.
+It works the code out from the certificate that this connection showed. An agent can say that somebody confirmed it, and
+so can a program in between, so the caller has to ask the person too.
+
 `ProtectedRequests` is the one way to ask an agent for something that needs approval. It sends nothing until the agent
 has said on that connection that it approved this Mako.
 
