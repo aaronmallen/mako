@@ -84,18 +84,6 @@ impl Verifier {
   }
 }
 
-fn system_roots() -> RootCertStore {
-  let mut roots = RootCertStore::empty();
-  roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-  #[cfg(any(test, feature = "stand-in"))]
-  roots.add_parsable_certificates(TEST_ROOTS.lock().unwrap().iter().cloned());
-  roots
-}
-
-/// Certificates that tests want this computer to trust.
-#[cfg(any(test, feature = "stand-in"))]
-pub static TEST_ROOTS: Mutex<Vec<CertificateDer<'static>>> = Mutex::new(Vec::new());
-
 impl ServerCertVerifier for Verifier {
   fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
     self.provider.signature_verification_algorithms.supported_schemes()
@@ -151,3 +139,15 @@ impl ServerCertVerifier for Verifier {
     )
   }
 }
+
+fn system_roots() -> RootCertStore {
+  let mut roots = RootCertStore::empty();
+  roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+  #[cfg(any(test, feature = "stand-in"))]
+  roots.add_parsable_certificates(TEST_ROOTS.lock().unwrap().iter().cloned());
+  roots
+}
+
+/// Certificates that tests want this computer to trust.
+#[cfg(any(test, feature = "stand-in"))]
+pub static TEST_ROOTS: Mutex<Vec<CertificateDer<'static>>> = Mutex::new(Vec::new());

@@ -4,8 +4,6 @@ mod model;
 pub mod new_key;
 mod scram;
 pub mod sign_in;
-#[cfg(any(test, feature = "stand-in"))]
-pub mod stand_in;
 
 use std::{collections::HashMap, time::Duration};
 
@@ -226,6 +224,22 @@ pub async fn run(
   }
 }
 
+/// Sends the key to TrueNAS 27 the old way, for the one login that can tell who owns it. The empty owner is saved first,
+/// so that no failure after this makes Mako send the key again.
+async fn ask_once(client: &mut Client, host: &mut Host, token: &str, reporter: &mut Reporter) -> Result<(), Error> {
+  if host.key_owner().is_some() {
+    return Err(Error::MissingKeyOwner);
+  }
+  let (saved, mut is_saved) = mpsc::unbounded_channel();
+  reporter.send(Event::AskingKeyOwner(saved));
+  is_saved.recv().await.ok_or(Error::NotSaved)?;
+  *host = host.clone().with_key_owner(Some(String::new()));
+  if client.call("auth.login_with_api_key", [token]).await? != Value::Bool(true) {
+    return Err(Error::RefusedKey);
+  }
+  Ok(())
+}
+
 /// Asks TrueNAS to let this login change nothing. Only `null` means that it agreed.
 async fn become_read_only(client: &mut Client, host: &Host) -> bool {
   match client.call("privilege.become_readonly", json!([])).await {
@@ -241,20 +255,11 @@ async fn become_read_only(client: &mut Client, host: &Host) -> bool {
   }
 }
 
-/// Sends the key to TrueNAS 27 the old way, for the one login that can tell who owns it. The empty owner is saved first,
-/// so that no failure after this makes Mako send the key again.
-async fn ask_once(client: &mut Client, host: &mut Host, token: &str, reporter: &mut Reporter) -> Result<(), Error> {
-  if host.key_owner().is_some() {
-    return Err(Error::MissingKeyOwner);
-  }
-  let (saved, mut is_saved) = mpsc::unbounded_channel();
-  reporter.send(Event::AskingKeyOwner(saved));
-  is_saved.recv().await.ok_or(Error::NotSaved)?;
-  *host = host.clone().with_key_owner(Some(String::new()));
-  if client.call("auth.login_with_api_key", [token]).await? != Value::Bool(true) {
-    return Err(Error::RefusedKey);
-  }
-  Ok(())
+fn decode<T: serde::de::DeserializeOwned>(method: &str, result: Result<Value, Error>) -> Option<T> {
+  result
+    .and_then(|value| Ok(serde_json::from_value(value)?))
+    .inspect_err(|error| log::warn!("{method}: {error}"))
+    .ok()
 }
 
 /// Asks whose key this login used, and answers only when Mako did not know. The login of TrueNAS 27 that sends no key
@@ -282,12 +287,8 @@ fn owner_name(me: &Value) -> Option<String> {
     .map(ToOwned::to_owned)
 }
 
-fn decode<T: serde::de::DeserializeOwned>(method: &str, result: Result<Value, Error>) -> Option<T> {
-  result
-    .and_then(|value| Ok(serde_json::from_value(value)?))
-    .inspect_err(|error| log::warn!("{method}: {error}"))
-    .ok()
-}
+#[cfg(any(test, feature = "stand-in"))]
+pub mod stand_in;
 
 #[cfg(test)]
 mod tests {
@@ -307,6 +308,13 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    fn assert_no_key(nas: &StandIn, events: &[Event]) {
+      let all = format!("{:?} {events:?}", nas.script().received);
+      assert!(!all.contains(KEY.split_once('-').unwrap().1), "{all}");
+      assert_eq!(nas.calls("auth.login_with_api_key"), 0);
+      assert!(!all.contains("API_KEY_PLAIN"));
+    }
 
     async fn collect(address: &str, certificate: Option<String>) -> Vec<Event> {
       let host = Host::new("nas", address, SourceType::TrueNas).unwrap();
@@ -334,6 +342,46 @@ mod tests {
       }
       task.abort();
       events
+    }
+
+    /// Runs a source with a key that has an owner until it stops, or until a snapshot comes.
+    async fn collect_owned(nas: &StandIn, scheme: &str, key: &str) -> Vec<Event> {
+      let host = Host::new("nas", &format!("{scheme}://{}", nas.address), SourceType::TrueNas)
+        .unwrap()
+        .with_key_owner(Some(OWNER.into()));
+      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let source = Source::new(host).with_token(Some(Zeroizing::new(key.into())));
+      let task = tokio::spawn(source.run(sender));
+      let mut events = Vec::new();
+      while let Some(event) = timeout(Duration::from_secs(10), receiver.recv()).await.unwrap() {
+        events.push(event);
+        if matches!(events.last(), Some(Event::Snapshot(_))) {
+          break;
+        }
+      }
+      task.abort();
+      events
+    }
+
+    /// Connects once, for as long as the server lets it, and says why that ended.
+    async fn connect_once(nas: &StandIn, certificate: &mut Option<String>) -> Error {
+      let mut host = Host::new("nas", &nas.address, SourceType::TrueNas).unwrap();
+      let (sender, mut receiver) = mpsc::unbounded_channel();
+      tokio::spawn(async move {
+        while let Some(event) = receiver.recv().await {
+          if let Event::AskingKeyOwner(saved) = event {
+            saved.send(()).unwrap();
+          }
+        }
+      });
+      let mut reporter = Reporter::new(sender, None);
+      run(&mut host, Some(&"key".into()), certificate, &mut reporter)
+        .await
+        .unwrap_err()
+    }
+
+    fn hang_up(nas: &StandIn) {
+      nas.on("auth.login_with_api_key", |_| Answer::HangUp);
     }
 
     #[tokio::test]
@@ -379,90 +427,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn it_tries_the_older_api_only_when_the_newest_is_not_there() {
+    async fn it_follows_a_nas_between_versions() {
       let nas = StandIn::start(OLDER).await;
-      for status in [401, 403, 500, 502, 503] {
-        let status = StatusCode::from_u16(status).unwrap();
-        nas.script().versions.insert(NEWEST, status);
-        let events = collect(&nas.address, None).await;
-        let [
-          Event::Disconnected {
-            reason,
-            stop: None,
-          },
-        ] = &events[..]
-        else {
-          panic!("{events:?}");
-        };
-        assert!(reason.contains(status.as_str()), "{reason}");
-      }
-      assert_eq!(nas.script().paths, vec![format!("/api/{NEWEST}"); 5]);
-      assert!(nas.script().received.is_empty());
+      let events = collect_owned(&nas, "https", KEY).await;
+      assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
+      assert_eq!(nas.calls("auth.login_with_api_key"), 1);
+      nas.script().received.clear();
       nas.script().versions.insert(NEWEST, StatusCode::OK);
-      let events = collect(&nas.address, None).await;
-      assert!(matches!(&events[1], Event::Connected(detail) if detail == "API v27.0.0"));
-      nas.script().versions.clear();
-      let events = collect(&nas.address, None).await;
+      let events = collect_owned(&nas, "https", KEY).await;
+      assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
+      assert_no_key(&nas, &events);
+
+      nas.script().versions.remove(NEWEST);
+      nas.script().received.clear();
+      nas.script().certificate = None;
+      let events = collect_owned(&nas, "http", KEY).await;
       assert!(
-        matches!(&events[0], Event::Disconnected { reason, .. } if reason.contains("does not serve the TrueNAS API"))
+        matches!(events.last(), Some(Event::Disconnected { reason, .. }) if reason.contains("use https://")),
+        "{events:?}"
       );
-    }
-
-    #[tokio::test]
-    async fn it_sends_no_key_over_plain_http() {
-      for version in [OLDER, NEWEST] {
-        let nas = StandIn::start(version).await;
-        nas.script().certificate = None;
-        let port = nas.address.rsplit(':').next().unwrap();
-        for address in [format!("http://{}", nas.address), format!("http://localhost:{port}")] {
-          let events = collect(&address, None).await;
-          let [
-            Event::Disconnected {
-              reason,
-              stop: Some(_),
-            },
-          ] = &events[..]
-          else {
-            panic!("{events:?}");
-          };
-          assert!(reason.contains("use https://"), "{reason}");
-        }
-        assert!(nas.script().received.is_empty());
-      }
-    }
-
-    #[tokio::test]
-    async fn it_says_read_only_only_when_truenas_agreed() {
-      let refusal = json!({"code":-32001,"message":"no"});
-      for (version, answer, detail) in [
-        (NEWEST, Some(Ok(Value::Null)), "API v27.0.0 · read-only login"),
-        (NEWEST, Some(Ok(json!(false))), "API v27.0.0"),
-        (NEWEST, Some(Ok(json!({"readonly":true}))), "API v27.0.0"),
-        (NEWEST, Some(Err(refusal)), "API v27.0.0"),
-        (OLDER, None, "API v25.10.0"),
-      ] {
-        let nas = StandIn::start(version).await;
-        if let Some(answer) = answer {
-          nas.on("privilege.become_readonly", move |_| match answer.clone() {
-            Ok(result) => Answer::Result(result),
-            Err(error) => Answer::Error(error),
-          });
-        }
-        let events = collect(&nas.address, None).await;
-        assert!(
-          matches!(&events[1], Event::Connected(shown) if shown == detail),
-          "{events:?}"
-        );
-        assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
-        let script = nas.script();
-        let first: Vec<&str> = script
-          .received
-          .iter()
-          .take(2)
-          .map(|(method, _)| method.as_str())
-          .collect();
-        assert_eq!(first, ["auth.login_with_api_key", "privilege.become_readonly"]);
-      }
+      assert!(nas.script().received.is_empty());
     }
 
     #[tokio::test]
@@ -511,30 +495,18 @@ mod tests {
       }
     }
 
-    /// Runs a source with a key that has an owner until it stops, or until a snapshot comes.
-    async fn collect_owned(nas: &StandIn, scheme: &str, key: &str) -> Vec<Event> {
-      let host = Host::new("nas", &format!("{scheme}://{}", nas.address), SourceType::TrueNas)
-        .unwrap()
-        .with_key_owner(Some(OWNER.into()));
-      let (sender, mut receiver) = mpsc::unbounded_channel();
-      let source = Source::new(host).with_token(Some(Zeroizing::new(key.into())));
-      let task = tokio::spawn(source.run(sender));
-      let mut events = Vec::new();
-      while let Some(event) = timeout(Duration::from_secs(10), receiver.recv()).await.unwrap() {
-        events.push(event);
-        if matches!(events.last(), Some(Event::Snapshot(_))) {
-          break;
-        }
-      }
-      task.abort();
-      events
-    }
-
-    fn assert_no_key(nas: &StandIn, events: &[Event]) {
-      let all = format!("{:?} {events:?}", nas.script().received);
-      assert!(!all.contains(KEY.split_once('-').unwrap().1), "{all}");
-      assert_eq!(nas.calls("auth.login_with_api_key"), 0);
-      assert!(!all.contains("API_KEY_PLAIN"));
+    #[tokio::test]
+    async fn it_lists_containers_on_the_newest_api() {
+      let nas = StandIn::start(NEWEST).await;
+      let events = collect(&nas.address, None).await;
+      let Some(Event::Snapshot(snapshot)) = events.last() else {
+        panic!("{events:?}");
+      };
+      let containers = snapshot.containers().as_ref().unwrap();
+      assert_eq!((containers[0].cpu(), containers[0].memory()), (20.0, 2 * 1024 * 1024));
+      assert_eq!(containers[0].disk(), Some(DiskUse::Rate(1024.0, 2048.0)));
+      assert_eq!(containers[0].version(), "Debian 13");
+      assert_eq!(containers[1].state(), AppState::Suspended);
     }
 
     #[tokio::test]
@@ -554,6 +526,190 @@ mod tests {
           assert_eq!(nas.calls("auth.me"), 0);
         }
       }
+    }
+
+    #[tokio::test]
+    async fn it_refuses_a_certificate_that_changed_after_a_lost_login() {
+      let nas = StandIn::start(OLDER).await;
+      hang_up(&nas);
+      let mut remembered = None;
+      connect_once(&nas, &mut remembered).await;
+      nas.script().certificate = Some(Certificate::self_signed());
+      let error = connect_once(&nas, &mut remembered).await;
+      assert!(matches!(error, Error::CertificateChanged { .. }), "{error}");
+      assert_eq!(nas.script().received.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn it_refuses_a_certificate_that_changes_between_two_versions() {
+      let nas = StandIn::start(OLDER).await;
+      nas.script().next_certificate = Some(Certificate::self_signed());
+      let error = connect_once(&nas, &mut None).await;
+      assert!(matches!(error, Error::CertificateChanged { .. }), "{error}");
+      assert_eq!(nas.script().paths, [format!("/api/{NEWEST}")]);
+      assert!(nas.script().received.is_empty());
+    }
+
+    #[tokio::test]
+    async fn it_remembers_a_certificate_that_this_computer_trusts() {
+      let nas = StandIn::start(NEWEST).await;
+      hang_up(&nas);
+      let authority = Authority::generate();
+      let (first, renewed) = (authority.sign(), authority.sign());
+      let mut remembered = None;
+      nas.script().certificate = Some(first.clone());
+      assert!(!connect_once(&nas, &mut remembered).await.stop().is_some());
+      assert_eq!(remembered, Some(first.fingerprint()));
+
+      let stranger = Certificate::self_signed();
+      nas.script().certificate = Some(stranger.clone());
+      let error = connect_once(&nas, &mut remembered).await;
+      assert!(
+        matches!(&error, Error::CertificateChanged { known, presented }
+          if *known == first.fingerprint() && *presented == stranger.fingerprint()),
+        "{error}"
+      );
+      assert_eq!(nas.script().received.len(), 1);
+
+      nas.script().certificate = Some(renewed.clone());
+      nas.script().versions.insert(NEWEST, StatusCode::SERVICE_UNAVAILABLE);
+      let error = connect_once(&nas, &mut remembered).await;
+      assert!(matches!(error, Error::Status(_)), "{error}");
+      nas.script().versions.insert(NEWEST, StatusCode::OK);
+      connect_once(&nas, &mut remembered).await;
+      assert_eq!(remembered, Some(renewed.fingerprint()));
+      assert_eq!(nas.script().received.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn it_says_read_only_only_when_truenas_agreed() {
+      let refusal = json!({"code":-32001,"message":"no"});
+      for (version, answer, detail) in [
+        (NEWEST, Some(Ok(Value::Null)), "API v27.0.0 · read-only login"),
+        (NEWEST, Some(Ok(json!(false))), "API v27.0.0"),
+        (NEWEST, Some(Ok(json!({"readonly":true}))), "API v27.0.0"),
+        (NEWEST, Some(Err(refusal)), "API v27.0.0"),
+        (OLDER, None, "API v25.10.0"),
+      ] {
+        let nas = StandIn::start(version).await;
+        if let Some(answer) = answer {
+          nas.on("privilege.become_readonly", move |_| match answer.clone() {
+            Ok(result) => Answer::Result(result),
+            Err(error) => Answer::Error(error),
+          });
+        }
+        let events = collect(&nas.address, None).await;
+        assert!(
+          matches!(&events[1], Event::Connected(shown) if shown == detail),
+          "{events:?}"
+        );
+        assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
+        let script = nas.script();
+        let first: Vec<&str> = script
+          .received
+          .iter()
+          .take(2)
+          .map(|(method, _)| method.as_str())
+          .collect();
+        assert_eq!(first, ["auth.login_with_api_key", "privilege.become_readonly"]);
+      }
+    }
+
+    #[tokio::test]
+    async fn it_sends_no_key_over_plain_http() {
+      for version in [OLDER, NEWEST] {
+        let nas = StandIn::start(version).await;
+        nas.script().certificate = None;
+        let port = nas.address.rsplit(':').next().unwrap();
+        for address in [format!("http://{}", nas.address), format!("http://localhost:{port}")] {
+          let events = collect(&address, None).await;
+          let [
+            Event::Disconnected {
+              reason,
+              stop: Some(_),
+            },
+          ] = &events[..]
+          else {
+            panic!("{events:?}");
+          };
+          assert!(reason.contains("use https://"), "{reason}");
+        }
+        assert!(nas.script().received.is_empty());
+      }
+    }
+
+    #[tokio::test]
+    async fn it_sends_no_key_that_27_cannot_check() {
+      let nas = StandIn::start(NEWEST).await;
+      let events = collect_owned(&nas, "https", "secret").await;
+      assert!(
+        matches!(events.last(), Some(Event::Disconnected { reason, stop: Some(_) }) if reason.contains("no number")),
+        "{events:?}"
+      );
+      assert!(nas.script().received.is_empty());
+      let events = collect_owned(&nas, "https", "1-another").await;
+      assert!(
+        matches!(events.last(), Some(Event::Disconnected { reason, stop: Some(_) }) if reason.contains("refused")),
+        "{events:?}"
+      );
+    }
+
+    #[tokio::test]
+    async fn it_sends_no_key_to_27_when_that_was_not_saved_first() {
+      let nas = StandIn::start(NEWEST).await;
+      let mut host = Host::new("nas", &nas.address, SourceType::TrueNas).unwrap();
+      let (sender, receiver) = mpsc::unbounded_channel();
+      drop(receiver);
+      let mut reporter = Reporter::new(sender, None);
+      let error = run(&mut host, Some(&KEY.into()), &mut None, &mut reporter)
+        .await
+        .unwrap_err();
+      assert!(matches!(error, Error::NotSaved) && !error.stop().is_some(), "{error}");
+      let mut host = host.with_key_owner(Some(String::new()));
+      let error = run(&mut host, Some(&KEY.into()), &mut None, &mut reporter)
+        .await
+        .unwrap_err();
+      assert!(
+        matches!(error, Error::MissingKeyOwner) && error.stop().is_some(),
+        "{error}"
+      );
+      assert!(nas.script().received.is_empty());
+    }
+
+    #[tokio::test]
+    async fn it_sends_no_token_when_the_certificate_changed() {
+      let nas = StandIn::start(OLDER).await;
+      let events = collect(&nas.address, Some("0".repeat(64))).await;
+      let [
+        Event::CertificateChanged {
+          known,
+          presented,
+        },
+      ] = &events[..]
+      else {
+        panic!("{events:?}");
+      };
+      assert_eq!((known.as_str(), presented.len()), ("0".repeat(64).as_str(), 64));
+      assert!(nas.script().received.is_empty());
+    }
+
+    #[tokio::test]
+    async fn it_starts_a_dropped_login_over_with_a_new_nonce() {
+      let nas = StandIn::start(NEWEST).await;
+      let mut is_first = true;
+      nas.on("auth.login_ex", move |step| {
+        if step[0]["scram_type"] == "CLIENT_FINAL_MESSAGE" && std::mem::take(&mut is_first) {
+          Answer::HangUp
+        } else {
+          Answer::Usual
+        }
+      });
+      let events = collect_owned(&nas, "https", KEY).await;
+      assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
+      let script = nas.script();
+      let first = |index: usize| script.received[index].1[0]["rfc_str"].clone();
+      assert_ne!(first(0), first(2));
+      assert_eq!(script.received[2].1[0]["scram_type"], "CLIENT_FIRST_MESSAGE");
     }
 
     #[tokio::test]
@@ -642,188 +798,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn it_sends_no_key_that_27_cannot_check() {
-      let nas = StandIn::start(NEWEST).await;
-      let events = collect_owned(&nas, "https", "secret").await;
-      assert!(
-        matches!(events.last(), Some(Event::Disconnected { reason, stop: Some(_) }) if reason.contains("no number")),
-        "{events:?}"
-      );
-      assert!(nas.script().received.is_empty());
-      let events = collect_owned(&nas, "https", "1-another").await;
-      assert!(
-        matches!(events.last(), Some(Event::Disconnected { reason, stop: Some(_) }) if reason.contains("refused")),
-        "{events:?}"
-      );
-    }
-
-    #[tokio::test]
-    async fn it_starts_a_dropped_login_over_with_a_new_nonce() {
-      let nas = StandIn::start(NEWEST).await;
-      let mut is_first = true;
-      nas.on("auth.login_ex", move |step| {
-        if step[0]["scram_type"] == "CLIENT_FINAL_MESSAGE" && std::mem::take(&mut is_first) {
-          Answer::HangUp
-        } else {
-          Answer::Usual
-        }
-      });
-      let events = collect_owned(&nas, "https", KEY).await;
-      assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
-      let script = nas.script();
-      let first = |index: usize| script.received[index].1[0]["rfc_str"].clone();
-      assert_ne!(first(0), first(2));
-      assert_eq!(script.received[2].1[0]["scram_type"], "CLIENT_FIRST_MESSAGE");
-    }
-
-    #[tokio::test]
-    async fn it_follows_a_nas_between_versions() {
+    async fn it_tries_the_older_api_only_when_the_newest_is_not_there() {
       let nas = StandIn::start(OLDER).await;
-      let events = collect_owned(&nas, "https", KEY).await;
-      assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
-      assert_eq!(nas.calls("auth.login_with_api_key"), 1);
-      nas.script().received.clear();
+      for status in [401, 403, 500, 502, 503] {
+        let status = StatusCode::from_u16(status).unwrap();
+        nas.script().versions.insert(NEWEST, status);
+        let events = collect(&nas.address, None).await;
+        let [
+          Event::Disconnected {
+            reason,
+            stop: None,
+          },
+        ] = &events[..]
+        else {
+          panic!("{events:?}");
+        };
+        assert!(reason.contains(status.as_str()), "{reason}");
+      }
+      assert_eq!(nas.script().paths, vec![format!("/api/{NEWEST}"); 5]);
+      assert!(nas.script().received.is_empty());
       nas.script().versions.insert(NEWEST, StatusCode::OK);
-      let events = collect_owned(&nas, "https", KEY).await;
-      assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
-      assert_no_key(&nas, &events);
-
-      nas.script().versions.remove(NEWEST);
-      nas.script().received.clear();
-      nas.script().certificate = None;
-      let events = collect_owned(&nas, "http", KEY).await;
-      assert!(
-        matches!(events.last(), Some(Event::Disconnected { reason, .. }) if reason.contains("use https://")),
-        "{events:?}"
-      );
-      assert!(nas.script().received.is_empty());
-    }
-
-    #[tokio::test]
-    async fn it_sends_no_key_to_27_when_that_was_not_saved_first() {
-      let nas = StandIn::start(NEWEST).await;
-      let mut host = Host::new("nas", &nas.address, SourceType::TrueNas).unwrap();
-      let (sender, receiver) = mpsc::unbounded_channel();
-      drop(receiver);
-      let mut reporter = Reporter::new(sender, None);
-      let error = run(&mut host, Some(&KEY.into()), &mut None, &mut reporter)
-        .await
-        .unwrap_err();
-      assert!(matches!(error, Error::NotSaved) && !error.stop().is_some(), "{error}");
-      let mut host = host.with_key_owner(Some(String::new()));
-      let error = run(&mut host, Some(&KEY.into()), &mut None, &mut reporter)
-        .await
-        .unwrap_err();
-      assert!(
-        matches!(error, Error::MissingKeyOwner) && error.stop().is_some(),
-        "{error}"
-      );
-      assert!(nas.script().received.is_empty());
-    }
-
-    /// Connects once, for as long as the server lets it, and says why that ended.
-    async fn connect_once(nas: &StandIn, certificate: &mut Option<String>) -> Error {
-      let mut host = Host::new("nas", &nas.address, SourceType::TrueNas).unwrap();
-      let (sender, mut receiver) = mpsc::unbounded_channel();
-      tokio::spawn(async move {
-        while let Some(event) = receiver.recv().await {
-          if let Event::AskingKeyOwner(saved) = event {
-            saved.send(()).unwrap();
-          }
-        }
-      });
-      let mut reporter = Reporter::new(sender, None);
-      run(&mut host, Some(&"key".into()), certificate, &mut reporter)
-        .await
-        .unwrap_err()
-    }
-
-    fn hang_up(nas: &StandIn) {
-      nas.on("auth.login_with_api_key", |_| Answer::HangUp);
-    }
-
-    #[tokio::test]
-    async fn it_remembers_a_certificate_that_this_computer_trusts() {
-      let nas = StandIn::start(NEWEST).await;
-      hang_up(&nas);
-      let authority = Authority::generate();
-      let (first, renewed) = (authority.sign(), authority.sign());
-      let mut remembered = None;
-      nas.script().certificate = Some(first.clone());
-      assert!(!connect_once(&nas, &mut remembered).await.stop().is_some());
-      assert_eq!(remembered, Some(first.fingerprint()));
-
-      let stranger = Certificate::self_signed();
-      nas.script().certificate = Some(stranger.clone());
-      let error = connect_once(&nas, &mut remembered).await;
-      assert!(
-        matches!(&error, Error::CertificateChanged { known, presented }
-          if *known == first.fingerprint() && *presented == stranger.fingerprint()),
-        "{error}"
-      );
-      assert_eq!(nas.script().received.len(), 1);
-
-      nas.script().certificate = Some(renewed.clone());
-      nas.script().versions.insert(NEWEST, StatusCode::SERVICE_UNAVAILABLE);
-      let error = connect_once(&nas, &mut remembered).await;
-      assert!(matches!(error, Error::Status(_)), "{error}");
-      nas.script().versions.insert(NEWEST, StatusCode::OK);
-      connect_once(&nas, &mut remembered).await;
-      assert_eq!(remembered, Some(renewed.fingerprint()));
-      assert_eq!(nas.script().received.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn it_refuses_a_certificate_that_changed_after_a_lost_login() {
-      let nas = StandIn::start(OLDER).await;
-      hang_up(&nas);
-      let mut remembered = None;
-      connect_once(&nas, &mut remembered).await;
-      nas.script().certificate = Some(Certificate::self_signed());
-      let error = connect_once(&nas, &mut remembered).await;
-      assert!(matches!(error, Error::CertificateChanged { .. }), "{error}");
-      assert_eq!(nas.script().received.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn it_refuses_a_certificate_that_changes_between_two_versions() {
-      let nas = StandIn::start(OLDER).await;
-      nas.script().next_certificate = Some(Certificate::self_signed());
-      let error = connect_once(&nas, &mut None).await;
-      assert!(matches!(error, Error::CertificateChanged { .. }), "{error}");
-      assert_eq!(nas.script().paths, [format!("/api/{NEWEST}")]);
-      assert!(nas.script().received.is_empty());
-    }
-
-    #[tokio::test]
-    async fn it_lists_containers_on_the_newest_api() {
-      let nas = StandIn::start(NEWEST).await;
       let events = collect(&nas.address, None).await;
-      let Some(Event::Snapshot(snapshot)) = events.last() else {
-        panic!("{events:?}");
-      };
-      let containers = snapshot.containers().as_ref().unwrap();
-      assert_eq!((containers[0].cpu(), containers[0].memory()), (20.0, 2 * 1024 * 1024));
-      assert_eq!(containers[0].disk(), Some(DiskUse::Rate(1024.0, 2048.0)));
-      assert_eq!(containers[0].version(), "Debian 13");
-      assert_eq!(containers[1].state(), AppState::Suspended);
-    }
-
-    #[tokio::test]
-    async fn it_sends_no_token_when_the_certificate_changed() {
-      let nas = StandIn::start(OLDER).await;
-      let events = collect(&nas.address, Some("0".repeat(64))).await;
-      let [
-        Event::CertificateChanged {
-          known,
-          presented,
-        },
-      ] = &events[..]
-      else {
-        panic!("{events:?}");
-      };
-      assert_eq!((known.as_str(), presented.len()), ("0".repeat(64).as_str(), 64));
-      assert!(nas.script().received.is_empty());
+      assert!(matches!(&events[1], Event::Connected(detail) if detail == "API v27.0.0"));
+      nas.script().versions.clear();
+      let events = collect(&nas.address, None).await;
+      assert!(
+        matches!(&events[0], Event::Disconnected { reason, .. } if reason.contains("does not serve the TrueNAS API"))
+      );
     }
   }
 }

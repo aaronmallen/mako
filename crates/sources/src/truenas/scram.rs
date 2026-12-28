@@ -14,48 +14,9 @@ use zeroize::Zeroizing;
 use super::client::Client;
 use crate::Error;
 
+const BROKEN: Error = Error::Login("TrueNAS sent an answer that Mako cannot read");
 const LARGEST_MESSAGE: usize = 8192;
 const MOST_ITERATIONS: u32 = 1_000_000;
-
-/// Logs in with a key, and checks that TrueNAS knows that key too. No failure here may lead to a login that sends it.
-pub async fn login(client: &mut Client, owner: &str, key: &str) -> Result<(), Error> {
-  let mut nonce = [0; 32];
-  SystemRandom::new()
-    .fill(&mut nonce)
-    .map_err(|_| Error::Login("this computer gave no random numbers"))?;
-  let exchange = Exchange::new(owner, key, nonce)?;
-  let challenge = send(
-    client,
-    "CLIENT_FIRST_MESSAGE",
-    exchange.first(),
-    "SERVER_FIRST_RESPONSE",
-  )
-  .await?;
-  // The key takes many rounds to work out, which would hold up every other host.
-  let (last, proof) = tokio::task::spawn_blocking(move || exchange.answer(&challenge))
-    .await
-    .map_err(|_| Error::Login("Mako could not work out the answer"))??;
-  let signature = send(client, "CLIENT_FINAL_MESSAGE", last, "SERVER_FINAL_RESPONSE").await?;
-  proof.check(&signature)
-}
-
-async fn send(client: &mut Client, kind: &str, message: String, expected: &str) -> Result<String, Error> {
-  let step = json!([{"mechanism":"SCRAM","scram_type":kind,"rfc_str":message}]);
-  let answer = client.call("auth.login_ex", step).await?;
-  match answer["response_type"].as_str() {
-    Some("AUTH_ERR" | "EXPIRED") => return Err(Error::RefusedKey),
-    Some("DENIED") => return Err(Error::Login("the owner of this key may not use the TrueNAS API")),
-    Some("SCRAM_RESPONSE") if answer["scram_type"] == expected => {}
-    _ => return Err(BROKEN),
-  }
-  answer["rfc_str"]
-    .as_str()
-    .filter(|message| message.len() <= LARGEST_MESSAGE)
-    .map(ToOwned::to_owned)
-    .ok_or(BROKEN)
-}
-
-const BROKEN: Error = Error::Login("TrueNAS sent an answer that Mako cannot read");
 
 struct Exchange {
   nonce: [u8; 32],
@@ -163,6 +124,44 @@ impl Proof {
   }
 }
 
+/// Logs in with a key, and checks that TrueNAS knows that key too. No failure here may lead to a login that sends it.
+pub async fn login(client: &mut Client, owner: &str, key: &str) -> Result<(), Error> {
+  let mut nonce = [0; 32];
+  SystemRandom::new()
+    .fill(&mut nonce)
+    .map_err(|_| Error::Login("this computer gave no random numbers"))?;
+  let exchange = Exchange::new(owner, key, nonce)?;
+  let challenge = send(
+    client,
+    "CLIENT_FIRST_MESSAGE",
+    exchange.first(),
+    "SERVER_FIRST_RESPONSE",
+  )
+  .await?;
+  // The key takes many rounds to work out, which would hold up every other host.
+  let (last, proof) = tokio::task::spawn_blocking(move || exchange.answer(&challenge))
+    .await
+    .map_err(|_| Error::Login("Mako could not work out the answer"))??;
+  let signature = send(client, "CLIENT_FINAL_MESSAGE", last, "SERVER_FINAL_RESPONSE").await?;
+  proof.check(&signature)
+}
+
+async fn send(client: &mut Client, kind: &str, message: String, expected: &str) -> Result<String, Error> {
+  let step = json!([{"mechanism":"SCRAM","scram_type":kind,"rfc_str":message}]);
+  let answer = client.call("auth.login_ex", step).await?;
+  match answer["response_type"].as_str() {
+    Some("AUTH_ERR" | "EXPIRED") => return Err(Error::RefusedKey),
+    Some("DENIED") => return Err(Error::Login("the owner of this key may not use the TrueNAS API")),
+    Some("SCRAM_RESPONSE") if answer["scram_type"] == expected => {}
+    _ => return Err(BROKEN),
+  }
+  answer["rfc_str"]
+    .as_str()
+    .filter(|message| message.len() <= LARGEST_MESSAGE)
+    .map(ToOwned::to_owned)
+    .ok_or(BROKEN)
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -176,6 +175,33 @@ mod tests {
 
     fn exchange() -> Exchange {
       Exchange::new("sam=a,b", "7-Secret64", std::array::from_fn(|index| index as u8)).unwrap()
+    }
+
+    #[test]
+    fn it_needs_a_key_with_a_number() {
+      for key in ["", "-", "secret", "-secret", "7-", "a7-secret", "7secret"] {
+        let error = Exchange::new("sam", key, [0; 32]).err().unwrap();
+        assert!(matches!(error, Error::KeyFormat) && error.stop().is_some(), "{key}");
+      }
+    }
+
+    #[test]
+    fn it_refuses_a_broken_challenge() {
+      for rest in [
+        "",
+        ",s=c2FsdA==",
+        ",s=c2FsdA==,i=",
+        ",s=c2FsdA==,i=0",
+        ",s=c2FsdA==,i=1000001",
+        ",s=c2FsdA==,i=99999999999",
+        ",s=c2FsdA==,i=-1",
+        ",s=,i=1",
+        ",s=!,i=1",
+        ",i=1,s=c2FsdA==",
+      ] {
+        let challenge = format!("r={NONCE}more{rest}");
+        assert!(exchange().answer(&challenge).is_err(), "{rest}");
+      }
     }
 
     #[test]
@@ -215,33 +241,6 @@ mod tests {
       ] {
         let challenge = format!("r={nonce},s=c2FsdA==,i=1");
         assert_eq!(exchange().answer(&challenge).is_ok(), is_good, "{nonce}");
-      }
-    }
-
-    #[test]
-    fn it_refuses_a_broken_challenge() {
-      for rest in [
-        "",
-        ",s=c2FsdA==",
-        ",s=c2FsdA==,i=",
-        ",s=c2FsdA==,i=0",
-        ",s=c2FsdA==,i=1000001",
-        ",s=c2FsdA==,i=99999999999",
-        ",s=c2FsdA==,i=-1",
-        ",s=,i=1",
-        ",s=!,i=1",
-        ",i=1,s=c2FsdA==",
-      ] {
-        let challenge = format!("r={NONCE}more{rest}");
-        assert!(exchange().answer(&challenge).is_err(), "{rest}");
-      }
-    }
-
-    #[test]
-    fn it_needs_a_key_with_a_number() {
-      for key in ["", "-", "secret", "-secret", "7-", "a7-secret", "7secret"] {
-        let error = Exchange::new("sam", key, [0; 32]).err().unwrap();
-        assert!(matches!(error, Error::KeyFormat) && error.stop().is_some(), "{key}");
       }
     }
   }

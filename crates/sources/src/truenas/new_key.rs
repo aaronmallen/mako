@@ -53,6 +53,14 @@ impl fmt::Debug for NewKey {
   }
 }
 
+enum Refusal {
+  NameTaken,
+  NotAllowed,
+  Other(String),
+  /// TrueNAS may have made the key before this went wrong.
+  Unclear,
+}
+
 impl Session {
   /// Deletes a key that this Mako just made.
   pub async fn delete_key(&mut self, key: &NewKey) -> Result<(), KeyError> {
@@ -102,12 +110,40 @@ impl Session {
   }
 }
 
-enum Refusal {
-  NameTaken,
-  NotAllowed,
-  Other(String),
-  /// TrueNAS may have made the key before this went wrong.
-  Unclear,
+pub fn key_name(computer: &str, number: usize) -> String {
+  let computer = one_line(computer);
+  let computer = if computer.is_empty() {
+    "an unnamed computer"
+  } else {
+    &computer
+  };
+  let suffix = if number == 1 {
+    String::new()
+  } else {
+    format!(" {number}")
+  };
+  let name: String = format!("Mako on {computer}")
+    .chars()
+    .take(LONGEST_NAME - suffix.len())
+    .collect();
+  format!("{}{suffix}", name.trim_end())
+}
+
+/// Takes the key out of a good answer. Its number stands in front, and must be the one that TrueNAS names.
+fn made(result: &mut Value) -> Option<(u64, Zeroizing<String>)> {
+  let id = result["id"].as_u64()?;
+  let Value::String(key) = result.get_mut("key")?.take() else {
+    return None;
+  };
+  let key = Zeroizing::new(key);
+  let (number, secret) = key.split_once('-')?;
+  (number == id.to_string() && !secret.is_empty()).then_some(())?;
+  Some((id, key))
+}
+
+fn one_line(text: &str) -> String {
+  let text = text.replace(char::is_control, " ");
+  text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn refusal(error: &Value) -> Refusal {
@@ -136,42 +172,6 @@ fn refusal(error: &Value) -> Refusal {
   Refusal::Other(one_line(&reason).chars().take(LONGEST_NAME).collect())
 }
 
-/// Takes the key out of a good answer. Its number stands in front, and must be the one that TrueNAS names.
-fn made(result: &mut Value) -> Option<(u64, Zeroizing<String>)> {
-  let id = result["id"].as_u64()?;
-  let Value::String(key) = result.get_mut("key")?.take() else {
-    return None;
-  };
-  let key = Zeroizing::new(key);
-  let (number, secret) = key.split_once('-')?;
-  (number == id.to_string() && !secret.is_empty()).then_some(())?;
-  Some((id, key))
-}
-
-pub fn key_name(computer: &str, number: usize) -> String {
-  let computer = one_line(computer);
-  let computer = if computer.is_empty() {
-    "an unnamed computer"
-  } else {
-    &computer
-  };
-  let suffix = if number == 1 {
-    String::new()
-  } else {
-    format!(" {number}")
-  };
-  let name: String = format!("Mako on {computer}")
-    .chars()
-    .take(LONGEST_NAME - suffix.len())
-    .collect();
-  format!("{}{suffix}", name.trim_end())
-}
-
-fn one_line(text: &str) -> String {
-  let text = text.replace(char::is_control, " ");
-  text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 #[cfg(test)]
 mod tests {
   use mako_config::{Host, SourceType};
@@ -187,15 +187,6 @@ mod tests {
 
   const SECRET: &str = "MarkedNewSecret";
 
-  async fn session(nas: &StandIn) -> Session {
-    let host = Host::new("nas", &nas.address, SourceType::TrueNas).unwrap();
-    let password = Zeroizing::new(PASSWORD.into());
-    let Step::Done(session) = SignIn::start(&host, OWNER, password, None).await.unwrap() else {
-      panic!("TrueNAS asked for a code");
-    };
-    session
-  }
-
   fn invalid(reasons: &[&str]) -> Answer {
     let extra: Vec<Value> = reasons
       .iter()
@@ -207,10 +198,64 @@ mod tests {
     }))
   }
 
+  async fn session(nas: &StandIn) -> Session {
+    let host = Host::new("nas", &nas.address, SourceType::TrueNas).unwrap();
+    let password = Zeroizing::new(PASSWORD.into());
+    let Step::Done(session) = SignIn::start(&host, OWNER, password, None).await.unwrap() else {
+      panic!("TrueNAS asked for a code");
+    };
+    session
+  }
+
+  mod key_name {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_gives_every_computer_a_name_that_truenas_takes() {
+      assert_eq!(key_name(" work\tstation\n", 1), "Mako on work station");
+      assert_eq!(key_name("\0", 2), "Mako on an unnamed computer 2");
+      for computer in ["x".repeat(500), "é ".repeat(300)] {
+        for number in [1, 9, 20] {
+          let name = key_name(&computer, number);
+          assert!((190..=200).contains(&name.chars().count()), "{name}");
+          assert!(!name.contains("  "));
+          assert_eq!(name.ends_with(&format!(" {number}")), number > 1);
+        }
+      }
+    }
+  }
+
   mod make_key {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[tokio::test]
+    async fn it_adds_a_number_to_a_name_that_is_taken() {
+      let nas = StandIn::start(NEWEST).await;
+      let mut left = 2;
+      nas.on("api_key.create", move |_| {
+        if left == 0 {
+          return Answer::Usual;
+        }
+        left -= 1;
+        invalid(&["name must be unique"])
+      });
+      let mut session = session(&nas).await;
+      let key = session.make_key("workstation").await.unwrap();
+      assert_eq!(key.name(), "Mako on workstation 3");
+
+      nas.script().received.clear();
+      nas.on("api_key.create", |_| invalid(&["name must be unique"]));
+      let error = session.make_key("workstation").await.unwrap_err();
+      assert!(matches!(&error, KeyError::NamesTaken(name) if name == "Mako on workstation"));
+      let script = nas.script();
+      assert_eq!(script.received.len(), 20);
+      assert_eq!(script.received[19].1[0]["name"], "Mako on workstation 20");
+      assert!(script.received.iter().all(|(method, _)| method == "api_key.create"));
+    }
 
     #[tokio::test]
     async fn it_makes_a_key_for_the_account_that_signed_in() {
@@ -243,28 +288,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn it_adds_a_number_to_a_name_that_is_taken() {
+    async fn it_names_a_key_that_it_could_not_delete() {
       let nas = StandIn::start(NEWEST).await;
-      let mut left = 2;
-      nas.on("api_key.create", move |_| {
-        if left == 0 {
-          return Answer::Usual;
-        }
-        left -= 1;
-        invalid(&["name must be unique"])
-      });
+      nas.on("api_key.delete", |_| Answer::HangUp);
       let mut session = session(&nas).await;
       let key = session.make_key("workstation").await.unwrap();
-      assert_eq!(key.name(), "Mako on workstation 3");
-
-      nas.script().received.clear();
-      nas.on("api_key.create", |_| invalid(&["name must be unique"]));
-      let error = session.make_key("workstation").await.unwrap_err();
-      assert!(matches!(&error, KeyError::NamesTaken(name) if name == "Mako on workstation"));
-      let script = nas.script();
-      assert_eq!(script.received.len(), 20);
-      assert_eq!(script.received[19].1[0]["name"], "Mako on workstation 20");
-      assert!(script.received.iter().all(|(method, _)| method == "api_key.create"));
+      let error = session.delete_key(&key).await.unwrap_err();
+      assert!(error.to_string().contains("\"Mako on workstation\""), "{error}");
     }
 
     #[tokio::test]
@@ -312,36 +342,6 @@ mod tests {
         }
         assert_eq!(nas.calls("api_key.create"), 1);
         assert_eq!(nas.calls("api_key.delete"), 0);
-      }
-    }
-
-    #[tokio::test]
-    async fn it_names_a_key_that_it_could_not_delete() {
-      let nas = StandIn::start(NEWEST).await;
-      nas.on("api_key.delete", |_| Answer::HangUp);
-      let mut session = session(&nas).await;
-      let key = session.make_key("workstation").await.unwrap();
-      let error = session.delete_key(&key).await.unwrap_err();
-      assert!(error.to_string().contains("\"Mako on workstation\""), "{error}");
-    }
-  }
-
-  mod key_name {
-    use pretty_assertions::assert_eq;
-
-    use super::*;
-
-    #[test]
-    fn it_gives_every_computer_a_name_that_truenas_takes() {
-      assert_eq!(key_name(" work\tstation\n", 1), "Mako on work station");
-      assert_eq!(key_name("\0", 2), "Mako on an unnamed computer 2");
-      for computer in ["x".repeat(500), "é ".repeat(300)] {
-        for number in [1, 9, 20] {
-          let name = key_name(&computer, number);
-          assert!((190..=200).contains(&name.chars().count()), "{name}");
-          assert!(!name.contains("  "));
-          assert_eq!(name.ends_with(&format!(" {number}")), number > 1);
-        }
       }
     }
   }

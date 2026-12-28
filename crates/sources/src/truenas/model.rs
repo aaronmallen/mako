@@ -3,6 +3,13 @@ use std::collections::BTreeMap;
 use mako_model::{App, AppState, DiskUse};
 use serde::Deserialize;
 
+/// Bytes a second, not totals.
+#[derive(Deserialize)]
+struct AppNetwork {
+  rx_bytes: f64,
+  tx_bytes: f64,
+}
+
 #[derive(Deserialize)]
 pub struct AppStats {
   pub(super) app_name: String,
@@ -12,13 +19,6 @@ pub struct AppStats {
   memory: u64,
   #[serde(default)]
   networks: Vec<AppNetwork>,
-}
-
-/// Bytes a second, not totals.
-#[derive(Deserialize)]
-struct AppNetwork {
-  rx_bytes: f64,
-  tx_bytes: f64,
 }
 
 #[derive(Deserialize)]

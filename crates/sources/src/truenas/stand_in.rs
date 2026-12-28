@@ -28,16 +28,20 @@ use tokio_tungstenite::tungstenite::{
   http::StatusCode,
 };
 
-pub const OLDER: &str = "v25.10.0";
 pub use super::client::NEWEST;
-/// The one key that the server knows, and the user it belongs to.
+
+/// The two-factor code of `OWNER`.
+pub const CODE: &str = "marked-123456";
+/// The one key that the server knows. It belongs to `OWNER`.
 pub const KEY: &str = "7-Marked64Secret";
-pub const OWNER: &str = "sam=a,b";
 /// The key that the server makes.
 pub const NEW_KEY: &str = "8-Made64Secret";
-/// What that user signs in with.
-pub const CODE: &str = "marked-123456";
+pub const OLDER: &str = "v25.10.0";
+/// The one user that the server knows.
+pub const OWNER: &str = "sam=a,b";
+/// What `OWNER` signs in with.
 pub const PASSWORD: &str = "marked \"pass\" word";
+const SALT: &[u8] = b"sixteen bytes ok";
 
 pub enum Answer {
   Error(Value),
@@ -48,21 +52,6 @@ pub enum Answer {
   Silence,
   /// What the server says when no test has a say.
   Usual,
-}
-
-/// How the server adds its nonce to the one that came.
-#[derive(Clone, Copy)]
-pub enum Nonces {
-  JoinedBytes,
-  JoinedText,
-}
-
-type Handler = Box<dyn FnMut(&Value) -> Answer + Send>;
-
-#[derive(Clone)]
-pub struct Certificate {
-  pub der: CertificateDer<'static>,
-  pub key: Vec<u8>,
 }
 
 /// Signs certificates that this computer trusts, for as long as the tests run.
@@ -88,6 +77,12 @@ impl Authority {
   }
 }
 
+#[derive(Clone)]
+pub struct Certificate {
+  pub der: CertificateDer<'static>,
+  pub key: Vec<u8>,
+}
+
 impl Certificate {
   pub fn self_signed() -> Self {
     let certified = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
@@ -102,11 +97,111 @@ impl Certificate {
   }
 }
 
+/// The server's side of a sign-in with a password.
+#[derive(Default)]
+struct Codes {
+  is_waiting: bool,
+  wrong: usize,
+}
+
+impl Codes {
+  fn answer(&mut self, step: &Value, asks_for_code: bool, is_newest: bool) -> Answer {
+    let respond = |kind: &str| Answer::Result(json!({"response_type":kind,"username":OWNER}));
+    if step["mechanism"] == "PASSWORD_PLAIN" {
+      if step["username"] != OWNER || step["password"] != PASSWORD {
+        return respond("AUTH_ERR");
+      }
+      self.is_waiting = asks_for_code;
+      self.wrong = 0;
+      return respond(if asks_for_code { "OTP_REQUIRED" } else { "SUCCESS" });
+    }
+    if step["mechanism"] != "OTP_TOKEN" || !std::mem::take(&mut self.is_waiting) {
+      return Answer::Error(json!({"code":-32001,"message":"Method call error","data":{"error":22}}));
+    }
+    if step["otp_token"] == CODE {
+      return respond("SUCCESS");
+    }
+    if is_newest || self.wrong == 3 {
+      return respond("AUTH_ERR");
+    }
+    self.is_waiting = true;
+    self.wrong += 1;
+    respond("OTP_REQUIRED")
+  }
+}
+
+type Handler = Box<dyn FnMut(&Value) -> Answer + Send>;
+
+/// How the server adds its nonce to the one that came.
+#[derive(Clone, Copy)]
+pub enum Nonces {
+  JoinedBytes,
+  JoinedText,
+}
+
+/// The server's side of one login that sends no key.
+#[derive(Default)]
+struct Scram {
+  challenge: String,
+  start: String,
+}
+
+impl Scram {
+  fn answer(&mut self, step: &Value, nonces: Nonces) -> Value {
+    let message = step["rfc_str"].as_str().unwrap();
+    let respond = |kind: &str, text: &str| json!({"response_type":"SCRAM_RESPONSE","scram_type":kind,"rfc_str":text});
+    let refused = json!({"response_type":"AUTH_ERR"});
+    if step["scram_type"] == "CLIENT_FIRST_MESSAGE" {
+      self.start = message.strip_prefix("n,,").unwrap().to_owned();
+      let (user, nonce) = self.start.split_once(",r=").unwrap();
+      let number = KEY.split_once('-').unwrap().0;
+      if user != format!("n={}:{number}", OWNER.replace('=', "=3D").replace(',', "=2C")) {
+        return refused;
+      }
+      let nonce = match nonces {
+        Nonces::JoinedBytes => STANDARD.encode([STANDARD.decode(nonce).unwrap(), vec![9; 32]].concat()),
+        Nonces::JoinedText => format!("{nonce}{}", STANDARD.encode([9; 32])),
+      };
+      self.challenge = format!("r={nonce},s={},i=5000", STANDARD.encode(SALT));
+      return respond("SERVER_FIRST_RESPONSE", &self.challenge);
+    }
+    let sign = |key: &[u8], text: &[u8]| hmac::sign(&hmac::Key::new(hmac::HMAC_SHA512, key), text);
+    let mut salted = [0; 64];
+    let secret = KEY.split_once('-').unwrap().1;
+    pbkdf2::derive(
+      pbkdf2::PBKDF2_HMAC_SHA512,
+      5000.try_into().unwrap(),
+      SALT,
+      secret.as_bytes(),
+      &mut salted,
+    );
+    let (unproven, proof) = message.rsplit_once(",p=").unwrap();
+    let nonce = self.challenge.split(',').next().unwrap();
+    assert_eq!(unproven, format!("c=biws,{nonce}"));
+    let signed = format!("{},{},{unproven}", self.start, self.challenge);
+    let stored = digest::digest(&digest::SHA512, sign(&salted, b"Client Key").as_ref());
+    let client_key: Vec<u8> = STANDARD
+      .decode(proof)
+      .unwrap()
+      .iter()
+      .zip(sign(stored.as_ref(), signed.as_bytes()).as_ref())
+      .map(|(proof, signature)| proof ^ signature)
+      .collect();
+    if digest::digest(&digest::SHA512, &client_key).as_ref() != stored.as_ref() {
+      return refused;
+    }
+    let signature = sign(sign(&salted, b"Server Key").as_ref(), signed.as_bytes());
+    respond("SERVER_FINAL_RESPONSE", &format!("v={}", STANDARD.encode(signature)))
+  }
+}
+
 pub struct Script {
   /// Whether the user has two-factor login.
   pub asks_for_code: bool,
   /// Absent for a server that speaks plain HTTP.
   pub certificate: Option<Certificate>,
+  handlers: HashMap<&'static str, Handler>,
+  hang_up: Arc<Notify>,
   /// Takes the place of the certificate after one connection.
   pub next_certificate: Option<Certificate>,
   pub nonces: Nonces,
@@ -116,8 +211,6 @@ pub struct Script {
   pub received: Vec<(String, Value)>,
   /// How each API version answers. One that is not here is not found.
   pub versions: HashMap<&'static str, StatusCode>,
-  handlers: HashMap<&'static str, Handler>,
-  hang_up: Arc<Notify>,
 }
 
 pub struct StandIn {
@@ -227,6 +320,35 @@ pub fn acceptor(certificate: &Certificate) -> tokio_rustls::TlsAcceptor {
   tokio_rustls::TlsAcceptor::from(Arc::new(config))
 }
 
+fn reply(method: &str) -> Answer {
+  Answer::Result(match method {
+    "api_key.create" => json!({"id":8,"name":"","key":NEW_KEY}),
+    "api_key.delete" => json!(true),
+    "app.query" => json!([
+      {"name":"photos","state":"RUNNING","version":"1.0.1","latest_version":"1.0.2","upgrade_available":true,
+       "image_updates_available":false,"metadata":{"app_version":"0.9.0"},"latest_app_version":"0.9.1"},
+      {"name":"files","state":"RUNNING","version":"3.1.5","latest_version":null,"upgrade_available":false,
+       "image_updates_available":false,"metadata":{},"action_required":true}
+    ]),
+    "container.query" => json!([
+      {"id":15,"name":"dev-shell","description":"Debian 13","status":{"state":"RUNNING","pid":1}},
+      {"id":16,"name":"sandbox","description":"","status":{"state":"SUSPENDED","pid":null}}
+    ]),
+    "auth.me" => json!({"pw_name":OWNER,"pw_uid":3000,"privilege":{}}),
+    "auth.login_with_api_key" | "core.subscribe" => json!(true),
+    "privilege.become_readonly" => return Answer::Error(json!({"code":-32601,"message":"unknown"})),
+    "reporting.graphs" => json!([{"name":"interface","identifiers":["eno1","br-1"]}]),
+    "reporting.get_data" => json!([
+      {"name":"cpu","identifier":"cpu","legend":["time","cpu","cpu0"],"data":[[1000,25,50]]},
+      {"name":"memory","identifier":"memory","legend":["time","available"],"data":[[1000,500]]},
+      {"name":"arcsize","identifier":"arcsize","legend":["time","size"],"data":[[1000,250]]},
+      {"name":"interface","identifier":"eno1","legend":["time","received","sent"],"data":[[1000,8,16]]}
+    ]),
+    "system.info" => json!({"loadavg":[1.5,1.0,0.5],"uptime_seconds":120.5,"physmem":1000}),
+    _ => Value::Null,
+  })
+}
+
 async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script>) {
   let hang_up = script.lock().unwrap().hang_up.clone();
   let is_newest = AtomicBool::new(false);
@@ -296,126 +418,6 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
       }
     }
   }
-}
-
-/// The server's side of a sign-in with a password.
-#[derive(Default)]
-struct Codes {
-  is_waiting: bool,
-  wrong: usize,
-}
-
-impl Codes {
-  fn answer(&mut self, step: &Value, asks_for_code: bool, is_newest: bool) -> Answer {
-    let respond = |kind: &str| Answer::Result(json!({"response_type":kind,"username":OWNER}));
-    if step["mechanism"] == "PASSWORD_PLAIN" {
-      if step["username"] != OWNER || step["password"] != PASSWORD {
-        return respond("AUTH_ERR");
-      }
-      self.is_waiting = asks_for_code;
-      self.wrong = 0;
-      return respond(if asks_for_code { "OTP_REQUIRED" } else { "SUCCESS" });
-    }
-    if step["mechanism"] != "OTP_TOKEN" || !std::mem::take(&mut self.is_waiting) {
-      return Answer::Error(json!({"code":-32001,"message":"Method call error","data":{"error":22}}));
-    }
-    if step["otp_token"] == CODE {
-      return respond("SUCCESS");
-    }
-    if is_newest || self.wrong == 3 {
-      return respond("AUTH_ERR");
-    }
-    self.is_waiting = true;
-    self.wrong += 1;
-    respond("OTP_REQUIRED")
-  }
-}
-
-/// The server's side of one login that sends no key.
-#[derive(Default)]
-struct Scram {
-  challenge: String,
-  start: String,
-}
-
-impl Scram {
-  fn answer(&mut self, step: &Value, nonces: Nonces) -> Value {
-    let message = step["rfc_str"].as_str().unwrap();
-    let respond = |kind: &str, text: &str| json!({"response_type":"SCRAM_RESPONSE","scram_type":kind,"rfc_str":text});
-    let refused = json!({"response_type":"AUTH_ERR"});
-    if step["scram_type"] == "CLIENT_FIRST_MESSAGE" {
-      self.start = message.strip_prefix("n,,").unwrap().to_owned();
-      let (user, nonce) = self.start.split_once(",r=").unwrap();
-      let number = KEY.split_once('-').unwrap().0;
-      if user != format!("n={}:{number}", OWNER.replace('=', "=3D").replace(',', "=2C")) {
-        return refused;
-      }
-      let nonce = match nonces {
-        Nonces::JoinedBytes => STANDARD.encode([STANDARD.decode(nonce).unwrap(), vec![9; 32]].concat()),
-        Nonces::JoinedText => format!("{nonce}{}", STANDARD.encode([9; 32])),
-      };
-      self.challenge = format!("r={nonce},s={},i=5000", STANDARD.encode(SALT));
-      return respond("SERVER_FIRST_RESPONSE", &self.challenge);
-    }
-    let sign = |key: &[u8], text: &[u8]| hmac::sign(&hmac::Key::new(hmac::HMAC_SHA512, key), text);
-    let mut salted = [0; 64];
-    let secret = KEY.split_once('-').unwrap().1;
-    pbkdf2::derive(
-      pbkdf2::PBKDF2_HMAC_SHA512,
-      5000.try_into().unwrap(),
-      SALT,
-      secret.as_bytes(),
-      &mut salted,
-    );
-    let (unproven, proof) = message.rsplit_once(",p=").unwrap();
-    let nonce = self.challenge.split(',').next().unwrap();
-    assert_eq!(unproven, format!("c=biws,{nonce}"));
-    let signed = format!("{},{},{unproven}", self.start, self.challenge);
-    let stored = digest::digest(&digest::SHA512, sign(&salted, b"Client Key").as_ref());
-    let client_key: Vec<u8> = STANDARD
-      .decode(proof)
-      .unwrap()
-      .iter()
-      .zip(sign(stored.as_ref(), signed.as_bytes()).as_ref())
-      .map(|(proof, signature)| proof ^ signature)
-      .collect();
-    if digest::digest(&digest::SHA512, &client_key).as_ref() != stored.as_ref() {
-      return refused;
-    }
-    let signature = sign(sign(&salted, b"Server Key").as_ref(), signed.as_bytes());
-    respond("SERVER_FINAL_RESPONSE", &format!("v={}", STANDARD.encode(signature)))
-  }
-}
-
-const SALT: &[u8] = b"sixteen bytes ok";
-
-fn reply(method: &str) -> Answer {
-  Answer::Result(match method {
-    "api_key.create" => json!({"id":8,"name":"","key":NEW_KEY}),
-    "api_key.delete" => json!(true),
-    "app.query" => json!([
-      {"name":"photos","state":"RUNNING","version":"1.0.1","latest_version":"1.0.2","upgrade_available":true,
-       "image_updates_available":false,"metadata":{"app_version":"0.9.0"},"latest_app_version":"0.9.1"},
-      {"name":"files","state":"RUNNING","version":"3.1.5","latest_version":null,"upgrade_available":false,
-       "image_updates_available":false,"metadata":{},"action_required":true}
-    ]),
-    "container.query" => json!([
-      {"id":15,"name":"dev-shell","description":"Debian 13","status":{"state":"RUNNING","pid":1}},
-      {"id":16,"name":"sandbox","description":"","status":{"state":"SUSPENDED","pid":null}}
-    ]),
-    "auth.me" => json!({"pw_name":OWNER,"pw_uid":3000,"privilege":{}}),
-    "auth.login_with_api_key" | "core.subscribe" => json!(true),
-    "privilege.become_readonly" => return Answer::Error(json!({"code":-32601,"message":"unknown"})),
-    "reporting.graphs" => json!([{"name":"interface","identifiers":["eno1","br-1"]}]),
-    "reporting.get_data" => json!([
-      {"name":"cpu","identifier":"cpu","legend":["time","cpu","cpu0"],"data":[[1000,25,50]]},
-      {"name":"memory","identifier":"memory","legend":["time","available"],"data":[[1000,500]]},
-      {"name":"arcsize","identifier":"arcsize","legend":["time","size"],"data":[[1000,250]]},
-      {"name":"interface","identifier":"eno1","legend":["time","received","sent"],"data":[[1000,8,16]]}
-    ]),
-    "system.info" => json!({"loadavg":[1.5,1.0,0.5],"uptime_seconds":120.5,"physmem":1000}),
-    _ => Value::Null,
-  })
 }
 
 fn updates() -> [(&'static str, Value); 3] {

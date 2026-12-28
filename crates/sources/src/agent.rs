@@ -154,16 +154,16 @@ pub mod stand_in {
     pub orders: usize,
     /// What an agent at 26.12.1 asks for.
     pub secret: Option<String>,
-    pub version: String,
     update: Update,
+    pub version: String,
   }
 
   pub struct StandIn {
     pub address: String,
     script: Arc<Mutex<Script>>,
+    task: JoinHandle<()>,
     /// An update to tell, or nothing to end every connection.
     tell: broadcast::Sender<Option<Update>>,
-    task: JoinHandle<()>,
   }
 
   impl StandIn {
@@ -371,13 +371,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn it_sends_a_first_release_the_token_it_knows() {
-      let token = Token::new([7; 32], b"another certificate");
-      let (_, event) = connect_once(token.secret(), Some(token.to_string())).await;
-      assert!(matches!(event, Some(Event::Connected(_))), "{event:?}");
-    }
-
-    #[tokio::test]
     async fn it_says_to_update_a_first_release_that_refuses() {
       for token in [None, Some("1-truenas-key".into())] {
         let (error, event) = connect_once("secret", token).await;
@@ -385,6 +378,13 @@ mod tests {
         assert!(!error.stop().is_some());
         assert!(error.to_string().contains("mako-agent update"), "{error}");
       }
+    }
+
+    #[tokio::test]
+    async fn it_sends_a_first_release_the_token_it_knows() {
+      let token = Token::new([7; 32], b"another certificate");
+      let (_, event) = connect_once(token.secret(), Some(token.to_string())).await;
+      assert!(matches!(event, Some(Event::Connected(_))), "{event:?}");
     }
   }
 }

@@ -68,6 +68,10 @@ impl Client {
     result(self.exchange(method, params).await?, method)
   }
 
+  pub fn certificate(&self) -> Option<String> {
+    self.verifier.certificate()
+  }
+
   /// Sends a request and waits for the whole answer, which holds either a result or an error.
   pub async fn exchange(&mut self, method: &str, params: impl Serialize) -> Result<Value, Error> {
     timeout(Duration::from_secs(30), async {
@@ -84,10 +88,6 @@ impl Client {
       }
     })
     .await?
-  }
-
-  pub fn certificate(&self) -> Option<String> {
-    self.verifier.certificate()
   }
 
   pub async fn next(&mut self) -> Result<Value, Error> {
@@ -125,14 +125,6 @@ impl Client {
   }
 }
 
-#[derive(Serialize)]
-struct Request<'a, P> {
-  id: u64,
-  jsonrpc: &'static str,
-  method: &'a str,
-  params: P,
-}
-
 /// Counts what is written, so that a buffer can be made to size.
 #[derive(Default)]
 struct Length(usize);
@@ -148,15 +140,12 @@ impl Write for Length {
   }
 }
 
-/// Writes a request to memory that is cleared after it is sent, since it may hold a password or a key. The buffer never
-/// grows, because growing would leave a copy behind.
-fn message(request: &impl Serialize) -> Result<Message, Error> {
-  let mut length = Length::default();
-  serde_json::to_writer(&mut length, request)?;
-  let mut text = Zeroizing::new(Vec::with_capacity(length.0));
-  serde_json::to_writer(&mut *text, request)?;
-  let text = Utf8Bytes::try_from(Bytes::from_owner(text)).map_err(|_| Error::Protocol("invalid request".into()))?;
-  Ok(Message::Text(text))
+#[derive(Serialize)]
+struct Request<'a, P> {
+  id: u64,
+  jsonrpc: &'static str,
+  method: &'a str,
+  params: P,
 }
 
 pub fn result(mut message: Value, method: &str) -> Result<Value, Error> {
@@ -170,4 +159,15 @@ pub fn result(mut message: Value, method: &str) -> Result<Value, Error> {
     .get_mut("result")
     .map(Value::take)
     .ok_or_else(|| Error::Protocol(format!("{method} sent no result")))
+}
+
+/// Writes a request to memory that is cleared after it is sent, since it may hold a password or a key. The buffer never
+/// grows, because growing would leave a copy behind.
+fn message(request: &impl Serialize) -> Result<Message, Error> {
+  let mut length = Length::default();
+  serde_json::to_writer(&mut length, request)?;
+  let mut text = Zeroizing::new(Vec::with_capacity(length.0));
+  serde_json::to_writer(&mut *text, request)?;
+  let text = Utf8Bytes::try_from(Bytes::from_owner(text)).map_err(|_| Error::Protocol("invalid request".into()))?;
+  Ok(Message::Text(text))
 }

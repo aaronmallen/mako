@@ -27,6 +27,8 @@ pub enum Error {
   MissingKey,
   #[error("Mako needs the name of the account that owns this key. Edit this host to add it.")]
   MissingKeyOwner,
+  #[error("Mako could not save that it asks for the owner of this key, so it did not send the key")]
+  NotSaved,
   #[error("This agent is too old. Run `mako-agent update` on the host and restart it.")]
   OldAgent,
   #[error(transparent)]
@@ -43,8 +45,6 @@ pub enum Error {
      sign in again, paste another key or correct the owner."
   )]
   RefusedKey,
-  #[error("Mako could not save that it asks for the owner of this key, so it did not send the key")]
-  NotSaved,
   #[error("{method} failed (RPC {code}); check the roles of this API key")]
   Rpc { code: i64, method: String },
   #[error("{0}")]

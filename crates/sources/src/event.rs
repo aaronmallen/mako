@@ -1,16 +1,6 @@
 use mako_model::{Reading, Snapshot, Update, UpdateOrders};
 use tokio::sync::mpsc::UnboundedSender;
 
-/// Why Mako stops talking to a host until the user changes something.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Stop {
-  /// TrueNAS 27 wants the name of the account that owns the key.
-  KeyOwner,
-  Other,
-  /// The address starts with `http://`, where Mako sends no key.
-  PlainHttp,
-}
-
 #[derive(Clone, Debug)]
 pub enum Event {
   /// Comes before `Connected` when an agent greets Mako.
@@ -42,4 +32,14 @@ pub enum Event {
   Trusted(String),
   /// What the agent says about its newest try to update. It repeats the last of these to each new connection.
   Update(Update),
+}
+
+/// Why Mako stops talking to a host until the user changes something.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Stop {
+  /// TrueNAS 27 wants the name of the account that owns the key.
+  KeyOwner,
+  Other,
+  /// The address starts with `http://`, where Mako sends no key.
+  PlainHttp,
 }
