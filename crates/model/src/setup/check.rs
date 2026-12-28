@@ -137,15 +137,29 @@ impl Limits {
 pub enum Problem {
   #[error("it holds a control character")]
   ControlCharacter,
+  #[error("the number or the code at its end is missing")]
+  CutShort,
   #[error("there are {most} already, which is the most")]
   Full { most: usize },
   #[error("nothing is there")]
   Missing,
+  #[error("the number of the project is missing at its end")]
+  NoProject,
   #[error("this is not a number")]
   NotANumber,
-  /// A TrueNAS host at `http://` would show its key to the network.
+  #[error("this is not the address of a Discord webhook")]
+  NotDiscord,
+  #[error("this is not a DSN")]
+  NotDsn,
+  #[error("it must start with http:// or https://")]
+  NotWeb,
+  /// A TrueNAS host and Discord get a key, which others on the network could read.
   #[error("a key may not go over http, so use https")]
   PlainHttp,
+  #[error("Mako sets this header itself")]
+  ReservedHeader,
+  #[error("it cannot hold a space")]
+  Space,
   #[error("another one has this already")]
   Taken,
   #[error("the highest is {highest}")]
@@ -160,6 +174,14 @@ pub enum Problem {
   WrongAddress,
   #[error("this is not the fingerprint of a certificate")]
   WrongCertificate,
+  #[error("it holds a character that a header name cannot have")]
+  WrongHeaderName,
+  #[error("it holds a character that is not plain ASCII")]
+  WrongHeaderValue,
+  #[error("it holds only letters and digits")]
+  WrongKey,
+  #[error("it has {length} characters, and needs {expected}")]
+  WrongLength { expected: usize, length: usize },
 }
 
 /// Checks the length of a text and that it is one line.

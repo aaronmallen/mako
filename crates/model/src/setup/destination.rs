@@ -6,12 +6,10 @@ use url::Url;
 
 use super::{
   ListKind, Named,
+  address::{self, Dsn},
   check::{self, CheckError, Field, Problem},
 };
 use crate::Secret;
-
-/// How many characters an address has at most.
-const ADDRESS: usize = 2000;
 
 /// A place that alerts go to.
 #[derive(Clone, Debug, Deserialize, Eq, Getters, PartialEq, Serialize)]
@@ -29,8 +27,14 @@ impl Destination {
     }
   }
 
-  pub fn check(&self) -> Result<(), CheckError> {
-    check::line(Field::Name, &self.name, check::NAME)
+  /// Checks each field, and gives back what to keep: without spaces around a secret, and with an address that holds
+  /// only what counts. A secret that is absent is no error here, since a changed destination may leave it out.
+  pub fn checked(self) -> Result<Self, CheckError> {
+    check::line(Field::Name, &self.name, check::NAME)?;
+    Ok(Self {
+      service: self.service.checked()?,
+      ..self
+    })
   }
 
   /// Checks that each secret is there, for a destination that the watcher is about to keep.
@@ -128,8 +132,10 @@ pub struct Outside {
 }
 
 impl Outside {
-  pub fn check(&self) -> Result<(), CheckError> {
-    check::line(Field::Address, self.address.expose(), ADDRESS)
+  pub fn checked(self) -> Result<Self, CheckError> {
+    Ok(Self {
+      address: secret(Field::Address, &self.address, address::web)?,
+    })
   }
 
   pub fn shown(&self) -> Option<Origin> {
@@ -168,6 +174,70 @@ pub enum Service {
 }
 
 impl Service {
+  /// Whether others on the network can read what goes there. A form says so, and it is no error.
+  pub fn is_plain(&self) -> bool {
+    match self {
+      Self::Discord {
+        ..
+      }
+      | Self::PagerDuty {
+        ..
+      } => false,
+      Self::Sentry {
+        dsn,
+      } => dsn
+        .as_ref()
+        .and_then(|dsn| Dsn::parse(dsn.expose()).ok())
+        .is_some_and(|dsn| dsn.url().scheme() == "http"),
+      Self::Webhook {
+        address, ..
+      } => address
+        .as_ref()
+        .and_then(|address| Origin::of(address.expose()))
+        .is_some_and(|origin| origin.is_plain()),
+    }
+  }
+
+  fn checked(self) -> Result<Self, CheckError> {
+    let maybe = |field, text: Option<Secret>, check: fn(&str) -> Result<String, Problem>| {
+      text.map(|text| secret(field, &text, check)).transpose()
+    };
+    Ok(match self {
+      Self::Discord {
+        address,
+      } => Self::Discord {
+        address: maybe(Field::Address, address, address::discord)?,
+      },
+      Self::PagerDuty {
+        key,
+        region,
+      } => Self::PagerDuty {
+        key: maybe(Field::Key, key, address::pager_duty)?,
+        region,
+      },
+      Self::Sentry {
+        dsn,
+      } => Self::Sentry {
+        dsn: maybe(Field::Key, dsn, |text| {
+          Dsn::parse(text).map(|dsn| dsn.url().to_string())
+        })?,
+      },
+      Self::Webhook {
+        address,
+        header,
+      } => Self::Webhook {
+        address: maybe(Field::Address, address, address::web)?,
+        header: match header {
+          Some(header) => Some(Header {
+            name: address::header_name(&header.name).map_err(|problem| CheckError::new(Field::HeaderName, problem))?,
+            value: maybe(Field::HeaderValue, header.value, address::header_value)?,
+          }),
+          None => None,
+        },
+      },
+    })
+  }
+
   fn shown(&self) -> ShownService {
     let origin = |address: &Option<Secret>| address.as_ref().and_then(|address| Origin::of(address.expose()));
     match self {
@@ -233,4 +303,11 @@ pub enum ShownService {
     /// The name of its secret header.
     header: Option<String>,
   },
+}
+
+/// Runs a check over a secret, and keeps what the check gives back.
+fn secret(field: Field, text: &Secret, check: impl Fn(&str) -> Result<String, Problem>) -> Result<Secret, CheckError> {
+  check(text.expose())
+    .map(Secret::new)
+    .map_err(|problem| CheckError::new(field, problem))
 }

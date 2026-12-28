@@ -4,11 +4,13 @@
 //! to see, and has no place for a secret. A Mako sends a new or changed part in the first form. There a secret that is
 //! `None` means "keep the one you have".
 
+mod address;
 mod check;
 mod destination;
 mod host;
 mod rule;
 
+pub use address::Dsn;
 pub use check::{CheckError, Field, Limits, Problem, check_name};
 pub use destination::{Destination, Header, Origin, Outside, Region, Service, ShownDestination, ShownService};
 use getset::{CopyGetters, Getters};
@@ -102,7 +104,7 @@ impl Setup {
   /// Checks every part, and that no secret is missing. This is for a setup that comes from a file.
   pub fn check(&self) -> Result<(), CheckError> {
     for item in &self.destinations {
-      item.value.check()?;
+      item.value.clone().checked()?;
       item.value.check_secrets()?;
       check::check_name(&item.value, Some(item.id), &self.destinations)?;
     }
@@ -116,7 +118,10 @@ impl Setup {
       check::check_name(&item.value, Some(item.id), &self.rules)?;
       item.value.check_starter(Some(item.id), &self.rules)?;
     }
-    self.outside.iter().try_for_each(|outside| outside.value.check())
+    if let Some(outside) = &self.outside {
+      outside.value.clone().checked()?;
+    }
+    Ok(())
   }
 
   /// What a Mako may see.
@@ -166,7 +171,7 @@ mod tests {
         address: secret(&format!("https://discord.com/api/webhooks/1/{MARK}")),
       },
       Service::PagerDuty {
-        key: secret(MARK),
+        key: secret(&format!("{MARK:0<32}")),
         region: Region::Eu,
       },
       Service::Sentry {
@@ -263,6 +268,78 @@ mod tests {
     }
   }
 
+  mod destination {
+    use super::*;
+
+    mod checked {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      fn webhook(name: &str, value: Option<Secret>) -> Service {
+        Service::Webhook {
+          address: secret(" http://box.lan/hook "),
+          header: Some(Header {
+            name: name.into(),
+            value,
+          }),
+        }
+      }
+
+      #[test]
+      fn it_keeps_a_secret_without_the_spaces_around_it() {
+        let place = Destination::new(" Home ", webhook("Token ", secret(" 0000\n")));
+        let kept = Service::Webhook {
+          address: secret("http://box.lan/hook"),
+          header: Some(Header {
+            name: "Token".into(),
+            value: secret("0000"),
+          }),
+        };
+        assert_eq!(place.checked(), Ok(Destination::new("Home", kept)));
+      }
+
+      #[test]
+      fn it_names_the_field_and_never_what_was_typed() {
+        let bad = format!("{MARK} é");
+        for (service, field) in [
+          (
+            Service::Discord {
+              address: secret(&bad),
+            },
+            Field::Address,
+          ),
+          (
+            Service::PagerDuty {
+              key: secret(&bad),
+              region: Region::Us,
+            },
+            Field::Key,
+          ),
+          (
+            Service::Sentry {
+              dsn: secret(&bad),
+            },
+            Field::Key,
+          ),
+          (
+            Service::Webhook {
+              address: secret(&bad),
+              header: None,
+            },
+            Field::Address,
+          ),
+          (webhook(&bad, None), Field::HeaderName),
+          (webhook("Token", secret(&bad)), Field::HeaderValue),
+        ] {
+          let error = Destination::new("place", service).checked().unwrap_err();
+          assert_eq!(error.field, field);
+          assert!(!format!("{error} {error:?}").contains(MARK), "{error}");
+        }
+      }
+    }
+  }
+
   mod item {
     use super::*;
 
@@ -346,6 +423,29 @@ mod tests {
           "http://[fd00::9]"
         );
         assert!(serde_json::from_str::<Origin>(r#""ftp://box.lan""#).is_err());
+      }
+    }
+  }
+
+  mod service {
+    use super::*;
+
+    mod is_plain {
+      use super::*;
+
+      #[test]
+      fn it_says_what_goes_over_http() {
+        let webhook = |address| Service::Webhook {
+          address: secret(address),
+          header: None,
+        };
+        let sentry = |dsn| Service::Sentry {
+          dsn: secret(dsn),
+        };
+        assert!(webhook("http://box.lan").is_plain() && !webhook("https://box.lan").is_plain());
+        assert!(sentry("http://key@box.lan/1").is_plain());
+        // Mako calls Sentry itself over https, whatever was typed.
+        assert!(!sentry("http://key@o0.ingest.sentry.io/1").is_plain());
       }
     }
   }

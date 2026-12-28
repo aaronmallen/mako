@@ -28,7 +28,7 @@ pub use protocol::{
 pub use reading::{Averager, Reading};
 pub use secret::Secret;
 pub use setup::{
-  CheckError, Condition, Destination, Field, Header, HostSource, Item, ItemId, Limits, ListKind, Named, Origin,
+  CheckError, Condition, Destination, Dsn, Field, Header, HostSource, Item, ItemId, Limits, ListKind, Named, Origin,
   Outside, Problem, Region, Rule, RuleHosts, RuleMetric, Sensor, Service, Setup, ShownDestination, ShownHost,
   ShownService, ShownSetup, ShownSource, Starter, WatchedHost, check_name,
 };
