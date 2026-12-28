@@ -7,14 +7,12 @@ use std::{
   sync::{Arc, Mutex},
 };
 
+use mako_files::rights;
 use mako_model::{ApprovalId, GaveUp, PublicKey, clean_name};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use crate::{
-  folder::{self, Hold, Refusal},
-  rights,
-};
+use crate::folder::{Hold, Refusal};
 
 pub const FILE: &str = "approvals.json";
 /// Far more than any real list needs. A larger file is none.
@@ -295,17 +293,18 @@ fn write(folder: &Path, approvals: &[Approval]) -> std::io::Result<()> {
   let contents = Contents {
     approvals: approvals.to_vec(),
   };
-  folder::save(&folder.join(FILE), &serde_json::to_vec_pretty(&contents)?)
+  mako_files::save(&folder.join(FILE), &serde_json::to_vec_pretty(&contents)?)
 }
 
 #[cfg(test)]
 pub mod tests {
   use std::io::Write;
 
+  use mako_files::rights::share;
   use mako_model::Key;
 
   use super::*;
-  use crate::{identity::Identity, rights::share};
+  use crate::{folder, identity::Identity};
 
   /// Something in the way of the list, until it goes.
   pub struct Block {

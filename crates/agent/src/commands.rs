@@ -9,6 +9,7 @@ use std::{
 };
 
 use chrono::{DateTime, Local};
+use mako_files::rights;
 use mako_model::{ApprovalId, Code, clean};
 use mako_updater::Updater;
 
@@ -17,7 +18,6 @@ use crate::{
   control::{self, Answer, Listed, Question, Trouble},
   folder::{self, Refusal},
   requests::{Ended, Waiting},
-  rights,
 };
 
 /// How often a command asks when agents start and stop at the same moment.

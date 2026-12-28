@@ -3,11 +3,12 @@ use std::{
   path::Path,
 };
 
+use mako_files::rights;
 use mako_model::Token;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, rights};
+use crate::Error;
 
 pub const FILE: &str = "identity.json";
 

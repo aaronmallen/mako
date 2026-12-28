@@ -84,7 +84,7 @@ impl Control {
         secret,
         version: Updater::VERSION.into(),
       };
-      folder::save(&folder.join(FILE), &serde_json::to_vec(&place)?)?;
+      mako_files::save(&folder.join(FILE), &serde_json::to_vec(&place)?)?;
       Ok(Self {
         listener,
         secret,
@@ -441,10 +441,11 @@ async fn meet(folder: &Path) -> std::io::Result<(Line, Randoms)> {
 mod tests {
   use std::path::PathBuf;
 
+  use mako_files::rights::share;
   use mako_model::UpdateOrders;
 
   use super::*;
-  use crate::{approvals::Approvals, identity::Identity, rights::share, sampler, server, update::Orders};
+  use crate::{approvals::Approvals, identity::Identity, sampler, server, update::Orders};
 
   /// A state folder with a long path, a space and letters outside ASCII.
   struct Lab {
@@ -619,7 +620,7 @@ mod tests {
         let lab = Lab::new();
         let control = Control::open(&lab.state).await.unwrap();
         assert!(control.listener.local_addr().unwrap().ip().is_loopback());
-        let rights = crate::rights::read(&lab.state.join(FILE)).unwrap();
+        let rights = mako_files::rights::read(&lab.state.join(FILE)).unwrap();
         assert!(rights.is_own && !rights.is_read_by_others && !rights.is_written_by_others);
         let next = Control::open(&lab.state).await.unwrap();
         assert_ne!(next.secret, control.secret);

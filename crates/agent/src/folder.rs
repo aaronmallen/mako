@@ -3,12 +3,14 @@
 
 use std::{
   fs::{File, OpenOptions, TryLockError},
-  io::{ErrorKind, Write},
+  io::ErrorKind,
   path::{Path, PathBuf},
   time::{Duration, Instant},
 };
 
-use crate::{identity, rights};
+use mako_files::rights;
+
+use crate::identity;
 
 const LOCK: &str = "agent.lock";
 /// How long an agent that ends may still hold the folder, such as the old version after an update.
@@ -108,21 +110,6 @@ pub fn is_held(folder: &Path) -> Result<bool, Refusal> {
   }
 }
 
-/// Writes a file that only this user can open. It goes to a new file, which then takes the place of the old one. So a
-/// stop leaves the one or the other, and never a part.
-pub fn save(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-  let folder = path.parent().unwrap_or(Path::new("."));
-  let mut file = tempfile::Builder::new().make_in(folder, rights::create_file)?;
-  file.write_all(contents)?;
-  file.as_file().sync_all()?;
-  // The library moves no file to a long path on Windows.
-  std::fs::rename(file.into_temp_path(), path)?;
-  // Without this, a power cut could bring the old file back.
-  #[cfg(unix)]
-  let _ = File::open(folder).and_then(|folder| folder.sync_all());
-  Ok(())
-}
-
 /// What others may do with a file or a folder of this user.
 fn check(path: &Path) -> Result<rights::Rights, Refusal> {
   match rights::read(path) {
@@ -154,8 +141,10 @@ fn wait(patience: Duration, try_lock: impl Fn() -> Result<(), TryLockError>) -> 
 
 #[cfg(test)]
 mod tests {
+  use mako_files::rights::share;
+
   use super::*;
-  use crate::{identity::Identity, rights::share};
+  use crate::identity::Identity;
 
   mod hold {
     use super::*;

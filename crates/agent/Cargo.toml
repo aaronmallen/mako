@@ -7,24 +7,13 @@ publish = false
 repository.workspace = true
 version.workspace = true
 
-[target.'cfg(unix)'.dependencies]
-rustix = { features = ["process"], workspace = true }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { features = [
-  "Win32_Foundation",
-  "Win32_Security",
-  "Win32_Security_Authorization",
-  "Win32_Storage_FileSystem",
-  "Win32_System_Threading",
-], workspace = true }
-
 [dependencies]
 chrono = { features = ["clock"], workspace = true }
 clap = { features = ["derive", "env"], workspace = true }
 dir_spec.workspace = true
 futures-util = { features = ["sink"], workspace = true }
 mako-collector.workspace = true
+mako-files.workspace = true
 mako-model.workspace = true
 mako-updater.workspace = true
 rcgen.workspace = true
@@ -51,6 +40,7 @@ rustix = { features = ["process", "pty"], workspace = true }
 
 [dev-dependencies]
 mako-config.workspace = true
+mako-files = { features = ["stand-in"], workspace = true }
 mako-monitor.workspace = true
 mako-sources.workspace = true
 mako-stand-in.workspace = true

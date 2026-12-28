@@ -7,7 +7,6 @@ mod folder;
 mod identity;
 mod looks;
 mod requests;
-mod rights;
 mod ring_buffer;
 mod room;
 mod sampler;

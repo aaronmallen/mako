@@ -4521,6 +4521,7 @@ dependencies = [
  "futures-util",
  "mako-collector",
  "mako-config",
+ "mako-files",
  "mako-model",
  "mako-monitor",
  "mako-sources",
@@ -4539,7 +4540,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
- "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -4589,6 +4589,17 @@ dependencies = [
  "serde",
  "tempfile",
  "thiserror 2.0.24",
+]
+
+[[package]]
+name = "mako-files"
+version = "26.12.2"
+dependencies = [
+ "mako-model",
+ "pretty_assertions",
+ "rustix",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

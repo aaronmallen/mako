@@ -124,7 +124,6 @@ since the agent could then not read its own file.
 | `identity.rs`    | The certificate, and the secret that Mako 26.12.1 asks for |
 | `looks.rs`       | The thread that looks at the host each hour                |
 | `main.rs`        | The command line                                           |
-| `rights.rs`      | Who may use a file, on Unix and on Windows                 |
 | `sampler.rs`     | The thread that reads the host                             |
 | `requests.rs`    | The Makos that ask for approval and wait for an answer     |
 | `ring_buffer.rs` | The last seven days                                        |

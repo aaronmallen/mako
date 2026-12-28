@@ -11,10 +11,11 @@ use std::{
   time::{Duration, SystemTime},
 };
 
+use mako_files::rights;
 use mako_model::{Baseline, Entry, EntryKind, Inventory, Look};
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, folder, rights};
+use crate::Error;
 
 const LOCK: &str = "changes.lock";
 const LOG: &str = "changes.jsonl";
@@ -148,7 +149,7 @@ impl ChangeLog {
   }
 
   fn save(&mut self, state: State) -> Result<(), Error> {
-    folder::save(&self.folder.join(STATE), &serde_json::to_vec(&state)?)?;
+    mako_files::save(&self.folder.join(STATE), &serde_json::to_vec(&state)?)?;
     self.state = state;
     Ok(())
   }

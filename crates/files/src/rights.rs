@@ -21,7 +21,7 @@ pub struct Rights {
 }
 
 /// Lets every user of the computer read or write.
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "stand-in"), unix))]
 pub fn share(path: &std::path::Path, access: &str) {
   use std::os::unix::fs::PermissionsExt;
 
@@ -36,7 +36,7 @@ pub fn share(path: &std::path::Path, access: &str) {
 }
 
 /// Lets every user of the computer read or write.
-#[cfg(all(test, windows))]
+#[cfg(all(any(test, feature = "stand-in"), windows))]
 pub fn share(path: &std::path::Path, access: &str) {
   let rights: Vec<&str> = [('r', "RX"), ('w', "W")]
     .into_iter()
