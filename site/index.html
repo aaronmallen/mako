@@ -48,7 +48,7 @@ section{padding:56px 0}
 <a class="brand" href="#top"><canvas class="orb" data-orb width="32" height="32" style="width:32px;height:32px" aria-hidden="true"></canvas>Mako</a>
 <nav aria-label="Sections">
 <a href="#features">Features</a>
-<a href="#sources">How hosts report</a>
+<a href="#pieces">App and agent</a>
 <a href="#download">Download</a>
 <a data-link="repo" href="https://aaronmallen.dev/aaron/mako">Source</a>
 </nav>
@@ -85,9 +85,10 @@ section{padding:56px 0}
 <p class="lead">Mako is a desktop monitor for your home lab. It charts CPU, GPU, memory, disk, network and load for every host, and it speaks the TrueNAS API.</p>
 <div class="cta">
 <a class="btn primary" id="cta" href="#download"><canvas class="orb" data-orb width="32" height="32" style="width:28px;height:28px" aria-hidden="true"></canvas><span id="cta-label">Download Mako</span></a>
-<a class="btn" id="cta-other" href="#download">Other systems</a>
+<a class="btn" id="cta-other" href="#agent">Get the agent</a>
 </div>
 <p class="fine" id="cta-note">For macOS, Windows and Linux. Free and open source under the AGPLv3.</p>
+<p class="fine">The app goes on the computer you sit at. Each machine you want to watch gets the small agent. <a href="#pieces">Which one do I need?</a></p>
 </div>
 <figure class="panel shot" style="margin:0" aria-label="A drawing of the Mako overview screen with sample data">
 <div class="bar"><span class="dots" aria-hidden="true"><i style="background:#e5484d"></i><i style="background:#e2a336"></i><i style="background:#3fa66b"></i></span>Mako</div>
@@ -112,14 +113,58 @@ section{padding:56px 0}
 .card{padding:20px}
 .card p{margin:10px 0 0}
 </style>
-<section id="features">
+<style>
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:24px;margin-top:28px}
+.two .card{display:flex;flex-direction:column;gap:12px;padding:20px}
+.two .card p{margin:0}
+.two ul{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px;color:var(--muted);font-size:20px}
+.two li::before{content:"\25AA";color:var(--accent-ink);margin-right:10px}
+.two .btn{align-self:flex-start;margin-top:auto}
+.kind{align-self:flex-start;padding:2px 10px;border:2px solid var(--line);font-size:19px;color:var(--strong)}
+.map{margin-top:24px;padding:20px;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:16px;align-items:center}
+.map .box{border:2px solid var(--line);background:var(--ground);padding:10px 14px;display:flex;flex-direction:column;gap:2px}
+.map .box b{font-weight:400;color:var(--strong)}
+.map .box span{color:var(--muted);font-size:19px}
+.map .stack{display:flex;flex-direction:column;gap:10px}
+.map .arrow{font-size:28px;color:var(--accent-ink);text-align:center}
+.map .app{border-color:var(--accent)}
+@media (max-width:700px){.map{grid-template-columns:minmax(0,1fr)}.map .arrow{transform:rotate(90deg)}}
+.need{margin-top:24px;display:flex;flex-direction:column}
+.need div{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:6px 24px;padding:14px 20px;border-bottom:2px solid var(--grid)}
+.need div:last-child{border-bottom:none}
+.need b{font-weight:400;color:var(--strong)}
+@media (max-width:700px){.need div{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section id="pieces" style="padding-top:0">
+<div class="wrap">
+<h2>Two programs, two jobs</h2>
+<div class="two">
+<div class="panel card"><span class="kind">Install once</span><h3>Mako, the app</h3><p>The window with the graphs. Install it on the computer you sit at. It keeps the history, and it is where you add hosts and change settings.</p><ul><li>Has a window</li><li>One copy is enough</li><li>Comes as an installer for macOS, Windows and Linux</li></ul><a class="btn" href="#download">Download the app</a></div>
+<div class="panel card"><span class="kind">Install on each host</span><h3>mako-agent</h3><p>A small program with no window. Install it on each machine you want to watch, such as a server, a mini PC or a Pi. It sends stats to the app and keeps history while the app is closed.</p><ul><li>No window and no setup screen</li><li>One command installs it on Linux and macOS, with no root</li><li>For Linux, macOS and Windows</li></ul><a class="btn" href="#agent">Get the agent</a></div>
+</div>
+<div class="panel map" role="img" aria-label="Hosts with an agent, a TrueNAS server and an SSH host all report to the Mako app on your computer">
+<div class="stack"><div class="box"><b>server</b><span>runs mako-agent</span></div><div class="box"><b>mini PC</b><span>runs mako-agent</span></div></div>
+<div class="arrow" aria-hidden="true">&#9654;</div>
+<div class="stack"><div class="box app"><b>Your computer</b><span>runs Mako, the app</span></div><div class="box"><b>TrueNAS, or a host over SSH</b><span>no agent: the app asks them itself</span></div></div>
+</div>
+<h3 style="margin-top:36px">Which one do I need?</h3>
+<div class="panel need">
+<div><b>Only the computer I sit at</b><span>The app. It reads that computer by itself. No agent.</span></div>
+<div><b>Other Linux, macOS or Windows machines</b><span>The app on your computer, and the agent on each of those machines.</span></div>
+<div><b>A TrueNAS server</b><span>The app. Sign in to TrueNAS from it. No agent.</span></div>
+<div><b>A machine where I cannot install anything</b><span>The app, with SSH. No agent, but history has gaps while the app is closed.</span></div>
+</div>
+</div>
+</section>
+
+<section id="features" style="padding-top:0">
 <div class="wrap">
 <h2>What it does</h2>
 <div class="grid3">
 <div class="panel card"><h3>One chart, every host</h3><p>Pick a metric and each host gets a line. Switch the range from live to 30 days. Drag a tab out to put graphs side by side or in rows.</p></div>
-<div class="panel card"><h3>Built for TrueNAS</h3><p>Mako reads pools, ZFS ARC, apps and containers straight from the TrueNAS API. It marks apps that have an update or need action.</p></div>
+<div class="panel card"><h3>Built for TrueNAS</h3><p>Mako reads pools, ZFS ARC, apps and containers straight from the TrueNAS API. It marks apps that have an update or need action, and the overview counts them for each server.</p></div>
 <div class="panel card"><h3>A full view per host</h3><p>Open a host for a graph per core, GPU, memory, disk I/O and each network interface, with its apps or its top processes below.</p></div>
-<div class="panel card"><h3>History without gaps</h3><p>Readings go into a local database on your computer. Agents keep their own while Mako is closed and send them when it opens again.</p></div>
+<div class="panel card"><h3>History without gaps</h3><p>Readings go into a local database on your computer. Agents keep their own while Mako is closed and send them when it opens again. Mako marks a host whose agent is behind, and one press updates it.</p></div>
 <div class="panel card"><h3>Set up your way</h3><p>Give each host a gem color, a description and a place in the list. Light and dark modes follow your system or your choice.</p></div>
 <div class="panel card"><h3>Careful by default</h3><p>Keys live in your system keyring, and Mako never saves your TrueNAS password. TrueNAS logins drop to a read-only role where TrueNAS offers it. Updates are signed, and Mako installs them when you say so.</p></div>
 </div>
@@ -164,13 +209,16 @@ section{padding:56px 0}
 <div class="wrap">
 <h2>Download</h2>
 <p style="margin:12px 0 0;max-width:60ch"><span id="release-line">Every build is on the releases page.</span> <a data-link="releases" href="https://aaronmallen.dev/aaron/mako/releases">See all releases</a></p>
+<h3 style="margin-top:32px">1. The app, for your computer</h3>
+<p style="margin:8px 0 0;max-width:62ch;color:var(--muted);font-size:20px">Install this on the computer you sit at. You need it once.</p>
 <div class="dl">
 <div class="panel card" data-os="macos"><span class="tag">Your system</span><h3>macOS</h3><p>Not notarized yet, so macOS asks you to allow it in System Settings the first time you open it.</p><div class="btns"><a class="btn" data-file="macosArm" href="https://aaronmallen.dev/aaron/mako/releases">Apple silicon</a><a class="btn" data-file="macosIntel" href="https://aaronmallen.dev/aaron/mako/releases">Intel</a></div></div>
 <div class="panel card" data-os="windows"><span class="tag">Your system</span><h3>Windows</h3><p>An installer for 64-bit Windows.</p><div class="btns"><a class="btn" data-file="windows" href="https://aaronmallen.dev/aaron/mako/releases">Download for Windows</a></div></div>
 <div class="panel card" data-os="linux"><span class="tag">Your system</span><h3>Linux</h3><p>The package is named mako-desktop, since Debian and Arch already ship another program called mako.</p><div class="btns"><a class="btn" data-file="deb" href="https://aaronmallen.dev/aaron/mako/releases">Debian and Ubuntu</a><a class="btn" data-file="pacman" href="https://aaronmallen.dev/aaron/mako/releases">Arch</a></div></div>
 </div>
-<div class="panel agent" id="agent">
-<div><h3>Just the agent</h3><p>For a host you only want to watch. It runs without a window and reports to Mako on another computer. You do not need the app on that host.</p></div>
+<h3 id="agent" style="margin-top:40px;scroll-margin-top:16px">2. The agent, for each host you watch</h3>
+<p style="margin:8px 0 0;max-width:62ch;color:var(--muted);font-size:20px">Install this on a machine you want to see in the app. It has no window. That machine does not need the app, and the computer with the app does not need the agent. TrueNAS and SSH hosts need neither.</p>
+<div class="panel agent">
 <p>On Linux or macOS, run this on the host. It installs the agent for your user, with no root, and keeps it running.</p>
 <div class="command"><code id="install-command">curl -fsSL https://mako.aaronmallen.dev/install | sh</code><button class="btn" id="copy" type="button" aria-live="polite" hidden>Copy</button></div>
 <p>On Windows, or to run it your own way, download the program:</p>
@@ -181,7 +229,7 @@ section{padding:56px 0}
 <a class="btn" data-file="agentMacosIntel" href="https://aaronmallen.dev/aaron/mako/releases">macOS Intel</a>
 <a class="btn" data-file="agentWindows" href="https://aaronmallen.dev/aaron/mako/releases">Windows</a>
 </div>
-<p>Then add the host in Mako with its address. There is no token. Anyone who can reach port 7332 can see its stats and update the agent to the newest signed release, so keep that port on a network you trust.</p>
+<p>Then open the app on your computer, go to Servers, add the host and give its address. There is no token. Anyone who can reach port 7332 can see its stats and update the agent to the newest signed release, so keep that port on a network you trust.</p>
 </div>
 </div>
 </section>
@@ -230,7 +278,6 @@ function wireDownload() {
   if (!system) {
     label.textContent = 'See downloads';
     note.textContent = 'Mako runs on macOS, Windows and Linux. Open this page on one of them to download it.';
-    document.getElementById('cta-other').hidden = true;
     return;
   }
   const card = document.querySelector('[data-os="' + system + '"]');
