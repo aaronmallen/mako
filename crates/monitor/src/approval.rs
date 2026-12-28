@@ -33,6 +33,13 @@ impl Link {
     self.said = Some(approval.clone());
   }
 
+  /// Takes in that Mako has another key now than the one that the agent approved. What else is in the way stays.
+  pub fn lose_key(&mut self) {
+    if matches!(self.said, Some(Heard::Approved(_) | Heard::KeyMissing(_))) {
+      self.said = Some(Heard::KeyMissing(KeyMissing::Other));
+    }
+  }
+
   pub const fn offering(&self) -> Offering {
     match (&self.said, self.offer) {
       (_, None) => Offering::NotHeard,

@@ -5,7 +5,7 @@ use std::{
 
 use getset::{CopyGetters, Getters};
 use mako_config::{Host, SourceType};
-use mako_model::{Interface, KnownAgent, Reading, Snapshot, Update, UpdateOrders, UpdateState};
+use mako_model::{Bytes, Interface, KnownAgent, Reading, Snapshot, Update, UpdateOrders, UpdateState};
 use mako_sources::{Approval as Heard, Event, ProtectedRequests, Stop};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -144,6 +144,13 @@ impl HostState {
       Some(_) => self.link.state(),
       None => Approval::Never,
     })
+  }
+
+  /// Notes that Mako has this key now. An approval of another one is of no more use.
+  pub(crate) fn compare_key(&mut self, key: &Bytes<32>) {
+    if self.host.approval().is_some_and(|known| known.key != *key) {
+      self.link.lose_key();
+    }
   }
 
   /// Takes over how the agent of this host does from a newer state of it, and leaves the readings as they are. It

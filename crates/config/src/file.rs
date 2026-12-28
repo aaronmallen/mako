@@ -181,7 +181,7 @@ mod tests {
         address: address.into(),
         host: "pi".into(),
         id,
-        is_certain: false,
+        why: crate::LeftReason::Asked,
       }
     }
 
@@ -216,7 +216,7 @@ mod tests {
 
       #[test]
       fn it_leaves_out_what_is_damaged_in_the_list_of_left_approvals() {
-        let good = "{ address = 'pi.lan', host = 'pi', id = '3fa9c21e', is_certain = false }";
+        let good = "{ address = 'pi.lan', host = 'pi', id = '3fa9c21e', why = 'asked' }";
         for (list, expected) in [
           (format!("[{good}, 7, {{ id = '3fa9c21e' }}]"), 1),
           ("'none'".into(), 0),
@@ -229,6 +229,14 @@ mod tests {
           );
           assert_eq!(settings.hosts().len(), 3);
         }
+      }
+
+      #[test]
+      fn it_keeps_a_left_approval_whose_reason_a_later_version_wrote() {
+        let list = "left_approvals = [{ address = 'pi.lan', host = 'pi', id = '3fa9c21e', why = 'moved' }]";
+        let settings = file(list).1.load().unwrap();
+        let why = settings.left_approvals()[0].why;
+        assert!(why == crate::LeftReason::Unknown && !why.is_certain());
       }
 
       #[test]
@@ -497,7 +505,7 @@ mod tests {
           .with_left_approval(left("pi.lan", two))
           .with_left_approval(left("box.lan", one))
           .with_left_approval(LeftApproval {
-            is_certain: true,
+            why: crate::LeftReason::Removed,
             ..left("pi.lan", one)
           });
         file.save(&before, &after).unwrap();

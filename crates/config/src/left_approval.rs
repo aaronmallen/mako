@@ -8,8 +8,39 @@ pub struct LeftApproval {
   /// The name that the host had in Mako.
   pub host: String,
   pub id: ApprovalId,
-  /// Whether it is there for sure. Otherwise it only may be.
-  pub is_certain: bool,
+  pub why: LeftReason,
+}
+
+/// Why an approval was left on its agent.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeftReason {
+  /// The agent said that somebody confirmed the approval, and the user has not said whether that is so.
+  Asked,
+  /// Mako told the agent to take the approval off, and the agent did not answer.
+  NoAnswer,
+  /// The agent took the approval off its list and could not save that.
+  NotSaved,
+  /// Mako could not tell the agent when the user removed the host.
+  NotTold,
+  /// Mako has another key now, and the host approved that one too.
+  OldKey,
+  /// The host reports in another way now.
+  OtherSource,
+  /// The user removed the host and left the approval.
+  Removed,
+  /// Mako tells the agent now to take the approval off. If this is still here after a start, Mako was closed meanwhile.
+  Telling,
+  /// A reason of a later version. It has to be the last one.
+  #[serde(other)]
+  Unknown,
+}
+
+impl LeftReason {
+  /// Whether the approval is still there for sure. Otherwise it only may be.
+  pub const fn is_certain(self) -> bool {
+    matches!(self, Self::NotTold | Self::OtherSource | Self::Removed)
+  }
 }
 
 /// Reads one value, or says in the log that somebody damaged it.

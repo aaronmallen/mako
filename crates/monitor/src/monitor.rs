@@ -14,7 +14,7 @@ use mako_store::{Change, Store};
 use tokio::{runtime::Runtime, sync::mpsc, task::JoinHandle};
 use zeroize::Zeroizing;
 
-use crate::{Approval, HostState, LIVE_WINDOW_MS, Status};
+use crate::{Approval, HostState, LIVE_WINDOW_MS, Status, petition::Petitions};
 
 const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
 
@@ -69,12 +69,13 @@ pub struct Monitor {
   /// Held while a host is added, edited, removed or trusted, so that those run one at a time.
   changes: Mutex<()>,
   collecting: AtomicBool,
-  file: File,
+  pub(crate) file: File,
   pub(crate) keyring: Arc<dyn Keyring>,
+  pub(crate) petitions: Petitions,
   pub(crate) runtime: Runtime,
-  settings: Arc<Mutex<Settings>>,
+  pub(crate) settings: Arc<Mutex<Settings>>,
   pub(crate) store: Arc<Store>,
-  watches: Mutex<Vec<Watch>>,
+  pub(crate) watches: Arc<Mutex<Vec<Watch>>>,
 }
 
 impl Monitor {
@@ -104,9 +105,10 @@ impl Monitor {
       collecting: AtomicBool::new(true),
       file,
       keyring,
+      petitions: Petitions::default(),
       runtime,
       store: Arc::new(Store::open(&history)?),
-      watches: Mutex::new(Vec::new()),
+      watches: Arc::default(),
       settings: Arc::new(Mutex::new(settings.clone())),
     };
     for host in settings.hosts() {
@@ -217,6 +219,9 @@ impl Monitor {
     {
       log::warn!("{}: the old agent token is gone: {error}", new.name());
     }
+    if !connects_alike || old.name() != new.name() {
+      self.petitions.host_changed(name);
+    }
     self.replace_watch(name, find(&settings, new.name()).unwrap_or(new));
     let is_replaced = has_new_key || old.source() != host.source();
     Ok(LeftKey::of(&old).filter(|_| is_replaced))
@@ -317,6 +322,25 @@ impl Monitor {
 
   pub fn settings(&self) -> Settings {
     lock(&self.settings).clone()
+  }
+
+  /// Hands hosts whose color or description changed to their watches, which keep their connections.
+  pub(crate) fn show_changes(&self, hosts: &[Host]) {
+    for watch in self.watches().iter() {
+      let mut state = lock(&watch.state);
+      if let Some(host) = hosts.iter().find(|host| host.name() == state.host().name()) {
+        state.host = with_learned_owner(host.clone(), Some(state.host()));
+      }
+    }
+  }
+
+  /// What Mako knows about one host now.
+  pub(crate) fn state(&self, name: &str) -> Option<HostState> {
+    let watches = self.watches();
+    let mut states = watches.iter().map(|watch| lock(&watch.state));
+    states
+      .find(|state| state.host().name() == name)
+      .map(|state| state.clone())
   }
 
   pub(crate) fn stop_watch(&self, name: &str) {
@@ -465,6 +489,7 @@ impl Monitor {
     let settings = self.settings();
     let host = settings.hosts().iter().find(|host| host.name() == name);
     self.commit_with_store(|settings| Ok(settings.without_host(name)), |store| store.forget(name))?;
+    self.petitions.host_changed(name);
     self.watches().retain(|watch| lock(&watch.state).host().name() != name);
     Ok(Removal {
       keyring: host
@@ -493,16 +518,6 @@ impl Monitor {
     match saved {
       Some(saved) => with_learned_owner(saved.clone(), Some(&host)),
       None => host,
-    }
-  }
-
-  /// Hands hosts whose color or description changed to their watches, which keep their connections.
-  fn show_changes(&self, hosts: &[Host]) {
-    for watch in self.watches().iter() {
-      let mut state = lock(&watch.state);
-      if let Some(host) = hosts.iter().find(|host| host.name() == state.host().name()) {
-        state.host = with_learned_owner(host.clone(), Some(state.host()));
-      }
     }
   }
 
@@ -612,15 +627,6 @@ impl Monitor {
     });
   }
 
-  /// What Mako knows about one host now.
-  fn state(&self, name: &str) -> Option<HostState> {
-    let watches = self.watches();
-    let mut states = watches.iter().map(|watch| lock(&watch.state));
-    states
-      .find(|state| state.host().name() == name)
-      .map(|state| state.clone())
-  }
-
   fn stop(&self, task: Option<JoinHandle<()>>, state: &Mutex<HostState>) {
     if let Some(task) = task {
       task.abort();
@@ -680,6 +686,18 @@ pub(crate) struct Watch {
   task: Option<JoinHandle<()>>,
 }
 
+pub(crate) fn commit(
+  file: &File,
+  settings: &Mutex<Settings>,
+  change: impl FnOnce(Settings) -> Result<Settings, mako_config::Error>,
+) -> Result<Settings, mako_config::Error> {
+  let mut settings = lock(settings);
+  let after = change(settings.clone())?;
+  file.save(&settings, &after)?;
+  *settings = after.clone();
+  Ok(after)
+}
+
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
   mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -714,18 +732,6 @@ fn check_token(host: &Host, token: &str) -> Result<(), Error> {
     ));
   }
   Ok(())
-}
-
-fn commit(
-  file: &File,
-  settings: &Mutex<Settings>,
-  change: impl FnOnce(Settings) -> Result<Settings, mako_config::Error>,
-) -> Result<Settings, mako_config::Error> {
-  let mut settings = lock(settings);
-  let after = change(settings.clone())?;
-  file.save(&settings, &after)?;
-  *settings = after.clone();
-  Ok(after)
 }
 
 fn record(store: &Store, host: &str, readings: &[Reading]) -> Result<(), mako_store::Error> {
@@ -782,10 +788,10 @@ fn with_learned_owner(saved: Host, shown: Option<&Host>) -> Host {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
   use super::*;
 
-  mod monitor {
+  pub mod monitor {
     use std::{collections::BTreeMap, sync::atomic::AtomicUsize};
 
     use mako_config::SourceType;
@@ -813,15 +819,15 @@ mod tests {
 
     /// A keyring in memory that fails when a test asks it to.
     #[derive(Default)]
-    struct StandIn {
-      entries: Mutex<BTreeMap<String, String>>,
-      is_locked: AtomicBool,
+    pub struct StandIn {
+      pub entries: Mutex<BTreeMap<String, String>>,
+      pub is_locked: AtomicBool,
       /// How often somebody asked for the key of this Mako.
-      key_loads: AtomicUsize,
+      pub key_loads: AtomicUsize,
       /// The key of this Mako, which a test can damage.
-      own_key: Mutex<Option<String>>,
+      pub own_key: Mutex<Option<String>>,
       /// How many more saves work, or nothing when all do.
-      saves_left: Mutex<Option<usize>>,
+      pub saves_left: Mutex<Option<usize>>,
     }
 
     impl StandIn {
@@ -878,7 +884,7 @@ mod tests {
     }
 
     /// Puts a folder where the settings file goes, so that no settings can be saved.
-    fn block_settings(folder: &tempfile::TempDir) {
+    pub fn block_settings(folder: &tempfile::TempDir) {
       let path = folder.path().join("config.toml");
       let _ = std::fs::remove_file(&path);
       std::fs::create_dir(path).unwrap();
@@ -910,7 +916,7 @@ mod tests {
       open_with(folder, &Arc::default())
     }
 
-    fn open_with(folder: &tempfile::TempDir, keyring: &Arc<StandIn>) -> Monitor {
+    pub fn open_with(folder: &tempfile::TempDir, keyring: &Arc<StandIn>) -> Monitor {
       Monitor::open_with(
         Some(folder.path().join("config.toml")),
         Some(folder.path().join("history.db")),
@@ -1025,7 +1031,7 @@ mod tests {
       }
     }
 
-    mod approval {
+    pub mod approval {
       use mako_model::{Offer, Protected};
       use mako_sources::{NotSent, ProtectedError, agent_stand_in::StandIn as Agent};
       use pretty_assertions::assert_eq;
@@ -1035,16 +1041,16 @@ mod tests {
 
       const PATIENCE: Duration = Duration::from_secs(5);
 
-      struct Lab {
-        folder: tempfile::TempDir,
-        key: Key,
-        keyring: Arc<StandIn>,
-        monitor: Monitor,
-        runtime: Runtime,
+      pub struct Lab {
+        pub folder: tempfile::TempDir,
+        pub key: Key,
+        pub keyring: Arc<StandIn>,
+        pub monitor: Monitor,
+        pub runtime: Runtime,
       }
 
       impl Lab {
-        fn new() -> Self {
+        pub fn new() -> Self {
           let folder = tempfile::tempdir().unwrap();
           let (key, keyring) = (Key::random().unwrap(), Arc::<StandIn>::default());
           *lock(&keyring.own_key) = Some(key.to_text().to_string());
@@ -1058,7 +1064,7 @@ mod tests {
         }
 
         /// Adds a host whose agent approved this Mako, and waits until it says so.
-        fn add(&self, name: &str) -> (Agent, KnownAgent) {
+        pub fn add(&self, name: &str) -> (Agent, KnownAgent) {
           let agent = self.agent();
           let known = agent.approve(self.key.public());
           self.add_with(name, &agent, Some(known.clone()));
@@ -1066,21 +1072,21 @@ mod tests {
           (agent, known)
         }
 
-        fn add_with(&self, name: &str, agent: &Agent, known: Option<KnownAgent>) {
+        pub fn add_with(&self, name: &str, agent: &Agent, known: Option<KnownAgent>) {
           self
             .monitor
             .add_host(host(name, agent).with_approval(known), "")
             .unwrap();
         }
 
-        fn agent(&self) -> Agent {
+        pub fn agent(&self) -> Agent {
           let agent = self.runtime.block_on(Agent::start("26.12.3", None));
           agent.script().offer = Some(Offer::Offered);
           agent
         }
 
         /// Asks the agent of a host for something that needs approval.
-        fn ask(&self, requests: &mako_sources::ProtectedRequests) -> ProtectedError {
+        fn use_approval(&self, requests: &mako_sources::ProtectedRequests) -> ProtectedError {
           let answer = requests.ask(Protected::Unknown, PATIENCE);
           self.runtime.block_on(answer).unwrap_err()
         }
@@ -1089,7 +1095,7 @@ mod tests {
           *lock(&self.keyring.own_key) = None;
         }
 
-        fn saved(&self, name: &str) -> Option<KnownAgent> {
+        pub fn saved(&self, name: &str) -> Option<KnownAgent> {
           let settings = File::new(Some(self.folder.path().join("config.toml")))
             .unwrap()
             .load()
@@ -1098,18 +1104,18 @@ mod tests {
           host.approval().cloned()
         }
 
-        fn state(&self, name: &str) -> HostState {
+        pub fn state(&self, name: &str) -> HostState {
           self.monitor.state(name).unwrap()
         }
 
         /// Waits until the approval of a host stands like this.
-        fn until(&self, name: &str, expected: &Approval) {
+        pub fn until(&self, name: &str, expected: &Approval) {
           wait(&format!("{name}: never {expected:?}"), || {
             self.state(name).approval().as_ref() == Some(expected)
           });
         }
 
-        fn until_approved(&self, name: &str, known: &KnownAgent) {
+        pub fn until_approved(&self, name: &str, known: &KnownAgent) {
           wait(&format!("{name}: never approved"), || {
             let state = self.state(name);
             state.approval() == Some(Approval::Approved) && state.host().approval() == Some(known)
@@ -1117,7 +1123,7 @@ mod tests {
         }
 
         /// Waits until the approval is lost for this reason, on a host that works as before.
-        fn until_lost(&self, name: &str, why: Lost) {
+        pub fn until_lost(&self, name: &str, why: Lost) {
           self.until(name, &Approval::Lost(why));
           wait("no stats", || self.state(name).snapshot().is_some());
           let state = self.state(name);
@@ -1126,7 +1132,7 @@ mod tests {
         }
       }
 
-      fn host(name: &str, agent: &Agent) -> Host {
+      pub fn host(name: &str, agent: &Agent) -> Host {
         Host::new(name, &agent.address, SourceType::Agent).unwrap()
       }
 
@@ -1210,7 +1216,10 @@ mod tests {
         lab.monitor.set_collecting(false);
         assert_eq!(lab.state("box").approval(), Some(Approval::NotKnown));
         assert!(lab.state("box").protected().is_none());
-        assert_eq!(lab.ask(&requests), ProtectedError::NotSent(NotSent::NotConnected));
+        assert_eq!(
+          lab.use_approval(&requests),
+          ProtectedError::NotSent(NotSent::NotConnected)
+        );
         assert!(lab.monitor.follow_agents(&mut shown));
         assert_eq!(shown[0].approval(), Some(Approval::NotKnown));
         assert!(shown[0].is_online() && !lab.monitor.follow_agents(&mut shown));
@@ -1221,7 +1230,10 @@ mod tests {
         let requests = lab.state("box").protected().unwrap().clone();
         agent.leave();
         lab.until("box", &Approval::NotKnown);
-        assert_eq!(lab.ask(&requests), ProtectedError::NotSent(NotSent::NotConnected));
+        assert_eq!(
+          lab.use_approval(&requests),
+          ProtectedError::NotSent(NotSent::NotConnected)
+        );
         assert!(lab.monitor.follow_agents(&mut shown));
         assert_eq!(shown[0].approval(), Some(Approval::NotKnown));
         assert!(shown[0].host().approval().is_some() && shown[0].snapshot().is_some());
@@ -1611,7 +1623,7 @@ mod tests {
       }
     }
 
-    mod key_owner {
+    pub mod key_owner {
       use mako_sources::stand_in::{self, Answer, Certificate, StandIn as Server};
       use pretty_assertions::assert_eq;
 

@@ -1446,7 +1446,7 @@ mod tests {
     /// The whole of Mako but its window, against this agent.
     mod makos {
       use mako_model::{ApprovalId, Key, KnownAgent};
-      use mako_monitor::{Approval, HostState, LostApproval, Monitor};
+      use mako_monitor::{Approval, HostState, LostApproval, Monitor, Offering, PetitionEnd, PetitionStep};
       use pretty_assertions::assert_eq;
 
       use super::*;
@@ -1487,6 +1487,10 @@ mod tests {
 
         fn state(&self) -> HostState {
           self.monitor.hosts().remove(0)
+        }
+
+        fn step(&self) -> PetitionStep {
+          self.monitor.petitions().remove(0).step
         }
 
         fn until(&self, approval: &Approval) {
@@ -1536,6 +1540,51 @@ mod tests {
       fn open(folder: &tempfile::TempDir, key: &Key) -> Monitor {
         let file = |name| Some(folder.path().join(name));
         Monitor::open_with(file("config.toml"), file("history.db"), Arc::new(OwnKey(key.to_text()))).unwrap()
+      }
+
+      #[test]
+      fn it_approves_two_that_ask_at_once() {
+        let agent = Agent::start();
+        let makos = [Mako::new(), Mako::new()];
+        for mako in &makos {
+          mako.add(&agent, None);
+          mako.until_so("no offer", |state| state.offering() == Offering::Offered);
+          assert!(mako.monitor.ask_approval("box", false));
+        }
+        let ids = makos.each_ref().map(|mako| {
+          mako.until_so("no code", |_| matches!(mako.step(), PetitionStep::Code { .. }));
+          let PetitionStep::Code {
+            code,
+            id,
+            ..
+          } = mako.step()
+          else {
+            panic!("no code");
+          };
+          let list = agent.requests.list();
+          assert_eq!(list.iter().find(|waiting| waiting.code == code).unwrap().id, id);
+          id
+        });
+        assert_eq!(agent.requests.list().len(), 2);
+        for (mako, id) in makos.iter().zip(ids) {
+          agent.requests.confirm(id).unwrap();
+          mako.until_so("not confirmed", |_| {
+            matches!(mako.step(), PetitionStep::Confirmed { .. })
+          });
+          assert_eq!(mako.state().approval(), Some(Approval::Never));
+        }
+        for (mako, id) in makos.iter().zip(ids) {
+          mako.monitor.settle_petition("box", true);
+          let approved = PetitionEnd::Approved {
+            id,
+            old: None,
+          };
+          assert!(matches!(mako.step(), PetitionStep::Ended(end) if end == approved));
+          mako.until(&Approval::Approved);
+          assert_eq!(agent.approvals.approved(mako.key.public()), Some(id));
+        }
+        makos[0].until(&Approval::Approved);
+        assert_eq!(agent.approvals.list().len(), 2);
       }
 
       #[test]

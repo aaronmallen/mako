@@ -13,7 +13,7 @@ pub use file::File;
 pub use host::{Gem, Host};
 pub use keyring::{Keyring, SystemKeyring};
 pub use layout::{Layout, Place};
-pub use left_approval::LeftApproval;
+pub use left_approval::{LeftApproval, LeftReason};
 pub use mako_model::{SourceType, Temperature};
 pub use own_key::{KeyError, load_key, make_key, replace_key};
 pub use settings::{

@@ -1,10 +1,17 @@
 //! The key that proves to an agent which Mako this is. There is one for each user on each computer, for all agents.
 
-use std::{fs::File, path::Path};
+use std::{
+  fs::File,
+  path::Path,
+  sync::{Mutex, MutexGuard, PoisonError},
+};
 
 use mako_model::Key;
 
 use crate::Keyring;
+
+/// Lets one thread of this Mako make a key at a time, also where the system cannot lock a file.
+static TURN: Mutex<()> = Mutex::new(());
 
 /// Why there is no key to use.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
@@ -48,6 +55,18 @@ pub fn replace_key(keyring: &dyn Keyring) -> Result<Key, KeyError> {
   }
 }
 
+fn lock(path: &Path) -> Option<File> {
+  let file = open(path).and_then(|file| file.lock().map(|()| file));
+  file
+    .inspect_err(|error| log::warn!("cannot lock {}: {error}", path.display()))
+    .ok()
+}
+
+fn open(path: &Path) -> std::io::Result<File> {
+  std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
+  File::options().append(true).create(true).open(path)
+}
+
 /// Gives what the keyring kept, since that is what the next start of Mako reads.
 fn save_new(keyring: &dyn Keyring) -> Result<Key, KeyError> {
   let not_saved = |error: &dyn std::fmt::Display| KeyError::NotSaved(error.to_string());
@@ -60,20 +79,12 @@ fn save_new(keyring: &dyn Keyring) -> Result<Key, KeyError> {
   }
 }
 
-/// Waits until no other Mako of this user makes a key. No keyring can save only when nothing is there, so two of them
-/// could otherwise write over each other. On a system that cannot lock the file it goes on: an approval names its key,
-/// so such a mix-up shows and lets nobody in.
-fn turn(keyring: &dyn Keyring) -> Option<File> {
-  let path = keyring.lock_path()?;
-  let file = open(&path).and_then(|file| file.lock().map(|()| file));
-  file
-    .inspect_err(|error| log::warn!("cannot lock {}: {error}", path.display()))
-    .ok()
-}
-
-fn open(path: &Path) -> std::io::Result<File> {
-  std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
-  File::options().append(true).create(true).open(path)
+/// Waits until no other thread and no other Mako of this user makes a key. No keyring can save only when nothing is
+/// there, so two of them could otherwise write over each other. On a system that cannot lock the file it goes on: an
+/// approval names its key, so such a mix-up shows and lets nobody in.
+fn turn(keyring: &dyn Keyring) -> (MutexGuard<'static, ()>, Option<File>) {
+  let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+  (turn, keyring.lock_path().and_then(|path| lock(&path)))
 }
 
 #[cfg(test)]

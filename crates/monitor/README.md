@@ -17,6 +17,9 @@ prove those rules without one.
 - **`Approval`** says how the approval of an agent stands: never given, approved, lost and why, or not heard yet on
   this connection. The settings hold the approval, and each connection says whether it holds. `HostState::protected`
   gives the way to use it only while the agent says so.
+- **`Petition`** is a request for the approval of one host. It runs by itself, also while the window is hidden. When the
+  agent says that somebody confirmed the code, Mako saves no approval until the user says that they compared the codes.
+  A note in the settings meanwhile says that the host may list one.
 - **The sign-in** adds or repairs a TrueNAS host with a username and a password. Mako makes a key of its own there. If
   it cannot save that key, it deletes it again, or names it so that the user can.
 
