@@ -1,7 +1,7 @@
 use std::fmt;
 
 use getset::{CopyGetters, Getters, WithSetters};
-use mako_model::{KnownAgent, SourceType, Target};
+use mako_model::{ItemId, KnownAgent, SourceType, Target};
 use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
 use url::Url;
 
@@ -105,6 +105,10 @@ pub struct Host {
   #[getset(get_copy = "pub", set_with = "pub")]
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub(crate) docs_tab: Option<DocsTab>,
+  /// Stays the same over a rename. A host from a file that has none takes one made from its name, so that every program
+  /// that reads the file finds the same.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub(crate) id: Option<ItemId>,
   /// The network interface its host view shows.
   #[getset(get = "pub", set_with = "pub")]
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -150,6 +154,7 @@ impl Host {
       cpu_name: None,
       description: String::new(),
       docs_tab: None,
+      id: ItemId::random().ok(),
       interface: None,
       key_name: None,
       key_owner: None,
@@ -175,6 +180,11 @@ impl Host {
 
   pub fn endpoint(&self) -> Result<(String, Option<u16>), Error> {
     Ok(self.target().endpoint()?)
+  }
+
+  /// What tells this host apart from others, also after a rename.
+  pub fn id(&self) -> ItemId {
+    self.id.unwrap_or_else(|| id_of(&self.name))
   }
 
   /// What the code that reads hosts needs to know about this one.
@@ -232,6 +242,14 @@ fn flag<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
   Ok(matches!(Flag::deserialize(deserializer)?, Flag::Is(true)))
 }
 
+/// The ID of a host that has none in the file, made from its name by FNV-1a, which gives the same in every version.
+fn id_of(name: &str) -> ItemId {
+  let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+    (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+  });
+  hash.to_be_bytes().into()
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -287,6 +305,26 @@ mod tests {
         ] {
           assert!(Host::new("pi", address, SourceType::Ssh).is_err(), "{address}");
         }
+      }
+    }
+
+    mod id {
+      use super::*;
+
+      fn read(name: &str) -> Host {
+        toml_edit::de::from_str(&format!("name = \"{name}\"\nsource = \"local\"")).unwrap()
+      }
+
+      #[test]
+      fn it_gives_a_new_host_a_new_one() {
+        let new = || Host::new("pi", "pi.lan", SourceType::Agent).unwrap();
+        assert_ne!(new().id(), new().id());
+      }
+
+      #[test]
+      fn it_makes_the_same_one_from_a_name_when_the_file_has_none() {
+        assert_eq!(read("pi").id(), read("pi").id());
+        assert_ne!(read("pi").id(), read("berry").id());
       }
     }
 

@@ -302,6 +302,7 @@ impl Settings {
     let color = host.color.or(old.color);
     let (cpu_name, interface, panels) = (old.cpu_name.take(), old.interface.take(), old.panels.take());
     let (docs_tab, shows_docs) = (old.docs_tab, old.shows_docs);
+    let id = old.id();
     let (key_name, key_owner) = if old.source() == host.source() {
       (old.key_name.take(), old.key_owner.take())
     } else {
@@ -318,6 +319,7 @@ impl Settings {
     old.interface = old.interface.take().or(interface);
     old.panels = old.panels.take().or(panels);
     old.docs_tab = old.docs_tab.or(docs_tab);
+    old.id = Some(id);
     old.shows_docs |= shows_docs;
     old.approval = old.approval.take().or(approval);
     old.watched = watched;
@@ -492,6 +494,19 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[test]
+      fn it_keeps_the_id() {
+        let before = settings(&["a", "b"]);
+        let renamed = Host::new("c", "c.lan", SourceType::Agent).unwrap();
+        let after = before.clone().with_changed_host("b", renamed).unwrap();
+        assert_eq!(after.hosts()[1].id(), before.hosts()[1].id());
+        let mut unmarked = before;
+        unmarked.hosts[1].id = None;
+        let renamed = Host::new("c", "c.lan", SourceType::Agent).unwrap();
+        let after = unmarked.clone().with_changed_host("b", renamed).unwrap();
+        assert_eq!(after.hosts()[1].id(), unmarked.hosts()[1].id());
+      }
 
       #[test]
       fn it_keeps_the_place_and_color_and_refuses_a_taken_name() {
