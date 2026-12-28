@@ -57,6 +57,11 @@ pub fn check_private(folder: &Path) -> Result<(), Refusal> {
 
 /// Takes the folder for this agent alone. The identity has to be there already.
 pub fn hold(folder: &Path) -> Result<Hold, Refusal> {
+  hold_within(folder, PATIENCE)
+}
+
+/// Does the same, and waits only so long for another program that holds it.
+pub fn hold_within(folder: &Path, patience: Duration) -> Result<Hold, Refusal> {
   let key = check_key(folder);
   if check(folder)?.is_written_by_others {
     rights::stop_others_writing(folder).map_err(|error| Refusal::Unknown(folder.into(), error))?;
@@ -78,7 +83,7 @@ pub fn hold(folder: &Path) -> Result<Hold, Refusal> {
   if check(&path)?.is_written_by_others {
     return Err(Refusal::Open(path));
   }
-  match wait(PATIENCE, || file.try_lock()) {
+  match wait(patience, || file.try_lock()) {
     Ok(()) => Ok(Hold {
       folder: folder.into(),
       _lock: file,

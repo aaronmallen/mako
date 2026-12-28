@@ -4513,6 +4513,7 @@ dependencies = [
 name = "mako-agent"
 version = "26.12.2"
 dependencies = [
+ "chrono",
  "clap",
  "dir_spec",
  "futures-util",

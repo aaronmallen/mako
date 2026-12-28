@@ -3,7 +3,7 @@
 use mako_model::{ApprovalId, Bytes, Outcome, Protected, PublicKey, Purpose, Refused, Standing};
 use tokio::sync::watch;
 
-use crate::approvals::{Approval, Approvals};
+use crate::approvals::{Approval, Approvals, Presence};
 
 /// A Mako that may have what it asked for. Only `Visitor::check` makes one, so no protected request gets around it.
 struct Admitted {
@@ -19,6 +19,7 @@ pub struct Visitor {
   connection: Option<[u8; 32]>,
   /// The key that this Mako has proven.
   key: Option<PublicKey>,
+  presence: Option<Presence>,
   /// The approval that this Mako heard of last.
   told: Option<ApprovalId>,
 }
@@ -30,6 +31,7 @@ impl Visitor {
       changes: approvals.subscribe(),
       connection,
       key: None,
+      presence: None,
       told: None,
     }
   }
@@ -71,6 +73,7 @@ impl Visitor {
       return Standing::WrongProof;
     }
     self.key = Some(key);
+    self.presence = Some(self.approvals.connect(key));
     self.told = self.approvals.approved(&key);
     standing(self.told)
   }

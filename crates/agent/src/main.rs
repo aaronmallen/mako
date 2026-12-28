@@ -1,6 +1,6 @@
 #[cfg_attr(not(test), expect(dead_code, reason = "nothing adds to the list yet"))]
 mod approvals;
-#[cfg_attr(not(test), expect(dead_code, reason = "no command asks anything yet"))]
+mod commands;
 mod control;
 mod error;
 mod folder;
@@ -31,9 +31,39 @@ use mako_updater::Updater;
 use requests::Requests;
 use update::Orders;
 
+const APPROVALS_HELP: &str = "\
+List the Makos that this agent approved, with the ID that revoke takes.
+
+Usage: mako-agent approvals [--state <folder>]
+
+Options:
+  --state <folder>   The folder of the agent, when it is not the usual one";
+const HELP: &str = "\
+{about}
+
+{usage-heading} {usage}
+
+Commands:
+  approvals        List the Makos that this agent approved
+  revoke <ID>      Take back one approval
+  run              Serve stats until stopped (the default)
+  update           Install the newest version now, also with --no-update;
+                   restart the agent to run it
+  help             Print this message or the help of a command
+
+Options:
+{options}";
+const REVOKE_HELP: &str = "\
+Take back one approval. That Mako can ask again.
+
+Usage: mako-agent revoke <ID> [--state <folder>]
+
+Options:
+  --state <folder>   The folder of the agent, when it is not the usual one";
+
 /// Serves this host's stats to Mako.
 #[derive(Parser)]
-#[command(version)]
+#[command(help_template = HELP, version)]
 struct Cli {
   #[command(subcommand)]
   command: Option<Command>,
@@ -44,6 +74,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+  /// List the Makos that this agent approved
+  #[command(override_help = APPROVALS_HELP)]
+  Approvals,
+  /// Take back one approval
+  #[command(override_help = REVOKE_HELP)]
+  Revoke {
+    #[arg(value_name = "ID")]
+    id: Option<String>,
+  },
   /// Serve stats until stopped (the default)
   Run(Run),
   /// Print the token that Mako 26.12.1 asks for
@@ -51,6 +90,13 @@ enum Command {
   Token,
   /// Install the newest version now, also with --no-update; restart the agent to run it
   Update,
+}
+
+/// How this program goes on once a command is done.
+enum End {
+  Code(ExitCode),
+  /// An update put a new version there to start.
+  Restart(PathBuf),
 }
 
 #[derive(Parser)]
@@ -80,18 +126,19 @@ fn main() -> ExitCode {
     Ok(runtime) => runtime,
     Err(error) => return fail(&error.into()),
   };
-  let result = runtime.block_on(run(Cli::parse()));
+  let cli = Cli::parse();
+  let result = runtime.block_on(run(cli));
   // Everything the old version holds, such as its port, must be free before the new one starts.
   runtime.shutdown_timeout(Duration::from_secs(5));
   match result {
-    Ok(None) => ExitCode::SUCCESS,
-    Ok(Some(program)) => mako_updater::start(&program).unwrap_or_else(|error| fail(&error.into())),
+    Ok(End::Code(code)) => code,
+    Ok(End::Restart(program)) => mako_updater::start(&program).unwrap_or_else(|error| fail(&error.into())),
     Err(error) => fail(&error),
   }
 }
 
-/// Does what the command line asks. It returns a program when an update put a new version there to start.
-async fn run(cli: Cli) -> Result<Option<PathBuf>, Error> {
+/// Does what the command line asks.
+async fn run(cli: Cli) -> Result<End, Error> {
   let folder = match cli.state {
     Some(folder) => folder,
     None => dir_spec::state_home().ok_or(Error::NoStateFolder)?.join("mako-agent"),
@@ -102,13 +149,17 @@ async fn run(cli: Cli) -> Result<Option<PathBuf>, Error> {
     None => Command::Run(Run::parse_from(["mako-agent"])),
   };
   match command {
+    Command::Approvals => Ok(End::Code(commands::approvals(&folder).await.print())),
+    Command::Revoke {
+      id,
+    } => Ok(End::Code(commands::revoke(&folder, id.as_deref()).await.print())),
     Command::Run(Run {
       listen,
       no_update,
     }) => {
       let identity = Identity::load(&folder)?;
       let listener = server::bind(listen)?;
-      eprintln!("mako-agent {} listens on {listen}", Updater::VERSION);
+      eprintln!("mako-agent {} listens on {}", Updater::VERSION, listener.local_addr()?);
       // This agent holds the folder until this function returns, so that the version after an update can have it.
       // Without a way to confirm one, there is no approval to offer.
       let (hold, control) = match folder::hold(&folder) {
@@ -137,12 +188,12 @@ async fn run(cli: Cli) -> Result<Option<PathBuf>, Error> {
       let update = update::watch(updater, &orders);
       server::serve(listener, &identity, &samples, &orders, &requests, update)
         .await
-        .map(Some)
+        .map(End::Restart)
     }
     Command::Token => {
       eprintln!("only Mako 26.12.1 needs this token; a newer one asks for this host's address alone");
       println!("{}", Identity::load(&folder)?.token());
-      Ok(None)
+      Ok(End::Code(ExitCode::SUCCESS))
     }
     Command::Update => {
       let updater = Updater::agent();
@@ -153,7 +204,7 @@ async fn run(cli: Cli) -> Result<Option<PathBuf>, Error> {
         Some((version, _)) => println!("{version} is installed; restart mako-agent so that it runs"),
         None => println!("{} is the newest version", Updater::VERSION),
       }
-      Ok(None)
+      Ok(End::Code(ExitCode::SUCCESS))
     }
   }
 }

@@ -77,11 +77,16 @@ since a killed agent leaves its files there.
 
 If the agent cannot open that port, it sends stats and offers no approval.
 
+`mako-agent approvals` and `mako-agent revoke <ID>` ask the agent that holds the folder. When none does, they work on
+the file, and `revoke` holds the folder meanwhile. A command never works for another user than the owner of the folder,
+since the agent could then not read its own file.
+
 ## Where things are
 
 | File             | Holds                                                      |
 | ---------------- | ---------------------------------------------------------- |
 | `approvals.rs`   | The list of approved Makos                                 |
+| `commands.rs`    | What the commands for approval do and say                  |
 | `control.rs`     | The way from a command on this host to the agent           |
 | `folder.rs`      | The lock on the state folder, and who else may use it      |
 | `identity.rs`    | The certificate, and the secret that Mako 26.12.1 asks for |

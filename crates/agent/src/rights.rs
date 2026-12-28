@@ -6,9 +6,9 @@ mod unix;
 mod windows;
 
 #[cfg(unix)]
-pub use unix::{create_file, create_folder, read, stop_others_writing};
+pub use unix::{create_file, create_folder, owner, read, stop_others_writing};
 #[cfg(windows)]
-pub use windows::{create_file, create_folder, read, stop_others_writing};
+pub use windows::{create_file, create_folder, owner, read, stop_others_writing};
 
 /// What others than the user of this program may do. The administrators of the computer do not count, since they can do
 /// everything anyway.

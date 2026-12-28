@@ -4,9 +4,9 @@
 //! state folder. Only the user of the agent can read that file, so whoever knows the secret is that user. Each side
 //! proves that it knows it, and the agent goes first: another program at the port learns nothing and cannot answer.
 
-use std::{io::ErrorKind, net::Ipv4Addr, path::Path, sync::Arc, time::Duration};
+use std::{io::ErrorKind, net::Ipv4Addr, path::Path, time::Duration};
 
-use mako_model::Bytes;
+use mako_model::{ApprovalId, Bytes};
 use mako_updater::Updater;
 use ring::hmac;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -17,7 +17,7 @@ use tokio::{
 };
 
 use crate::{
-  approvals::Approvals,
+  approvals::{Approval, Approvals, TakenBack},
   folder::{self, Refusal},
 };
 
@@ -27,16 +27,27 @@ const FILE: &str = "control.json";
 /// How long a command waits for the agent, and the agent for a command.
 const PATIENCE: Duration = Duration::from_secs(5);
 const QUESTION_LIMIT: u64 = 4096;
+/// How long a command waits while the agent saves something, since a disk can be slow.
+const SAVE_PATIENCE: Duration = Duration::from_secs(30);
 const STEP: Duration = Duration::from_millis(50);
 
 /// What the agent says to a question.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum Answer {
-  /// Whether this agent offers approval.
-  Status {
-    /// Why it offers none, or nothing when it does.
-    refusal: Option<String>,
+  Approvals {
+    approvals: Vec<Listed>,
+  },
+  /// The list is damaged, so nobody counts as approved.
+  Damaged,
+  /// No approval has this ID.
+  NotListed,
+  /// The approval counts no more.
+  Revoked {
+    is_connected: bool,
+    name: String,
+    /// Why the agent could not save that, if it could not.
+    not_saved: Option<String>,
   },
   /// It does not know this question, so a newer version asked it.
   Unknown,
@@ -70,7 +81,6 @@ impl Control {
 
   /// Answers commands for as long as the agent runs.
   pub async fn serve(self, approvals: Approvals) {
-    let approvals = Arc::new(approvals);
     loop {
       let Ok((stream, _)) = self.listener.accept().await else {
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -80,7 +90,7 @@ impl Control {
       // A command that hangs holds up nothing but its own task, and that ends soon.
       tokio::spawn(async move {
         let line = Line::new(stream, secret);
-        let _ = timeout(PATIENCE, answer(line, &approvals)).await;
+        let _ = answer(line, approvals).await;
       });
     }
   }
@@ -138,6 +148,28 @@ impl Line {
   }
 }
 
+/// One approval as a command shows it.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Listed {
+  pub at: i64,
+  pub id: ApprovalId,
+  pub is_connected: bool,
+  pub is_taken_back: bool,
+  pub name: String,
+}
+
+impl Listed {
+  pub fn new(approval: Approval, is_connected: bool) -> Self {
+    Self {
+      at: approval.at,
+      id: approval.id,
+      is_connected,
+      is_taken_back: approval.is_taken_back,
+      name: approval.name,
+    }
+  }
+}
+
 /// What the file in the state folder holds.
 #[derive(Deserialize, Serialize)]
 struct Place {
@@ -151,7 +183,15 @@ struct Place {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum Question {
-  Status,
+  Approvals,
+  Revoke { id: ApprovalId },
+}
+
+impl Question {
+  /// Whether something can be different once the agent has read this.
+  const fn is_change(self) -> bool {
+    matches!(self, Self::Revoke { .. })
+  }
 }
 
 /// A random number from each side, which ties every proof to one connection.
@@ -213,6 +253,8 @@ pub enum Trouble {
   OtherVersion(String),
   /// The folder is not one that an agent offers approval from.
   Refused(Refusal),
+  /// The agent got a question that changes something, and did not say how that went.
+  Unsure,
 }
 
 impl From<Refusal> for Trouble {
@@ -232,7 +274,8 @@ struct Versioned<T> {
   version: String,
 }
 
-/// Asks the agent that holds this folder, and gives up after five seconds. It makes and changes nothing there.
+/// Asks the agent that holds this folder. It gives up after five seconds, or after thirty when the agent has to save
+/// something. It makes and changes nothing there, and asks once.
 pub async fn ask(folder: &Path, question: Question) -> Result<Answer, Trouble> {
   folder::check_private(folder)?;
   let deadline = Instant::now() + PATIENCE;
@@ -243,8 +286,13 @@ pub async fn ask(folder: &Path, question: Question) -> Result<Answer, Trouble> {
     }
     // An agent that just started has the folder a moment before it opens the way.
     if let Ok(Ok(line)) = timeout_at(deadline, meet(folder)).await {
+      let (deadline, trouble) = if question.is_change() {
+        (Instant::now() + SAVE_PATIENCE, Trouble::Unsure)
+      } else {
+        (deadline, Trouble::NoAnswer)
+      };
       let answer = timeout_at(deadline, exchange(line, question)).await;
-      return answer.ok().and_then(Result::ok).unwrap_or(Err(Trouble::NoAnswer));
+      return answer.ok().and_then(Result::ok).unwrap_or(Err(trouble));
     }
     if Instant::now() + STEP > deadline {
       return Err(Trouble::NoAnswer);
@@ -254,27 +302,49 @@ pub async fn ask(folder: &Path, question: Question) -> Result<Answer, Trouble> {
 }
 
 /// Lets a command that knows the secret ask one question.
-async fn answer(mut line: Line, approvals: &Approvals) -> std::io::Result<()> {
-  let randoms = Randoms {
-    command: line.hear(QUESTION_LIMIT).await?,
-    agent: Bytes::random().map_err(std::io::Error::other)?,
-  };
-  let greeting = serde_json::to_string(&randoms.agent)?;
-  line.say_signed(Step::Greeting, &randoms, greeting).await?;
-  let question = line.hear_signed(Step::Question, &randoms, QUESTION_LIMIT).await?;
+async fn answer(mut line: Line, approvals: Approvals) -> std::io::Result<()> {
+  let (question, randoms) = timeout(PATIENCE, hear_question(&mut line)).await??;
   let said = match serde_json::from_str(&question) {
-    Ok(Question::Status) => Answer::Status {
-      refusal: approvals.refusal().map(ToString::to_string),
-    },
+    // A disk can block, and the change goes on even when the command has gone.
+    Ok(question) => tokio::task::spawn_blocking(move || carry_out(question, &approvals)).await?,
     Err(_) => Answer::Unknown,
   };
   let answer = Versioned {
     said,
     version: Updater::VERSION.into(),
   };
-  line
-    .say_signed(Step::Answer, &randoms, serde_json::to_string(&answer)?)
-    .await
+  let text = serde_json::to_string(&answer)?;
+  timeout(PATIENCE, line.say_signed(Step::Answer, &randoms, text)).await?
+}
+
+fn carry_out(question: Question, approvals: &Approvals) -> Answer {
+  if approvals.refusal().is_some() {
+    return Answer::Damaged;
+  }
+  match question {
+    Question::Approvals => {
+      let listed = |approval: Approval| {
+        let is_connected = approvals.is_connected(&approval.key);
+        Listed::new(approval, is_connected)
+      };
+      Answer::Approvals {
+        approvals: approvals.list().into_iter().map(listed).collect(),
+      }
+    }
+    Question::Revoke {
+      id,
+    } => match approvals.revoke(id) {
+      None => Answer::NotListed,
+      Some(TakenBack {
+        approval,
+        saved,
+      }) => Answer::Revoked {
+        is_connected: approvals.is_connected(&approval.key),
+        name: approval.name,
+        not_saved: saved.err(),
+      },
+    },
+  }
 }
 
 /// Asks one question on a line where the agent has shown that it knows the secret.
@@ -293,6 +363,18 @@ async fn exchange(
     Err(_) | Ok(Answer::Unknown) => Err(Trouble::OtherVersion(version)),
     Ok(answer) => Ok(answer),
   })
+}
+
+/// Greets a command and gives what it asks.
+async fn hear_question(line: &mut Line) -> std::io::Result<(String, Randoms)> {
+  let randoms = Randoms {
+    command: line.hear(QUESTION_LIMIT).await?,
+    agent: Bytes::random().map_err(std::io::Error::other)?,
+  };
+  let greeting = serde_json::to_string(&randoms.agent)?;
+  line.say_signed(Step::Greeting, &randoms, greeting).await?;
+  let question = line.hear_signed(Step::Question, &randoms, QUESTION_LIMIT).await?;
+  Ok((question, randoms))
 }
 
 /// Connects to the port in the file, and makes sure that the agent which wrote the file is there.
@@ -354,8 +436,8 @@ mod tests {
       tokio::spawn(control.serve(approvals))
     }
 
-    async fn status(&self) -> Result<Answer, Trouble> {
-      timeout(PATIENCE + Duration::from_secs(5), ask(&self.state, Question::Status))
+    async fn list(&self) -> Result<Answer, Trouble> {
+      timeout(PATIENCE + Duration::from_secs(5), ask(&self.state, Question::Approvals))
         .await
         .unwrap()
     }
@@ -373,10 +455,10 @@ mod tests {
     async fn it_finds_no_agent_and_makes_nothing() {
       let folder = tempfile::tempdir().unwrap();
       let state = folder.path().join("state");
-      assert!(matches!(ask(&state, Question::Status).await, Err(Trouble::NoAgent)));
+      assert!(matches!(ask(&state, Question::Approvals).await, Err(Trouble::NoAgent)));
       assert!(!state.exists());
       let lab = Lab::new();
-      assert!(matches!(lab.status().await, Err(Trouble::NoAgent)));
+      assert!(matches!(lab.list().await, Err(Trouble::NoAgent)));
       assert!(!lab.state.join("agent.lock").exists());
     }
 
@@ -385,20 +467,15 @@ mod tests {
       let lab = Lab::new();
       for _ in 0..2 {
         let agent = lab.start().await;
-        let answers = futures_util::future::join_all((0..20).map(|_| lab.status())).await;
+        let answers = futures_util::future::join_all((0..20).map(|_| lab.list())).await;
         for answer in answers {
-          assert!(matches!(
-            answer,
-            Ok(Answer::Status {
-              refusal: None
-            })
-          ));
+          assert!(matches!(answer, Ok(Answer::Approvals { .. })));
         }
         stop(agent).await;
         // Its file is still there, as after a kill.
         assert!(lab.state.join(FILE).exists());
         let started = Instant::now();
-        assert!(matches!(lab.status().await, Err(Trouble::NoAgent)));
+        assert!(matches!(lab.list().await, Err(Trouble::NoAgent)));
         assert!(started.elapsed() < PATIENCE);
       }
     }
@@ -407,10 +484,10 @@ mod tests {
     async fn it_says_that_an_agent_is_there_which_does_not_answer() {
       let lab = Lab::new();
       let _hold = folder::hold(&lab.state).unwrap();
-      assert!(matches!(lab.status().await, Err(Trouble::NoAnswer)));
+      assert!(matches!(lab.list().await, Err(Trouble::NoAnswer)));
       // One that opened the way and then hangs.
       let _control = Control::open(&lab.state).await.unwrap();
-      assert!(matches!(lab.status().await, Err(Trouble::NoAnswer)));
+      assert!(matches!(lab.list().await, Err(Trouble::NoAnswer)));
     }
 
     #[tokio::test]
@@ -437,7 +514,7 @@ mod tests {
         }
       });
       for _ in 0..2 {
-        let answer = lab.status().await;
+        let answer = lab.list().await;
         assert!(matches!(answer, Err(Trouble::OtherVersion(version)) if version == "99.1.1"));
       }
     }
@@ -446,11 +523,11 @@ mod tests {
     async fn it_says_when_the_folder_is_not_private() {
       let lab = Lab::new();
       share(&lab.state, "w");
-      let answer = lab.status().await;
+      let answer = lab.list().await;
       assert!(matches!(answer, Err(Trouble::Refused(Refusal::Open(_)))));
       let lab = Lab::new();
       share(&lab.state.join(crate::identity::FILE), "r");
-      let answer = lab.status().await;
+      let answer = lab.list().await;
       assert!(matches!(answer, Err(Trouble::Refused(Refusal::Key(_)))));
     }
 
@@ -465,7 +542,7 @@ mod tests {
       let lab = Lab::new();
       let parent = lab.state.parent().unwrap();
       std::fs::set_permissions(parent, PermissionsExt::from_mode(0o000)).unwrap();
-      let answer = lab.status().await;
+      let answer = lab.list().await;
       std::fs::set_permissions(parent, PermissionsExt::from_mode(0o700)).unwrap();
       assert!(matches!(answer, Err(Trouble::NoEntry)));
     }
@@ -492,7 +569,7 @@ mod tests {
         let _ = line.stream.read_to_end(&mut rest).await;
         rest
       });
-      assert!(matches!(lab.status().await, Err(Trouble::NoAnswer)));
+      assert!(matches!(lab.list().await, Err(Trouble::NoAnswer)));
       assert!(heard.await.unwrap().is_empty());
     }
   }
@@ -541,7 +618,7 @@ mod tests {
             strangers.push(stream);
           }
         }
-        assert!(lab.status().await.is_ok());
+        assert!(lab.list().await.is_ok());
       }
 
       /// Whoever does not know the secret gets no answer, and an unknown question gets one.
@@ -558,11 +635,11 @@ mod tests {
             .unwrap();
           line.hear_signed(Step::Answer, &randoms, ANSWER_LIMIT).await
         };
-        let status = r#"{"type":"status"}"#;
-        assert!(ask_with(|_| {}, status).await.unwrap().contains(r#""refusal":null"#));
+        let list = r#"{"type":"approvals"}"#;
+        assert!(ask_with(|_| {}, list).await.unwrap().contains(r#""approvals":[]"#));
         let unknown = ask_with(|_| {}, r#"{"type":"new"}"#).await.unwrap();
         assert!(unknown.contains(r#""type":"unknown""#), "{unknown}");
-        let stranger = ask_with(|line| line.secret = Bytes::random().unwrap(), status).await;
+        let stranger = ask_with(|line| line.secret = Bytes::random().unwrap(), list).await;
         assert!(stranger.is_err());
       }
 
@@ -588,7 +665,7 @@ mod tests {
         }
         // The agent ends the last one, so it has as many as it takes.
         assert_eq!(strangers[39].read(&mut [0]).await.unwrap_or_default(), 0);
-        assert!(lab.status().await.is_ok());
+        assert!(lab.list().await.is_ok());
       }
     }
   }

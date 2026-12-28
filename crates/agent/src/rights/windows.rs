@@ -196,6 +196,11 @@ pub fn create_folder(path: &Path) -> Result<()> {
   }
 }
 
+/// Windows has no command that runs a program as another user in one line, so the name would help nobody.
+pub fn owner(_: &Path) -> Option<String> {
+  None
+}
+
 pub fn read(path: &Path) -> Result<Rights> {
   let (security, user) = (Security::read(path)?, User::new()?);
   let mut rights = Rights {

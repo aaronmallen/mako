@@ -16,7 +16,7 @@ use crate::{
   rights,
 };
 
-const FILE: &str = "approvals.json";
+pub const FILE: &str = "approvals.json";
 /// Far more than any real list needs. A larger file is none.
 const SIZE_LIMIT: u64 = 16 * 1024 * 1024;
 
@@ -38,6 +38,8 @@ pub struct Approval {
 pub struct Approvals {
   /// Lets one change at a time read the list, save it and put it in place.
   changing: Arc<Mutex<()>>,
+  /// The key of each connection that has proven one.
+  connected: Arc<Mutex<Vec<PublicKey>>>,
   grip: Arc<Grip>,
   list: watch::Sender<Vec<Approval>>,
 }
@@ -58,6 +60,7 @@ impl Approvals {
     };
     Self {
       changing: Arc::default(),
+      connected: Arc::default(),
       grip: Arc::new(Grip {
         hold,
         refusal,
@@ -98,6 +101,15 @@ impl Approvals {
     Some(approval.id)
   }
 
+  /// Counts a Mako as connected until the returned value goes.
+  pub fn connect(&self, key: PublicKey) -> Presence {
+    self.connected.lock().unwrap().push(key);
+    Presence {
+      connected: self.connected.clone(),
+      key,
+    }
+  }
+
   /// Takes back the approval with this ID for the Mako that has this key, and never the one of another Mako.
   pub fn give_up(&self, id: ApprovalId, key: &PublicKey) -> GaveUp {
     let is_own = self
@@ -116,11 +128,23 @@ impl Approvals {
         is_saved: saved.is_ok(),
       },
       Some(TakenBack {
-        saved, ..
-      }) => GaveUp::Gone {
-        not_saved: saved.err(),
-      },
+        approval,
+        saved,
+      }) => {
+        eprintln!("mako-agent: approval given up by its Mako: {id} {}", approval.name);
+        if let Err(reason) = &saved {
+          eprintln!("mako-agent: could not save the approvals: {reason}. {id} would come back at the next start");
+        }
+        GaveUp::Gone {
+          not_saved: saved.err(),
+        }
+      }
     }
+  }
+
+  /// Whether a Mako with this key is connected now.
+  pub fn is_connected(&self, key: &PublicKey) -> bool {
+    self.connected.lock().unwrap().contains(key)
   }
 
   /// Whether no approval has this ID.
@@ -136,6 +160,19 @@ impl Approvals {
   /// Why this agent offers no approval, or nothing when it does.
   pub fn refusal(&self) -> Option<&Refusal> {
     self.grip.refusal.as_ref()
+  }
+
+  /// Takes back the approval with this ID since a person on this host said so, and writes that into the log.
+  pub fn revoke(&self, id: ApprovalId) -> Option<TakenBack> {
+    let taken_back = self.take_back(id)?;
+    let approval = &taken_back.approval;
+    if !approval.is_taken_back {
+      eprintln!("mako-agent: approval taken back on this host: {id} {}", approval.name);
+    }
+    if let Err(reason) = &taken_back.saved {
+      eprintln!("mako-agent: could not save the approvals: {reason}. {id} would come back at the next start");
+    }
+    Some(taken_back)
   }
 
   /// Hears of each change to the list from now on.
@@ -190,6 +227,21 @@ impl Grip {
   }
 }
 
+/// The sign that a Mako is connected.
+pub struct Presence {
+  connected: Arc<Mutex<Vec<PublicKey>>>,
+  key: PublicKey,
+}
+
+impl Drop for Presence {
+  fn drop(&mut self) {
+    let mut connected = self.connected.lock().unwrap();
+    if let Some(index) = connected.iter().position(|key| *key == self.key) {
+      connected.swap_remove(index);
+    }
+  }
+}
+
 /// An approval that counts no more.
 #[derive(Debug)]
 pub struct TakenBack {
@@ -200,7 +252,7 @@ pub struct TakenBack {
 }
 
 /// Reads the whole list, or nothing of it when any part is wrong.
-fn read(folder: &Path) -> Result<Vec<Approval>, Refusal> {
+pub fn read(folder: &Path) -> Result<Vec<Approval>, Refusal> {
   let path = folder.join(FILE);
   let file = match std::fs::File::open(&path) {
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -229,7 +281,7 @@ fn read(folder: &Path) -> Result<Vec<Approval>, Refusal> {
 }
 
 /// What the system said, as the end of a sentence.
-fn reason(error: &std::io::Error) -> String {
+pub fn reason(error: &std::io::Error) -> String {
   let text = error.to_string();
   let text = text.split(" (os error").next().unwrap_or_default();
   let mut letters = text.chars();

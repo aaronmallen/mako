@@ -3,6 +3,7 @@ use std::{
   io::Result,
   os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
   path::Path,
+  process::Command,
 };
 
 use super::Rights;
@@ -23,6 +24,16 @@ pub fn create_file(path: &Path) -> Result<File> {
 /// Makes a folder that only this user can open, unless it is there.
 pub fn create_folder(path: &Path) -> Result<()> {
   DirBuilder::new().mode(0o700).recursive(true).create(path)
+}
+
+/// The name of the user who owns this, or the number after a `#` when the system has no name for it.
+pub fn owner(path: &Path) -> Option<String> {
+  let id = path.metadata().ok()?.uid().to_string();
+  let output = Command::new("id").args(["-nu", &id]).output().ok();
+  let name = output
+    .filter(|output| output.status.success())
+    .map(|output| mako_model::clean(&String::from_utf8_lossy(&output.stdout), 64));
+  Some(name.filter(|name| !name.is_empty()).unwrap_or_else(|| format!("#{id}")))
 }
 
 pub fn read(path: &Path) -> Result<Rights> {
