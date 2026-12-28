@@ -1,23 +1,33 @@
 //! What an approved Mako hears of the watcher.
 
-use std::sync::{
-  Arc,
-  atomic::{AtomicU64, Ordering},
+use std::{
+  sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+  },
+  time::Duration,
 };
 
 use mako_model::{Piece, PublicKey, WatcherReport};
-use tokio::sync::watch;
+use tokio::{
+  sync::watch,
+  time::{Instant, sleep_until},
+};
 
 use crate::approvals::Approvals;
 
 /// The number of the last report of this agent, so that no two on a connection have the same.
 static NUMBER: AtomicU64 = AtomicU64::new(0);
+/// The shortest time between two reports.
+const PAUSE: Duration = Duration::from_secs(1);
 
-/// A Mako that looks at the watcher.
+/// A Mako that looks at the watcher. It hears of the newest state, and not of each one that came and went while it was
+/// still reading.
 pub struct Viewer {
   approvals: Approvals,
-  /// Whether the report is on its way.
-  has_begun: bool,
+  /// When the next report may go out, or nothing before the first one.
+  due: Option<Instant>,
+  follows: bool,
   key: PublicKey,
   /// What is left of the report that goes out now.
   pieces: Box<dyn Iterator<Item = Piece> + Send>,
@@ -25,11 +35,17 @@ pub struct Viewer {
 }
 
 impl Viewer {
-  /// `reports` has one waiting, and that one is all that goes out.
-  pub fn new(approvals: &Approvals, key: PublicKey, reports: watch::Receiver<Arc<WatcherReport>>) -> Self {
+  /// `reports` has the first one waiting. Without `follows`, that one is all that goes out.
+  pub fn new(
+    approvals: &Approvals,
+    key: PublicKey,
+    follows: bool,
+    reports: watch::Receiver<Arc<WatcherReport>>,
+  ) -> Self {
     Self {
       approvals: approvals.clone(),
-      has_begun: false,
+      due: None,
+      follows,
       key,
       pieces: Box::new(std::iter::empty()),
       reports,
@@ -46,11 +62,14 @@ impl Viewer {
       if let Some(piece) = self.pieces.next() {
         return self.approvals.approved(&self.key).map(|_| piece);
       }
-      if self.has_begun {
-        return None;
+      if let Some(due) = self.due {
+        if !self.follows {
+          return None;
+        }
+        sleep_until(due).await;
       }
       self.reports.changed().await.ok()?;
-      self.has_begun = true;
+      self.due = Some(Instant::now() + PAUSE);
       let number = NUMBER.fetch_add(1, Ordering::Relaxed) + 1;
       self.pieces = Box::new(Piece::cut(number, &self.reports.borrow_and_update()));
     }

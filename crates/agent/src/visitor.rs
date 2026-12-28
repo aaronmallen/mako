@@ -118,11 +118,10 @@ impl Visitor {
       } if protocol != WATCHER_PROTOCOL => Outcome::OtherWatcherProtocol {
         protocol: WATCHER_PROTOCOL,
       },
-      // It hears of one state. Those that follow come later.
       Protected::Watcher {
-        ..
+        follows, ..
       } => {
-        self.viewer = Some(Viewer::new(&self.approvals, admitted.key, self.job.follow()));
+        self.viewer = Some(Viewer::new(&self.approvals, admitted.key, follows, self.job.follow()));
         Outcome::Done
       }
       // This agent cannot do these yet, so it answers as one that does not know them.

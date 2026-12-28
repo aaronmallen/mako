@@ -71,7 +71,7 @@ mode of a file and not at an access list that somebody added with `chmod +a`.
 A Mako proves its key once for each connection, over TLS 1.3 alone. A proof holds for that connection and no other, so
 a program in between cannot pass it on. The agent then looks at its list again for each protected request, and tells
 the Mako when its approval ends. A Mako can give up its own approval, and it can see how the watcher at this host does.
-That report holds the setup with no secret in it.
+That report holds the setup with no secret in it. With `follows`, another report comes with each change.
 
 Every Mako, approved or not, still gets stats and can order an update.
 
