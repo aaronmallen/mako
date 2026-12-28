@@ -58,7 +58,8 @@ const SOURCES: [(SourceType, &str); 4] = [
   ),
   (
     SourceType::Agent,
-    "A small agent on the host pushes stats every second and keeps recent history while Mako is closed.",
+    "A small agent on the host pushes stats every second and keeps recent history while Mako is closed. Alerts come \
+     from the watcher that Mako runs on this computer, not from the agent.",
   ),
   (
     SourceType::Ssh,

@@ -50,6 +50,7 @@ section{padding:56px 0}
 <a href="#features">Features</a>
 <a href="#docs">Docs</a>
 <a href="#pieces">App and agent</a>
+<a href="#alerts">Alerts</a>
 <a href="#download">Download</a>
 <a data-link="repo" href="https://aaronmallen.dev/aaron/mako">Source</a>
 </nav>
@@ -160,6 +161,7 @@ section{padding:56px 0}
 <div><b>Other Linux, macOS or Windows machines</b><span>The app on your computer, and the agent on each of those machines.</span></div>
 <div><b>A TrueNAS server</b><span>The app. Sign in to TrueNAS from it. No agent.</span></div>
 <div><b>A machine where I cannot install anything</b><span>The app, with SSH. No agent, but history has gaps while the app is closed.</span></div>
+<div><b>Alerts while the app is closed</b><span>The app. Its watcher goes on after you close it, but not while your computer sleeps or is off. No agent.</span></div>
 </div>
 </div>
 </section>
@@ -224,11 +226,13 @@ section{padding:56px 0}
 </div>
 </section>
 
-<section id="approval" style="padding-top:0">
+<section id="alerts" style="padding-top:0">
 <div class="wrap">
-<h2>Trust between Mako and a host</h2>
+<h2>Alerts and control</h2>
 <div class="grid3">
-<div class="panel card"><h3>Approve a Mako</h3><p>Tell an agent which Mako is yours: compare a code and say yes on the host. Without approval, a Mako can read what the agent shares and order an update, and nothing more. No feature needs approval yet.</p></div>
+<div class="panel card"><h3>Alerts while Mako is closed</h3><p>A watcher that Mako starts on your computer watches your hosts and sends alerts to PagerDuty, Discord, Sentry or a webhook, also after you close Mako. Rules cover a host that is down, a full disk, a hot CPU and more. Turn it on in the app: add a destination, then a rule.</p></div>
+<div class="panel card"><h3>What an alert holds</h3><p>Names of hosts, rules, disks and apps, numbers and versions. Never an address, a key or a process. The keys of your destinations stay in a file on your computer that only you can read, not encrypted. <a href="https://aaronmallen.dev/aaron/mako#alerts">How alerts work</a></p></div>
+<div class="panel card" id="approval"><h3>Approve a Mako</h3><p>Tell an agent which Mako is yours: compare a code and say yes on the host. Without approval, a Mako can read what the agent shares and order an update, and nothing more. No feature needs approval yet.</p></div>
 </div>
 </div>
 </section>

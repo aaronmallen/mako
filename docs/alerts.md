@@ -1,13 +1,13 @@
 # Alerts to your own address
 
-An agent that watches your hosts can send each alert to an address of yours, as one JSON message. This page says what
-is in the message and what your program should answer.
+The watcher of Mako can send each alert to an address of yours, as one JSON message. This page says what is in the
+message and what your program should answer. The [README](../README.md#alerts) says how alerts work.
 
 ## The request
 
-The agent sends a `POST` with the type `application/json` when an alert starts, when it ends, and when you press "Send a
-test". The address can use `http` or `https`, also on your own network. The agent does not check the certificate, so a
-self-signed one works. It does not follow a redirect.
+The watcher sends a `POST` with the type `application/json` when an alert starts, when it ends, and when you press
+"Send a test". The address can use `http` or `https`, also on your own network. The watcher does not check the
+certificate, so a self-signed one works. It does not follow a redirect.
 
 If you set a secret header, it goes along with each message, and to this address alone. Check it, so that nobody else
 can send you alerts. A header with the name `Authorization` goes in place of a user name and password in the address.
@@ -94,7 +94,7 @@ Every field is always there. It is `null` when it does not apply or when Mako do
 | `id` | text | 32 characters from `0` to `9` and `a` to `f`. The start and the end of an alert have the same one |
 | `state` | text | `started`, `ended` or `test` |
 | `kind` | text | What the alert is about, from the table below |
-| `time` | text | When it started or ended, or when you asked for the test, in UTC by the clock of the agent |
+| `time` | text | When it started or ended, or when you asked for the test, in UTC by the clock of the computer that runs Mako |
 | `host` | text | The name you gave the host, up to 100 characters |
 | `rule` | text | The name of the rule, up to 100 characters |
 | `item` | text | The name of the disk, pool or app, up to 200 characters |
@@ -107,7 +107,7 @@ Every field is always there. It is `null` when it does not apply or when Mako do
 | `new_version` | text | The version that the update brings, up to 50 characters |
 | `sender` | object | Who sent it |
 | `sender.name` | text | `Mako` |
-| `sender.version` | text | The version of the agent |
+| `sender.version` | text | The version of Mako |
 
 A host chooses the names of its disks and apps, and their versions. Mako takes out characters that nobody can see, and
 nothing more. Treat these texts as you would any text from a stranger.
@@ -126,8 +126,8 @@ The kinds, and the fields that go with each:
 
 ## Good to know
 
-- The same message can come twice, when the agent does not learn that the first one arrived. Two messages with the same
-  `id` and the same `state` are one.
+- The same message can come twice, when the watcher does not learn that the first one arrived. Two messages with the
+  same `id` and the same `state` are one.
 - An alert also ends when somebody changes or removes its rule, its host or the destination. So an end does not always
   mean that the trouble is gone, and it can come without a `value`.
 - Later versions may add fields and kinds. Skip those that your program does not know.
@@ -136,7 +136,7 @@ The kinds, and the fields that go with each:
 
 Answer within 10 seconds. Mako looks at the number alone and shows it to you. It never shows what you wrote.
 
-| Answer | What the agent does |
+| Answer | What the watcher does |
 | --- | --- |
 | 200 to 299 | The message arrived |
 | 400, 413, 415, 422 | It drops this message, since it would never work |

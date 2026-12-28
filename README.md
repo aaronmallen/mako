@@ -20,7 +20,8 @@ Mako reads each host in one of three ways:
 | SSH | Linux and macOS hosts where you cannot | A login that works with no password prompt |
 
 An agent sends stats every second and keeps the last seven days, so Mako can fill the gap after you close it.
-SSH hosts have a gap for the time Mako was closed.
+SSH hosts have a gap for the time Mako was closed. Mako can also send [alerts](#alerts) about your hosts, from your own
+computer.
 
 To add an agent host, install the agent on it and type its address in Mako. On Linux and macOS, this installs it and
 runs it as a service of your user, with no root:
@@ -47,6 +48,8 @@ There is no token, and any number of computers can watch one host. An app at 26.
 A list of versions tells an attacker which holes to try. Anyone who can reach the port can also make the agent install
 the newest signed release and restart, and nothing else.
 
+The setup of [alerts](#alerts) is not on the agent, so it is not among those.
+
 Keep the port on a network you trust, and never open it to the internet. To limit it, use your firewall, or listen on
 one address: put `MAKO_AGENT_LISTEN=192.0.2.10:7332` before `sh` in the command above.
 
@@ -60,6 +63,110 @@ curl -fsSL https://mako.aaronmallen.dev/install | MAKO_AGENT_NO_INVENTORY=true s
 Later runs of the install command keep that setting. To share it all again, run it with `MAKO_AGENT_NO_INVENTORY=false`.
 If you start the agent yourself, add `--no-inventory`.
 
+## Alerts
+
+Mako can tell PagerDuty, Discord, Sentry or a program of your own when something goes wrong on a host. A program with no
+window, the watcher, does the work. Mako starts it on your computer when it opens, and the watcher goes on after you
+close Mako. It stops while the computer sleeps or is off, and after a restart it runs again once you open Mako. Mako
+says so on the Alerts page, and the [outside address](#when-the-watcher-stops) lets you hear of it.
+
+The watcher sends nothing until you add a rule and a destination on Alerts. It reads only the hosts that a rule covers,
+with the settings and keys of Mako, so it needs nothing on the hosts and no [approval](#approve-a-mako). An SSH host
+uses the login of your user on this computer, as Mako does.
+
+A rule watches for one of these:
+
+| Condition | An alert starts when |
+| --- | --- |
+| Host down | The watcher has not reached the host for a set time, or a refused login or a changed certificate stopped it |
+| Metric over a limit | CPU, GPU, memory, load or network stays over a limit for a set time |
+| Disk nearly full | One disk or pool passes a limit. Each is looked at by itself |
+| Temperature over a limit | CPU or GPU temperature stays over a limit |
+| TrueNAS app trouble | An app crashed or needs action. "Needs action" exists from TrueNAS 27 |
+| Update available | An agent or a TrueNAS app has an update |
+
+Each alert goes to its destinations once when it starts and once when it ends:
+
+- **PagerDuty** opens an incident and closes it at the end.
+- **Discord** gets a message in a channel at the start and at the end.
+- **Sentry** gets an event in a project. Mako cannot close the issue, so it stays open until you close it.
+- **A webhook** gets JSON at any address of yours, as [Alerts to your own address](docs/alerts.md) says.
+
+Each has "Send a test". To stop alerts, remove the rules or the destinations. To stop the watcher until Mako opens
+again, end the process `mako --watcher`.
+
+### What it sends
+
+Nothing outside this table leaves your network. The watcher takes the characters that nobody can see out of each text,
+and cuts it to its limit. In Discord a text cannot mention anyone or format the message.
+
+| Field | From | Limit |
+| --- | --- | --- |
+| Host name | The name you gave it | 100 characters |
+| Rule name | You | 100 characters |
+| Kind of condition | Mako's own fixed list | Fixed |
+| State | Started, ended or test | Fixed |
+| Reason a host is down | A fixed list, such as "no answer". Never the text of the error, which can hold an address | Fixed |
+| Metric, value, limit and time over it | The reading and the rule | Numbers only |
+| Disk, pool or app name | The host | 200 characters |
+| Current and new version | The agent or TrueNAS | 50 characters each |
+| Time | The clock of this computer | Fixed |
+| Alert ID, and for Sentry an ID for each event | Random. It holds no name | 64 characters |
+| Mako's name and version | The build | Fixed |
+
+The secret of a destination goes to that destination alone. No address, process name, user name, key or path ever
+leaves, but for one case: on an agent or SSH host, the name of a disk is the place where it is mounted, such as `/srv`,
+and an alert about that disk names it.
+
+### Addresses you give
+
+A webhook, a Sentry that you run yourself and the outside address can have any `http` or `https` address, also one on
+your own network, with a user name and password, or with a certificate that nobody signed. Mako refuses none of them
+and does not check their certificate. **Their safety is up to you.** Others on the network can read all that goes to an
+`http` address, the secret header and the key of a Sentry included.
+
+PagerDuty, Discord and Sentry's own service have fixed addresses, and there Mako checks the certificate.
+
+### Where it keeps secrets
+
+The watcher keeps its setup, the keys and addresses of the destinations included, and its open alerts in `watcher.json`.
+The file is in a folder `mako/watcher-` and a number, in:
+
+- Linux: `~/.local/state`, or `$XDG_STATE_HOME`
+- macOS: `~/Library/Application Support`, or `$XDG_STATE_HOME`
+- Windows: `%LOCALAPPDATA%`
+
+Only your user can read the file, and on Windows the administrators too. It is not encrypted. The keys of your TrueNAS
+hosts stay in the keyring, and the file holds the names and addresses of the hosts without them.
+
+To remove all of it, end the process `mako --watcher`, then delete the folder. Alerts that were open stay open at their
+services. When you open Mako, the watcher starts again with nothing set up.
+
+### When something goes wrong
+
+- **The watcher cannot read its file.** Alerts says why, and nothing is watched. For a damaged file, put it aside and
+  open Mako again: the watcher starts with an empty setup. The log beside the folder names the file.
+- **The watcher cannot write its file.** It goes on watching and sending, but saves no change. Free some space, or fix
+  the rights of the folder.
+- **A destination fails.** The watcher tries again until the message arrives, and Alerts shows the failure. A message
+  that the service refuses for good, it does not send again. When more than 10,000 wait for one destination, it drops
+  the oldest starts, and Alerts says how many never arrived.
+
+"Alerts !" in the header means that one of these needs a look.
+
+Also good to know:
+
+- After a crash, the same message can come twice.
+- An alert can stay open at a service. The watcher tries for 10 minutes to end it at a destination that you removed or
+  gave a new key or address. Alerts says when that happens.
+- The watcher remembers open alerts over a restart, so it neither repeats one nor leaves one open.
+
+### When the watcher stops
+
+The watcher cannot tell you that it stopped. So you can give it an outside address to call every minute, such as a
+check at a service that raises the alarm when the calls stop. The call holds no data. Mako also shows when it cannot
+reach the watcher.
+
 ## Approve a Mako
 
 An agent can learn which Mako is yours. You approve that Mako once, on the host itself, and the agent then knows it by
@@ -68,7 +175,7 @@ its key.
 - **It protects** what later features send to an agent: orders that change the host, and keys that it has to keep.
 - **It does not protect** the stats, the rest of what an agent shares, or the order to update. Anyone who can reach port
   7332 still has those.
-- **It turns nothing on.** Nothing in Mako needs it yet.
+- **It turns nothing on.** Nothing in Mako needs it yet, and alerts do not either.
 
 Both Mako and the agent have to be newer than 26.12.2.
 
