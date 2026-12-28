@@ -1,4 +1,8 @@
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
+#![cfg_attr(
+  all(test, target_os = "macos"),
+  expect(dead_code, reason = "the tests that use some helpers do not run on macOS")
+)]
 
 mod app;
 mod chart;
