@@ -42,4 +42,5 @@ zeroize.workspace = true
 [dev-dependencies]
 pretty_assertions.workspace = true
 rcgen.workspace = true
+tokio = { features = ["test-util"], workspace = true }
 tokio-rustls = { features = ["ring", "tls12"], workspace = true }

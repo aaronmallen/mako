@@ -44,6 +44,8 @@ pub struct Source {
   certificate: Option<String>,
   #[getset(skip)]
   host: Target,
+  /// How long to wait between two snapshots of an agent, for a caller that needs fewer than one each second.
+  interval: Option<Duration>,
   latest: Option<i64>,
   token: Option<Zeroizing<String>>,
 }
@@ -53,6 +55,7 @@ impl Source {
     Self {
       certificate: None,
       host,
+      interval: None,
       latest: None,
       token: None,
     }
@@ -63,7 +66,7 @@ impl Source {
     let mut delay = 2;
     loop {
       let result = match self.host.source() {
-        SourceType::Agent => agent::run(&self.host, self.token.as_deref(), &mut reporter).await,
+        SourceType::Agent => agent::run(&self.host, self.token.as_deref(), self.interval, &mut reporter).await,
         SourceType::Local => local::run(&mut reporter).await,
         SourceType::Ssh => ssh::run(&self.host, &mut reporter).await,
         SourceType::TrueNas => {

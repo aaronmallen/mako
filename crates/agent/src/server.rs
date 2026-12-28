@@ -10,7 +10,7 @@ use rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer};
 use socket2::{Domain, Socket, Type};
 use tokio::{
   net::{TcpListener, TcpStream},
-  sync::{Semaphore, broadcast::error::RecvError, watch},
+  sync::{Semaphore, watch},
   time::timeout,
 };
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
@@ -36,6 +36,7 @@ type Stream = WebSocketStream<TlsStream<TcpStream>>;
 
 /// What a Mako asked for when it connected.
 struct Wish {
+  interval_ms: Option<u64>,
   since: Option<i64>,
   /// Whether it knows the message about an update.
   updates: bool,
@@ -131,11 +132,13 @@ async fn greet(
   socket.send(message(&welcome)).await?;
   Ok(match request(&mut socket).await? {
     Some(Request::Stream {
+      interval_ms,
       since,
       updates,
     }) => Some((
       socket,
       Wish {
+        interval_ms,
         since,
         updates,
       },
@@ -173,7 +176,7 @@ async fn part(mut socket: Stream) -> Result<(), tungstenite::Error> {
   Ok(())
 }
 
-/// Sends the history, then a snapshot each second, and takes the orders that arrive meanwhile. The state of an update
+/// Sends the history, then snapshots at the pace that the client asked for, and takes the orders that arrive meanwhile. The state of an update
 /// goes before all else, so that no long history and no fast update can hide it.
 async fn push(
   mut socket: Stream,
@@ -182,7 +185,7 @@ async fn push(
   orders: &Orders,
   mut closing: watch::Receiver<()>,
 ) -> Result<(), tungstenite::Error> {
-  let mut live = samples.live.subscribe();
+  let mut live = samples.subscribe(wish.interval_ms);
   let mut update = orders.subscribe();
   update.mark_changed();
   let history = samples.history.lock().unwrap().since(wish.since);
@@ -210,11 +213,12 @@ async fn push(
         send(&mut socket, message(&Response::History { readings })).await?;
         chunk = history.next();
       }
-      snapshot = live.recv() => match snapshot {
-        Ok(text) => send(&mut socket, Message::Text(text)).await?,
-        Err(RecvError::Lagged(_)) => {}
-        Err(RecvError::Closed) => return Ok(()),
-      },
+      Ok(()) = live.changed() => {
+        let snapshot = live.borrow_and_update().clone();
+        if let Some(text) = snapshot {
+          send(&mut socket, Message::Text(text)).await?;
+        }
+      }
     }
   }
 }
@@ -841,6 +845,21 @@ mod tests {
       assert_eq!(seeded.count(), 2);
       assert!(first.memory().total() > 0);
       assert!(second.at() > first.at());
+    }
+
+    #[tokio::test]
+    async fn it_sends_a_slow_client_the_first_snapshot_at_once() {
+      let agent = Agent::start();
+      let mut fast = agent.connect().await.0;
+      hear_snapshot(&mut fast).await;
+      let mut slow = agent.dial().await;
+      say(&mut slow, r#"{"type":"hello"}"#).await;
+      hear::<Response>(&mut slow).await.unwrap();
+      say(&mut slow, r#"{"type":"stream","since":null,"interval_ms":10000}"#).await;
+      let (first, _) = tokio::join!(hear_snapshot(&mut slow), hear_snapshot(&mut fast));
+      // The one that it gets at once is from before it came.
+      let newest = hear_snapshot(&mut fast).await;
+      assert!(first.at() < newest.at());
     }
 
     #[tokio::test]

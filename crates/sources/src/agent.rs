@@ -13,7 +13,19 @@ use crate::{
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-pub async fn run(host: &Target, token: Option<&String>, reporter: &mut Reporter) -> Result<(), Error> {
+/// How long the client waits for the next message of an agent.
+const PATIENCE: Duration = Duration::from_secs(20);
+/// The same for a client that asked for fewer snapshots.
+const SLOW_PATIENCE: Duration = Duration::from_secs(30);
+
+/// Reads an agent. With an interval, it asks for a snapshot that often alone, and drops what comes sooner from an agent
+/// that does not know such a wish.
+pub async fn run(
+  host: &Target,
+  token: Option<&String>,
+  interval: Option<Duration>,
+  reporter: &mut Reporter,
+) -> Result<(), Error> {
   // Only an agent at 26.12.1 asks for the secret, and only a host added by Mako 26.12.1 has one.
   let secret = token
     .and_then(|token| token.parse::<Token>().ok())
@@ -42,7 +54,7 @@ pub async fn run(host: &Target, token: Option<&String>, reporter: &mut Reporter)
     },
   )
   .await?;
-  let (interval_ms, behind, orders, version) = match receive(&mut socket).await? {
+  let (interval_ms, behind, orders, version) = match receive(&mut socket, PATIENCE).await? {
     Response::Welcome {
       interval_ms,
       now,
@@ -56,6 +68,7 @@ pub async fn run(host: &Target, token: Option<&String>, reporter: &mut Reporter)
   send(
     &mut socket,
     &Request::Stream {
+      interval_ms: interval.map(|interval| interval.as_millis() as u64),
       since,
       updates: true,
     },
@@ -71,9 +84,11 @@ pub async fn run(host: &Target, token: Option<&String>, reporter: &mut Reporter)
     "agent {version} · pushes every {}s",
     interval_ms as f64 / 1000.0
   )));
+  let patience = if interval.is_some() { SLOW_PATIENCE } else { PATIENCE };
+  let mut last = None;
   loop {
     let response = tokio::select! {
-      response = receive(&mut socket) => response?,
+      response = receive(&mut socket, patience) => response?,
       // `order` lives as long as this loop, so there is always something to wait for.
       _ = ordered.recv() => {
         send(&mut socket, &Request::Update).await?;
@@ -95,6 +110,10 @@ pub async fn run(host: &Target, token: Option<&String>, reporter: &mut Reporter)
       Response::Snapshot {
         snapshot,
       } => {
+        if interval.is_some_and(|interval| is_too_soon(last, snapshot.at(), interval)) {
+          continue;
+        }
+        last = Some(snapshot.at());
         let at = snapshot.at() + behind;
         reporter.send(Event::Snapshot(Box::new(snapshot.with_at(at))));
       }
@@ -112,8 +131,14 @@ fn clock_gap(milliseconds: i64) -> i64 {
   if milliseconds.abs() < 2000 { 0 } else { milliseconds }
 }
 
-async fn receive(socket: &mut Socket) -> Result<Response, Error> {
-  timeout(Duration::from_secs(20), async {
+/// Whether an agent sent this snapshot before the interval was over, by its own clock. Half a second is for the time
+/// that two readings of the host can differ by.
+fn is_too_soon(last: Option<i64>, at: i64, interval: Duration) -> bool {
+  last.is_some_and(|last| at.abs_diff(last) + 500 < interval.as_millis() as u64)
+}
+
+async fn receive(socket: &mut Socket, patience: Duration) -> Result<Response, Error> {
+  timeout(patience, async {
     loop {
       match socket.next().await.ok_or(Error::Closed)?? {
         Message::Text(text) => return Ok(serde_json::from_str(&text)?),
@@ -333,10 +358,71 @@ mod tests {
     }
   }
   mod run {
+    use pretty_assertions::assert_eq;
+    use tokio::sync::oneshot;
+
     use super::*;
 
+    const SLOW: Option<Duration> = Some(Duration::from_secs(10));
+
+    /// Connects to an agent that acts as 26.12.2 did and has a snapshot for each of these seconds. It returns what the
+    /// agent was asked for, the times of the snapshots that arrived, and how long Mako waited for more.
+    async fn connect_to_second_release(seconds: i64, interval: Option<Duration>) -> (String, Vec<i64>, Duration) {
+      let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+      let host = Target::new("box", &listener.local_addr().unwrap().to_string(), SourceType::Agent);
+      let (tell, told) = oneshot::channel();
+      tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let stream = acceptor(&Certificate::self_signed()).accept(stream).await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        socket.next().await.unwrap().unwrap();
+        let now = mako_model::now();
+        let welcome =
+          format!(r#"{{"type":"welcome","interval_ms":1000,"now":{now},"orders":"accepted","version":"26.12.2"}}"#);
+        socket.send(Message::text(welcome)).await.unwrap();
+        let wish = socket.next().await.unwrap().unwrap();
+        // They all wait for the reader at once, as they do when it is slow.
+        for second in 0..seconds {
+          let snapshot = format!(
+            r#"{{"type":"snapshot","snapshot":{{"at":{},"cpu":1.0}}}}"#,
+            second * 1000
+          );
+          socket.send(Message::text(snapshot)).await.unwrap();
+        }
+        // The answer comes once Mako has read all of them.
+        socket.send(Message::Ping(Vec::new().into())).await.unwrap();
+        while !matches!(socket.next().await, Some(Ok(Message::Pong(_)))) {}
+        tell.send(wish.to_text().unwrap().to_owned()).unwrap();
+        socket.next().await;
+      });
+      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let mut reporter = Reporter::new(sender, None);
+      let connection = run(&host, None, interval, &mut reporter);
+      let (ended, wish) = tokio::join!(
+        async {
+          let result = connection.await;
+          (result, tokio::time::Instant::now())
+        },
+        async {
+          let wish = told.await.unwrap();
+          // Lets the clock run ahead.
+          tokio::time::pause();
+          (wish, tokio::time::Instant::now())
+        }
+      );
+      assert!(matches!(ended.0, Err(Error::Timeout(_))));
+      drop(reporter);
+      let mut times = Vec::new();
+      while let Some(event) = receiver.recv().await {
+        if let Event::Snapshot(snapshot) = event {
+          times.push(snapshot.at());
+        }
+      }
+      (wish.0, times, ended.1 - wish.1)
+    }
+
     /// Connects once to an agent that acts as 26.12.1 did, and says why that ended.
-    async fn connect_once(secret: &str, token: Option<String>) -> (Error, Option<Event>) {
+    async fn connect_once(secret: &str, token: Option<String>, interval: Option<Duration>) -> (Error, Option<Event>) {
       let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
       let host = Target::new("box", &listener.local_addr().unwrap().to_string(), SourceType::Agent);
       let expected = format!(r#"{{"type":"hello","secret":"{secret}"}}"#);
@@ -354,7 +440,7 @@ mod tests {
         socket.next().await;
       });
       let (sender, mut receiver) = mpsc::unbounded_channel();
-      let error = run(&host, token.as_ref(), &mut Reporter::new(sender, None))
+      let error = run(&host, token.as_ref(), interval, &mut Reporter::new(sender, None))
         .await
         .unwrap_err();
       while let Some(event) = receiver.recv().await {
@@ -370,9 +456,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn it_asks_as_before_when_it_wants_every_snapshot() {
+      let (wish, times, waited) = connect_to_second_release(5, None).await;
+      assert_eq!(wish, r#"{"type":"stream","since":null,"updates":true}"#);
+      assert_eq!(times, [0, 1000, 2000, 3000, 4000]);
+      assert!((15..=20).contains(&waited.as_secs()), "{waited:?}");
+    }
+
+    #[tokio::test]
+    async fn it_keeps_one_snapshot_in_ten_seconds_from_an_agent_that_sends_each_second() {
+      let (wish, times, waited) = connect_to_second_release(35, SLOW).await;
+      assert_eq!(
+        wish,
+        r#"{"type":"stream","interval_ms":10000,"since":null,"updates":true}"#
+      );
+      assert_eq!(times, [0, 10_000, 20_000, 30_000]);
+      assert!((25..=30).contains(&waited.as_secs()), "{waited:?}");
+    }
+
+    #[tokio::test]
     async fn it_says_to_update_a_first_release_that_refuses() {
-      for token in [None, Some("1-truenas-key".into())] {
-        let (error, event) = connect_once("secret", token).await;
+      for (token, interval) in [(None, None), (Some("1-truenas-key".into()), None), (None, SLOW)] {
+        let (error, event) = connect_once("secret", token, interval).await;
         assert!(event.is_none());
         assert!(!error.stop().is_some());
         assert!(error.to_string().contains("mako-agent update"), "{error}");
@@ -382,7 +487,7 @@ mod tests {
     #[tokio::test]
     async fn it_sends_a_first_release_the_token_it_knows() {
       let token = Token::new([7; 32], b"another certificate");
-      let (_, event) = connect_once(token.secret(), Some(token.to_string())).await;
+      let (_, event) = connect_once(token.secret(), Some(token.to_string()), None).await;
       assert!(matches!(event, Some(Event::Connected(_))), "{event:?}");
     }
   }

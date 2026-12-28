@@ -11,7 +11,7 @@ can fill the gap for the time it was closed. It also works on Windows, which Mak
 ## What it does
 
 - **Reads the host** through `mako-collector`: every second while a Mako is connected, and every ten seconds while none
-  is.
+  is. A watcher can ask for a reading every ten seconds, and then costs the host no more than nobody.
 - **Keeps seven days of readings** in `history.jsonl`, one for each ten seconds.
 - **Serves them** over a WebSocket with TLS on port 7332. It asks for no token, so anyone who can reach the port can see
   the stats. The [main README] says how to limit that.

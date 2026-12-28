@@ -11,6 +11,10 @@ pub enum Request {
     secret: String,
   },
   Stream {
+    /// How long the client wants the agent to wait between two snapshots: one to ten seconds. Without it, one comes each
+    /// second. An agent at 26.12.2 does not know this field and always sends one each second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    interval_ms: Option<u64>,
     since: Option<i64>,
     /// Whether this Mako knows `Response::Update`, which one at 26.12.1 would end the connection over.
     #[serde(default)]
