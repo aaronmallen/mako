@@ -4565,6 +4565,7 @@ dependencies = [
  "dir_spec",
  "getset",
  "keyring",
+ "keyring-core",
  "log",
  "mako-model",
  "pretty_assertions",
@@ -4574,6 +4575,7 @@ dependencies = [
  "toml_edit 0.25.22+spec-1.1.0",
  "typed-env",
  "url",
+ "zbus-secret-service-keyring-store",
  "zeroize",
 ]
 

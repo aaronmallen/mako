@@ -94,14 +94,14 @@ pub struct SystemKeyring;
 
 impl Keyring for SystemKeyring {
   fn delete(&self, host: &Host) -> Result<(), Error> {
-    match entry(host)?.delete_credential() {
+    match again(|| entry(host)?.delete_credential()) {
       Ok(()) | Err(::keyring::Error::NoEntry) => Ok(()),
       Err(error) => Err(error.into()),
     }
   }
 
   fn load(&self, host: &Host) -> Result<Option<Zeroizing<String>>, Error> {
-    match entry(host)?.get_password() {
+    match again(|| entry(host)?.get_password()) {
       Ok(token) => Ok(Some(Zeroizing::new(token))),
       Err(::keyring::Error::NoEntry) => Ok(None),
       Err(error) => Err(error.into()),
@@ -109,7 +109,7 @@ impl Keyring for SystemKeyring {
   }
 
   fn load_key(&self) -> Result<Option<Zeroizing<String>>, Error> {
-    match own_entry()?.get_password() {
+    match again(|| own_entry()?.get_password()) {
       Ok(text) => Ok(Some(Zeroizing::new(text))),
       Err(::keyring::Error::NoEntry) => Ok(None),
       // This is not text, so it is a damaged key and no silence of the keyring.
@@ -123,23 +123,58 @@ impl Keyring for SystemKeyring {
   }
 
   fn save(&self, host: &Host, token: &str) -> Result<(), Error> {
-    Ok(entry(host)?.set_password(token.trim())?)
+    Ok(again(|| entry(host)?.set_password(token.trim()))?)
   }
 
   fn save_key(&self, text: &str) -> Result<(), Error> {
-    Ok(own_entry()?.set_password(text)?)
+    Ok(again(|| own_entry()?.set_password(text))?)
   }
 }
 
-fn entry(host: &Host) -> Result<::keyring::Entry, Error> {
-  Ok(::keyring::Entry::new(
-    SERVICE,
-    &format!("{} {}", host.name(), host.address()),
-  )?)
+/// Calls the keyring, and once more over a new connection when the first one broke. On Linux the connection to the
+/// Secret Service ends when that service restarts, and every later call would fail with it.
+fn again<T>(call: impl Fn() -> ::keyring::Result<T>) -> ::keyring::Result<T> {
+  retried(call, reconnect)
 }
 
-fn own_entry() -> Result<::keyring::Entry, Error> {
-  Ok(::keyring::Entry::new(SERVICE, OWN_KEY)?)
+fn retried<T>(call: impl Fn() -> ::keyring::Result<T>, reconnect: impl FnOnce() -> bool) -> ::keyring::Result<T> {
+  match call() {
+    Err(::keyring::Error::PlatformFailure(error)) => {
+      if reconnect() {
+        log::info!("the keyring failed ({error}), so Mako connects to it anew");
+        call()
+      } else {
+        Err(::keyring::Error::PlatformFailure(error))
+      }
+    }
+    result => result,
+  }
+}
+
+/// Puts a new connection to the Secret Service in the place of the old one. It says whether there is one.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn reconnect() -> bool {
+  match zbus_secret_service_keyring_store::Store::new() {
+    Ok(store) => {
+      keyring_core::set_default_store(store);
+      true
+    }
+    Err(_) => false,
+  }
+}
+
+/// The keychain of macOS and the store of Windows keep no connection that could break.
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+const fn reconnect() -> bool {
+  false
+}
+
+fn entry(host: &Host) -> ::keyring::Result<::keyring::Entry> {
+  ::keyring::Entry::new(SERVICE, &format!("{} {}", host.name(), host.address()))
+}
+
+fn own_entry() -> ::keyring::Result<::keyring::Entry> {
+  ::keyring::Entry::new(SERVICE, OWN_KEY)
 }
 
 #[cfg(test)]
@@ -185,6 +220,62 @@ mod tests {
     fn save_key(&self, text: &str) -> Result<(), Error> {
       *self.key.lock().unwrap() = Some(text.into());
       Ok(())
+    }
+  }
+
+  mod retried {
+    use std::cell::Cell;
+
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn broken() -> ::keyring::Error {
+      ::keyring::Error::PlatformFailure("org.freedesktop.Secret.Error.NoSession".into())
+    }
+
+    #[test]
+    fn it_calls_once_more_over_a_new_connection_after_a_broken_one() {
+      let calls = Cell::new(0);
+      let call = || {
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 { Err(broken()) } else { Ok(7) }
+      };
+      assert_eq!(retried(call, || true).unwrap(), 7);
+      assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn it_gives_the_error_when_no_new_connection_comes() {
+      let calls = Cell::new(0);
+      let call = || -> ::keyring::Result<u8> {
+        calls.set(calls.get() + 1);
+        Err(broken())
+      };
+      assert!(matches!(
+        retried(call, || false),
+        Err(::keyring::Error::PlatformFailure(_))
+      ));
+      assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn it_does_not_call_again_for_a_locked_keyring_or_a_missing_entry() {
+      for error in [
+        ::keyring::Error::NoStorageAccess("locked".into()),
+        ::keyring::Error::NoEntry,
+      ] {
+        let calls = Cell::new(0);
+        let call = || -> ::keyring::Result<u8> {
+          calls.set(calls.get() + 1);
+          Err(match &error {
+            ::keyring::Error::NoEntry => ::keyring::Error::NoEntry,
+            _ => ::keyring::Error::NoStorageAccess("locked".into()),
+          })
+        };
+        let _ = retried(call, || panic!("it connected anew"));
+        assert_eq!(calls.get(), 1);
+      }
     }
   }
 

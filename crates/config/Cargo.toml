@@ -7,12 +7,16 @@ publish = false
 repository.workspace = true
 version.workspace = true
 
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus-secret-service-keyring-store.workspace = true
+
 [dependencies]
 chrono.workspace = true
 compote = { features = ["env", "toml"], workspace = true }
 dir_spec.workspace = true
 getset.workspace = true
 keyring = { features = ["v1"], workspace = true }
+keyring-core.workspace = true
 log = { features = ["serde"], workspace = true }
 mako-model.workspace = true
 serde = { features = ["derive"], workspace = true }
