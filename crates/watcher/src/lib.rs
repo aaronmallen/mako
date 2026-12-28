@@ -17,6 +17,6 @@ pub use alerts::{Alerts, Change, Now, Report};
 pub use deliveries::{Deliveries, Job};
 pub use edit::{Edited, edit};
 pub use hosts::Hosts;
-pub use running::{Handle, Running};
+pub use running::{Handle, MayAsk, Running};
 pub use store::{StateFile, Storage};
 pub use watcher::Watcher;

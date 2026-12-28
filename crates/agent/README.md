@@ -73,6 +73,10 @@ a program in between cannot pass it on. The agent then looks at its list again f
 the Mako when its approval ends. A Mako can give up its own approval, and it can see how the watcher at this host does.
 That report holds the setup with no secret in it. With `follows`, another report comes with each change.
 
+An approved Mako can also change the setup of the watcher. "Saved" comes once the change is on the disk, and it is in
+force from then on. The agent looks at its list right before the save, and again before the answer goes out. An answer
+never repeats a key. Such a message can be 64 KiB long. One from any other Mako ends the connection beyond 4 KiB.
+
 Every Mako, approved or not, still gets stats and can order an update.
 
 ## How a Mako asks for approval

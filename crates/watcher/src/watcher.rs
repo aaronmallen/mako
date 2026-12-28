@@ -1,12 +1,13 @@
 use std::cmp::Reverse;
 
 use mako_model::{
-  Edit, EditRefusal, ItemId, Pings, PlaceId, Setup, Unusable, WatchedHealth, WatcherId, WatcherReport, Watching,
+  ChangeResult, Edit, EditRefusal, Instruction, Item, ItemId, Pings, PlaceId, Saved, Setup, Unusable, WatchedHealth,
+  WatcherId, WatcherReport, Watching,
 };
 
 use crate::{
   alerts::{Alerts, Now, Report},
-  deliveries::Job,
+  deliveries::{Deliveries, Job},
   edit::edit,
   message::Outcome,
   store::{Contents, Storage, Store},
@@ -45,13 +46,28 @@ impl Watcher {
     self.store.can_write()
   }
 
+  /// Makes one change that a Mako asks for. It counts only once it is saved.
+  pub fn change(&mut self, now: Now, instruction: Instruction) -> ChangeResult {
+    let result = match instruction {
+      Instruction::DismissLost(destination) => {
+        self.dismiss(now, destination, |deliveries| deliveries.dismiss_lost(destination))
+      }
+      Instruction::DismissOldPlace(place) => self.dismiss(now, place, |deliveries| deliveries.dismiss_left(place)),
+      Instruction::Edit(change) => self.edit(now, change),
+    };
+    match result {
+      Ok(saved) => ChangeResult::Saved(saved),
+      Err(refusal) => ChangeResult::Refused(refusal),
+    }
+  }
+
   /// Takes in what came of a message. Call `step` right after it, which saves that and gives the next message.
   pub fn done(&mut self, now: Now, place: PlaceId, outcome: Outcome) {
     self.contents.deliveries.done(now, place, outcome);
   }
 
   /// Makes one change to the setup. It counts only once it is saved, together with all that follows from it.
-  pub fn edit(&mut self, now: Now, change: Edit) -> Result<ItemId, EditRefusal> {
+  pub fn edit(&mut self, now: Now, change: Edit) -> Result<Saved, EditRefusal> {
     let edited = edit(&self.contents.setup, change)?;
     let mut alerts = self.alerts.clone();
     let mut contents = self.contents.clone();
@@ -60,12 +76,13 @@ impl Watcher {
     contents.deliveries.set_setup(now, &edited.setup, alerts.open());
     contents.setup = edited.setup;
     note_alerts(&mut contents, &alerts);
-    if !self.store.save(now.steady, &contents) {
-      return Err(EditRefusal::CannotWrite);
-    }
+    let saved = Saved {
+      item: edited.id,
+      version: version(&contents.setup, edited.id),
+    };
+    self.put(now, contents)?;
     self.alerts = alerts;
-    self.contents = contents;
-    Ok(edited.id)
+    Ok(saved)
   }
 
   pub const fn id(&self) -> WatcherId {
@@ -131,12 +148,44 @@ impl Watcher {
     self.store.keep(now.steady, &self.contents);
     jobs
   }
+
+  /// Takes a notice away for every Mako. One that is gone already is no fault.
+  fn dismiss(&mut self, now: Now, item: ItemId, dismiss: impl FnOnce(&mut Deliveries)) -> Result<Saved, EditRefusal> {
+    let mut contents = self.contents.clone();
+    dismiss(&mut contents.deliveries);
+    self.put(now, contents)?;
+    Ok(Saved {
+      item,
+      version: None,
+    })
+  }
+
+  /// Saves these contents and goes on with them, or changes nothing.
+  fn put(&mut self, now: Now, contents: Contents) -> Result<(), EditRefusal> {
+    if !self.store.save(now.steady, &contents) {
+      return Err(EditRefusal::CannotWrite);
+    }
+    self.contents = contents;
+    Ok(())
+  }
 }
 
 /// Writes down which alerts are open, always in the same order.
 fn note_alerts(contents: &mut Contents, alerts: &Alerts) {
   contents.alerts = alerts.open().cloned().collect();
   contents.alerts.sort_by_cached_key(|alert| alert.id.to_string());
+}
+
+/// The version of an item, whatever kind it is.
+fn version(setup: &Setup, id: ItemId) -> Option<u64> {
+  fn find<T>(items: &[Item<T>], id: ItemId) -> Option<u64> {
+    items.iter().find(|item| item.id() == id).map(Item::version)
+  }
+
+  find(&setup.destinations, id)
+    .or_else(|| find(&setup.hosts, id))
+    .or_else(|| find(&setup.rules, id))
+    .or_else(|| find(setup.outside.as_slice(), id))
 }
 
 #[cfg(test)]
@@ -212,7 +261,7 @@ mod tests {
         wall: 1_800_000_000_000,
       };
       let mut watcher = Watcher::open(disk.clone(), now).unwrap();
-      let mut add = |edit| watcher.edit(now, edit).unwrap();
+      let mut add = |edit| watcher.edit(now, edit).unwrap().item;
       let place = add(Edit::Destination(ItemEdit::Add(webhook("http://box.lan/one"))));
       let hosts = hosts
         .iter()

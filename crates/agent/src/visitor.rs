@@ -1,5 +1,7 @@
 //! Who is at the other end of a connection, and what this Mako may ask for.
 
+use std::{future::Future, pin::Pin};
+
 use mako_model::{ApprovalId, Bytes, Outcome, Protected, PublicKey, Purpose, Refused, Standing, WATCHER_PROTOCOL};
 use tokio::sync::watch;
 
@@ -12,6 +14,13 @@ use crate::{
 /// A Mako that may have what it asked for. Only `Visitor::check` makes one, so no protected request gets around it.
 struct Admitted {
   key: PublicKey,
+}
+
+/// The answer to a protected request.
+pub enum Answer {
+  /// It comes once the watcher is done. The Mako may have lost its approval by then.
+  Later(Pin<Box<dyn Future<Output = Outcome> + Send>>),
+  Now(Outcome),
 }
 
 /// A Mako that is connected.
@@ -46,11 +55,16 @@ impl Visitor {
   }
 
   /// Does what a protected request asks, or says why not.
-  pub async fn ask(&mut self, request: Protected, ticket: u64) -> Outcome {
+  pub async fn ask(&mut self, request: Protected, ticket: u64) -> Answer {
     match self.check(&request) {
       Ok(admitted) => self.carry_out(request, ticket, admitted).await,
-      Err(refused) => Outcome::Refused(refused),
+      Err(refused) => Answer::Now(Outcome::Refused(refused)),
     }
+  }
+
+  /// Whether this Mako is approved at this moment.
+  pub fn is_approved(&self) -> bool {
+    self.key.is_some_and(|key| self.approvals.approved(&key).is_some())
   }
 
   /// Waits until this Mako gets or loses its approval. It never ends for one that has proven nothing.
@@ -93,10 +107,10 @@ impl Visitor {
   }
 
   /// Every kind of protected request has its code here, behind the check.
-  async fn carry_out(&mut self, request: Protected, ticket: u64, admitted: Admitted) -> Outcome {
+  async fn carry_out(&mut self, request: Protected, ticket: u64, admitted: Admitted) -> Answer {
     #[cfg(not(test))]
     let _ = ticket;
-    match request {
+    Answer::Now(match request {
       Protected::GiveUp {
         id,
       } => {
@@ -124,11 +138,23 @@ impl Visitor {
         self.viewer = Some(Viewer::new(&self.approvals, admitted.key, follows, self.job.follow()));
         Outcome::Done
       }
+      Protected::Change {
+        instruction, ..
+      } => {
+        let approvals = self.approvals.clone();
+        let may_ask = move || approvals.approved(&admitted.key).is_some();
+        let result = self.job.change(instruction, Box::new(may_ask));
+        return Answer::Later(Box::pin(async {
+          match result.await {
+            Some(result) => Outcome::Changed {
+              result,
+            },
+            None => Outcome::Refused(Refused::NotApproved),
+          }
+        }));
+      }
       // This agent cannot do these yet, so it answers as one that does not know them.
       Protected::AskChange {
-        ..
-      }
-      | Protected::Change {
         ..
       }
       | Protected::Test {
@@ -137,7 +163,7 @@ impl Visitor {
       #[cfg(test)]
       Protected::Unknown if ticket == tests::HARMLESS => Outcome::Done,
       Protected::Unknown => Outcome::Refused(Refused::UnknownRequest),
-    }
+    })
   }
 
   /// Looks at the list again for each request, so that an approval ends as soon as somebody takes it back.

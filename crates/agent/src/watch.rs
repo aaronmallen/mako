@@ -1,12 +1,17 @@
 //! The job of a watcher, which looks after other hosts and sends alerts. It is off unless somebody turns it on at this
 //! host.
 
-use std::{path::Path, sync::Arc};
+use std::{
+  future::{Future, ready},
+  path::Path,
+  pin::Pin,
+  sync::Arc,
+};
 
 use log::{LevelFilter, Log, Metadata, Record};
-use mako_model::WatcherReport;
+use mako_model::{ChangeResult, Instruction, WatcherReport};
 use mako_updater::Updater;
-use mako_watcher::{Handle, Running, StateFile};
+use mako_watcher::{Handle, MayAsk, Running, StateFile};
 use tokio::sync::watch;
 
 /// What an approved Mako can reach of the watcher at this host.
@@ -22,6 +27,18 @@ pub enum Job {
 }
 
 impl Job {
+  /// Asks for a change. The result is nothing when `may_ask` said no right before the change was saved.
+  pub fn change(
+    &self,
+    instruction: Instruction,
+    may_ask: MayAsk,
+  ) -> Pin<Box<dyn Future<Output = Option<ChangeResult>> + Send>> {
+    match self {
+      Self::On(handle) => Box::pin(handle.change(instruction, may_ask)),
+      _ => Box::pin(ready(Some(ChangeResult::NotRunning))),
+    }
+  }
+
   /// Hears how the watcher does. The first report waits already or comes at once.
   pub fn follow(&self) -> watch::Receiver<Arc<WatcherReport>> {
     let report = match self {

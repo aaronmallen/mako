@@ -9,7 +9,7 @@ use std::{
   time::Duration,
 };
 
-use mako_model::{Pings, PlaceId, Secret, Setup, WatcherReport};
+use mako_model::{ChangeResult, Instruction, Pings, PlaceId, Secret, Setup, WatcherReport};
 use mako_updater::Updater;
 use tokio::{
   sync::{
@@ -35,6 +35,23 @@ pub struct Handle {
 }
 
 impl Handle {
+  /// Asks for a change, which happens also when nobody waits for its result. The watcher looks at `may_ask` right before
+  /// it saves the change. If that says no, nothing changes and there is no result.
+  pub fn change(
+    &self,
+    instruction: Instruction,
+    may_ask: MayAsk,
+  ) -> impl Future<Output = Option<ChangeResult>> + use<> {
+    let (answer, result) = oneshot::channel();
+    let _ = self.orders.send(Order::Change {
+      answer,
+      instruction,
+      may_ask,
+    });
+    // A watcher that does not run drops the order, and the way for the answer with it.
+    async { result.await.unwrap_or(Some(ChangeResult::NotRunning)) }
+  }
+
   /// Hears how the watcher does: at once, and with each change after that, once a second at most.
   pub fn follow(&self) -> watch::Receiver<Arc<WatcherReport>> {
     let mut reports = self.reports.subscribe();
@@ -45,6 +62,9 @@ impl Handle {
     reports
   }
 }
+
+/// Whether the Mako that asks may still ask, at the moment of the call.
+pub type MayAsk = Box<dyn Fn() -> bool + Send>;
 
 /// A watcher that runs until `stop`, or until this and each handle are gone.
 pub struct Running {
@@ -126,6 +146,11 @@ impl Clock {
 }
 
 enum Order {
+  Change {
+    answer: oneshot::Sender<Option<ChangeResult>>,
+    instruction: Instruction,
+    may_ask: MayAsk,
+  },
   /// Somebody new wants to hear how the watcher does.
   Report,
   Stop,
@@ -162,10 +187,10 @@ async fn work(
   let caller = Arc::new(Caller::new());
   let mut hosts = Hosts::default();
   hosts.set(&watcher.setup().hosts);
-  let (_address, address) = watch::channel(outside_address(watcher.setup()));
+  let (set_address, address) = watch::channel(outside_address(watcher.setup()));
   let (stepped, has_stepped) = watch::channel(Instant::now());
   let (pings, has_called) = watch::channel(Pings::default());
-  let (_needs_newest, needs_newest) = watch::channel(watcher.alerts().needs_newest());
+  let (set_needs_newest, needs_newest) = watch::channel(watcher.alerts().needs_newest());
   let (found, mut newest) = watch::channel(None);
   // These are no tasks of their own, so a failure in one of them stops the whole watcher.
   let mut calls = pin!(outside::follow(address, has_stepped, pings, mako_model::now));
@@ -199,6 +224,15 @@ async fn work(
         false
       }
       order = orders.recv() => match order {
+        Some(Order::Change { answer, instruction, may_ask }) => {
+          let result = may_ask().then(|| watcher.change(clock.now(), instruction));
+          // The Mako may be gone.
+          let _ = answer.send(result);
+          hosts.set(&watcher.setup().hosts);
+          set_address.send_replace(outside_address(watcher.setup()));
+          set_needs_newest.send_replace(watcher.alerts().needs_newest());
+          true
+        }
         Some(Order::Report) => {
           let report = watcher.report_on(clock.now(), *has_called.borrow());
           reports.send_replace(Arc::new(report));
@@ -347,6 +381,37 @@ mod tests {
       }
     }
 
+    mod change {
+      use mako_model::{Edit, HostSource, ItemEdit, WatchedHost};
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+      use crate::StateFile;
+
+      #[tokio::test]
+      async fn it_changes_nothing_for_a_mako_that_may_not_ask_any_more() {
+        let folder = tempfile::tempdir().unwrap();
+        let running = Running::start(StateFile::new(folder.path()), updater()).unwrap();
+        let add = |name: &str| {
+          let host = WatchedHost::new(name, "127.0.0.1:9", HostSource::Agent);
+          Instruction::Edit(Edit::Host(ItemEdit::Add(host)))
+        };
+        let handle = running.handle();
+        assert_eq!(handle.change(add("one"), Box::new(|| false)).await, None);
+        // Nobody waits for this one, and it happens all the same.
+        drop(handle.change(add("two"), Box::new(|| true)));
+        running.stop().await;
+        let watcher = Watcher::open(StateFile::new(folder.path()), Now::default()).unwrap();
+        let hosts = watcher.setup().hosts.iter();
+        assert_eq!(
+          hosts.map(|host| host.value().name().as_str()).collect::<Vec<_>>(),
+          ["two"]
+        );
+        let late = handle.change(add("three"), Box::new(|| true)).await;
+        assert_eq!(late, Some(ChangeResult::NotRunning));
+      }
+    }
+
     mod stop {
       use mako_model::{
         Cause, Condition, Destination, Edit, HostSource, ItemEdit, Rule, RuleHosts, Secret, Service, WatchedHost,
@@ -373,7 +438,7 @@ mod tests {
           wall: mako_model::now(),
         };
         let mut watcher = Watcher::open(StateFile::new(folder.path()), at(0)).unwrap();
-        let mut add = |edit| watcher.edit(at(0), edit).unwrap();
+        let mut add = |edit| watcher.edit(at(0), edit).unwrap().item;
         let service = Service::Webhook {
           address: Some(Secret::new(site.url())),
           header: None,

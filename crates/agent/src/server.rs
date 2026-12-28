@@ -4,7 +4,7 @@ use std::{
   time::Duration,
 };
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt, stream::FuturesUnordered};
 use mako_model::{CONNECTION_LABEL, Ending, Offer, Protected, Reading, Request, Response, WATCHER_PROTOCOL};
 use rustls::{ProtocolVersion, ServerConfig, pki_types::PrivatePkcs8KeyDer};
 use serde::Deserialize;
@@ -30,10 +30,15 @@ use crate::{
   sampler::{INTERVAL, Samples},
   update::Orders,
   viewer::Viewer,
-  visitor::Visitor,
+  visitor::{Answer, Visitor},
   watch::Job,
 };
 
+/// How long a message of an approved Mako may be, such as a change with a long list. The library takes one limit for a
+/// whole connection, so `SHORT` counts by hand.
+const LONG: usize = 64 * 1024 + 1024;
+/// How long a message of any other Mako may be.
+const SHORT: usize = 4096;
 const HISTORY_CHUNK: usize = 2000;
 /// How long the connections may take to end before an update starts the new version.
 const PARTING: Duration = Duration::from_secs(5);
@@ -199,8 +204,8 @@ async fn greet(
   place: &Place,
 ) -> Result<Option<Stream>, tungstenite::Error> {
   let limits = WebSocketConfig::default()
-    .max_frame_size(Some(4096))
-    .max_message_size(Some(4096));
+    .max_frame_size(Some(LONG))
+    .max_message_size(Some(LONG));
   let stream = acceptor.accept(stream).await?;
   place.reach(Stage::Secured);
   let mut socket = tokio_tungstenite::accept_async_with_config(stream, Some(limits)).await?;
@@ -291,7 +296,7 @@ async fn part(mut socket: Stream) -> Result<(), tungstenite::Error> {
 
 async fn request(socket: &mut Stream) -> Result<Option<Request>, tungstenite::Error> {
   match socket.next().await.transpose()? {
-    Some(Message::Text(text)) => Ok(parse(&text)),
+    Some(Message::Text(text)) if text.len() <= SHORT => Ok(parse(&text)),
     _ => Ok(None),
   }
 }
@@ -319,6 +324,7 @@ async fn talk(
   let mut visitor = Visitor::new(requests.approvals(), job, connection(&socket));
   let mut viewer: Option<Viewer> = None;
   let mut deadline = Instant::now() + PATIENCE;
+  let mut later = FuturesUnordered::new();
   let mut feed: Option<Feed> = None;
   let mut heard = Instant::now();
   let mut hears_updates = false;
@@ -352,11 +358,15 @@ async fn talk(
         send(&mut socket, Message::Ping(Default::default())).await?;
       }
       standing = visitor.news() => send(&mut socket, message(&Response::Approval(standing))).await?,
+      // Without its approval, a Mako does not even hear what came of its own request.
+      Some((outcome, ticket)) = later.next() => if visitor.is_approved() {
+        send(&mut socket, message(&Response::Outcome { outcome, ticket })).await?;
+      },
       incoming = socket.next() => {
         heard = Instant::now();
         let text = match incoming.transpose()? {
-          Some(Message::Text(text)) => text,
-          Some(message) if !message.is_close() => continue,
+          Some(Message::Text(text)) if text.len() <= SHORT || visitor.is_approved() => text,
+          Some(message) if !message.is_text() && !message.is_close() => continue,
           _ => return Ok(()),
         };
         deadline = Instant::now() + PATIENCE;
@@ -370,8 +380,10 @@ async fn talk(
             send(&mut socket, message(&Response::Asking(asking))).await?;
           }
           Some(Request::Protected { request, ticket }) => {
-            let outcome = visitor.ask(request, ticket).await;
-            send(&mut socket, message(&Response::Outcome { outcome, ticket })).await?;
+            match visitor.ask(request, ticket).await {
+              Answer::Later(outcome) => later.push(async move { (outcome.await, ticket) }),
+              Answer::Now(outcome) => send(&mut socket, message(&Response::Outcome { outcome, ticket })).await?,
+            }
             viewer = visitor.viewer().or(viewer);
           }
           Some(Request::Prove { key, proof }) => {
@@ -397,7 +409,7 @@ async fn talk(
           _ => return Ok(()),
         }
       }
-      () = sleep_until(deadline), if feed.is_none() && viewer.is_none() && !asker.is_open() => return Ok(()),
+      () = sleep_until(deadline), if feed.is_none() && viewer.is_none() && later.is_empty() && !asker.is_open() => return Ok(()),
       next = async { feed.as_mut()?.next().await }, if feed.is_some() => match next {
         Some(message) => send(&mut socket, message).await?,
         None => return Ok(()),
@@ -911,8 +923,9 @@ mod tests {
         use std::collections::BTreeSet;
 
         use mako_model::{
-          Alert, Condition, Contact, Destination, HostSource, Item, ItemId, Joiner, Piece, Rule, RuleHosts, Setup,
-          Trouble, Unusable, WatchedHost, WatcherReport, Watching,
+          Alert, ChangeResult, Condition, Contact, Destination, Edit, EditRefusal, HostSource, Instruction, Item,
+          ItemEdit, ItemId, Joiner, Outside, Piece, Rule, RuleHosts, Saved, Secret, Service, Setup, ShownItem, Trouble,
+          Unusable, WatchedHost, WatcherReport, Watching,
         };
         use mako_stand_in::leaks::{self, Place};
         use mako_updater::Updater;
@@ -988,6 +1001,299 @@ mod tests {
 
         fn updater() -> Updater {
           Updater::custom("http://127.0.0.1:9", "", "nowhere")
+        }
+
+        /// One change with an ID of its own.
+        fn change(instruction: Instruction) -> Protected {
+          Protected::Change {
+            change: mako_model::Bytes::random().unwrap(),
+            instruction,
+            protocol: WATCHER_PROTOCOL,
+          }
+        }
+
+        fn rule(name: &str) -> Rule {
+          Rule::new(name, Condition::AppTrouble, RuleHosts::Every, Vec::new(), None)
+        }
+
+        /// The setup in the file, as the next start of the agent finds it. It opens a copy, since `Watcher::open` deletes
+        /// what a watcher that runs is about to save.
+        fn saved(folder: &tempfile::TempDir) -> Setup {
+          let copy = tempfile::tempdir().unwrap();
+          let name = "watcher.json";
+          std::fs::copy(folder.path().join(name), copy.path().join(name)).unwrap();
+          let watcher = Watcher::open(StateFile::new(copy.path()), Now::default()).unwrap();
+          watcher.setup().clone()
+        }
+
+        /// One change of each kind to a setup with an item 1 in each list, and what is left of it afterwards.
+        fn each_change() -> Vec<Instruction> {
+          let host = |name| WatchedHost::new(name, "127.0.0.1:9", HostSource::Agent);
+          let place = |name| {
+            let service = Service::Webhook {
+              address: Some(Secret::new("http://127.0.0.1:9/")),
+              header: None,
+            };
+            Destination::new(name, service)
+          };
+          let outside = |port| Outside {
+            address: Secret::new(format!("http://127.0.0.1:{port}/")),
+          };
+          fn edits<T>(id: ItemId, value: T, wrap: fn(ItemEdit<T>) -> Edit) -> [Instruction; 2] {
+            let replace = ItemEdit::Replace {
+              id,
+              value,
+              version: 1,
+            };
+            let remove = ItemEdit::Remove {
+              id,
+              rules: Vec::new(),
+              version: 2,
+            };
+            [replace, remove].map(|edit| Instruction::Edit(wrap(edit)))
+          }
+          let mut all = vec![
+            Instruction::Edit(Edit::Host(ItemEdit::Add(host("new")))),
+            Instruction::Edit(Edit::Destination(ItemEdit::Add(place("new")))),
+            Instruction::Edit(Edit::Rule(ItemEdit::Add(rule("new")))),
+          ];
+          all.extend(edits(id(1), host("other"), Edit::Host));
+          all.extend(edits(id(2), place("other"), Edit::Destination));
+          all.extend(edits(id(3), rule("other"), Edit::Rule));
+          all.extend(edits(id(4), outside(8), Edit::Outside));
+          all.extend([
+            Instruction::Edit(Edit::Outside(ItemEdit::Add(outside(9)))),
+            Instruction::DismissLost(id(2)),
+            Instruction::DismissOldPlace(id(9)),
+          ]);
+          all
+        }
+
+        fn small_setup() -> Setup {
+          let service = Service::Webhook {
+            address: Some(Secret::new("http://127.0.0.1:9/")),
+            header: None,
+          };
+          let host = WatchedHost::new("one", "127.0.0.1:9", HostSource::Agent);
+          let outside = Outside {
+            address: Secret::new("http://127.0.0.1:9/"),
+          };
+          Setup {
+            destinations: vec![Item::new(id(2), Destination::new("one", service))],
+            hosts: vec![Item::new(id(1), host)],
+            outside: Some(Item::new(id(4), outside)),
+            rules: vec![Item::new(id(3), rule("one"))],
+          }
+        }
+
+        #[tokio::test]
+        async fn it_takes_each_change_from_an_approved_mako_only() {
+          let folder = file(&small_setup(), &[]);
+          let running = Running::start(StateFile::new(folder.path()), updater()).unwrap();
+          let agent = Agent::start_with_job(Job::On(running.handle()));
+          let (mut stranger, _) = prove_to(&agent, &Key::random().unwrap(), false).await;
+          for instruction in each_change() {
+            let outcome = ask(&mut stranger, change(instruction), 1).await;
+            assert_eq!(outcome, Outcome::Refused(Refused::NotApproved));
+          }
+          assert_eq!(saved(&folder), small_setup());
+          let (mut other, _) = prove_to(&agent, &approve(&agent).0, false).await;
+          assert_eq!(ask(&mut other, FOLLOW, 1).await, Outcome::Done);
+          let (mut mako, _) = prove_to(&agent, &approve(&agent).0, false).await;
+          for instruction in each_change() {
+            let is_edit = matches!(instruction, Instruction::Edit(_));
+            let before = saved(&folder);
+            let outcome = ask(&mut mako, change(instruction), 1).await;
+            assert!(
+              matches!(
+                outcome,
+                Outcome::Changed {
+                  result: ChangeResult::Saved(_)
+                }
+              ),
+              "{outcome:?}"
+            );
+            // It is on the disk when the answer comes.
+            assert_eq!(saved(&folder) != before, is_edit);
+          }
+          let after = saved(&folder);
+          assert_eq!(
+            (after.hosts.len(), after.destinations.len(), after.rules.len()),
+            (1, 1, 1)
+          );
+          assert_eq!(after.rules[0].value().name(), "new");
+          let mut joiner = Joiner::default();
+          loop {
+            let (report, _) = hear_report(&mut other, &mut joiner).await;
+            if matches!(report, WatcherReport::Watching(watching) if watching.setup == after.shown()) {
+              break;
+            }
+          }
+          running.stop().await;
+        }
+
+        #[tokio::test]
+        async fn it_takes_no_change_when_the_watcher_does_not_run() {
+          let folder = file(&small_setup(), &[]);
+          let damaged = tempfile::tempdir().unwrap();
+          StateFile::new(damaged.path()).write(b"{").unwrap();
+          let running = Running::start(StateFile::new(damaged.path()), updater()).unwrap();
+          for job in [
+            Job::NoFolder,
+            Job::Off(StateFile::new(folder.path())),
+            Job::On(running.handle()),
+          ] {
+            let agent = Agent::start_with_job(job);
+            let (mut socket, _) = prove_to(&agent, &approve(&agent).0, false).await;
+            for instruction in each_change() {
+              let outcome = ask(&mut socket, change(instruction), 1).await;
+              let expected = Outcome::Changed {
+                result: ChangeResult::NotRunning,
+              };
+              assert_eq!(outcome, expected);
+            }
+          }
+          assert_eq!(saved(&folder), small_setup());
+        }
+
+        #[tokio::test]
+        async fn it_takes_a_long_message_from_an_approved_mako_only() {
+          let folder = file(&small_setup(), &[]);
+          let running = Running::start(StateFile::new(folder.path()), updater()).unwrap();
+          let agent = Agent::start_with_job(Job::On(running.handle()));
+          let long = |length: usize| change(Instruction::Edit(Edit::Rule(ItemEdit::Add(rule(&"x".repeat(length))))));
+          let (mut mako, _) = prove_to(&agent, &approve(&agent).0, true).await;
+          // The watcher reads it, and finds the name too long.
+          let outcome = ask(&mut mako, long(64 * 1024 - 200), 1).await;
+          assert!(
+            matches!(
+              outcome,
+              Outcome::Changed {
+                result: ChangeResult::Refused(EditRefusal::Check(_))
+              }
+            ),
+            "{outcome:?}"
+          );
+          let (stranger, _) = prove_to(&agent, &Key::random().unwrap(), false).await;
+          let (second, _) = prove_to(&agent, &approve(&agent).0, false).await;
+          for (mut socket, length) in [(stranger, 5000), (second, 70 * 1024)] {
+            let request = Request::Protected {
+              request: long(length),
+              ticket: 1,
+            };
+            // The agent may end the connection before all of it is out.
+            let _ = socket
+              .send(Message::text(serde_json::to_string(&request).unwrap()))
+              .await;
+            // The connection ends, with a goodbye or without one.
+            while let Ok(Some(Ok(message))) = timeout(PATIENCE, socket.next()).await {
+              assert!(!message.is_text(), "{message}");
+            }
+          }
+          hear_snapshot(&mut mako).await;
+          running.stop().await;
+        }
+
+        #[tokio::test]
+        async fn it_repeats_no_secret_of_a_change() {
+          // This one calls nobody, since the watcher refuses each change.
+          let folder = file(&small_setup(), &[]);
+          let running = Running::start(StateFile::new(folder.path()), updater()).unwrap();
+          let agent = Agent::start_with_job(Job::On(running.handle()));
+          let (mut mako, _) = prove_to(&agent, &approve(&agent).0, false).await;
+          let marked = leaks::setup();
+          let mut requests = Vec::new();
+          let protected = |instruction: serde_json::Value| {
+            json!({
+              "type": "protected",
+              "request": {
+                "type": "change",
+                "change": "0".repeat(32),
+                "instruction": { "edit": instruction },
+                "protocol": 1,
+              },
+              "ticket": 1,
+            })
+          };
+          for destination in &marked.destinations {
+            // The name is taken, the item is gone, somebody changed it, and it cannot be read at all.
+            let taken = Destination::new("one", destination.value().service().clone());
+            requests.push(json!({ "destination": { "add": taken } }));
+            for (id, version) in [(id(99), 1), (id(2), 7)] {
+              let edit = json!({ "id": id, "value": taken, "version": version });
+              requests.push(json!({ "destination": { "replace": edit } }));
+            }
+            requests.push(json!({ "destination": { "replace": { "value": taken } } }));
+          }
+          let outside = marked.outside.as_ref().unwrap().value();
+          requests.push(json!({ "outside": { "add": outside } }));
+          requests.push(json!({ "outside": outside }));
+          for host in &marked.hosts {
+            let host = WatchedHost::new("one", host.value().address(), host.value().source().clone());
+            requests.push(json!({ "host": { "add": host } }));
+            requests.push(json!({ "host": { "add": [host] } }));
+          }
+          for request in requests {
+            say(&mut mako, &protected(request).to_string()).await;
+            let answer: serde_json::Value = hear(&mut mako).await.unwrap();
+            let kind = answer["outcome"]["type"].as_str().unwrap();
+            assert!(["changed", "refused"].contains(&kind), "{answer}");
+            assert!(answer["outcome"]["result"]["saved"].is_null(), "{answer}");
+            assert_eq!(leaks::find(answer.to_string().as_bytes()), BTreeSet::new());
+          }
+          assert_eq!(saved(&folder), small_setup());
+          running.stop().await;
+        }
+
+        #[tokio::test]
+        async fn it_loses_no_change_of_two_makos() {
+          let mut setup = small_setup();
+          setup.rules.push(Item::new(id(5), rule("two")));
+          let folder = file(&setup, &[]);
+          let running = Running::start(StateFile::new(folder.path()), updater()).unwrap();
+          let agent = Agent::start_with_job(Job::On(running.handle()));
+          let (mut one, _) = prove_to(&agent, &approve(&agent).0, false).await;
+          let (mut two, _) = prove_to(&agent, &approve(&agent).0, false).await;
+          let replace = |number, name: &str, version| {
+            change(Instruction::Edit(Edit::Rule(ItemEdit::Replace {
+              id: id(number),
+              value: rule(name),
+              version,
+            })))
+          };
+          // Both change the same rule.
+          let (first, second) = tokio::join!(
+            ask(&mut one, replace(3, "by one", 1), 1),
+            ask(&mut two, replace(3, "by two", 1), 2)
+          );
+          let now = saved(&folder).rules[0].clone();
+          let refused = Outcome::Changed {
+            result: ChangeResult::Refused(EditRefusal::Moved(Some(ShownItem::Rule(now.clone())))),
+          };
+          let done = Outcome::Changed {
+            result: ChangeResult::Saved(Saved {
+              item: id(3),
+              version: Some(2),
+            }),
+          };
+          let (winner, loser) = if now.value().name() == "by one" {
+            (first, second)
+          } else {
+            (second, first)
+          };
+          assert_eq!((winner, loser), (done, refused));
+          // Both change a rule of their own.
+          tokio::join!(
+            ask(&mut one, replace(3, "three", 2), 3),
+            ask(&mut two, replace(5, "five", 1), 4)
+          );
+          running.stop().await;
+          let names: Vec<_> = saved(&folder)
+            .rules
+            .iter()
+            .map(|rule| rule.value().name().clone())
+            .collect();
+          assert_eq!(names, ["three", "five"]);
         }
 
         #[tokio::test]
