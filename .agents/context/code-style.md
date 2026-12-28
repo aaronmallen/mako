@@ -80,5 +80,7 @@ behavior it preserves. Existing unsorted code alone is not an exception.
 Check the order of each declaration you add or change before you commit. A passing formatter or linter does not prove
 that the code follows this guide.
 
-Some of Mako's older code does not follow it yet. Put new declarations in the right place. A commit that only sorts old
-code changes nothing else.
+Two orders are exceptions, and stay as they are. The app uses `Metric` as an index. The `Lab` structs of some tests put
+`_runtime` last, since Rust drops fields in the order of their declaration.
+
+A commit that only sorts old code changes nothing else.
