@@ -76,6 +76,12 @@ section{padding:56px 0}
 .shot .legend i{width:10px;height:10px;display:block;transform:rotate(45deg)}
 .shot .rows{display:grid;grid-template-columns:auto 1fr auto;gap:6px 12px;align-items:center;font-size:18px;border-top:2px solid var(--grid);padding-top:12px}
 .shot .rows .track{height:8px;background:var(--grid)}.shot .rows .track b{display:block;height:8px;background:var(--accent)}
+.shot .chart{position:relative;cursor:crosshair}
+.shot .cross{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;pointer-events:none;background-image:repeating-linear-gradient(to bottom,var(--strong) 0 4px,transparent 4px 8px)}
+.shot .tip{position:absolute;top:6px;z-index:2;pointer-events:none;padding:6px 8px;border:2px solid var(--line);background:var(--panel);box-shadow:4px 4px 0 var(--shadow);font-size:18px;line-height:1.25}
+.shot .tip div{display:flex;align-items:center;gap:8px}
+.shot .tip i{width:10px;height:10px;display:block;flex:none}
+.shot .tip b{font-weight:400;margin-left:auto}
 .shot figcaption{padding:6px 12px;border-top:2px solid var(--grid);color:var(--muted);font-size:18px}
 </style>
 <section class="hero" id="top">
@@ -95,7 +101,7 @@ section{padding:56px 0}
 <div class="tabs" aria-hidden="true"><span class="on">CPU</span><span>GPU</span><span>Memory</span><span>Disk</span><span>Network</span><span>Load</span></div>
 <div class="body">
 <div class="legend" aria-hidden="true"><span><i style="background:var(--h1)"></i>nas-01</span><span><i style="background:var(--h2)"></i>workstation</span><span><i style="background:var(--h3)"></i>media-box</span><span><i style="background:var(--h4)"></i>pi</span></div>
-<svg id="chart" viewBox="0 0 600 170" preserveAspectRatio="none" role="img" aria-label="Line chart of CPU use, one line per host"></svg>
+<div class="chart" id="chart-box"><svg id="chart" viewBox="0 0 600 170" preserveAspectRatio="none" role="img" aria-label="Line chart of CPU use, one line per host"></svg><div class="cross" id="chart-cross" hidden></div><div class="tip" id="chart-tip" aria-hidden="true" hidden></div></div>
 <div class="rows" aria-hidden="true">
 <span>nas-01</span><span class="track"><b style="width:38%"></b></span><span>38%</span>
 <span>workstation</span><span class="track"><b style="width:62%"></b></span><span>62%</span>
@@ -103,7 +109,7 @@ section{padding:56px 0}
 <span>pi</span><span class="track"><b style="width:9%"></b></span><span>9%</span>
 </div>
 </div>
-<figcaption>A drawing of the overview, with sample data.</figcaption>
+<figcaption>A drawing of the overview, with sample data. Point at the graph.</figcaption>
 </figure>
 </div>
 </section>
@@ -161,7 +167,7 @@ section{padding:56px 0}
 <div class="wrap">
 <h2>What it does</h2>
 <div class="grid3">
-<div class="panel card"><h3>One chart, every host</h3><p>Pick a metric and each host gets a line. Switch the range from live to 30 days. Drag a tab out to put graphs side by side or in rows.</p></div>
+<div class="panel card"><h3>One chart, every host</h3><p>Pick a metric and each host gets a line. Switch the range from live to 30 days. Drag a tab out to put graphs side by side or in rows. Point at a graph for each host's value at that moment, in smooth lines or hard 16-bit steps.</p></div>
 <div class="panel card"><h3>Built for TrueNAS</h3><p>Mako reads pools, ZFS ARC, apps and containers straight from the TrueNAS API. It marks apps that have an update or need action, and the overview counts them for each server.</p></div>
 <div class="panel card"><h3>A full view per host</h3><p>Open a host for a graph per core, GPU, memory, disk I/O and each network interface, with its apps or its top processes below.</p></div>
 <div class="panel card"><h3>History without gaps</h3><p>Readings go into a local database on your computer. Agents keep their own while Mako is closed and send them when it opens again. Mako marks a host whose agent is behind, and one press updates it.</p></div>
@@ -360,17 +366,20 @@ function drawChart() {
     rule.style.stroke = 'var(--grid)';
     chart.appendChild(rule);
   });
-  [[38, 9, 'var(--h1)', 11], [62, 12, 'var(--h2)', 29], [24, 8, 'var(--h3)', 47], [9, 4, 'var(--h4)', 71]].forEach(([base, swing, color, seed]) => {
+  const hosts = [];
+  [[38, 9, 'var(--h1)', 11, 'nas-01'], [62, 12, 'var(--h2)', 29, 'workstation'], [24, 8, 'var(--h3)', 47, 'media-box'], [9, 4, 'var(--h4)', 71, 'pi']].forEach(([base, swing, color, seed, name]) => {
     let state = seed;
     const random = () => { state = (state * 1103515245 + 12345) % 2147483648; return state / 2147483648; };
     const spike = 15 + Math.floor(random() * 50);
     let value = base;
     const points = [];
+    const values = [];
     for (let i = 0; i < 80; i++) {
       value += (random() - 0.5) * swing + (base - value) * 0.15;
       const lift = Math.abs(i - spike) < 3 ? (3 - Math.abs(i - spike)) * swing * 1.5 : 0;
       const shown = Math.max(2, Math.min(98, value + lift));
       points.push((i * 600 / 79).toFixed(1) + ',' + (170 - shown * 1.7).toFixed(1));
+      values.push(shown);
     }
     const line = document.createElementNS(space, 'polyline');
     line.setAttribute('points', points.join(' '));
@@ -379,7 +388,42 @@ function drawChart() {
     line.setAttribute('vector-effect', 'non-scaling-stroke');
     line.style.stroke = color;
     chart.appendChild(line);
+    hosts.push({ name, color, values });
   });
+  pointAtChart(hosts);
+}
+
+// Shows each host's value at the pointer. A tap keeps the box until the page scrolls or the next tap lands elsewhere.
+function pointAtChart(hosts) {
+  const box = document.getElementById('chart-box');
+  const cross = document.getElementById('chart-cross');
+  const tip = document.getElementById('chart-tip');
+  const show = (event) => {
+    const edge = box.getBoundingClientRect();
+    const index = Math.max(0, Math.min(79, Math.round((event.clientX - edge.left) / edge.width * 79)));
+    const left = index / 79 * 100;
+    const isPast = left > 50;
+    cross.style.left = left + '%';
+    tip.style.left = isPast ? 'auto' : 'calc(' + left + '% + 12px)';
+    tip.style.right = isPast ? 'calc(' + (100 - left) + '% + 12px)' : 'auto';
+    tip.replaceChildren(...hosts.slice().sort((a, b) => b.values[index] - a.values[index]).map((host) => {
+      const row = document.createElement('div');
+      const mark = document.createElement('i');
+      const value = document.createElement('b');
+      mark.style.background = host.color;
+      value.textContent = Math.round(host.values[index]) + '%';
+      row.append(mark, host.name, value);
+      return row;
+    }));
+    cross.hidden = false;
+    tip.hidden = false;
+  };
+  const hide = () => { cross.hidden = true; tip.hidden = true; };
+  box.addEventListener('pointerdown', show);
+  box.addEventListener('pointermove', show);
+  box.addEventListener('pointercancel', hide);
+  box.addEventListener('pointerleave', (event) => { if (event.pointerType !== 'touch') hide(); });
+  document.addEventListener('pointerdown', (event) => { if (!box.contains(event.target)) hide(); });
 }
 
 wireLinks();
