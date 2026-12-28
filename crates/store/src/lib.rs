@@ -148,6 +148,10 @@ pub struct Looked {
   shown: Option<Inventory>,
 }
 
+/// The version of the history. It goes up only for a change that an older Mako cannot live with. A part that only adds
+/// tables keeps it, since an older Mako leaves those alone and refuses any version above its own. The next one is 3.
+const VERSION: u32 = 1;
+
 pub struct Store {
   connection: Mutex<Connection>,
 }
@@ -162,15 +166,14 @@ impl Store {
     connection.pragma_update(None, "journal_mode", "WAL")?;
     connection.pragma_update(None, "synchronous", "NORMAL")?;
     let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let parts = [include_str!("schema.sql"), include_str!("docs.sql")];
-    let version = transaction.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
-    if version > parts.len() as u32 {
-      return Err(Error::Newer(version));
+    match transaction.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? {
+      0 => transaction.execute_batch(include_str!("schema.sql"))?,
+      // Builds before the release wrote 2 when they added the docs. The docs only add tables, so it goes back to 1.
+      VERSION | 2 => {}
+      newer => return Err(Error::Newer(newer)),
     }
-    for part in &parts[version as usize..] {
-      transaction.execute_batch(part)?;
-    }
-    transaction.pragma_update(None, "user_version", parts.len() as u32)?;
+    transaction.execute_batch(include_str!("docs.sql"))?;
+    transaction.pragma_update(None, "user_version", VERSION)?;
     transaction.commit()?;
     Ok(Self {
       connection: Mutex::new(connection),
@@ -513,6 +516,32 @@ mod tests {
         change.keep_look("pi", &Looked::default().with_number(3), &[]).unwrap();
         change.commit().unwrap();
         assert_eq!(store.looked("pi").unwrap().number(), 3);
+      }
+
+      #[test]
+      fn it_leaves_a_history_that_mako_26_12_2_still_opens() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("history.db");
+        for before in [None, Some(2)] {
+          if let Some(version) = before {
+            Connection::open(&path)
+              .unwrap()
+              .pragma_update(None, "user_version", version)
+              .unwrap();
+          }
+          let store = Store::open(&path).unwrap();
+          let change = store.begin().unwrap();
+          change.keep_look("pi", &Looked::default().with_number(3), &[]).unwrap();
+          change.commit().unwrap();
+          drop(store);
+          // Mako 26.12.2 opens only a history at version 1.
+          let version: u32 = Connection::open(&path)
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+          assert_eq!(version, 1, "{before:?}");
+          assert_eq!(Store::open(&path).unwrap().looked("pi").unwrap().number(), 3);
+        }
       }
 
       #[test]
