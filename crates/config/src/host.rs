@@ -1,7 +1,7 @@
 use std::fmt;
 
 use getset::{CopyGetters, Getters, WithSetters};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
 use url::Url;
 
 use crate::{Error, Panel};
@@ -109,6 +109,9 @@ pub struct Host {
   pub(crate) panels: Option<Vec<Panel>>,
   #[getset(get_copy = "pub")]
   source: SourceType,
+  /// Whether the user chose this host as the watcher. `Settings::watcher` says whether that counts.
+  #[serde(default, deserialize_with = "flag", skip_serializing_if = "std::ops::Not::not")]
+  pub(crate) watcher: bool,
 }
 
 impl Host {
@@ -128,6 +131,7 @@ impl Host {
       name: name.trim().to_owned(),
       panels: None,
       source,
+      watcher: false,
     };
     host.validate()?;
     Ok(host)
@@ -259,6 +263,18 @@ impl fmt::Display for SourceType {
       Self::TrueNas => "TrueNAS API",
     })
   }
+}
+
+/// Reads a flag, and takes anything else that somebody wrote there as off.
+fn flag<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+  #[derive(Deserialize)]
+  #[serde(untagged)]
+  enum Flag {
+    Is(bool),
+    Other(IgnoredAny),
+  }
+
+  Ok(matches!(Flag::deserialize(deserializer)?, Flag::Is(true)))
 }
 
 #[cfg(test)]

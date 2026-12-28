@@ -12,7 +12,8 @@ changed and leaves comments and the rest of the file as they were. It also keeps
 - **`File`** loads and saves `mako/config.toml` in the user's config folder. `--config` or `MAKO_CONFIG` names another
   file. A variable such as `MAKO_CLOCK` wins over the file, and Mako does not write that value back.
 - **`Settings`** holds each setting. Its methods return a changed copy, and refuse one that is not valid.
-- **`Host`** holds the name, address, source and looks of a host.
+- **`Host`** holds the name, address, source and looks of a host. One host with an agent can also be the watcher, the
+  one that is to send the alerts. `Settings::watcher` names it.
 - **`Layout`** holds the order of the graphs on Overview.
 - **`Keyring`** is where the tokens go. `SystemKeyring` uses the keyring of the operating system. Tests use one in
   memory, since a build machine may have none.

@@ -262,8 +262,15 @@ impl Settings {
     Ok(())
   }
 
+  /// The host that sends the alerts, if the user chose one. A choice that somebody damaged by hand counts as none.
+  pub fn watcher(&self) -> Option<&Host> {
+    let mut marked = self.hosts.iter().filter(|host| host.watcher);
+    let watcher = marked.next().filter(|host| host.source() == SourceType::Agent);
+    watcher.filter(|_| marked.next().is_none())
+  }
+
   /// Puts another host in the place of the one with this name. What the new one leaves out stays as it was, but another
-  /// source has another key.
+  /// source has another key and is no watcher.
   pub fn with_changed_host(mut self, name: &str, host: Host) -> Result<Self, Error> {
     let old = self
       .hosts
@@ -277,6 +284,7 @@ impl Settings {
     } else {
       (None, None)
     };
+    let watcher = old.watcher && host.source() == SourceType::Agent;
     *old = host;
     old.key_name = old.key_name.take().or(key_name);
     old.key_owner = old.key_owner.take().or(key_owner);
@@ -284,6 +292,7 @@ impl Settings {
     old.cpu_name = old.cpu_name.take().or(cpu_name);
     old.interface = old.interface.take().or(interface);
     old.panels = old.panels.take().or(panels);
+    old.watcher = watcher;
     self.validate()?;
     Ok(self)
   }
@@ -306,6 +315,7 @@ impl Settings {
 
   pub fn with_host(mut self, mut host: Host) -> Result<Self, Error> {
     host.color = host.color.or(Some(self.free_color()));
+    host.watcher = false;
     self.hosts.push(host);
     self.validate()?;
     Ok(self)
@@ -319,6 +329,19 @@ impl Settings {
       self.hosts.swap(at, to);
     }
     self
+  }
+
+  /// Makes the host with this name the watcher in place of any other, or chooses none.
+  pub fn with_watcher(mut self, name: Option<&str>) -> Result<Self, Error> {
+    if let Some(name) = name
+      && !(self.hosts.iter()).any(|host| host.name() == name && host.source() == SourceType::Agent)
+    {
+      return Err(Error::Invalid(format!("There is no host named {name} with an agent.")));
+    }
+    for host in &mut self.hosts {
+      host.watcher = Some(host.name().as_str()) == name;
+    }
+    Ok(self)
   }
 
   pub fn without_host(mut self, name: &str) -> Self {
@@ -480,6 +503,24 @@ mod tests {
         assert_eq!(names(list.clone().with_moved_host("a", 1)), "bac");
         assert_eq!(names(list.clone().with_moved_host("a", -1)), "abc");
         assert_eq!(names(list.with_moved_host("c", 1)), "abc");
+      }
+    }
+
+    mod with_watcher {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_takes_one_host_and_only_with_an_agent() {
+        let agent = |name| Host::new(name, "box.lan", SourceType::Agent).unwrap();
+        let settings = settings(&["ssh"]).with_host(agent("a")).unwrap();
+        let settings = settings.with_host(agent("b")).unwrap().with_watcher(Some("a")).unwrap();
+        assert!(settings.clone().with_watcher(Some("ssh")).is_err());
+        assert!(settings.clone().with_watcher(Some("gone")).is_err());
+        let settings = settings.with_watcher(Some("b")).unwrap();
+        assert_eq!(settings.watcher().unwrap().name(), "b");
+        assert_eq!(settings.with_watcher(None).unwrap().watcher(), None);
       }
     }
   }

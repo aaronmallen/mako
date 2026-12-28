@@ -152,6 +152,10 @@ mod tests {
   mod file {
     use super::*;
 
+    const HOSTS: &str = "[[hosts]]\nname = 'pi'\naddress = 'pi.lan'\nsource = 'agent'\n# pi\n\n\
+                         [[hosts]]\nname = 'box'\naddress = 'box.lan'\nsource = 'agent'\n# box\n\n\
+                         [[hosts]]\nname = 'nas'\naddress = 'nas.lan'\nsource = 'truenas'\n# nas\n";
+
     fn file(source: &str) -> (tempfile::TempDir, File) {
       let directory = tempfile::tempdir().unwrap();
       let path = directory.path().join("nested/config.toml");
@@ -165,6 +169,25 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[test]
+      fn it_counts_a_damaged_watcher_as_none() {
+        for (pi, other, watcher) in [
+          ("true", "false", Some("pi")),
+          ("true", "true", None),
+          ("'yes'", "[1]", None),
+          ("{ on = true }", "true", Some("box")),
+        ] {
+          let source = HOSTS
+            .replace("# pi", &format!("watcher = {pi}"))
+            .replace("# box", &format!("watcher = {other}"));
+          let settings = file(&source).1.load().unwrap();
+          assert_eq!(settings.hosts().len(), 3);
+          assert_eq!(settings.watcher().map(|host| host.name().as_str()), watcher, "{source}");
+        }
+        let settings = file(&HOSTS.replace("# nas", "watcher = true")).1.load().unwrap();
+        assert_eq!(settings.watcher(), None);
+      }
 
       #[test]
       fn it_reads_the_settings_of_26_12_1_with_its_presets() {
@@ -273,6 +296,28 @@ mod tests {
       }
 
       #[test]
+      fn it_drops_the_watcher_with_its_host_or_its_source() {
+        let (_directory, file) = file(HOSTS);
+        let before = file.load().unwrap();
+        let chosen = before.clone().with_watcher(Some("pi")).unwrap();
+        let ssh = Host::new("pi", "pi.lan", SourceType::Ssh).unwrap();
+        for after in [
+          chosen.clone().without_host("pi"),
+          chosen.clone().with_changed_host("pi", ssh).unwrap(),
+          chosen.clone().with_watcher(None).unwrap(),
+        ] {
+          file.save(&file.load().unwrap(), &before).unwrap();
+          file.save(&before, &chosen).unwrap();
+          assert_eq!(file.load().unwrap().watcher().unwrap().name(), "pi");
+          file.save(&chosen, &after).unwrap();
+          assert_eq!(file.load().unwrap(), after);
+          assert_eq!(after.watcher(), None);
+          let saved = std::fs::read_to_string(file.path()).unwrap();
+          assert!(!saved.contains("watcher"), "{saved}");
+        }
+      }
+
+      #[test]
       fn it_edits_and_moves_hosts_and_keeps_their_comments() {
         let (_directory, file) = file(
           "[[hosts]]\nname = 'pi' # shelf\naddress = 'pi.lan'\nsource = 'ssh'\nextra = 1\n\n# big one\n\
@@ -295,6 +340,23 @@ mod tests {
           "{source}"
         );
         assert!(source.contains("color = \"gold\""), "{source}");
+      }
+
+      #[test]
+      fn it_follows_the_watcher_to_a_new_name_and_keeps_it_when_a_save_fails() {
+        let (_directory, file) = file(HOSTS);
+        let before = file.load().unwrap();
+        let chosen = before.clone().with_watcher(Some("pi")).unwrap();
+        file.save(&before, &chosen).unwrap();
+        let berry = Host::new("berry", "berry.lan", SourceType::Agent).unwrap();
+        let renamed = chosen.clone().with_changed_host("pi", berry).unwrap();
+        file.save(&chosen, &renamed).unwrap();
+        assert_eq!(file.load().unwrap().watcher().unwrap().address(), "berry.lan");
+        let source = std::fs::read_to_string(file.path()).unwrap();
+        let taken = format!("{source}\n[[hosts]]\nname = 'pi'\naddress = 'other.lan'\nsource = 'agent'\n");
+        write(file.path(), &taken).unwrap();
+        assert!(file.save(&renamed, &chosen).is_err());
+        assert_eq!(file.load().unwrap().watcher().unwrap().name(), "berry");
       }
 
       #[test]
