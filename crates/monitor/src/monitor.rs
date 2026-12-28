@@ -1202,6 +1202,7 @@ mod tests {
       fn it_is_not_known_while_nobody_can_hear_the_agent() {
         let lab = Lab::new();
         let (agent, known) = lab.add("box");
+        wait("no stats", || lab.state("box").snapshot().is_some());
         // What a paused window has on screen.
         let mut shown = lab.monitor.hosts();
         let requests = lab.state("box").protected().unwrap().clone();
@@ -1322,16 +1323,17 @@ mod tests {
         assert_eq!(lab.keyring.key_loads.load(Ordering::SeqCst), 1);
         wait("no stats", || lab.state("box").snapshot().is_some());
         let key = lab.key.to_text();
-        let secret = key.rsplit('-').next().unwrap();
+        // The secret half comes first, after `mako-key1-`.
+        let secret = &key[10..30];
         let mut files = 0;
         for file in std::fs::read_dir(lab.folder.path()).unwrap() {
           let bytes = std::fs::read(file.unwrap().path()).unwrap();
           let text = String::from_utf8_lossy(&bytes);
-          assert!(!text.contains(&secret[..20]));
+          assert!(!text.contains(secret));
           files += 1;
         }
         assert!(files >= 2);
-        assert!(!lock(&LOG).contains(&secret[..20]));
+        assert!(!lock(&LOG).contains(secret));
       }
 
       #[test]
