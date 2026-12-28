@@ -192,12 +192,16 @@ impl HostState {
   /// Takes over how the approval of this host stands from a newer state of it, also while its readings must not change.
   /// It returns whether that changed anything.
   pub(crate) fn follow_approval(&mut self, newer: &Self) -> bool {
-    let shown = |state: &Self| (state.host.approval().cloned(), state.approval(), state.offering());
+    let shown = |state: &Self| {
+      let approval = state.host.approval().cloned();
+      (approval, state.approval(), state.offering(), state.unsaved)
+    };
     if self.host.source() != newer.host.source() || shown(self) == shown(newer) {
       return false;
     }
     self.host = self.host.clone().with_approval(newer.host.approval().cloned());
     self.link = newer.link.clone();
+    self.unsaved = newer.unsaved;
     true
   }
 
@@ -230,7 +234,7 @@ impl HostState {
   }
 
   /// Whether the approval that the agent does not list any more is still in its file.
-  pub(crate) fn is_unsaved(&self) -> bool {
+  pub fn is_unsaved(&self) -> bool {
     self.unsaved.is_some() && self.unsaved == self.host.approval().map(|known| known.id)
   }
 

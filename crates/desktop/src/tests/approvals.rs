@@ -8,7 +8,7 @@ use tokio::{runtime::Runtime, sync::mpsc};
 
 use super::*;
 
-const LONG_NAME: &str = "the-long-named-render-node-in-the-rack-by-the-window-number-seven";
+pub const LONG_NAME: &str = "the-long-named-render-node-in-the-rack-by-the-window-number-seven";
 const LONG_REASON: &str = "org.freedesktop.Secret.Error.IsLocked: Cannot get secret of a locked object \
   /org/freedesktop/secrets/collection/login/42 after 3 tries over 15 seconds";
 pub const OFFERED: Option<Offer> = Some(Offer::Offered);
@@ -19,7 +19,7 @@ pub const VERSION: &str = "27.1.0";
 pub struct Lab {
   pub agent: Agent,
   pub stage: Stage,
-  _runtime: Runtime,
+  pub runtime: Runtime,
 }
 
 impl Lab {
@@ -56,14 +56,14 @@ impl Lab {
     Self {
       agent,
       stage,
-      _runtime: runtime,
+      runtime,
     }
   }
 
   /// Adds a host whose agent has not approved this Mako, and gives that agent.
   pub fn agent_named(&mut self, name: &str) -> Agent {
     let agent = self
-      ._runtime
+      .runtime
       .block_on(Agent::start(VERSION, Some(UpdateOrders::Accepted)));
     agent.script().offer = OFFERED;
     let host = Host::new(name, &agent.address, SourceType::Agent).unwrap();
@@ -128,7 +128,7 @@ pub fn agent(name: &str, is_approved: bool, version: &str, offer: Option<Offer>,
   state
 }
 
-fn certificate_changed() -> Event {
+pub fn certificate_changed() -> Event {
   Event::Approval(Heard::CertificateChanged {
     known: "71".repeat(32),
     presented: "c3".repeat(32),
@@ -141,7 +141,7 @@ fn ended(title: &str) -> String {
   format!("{title}{stop}")
 }
 
-fn id() -> ApprovalId {
+pub fn id() -> ApprovalId {
   "3fa9c21e".parse().unwrap()
 }
 
@@ -153,7 +153,7 @@ fn known() -> KnownAgent {
   }
 }
 
-fn left(host: &str, id: &str, why: LeftReason) -> LeftApproval {
+pub fn left(host: &str, id: &str, why: LeftReason) -> LeftApproval {
   LeftApproval {
     address: format!("{host}.lan"),
     host: host.into(),
@@ -457,6 +457,19 @@ fn it_says_how_each_approval_stands() {
       ),
     ),
   ];
+  let stays = |name: &str| {
+    let why = match name {
+      "approved-away" => "the host is offline",
+      "updating" => "its agent updates now",
+      "cert" | "cert-and-old" | "cert-no-offer" => "its certificate changed",
+      "key-damaged" => "Mako’s key is damaged",
+      "went-back" => "the agent is too old",
+      "no-offer" => "the agent cannot offer approval now",
+      LONG_NAME => "the keyring is locked",
+      _ => return String::new(),
+    };
+    format!(" Mako cannot give this approval up from here, since {why}. To end it, {revoke}")
+  };
   for (name, is_lost, title, words) in &expected {
     assert_eq!(stage.line(name), Some(line(name, title)), "{name}");
     let warning = stage.label(&format!("approval lost {name}"));
@@ -465,7 +478,10 @@ fn it_says_how_each_approval_stands() {
       stage.click(SharedString::from(format!("approval line {name}")));
     }
     let details = stage.details("servers", name).unwrap();
-    assert_eq!(details, format!("Approval of {name}: {} {words}", ended(title)));
+    let stays = stays(name);
+    assert_eq!(details, format!("Approval of {name}: {} {words}{stays}", ended(title)));
+    let can_give_up = stage.find(format!("servers: give-up {name}")).is_some();
+    assert_eq!(can_give_up, ["approved", "with-update"].contains(name), "{name}");
     let can_forget = stage.label(&format!("servers: forget {name}")).is_some();
     assert_eq!(can_forget, *is_lost && *name != LONG_NAME, "{name}");
     let ask = stage.find(format!("servers: ask {name}"));
@@ -491,7 +507,7 @@ fn it_says_how_each_approval_stands() {
   for (name, is_lost, title, words) in &expected {
     stage.open(Screen::Host((*name).into()));
     let words = words.replace("“Update” is in this row", "The Update button is on this page");
-    let details = format!("Approval of {name}: {title}. {words}");
+    let details = format!("Approval of {name}: {title}. {words}{}", stays(name));
     assert_eq!(stage.details("host", name), is_lost.then_some(details), "{name}");
     if matches!(*name, "cert" | "went-back" | LONG_NAME) {
       stage.save(&format!("approval-page-{name}"));

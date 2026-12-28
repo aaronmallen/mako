@@ -201,7 +201,8 @@ impl Mako {
       self.end_try(window, cx);
       self.leave_petitions();
     }
-    self.approvals.leave();
+    let was_shown = matches!(self.screen, Screen::Host(_) | Screen::Servers);
+    self.approvals.leave(was_shown);
     self.docs_folder.leave();
     self.overview.leave();
     self.servers.leave();

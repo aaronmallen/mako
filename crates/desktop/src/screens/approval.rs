@@ -12,6 +12,7 @@ use mako_monitor::{Approval, HostState, LostApproval, Offering};
 use super::{
   agent_update::Press,
   approval_notices::ApprovalNotices,
+  give_up::{GiveUps, can_give_up},
   petition::{Petitions, is_reached},
   servers::fingerprint,
 };
@@ -28,6 +29,8 @@ const HOLD: &str =
 /// What the user does with approvals on Servers and on the page of a host.
 #[derive(Default)]
 pub struct Approvals {
+  /// The button that adds a host, which takes the keyboard when the last row goes.
+  add: Option<FocusHandle>,
   /// Where the keyboard goes when the control that has it goes away.
   fallback: Option<FocusHandle>,
   focus: HashMap<String, Focus>,
@@ -35,7 +38,10 @@ pub struct Approvals {
   forget_failed: Option<(String, Approval)>,
   /// The lost approval that the user is asked to forget, by its host.
   forgetting: Option<(String, Approval)>,
+  pub(super) give_ups: GiveUps,
   pub(super) notices: ApprovalNotices,
+  /// The hosts in the order they showed last.
+  order: Vec<String>,
   pub(super) petitions: Petitions,
   /// The table on Servers, which takes the keyboard when no notice is left.
   table: Option<FocusHandle>,
@@ -44,10 +50,36 @@ pub struct Approvals {
 }
 
 impl Approvals {
-  pub fn leave(&mut self) {
+  pub const fn add(&self) -> Option<&FocusHandle> {
+    self.add.as_ref()
+  }
+
+  /// The places for the keyboard on "Edit" and "Remove" of a row.
+  pub fn buttons(&self, host: &str) -> Option<(&FocusHandle, &FocusHandle)> {
+    self.focus.get(host).map(|focus| (&focus.edit, &focus.remove))
+  }
+
+  /// Gives the keyboard to the box of a host, which then reads as a whole.
+  pub fn focus_details(&self, host: &str, window: &mut Window, cx: &mut Context<Mako>) {
+    if let Some(focus) = self.focus.get(host) {
+      window.focus(&focus.details, cx);
+    }
+  }
+
+  /// Leaves the screen. The results that the user has seen there go with it.
+  pub fn leave(&mut self, was_shown: bool) {
     self.forget_failed = None;
     self.forgetting = None;
+    self.give_ups.leave(was_shown);
     self.turned.clear();
+  }
+
+  /// Gives the keyboard to the line of a host when its box has it.
+  pub fn leave_details(&self, host: &str, window: &mut Window, cx: &mut Context<Mako>) {
+    let focus = self.focus.get(host);
+    if let Some(focus) = focus.filter(|focus| focus.details.contains_focused(window, cx)) {
+      window.focus(&focus.line, cx);
+    }
   }
 
   /// Takes the place for the keyboard after its control has gone.
@@ -68,7 +100,28 @@ impl Approvals {
 /// What the keyboard can be on in a row.
 struct Focus {
   details: FocusHandle,
+  edit: FocusHandle,
   line: FocusHandle,
+  remove: FocusHandle,
+}
+
+impl Focus {
+  fn new(cx: &mut Context<Mako>) -> Self {
+    let stop = || cx.focus_handle().tab_index(0).tab_stop(true);
+    Self {
+      edit: stop(),
+      line: stop(),
+      remove: stop(),
+      // The next press of Tab goes on from here, and none stops here.
+      details: cx.focus_handle().tab_index(0).tab_stop(false),
+    }
+  }
+
+  /// Whether the keyboard is in the row or in its box.
+  fn is_held(&self, window: &Window, cx: &Context<Mako>) -> bool {
+    let buttons = [&self.edit, &self.line, &self.remove];
+    self.details.contains_focused(window, cx) || buttons.iter().any(|focus| focus.is_focused(window))
+  }
 }
 
 impl Mako {
@@ -114,7 +167,10 @@ impl Mako {
         .when(place == Place::Page, |details| {
           details.bg(palette.panel).max_w(px(900.0)).px(px(16.0)).py(px(12.0))
         })
-        .when_some(details, |details, focus| details.track_focus(focus))
+        .focus_visible({
+          let ring = palette.strong;
+          move |style| style.border_color(ring)
+        })
         .child(
           div()
             .flex()
@@ -149,7 +205,8 @@ impl Mako {
             ),
           )
         })
-        .test_support(),
+        .test_support()
+        .when_some(details, |details, focus| details.track_focus(focus)),
     )
   }
 
@@ -186,14 +243,25 @@ impl Mako {
   pub(crate) fn prepare_approvals(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
     let held_panel = self.approvals.petitions.prepare(&self.focus, window, cx);
     let names: Vec<String> = self.hosts.iter().map(|host| host.host().name().clone()).collect();
+    let add = &mut self.approvals.add;
+    let add = add.get_or_insert_with(|| cx.focus_handle().tab_index(0).tab_stop(true));
+    let add = add.clone();
+    let order = std::mem::replace(&mut self.approvals.order, names.clone());
     let focus = &mut self.approvals.focus;
+    // The row that had the keyboard is gone, so the next one gets it.
+    let gone = order.iter().position(|name| {
+      let is_held = focus.get(name).is_some_and(|focus| focus.is_held(window, cx));
+      is_held && !names.contains(name)
+    });
+    let next_row = gone.map(|at| order[at + 1..].iter().find(|name| names.contains(name)));
     focus.retain(|name, _| names.contains(name));
     for name in names {
-      focus.entry(name).or_insert_with(|| Focus {
-        details: cx.focus_handle(),
-        line: cx.focus_handle().tab_index(0).tab_stop(true),
-      });
+      focus.entry(name).or_insert_with(|| Focus::new(cx));
     }
+    let next_row = next_row.map(|name| {
+      let next = name.and_then(|name| focus.get(name));
+      next.map_or(add, |focus| focus.edit.clone())
+    });
     let held = focus.values().find(|focus| focus.details.contains_focused(window, cx));
     let held = held.map(|focus| match place {
       Place::Page => self.host_screen.name_focus.clone(),
@@ -207,7 +275,7 @@ impl Mako {
       title.or(line).unwrap_or_else(|| after.clone())
     });
     let next = self.approvals.notices.prepare(after, window, cx);
-    self.approvals.fallback = held.or(held_panel).or(next);
+    self.approvals.fallback = held.or(next_row).or(held_panel).or(next);
   }
 
   fn approval_control(
@@ -223,21 +291,40 @@ impl Mako {
       Control::Ask {
         label, ..
       } => ("ask", label, palette.accent),
+      Control::Close => ("close", "Close", palette.line),
       Control::Forget {
         is_sure: false,
       } => ("forget", "Forget it", palette.line),
       Control::Forget {
         is_sure: true,
       } => ("forget", "Confirm: forget it", palette.warn),
+      Control::ForgetNow => ("forget-now", "Forget it", palette.accent),
+      Control::GiveUp {
+        ..
+      } => ("give-up", "Give up approval", palette.line),
+      Control::GiveUpNow {
+        is_again: false, ..
+      } => ("give-up-now", "Confirm: give it up", palette.warn),
+      Control::GiveUpNow {
+        is_again: true, ..
+      } => ("give-up-now", "Try again", palette.accent),
+      Control::Keep => ("keep", "Keep it", palette.line),
+      Control::KeepHost => ("keep-host", "Keep the host", palette.line),
+      Control::RemoveOnly => ("remove-only", "Remove only, leave the approval", palette.line),
       Control::Show => ("show", "Show the request", palette.accent),
     };
-    let is_on = !matches!(
-      control,
+    let is_on = match control {
       Control::Ask {
-        is_on: false,
-        ..
+        is_on, ..
       }
-    );
+      | Control::GiveUp {
+        is_on,
+      }
+      | Control::GiveUpNow {
+        is_on, ..
+      } => is_on,
+      _ => true,
+    };
     button(
       SharedString::from(format!("{}: {id} {name}", place.id())),
       format!("{label}, {name}"),
@@ -250,9 +337,26 @@ impl Mako {
         Control::Ask {
           ..
         } => this.ask_approval(&owner, false, window, cx),
+        Control::Close | Control::Keep | Control::KeepHost => {
+          this.approvals.give_ups.put_away(&owner);
+          cx.notify();
+        }
         Control::Forget {
           ..
         } => this.forget_approval(&owner, cx),
+        Control::ForgetNow => {
+          let host = this.hosts.iter().find(|host| host.host().name() == &owner);
+          if let Some(approval) = host.and_then(HostState::approval) {
+            this.forget_now(&owner, approval, cx);
+          }
+        }
+        Control::GiveUp {
+          ..
+        } => this.ask_to_give_up(&owner, window, cx),
+        Control::GiveUpNow {
+          ..
+        } => this.give_up_approval(&owner, window, cx),
+        Control::RemoveOnly => this.remove_host(&owner, false, window, cx),
         Control::Show => this.show_petition(&owner, window, cx),
       }))
     })
@@ -275,6 +379,7 @@ impl Mako {
     let palette = &self.palette;
     let ink = view.tone.color(palette);
     let is_lost = view.tone.is_lost();
+    let is_called = view.is_called;
     let turned = (name.to_owned(), is_lost);
     let mut spoken = format!("Approval of {name}: {}", view.title);
     add_sentence(&mut spoken, "Shows the details.");
@@ -288,7 +393,9 @@ impl Mako {
       .line_height(relative(1.2))
       .min_h(px(44.0))
       .on_click(cx.listener(move |this, _, _, cx| {
-        if !this.approvals.turned.remove(&turned) {
+        // A question or a result closes first.
+        let was_called = this.approvals.give_ups.put_away(&turned.0) || is_called;
+        if !was_called && !this.approvals.turned.remove(&turned) {
           this.approvals.turned.insert(turned.clone());
         }
         this.approvals.forget_failed = None;
@@ -403,6 +510,18 @@ impl Mako {
       });
       view.question = is_sure.then(|| forget_question(lost, &id));
     }
+    if !is_asking {
+      if can_give_up(host) {
+        view.controls.push(Control::GiveUp {
+          is_on: true,
+        });
+      }
+      view.lines.extend(self.stay_words(place, host));
+    }
+    view.is_called = place == Place::Servers && self.approvals.give_ups.has_failed(name);
+    if let Some((lines, controls)) = self.give_up_words(place, host) {
+      (view.lines, view.controls, view.question, view.is_called) = (lines, controls, None, true);
+    }
     if is_this(&self.approvals.forget_failed) {
       view.lines.push(Line::Warning(
         "Mako could not save that: its config file may not be written. The approval still shows as lost.".into(),
@@ -425,6 +544,14 @@ impl Mako {
       return;
     }
     self.approvals.forgetting = None;
+    let (_, approval) = asked;
+    self.forget_now(name, approval, cx);
+  }
+
+  /// Forgets the approval of a host, which is lost like this.
+  fn forget_now(&mut self, name: &str, approval: Approval, cx: &mut Context<Self>) {
+    self.approvals.forget_failed = None;
+    let asked = (name.to_owned(), approval);
     let monitor = self.monitor.clone();
     let name = name.to_owned();
     let forgetting = cx
@@ -447,6 +574,9 @@ impl Mako {
 
   fn is_approval_open(&self, place: Place, name: &str, view: &View) -> bool {
     let is_lost = view.tone.is_lost();
+    if view.is_called {
+      return true;
+    }
     match place {
       Place::Page => is_lost || self.approvals.petitions.running(name),
       Place::Servers => is_lost != self.approvals.turned.contains(&(name.to_owned(), is_lost)),
@@ -598,9 +728,28 @@ impl Place {
 }
 
 #[derive(Clone, Copy)]
-enum Control {
-  Ask { is_on: bool, label: &'static str },
-  Forget { is_sure: bool },
+pub(super) enum Control {
+  Ask {
+    is_on: bool,
+    label: &'static str,
+  },
+  Close,
+  Forget {
+    is_sure: bool,
+  },
+  /// Forgets it at one press, since the agent has given it up already.
+  ForgetNow,
+  GiveUp {
+    is_on: bool,
+  },
+  GiveUpNow {
+    is_again: bool,
+    is_on: bool,
+  },
+  Keep,
+  KeepHost,
+  /// Removes the host, and leaves its approval.
+  RemoveOnly,
   Show,
 }
 
@@ -675,6 +824,8 @@ impl Tone {
 /// What there is to say about the approval of one host.
 struct View {
   controls: Vec<Control>,
+  /// Whether the box shows whatever the user did with its line.
+  is_called: bool,
   lines: Vec<Line>,
   /// What the user is asked before a control does its work.
   question: Option<Vec<Line>>,
@@ -686,6 +837,7 @@ impl View {
   fn new(tone: Tone, title: &'static str, lines: Vec<Line>) -> Self {
     Self {
       controls: Vec::new(),
+      is_called: false,
       lines,
       question: None,
       title: title.into(),
@@ -704,7 +856,7 @@ impl View {
 }
 
 fn add_sentence(spoken: &mut String, sentence: &str) {
-  let is_ended = spoken.ends_with(['.', ':', '?', '…']);
+  let is_ended = spoken.ends_with(['.', ':', '?', '…', '”']);
   spoken.push_str(if is_ended { " " } else { ". " });
   spoken.push_str(sentence);
 }

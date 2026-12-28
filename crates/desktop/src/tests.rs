@@ -987,6 +987,7 @@ mod mako {
   }
 }
 
+mod give_up;
 mod lookup;
 mod newest;
 mod notes;

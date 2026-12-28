@@ -10,7 +10,7 @@ use gpui_kit::{
   px, relative,
 };
 use mako_config::{Gem, Host, SourceType};
-use mako_monitor::{Agent, AgentUpdate, Cancel, Computer, HostState, Removal, Status};
+use mako_monitor::{Agent, AgentUpdate, Cancel, Computer, HostState, Status};
 use mako_sources::Stop;
 use zeroize::Zeroizing;
 
@@ -199,7 +199,8 @@ impl Mako {
               .px(px(18.0))
               .text_color(palette.on_accent)
               .child(label)
-              .test_support(),
+              .test_support()
+              .when_some(self.approvals.add(), |button, focus| button.track_focus(focus)),
           ),
       )
       .when(is_open, |page| page.child(self.form(cx)))
@@ -573,7 +574,17 @@ impl Mako {
                   })),
               ),
           )
-          .child(div().text_color(palette.muted).child(hint)),
+          .child(div().text_color(palette.muted).child(hint))
+          .children(self.source_words().map(|words| {
+            div()
+              .id("source-words")
+              .aria_label(words.clone())
+              .line_height(relative(1.4))
+              .role(Role::Status)
+              .text_color(palette.warn)
+              .child(words)
+              .test_support()
+          })),
       )
       .child(
         div()
@@ -640,49 +651,12 @@ impl Mako {
     self.show_change(result, cx);
   }
 
-  fn remove_host(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-    if self.servers.removing.as_ref() != Some(&name) {
-      self.servers.removing = Some(name);
-      cx.notify();
-      return;
-    }
-    self.servers.removing = None;
-    if self.servers.form.editing.as_ref() == Some(&name) {
-      self.close_form(window, cx);
-    }
-    let monitor = self.monitor.clone();
-    let removal = cx
-      .background_executor()
-      .spawn(async move { monitor.remove_host(&name) });
-    cx.spawn(async move |this, cx| {
-      let result = removal.await;
-      let _ = this.update(cx, |this, cx| {
-        match result {
-          Ok(Removal {
-            keyring,
-            left: Some(key),
-          }) => {
-            let error = keyring.map(|error| format!("Mako could not delete its own copy of this key: {error}"));
-            this.servers.key_notices.add(key, error);
-          }
-          Ok(Removal {
-            keyring: Some(error), ..
-          }) => this.error = Some(format!("The host is gone, but its token is still in the keyring: {error}").into()),
-          Ok(_) => {}
-          Err(error) => this.error = Some(format!("The host was not removed: {error}").into()),
-        }
-        this.settings = this.monitor.settings();
-        this.refresh(cx);
-      });
-    })
-    .detach();
-  }
-
   fn server_row(&self, index: usize, host: &HostState, is_narrow: bool, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let name = host.host().name().clone();
     let source = host.host().source();
-    let is_asking = self.servers.removing.as_ref() == Some(&name);
+    let is_asking = self.approvals.give_ups.is_removing(&name);
+    let buttons = self.approvals.buttons(&name);
     let label = if is_asking { "Confirm" } else { "Remove" };
     let notice = self.agent_notice(host);
     let press = notice.as_ref().and_then(|notice| notice.press);
@@ -769,7 +743,8 @@ impl Mako {
         .px(px(12.0))
         .text_size(px(18.0))
         .child("Edit")
-        .test_support(),
+        .test_support()
+        .when_some(buttons, |button, (edit, _)| button.track_focus(edit)),
       )
       .child(
         button(
@@ -779,7 +754,7 @@ impl Mako {
         )
         .on_click({
           let name = name.clone();
-          cx.listener(move |this, _, window, cx| this.remove_host(name.clone(), window, cx))
+          cx.listener(move |this, _, window, cx| this.remove_host(&name, true, window, cx))
         })
         .px(px(12.0))
         .text_size(px(18.0))
@@ -790,7 +765,8 @@ impl Mako {
             .text_color(palette.ground)
         })
         .child(label)
-        .test_support(),
+        .test_support()
+        .when_some(buttons, |button, (_, remove)| button.track_focus(remove)),
       );
     row(palette)
       .py(px(8.0))
@@ -1073,7 +1049,6 @@ pub struct ServersScreen {
   pub key_notices: KeyNotices,
   /// The host whose gem color is being picked.
   picking: Option<(String, Entity<ColorPickerState>)>,
-  removing: Option<String>,
   /// How far the table is scrolled sideways.
   table: ScrollHandle,
   /// How many times the form was sent.
@@ -1091,7 +1066,6 @@ impl ServersScreen {
       is_open: false,
       key_notices: KeyNotices::default(),
       picking: None,
-      removing: None,
       table: ScrollHandle::new(),
       trusting: None,
       tries: 0,
@@ -1108,7 +1082,6 @@ impl ServersScreen {
 
   pub fn leave(&mut self) {
     self.picking = None;
-    self.removing = None;
     self.trusting = None;
   }
 
