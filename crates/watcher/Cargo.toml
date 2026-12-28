@@ -11,7 +11,11 @@ version.workspace = true
 log.workspace = true
 mako-model.workspace = true
 mako-updater.workspace = true
-tokio = { features = ["macros", "sync", "time"], workspace = true }
+reqwest = { features = ["rustls-tls-native-roots"], workspace = true }
+rustls = { features = ["ring", "std", "tls12"], workspace = true }
+thiserror.workspace = true
+time = { features = ["macros", "parsing"], workspace = true }
+tokio = { features = ["macros", "net", "rt", "sync", "time"], workspace = true }
 
 [dev-dependencies]
 mako-stand-in.workspace = true

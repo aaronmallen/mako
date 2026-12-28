@@ -14,6 +14,9 @@ make each agent twice as large.
 
 - **`Alerts`** decides which alerts start and end. It takes in the setup, a `Report` from each host and the time, and
   answers with each `Change`. It sends nothing, reads no file and never asks for the time, so its tests need no waiting.
+- **`call`** is the one way to call a service on the network. It ends in time, follows no redirect, and gives a
+  **`Failure`** from a fixed list, so no secret of a call can get into an error. A program that sets up a log must keep
+  the lines of other crates out of it: `reqwest` logs the host and port that it calls.
 - **`newest`** learns once a day which release of the agent is the newest, while a rule needs that. It downloads and
   installs nothing.
 

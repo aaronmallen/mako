@@ -40,6 +40,7 @@ objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
 pretty_assertions = "1"
 rcgen = "0.14"
+reqwest = { default-features = false, version = "0.12" }
 ring = "0.17"
 rusqlite = "0.44"
 rustix = "1.1"
@@ -52,6 +53,7 @@ sysinfo = { default-features = false, version = "0.40" }
 tar = "0.4"
 tempfile = "3"
 thiserror = "2"
+time = "0.3"
 tokio = "1"
 tokio-rustls = { default-features = false, version = "0.26" }
 tokio-tungstenite = "0.30"

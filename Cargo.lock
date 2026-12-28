@@ -4683,6 +4683,10 @@ dependencies = [
  "mako-stand-in",
  "mako-updater",
  "pretty_assertions",
+ "reqwest",
+ "rustls",
+ "thiserror 2.0.24",
+ "time",
  "tokio",
 ]
 
