@@ -9,6 +9,9 @@ those types live in one place. This crate depends on no other Mako crate, so eac
 
 ## What it holds
 
+- **`Setup`** is all that the watcher keeps about what to do: hosts, rules, destinations and the outside address, which
+  the watcher calls to say that it is alive. **`ShownSetup`** is what a Mako gets to see of it, and has no place for a
+  secret. Mako and the watcher check both with the same code, and a **`CheckError`** names the field that is wrong.
 - **`Snapshot`** is all that Mako knows about a host at one moment: its load, disks, interfaces, GPUs, and processes or
   apps.
 - **`Inventory`** is what a host is and what runs on it. Each part says whether it was read, and why not if it was not.

@@ -1,10 +1,15 @@
 use std::fmt;
 
+use serde::{Deserialize, Serialize, Serializer};
 use zeroize::Zeroizing;
 
 /// A key, a password or an address that can hold one. It overwrites its memory when it goes, and no log can print it.
-#[derive(Clone, Default, Eq, PartialEq)]
-pub struct Secret(Zeroizing<String>);
+///
+/// It goes into a message and into the watcher's file as it is. The buffers that serde and TLS use for that are out of
+/// its reach, and are not overwritten.
+#[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(from = "String")]
+pub struct Secret(#[serde(serialize_with = "plain")] Zeroizing<String>);
 
 impl Secret {
   /// Takes the text over, so no second copy stays behind when it is already a `String`.
@@ -22,6 +27,16 @@ impl fmt::Debug for Secret {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     formatter.write_str("Secret(not shown)")
   }
+}
+
+impl From<String> for Secret {
+  fn from(text: String) -> Self {
+    Self::new(text)
+  }
+}
+
+fn plain<S: Serializer>(text: &str, serializer: S) -> Result<S::Ok, S::Error> {
+  serializer.serialize_str(text)
 }
 
 #[cfg(test)]
