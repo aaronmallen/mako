@@ -2971,7 +2971,10 @@ pub mod tests {
           drop(monitor);
           let mut kept = format!("{:?} {}", lock(&keyring.entries), lock(&LOG));
           for file in std::fs::read_dir(folder.path()).unwrap() {
-            kept += &String::from_utf8_lossy(&std::fs::read(file.unwrap().path()).unwrap());
+            // The store can delete a file of its own meanwhile, and then it holds nothing.
+            if let Ok(bytes) = std::fs::read(file.unwrap().path()) {
+              kept += &String::from_utf8_lossy(&bytes);
+            }
           }
           for secret in [PASSWORD, CODE, "marked"] {
             assert!(!kept.contains(secret), "{secret}");
