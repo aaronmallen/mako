@@ -7,6 +7,7 @@
 mod address;
 mod check;
 mod destination;
+mod edit;
 mod host;
 mod rule;
 
@@ -15,6 +16,7 @@ pub use check::{CheckError, Field, Limits, Problem, check_name};
 pub use destination::{
   Destination, Header, Origin, Outside, Region, Service, ServiceKind, ShownDestination, ShownService,
 };
+pub use edit::{Edit, EditRefusal, ItemEdit, ShownItem};
 use getset::{CopyGetters, Getters};
 pub use host::{HostSource, ShownHost, ShownSource, WatchedHost};
 pub use rule::{Condition, Rule, RuleHosts, RuleMetric, Sensor, Starter};

@@ -33,9 +33,10 @@ pub use random::random_digits;
 pub use reading::{Averager, Reading};
 pub use secret::Secret;
 pub use setup::{
-  CheckError, Condition, Destination, Dsn, Field, Header, HostSource, Item, ItemId, Limits, ListKind, Named, Origin,
-  Outside, Problem, Region, Rule, RuleHosts, RuleMetric, Sensor, Service, ServiceKind, Setup, ShownDestination,
-  ShownHost, ShownService, ShownSetup, ShownSource, Starter, WatchedHost, check_name,
+  CheckError, Condition, Destination, Dsn, Edit, EditRefusal, Field, Header, HostSource, Item, ItemEdit, ItemId,
+  Limits, ListKind, Named, Origin, Outside, Problem, Region, Rule, RuleHosts, RuleMetric, Sensor, Service, ServiceKind,
+  Setup, ShownDestination, ShownHost, ShownItem, ShownService, ShownSetup, ShownSource, Starter, WatchedHost,
+  check_name,
 };
 pub use snapshot::{App, AppState, CacheType, DiskUse, Gpu, Interface, Memory, Process, Snapshot, Tasks, Volume};
 pub use target::{AddressError, SourceType, Target};
