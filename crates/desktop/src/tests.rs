@@ -518,6 +518,7 @@ mod alert_hosts;
 mod alert_outside;
 mod alert_rule_form;
 mod alert_rules;
+mod alert_starters;
 mod alerts;
 mod app_counts;
 mod approvals;

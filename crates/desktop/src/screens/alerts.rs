@@ -8,6 +8,7 @@ mod panel;
 mod rows;
 mod rule_form;
 mod rules;
+mod starters;
 mod ticks;
 mod words;
 
@@ -68,7 +69,8 @@ impl AlertsScreen {
     }
     let was_saved = self.saved.is_some();
     self.saved = self.saved.filter(|(_, at)| !form::is_saved_over(*at, now));
-    self.open.tidy(now) || has_changed || was_saved != self.saved.is_some()
+    let was_added = self.rules.starters.tidy(now);
+    self.open.tidy(now) || was_added || has_changed || was_saved != self.saved.is_some()
   }
 
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {

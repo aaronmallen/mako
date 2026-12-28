@@ -1,6 +1,7 @@
 //! A watcher for the tests of other crates. It speaks the way as a real one does, and answers as a test tells it.
 
 use std::{
+  collections::VecDeque,
   path::Path,
   sync::{
     Arc, Mutex, MutexGuard, PoisonError,
@@ -25,6 +26,8 @@ pub enum Reaction {
 /// What a test tells the stand-in, and what it heard.
 #[derive(Debug)]
 pub struct Script {
+  /// What it says to the next questions but `Follow`, one each, before it goes back to `reaction`.
+  pub answers: VecDeque<Answer>,
   /// Each question as it came, in JSON.
   pub heard: Vec<String>,
   pub reaction: Reaction,
@@ -51,6 +54,7 @@ impl StandIn {
     std::fs::create_dir_all(folder).unwrap();
     std::fs::write(folder.join(FILE), serde_json::to_vec(&place).unwrap()).unwrap();
     let script = Arc::new(Mutex::new(Script {
+      answers: VecDeque::new(),
       heard: Vec::new(),
       reaction: Reaction::Say(Answer::Stopping),
     }));
@@ -118,12 +122,14 @@ async fn answer(
     .say_signed(Step::Greeting, &randoms, serde_json::to_string(&greeting)?)
     .await?;
   let question = tokio::time::timeout(PATIENCE, line.hear_signed(Step::Question, &randoms, QUESTION_LIMIT)).await??;
+  let is_follow = matches!(serde_json::from_str(&question), Ok(Question::Follow));
   let reaction = {
     let mut script = script.lock().unwrap_or_else(PoisonError::into_inner);
     script.heard.push(question.clone());
-    script.reaction.clone()
+    let next = (!is_follow).then(|| script.answers.pop_front()).flatten();
+    next.map_or_else(|| script.reaction.clone(), Reaction::Say)
   };
-  if matches!(serde_json::from_str(&question), Ok(Question::Follow)) {
+  if is_follow {
     loop {
       let report = reports.borrow_and_update().clone();
       if let Some(report) = report {

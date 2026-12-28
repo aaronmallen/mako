@@ -14,7 +14,9 @@ use super::{
   form::{Form, Part, Removal},
   hosts::{name, row, tag},
   rows::Rows,
-  said, words,
+  said,
+  starters::Starters,
+  words,
 };
 use crate::{
   app::Mako,
@@ -41,6 +43,7 @@ pub struct RulesPart {
   expanded: HashSet<(ItemId, Names)>,
   is_unfolded: bool,
   pub(super) rows: Rows,
+  pub(super) starters: Starters,
 }
 
 impl RulesPart {
@@ -50,6 +53,7 @@ impl RulesPart {
       expanded: HashSet::new(),
       is_unfolded: false,
       rows: Rows::new(cx),
+      starters: Starters::new(cx),
     }
   }
 
@@ -146,9 +150,8 @@ impl Mako {
     if shown.is_old {
       summary = format!("As of the last contact: {summary}");
     }
-    let can_change = *self.alerts.watcher.state() == WatcherState::Watching && watching.can_write;
     let is_full = rules.len() >= ListKind::Rules.most();
-    let can_add = can_change && !is_full;
+    let can_add = self.can_add_rule(watching);
     let color = if silent == 0 { palette.muted } else { palette.warn };
     let header = panel_header(palette)
       .child(
@@ -250,6 +253,7 @@ impl Mako {
       .children(above.map(|form| div().px(px(20.0)).py(px(14.0)).child(form)))
       .children(rows)
       .children(more)
+      .children(self.starters_box(shown, window, cx))
   }
 
   /// Goes from an open alert to its rule.

@@ -221,6 +221,44 @@ pub enum Starter {
   HostDown,
 }
 
+impl Starter {
+  /// In the order in which Mako offers them.
+  pub const ALL: [Self; 4] = [Self::HostDown, Self::DiskFull, Self::CpuTemperature, Self::AppTrouble];
+  /// The temperature of a CPU that is worth an alert, in °C.
+  pub const HOT: f64 = 85.0;
+
+  pub const fn condition(self) -> Condition {
+    match self {
+      Self::AppTrouble => Condition::AppTrouble,
+      Self::CpuTemperature => Condition::Temperature {
+        limit: Self::HOT,
+        minutes: 5,
+        sensor: Sensor::Cpu,
+      },
+      Self::DiskFull => Condition::Disk {
+        limit: 90.0,
+      },
+      Self::HostDown => Condition::HostDown {
+        minutes: 5,
+      },
+    }
+  }
+
+  pub const fn name(self) -> &'static str {
+    match self {
+      Self::AppTrouble => "App trouble",
+      Self::CpuTemperature => "High CPU temperature",
+      Self::DiskFull => "Disk nearly full",
+      Self::HostDown => "Host down",
+    }
+  }
+
+  /// The rule that it makes, which covers every host.
+  pub fn rule(self, name: &str, destinations: Vec<ItemId>) -> Rule {
+    Rule::new(name, self.condition(), RuleHosts::Every, destinations, Some(self))
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;

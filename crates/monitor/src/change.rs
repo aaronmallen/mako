@@ -359,7 +359,9 @@ async fn why_not(watcher: &Mutex<Watcher>) -> WatcherState {
 mod tests {
   use std::sync::atomic::{AtomicUsize, Ordering};
 
-  use mako_model::{Condition, Destination, ItemEdit, Rule, RuleHosts, RuleMetric, Secret, Sensor, Service};
+  use mako_model::{
+    Condition, Destination, Field, ItemEdit, Problem, Rule, RuleHosts, RuleMetric, Secret, Sensor, Service, Starter,
+  };
   use mako_updater::Updater;
   use mako_watcher::{Running, StateFile};
   use tokio::{
@@ -557,6 +559,49 @@ mod tests {
       assert_eq!(there, conditions);
       let news = next(&mut lab.change(rule("RULE 1", Condition::Update))).await;
       assert!(matches!(news, Some(ChangeNews::Refused(_))), "{news:?}");
+      lab.running.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_adds_each_starter_once_when_two_take_all_at_once() {
+      let lab = Lab::start().await;
+      let take = || {
+        let changes = Starter::ALL.map(|starter| {
+          let edit = Edit::Rule(ItemEdit::Add(starter.rule(starter.name(), Vec::new())));
+          lab.change(Instruction::Edit(edit))
+        });
+        async move {
+          let mut news = Vec::new();
+          for mut change in changes {
+            news.push(next(&mut change).await.unwrap());
+          }
+          news
+        }
+      };
+      let (one, other) = tokio::join!(take(), take());
+      for (one, other) in one.iter().zip(&other) {
+        let (saved, refused) = if matches!(one, ChangeNews::Saved(_)) {
+          (one, other)
+        } else {
+          (other, one)
+        };
+        assert!(matches!(saved, ChangeNews::Saved(_)), "{saved:?}");
+        let ChangeNews::Refused(EditRefusal::Check(error)) = refused else {
+          panic!("{refused:?}");
+        };
+        assert_eq!((error.field, error.problem), (Field::Starter, Problem::Taken));
+      }
+      // Taking them again, as after a lost answer, adds none.
+      let again = take().await;
+      assert!(
+        again.iter().all(|news| matches!(news, ChangeNews::Refused(_))),
+        "{again:?}"
+      );
+      let rules = || {
+        let watcher = lab.watcher.lock().unwrap().clone();
+        watcher.shown().as_ref().map(|shown| shown.watching.setup.rules.len())
+      };
+      lab.until(|| rules() == Some(Starter::ALL.len())).await;
       lab.running.stop().await;
     }
 
