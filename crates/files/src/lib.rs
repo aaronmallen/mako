@@ -28,7 +28,11 @@ pub fn sweep(path: &Path) -> Result<()> {
 /// Writes what the file holds to the disk. On macOS `sync_all` asks for a full flush, which a share over SMB refuses, so
 /// there a plain one takes its place.
 pub fn sync(file: &File) -> Result<()> {
-  sync_with(file, File::sync_all)
+  #[cfg(unix)]
+  let result = sync_with(file, File::sync_all, |file| Ok(rustix::fs::fsync(file)?));
+  #[cfg(windows)]
+  let result = file.sync_all();
+  result
 }
 
 fn folder(path: &Path) -> &Path {
@@ -63,13 +67,15 @@ fn save_in_steps(path: &Path, contents: &[u8], mut after_step: impl FnMut()) -> 
   Ok(())
 }
 
-/// Calls `full`, and a plain flush when the file system does not support that one.
-fn sync_with(file: &File, full: impl FnOnce(&File) -> Result<()>) -> Result<()> {
+/// Calls `full`, and `plain` when the file system does not support that one.
+#[cfg(unix)]
+fn sync_with(
+  file: &File,
+  full: impl FnOnce(&File) -> Result<()>,
+  plain: impl FnOnce(&File) -> Result<()>,
+) -> Result<()> {
   match full(file) {
-    #[cfg(unix)]
-    Err(error) if error.raw_os_error() == Some(rustix::io::Errno::NOTSUP.raw_os_error()) => {
-      Ok(rustix::fs::fsync(file)?)
-    }
+    Err(error) if error.raw_os_error() == Some(rustix::io::Errno::NOTSUP.raw_os_error()) => plain(file),
     result => result,
   }
 }
@@ -77,6 +83,16 @@ fn sync_with(file: &File, full: impl FnOnce(&File) -> Result<()>) -> Result<()> 
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  /// The names of all that is in this folder, in order.
+  fn names(folder: &Path) -> Vec<String> {
+    let entries = folder.read_dir().unwrap();
+    let mut names: Vec<_> = entries
+      .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+      .collect();
+    names.sort();
+    names
+  }
 
   mod save {
     use pretty_assertions::assert_eq;
@@ -109,6 +125,17 @@ mod tests {
       let rights = rights::read(&path).unwrap();
       assert!(rights.is_own && !rights.is_read_by_others && !rights.is_written_by_others);
     }
+
+    #[test]
+    fn it_takes_its_new_file_away_when_that_cannot_take_the_place() {
+      let folder = tempfile::tempdir().unwrap();
+      let path = folder.path().join("file");
+      std::fs::create_dir(&path).unwrap();
+      std::fs::write(path.join("inside"), "text").unwrap();
+      assert!(save(&path, b"new").is_err());
+      assert_eq!(std::fs::read(path.join("inside")).unwrap(), b"text");
+      assert_eq!(names(folder.path()), ["file"]);
+    }
   }
 
   mod sweep {
@@ -124,36 +151,33 @@ mod tests {
         std::fs::write(folder.path().join(name), "text").unwrap();
       }
       sweep(&path).unwrap();
-      let names = folder
-        .path()
-        .read_dir()
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name());
-      let mut names: Vec<String> = names.map(|name| name.into_string().unwrap()).collect();
-      names.sort();
-      assert_eq!(names, [".file", ".other.Ab3dEf", "file"]);
+      assert_eq!(names(folder.path()), [".file", ".other.Ab3dEf", "file"]);
     }
   }
 
+  #[cfg(unix)]
   mod sync {
     use std::io::{Error, ErrorKind};
 
     use pretty_assertions::assert_eq;
+    use rustix::io::Errno;
 
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn it_flushes_plainly_where_the_full_flush_is_not_supported() {
       let file = tempfile::tempfile().unwrap();
-      let refused = |_: &File| Err(Error::from_raw_os_error(rustix::io::Errno::NOTSUP.raw_os_error()));
-      assert!(sync_with(&file, refused).is_ok());
+      let refused = |_: &File| Err(Errno::NOTSUP.into());
+      assert!(sync_with(&file, refused, |_| Ok(())).is_ok());
+      let error = sync_with(&file, refused, |_| Err(Errno::NOSPC.into())).unwrap_err();
+      assert_eq!(error.raw_os_error(), Some(Errno::NOSPC.raw_os_error()));
     }
 
     #[test]
     fn it_gives_any_other_error() {
       let file = tempfile::tempfile().unwrap();
-      let error = sync_with(&file, |_| Err(Error::from(ErrorKind::PermissionDenied))).unwrap_err();
+      let refused = |_: &File| Err(Error::from(ErrorKind::PermissionDenied));
+      let error = sync_with(&file, refused, |_| Ok(())).unwrap_err();
       assert_eq!(error.kind(), ErrorKind::PermissionDenied);
     }
   }

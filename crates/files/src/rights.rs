@@ -67,6 +67,8 @@ mod tests {
   };
 
   mod create_file {
+    use std::io::{ErrorKind, Write};
+
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -76,9 +78,10 @@ mod tests {
       let folder = tempfile::tempdir().unwrap();
       share(folder.path(), "rw");
       let file = folder.path().join("file");
-      create_file(&file).unwrap();
+      create_file(&file).unwrap().write_all(b"text").unwrap();
       assert_eq!(read(&file).unwrap(), PRIVATE);
-      assert!(create_file(&file).is_err());
+      assert_eq!(create_file(&file).unwrap_err().kind(), ErrorKind::AlreadyExists);
+      assert_eq!(std::fs::read(&file).unwrap(), b"text");
     }
   }
 
