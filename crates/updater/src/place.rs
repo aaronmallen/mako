@@ -172,3 +172,30 @@ fn try_lock(folder: &Path) -> std::io::Result<Option<File>> {
     Err(error) => Err(error),
   }
 }
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod swap {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_puts_the_old_program_back_when_the_new_one_cannot_take_its_place() {
+      let folder = tempfile::tempdir().unwrap();
+      let program = folder.path().join("mako-agent.exe");
+      std::fs::write(&program, "old").unwrap();
+      let new = tempfile::NamedTempFile::new_in(folder.path()).unwrap().into_temp_path();
+      std::fs::remove_file(&new).unwrap();
+      assert!(swap(new, &program).is_err());
+      let files: Vec<_> = std::fs::read_dir(folder.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+      assert_eq!(files, [program.as_path()]);
+      assert_eq!(std::fs::read(&program).unwrap(), b"old");
+    }
+  }
+}

@@ -4713,6 +4713,7 @@ dependencies = [
  "cargo-packager-updater",
  "flate2",
  "mako-stand-in",
+ "pretty_assertions",
  "tar",
  "tempfile",
  "thiserror 2.0.24",

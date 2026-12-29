@@ -16,6 +16,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 mako-stand-in.workspace = true
+pretty_assertions.workspace = true
 
 [[test]]
 harness = false
