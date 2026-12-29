@@ -1,8 +1,13 @@
-use std::{collections::HashSet, fmt, path::PathBuf, time::Duration};
+use std::{
+  collections::{HashMap, HashSet},
+  fmt,
+  path::PathBuf,
+  time::Duration,
+};
 
 use chrono::format::{Item, StrftimeItems};
 use getset::{CopyGetters, Getters, WithSetters};
-use mako_model::ApprovalId;
+use mako_model::{ApprovalId, ItemId};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Gem, Host, Layout, LeftApproval, SourceType, Temperature};
@@ -262,6 +267,7 @@ impl Settings {
   }
 
   pub fn validate(&self) -> Result<(), Error> {
+    let mut ids: HashMap<ItemId, &Host> = HashMap::new();
     let mut names = HashSet::new();
     for host in &self.hosts {
       host.validate()?;
@@ -269,6 +275,20 @@ impl Settings {
         return Err(Error::Invalid(format!(
           "There is already a host named {}.",
           host.name()
+        )));
+      }
+      if let Some(first) = ids.insert(host.id(), host) {
+        // One with no ID in the file has one made from its name, and the other may have had that name before.
+        let (wrong, other) = if first.id.is_none() {
+          (first, host)
+        } else {
+          (host, first)
+        };
+        return Err(Error::Invalid(format!(
+          "{} has the same ID as {}. Give {} an id of its own in the settings file: 16 digits, each 0 to 9 or a to f.",
+          wrong.name(),
+          other.name(),
+          wrong.name()
         )));
       }
     }
@@ -461,6 +481,36 @@ mod tests {
         let settings = Settings::default().with_panel_order(vec![Panel::Memory, Panel::Tasks]);
         let panels = settings.arranged(&[Panel::Cpu, Panel::Network, Panel::Tasks]);
         assert_eq!(panels, [Panel::Tasks, Panel::Cpu, Panel::Network]);
+      }
+    }
+
+    mod validate {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_refuses_a_copied_host_that_kept_its_id() {
+        let mut settings = settings(&["pi", "box", "nas"]);
+        assert!(settings.validate().is_ok());
+        settings.hosts[2].id = settings.hosts[0].id;
+        assert_eq!(
+          settings.validate().unwrap_err().to_string(),
+          "nas has the same ID as pi. Give nas an id of its own in the settings file: 16 digits, each 0 to 9 or a to f."
+        );
+      }
+
+      #[test]
+      fn it_refuses_a_name_that_gives_the_id_of_another_host() {
+        let mut settings = settings(&["pi", "berry"]);
+        settings.hosts[0].id = None;
+        // Mako gave it a new name after it was called pi.
+        settings.hosts[1].id = Some(settings.hosts[0].id());
+        for _ in 0..2 {
+          let error = settings.validate().unwrap_err().to_string();
+          assert!(error.starts_with("pi has the same ID as berry."), "{error}");
+          settings.hosts.reverse();
+        }
       }
     }
 
