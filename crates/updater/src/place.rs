@@ -93,13 +93,10 @@ pub fn remove_old(program: &Path) -> bool {
   for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
     let name = entry.file_name();
     let name = name.to_string_lossy();
-    let number = name.strip_prefix(&*stem).and_then(|rest| rest.strip_suffix(".old"));
+    let middle = name.strip_prefix(&*stem).and_then(|rest| rest.strip_suffix(".old"));
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
     // An agent at 26.12.1 gave the file no number.
-    if number.is_some_and(|number| {
-      number
-        .chars()
-        .all(|character| character == '.' || character.is_ascii_digit())
-    }) {
+    if middle.is_some_and(|middle| middle.is_empty() || middle.strip_prefix('.').is_some_and(is_number)) {
       are_gone &= std::fs::remove_file(entry.path()).is_ok();
     }
   }
@@ -176,6 +173,30 @@ fn try_lock(folder: &Path) -> std::io::Result<Option<File>> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[cfg(windows)]
+  mod remove_old {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_removes_only_what_an_update_moved_aside() {
+      let folder = tempfile::tempdir().unwrap();
+      let names = [
+        "mako-agent.0.old",
+        "mako-agent.1.2.old",
+        "mako-agent.old",
+        "mako-agent2.old",
+      ];
+      for name in names {
+        std::fs::write(folder.path().join(name), "").unwrap();
+      }
+      assert!(remove_old(&folder.path().join("mako-agent.exe")));
+      let is_there = names.map(|name| folder.path().join(name).exists());
+      assert_eq!(is_there, [false, true, false, true]);
+    }
+  }
 
   mod swap {
     use pretty_assertions::assert_eq;

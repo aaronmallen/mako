@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   showed two sides that said nothing about the header.
 - "Keep it" for the secret header of a webhook drops what you typed for a new one, so Save goes off again and Cancel
   asks nothing.
+- On Windows, an agent removes only the old versions of itself that an update moved aside. It also removed files with a
+  name that looks like one, such as `mako-agent2.old`.
 
 ## [26.12.3] - 2026-12-28
 
