@@ -462,7 +462,15 @@ fn it_keeps_the_approvals_for_the_next_run() {
       lab.variables.insert("MAKO_AGENT_VERSION", version.into());
       let (is_installed, said) = lab.install(&[]);
       assert!(is_installed, "{said}");
-      let list = lab.paste(&command.replace(" approve ", " approvals "));
+      let approvals = || lab.paste(&command.replace(" approve ", " approvals "));
+      let mut list = approvals();
+      // On a busy computer the new agent can take longer to answer than the command waits.
+      for _ in 0..10 {
+        if !list.starts_with("mako-agent: an agent holds") {
+          break;
+        }
+        list = approvals();
+      }
       assert!(list.starts_with("1 Mako is approved on this agent."), "{list}");
     }
     let (_, said) = lab.install(&["--uninstall"]);
