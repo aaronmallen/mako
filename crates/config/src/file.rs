@@ -149,7 +149,7 @@ fn write(path: &Path, contents: &str) -> Result<(), Error> {
   std::fs::create_dir_all(parent)?;
   let mut file = tempfile::NamedTempFile::new_in(parent)?;
   file.write_all(contents.as_bytes())?;
-  file.as_file().sync_all()?;
+  mako_files::sync(file.as_file())?;
   file.persist(path)?;
   Ok(())
 }

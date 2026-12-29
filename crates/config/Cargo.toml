@@ -18,6 +18,7 @@ getset.workspace = true
 keyring = { features = ["v1"], workspace = true }
 keyring-core.workspace = true
 log = { features = ["serde"], workspace = true }
+mako-files.workspace = true
 mako-model.workspace = true
 serde = { features = ["derive"], workspace = true }
 tempfile.workspace = true

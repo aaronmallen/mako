@@ -10,6 +10,7 @@ version.workspace = true
 [dependencies]
 chrono = { features = ["alloc"], workspace = true }
 getset.workspace = true
+mako-files.workspace = true
 mako-model.workspace = true
 ring.workspace = true
 serde.workspace = true

@@ -25,6 +25,12 @@ pub fn sweep(path: &Path) -> Result<()> {
   Ok(())
 }
 
+/// Writes what the file holds to the disk. On macOS `sync_all` asks for a full flush, which a share over SMB refuses, so
+/// there a plain one takes its place.
+pub fn sync(file: &File) -> Result<()> {
+  sync_with(file, File::sync_all)
+}
+
 fn folder(path: &Path) -> &Path {
   path
     .parent()
@@ -46,15 +52,26 @@ fn save_in_steps(path: &Path, contents: &[u8], mut after_step: impl FnMut()) -> 
   after_step();
   file.write_all(contents)?;
   after_step();
-  file.as_file().sync_all()?;
+  sync(file.as_file())?;
   after_step();
   // The library moves no file to a long path on Windows.
   std::fs::rename(file.into_temp_path(), path)?;
   after_step();
   // Without this, a power cut could bring the old file back.
   #[cfg(unix)]
-  let _ = File::open(folder).and_then(|folder| folder.sync_all());
+  let _ = File::open(folder).and_then(|folder| sync(&folder));
   Ok(())
+}
+
+/// Calls `full`, and a plain flush when the file system does not support that one.
+fn sync_with(file: &File, full: impl FnOnce(&File) -> Result<()>) -> Result<()> {
+  match full(file) {
+    #[cfg(unix)]
+    Err(error) if error.raw_os_error() == Some(rustix::io::Errno::NOTSUP.raw_os_error()) => {
+      Ok(rustix::fs::fsync(file)?)
+    }
+    result => result,
+  }
 }
 
 #[cfg(test)]
@@ -115,6 +132,29 @@ mod tests {
       let mut names: Vec<String> = names.map(|name| name.into_string().unwrap()).collect();
       names.sort();
       assert_eq!(names, [".file", ".other.Ab3dEf", "file"]);
+    }
+  }
+
+  mod sync {
+    use std::io::{Error, ErrorKind};
+
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn it_flushes_plainly_where_the_full_flush_is_not_supported() {
+      let file = tempfile::tempfile().unwrap();
+      let refused = |_: &File| Err(Error::from_raw_os_error(rustix::io::Errno::NOTSUP.raw_os_error()));
+      assert!(sync_with(&file, refused).is_ok());
+    }
+
+    #[test]
+    fn it_gives_any_other_error() {
+      let file = tempfile::tempfile().unwrap();
+      let error = sync_with(&file, |_| Err(Error::from(ErrorKind::PermissionDenied))).unwrap_err();
+      assert_eq!(error.kind(), ErrorKind::PermissionDenied);
     }
   }
 }

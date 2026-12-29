@@ -4567,6 +4567,7 @@ dependencies = [
  "keyring",
  "keyring-core",
  "log",
+ "mako-files",
  "mako-model",
  "pretty_assertions",
  "serde",
@@ -4585,6 +4586,7 @@ version = "26.12.2"
 dependencies = [
  "chrono",
  "getset",
+ "mako-files",
  "mako-model",
  "pretty_assertions",
  "ring",

@@ -11,7 +11,7 @@ version.workspace = true
 stand-in = []
 
 [target.'cfg(unix)'.dependencies]
-rustix = { features = ["process"], workspace = true }
+rustix = { features = ["fs", "process"], workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { features = [

@@ -105,7 +105,7 @@ impl Lock {
       file.as_file().set_permissions(old)?;
     }
     file.write_all(text.as_bytes())?;
-    file.as_file().sync_all()?;
+    mako_files::sync(file.as_file())?;
     file.persist(target).map_err(|error| error.error)?;
     Ok(())
   }
