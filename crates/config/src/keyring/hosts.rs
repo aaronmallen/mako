@@ -89,7 +89,14 @@ fn change(entries: &impl Entries, lock: Option<&Path>, edit: impl FnOnce(&mut Ke
   let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
   let _file = lock.and_then(|path| {
     let file = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))
-      .and_then(|()| File::options().append(true).create(true).open(path))
+      .and_then(|()| {
+        File::options()
+          .read(true)
+          .write(true)
+          .create(true)
+          .truncate(false)
+          .open(path)
+      })
       .and_then(|file| file.lock().map(|()| file));
     file
       .inspect_err(|error| log::warn!("cannot lock {}: {error}", path.display()))

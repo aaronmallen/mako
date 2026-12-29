@@ -62,9 +62,15 @@ fn lock(path: &Path) -> Option<File> {
     .ok()
 }
 
+/// Windows locks no file that is open only to append.
 fn open(path: &Path) -> std::io::Result<File> {
   std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
-  File::options().append(true).create(true).open(path)
+  File::options()
+    .read(true)
+    .write(true)
+    .create(true)
+    .truncate(false)
+    .open(path)
 }
 
 /// Gives what the keyring kept, since that is what the next start of Mako reads.
