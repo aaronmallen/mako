@@ -11,9 +11,9 @@ use std::{
 };
 
 #[cfg(unix)]
-pub use unix::{create_file, create_folder, owner, read, stop_others_writing};
+pub use unix::{create_file, create_folder, make_private, owner, read, stop_others_writing};
 #[cfg(windows)]
-pub use windows::{create_file, create_folder, owner, read, stop_others_writing};
+pub use windows::{create_file, create_folder, make_private, owner, read, stop_others_writing};
 
 /// What others than the user of this program may do. The administrators of the computer do not count, since they can do
 /// everything anyway.
@@ -154,6 +154,29 @@ mod tests {
       share(&new, "r");
       create_folder(&new).unwrap();
       assert!(read(&new).unwrap().is_read_by_others);
+    }
+  }
+
+  mod make_private {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_leaves_a_file_and_a_folder_to_this_user_alone() {
+      let folder = tempfile::tempdir().unwrap();
+      let path = folder.path().join("folder");
+      create_folder(&path).unwrap();
+      let file = path.join("file");
+      std::fs::write(&file, "text").unwrap();
+      for path in [&file, &path] {
+        share(path, "rw");
+        make_private(path).unwrap();
+        assert_eq!(read(path).unwrap(), PRIVATE);
+      }
+      // This user can still use both.
+      std::fs::write(path.join("other"), "text").unwrap();
+      assert_eq!(std::fs::read(&file).unwrap(), b"text");
     }
   }
 

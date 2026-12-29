@@ -9,6 +9,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 ### Changed
 
 - The watcher no longer asks an SSH host for its processes every two seconds, since no alert reads them.
+- Only you can open the folder and the database of the history. Mako also closes one from before that others could open,
+  and says so in its log.
 
 ### Fixed
 

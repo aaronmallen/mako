@@ -17,10 +17,10 @@ use windows_sys::Win32::{
       ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW,
       SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
     },
-    DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetTokenInformation, INHERIT_ONLY_ACE, INHERITED_ACE, IsWellKnownSid,
-    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY,
-    TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid, WinCreatorOwnerSid,
-    WinLocalSystemSid,
+    DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetSecurityDescriptorDacl, GetTokenInformation, INHERIT_ONLY_ACE,
+    INHERITED_ACE, IsWellKnownSid, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID,
+    SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid,
+    WinCreatorOwnerSid, WinLocalSystemSid,
   },
   Storage::FileSystem::{
     CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL, FILE_DELETE_CHILD,
@@ -193,6 +193,31 @@ pub fn create_folder(path: &Path) -> Result<()> {
   match ok(unsafe { CreateDirectoryW(name(path).as_ptr(), &attributes(&descriptor)) }) {
     Err(error) if error.kind() == ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
     result => result,
+  }
+}
+
+/// Gives this user, the system and its administrators all rights, and nobody else any.
+pub fn make_private(path: &Path) -> Result<()> {
+  let descriptor = private()?;
+  let (mut is_default, mut is_there, mut list) = (0, 0, null_mut());
+  // SAFETY: the path ends with a zero, each pointer is to a variable that lives longer than the call, and the list lives
+  // as long as `descriptor`.
+  unsafe {
+    ok(GetSecurityDescriptorDacl(
+      descriptor.0,
+      &mut is_there,
+      &mut list,
+      &mut is_default,
+    ))?;
+    check(SetNamedSecurityInfoW(
+      name(path).as_ptr(),
+      SE_FILE_OBJECT,
+      DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+      null_mut(),
+      null_mut(),
+      list,
+      null(),
+    ))
   }
 }
 

@@ -8,6 +8,7 @@ use std::{
 
 use super::Rights;
 
+const OTHERS: u32 = 0o077;
 const OTHERS_READ: u32 = 0o044;
 const OTHERS_WRITE: u32 = 0o022;
 
@@ -24,6 +25,12 @@ pub fn create_file(path: &Path) -> Result<File> {
 /// Makes a folder that only this user can open, unless it is there.
 pub fn create_folder(path: &Path) -> Result<()> {
   DirBuilder::new().mode(0o700).recursive(true).create(path)
+}
+
+/// Takes every right of others, and leaves those of this user as they are.
+pub fn make_private(path: &Path) -> Result<()> {
+  let mode = path.metadata()?.permissions().mode();
+  std::fs::set_permissions(path, Permissions::from_mode(mode & !OTHERS))
 }
 
 /// The name of the user who owns this, or the number after a `#` when the system has no name for it.

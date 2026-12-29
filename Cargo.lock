@@ -4697,6 +4697,8 @@ name = "mako-store"
 version = "26.12.3"
 dependencies = [
  "getset",
+ "log",
+ "mako-files",
  "mako-model",
  "pretty_assertions",
  "rusqlite",

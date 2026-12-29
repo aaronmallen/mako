@@ -1,10 +1,12 @@
 use std::{
-  path::Path,
+  io::ErrorKind,
+  path::{Path, PathBuf},
   sync::{Mutex, MutexGuard},
   time::Duration,
 };
 
 use getset::{CopyGetters, Getters, WithSetters};
+use mako_files::rights;
 use mako_model::{Baseline, Entry, Inventory, Look, Reading};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use serde::{Deserialize, Serialize};
@@ -113,7 +115,7 @@ impl Drop for Change<'_> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-  #[error("cannot create the history folder: {0}")]
+  #[error("cannot create the history: {0}")]
   Io(#[from] std::io::Error),
   #[error("the docs in the history database: {0}")]
   Json(#[from] serde_json::Error),
@@ -157,9 +159,22 @@ pub struct Store {
 }
 
 impl Store {
+  /// Opens the history, and makes it when there is none. Its folder is for Mako alone, so nobody else may open it.
   pub fn open(path: &Path) -> Result<Self, Error> {
-    if let Some(parent) = path.parent() {
-      std::fs::create_dir_all(parent)?;
+    if let Some(folder) = path.parent() {
+      rights::create_folder(folder)?;
+      close(folder);
+    }
+    if let Err(error) = rights::create_file(path)
+      && error.kind() != ErrorKind::AlreadyExists
+    {
+      return Err(error.into());
+    }
+    // SQLite gives the two files that it adds the rights of the database, so only old ones can be open.
+    for ending in ["", "-wal", "-shm"] {
+      let mut file = path.as_os_str().to_owned();
+      file.push(ending);
+      close(&PathBuf::from(file));
     }
     let mut connection = Connection::open(path)?;
     connection.busy_timeout(Duration::from_secs(5))?;
@@ -321,6 +336,25 @@ impl Store {
 
   fn lock(&self) -> MutexGuard<'_, Connection> {
     self.connection.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+  }
+}
+
+/// Takes the rights of others from a folder or a file of the history. It logs that they had some, or still have.
+fn close(path: &Path) {
+  let is_closed = |rights: rights::Rights| rights.is_own && !rights.is_read_by_others && !rights.is_written_by_others;
+  let rights = match rights::read(path) {
+    Err(error) if error.kind() == ErrorKind::NotFound => return,
+    Ok(rights) if is_closed(rights) => return,
+    rights => rights,
+  };
+  let is_own = rights.is_ok_and(|rights| rights.is_own);
+  if is_own && rights::make_private(path).is_ok() && rights::read(path).is_ok_and(is_closed) {
+    log::warn!("others could open {}, and now they cannot", path.display());
+  } else {
+    log::error!(
+      "others may be able to open {}, and Mako cannot change that",
+      path.display()
+    );
   }
 }
 
@@ -575,7 +609,14 @@ mod tests {
     }
 
     mod open {
+      use mako_files::rights::share;
+
       use super::*;
+
+      fn is_private(path: &Path) -> bool {
+        let rights = rights::read(path).unwrap();
+        rights.is_own && !rights.is_read_by_others && !rights.is_written_by_others
+      }
 
       #[test]
       fn it_adds_what_a_database_of_26_12_2_lacks() {
@@ -602,6 +643,34 @@ mod tests {
         change.keep_look("pi", &Looked::default().with_number(3), &[]).unwrap();
         change.commit().unwrap();
         assert_eq!(store.looked("pi").unwrap().number(), 3);
+      }
+
+      #[test]
+      fn it_keeps_others_out_of_a_new_history_and_of_an_open_one() {
+        let directory = tempfile::tempdir().unwrap();
+        share(directory.path(), "rw");
+        let folder = directory.path().join("mako");
+        let files = ["history.db", "history.db-shm", "history.db-wal"];
+        let is_closed = || {
+          let mut names: Vec<_> = (folder.read_dir().unwrap())
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+          names.sort();
+          assert_eq!(names, files);
+          for path in files.map(|name| folder.join(name)).iter().chain([&folder]) {
+            assert!(is_private(path), "{}", path.display());
+          }
+        };
+        let store = Store::open(&folder.join("history.db")).unwrap();
+        store.record("pi", &[cpu(1, 1.0)]).unwrap();
+        is_closed();
+        share(&folder, "rw");
+        for file in files {
+          share(&folder.join(file), "rw");
+        }
+        let again = Store::open(&folder.join("history.db")).unwrap();
+        is_closed();
+        assert_eq!(again.latest("pi").unwrap(), Some(1));
       }
 
       #[test]
