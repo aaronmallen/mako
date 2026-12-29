@@ -30,6 +30,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   only when it is. It said so of the agent when both had the same version.
 - When `mako-agent approve` finds no agent on your folder, it says that it looked only there, how to find the user and
   the folder of an agent that runs as a service, and what to run then.
+- When you rename a host whose agent still uses a token, Mako moves its token to the new name before it drops the
+  old one, and stops when the keyring gives an error. It could lose the token and say nothing.
 - On a Mac where you are not logged in on the screen, the install command stops before it changes anything. It put the
   new agent in place first, and left the old one running.
 - On Windows, an agent that restarted after an update can take the next one too. It said that the new version printed no

@@ -18,7 +18,7 @@ use tokio::{runtime::Runtime, sync::mpsc, task::JoinHandle};
 use zeroize::Zeroizing;
 
 use crate::{
-  Approval, Docs, HostState, LIVE_WINDOW_MS, SeenApproval, Status, Watcher,
+  Approval, Docs, HostState, LIVE_WINDOW_MS, Offering, SeenApproval, Status, Watcher,
   docs::Keeper,
   give_up::{Telling, left_behind},
   looks,
@@ -160,7 +160,7 @@ impl Monitor {
 
   pub(crate) fn add(&self, host: Host, token: &str, certificate: Option<&str>) -> Result<(), Error> {
     self.settings().with_host(host.clone())?;
-    let token = token.trim();
+    let token = if host.source().needs_token() { token.trim() } else { "" };
     check_token(&host, token)?;
     let name = host.name().clone();
     let settings = self.commit_with_token(
@@ -264,8 +264,12 @@ impl Monitor {
     computer: Computer,
   ) -> Result<Option<LeftKey>, Error> {
     let before = self.settings();
-    let note = self
-      .state(name)
+    let state = self.state(name);
+    // Such an agent is past 26.12.1 and never asks for a token, so its host can move without a keyring.
+    let offers_approval = state
+      .as_ref()
+      .is_some_and(|state| state.offering() == Offering::Offered);
+    let note = state
       .filter(|_| host.source() != SourceType::Agent)
       .and_then(|state| left_behind(&before, &state, LeftReason::OtherSource));
     // Reads the settings anew each time it runs, because the old watch may save who owns the key until it stops.
@@ -298,8 +302,8 @@ impl Monitor {
       return Ok(None);
     }
     self.stop_watch(name);
-    let kept = if token.is_empty() && old.source() == new.source() {
-      saved_token(&*self.keyring, &old)?
+    let kept = if token.is_empty() && old.source() == new.source() && !offers_approval {
+      read_token(&*self.keyring, &old)?
     } else {
       None
     };
@@ -316,14 +320,8 @@ impl Monitor {
       certificate.map_or(Ok(()), |certificate| store.trust(new.name(), certificate))
     })?;
     let has_new_entry = old.name() != new.name() || old.address() != new.address();
-    if has_new_entry || !new.source().needs_token() {
+    if has_new_entry || token.is_empty() {
       self.forget_token(&old);
-    }
-    if !new.source().needs_token()
-      && let Some(kept) = &kept
-      && let Err(error) = self.keyring.save(&new, kept)
-    {
-      log::warn!("{}: the old agent token is gone: {error}", new.name());
     }
     if !connects_alike || old.name() != new.name() {
       self.petitions.host_changed(name);
@@ -568,8 +566,8 @@ impl Monitor {
     Ok(after)
   }
 
-  /// Saves a change to the settings and the database, with the token of its host. If that fails, the keyring goes back
-  /// to what it held, because two sources at one name and address share an entry.
+  /// Saves a change to the settings and the database, with the token of its host if it has one. If that fails, the
+  /// keyring goes back to what it held, because two sources at one name and address share an entry.
   fn commit_with_token(
     &self,
     host: &Host,
@@ -577,7 +575,7 @@ impl Monitor {
     change: impl FnOnce(Settings) -> Result<Settings, mako_config::Error>,
     change_store: impl FnOnce(&Change) -> Result<(), mako_store::Error>,
   ) -> Result<Settings, Error> {
-    if !host.source().needs_token() {
+    if token.is_empty() {
       return self.commit_with_store(change, change_store);
     }
     let before = self.keyring.load(host)?;
@@ -942,19 +940,15 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
   mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Reads the token of a host. An agent does without one, so there a keyring that does not answer is no error. An agent
-/// that approved this Mako is past 26.12.1 and never asks for its token, so the keyring is not read for it.
+/// Reads the token of a host to connect with. An agent does without one, so there a keyring that does not answer is no
+/// error.
 pub(crate) fn saved_token(keyring: &dyn Keyring, host: &Host) -> Result<Option<Zeroizing<String>>, Error> {
-  let is_approved_agent = host.source() == SourceType::Agent && host.approval().is_some();
-  if !host.source().uses_keyring() || is_approved_agent {
-    return Ok(None);
-  }
-  match keyring.load(host) {
+  match read_token(keyring, host) {
     Err(error) if !host.source().needs_token() => {
       log::warn!("{}: no old agent token: {error}", host.name());
       Ok(None)
     }
-    token => Ok(token?),
+    token => token,
   }
 }
 
@@ -965,6 +959,16 @@ fn check_token(host: &Host, token: &str) -> Result<(), Error> {
     ));
   }
   Ok(())
+}
+
+/// Reads the token of a host from the keyring. An agent that approved this Mako is past 26.12.1 and never asks for its
+/// token, so the keyring is not read for it.
+fn read_token(keyring: &dyn Keyring, host: &Host) -> Result<Option<Zeroizing<String>>, Error> {
+  let is_approved_agent = host.source() == SourceType::Agent && host.approval().is_some();
+  if !host.source().uses_keyring() || is_approved_agent {
+    return Ok(None);
+  }
+  Ok(keyring.load(host)?)
 }
 
 fn record(store: &Store, host: &str, readings: &[Reading]) -> Result<(), mako_store::Error> {
@@ -1273,7 +1277,7 @@ pub mod tests {
       use pretty_assertions::assert_eq;
 
       use super::{key_owner::wait, *};
-      use crate::{LostApproval as Lost, Offering};
+      use crate::LostApproval as Lost;
 
       const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -2009,6 +2013,48 @@ pub mod tests {
         let shown = monitor.hosts()[0].host().clone();
         assert_eq!((shown.description().as_str(), shown.color()), ("Mine", Gem::Teal));
         assert_eq!(monitor.settings().hosts(), [shown]);
+      }
+
+      #[test]
+      fn it_keeps_the_token_of_an_old_agent_when_the_keyring_or_the_settings_fail() {
+        let folder = tempfile::tempdir().unwrap();
+        let keyring: Arc<StandIn> = Arc::default();
+        let monitor = open_with(&folder, &keyring);
+        let host = |name| Host::new(name, "127.0.0.1:1", SourceType::Agent).unwrap();
+        monitor.add_host(host("box"), "").unwrap();
+        keyring.save(&host("box"), "mako1-old").unwrap();
+        let is_whole = || {
+          assert_eq!(keyring.token(&host("box")).as_deref(), Some("mako1-old"));
+          assert_eq!(keyring.token(&host("crate")), None);
+          assert_eq!(monitor.settings().hosts()[0].name(), "box");
+          assert!(monitor.watches()[0].task.is_some());
+        };
+        keyring.is_locked.store(true, Ordering::SeqCst);
+        assert!(monitor.edit_host("box", host("crate"), "").is_err());
+        keyring.is_locked.store(false, Ordering::SeqCst);
+        is_whole();
+        *lock(&keyring.saves_left) = Some(0);
+        assert!(monitor.edit_host("box", host("crate"), "").is_err());
+        *lock(&keyring.saves_left) = None;
+        is_whole();
+        block_settings(&folder);
+        assert!(monitor.edit_host("box", host("crate"), "").is_err());
+        is_whole();
+      }
+
+      #[test]
+      fn it_moves_an_agent_that_offers_approval_without_a_keyring() {
+        let (folder, runtime) = (tempfile::tempdir().unwrap(), Runtime::new().unwrap());
+        let keyring: Arc<StandIn> = Arc::default();
+        keyring.is_locked.store(true, Ordering::SeqCst);
+        let agent = runtime.block_on(mako_sources::agent_stand_in::StandIn::start("26.12.3", None));
+        agent.script().offer = Some(mako_model::Offer::Offered);
+        let host = |name| Host::new(name, &agent.address, SourceType::Agent).unwrap();
+        let monitor = open_with(&folder, &keyring);
+        monitor.add_host(host("box"), "").unwrap();
+        super::key_owner::wait("no offer", || monitor.hosts()[0].offering() == Offering::Offered);
+        monitor.edit_host("box", host("crate"), "").unwrap();
+        assert_eq!(monitor.hosts()[0].host().name(), "crate");
       }
 
       #[test]
