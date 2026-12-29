@@ -773,8 +773,9 @@ mod tests {
       #[tokio::test]
       async fn it_leaves_all_to_the_next_one_so_that_nothing_goes_out_twice() {
         let site = Site::http();
-        // The answer takes a while, so the first watcher stops while the message is on its way.
-        site.answer([Reply::Drip(Duration::from_millis(20))]);
+        // The answer takes a while, so the first watcher stops while the message is on its way. It still ends well within
+        // `PARTING` on a busy computer, or the message would rightly go out again.
+        site.answer([Reply::Drip(Duration::from_millis(10))]);
         let folder = tempfile::tempdir().unwrap();
         // One alert is open and known at the service, and another one waits.
         let at = |seconds| Now {

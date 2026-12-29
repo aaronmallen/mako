@@ -1,0 +1,5 @@
+# The leak test runs the whole watcher with many servers for over a minute. Beside it, the tests that time an answer
+# from a server can run late.
+[[profile.default.overrides]]
+filter = "test(=daemon::leaks::it_lets_no_secret_and_no_address_out)"
+threads-required = "num-cpus"
