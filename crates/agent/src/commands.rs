@@ -11,7 +11,7 @@ use std::{
 use chrono::{DateTime, Local};
 use mako_files::rights;
 use mako_model::{ApprovalId, Code, clean};
-use mako_updater::Updater;
+use mako_updater::{Updater, is_older};
 
 use crate::{
   approvals::{self, Approvals, TakenBack},
@@ -309,17 +309,6 @@ fn foreign(folder: &Path, path: &Path, command: &str) -> String {
   }
 }
 
-/// Whether the version of the agent is behind the one of this command.
-fn is_older(version: &str) -> bool {
-  let parts = |version: &str| -> Vec<u64> {
-    version
-      .split('.')
-      .map(|part| part.parse().unwrap_or_default())
-      .collect()
-  };
-  parts(version) <= parts(Updater::VERSION)
-}
-
 fn no_code(typed: &str) -> Reply {
   Reply::error(&format!(
     "\"{}\" is not a code. A code looks like 7KQM-2XRD: eight letters and digits, without I, L, O and U.",
@@ -555,13 +544,15 @@ fn trouble(folder: &Path, trouble: Trouble, command: &str) -> Reply {
       whole("sudo -u <user>")
     ),
     Trouble::OtherVersion(version) => format!(
-      "the agent that runs is {} and this command is {}, and they do not understand each other. {}",
+      "the agent that runs is {} and this command is {}, and they do not understand each other.{}",
       clean(&version, 40),
       Updater::VERSION,
-      if is_older(&version) {
-        "The agent is the older one. Restart it, so that it runs the new program."
+      if is_older(&version, Updater::VERSION) {
+        " The agent is the older one. Restart it, so that it runs the new program."
+      } else if is_older(Updater::VERSION, &version) {
+        " This command is the older one. Run the program that the agent runs."
       } else {
-        "This command is the older one. Run the program that the agent runs."
+        ""
       }
     ),
     Trouble::Refused(Refusal::Foreign(path)) => foreign(folder, &path, command),
@@ -707,6 +698,13 @@ mod tests {
       };
       assert!(say("26.12.2").contains("The agent is the older one."));
       assert!(say("99.1.0").contains("This command is the older one."));
+      assert!(say(&format!("{}-rc.1", Updater::VERSION)).contains("The agent is the older one."));
+      for version in [Updater::VERSION, "", "new"] {
+        assert!(
+          say(version).ends_with("they do not understand each other."),
+          "{version}"
+        );
+      }
     }
   }
 

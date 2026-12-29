@@ -26,6 +26,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   connects again.
 - Mako reaches an agent or a TrueNAS host over IPv4 when its name also has IPv6 addresses that do not answer. It waited
   for those until its time was up. The same holds when it asks for approval.
+- When a command of `mako-agent` and the running agent do not understand each other, the command calls one of them older
+  only when it is. It said so of the agent when both had the same version.
 
 ## [26.12.3] - 2026-12-28
 
