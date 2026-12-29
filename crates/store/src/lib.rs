@@ -506,9 +506,11 @@ mod tests {
         // What Mako does first when it opens it, until the power goes.
         old.execute_batch("PRAGMA journal_mode = WAL; BEGIN IMMEDIATE").unwrap();
         old.execute_batch(include_str!("docs.sql")).unwrap();
-        for ending in ["", "-wal", "-shm"] {
+        // SQLite builds the shared memory again from the log. Windows copies no file that another handle locked, but
+        // reads the parts that hold no lock.
+        for ending in ["", "-wal"] {
           let name = |stem: &str| directory.path().join(format!("{stem}.db{ending}"));
-          std::fs::copy(name("history"), name("after")).unwrap();
+          std::fs::write(name("after"), std::fs::read(name("history")).unwrap()).unwrap();
         }
         let store = Store::open(&directory.path().join("after.db")).unwrap();
         assert_eq!(store.latest("pi").unwrap(), Some(7));
