@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Fixed
 
+- When you remove the last rule of a host and add one later, the alerts wait for a new reading. They started at once
+  from what the host said before, such as a login that you mended since.
 - The form of a Sentry destination warns about `http://` for an address that only ends in `sentry.io`, such as one at
   `notsentry.io`. Mako sends the key there in the open.
 - When another Mako changed a webhook while you change its secret header, Mako says that it cannot compare the two. It

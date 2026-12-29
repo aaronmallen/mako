@@ -20,6 +20,7 @@ use watched::Watched;
 /// reads no file and never asks for the time itself.
 #[derive(Clone, Default)]
 pub struct Alerts {
+  /// The hosts that a rule covers.
   hosts: HashMap<ItemId, Watched>,
   /// When it last heard the time.
   last: Option<Now>,
@@ -85,7 +86,7 @@ impl Alerts {
       .filter_map(|part| part.open.as_ref())
   }
 
-  /// Takes in what the source of a host says. One that is not in the setup counts for nothing.
+  /// Takes in what the source of a host says. One that no rule covers counts for nothing.
   pub fn report(&mut self, now: Now, host: ItemId, report: Report) -> Vec<Change> {
     self.keep_time(now);
     let Some(watched) = self.hosts.get_mut(&host) else {
@@ -110,10 +111,12 @@ impl Alerts {
     self.keep_time(now);
     let mut changes = Vec::new();
     let old = std::mem::replace(&mut self.setup, setup);
+    let mut known = std::mem::take(&mut self.hosts);
     let mut hosts = HashMap::new();
-    for host in &self.setup.hosts {
+    // Nobody reads the others, so what one of them said last can be wrong by the time that a rule covers it again.
+    for host in self.setup.hosts.iter().filter(|host| self.is_covered(host.id())) {
       let before = find(&old.hosts, host.id());
-      let watched = self.hosts.remove(&host.id()).filter(|_| {
+      let watched = known.remove(&host.id()).filter(|_| {
         // What a host said at another address, or with another source, says nothing about this one.
         before.is_some_and(|before| {
           before.address() == host.value().address() && is_same_kind(before.source(), host.value().source())
@@ -817,6 +820,28 @@ mod tests {
       );
       assert_eq!(lab.alerts.health(lab.now).count(), 1);
       assert_eq!(lab.alerts.covered(), lab.setup.hosts);
+    }
+
+    #[test]
+    fn it_starts_anew_when_a_rule_covers_the_host_again() {
+      for report in [Report::Lost(Cause::SshLoginRefused), Report::Reading(Box::default())] {
+        let mut lab = Lab::new();
+        lab.add_rule(8, Condition::AppTrouble);
+        assert_eq!(lab.report(report.clone()), NONE);
+        assert_ne!(health(&lab).contact, Contact::Waiting);
+        lab.setup.rules.clear();
+        assert_eq!(lab.apply(), NONE);
+        // A last word that was still on its way.
+        assert_eq!(lab.report(report), NONE);
+        lab.add_rule(
+          9,
+          Condition::HostDown {
+            minutes: 60,
+          },
+        );
+        assert_eq!(health(&lab), HostHealth::default());
+        assert_eq!(lab.pass(60), NONE);
+      }
     }
 
     #[test]
