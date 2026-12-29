@@ -28,6 +28,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   for those until its time was up. The same holds when it asks for approval.
 - When a command of `mako-agent` and the running agent do not understand each other, the command calls one of them older
   only when it is. It said so of the agent when both had the same version.
+- When `mako-agent approve` finds no agent on your folder, it says that it looked only there, how to find the user and
+  the folder of an agent that runs as a service, and what to run then.
 
 ## [26.12.3] - 2026-12-28
 

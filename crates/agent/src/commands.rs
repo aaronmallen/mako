@@ -309,6 +309,37 @@ fn foreign(folder: &Path, path: &Path, command: &str) -> String {
   }
 }
 
+/// Says how to find the agent, which may run as another user on a folder of its own. The command looked in one folder.
+fn no_agent(folder: &Path, command: &str) -> String {
+  let find = if cfg!(windows) {
+    format!(
+      "If it runs as another user or on another folder, Task Manager shows both under Details, in the columns \"User \
+       name\" and \"Command line\". Then run this as that user: {}",
+      whole(&format!("mako-agent.exe --state <folder> {command}"))
+    )
+  } else {
+    // Linux cuts a long name short unless the column is wide.
+    let user = if cfg!(target_os = "linux") { "user:32" } else { "user" };
+    let usual = if cfg!(target_os = "macos") {
+      "Library/Application Support/mako-agent"
+    } else {
+      ".local/state/mako-agent"
+    };
+    format!(
+      "It may run as another user or on another folder. To see its user, its program and the folder after --state:\n  \
+       ps -eo {user},args | grep mako-agent\nThen run:\n  sudo -u <user> -- <program> --state <folder> \
+       {command}\nWith no --state there, look for MAKO_AGENT_STATE in its service. Without that too, the folder is \
+       most likely {} in the home of that user.",
+      whole(usual)
+    )
+  };
+  format!(
+    "no agent that knows approval holds {}. This command looked only there.\n{find}\nIf the agent was just updated, \
+     restart it.\nIf no agent runs on this host, start one.",
+    folder.display()
+  )
+}
+
 fn no_code(typed: &str) -> Reply {
   Reply::error(&format!(
     "\"{}\" is not a code. A code looks like 7KQM-2XRD: eight letters and digits, without I, L, O and U.",
@@ -528,11 +559,7 @@ fn table(mut list: Vec<Listed>, is_running: bool) -> String {
 fn trouble(folder: &Path, trouble: Trouble, command: &str) -> Reply {
   let shown = folder.display();
   let text = match trouble {
-    Trouble::NoAgent => format!(
-      "no agent that knows approval holds {shown}.\nIf the agent uses another folder, pass it: {}.\nIf the agent was \
-       just updated, restart it.\nIf no agent runs on this host, start one.",
-      whole("--state <folder>")
-    ),
+    Trouble::NoAgent => no_agent(folder, command),
     Trouble::NoAnswer if command.starts_with("revoke") => format!(
       "an agent holds {shown} but does not answer. Nothing changed. Stop or restart the agent, then run this again."
     ),

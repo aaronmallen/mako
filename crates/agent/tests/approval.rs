@@ -454,6 +454,35 @@ mod approve {
     assert!(!state.exists());
   }
 
+  /// The agent of a service has its own user and folder, and the caller names neither.
+  #[cfg(unix)]
+  #[test]
+  fn it_says_how_to_find_an_agent_on_another_folder() {
+    let (folder, state) = state();
+    let _agent = started(&state);
+    let output = Command::new(AGENT)
+      .arg("approve")
+      .env_remove("MAKO_AGENT_STATE")
+      .env("XDG_STATE_HOME", folder.path())
+      .stdin(Stdio::null())
+      .output()
+      .unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let looked = folder.path().join("mako-agent");
+    assert!(
+      error
+        .replace('\n', " ")
+        .contains(&format!("{}. This command looked only there.", looked.display()))
+    );
+    assert!(error.contains(",args | grep mako-agent\n"), "{error}");
+    assert!(
+      error.contains("\n  sudo -u <user> -- <program> --state <folder> approve\n"),
+      "{error}"
+    );
+    assert!(!looked.exists());
+  }
+
   /// The questions that the command asks at a terminal. Windows has another kind of terminal, which no test opens.
   #[cfg(unix)]
   mod terminal {

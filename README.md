@@ -200,7 +200,7 @@ the command that works on that host. On Windows, open a terminal in the folder w
 Run these commands as the user that the agent runs as. If the agent has a folder of its own, pass that too:
 
 ```sh
-mako-agent approve --state /srv/mako-agent
+sudo -u <user> -- mako-agent --state /srv/mako-agent approve
 ```
 
 ### Take it back
