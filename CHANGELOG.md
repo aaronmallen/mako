@@ -32,6 +32,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   the folder of an agent that runs as a service, and what to run then.
 - On a Mac where you are not logged in on the screen, the install command stops before it changes anything. It put the
   new agent in place first, and left the old one running.
+- On Windows, an agent that restarted after an update can take the next one too. It said that the new version printed no
+  version, and stayed old until you restarted it.
 
 ## [26.12.3] - 2026-12-28
 

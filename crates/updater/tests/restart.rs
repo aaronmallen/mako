@@ -24,12 +24,12 @@ const NAME: &str = "it_updates_twice_in_a_row_and_leaves_nothing_behind";
 const VERSIONS: [&str; 3] = ["99.9.1", "99.9.2", "99.9.3"];
 
 fn agent(program: &Path, version: &str) -> ExitCode {
+  mako_updater::follow(program);
   let arguments: Vec<String> = std::env::args().skip(1).collect();
   if arguments == ["--version"] {
     println!("mako-agent {version}");
     return ExitCode::SUCCESS;
   }
-  mako_updater::follow(program);
   let variable = |name| std::env::var(name).unwrap();
   let lock = fs::File::open(variable(LOCK)).unwrap();
   until(|| lock.try_lock().is_ok());

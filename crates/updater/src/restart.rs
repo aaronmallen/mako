@@ -21,7 +21,6 @@ mod windows {
   /// Keeps Ctrl+C from a child. It ends when the first version does, after it removed the old files.
   const NEW_PROCESS_GROUP: u32 = 0x200;
 
-  const ROLE: &str = "MAKO_AGENT_ROLE";
   const ROLE_CHILD: &str = "child";
   const ROLE_TIDY: &str = "tidy";
 
@@ -91,6 +90,9 @@ use std::{
 
 #[cfg(windows)]
 pub use windows::{follow, start};
+
+/// Tells a program what it is to the first version, on Windows. One that only has to say its version gets none.
+pub const ROLE: &str = "MAKO_AGENT_ROLE";
 
 /// A program calls this first, with its own path. It does nothing here, since only Windows runs a new version as the
 /// child of the old one.

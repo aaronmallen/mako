@@ -10,7 +10,7 @@ use std::{
 
 use tempfile::TempPath;
 
-use crate::Error;
+use crate::{Error, restart::ROLE};
 
 /// How long another update may hold the folder. It holds it only to run and move a file.
 const LOCK_PATIENCE: Duration = Duration::from_secs(60);
@@ -41,6 +41,8 @@ pub fn printed_version(program: &Path) -> Result<String, String> {
     let mut command = Command::new(program);
     command
       .arg("--version")
+      // In a child of the first version, the program would take the empty input for the end of that version.
+      .env_remove(ROLE)
       .stdin(Stdio::null())
       .stdout(out.try_clone()?)
       .stderr(err.try_clone()?);
