@@ -11,7 +11,7 @@ use gpui_kit::{
   px,
 };
 use mako_model::{
-  CheckError, Delivery, Destination, Edit, Field, Header, Item, ItemEdit, ItemId, Problem, Region, Service,
+  CheckError, Delivery, Destination, Dsn, Edit, Field, Header, Item, ItemEdit, ItemId, Problem, Region, Service,
   ServiceKind, ShownDestination, ShownItem, ShownService, Watching,
 };
 use mako_monitor::{NameProblem, check_names};
@@ -53,6 +53,8 @@ struct Draft {
   header_name: Entity<InputState>,
   header_value: Entity<SecretField>,
   id: Option<ItemId>,
+  /// Whether the typed address belongs to Sentry's own service, which always goes over https.
+  is_hosted: bool,
   is_locked: bool,
   kind: ServiceKind,
   name: Entity<InputState>,
@@ -434,8 +436,8 @@ impl Fields for DestinationFields {
         old_place(kind)
       )
     });
-    let typed = draft.secret.read(cx).secret();
-    let typed = typed.as_ref().map_or("", |typed| typed.expose()).trim().to_owned();
+    let secret = draft.secret.read(cx).secret();
+    let typed = secret.as_ref().map_or("", |secret| secret.expose().trim());
     let header = match (draft.saved_header(), draft.header_mode) {
       (Some(name), HeaderMode::Keep) => name.to_owned(),
       (Some(_), HeaderMode::Remove) => String::new(),
@@ -444,14 +446,7 @@ impl Fields for DestinationFields {
     let is_plain = typed
       .get(..7)
       .is_some_and(|start| start.eq_ignore_ascii_case("http://"));
-    // Sentry's own service always goes over https.
-    let is_own_sentry = typed.split_once('@').is_some_and(|(_, rest)| {
-      rest
-        .split(['/', ':'])
-        .next()
-        .is_some_and(|host| host.ends_with("sentry.io"))
-    });
-    let is_plain = is_plain && !(kind == ServiceKind::Sentry && is_own_sentry);
+    let is_plain = is_plain && !(kind == ServiceKind::Sentry && draft.is_hosted);
     let plain = matches!(kind, ServiceKind::Sentry | ServiceKind::Webhook) && is_plain;
     let plain = plain.then(|| {
       let header = match kind {
@@ -839,6 +834,7 @@ impl Mako {
       header_name: header_name.clone(),
       header_value: header_value.clone(),
       id,
+      is_hosted: false,
       is_locked: false,
       kind,
       name: name.clone(),
@@ -869,11 +865,18 @@ impl Mako {
     for (field, is_value) in [(&secret, false), (&header_value, true)] {
       let draft = draft.clone();
       cx.subscribe(field, move |_, _, _: &InputEvent, cx| {
-        draft.update(cx, |draft, _| {
+        draft.update(cx, |draft, cx| {
           if is_value {
             draft.errors.header_value = None;
           } else {
             draft.errors.secret = None;
+            // Not on each draw, since the parser makes copies that nothing wipes.
+            draft.is_hosted = draft.kind == ServiceKind::Sentry
+              && draft
+                .secret
+                .read(cx)
+                .secret()
+                .is_some_and(|secret| Dsn::parse(secret.expose()).is_ok_and(|dsn| dsn.is_hosted()));
           }
         });
         cx.notify();

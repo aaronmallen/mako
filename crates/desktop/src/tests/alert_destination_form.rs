@@ -383,6 +383,8 @@ fn it_adds_sentry_and_says_that_mako_cannot_close_its_issues() {
   }
   lab.fill_secret("http://00000000000000000000000000000000@o0.ingest.sentry.io/7");
   assert!(!lab.stage.shows("destination-form-plain"));
+  lab.fill_secret("http://key@notsentry.io/7");
+  assert!(lab.stage.shows("destination-form-plain"));
   lab.fill_secret(&format!("http://{MARK}@192.168.1.5:9000/7"));
   let plain = lab.stage.label("destination-form-plain").unwrap();
   assert!(plain.contains("the key included"), "{plain}");

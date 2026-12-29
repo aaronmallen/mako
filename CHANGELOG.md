@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ## [Unreleased]
 
+### Fixed
+
+- The form of a Sentry destination warns about `http://` for an address that only ends in `sentry.io`, such as one at
+  `notsentry.io`. Mako sends the key there in the open.
+
 ## [26.12.3] - 2026-12-28
 
 ### Added
