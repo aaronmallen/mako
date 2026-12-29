@@ -68,6 +68,9 @@ Each Mako remembers the ID of the docs of each of its hosts, in its own database
 
 When `facts.md` is gone from the folder that Mako knows, Mako writes it again with the same ID.
 
+When you pick another docs folder, only the ID counts there. Mako asks before it uses a folder that has the name of a
+host but no ID that it can read.
+
 ## Dates, times and sizes
 
 Every date is written as `2026-12-27` and every time as `22:00`, always in UTC. Memory and disks are in GiB and TiB.

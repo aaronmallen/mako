@@ -51,6 +51,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   a later try works. It wrote a new history over them, and up to seven days were gone.
 - Docs lists no containers of a Docker or Podman that runs on another computer. It showed them as those of the host
   when Podman, or Docker on Windows, was set to use another computer.
+- When you pick another docs folder, Mako asks before it uses a folder there with the name of a host and no ID of its
+  docs. It took that folder for the one of the host and wrote in it.
 
 ## [26.12.3] - 2026-12-28
 

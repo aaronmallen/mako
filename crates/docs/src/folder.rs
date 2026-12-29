@@ -130,16 +130,18 @@ impl Folder {
   /// Finds the docs of a host, and first does what waits for them: a new name, or an end. `others` holds the folders of
   /// the other hosts of this Mako. Without docs, `makes` tells whether to make a folder.
   pub fn find(&self, record: &mut Record, host: &str, others: &BTreeSet<String>, makes: bool) -> Result<Spot, Problem> {
+    // In another root, a folder of the same name can be of another host.
+    let is_same_root = record.root == self.root;
     while let Some(retired) = record.retired.last() {
-      self.retire(retired)?;
+      self.retire(retired, is_same_root)?;
       record.retired.pop();
     }
-    if record.root != self.root {
+    if !is_same_root {
       record.root.clone_from(&self.root);
       let found = record
         .folder
         .as_ref()
-        .and_then(|folder| self.locate(folder, &record.id));
+        .and_then(|folder| self.locate(folder, &record.id, false));
       if found.is_none() {
         record.answer = None;
         record.folder = None;
@@ -147,7 +149,7 @@ impl Folder {
       }
     }
     if let Some(folder) = &record.folder {
-      if let Some(found) = self.locate(folder, &record.id) {
+      if let Some(found) = self.locate(folder, &record.id, is_same_root) {
         record.folder = Some(found);
         self.follow_name(record, host)?;
         return Ok(Spot::Ready(self.path(record)));
@@ -388,12 +390,13 @@ impl Folder {
     facts::id(&text)
   }
 
-  /// Finds the docs with this ID: in the folder where they were, or in the one that somebody renamed it to.
-  fn locate(&self, folder: &str, id: &str) -> Option<String> {
+  /// Finds the docs with this ID: in the folder where they were, or in the one that somebody renamed it to. `by_name`
+  /// tells whether the folder where they were also counts when it has no ID.
+  fn locate(&self, folder: &str, id: &str, by_name: bool) -> Option<String> {
     let known = self.existing(folder);
     if known
       .as_ref()
-      .is_some_and(|known| self.id(known).is_none_or(|other| other == id))
+      .is_some_and(|known| self.id(known).map_or(by_name, |other| other == id))
     {
       return known;
     }
@@ -404,8 +407,8 @@ impl Folder {
   }
 
   /// Names a folder after the day on which its host turned into another computer.
-  fn retire(&self, retired: &Retired) -> Result<(), Problem> {
-    let Some(folder) = self.locate(&retired.folder, &retired.id) else {
+  fn retire(&self, retired: &Retired, by_name: bool) -> Result<(), Problem> {
+    let Some(folder) = self.locate(&retired.folder, &retired.id, by_name) else {
       return Ok(());
     };
     let day = DateTime::from_timestamp_millis(retired.at).unwrap_or_default();
@@ -605,6 +608,29 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[test]
+      fn it_asks_before_it_uses_a_folder_of_the_same_name_elsewhere() {
+        let shared = tempfile::tempdir().unwrap();
+        let (old, new) = (shared.path().join("old"), shared.path().join("new"));
+        fs::create_dir(&old).unwrap();
+        fs::create_dir_all(new.join("pi")).unwrap();
+        fs::write(new.join("pi/log.md"), log::empty("pi")).unwrap();
+        fs::write(new.join("pi/notes.md"), "Theirs").unwrap();
+        for is_retired in [false, true] {
+          let mut mako = Mako::new(&old);
+          assert!(matches!(mako.sync("pi", "6.1", 1, true), Ok(Spot::Ready(_))));
+          if is_retired {
+            mako.record("pi").start_anew(1_798_362_000_000);
+          }
+          mako.folder = &new;
+          assert_eq!(mako.sync("pi", "6.1", 1, false), Ok(Spot::Question("pi".into())));
+          assert_eq!(mako.sync("pi", "6.1", 1, false), Ok(Spot::Question("pi".into())));
+          assert_eq!(names(&new), ["pi"]);
+          assert_eq!(names(&new.join("pi")), ["log.md", "notes.md"]);
+          fs::remove_dir_all(old.join("pi")).unwrap();
+        }
+      }
 
       #[test]
       fn it_asks_before_it_uses_docs_that_it_did_not_write() {
