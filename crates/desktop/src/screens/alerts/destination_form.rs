@@ -360,17 +360,11 @@ impl Fields for DestinationFields {
     self.0.update(cx, |draft, _| draft.follow(watching))
   }
 
-  fn forget_secret(&mut self, cx: &mut App) -> bool {
+  fn forget_secret(&mut self, cx: &mut App) {
     let draft = self.0.read(cx);
-    let fields = [draft.secret.clone(), draft.header_value.clone()];
-    let was_typed = fields.map(|field| {
-      field.update(cx, |field, cx| {
-        let was_typed = field.state() == SecretState::Typed;
-        field.clear(cx);
-        was_typed
-      })
-    });
-    was_typed.contains(&true)
+    for field in [draft.secret.clone(), draft.header_value.clone()] {
+      field.update(cx, SecretField::clear);
+    }
   }
 
   fn has_changed(&self, cx: &App) -> bool {

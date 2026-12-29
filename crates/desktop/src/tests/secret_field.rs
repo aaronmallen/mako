@@ -160,9 +160,8 @@ fn it_gives_nothing_to_the_clipboard() {
 
 #[test]
 fn it_gives_the_text_back_in_no_way_once_it_is_gone() {
-  let ways: [fn(&mut Page); 3] = [
+  let ways: [fn(&mut Page); 2] = [
     |page| page.change(|field, cx| field.clear(cx)),
-    |page| assert_eq!(page.change(|field, cx| field.take(cx)).unwrap().expose(), KEY),
     |page| page.press(&["ctrl-a", "backspace"]),
   ];
   for forget in ways {

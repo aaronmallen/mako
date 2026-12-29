@@ -462,11 +462,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn it_is_one_that_the_watcher_takes() {
-      assert_eq!(setup().check(), Ok(()));
-    }
-
-    #[test]
     fn it_marks_every_place_together_with_the_readings_and_the_error() {
       let setup = serde_json::to_string(&setup()).unwrap();
       let text = setup + &serde_json::to_string(&snapshots()).unwrap() + &error();

@@ -71,12 +71,8 @@ impl Fields for Sample {
     })
   }
 
-  fn forget_secret(&mut self, cx: &mut Window_) -> bool {
-    self.secret.update(cx, |secret, cx| {
-      let was_typed = secret.state() == SecretState::Typed;
-      secret.clear(cx);
-      was_typed
-    })
+  fn forget_secret(&mut self, cx: &mut Window_) {
+    self.secret.update(cx, SecretField::clear);
   }
 
   fn has_changed(&self, cx: &Window_) -> bool {

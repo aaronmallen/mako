@@ -37,8 +37,8 @@ pub trait Fields {
     None
   }
 
-  /// Overwrites a secret that was typed, if there is one, and returns whether there was.
-  fn forget_secret(&mut self, cx: &mut App) -> bool;
+  /// Overwrites a secret that was typed, if there is one.
+  fn forget_secret(&mut self, cx: &mut App);
 
   /// Takes out something that the item names and that is gone from the watcher.
   fn forget_gone(&mut self, _: ListKind, _: ItemId, _: &mut App) {}
@@ -97,9 +97,7 @@ impl Fields for Removal {
     base.map(|(id, version)| (self.edit)(id, version, rules))
   }
 
-  fn forget_secret(&mut self, _: &mut App) -> bool {
-    false
-  }
+  fn forget_secret(&mut self, _: &mut App) {}
 
   fn has_changed(&self, _: &App) -> bool {
     false

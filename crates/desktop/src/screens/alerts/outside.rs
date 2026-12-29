@@ -76,12 +76,8 @@ impl Fields for Address {
     }))
   }
 
-  fn forget_secret(&mut self, cx: &mut App) -> bool {
-    self.field.update(cx, |field, cx| {
-      let was_typed = field.state() == SecretState::Typed;
-      field.clear(cx);
-      was_typed
-    })
+  fn forget_secret(&mut self, cx: &mut App) {
+    self.field.update(cx, SecretField::clear);
   }
 
   fn has_changed(&self, cx: &App) -> bool {

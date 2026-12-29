@@ -828,9 +828,7 @@ impl Fields for RuleFields {
     });
   }
 
-  fn forget_secret(&mut self, _: &mut App) -> bool {
-    false
-  }
+  fn forget_secret(&mut self, _: &mut App) {}
 
   fn came_back(&mut self, back: Back, cx: &mut App) {
     self.0.update(cx, |draft, _| {

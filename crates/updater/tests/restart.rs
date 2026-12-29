@@ -60,8 +60,9 @@ fn files(folder: &Path) -> Vec<PathBuf> {
 fn it_updates_twice_in_a_row_and_leaves_nothing_behind() {
   let own = fs::read(std::env::current_exe().unwrap()).unwrap();
   let make = |version: &str| [&own[..], MARK.concat().as_bytes(), version.as_bytes()].concat();
-  // What stops: the program that the user started, or the newest one.
-  for stops_first in [true, false] {
+  // What stops: the program that the user started, or the newest one. Only on Windows are these two processes.
+  let cases: &[bool] = if cfg!(windows) { &[true, false] } else { &[true] };
+  for stops_first in cases {
     let folder = tempfile::tempdir().unwrap();
     let (lock, log) = (
       tempfile::NamedTempFile::new().unwrap(),
@@ -99,11 +100,11 @@ fn it_updates_twice_in_a_row_and_leaves_nothing_behind() {
     let newest = started(3);
     assert!(first.try_wait().unwrap().is_none());
     assert_eq!(version(&program).as_deref(), Some(VERSIONS[2]));
-    if cfg!(windows) && !stops_first {
+    if *stops_first {
+      first.kill().unwrap();
+    } else {
       let stopped = Command::new("taskkill").args(["/F", "/PID", &newest]).status();
       assert!(stopped.unwrap().success());
-    } else {
-      first.kill().unwrap();
     }
     first.wait().unwrap();
     until(|| files(folder.path()) == [program.clone()]);
