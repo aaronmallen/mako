@@ -1,3 +1,6 @@
+#[cfg(any(target_os = "macos", test))]
+mod hosts;
+
 use std::{
   path::PathBuf,
   sync::{Mutex, PoisonError},
@@ -89,10 +92,35 @@ impl<K: Keyring> Keyring for Remembering<K> {
   }
 }
 
+/// The entries of the keyring of macOS, by name.
+#[cfg(target_os = "macos")]
+struct SystemEntries;
+
+#[cfg(target_os = "macos")]
+impl hosts::Entries for SystemEntries {
+  fn get(&self, name: &str) -> ::keyring::Result<String> {
+    ::keyring::Entry::new(SERVICE, name)?.get_password()
+  }
+
+  fn remove(&self, name: &str) -> ::keyring::Result<()> {
+    ::keyring::Entry::new(SERVICE, name)?.delete_credential()
+  }
+
+  fn set(&self, name: &str, text: &str) -> ::keyring::Result<()> {
+    ::keyring::Entry::new(SERVICE, name)?.set_password(text)
+  }
+}
+
 /// The keyring of the operating system.
 pub struct SystemKeyring;
 
 impl Keyring for SystemKeyring {
+  #[cfg(target_os = "macos")]
+  fn delete(&self, host: &Host) -> Result<(), Error> {
+    hosts::delete(&SystemEntries, hosts_lock().as_deref(), &account(host))
+  }
+
+  #[cfg(not(target_os = "macos"))]
   fn delete(&self, host: &Host) -> Result<(), Error> {
     match again(|| entry(host)?.delete_credential()) {
       Ok(()) | Err(::keyring::Error::NoEntry) => Ok(()),
@@ -100,6 +128,12 @@ impl Keyring for SystemKeyring {
     }
   }
 
+  #[cfg(target_os = "macos")]
+  fn load(&self, host: &Host) -> Result<Option<Zeroizing<String>>, Error> {
+    hosts::load(&SystemEntries, hosts_lock().as_deref(), &account(host))
+  }
+
+  #[cfg(not(target_os = "macos"))]
   fn load(&self, host: &Host) -> Result<Option<Zeroizing<String>>, Error> {
     match again(|| entry(host)?.get_password()) {
       Ok(token) => Ok(Some(Zeroizing::new(token))),
@@ -122,6 +156,12 @@ impl Keyring for SystemKeyring {
     Some(dir_spec::state_home()?.join("mako/key.lock"))
   }
 
+  #[cfg(target_os = "macos")]
+  fn save(&self, host: &Host, token: &str) -> Result<(), Error> {
+    hosts::save(&SystemEntries, hosts_lock().as_deref(), &account(host), token.trim())
+  }
+
+  #[cfg(not(target_os = "macos"))]
   fn save(&self, host: &Host, token: &str) -> Result<(), Error> {
     Ok(again(|| entry(host)?.set_password(token.trim()))?)
   }
@@ -169,8 +209,20 @@ const fn reconnect() -> bool {
   false
 }
 
+/// The name of the entry of a host, which Mako 26.12.2 and before kept each key in.
+fn account(host: &Host) -> String {
+  format!("{} {}", host.name(), host.address())
+}
+
+#[cfg(not(target_os = "macos"))]
 fn entry(host: &Host) -> ::keyring::Result<::keyring::Entry> {
-  ::keyring::Entry::new(SERVICE, &format!("{} {}", host.name(), host.address()))
+  ::keyring::Entry::new(SERVICE, &account(host))
+}
+
+/// The file that the Makos of this user lock while one changes the shared entry of the hosts.
+#[cfg(target_os = "macos")]
+fn hosts_lock() -> Option<PathBuf> {
+  Some(dir_spec::state_home()?.join("mako/hosts.lock"))
 }
 
 fn own_entry() -> ::keyring::Result<::keyring::Entry> {

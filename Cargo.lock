@@ -4571,6 +4571,7 @@ dependencies = [
  "mako-model",
  "pretty_assertions",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.24",
  "toml_edit 0.25.22+spec-1.1.0",
