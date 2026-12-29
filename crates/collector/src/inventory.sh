@@ -216,8 +216,11 @@ linux_apk() {
 }
 
 linux_flatpak() {
-  flatpak list --app --columns=name,version,branch | sed 's/^/app|/' &&
-    flatpak list --runtime --columns=name,version,branch | sed 's/^/runtime|/'
+  for kind in app runtime; do
+    # A pipe would hide that this failed, and then every package would look removed.
+    rows=$(flatpak list "--$kind" --columns=name,version,branch) || return
+    printf '%s\n' "$rows" | sed -n "s/^./$kind|&/p"
+  done
 }
 
 linux_pacman() {
@@ -227,7 +230,8 @@ linux_pacman() {
     return 1
   fi
   pacman -Q || return
-  pacman -Qqe | sed 's/^/chosen /'
+  rows=$(pacman -Qqe) || return
+  printf '%s\n' "$rows" | sed -n 's/^./chosen &/p'
 }
 
 # dnf says who asked for a package in a file, and an older one in a database. Asking dnf itself would write its log.

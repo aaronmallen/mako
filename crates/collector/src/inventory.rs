@@ -226,7 +226,7 @@ mod tests {
   mod output {
     use std::{os::unix::fs::PermissionsExt, path::Path};
 
-    use mako_model::Container;
+    use mako_model::{Baseline, Container, Look};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -246,9 +246,7 @@ mod tests {
         command.env_remove(name);
       }
       command.envs(variables.iter().copied());
-      let functions = SCRIPT.split("\nsystem=").next().unwrap();
-      let script = format!("{functions}\necho '@@ on Linux'\nengines\necho '@@ end'\n");
-      let inventory = super::super::parse(&super::super::output((command, &script), PATIENCE).unwrap()).unwrap();
+      let inventory = look_on_linux(command, SCRIPT, "engines");
       let parts = inventory.containers().iter().map(|source| source.items().clone());
       (parts.collect(), std::fs::read_to_string(calls).unwrap())
     }
@@ -262,6 +260,13 @@ mod tests {
           "container inspect") echo '/web|nginx:1.27|sha256:aa|true|{{}}' ;;
         esac"#
       )
+    }
+
+    /// Runs only these parts of the script, as on a Linux host.
+    fn look_on_linux(command: Command, script: &str, parts: &str) -> Inventory {
+      let functions = script.split("\nsystem=").next().unwrap();
+      let script = format!("{functions}\necho '@@ on Linux'\n{parts}\necho '@@ end'\n");
+      super::super::parse(&super::super::output((command, &script), PATIENCE).unwrap()).unwrap()
     }
 
     /// Looks at this computer as if it had this `docker`.
@@ -324,6 +329,43 @@ mod tests {
       let error = super::super::output((command, "sleep 600 & sleep 600"), Duration::from_millis(200)).unwrap_err();
       assert!(matches!(error, Error::Slow), "{error}");
       assert!(started.elapsed() < Duration::from_secs(60));
+    }
+
+    #[test]
+    fn it_fails_the_software_of_a_source_when_one_of_its_queries_fails() {
+      let folder = tempfile::tempdir().unwrap();
+      let look = |failing: &str| {
+        let fail = format!("case \"$*\" in {failing}) echo broken >&2; exit 1 ;; esac");
+        let flatpak = r#"printf 'Tool of %s\t1.0\tstable\n' "$2""#;
+        let pacman = r#"case "$1" in -Q) echo 'zlib 1.3'; echo 'linux 6.12' ;; -Qqe) echo linux ;; esac"#;
+        write_program(folder.path(), "flatpak", &format!("{fail}\n{flatpak}"));
+        write_program(folder.path(), "pacman", &format!("{fail}\n{pacman}"));
+        let parts = "run flatpak linux_flatpak; run pacman linux_pacman";
+        look_on_linux(with_programs(folder.path()), SCRIPT, parts)
+      };
+      let part = |inventory: &Inventory, name: &str| {
+        let source = inventory.software().iter().find(|source| source.name() == name);
+        source.unwrap().items().clone()
+      };
+      let whole = look("nothing");
+      for name in ["Flatpak", "pacman"] {
+        let packages = part(&whole, name);
+        let chosen = packages.read().unwrap().iter().map(|package| package.is_chosen());
+        assert_eq!(chosen.collect::<Vec<_>>(), [Some(false), Some(true)], "{packages:?}");
+      }
+      let (baseline, _) = Baseline::default().compare(&Look::new(1, whole));
+      for (failing, name) in [
+        ("'list '*", "Flatpak"),
+        ("*--app*", "Flatpak"),
+        ("*--runtime*", "Flatpak"),
+        ("-Q", "pacman"),
+        ("-Qqe", "pacman"),
+      ] {
+        let inventory = look(failing);
+        assert_eq!(part(&inventory, name), Part::Failed("broken".into()), "{failing}");
+        let (_, entries) = baseline.compare(&Look::new(2, inventory));
+        assert!(entries.iter().all(|entry| entry.lines().is_empty()), "{entries:?}");
+      }
     }
 
     #[test]
