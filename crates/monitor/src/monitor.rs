@@ -1722,6 +1722,17 @@ pub mod tests {
         names
       }
 
+      /// Moves a folder. Windows refuses that for as long as Mako has a file in it open.
+      fn rename(from: &Path, to: &Path) {
+        for _ in 0..1000 {
+          if std::fs::rename(from, to).is_ok() {
+            return;
+          }
+          std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::rename(from, to).unwrap();
+      }
+
       fn ssh(name: &str, port: u16) -> Host {
         Host::new(name, &format!("127.0.0.1:{port}"), SourceType::Ssh).unwrap()
       }
@@ -1804,7 +1815,7 @@ pub mod tests {
           lab.look(&host, "6.1");
           lab.wait(host.name(), |docs| docs.folder.is_some());
         }
-        std::fs::rename(&docs, &away).unwrap();
+        rename(&docs, &away);
         lab.monitor.keeper.follow_settings();
         let until = |is_so: &dyn Fn(&crate::Docs) -> bool| {
           for _ in 0..1000 {
@@ -1816,9 +1827,10 @@ pub mod tests {
           panic!("{:?}", lab.monitor.docs());
         };
         until(&|docs| docs.problem.is_some());
+        lab.look(&ssh("pi", 1), "6.2");
         lab.monitor.edit_host("pi", ssh("berry", 1), "").unwrap();
         lab.monitor.remove_host("nas").unwrap();
-        std::fs::rename(&away, &docs).unwrap();
+        rename(&away, &docs);
         lab.monitor.keeper.follow_settings();
         let expected = Returned {
           removed: vec!["nas".into()],
@@ -1827,6 +1839,7 @@ pub mod tests {
         until(&|docs| docs.problem.is_none() && docs.returned.as_ref() == Some(&expected));
         lab.wait("berry", |docs| docs.folder.is_some());
         assert_eq!(names(&docs), ["berry", "nas"]);
+        lab.wait_for_log("docs/berry", "Kernel: 6.1 → 6.2");
         lab.monitor.forget_docs_return();
         assert_eq!(lab.monitor.docs().returned, None);
       }

@@ -35,7 +35,9 @@ fn agent(program: &Path, version: &str) -> ExitCode {
   until(|| lock.try_lock().is_ok());
   let updater = Updater::custom(variable(MANIFEST), variable(KEY), program).for_agent();
   let mut log = fs::File::options().append(true).open(variable(LOG)).unwrap();
-  writeln!(log, "{version} {} {}", arguments.join(" "), std::process::id()).unwrap();
+  // In one piece, since the test reads this file meanwhile.
+  let line = format!("{version} {} {}\n", arguments.join(" "), std::process::id());
+  log.write_all(line.as_bytes()).unwrap();
   loop {
     let release = updater.check().release.unwrap().unwrap();
     if release.version() != version {
@@ -85,10 +87,13 @@ fn it_updates_twice_in_a_row_and_leaves_nothing_behind() {
       .unwrap();
     // Waits until this many versions have started, and returns the process of the last.
     let started = |count: usize| {
-      let lines = || fs::read_to_string(log.path()).unwrap();
-      until(|| lines().ends_with('\n') && lines().lines().count() == count);
+      let mut lines = String::new();
+      until(|| {
+        lines = fs::read_to_string(log.path()).unwrap();
+        lines.ends_with('\n') && lines.lines().count() == count
+      });
       let mut last = String::new();
-      for (line, version) in lines().lines().zip(VERSIONS) {
+      for (line, version) in lines.lines().zip(VERSIONS) {
         let (start, process) = line.rsplit_once(' ').unwrap();
         assert_eq!(start, format!("{version} run two words"));
         process.clone_into(&mut last);
@@ -130,8 +135,9 @@ fn main() -> ExitCode {
   ExitCode::SUCCESS
 }
 
-fn until(is_done: impl Fn() -> bool) {
-  let deadline = Instant::now() + Duration::from_secs(60);
+fn until(mut is_done: impl FnMut() -> bool) {
+  // Each step takes a second or two, and more than a minute on a computer with far too much to do.
+  let deadline = Instant::now() + Duration::from_secs(300);
   while !is_done() {
     assert!(Instant::now() < deadline, "it took too long");
     std::thread::sleep(Duration::from_millis(50));

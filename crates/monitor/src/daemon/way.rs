@@ -345,7 +345,8 @@ async fn answer(mut line: Line, version: String, handle: Handle, stop: mpsc::Sen
       }
     }
     Question::Stop => {
-      let _ = stop.send(()).await;
+      // It fails when somebody asked before, and then the watcher stops too.
+      let _ = stop.try_send(());
       line.say(&Answer::Stopping).await
     }
     Question::Test {
@@ -527,7 +528,11 @@ mod tests {
     #[tokio::test]
     async fn it_stops_when_mako_asks() {
       let mut lab = Lab::start().await;
-      assert_eq!(lab.ask(&Question::Stop).await, Answer::Stopping);
+      // It answers also when it was asked before and takes long to stop.
+      for _ in 0..3 {
+        let answer = timeout(Duration::from_secs(10), lab.ask(&Question::Stop)).await;
+        assert_eq!(answer.unwrap(), Answer::Stopping);
+      }
       lab.stopped.recv().await.unwrap();
     }
   }

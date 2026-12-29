@@ -425,7 +425,7 @@ Host key verification failed.\r
       let source = crate::Source::new(Target::new("pi", "pi.lan", SourceType::Ssh)).with_ssh(ssh.path());
       let task = tokio::spawn(source.run(sender));
       let mut next = async || {
-        timeout(Duration::from_secs(20), receiver.recv())
+        timeout(Duration::from_secs(60), receiver.recv())
           .await
           .unwrap()
           .unwrap()

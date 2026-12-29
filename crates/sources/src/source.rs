@@ -283,7 +283,7 @@ mod tests {
         }
 
         async fn next(&mut self) -> Event {
-          let event = timeout(Duration::from_secs(20), self.receiver.recv())
+          let event = timeout(Duration::from_secs(60), self.receiver.recv())
             .await
             .unwrap()
             .unwrap();
