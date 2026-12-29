@@ -48,6 +48,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   the folder of an agent that runs as a service, and what to run then.
 - Mako still knows when it last saw a host that has been offline for more than two days. After a restart it left "Last
   seen" out, and it asked a TrueNAS host for 90 days of history again.
+- When Mako first reads the history of a TrueNAS host, it stores no more than the days you set. It stored up to 90 days
+  and dropped the rest within the hour.
 - When you rename a host whose agent still uses a token, Mako moves its token to the new name before it drops the
   old one, and stops when the keyring gives an error. It could lose the token and say nothing.
 - On a Mac where you are not logged in on the screen, the install command stops before it changes anything. It put the

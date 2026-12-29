@@ -253,6 +253,23 @@ impl Store {
     Ok(rows.collect::<Result<_, _>>()?)
   }
 
+  /// Records readings from before now, of any age. It keeps only what `prune` would leave of them.
+  pub fn import(&self, host: &str, readings: &[Reading], now: i64, keep: Duration) -> Result<(), Error> {
+    let oldest = now - keep.as_millis() as i64;
+    let kept: Vec<Reading> = (readings.iter())
+      .filter(|reading| reading.at() / ROLLUP_MS * ROLLUP_MS >= oldest)
+      .copied()
+      .collect();
+    let mut connection = self.lock();
+    let transaction = connection.transaction()?;
+    record(&transaction, host, &kept)?;
+    transaction.execute(
+      "DELETE FROM readings WHERE host = ?1 AND at < ?2",
+      params![host, oldest_detail(now)],
+    )?;
+    Ok(transaction.commit()?)
+  }
+
   /// Keeps what Mako remembers about the files of a host, unless that is no longer what it was. It returns whether it
   /// did.
   pub fn keep_files(&self, host: &str, before: &str, files: &str) -> Result<bool, Error> {
@@ -284,48 +301,15 @@ impl Store {
 
   pub fn prune(&self, now: i64, keep: Duration) -> Result<(), Error> {
     let connection = self.lock();
-    let detail = (now - DETAIL_MS) / ROLLUP_MS * ROLLUP_MS;
-    connection.execute("DELETE FROM readings WHERE at < ?1", [detail])?;
+    connection.execute("DELETE FROM readings WHERE at < ?1", [oldest_detail(now)])?;
     connection.execute("DELETE FROM rollups WHERE at < ?1", [now - keep.as_millis() as i64])?;
     Ok(())
   }
 
   pub fn record(&self, host: &str, readings: &[Reading]) -> Result<(), Error> {
-    let (Some(first), Some(last)) = (
-      readings.iter().map(Reading::at).min(),
-      readings.iter().map(Reading::at).max(),
-    ) else {
-      return Ok(());
-    };
     let mut connection = self.lock();
     let transaction = connection.transaction()?;
-    {
-      let mut insert = transaction.prepare_cached(
-        "INSERT OR REPLACE INTO readings (host, at, cpu, disk, download, gpu, load, memory, upload)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-      )?;
-      for reading in readings {
-        insert.execute(params![
-          host,
-          reading.at(),
-          reading.cpu(),
-          reading.disk(),
-          reading.download(),
-          reading.gpu(),
-          reading.load(),
-          reading.memory(),
-          reading.upload(),
-        ])?;
-      }
-    }
-    transaction.execute(
-      "INSERT OR REPLACE INTO rollups (host, at, cpu, disk, download, gpu, load, memory, upload)
-       SELECT host, at / :size * :size, avg(cpu), avg(disk), avg(download), avg(gpu), avg(load), avg(memory), avg(upload)
-         FROM readings
-        WHERE host = :host AND at >= :first / :size * :size AND at < (:last / :size + 1) * :size
-        GROUP BY at / :size",
-      named_params! {":first": first, ":host": host, ":last": last, ":size": ROLLUP_MS},
-    )?;
+    record(&transaction, host, readings)?;
     Ok(transaction.commit()?)
   }
 
@@ -352,6 +336,11 @@ fn looked(connection: &Connection, host: &str) -> Result<Looked, Error> {
     .map_or_else(|| Ok(Looked::default()), |looked| Ok(serde_json::from_str(&looked)?))
 }
 
+/// When the detail starts that `prune` leaves, which is at the start of an average.
+const fn oldest_detail(now: i64) -> i64 {
+  (now - DETAIL_MS) / ROLLUP_MS * ROLLUP_MS
+}
+
 fn read(row: &Row<'_>) -> rusqlite::Result<Reading> {
   Ok(
     Reading::default()
@@ -364,6 +353,44 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Reading> {
       .with_memory(row.get(6)?)
       .with_upload(row.get(7)?),
   )
+}
+
+/// Writes readings, and works out the averages that they change.
+fn record(connection: &Connection, host: &str, readings: &[Reading]) -> Result<(), Error> {
+  let (Some(first), Some(last)) = (
+    readings.iter().map(Reading::at).min(),
+    readings.iter().map(Reading::at).max(),
+  ) else {
+    return Ok(());
+  };
+  {
+    let mut insert = connection.prepare_cached(
+      "INSERT OR REPLACE INTO readings (host, at, cpu, disk, download, gpu, load, memory, upload)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+    )?;
+    for reading in readings {
+      insert.execute(params![
+        host,
+        reading.at(),
+        reading.cpu(),
+        reading.disk(),
+        reading.download(),
+        reading.gpu(),
+        reading.load(),
+        reading.memory(),
+        reading.upload(),
+      ])?;
+    }
+  }
+  connection.execute(
+    "INSERT OR REPLACE INTO rollups (host, at, cpu, disk, download, gpu, load, memory, upload)
+     SELECT host, at / :size * :size, avg(cpu), avg(disk), avg(download), avg(gpu), avg(load), avg(memory), avg(upload)
+       FROM readings
+      WHERE host = :host AND at >= :first / :size * :size AND at < (:last / :size + 1) * :size
+      GROUP BY at / :size",
+    named_params! {":first": first, ":host": host, ":last": last, ":size": ROLLUP_MS},
+  )?;
+  Ok(())
 }
 
 fn trust(connection: &Connection, host: &str, certificate: &str) -> Result<(), Error> {
@@ -444,6 +471,28 @@ mod tests {
         );
         store.prune(100 * HOUR, Duration::from_secs(60 * 60)).unwrap();
         assert_eq!(store.history("pi", 0, 168 * HOUR, 168).unwrap().len(), 1);
+      }
+    }
+
+    mod import {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_keeps_no_more_of_90_days_than_a_limit_of_seven_allows() {
+        let (_directory, store) = store();
+        let now = 90 * 24 * HOUR;
+        let readings: Vec<Reading> = (0..90 * 24).map(|hour| cpu(hour * HOUR + 60_000, 5.0)).collect();
+        let keep = Duration::from_secs(7 * 24 * 60 * 60);
+        store.import("pi", &readings, now, keep).unwrap();
+        let kept = |from, to| store.history("pi", from, to, (to - from) / HOUR).unwrap();
+        let averages = kept(0, now);
+        assert_eq!((averages.len(), averages[0].at()), (7 * 24, now - 7 * 24 * HOUR));
+        assert_eq!(kept(now - 72 * HOUR, now - 49 * HOUR), []);
+        assert_eq!(kept(now - 48 * HOUR, now - 25 * HOUR).len(), 23);
+        store.prune(now, keep).unwrap();
+        assert_eq!(kept(0, now), averages);
       }
     }
 

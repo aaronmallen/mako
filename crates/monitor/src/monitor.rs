@@ -786,7 +786,10 @@ impl Monitor {
             | Event::Disconnected {
               ..
             } => record(&store, &name, averager.flush().as_slice()),
-            Event::History(readings) => record(&store, &name, &readings),
+            Event::History(readings) => {
+              let keep = kept_for(&settings);
+              tokio::task::block_in_place(|| store.import(&name, &readings, mako_model::now(), keep))
+            }
             Event::Snapshot(snapshot) => record(&store, &name, averager.push(snapshot.reading()).as_slice()),
             Event::Look(Ok(look)) => tokio::task::block_in_place(|| {
               let has_log = lock(&settings).docs().is_some();
@@ -833,7 +836,7 @@ impl Monitor {
       let mut timer = tokio::time::interval(PRUNE_EVERY);
       loop {
         timer.tick().await;
-        let keep = Duration::from_secs(lock(&settings).history().days() as u64 * 24 * 60 * 60);
+        let keep = kept_for(&settings);
         if let Err(error) = tokio::task::block_in_place(|| store.prune(mako_model::now(), keep)) {
           log::error!("cannot drop old history: {error}");
         }
@@ -959,6 +962,11 @@ fn check_token(host: &Host, token: &str) -> Result<(), Error> {
     ));
   }
   Ok(())
+}
+
+/// How long the user wants to keep the history.
+fn kept_for(settings: &Mutex<Settings>) -> Duration {
+  Duration::from_secs(lock(settings).history().days() as u64 * 24 * 60 * 60)
 }
 
 /// Reads the token of a host from the keyring. An agent that approved this Mako is past 26.12.1 and never asks for its
