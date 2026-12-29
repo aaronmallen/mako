@@ -12,6 +12,10 @@ objc2.workspace = true
 objc2-app-kit = { features = ["NSApplication", "NSImage", "NSResponder"], workspace = true }
 objc2-foundation = { features = ["NSData"], workspace = true }
 
+# The tests that use it open windows, which they cannot do on macOS.
+[target.'cfg(not(target_os = "macos"))'.dev-dependencies]
+mako-stand-in.workspace = true
+
 [package.metadata.packager]
 authors = ["Aaron Allen <hello@aaronmallen.me>"]
 category = "Utility"
@@ -77,7 +81,6 @@ winresource.workspace = true
 gpui-kit = { features = ["test-support"], workspace = true }
 mako-monitor = { features = ["stand-in"], workspace = true }
 mako-sources = { features = ["stand-in"], workspace = true }
-mako-stand-in.workspace = true
 pretty_assertions.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

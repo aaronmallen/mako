@@ -10,6 +10,9 @@ version.workspace = true
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 zbus-secret-service-keyring-store.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+serde_json.workspace = true
+
 [dependencies]
 chrono.workspace = true
 compote = { features = ["env", "toml"], workspace = true }
@@ -21,7 +24,6 @@ log = { features = ["serde"], workspace = true }
 mako-files.workspace = true
 mako-model.workspace = true
 serde = { features = ["derive"], workspace = true }
-serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 toml_edit = { features = ["serde"], workspace = true }
@@ -31,3 +33,4 @@ zeroize.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true
+serde_json.workspace = true

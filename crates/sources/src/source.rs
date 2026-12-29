@@ -247,7 +247,7 @@ mod tests {
     use super::*;
 
     mod for_watcher {
-      use mako_model::{Snapshot, Tasks};
+      use mako_model::Snapshot;
       use pretty_assertions::assert_eq;
       use serde_json::json;
 
@@ -420,6 +420,8 @@ mod tests {
       #[cfg(unix)]
       #[tokio::test]
       async fn it_reads_no_process_over_ssh() {
+        use mako_model::Tasks;
+
         let folder = tempfile::tempdir().unwrap();
         let ssh = crate::ssh::stand_in::StandIn::new(folder.path());
         let target = || Target::new(ID, "127.0.0.1", SourceType::Ssh);

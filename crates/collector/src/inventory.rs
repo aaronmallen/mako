@@ -222,13 +222,13 @@ fn output((mut command, script): (Command, &str), patience: Duration) -> Result<
 mod tests {
   use super::*;
 
+  #[cfg(unix)]
   mod output {
     use pretty_assertions::assert_eq;
 
     use super::*;
 
     /// Looks at this computer as if it had this `docker`.
-    #[cfg(unix)]
     fn look_with_docker(program: &str) -> Inventory {
       use std::os::unix::fs::PermissionsExt;
       let folder = tempfile::tempdir().unwrap();
@@ -242,7 +242,6 @@ mod tests {
       super::super::parse(&text).unwrap()
     }
 
-    #[cfg(unix)]
     #[test]
     fn it_asks_docker_for_nothing_that_holds_secrets() {
       // It fills in the fields that it is asked for, and puts a secret in each that Mako has no use for.
@@ -260,7 +259,6 @@ mod tests {
       assert!(!format!("{inventory:?}").contains("hunter2"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn it_ends_a_docker_that_hangs_and_reads_the_rest() {
       let inventory = look_with_docker("exec sleep 600");
@@ -269,7 +267,6 @@ mod tests {
       assert!(inventory.facts().kernel().read().is_some());
     }
 
-    #[cfg(unix)]
     #[test]
     fn it_ends_a_look_that_hangs_with_all_that_it_started() {
       let mut command = Command::new("sh");
