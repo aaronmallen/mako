@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 - The form of a Sentry destination warns about `http://` for an address that only ends in `sentry.io`, such as one at
   `notsentry.io`. Mako sends the key there in the open.
+- When another Mako changed a webhook while you change its secret header, Mako says that it cannot compare the two. It
+  showed two sides that said nothing about the header.
+- "Keep it" for the secret header of a webhook drops what you typed for a new one, so Save goes off again and Cancel
+  asks nothing.
 
 ## [26.12.3] - 2026-12-28
 

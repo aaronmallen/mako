@@ -1,4 +1,8 @@
-use mako_model::{CheckError, Destination, EditRefusal, Field, Header, Item, Problem, Region, Secret, Service};
+use gpui_kit::test::TestWindowExt;
+use mako_model::{
+  CheckError, Destination, EditRefusal, Field, Header, Item, Problem, Region, Secret, Service, ShownDestination,
+  ShownItem,
+};
 use pretty_assertions::assert_eq;
 
 use super::{
@@ -167,6 +171,27 @@ impl Lab {
       self.paste(value);
     }
   }
+
+  /// Opens the form of a saved webhook, with a secret header or without.
+  fn open_hook(&mut self, has_header: bool) {
+    let mut list = watching();
+    list.setup.destinations.push(hook("Hook", has_header));
+    self.show(list);
+    let edit = format!("destination-edit-{}", String::from(id(12)));
+    self.pass("the hook did not come", |stage| stage.find(edit.clone()).is_some());
+    self.stage.click(edit);
+  }
+}
+
+fn hook(name: &str, has_header: bool) -> Item<ShownDestination> {
+  let service = Service::Webhook {
+    address: Some(Secret::new("https://hooks.example.com/zq")),
+    header: has_header.then(|| Header {
+      name: "X-Token".into(),
+      value: Some(Secret::new("zq-value")),
+    }),
+  };
+  Item::new(id(12), Destination::new(name, service)).map(Destination::shown)
 }
 
 #[test]
@@ -240,20 +265,7 @@ fn it_adds_a_webhook_with_a_secret_header() {
 #[test]
 fn it_keeps_replaces_and_removes_a_saved_header() {
   let mut lab = Lab::new(1360.0);
-  let mut list = watching();
-  let service = Service::Webhook {
-    address: Some(Secret::new("https://hooks.example.com/zq")),
-    header: Some(Header {
-      name: "X-Token".into(),
-      value: Some(Secret::new("zq-value")),
-    }),
-  };
-  let hook = Item::new(id(12), Destination::new("Hook", service)).map(Destination::shown);
-  list.setup.destinations.push(hook);
-  lab.show(list);
-  let edit = format!("destination-edit-{}", String::from(id(12)));
-  lab.pass("the hook did not come", |stage| stage.find(edit.clone()).is_some());
-  lab.stage.click(edit);
+  lab.open_hook(true);
   assert_eq!(
     lab.stage.label("destination-form-saved").as_deref(),
     Some("Saved: https://hooks.example.com/… The rest cannot be shown, also not a user name and password in it.")
@@ -287,6 +299,45 @@ fn it_keeps_replaces_and_removes_a_saved_header() {
   lab
     .stage
     .wait("it did not go out", |_| asked(watcher, "\"header\":null") == 1);
+}
+
+#[test]
+fn it_counts_no_header_that_it_does_not_show() {
+  let mut lab = Lab::new(1360.0);
+  lab.open_hook(true);
+  let is_save_off = |lab: &mut Lab| lab.stage.find("alert-form-save".into()).unwrap().disabled();
+  assert_eq!(is_save_off(&mut lab), Some(true));
+  lab.stage.click("destination-form-header-replace-it");
+  lab.fill_header("X-Other", MARK);
+  assert_ne!(is_save_off(&mut lab), Some(true));
+  lab.stage.click("destination-form-header-keep-it");
+  assert_eq!(is_save_off(&mut lab), Some(true));
+  lab.stage.click("alert-form-cancel");
+  assert!(!lab.stage.shows("alert-form"));
+}
+
+#[test]
+fn it_shows_no_two_sides_that_hide_an_edit_of_the_header() {
+  for has_header in [true, false] {
+    let mut lab = Lab::new(1360.0);
+    lab.open_hook(has_header);
+    if has_header {
+      lab.stage.click("destination-form-header-remove-it");
+    } else {
+      lab.fill_header("X-Token", MARK);
+    }
+    let theirs = ShownItem::Destination(hook("House", has_header));
+    lab.say(refused(EditRefusal::Moved(Some(theirs))));
+    lab.stage.click("alert-form-save");
+    let said = lab.box_says("Another Mako changed the destination while this form was open.");
+    assert!(said.ends_with("cannot be shown, since it can hold a secret."), "{said}");
+    let pane = gpui_kit::ElementId::from(("notice-pane", 0_usize));
+    let pane = lab
+      .stage
+      .cx
+      .update_window(lab.stage.window, |_, window, _| window.try_find(pane).is_some());
+    assert!(!pane.unwrap());
+  }
 }
 
 #[test]

@@ -265,6 +265,13 @@ impl Draft {
     })
   }
 
+  /// Whether a save would change the header of a webhook.
+  fn header_changed(&self, cx: &App) -> bool {
+    let has_name = !self.header_name.read(cx).value().trim().is_empty();
+    let has_value = self.header_value.read(cx).state() == SecretState::Typed;
+    self.header_mode != HeaderMode::Keep || (self.shows_header_fields() && (has_name || has_value))
+  }
+
   /// How many open alerts send here.
   fn open_alerts(&self) -> usize {
     let Some(id) = self.id else {
@@ -299,6 +306,11 @@ impl Draft {
       ..Errors::default()
     };
   }
+
+  /// Whether the form shows the fields of the header. What they hold counts only then.
+  fn shows_header_fields(&self) -> bool {
+    self.kind == ServiceKind::Webhook && (self.saved_header().is_none() || self.header_mode == HeaderMode::Replace)
+  }
 }
 
 /// The form of one destination.
@@ -314,8 +326,9 @@ impl Fields for DestinationFields {
       return None;
     };
     let draft = self.0.read(cx);
-    // Two secrets that differ cannot be shown, so neither side can.
+    // Two secrets that differ cannot be shown, so neither side can. The sides also say nothing about a header.
     if draft.secret.read(cx).state() == SecretState::Typed
+      || draft.header_changed(cx)
       || draft.saved.as_ref()?.service() != theirs.value().service()
     {
       return None;
@@ -364,12 +377,9 @@ impl Fields for DestinationFields {
     let draft = self.0.read(cx);
     let name = draft.name.read(cx).value().trim().to_owned();
     let was = draft.saved.as_ref().map_or("", |saved| saved.name().as_str());
-    let is_typed = |field: &Entity<SecretField>| field.read(cx).state() == SecretState::Typed;
     name != was
-      || is_typed(&draft.secret)
-      || is_typed(&draft.header_value)
-      || !draft.header_name.read(cx).value().trim().is_empty()
-      || draft.header_mode != HeaderMode::Keep
+      || draft.secret.read(cx).state() == SecretState::Typed
+      || draft.header_changed(cx)
       || draft.region_changed()
   }
 
@@ -712,9 +722,8 @@ impl DestinationFields {
           .children(buttons),
       )
     });
-    let shows_fields = saved.is_none() || draft.header_mode == HeaderMode::Replace;
     let errors = &draft.errors;
-    let fields = shows_fields.then(|| {
+    let fields = draft.shows_header_fields().then(|| {
       div()
         .flex()
         .flex_wrap()
