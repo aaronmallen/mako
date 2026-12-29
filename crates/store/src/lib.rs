@@ -230,8 +230,10 @@ impl Store {
     files(&self.lock(), host)
   }
 
+  /// The averages from `from` up to but not at `to`, in at most so many points.
   pub fn history(&self, host: &str, from: i64, to: i64, points: i64) -> Result<Vec<Reading>, Error> {
-    let bucket = ((to - from) / points.max(1)).max(1);
+    let points = points.max(1);
+    let bucket = ((to - from + points - 1) / points).max(1);
     let table = if to - from > DETAIL_MS / 2 {
       "rollups"
     } else {
@@ -242,7 +244,7 @@ impl Store {
       "SELECT (at - :from) / :bucket * :bucket + :from AS bucket_at, avg(cpu), avg(disk), avg(download), avg(gpu),
               avg(load), avg(memory), avg(upload)
          FROM {table}
-        WHERE host = :host AND at >= :from AND at <= :to
+        WHERE host = :host AND at >= :from AND at < :to
         GROUP BY bucket_at
         ORDER BY bucket_at"
     ))?;
@@ -455,6 +457,21 @@ mod tests {
         assert_eq!(history[0].cpu(), Some(4.5));
         assert_eq!(history[0].gpu(), None);
         assert_eq!(history[5].at(), 50 * 60_000);
+      }
+
+      #[test]
+      fn it_gives_no_more_points_than_asked() {
+        let (_directory, store) = store();
+        store.record("pi", &[0, 10, 20].map(|at| cpu(at, at as f64))).unwrap();
+        let points = |to, points| {
+          let history = store.history("pi", 0, to, points).unwrap();
+          let points = history.iter().map(|reading| (reading.at(), reading.cpu().unwrap()));
+          points.collect::<Vec<_>>()
+        };
+        assert_eq!(points(20, 2), [(0, 0.0), (10, 10.0)]);
+        // Two points of 11 ms, since 21 does not divide by two.
+        assert_eq!(points(21, 2), [(0, 5.0), (11, 20.0)]);
+        assert_eq!(points(21, 0), [(0, 10.0)]);
       }
 
       #[test]
