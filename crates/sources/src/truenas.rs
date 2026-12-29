@@ -20,6 +20,9 @@ use tokio::{
 
 use crate::{Error, Event, source::Reporter, tls::Trust};
 
+/// How long Mako waits for the answer to a request that it repeats, before it asks again.
+const PATIENCE: Duration = Duration::from_secs(30);
+
 #[derive(Default)]
 struct State {
   /// Absent until the first answer that Mako can read.
@@ -205,7 +208,7 @@ pub async fn run(
   let mut refresh = interval(Duration::from_secs(10));
   refresh.set_missed_tick_behavior(MissedTickBehavior::Skip);
   let mut updated = Instant::now();
-  let mut requests: Vec<(u64, &str)> = Vec::new();
+  let mut requests: Vec<(u64, &str, Instant)> = Vec::new();
   let mut look: Option<Look> = None;
   let mut has_stats = false;
   loop {
@@ -220,10 +223,12 @@ pub async fn run(
       () = async { if let Some(look) = &look { look.end().await } }, if look.is_some() => {
         reporter.look(look.take().map_or_else(|| Err(String::new()), Look::finish));
       }
-      _ = refresh.tick() => {
-        requests.clear();
+      now = refresh.tick() => {
+        requests.retain(|(_, _, asked)| now - *asked < PATIENCE);
         for &method in &methods {
-          requests.push((client.request(method, json!([])).await?, method));
+          if requests.iter().all(|(_, waiting, _)| *waiting != method) {
+            requests.push((client.request(method, json!([])).await?, method, now));
+          }
         }
       }
       message = client.next() => {
@@ -235,8 +240,8 @@ pub async fn run(
           },
           None => message,
         };
-        if let Some(index) = requests.iter().position(|(id, _)| message["id"].as_u64() == Some(*id)) {
-          let (_, method) = requests.swap_remove(index);
+        if let Some(index) = requests.iter().position(|(id, ..)| message["id"].as_u64() == Some(*id)) {
+          let (_, method, _) = requests.swap_remove(index);
           state.learn(reporter, method, client::result(message, method));
           continue;
         }
@@ -394,6 +399,43 @@ mod tests {
       events
     }
 
+    /// Runs a source until a snapshot has apps, with a clock that runs ahead once Mako asked for them. It returns how
+    /// many there are, how often Mako asked and how many seconds went by.
+    async fn collect_apps(nas: &StandIn) -> (usize, usize, u64) {
+      let host = Target::new("nas", &nas.address, SourceType::TrueNas).with_key_owner(Some(OWNER.into()));
+      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let source = Source::new(host).with_token(Some(Zeroizing::new(KEY.into())));
+      let task = tokio::spawn(source.run(sender));
+      while nas.calls("app.query") == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+      }
+      tokio::time::pause();
+      let start = Instant::now();
+      let count = 'apps: loop {
+        assert!(start.elapsed() < Duration::from_secs(60), "no apps came");
+        // The clock stands still while a blocking task runs, which gives the sockets time to deliver.
+        tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(5)))
+          .await
+          .unwrap();
+        tokio::time::advance(Duration::from_millis(250)).await;
+        while let Ok(event) = receiver.try_recv() {
+          match event {
+            Event::Snapshot(snapshot) => {
+              if let Some(apps) = snapshot.apps() {
+                break 'apps apps.len();
+              }
+            }
+            Event::Disconnected {
+              reason, ..
+            } => panic!("{reason}"),
+            _ => {}
+          }
+        }
+      };
+      task.abort();
+      (count, nas.calls("app.query"), start.elapsed().as_secs())
+    }
+
     /// Runs a source with a key that has an owner until it stops, or until a snapshot comes.
     async fn collect_owned(nas: &StandIn, scheme: &str, key: &str) -> Vec<Event> {
       let host = Target::new("nas", &format!("{scheme}://{}", nas.address), SourceType::TrueNas)
@@ -431,6 +473,22 @@ mod tests {
 
     fn hang_up(nas: &StandIn) {
       nas.on("auth.login_with_api_key", |_| Answer::HangUp);
+    }
+
+    #[tokio::test]
+    async fn it_asks_again_when_an_answer_never_comes() {
+      let nas = StandIn::start(OLDER).await;
+      let mut is_first = true;
+      nas.on("app.query", move |_| {
+        if std::mem::take(&mut is_first) {
+          Answer::After(Duration::from_secs(3600), Value::Null)
+        } else {
+          Answer::Usual
+        }
+      });
+      let (apps, asked, seconds) = collect_apps(&nas).await;
+      assert_eq!((apps, asked), (2, 2));
+      assert!((29..40).contains(&seconds), "{seconds}");
     }
 
     #[tokio::test]
@@ -891,6 +949,17 @@ mod tests {
         assert_eq!(nas.script().received.len(), count, "{message}");
         assert_no_key(&nas, &events);
       }
+    }
+
+    #[tokio::test]
+    async fn it_takes_an_answer_that_comes_after_the_next_requests() {
+      let nas = StandIn::start(OLDER).await;
+      nas.on("app.query", |_| {
+        Answer::After(Duration::from_secs(12), json!([{"name":"photos","state":"RUNNING"}]))
+      });
+      let (apps, asked, seconds) = collect_apps(&nas).await;
+      assert_eq!((apps, asked), (1, 1));
+      assert!((11..20).contains(&seconds), "{seconds}");
     }
 
     #[tokio::test]

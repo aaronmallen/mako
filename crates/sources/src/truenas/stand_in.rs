@@ -6,6 +6,7 @@ use std::{
     Arc, Mutex, MutexGuard,
     atomic::{AtomicBool, Ordering},
   },
+  time::Duration,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -21,6 +22,7 @@ use tokio::{
   net::TcpListener,
   sync::Notify,
   task::JoinHandle,
+  time::{Instant, interval},
 };
 use tokio_tungstenite::{
   WebSocketStream,
@@ -47,6 +49,8 @@ pub const PASSWORD: &str = "marked \"pass\" word";
 const SALT: &[u8] = b"sixteen bytes ok";
 
 pub enum Answer {
+  /// Sends the live stats every two seconds, and this answer once so much time went by.
+  After(Duration, Value),
   Error(Value),
   /// Closes the connection with no answer.
   HangUp,
@@ -297,7 +301,7 @@ impl StandIn {
   pub async fn hang_up(&self) {
     let hang_up = self.script().hang_up.clone();
     hang_up.notify_waiters();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
   }
 
   pub fn on(&self, method: &'static str, handler: impl FnMut(&Value) -> Answer + Send + 'static) {
@@ -398,9 +402,18 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
   };
   let mut scram = Scram::default();
   let mut codes = Codes::default();
+  let mut late: Option<(Instant, Value)> = None;
+  let mut timer = interval(Duration::from_secs(2));
   loop {
     let message = tokio::select! {
       () = hang_up.notified() => return,
+      _ = timer.tick(), if late.is_some() => {
+        if let Some((_, answer)) = late.take_if(|(at, _)| *at <= Instant::now()) {
+          let _ = socket.send(Message::text(answer.to_string())).await;
+        }
+        send_updates(&mut socket, script).await;
+        continue;
+      }
       message = socket.next() => message,
     };
     let Some(Ok(Message::Text(text))) = message else {
@@ -427,6 +440,10 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
       }
     };
     let answer = match answer {
+      Answer::After(time, result) => {
+        late = Some((Instant::now() + time, json!({"id":request["id"],"result":result})));
+        continue;
+      }
       Answer::Error(error) => json!({"id":request["id"],"error":error}),
       Answer::HangUp => return,
       Answer::Late(result) => {

@@ -16,6 +16,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   asks nothing.
 - On Windows, an agent removes only the old versions of itself that an update moved aside. It also removed files with a
   name that looks like one, such as `mako-agent2.old`.
+- Mako and the watcher take the list of apps from a TrueNAS host that needs more than ten seconds to give it. They
+  dropped it and went on showing the old one.
 
 ## [26.12.3] - 2026-12-28
 
