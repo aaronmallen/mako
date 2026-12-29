@@ -30,6 +30,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   only when it is. It said so of the agent when both had the same version.
 - When `mako-agent approve` finds no agent on your folder, it says that it looked only there, how to find the user and
   the folder of an agent that runs as a service, and what to run then.
+- On a Mac where you are not logged in on the screen, the install command stops before it changes anything. It put the
+  new agent in place first, and left the old one running.
 
 ## [26.12.3] - 2026-12-28
 

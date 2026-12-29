@@ -51,6 +51,10 @@
   }
 
   install() {
+    if [ "$system" = macos ] && ! launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
+      fail "Nobody is logged in on the screen of this Mac as this user, and the agent runs only then. Nothing was" \
+        "changed. Log in and run this again."
+    fi
     target=$(find_target)
     hash_tool=$(find_hash_tool)
     listen=$(setting MAKO_AGENT_LISTEN)
@@ -137,10 +141,6 @@
   }
 
   install_launch_agent() {
-    if ! launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
-      fail "Nobody is logged in on the screen of this Mac as this user, and the agent runs only then. Log in and run" \
-        "this again."
-    fi
     mkdir -p "$HOME/Library/LaunchAgents"
     {
       cat <<PLIST

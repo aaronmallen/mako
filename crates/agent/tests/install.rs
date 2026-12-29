@@ -43,6 +43,7 @@ bootstrap*)
   value StandardErrorPath >"$LAB/log"
   start ;;
 "print "*/dev.*) runs && echo "state = running" ;;
+"print gui/"*) [ ! -f "$LAB/no-login" ] ;;
 esac
 "#;
 
@@ -392,6 +393,33 @@ fn it_changes_nothing_when_it_cannot_go_on() {
   let mut lab = Lab::new("Linux");
   lab.variables.insert("MAKO_AGENT_STATE", "/tmp/a\"b".into());
   assert_stops(&lab, "because of a character");
+}
+
+#[test]
+fn it_changes_nothing_with_no_login_on_the_screen_of_a_mac() {
+  let mut lab = Lab::new("Darwin");
+  fs::write(lab.path("no-login"), "").unwrap();
+  let (is_installed, said) = lab.install(&[]);
+  assert!(!is_installed && said.contains("Nothing was changed."), "{said}");
+  assert!(!said.contains("Downloading"), "{said}");
+  lab.assert_untouched();
+
+  fs::remove_file(lab.path("no-login")).unwrap();
+  let (is_installed, said) = lab.install(&[]);
+  assert!(is_installed, "{said}");
+  let read = |lab: &Lab| (fs::read(lab.agent()).unwrap(), fs::read(lab.service()).unwrap());
+  let before = read(&lab);
+  let process = fs::read(lab.path("pid")).unwrap();
+
+  // The release now holds another program, and the user wants another setting.
+  lab.stand_in("other", "exit 0");
+  lab.release(&lab.path("bin/other"));
+  lab.variables.insert("MAKO_AGENT_NO_UPDATE", "true".into());
+  fs::write(lab.path("no-login"), "").unwrap();
+  let (is_installed, said) = lab.install(&[]);
+  assert!(!is_installed && said.contains("Nothing was changed."), "{said}");
+  assert!(read(&lab) == before);
+  assert_eq!(fs::read(lab.path("pid")).unwrap(), process);
 }
 
 #[test]
