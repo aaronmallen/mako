@@ -1,0 +1,2 @@
+# Every text file has LF line ends, also in a checkout on Windows. Tests read the samples on the docs pages.
+* text=auto eol=lf
