@@ -46,11 +46,14 @@ pub fn share(path: &std::path::Path, access: &str) {
   let inherits = if path.is_dir() { "(OI)(CI)" } else { "" };
   // The group of everyone, whatever its name is in the language of this system.
   let grant = format!("*S-1-1-0:{inherits}({})", rights.join(","));
+  // The long form reaches past 260 characters, as a folder of a test does.
   let output = std::process::Command::new("icacls")
-    .arg(path)
+    .arg(std::fs::canonicalize(path).unwrap())
     .args(["/grant", &grant])
-    .output();
-  assert!(output.unwrap().status.success());
+    .output()
+    .unwrap();
+  let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+  assert!(output.status.success(), "icacls {}: {said}", path.display());
 }
 
 #[cfg(test)]
