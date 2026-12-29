@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ## [Unreleased]
 
+### Changed
+
+- The watcher no longer asks an SSH host for its processes every two seconds, since no alert reads them.
+
 ### Fixed
 
 - The form of a Sentry destination warns about `http://` for an address that only ends in `sentry.io`, such as one at

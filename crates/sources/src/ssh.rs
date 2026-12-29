@@ -1,6 +1,6 @@
 use std::{path::Path, process::Stdio, time::Duration};
 
-use mako_collector::{Parser, SCRIPT, inventory};
+use mako_collector::{Parser, inventory};
 use mako_model::{Inventory, Target};
 use tokio::{
   io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -24,7 +24,9 @@ pub async fn run(program: &Path, host: &Target, reporter: &mut Reporter) -> Resu
     return Err(Error::Closed);
   };
   let complaint = tokio::spawn(complaint(stderr));
-  if stdin.write_all(SCRIPT.as_bytes()).await.is_ok() {
+  // No alert reads a process.
+  let script = mako_collector::script(!reporter.is_watcher());
+  if stdin.write_all(script.as_bytes()).await.is_ok() {
     let _ = stdin.shutdown().await;
   }
   drop(stdin);

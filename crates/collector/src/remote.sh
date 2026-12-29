@@ -23,6 +23,7 @@ linux() {
     printf '%s %s\n' "$(cat "$sensor/name")" "$(cat "$sensor/temp1_input" 2>/dev/null)"
   done
   [ -r /sys/class/thermal/thermal_zone0/temp ] && printf 'zone %s\n' "$(cat /sys/class/thermal/thermal_zone0/temp)"
+  [ "${processes:-}" = yes ] || return
   section pagesize && getconf PAGESIZE 2>/dev/null
   section users
   ps -eo pid=,user:32= 2>/dev/null || ps -o pid,user 2>/dev/null
@@ -37,6 +38,7 @@ darwin() {
   section network && netstat -ibn
   section diskio && ioreg -r -c IOBlockStorageDriver -d 1 -w 0 | grep '"Statistics"'
   section volumes && df -Pkl
+  [ "${processes:-}" = yes ] || return
   section processes && ps -Aceo pid=,user=,pcpu=,rss=,comm=
 }
 

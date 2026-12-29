@@ -1,16 +1,11 @@
 mod linux;
 mod macos;
 
-use std::{
-  collections::{BTreeMap, HashMap},
-  sync::LazyLock,
-};
+use std::collections::{BTreeMap, HashMap};
 
 use mako_model::{Interface, Snapshot};
 
 use crate::gpu;
-
-pub static SCRIPT: LazyLock<String> = LazyLock::new(|| include_str!("remote.sh").replace("#GPU", gpu::SCRIPT));
 
 #[derive(Default)]
 struct Counters {
@@ -86,6 +81,14 @@ impl Parser {
         .with_gpus(gpu::parse(frame.lines("gpu")))
     }))
   }
+}
+
+/// The script that a host runs to send its readings. Its process list costs the most, so a caller that reads none can
+/// leave it out.
+pub fn script(has_processes: bool) -> String {
+  let processes = if has_processes { "yes" } else { "no" };
+  let script = include_str!("remote.sh").replace("#GPU", gpu::SCRIPT);
+  format!("processes={processes}\n{script}")
 }
 
 fn disk_rates(now: &Counters, previous: Option<&Counters>) -> (f64, f64) {
@@ -213,6 +216,33 @@ mod tests {
         };
         assert_eq!(processes[0].name(), "Google Chrome He");
         assert_eq!(processes[0].cpu(), 2.0);
+      }
+
+      #[test]
+      fn it_reads_the_same_without_a_process_list() {
+        let frame = |seconds: u64, busy: u64, processes: &str| {
+          format!(
+            "@@ uptime\n{seconds}.00 1.00\n@@ stat\ncpu  {busy} 0 0 100 0 0 0 0\ncpu0 {busy} 0 0 100 0 0 0 0\n\
+             @@ memory\nMemTotal: 1000 kB\nMemFree: 200 kB\nMemAvailable: 600 kB\n@@ load\n0.50 0.40 0.30 1/2 3\n\
+             @@ network\n  eth0: {busy} 0 0 0 0 0 0 0 {busy} 0\n@@ diskio\n 8 0 sda 1 0 {busy} 0 1 0 0 0\n\
+             @@ volumes\nFilesystem Type 1024-blocks Used Available Capacity Mounted on\n\
+             /dev/sda1 ext4 100 30 60 34% /\n@@ temperature\nk10temp 51000\n{processes}@@ gpu\n@@ end"
+          )
+        };
+        let read = |processes: &str| {
+          let mut parser = Parser::default();
+          feed(&mut parser, &frame(10, 100, processes));
+          feed(&mut parser, &frame(12, 150, processes)).unwrap().with_at(0)
+        };
+        let with = read(
+          "@@ pagesize\n4096\n@@ users\n 42 dev\n\
+           @@ processes\n42 (a) S 1 1 1 0 -1 0 0 0 0 0 5 0 0 0 20 0 1 0 5 0 10 0\n",
+        );
+        let without = read("");
+        let none = || mako_model::Tasks::Processes(Vec::new());
+        assert_ne!(with.tasks(), &none());
+        assert_eq!(without.tasks(), &none());
+        assert_eq!(without, with.with_tasks(none()));
       }
 
       #[test]
