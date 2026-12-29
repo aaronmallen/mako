@@ -618,6 +618,8 @@ fn it_shares_one_state_folder_with_a_shell_and_keeps_it() {
       // The next run comes from a shell that knows none of this.
       let variables = std::mem::take(&mut lab.variables);
       let before = fs::read_to_string(lab.service()).unwrap();
+      // Without its address the agent would listen on every one.
+      assert!(before.contains(&variables["MAKO_AGENT_LISTEN"]), "{before}");
       let (is_installed, said) = lab.install(&[]);
       assert!(is_installed, "{said}");
       assert_eq!(fs::read_to_string(lab.service()).unwrap(), before);
