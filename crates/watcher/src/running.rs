@@ -672,7 +672,10 @@ mod tests {
           assert_eq!(lab.test(3).await, TestResult::Arrived(200));
           let result = lab.test(2).await;
           if is_global {
-            assert!(matches!(result, TestResult::ToldToWait(_)), "{result:?}");
+            // A slow computer can get here after the wait is over.
+            let is_over = asked.elapsed() >= WAIT;
+            let is_held = matches!(result, TestResult::ToldToWait(_));
+            assert!(is_held || is_over && result == TestResult::Arrived(200), "{result:?}");
           } else {
             assert_eq!(result, TestResult::Arrived(200));
           }
