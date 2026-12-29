@@ -23,8 +23,7 @@ impl Keys {
     self.read.clear();
   }
 
-  /// The hosts of these settings that the watcher can read. It leaves out this computer, which has no address, and a
-  /// TrueNAS host that Mako did not finish: one with no trusted certificate or no owner of its key. A host whose key the
+  /// The hosts of these settings that the watcher can read. It leaves out a TrueNAS host that Mako did not finish: one with no trusted certificate or no owner of its key. A host whose key the
   /// keyring does not give has none, and waits for it. `rules` are the hosts that each rule covers.
   pub fn watched(
     &mut self,
@@ -41,7 +40,7 @@ impl Keys {
       });
       let source = match host.source() {
         SourceType::Agent => HostSource::Agent,
-        SourceType::Local => continue,
+        SourceType::Local => HostSource::Local,
         SourceType::Ssh => HostSource::Ssh,
         SourceType::TrueNas => {
           let Some(certificate) = store.certificate(host.name())? else {
@@ -158,6 +157,37 @@ mod tests {
       }
 
       #[test]
+      fn it_leaves_out_a_truenas_host_that_mako_did_not_finish_and_watches_this_computer() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(&folder.path().join("history.db")).unwrap();
+        let host = |name, address, source| Host::new(name, address, source).unwrap();
+        let hosts = [
+          host("desk", "", SourceType::Local),
+          host("pi", "pi.lan", SourceType::Agent),
+          host("box", "sam@box.lan", SourceType::Ssh),
+          host("nas", "nas.lan", SourceType::TrueNas),
+          host("tank", "tank.lan", SourceType::TrueNas).with_key_owner(Some("root".into())),
+        ];
+        let settings = hosts.iter().fold(Settings::default(), |settings, host| {
+          settings.with_host(host.clone()).unwrap()
+        });
+        // The owner of the key is missing on one, and the trusted certificate on the other.
+        store.trust("nas", &"ab".repeat(32)).unwrap();
+        let keys = Keys::default().watched(&settings, &StandIn::default(), &store, &[RuleHosts::Every]);
+        let watched = keys.unwrap();
+        assert_eq!(
+          sources(&watched),
+          [
+            ("desk", &HostSource::Local),
+            ("pi", &HostSource::Agent),
+            ("box", &HostSource::Ssh)
+          ]
+        );
+        let ids: Vec<_> = watched.iter().map(Item::id).collect();
+        assert_eq!(ids, [hosts[0].id(), hosts[1].id(), hosts[2].id()]);
+      }
+
+      #[test]
       fn it_reads_a_key_once_a_rule_covers_the_host_and_again_after_a_change() {
         let folder = tempfile::tempdir().unwrap();
         let store = store(&folder);
@@ -181,33 +211,6 @@ mod tests {
         let watched = keys.watched(&settings, &keyring, &store, &covered).unwrap();
         assert_eq!(sources(&watched), [("nas", &true_nas(Some("zq-new")))]);
         assert_eq!(loads(), 2);
-      }
-
-      #[test]
-      fn it_leaves_out_this_computer_and_a_truenas_host_that_mako_did_not_finish() {
-        let folder = tempfile::tempdir().unwrap();
-        let store = Store::open(&folder.path().join("history.db")).unwrap();
-        let host = |name, address, source| Host::new(name, address, source).unwrap();
-        let hosts = [
-          host("desk", "", SourceType::Local),
-          host("pi", "pi.lan", SourceType::Agent),
-          host("box", "sam@box.lan", SourceType::Ssh),
-          host("nas", "nas.lan", SourceType::TrueNas),
-          host("tank", "tank.lan", SourceType::TrueNas).with_key_owner(Some("root".into())),
-        ];
-        let settings = hosts.iter().fold(Settings::default(), |settings, host| {
-          settings.with_host(host.clone()).unwrap()
-        });
-        // The owner of the key is missing on one, and the trusted certificate on the other.
-        store.trust("nas", &"ab".repeat(32)).unwrap();
-        let keys = Keys::default().watched(&settings, &StandIn::default(), &store, &[RuleHosts::Every]);
-        let watched = keys.unwrap();
-        assert_eq!(
-          sources(&watched),
-          [("pi", &HostSource::Agent), ("box", &HostSource::Ssh)]
-        );
-        let ids: Vec<_> = watched.iter().map(Item::id).collect();
-        assert_eq!(ids, [hosts[1].id(), hosts[2].id()]);
       }
     }
   }

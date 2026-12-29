@@ -210,7 +210,7 @@ fn source(id: ItemId, host: &WatchedHost) -> Source {
     } => source
       .with_certificate(Some(certificate.clone()))
       .with_token(key.as_ref().map(|key| Zeroizing::new(key.expose().to_owned()))),
-    HostSource::Agent | HostSource::Ssh => source,
+    HostSource::Agent | HostSource::Local | HostSource::Ssh => source,
   }
 }
 

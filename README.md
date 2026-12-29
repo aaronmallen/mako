@@ -72,7 +72,8 @@ says so on the Alerts page, and the [outside address](#when-the-watcher-stops) l
 
 The watcher sends nothing until you add a rule and a destination on Alerts. It reads only the hosts that a rule covers,
 with the settings and keys of Mako, so it needs nothing on the hosts and no [approval](#approve-a-mako). An SSH host
-uses the login of your user on this computer, as Mako does.
+uses the login of your user on this computer, as Mako does. It watches this computer too, but "Host down" cannot alert
+for it, since the watcher stops with it.
 
 A rule watches for one of these:
 

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
   Alert, Bytes, Condition, Edit, EditRefusal, HostHealth, Item, ItemId, Reported, Reports, Rule, RuleHosts, RuleMetric,
-  Sensor, ServiceKind, ShownHost, ShownSetup,
+  Sensor, ServiceKind, ShownHost, ShownSetup, ShownSource,
 };
 
 /// Why a call to a service did not work. It holds no part of the call and none of the answer but its number.
@@ -275,6 +275,11 @@ impl Watching {
 
   /// Whether a host reports what a condition needs.
   pub fn reports(&self, host: ItemId, condition: Condition) -> Reported {
+    // The watcher stops with the computer that it runs on, so it never sees that one go down.
+    let is_local = |item: &Item<ShownHost>| item.id() == host && *item.value().source() == ShownSource::Local;
+    if matches!(condition, Condition::HostDown { .. }) && self.setup.hosts.iter().any(is_local) {
+      return Reported::No;
+    }
     let health = self.hosts.iter().find(|health| health.host == host);
     health.map_or(Reported::Unknown, |host| host.health.reports.has(condition))
   }
@@ -420,6 +425,17 @@ mod tests {
         assert!(!watching.sends_nothing(&rule(RuleHosts::Every, vec![id(9)], apps)));
         assert!(watching.sends_nothing(&rule(RuleHosts::Some(vec![id(1)]), vec![id(9)], apps)));
         assert!(!watching.sends_nothing(&rule(RuleHosts::Some(vec![id(1)]), vec![id(9)], update)));
+        // The watcher stops with the computer it runs on, so it never sees that one go down.
+        let local = WatchedHost::new("desk", "", HostSource::Local);
+        assert_eq!(local.check(), Ok(()));
+        watching.setup.hosts.push(Item::new(id(3), local.shown()));
+        watching.hosts.push(health(3, Reported::No));
+        let down = Condition::HostDown {
+          minutes: 5,
+        };
+        assert_eq!(watching.reports(id(3), down), Reported::No);
+        assert_eq!(watching.reports(id(1), down), Reported::Yes);
+        assert!(watching.sends_nothing(&rule(RuleHosts::Some(vec![id(3)]), vec![id(9)], down)));
       }
     }
   }

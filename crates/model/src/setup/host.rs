@@ -10,11 +10,13 @@ use crate::{Secret, SourceType, Target};
 /// How many characters the address of a host has at most.
 const ADDRESS: usize = 260;
 
-/// How the watcher reads a host. The computer that Mako runs on is no choice, since the watcher cannot reach it so.
+/// How the watcher reads a host.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HostSource {
   Agent,
+  /// The computer that the watcher and Mako run on. It has no address.
+  Local,
   Ssh,
   TrueNas {
     /// The fingerprint of the certificate that the user trusts.
@@ -46,6 +48,7 @@ impl Named for ShownHost {
 #[serde(rename_all = "snake_case")]
 pub enum ShownSource {
   Agent,
+  Local,
   Ssh,
   TrueNas {
     certificate: String,
@@ -75,6 +78,9 @@ impl WatchedHost {
   /// Checks all but whether a key is there, since a changed host may leave it out.
   pub fn check(&self) -> Result<(), CheckError> {
     check::line(Field::Name, &self.name, check::NAME)?;
+    if self.source == HostSource::Local {
+      return Ok(());
+    }
     check::line(Field::Address, &self.address, ADDRESS)?;
     let target = self.target();
     let wrong = |problem| CheckError::new(Field::Address, problem);
@@ -113,6 +119,7 @@ impl WatchedHost {
       name: self.name.clone(),
       source: match &self.source {
         HostSource::Agent => ShownSource::Agent,
+        HostSource::Local => ShownSource::Local,
         HostSource::Ssh => ShownSource::Ssh,
         HostSource::TrueNas {
           certificate,
@@ -131,6 +138,7 @@ impl WatchedHost {
   pub fn target(&self) -> Target {
     let source = match &self.source {
       HostSource::Agent => SourceType::Agent,
+      HostSource::Local => SourceType::Local,
       HostSource::Ssh => SourceType::Ssh,
       HostSource::TrueNas {
         key_owner, ..

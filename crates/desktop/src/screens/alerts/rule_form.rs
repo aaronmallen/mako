@@ -379,6 +379,7 @@ impl Draft {
       };
       let source = match host.source() {
         ShownSource::Agent => "Agent",
+        ShownSource::Local => "This computer",
         ShownSource::Ssh => "SSH",
         ShownSource::TrueNas {
           ..

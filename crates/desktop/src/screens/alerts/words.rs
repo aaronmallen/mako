@@ -158,6 +158,12 @@ pub const fn cannot_report(source: &ShownSource, condition: Condition) -> &'stat
       _,
     ) => "no sensor that the watcher can read",
     (Condition::AppTrouble, _) => "not a TrueNAS host",
+    (
+      Condition::HostDown {
+        ..
+      },
+      ShownSource::Local,
+    ) => "the watcher stops with this computer, so only the outside address can tell",
     (Condition::Update, ShownSource::Ssh) => "Mako sees no updates over SSH",
     (Condition::Update, _) => "its updates are turned off",
     (

@@ -130,7 +130,6 @@ impl Mako {
       .filter_map(|host| {
         let on_watcher = watching.setup.hosts.iter().any(|shown| shown.id() == host.id());
         let why = match host.source() {
-          SourceType::Local => "This computer. The watcher runs here and does not watch it.",
           _ if !on_watcher => "Not set up all the way on Servers, so the watcher cannot read it.",
           _ if is_covered(watching, host.id()) => return None,
           _ => "No rule covers it.",
@@ -177,7 +176,7 @@ impl Mako {
       count => tags.push(format!("{count} open alerts")),
     }
     let said = [
-      vec![host.name().clone(), host.source().to_string(), host.address().clone()],
+      vec![host.name().clone(), host.source().to_string(), address(host).to_owned()],
       tags.clone(),
     ]
     .concat();
@@ -223,7 +222,7 @@ impl Mako {
             div()
               .min_w(px(0.0))
               .text_color(palette.muted)
-              .child(host.address().clone()),
+              .child(address(host).to_owned()),
           )
           .children(tags),
       )
@@ -236,6 +235,15 @@ impl Mako {
       )
       .children(command)
       .child(div().flex().pt(px(4.0)).child(open))
+  }
+}
+
+/// Where a host of this Mako is, in words.
+fn address(host: &Host) -> &str {
+  if host.source() == SourceType::Local {
+    "this computer"
+  } else {
+    host.address()
   }
 }
 
@@ -275,11 +283,7 @@ pub(super) fn tag(text: String, palette: &Palette) -> Div {
 
 /// A host of this Mako that the watcher does not watch, and why.
 fn own_row(index: usize, host: &Host, why: &str, palette: &Palette) -> impl IntoElement + use<> {
-  let address = if host.source() == SourceType::Local {
-    "this computer"
-  } else {
-    host.address()
-  };
+  let address = address(host);
   let said = format!("{}, {}, {address}. {why}", host.name(), host.source());
   row(SharedString::from(format!("own-host-{index}")), said, palette)
     .child(
