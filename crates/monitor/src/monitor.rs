@@ -2179,10 +2179,13 @@ pub mod tests {
         agent.take_back();
         wait("not lost", || matches!(state(), Approval::Lost(_)));
 
+        let path = folder.path().join("config.toml");
+        let settings = std::fs::read(&path).unwrap();
         block_settings(&folder);
         assert!(monitor.forget_approval("box").is_err());
         assert!(matches!(state(), Approval::Lost(_)));
-        std::fs::remove_dir(folder.path().join("config.toml")).unwrap();
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, settings).unwrap();
         agent.script().heard.clear();
         monitor.forget_approval("box").unwrap();
         assert_eq!(state(), Approval::Never);

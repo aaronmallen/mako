@@ -76,10 +76,13 @@ impl File {
 
 /// Writes what changed between two versions of a host, and leaves the rest of its table as the user wrote it. A part
 /// with several values goes on one line, so that it stays with its host.
+///
+/// What is the same in both and not in the table was removed there meanwhile, or is a default, so it stays out. Only the
+/// color goes in, since Mako gives one by the place in the list, and the place can change.
 fn changed(mut table: Table, old: &Table, new: &Table) -> Table {
   let text = |table: &Table, key: &str| table.get(key).map(ToString::to_string);
   for (key, item) in new {
-    if table.contains_key(key) && text(old, key) == text(new, key) {
+    if text(old, key) == text(new, key) && (key != "color" || table.contains_key(key)) {
       continue;
     }
     let Ok(mut value) = item.clone().into_value() else {
@@ -126,13 +129,22 @@ fn save_hosts(document: &mut DocumentMut, before: &[Host], after: &[Host]) -> Re
         host.name()
       )));
     }
-    let table = old.and_then(|old| {
-      let at = tables.iter().position(|table| is_named(table, old))?;
-      Some((old, tables.remove(at)))
-    });
     let new = toml_edit::ser::to_document(host)?;
-    saved.push(match table {
-      Some((old, table)) => changed(table, toml_edit::ser::to_document(old)?.as_table(), new.as_table()),
+    saved.push(match old {
+      Some(old) => {
+        let at = tables.iter().position(|table| is_named(table, old)).ok_or_else(|| {
+          Error::Invalid(format!(
+            "{} is gone from the settings file, or has another name there, so Mako changed nothing. Open Mako again to \
+             read the file.",
+            old.name()
+          ))
+        })?;
+        changed(
+          tables.remove(at),
+          toml_edit::ser::to_document(old)?.as_table(),
+          new.as_table(),
+        )
+      }
       None => changed(Table::new(), &Table::new(), new.as_table()),
     });
   }
@@ -454,6 +466,42 @@ mod tests {
         file.save(&settings, &more).unwrap();
         assert_eq!(file.load().unwrap(), more);
         assert_eq!(more.hosts()[3].approval(), Some(&known));
+      }
+
+      #[test]
+      fn it_leaves_out_a_field_that_someone_removed_from_the_file() {
+        let source = "[[hosts]]\nname = 'pi'\naddress = 'pi.lan'\nsource = 'ssh'\ninterface = 'eth0'\n";
+        let (_directory, file) = file(source);
+        let before = file.load().unwrap();
+        std::fs::write(file.path(), source.replace("interface = 'eth0'\n", "")).unwrap();
+        let after = before
+          .clone()
+          .with_changed_host_by("pi", |host| host.with_shows_docs(true));
+        file.save(&before, &after).unwrap();
+        let settings = file.load().unwrap();
+        let host = &settings.hosts()[0];
+        assert_eq!((host.interface(), host.shows_docs()), (&None, true));
+      }
+
+      #[test]
+      fn it_refuses_to_write_back_a_host_that_someone_removed_from_the_file() {
+        let (_directory, file) = file(HOSTS);
+        let before = file.load().unwrap();
+        let left = HOSTS.split_once("[[hosts]]\nname = 'box'").unwrap().1;
+        let left = format!("[[hosts]]\nname = 'box'{left}");
+        std::fs::write(file.path(), &left).unwrap();
+        let renamed = Host::new("berry", "pi.lan", SourceType::Agent).unwrap();
+        for after in [
+          before.clone().with_moved_host("box", 1),
+          before.clone().with_changed_host("pi", renamed).unwrap(),
+        ] {
+          let error = file.save(&before, &after).unwrap_err().to_string();
+          assert!(error.starts_with("pi is gone from the settings file"), "{error}");
+          assert_eq!(std::fs::read_to_string(file.path()).unwrap(), left);
+        }
+        // Mako removes it too, so both agree.
+        file.save(&before, &before.clone().without_host("pi")).unwrap();
+        assert_eq!(file.load().unwrap().hosts().len(), 2);
       }
 
       #[test]
