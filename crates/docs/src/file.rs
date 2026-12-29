@@ -33,6 +33,7 @@ impl Lock {
     let token = mako_model::random_digits()?;
     let path = folder.join(LOCK);
     let mut seen: Option<(Vec<u8>, Instant)> = None;
+    let mut refusals = 0;
     loop {
       match fs::OpenOptions::new().create_new(true).write(true).open(&path) {
         Ok(mut file) => {
@@ -48,6 +49,13 @@ impl Lock {
           return Ok(lock);
         }
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        // Windows refuses the name for a moment after another Mako removed its lock, and for good in a folder that no
+        // one may write.
+        Err(error) if cfg!(windows) && error.kind() == ErrorKind::PermissionDenied && refusals < 20 => {
+          refusals += 1;
+          std::thread::sleep(STEP);
+          continue;
+        }
         Err(error) => return Err(error.into()),
       }
       let owner = fs::read(&path).unwrap_or_default();
