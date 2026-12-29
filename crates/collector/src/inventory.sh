@@ -62,15 +62,44 @@ containers() {
   return "$code"
 }
 
+# Another computer has docs of its own, so an engine that runs there gives nothing here. `DOCKER_HOST` and
+# `DOCKER_CONTEXT` count in this answer.
 docker_containers() {
-  # Another computer has docs of its own.
-  case "$(limit 10 docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null)" in
-  ssh://* | tcp://*) return ;;
+  host=$(limit 10 docker context inspect --format '{{.Endpoints.docker.Host}}') || return
+  case "$host" in
+  unix:*) containers docker .Config.Image ;;
+  '')
+    echo 'docker does not say where it runs' >&2
+    return 1
+    ;;
   esac
-  containers docker .Config.Image
 }
 
-podman_containers() { containers podman .ImageName; }
+# Podman on a Mac always calls its engine remote, since that runs in a virtual machine of its own.
+podman_containers() {
+  is_remote=$(limit 10 podman info --format '{{.Host.ServiceIsRemote}}') || return
+  if [ "$is_remote" != false ]; then
+    case "${CONTAINER_HOST:-}" in
+    '' | unix:*) ;;
+    *) return 0 ;;
+    esac
+    if [ -z "${CONTAINER_HOST:-}" ] || [ -n "${CONTAINER_CONNECTION:-}" ]; then
+      fields='{{.Name}}|{{.IsMachine}}|{{.URI}}|{{.Default}}'
+      connections=$(limit 10 podman system connection list --format "$fields") || return
+      case "$(printf '%s\n' "$connections" | awk -F '|' -v name="${CONTAINER_CONNECTION:-}" '
+        name == "" ? $4 == "true" : $1 == name { print ($2 == "true" || $3 ~ /^unix:/) ? "here" : "there" }
+      ')" in
+      here) ;;
+      there) return 0 ;;
+      *)
+        echo 'podman does not say where it runs' >&2
+        return 1
+        ;;
+      esac
+    fi
+  fi
+  containers podman .ImageName
+}
 
 engines() {
   # On some systems `docker` is another name for Podman.

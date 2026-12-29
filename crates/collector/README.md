@@ -18,8 +18,8 @@ connection, so the agent can use it without the rest of Mako.
   `Inventory`. It gives no serial number and no other number that names one device. From a container it takes the name,
   the image, whether it runs and its ports, and never the environment, the command, the labels or the mounts. Podman
   gives only the containers of the user that runs the script. Docker Desktop on macOS and Windows gives its containers
-  while it runs. A UDP port that a program opened only to send stays out, and a program that the user of the script may
-  not see is unknown, never its arguments.
+  while it runs. An engine on another computer gives none. A UDP port that a program opened only to send stays out, and
+  a program that the user of the script may not see is unknown, never its arguments.
 - **`interfaces`** picks the network interfaces worth showing: the physical ones when there are any.
 - **`computer_name`** gives the name of this computer without its domain.
 

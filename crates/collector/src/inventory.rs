@@ -224,22 +224,69 @@ mod tests {
 
   #[cfg(unix)]
   mod output {
+    use std::{os::unix::fs::PermissionsExt, path::Path};
+
+    use mako_model::Container;
     use pretty_assertions::assert_eq;
 
     use super::*;
 
+    /// Asks both engines for their containers with these programs in their place. It also gives each call they got.
+    fn ask_engines(docker: &str, podman: &str, variables: &[(&str, &str)]) -> (Vec<Part<Vec<Container>>>, String) {
+      let folder = tempfile::tempdir().unwrap();
+      std::fs::create_dir_all(folder.path().join(".local/share/containers")).unwrap();
+      let calls = folder.path().join("calls");
+      for (name, program) in [("docker", docker), ("podman", podman)] {
+        let program = format!("echo {name} \"$@\" >> '{}'\n{program}", calls.display());
+        write_program(folder.path(), name, &program);
+      }
+      let mut command = with_programs(folder.path());
+      command.env("HOME", folder.path());
+      for name in ["CONTAINER_CONNECTION", "CONTAINER_HOST"] {
+        command.env_remove(name);
+      }
+      command.envs(variables.iter().copied());
+      let functions = SCRIPT.split("\nsystem=").next().unwrap();
+      let script = format!("{functions}\necho '@@ on Linux'\nengines\necho '@@ end'\n");
+      let inventory = super::super::parse(&super::super::output((command, &script), PATIENCE).unwrap()).unwrap();
+      let parts = inventory.containers().iter().map(|source| source.items().clone());
+      (parts.collect(), std::fs::read_to_string(calls).unwrap())
+    }
+
+    /// An engine that lists one container and answers a question about itself as this case says.
+    fn engine(answers: &str) -> String {
+      format!(
+        r#"case "$1 $2" in
+          {answers}
+          "ps -aq") echo 0a1b ;;
+          "container inspect") echo '/web|nginx:1.27|sha256:aa|true|{{}}' ;;
+        esac"#
+      )
+    }
+
     /// Looks at this computer as if it had this `docker`.
     fn look_with_docker(program: &str) -> Inventory {
-      use std::os::unix::fs::PermissionsExt;
       let folder = tempfile::tempdir().unwrap();
-      let path = folder.path().join("docker");
+      write_program(folder.path(), "docker", program);
+      let script = SCRIPT.replace("limit 10 ", "limit 1 ");
+      let text = super::super::output((with_programs(folder.path()), &script), PATIENCE).unwrap();
+      super::super::parse(&text).unwrap()
+    }
+
+    /// The command that runs a script which finds the programs of this folder first.
+    fn with_programs(folder: &Path) -> Command {
+      let (mut command, _) = command();
+      command.env(
+        "PATH",
+        format!("{}:{}", folder.display(), std::env::var("PATH").unwrap()),
+      );
+      command
+    }
+
+    fn write_program(folder: &Path, name: &str, program: &str) {
+      let path = folder.join(name);
       std::fs::write(&path, format!("#!/bin/sh\n{program}")).unwrap();
       std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
-      let (mut command, script) = command();
-      let paths = std::env::var("PATH").unwrap();
-      command.env("PATH", format!("{}:{paths}", folder.path().display()));
-      let text = super::super::output((command, &script.replace("limit 10 ", "limit 1 ")), PATIENCE).unwrap();
-      super::super::parse(&text).unwrap()
     }
 
     #[test]
@@ -247,6 +294,7 @@ mod tests {
       // It fills in the fields that it is asked for, and puts a secret in each that Mako has no use for.
       let inventory = look_with_docker(
         r#"case "$1 $2" in
+          "context inspect") echo unix:///var/run/docker.sock ;;
           "ps -aq") echo 0a1b ;;
           "container inspect") printf '%s\n' "$4" | sed \
             -e 's|{{.Name}}|/web|' -e 's|{{.Config.Image}}|nginx:1.27|' -e 's|{{.Image}}|sha256:aa|' \
@@ -276,6 +324,80 @@ mod tests {
       let error = super::super::output((command, "sleep 600 & sleep 600"), Duration::from_millis(200)).unwrap_err();
       assert!(matches!(error, Error::Slow), "{error}");
       assert!(started.elapsed() < Duration::from_secs(60));
+    }
+
+    #[test]
+    fn it_lists_the_containers_of_an_engine_on_this_computer() {
+      let docker = engine(r#""context inspect") echo unix:///run/user/1000/docker.sock ;;"#);
+      let machine = r#""info --format") echo true ;;
+        "system connection") echo 'lab|false|ssh://dev@192.0.2.1:22/run/podman.sock|false'
+          echo 'podman-machine-default|true|ssh://core@127.0.0.1:55012/run/podman.sock|true' ;;"#;
+      let by_name = [("CONTAINER_CONNECTION", "podman-machine-default")];
+      let by_socket = [("CONTAINER_HOST", "unix:///run/podman/podman.sock")];
+      for (answers, variables) in [
+        (r#""info --format") echo false ;;"#, &[][..]),
+        (r#""info --format") echo true ;;"#, &by_socket),
+        (machine, &[]),
+        (machine, &by_name),
+      ] {
+        let (engines, calls) = ask_engines(&docker, &engine(answers), variables);
+        for engine in engines {
+          assert_eq!(engine.read().map(Vec::len), Some(1), "{engine:?} after {calls}");
+        }
+      }
+    }
+
+    #[test]
+    fn it_never_asks_an_engine_on_another_computer_for_its_containers() {
+      let podman = |connections: &str| {
+        engine(&format!(
+          r#""info --format") echo true ;;
+          "system connection") echo '{connections}' ;;"#
+        ))
+      };
+      let lab = podman("lab|false|ssh://dev@192.0.2.1:22/run/podman.sock|true");
+      let named =
+        podman("lab|false|ssh://dev@192.0.2.1:22/run/podman.sock|false\nhere|true|ssh://core@127.0.0.1:1/|true");
+      let by_name = [("CONTAINER_CONNECTION", "lab")];
+      let by_address = [("CONTAINER_HOST", "tcp://192.0.2.1:8080")];
+      for (host, podman, variables) in [
+        ("ssh://dev@192.0.2.1", &lab, &[][..]),
+        ("tcp://192.0.2.1:2375", &named, &by_name),
+        ("https://192.0.2.1", &lab, &by_address),
+      ] {
+        let docker = engine(&format!(r#""context inspect") echo {host} ;;"#));
+        let (engines, calls) = ask_engines(&docker, podman, variables);
+        assert_eq!(engines, [Part::Missing, Part::Missing], "{calls}");
+        assert!(!calls.contains(" ps "), "{calls}");
+      }
+    }
+
+    #[test]
+    fn it_never_asks_an_engine_that_does_not_say_where_it_runs_for_its_containers() {
+      let silent = |name: &str| Part::Failed(format!("{name} does not say where it runs"));
+      let broken = || Part::Failed("no such context".into());
+      let fails = "echo 'no such context' >&2; exit 1 ;;";
+      for (docker, podman, expected) in [
+        (
+          format!(r#""context inspect") {fails}"#),
+          format!(r#""info --format") {fails}"#),
+          [broken(), broken()],
+        ),
+        (
+          String::new(),
+          format!(r#""info --format") echo true ;; "system connection") {fails}"#),
+          [silent("docker"), broken()],
+        ),
+        (
+          String::new(),
+          r#""info --format") echo true ;;"#.to_owned(),
+          [silent("docker"), silent("podman")],
+        ),
+      ] {
+        let (engines, calls) = ask_engines(&engine(&docker), &engine(&podman), &[]);
+        assert_eq!(engines, expected);
+        assert!(!calls.contains(" ps "), "{calls}");
+      }
     }
   }
 

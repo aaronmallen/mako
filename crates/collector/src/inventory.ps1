@@ -109,8 +109,33 @@ Run 'programs' {
     } | ForEach-Object { ('{0}' -f $_.DisplayName).Trim() + "`t" + $_.DisplayVersion }
   }
 }
+# Another computer has docs of its own, so an engine that runs there gives nothing here. `DOCKER_HOST` and
+# `DOCKER_CONTEXT` count in this answer.
 $docker = Find-Program 'docker.exe'
-if ($docker) { Run 'docker' { Containers $docker '.Config.Image' } }
+if ($docker) {
+  Run 'docker' {
+    $engine = Ask $docker 'context inspect --format "{{.Endpoints.docker.Host}}"'
+    if (-not $engine) { throw 'docker does not say where it runs' }
+    if ($engine -match '^(unix:|npipe:/+\./)') { Containers $docker '.Config.Image' }
+  }
+}
+# Podman always calls its engine remote, since that runs in a virtual machine of its own.
 $podman = Find-Program 'podman.exe'
-if ($podman) { Run 'podman' { Containers $podman '.ImageName' } }
+if ($podman) {
+  Run 'podman' {
+    $local = '^(unix:|npipe:/+\./)'
+    if ($env:CONTAINER_HOST -and $env:CONTAINER_HOST -notmatch $local) { return }
+    if (-not $env:CONTAINER_HOST -or $env:CONTAINER_CONNECTION) {
+      $fields = '{{.Name}}|{{.IsMachine}}|{{.URI}}|{{.Default}}'
+      $connection = Ask $podman ('system connection list --format "' + $fields + '"') | Where-Object {
+        $name, $null, $null, $default = $_ -split '\|'
+        if ($env:CONTAINER_CONNECTION) { $name -ceq $env:CONTAINER_CONNECTION } else { $default -eq 'true' }
+      } | Select-Object -First 1
+      if (-not $connection) { throw 'podman does not say where it runs' }
+      $null, $machine, $address, $null = $connection -split '\|'
+      if ($machine -ne 'true' -and $address -notmatch $local) { return }
+    }
+    Containers $podman '.ImageName'
+  }
+}
 '@@ end'
