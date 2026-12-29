@@ -730,6 +730,8 @@ mod tests {
       }
     }
 
+    // Windows has neither `sudo` nor `chmod`, and knows no other owner of a folder.
+    #[cfg(unix)]
     #[test]
     fn it_gives_the_folder_and_the_id_in_the_command_for_another_user() {
       let folder = Path::new("/home/one/my state");
