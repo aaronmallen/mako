@@ -27,10 +27,10 @@ pub enum Error {
 struct Frame<'a>(HashMap<&'a str, Vec<&'a str>>);
 
 impl<'a> Frame<'a> {
-  fn parse(lines: &'a [String]) -> Self {
+  fn parse(text: &'a str) -> Self {
     let mut sections: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut current = "";
-    for line in lines {
+    for line in text.lines() {
       match line.strip_prefix("@@ ") {
         Some(name) => {
           current = name;
@@ -53,21 +53,23 @@ impl<'a> Frame<'a> {
 
 #[derive(Default)]
 pub struct Parser {
-  lines: Vec<String>,
   previous: Option<Counters>,
+  /// The sample so far. One text, since a string for each short line would take many times the room.
+  text: String,
 }
 
 impl Parser {
-  pub fn push(&mut self, line: String) -> Result<Option<Snapshot>, Error> {
+  pub fn push(&mut self, line: &str) -> Result<Option<Snapshot>, Error> {
     if let Some(system) = line.strip_prefix("@@ unsupported ") {
       return Err(Error::Unsupported(system.to_owned()));
     }
     if line != "@@ end" {
-      self.lines.push(line);
+      self.text.push_str(line);
+      self.text.push('\n');
       return Ok(None);
     }
-    let lines = std::mem::take(&mut self.lines);
-    let frame = Frame::parse(&lines);
+    let text = std::mem::take(&mut self.text);
+    let frame = Frame::parse(&text);
     let previous = self.previous.as_ref();
     let (snapshot, counters) = if frame.0.contains_key("stat") {
       linux::parse(&frame, previous)?
@@ -140,10 +142,7 @@ mod tests {
       use super::*;
 
       fn feed(parser: &mut Parser, frame: &str) -> Option<Snapshot> {
-        frame
-          .lines()
-          .filter_map(|line| parser.push(line.to_owned()).unwrap())
-          .next()
+        frame.lines().filter_map(|line| parser.push(line).unwrap()).next()
       }
 
       #[test]
@@ -247,7 +246,7 @@ mod tests {
 
       #[test]
       fn it_refuses_a_system_it_has_no_commands_for() {
-        let error = Parser::default().push("@@ unsupported FreeBSD".into()).unwrap_err();
+        let error = Parser::default().push("@@ unsupported FreeBSD").unwrap_err();
         assert!(error.to_string().contains("FreeBSD"));
       }
     }

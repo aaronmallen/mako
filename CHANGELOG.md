@@ -22,6 +22,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   name that looks like one, such as `mako-agent2.old`.
 - Mako and the watcher take the list of apps from a TrueNAS host that needs more than ten seconds to give it. They
   dropped it and went on showing the old one.
+- An SSH host that sends without end no longer fills the memory of Mako or the watcher. Mako ends that connection and
+  connects again.
 
 ## [26.12.3] - 2026-12-28
 

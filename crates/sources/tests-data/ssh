@@ -1,7 +1,8 @@
 #!/bin/sh
 # Stands in for ssh in tests, through a link. The files beside the link say what it prints and how it ends. With no
-# "code" there, it logs in and runs the script that comes, on this computer.
+# "code" there, it logs in and runs the script that comes, on this computer, or the one in "script".
 folder=$(dirname "$0")
 cat "$folder/stderr" >&2
+[ ! -e "$folder/script" ] || exec sh "$folder/script"
 [ -e "$folder/code" ] || exec sh -s
 exit "$(cat "$folder/code")"

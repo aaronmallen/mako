@@ -30,7 +30,7 @@ pub async fn run(program: &Path, host: &Target, reporter: &mut Reporter) -> Resu
     let _ = stdin.shutdown().await;
   }
   drop(stdin);
-  let mut lines = BufReader::new(stdout).lines();
+  let mut lines = BufReader::new(stdout).take(inventory::OUTPUT_LIMIT).lines();
   let mut parser = Parser::default();
   let mut connected = false;
   let next = look(program, host, reporter.looks());
@@ -38,10 +38,19 @@ pub async fn run(program: &Path, host: &Target, reporter: &mut Reporter) -> Resu
   loop {
     tokio::select! {
       line = timeout(Duration::from_secs(45), lines.next_line()) => {
-        let Some(line) = line?? else {
+        let line = line??;
+        // The end of a line may be missing here, so what came of it does not count.
+        if lines.get_ref().limit() == 0 {
+          return Err(Error::Ssh(inventory::Error::TooLong.to_string()));
+        }
+        let Some(line) = line else {
           break;
         };
-        if let Some(snapshot) = parser.push(line)? {
+        if line == "@@ end" {
+          // Each sample may be that long.
+          lines.get_mut().set_limit(inventory::OUTPUT_LIMIT);
+        }
+        if let Some(snapshot) = parser.push(&line)? {
           if !connected {
             reporter.send(Event::Connected("key login · polls every 2s".into()));
             connected = true;
@@ -226,11 +235,18 @@ pub mod stand_in {
 
     pub fn let_in(&self) {
       std::fs::write(self.0.join("stderr"), "").unwrap();
-      let _ = std::fs::remove_file(self.0.join("code"));
+      for name in ["code", "script"] {
+        let _ = std::fs::remove_file(self.0.join(name));
+      }
     }
 
     pub fn path(&self) -> PathBuf {
       self.0.join("ssh")
+    }
+
+    /// Runs this in the place of the script that comes from now on.
+    pub fn run(&self, script: &str) {
+      std::fs::write(self.0.join("script"), script).unwrap();
     }
   }
 }
@@ -426,6 +442,46 @@ Host key verification failed.\r
       ssh.let_in();
       while !matches!(next().await, Event::Snapshot(_)) {}
       task.abort();
+    }
+
+    #[tokio::test]
+    async fn it_ends_a_connection_that_sends_a_sample_with_no_end() {
+      for output in ["yes", "tr '\\0' x </dev/zero"] {
+        let folder = tempfile::tempdir().unwrap();
+        let ssh = stand_in::StandIn::new(folder.path());
+        ssh.run(&format!("cat >/dev/null; {output} 2>/dev/null"));
+        let host = Target::new("pi", "pi.lan", SourceType::Ssh);
+        let mut reporter = Reporter::new(mpsc::unbounded_channel().0, None);
+        let path = ssh.path();
+        let end = timeout(Duration::from_secs(20), super::super::run(&path, &host, &mut reporter)).await;
+        assert_eq!(
+          end.unwrap().unwrap_err().to_string(),
+          "the host sent far more than Mako reads"
+        );
+      }
+    }
+
+    #[tokio::test]
+    async fn it_takes_any_number_of_samples_that_are_not_too_long() {
+      let folder = tempfile::tempdir().unwrap();
+      let ssh = stand_in::StandIn::new(folder.path());
+      // Three of these are longer than one may be.
+      ssh.run(
+        "cat >/dev/null; i=0; while [ $i -lt 3 ]; do i=$((i + 1)); printf '@@ uptime\\n%s 1\\n' $i; \
+         printf '@@ stat\\ncpu 1 1 1 1 1 1 1 1\\n@@ load\\n1 1 1\\n@@ filler\\n'; \
+         yes 0123456 | head -c 8000000; echo '@@ end'; done",
+      );
+      let host = Target::new("pi", "pi.lan", SourceType::Ssh);
+      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let mut reporter = Reporter::new(sender, None);
+      let end = super::super::run(&ssh.path(), &host, &mut reporter).await;
+      assert_eq!(end.unwrap_err().to_string(), "connection closed");
+      drop(reporter);
+      let mut snapshots = 0;
+      while let Some(event) = receiver.recv().await {
+        snapshots += usize::from(matches!(event, Event::Snapshot(_)));
+      }
+      assert_eq!(snapshots, 2);
     }
   }
 }
