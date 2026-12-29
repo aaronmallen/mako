@@ -12,6 +12,10 @@ concurrency:
   cancel-in-progress: ${{ forgejo.event_name == 'pull_request' }}
 
 env:
+  # Git tells at length how to name the first branch unless this sets it.
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: init.defaultBranch
+  GIT_CONFIG_VALUE_0: main
   GITHUB_TOKEN: ""
   MISE_SKILLS_AUTO_SYNC: "false"
   MISE_SKILLS_FETCH: "false"

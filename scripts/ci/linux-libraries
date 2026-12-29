@@ -37,4 +37,6 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install --yes --no-install-recommends "${packages[@]}" file libarchive-tools makepkg pacman-package-manager pkg-config zstd
+# The image leaves out manual pages, and fakeroot warns when its own are missing.
+apt-get install --yes --no-install-recommends \
+  --option Dpkg::Options::="--path-include=/usr/share/man/*fake*" "${packages[@]}" file libarchive-tools makepkg pacman-package-manager pkg-config zstd

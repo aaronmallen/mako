@@ -9,6 +9,10 @@ on:
       - "[0-9]+.*"
 
 env:
+  # Git tells at length how to name the first branch unless this sets it.
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: init.defaultBranch
+  GIT_CONFIG_VALUE_0: main
   GITHUB_TOKEN: ""
   MAKO_UPDATE_PUBLIC_KEY: ${{ vars.MAKO_UPDATE_PUBLIC_KEY }}
   MISE_SKILLS_AUTO_SYNC: "false"
