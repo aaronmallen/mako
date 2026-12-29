@@ -10,10 +10,31 @@ public_key="${MAKO_UPDATE_PUBLIC_KEY:?is the key that Mako checks updates with}"
 page=$(cargo metadata --format-version 1 --locked --no-deps | jq -r '.packages[] | select(.name == "mako").repository')
 notes=$(mise run release:notes "$version")
 
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
 # A key and a signature are each a text file in base64. Its second line starts with two bytes for the method and eight
-# that name the key pair.
+# that name the key pair. The key or the signature itself is the rest.
+raw() {
+  base64 -d | sed -n 2p | base64 -d
+}
+
 key_name() {
-  base64 -d | sed -n 2p | base64 -d | od -An -j2 -N8 -tx1
+  raw | od -An -j2 -N8 -tx1
+}
+
+# The bytes before the key are how openssl knows an Ed25519 key.
+{
+  printf '\060\052\060\005\006\003\053\145\160\003\041\000'
+  printf %s "$public_key" | raw | tail -c 32
+} >"$work/key"
+
+# The signature is of the BLAKE2b hash of the file.
+fits() {
+  raw <"$1.sig" | tail -c 64 >"$work/signature"
+  openssl dgst -blake2b512 -binary -out "$work/hash" "$1"
+  openssl pkeyutl -verify -pubin -keyform DER -inkey "$work/key" -rawin -in "$work/hash" -sigfile "$work/signature" \
+    >/dev/null
 }
 
 cd dist
@@ -28,6 +49,10 @@ add() {
   fi
   if [ "$(key_name <"$3.sig")" != "$(printf %s "$public_key" | key_name)" ]; then
     printf 'The signature of %s is not from the key pair of MAKO_UPDATE_PUBLIC_KEY\n' "$3" >&2
+    exit 1
+  fi
+  if ! fits "$3"; then
+    printf 'The signature of %s does not fit the file\n' "$3" >&2
     exit 1
   fi
   platforms=$(printf %s "$platforms" | jq --arg target "$1" --arg format "$2" --rawfile signature "$3.sig" \
