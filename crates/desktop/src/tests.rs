@@ -128,7 +128,8 @@ impl Stage {
     );
     let monitor = Arc::new(monitor.unwrap());
     let mut cx = HeadlessAppContext::with_platform(
-      current_platform(true).text_system(),
+      // Headless Windows measures no text, so the test takes the text system of a full platform and opens no window.
+      current_platform(cfg!(not(windows))).text_system(),
       Arc::new(NoAssets),
       current_headless_renderer,
     );
