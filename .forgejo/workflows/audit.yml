@@ -1,0 +1,38 @@
+name: Audit
+
+# It stands apart from lint, so that a new notice about a dependency stops no other change and no release.
+
+on:
+  pull_request:
+    paths:
+      - Cargo.lock
+  push:
+    branches:
+      - main
+    paths:
+      - Cargo.lock
+  schedule:
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+# A weekly run belongs to nobody, so its mail goes to the owner of the repository.
+enable-email-notifications: true
+
+env:
+  GITHUB_TOKEN: ""
+  MISE_SKILLS_AUTO_SYNC: "false"
+  MISE_SKILLS_FETCH: "false"
+
+jobs:
+  audit:
+    runs-on: aa-ci-rust-linux
+    timeout-minutes: 30
+    steps:
+      - uses: https://github.com/actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: https://github.com/jdx/mise-action@v5
+        with:
+          cache: false
+          github_token: ""
+      - run: mise run audit

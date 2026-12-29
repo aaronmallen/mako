@@ -1,0 +1,7 @@
+#!/usr/bin/env sh
+#MISE description="Check the locked dependencies against the security notices of RustSec"
+#MISE tools={"cargo:cargo-audit"="latest"}
+
+set -e
+
+cargo audit

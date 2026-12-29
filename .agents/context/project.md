@@ -24,6 +24,9 @@ Run all three before every commit, docs alone included, and read how each one en
 
 CI runs lint on Linux, and the tests on Linux, macOS and Windows, on each push to `main`.
 
+`mise run audit` checks `Cargo.lock` against the security notices of RustSec. CI runs it when that file changes and each
+Monday, and mails the owner when it fails.
+
 No check covers the order of declarations. Read `.agents/context/code-style.md` and check that yourself.
 
 A change that a user can see also needs a line under Unreleased in `CHANGELOG.md`.
