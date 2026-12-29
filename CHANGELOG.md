@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Fixed
 
+- When a service asked Mako twice to wait, "Send a test" names the later time. It could name the earlier one, when Mako
+  still had to wait.
 - When you correct the header of a webhook while a message is on its way with the old one, the watcher tries the new
   header at once. It waited an hour when the service refused the old one.
 - When you remove the last rule of a host and add one later, the alerts wait for a new reading. They started at once

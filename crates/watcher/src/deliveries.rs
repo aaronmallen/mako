@@ -189,6 +189,8 @@ impl Deliveries {
   /// Forgets each wait that is over, and each old address with nothing left to do, together with its secret.
   fn sweep(&mut self, now: Now) {
     self.told.retain(|(_, timer)| !timer.is_over(now));
+    // A service can have asked for two waits. The last one in the map counts, and that has to be the longest.
+    self.told.sort_by_key(|(_, timer)| timer.until());
     let told: HashMap<_, _> = self.told.iter().map(|(kind, timer)| (*kind, *timer)).collect();
     for place in &mut self.places {
       place.refuse_test(now, told.get(&place.service().kind()).copied());
@@ -1272,6 +1274,22 @@ mod tests {
       let other = lab.deliveries.test(lab.now, id(2)).unwrap();
       assert_eq!(result(&mut lab, other), Some(TestResult::Gone));
       assert_eq!(lab.deliveries.test(lab.now, id(9)), None);
+    }
+
+    #[test]
+    fn it_says_the_longer_of_two_waits_of_a_service() {
+      for waits in [[100, 10], [10, 100]] {
+        let mut lab = Lab::new(3);
+        lab.name(&[1, 2]);
+        lab.start("nas");
+        let jobs = lab.deliveries.take(lab.now);
+        assert_eq!(jobs.len(), 2);
+        for (job, seconds) in jobs.iter().zip(waits) {
+          lab.deliveries.done(lab.now, job.place, told(seconds, Scope::Service));
+        }
+        let test = lab.deliveries.test(lab.now, id(3)).unwrap();
+        assert_eq!(result(&mut lab, test), Some(TestResult::ToldToWait(1_100_000)));
+      }
     }
 
     #[test]
