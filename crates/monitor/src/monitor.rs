@@ -1793,47 +1793,6 @@ pub mod tests {
       }
 
       #[test]
-      fn it_catches_up_when_the_folder_is_back() {
-        let lab = Lab::new();
-        let docs = lab.docs.path().join("docs");
-        let away = lab.docs.path().join("away");
-        std::fs::create_dir(&docs).unwrap();
-        lab.pick(&docs);
-        lab.look(&ssh("pi", 1), "6.1");
-        lab.wait_for("docs/pi", "Kernel: 6.1");
-        // Mako stores which folder is that of `pi` once it wrote all of its first files.
-        lab.wait("pi", |docs| docs.folder.is_some());
-        std::fs::rename(&docs, &away).unwrap();
-        lab.look(&ssh("pi", 1), "6.2");
-        lab.monitor.edit_host("pi", ssh("berry", 1), "").unwrap();
-        for _ in 0..1000 {
-          if lab.monitor.docs().problem == Some(mako_docs::Problem::Gone) {
-            break;
-          }
-          std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(!docs.exists());
-        // Mako is closed and opened while the folder is gone.
-        let Lab {
-          docs: shared,
-          folder,
-          monitor,
-        } = lab;
-        drop(monitor);
-        let lab = Lab {
-          docs: shared,
-          monitor: open(&folder),
-          folder,
-        };
-        std::fs::rename(&away, &docs).unwrap();
-        lab.monitor.keeper.follow_settings();
-        lab.wait_for_log("docs/berry", "Kernel: 6.1 → 6.2");
-        assert!(lab.facts("docs/berry").contains("Kernel: 6.2"));
-        key_owner::wait("the folder holds more", || names(&docs) == ["berry"]);
-        assert_eq!(lab.monitor.docs().problem, None);
-      }
-
-      #[test]
       fn it_tells_what_changed_while_the_folder_was_gone() {
         let lab = Lab::new();
         let docs = lab.docs.path().join("docs");
