@@ -4484,7 +4484,7 @@ checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 
 [[package]]
 name = "mako"
-version = "26.12.2"
+version = "26.12.3"
 dependencies = [
  "chrono",
  "clap",
@@ -4513,7 +4513,7 @@ dependencies = [
 
 [[package]]
 name = "mako-agent"
-version = "26.12.2"
+version = "26.12.3"
 dependencies = [
  "chrono",
  "clap",
@@ -4545,7 +4545,7 @@ dependencies = [
 
 [[package]]
 name = "mako-collector"
-version = "26.12.2"
+version = "26.12.3"
 dependencies = [
  "mako-model",
  "pretty_assertions",
@@ -4558,7 +4558,7 @@ dependencies = [
 
 [[package]]
 name = "mako-config"
-version = "26.12.2"
+version = "26.12.3"
 dependencies = [
  "chrono",
  "compote",
@@ -4583,7 +4583,7 @@ dependencies = [
 
 [[package]]
 name = "mako-docs"
-version = "26.12.2"
+version = "26.12.3"
 dependencies = [
  "chrono",
  "getset",
@@ -4598,7 +4598,7 @@ dependencies = [
 
 [[package]]
 name = "mako-files"
-version = "26.12.2"
+version = "26.12.3"
 dependencies = [
  "mako-model",
  "pretty_assertions",
@@ -4609,7 +4609,7 @@ dependencies = [
 
 [[package]]
 name = "mako-model"
-version = "26.12.2"
+version = "26.12.3"
 dependencies = [
  "base64 0.23.1",
  "getset",
@@ -4624,7 +4624,7 @@ dependencies = [
 
 [[package]]
 name = "mako-monitor"
-version = "26.12.2"
+version = "26.12.3"
 dependencies = [
  "base64 0.23.1",
  "dir_spec",
@@ -4653,7 +4653,7 @@ dependencies = [
 
 [[package]]
 name = "mako-sources"
-version = "26.12.2"
+version = "26.12.3"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -4679,7 +4679,7 @@ dependencies = [
 
 [[package]]
 name = "mako-stand-in"
-version = "26.12.2"
+version = "26.12.3"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -4694,7 +4694,7 @@ dependencies = [
 
 [[package]]
 name = "mako-store"
-version = "26.12.2"
+version = "26.12.3"
 dependencies = [
  "getset",
  "mako-model",
@@ -4708,7 +4708,7 @@ dependencies = [
 
 [[package]]
 name = "mako-updater"
-version = "26.12.2"
+version = "26.12.3"
 dependencies = [
  "cargo-packager-updater",
  "flate2",
@@ -4720,7 +4720,7 @@ dependencies = [
 
 [[package]]
 name = "mako-watcher"
-version = "26.12.2"
+version = "26.12.3"
 dependencies = [
  "getset",
  "log",

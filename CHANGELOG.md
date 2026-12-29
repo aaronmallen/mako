@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ## [Unreleased]
 
+## [26.12.3] - 2026-12-28
+
 ### Added
 
 - Alerts, a new page in the header. Press a to open it. Mako tells you when a host goes down, a disk fills up, a host
@@ -53,8 +55,6 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   once for each host. Each key moves there the first time Mako reads it, and the old entry stays for older versions.
 - One computer that opens many connections to an agent no longer keeps Makos on other computers out, and no longer fills
   the agent's log.
-- Mako saves the docs of your hosts again when their folder is on a share over SMB on macOS. Saving failed with
-  "Operation not supported".
 
 ## [26.12.2] - 2026-12-27
 
@@ -112,7 +112,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 - Initial release
 
-[Unreleased]: https://aaronmallen.dev/aaron/mako/compare/26.12.2...HEAD
+[Unreleased]: https://aaronmallen.dev/aaron/mako/compare/26.12.3...HEAD
+[26.12.3]: https://aaronmallen.dev/aaron/mako/compare/26.12.2...26.12.3
 [26.12.2]: https://aaronmallen.dev/aaron/mako/compare/26.12.1...26.12.2
 [26.12.1]: https://aaronmallen.dev/aaron/mako/releases/tag/26.12.1
 
