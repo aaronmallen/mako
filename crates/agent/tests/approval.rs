@@ -63,6 +63,11 @@ impl Agent {
 
 impl Drop for Agent {
   fn drop(&mut self) {
+    // Windows leaves the programs that the agent started, such as its look at this computer.
+    #[cfg(windows)]
+    let _ = Command::new("taskkill")
+      .args(["/F", "/T", "/PID", &self.process.id().to_string()])
+      .output();
     let _ = self.process.kill();
     let _ = self.process.wait();
   }

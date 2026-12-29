@@ -307,6 +307,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn it_gives_the_name_of_a_program_and_not_its_arguments() {
+      use std::os::unix::process::CommandExt;
+
       let (port, script) = (
         std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
         "sleep 60 # hunter2",
@@ -314,14 +316,14 @@ mod tests {
       let socket = std::os::fd::OwnedFd::from(port.try_clone().unwrap());
       let mut child = std::process::Command::new("sh")
         .args(["-c", script, "--password=hunter2"])
+        .process_group(0)
         .stdin(socket)
         .spawn()
         .unwrap();
       let number = port.local_addr().unwrap().port();
       drop(port);
       let text = format!("{:?}", crate::inventory::read().unwrap().ports());
-      let _ = child.kill();
-      let _ = child.wait();
+      crate::inventory::end(&mut child);
       assert!(
         text.contains(&format!("number: {number}")) && !text.contains("hunter2"),
         "{text}"
