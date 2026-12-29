@@ -409,7 +409,8 @@ mod tests {
           (Call::fixed(Method::Post, &place(secure.url())), CallFailure::NotTrusted),
         ] {
           let call = call.with_body(MARK).with_header("x-token", MARK);
-          let answer = caller(Duration::from_secs(2)).send(call, &[]).await;
+          // Windows tries a closed port for two seconds before it says no.
+          let answer = caller(Duration::from_secs(5)).send(call, &[]).await;
           let failure = answer.and_then(Answer::success).err().unwrap();
           assert_eq!(failure, expected);
           said += &format!("{failure} {failure:?} ");
