@@ -24,6 +24,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   dropped it and went on showing the old one.
 - An SSH host that sends without end no longer fills the memory of Mako or the watcher. Mako ends that connection and
   connects again.
+- Mako reaches an agent or a TrueNAS host over IPv4 when its name also has IPv6 addresses that do not answer. It waited
+  for those until its time was up. The same holds when it asks for approval.
 
 ## [26.12.3] - 2026-12-28
 

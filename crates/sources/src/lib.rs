@@ -1,6 +1,7 @@
 mod agent;
 mod approval;
 mod approval_request;
+mod connect;
 mod error;
 mod event;
 mod local;

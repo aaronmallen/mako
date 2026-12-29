@@ -12,7 +12,7 @@ use url::Url;
 use zeroize::Zeroizing;
 
 use crate::{
-  Error,
+  Error, connect,
   tls::{Trust, Verifier},
 };
 
@@ -34,12 +34,18 @@ impl Client {
     url
       .set_scheme(scheme)
       .map_err(|()| Error::Protocol("invalid address".into()))?;
+    let place = url
+      .host_str()
+      .zip(url.port_or_known_default())
+      .map(|(address, port)| format!("{address}:{port}"))
+      .ok_or_else(|| Error::Protocol("invalid address".into()))?;
     for version in [NEWEST, "v25.10.0"] {
       url.set_path(&format!("/api/{version}"));
-      let connection = timeout(
-        Duration::from_secs(15),
-        tokio_tungstenite::connect_async_tls_with_config(url.as_str(), None, true, Some(verifier.connector()?)),
-      )
+      let connector = verifier.connector()?;
+      let connection = timeout(Duration::from_secs(15), async {
+        let stream = connect::tcp(&place).await?;
+        tokio_tungstenite::client_async_tls_with_config(url.as_str(), stream, None, Some(connector)).await
+      })
       .await?;
       match connection {
         Ok((socket, _)) => {

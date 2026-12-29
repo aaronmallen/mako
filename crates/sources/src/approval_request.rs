@@ -9,7 +9,6 @@ use std::time::Duration;
 use futures_util::{SinkExt, Stream, StreamExt};
 use mako_model::{ApprovalId, Asking, Code, Ending, Introduction, Key, Offer, Purpose, Request, Response, Target};
 use tokio::{
-  net::TcpStream,
   sync::watch,
   time::{Instant, timeout, timeout_at},
 };
@@ -17,6 +16,7 @@ use tokio_tungstenite::tungstenite::{self, Message, protocol::WebSocketConfig};
 
 use crate::{
   agent::{self, Socket},
+  connect,
   tls::{Trust, Verifier},
 };
 
@@ -153,7 +153,7 @@ async fn ask(host: &Target, key: &Key, name: &str, is_reached: &mut bool) -> Res
   let limits = WebSocketConfig::default()
     .max_frame_size(Some(LARGEST))
     .max_message_size(Some(LARGEST));
-  let stream = TcpStream::connect(format!("{address}:{port}"))
+  let stream = connect::tcp(&format!("{address}:{port}"))
     .await
     .map_err(|error| no_reach(&error))?;
   *is_reached = true;
@@ -547,6 +547,15 @@ mod tests {
         let host = Target::new("box", &address, SourceType::Agent);
         let result = ApprovalRequest::start(&host, &lab.key, "desk", &lab.cancel).await;
         assert!(matches!(result, Err(RequestEnd::NotReached(_))), "{result:?}");
+      }
+
+      #[tokio::test]
+      async fn it_reaches_an_agent_over_ipv4_while_ipv6_says_nothing() {
+        let lab = Lab::new().await;
+        let port = lab.agent.address.rsplit(':').next().unwrap();
+        let host = Target::new("box", &format!("{}:{port}", connect::DUAL_STACK), SourceType::Agent);
+        let request = ApprovalRequest::start(&host, &lab.key, "desk", &lab.cancel).await;
+        assert_eq!(request.unwrap().id, lab.agent.script().petitions[0].id);
       }
 
       #[tokio::test]

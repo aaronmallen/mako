@@ -8,6 +8,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 use crate::{
   Approval, AskKey, Error, Event,
   approval::{self, Session},
+  connect,
   source::Reporter,
   tls::{Trust, Verifier},
 };
@@ -33,15 +34,12 @@ pub async fn run(
 ) -> Result<(), Error> {
   let (address, port) = endpoint(host)?;
   let verifier = Verifier::new(Trust::Any);
-  let (mut socket, _) = timeout(
-    Duration::from_secs(15),
-    tokio_tungstenite::connect_async_tls_with_config(
-      format!("wss://{address}:{port}/"),
-      None,
-      true,
-      Some(verifier.connector()?),
-    ),
-  )
+  let connector = verifier.connector()?;
+  let (mut socket, _) = timeout(Duration::from_secs(15), async {
+    let stream = connect::tcp(&format!("{address}:{port}")).await?;
+    let url = format!("wss://{address}:{port}/");
+    tokio_tungstenite::client_async_tls_with_config(url, stream, None, Some(connector)).await
+  })
   .await??;
   let certificate = verifier.certificate();
   let mut session = Session::new(known.cloned(), certificate.as_deref(), exported(&socket));
@@ -886,6 +884,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn it_answers_in_time_when_no_address_works() {
+      let agent = stand_in::StandIn::start("26.12.3", None).await;
+      let port = agent.address.rsplit(':').next().unwrap().to_owned();
+      drop(agent);
+      tokio::time::pause();
+      let start = tokio::time::Instant::now();
+      let host = Target::new("box", &format!("{}:{port}", connect::DUAL_STACK), SourceType::Agent);
+      let mut reporter = Reporter::new(mpsc::unbounded_channel().0, None);
+      let error = run(&host, None, (None, &AskKey::default()), None, &mut reporter).await;
+      assert!(matches!(error, Err(Error::Timeout(_))), "{error:?}");
+      assert_eq!(start.elapsed().as_secs(), 15);
+    }
+
+    #[tokio::test]
     async fn it_asks_as_before_when_it_wants_every_snapshot() {
       let (wish, times, waited) = connect_to_second_release(5, None).await;
       assert_eq!(wish, r#"{"type":"stream","since":null,"updates":true}"#);
@@ -938,6 +950,29 @@ mod tests {
         near(looked, 2000) && near(entry.from(), 1000) && near(entry.to(), 2000),
         "{looked} {entry:?}"
       );
+    }
+
+    #[tokio::test]
+    async fn it_reads_over_ipv4_while_ipv6_says_nothing() {
+      let agent = stand_in::StandIn::start("26.12.3", None).await;
+      let port = agent.address.rsplit(':').next().unwrap();
+      let host = Target::new("box", &format!("{}:{port}", connect::DUAL_STACK), SourceType::Agent);
+      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let task = tokio::spawn(crate::Source::new(host).run(sender));
+      timeout(Duration::from_secs(10), async {
+        loop {
+          match receiver.recv().await.unwrap() {
+            Event::Snapshot(_) => break,
+            Event::Disconnected {
+              reason, ..
+            } => panic!("{reason}"),
+            _ => {}
+          }
+        }
+      })
+      .await
+      .unwrap();
+      task.abort();
     }
 
     #[tokio::test]

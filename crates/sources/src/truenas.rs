@@ -636,6 +636,14 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn it_reads_over_ipv4_while_ipv6_says_nothing() {
+      let nas = StandIn::start(OLDER).await;
+      let port = nas.address.rsplit(':').next().unwrap();
+      let events = collect(&format!("{}:{port}", crate::connect::DUAL_STACK), None).await;
+      assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
+    }
+
+    #[tokio::test]
     async fn it_refuses_a_certificate_that_changed_after_a_lost_login() {
       let nas = StandIn::start(OLDER).await;
       hang_up(&nas);
