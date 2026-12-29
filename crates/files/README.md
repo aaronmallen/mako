@@ -19,4 +19,4 @@ The feature `stand-in` adds `rights::share`, with which a test opens a file to o
 
 ## Who uses it
 
-`mako-agent` and `mako-watcher`.
+`mako-agent`, `mako-watcher` and `mako-updater`. `mako-config`, `mako-docs` and `mako-monitor` use a part of it.

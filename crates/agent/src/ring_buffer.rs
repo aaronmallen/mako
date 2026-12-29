@@ -133,7 +133,7 @@ fn write(path: &Path, readings: &VecDeque<Reading>) -> Result<File, Error> {
     file.write_all(&line(reading)?)?;
   }
   let file = file.into_inner().map_err(std::io::IntoInnerError::into_error)?;
-  file.as_file().sync_all()?;
+  mako_files::sync(file.as_file())?;
   file.persist(path)?;
   Ok(File::options().append(true).open(path)?)
 }

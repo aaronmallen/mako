@@ -54,6 +54,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   version, and stayed old until you restarted it.
 - An agent that cannot read its saved history at the start leaves the file as it is, and takes those readings back when
   a later try works. It wrote a new history over them, and up to seven days were gone.
+- An agent keeps its certificate, its history and its change log, and can update, on a share on macOS that refuses a
+  full flush. Each of these failed there.
 - Docs lists no containers of a Docker or Podman that runs on another computer. It showed them as those of the host
   when Podman, or Docker on Windows, was set to use another computer.
 - When you pick another docs folder, Mako asks before it uses a folder there with the name of a host and no ID of its

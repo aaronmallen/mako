@@ -35,7 +35,7 @@ impl Identity {
     rights::create_folder(folder)?;
     let mut file = tempfile::Builder::new().make_in(folder, rights::create_file)?;
     file.write_all(&serde_json::to_vec(&identity)?)?;
-    file.as_file().sync_all()?;
+    mako_files::sync(file.as_file())?;
     let (new, path) = (file.into_temp_path(), folder.join(FILE));
     // The library moves no file to a long path on Windows.
     match std::fs::hard_link(&new, &path) {

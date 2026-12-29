@@ -172,7 +172,7 @@ impl ChangeLog {
     }
     let mut file = OpenOptions::new().append(true).open(&path)?;
     let length = file.metadata()?.len();
-    if let Err(error) = file.write_all(&lines).and_then(|()| file.sync_all()) {
+    if let Err(error) = file.write_all(&lines).and_then(|()| mako_files::sync(&file)) {
       // A full disk takes a part, and the next try writes all of it again.
       file.set_len(length)?;
       return Err(error.into());

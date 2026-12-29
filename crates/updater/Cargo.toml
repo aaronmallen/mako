@@ -10,6 +10,7 @@ version.workspace = true
 [dependencies]
 cargo-packager-updater.workspace = true
 flate2.workspace = true
+mako-files.workspace = true
 tar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true

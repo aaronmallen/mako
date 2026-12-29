@@ -71,7 +71,7 @@ impl Download {
       return Err(Error::Missing(name));
     }
     file.as_file().set_permissions(path.metadata()?.permissions())?;
-    file.as_file().sync_all()?;
+    mako_files::sync(file.as_file())?;
     // A system does not run a file that is still open for writing.
     let new = file.into_temp_path();
     let version = &self.update.version;
