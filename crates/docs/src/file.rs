@@ -106,7 +106,8 @@ impl Lock {
     }
     file.write_all(text.as_bytes())?;
     mako_files::sync(file.as_file())?;
-    file.persist(target).map_err(|error| error.error)?;
+    // The library replaces no file on Windows that another program has open to read. The standard one does.
+    fs::rename(file.into_temp_path(), target)?;
     Ok(())
   }
 }
