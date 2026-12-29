@@ -267,12 +267,14 @@ impl Store {
     Ok(kept > 0)
   }
 
+  /// The time of the newest reading. When only averages are left, it is the start of the newest one, so up to ten
+  /// minutes early.
   pub fn latest(&self, host: &str) -> Result<Option<i64>, Error> {
-    Ok(
-      self
-        .lock()
-        .query_row("SELECT max(at) FROM readings WHERE host = ?1", [host], |row| row.get(0))?,
-    )
+    Ok(self.lock().query_row(
+      "SELECT coalesce((SELECT max(at) FROM readings WHERE host = ?1), (SELECT max(at) FROM rollups WHERE host = ?1))",
+      [host],
+      |row| row.get(0),
+    )?)
   }
 
   /// What the looks at a host left, or nothing before the first one.
@@ -487,6 +489,22 @@ mod tests {
           .query_row("SELECT count(*) FROM changes", [], |row| row.get(0))
           .unwrap();
         assert_eq!(left, 0);
+      }
+    }
+
+    mod latest {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_gives_the_newest_average_once_the_detail_is_pruned() {
+        let (_directory, store) = store();
+        store.record("pi", &[cpu(HOUR, 10.0), cpu(HOUR + 1000, 30.0)]).unwrap();
+        assert_eq!(store.latest("pi").unwrap(), Some(HOUR + 1000));
+        store.prune(100 * HOUR, Duration::from_secs(30 * 24 * 60 * 60)).unwrap();
+        assert_eq!(store.latest("pi").unwrap(), Some(HOUR));
+        assert_eq!(store.latest("nas").unwrap(), None);
       }
     }
 
