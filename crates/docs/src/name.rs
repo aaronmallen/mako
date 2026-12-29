@@ -37,10 +37,12 @@ fn is_reserved(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+  use super::*;
+
   mod folder_name {
     use pretty_assertions::assert_eq;
 
-    use crate::folder_name;
+    use super::*;
 
     #[test]
     fn it_gives_a_name_that_every_system_takes() {

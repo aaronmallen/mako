@@ -350,6 +350,12 @@ pub(crate) fn date(time: i64) -> OffsetDateTime {
   OffsetDateTime::from_unix_timestamp(time.div_euclid(1000)).unwrap_or(OffsetDateTime::UNIX_EPOCH)
 }
 
+/// A name, which is never empty.
+pub(crate) fn name(text: &str, limit: usize) -> String {
+  let text = clean(text, limit);
+  if text.is_empty() { UNNAMED.to_owned() } else { text }
+}
+
 /// Takes out all that shows nothing or turns the direction of the text, and cuts the rest.
 fn clean(text: &str, limit: usize) -> String {
   let text: String = text.chars().filter(|&letter| !is_hidden(letter)).collect();
@@ -435,12 +441,6 @@ fn is_hidden(letter: char) -> bool {
       | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
       | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFF8}'
       | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
-}
-
-/// A name, which is never empty.
-pub(crate) fn name(text: &str, limit: usize) -> String {
-  let text = clean(text, limit);
-  if text.is_empty() { UNNAMED.to_owned() } else { text }
 }
 
 fn new_id() -> Bytes<16> {

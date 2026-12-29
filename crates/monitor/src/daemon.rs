@@ -2,8 +2,6 @@
 //! It watches the hosts of one settings file, with the keys in the keyring, and stops while the computer sleeps.
 
 mod hosts;
-#[cfg(test)]
-mod leaks;
 pub mod way;
 
 use std::{
@@ -179,10 +177,15 @@ fn hold(folder: &Path, patience: Duration) -> Result<Option<Lock>, Error> {
 }
 
 #[cfg(test)]
+mod leaks;
+
+#[cfg(test)]
 mod tests {
   use super::*;
 
   mod folder {
+    use pretty_assertions::assert_eq;
+
     use super::*;
 
     #[test]

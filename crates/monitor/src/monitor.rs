@@ -108,6 +108,11 @@ pub struct Monitor {
 }
 
 impl Monitor {
+  /// Whether `MAKO_DOCS` sets the docs folder, so that nobody can change it here.
+  pub fn has_docs_from_outside() -> bool {
+    File::is_set_outside("docs")
+  }
+
   pub fn open(config: Option<PathBuf>, history: Option<PathBuf>) -> Result<Self, Error> {
     Self::open_with(config, history, Arc::new(Remembering::new(SystemKeyring, KEY_TIME)))
   }
@@ -248,11 +253,6 @@ impl Monitor {
   /// Saves the notes of a host, unless somebody changed them since `before`.
   pub fn save_notes(&self, host: &str, before: &Notes, text: &str) -> Result<Saved, Problem> {
     self.keeper.save_notes(host, before, text)
-  }
-
-  /// Whether `MAKO_DOCS` sets the docs folder, so that nobody can change it here.
-  pub fn has_docs_from_outside() -> bool {
-    File::is_set_outside("docs")
   }
 
   pub(crate) fn edit(

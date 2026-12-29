@@ -41,8 +41,6 @@ const PING: Duration = Duration::from_secs(8);
 /// How long such a Mako may say nothing.
 const SILENCE: Duration = Duration::from_secs(20);
 
-type Stream = WebSocketStream<TlsStream<TcpStream>>;
-
 /// The stats that a Mako asked for. Only these leave lines in the log, so that a stranger who asks for approval over and
 /// over cannot fill it.
 struct Feed {
@@ -52,12 +50,6 @@ struct Feed {
   live: watch::Receiver<Option<Utf8Bytes>>,
   log: Log,
   peer: SocketAddr,
-}
-
-impl Drop for Feed {
-  fn drop(&mut self) {
-    self.log.line(&format!("{} left", self.peer));
-  }
 }
 
 impl Feed {
@@ -96,6 +88,14 @@ impl Feed {
     }
   }
 }
+
+impl Drop for Feed {
+  fn drop(&mut self) {
+    self.log.line(&format!("{} left", self.peer));
+  }
+}
+
+type Stream = WebSocketStream<TlsStream<TcpStream>>;
 
 pub fn bind(address: SocketAddr) -> Result<TcpListener, Error> {
   match listen(address) {
@@ -425,19 +425,6 @@ mod tests {
       token: Token,
     }
 
-    /// The change log of an agent, and the way to tell its connections about a look.
-    struct Host {
-      latest: watch::Sender<Latest>,
-      log: ChangeLog,
-    }
-
-    impl Host {
-      fn look(&mut self, at: i64, version: &str) {
-        self.log.push(at, host(version)).unwrap();
-        self.latest.send_replace(Latest::of(&self.log));
-      }
-    }
-
     impl Agent {
       fn start() -> Self {
         Self::start_with(UpdateOrders::Off, None)
@@ -561,6 +548,19 @@ mod tests {
     }
 
     type Client = WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>;
+
+    /// The change log of an agent, and the way to tell its connections about a look.
+    struct Host {
+      latest: watch::Sender<Latest>,
+      log: ChangeLog,
+    }
+
+    impl Host {
+      fn look(&mut self, at: i64, version: &str) {
+        self.log.push(at, host(version)).unwrap();
+        self.latest.send_replace(Latest::of(&self.log));
+      }
+    }
 
     /// Opens a connection to what shows this certificate.
     async fn dial_at(

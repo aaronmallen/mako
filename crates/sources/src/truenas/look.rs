@@ -185,7 +185,6 @@ fn sorted(items: impl Iterator<Item = mako_model::Container>) -> Vec<mako_model:
 #[cfg(test)]
 mod tests {
   use mako_model::{Port, Protocol, Reach, SourceType, Target};
-  use pretty_assertions::assert_eq;
   use tokio::{sync::mpsc, time::timeout};
   use zeroize::Zeroizing;
 
@@ -255,100 +254,120 @@ mod tests {
     (result, snapshots)
   }
 
-  #[tokio::test]
-  async fn it_reads_25_10_with_no_serial_number() {
-    let nas = StandIn::start(OLDER).await;
-    answer(&nas);
-    let inventory = look(&nas, None).await.0.unwrap();
-    assert_eq!(
-      inventory.facts(),
-      &Facts::default()
-        .with_addresses(Part::Read(vec!["192.0.2.20".into()]))
-        .with_computer(Part::Read("iXsystems MINI-R".into()))
-        .with_cpu(Part::Read("Intel Xeon E-2314, 4 threads".into()))
-        .with_disks(Part::Read(vec![
-          Disk::new("WDC WD80EFZX", Some(8_001_563_222_016)),
-          Disk::new("sda", None),
-        ]))
-        .with_memory(Part::Read(33_554_432_000))
-        .with_system(Part::Read("TrueNAS 25.10.0".into()))
-    );
-    let app = |name: &str, version: &str| {
-      let app = mako_model::Container::default();
-      app.with_name(name.into()).with_version(Some(version.into()))
-    };
-    let photos = app("photos", "0.9.0").with_is_running(true).with_ports(vec![
-      Port::new(53, Protocol::Udp, Reach::Addresses(vec!["192.0.2.20".into()])),
-      Port::new(30041, Protocol::Tcp, Reach::Any),
-    ]);
-    assert_eq!(inventory.apps(), &Part::Read(vec![app("files", "3.1.5"), photos]));
-    assert_eq!(
-      (inventory.ports(), inventory.facts().kernel()),
-      (&Part::NotOffered, &Part::NotOffered)
-    );
-    assert!(inventory.software().is_empty() && inventory.containers().is_empty());
-    assert!(!format!("{inventory:?}").contains("SERIAL"));
-    assert_eq!(nas.calls("container.query"), 0);
-  }
+  mod look {
+    use super::*;
 
-  #[tokio::test]
-  async fn it_reads_the_containers_of_27() {
-    let nas = StandIn::start(NEWEST).await;
-    answer(&nas);
-    let inventory = look(&nas, None).await.0.unwrap();
-    let containers = inventory.containers()[0].items().read().unwrap();
-    assert_eq!(
-      (containers[0].name().as_str(), containers[0].is_running()),
-      ("dev-shell", true)
-    );
-    assert_eq!(containers[0].description().as_deref(), Some("Debian 13"));
-    assert_eq!((containers[1].image_name(), containers[1].description()), (None, &None));
-  }
+    mod finish {
+      use pretty_assertions::assert_eq;
 
-  #[tokio::test]
-  async fn it_marks_what_the_key_may_not_read() {
-    let nas = StandIn::start(NEWEST).await;
-    answer(&nas);
-    for method in ["container.query", "disk.query"] {
-      nas.on(method, |_| Answer::Error(json!({"code":-32001})));
+      use super::*;
+
+      #[test]
+      fn it_marks_a_late_answer_and_fails_with_none() {
+        let look = |answers| Look {
+          answers,
+          ends: Instant::now(),
+          has_containers: false,
+          open: Vec::new(),
+        };
+        let system = json!({"physmem":1,"version":"27.0"});
+        let inventory = look(HashMap::from([("system.info", Ok(system))])).finish().unwrap();
+        assert_eq!(inventory.apps(), &Part::Failed(late()));
+        assert_eq!(inventory.facts().system(), &Part::Read("TrueNAS 27.0".into()));
+        assert_eq!(look(HashMap::new()).finish(), Err(late()));
+      }
     }
-    let inventory = look(&nas, None).await.0.unwrap();
-    let reason = "disk.query failed (RPC -32001); check the roles of this API key";
-    assert_eq!(inventory.facts().disks(), &Part::Failed(reason.into()));
-    assert!(matches!(inventory.containers()[0].items(), Part::Failed(_)));
-    assert!(inventory.apps().read().is_some());
   }
 
-  #[tokio::test]
-  async fn it_keeps_the_live_stats_coming_while_an_answer_is_late() {
-    let nas = StandIn::start(OLDER).await;
-    answer(&nas);
-    nas.on("disk.query", |_| Answer::Silence);
-    let (result, snapshots) = look(&nas, None).await;
-    assert_eq!(result, Err("no look".into()));
-    assert_eq!(snapshots, 2);
-  }
+  mod source {
+    use super::*;
 
-  #[tokio::test]
-  async fn it_does_not_look_again_within_the_hour() {
-    let nas = StandIn::start(OLDER).await;
-    let (_, snapshots) = look(&nas, Some(mako_model::now())).await;
-    assert!(snapshots > 0);
-    assert_eq!(nas.calls("disk.query"), 0);
-  }
+    mod run {
+      use pretty_assertions::assert_eq;
 
-  #[test]
-  fn it_marks_a_late_answer_and_fails_with_none() {
-    let look = |answers| Look {
-      answers,
-      ends: Instant::now(),
-      has_containers: false,
-      open: Vec::new(),
-    };
-    let system = json!({"physmem":1,"version":"27.0"});
-    let inventory = look(HashMap::from([("system.info", Ok(system))])).finish().unwrap();
-    assert_eq!(inventory.apps(), &Part::Failed(late()));
-    assert_eq!(inventory.facts().system(), &Part::Read("TrueNAS 27.0".into()));
-    assert_eq!(look(HashMap::new()).finish(), Err(late()));
+      use super::*;
+
+      #[tokio::test]
+      async fn it_does_not_look_again_within_the_hour() {
+        let nas = StandIn::start(OLDER).await;
+        let (_, snapshots) = look(&nas, Some(mako_model::now())).await;
+        assert!(snapshots > 0);
+        assert_eq!(nas.calls("disk.query"), 0);
+      }
+
+      #[tokio::test]
+      async fn it_keeps_the_live_stats_coming_while_an_answer_is_late() {
+        let nas = StandIn::start(OLDER).await;
+        answer(&nas);
+        nas.on("disk.query", |_| Answer::Silence);
+        let (result, snapshots) = look(&nas, None).await;
+        assert_eq!(result, Err("no look".into()));
+        assert_eq!(snapshots, 2);
+      }
+
+      #[tokio::test]
+      async fn it_marks_what_the_key_may_not_read() {
+        let nas = StandIn::start(NEWEST).await;
+        answer(&nas);
+        for method in ["container.query", "disk.query"] {
+          nas.on(method, |_| Answer::Error(json!({"code":-32001})));
+        }
+        let inventory = look(&nas, None).await.0.unwrap();
+        let reason = "disk.query failed (RPC -32001); check the roles of this API key";
+        assert_eq!(inventory.facts().disks(), &Part::Failed(reason.into()));
+        assert!(matches!(inventory.containers()[0].items(), Part::Failed(_)));
+        assert!(inventory.apps().read().is_some());
+      }
+
+      #[tokio::test]
+      async fn it_reads_25_10_with_no_serial_number() {
+        let nas = StandIn::start(OLDER).await;
+        answer(&nas);
+        let inventory = look(&nas, None).await.0.unwrap();
+        assert_eq!(
+          inventory.facts(),
+          &Facts::default()
+            .with_addresses(Part::Read(vec!["192.0.2.20".into()]))
+            .with_computer(Part::Read("iXsystems MINI-R".into()))
+            .with_cpu(Part::Read("Intel Xeon E-2314, 4 threads".into()))
+            .with_disks(Part::Read(vec![
+              Disk::new("WDC WD80EFZX", Some(8_001_563_222_016)),
+              Disk::new("sda", None),
+            ]))
+            .with_memory(Part::Read(33_554_432_000))
+            .with_system(Part::Read("TrueNAS 25.10.0".into()))
+        );
+        let app = |name: &str, version: &str| {
+          let app = mako_model::Container::default();
+          app.with_name(name.into()).with_version(Some(version.into()))
+        };
+        let photos = app("photos", "0.9.0").with_is_running(true).with_ports(vec![
+          Port::new(53, Protocol::Udp, Reach::Addresses(vec!["192.0.2.20".into()])),
+          Port::new(30041, Protocol::Tcp, Reach::Any),
+        ]);
+        assert_eq!(inventory.apps(), &Part::Read(vec![app("files", "3.1.5"), photos]));
+        assert_eq!(
+          (inventory.ports(), inventory.facts().kernel()),
+          (&Part::NotOffered, &Part::NotOffered)
+        );
+        assert!(inventory.software().is_empty() && inventory.containers().is_empty());
+        assert!(!format!("{inventory:?}").contains("SERIAL"));
+        assert_eq!(nas.calls("container.query"), 0);
+      }
+
+      #[tokio::test]
+      async fn it_reads_the_containers_of_27() {
+        let nas = StandIn::start(NEWEST).await;
+        answer(&nas);
+        let inventory = look(&nas, None).await.0.unwrap();
+        let containers = inventory.containers()[0].items().read().unwrap();
+        assert_eq!(
+          (containers[0].name().as_str(), containers[0].is_running()),
+          ("dev-shell", true)
+        );
+        assert_eq!(containers[0].description().as_deref(), Some("Debian 13"));
+        assert_eq!((containers[1].image_name(), containers[1].description()), (None, &None));
+      }
+    }
   }
 }

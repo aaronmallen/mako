@@ -253,7 +253,6 @@ mod tests {
     CallFailure, Condition as Trouble, Delivery, Destination, DownReason, Header, Item, Lost, Region, Rule, RuleHosts,
     Secret,
   };
-  use pretty_assertions::assert_eq;
 
   use super::*;
   use crate::message::{Scope, State, Verdict, Wait};
@@ -461,6 +460,18 @@ mod tests {
     Item::new(id(number), Destination::new(&format!("Place {number}"), service))
   }
 
+  mod deserialize {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_reads_a_file_from_before_it() {
+      let deliveries: Deliveries = serde_json::from_str("{}").unwrap();
+      assert_eq!(deliveries.next_try(), None);
+    }
+  }
+
   mod done {
     use pretty_assertions::assert_eq;
 
@@ -627,6 +638,19 @@ mod tests {
       lab.set_setup();
       lab.run(1, |_, _| ARRIVED);
       assert_eq!(lab.sent(), ["7300 1 start nas"]);
+    }
+  }
+
+  mod is_same_place {
+    use super::*;
+
+    #[test]
+    fn it_tells_the_regions_of_pagerduty_apart() {
+      let regions = [Region::Eu, Region::Us].map(|region| Service::PagerDuty {
+        key: None,
+        region,
+      });
+      assert!(!is_same_place(&regions[0], &regions[1]));
     }
   }
 
@@ -1245,16 +1269,5 @@ mod tests {
       // It is no alert.
       assert_eq!((lab.status(1).waiting, lab.status(1).lost), (0, None));
     }
-  }
-
-  #[test]
-  fn it_reads_a_file_from_before_it() {
-    let deliveries: Deliveries = serde_json::from_str("{}").unwrap();
-    assert_eq!(deliveries.next_try(), None);
-    let regions = [Region::Eu, Region::Us].map(|region| Service::PagerDuty {
-      key: None,
-      region,
-    });
-    assert!(!is_same_place(&regions[0], &regions[1]));
   }
 }

@@ -286,6 +286,8 @@ mod tests {
     }
 
     mod id {
+      use pretty_assertions::assert_eq;
+
       use super::*;
 
       fn read(name: &str) -> Host {

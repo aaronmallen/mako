@@ -20,8 +20,8 @@ struct Run {
 pub(super) struct Track {
   /// The last value that was seen, while the alert is open.
   pub(super) last: Option<f64>,
-  pub(super) open: Option<Alert>,
   missing: Option<Run>,
+  pub(super) open: Option<Alert>,
   value: Option<Run>,
 }
 

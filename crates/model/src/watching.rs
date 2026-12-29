@@ -379,6 +379,35 @@ mod tests {
     }
   }
 
+  mod pings {
+    use super::*;
+
+    mod add {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_keeps_when_the_calls_began_to_fail() {
+        let mut pings = Pings::default();
+        let ping = |at, answer| Ping {
+          answer,
+          at,
+        };
+        let failure = Err(CallFailure::NoAnswer);
+        for (at, answer, since) in [
+          (1, Ok(200), None),
+          (2, failure, Some(2)),
+          (3, failure, Some(2)),
+          (4, Ok(200), None),
+        ] {
+          pings.add(ping(at, answer));
+          assert_eq!((pings.failing_since, pings.last), (since, Some(ping(at, answer))));
+        }
+      }
+    }
+  }
+
   mod watching {
     use super::*;
 
@@ -436,35 +465,6 @@ mod tests {
         assert_eq!(watching.reports(id(3), down), Reported::No);
         assert_eq!(watching.reports(id(1), down), Reported::Yes);
         assert!(watching.sends_nothing(&rule(RuleHosts::Some(vec![id(3)]), vec![id(9)], down)));
-      }
-    }
-  }
-
-  mod pings {
-    use super::*;
-
-    mod add {
-      use pretty_assertions::assert_eq;
-
-      use super::*;
-
-      #[test]
-      fn it_keeps_when_the_calls_began_to_fail() {
-        let mut pings = Pings::default();
-        let ping = |at, answer| Ping {
-          answer,
-          at,
-        };
-        let failure = Err(CallFailure::NoAnswer);
-        for (at, answer, since) in [
-          (1, Ok(200), None),
-          (2, failure, Some(2)),
-          (3, failure, Some(2)),
-          (4, Ok(200), None),
-        ] {
-          pings.add(ping(at, answer));
-          assert_eq!((pings.failing_since, pings.last), (since, Some(ping(at, answer))));
-        }
       }
     }
   }

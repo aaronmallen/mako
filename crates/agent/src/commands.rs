@@ -679,6 +679,42 @@ mod tests {
     }
   }
 
+  mod quote {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    // Windows has neither `sudo` nor `chmod`, and knows no other owner of a folder.
+    #[cfg(unix)]
+    #[test]
+    fn it_gives_the_folder_and_the_id_in_the_command_for_another_user() {
+      let folder = Path::new("/home/one/my state");
+      let said = wrap(&foreign(folder, Path::new("/"), "revoke 3fa9c21e"));
+      assert!(
+        said.contains("mako-agent revoke 3fa9c21e --state '/home/one/my state'"),
+        "{said}"
+      );
+      let trouble = Trouble::Refused(Refusal::Open(folder.into()));
+      let said = wrap(&super::super::trouble(folder, trouble, "approvals").text);
+      assert!(said.contains("chmod 700 '/home/one/my state'"), "{said}");
+    }
+
+    #[test]
+    fn it_quotes_a_word_that_a_shell_would_split_or_change() {
+      let cases = [
+        ("/home/one/state", "/home/one/state"),
+        ("/home/one/my state", "'/home/one/my state'"),
+        ("#1001", "'#1001'"),
+        ("it's", r"'it'\''s'"),
+        ("$HOME", "'$HOME'"),
+        ("", "''"),
+      ];
+      for (word, quoted) in cases {
+        assert_eq!(quote(word), quoted, "{word}");
+      }
+    }
+  }
+
   mod table {
     use pretty_assertions::assert_eq;
 
@@ -732,42 +768,6 @@ mod tests {
           "{version}"
         );
       }
-    }
-  }
-
-  mod quote {
-    use pretty_assertions::assert_eq;
-
-    use super::*;
-
-    #[test]
-    fn it_quotes_a_word_that_a_shell_would_split_or_change() {
-      let cases = [
-        ("/home/one/state", "/home/one/state"),
-        ("/home/one/my state", "'/home/one/my state'"),
-        ("#1001", "'#1001'"),
-        ("it's", r"'it'\''s'"),
-        ("$HOME", "'$HOME'"),
-        ("", "''"),
-      ];
-      for (word, quoted) in cases {
-        assert_eq!(quote(word), quoted, "{word}");
-      }
-    }
-
-    // Windows has neither `sudo` nor `chmod`, and knows no other owner of a folder.
-    #[cfg(unix)]
-    #[test]
-    fn it_gives_the_folder_and_the_id_in_the_command_for_another_user() {
-      let folder = Path::new("/home/one/my state");
-      let said = wrap(&foreign(folder, Path::new("/"), "revoke 3fa9c21e"));
-      assert!(
-        said.contains("mako-agent revoke 3fa9c21e --state '/home/one/my state'"),
-        "{said}"
-      );
-      let trouble = Trouble::Refused(Refusal::Open(folder.into()));
-      let said = wrap(&super::super::trouble(folder, trouble, "approvals").text);
-      assert!(said.contains("chmod 700 '/home/one/my state'"), "{said}");
     }
   }
 

@@ -23,14 +23,14 @@ use crate::{
   widget::{arrows, button},
 };
 
-/// How large the headings are, from the first level to the sixth.
-const HEADINGS: [f32; 6] = [28.0, 24.0, 22.0, 21.0, 21.0, 21.0];
 /// More lists and quotes than this inside each other are no text of a person, and reading them could take forever.
 const DEPTH: usize = 40;
-/// The same for marks inside the words of one paragraph.
-const MARKS: usize = 2000;
+/// How large the headings are, from the first level to the sixth.
+const HEADINGS: [f32; 6] = [28.0, 24.0, 22.0, 21.0, 21.0, 21.0];
 /// From this many bytes on, a text shows as it is: the parser takes seconds for it.
 const LARGE: usize = 500_000;
+/// More marks than this inside the words of one paragraph are no text of a person either.
+const MARKS: usize = 2000;
 
 /// What happens once somebody copied a block of code.
 type Copied = dyn Fn(&str, &mut Window, &mut App);
