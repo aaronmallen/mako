@@ -18,6 +18,8 @@ pub struct RingBuffer {
   averager: Averager,
   capacity: usize,
   file: Option<File>,
+  /// Whether `readings` holds those of the file. Until then nothing may take the place of the file.
+  is_read: bool,
   path: PathBuf,
   readings: VecDeque<Reading>,
   /// How many more lines the file takes before it is written anew.
@@ -27,16 +29,13 @@ pub struct RingBuffer {
 impl RingBuffer {
   /// Takes back what the file holds. Without a file that works, the readings are only kept in memory.
   pub fn open(path: PathBuf, capacity: usize) -> Self {
-    let readings = read(&path, capacity).unwrap_or_else(|error| {
-      eprintln!("mako-agent: cannot read the history: {error}");
-      VecDeque::new()
-    });
     let mut buffer = Self {
       averager: Averager::default(),
       capacity,
       file: None,
+      is_read: false,
       path,
-      readings,
+      readings: VecDeque::new(),
       room: 0,
     };
     // A power cut can leave half a line at the end, which the next one must not follow.
@@ -74,7 +73,7 @@ impl RingBuffer {
   }
 
   fn give_up(&mut self, error: &Error) {
-    eprintln!("mako-agent: cannot save the history, and will try again in an hour: {error}");
+    eprintln!("mako-agent: cannot read or save the history, and will try again in an hour: {error}");
     self.file = None;
     self.room = RETRY;
   }
@@ -82,13 +81,26 @@ impl RingBuffer {
   fn rewrite(&mut self) {
     // Windows does not replace a file that is open.
     self.file = None;
-    match write(&self.path, &self.readings) {
+    match self.take_back().and_then(|()| write(&self.path, &self.readings)) {
       Ok(file) => {
         self.file = Some(file);
         self.room = self.capacity / 7;
       }
       Err(error) => self.give_up(&error),
     }
+  }
+
+  /// Puts the readings of the file before those in memory, unless that is done.
+  fn take_back(&mut self) -> Result<(), Error> {
+    if self.is_read {
+      return Ok(());
+    }
+    let mut readings = read(&self.path, self.capacity)?;
+    readings.append(&mut self.readings);
+    readings.drain(..readings.len().saturating_sub(self.capacity));
+    self.readings = readings;
+    self.is_read = true;
+    Ok(())
   }
 }
 
@@ -148,6 +160,37 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[cfg(unix)]
+      #[test]
+      fn it_leaves_a_file_that_it_cannot_read_until_it_can() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("history.jsonl");
+        let allow = |mode| std::fs::set_permissions(&path, PermissionsExt::from_mode(mode)).unwrap();
+        let mut buffer = RingBuffer::open(path.clone(), 1000);
+        fill(&mut buffer, 0..40);
+        let old = buffer.since(None);
+        drop(buffer);
+        let bytes = std::fs::read(&path).unwrap();
+        allow(0o200);
+        if std::fs::read(&path).is_ok() {
+          // Root may read anything.
+          return;
+        }
+        let mut buffer = RingBuffer::open(path.clone(), 1000);
+        fill(&mut buffer, 40..80);
+        assert_eq!(buffer.since(None).len(), 3);
+        allow(0o600);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        fill(&mut buffer, 80..60 + RETRY as i64 * 10);
+        let all = buffer.since(None);
+        assert_eq!(all[..3], old);
+        assert!(all.len() > RETRY);
+        drop(buffer);
+        assert_eq!(RingBuffer::open(path.clone(), 1000).since(None), all);
+      }
 
       #[test]
       fn it_takes_back_the_readings_after_a_stop_without_warning() {
