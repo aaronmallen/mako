@@ -92,6 +92,9 @@ pub(super) struct Place {
   id: PlaceId,
   /// The service says that this address will never work again.
   is_gone: bool,
+  /// The header changed while the message or the test was on its way that is there now.
+  #[serde(skip)]
+  is_outdated: bool,
   leaving: Option<Leaving>,
   /// What waits, the oldest first.
   line: BTreeMap<i64, Step>,
@@ -118,6 +121,7 @@ impl Place {
       hold: None,
       id: PlaceId::random().expect("the system gives random numbers"),
       is_gone: false,
+      is_outdated: false,
       leaving: None,
       line: BTreeMap::new(),
       lost: None,
@@ -294,6 +298,7 @@ impl Place {
       return;
     }
     self.service = service.clone();
+    self.is_outdated = self.is_busy();
     if matches!(self.hold, Some((Hold::Refused, _))) {
       self.hold = None;
     }
@@ -359,6 +364,7 @@ impl Place {
     if self.is_busy() {
       return None;
     }
+    self.is_outdated = false;
     if let Some(job) = self.take_test() {
       return Some(job);
     }
@@ -561,7 +567,8 @@ impl Place {
         return None;
       }
       Verdict::KeyRefused => {
-        self.hold = Some((Hold::Refused, Timer::new(now, HOUR)));
+        // The service refused a header that is gone, and nobody knows yet what it says of the new one.
+        self.hold = (!self.is_outdated).then(|| (Hold::Refused, Timer::new(now, HOUR)));
         return None;
       }
       Verdict::TryLater(_) => FIRST.saturating_mul(1 << (self.failures - 1).min(10)).min(LONGEST),

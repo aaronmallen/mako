@@ -587,6 +587,40 @@ mod tests {
     }
 
     #[test]
+    fn it_makes_no_pause_for_a_header_that_changed_on_the_way() {
+      let refused = Outcome {
+        answer: Err(CallFailure::Status(401)),
+        verdict: Verdict::KeyRefused,
+      };
+      for is_test in [false, true] {
+        let mut lab = Lab::new(1);
+        lab.start("nas");
+        let test = is_test.then(|| lab.deliveries.test(lab.now, id(1)).unwrap());
+        let late = lab.deliveries.take(lab.now).remove(0);
+        let service = Service::Webhook {
+          address: Some(Secret::new("http://box.lan/1")),
+          header: Some(Header {
+            name: "Token".into(),
+            value: Some(Secret::new("0000")),
+          }),
+        };
+        lab.setup.destinations[0] = Item::new(id(1), Destination::new("Place 1", service.clone()));
+        lab.set_setup();
+        lab.deliveries.done(lab.now, late.place, refused);
+        if let Some(test) = test {
+          let result = TestResult::Failed(CallFailure::Status(401));
+          assert_eq!(lab.deliveries.test_result(test), Some(result));
+        }
+        assert_eq!(lab.status(1).failure, Some(CallFailure::Status(401)));
+        let next = lab.deliveries.take(lab.now).remove(0);
+        assert_eq!((text(&next), &next.service), ("start nas".to_owned(), &service));
+        // A refusal of the new one counts.
+        lab.deliveries.done(lab.now, next.place, refused);
+        assert_eq!(lab.status(1).delivery, Delivery::Refused);
+      }
+    }
+
+    #[test]
     fn it_never_waits_more_than_a_day_for_a_service() {
       let mut lab = Lab::new(1);
       lab.start("nas");
