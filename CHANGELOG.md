@@ -47,17 +47,14 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Point at a graph on Overview to see the time and the value of each host there, highest first.
 - Point at a graph on the page of a host to see the time and its values there.
 
-### Changed
-
-- Mako adds a part to its history database. Mako 26.12.2 and older do not open it after that, so copy `history.db` first
-  if you may want to go back.
-
 ### Fixed
 
 - On macOS, Mako keeps the keys of all hosts in one keychain entry, so a new version asks for the keychain once and not
   once for each host. Each key moves there the first time Mako reads it, and the old entry stays for older versions.
 - One computer that opens many connections to an agent no longer keeps Makos on other computers out, and no longer fills
   the agent's log.
+- Mako saves the docs of your hosts again when their folder is on a share over SMB on macOS. Saving failed with
+  "Operation not supported".
 
 ## [26.12.2] - 2026-12-27
 
