@@ -6,7 +6,7 @@ One offers signed releases of Mako and its agent. The other answers as the test 
 ## Why it exists
 
 An update replaces the program that runs, so its errors must be tested too: a download that breaks, a wrong signature,
-or a server that says nothing. The real release server cannot do that on request. The tests of three crates need this
+or a server that says nothing. The real release server cannot do that on request. The tests of four crates need this
 server, so it has a crate of its own.
 
 The watcher calls services such as Discord. It must also hold up when one of them answers late, badly or not at all,
@@ -27,6 +27,6 @@ This crate is only a dev-dependency, and no release holds it.
 
 ## Who uses it
 
-The tests of `mako` (the desktop app), `mako-agent`, `mako-updater` and `mako-watcher`.
+The tests of `mako` (the desktop app), `mako-agent`, `mako-monitor`, `mako-updater` and `mako-watcher`.
 
 For a TrueNAS server or an agent in a test, use the `stand-in` feature of `mako-sources`.
