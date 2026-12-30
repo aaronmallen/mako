@@ -6,8 +6,8 @@ use std::{
 
 use gpui_kit::{
   App, AppContext, Bounds, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-  MouseMoveEvent, ParentElement, Pixels, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
-  TestSupportExt, Window,
+  MouseMoveEvent, ParentElement, Pixels, Rgba, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement,
+  Styled, TestSupportExt, Window,
   component::input::{Input, InputState},
   div,
   prelude::FluentBuilder,
@@ -107,6 +107,8 @@ pub struct HostScreen {
   showing_containers: HashSet<String>,
   sort: TaskSort,
   tab_focus: [FocusHandle; 6],
+  task_focus: Cell<Option<usize>>,
+  task_scroll: ScrollHandle,
   tips: [Values; 6],
   /// The focus of the button that updates the agent.
   pub(super) update_focus: FocusHandle,
@@ -116,7 +118,16 @@ pub struct HostScreen {
 impl HostScreen {
   pub fn new(window: &mut Window, cx: &mut Context<Mako>) -> Self {
     let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name"));
-    cx.observe(&filter, |_, _, cx| cx.notify()).detach();
+    let mut previous = String::new();
+    cx.observe(&filter, move |this, input, cx| {
+      let text = input.read(cx).value();
+      if previous != text.as_ref() {
+        previous = text.to_string();
+        this.host_screen.task_scroll.set_offset(Default::default());
+      }
+      cx.notify();
+    })
+    .detach();
     Self {
       app_focus: HashMap::new(),
       areas: Default::default(),
@@ -143,6 +154,8 @@ impl HostScreen {
       showing_containers: HashSet::new(),
       sort: TaskSort::Cpu,
       tab_focus: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
+      task_focus: Cell::default(),
+      task_scroll: ScrollHandle::new(),
       tips: Default::default(),
       update_focus: cx.focus_handle().tab_index(0).tab_stop(true),
       upload: Scale::default(),
@@ -160,6 +173,8 @@ impl HostScreen {
     self.busiest.set(None);
     self.disk = Scale::default();
     self.download = Scale::default();
+    self.task_focus.set(None);
+    self.task_scroll = ScrollHandle::new();
     self.tips = Default::default();
     self.upload = Scale::default();
     self.over_rows = false;
@@ -695,7 +710,7 @@ impl Mako {
       )
   }
 
-  /// Everything known about one app, in a strip above the list.
+  /// Everything known about one app.
   fn details(&self, name: &str, app: &Application, total: u64, is_container: bool, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let row = self.app_row(app);
@@ -1299,7 +1314,7 @@ impl Mako {
             Panel::Memory => self.memory_panel(host, snapshot, cx),
             Panel::Network => self.network_panel(host, snapshot, cx),
             Panel::Storage => self.storage_panel(host, snapshot, cx),
-            Panel::Tasks => self.task_panel(host, snapshot, window, cx),
+            Panel::Tasks => self.task_panel(host, snapshot, chunk.len() > 1, window, cx),
           };
           panel
             .id(SharedString::from(format!("panel-{open:?}")))
@@ -1494,7 +1509,14 @@ impl Mako {
     }
   }
 
-  fn task_panel(&self, host: &HostState, snapshot: &Snapshot, window: &Window, cx: &Context<Self>) -> Div {
+  fn task_panel(
+    &self,
+    host: &HostState,
+    snapshot: &Snapshot,
+    beside: bool,
+    window: &Window,
+    cx: &Context<Self>,
+  ) -> Div {
     let palette = &self.palette;
     let screen = &self.host_screen;
     let name = host.host().name();
@@ -1611,6 +1633,85 @@ impl Mako {
       )
       .child(cell(0.18, 12.0, 20.0).text_right().child(last));
     let is_empty = rows.is_empty();
+    let focused = rows.iter().position(|row| {
+      screen
+        .app_focus
+        .get(&row.name)
+        .is_some_and(|focus| focus.is_focused(window))
+    });
+    if screen.task_focus.replace(focused) != focused
+      && beside
+      && let Some(index) = focused
+    {
+      screen.task_scroll.scroll_to_item(index);
+    }
+    let list = div()
+      .id("task-rows")
+      .on_hover(cx.listener(|this, over: &bool, _, cx| {
+        this.host_screen.over_rows = *over;
+        cx.notify();
+      }))
+      .children(rows.into_iter().map(|task| {
+        let selected = details.filter(|app| beside && app.name() == &task.name);
+        let row = self.task_row(task, name, (factor, total), cx);
+        match selected {
+          Some(app) => div()
+            .child(row)
+            .child(self.details(name, app, total, containers_shown, cx)),
+          None => row,
+        }
+      }))
+      .when(is_empty, |panel| {
+        let text = if snapshot.tasks_pending() {
+          "Waiting for its first reading."
+        } else if filter.is_empty() {
+          "Nothing to list."
+        } else {
+          "No name matches this filter."
+        };
+        panel.child(
+          div()
+            .id("tasks-empty")
+            .aria_label(text)
+            .p(px(20.0))
+            .text_color(palette.muted)
+            .child(text)
+            .test_support(),
+        )
+      });
+    let table = div()
+      .min_w(self.palette.text_width(720.0))
+      .text_size(palette.text_size(19.0))
+      .w_full()
+      .child(head);
+    let table = if beside {
+      let content = table
+        .flex()
+        .flex_col()
+        .h_full()
+        .child(scroll::upright_area(list, &screen.task_scroll).flex_1());
+      let across = scroll::Across::new("tasks-bar", div().id("tasks").flex_1().min_h(px(0.)).child(content)).fill();
+      // Keep the table out of the row height calculation, even with hundreds of apps.
+      div()
+        .relative()
+        .flex_1()
+        .min_h(px(320.0))
+        .child(
+          div()
+            .absolute()
+            .inset_0()
+            .pr(px(scroll::WIDTH))
+            .flex()
+            .flex_col()
+            .child(across),
+        )
+        .child(scroll::upright_bar("task-list-bar", &screen.task_scroll))
+    } else {
+      div().child(scroll::Across::new(
+        "tasks-bar",
+        div().id("tasks").child(table.child(list)),
+      ))
+    };
     self
       .panel_box(Panel::Tasks, snapshot, cx)
       .child(
@@ -1639,6 +1740,7 @@ impl Mako {
                 .border_2()
                 .border_color(palette.line)
                 .w(palette.text_width(280.0))
+                .when(beside, |field| field.w_full())
                 .max_w_full()
                 .child(
                   Input::new(&screen.filter)
@@ -1699,48 +1801,12 @@ impl Mako {
               ),
           ),
       )
-      .children(details.map(|app| self.details(name, app, total, containers_shown, cx)))
-      .child(scroll::Across::new(
-        "tasks-bar",
-        div().id("tasks").child(
-          div()
-            .min_w(self.palette.text_width(720.0))
-            .text_size(palette.text_size(19.0))
-            .w_full()
-            .child(head)
-            .child(
-              div()
-                .id("task-rows")
-                .on_hover(cx.listener(|this, over: &bool, _, cx| {
-                  this.host_screen.over_rows = *over;
-                  cx.notify();
-                }))
-                .children(
-                  rows
-                    .into_iter()
-                    .map(|task| self.task_row(task, name, (factor, total), cx)),
-                ),
-            ),
-        ),
-      ))
-      .when(is_empty, |panel| {
-        let text = if snapshot.tasks_pending() {
-          "Waiting for its first reading."
-        } else if filter.is_empty() {
-          "Nothing to list."
-        } else {
-          "No name matches this filter."
-        };
-        panel.child(
-          div()
-            .id("tasks-empty")
-            .aria_label(text)
-            .p(px(20.0))
-            .text_color(palette.muted)
-            .child(text)
-            .test_support(),
-        )
-      })
+      .children(
+        details
+          .filter(|_| !beside)
+          .map(|app| self.details(name, app, total, containers_shown, cx)),
+      )
+      .child(table)
       .when(capped, |panel| {
         let sort = match screen.sort {
           TaskSort::Cpu => "CPU",

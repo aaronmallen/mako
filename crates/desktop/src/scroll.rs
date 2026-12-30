@@ -9,7 +9,9 @@ use gpui_kit::{
   base::{
     Scrollbar, ScrollbarHandle, ScrollbarMode, ScrollbarStyles, ScrollbarTheme, Theme, input::EditorScrollbarRenderer,
   },
-  div, px,
+  div,
+  prelude::FluentBuilder,
+  px,
 };
 
 use crate::palette::Palette;
@@ -27,6 +29,7 @@ const SHORTEST: f32 = 48.0 + 2.0 * INSET;
 #[derive(IntoElement)]
 pub struct Across {
   area: Stateful<Div>,
+  fill: bool,
   handle: Option<ScrollHandle>,
   id: ElementId,
 }
@@ -35,9 +38,16 @@ impl Across {
   pub fn new(id: impl Into<ElementId>, area: Stateful<Div>) -> Self {
     Self {
       area,
+      fill: false,
       handle: None,
       id: id.into(),
     }
+  }
+
+  /// Let the table grow with the other boxes of its row.
+  pub fn fill(mut self) -> Self {
+    self.fill = true;
+    self
   }
 
   /// Scrolls by this handle instead of one of its own.
@@ -58,6 +68,7 @@ impl RenderOnce for Across {
       .flex()
       .flex_col()
       .min_w(px(0.0))
+      .when(self.fill, |table| table.flex_1().min_h(px(0.0)))
       .child(
         self
           .area
@@ -263,6 +274,11 @@ pub fn page<H: ScrollbarHandle + Clone>(handle: &H) -> Div {
 /// A list inside a page, which scrolls by this handle and keeps room for a bar at all times. The wheel moves the page
 /// only once the list is at its end.
 pub fn upright(id: impl Into<ElementId>, area: Stateful<Div>, handle: &ScrollHandle) -> Div {
+  upright_area(area, handle).child(upright_bar(id, handle))
+}
+
+/// A wide table keeps its bar at the edge of the box while the rows move sideways.
+pub fn upright_area(area: Stateful<Div>, handle: &ScrollHandle) -> Div {
   let scroll = handle.clone();
   div()
     .flex()
@@ -286,7 +302,10 @@ pub fn upright(id: impl Into<ElementId>, area: Stateful<Div>, handle: &ScrollHan
         .track_scroll(handle)
         .test_support(),
     )
-    .child(strip().right_0().child(Bar::new(id, Axis::Vertical, handle.clone())))
+}
+
+pub fn upright_bar(id: impl Into<ElementId>, handle: &ScrollHandle) -> Div {
+  strip().right_0().child(Bar::new(id, Axis::Vertical, handle.clone()))
 }
 
 /// How much more there is than fits.

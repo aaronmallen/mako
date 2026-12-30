@@ -6,6 +6,19 @@ use super::*;
 const SIX: &str = "layout = [[['cpu','gpu','memory','storage','network','tasks']]]";
 const THREE: &str = "layout = [[['cpu'],['gpu'],['memory']], [['storage'],['network']], [['tasks']]]";
 
+fn apps(count: usize) -> Snapshot {
+  let apps = (0..count)
+    .map(|index| {
+      App::default()
+        .with_name(format!("app{index:03}"))
+        .with_state(AppState::Running)
+    })
+    .collect();
+  Snapshot::default()
+    .with_at(mako_model::now())
+    .with_tasks(Tasks::Apps(apps))
+}
+
 fn arranged(line: &str) -> Stage {
   let source = format!(
     "[[hosts]]\nname = 'workstation'\nsource = 'ssh'\naddress = '127.0.0.1:1'\n{line}\n[[hosts]]\nname = 'nas-01'\nsource = 'ssh'\naddress = '127.0.0.1:2'\n{line}\n"
@@ -22,6 +35,15 @@ fn focus(stage: &mut Stage, panel: Panel) {
     .update_window(stage.window, |_, window, cx| window.focus(&handle, cx))
     .unwrap();
   stage.draw();
+}
+
+fn processes(count: u32) -> Snapshot {
+  let rows = (0..count)
+    .map(|id| Process::new(id, "compiler", "dev", 1., 1024))
+    .collect();
+  Snapshot::default()
+    .with_at(mako_model::now())
+    .with_tasks(Tasks::Processes(rows))
 }
 
 #[test]
@@ -47,6 +69,18 @@ fn it_fits_six_tabs_and_three_boxes_in_both_themes() {
       }
     }
   }
+}
+
+#[test]
+fn it_hands_the_wheel_to_the_page_at_the_end_of_the_list() {
+  let mut stage = arranged("layout = [[['tasks'],['gpu']]]");
+  stage.resize(1000., 850.);
+  stage.change_host(1, &Event::Snapshot(Box::new(processes(50))));
+  let table = stage.area("tasks");
+  stage.turn_wheel(table.center(), -4000.);
+  assert_eq!(stage.area("tasks"), table);
+  stage.turn_wheel(table.center(), -100.);
+  assert!(stage.area("tasks").top() < table.top());
 }
 
 #[test]
@@ -93,6 +127,43 @@ fn it_keeps_tabs_per_host_without_writing_them() {
   assert!(!stage.is_typing());
   stage.press(&["1"]);
   assert!(stage.shows("panel-Tasks"));
+}
+
+#[test]
+fn it_keeps_the_list_height_for_apps_containers_and_processes_with_no_rows() {
+  for layout in [
+    "layout = [[['tasks'],['gpu']]]",
+    "layout = [[['tasks','memory'],['gpu']]]",
+  ] {
+    let mut stage = arranged(layout);
+    for snapshot in [processes(0), apps(0), apps(1).with_containers(Some(Vec::new()))] {
+      let containers = snapshot.containers().is_some();
+      stage.change_host(1, &Event::Snapshot(Box::new(snapshot)));
+      if containers {
+        stage.click("List: Containers");
+      }
+      assert_eq!(stage.label("tasks-empty").as_deref(), Some("Nothing to list."));
+      assert!(stage.area("tasks").size.height >= px(300.));
+    }
+  }
+}
+
+#[test]
+fn it_keeps_the_rows_short_beside_a_graph_and_full_length_alone() {
+  let mut stage = arranged("layout = [[['tasks'],['gpu'],['memory']]]");
+  stage.resize(1296., 1200.);
+  for count in [3, 50] {
+    stage.change_host(1, &Event::Snapshot(Box::new(processes(count))));
+    let panel = stage.area("panel-Tasks");
+    assert_eq!(panel.size.height, stage.area("panel-Gpu").size.height);
+    assert!(panel.size.height < px(900.), "{panel:?}");
+    stage.save(&format!("tasks-{count}"));
+  }
+  stage.resize(951., 1200.);
+  assert!(stage.area("panel-Tasks").size.height > px(2300.));
+  stage.resize(1296., 1200.);
+  stage.press(&["2", "3"]);
+  assert!(stage.area("panel-Tasks").size.height > px(2300.));
 }
 
 #[test]
@@ -147,6 +218,52 @@ fn it_opens_tabs_by_keyboard_and_returns_focus_when_the_bar_goes() {
   assert!(!stage.shows("tab-Memory"));
   stage.press(&["1"]);
   assert!(stage.shows("panel-Cpu"));
+}
+
+#[test]
+fn it_reveals_an_app_when_the_keyboard_reaches_it() {
+  let mut stage = arranged("layout = [[['tasks'],['gpu']]]");
+  stage.change_host(1, &Event::Snapshot(Box::new(apps(20))));
+  stage.resize(1000., 1000.);
+  stage.click("app-app000");
+  for _ in 0..70 {
+    if stage.find("app-app010".into()).unwrap().focused() == Some(true) {
+      break;
+    }
+    stage.press(&["tab"]);
+  }
+  assert_eq!(stage.find("app-app010".into()).unwrap().focused(), Some(true));
+  let app = stage.area("app-app010");
+  assert!(
+    app.top() >= stage.area("CPU").bottom() && app.bottom() <= stage.area("tasks").bottom(),
+    "{app:?}"
+  );
+}
+
+#[test]
+fn it_scrolls_apps_under_the_heading_and_keeps_the_offset_across_tabs() {
+  let mut stage = arranged("layout = [[['tasks','cpu'],['gpu']]]");
+  stage.change_host(1, &Event::Snapshot(Box::new(apps(200))));
+  stage.resize(1000., 950.);
+  let head = stage.area("CPU");
+  let first = stage.area("app-app000");
+  stage.turn_wheel(first.center(), -140.);
+  assert_eq!(stage.area("CPU"), head);
+  let after = stage.area("app-app000").top();
+  assert!(after < first.top(), "{first:?} {after:?}");
+  stage.change_host(1, &Event::Snapshot(Box::new(apps(200))));
+  stage.press(&["r", "r"]);
+  stage.click("tab-Cpu");
+  stage.click("tab-Tasks");
+  assert_eq!(stage.area("app-app000").top(), after);
+  stage.press(&["f"]);
+  stage.write("app0");
+  assert!(stage.area("app-app000").top() >= stage.area("CPU").bottom());
+  stage.write("z");
+  assert_eq!(
+    stage.label("tasks-empty").as_deref(),
+    Some("No name matches this filter.")
+  );
 }
 
 #[test]
