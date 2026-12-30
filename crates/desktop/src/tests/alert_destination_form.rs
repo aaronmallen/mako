@@ -376,6 +376,8 @@ fn it_adds_pager_duty_and_asks_for_the_key_again_in_another_region() {
   lab
     .stage
     .wait("it did not go out", |_| asked(watcher, "\"region\":\"eu\"") == 1);
+  // The next click opens a form only once this one is closed.
+  lab.pass("the form stays", |stage| !stage.shows("alert-form"));
 
   let mut list = watching();
   let service = Service::PagerDuty {
@@ -446,6 +448,8 @@ fn it_adds_sentry_and_says_that_mako_cannot_close_its_issues() {
   lab
     .stage
     .wait("it did not go out", |_| asked(watcher, "\"sentry\":{\"dsn\":") == 1);
+  // The next click opens a form only once this one is closed.
+  lab.pass("the form stays", |stage| !stage.shows("alert-form"));
 
   let mut list = watching();
   let service = Service::Sentry {
