@@ -120,6 +120,17 @@ impl Interface {
   }
 }
 
+/// The round trip measured by the reader of a host.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Latency {
+  Busy,
+  Local,
+  Milliseconds(f64),
+  NoAnswer,
+  #[default]
+  Pending,
+}
+
 #[derive(Clone, Copy, CopyGetters, Debug, Default, Deserialize, PartialEq, Serialize, WithSetters)]
 #[getset(get_copy = "pub", set_with = "pub")]
 #[serde(default)]
@@ -210,6 +221,9 @@ pub struct Snapshot {
   #[getset(get = "pub")]
   interfaces: Vec<Interface>,
   #[getset(get_copy = "pub")]
+  #[serde(skip)]
+  latency: Latency,
+  #[getset(get_copy = "pub")]
   load: Option<[f64; 3]>,
   #[getset(get_copy = "pub")]
   memory: Memory,
@@ -264,6 +278,10 @@ impl Snapshot {
       .with_disk(percent(used, total))
       .with_download(Some(sum(Interface::download)))
       .with_gpu(self.busiest_gpu().map(Gpu::usage))
+      .with_latency(match self.latency {
+        Latency::Milliseconds(ms) => Some(ms),
+        _ => None,
+      })
       .with_load(self.load.map(|[one, ..]| one))
       .with_memory(percent(self.memory.used, self.memory.total))
       .with_upload(Some(sum(Interface::upload)))
@@ -431,6 +449,14 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[test]
+      fn it_keeps_latency_only_on_this_side_of_the_connection() {
+        let snapshot = Snapshot::default().with_latency(Latency::Milliseconds(12.5));
+        assert_eq!(snapshot.reading().latency(), Some(12.5));
+        assert!(!serde_json::to_string(&snapshot).unwrap().contains("latency"));
+        assert!(!serde_json::to_string(&snapshot.reading()).unwrap().contains("latency"));
+      }
 
       #[test]
       fn it_leaves_out_what_a_host_does_not_report() {

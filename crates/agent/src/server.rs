@@ -2427,6 +2427,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn it_answers_a_ping_with_its_payload_while_streaming() {
+      let agent = Agent::start();
+      let mut socket = agent.stream_at(1000).await;
+      hear_snapshot(&mut socket).await;
+      socket.send(Message::Ping(vec![1, 2, 3].into())).await.unwrap();
+      timeout(LIMIT, async {
+        loop {
+          if let Message::Pong(payload) = socket.next().await.unwrap().unwrap() {
+            assert_eq!(&payload[..], &[1, 2, 3]);
+            break;
+          }
+        }
+        hear_snapshot(&mut socket).await;
+      })
+      .await
+      .unwrap();
+    }
+
+    #[tokio::test]
     async fn it_changes_the_pace_of_a_stream_and_sends_no_history_again() {
       let agent = Agent::start_reading(Slower::that_hangs(true, true), || {
         Collector::new(true).map_err(|error| error.to_string())

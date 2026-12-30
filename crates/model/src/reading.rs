@@ -54,6 +54,8 @@ pub struct Reading {
   disk: Option<f64>,
   download: Option<f64>,
   gpu: Option<f64>,
+  #[serde(skip)]
+  latency: Option<f64>,
   load: Option<f64>,
   memory: Option<f64>,
   upload: Option<f64>,
@@ -77,6 +79,7 @@ impl Reading {
       disk: mean(Self::disk),
       download: mean(Self::download),
       gpu: mean(Self::gpu),
+      latency: mean(Self::latency),
       load: mean(Self::load),
       memory: mean(Self::memory),
       upload: mean(Self::upload),
@@ -168,6 +171,16 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[test]
+      fn it_averages_only_the_latency_that_was_measured() {
+        let readings = [
+          (1.0, Reading::default().with_latency(Some(10.0))),
+          (3.0, Reading::default().with_latency(Some(30.0))),
+          (2.0, Reading::default()),
+        ];
+        assert_eq!(Reading::mean(0, &readings).latency(), Some(25.0));
+      }
 
       #[test]
       fn it_averages_only_the_readings_that_hold_a_value() {

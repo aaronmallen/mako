@@ -7,7 +7,7 @@ use std::{
 };
 
 use mako_collector::{Collector, Slower, inventory, read_fast};
-use mako_model::{Inventory, Snapshot};
+use mako_model::{Inventory, Latency, Snapshot};
 use tokio::{
   pin,
   sync::{mpsc, oneshot},
@@ -157,7 +157,7 @@ pub async fn run(pace: &mut Pace, reporter: &mut Reporter) -> Result<(), Error> 
           reporter.send(Event::Connected("read directly · no agent".into()));
           connected = true;
         }
-        reporter.send(Event::Snapshot(Box::new(snapshot)));
+        reporter.send(Event::Snapshot(Box::new(snapshot.with_latency(Latency::Local))));
       }
       result = &mut next, if connected => {
         reporter.look(result);
@@ -307,6 +307,7 @@ mod tests {
       let Event::Snapshot(snapshot) = next().await else {
         panic!("no snapshot");
       };
+      assert_eq!(snapshot.latency(), Latency::Local);
       assert!(snapshot.core_count() > 0 && snapshot.memory().total() > 0);
       task.abort();
     }

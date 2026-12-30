@@ -234,6 +234,17 @@ mod tests {
       use super::*;
 
       #[test]
+      fn it_keeps_latency_out_of_the_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("history.jsonl");
+        let mut buffer = RingBuffer::open(path.clone(), 14);
+        buffer.push(Reading::default().with_latency(Some(12.0)));
+        buffer.push(Reading::default().with_at(10_000));
+        assert_eq!(lines(&path), 1);
+        assert!(!std::fs::read_to_string(path).unwrap().contains("latency"));
+      }
+
+      #[test]
       fn it_keeps_the_file_from_growing_without_end() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("history.jsonl");

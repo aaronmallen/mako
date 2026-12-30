@@ -2,7 +2,11 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use mako_model::{KnownAgent, Request, Response, Target, Token};
-use tokio::{net::TcpStream, sync::mpsc, time::timeout};
+use tokio::{
+  net::TcpStream,
+  sync::mpsc,
+  time::{Instant, sleep_until, timeout, timeout_at},
+};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
 use crate::{
@@ -10,6 +14,7 @@ use crate::{
   approval::{self, Session},
   connect,
   pace::Pace,
+  ping::Ping,
   source::Reporter,
   tls::{Trust, Verifier},
 };
@@ -148,9 +153,16 @@ pub async fn run(
   }
   let patience = if interval.is_some() { SLOW_PATIENCE } else { PATIENCE };
   let mut last = None;
+  let mut deadline = Instant::now() + patience;
+  let mut ping = Ping::new(Instant::now());
   loop {
-    let response = tokio::select! {
-      response = receive(&mut socket, patience) => response?,
+    if let Some(number) = ping.due(Instant::now()) {
+      let message = Message::Ping(number.to_be_bytes().to_vec().into());
+      timeout(Duration::from_secs(15), socket.send(message)).await??;
+    }
+    let message = tokio::select! {
+      message = timeout_at(deadline, socket.next()) => message?.ok_or(Error::Closed)??,
+      () = sleep_until(ping.wake()) => continue,
       next = session.next() => {
         match next {
           Ok(request) => send(&mut socket, &request).await?,
@@ -175,6 +187,22 @@ pub async fn run(
       Some(after) = wanted.recv() => {
         send(&mut socket, &Request::Changes { after }).await?;
         continue;
+      }
+    };
+    let now = Instant::now();
+    let response = match message {
+      Message::Pong(payload) => {
+        if let Ok(bytes) = payload.as_ref().try_into() {
+          ping.answer(now, u64::from_be_bytes(bytes));
+        }
+        continue;
+      }
+      Message::Close(_) => return Err(Error::Closed),
+      message => {
+        ping.received(message.len());
+        let Message::Text(text) = message else { continue };
+        deadline = now + patience;
+        serde_json::from_str(&text)?
       }
     };
     match response {
@@ -230,7 +258,9 @@ pub async fn run(
         }
         last = Some(snapshot.at());
         let at = snapshot.at() + behind;
-        reporter.send(Event::Snapshot(Box::new(snapshot.with_at(at))));
+        reporter.send(Event::Snapshot(Box::new(
+          snapshot.with_at(at).with_latency(ping.latency(now)),
+        )));
       }
       Response::Update(update) => reporter.send(Event::Update(update)),
       Response::Approval(standing) => {
@@ -629,7 +659,7 @@ pub mod stand_in {
   async fn hear(socket: &mut Client, script: &Mutex<Script>) -> Option<Request> {
     let message = loop {
       let message = socket.next().await?.ok()?;
-      if !message.is_pong() {
+      if !message.is_pong() && !message.is_ping() {
         break message;
       }
     };
@@ -814,7 +844,7 @@ pub mod stand_in {
 
 #[cfg(test)]
 mod tests {
-  use mako_model::{Entry, EntryKind, Inventory, Look, Reading, SourceType};
+  use mako_model::{Entry, EntryKind, Inventory, Latency, Look, Reading, SourceType};
   use tokio::sync::mpsc;
 
   use super::*;
@@ -893,6 +923,81 @@ mod tests {
       }
     }
 
+    /// A peer whose clock advances only when the test says so.
+    struct Link {
+      events: mpsc::UnboundedReceiver<Event>,
+      socket: WebSocketStream<tokio_rustls::server::TlsStream<TcpStream>>,
+    }
+
+    impl Link {
+      async fn start() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = Target::new("box", &listener.local_addr().unwrap().to_string(), SourceType::Agent);
+        let (sender, events) = mpsc::unbounded_channel();
+        tokio::spawn(crate::Source::new(host).run(sender));
+        let (stream, _) = listener.accept().await.unwrap();
+        stream.set_nodelay(true).unwrap();
+        let stream = acceptor(&Certificate::self_signed()).accept(stream).await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        socket.next().await.unwrap().unwrap();
+        socket
+          .send(Message::text(
+            r#"{"type":"welcome","interval_ms":1000,"now":0,"version":"26.12.2"}"#,
+          ))
+          .await
+          .unwrap();
+        socket.next().await.unwrap().unwrap();
+        tokio::time::pause();
+        // A runnable task keeps the clock from jumping to a timeout during socket I/O.
+        tokio::spawn(async {
+          let start = std::time::Instant::now();
+          while start.elapsed() < PATIENCE {
+            tokio::task::yield_now().await;
+          }
+        });
+        Self {
+          events,
+          socket,
+        }
+      }
+
+      async fn ping(&mut self) -> Vec<u8> {
+        for _ in 0..1150 {
+          tokio::select! {
+            biased;
+            message = self.socket.next() => {
+              let Message::Ping(payload) = message.unwrap().unwrap() else { panic!("expected ping") };
+              return payload.to_vec();
+            }
+            () = tokio::task::yield_now() => {}
+          }
+          tokio::time::advance(Duration::from_millis(10)).await;
+        }
+        panic!("no ping")
+      }
+
+      async fn pong(&mut self, payload: Vec<u8>) {
+        self.socket.send(Message::Pong(payload.into())).await.unwrap();
+      }
+
+      async fn snapshot(&mut self) -> Latency {
+        self
+          .socket
+          .send(Message::text(r#"{"type":"snapshot","snapshot":{"at":1,"latency":5}}"#))
+          .await
+          .unwrap();
+        loop {
+          match self.events.recv().await.unwrap() {
+            Event::Snapshot(snapshot) => return snapshot.latency(),
+            Event::Disconnected {
+              ..
+            } => panic!("lost connection"),
+            _ => {}
+          }
+        }
+      }
+    }
+
     /// Connects once to an agent that acts as 26.12.1 did, and says why that ended.
     async fn connect_once(
       certificate: Certificate,
@@ -968,7 +1073,9 @@ mod tests {
         let answer = socket.next().await;
         assert!(matches!(answer, Some(Ok(Message::Pong(_)))), "{answer:?}");
         tell.send(wish.to_text().unwrap().to_owned()).unwrap();
-        socket.next().await;
+        while let Some(Ok(message)) = socket.next().await {
+          assert!(message.is_ping());
+        }
       });
       let (sender, mut receiver) = mpsc::unbounded_channel();
       let mut reporter = Reporter::new(sender, None);
@@ -1101,6 +1208,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn it_drops_a_ping_after_the_reader_stalls() {
+      let mut link = Link::start().await;
+      let number = link.ping().await;
+      link.pong(number).await;
+      tokio::time::advance(Duration::from_millis(300)).await;
+      assert_eq!(link.snapshot().await, Latency::Busy);
+    }
+
+    #[tokio::test]
+    async fn it_drops_a_ping_behind_a_large_history() {
+      let mut link = Link::start().await;
+      let number = link.ping().await;
+      link.pong(vec![]).await;
+      let history = format!(
+        r#"{{"type":"history","readings":[{{"at":1,"latency":5}}{}]}}"#,
+        r#",{"at":2,"cpu":30.0}"#.repeat(160_000)
+      );
+      link.socket.send(Message::text(history)).await.unwrap();
+      while let Some(event) = link.events.recv().await {
+        if let Event::History(readings) = event {
+          assert_eq!(readings[0].latency(), None);
+          break;
+        }
+      }
+      for _ in 0..12 {
+        tokio::time::advance(Duration::from_millis(10)).await;
+      }
+      link.pong(number).await;
+      assert_eq!(link.snapshot().await, Latency::Busy);
+    }
+
+    #[tokio::test]
+    async fn it_expires_an_unanswered_ping_and_resumes_on_the_next_answer() {
+      let mut link = Link::start().await;
+      assert_eq!(link.snapshot().await, Latency::Pending);
+      let first = link.ping().await;
+      link.pong(first.clone()).await;
+      let measured = link.snapshot().await;
+      assert!(matches!(measured, Latency::Milliseconds(ms) if ms > 0.0));
+      let second = link.ping().await;
+      link.pong(first).await;
+      assert_eq!(link.snapshot().await, measured);
+      let third = link.ping().await;
+      link.pong(second).await;
+      assert_eq!(link.snapshot().await, Latency::NoAnswer);
+      link.pong(third).await;
+      assert!(matches!(link.snapshot().await, Latency::Milliseconds(_)));
+    }
+
+    #[tokio::test]
     async fn it_keeps_fast_readings_in_order_and_sets_their_time_right() {
       let mut lab = Lab::start_with_clock(Some(100), Some(FAST), 3_600_000).await;
       let mut last = mako_model::now() - 2000;
@@ -1124,6 +1281,28 @@ mod tests {
       );
       assert_eq!(times, [0, 10_000, 20_000, 30_000]);
       assert!((25..=30).contains(&waited.as_secs()), "{waited:?}");
+    }
+
+    #[tokio::test]
+    async fn it_measures_both_ways_on_a_quiet_link() {
+      let mut link = Link::start().await;
+      for delay in [40, 120] {
+        let mut lowest = f64::INFINITY;
+        for _ in 0..5 {
+          let number = link.ping().await;
+          for _ in 0..2 {
+            for _ in 0..delay / 10 {
+              tokio::time::advance(Duration::from_millis(10)).await;
+            }
+          }
+          link.pong(number).await;
+          if let Latency::Milliseconds(ms) = link.snapshot().await {
+            lowest = lowest.min(ms);
+          }
+        }
+        let round_trip = f64::from(delay * 2);
+        assert!((round_trip..=round_trip + 50.0).contains(&lowest), "{lowest}");
+      }
     }
 
     #[tokio::test]

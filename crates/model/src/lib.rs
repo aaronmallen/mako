@@ -40,7 +40,9 @@ pub use setup::{
   ServiceKind, Setup, ShownDestination, ShownHost, ShownItem, ShownService, ShownSetup, ShownSource, Starter,
   WatchedHost, check_name,
 };
-pub use snapshot::{App, AppState, CacheType, DiskUse, Gpu, Interface, Memory, Process, Snapshot, Tasks, Volume};
+pub use snapshot::{
+  App, AppState, CacheType, DiskUse, Gpu, Interface, Latency, Memory, Process, Snapshot, Tasks, Volume,
+};
 pub use target::{AddressError, SourceType, Target};
 pub use temperature::Temperature;
 pub use token::{Token, TokenError, fingerprint};

@@ -6,6 +6,7 @@ mod error;
 mod event;
 mod local;
 mod pace;
+mod ping;
 mod source;
 mod ssh;
 mod tls;
