@@ -222,10 +222,12 @@ impl<'a> Lines<'a> {
 /// How a change to the log went.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Noted {
-  /// Somebody else changed the same words or deleted them, so nothing was written. This is what they say now.
-  Changed(Option<String>),
+  /// Somebody else changed the same words, moved them or deleted them, so nothing was written. This is how they are now.
+  Changed(Option<Theirs>),
   /// It is in the file. An entry of the person has this ID.
   Done(String),
+  /// Two entries of that day have the same words and nothing else tells them apart, so nothing was written.
+  Twins,
 }
 
 /// All that is in a log, with the newest day first.
@@ -252,8 +254,14 @@ impl Page {
 pub enum Place {
   /// On this entry of Mako.
   Comment(Entry),
-  /// An entry of their own. The ID is empty for a new one, and for one that somebody typed into the file.
-  Yours { day: Date, id: String },
+  /// An entry of their own. It goes to `day`. The ID is empty for a new one, and for one that somebody typed into the
+  /// file.
+  Yours {
+    day: Date,
+    /// The day that it was under when the person began, if there was one above it.
+    from: Option<Date>,
+    id: String,
+  },
 }
 
 /// Words of a person in the file.
@@ -261,6 +269,14 @@ struct Spot {
   day: Option<Date>,
   range: Range<usize>,
   text: String,
+}
+
+/// The words of a person as somebody else left them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Theirs {
+  /// The day whose heading they are under, if there is one above them.
+  pub day: Option<Date>,
+  pub text: String,
 }
 
 /// Puts the words of a person in the file, or says that they changed meanwhile. All else keeps its place.
@@ -271,25 +287,38 @@ pub fn change(text: &str, change: &Change) -> Result<(String, Noted), Problem> {
   let (spot, id) = match &change.place {
     Place::Comment(entry) => (comment_on(&blocks, entry.id()), entry.id().clone()),
     Place::Yours {
-      day,
+      from,
       id,
+      ..
     } => {
-      let spot = yours(&blocks, *day, id, change.before.as_deref());
+      let spot = match yours(&blocks, *from, id, change.before.as_deref()) {
+        Ok(spot) => spot,
+        Err(noted) => return Ok((text.into(), noted)),
+      };
       let id = if id.is_empty() { new_id(text)? } else { id.clone() };
       (spot, id)
     }
   };
-  let now = spot.as_ref().map(|spot| spot.text.clone());
-  if now == words {
+  let now = spot.as_ref().map(|spot| spot.text.as_str());
+  let is_on = |day: Option<Date>| spot.as_ref().is_none_or(|spot| spot.day == day);
+  let (is_at_end, is_at_start) = match &change.place {
+    Place::Comment(_) => (true, true),
+    Place::Yours {
+      day,
+      from,
+      ..
+    } => (is_on(Some(*day)), is_on(*from)),
+  };
+  if now == words.as_deref() && is_at_end {
     // Somebody did the same, or it says that already.
-    let has_moved =
-      matches!(&change.place, Place::Yours { day, .. } if spot.as_ref().is_some_and(|spot| spot.day != Some(*day)));
-    if !has_moved {
-      return Ok((text.into(), Noted::Done(id)));
-    }
+    return Ok((text.into(), Noted::Done(id)));
   }
-  if now != change.before {
-    return Ok((text.into(), Noted::Changed(now)));
+  if now != change.before.as_deref() || !is_at_start {
+    let theirs = spot.map(|spot| Theirs {
+      day: spot.day,
+      text: spot.text,
+    });
+    return Ok((text.into(), Noted::Changed(theirs)));
   }
   let mut file = File {
     is_windows: text.contains("\r\n"),
@@ -700,24 +729,34 @@ fn unguarded(text: &str) -> String {
   text.split('\n').map(unguard).collect::<Vec<_>>().join("\n")
 }
 
-/// Finds an entry of a person by its ID, or by its words when somebody typed it into the file.
-fn yours(blocks: &[Block], day: Date, id: &str, before: Option<&str>) -> Option<Spot> {
-  let mut found = blocks.iter().filter_map(|block| match &block.kind {
-    BlockKind::Yours {
-      id: known,
-      text,
-    } if known == id && (!id.is_empty() || Some(text.as_str()) == before) => Some(Spot {
-      day: block.day,
-      range: block.range.clone(),
-      text: text.clone(),
-    }),
-    _ => None,
-  });
-  let first = found.next()?;
-  if first.day == Some(day) {
-    return Some(first);
+/// Finds an entry of a person by its ID, or by its day and its words when somebody typed it into the file. It fails when
+/// it finds two that are the same.
+fn yours(blocks: &[Block], from: Option<Date>, id: &str, before: Option<&str>) -> Result<Option<Spot>, Noted> {
+  let mut found: Vec<Spot> = blocks
+    .iter()
+    .filter_map(|block| match &block.kind {
+      BlockKind::Yours {
+        id: known,
+        text,
+      } if known == id => Some(Spot {
+        day: block.day,
+        range: block.range.clone(),
+        text: text.clone(),
+      }),
+      _ => None,
+    })
+    .collect();
+  let is_same = |spot: &Spot| spot.day == from && Some(spot.text.as_str()) == before;
+  if found.iter().filter(|spot| is_same(spot)).count() > 1 {
+    return Err(Noted::Twins);
   }
-  Some(found.find(|spot| spot.day == Some(day)).unwrap_or(first))
+  let same = found.iter().position(is_same);
+  // Without an ID, the same words under another day can be another entry.
+  let at = same.or_else(|| {
+    let on_day = found.iter().position(|spot| spot.day == from);
+    on_day.or((!found.is_empty()).then_some(0)).filter(|_| !id.is_empty())
+  });
+  Ok(at.map(|at| found.swap_remove(at)))
 }
 
 #[cfg(test)]
@@ -737,6 +776,14 @@ mod tests {
       text: words.map(Into::into),
     };
     super::change(text, &change).unwrap()
+  }
+
+  /// What a change gives when somebody left these words on this day.
+  fn changed_to(on: &str, text: &str) -> Noted {
+    Noted::Changed(Some(Theirs {
+      day: Some(day(on)),
+      text: text.into(),
+    }))
   }
 
   fn comment_place(text: &str, id: &str) -> Place {
@@ -765,6 +812,15 @@ mod tests {
         } if entry.id() == id => Some((entry, Some(comment))),
         _ => None,
       })
+  }
+
+  /// An entry that goes from one day to another.
+  fn moved_place(from: &str, to: &str, id: &str) -> Place {
+    Place::Yours {
+      day: day(to),
+      from: Some(day(from)),
+      id: id.into(),
+    }
   }
 
   /// The items in short: their day and what they are.
@@ -799,10 +855,7 @@ mod tests {
   }
 
   fn yours_place(on: &str, id: &str) -> Place {
-    Place::Yours {
-      day: day(on),
-      id: id.into(),
-    }
+    moved_place(on, on, id)
   }
 
   mod change {
@@ -855,7 +908,7 @@ mod tests {
       let place = comment_place(sample(), &format!("{AGENT}-6"));
       let words = "Needed for the new tunnel.";
       let theirs = sample().replace(words, "Theirs");
-      let changed = Noted::Changed(Some("Theirs".into()));
+      let changed = changed_to("2026-12-27", "Theirs");
       assert_eq!(
         apply(&theirs, &place, Some(words), Some("Mine")),
         (theirs.clone(), changed.clone())
@@ -877,6 +930,52 @@ mod tests {
       // A change elsewhere stays.
       let (after, _) = apply(&theirs, &place, Some(words), Some("Mine"));
       assert_eq!(after, theirs.replace(words, "Mine"));
+    }
+
+    #[test]
+    fn it_changes_only_the_entry_that_the_person_opened() {
+      let entry = |id: &str, words: &str| {
+        let mark = if id.is_empty() {
+          String::new()
+        } else {
+          format!("<!-- mako {id} -->\n\n")
+        };
+        format!("### You wrote\n\n{mark}{words}\n")
+      };
+      let page = |newer: &str, older: &str| {
+        format!(
+          "{}\n## 2026-12-27\n\n{newer}\n## 2026-12-20\n\n{older}",
+          log::empty("pi")
+        )
+      };
+      // The copy of an entry has its ID too.
+      for id in ["", "you-8c1f03"] {
+        let one = entry(id, "Fan");
+        let text = page(&one, &one);
+        for (from, other) in [("2026-12-27", "2026-12-20"), ("2026-12-20", "2026-12-27")] {
+          let place = moved_place(from, "2026-12-24", id);
+          let days = |text: &str| -> Vec<String> { short(text).iter().map(|item| item[..2].into()).collect() };
+          let (moved, noted) = apply(&text, &place, Some("Fan"), Some("Fan"));
+          assert!(matches!(noted, Noted::Done(_)));
+          let mut expected = [other[8..].to_owned(), "24".into()];
+          expected.sort_by(|a, b| b.cmp(a));
+          assert_eq!(days(&moved), expected, "{moved}");
+          let (gone, _) = apply(&text, &yours_place(from, id), Some("Fan"), None);
+          assert_eq!(days(&gone), [&other[8..]], "{gone}");
+          let (changed, _) = apply(&text, &yours_place(from, id), Some("Fan"), Some("New fan"));
+          let new = short(&changed).into_iter().find(|item| item.ends_with("New fan"));
+          assert!(new.is_some_and(|new| new.starts_with(&from[8..])), "{changed}");
+        }
+        let twins = page(&format!("{one}\n{one}"), &one);
+        for (to, words) in [
+          ("2026-12-24", Some("Fan")),
+          ("2026-12-27", Some("New fan")),
+          ("2026-12-27", None),
+        ] {
+          let place = moved_place("2026-12-27", to, id);
+          assert_eq!(apply(&twins, &place, Some("Fan"), words), (twins.clone(), Noted::Twins));
+        }
+      }
     }
 
     #[test]
@@ -942,11 +1041,59 @@ mod tests {
     }
 
     #[test]
+    fn it_leaves_an_entry_that_somebody_moved() {
+      let words = "Moved the backups to the new disk.";
+      let id = "you-8c1f03";
+      let place = moved_place("2026-12-27", "2026-12-24", id);
+      let (text, _) = apply(sample(), &place, Some(words), Some(words));
+      let changed = changed_to("2026-12-24", words);
+      let elsewhere = moved_place("2026-12-27", "2026-12-20", id);
+      let same_day = yours_place("2026-12-27", id);
+      for (place, after) in [
+        (&elsewhere, Some(words)),
+        (&elsewhere, Some("Mine")),
+        (&same_day, Some("Mine")),
+        (&same_day, None),
+      ] {
+        assert_eq!(
+          apply(&text, place, Some(words), after),
+          (text.clone(), changed.clone()),
+          "{after:?}"
+        );
+      }
+      // Both moved it to one day.
+      assert_eq!(
+        apply(&text, &place, Some(words), Some(words)),
+        (text.clone(), Noted::Done(id.into()))
+      );
+      // Nothing says that one without an ID is the same.
+      let typed = text.replace("<!-- mako you-8c1f03 -->\n\n", "");
+      for place in [
+        moved_place("2026-12-27", "2026-12-20", ""),
+        yours_place("2026-12-27", ""),
+      ] {
+        assert_eq!(
+          apply(&typed, &place, Some(words), Some("Mine")),
+          (typed.clone(), Noted::Changed(None))
+        );
+      }
+      assert_eq!(
+        apply(&typed, &yours_place("2026-12-27", ""), Some(words), None).0,
+        typed
+      );
+    }
+
+    #[test]
     fn it_moves_an_entry_to_another_day_and_gives_a_typed_one_a_name() {
       let text = sample().replace("<!-- mako you-8c1f03 -->\n\n", "");
       let words = "Moved the backups to the new disk.";
       assert!(short(&text).contains(&format!("27 no ID {words}")));
-      let (after, noted) = apply(&text, &yours_place("2026-12-24", ""), Some(words), Some(words));
+      let (after, noted) = apply(
+        &text,
+        &moved_place("2026-12-27", "2026-12-24", ""),
+        Some(words),
+        Some(words),
+      );
       assert!(matches!(&noted, Noted::Done(id) if after.contains(&format!("<!-- mako {id} -->"))));
       let own: Vec<String> = short(&after)
         .into_iter()

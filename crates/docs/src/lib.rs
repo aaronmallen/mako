@@ -12,6 +12,6 @@ pub use folder::{Folder, Holds, Spot, Stamp, Unfit, look_into};
 pub use log::Id;
 pub use name::folder_name;
 pub use notes::{Notes, Saved};
-pub use page::{Change, Item, ItemKind, Noted, Page, Place};
+pub use page::{Change, Item, ItemKind, Noted, Page, Place, Theirs};
 pub use problem::Problem;
 pub use record::{Answer, Record};

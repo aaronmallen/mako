@@ -150,6 +150,10 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - A Mako that slept while it saved notes, or whose share did not answer for a while, no longer writes over what another
   Mako saved meanwhile. It says that the save failed.
 - Mako refuses to save notes over 1 MB and keeps your text in the editor. It saved them, and could not open them again.
+- When somebody moved an entry of your own in a change log while you changed it, Mako says so and asks which day and
+  text to keep. It moved the entry again and said nothing.
+- When two entries that somebody typed into `log.md` have the same words, Mako changes the one that you opened, or says
+  that it cannot tell them apart. It could change the other one.
 - Saving your notes no longer shows the old text for a moment, with a line that the file changed outside Mako.
 - `facts.md` shows the new version of a program when only its dots moved, as from 1.2.34 to 1.23.4. It kept the old one.
 - Mako adds no entry to `log.md` twice when you joined two copies of the file by hand and the number at its top is lower

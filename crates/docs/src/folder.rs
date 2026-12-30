@@ -966,6 +966,7 @@ mod tests {
               before: None,
               place: Place::Yours {
                 day: "1970-01-01".parse().unwrap(),
+                from: None,
                 id: String::new(),
               },
               text: Some(format!("Mine {number}")),

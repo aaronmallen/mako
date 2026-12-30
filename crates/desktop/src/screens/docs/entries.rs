@@ -13,11 +13,11 @@ use gpui_kit::{
   px, relative,
 };
 use jiff::civil::Date;
-use mako_docs::{Change, ItemKind, Noted, Place, Problem};
+use mako_docs::{Change, ItemKind, Noted, Place, Problem, Theirs};
 use mako_model::Entry;
 
 use super::{
-  log::{LogScreen, Thing, day_name, today, when},
+  log::{LogScreen, Thing, day_name, short_day, today, when},
   notes::{Leave, reason},
 };
 use crate::{app::Mako, format, widget::button};
@@ -28,12 +28,16 @@ const FILE: &str = "log.md";
 /// What Mako asks or says in the form.
 enum Ask {
   /// The file has these words in their place now.
-  Conflict(String),
+  Conflict(Theirs),
   Discard,
   Failed(Problem),
   /// Somebody deleted them from the file.
   Gone,
   Leave,
+  /// Somebody moved the entry to another day.
+  Moved(Theirs),
+  /// Two entries are the same.
+  Twins,
 }
 
 impl LogScreen {
@@ -150,6 +154,7 @@ impl Mako {
       Target::New => return None,
       Target::Yours(_, id) => Place::Yours {
         day: at.unwrap_or_else(today),
+        from: at,
         id,
       },
     };
@@ -473,10 +478,12 @@ impl Mako {
         Target::Comment(entry) => Place::Comment(entry.clone()),
         Target::New => Place::Yours {
           day,
+          from: None,
           id: String::new(),
         },
         Target::Yours(_, id) => Place::Yours {
           day,
+          from: writing.found,
           id: id.clone(),
         },
       },
@@ -549,10 +556,32 @@ impl Mako {
             // The line with "Undo" is above the log.
             log.page.reset();
           }
-          Ok(Noted::Changed(_)) => {
-            log.said = Some(format!(
-              "Your {noun} changed outside Mako, so it was not deleted. The log shows the new text."
-            ));
+          Ok(Noted::Changed(theirs)) => {
+            let to = match (&place, theirs) {
+              (
+                Place::Yours {
+                  from, ..
+                },
+                Some(theirs),
+              ) if theirs.day != *from => theirs.day,
+              _ => None,
+            };
+            log.said = Some(match to {
+              Some(day) => format!(
+                "Your {noun} moved to {} outside Mako, so it was not deleted.",
+                short_day(day, today())
+              ),
+              None => {
+                format!("Your {noun} changed outside Mako, so it was not deleted. The log shows the new text.")
+              }
+            });
+          }
+          Ok(Noted::Twins) => {
+            log.said = Some(
+              "Two entries of that day have the same words, so Mako deleted neither. Change the words of one of them in \
+               log.md first."
+                .into(),
+            );
           }
           Err(problem) => log.said = Some(format!("Your {noun} was not deleted: {}.", reason(&problem))),
         }
@@ -568,8 +597,9 @@ impl Mako {
       Ask::Conflict(theirs) => (
         format!("This {noun} changed outside Mako while you were writing"),
         format!(
-          "In the file now:\n\"{theirs}\"\n\nPick which text to keep. The other one is saved in the docs folder, in a \
-           file named \"log (not kept, …).md\"."
+          "In the file now:\n\"{}\"\n\nPick which text to keep. The other one is saved in the docs folder, in a file \
+           named \"log (not kept, …).md\".",
+          theirs.text
         ),
       ),
       Ask::Discard => ("Discard what you wrote?".into(), "Nothing in the file changes.".into()),
@@ -592,6 +622,31 @@ impl Mako {
         format!("Your {noun} is not saved"),
         "Mako asks before you leave it.".into(),
       ),
+      Ask::Moved(theirs) => {
+        let to = theirs
+          .day
+          .map_or_else(|| "a place with no day".into(), |day| short_day(day, today()));
+        let mine = self.docs.log.writing.as_ref();
+        let has_two = mine.is_some_and(|writing| writing.field.read(cx).value().trim() != theirs.text);
+        let mut body = format!("Another Mako moved it to {to}. Mako changed nothing. Pick which day and text to keep.");
+        if has_two {
+          body.push_str(&format!(
+            " The other text is saved in the docs folder, in a file named \"log (not kept, …).md\".\n\nIn the file \
+             now:\n\"{}\"",
+            theirs.text
+          ));
+        }
+        (
+          format!("This {noun} moved to another day while you were writing"),
+          body,
+        )
+      }
+      Ask::Twins => (
+        "Mako cannot tell two entries apart".into(),
+        "Two entries of that day have the same words. Mako changed neither. Change the words of one of them in log.md, \
+         then open this one again. Your text is still here."
+          .into(),
+      ),
     };
     let choice = |id: &'static str, label: &'static str, act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
       button(id, label, palette)
@@ -610,15 +665,22 @@ impl Mako {
     });
     let discard = || choice("log-discard", "Discard", Self::close_entry);
     let buttons = match ask {
-      Ask::Conflict(_) => vec![
-        choice("log-mine", "Keep mine", |this, window, cx| {
-          this.settle_entry(true, window, cx)
-        }),
-        choice("log-theirs", "Take the file’s", |this, window, cx| {
-          this.settle_entry(false, window, cx);
-        }),
-        go_on,
-      ],
+      Ask::Conflict(_) | Ask::Moved(_) => {
+        let theirs = if matches!(ask, Ask::Moved(_)) {
+          "Take the other"
+        } else {
+          "Take the file’s"
+        };
+        vec![
+          choice("log-mine", "Keep mine", |this, window, cx| {
+            this.settle_entry(true, window, cx)
+          }),
+          choice("log-theirs", theirs, |this, window, cx| {
+            this.settle_entry(false, window, cx);
+          }),
+          go_on,
+        ]
+      }
       Ask::Discard => vec![discard(), go_on],
       Ask::Failed(_) => vec![choice("log-again", "Try again", Self::save_entry), go_on],
       Ask::Gone => vec![
@@ -632,6 +694,7 @@ impl Mako {
         go_on,
       ],
       Ask::Leave => vec![choice("log-save-first", "Save", Self::save_entry), discard(), go_on],
+      Ask::Twins => vec![go_on, discard()],
     };
     div()
       .id("log-ask")
@@ -656,18 +719,22 @@ impl Mako {
     let Some(writing) = &mut self.docs.log.writing else {
       return;
     };
-    let Some(Ask::Conflict(theirs)) = &writing.ask else {
+    let Some(Ask::Conflict(theirs) | Ask::Moved(theirs)) = &writing.ask else {
       return;
     };
     let theirs = theirs.clone();
     let mine = writing.field.read(cx).value();
-    let left = if keeps_mine { &theirs } else { mine.as_str() };
-    if let Err(problem) = self.monitor.keep_aside(&host, FILE, left) {
+    let left = if keeps_mine { &theirs.text } else { mine.as_str() };
+    // After a move alone, no words are left over.
+    if theirs.text != mine.trim()
+      && let Err(problem) = self.monitor.keep_aside(&host, FILE, left)
+    {
       writing.ask = Some(Ask::Failed(problem));
       return cx.notify();
     }
     if keeps_mine {
-      writing.before = Some(theirs);
+      writing.before = Some(theirs.text);
+      writing.found = theirs.day;
       self.save_entry(window, cx);
     } else {
       self.read_log_now(None, cx);
@@ -691,11 +758,21 @@ impl Mako {
     let id = match noted {
       Ok(Noted::Done(id)) => id,
       Ok(Noted::Changed(Some(theirs))) => {
-        writing.ask = Some(Ask::Conflict(theirs));
+        let has_moved =
+          writing.before.is_some() && matches!(writing.target, Target::Yours(..)) && theirs.day != writing.found;
+        writing.ask = Some(if has_moved {
+          Ask::Moved(theirs)
+        } else {
+          Ask::Conflict(theirs)
+        });
         return;
       }
       Ok(Noted::Changed(None)) => {
         writing.ask = Some(Ask::Gone);
+        return;
+      }
+      Ok(Noted::Twins) => {
+        writing.ask = Some(Ask::Twins);
         return;
       }
       Err(problem) => {
@@ -712,6 +789,7 @@ impl Mako {
         writing.target = Target::Yours(key, id);
       }
       writing.before = Some(saved.0.trim().to_owned());
+      writing.found = format::read_day(&saved.1, today());
       writing.from = saved;
       writing.ask = writing.leave.is_some().then_some(Ask::Leave);
       return self.read_log_now(None, cx);
@@ -749,7 +827,7 @@ impl Mako {
             this.docs.log.take_focus(window, cx);
             key = Some(id.into());
           }
-          Ok(Noted::Changed(_)) => {
+          Ok(Noted::Changed(_) | Noted::Twins) => {
             this.docs.log.said = Some(format!(
               "Somebody wrote another {noun} there meanwhile, so yours did not come back."
             ));
@@ -802,6 +880,7 @@ impl Mako {
     field.update(cx, |field, cx| field.focus(window, cx));
     cx.observe(&field, |_, _, cx| cx.notify()).detach();
     let has_date = !matches!(target, Target::Comment(_));
+    let found = day;
     let day = SharedString::from(day.map_or_else(String::new, |day| day.strftime("%-d %b %Y").to_string()));
     let date = has_date.then(|| {
       let date = cx.new(|cx| {
@@ -822,6 +901,7 @@ impl Mako {
       field,
       focus: cx.focus_handle().tab_index(0).tab_stop(true),
       form: cx.focus_handle(),
+      found,
       from: (from, day),
       is_saving: false,
       leave: None,
@@ -874,6 +954,8 @@ pub(super) struct Writing {
   focus: FocusHandle,
   /// The focus of the whole form, which keeps it alive while it is out of view.
   form: FocusHandle,
+  /// The day that the entry is under in the file, as far as Mako knows.
+  found: Option<Date>,
   /// The text and the day at the start.
   from: (SharedString, SharedString),
   is_saving: bool,

@@ -9,6 +9,16 @@ use super::{
   *,
 };
 
+/// An entry of Mako, since a log of none says so in the place of its count.
+const OLD: &str = "
+## 2020-01-01
+
+### In the hour before 12:00
+
+<!-- mako a1b2-1 2020-01-01T11:00:00Z 2020-01-01T12:00:00Z -->
+
+- `+` Installed curl 7.68.0 (apt)
+";
 const SAVE: &str = if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" };
 
 fn day(days_ago: i64) -> String {
@@ -294,6 +304,40 @@ fn it_loses_no_words_that_changed_elsewhere() {
 }
 
 #[test]
+fn it_moves_only_the_entry_that_was_opened() {
+  let entry = "\n### You wrote\n\nNew fan\n";
+  let on = |days_ago: i64| format!("\n## {}\n", days_from_today(-days_ago));
+  let start = "# Change log of box\n\n<!-- mako log 1 -->\n";
+  let heading = |days_ago: i64| format!("## {}\n\n### You wrote", days_from_today(-days_ago));
+  let mut lab = lab(1200.0, &format!("{start}{}{entry}{}{entry}{OLD}", on(1), on(5)));
+  lab.stage.click("log edit typed 2");
+  set_day(&mut lab, &day(3));
+  lab.stage.press(&[SAVE]);
+  wait_for_form(&mut lab, false);
+  let log = lab.log();
+  assert!(log.contains(&heading(1)) && log.contains(&heading(3)), "{log}");
+  assert!(!log.contains(&heading(5)), "{log}");
+  // Both on one day.
+  let twins = format!("{start}{}{entry}{entry}{OLD}", on(1));
+  let mut lab = super::change_log::lab(1200.0, &twins);
+  lab.stage.click("log delete typed 2");
+  let said = "Two entries of that day have the same words, so Mako deleted neither.";
+  lab.stage.wait("the reason", |stage| {
+    stage.label("log-said").is_some_and(|line| line.starts_with(said))
+  });
+  lab.stage.click("log edit typed 2");
+  lab.stage.write("Very ");
+  lab.stage.press(&[SAVE]);
+  lab.stage.wait("the question", |stage| stage.shows("log-ask"));
+  let asked = lab.stage.label("log-ask").unwrap();
+  assert!(asked.starts_with("Mako cannot tell two entries apart. "), "{asked}");
+  lab.stage.save("entry-twins");
+  lab.stage.click("log-go-on");
+  assert_eq!(text(&mut lab), "Very New fan");
+  assert_eq!(lab.log(), twins);
+}
+
+#[test]
 fn it_says_what_is_wrong_with_an_entry() {
   let mut lab = lab(560.0, &sample());
   lab.stage.press(&["w"]);
@@ -319,6 +363,55 @@ fn it_says_what_is_wrong_with_an_entry() {
   );
   lab.stage.turn_theme(Mode::Light);
   lab.stage.save("entry-error");
+}
+
+#[test]
+fn it_says_when_another_mako_moved_an_entry() {
+  let log = |days_ago: i64| {
+    format!(
+      "# Change log of box\n\n<!-- mako log 1 -->\n\n## {}\n\n### You wrote\n\n<!-- mako you-000001 -->\n\nNew fan\n{OLD}",
+      days_from_today(-days_ago)
+    )
+  };
+  for keeps_mine in [true, false] {
+    let mut lab = lab(1200.0, &log(1));
+    lab.stage.click("log edit you-000001");
+    set_day(&mut lab, &day(3));
+    lab.write_log(&log(5));
+    lab.stage.press(&[SAVE]);
+    lab.stage.wait("the question", |stage| stage.shows("log-ask"));
+    let asked = lab.stage.label("log-ask").unwrap();
+    assert!(
+      asked.starts_with("This entry moved to another day while you were writing. Another Mako moved it to "),
+      "{asked}"
+    );
+    assert!(
+      asked.ends_with(" Mako changed nothing. Pick which day and text to keep."),
+      "{asked}"
+    );
+    assert_eq!(lab.log(), log(5));
+    lab.stage.save("entry-moved");
+    lab.stage.click(if keeps_mine { "log-mine" } else { "log-theirs" });
+    wait_for_form(&mut lab, false);
+    assert_eq!(lab.log(), log(if keeps_mine { 3 } else { 5 }));
+    // The words are the same, so none are left over.
+    let files = std::fs::read_dir(lab.docs.path().join("box")).unwrap().flatten();
+    assert_eq!(
+      files
+        .filter(|file| file.file_name().to_str().unwrap().contains("not kept"))
+        .count(),
+      0
+    );
+  }
+  let mut lab = lab(1200.0, &log(1));
+  lab.write_log(&log(5));
+  lab.stage.click("log delete you-000001");
+  lab.stage.wait("the reason", |stage| {
+    stage
+      .label("log-said")
+      .is_some_and(|line| line.ends_with(" outside Mako, so it was not deleted."))
+  });
+  assert_eq!(lab.log(), log(5));
 }
 
 #[test]

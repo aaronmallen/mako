@@ -1962,6 +1962,7 @@ pub mod tests {
           before: None,
           place: mako_docs::Place::Yours {
             day: "2026-12-27".parse().unwrap(),
+            from: None,
             id: String::new(),
           },
           text: Some("Bought it".into()),
