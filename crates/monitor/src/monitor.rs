@@ -2909,18 +2909,23 @@ pub mod tests {
     }
 
     mod set_collecting {
+      use pretty_assertions::assert_eq;
+
       use super::*;
 
       #[test]
       fn it_stops_and_restarts_every_watch() {
         let folder = tempfile::tempdir().unwrap();
         let monitor = open(&folder);
-        let host = Host::new("pi", "127.0.0.1:1", SourceType::Ssh).unwrap();
-        monitor.add_host(host, "").unwrap();
+        for name in ["pi", "nas"] {
+          let host = Host::new(name, "127.0.0.1:1", SourceType::Ssh).unwrap();
+          monitor.add_host(host, "").unwrap();
+        }
+        let has_task = || [0, 1].map(|index| monitor.watches()[index].task.is_some());
         monitor.set_collecting(false);
-        assert!(monitor.watches()[0].task.is_none());
+        assert_eq!(has_task(), [false; 2]);
         monitor.set_collecting(true);
-        assert!(monitor.watches()[0].task.is_some());
+        assert_eq!(has_task(), [true; 2]);
       }
 
       #[test]
