@@ -247,7 +247,7 @@ mod tests {
     use super::*;
 
     mod for_watcher {
-      use mako_model::Snapshot;
+      use mako_model::{Snapshot, Tasks};
       use pretty_assertions::assert_eq;
       use serde_json::json;
 
@@ -417,11 +417,22 @@ mod tests {
         assert_eq!(Watch::start(source()).lose().await, Cause::OldAgent);
       }
 
+      #[tokio::test]
+      async fn it_reads_no_process_of_this_computer() {
+        let target = || Target::new(ID, "", SourceType::Local);
+        for (source, has_processes) in [(Source::for_watcher(target()), false), (Source::new(target()), true)] {
+          let snapshot = Watch::start(source).snapshot().await;
+          let Tasks::Processes(processes) = snapshot.tasks() else {
+            panic!("a host lists processes");
+          };
+          assert_eq!(!processes.is_empty(), has_processes);
+          assert!(snapshot.memory().total() > 0);
+        }
+      }
+
       #[cfg(unix)]
       #[tokio::test]
       async fn it_reads_no_process_over_ssh() {
-        use mako_model::Tasks;
-
         let folder = tempfile::tempdir().unwrap();
         let ssh = crate::ssh::stand_in::StandIn::new(folder.path());
         let target = || Target::new(ID, "127.0.0.1", SourceType::Ssh);

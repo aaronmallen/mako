@@ -49,7 +49,7 @@ pub fn start(folder: &Path) -> Result<Samples, Error> {
     ))),
     live: Arc::default(),
   };
-  let mut collector = Collector::new().map_err(|error| Error::Sampler(error.to_string()))?;
+  let mut collector = Collector::new(true).map_err(|error| Error::Sampler(error.to_string()))?;
   let (history, live) = (Arc::downgrade(&samples.history), samples.live.clone());
   std::thread::spawn(move || {
     // The system needs a moment before it can tell how busy the CPU is.

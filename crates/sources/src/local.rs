@@ -14,11 +14,13 @@ use crate::{
 
 const INTERVAL: Duration = Duration::from_secs(1);
 
-/// Reads the computer Mako runs on, from a thread that ends when nobody listens.
+/// Reads the computer Mako runs on, from a thread that ends when nobody listens. A watcher gets no processes, since no
+/// alert reads them.
 pub async fn run(reporter: &mut Reporter) -> Result<(), Error> {
   let (sender, mut receiver) = mpsc::channel(1);
+  let has_processes = !reporter.is_watcher();
   std::thread::spawn(move || {
-    let mut collector = match Collector::new() {
+    let mut collector = match Collector::new(has_processes) {
       Ok(collector) => collector,
       Err(error) => {
         let _ = sender.blocking_send(Err(Error::Local(error.to_string())));

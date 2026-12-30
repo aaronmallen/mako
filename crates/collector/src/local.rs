@@ -17,6 +17,7 @@ pub struct Collector {
   components: Option<Components>,
   disks: Disks,
   gpus: Arc<Mutex<(Instant, Vec<Gpu>)>>,
+  has_processes: bool,
   networks: Networks,
   refreshed: Instant,
   system: System,
@@ -25,7 +26,8 @@ pub struct Collector {
 }
 
 impl Collector {
-  pub fn new() -> Result<Self, sysinfo::Error> {
+  /// The process list costs the most, so a caller that reads none can leave it out.
+  pub fn new(has_processes: bool) -> Result<Self, sysinfo::Error> {
     let gpus = Arc::new(Mutex::new((Instant::now(), Vec::new())));
     let latest = Arc::downgrade(&gpus);
     std::thread::spawn(move || {
@@ -41,10 +43,15 @@ impl Collector {
       components: Components::new_with_refreshed_list().ok(),
       disks: Disks::new_with_refreshed_list()?,
       gpus,
+      has_processes,
       networks: Networks::new_with_refreshed_list()?,
       refreshed: Instant::now(),
       system: System::new()?,
-      users: Users::new_with_refreshed_list()?,
+      users: if has_processes {
+        Users::new_with_refreshed_list()?
+      } else {
+        Users::new()?
+      },
       users_refreshed: Instant::now(),
     };
     collector.refresh();
@@ -182,6 +189,14 @@ impl Collector {
       .system
       .refresh_cpu_specifics(CpuRefreshKind::nothing().with_usage());
     self.system.refresh_memory_specifics(MemoryRefreshKind::everything());
+    if let Some(components) = &mut self.components {
+      components.refresh(false);
+    }
+    self.disks.refresh(true);
+    self.networks.refresh(true);
+    if !self.has_processes {
+      return;
+    }
     self.system.refresh_processes_specifics(
       ProcessesToUpdate::All,
       true,
@@ -191,11 +206,6 @@ impl Collector {
         .with_user(UpdateKind::OnlyIfNotSet)
         .without_tasks(),
     );
-    if let Some(components) = &mut self.components {
-      components.refresh(false);
-    }
-    self.disks.refresh(true);
-    self.networks.refresh(true);
     if self.users_refreshed.elapsed() > Duration::from_secs(300) {
       self.users.refresh();
       self.users_refreshed = Instant::now();
@@ -245,11 +255,22 @@ mod tests {
     use super::*;
 
     mod snapshot {
+      use pretty_assertions::assert_eq;
+
       use super::*;
 
       #[test]
+      fn it_reads_no_process_when_nobody_wants_them() {
+        let mut collector = Collector::new(false).unwrap();
+        let snapshot = collector.snapshot();
+        assert_eq!(snapshot.tasks(), &Tasks::Processes(Vec::new()));
+        assert!(snapshot.memory().total() > 0);
+        assert!(collector.system.processes().is_empty() && collector.users.is_empty());
+      }
+
+      #[test]
       fn it_reads_this_host() {
-        let mut collector = Collector::new().unwrap();
+        let mut collector = Collector::new(true).unwrap();
         std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
         let snapshot = collector.snapshot();
         assert!(snapshot.core_count() > 0);
