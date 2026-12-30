@@ -43,7 +43,8 @@ impl Drop for Keys {
 pub fn delete(entries: &impl Entries, lock: Option<&Path>, host: &str) -> Result<(), Error> {
   let _turn = turn(lock);
   change(entries, |keys| {
-    keys.0.remove(host);
+    // The removed key wipes itself.
+    keys.0.remove(host).map(Zeroizing::new).is_some()
   })?;
   match entries.remove(host) {
     Ok(()) | Err(::keyring::Error::NoEntry) => Ok(()),
@@ -79,7 +80,8 @@ pub fn load(entries: &impl Entries, lock: Option<&Path>, host: &str) -> Result<O
 pub fn save(entries: &impl Entries, lock: Option<&Path>, host: &str, key: &str) -> Result<(), Error> {
   let _turn = turn(lock);
   change(entries, |keys| {
-    keys.0.insert(host.to_owned(), key.to_owned());
+    let old = keys.0.insert(host.to_owned(), key.to_owned()).map(Zeroizing::new);
+    old.is_none_or(|old| *old != key)
   })?;
   match entries.remove(host) {
     Ok(()) | Err(::keyring::Error::NoEntry) => Ok(()),
@@ -90,15 +92,11 @@ pub fn save(entries: &impl Entries, lock: Option<&Path>, host: &str, key: &str) 
   }
 }
 
-/// Reads the shared entry, changes it and writes it back. The caller holds the `turn`.
-fn change(entries: &impl Entries, edit: impl FnOnce(&mut Keys)) -> Result<(), Error> {
+/// Reads the shared entry, changes it and writes it back if `edit` says that it changed something. The caller holds the
+/// `turn`.
+fn change(entries: &impl Entries, edit: impl FnOnce(&mut Keys) -> bool) -> Result<(), Error> {
   let mut keys = read(entries)?;
-  let before = keys.0.clone();
-  edit(&mut keys);
-  if keys.0 == before {
-    return Ok(());
-  }
-  write(entries, &keys)
+  if edit(&mut keys) { write(entries, &keys) } else { Ok(()) }
 }
 
 /// What the shared entry holds. A damaged one counts as empty, so the old entries still give their keys.
@@ -330,6 +328,18 @@ mod tests {
         .collect();
       threads.into_iter().for_each(|thread| thread.join().unwrap());
       assert_eq!(entries.shared().len(), 8);
+    }
+
+    #[test]
+    fn it_leaves_the_shared_entry_alone_when_nothing_changes() {
+      // Mako writes no spaces, so a write would show.
+      let text = r#"{ "nas nas.lan": "1-key" }"#;
+      let entries = Memory::holding(&[(NAME, text)]);
+      save(&entries, None, "nas nas.lan", "1-key").unwrap();
+      delete(&entries, None, "pi pi.lan").unwrap();
+      assert_eq!(entries.entry(NAME).as_deref(), Some(text));
+      save(&entries, None, "nas nas.lan", "1-new").unwrap();
+      assert_eq!(entries.shared(), keys(&[("nas nas.lan", "1-new")]));
     }
 
     #[test]
