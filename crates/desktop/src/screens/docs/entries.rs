@@ -148,7 +148,7 @@ impl Mako {
         .border_color(palette.grid)
         .text_color(palette.muted)
         .text_size(palette.text_size(18.0))
-        .when(!can_write, |button| button.cursor_default().opacity(0.4))
+        .when(!can_write, |button| palette.disabled(button.cursor_default(), 0.4))
     };
     let (key, found) = (&thing.key, thing.day);
     let [comment, edit, delete] = names;
@@ -313,7 +313,7 @@ impl Mako {
               .on_click(cx.listener(move |this, _, window, cx| this.save_entry(at, window, cx)))
               .px(px(14.0))
               .track_focus(&writing.focus)
-              .when(is_off, |button| button.cursor_default().opacity(0.4))
+              .when(is_off, |button| palette.disabled(button.cursor_default(), 0.4))
               .child("Save")
               .test_support()
               .a11y_disabled(is_off),
@@ -328,7 +328,7 @@ impl Mako {
                 _ => this.close_entry(at, window, cx),
               }))
               .px(px(14.0))
-              .when(writing.is_saving, |button| button.cursor_default().opacity(0.4))
+              .when(writing.is_saving, |button| palette.disabled(button.cursor_default(), 0.4))
               .child("Cancel")
               .test_support()
               .a11y_disabled(writing.is_saving),
@@ -389,7 +389,7 @@ impl Mako {
                   gpui_kit::component::tooltip::Tooltip::new("Press w to add an entry").build(window, cx)
                 })
                 .track_focus(&log.add_focus)
-                .when(!can_write, |button| button.cursor_default().opacity(0.4))
+                .when(!can_write, |button| palette.disabled(button.cursor_default(), 0.4))
                 .child("+ Add an entry")
                 .test_support()
                 .a11y_disabled(!can_write),

@@ -436,7 +436,7 @@ impl Mako {
       palette,
     )
     .when(act.is_main(), |button| button.border_color(palette.accent))
-    .when(!is_on, |button| button.cursor_default().opacity(0.45))
+    .when(!is_on, |button| palette.disabled(button.cursor_default(), 0.45))
     .when(is_on, |button| {
       button.on_click(cx.listener(move |this, _, window, cx| {
         match act {

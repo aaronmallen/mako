@@ -173,7 +173,7 @@ impl Mako {
         .test_support()
     });
     row(SharedString::from(format!("host-{number}")), said, palette)
-      .when(is_old, |row| row.opacity(0.6))
+      .when(is_old, |row| palette.old(row))
       .child(
         div()
           .flex()

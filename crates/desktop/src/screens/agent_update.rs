@@ -47,7 +47,9 @@ impl Mako {
       .px(px(if focus.is_some() { 16.0 } else { 12.0 }))
       .text_size(palette.text_size(if focus.is_some() { 19.0 } else { 18.0 }))
       .when_some(focus, |button, focus| button.track_focus(focus))
-      .when(press == Press::Busy, |button| button.cursor_default().opacity(0.45))
+      .when(press == Press::Busy, |button| {
+        palette.disabled(button.cursor_default(), 0.45)
+      })
       .when(press != Press::Busy, |button| {
         let name = name.to_owned();
         button

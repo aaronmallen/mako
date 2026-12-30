@@ -318,7 +318,7 @@ impl Mako {
       .when_some(self.alerts.destinations.rows.get(id), |row, focus| {
         row.track_focus(&focus.row)
       })
-      .when(shown.is_old, |row| row.opacity(0.6))
+      .when(shown.is_old, |row| palette.old(row))
       .child(
         div()
           .flex()

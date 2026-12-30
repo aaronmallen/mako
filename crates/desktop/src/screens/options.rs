@@ -239,7 +239,7 @@ impl Mako {
     self.option_row("Graph layout", hint, palette.muted).child(
       button("reset-layout", "Reset layout", palette)
         .px(px(16.0))
-        .when(is_default, |button| button.cursor_default().opacity(0.35))
+        .when(is_default, |button| palette.disabled(button.cursor_default(), 0.35))
         .when(!is_default, |button| {
           button.on_click(cx.listener(|this, _, window, cx| {
             this.change_settings(|settings| settings.with_overview(Layout::default()), window, cx);

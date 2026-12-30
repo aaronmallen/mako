@@ -582,7 +582,7 @@ impl Mako {
               .border_color(palette.accent)
               .px(px(16.0))
               .track_focus(&self.docs.notes.focus)
-              .when(!can_save, |button| button.cursor_default().opacity(0.4))
+              .when(!can_save, |button| palette.disabled(button.cursor_default(), 0.4))
               .on_click(cx.listener(|this, _, window, cx| this.save_notes(window, cx)))
               .child("Save")
               .test_support()
@@ -598,7 +598,7 @@ impl Mako {
                 cx.notify();
               }))
               .px(px(16.0))
-              .when(is_saving, |button| button.cursor_default().opacity(0.4))
+              .when(is_saving, |button| palette.disabled(button.cursor_default(), 0.4))
               .child(cancel)
               .test_support()
               .a11y_disabled(is_saving),

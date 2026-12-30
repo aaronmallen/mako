@@ -573,7 +573,7 @@ impl Mako {
                   .children(SOURCES.into_iter().enumerate().map(|(index, (label, source))| {
                     let is_off = is_busy || (source == SourceType::Local && has_local);
                     segment(label, label, source == form.source, index + 1 == SOURCES.len(), palette)
-                      .when(is_off, |choice| choice.cursor_default().opacity(0.4))
+                      .when(is_off, |choice| palette.disabled(choice.cursor_default(), 0.4))
                       .when(!is_off, |choice| {
                         choice.on_click(cx.listener(move |this, _, window, cx| {
                           this.end_try(window, cx);
@@ -615,7 +615,7 @@ impl Mako {
                 },
                 cx,
               )
-              .when(is_busy, |swatches| swatches.opacity(0.4)),
+              .when(is_busy, |swatches| palette.disabled(swatches, 0.4)),
           ),
       )
       .when(form.source == SourceType::TrueNas, |panel| {
@@ -638,7 +638,7 @@ impl Mako {
               .bg(palette.accent)
               .px(px(18.0))
               .text_color(palette.on_accent)
-              .when(is_refused, |button| button.cursor_default().opacity(0.4))
+              .when(is_refused, |button| palette.disabled(button.cursor_default(), 0.4))
               .when(!is_refused, |button| {
                 button.on_click(cx.listener(|this, _, window, cx| this.save_host(window, cx)))
               })
@@ -725,7 +725,7 @@ impl Mako {
       )
       .px(px(0.0))
       .w(px(44.0))
-      .when(is_end, |button| button.cursor_default().opacity(0.3))
+      .when(is_end, |button| palette.disabled(button.cursor_default(), 0.3))
       .when(!is_end, |button| {
         button.on_click(cx.listener(move |this, _, _, cx| this.move_host(&name, by, cx)))
       })

@@ -273,7 +273,7 @@ impl Mako {
               .child(div().border_2().border_color(palette.line).flex().flex_wrap().children(
                 modes.iter().enumerate().map(|(index, &(label, mode))| {
                   segment(label, label, mode == form.mode, index + 1 == modes.len(), palette)
-                    .when(is_busy, |choice| choice.cursor_default().opacity(0.4))
+                    .when(is_busy, |choice| palette.disabled(choice.cursor_default(), 0.4))
                     .when(!is_busy, |choice| {
                       choice.on_click(cx.listener(move |this, _, window, cx| this.pick_key_mode(mode, window, cx)))
                     })

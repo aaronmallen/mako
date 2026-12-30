@@ -63,7 +63,7 @@ impl DestinationFields {
           index == 2,
           palette,
         )
-        .when(draft.is_locked, |button| button.cursor_default().opacity(0.6))
+        .when(draft.is_locked, |button| palette.disabled(button.cursor_default(), 0.6))
         .on_click(cx.listener(move |_, _, _, cx| {
           form.update(cx, |draft, _| {
             if !draft.is_locked {
@@ -155,7 +155,7 @@ impl DestinationFields {
         index == 1,
         palette,
       )
-      .when(draft.is_locked, |button| button.cursor_default().opacity(0.6))
+      .when(draft.is_locked, |button| palette.disabled(button.cursor_default(), 0.6))
       .on_click(cx.listener(move |_, _, _, cx| {
         form.update(cx, |draft, _| {
           if !draft.is_locked {
@@ -259,7 +259,7 @@ impl Fields for DestinationFields {
         index + 1 == OFFERED.len(),
         palette,
       )
-      .when(is_off, |button| button.cursor_default().opacity(0.6))
+      .when(is_off, |button| palette.disabled(button.cursor_default(), 0.6))
       .on_click(cx.listener(move |_, _, window, cx| {
         form.update(cx, |draft, cx| draft.pick(choice, window, cx));
         cx.notify();

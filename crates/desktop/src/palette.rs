@@ -42,6 +42,7 @@ pub struct Palette {
   pub good: Rgba,
   pub grid: Rgba,
   pub ground: Rgba,
+  pub is_file: bool,
   pub line: Rgba,
   pub muted: Rgba,
   pub on_accent: Rgba,
@@ -67,6 +68,7 @@ impl Palette {
         0x6cc6ff, 0xffc83d, 0x6ee7a8, 0xff8fb3, 0xff7f50, 0xb8e04a, 0x35d0c5, 0xe8dcc0,
       ]
       .map(color),
+      is_file: false,
       line: color(0x4f7a78),
       muted: color(0xa9bdb9),
       on_accent: color(0x0f1a1c),
@@ -170,6 +172,7 @@ impl Palette {
       ),
       grid: written("div_line").unwrap_or_else(|| mix(panel, text, 0.15)),
       ground,
+      is_file: true,
       line: pick("cpu_box", muted, MARK_CONTRAST, &[panel, ground]),
       muted,
       on_accent: written("mako_on_accent").unwrap_or(if is_dark(accent) { WHITE } else { BLACK }),
@@ -200,6 +203,7 @@ impl Palette {
         0x1d5fb8, 0xa36a00, 0x1f7a4d, 0xc02667, 0xd9480f, 0x5b7a00, 0x007a85, 0x6b6259,
       ]
       .map(color),
+      is_file: false,
       line: color(0x25393a),
       muted: color(0x4f6160),
       on_accent: color(0xffffff),
@@ -217,6 +221,88 @@ impl Palette {
     if is_dark { Self::dark() } else { Self::light() }
   }
 
+  pub fn apply(&self, theme: &mut gpui_kit::component::Theme) {
+    theme.accent = self.wash.into();
+    theme.accent_foreground = self.strong.into();
+    theme.background = self.ground.into();
+    theme.blue = self.gems[0].into();
+    theme.blue_light = self.gems[0].into();
+    theme.border = self.line.into();
+    theme.button = self.panel.into();
+    theme.button_active = self.wash.into();
+    theme.button_danger = self.bad.into();
+    theme.button_danger_foreground = self.panel.into();
+    theme.button_foreground = self.strong.into();
+    theme.button_hover = self.wash.into();
+    theme.button_secondary = self.ground.into();
+    theme.button_secondary_active = self.wash.into();
+    theme.button_secondary_foreground = self.strong.into();
+    theme.button_secondary_hover = self.wash.into();
+    theme.caret = self.accent.into();
+    theme.cyan = self.gems[6].into();
+    theme.cyan_light = self.gems[6].into();
+    theme.danger = self.bad.into();
+    theme.danger_foreground = self.panel.into();
+    theme.foreground = self.text.into();
+    theme.green = self.good.into();
+    theme.green_light = self.good.into();
+    theme.input = self.line.into();
+    theme.link = self.accent_ink.into();
+    theme.colors.list = self.panel.into();
+    theme.list_active = self.wash.into();
+    theme.list_even = self.ground.into();
+    theme.list_highlight_foreground = self.accent_ink.into();
+    theme.list_hover = self.wash.into();
+    theme.magenta = self.gems[3].into();
+    theme.magenta_light = self.gems[3].into();
+    theme.muted = self.wash.into();
+    theme.muted_foreground = self.muted.into();
+    theme.popover = self.panel.into();
+    theme.popover_foreground = self.text.into();
+    theme.primary = self.accent.into();
+    theme.primary_foreground = self.on_accent.into();
+    theme.red = self.bad.into();
+    theme.red_light = self.bad.into();
+    theme.ring = self.accent_ink.into();
+    theme.scrollbar = self.grid.into();
+    theme.scrollbar_thumb = self.muted.into();
+    theme.scrollbar_thumb_hover = self.text.into();
+    theme.secondary = self.wash.into();
+    theme.secondary_active = self.wash.into();
+    theme.secondary_foreground = self.strong.into();
+    theme.secondary_hover = self.wash.into();
+    theme.selection = self.line.into();
+    theme.slider_bar = self.accent.into();
+    theme.slider_thumb = self.accent_ink.into();
+    theme.tab_active_foreground = self.accent_ink.into();
+    theme.tab_bar_segmented = self.ground.into();
+    theme.tab_foreground = self.muted.into();
+    theme.window_border = self.line.into();
+    theme.yellow = self.warn.into();
+    theme.yellow_light = self.warn.into();
+  }
+
+  pub fn close_ink(&self) -> Rgba {
+    if contrast(self.text, self.bad) >= 2.0 {
+      self.text
+    } else {
+      self.panel
+    }
+  }
+
+  pub fn disabled<T: gpui_kit::Styled>(&self, item: T, opacity: f32) -> T {
+    if self.is_file {
+      item
+        .bg(self.ground)
+        .border_2()
+        .border_color(self.line)
+        .border_dashed()
+        .text_color(self.muted)
+    } else {
+      item.opacity(opacity)
+    }
+  }
+
   pub fn gem(&self, gem: Gem) -> Rgba {
     match gem {
       Gem::Custom(custom) => self.readable(color(custom)),
@@ -224,6 +310,18 @@ impl Palette {
         let place = Gem::ALL.iter().position(|gem| *gem == preset);
         self.gems[place.unwrap_or_default()]
       }
+    }
+  }
+
+  pub fn is_dark(&self) -> bool {
+    is_dark(self.panel)
+  }
+
+  pub fn old<T: gpui_kit::Styled>(&self, item: T) -> T {
+    if self.is_file {
+      item.border_l_4().border_color(self.line).border_dashed()
+    } else {
+      item.opacity(0.6)
     }
   }
 
@@ -716,6 +814,93 @@ mod tests {
 
   mod palette {
     use super::*;
+
+    mod apply {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_colors_the_parts_of_the_kit() {
+        for palette in [Palette::dark(), Palette::light(), palette(&[("main_bg", "#2e3440")])] {
+          let mut theme = gpui_kit::component::Theme::default();
+          palette.apply(&mut theme);
+          assert_eq!(hex(theme.accent.to_rgb()), hex(palette.wash));
+          assert_eq!(hex(theme.accent_foreground.to_rgb()), hex(palette.strong));
+          assert_eq!(hex(theme.background.to_rgb()), hex(palette.ground));
+          assert_eq!(hex(theme.blue.to_rgb()), hex(palette.gems[0]));
+          assert_eq!(hex(theme.blue_light.to_rgb()), hex(palette.gems[0]));
+          assert_eq!(hex(theme.border.to_rgb()), hex(palette.line));
+          assert_eq!(hex(theme.button.to_rgb()), hex(palette.panel));
+          assert_eq!(hex(theme.button_active.to_rgb()), hex(palette.wash));
+          assert_eq!(hex(theme.button_danger.to_rgb()), hex(palette.bad));
+          assert_eq!(hex(theme.button_danger_foreground.to_rgb()), hex(palette.panel));
+          assert_eq!(hex(theme.button_foreground.to_rgb()), hex(palette.strong));
+          assert_eq!(hex(theme.button_hover.to_rgb()), hex(palette.wash));
+          assert_eq!(hex(theme.button_secondary.to_rgb()), hex(palette.ground));
+          assert_eq!(hex(theme.button_secondary_active.to_rgb()), hex(palette.wash));
+          assert_eq!(hex(theme.button_secondary_foreground.to_rgb()), hex(palette.strong));
+          assert_eq!(hex(theme.button_secondary_hover.to_rgb()), hex(palette.wash));
+          assert_eq!(hex(theme.caret.to_rgb()), hex(palette.accent));
+          assert_eq!(hex(theme.cyan.to_rgb()), hex(palette.gems[6]));
+          assert_eq!(hex(theme.cyan_light.to_rgb()), hex(palette.gems[6]));
+          assert_eq!(hex(theme.danger.to_rgb()), hex(palette.bad));
+          assert_eq!(hex(theme.danger_foreground.to_rgb()), hex(palette.panel));
+          assert_eq!(hex(theme.foreground.to_rgb()), hex(palette.text));
+          assert_eq!(hex(theme.green.to_rgb()), hex(palette.good));
+          assert_eq!(hex(theme.green_light.to_rgb()), hex(palette.good));
+          assert_eq!(hex(theme.input.to_rgb()), hex(palette.line));
+          assert_eq!(hex(theme.link.to_rgb()), hex(palette.accent_ink));
+          assert_eq!(hex(theme.colors.list.to_rgb()), hex(palette.panel));
+          assert_eq!(hex(theme.list_active.to_rgb()), hex(palette.wash));
+          assert_eq!(hex(theme.list_even.to_rgb()), hex(palette.ground));
+          assert_eq!(hex(theme.list_highlight_foreground.to_rgb()), hex(palette.accent_ink));
+          assert_eq!(hex(theme.list_hover.to_rgb()), hex(palette.wash));
+          assert_eq!(hex(theme.magenta.to_rgb()), hex(palette.gems[3]));
+          assert_eq!(hex(theme.magenta_light.to_rgb()), hex(palette.gems[3]));
+          assert_eq!(hex(theme.muted.to_rgb()), hex(palette.wash));
+          assert_eq!(hex(theme.muted_foreground.to_rgb()), hex(palette.muted));
+          assert_eq!(hex(theme.popover.to_rgb()), hex(palette.panel));
+          assert_eq!(hex(theme.popover_foreground.to_rgb()), hex(palette.text));
+          assert_eq!(hex(theme.primary.to_rgb()), hex(palette.accent));
+          assert_eq!(hex(theme.primary_foreground.to_rgb()), hex(palette.on_accent));
+          assert_eq!(hex(theme.red.to_rgb()), hex(palette.bad));
+          assert_eq!(hex(theme.red_light.to_rgb()), hex(palette.bad));
+          assert_eq!(hex(theme.ring.to_rgb()), hex(palette.accent_ink));
+          assert_eq!(hex(theme.scrollbar.to_rgb()), hex(palette.grid));
+          assert_eq!(hex(theme.scrollbar_thumb.to_rgb()), hex(palette.muted));
+          assert_eq!(hex(theme.scrollbar_thumb_hover.to_rgb()), hex(palette.text));
+          assert_eq!(hex(theme.secondary.to_rgb()), hex(palette.wash));
+          assert_eq!(hex(theme.secondary_active.to_rgb()), hex(palette.wash));
+          assert_eq!(hex(theme.secondary_foreground.to_rgb()), hex(palette.strong));
+          assert_eq!(hex(theme.secondary_hover.to_rgb()), hex(palette.wash));
+          assert_eq!(hex(theme.selection.to_rgb()), hex(palette.line));
+          assert_eq!(hex(theme.slider_bar.to_rgb()), hex(palette.accent));
+          assert_eq!(hex(theme.slider_thumb.to_rgb()), hex(palette.accent_ink));
+          assert_eq!(hex(theme.tab_active_foreground.to_rgb()), hex(palette.accent_ink));
+          assert_eq!(hex(theme.tab_bar_segmented.to_rgb()), hex(palette.ground));
+          assert_eq!(hex(theme.tab_foreground.to_rgb()), hex(palette.muted));
+          assert_eq!(hex(theme.window_border.to_rgb()), hex(palette.line));
+          assert_eq!(hex(theme.yellow.to_rgb()), hex(palette.warn));
+          assert_eq!(hex(theme.yellow_light.to_rgb()), hex(palette.warn));
+        }
+      }
+    }
+
+    mod close_ink {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_changes_the_sign_only_when_it_would_be_hard_to_read() {
+        for mut palette in [Palette::dark(), Palette::light()] {
+          assert_eq!(palette.close_ink(), palette.text);
+          palette.bad = palette.text;
+          assert_eq!(palette.close_ink(), palette.panel);
+        }
+      }
+    }
 
     mod dark {
       use pretty_assertions::assert_eq;

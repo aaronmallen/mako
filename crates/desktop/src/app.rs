@@ -6,7 +6,11 @@ use std::{
 use gpui_kit::{
   App, AvailableSpace, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
   Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window,
-  WindowAppearance, WindowVisibility, component::Theme, div, point, prelude::FluentBuilder, px, relative,
+  WindowAppearance, WindowVisibility,
+  component::{Theme, ThemeMode},
+  div, point,
+  prelude::FluentBuilder,
+  px, relative,
 };
 use mako_config::{Host, Mode, Redraw, Settings};
 use mako_monitor::{HostState, Monitor};
@@ -270,6 +274,12 @@ impl Mako {
     self.palette = self.themes.palette(is_dark);
     self.palette.face = self.fonts.resolve(cx);
     let palette = self.palette;
+    let mode = if palette.is_dark() {
+      ThemeMode::Dark
+    } else {
+      ThemeMode::Light
+    };
+    Theme::change(mode, Some(window), cx);
     Theme::update(cx, |theme| {
       theme.font_family = self.fonts.text_font(palette.face.custom).family;
       // The kit sets the window's rem from this on every draw.
@@ -280,18 +290,7 @@ impl Mako {
         theme.font_family.clone()
       };
       theme.radius = px(0.0);
-      theme.background = palette.ground.into();
-      theme.border = palette.line.into();
-      theme.popover = palette.panel.into();
-      theme.popover_foreground = palette.text.into();
-      theme.tab_active_foreground = palette.accent_ink.into();
-      theme.tab_bar_segmented = palette.ground.into();
-      theme.tab_foreground = palette.muted.into();
-      theme.window_border = palette.line.into();
-      theme.caret = palette.accent.into();
-      theme.foreground = palette.text.into();
-      theme.muted_foreground = palette.muted.into();
-      theme.selection = palette.line.into();
+      palette.apply(theme);
     });
     scroll::color(&palette, cx);
     cx.notify();

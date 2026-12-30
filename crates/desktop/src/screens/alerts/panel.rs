@@ -63,7 +63,7 @@ impl Mako {
             .border_color(palette.line)
             .border_dashed()
             .border_l_4()
-            .opacity(0.6)
+            .when(!palette.is_file, |facts| facts.opacity(0.6))
             .pl(px(12.0))
         })
         .children(facts.into_iter().map(|(name, value)| {

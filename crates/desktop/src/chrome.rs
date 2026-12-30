@@ -1,7 +1,7 @@
 use gpui_kit::{
   Context, Decorations, Div, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Rgba, Role, Stateful,
   StatefulInteractiveElement, Styled, TestSupportExt, TitlebarOptions, Window, WindowButton, WindowControlArea,
-  WindowDecorations, WindowOptions, div, prelude::FluentBuilder, px, white,
+  WindowDecorations, WindowOptions, div, prelude::FluentBuilder, px,
 };
 
 use crate::{
@@ -156,7 +156,7 @@ pub fn left_buttons(layout: Layout, palette: &Palette, window: &Window, cx: &Con
         .h(px(44.0))
         .hover(|button| button.opacity(0.8))
         .w(px(20.0))
-        .child(pixels(&DOT, px(14.0), move |_| [Some(color.into()), None]))
+        .child(pixels(&DOT, px(14.0), move |_, _| [Some(color.into()), None]))
         .test_support()
     };
     div()
@@ -207,13 +207,14 @@ pub fn right_buttons(layout: Layout, palette: &Palette, window: &Window, cx: &Co
 
 /// A button that lights up under the pointer, red when it closes the window.
 fn boxed(action: Action, palette: &Palette, cx: &Context<Mako>) -> Stateful<Div> {
-  let (bad, ink, wash) = (palette.bad, palette.text, palette.wash);
+  let (bad, ink, wash) = (palette.bad, palette.close_ink(), palette.wash);
   control(action, cx)
+    .text_color(palette.text)
     .hover(move |button| match action {
-      Action::Close => button.bg(bad).text_color(white()),
+      Action::Close => button.bg(bad).text_color(ink),
       Action::Maximize | Action::Minimize => button.bg(wash),
     })
-    .child(pixels(action.icon(), px(22.0), move |_| [Some(ink.into()), None]))
+    .child(pixels(action.icon(), px(22.0), |_, color| [Some(color), None]))
 }
 
 fn control(action: Action, cx: &Context<Mako>) -> Stateful<Div> {

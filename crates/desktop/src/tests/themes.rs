@@ -42,6 +42,33 @@ fn write(stage: &Stage, name: &str, source: &str) {
 }
 
 #[test]
+#[cfg(not(windows))]
+fn it_changes_the_ink_on_the_close_button_under_the_pointer() {
+  let mut stage = stage(SETTINGS, &[("nord.theme", NORD)]);
+  stage.cx.update(|cx| {
+    stage.mako.update(cx, |mako, cx| {
+      mako.header_layout = Some(crate::chrome::Layout::Windows);
+      mako.palette.bad = mako.palette.text;
+      cx.notify();
+    })
+  });
+  stage.draw();
+  let center = stage.center("window-close".into());
+  stage.pointer(center, false, false);
+  stage.draw();
+  let scale = stage
+    .cx
+    .update_window(stage.window, |_, window, _| window.scale_factor())
+    .unwrap();
+  let image = stage.cx.capture_screenshot(stage.window).unwrap();
+  let pixel = image.get_pixel(
+    (f32::from(center.x) * scale) as u32,
+    (f32::from(center.y) * scale) as u32,
+  );
+  assert_eq!(pixel.0[..3], panel(&mut stage).to_be_bytes()[1..]);
+}
+
+#[test]
 #[cfg(not(windows))] // Windows cannot draw an image in a test.
 fn it_colors_a_tab_that_is_dragged() {
   let mut stage = stage(SETTINGS, &[("nord.theme", NORD)]);
@@ -98,6 +125,7 @@ fn it_colors_what_is_open() {
     .unwrap();
   stage.draw();
   assert_ne!(stage.cx.capture_screenshot(stage.window).unwrap(), closed, "no picker");
+  stage.capture("theme-picker");
   assert_no_old_color(&mut stage, "#294135");
 
   stage.click("close-picker");
@@ -178,6 +206,9 @@ fn it_gives_the_colors_to_the_widget_kit() {
   let mut stage = stage(SETTINGS, &[("nord.theme", NORD)]);
   let popover = stage.cx.update(|cx| gpui_kit::component::Theme::global(cx).popover);
   assert_eq!(hex(popover.to_rgb()), 0x2e_34_40);
+  assert!(stage.cx.update(|cx| gpui_kit::component::Theme::global(cx).is_dark()));
+  stage.turn_theme(Mode::Light);
+  assert!(!stage.cx.update(|cx| gpui_kit::component::Theme::global(cx).is_dark()));
 }
 
 #[test]

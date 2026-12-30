@@ -825,7 +825,7 @@ impl RuleFields {
         let form = self.0.clone();
         let id = SharedString::from(format!("{title}: {label}"));
         segment(id, label, is_chosen, index + 1 == COUNT, palette)
-          .when(is_locked, |button| button.cursor_default().opacity(0.6))
+          .when(is_locked, |button| palette.disabled(button.cursor_default(), 0.6))
           .on_click(cx.listener(move |_, _, window, cx| {
             form.update(cx, |draft, cx| choose(draft, choice, window, cx));
             cx.notify();

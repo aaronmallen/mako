@@ -202,7 +202,7 @@ impl Mako {
           .flex()
           .flex_col()
           .role(Role::List)
-          .when(shown.is_old, |list| list.opacity(0.6))
+          .when(shown.is_old, |list| palette.old(list))
           .children(rows),
       )
       .children(more)

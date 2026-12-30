@@ -140,7 +140,7 @@ impl Mako {
       .child(
         button("docs-first-pick", label, palette)
           .border_color(palette.accent)
-          .when(is_waiting, |button| button.cursor_default().opacity(0.4))
+          .when(is_waiting, |button| palette.disabled(button.cursor_default(), 0.4))
           .on_click(cx.listener(|this, _, window, cx| {
             if this.docs_folder.has_window {
               this.pick_folder(cx);
@@ -499,7 +499,7 @@ impl Mako {
     let is_off = self.docs_folder.is_waiting;
     let choice = |id: &'static str, label: &'static str, act: fn(&mut Self, &mut Context<Self>)| {
       button(id, label, palette)
-        .when(is_off, |button| button.cursor_default().opacity(0.4))
+        .when(is_off, |button| palette.disabled(button.cursor_default(), 0.4))
         .when(!is_off, |button| {
           button.on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
         })

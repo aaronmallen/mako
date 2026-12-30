@@ -154,6 +154,16 @@ fn prepare(cx: &mut App) {
   theme.mono_font_family = TEXT_FONT.into();
   cx.set_global(theme);
   gpui_kit::init(cx);
+  // Installing our font before init skips the kit's first choice of light and dark themes.
+  let registry = gpui_kit::component::ThemeRegistry::global(cx);
+  let dark = registry.default_dark_theme().clone();
+  let light = registry.default_light_theme().clone();
+  Theme::update(cx, |theme| {
+    theme.dark_theme = dark;
+    theme.light_theme = light;
+    theme.font_family = TEXT_FONT.into();
+    theme.mono_font_family = TEXT_FONT.into();
+  });
   let fonts = [
     &include_bytes!("../assets/fonts/PressStart2P-Regular.ttf")[..],
     &include_bytes!("../assets/fonts/VT323-Regular.ttf")[..],

@@ -280,12 +280,12 @@ pub fn arrow(character: char, color: Rgba) -> Option<impl IntoElement> {
     '◀' => &HEAD_LEFT,
     _ => return None,
   };
-  Some(pixels(rows, scaled(14.0), move |_| [Some(color.into()), None]))
+  Some(pixels(rows, scaled(14.0), move |_, _| [Some(color.into()), None]))
 }
 
 pub fn gem(edge: f32, color: Rgba) -> impl IntoElement {
   let shade = gpui_kit::black().opacity(0.3);
-  pixels(&GEM, scaled(edge), move |pixel| {
+  pixels(&GEM, scaled(edge), move |pixel, _| {
     let overlay = match pixel {
       b'b' => Some(white().opacity(0.75)),
       b'c' => Some(white().opacity(0.45)),
@@ -297,7 +297,7 @@ pub fn gem(edge: f32, color: Rgba) -> impl IntoElement {
 }
 
 pub fn icon(rows: &'static Icon, color: Rgba) -> impl IntoElement {
-  pixels(rows, scaled(22.0), move |_| [Some(color.into()), None])
+  pixels(rows, scaled(22.0), move |_, _| [Some(color.into()), None])
 }
 
 pub const fn metric(metric: Metric) -> &'static Icon {
@@ -328,22 +328,23 @@ pub fn orb() -> impl IntoElement {
 
 /// The mark of what the user wrote.
 pub fn pen(edge: f32, color: Rgba) -> impl IntoElement {
-  pixels(&PEN, scaled(edge), move |_| [Some(color.into()), None])
+  pixels(&PEN, scaled(edge), move |_, _| [Some(color.into()), None])
 }
 
 pub fn pixels(
   rows: &'static [&'static str],
   edge: impl Into<gpui_kit::Length>,
-  layers: impl Fn(u8) -> [Option<gpui_kit::Hsla>; 2] + 'static,
+  layers: impl Fn(u8, gpui_kit::Hsla) -> [Option<gpui_kit::Hsla>; 2] + 'static,
 ) -> impl IntoElement {
   canvas(
     |_, _, _| (),
     move |bounds, (), window, _| {
+      let ink = window.text_style().color;
       let step = bounds.size.width / rows[0].len() as f32;
       for (y, row) in rows.iter().enumerate() {
         for (x, pixel) in row.bytes().enumerate().filter(|(_, pixel)| *pixel != b'.') {
           let origin = bounds.origin + point(step * x as f32, step * y as f32);
-          for color in layers(pixel).into_iter().flatten() {
+          for color in layers(pixel, ink).into_iter().flatten() {
             window.paint_quad(fill(Bounds::new(origin, size(step, step)), color));
           }
         }
