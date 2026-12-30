@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 - Pick a btop theme for dark mode and one for light mode in Options. "Open folder" shows where to put the files.
   Mako follows edits to the files. If you cannot read a theme, rename its file to get Mako's colors back.
+- Copy a theme in Options, including Mako's own two. Remove deletes a theme file after you confirm.
 - Set `redraw` in the settings file from `100ms` to `10s` in steps of `100ms`. An older Mako can only open the file
   with `1s`, `2s`, `5s` or `10s`.
 - Help has "What's New", with the changes of the version that you run and a link to those of all versions. After an

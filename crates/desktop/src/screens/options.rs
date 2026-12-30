@@ -373,6 +373,8 @@ impl OptionsScreen {
   }
 
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
-    self.network_maximum.focus_handle(cx).is_focused(window) || self.themes.filter.focus_handle(cx).is_focused(window)
+    self.network_maximum.focus_handle(cx).is_focused(window)
+      || self.themes.filter.focus_handle(cx).is_focused(window)
+      || self.themes.name.focus_handle(cx).is_focused(window)
   }
 }

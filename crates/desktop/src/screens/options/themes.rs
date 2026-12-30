@@ -1,19 +1,33 @@
 use std::io::ErrorKind;
 
-use gpui_kit::{InteractiveElement, ScrollHandle, base::A11yDisabledExt};
-use mako_config::{File, ListedTheme, OwnTheme, ThemeError};
+use gpui_kit::{FocusHandle, InteractiveElement, ScrollHandle, base::A11yDisabledExt};
+use mako_config::{File, ListedTheme, OwnTheme, ThemeError, check_name};
 
 use super::*;
-use crate::{palette::Palette, scroll};
+use crate::{
+  palette::{Palette, hex},
+  scroll,
+};
+
+enum Action {
+  Copy { label: String, text: Vec<u8> },
+  Remove { name: String, source: Vec<u8> },
+}
 
 pub(crate) struct Choices {
+  action: Option<(bool, Action)>,
+  busy: bool,
+  copy: [FocusHandle; 2],
+  error: Option<(bool, String)>,
   files: Option<Result<Vec<ListedTheme>, ErrorKind>>,
   pub(super) filter: Entity<InputState>,
   folder_error: Option<String>,
   loading: bool,
+  pub(super) name: Entity<InputState>,
   pub(crate) open: Option<bool>,
   previews: Vec<Result<[Palette; 2], ThemeError>>,
   scroll: ScrollHandle,
+  select: [FocusHandle; 2],
 }
 
 impl Choices {
@@ -26,15 +40,52 @@ impl Choices {
       }
     })
     .detach();
+    let name = cx.new(|cx| InputState::new(window, cx));
+    cx.subscribe(&name, |this, _, event: &InputEvent, cx| {
+      if matches!(event, InputEvent::Change) {
+        this.options.themes.error = None;
+        cx.notify();
+      }
+    })
+    .detach();
     Self {
+      action: None,
+      busy: false,
+      copy: std::array::from_fn(|_| cx.focus_handle()),
+      error: None,
       files: None,
       filter,
       folder_error: None,
       loading: false,
+      name,
       open: None,
       previews: Vec::new(),
       scroll: ScrollHandle::new(),
+      select: std::array::from_fn(|_| cx.focus_handle()),
     }
+  }
+
+  pub(crate) fn cancel(&mut self, window: &mut Window, cx: &mut Context<Mako>) -> bool {
+    if !self.busy
+      && let Some((dark, action)) = self.action.take()
+    {
+      let handles = if matches!(action, Action::Copy { .. }) {
+        &self.copy
+      } else {
+        &self.select
+      };
+      window.focus(&handles[usize::from(dark)], cx);
+      self.error = None;
+      cx.notify();
+      return true;
+    }
+    false
+  }
+
+  pub(crate) fn leave(&mut self) {
+    self.action = None;
+    self.error = None;
+    self.open = None;
   }
 
   fn entries(&self) -> &[ListedTheme] {
@@ -120,6 +171,7 @@ impl Mako {
       format!("The theme “{shown}” {reason}. Mako shows {own} until {until}.")
     });
     let select = button(SharedString::from(key), format!("{label}: {shown}"), palette)
+      .track_focus(&choices.select[usize::from(dark)])
       .aria_expanded(open)
       .max_w_full()
       .child(div().min_w(px(0.0)).truncate().child(shown))
@@ -128,6 +180,7 @@ impl Mako {
       .when(!outside, |button| {
         button.on_click(cx.listener(move |this, _, window, cx| {
           let choices = &mut this.options.themes;
+          choices.leave();
           choices.open = (!open).then_some(dark);
           let search = !open && choices.entries().len() + 2 >= 9;
           choices.filter.update(cx, |input, cx| {
@@ -165,7 +218,113 @@ impl Mako {
           .test_support(),
       );
     }
-    if dark {
+    let action = choices
+      .action
+      .as_ref()
+      .filter(|(mode, _)| *mode == dark)
+      .map(|(_, action)| action);
+    let mut notice = choices
+      .error
+      .as_ref()
+      .filter(|(mode, _)| *mode == dark)
+      .map(|(_, error)| error.clone());
+    if let Some(Action::Copy {
+      label, ..
+    }) = action
+    {
+      let name = choices.name.read(cx).value();
+      let invalid = check_name(&name, choices.entries().iter().map(|file| file.name.as_str())).err();
+      let label = format!("Name of the copy of {label}");
+      body = body.child(
+        div()
+          .flex()
+          .flex_col()
+          .gap(px(6.0))
+          .px(px(20.0))
+          .pb(px(8.0))
+          .child(label.clone())
+          .child(Input::new(&choices.name).aria_label(label).disabled(choices.busy)),
+      );
+      let blocked = choices.busy || invalid.is_some();
+      if let Some(reason) = invalid {
+        notice = Some(reason.to_string());
+      }
+      if choices.busy {
+        notice = Some("Making the copy…".into());
+      }
+      actions = actions
+        .child(
+          button("make-copy", "Copy and edit", palette)
+            .when(!blocked, |button| {
+              button.on_click(cx.listener(|this, _, window, cx| this.write_theme(window, cx)))
+            })
+            .child("Copy and edit")
+            .test_support()
+            .a11y_disabled(blocked),
+        )
+        .child(
+          button("cancel-copy", "Cancel", palette)
+            .on_click(cx.listener(|this, _, window, cx| {
+              this.options.themes.cancel(window, cx);
+            }))
+            .child("Cancel")
+            .test_support()
+            .a11y_disabled(choices.busy),
+        );
+    } else if warning.is_none() || action.is_some() {
+      let shown = display(name);
+      let copy_id = SharedString::from(format!("{key}-copy"));
+      actions = actions.child(
+        button(copy_id, format!("Copy {shown}"), palette)
+          .track_focus(&choices.copy[usize::from(dark)])
+          .on_click(cx.listener(move |this, _, window, cx| this.copy_theme(dark, window, cx)))
+          .child("Copy")
+          .test_support()
+          .a11y_disabled(choices.busy),
+      );
+      let asking = matches!(action, Some(Action::Remove { .. }));
+      if asking
+        || choices
+          .entries()
+          .iter()
+          .any(|file| file.name == name && file.theme.is_ok())
+      {
+        let label = if asking { "Confirm: remove it" } else { "Remove" };
+        if asking && notice.is_none() {
+          let next = if self.settings.theme(!dark) == name {
+            "its own themes for dark and for light."
+          } else if dark {
+            "Mako Dark in its place."
+          } else {
+            "Mako Light in its place."
+          };
+          notice = Some(format!("This deletes the file “{shown}.theme”. Mako takes {next}"));
+        }
+        actions = actions.child(
+          button(
+            SharedString::from(format!("{key}-remove")),
+            format!("{label} {shown}"),
+            palette,
+          )
+          .when(asking, |button| {
+            button
+              .bg(palette.warn)
+              .text_color(palette.ground)
+              .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if !this.options.themes.busy {
+                  this.options.themes.leave();
+                  cx.notify();
+                }
+              }))
+          })
+          .on_click(cx.listener(move |this, _, window, cx| this.remove_theme(dark, window, cx)))
+          .child(label)
+          .test_support()
+          .a11y_disabled(choices.busy),
+        );
+      }
+    }
+    if dark && !matches!(action, Some(Action::Copy { .. })) {
       actions = actions.child(
         button("themes-open", "Open folder", palette)
           .on_click(cx.listener(|this, _, _, cx| this.open_theme_folder(cx)))
@@ -174,7 +333,8 @@ impl Mako {
       );
     }
     let folder = dark.then(|| choices.folder_error.clone()).flatten();
-    let warnings = warning
+    let warnings = notice
+      .or(warning)
       .map(|text| (format!("{key}-warning"), text))
       .into_iter()
       .chain(folder.map(|text| ("themes-error".to_string(), text)));
@@ -188,6 +348,36 @@ impl Mako {
         .child(text)
         .test_support()
     }))
+  }
+
+  fn copy_theme(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
+    let choices = &mut self.options.themes;
+    if choices.busy {
+      return;
+    }
+    let label = display(self.settings.theme(dark));
+    let proposed = format!("my {}", label.to_lowercase().trim_start_matches("my "));
+    let colors = self
+      .themes
+      .palette(dark)
+      .colors()
+      .into_iter()
+      .map(|(name, color)| (name, hex(color)))
+      .collect();
+    let text = mako_config::new_theme(&colors).into_bytes();
+    choices.leave();
+    choices.action = Some((
+      dark,
+      Action::Copy {
+        label,
+        text,
+      },
+    ));
+    choices.name.update(cx, |input, cx| {
+      input.set_value(proposed, window, cx);
+      input.focus(window, cx);
+    });
+    cx.notify();
   }
 
   fn open_theme_folder(&mut self, cx: &mut Context<Self>) {
@@ -237,6 +427,41 @@ impl Mako {
       self.themes.preview(dark, &name, theme.clone());
       self.repaint(window, cx);
     }
+  }
+
+  fn remove_theme(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
+    let choices = &mut self.options.themes;
+    if choices.busy {
+      return;
+    }
+    let name = self.settings.theme(dark);
+    if let Some((
+      mode,
+      Action::Remove {
+        name: asked, ..
+      },
+    )) = &choices.action
+      && *mode == dark
+      && name == asked
+    {
+      self.write_theme(window, cx);
+      return;
+    }
+    choices.leave();
+    if let Some(file) = choices
+      .entries()
+      .iter()
+      .find(|file| file.name == name && file.theme.is_ok())
+    {
+      choices.action = Some((
+        dark,
+        Action::Remove {
+          name: name.into(),
+          source: file.source.clone(),
+        },
+      ));
+    }
+    cx.notify();
   }
 
   fn theme_list(&self, dark: bool, cx: &Context<Self>) -> Div {
@@ -328,6 +553,82 @@ impl Mako {
         })
         .child(scroll::upright("themes-bar", list.children(status), &choices.scroll)),
     )
+  }
+
+  fn write_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let choices = &mut self.options.themes;
+    if choices.busy {
+      return;
+    }
+    let Some((dark, action)) = &choices.action else { return };
+    let dark = *dark;
+    let files = self.monitor.themes();
+    let (name, job) = match action {
+      Action::Copy {
+        text, ..
+      } => {
+        let name = choices.name.read(cx).value().to_string();
+        let text = text.clone();
+        (
+          name.clone(),
+          cx.background_executor().spawn(async move {
+            files
+              .create(&name, &text)
+              .map(|()| false)
+              .map_err(|error| format!("The copy was not made: {error}."))
+          }),
+        )
+      }
+      Action::Remove {
+        name,
+        source,
+      } => {
+        let (name, source) = (name.clone(), source.clone());
+        (
+          name.clone(),
+          cx.background_executor().spawn(async move {
+            match files.remove(&name, &source) {
+              Ok(None) => Ok(true),
+              Ok(Some(_)) => Err("The file changed. Mako removed nothing.".into()),
+              Err(error) => Err(format!("The theme was not removed: {error}.")),
+            }
+          }),
+        )
+      }
+    };
+    choices.busy = true;
+    cx.notify();
+    cx.spawn_in(window, async move |this, cx| {
+      let result = job.await;
+      let _ = this.update_in(cx, |this, window, cx| {
+        let choices = &mut this.options.themes;
+        choices.busy = false;
+        let removing = matches!(choices.action, Some((_, Action::Remove { .. })));
+        if (removing || result.is_ok()) && choices.action.take().is_some() {
+          window.focus(&choices.select[usize::from(dark)], cx);
+        }
+        match result {
+          Ok(true) => this.change_settings(
+            |mut settings| {
+              if settings.theme(true) == name && !File::is_set_outside("theme_dark") {
+                settings = settings.with_theme_dark(None);
+              }
+              if settings.theme(false) == name && !File::is_set_outside("theme_light") {
+                settings = settings.with_theme_light(None);
+              }
+              settings
+            },
+            window,
+            cx,
+          ),
+          Ok(false) => {}
+          Err(error) => choices.error = Some((dark, error)),
+        }
+        this.list_themes(cx);
+        cx.notify();
+      });
+    })
+    .detach();
   }
 }
 

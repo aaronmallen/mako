@@ -290,6 +290,29 @@ impl Palette {
     }
   }
 
+  /// The colors of a palette by their names in a theme file.
+  pub fn colors(&self) -> Vec<(&'static str, Rgba)> {
+    let named = [
+      ("main_bg", self.panel),
+      ("mako_ground", self.ground),
+      ("selected_bg", self.wash),
+      ("cpu_box", self.line),
+      ("div_line", self.grid),
+      ("mako_shadow", self.shadow),
+      ("main_fg", self.text),
+      ("title", self.strong),
+      ("inactive_fg", self.muted),
+      ("mako_accent_ink", self.accent_ink),
+      ("mako_on_accent", self.on_accent),
+      ("hi_fg", self.accent),
+      ("mako_good", self.good),
+      ("mako_warn", self.warn),
+      ("mako_bad", self.bad),
+    ];
+    let gems = GEM_NAMES.into_iter().zip(self.gems);
+    named.into_iter().chain(gems).collect()
+  }
+
   pub fn disabled<T: gpui_kit::Styled>(&self, item: T, opacity: f32) -> T {
     if self.is_file {
       item
@@ -493,31 +516,8 @@ mod tests {
 
   use super::*;
 
-  /// The colors of a palette by their names in a theme file.
-  fn colors(palette: &Palette) -> Vec<(&'static str, Rgba)> {
-    let named = [
-      ("main_bg", palette.panel),
-      ("mako_ground", palette.ground),
-      ("selected_bg", palette.wash),
-      ("cpu_box", palette.line),
-      ("div_line", palette.grid),
-      ("mako_shadow", palette.shadow),
-      ("main_fg", palette.text),
-      ("title", palette.strong),
-      ("inactive_fg", palette.muted),
-      ("mako_accent_ink", palette.accent_ink),
-      ("mako_on_accent", palette.on_accent),
-      ("hi_fg", palette.accent),
-      ("mako_good", palette.good),
-      ("mako_warn", palette.warn),
-      ("mako_bad", palette.bad),
-    ];
-    let gems = GEM_NAMES.into_iter().zip(palette.gems);
-    named.into_iter().chain(gems).collect()
-  }
-
   fn numbers(palette: &Palette) -> Vec<u32> {
-    colors(palette).into_iter().map(|(_, color)| hex(color)).collect()
+    palette.colors().into_iter().map(|(_, color)| hex(color)).collect()
   }
 
   /// The palette of a theme with these lines, in the dark mode.
@@ -671,7 +671,7 @@ mod tests {
 
     #[test]
     fn it_keeps_the_written_colors_of_a_file_for_mako() {
-      let names: Vec<_> = colors(&Palette::dark()).into_iter().map(|(name, _)| name).collect();
+      let names: Vec<_> = Palette::dark().colors().into_iter().map(|(name, _)| name).collect();
       // All are nearly the same, so nobody can read a thing.
       let values: Vec<_> = (0..names.len())
         .map(|place| format!("#1010{:02x}", place + 16))
@@ -720,7 +720,8 @@ mod tests {
         assert_eq!(numbers(&read), numbers(palette));
       };
       let by_name = |palette: &Palette| {
-        colors(palette)
+        palette
+          .colors()
           .into_iter()
           .map(|(name, color)| (name, hex(color)))
           .collect()

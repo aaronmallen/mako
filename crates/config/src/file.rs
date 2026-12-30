@@ -66,6 +66,12 @@ impl File {
     }
     for (key, _) in old.iter() {
       if key != "hosts" && !new.contains_key(key) && !Self::is_set_outside(key) {
+        if matches!(key, "theme_dark" | "theme_light")
+          && let Some(current) = document.get(key)
+          && current.as_str() != old[key].as_str()
+        {
+          return Err(Error::Invalid("Another program changed the theme choice.".into()));
+        }
         document.remove(key);
       }
     }
@@ -660,6 +666,15 @@ mod tests {
         let settings = file.load().unwrap();
         let host = &settings.hosts()[0];
         assert_eq!((host.interface(), host.shows_docs()), (&None, true));
+      }
+
+      #[test]
+      fn it_refuses_to_clear_a_theme_that_another_mako_picked() {
+        let (_directory, file) = file("theme_dark = 'first'\n");
+        let before = file.load().unwrap();
+        std::fs::write(&file.path, "theme_dark = 'other'\n").unwrap();
+        assert!(file.save(&before, &before.clone().with_theme_dark(None)).is_err());
+        assert_eq!(file.load().unwrap().theme(true), "other");
       }
 
       #[test]

@@ -21,6 +21,8 @@ const LONGEST_NAME: usize = 64;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ListedTheme {
   pub name: String,
+  /// The bytes that gave these colors, for a later comparison before a write.
+  pub source: Vec<u8>,
   /// Its colors, or why nobody can use it.
   pub theme: std::result::Result<Theme, ThemeError>,
 }
@@ -159,13 +161,15 @@ impl Themes {
       if entry.path().is_dir() {
         continue;
       }
-      let theme = if file.to_str().is_some() {
-        self.read(name)
+      let source = if file.to_str().is_some() {
+        self.source(name)
       } else {
         Err(ThemeError::OddName)
       };
+      let theme = source.as_deref().map_err(|error| *error).and_then(Theme::parse);
       themes.push(ListedTheme {
         name: name.into(),
+        source: source.unwrap_or_default(),
         theme: theme.map_err(|error| {
           if error == ThemeError::Gone {
             ThemeError::OddName

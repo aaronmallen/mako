@@ -362,7 +362,7 @@ impl Mako {
     self.approvals.leave(was_shown);
     self.docs_folder.leave();
     self.help.leave();
-    self.options.themes.open = None;
+    self.options.themes.leave();
     if screen == Screen::Options {
       self.list_themes(cx);
     }
@@ -585,6 +585,10 @@ impl Mako {
       return;
     }
     if modifiers.control || modifiers.platform || modifiers.alt || modifiers.function {
+      return;
+    }
+    if stroke.key == "escape" && self.options.themes.cancel(window, cx) {
+      cx.stop_propagation();
       return;
     }
     if stroke.key == "escape" && self.options.themes.open.take().is_some() {

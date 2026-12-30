@@ -139,6 +139,25 @@ fn it_colors_what_is_open() {
 }
 
 #[test]
+fn it_copies_the_colors_seen_before_the_file_changed() {
+  let mut stage = stage(SETTINGS, &[("nord.theme", NORD)]);
+  stage.open(Screen::Options);
+  let before = stage.read(|mako| mako.palette.colors());
+  stage.click("theme_dark-copy");
+  assert!(stage.is_typing());
+  stage.capture("theme-copy");
+  write(&stage, "nord.theme", "theme[main_bg]=\"#abcdef\"");
+  stage.wait("no change", |stage| panel(stage) == 0xab_cd_ef);
+  stage.click("make-copy");
+  stage.wait("copy missing", |stage| stage.monitor.themes().read("my nord").is_ok());
+  let copy = stage.monitor.themes().read("my nord").unwrap();
+  assert_eq!(crate::palette::Palette::from_theme(&copy, true).colors(), before);
+  assert_eq!(stage.monitor.settings().theme(true), "nord");
+  stage.click("theme_light");
+  stage.wait("not listed", |stage| stage.shows("theme: my nord"));
+}
+
+#[test]
 fn it_creates_the_folder_and_reports_a_failure() {
   let mut stage = Stage::new(hosts());
   stage.open(Screen::Options);
@@ -225,6 +244,33 @@ fn it_gives_the_colors_to_the_widget_kit() {
 }
 
 #[test]
+fn it_keeps_a_file_changed_after_the_first_click() {
+  let mut stage = stage(SETTINGS, &[("nord.theme", NORD)]);
+  stage.open(Screen::Options);
+  stage.wait("no remove", |stage| stage.shows("theme_dark-remove"));
+  stage.click("theme_dark-remove");
+  stage.click("Mode: Light");
+  assert_eq!(stage.label("theme_dark-remove").as_deref(), Some("Remove nord"));
+  stage.click("theme_dark-remove");
+  stage.open(Screen::Overview);
+  stage.open(Screen::Options);
+  assert_eq!(stage.label("theme_dark-remove").as_deref(), Some("Remove nord"));
+  stage.click("theme_dark-remove");
+  write(&stage, "nord.theme", "theme[main_bg]=\"#123456\"");
+  stage.click("theme_dark-remove");
+  stage.wait("no warning", |stage| {
+    stage
+      .label("theme_dark-warning")
+      .is_some_and(|text| text.contains("changed"))
+  });
+  assert_eq!(
+    stage.monitor.themes().read("nord").unwrap().color("main_bg"),
+    Some(0x12_34_56)
+  );
+  assert_eq!(stage.monitor.settings().theme(true), "nord");
+}
+
+#[test]
 fn it_keeps_a_theme_set_outside_mako() {
   const CHILD: &str = "MAKO_TEST_THEME_OPTIONS";
   if std::env::var_os(CHILD).is_none() {
@@ -254,6 +300,26 @@ fn it_keeps_a_theme_set_outside_mako() {
         .contains(&key.to_uppercase())
     );
   }
+}
+
+#[test]
+fn it_keeps_the_copy_name_after_a_write_failure() {
+  let mut stage = stage("", &[]);
+  let path = stage.folder.path().join("themes/.mako-lock");
+  std::fs::create_dir(&path).unwrap();
+  stage.open(Screen::Options);
+  stage.click("theme_dark-copy");
+  stage.press(&["ctrl-a"]);
+  stage.write("coal");
+  stage.click("make-copy");
+  stage.wait("no write failure", |stage| {
+    stage
+      .label("theme_dark-warning")
+      .is_some_and(|text| text.contains("not made"))
+  });
+  std::fs::remove_dir(&path).unwrap();
+  stage.click("make-copy");
+  stage.wait("no copy", |stage| stage.monitor.themes().read("coal").is_ok());
 }
 
 #[test]
@@ -373,6 +439,67 @@ fn it_reads_no_theme_when_the_settings_name_none() {
   assert_eq!(panel(&mut stage), 0x16_26_28);
   stage.turn_theme(Mode::Light);
   assert_eq!(panel(&mut stage), 0xff_fa_f0);
+}
+
+#[test]
+fn it_refuses_a_taken_name_and_returns_to_copy_on_cancel() {
+  let mut stage = stage("", &[("Coal.theme", NORD)]);
+  stage.open(Screen::Options);
+  stage.click("theme_light-copy");
+  stage.press(&["ctrl-a"]);
+  stage.write("coal");
+  stage.wait("missing refusal", |stage| {
+    stage
+      .label("theme_light-warning")
+      .is_some_and(|text| text.contains("already"))
+  });
+  stage.click("cancel-copy");
+  assert!(!stage.shows("make-copy"));
+  stage.press(&["enter"]);
+  assert!(stage.shows("make-copy"));
+  stage.press(&["escape"]);
+  assert!(!stage.shows("make-copy"));
+}
+
+#[test]
+fn it_removes_a_shared_file_and_resets_both_choices() {
+  let mut stage = stage("theme_dark='nord'\ntheme_light='nord'\n", &[("nord.theme", NORD)]);
+  stage.open(Screen::Options);
+  stage.wait("no remove", |stage| stage.shows("theme_dark-remove"));
+  stage.click("theme_dark-remove");
+  assert!(
+    stage
+      .label("theme_dark-warning")
+      .unwrap()
+      .contains("dark and for light")
+  );
+  stage.capture("theme-remove");
+  stage.click("theme_dark-remove");
+  stage.wait("theme in use", |stage| {
+    stage.monitor.settings().theme(true) == "mako-dark"
+  });
+  assert_eq!(stage.monitor.settings().theme(false), "mako-light");
+  assert!(!stage.folder.path().join("themes/nord.theme").exists());
+  stage.press(&["enter"]);
+  assert!(stage.shows("theme-list"));
+}
+
+#[test]
+fn it_reports_a_removed_file_when_settings_cannot_be_saved() {
+  let mut stage = stage(SETTINGS, &[("nord.theme", NORD)]);
+  stage.open(Screen::Options);
+  stage.wait("no remove", |stage| stage.shows("theme_dark-remove"));
+  stage.click("theme_dark-remove");
+  std::fs::write(stage.folder.path().join("config.toml"), "theme_dark='other'\n").unwrap();
+  stage.click("theme_dark-remove");
+  stage.wait("no warning", |stage| {
+    stage
+      .label("theme_dark-warning")
+      .is_some_and(|text| text.contains("gone from the folder"))
+  });
+  assert!(stage.read(|mako| mako.error.is_some()));
+  assert_eq!(stage.monitor.settings().theme(true), "nord");
+  assert_eq!(panel(&mut stage), hex(crate::palette::Palette::dark().panel));
 }
 
 #[test]
