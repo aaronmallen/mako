@@ -265,7 +265,7 @@ impl Folder {
       }
       let mut written = record.written.clone();
       for (name, text) in &parts {
-        let sum = text.as_ref().map(|text| facts::checksum(text));
+        let sum = text.as_ref().map(|text| facts::sum(text));
         let is_known = sum.as_ref() == record.written.get(*name);
         if facts.part(name).is_none() {
           facts.set_part(name, text.clone().unwrap_or_else(facts::unread));
@@ -835,6 +835,16 @@ mod tests {
             .replace("6.1", "6.2")
             .replace(sum(&text), sum(&read(shared.path(), "pi")))
         );
+      }
+
+      #[test]
+      fn it_writes_a_version_of_which_only_the_dots_moved() {
+        let shared = tempfile::tempdir().unwrap();
+        let mut mako = Mako::new(shared.path());
+        mako.sync("pi", "1.2.34", 1, true).unwrap();
+        mako.sync("pi", "1.23.4", 2, true).unwrap();
+        let text = read(shared.path(), "pi");
+        assert!(text.contains("Kernel: 1.23.4\n"), "{text}");
       }
 
       #[test]

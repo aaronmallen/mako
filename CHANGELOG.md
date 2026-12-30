@@ -78,6 +78,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - A Mako that slept while it saved notes, or whose share did not answer for a while, no longer writes over what another
   Mako saved meanwhile. It says that the save failed.
 - Mako refuses to save notes over 1 MB and keeps your text in the editor. It saved them, and could not open them again.
+- `facts.md` shows the new version of a program when only its dots moved, as from 1.2.34 to 1.23.4. It kept the old one.
 
 ## [26.12.3] - 2026-12-28
 

@@ -97,6 +97,12 @@ pub fn parts(inventory: Option<&Inventory>) -> [(&'static str, Option<String>); 
   ]
 }
 
+/// Twelve digits that stand for a text, with every sign in it.
+pub fn sum(text: &str) -> String {
+  let sum = digest(&SHA256, text.as_bytes());
+  sum.as_ref()[..6].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// What stands in for a part that no look has read.
 pub fn unread() -> String {
   NOT_READ.into()
@@ -111,15 +117,14 @@ fn bullets(lines: impl IntoIterator<Item = String>) -> String {
   }
 }
 
-/// Twelve digits that stand for the letters and digits of a text. A formatter leaves those as they are.
-pub fn checksum(text: &str) -> String {
+/// The sum of the letters and digits of a text. A formatter leaves those as they are.
+fn checksum(text: &str) -> String {
   let text = text.lines().filter(|line| !line.starts_with(COMMENT));
   let text: String = text
     .flat_map(str::chars)
     .filter(|character| character.is_alphanumeric())
     .collect();
-  let sum = digest(&SHA256, text.as_bytes());
-  sum.as_ref()[..6].iter().map(|byte| format!("{byte:02x}")).collect()
+  sum(&text)
 }
 
 /// What a host says about itself, on one line.
