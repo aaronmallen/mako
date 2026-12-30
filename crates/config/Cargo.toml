@@ -13,6 +13,9 @@ zbus-secret-service-keyring-store.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 serde_json.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix = { features = ["fs"], workspace = true }
+
 [dependencies]
 compote = { features = ["env", "toml"], workspace = true }
 dir_spec.workspace = true

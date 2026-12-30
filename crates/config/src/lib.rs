@@ -7,6 +7,7 @@ mod layout;
 mod left_approval;
 mod own_key;
 mod settings;
+mod theme;
 
 pub use error::Error;
 pub use file::File;
@@ -20,3 +21,4 @@ pub use settings::{
   Clock, DiskScale, DocsTab, GraphStyle, History, InstallUpdates, Mode, NetworkScale, NetworkUnits, Panel, Redraw,
   Settings, Units,
 };
+pub use theme::{Theme, ThemeError};

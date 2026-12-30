@@ -4535,6 +4535,7 @@ dependencies = [
  "mako-files",
  "mako-model",
  "pretty_assertions",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

@@ -4,6 +4,7 @@
     "^\\.mise-data/",
     "^LICENSE$",
     "^crates/agent/tests-data/",
+    "^crates/config/tests-data/btop/",
     "^crates/watcher/tests-data/",
     "^crates/desktop/assets/fonts/"
   ]
