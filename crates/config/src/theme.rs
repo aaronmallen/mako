@@ -11,7 +11,7 @@ use std::{
 use getset::Getters;
 
 /// The names that btop knows, in order.
-const BTOP_NAMES: [&str; 48] = [
+pub(crate) const BTOP_NAMES: [&str; 48] = [
   "available_end",
   "available_mid",
   "available_start",
@@ -62,11 +62,13 @@ const BTOP_NAMES: [&str; 48] = [
   "used_start",
 ];
 /// The largest theme file that Mako reads, in bytes.
-const LARGEST: usize = 64 * 1024;
+pub(crate) const LARGEST: usize = 64 * 1024;
+/// What some editors put at the start of a file.
+pub(crate) const MARK: &[u8] = b"\xef\xbb\xbf";
 /// How many digits a number may have. btop stops at one that is too long.
 const MOST_DIGITS: usize = 9;
 /// The names that only Mako knows, in order. btop skips them.
-const OWN_NAMES: [&str; 15] = [
+pub(crate) const OWN_NAMES: [&str; 15] = [
   "mako_accent_ink",
   "mako_bad",
   "mako_gem_blue",
@@ -96,7 +98,7 @@ pub struct Theme {
 impl Theme {
   /// Reads the text of a theme file.
   pub fn parse(source: &[u8]) -> Result<Self, ThemeError> {
-    let source = source.strip_prefix(b"\xef\xbb\xbf").unwrap_or(source);
+    let source = source.strip_prefix(MARK).unwrap_or(source);
     let mut theme = Self::default();
     for (index, line) in source.split(|byte| *byte == b'\n').enumerate() {
       let Some((name, value)) = setting(line) else {
@@ -170,10 +172,55 @@ impl From<std::io::Error> for ThemeError {
 }
 
 #[derive(Clone, Copy)]
-enum Value {
+pub(crate) enum Value {
   Bad,
   Color(u32),
   Empty,
+}
+
+pub(crate) fn read_source(path: &Path) -> Result<Vec<u8>, ThemeError> {
+  // It looks twice, since opening a device can do something, and another file can take the place meanwhile.
+  if !std::fs::metadata(path)?.is_file() {
+    return Err(ThemeError::NotFile);
+  }
+  let file = open(path)?;
+  if !file.metadata()?.is_file() {
+    return Err(ThemeError::NotFile);
+  }
+  let mut source = Vec::new();
+  file.take(LARGEST as u64 + 1).read_to_end(&mut source)?;
+  if source.len() > LARGEST {
+    return Err(ThemeError::TooLarge);
+  }
+  Ok(source)
+}
+
+/// The name and the value on a line, for a name that btop or Mako knows. Like btop, it skips what is around them.
+pub(crate) fn setting(line: &[u8]) -> Option<(&'static str, Value)> {
+  if line.starts_with(b"#") {
+    return None;
+  }
+  let line = String::from_utf8_lossy(line);
+  let (name, rest) = line.split_once('[')?.1.split_once(']')?;
+  let name = BTOP_NAMES.iter().chain(&OWN_NAMES).find(|known| **known == name)?;
+  let value = rest.split_once('=')?.1.trim();
+  let value = match value.strip_prefix('"') {
+    Some(quoted) => quoted.split_once('"').map(|(value, _)| value),
+    None => Some(value),
+  };
+  let value = match value {
+    Some("") => Value::Empty,
+    Some(value) => color(value).map_or(Value::Bad, Value::Color),
+    None => Value::Bad,
+  };
+  Some((name, value))
+}
+
+/// Where the value starts on a line that `setting` reads.
+pub(crate) fn value_start(line: &[u8]) -> Option<usize> {
+  b"[]=".iter().try_fold(0, |start, sign| {
+    Some(start + line[start..].iter().position(|byte| byte == sign)? + 1)
+  })
 }
 
 /// Reads `#RRGGBB`, `#BW` for a gray, or three numbers with spaces between them, where one over 255 counts as 255.
@@ -208,44 +255,6 @@ fn open(path: &Path) -> std::io::Result<File> {
     options.custom_flags((rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOCTTY).bits() as i32);
   }
   options.open(path)
-}
-
-fn read_source(path: &Path) -> Result<Vec<u8>, ThemeError> {
-  // It looks twice, since opening a device can do something, and another file can take the place meanwhile.
-  if !std::fs::metadata(path)?.is_file() {
-    return Err(ThemeError::NotFile);
-  }
-  let file = open(path)?;
-  if !file.metadata()?.is_file() {
-    return Err(ThemeError::NotFile);
-  }
-  let mut source = Vec::new();
-  file.take(LARGEST as u64 + 1).read_to_end(&mut source)?;
-  if source.len() > LARGEST {
-    return Err(ThemeError::TooLarge);
-  }
-  Ok(source)
-}
-
-/// The name and the value on a line, for a name that btop or Mako knows. Like btop, it skips what is around them.
-fn setting(line: &[u8]) -> Option<(&'static str, Value)> {
-  if line.starts_with(b"#") {
-    return None;
-  }
-  let line = String::from_utf8_lossy(line);
-  let (name, rest) = line.split_once('[')?.1.split_once(']')?;
-  let name = BTOP_NAMES.iter().chain(&OWN_NAMES).find(|known| **known == name)?;
-  let value = rest.split_once('=')?.1.trim();
-  let value = match value.strip_prefix('"') {
-    Some(quoted) => quoted.split_once('"').map(|(value, _)| value),
-    None => Some(value),
-  };
-  let value = match value {
-    Some("") => Value::Empty,
-    Some(value) => color(value).map_or(Value::Bad, Value::Color),
-    None => Value::Bad,
-  };
-  Some((name, value))
 }
 
 #[cfg(test)]

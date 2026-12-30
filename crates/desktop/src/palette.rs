@@ -383,7 +383,7 @@ fn toward(color: Rgba, target: Rgba, need: f32, behind: &[Rgba]) -> Rgba {
 
 #[cfg(test)]
 mod tests {
-  use std::path::Path;
+  use std::path::{Path, PathBuf};
 
   use super::*;
 
@@ -477,13 +477,20 @@ mod tests {
 
     /// The themes of btop, by their names.
     fn btop() -> Vec<(String, Theme)> {
+      let files = btop_files().into_iter();
+      files
+        .map(|(path, theme)| (path.file_stem().unwrap().to_str().unwrap().to_owned(), theme))
+        .collect()
+    }
+
+    fn btop_files() -> Vec<(PathBuf, Theme)> {
       let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/tests-data/btop");
       let paths = folder.read_dir().unwrap().map(|entry| entry.unwrap().path());
       let themes: Vec<_> = paths
         .filter(|path| path.extension().is_some_and(|extension| extension == "theme"))
         .map(|path| {
-          let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
-          (name, Theme::read(&path).unwrap())
+          let theme = Theme::read(&path).unwrap();
+          (path, theme)
         })
         .collect();
       assert_eq!(themes.len(), 49);
@@ -597,6 +604,28 @@ mod tests {
           assert_eq!(unreadable(&palette), [""; 0], "{panel} {wash}");
           assert_eq!(hex(palette.panel), gray * 0x01_01_01);
         }
+      }
+    }
+
+    #[test]
+    fn it_stays_the_same_after_a_save() {
+      let saved = |palette: &Palette, text: Vec<u8>| {
+        let read = Palette::from_theme(&Theme::parse(&text).unwrap(), true);
+        assert_eq!(numbers(&read), numbers(palette));
+      };
+      let by_name = |palette: &Palette| {
+        colors(palette)
+          .into_iter()
+          .map(|(name, color)| (name, hex(color)))
+          .collect()
+      };
+      for own in [Palette::dark(), Palette::light()] {
+        saved(&own, mako_config::new_theme(&by_name(&own)).into_bytes());
+      }
+      for (path, theme) in btop_files() {
+        let palette = Palette::from_theme(&theme, true);
+        let source = std::fs::read(path).unwrap();
+        saved(&palette, mako_config::recolor(&source, &by_name(&palette)).unwrap());
       }
     }
 

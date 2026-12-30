@@ -8,6 +8,7 @@ mod left_approval;
 mod own_key;
 mod settings;
 mod theme;
+mod theme_text;
 mod themes;
 
 pub use error::Error;
@@ -23,4 +24,5 @@ pub use settings::{
   Settings, Units,
 };
 pub use theme::{Theme, ThemeError};
-pub use themes::{ListedTheme, OwnTheme, Themes};
+pub use theme_text::{new_theme, recolor};
+pub use themes::{ListedTheme, NameError, OwnTheme, SaveError, Themes, check_name};
