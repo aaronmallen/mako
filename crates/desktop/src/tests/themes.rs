@@ -14,6 +14,7 @@ fn stage(settings: &str, themes: &[(&str, &str)]) -> Stage {
 }
 
 /// Turns the theme to one with this panel, and looks for what still has a color of the last one.
+#[cfg(not(windows))]
 fn assert_no_old_color(stage: &mut Stage, new: &str) {
   let colors =
     |stage: &mut Stage| stage.read(|mako| [mako.palette.ground, mako.palette.panel, mako.palette.wash].map(hex));
@@ -41,6 +42,7 @@ fn write(stage: &Stage, name: &str, source: &str) {
 }
 
 #[test]
+#[cfg(not(windows))] // Windows cannot draw an image in a test.
 fn it_colors_a_tab_that_is_dragged() {
   let mut stage = stage(SETTINGS, &[("nord.theme", NORD)]);
   let start = stage.center("GPU".into());
@@ -73,6 +75,7 @@ fn it_colors_a_tab_that_is_dragged() {
 }
 
 #[test]
+#[cfg(not(windows))] // Windows cannot draw an image in a test.
 fn it_colors_what_is_open() {
   let mut stage = stage(SETTINGS, &[("nord.theme", NORD)]);
   let closed = stage.cx.capture_screenshot(stage.window).unwrap();
