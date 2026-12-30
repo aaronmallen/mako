@@ -53,6 +53,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   for those until its time was up. The same holds when it asks for approval.
 - The change log of a host calls a Debian package updated when only one of its two versions starts with the epoch `0:`.
   It said "Set back" for some.
+- Cancel waits while Mako saves notes or an entry of the change log. You could discard the text and open another entry,
+  and the end of the save then changed or closed that one.
 - Mako refuses an address with a `#`, such as `box.lan#lab:2222`. It ignored all after the `#`, so it used the default
   port.
 - A look that cannot read the ports of a host no longer counts as one that found none. The docs dropped a port after one

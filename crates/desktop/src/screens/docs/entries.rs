@@ -444,15 +444,17 @@ impl Mako {
           .child(
             button("log-cancel", "Cancel", palette)
               .on_click(cx.listener(|this, _, window, cx| match &mut this.docs.log.writing {
-                Some(writing) if writing.is_dirty(cx) => {
+                Some(writing) if writing.is_dirty(cx) && !writing.is_saving => {
                   writing.ask = Some(Ask::Discard);
                   cx.notify();
                 }
                 _ => this.close_entry(window, cx),
               }))
               .px(px(14.0))
+              .when(writing.is_saving, |button| button.cursor_default().opacity(0.4))
               .child("Cancel")
-              .test_support(),
+              .test_support()
+              .a11y_disabled(writing.is_saving),
           )
           .child(
             div()
@@ -571,9 +573,9 @@ impl Mako {
     )
   }
 
-  /// Ends the form without a save.
+  /// Ends the form without a save, unless one is on its way. Its result is for this form alone.
   fn close_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let Some(writing) = self.docs.log.writing.take() else {
+    let Some(writing) = self.docs.log.writing.take_if(|writing| !writing.is_saving) else {
       return;
     };
     cx.notify();
@@ -850,7 +852,9 @@ impl Mako {
     {
       // One form at a time. This leads back to the words that are not saved.
       if let Some(writing) = &mut self.docs.log.writing {
-        writing.ask = Some(Ask::Leave);
+        if !writing.is_saving {
+          writing.ask = Some(Ask::Leave);
+        }
         window.focus(&writing.focus, cx);
       }
       return cx.notify();

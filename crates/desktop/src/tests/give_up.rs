@@ -87,17 +87,6 @@ impl Stage {
     self.find(id.to_owned()).unwrap().focused() == Some(true)
   }
 
-  /// Presses a button, and shows the next frame without waiting for the work that starts.
-  fn press_only(&mut self, id: &'static str) {
-    self
-      .cx
-      .update_window(self.window, |_, window, cx| {
-        window.click(id, cx);
-        window.render_frame(cx);
-      })
-      .unwrap();
-  }
-
   fn refresh_now(&mut self) {
     let mako = self.mako.clone();
     self.cx.update(|cx| mako.update(cx, |mako, cx| mako.refresh(cx)));

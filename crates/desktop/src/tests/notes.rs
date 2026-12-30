@@ -263,6 +263,22 @@ fn it_asks_before_text_is_lost() {
 }
 
 #[test]
+fn it_keeps_the_edit_open_while_a_save_runs() {
+  let mut lab = Lab::new(1200.0, Some("One\n"));
+  lab.start("edit-notes");
+  lab.stage.write("Mine ");
+  // The save waits until the next `draw`.
+  lab.stage.press_only("save-notes");
+  assert_eq!(lab.stage.label("notes-status").unwrap(), "Saving…");
+  lab.stage.press_only("cancel-notes");
+  assert!(lab.is_editing() && !lab.stage.shows("notes-ask"));
+  lab.status("Saved at ");
+  assert_eq!(lab.file(), "Mine One\n");
+  lab.stage.click("cancel-notes");
+  assert!(!lab.is_editing());
+}
+
+#[test]
 fn it_loses_neither_text_when_the_file_changes_meanwhile() {
   for keeps_mine in [true, false] {
     let mut lab = Lab::new(1200.0, Some("One\n"));

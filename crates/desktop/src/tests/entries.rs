@@ -92,6 +92,35 @@ fn it_adds_changes_and_deletes_an_entry() {
 }
 
 #[test]
+fn it_keeps_a_running_save_away_from_the_next_entry() {
+  let mut lab = lab(1200.0, &sample());
+  lab.stage.press(&["down"]);
+  lab.stage.click("log edit a1b2-9");
+  lab.stage.write("Mine ");
+  lab.stage.press(&["escape"]);
+  // The save waits until the next `draw`.
+  lab.stage.press_only("log-save");
+  assert_eq!(lab.stage.label("log-status").unwrap(), "Saving…");
+  for way_out in ["log-cancel", "log comment a1b2-8"] {
+    lab.stage.press_only(way_out);
+    assert!(!lab.stage.shows("log-ask"), "{way_out}");
+    assert!(text(&mut lab).starts_with("Mine I did this"), "{way_out}");
+  }
+  wait_for_form(&mut lab, false);
+  assert!(lab.log().contains("Mine I did this"));
+  lab.stage.click("log comment a1b2-8");
+  assert_eq!(text(&mut lab), "");
+  lab.stage.write("Second");
+  lab.stage.press(&[SAVE]);
+  wait_for_form(&mut lab, false);
+  let log = lab.log();
+  assert!(
+    log.contains("> Comment: Mine I did this") && log.contains("> Comment: Second"),
+    "{log}"
+  );
+}
+
+#[test]
 fn it_says_what_is_wrong_with_an_entry() {
   let mut lab = lab(560.0, &sample());
   lab.stage.press(&["w"]);

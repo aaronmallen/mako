@@ -401,10 +401,12 @@ impl Mako {
     cx.notify();
   }
 
-  /// Ends the edit without a save.
+  /// Ends the edit without a save, unless one is on its way. Its result is for this edit alone.
   fn close_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let leave = self.docs.notes.edit.take().and_then(|edit| edit.leave);
-    match leave {
+    let Some(edit) = self.docs.notes.edit.take_if(|edit| edit.saving.is_none()) else {
+      return;
+    };
+    match edit.leave {
       Some(leave) => self.finish_leave(leave, window, cx),
       None => window.focus(&self.docs.notes.focus, cx),
     }
@@ -640,7 +642,8 @@ impl Mako {
       "No changes".into()
     };
     let is_warning = edit.saving.is_none() && (is_dirty || is_deleted);
-    let can_save = is_dirty && edit.saving.is_none();
+    let is_saving = edit.saving.is_some();
+    let can_save = is_dirty && !is_saving;
     let is_preview = edit.preview.is_some();
     let views = [("Write", false), ("Preview", true)].map(|(label, preview)| {
       segment(label, label, is_preview == preview, preview, palette)
@@ -755,14 +758,16 @@ impl Mako {
             button("cancel-notes", cancel, palette)
               .on_click(cx.listener(move |this, _, window, cx| {
                 match &mut this.docs.notes.edit {
-                  Some(edit) if edit.is_dirty(cx) => edit.ask = Some(Ask::Discard),
+                  Some(edit) if edit.is_dirty(cx) && edit.saving.is_none() => edit.ask = Some(Ask::Discard),
                   _ => this.close_notes(window, cx),
                 }
                 cx.notify();
               }))
               .px(px(16.0))
+              .when(is_saving, |button| button.cursor_default().opacity(0.4))
               .child(cancel)
-              .test_support(),
+              .test_support()
+              .a11y_disabled(is_saving),
           ),
       )
   }

@@ -282,6 +282,18 @@ impl Stage {
     }
   }
 
+  /// Presses a button, and shows the next frame without waiting for the work that starts.
+  fn press_only(&mut self, id: impl Into<gpui_kit::ElementId>) {
+    let id = id.into();
+    self
+      .cx
+      .update_window(self.window, |_, window, cx| {
+        window.click(id, cx);
+        window.render_frame(cx);
+      })
+      .unwrap();
+  }
+
   fn read<T>(&mut self, read: impl FnOnce(&Mako) -> T) -> T {
     let mako = self.mako.clone();
     self.cx.update(|cx| read(mako.read(cx)))
