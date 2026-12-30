@@ -5,7 +5,7 @@ use mako_model::{KnownAgent, Request, Response, Target, Token};
 use tokio::{
   net::TcpStream,
   sync::mpsc,
-  time::{Instant, sleep_until, timeout, timeout_at},
+  time::{Instant, timeout, timeout_at},
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
@@ -156,13 +156,8 @@ pub async fn run(
   let mut deadline = Instant::now() + patience;
   let mut ping = Ping::new(Instant::now());
   loop {
-    if let Some(number) = ping.due(Instant::now()) {
-      let message = Message::Ping(number.to_be_bytes().to_vec().into());
-      timeout(Duration::from_secs(15), socket.send(message)).await??;
-    }
-    let message = tokio::select! {
-      message = timeout_at(deadline, socket.next()) => message?.ok_or(Error::Closed)??,
-      () = sleep_until(ping.wake()) => continue,
+    let text = tokio::select! {
+      text = timeout_at(deadline, ping.text(&mut socket)) => text??,
       next = session.next() => {
         match next {
           Ok(request) => send(&mut socket, &request).await?,
@@ -190,22 +185,8 @@ pub async fn run(
       }
     };
     let now = Instant::now();
-    let response = match message {
-      Message::Pong(payload) => {
-        if let Ok(bytes) = payload.as_ref().try_into() {
-          ping.answer(now, u64::from_be_bytes(bytes));
-        }
-        continue;
-      }
-      Message::Close(_) => return Err(Error::Closed),
-      message => {
-        ping.received(message.len());
-        let Message::Text(text) = message else { continue };
-        deadline = now + patience;
-        serde_json::from_str(&text)?
-      }
-    };
-    match response {
+    deadline = now + patience;
+    match serde_json::from_str(&text)? {
       Response::History {
         readings,
       } => reporter.send(Event::History(

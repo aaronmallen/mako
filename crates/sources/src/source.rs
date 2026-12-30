@@ -180,6 +180,7 @@ impl Source {
     reporter.looks = self.looks;
     let mut pace = Pace::new(self.pace.take());
     let mut delay = 2;
+    let mut ping_failures = 0;
     loop {
       pace.catch_up();
       let result = match self.host.source() {
@@ -202,6 +203,7 @@ impl Source {
             &mut self.host,
             self.token.as_deref(),
             &mut self.certificate,
+            &mut ping_failures,
             &mut reporter,
           )
           .await

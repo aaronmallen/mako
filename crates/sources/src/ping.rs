@@ -1,7 +1,11 @@
 use std::time::Duration;
 
+use futures_util::{SinkExt, StreamExt};
 use mako_model::Latency;
-use tokio::time::Instant;
+use tokio::time::{Instant, sleep_until, timeout};
+use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
+
+use crate::{Error, agent::Socket};
 
 const EVERY: Duration = Duration::from_secs(2);
 const LIFE: Duration = Duration::from_secs(10);
@@ -68,6 +72,10 @@ impl Ping {
     Some(self.number)
   }
 
+  pub(crate) fn first_pending(&self) -> bool {
+    self.number == 1 && self.sent.is_some()
+  }
+
   pub(crate) fn latency(&self, now: Instant) -> Latency {
     match self.last {
       Some((at, ms)) if now - at < LIFE => Latency::Milliseconds(ms),
@@ -77,6 +85,34 @@ impl Ping {
 
   pub(crate) fn received(&mut self, bytes: usize) {
     self.bytes = self.bytes.saturating_add(bytes);
+  }
+
+  /// Keeps measuring while the reader waits for a message, including the answer to a call.
+  pub(crate) async fn text(&mut self, socket: &mut Socket) -> Result<Utf8Bytes, Error> {
+    loop {
+      if let Some(number) = self.due(Instant::now()) {
+        let message = Message::Ping(number.to_be_bytes().to_vec().into());
+        timeout(Duration::from_secs(15), socket.send(message)).await??;
+      }
+      let message = tokio::select! {
+        message = socket.next() => message.ok_or(Error::Closed)??,
+        () = sleep_until(self.wake()) => continue,
+      };
+      match message {
+        Message::Pong(payload) => {
+          if let Ok(bytes) = payload.as_ref().try_into() {
+            self.answer(Instant::now(), u64::from_be_bytes(bytes));
+          }
+        }
+        Message::Close(_) => return Err(Error::Closed),
+        message => {
+          self.received(message.len());
+          if let Message::Text(text) = message {
+            return Ok(text);
+          }
+        }
+      }
+    }
   }
 
   pub(crate) fn wake(&self) -> Instant {

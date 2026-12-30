@@ -10,7 +10,7 @@ use std::{collections::HashMap, time::Duration};
 
 use client::{Client, NEWEST};
 use look::Look;
-use mako_model::{CacheType, Interface, Memory, Reading, Snapshot, Target, Tasks, Volume};
+use mako_model::{CacheType, Interface, Latency, Memory, Reading, Snapshot, Target, Tasks, Volume};
 use model::{AppStats, Application, Container, ContainerStats, Metrics, SystemInfo};
 use serde_json::{Value, json};
 use tokio::{
@@ -18,7 +18,7 @@ use tokio::{
   time::{Instant, MissedTickBehavior, interval, sleep_until},
 };
 
-use crate::{Error, Event, source::Reporter, tls::Trust};
+use crate::{Error, Event, ping::Ping, source::Reporter, tls::Trust};
 
 /// How long Mako waits for the answer to a request that it repeats, before it asks again.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -117,6 +117,7 @@ pub async fn run(
   host: &mut Target,
   token: Option<&String>,
   certificate: &mut Option<String>,
+  ping_failures: &mut u8,
   reporter: &mut Reporter,
 ) -> Result<(), Error> {
   let token = token.ok_or(Error::MissingKey)?;
@@ -156,147 +157,14 @@ pub async fn run(
   } else if client.call("auth.login_with_api_key", [token]).await? != Value::Bool(true) {
     return Err(Error::RefusedKey);
   }
-  let read_only = become_read_only(&mut client, host, reporter).await;
-  let mut state = State {
-    can_need_action: version == NEWEST,
-    info: decode(reporter, "system.info", client.call("system.info", json!([])).await),
-    ..State::default()
-  };
-  reporter.send(Event::Connected(format!(
-    "API {version}{}",
-    if read_only { " · read-only login" } else { "" }
-  )));
-  if owner.is_none()
-    && !reporter.is_watcher()
-    && let Some(owner) = key_owner(&mut client, host).await
-  {
-    *host = host.clone().with_key_owner(Some(owner.clone()));
-    reporter.send(Event::KeyOwner(owner));
+  if *ping_failures < 2 {
+    client.ping = Some(Ping::new(Instant::now()));
   }
-  if !reporter.is_watcher() {
-    let memory = state.info.as_ref().and_then(|info| info.physmem);
-    match history::load(&mut client, reporter.latest(), memory).await {
-      Ok(readings) => reporter.send(Event::History(readings)),
-      Err(error) => log::warn!("{}: no history: {error}", host.name()),
-    }
+  let result = stream(&mut client, host, owner.is_none(), reporter).await;
+  if let Some(ping) = client.ping {
+    *ping_failures = if ping.first_pending() { *ping_failures + 1 } else { 0 };
   }
-  client
-    .call("core.subscribe", json!(["reporting.realtime:{\"interval\":2}"]))
-    .await?;
-  // No alert reads what an app uses, or any container.
-  if !reporter.is_watcher()
-    && let Err(error) = client
-      .call("core.subscribe", json!(["app.stats:{\"interval\":2}"]))
-      .await
-  {
-    log::warn!("{}: no app stats: {}", host.name(), reporter.explain(&error));
-  }
-  let mut methods = vec!["system.info", "app.query"];
-  if version == NEWEST && !reporter.is_watcher() {
-    let answer = client.call("container.query", json!([])).await;
-    if !answer.as_ref().is_err_and(is_refusal) {
-      methods.push("container.query");
-    }
-    state.learn(reporter, "container.query", answer);
-  }
-  let mut refresh = interval(Duration::from_secs(10));
-  refresh.set_missed_tick_behavior(MissedTickBehavior::Skip);
-  let mut updated = Instant::now();
-  let mut requests: Vec<(u64, &str, Instant)> = Vec::new();
-  let mut look: Option<Look> = None;
-  let mut has_stats = false;
-  let mut asks_for_metrics = false;
-  loop {
-    // The first list can come late, and there is nothing to measure before it.
-    if state.containers.is_some() && !asks_for_metrics {
-      asks_for_metrics = true;
-      let params = json!(["container.metrics:{\"interval\":2}"]);
-      requests.push((
-        client.request("core.subscribe", params).await?,
-        "core.subscribe",
-        Instant::now(),
-      ));
-    }
-    if look.as_ref().is_some_and(Look::is_done)
-      && let Some(look) = look.take()
-    {
-      reporter.look(look.finish());
-    }
-    let looks = reporter.looks();
-    tokio::select! {
-      () = looks.due(), if has_stats && look.is_none() => look = Some(Look::start(&mut client).await?),
-      () = async { if let Some(look) = &look { look.end().await } }, if look.is_some() => {
-        reporter.look(look.take().map_or_else(|| Err(String::new()), Look::finish));
-      }
-      now = refresh.tick() => {
-        requests.retain(|(_, _, asked)| now - *asked < PATIENCE);
-        for &method in &methods {
-          if requests.iter().all(|(_, waiting, _)| *waiting != method) {
-            requests.push((client.request(method, json!([])).await?, method, now));
-          }
-        }
-      }
-      message = client.next() => {
-        let message = message?;
-        let message = match &mut look {
-          Some(look) => match look.hear(message) {
-            Some(message) => message,
-            None => continue,
-          },
-          None => message,
-        };
-        if let Some(index) = requests.iter().position(|(id, ..)| message["id"].as_u64() == Some(*id)) {
-          let (_, method, _) = requests.swap_remove(index);
-          let answer = client::result(message, method);
-          if method == "core.subscribe" {
-            if let Err(error) = answer {
-              log::warn!("{}: no container stats: {}", host.name(), reporter.explain(&error));
-            }
-            continue;
-          }
-          if method == "container.query" && state.containers.is_none() && answer.as_ref().is_err_and(is_refusal) {
-            methods.retain(|other| *other != method);
-          }
-          state.learn(reporter, method, answer);
-          continue;
-        }
-        let collection = message["params"]["collection"].as_str().unwrap_or_default();
-        match message["method"].as_str() {
-          Some("collection_update") if collection.starts_with("reporting.realtime") => {
-            let metrics: Metrics = serde_json::from_value(message["params"]["fields"].clone())?;
-            updated = Instant::now();
-            has_stats = true;
-            reporter.send(Event::Snapshot(Box::new(state.snapshot(&metrics))));
-          }
-          Some("collection_update") if collection.starts_with("app.stats") => {
-            if let Some(stats) = decode(reporter, "app.stats", Ok(message["params"]["fields"].clone())) {
-              state.stats = stats;
-            }
-          }
-          Some("collection_update") if collection.starts_with("container.metrics") => {
-            if let Some(stats) = decode(reporter, "container.metrics", Ok(message["params"]["fields"].clone())) {
-              state.container_stats = stats;
-            }
-          }
-          Some("notify_unsubscribed") if collection.starts_with("app.stats") => {
-            log::warn!("{}: TrueNAS ended the app stats", host.name());
-            state.stats.clear();
-          }
-          Some("notify_unsubscribed") if collection.starts_with("container.metrics") => {
-            log::warn!("{}: TrueNAS ended the container stats", host.name());
-            state.container_stats.clear();
-          }
-          Some("notify_unsubscribed") if collection.starts_with("reporting.realtime") => {
-            return Err(Error::Protocol("TrueNAS ended the live stats; check the REPORTING_READ role".into()));
-          }
-          _ => {}
-        }
-      }
-      () = sleep_until(updated + Duration::from_secs(20)) => {
-        return Err(Error::Protocol("TrueNAS stopped sending live stats".into()));
-      }
-    }
-  }
+  result
 }
 
 /// Sends the key to TrueNAS 27 the old way, for the one login that can tell who owns it. The empty owner is saved first,
@@ -372,6 +240,157 @@ fn owner_name(me: &Value) -> Option<String> {
     .map(ToOwned::to_owned)
 }
 
+async fn stream(
+  client: &mut Client,
+  host: &mut Target,
+  needs_owner: bool,
+  reporter: &mut Reporter,
+) -> Result<(), Error> {
+  let version = client.version();
+  let read_only = become_read_only(client, host, reporter).await;
+  let mut state = State {
+    can_need_action: version == NEWEST,
+    info: decode(reporter, "system.info", client.call("system.info", json!([])).await),
+    ..State::default()
+  };
+  reporter.send(Event::Connected(format!(
+    "API {version}{}",
+    if read_only { " · read-only login" } else { "" }
+  )));
+  if needs_owner
+    && !reporter.is_watcher()
+    && let Some(owner) = key_owner(client, host).await
+  {
+    *host = host.clone().with_key_owner(Some(owner.clone()));
+    reporter.send(Event::KeyOwner(owner));
+  }
+  if !reporter.is_watcher() {
+    let memory = state.info.as_ref().and_then(|info| info.physmem);
+    match history::load(client, reporter.latest(), memory).await {
+      Ok(readings) => reporter.send(Event::History(readings)),
+      Err(error) => log::warn!("{}: no history: {error}", host.name()),
+    }
+  }
+  client
+    .call("core.subscribe", json!(["reporting.realtime:{\"interval\":2}"]))
+    .await?;
+  // No alert reads what an app uses, or any container.
+  if !reporter.is_watcher()
+    && let Err(error) = client
+      .call("core.subscribe", json!(["app.stats:{\"interval\":2}"]))
+      .await
+  {
+    log::warn!("{}: no app stats: {}", host.name(), reporter.explain(&error));
+  }
+  let mut methods = vec!["system.info", "app.query"];
+  if version == NEWEST && !reporter.is_watcher() {
+    let answer = client.call("container.query", json!([])).await;
+    if !answer.as_ref().is_err_and(is_refusal) {
+      methods.push("container.query");
+    }
+    state.learn(reporter, "container.query", answer);
+  }
+  let mut refresh = interval(Duration::from_secs(10));
+  refresh.set_missed_tick_behavior(MissedTickBehavior::Skip);
+  let mut updated = Instant::now();
+  let mut requests: Vec<(u64, &str, Instant)> = Vec::new();
+  let mut look: Option<Look> = None;
+  let mut has_stats = false;
+  let mut asks_for_metrics = false;
+  loop {
+    // The first list can come late, and there is nothing to measure before it.
+    if state.containers.is_some() && !asks_for_metrics {
+      asks_for_metrics = true;
+      let params = json!(["container.metrics:{\"interval\":2}"]);
+      requests.push((
+        client.request("core.subscribe", params).await?,
+        "core.subscribe",
+        Instant::now(),
+      ));
+    }
+    if look.as_ref().is_some_and(Look::is_done)
+      && let Some(look) = look.take()
+    {
+      reporter.look(look.finish());
+    }
+    let looks = reporter.looks();
+    tokio::select! {
+      () = looks.due(), if has_stats && look.is_none() => look = Some(Look::start(client).await?),
+      () = async { if let Some(look) = &look { look.end().await } }, if look.is_some() => {
+        reporter.look(look.take().map_or_else(|| Err(String::new()), Look::finish));
+      }
+      now = refresh.tick() => {
+        requests.retain(|(_, _, asked)| now - *asked < PATIENCE);
+        for &method in &methods {
+          if requests.iter().all(|(_, waiting, _)| *waiting != method) {
+            requests.push((client.request(method, json!([])).await?, method, now));
+          }
+        }
+      }
+      message = client.next() => {
+        let message = message?;
+        let message = match &mut look {
+          Some(look) => match look.hear(message) {
+            Some(message) => message,
+            None => continue,
+          },
+          None => message,
+        };
+        if let Some(index) = requests.iter().position(|(id, ..)| message["id"].as_u64() == Some(*id)) {
+          let (_, method, _) = requests.swap_remove(index);
+          let answer = client::result(message, method);
+          if method == "core.subscribe" {
+            if let Err(error) = answer {
+              log::warn!("{}: no container stats: {}", host.name(), reporter.explain(&error));
+            }
+            continue;
+          }
+          if method == "container.query" && state.containers.is_none() && answer.as_ref().is_err_and(is_refusal) {
+            methods.retain(|other| *other != method);
+          }
+          state.learn(reporter, method, answer);
+          continue;
+        }
+        let collection = message["params"]["collection"].as_str().unwrap_or_default();
+        match message["method"].as_str() {
+          Some("collection_update") if collection.starts_with("reporting.realtime") => {
+            let metrics: Metrics = serde_json::from_value(message["params"]["fields"].clone())?;
+            updated = Instant::now();
+            has_stats = true;
+            let latency = client.ping.as_ref().map_or(Latency::NoAnswer, |ping| ping.latency(updated));
+            reporter.send(Event::Snapshot(Box::new(state.snapshot(&metrics).with_latency(latency))));
+          }
+          Some("collection_update") if collection.starts_with("app.stats") => {
+            if let Some(stats) = decode(reporter, "app.stats", Ok(message["params"]["fields"].clone())) {
+              state.stats = stats;
+            }
+          }
+          Some("collection_update") if collection.starts_with("container.metrics") => {
+            if let Some(stats) = decode(reporter, "container.metrics", Ok(message["params"]["fields"].clone())) {
+              state.container_stats = stats;
+            }
+          }
+          Some("notify_unsubscribed") if collection.starts_with("app.stats") => {
+            log::warn!("{}: TrueNAS ended the app stats", host.name());
+            state.stats.clear();
+          }
+          Some("notify_unsubscribed") if collection.starts_with("container.metrics") => {
+            log::warn!("{}: TrueNAS ended the container stats", host.name());
+            state.container_stats.clear();
+          }
+          Some("notify_unsubscribed") if collection.starts_with("reporting.realtime") => {
+            return Err(Error::Protocol("TrueNAS ended the live stats; check the REPORTING_READ role".into()));
+          }
+          _ => {}
+        }
+      }
+      () = sleep_until(updated + Duration::from_secs(20)) => {
+        return Err(Error::Protocol("TrueNAS stopped sending live stats".into()));
+      }
+    }
+  }
+}
+
 #[cfg(any(test, feature = "stand-in"))]
 pub mod stand_in;
 
@@ -383,7 +402,7 @@ mod tests {
   use zeroize::Zeroizing;
 
   use super::{
-    stand_in::{Answer, Authority, Certificate, KEY, Nonces, OLDER, OWNER, StandIn},
+    stand_in::{Answer, Authority, Certificate, KEY, Nonces, OLDER, OWNER, OnPing, StandIn},
     *,
   };
   use crate::Source;
@@ -392,6 +411,57 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    struct Link {
+      events: mpsc::UnboundedReceiver<Event>,
+      nas: StandIn,
+      task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Link {
+      async fn start(version: &'static str) -> Self {
+        let nas = StandIn::start(version).await;
+        let host = Target::new("nas", &nas.address, SourceType::TrueNas).with_key_owner(Some(OWNER.into()));
+        let source = Source::new(host).with_token(Some(Zeroizing::new(KEY.into())));
+        let (sender, mut events) = mpsc::unbounded_channel();
+        let task = tokio::spawn(source.run(sender));
+        while let Some(event) = events.recv().await {
+          if let Event::Snapshot(snapshot) = event {
+            assert_eq!(snapshot.latency(), Latency::Pending);
+            break;
+          }
+        }
+        tokio::time::pause();
+        Self {
+          events,
+          nas,
+          task,
+        }
+      }
+
+      async fn sample(&mut self) -> Latency {
+        let start = Instant::now();
+        loop {
+          assert!(start.elapsed() < Duration::from_secs(40));
+          tokio::time::advance(Duration::from_millis(10)).await;
+          for _ in 0..5 {
+            tokio::task::yield_now().await;
+          }
+          while let Ok(event) = self.events.try_recv() {
+            if let Event::Snapshot(snapshot) = event {
+              return snapshot.latency();
+            }
+          }
+        }
+      }
+    }
+
+    impl Drop for Link {
+      fn drop(&mut self) {
+        self.task.abort();
+        tokio::time::resume();
+      }
+    }
 
     fn assert_no_key(nas: &StandIn, events: &[Event]) {
       let all = format!("{:?} {events:?}", nas.script().received);
@@ -503,7 +573,7 @@ mod tests {
         }
       });
       let mut reporter = Reporter::new(sender, None);
-      run(&mut host, Some(&"key".into()), certificate, &mut reporter)
+      run(&mut host, Some(&"key".into()), certificate, &mut 0, &mut reporter)
         .await
         .unwrap_err()
     }
@@ -567,6 +637,13 @@ mod tests {
         .await;
         assert_eq!(nas.calls("container.query"), 1);
       }
+    }
+
+    #[tokio::test]
+    async fn it_drops_a_ping_behind_a_large_reply() {
+      let mut link = Link::start(OLDER).await;
+      link.nas.script().on_ping = OnPing::Large;
+      assert_eq!(link.sample().await, Latency::Busy);
     }
 
     #[tokio::test]
@@ -663,6 +740,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn it_keeps_a_ping_answer_while_waiting_for_a_call() {
+      let nas = StandIn::start(OLDER).await;
+      nas.on("system.info", |_| {
+        Answer::After(Duration::from_secs(3), json!({"uptime_seconds":123}))
+      });
+      let host = Target::new("nas", &nas.address, SourceType::TrueNas);
+      let mut client = Client::connect(&host.url().unwrap(), Trust::Any).await.unwrap();
+      client.call("auth.login_with_api_key", [KEY]).await.unwrap();
+      client.ping = Some(Ping::new(Instant::now()));
+      let answer = client.call("system.info", json!([])).await.unwrap();
+      assert_eq!(answer["uptime_seconds"], 123);
+      assert!(matches!(
+        client.ping.unwrap().latency(Instant::now()),
+        Latency::Milliseconds(_)
+      ));
+    }
+
+    #[tokio::test]
+    async fn it_keeps_stats_when_pings_go_unanswered() {
+      let mut link = Link::start(OLDER).await;
+      link.nas.script().on_ping = OnPing::Silence;
+      assert_eq!(link.sample().await, Latency::Pending);
+      while link.nas.script().pings < 2 {
+        if link.sample().await == Latency::NoAnswer {
+          break;
+        }
+      }
+      assert_eq!(link.sample().await, Latency::NoAnswer);
+      assert_eq!(link.nas.calls("auth.login_with_api_key"), 1);
+    }
+
+    #[tokio::test]
     async fn it_keeps_the_history_when_the_host_does_not_say_its_size() {
       let nas = StandIn::start(OLDER).await;
       nas.on("system.info", |_| Answer::Error(json!({"code":-32001})));
@@ -702,7 +811,7 @@ mod tests {
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let mut reporter = Reporter::new(sender, None);
         let connection = async {
-          run(&mut host, Some(&"key".into()), &mut None, &mut reporter)
+          run(&mut host, Some(&"key".into()), &mut None, &mut 0, &mut reporter)
             .await
             .unwrap_err();
           drop(reporter);
@@ -737,6 +846,25 @@ mod tests {
       assert_eq!(containers[0].disk(), Some(DiskUse::Rate(1024.0, 2048.0)));
       assert_eq!(containers[0].version(), "Debian 13");
       assert_eq!(containers[1].state(), AppState::Suspended);
+    }
+
+    #[tokio::test]
+    async fn it_measures_both_ways_on_each_version() {
+      for version in [OLDER, NEWEST] {
+        let mut link = Link::start(version).await;
+        link.nas.on("app.query", |_| Answer::Silence);
+        for delay in [40, 120] {
+          link.nas.script().on_ping = OnPing::Delay(Duration::from_millis(delay));
+          let mut lowest = f64::INFINITY;
+          for _ in 0..5 {
+            if let Latency::Milliseconds(ms) = link.sample().await {
+              lowest = lowest.min(ms);
+            }
+          }
+          let round_trip = (delay * 2) as f64;
+          assert!((round_trip..=round_trip + 50.0).contains(&lowest), "{version} {lowest}");
+        }
+      }
     }
 
     #[tokio::test]
@@ -945,12 +1073,12 @@ mod tests {
       let (sender, receiver) = mpsc::unbounded_channel();
       drop(receiver);
       let mut reporter = Reporter::new(sender, None);
-      let error = run(&mut host, Some(&KEY.into()), &mut None, &mut reporter)
+      let error = run(&mut host, Some(&KEY.into()), &mut None, &mut 0, &mut reporter)
         .await
         .unwrap_err();
       assert!(matches!(error, Error::NotSaved) && !error.stop().is_some(), "{error}");
       let mut host = host.with_key_owner(Some(String::new()));
-      let error = run(&mut host, Some(&KEY.into()), &mut None, &mut reporter)
+      let error = run(&mut host, Some(&KEY.into()), &mut None, &mut 0, &mut reporter)
         .await
         .unwrap_err();
       assert!(
@@ -994,6 +1122,17 @@ mod tests {
       let first = |index: usize| script.received[index].1[0]["rfc_str"].clone();
       assert_ne!(first(0), first(2));
       assert_eq!(script.received[2].1[0]["scram_type"], "CLIENT_FIRST_MESSAGE");
+    }
+
+    #[tokio::test]
+    async fn it_stops_pinging_after_two_connections_end_at_the_first_ping() {
+      let mut link = Link::start(OLDER).await;
+      link.nas.script().on_ping = OnPing::HangUp;
+      assert_eq!(link.sample().await, Latency::Pending);
+      assert_eq!(link.sample().await, Latency::NoAnswer);
+      assert_eq!(link.sample().await, Latency::NoAnswer);
+      assert_eq!(link.nas.script().pings, 2);
+      assert_eq!(link.nas.calls("auth.login_with_api_key"), 3);
     }
 
     #[tokio::test]

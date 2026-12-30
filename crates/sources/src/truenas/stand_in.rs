@@ -106,6 +106,15 @@ impl Certificate {
   }
 }
 
+#[derive(Clone, Copy)]
+pub enum OnPing {
+  Delay(Duration),
+  HangUp,
+  Large,
+  Silence,
+  Usual,
+}
+
 /// The server's side of a sign-in with a password.
 #[derive(Default)]
 struct Codes {
@@ -215,8 +224,10 @@ pub struct Script {
   /// Takes the place of the certificate after one connection.
   pub next_certificate: Option<Certificate>,
   pub nonces: Nonces,
+  pub on_ping: OnPing,
   /// The path of each connection that came, refused ones too.
   pub paths: Vec<String>,
+  pub pings: usize,
   /// The method and the parameters of each call, in order.
   pub received: Vec<(String, Value)>,
   /// The live stats: the name of each collection and its fields. One without fields ends.
@@ -244,7 +255,9 @@ impl StandIn {
       key: (KEY.into(), OWNER.into()),
       next_certificate: None,
       nonces: Nonces::JoinedText,
+      on_ping: OnPing::Usual,
       paths: Vec::new(),
+      pings: 0,
       received: Vec::new(),
       updates: updates().into(),
       versions: HashMap::from([(version, StatusCode::OK)]),
@@ -252,6 +265,7 @@ impl StandIn {
     let shared = script.clone();
     let task = tokio::spawn(async move {
       while let Ok((stream, _)) = listener.accept().await {
+        stream.set_nodelay(true).unwrap();
         let script = shared.clone();
         tokio::spawn(async move {
           let acceptor = {
@@ -420,6 +434,33 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
       }
       message = socket.next() => message,
     };
+    if let Some(Ok(Message::Ping(payload))) = message {
+      let action = {
+        let mut script = script.lock().unwrap();
+        script.pings += 1;
+        script.on_ping
+      };
+      match action {
+        OnPing::Delay(delay) => {
+          tokio::time::sleep(delay).await;
+          tokio::time::sleep(delay).await;
+          let _ = socket.flush().await;
+        }
+        OnPing::HangUp => return,
+        OnPing::Large | OnPing::Silence => {
+          // Replace the automatic answer with one that has no matching number.
+          let _ = socket.send(Message::Pong(Default::default())).await;
+          if matches!(action, OnPing::Large) {
+            let text = format!(r#"{{"id":0,"result":"{}"}}"#, "x".repeat(3 * 1024 * 1024));
+            let _ = socket.send(Message::text(text)).await;
+            let _ = socket.send(Message::Pong(payload)).await;
+          }
+        }
+        OnPing::Usual => continue,
+      }
+      send_updates(&mut socket, script).await;
+      continue;
+    }
     let Some(Ok(Message::Text(text))) = message else {
       return;
     };

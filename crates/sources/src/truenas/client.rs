@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 
 use crate::{
   Error, connect,
+  ping::Ping,
   tls::{Trust, Verifier},
 };
 
@@ -21,6 +22,7 @@ pub const NEWEST: &str = "v27.0.0";
 pub struct Client {
   id: u64,
   pending: VecDeque<Value>,
+  pub(super) ping: Option<Ping>,
   socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
   verifier: Arc<Verifier>,
   version: &'static str,
@@ -52,6 +54,7 @@ impl Client {
           return Ok(Self {
             id: 0,
             pending: VecDeque::new(),
+            ping: None,
             socket,
             verifier,
             version,
@@ -121,6 +124,9 @@ impl Client {
   }
 
   async fn receive(&mut self) -> Result<Value, Error> {
+    if let Some(ping) = &mut self.ping {
+      return Ok(serde_json::from_str(&ping.text(&mut self.socket).await?)?);
+    }
     loop {
       match self.socket.next().await.ok_or(Error::Closed)?? {
         Message::Text(text) => return Ok(serde_json::from_str(&text)?),
