@@ -150,6 +150,13 @@ impl Samples {
     self.live[interval.as_secs().min(SLOWEST as u64) as usize - 1].subscribe()
   }
 
+  /// The times under a second that something reads the host at, in milliseconds.
+  #[cfg(test)]
+  pub(crate) fn paces(&self) -> Vec<u128> {
+    let readers = self.fast.readers.lock().unwrap();
+    readers.keys().map(Duration::as_millis).collect()
+  }
+
   /// Reads the host in this second if a client wants a full reading, or if it is time for the slowest pace.
   fn sample(&self, tick: usize, read: impl FnOnce() -> Snapshot) {
     let is_step = tick.is_multiple_of(SLOWEST);

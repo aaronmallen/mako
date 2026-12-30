@@ -36,7 +36,7 @@ const HISTORY_CHUNK: usize = 2000;
 /// How long the connections may take to end before an update starts the new version.
 const PARTING: Duration = Duration::from_secs(5);
 const PATIENCE: Duration = Duration::from_secs(10);
-/// How often the agent asks for a sign of life from a Mako whose request waits.
+/// How often the agent asks for a sign of life from a Mako whose request waits, or that streams faster than once a second.
 const PING: Duration = Duration::from_secs(8);
 /// How long such a Mako may say nothing.
 const SILENCE: Duration = Duration::from_secs(20);
@@ -46,6 +46,8 @@ const SILENCE: Duration = Duration::from_secs(20);
 struct Feed {
   /// What is left of the history to send.
   history: std::vec::IntoIter<Reading>,
+  /// Whether it asked for less than a second, which costs the host more. Only then does it have to answer pings.
+  is_fast: bool,
   live: Snapshots,
   log: Log,
   peer: SocketAddr,
@@ -64,25 +66,28 @@ impl Feed {
     };
     Self {
       history: history.into_iter(),
+      is_fast: is_fast(interval_ms),
       live,
       log: log.clone(),
       peer,
     }
   }
 
-  /// The next part of the history, and after the last one each snapshot. It ends when the agent does.
-  async fn next(&mut self) -> Option<Message> {
+  /// The next part of the history, and after the last one each snapshot, with whether it is history. It ends when the
+  /// agent does.
+  async fn next(&mut self) -> Option<(Message, bool)> {
     let readings: Vec<_> = self.history.by_ref().take(HISTORY_CHUNK).collect();
     if !readings.is_empty() {
       if self.history.len() == 0 {
         // The connection can last for months, and would hold the memory of the whole history.
         self.history = Vec::new().into_iter();
       }
-      return Some(message(&Response::History {
+      let message = message(&Response::History {
         readings,
-      }));
+      });
+      return Some((message, true));
     }
-    self.live.next().await.map(Message::Text)
+    self.live.next().await.map(|text| (Message::Text(text), false))
   }
 }
 
@@ -223,6 +228,10 @@ async fn greet(
   Ok(Some(socket))
 }
 
+fn is_fast(interval_ms: Option<u64>) -> bool {
+  interval_ms.is_some_and(|interval| Duration::from_millis(interval) < INTERVAL)
+}
+
 fn listen(address: SocketAddr) -> std::io::Result<TcpListener> {
   let socket = Socket::new(Domain::for_address(address), Type::STREAM, None)?;
   if address.is_ipv6() {
@@ -301,6 +310,8 @@ async fn talk(
   let mut heard = Instant::now();
   let mut hears_updates = false;
   let mut news: Option<News> = None;
+  // A Mako cannot see a ping behind a part of its history that is still on its way.
+  let mut history_sent = heard;
   let mut ping = interval(PING);
   ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
   let mut update = orders.subscribe();
@@ -323,8 +334,9 @@ async fn talk(
         deadline = Instant::now() + PATIENCE;
         send(&mut socket, message(&Response::Asking(asking))).await?;
       }
-      _ = ping.tick(), if asker.is_open() => {
-        if heard.elapsed() > SILENCE {
+      _ = ping.tick(), if asker.is_open() || feed.as_ref().is_some_and(|feed| feed.is_fast) => {
+        let last = if asker.is_open() { heard } else { heard.max(history_sent) };
+        if last.elapsed() > SILENCE {
           return Ok(());
         }
         send(&mut socket, Message::Ping(Default::default())).await?;
@@ -349,6 +361,7 @@ async fn talk(
           }
           Some(Request::Pace { interval_ms }) if feed.is_some() => {
             if let Some(feed) = &mut feed {
+              feed.is_fast = is_fast(Some(interval_ms));
               feed.live.change(samples.at_pace(Some(interval_ms)));
             }
           }
@@ -381,7 +394,16 @@ async fn talk(
       }
       () = sleep_until(deadline), if feed.is_none() && !asker.is_open() => return Ok(()),
       next = async { feed.as_mut()?.next().await }, if feed.is_some() => match next {
-        Some(message) => send(&mut socket, message).await?,
+        Some((message, is_history)) => {
+          send(&mut socket, message).await?;
+          if is_history {
+            history_sent = Instant::now();
+            // Many parts can wait on the way to a slow Mako. It answers after each one that it has read.
+            if feed.as_ref().is_some_and(|feed| feed.is_fast) {
+              send(&mut socket, Message::Ping(Default::default())).await?;
+            }
+          }
+        }
         None => return Ok(()),
       },
       next = async { news.as_mut()?.next().await }, if news.is_some() => match next {
@@ -573,6 +595,43 @@ mod tests {
         events
       }
 
+      /// Runs an agent on the runtime of the test, so that the test can step its clock.
+      fn start_here() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let identity = Identity::create(folder.path()).unwrap();
+        let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let approvals = Approvals::open(folder::hold(folder.path()));
+        let requests = Requests::new(&approvals, mako_model::fingerprint(&identity.certificate));
+        let samples = sampler::start(folder.path()).0;
+        let agent = Self {
+          address: listener.local_addr().unwrap(),
+          approvals,
+          certificate: identity.certificate.clone(),
+          looks: None,
+          requests: requests.clone(),
+          samples: samples.clone(),
+          serving: oneshot::channel().1,
+          token: identity.token(),
+        };
+        tokio::spawn(async move {
+          let _folder = folder;
+          let orders = Orders::new(UpdateOrders::Off);
+          let end = std::future::pending::<()>();
+          serve(listener, &identity, &samples, None, &orders, &requests, end).await
+        });
+        agent
+      }
+
+      /// Waits until somebody reads the host at these times alone, in milliseconds. The readers are threads, which know
+      /// nothing of the clock of a test.
+      fn wait_for_paces(&self, paces: &[u128]) {
+        let start = std::time::Instant::now();
+        while self.samples.paces() != paces {
+          assert!(start.elapsed() < LIMIT, "{:?}", self.samples.paces());
+          std::thread::sleep(Duration::from_millis(10));
+        }
+      }
+
       /// Asks for a reading this often, in milliseconds.
       async fn stream_at(&self, interval: u64) -> Client {
         let mut socket = self.dial().await;
@@ -668,6 +727,17 @@ mod tests {
     fn host(version: &str) -> Inventory {
       let package = Package::new("nginx", Some(version.into()), Some(true));
       Inventory::default().with_software(vec![mako_model::Source::new("apt", Part::Read(vec![package]))])
+    }
+
+    /// Lets this many seconds pass on a clock that stands still otherwise.
+    async fn pass(seconds: u64) {
+      for _ in 0..seconds * 4 {
+        // The clock stands still while a blocking task runs, which gives the sockets time to deliver.
+        tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(5)))
+          .await
+          .unwrap();
+        tokio::time::advance(Duration::from_millis(250)).await;
+      }
     }
 
     async fn say(socket: &mut Client, text: &str) {
@@ -2397,6 +2467,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn it_checks_a_stream_only_while_that_is_fast() {
+      let agent = Agent::start_here();
+      let mut socket = agent.stream_at(1000).await;
+      tokio::time::pause();
+      pass(30).await;
+      say(&mut socket, r#"{"type":"pace","interval_ms":200}"#).await;
+      pass(19).await;
+      agent.wait_for_paces(&[200]);
+      say(&mut socket, r#"{"type":"pace","interval_ms":1000}"#).await;
+      pass(40).await;
+      say(&mut socket, r#"{"type":"pace","interval_ms":200}"#).await;
+      pass(1).await;
+      agent.wait_for_paces(&[200]);
+      pass(29).await;
+      agent.wait_for_paces(&[]);
+    }
+
+    #[tokio::test]
     async fn it_ends_a_connection_that_changes_the_pace_of_no_stream() {
       let agent = Agent::start();
       let mut socket = agent.dial().await;
@@ -2407,6 +2495,41 @@ mod tests {
         timeout(LIMIT, socket.next()).await.unwrap(),
         Some(Ok(Message::Text(_)))
       ));
+    }
+
+    #[tokio::test]
+    async fn it_ends_a_fast_stream_that_says_nothing_and_no_other() {
+      let agent = Agent::start_here();
+      // This one holds its connection and never reads.
+      let _mute = agent.stream_at(200).await;
+      let mut slow = agent.stream_at(1000).await;
+      let mut listener = agent.stream_at(100).await;
+      let (tell, mut told) = watch::channel(0);
+      let listening = tokio::spawn(async move {
+        while let Some(Ok(message)) = listener.next().await {
+          if message.is_text() {
+            tell.send_modify(|count| *count += 1);
+          }
+        }
+      });
+      tokio::time::pause();
+      pass(19).await;
+      assert_eq!(agent.samples.paces(), [100, 200]);
+      pass(10).await;
+      agent.wait_for_paces(&[100]);
+      pass(40).await;
+      tokio::time::resume();
+      assert!(!listening.is_finished());
+      told.mark_unchanged();
+      timeout(LIMIT, told.changed()).await.unwrap().unwrap();
+      // It was never asked for a sign of life.
+      loop {
+        match timeout(LIMIT, slow.next()).await.unwrap().unwrap().unwrap() {
+          Message::Text(text) if text.contains("snapshot") => break,
+          Message::Text(_) => {}
+          other => panic!("{other:?}"),
+        }
+      }
     }
 
     #[tokio::test]
@@ -2571,6 +2694,29 @@ mod tests {
         let (mut other, _) = agent.connect().await;
         assert_eq!(hear_update(&mut other).await, Some((0, UpdateState::Idle)));
       }
+    }
+
+    #[tokio::test]
+    async fn it_takes_no_long_history_for_silence() {
+      let agent = Agent::start_here();
+      for step in 0..24_000 {
+        let reading = Reading::default().with_at(step * 10_000).with_cpu(Some(1.0));
+        agent.samples.history.lock().unwrap().push(reading);
+      }
+      let mut socket = agent.stream_at(200).await;
+      tokio::time::pause();
+      // It takes a part each three seconds, long after the agent has sent them all.
+      let mut parts = 0;
+      while parts < 12 {
+        pass(3).await;
+        if let Some(Response::History {
+          ..
+        }) = hear(&mut socket).await
+        {
+          parts += 1;
+        }
+      }
+      assert_eq!(agent.samples.paces(), [200]);
     }
 
     #[tokio::test]
