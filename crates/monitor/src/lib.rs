@@ -9,6 +9,7 @@ mod monitor;
 mod names;
 mod petition;
 mod sign_in;
+mod waiting;
 mod watcher;
 mod windows;
 
@@ -22,5 +23,6 @@ pub use monitor::{Computer, Error, LeftKey, Monitor, Removal};
 pub use names::{NameProblem, check_names, propose_names};
 pub use petition::{Petition, PetitionEnd, PetitionStep};
 pub use sign_in::{Cause, Pending, Progress, SignInFailed, key_name};
+pub use waiting::{Needed, Omit, OmitError};
 pub use watcher::{Shown, Start, Watcher, WatcherState};
 pub use windows::Windows;

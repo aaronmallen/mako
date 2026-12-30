@@ -102,7 +102,7 @@ impl Monitor {
     let host = host.ok_or_else(|| mako_config::Error::Invalid(format!("There is no host named {name}.")))?;
     Ok(Before {
       certificate: self.store.certificate(name)?,
-      token: saved_token(&*self.keyring, &host)?,
+      token: saved_token(&*self.keyring, &host, settings.waiting().keys.contains(&host.id()))?,
       host,
     })
   }
@@ -130,7 +130,7 @@ impl Monitor {
     // The watch may have met the same certificate for the first time meanwhile.
     let is_same =
       saved == before.certificate || (before.certificate.is_none() && saved.as_deref() == Some(certificate));
-    Ok(is_same && saved_token(&*self.keyring, now)? == before.token)
+    Ok(is_same && saved_token(&*self.keyring, now, settings.waiting().keys.contains(&now.id()))? == before.token)
   }
 
   /// Turns a cause into what the caller gets. A host that shows another certificate also says so in the list.

@@ -2,7 +2,7 @@
 
 mod read;
 
-use mako_model::{Condition, ItemId, Region, RuleHosts, ShownService, ShownSetup, Starter};
+use mako_model::{Condition, Item, ItemId, Region, RuleHosts, ShownService, ShownSetup, Starter};
 pub use read::Refusal;
 use serde::{Deserialize, Serialize};
 
@@ -253,6 +253,21 @@ pub enum Service {
   Webhook { header: Option<String> },
 }
 
+/// What this computer still needs after an import. Only saving a key clears its mark, even if the source changes.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct Waiting {
+  pub approvals: Vec<ItemId>,
+  pub destinations: Vec<Item<Destination>>,
+  pub keys: Vec<ItemId>,
+  pub outside: bool,
+}
+
+impl Waiting {
+  pub fn is_empty(&self) -> bool {
+    self.approvals.is_empty() && self.destinations.is_empty() && self.keys.is_empty() && !self.outside
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use mako_model::{Bytes, Header, Item, KnownAgent, Outside, Secret, Setup};
@@ -356,7 +371,7 @@ mod tests {
         let (settings, setup) = filled();
         assert_eq!(
           keys(&settings),
-          "background_update check_for_updates clock disk_scale docs graph_style graphs history hosts install_updates left_approvals log_level mode network_maximum network_scale network_units overview panel_order redraw temperature theme_dark theme_light units vim_keys"
+          "background_update check_for_updates clock disk_scale docs graph_style graphs history hosts install_updates left_approvals log_level mode network_maximum network_scale network_units overview panel_order redraw temperature theme_dark theme_light units vim_keys waiting"
         );
         assert_eq!(
           keys(&settings.hosts()[0]),

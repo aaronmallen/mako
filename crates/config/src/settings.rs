@@ -10,7 +10,9 @@ use jiff::{ZonedDateTime, fmt::strtime};
 use mako_model::{ApprovalId, ItemId};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::{Error, Gem, Host, Layout, LeftApproval, OwnTheme, SourceType, Temperature, left_approval::Lenient};
+use crate::{
+  Error, Gem, Host, Layout, LeftApproval, OwnTheme, SourceType, Temperature, left_approval::Lenient, setup::Waiting,
+};
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(into = "String", try_from = "String")]
@@ -305,6 +307,9 @@ pub struct Settings {
   units: Units,
   #[getset(get_copy = "pub")]
   vim_keys: bool,
+  #[getset(get = "pub")]
+  #[serde(deserialize_with = "waiting")]
+  waiting: Waiting,
 }
 
 impl Settings {
@@ -418,6 +423,9 @@ impl Settings {
     old.id = Some(id);
     old.shows_docs |= shows_docs;
     old.approval = old.approval.take().or(approval);
+    if old.approval.is_some() {
+      self.waiting.approvals.retain(|item| *item != id);
+    }
     self.validate()?;
     Ok(self)
   }
@@ -426,6 +434,9 @@ impl Settings {
   pub fn with_changed_host_by(mut self, name: &str, change: impl FnOnce(Host) -> Host) -> Self {
     if let Some(host) = self.hosts.iter_mut().find(|host| host.name() == name) {
       *host = change(host.clone());
+      if host.approval().is_some() {
+        self.waiting.approvals.retain(|id| *id != host.id());
+      }
     }
     self
   }
@@ -473,6 +484,10 @@ impl Settings {
   }
 
   pub fn without_host(mut self, name: &str) -> Self {
+    if let Some(host) = self.hosts.iter().find(|host| host.name() == name) {
+      self.waiting.keys.retain(|id| *id != host.id());
+      self.waiting.approvals.retain(|id| *id != host.id());
+    }
     self.hosts.retain(|host| host.name() != name);
     self
   }
@@ -521,6 +536,7 @@ impl Default for Settings {
       theme_light: None,
       units: Units::default(),
       vim_keys: false,
+      waiting: Waiting::default(),
     }
   }
 }
@@ -543,6 +559,16 @@ fn theme<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D
     }
     None => None,
   })
+}
+
+fn waiting<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Waiting, D::Error> {
+  match Lenient::deserialize(deserializer)? {
+    Lenient::Known(waiting) => Ok(waiting),
+    Lenient::Other(_) => {
+      log::warn!("the list of what waits after an import is damaged");
+      Ok(Waiting::default())
+    }
+  }
 }
 
 /// Writes out the two codes that Mako took up to 26.12.3 and no longer knows. `%%` is no start of a code.

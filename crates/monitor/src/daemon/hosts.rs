@@ -38,6 +38,7 @@ impl Keys {
         SourceType::Agent => HostSource::Agent,
         SourceType::Local => HostSource::Local,
         SourceType::Ssh => HostSource::Ssh,
+        SourceType::TrueNas if settings.waiting().keys.contains(&host.id()) => continue,
         SourceType::TrueNas => {
           let Some(certificate) = store.certificate(host.name())? else {
             continue;
@@ -149,6 +150,32 @@ mod tests {
           key: key.map(Secret::new),
           key_owner: "root".into(),
         }
+      }
+
+      #[test]
+      fn it_ignores_a_key_after_an_import_even_when_it_knows_it_already() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = store(&folder);
+        let (nas, settings) = nas();
+        let keyring = StandIn::default();
+        keyring.save(&nas, "zq-key").unwrap();
+        let mut keys = Keys::default();
+        let watched =
+          |keys: &mut Keys, settings: &Settings| keys.watched(settings, &keyring, &store, &[RuleHosts::Every]).unwrap();
+        assert_eq!(
+          sources(&watched(&mut keys, &settings)),
+          [("nas", &true_nas(Some("zq-key")))]
+        );
+        let settings = settings.with_waiting(mako_config::setup::Waiting {
+          keys: vec![nas.id()],
+          ..Default::default()
+        });
+        for keys in [&mut keys, &mut Keys::default()] {
+          keys.forget_reads();
+          assert!(watched(keys, &settings).is_empty());
+          assert!(keys.kept.is_empty());
+        }
+        assert_eq!(keyring.loads.load(Ordering::SeqCst), 1);
       }
 
       #[test]

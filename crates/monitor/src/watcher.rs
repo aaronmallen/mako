@@ -9,7 +9,7 @@ use std::{
 };
 
 use getset::Getters;
-use mako_model::{Unusable, WatcherReport, Watching};
+use mako_model::{ShownSetup, Unusable, WatcherReport, Watching};
 use mako_updater::{Updater, is_older};
 use tokio::time::Instant;
 
@@ -101,7 +101,12 @@ pub enum WatcherState {
 }
 
 /// Keeps the watcher of this folder running and follows it, for as long as Mako runs.
-pub(crate) async fn follow(folder: PathBuf, start: Start, watcher: Arc<Mutex<Watcher>>) {
+pub(crate) async fn follow(
+  folder: PathBuf,
+  start: Start,
+  watcher: Arc<Mutex<Watcher>>,
+  received: impl Fn(&ShownSetup),
+) {
   let mut since = None;
   // A watcher whose code failed gets one more start each time that Mako opens.
   let mut may_restart = true;
@@ -116,7 +121,16 @@ pub(crate) async fn follow(folder: PathBuf, start: Start, watcher: Arc<Mutex<Wat
       Ok(talk) => {
         let is_newer = is_older(Updater::VERSION, &talk.version);
         let before = since;
-        let heard = hear(talk, &folder, &watcher, &mut since, &mut may_restart, is_newer).await;
+        let heard = hear(
+          talk,
+          &folder,
+          &watcher,
+          &mut since,
+          &mut may_restart,
+          is_newer,
+          &received,
+        )
+        .await;
         if since != before {
           // It came, so the next one may start at once.
           started = None;
@@ -152,6 +166,7 @@ async fn hear(
   since: &mut Option<i64>,
   may_restart: &mut bool,
   is_newer: bool,
+  received: &impl Fn(&ShownSetup),
 ) -> (Option<WatcherState>, bool) {
   let is_too_new = |error: &std::io::Error| error.kind() == ErrorKind::InvalidData && is_newer;
   let (mut answer, mut talk) = match talk.ask(&Question::Follow).await {
@@ -176,6 +191,9 @@ async fn hear(
         Err(_) => false,
       };
       return (None, did_stop);
+    }
+    if let WatcherReport::Watching(watching) = &report {
+      received(&watching.setup);
     }
     lock(watcher).hear(report);
     answer = match talk.next().await {
@@ -246,7 +264,7 @@ mod tests {
         });
         Ok(())
       });
-      tokio::spawn(follow(self.folder.clone(), start, self.watcher.clone()));
+      tokio::spawn(follow(self.folder.clone(), start, self.watcher.clone(), |_| {}));
     }
 
     async fn until(&self, state: &WatcherState) {
@@ -291,7 +309,7 @@ mod tests {
         starts.fetch_add(1, Ordering::SeqCst);
         Ok(())
       });
-      tokio::spawn(follow(lab.folder.clone(), start, lab.watcher.clone()));
+      tokio::spawn(follow(lab.folder.clone(), start, lab.watcher.clone(), |_| {}));
       lab.until(&WatcherState::Stopped).await;
       let stop = serde_json::to_string(&Question::Stop).unwrap();
       let stops = failed.script().heard.iter().filter(|heard| **heard == stop).count();
@@ -336,7 +354,15 @@ mod tests {
     async fn hear(lab: &Lab, is_newer: bool) -> Option<WatcherState> {
       let talk = way::meet(&lab.folder).await.unwrap();
       let (mut since, mut may_restart) = (None, false);
-      let heard = super::super::hear(talk, &lab.folder, &lab.watcher, &mut since, &mut may_restart, is_newer);
+      let heard = super::super::hear(
+        talk,
+        &lab.folder,
+        &lab.watcher,
+        &mut since,
+        &mut may_restart,
+        is_newer,
+        &|_| {},
+      );
       timeout(Duration::from_secs(20), heard).await.unwrap().0
     }
 

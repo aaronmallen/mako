@@ -333,12 +333,14 @@ impl Monitor {
     }
     self.stop_watch(name);
     let kept = if token.is_empty() && old.source() == new.source() && !offers_approval {
-      read_token(&*self.keyring, &old)?
+      read_token(&*self.keyring, &old, before.waiting().keys.contains(&old.id()))?
     } else {
       None
     };
     let token = kept.as_ref().map_or(token, |kept| kept.as_str());
-    check_token(&new, token)?;
+    if !before.waiting().keys.contains(&old.id()) {
+      check_token(&new, token)?;
+    }
     let settings = self.commit_with_token(&new, token, change, |store| {
       if old.name() != new.name() {
         store.rename(old.name(), new.name())?;
@@ -429,7 +431,15 @@ impl Monitor {
   pub fn follow_watcher(&self, folder: PathBuf, start: Start) {
     let watcher = self.watcher.clone();
     let _ = self.watcher_folder.set(folder.clone());
-    self.runtime.spawn(watcher::follow(folder, start, watcher));
+    let file = self.file.clone();
+    let settings = self.settings.clone();
+    self
+      .runtime
+      .spawn(watcher::follow(folder, start, watcher, move |setup| {
+        if let Err(error) = crate::waiting::finished(&file, &settings, setup) {
+          log::warn!("cannot save what still waits after an import: {error}");
+        }
+      }));
   }
 
   /// Forgets a lost approval. The agent hears nothing, and the host then reads as never approved.
@@ -690,9 +700,16 @@ impl Monitor {
     if token.is_empty() {
       return self.commit_with_store(change, change_store);
     }
-    let before = self.keyring.load(host)?;
+    let marked = self.settings().waiting().keys.contains(&host.id());
+    let before = if marked { None } else { self.keyring.load(host)? };
     self.keyring.save(host, token)?;
-    self.commit_with_store(change, change_store).map_err(|error| {
+    let clear = |settings| {
+      let settings = change(settings)?;
+      let mut waiting = settings.waiting().clone();
+      waiting.keys.retain(|id| *id != host.id());
+      Ok(settings.with_waiting(waiting))
+    };
+    self.commit_with_store(clear, change_store).map_err(|error| {
       let Some(before) = before else {
         self.forget_token(host);
         return error;
@@ -779,13 +796,14 @@ impl Monitor {
   fn spawn(&self, host: Host, state: Arc<Mutex<HostState>>, pace: watch::Receiver<Option<Duration>>) -> JoinHandle<()> {
     let (keyring, store) = (self.keyring.clone(), self.store.clone());
     let own_key = self.keyring.clone();
+    let marked = lock(&self.settings).waiting().keys.contains(&host.id());
     let (file, keeper, settings) = (self.file.clone(), self.keeper.clone(), self.settings.clone());
     self.runtime.spawn(async move {
       let name = host.name().clone();
       let credentials = host.clone();
       let saved = store.clone();
       let loaded = tokio::task::spawn_blocking(move || {
-        let token = saved_token(&*keyring, &credentials)?;
+        let token = saved_token(&*keyring, &credentials, marked)?;
         let certificate = saved.certificate(credentials.name())?;
         let latest = saved.latest(credentials.name())?;
         let last_look = looks::load(&saved, &credentials).map_or_else(
@@ -1058,8 +1076,12 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Reads the token of a host to connect with. An agent does without one, so there a keyring that does not answer is no
 /// error.
-pub(crate) fn saved_token(keyring: &dyn Keyring, host: &Host) -> Result<Option<Zeroizing<String>>, Error> {
-  match read_token(keyring, host) {
+pub(crate) fn saved_token(
+  keyring: &dyn Keyring,
+  host: &Host,
+  marked: bool,
+) -> Result<Option<Zeroizing<String>>, Error> {
+  match read_token(keyring, host, marked) {
     Err(error) if !host.source().needs_token() => {
       log::warn!("{}: no old agent token: {error}", host.name());
       Ok(None)
@@ -1084,9 +1106,9 @@ fn kept_for(settings: &Mutex<Settings>) -> Duration {
 
 /// Reads the token of a host from the keyring. An agent that approved this Mako is past 26.12.1 and never asks for its
 /// token, so the keyring is not read for it.
-fn read_token(keyring: &dyn Keyring, host: &Host) -> Result<Option<Zeroizing<String>>, Error> {
+fn read_token(keyring: &dyn Keyring, host: &Host, marked: bool) -> Result<Option<Zeroizing<String>>, Error> {
   let is_approved_agent = host.source() == SourceType::Agent && host.approval().is_some();
-  if !host.source().uses_keyring() || is_approved_agent {
+  if !host.source().uses_keyring() || is_approved_agent || marked {
     return Ok(None);
   }
   Ok(keyring.load(host)?)

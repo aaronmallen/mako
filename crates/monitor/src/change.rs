@@ -391,7 +391,12 @@ mod tests {
       let (stop, _) = mpsc::channel(1);
       tokio::spawn(Way::open(&real).await.unwrap().serve(running.handle(), stop));
       let watcher = Arc::<Mutex<Watcher>>::default();
-      tokio::spawn(watcher::follow(real.clone(), Box::new(|| Ok(())), watcher.clone()));
+      tokio::spawn(watcher::follow(
+        real.clone(),
+        Box::new(|| Ok(())),
+        watcher.clone(),
+        |_| {},
+      ));
       let lab = Self {
         connections: Arc::default(),
         folder,
