@@ -80,6 +80,10 @@ fn it_disables_the_choices_when_a_variable_sets_the_time() {
     assert_eq!(stage.find(id.into()).unwrap().disabled(), Some(true));
   }
   stage.press(&["+"]);
+  assert_eq!(
+    stage.label("redraw-note").as_deref(),
+    Some("Set outside Mako, by MAKO_REDRAW")
+  );
   stage.cx.advance_clock(Duration::from_secs(1));
   assert_eq!(stage.read(Mako::redraw).to_string(), "300ms");
   assert!(!stage.folder.path().join("config.toml").exists());
@@ -102,6 +106,30 @@ fn it_draws_at_most_once_a_second_while_hidden() {
 }
 
 #[test]
+fn it_goes_faster_after_ten_repeats_and_speaks_once() {
+  use gpui_kit::test::TestEventExt;
+
+  let mut stage = Stage::new(Vec::new());
+  stage.press(&["="]);
+  for _ in 0..11 {
+    stage
+      .cx
+      .update_window(stage.window, |_, window, cx| window.key_down("=", true, cx))
+      .unwrap();
+    stage.cx.advance_clock(Duration::from_millis(50));
+    assert!(stage.read(|mako| mako.redraw_speech.is_empty()));
+    assert_eq!(stage.monitor.settings().redraw(), Redraw::ONE);
+  }
+  assert_eq!(stage.read(Mako::redraw).to_string(), "2.6s");
+  stage.cx.advance_clock(Duration::from_millis(750));
+  assert_eq!(
+    stage.read(|mako| mako.redraw_speech.clone()),
+    "Redraw time 2.6 seconds."
+  );
+  assert_eq!(stage.monitor.settings().redraw(), stage.read(Mako::redraw));
+}
+
+#[test]
 fn it_keeps_another_change_while_the_time_waits() {
   let mut stage = Stage::new(Vec::new());
   stage.open(Screen::Options);
@@ -111,7 +139,7 @@ fn it_keeps_another_change_while_the_time_waits() {
   assert_eq!(stage.monitor.settings().redraw(), Redraw::ONE);
   stage.open(Screen::Help);
   assert_eq!(stage.monitor.settings().clock(), &Clock::Twelve);
-  assert_eq!(stage.monitor.settings().redraw(), Redraw::TWO);
+  assert_eq!(stage.monitor.settings().redraw(), Redraw::ONE.shifted(1));
 }
 
 #[test]
@@ -136,6 +164,8 @@ fn it_restores_the_saved_time_when_the_write_fails() {
   std::fs::create_dir(stage.folder.path().join("config.toml")).unwrap();
   stage.cx.advance_clock(Duration::from_millis(500));
   assert_eq!(stage.read(Mako::redraw), Redraw::ONE);
+  stage.draw();
+  assert_eq!(stage.label("redraw").as_deref(), Some("redraw 1s"));
   assert!(stage.read(|mako| mako.error.is_some()));
 }
 
@@ -162,9 +192,28 @@ fn it_saves_before_leaving_and_stays_once_on_failure() {
       stage.leave_app(way);
       assert_eq!(stage.gone(), [gone]);
       if !fails {
-        assert!(std::fs::read_to_string(&path).unwrap().contains("redraw = \"2s\""));
+        assert!(std::fs::read_to_string(&path).unwrap().contains("redraw = \"1.1s\""));
       }
     }
+  }
+}
+
+#[test]
+fn it_shows_the_limits_without_writing() {
+  for (time, key, note) in [
+    ("100ms", "-", "This is the shortest"),
+    ("10s", "+", "This is the longest"),
+  ] {
+    let mut stage = Stage::with_themes(&format!("redraw = '{time}'"), &[], Vec::new());
+    let path = stage.folder.path().join("config.toml");
+    std::fs::remove_file(&path).unwrap();
+    stage.press(&[key]);
+    assert_eq!(stage.label("redraw-note").as_deref(), Some(note));
+    stage.save(&format!("limit-{time}"));
+    stage.cx.advance_clock(Duration::from_secs(2));
+    stage.draw();
+    assert!(!stage.shows("redraw-note"));
+    assert!(!path.exists());
   }
 }
 
@@ -211,6 +260,49 @@ fn it_steps_in_both_directions_and_reopens_at_the_saved_time() {
     Some("Redraw interval, 9.9 seconds")
   );
   again.save("redraw-dark");
+}
+
+#[test]
+fn it_steps_on_each_page_while_the_picture_stands_still() {
+  let mut stage = Stage::with_themes(
+    "theme_dark = 'sample'",
+    &[("sample.theme", "theme[main_bg]=\"#2e3440\"\n")],
+    hosts(),
+  );
+  let host = stage.read(|mako| mako.hosts[0].host().name().clone());
+  for page in [
+    Screen::Overview,
+    Screen::Host(host),
+    Screen::Lookup,
+    Screen::Changes,
+    Screen::Alerts,
+    Screen::Servers,
+    Screen::Help,
+    Screen::Options,
+    Screen::Theme,
+  ] {
+    if page == Screen::Theme {
+      stage.wait("no theme", |stage| stage.shows("theme_dark-edit"));
+      stage.click("theme_dark-edit");
+    } else {
+      stage.open(page.clone());
+    }
+    if stage.is_typing() {
+      stage.press(&["+"]);
+      assert_eq!(stage.read(Mako::redraw), Redraw::ONE);
+      stage.press(&["-"]);
+      assert_eq!(stage.read(Mako::redraw), Redraw::ONE);
+      stage.press(&["escape"]);
+    }
+    assert_eq!(stage.read(|mako| mako.screen.clone()), page);
+    let before = stage.read(|mako| mako.captured_at);
+    for (key, time) in [("+", "1.1s"), ("-", "1s")] {
+      stage.press(&[key]);
+      stage.cx.advance_clock(Duration::from_millis(500));
+      assert_eq!(stage.monitor.settings().redraw().to_string(), time);
+      assert_eq!(stage.read(|mako| mako.captured_at), before);
+    }
+  }
 }
 
 #[test]

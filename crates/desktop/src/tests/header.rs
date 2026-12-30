@@ -45,8 +45,13 @@ fn it_keeps_the_names_below_the_controls_in_a_small_window() {
     assert_eq!(stage.label("screens").as_deref(), Some("Screens"));
     assert_eq!(stage.label("Alerts").as_deref(), Some("Alerts, needs a look"));
     let row = stage.find("screens".into()).unwrap().bounds();
+    let chip = stage.find("update-chip".into()).unwrap().bounds();
+    stage.press(&["-"]);
+    assert_eq!(stage.find("update-chip".into()).unwrap().bounds(), chip);
+    stage.press(&["+"]);
     for id in [
       "pause",
+      "redraw",
       "update-chip",
       "window-close",
       "window-minimize",

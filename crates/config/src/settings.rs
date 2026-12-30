@@ -170,7 +170,6 @@ impl Panel {
 pub struct Redraw(u8);
 
 impl Redraw {
-  pub const ALL: [Self; 4] = [Self::ONE, Self::TWO, Self::FIVE, Self::TEN];
   pub const FIVE: Self = Self(50);
   pub const HALF: Self = Self(5);
   pub const LEAST: Self = Self(1);

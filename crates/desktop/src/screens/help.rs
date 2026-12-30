@@ -41,7 +41,11 @@ const KEYS: [(&str, &str, &str); 31] = [
   ("o or F2", "Options", "Anywhere"),
   ("? or F1", "Help", "Anywhere"),
   ("Space", "Pause or resume. On a button or a fold, press it", "Anywhere"),
-  ("+ and -", "Change the redraw interval", "Anywhere"),
+  (
+    "+ and -",
+    "Make the redraw time longer or shorter by 100 ms. Hold it to go faster",
+    "Anywhere",
+  ),
   ("d", "Switch between the live panels and the docs", "Host view"),
   ("1 to 6", "Show or hide a panel", "Host view"),
   ("b and n", "Previous or next interface", "Host view"),
@@ -76,21 +80,21 @@ const KEYS: [(&str, &str, &str); 31] = [
 const SOURCES: [(SourceType, &str); 4] = [
   (
     SourceType::Local,
-    "Mako reads the computer it runs on directly. Nothing to install and no address to give.",
+    "Mako reads the computer it runs on directly, at the redraw time you pick. Nothing to install and no address to give.",
   ),
   (
     SourceType::TrueNas,
-    "Sign in with a TrueNAS username and password and Mako makes its own API key, or paste a key you made. Mako reads \
-     live stats and apps from the TrueNAS API.",
+    "Mako signs in to the TrueNAS API over a WebSocket and reads live stats and apps, every 2 seconds at most.",
   ),
   (
     SourceType::Agent,
-    "A small agent on the host pushes stats every second and keeps recent history while Mako is closed. Alerts come \
-     from the watcher that Mako runs on this computer, not from the agent.",
+    "A small agent on the host pushes stats every second, and faster while you look at its host with a shorter redraw \
+     time. It keeps recent history while Mako is closed.",
   ),
   (
     SourceType::Ssh,
-    "For hosts with no agent, Mako logs in over SSH and polls. History has gaps while Mako is closed.",
+    "For hosts with no agent, Mako logs in over SSH and polls each second while the host shows, and faster with a \
+     shorter redraw time, as far as the host manages. A Mac takes longer. History has gaps while Mako is closed.",
   ),
 ];
 

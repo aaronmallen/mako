@@ -7,7 +7,7 @@ use gpui_kit::{
   App, AvailableSpace, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
   Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window,
   WindowAppearance, WindowVisibility,
-  component::{Theme, ThemeMode},
+  component::{Theme, ThemeMode, live_region::LiveRegion},
   div, point,
   prelude::FluentBuilder,
   px, relative,
@@ -90,6 +90,9 @@ pub struct Mako {
   pub(crate) palette: Palette,
   pub(crate) paused: bool,
   pending_redraw: Option<(Redraw, Task<()>)>,
+  redraw_notice: Option<(&'static str, Task<()>)>,
+  redraw_repeats: u8,
+  pub(crate) redraw_speech: String,
   pub(crate) screen: Screen,
   pub(crate) scroll: ScrollHandle,
   pub(crate) servers: ServersScreen,
@@ -156,6 +159,9 @@ impl Mako {
       palette: Palette::dark(),
       paused: false,
       pending_redraw: None,
+      redraw_notice: None,
+      redraw_repeats: 0,
+      redraw_speech: String::new(),
       screen: Screen::Overview,
       scroll: ScrollHandle::new(),
       servers: ServersScreen::new(window, cx),
@@ -427,6 +433,12 @@ impl Mako {
     };
     let pause = if self.paused { "Resume" } else { "Pause" };
     let interval = format!("redraw {}", self.redraw());
+    let space = AvailableSpace::MaxContent;
+    let interval_width = text_base(palette, &self.fonts)
+      .child("redraw 100ms")
+      .into_any_element()
+      .layout_as_root(gpui_kit::size(space, space), window, cx)
+      .width;
     let layout = Layout::of(window, cx);
     #[cfg(test)]
     let layout = self.header_layout.unwrap_or(layout);
@@ -508,7 +520,52 @@ impl Mako {
           div()
             .id("redraw")
             .aria_label(interval.clone())
+            .flex_none()
+            .w(interval_width)
+            .whitespace_nowrap()
+            .when(self.redraw_notice.is_some(), |item| {
+              item.bg(palette.wash).text_color(palette.strong)
+            })
             .child(interval.clone())
+            .child(
+              div()
+                .absolute()
+                .size(px(1.0))
+                .overflow_hidden()
+                .child(LiveRegion::new("redraw-speech", self.redraw_speech.clone())),
+            )
+            .when_some(
+              self.redraw_notice.as_ref().filter(|(note, _)| !note.is_empty()),
+              |item, (note, _)| {
+                item.child(
+                  div()
+                    .absolute()
+                    .right(px(0.0))
+                    .top(relative(1.0))
+                    .mt(px(8.0))
+                    .child(gpui_kit::deferred(
+                      gpui_kit::anchored()
+                        .anchor(gpui_kit::Anchor::TopRight)
+                        .snap_to_window_with_margin(px(8.0))
+                        .child(
+                          div()
+                            .id("redraw-note")
+                            .aria_label(*note)
+                            .bg(palette.panel)
+                            .border_2()
+                            .border_color(palette.line)
+                            .shadow(widget::shadow(palette))
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .text_size(palette.text_size(18.0))
+                            .text_color(palette.strong)
+                            .child(*note)
+                            .test_support(),
+                        ),
+                    )),
+                )
+              },
+            )
             .test_support(),
         );
       let content = div()
@@ -545,7 +602,6 @@ impl Mako {
     };
     let width = window.viewport_size().width;
     let measure = |element: gpui_kit::AnyElement, window: &mut Window, cx: &mut Context<Self>| {
-      let space = AvailableSpace::MaxContent;
       text_base(palette, &self.fonts)
         .child(element)
         .into_any_element()
@@ -672,8 +728,8 @@ impl Mako {
       "o" | "f2" => self.go(Screen::Options, window, cx),
       "?" | "f1" => self.go(Screen::Help, window, cx),
       "space" => self.toggle_pause(cx),
-      "+" | "=" => self.step_redraw(1, cx),
-      "-" => self.step_redraw(-1, cx),
+      "+" | "=" => self.step_redraw(1, event.is_held, cx),
+      "-" => self.step_redraw(-1, event.is_held, cx),
       "q" => self.leave(Way::Quit, window, cx),
       key => {
         let handled = match self.screen {
@@ -772,16 +828,37 @@ impl Mako {
     });
   }
 
-  fn step_redraw(&mut self, by: isize, cx: &mut Context<Self>) {
+  fn step_redraw(&mut self, by: i8, held: bool, cx: &mut Context<Self>) {
+    self.redraw_repeats = if held { self.redraw_repeats.saturating_add(1) } else { 0 };
     let now = self.redraw();
-    let next = if by > 0 {
-      Redraw::ALL.iter().find(|time| **time > now)
+    let steps = if self.redraw_repeats > 10 && now >= Redraw::ONE {
+      by * 5
     } else {
-      Redraw::ALL.iter().rev().find(|time| **time < now)
+      by
     };
-    if let Some(next) = next {
-      self.set_redraw(*next, cx);
-    }
+    let next = now.shifted(steps);
+    let (note, ending) = if mako_config::File::is_set_outside("redraw") {
+      ("Set outside Mako, by MAKO_REDRAW", ", set outside Mako by MAKO_REDRAW.")
+    } else if next == now && by < 0 {
+      ("This is the shortest", ", the shortest.")
+    } else if next == now {
+      ("This is the longest", ", the longest.")
+    } else {
+      self.set_redraw(next, cx);
+      ("", ".")
+    };
+    self.redraw_speech.clear();
+    let delay = Duration::from_millis(if note.is_empty() { 800 } else { 2000 });
+    let timer = cx.spawn(async move |this, cx| {
+      cx.background_executor().timer(delay).await;
+      let _ = this.update(cx, |this, cx| {
+        this.redraw_notice = None;
+        this.redraw_speech = format!("Redraw time {}{ending}", this.redraw().spoken());
+        cx.notify();
+      });
+    });
+    self.redraw_notice = Some((note, timer));
+    cx.notify();
   }
 
   fn write_redraw(&mut self) -> Result<(), mako_monitor::Error> {
