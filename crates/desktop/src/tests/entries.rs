@@ -262,6 +262,32 @@ fn it_loses_no_words_that_changed_elsewhere() {
 }
 
 #[test]
+fn it_asks_before_words_are_lost_on_each_way_out_of_the_app() {
+  let mut lab = lab(1200.0, &sample());
+  lab.stage.press(&["w"]);
+  lab.stage.write("New fan");
+  lab.stage.press(&["escape"]);
+  let before = lab.stage.gone();
+  for way in ["system close", "close button", "Quit", "restart"] {
+    lab.stage.leave_app(way);
+    let asked = lab.stage.label("log-ask").unwrap();
+    assert!(asked.starts_with("Your entry is not saved."), "{way}: {asked}");
+    assert_eq!(lab.stage.gone(), before, "{way}");
+    lab.stage.click("log-go-on");
+    assert_eq!(text(&mut lab), "New fan", "{way}");
+    assert_eq!(lab.log(), sample(), "{way}");
+  }
+  lab.stage.leave_app("restart");
+  // The save waits until the next `draw`, and the restart waits for the save.
+  lab.stage.press_only("log-save-first");
+  assert_eq!(lab.stage.gone(), before);
+  lab
+    .stage
+    .wait("the restart", |stage| stage.gone().last() == Some(&"restart"));
+  assert!(lab.log().contains("New fan"));
+}
+
+#[test]
 fn it_asks_before_words_are_lost_and_keeps_them_when_a_save_fails() {
   let mut lab = lab(1200.0, &sample());
   lab.stage.press(&["w"]);

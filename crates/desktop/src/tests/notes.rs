@@ -222,6 +222,38 @@ fn it_starts_saves_and_reads_notes() {
 }
 
 #[test]
+fn it_asks_before_text_is_lost_on_each_way_out_of_the_app() {
+  let mut lab = Lab::new(1200.0, Some("Mine\n"));
+  lab.start("edit-notes");
+  lab.stage.write("New ");
+  lab.stage.press(&["escape"]);
+  let before = lab.stage.gone();
+  for way in ["system close", "close button", "Quit", "restart"] {
+    lab.stage.leave_app(way);
+    let asked = lab.ask();
+    assert!(
+      asked.starts_with("The notes of box have changes that are not saved"),
+      "{asked}"
+    );
+    assert_eq!(lab.stage.gone(), before, "{way}");
+    lab.stage.click("notes-go-on");
+    assert_eq!(
+      (lab.text().as_str(), lab.file().as_str()),
+      ("New Mine\n", "Mine\n"),
+      "{way}"
+    );
+  }
+  lab.stage.leave_app("restart");
+  // The save waits until the next `draw`, and the restart waits for the save.
+  lab.stage.press_only("notes-save-first");
+  assert_eq!(lab.stage.gone(), before);
+  lab
+    .stage
+    .wait("the restart", |stage| stage.gone().last() == Some(&"restart"));
+  assert_eq!(lab.file(), "New Mine\n");
+}
+
+#[test]
 fn it_asks_before_text_is_lost() {
   let mut lab = Lab::new(1200.0, Some("Mine\n"));
   for (key, screen) in [

@@ -19,7 +19,6 @@ use super::{
   *,
 };
 use crate::{
-  leave::Way,
   screens::alerts::form::{Base, Fields, Form, Part},
   secret_field::{SecretField, SecretState, secret_input},
 };
@@ -539,16 +538,11 @@ const WAYS: [(&str, &str); 9] = [
 ];
 
 impl Lab {
-  /// The ways that Mako went so far.
-  fn gone(&mut self) -> Vec<&'static str> {
-    self.stage.read(|mako| mako.gone.clone())
-  }
-
   /// Tries one way out, as the user would.
   fn try_way(&mut self, way: &str, sample: &Sample) {
     // A key that opens a page works only outside the fields.
     let has_field = way == "escape";
-    let (mako, window) = (self.stage.mako.clone(), self.stage.window);
+    let window = self.stage.window;
     let focus = if has_field {
       self.stage.cx.update(|cx| sample.name.focus_handle(cx))
     } else {
@@ -566,31 +560,7 @@ impl Lab {
       "other form" => drop(self.open(None)),
       "escape" => self.stage.press(&["escape"]),
       "q" => self.stage.press(&["q"]),
-      "Quit" => {
-        self.stage.cx.update(|cx| cx.dispatch_action(&crate::Quit));
-        self.stage.draw();
-      }
-      _ => {
-        self
-          .stage
-          .cx
-          .update_window(window, |_, window, cx| {
-            mako.update(cx, |mako, cx| match way {
-              "restart" => mako.leave(Way::Restart, window, cx),
-              "close button" => mako.leave(Way::CloseWindow, window, cx),
-              _ => {
-                if mako.may_close(window, cx) {
-                  mako.gone.push("close");
-                }
-              }
-            });
-          })
-          .unwrap();
-        // The window is gone once it closed.
-        if self.gone().last() != Some(&"close") {
-          self.stage.draw();
-        }
-      }
+      _ => self.stage.leave_app(way),
     }
   }
 }
@@ -601,17 +571,17 @@ fn it_asks_on_each_way_out_and_goes_on_from_there() {
     let mut lab = Lab::new(1360.0);
     let sample = lab.open(Some((id(10), 1)));
     lab.type_name(&sample, "Flat");
-    let before = lab.gone();
+    let before = lab.stage.gone();
     lab.try_way(way, &sample);
     lab.box_says("This change is not saved");
-    assert_eq!(lab.gone(), before, "{way}");
+    assert_eq!(lab.stage.gone(), before, "{way}");
     if way == "tab" {
       lab.stage.save("form-leave");
     }
     lab.stage.click("notice-Keep editing");
     assert!(!lab.stage.shows("alert-form-notice"), "{way}");
     let name = lab.stage.cx.update(|cx| sample.name.read(cx).value().to_string());
-    assert_eq!((name.as_str(), lab.gone()), ("Flat", before.clone()), "{way}");
+    assert_eq!((name.as_str(), lab.stage.gone()), ("Flat", before.clone()), "{way}");
     if way == "escape" {
       let window = lab.stage.window;
       let focus = lab.stage.cx.update(|cx| sample.name.focus_handle(cx));
@@ -646,7 +616,7 @@ fn it_asks_nothing_when_nothing_would_be_lost() {
   for (way, goes) in WAYS {
     let mut lab = Lab::new(1360.0);
     let sample = lab.open(Some((id(10), 1)));
-    let before = lab.gone().len();
+    let before = lab.stage.gone().len();
     let mako = lab.stage.mako.clone();
     lab.try_way(way, &sample);
     let gone = lab.stage.cx.update(|cx| mako.read(cx).gone.clone());
@@ -757,11 +727,11 @@ fn it_hands_over_to_another_form_and_back() {
 fn it_takes_no_key_for_a_page_while_the_user_types() {
   let mut lab = Lab::new(1360.0);
   let sample = lab.open(Some((id(10), 1)));
-  let before = lab.gone();
+  let before = lab.stage.gone();
   lab.stage.press(&["s", "o", "q", "m", "?", "space"]);
   lab.type_secret(&sample);
   lab.stage.press(&["s", "o", "q", "m", "?"]);
-  assert_eq!(lab.gone(), before);
+  assert_eq!(lab.stage.gone(), before);
   assert!(!lab.stage.shows("alert-form-notice"));
 }
 

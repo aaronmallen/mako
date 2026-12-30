@@ -15,7 +15,7 @@ use gpui_kit::{
   px, size,
   test::{ElementSnapshot, TestWindowExt},
 };
-use mako_config::{Clock, Gem, Host, Keyring, Mode, SourceType};
+use mako_config::{Clock, DiskScale, Gem, Host, Keyring, Mode, NetworkScale, NetworkUnits, SourceType};
 use mako_model::{App, AppState, CacheType, Cause, DiskUse, Gpu, Interface, Memory, Process, Snapshot, Tasks, Volume};
 use mako_monitor::{HostState, LeftKey, Monitor};
 use mako_sources::{Event, Stop};
@@ -23,7 +23,7 @@ use mako_sources::{Event, Stop};
 use mako_stand_in::{Fault, Releases};
 use zeroize::Zeroizing;
 
-use crate::{app::Mako, screens::Screen, secret_field::SecretField, updates::Updates};
+use crate::{app::Mako, leave::Way, screens::Screen, secret_field::SecretField, updates::Updates};
 
 struct NoAssets;
 
@@ -242,6 +242,38 @@ impl Stage {
     self
       .find(id.to_owned())
       .and_then(|element| element.label().map(ToOwned::to_owned))
+  }
+
+  /// The ways that Mako went so far.
+  fn gone(&mut self) -> Vec<&'static str> {
+    self.read(|mako| mako.gone.clone())
+  }
+
+  /// Tries to leave the app this way, as the system or the user would.
+  fn leave_app(&mut self, way: &str) {
+    if way == "Quit" {
+      self.cx.update(|cx| cx.dispatch_action(&crate::Quit));
+    } else {
+      let mako = self.mako.clone();
+      self
+        .cx
+        .update_window(self.window, |_, window, cx| {
+          mako.update(cx, |mako, cx| match way {
+            "restart" => mako.leave(Way::Restart, window, cx),
+            "close button" => mako.leave(Way::CloseWindow, window, cx),
+            _ => {
+              if mako.may_close(window, cx) {
+                mako.gone.push("close");
+              }
+            }
+          });
+        })
+        .unwrap();
+    }
+    // The window is gone once it closed.
+    if self.gone().last() != Some(&"close") {
+      self.draw();
+    }
   }
 
   fn open(&mut self, screen: Screen) {
@@ -747,6 +779,25 @@ mod mako {
 
   #[cfg(target_os = "linux")]
   #[test]
+  fn it_drops_a_download_that_the_user_cancels() {
+    let folder = tempfile::tempdir().unwrap();
+    let program = folder.path().join("mako.AppImage");
+    let (_releases, updater) = offer(Fault::None, &program);
+    let mut stage = Stage::with_updates(size(px(1360.0), px(1330.0)), hosts(), Updates::with(updater));
+    stage.wait_for_update("Version 99.9.9 is available");
+    // The download waits until the next `draw`.
+    stage.press_only("banner: Update now");
+    stage.press_only("banner: Cancel");
+    stage.draw();
+    stage.wait_for_update("Version 99.9.9 is available");
+    assert!(stage.shows("banner: Update now") && !stage.shows("banner: Restart now"));
+    let mako = stage.mako.clone();
+    stage.cx.update(|cx| mako.update(cx, |mako, _| mako.updates.finish()));
+    assert_eq!(std::fs::read_to_string(&program).unwrap(), "the old version");
+  }
+
+  #[cfg(target_os = "linux")]
+  #[test]
   fn it_finds_downloads_and_installs_an_update() {
     let folder = tempfile::tempdir().unwrap();
     let program = folder.path().join("mako.AppImage");
@@ -992,6 +1043,10 @@ mod mako {
       stage.click(id);
     }
     stage.save("options-host");
+    let settings = stage.monitor.settings();
+    assert_eq!(settings.network_units(), NetworkUnits::Bits);
+    assert_eq!(settings.network_scale(), NetworkScale::Fixed);
+    assert_eq!(settings.disk_scale(), DiskScale::Fixed);
   }
 
   #[test]
