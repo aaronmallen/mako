@@ -10,7 +10,8 @@ use crate::gpu;
 #[derive(Default)]
 struct Counters {
   busy: Vec<(u64, u64)>,
-  disk: (u64, u64),
+  /// The bytes that each disk read and wrote.
+  disks: BTreeMap<String, (u64, u64)>,
   network: BTreeMap<String, (u64, u64)>,
   processes: HashMap<u32, u64>,
   seconds: f64,
@@ -95,11 +96,12 @@ pub fn script(has_processes: bool) -> String {
 
 fn disk_rates(now: &Counters, previous: Option<&Counters>) -> (f64, f64) {
   let elapsed = elapsed(now, previous);
-  let (read, written) = previous.map_or(now.disk, |previous| previous.disk);
-  (
-    now.disk.0.saturating_sub(read) as f64 / elapsed,
-    now.disk.1.saturating_sub(written) as f64 / elapsed,
-  )
+  let (read, written) = now
+    .disks
+    .iter()
+    .map(|(name, bytes)| growth(*bytes, previous.and_then(|previous| previous.disks.get(name))))
+    .fold((0, 0), |(read, written), grown| (read + grown.0, written + grown.1));
+  (read as f64 / elapsed, written as f64 / elapsed)
 }
 
 fn elapsed(now: &Counters, previous: Option<&Counters>) -> f64 {
@@ -109,6 +111,12 @@ fn elapsed(now: &Counters, previous: Option<&Counters>) -> f64 {
     .unwrap_or(1.0)
 }
 
+/// How far two counters of a device went up. One that is new or started again counts as nothing.
+fn growth(now: (u64, u64), before: Option<&(u64, u64)>) -> (u64, u64) {
+  let before = before.copied().unwrap_or(now);
+  (now.0.saturating_sub(before.0), now.1.saturating_sub(before.1))
+}
+
 fn interfaces(now: &Counters, previous: Option<&Counters>) -> Vec<Interface> {
   let elapsed = elapsed(now, previous);
   crate::filter::interfaces(
@@ -116,14 +124,9 @@ fn interfaces(now: &Counters, previous: Option<&Counters>) -> Vec<Interface> {
       .network
       .iter()
       .filter(|(_, (received, sent))| received + sent > 0)
-      .map(|(name, (received, sent))| {
-        let before = previous.and_then(|previous| previous.network.get(name));
-        let rate = |now: u64, before: Option<u64>| now.saturating_sub(before.unwrap_or(now)) as f64 / elapsed;
-        Interface::new(
-          name,
-          rate(*received, before.map(|(received, _)| *received)),
-          rate(*sent, before.map(|(_, sent)| *sent)),
-        )
+      .map(|(name, bytes)| {
+        let (received, sent) = growth(*bytes, previous.and_then(|previous| previous.network.get(name)));
+        Interface::new(name, received as f64 / elapsed, sent as f64 / elapsed)
       })
       .collect(),
   )
@@ -143,6 +146,45 @@ mod tests {
 
       fn feed(parser: &mut Parser, frame: &str) -> Option<Snapshot> {
         frame.lines().filter_map(|line| parser.push(line).unwrap()).next()
+      }
+
+      #[test]
+      fn it_measures_a_disk_while_another_goes_away() {
+        let linux = |seconds: u64, disks: &str| {
+          format!("@@ uptime\n{seconds}.00 1.00\n@@ stat\ncpu 1 0 0 1\n@@ load\n0 0 0\n@@ diskio\n{disks}\n@@ end")
+        };
+        let macos = |seconds: u64, disks: &str| {
+          format!(
+            "@@ uptime\n{seconds}\n@@ cpu\nCPU usage: 20.0% user, 80.0% idle\n@@ load\n{{ 1 1 1 }}\n@@ diskio\n{disks}\n@@ end"
+          )
+        };
+        let driver = |id: &str, read: u64, written: u64| {
+          format!(
+            "+-o IOBlockStorageDriver  <class IOBlockStorageDriver, id {id}, registered>\n\
+             \"Statistics\" = {{\"Bytes (Read)\"={read},\"Bytes (Write)\"={written}}}\n"
+          )
+        };
+        for (first, second) in [
+          (
+            linux(10, "8 0 sda 1 0 900000 0 1 0 900000 0\n8 16 sdb 1 0 10 0 1 0 10 0"),
+            linux(12, "8 16 sdb 1 0 14 0 1 0 18 0\n8 32 sdc 1 0 70 0 1 0 70 0"),
+          ),
+          (
+            macos(
+              10,
+              &format!("{}{}", driver("0x1", 900_000, 900_000), driver("0x2", 5120, 5120)),
+            ),
+            macos(12, &format!("{}{}", driver("0x2", 7168, 9216), driver("0x3", 70, 70))),
+          ),
+        ] {
+          let mut parser = Parser::default();
+          assert!(feed(&mut parser, &first).is_none());
+          let snapshot = feed(&mut parser, &second).unwrap();
+          assert_eq!(
+            (snapshot.disk_read(), snapshot.disk_write()),
+            (Some(1024.0), Some(2048.0))
+          );
+        }
       }
 
       #[test]

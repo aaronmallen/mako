@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use mako_model::{Memory, Process, Snapshot, Tasks, Volume};
 
@@ -9,7 +9,7 @@ pub fn parse(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Co
   let uptime = numbers(frame.first("uptime")?).first().copied().unwrap_or_default();
   let now = Counters {
     busy: busy(frame.lines("stat")),
-    disk: disk(frame.lines("diskio")),
+    disks: disks(frame.lines("diskio")),
     network: frame
       .lines("network")
       .iter()
@@ -91,17 +91,16 @@ fn busy(lines: &[&str]) -> Vec<(u64, u64)> {
     .collect()
 }
 
-fn disk(lines: &[&str]) -> (u64, u64) {
+fn disks(lines: &[&str]) -> BTreeMap<String, (u64, u64)> {
   lines
     .iter()
     .filter_map(|line| {
       let fields: Vec<&str> = line.split_whitespace().collect();
       let sectors = |index: usize| fields.get(index)?.parse::<u64>().ok();
-      is_whole_disk(fields.get(2)?).then_some((sectors(5)?, sectors(9)?))
+      let name = *fields.get(2)?;
+      is_whole_disk(name).then_some((name.to_owned(), (sectors(5)? * 512, sectors(9)? * 512)))
     })
-    .fold((0, 0), |(read, written), sectors| {
-      (read + sectors.0 * 512, written + sectors.1 * 512)
-    })
+    .collect()
 }
 
 fn is_whole_disk(name: &str) -> bool {

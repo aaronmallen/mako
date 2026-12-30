@@ -36,7 +36,7 @@ darwin() {
   section memory && sysctl hw.memsize hw.ncpu vm.swapusage && vm_stat
   section load && sysctl -n vm.loadavg
   section network && netstat -ibn
-  section diskio && ioreg -r -c IOBlockStorageDriver -d 1 -w 0 | grep '"Statistics"'
+  section diskio && ioreg -r -c IOBlockStorageDriver -d 1 -w 0 | grep -e '^+-o' -e '"Statistics"'
   section volumes && df -Pkl
   [ "${processes:-}" = yes ] || return
   section processes && ps -Aceo pid=,user=,pcpu=,rss=,comm=

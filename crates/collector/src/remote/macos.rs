@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use mako_model::{Memory, Process, Snapshot, Tasks, Volume};
 
@@ -13,10 +13,7 @@ pub fn parse(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Co
     .and_then(|line| number_after(line, "sec = "))
     .unwrap_or(seconds);
   let counters = Counters {
-    disk: frame.lines("diskio").iter().fold((0, 0), |(read, written), line| {
-      let bytes = |key: &str| number_after(line, key).unwrap_or_default() as u64;
-      (read + bytes("\"Bytes (Read)\"="), written + bytes("\"Bytes (Write)\"="))
-    }),
+    disks: disks(frame.lines("diskio")),
     network: frame
       .lines("network")
       .iter()
@@ -57,6 +54,24 @@ pub fn parse(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Co
     .with_uptime((seconds - booted).max(0.0) as u64)
     .with_volumes(volumes(frame.lines("volumes")));
   Ok((snapshot, counters))
+}
+
+/// Each disk has a line with its ID, and then one with its numbers.
+fn disks(lines: &[&str]) -> BTreeMap<String, (u64, u64)> {
+  let mut disks = BTreeMap::new();
+  let mut id = "";
+  for line in lines {
+    if line.starts_with("+-o") {
+      id = line
+        .split(", ")
+        .find_map(|field| field.strip_prefix("id "))
+        .unwrap_or_default();
+    } else if line.contains("\"Statistics\"") {
+      let bytes = |key: &str| number_after(line, key).unwrap_or_default() as u64;
+      disks.insert(id.to_owned(), (bytes("\"Bytes (Read)\"="), bytes("\"Bytes (Write)\"=")));
+    }
+  }
+  disks
 }
 
 fn memory(lines: &[&str]) -> Memory {
