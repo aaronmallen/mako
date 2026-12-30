@@ -84,15 +84,15 @@ impl Place {
     Self::WebhookPath,
   ];
 
+  /// The mark of this place. It fits in a host name, in a key and in a path.
+  pub fn mark(self) -> String {
+    format!("zq{:02}mark{:02}qz", self as u8, self as u8)
+  }
+
   /// Whether the spec lets the text in this place out of the network, in an alert about it. An app that is in trouble has
   /// to have a name.
   pub const fn may_leave(self) -> bool {
     matches!(self, Self::App | Self::AppVersion | Self::Disk | Self::NewAppVersion)
-  }
-
-  /// The mark of this place. It fits in a host name, in a key and in a path.
-  pub fn mark(self) -> String {
-    format!("zq{:02}mark{:02}qz", self as u8, self as u8)
   }
 }
 
@@ -388,22 +388,6 @@ mod tests {
     }
 
     #[test]
-    fn it_finds_a_mark_in_each_form() {
-      let mark = PLACE.mark();
-      for (name, form) in [
-        ("plain", mark.clone()),
-        ("capitals", mark.to_uppercase()),
-        ("url", in_url(&mark)),
-        ("json", in_json(&mark)),
-        ("json in url", in_url(&in_json(&mark))),
-        ("url in base64", BASE64_STANDARD.encode(in_url(&mark))),
-      ] {
-        let text = format!("{{\"a\":\"b{form}c\"}}");
-        assert_eq!(find(text.as_bytes()), BTreeSet::from([PLACE]), "{name}");
-      }
-    }
-
-    #[test]
     fn it_finds_a_mark_in_base64_wherever_it_starts() {
       // The last two bytes are no text. They give the two characters that differ between the kinds of Base64.
       for before in [&b""[..], b"s", b"sa", b"sam", b"sam:", b"\xfb\xff"] {
@@ -416,6 +400,22 @@ mod tests {
             }
           }
         }
+      }
+    }
+
+    #[test]
+    fn it_finds_a_mark_in_each_form() {
+      let mark = PLACE.mark();
+      for (name, form) in [
+        ("plain", mark.clone()),
+        ("capitals", mark.to_uppercase()),
+        ("url", in_url(&mark)),
+        ("json", in_json(&mark)),
+        ("json in url", in_url(&in_json(&mark))),
+        ("url in base64", BASE64_STANDARD.encode(in_url(&mark))),
+      ] {
+        let text = format!("{{\"a\":\"b{form}c\"}}");
+        assert_eq!(find(text.as_bytes()), BTreeSet::from([PLACE]), "{name}");
       }
     }
 
