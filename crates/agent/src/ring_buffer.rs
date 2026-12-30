@@ -215,9 +215,16 @@ mod tests {
       #[test]
       fn it_works_from_memory_when_it_cannot_write() {
         let folder = tempfile::tempdir().unwrap();
-        let mut buffer = RingBuffer::open(folder.path().join("missing/history.jsonl"), 100);
+        let path = folder.path().join("missing/history.jsonl");
+        let mut buffer = RingBuffer::open(path.clone(), 1000);
         fill(&mut buffer, 0..40);
         assert_eq!(buffer.since(None).len(), 3);
+        std::fs::create_dir(path.parent().unwrap()).unwrap();
+        fill(&mut buffer, 40..60 + RETRY as i64 * 10);
+        let all = buffer.since(None);
+        assert!(all.len() > RETRY);
+        drop(buffer);
+        assert_eq!(RingBuffer::open(path, 1000).since(None), all);
       }
     }
 

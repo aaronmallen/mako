@@ -2355,10 +2355,15 @@ mod tests {
       say(&mut slow, r#"{"type":"hello"}"#).await;
       hear::<Response>(&mut slow).await.unwrap();
       say(&mut slow, r#"{"type":"stream","since":null,"interval_ms":10000}"#).await;
-      let (first, _) = tokio::join!(hear_snapshot(&mut slow), hear_snapshot(&mut fast));
-      // The one that it gets at once is from before it came.
-      let newest = hear_snapshot(&mut fast).await;
-      assert!(first.at() < newest.at());
+      // The one that it gets at once is from the last step of ten seconds, and waits there already.
+      let step = agent.samples.subscribe(Some(10_000)).borrow().clone().unwrap();
+      let Response::Snapshot {
+        snapshot: step,
+      } = serde_json::from_str(&step).unwrap()
+      else {
+        panic!("no snapshot");
+      };
+      assert!(hear_snapshot(&mut slow).await.at() <= step.at());
     }
 
     #[tokio::test]
