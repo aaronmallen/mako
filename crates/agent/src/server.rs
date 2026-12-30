@@ -295,8 +295,9 @@ async fn talk(
   requests: &Requests,
   mut closing: watch::Receiver<()>,
 ) -> Result<(), tungstenite::Error> {
-  let mut asker = Asker::new(requests, peer.ip(), connection(&socket));
-  let mut visitor = Visitor::new(requests.approvals(), connection(&socket));
+  let connection = connection(&socket);
+  let mut asker = Asker::new(requests, peer.ip(), connection);
+  let mut visitor = Visitor::new(requests.approvals(), connection);
   let mut deadline = Instant::now() + PATIENCE;
   let mut feed: Option<Feed> = None;
   let mut heard = Instant::now();
