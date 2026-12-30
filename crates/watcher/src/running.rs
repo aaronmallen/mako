@@ -528,6 +528,28 @@ mod tests {
         let late = handle.change(id(), add("three"), Box::new(|| true)).await;
         assert_eq!(late, Some(ChangeResult::NotRunning));
       }
+
+      #[tokio::test]
+      async fn it_sends_an_open_alert_once_when_its_destination_arrives() {
+        let site = Arc::new(Site::http());
+        let mut lab = Lab::new(Vec::new(), 1, &[]);
+        lab.restart().await;
+        assert!(site.requests().is_empty());
+        let handle = lab.running.as_ref().unwrap().handle();
+        let fill = ItemEdit::Replace {
+          id: id(1),
+          value: Destination::new("Home", webhook(&site)),
+          version: 0,
+        };
+        let instruction = Instruction::Edit(Edit::Destination(fill));
+        let result = handle
+          .change(ChangeId::random().unwrap(), instruction, Box::new(|| true))
+          .await;
+        assert!(matches!(result, Some(ChangeResult::Saved(_))), "{result:?}");
+        wait_for(&site, 1).await;
+        lab.running.take().unwrap().stop().await;
+        assert_eq!(site.requests().len(), 1);
+      }
     }
 
     mod test {

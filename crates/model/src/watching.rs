@@ -322,7 +322,12 @@ impl Watching {
   /// covers reports what it needs.
   pub fn sends_nothing(&self, rule: &Rule) -> bool {
     let mut hosts = self.hosts_of(rule);
-    rule.destinations().is_empty() || hosts.all(|host| self.reports(host.id(), rule.condition()) == Reported::No)
+    !self
+      .setup
+      .destinations
+      .iter()
+      .any(|item| rule.destinations().contains(&item.id()))
+      || hosts.all(|host| self.reports(host.id(), rule.condition()) == Reported::No)
   }
 }
 
@@ -382,7 +387,7 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
-      use crate::{HostSource, Reports, WatchedHost};
+      use crate::{Destination, HostSource, Reports, Service, WatchedHost};
 
       #[test]
       fn it_looks_at_hosts_destinations_and_what_the_hosts_report() {
@@ -398,6 +403,14 @@ mod tests {
             Item::new(id(number), host.shown())
           })
           .into();
+        assert!(watching.sends_nothing(&rule(RuleHosts::Every, vec![id(9)], apps)));
+        let place = Destination::new(
+          "Home",
+          Service::Discord {
+            address: Some(crate::Secret::new("https://discord.com/api/webhooks/1/abc")),
+          },
+        );
+        watching.setup.destinations.push(Item::new(id(9), place.shown()));
         assert!(!watching.sends_nothing(&rule(RuleHosts::Every, vec![id(9)], apps)));
         assert_eq!(watching.covered().count(), 0);
         watching.setup.rules = vec![Item::new(id(8), rule(RuleHosts::Some(vec![id(2)]), Vec::new(), apps))];

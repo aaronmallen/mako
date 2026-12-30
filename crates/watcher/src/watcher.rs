@@ -679,6 +679,40 @@ mod tests {
       }
 
       #[test]
+      fn it_keeps_no_queue_for_an_absent_destination() {
+        let mut lab = Lab::new(&["nas", "pi"]);
+        let keep_nas_up = |lab: &mut Lab| {
+          for _ in 0..6 {
+            lab.report(lab.hosts[0], Report::Reading(Snapshot::default().into()));
+            lab.run(10, ARRIVED);
+          }
+        };
+        lab.watcher.contents.setup.destinations.clear();
+        lab.watcher.save(lab.now);
+        lab.restart();
+        lab.lose_all(ARRIVED);
+        assert_eq!(lab.watcher.alerts().open().count(), 2);
+        lab.restart();
+        keep_nas_up(&mut lab);
+        assert!(lab.sent.is_empty());
+        let WatcherReport::Watching(report) = lab.watcher.report_on(lab.now, Pings::default()) else {
+          panic!("it runs")
+        };
+        assert_eq!(report.all_alerts, 1);
+        assert!(report.destinations.is_empty() && report.old_places.is_empty());
+        let fill = ItemEdit::Replace {
+          id: lab.place,
+          value: webhook("http://box.lan/one"),
+          version: 0,
+        };
+        lab.watcher.try_edit(lab.now, Edit::Destination(fill)).unwrap();
+        keep_nas_up(&mut lab);
+        lab.restart();
+        keep_nas_up(&mut lab);
+        assert_eq!(lab.sent(), ["start pi"]);
+      }
+
+      #[test]
       fn it_keeps_the_order_of_what_waits() {
         let mut lab = Lab::new(&["nas", "pi", "tower"]);
         lab.lose_all(OFF);

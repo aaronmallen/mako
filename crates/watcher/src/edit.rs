@@ -75,9 +75,23 @@ fn at_version<T>(
 
 fn edit_destination(setup: &mut Setup, edit: ItemEdit<Destination>) -> Result<ItemId, EditRefusal> {
   let show = |item: &Item<Destination>| ShownItem::Destination(item.map(Destination::shown));
+  if let ItemEdit::Replace {
+    id,
+    version: 0,
+    ..
+  } = &edit
+    && let Some(item) = setup.shown().item(*id)
+  {
+    return Err(EditRefusal::Moved(Some(item)));
+  }
   let list = &mut setup.destinations;
   let (id, value) = match edit {
     ItemEdit::Add(value) => (None, value.checked().map_err(EditRefusal::Check)?),
+    ItemEdit::Replace {
+      id,
+      value,
+      version: 0,
+    } => (Some(id), value.checked().map_err(EditRefusal::Check)?),
     ItemEdit::Remove {
       id,
       rules,
@@ -136,7 +150,7 @@ fn edit_outside(outside: &mut Option<Item<Outside>>, edit: ItemEdit<Outside>) ->
 fn edit_rule(setup: &mut Setup, edit: ItemEdit<Rule>) -> Result<ItemId, EditRefusal> {
   let show = |item: &Item<Rule>| ShownItem::Rule(item.clone());
   let (id, value, previous) = match edit {
-    ItemEdit::Add(value) => (None, value, &[][..]),
+    ItemEdit::Add(value) => (None, value, None),
     ItemEdit::Remove {
       id,
       version,
@@ -152,21 +166,25 @@ fn edit_rule(setup: &mut Setup, edit: ItemEdit<Rule>) -> Result<ItemId, EditRefu
       version,
     } => {
       let old = at_version(&setup.rules, id, version, show)?;
-      let previous = match old.value().hosts() {
-        RuleHosts::Every => &[][..],
-        RuleHosts::Some(ids) => ids.as_slice(),
-      };
-      (Some(id), value, previous)
+      (Some(id), value, Some(old.value()))
     }
   };
   value.check().map_err(EditRefusal::Check)?;
   // This comes before the name, since a starter rule that is there already has the same name most of the time.
   value.check_starter(id, &setup.rules).map_err(EditRefusal::Check)?;
+  let kept = match previous.map(Rule::hosts) {
+    Some(RuleHosts::Some(ids)) => ids.as_slice(),
+    _ => &[],
+  };
   let hosts = match value.hosts() {
     RuleHosts::Every => RuleHosts::Every,
-    RuleHosts::Some(ids) => RuleHosts::Some(known(ids, &setup.hosts, previous)?),
+    RuleHosts::Some(ids) => RuleHosts::Some(known(ids, &setup.hosts, kept)?),
   };
-  let destinations = known(value.destinations(), &setup.destinations, &[])?;
+  let destinations = known(
+    value.destinations(),
+    &setup.destinations,
+    previous.map_or(&[][..], |rule| rule.destinations().as_slice()),
+  )?;
   let value = Rule::new(value.name(), value.condition(), hosts, destinations, value.starter());
   put(&mut setup.rules, id, value)
 }
@@ -254,7 +272,7 @@ fn keep_service_secrets(service: Service, old: &Service) -> Result<Service, Edit
   })
 }
 
-/// The items that a rule names, each once. Only a host the rule already names may be absent.
+/// The items that a rule names, each once. Only an item the rule already names may be absent.
 fn known<T: Named>(ids: &[ItemId], items: &[Item<T>], previous: &[ItemId]) -> Result<Vec<ItemId>, EditRefusal> {
   let mut known = Vec::new();
   for id in ids {
@@ -311,12 +329,13 @@ fn new_id() -> ItemId {
 
 /// Puts a checked value into a list, as a new item or in the place of one.
 fn put<T: Clone + Named>(list: &mut Vec<Item<T>>, id: Option<ItemId>, value: T) -> Result<ItemId, EditRefusal> {
-  check_name(&value, id, list).map_err(EditRefusal::Check)?;
+  let old = id.filter(|id| list.iter().any(|item| item.id() == *id));
+  check_name(&value, old, list).map_err(EditRefusal::Check)?;
   if let Some(item) = id.and_then(|id| list.iter_mut().find(|item| item.id() == id)) {
     *item = item.changed(value);
     return Ok(item.id());
   }
-  let id = new_id();
+  let id = id.unwrap_or_else(new_id);
   list.push(Item::new(id, value));
   Ok(id)
 }
@@ -427,6 +446,36 @@ mod tests {
     }
 
     #[test]
+    fn it_adds_a_destination_at_version_zero_only_under_a_free_id() {
+      let mut lab = Lab::default();
+      let fill = |id, name: &str, address| Edit::Destination(replace(id, 0, Destination::new(name, discord(address))));
+      let host = lab.add_host("nas");
+      let place = new_id();
+      assert!(matches!(
+        lab.refused(fill(host, "Home", Some(DISCORD))),
+        EditRefusal::Moved(Some(ShownItem::Host(_)))
+      ));
+      assert!(matches!(lab.refused(fill(place, "Home", None)), EditRefusal::Check(_)));
+      assert_eq!(lab.ok(fill(place, "Home", Some(DISCORD))), place);
+      assert_eq!(lab.0.destinations[0].version(), 1);
+      assert!(matches!(
+        lab.refused(fill(place, "Other", Some(DISCORD))),
+        EditRefusal::Moved(Some(ShownItem::Destination(_)))
+      ));
+      assert!(matches!(
+        lab.refused(fill(new_id(), "home", Some(DISCORD))),
+        EditRefusal::Check(_)
+      ));
+      for n in 1..ListKind::Destinations.most() {
+        lab.add_destination(&n.to_string(), discord(Some(DISCORD)));
+      }
+      assert!(matches!(
+        lab.refused(fill(new_id(), "Other", Some(DISCORD))),
+        EditRefusal::Check(_)
+      ));
+    }
+
+    #[test]
     fn it_adds_a_starter_rule_once() {
       let mut lab = Lab::default();
       let starter = |name: &str| {
@@ -445,6 +494,31 @@ mod tests {
         lab.refused(Edit::Rule(ItemEdit::Add(taken))),
         check(Field::Name, Problem::Taken)
       );
+    }
+
+    #[test]
+    fn it_keeps_a_missing_destination_only_on_rules_that_name_it() {
+      let mut lab = Lab::default();
+      let place = new_id();
+      let ids = [new_id(), new_id()];
+      for (n, id) in ids.into_iter().enumerate() {
+        lab
+          .0
+          .rules
+          .push(Item::new(id, rule(&n.to_string(), RuleHosts::Every, vec![place])));
+      }
+      let changed = rule("Changed", RuleHosts::Every, vec![place]);
+      assert!(matches!(
+        lab.refused(Edit::Rule(ItemEdit::Add(changed.clone()))),
+        EditRefusal::Gone { .. }
+      ));
+      lab.ok(Edit::Rule(replace(ids[0], 1, changed)));
+      assert_eq!(lab.0.rules[0].value().destinations(), &[place]);
+      for item in lab.0.rules.clone() {
+        let value = rule(item.value().name(), RuleHosts::Every, Vec::new());
+        lab.ok(Edit::Rule(replace(item.id(), item.version(), value)));
+      }
+      assert!(lab.0.rules.iter().all(|item| item.value().destinations().is_empty()));
     }
 
     #[test]
