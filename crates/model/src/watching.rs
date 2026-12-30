@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-  Alert, Bytes, Condition, Edit, EditRefusal, HostHealth, Item, ItemId, Reported, Reports, Rule, RuleHosts, RuleMetric,
-  Sensor, ServiceKind, ShownHost, ShownSetup, ShownSource,
+  Alert, Bytes, Condition, Edit, EditRefusal, HostHealth, Item, ItemId, Reported, Rule, RuleHosts, ServiceKind,
+  ShownHost, ShownSetup, ShownSource,
 };
 
 /// Why a call to a service did not work. It holds no part of the call and none of the answer but its number.
@@ -292,39 +292,6 @@ impl Watching {
   }
 }
 
-impl Reports {
-  /// Whether it has what a condition needs.
-  pub const fn has(&self, condition: Condition) -> Reported {
-    match condition {
-      Condition::AppTrouble => self.apps,
-      Condition::Disk {
-        ..
-      }
-      | Condition::HostDown {
-        ..
-      } => Reported::Yes,
-      Condition::Metric {
-        metric, ..
-      } => match metric {
-        RuleMetric::Cpu | RuleMetric::Download | RuleMetric::Memory | RuleMetric::Upload => Reported::Yes,
-        RuleMetric::Gpu => self.gpu,
-        RuleMetric::Load => self.load,
-      },
-      Condition::Temperature {
-        sensor, ..
-      } => match sensor {
-        Sensor::Cpu => self.cpu_temperature,
-        Sensor::Gpu => self.gpu_temperature,
-      },
-      Condition::Update => match (self.agent_update, self.apps) {
-        (Reported::Yes, _) | (_, Reported::Yes) => Reported::Yes,
-        (Reported::No, Reported::No) => Reported::No,
-        _ => Reported::Unknown,
-      },
-    }
-  }
-}
-
 /// How one host of the setup is.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct WatchedHealth {
@@ -415,7 +382,7 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
-      use crate::{HostSource, WatchedHost};
+      use crate::{HostSource, Reports, WatchedHost};
 
       #[test]
       fn it_looks_at_hosts_destinations_and_what_the_hosts_report() {

@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::{Condition, RuleMetric, Sensor};
+
 /// How the watcher and a host get on.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,4 +61,37 @@ pub struct Reports {
   pub load: Reported,
   /// Whether an app needs action, which TrueNAS says from version 27 on.
   pub needs_action: Reported,
+}
+
+impl Reports {
+  /// Whether it has what a condition needs.
+  pub const fn has(&self, condition: Condition) -> Reported {
+    match condition {
+      Condition::AppTrouble => self.apps,
+      Condition::Disk {
+        ..
+      }
+      | Condition::HostDown {
+        ..
+      } => Reported::Yes,
+      Condition::Metric {
+        metric, ..
+      } => match metric {
+        RuleMetric::Cpu | RuleMetric::Download | RuleMetric::Memory | RuleMetric::Upload => Reported::Yes,
+        RuleMetric::Gpu => self.gpu,
+        RuleMetric::Load => self.load,
+      },
+      Condition::Temperature {
+        sensor, ..
+      } => match sensor {
+        Sensor::Cpu => self.cpu_temperature,
+        Sensor::Gpu => self.gpu_temperature,
+      },
+      Condition::Update => match (self.agent_update, self.apps) {
+        (Reported::Yes, _) | (_, Reported::Yes) => Reported::Yes,
+        (Reported::No, Reported::No) => Reported::No,
+        _ => Reported::Unknown,
+      },
+    }
+  }
 }
