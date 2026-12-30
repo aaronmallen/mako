@@ -20,7 +20,7 @@ use super::{
   log::{LogScreen, Thing, day_name, short_day, today, when},
   notes::{Leave, help, reason},
 };
-use crate::{app::Mako, format, widget::button};
+use crate::{app::Mako, format, scroll, widget::button};
 
 /// The name of the file, as the user sees it.
 const FILE: &str = "log.md";
@@ -890,7 +890,10 @@ impl Mako {
         .default_value(from.clone())
         .placeholder(hint)
     });
-    field.update(cx, |field, cx| field.focus(window, cx));
+    field.update(cx, |field, cx| {
+      field.set_scrollbar_renderer(Some(scroll::field()));
+      field.focus(window, cx);
+    });
     cx.observe(&field, |_, _, cx| cx.notify()).detach();
     let has_date = !matches!(target, Target::Comment(_));
     let found = day;

@@ -28,6 +28,7 @@ use crate::{
   format,
   markdown::{Document, View},
   screens::Screen,
+  scroll,
   updates::Action,
   widget::{button, heading, link, panel, panel_header, segment},
 };
@@ -99,7 +100,10 @@ impl Mako {
     };
     let from = SharedString::from(text);
     let field = cx.new(|cx| TextareaState::new(window, cx).default_value(from.clone()));
-    field.update(cx, |field, cx| field.focus(window, cx));
+    field.update(cx, |field, cx| {
+      field.set_scrollbar_renderer(Some(scroll::field()));
+      field.focus(window, cx);
+    });
     cx.subscribe(&field, |this, _, event: &InputEvent, cx| {
       if matches!(event, InputEvent::Change) {
         if let Some(edit) = &mut this.docs.notes.edit {

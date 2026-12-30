@@ -14,7 +14,7 @@ use gpui_kit::{
 use mako_model::{Item, ItemId, Named};
 
 use super::said;
-use crate::{app::Mako, palette::Palette, widget::toggled};
+use crate::{app::Mako, palette::Palette, scroll, widget::toggled};
 
 /// From more items than this on, a field narrows the list.
 const NARROWS: usize = 12;
@@ -188,19 +188,17 @@ impl Ticks {
       .min_w(px(0.0))
       .children(filter)
       .when(!choices.is_empty(), |list| {
+        let rows = div()
+          .id(SharedString::from(format!("rule-{what}-list")))
+          .flex()
+          .flex_col()
+          .children(rows)
+          .children(nothing);
         list.child(
-          div()
-            .id(SharedString::from(format!("rule-{what}-list")))
+          scroll::upright(SharedString::from(format!("rule-{what}-bar")), rows, &self.scroll)
             .border_2()
             .border_color(palette.line)
-            .flex()
-            .flex_col()
-            .max_h(px(360.0))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .children(rows)
-            .children(nothing)
-            .test_support(),
+            .max_h(px(360.0)),
         )
       })
       .children(gone)

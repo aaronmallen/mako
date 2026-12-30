@@ -26,6 +26,7 @@ use crate::{
   app::Mako,
   format,
   palette::Palette,
+  scroll,
   widget::{button, heading, link, panel, panel_header, segment},
 };
 
@@ -309,7 +310,8 @@ impl Mako {
           .aria_label(format!("Change log of {name}, newest first"))
           .role(Role::Feed)
       })
-      .child(list(state, draw).size_full())
+      .child(list(state.clone(), draw).size_full())
+      .child(scroll::page(&state))
       .children(is_log.then(|| self.log_news(cx)).flatten())
       .test_support()
       .into_any_element()

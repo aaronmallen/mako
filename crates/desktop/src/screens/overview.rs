@@ -25,6 +25,7 @@ use crate::{
   format,
   icon::{self, Icon, gem, icon},
   palette::Palette,
+  scroll,
   tip::{Mark, Pointer, tip},
   widget::{TEXT_FONT, arrows, bar, button, count, heading, panel, segment, strong},
 };
@@ -583,8 +584,9 @@ impl Mako {
         )
       })
       .when(!hosts.is_empty(), |panel| {
-        panel.child(
-          div().id("hosts").overflow_x_scroll().restrict_scroll_to_axis().child(
+        panel.child(scroll::Across::new(
+          "hosts-bar",
+          div().id("hosts").child(
             div()
               .min_w(px(1280.0))
               .text_size(px(19.0))
@@ -592,7 +594,7 @@ impl Mako {
               .child(head)
               .children(hosts.into_iter().map(|host| self.host_row(host, cx))),
           ),
-        )
+        ))
       })
   }
 

@@ -26,6 +26,7 @@ use crate::{
   icon::gem,
   long_page::{self, LongPage},
   palette::Palette,
+  scroll,
   widget::{button, heading, link, panel},
 };
 
@@ -148,6 +149,11 @@ impl Lookup {
   pub fn current(&self) -> Option<String> {
     self.current.clone()
   }
+
+  #[cfg(test)]
+  pub const fn state(&self) -> &gpui_kit::ListState {
+    self.page.state()
+  }
 }
 
 impl Mako {
@@ -194,8 +200,12 @@ impl Mako {
     self.lookup.shown = shown;
     let is_wide = window.viewport_size().width >= px(THREE_COLUMNS);
     let draw = cx.processor(move |this, index: usize, _, cx| this.lookup_item(index, is_wide, cx));
-    list(self.lookup.page.state().clone(), draw)
+    let state = self.lookup.page.state();
+    div()
+      .relative()
       .size_full()
+      .child(list(state.clone(), draw).size_full())
+      .child(scroll::page(state))
       .into_any_element()
   }
 

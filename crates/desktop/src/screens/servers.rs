@@ -25,6 +25,7 @@ use crate::{
   app::Mako,
   format,
   palette::{Palette, hex},
+  scroll,
   secret_field::{SecretField, secret_input},
   widget::{arrows, badge, button, gem_button, heading, panel, segment},
 };
@@ -876,49 +877,45 @@ impl Mako {
       ("Detail", 12.0),
       ("Status", 12.0),
     ];
-    panel(palette).child(
-      div()
-        .id("servers")
-        .overflow_x_scroll()
-        .restrict_scroll_to_axis()
-        .track_scroll(&self.servers.table)
-        .when_some(self.approvals.table(), |table, focus| table.track_focus(focus))
-        .child(
-          div()
-            .min_w(px(TABLE_WIDTH))
-            .text_size(px(19.0))
-            .w_full()
-            .child(
-              row(palette)
-                .border_t_0()
-                .min_h(px(44.0))
-                .text_color(palette.muted)
-                .children(
-                  columns
-                    .into_iter()
-                    .zip(WIDTHS)
-                    .map(|((label, left), width)| cell(width, left, 12.0).child(label)),
-                )
-                .child(cell(WIDTHS[7], 12.0, 20.0).text_right().child("Actions")),
-            )
-            .children(
-              self
-                .hosts
-                .iter()
-                .enumerate()
-                .flat_map(|(index, host)| {
-                  let details = self.approval_box(Place::Servers, host, cx).map(|details| {
-                    div()
-                      .pb(px(12.0))
-                      .pl(-self.servers.table.offset().x + px(20.0))
-                      .child(div().w(details_width).child(details))
-                  });
-                  [Some(self.server_row(index, host, is_narrow, cx)), details]
-                })
-                .flatten(),
-            ),
-        ),
-    )
+    let table = div()
+      .id("servers")
+      .when_some(self.approvals.table(), |table, focus| table.track_focus(focus))
+      .child(
+        div()
+          .min_w(px(TABLE_WIDTH))
+          .text_size(px(19.0))
+          .w_full()
+          .child(
+            row(palette)
+              .border_t_0()
+              .min_h(px(44.0))
+              .text_color(palette.muted)
+              .children(
+                columns
+                  .into_iter()
+                  .zip(WIDTHS)
+                  .map(|((label, left), width)| cell(width, left, 12.0).child(label)),
+              )
+              .child(cell(WIDTHS[7], 12.0, 20.0).text_right().child("Actions")),
+          )
+          .children(
+            self
+              .hosts
+              .iter()
+              .enumerate()
+              .flat_map(|(index, host)| {
+                let details = self.approval_box(Place::Servers, host, cx).map(|details| {
+                  div()
+                    .pb(px(12.0))
+                    .pl(-self.servers.table.offset().x + px(20.0))
+                    .child(div().w(details_width).child(details))
+                });
+                [Some(self.server_row(index, host, is_narrow, cx)), details]
+              })
+              .flatten(),
+          ),
+      );
+    panel(palette).child(scroll::Across::new("servers-bar", table).track(&self.servers.table))
   }
 
   /// Shows the hosts as a change left them, even while Mako is paused.

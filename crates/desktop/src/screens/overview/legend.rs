@@ -17,6 +17,7 @@ use crate::{
   format,
   icon::gem,
   palette::Palette,
+  scroll,
   widget::{button, panel, shadow, strong, toggled},
 };
 
@@ -369,8 +370,15 @@ impl Mako {
     let left = GAP + page_width(window) - width + 10.0;
     let entries = rest.iter().map(|host| {
       let entry = self.legend_entry(host, left, relative(1.0).into(), window, cx);
-      div().flex_none().py(px(3.0)).child(entry)
+      div().flex_none().mr(px(4.0)).py(px(3.0)).child(entry)
     });
+    let entries = div()
+      .id("more-hosts-scroll")
+      .flex()
+      .flex_col()
+      .pl(px(8.0))
+      .py(px(5.0))
+      .children(entries);
     let list = panel(palette)
       .id("more-hosts-list")
       .aria_label("More hosts")
@@ -385,19 +393,7 @@ impl Mako {
       }))
       .role(Role::Group)
       .w(px(width))
-      .child(
-        div()
-          .id("more-hosts-scroll")
-          .flex()
-          .flex_col()
-          .min_h(px(0.0))
-          .overflow_y_scroll()
-          .pl(px(8.0))
-          .pr(px(20.0))
-          .py(px(5.0))
-          .track_scroll(&legend.scroll)
-          .children(entries),
-      )
+      .child(scroll::upright("more-hosts-bar", entries, &legend.scroll))
       .test_support();
     div()
       .absolute()

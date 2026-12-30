@@ -10,7 +10,7 @@ use super::{docs::made, *};
 const FOOT: f32 = 48.5;
 
 impl Stage {
-  fn area(&mut self, id: &str) -> Bounds<Pixels> {
+  pub(super) fn area(&mut self, id: &str) -> Bounds<Pixels> {
     self.draw();
     self.find(id.into()).unwrap_or_else(|| panic!("no {id}")).bounds()
   }

@@ -51,6 +51,13 @@ impl<T: Row> LongPage<T> {
     let at = self.state.logical_scroll_top();
     let focus = new[start..new_end].iter().map(Row::focus);
     self.state.splice_focusable(start + 1..old_end + 1, focus);
+    // A new row counts for nothing until it is drawn, and the block of the scroll bar would jump about.
+    drop(self.state.clone().with_uniform_item_height(ROW));
+    if self.state.is_scrollbar_dragging() {
+      // The list holds its height from the start of the drag. Now it takes the new one.
+      self.state.scrollbar_drag_ended();
+      self.state.scrollbar_drag_started();
+    }
     if at.item_ix <= start || at.item_ix > old_end {
       return;
     }

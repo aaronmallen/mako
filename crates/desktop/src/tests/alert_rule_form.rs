@@ -48,7 +48,7 @@ impl Lab {
       .clone()
   }
 
-  fn pick(&mut self, title: &str, label: &str) {
+  pub(super) fn pick(&mut self, title: &str, label: &str) {
     self.stage.click(SharedString::from(format!("{title}: {label}")));
   }
 

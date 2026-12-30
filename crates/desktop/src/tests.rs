@@ -1118,5 +1118,6 @@ mod newest;
 mod notes;
 mod petitions;
 mod rows;
+mod scroll_bars;
 mod secret_field;
 mod sign_in;

@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Changed
 
+- Each page, list, table, code block and large text field that holds more than fits shows a scroll bar. Drag its block,
+  or click beside the block to jump there. In the list of hosts or destinations of a rule, the wheel moves the page once
+  the list is at its end.
 - The panels in a row end at the same height, on Overview, on the page of a host and in its docs. The graph of a shorter
   panel grows to fill the room, and gets more grid lines when they would be far apart.
 - The row of hosts above the graphs of Overview shows as many as the window has room for, and "+N more" holds the rest.

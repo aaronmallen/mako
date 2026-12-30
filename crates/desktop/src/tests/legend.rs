@@ -62,7 +62,7 @@ impl Stage {
   }
 
   /// The hosts in the row and in the list, by where they are.
-  fn legend(&mut self) -> (Vec<String>, Vec<String>) {
+  pub(super) fn legend(&mut self) -> (Vec<String>, Vec<String>) {
     let (shown, _) = self.read(|mako| mako.overview.legend.counts());
     let names = self.read(|mako| {
       let names = mako.hosts.iter().map(|host| host.host().name().clone());
@@ -80,7 +80,7 @@ impl Stage {
   }
 
   /// How far the page is scrolled down.
-  fn page_offset(&mut self) -> gpui_kit::Pixels {
+  pub(super) fn page_offset(&mut self) -> gpui_kit::Pixels {
     -self.read(|mako| mako.scroll.offset().y)
   }
 
@@ -369,6 +369,7 @@ fn it_reaches_the_last_host_in_the_smallest_window() {
     stage.press(&["enter"]);
     let start = stage.page_offset();
     let middle = stage.center("more-hosts-list".into());
+    assert!(stage.shows("more-hosts-bar"));
     for _ in 0..12 {
       stage.turn_wheel(middle, -120.0);
     }

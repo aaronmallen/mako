@@ -18,6 +18,7 @@ use crate::{
     docs_folder::DocsFolder, host::HostScreen, lookup::Lookup, options::OptionsScreen, overview::OverviewScreen,
     servers::ServersScreen,
   },
+  scroll,
   updates::Updates,
   widget::{self, TEXT_FONT, button, heading},
 };
@@ -506,6 +507,7 @@ impl Mako {
       theme.muted_foreground = palette.muted.into();
       theme.selection = palette.line.into();
     });
+    scroll::color(&palette, cx);
     cx.notify();
   }
 
@@ -617,10 +619,8 @@ impl Render for Mako {
       .child(if self.is_long() {
         div().flex_1().min_h(px(0.0)).child(screen).into_any_element()
       } else {
-        div()
+        let page = div()
           .id("screen")
-          .flex_1()
-          .min_h(px(0.0))
           .overflow_y_scroll()
           .restrict_scroll_to_axis()
           .track_scroll(&self.scroll)
@@ -635,7 +635,9 @@ impl Render for Mako {
               .w_full()
               .child(screen),
           )
-          .into_any_element()
+          .size_full();
+        let page = div().flex_1().min_h(px(0.0)).relative().child(page);
+        page.child(scroll::page(&self.scroll)).into_any_element()
       })
   }
 }

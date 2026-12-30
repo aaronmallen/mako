@@ -284,7 +284,16 @@ fn it_keeps_the_box_in_view_in_a_narrow_window() {
   }));
   assert_eq!(edges(&mut stage), before);
   let line = stage.find("approval line cert".into()).unwrap();
-  assert!(line.bounds().right() < px(560.0));
+  let after_wheel = line.bounds().right();
+  assert!(after_wheel < px(560.0));
+  stage.resize(560.0, 7000.0);
+  let bar = stage.area("servers-bar");
+  stage.press_at(bar.origin + gpui_kit::point(px(4.0), px(8.0)));
+  assert!(stage.area("approval line cert").right() > after_wheel);
+  assert_eq!(edges(&mut stage), before);
+  stage.press_at(bar.bottom_right() - gpui_kit::point(px(4.0), px(8.0)));
+  assert!(stage.area("approval line cert").right() <= after_wheel);
+  assert_eq!(edges(&mut stage), before);
   stage.turn_theme(Mode::Light);
   stage.save("approvals-narrow-scrolled");
 }

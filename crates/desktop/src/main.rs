@@ -15,6 +15,7 @@ mod long_page;
 mod markdown;
 mod palette;
 mod screens;
+mod scroll;
 mod secret_field;
 mod tip;
 mod updates;

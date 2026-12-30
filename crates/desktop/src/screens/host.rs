@@ -29,6 +29,7 @@ use crate::{
   chart::{Frame, Line, chart, spot},
   format,
   icon::{self, gem, icon},
+  scroll,
   tip::{Mark, Pointer, tip},
   widget::{arrows, bar, button, count, heading, meter, panel, panel_header, panel_title, parts, segment, toggled},
 };
@@ -1400,8 +1401,9 @@ impl Mako {
           ),
       )
       .children(details.map(|app| self.details(name, app, total, containers_shown.is_some(), cx)))
-      .child(
-        div().id("tasks").overflow_x_scroll().restrict_scroll_to_axis().child(
+      .child(scroll::Across::new(
+        "tasks-bar",
+        div().id("tasks").child(
           div()
             .min_w(px(720.0))
             .text_size(px(19.0))
@@ -1414,7 +1416,7 @@ impl Mako {
                 .map(|(index, task)| self.task_row(index, task, name, (factor, total), cx)),
             ),
         ),
-      )
+      ))
       .when(is_empty, |panel| {
         let text = if filter.is_empty() {
           "Nothing to list."

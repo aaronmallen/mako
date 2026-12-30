@@ -20,6 +20,7 @@ use markdown::{
 
 use crate::{
   palette::Palette,
+  scroll,
   widget::{arrows, button},
 };
 
@@ -455,23 +456,23 @@ impl View<'_> {
       .items_start()
       .min_w(px(0.0))
       .child(
-        div()
-          .id(id.clone())
-          .aria_label(code.to_owned())
-          .flex_1()
-          .line_height(relative(1.4))
-          .min_w(px(0.0))
-          .overflow_x_scroll()
-          .px(px(12.0))
-          .py(px(10.0))
-          .role(Role::Code)
-          .text_size(px(19.0))
-          .whitespace_nowrap()
-          .child(SelectableText::new(
-            SharedString::from(format!("{id} text")),
-            code.to_owned(),
-          ))
-          .test_support(),
+        div().flex_1().min_w(px(0.0)).child(scroll::Across::new(
+          SharedString::from(format!("{id} bar")),
+          div()
+            .id(id.clone())
+            .aria_label(code.to_owned())
+            .flex()
+            .line_height(relative(1.4))
+            .px(px(12.0))
+            .py(px(10.0))
+            .role(Role::Code)
+            .text_size(px(19.0))
+            .whitespace_nowrap()
+            .child(div().flex_none().child(SelectableText::new(
+              SharedString::from(format!("{id} text")),
+              code.to_owned(),
+            ))),
+        )),
       )
       .child(
         button(
@@ -615,25 +616,23 @@ impl View<'_> {
       .iter()
       .map(|cells| cells.iter().map(|cell| plain(cell)).collect::<Vec<_>>().join(", "))
       .collect();
-    div()
+    let bar = SharedString::from(format!("{id} bar"));
+    let table = div()
       .id(id)
       .aria_label(spoken.join(". "))
+      .flex()
       .max_w_full()
-      .overflow_x_scroll()
       .role(Role::Table)
       .text_size(px(19.0))
       .child(
-        div().flex().child(
-          div()
-            .border_2()
-            .border_color(palette.grid)
-            .flex()
-            .flex_none()
-            .children(columns),
-        ),
-      )
-      .test_support()
-      .into_any_element()
+        div()
+          .border_2()
+          .border_color(palette.grid)
+          .flex()
+          .flex_none()
+          .children(columns),
+      );
+    scroll::Across::new(bar, table).into_any_element()
   }
 }
 
