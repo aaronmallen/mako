@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   asks nothing.
 - On Windows, an agent removes only the old versions of itself that an update moved aside. It also removed files with a
   name that looks like one, such as `mako-agent2.old`.
+- While dnf installs or updates packages, Docs keeps the last list of them. It showed an error in its place.
 - When a host cannot list its Flatpaks, Docs keeps the last list. It showed a part of it or none, and the change log
   said that you removed them all. On Arch, a failed query no longer shows every package as one that you did not choose.
 - Mako and the watcher take the list of apps from a TrueNAS host that needs more than ten seconds to give it. They

@@ -15,10 +15,12 @@ const SNAP_LIBRARIES: [&str; 5] = ["gaming-graphics-", "gnome-", "gtk-", "kf", "
 pub fn parse(frame: &Frame) -> Vec<Source<Package>> {
   match frame.system {
     System::Linux => {
-      let has_dnf = frame.lines("rpm").contains(&"dnf");
+      let has_dnf = !frame.lines("dnf").is_empty();
       vec![
         source(frame, "apt", "apt", apt),
-        source(frame, "rpm", if has_dnf { "dnf" } else { "rpm" }, rpm),
+        source(frame, "rpm", if has_dnf { "dnf" } else { "rpm" }, |lines| {
+          rpm(lines, has_dnf)
+        }),
         source(frame, "pacman", "pacman", pacman),
         source(frame, "apk", "apk", apk),
         source(frame, "flatpak", "Flatpak", flatpak),
@@ -175,9 +177,8 @@ fn programs(lines: &[&str]) -> Vec<Package> {
     .collect()
 }
 
-fn rpm(lines: &[&str]) -> Vec<Package> {
+fn rpm(lines: &[&str], has_dnf: bool) -> Vec<Package> {
   let native = native(lines);
-  let has_dnf = lines.contains(&"dnf");
   // The last word on a package is the one that holds. dnf 5 writes it out and an older one uses a number.
   let reasons: HashMap<&str, &str> = lines
     .iter()
@@ -227,7 +228,7 @@ fn snap(lines: &[&str]) -> Vec<Package> {
     .collect()
 }
 
-fn source(frame: &Frame, section: &str, name: &str, read: fn(&[&str]) -> Vec<Package>) -> Source<Package> {
+fn source(frame: &Frame, section: &str, name: &str, read: impl Fn(&[&str]) -> Vec<Package>) -> Source<Package> {
   Source::new(name, tidy(frame.part(section, |lines| Some(read(lines)))))
 }
 
@@ -375,10 +376,10 @@ mod tests {
     fn it_reads_dnf_and_keeps_each_kernel() {
       let lines = "native|x86_64\nkernel-core|x86_64|6.12.5-200.fc45\nkernel-core|x86_64|6.12.6-200.fc45\n\
                    htop|x86_64|3.4.1-1.fc45\nglibc|x86_64|2.42-4.fc45\nglibc|i686|2.42-4.fc45\n\
-                   gpg-pubkey|(none)|25db7ae0-645bae34\nby-hand|noarch|1.0-1\ndnf\n\
+                   gpg-pubkey|(none)|25db7ae0-645bae34\nby-hand|noarch|1.0-1\n\
                    reason|kernel-core.x86_64|Dependency\nreason|htop.x86_64|User\nreason|glibc.x86_64|Group\n\
                    reason|glibc.i686|Weak Dependency";
-      let (name, found) = packages("rpm", lines);
+      let (name, found) = packages("dnf\n yes\n 0\n@@ rpm", lines);
       assert_eq!(name, "dnf");
       assert_eq!(
         found,

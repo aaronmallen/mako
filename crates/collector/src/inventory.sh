@@ -234,18 +234,21 @@ linux_pacman() {
   printf '%s\n' "$rows" | sed -n 's/^./chosen &/p'
 }
 
+# This part never fails, so that the list has the same name while dnf is locked.
+linux_dnf() {
+  if [ -r /usr/lib/sysimage/libdnf5/packages.toml ] || [ -r /var/lib/dnf/history.sqlite ]; then echo yes; fi
+}
+
 # dnf says who asked for a package in a file, and an older one in a database. Asking dnf itself would write its log.
 linux_rpm() {
   unlocked /var/lib/rpm/.rpm.lock /usr/lib/sysimage/rpm/.rpm.lock || return
   echo "native|$(uname -m)"
   rpm -qa --qf '%{NAME}|%{ARCH}|%{VERSION}-%{RELEASE}\n' || return
   if [ -r /usr/lib/sysimage/libdnf5/packages.toml ]; then
-    echo dnf
     sed -n 's/^"\(.*\)" = {reason = "\(.*\)"}$/reason|\1|\2/p' /usr/lib/sysimage/libdnf5/packages.toml || return
   elif [ -r /var/lib/dnf/history.sqlite ]; then
     python=/usr/libexec/platform-python
     [ -x "$python" ] || python=python3
-    echo dnf
     "$python" -c '
 import sqlite3
 def read(options):
@@ -277,7 +280,10 @@ linux() {
   if [ -r /lib/apk/db/installed ] || [ -r /usr/lib/apk/db/installed ]; then run apk linux_apk; fi
   ! has flatpak || run flatpak linux_flatpak
   ! has pacman || run pacman linux_pacman
-  ! has rpm || run rpm linux_rpm
+  if has rpm; then
+    run dnf linux_dnf
+    run rpm linux_rpm
+  fi
   ! has snap || run snap snap list
   engines
 }

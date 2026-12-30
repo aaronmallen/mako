@@ -369,6 +369,41 @@ mod tests {
     }
 
     #[test]
+    fn it_keeps_the_list_of_dnf_while_dnf_is_locked() {
+      let folder = tempfile::tempdir().unwrap();
+      let known = folder.path().join("packages.toml");
+      std::fs::write(&known, "\"htop.x86_64\" = {reason = \"User\"}\n").unwrap();
+      let script = SCRIPT.replace("/usr/lib/sysimage/libdnf5/packages.toml", known.to_str().unwrap());
+      write_program(folder.path(), "rpm", "echo 'htop|x86_64|3.4.1'");
+      let look = || {
+        let parts = "run dnf linux_dnf; run rpm linux_rpm";
+        look_on_linux(with_programs(folder.path()), &script, parts)
+      };
+      let named = |inventory: &Inventory| {
+        let source = inventory
+          .software()
+          .iter()
+          .find(|source| source.items() != &Part::Missing);
+        source
+          .map(|source| (source.name().clone(), source.items().clone()))
+          .unwrap()
+      };
+      let whole = look();
+      let (name, packages) = named(&whole);
+      assert_eq!((name.as_str(), packages.read().map(Vec::len)), ("dnf", Some(1)));
+      // The kernel lists a lock on each file that the script asks about.
+      write_program(folder.path(), "stat", "echo 7");
+      write_program(folder.path(), "grep", "exit 0");
+      let locked = look();
+      let failed = Part::Failed("a package manager is at work".into());
+      assert_eq!(named(&locked), ("dnf".to_owned(), failed));
+      assert_eq!(
+        locked.shown_after(Some(&whole), Some(&whole)).software(),
+        whole.software()
+      );
+    }
+
+    #[test]
     fn it_lists_the_containers_of_an_engine_on_this_computer() {
       let docker = engine(r#""context inspect") echo unix:///run/user/1000/docker.sock ;;"#);
       let machine = r#""info --format") echo true ;;
