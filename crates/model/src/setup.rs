@@ -519,8 +519,9 @@ mod tests {
             Field::HeaderValue,
           ),
         ] {
-          let place = Destination::new("place", service);
-          assert_eq!(place.check_secrets(), Err(CheckError::new(field, Problem::Missing)));
+          let mut setup = setup();
+          setup.destinations = vec![Item::new(id(10), Destination::new("place", service))];
+          assert_eq!(setup.checked(), Err(CheckError::new(field, Problem::Missing)));
         }
       }
     }

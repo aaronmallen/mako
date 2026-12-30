@@ -333,30 +333,64 @@ mod tests {
 
     mod apps {
       use pretty_assertions::assert_eq;
+      use serde_json::Value;
 
       use super::*;
 
-      /// A snapshot as it was at 26.12.2, before a host could say that its apps are not known.
-      #[derive(Deserialize, Serialize)]
-      struct SecondRelease {
-        at: i64,
-        tasks: Tasks,
+      /// A snapshot as 26.12.2 wrote it, before a host could say that its apps are not known.
+      const SECOND_RELEASE: &str = r#"{
+        "at": 5,
+        "containers": [
+          {"action_required": false, "cpu": 1.5, "disk": {"rate": [1.0, 2.0]}, "memory": 7, "name": "dev",
+            "network": null, "state": "SUSPENDED", "update": null, "version": "Debian 13"}
+        ],
+        "core_count": 1,
+        "cores": [3.5],
+        "cpu": 3.5,
+        "cpu_temperature": 45.0,
+        "disk_read": 10.0,
+        "disk_write": 20.0,
+        "gpus": [
+          {"fan": 30.0, "memory_total": 8, "memory_used": 4, "name": "card", "power": 90.0, "power_limit": 200.0,
+            "temperature": 50.0, "usage": 12.5}
+        ],
+        "interfaces": [{"download": 7.0, "name": "eno1", "upload": 3.0}],
+        "load": [1.5, 1.0, 0.5],
+        "memory": {"arc_free": 1, "cache": "arc", "cached": 2, "swap_total": 4, "swap_used": 3, "total": 9, "used": 5},
+        "tasks": {
+          "type": "apps",
+          "items": [
+            {"action_required": true, "cpu": 2.5, "disk": {"total": [9.0, 4.0]}, "memory": 64, "name": "photos",
+              "network": [150.0, 50.0], "state": "RUNNING", "update": "0.9.1", "version": "0.9.0"}
+          ]
+        },
+        "update_error": "no room",
+        "uptime": 120,
+        "volumes": [{"name": "tank", "total": 100, "used": 40}]
+      }"#;
+
+      /// Whether `new` has all that `old` has. It may have more fields.
+      fn has_all(new: &Value, old: &Value) -> bool {
+        match (new, old) {
+          (Value::Object(new), Value::Object(old)) => old
+            .iter()
+            .all(|(name, old)| new.get(name).is_some_and(|new| has_all(new, old))),
+          (Value::Array(new), Value::Array(old)) => {
+            new.len() == old.len() && new.iter().zip(old).all(|(new, old)| has_all(new, old))
+          }
+          _ => new == old,
+        }
       }
 
       #[test]
       fn it_reads_a_snapshot_from_before_it_and_the_other_way_round() {
-        let tasks = Tasks::Apps(vec![App::default().with_name("photos".into())]);
-        let old = serde_json::to_string(&SecondRelease {
-          at: 5,
-          tasks: tasks.clone(),
-        })
-        .unwrap();
-        let read: Snapshot = serde_json::from_str(&old).unwrap();
-        assert_eq!(read, Snapshot::default().with_at(5).with_tasks(tasks.clone()));
+        let read: Snapshot = serde_json::from_str(SECOND_RELEASE).unwrap();
         assert_eq!((read.apps(), read.can_need_action()), (None, false));
         let new = read.with_apps_known(true).with_can_need_action(true);
-        let read: SecondRelease = serde_json::from_str(&serde_json::to_string(&new).unwrap()).unwrap();
-        assert_eq!((read.at, read.tasks), (5, tasks));
+        assert_eq!(new.apps().unwrap()[0].name(), "photos");
+        let old: Value = serde_json::from_str(SECOND_RELEASE).unwrap();
+        let written = serde_json::to_value(&new).unwrap();
+        assert!(has_all(&written, &old), "{written:#}");
       }
 
       #[test]
