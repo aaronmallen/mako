@@ -13,6 +13,7 @@ use std::{
 use cargo_packager_updater::{
   Config, RemoteRelease, Update, UpdaterBuilder, WindowsConfig, WindowsUpdateInstallMode, semver, url,
 };
+use place::Silence;
 pub use restart::{follow, start};
 
 /// The manifest that the release workflow adds to each release.
@@ -48,8 +49,9 @@ impl Download {
   }
 
   /// Puts the program inside this archive in the place of the one at `path`, once it has shown that it starts on this
-  /// computer. If another update put the same version or a newer one there meanwhile, that one stays. It returns the
-  /// version that is there now, and the caller starts it.
+  /// computer. If another update put the same version or a newer one there meanwhile, that one stays. A program there
+  /// that is broken goes, and one that cannot say its version now stops the update. It returns the version that is
+  /// there now, and the caller starts it.
   pub fn replace(&self, path: &Path) -> Result<String, Error> {
     let name = format!("mako-agent{EXE_SUFFIX}");
     let folder = path.parent().unwrap_or(Path::new("."));
@@ -75,15 +77,15 @@ impl Download {
     // A system does not run a file that is still open for writing.
     let new = file.into_temp_path();
     let version = &self.update.version;
-    let printed = place::printed_version(&new).map_err(Error::DoesNotStart)?;
+    let printed = place::printed_version(&new).map_err(|silence| Error::DoesNotStart(silence.to_string()))?;
     if printed != *version {
       return Err(Error::DoesNotStart(format!("it says that it is {printed}")));
     }
     let _lock = place::lock(folder)?;
-    if let Ok(current) = place::printed_version(path)
-      && (current == *version || is_older(version, &current))
-    {
-      return Ok(current);
+    match place::printed_version(path) {
+      Ok(current) if current == *version || is_older(version, &current) => return Ok(current),
+      Ok(_) | Err(Silence::Broken(_)) => {}
+      Err(Silence::Unsure(reason)) => return Err(Error::Installed(reason)),
     }
     place::swap(new, path)?;
     Ok(version.clone())
@@ -98,8 +100,12 @@ pub enum Error {
   Busy,
   #[error("the new version does not start here ({0})")]
   DoesNotStart(String),
+  #[error("cannot tell which version is installed, so nothing changed; try again ({0})")]
+  Installed(String),
   #[error("{0}")]
   Io(#[from] std::io::Error),
+  #[error("cannot keep other updates out of the folder of this program, so nothing changed; try again ({0})")]
+  Lock(std::io::Error),
   #[error("the download holds no {0}")]
   Missing(String),
   #[error("{0}")]

@@ -17,7 +17,12 @@ crate holds that code once, for both. It installs a file only when its signature
   so the first version stays there and starts each later one.
 
 Before it swaps the agent, it starts the new file once and asks for its version. If that fails, the old one stays. A
-lock on the folder keeps two updates from running at once.
+lock on the folder keeps two updates from running at once. An update goes on without one only on a file system that has
+no locks.
+
+Under the lock it asks the installed agent too, and leaves the same version or a newer one there. It replaces an agent
+that is broken. If it cannot tell, such as when the agent does not answer in time, it changes nothing and gives an
+error, and the caller can try again.
 
 ## Who uses it
 

@@ -83,6 +83,9 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   beside its state when their names started the same, such as `.watcher.json.bak`.
 - On Windows, an agent that cannot take the right of others to write from its state folder leaves the rights of that
   folder as they were. It cut the folder off from the rights of the one above, and then refused it.
+- A slow update of an agent no longer replaces a newer version that another update has just installed. When the
+  installed agent does not answer in time, or nothing can keep other updates out of its folder, the update changes
+  nothing and says that you can try again.
 - Docs lists no containers of a Docker or Podman that runs on another computer. It showed them as those of the host
   when Podman, or Docker on Windows, was set to use another computer.
 - When you pick another docs folder, Mako asks before it uses a folder there with the name of a host and no ID of its

@@ -14,28 +14,65 @@ use crate::{Error, restart::ROLE};
 
 /// How long another update may hold the folder. It holds it only to run and move a file.
 const LOCK_PATIENCE: Duration = Duration::from_secs(60);
+/// What a system says of a file system that has no locks.
+const NO_LOCKS: &[i32] = if cfg!(windows) {
+  // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED and ERROR_CALL_NOT_IMPLEMENTED.
+  &[1, 50, 120]
+} else if cfg!(target_os = "macos") {
+  // ENOTSUP, ENOLCK, ENOSYS and EOPNOTSUPP.
+  &[45, 77, 78, 102]
+} else {
+  // ENOLCK, ENOSYS and EOPNOTSUPP.
+  &[37, 38, 95]
+};
+/// What a system says of a file that is no program for it.
+const NO_PROGRAM: &[i32] = if cfg!(windows) {
+  // ERROR_BAD_EXE_FORMAT and ERROR_EXE_MACHINE_TYPE_MISMATCH.
+  &[193, 216]
+} else {
+  // ENOEXEC, and EBADARCH of macOS.
+  &[8, 86]
+};
 /// How much of what a program printed goes into the reason why it does not start.
 const REASON_LENGTH: usize = 200;
 const START_PATIENCE: Duration = Duration::from_secs(10);
 const STEP: Duration = Duration::from_millis(20);
 
-/// Keeps other updates of the programs in this folder waiting until the caller drops the file, also after a crash.
+/// Why a program did not say its version.
+#[derive(Debug, thiserror::Error)]
+pub enum Silence {
+  /// The program is no good on this computer.
+  #[error("{0}")]
+  Broken(String),
+  /// It got no chance to answer, or not in time, so it can be a good one on a busy computer.
+  #[error("{0}")]
+  Unsure(String),
+}
+
+impl From<std::io::Error> for Silence {
+  fn from(error: std::io::Error) -> Self {
+    Self::Unsure(error.to_string())
+  }
+}
+
+/// Keeps other updates of the programs in this folder waiting until the caller drops the file, also after a crash. On
+/// a file system that has no locks it gives nothing, since an update without one is better than none.
 pub fn lock(folder: &Path) -> Result<Option<File>, Error> {
   let deadline = Instant::now() + LOCK_PATIENCE;
   while Instant::now() < deadline {
     match try_lock(folder) {
       Ok(Some(file)) => return Ok(Some(file)),
       Ok(None) => std::thread::sleep(STEP),
-      // Some network folders have no locks, and an update without one is better than none.
-      Err(_) => return Ok(None),
+      Err(error) if has_no_locks(&error) => return Ok(None),
+      Err(error) => return Err(Error::Lock(error)),
     }
   }
   Err(Error::Busy)
 }
 
 /// The version that a program prints, or why it does not start.
-pub fn printed_version(program: &Path) -> Result<String, String> {
-  let run = || -> std::io::Result<_> {
+pub fn printed_version(program: &Path) -> Result<String, Silence> {
+  let run = || -> Result<_, Silence> {
     // Files and not pipes, since a pipe stays open for as long as anything the program started.
     let (mut out, mut err) = (tempfile::tempfile()?, tempfile::tempfile()?);
     let mut command = Command::new(program);
@@ -53,6 +90,7 @@ pub fn printed_version(program: &Path) -> Result<String, String> {
         Err(error) if error.kind() == ErrorKind::ExecutableFileBusy && Instant::now() < deadline => {
           std::thread::sleep(STEP);
         }
+        Err(error) if is_no_program(&error) => return Err(Silence::Broken(error.to_string())),
         child => break child?,
       }
     };
@@ -69,16 +107,19 @@ pub fn printed_version(program: &Path) -> Result<String, String> {
     };
     Ok((status, text(&mut out)?, text(&mut err)?))
   };
-  let (status, out, err) = run().map_err(|error| error.to_string())?;
-  let status = status.ok_or_else(|| format!("it did not answer in {} seconds", START_PATIENCE.as_secs()))?;
+  let (status, out, err) = run()?;
+  let Some(status) = status else {
+    let reason = format!("it did not answer in {} seconds", START_PATIENCE.as_secs());
+    return Err(Silence::Unsure(reason));
+  };
   if !status.success() {
     let said = if err.is_empty() { out } else { err };
-    return Err(if said.is_empty() { status.to_string() } else { said });
+    return Err(Silence::Broken(if said.is_empty() { status.to_string() } else { said }));
   }
   let version = out.split_whitespace().last();
   version
     .map(ToOwned::to_owned)
-    .ok_or_else(|| "it printed no version".to_owned())
+    .ok_or_else(|| Silence::Broken("it printed no version".to_owned()))
 }
 
 /// Removes the versions that updates moved aside, and says whether all are gone. One that still runs stays. Only Windows
@@ -125,6 +166,15 @@ pub fn swap(new: TempPath, path: &Path) -> Result<(), Error> {
   // This works when the old version does not run now.
   let _ = std::fs::remove_file(old);
   Ok(())
+}
+
+fn has_no_locks(error: &std::io::Error) -> bool {
+  error.kind() == ErrorKind::Unsupported || error.raw_os_error().is_some_and(|code| NO_LOCKS.contains(&code))
+}
+
+/// Whether the program did not start since the file, or what it needs to run, is no good.
+fn is_no_program(error: &std::io::Error) -> bool {
+  error.kind() == ErrorKind::NotFound || error.raw_os_error().is_some_and(|code| NO_PROGRAM.contains(&code))
 }
 
 fn text(file: &mut File) -> std::io::Result<String> {
@@ -175,6 +225,55 @@ fn try_lock(folder: &Path) -> std::io::Result<Option<File>> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  mod has_no_locks {
+    use super::*;
+
+    #[test]
+    fn it_tells_a_file_system_without_locks_from_any_other_trouble() {
+      for code in NO_LOCKS {
+        assert!(has_no_locks(&std::io::Error::from_raw_os_error(*code)), "{code}");
+      }
+      for kind in [ErrorKind::NotFound, ErrorKind::Other, ErrorKind::PermissionDenied] {
+        assert!(!has_no_locks(&kind.into()), "{kind}");
+      }
+    }
+  }
+
+  mod lock {
+    use super::*;
+
+    #[test]
+    fn it_gives_any_trouble_but_a_file_system_without_locks() {
+      let folder = tempfile::tempdir().unwrap();
+      let missing = folder.path().join("missing");
+      assert!(matches!(lock(&missing), Err(Error::Lock(_))));
+    }
+  }
+
+  #[cfg(unix)]
+  mod printed_version {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn it_tells_a_broken_program_from_one_that_got_no_chance() {
+      let folder = tempfile::tempdir().unwrap();
+      let program = folder.path().join("mako-agent");
+      let ask = |contents: &str, mode| {
+        std::fs::write(&program, contents).unwrap();
+        std::fs::set_permissions(&program, PermissionsExt::from_mode(mode)).unwrap();
+        printed_version(&program)
+      };
+      for broken in ["#!/bin/sh\nexit 1", "#!/bin/sh\n", "#!/not/there\n", "\0"] {
+        let result = ask(broken, 0o755);
+        assert!(matches!(result, Err(Silence::Broken(_))), "{broken:?}: {result:?}");
+      }
+      let result = ask("#!/bin/sh\n", 0o644);
+      assert!(matches!(result, Err(Silence::Unsure(_))), "{result:?}");
+    }
+  }
 
   #[cfg(windows)]
   mod remove_old {

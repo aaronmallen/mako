@@ -212,6 +212,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn it_keeps_a_newer_version_that_does_not_answer_in_time() {
+      let place = Place::new();
+      place.releases.offer("99.9.9", &says("99.9.9"), Fault::None);
+      place.releases.hold();
+      // It answers its own update, and is slow once a file says so.
+      let newer = b"#!/bin/sh\n[ -e \"${0%/*}/busy\" ] && exec sleep 300\necho mako-agent 99.9.10\n";
+      let install_newer = async {
+        until(|| place.releases.downloads() == 1).await;
+        place.releases.offer("99.9.10", newer, Fault::None);
+        let installed = place.install().await;
+        std::fs::write(place.folder.path().join("busy"), "").unwrap();
+        place.releases.let_go();
+        installed
+      };
+      let (older, newer_one) = tokio::join!(place.install(), install_newer);
+      newer_one.unwrap();
+      let error = older.unwrap_err().to_string();
+      assert!(error.contains("cannot tell which version is installed"), "{error}");
+      assert_eq!(std::fs::read(place.program()).unwrap(), newer);
+      // The next try finds out.
+      std::fs::remove_file(place.folder.path().join("busy")).unwrap();
+      place.releases.offer("99.9.9", &says("99.9.9"), Fault::None);
+      let installed = place.install().await.unwrap();
+      assert_eq!(installed, Some(("99.9.10".into(), place.program())));
+    }
+
+    #[tokio::test]
     async fn it_keeps_the_newer_of_two_versions_that_arrive_at_once() {
       let place = Place::new();
       place.releases.offer("99.9.9", &says("99.9.9"), Fault::None);
@@ -266,6 +293,17 @@ mod tests {
       let installed = place.install().await.unwrap();
       assert_eq!(installed, Some(("99.9.9".into(), place.program())));
       assert_eq!(std::fs::read(place.program()).unwrap(), says("99.9.9"));
+    }
+
+    #[tokio::test]
+    async fn it_repairs_a_version_that_is_broken() {
+      let place = Place::new();
+      place.releases.offer("99.9.9", &says("99.9.9"), Fault::None);
+      for broken in ["#!/bin/sh\nexit 1\n", "#!/bin/sh\necho what\n"] {
+        std::fs::write(place.program(), broken).unwrap();
+        place.install().await.unwrap();
+        assert_eq!(std::fs::read(place.program()).unwrap(), says("99.9.9"), "{broken}");
+      }
     }
 
     #[tokio::test]
