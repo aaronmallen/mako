@@ -191,11 +191,6 @@ impl Place {
     self.leaving.is_some()
   }
 
-  /// When the time is up at an address that the user took away, by the steady clock.
-  pub(super) fn last_try(&self) -> Option<Duration> {
-    self.leaving.map(|leaving| leaving.until.until())
-  }
-
   /// Follows an address no more that the user took away, but for the ends of what it has or may have.
   pub(super) fn leave(&mut self, now: Now) {
     for known in self.alerts.values_mut() {
@@ -209,24 +204,6 @@ impl Place {
       until: Timer::new(now, LEAVING),
     });
     self.settle(now);
-  }
-
-  /// When something may go out, by the steady clock. It is nothing when nothing can.
-  pub(super) fn next_try(&self) -> Option<Duration> {
-    if self.is_busy() {
-      return None;
-    }
-    if matches!(
-      self.test,
-      Some(Test {
-        stage: Stage::Waits,
-        ..
-      })
-    ) {
-      return Some(Duration::ZERO);
-    }
-    let is_waiting = !self.is_gone && !self.line.is_empty();
-    is_waiting.then(|| self.hold.map_or(Duration::ZERO, |(_, timer)| timer.until()))
   }
 
   /// What is left to do at an address that the user took away, or what stays open there once that is over.
@@ -751,4 +728,30 @@ fn push(line: &mut BTreeMap<i64, Step>, alert: AlertId, what: What) -> i64 {
   };
   line.insert(at, step);
   at
+}
+
+#[cfg(test)]
+impl Place {
+  /// When the time is up at an address that the user took away, by the steady clock.
+  pub(super) fn last_try(&self) -> Option<Duration> {
+    self.leaving.map(|leaving| leaving.until.until())
+  }
+
+  /// When something may go out, by the steady clock. It is nothing when nothing can.
+  pub(super) fn next_try(&self) -> Option<Duration> {
+    if self.is_busy() {
+      return None;
+    }
+    if matches!(
+      self.test,
+      Some(Test {
+        stage: Stage::Waits,
+        ..
+      })
+    ) {
+      return Some(Duration::ZERO);
+    }
+    let is_waiting = !self.is_gone && !self.line.is_empty();
+    is_waiting.then(|| self.hold.map_or(Duration::ZERO, |(_, timer)| timer.until()))
+  }
 }

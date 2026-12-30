@@ -1,10 +1,11 @@
 mod place;
 mod timer;
 
+#[cfg(test)]
+use std::time::Duration;
 use std::{
   collections::{HashMap, HashSet},
   sync::Arc,
-  time::Duration,
 };
 
 use mako_model::{
@@ -63,16 +64,6 @@ impl Deliveries {
       self.told.push((found.service().kind(), timer));
     }
     self.sweep(now);
-  }
-
-  /// When `take` may have something to give, by the steady clock, if nothing else happens before.
-  pub fn next_try(&self) -> Option<Duration> {
-    let tries = self.places.iter().filter_map(|place| {
-      let told = self.told(place.service()).map_or(Duration::ZERO, Timer::until);
-      let next = place.next_try()?.max(told);
-      Some(place.last_try().map_or(next, |last| last.min(next)))
-    });
-    tries.min()
   }
 
   /// The addresses that the user took away: those where the watcher still ends alerts, and those where some may be open.
@@ -247,6 +238,19 @@ fn is_same_place(one: &Service, other: &Service) -> bool {
     service => service,
   };
   address(one) == address(other)
+}
+
+#[cfg(test)]
+impl Deliveries {
+  /// When `take` may have something to give, by the steady clock, if nothing else happens before.
+  fn next_try(&self) -> Option<Duration> {
+    let tries = self.places.iter().filter_map(|place| {
+      let told = self.told(place.service()).map_or(Duration::ZERO, Timer::until);
+      let next = place.next_try()?.max(told);
+      Some(place.last_try().map_or(next, |last| last.min(next)))
+    });
+    tries.min()
+  }
 }
 
 #[cfg(test)]
