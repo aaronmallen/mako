@@ -33,8 +33,11 @@ Mako stops and sends no key.
 
 Mako takes any certificate from an agent, since stats are worth nothing to a thief. When an agent approved this Mako,
 `Source::with_approval` has the certificate of that one. Mako compares it on each connection, also when this computer
-trusts the other one. Only a match gets the key's proof, the secret of 26.12.1 and what needs approval. With another
-certificate the stats still flow, and `Event::Approval` says so.
+trusts the other one. Only a match gets the key's proof and what needs approval. With another certificate the stats
+still flow, and `Event::Approval` says so.
+
+A token of 26.12.1 names the certificate of its agent, and only that certificate gets the secret of the token. Any other
+agent gets an empty one, which each agent since 26.12.2 takes.
 
 `ApprovalRequest` asks one agent for approval over a connection of its own, and gives the code for a person to compare.
 It works the code out from the certificate that this connection showed. An agent can say that somebody confirmed it, and

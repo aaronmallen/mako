@@ -404,7 +404,7 @@ mod tests {
         *asked.lock().unwrap() += 1;
         ask()
       });
-      let token = mako_model::Token::new([7; 32], b"a certificate").to_string();
+      let token = mako_model::Token::new([7; 32], &self.agent.certificate()).to_string();
       let (sender, events) = mpsc::unbounded_channel();
       self.events = events;
       let target = Target::new("box", &self.agent.address, SourceType::Agent);

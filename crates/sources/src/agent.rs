@@ -46,13 +46,15 @@ pub async fn run(
   if let Some(known) = known.filter(|_| session.is_other_agent()) {
     reporter.send(Event::Approval(Approval::CertificateChanged {
       known: known.certificate.to_string(),
-      presented: certificate.unwrap_or_default(),
+      presented: certificate.clone().unwrap_or_default(),
     }));
   }
-  // Only an agent at 26.12.1 asks for the secret, and only a host added by Mako 26.12.1 has one.
+  // Only an agent at 26.12.1 asks for the secret, and only a host added by Mako 26.12.1 has one. The token names the
+  // certificate of its agent, and no other agent gets the secret.
   let secret = token
     .filter(|_| !session.is_other_agent())
     .and_then(|token| token.parse::<Token>().ok())
+    .filter(|token| Some(token.certificate()) == certificate.as_ref())
     .map_or_else(String::new, |token| token.secret().clone());
   send(
     &mut socket,
@@ -844,13 +846,18 @@ mod tests {
     }
 
     /// Connects once to an agent that acts as 26.12.1 did, and says why that ended.
-    async fn connect_once(secret: &str, token: Option<String>, interval: Option<Duration>) -> (Error, Option<Event>) {
+    async fn connect_once(
+      certificate: Certificate,
+      secret: &str,
+      token: Option<String>,
+      interval: Option<Duration>,
+    ) -> (Error, Option<Event>) {
       let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
       let host = Target::new("box", &listener.local_addr().unwrap().to_string(), SourceType::Agent);
       let expected = format!(r#"{{"type":"hello","secret":"{secret}"}}"#);
       tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        let stream = acceptor(&Certificate::self_signed()).accept(stream).await.unwrap();
+        let stream = acceptor(&certificate).accept(stream).await.unwrap();
         let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
         let hello = socket.next().await.unwrap().unwrap();
         let answer = if hello.to_text().unwrap() == expected {
@@ -978,7 +985,7 @@ mod tests {
     #[tokio::test]
     async fn it_says_to_update_a_first_release_that_refuses() {
       for (token, interval) in [(None, None), (Some("1-truenas-key".into()), None), (None, SLOW)] {
-        let (error, event) = connect_once("secret", token, interval).await;
+        let (error, event) = connect_once(Certificate::self_signed(), "secret", token, interval).await;
         assert!(event.is_none());
         assert!(!error.stop().is_some());
         assert!(error.to_string().contains("mako-agent update"), "{error}");
@@ -987,8 +994,16 @@ mod tests {
 
     #[tokio::test]
     async fn it_sends_a_first_release_the_token_it_knows() {
+      let certificate = Certificate::self_signed();
+      let token = Token::new([7; 32], &certificate.der);
+      let (_, event) = connect_once(certificate, token.secret(), Some(token.to_string()), None).await;
+      assert!(matches!(event, Some(Event::Connected(_))), "{event:?}");
+    }
+
+    #[tokio::test]
+    async fn it_sends_an_empty_secret_to_an_agent_that_the_token_does_not_name() {
       let token = Token::new([7; 32], b"another certificate");
-      let (_, event) = connect_once(token.secret(), Some(token.to_string()), None).await;
+      let (_, event) = connect_once(Certificate::self_signed(), "", Some(token.to_string()), None).await;
       assert!(matches!(event, Some(Event::Connected(_))), "{event:?}");
     }
   }
