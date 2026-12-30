@@ -419,6 +419,10 @@ impl Mako {
       .items_center()
       .child(
         button("alert-form-save", save, palette)
+          .max_w_full()
+          .whitespace_normal()
+          .h_auto()
+          .min_h(px(44.0 * self.text_scale.max(1.0)))
           .border_color(edge)
           .when(!can_save, |button| {
             button.border_color(palette.line).text_color(palette.muted)
@@ -430,6 +434,10 @@ impl Mako {
       )
       .child(
         button("alert-form-cancel", cancel, palette)
+          .max_w_full()
+          .whitespace_normal()
+          .h_auto()
+          .min_h(px(44.0 * self.text_scale.max(1.0)))
           .when(form.stage == Stage::Saving, |button| button.text_color(palette.muted))
           .on_click(cx.listener(|this, _, window, cx| {
             let is_saving = this
@@ -450,8 +458,10 @@ impl Mako {
           div()
             .id("alert-form-status")
             .aria_label(status)
-            .flex_1()
-            .min_w(px(200.0))
+            .flex_auto()
+            .w(palette.text_width(200.0))
+            .min_w(px(0.0))
+            .max_w_full()
             .role(Role::Status)
             .text_color(status_color)
             .child(status)
@@ -645,6 +655,10 @@ impl Mako {
     let buttons = words.buttons.iter().enumerate().map(|(index, (label, press))| {
       let press = *press;
       button(SharedString::from(format!("notice-{label}")), *label, palette)
+        .max_w_full()
+        .whitespace_normal()
+        .h_auto()
+        .min_h(px(44.0 * self.text_scale.max(1.0)))
         .when(index == 0, |button| button.border_color(palette.accent))
         .on_click(cx.listener(move |this, _, window, cx| this.press_notice(press, window, cx)))
         .child(*label)
@@ -659,10 +673,12 @@ impl Mako {
           .border_2()
           .border_color(palette.grid)
           .flex()
-          .flex_1()
+          .flex_auto()
           .flex_col()
           .gap(px(4.0))
-          .min_w(px(220.0))
+          .w(palette.text_width(220.0))
+          .min_w(px(0.0))
+          .max_w_full()
           .px(px(12.0))
           .py(px(8.0))
           .child(
@@ -1070,7 +1086,8 @@ pub(super) fn text_box(
         .appearance(false)
         .aria_label(label)
         .disabled(is_locked)
-        .h(px(40.0))
+        .h(crate::widget::scaled(40.0))
+        .min_h(px(40.0))
         .text_size(palette.text_size(19.0)),
     )
     .test_support()

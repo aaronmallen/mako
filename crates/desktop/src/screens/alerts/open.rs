@@ -35,8 +35,6 @@ const LONG_TEXT: usize = 110;
 const MARKED: i64 = 60_000;
 /// How many alerts show at first, and how many more each press shows.
 const PAGE: usize = 20;
-/// How many letters of the name of a host its link has.
-const SHORT_NAME: usize = 24;
 
 impl Mako {
   /// Goes from a rule to the newest of its open alerts.
@@ -124,6 +122,7 @@ impl Mako {
       .collect();
     let count = div()
       .id("open-alerts-count")
+      .max_w_full()
       .aria_label(format!("Open now: {summary}"))
       .role(Role::Status)
       .text_color(palette.muted)
@@ -147,7 +146,8 @@ impl Mako {
           .child(
             Input::new(&open.filter)
               .appearance(false)
-              .h(px(40.0))
+              .h(crate::widget::scaled(40.0))
+              .min_h(px(40.0))
               .text_size(palette.text_size(20.0)),
           )
           .test_support(),
@@ -182,6 +182,10 @@ impl Mako {
       let label = format!("Show {} more of {}", PAGE.min(hits.len() - page.len()), hits.len());
       div().flex().px(px(20.0)).py(px(12.0)).child(
         button("more-open-alerts", label.clone(), palette)
+          .max_w_full()
+          .whitespace_normal()
+          .h_auto()
+          .min_h(px(44.0 * self.text_scale.max(1.0)))
           .on_click(cx.listener(|this, _, _, cx| {
             this.alerts.open.shown += PAGE;
             cx.notify();
@@ -247,6 +251,7 @@ impl Mako {
     let is_long = words.chars().count() > LONG_TEXT || alert.host_name.chars().count() > LONG_NAME;
     let is_whole = !is_long || open.expanded.contains(&id);
     let ring = palette.accent_ink;
+    let full = text.clone();
     let text = div()
       .id(name("alert-text"))
       .text_color(if ended.is_some() { palette.muted } else { palette.strong })
@@ -261,7 +266,8 @@ impl Mako {
             "Show all of it"
           })
           .cursor_pointer()
-          .focus_visible(move |style| style.text_color(ring))
+          .focus_visible(move |style| style.text_color(ring).whitespace_normal())
+          .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx))
           .on_click(cx.listener(move |this, _, _, cx| {
             let expanded = &mut this.alerts.open.expanded;
             if !expanded.remove(&id) {
@@ -277,23 +283,31 @@ impl Mako {
     let host = match settings.hosts().iter().find(|host| host.id() == alert.host) {
       Some(host) => {
         let host = host.name().clone();
-        let label = format!("Page of {}", shorten(&host));
+        let label = format!("Page of {host}");
         text_link(name("alert-host"), label, palette)
+          .max_w_full()
           .on_click(cx.listener(move |this, _, window, cx| this.go(Screen::Host(host.clone()), window, cx)))
           .test_support()
           .into_any_element()
       }
-      None => div().child("No longer a host of this Mako").into_any_element(),
+      None => div()
+        .max_w_full()
+        .child("No longer a host of this Mako")
+        .into_any_element(),
     };
     let has_rule = watching.setup.rules.iter().any(|rule| rule.id() == alert.rule);
     let rule = if has_rule {
       let rule = alert.rule;
       text_link(name("alert-rule"), format!("Rule: {}", alert.rule_name), palette)
+        .max_w_full()
         .on_click(cx.listener(move |this, _, window, cx| this.go_to_rule(rule, window, cx)))
         .test_support()
         .into_any_element()
     } else {
-      div().child(format!("Rule: {}", alert.rule_name)).into_any_element()
+      div()
+        .max_w_full()
+        .child(format!("Rule: {}", alert.rule_name))
+        .into_any_element()
     };
     let tag_colors = if ended.is_some() {
       (palette.muted, palette.muted)
@@ -329,7 +343,7 @@ impl Mako {
           .justify_center()
           .line_height(relative(1.0))
           .mt(px(2.0))
-          .size(px(22.0))
+          .size(crate::widget::scaled(22.0))
           .text_color(color)
           .text_size(palette.text_size(18.0))
           .child(if is_down { "×" } else { "!" }),
@@ -350,7 +364,7 @@ impl Mako {
               .gap_y(px(2.0))
               .text_color(palette.muted)
               .text_size(palette.text_size(18.0))
-              .child(since)
+              .child(div().max_w_full().child(since))
               .child(host)
               .child(rule)
               .children(tag.map(|tag| {
@@ -456,12 +470,4 @@ impl OpenAlerts {
     list.sort_by_key(|(alert, _)| Reverse(alert.started));
     list
   }
-}
-
-fn shorten(name: &str) -> String {
-  if name.chars().count() <= SHORT_NAME {
-    return name.to_owned();
-  }
-  let start: String = name.chars().take(SHORT_NAME - 1).collect();
-  start + "…"
 }

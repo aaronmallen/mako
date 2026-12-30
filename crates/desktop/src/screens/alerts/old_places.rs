@@ -118,10 +118,12 @@ impl Mako {
       .child(
         div()
           .flex()
-          .flex_1()
+          .flex_auto()
           .flex_col()
           .gap(px(4.0))
-          .min_w(px(240.0))
+          .w(palette.text_width(240.0))
+          .min_w(px(0.0))
+          .max_w_full()
           .child(said(
             SharedString::from(format!("old-place-{number}")),
             text,

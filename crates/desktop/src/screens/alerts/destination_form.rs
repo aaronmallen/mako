@@ -93,7 +93,8 @@ impl DestinationFields {
         .gap(px(12.0))
         .child(
           labelled("Name, not a secret", palette)
-            .w(px(260.0))
+            .w(palette.text_width(260.0))
+            .max_w_full()
             .child(text_box(
               "destination-form-header-name",
               &draft.header_name,
@@ -110,19 +111,24 @@ impl DestinationFields {
             ),
         )
         .child(
-          labelled("Value, a secret", palette).flex_1().min_w(px(260.0)).child(
-            div()
-              .id("destination-form-header-value")
-              .child(secret_input(
-                &draft.header_value,
-                "Value of the secret header".into(),
-                SharedString::default(),
-                palette,
-                window,
-                cx,
-              ))
-              .test_support(),
-          ),
+          labelled("Value, a secret", palette)
+            .flex_auto()
+            .w(palette.text_width(260.0))
+            .min_w(px(0.0))
+            .max_w_full()
+            .child(
+              div()
+                .id("destination-form-header-value")
+                .child(secret_input(
+                  &draft.header_value,
+                  "Value of the secret header".into(),
+                  SharedString::default(),
+                  palette,
+                  window,
+                  cx,
+                ))
+                .test_support(),
+            ),
         )
     });
     // The value can be wrong also while the saved header stays, when the address changes.
@@ -381,7 +387,7 @@ impl Fields for DestinationFields {
               draft.is_locked,
               palette,
             )
-            .max_w(px(560.0)),
+            .max_w(palette.text_width(560.0)),
           )
           .children(
             errors
@@ -406,7 +412,7 @@ impl Fields for DestinationFields {
           .child(
             div()
               .id("destination-form-secret")
-              .max_w(px(720.0))
+              .max_w(palette.text_width(720.0))
               .child(secret_input(
                 &draft.secret,
                 label.into(),

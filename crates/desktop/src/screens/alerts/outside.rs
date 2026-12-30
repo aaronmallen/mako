@@ -180,8 +180,10 @@ impl Mako {
       .children(self.saved_badge(Part::Outside))
       .child(
         div()
-          .flex_1()
-          .min_w(px(200.0))
+          .flex_auto()
+          .w(palette.text_width(200.0))
+          .min_w(px(0.0))
+          .max_w_full()
           .child(said("outside-summary", summary, color, Role::Status)),
       );
     let form = self.render_form(Part::Outside, window, cx);
@@ -256,6 +258,10 @@ impl Mako {
     let is_set = watching.setup.outside.is_some();
     let label = if is_set { "Replace" } else { "Add an address" };
     let main = button("outside-main", label, palette)
+      .max_w_full()
+      .whitespace_normal()
+      .h_auto()
+      .min_h(px(44.0 * self.text_scale.max(1.0)))
       .when(!is_set, |button| button.border_color(palette.accent))
       .when(!can_change, |button| {
         button.border_color(palette.line).text_color(palette.muted)

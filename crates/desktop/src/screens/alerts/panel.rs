@@ -38,7 +38,7 @@ impl Mako {
         .role(Role::Status)
         .text_color(color)
         .text_size(palette.text_size(18.0))
-        .whitespace_nowrap()
+        .max_w_full()
         .child(text)
     };
     // It is read out as a whole, so that a change is heard once.
@@ -76,8 +76,21 @@ impl Mako {
             .flex_wrap()
             .gap_x(px(12.0))
             .py(px(6.0))
-            .child(div().text_color(palette.muted).w(px(150.0)).child(name))
-            .child(div().flex_1().min_w(px(200.0)).child(value))
+            .child(
+              div()
+                .text_color(palette.muted)
+                .min_w(palette.text_width(150.0))
+                .max_w_full()
+                .child(name),
+            )
+            .child(
+              div()
+                .flex_auto()
+                .w(palette.text_width(200.0))
+                .min_w(px(0.0))
+                .max_w_full()
+                .child(value),
+            )
             .test_support()
         }))
     });

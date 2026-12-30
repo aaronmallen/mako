@@ -336,6 +336,16 @@ fn saved(version: u64) -> Answer {
   saved_as(id(10), Some(version))
 }
 
+fn show_form(stage: &mut Stage, shot: &str) {
+  let top = stage.area("alert-form").top();
+  stage.read(|mako| {
+    let offset = mako.scroll.offset().y + mako.scroll.bounds().top() - top;
+    mako.scroll.set_offset(gpui_kit::point(px(0.0), offset))
+  });
+  stage.draw();
+  stage.capture(shot);
+}
+
 /// The destination of the setup under another name, as another Mako saved it.
 fn theirs(version: u64) -> ShownItem {
   let ShownItem::Destination(item) = watching().setup.item(id(10)).unwrap() else {
@@ -488,6 +498,92 @@ fn it_finds_out_what_became_of_a_change_whose_answer_got_lost() {
     lab.stage.click("notice-Ask now");
     lab.box_says(words);
     assert_eq!(asked(&lab.watcher, MARK), 1);
+  }
+}
+
+#[test]
+fn it_fits_rule_and_destination_fields_at_both_text_sizes() {
+  for (add, fields) in [
+    (
+      "rules-add",
+      ["rule-name", "rule-limit", "rule-minutes", "rule-add-destination"],
+    ),
+    (
+      "destinations-add",
+      [
+        "destination-form-name",
+        "destination-form-secret",
+        "destination-form-kind-PagerDuty",
+        "destination-form-kind-Webhook",
+      ],
+    ),
+  ] {
+    let mut lab = Lab::new(1360.0);
+    let stage = &mut lab.stage;
+    stage.click(add);
+    if add == "destinations-add" {
+      stage.click("alert-form-save");
+    }
+    for width in [560.0, 1360.0] {
+      stage.resize(width, 3000.0);
+      for (font, plain) in [(crate::widget::PIXEL_FONT, false), (crate::widget::TEXT_FONT, true)] {
+        for scale in [0.85, 1.5] {
+          stage.fit_text(font, plain, scale);
+          let form = stage.area("alert-form");
+          for id in fields {
+            let bounds = stage.area(id);
+            assert!(
+              bounds.left() >= form.left() && bounds.right() <= form.right(),
+              "{id}: {bounds:?} in {form:?}"
+            );
+          }
+          show_form(stage, &format!("{add}-{width}-{plain}-{scale}"));
+        }
+      }
+    }
+  }
+}
+
+#[test]
+fn it_fits_the_lists_and_keeps_the_draft_at_both_text_sizes() {
+  let mut lab = Lab::new(1360.0);
+  let sample = lab.open(Some((id(10), 1)));
+  lab.type_name(&sample, "Flat");
+  lab.say(refused(EditRefusal::Moved(Some(theirs(7)))));
+  lab.stage.click("alert-form-save");
+  lab.box_says("Another Mako changed");
+  let stage = &mut lab.stage;
+  for width in [560.0, 1360.0] {
+    stage.resize(width, 2600.0);
+    for (font, plain) in [(crate::widget::PIXEL_FONT, false), (crate::widget::TEXT_FONT, true)] {
+      stage.fit_text(font, plain, 1.0);
+      let normal = f32::from(stage.area("alerts-title").size.height);
+      for scale in [0.85, 1.5] {
+        stage.fit_text(font, plain, scale);
+        for id in [
+          "watcher-state",
+          "watcher-fact-Hosts",
+          "open-alerts-count",
+          "hosts-summary",
+          "rules-add",
+          "alert-form",
+          "alert-form-notice",
+          "notice-Keep mine",
+          "notice-Take the other",
+          "alert-form-save",
+        ] {
+          let bounds = stage.area(id);
+          assert!(
+            bounds.left() >= px(24.0) && bounds.right() <= px(width - 24.0),
+            "{id}: {bounds:?}"
+          );
+        }
+        let height = f32::from(stage.area("alerts-title").size.height);
+        assert!((height - normal * scale).abs() <= 1.0, "{height} {normal}");
+        assert_eq!(stage.cx.update(|cx| sample.name.read(cx).value().to_string()), "Flat");
+        show_form(stage, &format!("alerts-{width}-{plain}-{scale}"));
+      }
+    }
   }
 }
 

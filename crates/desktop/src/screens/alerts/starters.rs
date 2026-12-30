@@ -108,6 +108,10 @@ impl Mako {
         .a11y_disabled(!can_add)
     });
     let own = button("starters-own", "Write a rule of your own", palette)
+      .max_w_full()
+      .whitespace_normal()
+      .h_auto()
+      .min_h(px(44.0 * self.text_scale.max(1.0)))
       .when(!can_add, |button| button.text_color(palette.muted))
       .when(can_add, |button| {
         button.on_click(cx.listener(|this, _, window, cx| this.add_rule(window, cx)))
@@ -277,10 +281,12 @@ impl Mako {
       .child(
         div()
           .flex()
-          .flex_1()
+          .flex_auto()
           .flex_col()
           .gap(px(2.0))
-          .min_w(px(200.0))
+          .w(palette.text_width(200.0))
+          .min_w(px(0.0))
+          .max_w_full()
           .child(said(
             SharedString::from(format!("starter-name-{key}")),
             name.clone(),

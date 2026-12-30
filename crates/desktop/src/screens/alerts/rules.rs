@@ -78,12 +78,15 @@ impl Mako {
           .test_support()
           .track_focus(part.rows.title()),
       )
-      .child(div().flex_1().line_height(relative(1.4)).min_w(px(200.0)).child(said(
-        "rules-summary",
-        summary,
-        color,
-        Role::Status,
-      )))
+      .child(
+        div()
+          .flex_auto()
+          .line_height(relative(1.4))
+          .w(palette.text_width(200.0))
+          .min_w(px(0.0))
+          .max_w_full()
+          .child(said("rules-summary", summary, color, Role::Status)),
+      )
       .children(self.saved_badge(Part::Rules))
       .when(!shown.is_old, |header| {
         header.child(
@@ -148,6 +151,10 @@ impl Mako {
       let label = format!("Show all {} rules", rules.len());
       div().px(px(20.0)).py(px(12.0)).flex().child(
         button("rules-more", label.clone(), palette)
+          .max_w_full()
+          .whitespace_normal()
+          .h_auto()
+          .min_h(px(44.0 * self.text_scale.max(1.0)))
           .on_click(cx.listener(|this, _, window, cx| {
             this.alerts.rules.is_unfolded = true;
             // The button goes, so the focus goes on to the first of the new rows.
@@ -215,7 +222,13 @@ impl Mako {
       .flex()
       .gap(px(8.0))
       .min_w(px(0.0))
-      .child(div().flex_none().text_color(palette.muted).w(px(28.0)).child(lead))
+      .child(
+        div()
+          .flex_none()
+          .text_color(palette.muted)
+          .w(palette.text_width(28.0))
+          .child(lead),
+      )
       .child(
         div()
           .flex()

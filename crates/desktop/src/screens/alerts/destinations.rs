@@ -143,12 +143,15 @@ impl Mako {
           .track_focus(part.rows.title()),
       )
       // Each row says by itself when it starts to fail, so this is not read out too.
-      .child(div().flex_1().line_height(relative(1.4)).min_w(px(200.0)).child(said(
-        "destinations-summary",
-        summary,
-        color,
-        Role::Label,
-      )))
+      .child(
+        div()
+          .flex_auto()
+          .line_height(relative(1.4))
+          .w(palette.text_width(200.0))
+          .min_w(px(0.0))
+          .max_w_full()
+          .child(said("destinations-summary", summary, color, Role::Label)),
+      )
       .children(self.saved_badge(Part::Destinations))
       .when(!shown.is_old, |header| {
         let can_add = can_change && items.len() < ListKind::Destinations.most() && self.alerts.form.is_none();
@@ -159,6 +162,10 @@ impl Mako {
         };
         header.child(
           button("destinations-add", label, palette)
+            .max_w_full()
+            .whitespace_normal()
+            .h_auto()
+            .min_h(px(44.0 * self.text_scale.max(1.0)))
             .when(!can_add, |button| button.text_color(palette.muted))
             .when(can_add, |button| {
               button.on_click(cx.listener(|this, _, window, cx| {
@@ -403,11 +410,13 @@ impl Mako {
         .border_2()
         .border_color(palette.line)
         .flex()
-        .flex_1()
+        .flex_auto()
         .flex_col()
         .focus_visible(|style| style.border_color(palette.strong))
         .gap(px(6.0))
-        .min_w(px(220.0))
+        .w(palette.text_width(220.0))
+        .min_w(px(0.0))
+        .max_w_full()
         .px(px(14.0))
         .py(px(12.0))
         .role(Role::Button)
@@ -498,10 +507,12 @@ impl Mako {
       .child(
         div()
           .flex()
-          .flex_1()
+          .flex_auto()
           .flex_col()
           .gap(px(4.0))
-          .min_w(px(240.0))
+          .w(palette.text_width(240.0))
+          .min_w(px(0.0))
+          .max_w_full()
           .child(said(
             SharedString::from(format!("destination-lost-{number}")),
             text,
@@ -769,7 +780,7 @@ fn mark_of(kind: &str, palette: &Palette) -> impl IntoElement + use<> {
     .items_center()
     .justify_center()
     .line_height(relative(1.0))
-    .size(px(22.0))
+    .size(crate::widget::scaled(22.0))
     .text_color(palette.strong)
     .text_size(palette.text_size(18.0))
     .when(kind == "PagerDuty", Styled::rounded_full)

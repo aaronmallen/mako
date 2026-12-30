@@ -849,7 +849,9 @@ impl RuleFields {
     )
   }
 
-  fn destinations(&self, draft: &Draft, add: &FocusHandle, palette: &Palette, cx: &Context<Mako>) -> Div {
+  fn destinations(&self, draft: &Draft, mako: &Mako, cx: &Context<Mako>) -> Div {
+    let palette = &mako.palette;
+    let add = &mako.alerts.rules.add_destination;
     let (choices, owner) = (
       draft.destination_choices(),
       (&self.0, (|draft| &mut draft.destinations) as Of),
@@ -859,6 +861,10 @@ impl RuleFields {
       .render("destination", &choices, owner, draft.is_locked, palette, cx);
     let can_add = !draft.is_locked && draft.watching.setup.destinations.len() < ListKind::Destinations.most();
     let add = button("rule-add-destination", "Add a destination for this rule", palette)
+      .max_w_full()
+      .whitespace_normal()
+      .h_auto()
+      .min_h(px(44.0 * mako.text_scale.max(1.0)))
       .when(!can_add, |button| button.text_color(palette.muted))
       .when(can_add, |button| {
         button.on_click(cx.listener(|this, _, window, cx| this.add_destination_for_rule(window, cx)))
@@ -1111,7 +1117,7 @@ impl Fields for RuleFields {
               draft.is_locked,
               palette,
             )
-            .max_w(px(560.0)),
+            .max_w(palette.text_width(560.0)),
           )
           .children(name.map(|error| said("rule-name-error", error.clone(), palette.warn, Role::Alert)))
           .when(is_filled && draft.id.is_none(), |field| {
@@ -1119,7 +1125,7 @@ impl Fields for RuleFields {
           }),
       )
       .child(self.hosts(draft, palette, cx))
-      .child(self.destinations(draft, &mako.alerts.rules.add_destination, palette, cx))
+      .child(self.destinations(draft, mako, cx))
       .children(
         draft
           .ends(cx)
@@ -1234,7 +1240,8 @@ fn number_field(
         .flex()
         .gap(px(10.0))
         .items_center()
-        .child(text_box(id, field, label, error.is_some(), draft.is_locked, palette).w(px(120.0)))
+        .flex_wrap()
+        .child(text_box(id, field, label, error.is_some(), draft.is_locked, palette).w(palette.text_width(120.0)))
         .child(div().text_color(palette.muted).child(after)),
     )
     .children(error.map(|error| {

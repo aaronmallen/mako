@@ -103,12 +103,13 @@ impl Ticks {
         .bg(palette.ground)
         .border_2()
         .border_color(palette.line)
-        .max_w(px(560.0))
+        .max_w(palette.text_width(560.0))
         .child(
           Input::new(&self.filter)
             .appearance(false)
             .aria_label(format!("Narrow the {what}s by name"))
-            .h(px(40.0))
+            .h(crate::widget::scaled(40.0))
+            .min_h(px(40.0))
             .text_size(palette.text_size(19.0)),
         )
         .test_support()
@@ -131,7 +132,7 @@ impl Ticks {
         .flex_none()
         .items_center()
         .justify_center()
-        .size(px(24.0))
+        .size(crate::widget::scaled(24.0))
         .text_color(palette.strong)
         .when(is_chosen, |mark| mark.child("×"));
       div()

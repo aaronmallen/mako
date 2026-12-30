@@ -65,15 +65,21 @@ impl Mako {
           .test_support(),
       )
       .child(
-        div().flex_1().line_height(relative(1.4)).min_w(px(200.0)).child(
-          div()
-            .id("hosts-summary")
-            .aria_label(summary.clone())
-            .role(Role::Status)
-            .text_color(color)
-            .child(summary)
-            .test_support(),
-        ),
+        div()
+          .flex_auto()
+          .line_height(relative(1.4))
+          .w(palette.text_width(200.0))
+          .min_w(px(0.0))
+          .max_w_full()
+          .child(
+            div()
+              .id("hosts-summary")
+              .aria_label(summary.clone())
+              .role(Role::Status)
+              .text_color(color)
+              .child(summary)
+              .test_support(),
+          ),
       );
     let lead = "The watcher reads the hosts of Servers that a rule covers. Add, edit and remove hosts on Servers, and \
                 the watcher follows.";
@@ -161,6 +167,7 @@ impl Mako {
     let command = state.command.clone().map(|command| {
       div()
         .id(SharedString::from(format!("host-command-{number}")))
+        .max_w_full()
         .aria_label(command.clone())
         .bg(palette.ground)
         .border_1()
