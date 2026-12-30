@@ -16,7 +16,7 @@ use std::{
 use hosts::Keys;
 use mako_config::{File, Keyring, SystemKeyring};
 use mako_files::rights;
-use mako_model::{RuleHosts, WatcherReport};
+use mako_model::{Item, RuleHosts, WatchedHost, WatcherReport};
 use mako_store::Store;
 use mako_updater::Updater;
 use mako_watcher::{Handle, Running, StateFile, call::Caller};
@@ -124,12 +124,8 @@ async fn follow(file: File, keyring: Arc<dyn Keyring>, store: Arc<Store>, handle
       let given = rules.clone();
       // The keyring and the history can block.
       let hosts = tokio::task::spawn_blocking(move || {
-        let settings = file.load()?;
         let mut keys = keys.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if is_changed {
-          keys.forget_reads();
-        }
-        Ok::<_, Error>(keys.watched(&settings, keyring.as_ref(), &store, &given)?)
+        read_hosts(&file, is_changed, &mut keys, keyring.as_ref(), &store, &given)
       });
       match hosts.await {
         Ok(Ok(hosts)) => handle.set_hosts(hosts),
@@ -144,6 +140,22 @@ async fn follow(file: File, keyring: Arc<dyn Keyring>, store: Arc<Store>, handle
     }
     tokio::time::sleep(GLANCE).await;
   }
+}
+
+/// Reads the hosts of the settings file, with the keys that these rules need.
+fn read_hosts(
+  file: &File,
+  is_changed: bool,
+  keys: &mut Keys,
+  keyring: &dyn Keyring,
+  store: &Store,
+  rules: &[RuleHosts],
+) -> Result<Vec<Item<WatchedHost>>, Error> {
+  // Before the load, so that the next one that works reads the keys again when this one fails.
+  if is_changed {
+    keys.forget_reads();
+  }
+  Ok(keys.watched(&file.load()?, keyring, store, rules)?)
 }
 
 /// The hosts that each rule of the watcher covers.
@@ -226,6 +238,48 @@ mod tests {
       assert!(hold(&folder, Duration::ZERO).unwrap().is_some());
       let rights = rights::read(&folder).unwrap();
       assert!(!rights.is_read_by_others && !rights.is_written_by_others);
+    }
+  }
+
+  mod read_hosts {
+    use mako_config::{Host, SourceType};
+    use mako_model::{HostSource, Secret};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::monitor::tests::monitor::StandIn;
+
+    #[test]
+    fn it_reads_a_changed_key_after_the_settings_could_not_be_read() {
+      let folder = tempfile::tempdir().unwrap();
+      let path = folder.path().join("config.toml");
+      let file = File::new(Some(path.clone())).unwrap();
+      let nas = Host::new("nas", "nas.lan", SourceType::TrueNas).unwrap();
+      let nas = nas.with_key_owner(Some("root".into()));
+      let settings = file.load().unwrap();
+      let with_nas = settings.clone().with_host(nas.clone()).unwrap();
+      file.save(&settings, &with_nas).unwrap();
+      let store = Store::open(&folder.path().join("history.db")).unwrap();
+      store.trust("nas", &"ab".repeat(32)).unwrap();
+      let (keyring, mut keys) = (StandIn::default(), Keys::default());
+      let mut key = |is_changed| {
+        let hosts = read_hosts(&file, is_changed, &mut keys, &keyring, &store, &[RuleHosts::Every])?;
+        let HostSource::TrueNas {
+          key, ..
+        } = hosts[0].value().source()
+        else {
+          panic!("{hosts:?}");
+        };
+        Ok::<_, Error>(key.clone())
+      };
+      keyring.save(&nas, "zq-key").unwrap();
+      assert_eq!(key(true).unwrap(), Some(Secret::new("zq-key")));
+      keyring.save(&nas, "zq-new").unwrap();
+      let text = std::fs::read(&path).unwrap();
+      std::fs::write(&path, "half of a").unwrap();
+      assert!(key(true).is_err());
+      std::fs::write(&path, text).unwrap();
+      assert_eq!(key(false).unwrap(), Some(Secret::new("zq-new")));
     }
   }
 }

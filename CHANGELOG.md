@@ -59,6 +59,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   and dropped the rest within the hour.
 - When another computer takes the name of a host while the docs folder is away, its change log gets no entry of the old
   computer.
+- The watcher uses the new key of a TrueNAS host also when it could not read the settings right after the change. It
+  went on with the old key, so alerts for that host stopped until you changed the settings again.
 - When you rename a host whose agent still uses a token, Mako moves its token to the new name before it drops the
   old one, and stops when the keyring gives an error. It could lose the token and say nothing.
 - On a Mac where you are not logged in on the screen, the install command stops before it changes anything. It put the
