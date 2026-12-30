@@ -152,6 +152,11 @@ impl DocsScreen {
     self.notes.field()
   }
 
+  #[cfg(test)]
+  pub fn notes_seen(&self) -> Option<String> {
+    self.notes.text()
+  }
+
   /// How many folded changes of an entry show.
   #[cfg(test)]
   pub fn open_changes(&self, key: &str) -> Option<usize> {

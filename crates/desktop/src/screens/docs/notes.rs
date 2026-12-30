@@ -145,30 +145,11 @@ impl Mako {
     if !is_due || !is_shown || !self.docs.shows(DocsTab::Notes) || self.settings.docs().is_none() {
       return;
     }
-    let notes = &mut self.docs.notes;
-    notes.asked = Some((Instant::now(), true));
-    notes.turn += 1;
-    let turn = notes.turn;
-    let (monitor, host) = (self.monitor.clone(), notes.host.clone());
-    let known = notes.seen.as_ref().and_then(|seen| seen.as_ref().ok()).cloned();
-    let reading = cx.background_executor().spawn(async move {
-      monitor.notes(&host).map(|notes| match known {
-        Some(known) if known.notes == notes => known,
-        _ => Seen {
-          document: Arc::new(Document::parse(&notes.text())),
-          notes,
-        },
-      })
-    });
+    let (turn, look) = self.start_look();
+    let reading = cx.background_executor().spawn(async move { look() });
     cx.spawn(async move |this, cx| {
       let read = reading.await;
-      let _ = this.update(cx, |this, cx| {
-        // Any other answer is of a host that the user left, or of a folder that is another one now.
-        if this.docs.notes.turn == turn && this.docs.notes.asked.is_some() {
-          this.docs.notes.asked = Some((Instant::now(), false));
-          this.take_notes(read, cx);
-        }
-      });
+      let _ = this.update(cx, |this, cx| this.take_look(turn, read, cx));
     })
     .detach();
   }
@@ -727,6 +708,7 @@ impl Mako {
       edit.from = SharedString::from(left);
       self.save_notes(window, cx);
     } else {
+      self.docs.notes.drop_look();
       self.docs.notes.seen = Some(Ok(Seen {
         document: Arc::new(Document::parse(&theirs.text())),
         notes: theirs,
@@ -746,6 +728,39 @@ impl Mako {
       edit.field.update(cx, |field, cx| field.focus(window, cx));
     }
     cx.notify();
+  }
+
+  /// Counts a new look at the notes, and returns its number and what reads the file.
+  fn start_look(&mut self) -> (u64, impl FnOnce() -> Result<Seen, Problem> + Send + use<>) {
+    let notes = &mut self.docs.notes;
+    notes.asked = Some((Instant::now(), true));
+    notes.turn += 1;
+    let (monitor, host) = (self.monitor.clone(), notes.host.clone());
+    let known = notes.seen.as_ref().and_then(|seen| seen.as_ref().ok()).cloned();
+    let look = move || {
+      monitor.notes(&host).map(|notes| match known {
+        Some(known) if known.notes == notes => known,
+        _ => Seen {
+          document: Arc::new(Document::parse(&notes.text())),
+          notes,
+        },
+      })
+    };
+    (notes.turn, look)
+  }
+
+  /// Takes the answer of a look, unless it is too late.
+  fn take_look(&mut self, turn: u64, read: Result<Seen, Problem>, cx: &mut Context<Self>) {
+    let notes = &mut self.docs.notes;
+    // Any other answer is of a host that the user left, of another folder, or from before a save ended.
+    if notes.turn != turn || notes.asked.is_none() {
+      return;
+    }
+    notes.asked = Some((Instant::now(), false));
+    // The save that runs says what the file has now.
+    if notes.edit.as_ref().is_none_or(|edit| edit.saving.is_none()) {
+      self.take_notes(read, cx);
+    }
   }
 
   /// Takes what Mako read from the file.
@@ -779,6 +794,7 @@ impl Mako {
   fn take_saved(&mut self, saved: Result<Result<Seen, Notes>, Problem>, window: &mut Window, cx: &mut Context<Self>) {
     let now = mako_model::now();
     let notes = &mut self.docs.notes;
+    notes.drop_look();
     let Some(edit) = &mut notes.edit else {
       return;
     };
@@ -804,6 +820,14 @@ impl Mako {
       Err(problem) => edit.ask = Some(Ask::Failed(problem)),
     }
     cx.notify();
+  }
+
+  /// Starts a look that reads the file now, and returns what brings its answer.
+  #[cfg(test)]
+  pub(crate) fn hold_look(&mut self) -> impl FnOnce(&mut Self, &mut Context<Self>) + use<> {
+    let (turn, look) = self.start_look();
+    let read = look();
+    move |this, cx| this.take_look(turn, read, cx)
   }
 }
 
@@ -867,9 +891,23 @@ impl NotesScreen {
     self.count = BLOCKS;
   }
 
+  /// Lets the answer of a look on its way count for nothing. The next look comes as usual.
+  fn drop_look(&mut self) {
+    self.turn += 1;
+    if let Some((at, is_waiting)) = &mut self.asked {
+      (*at, *is_waiting) = (Instant::now(), false);
+    }
+  }
+
   #[cfg(test)]
   pub fn field(&self) -> Option<Entity<TextareaState>> {
     self.edit.as_ref().map(|edit| edit.field.clone())
+  }
+
+  /// The text that Mako read last.
+  #[cfg(test)]
+  pub fn text(&self) -> Option<String> {
+    Some(self.seen.as_ref()?.as_ref().ok()?.notes.text())
   }
 }
 

@@ -121,8 +121,22 @@ impl Lab {
     files.map(|file| file.file_name().into_string().unwrap()).collect()
   }
 
+  /// Starts a look at the notes as the file has them now, and returns what brings its answer.
+  fn hold_look(&mut self) -> impl FnOnce(&mut Self) + use<> {
+    let mako = self.stage.mako.clone();
+    let answer = self.stage.cx.update(|cx| mako.update(cx, |mako, _| mako.hold_look()));
+    move |lab| {
+      lab.stage.cx.update(|cx| mako.update(cx, answer));
+    }
+  }
+
   fn is_editing(&mut self) -> bool {
     self.stage.read(|mako| mako.docs.is_editing())
+  }
+
+  /// The notes as Mako has them.
+  fn seen(&mut self) -> String {
+    self.stage.read(|mako| mako.docs.notes_seen()).unwrap()
   }
 
   fn start(&mut self, button: &'static str) {
@@ -256,6 +270,62 @@ fn it_asks_for_a_folder_and_keeps_the_text_of_a_failed_save() {
   lab.stage.click("notes-again");
   lab.status("Saved at ");
   assert_eq!(lab.file(), "Mine One\n");
+}
+
+#[test]
+fn it_drops_a_look_from_before_a_save_ended() {
+  // The answer comes after the save, or while it runs.
+  for comes_late in [true, false] {
+    let mut lab = Lab::new(1200.0, Some("One\n"));
+    lab.start("edit-notes");
+    lab.stage.write("Mine ");
+    if comes_late {
+      let answer = lab.hold_look();
+      lab.stage.click("save-notes");
+      lab.status("Saved at ");
+      answer(&mut lab);
+    } else {
+      // The save waits until the next `draw`, so this stands for what it writes before its end.
+      lab.stage.press_only("save-notes");
+      lab.write_file("Mine One\n");
+      let answer = lab.hold_look();
+      answer(&mut lab);
+      lab.write_file("One\n");
+      assert_eq!(lab.seen(), "One\n");
+      lab.status("Saved at ");
+    }
+    lab.stage.click("cancel-notes");
+    assert_eq!(lab.seen(), "Mine One\n", "{comes_late}");
+    assert!(!lab.stage.shows("notes-line"), "{comes_late}");
+    // A real change still shows.
+    lab.write_file("Theirs\n");
+    lab.stage.wait("the new text", |stage| stage.shows("notes-line"));
+    assert_eq!(lab.seen(), "Theirs\n");
+  }
+}
+
+#[test]
+fn it_drops_a_look_from_before_the_answer_to_a_clash() {
+  for (choice, text) in [("notes-mine", "Mine One\n"), ("notes-theirs", "Theirs\n")] {
+    let mut lab = Lab::new(1200.0, Some("One\n"));
+    lab.start("edit-notes");
+    lab.stage.write("Mine ");
+    lab.write_file("Theirs\n");
+    lab.stage.click("save-notes");
+    lab.ask();
+    lab.write_file("One\n");
+    let answer = lab.hold_look();
+    lab.write_file("Theirs\n");
+    lab.stage.click(choice);
+    if choice == "notes-mine" {
+      lab.status("Saved at ");
+    }
+    answer(&mut lab);
+    if choice == "notes-mine" {
+      lab.stage.click("cancel-notes");
+    }
+    assert_eq!(lab.seen(), text);
+  }
 }
 
 #[test]
