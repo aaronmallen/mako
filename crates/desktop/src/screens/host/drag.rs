@@ -1,0 +1,236 @@
+use gpui_kit::{CursorStyle, Render, canvas};
+use mako_config::Place;
+
+use super::*;
+
+#[derive(Default)]
+pub(super) struct Drag {
+  bars: [Rc<Cell<Bounds<Pixels>>>; 6],
+  boxes: [Rc<Cell<Bounds<Pixels>>>; 6],
+  pub(super) panel: Option<Panel>,
+}
+
+impl Drag {
+  pub(super) fn measure(&self, panel: Panel, bar: bool) -> impl IntoElement + use<> {
+    let bounds = if bar { &self.bars } else { &self.boxes }[panel as usize].clone();
+    canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {})
+      .absolute()
+      .inset_0()
+  }
+}
+
+struct Dragged {
+  label: &'static str,
+  mako: Entity<Mako>,
+  panel: Panel,
+}
+
+impl Render for Dragged {
+  fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    let mako = self.mako.read(cx);
+    if mako.host_screen.drag.panel != Some(self.panel) || !matches!(mako.screen, Screen::Host(_)) {
+      return div();
+    }
+    let palette = &mako.palette;
+    div()
+      .bg(palette.wash)
+      .border_2()
+      .border_color(palette.accent)
+      .flex()
+      .gap(px(10.0))
+      .items_center()
+      .font(mako.fonts.text_font(palette.face.custom))
+      .px(px(14.0))
+      .py(px(8.0))
+      .text_color(palette.accent_ink)
+      .text_size(palette.text_size(20.0))
+      .cursor(CursorStyle::ClosedHand)
+      .child(icon(panel_icon(self.panel), palette.accent_ink))
+      .child(self.label)
+  }
+}
+
+impl Mako {
+  pub(super) fn panel_handle(
+    &self,
+    element: Stateful<Div>,
+    panel: Panel,
+    label: &'static str,
+    cx: &Context<Self>,
+  ) -> Stateful<Div> {
+    let mako = cx.entity();
+    element
+      .cursor(CursorStyle::OpenHand)
+      .on_drag(panel, move |_, _, _, cx| {
+        mako.update(cx, |this, cx| {
+          this.host_screen.drag.panel = Some(panel);
+          this.host_screen.hover = None;
+          cx.notify();
+        });
+        cx.new(|_| Dragged {
+          label,
+          mako: mako.clone(),
+          panel,
+        })
+      })
+  }
+
+  pub(super) fn panel_places(
+    &self,
+    open: Panel,
+    layout: &Layout<Panel>,
+    visible: &[Panel],
+    columns: usize,
+    snapshot: &Snapshot,
+    cx: &Context<Self>,
+  ) -> Div {
+    let screen = &self.host_screen;
+    let moving = screen.drag.panel.unwrap();
+    let palette = self.palette;
+    let tabs = screen.tabs(open);
+    let own = open == moving || tabs.contains(&moving);
+    let hidden = layout
+      .rows()
+      .iter()
+      .find(|row| row.iter().any(|tabs| tabs.contains(&open)))
+      .is_some_and(|row| row.len() > visible.len());
+    let name = |panel| panel_name(panel, Some(snapshot));
+    let target = name(open);
+    let wrapped = visible.len() > columns;
+    let row = match visible {
+      [a, b] => format!("{} and {}", name(*a), name(*b)),
+      [a, b, c] => format!("{}, {} and {}", name(*a), name(*b), name(*c)),
+      _ => target.to_owned(),
+    };
+    let zone = |label: &'static str, place: Place<Panel>| {
+      let accepted = !(own && (tabs.len() < 2 || place == Place::Tabs)) && layout.moved(moving, open, place).is_some();
+      let text = match place {
+        Place::Left | Place::Right if !accepted && hidden => "Row is full. It also holds a hidden panel".into(),
+        Place::Left | Place::Right if !accepted => "Row is full".into(),
+        _ if !accepted => "It is here now".into(),
+        Place::Above | Place::Below if wrapped => format!("{label} {row}"),
+        Place::Left if wrapped || columns == 1 => format!("Right before {target}. To its left in a wide window"),
+        Place::Right if wrapped || columns == 1 => format!("Right after {target}. To its right in a wide window"),
+        Place::Tabs => format!("Onto {target}, as a tab"),
+        _ => label.to_owned(),
+      };
+      div()
+        .id(SharedString::from(format!("{label}: {open:?}")))
+        .aria_label(text.clone())
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_center()
+        .whitespace_normal()
+        .min_w(px(0.0))
+        .border_2()
+        .border_dashed()
+        .p(px(4.))
+        .text_size(palette.text_size(19.0))
+        .map(|zone| {
+          if accepted {
+            zone
+              .border_color(palette.accent)
+              .bg(palette.wash)
+              .text_color(palette.accent_ink)
+              .drag_over::<Panel>(move |style, _, _, _| {
+                style.bg(palette.wash.blend(Rgba {
+                  a: 0.3,
+                  ..palette.accent
+                }))
+              })
+              .on_drop(cx.listener(move |this, tab: &Panel, _, cx| this.drop_panel(*tab, open, place, cx)))
+          } else {
+            zone
+              .border_color(palette.line)
+              .bg(palette.ground)
+              .text_color(palette.muted)
+          }
+        })
+        .child(div().min_w(px(0.)).w_full().whitespace_normal().child(text))
+    };
+    let area = screen.drag.boxes[open as usize].get();
+    let page = self.scroll.bounds();
+    let bar = if tabs.len() > 1 {
+      screen.drag.bars[open as usize].get().size.height
+    } else {
+      px(0.)
+    };
+    let top = bar.max(page.top() + px(8.) - area.top());
+    let bottom = (area.bottom() - page.bottom() + px(8.)).max(px(0.));
+    let places = if own && tabs.len() < 2 {
+      div()
+        .absolute()
+        .inset_0()
+        .p(px(6.))
+        .child(zone("Here", Place::Tabs).size_full().test_support())
+    } else {
+      overview::places(zone, true)
+    };
+    div()
+      .absolute()
+      .inset_0()
+      .top(bar)
+      .bg(palette.panel)
+      .overflow_hidden()
+      .child(places.top(top - bar).bottom(bottom))
+  }
+
+  pub(super) fn tab_places(&self, tab: Panel, cx: &Context<Self>) -> [impl IntoElement + use<>; 2] {
+    let accent = self.palette.accent;
+    [false, true].map(|after| {
+      let (label, place) = if after {
+        ("After", Place::After(tab))
+      } else {
+        ("Before", Place::Before(tab))
+      };
+      div()
+        .id(SharedString::from(format!("{label}: {tab:?}")))
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .w(relative(0.5))
+        .map(|edge| if after { edge.right_0() } else { edge.left_0() })
+        .drag_over::<Panel>(move |style, _, _, _| {
+          let style = style.border_color(accent);
+          if after {
+            style.border_r(px(4.))
+          } else {
+            style.border_l(px(4.))
+          }
+        })
+        .on_drop(cx.listener(move |this, moving: &Panel, _, cx| this.drop_panel(*moving, tab, place, cx)))
+        .test_support()
+    })
+  }
+
+  fn drop_panel(&mut self, moving: Panel, onto: Panel, place: Place<Panel>, cx: &mut Context<Self>) {
+    let Screen::Host(name) = &self.screen else { return };
+    let screen = &mut self.host_screen;
+    if screen.drag.panel.take() != Some(moving)
+      || self.docs.is_open
+      || !screen.panels.contains(&moving)
+      || !screen.panels.contains(&onto)
+    {
+      return;
+    }
+    // A refused move on a changed layout must never clear the saved rows.
+    let result = self.monitor.change_layout(name, &screen.panels, |layout| {
+      Some(layout.moved(moving, onto, place).unwrap_or_else(|| layout.clone()))
+    });
+    match result {
+      Ok(()) => {
+        screen.layout = self
+          .monitor
+          .settings()
+          .hosts()
+          .iter()
+          .find(|host| host.name() == name)
+          .and_then(|host| host.layout().clone());
+        screen.open(moving);
+      }
+      Err(error) => self.error = Some(format!("The settings were not saved: {error}").into()),
+    }
+    cx.notify();
+  }
+}

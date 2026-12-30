@@ -744,6 +744,7 @@ impl Mako {
       key => key,
     };
     match key {
+      "escape" if matches!(self.screen, Screen::Host(_)) && self.host_screen.cancel_drag() => cx.notify(),
       "escape" | "m" => self.go(Screen::Overview, window, cx),
       "a" => self.go(Screen::Alerts, window, cx),
       "t" => self.go(Screen::Changes, window, cx),
@@ -973,6 +974,10 @@ impl Render for Mako {
       )
       .children(self.error.clone().map(|error| {
         div()
+          .id("settings-error")
+          .role(Role::Alert)
+          .aria_label(error.clone())
+          .test_support()
           .border_b_2()
           .border_color(palette.warn)
           .flex()

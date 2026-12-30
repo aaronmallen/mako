@@ -259,28 +259,7 @@ impl Mako {
           label
         })
     };
-    let share = relative(0.26);
-    div()
-      .absolute()
-      .bottom_0()
-      .flex()
-      .flex_col()
-      .gap(px(6.0))
-      .left_0()
-      .p(px(6.0))
-      .right_0()
-      .top_0()
-      .child(zone("Above", Place::Above).h(share).w_full().test_support())
-      .child(
-        div()
-          .flex()
-          .flex_1()
-          .gap(px(6.0))
-          .justify_between()
-          .child(zone("Left", Place::Left).h_full().w(share).test_support())
-          .child(zone("Right", Place::Right).h_full().w(share).test_support()),
-      )
-      .child(zone("Below", Place::Below).h(share).w_full().test_support())
+    places(zone, false)
   }
 
   /// Makes the row with the keyboard focus the selected one.
@@ -1318,6 +1297,36 @@ pub const fn name(metric: Metric) -> &'static str {
     Metric::Memory => "Memory",
     Metric::Network => "Network",
   }
+}
+
+/// The split places of both pages. A host also takes a tab in the middle of a box.
+pub(super) fn places<T>(zone: impl Fn(&'static str, Place<T>) -> Stateful<Div>, middle: bool) -> Div {
+  let share = relative(0.26);
+  let side = |zone: Stateful<Div>| if middle { zone.flex_1() } else { zone.w(share) };
+  div()
+    .absolute()
+    .bottom_0()
+    .flex()
+    .flex_col()
+    .gap(px(6.0))
+    .left_0()
+    .p(px(6.0))
+    .right_0()
+    .top_0()
+    .child(zone("Above", Place::Above).h(share).w_full().test_support())
+    .child(
+      div()
+        .flex()
+        .flex_1()
+        .gap(px(6.0))
+        .justify_between()
+        .child(side(zone("Left", Place::Left)).h_full().test_support())
+        .when(middle, |row| {
+          row.child(zone("Onto", Place::Tabs).flex_1().h_full().test_support())
+        })
+        .child(side(zone("Right", Place::Right)).h_full().test_support()),
+    )
+    .child(zone("Below", Place::Below).h(share).w_full().test_support())
 }
 
 pub fn row(palette: &Palette) -> Div {

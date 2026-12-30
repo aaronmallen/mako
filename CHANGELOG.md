@@ -11,6 +11,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Compare round trips to your hosts in the Latency tab on Overview. Gaps show when Mako had no measurement.
 - After an import, Mako ignores any old key for a new TrueNAS host until you sign in or paste a key.
   This holds even if you change the host’s name, address or source.
+- Drag a panel by its title to move it on one host, or drop it on another panel to make tabs. Mako remembers each
+  host’s layout. Press a panel’s number to bring it to the front, then again to hide it.
 - Pick a btop theme for dark mode and one for light mode in Options. "Open folder" shows where to put the files.
   Mako follows edits to the files. If you cannot read a theme, rename its file to get Mako's colors back.
 - Copy a theme in Options, including Mako's own two. Remove deletes a theme file after you confirm.

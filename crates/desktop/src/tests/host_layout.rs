@@ -1,4 +1,4 @@
-use mako_config::Panel;
+use mako_config::{Layout, Panel, Place};
 use pretty_assertions::assert_eq;
 
 use super::*;
@@ -28,6 +28,19 @@ fn arranged(line: &str) -> Stage {
   stage
 }
 
+fn begin(stage: &mut Stage, id: &'static str) {
+  let start = stage.center(id.into());
+  stage.pointer(start, false, true);
+  stage.pointer(start + gpui_kit::point(px(12.), px(6.)), true, false);
+}
+
+fn drop_on(stage: &mut Stage, target: &str) {
+  let end = stage.center(target.to_owned().into());
+  stage.pointer(end, true, false);
+  stage.pointer(end, true, false);
+  stage.release(end);
+}
+
 fn focus(stage: &mut Stage, panel: Panel) {
   let handle = stage.read(|mako| mako.host_screen.panel_focus(panel));
   stage
@@ -35,6 +48,10 @@ fn focus(stage: &mut Stage, panel: Panel) {
     .update_window(stage.window, |_, window, cx| window.focus(&handle, cx))
     .unwrap();
   stage.draw();
+}
+
+fn layout(stage: &Stage) -> Option<Layout<Panel>> {
+  stage.monitor.settings().hosts()[0].layout().clone()
 }
 
 fn processes(count: u32) -> Snapshot {
@@ -98,6 +115,132 @@ fn it_brings_a_tab_forward_before_hiding_it_by_key_or_button() {
 }
 
 #[test]
+fn it_does_not_drag_controls_graphs_or_rows() {
+  let mut stage = arranged("");
+  stage.resize(1360., 3400.);
+  for id in [
+    "CPU graph: Total",
+    "chart-Cpu",
+    "next-interface",
+    "reset-totals",
+    "CPU",
+    "tasks",
+    "handle-Cpu",
+  ] {
+    if id == "handle-Cpu" {
+      stage.click(id);
+    } else {
+      begin(&mut stage, id);
+    }
+    assert!(!stage.shows("Above: Gpu"), "{id}");
+    stage.release(gpui_kit::point(px(1.), px(1.)));
+    assert_eq!(layout(&stage), None);
+  }
+  let core = stage
+    .cx
+    .update_window(stage.window, |_, window, _| {
+      window
+        .find(gpui_kit::ElementId::from(("core", 0usize)))
+        .bounds()
+        .center()
+    })
+    .unwrap();
+  stage.pointer(core, false, true);
+  stage.pointer(core + gpui_kit::point(px(12.), px(6.)), true, false);
+  assert!(!stage.shows("Above: Gpu"));
+  stage.release(core);
+  stage.press(&["f"]);
+  begin(&mut stage, "task-filter");
+  assert!(!stage.shows("Above: Gpu"));
+  stage.release(gpui_kit::point(px(1.), px(1.)));
+  stage.press(&["escape"]);
+  stage.change_host(1, &Event::Snapshot(Box::new(apps(3).with_containers(Some(Vec::new())))));
+  begin(&mut stage, "app-app000");
+  assert!(!stage.shows("Above: Gpu"));
+  stage.release(gpui_kit::point(px(1.), px(1.)));
+  stage.click("List: Containers");
+  stage.drag("handle-Tasks", "Onto: Cpu", "");
+  assert!(stage.shows("tab-Tasks") && stage.shows("panel-Tasks"));
+}
+
+#[test]
+fn it_drags_titles_and_tabs_to_each_place() {
+  let mut stage = arranged("");
+  stage.resize(1360., 2800.);
+  let mut expected = Layout::first(&Panel::ALL, &Panel::ALL);
+  for (from, tab, to, onto, place) in [
+    ("handle-Gpu", Panel::Gpu, "Onto: Cpu", Panel::Cpu, Place::Tabs),
+    (
+      "handle-Memory",
+      Panel::Memory,
+      "Before: Gpu",
+      Panel::Gpu,
+      Place::Before(Panel::Gpu),
+    ),
+    (
+      "tab-Cpu",
+      Panel::Cpu,
+      "After: Gpu",
+      Panel::Gpu,
+      Place::After(Panel::Gpu),
+    ),
+    ("tab-Memory", Panel::Memory, "Left: Cpu", Panel::Cpu, Place::Left),
+    ("handle-Storage", Panel::Storage, "Right: Cpu", Panel::Cpu, Place::Right),
+    (
+      "handle-Tasks",
+      Panel::Tasks,
+      "Above: Memory",
+      Panel::Memory,
+      Place::Above,
+    ),
+    (
+      "handle-Network",
+      Panel::Network,
+      "Below: Tasks",
+      Panel::Tasks,
+      Place::Below,
+    ),
+    ("tab-Gpu", Panel::Gpu, "Onto: Network", Panel::Network, Place::Tabs),
+  ] {
+    stage.drag(from, to, if tab == Panel::Gpu { "panel-drag" } else { "" });
+    expected = expected.moved(tab, onto, place).unwrap();
+    assert_eq!(layout(&stage).as_ref(), Some(&expected), "{from} to {to}");
+    assert!(stage.find(format!("panel-{tab:?}")).is_some());
+    assert!(!stage.shows("Above: Cpu"));
+  }
+  assert_eq!(stage.monitor.settings().hosts()[1].layout(), &None);
+}
+
+#[test]
+fn it_drops_in_a_narrow_window_using_the_wide_rows() {
+  let mut stage = arranged("");
+  stage.resize(560., 4200.);
+  stage.drag("handle-Tasks", "Above: Memory", "");
+  let first = Layout::first(&Panel::ALL, &Panel::ALL);
+  assert_eq!(layout(&stage), first.moved(Panel::Tasks, Panel::Memory, Place::Above));
+  stage.resize(1360., 2400.);
+  assert_eq!(stage.area("panel-Cpu").top(), stage.area("panel-Gpu").top());
+  assert!(stage.area("panel-Tasks").top() < stage.area("panel-Memory").top());
+}
+
+#[test]
+fn it_ends_a_drag_without_a_drop_when_a_panel_or_the_page_goes_away() {
+  let mut stage = arranged("");
+  for keys in [&["2"][..], &["d", "d"], &["escape"], &[]] {
+    begin(&mut stage, "handle-Gpu");
+    assert!(stage.shows("Above: Cpu"));
+    stage.press(keys);
+    stage.release(gpui_kit::point(px(2.), px(2.)));
+    stage.draw();
+    assert!(!stage.shows("Above: Cpu"));
+    assert_eq!(layout(&stage), None);
+    if !stage.shows("handle-Gpu") {
+      stage.press(&["2"]);
+    }
+  }
+}
+
+#[test]
 fn it_filters_a_list_behind_a_tab_or_hidden() {
   for key in ["f", "/"] {
     let mut stage = arranged(SIX);
@@ -148,6 +291,37 @@ fn it_hands_the_wheel_to_the_page_at_the_end_of_the_list() {
 }
 
 #[test]
+fn it_keeps_a_drag_during_readings_and_uses_the_panels_shown_at_drop() {
+  let mut stage = arranged("");
+  stage.resize(1360., 3000.);
+  let graph = stage.area("chart-Cpu").center();
+  stage.pointer(graph, false, false);
+  assert!(stage.shows("graph-tip"));
+  begin(&mut stage, "handle-Tasks");
+  stage.pointer(graph, true, false);
+  assert!(!stage.shows("graph-tip"));
+  for count in [3, 4, 5] {
+    stage.change_host(1, &Event::Snapshot(Box::new(processes(count))));
+    assert!(stage.shows("Above: Cpu"));
+  }
+  stage.press(&["2"]);
+  assert!(!stage.shows("Above: Gpu"));
+  drop_on(&mut stage, "Above: Cpu");
+  let shown = Panel::ALL
+    .into_iter()
+    .filter(|panel| *panel != Panel::Gpu)
+    .collect::<Vec<_>>();
+  let first = Layout::first(&Panel::ALL, &shown);
+  assert_eq!(layout(&stage), first.moved(Panel::Tasks, Panel::Cpu, Place::Above));
+  assert_eq!(stage.monitor.settings().hosts()[0].panels(), &Some(shown));
+  stage.press(&["2"]);
+  assert_eq!(
+    stage.area("panel-Gpu").top(),
+    stage.area("panel-Cpu").bottom() + px(24.)
+  );
+}
+
+#[test]
 fn it_keeps_readings_behind_tabs_and_clears_the_tip() {
   let mut stage = arranged("layout = [[['cpu','gpu'],['memory'],['storage']]]");
   stage.resize(1296., 1500.);
@@ -191,6 +365,21 @@ fn it_keeps_tabs_per_host_without_writing_them() {
   assert!(!stage.is_typing());
   stage.press(&["1"]);
   assert!(stage.shows("panel-Tasks"));
+}
+
+#[test]
+fn it_keeps_the_first_layout_when_saving_fails() {
+  let mut stage = arranged("");
+  std::fs::remove_file(stage.folder.path().join("config.toml")).unwrap();
+  stage.drag("handle-Gpu", "Onto: Cpu", "");
+  assert_eq!(layout(&stage), None);
+  assert!(stage.shows("handle-Gpu") && !stage.shows("tab-Gpu"));
+  assert!(
+    stage
+      .label("settings-error")
+      .unwrap()
+      .starts_with("The settings were not saved: ")
+  );
 }
 
 #[test]
@@ -286,6 +475,33 @@ fn it_opens_tabs_by_keyboard_and_returns_focus_when_the_bar_goes() {
 }
 
 #[test]
+fn it_refuses_a_fourth_box_including_a_hidden_one() {
+  for hidden in [false, true] {
+    let mut stage = arranged("layout = [[['cpu','gpu'],['memory'],['storage']]]");
+    stage.resize(1360., 2600.);
+    if hidden {
+      stage.press(&["4"]);
+    }
+    let before = layout(&stage).unwrap();
+    begin(&mut stage, "handle-Network");
+    let reason = if hidden {
+      "Row is full. It also holds a hidden panel"
+    } else {
+      "Row is full"
+    };
+    assert_eq!(stage.label("Right: Cpu").as_deref(), Some(reason));
+    drop_on(&mut stage, "Right: Cpu");
+    stage.drag("tab-Gpu", "Left: Memory", "");
+    assert_eq!(layout(&stage).as_ref(), Some(&before));
+    stage.drag("handle-Memory", "Left: Cpu", "");
+    let left = before.moved(Panel::Memory, Panel::Cpu, Place::Left).unwrap();
+    assert_eq!(layout(&stage).as_ref(), Some(&left));
+    stage.drag("handle-Memory", "Right: Cpu", "");
+    assert_eq!(layout(&stage), left.moved(Panel::Memory, Panel::Cpu, Place::Right));
+  }
+}
+
+#[test]
 fn it_reveals_an_app_when_the_keyboard_reaches_it() {
   let mut stage = arranged("layout = [[['tasks'],['gpu']]]");
   stage.change_host(1, &Event::Snapshot(Box::new(apps(20))));
@@ -329,6 +545,25 @@ fn it_scrolls_apps_under_the_heading_and_keeps_the_offset_across_tabs() {
     stage.label("tasks-empty").as_deref(),
     Some("No name matches this filter.")
   );
+}
+
+#[test]
+fn it_stops_a_drag_on_disconnect() {
+  let mut stage = arranged("");
+  begin(&mut stage, "handle-Gpu");
+  stage.change_host(
+    1,
+    &Event::Disconnected {
+      cause: Cause::NoAnswer,
+      reason: "No route".into(),
+      stop: None,
+    },
+  );
+  stage.change_host(1, &Event::Connected("agent".into()));
+  stage.change_host(1, &Event::Snapshot(Box::new(processes(3))));
+  assert!(!stage.shows("Above: Cpu"));
+  stage.release(gpui_kit::point(px(10.), px(10.)));
+  assert_eq!(layout(&stage), None);
 }
 
 #[test]

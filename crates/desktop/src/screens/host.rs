@@ -1,3 +1,5 @@
+mod drag;
+
 use std::{
   cell::{Cell, RefCell},
   collections::{BTreeMap, HashMap, HashSet},
@@ -92,6 +94,7 @@ pub struct HostScreen {
   details: HashMap<String, String>,
   disk: Scale,
   download: Scale,
+  drag: drag::Drag,
   filter: Entity<InputState>,
   filtering: bool,
   fronts: HashMap<ItemId, Vec<Panel>>,
@@ -142,6 +145,7 @@ impl HostScreen {
       details: HashMap::new(),
       disk: Scale::default(),
       download: Scale::default(),
+      drag: drag::Drag::default(),
       filter,
       filtering: false,
       fronts: HashMap::new(),
@@ -165,6 +169,10 @@ impl HostScreen {
     }
   }
 
+  pub fn cancel_drag(&mut self) -> bool {
+    self.drag.panel.take().is_some()
+  }
+
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
     self.filter.focus_handle(cx).is_focused(window)
   }
@@ -176,6 +184,7 @@ impl HostScreen {
     self.busiest.set(None);
     self.disk = Scale::default();
     self.download = Scale::default();
+    self.drag = drag::Drag::default();
     self.task_focus.set(None);
     self.task_scroll = ScrollHandle::new();
     self.tips = Default::default();
@@ -353,6 +362,13 @@ impl Mako {
     let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) else {
       return;
     };
+    if !cx.has_active_drag()
+      || self.docs.is_open
+      || host.snapshot().is_none()
+      || !matches!(host.status(), Status::Connected)
+    {
+      self.host_screen.drag.panel = None;
+    }
     let mut before = std::mem::take(&mut self.host_screen.app_focus);
     if let Some(snapshot) = host.snapshot().as_ref() {
       let (_, apps) = self.host_screen.apps(name, snapshot);
@@ -666,7 +682,7 @@ impl Mako {
       .panel_box(Panel::Cpu, snapshot, cx)
       .child(
         panel_header(palette)
-          .children(self.panel_heading(Panel::Cpu, snapshot))
+          .children(self.panel_heading(Panel::Cpu, snapshot, cx))
           .children(host.host().cpu_name().clone().map(|name| {
             div()
               .max_w_full()
@@ -799,7 +815,7 @@ impl Mako {
     let palette = &self.palette;
     let busiest = snapshot.busiest_gpu();
     let header = panel_header(palette)
-      .children(self.panel_heading(Panel::Gpu, snapshot))
+      .children(self.panel_heading(Panel::Gpu, snapshot, cx))
       .child(
         div()
           .ml_auto()
@@ -925,7 +941,7 @@ impl Mako {
       }))
       .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
         let area = this.host_screen.areas[panel as usize].get();
-        if let Some(pointer) = Pointer::over(area, event.position) {
+        if let Some(pointer) = Pointer::over(area, event.position).filter(|_| !cx.has_active_drag()) {
           this.host_screen.hover = Some((panel, pointer));
           cx.notify();
         }
@@ -954,7 +970,7 @@ impl Mako {
       .panel_box(Panel::Memory, snapshot, cx)
       .child(
         panel_header(palette)
-          .children(self.panel_heading(Panel::Memory, snapshot))
+          .children(self.panel_heading(Panel::Memory, snapshot, cx))
           .child(self.reading(format::percent(used)).ml_auto()),
       )
       .child(
@@ -985,7 +1001,7 @@ impl Mako {
     let interfaces = snapshot.interfaces();
     let header = panel_header(palette)
       .py(px(8.0))
-      .children(self.panel_heading(Panel::Network, snapshot));
+      .children(self.panel_heading(Panel::Network, snapshot, cx));
     let Some(interface) = self.interface(host, interfaces) else {
       return self
         .panel_box(Panel::Network, snapshot, cx)
@@ -1173,6 +1189,8 @@ impl Mako {
       body.child(
         div()
           .id(("panel-tabs", open as usize))
+          .relative()
+          .child(self.host_screen.drag.measure(open, true))
           .role(Role::TabList)
           .aria_label("Panels in this box")
           .flex()
@@ -1198,7 +1216,6 @@ impl Mako {
               .min_h(px((48.0 * self.text_scale).max(48.0)))
               .border_r_2()
               .border_color(palette.line)
-              .cursor_pointer()
               .text_size(palette.text_size(20.0))
               .text_color(ink)
               .when(selected, |tab| tab.bg(palette.wash))
@@ -1223,21 +1240,30 @@ impl Mako {
                 }
                 cx.notify();
               }))
+              .map(|element| self.panel_handle(element, tab, label, cx))
               .child(icon(panel_icon(tab), ink))
               .child(label)
+              .when(
+                self.host_screen.drag.panel.is_some_and(|moving| moving != tab),
+                |element| element.children(self.tab_places(tab, cx)),
+              )
               .test_support()
           })),
       )
     })
   }
 
-  fn panel_heading(&self, panel: Panel, snapshot: &Snapshot) -> Option<Div> {
+  fn panel_heading(&self, panel: Panel, snapshot: &Snapshot, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
     (self.host_screen.tabs(panel).len() < 2).then(|| {
-      panel_title(
-        Some(panel_icon(panel)),
-        panel_name(panel, Some(snapshot)),
-        &self.palette,
-      )
+      let label = panel_name(panel, Some(snapshot));
+      let title =
+        panel_title(Some(panel_icon(panel)), label, &self.palette).id(SharedString::from(format!("handle-{panel:?}")));
+      let wash = self.palette.wash;
+      self
+        .panel_handle(title, panel, label, cx)
+        .hover(move |style| style.bg(wash))
+        .tooltip(move |window, cx| Tooltip::new(format!("Drag to move {label}")).build(window, cx))
+        .test_support()
     })
   }
 
@@ -1338,6 +1364,14 @@ impl Mako {
             .id(SharedString::from(format!("panel-{open:?}")))
             .aria_label(panel_name(open, Some(snapshot)))
             .role(Role::Group)
+            .relative()
+            .child(screen.drag.measure(open, false))
+            .when_some(screen.drag.panel, |body, moving| {
+              let own = open == moving || screen.tabs(open).contains(&moving);
+              body
+                .when(own, |body| body.opacity(0.6))
+                .child(self.panel_places(open, layout, &visible, columns, snapshot, cx))
+            })
             .w(px(width))
             .test_support()
         })));
@@ -1467,7 +1501,7 @@ impl Mako {
       .panel_box(Panel::Storage, snapshot, cx)
       .children(
         self
-          .panel_heading(Panel::Storage, snapshot)
+          .panel_heading(Panel::Storage, snapshot, cx)
           .map(|title| panel_header(palette).child(title)),
       )
       .child(
@@ -1734,10 +1768,7 @@ impl Mako {
       .panel_box(Panel::Tasks, snapshot, cx)
       .child(
         panel_header(palette)
-          .when(
-            containers.is_none() && self.host_screen.tabs(Panel::Tasks).len() < 2,
-            |header| header.child(heading(title, 13.0, palette)),
-          )
+          .children(self.panel_heading(Panel::Tasks, snapshot, cx))
           .when(containers.is_some(), |header| {
             let name = name.clone();
             let set = move |this: &mut Self, is_shown: bool| {
@@ -1754,6 +1785,7 @@ impl Mako {
           .when(screen.filtering, |header| {
             header.child(
               div()
+                .id("task-filter")
                 .bg(palette.ground)
                 .border_2()
                 .border_color(palette.line)
@@ -1766,7 +1798,8 @@ impl Mako {
                     .h(crate::widget::scaled(36.0))
                     .min_h(px(36.0))
                     .text_size(palette.text_size(19.0)),
-                ),
+                )
+                .test_support(),
             )
           })
           .child(
@@ -1946,6 +1979,9 @@ impl Mako {
         self.focus_page(window, cx);
       }
       return;
+    }
+    if self.host_screen.drag.panel == Some(panel) {
+      self.host_screen.drag.panel = None;
     }
     self.host_screen.toggle(panel);
     if self.host_screen.panels.contains(&panel) {
