@@ -192,6 +192,36 @@ fn it_fits_a_narrow_window() {
 }
 
 #[test]
+fn it_goes_only_to_a_day_with_an_entry_that_shows() {
+  let days_ago = |days: i64| time(noon() - days * DAY).strftime("%-d %b %Y").to_string();
+  let all = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
+  let current = |lab: &mut Lab| lab.stage.read(|mako| mako.docs.current_change());
+  let mut searched = lab(1200.0, &sample());
+  type_in(&mut searched, "/", "seagate");
+  searched.stage.press(&["tab"]);
+  let mut picked = lab(1200.0, &sample());
+  picked.stage.click("log-Facts");
+  picked.stage.press(&["g"]);
+  for lab in [&mut searched, &mut picked] {
+    // The nearest one before that day, and the oldest one when there is none.
+    for days in [1, 20] {
+      lab.stage.press(&[all]);
+      lab.stage.write(&days_ago(0));
+      lab.stage.press(&[all]);
+      lab.stage.write(&days_ago(days));
+      assert_eq!(current(lab).as_deref(), Some("m1b2-6"), "{days}");
+      assert!(lab.stage.shows("log m1b2-6"));
+    }
+  }
+  type_in(&mut searched, "/", "zzzz");
+  let before = current(&mut searched);
+  searched.stage.press(&["tab", all]);
+  searched.stage.write(&days_ago(0));
+  assert_eq!(current(&mut searched), before);
+  assert_eq!(count(&mut searched), "No change in this log has \"zzzz\" in it.");
+}
+
+#[test]
 fn it_keeps_the_page_still_when_an_entry_comes() {
   let mut lab = lab(1200.0, &sample());
   let noon = noon();
@@ -229,6 +259,64 @@ fn it_moves_by_entry_and_by_day() {
   assert_eq!(current(&mut lab).as_deref(), Some("m1b2-6"));
   assert!(lab.stage.shows("log m1b2-6"));
   lab.stage.save("log-day");
+}
+
+#[test]
+fn it_offers_only_new_entries_that_show() {
+  let noon = noon();
+  let old = sample();
+  let old = &old[old.find("\n### ").unwrap()..];
+  // The new entries with these numbers and changes, above the old ones.
+  let with = |new: &[(u32, &str)]| {
+    let mut file = File::new();
+    file.day(noon);
+    for (number, line) in new {
+      file.found(&format!("a1b2-{number}"), noon, noon + HOUR, &[line], &[]);
+    }
+    format!("{}{old}", file.0)
+  };
+  let (htop, kernel) = (
+    (11, "+ Installed htop 3.3.0 (apt)"),
+    (10, "~ Kernel: 6.12.6-amd64 → 6.12.7-amd64"),
+  );
+  for is_kind in [false, true] {
+    let mut lab = lab(1200.0, &sample());
+    if is_kind {
+      lab.stage.click("log-Facts");
+    } else {
+      type_in(&mut lab, "/", "kernel:");
+    }
+    lab.write_log(&with(&[htop, kernel]));
+    lab.stage.wait("the button", |stage| stage.shows("log-news"));
+    assert_eq!(lab.stage.label("log-news").unwrap(), "1 new entry. Show it");
+    lab.stage.click("log-news");
+    let current = lab.stage.read(|mako| mako.docs.current_change());
+    assert_eq!(current.as_deref(), Some("a1b2-10"));
+    assert!(lab.stage.shows("log a1b2-10") && !lab.stage.shows("log a1b2-11"));
+    // One that does not fit joins the log. Another line of the file tells when Mako read it.
+    let before = count(&mut lab);
+    let new = with(&[(12, "+ Installed mtr 0.95 (apt)"), htop, kernel]);
+    lab.write_log(&new.replace("Kernel: 6.12.5-amd64", "Updated kernel 6.12.5-amd64"));
+    lab.stage.wait("the new log", |stage| {
+      stage.shows("log-news") || stage.label("log-count").unwrap() != before
+    });
+    assert!(!lab.stage.shows("log-news"));
+    if is_kind {
+      lab.stage.click("log-All");
+    } else {
+      lab.stage.press(&["/", "escape"]);
+    }
+    // The first key goes back to the entry from before.
+    lab.stage.press(&["k", "k", "k"]);
+    let current = lab.stage.read(|mako| mako.docs.current_change());
+    assert_eq!(current.as_deref(), Some("a1b2-12"));
+  }
+  // A search that starts later takes the button away.
+  let mut lab = lab(1200.0, &sample());
+  lab.write_log(&with(&[htop]));
+  lab.stage.wait("the button", |stage| stage.shows("log-news"));
+  type_in(&mut lab, "/", "curl");
+  assert!(!lab.stage.shows("log-news"));
 }
 
 #[test]

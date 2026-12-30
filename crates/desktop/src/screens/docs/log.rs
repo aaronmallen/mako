@@ -107,6 +107,11 @@ impl Find {
       _ => false,
     }
   }
+
+  /// Whether this lets the entry through.
+  fn lets_in(&self, thing: &Thing) -> bool {
+    *self == Self::default() || self.hits(thing) > 0
+  }
 }
 
 /// What the log can be narrowed to.
@@ -212,7 +217,7 @@ impl LogScreen {
       if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. })
         && let Some(day) = format::read_day(&field.read(cx).value(), today())
       {
-        this.docs.log.go_to_day(day);
+        this.docs.log.go_to_day(day, cx);
         cx.notify();
       }
     })
@@ -252,6 +257,12 @@ impl LogScreen {
 
   /// Brings the rows up to date with the file and the search.
   pub fn follow(&mut self, cx: &App) {
+    let find = self.finding(cx);
+    if self.made.as_ref().is_none_or(|made| made.find != find)
+      && let Some((read, _)) = self.waiting.take()
+    {
+      self.wait_with(read, &find);
+    }
     let Some(read) = &self.seen else {
       self.made = None;
       self.shown = Shown::default();
@@ -260,10 +271,7 @@ impl LogScreen {
     };
     let made = Made {
       count: self.count,
-      find: Find {
-        kind: self.kind,
-        words: self.find.read(cx).value().trim().to_lowercase(),
-      },
+      find,
       form: self.form(),
       opened: self.opened.clone(),
       things: Arc::as_ptr(&read.things) as usize,
@@ -377,18 +385,29 @@ impl LogScreen {
     self.waiting.as_ref().map_or(0, |(_, count)| *count)
   }
 
+  fn finding(&self, cx: &App) -> Find {
+    Find {
+      kind: self.kind,
+      words: self.find.read(cx).value().trim().to_lowercase(),
+    }
+  }
+
   fn form(&self) -> Option<(SharedString, FocusHandle)> {
     let writing = self.writing.as_ref()?;
     Some((writing.key()?, writing.form().clone()))
   }
 
-  /// Goes to the newest entry on this day or before it.
-  fn go_to_day(&mut self, day: Date) {
-    let Some(read) = &self.seen else {
+  /// Goes to the newest entry on this day or before it that the search lets through, or else to the oldest one.
+  fn go_to_day(&mut self, day: Date, cx: &App) {
+    self.follow(cx);
+    let (Some(read), Some(made)) = (&self.seen, &self.made) else {
       return;
     };
-    let is_there = |thing: &Arc<Thing>| thing.day.is_some_and(|at| at <= day);
-    let last = read.things.iter().rposition(|thing| thing.day.is_some());
+    let is_there = |thing: &Arc<Thing>| thing.day.is_some_and(|at| at <= day) && made.find.lets_in(thing);
+    let last = read
+      .things
+      .iter()
+      .rposition(|thing| thing.day.is_some() && made.find.lets_in(thing));
     if let Some(at) = read.things.iter().position(is_there).or(last) {
       let key = read.things[at].key.clone();
       self.found = Some(key.clone());
@@ -467,7 +486,7 @@ impl LogScreen {
   }
 
   /// Takes what Mako read from the file.
-  fn take(&mut self, read: Result<Option<Read>, Problem>, is_fetching: bool) {
+  fn take(&mut self, read: Result<Option<Read>, Problem>, is_fetching: bool, cx: &App) {
     let read = match read {
       Ok(Some(read)) => read,
       Ok(None) => return,
@@ -480,12 +499,11 @@ impl LogScreen {
     };
     self.problem = None;
     let takes_next = std::mem::take(&mut self.takes_next);
-    let count = self.seen.as_ref().map_or(0, |seen| news(&seen.things, &read.things));
-    if count > 0 && !takes_next && !is_fetching {
-      self.waiting = Some((read, count));
-    } else {
+    if takes_next || is_fetching {
       self.waiting = None;
       self.seen = Some(read);
+    } else {
+      self.wait_with(read, &self.finding(cx));
     }
     let seen = self.seen.as_ref().map(|seen| seen.things.clone()).unwrap_or_default();
     if let Some(key) = &self.reveal
@@ -494,6 +512,20 @@ impl LogScreen {
       let key = key.clone();
       self.reveal = None;
       self.show(&key, at);
+    }
+  }
+
+  /// Keeps a log back while it has new entries that the search lets through, and shows it at once when it has none.
+  fn wait_with(&mut self, read: Read, find: &Find) {
+    let count = self
+      .seen
+      .as_ref()
+      .map_or(0, |seen| news(&seen.things, &read.things, find));
+    if count > 0 {
+      self.waiting = Some((read, count));
+    } else {
+      self.waiting = None;
+      self.seen = Some(read);
     }
   }
 
@@ -564,7 +596,7 @@ impl Mako {
         if this.docs.log.turn == turn && this.docs.log.asked.is_some() {
           this.docs.log.asked = Some((Instant::now(), false));
           let is_fetching = this.fetched(&host).is_some_and(|fetched| !fetched.is_done);
-          this.docs.log.take(read, is_fetching);
+          this.docs.log.take(read, is_fetching, cx);
           cx.notify();
         }
       });
@@ -781,7 +813,9 @@ impl Mako {
             .on_click(cx.listener(|this, _, window, cx| {
               let log = &mut this.docs.log;
               if let Some((read, _)) = log.waiting.take() {
-                let newest = read.things.iter().find(|thing| thing.changes().is_some());
+                let find = log.finding(cx);
+                let mut things = read.things.iter();
+                let newest = things.find(|thing| thing.changes().is_some() && find.lets_in(thing));
                 let newest = newest.map(|thing| thing.key.clone());
                 log.seen = Some(read);
                 log.current = newest;
@@ -1436,11 +1470,13 @@ fn mark_words(entry: &Entry, clock: &Clock) -> String {
   }
 }
 
-/// How many looks of the new log found something and are not in the old one.
-fn news(old: &[Arc<Thing>], new: &[Arc<Thing>]) -> usize {
+/// How many looks of the new log found something that the search lets through and are not in the old one.
+fn news(old: &[Arc<Thing>], new: &[Arc<Thing>], find: &Find) -> usize {
   let old: HashSet<&SharedString> = old.iter().map(|thing| &thing.key).collect();
   let new = new.iter().filter(|thing| thing.changes().is_some());
-  new.filter(|thing| !old.contains(&thing.key)).count()
+  new
+    .filter(|thing| !old.contains(&thing.key) && find.lets_in(thing))
+    .count()
 }
 
 /// A box that says what is wrong, or why there is no log.

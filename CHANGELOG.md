@@ -150,6 +150,10 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - A Mako that slept while it saved notes, or whose share did not answer for a while, no longer writes over what another
   Mako saved meanwhile. It says that the save failed.
 - Mako refuses to save notes over 1 MB and keeps your text in the editor. It saved them, and could not open them again.
+- "Go to" in a change log lands on an entry that shows when you search the log or pick a kind. It could pick a hidden
+  one, and then nothing moved.
+- The button for new entries in a change log counts only those that fit the search and the kind, and lands on the newest
+  of them. The others join the log with no button.
 - When somebody moved an entry of your own in a change log while you changed it, Mako says so and asks which day and
   text to keep. It moved the entry again and said nothing.
 - When two entries that somebody typed into `log.md` have the same words, Mako changes the one that you opened, or says
