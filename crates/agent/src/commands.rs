@@ -8,7 +8,7 @@ use std::{
   time::Duration,
 };
 
-use chrono::{DateTime, Local};
+use jiff::{Timestamp, tz::TimeZone};
 use mako_files::rights;
 use mako_model::{ApprovalId, Code, clean};
 use mako_updater::{Updater, is_older};
@@ -309,6 +309,13 @@ fn foreign(folder: &Path, path: &Path, command: &str) -> String {
   }
 }
 
+/// A time as the clock of this host shows it. One that no date fits is the start of 1970.
+fn local(at: i64) -> String {
+  let at = Timestamp::from_millisecond(at).unwrap_or_default();
+  let at = at.to_zoned_datetime(TimeZone::system());
+  at.strftime("%Y-%m-%d %H:%M").to_string()
+}
+
 /// Says how to find the agent, which may run as another user on a folder of its own. The command looked in one folder.
 fn no_agent(folder: &Path, command: &str) -> String {
   let find = if cfg!(windows) {
@@ -532,7 +539,6 @@ fn table(mut list: Vec<Listed>, is_running: bool) -> String {
   let mut names = BTreeMap::<&str, usize>::new();
   for listed in &list {
     *names.entry(&listed.name).or_default() += 1;
-    let at = DateTime::from_timestamp_millis(listed.at).unwrap_or_default();
     let state = match (listed.is_taken_back, is_running, listed.is_connected) {
       (true, ..) => "taken back, not saved",
       (_, false, _) => "not known",
@@ -542,7 +548,7 @@ fn table(mut list: Vec<Listed>, is_running: bool) -> String {
     rows.push(vec![
       listed.id.to_string(),
       listed.name.clone(),
-      at.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string(),
+      local(listed.at),
       state.into(),
     ]);
   }
@@ -687,6 +693,48 @@ mod tests {
     }
   }
 
+  mod local {
+    use std::process::Command;
+
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    /// The day and the time that the system itself gives for this second.
+    fn of_system(second: i64) -> String {
+      let output = if cfg!(windows) {
+        let time =
+          format!("[DateTimeOffset]::FromUnixTimeSeconds({second}).ToLocalTime().ToString('yyyy-MM-dd HH:mm')");
+        Command::new("powershell")
+          .args(["-NoProfile", "-Command", &time])
+          .output()
+      } else {
+        let time = if cfg!(target_os = "macos") {
+          ["-r".into(), second.to_string()]
+        } else {
+          ["-d".into(), format!("@{second}")]
+        };
+        Command::new("/bin/date").args(time).arg("+%Y-%m-%d %H:%M").output()
+      };
+      String::from_utf8(output.unwrap().stdout).unwrap().trim().into()
+    }
+
+    #[test]
+    fn it_shows_the_start_of_1970_for_a_time_that_no_date_fits() {
+      for at in [i64::MIN, 253_402_300_800_000, i64::MAX] {
+        assert_eq!(local(at), local(0));
+      }
+    }
+
+    #[test]
+    fn it_shows_the_time_that_the_system_shows() {
+      // A day in winter and one in summer.
+      for second in [1_768_478_400, 1_784_116_800] {
+        assert_eq!(local(second * 1000), of_system(second));
+      }
+    }
+  }
+
   mod quote {
     use pretty_assertions::assert_eq;
 
@@ -742,17 +790,13 @@ mod tests {
 
     #[test]
     fn it_shows_the_newest_first_in_columns() {
-      let at = Local::now().timestamp_millis();
-      let day = |at| {
-        let at = DateTime::from_timestamp_millis(at).unwrap().with_timezone(&Local);
-        at.format("%Y-%m-%d %H:%M").to_string()
-      };
+      let at = mako_model::now();
       let list = vec![listed(0, "9d04b7aa", "laptop"), listed(at, "3fa9c21e", "aaron-desk")];
       let expected = format!(
         "2 Makos are approved on this agent.\n\n  ID         Name         Approved           Connected now\n  3fa9c21e   \
          aaron-desk   {}   no\n  9d04b7aa   laptop       {}   yes\n\nTo take one back: mako-agent revoke <ID>",
-        day(at),
-        day(0)
+        local(at),
+        local(0)
       );
       assert_eq!(wrap(&table(list, true)), expected);
     }

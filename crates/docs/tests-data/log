@@ -1,0 +1,94 @@
+# Change log of pi
+
+<!-- mako log 1 -->
+<!-- mako has a1 8 -->
+<!-- mako has m1 2 -->
+
+All times are in UTC.
+
+## 9999-12-30
+
+### In the hour before 00:00
+
+<!-- mako a1-7 9999-12-29T23:00:00Z 9999-12-30T00:00:00Z -->
+
+- `+` far away
+
+## 2027-10-09
+
+### Docs were turned off
+
+<!-- mako a1-6 2027-01-02T01:02:03Z 2027-10-09T10:11:12Z -->
+
+Docs were turned off on this host from 2027-01-02 to 2027-10-09. The log starts anew on 2027-10-09 at 10:11. What changed
+meanwhile is not listed.
+
+## 2027-01-01
+
+### Disks and Ports are known from here
+
+<!-- mako a1-5 2027-01-01T12:00:00Z 2027-01-01T12:00:00Z -->
+
+Disks and Ports are known from 2027-01-01 at 12:00. Those that were there then are not listed as new.
+
+### Between 2026-12-31 21:00 and 2027-01-01 09:00
+
+<!-- mako a1-4 2026-12-31T21:00:00Z 2027-01-01T09:00:00Z -->
+
+The agent was off, so the time is not known closer.
+
+- `+` over the year
+
+## 2026-12-31
+
+### Between 00:00 and 23:59
+
+<!-- mako m1-2 2026-12-31T00:00:00Z 2026-12-31T23:59:59Z -->
+
+Mako was closed, so the time is not known closer.
+
+- `+` a
+- `~` b
+
+And 2 other packages:
+
+- `+` c
+- `~` d
+
+## 2026-03-08
+
+### Between 07:59 and 09:05
+
+<!-- mako m1-1 2026-03-08T07:59:59Z 2026-03-08T09:05:07Z -->
+
+- `−` Port closed: 80/tcp
+
+## 2024-03-01
+
+### In the hour before 00:30
+
+<!-- mako a1-3 2024-02-29T23:30:00Z 2024-03-01T00:30:00Z -->
+
+- `~` leap day
+
+## 1970-01-01
+
+### In the hour before 00:00
+
+<!-- mako a1-8 1970-01-01T00:00:00Z 1970-01-01T00:00:00Z -->
+
+- `+` no time
+
+### The log starts here
+
+<!-- mako a1-1 1970-01-01T00:00:00Z 1970-01-01T00:00:00Z -->
+
+The log starts here, on 1970-01-01 at 00:00. Nothing before it is known.
+
+## 1969-12-31
+
+### Between 22:30 and 23:59
+
+<!-- mako a1-2 1969-12-31T22:30:00Z 1969-12-31T23:59:59Z -->
+
+- `+` before 1970

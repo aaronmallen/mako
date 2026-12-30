@@ -26,6 +26,11 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Only you can open the list of what changed on a host. Its agent also closes one that others could open, such as after
   a restore, and says so in its log. It does not use a list that belongs to another user.
 - An agent holds its history in memory once and not twice while it sends all of it to a Mako.
+- A clock with a format of your own shows other text for some codes. `%c` gives `2026 M12 27, Sun 15:04:05`, `%x` gives
+  `2026 M12 27`, `%r` drops the zero before the hour, `%f` and `%+` drop the zeros at the end of a fraction, `%Z` gives
+  the name of the time zone, such as `CST`, and `%:::z` adds the minutes where the time zone has some.
+- When the time zone of a computer changes, Mako shows times in the new one within five minutes. It took a second.
+- Mako shows a time after the year 9999, which only a wrong clock gives, as the start of 1970.
 
 ### Fixed
 

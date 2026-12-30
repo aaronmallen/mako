@@ -8,10 +8,11 @@ repository.workspace = true
 version.workspace = true
 
 [dependencies]
-chrono = { features = ["clock"], workspace = true }
 clap = { features = ["derive", "env"], workspace = true }
 dir_spec.workspace = true
 futures-util = { features = ["sink"], workspace = true }
+# Windows has no list of time zones, so jiff brings one there.
+jiff = { features = ["tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"], workspace = true }
 mako-collector.workspace = true
 mako-files.workspace = true
 mako-model.workspace = true

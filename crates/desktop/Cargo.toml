@@ -59,11 +59,12 @@ conflicts = ["mako"]
 depends = ["libxcb", "libxkbcommon", "libxkbcommon-x11", "vulkan-icd-loader"]
 
 [dependencies]
-chrono = { features = ["clock"], workspace = true }
 clap = { features = ["derive"], workspace = true }
 dir_spec.workspace = true
 gpui-kit.workspace = true
 image.workspace = true
+# Windows has no list of time zones, so jiff brings one there.
+jiff = { features = ["tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"], workspace = true }
 log = { features = ["std"], workspace = true }
 mako-config.workspace = true
 mako-docs.workspace = true

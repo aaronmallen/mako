@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use chrono::DateTime;
+use jiff::Timestamp;
 
 use crate::{
   Problem,
@@ -126,8 +126,8 @@ pub fn save(folder: &Path, before: &Notes, text: &str) -> Result<Saved, Problem>
 /// that file.
 pub fn set_aside(folder: &Path, source: &str, text: &str, at: i64) -> Result<String, Problem> {
   let stem = source.trim_end_matches(".md");
-  let time = DateTime::from_timestamp_millis(at).unwrap_or_default();
-  let first = format!("{stem} (not kept, {})", time.format("%-d %b %H-%M"));
+  let time = Timestamp::from_millisecond(at).unwrap_or_default();
+  let first = format!("{stem} (not kept, {})", time.strftime("%-d %b %H-%M"));
   let names = (2..).map(|number| format!("{first} ({number}).md"));
   let lock = Lock::take(folder)?;
   let mut names = std::iter::once(format!("{first}.md")).chain(names);

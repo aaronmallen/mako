@@ -11,7 +11,6 @@ version = "26.12.3"
 [workspace.dependencies]
 base64 = "0.23"
 cargo-packager-updater = "0.2"
-chrono = { default-features = false, version = "0.4" }
 clap = "4.6"
 compote = "0.3"
 dir_spec = "0.5"
@@ -24,6 +23,7 @@ gpui-kit = { default-features = false, features = [
   "x11",
 ], version = "1.1" }
 image = { default-features = false, features = ["png"], version = "0.25" }
+jiff = { default-features = false, version = "1.1" }
 keyring = "4.2"
 keyring-core = "1.1"
 log = "0.4"

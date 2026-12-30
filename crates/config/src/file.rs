@@ -261,6 +261,14 @@ mod tests {
       }
 
       #[test]
+      fn it_reads_a_clock_with_a_code_of_an_older_version() {
+        for (old, new) in [("%v", "%e-%b-%Y"), ("%+", "%Y-%m-%dT%H:%M:%S%.f%:z")] {
+          let (_directory, file) = file(&format!("clock = '{old}'\n"));
+          assert_eq!(file.load().unwrap().clock().to_string(), new);
+        }
+      }
+
+      #[test]
       fn it_reads_the_settings_of_26_12_1_with_its_presets() {
         let (_directory, file) = file(
           "redraw = '5s'\npreset = 'Preset 1'\npresets = [{ name = 'Preset 1', panels = ['cpu'] }]\n\n\

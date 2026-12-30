@@ -6,7 +6,7 @@ use std::{
   time::{SystemTime, UNIX_EPOCH},
 };
 
-use chrono::DateTime;
+use jiff::Timestamp;
 use mako_model::{Entry, Inventory};
 
 use crate::{
@@ -375,8 +375,8 @@ impl Folder {
     let Some(folder) = self.locate(&retired.folder, &retired.id, by_name) else {
       return Ok(());
     };
-    let day = DateTime::from_timestamp_millis(retired.at).unwrap_or_default();
-    let name = format!("{} (until {})", folder_name(&retired.name), day.format("%-d %b %Y"));
+    let day = Timestamp::from_millisecond(retired.at).unwrap_or_default();
+    let name = format!("{} (until {})", folder_name(&retired.name), day.strftime("%-d %b %Y"));
     let name = self.free(&name);
     Ok(Lock::take(&self.root.join(folder))?.move_to(&self.root.join(name))?)
   }

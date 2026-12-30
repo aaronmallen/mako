@@ -6,7 +6,6 @@ use std::{
   time::{Duration, Instant},
 };
 
-use chrono::{Datelike, NaiveDate};
 use gpui_kit::{
   AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement,
   IntoElement, ListOffset, ParentElement, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
@@ -17,6 +16,7 @@ use gpui_kit::{
   prelude::FluentBuilder,
   px, relative,
 };
+use jiff::civil::Date;
 use mako_config::{Clock, DocsTab, SourceType};
 use mako_docs::{Item, ItemKind, Page, Problem, Stamp};
 use mako_model::{Entry, EntryKind, Line, Sign};
@@ -383,7 +383,7 @@ impl LogScreen {
   }
 
   /// Goes to the newest entry on this day or before it.
-  fn go_to_day(&mut self, day: NaiveDate) {
+  fn go_to_day(&mut self, day: Date) {
     let Some(read) = &self.seen else {
       return;
     };
@@ -517,7 +517,7 @@ struct Made {
   form: Option<(SharedString, FocusHandle)>,
   opened: HashMap<SharedString, usize>,
   things: usize,
-  today: NaiveDate,
+  today: Date,
 }
 
 impl Mako {
@@ -1231,14 +1231,14 @@ struct Shown {
   /// How many looks found a change.
   looks: usize,
   /// The first day that the log knows.
-  since: Option<NaiveDate>,
+  since: Option<Date>,
 }
 
 /// One thing in the log, where the screen has it.
 #[derive(Debug, Eq, PartialEq)]
 pub struct Thing {
   /// The day of this computer. The file has the day in UTC.
-  pub(super) day: Option<NaiveDate>,
+  pub(super) day: Option<Date>,
   pub(super) item: Item,
   /// What tells it from the others, also after the file changed.
   pub(super) key: SharedString,
@@ -1259,26 +1259,26 @@ impl Thing {
 pub type Things = Arc<Vec<Arc<Thing>>>;
 
 /// The heading of a day.
-pub(super) fn day_name(day: NaiveDate, today: NaiveDate) -> String {
-  match (today - day).num_days() {
-    0 => "Today".into(),
-    1 => "Yesterday".into(),
-    _ if day.year() == today.year() => day.format("%a %-d %b").to_string(),
-    _ => day.format("%-d %b %Y").to_string(),
+pub(super) fn day_name(day: Date, today: Date) -> String {
+  match day {
+    _ if day == today => "Today".into(),
+    _ if day.tomorrow().ok() == Some(today) => "Yesterday".into(),
+    _ if day.year() == today.year() => day.strftime("%a %-d %b").to_string(),
+    _ => day.strftime("%-d %b %Y").to_string(),
   }
 }
 
 /// A day inside a sentence, with the year when that is another one.
-pub(super) fn short_day(day: NaiveDate, today: NaiveDate) -> String {
+pub(super) fn short_day(day: Date, today: Date) -> String {
   let style = if day.year() == today.year() {
     "%-d %b"
   } else {
     "%-d %b %Y"
   };
-  day.format(style).to_string()
+  day.strftime(style).to_string()
 }
 
-pub(super) fn today() -> NaiveDate {
+pub(super) fn today() -> Date {
   local_day(mako_model::now())
 }
 
@@ -1475,10 +1475,10 @@ fn package(change: &str) -> &str {
 fn progress(name: &str, fetched: &Fetched) -> String {
   let entries = counted(fetched.entries, "entry", "entries");
   if fetched.is_done {
-    let back = local_day(fetched.from).format("%-d %b %Y");
+    let back = local_day(fetched.from).strftime("%-d %b %Y");
     return format!("Got {entries} from the agent of {name}, back to {back}.");
   }
-  let so_far = local_day(fetched.to).format("%B %Y");
+  let so_far = local_day(fetched.to).strftime("%B %Y");
   format!(
     "Getting the log from the agent of {name}: up to {so_far} so far, {entries}. You can read while it runs. Newer \
      entries join at the top."
@@ -1496,7 +1496,7 @@ fn rows(things: &[Arc<Thing>], made: &Made) -> (Vec<Row>, Shown) {
     ..Shown::default()
   };
   let mut rows = Vec::new();
-  let mut last: Option<Option<NaiveDate>> = None;
+  let mut last: Option<Option<Date>> = None;
   let count = if is_narrowed { things.len() } else { made.count };
   for thing in things.iter().take(count) {
     if let Some(find) = &find {

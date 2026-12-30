@@ -8,8 +8,8 @@ repository.workspace = true
 version.workspace = true
 
 [dependencies]
-chrono = { features = ["alloc"], workspace = true }
 getset.workspace = true
+jiff = { features = ["alloc"], workspace = true }
 mako-files.workspace = true
 mako-model.workspace = true
 ring.workspace = true

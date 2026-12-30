@@ -1,4 +1,4 @@
-use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone};
+use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
 use mako_config::{Clock, NetworkUnits, Temperature, Units};
 use mako_model::Metric;
 
@@ -29,8 +29,8 @@ pub fn ceiling(highest: f64, floor: f64) -> f64 {
 
 pub fn clock(at: i64, clock: &Clock) -> String {
   local(at)
-    .format(match clock {
-      Clock::Custom(format) => format,
+    .strftime(match clock {
+      Clock::Custom(format) => format.as_str(),
       Clock::Twelve => "%-I:%M:%S %p",
       Clock::TwentyFour => "%H:%M:%S",
     })
@@ -51,17 +51,17 @@ pub fn count(number: usize) -> String {
 }
 
 pub fn day(at: i64) -> String {
-  local(at).format("%b %-d").to_string()
+  local(at).strftime("%b %-d").to_string()
 }
 
 /// The day of a time, on this computer.
-pub fn local_day(at: i64) -> NaiveDate {
-  local(at).date_naive()
+pub fn local_day(at: i64) -> Date {
+  local(at).date()
 }
 
 /// A time today, or the day for anything older.
 pub fn moment(at: i64, now: i64, clock: &Clock) -> String {
-  if local(at).date_naive() == local(now).date_naive() {
+  if local(at).date() == local(now).date() {
     time(at, clock)
   } else {
     format!("{} {}", day(at), time(at, clock))
@@ -72,12 +72,12 @@ pub fn moment(at: i64, now: i64, clock: &Clock) -> String {
 pub fn on_day(at: i64, now: i64, clock: &Clock) -> String {
   let (day, today) = (local(at), local(now));
   let time = time(at, clock);
-  if day.date_naive() == today.date_naive() {
+  if day.date() == today.date() {
     format!("today at {time}")
   } else if day.year() == today.year() {
-    format!("on {} at {time}", day.format("%-d %b"))
+    format!("on {} at {time}", day.strftime("%-d %b"))
   } else {
-    format!("on {} at {time}", day.format("%-d %b %Y"))
+    format!("on {} at {time}", day.strftime("%-d %b %Y"))
   }
 }
 
@@ -92,15 +92,11 @@ pub fn rate(bytes: f64) -> String {
 }
 
 /// Reads a day that a person typed. Without a year it is one of this year.
-pub fn read_day(text: &str, today: NaiveDate) -> Option<NaiveDate> {
+pub fn read_day(text: &str, today: Date) -> Option<Date> {
   let text = text.trim().replace(',', "");
   let with_year = format!("{text} {}", today.year());
   let styles = ["%Y-%m-%d", "%d %b %Y", "%b %d %Y"];
-  let read = |text: &str| {
-    styles
-      .iter()
-      .find_map(|style| NaiveDate::parse_from_str(text, style).ok())
-  };
+  let read = |text: &str| styles.iter().find_map(|style| Date::strptime(style, text).ok());
   // A year of two digits would be one of long ago.
   read(&text)
     .or_else(|| read(&with_year))
@@ -126,11 +122,11 @@ pub fn short_traffic(bytes: f64, units: NetworkUnits) -> String {
 
 /// Since when something is so, as it stands behind a sentence.
 pub fn since(at: i64, now: i64, clock: &Clock) -> String {
-  let (day, today) = (local(at).date_naive(), local(now).date_naive());
+  let (day, today) = (local(at).date(), local(now).date());
   let time = time(at, clock);
   if day == today {
     format!("since {time}")
-  } else if day.checked_add_days(Days::new(1)) == Some(today) {
+  } else if day.tomorrow().ok() == Some(today) {
     format!("since yesterday at {time}")
   } else {
     let format = if day.year() == today.year() {
@@ -138,7 +134,7 @@ pub fn since(at: i64, now: i64, clock: &Clock) -> String {
     } else {
       "%-d %B %Y"
     };
-    format!("since {}, {time}", day.format(format))
+    format!("since {}, {time}", day.strftime(format))
   }
 }
 
@@ -164,8 +160,8 @@ pub fn temperature(celsius: f64, unit: Temperature) -> String {
 
 pub fn time(at: i64, clock: &Clock) -> String {
   local(at)
-    .format(match clock {
-      Clock::Custom(format) => format,
+    .strftime(match clock {
+      Clock::Custom(format) => format.as_str(),
       Clock::Twelve => "%-I:%M %p",
       Clock::TwentyFour => "%H:%M",
     })
@@ -207,16 +203,19 @@ pub fn value(metric: Metric, value: f64, units: NetworkUnits) -> String {
 }
 
 pub fn weekday(at: i64) -> String {
-  local(at).format("%a").to_string()
+  local(at).strftime("%a").to_string()
 }
 
 /// A day with its year, as in 27 Dec 2026.
 pub fn whole_day(at: i64) -> String {
-  local(at).format("%-d %b %Y").to_string()
+  local(at).strftime("%-d %b %Y").to_string()
 }
 
-fn local(at: i64) -> DateTime<Local> {
-  Local.timestamp_millis_opt(at).single().unwrap_or_default()
+/// A time as the clock of this computer shows it. A host can send any number, and one that no date fits is the start of
+/// 1970.
+fn local(at: i64) -> ZonedDateTime {
+  let at = Timestamp::from_millisecond(at).unwrap_or_default();
+  at.to_zoned_datetime(TimeZone::system())
 }
 
 const fn per_byte(units: NetworkUnits) -> f64 {
@@ -272,6 +271,55 @@ mod tests {
     }
   }
 
+  mod local {
+    use std::process::Command;
+
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    /// The day and the time that the system itself gives for this second.
+    fn of_system(second: i64) -> String {
+      let output = if cfg!(windows) {
+        let time =
+          format!("[DateTimeOffset]::FromUnixTimeSeconds({second}).ToLocalTime().ToString('yyyy-MM-dd HH:mm')");
+        Command::new("powershell")
+          .args(["-NoProfile", "-Command", &time])
+          .output()
+      } else {
+        let time = if cfg!(target_os = "macos") {
+          ["-r".into(), second.to_string()]
+        } else {
+          ["-d".into(), format!("@{second}")]
+        };
+        Command::new("/bin/date").args(time).arg("+%Y-%m-%d %H:%M").output()
+      };
+      String::from_utf8(output.unwrap().stdout).unwrap().trim().into()
+    }
+
+    #[test]
+    fn it_shows_the_start_of_1970_for_a_time_that_no_date_fits() {
+      for at in [i64::MIN, 253_402_300_800_000, i64::MAX] {
+        assert_eq!(local(at), local(0));
+      }
+    }
+
+    #[test]
+    fn it_shows_the_time_that_the_system_shows() {
+      // A day in winter and one in summer.
+      for second in [1_768_478_400, 1_784_116_800] {
+        assert_eq!(
+          format!(
+            "{} {}",
+            local_day(second * 1000),
+            time(second * 1000, &Clock::TwentyFour)
+          ),
+          of_system(second)
+        );
+      }
+    }
+  }
+
   mod rate {
     use mako_config::NetworkUnits::{Bits, Bytes};
     use pretty_assertions::assert_eq;
@@ -290,6 +338,7 @@ mod tests {
   }
 
   mod since {
+    use jiff::civil::date;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -297,8 +346,9 @@ mod tests {
     #[test]
     fn it_names_the_day_only_when_it_is_another_one() {
       let at = |month, day, hour| {
-        let time = Local.with_ymd_and_hms(2026, month, day, hour, 5, 0);
-        time.unwrap().timestamp_millis()
+        let time = date(2026, month, day).at(hour, 5, 0, 0);
+        let time = time.to_zoned_datetime(TimeZone::system()).unwrap();
+        time.timestamp().as_millisecond()
       };
       let since = |then| since(then, at(12, 27, 23), &Clock::TwentyFour);
       assert_eq!(since(at(12, 27, 0)), "since 00:05");

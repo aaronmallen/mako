@@ -1,5 +1,6 @@
 //! What a person writes in the change log.
 
+use jiff::{ToSpan, ZonedDateTime, civil::Date};
 use pretty_assertions::assert_eq;
 
 use super::{
@@ -10,9 +11,12 @@ use super::{
 
 const SAVE: &str = if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" };
 
-fn day(days_ago: u64) -> String {
-  let day = chrono::Local::now().date_naive() - chrono::Days::new(days_ago);
-  day.format("%-d %b %Y").to_string()
+fn day(days_ago: i64) -> String {
+  days_from_today(-days_ago).strftime("%-d %b %Y").to_string()
+}
+
+fn days_from_today(days: i64) -> Date {
+  ZonedDateTime::now().date() + days.days()
 }
 
 /// Puts a day in the open form.
@@ -197,10 +201,7 @@ fn it_keeps_a_day_that_changes_during_a_save() {
   lab.stage.wait("the first save", |stage| {
     stage.label("log-status").as_deref() == Some("Not saved")
   });
-  let heading = |days_ago| {
-    let day = chrono::Local::now().date_naive() - chrono::Days::new(days_ago);
-    format!("## {day}\n\n### You wrote")
-  };
+  let heading = |days_ago: i64| format!("## {}\n\n### You wrote", days_from_today(-days_ago));
   assert!(lab.log().contains(&heading(0)), "{}", lab.log());
   lab.stage.press(&[SAVE]);
   wait_for_form(&mut lab, false);
@@ -303,11 +304,11 @@ fn it_says_what_is_wrong_with_an_entry() {
   lab.stage.press(&[SAVE]);
   let error = lab.stage.label("log-error").unwrap();
   assert_eq!(error, "Mako cannot read this date. Pick a day, such as 27 Dec 2026.");
-  let tomorrow = chrono::Local::now().date_naive() + chrono::Days::new(1);
+  let tomorrow = days_from_today(1);
   lab
     .stage
     .press(&[if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }]);
-  lab.stage.write(&tomorrow.format("%-d %b %Y").to_string());
+  lab.stage.write(&tomorrow.strftime("%-d %b %Y").to_string());
   lab.stage.press(&[SAVE]);
   assert!(
     lab

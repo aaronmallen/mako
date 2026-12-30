@@ -2,7 +2,7 @@
 
 use std::{cmp::Reverse, collections::HashMap, ops::Range};
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use mako_model::{Entry, EntryKind, Line, Sign};
 
 use crate::{
@@ -16,7 +16,7 @@ const YOURS: &str = "### You wrote";
 /// A part of the file, without the empty lines after it.
 #[derive(Debug)]
 struct Block {
-  day: Option<NaiveDate>,
+  day: Option<Date>,
   kind: BlockKind,
   range: Range<usize>,
 }
@@ -118,7 +118,7 @@ impl File {
   }
 
   /// Puts a block at the top of a day, and makes that day when it is not there.
-  fn insert_in(&mut self, day: NaiveDate, block: &str) {
+  fn insert_in(&mut self, day: Date, block: &str) {
     let blocks = blocks(&self.text);
     let mut days = blocks.iter().filter(|block| matches!(block.kind, BlockKind::Day));
     if let Some(found) = days.clone().find(|found| found.day == Some(day)) {
@@ -161,7 +161,7 @@ impl File {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Item {
   /// The day whose heading it is under, if there is one above it.
-  pub day: Option<NaiveDate>,
+  pub day: Option<Date>,
   pub kind: ItemKind,
 }
 
@@ -253,12 +253,12 @@ pub enum Place {
   /// On this entry of Mako.
   Comment(Entry),
   /// An entry of their own. The ID is empty for a new one, and for one that somebody typed into the file.
-  Yours { day: NaiveDate, id: String },
+  Yours { day: Date, id: String },
 }
 
 /// Words of a person in the file.
 struct Spot {
-  day: Option<NaiveDate>,
+  day: Option<Date>,
   range: Range<usize>,
   text: String,
 }
@@ -462,8 +462,8 @@ fn comment_on(blocks: &[Block], id: &str) -> Option<Spot> {
   })
 }
 
-fn date(line: &str) -> Option<NaiveDate> {
-  NaiveDate::parse_from_str(line.strip_prefix("## ")?.trim(), "%Y-%m-%d").ok()
+fn date(line: &str) -> Option<Date> {
+  Date::strptime("%Y-%m-%d", line.strip_prefix("## ")?.trim()).ok()
 }
 
 /// Puts a `\` before each line that this file would take for something else.
@@ -701,7 +701,7 @@ fn unguarded(text: &str) -> String {
 }
 
 /// Finds an entry of a person by its ID, or by its words when somebody typed it into the file.
-fn yours(blocks: &[Block], day: NaiveDate, id: &str, before: Option<&str>) -> Option<Spot> {
+fn yours(blocks: &[Block], day: Date, id: &str, before: Option<&str>) -> Option<Spot> {
   let mut found = blocks.iter().filter_map(|block| match &block.kind {
     BlockKind::Yours {
       id: known,
@@ -744,7 +744,7 @@ mod tests {
     Place::Comment(entry)
   }
 
-  fn day(text: &str) -> NaiveDate {
+  fn day(text: &str) -> Date {
     text.parse().unwrap()
   }
 
@@ -773,7 +773,7 @@ mod tests {
     let short = items.map(|item| {
       let day = item
         .day
-        .map_or_else(|| "none".into(), |day| day.format("%d").to_string());
+        .map_or_else(|| "none".into(), |day| day.strftime("%d").to_string());
       let kind = match item.kind {
         ItemKind::Found {
           comment,

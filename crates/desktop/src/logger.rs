@@ -36,7 +36,7 @@ impl Log for Logger {
 
   fn log(&self, record: &Record) {
     if self.enabled(record.metadata()) {
-      let at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+      let at = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H:%M:%S");
       let mut file = self.0.lock().unwrap_or_else(PoisonError::into_inner);
       let _ = writeln!(file, "{at} {} {}: {}", record.level(), record.target(), record.args());
     }

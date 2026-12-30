@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use chrono::{DateTime, Utc};
+use jiff::{Timestamp, ZonedDateTime};
 use mako_monitor::{Docs, Fetched, HostDocs};
 use pretty_assertions::assert_eq;
 
@@ -20,7 +20,7 @@ impl File {
   }
 
   fn day(&mut self, at: i64) -> &mut Self {
-    write!(self.0, "\n## {}\n", time(at).format("%Y-%m-%d")).unwrap();
+    write!(self.0, "\n## {}\n", time(at).strftime("%Y-%m-%d")).unwrap();
     self
   }
 
@@ -45,7 +45,7 @@ impl File {
   }
 
   fn head(&mut self, heading: &str, id: &str, from: i64, to: i64) -> &mut Self {
-    let stamp = |at| time(at).format("%Y-%m-%dT%H:%M:%SZ");
+    let stamp = |at| time(at).strftime("%Y-%m-%dT%H:%M:%SZ");
     write!(
       self.0,
       "\n### {heading}\n\n<!-- mako {id} {} {} -->\n\n",
@@ -134,8 +134,9 @@ fn count(lab: &mut Lab) -> String {
 
 /// Noon today, so that an hour before or after it is the same day.
 fn noon() -> i64 {
-  let noon = chrono::Local::now().date_naive().and_hms_opt(12, 0, 0).unwrap();
-  noon.and_local_timezone(chrono::Local).unwrap().timestamp_millis()
+  let now = ZonedDateTime::now();
+  let noon = now.date().at(12, 0, 0, 0).to_zoned_datetime(now.time_zone().clone());
+  noon.unwrap().timestamp().as_millisecond()
 }
 
 fn packages(count: usize) -> Vec<String> {
@@ -144,8 +145,8 @@ fn packages(count: usize) -> Vec<String> {
     .collect()
 }
 
-fn time(at: i64) -> DateTime<Utc> {
-  DateTime::from_timestamp_millis(at).unwrap()
+fn time(at: i64) -> Timestamp {
+  Timestamp::from_millisecond(at).unwrap()
 }
 
 fn type_in(lab: &mut Lab, key: &str, words: &str) {
@@ -223,7 +224,7 @@ fn it_moves_by_entry_and_by_day() {
   lab.stage.press(&["enter"]);
   assert!(!lab.stage.shows("log line a1b2-8 other 0"));
   lab.stage.press(&["k", "up"]);
-  let day = time(noon() - 9 * DAY).format("%-d %b %Y").to_string();
+  let day = time(noon() - 9 * DAY).strftime("%-d %b %Y").to_string();
   type_in(&mut lab, "g", &day);
   assert_eq!(current(&mut lab).as_deref(), Some("m1b2-6"));
   assert!(lab.stage.shows("log m1b2-6"));

@@ -1,6 +1,5 @@
 //! What the user writes in the change log: entries of their own, and comments on those of Mako.
 
-use chrono::NaiveDate;
 use gpui_kit::{
   App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Role,
   SharedString, Stateful, StatefulInteractiveElement, Styled, TestSupportExt, Window,
@@ -13,6 +12,7 @@ use gpui_kit::{
   prelude::FluentBuilder,
   px, relative,
 };
+use jiff::civil::Date;
 use mako_docs::{Change, ItemKind, Noted, Place, Problem};
 use mako_model::Entry;
 
@@ -769,7 +769,7 @@ impl Mako {
     &mut self,
     target: Target,
     text: Option<String>,
-    day: Option<NaiveDate>,
+    day: Option<Date>,
     window: &mut Window,
     cx: &mut Context<Self>,
   ) {
@@ -802,7 +802,7 @@ impl Mako {
     field.update(cx, |field, cx| field.focus(window, cx));
     cx.observe(&field, |_, _, cx| cx.notify()).detach();
     let has_date = !matches!(target, Target::Comment(_));
-    let day = SharedString::from(day.map_or_else(String::new, |day| day.format("%-d %b %Y").to_string()));
+    let day = SharedString::from(day.map_or_else(String::new, |day| day.strftime("%-d %b %Y").to_string()));
     let date = has_date.then(|| {
       let date = cx.new(|cx| {
         InputState::new(window, cx)

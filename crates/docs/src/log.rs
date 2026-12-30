@@ -9,7 +9,7 @@ use std::{
   fmt::Write,
 };
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use mako_model::{Entry, EntryKind, Line};
 
 use crate::Problem;
@@ -31,7 +31,7 @@ const VERSION: u32 = 1;
 
 #[derive(Clone, Debug)]
 struct Day<'a> {
-  date: NaiveDate,
+  date: Date,
   /// Each entry that a look gave, with all that people wrote below it.
   entries: Vec<Found<'a>>,
   /// The heading, and all before the first of those entries.
@@ -56,7 +56,7 @@ impl<'a> Found<'a> {
 
 /// What a piece of the file starts with.
 enum Head<'a> {
-  Day(NaiveDate),
+  Day(Date),
   Found(Found<'a>),
   Start,
 }
@@ -191,7 +191,7 @@ impl<'a> Log<'a> {
     for line in text.split_inclusive('\n') {
       let next = offset + line.len();
       let new = if let Some(heading) = line.strip_prefix("## ") {
-        let date = NaiveDate::parse_from_str(heading.trim(), "%Y-%m-%d");
+        let date = Date::strptime("%Y-%m-%d", heading.trim());
         date.ok().map(Head::Day)
       } else if line.starts_with("### ") {
         // The comment is the first line under the heading that says anything.
@@ -231,7 +231,7 @@ impl<'a> Log<'a> {
   pub fn with(&self, entries: &[Entry]) -> String {
     let mut has = self.has();
     let mut known = Known::of(self);
-    let mut new: BTreeMap<Reverse<NaiveDate>, Vec<(Key, String)>> = BTreeMap::new();
+    let mut new: BTreeMap<Reverse<Date>, Vec<(Key, String)>> = BTreeMap::new();
     for entry in entries {
       let Some(id) = Id::parse(entry.id()) else {
         continue;
@@ -291,7 +291,7 @@ impl<'a> Log<'a> {
   }
 
   /// Whether a later part of the file has this day, for a file that is not in order.
-  fn has_day(&self, from: usize, date: NaiveDate) -> bool {
+  fn has_day(&self, from: usize, date: Date) -> bool {
     self.days[from..].iter().any(|day| day.date == date)
   }
 
@@ -406,7 +406,7 @@ impl Out {
     self.is_new = true;
   }
 
-  fn day(&mut self, date: NaiveDate, entries: Vec<(Key, String)>) {
+  fn day(&mut self, date: Date, entries: Vec<(Key, String)>) {
     self.add(&format!("## {date}\n\n"));
     for (_, text) in sorted(entries).into_iter().rev() {
       self.add(&text);
@@ -431,8 +431,8 @@ impl Out {
   }
 }
 
-pub fn day(at: i64) -> NaiveDate {
-  time(at).date_naive()
+pub fn day(at: i64) -> Date {
+  TimeZone::UTC.to_datetime(time(at)).date()
 }
 
 /// A log with nothing in it.
@@ -445,7 +445,7 @@ pub fn marked_entry<'a>(line: &'a str, start: &str) -> Option<(&'a str, i64, i64
   let mut words = line.strip_prefix(start)?.strip_suffix("-->")?.split_whitespace();
   let id = words.next()?;
   Id::parse(id)?;
-  let mut time = || Some(DateTime::parse_from_rfc3339(words.next()?).ok()?.timestamp_millis());
+  let mut time = || Some(words.next()?.parse::<Timestamp>().ok()?.as_millisecond());
   Some((id, time()?, time()?))
 }
 
@@ -462,7 +462,7 @@ pub fn renamed(text: &str, host: &str) -> String {
 
 /// A time in a mark.
 pub fn stamp(at: i64) -> String {
-  time(at).format("%Y-%m-%dT%H:%M:%SZ").to_string()
+  time(at).strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
 /// One change as it stands in the file, after the dash.
@@ -485,15 +485,15 @@ fn heading(entry: &Entry, is_agent: bool) -> String {
   let (from, to) = (time(entry.from()), time(entry.to()));
   match entry.kind() {
     EntryKind::Changes if is_agent && entry.to() - entry.from() <= HOUR_MS => {
-      format!("In the hour before {}", to.format("%H:%M"))
+      format!("In the hour before {}", to.strftime("%H:%M"))
     }
-    EntryKind::Changes if from.date_naive() == to.date_naive() => {
-      format!("Between {} and {}", from.format("%H:%M"), to.format("%H:%M"))
+    EntryKind::Changes if day(entry.from()) == day(entry.to()) => {
+      format!("Between {} and {}", from.strftime("%H:%M"), to.strftime("%H:%M"))
     }
     EntryKind::Changes => format!(
       "Between {} and {}",
-      from.format("%Y-%m-%d %H:%M"),
-      to.format("%Y-%m-%d %H:%M")
+      from.strftime("%Y-%m-%d %H:%M"),
+      to.strftime("%Y-%m-%d %H:%M")
     ),
     EntryKind::Known(parts) => format!("{} are{KNOWN}", list(parts)),
     EntryKind::Off => OFF.into(),
@@ -557,17 +557,17 @@ fn text(entry: &Entry, id: Id) -> String {
     EntryKind::Known(parts) => format!(
       "{} are known from {}. Those that were there then are not listed as new.\n\n",
       list(parts),
-      to.format("%Y-%m-%d at %H:%M")
+      to.strftime("%Y-%m-%d at %H:%M")
     ),
     EntryKind::Off => format!(
       "Docs were turned off on this host from {} to {}. The log starts anew on {}. What changed\nmeanwhile is not listed.\n\n",
-      from.format("%Y-%m-%d"),
-      to.format("%Y-%m-%d"),
-      to.format("%Y-%m-%d at %H:%M")
+      from.strftime("%Y-%m-%d"),
+      to.strftime("%Y-%m-%d"),
+      to.strftime("%Y-%m-%d at %H:%M")
     ),
     EntryKind::Started => format!(
       "The log starts here, on {}. Nothing before it is known.\n\n",
-      to.format("%Y-%m-%d at %H:%M")
+      to.strftime("%Y-%m-%d at %H:%M")
     ),
   };
   text.push_str(&paragraph);
@@ -597,8 +597,9 @@ fn text(entry: &Entry, id: Id) -> String {
   text
 }
 
-fn time(at: i64) -> DateTime<Utc> {
-  DateTime::from_timestamp_millis(at).unwrap_or_default()
+/// A time of a host can be any number. One that no date fits is the start of 1970.
+fn time(at: i64) -> Timestamp {
+  Timestamp::from_millisecond(at).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -606,6 +607,7 @@ pub mod tests {
   use mako_model::Sign;
 
   use super::*;
+  use crate::{Change, ItemKind, Page, Place, page::change};
 
   const AGENT: &str = "a5e0c41d29ab7";
   const MAKO: &str = "m7b20f6c8d1e4";
@@ -619,7 +621,7 @@ pub mod tests {
   }
 
   fn at(text: &str) -> i64 {
-    DateTime::parse_from_rfc3339(text).unwrap().timestamp_millis()
+    text.parse::<Timestamp>().unwrap().as_millisecond()
   }
 
   /// Changes that one look found.
@@ -864,6 +866,63 @@ pub mod tests {
           text.len()
         );
         assert_eq!(more.matches("### ").count(), 100_001);
+      }
+
+      #[test]
+      fn it_writes_the_same_bytes_as_an_older_version() {
+        let kept = include_str!("../tests-data/log");
+        let entries = [
+          mark_of("a1-1", EntryKind::Started, "1970-01-01T00:00:00Z"),
+          changes(
+            "a1-2",
+            "1969-12-31T22:30:00Z",
+            "1969-12-31T23:59:59.999Z",
+            &["+ before 1970"],
+          ),
+          changes(
+            "a1-3",
+            "2024-02-29T23:30:00Z",
+            "2024-03-01T00:30:00.250Z",
+            &["~ leap day"],
+          ),
+          changes(
+            "m1-1",
+            "2026-03-08T07:59:59Z",
+            "2026-03-08T09:05:07Z",
+            &["− Port closed: 80/tcp"],
+          ),
+          changes("m1-2", "2026-12-31T00:00:00Z", "2026-12-31T23:59:59Z", &["+ a", "~ b"])
+            .with_others(vec![to_line("+ c"), to_line("~ d")]),
+          changes(
+            "a1-4",
+            "2026-12-31T21:00:00Z",
+            "2027-01-01T09:00:00Z",
+            &["+ over the year"],
+          ),
+          mark_of(
+            "a1-5",
+            EntryKind::Known(vec!["Disks".into(), "Ports".into()]),
+            "2027-01-01T12:00:00Z",
+          ),
+          Entry::new(EntryKind::Off, at("2027-01-02T01:02:03Z"), at("2027-10-09T10:11:12Z")).with_id("a1-6".into()),
+          changes("a1-7", "9999-12-29T23:00:00Z", "9999-12-30T00:00:00Z", &["+ far away"]),
+          // No date fits this time, so it is the start of 1970.
+          Entry::new(EntryKind::Changes, i64::MAX - 1, i64::MAX)
+            .with_id("a1-8".into())
+            .with_lines(vec![to_line("+ no time")]),
+        ];
+        assert_eq!(log(&entries), kept);
+        assert_eq!(with(kept, &entries), kept);
+        let comment = Change {
+          before: None,
+          place: Place::Comment(entries[2].clone()),
+          text: Some("Mine".into()),
+        };
+        let mark = "> <!-- mako on a1-3 2024-02-29T23:30:00Z 2024-03-01T00:30:00Z -->\n";
+        assert!(change(kept, &comment).unwrap().0.contains(mark));
+        let read = Page::parse(kept).unwrap().items;
+        let found = read.iter().filter(|item| matches!(item.kind, ItemKind::Found { .. }));
+        assert_eq!((found.count(), read.len()), (entries.len(), entries.len()));
       }
 
       #[test]

@@ -5,8 +5,8 @@ use std::{
   time::Duration,
 };
 
-use chrono::format::{Item, StrftimeItems};
 use getset::{CopyGetters, Getters, WithSetters};
+use jiff::{ZonedDateTime, fmt::strtime};
 use mako_model::{ApprovalId, ItemId};
 use serde::{Deserialize, Serialize};
 
@@ -45,8 +45,9 @@ impl TryFrom<String> for Clock {
     match format.as_str() {
       "12h" => Ok(Self::Twelve),
       "24h" => Ok(Self::TwentyFour),
-      custom if custom.contains('%') && StrftimeItems::new(custom).all(|item| item != Item::Error) => {
-        Ok(Self::Custom(format))
+      // A format that works for one time works for all.
+      custom if custom.contains('%') && strtime::format(with_new_codes(custom), &ZonedDateTime::default()).is_ok() => {
+        Ok(Self::Custom(with_new_codes(custom)))
       }
       _ => Err(Error::Invalid(format!(
         "{format} is not a clock. Use 12h, 24h, or a format such as %H:%M:%S."
@@ -444,6 +445,14 @@ pub enum Units {
   Decimal,
 }
 
+/// Writes out the two codes that Mako took up to 26.12.3 and no longer knows. `%%` is no start of a code.
+fn with_new_codes(format: &str) -> String {
+  let parts = format
+    .split("%%")
+    .map(|part| part.replace("%v", "%e-%b-%Y").replace("%+", "%Y-%m-%dT%H:%M:%S%.f%:z"));
+  parts.collect::<Vec<_>>().join("%%")
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -461,8 +470,22 @@ mod tests {
         for name in ["12h", "24h", "%H.%M"] {
           assert_eq!(Clock::try_from(name.to_owned()).unwrap().to_string(), name);
         }
-        for wrong in ["", "noon", "%Q"] {
+        for wrong in ["", "noon", "%E", "%H:%"] {
           assert!(Clock::try_from(wrong.to_owned()).is_err(), "{wrong}");
+        }
+      }
+
+      #[test]
+      fn it_writes_out_the_codes_of_an_older_version() {
+        for (old, new) in [
+          ("%v", "%e-%b-%Y"),
+          ("%+", "%Y-%m-%dT%H:%M:%S%.f%:z"),
+          ("%H:%M %v %v", "%H:%M %e-%b-%Y %e-%b-%Y"),
+          ("%%v %%%v %%+", "%%v %%%e-%b-%Y %%+"),
+        ] {
+          let clock = Clock::try_from(old.to_owned()).unwrap();
+          assert_eq!(clock.to_string(), new);
+          assert_eq!(Clock::try_from(clock.to_string()).unwrap(), clock);
         }
       }
     }
