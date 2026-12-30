@@ -442,27 +442,27 @@ mod tests {
 
   const HOUR: i64 = 60 * 60 * 1000;
 
-  mod store {
+  /// The CPU of each average that a span longer than the detail shows.
+  fn averages(store: &Store, host: &str) -> Vec<f64> {
+    cpus(&store.history(host, 0, 25 * HOUR, 25 * 6).unwrap())
+  }
+
+  fn cpu(at: i64, cpu: f64) -> Reading {
+    Reading::default().with_at(at).with_cpu(Some(cpu))
+  }
+
+  fn cpus(readings: &[Reading]) -> Vec<f64> {
+    readings.iter().filter_map(Reading::cpu).collect()
+  }
+
+  fn store() -> (tempfile::TempDir, Store) {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(&directory.path().join("nested/history.db")).unwrap();
+    (directory, store)
+  }
+
+  mod change {
     use super::*;
-
-    /// The CPU of each average that a span longer than the detail shows.
-    fn averages(store: &Store, host: &str) -> Vec<f64> {
-      cpus(&store.history(host, 0, 25 * HOUR, 25 * 6).unwrap())
-    }
-
-    fn cpu(at: i64, cpu: f64) -> Reading {
-      Reading::default().with_at(at).with_cpu(Some(cpu))
-    }
-
-    fn cpus(readings: &[Reading]) -> Vec<f64> {
-      readings.iter().filter_map(Reading::cpu).collect()
-    }
-
-    fn store() -> (tempfile::TempDir, Store) {
-      let directory = tempfile::tempdir().unwrap();
-      let store = Store::open(&directory.path().join("nested/history.db")).unwrap();
-      (directory, store)
-    }
 
     mod forget {
       use pretty_assertions::assert_eq;
@@ -485,6 +485,91 @@ mod tests {
         assert_eq!(averages(&store, "pi"), [1.0]);
       }
     }
+
+    mod keep_look {
+      use mako_model::EntryKind;
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_keeps_a_look_and_its_changes_with_the_host() {
+        let (directory, store) = store();
+        let looked = Looked::default()
+          .with_look(Some(Look::new(7, Inventory::default())))
+          .with_series("m1".into());
+        let entry = |id: &str| Entry::new(EntryKind::Changes, 1, 7).with_id(id.into());
+        for (at, found) in [["m1-1", "m1-2"], ["m1-3", "m1-4"]].iter().enumerate() {
+          let change = store.begin().unwrap();
+          change
+            .keep_look("pi", &looked.clone().with_number(at as u32), &found.map(entry))
+            .unwrap();
+          change.commit().unwrap();
+        }
+        drop(store);
+        let store = Store::open(&directory.path().join("nested/history.db")).unwrap();
+        let entries = ["m1-1", "m1-2", "m1-3", "m1-4"].map(entry);
+        let change = store.begin().unwrap();
+        change.rename("pi", "berry").unwrap();
+        change.commit().unwrap();
+        assert_eq!(store.looked("pi").unwrap(), Looked::default());
+        assert_eq!(store.looked("berry").unwrap(), looked.with_number(1));
+        let waiting = store.changes("berry").unwrap();
+        let (numbers, waiting): (Vec<i64>, Vec<Entry>) = waiting.into_iter().unzip();
+        assert_eq!(waiting, entries);
+        store.drop_changes(&numbers[..3]).unwrap();
+        assert_eq!(store.changes("berry").unwrap(), [(numbers[3], entry("m1-4"))]);
+        let change = store.begin().unwrap();
+        change.forget("berry").unwrap();
+        change.commit().unwrap();
+        assert_eq!(store.looked("berry").unwrap(), Looked::default());
+        assert_eq!(store.changes("berry").unwrap(), []);
+        let left: u32 = (store.lock())
+          .query_row("SELECT count(*) FROM changes", [], |row| row.get(0))
+          .unwrap();
+        assert_eq!(left, 0);
+      }
+    }
+
+    mod rename {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_moves_history_and_the_certificate_over_old_leftovers() {
+        let (_directory, store) = store();
+        store.record("pi", &[cpu(1, 1.0), cpu(2, 1.0)]).unwrap();
+        store.record("berry", &[cpu(1, 9.0), cpu(ROLLUP_MS, 9.0)]).unwrap();
+        store.trust("pi", "abc").unwrap();
+        let change = store.begin().unwrap();
+        change.rename("pi", "berry").unwrap();
+        change.commit().unwrap();
+        assert_eq!(store.latest("pi").unwrap(), None);
+        assert_eq!(store.latest("berry").unwrap(), Some(2));
+        assert_eq!(averages(&store, "pi"), [0.0; 0]);
+        assert_eq!(averages(&store, "berry"), [1.0]);
+        assert_eq!(store.certificate("berry").unwrap().as_deref(), Some("abc"));
+        let change = store.begin().unwrap();
+        change.distrust("berry").unwrap();
+        change.commit().unwrap();
+        assert_eq!(store.certificate("berry").unwrap(), None);
+      }
+
+      #[test]
+      fn it_undoes_everything_when_it_is_dropped() {
+        let (_directory, store) = store();
+        store.record("pi", &[cpu(1, 1.0)]).unwrap();
+        store.record("berry", &[cpu(9, 9.0)]).unwrap();
+        store.begin().unwrap().rename("pi", "berry").unwrap();
+        assert_eq!(store.latest("pi").unwrap(), Some(1));
+        assert_eq!(store.latest("berry").unwrap(), Some(9));
+      }
+    }
+  }
+
+  mod store {
+    use super::*;
 
     mod history {
       use pretty_assertions::assert_eq;
@@ -573,51 +658,6 @@ mod tests {
       }
     }
 
-    mod keep_look {
-      use mako_model::EntryKind;
-      use pretty_assertions::assert_eq;
-
-      use super::*;
-
-      #[test]
-      fn it_keeps_a_look_and_its_changes_with_the_host() {
-        let (directory, store) = store();
-        let looked = Looked::default()
-          .with_look(Some(Look::new(7, Inventory::default())))
-          .with_series("m1".into());
-        let entry = |id: &str| Entry::new(EntryKind::Changes, 1, 7).with_id(id.into());
-        for (at, found) in [["m1-1", "m1-2"], ["m1-3", "m1-4"]].iter().enumerate() {
-          let change = store.begin().unwrap();
-          change
-            .keep_look("pi", &looked.clone().with_number(at as u32), &found.map(entry))
-            .unwrap();
-          change.commit().unwrap();
-        }
-        drop(store);
-        let store = Store::open(&directory.path().join("nested/history.db")).unwrap();
-        let entries = ["m1-1", "m1-2", "m1-3", "m1-4"].map(entry);
-        let change = store.begin().unwrap();
-        change.rename("pi", "berry").unwrap();
-        change.commit().unwrap();
-        assert_eq!(store.looked("pi").unwrap(), Looked::default());
-        assert_eq!(store.looked("berry").unwrap(), looked.with_number(1));
-        let waiting = store.changes("berry").unwrap();
-        let (numbers, waiting): (Vec<i64>, Vec<Entry>) = waiting.into_iter().unzip();
-        assert_eq!(waiting, entries);
-        store.drop_changes(&numbers[..3]).unwrap();
-        assert_eq!(store.changes("berry").unwrap(), [(numbers[3], entry("m1-4"))]);
-        let change = store.begin().unwrap();
-        change.forget("berry").unwrap();
-        change.commit().unwrap();
-        assert_eq!(store.looked("berry").unwrap(), Looked::default());
-        assert_eq!(store.changes("berry").unwrap(), []);
-        let left: u32 = (store.lock())
-          .query_row("SELECT count(*) FROM changes", [], |row| row.get(0))
-          .unwrap();
-        assert_eq!(left, 0);
-      }
-    }
-
     mod latest {
       use pretty_assertions::assert_eq;
 
@@ -636,6 +676,7 @@ mod tests {
 
     mod open {
       use mako_files::rights::share;
+      use pretty_assertions::assert_eq;
 
       use super::*;
 
@@ -752,42 +793,6 @@ mod tests {
         store.record("pi", &[cpu(1000, 50.0)]).unwrap();
         assert_eq!(cpus(&store.history("pi", 0, 2000, 2).unwrap()), [10.0, 50.0]);
         assert_eq!(averages(&store, "pi"), [30.0]);
-      }
-    }
-
-    mod rename {
-      use pretty_assertions::assert_eq;
-
-      use super::*;
-
-      #[test]
-      fn it_moves_history_and_the_certificate_over_old_leftovers() {
-        let (_directory, store) = store();
-        store.record("pi", &[cpu(1, 1.0), cpu(2, 1.0)]).unwrap();
-        store.record("berry", &[cpu(1, 9.0), cpu(ROLLUP_MS, 9.0)]).unwrap();
-        store.trust("pi", "abc").unwrap();
-        let change = store.begin().unwrap();
-        change.rename("pi", "berry").unwrap();
-        change.commit().unwrap();
-        assert_eq!(store.latest("pi").unwrap(), None);
-        assert_eq!(store.latest("berry").unwrap(), Some(2));
-        assert_eq!(averages(&store, "pi"), [0.0; 0]);
-        assert_eq!(averages(&store, "berry"), [1.0]);
-        assert_eq!(store.certificate("berry").unwrap().as_deref(), Some("abc"));
-        let change = store.begin().unwrap();
-        change.distrust("berry").unwrap();
-        change.commit().unwrap();
-        assert_eq!(store.certificate("berry").unwrap(), None);
-      }
-
-      #[test]
-      fn it_undoes_everything_when_it_is_dropped() {
-        let (_directory, store) = store();
-        store.record("pi", &[cpu(1, 1.0)]).unwrap();
-        store.record("berry", &[cpu(9, 9.0)]).unwrap();
-        store.begin().unwrap().rename("pi", "berry").unwrap();
-        assert_eq!(store.latest("pi").unwrap(), Some(1));
-        assert_eq!(store.latest("berry").unwrap(), Some(9));
       }
     }
   }
