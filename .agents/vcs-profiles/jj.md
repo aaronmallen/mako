@@ -24,6 +24,12 @@ Record one issue per commit, in a line on top of `main`, with `jj new` after eac
 Fix a review finding inside the commit that owns it, with `jj edit <change>` or `jj squash --into <change>`. Never
 add a fix commit on top. Never rewrite a commit that is on `main`.
 
+## Workspaces
+
+jj ignores `tmp/`, so a new workspace starts without the designs. Copy at least `tmp/design` from the main checkout
+into each new workspace, and copy it again when the design changes. Start no work that depends on a design before
+the finished design is there.
+
 ## Limits
 
 Use jj for version control and the project's mise tasks for builds, tests and formatting. Look at existing work
