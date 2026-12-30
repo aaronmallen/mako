@@ -271,11 +271,16 @@ impl Mako {
     let palette = &self.palette;
     let version = self.updates.release().map(Release::version).unwrap_or_default();
     let (label, state) = match self.updates.phase {
+      #[cfg(test)]
+      _ if self.header_layout.is_some() => ("Restart to update", "ready"),
       Phase::Available(_) | Phase::DownloadFailed(..) => ("Update", "available"),
       Phase::Ready(..) => ("Restart to update", "ready"),
       _ => return None,
     };
-    (!self.updates.is_shown).then(|| {
+    let is_shown = self.updates.is_shown;
+    #[cfg(test)]
+    let is_shown = is_shown && self.header_layout.is_none();
+    (!is_shown).then(|| {
       let spoken = if state == "ready" {
         format!("Restart to update Mako to {version}")
       } else {

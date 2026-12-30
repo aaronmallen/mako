@@ -65,7 +65,10 @@ impl Action {
 /// The system whose window buttons to draw.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Layout {
-  Linux,
+  Linux {
+    left: [Option<WindowButton>; 3],
+    right: [Option<WindowButton>; 3],
+  },
   Mac,
   /// The system draws a window bar of its own.
   None,
@@ -73,7 +76,7 @@ pub enum Layout {
 }
 
 impl Layout {
-  pub fn of(window: &Window) -> Self {
+  pub fn of(window: &Window, cx: &Context<Mako>) -> Self {
     if cfg!(target_os = "macos") {
       return if window.is_fullscreen() { Self::None } else { Self::Mac };
     }
@@ -83,7 +86,20 @@ impl Layout {
     match window.window_decorations() {
       Decorations::Client {
         ..
-      } => Self::Linux,
+      } => cx.button_layout().map_or(
+        Self::Linux {
+          left: [None; 3],
+          right: [
+            Some(WindowButton::Minimize),
+            Some(WindowButton::Maximize),
+            Some(WindowButton::Close),
+          ],
+        },
+        |buttons| Self::Linux {
+          left: buttons.left,
+          right: buttons.right,
+        },
+      ),
       Decorations::Server => Self::None,
     }
   }
@@ -128,8 +144,10 @@ pub fn hide_system_buttons(#[cfg_attr(not(target_os = "macos"), expect(unused_va
 
 /// The buttons left of the header: on macOS, and on a Linux desktop that wants some there.
 pub fn left_buttons(layout: Layout, palette: &Palette, window: &Window, cx: &Context<Mako>) -> Option<Div> {
-  if layout == Layout::Linux {
-    let left = cx.button_layout().map(|layout| layout.left)?;
+  if let Layout::Linux {
+    left, ..
+  } = layout
+  {
     return linux_buttons(left, palette, window, cx).map(|buttons| buttons.pl(px(24.0)));
   }
   (layout == Layout::Mac).then(|| {
@@ -169,16 +187,10 @@ pub fn options() -> WindowOptions {
 
 /// The buttons right of the header on Windows and Linux. A Linux desktop says which ones it wants and in what order.
 pub fn right_buttons(layout: Layout, palette: &Palette, window: &Window, cx: &Context<Mako>) -> Option<Div> {
-  const USUAL: [Option<WindowButton>; 3] = [
-    Some(WindowButton::Minimize),
-    Some(WindowButton::Maximize),
-    Some(WindowButton::Close),
-  ];
   match layout {
-    Layout::Linux => {
-      let right = cx.button_layout().map_or(USUAL, |layout| layout.right);
-      linux_buttons(right, palette, window, cx).map(|buttons| buttons.pl(px(32.0)).pr(px(24.0)))
-    }
+    Layout::Linux {
+      right, ..
+    } => linux_buttons(right, palette, window, cx).map(|buttons| buttons.pl(px(32.0)).pr(px(24.0))),
     Layout::Mac | Layout::None => None,
     Layout::Windows => {
       let buttons = [Action::Minimize, Action::Maximize, Action::Close];

@@ -1,9 +1,10 @@
 use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
-  App, Context, FocusHandle, Font, FontFallbacks, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
-  Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window,
-  WindowAppearance, WindowVisibility, component::Theme, div, point, prelude::FluentBuilder, px, relative,
+  App, AvailableSpace, Context, FocusHandle, Font, FontFallbacks, InteractiveElement, IntoElement, KeyDownEvent,
+  ParentElement, Pixels, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task,
+  TestSupportExt, Window, WindowAppearance, WindowVisibility, component::Theme, div, point, prelude::FluentBuilder, px,
+  relative,
 };
 use mako_config::{Host, Mode, Redraw, Settings};
 use mako_monitor::{HostState, Monitor};
@@ -65,6 +66,8 @@ pub struct Mako {
   /// Each way that Mako went, without a question or after one.
   #[cfg(test)]
   pub(crate) gone: Vec<&'static str>,
+  #[cfg(test)]
+  pub(crate) header_layout: Option<Layout>,
   pub(crate) help: HelpScreen,
   pub(crate) host_screen: HostScreen,
   pub(crate) hosts: Vec<HostState>,
@@ -130,6 +133,8 @@ impl Mako {
       focus,
       #[cfg(test)]
       gone: Vec::new(),
+      #[cfg(test)]
+      header_layout: None,
       help: HelpScreen::new(cx),
       host_screen: HostScreen::new(window, cx),
       lookup: Lookup::new(window, cx),
@@ -271,7 +276,7 @@ impl Mako {
     cx.notify();
   }
 
-  fn header(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+  fn header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
     let tabs = [
       ("Overview", Screen::Overview),
@@ -288,94 +293,129 @@ impl Mako {
     };
     let pause = if self.paused { "Resume" } else { "Pause" };
     let interval = self.settings.redraw().interval().as_secs();
-    let layout = Layout::of(window);
-    let content = div()
-      .flex()
-      .flex_1()
-      .flex_wrap()
-      .gap_x(px(32.0))
-      .gap_y(px(8.0))
-      .items_center()
-      .min_w(px(0.0))
-      .pl(px(if layout == Layout::Mac { 20.0 } else { 24.0 }))
-      .py(px(12.0))
-      .when(matches!(layout, Layout::Mac | Layout::None), |content| {
-        content.pr(px(24.0))
-      })
-      .child(
-        div()
-          .flex()
-          .gap(px(10.0))
-          .items_center()
-          .child(orb())
-          .child(heading("Mako", 16.0, palette).text_color(palette.accent_ink)),
-      )
-      .child(
-        div()
-          .flex()
-          .flex_1()
-          .gap(px(4.0))
-          .children(tabs.into_iter().map(|(label, screen)| {
-            let is_open =
-              self.screen == screen || (screen == Screen::Overview && matches!(self.screen, Screen::Host(_)));
-            let strong = palette.strong;
-            // A fault at the watcher shows on the tab, so that it does not hide behind another page.
-            let needs_look = screen == Screen::Alerts && self.alerts.needs_look();
-            let spoken = if needs_look { "Alerts, needs a look" } else { label };
-            div()
-              .id(label)
-              .aria_label(spoken)
-              .aria_selected(is_open)
-              .border_b_2()
-              .border_color(if is_open { palette.accent } else { palette.panel })
-              .cursor_pointer()
-              .flex()
-              .focus_visible(move |style| style.border_color(strong))
-              .h(px(44.0))
-              .hover(move |style| style.text_color(strong))
-              .items_center()
-              .occlude()
-              .px(px(14.0))
-              .role(Role::Tab)
-              .tab_index(0)
-              .text_color(if is_open { palette.accent_ink } else { palette.muted })
-              .text_size(px(19.0))
-              .on_click(cx.listener(move |this, _, window, cx| match &screen {
-                Screen::Lookup => this.open_lookup(None, window, cx),
-                screen => this.go(screen.clone(), window, cx),
-              }))
-              .child(label)
-              .when(needs_look, |tab| {
-                tab.child(div().pl(px(6.0)).text_color(palette.warn).child("!"))
-              })
-              .test_support()
-          })),
-      )
-      .child(
-        div()
-          .flex()
-          .gap(px(16.0))
-          .items_center()
-          .text_color(palette.muted)
-          .child(
-            div()
-              .flex()
-              .gap(px(8.0))
-              .items_center()
-              .text_color(color)
-              .child(div().bg(color).rounded_full().size(px(8.0)))
-              .child(state),
-          )
-          .child(
-            button("pause", pause, palette)
-              .occlude()
-              .on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx)))
-              .child(pause)
-              .test_support(),
-          )
-          .children(self.update_chip(cx))
-          .child(format!("redraw {interval}s")),
-      );
+    let layout = Layout::of(window, cx);
+    #[cfg(test)]
+    let layout = self.header_layout.unwrap_or(layout);
+    let names = |padding, cx: &Context<Self>| {
+      div()
+        .id("screens")
+        .role(Role::TabList)
+        .aria_label("Screens")
+        .flex()
+        .flex_wrap()
+        .gap(px(4.0))
+        .children(tabs.clone().into_iter().map(|(label, screen)| {
+          let is_open = self.screen == screen || (screen == Screen::Overview && matches!(self.screen, Screen::Host(_)));
+          let strong = palette.strong;
+          // A fault at the watcher shows on the tab, so that it does not hide behind another page.
+          let needs_look = screen == Screen::Alerts && self.alerts.needs_look();
+          #[cfg(test)]
+          let needs_look = needs_look || (screen == Screen::Alerts && self.header_layout.is_some());
+          let spoken = if needs_look { "Alerts, needs a look" } else { label };
+          div()
+            .id(label)
+            .aria_label(spoken)
+            .aria_selected(is_open)
+            .border_b_2()
+            .border_color(if is_open { palette.accent } else { palette.panel })
+            .cursor_pointer()
+            .flex()
+            .focus_visible(move |style| style.border_color(strong))
+            .h(px(44.0))
+            .hover(move |style| style.text_color(strong))
+            .items_center()
+            .occlude()
+            .flex_none()
+            .px(px(padding))
+            .role(Role::Tab)
+            .tab_index(0)
+            .text_color(if is_open { palette.accent_ink } else { palette.muted })
+            .text_size(px(19.0))
+            .on_click(cx.listener(move |this, _, window, cx| match &screen {
+              Screen::Lookup => this.open_lookup(None, window, cx),
+              screen => this.go(screen.clone(), window, cx),
+            }))
+            .child(label)
+            .when(needs_look, |tab| {
+              tab.child(div().pl(px(6.0)).text_color(palette.warn).child("!"))
+            })
+            .test_support()
+        }))
+        .test_support()
+    };
+    let top = |inline: bool, window: &Window, cx: &Context<Self>| {
+      let status = div()
+        .flex()
+        .flex_wrap()
+        .min_w(px(0.0))
+        .gap(px(16.0))
+        .items_center()
+        .text_color(palette.muted)
+        .child(
+          div()
+            .flex()
+            .gap(px(8.0))
+            .items_center()
+            .text_color(color)
+            .child(div().bg(color).rounded_full().size(px(8.0)))
+            .child(state),
+        )
+        .child(
+          button("pause", pause, palette)
+            .occlude()
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx)))
+            .child(pause)
+            .test_support(),
+        )
+        .children(self.update_chip(cx))
+        .child(format!("redraw {interval}s"));
+      let content = div()
+        .flex()
+        .flex_1()
+        .flex_wrap()
+        .gap_x(px(32.0))
+        .gap_y(px(8.0))
+        .items_center()
+        .justify_between()
+        .min_w(px(0.0))
+        .pl(px(if layout == Layout::Mac { 20.0 } else { 24.0 }))
+        .py(px(12.0))
+        .when(matches!(layout, Layout::Mac | Layout::None), |content| {
+          content.pr(px(24.0))
+        })
+        .child(
+          div()
+            .flex()
+            .flex_none()
+            .gap(px(10.0))
+            .items_center()
+            .child(orb())
+            .child(heading("Mako", 16.0, palette).text_color(palette.accent_ink)),
+        )
+        .when(inline, |content| content.child(names(14.0, cx).flex_1()))
+        .child(status);
+      div()
+        .flex()
+        .flex_none()
+        .children(left_buttons(layout, palette, window, cx))
+        .child(content)
+        .children(right_buttons(layout, palette, window, cx))
+    };
+    let width = window.viewport_size().width;
+    let measure = |element: gpui_kit::AnyElement, window: &mut Window, cx: &mut Context<Self>| {
+      let space = AvailableSpace::MaxContent;
+      text_base()
+        .child(element)
+        .into_any_element()
+        .layout_as_root(gpui_kit::size(space, space), window, cx)
+        .width
+    };
+    let inline = measure(top(true, window, cx).into_any_element(), window, cx) <= width;
+    let below = (!inline).then(|| {
+      let full = measure(names(14.0, cx).into_any_element(), window, cx);
+      let padding = if full <= width - px(48.0) { 14.0 } else { 6.0 };
+      div().px(px(24.0)).pb(px(12.0)).child(names(padding, cx))
+    });
     let header = div()
       .id("header")
       .bg(palette.panel)
@@ -383,9 +423,9 @@ impl Mako {
       .border_color(palette.grid)
       .flex()
       .flex_none()
-      .children(left_buttons(layout, palette, window, cx))
-      .child(content)
-      .children(right_buttons(layout, palette, window, cx));
+      .flex_col()
+      .child(top(inline, window, cx))
+      .children(below);
     drag_area(header, cx)
   }
 
@@ -664,18 +704,12 @@ impl Render for Mako {
 }
 
 fn base(palette: &Palette) -> gpui_kit::Div {
-  div()
+  text_base()
     .bg(palette.ground)
     .flex()
     .flex_col()
-    .font(Font {
-      fallbacks: Some(FontFallbacks::from_fonts(vec![widget::PIXEL_FONT.into()])),
-      ..gpui_kit::font(TEXT_FONT)
-    })
-    .line_height(relative(1.1))
     .size_full()
     .text_color(palette.text)
-    .text_size(px(20.0))
 }
 
 /// Whether Mako is dark in this mode.
@@ -691,4 +725,14 @@ fn move_by(handle: &ScrollHandle, distance: Pixels) {
   let offset = handle.offset();
   let y = (offset.y + distance).clamp(-handle.max_offset().y, px(0.0));
   handle.set_offset(point(offset.x, y));
+}
+
+fn text_base() -> gpui_kit::Div {
+  div()
+    .font(Font {
+      fallbacks: Some(FontFallbacks::from_fonts(vec![widget::PIXEL_FONT.into()])),
+      ..gpui_kit::font(TEXT_FONT)
+    })
+    .line_height(relative(1.1))
+    .text_size(px(20.0))
 }

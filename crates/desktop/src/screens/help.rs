@@ -22,7 +22,11 @@ const CHANGELOG_PAGE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/src/branch/
 const KEYS: [(&str, &str, &str); 30] = [
   ("Up and Down", "Select a host, or scroll", "Anywhere"),
   ("Page Up, Page Down, Home and End", "Move the page", "Anywhere"),
-  ("Enter", "Open the selected host", "Overview"),
+  (
+    "Enter",
+    "Open the selected host. On a button or a fold, press it",
+    "Overview, anywhere",
+  ),
   (
     "Tab, then Space or Enter",
     "Hide or show the line of a host above the graphs",
@@ -35,7 +39,7 @@ const KEYS: [(&str, &str, &str); 30] = [
   ("s", "Servers", "Anywhere"),
   ("o or F2", "Options", "Anywhere"),
   ("? or F1", "Help", "Anywhere"),
-  ("Space", "Pause or resume", "Anywhere"),
+  ("Space", "Pause or resume. On a button or a fold, press it", "Anywhere"),
   ("+ and -", "Change the redraw interval", "Anywhere"),
   ("d", "Switch between the live panels and the docs", "Host view"),
   ("1 to 6", "Show or hide a panel", "Host view"),

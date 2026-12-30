@@ -643,6 +643,7 @@ mod docs_folder;
 mod entries;
 mod give_up;
 mod graphs;
+mod header;
 mod help;
 mod legend;
 mod lookup;
