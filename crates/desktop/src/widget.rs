@@ -134,23 +134,23 @@ pub fn link(id: String, label: impl Into<SharedString>, palette: &Palette) -> St
 pub fn meter(name: impl Into<SharedString>, percent: f64, value: impl Into<SharedString>, palette: &Palette) -> Div {
   div()
     .flex()
+    .flex_wrap()
     .gap(px(12.0))
     .items_center()
     .child(
       div()
-        .max_w(scaled(180.0))
-        .min_w(scaled(80.0))
+        .max_w(palette.text_width(180.0))
+        .min_w(palette.text_width(80.0))
         .text_color(palette.muted)
-        .truncate()
         .child(name.into()),
     )
     .child(bar(percent, palette))
     .child(
       div()
         .flex_none()
-        .min_w(scaled(150.0))
+        .min_w(palette.text_width(150.0))
         .text_right()
-        .whitespace_nowrap()
+        .max_w_full()
         .child(value.into()),
     )
 }
@@ -197,7 +197,12 @@ pub fn panel_title(symbol: Option<&'static Icon>, text: impl Into<SharedString>,
 /// A line of text that breaks only between its parts. A part with a number has room for this many characters, so that a
 /// new value moves nothing.
 pub fn parts<const N: usize>(parts: [(String, u8); N], color: Rgba) -> Div {
-  let parts = parts.map(|(text, room)| arrows(&text, color).min_w(scaled(f32::from(room) * CHARACTER)));
+  let parts = parts.map(|(text, room)| {
+    arrows(&text, color)
+      .min_w(scaled(f32::from(room) * CHARACTER))
+      .max_w_full()
+      .whitespace_normal()
+  });
   div().flex().flex_wrap().gap_x(px(CHARACTER)).children(parts)
 }
 

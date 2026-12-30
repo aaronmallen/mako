@@ -110,6 +110,10 @@ fn it_keeps_the_box_in_view_at_each_text_size() {
   for name in [crate::widget::PIXEL_FONT, crate::widget::TEXT_FONT] {
     for scale in [0.85, 1.5] {
       stage.fit_text(name, false, scale);
+      stage.press(&["home"]);
+      if stage.area("chart-CPU").bottom() > px(1100.0) {
+        stage.press(&["pagedown"]);
+      }
       for x in [0.02, 0.49, 0.98] {
         stage.point_at("chart-CPU", x, 0.5);
         let bounds = stage.area("graph-tip");

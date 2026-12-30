@@ -428,6 +428,10 @@ impl Mako {
     cx.notify();
   }
 
+  pub(crate) fn width_scale(&self) -> f32 {
+    self.text_scale * if self.palette.face.custom { 1.2 } else { 1.0 }
+  }
+
   fn header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
     let tabs = [

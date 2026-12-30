@@ -140,7 +140,9 @@ impl Mako {
     let up = self.hosts.iter().filter(|host| host.is_up()).count();
     let clock = format::clock(self.captured_at, self.settings.clock());
     let width = f32::from(window.viewport_size().width) - 2.0 * GAP;
-    let fitting = ((width + GAP) / (NARROWEST + GAP)).floor().max(1.0) as usize;
+    let fitting = ((width + GAP) / (NARROWEST * self.width_scale() + GAP))
+      .floor()
+      .max(1.0) as usize;
     let rows = self
       .settings
       .overview()
@@ -167,6 +169,7 @@ impl Mako {
           .child(
             div()
               .id("hosts-up")
+              .max_w_full()
               .aria_label(format!("{up} of {} hosts up", self.hosts.len()))
               .text_color(palette.muted)
               .child(format!("{up} of {} hosts up · updated {clock}", self.hosts.len()))
@@ -186,7 +189,7 @@ impl Mako {
               // The room for two lines, so that no other words move the graphs.
               div()
                 .line_height(relative(1.25))
-                .min_h(px(42.5))
+                .min_h(crate::widget::scaled(42.5))
                 .text_color(palette.muted)
                 .text_right()
                 .text_size(palette.text_size(17.0))
@@ -393,7 +396,12 @@ impl Mako {
         .gap(px(10.0))
         .items_center()
         .child(bar(value, palette))
-        .child(div().min_w(px(44.0)).text_right().child(format::percent(value)))
+        .child(
+          div()
+            .min_w(self.palette.text_width(44.0))
+            .text_right()
+            .child(format::percent(value)),
+        )
         .into_any_element()
     };
     let cpu = if reading.is_none() {
@@ -498,9 +506,8 @@ impl Mako {
           )))
           .child(
             div()
-              .max_w(px(NAME_WIDTH))
+              .max_w(palette.text_width(NAME_WIDTH))
               .min_w(px(0.0))
-              .truncate()
               .when(!is_up, |name| name.text_color(palette.muted))
               .child(name.clone()),
           )
@@ -579,6 +586,7 @@ impl Mako {
               .ml_auto()
               .text_color(palette.muted)
               .text_size(palette.text_size(18.0))
+              .max_w_full()
               .child("Click a host for its full btop view"),
           ),
       )
@@ -609,7 +617,7 @@ impl Mako {
           "hosts-bar",
           div().id("hosts").child(
             div()
-              .min_w(px(1280.0))
+              .min_w(self.palette.text_width(1280.0))
               .text_size(palette.text_size(19.0))
               .w_full()
               .child(head)
@@ -685,10 +693,11 @@ impl Mako {
       .flex_1()
       .focus_visible(move |style| style.border_color(ring))
       .gap(px(10.0))
-      .h(px(50.0))
+      .h(crate::widget::scaled(50.0))
+      .min_h(px(50.0))
       .items_center()
       .justify_center()
-      .min_w(px(110.0))
+      .min_w(palette.text_width(110.0))
       .on_click(cx.listener(move |this, _, _, cx| {
         this.overview.open(metric);
         cx.notify();
@@ -735,7 +744,8 @@ impl Mako {
           div()
             .absolute()
             .bg(palette.line)
-            .h(px(50.0))
+            .h(crate::widget::scaled(50.0))
+            .min_h(px(50.0))
             .left(px(-2.0))
             .top_0()
             .w(px(2.0)),
@@ -744,7 +754,13 @@ impl Mako {
       .child(icon(icon::metric(metric), color))
       .child(label)
       .children(landing.map(|(_, is_after)| {
-        let edge = div().absolute().bg(palette.accent).h(px(50.0)).top_0().w(px(4.0));
+        let edge = div()
+          .absolute()
+          .bg(palette.accent)
+          .h(crate::widget::scaled(50.0))
+          .min_h(px(50.0))
+          .top_0()
+          .w(px(4.0));
         if is_after { edge.right_0() } else { edge.left_0() }
       }))
       .test_support()
@@ -847,7 +863,20 @@ impl Mako {
         .text_size(palette.text_size(17.0))
         .children(labels)
     };
-    let y_axis = |labels| axis(labels).flex_col().flex_none().min_w(px(64.0)).text_right();
+    let mut times = self.time_labels(span);
+    let room = f32::from(drawn.size.width);
+    let character = if palette.face.custom { 13.6 } else { 6.8 } * self.text_scale;
+    while times.len() > 2 && times.iter().map(|time| time.chars().count() + 1).sum::<usize>() as f32 * character > room
+    {
+      times = times.into_iter().step_by(2).collect();
+    }
+    let y_axis = |labels| {
+      axis(labels)
+        .flex_col()
+        .flex_none()
+        .min_w(self.palette.text_width(64.0))
+        .text_right()
+    };
     div()
       .flex()
       .flex_auto()
@@ -897,7 +926,7 @@ impl Mako {
           .gap(px(12.0))
           // The same labels again, unseen, give the times the left edge of the graph.
           .child(y_axis(y_labels).h(px(0.0)).invisible())
-          .child(axis(self.time_labels(span)).flex_1().min_w(px(0.0))),
+          .child(axis(times).flex_1().min_w(px(0.0))),
       )
   }
 
@@ -908,6 +937,8 @@ impl Mako {
       .border_2()
       .border_color(palette.line)
       .flex()
+      .flex_wrap()
+      .max_w_full()
       .children(Range::ALL.into_iter().map(|(label, range)| {
         segment(label, label, range == self.overview.range, true, palette)
           .on_click(cx.listener(move |this, _, _, cx| {
@@ -964,7 +995,8 @@ impl Mako {
       .flex()
       .focus_visible(move |style| style.text_color(strong))
       .gap(px(6.0))
-      .h(px(44.0))
+      .h(crate::widget::scaled(44.0))
+      .min_h(px(44.0))
       .hover(move |style| style.text_color(strong))
       .items_center()
       .on_click(cx.listener(move |this, _, _, cx| {

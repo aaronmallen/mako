@@ -237,6 +237,7 @@ impl Mako {
       .child(
         heading(name.clone(), 18.0, &palette)
           .id("host-name")
+          .max_w_full()
           .aria_label(name.to_owned())
           .focus_visible(Styled::underline)
           .role(Role::Heading)
@@ -244,7 +245,7 @@ impl Mako {
           .track_focus(&self.host_screen.name_focus),
       )
       .child(self.source_badge(host))
-      .child(div().text_color(palette.muted).children(meta))
+      .child(div().text_color(palette.muted).max_w_full().children(meta))
       .child(self.docs_switch(cx))
       .when(snapshot.is_some() && !self.docs.is_open, |title| {
         title.child(self.panel_toggles(snapshot, cx))
@@ -255,7 +256,12 @@ impl Mako {
       .gap(px(24.0))
       .child(title)
       .when(!description.is_empty(), |page| {
-        page.child(div().line_height(relative(1.4)).max_w(px(900.0)).child(description))
+        page.child(
+          div()
+            .line_height(relative(1.4))
+            .max_w(self.palette.text_width(900.0))
+            .child(description),
+        )
       })
       .children(self.approval_box(Place::Page, host, cx))
       .children(notice.map(|notice| self.agent_strip(name, &notice, cx)))
@@ -413,8 +419,18 @@ impl Mako {
       .py(px(48.0))
       .text_center()
       .child(heading(title.to_owned(), 15.0, palette))
-      .child(div().max_w(px(560.0)).text_color(palette.muted).child(body))
-      .children(reason.map(|reason| div().max_w(px(720.0)).text_color(palette.warn).child(reason)))
+      .child(
+        div()
+          .max_w(self.palette.text_width(560.0))
+          .text_color(palette.muted)
+          .child(body),
+      )
+      .children(reason.map(|reason| {
+        div()
+          .max_w(self.palette.text_width(720.0))
+          .text_color(palette.warn)
+          .child(reason)
+      }))
       .child(
         button("read-docs", "Read its docs", palette)
           .mt(px(8.0))
@@ -452,7 +468,7 @@ impl Mako {
 
   fn cpu_panel(&self, host: &HostState, snapshot: &Snapshot, width: f32, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
-    let columns = ((width - 24.0) / 170.0).floor().clamp(1.0, 8.0) as u16;
+    let columns = ((width - 24.0) / (170.0 * self.width_scale())).floor().clamp(1.0, 8.0) as u16;
     let load = match snapshot.load() {
       Some([one, five, fifteen]) => parts(
         [
@@ -538,7 +554,7 @@ impl Mako {
         .gap(px(8.0))
         .hover(move |style| style.bg(wash))
         .items_center()
-        .min_h(px(32.0))
+        .min_h(px(32.0 * self.text_scale.max(1.0)))
         .on_click({
           let set_graph = set_graph.clone();
           cx.listener(move |this, _, _, cx| {
@@ -552,12 +568,17 @@ impl Mako {
         .when(is_shown, |core| core.bg(wash))
         .child(
           div()
-            .min_w(px(30.0))
+            .min_w(self.palette.text_width(30.0))
             .text_color(palette.muted)
             .child(format!("c{core}")),
         )
         .child(bar(percent, palette))
-        .child(div().min_w(px(44.0)).text_right().child(format::percent(percent)))
+        .child(
+          div()
+            .min_w(self.palette.text_width(44.0))
+            .text_right()
+            .child(format::percent(percent)),
+        )
         .test_support()
     };
     panel(palette)
@@ -581,7 +602,7 @@ impl Mako {
                 .cpu_temperature()
                 .map(|celsius| format::temperature(celsius, self.settings.temperature()))
                 // Room for one more digit, so that a hot CPU does not break the line.
-                .map(|text| div().min_w(crate::widget::scaled(56.0)).text_right().child(text)),
+                .map(|text| div().min_w(palette.text_width(56.0)).text_right().child(text)),
             ),
           )
           .child(self.reading(format::percent(snapshot.cpu()))),
@@ -898,7 +919,8 @@ impl Mako {
           this.step_interface(by);
           cx.notify();
         }))
-        .w(px(44.0))
+        .w(crate::widget::scaled(44.0))
+        .min_w(px(44.0))
         .child(arrows(arrow, palette.text))
         .test_support()
     };
@@ -997,7 +1019,7 @@ impl Mako {
             .child(step("previous-interface", "Previous interface", "◀", -1))
             .child(
               div()
-                .min_w(px(80.0))
+                .min_w(self.palette.text_width(80.0))
                 .text_center()
                 .text_color(palette.strong)
                 .child(interface.name().clone()),
@@ -1097,7 +1119,14 @@ impl Mako {
 
   fn panels(&self, host: &HostState, snapshot: &Snapshot, window: &Window, cx: &Context<Self>) -> Div {
     let available = f32::from(window.viewport_size().width).min(1360.0) - 48.0;
-    let columns = if available >= 904.0 { 2 } else { 1 };
+    let room = available / self.width_scale();
+    let columns = if room >= 1248.0 {
+      3
+    } else if room >= 904.0 {
+      2
+    } else {
+      1
+    };
     let width = (available - 24.0 * (columns - 1) as f32) / columns as f32;
     let mut rows: Vec<Vec<AnyElement>> = Vec::new();
     // The tasks take a row of their own. The rest go side by side.
@@ -1137,7 +1166,7 @@ impl Mako {
 
   fn reading(&self, text: String) -> Div {
     div()
-      .min_w(px(56.0))
+      .min_w(self.palette.text_width(56.0))
       .text_color(self.palette.strong)
       .text_right()
       .text_size(self.palette.text_size(26.0))
@@ -1285,7 +1314,8 @@ impl Mako {
       .border_2()
       .border_color(palette.line)
       .flex()
-      .flex_none()
+      .max_w_full()
+      .flex_wrap()
       .children(choices.iter().enumerate().map(|(index, (name, value))| {
         let (set, value) = (set.clone(), *value);
         let id = SharedString::from(format!("{label}: {name}"));
@@ -1402,7 +1432,8 @@ impl Mako {
         .flex()
         .focus_visible(move |style| style.text_color(strong))
         .gap(px(6.0))
-        .h(px(44.0))
+        .h(crate::widget::scaled(44.0))
+        .min_h(px(44.0))
         .hover(move |style| style.text_color(strong))
         .items_center()
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1455,11 +1486,13 @@ impl Mako {
                 .bg(palette.ground)
                 .border_2()
                 .border_color(palette.line)
-                .w(px(280.0))
+                .w(palette.text_width(280.0))
+                .max_w_full()
                 .child(
                   Input::new(&screen.filter)
                     .appearance(false)
-                    .h(px(36.0))
+                    .h(crate::widget::scaled(36.0))
+                    .min_h(px(36.0))
                     .text_size(palette.text_size(19.0)),
                 ),
             )
@@ -1519,7 +1552,7 @@ impl Mako {
         "tasks-bar",
         div().id("tasks").child(
           div()
-            .min_w(px(720.0))
+            .min_w(self.palette.text_width(720.0))
             .text_size(palette.text_size(19.0))
             .w_full()
             .child(head)
@@ -1584,7 +1617,7 @@ impl Mako {
     } else {
       self.size(task.memory)
     };
-    let name = div().min_w(px(0.0)).truncate().child(task.name.clone());
+    let name = div().min_w(px(0.0)).child(task.name.clone());
     let name = if task.flags.is_some() {
       let focus = &self.host_screen.app_focus[&task.name];
       let is_open = self.host_screen.details.get(host) == Some(&task.name);
@@ -1625,7 +1658,7 @@ impl Mako {
     let has_update = task.flags.as_ref().is_some_and(|app| app.update().is_some());
     let needs_action = task.flags.as_ref().is_some_and(Application::action_required);
     row(palette)
-      .min_h(px(46.0))
+      .min_h(px(46.0 * self.text_scale.max(1.0)))
       .child(
         cell(0.28, 20.0, 12.0)
           .flex()
@@ -1649,14 +1682,14 @@ impl Mako {
           .child(bar(cpu, palette))
           .child(
             div()
-              .min_w(crate::widget::scaled(52.0))
+              .min_w(palette.text_width(52.0))
               .text_right()
               .child(format!("{cpu:.1}%")),
           ),
       )
       .child(
         cell(0.16, 12.0, 12.0)
-          .min_w(crate::widget::scaled(104.0))
+          .min_w(palette.text_width(104.0))
           .text_right()
           .child(memory),
       )

@@ -193,7 +193,8 @@ impl Mako {
       .child(
         div()
           .flex_1()
-          .min_w(px(320.0))
+          .min_w(self.palette.text_width(320.0))
+          .max_w_full()
           .child(self.agent_words("host", name, notice, cx)),
       )
       .children(

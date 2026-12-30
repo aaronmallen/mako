@@ -16,6 +16,70 @@ impl Stage {
 }
 
 #[test]
+fn it_drags_a_metric_at_both_text_sizes() {
+  for scale in [0.85, 1.5] {
+    let mut stage = Stage::with_size(1360.0, 1600.0, hosts());
+    stage.scale_text(scale);
+    stage.drag("GPU", "Right: CPU", "");
+    assert_eq!(stage.monitor.settings().overview().rows()[0].len(), 2);
+    let height = f32::from(stage.area("CPU").size.height);
+    assert!((height - 50.0 * scale.max(1.0)).abs() <= 1.0, "{height}");
+  }
+}
+
+#[test]
+fn it_fits_graphs_and_live_panels_for_every_source() {
+  let mut stage = Stage::with_size(1360.0, 1750.0, hosts());
+  stage.wait("no fonts", |stage| stage.read(|mako| !mako.fonts.families.is_empty()));
+  for width in [560.0, 1360.0] {
+    stage.resize(width, 1750.0);
+    for (font, plain) in [(crate::widget::PIXEL_FONT, false), (crate::widget::TEXT_FONT, true)] {
+      for scale in [0.85, 1.5] {
+        stage.open(Screen::Overview);
+        stage.fit_text(font, plain, scale);
+        let check = |stage: &mut Stage, id: &str| {
+          let bounds = stage.find(id.into()).unwrap_or_else(|| panic!("no {id}")).bounds();
+          assert!(
+            bounds.left() >= px(0.0) && bounds.right() <= px(width) && bounds.size.width > px(0.0),
+            "{font} {width} {scale} {id}: {bounds:?}"
+          );
+        };
+        for id in ["legend-nas-01", "CPU", "Memory", "Network", "chart-CPU"] {
+          check(&mut stage, id);
+        }
+        stage.capture(&format!("overview-{width}-{plain}-{scale}"));
+        for host in ["nas-01", "media-box", "workstation", "pi", "laptop"] {
+          stage.open(Screen::Host(host.into()));
+          check(&mut stage, "host-name");
+          if host != "laptop" {
+            for id in [
+              "panel-Cpu",
+              "panel-Storage",
+              "chart-Cpu",
+              "chart-Memory",
+              "panel-Network",
+            ] {
+              check(&mut stage, id);
+            }
+          }
+          if host == "nas-01" {
+            stage.capture(&format!("host-{width}-{plain}-{scale}"));
+            let height = f32::from(stage.area("host-name").size.height);
+            let expected = 27.0 * scale * if plain { 1.2 } else { 1.0 };
+            assert!((height - expected).abs() <= 1.0, "{height} wanted {expected}");
+            stage.press(&["f"]);
+            assert!(stage.is_typing());
+            stage.write("media");
+            stage.press(&["escape", "r"]);
+            assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Host(host.into()));
+          }
+        }
+      }
+    }
+  }
+}
+
+#[test]
 fn it_fits_the_start_error_in_a_small_window() {
   let mut stage = Stage::new(Vec::new());
   let options = WindowOptions {

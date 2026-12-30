@@ -108,7 +108,7 @@ impl Mako {
   /// Fills the row, and finds the keyboard a new place when what had it goes away.
   pub(super) fn follow_legend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     let names: Vec<String> = self.hosts.iter().map(|host| host.host().name().clone()).collect();
-    let shown = fitting(&self.legend_widths(), page_width(window));
+    let shown = fitting(&self.legend_widths(), page_width(window), self.width_scale());
     let count = names.len();
     let legend = &mut self.overview.legend;
     let held = legend
@@ -172,7 +172,13 @@ impl Mako {
     let widths = self.legend_widths();
     let rest = self.hosts.len() - shown;
     let taken = widths[..shown].iter().map(|width| width + BETWEEN).sum::<f32>();
-    let more = if rest == 0 { -BETWEEN } else { more_width(rest) };
+    let room = page_width(window);
+    let more = if rest == 0 {
+      -BETWEEN
+    } else {
+      let least = (rest.to_string().len() + 1) as f32 * CHARACTER * self.width_scale() + 32.0;
+      more_width(rest, self.width_scale()).min((room - taken).max(least))
+    };
     let mut left = GAP + page_width(window) - taken - more;
     let entries = self.hosts[..shown].iter().zip(&widths).map(|(host, width)| {
       let entry = self.legend_entry(host, left, px(*width).into(), window, cx);
@@ -189,7 +195,7 @@ impl Mako {
       .w_full()
       .children(entries)
       .when(rest > 0, |legend| {
-        legend.child(self.more_hosts(&widths[shown..], window, cx))
+        legend.child(self.more_hosts(&widths[shown..], more, window, cx))
       })
   }
 
@@ -273,13 +279,14 @@ impl Mako {
     .child(
       strong(div())
         .flex_none()
-        .min_w(px(self.value_room() * CHARACTER))
+        .min_w(palette.text_width(self.value_room() * CHARACTER))
         .text_right()
         .child(value),
     )
-    .when(is_cut && is_named, |entry| {
-      entry.child(full_name(name.clone(), left, window, palette))
-    })
+    .when(
+      (is_cut || palette.face.custom || self.text_scale > 1.0) && is_named,
+      |entry| entry.child(full_name(name.clone(), left, window, palette)),
+    )
     .test_support()
     .when_some(legend.focus.get(&name), |entry, focus| entry.track_focus(focus))
   }
@@ -312,13 +319,13 @@ impl Mako {
     let width = |host: &HostState| {
       let name = host.host().name().chars().count().min(LONGEST_NAME);
       // The edges, the space inside them, the gem and the space around the name.
-      ((name as f32 + self.value_room()) * CHARACTER).ceil() + 58.0
+      ((name as f32 + self.value_room()) * CHARACTER * self.width_scale()).ceil() + 58.0
     };
     self.hosts.iter().map(width).collect()
   }
 
   /// The button for the hosts that do not fit, and their list. The list is a layer over the whole window.
-  fn more_hosts(&self, widths: &[f32], window: &Window, cx: &Context<Self>) -> Div {
+  fn more_hosts(&self, widths: &[f32], width: f32, window: &Window, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let legend = &self.overview.legend;
     let rest = &self.hosts[legend.shown..];
@@ -344,11 +351,19 @@ impl Mako {
         legend.scroll.set_offset(Point::default());
         cx.notify();
       }))
-      .w(px(more_width(count)))
+      .w(px(width))
       .when(legend.is_open, |button| {
         button.bg(palette.wash).text_color(palette.accent_ink)
       })
-      .child(label)
+      .child(
+        if width < (count.to_string().len() + 6) as f32 * CHARACTER * self.width_scale() + 32.0 {
+          format!("+{count}")
+        } else if width < more_width(count, self.width_scale()) {
+          format!("+{count} more")
+        } else {
+          label
+        },
+      )
       .child(
         canvas(move |bounds, _, _| area.set(bounds), |_, (), _, _| ())
           .absolute()
@@ -412,7 +427,7 @@ impl Mako {
 }
 
 /// How many hosts fit in a row of this width, next to the button for the rest. The first one always shows.
-fn fitting(widths: &[f32], room: f32) -> usize {
+fn fitting(widths: &[f32], room: f32, scale: f32) -> usize {
   let taken = |count: usize| widths[..count].iter().map(|width| width + BETWEEN).sum::<f32>();
   let count = widths.len();
   if taken(count) - BETWEEN <= room {
@@ -420,7 +435,7 @@ fn fitting(widths: &[f32], room: f32) -> usize {
   }
   (1..count)
     .rev()
-    .find(|shown| taken(*shown) + more_width(count - shown) <= room)
+    .find(|shown| taken(*shown) + more_width(count - shown, scale) <= room)
     .unwrap_or(1)
 }
 
@@ -486,9 +501,9 @@ fn legend_button(
 }
 
 /// The width of the button for this many hosts. It keeps the room to say that all of them are hidden.
-fn more_width(count: usize) -> f32 {
+fn more_width(count: usize, scale: f32) -> f32 {
   let longest = format!("+{count} more · {count} hidden").chars().count();
-  (longest as f32 * CHARACTER).ceil() + 32.0
+  (longest as f32 * CHARACTER * scale).ceil() + 32.0
 }
 
 fn page_width(window: &Window) -> f32 {

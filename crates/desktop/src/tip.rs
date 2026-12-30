@@ -163,7 +163,7 @@ fn values(
 ) -> AnyElement {
   let view = mako.scroll.bounds();
   let palette = &mako.palette;
-  let scale = mako.text_scale * if palette.face.custom { 1.2 } else { 1.0 };
+  let scale = mako.width_scale();
   let at = f32::from(area.left()) + f32::from(area.size.width) * pointer.x;
   let edge = AWAY + 8.0;
   let (left, right) = (at - edge, f32::from(view.right()) - at - edge);
