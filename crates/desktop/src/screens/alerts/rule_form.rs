@@ -6,7 +6,7 @@ use gpui_kit::{
   AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
   ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
   base::A11yDisabledExt,
-  component::input::{Input, InputEvent, InputState},
+  component::input::{InputEvent, InputState},
   div,
   prelude::FluentBuilder,
   px,
@@ -19,7 +19,7 @@ use mako_model::{
 use mako_monitor::{NameProblem, check_names, propose_names};
 
 use super::{
-  form::{Back, Base, Fields, Form, Part},
+  form::{Back, Base, Fields, Form, Part, labelled, text_box},
   said,
   ticks::{Choice, Ticks},
   words,
@@ -1182,15 +1182,6 @@ fn is_same(one: &Rule, other: &Rule) -> bool {
     && is_same(one.destinations(), other.destinations())
 }
 
-fn labelled(label: &'static str, palette: &Palette) -> Div {
-  div()
-    .flex()
-    .flex_col()
-    .gap(px(6.0))
-    .min_w(px(0.0))
-    .child(div().text_color(palette.muted).child(label))
-}
-
 fn minutes_problem(problem: &Problem, text: &str) -> String {
   match problem {
     Problem::Missing => "Type how many minutes.".into(),
@@ -1269,28 +1260,4 @@ const fn own_name(kind: Kind, metric: RuleMetric, sensor: Sensor) -> &'static st
 fn still<T>(ids: &[ItemId], items: &[Item<T>]) -> Vec<ItemId> {
   let is_there = |id: &&ItemId| items.iter().any(|item| item.id() == **id);
   ids.iter().filter(is_there).copied().collect()
-}
-
-fn text_box(
-  id: &'static str,
-  field: &Entity<InputState>,
-  label: &'static str,
-  is_wrong: bool,
-  is_locked: bool,
-  palette: &Palette,
-) -> impl IntoElement + Styled + use<> {
-  div()
-    .id(id)
-    .bg(palette.ground)
-    .border_2()
-    .border_color(if is_wrong { palette.warn } else { palette.line })
-    .child(
-      Input::new(field)
-        .appearance(false)
-        .aria_label(label)
-        .disabled(is_locked)
-        .h(px(40.0))
-        .text_size(px(19.0)),
-    )
-    .test_support()
 }

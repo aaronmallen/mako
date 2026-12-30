@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui_kit::{
   AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
   ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
-  component::input::{Input, InputEvent, InputState},
+  component::input::{InputEvent, InputState},
   div,
   prelude::FluentBuilder,
   px,
@@ -17,7 +17,7 @@ use mako_model::{
 use mako_monitor::{NameProblem, check_names};
 
 use super::{
-  form::{Base, Fields, Form, Part},
+  form::{Base, Fields, Form, Part, labelled, text_box},
   said, words,
 };
 use crate::{
@@ -920,15 +920,6 @@ pub(super) const fn kind_name(kind: ServiceKind) -> &'static str {
   }
 }
 
-fn labelled(label: &'static str, palette: &Palette) -> Div {
-  div()
-    .flex()
-    .flex_col()
-    .gap(px(6.0))
-    .min_w(px(0.0))
-    .child(div().text_color(palette.muted).child(label))
-}
-
 fn name_words(problem: &Problem, name: &str) -> String {
   match problem {
     Problem::Missing => "A destination needs a name.".into(),
@@ -1087,28 +1078,4 @@ const fn shown_kind(service: &ShownService) -> ServiceKind {
       ..
     } => ServiceKind::Webhook,
   }
-}
-
-fn text_box(
-  id: &'static str,
-  field: &Entity<InputState>,
-  label: &'static str,
-  is_wrong: bool,
-  is_locked: bool,
-  palette: &Palette,
-) -> impl IntoElement + Styled + use<> {
-  div()
-    .id(id)
-    .bg(palette.ground)
-    .border_2()
-    .border_color(if is_wrong { palette.warn } else { palette.line })
-    .child(
-      Input::new(field)
-        .appearance(false)
-        .aria_label(label)
-        .disabled(is_locked)
-        .h(px(40.0))
-        .text_size(px(19.0)),
-    )
-    .test_support()
 }
