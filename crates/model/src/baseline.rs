@@ -1,7 +1,4 @@
-use std::{
-  cmp::Ordering,
-  collections::{BTreeMap, BTreeSet},
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -465,13 +462,14 @@ fn facts(inventory: &Inventory, memory: u64) -> [(Fact, Option<Vec<String>>); 8]
 
 /// Whether one version comes before another, as far as their numbers tell. Two hashes, for one, say nothing.
 fn is_older(version: &str, than: &str) -> bool {
-  let epoch = |version: &str| {
-    let epoch = version.split_once(':').and_then(|(epoch, _)| epoch.parse::<u64>().ok());
-    epoch.unwrap_or(0)
+  // Debian leaves out an epoch of zero.
+  let split = |version| -> (u64, &str) {
+    let parts = str::split_once(version, ':').and_then(|(epoch, rest)| Some((epoch.parse().ok()?, rest)));
+    parts.unwrap_or((0, version))
   };
-  match epoch(version).cmp(&epoch(than)) {
-    Ordering::Equal => {}
-    order => return order == Ordering::Less,
+  let ((epoch, version), (than_epoch, than)) = (split(version), split(than));
+  if epoch != than_epoch {
+    return epoch < than_epoch;
   }
   let words = |version: &str| -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
@@ -812,6 +810,8 @@ mod tests {
         ("1.9", "1.10"),
         ("1.2", "1.2.1"),
         ("2.9", "1:1.0"),
+        ("1.0", "0:2.0"),
+        ("0:1.0", "2.0"),
         ("3.0.14-1~deb12u1", "3.0.15-1~deb12u1"),
         ("2026a", "2026b1"),
         ("20240101", "20250101"),
@@ -819,7 +819,7 @@ mod tests {
       for (old, new) in up {
         assert!(!is_older(new, old), "{old} {new}");
       }
-      for (old, new) in [up[0], up[1], up[2], up[3], up[5]] {
+      for (old, new) in [up[0], up[1], up[2], up[3], up[4], up[5], up[7]] {
         assert!(is_older(old, new), "{old} {new}");
       }
       assert!(!is_older("a1b2", "c3d4") && !is_older("1.0", "1.0rc1"));

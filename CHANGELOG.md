@@ -49,6 +49,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   connects again.
 - Mako reaches an agent or a TrueNAS host over IPv4 when its name also has IPv6 addresses that do not answer. It waited
   for those until its time was up. The same holds when it asks for approval.
+- The change log of a host calls a Debian package updated when only one of its two versions starts with the epoch `0:`.
+  It said "Set back" for some.
 - Mako refuses an address with a `#`, such as `box.lan#lab:2222`. It ignored all after the `#`, so it used the default
   port.
 - A look that cannot read the ports of a host no longer counts as one that found none. The docs dropped a port after one
