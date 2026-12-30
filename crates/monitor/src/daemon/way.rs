@@ -5,6 +5,9 @@
 //! the port after the watcher stopped learns nothing that Mako sends, such as the key of a destination. Mako proves it
 //! next, so nobody else can change the setup.
 
+#[cfg(any(test, feature = "stand-in"))]
+pub mod stand_in;
+
 use std::{io::ErrorKind, net::Ipv4Addr, path::Path, time::Duration};
 
 use mako_model::{Bytes, ChangeId, ChangeResult, Fate, Instruction, ItemId, TestAnswer, WatcherReport};
@@ -26,9 +29,6 @@ const FILE: &str = "way.json";
 const PATIENCE: Duration = Duration::from_secs(5);
 /// More than the longest change, with all the secrets of a destination.
 const QUESTION_LIMIT: u64 = 1024 * 1024;
-
-#[cfg(any(test, feature = "stand-in"))]
-pub mod stand_in;
 
 /// What the watcher says.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

@@ -40,14 +40,68 @@ use super::{
 };
 use crate::monitor::tests::monitor::StandIn as TestKeyring;
 
+/// The fields of each answer on the way.
+const ANSWERS: &str = include_str!("../../tests-data/answers");
+/// What a field in the card at Discord can be called: a row of the table each.
+const CARD: [&str; 16] = [
+  "Alert ID",
+  "App",
+  "Current version",
+  "Disk or pool",
+  "Ended",
+  "Host",
+  "Kind",
+  "Last value",
+  "Limit",
+  "New version",
+  "Over it for",
+  "Reason",
+  "Rule",
+  "Started",
+  "Time",
+  "Value",
+];
+/// The same for Discord. The name of each field in the card comes from a list of its own.
+const DISCORD: [&str; 13] = [
+  // Nobody may be called.
+  "allowed_mentions",
+  "allowed_mentions.parse",
+  // A sentence from the other rows.
+  "content",
+  "embeds",
+  "embeds.description",
+  // State.
+  "embeds.color",
+  "embeds.title",
+  // One for each row that the message has.
+  "embeds.fields",
+  "embeds.fields.inline",
+  "embeds.fields.name",
+  "embeds.fields.value",
+  // Mako's name and version.
+  "embeds.footer",
+  "embeds.footer.text",
+];
 const FILE: &str = "watcher.json";
+/// The headers of each call. They hold the type and the length of the body, and the name and the version of Mako.
+const HEADERS: [&str; 5] = ["accept", "content-length", "content-type", "host", "user-agent"];
+/// All that the log of Mako would hold at its most detailed. As the log of Mako, it keeps only what Mako's own crates
+/// say, and leaves out the servers of this test.
+static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// The name of a disk or an app may have 200 characters, and a version 50. The marks before these take 12.
 const LONG_NAME: char = 'x';
 const LONG_VERSION: char = 'y';
-/// How long the slowest step may take. A rule counts for a minute before it starts an alert, and a host that was away
-/// is called again after a minute at most.
-const PATIENCE: Duration = Duration::from_secs(150);
-
+/// What a message may hold: the name of a disk, a pool or an app, and a version.
+const MAY_LEAVE: [Place; 4] = [Place::App, Place::AppVersion, Place::Disk, Place::NewAppVersion];
+/// What the Mako with the secret of the way sees of the setup, beside the addresses of servers that this test runs.
+const MAY_SEE: [Place; 6] = [
+  Place::AgentAddress,
+  Place::KeyOwner,
+  Place::SshAddress,
+  Place::SshUser,
+  Place::TrueNasAddress,
+  Place::WebhookAddress,
+];
 /// Each field of the JSON body for PagerDuty, with its row in the table of the spec.
 const PAGER_DUTY: [&str; 26] = [
   // The destination's own key.
@@ -92,46 +146,9 @@ const PAGER_DUTY: [&str; 26] = [
   "client",
   "payload.custom_details.Sent by",
 ];
-/// The same for Discord. The name of each field in the card comes from a list of its own.
-const DISCORD: [&str; 13] = [
-  // Nobody may be called.
-  "allowed_mentions",
-  "allowed_mentions.parse",
-  // A sentence from the other rows.
-  "content",
-  "embeds",
-  "embeds.description",
-  // State.
-  "embeds.color",
-  "embeds.title",
-  // One for each row that the message has.
-  "embeds.fields",
-  "embeds.fields.inline",
-  "embeds.fields.name",
-  "embeds.fields.value",
-  // Mako's name and version.
-  "embeds.footer",
-  "embeds.footer.text",
-];
-/// What a field in the card at Discord can be called: a row of the table each.
-const CARD: [&str; 16] = [
-  "Alert ID",
-  "App",
-  "Current version",
-  "Disk or pool",
-  "Ended",
-  "Host",
-  "Kind",
-  "Last value",
-  "Limit",
-  "New version",
-  "Over it for",
-  "Reason",
-  "Rule",
-  "Started",
-  "Time",
-  "Value",
-];
+/// How long the slowest step may take. A rule counts for a minute before it starts an alert, and a host that was away
+/// is called again after a minute at most.
+const PATIENCE: Duration = Duration::from_secs(150);
 /// The same for Sentry: the envelope, what is in it, and the event.
 const SENTRY: [&[&str]; 3] = [
   // The ID of the event and the time.
@@ -198,48 +215,6 @@ const WEBHOOK: [&str; 18] = [
   "sender.name",
   "sender.version",
 ];
-/// The headers of each call. They hold the type and the length of the body, and the name and the version of Mako.
-const HEADERS: [&str; 5] = ["accept", "content-length", "content-type", "host", "user-agent"];
-
-/// The fields of each answer on the way.
-const ANSWERS: &str = include_str!("../../tests-data/answers");
-/// What a message may hold: the name of a disk, a pool or an app, and a version.
-const MAY_LEAVE: [Place; 4] = [Place::App, Place::AppVersion, Place::Disk, Place::NewAppVersion];
-/// What the Mako with the secret of the way sees of the setup, beside the addresses of servers that this test runs.
-const MAY_SEE: [Place; 6] = [
-  Place::AgentAddress,
-  Place::KeyOwner,
-  Place::SshAddress,
-  Place::SshUser,
-  Place::TrueNasAddress,
-  Place::WebhookAddress,
-];
-
-/// All that the watcher said on each connection.
-type Heard = Arc<Mutex<Vec<Arc<Mutex<Vec<u8>>>>>>;
-
-/// All that the log of Mako would hold at its most detailed. As the log of Mako, it keeps only what Mako's own crates
-/// say, and leaves out the servers of this test.
-static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-struct Recorder;
-
-impl log::Log for Recorder {
-  fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-    let target = metadata.target();
-    target.starts_with("mako") && !target.starts_with("mako_stand_in") && !target.contains("stand_in")
-  }
-
-  fn log(&self, record: &log::Record<'_>) {
-    if !self.enabled(record.metadata()) {
-      return;
-    }
-    let line = format!("{} {}: {}", record.level(), record.target(), record.args());
-    LOG.lock().unwrap().push(line);
-  }
-
-  fn flush(&self) {}
-}
 
 /// A watcher that runs in a thread of its own, as `mako --watcher` runs it.
 struct Daemon {
@@ -276,6 +251,9 @@ impl Daemon {
       .unwrap();
   }
 }
+
+/// All that the watcher said on each connection.
+type Heard = Arc<Mutex<Vec<Arc<Mutex<Vec<u8>>>>>>;
 
 /// The hosts that the watcher looks at. Some are in trouble, and some cannot be read, each in a way of its own.
 struct Hosts {
@@ -468,15 +446,15 @@ impl Mako {
     }
   }
 
-  /// Takes the secret of the watcher that runs now, which a new start changes.
-  fn meet_anew(&self) {
-    let mut place: Value = serde_json::from_slice(&std::fs::read(self.folder.join("way.json")).unwrap()).unwrap();
-    place["port"] = std::fs::read_to_string(self.between.join("port"))
-      .unwrap()
-      .parse::<u16>()
-      .unwrap()
-      .into();
-    std::fs::write(self.between.join("way.json"), place.to_string()).unwrap();
+  /// Each line that the watcher said, after the greeting.
+  fn answers(&self) -> Vec<Vec<u8>> {
+    let heard = self.heard.lock().unwrap();
+    let lines = heard.iter().flat_map(|said| {
+      let said = said.lock().unwrap().clone();
+      let lines: Vec<_> = said.split(|byte| *byte == b'\n').map(<[u8]>::to_vec).collect();
+      lines.into_iter().skip(1).filter(|line| !line.is_empty())
+    });
+    lines.collect()
   }
 
   async fn ask(&self, question: &Question) -> Answer {
@@ -505,17 +483,6 @@ impl Mako {
     tokio::spawn(async move { while talk.next().await.is_ok() {} });
   }
 
-  /// Each line that the watcher said, after the greeting.
-  fn answers(&self) -> Vec<Vec<u8>> {
-    let heard = self.heard.lock().unwrap();
-    let lines = heard.iter().flat_map(|said| {
-      let said = said.lock().unwrap().clone();
-      let lines: Vec<_> = said.split(|byte| *byte == b'\n').map(<[u8]>::to_vec).collect();
-      lines.into_iter().skip(1).filter(|line| !line.is_empty())
-    });
-    lines.collect()
-  }
-
   /// Each greeting that the watcher said.
   fn greetings(&self) -> Vec<Vec<u8>> {
     let heard = self.heard.lock().unwrap();
@@ -524,6 +491,17 @@ impl Mako {
       said.split(|byte| *byte == b'\n').next().map(<[u8]>::to_vec)
     });
     firsts.collect()
+  }
+
+  /// Takes the secret of the watcher that runs now, which a new start changes.
+  fn meet_anew(&self) {
+    let mut place: Value = serde_json::from_slice(&std::fs::read(self.folder.join("way.json")).unwrap()).unwrap();
+    place["port"] = std::fs::read_to_string(self.between.join("port"))
+      .unwrap()
+      .parse::<u16>()
+      .unwrap()
+      .into();
+    std::fs::write(self.between.join("way.json"), place.to_string()).unwrap();
   }
 
   /// The reports of the watcher, as they came.
@@ -543,6 +521,25 @@ impl Mako {
       })
       .await;
     assert!(matches!(answer, Answer::Tested { .. }), "{answer:?}");
+  }
+}
+
+struct Recorder;
+
+impl log::Log for Recorder {
+  fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+    let target = metadata.target();
+    target.starts_with("mako") && !target.starts_with("mako_stand_in") && !target.contains("stand_in")
+  }
+
+  fn flush(&self) {}
+
+  fn log(&self, record: &log::Record<'_>) {
+    if !self.enabled(record.metadata()) {
+      return;
+    }
+    let line = format!("{} {}: {}", record.level(), record.target(), record.args());
+    LOG.lock().unwrap().push(line);
   }
 }
 

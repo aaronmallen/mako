@@ -142,6 +142,28 @@ async fn follow(file: File, keyring: Arc<dyn Keyring>, store: Arc<Store>, handle
   }
 }
 
+/// Takes the folder for this watcher alone, or gives nothing when another one holds it for longer than an old watcher
+/// takes to stop. The system gives it back when the process ends in any way.
+fn hold(folder: &Path, patience: Duration) -> Result<Option<Lock>, Error> {
+  rights::create_folder(folder)?;
+  // It leaves a folder that is there as it is, and whoever can write in this one can change where the alerts go.
+  rights::check_own(folder)?;
+  let path = folder.join(LOCK);
+  let file = match rights::create_file(&path) {
+    Err(error) if error.kind() == ErrorKind::AlreadyExists => OpenOptions::new().read(true).write(true).open(&path),
+    file => file,
+  }?;
+  let deadline = Instant::now() + patience;
+  loop {
+    match file.try_lock() {
+      Ok(()) => return Ok(Some(file)),
+      Err(TryLockError::WouldBlock) if Instant::now() < deadline => std::thread::sleep(STEP),
+      Err(TryLockError::WouldBlock) => return Ok(None),
+      Err(TryLockError::Error(error)) => return Err(error.into()),
+    }
+  }
+}
+
 /// Reads the hosts of the settings file, with the keys that these rules need.
 fn read_hosts(
   file: &File,
@@ -166,28 +188,6 @@ fn rules(report: &WatcherReport) -> Vec<RuleHosts> {
       rules.map(|rule| rule.value().hosts().clone()).collect()
     }
     WatcherReport::CannotRead(_) | WatcherReport::Stopped => Vec::new(),
-  }
-}
-
-/// Takes the folder for this watcher alone, or gives nothing when another one holds it for longer than an old watcher
-/// takes to stop. The system gives it back when the process ends in any way.
-fn hold(folder: &Path, patience: Duration) -> Result<Option<Lock>, Error> {
-  rights::create_folder(folder)?;
-  // It leaves a folder that is there as it is, and whoever can write in this one can change where the alerts go.
-  rights::check_own(folder)?;
-  let path = folder.join(LOCK);
-  let file = match rights::create_file(&path) {
-    Err(error) if error.kind() == ErrorKind::AlreadyExists => OpenOptions::new().read(true).write(true).open(&path),
-    file => file,
-  }?;
-  let deadline = Instant::now() + patience;
-  loop {
-    match file.try_lock() {
-      Ok(()) => return Ok(Some(file)),
-      Err(TryLockError::WouldBlock) if Instant::now() < deadline => std::thread::sleep(STEP),
-      Err(TryLockError::WouldBlock) => return Ok(None),
-      Err(TryLockError::Error(error)) => return Err(error.into()),
-    }
   }
 }
 

@@ -60,13 +60,6 @@ struct Errand {
 }
 
 impl Errand {
-  async fn run(self) {
-    let Err(end) = self.ask().await else {
-      return;
-    };
-    self.petitions.finish(self.serial, end);
-  }
-
   /// Goes on until the host has confirmed the code, and then leaves the rest to the user.
   async fn ask(&self) -> Result<(), PetitionEnd> {
     let key = tokio::select! {
@@ -141,168 +134,12 @@ impl Errand {
     }
     Ok(key)
   }
-}
 
-/// A request of this Mako for the approval of one host.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Petition {
-  pub address: String,
-  /// The host as it was called when the request began.
-  pub host: String,
-  /// The name that this Mako gives itself.
-  pub name: String,
-  pub step: PetitionStep,
-}
-
-/// How a request ended.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum PetitionEnd {
-  Approved {
-    id: ApprovalId,
-    /// An approval of an older key, which the host may still list.
-    old: Option<ApprovalId>,
-  },
-  /// The user did not compare the codes, or did not confirm it at the host. Mako saved nothing.
-  Denied(ApprovalId),
-  /// The host got another name, address or source meanwhile, or is gone.
-  HostChanged,
-  /// The key of this Mako is damaged, and Mako may replace it only when the user agrees.
-  KeyDamaged,
-  /// The keyring is locked or does not answer. This is what it said.
-  KeyringLocked(String),
-  /// Mako could not make a key and save it, for this reason.
-  NoNewKey(String),
-  /// Mako saved the approval and could not see yet whether it holds.
-  NotChecked,
-  /// Mako saved the approval, and the host does not list it.
-  NotListed,
-  /// The host confirmed the approval, and Mako could not save it, for this reason.
-  NotSaved { id: ApprovalId, reason: String },
-  /// Mako saved the approval, and the host shows another certificate than while Mako asked.
-  OtherCertificate,
-  /// The request ended before anybody confirmed it.
-  Request {
-    end: RequestEnd,
-    /// The ID that the approval would have, once the code was there.
-    id: Option<ApprovalId>,
-  },
-}
-
-impl From<RequestEnd> for PetitionEnd {
-  fn from(end: RequestEnd) -> Self {
-    Self::Request {
-      end,
-      id: None,
-    }
-  }
-}
-
-/// Where a request is.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum PetitionStep {
-  /// Mako has no code yet.
-  Asking,
-  /// The user said yes, and Mako saves the approval and looks whether it holds.
-  Checking,
-  /// Somebody has to confirm this code at the host.
-  Code {
-    code: Code,
-    /// When the request runs out, in milliseconds since 1970. This clock goes on while the computer sleeps.
-    deadline: i64,
-    id: ApprovalId,
-  },
-  /// The agent says that somebody confirmed the code. The user has to say whether that is so, however long they take.
-  Confirmed {
-    code: Code,
-    id: ApprovalId,
-  },
-  Ended(PetitionEnd),
-}
-
-/// The requests of this Mako, with one at most for each host.
-#[derive(Clone, Default)]
-pub struct Petitions(Arc<Mutex<(u64, Vec<Entry>)>>);
-
-impl Petitions {
-  pub fn list(&self) -> Vec<Petition> {
-    let entries = &self.lock().1;
-    entries.iter().map(|entry| entry.petition.clone()).collect()
-  }
-
-  /// Ends the request for a host that is another one now.
-  pub fn host_changed(&self, host: &str) {
-    if let Some(entry) = self.lock().1.iter_mut().find(|entry| entry.is_open_for(host)) {
-      entry.cancel.cancel();
-      entry.petition.step = PetitionStep::Ended(PetitionEnd::HostChanged);
-    }
-  }
-
-  /// Begins a request in the place of one that has ended, or gives nothing when one runs.
-  fn begin(&self, host: &Host, name: &str) -> Option<(u64, Cancel)> {
-    let mut petitions = self.lock();
-    let (serial, entries) = &mut *petitions;
-    if entries.iter().any(|entry| entry.is_open_for(host.name())) {
-      return None;
-    }
-    entries.retain(|entry| entry.petition.host != *host.name());
-    *serial += 1;
-    let cancel = Cancel::default();
-    entries.push(Entry {
-      cancel: cancel.clone(),
-      known: None,
-      petition: Petition {
-        address: host.address().clone(),
-        host: host.name().clone(),
-        name: name.to_owned(),
-        step: PetitionStep::Asking,
-      },
-      serial: *serial,
-    });
-    Some((*serial, cancel))
-  }
-
-  /// Waits for the user from here on, unless they have cancelled the request meanwhile.
-  fn confirm(&self, serial: u64, code: Code, known: KnownAgent) {
-    let entries = &mut self.lock().1;
-    let Some(at) = entries
-      .iter()
-      .position(|entry| entry.serial == serial && entry.is_open())
-    else {
+  async fn run(self) {
+    let Err(end) = self.ask().await else {
       return;
     };
-    if entries[at].cancel.is_cancelled() {
-      entries.remove(at);
-      return;
-    }
-    entries[at].petition.step = PetitionStep::Confirmed {
-      code,
-      id: known.id,
-    };
-    entries[at].known = Some(known);
-  }
-
-  fn finish(&self, serial: u64, end: PetitionEnd) {
-    self.step(serial, PetitionStep::Ended(end));
-  }
-
-  fn is_open(&self, serial: u64) -> bool {
-    let entries = &self.lock().1;
-    entries.iter().any(|entry| entry.serial == serial && entry.is_open())
-  }
-
-  fn lock(&self) -> MutexGuard<'_, (u64, Vec<Entry>)> {
-    lock(&self.0)
-  }
-
-  /// Goes on with a request, unless it has ended.
-  fn step(&self, serial: u64, step: PetitionStep) {
-    let entries = &mut self.lock().1;
-    if let Some(entry) = entries
-      .iter_mut()
-      .find(|entry| entry.serial == serial && entry.is_open())
-    {
-      entry.petition.step = step;
-    }
+    self.petitions.finish(self.serial, end);
   }
 }
 
@@ -471,6 +308,169 @@ impl Monitor {
   }
 }
 
+/// A request of this Mako for the approval of one host.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Petition {
+  pub address: String,
+  /// The host as it was called when the request began.
+  pub host: String,
+  /// The name that this Mako gives itself.
+  pub name: String,
+  pub step: PetitionStep,
+}
+
+/// How a request ended.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PetitionEnd {
+  Approved {
+    id: ApprovalId,
+    /// An approval of an older key, which the host may still list.
+    old: Option<ApprovalId>,
+  },
+  /// The user did not compare the codes, or did not confirm it at the host. Mako saved nothing.
+  Denied(ApprovalId),
+  /// The host got another name, address or source meanwhile, or is gone.
+  HostChanged,
+  /// The key of this Mako is damaged, and Mako may replace it only when the user agrees.
+  KeyDamaged,
+  /// The keyring is locked or does not answer. This is what it said.
+  KeyringLocked(String),
+  /// Mako could not make a key and save it, for this reason.
+  NoNewKey(String),
+  /// Mako saved the approval and could not see yet whether it holds.
+  NotChecked,
+  /// Mako saved the approval, and the host does not list it.
+  NotListed,
+  /// The host confirmed the approval, and Mako could not save it, for this reason.
+  NotSaved { id: ApprovalId, reason: String },
+  /// Mako saved the approval, and the host shows another certificate than while Mako asked.
+  OtherCertificate,
+  /// The request ended before anybody confirmed it.
+  Request {
+    end: RequestEnd,
+    /// The ID that the approval would have, once the code was there.
+    id: Option<ApprovalId>,
+  },
+}
+
+impl From<RequestEnd> for PetitionEnd {
+  fn from(end: RequestEnd) -> Self {
+    Self::Request {
+      end,
+      id: None,
+    }
+  }
+}
+
+/// Where a request is.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PetitionStep {
+  /// Mako has no code yet.
+  Asking,
+  /// The user said yes, and Mako saves the approval and looks whether it holds.
+  Checking,
+  /// Somebody has to confirm this code at the host.
+  Code {
+    code: Code,
+    /// When the request runs out, in milliseconds since 1970. This clock goes on while the computer sleeps.
+    deadline: i64,
+    id: ApprovalId,
+  },
+  /// The agent says that somebody confirmed the code. The user has to say whether that is so, however long they take.
+  Confirmed {
+    code: Code,
+    id: ApprovalId,
+  },
+  Ended(PetitionEnd),
+}
+
+/// The requests of this Mako, with one at most for each host.
+#[derive(Clone, Default)]
+pub struct Petitions(Arc<Mutex<(u64, Vec<Entry>)>>);
+
+impl Petitions {
+  /// Ends the request for a host that is another one now.
+  pub fn host_changed(&self, host: &str) {
+    if let Some(entry) = self.lock().1.iter_mut().find(|entry| entry.is_open_for(host)) {
+      entry.cancel.cancel();
+      entry.petition.step = PetitionStep::Ended(PetitionEnd::HostChanged);
+    }
+  }
+
+  pub fn list(&self) -> Vec<Petition> {
+    let entries = &self.lock().1;
+    entries.iter().map(|entry| entry.petition.clone()).collect()
+  }
+
+  /// Begins a request in the place of one that has ended, or gives nothing when one runs.
+  fn begin(&self, host: &Host, name: &str) -> Option<(u64, Cancel)> {
+    let mut petitions = self.lock();
+    let (serial, entries) = &mut *petitions;
+    if entries.iter().any(|entry| entry.is_open_for(host.name())) {
+      return None;
+    }
+    entries.retain(|entry| entry.petition.host != *host.name());
+    *serial += 1;
+    let cancel = Cancel::default();
+    entries.push(Entry {
+      cancel: cancel.clone(),
+      known: None,
+      petition: Petition {
+        address: host.address().clone(),
+        host: host.name().clone(),
+        name: name.to_owned(),
+        step: PetitionStep::Asking,
+      },
+      serial: *serial,
+    });
+    Some((*serial, cancel))
+  }
+
+  /// Waits for the user from here on, unless they have cancelled the request meanwhile.
+  fn confirm(&self, serial: u64, code: Code, known: KnownAgent) {
+    let entries = &mut self.lock().1;
+    let Some(at) = entries
+      .iter()
+      .position(|entry| entry.serial == serial && entry.is_open())
+    else {
+      return;
+    };
+    if entries[at].cancel.is_cancelled() {
+      entries.remove(at);
+      return;
+    }
+    entries[at].petition.step = PetitionStep::Confirmed {
+      code,
+      id: known.id,
+    };
+    entries[at].known = Some(known);
+  }
+
+  fn finish(&self, serial: u64, end: PetitionEnd) {
+    self.step(serial, PetitionStep::Ended(end));
+  }
+
+  fn is_open(&self, serial: u64) -> bool {
+    let entries = &self.lock().1;
+    entries.iter().any(|entry| entry.serial == serial && entry.is_open())
+  }
+
+  fn lock(&self) -> MutexGuard<'_, (u64, Vec<Entry>)> {
+    lock(&self.0)
+  }
+
+  /// Goes on with a request, unless it has ended.
+  fn step(&self, serial: u64, step: PetitionStep) {
+    let entries = &mut self.lock().1;
+    if let Some(entry) = entries
+      .iter_mut()
+      .find(|entry| entry.serial == serial && entry.is_open())
+    {
+      entry.petition.step = step;
+    }
+  }
+}
+
 /// Waits until this time by the clock on the wall, and a little longer for an answer that is on its way. Other clocks can
 /// stand still while the computer sleeps.
 async fn run_out(deadline: i64) {
@@ -524,13 +524,6 @@ mod tests {
       id
     }
 
-    /// A host with an agent that offers approval and has not approved this Mako.
-    fn ready(&self, name: &str) -> Agent {
-      let agent = self.agent();
-      self.add_with(name, &agent, None);
-      agent
-    }
-
     fn end(&self, name: &str) -> PetitionEnd {
       wait("no end", || matches!(self.step(name), PetitionStep::Ended(_)));
       match self.step(name) {
@@ -545,6 +538,13 @@ mod tests {
       let settings = file.load().unwrap();
       let left = settings.left_approvals().iter();
       left.map(|left| (left.id, left.why)).collect()
+    }
+
+    /// A host with an agent that offers approval and has not approved this Mako.
+    fn ready(&self, name: &str) -> Agent {
+      let agent = self.agent();
+      self.add_with(name, &agent, None);
+      agent
     }
 
     fn step(&self, name: &str) -> PetitionStep {

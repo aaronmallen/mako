@@ -33,6 +33,13 @@ impl Link {
     self.said = Some(approval.clone());
   }
 
+  /// Takes in that the agent has just taken the approval off its list.
+  pub fn lose(&mut self) {
+    if self.said.is_some() {
+      self.said = Some(Heard::NotApproved);
+    }
+  }
+
   /// Takes in that Mako has another key now than the one that the agent approved. What else is in the way stays.
   pub fn lose_key(&mut self) {
     if matches!(self.said, Some(Heard::Approved(_) | Heard::KeyMissing(_))) {
@@ -46,13 +53,6 @@ impl Link {
       (_, Some(None)) => Offering::OldAgent,
       (Some(Heard::OldTls), _) | (_, Some(Some(Offer::Unavailable))) => Offering::Unavailable,
       (_, Some(Some(Offer::Offered))) => Offering::Offered,
-    }
-  }
-
-  /// Takes in that the agent has just taken the approval off its list.
-  pub fn lose(&mut self) {
-    if self.said.is_some() {
-      self.said = Some(Heard::NotApproved);
     }
   }
 

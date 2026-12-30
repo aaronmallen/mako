@@ -79,34 +79,6 @@ pub enum ChangeNews {
   Saved(Saved),
 }
 
-/// What came of a test.
-#[derive(Clone, Debug, PartialEq)]
-pub enum TestNews {
-  Answer(TestAnswer),
-  /// It may have gone out. Mako does not ask again.
-  NoAnswer,
-  /// Nothing went out. This is how the watcher does.
-  NotSent(WatcherState),
-}
-
-impl Monitor {
-  /// Sends one change to the watcher. It fails at once while Mako cannot reach it, and nothing waits for later.
-  pub fn change_watcher(&self, instruction: Instruction) -> Change {
-    let folder = self.watcher_folder.get().cloned();
-    change(folder, self.watcher.clone(), instruction, self.runtime.handle())
-  }
-
-  /// Sends a test to a destination of the watcher.
-  pub fn send_test(&self, destination: ItemId) -> impl Future<Output = TestNews> + use<> {
-    let (tell, told) = oneshot::channel();
-    let test = test(self.watcher_folder.get().cloned(), self.watcher.clone(), destination);
-    self.runtime.spawn(async move {
-      let _ = tell.send(test.await);
-    });
-    async { told.await.unwrap_or(TestNews::NoAnswer) }
-  }
-}
-
 /// What the setup shows once a change is in it.
 #[derive(Clone, Copy, Debug)]
 enum Expected {
@@ -136,6 +108,24 @@ impl Expected {
       }
       Self::NoPlace(id) => watching.old_places.iter().all(|place| place.id != id),
     }
+  }
+}
+
+impl Monitor {
+  /// Sends one change to the watcher. It fails at once while Mako cannot reach it, and nothing waits for later.
+  pub fn change_watcher(&self, instruction: Instruction) -> Change {
+    let folder = self.watcher_folder.get().cloned();
+    change(folder, self.watcher.clone(), instruction, self.runtime.handle())
+  }
+
+  /// Sends a test to a destination of the watcher.
+  pub fn send_test(&self, destination: ItemId) -> impl Future<Output = TestNews> + use<> {
+    let (tell, told) = oneshot::channel();
+    let test = test(self.watcher_folder.get().cloned(), self.watcher.clone(), destination);
+    self.runtime.spawn(async move {
+      let _ = tell.send(test.await);
+    });
+    async { told.await.unwrap_or(TestNews::NoAnswer) }
   }
 }
 
@@ -256,6 +246,16 @@ impl Sent {
   }
 }
 
+/// What came of a test.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TestNews {
+  Answer(TestAnswer),
+  /// It may have gone out. Mako does not ask again.
+  NoAnswer,
+  /// Nothing went out. This is how the watcher does.
+  NotSent(WatcherState),
+}
+
 /// Sends a change to the watcher in this folder, which follows `watcher`.
 pub(crate) fn change(
   folder: Option<PathBuf>,
@@ -293,6 +293,30 @@ pub(crate) fn change(
   }
 }
 
+/// Sends a test to a destination of the watcher in this folder.
+pub(crate) async fn test(folder: Option<PathBuf>, watcher: Arc<Mutex<Watcher>>, destination: ItemId) -> TestNews {
+  let folder = match reach(folder.as_deref(), &watcher) {
+    Ok(folder) => folder,
+    Err(state) => return TestNews::NotSent(state),
+  };
+  let Ok(talk) = way::meet(&folder).await else {
+    return TestNews::NotSent(why_not(&watcher).await);
+  };
+  let question = Question::Test {
+    destination,
+  };
+  match timeout(TEST_PATIENCE, talk.ask(&question)).await {
+    Ok(Ok((
+      Answer::Tested {
+        answer: Some(answer),
+      },
+      _,
+    ))) => TestNews::Answer(answer),
+    Ok(Ok((Answer::Unknown, _))) => TestNews::NotSent(WatcherState::MakoTooOld),
+    _ => TestNews::NoAnswer,
+  }
+}
+
 /// What the watcher said of a change that it does not know, which it had counted `before` changes before.
 fn not_known(changes: u64, before: u64, is_same_watcher: bool) -> ChangeNews {
   let since = changes.checked_sub(before);
@@ -316,30 +340,6 @@ fn reach(folder: Option<&Path>, watcher: &Mutex<Watcher>) -> Result<PathBuf, Wat
 
 fn shown_id(watcher: &Mutex<Watcher>) -> Option<WatcherId> {
   lock(watcher).shown().as_ref().map(|shown| shown.watching.id)
-}
-
-/// Sends a test to a destination of the watcher in this folder.
-pub(crate) async fn test(folder: Option<PathBuf>, watcher: Arc<Mutex<Watcher>>, destination: ItemId) -> TestNews {
-  let folder = match reach(folder.as_deref(), &watcher) {
-    Ok(folder) => folder,
-    Err(state) => return TestNews::NotSent(state),
-  };
-  let Ok(talk) = way::meet(&folder).await else {
-    return TestNews::NotSent(why_not(&watcher).await);
-  };
-  let question = Question::Test {
-    destination,
-  };
-  match timeout(TEST_PATIENCE, talk.ask(&question)).await {
-    Ok(Ok((
-      Answer::Tested {
-        answer: Some(answer),
-      },
-      _,
-    ))) => TestNews::Answer(answer),
-    Ok(Ok((Answer::Unknown, _))) => TestNews::NotSent(WatcherState::MakoTooOld),
-    _ => TestNews::NoAnswer,
-  }
 }
 
 /// Finds out why nothing could go to the watcher. The reason can come a moment later.
@@ -372,16 +372,6 @@ mod tests {
 
   use super::*;
   use crate::{daemon::way::Way, watcher};
-
-  /// What the stand-in between Mako and the watcher lets through.
-  #[derive(Clone, Copy, Debug, PartialEq)]
-  enum Mode {
-    /// It drops what the watcher answers.
-    LoseAnswer,
-    /// It drops what Mako asks.
-    LoseQuestion,
-    Pass,
-  }
 
   /// A watcher that Mako follows, and a second way to it that can lose what goes through.
   struct Lab {
@@ -467,6 +457,16 @@ mod tests {
     }
   }
 
+  /// What the stand-in between Mako and the watcher lets through.
+  #[derive(Clone, Copy, Debug, PartialEq)]
+  enum Mode {
+    /// It drops what the watcher answers.
+    LoseAnswer,
+    /// It drops what Mako asks.
+    LoseQuestion,
+    Pass,
+  }
+
   fn add(name: &str) -> Instruction {
     let service = Service::Webhook {
       address: Some(Secret::new("http://192.0.2.1/zq-hook")),
@@ -500,6 +500,87 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_adds_each_starter_once_when_two_take_all_at_once() {
+      let lab = Lab::start().await;
+      let take = || {
+        let changes = Starter::ALL.map(|starter| {
+          let edit = Edit::Rule(ItemEdit::Add(starter.rule(starter.name(), Vec::new())));
+          lab.change(Instruction::Edit(edit))
+        });
+        async move {
+          let mut news = Vec::new();
+          for mut change in changes {
+            news.push(next(&mut change).await.unwrap());
+          }
+          news
+        }
+      };
+      let (one, other) = tokio::join!(take(), take());
+      for (one, other) in one.iter().zip(&other) {
+        let (saved, refused) = if matches!(one, ChangeNews::Saved(_)) {
+          (one, other)
+        } else {
+          (other, one)
+        };
+        assert!(matches!(saved, ChangeNews::Saved(_)), "{saved:?}");
+        let ChangeNews::Refused(EditRefusal::Check(error)) = refused else {
+          panic!("{refused:?}");
+        };
+        assert_eq!((error.field, error.problem), (Field::Starter, Problem::Taken));
+      }
+      // Taking them again, as after a lost answer, adds none.
+      let again = take().await;
+      assert!(
+        again.iter().all(|news| matches!(news, ChangeNews::Refused(_))),
+        "{again:?}"
+      );
+      let rules = || {
+        let watcher = lab.watcher.lock().unwrap().clone();
+        watcher.shown().as_ref().map(|shown| shown.watching.setup.rules.len())
+      };
+      lab.until(|| rules() == Some(Starter::ALL.len())).await;
+      lab.running.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_asks_what_became_of_a_change_whose_answer_got_lost() {
+      for (mode, is_saved) in [(Mode::LoseAnswer, true), (Mode::LoseQuestion, false)] {
+        let lab = Lab::start().await;
+        lab.set(mode);
+        let mut change = lab.change(add("Hook"));
+        assert_eq!(next(&mut change).await, Some(ChangeNews::NoAnswer));
+        lab.set(Mode::Pass);
+        change.ask_now().ask();
+        match next(&mut change).await {
+          Some(ChangeNews::Saved(_)) if is_saved => {}
+          Some(ChangeNews::NotSaved) if !is_saved => {}
+          news => panic!("{mode:?}: {news:?}"),
+        }
+        assert_eq!(next(&mut change).await, None);
+        lab.running.stop().await;
+      }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_fails_at_once_without_a_watcher_and_keeps_nothing_for_later() {
+      let lab = Lab::start().await;
+      let runtime = tokio::runtime::Handle::current();
+      let mut alone = change(None, lab.watcher.clone(), add("Hook"), &runtime);
+      assert_eq!(
+        next(&mut alone).await,
+        Some(ChangeNews::NotSent(WatcherState::Connecting))
+      );
+      lab.watcher.lock().unwrap().state = WatcherState::Stopped;
+      let mut stopped = lab.change(add("Hook"));
+      assert_eq!(
+        next(&mut stopped).await,
+        Some(ChangeNews::NotSent(WatcherState::Stopped))
+      );
+      assert_eq!(lab.connections.load(Ordering::SeqCst), 0);
+      lab.running.stop().await;
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn it_gives_the_answer_once_the_setup_has_the_change() {
@@ -564,87 +645,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn it_adds_each_starter_once_when_two_take_all_at_once() {
-      let lab = Lab::start().await;
-      let take = || {
-        let changes = Starter::ALL.map(|starter| {
-          let edit = Edit::Rule(ItemEdit::Add(starter.rule(starter.name(), Vec::new())));
-          lab.change(Instruction::Edit(edit))
-        });
-        async move {
-          let mut news = Vec::new();
-          for mut change in changes {
-            news.push(next(&mut change).await.unwrap());
-          }
-          news
-        }
-      };
-      let (one, other) = tokio::join!(take(), take());
-      for (one, other) in one.iter().zip(&other) {
-        let (saved, refused) = if matches!(one, ChangeNews::Saved(_)) {
-          (one, other)
-        } else {
-          (other, one)
-        };
-        assert!(matches!(saved, ChangeNews::Saved(_)), "{saved:?}");
-        let ChangeNews::Refused(EditRefusal::Check(error)) = refused else {
-          panic!("{refused:?}");
-        };
-        assert_eq!((error.field, error.problem), (Field::Starter, Problem::Taken));
-      }
-      // Taking them again, as after a lost answer, adds none.
-      let again = take().await;
-      assert!(
-        again.iter().all(|news| matches!(news, ChangeNews::Refused(_))),
-        "{again:?}"
-      );
-      let rules = || {
-        let watcher = lab.watcher.lock().unwrap().clone();
-        watcher.shown().as_ref().map(|shown| shown.watching.setup.rules.len())
-      };
-      lab.until(|| rules() == Some(Starter::ALL.len())).await;
-      lab.running.stop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn it_fails_at_once_without_a_watcher_and_keeps_nothing_for_later() {
-      let lab = Lab::start().await;
-      let runtime = tokio::runtime::Handle::current();
-      let mut alone = change(None, lab.watcher.clone(), add("Hook"), &runtime);
-      assert_eq!(
-        next(&mut alone).await,
-        Some(ChangeNews::NotSent(WatcherState::Connecting))
-      );
-      lab.watcher.lock().unwrap().state = WatcherState::Stopped;
-      let mut stopped = lab.change(add("Hook"));
-      assert_eq!(
-        next(&mut stopped).await,
-        Some(ChangeNews::NotSent(WatcherState::Stopped))
-      );
-      assert_eq!(lab.connections.load(Ordering::SeqCst), 0);
-      lab.running.stop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn it_asks_what_became_of_a_change_whose_answer_got_lost() {
-      for (mode, is_saved) in [(Mode::LoseAnswer, true), (Mode::LoseQuestion, false)] {
-        let lab = Lab::start().await;
-        lab.set(mode);
-        let mut change = lab.change(add("Hook"));
-        assert_eq!(next(&mut change).await, Some(ChangeNews::NoAnswer));
-        lab.set(Mode::Pass);
-        change.ask_now().ask();
-        match next(&mut change).await {
-          Some(ChangeNews::Saved(_)) if is_saved => {}
-          Some(ChangeNews::NotSaved) if !is_saved => {}
-          news => panic!("{mode:?}: {news:?}"),
-        }
-        assert_eq!(next(&mut change).await, None);
-        lab.running.stop().await;
-      }
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
     async fn it_stops_asking_once_nobody_waits() {
       let lab = Lab::start().await;
       lab.set(Mode::LoseQuestion);
@@ -679,6 +679,22 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_gives_one_answer() {
+      let lab = Lab::start().await;
+      let between = || Some(lab.folder.path().join("between"));
+      let nowhere = ItemId::random().unwrap();
+      let answer = test(between(), lab.watcher.clone(), nowhere).await;
+      assert_eq!(answer, TestNews::Answer(TestAnswer::NoDestination));
+      lab.set(Mode::LoseAnswer);
+      assert_eq!(test(between(), lab.watcher.clone(), nowhere).await, TestNews::NoAnswer);
+      assert_eq!(
+        test(None, lab.watcher.clone(), nowhere).await,
+        TestNews::NotSent(WatcherState::Connecting)
+      );
+      lab.running.stop().await;
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn it_sends_a_test_that_every_mako_sees() {
@@ -728,22 +744,6 @@ mod tests {
       lab
         .until(|| seen().is_some_and(|test| test.result == Some(TestResult::Arrived(204))))
         .await;
-      lab.running.stop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn it_gives_one_answer() {
-      let lab = Lab::start().await;
-      let between = || Some(lab.folder.path().join("between"));
-      let nowhere = ItemId::random().unwrap();
-      let answer = test(between(), lab.watcher.clone(), nowhere).await;
-      assert_eq!(answer, TestNews::Answer(TestAnswer::NoDestination));
-      lab.set(Mode::LoseAnswer);
-      assert_eq!(test(between(), lab.watcher.clone(), nowhere).await, TestNews::NoAnswer);
-      assert_eq!(
-        test(None, lab.watcher.clone(), nowhere).await,
-        TestNews::NotSent(WatcherState::Connecting)
-      );
       lab.running.stop().await;
     }
   }

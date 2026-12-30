@@ -228,14 +228,14 @@ impl HostState {
     self.status == Status::Connected
   }
 
-  /// Whether this host works as far as Mako knows. An agent that restarts comes back in a moment.
-  pub fn is_up(&self) -> bool {
-    matches!(self.status, Status::Connected | Status::Restarting(_))
-  }
-
   /// Whether the approval that the agent does not list any more is still in its file.
   pub fn is_unsaved(&self) -> bool {
     self.unsaved.is_some() && self.unsaved == self.host.approval().map(|known| known.id)
+  }
+
+  /// Whether this host works as far as Mako knows. An agent that restarts comes back in a moment.
+  pub fn is_up(&self) -> bool {
+    matches!(self.status, Status::Connected | Status::Restarting(_))
   }
 
   /// Gives an agent that restarts its whole time again, once Mako looks at hosts after a pause.

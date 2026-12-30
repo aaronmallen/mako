@@ -223,42 +223,11 @@ impl Monitor {
     self.keeper.docs()
   }
 
-  /// Puts away what `docs` says about the return of the folder.
-  pub fn forget_docs_return(&self) {
-    self.keeper.forget_return();
-  }
-
   /// What a folder holds that the user may pick for the docs. A share can hold this up, so call it away from the screen.
   pub fn docs_in(&self, folder: &std::path::Path) -> Result<mako_docs::Holds, mako_docs::Unfit> {
     let settings = self.settings();
     let hosts: Vec<&str> = settings.hosts().iter().map(|host| host.name().as_str()).collect();
     mako_docs::look_into(folder, &hosts)
-  }
-
-  /// Keeps a text that the user did not choose in a file beside `file`, and returns the name of the new one.
-  pub fn keep_aside(&self, host: &str, file: &str, text: &str) -> Result<String, Problem> {
-    self.keeper.set_aside(host, file, text)
-  }
-
-  /// Reads the change log of a host, unless it is as it was at `seen`. Call it as `notes` is called.
-  pub fn log(&self, host: &str, seen: Option<Stamp>) -> Result<Option<(Stamp, Page)>, Problem> {
-    self.keeper.log(host, seen)
-  }
-
-  /// Writes, changes or deletes an entry or a comment of the user in the change log of a host.
-  pub fn note(&self, host: &str, change: &mako_docs::Change) -> Result<Noted, Problem> {
-    self.keeper.note(host, change)
-  }
-
-  /// Reads the notes of a host from the docs folder. A share can hold this up, so call it away from the screen. While
-  /// notes are open, call it again now and then: that sees every change from outside, which a share does not announce.
-  pub fn notes(&self, host: &str) -> Result<Notes, Problem> {
-    self.keeper.notes(host)
-  }
-
-  /// Saves the notes of a host, unless somebody changed them since `before`.
-  pub fn save_notes(&self, host: &str, before: &Notes, text: &str) -> Result<Saved, Problem> {
-    self.keeper.save_notes(host, before, text)
   }
 
   pub(crate) fn edit(
@@ -418,6 +387,11 @@ impl Monitor {
     })
   }
 
+  /// Puts away what `docs` says about the return of the folder.
+  pub fn forget_docs_return(&self) {
+    self.keeper.forget_return();
+  }
+
   pub fn history(&self, host: &str, from: i64, to: i64, points: i64) -> Result<Vec<Reading>, Error> {
     Ok(self.store.history(host, from, to, points)?)
   }
@@ -433,6 +407,16 @@ impl Monitor {
     states.collect()
   }
 
+  /// Keeps a text that the user did not choose in a file beside `file`, and returns the name of the new one.
+  pub fn keep_aside(&self, host: &str, file: &str, text: &str) -> Result<String, Problem> {
+    self.keeper.set_aside(host, file, text)
+  }
+
+  /// Reads the change log of a host, unless it is as it was at `seen`. Call it as `notes` is called.
+  pub fn log(&self, host: &str, seen: Option<Stamp>) -> Result<Option<(Stamp, Page)>, Problem> {
+    self.keeper.log(host, seen)
+  }
+
   /// Moves a host up or down the list that every screen follows.
   pub fn move_host(&self, name: &str, by: isize) -> Result<(), Error> {
     let settings = self.commit(|settings| Ok(settings.with_moved_host(name, by)))?;
@@ -444,6 +428,17 @@ impl Monitor {
         .position(|host| host.name() == state.host().name())
     });
     Ok(())
+  }
+
+  /// Writes, changes or deletes an entry or a comment of the user in the change log of a host.
+  pub fn note(&self, host: &str, change: &mako_docs::Change) -> Result<Noted, Problem> {
+    self.keeper.note(host, change)
+  }
+
+  /// Reads the notes of a host from the docs folder. A share can hold this up, so call it away from the screen. While
+  /// notes are open, call it again now and then: that sees every change from outside, which a share does not announce.
+  pub fn notes(&self, host: &str) -> Result<Notes, Problem> {
+    self.keeper.notes(host)
   }
 
   /// Removes a host, and gives up its approval or leaves it as the user chose. The user saw the approval stand like
@@ -463,6 +458,11 @@ impl Monitor {
   /// agent, and a note says so.
   pub fn remove_host(&self, name: &str) -> Result<Removal, Error> {
     self.change(|| self.remove(name, false))
+  }
+
+  /// Saves the notes of a host, unless somebody changed them since `before`.
+  pub fn save_notes(&self, host: &str, before: &Notes, text: &str) -> Result<Saved, Problem> {
+    self.keeper.save_notes(host, before, text)
   }
 
   pub fn set_color(&self, name: &str, color: Gem) -> Result<(), Error> {
@@ -1164,6 +1164,15 @@ pub mod tests {
       std::fs::create_dir(path).unwrap();
     }
 
+    pub fn open_with(folder: &tempfile::TempDir, keyring: &Arc<StandIn>) -> Monitor {
+      Monitor::open_with(
+        Some(folder.path().join("config.toml")),
+        Some(folder.path().join("history.db")),
+        keyring.clone(),
+      )
+      .unwrap()
+    }
+
     /// Makes one kind of write to a table of the history fail, at once or only when the transaction ends.
     fn break_history(folder: &tempfile::TempDir, write: &str, at_the_end: bool) {
       let fail = if at_the_end {
@@ -1188,15 +1197,6 @@ pub mod tests {
 
     fn open(folder: &tempfile::TempDir) -> Monitor {
       open_with(folder, &Arc::default())
-    }
-
-    pub fn open_with(folder: &tempfile::TempDir, keyring: &Arc<StandIn>) -> Monitor {
-      Monitor::open_with(
-        Some(folder.path().join("config.toml")),
-        Some(folder.path().join("history.db")),
-        keyring.clone(),
-      )
-      .unwrap()
     }
 
     fn record_log() {
@@ -1359,16 +1359,6 @@ pub mod tests {
           agent
         }
 
-        /// Asks the agent of a host for something that needs approval.
-        fn use_approval(&self, requests: &mako_sources::ProtectedRequests) -> ProtectedError {
-          let answer = requests.ask(Protected::Unknown, PATIENCE);
-          self.runtime.block_on(answer).unwrap_err()
-        }
-
-        fn lose_key(&self) {
-          *lock(&self.keyring.own_key) = None;
-        }
-
         pub fn saved(&self, name: &str) -> Option<KnownAgent> {
           let settings = File::new(Some(self.folder.path().join("config.toml")))
             .unwrap()
@@ -1404,6 +1394,16 @@ pub mod tests {
           assert!(state.is_online() && state.protected().is_none());
           assert!(state.host().approval().is_some());
         }
+
+        fn lose_key(&self) {
+          *lock(&self.keyring.own_key) = None;
+        }
+
+        /// Asks the agent of a host for something that needs approval.
+        fn use_approval(&self, requests: &mako_sources::ProtectedRequests) -> ProtectedError {
+          let answer = requests.ask(Protected::Unknown, PATIENCE);
+          self.runtime.block_on(answer).unwrap_err()
+        }
       }
 
       pub fn host(name: &str, agent: &Agent) -> Host {
@@ -1437,16 +1437,6 @@ pub mod tests {
         }
         agent.hang_up();
         lab.until_approved("box", &known);
-      }
-
-      #[test]
-      fn it_reads_no_token_for_an_agent_that_approved_it() {
-        let lab = Lab::new();
-        let (agent, known) = lab.add("box");
-        agent.hang_up();
-        lab.until_approved("box", &known);
-        wait("no stats", || lab.state("box").snapshot().is_some());
-        assert_eq!(lab.keyring.loads.load(Ordering::SeqCst), 0);
       }
 
       #[test]
@@ -1486,6 +1476,33 @@ pub mod tests {
         agent.script().offer = Some(Offer::Offered);
         agent.hang_up();
         lab.until_approved("box", &again);
+      }
+
+      #[test]
+      fn it_is_never_there_for_a_host_that_only_has_an_old_name() {
+        let lab = Lab::new();
+        let (agent, _known) = lab.add("box");
+        lab.monitor.remove_host("box").unwrap();
+        lab.add_with("box", &agent, None);
+        assert_eq!(lab.state("box").approval(), Some(Approval::Never));
+        let pi = Host::new("pi", "127.0.0.1:1", SourceType::Ssh).unwrap();
+        lab.monitor.add_host(pi, "").unwrap();
+        assert_eq!(lab.state("pi").approval(), None);
+        let Lab {
+          folder,
+          keyring,
+          monitor,
+          ..
+        } = lab;
+        drop(monitor);
+        let path = folder.path().join("config.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"ssh\""), "{text}");
+        std::fs::write(&path, text.replace("\"ssh\"", "\"agent\"")).unwrap();
+        let monitor = open_with(&folder, &keyring);
+        for state in monitor.hosts() {
+          assert_eq!(state.approval(), Some(Approval::Never));
+        }
       }
 
       #[test]
@@ -1547,33 +1564,6 @@ pub mod tests {
         assert_eq!(lab.saved("box, never approved"), None);
         lab.monitor.remove_host("box").unwrap();
         assert_eq!(lab.state("box again").approval(), Some(Approval::Approved));
-      }
-
-      #[test]
-      fn it_is_never_there_for_a_host_that_only_has_an_old_name() {
-        let lab = Lab::new();
-        let (agent, _known) = lab.add("box");
-        lab.monitor.remove_host("box").unwrap();
-        lab.add_with("box", &agent, None);
-        assert_eq!(lab.state("box").approval(), Some(Approval::Never));
-        let pi = Host::new("pi", "127.0.0.1:1", SourceType::Ssh).unwrap();
-        lab.monitor.add_host(pi, "").unwrap();
-        assert_eq!(lab.state("pi").approval(), None);
-        let Lab {
-          folder,
-          keyring,
-          monitor,
-          ..
-        } = lab;
-        drop(monitor);
-        let path = folder.path().join("config.toml");
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("\"ssh\""), "{text}");
-        std::fs::write(&path, text.replace("\"ssh\"", "\"agent\"")).unwrap();
-        let monitor = open_with(&folder, &keyring);
-        for state in monitor.hosts() {
-          assert_eq!(state.approval(), Some(Approval::Never));
-        }
       }
 
       #[test]
@@ -1661,6 +1651,16 @@ pub mod tests {
         lab.until_lost("one", Lost::AnotherKey);
         lab.until_lost("three", Lost::AnotherKey);
       }
+
+      #[test]
+      fn it_reads_no_token_for_an_agent_that_approved_it() {
+        let lab = Lab::new();
+        let (agent, known) = lab.add("box");
+        agent.hang_up();
+        lab.until_approved("box", &known);
+        wait("no stats", || lab.state("box").snapshot().is_some());
+        assert_eq!(lab.keyring.loads.load(Ordering::SeqCst), 0);
+      }
     }
 
     mod docs {
@@ -1732,16 +1732,6 @@ pub mod tests {
           panic!("{:?}, {:?}", self.monitor.docs(), self.names());
         }
 
-        fn wait_for_log(&self, folder: &str, text: &str) {
-          for _ in 0..1000 {
-            if self.log(folder).contains(text) {
-              return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-          }
-          panic!("{:?}, {:?}, {}", self.monitor.docs(), self.names(), self.log(folder));
-        }
-
         fn wait_for(&self, folder: &str, text: &str) {
           for _ in 0..1000 {
             if self.facts(folder).contains(text) {
@@ -1750,6 +1740,16 @@ pub mod tests {
             std::thread::sleep(Duration::from_millis(10));
           }
           panic!("{:?}, {:?}, {}", self.monitor.docs(), self.names(), self.facts(folder));
+        }
+
+        fn wait_for_log(&self, folder: &str, text: &str) {
+          for _ in 0..1000 {
+            if self.log(folder).contains(text) {
+              return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+          }
+          panic!("{:?}, {:?}, {}", self.monitor.docs(), self.names(), self.log(folder));
         }
       }
 
@@ -1839,47 +1839,6 @@ pub mod tests {
         agent.look(look(4), []);
         lab.wait_for_log("other/box", "tool-6");
         assert_eq!(lab.log("other/box"), text);
-      }
-
-      #[test]
-      fn it_tells_what_changed_while_the_folder_was_gone() {
-        let lab = Lab::new();
-        let docs = lab.docs.path().join("docs");
-        let away = lab.docs.path().join("away");
-        std::fs::create_dir(&docs).unwrap();
-        lab.pick(&docs);
-        lab.monitor.add_host(ssh("nas", 3), "").unwrap();
-        for host in [ssh("pi", 1), ssh("nas", 3)] {
-          lab.look(&host, "6.1");
-          lab.wait(host.name(), |docs| docs.folder.is_some());
-        }
-        rename(&docs, &away);
-        lab.monitor.keeper.follow_settings();
-        let until = |is_so: &dyn Fn(&crate::Docs) -> bool| {
-          for _ in 0..1000 {
-            if is_so(&lab.monitor.docs()) {
-              return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-          }
-          panic!("{:?}", lab.monitor.docs());
-        };
-        until(&|docs| docs.problem.is_some());
-        lab.look(&ssh("pi", 1), "6.2");
-        lab.monitor.edit_host("pi", ssh("berry", 1), "").unwrap();
-        lab.monitor.remove_host("nas").unwrap();
-        rename(&away, &docs);
-        lab.monitor.keeper.follow_settings();
-        let expected = Returned {
-          removed: vec!["nas".into()],
-          renamed: vec!["pi".into()],
-        };
-        until(&|docs| docs.problem.is_none() && docs.returned.as_ref() == Some(&expected));
-        lab.wait("berry", |docs| docs.folder.is_some());
-        assert_eq!(names(&docs), ["berry", "nas"]);
-        lab.wait_for_log("docs/berry", "Kernel: 6.1 → 6.2");
-        lab.monitor.forget_docs_return();
-        assert_eq!(lab.monitor.docs().returned, None);
       }
 
       #[test]
@@ -1980,25 +1939,6 @@ pub mod tests {
       }
 
       #[test]
-      fn it_names_what_is_wrong_and_goes_on_with_the_others() {
-        let lab = Lab::new();
-        lab.monitor.add_host(ssh("nas", 1), "").unwrap();
-        lab.look(&ssh("pi", 1), "6.1");
-        lab.wait_for("pi", "Kernel: 6.1");
-        std::fs::write(lab.docs.path().join("pi/facts.md"), "Mine").unwrap();
-        lab.look(&ssh("pi", 1), "6.2");
-        lab.look(&ssh("nas", 1), "6.2");
-        let broken = Some(mako_docs::Problem::Broken("facts.md".into()));
-        lab.wait("pi", |docs| docs.problem == broken);
-        lab.wait_for("nas", "Kernel: 6.2");
-        assert_eq!(lab.facts("pi"), "Mine");
-        std::fs::remove_file(lab.docs.path().join("pi/facts.md")).unwrap();
-        lab.monitor.keeper.follow_settings();
-        lab.wait_for("pi", "Kernel: 6.2");
-        lab.wait("pi", |docs| docs.problem.is_none());
-      }
-
-      #[test]
       fn it_keeps_the_notes_of_a_host_that_nobody_reached() {
         let lab = Lab::new();
         let none = lab.monitor.notes("pi").unwrap();
@@ -2051,6 +1991,25 @@ pub mod tests {
       }
 
       #[test]
+      fn it_names_what_is_wrong_and_goes_on_with_the_others() {
+        let lab = Lab::new();
+        lab.monitor.add_host(ssh("nas", 1), "").unwrap();
+        lab.look(&ssh("pi", 1), "6.1");
+        lab.wait_for("pi", "Kernel: 6.1");
+        std::fs::write(lab.docs.path().join("pi/facts.md"), "Mine").unwrap();
+        lab.look(&ssh("pi", 1), "6.2");
+        lab.look(&ssh("nas", 1), "6.2");
+        let broken = Some(mako_docs::Problem::Broken("facts.md".into()));
+        lab.wait("pi", |docs| docs.problem == broken);
+        lab.wait_for("nas", "Kernel: 6.2");
+        assert_eq!(lab.facts("pi"), "Mine");
+        std::fs::remove_file(lab.docs.path().join("pi/facts.md")).unwrap();
+        lab.monitor.keeper.follow_settings();
+        lab.wait_for("pi", "Kernel: 6.2");
+        lab.wait("pi", |docs| docs.problem.is_none());
+      }
+
+      #[test]
       fn it_starts_the_log_again_in_another_folder() {
         let lab = Lab::new();
         lab.look(&ssh("pi", 1), "6.1");
@@ -2072,6 +2031,47 @@ pub mod tests {
         lab.look(&ssh("pi", 1), "6.3");
         lab.wait_for_log("other/pi", "Kernel: 6.2 → 6.3");
         assert!(!lab.log("pi").contains("6.3"));
+      }
+
+      #[test]
+      fn it_tells_what_changed_while_the_folder_was_gone() {
+        let lab = Lab::new();
+        let docs = lab.docs.path().join("docs");
+        let away = lab.docs.path().join("away");
+        std::fs::create_dir(&docs).unwrap();
+        lab.pick(&docs);
+        lab.monitor.add_host(ssh("nas", 3), "").unwrap();
+        for host in [ssh("pi", 1), ssh("nas", 3)] {
+          lab.look(&host, "6.1");
+          lab.wait(host.name(), |docs| docs.folder.is_some());
+        }
+        rename(&docs, &away);
+        lab.monitor.keeper.follow_settings();
+        let until = |is_so: &dyn Fn(&crate::Docs) -> bool| {
+          for _ in 0..1000 {
+            if is_so(&lab.monitor.docs()) {
+              return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+          }
+          panic!("{:?}", lab.monitor.docs());
+        };
+        until(&|docs| docs.problem.is_some());
+        lab.look(&ssh("pi", 1), "6.2");
+        lab.monitor.edit_host("pi", ssh("berry", 1), "").unwrap();
+        lab.monitor.remove_host("nas").unwrap();
+        rename(&away, &docs);
+        lab.monitor.keeper.follow_settings();
+        let expected = Returned {
+          removed: vec!["nas".into()],
+          renamed: vec!["pi".into()],
+        };
+        until(&|docs| docs.problem.is_none() && docs.returned.as_ref() == Some(&expected));
+        lab.wait("berry", |docs| docs.folder.is_some());
+        assert_eq!(names(&docs), ["berry", "nas"]);
+        lab.wait_for_log("docs/berry", "Kernel: 6.1 → 6.2");
+        lab.monitor.forget_docs_return();
+        assert_eq!(lab.monitor.docs().returned, None);
       }
     }
 
@@ -2346,6 +2346,10 @@ pub mod tests {
         ("UPDATE ON readings", true),
       ];
 
+      fn looked(at: i64) -> mako_store::Looked {
+        mako_store::Looked::default().with_look(Some(Look::new(at, mako_model::Inventory::default())))
+      }
+
       fn seed(monitor: &Monitor, name: &str, at: i64) {
         let reading = Reading::default().with_at(at).with_cpu(Some(5.0));
         monitor.store.record(name, &[reading]).unwrap();
@@ -2353,10 +2357,6 @@ pub mod tests {
         let change = monitor.store.begin().unwrap();
         change.keep_look(name, &looked(at), &[]).unwrap();
         change.commit().unwrap();
-      }
-
-      fn looked(at: i64) -> mako_store::Looked {
-        mako_store::Looked::default().with_look(Some(Look::new(at, mako_model::Inventory::default())))
       }
 
       #[test]
@@ -2425,6 +2425,16 @@ pub mod tests {
 
       use super::*;
 
+      pub fn wait(what: &str, is_done: impl Fn() -> bool) {
+        for _ in 0..1000 {
+          if is_done() {
+            return;
+          }
+          std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("{what}");
+      }
+
       /// Waits for the one host to stop for this reason.
       fn assert_stops(monitor: &Monitor, why: &str) {
         wait(
@@ -2462,16 +2472,6 @@ pub mod tests {
         assert_eq!(monitor.file.load().unwrap(), *settings);
         let host = &settings.hosts()[0];
         (host.key_owner().clone(), host.key_name().clone())
-      }
-
-      pub fn wait(what: &str, is_done: impl Fn() -> bool) {
-        for _ in 0..1000 {
-          if is_done() {
-            return;
-          }
-          std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("{what}");
       }
 
       #[test]

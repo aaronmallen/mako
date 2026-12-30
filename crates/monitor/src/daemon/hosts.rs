@@ -107,21 +107,6 @@ mod tests {
 
       use super::*;
 
-      fn sources(hosts: &[Item<WatchedHost>]) -> Vec<(&str, &HostSource)> {
-        hosts
-          .iter()
-          .map(|host| (host.value().name().as_str(), host.value().source()))
-          .collect()
-      }
-
-      fn true_nas(key: Option<&str>) -> HostSource {
-        HostSource::TrueNas {
-          certificate: "ab".repeat(32),
-          key: key.map(Secret::new),
-          key_owner: "root".into(),
-        }
-      }
-
       fn nas() -> (Host, Settings) {
         let nas = Host::new("nas", "nas.lan", SourceType::TrueNas)
           .unwrap()
@@ -130,10 +115,25 @@ mod tests {
         (nas, settings)
       }
 
+      fn sources(hosts: &[Item<WatchedHost>]) -> Vec<(&str, &HostSource)> {
+        hosts
+          .iter()
+          .map(|host| (host.value().name().as_str(), host.value().source()))
+          .collect()
+      }
+
       fn store(folder: &tempfile::TempDir) -> Store {
         let store = Store::open(&folder.path().join("history.db")).unwrap();
         store.trust("nas", &"ab".repeat(32)).unwrap();
         store
+      }
+
+      fn true_nas(key: Option<&str>) -> HostSource {
+        HostSource::TrueNas {
+          certificate: "ab".repeat(32),
+          key: key.map(Secret::new),
+          key_owner: "root".into(),
+        }
       }
 
       #[test]

@@ -21,6 +21,17 @@ use crate::{looks, monitor::lock};
 /// How often Mako looks whether a folder that was gone is back, and tries again what failed.
 const AGAIN: Duration = Duration::from_secs(15);
 
+/// The log of an agent, as far as this Mako knows it.
+struct AgentLog {
+  ask: Ask,
+  /// What came and is not in the docs yet.
+  entries: Vec<Entry>,
+  fetched: Option<Fetched>,
+  /// Whether this Mako asked for what it lacks since it heard of the newest entry.
+  is_asked: bool,
+  newest: String,
+}
+
 /// Asks an agent for the entries of its log after the one with this name, or for all.
 type Ask = UnboundedSender<Option<String>>;
 
@@ -45,6 +56,73 @@ pub struct Fetched {
   pub to: i64,
 }
 
+/// Finds the files of each host. One at a time, so that a save and the thread that writes agree where they are.
+struct Files {
+  settings: Arc<Mutex<Settings>>,
+  store: Arc<Store>,
+  turn: Mutex<()>,
+}
+
+impl Files {
+  /// Reads something of a host, or takes what stands for no docs.
+  fn read<T>(
+    &self,
+    name: &str,
+    read: impl FnOnce(&Folder, &Record) -> Result<T, Problem>,
+    none: impl FnOnce() -> Result<T, Problem>,
+  ) -> Result<T, Problem> {
+    self.with(name, false, |place| match place.spot.clone() {
+      Ok(Spot::Ready(_)) => read(place.folder, place.record),
+      Ok(Spot::Nothing) => none(),
+      Ok(Spot::Question(_)) => Err(Problem::Unanswered),
+      // A folder that cannot take its new name can still be read.
+      Err(problem) if place.record.folder().is_some() => read(place.folder, place.record).map_err(|_| problem),
+      Err(problem) => Err(problem),
+    })
+  }
+
+  fn record(&self, host: &Host) -> Result<(String, Record), Problem> {
+    let text = self.store.files(host.name()).map_err(unread)?;
+    let record = if text.is_empty() {
+      Record::default()
+    } else {
+      serde_json::from_str(&text).map_err(|error| Problem::Other(error.to_string()))?
+    };
+    Ok((text, record))
+  }
+
+  /// Does something with the docs of a host, after what waits for its folder. `makes` tells whether to make a folder.
+  fn with<T>(&self, name: &str, makes: bool, act: impl FnOnce(&mut Place) -> Result<T, Problem>) -> Result<T, Problem> {
+    let _turn = lock(&self.turn);
+    let settings = lock(&self.settings).clone();
+    let folder = Folder::open(settings.docs().as_deref().ok_or(Problem::Gone)?)?;
+    let host = settings.hosts().iter().find(|host| host.name() == name);
+    let host = host.ok_or_else(|| Problem::Other(format!("There is no host named {name}.")))?;
+    let (saved, mut record) = self.record(host)?;
+    let mut others = BTreeSet::new();
+    for other in settings.hosts().iter().filter(|other| other.name() != name) {
+      others.extend(self.record(other)?.1.folder().clone());
+    }
+    let before = record.clone();
+    let spot = folder.find(&mut record, name, &others, makes);
+    let result = act(&mut Place {
+      folder: &folder,
+      host,
+      record: &mut record,
+      spot,
+    });
+    // Also after a problem, since the folder can have a new name by then.
+    if record != before {
+      let text = serde_json::to_string(&record).map_err(|error| Problem::Other(error.to_string()))?;
+      if !self.store.keep_files(name, &saved, &text).map_err(unread)? {
+        // The user changed this host meanwhile, so what follows does the rest.
+        log::debug!("{name}: its docs changed while Mako wrote them");
+      }
+    }
+    result
+  }
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HostDocs {
   /// The names of second copies that a sync tool made.
@@ -56,33 +134,6 @@ pub struct HostDocs {
   pub problem: Option<Problem>,
   /// Mako writes nothing until the user answers this.
   pub question: Option<Question>,
-}
-
-/// What led to a question about docs that were there before.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum Lead {
-  /// The user added the host.
-  Added,
-  /// The host is the computer that Mako runs on.
-  Local,
-  /// The user picked a folder that holds them.
-  Picked,
-  /// The user gave the host this name.
-  Renamed,
-}
-
-/// Docs under the name of a host that this Mako did not put there. Only the user knows whether they are of this host.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Question {
-  pub folder: String,
-  pub lead: Lead,
-}
-
-/// The hosts that changed while the docs folder was gone, by the names from before.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Returned {
-  pub removed: Vec<String>,
-  pub renamed: Vec<String>,
 }
 
 /// Tells the thread that writes the docs what to do. The thread ends with the last of these.
@@ -123,20 +174,6 @@ impl Keeper {
     lock(&self.docs).clone()
   }
 
-  /// Reads the log of a host, unless it is as it was at `seen`.
-  pub fn log(&self, host: &str, seen: Option<Stamp>) -> Result<Option<(Stamp, Page)>, Problem> {
-    self.files.read(
-      host,
-      |folder, record| folder.log(record, seen),
-      || Ok(Some(Default::default())),
-    )
-  }
-
-  /// Puts the words of the user in the log of a host, unless somebody changed the same words meanwhile.
-  pub fn note(&self, host: &str, change: &Change) -> Result<Noted, Problem> {
-    self.write(host, |place, _| place.folder.change_log(place.record, change))
-  }
-
   /// Notes the newest entry in the log of an agent, and how to ask for the entries after one.
   pub fn follow_agent(&self, host: &str, newest: String, ask: Ask) {
     let _ = self.orders.send(Order::Newest {
@@ -151,6 +188,31 @@ impl Keeper {
     let _ = self.orders.send(Order::All);
   }
 
+  /// Drops what came from the agent of a host that had this name and is not in the docs yet, once the watch of that host
+  /// ended.
+  pub fn forget_agent(&self, host: &str) {
+    let _ = self.orders.send(Order::Forget(host.into()));
+  }
+
+  /// Puts away what Mako did once the folder was back.
+  pub fn forget_return(&self) {
+    lock(&self.docs).returned = None;
+  }
+
+  /// Reads the log of a host, unless it is as it was at `seen`.
+  pub fn log(&self, host: &str, seen: Option<Stamp>) -> Result<Option<(Stamp, Page)>, Problem> {
+    self.files.read(
+      host,
+      |folder, record| folder.log(record, seen),
+      || Ok(Some(Default::default())),
+    )
+  }
+
+  /// Puts the words of the user in the log of a host, unless somebody changed the same words meanwhile.
+  pub fn note(&self, host: &str, change: &Change) -> Result<Noted, Problem> {
+    self.write(host, |place, _| place.folder.change_log(place.record, change))
+  }
+
   /// Reads the notes of a host. This waits for the disk or the share.
   pub fn notes(&self, host: &str) -> Result<Notes, Problem> {
     let read = |folder: &Folder, record: &Record| notes::read(&folder.path(record));
@@ -161,17 +223,6 @@ impl Keeper {
   /// reached.
   pub fn save_notes(&self, host: &str, before: &Notes, text: &str) -> Result<Saved, Problem> {
     self.write(host, |_, folder| notes::save(folder, before, text))
-  }
-
-  /// Drops what came from the agent of a host that had this name and is not in the docs yet, once the watch of that host
-  /// ended.
-  pub fn forget_agent(&self, host: &str) {
-    let _ = self.orders.send(Order::Forget(host.into()));
-  }
-
-  /// Puts away what Mako did once the folder was back.
-  pub fn forget_return(&self) {
-    lock(&self.docs).returned = None;
   }
 
   /// Keeps a text that the user did not choose in a file beside the one with this name.
@@ -208,82 +259,17 @@ impl Keeper {
   }
 }
 
-/// The log of an agent, as far as this Mako knows it.
-struct AgentLog {
-  ask: Ask,
-  /// What came and is not in the docs yet.
-  entries: Vec<Entry>,
-  fetched: Option<Fetched>,
-  /// Whether this Mako asked for what it lacks since it heard of the newest entry.
-  is_asked: bool,
-  newest: String,
-}
-
-/// Finds the files of each host. One at a time, so that a save and the thread that writes agree where they are.
-struct Files {
-  settings: Arc<Mutex<Settings>>,
-  store: Arc<Store>,
-  turn: Mutex<()>,
-}
-
-impl Files {
-  /// Reads something of a host, or takes what stands for no docs.
-  fn read<T>(
-    &self,
-    name: &str,
-    read: impl FnOnce(&Folder, &Record) -> Result<T, Problem>,
-    none: impl FnOnce() -> Result<T, Problem>,
-  ) -> Result<T, Problem> {
-    self.with(name, false, |place| match place.spot.clone() {
-      Ok(Spot::Ready(_)) => read(place.folder, place.record),
-      Ok(Spot::Nothing) => none(),
-      Ok(Spot::Question(_)) => Err(Problem::Unanswered),
-      // A folder that cannot take its new name can still be read.
-      Err(problem) if place.record.folder().is_some() => read(place.folder, place.record).map_err(|_| problem),
-      Err(problem) => Err(problem),
-    })
-  }
-
-  /// Does something with the docs of a host, after what waits for its folder. `makes` tells whether to make a folder.
-  fn with<T>(&self, name: &str, makes: bool, act: impl FnOnce(&mut Place) -> Result<T, Problem>) -> Result<T, Problem> {
-    let _turn = lock(&self.turn);
-    let settings = lock(&self.settings).clone();
-    let folder = Folder::open(settings.docs().as_deref().ok_or(Problem::Gone)?)?;
-    let host = settings.hosts().iter().find(|host| host.name() == name);
-    let host = host.ok_or_else(|| Problem::Other(format!("There is no host named {name}.")))?;
-    let (saved, mut record) = self.record(host)?;
-    let mut others = BTreeSet::new();
-    for other in settings.hosts().iter().filter(|other| other.name() != name) {
-      others.extend(self.record(other)?.1.folder().clone());
-    }
-    let before = record.clone();
-    let spot = folder.find(&mut record, name, &others, makes);
-    let result = act(&mut Place {
-      folder: &folder,
-      host,
-      record: &mut record,
-      spot,
-    });
-    // Also after a problem, since the folder can have a new name by then.
-    if record != before {
-      let text = serde_json::to_string(&record).map_err(|error| Problem::Other(error.to_string()))?;
-      if !self.store.keep_files(name, &saved, &text).map_err(unread)? {
-        // The user changed this host meanwhile, so what follows does the rest.
-        log::debug!("{name}: its docs changed while Mako wrote them");
-      }
-    }
-    result
-  }
-
-  fn record(&self, host: &Host) -> Result<(String, Record), Problem> {
-    let text = self.store.files(host.name()).map_err(unread)?;
-    let record = if text.is_empty() {
-      Record::default()
-    } else {
-      serde_json::from_str(&text).map_err(|error| Problem::Other(error.to_string()))?
-    };
-    Ok((text, record))
-  }
+/// What led to a question about docs that were there before.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Lead {
+  /// The user added the host.
+  Added,
+  /// The host is the computer that Mako runs on.
+  Local,
+  /// The user picked a folder that holds them.
+  Picked,
+  /// The user gave the host this name.
+  Renamed,
 }
 
 enum Order {
@@ -321,6 +307,20 @@ impl Place<'_> {
   }
 }
 
+/// Docs under the name of a host that this Mako did not put there. Only the user knows whether they are of this host.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Question {
+  pub folder: String,
+  pub lead: Lead,
+}
+
+/// The hosts that changed while the docs folder was gone, by the names from before.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Returned {
+  pub removed: Vec<String>,
+  pub renamed: Vec<String>,
+}
+
 struct Writer {
   agents: BTreeMap<String, AgentLog>,
   docs: Arc<Mutex<Docs>>,
@@ -332,74 +332,6 @@ struct Writer {
 }
 
 impl Writer {
-  fn run(mut self, inbox: &Receiver<Order>) {
-    self.follow(&BTreeMap::new(), true);
-    loop {
-      // The hosts with news, and whether that is a look.
-      let (mut new, mut is_all) = (BTreeMap::new(), false);
-      let mut order = match inbox.recv_timeout(AGAIN) {
-        Err(RecvTimeoutError::Disconnected) => return,
-        Err(RecvTimeoutError::Timeout) => None,
-        Ok(order) => Some(order),
-      };
-      while let Some(next) = order {
-        match next {
-          Order::All => is_all = true,
-          Order::Changes {
-            entries,
-            host,
-            is_last,
-          } => {
-            if let Some(agent) = self.agents.get_mut(&host) {
-              let fetched = agent.fetched.get_or_insert_with(Fetched::default);
-              for entry in &entries {
-                fetched.from = if fetched.entries == 0 {
-                  entry.to()
-                } else {
-                  fetched.from.min(entry.to())
-                };
-                fetched.to = fetched.to.max(entry.to());
-                fetched.entries += 1;
-              }
-              fetched.is_done = is_last;
-              agent.entries.extend(entries);
-            }
-            new.entry(host).or_insert(false);
-          }
-          Order::Forget(host) => {
-            self.agents.remove(&host);
-          }
-          Order::Host(host) => {
-            new.entry(host).or_insert(false);
-          }
-          Order::Look(host) => {
-            new.insert(host, true);
-          }
-          Order::Newest {
-            ask,
-            host,
-            newest,
-          } => {
-            let before = self.agents.remove(&host).map(|agent| agent.entries);
-            self.agents.insert(
-              host.clone(),
-              AgentLog {
-                ask,
-                entries: before.unwrap_or_default(),
-                fetched: None,
-                is_asked: false,
-                newest,
-              },
-            );
-            new.entry(host).or_insert(false);
-          }
-        }
-        order = inbox.try_recv().ok();
-      }
-      self.follow(&new, is_all);
-    }
-  }
-
   /// Writes what waits for these hosts with a new look, for every host that had a problem, or for all.
   fn follow(&mut self, new: &BTreeMap<String, bool>, is_all: bool) {
     let settings = lock(&self.files.settings).clone();
@@ -486,6 +418,74 @@ impl Writer {
       }
     }
     returned
+  }
+
+  fn run(mut self, inbox: &Receiver<Order>) {
+    self.follow(&BTreeMap::new(), true);
+    loop {
+      // The hosts with news, and whether that is a look.
+      let (mut new, mut is_all) = (BTreeMap::new(), false);
+      let mut order = match inbox.recv_timeout(AGAIN) {
+        Err(RecvTimeoutError::Disconnected) => return,
+        Err(RecvTimeoutError::Timeout) => None,
+        Ok(order) => Some(order),
+      };
+      while let Some(next) = order {
+        match next {
+          Order::All => is_all = true,
+          Order::Changes {
+            entries,
+            host,
+            is_last,
+          } => {
+            if let Some(agent) = self.agents.get_mut(&host) {
+              let fetched = agent.fetched.get_or_insert_with(Fetched::default);
+              for entry in &entries {
+                fetched.from = if fetched.entries == 0 {
+                  entry.to()
+                } else {
+                  fetched.from.min(entry.to())
+                };
+                fetched.to = fetched.to.max(entry.to());
+                fetched.entries += 1;
+              }
+              fetched.is_done = is_last;
+              agent.entries.extend(entries);
+            }
+            new.entry(host).or_insert(false);
+          }
+          Order::Forget(host) => {
+            self.agents.remove(&host);
+          }
+          Order::Host(host) => {
+            new.entry(host).or_insert(false);
+          }
+          Order::Look(host) => {
+            new.insert(host, true);
+          }
+          Order::Newest {
+            ask,
+            host,
+            newest,
+          } => {
+            let before = self.agents.remove(&host).map(|agent| agent.entries);
+            self.agents.insert(
+              host.clone(),
+              AgentLog {
+                ask,
+                entries: before.unwrap_or_default(),
+                fetched: None,
+                is_asked: false,
+                newest,
+              },
+            );
+            new.entry(host).or_insert(false);
+          }
+        }
+        order = inbox.try_recv().ok();
+      }
+      self.follow(&new, is_all);
+    }
   }
 
   /// Writes what waits for one host.

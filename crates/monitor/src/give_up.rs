@@ -37,25 +37,6 @@ pub enum GiveUpEnd {
   NotSaved(Option<String>),
 }
 
-/// The removals that tell an agent now to take an approval off its list, by the address of the host and the ID.
-pub type Telling = Arc<Mutex<Vec<(String, ApprovalId)>>>;
-
-/// How the approval of a host stood when the user looked. A removal goes on only while it still stands so.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SeenApproval {
-  approval: Option<Approval>,
-  id: Option<ApprovalId>,
-}
-
-impl SeenApproval {
-  pub fn of(host: &HostState) -> Self {
-    Self {
-      approval: host.approval(),
-      id: host.host().approval().map(|known| known.id),
-    }
-  }
-}
-
 impl Monitor {
   /// Tells the agent of a host to take this Mako off its list, and forgets the approval once the agent confirms that.
   /// It names the ID that the user saw, so a newer approval stays. It waits a few seconds at most.
@@ -87,14 +68,6 @@ impl Monitor {
   /// The other hosts in the list that are the same agent under another name. They have the same approval.
   pub fn same_agent(&self, name: &str) -> Vec<String> {
     same_agent(&self.settings(), name)
-  }
-
-  /// The approvals that Mako tells an agent now to take off its list, since the user removed the host.
-  pub fn telling(&self) -> Vec<LeftApproval> {
-    let settings = self.settings();
-    let telling = lock(&self.telling);
-    let left = settings.left_approvals().iter();
-    left.filter(|left| is_told(&telling, left)).cloned().collect()
   }
 
   /// Tells an agent without holding up anything else, and keeps the note about the approval up to date.
@@ -134,6 +107,14 @@ impl Monitor {
     });
   }
 
+  /// The approvals that Mako tells an agent now to take off its list, since the user removed the host.
+  pub fn telling(&self) -> Vec<LeftApproval> {
+    let settings = self.settings();
+    let telling = lock(&self.telling);
+    let left = settings.left_approvals().iter();
+    left.filter(|left| is_told(&telling, left)).cloned().collect()
+  }
+
   /// Forgets the approval of each host that is this agent. The caller holds the lock on changes.
   fn forget_agent(&self, known: &KnownAgent) -> Result<(), Error> {
     let names: Vec<String> = with_agent(&self.settings(), known)
@@ -163,6 +144,25 @@ impl Monitor {
     }
   }
 }
+
+/// How the approval of a host stood when the user looked. A removal goes on only while it still stands so.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SeenApproval {
+  approval: Option<Approval>,
+  id: Option<ApprovalId>,
+}
+
+impl SeenApproval {
+  pub fn of(host: &HostState) -> Self {
+    Self {
+      approval: host.approval(),
+      id: host.host().approval().map(|known| known.id),
+    }
+  }
+}
+
+/// The removals that tell an agent now to take an approval off its list, by the address of the host and the ID.
+pub type Telling = Arc<Mutex<Vec<(String, ApprovalId)>>>;
 
 pub fn is_told(telling: &[(String, ApprovalId)], left: &LeftApproval) -> bool {
   telling
@@ -198,28 +198,6 @@ pub fn left_behind(settings: &Settings, state: &HostState, why: LeftReason) -> O
   Some(left_approval(host, known.id, why))
 }
 
-fn key_asker(keyring: &Arc<dyn Keyring>) -> AskKey {
-  let keyring = keyring.clone();
-  AskKey::new(move || ask_key(&*keyring))
-}
-
-fn same_agent(settings: &Settings, name: &str) -> Vec<String> {
-  let hosts = settings.hosts();
-  let Some(known) = hosts.iter().find(|host| host.name() == name).and_then(Host::approval) else {
-    return Vec::new();
-  };
-  let names = with_agent(settings, known).map(|host| host.name().clone());
-  names.filter(|other| other != name).collect()
-}
-
-/// The hosts that this agent approved. An agent has one certificate, whatever its address.
-fn with_agent<'a>(settings: &'a Settings, known: &'a KnownAgent) -> impl Iterator<Item = &'a Host> {
-  settings.hosts().iter().filter(|host| {
-    let approval = host.approval();
-    approval.is_some_and(|other| other.certificate == known.certificate && other.key == known.key)
-  })
-}
-
 /// Asks an agent to take an approval off its list. It counts as gone only when the saved list is without it.
 async fn ask(requests: &ProtectedRequests, id: ApprovalId) -> GiveUpEnd {
   let request = Protected::GiveUp {
@@ -243,6 +221,20 @@ async fn ask(requests: &ProtectedRequests, id: ApprovalId) -> GiveUpEnd {
     Err(ProtectedError::NotSent(_)) => GiveUpEnd::NotPossible,
     Ok(_) | Err(ProtectedError::NoAnswer | ProtectedError::Refused(_)) => GiveUpEnd::NoAnswer,
   }
+}
+
+fn key_asker(keyring: &Arc<dyn Keyring>) -> AskKey {
+  let keyring = keyring.clone();
+  AskKey::new(move || ask_key(&*keyring))
+}
+
+fn same_agent(settings: &Settings, name: &str) -> Vec<String> {
+  let hosts = settings.hosts();
+  let Some(known) = hosts.iter().find(|host| host.name() == name).and_then(Host::approval) else {
+    return Vec::new();
+  };
+  let names = with_agent(settings, known).map(|host| host.name().clone());
+  names.filter(|other| other != name).collect()
 }
 
 /// Connects to an agent for this one request, since the connection for its stats has ended with the host.
@@ -274,6 +266,14 @@ async fn tell(source: Source, id: ApprovalId) -> GiveUpEnd {
     end = telling => end,
     () = source.run(sender) => GiveUpEnd::NotPossible,
   }
+}
+
+/// The hosts that this agent approved. An agent has one certificate, whatever its address.
+fn with_agent<'a>(settings: &'a Settings, known: &'a KnownAgent) -> impl Iterator<Item = &'a Host> {
+  settings.hosts().iter().filter(|host| {
+    let approval = host.approval();
+    approval.is_some_and(|other| other.certificate == known.certificate && other.key == known.key)
+  })
 }
 
 #[cfg(test)]
