@@ -259,6 +259,9 @@ pub struct Pool {
 #[derive(Deserialize)]
 pub struct SystemInfo {
   pub(super) loadavg: [f64; 3],
+  /// The size of the memory in bytes.
+  #[serde(default)]
+  pub(super) physmem: Option<f64>,
   pub(super) uptime_seconds: f64,
 }
 

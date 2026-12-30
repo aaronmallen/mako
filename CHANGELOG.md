@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Fixed
 
+- Mako no longer drops the history that a TrueNAS host kept when that host fails to say how much memory it has.
 - In the history that Mako takes from a TrueNAS host, a moment with only a download or only an upload keeps that one
   and shows the other as unknown. Mako dropped a lone upload, and took a missing one as zero.
 - When TrueNAS ends the live stats of its apps or containers and goes on with those of the host, Mako no longer shows

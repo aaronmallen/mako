@@ -34,12 +34,11 @@ struct Point {
   reading: Reading,
 }
 
-pub async fn load(client: &mut Client, latest: Option<i64>) -> Result<Vec<Reading>, Error> {
+/// Reads the history since the latest reading. Without the size of the memory, in bytes, no reading says how full it is.
+pub async fn load(client: &mut Client, latest: Option<i64>, memory: Option<f64>) -> Result<Vec<Reading>, Error> {
   let now = mako_model::now() / 1000;
   let since = latest.map_or(now - 90 * DAY, |latest| (latest / 1000).max(now - 90 * DAY));
   let graphs: Vec<GraphName> = serde_json::from_value(client.call("reporting.graphs", json!([])).await?)?;
-  let info = client.call("system.info", json!([])).await?;
-  let total = info["physmem"].as_f64().unwrap_or_default();
   let interfaces = graphs
     .into_iter()
     .filter(|graph| graph.name == "interface")
@@ -62,7 +61,7 @@ pub async fn load(client: &mut Client, latest: Option<i64>) -> Result<Vec<Readin
     }
     let query = json!([wanted, {"aggregate":false,"end":end,"start":start}]);
     let graphs = serde_json::from_value(client.call("reporting.get_data", query).await?)?;
-    readings.extend(merge(graphs, total));
+    readings.extend(merge(graphs, memory.unwrap_or_default()));
   }
   Ok(readings)
 }

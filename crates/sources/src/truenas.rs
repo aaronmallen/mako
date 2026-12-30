@@ -174,7 +174,8 @@ pub async fn run(
     reporter.send(Event::KeyOwner(owner));
   }
   if !reporter.is_watcher() {
-    match history::load(&mut client, reporter.latest()).await {
+    let memory = state.info.as_ref().and_then(|info| info.physmem);
+    match history::load(&mut client, reporter.latest(), memory).await {
       Ok(readings) => reporter.send(Event::History(readings)),
       Err(error) => log::warn!("{}: no history: {error}", host.name()),
     }
@@ -657,6 +658,25 @@ mod tests {
         "{events:?}"
       );
       assert!(nas.script().received.is_empty());
+    }
+
+    #[tokio::test]
+    async fn it_keeps_the_history_when_the_host_does_not_say_its_size() {
+      let nas = StandIn::start(OLDER).await;
+      nas.on("system.info", |_| Answer::Error(json!({"code":-32001})));
+      let events = collect(&nas.address, None).await;
+      let history = events.iter().find_map(|event| match event {
+        Event::History(history) => Some(history),
+        _ => None,
+      });
+      let first = &history.unwrap()[0];
+      assert_eq!((first.cpu(), first.memory()), (Some(25.0), None));
+      let script = nas.script();
+      let before = script
+        .received
+        .iter()
+        .take_while(|(method, _)| method != "reporting.get_data");
+      assert_eq!(before.filter(|(method, _)| method == "system.info").count(), 1);
     }
 
     #[tokio::test]
