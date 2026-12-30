@@ -374,61 +374,265 @@ mod tests {
       .collect()
   }
 
-  mod entries {
-    use pretty_assertions::assert_eq;
-
+  mod change_log {
     use super::*;
 
-    #[test]
-    fn it_gives_100_000_changes_in_parts_from_any_place() {
-      let folder = tempfile::tempdir().unwrap();
-      let lines: String = (1..=100_000)
-        .map(|number| {
-          let line = mako_model::Line::new(Sign::Changed, "Updated nginx 1.26.2 → 1.26.3 (apt)");
-          let entry = Entry::new(EntryKind::Changes, number, number + 1);
-          let entry = entry.with_id(format!("a1-{number}")).with_lines(vec![line]);
-          serde_json::to_string(&entry).unwrap() + "\n"
-        })
-        .collect();
-      std::fs::write(folder.path().join(LOG), lines).unwrap();
-      let mut entries = ChangeLog::entries(folder.path(), None).unwrap();
-      let mut count = 0;
-      loop {
-        let part = entries.next_part(100_000);
-        assert!(part.len() < 1000);
-        if part.is_empty() {
-          break;
-        }
-        count += part.len();
+    mod open {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_gives_other_names_in_a_new_folder_and_lets_one_agent_in() {
+        let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let logs = folders.each_ref().map(|folder| {
+          let mut log = ChangeLog::open(folder.path()).unwrap();
+          log.push(HOUR, host("1")).unwrap();
+          log
+        });
+        assert_ne!(all(folders[0].path())[0].id(), all(folders[1].path())[0].id());
+        assert!(ChangeLog::open(folders[0].path()).is_err());
+        drop(logs);
+        assert!(ChangeLog::open(folders[0].path()).is_ok());
       }
-      assert_eq!(count, 100_000);
-      let mut entries = ChangeLog::entries(folder.path(), Some("a1-9999")).unwrap();
-      assert_eq!(entries.next_part(1)[0].id(), "a1-10000");
-      let mut entries = ChangeLog::entries(folder.path(), Some("a1-100000")).unwrap();
-      assert!(entries.next_part(1).is_empty());
-      let mut entries = ChangeLog::entries(folder.path(), Some("a2-5")).unwrap();
-      assert_eq!(entries.next_part(1)[0].id(), "a1-1");
-      assert!(ChangeLog::open(folder.path()).is_ok());
+
+      #[test]
+      fn it_goes_on_after_a_restart_between_two_looks() {
+        let folder = tempfile::tempdir().unwrap();
+        ChangeLog::open(folder.path()).unwrap().push(HOUR, host("1")).unwrap();
+        let mut log = ChangeLog::open(folder.path()).unwrap();
+        assert!(!log.is_due(2 * HOUR - 1) && log.is_due(2 * HOUR));
+        log.push(2 * HOUR, host("2")).unwrap();
+        let entries = all(folder.path());
+        assert_eq!(numbers(&entries), ["1", "2"]);
+        assert_eq!((entries[1].from(), entries[1].to()), (HOUR, 2 * HOUR));
+        assert_eq!(entries[1].lines()[0].text(), "Updated nginx 1 → 2 (apt)");
+      }
+
+      #[test]
+      fn it_keeps_the_time_of_a_look_that_found_nothing_new() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut log = ChangeLog::open(folder.path()).unwrap();
+        log.push(HOUR, host("1")).unwrap();
+        let before = std::fs::read(folder.path().join(STATE)).unwrap();
+        log.push(2 * HOUR, host("1")).unwrap();
+        assert_eq!(std::fs::read(folder.path().join(STATE)).unwrap(), before);
+        drop(log);
+        let mut log = ChangeLog::open(folder.path()).unwrap();
+        assert_eq!(log.look().unwrap().at(), 2 * HOUR);
+        log.push(3 * HOUR, host("2")).unwrap();
+        assert_eq!(all(folder.path())[1].from(), 2 * HOUR);
+      }
+
+      #[test]
+      fn it_keeps_what_a_port_waits_for() {
+        let folder = tempfile::tempdir().unwrap();
+        let open = |ports: &[u16]| {
+          let ports = ports.iter().map(|number| Port::new(*number, Protocol::Tcp, Reach::Any));
+          host("1").with_ports(Part::Read(ports.collect()))
+        };
+        for (at, ports) in [(1, &[22][..]), (2, &[22, 80]), (3, &[22, 80]), (4, &[22, 80])] {
+          let mut log = ChangeLog::open(folder.path()).unwrap();
+          log.push(at * HOUR, open(ports)).unwrap();
+        }
+        let entries = all(folder.path());
+        assert_eq!(numbers(&entries), ["1", "2"]);
+        assert_eq!((entries[1].from(), entries[1].to()), (HOUR, 2 * HOUR));
+        assert_eq!(entries[1].lines()[0].text(), "Port opened: 80/tcp, program not known");
+      }
+
+      #[test]
+      fn it_makes_a_log_private_that_others_can_open() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(LOG);
+        let is_private = || {
+          let rights = rights::read(&path).unwrap();
+          !rights.is_read_by_others && !rights.is_written_by_others
+        };
+        ChangeLog::open(folder.path()).unwrap().push(HOUR, host("1")).unwrap();
+        rights::share(&path, "rw");
+        assert!(!is_private());
+        let mut log = ChangeLog::open(folder.path()).unwrap();
+        assert!(is_private());
+        // The same happens to a log that somebody opens up while the agent runs.
+        rights::share(&path, "r");
+        log.push(2 * HOUR, host("2")).unwrap();
+        assert!(is_private());
+        assert_eq!(numbers(&all(folder.path())), ["1", "2"]);
+      }
+
+      #[test]
+      fn it_neither_loses_nor_doubles_an_entry_when_the_agent_stops_in_between() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut log = ChangeLog::open(folder.path()).unwrap();
+        log.push(HOUR, host("1")).unwrap();
+        let before = std::fs::read(folder.path().join(LOG)).unwrap();
+        log.push(2 * HOUR, host("2")).unwrap();
+        drop(log);
+        let after = std::fs::read(folder.path().join(LOG)).unwrap();
+        // It stopped before the entry was in the log, half way through it, and right behind it.
+        for half in [&before[..], &after[..before.len() + 9], &after[..]] {
+          std::fs::write(folder.path().join(LOG), half).unwrap();
+          let mut log = ChangeLog::open(folder.path()).unwrap();
+          assert_eq!(std::fs::read(folder.path().join(LOG)).unwrap(), after);
+          log.push(3 * HOUR, host("2")).unwrap();
+          assert_eq!(numbers(&all(folder.path())), ["1", "2"]);
+        }
+      }
+
+      #[test]
+      fn it_starts_anew_when_the_last_look_is_damaged_and_keeps_the_log() {
+        let folder = tempfile::tempdir().unwrap();
+        ChangeLog::open(folder.path()).unwrap().push(HOUR, host("1")).unwrap();
+        std::fs::write(folder.path().join(STATE), "{\"look\":").unwrap();
+        let mut log = ChangeLog::open(folder.path()).unwrap();
+        log.push(2 * HOUR, host("2")).unwrap();
+        let entries = all(folder.path());
+        assert!(entries.iter().all(|entry| *entry.kind() == EntryKind::Started));
+        assert_eq!(entries.len(), 2);
+      }
     }
 
-    #[test]
-    fn it_goes_on_behind_more_damage_than_one_part_can_hold() {
-      let folder = tempfile::tempdir().unwrap();
-      let line = |number| {
-        let entry = Entry::new(EntryKind::Changes, 1, 2).with_id(format!("a1-{number}"));
-        serde_json::to_string(&entry).unwrap() + "\n"
-      };
-      let damage = [b"\xff\xfe\n", &[&[b'x'; 1023][..], b"\n"].concat().repeat(300)[..]].concat();
-      std::fs::write(
-        folder.path().join(LOG),
-        [line(1).as_bytes(), &damage, line(2).as_bytes()].concat(),
-      )
-      .unwrap();
-      let mut entries = ChangeLog::entries(folder.path(), Some("a1-1")).unwrap();
-      assert_eq!(numbers(&entries.next_part(256 * 1024)), ["2"]);
-      assert!(entries.next_part(1).is_empty());
-      let mut entries = ChangeLog::entries(folder.path(), Some("a1-2")).unwrap();
-      assert!(entries.next_part(1).is_empty());
+    mod push {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_finds_the_same_change_again_when_it_could_not_save() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut log = ChangeLog::open(folder.path()).unwrap();
+        log.push(HOUR, host("1")).unwrap();
+        // Nothing can take the place of a folder that is not empty.
+        std::fs::rename(folder.path().join(STATE), folder.path().join("aside")).unwrap();
+        std::fs::create_dir_all(folder.path().join(STATE).join("x")).unwrap();
+        assert!(log.push(2 * HOUR, host("2")).is_err());
+        assert_eq!(all(folder.path()).len(), 1);
+        assert!(log.is_due(2 * HOUR));
+        std::fs::remove_dir_all(folder.path().join(STATE)).unwrap();
+        log.push(3 * HOUR, host("2")).unwrap();
+        let entries = all(folder.path());
+        assert_eq!((entries[1].from(), entries[1].to()), (HOUR, 3 * HOUR));
+      }
+
+      #[cfg(unix)]
+      #[test]
+      fn it_lets_nobody_else_read_the_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        ChangeLog::open(folder.path()).unwrap().push(HOUR, host("1")).unwrap();
+        for name in [LOG, STATE] {
+          let mode = std::fs::metadata(folder.path().join(name))
+            .unwrap()
+            .permissions()
+            .mode();
+          assert_eq!(mode & 0o777, 0o600, "{name}");
+        }
+      }
+
+      #[test]
+      fn it_writes_the_entries_later_when_the_log_cannot_be_written() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut log = ChangeLog::open(folder.path()).unwrap();
+        std::fs::create_dir(folder.path().join(LOG)).unwrap();
+        assert!(log.push(HOUR, host("1")).is_err());
+        std::fs::remove_dir(folder.path().join(LOG)).unwrap();
+        log.push(2 * HOUR, host("1")).unwrap();
+        assert_eq!(numbers(&all(folder.path())), ["1"]);
+      }
+    }
+
+    mod turn_off {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_forgets_the_look_and_never_tells_what_changed_meanwhile() {
+        let folder = tempfile::tempdir().unwrap();
+        ChangeLog::turn_off(folder.path()).unwrap();
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+        ChangeLog::open(folder.path()).unwrap().push(HOUR, host("1")).unwrap();
+        for _ in 0..2 {
+          ChangeLog::turn_off(folder.path()).unwrap();
+          assert!(
+            !std::fs::read_to_string(folder.path().join(STATE))
+              .unwrap()
+              .contains("nginx")
+          );
+        }
+        let mut log = ChangeLog::open(folder.path()).unwrap();
+        assert!(log.is_due(HOUR));
+        log.push(9 * HOUR, host("2")).unwrap();
+        log.push(10 * HOUR, host("3")).unwrap();
+        let entries = all(folder.path());
+        assert_eq!(numbers(&entries), ["1", "2", "3"]);
+        assert_eq!(entries[1].kind(), &EntryKind::Off);
+        assert_eq!((entries[1].from(), entries[1].to()), (HOUR, 9 * HOUR));
+        assert_eq!(entries[2].lines()[0].text(), "Updated nginx 2 → 3 (apt)");
+      }
+    }
+  }
+
+  mod entries {
+    use super::*;
+
+    mod next_part {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_gives_100_000_changes_in_parts_from_any_place() {
+        let folder = tempfile::tempdir().unwrap();
+        let lines: String = (1..=100_000)
+          .map(|number| {
+            let line = mako_model::Line::new(Sign::Changed, "Updated nginx 1.26.2 → 1.26.3 (apt)");
+            let entry = Entry::new(EntryKind::Changes, number, number + 1);
+            let entry = entry.with_id(format!("a1-{number}")).with_lines(vec![line]);
+            serde_json::to_string(&entry).unwrap() + "\n"
+          })
+          .collect();
+        std::fs::write(folder.path().join(LOG), lines).unwrap();
+        let mut entries = ChangeLog::entries(folder.path(), None).unwrap();
+        let mut count = 0;
+        loop {
+          let part = entries.next_part(100_000);
+          assert!(part.len() < 1000);
+          if part.is_empty() {
+            break;
+          }
+          count += part.len();
+        }
+        assert_eq!(count, 100_000);
+        let mut entries = ChangeLog::entries(folder.path(), Some("a1-9999")).unwrap();
+        assert_eq!(entries.next_part(1)[0].id(), "a1-10000");
+        let mut entries = ChangeLog::entries(folder.path(), Some("a1-100000")).unwrap();
+        assert!(entries.next_part(1).is_empty());
+        let mut entries = ChangeLog::entries(folder.path(), Some("a2-5")).unwrap();
+        assert_eq!(entries.next_part(1)[0].id(), "a1-1");
+        assert!(ChangeLog::open(folder.path()).is_ok());
+      }
+
+      #[test]
+      fn it_goes_on_behind_more_damage_than_one_part_can_hold() {
+        let folder = tempfile::tempdir().unwrap();
+        let line = |number| {
+          let entry = Entry::new(EntryKind::Changes, 1, 2).with_id(format!("a1-{number}"));
+          serde_json::to_string(&entry).unwrap() + "\n"
+        };
+        let damage = [b"\xff\xfe\n", &[&[b'x'; 1023][..], b"\n"].concat().repeat(300)[..]].concat();
+        std::fs::write(
+          folder.path().join(LOG),
+          [line(1).as_bytes(), &damage, line(2).as_bytes()].concat(),
+        )
+        .unwrap();
+        let mut entries = ChangeLog::entries(folder.path(), Some("a1-1")).unwrap();
+        assert_eq!(numbers(&entries.next_part(256 * 1024)), ["2"]);
+        assert!(entries.next_part(1).is_empty());
+        let mut entries = ChangeLog::entries(folder.path(), Some("a1-2")).unwrap();
+        assert!(entries.next_part(1).is_empty());
+      }
     }
   }
 
@@ -450,202 +654,6 @@ mod tests {
       let error = keep_private(folder.as_ref()).unwrap_err();
       assert_eq!(error.kind(), ErrorKind::PermissionDenied);
       assert!(error.to_string().contains("belongs to another user"), "{error}");
-    }
-  }
-
-  mod open {
-    use pretty_assertions::assert_eq;
-
-    use super::*;
-
-    #[test]
-    fn it_gives_other_names_in_a_new_folder_and_lets_one_agent_in() {
-      let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
-      let logs = folders.each_ref().map(|folder| {
-        let mut log = ChangeLog::open(folder.path()).unwrap();
-        log.push(HOUR, host("1")).unwrap();
-        log
-      });
-      assert_ne!(all(folders[0].path())[0].id(), all(folders[1].path())[0].id());
-      assert!(ChangeLog::open(folders[0].path()).is_err());
-      drop(logs);
-      assert!(ChangeLog::open(folders[0].path()).is_ok());
-    }
-
-    #[test]
-    fn it_goes_on_after_a_restart_between_two_looks() {
-      let folder = tempfile::tempdir().unwrap();
-      ChangeLog::open(folder.path()).unwrap().push(HOUR, host("1")).unwrap();
-      let mut log = ChangeLog::open(folder.path()).unwrap();
-      assert!(!log.is_due(2 * HOUR - 1) && log.is_due(2 * HOUR));
-      log.push(2 * HOUR, host("2")).unwrap();
-      let entries = all(folder.path());
-      assert_eq!(numbers(&entries), ["1", "2"]);
-      assert_eq!((entries[1].from(), entries[1].to()), (HOUR, 2 * HOUR));
-      assert_eq!(entries[1].lines()[0].text(), "Updated nginx 1 → 2 (apt)");
-    }
-
-    #[test]
-    fn it_keeps_the_time_of_a_look_that_found_nothing_new() {
-      let folder = tempfile::tempdir().unwrap();
-      let mut log = ChangeLog::open(folder.path()).unwrap();
-      log.push(HOUR, host("1")).unwrap();
-      let before = std::fs::read(folder.path().join(STATE)).unwrap();
-      log.push(2 * HOUR, host("1")).unwrap();
-      assert_eq!(std::fs::read(folder.path().join(STATE)).unwrap(), before);
-      drop(log);
-      let mut log = ChangeLog::open(folder.path()).unwrap();
-      assert_eq!(log.look().unwrap().at(), 2 * HOUR);
-      log.push(3 * HOUR, host("2")).unwrap();
-      assert_eq!(all(folder.path())[1].from(), 2 * HOUR);
-    }
-
-    #[test]
-    fn it_keeps_what_a_port_waits_for() {
-      let folder = tempfile::tempdir().unwrap();
-      let open = |ports: &[u16]| {
-        let ports = ports.iter().map(|number| Port::new(*number, Protocol::Tcp, Reach::Any));
-        host("1").with_ports(Part::Read(ports.collect()))
-      };
-      for (at, ports) in [(1, &[22][..]), (2, &[22, 80]), (3, &[22, 80]), (4, &[22, 80])] {
-        let mut log = ChangeLog::open(folder.path()).unwrap();
-        log.push(at * HOUR, open(ports)).unwrap();
-      }
-      let entries = all(folder.path());
-      assert_eq!(numbers(&entries), ["1", "2"]);
-      assert_eq!((entries[1].from(), entries[1].to()), (HOUR, 2 * HOUR));
-      assert_eq!(entries[1].lines()[0].text(), "Port opened: 80/tcp, program not known");
-    }
-
-    #[test]
-    fn it_makes_a_log_private_that_others_can_open() {
-      let folder = tempfile::tempdir().unwrap();
-      let path = folder.path().join(LOG);
-      let is_private = || {
-        let rights = rights::read(&path).unwrap();
-        !rights.is_read_by_others && !rights.is_written_by_others
-      };
-      ChangeLog::open(folder.path()).unwrap().push(HOUR, host("1")).unwrap();
-      rights::share(&path, "rw");
-      assert!(!is_private());
-      let mut log = ChangeLog::open(folder.path()).unwrap();
-      assert!(is_private());
-      // The same happens to a log that somebody opens up while the agent runs.
-      rights::share(&path, "r");
-      log.push(2 * HOUR, host("2")).unwrap();
-      assert!(is_private());
-      assert_eq!(numbers(&all(folder.path())), ["1", "2"]);
-    }
-
-    #[test]
-    fn it_neither_loses_nor_doubles_an_entry_when_the_agent_stops_in_between() {
-      let folder = tempfile::tempdir().unwrap();
-      let mut log = ChangeLog::open(folder.path()).unwrap();
-      log.push(HOUR, host("1")).unwrap();
-      let before = std::fs::read(folder.path().join(LOG)).unwrap();
-      log.push(2 * HOUR, host("2")).unwrap();
-      drop(log);
-      let after = std::fs::read(folder.path().join(LOG)).unwrap();
-      // It stopped before the entry was in the log, half way through it, and right behind it.
-      for half in [&before[..], &after[..before.len() + 9], &after[..]] {
-        std::fs::write(folder.path().join(LOG), half).unwrap();
-        let mut log = ChangeLog::open(folder.path()).unwrap();
-        assert_eq!(std::fs::read(folder.path().join(LOG)).unwrap(), after);
-        log.push(3 * HOUR, host("2")).unwrap();
-        assert_eq!(numbers(&all(folder.path())), ["1", "2"]);
-      }
-    }
-
-    #[test]
-    fn it_starts_anew_when_the_last_look_is_damaged_and_keeps_the_log() {
-      let folder = tempfile::tempdir().unwrap();
-      ChangeLog::open(folder.path()).unwrap().push(HOUR, host("1")).unwrap();
-      std::fs::write(folder.path().join(STATE), "{\"look\":").unwrap();
-      let mut log = ChangeLog::open(folder.path()).unwrap();
-      log.push(2 * HOUR, host("2")).unwrap();
-      let entries = all(folder.path());
-      assert!(entries.iter().all(|entry| *entry.kind() == EntryKind::Started));
-      assert_eq!(entries.len(), 2);
-    }
-  }
-
-  mod push {
-    use pretty_assertions::assert_eq;
-
-    use super::*;
-
-    #[test]
-    fn it_finds_the_same_change_again_when_it_could_not_save() {
-      let folder = tempfile::tempdir().unwrap();
-      let mut log = ChangeLog::open(folder.path()).unwrap();
-      log.push(HOUR, host("1")).unwrap();
-      // Nothing can take the place of a folder that is not empty.
-      std::fs::rename(folder.path().join(STATE), folder.path().join("aside")).unwrap();
-      std::fs::create_dir_all(folder.path().join(STATE).join("x")).unwrap();
-      assert!(log.push(2 * HOUR, host("2")).is_err());
-      assert_eq!(all(folder.path()).len(), 1);
-      assert!(log.is_due(2 * HOUR));
-      std::fs::remove_dir_all(folder.path().join(STATE)).unwrap();
-      log.push(3 * HOUR, host("2")).unwrap();
-      let entries = all(folder.path());
-      assert_eq!((entries[1].from(), entries[1].to()), (HOUR, 3 * HOUR));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn it_lets_nobody_else_read_the_files() {
-      use std::os::unix::fs::PermissionsExt;
-      let folder = tempfile::tempdir().unwrap();
-      ChangeLog::open(folder.path()).unwrap().push(HOUR, host("1")).unwrap();
-      for name in [LOG, STATE] {
-        let mode = std::fs::metadata(folder.path().join(name))
-          .unwrap()
-          .permissions()
-          .mode();
-        assert_eq!(mode & 0o777, 0o600, "{name}");
-      }
-    }
-
-    #[test]
-    fn it_writes_the_entries_later_when_the_log_cannot_be_written() {
-      let folder = tempfile::tempdir().unwrap();
-      let mut log = ChangeLog::open(folder.path()).unwrap();
-      std::fs::create_dir(folder.path().join(LOG)).unwrap();
-      assert!(log.push(HOUR, host("1")).is_err());
-      std::fs::remove_dir(folder.path().join(LOG)).unwrap();
-      log.push(2 * HOUR, host("1")).unwrap();
-      assert_eq!(numbers(&all(folder.path())), ["1"]);
-    }
-  }
-
-  mod turn_off {
-    use pretty_assertions::assert_eq;
-
-    use super::*;
-
-    #[test]
-    fn it_forgets_the_look_and_never_tells_what_changed_meanwhile() {
-      let folder = tempfile::tempdir().unwrap();
-      ChangeLog::turn_off(folder.path()).unwrap();
-      assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
-      ChangeLog::open(folder.path()).unwrap().push(HOUR, host("1")).unwrap();
-      for _ in 0..2 {
-        ChangeLog::turn_off(folder.path()).unwrap();
-        assert!(
-          !std::fs::read_to_string(folder.path().join(STATE))
-            .unwrap()
-            .contains("nginx")
-        );
-      }
-      let mut log = ChangeLog::open(folder.path()).unwrap();
-      assert!(log.is_due(HOUR));
-      log.push(9 * HOUR, host("2")).unwrap();
-      log.push(10 * HOUR, host("3")).unwrap();
-      let entries = all(folder.path());
-      assert_eq!(numbers(&entries), ["1", "2", "3"]);
-      assert_eq!(entries[1].kind(), &EntryKind::Off);
-      assert_eq!((entries[1].from(), entries[1].to()), (HOUR, 9 * HOUR));
-      assert_eq!(entries[2].lines()[0].text(), "Updated nginx 2 → 3 (apt)");
     }
   }
 }

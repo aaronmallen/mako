@@ -147,6 +147,8 @@ mod tests {
   use crate::identity::Identity;
 
   mod hold {
+    use pretty_assertions::assert_eq;
+
     use super::*;
 
     fn state() -> (tempfile::TempDir, PathBuf) {
@@ -208,6 +210,8 @@ mod tests {
 
   mod wait {
     use std::cell::Cell;
+
+    use pretty_assertions::assert_eq;
 
     use super::*;
 

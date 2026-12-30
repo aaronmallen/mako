@@ -635,6 +635,8 @@ mod tests {
     }
 
     mod serve {
+      use pretty_assertions::assert_eq;
+
       use super::*;
 
       #[tokio::test]

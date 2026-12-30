@@ -657,6 +657,8 @@ mod approve {
 }
 
 mod folder {
+  use pretty_assertions::assert_eq;
+
   use super::*;
 
   #[test]

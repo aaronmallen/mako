@@ -228,95 +228,99 @@ pub fn turn_off(folder: &Path) {
 mod tests {
   use super::*;
 
-  mod step {
-    use pretty_assertions::assert_eq;
-
+  mod watcher {
     use super::*;
 
-    const HOUR: i64 = 3_600_000;
+    mod step {
+      use pretty_assertions::assert_eq;
 
-    fn watcher(folder: &Path) -> (Watcher, watch::Receiver<Latest>) {
-      let (latest, receiver) = watch::channel(Latest::default());
-      let watcher = Watcher {
-        folder: folder.into(),
-        latest,
-        log: None,
-        not_before: None,
-      };
-      (watcher, receiver)
-    }
+      use super::*;
 
-    #[test]
-    fn it_looks_again_ten_minutes_after_a_write_that_failed() {
-      let start = mako_model::now();
-      for (name, has_looked) in [("changes.jsonl", false), ("inventory.json", true)] {
+      const HOUR: i64 = 3_600_000;
+
+      fn watcher(folder: &Path) -> (Watcher, watch::Receiver<Latest>) {
+        let (latest, receiver) = watch::channel(Latest::default());
+        let watcher = Watcher {
+          folder: folder.into(),
+          latest,
+          log: None,
+          not_before: None,
+        };
+        (watcher, receiver)
+      }
+
+      #[test]
+      fn it_looks_again_ten_minutes_after_a_write_that_failed() {
+        let start = mako_model::now();
+        for (name, has_looked) in [("changes.jsonl", false), ("inventory.json", true)] {
+          let folder = tempfile::tempdir().unwrap();
+          let (path, aside) = (folder.path().join(name), folder.path().join("aside"));
+          let mut looks = 0;
+          let mut read = || {
+            looks += 1;
+            Ok(Inventory::default())
+          };
+          let (mut watcher, receiver) = watcher(folder.path());
+          let mut log = ChangeLog::open(folder.path()).unwrap();
+          if has_looked {
+            log.push(start, Inventory::default()).unwrap();
+            std::fs::rename(&path, &aside).unwrap();
+          }
+          watcher.log = Some(log);
+          // Nobody can write to a folder as to a file.
+          std::fs::create_dir(&path).unwrap();
+          watcher.step(start + 2 * HOUR, &mut read);
+          assert!(receiver.borrow().failure.is_some(), "{name}");
+          assert!(watcher.not_before.unwrap() <= Instant::now() + RETRY);
+          std::fs::remove_dir(&path).unwrap();
+          if has_looked {
+            std::fs::rename(&aside, &path).unwrap();
+          }
+          watcher.not_before = Some(Instant::now());
+          for minutes in [10, 11] {
+            watcher.step(start + 2 * HOUR + minutes * 60_000, &mut read);
+          }
+          assert_eq!(receiver.borrow().failure, None);
+          assert_eq!(looks, 2, "{name}");
+        }
+      }
+
+      #[test]
+      fn it_looks_when_due_and_not_after_a_restart() {
         let folder = tempfile::tempdir().unwrap();
-        let (path, aside) = (folder.path().join(name), folder.path().join("aside"));
         let mut looks = 0;
         let mut read = || {
           looks += 1;
           Ok(Inventory::default())
         };
-        let (mut watcher, receiver) = watcher(folder.path());
-        let mut log = ChangeLog::open(folder.path()).unwrap();
-        if has_looked {
-          log.push(start, Inventory::default()).unwrap();
-          std::fs::rename(&path, &aside).unwrap();
-        }
-        watcher.log = Some(log);
-        // Nobody can write to a folder as to a file.
-        std::fs::create_dir(&path).unwrap();
-        watcher.step(start + 2 * HOUR, &mut read);
-        assert!(receiver.borrow().failure.is_some(), "{name}");
-        assert!(watcher.not_before.unwrap() <= Instant::now() + RETRY);
-        std::fs::remove_dir(&path).unwrap();
-        if has_looked {
-          std::fs::rename(&aside, &path).unwrap();
-        }
-        watcher.not_before = Some(Instant::now());
-        for minutes in [10, 11] {
-          watcher.step(start + 2 * HOUR + minutes * 60_000, &mut read);
-        }
-        assert_eq!(receiver.borrow().failure, None);
-        assert_eq!(looks, 2, "{name}");
+        let start = mako_model::now();
+        let (mut first, _receiver) = watcher(folder.path());
+        first.step(start, &mut read);
+        first.step(start + HOUR / 2, &mut read);
+        drop(first);
+        let (mut second, receiver) = watcher(folder.path());
+        second.step(start + HOUR / 2, &mut read);
+        assert!(receiver.borrow().look.is_some());
+        // The computer slept, and wakes hours later.
+        second.step(start + 9 * HOUR, &mut read);
+        second.step(start + 9 * HOUR + 1000, &mut read);
+        assert_eq!(looks, 2);
       }
-    }
 
-    #[test]
-    fn it_looks_when_due_and_not_after_a_restart() {
-      let folder = tempfile::tempdir().unwrap();
-      let mut looks = 0;
-      let mut read = || {
-        looks += 1;
-        Ok(Inventory::default())
-      };
-      let start = mako_model::now();
-      let (mut first, _receiver) = watcher(folder.path());
-      first.step(start, &mut read);
-      first.step(start + HOUR / 2, &mut read);
-      drop(first);
-      let (mut second, receiver) = watcher(folder.path());
-      second.step(start + HOUR / 2, &mut read);
-      assert!(receiver.borrow().look.is_some());
-      // The computer slept, and wakes hours later.
-      second.step(start + 9 * HOUR, &mut read);
-      second.step(start + 9 * HOUR + 1000, &mut read);
-      assert_eq!(looks, 2);
-    }
-
-    #[test]
-    fn it_waits_after_a_failure_and_keeps_the_last_look() {
-      let folder = tempfile::tempdir().unwrap();
-      let (mut watcher, receiver) = watcher(folder.path());
-      let start = mako_model::now();
-      watcher.step(start, &mut || Ok(Inventory::default()));
-      watcher.step(start + 2 * HOUR, &mut || Err("no".into()));
-      watcher.step(start + 2 * HOUR, &mut || panic!("it looked again at once"));
-      assert_eq!(receiver.borrow().failure.as_deref(), Some("no"));
-      assert!(receiver.borrow().look.is_some());
-      watcher.not_before = None;
-      watcher.step(start + 2 * HOUR, &mut || Ok(Inventory::default()));
-      assert_eq!(receiver.borrow().failure, None);
+      #[test]
+      fn it_waits_after_a_failure_and_keeps_the_last_look() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut watcher, receiver) = watcher(folder.path());
+        let start = mako_model::now();
+        watcher.step(start, &mut || Ok(Inventory::default()));
+        watcher.step(start + 2 * HOUR, &mut || Err("no".into()));
+        watcher.step(start + 2 * HOUR, &mut || panic!("it looked again at once"));
+        assert_eq!(receiver.borrow().failure.as_deref(), Some("no"));
+        assert!(receiver.borrow().look.is_some());
+        watcher.not_before = None;
+        watcher.step(start + 2 * HOUR, &mut || Ok(Inventory::default()));
+        assert_eq!(receiver.borrow().failure, None);
+      }
     }
   }
 }
