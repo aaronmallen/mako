@@ -221,6 +221,29 @@ fn read_slow(has_processes: bool) -> Read<Snapshot> {
   })
 }
 
+#[cfg(any(test, feature = "stand-in"))]
+impl Slower {
+  /// One where the first reading of the GPUs, or that of the rest, never ends.
+  pub fn that_hangs(gpus: bool, slow: bool) -> Self {
+    let mut slower = Self::new(true);
+    if gpus {
+      slower.gpus.make = Arc::new(|| Box::new(hang));
+    }
+    if slow {
+      slower.slow.make = Arc::new(|| Box::new(hang));
+    }
+    slower
+  }
+}
+
+#[cfg(any(test, feature = "stand-in"))]
+fn hang<T>(resting: &AtomicBool) -> Option<T> {
+  while !resting.load(Ordering::Relaxed) {
+    std::thread::sleep(Duration::from_millis(20));
+  }
+  None
+}
+
 #[cfg(test)]
 impl Slower {
   /// Whether no reading was asked for since the last rest.

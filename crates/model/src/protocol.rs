@@ -122,6 +122,9 @@ pub enum Request {
     introduction: Introduction,
     proof: Bytes<64>,
   },
+  /// Changes how often the snapshots of a running stream come, with the same range as in `Stream`. Only an agent that
+  /// says its `shortest_ms` knows it.
+  Pace { interval_ms: u64 },
   /// Asks for something that only an approved Mako may have. The answer has the same ticket.
   Protected { request: Protected, ticket: u64 },
   /// Proves which Mako this is, with a proof that `Purpose::Connect` made for this connection.
@@ -131,8 +134,10 @@ pub enum Request {
     /// connection over.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     docs: bool,
-    /// How long the client wants the agent to wait between two snapshots: one to ten seconds. Without it, one comes each
-    /// second. An agent at 26.12.2 does not know this field and always sends one each second.
+    /// How long the client wants the agent to wait between two snapshots, from 100 ms to ten seconds. Under a second it
+    /// goes in steps of 100 ms, and each snapshot has the quick numbers of that time with the newest of the others. From
+    /// a second up it goes in whole seconds. Without it, one comes each second. An agent at 26.12.2 does not know this
+    /// field and always sends one each second. One that does not say its `shortest_ms` takes less than a second as one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     interval_ms: Option<u64>,
     since: Option<i64>,
@@ -203,6 +208,9 @@ pub enum Response {
     /// Absent from an agent at 26.12.1, which takes no orders.
     #[serde(default)]
     orders: Option<UpdateOrders>,
+    /// The shortest `interval_ms` that this agent takes. An older one says nothing here, and offers a second.
+    #[serde(default)]
+    shortest_ms: Option<u64>,
     version: String,
   },
 }

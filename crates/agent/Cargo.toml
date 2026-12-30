@@ -40,6 +40,7 @@ tokio-tungstenite.workspace = true
 rustix = { features = ["process", "pty"], workspace = true }
 
 [dev-dependencies]
+mako-collector = { features = ["stand-in"], workspace = true }
 mako-config.workspace = true
 mako-files = { features = ["stand-in"], workspace = true }
 mako-monitor.workspace = true

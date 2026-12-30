@@ -690,7 +690,7 @@ mod tests {
         let identity = Identity::load(&lab.state).unwrap();
         let requests = Requests::new(&approvals, mako_model::fingerprint(&identity.certificate));
         tokio::spawn(control.serve(requests.clone()));
-        let samples = sampler::start(&lab.state).unwrap();
+        let samples = sampler::start(&lab.state).0;
         tokio::spawn(async move {
           let orders = Orders::new(UpdateOrders::Off);
           let end = std::future::pending::<()>();

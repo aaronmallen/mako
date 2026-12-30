@@ -11,7 +11,9 @@ can fill the gap for the time it was closed. It also works on Windows, which Mak
 ## What it does
 
 - **Reads the host** through `mako-collector`: every second while a Mako is connected, and every ten seconds while none
-  is. A watcher can ask for a reading every ten seconds, and then costs the host no more than nobody.
+  is. A watcher can ask for a reading every ten seconds, and then costs the host no more than nobody. A Mako can ask for
+  one as often as every 100 ms, in steps of 100 ms. CPU, memory, network and disk speeds then come each time, and
+  processes, temperatures, disk space and GPUs as fast as the host gives them.
 - **Keeps seven days of readings** in `history.jsonl`, one for each ten seconds.
 - **Looks at what the host is** each hour: its hardware, software, containers and open ports. It keeps every change for
   good, and sends both to a Mako that asks. `--no-inventory` turns that off: the agent does not look, sends nothing and

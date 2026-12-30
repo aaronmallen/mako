@@ -208,7 +208,7 @@ async fn run(cli: Cli) -> Result<End, Error> {
       if let Some(control) = control {
         tokio::spawn(control.serve(requests.clone()));
       }
-      let samples = sampler::start(&folder)?;
+      let (samples, failure) = sampler::start(&folder);
       let looks = if no_inventory {
         looks::turn_off(&folder);
         None
@@ -223,17 +223,15 @@ async fn run(cli: Cli) -> Result<End, Error> {
       });
       let updater = updater.filter(Updater::can_install);
       let update = update::watch(updater, &orders);
-      server::serve(
-        listener,
-        &identity,
-        &samples,
-        looks.as_ref(),
-        &orders,
-        &requests,
-        update,
-      )
-      .await
-      .map(End::Restart)
+      let end = async {
+        tokio::select! {
+          program = update => Ok(program),
+          Ok(error) = failure => Err(error),
+        }
+      };
+      server::serve(listener, &identity, &samples, looks.as_ref(), &orders, &requests, end)
+        .await?
+        .map(End::Restart)
     }
     Command::Token => {
       eprintln!("only Mako 26.12.1 needs this token; a newer one asks for this host's address alone");

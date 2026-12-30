@@ -27,7 +27,7 @@ use crate::{
   looks::{Looks, News},
   requests::{Asker, Requests},
   room::{Log, Place, Room, Stage},
-  sampler::{INTERVAL, Samples},
+  sampler::{INTERVAL, SHORTEST, Samples, Snapshots},
   update::Orders,
   visitor::Visitor,
 };
@@ -46,7 +46,7 @@ const SILENCE: Duration = Duration::from_secs(20);
 struct Feed {
   /// What is left of the history to send.
   history: std::vec::IntoIter<Reading>,
-  live: watch::Receiver<Option<Utf8Bytes>>,
+  live: Snapshots,
   log: Log,
   peer: SocketAddr,
 }
@@ -82,12 +82,7 @@ impl Feed {
         readings,
       }));
     }
-    loop {
-      self.live.changed().await.ok()?;
-      if let Some(text) = self.live.borrow_and_update().clone() {
-        return Some(Message::Text(text));
-      }
-    }
+    self.live.next().await.map(Message::Text)
   }
 }
 
@@ -221,6 +216,7 @@ async fn greet(
     looks: Some(looks),
     now: mako_model::now(),
     orders: Some(orders.answer()),
+    shortest_ms: Some(SHORTEST.as_millis() as u64),
     version: env!("CARGO_PKG_VERSION").into(),
   };
   socket.send(message(&welcome)).await?;
@@ -351,6 +347,11 @@ async fn talk(
             let asking = asker.introduce(introduction, &proof);
             send(&mut socket, message(&Response::Asking(asking))).await?;
           }
+          Some(Request::Pace { interval_ms }) if feed.is_some() => {
+            if let Some(feed) = &mut feed {
+              feed.live.change(samples.at_pace(Some(interval_ms)));
+            }
+          }
           Some(Request::Protected { request, ticket }) => {
             let outcome = visitor.ask(request, ticket).await;
             send(&mut socket, message(&Response::Outcome { outcome, ticket })).await?;
@@ -404,8 +405,9 @@ mod tests {
   use crate::{change_log::ChangeLog, folder, looks::Latest, sampler, update};
 
   mod serve {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
+    use mako_collector::{Collector, Slower};
     use mako_updater::Updater;
     use pretty_assertions::assert_eq;
     use tokio::sync::oneshot;
@@ -437,6 +439,16 @@ mod tests {
       }
 
       fn start_at(address: SocketAddr, answer: UpdateOrders, updater: Option<Updater>, has_looks: bool) -> Self {
+        Self::start_on(address, answer, updater, has_looks, |folder| sampler::start(folder).0)
+      }
+
+      fn start_on(
+        address: SocketAddr,
+        answer: UpdateOrders,
+        updater: Option<Updater>,
+        has_looks: bool,
+        read: impl FnOnce(&Path) -> Samples + Send + 'static,
+      ) -> Self {
         let (tell, told) = std::sync::mpsc::channel();
         let (end, serving) = oneshot::channel();
         std::thread::spawn(move || {
@@ -445,7 +457,7 @@ mod tests {
             let folder = tempfile::tempdir().unwrap();
             let identity = Identity::create(folder.path()).unwrap();
             let listener = bind(address).unwrap();
-            let samples = sampler::start(folder.path()).unwrap();
+            let samples = read(folder.path());
             let address = listener.local_addr().unwrap();
             let approvals = Approvals::open(folder::hold(folder.path()));
             let requests = Requests::new(&approvals, mako_model::fingerprint(&identity.certificate));
@@ -500,6 +512,14 @@ mod tests {
         }
       }
 
+      /// Reads the host with these.
+      fn start_reading(slower: Slower, make: impl FnOnce() -> Result<Collector, String> + Send + 'static) -> Self {
+        let address = "127.0.0.1:0".parse().unwrap();
+        Self::start_on(address, UpdateOrders::Off, None, false, |folder| {
+          sampler::start_with(folder, slower, make).0
+        })
+      }
+
       /// Runs an agent as `main` does. Whatever it still has to say when it ends is lost.
       fn start_with(answer: UpdateOrders, updater: Option<Updater>) -> Self {
         Self::start_at("127.0.0.1:0".parse().unwrap(), answer, updater, true)
@@ -551,6 +571,23 @@ mod tests {
         }
         task.abort();
         events
+      }
+
+      /// Asks for a reading this often, in milliseconds.
+      async fn stream_at(&self, interval: u64) -> Client {
+        let mut socket = self.dial().await;
+        say(&mut socket, r#"{"type":"hello"}"#).await;
+        let welcome = hear(&mut socket).await;
+        assert!(matches!(
+          welcome,
+          Some(Response::Welcome {
+            shortest_ms: Some(100),
+            ..
+          })
+        ));
+        let stream = format!(r#"{{"type":"stream","since":null,"interval_ms":{interval}}}"#);
+        say(&mut socket, &stream).await;
+        socket
       }
     }
 
@@ -1219,6 +1256,7 @@ mod tests {
           looks: None,
           now: 0,
           orders: None,
+          shortest_ms: None,
           version: String::new(),
         };
         answer(&mut victim, welcome).await;
@@ -2319,6 +2357,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn it_changes_the_pace_of_a_stream_and_sends_no_history_again() {
+      let agent = Agent::start_reading(Slower::that_hangs(true, true), || {
+        Collector::new(true).map_err(|error| error.to_string())
+      });
+      for second in 0..60 {
+        let reading = Reading::default().with_at(second * 1000).with_cpu(Some(1.0));
+        agent.samples.history.lock().unwrap().push(reading);
+      }
+      let mut socket = agent.stream_at(100).await;
+      let history = hear::<Response>(&mut socket).await;
+      assert!(matches!(history, Some(Response::History { .. })));
+      let mut next = async |text: Option<&str>| {
+        if let Some(text) = text {
+          say(&mut socket, text).await;
+        }
+        match hear(&mut socket).await.unwrap() {
+          Response::Snapshot {
+            snapshot,
+          } => snapshot,
+          other => panic!("{other:?}"),
+        }
+      };
+      // Only a full reading has the processes here, since the slow group hangs.
+      let mut snapshot = next(Some(r#"{"type":"pace","interval_ms":1000}"#)).await;
+      while snapshot.tasks_pending() {
+        snapshot = next(None).await;
+      }
+      let after = next(None).await;
+      assert!(!after.tasks_pending() && after.at() - snapshot.at() > 500);
+      let mut before = next(Some(r#"{"type":"pace","interval_ms":100}"#)).await;
+      loop {
+        let snapshot = next(None).await;
+        if snapshot.at() - before.at() < 500 {
+          break;
+        }
+        before = snapshot;
+      }
+    }
+
+    #[tokio::test]
+    async fn it_ends_a_connection_that_changes_the_pace_of_no_stream() {
+      let agent = Agent::start();
+      let mut socket = agent.dial().await;
+      say(&mut socket, r#"{"type":"hello"}"#).await;
+      hear::<Response>(&mut socket).await.unwrap();
+      say(&mut socket, r#"{"type":"pace","interval_ms":100}"#).await;
+      assert!(!matches!(
+        timeout(LIMIT, socket.next()).await.unwrap(),
+        Some(Ok(Message::Text(_)))
+      ));
+    }
+
+    #[tokio::test]
     async fn it_fills_the_gap_and_then_pushes_snapshots() {
       let agent = Agent::start();
       for second in 0..60 {
@@ -2379,6 +2470,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn it_sends_the_quick_numbers_while_the_others_hang() {
+      let (_hold, held) = std::sync::mpsc::channel::<()>();
+      let collector = || Collector::new(true).map_err(|error| error.to_string());
+      let agents = [
+        Agent::start_reading(Slower::new(true), move || {
+          let _ = held.recv();
+          Err(String::new())
+        }),
+        Agent::start_reading(Slower::that_hangs(false, true), collector),
+        Agent::start_reading(Slower::that_hangs(true, false), collector),
+      ];
+      for agent in agents {
+        let mut socket = agent.stream_at(100).await;
+        let mut last = 0;
+        for _ in 0..10 {
+          let snapshot = hear_snapshot(&mut socket).await;
+          assert!(snapshot.memory().total() > 0 && snapshot.at() > last);
+          last = snapshot.at();
+        }
+      }
+    }
+
+    #[tokio::test]
     async fn it_sends_a_long_history_in_parts_and_none_from_the_end_of_time() {
       let agent = Agent::start();
       for step in 0..=4500 {
@@ -2418,7 +2532,7 @@ mod tests {
       hear::<Response>(&mut slow).await.unwrap();
       say(&mut slow, r#"{"type":"stream","since":null,"interval_ms":10000}"#).await;
       // The one that it gets at once is from the last step of ten seconds, and waits there already.
-      let step = agent.samples.subscribe(Some(10_000)).borrow().clone().unwrap();
+      let step = agent.samples.subscribe(Some(10_000)).next().await.unwrap();
       let Response::Snapshot {
         snapshot: step,
       } = serde_json::from_str(&step).unwrap()

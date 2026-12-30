@@ -7,6 +7,10 @@ publish = false
 repository.workspace = true
 version.workspace = true
 
+[features]
+# Readers that hang, for the tests of other crates.
+stand-in = []
+
 [dependencies]
 mako-model.workspace = true
 serde = { features = ["derive"], workspace = true }

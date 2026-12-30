@@ -89,6 +89,8 @@ pub async fn run(
       looks,
       now,
       orders,
+      // Mako asks no agent for less than a second yet.
+      shortest_ms: _,
       version,
     } => (
       interval_ms,
@@ -354,6 +356,8 @@ pub mod stand_in {
     pub reaction: Reaction,
     /// What an agent at 26.12.1 asks for.
     pub secret: Option<String>,
+    /// The shortest time between two snapshots that it offers. An older agent says nothing.
+    pub shortest_ms: Option<u64>,
     /// What it reads from its host, apart from the time.
     pub snapshot: Snapshot,
     update: Update,
@@ -418,6 +422,7 @@ pub mod stand_in {
         petitions: Vec::new(),
         reaction: Reaction::Act,
         secret: None,
+        shortest_ms: None,
         snapshot: Snapshot::default(),
         update: Update::default(),
         version: version.to_owned(),
@@ -585,7 +590,7 @@ pub mod stand_in {
   async fn answer(socket: &mut Client, response: &Response) -> Option<()> {
     let mut text = serde_json::to_value(response).unwrap();
     // An older agent has no such words.
-    for word in ["approval", "looks", "orders"] {
+    for word in ["approval", "looks", "orders", "shortest_ms"] {
       if text[word].is_null() {
         text.as_object_mut().unwrap().remove(word);
       }
@@ -659,6 +664,7 @@ pub mod stand_in {
           looks: script.looks,
           now: mako_model::now() + script.clock,
           orders: script.answer,
+          shortest_ms: script.shortest_ms,
           version: script.version.clone(),
         }
       }
