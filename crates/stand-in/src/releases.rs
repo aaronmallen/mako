@@ -64,7 +64,8 @@ impl Releases {
 
   /// How often a client asked which release is the newest.
   pub fn checks(&self) -> usize {
-    self.requests().len() - self.downloads()
+    let requests = &self.state.0.lock().unwrap().requests;
+    requests.iter().filter(|path| !path.starts_with("/file")).count()
   }
 
   /// How often a client asked for the file of a release.
