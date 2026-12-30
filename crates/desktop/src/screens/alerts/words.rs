@@ -370,6 +370,8 @@ mod tests {
   mod listed {
     use pretty_assertions::assert_eq;
 
+    use super::*;
+
     #[test]
     fn it_cuts_a_long_list() {
       let names = ["a", "b", "c", "d", "e"];
@@ -379,7 +381,7 @@ mod tests {
         (4, "a, b, c and d"),
         (5, "a, b, c and 2 more"),
       ] {
-        assert_eq!(super::super::listed(&names[..count]), words);
+        assert_eq!(listed(&names[..count]), words);
       }
     }
   }
