@@ -196,6 +196,7 @@ impl Mako {
       });
       self.lookup.current = first;
     }
+    self.lookup.page.size_for(window);
     self.lookup.page.set_rows(rows);
     self.lookup.shown = shown;
     let is_wide = window.viewport_size().width >= px(THREE_COLUMNS);

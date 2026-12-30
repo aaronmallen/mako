@@ -29,7 +29,6 @@ use crate::{
 const END: Pixels = px(1e9);
 /// How often the screens catch up with the updates of agents.
 const FOLLOW_INTERVAL: Duration = Duration::from_millis(500);
-const LINE: Pixels = px(60.0);
 
 /// The window shown when the settings or the history cannot be opened.
 pub struct Broken(SharedString);
@@ -84,6 +83,7 @@ pub struct Mako {
   pub(crate) scroll: ScrollHandle,
   pub(crate) servers: ServersScreen,
   pub(crate) settings: Settings,
+  text_scale: f32,
   themes: FollowedThemes,
   ticker: Task<()>,
   pub(crate) updates: Updates,
@@ -150,6 +150,7 @@ impl Mako {
       scroll: ScrollHandle::new(),
       servers: ServersScreen::new(window, cx),
       settings,
+      text_scale: 1.0,
       themes,
       ticker: Task::ready(()),
       updates,
@@ -441,9 +442,10 @@ impl Mako {
   /// How far a page up or down goes. A few lines stay in view.
   fn page_height(&self, window: &Window, cx: &App) -> Pixels {
     if self.banner.notes.contains_focused(window, cx) {
-      return self.updates.notes_scroll.bounds().size.height - LINE / 2.0;
+      return self.updates.notes_scroll.bounds().size.height - line(window) / 2.0;
     }
-    (window.viewport_size().height - px(200.0)).max(LINE)
+    let header = widget::scaled(200.0).to_pixels(window.rem_size()).max(px(200.0));
+    (window.viewport_size().height - header).max(line(window))
   }
 
   fn press(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -526,12 +528,12 @@ impl Mako {
         };
         if !handled {
           match key {
-            "down" => self.scroll_by(-LINE, window, cx),
+            "down" => self.scroll_by(-line(window), window, cx),
             "end" => self.scroll_by(-END, window, cx),
             "home" => self.scroll_by(END, window, cx),
             "pagedown" => self.scroll_by(-self.page_height(window, cx), window, cx),
             "pageup" => self.scroll_by(self.page_height(window, cx), window, cx),
-            "up" => self.scroll_by(LINE, window, cx),
+            "up" => self.scroll_by(line(window), window, cx),
             _ => return,
           }
         }
@@ -548,6 +550,8 @@ impl Mako {
     let palette = self.palette;
     Theme::update(cx, |theme| {
       theme.font_family = TEXT_FONT.into();
+      // The kit sets the window's rem from this on every draw.
+      theme.font_size = px(16.0 * self.text_scale);
       theme.mono_font_family = TEXT_FONT.into();
       theme.radius = px(0.0);
       theme.background = palette.ground.into();
@@ -629,6 +633,12 @@ impl Mako {
     if let Some(next) = now.checked_add_signed(by).and_then(|next| Redraw::ALL.get(next)) {
       self.change_settings(|settings| settings.with_redraw(*next), window, cx);
     }
+  }
+
+  #[cfg(test)]
+  pub(crate) fn set_text_scale(&mut self, scale: f32, window: &mut Window, cx: &mut Context<Self>) {
+    self.text_scale = scale;
+    self.repaint(window, cx);
   }
 }
 
@@ -721,6 +731,10 @@ const fn is_dark(mode: Mode, system: WindowAppearance) -> bool {
   }
 }
 
+fn line(window: &Window) -> Pixels {
+  widget::scaled(60.0).to_pixels(window.rem_size())
+}
+
 fn move_by(handle: &ScrollHandle, distance: Pixels) {
   let offset = handle.offset();
   let y = (offset.y + distance).clamp(-handle.max_offset().y, px(0.0));
@@ -734,5 +748,5 @@ fn text_base() -> gpui_kit::Div {
       ..gpui_kit::font(TEXT_FONT)
     })
     .line_height(relative(1.1))
-    .text_size(px(20.0))
+    .text_size(widget::scaled(20.0))
 }

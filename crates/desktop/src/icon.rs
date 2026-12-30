@@ -3,6 +3,8 @@ use std::sync::LazyLock;
 use gpui_kit::{Bounds, IntoElement, Rgba, Styled, canvas, fill, point, px, size, white};
 use mako_model::Metric;
 
+use crate::widget::scaled;
+
 pub const ACTION: Icon = [
   ".....#.....",
   "....###....",
@@ -278,12 +280,12 @@ pub fn arrow(character: char, color: Rgba) -> Option<impl IntoElement> {
     '◀' => &HEAD_LEFT,
     _ => return None,
   };
-  Some(pixels(rows, 14.0, move |_| [Some(color.into()), None]))
+  Some(pixels(rows, scaled(14.0), move |_| [Some(color.into()), None]))
 }
 
 pub fn gem(edge: f32, color: Rgba) -> impl IntoElement {
   let shade = gpui_kit::black().opacity(0.3);
-  pixels(&GEM, edge, move |pixel| {
+  pixels(&GEM, scaled(edge), move |pixel| {
     let overlay = match pixel {
       b'b' => Some(white().opacity(0.75)),
       b'c' => Some(white().opacity(0.45)),
@@ -295,7 +297,7 @@ pub fn gem(edge: f32, color: Rgba) -> impl IntoElement {
 }
 
 pub fn icon(rows: &'static Icon, color: Rgba) -> impl IntoElement {
-  pixels(rows, 22.0, move |_| [Some(color.into()), None])
+  pixels(rows, scaled(22.0), move |_| [Some(color.into()), None])
 }
 
 pub const fn metric(metric: Metric) -> &'static Icon {
@@ -326,12 +328,12 @@ pub fn orb() -> impl IntoElement {
 
 /// The mark of what the user wrote.
 pub fn pen(edge: f32, color: Rgba) -> impl IntoElement {
-  pixels(&PEN, edge, move |_| [Some(color.into()), None])
+  pixels(&PEN, scaled(edge), move |_| [Some(color.into()), None])
 }
 
 pub fn pixels(
   rows: &'static [&'static str],
-  edge: f32,
+  edge: impl Into<gpui_kit::Length>,
   layers: impl Fn(u8) -> [Option<gpui_kit::Hsla>; 2] + 'static,
 ) -> impl IntoElement {
   canvas(
@@ -349,5 +351,5 @@ pub fn pixels(
     },
   )
   .flex_none()
-  .size(px(edge))
+  .size(edge.into())
 }

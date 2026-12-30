@@ -34,7 +34,7 @@ pub fn badge(text: impl Into<SharedString>, (edge, ink): (Rgba, Rgba)) -> Div {
     .px(px(8.0))
     .py(px(2.0))
     .text_color(ink)
-    .text_size(px(17.0))
+    .text_size(scaled(17.0))
     .whitespace_nowrap()
     .child(text.into())
 }
@@ -63,7 +63,8 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, palette:
     .flex_none()
     .focus_visible(move |style| style.border_color(ring))
     .gap(px(8.0))
-    .h(px(44.0))
+    .h(scaled(44.0))
+    .min_h(px(44.0))
     .items_center()
     .justify_center()
     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -71,7 +72,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, palette:
     .role(Role::Button)
     .tab_index(0)
     .text_color(palette.text)
-    .text_size(px(19.0))
+    .text_size(scaled(19.0))
     .whitespace_nowrap()
 }
 
@@ -81,7 +82,7 @@ pub fn count(text: impl Into<SharedString>, palette: &Palette) -> Div {
     .px(px(8.0))
     .py(px(2.0))
     .text_color(palette.strong)
-    .text_size(px(17.0))
+    .text_size(scaled(17.0))
     .child(text.into())
 }
 
@@ -96,7 +97,8 @@ pub fn gem_button(
   button(id, label, palette)
     .aria_toggled(toggled(chosen))
     .px(px(0.0))
-    .w(px(44.0))
+    .w(scaled(44.0))
+    .min_w(px(44.0))
     .when(chosen, |button| button.bg(palette.wash).border_color(palette.accent))
     .child(gem(18.0, color))
 }
@@ -106,7 +108,7 @@ pub fn heading(text: impl Into<SharedString>, size: f32, palette: &Palette) -> D
     .font_family(PIXEL_FONT)
     .line_height(relative(1.5))
     .text_color(palette.strong)
-    .text_size(px(size))
+    .text_size(scaled(size))
     .child(text.into())
 }
 
@@ -118,7 +120,7 @@ pub fn link(id: String, label: impl Into<SharedString>, palette: &Palette) -> St
     .border_color(palette.panel)
     .px(px(0.0))
     .text_color(palette.accent_ink)
-    .text_size(px(18.0))
+    .text_size(scaled(18.0))
     .underline()
     .child(label)
 }
@@ -131,8 +133,8 @@ pub fn meter(name: impl Into<SharedString>, percent: f64, value: impl Into<Share
     .items_center()
     .child(
       div()
-        .max_w(px(180.0))
-        .min_w(px(80.0))
+        .max_w(scaled(180.0))
+        .min_w(scaled(80.0))
         .text_color(palette.muted)
         .truncate()
         .child(name.into()),
@@ -141,7 +143,7 @@ pub fn meter(name: impl Into<SharedString>, percent: f64, value: impl Into<Share
     .child(
       div()
         .flex_none()
-        .min_w(px(150.0))
+        .min_w(scaled(150.0))
         .text_right()
         .whitespace_nowrap()
         .child(value.into()),
@@ -190,8 +192,13 @@ pub fn panel_title(symbol: Option<&'static Icon>, text: impl Into<SharedString>,
 /// A line of text that breaks only between its parts. A part with a number has room for this many characters, so that a
 /// new value moves nothing.
 pub fn parts<const N: usize>(parts: [(String, u8); N], color: Rgba) -> Div {
-  let parts = parts.map(|(text, room)| arrows(&text, color).min_w(px(f32::from(room) * CHARACTER)));
+  let parts = parts.map(|(text, room)| arrows(&text, color).min_w(scaled(f32::from(room) * CHARACTER)));
   div().flex().flex_wrap().gap_x(px(CHARACTER)).children(parts)
+}
+
+/// Pixels in the design, at the window's text size.
+pub fn scaled(pixels: f32) -> gpui_kit::Rems {
+  gpui_kit::rems(pixels / 16.0)
 }
 
 /// One choice in a row of joined buttons.
@@ -212,7 +219,8 @@ pub fn segment(
     .flex()
     .flex_none()
     .focus_visible(move |style| style.border_color(ring))
-    .h(px(44.0))
+    .h(scaled(44.0))
+    .min_h(px(44.0))
     .items_center()
     .justify_center()
     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -220,7 +228,7 @@ pub fn segment(
     .role(Role::Button)
     .tab_index(0)
     .text_color(if chosen { palette.on_accent } else { palette.muted })
-    .text_size(px(19.0))
+    .text_size(scaled(19.0))
     .when(chosen, |segment| segment.bg(palette.accent))
     .when(!is_last, |segment| segment.border_color(palette.line).border_r_2())
     .child(label)

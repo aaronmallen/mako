@@ -1143,5 +1143,6 @@ mod rows;
 mod scroll_bars;
 mod secret_field;
 mod sign_in;
+mod text_size;
 mod themes;
 mod update_notes;

@@ -334,9 +334,11 @@ impl Mako {
     let look = look.and_then(|host| host.look().clone());
     let is_log = self.docs.tab == DocsTab::Log;
     let state = if is_log {
+      self.docs.log.page.size_for(window);
       self.docs.log.follow(cx);
       self.docs.log.page.state().clone()
     } else {
+      self.docs.software.page.size_for(window);
       self.docs.software.follow(look.as_ref(), cx);
       self.docs.software.page.state().clone()
     };

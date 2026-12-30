@@ -1,15 +1,14 @@
 //! A page with too many rows to draw at once.
 
-use gpui_kit::{App, FocusHandle, ListAlignment, ListOffset, ListState, Pixels, px};
+use gpui_kit::{App, FocusHandle, ListAlignment, ListOffset, ListState, Pixels, Window, px};
 
 /// How much of the page is ready above and below what shows.
 const OVERDRAW: Pixels = px(400.0);
-/// How high a row counts that nobody has seen yet.
-const ROW: Pixels = px(39.0);
 
 /// The rows of a page and how far down it the user is. The first item of its list is the top of the page and the last one
 /// is its foot. The rows are between them.
 pub struct LongPage<T> {
+  row_height: Pixels,
   rows: Vec<T>,
   state: ListState,
   /// The focus of the top, which stays there while the user types in it.
@@ -19,6 +18,7 @@ pub struct LongPage<T> {
 impl<T: Row> LongPage<T> {
   pub fn new(cx: &App) -> Self {
     let page = Self {
+      row_height: px(39.0),
       rows: Vec::new(),
       state: ListState::new(0, ListAlignment::Top, OVERDRAW),
       top: cx.focus_handle(),
@@ -29,7 +29,9 @@ impl<T: Row> LongPage<T> {
 
   /// Goes back to the top.
   pub fn reset(&self) {
-    self.state.reset_with_uniform_height(self.rows.len() + 2, ROW);
+    self
+      .state
+      .reset_with_uniform_height(self.rows.len() + 2, self.row_height);
     self.state.splice_focusable(0..1, [Some(self.top.clone())]);
   }
 
@@ -52,7 +54,7 @@ impl<T: Row> LongPage<T> {
     let focus = new[start..new_end].iter().map(Row::focus);
     self.state.splice_focusable(start + 1..old_end + 1, focus);
     // A new row counts for nothing until it is drawn, and the block of the scroll bar would jump about.
-    drop(self.state.clone().with_uniform_item_height(ROW));
+    drop(self.state.clone().with_uniform_item_height(self.row_height));
     if self.state.is_scrollbar_dragging() {
       // The list holds its height from the start of the drag. Now it takes the new one.
       self.state.scrollbar_drag_ended();
@@ -77,6 +79,15 @@ impl<T: Row> LongPage<T> {
       item_ix,
       offset_in_item,
     });
+  }
+
+  /// Refresh the estimate for unseen rows when the size changes.
+  pub fn size_for(&mut self, window: &Window) {
+    let height = crate::widget::scaled(39.0).to_pixels(window.rem_size());
+    if height != self.row_height {
+      self.row_height = height;
+      drop(self.state.clone().with_uniform_item_height(height));
+    }
   }
 
   pub const fn state(&self) -> &ListState {
