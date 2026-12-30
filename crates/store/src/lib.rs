@@ -418,14 +418,14 @@ fn record(connection: &Connection, host: &str, readings: &[Reading]) -> Result<(
       ])?;
     }
   }
-  connection.execute(
+  let mut average = connection.prepare_cached(
     "INSERT OR REPLACE INTO rollups (host, at, cpu, disk, download, gpu, load, memory, upload)
      SELECT host, at / :size * :size, avg(cpu), avg(disk), avg(download), avg(gpu), avg(load), avg(memory), avg(upload)
        FROM readings
       WHERE host = :host AND at >= :first / :size * :size AND at < (:last / :size + 1) * :size
       GROUP BY at / :size",
-    named_params! {":first": first, ":host": host, ":last": last, ":size": ROLLUP_MS},
   )?;
+  average.execute(named_params! {":first": first, ":host": host, ":last": last, ":size": ROLLUP_MS})?;
   Ok(())
 }
 
