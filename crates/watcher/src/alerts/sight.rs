@@ -15,6 +15,16 @@ pub(super) struct Agent {
   pub(super) version: String,
 }
 
+/// What is known about a host at the moment of a reading.
+#[derive(Clone, Copy)]
+pub(super) struct Facts<'a> {
+  /// Nothing on a host that has no agent.
+  pub(super) agent: Option<&'a Agent>,
+  /// The newest release of the agent, once a look for it worked.
+  pub(super) newest: Option<&'a str>,
+  pub(super) snapshot: &'a Snapshot,
+}
+
 /// Where a value is, held against the limit of its rule.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Side {
@@ -32,22 +42,6 @@ pub(super) struct Sight {
   pub(super) trouble: Trouble,
   /// How long it has to stay on this side before an alert starts or ends.
   pub(super) wait: Duration,
-}
-
-/// What an alert is about: the host itself, its one value for the rule, or one thing on it.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) enum Subject {
-  /// The agent on the host, which has an update.
-  Agent,
-  /// An app that crashed.
-  AppCrash(String),
-  /// An app that needs action.
-  AppNeed(String),
-  /// An app that has an update.
-  AppUpdate(String),
-  Disk(String),
-  Host,
-  Value,
 }
 
 impl Sight {
@@ -80,6 +74,22 @@ impl Sight {
   }
 }
 
+/// What an alert is about: the host itself, its one value for the rule, or one thing on it.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum Subject {
+  /// The agent on the host, which has an update.
+  Agent,
+  /// An app that crashed.
+  AppCrash(String),
+  /// An app that needs action.
+  AppNeed(String),
+  /// An app that has an update.
+  AppUpdate(String),
+  Disk(String),
+  Host,
+  Value,
+}
+
 impl Subject {
   /// What an alert with this trouble is about.
   pub(super) fn of(trouble: &Trouble) -> Self {
@@ -110,16 +120,6 @@ impl Subject {
       } => Self::Value,
     }
   }
-}
-
-/// What is known about a host at the moment of a reading.
-#[derive(Clone, Copy)]
-pub(super) struct Facts<'a> {
-  /// Nothing on a host that has no agent.
-  pub(super) agent: Option<&'a Agent>,
-  /// The newest release of the agent, once a look for it worked.
-  pub(super) newest: Option<&'a str>,
-  pub(super) snapshot: &'a Snapshot,
 }
 
 /// Holds a reading against a condition. It gives nothing while the reading cannot tell, as when TrueNAS has not sent its

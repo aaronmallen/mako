@@ -24,10 +24,10 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const FIRST: Duration = Duration::from_secs(10);
 /// How long to wait after a service refused the key or the address.
 const HOUR: Duration = Duration::from_secs(60 * 60);
-/// How many messages may wait.
-pub(super) const LINE: usize = 10_000;
 /// How long the watcher tries to end alerts at an address that the user took away.
 const LEAVING: Duration = Duration::from_secs(10 * 60);
+/// How many messages may wait.
+pub(super) const LINE: usize = 10_000;
 const LONGEST: Duration = Duration::from_secs(15 * 60);
 /// How long after a test the next one can go out.
 const PAUSE: Duration = Duration::from_secs(5);
@@ -227,6 +227,27 @@ impl Place {
     })
   }
 
+  /// Answers a test that may not go out. `told` is a wait that holds for the whole service.
+  pub(super) fn refuse_test(&mut self, now: Now, told: Option<Timer>) {
+    let own = self
+      .hold
+      .filter(|(hold, _)| *hold == Hold::Told)
+      .map(|(_, timer)| timer);
+    let waits = [own, told].into_iter().flatten().filter(|timer| !timer.is_over(now));
+    let wait = waits.max_by_key(|timer| timer.until());
+    let Some(test) = &mut self.test else {
+      return;
+    };
+    if !matches!(test.stage, Stage::Waits) {
+      return;
+    }
+    if self.is_gone || self.leaving.is_some() {
+      test.stage = Stage::Done(TestResult::Gone, now.steady);
+    } else if let Some(wait) = wait {
+      test.stage = Stage::Done(TestResult::ToldToWait(wait.wall(now)), now.steady);
+    }
+  }
+
   /// Goes on after a restart.
   pub(super) fn resume(&mut self, now: Now) {
     if let Some((_, timer)) = &mut self.hold {
@@ -324,11 +345,6 @@ impl Place {
     }
   }
 
-  /// Takes over how many messages never arrived at the last address of the same destination.
-  pub(super) fn take_lost(&mut self, other: &mut Self) {
-    self.lost = other.lost.take();
-  }
-
   /// Gives the next message to send, if one may go out now.
   pub(super) fn take(&mut self, now: Now) -> Option<Job> {
     if let Some(leaving) = &mut self.leaving
@@ -361,6 +377,11 @@ impl Place {
       place: self.id,
       service: self.service.clone(),
     })
+  }
+
+  /// Takes over how many messages never arrived at the last address of the same destination.
+  pub(super) fn take_lost(&mut self, other: &mut Self) {
+    self.lost = other.lost.take();
   }
 
   /// Asks for a test, which goes out before all that waits, and gives its ID. While one is under way and shortly after
@@ -565,53 +586,6 @@ impl Place {
     (scope == Scope::Service).then_some(timer)
   }
 
-  /// Answers a test that may not go out. `told` is a wait that holds for the whole service.
-  pub(super) fn refuse_test(&mut self, now: Now, told: Option<Timer>) {
-    let own = self
-      .hold
-      .filter(|(hold, _)| *hold == Hold::Told)
-      .map(|(_, timer)| timer);
-    let waits = [own, told].into_iter().flatten().filter(|timer| !timer.is_over(now));
-    let wait = waits.max_by_key(|timer| timer.until());
-    let Some(test) = &mut self.test else {
-      return;
-    };
-    if !matches!(test.stage, Stage::Waits) {
-      return;
-    }
-    if self.is_gone || self.leaving.is_some() {
-      test.stage = Stage::Done(TestResult::Gone, now.steady);
-    } else if let Some(wait) = wait {
-      test.stage = Stage::Done(TestResult::ToldToWait(wait.wall(now)), now.steady);
-    }
-  }
-
-  /// Gives the test that waits, if there is one.
-  fn take_test(&mut self) -> Option<Job> {
-    let test = self.test.as_mut()?;
-    if !matches!(test.stage, Stage::Waits) {
-      return None;
-    }
-    // The end is in the line before the test goes out, so that nothing stays open if the watcher stops in between.
-    let closing = destination::test_stays_open(&self.service).then(|| {
-      let at = self.line.first_key_value().map_or(0, |(at, _)| at - 1);
-      let step = Step {
-        alert: test.message.id(),
-        is_unsure: false,
-        what: What::TestEnd(test.message.clone()),
-      };
-      self.line.insert(at, step);
-      at
-    });
-    test.stage = Stage::Sent(closing);
-    Some(Job {
-      is_test_end: false,
-      message: test.message.clone(),
-      place: self.id,
-      service: self.service.clone(),
-    })
-  }
-
   /// Makes room when too many messages wait: the oldest start that was never tried goes, with its end.
   fn limit(&mut self, now: Now) {
     while self.line.len() > LINE {
@@ -656,6 +630,32 @@ impl Place {
         }
       }
     }
+  }
+
+  /// Gives the test that waits, if there is one.
+  fn take_test(&mut self) -> Option<Job> {
+    let test = self.test.as_mut()?;
+    if !matches!(test.stage, Stage::Waits) {
+      return None;
+    }
+    // The end is in the line before the test goes out, so that nothing stays open if the watcher stops in between.
+    let closing = destination::test_stays_open(&self.service).then(|| {
+      let at = self.line.first_key_value().map_or(0, |(at, _)| at - 1);
+      let step = Step {
+        alert: test.message.id(),
+        is_unsure: false,
+        what: What::TestEnd(test.message.clone()),
+      };
+      self.line.insert(at, step);
+      at
+    });
+    test.stage = Stage::Sent(closing);
+    Some(Job {
+      is_test_end: false,
+      message: test.message.clone(),
+      place: self.id,
+      service: self.service.clone(),
+    })
   }
 }
 

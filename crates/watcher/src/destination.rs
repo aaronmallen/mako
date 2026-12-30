@@ -123,9 +123,11 @@ mod tests {
   /// When the messages of the tests go out: at once.
   pub(super) const NOW: i64 = 9000;
 
-  /// Sends a message to a server of the test in place of the real one, and gives the request and what came of it.
-  pub(super) async fn try_message(service: &Service, message: &Message, reply: Reply) -> (Received, Outcome) {
-    try_call(service, call(service, message, NOW), reply).await
+  /// A destination of the leak helper, which has a mark in each of its secrets.
+  pub(super) fn marked(is_wanted: fn(&Service) -> bool) -> Service {
+    let destinations = mako_stand_in::leaks::setup().destinations;
+    let mut services = destinations.iter().map(|item| item.value().service());
+    services.find(|service| is_wanted(service)).unwrap().clone()
   }
 
   /// The same for the end of a test.
@@ -133,18 +135,16 @@ mod tests {
     try_call(service, end(service, test), reply).await
   }
 
+  /// Sends a message to a server of the test in place of the real one, and gives the request and what came of it.
+  pub(super) async fn try_message(service: &Service, message: &Message, reply: Reply) -> (Received, Outcome) {
+    try_call(service, call(service, message, NOW), reply).await
+  }
+
   async fn try_call(service: &Service, call: Option<Call>, reply: Reply) -> (Received, Outcome) {
     let site = Site::http();
     site.answer([reply]);
     let outcome = exchange(&Caller::new(), service, Some(call.unwrap().to(&site))).await;
     (site.requests().remove(0), outcome)
-  }
-
-  /// A destination of the leak helper, which has a mark in each of its secrets.
-  pub(super) fn marked(is_wanted: fn(&Service) -> bool) -> Service {
-    let destinations = mako_stand_in::leaks::setup().destinations;
-    let mut services = destinations.iter().map(|item| item.value().service());
-    services.find(|service| is_wanted(service)).unwrap().clone()
   }
 
   mod send {

@@ -7,8 +7,6 @@ mod hosts;
 pub mod message;
 pub mod newest;
 pub mod outside;
-#[cfg(test)]
-mod recorder;
 mod running;
 mod store;
 mod watcher;
@@ -22,3 +20,6 @@ pub use hosts::use_ssh;
 pub use running::{Handle, MayAsk, Running};
 pub use store::{StateFile, Storage};
 pub use watcher::Watcher;
+
+#[cfg(test)]
+mod recorder;

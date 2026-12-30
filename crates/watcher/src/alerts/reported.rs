@@ -5,6 +5,29 @@ use super::sight::Agent;
 /// How many readings have to lack a value before the host counts as one that does not report it.
 const ENOUGH: u8 = 10;
 
+#[derive(Clone, Copy, Debug, Default)]
+struct Count {
+  is_there: bool,
+  missing: u8,
+}
+
+impl Count {
+  const fn add(&mut self, is_there: bool) {
+    self.is_there |= is_there;
+    self.missing = self.missing.saturating_add(!is_there as u8);
+  }
+
+  const fn reported(self) -> Reported {
+    if self.is_there {
+      Reported::Yes
+    } else if self.missing >= ENOUGH {
+      Reported::No
+    } else {
+      Reported::Unknown
+    }
+  }
+}
+
 /// Counts what the readings of one host hold.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Counts {
@@ -62,29 +85,6 @@ impl Counts {
 
   fn has_apps(&self) -> bool {
     self.tasks.is_some_and(|(apps, _)| apps == Reported::Yes)
-  }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct Count {
-  is_there: bool,
-  missing: u8,
-}
-
-impl Count {
-  const fn add(&mut self, is_there: bool) {
-    self.is_there |= is_there;
-    self.missing = self.missing.saturating_add(!is_there as u8);
-  }
-
-  const fn reported(self) -> Reported {
-    if self.is_there {
-      Reported::Yes
-    } else if self.missing >= ENOUGH {
-      Reported::No
-    } else {
-      Reported::Unknown
-    }
   }
 }
 

@@ -23,14 +23,13 @@ use crate::{
   message::{self, Facts, Kind, Message, State, Verdict},
 };
 
+/// The headers of an answer that count.
+pub(super) const HEADERS: [&str; 1] = [LIMITS];
 const LIMITS: &str = "x-sentry-rate-limits";
 /// How many characters a tag holds.
 const TAG: usize = 200;
 /// How long to wait after too many events, if Sentry does not say.
 const TOO_MANY: Duration = Duration::from_secs(60);
-
-/// The headers of an answer that count.
-pub(super) const HEADERS: [&str; 1] = [LIMITS];
 
 #[derive(Serialize)]
 struct Event<'a> {
@@ -111,6 +110,26 @@ fn auth(dsn: &Url) -> String {
   let secret = dsn.password().map(|secret| format!(", sentry_secret={secret}"));
   let secret = secret.unwrap_or_default();
   format!("Sentry sentry_version=7, sentry_client=mako/{VERSION}, sentry_key={key}{secret}")
+}
+
+/// The name of a kind for a search in Sentry.
+const fn code(kind: Kind) -> &'static str {
+  match kind {
+    Kind::AgentUpdate => "agent_update",
+    Kind::AppCrashed => "app_crashed",
+    Kind::AppNeedsAction => "app_needs_action",
+    Kind::AppUpdate => "app_update",
+    Kind::Cpu => "cpu",
+    Kind::CpuTemperature => "cpu_temperature",
+    Kind::Disk => "disk_nearly_full",
+    Kind::Download => "download",
+    Kind::Gpu => "gpu",
+    Kind::GpuTemperature => "gpu_temperature",
+    Kind::HostDown => "host_down",
+    Kind::Load => "load",
+    Kind::Memory => "memory",
+    Kind::Upload => "upload",
+  }
 }
 
 /// Three lines of JSON: the envelope, what is in it, and the event.
@@ -197,26 +216,6 @@ fn tags(message: &Message) -> Vec<Field> {
   tags
 }
 
-/// The name of a kind for a search in Sentry.
-const fn code(kind: Kind) -> &'static str {
-  match kind {
-    Kind::AgentUpdate => "agent_update",
-    Kind::AppCrashed => "app_crashed",
-    Kind::AppNeedsAction => "app_needs_action",
-    Kind::AppUpdate => "app_update",
-    Kind::Cpu => "cpu",
-    Kind::CpuTemperature => "cpu_temperature",
-    Kind::Disk => "disk_nearly_full",
-    Kind::Download => "download",
-    Kind::Gpu => "gpu",
-    Kind::GpuTemperature => "gpu_temperature",
-    Kind::HostDown => "host_down",
-    Kind::Load => "load",
-    Kind::Memory => "memory",
-    Kind::Upload => "upload",
-  }
-}
-
 /// The ID as a random UUID of version 4, which has two places that are not random.
 fn uuid(id: Bytes<16>) -> String {
   let mut text = id.to_string();
@@ -250,14 +249,14 @@ mod tests {
     lines.map(|line| serde_json::from_slice(line).unwrap()).collect()
   }
 
+  async fn sent(dsn: &str, message: &Message) -> Received {
+    try_message(&service(dsn), message, Reply::status(200)).await.0
+  }
+
   fn service(dsn: &str) -> Service {
     Service::Sentry {
       dsn: Some(Secret::new(dsn)),
     }
-  }
-
-  async fn sent(dsn: &str, message: &Message) -> Received {
-    try_message(&service(dsn), message, Reply::status(200)).await.0
   }
 
   mod call {

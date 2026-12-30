@@ -330,6 +330,21 @@ mod tests {
       self.set_setup();
     }
 
+    fn number(&self, job: &Job) -> u8 {
+      let place = self
+        .deliveries
+        .places
+        .iter()
+        .find(|place| place.id() == job.place)
+        .unwrap();
+      (1..200).find(|number| id(*number) == place.destination()).unwrap()
+    }
+
+    fn pass(&mut self, seconds: u64) {
+      self.now.steady += Duration::from_secs(seconds);
+      self.now.wall += seconds as i64 * 1000;
+    }
+
     /// Writes the state to the file and reads it again so many seconds later.
     fn restart(&mut self, seconds: u64) {
       let file = serde_json::to_string(&self.deliveries).unwrap();
@@ -366,21 +381,6 @@ mod tests {
         );
         self.pass(1);
       }
-    }
-
-    fn number(&self, job: &Job) -> u8 {
-      let place = self
-        .deliveries
-        .places
-        .iter()
-        .find(|place| place.id() == job.place)
-        .unwrap();
-      (1..200).find(|number| id(*number) == place.destination()).unwrap()
-    }
-
-    fn pass(&mut self, seconds: u64) {
-      self.now.steady += Duration::from_secs(seconds);
-      self.now.wall += seconds as i64 * 1000;
     }
 
     /// What went out since the last call.
@@ -699,6 +699,11 @@ mod tests {
 
     use super::*;
 
+    /// Whether a secret of the first address is still in the file.
+    fn has_secret(lab: &Lab) -> bool {
+      serde_json::to_string(&lab.deliveries).unwrap().contains("box.lan/1\"")
+    }
+
     /// Gives the destination another address.
     fn move_away(lab: &mut Lab) {
       lab.setup.destinations[0] = webhook(1, &format!("http://box.lan/{}", lab.now.steady.as_secs()));
@@ -710,11 +715,6 @@ mod tests {
       places
         .map(|place| (place.to_end, place.until, place.may_be_open))
         .collect()
-    }
-
-    /// Whether a secret of the first address is still in the file.
-    fn has_secret(lab: &Lab) -> bool {
-      serde_json::to_string(&lab.deliveries).unwrap().contains("box.lan/1\"")
     }
 
     #[test]
@@ -1148,6 +1148,10 @@ mod tests {
 
     use super::*;
 
+    fn ask(lab: &mut Lab) -> AlertId {
+      lab.deliveries.test(lab.now, id(1)).unwrap()
+    }
+
     fn pager(lab: &mut Lab) {
       let service = Service::PagerDuty {
         key: Some(Secret::new("0")),
@@ -1159,10 +1163,6 @@ mod tests {
 
     fn result(lab: &mut Lab, test: AlertId) -> Option<TestResult> {
       lab.deliveries.test_result(test)
-    }
-
-    fn ask(lab: &mut Lab) -> AlertId {
-      lab.deliveries.test(lab.now, id(1)).unwrap()
     }
 
     #[test]

@@ -88,23 +88,6 @@ impl Call {
   }
 }
 
-#[cfg(test)]
-impl Call {
-  /// The address, if Mako knows it and checks its certificate.
-  pub(crate) fn fixed_url(&self) -> Option<&str> {
-    self.is_fixed.then(|| self.url.expose())
-  }
-
-  /// The same request to a server of the test, with the path as it was.
-  pub(crate) fn to(mut self, site: &mako_stand_in::Site) -> Self {
-    let url = Url::parse(self.url.expose()).unwrap();
-    let rest = &url[url::Position::BeforePath..];
-    self.url = Secret::new(site.url() + rest);
-    self.is_fixed = false;
-    self
-  }
-}
-
 /// Makes the calls. It keeps no connection and no cookie from one call to the next.
 pub struct Caller {
   fixed: Option<Client>,
@@ -187,6 +170,12 @@ impl Caller {
 
 #[cfg(any(test, feature = "stand-in"))]
 impl Caller {
+  /// Sends the calls to the fixed addresses to these servers: `host=url`, with a space between two.
+  pub fn with_stand_ins(mut self, text: &str) -> Self {
+    self.stand_ins = stand_ins(text);
+    self
+  }
+
   /// The address to call for this one. A server of a test has no certificate that the system trusts.
   fn stand_in(&self, mut url: Url, is_fixed: bool) -> (Url, bool) {
     let mut known = self.stand_ins.iter();
@@ -198,12 +187,6 @@ impl Caller {
     url.set_host(site.host_str()).expect(place);
     url.set_port(site.port()).expect(place);
     (url, false)
-  }
-
-  /// Sends the calls to the fixed addresses to these servers: `host=url`, with a space between two.
-  pub fn with_stand_ins(mut self, text: &str) -> Self {
-    self.stand_ins = stand_ins(text);
-    self
   }
 }
 
@@ -235,13 +218,13 @@ impl Resolve for Names {
 #[derive(Debug)]
 struct Unknown;
 
-impl Error for Unknown {}
-
 impl fmt::Display for Unknown {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     formatter.write_str("no such name")
   }
 }
+
+impl Error for Unknown {}
 
 fn client() -> ClientBuilder {
   Client::builder()
@@ -312,6 +295,23 @@ fn stand_ins(text: &str) -> Vec<(String, Url)> {
 }
 
 #[cfg(test)]
+impl Call {
+  /// The address, if Mako knows it and checks its certificate.
+  pub(crate) fn fixed_url(&self) -> Option<&str> {
+    self.is_fixed.then(|| self.url.expose())
+  }
+
+  /// The same request to a server of the test, with the path as it was.
+  pub(crate) fn to(mut self, site: &mako_stand_in::Site) -> Self {
+    let url = Url::parse(self.url.expose()).unwrap();
+    let rest = &url[url::Position::BeforePath..];
+    self.url = Secret::new(site.url() + rest);
+    self.is_fixed = false;
+    self
+  }
+}
+
+#[cfg(test)]
 mod tests {
   use super::*;
 
@@ -329,6 +329,9 @@ mod tests {
 
       /// It stands in each part of a call that can hold a secret.
       const MARK: &str = "00MARKED00";
+      /// An address where nothing listens. The system gives this port to no server of another test. A port that a socket
+      /// holds without listening would not do, as macOS does not refuse a connection to it.
+      const NOWHERE: &str = "http://127.0.0.1:1";
 
       fn caller(patience: Duration) -> Caller {
         Caller {
@@ -340,10 +343,6 @@ mod tests {
       async fn get(url: &str) -> Result<Answer, CallFailure> {
         caller(PATIENCE).send(Call::own(Method::Get, url), &[]).await
       }
-
-      /// An address where nothing listens. The system gives this port to no server of another test. A port that a socket
-      /// holds without listening would not do, as macOS does not refuse a connection to it.
-      const NOWHERE: &str = "http://127.0.0.1:1";
 
       #[tokio::test]
       async fn it_checks_the_certificate_of_a_fixed_address() {

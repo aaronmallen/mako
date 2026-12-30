@@ -23,13 +23,12 @@ use crate::{
 };
 
 const GLOBAL: &str = "x-ratelimit-global";
+/// The headers of an answer that count.
+pub(super) const HEADERS: [&str; 3] = [GLOBAL, RESET_AFTER, SCOPE];
 const RESET_AFTER: &str = "x-ratelimit-reset-after";
 const SCOPE: &str = "x-ratelimit-scope";
 /// The code in the answer for a webhook that somebody removed.
 const UNKNOWN_WEBHOOK: i64 = 10_015;
-
-/// The headers of an answer that count.
-pub(super) const HEADERS: [&str; 3] = [GLOBAL, RESET_AFTER, SCOPE];
 
 #[derive(Serialize)]
 struct Body {

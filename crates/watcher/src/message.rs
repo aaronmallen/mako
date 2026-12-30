@@ -233,6 +233,11 @@ impl Message {
     Self::new(self.id, self.state.clone(), self.time)
   }
 
+  /// The time, for a person to read. It is the start of 1970 for a time that no calendar has.
+  pub fn date(&self) -> OffsetDateTime {
+    date(self.time)
+  }
+
   /// The end of the alert that this message starts, when no value ended it.
   pub(crate) fn ended(&self, time: i64) -> Self {
     let state = match self.state.clone() {
@@ -243,11 +248,6 @@ impl Message {
       State::Test => State::Test,
     };
     Self::new(self.id, state, time)
-  }
-
-  /// The time, for a person to read. It is the start of 1970 for a time that no calendar has.
-  pub fn date(&self) -> OffsetDateTime {
-    date(self.time)
   }
 
   /// What it says about the alert. A test is about none.

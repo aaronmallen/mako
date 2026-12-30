@@ -16,6 +16,17 @@ use crate::alerts::Report;
 const PATIENCE: Duration = Duration::from_secs(300);
 /// How long to wait before a host starts again whose code failed.
 const REST: Duration = Duration::from_secs(10);
+/// The program that a test puts in the place of `ssh`, for every watcher in the process.
+#[cfg(any(test, feature = "stand-in"))]
+static SSH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// What a host said, with the start that it belongs to.
+struct Heard {
+  host: ItemId,
+  number: u64,
+  /// Nothing for an event that no alert needs.
+  report: Option<Report>,
+}
 
 /// Reads the hosts of a setup, each in a task of its own, so that none holds up another.
 pub struct Hosts {
@@ -105,14 +116,6 @@ impl Default for Hosts {
   }
 }
 
-/// What a host said, with the start that it belongs to.
-struct Heard {
-  host: ItemId,
-  number: u64,
-  /// Nothing for an event that no alert needs.
-  report: Option<Report>,
-}
-
 /// A host that is read now. It stops when this is dropped.
 struct Running {
   number: u64,
@@ -131,6 +134,13 @@ impl Drop for Running {
   fn drop(&mut self) {
     self.task.abort();
   }
+}
+
+/// Puts this program in the place of `ssh`, for every watcher in the process from now on. A second call changes
+/// nothing.
+#[cfg(any(test, feature = "stand-in"))]
+pub fn use_ssh(program: std::path::PathBuf) {
+  let _ = SSH.set(program);
 }
 
 /// Reads one host for as long as it is wanted, and starts again when that ends in any way.
@@ -178,17 +188,6 @@ fn report(event: Event) -> Option<Report> {
     Event::Update(update) => Some(Report::Installing(update.state == UpdateState::Installing)),
     _ => None,
   }
-}
-
-/// The program that a test puts in the place of `ssh`, for every watcher in the process.
-#[cfg(any(test, feature = "stand-in"))]
-static SSH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-
-/// Puts this program in the place of `ssh`, for every watcher in the process from now on. A second call changes
-/// nothing.
-#[cfg(any(test, feature = "stand-in"))]
-pub fn use_ssh(program: std::path::PathBuf) {
-  let _ = SSH.set(program);
 }
 
 /// The log of a source names the host as its target does. So the target gets the ID.

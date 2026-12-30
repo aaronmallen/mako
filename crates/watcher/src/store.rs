@@ -20,6 +20,47 @@ const NAME: &str = "watcher.json";
 /// How long to wait after a save that failed.
 const PAUSE: Duration = Duration::from_secs(60);
 
+/// The file as it is written.
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct Contents {
+  /// The alerts that are open.
+  #[serde(default)]
+  pub(crate) alerts: Vec<Alert>,
+  /// How many changes were saved in this file.
+  #[serde(default)]
+  pub(crate) changes: u64,
+  #[serde(default)]
+  pub(crate) deliveries: Deliveries,
+  format: u32,
+  pub(crate) id: WatcherId,
+  /// The last changes, the oldest first.
+  #[serde(default)]
+  pub(crate) remembered: VecDeque<Remembered>,
+  #[serde(serialize_with = "keyless")]
+  pub(crate) setup: Setup,
+}
+
+impl Contents {
+  fn new() -> Self {
+    Self {
+      alerts: Vec::new(),
+      changes: 0,
+      deliveries: Deliveries::default(),
+      format: FORMAT,
+      id: WatcherId::random().expect("the system gives random numbers"),
+      remembered: VecDeque::new(),
+      setup: Setup::default(),
+    }
+  }
+}
+
+/// A change that was saved.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+pub(crate) struct Remembered {
+  pub(crate) change: ChangeId,
+  pub(crate) saved: Saved,
+}
+
 /// `watcher.json` in a state folder that this process holds alone.
 #[derive(Clone)]
 pub struct StateFile(PathBuf);
@@ -150,47 +191,6 @@ impl Store {
     self.written = hash.filter(|_| is_saved);
     is_saved
   }
-}
-
-/// The file as it is written.
-#[derive(Clone, Deserialize, Serialize)]
-pub(crate) struct Contents {
-  /// The alerts that are open.
-  #[serde(default)]
-  pub(crate) alerts: Vec<Alert>,
-  /// How many changes were saved in this file.
-  #[serde(default)]
-  pub(crate) changes: u64,
-  #[serde(default)]
-  pub(crate) deliveries: Deliveries,
-  format: u32,
-  pub(crate) id: WatcherId,
-  /// The last changes, the oldest first.
-  #[serde(default)]
-  pub(crate) remembered: VecDeque<Remembered>,
-  #[serde(serialize_with = "keyless")]
-  pub(crate) setup: Setup,
-}
-
-impl Contents {
-  fn new() -> Self {
-    Self {
-      alerts: Vec::new(),
-      changes: 0,
-      deliveries: Deliveries::default(),
-      format: FORMAT,
-      id: WatcherId::random().expect("the system gives random numbers"),
-      remembered: VecDeque::new(),
-      setup: Setup::default(),
-    }
-  }
-}
-
-/// A change that was saved.
-#[derive(Clone, Copy, Deserialize, Serialize)]
-pub(crate) struct Remembered {
-  pub(crate) change: ChangeId,
-  pub(crate) saved: Saved,
 }
 
 /// Writes the setup without the keys of the hosts, which come from Mako at each start.

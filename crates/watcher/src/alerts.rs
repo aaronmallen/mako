@@ -448,6 +448,8 @@ const fn minutes_long(minutes: u32) -> Duration {
 mod tests {
   use super::*;
 
+  const NONE: [String; 0] = [];
+
   /// Watches made-up hosts with a clock that a test moves.
   struct Lab {
     alerts: Alerts,
@@ -581,8 +583,6 @@ mod tests {
       } => format!("{sensor:?} over {limit} °C for {minutes}: {}", shown(value)),
     }
   }
-
-  const NONE: [String; 0] = [];
 
   mod app_trouble {
     use mako_model::{App, AppState, Tasks};
@@ -1256,6 +1256,14 @@ mod tests {
 
     use super::*;
 
+    const ALL_ENDED: [&str; 5] = [
+      "end / over 90: ?",
+      "end Cpu over 50 for 1: ?",
+      "end down: NoAnswer",
+      "end photos None to Some(\"2\")",
+      "end photos crashed",
+    ];
+
     fn cpu(limit: f64, minutes: u32) -> Condition {
       Condition::Metric {
         limit,
@@ -1331,14 +1339,6 @@ mod tests {
         .with_apps_known(true)
         .with_tasks(Tasks::Apps(vec![app]))
     }
-
-    const ALL_ENDED: [&str; 5] = [
-      "end / over 90: ?",
-      "end Cpu over 50 for 1: ?",
-      "end down: NoAnswer",
-      "end photos None to Some(\"2\")",
-      "end photos crashed",
-    ];
 
     #[test]
     fn it_covers_a_host_that_is_added_later() {

@@ -30,6 +30,22 @@ use crate::{Hosts, Now, Storage, Watcher, call::Caller, message::Outcome, newest
 const PARTING: Duration = Duration::from_secs(5);
 const SECOND: Duration = Duration::from_secs(1);
 
+#[derive(Clone, Copy)]
+struct Clock(Instant);
+
+impl Clock {
+  fn new() -> Self {
+    Self(Instant::now())
+  }
+
+  fn now(self) -> Now {
+    Now {
+      steady: self.0.elapsed(),
+      wall: mako_model::now(),
+    }
+  }
+}
+
 /// The way to a watcher, for each Mako that is connected.
 #[derive(Clone)]
 pub struct Handle {
@@ -99,6 +115,28 @@ impl Handle {
 /// Whether the Mako that asks may still ask, at the moment of the call.
 pub type MayAsk = Box<dyn Fn() -> bool + Send>;
 
+enum Order {
+  Change {
+    answer: oneshot::Sender<Option<ChangeResult>>,
+    change: ChangeId,
+    instruction: Instruction,
+    may_ask: MayAsk,
+  },
+  Fate {
+    answer: oneshot::Sender<Fate>,
+    change: ChangeId,
+  },
+  Hosts(Vec<Item<WatchedHost>>),
+  /// Somebody new wants to hear how the watcher does.
+  Report,
+  Stop,
+  Test {
+    answer: oneshot::Sender<Option<TestAnswer>>,
+    destination: ItemId,
+    may_ask: MayAsk,
+  },
+}
+
 /// A watcher that runs until `stop`, or until this and each handle are gone.
 pub struct Running {
   /// It ends when the thread does.
@@ -165,44 +203,6 @@ impl Running {
     let _ = self.handle.orders.send(Order::Stop);
     let _ = self.ended.await;
   }
-}
-
-#[derive(Clone, Copy)]
-struct Clock(Instant);
-
-impl Clock {
-  fn new() -> Self {
-    Self(Instant::now())
-  }
-
-  fn now(self) -> Now {
-    Now {
-      steady: self.0.elapsed(),
-      wall: mako_model::now(),
-    }
-  }
-}
-
-enum Order {
-  Change {
-    answer: oneshot::Sender<Option<ChangeResult>>,
-    change: ChangeId,
-    instruction: Instruction,
-    may_ask: MayAsk,
-  },
-  Fate {
-    answer: oneshot::Sender<Fate>,
-    change: ChangeId,
-  },
-  Hosts(Vec<Item<WatchedHost>>),
-  /// Somebody new wants to hear how the watcher does.
-  Report,
-  Stop,
-  Test {
-    answer: oneshot::Sender<Option<TestAnswer>>,
-    destination: ItemId,
-    may_ask: MayAsk,
-  },
 }
 
 /// Whether two reports say the same, apart from when they say it. The next one has the time of the last one while this
@@ -650,17 +650,17 @@ mod tests {
         Rule::new("Down", condition, RuleHosts::Every, destinations, None)
       }
 
+      /// Waits for so many requests, while the other tasks go on.
+      async fn wait_for(site: &Arc<Site>, count: usize) -> Vec<Received> {
+        let site = site.clone();
+        tokio::task::spawn_blocking(move || site.wait_for(count)).await.unwrap()
+      }
+
       fn webhook(site: &Site) -> Service {
         Service::Webhook {
           address: Some(Secret::new(site.url())),
           header: None,
         }
-      }
-
-      /// Waits for so many requests, while the other tasks go on.
-      async fn wait_for(site: &Arc<Site>, count: usize) -> Vec<Received> {
-        let site = site.clone();
-        tokio::task::spawn_blocking(move || site.wait_for(count)).await.unwrap()
       }
 
       #[tokio::test]
