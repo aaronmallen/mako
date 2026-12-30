@@ -164,6 +164,75 @@ fn it_asks_about_unsaved_words_before_leaving_a_host() {
 }
 
 #[test]
+fn it_deletes_and_restores_the_right_entry_after_the_filter_changes() {
+  let mut lab = three(560.0);
+  let root = lab.docs.path();
+  let before = fs::read_to_string(root.join("lab-log.md")).unwrap();
+  fs::write(root.join("box/log.md"), &before).unwrap();
+  let stage = &mut lab.stage;
+  stage.resize(560.0, 2200.0);
+  for (source, file, name, other) in [
+    ("host \"box\"", "box/log.md", "box", "lab-log.md"),
+    ("lab", "lab-log.md", "the whole lab", "box/log.md"),
+  ] {
+    let delete = format!("log delete {source} you-000001");
+    stage.wait("the entry", |stage| stage.find(delete.clone()).is_some());
+    stage.click(SharedString::from(delete));
+    stage.wait("undo", |stage| stage.shows("log-undo"));
+    assert_eq!(
+      stage.label("log-deleted").unwrap(),
+      format!("Your entry for {name} was deleted.")
+    );
+    assert!(!fs::read_to_string(root.join(file)).unwrap().contains("New switch."));
+    assert_eq!(fs::read_to_string(root.join(other)).unwrap(), before);
+    stage.click("changes-host");
+    stage.click("changes-choice-3");
+    stage.save(&format!("changes-undo-{}", if name == "box" { "box" } else { "lab" }));
+    stage.click("log-undo");
+    stage.wait("restored", |stage| !stage.shows("log-undo"));
+    assert_eq!(fs::read_to_string(root.join(file)).unwrap(), before);
+    stage.click("changes-reset");
+    stage.turn_theme(Mode::Dark);
+  }
+  stage.click("log delete lab you-000001");
+  stage.wait("another undo", |stage| stage.shows("log-undo"));
+  stage.press(&["s", "t"]);
+  assert!(!stage.shows("log-undo"));
+}
+
+#[test]
+fn it_does_not_delete_or_restore_over_outside_changes() {
+  let mut lab = three(900.0);
+  let path = lab.docs.path().join("lab-log.md");
+  let before = fs::read_to_string(&path).unwrap();
+  let other = before.replace("New switch.", "Old switch.");
+  let stage = &mut lab.stage;
+  fs::write(&path, &other).unwrap();
+  stage.click("log delete lab you-000001");
+  stage.wait("theirs", |stage| {
+    stage
+      .label("log-said")
+      .is_some_and(|text| text.starts_with("Your entry for the whole lab changed outside"))
+  });
+  assert_eq!(fs::read_to_string(&path).unwrap(), other);
+  stage.wait("read the outside change", |stage| {
+    stage
+      .label("log lab you-000001")
+      .is_some_and(|line| line.ends_with("Old switch."))
+  });
+  stage.click("log delete lab you-000001");
+  stage.wait("delete", |stage| stage.shows("log-undo"));
+  fs::write(&path, &before).unwrap();
+  stage.click("log-undo");
+  stage.wait("somebody wrote", |stage| {
+    stage
+      .label("log-said")
+      .is_some_and(|text| text.starts_with("Somebody wrote another entry for the whole lab"))
+  });
+  assert_eq!(fs::read_to_string(path).unwrap(), before);
+}
+
+#[test]
 fn it_edits_and_moves_a_lab_entry_and_keeps_both_versions_on_conflict() {
   let mut lab = three(900.0);
   let path = lab.docs.path().join("lab-log.md");
@@ -654,6 +723,43 @@ fn it_reads_the_folder_again_when_it_returns() {
   lab.stage.wait("folder back", |stage| {
     !stage.shows("changes-warning") && stage.shows("log lab you-000001")
   });
+}
+
+#[test]
+fn it_reports_failed_deletes_and_undos_for_the_lab_and_a_host() {
+  for (file, delete, name) in [
+    ("lab-log.md", "log delete lab you-000001", "the whole lab"),
+    ("box/log.md", "log delete host \"box\" you-000001", "box"),
+  ] {
+    let mut lab = three(900.0);
+    let path = lab.docs.path().join(file);
+    let original = fs::read(lab.docs.path().join("lab-log.md")).unwrap();
+    fs::write(&path, &original).unwrap();
+    let stage = &mut lab.stage;
+    stage.resize(900.0, 2400.0);
+    stage.wait("entry", |stage| stage.shows(delete));
+    fs::write(&path, [0xff]).unwrap();
+    stage.click(delete);
+    stage.wait("failed deletion", |stage| {
+      stage
+        .label("log-said")
+        .is_some_and(|line| line.starts_with(&format!("Your entry for {name} was not deleted:")))
+    });
+    assert_eq!(fs::read(&path).unwrap(), [0xff]);
+    stage.wait("unreadable", |stage| !stage.shows(delete));
+    fs::write(&path, &original).unwrap();
+    stage.wait("repaired", |stage| stage.shows(delete));
+    stage.click(delete);
+    stage.wait("deleted", |stage| stage.shows("log-undo"));
+    fs::write(&path, [0xff]).unwrap();
+    stage.click("log-undo");
+    stage.wait("failed undo", |stage| {
+      stage
+        .label("log-said")
+        .is_some_and(|line| line.starts_with(&format!("Your entry for {name} did not come back:")))
+    });
+    assert_eq!(fs::read(&path).unwrap(), [0xff]);
+  }
 }
 
 #[test]

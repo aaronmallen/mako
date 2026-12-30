@@ -203,19 +203,17 @@ impl Mako {
             .test_support()
             .a11y_disabled(!can_write),
         )
-        .when(at == LogPlace::Host, |row| {
-          row.child(
-            quiet(format!("log delete {id}"), delete)
-              .on_click(cx.listener(move |this, _, window, cx| {
-                if can_write {
-                  this.delete_words((at, log.clone()), place.clone(), text.clone(), noun, window, cx);
-                }
-              }))
-              .child("Delete")
-              .test_support()
-              .a11y_disabled(!can_write),
-          )
-        }),
+        .child(
+          quiet(format!("log delete {id}"), delete)
+            .on_click(cx.listener(move |this, _, window, cx| {
+              if can_write {
+                this.delete_words((at, log.clone()), place.clone(), text.clone(), noun, window, cx);
+              }
+            }))
+            .child("Delete")
+            .test_support()
+            .a11y_disabled(!can_write),
+        ),
     )
   }
 
@@ -375,6 +373,7 @@ impl Mako {
       .as_ref()
       .is_some_and(|writing| writing.target == Target::New || (at == LogPlace::Changes && !log.has_form_row()));
     let line = match (&log.said, can_write) {
+      (Some(said), false) if at == LogPlace::Changes => said.clone(),
       (_, false) if at == LogPlace::Changes && self.settings.docs().is_none() => {
         "Pick a docs folder to add an entry.".into()
       }
@@ -601,6 +600,11 @@ impl Mako {
     window: &mut Window,
     cx: &mut Context<Self>,
   ) {
+    let noun = match (at, noun) {
+      (LogPlace::Host, _) => noun.to_owned(),
+      (_, "comment") => format!("comment on {}", subject(&of)),
+      _ => format!("entry for {}", subject(&of)),
+    };
     let change = Change {
       before: Some(text.clone()),
       place: place.clone(),
@@ -617,9 +621,10 @@ impl Mako {
         let is_shown = this.shows_log(at);
         let log = this.docs.log_on_mut(at);
         // The log of another host is open now, and this is no news of it.
-        if !log.has(&of) {
+        if !log.has(&of) || (at == LogPlace::Changes && !is_shown) {
           return;
         }
+        log.hidden = None;
         log.said = None;
         match noted {
           Ok(Noted::Done(_)) => {
@@ -912,7 +917,7 @@ impl Mako {
     let Some(undo) = &self.docs.log_on(at).undo else {
       return;
     };
-    let (change, of, noun) = (undo.change.clone(), undo.log.clone(), undo.noun);
+    let (change, of, noun) = (undo.change.clone(), undo.log.clone(), undo.noun.clone());
     let monitor = self.monitor.clone();
     let writing = cx.background_executor().spawn(async move {
       let noted = monitor.note(&of, &change);
@@ -923,13 +928,14 @@ impl Mako {
       let _ = this.update_in(cx, |this, window, cx| {
         let is_shown = this.shows_log(at);
         let log = this.docs.log_on_mut(at);
-        if !log.has(&of) {
+        if !log.has(&of) || (at == LogPlace::Changes && !is_shown) {
           return;
         }
         let mut key = None;
         match noted {
           Ok(Noted::Done(id)) => {
             log.undo = None;
+            log.said = None;
             if is_shown {
               log.take_focus(window, cx);
             }
@@ -1066,7 +1072,7 @@ pub(super) struct Undo {
   focus: FocusHandle,
   /// The log that they were in.
   log: Arc<LogOf>,
-  noun: &'static str,
+  noun: String,
 }
 
 /// The form that is open.
