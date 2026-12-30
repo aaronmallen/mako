@@ -52,16 +52,13 @@ all() {
 
 # Marks each line of its input as text of the reading that the first argument names. A write of up to 512 bytes, or 4096
 # on Linux, stays in one piece between the writes of others. So it sends as many whole lines at once as fit, and cuts a
-# line that is longer: the next piece starts with a "+". It holds nothing back once a new section starts.
+# line that is longer: the next piece starts with a "+". It sends all it holds once its input ends, so an answer waits for
+# no other. mawk reads little before that, but its "-W interactive" is no way out: version 1.3.4-20240123, the one of
+# Ubuntu 24.04, then loses what follows the first 4096 characters of a line.
 if command -v awk >/dev/null 2>&1; then
-  case "$(awk -W version 2>&1 </dev/null)" in
-  # Else it reads all of its input before it goes on.
-  mawk*) interactive=yes ;;
-  *) interactive= ;;
-  esac
   label() {
     # shellcheck disable=SC2016
-    awk ${interactive:+-W interactive} -v "word=$1" -v "limit=$limit" '
+    awk -v "word=$1" -v "limit=$limit" '
       function send() { if (held != "") { printf "%s", held; fflush() } held = "" }
       function add(mark, text) {
         text = word " " mark text "\n"

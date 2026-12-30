@@ -527,6 +527,17 @@ mod tests {
       changed
     }
 
+    /// All programs of this computer, once with each `awk` that it has.
+    fn with_each_awk() -> Vec<tempfile::TempDir> {
+      let awks = ["awk", "gawk", "mawk", "original-awk", "busybox"].map(find);
+      let folders = awks.iter().filter(|awk| awk.exists()).map(|awk| {
+        let folder = without_awk();
+        std::os::unix::fs::symlink(awk, folder.path().join("awk")).unwrap();
+        folder
+      });
+      folders.collect()
+    }
+
     /// All programs of this computer but `awk`.
     fn without_awk() -> tempfile::TempDir {
       let folder = tempfile::tempdir().unwrap();
@@ -555,21 +566,35 @@ mod tests {
     #[test]
     fn it_cuts_a_long_line_and_loses_nothing() {
       let text = "0123456789".repeat(1000);
-      let mut host = Host::start(&["sh"], &with_reading(&format!("echo {text}; echo; echo short")), None);
-      host.send(READ_ALL);
-      let mut parser = Parser {
-        is_ready: true,
-        ..Parser::default()
-      };
-      loop {
-        let line = host.line();
-        assert!(line.len() < 4096);
-        if line == "all >" {
-          break;
+      let script = with_reading(&format!("echo {text}; echo; echo short"));
+      let folders = with_each_awk();
+      let check = |shell: &[&str], path: &Path| {
+        let mut host = Host::start(shell, &script, Some(path));
+        // The input stays open and no other request follows, so a part that waits for one would never come.
+        host.send(READ_ALL);
+        let mut parser = Parser {
+          is_ready: true,
+          ..Parser::default()
+        };
+        loop {
+          let line = host.line();
+          assert!(line.len() < 4096);
+          if line == "all >" {
+            break;
+          }
+          parser.push(&line).unwrap();
         }
-        parser.push(&line).unwrap();
-      }
-      assert_eq!(parser.text, format!("{text}\n\nshort\n"));
+        let awk = std::fs::read_link(path.join("awk"));
+        assert!(parser.text == format!("{text}\n\nshort\n"), "{shell:?} {awk:?}");
+      };
+      std::thread::scope(|scope| {
+        for shell in shells() {
+          for folder in &folders {
+            let (shell, check) = (shell.clone(), &check);
+            scope.spawn(move || check(&shell, folder.path()));
+          }
+        }
+      });
     }
 
     #[test]
