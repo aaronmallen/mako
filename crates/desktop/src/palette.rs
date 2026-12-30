@@ -1,5 +1,35 @@
 use gpui_kit::Rgba;
-use mako_config::{Gem, SourceType};
+use mako_config::{Gem, SourceType, Theme};
+
+const BLACK: Rgba = Rgba {
+  a: 1.0,
+  b: 0.0,
+  g: 0.0,
+  r: 0.0,
+};
+/// The names of the host colors in a theme file, in the order of `Gem::ALL`.
+const GEM_NAMES: [&str; 8] = [
+  "mako_gem_blue",
+  "mako_gem_gold",
+  "mako_gem_green",
+  "mako_gem_pink",
+  "mako_gem_coral",
+  "mako_gem_lime",
+  "mako_gem_teal",
+  "mako_gem_bone",
+];
+/// The contrast that an edge, a line or a mark needs.
+const MARK_CONTRAST: f32 = 3.0;
+/// The contrast that text needs against what is behind it, by WCAG 2.2.
+const TEXT_CONTRAST: f32 = 4.5;
+/// The least and the most contrast of a marked row to its panel.
+const WASH_CONTRAST: (f32, f32) = (1.15, 1.4);
+const WHITE: Rgba = Rgba {
+  a: 1.0,
+  b: 1.0,
+  g: 1.0,
+  r: 1.0,
+};
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -44,6 +74,112 @@ impl Palette {
       text: color(0xf0ead6),
       warn: color(0xff9e64),
       wash: color(0x1f3d3c),
+    }
+  }
+
+  /// The colors of a theme file. What the file leaves out follows from the rest. In a file with no color that only Mako
+  /// knows, each color also moves until it can be read, since btop puts them on other backgrounds. The mode counts only
+  /// for a file without a background.
+  #[cfg_attr(not(test), expect(dead_code, reason = "the settings name no theme yet"))]
+  pub fn from_theme(theme: &Theme, is_dark_mode: bool) -> Self {
+    let own = |is_dark| if is_dark { Self::dark() } else { Self::light() };
+    let written = |name: &str| theme.color(name).map(color);
+    let (panel, ground) = match written("main_bg") {
+      Some(panel) => (panel, ground_of(panel)),
+      None => (own(is_dark_mode).panel, own(is_dark_mode).ground),
+    };
+    let ground = written("mako_ground").unwrap_or(ground);
+    let is_dark_panel = is_dark(panel);
+    let own = own(is_dark_panel);
+    // What a color moves toward until it can be read, and the other end.
+    let (target, other_end) = if is_dark_panel { (WHITE, BLACK) } else { (BLACK, WHITE) };
+    let is_for_mako = theme.is_for_mako();
+    let pick = |name, missing, need, behind: &[Rgba]| match written(name) {
+      Some(written) if is_for_mako => written,
+      written => toward(written.unwrap_or(missing), target, need, behind),
+    };
+    let wash = match written("selected_bg") {
+      Some(wash) if is_for_mako => wash,
+      wash => {
+        let wash = wash.unwrap_or_else(|| mix(panel, written("hi_fg").unwrap_or(own.accent), 0.2));
+        readable_wash(wash, panel, target, other_end)
+      }
+    };
+    let everywhere = [panel, ground, wash];
+    let text = pick("main_fg", own.text, TEXT_CONTRAST, &everywhere);
+    let muted = pick("inactive_fg", own.muted, TEXT_CONTRAST, &everywhere);
+    let accent = pick("hi_fg", own.accent, MARK_CONTRAST, &everywhere);
+    // A state takes a color of the graphs only when its hue says the same, or red could mean "good".
+    let state = |name, missing, (from, to): (f32, f32), graphs: &[&str]| {
+      let fits = |color: &Rgba| {
+        let (hue, saturation, _) = hsl(*color);
+        let is_between = if from <= to {
+          (from..=to).contains(&hue)
+        } else {
+          hue >= from || hue <= to
+        };
+        is_between && saturation >= 0.25
+      };
+      let found = graphs.iter().filter_map(|graph| written(graph)).find(fits);
+      pick(name, found.unwrap_or(missing), TEXT_CONTRAST, &everywhere)
+    };
+    let saturation = median(
+      theme
+        .gradients()
+        .map(color)
+        .map(hsl)
+        .filter_map(|(_, saturation, lightness)| (0.1..=0.95).contains(&lightness).then_some(saturation)),
+    );
+    let gems = std::array::from_fn(|place| {
+      let gem = own.gems[place];
+      let missing = match saturation {
+        Some(saturation) if Gem::ALL[place] != Gem::Bone => {
+          let (hue, _, lightness) = hsl(gem);
+          from_hsl(hue, saturation.clamp(0.4, 0.9), lightness)
+        }
+        _ => gem,
+      };
+      pick(GEM_NAMES[place], missing, MARK_CONTRAST, &[panel, ground])
+    });
+    Self {
+      accent,
+      accent_ink: pick("mako_accent_ink", accent, TEXT_CONTRAST, &everywhere),
+      bad: state(
+        "mako_bad",
+        own.bad,
+        (340.0, 18.0),
+        &["cpu_end", "temp_end", "used_end", "used_mid", "process_end", "hi_fg"],
+      ),
+      gems,
+      good: state(
+        "mako_good",
+        own.good,
+        (75.0, 170.0),
+        &[
+          "cpu_start",
+          "free_end",
+          "proc_misc",
+          "process_start",
+          "free_mid",
+          "temp_start",
+        ],
+      ),
+      grid: written("div_line").unwrap_or_else(|| mix(panel, text, 0.15)),
+      ground,
+      line: pick("cpu_box", muted, MARK_CONTRAST, &[panel, ground]),
+      muted,
+      on_accent: written("mako_on_accent").unwrap_or(if is_dark(accent) { WHITE } else { BLACK }),
+      panel,
+      shadow: written("mako_shadow").unwrap_or_else(|| mix(ground, BLACK, if is_dark_panel { 0.5 } else { 0.18 })),
+      strong: pick("title", text, TEXT_CONTRAST, &everywhere),
+      text,
+      warn: state(
+        "mako_warn",
+        own.warn,
+        (18.0, 65.0),
+        &["cpu_mid", "available_end", "available_mid", "temp_mid", "process_mid"],
+      ),
+      wash,
     }
   }
 
@@ -93,19 +229,8 @@ impl Palette {
 
   /// Moves a color toward white or black until it stands out from a panel. It keeps its hue.
   fn readable(&self, color: Rgba) -> Rgba {
-    let target = if brightness(self.panel) < 0.5 { 1.0 } else { 0.0 };
-    (0..=20)
-      .map(|step| {
-        let mix = |part: f32| part + (target - part) * step as f32 / 20.0;
-        Rgba {
-          a: color.a,
-          b: mix(color.b),
-          g: mix(color.g),
-          r: mix(color.r),
-        }
-      })
-      .find(|mixed| contrast(*mixed, self.panel) >= 3.0)
-      .unwrap_or(color)
+    let target = if is_dark(self.panel) { WHITE } else { BLACK };
+    toward(color, target, MARK_CONTRAST, &[self.panel])
   }
 }
 
@@ -137,12 +262,435 @@ fn contrast(one: Rgba, other: Rgba) -> f32 {
   one.max(other) / one.min(other)
 }
 
+fn from_hsl(hue: f32, saturation: f32, lightness: f32) -> Rgba {
+  let reach = saturation * lightness.min(1.0 - lightness);
+  let part = |offset: f32| {
+    let place = (offset + hue / 30.0) % 12.0;
+    let part = lightness - reach * (place - 3.0).min(9.0 - place).clamp(-1.0, 1.0);
+    (part * 255.0).round() / 255.0
+  };
+  Rgba {
+    a: 1.0,
+    b: part(4.0),
+    g: part(8.0),
+    r: part(0.0),
+  }
+}
+
+/// The page behind a panel of this color.
+fn ground_of(panel: Rgba) -> Rgba {
+  if is_dark(panel) {
+    return mix(panel, BLACK, 0.3);
+  }
+  let ground = mix(panel, BLACK, 0.07);
+  if contrast(BLACK, ground) < TEXT_CONTRAST {
+    mix(panel, WHITE, 0.07)
+  } else {
+    ground
+  }
+}
+
+/// The hue of a color in degrees, and its saturation and lightness from 0 to 1.
+fn hsl(color: Rgba) -> (f32, f32, f32) {
+  let Rgba {
+    b,
+    g,
+    r,
+    ..
+  } = color;
+  let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+  let (lightness, spread) = ((most + least) / 2.0, most - least);
+  if spread == 0.0 {
+    return (0.0, 0.0, lightness);
+  }
+  let hue = if most == r {
+    (g - b) / spread
+  } else if most == g {
+    (b - r) / spread + 2.0
+  } else {
+    (r - g) / spread + 4.0
+  };
+  let saturation = spread / (1.0 - (2.0 * lightness - 1.0).abs());
+  ((hue * 60.0).rem_euclid(360.0), saturation, lightness)
+}
+
+/// Whether white stands out from this color more than black does.
+fn is_dark(color: Rgba) -> bool {
+  contrast(WHITE, color) > contrast(BLACK, color)
+}
+
+fn median(values: impl Iterator<Item = f32>) -> Option<f32> {
+  let mut values: Vec<_> = values.collect();
+  values.sort_by(f32::total_cmp);
+  let middle = values.len() / 2;
+  let upper = *values.get(middle)?;
+  Some(if values.len() % 2 == 0 {
+    (values[middle - 1] + upper) / 2.0
+  } else {
+    upper
+  })
+}
+
+/// Moves a color toward another by a share, to a color that a file can hold.
+fn mix(from: Rgba, to: Rgba, share: f32) -> Rgba {
+  let part = |from: f32, to: f32| ((from + (to - from) * share) * 255.0).round() / 255.0;
+  Rgba {
+    a: from.a,
+    b: part(from.b, to.b),
+    g: part(from.g, to.g),
+    r: part(from.r, to.r),
+  }
+}
+
+/// Moves the color of a marked row until it can be told from its panel, and text can be read on both.
+fn readable_wash(wash: Rgba, panel: Rgba, target: Rgba, other_end: Rgba) -> Rgba {
+  let (least, most) = WASH_CONTRAST;
+  let steps = |from, to, count: u8| (0..=count).map(move |step| mix(from, to, f32::from(step) / f32::from(count)));
+  let wash = steps(wash, panel, 20)
+    .find(|wash| contrast(*wash, panel) <= most)
+    .unwrap_or(panel);
+  let wash = steps(wash, target, 20)
+    .find(|wash| contrast(*wash, panel) >= least)
+    .unwrap_or(wash);
+  if contrast(target, wash) >= TEXT_CONTRAST {
+    return wash;
+  }
+  // The panel is a middle gray, where a row nearer to the text would leave it no room.
+  steps(panel, other_end, 50)
+    .find(|wash| contrast(*wash, panel) >= least)
+    .unwrap_or(wash)
+}
+
+/// Moves a color toward white or black until it has the contrast that it needs to all of these. When it never has, the
+/// one that comes nearest counts.
+fn toward(color: Rgba, target: Rgba, need: f32, behind: &[Rgba]) -> Rgba {
+  let least = |color: Rgba| {
+    let contrasts = behind.iter().map(|behind| contrast(color, *behind));
+    contrasts.fold(f32::INFINITY, f32::min)
+  };
+  let steps = || (0..=20_u8).map(|step| mix(color, target, f32::from(step) / 20.0));
+  steps()
+    .find(|color| least(*color) >= need)
+    .or_else(|| steps().max_by(|one, other| least(*one).total_cmp(&least(*other))))
+    .unwrap_or(color)
+}
+
 #[cfg(test)]
 mod tests {
+  use std::path::Path;
+
   use super::*;
+
+  /// The colors of a palette by their names in a theme file.
+  fn colors(palette: &Palette) -> Vec<(&'static str, Rgba)> {
+    let named = [
+      ("main_bg", palette.panel),
+      ("mako_ground", palette.ground),
+      ("selected_bg", palette.wash),
+      ("cpu_box", palette.line),
+      ("div_line", palette.grid),
+      ("mako_shadow", palette.shadow),
+      ("main_fg", palette.text),
+      ("title", palette.strong),
+      ("inactive_fg", palette.muted),
+      ("mako_accent_ink", palette.accent_ink),
+      ("mako_on_accent", palette.on_accent),
+      ("hi_fg", palette.accent),
+      ("mako_good", palette.good),
+      ("mako_warn", palette.warn),
+      ("mako_bad", palette.bad),
+    ];
+    let gems = GEM_NAMES.into_iter().zip(palette.gems);
+    named.into_iter().chain(gems).collect()
+  }
+
+  fn numbers(palette: &Palette) -> Vec<u32> {
+    colors(palette).into_iter().map(|(_, color)| hex(color)).collect()
+  }
+
+  /// The palette of a theme with these lines, in the dark mode.
+  fn palette(lines: &[(&str, &str)]) -> Palette {
+    Palette::from_theme(&theme(lines), true)
+  }
+
+  fn theme(lines: &[(&str, &str)]) -> Theme {
+    let source: String = lines
+      .iter()
+      .map(|(name, value)| format!("theme[{name}]=\"{value}\"\n"))
+      .collect();
+    Theme::parse(source.as_bytes()).unwrap()
+  }
+
+  /// The pairs that nobody can read, each with its contrast.
+  fn unreadable(palette: &Palette) -> Vec<String> {
+    let behind = [
+      ("panel", palette.panel),
+      ("ground", palette.ground),
+      ("wash", palette.wash),
+    ];
+    let mut pairs = vec![("on accent", palette.on_accent, "accent", palette.accent, TEXT_CONTRAST)];
+    for (name, color, need, count) in [
+      ("text", palette.text, TEXT_CONTRAST, 3),
+      ("strong", palette.strong, TEXT_CONTRAST, 3),
+      ("muted", palette.muted, TEXT_CONTRAST, 3),
+      ("accent ink", palette.accent_ink, TEXT_CONTRAST, 3),
+      ("good", palette.good, TEXT_CONTRAST, 3),
+      ("warn", palette.warn, TEXT_CONTRAST, 3),
+      ("bad", palette.bad, TEXT_CONTRAST, 3),
+      ("accent", palette.accent, MARK_CONTRAST, 3),
+      ("line", palette.line, MARK_CONTRAST, 2),
+    ]
+    .into_iter()
+    .chain(palette.gems.map(|gem| ("gem", gem, MARK_CONTRAST, 2)))
+    {
+      pairs.extend(
+        behind[..count]
+          .iter()
+          .map(|(other, back)| (name, color, *other, *back, need)),
+      );
+    }
+    let mut unreadable: Vec<_> = pairs
+      .into_iter()
+      .filter(|(_, color, _, back, need)| contrast(*color, *back) < *need)
+      .map(|(name, color, other, back, _)| format!("{name} on {other}: {}", contrast(color, back)))
+      .collect();
+    let wash = contrast(palette.wash, palette.panel);
+    if wash < WASH_CONTRAST.0 {
+      unreadable.push(format!("wash on panel: {wash}"));
+    }
+    unreadable
+  }
+
+  mod from_theme {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    const DARK: (&str, &str) = ("main_bg", "#101820");
+    const LIGHT: (&str, &str) = ("main_bg", "#f0f4f8");
+
+    /// The themes of btop, by their names.
+    fn btop() -> Vec<(String, Theme)> {
+      let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/tests-data/btop");
+      let paths = folder.read_dir().unwrap().map(|entry| entry.unwrap().path());
+      let themes: Vec<_> = paths
+        .filter(|path| path.extension().is_some_and(|extension| extension == "theme"))
+        .map(|path| {
+          let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
+          (name, Theme::read(&path).unwrap())
+        })
+        .collect();
+      assert_eq!(themes.len(), 49);
+      themes
+    }
+
+    #[test]
+    fn it_gives_a_state_only_a_color_whose_hue_says_the_same() {
+      // A color to try, and whether it says good, warning and bad.
+      for (value, fits) in [
+        ("#40e060", [true, false, false]),
+        ("#e0a040", [false, true, false]),
+        ("#ff8090", [false, false, true]),
+        ("#60a0ff", [false; 3]),
+        // Too gray to say a thing.
+        ("#a0b0a4", [false; 3]),
+      ] {
+        for (graph, place) in [
+          ("cpu_start", 0),
+          ("free_end", 0),
+          ("proc_misc", 0),
+          ("process_start", 0),
+          ("free_mid", 0),
+          ("temp_start", 0),
+          ("cpu_mid", 1),
+          ("available_end", 1),
+          ("available_mid", 1),
+          ("temp_mid", 1),
+          ("process_mid", 1),
+          ("cpu_end", 2),
+          ("temp_end", 2),
+          ("used_end", 2),
+          ("used_mid", 2),
+          ("process_end", 2),
+          ("hi_fg", 2),
+        ] {
+          let palette = palette(&[DARK, (graph, value)]);
+          let own = Palette::dark();
+          let expected = if fits[place] {
+            u32::from_str_radix(&value[1..], 16).unwrap()
+          } else {
+            hex([own.good, own.warn, own.bad][place])
+          };
+          let state = [palette.good, palette.warn, palette.bad][place];
+          assert_eq!(hex(state), expected, "{graph} {value}");
+        }
+      }
+    }
+
+    #[test]
+    fn it_gives_the_host_colors_the_saturation_of_the_graphs() {
+      let saturation = |color: Rgba| (hsl(color).1 * 10.0).round() / 10.0;
+      // The black and the white tell nothing.
+      let graphs = [("cpu_start", "#408080"), ("cpu_mid", "#000000"), ("cpu_end", "#ffffff")];
+      for (graph, expected) in [("#408080", 0.4), ("#339999", 0.5), ("#00ffff", 0.9)] {
+        let graphs = [("temp_start", graph), ("temp_end", graph)];
+        let palette = palette(&[&[DARK], &graphs[..]].concat());
+        for (gem, own) in palette.gems.into_iter().zip(Palette::dark().gems).take(7) {
+          let (gem, own) = (hsl(gem), hsl(own));
+          assert!(
+            (gem.0 - own.0).abs() < 3.0 && (gem.2 - own.2).abs() < 0.01,
+            "{gem:?} {own:?}"
+          );
+          assert!((gem.1 - expected).abs() < 0.03, "{gem:?} {expected}");
+        }
+        assert_eq!(hex(palette.gems[7]), hex(Palette::dark().gems[7]));
+      }
+      assert_eq!(saturation(palette(&[&[DARK], &graphs[..]].concat()).gems[0]), 0.4);
+      let none = palette(&[DARK]).gems.map(hex);
+      assert_eq!(none, Palette::dark().gems.map(hex));
+    }
+
+    #[test]
+    fn it_keeps_the_written_colors_of_a_file_for_mako() {
+      let names: Vec<_> = colors(&Palette::dark()).into_iter().map(|(name, _)| name).collect();
+      // All are nearly the same, so nobody can read a thing.
+      let values: Vec<_> = (0..names.len())
+        .map(|place| format!("#1010{:02x}", place + 16))
+        .collect();
+      let lines: Vec<_> = names.iter().copied().zip(values.iter().map(String::as_str)).collect();
+      let expected: Vec<_> = (0..names.len() as u32).map(|place| 0x10_10_10 + place).collect();
+      assert_eq!(numbers(&palette(&lines)), expected);
+      // One name of Mako is enough, and what is missing can be read all the same.
+      let palette = palette(&[DARK, ("main_fg", "#111921"), ("mako_shadow", "#ff0000")]);
+      assert_eq!((hex(palette.text), hex(palette.shadow)), (0x11_19_21, 0xff_00_00));
+      assert!(contrast(palette.muted, palette.panel) >= TEXT_CONTRAST);
+      assert!(contrast(palette.strong, palette.panel) >= TEXT_CONTRAST);
+    }
+
+    #[test]
+    fn it_makes_each_theme_of_btop_readable() {
+      for (name, theme) in btop() {
+        for is_dark_mode in [true, false] {
+          let palette = Palette::from_theme(&theme, is_dark_mode);
+          assert_eq!(unreadable(&palette), [""; 0], "{name}");
+          let mut gems = palette.gems.map(hex);
+          gems.sort_unstable();
+          assert!(gems.windows(2).all(|pair| pair[0] != pair[1]), "{name}: {gems:x?}");
+          let [good, warn, bad] = [palette.good, palette.warn, palette.bad].map(hex);
+          assert!(good != warn && warn != bad && bad != good, "{name}");
+        }
+      }
+    }
+
+    #[test]
+    fn it_makes_text_readable_on_every_gray() {
+      for gray in 0..=255 {
+        let panel = format!("#{gray:02x}");
+        for wash in ["", "#000000", "#ffffff", "#808080", "#bb0040", "#ffe000"] {
+          let palette = palette(&[("main_bg", &panel), ("selected_bg", wash), ("main_fg", "#80")]);
+          assert_eq!(unreadable(&palette), [""; 0], "{panel} {wash}");
+          assert_eq!(hex(palette.panel), gray * 0x01_01_01);
+        }
+      }
+    }
+
+    #[test]
+    fn it_takes_the_colors_that_btop_shares() {
+      let palette = palette(&[
+        DARK,
+        ("main_fg", "#f0f0f0"),
+        ("title", "#fafafa"),
+        ("inactive_fg", "#c0c0c0"),
+        ("hi_fg", "#ffd000"),
+        ("selected_bg", "#203040"),
+        ("cpu_box", "#a0a0b0"),
+        ("div_line", "#1a2430"),
+      ]);
+      let shown = [
+        palette.panel,
+        palette.text,
+        palette.strong,
+        palette.muted,
+        palette.accent,
+        palette.wash,
+        palette.line,
+        palette.grid,
+      ];
+      assert_eq!(
+        shown.map(hex),
+        [
+          0x10_18_20, 0xf0_f0_f0, 0xfa_fa_fa, 0xc0_c0_c0, 0xff_d0_00, 0x20_30_40, 0xa0_a0_b0, 0x1a_24_30
+        ]
+      );
+    }
+
+    #[test]
+    fn it_works_out_what_is_missing() {
+      let bare = |lines: &[(&str, &str)], is_dark_mode| Palette::from_theme(&theme(lines), is_dark_mode);
+      // Without a background the mode decides.
+      for (is_dark_mode, own) in [(true, Palette::dark()), (false, Palette::light())] {
+        let palette = bare(&[("cpu_start", "#80")], is_dark_mode);
+        assert_eq!(
+          [palette.panel, palette.ground].map(hex),
+          [own.panel, own.ground].map(hex)
+        );
+      }
+      // With one, the background does.
+      for (panel, own, ground, shadow) in [
+        (DARK, Palette::dark(), 0x0b1116, 0x06090b),
+        (LIGHT, Palette::light(), 0xdfe3e7, 0xb7babd),
+      ] {
+        for is_dark_mode in [true, false] {
+          let palette = bare(&[panel], is_dark_mode);
+          assert_eq!([palette.ground, palette.shadow].map(hex), [ground, shadow]);
+          // Each of these also moves until it can be read.
+          let (target, other_end) = if is_dark(palette.panel) {
+            (WHITE, BLACK)
+          } else {
+            (BLACK, WHITE)
+          };
+          let wash = readable_wash(mix(palette.panel, own.accent, 0.2), palette.panel, target, other_end);
+          let behind = [palette.panel, palette.ground, wash];
+          let moved = |color, need| hex(toward(color, target, need, &behind));
+          assert_eq!(hex(palette.wash), hex(wash));
+          assert_eq!(hex(palette.text), moved(own.text, TEXT_CONTRAST));
+          assert_eq!(hex(palette.muted), moved(own.muted, TEXT_CONTRAST));
+          assert_eq!(hex(palette.accent), moved(own.accent, MARK_CONTRAST));
+          assert_eq!(hex(palette.strong), hex(palette.text));
+          assert_eq!(hex(palette.accent_ink), moved(palette.accent, TEXT_CONTRAST));
+          assert_eq!(hex(palette.line), hex(palette.muted));
+          assert_eq!(hex(palette.grid), hex(mix(palette.panel, palette.text, 0.15)));
+        }
+      }
+      // Black has no room on a page that is darker than this one.
+      assert_eq!(hex(palette(&[("main_bg", "#7a")]).ground), 0x83_83_83);
+      for (accent, ink) in [("#ffd000", 0x00_00_00), ("#8a5a80", 0xff_ff_ff)] {
+        let palette = palette(&[DARK, ("hi_fg", accent)]);
+        assert_eq!(hex(palette.on_accent), ink);
+      }
+    }
+  }
 
   mod palette {
     use super::*;
+
+    mod dark {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_keeps_its_colors() {
+        assert_eq!(
+          numbers(&Palette::dark()),
+          [
+            0x162628, 0x0f1a1c, 0x1f3d3c, 0x4f7a78, 0x23393b, 0x060d0e, 0xf0ead6, 0xffffff, 0xa9bdb9, 0xffd970,
+            0x0f1a1c, 0xffc83d, 0x6ee7a8, 0xff9e64, 0xff6b6b, 0x6cc6ff, 0xffc83d, 0x6ee7a8, 0xff8fb3, 0xff7f50,
+            0xb8e04a, 0x35d0c5, 0xe8dcc0,
+          ]
+        );
+      }
+    }
 
     mod gem {
       use pretty_assertions::assert_eq;
@@ -157,6 +705,39 @@ mod tests {
         for (palette, color) in [(Palette::dark(), 0x00_00_40), (Palette::light(), 0xc0_ff_ee)] {
           assert!(contrast(palette.gem(Gem::Custom(color)), palette.panel) >= 3.0);
         }
+      }
+
+      #[test]
+      fn it_shows_a_custom_color_on_every_gray() {
+        for gray in 0..=255 {
+          let panel = color(gray * 0x01_01_01);
+          let palette = Palette {
+            panel,
+            ..Palette::dark()
+          };
+          for custom in [0x00_00_00, 0x80_80_80, 0xa0_a0_a0, 0xff_ff_ff, 0x00_00_ff, 0xff_e0_00] {
+            let shown = contrast(palette.gem(Gem::Custom(custom)), panel);
+            assert!(shown >= MARK_CONTRAST, "{custom:x} on {gray:x}: {shown}");
+          }
+        }
+      }
+    }
+
+    mod light {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_keeps_its_colors() {
+        assert_eq!(
+          numbers(&Palette::light()),
+          [
+            0xfffaf0, 0xefe6d0, 0xf6dcc6, 0x25393a, 0xd9cfb8, 0xc4b898, 0x1f2b2c, 0x0f1a1c, 0x4f6160, 0x9a3412,
+            0xffffff, 0xb4420c, 0x1f7a4d, 0xa14a00, 0xc92a2a, 0x1d5fb8, 0xa36a00, 0x1f7a4d, 0xc02667, 0xd9480f,
+            0x5b7a00, 0x007a85, 0x6b6259,
+          ]
+        );
       }
     }
   }

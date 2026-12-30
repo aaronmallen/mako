@@ -126,6 +126,16 @@ impl Theme {
     self.colors.get(name).copied()
   }
 
+  /// The colors of the graphs and meters of btop.
+  pub fn gradients(&self) -> impl Iterator<Item = u32> + '_ {
+    let ends = ["_end", "_mid", "_start"];
+    self
+      .colors
+      .iter()
+      .filter(move |(name, _)| ends.iter().any(|end| name.ends_with(end)))
+      .map(|(_, color)| *color)
+  }
+
   /// Whether the file gives a color that only Mako knows.
   pub fn is_for_mako(&self) -> bool {
     self.colors.keys().any(|name| OWN_NAMES.contains(name))
@@ -286,6 +296,19 @@ mod tests {
 
     fn color(source: &str, name: &str) -> Option<u32> {
       Theme::parse(source.as_bytes()).unwrap().color(name)
+    }
+
+    mod gradients {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_gives_the_colors_of_the_graphs_alone() {
+        let source = "theme[title]=\"#11\"\ntheme[cpu_start]=\"#22\"\ntheme[cpu_mid]=\"\"\ntheme[temp_end]=\"#33\"";
+        let theme = Theme::parse(source.as_bytes()).unwrap();
+        assert_eq!(theme.gradients().collect::<Vec<_>>(), [0x22_22_22, 0x33_33_33]);
+      }
     }
 
     mod is_for_mako {
