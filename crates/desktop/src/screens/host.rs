@@ -2012,7 +2012,7 @@ impl Series {
     Some(Mark {
       color: self.color,
       name: self.name.into(),
-      spot: (x.clamp(0.0, 1.0), y),
+      spot: Some((x.clamp(0.0, 1.0), y)),
       text: (self.text)(value),
       value,
     })
@@ -2122,7 +2122,10 @@ mod tests {
         let down = series(100e6, vec![(50, Some(20e6))]);
         let up = series(1e6, vec![(50, Some(5e5))]);
         let marks = [down, up].map(|line| line.mark(50, (0, 100)).unwrap());
-        assert_eq!(marks.each_ref().map(|mark| mark.spot), [(0.5, 0.2), (0.5, 0.5)]);
+        assert_eq!(
+          marks.each_ref().map(|mark| mark.spot),
+          [Some((0.5, 0.2)), Some((0.5, 0.5))]
+        );
         assert_eq!(
           marks.each_ref().map(|mark| mark.text.as_str()),
           ["20.0 MB/s", "500 KB/s"]

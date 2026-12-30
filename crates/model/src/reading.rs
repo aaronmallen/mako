@@ -91,6 +91,7 @@ impl Reading {
       Metric::Cpu => self.cpu,
       Metric::Disk => self.disk,
       Metric::Gpu => self.gpu,
+      Metric::Latency => self.latency,
       Metric::Load => self.load,
       Metric::Memory => self.memory,
       Metric::Network => self.download,

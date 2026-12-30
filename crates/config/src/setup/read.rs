@@ -1,6 +1,6 @@
 use std::{io::Read, path::Path};
 
-use mako_model::{Header, Item, ListKind, check_name, clean};
+use mako_model::{Header, Item, ListKind, Metric, check_name, clean};
 use serde_json::Value;
 
 use super::*;
@@ -66,7 +66,7 @@ impl Export {
       || options
         .overview
         .as_ref()
-        .is_some_and(|layout| json_value(layout) != raw["options"]["overview"])
+        .is_some_and(|layout| !matches_layout(layout, &raw["options"]["overview"]))
     {
       return Err(broken("options"));
     }
@@ -221,6 +221,18 @@ fn json_value(value: &impl Serialize) -> Value {
   serde_json::to_value(value).expect("a layout or condition is JSON")
 }
 
+fn matches_layout(layout: &Layout, raw: &Value) -> bool {
+  if json_value(layout) == *raw {
+    return true;
+  }
+  // Older exports have all six original tabs. Layout adds Latency on read.
+  let mut older = layout.rows().to_vec();
+  for graph in older.iter_mut().flatten() {
+    graph.retain(|tab| *tab != Metric::Latency);
+  }
+  json_value(&older) == *raw
+}
+
 fn repeated<T: Eq>(items: &[T]) -> bool {
   items.iter().enumerate().any(|(i, item)| items[..i].contains(item))
 }
@@ -323,7 +335,9 @@ mod tests {
         let mut input = saved();
         input["options"].as_object_mut().unwrap().remove("units");
         input["mako"] = json!("26.1.1");
-        assert_eq!(parse(&input).unwrap().options.units, None);
+        let options = parse(&input).unwrap().options;
+        assert_eq!(options.units, None);
+        assert_eq!(options.overview.unwrap().rows()[0][0], Metric::ALL);
         let mut windows = vec![0xef, 0xbb, 0xbf];
         windows.extend(std::str::from_utf8(SAVED).unwrap().replace('\n', "\r\n").as_bytes());
         assert_eq!(Export::parse(&windows).unwrap(), Export::parse(SAVED).unwrap());

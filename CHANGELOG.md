@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Added
 
+- Compare round trips to your hosts in the Latency tab on Overview. Gaps show when Mako had no measurement.
 - Pick a btop theme for dark mode and one for light mode in Options. "Open folder" shows where to put the files.
   Mako follows edits to the files. If you cannot read a theme, rename its file to get Mako's colors back.
 - Copy a theme in Options, including Mako's own two. Remove deletes a theme file after you confirm.

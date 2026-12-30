@@ -1,6 +1,6 @@
 use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
 use mako_config::{Clock, NetworkUnits, Temperature, Units};
-use mako_model::Metric;
+use mako_model::{Latency, Metric};
 
 /// How long ago something was, in the largest unit that still tells two moments apart.
 pub fn ago(milliseconds: i64) -> String {
@@ -54,6 +54,23 @@ pub fn day(at: i64) -> String {
   local(at).strftime("%b %-d").to_string()
 }
 
+pub fn latency_ceiling(highest: f64) -> f64 {
+  [4., 8., 20., 40., 80., 200., 400., 800., 2000., 4000., 8000.]
+    .into_iter()
+    .find(|top| highest <= *top)
+    .unwrap_or(12_000.)
+}
+
+pub fn latency_reason(latency: Latency) -> Option<&'static str> {
+  Some(match latency {
+    Latency::Busy => "Too busy to time",
+    Latency::Local => "This is the computer Mako runs on",
+    Latency::Milliseconds(_) => return None,
+    Latency::NoAnswer => "No answer to the last ping",
+    Latency::Pending => "Not measured yet",
+  })
+}
+
 /// The day of a time, on this computer.
 pub fn local_day(at: i64) -> Date {
   local(at).date()
@@ -63,7 +80,9 @@ pub fn local_day(at: i64) -> Date {
 pub fn mark(metric: Metric, value: f64, units: NetworkUnits) -> String {
   match metric {
     Metric::Cpu | Metric::Disk | Metric::Gpu | Metric::Memory => format!("{value}%"),
-    Metric::Load | Metric::Network if value == 0.0 => "0".into(),
+    Metric::Latency | Metric::Load | Metric::Network if value == 0.0 => "0".into(),
+    Metric::Latency if value.fract() == 0.0 => format!("{} ms", count(value as usize)),
+    Metric::Latency => format!("{value} ms"),
     Metric::Load => value.to_string(),
     Metric::Network => {
       let (names, value) = traffic_units(value, units);
@@ -72,6 +91,16 @@ pub fn mark(metric: Metric, value: f64, units: NetworkUnits) -> String {
       let digits = if unit > 1 { 2 - usize::from(is_short) } else { 0 };
       format!("{value:.digits$} {}/s", names[unit])
     }
+  }
+}
+
+pub fn milliseconds(value: f64) -> String {
+  if value < 0.05 {
+    "<0.1 ms".into()
+  } else if value < 9.95 {
+    format!("{value:.1} ms")
+  } else {
+    format!("{} ms", count(value.round() as usize))
   }
 }
 
@@ -209,6 +238,7 @@ pub fn uptime(seconds: u64) -> String {
 pub fn value(metric: Metric, value: f64, units: NetworkUnits) -> String {
   match metric {
     Metric::Cpu | Metric::Disk | Metric::Gpu | Metric::Memory => percent(value),
+    Metric::Latency => milliseconds(value),
     Metric::Load => format!("{value:.2}"),
     Metric::Network => traffic(value, units),
   }
@@ -291,6 +321,28 @@ mod tests {
     }
   }
 
+  mod latency_ceiling {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_fits_the_highest_visible_latency() {
+      for (highest, top) in [
+        (0.4, 4.),
+        (3., 4.),
+        (18., 20.),
+        (240., 400.),
+        (4800., 8000.),
+        (9999., 12000.),
+      ] {
+        assert_eq!(latency_ceiling(highest), top);
+      }
+      assert_eq!(mark(Metric::Latency, 0., NetworkUnits::Bits), "0");
+      assert_eq!(mark(Metric::Latency, 2000., NetworkUnits::Bits), "2,000 ms");
+    }
+  }
+
   mod local {
     use std::process::Command;
 
@@ -355,6 +407,27 @@ mod tests {
       assert_eq!(mark(Metric::Network, 1.25e6, Bytes), "1.25 MB/s");
       assert_eq!(mark(Metric::Network, 2.5e6, Bytes), "2.5 MB/s");
       assert_eq!(mark(Metric::Network, 125e6, Bits), "1.0 Gbit/s");
+    }
+  }
+
+  mod milliseconds {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_keeps_small_and_large_delays_in_milliseconds() {
+      for (ms, text) in [
+        (0.04, "<0.1 ms"),
+        (0.05, "0.1 ms"),
+        (0.4, "0.4 ms"),
+        (9.8, "9.8 ms"),
+        (10., "10 ms"),
+        (24., "24 ms"),
+        (2100., "2,100 ms"),
+      ] {
+        assert_eq!(milliseconds(ms), text);
+      }
     }
   }
 

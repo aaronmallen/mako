@@ -13,7 +13,7 @@ use gpui_kit::{
   prelude::FluentBuilder, px, relative,
 };
 use mako_config::Place;
-use mako_model::{Metric, Reading, Snapshot};
+use mako_model::{Metric, Reading, Snapshot, SourceType};
 use mako_monitor::{AgentUpdate, HostState, LIVE_WINDOW_MS, Status};
 use mako_sources::Stop;
 
@@ -655,14 +655,24 @@ impl Mako {
     let hosts = self.hosts.iter();
     let shown = hosts.filter(|host| !self.overview.hidden.contains(host.host().name()));
     let marks = shown.filter_map(|host| {
-      let reading = self.reading_at(pointer, host)?;
-      let value = reading.value(metric)?;
-      let (x, y) = spot(reading.at(), value, self.shown_span(), top);
+      let reading = self.reading_at(pointer, host);
+      let (spot, text, value) = match reading.and_then(|reading| Some((reading.at(), reading.value(metric)?))) {
+        Some((at, value)) => {
+          let (x, y) = spot(at, value, self.shown_span(), top);
+          (
+            Some((x.clamp(0.0, 1.0), y)),
+            format::value(metric, value, self.settings.network_units()),
+            value,
+          )
+        }
+        None if metric == Metric::Latency => (None, "n/a".into(), 0.0),
+        None => return None,
+      };
       Some(Mark {
         color: self.palette.gem(host.host().color()),
         name: host.host().name().clone().into(),
-        spot: (x.clamp(0.0, 1.0), y),
-        text: format::value(metric, value, self.settings.network_units()),
+        spot,
+        text,
         value,
       })
     });
@@ -824,6 +834,7 @@ impl Mako {
         .fold(0.0, f64::max)
     };
     let top = match metric {
+      Metric::Latency => format::latency_ceiling(highest()),
       Metric::Load => format::ceiling(highest(), 1.0),
       Metric::Network if overview.range == Range::Live => overview
         .network
@@ -831,9 +842,26 @@ impl Mako {
       Metric::Network => format::traffic_ceiling(highest(), 1e6, units),
       _ => 100.0,
     };
+    let empty = (metric == Metric::Latency && highest() == 0.0).then(|| {
+      if self.hosts.iter().all(|host| host.host().source() == SourceType::Local) {
+        "No other host to measure yet"
+      } else {
+        "No latency in this time"
+      }
+    });
     let lines = shown
       .into_iter()
       .map(|(color, values)| {
+        if metric == Metric::Latency {
+          return Line::latency(
+            &values,
+            span,
+            top,
+            overview.range.gap(),
+            color,
+            overview.range == Range::Live,
+          );
+        }
         let line = Line::new(values.into_iter(), span, top, overview.range.gap(), color);
         if overview.range == Range::Live {
           line.live()
@@ -910,6 +938,19 @@ impl Mako {
               }))
               .relative()
               .child(chart(lines, frame, area))
+              .children(empty.map(|text| {
+                div()
+                  .id("latency-empty")
+                  .aria_label(text)
+                  .absolute()
+                  .inset_0()
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .text_color(palette.muted)
+                  .child(text)
+                  .test_support()
+              }))
               .children(overview.hover.map(|pointer| {
                 let is_here = self.legend_metric() == metric;
                 let time = is_here.then(|| format::ago(self.captured_at - self.time_at(pointer)));
@@ -1073,6 +1114,7 @@ impl Mako {
   fn value_at_cursor(&self, host: &HostState, metric: Metric) -> Option<f64> {
     match self.overview.hover {
       Some(pointer) => self.reading_at(pointer, host)?.value(metric),
+      None if metric == Metric::Latency && self.overview.range != Range::Live => self.readings(host).last()?.latency(),
       None => host.snapshot().as_ref()?.reading().value(metric),
     }
   }
@@ -1080,7 +1122,7 @@ impl Mako {
 
 pub struct OverviewScreen {
   /// Where the graph of each metric was drawn, in the order of `Metric::ALL`.
-  areas: [Rc<Cell<Bounds<Pixels>>>; 6],
+  areas: [Rc<Cell<Bounds<Pixels>>>; Metric::ALL.len()],
   /// The tab the user is dragging.
   dragging: Option<Metric>,
   /// The keyboard focus of the row of each host.
@@ -1104,7 +1146,7 @@ pub struct OverviewScreen {
   range: Range,
   selected: Option<String>,
   sort: Option<(Column, bool)>,
-  tips: [Values; 6],
+  tips: [Values; Metric::ALL.len()],
 }
 
 impl OverviewScreen {
@@ -1271,6 +1313,7 @@ pub const fn name(metric: Metric) -> &'static str {
     Metric::Cpu => "CPU",
     Metric::Disk => "Disk",
     Metric::Gpu => "GPU",
+    Metric::Latency => "Latency",
     Metric::Load => "Load",
     Metric::Memory => "Memory",
     Metric::Network => "Network",
@@ -1292,6 +1335,7 @@ const fn describe(metric: Metric) -> (&'static str, &'static str) {
     Metric::Cpu => ("CPU usage", "Total busy time per host"),
     Metric::Disk => ("Disk usage", "Used space across each host’s disks and pools"),
     Metric::Gpu => ("GPU usage", "Utilization of the busiest GPU per host"),
+    Metric::Latency => ("Latency", "Round trip from this computer to each host"),
     Metric::Load => ("Load average", "1 minute load average per host"),
     Metric::Memory => ("Memory usage", "Used RAM per host. ZFS ARC counts as cache"),
     Metric::Network => ("Network traffic", "Download rate summed over each host’s interfaces"),

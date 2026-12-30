@@ -9,16 +9,18 @@ pub enum Metric {
   Memory,
   Disk,
   Network,
+  Latency,
   Load,
 }
 
 impl Metric {
-  pub const ALL: [Self; 6] = [
+  pub const ALL: [Self; 7] = [
     Self::Cpu,
     Self::Gpu,
     Self::Memory,
     Self::Disk,
     Self::Network,
+    Self::Latency,
     Self::Load,
   ];
 }

@@ -196,9 +196,9 @@ impl Mako {
     let palette = &self.palette;
     let is_default = *self.settings.overview() == Layout::default();
     let hint = if is_default {
-      "Drag a tab on the Overview to split its graph out. Mako remembers the layout, which is at its default now"
+      "Mako remembers how you arrange the graphs. The layout is at its default now."
     } else {
-      "Mako remembers how you arranged the graphs. Reset puts all six tabs back in one graph, in their first order"
+      "Mako remembers how you arranged the graphs. Reset puts every tab back in one graph, in the first order."
     };
     self.option_row("Graph layout", hint, palette.muted).child(
       button("reset-layout", "Reset layout", palette)

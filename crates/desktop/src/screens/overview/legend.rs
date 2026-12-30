@@ -9,9 +9,10 @@ use gpui_kit::{
   transparent_black,
 };
 use mako_config::NetworkUnits;
+use mako_model::{Latency, Metric};
 use mako_monitor::{HostState, Status};
 
-use super::{GAP, name};
+use super::{GAP, Range, name};
 use crate::{
   app::Mako,
   format,
@@ -213,11 +214,29 @@ impl Mako {
     let name = host.host().name().clone();
     let is_hidden = self.overview.hidden.contains(&name);
     let is_up = host.is_up();
-    let (value, spoken) = self.legend_value(host);
+    let (value, mut spoken) = self.legend_value(host);
+    let reason = if self.legend_metric() == Metric::Latency
+      && is_up
+      && self.overview.hover.is_none()
+      && self.overview.range == Range::Live
+    {
+      format::latency_reason(
+        host
+          .snapshot()
+          .as_ref()
+          .map_or(Latency::Pending, |snapshot| snapshot.latency()),
+      )
+    } else {
+      None
+    };
+    if let Some(reason) = reason {
+      spoken.push_str(&format!(", {reason}"));
+    }
     let line = if is_hidden { "hidden" } else { "shown" };
     let has_ring = legend.focus.get(&name).is_some_and(|focus| has_ring(focus, window));
     let is_named = has_ring || legend.pointed.as_ref() == Some(&name);
     let is_cut = name.chars().count() > LONGEST_NAME;
+    let needs_name = is_cut || palette.face.custom || self.text_scale > 1.0;
     let short = if is_cut {
       let start: String = name.chars().take(LONGEST_NAME - 1).collect();
       format!("{start}…")
@@ -283,10 +302,14 @@ impl Mako {
         .text_right()
         .child(value),
     )
-    .when(
-      (is_cut || palette.face.custom || self.text_scale > 1.0) && is_named,
-      |entry| entry.child(full_name(name.clone(), left, window, palette)),
-    )
+    .when((needs_name || reason.is_some()) && is_named, |entry| {
+      let text = match reason {
+        Some(reason) if needs_name => format!("{name}. {reason}"),
+        Some(reason) => reason.to_owned(),
+        None => name.clone(),
+      };
+      entry.child(full_name(text, left, window, palette))
+    })
     .test_support()
     .when_some(legend.focus.get(&name), |entry, focus| entry.track_focus(focus))
   }

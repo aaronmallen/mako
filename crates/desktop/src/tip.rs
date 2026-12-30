@@ -21,7 +21,7 @@ const WIDEST: f32 = 280.0;
 pub struct Mark {
   pub color: Rgba,
   pub name: SharedString,
-  pub spot: Spot,
+  pub spot: Option<Spot>,
   pub text: String,
   pub value: f64,
 }
@@ -77,24 +77,27 @@ pub fn tip(
 ) -> Div {
   let palette = &mako.palette;
   let near = time.as_ref().and_then(|_| nearest(&marks, frame, pointer));
-  let squares = marks.iter().enumerate().map(|(index, mark)| {
+  let squares = marks.iter().enumerate().filter_map(|(index, mark)| {
+    let (x, y) = mark.spot?;
     let is_near = near == Some(index);
     let side = if is_near { 14.0 } else { 10.0 };
-    div()
-      .id(if is_near {
-        "tip-nearest".into()
-      } else {
-        SharedString::from(format!("tip-{index}"))
-      })
-      .absolute()
-      .bg(mark.color)
-      .border_2()
-      .border_color(if is_near { palette.strong } else { palette.panel })
-      .left(relative(mark.spot.0))
-      .ml(px(-side / 2.0))
-      .size(px(side))
-      .top(frame.top(mark.spot.1) - px(side / 2.0))
-      .test_support()
+    Some(
+      div()
+        .id(if is_near {
+          "tip-nearest".into()
+        } else {
+          SharedString::from(format!("tip-{index}"))
+        })
+        .absolute()
+        .bg(mark.color)
+        .border_2()
+        .border_color(if is_near { palette.strong } else { palette.panel })
+        .left(relative(x))
+        .ml(px(-side / 2.0))
+        .size(px(side))
+        .top(frame.top(y) - px(side / 2.0))
+        .test_support(),
+    )
   });
   let strong = palette.strong;
   let line = canvas(
@@ -137,11 +140,12 @@ pub fn tip(
 
 /// The line that is drawn nearest to the pointer.
 fn nearest(marks: &[Mark], frame: Frame, pointer: Pointer) -> Option<usize> {
-  let away = |mark: &Mark| (f32::from(frame.top(mark.spot.1)) - pointer.y * frame.height).abs();
+  let away = |y| (f32::from(frame.top(y)) - pointer.y * frame.height).abs();
   let nearest = marks
     .iter()
     .enumerate()
-    .min_by(|(_, left), (_, right)| away(left).total_cmp(&away(right)));
+    .filter_map(|(index, mark)| Some((index, away(mark.spot?.1))))
+    .min_by(|(_, left), (_, right)| left.total_cmp(right));
   nearest.map(|(index, _)| index)
 }
 
@@ -194,7 +198,16 @@ fn values(
       .when(near == Some(*index), |row| {
         strong(row).bg(palette.wash).text_color(palette.strong)
       })
-      .child(div().bg(mark.color).flex_none().size(px(10.0)))
+      .when(mark.spot.is_none(), |row| row.text_color(palette.muted))
+      .child(
+        div()
+          .flex_none()
+          .size(px(10.0))
+          .when(mark.spot.is_some(), |dot| dot.bg(mark.color))
+          .when(mark.spot.is_none(), |dot| {
+            dot.border_2().border_color(palette.muted).border_dashed()
+          }),
+      )
       .child(div().flex_1().min_w(px(0.0)).truncate().child(mark.name.clone()))
       .child(div().flex_none().child(mark.text.clone()))
   });
@@ -263,7 +276,7 @@ mod tests {
       .map(|value| Mark {
         color: FRAME.grid,
         name: "host".into(),
-        spot: (0.5, (value / 100.0) as f32),
+        spot: Some((0.5, (value / 100.0) as f32)),
         text: value.to_string(),
         value: *value,
       })

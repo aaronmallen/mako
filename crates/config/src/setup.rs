@@ -441,6 +441,7 @@ mod tests {
           "memory",
           "disk",
           "network",
+          "latency",
           "load"
         ]
       ]

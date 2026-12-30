@@ -708,7 +708,11 @@ mod tests {
         let unchanged = before.clone().with_vim_keys(!before.vim_keys());
         file.save(&before, &unchanged).unwrap();
         assert!(!std::fs::read_to_string(file.path()).unwrap().contains("graphs"));
-        let layout = before.overview().moved(Metric::Gpu, Metric::Cpu, Place::Below).unwrap();
+        assert_eq!(before.overview().rows()[0][1][4], Metric::Latency);
+        let layout = before
+          .overview()
+          .moved(Metric::Latency, Metric::Cpu, Place::Below)
+          .unwrap();
         let moved = unchanged.clone().with_overview(layout);
         file.save(&unchanged, &moved).unwrap();
         assert_eq!(file.load().unwrap(), moved);

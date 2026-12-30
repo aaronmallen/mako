@@ -5,8 +5,8 @@
 [![GitHub Sponsors][sponsor-badge]][sponsor-link]
 [![Discord][discord-badge]][discord-link]
 
-A desktop app that shows the CPU, GPU, memory, disk, network and load of every host in your home lab. Download it from
-[mako.aaronmallen.dev].
+A desktop app that shows the CPU, GPU, memory, disk, network, latency and load of every host in your home lab.
+Download it from [mako.aaronmallen.dev].
 
 > [!WARNING]
 > Mako is in active development. Features and settings may change without notice, and you may meet bugs.

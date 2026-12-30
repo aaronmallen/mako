@@ -187,7 +187,7 @@ mod tests {
   use super::*;
 
   mod layout {
-    use Metric::{Cpu, Disk, Gpu, Load, Memory, Network};
+    use Metric::{Cpu, Disk, Gpu, Latency, Load, Memory, Network};
 
     use super::*;
 
@@ -199,26 +199,29 @@ mod tests {
       #[test]
       fn it_adds_missing_metrics_without_moving_other_tabs() {
         assert_eq!(
-          Layout::from(vec![vec![vec![Gpu, Cpu, Disk, Network, Load]]]).rows(),
-          [vec![vec![Gpu, Memory, Cpu, Disk, Network, Load]]]
+          Layout::from(vec![vec![vec![Gpu, Cpu, Disk, Network, Latency, Load]]]).rows(),
+          [vec![vec![Gpu, Memory, Cpu, Disk, Network, Latency, Load]]]
         );
         assert_eq!(
           Layout::from(vec![vec![vec![Cpu, Gpu]], vec![vec![Memory, Disk]], vec![vec![Load]]]).rows(),
           [
             vec![vec![Cpu, Gpu]],
-            vec![vec![Memory, Disk, Network]],
+            vec![vec![Memory, Disk, Network, Latency]],
             vec![vec![Load]]
           ]
         );
         assert_eq!(
           Layout::from(vec![vec![vec![Disk], vec![Gpu]]]).rows(),
-          [vec![vec![Cpu, Disk, Network, Load], vec![Gpu, Memory]]]
+          [vec![vec![Cpu, Disk, Network, Latency, Load], vec![Gpu, Memory]]]
         );
       }
 
       #[test]
       fn it_falls_back_to_one_graph_when_the_rows_make_no_sense() {
-        let kept = vec![vec![vec![Cpu, Gpu, Memory]], vec![vec![Disk], vec![Network, Load]]];
+        let kept = vec![
+          vec![vec![Cpu, Gpu, Memory]],
+          vec![vec![Disk], vec![Network, Latency, Load]],
+        ];
         assert_eq!(Layout::from(kept.clone()).rows(), kept);
         let four = vec![vec![vec![Cpu, Gpu, Memory], vec![Disk], vec![Network], vec![Load]]];
         for wrong in [Vec::new(), vec![vec![vec![Cpu]]], vec![vec![vec![Cpu; 6]]], four] {
@@ -237,7 +240,7 @@ mod tests {
         let split = Layout::default().moved(Gpu, Cpu, Place::Below).unwrap();
         assert_eq!(
           split.rows(),
-          [vec![vec![Cpu, Memory, Disk, Network, Load]], vec![vec![Gpu]]]
+          [vec![vec![Cpu, Memory, Disk, Network, Latency, Load]], vec![vec![Gpu]]]
         );
         let merged = split.moved(Gpu, Load, Place::After(Cpu)).unwrap();
         assert_eq!(merged, Layout::default());
@@ -251,7 +254,7 @@ mod tests {
           .unwrap();
         assert_eq!(
           full.rows(),
-          [vec![vec![Memory], vec![Cpu, Disk, Network, Load], vec![Gpu]]]
+          [vec![vec![Memory], vec![Cpu, Disk, Network, Latency, Load], vec![Gpu]]]
         );
         assert_eq!(full.moved(Disk, Gpu, Place::Right), None);
         let swapped = full.moved(Gpu, Memory, Place::Left).unwrap();
@@ -263,7 +266,7 @@ mod tests {
       fn it_reorders_tabs_in_one_graph() {
         let layout = Layout::default();
         let moved = layout.moved(Cpu, Cpu, Place::After(Load)).unwrap();
-        assert_eq!(moved.rows()[0][0], [Gpu, Memory, Disk, Network, Load, Cpu]);
+        assert_eq!(moved.rows()[0][0], [Gpu, Memory, Disk, Network, Latency, Load, Cpu]);
         assert_eq!(moved.moved(Cpu, Gpu, Place::Before(Gpu)), Some(layout.clone()));
         assert_eq!(layout.moved(Cpu, Cpu, Place::Before(Cpu)), None);
       }

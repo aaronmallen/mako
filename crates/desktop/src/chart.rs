@@ -137,6 +137,39 @@ pub struct Line {
 }
 
 impl Line {
+  /// Missing replies break the line, even when two measurements are close together.
+  pub fn latency(values: &[(i64, Option<f64>)], span: (i64, i64), top: f64, gap: i64, color: Rgba, live: bool) -> Self {
+    let mut parts: Vec<_> = values
+      .split(|(_, value)| value.is_none())
+      .filter(|run| !run.is_empty())
+      .flat_map(|run| Self::new(run.iter().copied(), span, top, gap, color).parts)
+      .collect();
+    let step = values
+      .windows(2)
+      .map(|pair| pair[1].0 - pair[0].0)
+      .filter(|step| *step > 0)
+      .min()
+      .unwrap_or(1000)
+      .min(gap);
+    let half = 0.5 * step as f32 / (span.1 - span.0).max(1) as f32;
+    for part in &mut parts {
+      if let [(x, y)] = part[..] {
+        part[0] = (x - half, y);
+        part.push((x + half, y));
+      }
+    }
+    let line = Self {
+      color,
+      dashed: false,
+      parts,
+    };
+    if live && values.last().is_some_and(|(_, value)| value.is_some()) {
+      line.live()
+    } else {
+      line
+    }
+  }
+
   /// Places readings between two times. A pause longer than `gap` breaks the line.
   pub fn new(
     values: impl Iterator<Item = (i64, Option<f64>)>,
@@ -388,6 +421,20 @@ mod tests {
 
   mod line {
     use super::*;
+
+    mod latency {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_breaks_at_each_gap_and_leaves_a_dash_for_one_reply() {
+        let values = [(0, Some(10.0)), (10, None), (20, Some(20.0)), (30, None)];
+        let line = Line::latency(&values, (0, 100), 100.0, 50, gpui_kit::rgb(0), true);
+        assert_eq!(line.parts().len(), 2);
+        assert_eq!(line.parts()[1], [(0.15, 0.2), (0.25, 0.2)]);
+      }
+    }
 
     mod live {
       use pretty_assertions::assert_eq;

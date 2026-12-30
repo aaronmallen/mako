@@ -1,3 +1,4 @@
+use mako_model::Latency;
 use pretty_assertions::assert_eq;
 
 use super::*;
@@ -380,6 +381,79 @@ fn it_reaches_the_last_host_in_the_smallest_window() {
     stage.tab_to("router");
     last(&mut stage, "keyboard");
     stage.press(&["escape"]);
+  }
+}
+
+#[test]
+fn it_shows_latency_and_explains_only_the_current_gap() {
+  for (latency, reason) in [
+    (Latency::Busy, "Too busy to time"),
+    (Latency::Local, "This is the computer Mako runs on"),
+    (Latency::NoAnswer, "No answer to the last ping"),
+    (Latency::Pending, "Not measured yet"),
+  ] {
+    let local = latency == Latency::Local;
+    let source = if local { SourceType::Local } else { SourceType::Agent };
+    let snapshot = Snapshot::default().with_latency(latency);
+    let mut stage = Stage::with_size(560.0, 900.0, vec![host("pi", source, Gem::ALL[0], 1.0, &snapshot)]);
+    stage.click("Latency");
+    let empty = if local {
+      "No other host to measure yet"
+    } else {
+      "No latency in this time"
+    };
+    assert_eq!(stage.label("latency-empty").unwrap(), empty);
+    assert_eq!(
+      stage.label("legend-pi").unwrap(),
+      format!("pi, Latency n/a, {reason}, line shown")
+    );
+    stage.tab_to("pi");
+    assert_eq!(stage.label("full-name").unwrap(), reason);
+    stage.save("latency-narrow");
+    let chart = stage.center("chart-Latency".into());
+    stage.pointer(chart, false, false);
+    assert_eq!(stage.label("legend-pi").unwrap(), "pi, Latency n/a, line shown");
+    assert!(stage.label("graph-tip").unwrap().contains("pi n/a"));
+    let entry = stage.entry("pi").unwrap().center();
+    stage.pointer(entry, false, false);
+    assert_eq!(stage.label("full-name").unwrap(), reason);
+  }
+}
+
+#[test]
+fn it_shows_latency_in_the_past_independently_of_the_last_reply() {
+  for (mode, name) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
+    let mut hosts = Vec::new();
+    for (label, past, now) in [
+      ("old", Latency::Milliseconds(23.0), Latency::NoAnswer),
+      ("new", Latency::Pending, Latency::Milliseconds(0.4)),
+    ] {
+      let snapshot = Snapshot::default().with_latency(past);
+      let mut state = host(label, SourceType::Agent, Gem::ALL[hosts.len()], 1.0, &snapshot);
+      state.apply(&Event::Snapshot(Box::new(
+        snapshot.with_at(mako_model::now()).with_latency(now),
+      )));
+      hosts.push(state);
+    }
+    let mut stage = Stage::new(hosts);
+    stage.turn_theme(mode);
+    stage.click("Latency");
+    assert!(stage.label("legend-old").unwrap().contains("No answer"));
+    assert!(stage.label("legend-new").unwrap().contains("0.4 ms"));
+    stage.save(&format!("latency-{name}"));
+    stage.press(&["o"]);
+    stage.click("Graph style: Pixel");
+    stage.press(&["m"]);
+    stage.click("Latency");
+    stage.save(&format!("latency-pixel-{name}"));
+    let chart = stage.center("chart-Latency".into());
+    stage.pointer(chart, false, false);
+    assert_eq!(stage.label("legend-old").unwrap(), "old, Latency 23 ms, line shown");
+    assert_eq!(stage.label("legend-new").unwrap(), "new, Latency n/a, line shown");
+    assert!(stage.label("graph-tip").unwrap().ends_with("new n/a"));
+    stage.click("1h");
+    assert_eq!(stage.label("latency-empty").unwrap(), "No latency in this time");
+    assert_eq!(stage.label("legend-old").unwrap(), "old, Latency n/a, line shown");
   }
 }
 

@@ -107,6 +107,19 @@ const HEAD_LEFT: Arrow = ["....#..", "...##..", "..###..", "...##..", "....#..",
 const HEAD_RIGHT: Arrow = ["..#....", "..##...", "..###..", "..##...", "..#....", "......."];
 const HEAD_UP: Arrow = [".......", "...#...", "..###..", ".#####.", "#######", "......."];
 
+const LATENCY: Icon = [
+  "....###....",
+  ".....#.....",
+  "...#####...",
+  "..#.....#..",
+  ".#...#...#.",
+  ".#...#...#.",
+  ".#...##..#.",
+  ".#.......#.",
+  "..#.....#..",
+  "...#####...",
+  "...........",
+];
 pub const LIST: Icon = [
   "...........",
   "##.########",
@@ -318,6 +331,7 @@ pub const fn metric(metric: Metric) -> &'static Icon {
     Metric::Cpu => &CPU,
     Metric::Disk => &DISK,
     Metric::Gpu => &GPU,
+    Metric::Latency => &LATENCY,
     Metric::Load => &LOAD,
     Metric::Memory => &MEMORY,
     Metric::Network => &NETWORK,

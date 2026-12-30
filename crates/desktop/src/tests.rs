@@ -653,7 +653,7 @@ mod legend;
 mod lookup;
 
 mod mako {
-  use mako_model::Metric::{self, Cpu, Disk, Gpu, Load, Memory, Network};
+  use mako_model::Metric::{self, Cpu, Disk, Gpu, Latency, Load, Memory, Network};
   use pretty_assertions::assert_eq;
 
   use super::*;
@@ -1131,14 +1131,17 @@ mod mako {
     let mut stage = Stage::with_size(1360.0, 2400.0, hosts());
     let rows = |stage: &Stage| stage.monitor.settings().overview().rows().to_vec();
     stage.drag("GPU", "Right: CPU", "drag-split");
-    assert_eq!(rows(&stage), [vec![vec![Cpu, Memory, Disk, Network, Load], vec![Gpu]]]);
+    assert_eq!(
+      rows(&stage),
+      [vec![vec![Cpu, Memory, Disk, Network, Latency, Load], vec![Gpu]]]
+    );
     stage.drag("Memory", "Left: CPU", "");
     stage.drag("Network", "Below: GPU", "drag-full");
     stage.save("overview-split");
     assert_eq!(
       rows(&stage),
       [
-        vec![vec![Memory], vec![Cpu, Disk, Load], vec![Gpu]],
+        vec![vec![Memory], vec![Cpu, Disk, Latency, Load], vec![Gpu]],
         vec![vec![Network]]
       ]
     );
@@ -1147,7 +1150,7 @@ mod mako {
     stage.drag("Network", "Disk", "drag-merge");
     assert_eq!(
       rows(&stage),
-      [vec![vec![Memory], vec![Cpu, Disk, Network, Load], vec![Gpu]]]
+      [vec![vec![Memory], vec![Cpu, Disk, Network, Latency, Load], vec![Gpu]]]
     );
     stage.click("CPU");
     assert_eq!(rows(&stage)[0].len(), 3);
