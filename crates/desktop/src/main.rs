@@ -7,6 +7,8 @@
 mod app;
 mod chart;
 mod chrome;
+#[cfg_attr(not(test), expect(dead_code, reason = "the notes view does not use diagrams yet"))]
+mod diagram;
 mod fonts;
 mod format;
 mod icon;
