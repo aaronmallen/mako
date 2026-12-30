@@ -11,7 +11,7 @@ pub use fast::read_fast;
 pub use filter::interfaces;
 pub use local::Collector;
 pub use quick::Quick;
-pub use remote::{Error, Heard, Parser, READ_ALL, script};
+pub use remote::{Error, Group, Heard, Parser, script};
 pub use slower::Slower;
 
 const PROCESS_LIMIT: usize = 100;

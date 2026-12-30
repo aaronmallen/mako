@@ -6,7 +6,7 @@ use super::{Counters, Error, Frame};
 use crate::{PROCESS_LIMIT, gpu::number_after};
 
 pub fn parse(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Counters), Error> {
-  let seconds: f64 = frame.first("uptime")?.parse().unwrap_or_default();
+  let seconds = seconds(frame)?;
   let booted = frame
     .lines("uptime")
     .get(1)
@@ -54,6 +54,11 @@ pub fn parse(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Co
     .with_uptime((seconds - booted).max(0.0) as u64)
     .with_volumes(super::volumes(frame.lines("volumes").iter().copied()));
   Ok((snapshot, counters))
+}
+
+/// The time of its clock.
+pub fn seconds(frame: &Frame) -> Result<f64, Error> {
+  Ok(frame.first("uptime")?.parse().unwrap_or_default())
 }
 
 /// Each disk has a line with its ID, and then one with its numbers.

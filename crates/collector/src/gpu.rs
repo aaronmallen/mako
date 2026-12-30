@@ -16,6 +16,11 @@ pub(crate) fn number_after(line: &str, key: &str) -> Option<f64> {
   rest[..end].parse().ok()
 }
 
+/// Whether the program that reads them was ended before it was done, so that a list without them says nothing.
+pub fn is_late(lines: &[&str]) -> bool {
+  lines.contains(&"nvidia @@ late")
+}
+
 pub fn nvidia(line: &str) -> Option<Gpu> {
   let fields: Vec<&str> = line.split(',').map(str::trim).collect();
   let [name, usage, temperature, used, total, fan, power, limit] = fields[..] else {

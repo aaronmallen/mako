@@ -1,14 +1,15 @@
 mod linux;
 mod macos;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
-use mako_model::{Interface, Snapshot, Volume};
+use mako_model::{Gpu, Interface, Snapshot, Volume};
 
-use crate::{filter, gpu};
+use crate::{filter, gpu, inventory::OUTPUT_LIMIT};
 
-/// Asks a host that is ready for one whole reading.
-pub const READ_ALL: &str = "read all\n";
+/// The least time that a rate covers, in seconds. Linux counts CPU time in steps of 10 ms. It is a little less than
+/// 200 ms, since the difference of two times is not exact.
+const SPAN: f64 = 0.199;
 
 #[derive(Default)]
 struct Counters {
@@ -24,6 +25,8 @@ struct Counters {
 pub enum Error {
   #[error("the host sent no {0} readings")]
   Missing(&'static str),
+  #[error("the host sent far more than Mako reads")]
+  TooLong,
   #[error("Mako cannot read {0} hosts over SSH; install the agent there")]
   Unsupported(String),
 }
@@ -55,74 +58,182 @@ impl<'a> Frame<'a> {
   }
 }
 
+/// What Mako can ask a host for. A host answers each by itself, so that a slow one holds no other up.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Group {
+  /// A whole reading.
+  All,
+  Gpu,
+  /// All that the system has at hand.
+  Quick,
+  /// The processes, the temperature and the disk space.
+  Slow,
+}
+
+impl Group {
+  /// The group that a line belongs to, and the rest of the line.
+  fn split(line: &str) -> Option<(Self, &str)> {
+    let (name, rest) = line.split_once(' ')?;
+    let group = match name {
+      "all" => Self::All,
+      "gpu" => Self::Gpu,
+      "quick" => Self::Quick,
+      "slow" => Self::Slow,
+      _ => return None,
+    };
+    Some((group, rest))
+  }
+
+  /// The line that asks a host that is ready for it.
+  pub fn request(self) -> &'static str {
+    match self {
+      Self::All => "read all\n",
+      Self::Gpu => "read gpu\n",
+      Self::Quick => "read quick\n",
+      Self::Slow => "read slow\n",
+    }
+  }
+}
+
 /// What a line from a host is.
 #[derive(Debug, PartialEq)]
 pub enum Heard {
-  /// The end of a reading. The first one gives no snapshot, since a rate needs two.
-  End(Option<Box<Snapshot>>),
+  /// The end of an answer. Only a whole reading and the quick numbers give a snapshot, and not the first of them, since
+  /// a rate needs two.
+  End(Group, Option<Box<Snapshot>>),
   /// No line of a reading, such as a text from the login files of the host.
   Other,
-  /// A line of a reading that goes on.
-  Part,
+  /// A line of an answer that goes on.
+  Part(Group),
   /// The host waits for requests from here on.
   Ready,
 }
 
+/// The last readings of the counters, the oldest first.
+#[derive(Default)]
+struct History(VecDeque<Counters>);
+
+impl History {
+  /// The newest reading that lies far enough back to measure from.
+  fn base(&mut self, seconds: f64) -> Option<&Counters> {
+    if self.0.back().is_some_and(|last| seconds < last.seconds) {
+      // The host started again, and its counters too.
+      self.0.clear();
+    }
+    // Bound the history even when a host sends a clock that stands still.
+    if self.0.len() == 4 {
+      self.0.remove(1);
+    }
+    while self.0.get(1).is_some_and(|next| seconds - next.seconds >= SPAN) {
+      self.0.pop_front();
+    }
+    self.0.front().filter(|first| seconds - first.seconds >= SPAN)
+  }
+}
+
 #[derive(Default)]
 pub struct Parser {
+  /// The newest GPUs, or nothing before the first answer.
+  gpus: Option<Vec<Gpu>>,
+  has_groups: bool,
   is_ready: bool,
-  previous: Option<Counters>,
-  /// The sample so far. One text, since a string for each short line would take many times the room.
-  text: String,
+  quick: History,
+  slow: History,
+  /// The newest tasks, temperature and volumes.
+  slow_values: Option<Snapshot>,
+  /// The answer of each group so far. One text, since a string for each short line would take many times the room.
+  texts: [String; 4],
 }
 
 impl Parser {
+  /// Whether the host answers for each group by itself.
+  pub fn has_groups(&self) -> bool {
+    self.has_groups
+  }
+
   pub fn push(&mut self, line: &str) -> Result<Heard, Error> {
     if !self.is_ready {
       return match line.strip_prefix("@@ ready ") {
         None => Ok(Heard::Other),
-        Some("Darwin" | "Linux") => {
+        Some(system @ ("Darwin" | "Linux")) => {
+          self.has_groups = system == "Linux";
           self.is_ready = true;
           Ok(Heard::Ready)
         }
         Some(system) => Err(Error::Unsupported(system.to_owned())),
       };
     }
-    let Some(line) = line.strip_prefix("all ") else {
+    let Some((group, line)) = Group::split(line) else {
       return Ok(Heard::Other);
     };
-    if let Some(text) = line.strip_prefix('|') {
-      self.text.push_str(text);
-      self.text.push('\n');
-      return Ok(Heard::Part);
-    }
-    if let Some(text) = line.strip_prefix('+') {
+    let text = &mut self.texts[group as usize];
+    if let Some(piece) = line.strip_prefix('|') {
+      text.push_str(piece);
+      text.push('\n');
+    } else if let Some(piece) = line.strip_prefix('+') {
       // It goes on with the line before it.
-      self.text.pop();
-      self.text.push_str(text);
-      self.text.push('\n');
-      return Ok(Heard::Part);
-    }
-    if line != ">" {
-      self.text.clear();
-      return Ok(Heard::Part);
-    }
-    let text = std::mem::take(&mut self.text);
-    let frame = Frame::parse(&text);
-    let previous = self.previous.as_ref();
-    let (snapshot, counters) = if frame.0.contains_key("stat") {
-      linux::parse(&frame, previous)?
+      text.pop();
+      text.push_str(piece);
+      text.push('\n');
+    } else if line == ">" {
+      let text = std::mem::take(text);
+      return Ok(Heard::End(group, self.end(group, &Frame::parse(&text))?.map(Box::new)));
     } else {
-      macos::parse(&frame, previous)?
-    };
-    let first = self.previous.replace(counters).is_none();
-    Ok(Heard::End((!first).then(|| {
-      Box::new(
-        snapshot
-          .with_at(mako_model::now())
-          .with_gpus(gpu::parse(frame.lines("gpu"))),
-      )
-    })))
+      text.clear();
+    }
+    if text.len() as u64 > OUTPUT_LIMIT {
+      return Err(Error::TooLong);
+    }
+    Ok(Heard::Part(group))
+  }
+
+  /// Puts the newest of the other groups into the quick numbers.
+  fn complete(&self, snapshot: Snapshot) -> Snapshot {
+    let snapshot = snapshot
+      .with_at(mako_model::now())
+      .with_gpus(self.gpus.clone().unwrap_or_default())
+      .with_gpus_pending(self.gpus.is_none())
+      .with_tasks_pending(self.slow_values.is_none());
+    match &self.slow_values {
+      None => snapshot,
+      Some(slow) => snapshot
+        .with_cpu_temperature(slow.cpu_temperature())
+        .with_tasks(slow.tasks().clone())
+        .with_volumes(slow.volumes().clone()),
+    }
+  }
+
+  /// Takes what a whole answer says.
+  fn end(&mut self, group: Group, frame: &Frame) -> Result<Option<Snapshot>, Error> {
+    if group == Group::All && !frame.0.contains_key("stat") {
+      let seconds = macos::seconds(frame)?;
+      let base = self.quick.base(seconds);
+      let is_first = base.is_none();
+      let (snapshot, counters) = macos::parse(frame, base)?;
+      self.quick.0.push_back(counters);
+      let snapshot = snapshot.with_gpus(gpu::parse(frame.lines("gpu")));
+      return Ok((!is_first).then(|| snapshot.with_at(mako_model::now())));
+    }
+    if matches!(group, Group::All | Group::Gpu) && !gpu::is_late(frame.lines("gpu")) {
+      self.gpus = Some(gpu::parse(frame.lines("gpu")));
+    }
+    if matches!(group, Group::All | Group::Slow) && !frame.0.contains_key("late") {
+      let base = self.slow.base(linux::seconds(frame)?);
+      let is_first = base.is_none();
+      let (values, counters) = linux::slow(frame, base)?;
+      self.slow.0.push_back(counters);
+      if !is_first {
+        self.slow_values = Some(values);
+      }
+    }
+    if !matches!(group, Group::All | Group::Quick) {
+      return Ok(None);
+    }
+    let base = self.quick.base(linux::seconds(frame)?);
+    let is_first = base.is_none();
+    let (snapshot, counters) = linux::quick(frame, base)?;
+    self.quick.0.push_back(counters);
+    Ok((!is_first).then(|| self.complete(snapshot)))
   }
 }
 
@@ -130,7 +241,9 @@ impl Parser {
 /// the most, so a caller that reads none can leave it out.
 pub fn script(has_processes: bool) -> String {
   let processes = if has_processes { "yes" } else { "no" };
-  let script = include_str!("remote.sh").replace("#GPU", gpu::SCRIPT);
+  // On this computer something else ends a program that hangs.
+  let gpus = gpu::SCRIPT.replace("nvidia-smi --query", "within nvidia-smi --query");
+  let script = include_str!("remote.sh").replace("#GPU", &gpus);
   format!("processes={processes}\n{script}")
 }
 
@@ -202,14 +315,105 @@ mod tests {
 
       use super::*;
 
-      fn feed(parser: &mut Parser, frame: &str) -> Option<Snapshot> {
+      const GPU: &str = "@@ gpu\nnvidia RTX, 40, 50, 100, 1000, 30, 90, 200\n";
+
+      /// Takes the whole answer of one group.
+      fn answer(parser: &mut Parser, group: Group, text: &str) -> Option<Snapshot> {
         parser.is_ready = true;
-        for line in frame.lines() {
-          assert_eq!(parser.push(&format!("all |{line}")).unwrap(), Heard::Part);
+        let name = group.request().trim().strip_prefix("read ").unwrap();
+        for line in text.lines() {
+          assert_eq!(parser.push(&format!("{name} |{line}")).unwrap(), Heard::Part(group));
         }
-        match parser.push("all >").unwrap() {
-          Heard::End(snapshot) => snapshot.map(|snapshot| *snapshot),
+        match parser.push(&format!("{name} >")).unwrap() {
+          Heard::End(ended, snapshot) if ended == group => snapshot.map(|snapshot| *snapshot),
           other => panic!("{other:?}"),
+        }
+      }
+
+      fn feed(parser: &mut Parser, frame: &str) -> Option<Snapshot> {
+        answer(parser, Group::All, frame)
+      }
+
+      /// The quick numbers after this many hundredths of a second, on a host that is busy half of the time and gets 1000
+      /// bytes a second.
+      fn quick(at: u64) -> String {
+        let (seconds, rest, half, bytes) = (at / 100, at % 100, at / 2, at * 10);
+        format!(
+          "@@ uptime\n{seconds}.{rest:02} 1.00\n@@ stat\ncpu  {half} 0 0 {half} 0 0 0 0\ncpu0 {half} 0 0 {half} 0 0 0 0\n\
+           @@ memory\nMemTotal: 1000 kB\nMemFree: 200 kB\n@@ load\n0.50 0.40 0.30 1/2 3\n\
+           @@ network\n  eth0: {bytes} 0 0 0 0 0 0 0 {bytes} 0\n@@ diskio\n"
+        )
+      }
+
+      /// The slow values at that time, with a process that takes a quarter of the host.
+      fn slow(at: u64) -> String {
+        let (seconds, rest, half, ticks) = (at / 100, at % 100, at / 2, at / 4);
+        format!(
+          "@@ uptime\n{seconds}.{rest:02} 1.00\n@@ stat\ncpu  {half} 0 0 {half} 0 0 0 0\n{}",
+          slow_part(ticks)
+        )
+      }
+
+      fn slow_part(ticks: u64) -> String {
+        format!(
+          "@@ volumes\nFilesystem Type 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 ext4 100 30 60 34% /\n\
+           @@ temperature\nk10temp 51000\n@@ pagesize\n4096\n@@ users\n 42 dev\n\
+           @@ processes\n42 (a) S 1 1 1 0 -1 0 0 0 0 0 {ticks} 0 0 0 20 0 1 0 5 0 10 0\n"
+        )
+      }
+
+      #[test]
+      fn it_covers_200_ms_with_the_quick_numbers() {
+        let mut parser = Parser::default();
+        for at in [1000, 1010] {
+          assert!(answer(&mut parser, Group::Quick, &quick(at)).is_none());
+        }
+        for at in (1020..1100).step_by(10) {
+          let snapshot = answer(&mut parser, Group::Quick, &quick(at)).unwrap();
+          assert_eq!((snapshot.cpu(), snapshot.cores().as_slice()), (50.0, [50.0].as_slice()));
+          assert!((snapshot.interfaces()[0].download() - 1000.0).abs() < 1e-6);
+          assert!(snapshot.gpus_pending() && snapshot.tasks_pending());
+          assert!(parser.quick.0.len() <= 3);
+        }
+      }
+
+      #[test]
+      fn it_gives_no_spike_when_the_host_starts_again() {
+        let mut parser = Parser::default();
+        for at in [900_000, 900_100] {
+          answer(&mut parser, Group::Quick, &quick(at));
+        }
+        assert!(answer(&mut parser, Group::Quick, &quick(500)).is_none());
+        let snapshot = answer(&mut parser, Group::Quick, &quick(600)).unwrap();
+        assert_eq!(snapshot.cpu(), 50.0);
+        assert_eq!(snapshot.interfaces(), &[Interface::new("eth0", 1000.0, 1000.0)]);
+      }
+
+      #[test]
+      fn it_gives_the_same_from_groups_as_from_whole_readings() {
+        let whole = |at: u64| format!("{}{}{GPU}", quick(at), slow_part(at / 4));
+        let mut one = Parser::default();
+        answer(&mut one, Group::All, &whole(1000));
+        let expected = answer(&mut one, Group::All, &whole(1200)).unwrap().with_at(0);
+        assert_eq!((expected.gpus().len(), expected.volumes().len()), (1, 1));
+        let mut other = Parser::default();
+        for at in [1000, 1200] {
+          answer(&mut other, Group::Slow, &slow(at));
+          answer(&mut other, Group::Gpu, GPU);
+          let snapshot = answer(&mut other, Group::Quick, &quick(at));
+          assert_eq!(
+            snapshot.map(|snapshot| snapshot.with_at(0)),
+            (at == 1200).then(|| expected.clone())
+          );
+        }
+        // It goes from the one to the other and back with nothing empty.
+        for (group, text) in [
+          (Group::Quick, quick(1300)),
+          (Group::All, whole(1500)),
+          (Group::Quick, quick(1550)),
+        ] {
+          let snapshot = answer(&mut one, group, &text).unwrap().with_at(0);
+          assert_eq!(snapshot.with_uptime(12), expected);
         }
       }
 
@@ -227,7 +431,32 @@ mod tests {
         ] {
           parser.push(line).unwrap();
         }
-        assert_eq!(parser.text, "@@ uptime\n\n+5\n");
+        assert_eq!(parser.texts[0], "@@ uptime\n\n+5\n");
+      }
+
+      #[test]
+      fn it_keeps_its_values_when_an_answer_is_late() {
+        let mut parser = Parser::default();
+        for at in [1000, 1100] {
+          answer(&mut parser, Group::Slow, &slow(at));
+          answer(&mut parser, Group::Gpu, GPU);
+          answer(&mut parser, Group::Quick, &quick(at));
+        }
+        let before = answer(&mut parser, Group::Quick, &quick(1200)).unwrap();
+        answer(
+          &mut parser,
+          Group::Slow,
+          "@@ uptime\n13.00 1\n@@ stat\ncpu 1 1\n@@ volumes\n@@ late\n",
+        );
+        answer(&mut parser, Group::Gpu, "@@ gpu\nnvidia @@ late\n");
+        let after = answer(&mut parser, Group::Quick, &quick(1300)).unwrap();
+        let whole = format!("{}@@ volumes\n@@ late\n@@ gpu\nnvidia @@ late\n", quick(1500));
+        for after in [after, answer(&mut parser, Group::All, &whole).unwrap()] {
+          assert_eq!(
+            after.with_at(0).with_uptime(0),
+            before.clone().with_at(0).with_uptime(0)
+          );
+        }
       }
 
       #[test]
@@ -360,15 +589,15 @@ mod tests {
 
       #[test]
       fn it_reads_the_other_processes_when_one_line_is_short() {
-        let frame = |ticks: u64, end: &str| {
+        let frame = |seconds: u64, ticks: u64, end: &str| {
           format!(
-            "@@ uptime\n10.00 1.00\n@@ stat\ncpu {ticks} 0 0 1\n@@ load\n0 0 0\n@@ pagesize\n4096\n@@ processes\n\
+            "@@ uptime\n{seconds}.00 1.00\n@@ stat\ncpu {ticks} 0 0 1\n@@ load\n0 0 0\n@@ pagesize\n4096\n@@ processes\n\
              7 (cut) S 1 1 1 0 -1 0 0 0 0 0 {ticks} 0{end}\n8 (gone) S 1 1\n\
              42 (whole) S 1 1 1 0 -1 0 0 0 0 0 5 0 0 0 20 0 1 0 5 0 10 0"
           )
         };
         let mut parser = Parser::default();
-        feed(&mut parser, &frame(100, ""));
+        feed(&mut parser, &frame(10, 100, ""));
         let names = |snapshot: Snapshot| match snapshot.tasks() {
           mako_model::Tasks::Processes(processes) => processes
             .iter()
@@ -377,9 +606,9 @@ mod tests {
           mako_model::Tasks::Apps(_) => panic!("a host lists processes"),
         };
         let whole = || ("whole".to_owned(), 0.0);
-        assert_eq!(names(feed(&mut parser, &frame(100, "")).unwrap()), [whole()]);
+        assert_eq!(names(feed(&mut parser, &frame(12, 100, "")).unwrap()), [whole()]);
         // The time that a cut line held still counts.
-        let snapshot = feed(&mut parser, &frame(200, " 0 0 20 0 1 0 5 0 10 0")).unwrap();
+        let snapshot = feed(&mut parser, &frame(14, 200, " 0 0 20 0 1 0 5 0 10 0")).unwrap();
         assert_eq!(names(snapshot), [("cut".to_owned(), 100.0), whole()]);
       }
 
@@ -411,6 +640,20 @@ mod tests {
       }
 
       #[test]
+      fn it_refuses_a_group_that_never_ends() {
+        let mut parser = Parser {
+          is_ready: true,
+          ..Parser::default()
+        };
+        let line = format!("slow |{}", "x".repeat(1024 * 1024));
+        let refused = (0..20).position(|_| {
+          answer(&mut parser, Group::Gpu, GPU);
+          matches!(parser.push(&line), Err(Error::TooLong))
+        });
+        assert_eq!(refused, Some(15));
+      }
+
+      #[test]
       fn it_refuses_a_system_it_has_no_commands_for() {
         let error = Parser::default().push("@@ ready FreeBSD").unwrap_err();
         assert!(error.to_string().contains("FreeBSD"));
@@ -424,7 +667,7 @@ mod tests {
         }
         assert_eq!(parser.push("@@ ready Linux").unwrap(), Heard::Ready);
         for line in ["all <", "all |@@ ready FreeBSD", "all |all >", "all |"] {
-          assert_eq!(parser.push(line).unwrap(), Heard::Part, "{line}");
+          assert_eq!(parser.push(line).unwrap(), Heard::Part(Group::All), "{line}");
         }
         for line in ["@@ ready FreeBSD", "@@ pong 7", "always"] {
           assert_eq!(parser.push(line).unwrap(), Heard::Other, "{line}");
@@ -482,11 +725,14 @@ mod tests {
           ..Parser::default()
         };
         for index in 0..count {
-          self.send(READ_ALL);
+          if index == 1 {
+            std::thread::sleep(std::time::Duration::from_millis(210));
+          }
+          self.send(Group::All.request());
           let snapshot = loop {
             match parser.push(&self.line()).unwrap() {
-              Heard::End(snapshot) => break snapshot,
-              Heard::Part => {}
+              Heard::End(_, snapshot) => break snapshot,
+              Heard::Part(_) => {}
               other => panic!("{other:?}"),
             }
           };
@@ -519,14 +765,6 @@ mod tests {
       shells.into_iter().filter(|shell| find(shell[0]).exists()).collect()
     }
 
-    /// The script with this in place of a reading.
-    fn with_reading(reading: &str) -> String {
-      let script = super::super::script(true);
-      let changed = script.replacen("\nall() {", &format!("\nall() {{ {reading}; }}\nunused() {{"), 1);
-      assert_ne!(changed, script);
-      changed
-    }
-
     /// All programs of this computer, once with each `awk` that it has.
     fn with_each_awk() -> Vec<tempfile::TempDir> {
       let awks = ["awk", "gawk", "mawk", "original-awk", "busybox"].map(find);
@@ -536,6 +774,21 @@ mod tests {
         folder
       });
       folders.collect()
+    }
+
+    /// The script with other functions in place of its own.
+    fn with_functions(functions: &str) -> String {
+      let script = super::super::script(true);
+      let start = script.strip_suffix("\nserve\n").unwrap();
+      format!("{start}\n{functions}\nserve\n")
+    }
+
+    /// The script with this in place of a reading.
+    fn with_reading(reading: &str) -> String {
+      let script = super::super::script(true);
+      let changed = script.replacen("\nall() {", &format!("\nall() {{ {reading}; }}\nunused() {{"), 1);
+      assert_ne!(changed, script);
+      changed
     }
 
     /// All programs of this computer but `awk`.
@@ -564,6 +817,46 @@ mod tests {
     }
 
     #[test]
+    fn it_answers_two_groups_while_the_third_takes_long() {
+      let folder = without_awk();
+      let check = |shell: &[&str], path, slow: &str| {
+        let functions: Vec<String> = ["gpu", "quick", "slow"]
+          .iter()
+          .map(|name| format!("{name}() {{ {}echo; }}", if *name == slow { "sleep 2; " } else { "" }))
+          .collect();
+        let mut host = Host::start(shell, &with_functions(&functions.join("\n")), path);
+        host.send(&format!("read {slow}\n"));
+        let others: Vec<&str> = ["gpu", "quick", "slow"]
+          .into_iter()
+          .filter(|name| *name != slow)
+          .collect();
+        for _ in 0..5 {
+          for other in &others {
+            host.send(&format!("read {other}\n"));
+            loop {
+              let line = host.line();
+              assert_ne!(line, format!("{slow} >"), "{shell:?}");
+              if line == format!("{other} >") {
+                break;
+              }
+            }
+          }
+        }
+        while host.line() != format!("{slow} >") {}
+      };
+      std::thread::scope(|scope| {
+        for shell in shells() {
+          for path in [None, Some(folder.path())] {
+            for slow in ["gpu", "quick", "slow"] {
+              let (shell, check) = (shell.clone(), &check);
+              scope.spawn(move || check(&shell, path, slow));
+            }
+          }
+        }
+      });
+    }
+
+    #[test]
     fn it_cuts_a_long_line_and_loses_nothing() {
       let text = "0123456789".repeat(1000);
       let script = with_reading(&format!("echo {text}; echo; echo short"));
@@ -571,7 +864,7 @@ mod tests {
       let check = |shell: &[&str], path: &Path| {
         let mut host = Host::start(shell, &script, Some(path));
         // The input stays open and no other request follows, so a part that waits for one would never come.
-        host.send(READ_ALL);
+        host.send(Group::All.request());
         let mut parser = Parser {
           is_ready: true,
           ..Parser::default()
@@ -585,7 +878,7 @@ mod tests {
           parser.push(&line).unwrap();
         }
         let awk = std::fs::read_link(path.join("awk"));
-        assert!(parser.text == format!("{text}\n\nshort\n"), "{shell:?} {awk:?}");
+        assert!(parser.texts[0] == format!("{text}\n\nshort\n"), "{shell:?} {awk:?}");
       };
       std::thread::scope(|scope| {
         for shell in shells() {
@@ -595,6 +888,43 @@ mod tests {
           }
         }
       });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn it_ends_a_program_that_hangs_and_says_so() {
+      use std::os::unix::fs::PermissionsExt;
+
+      let folder = without_awk();
+      // BusyBox can run its own df and ps before looking in PATH.
+      for name in ["test-df", "test-ps", "nvidia-smi"] {
+        let path = folder.path().join(name);
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, "#!/bin/sh\nexec sleep 20\n").unwrap();
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+      }
+      let script = super::super::script(true)
+        .replace("timeout 30", "timeout 1")
+        .replace("within df", "within test-df")
+        .replace("within ps", "within test-ps");
+      for shell in shells() {
+        let mut host = Host::start(&shell, &script, Some(folder.path()));
+        for (name, late) in [("slow", "slow |@@ late"), ("gpu", "gpu |nvidia @@ late")] {
+          // The second request starts the program again.
+          for _ in 0..2 {
+            host.send(&format!("read {name}\n"));
+            let end = format!("{name} >");
+            let lines: Vec<String> = std::iter::repeat_with(|| host.line())
+              .take_while(|line| *line != end)
+              .collect();
+            assert_eq!(
+              lines.iter().filter(|line| *line == late).count(),
+              if name == "slow" { 2 } else { 1 },
+              "{shell:?} {name}"
+            );
+          }
+        }
+      }
     }
 
     #[test]
@@ -611,10 +941,10 @@ mod tests {
       let folder = without_awk();
       let check = |shell: &[&str], path| {
         let mut host = Host::start(shell, &with_reading("echo; sleep 2; echo"), path);
-        host.send(READ_ALL);
+        host.send(Group::All.request());
         while host.line() != "all <" {}
         host.send("nonsense\n\nread nothing\n");
-        host.send(READ_ALL);
+        host.send(Group::All.request());
         let lines: Vec<String> = (0..7).map(|_| host.line()).collect();
         // The second one starts before the first one ends.
         let second = lines.iter().position(|line| line == "all <").unwrap();
@@ -635,7 +965,7 @@ mod tests {
     fn it_keeps_its_input_from_the_commands_of_a_reading() {
       for shell in shells() {
         let mut host = Host::start(&shell, &with_reading("cat"), None);
-        host.send(&READ_ALL.repeat(20));
+        host.send(&Group::All.request().repeat(20));
         let lines: Vec<String> = (0..40).map(|_| host.line()).collect();
         assert_eq!(lines.iter().filter(|line| *line == "all >").count(), 20);
       }

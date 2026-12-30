@@ -1,6 +1,6 @@
 use std::{path::Path, process::Stdio, time::Duration};
 
-use mako_collector::{Heard, Parser, READ_ALL, inventory};
+use mako_collector::{Group, Heard, Parser, inventory};
 use mako_model::{Inventory, Target};
 use tokio::{
   io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -11,17 +11,71 @@ use tokio::{
 
 use crate::{
   Error, Event,
+  pace::Pace,
   source::{Looks, Reporter},
 };
 
-/// How long a host may send no line of a reading before it counts as lost.
+/// How long a host may send neither the quick numbers nor a line of a whole reading before it counts as lost.
 const PATIENCE: Duration = Duration::from_secs(45);
-/// How long a host rests between two readings.
+/// How long a host that does not show rests between two readings.
 const REST: Duration = Duration::from_secs(2);
 /// How `ssh` ends when something of its own failed. Any other number comes from the host.
 const SSH_FAILED: i32 = 255;
 
-pub async fn run(program: &Path, host: &Target, reporter: &mut Reporter) -> Result<(), Error> {
+/// What a host works on, and when Mako asks it for more. It has one job of each group at most, so none ever waits.
+#[derive(Default)]
+struct Requests {
+  busy: Vec<Group>,
+  /// From when the pause before the next request counts: for the quick numbers or a whole reading, for the slow values
+  /// and for the GPUs. It is absent before the first one.
+  since: [Option<Instant>; 3],
+  /// How often to ask for each group, or nothing for a whole reading now and then.
+  step: Option<Duration>,
+}
+
+impl Requests {
+  fn asked(&mut self, group: Group, now: Instant) {
+    // A small delay does not move the later ones.
+    let due = self.due(group).filter(|due| now < *due + self.pause());
+    self.since[slot(group)] = Some(due.unwrap_or(now));
+    self.busy.push(group);
+  }
+
+  fn due(&self, group: Group) -> Option<Instant> {
+    self.since[slot(group)].map(|since| since + self.pause())
+  }
+
+  fn ended(&mut self, group: Group, now: Instant) {
+    self.busy.retain(|busy| *busy != group);
+    if group == Group::All {
+      self.since[slot(group)] = Some(now);
+    }
+  }
+
+  /// The next request, and when it is due if that is not at once.
+  fn next(&self) -> Option<(Group, Option<Instant>)> {
+    if self.busy.contains(&Group::All) {
+      return None;
+    }
+    let groups: &[Group] = if self.step.is_some() {
+      &[Group::Quick, Group::Slow, Group::Gpu]
+    } else if self.busy.is_empty() {
+      &[Group::All]
+    } else {
+      // A whole reading would start a second job of the group that is still at it.
+      &[Group::Quick]
+    };
+    let free = groups.iter().filter(|group| !self.busy.contains(group));
+    free.map(|group| (*group, self.due(*group))).min_by_key(|(_, due)| *due)
+  }
+
+  fn pause(&self) -> Duration {
+    self.step.unwrap_or(REST)
+  }
+}
+
+/// Reads a host over SSH. While a Linux host shows, it asks for each group of values by itself, at the pace that counts.
+pub async fn run(program: &Path, host: &Target, pace: &mut Pace, reporter: &mut Reporter) -> Result<(), Error> {
   let mut child = shell(program, host)?;
   let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
   else {
@@ -36,11 +90,12 @@ pub async fn run(program: &Path, host: &Target, reporter: &mut Reporter) -> Resu
   let mut parser = Parser::default();
   let mut connected = false;
   let mut lost_at = Instant::now() + PATIENCE;
-  // When to ask for the next reading. It is absent while the host works on one, so that no two ever wait.
-  let mut ask_at = None;
+  // Absent until the host is ready.
+  let mut requests: Option<Requests> = None;
   let next = look(program, host, reporter.looks());
   pin!(next);
   loop {
+    let request = requests.as_ref().and_then(Requests::next);
     tokio::select! {
       line = timeout_at(lost_at, lines.next_line()) => {
         let line = line??;
@@ -52,28 +107,51 @@ pub async fn run(program: &Path, host: &Target, reporter: &mut Reporter) -> Resu
           break;
         };
         match parser.push(&line)? {
-          Heard::End(snapshot) => {
-            // Each reading may be that long.
+          Heard::End(group, snapshot) => {
             lines.get_mut().set_limit(inventory::OUTPUT_LIMIT);
-            lost_at = Instant::now() + PATIENCE;
-            ask_at = Some(Instant::now() + REST);
+            if let Some(requests) = &mut requests {
+              requests.ended(group, Instant::now());
+            }
+            if matches!(group, Group::All | Group::Quick) {
+              lost_at = Instant::now() + PATIENCE;
+            }
             if let Some(snapshot) = snapshot {
               if !connected {
-                reporter.send(Event::Connected("key login · polls every 2s".into()));
+                reporter.send(Event::Connected("key login · no agent".into()));
                 connected = true;
               }
               reporter.send(Event::Snapshot(snapshot));
             }
           }
           Heard::Other => {}
-          Heard::Part => lost_at = Instant::now() + PATIENCE,
-          Heard::Ready => ask_at = Some(Instant::now()),
+          Heard::Part(group) => {
+            // The parser counts the length of each answer. This is for a line with no end.
+            lines.get_mut().set_limit(inventory::OUTPUT_LIMIT);
+            if group == Group::All {
+              lost_at = Instant::now() + PATIENCE;
+            }
+          }
+          Heard::Ready => {
+            requests = Some(Requests {
+              step: pace.shown().filter(|_| parser.has_groups()),
+              ..Requests::default()
+            });
+          }
         }
       }
-      () = sleep_until(ask_at.unwrap_or(lost_at)), if ask_at.is_some() => {
-        ask_at = None;
-        let _ = stdin.write_all(READ_ALL.as_bytes()).await;
-      }
+      () = pace.changed() => if let Some(requests) = &mut requests {
+        requests.step = pace.shown().filter(|_| parser.has_groups());
+      },
+      group = async {
+        let (group, due) = request?;
+        if let Some(due) = due {
+          sleep_until(due).await;
+        }
+        Some(group)
+      }, if request.is_some() => if let (Some(group), Some(requests)) = (group, &mut requests) {
+        requests.asked(group, Instant::now());
+        let _ = stdin.write_all(group.request().as_bytes()).await;
+      },
       result = &mut next, if connected => {
         reporter.look(result);
         next.set(look(program, host, reporter.looks()));
@@ -186,6 +264,15 @@ async fn read(program: &Path, host: &Target) -> Result<Inventory, Error> {
       last_line(&complaint)
     })
   })
+}
+
+/// The place of a group in `Requests::since`.
+fn slot(group: Group) -> usize {
+  match group {
+    Group::All | Group::Quick => 0,
+    Group::Slow => 1,
+    Group::Gpu => 2,
+  }
 }
 
 /// Starts a shell on the host that reads a script.
@@ -422,14 +509,112 @@ Host key verification failed.\r
     }
   }
 
+  mod requests {
+    use super::*;
+
+    mod next {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      const STEP: Duration = Duration::from_millis(100);
+
+      /// A host that needs this many steps for each group, on a clock that a test steps.
+      struct Lab {
+        /// Each request with its step.
+        asked: Vec<(u32, Group)>,
+        jobs: Vec<(u32, Group)>,
+        now: u32,
+        requests: Requests,
+        start: Instant,
+        takes: fn(Group) -> u32,
+      }
+
+      impl Lab {
+        fn new(step: Option<Duration>, takes: fn(Group) -> u32) -> Self {
+          let requests = Requests {
+            step,
+            ..Requests::default()
+          };
+          Self {
+            asked: Vec::new(),
+            jobs: Vec::new(),
+            now: 0,
+            requests,
+            start: Instant::now(),
+            takes,
+          }
+        }
+
+        /// The steps in which it was asked for this.
+        fn of(&self, group: Group) -> Vec<u32> {
+          let asked = self.asked.iter().filter(|(_, asked)| *asked == group);
+          asked.map(|(step, _)| *step).collect()
+        }
+
+        fn pass(&mut self, steps: u32) {
+          for _ in 0..steps {
+            let now = self.start + STEP * self.now;
+            for (_, group) in self.jobs.extract_if(.., |(end, _)| *end <= self.now) {
+              self.requests.ended(group, now);
+            }
+            while let Some((group, _)) = self.requests.next().filter(|(_, due)| due.is_none_or(|due| due <= now)) {
+              assert!(self.jobs.iter().all(|(_, job)| *job != group && *job != Group::All));
+              self.requests.asked(group, now);
+              self.jobs.push((self.now + (self.takes)(group), group));
+              self.asked.push((self.now, group));
+            }
+            self.now += 1;
+          }
+        }
+      }
+
+      #[test]
+      fn it_asks_for_a_group_again_once_it_has_ended() {
+        let mut lab = Lab::new(Some(STEP), |group| match group {
+          Group::Gpu => 1000,
+          Group::Quick => 4,
+          _ => 1,
+        });
+        lab.pass(20);
+        assert_eq!(lab.of(Group::Gpu), [0]);
+        assert_eq!(lab.of(Group::Quick), [0, 4, 8, 12, 16]);
+        assert_eq!(lab.of(Group::Slow).len(), 20);
+      }
+
+      #[test]
+      fn it_asks_for_whole_readings_with_a_rest_after_each() {
+        let mut lab = Lab::new(None, |_| 5);
+        lab.pass(60);
+        assert_eq!(lab.of(Group::All), [0, 25, 50]);
+        assert_eq!(lab.asked.len(), 3);
+      }
+
+      #[test]
+      fn it_changes_the_pace_with_no_gap_and_no_second_job() {
+        let mut lab = Lab::new(None, |group| if group == Group::Gpu { 50 } else { 1 });
+        lab.pass(10);
+        lab.requests.step = Some(STEP);
+        lab.pass(10);
+        assert_eq!(lab.of(Group::Quick), (10..20).collect::<Vec<_>>());
+        // The GPUs are at it until step 60, and hold up no quick number.
+        lab.requests.step = None;
+        lab.pass(80);
+        assert_eq!(lab.of(Group::Quick)[10..], [39, 59]);
+        assert_eq!(lab.of(Group::All), [0, 79]);
+      }
+    }
+  }
+
   #[cfg(unix)]
   mod run {
     use mako_model::SourceType;
     use pretty_assertions::assert_eq;
-    use tokio::sync::mpsc;
+    use tokio::sync::{mpsc, watch};
 
     use super::*;
 
+    const FAST: Duration = Duration::from_millis(100);
     const REFUSED: &str = "me@pi.lan: Permission denied (publickey).";
 
     #[tokio::test]
@@ -440,7 +625,8 @@ Host key verification failed.\r
       ssh.run(&format!(
         "while read -r line && [ \"$line\" != serve ]; do :; done; echo Welcome.; echo '@@ ready Linux'; \
          while read -r line; do echo \"$line\" >> '{}'; [ \"$(wc -l < '{}')\" -lt 3 ] || continue; \
-         printf 'all %s\\n' '<' '|@@ uptime' '|1 1' '|@@ stat' '|cpu 1 1 1 1 1 1 1 1' '|@@ load' '|1 1 1' '>'; done",
+         printf 'all %s\\n' '<' '|@@ uptime' \"|$(wc -l < '{}') 1\" '|@@ stat' '|cpu 1 1 1 1 1 1 1 1' '|@@ load' '|1 1 1' '>'; done",
+        asked.display(),
         asked.display(),
         asked.display()
       ));
@@ -448,14 +634,47 @@ Host key verification failed.\r
       let (sender, mut receiver) = mpsc::unbounded_channel();
       let mut reporter = Reporter::new(sender, None);
       let path = ssh.path();
-      let run = super::super::run(&path, &host, &mut reporter);
+      let mut pace = Pace::new(None);
+      let run = super::super::run(&path, &host, &mut pace, &mut reporter);
       // The third request gets no answer, so no other one follows.
       assert!(timeout(REST * 5, run).await.is_err());
-      assert_eq!(std::fs::read_to_string(&asked).unwrap(), READ_ALL.repeat(3));
+      assert_eq!(std::fs::read_to_string(&asked).unwrap(), Group::All.request().repeat(3));
       assert!(matches!(receiver.recv().await, Some(Event::Connected(_))));
       assert!(matches!(receiver.recv().await, Some(Event::Snapshot(_))));
       drop(reporter);
       assert!(receiver.recv().await.is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn it_changes_its_pace_without_a_new_connection() {
+      let folder = tempfile::tempdir().unwrap();
+      let ssh = stand_in::StandIn::new(folder.path());
+      let (wish, pace) = watch::channel(None);
+      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let source = crate::Source::new(Target::new("pi", "pi.lan", SourceType::Ssh));
+      let task = tokio::spawn(source.with_ssh(ssh.path()).with_pace(pace).run(sender));
+      let mut connections = 0;
+      let mut last: Option<i64> = None;
+      for (pace, count) in [(None, 2), (Some(FAST), 30), (None, 2), (Some(FAST * 50), 3)] {
+        wish.send_replace(pace);
+        let mut snapshots = 0;
+        while snapshots < count {
+          match timeout(PATIENCE, receiver.recv()).await.unwrap().unwrap() {
+            Event::Connected(_) => connections += 1,
+            Event::Snapshot(snapshot) => {
+              snapshots += 1;
+              assert!(!snapshot.gpus_pending() && !snapshot.tasks_pending());
+              assert!(last.is_none_or(|last| last <= snapshot.at()));
+              last = Some(snapshot.at());
+            }
+            Event::Look(_) => {}
+            other => panic!("{other:?}"),
+          }
+        }
+      }
+      assert_eq!(connections, 1);
+      task.abort();
     }
 
     #[tokio::test]
@@ -495,7 +714,11 @@ Host key verification failed.\r
         let host = Target::new("pi", "pi.lan", SourceType::Ssh);
         let mut reporter = Reporter::new(mpsc::unbounded_channel().0, None);
         let path = ssh.path();
-        let end = timeout(Duration::from_secs(20), super::super::run(&path, &host, &mut reporter)).await;
+        let end = timeout(
+          Duration::from_secs(20),
+          super::super::run(&path, &host, &mut Pace::new(None), &mut reporter),
+        )
+        .await;
         assert_eq!(
           end.unwrap().unwrap_err().to_string(),
           "the host sent far more than Mako reads"
@@ -508,6 +731,9 @@ Host key verification failed.\r
       for script in [
         "while echo Welcome.; do sleep 0.01; done",
         "echo '@@ ready Linux'; while echo '@@ pong 1'; do sleep 0.01; done",
+        // It answers for the GPUs alone.
+        "echo '@@ ready Linux'; while read -r word group; do \
+         [ \"$word $group\" != 'read gpu' ] || printf 'gpu <\\ngpu >\\n'; done",
       ] {
         let folder = tempfile::tempdir().unwrap();
         let ssh = stand_in::StandIn::new(folder.path());
@@ -515,7 +741,8 @@ Host key verification failed.\r
         let host = Target::new("pi", "pi.lan", SourceType::Ssh);
         let mut reporter = Reporter::new(mpsc::unbounded_channel().0, None);
         let path = ssh.path();
-        let run = super::super::run(&path, &host, &mut reporter);
+        let mut pace = Pace::new(Some(watch::channel(Some(FAST)).1));
+        let run = super::super::run(&path, &host, &mut pace, &mut reporter);
         pin!(run);
         // Lets real lines come between the steps of the clock.
         tokio::time::pause();
@@ -549,7 +776,7 @@ Host key verification failed.\r
       let host = Target::new("pi", "pi.lan", SourceType::Ssh);
       let (sender, mut receiver) = mpsc::unbounded_channel();
       let mut reporter = Reporter::new(sender, None);
-      let end = super::super::run(&ssh.path(), &host, &mut reporter).await;
+      let end = super::super::run(&ssh.path(), &host, &mut Pace::new(None), &mut reporter).await;
       assert_eq!(end.unwrap_err().to_string(), "connection closed");
       drop(reporter);
       let mut snapshots = 0;

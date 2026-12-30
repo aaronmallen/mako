@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Changed
 
+- Mako reads a Linux host over SSH every second while it shows, even if you change nothing in Options.
 - The notes of an update scroll in a box of their own, and show bold words and links. Long ones pushed the page out of
   the window.
 - When a save of a TrueNAS host fails, paste the key again. The form now wipes the password and the key from its memory

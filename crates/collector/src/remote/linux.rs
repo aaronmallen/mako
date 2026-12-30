@@ -5,8 +5,8 @@ use mako_model::{Memory, Process, Snapshot, Tasks};
 use super::{Counters, Error, Frame};
 use crate::PROCESS_LIMIT;
 
-pub fn parse(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Counters), Error> {
-  let uptime = numbers(frame.first("uptime")?).first().copied().unwrap_or_default();
+/// Reads the numbers that the system has at hand.
+pub fn quick(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Counters), Error> {
   let now = Counters {
     busy: busy(frame.lines("stat")),
     disks: disks(frame.lines("diskio")),
@@ -19,8 +19,8 @@ pub fn parse(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Co
         Some((name.trim().to_owned(), (*fields.first()?, *fields.get(8)?)))
       })
       .collect(),
-    processes: HashMap::new(),
-    seconds: uptime,
+    seconds: seconds(frame)?,
+    ..Counters::default()
   };
   if now.busy.is_empty() {
     return Err(Error::Missing("CPU"));
@@ -30,10 +30,11 @@ pub fn parse(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Co
     .iter()
     .enumerate()
     .map(|(index, (busy, total))| {
+      // A core that is new counts from here on.
       let (before_busy, before_total) = previous
         .and_then(|previous| previous.busy.get(index))
         .copied()
-        .unwrap_or_default();
+        .unwrap_or((*busy, *total));
       let elapsed = total.saturating_sub(before_total);
       if elapsed == 0 {
         return 0.0;
@@ -41,42 +42,50 @@ pub fn parse(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Co
       (busy.saturating_sub(before_busy) as f64 / elapsed as f64 * 100.0).min(100.0)
     })
     .collect();
-  let ticks = now.busy[0]
-    .1
-    .saturating_sub(
-      previous
-        .and_then(|previous| previous.busy.first())
-        .map_or(0, |busy| busy.1),
-    )
-    .max(1);
-  let (processes, counters) = processes(frame, previous, ticks);
   let (read, write) = super::disk_rates(&now, previous);
   let load = numbers(frame.first("load")?);
   let snapshot = Snapshot::default()
     .with_core_count(usage.len() - 1)
     .with_cores(usage[1..].to_vec())
     .with_cpu(usage[0])
-    .with_cpu_temperature(temperature(frame.lines("temperature")))
     .with_disk_read(Some(read))
     .with_disk_write(Some(write))
     .with_interfaces(super::interfaces(&now, previous))
     .with_load(load.first_chunk().copied())
     .with_memory(memory(frame.lines("memory")))
+    .with_uptime(now.seconds as u64);
+  Ok((snapshot, now))
+}
+
+/// The time since the host started.
+pub fn seconds(frame: &Frame) -> Result<f64, Error> {
+  Ok(numbers(frame.first("uptime")?).first().copied().unwrap_or_default())
+}
+
+/// Reads the tasks, the temperature and the volumes, and leaves the rest of the snapshot empty.
+pub fn slow(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Counters), Error> {
+  let busy = busy(frame.lines("stat"));
+  let total = busy.first().ok_or(Error::Missing("CPU"))?.1;
+  let before = previous
+    .and_then(|previous| previous.busy.first())
+    .map_or(0, |busy| busy.1);
+  let (processes, counters) = processes(frame, previous, total.saturating_sub(before).max(1));
+  let snapshot = Snapshot::default()
+    .with_cpu_temperature(temperature(frame.lines("temperature")))
     .with_tasks(Tasks::Processes(Process::busiest(processes, PROCESS_LIMIT)))
-    .with_uptime(uptime as u64)
     .with_volumes(super::volumes(
       frame
         .lines("volumes")
         .iter()
         .filter_map(|line| Some(line.split_once(' ')?.1)),
     ));
-  Ok((
-    snapshot,
-    Counters {
-      processes: counters,
-      ..now
-    },
-  ))
+  let now = Counters {
+    busy,
+    processes: counters,
+    seconds: seconds(frame)?,
+    ..Counters::default()
+  };
+  Ok((snapshot, now))
 }
 
 fn busy(lines: &[&str]) -> Vec<(u64, u64)> {

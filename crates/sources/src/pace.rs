@@ -65,6 +65,11 @@ impl Pace {
   pub fn fast(&self) -> Option<Duration> {
     self.now.filter(|pace| *pace < SECOND)
   }
+
+  /// How often to read a host that shows: at the pace that counts now, and at least once a second.
+  pub fn shown(&self) -> Option<Duration> {
+    self.now.map(|pace| pace.min(SECOND))
+  }
 }
 
 #[cfg(test)]
@@ -142,6 +147,20 @@ mod tests {
         ] {
           let wish = watch::channel(wish.map(Duration::from_millis)).1;
           assert_eq!(Pace::new(Some(wish)).fast(), fast.map(Duration::from_millis));
+        }
+      }
+    }
+
+    mod shown {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_is_a_second_at_most() {
+        for (wish, shown) in [(None, None), (Some(300), Some(300)), (Some(5000), Some(1000))] {
+          let wish = watch::channel(wish.map(Duration::from_millis)).1;
+          assert_eq!(Pace::new(Some(wish)).shown(), shown.map(Duration::from_millis));
         }
       }
     }

@@ -196,7 +196,7 @@ impl Source {
           .await
         }
         SourceType::Local => local::run(&mut pace, &mut reporter).await,
-        SourceType::Ssh => ssh::run(&self.ssh, &self.host, &mut reporter).await,
+        SourceType::Ssh => ssh::run(&self.ssh, &self.host, &mut pace, &mut reporter).await,
         SourceType::TrueNas => {
           truenas::run(
             &mut self.host,

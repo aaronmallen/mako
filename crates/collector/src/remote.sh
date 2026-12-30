@@ -8,15 +8,31 @@ gpus() {
   #GPU
 }
 
-linux() {
+# A program that hangs ends after 30 seconds. The section says that what came before it is not whole.
+if timeout 30 true 2>/dev/null; then
+  within() {
+    timeout 30 "$@" && return
+    case $? in
+    124 | 143) section late ;;
+    *) return 1 ;;
+    esac
+  }
+else
+  within() { "$@"; }
+fi
+
+linux_quick() {
   section uptime && cat /proc/uptime
   section stat && grep '^cpu' /proc/stat
   section memory && cat /proc/meminfo
   section load && cat /proc/loadavg
   section network && cat /proc/net/dev
   section diskio && cat /proc/diskstats 2>/dev/null
+}
+
+linux_slow() {
   section volumes
-  df -PklT 2>/dev/null || df -PkT 2>/dev/null
+  within df -PklT 2>/dev/null || within df -PkT 2>/dev/null
   section temperature
   for sensor in /sys/class/hwmon/hwmon*; do
     [ -r "$sensor/name" ] || continue
@@ -26,7 +42,7 @@ linux() {
   [ "${processes:-}" = yes ] || return
   section pagesize && getconf PAGESIZE 2>/dev/null
   section users
-  ps -eo pid=,user:32= 2>/dev/null || ps -o pid,user 2>/dev/null
+  within ps -eo pid=,user:32= 2>/dev/null || within ps -o pid,user 2>/dev/null
   section processes && cat /proc/[0-9]*/stat 2>/dev/null
 }
 
@@ -44,11 +60,22 @@ darwin() {
 
 all() {
   case "$system" in
-  Linux) linux ;;
+  Linux) linux_quick && linux_slow ;;
   Darwin) darwin ;;
   esac
-  section gpu && gpus
+  gpu
 }
+
+quick() { linux_quick; }
+
+# The CPU time of a process means nothing without that of the host at the same moment.
+slow() {
+  section uptime && cat /proc/uptime
+  section stat && grep '^cpu ' /proc/stat
+  linux_slow
+}
+
+gpu() { section gpu && gpus; }
 
 # Marks each line of its input as text of the reading that the first argument names. A write of up to 512 bytes, or 4096
 # on Linux, stays in one piece between the writes of others. So it sends as many whole lines at once as fit, and cuts a
@@ -97,7 +124,8 @@ serve() {
   printf '@@ ready %s\n' "$system"
   while read -r word rest; do
     case "$word $rest" in
-    "read all") answer all </dev/null & ;;
+    # A shell can print a word about a program that was ended. It must not pass for the reason of a lost connection.
+    "read all" | "read quick" | "read slow" | "read gpu") answer "$rest" </dev/null 2>/dev/null & ;;
     esac
   done
 }
