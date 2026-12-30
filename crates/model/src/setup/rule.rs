@@ -281,40 +281,6 @@ mod tests {
       }
 
       #[test]
-      fn it_takes_the_numbers_up_to_both_ends() {
-        for (kind, lowest, highest) in [
-          (RuleMetric::Cpu, 1.0, 99.0),
-          (RuleMetric::Gpu, 1.0, 99.0),
-          (RuleMetric::Memory, 1.0, 99.0),
-          (RuleMetric::Load, 0.1, 1000.0),
-          (RuleMetric::Download, 1.0, 100_000.0),
-          (RuleMetric::Upload, 1.0, 100_000.0),
-        ] {
-          assert_eq!(metric(kind, lowest, 1), None);
-          assert_eq!(metric(kind, highest, 1440), None);
-          let too_low = Problem::TooLow {
-            lowest,
-          };
-          assert_eq!(metric(kind, 0.0, 1), Some((Field::Limit, too_low)));
-          let too_high = Problem::TooHigh {
-            highest,
-          };
-          assert_eq!(metric(kind, highest + 1.0, 1), Some((Field::Limit, too_high)));
-        }
-        let decimals = |most| {
-          Some((
-            Field::Limit,
-            Problem::TooManyDecimals {
-              most,
-            },
-          ))
-        };
-        assert_eq!(metric(RuleMetric::Load, 0.7, 5), None);
-        assert_eq!(metric(RuleMetric::Load, 8.25, 5), decimals(1));
-        assert_eq!(metric(RuleMetric::Cpu, 90.5, 5), decimals(0));
-      }
-
-      #[test]
       fn it_takes_a_minute_to_a_day() {
         let lowest = Problem::TooLow {
           lowest: 1.0,
@@ -359,6 +325,40 @@ mod tests {
             assert_eq!(condition.check(), Ok(()), "{typed} {unit:?}");
           }
         }
+      }
+
+      #[test]
+      fn it_takes_the_numbers_up_to_both_ends() {
+        for (kind, lowest, highest) in [
+          (RuleMetric::Cpu, 1.0, 99.0),
+          (RuleMetric::Gpu, 1.0, 99.0),
+          (RuleMetric::Memory, 1.0, 99.0),
+          (RuleMetric::Load, 0.1, 1000.0),
+          (RuleMetric::Download, 1.0, 100_000.0),
+          (RuleMetric::Upload, 1.0, 100_000.0),
+        ] {
+          assert_eq!(metric(kind, lowest, 1), None);
+          assert_eq!(metric(kind, highest, 1440), None);
+          let too_low = Problem::TooLow {
+            lowest,
+          };
+          assert_eq!(metric(kind, 0.0, 1), Some((Field::Limit, too_low)));
+          let too_high = Problem::TooHigh {
+            highest,
+          };
+          assert_eq!(metric(kind, highest + 1.0, 1), Some((Field::Limit, too_high)));
+        }
+        let decimals = |most| {
+          Some((
+            Field::Limit,
+            Problem::TooManyDecimals {
+              most,
+            },
+          ))
+        };
+        assert_eq!(metric(RuleMetric::Load, 0.7, 5), None);
+        assert_eq!(metric(RuleMetric::Load, 8.25, 5), decimals(1));
+        assert_eq!(metric(RuleMetric::Cpu, 90.5, 5), decimals(0));
       }
     }
 

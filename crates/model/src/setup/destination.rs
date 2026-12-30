@@ -27,16 +27,6 @@ impl Destination {
     }
   }
 
-  /// Checks each field, and gives back what to keep: without spaces around a secret, and with an address that holds
-  /// only what counts. A secret that is absent is no error here, since a changed destination may leave it out.
-  pub fn checked(self) -> Result<Self, CheckError> {
-    check::line(Field::Name, &self.name, check::NAME)?;
-    Ok(Self {
-      service: self.service.checked()?,
-      ..self
-    })
-  }
-
   /// Checks that each secret is there, for a destination that the watcher is about to keep.
   pub fn check_secrets(&self) -> Result<(), CheckError> {
     let field = match &self.service {
@@ -61,6 +51,16 @@ impl Destination {
       _ => return Ok(()),
     };
     Err(CheckError::new(field, Problem::Missing))
+  }
+
+  /// Checks each field, and gives back what to keep: without spaces around a secret, and with an address that holds
+  /// only what counts. A secret that is absent is no error here, since a changed destination may leave it out.
+  pub fn checked(self) -> Result<Self, CheckError> {
+    check::line(Field::Name, &self.name, check::NAME)?;
+    Ok(Self {
+      service: self.service.checked()?,
+      ..self
+    })
   }
 
   pub fn shown(&self) -> ShownDestination {

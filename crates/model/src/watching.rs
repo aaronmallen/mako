@@ -218,6 +218,40 @@ pub struct TestState {
   pub started: i64,
 }
 
+/// Why the watcher cannot use its file. It holds no word of the error, since that can quote the file.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
+pub enum Unusable {
+  #[error("watcher.json is damaged. To start with an empty setup, move the file away and open Mako again")]
+  Damaged,
+  #[error("a newer version wrote watcher.json. Update Mako, or move the file away and open Mako again")]
+  Newer,
+  #[error("Mako may not read watcher.json")]
+  Unreadable,
+}
+
+/// How one host of the setup is.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct WatchedHealth {
+  pub health: HostHealth,
+  pub host: ItemId,
+}
+
+/// The ID of the file in which a watcher keeps its setup. It stays the same for as long as the file lives, so a Mako can
+/// tell whether it still talks to the same setup.
+pub type WatcherId = Bytes<16>;
+
+/// How the watcher does.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatcherReport {
+  /// The watcher cannot use its file.
+  CannotRead(Unusable),
+  /// Its code failed.
+  Stopped,
+  Watching(Box<Watching>),
+}
+
 /// What the running watcher shows. Each time in it is by the clock of the watcher.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Watching {
@@ -291,40 +325,6 @@ impl Watching {
     rule.destinations().is_empty() || hosts.all(|host| self.reports(host.id(), rule.condition()) == Reported::No)
   }
 }
-
-/// How one host of the setup is.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct WatchedHealth {
-  pub health: HostHealth,
-  pub host: ItemId,
-}
-
-/// How the watcher does.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WatcherReport {
-  /// The watcher cannot use its file.
-  CannotRead(Unusable),
-  /// Its code failed.
-  Stopped,
-  Watching(Box<Watching>),
-}
-
-/// Why the watcher cannot use its file. It holds no word of the error, since that can quote the file.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, thiserror::Error)]
-#[serde(rename_all = "snake_case")]
-pub enum Unusable {
-  #[error("watcher.json is damaged. To start with an empty setup, move the file away and open Mako again")]
-  Damaged,
-  #[error("a newer version wrote watcher.json. Update Mako, or move the file away and open Mako again")]
-  Newer,
-  #[error("Mako may not read watcher.json")]
-  Unreadable,
-}
-
-/// The ID of the file in which a watcher keeps its setup. It stays the same for as long as the file lives, so a Mako can
-/// tell whether it still talks to the same setup.
-pub type WatcherId = Bytes<16>;
 
 #[cfg(test)]
 mod tests {

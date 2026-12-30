@@ -184,24 +184,6 @@ pub enum Problem {
   WrongLength { expected: usize, length: usize },
 }
 
-/// Checks the length of a text and that it is one line.
-pub fn line(field: Field, text: &str, most: usize) -> Result<(), CheckError> {
-  let length = text.chars().count();
-  let problem = if text.trim().is_empty() {
-    Problem::Missing
-  } else if text.chars().any(char::is_control) {
-    Problem::ControlCharacter
-  } else if length > most {
-    Problem::TooLong {
-      length,
-      most,
-    }
-  } else {
-    return Ok(());
-  };
-  Err(CheckError::new(field, problem))
-}
-
 /// Checks a name against the others of its list, whatever the case of their letters. `id` is the item that gets the
 /// name, or none for a new one, which also needs room in the list.
 pub fn check_name<T: Named, U: Named>(value: &T, id: Option<ItemId>, items: &[Item<U>]) -> Result<(), CheckError> {
@@ -224,4 +206,22 @@ pub fn check_name<T: Named, U: Named>(value: &T, id: Option<ItemId>, items: &[It
     return Err(CheckError::new(Field::Name, Problem::Taken));
   }
   Ok(())
+}
+
+/// Checks the length of a text and that it is one line.
+pub fn line(field: Field, text: &str, most: usize) -> Result<(), CheckError> {
+  let length = text.chars().count();
+  let problem = if text.trim().is_empty() {
+    Problem::Missing
+  } else if text.chars().any(char::is_control) {
+    Problem::ControlCharacter
+  } else if length > most {
+    Problem::TooLong {
+      length,
+      most,
+    }
+  } else {
+    return Ok(());
+  };
+  Err(CheckError::new(field, problem))
 }

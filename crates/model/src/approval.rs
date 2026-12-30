@@ -22,6 +22,21 @@ const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const KEY_PREFIX: &str = "mako-key1-";
 const NAME_LIMIT: usize = 64;
 
+/// Why a part of an approval is none.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum ApprovalError {
+  #[error("these are not the bytes of an approval")]
+  Bytes,
+  #[error("this is not a code")]
+  Code,
+  #[error("this is not the ID of an approval")]
+  Id,
+  #[error("this is not the key of a Mako")]
+  Key,
+  #[error("the system gave no random numbers")]
+  Random,
+}
+
 /// The ID of one approval, as a person types it in a command.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(into = "String", try_from = "String")]
@@ -59,21 +74,6 @@ impl TryFrom<String> for ApprovalId {
   fn try_from(source: String) -> Result<Self, Self::Error> {
     source.parse()
   }
-}
-
-/// Why a part of an approval is none.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum ApprovalError {
-  #[error("these are not the bytes of an approval")]
-  Bytes,
-  #[error("this is not a code")]
-  Code,
-  #[error("this is not the ID of an approval")]
-  Id,
-  #[error("this is not the key of a Mako")]
-  Key,
-  #[error("the system gave no random numbers")]
-  Random,
 }
 
 /// So many bytes, as hex digits in a message.
