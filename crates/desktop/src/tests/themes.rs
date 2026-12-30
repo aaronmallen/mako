@@ -103,7 +103,9 @@ fn it_colors_what_is_open() {
   stage.click("close-picker");
   stage.click("add-host");
   stage.click("TrueNAS API");
+  stage.click("Paste a key");
   stage.type_into("API key", "secret");
+  assert!(stage.is_typing());
   stage.press(&["ctrl-a"]);
   assert_no_old_color(&mut stage, "#352941");
 }

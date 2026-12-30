@@ -1,5 +1,7 @@
 //! What changed on a host and when, newest first.
 
+mod changes;
+
 use std::{
   collections::{HashMap, HashSet},
   fmt::{self, Display, Formatter},
@@ -210,6 +212,7 @@ pub struct LogScreen {
   problem: Option<Problem>,
   /// The entry to go to once the file has it.
   reveal: Option<Key>,
+  round: changes::Round,
   row_focus: FocusHandle,
   /// What happened to the words that the user wrote last.
   pub(super) said: Option<String>,
@@ -258,6 +261,7 @@ impl LogScreen {
       page: LongPage::new(cx),
       problem: None,
       reveal: None,
+      round: changes::Round::default(),
       row_focus: cx.focus_handle().tab_index(0).tab_stop(true),
       said: None,
       seen: None,
@@ -291,6 +295,7 @@ impl LogScreen {
       return;
     };
     let made = Made {
+      changes: self.at == LogPlace::Changes,
       count: self.count,
       find,
       form: self.form(),
@@ -310,6 +315,8 @@ impl LogScreen {
   /// Reads the log again from the start, as after a change of folder.
   pub fn forget(&mut self) {
     self.asked = None;
+    self.round = changes::Round::default();
+    self.turn += 1;
     self.made = None;
     self.problem = None;
     self.seen = None;
@@ -456,6 +463,7 @@ impl LogScreen {
       return;
     };
     let mut made = self.made.clone().unwrap_or_else(|| Made {
+      changes: self.at == LogPlace::Changes,
       count: self.count,
       find: Find::default(),
       form: self.form(),
@@ -577,6 +585,7 @@ impl LogScreen {
 /// What the rows are made of.
 #[derive(Clone, Debug, PartialEq)]
 struct Made {
+  changes: bool,
   count: usize,
   find: Find,
   /// The entry that has the open form, and the focus of that.
@@ -600,6 +609,9 @@ impl Mako {
 
   /// Reads the log that shows when its file changed. The answer comes later, since a share can be slow.
   pub(crate) fn follow_log(&mut self, cx: &mut Context<Self>) {
+    if self.shows_log(LogPlace::Changes) {
+      return self.follow_changes(cx);
+    }
     let log = &self.docs.log;
     let is_due = log
       .asked
@@ -922,6 +934,35 @@ impl Mako {
         )
         .child(div().text_color(palette.muted).child(line.clone()))
         .into_any_element(),
+      Some(Row::Starts(starts)) => {
+        let hosts = starts
+          .iter()
+          .map(|thing| changes::name(&thing.key.log).to_string())
+          .collect::<Vec<_>>();
+        let text = format!(
+          "The logs of {} hosts start here: {}. Nothing before it is known.",
+          hosts.len(),
+          hosts.join(", ")
+        );
+        div()
+          .px(px(20.0))
+          .py(px(6.0))
+          .child(
+            div()
+              .id(SharedString::from(format!("starts {:?}", starts[0].day)))
+              .aria_label(text.clone())
+              .role(Role::Note)
+              .border_y_2()
+              .border_color(palette.line)
+              .border_dashed()
+              .px(px(12.0))
+              .py(px(8.0))
+              .text_color(palette.muted)
+              .child(text)
+              .test_support(),
+          )
+          .into_any_element()
+      }
       Some(Row::Thing {
         find,
         form,
@@ -972,6 +1013,7 @@ impl Mako {
   /// Whether the log on this page is what the user sees now.
   pub(super) fn shows_log(&self, at: LogPlace) -> bool {
     match (at, &self.screen) {
+      (LogPlace::Changes, Screen::Changes) => true,
       (LogPlace::Host, Screen::Host(name)) => {
         self.docs.shows(DocsTab::Log) && *self.docs.log.of == LogOf::Host(name.clone())
       }
@@ -1027,11 +1069,24 @@ impl Mako {
       .map_or_else(|| "No date".to_owned(), |day| day_name(day, today()));
     let ring = palette.strong;
     let key = thing.key.clone();
+    let id = match (&*key.log, at) {
+      (LogOf::Host(name), LogPlace::Changes) => format!("host {name:?} {key}"),
+      (LogOf::Lab, LogPlace::Changes) => format!("lab {key}"),
+      _ => key.to_string(),
+    };
+    let origin = || (at == LogPlace::Changes).then(|| self.change_origin(&key.log));
+    let say_where = |say: String| {
+      if at == LogPlace::Changes {
+        format!("{}, {say}", changes::name(&key.log))
+      } else {
+        say
+      }
+    };
     let article = |say: String| {
       let key = key.clone();
       div()
-        .id(SharedString::from(format!("log {key}")))
-        .aria_label(say)
+        .id(SharedString::from(format!("log {id}")))
+        .aria_label(say_where(say))
         .border_2()
         .border_color(if is_found { palette.accent } else { palette.panel })
         .flex()
@@ -1050,13 +1105,14 @@ impl Mako {
         .px(px(8.0))
         .py(px(8.0))
         .role(Role::Article)
+        .when(thing.changes().is_none(), |row| row.children(origin()))
         .when(is_current, |article| article.track_focus(&log.row_focus))
     };
     let outer = div().px(px(10.0)).py(px(2.0));
     let buttons = || {
       self
         .log_buttons(at, thing, self.can_write_log(&thing.key.log), cx)
-        .filter(|_| !has_form)
+        .filter(|_| at == LogPlace::Host && !has_form)
     };
     let form = || has_form.then(|| self.log_form(at, cx)).flatten();
     let small = |text: String| div().text_color(palette.muted).text_size(px(18.0)).child(text);
@@ -1090,9 +1146,9 @@ impl Mako {
           }
         };
         let press = toggle.clone();
-        let list = |id: &'static str| {
+        let list = |part: &'static str| {
           div()
-            .id(SharedString::from(format!("{id} {key}")))
+            .id(SharedString::from(format!("{part} {id}")))
             .flex()
             .flex_col()
             .gap(px(2.0))
@@ -1101,7 +1157,7 @@ impl Mako {
         let changes = |lines: &[&Line], count: usize, part: &str| -> Vec<AnyElement> {
           let lines = lines.iter().take(count).enumerate();
           lines
-            .map(|(index, line)| change(line, format!("log line {key} {part}{index}"), palette).into_any_element())
+            .map(|(index, line)| change(line, format!("log line {id} {part}{index}"), palette).into_any_element())
             .collect()
         };
         outer
@@ -1120,6 +1176,7 @@ impl Mako {
                   .gap_x(px(12.0))
                   .gap_y(px(4.0))
                   .items_baseline()
+                  .children(origin())
                   .child(div().text_color(palette.strong).child(when))
                   .children(why(entry).map(|why| small(why.into()))),
               )
@@ -1135,7 +1192,7 @@ impl Mako {
               .when(has_fold, |article| {
                 let mark = if open.is_some() { "▼" } else { "▶" };
                 article.child(
-                  button(SharedString::from(format!("log fold {key}")), fold.clone(), palette)
+                  button(SharedString::from(format!("log fold {id}")), fold.clone(), palette)
                     .aria_expanded(open.is_some())
                     .bg(palette.panel)
                     .border_color(palette.panel)
@@ -1163,7 +1220,7 @@ impl Mako {
                 let next = open.unwrap_or(FOLD).max(if more_lines > 0 { limit } else { 0 }) + FOLD;
                 let key = key.clone();
                 article.child(
-                  button(SharedString::from(format!("log more {key}")), label.clone(), palette)
+                  button(SharedString::from(format!("log more {id}")), label.clone(), palette)
                     .on_click(cx.listener(move |this, _, _, cx| {
                       this.docs.log_on_mut(at).opened.insert(key.clone(), next);
                       cx.notify();
@@ -1194,8 +1251,8 @@ impl Mako {
           .py(px(6.0))
           .child(
             div()
-              .id(SharedString::from(format!("log {key}")))
-              .aria_label(text.clone())
+              .id(SharedString::from(format!("log {id}")))
+              .aria_label(say_where(text.clone()))
               .border_b_2()
               .border_color(palette.line)
               .border_dashed()
@@ -1204,6 +1261,7 @@ impl Mako {
               .px(px(12.0))
               .py(px(8.0))
               .role(Role::Note)
+              .children(origin())
               .text_color(palette.muted)
               .child(text)
               .test_support(),
@@ -1276,6 +1334,7 @@ struct Read {
 pub enum Row {
   Day(SharedString),
   Older(SharedString),
+  Starts(Vec<Arc<Thing>>),
   Thing {
     find: Option<Arc<Find>>,
     /// The form that is open in it.
@@ -1502,6 +1561,46 @@ fn is_mark(thing: &Thing) -> bool {
   matches!(&thing.item.kind, ItemKind::Found { .. }) && thing.changes().is_none()
 }
 
+/// Joins already read logs in Servers order. A host's own page keeps its file order.
+fn joined<'a>(logs: impl IntoIterator<Item = &'a Things>) -> Things {
+  use std::cmp::Reverse;
+
+  let mut all = Vec::new();
+  for (host, log) in logs.into_iter().enumerate() {
+    for group in log.chunk_by(|a, b| a.day == b.day) {
+      let time = |thing: &Arc<Thing>| match &thing.item.kind {
+        ItemKind::Found {
+          entry, ..
+        }
+        | ItemKind::Lost {
+          entry, ..
+        } => Some(entry.to()),
+        _ => None,
+      };
+      // Text before the first look takes its time. After that it follows the look above it.
+      let mut at = group.iter().find_map(time);
+      for thing in group {
+        at = time(thing).or(at);
+        let (rank, when) = match (&*thing.key.log, thing.day, &thing.item.kind) {
+          (LogOf::Lab, ..) => (0, None),
+          (_, None, _)
+          | (
+            _,
+            _,
+            ItemKind::Yours {
+              ..
+            },
+          ) => (1, None),
+          _ => (2, at),
+        };
+        all.push(((Reverse(thing.day), rank, Reverse(when), host), thing.clone()));
+      }
+    }
+  }
+  all.sort_by_key(|(key, _)| *key);
+  Arc::new(all.into_iter().map(|(_, thing)| thing).collect())
+}
+
 /// The words of an entry that is no change.
 fn mark_words(entry: &Entry, clock: &Clock) -> String {
   let (from, to) = (
@@ -1609,6 +1708,7 @@ fn rows(things: &[Arc<Thing>], made: &Made) -> (Vec<Row>, Shown) {
   };
   let mut rows = Vec::new();
   let mut last: Option<Option<Date>> = None;
+  let mut start: Option<usize> = None;
   let count = if is_narrowed { things.len() } else { made.count };
   for thing in things.iter().take(count) {
     if let Some(find) = &find {
@@ -1622,10 +1722,25 @@ fn rows(things: &[Arc<Thing>], made: &Made) -> (Vec<Row>, Shown) {
     }
     if last != Some(thing.day) {
       last = Some(thing.day);
+      start = None;
       let label = thing
         .day
         .map_or_else(|| "No date".into(), |day| day_name(day, made.today));
       rows.push(Row::Day(label.into()));
+    }
+    if made.changes && matches!(&thing.item.kind, ItemKind::Found { entry, .. } if *entry.kind() == EntryKind::Started)
+    {
+      if let Some(index) = start {
+        match &mut rows[index] {
+          Row::Thing {
+            thing: first, ..
+          } => rows[index] = Row::Starts(vec![first.clone(), thing.clone()]),
+          Row::Starts(starts) => starts.push(thing.clone()),
+          _ => unreachable!(),
+        }
+        continue;
+      }
+      start = Some(rows.len());
     }
     rows.push(Row::Thing {
       find: find.clone(),
@@ -1645,6 +1760,7 @@ fn rows(things: &[Arc<Thing>], made: &Made) -> (Vec<Row>, Shown) {
     });
     let since = shown.since.map(|day| short_day(day, made.today));
     let line = match (back, since) {
+      (Some(back), Some(since)) if made.changes => format!("Showing back to {back}. The logs go back to {since}."),
       (Some(back), Some(since)) => format!("Showing back to {back}. The log goes back to {since}."),
       _ => String::new(),
     };
@@ -1815,47 +1931,6 @@ fn yours(label: &str, text: &str, palette: &Palette) -> Div {
     .child(div().max_w_full().child(text.to_owned()))
 }
 
-/// Joins already read logs in Servers order. A host's own page keeps its file order.
-#[cfg(test)]
-fn joined<'a>(logs: impl IntoIterator<Item = &'a Things>) -> Things {
-  use std::cmp::Reverse;
-
-  let mut all = Vec::new();
-  for (host, log) in logs.into_iter().enumerate() {
-    for group in log.chunk_by(|a, b| a.day == b.day) {
-      let time = |thing: &Arc<Thing>| match &thing.item.kind {
-        ItemKind::Found {
-          entry, ..
-        }
-        | ItemKind::Lost {
-          entry, ..
-        } => Some(entry.to()),
-        _ => None,
-      };
-      // Text before the first look takes its time. After that it follows the look above it.
-      let mut at = group.iter().find_map(time);
-      for thing in group {
-        at = time(thing).or(at);
-        let (rank, when) = match (&*thing.key.log, thing.day, &thing.item.kind) {
-          (LogOf::Lab, ..) => (0, None),
-          (_, None, _)
-          | (
-            _,
-            _,
-            ItemKind::Yours {
-              ..
-            },
-          ) => (1, None),
-          _ => (2, at),
-        };
-        all.push(((Reverse(thing.day), rank, Reverse(when), host), thing.clone()));
-      }
-    }
-  }
-  all.sort_by_key(|(key, _)| *key);
-  Arc::new(all.into_iter().map(|(_, thing)| thing).collect())
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -1977,6 +2052,7 @@ mod tests {
       assert_eq!(news(&host, &both, &Find::default()), 1);
       // A fold that is open in one of them stays closed in the other.
       let made = Made {
+        changes: false,
         count: STEP,
         find: Find::default(),
         form: None,

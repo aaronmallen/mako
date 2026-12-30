@@ -62,7 +62,7 @@ fn it_keeps_the_names_below_the_controls_in_a_small_window() {
         assert!(id.starts_with("window-") && (layout == Layout::None || id != "window-close"));
       }
     }
-    for id in ["Overview", "Lookup", "Alerts", "Servers", "Options", "Help"] {
+    for id in ["Overview", "Lookup", "Changes", "Alerts", "Servers", "Options", "Help"] {
       let bounds = stage.find(id.into()).unwrap().bounds();
       assert!(
         bounds.left() >= px(24.0) && bounds.right() <= px(536.0),

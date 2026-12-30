@@ -255,6 +255,9 @@ impl Mako {
     }
     self.overview.leave();
     self.servers.leave();
+    if screen == Screen::Changes {
+      self.open_changes(window, cx);
+    }
     self.screen = screen;
     self.scroll.set_offset(point(px(0.0), px(0.0)));
     let focus = if self.screen == Screen::Alerts {
@@ -282,6 +285,7 @@ impl Mako {
     let tabs = [
       ("Overview", Screen::Overview),
       ("Lookup", Screen::Lookup),
+      ("Changes", Screen::Changes),
       ("Alerts", Screen::Alerts),
       ("Servers", Screen::Servers),
       ("Options", Screen::Options),
@@ -440,7 +444,7 @@ impl Mako {
   fn is_long(&self) -> bool {
     match self.screen {
       Screen::Host(_) => self.docs.is_long(),
-      Screen::Lookup => true,
+      Screen::Changes | Screen::Lookup => true,
       _ => false,
     }
   }
@@ -516,6 +520,7 @@ impl Mako {
     match key {
       "escape" | "m" => self.go(Screen::Overview, window, cx),
       "a" => self.go(Screen::Alerts, window, cx),
+      "t" => self.go(Screen::Changes, window, cx),
       "s" => self.go(Screen::Servers, window, cx),
       "u" => self.open_lookup(None, window, cx),
       "o" | "f2" => self.go(Screen::Options, window, cx),
@@ -527,6 +532,7 @@ impl Mako {
       key => {
         let handled = match self.screen {
           _ if self.banner.notes.contains_focused(window, cx) => false,
+          Screen::Changes => self.press_changes(key, window, cx),
           Screen::Host(_) => self.press_on_host(key, window, cx),
           Screen::Lookup => self.press_on_lookup(key, window, cx),
           Screen::Overview => self.press_on_overview(key, window, cx),
@@ -584,6 +590,10 @@ impl Mako {
     }
     if self.screen == Screen::Lookup {
       self.lookup.scroll_by(-distance);
+      return;
+    }
+    if self.screen == Screen::Changes {
+      self.scroll_changes(-distance);
       return;
     }
     if self.is_long() {
@@ -658,11 +668,12 @@ impl Render for Mako {
     let palette = self.palette;
     let width = match self.screen {
       Screen::Alerts | Screen::Help | Screen::Options => Some(px(1000.0)),
-      Screen::Host(_) | Screen::Lookup | Screen::Servers => Some(px(1360.0)),
+      Screen::Changes | Screen::Host(_) | Screen::Lookup | Screen::Servers => Some(px(1360.0)),
       Screen::Overview => None,
     };
     let screen = match self.screen.clone() {
       Screen::Alerts => self.render_alerts(window, cx).into_any_element(),
+      Screen::Changes => self.render_changes(cx),
       Screen::Help => self.render_help(cx).into_any_element(),
       Screen::Host(name) if self.is_long() => self.render_long_docs(&name, window, cx),
       Screen::Host(name) => self.render_host(&name, window, cx).into_any_element(),

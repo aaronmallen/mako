@@ -638,6 +638,7 @@ mod alerts;
 mod app_counts;
 mod approvals;
 mod change_log;
+mod changes;
 mod docs;
 mod docs_folder;
 mod entries;

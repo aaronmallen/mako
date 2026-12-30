@@ -632,7 +632,7 @@ fn it_updates_an_agent_from_the_page_of_its_host() {
   assert!(!lab.stage.read(|mako| mako.paused));
   lab.stage.open(Screen::Host("two".into()));
   let focus = lab.stage.read(|mako| mako.host_screen.update_focus());
-  // The header has six stops, and the page has seven before the button.
+  // The header has seven stops, and the page has seven before the button.
   for _ in 0..20 {
     if !lab.stage.has_focus(&focus) {
       lab.stage.press(&["tab"]);

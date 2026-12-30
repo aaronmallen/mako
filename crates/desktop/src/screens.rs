@@ -44,6 +44,7 @@ impl Mako {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Screen {
   Alerts,
+  Changes,
   Help,
   Host(String),
   Lookup,

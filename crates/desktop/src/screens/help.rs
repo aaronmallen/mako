@@ -19,7 +19,7 @@ use crate::{
 const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
 const CHANGELOG_PAGE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/src/branch/main/CHANGELOG.md");
 
-const KEYS: [(&str, &str, &str); 30] = [
+const KEYS: [(&str, &str, &str); 31] = [
   ("Up and Down", "Select a host, or scroll", "Anywhere"),
   ("Page Up, Page Down, Home and End", "Move the page", "Anywhere"),
   (
@@ -35,6 +35,7 @@ const KEYS: [(&str, &str, &str); 30] = [
   ("Esc", "Close the list of more hosts", "Overview"),
   ("Esc or m", "Back to the overview", "Anywhere"),
   ("u", "Open Lookup, the containers and ports of every host", "Anywhere"),
+  ("t", "Open Changes, what changed on every host", "Anywhere"),
   ("a", "Alerts, and the watcher that sends them", "Anywhere"),
   ("s", "Servers", "Anywhere"),
   ("o or F2", "Options", "Anywhere"),
@@ -58,7 +59,7 @@ const KEYS: [(&str, &str, &str); 30] = [
   (
     "j and k, or Up and Down",
     "Next or previous entry of the change log",
-    "Docs of a host",
+    "Docs of a host, Changes",
   ),
   ("w", "Add an entry to the change log", "Docs of a host"),
   ("c", "Comment on an entry of the change log", "Docs of a host"),

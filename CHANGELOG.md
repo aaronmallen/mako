@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   update, "See what's new" takes you there.
 - An agent can send readings as often as every 100 ms, and Mako asks for them when it draws a host that often. Update
   the agents on your hosts for it.
+- Press `t` to open Changes. It shows the change logs of all hosts and the whole lab together, newest first.
 
 ### Changed
 

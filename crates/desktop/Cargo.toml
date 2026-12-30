@@ -73,6 +73,7 @@ mako-monitor.workspace = true
 mako-sources.workspace = true
 mako-updater.workspace = true
 markdown.workspace = true
+tokio = { features = ["sync"], workspace = true }
 zeroize.workspace = true
 
 [build-dependencies]

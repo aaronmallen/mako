@@ -160,6 +160,11 @@ impl DocsScreen {
     self.log_on(at).undo.is_some()
   }
 
+  #[cfg(test)]
+  pub fn changes_loaded(&self) -> usize {
+    self.changes.page.rows().len()
+  }
+
   /// The entry that the keyboard is on.
   #[cfg(test)]
   pub fn current_change(&self) -> Option<String> {
