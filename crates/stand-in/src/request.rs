@@ -1,5 +1,5 @@
 use std::{
-  io::{BufRead, BufReader, Read, Result},
+  io::{BufRead, BufReader, ErrorKind, Read, Result},
   time::Instant,
 };
 
@@ -15,25 +15,32 @@ pub struct Received {
 }
 
 impl Received {
-  /// Reads one request, with a body whose length its headers give.
+  /// Reads one request, with a body whose length its headers give. It fails when the client leaves before the end.
   pub(crate) fn read(stream: impl Read) -> Result<Self> {
     let mut stream = BufReader::new(stream);
-    let mut line = || {
+    let mut line = || -> Result<String> {
       let mut line = String::new();
-      stream.read_line(&mut line).map(|_| line.trim_end().to_owned())
+      stream.read_line(&mut line)?;
+      if !line.ends_with('\n') {
+        return Err(ErrorKind::UnexpectedEof.into());
+      }
+      Ok(line.trim_end().to_owned())
     };
     let first = line()?;
     let mut headers = Vec::new();
     while let Some((name, value)) = line()?.split_once(':') {
       headers.push((name.to_lowercase(), value.trim().to_owned()));
     }
-    let mut parts = first.split(' ').map(ToOwned::to_owned);
+    let mut parts = first.split(' ').filter(|part| !part.is_empty());
+    let (Some(method), Some(path)) = (parts.next(), parts.next()) else {
+      return Err(ErrorKind::InvalidData.into());
+    };
     let mut received = Self {
       at: Instant::now(),
       body: Vec::new(),
       headers,
-      method: parts.next().unwrap_or_default(),
-      path: parts.next().unwrap_or_default(),
+      method: method.to_owned(),
+      path: path.to_owned(),
     };
     let length = received.header("content-length").and_then(|length| length.parse().ok());
     received.body.resize(length.unwrap_or_default(), 0);
@@ -45,5 +52,44 @@ impl Received {
   pub fn header(&self, name: &str) -> Option<&str> {
     let header = self.headers.iter().find(|(known, _)| known == name);
     header.map(|(_, value)| value.as_str())
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod received {
+    use super::*;
+
+    mod read {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_fails_when_the_client_leaves_before_the_end() {
+        for text in [
+          "",
+          "GET /a",
+          "GET /a HTTP/1.1\r\n",
+          "GET /a HTTP/1.1\r\nHost: box.lan\r\n",
+          "POST /a HTTP/1.1\r\nContent-Length: 4\r\n\r\nbod",
+        ] {
+          let error = Received::read(text.as_bytes()).unwrap_err();
+          assert_eq!(error.kind(), ErrorKind::UnexpectedEof, "{text:?}");
+        }
+      }
+
+      #[test]
+      fn it_wants_a_method_and_a_target() {
+        for text in ["\r\n\r\n", "GET\r\n\r\n", "GET \r\n\r\n"] {
+          let error = Received::read(text.as_bytes()).unwrap_err();
+          assert_eq!(error.kind(), ErrorKind::InvalidData, "{text:?}");
+        }
+        let request = Received::read(&b"GET /a\r\n\r\n"[..]).unwrap();
+        assert_eq!((request.method.as_str(), request.path.as_str()), ("GET", "/a"));
+      }
+    }
   }
 }

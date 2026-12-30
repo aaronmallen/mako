@@ -232,6 +232,15 @@ impl State {
     }
     self.replies[0].clone()
   }
+
+  /// Whether the next reply is to end the connection at once, and takes that reply if so.
+  fn refuses(&mut self) -> bool {
+    let is_refusal = matches!(self.replies[0], Reply::Refusal);
+    if is_refusal {
+      self.next();
+    }
+    is_refusal
+  }
 }
 
 impl Default for State {
@@ -251,12 +260,17 @@ fn provider() -> Arc<CryptoProvider> {
 
 /// Handles one connection, which carries one request.
 fn serve(mut stream: impl Read + Write, (state, changed): &(Mutex<State>, Condvar)) -> Result<()> {
-  let reply = state.lock().unwrap().next();
-  if !matches!(reply, Reply::Refusal) {
-    let received = Received::read(&mut stream)?;
-    state.lock().unwrap().requests.push(received);
-    changed.notify_all();
+  if state.lock().unwrap().refuses() {
+    return Ok(());
   }
+  // A client that leaves before its request is whole takes no reply.
+  let received = Received::read(&mut stream)?;
+  let reply = {
+    let mut state = state.lock().unwrap();
+    state.requests.push(received);
+    state.next()
+  };
+  changed.notify_all();
   reply.send(stream)
 }
 
@@ -329,6 +343,20 @@ mod tests {
         for _ in 0..2 {
           assert!(call(&site, GET).starts_with("HTTP/1.1 204 "));
         }
+      }
+
+      #[test]
+      fn it_keeps_its_reply_for_the_next_one_when_a_client_leaves_early() {
+        let site = Site::http();
+        site.answer([Reply::status(429), Reply::status(204)]);
+        for request in ["", "GET / HTTP/1.1\r\n"] {
+          let stream = open(&site, request);
+          stream.shutdown(std::net::Shutdown::Write).unwrap();
+          // The site ends the connection once it is done with it.
+          wait(stream).ok();
+        }
+        assert!(call(&site, GET).starts_with("HTTP/1.1 429 "));
+        assert_eq!(site.requests().len(), 1);
       }
 
       #[test]
