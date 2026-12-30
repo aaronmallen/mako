@@ -28,6 +28,27 @@ pub fn edit(setup: &Setup, edit: Edit) -> Result<Edited, EditRefusal> {
   })
 }
 
+/// The items that a rule names, each once. Only an item the rule already names may be absent.
+pub(crate) fn known<T: Named>(
+  ids: &[ItemId],
+  items: &[Item<T>],
+  previous: &[ItemId],
+) -> Result<Vec<ItemId>, EditRefusal> {
+  let mut known = Vec::new();
+  for id in ids {
+    if !previous.contains(id) && !items.iter().any(|item| item.id() == *id) {
+      return Err(EditRefusal::Gone {
+        id: *id,
+        list: T::LIST,
+      });
+    }
+    if !known.contains(id) {
+      known.push(*id);
+    }
+  }
+  Ok(known)
+}
+
 /// Puts the hosts of Mako in the place of those in a setup. A host that changed gets a new version, and a rule that named
 /// a host that is gone names it no more.
 pub fn with_hosts(setup: &Setup, hosts: &[Item<WatchedHost>], omitted: &[ItemId]) -> Setup {
@@ -270,23 +291,6 @@ fn keep_service_secrets(service: Service, old: &Service) -> Result<Service, Edit
     }
     (service, _) => service,
   })
-}
-
-/// The items that a rule names, each once. Only an item the rule already names may be absent.
-fn known<T: Named>(ids: &[ItemId], items: &[Item<T>], previous: &[ItemId]) -> Result<Vec<ItemId>, EditRefusal> {
-  let mut known = Vec::new();
-  for id in ids {
-    if !previous.contains(id) && !items.iter().any(|item| item.id() == *id) {
-      return Err(EditRefusal::Gone {
-        id: *id,
-        list: T::LIST,
-      });
-    }
-    if !known.contains(id) {
-      known.push(*id);
-    }
-  }
-  Ok(known)
 }
 
 /// Takes an item out of each rule that names it. A rule stays when nothing is left in it. The user has to have seen all

@@ -7,6 +7,7 @@ mod hosts;
 pub mod message;
 pub mod newest;
 pub mod outside;
+mod replacement;
 mod running;
 mod store;
 mod watcher;
@@ -17,6 +18,7 @@ pub use edit::{Edited, edit, with_hosts};
 pub use hosts::Hosts;
 #[cfg(any(test, feature = "stand-in"))]
 pub use hosts::use_ssh;
+pub use replacement::{ReplaceError, Replacement};
 pub use running::{Handle, MayAsk, Running};
 pub use store::{StateFile, Storage};
 pub use watcher::Watcher;

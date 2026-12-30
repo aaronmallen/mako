@@ -439,6 +439,156 @@ mod tests {
     Destination::new("Place", service)
   }
 
+  mod replacement {
+    use super::*;
+
+    mod apply {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+      use crate::{ReplaceError, Replacement};
+
+      fn plan(lab: &Lab, place: ItemId) -> Replacement {
+        let host = ItemId::random().unwrap();
+        let rule = Rule::new(
+          "New",
+          Condition::HostDown {
+            minutes: 1,
+          },
+          RuleHosts::Some(vec![lab.hosts[0], host]),
+          vec![place],
+          None,
+        );
+        let destination = Destination::new(
+          "Place",
+          Service::Webhook {
+            address: None,
+            header: None,
+          },
+        );
+        Replacement {
+          destinations: vec![Item::new(place, destination)],
+          hosts: lab.watcher.setup().hosts.clone(),
+          omitted: vec![host],
+          rules: vec![Item::new(ItemId::random().unwrap(), rule)],
+        }
+      }
+
+      #[test]
+      fn it_ends_an_open_alert_once_also_at_a_destination_that_goes() {
+        for stays in [false, true] {
+          let mut lab = Lab::new(&["nas"]);
+          let outside = mako_model::Outside {
+            address: Secret::new("https://example.org"),
+          };
+          lab
+            .watcher
+            .try_edit(lab.now, Edit::Outside(ItemEdit::Add(outside)))
+            .unwrap();
+          lab.lose_all(ARRIVED);
+          let alert = lab.sent[0].1;
+          lab.sent.clear();
+          lab.watcher.save(lab.now);
+          let old = lab.disk.read().unwrap().unwrap();
+          let place = if stays { lab.place } else { ItemId::random().unwrap() };
+          let next = plan(&lab, place);
+          let rules = next.rules.clone();
+          let bytes = next.apply(Some(&old), lab.now).unwrap();
+          let before = lab.watcher.contents.clone();
+          lab.disk.write(&bytes).unwrap();
+          lab.restart();
+          assert_eq!(lab.watcher.id(), before.id);
+          assert_eq!(lab.watcher.contents.changes, before.changes + 1);
+          assert_eq!(lab.watcher.setup().outside, before.setup.outside);
+          assert_eq!(lab.watcher.setup().rules, rules);
+          assert_eq!(lab.watcher.setup().hosts, before.setup.hosts);
+          assert_eq!(lab.watcher.alerts().open().count(), 0);
+          lab.run(2, ARRIVED);
+          assert_eq!(lab.sent, [("end nas".into(), alert)]);
+          lab.sent.clear();
+          lab.lose_all(ARRIVED);
+          assert_eq!(lab.watcher.alerts().open().count(), 1);
+          if stays {
+            assert_eq!(lab.watcher.setup().destinations, before.setup.destinations);
+            assert_eq!(lab.sent(), ["start nas"]);
+          } else {
+            assert!(lab.watcher.setup().destinations.is_empty());
+            assert!(lab.sent.is_empty());
+          }
+        }
+      }
+
+      #[test]
+      fn it_keeps_an_end_that_was_waiting_for_an_answer() {
+        let mut lab = Lab::new(&["nas"]);
+        lab.lose_all(ARRIVED);
+        let alert = lab.sent[0].1;
+        lab.report(lab.hosts[0], Report::Reading(Snapshot::default().into()));
+        lab.run(1, OFF);
+        assert_eq!(lab.sent(), ["start nas", "end nas"]);
+        lab.watcher.save(lab.now);
+        let bytes = plan(&lab, lab.place)
+          .apply(lab.disk.read().unwrap().as_deref(), lab.now)
+          .unwrap();
+        lab.disk.write(&bytes).unwrap();
+        lab.restart();
+        for _ in 0..12 {
+          lab.report(lab.hosts[0], Report::Reading(Snapshot::default().into()));
+          lab.run(10, ARRIVED);
+        }
+        assert_eq!(lab.sent, [("end nas".into(), alert)]);
+      }
+
+      #[test]
+      fn it_refuses_bad_plans_and_tells_bad_files_apart() {
+        let lab = Lab::new(&["nas"]);
+        let old = lab.disk.read().unwrap().unwrap();
+        let next = || plan(&lab, lab.place);
+        assert!(matches!(
+          next().apply(Some(b"{"), lab.now),
+          Err(ReplaceError::Old(Unusable::Damaged))
+        ));
+        assert!(matches!(
+          next().apply(Some(br#"{"format":99}"#), lab.now),
+          Err(ReplaceError::Old(Unusable::Newer))
+        ));
+        let mut wrong = next();
+        wrong.omitted.clear();
+        assert!(matches!(wrong.apply(Some(&old), lab.now), Err(ReplaceError::Invalid)));
+        let mut wrong = next();
+        wrong.destinations[0] = Item::new(lab.place, webhook("https://other.example"));
+        assert!(matches!(wrong.apply(Some(&old), lab.now), Err(ReplaceError::Invalid)));
+        let mut wrong = next();
+        wrong.rules[0] = Item::new(
+          lab.rule,
+          Rule::new(
+            "Bad",
+            Condition::HostDown {
+              minutes: 0,
+            },
+            RuleHosts::Every,
+            vec![],
+            None,
+          ),
+        );
+        assert!(matches!(wrong.apply(Some(&old), lab.now), Err(ReplaceError::Invalid)));
+        assert_eq!(lab.disk.read().unwrap(), Some(old));
+      }
+
+      #[test]
+      fn it_starts_without_a_file_and_keeps_the_ids_that_wait() {
+        let mut lab = Lab::new(&["nas"]);
+        let next = plan(&lab, lab.place);
+        let rules = next.rules.clone();
+        let bytes = next.apply(None, lab.now).unwrap();
+        lab.disk.write(&bytes).unwrap();
+        lab.restart();
+        assert_eq!(lab.watcher.setup().rules, rules);
+        assert!(lab.watcher.setup().destinations.is_empty());
+      }
+    }
+  }
+
   mod watcher {
     use super::*;
 

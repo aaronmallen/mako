@@ -41,7 +41,7 @@ pub(crate) struct Contents {
 }
 
 impl Contents {
-  fn new() -> Self {
+  pub(crate) fn new() -> Self {
     Self {
       alerts: Vec::new(),
       changes: 0,
@@ -193,16 +193,7 @@ impl Store {
   }
 }
 
-/// Writes the setup without the keys of the hosts, which come from Mako at each start.
-fn keyless<S: Serializer>(setup: &Setup, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-  let mut setup = setup.clone();
-  for host in &mut setup.hosts {
-    *host = host.map(WatchedHost::without_key);
-  }
-  setup.serialize(serializer)
-}
-
-fn parse(bytes: &[u8]) -> std::result::Result<Contents, Unusable> {
+pub(crate) fn parse(bytes: &[u8]) -> std::result::Result<Contents, Unusable> {
   #[derive(Deserialize)]
   struct Head {
     format: u32,
@@ -216,6 +207,15 @@ fn parse(bytes: &[u8]) -> std::result::Result<Contents, Unusable> {
   let mut contents: Contents = serde_json::from_slice(bytes).map_err(|_| Unusable::Damaged)?;
   contents.setup = contents.setup.checked().map_err(|_| Unusable::Damaged)?;
   Ok(contents)
+}
+
+/// Writes the setup without the keys of the hosts, which come from Mako at each start.
+fn keyless<S: Serializer>(setup: &Setup, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+  let mut setup = setup.clone();
+  for host in &mut setup.hosts {
+    *host = host.map(WatchedHost::without_key);
+  }
+  setup.serialize(serializer)
 }
 
 #[cfg(test)]
