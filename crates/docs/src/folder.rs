@@ -1436,15 +1436,17 @@ mod tests {
         let start = Instant::now();
         let (stamp, before) = folder.log_at(&record, None, start).unwrap().unwrap();
         let time = fs::metadata(&path).unwrap().modified().unwrap();
-        fs::write(&path, text.replace("Mine", "Nine")).unwrap();
+        let edited = text.replace("Mine", "Nine");
+        fs::write(&path, &edited).unwrap();
         let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
         file.set_modified(time).unwrap();
         // It does not read the file at each look.
         let soon = start + Duration::from_secs(2);
         assert_eq!(folder.log_at(&record, Some(stamp), soon), Ok(None));
-        let later = start + Duration::from_secs(60);
+        let later = start + Duration::from_secs(30);
         let (stamp, after) = folder.log_at(&record, Some(stamp), later).unwrap().unwrap();
         assert_ne!(before, after);
+        assert_eq!(after, Page::parse(&edited).unwrap());
         assert_eq!(folder.log_at(&record, Some(stamp), later), Ok(None));
       }
     }
@@ -1685,6 +1687,12 @@ mod tests {
         let path = shared.path().join("pi/log.md");
         let text = fs::read_to_string(&path).unwrap();
         fs::write(&path, text.replace("Mine 7\n", "Theirs\n")).unwrap();
+        // Two quick writes can share a timestamp on Windows. Give this edit a distinct time.
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file
+          .set_modified(stamp.state.1.unwrap() + Duration::from_secs(4))
+          .unwrap();
+        drop(file);
         let (_, page) = folder.log(&record, Some(stamp)).unwrap().unwrap();
         let is_theirs = |item: &Item| matches!(&item.kind, ItemKind::Yours { text, .. } if text == "Theirs");
         assert!(page.items.iter().any(is_theirs));
