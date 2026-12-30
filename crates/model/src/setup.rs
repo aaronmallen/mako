@@ -456,29 +456,6 @@ mod tests {
     }
   }
 
-  mod service {
-    use super::*;
-
-    mod is_plain {
-      use super::*;
-
-      #[test]
-      fn it_says_what_goes_over_http() {
-        let webhook = |address| Service::Webhook {
-          address: secret(address),
-          header: None,
-        };
-        let sentry = |dsn| Service::Sentry {
-          dsn: secret(dsn),
-        };
-        assert!(webhook("http://box.lan").is_plain() && !webhook("https://box.lan").is_plain());
-        assert!(sentry("http://key@box.lan/1").is_plain());
-        // Mako calls Sentry itself over https, whatever was typed.
-        assert!(!sentry("http://key@o0.ingest.sentry.io/1").is_plain());
-      }
-    }
-  }
-
   mod setup {
     use super::*;
 

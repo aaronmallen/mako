@@ -191,30 +191,6 @@ impl Service {
     }
   }
 
-  /// Whether others on the network can read what goes there. A form says so, and it is no error.
-  pub fn is_plain(&self) -> bool {
-    match self {
-      Self::Discord {
-        ..
-      }
-      | Self::PagerDuty {
-        ..
-      } => false,
-      Self::Sentry {
-        dsn,
-      } => dsn
-        .as_ref()
-        .and_then(|dsn| Dsn::parse(dsn.expose()).ok())
-        .is_some_and(|dsn| dsn.url().scheme() == "http"),
-      Self::Webhook {
-        address, ..
-      } => address
-        .as_ref()
-        .and_then(|address| Origin::of(address.expose()))
-        .is_some_and(|origin| origin.is_plain()),
-    }
-  }
-
   fn checked(self) -> Result<Self, CheckError> {
     let maybe = |field, text: Option<Secret>, check: fn(&str) -> Result<String, Problem>| {
       text.map(|text| secret(field, &text, check)).transpose()
