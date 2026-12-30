@@ -1,6 +1,7 @@
 //! What changed on a host and when, newest first.
 
 mod changes;
+mod picker;
 
 use std::{
   collections::{HashMap, HashSet},
@@ -59,6 +60,7 @@ const STEP: usize = 100;
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Find {
   kind: Kind,
+  of: Option<LogOf>,
   /// In small letters.
   words: String,
 }
@@ -113,7 +115,11 @@ impl Find {
 
   /// Whether this lets the entry through.
   fn lets_in(&self, thing: &Thing) -> bool {
-    *self == Self::default() || self.hits(thing) > 0
+    self.of.as_ref().is_none_or(|of| *of == *thing.key.log) && (!self.narrows() || self.hits(thing) > 0)
+  }
+
+  fn narrows(&self) -> bool {
+    self.kind != Kind::All || !self.words.is_empty()
   }
 }
 
@@ -210,6 +216,7 @@ pub struct LogScreen {
   of: Arc<LogOf>,
   opened: HashMap<Key, usize>,
   pub(super) page: LongPage<Row>,
+  picker: picker::Picker,
   /// Why the file cannot be read.
   problem: Option<Problem>,
   /// The entry to go to once the file has it.
@@ -263,6 +270,7 @@ impl LogScreen {
       }),
       opened: HashMap::new(),
       page: LongPage::new(cx),
+      picker: picker::Picker::new(window, cx),
       problem: None,
       reveal: None,
       round: changes::Round::default(),
@@ -290,7 +298,12 @@ impl LogScreen {
     if self.made.as_ref().is_none_or(|made| made.find != find)
       && let Some((read, _)) = self.waiting.take()
     {
-      self.wait_with(read, &find);
+      if self.at == LogPlace::Changes {
+        self.news_label = None;
+        self.take_changes(read.things, &HashSet::new(), cx);
+      } else {
+        self.wait_with(read, &find);
+      }
     }
     let Some(read) = &self.seen else {
       self.made = None;
@@ -351,6 +364,7 @@ impl LogScreen {
       .as_ref()
       .is_some_and(|writing| writing.is_typing(window, cx));
     is_writing
+      || self.picker.is_typing(window, cx)
       || [&self.find, &self.go_to]
         .iter()
         .any(|field| field.focus_handle(cx).is_focused(window))
@@ -433,6 +447,7 @@ impl LogScreen {
   fn finding(&self, cx: &App) -> Find {
     Find {
       kind: self.kind,
+      of: self.picker.of.clone(),
       words: self.find.read(cx).value().trim().to_lowercase(),
     }
   }
@@ -471,6 +486,8 @@ impl LogScreen {
         });
       self.found = Some(key.clone());
       self.show(&key, at);
+    } else if self.at == LogPlace::Changes {
+      self.gap = Some("Nothing to go to: no entry fits what you chose.".into());
     }
   }
 
@@ -711,32 +728,6 @@ impl Mako {
         })
         .child(div().h(px(16.0)));
     }
-    let kinds = Kind::of_source(host.host().source()).iter().map(|kind| {
-      let is_on = log.kind == *kind;
-      button(
-        SharedString::from(format!("log-{}", kind.label())),
-        kind.label(),
-        palette,
-      )
-      .aria_toggled(if is_on {
-        gpui_kit::Toggled::True
-      } else {
-        gpui_kit::Toggled::False
-      })
-      .on_click(cx.listener(move |this, _, _, cx| {
-        this.docs.log.kind = *kind;
-        cx.notify();
-      }))
-      .text_size(palette.text_size(18.0))
-      .when(is_on, |button| {
-        button
-          .bg(palette.wash)
-          .border_color(palette.accent)
-          .text_color(palette.strong)
-      })
-      .child(kind.label())
-      .test_support()
-    });
     let looks = if host.host().source() == SourceType::Agent {
       "every hour, also while Mako is closed"
     } else {
@@ -769,18 +760,7 @@ impl Mako {
           )
           .child(go_to(log, palette)),
       )
-      .child(
-        div()
-          .id("log-kinds")
-          .aria_label("Kinds of change to show")
-          .flex()
-          .flex_wrap()
-          .gap(px(8.0))
-          .pt(px(12.0))
-          .px(px(20.0))
-          .role(Role::Group)
-          .children(kinds),
-      )
+      .child(self.log_kinds(LogPlace::Host, Kind::of_source(host.host().source()), cx))
       .children(count.map(|count| {
         div()
           .id("log-count")
@@ -1088,6 +1068,51 @@ impl Mako {
     let entries = (shown.looks > 0).then(|| counted(shown.looks, "entry", "entries"))?;
     let since = shown.since.map(|day| format!(" since {}", short_day(day, today())));
     Some(format!("{entries}{}. Mako looks {looks}.", since.unwrap_or_default()))
+  }
+
+  fn log_kinds(&self, at: LogPlace, choices: &'static [Kind], cx: &Context<Self>) -> impl IntoElement + use<> {
+    let palette = &self.palette;
+    let log = self.docs.log_on(at);
+    let kinds = choices.iter().map(|kind| {
+      let is_on = log.kind == *kind;
+      button(
+        SharedString::from(format!("log-{}", kind.label())),
+        kind.label(),
+        palette,
+      )
+      .aria_toggled(if is_on {
+        gpui_kit::Toggled::True
+      } else {
+        gpui_kit::Toggled::False
+      })
+      .on_click(cx.listener(move |this, _, _, cx| {
+        let log = this.docs.log_on_mut(at);
+        log.kind = *kind;
+        if at == LogPlace::Changes {
+          log.reset_filter();
+        }
+        cx.notify();
+      }))
+      .text_size(palette.text_size(18.0))
+      .when(is_on, |button| {
+        button
+          .bg(palette.wash)
+          .border_color(palette.accent)
+          .text_color(palette.strong)
+      })
+      .child(kind.label())
+      .test_support()
+    });
+    div()
+      .id("log-kinds")
+      .aria_label("Kinds of change to show")
+      .flex()
+      .flex_wrap()
+      .gap(px(8.0))
+      .pt(px(12.0))
+      .px(px(20.0))
+      .role(Role::Group)
+      .children(kinds)
   }
 
   fn log_thing(
@@ -1426,6 +1451,7 @@ struct Shown {
   /// How many entries have a hit.
   entries: usize,
   hits: usize,
+  hosts: usize,
   is_narrowed: bool,
   /// How many looks found a change.
   looks: usize,
@@ -1766,19 +1792,23 @@ fn progress(name: &str, fetched: &Fetched) -> String {
 
 /// The rows of a log that fit a search. Without one, only the newest entries show.
 fn rows(things: &[Arc<Thing>], made: &Made) -> (Vec<Row>, Shown) {
-  let is_narrowed = made.find != Find::default();
+  let is_narrowed = made.find.narrows();
   let find = is_narrowed.then(|| Arc::new(made.find.clone()));
+  let mut hosts = HashSet::new();
   let mut shown = Shown {
     is_narrowed,
-    looks: things.iter().filter(|thing| thing.changes().is_some()).count(),
-    since: things.iter().rev().find_map(|thing| thing.day),
     ..Shown::default()
   };
   let mut rows = Vec::new();
   let mut last: Option<Option<Date>> = None;
   let mut start: Option<usize> = None;
   let count = if is_narrowed { things.len() } else { made.count };
-  for thing in things.iter().take(count) {
+  for thing in things {
+    if made.find.of.as_ref().is_some_and(|of| *of != *thing.key.log) {
+      continue;
+    }
+    shown.looks += usize::from(thing.changes().is_some());
+    shown.since = thing.day.or(shown.since);
     if let Some(find) = &find {
       let hits = find.hits(thing);
       let has_form = made.form.as_ref().is_some_and(|(key, _)| *key == thing.key);
@@ -1786,7 +1816,13 @@ fn rows(things: &[Arc<Thing>], made: &Made) -> (Vec<Row>, Shown) {
         continue;
       }
       shown.hits += hits;
-      shown.entries += usize::from(hits > 0);
+    }
+    if made.changes && matches!(&*thing.key.log, LogOf::Host(_)) {
+      hosts.insert(&thing.key.log);
+    }
+    shown.entries += 1;
+    if shown.entries > count {
+      continue;
     }
     if last != Some(thing.day) {
       last = Some(thing.day);
@@ -1821,7 +1857,8 @@ fn rows(things: &[Arc<Thing>], made: &Made) -> (Vec<Row>, Shown) {
       thing: thing.clone(),
     });
   }
-  if things.len() > count {
+  shown.hosts = hosts.len();
+  if shown.entries > count {
     let back = last.flatten().map(|day| match day_name(day, made.today) {
       name if name == "Today" || name == "Yesterday" => name.to_lowercase(),
       name => name,

@@ -59,6 +59,46 @@ fn it_asks_about_unsaved_words_before_leaving_a_host() {
 }
 
 #[test]
+fn it_filters_by_host_and_kind_alone_and_together() {
+  let mut lab = three(560.0);
+  let stage = &mut lab.stage;
+  let count = |stage: &mut Stage| stage.label("changes-count").unwrap();
+  assert!(count(stage).starts_with("4 entries on 3 hosts"));
+  stage.click("changes-host");
+  stage.save("changes-hosts");
+  assert_eq!(stage.label("changes-choice-1").as_deref(), Some("The whole lab"));
+  assert_eq!(stage.label("changes-choice-4").as_deref(), Some("lab"));
+  stage.click("changes-choice-1");
+  assert_eq!(count(stage), "1 entry for the whole lab, from the whole of every log.");
+  assert!(stage.shows("log lab you-000001"));
+  assert!(!stage.shows("log host \"lab\" a1-1"));
+  stage.click("changes-reset");
+  stage.click("log-Software");
+  assert_eq!(
+    count(stage),
+    "6 changes in 3 entries on 3 hosts, from the whole of every log."
+  );
+  stage.click("changes-host");
+  stage.press(&["end", "enter"]);
+  assert_eq!(
+    count(stage),
+    "2 changes in 1 entry on lab, from the whole of every log."
+  );
+  stage.turn_theme(Mode::Dark);
+  stage.save("changes-filters");
+  stage.click("log-Ports");
+  assert_eq!(
+    count(stage),
+    "Nothing about ports in the log of lab. Mako looked in every log, back to its start."
+  );
+  stage.press(&["g"]);
+  stage.write("27 Dec 2026");
+  assert!(count(stage).ends_with("Nothing to go to: no entry fits what you chose."));
+  stage.click("changes-reset");
+  assert!(stage.shows("log lab you-000001"));
+}
+
+#[test]
 fn it_follows_servers_order_and_drops_removed_hosts_and_old_folders() {
   let mut lab = three(900.0);
   lab.stage.open(Screen::Servers);
@@ -207,6 +247,42 @@ fn it_loads_a_hundred_at_a_time_and_follows_an_outside_edit_while_paused() {
       .label("log host \"box\" you-000000")
       .is_some_and(|label| label.contains("New switch."))
   });
+}
+
+#[test]
+fn it_narrows_a_long_host_list_by_name_and_follows_a_rename() {
+  let mut lab = three(560.0);
+  lab.stage.open(Screen::Servers);
+  for port in 4..=20 {
+    let host = Host::new(&format!("extra-{port}"), &format!("127.0.0.1:{port}"), SourceType::Ssh).unwrap();
+    lab.stage.monitor.add_host(host, "").unwrap();
+  }
+  lab.use_folder(true);
+  lab.stage.press(&["t"]);
+  lab.stage.click("changes-host");
+  lab.stage.save("changes-many-hosts");
+  lab.stage.press(&["escape"]);
+  assert!(!lab.stage.shows("changes-hosts"));
+  lab.stage.press(&["down"]);
+  assert!(lab.stage.shows("changes-hosts"));
+  lab.stage.write("nas");
+  assert_eq!(lab.stage.label("changes-choice-0").as_deref(), Some("nas"));
+  lab.stage.press(&["enter"]);
+  assert_eq!(lab.stage.label("changes-host").as_deref(), Some("Show changes: nas"));
+  lab.stage.open(Screen::Servers);
+  let renamed = Host::new("store", "127.0.0.1:2", SourceType::Ssh).unwrap();
+  lab.stage.monitor.edit_host("nas", renamed, "").unwrap();
+  lab.use_folder(true);
+  lab.stage.press(&["t"]);
+  assert_eq!(lab.stage.label("changes-host").as_deref(), Some("Show changes: store"));
+  lab.stage.open(Screen::Servers);
+  lab.stage.monitor.remove_host("store").unwrap();
+  lab.use_folder(true);
+  lab.stage.press(&["t"]);
+  assert_eq!(
+    lab.stage.label("changes-host").as_deref(),
+    Some("Show changes: All hosts")
+  );
 }
 
 #[test]

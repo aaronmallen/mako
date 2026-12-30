@@ -10,7 +10,7 @@ use crate::{icon::gem, scroll, widget::panel};
 
 impl LogScreen {
   /// Keep only new looks out of view. A fix to a comment or a deletion takes effect at once.
-  fn take_changes(&mut self, things: Things, fetching: &HashSet<LogOf>, cx: &App) {
+  pub(super) fn take_changes(&mut self, things: Things, fetching: &HashSet<LogOf>, cx: &App) {
     let read = Read {
       stamp: Stamp::default(),
       things,
@@ -45,6 +45,48 @@ impl LogScreen {
     }
     self.news_label = None;
     self.take(Ok(Some(read)), true, cx);
+  }
+
+  fn count_line(&self, cx: &App) -> String {
+    let find = self.finding(cx);
+    let shown = &self.shown;
+    let entries = counted(shown.entries, "entry", "entries");
+    let hosts = counted(shown.hosts, "host", "hosts");
+    if find == Find::default() {
+      let back = shown
+        .since
+        .map_or(String::new(), |day| format!(", back to {}", short_day(day, today())));
+      return format!(
+        "{entries} on {hosts}{back}. Agents look every hour. Other hosts are looked at while Mako is open."
+      );
+    }
+    if shown.entries == 0 {
+      let kind = match find.kind {
+        Kind::All => String::new(),
+        Kind::Yours => " of yours".into(),
+        kind => format!(" about {}", kind.label().to_lowercase()),
+      };
+      let place = match &find.of {
+        None => String::new(),
+        Some(LogOf::Lab) => " in the log of the whole lab".into(),
+        Some(LogOf::Host(name)) => format!(" in the log of {name}"),
+      };
+      let gap = self.gap.as_deref().unwrap_or_default();
+      return format!("Nothing{kind}{place}. Mako looked in every log, back to its start. {gap}")
+        .trim_end()
+        .to_owned();
+    }
+    let place = match &find.of {
+      None => format!("on {hosts}"),
+      Some(LogOf::Lab) => "for the whole lab".into(),
+      Some(LogOf::Host(name)) => format!("on {name}"),
+    };
+    let changes = if find.narrows() {
+      format!("{} in ", counted(shown.hits, "change", "changes"))
+    } else {
+      String::new()
+    };
+    format!("{changes}{entries} {place}, from the whole of every log.")
   }
 
   fn update_news(&mut self) {
@@ -118,6 +160,7 @@ impl Mako {
 
   pub(super) fn follow_changes(&mut self, cx: &mut Context<Self>) {
     let log = &mut self.docs.changes;
+    log.picker.follow(self.settings.hosts());
     let folder = self.settings.docs().clone();
     let order: Vec<_> = self
       .settings
@@ -223,6 +266,7 @@ impl Mako {
 
   pub(crate) fn open_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     let log = &mut self.docs.changes;
+    log.picker.open = false;
     log.page.reset();
     log.count = STEP;
     log.current = None;
@@ -242,6 +286,9 @@ impl Mako {
   pub(crate) fn render_changes(&mut self, cx: &mut Context<Self>) -> AnyElement {
     let log = &mut self.docs.changes;
     log.follow(cx);
+    if log.news_label.is_none() && log.waiting.is_some() && !log.asked.is_some_and(|(_, busy)| busy) {
+      log.update_news();
+    }
     let state = log.page.state().clone();
     let draw = cx.processor(|this, index: usize, _, cx| this.changes_item(index, cx));
     let first = state.logical_scroll_top().item_ix.saturating_sub(1);
@@ -284,6 +331,72 @@ impl Mako {
     self.docs.changes.page.state().scroll_by(distance);
   }
 
+  fn changes_filters(&self, cx: &Context<Self>) -> Div {
+    let log = &self.docs.changes;
+    let palette = &self.palette;
+    let count = log.count_line(cx);
+    let narrowed = log.finding(cx) != Find::default();
+    div()
+      .flex()
+      .flex_col()
+      .child(
+        div()
+          .flex()
+          .flex_wrap()
+          .items_center()
+          .gap(px(12.0))
+          .px(px(20.0))
+          .child(self.host_picker(cx))
+          .child(go_to(log, palette)),
+      )
+      .child(self.log_kinds(
+        LogPlace::Changes,
+        &[
+          Kind::All,
+          Kind::Software,
+          Kind::Containers,
+          Kind::Apps,
+          Kind::Ports,
+          Kind::Facts,
+          Kind::Yours,
+        ],
+        cx,
+      ))
+      .child(
+        div()
+          .flex()
+          .flex_wrap()
+          .items_center()
+          .gap(px(12.0))
+          .px(px(20.0))
+          .pt(px(10.0))
+          .child(
+            div()
+              .id("changes-count")
+              .role(Role::Status)
+              .aria_label(count.clone())
+              .text_color(palette.muted)
+              .min_w(px(200.0))
+              .flex_1()
+              .child(count)
+              .test_support(),
+          )
+          .when(narrowed, |line| {
+            line.child(
+              button("changes-reset", "Show everything", palette)
+                .on_click(cx.listener(|this, _, window, cx| {
+                  let log = &mut this.docs.changes;
+                  log.kind = Kind::All;
+                  log.stop_search(window, cx);
+                  this.pick_host(None, window, cx);
+                }))
+                .child("Show everything")
+                .test_support(),
+            )
+          }),
+      )
+  }
+
   fn changes_item(&self, index: usize, cx: &Context<Self>) -> AnyElement {
     let log = &self.docs.changes;
     let palette = &self.palette;
@@ -308,9 +421,10 @@ impl Mako {
         .child(
           panel(palette)
             .border_b_0()
-            .px(px(20.0))
             .py(px(12.0))
-            .when(self.settings.docs().is_some(), |head| head.child(go_to(log, palette))),
+            .when(self.settings.docs().is_some(), |head| {
+              head.child(self.changes_filters(cx))
+            }),
         )
     } else if index > log.page.rows().len() {
       part.pb(px(24.0)).child(
