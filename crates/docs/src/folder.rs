@@ -3,7 +3,7 @@ use std::{
   fs,
   io::{BufReader, ErrorKind},
   path::{Path, PathBuf},
-  time::{SystemTime, UNIX_EPOCH},
+  time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use jiff::Timestamp;
@@ -21,6 +21,8 @@ use crate::{
 
 /// The files that make a folder the docs of a host.
 const FILES: [&str; 3] = [facts::NAME, log::NAME, notes::NAME];
+/// How long a log counts as the same because its size and its time are. An edit can keep both.
+const FRESH: Duration = Duration::from_secs(30);
 
 /// The folder that the user picked.
 #[derive(Clone, Debug)]
@@ -146,23 +148,9 @@ impl Folder {
     Ok(Spot::Ready(self.path(record)))
   }
 
-  /// Reads the log of a host, unless it is as it was at `seen`.
+  /// Reads the log of a host, unless it looks as it was at `seen` and that is not long ago.
   pub fn log(&self, record: &Record, seen: Option<Stamp>) -> Result<Option<(Stamp, Page)>, Problem> {
-    let folder = self.path(record);
-    // Before the read, so that a change during it counts as new the next time.
-    let stamp = match fs::metadata(folder.join(log::NAME)) {
-      Err(error) if error.kind() == ErrorKind::NotFound => Stamp::default(),
-      data => {
-        let data = data?;
-        Stamp(data.len(), data.modified().ok())
-      }
-    };
-    if seen == Some(stamp) {
-      return Ok(None);
-    }
-    let text = file::read(&folder, log::NAME)?;
-    let page = text.map_or_else(|| Ok(Page::default()), |text| Page::parse(&text))?;
-    Ok(Some((stamp, page)))
+    self.log_at(record, seen, Instant::now())
   }
 
   /// The number of the newest entry of each series that the log of a host has had.
@@ -354,6 +342,30 @@ impl Folder {
       .find(|folder| self.id(folder).is_some_and(|other| other == id))
   }
 
+  /// The same as `log`, at this time.
+  fn log_at(&self, record: &Record, seen: Option<Stamp>, now: Instant) -> Result<Option<(Stamp, Page)>, Problem> {
+    let folder = self.path(record);
+    // Before the read, so that a change during it counts as new the next time.
+    let state = match fs::metadata(folder.join(log::NAME)) {
+      Err(error) if error.kind() == ErrorKind::NotFound => (0, None),
+      data => {
+        let data = data?;
+        (data.len(), data.modified().ok())
+      }
+    };
+    let stamp = Stamp {
+      read: Some(now),
+      state,
+    };
+    let seen = seen.filter(|seen| seen.state == state).and_then(|seen| seen.read);
+    if seen.is_some_and(|read| now.duration_since(read) < FRESH) {
+      return Ok(None);
+    }
+    let text = file::read(&folder, log::NAME)?;
+    let page = text.map_or_else(|| Ok(Page::default()), |text| Page::parse(&text))?;
+    Ok(Some((stamp, page)))
+  }
+
   /// Names a folder after the day on which its host turned into another computer.
   fn retire(&self, retired: &Retired, by_name: bool) -> Result<(), Problem> {
     let Some(folder) = self.locate(&retired.folder, &retired.id, by_name) else {
@@ -385,9 +397,13 @@ pub enum Spot {
   Ready(PathBuf),
 }
 
-/// How a file was when Mako read it: its size and the time of its last change.
+/// How a file was when Mako read it.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Stamp(u64, Option<SystemTime>);
+pub struct Stamp {
+  read: Option<Instant>,
+  /// Its size and the time of its last change.
+  state: (u64, Option<SystemTime>),
+}
 
 /// Why the user cannot pick a folder.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -618,7 +634,7 @@ mod tests {
         assert_eq!(folder.check(mako.record("pi")), Ok(()));
         fs::write(
           shared.path().join("pi/log.md"),
-          log::empty("pi").replace("log 1", "log 2"),
+          crate::log::empty("pi").replace("log 1", "log 2"),
         )
         .unwrap();
         assert_eq!(folder.check(mako.record("pi")), Err(Problem::Newer));
@@ -669,7 +685,7 @@ mod tests {
         let (old, new) = (shared.path().join("old"), shared.path().join("new"));
         fs::create_dir(&old).unwrap();
         fs::create_dir_all(new.join("pi")).unwrap();
-        fs::write(new.join("pi/log.md"), log::empty("pi")).unwrap();
+        fs::write(new.join("pi/log.md"), crate::log::empty("pi")).unwrap();
         fs::write(new.join("pi/notes.md"), "Theirs").unwrap();
         for is_retired in [false, true] {
           let mut mako = Mako::new(&old);
@@ -840,6 +856,40 @@ mod tests {
         assert_eq!(mako.sync("pi", "6.1", 1, true), ready("pi"));
         assert_eq!(names(&shared.path().join("pi")), ["facts.md", "map.png"]);
         assert_eq!(mako.sync("nas", "6.1", 1, true), ready("nas (2)"));
+      }
+    }
+
+    mod log {
+      use mako_model::EntryKind;
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_finds_an_edit_that_keeps_the_size_and_the_time_within_a_minute() {
+        let shared = tempfile::tempdir().unwrap();
+        let mut mako = Mako::new(shared.path());
+        mako.sync("pi", "6.1", 1, true).unwrap();
+        let record = mako.record("pi").clone();
+        let folder = Folder::open(shared.path()).unwrap();
+        let entry = Entry::new(EntryKind::Started, 0, 0).with_id("a1-1".into());
+        folder.write_log(&mut record.clone(), &[entry]).unwrap();
+        let path = shared.path().join("pi/log.md");
+        let text = fs::read_to_string(&path).unwrap() + "\nMine\n";
+        fs::write(&path, &text).unwrap();
+        let start = Instant::now();
+        let (stamp, before) = folder.log_at(&record, None, start).unwrap().unwrap();
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::write(&path, text.replace("Mine", "Nine")).unwrap();
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(time).unwrap();
+        // It does not read the file at each look.
+        let soon = start + Duration::from_secs(2);
+        assert_eq!(folder.log_at(&record, Some(stamp), soon), Ok(None));
+        let later = start + Duration::from_secs(60);
+        let (stamp, after) = folder.log_at(&record, Some(stamp), later).unwrap().unwrap();
+        assert_ne!(before, after);
+        assert_eq!(folder.log_at(&record, Some(stamp), later), Ok(None));
       }
     }
 

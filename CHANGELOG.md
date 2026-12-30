@@ -190,6 +190,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - When another program saves the log, the notes or the facts of a host while Mako writes the same file, Mako starts
   again from what that program saved. It wrote over it before. When the file changes at each try, Mako says so and
   changes nothing.
+- The change log of a host shows an edit from outside within a minute when it leaves the size and the time of the file
+  as they were. It showed the old text until the next change.
 
 ## [26.12.3] - 2026-12-28
 
