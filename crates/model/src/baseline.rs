@@ -333,6 +333,9 @@ impl Found {
   }
 
   fn packages(&mut self, from: i64, source: &str, old: &[Package], new: &[Package]) {
+    if old == new {
+      return;
+    }
     let mut names: BTreeMap<&str, [Vec<&Package>; 2]> = BTreeMap::new();
     for (at, packages) in [old, new].into_iter().enumerate() {
       for package in packages {

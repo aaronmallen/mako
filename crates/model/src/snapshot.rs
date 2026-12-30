@@ -158,10 +158,8 @@ impl Process {
   pub fn busiest(mut processes: Vec<Self>, limit: usize) -> Vec<Self> {
     processes.sort_by_key(|process| std::cmp::Reverse(process.memory));
     let split = limit.min(processes.len());
-    let mut rest = processes.split_off(split);
-    rest.sort_by(|left, right| right.cpu.total_cmp(&left.cpu));
-    rest.truncate(limit);
-    processes.append(&mut rest);
+    processes[split..].sort_by(|left, right| right.cpu.total_cmp(&left.cpu));
+    processes.truncate(split.saturating_add(limit));
     processes.sort_by(|left, right| right.cpu.total_cmp(&left.cpu).then_with(|| left.pid.cmp(&right.pid)));
     processes
   }
