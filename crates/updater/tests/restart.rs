@@ -12,6 +12,7 @@ use std::{
 
 use mako_stand_in::{Fault, Releases};
 use mako_updater::{Progress, Updater};
+use pretty_assertions::assert_eq;
 
 const ARGUMENTS: [&str; 2] = ["run", "two words"];
 const KEY: &str = "STAND_IN_KEY";
