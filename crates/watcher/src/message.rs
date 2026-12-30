@@ -595,9 +595,24 @@ pub(crate) mod tests {
   }
 
   mod message {
-    use pretty_assertions::assert_eq;
-
     use super::*;
+
+    mod deserialize {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_stays_the_same_in_a_file() {
+        let down = Trouble::HostDown {
+          reason: DownReason::NoAnswer,
+        };
+        for message in [Message::from(change(down, false)), Message::test(1)] {
+          let text = serde_json::to_string(&message).unwrap();
+          assert_eq!(serde_json::from_str::<Message>(&text).unwrap(), message);
+        }
+      }
+    }
 
     mod from {
       use pretty_assertions::assert_eq;
@@ -698,44 +713,43 @@ pub(crate) mod tests {
       }
     }
 
-    #[test]
-    fn it_stays_the_same_in_a_file() {
-      let down = Trouble::HostDown {
-        reason: DownReason::NoAnswer,
-      };
-      for message in [Message::from(change(down, false)), Message::test(1)] {
-        let text = serde_json::to_string(&message).unwrap();
-        assert_eq!(serde_json::from_str::<Message>(&text).unwrap(), message);
-      }
-    }
+    mod test {
+      use pretty_assertions::assert_eq;
 
-    #[test]
-    fn it_tests_with_new_ids_and_no_facts() {
-      let (one, other) = (Message::test(5), Message::test(5));
-      assert_eq!((one.facts(), one.time()), (None, 5));
-      assert_ne!(one.id(), other.id());
-      assert_ne!(one.id(), one.event());
+      use super::*;
+
+      #[test]
+      fn it_tests_with_new_ids_and_no_facts() {
+        let (one, other) = (Message::test(5), Message::test(5));
+        assert_eq!((one.facts(), one.time()), (None, 5));
+        assert_ne!(one.id(), other.id());
+        assert_ne!(one.id(), one.event());
+      }
     }
   }
 
   mod outcome {
-    use pretty_assertions::assert_eq;
-
     use super::*;
 
-    #[test]
-    fn it_says_whether_the_message_can_be_there() {
-      for (answer, expected) in [
-        (Ok(200), true),
-        (Err(CallFailure::Status(500)), true),
-        (Err(CallFailure::NoAnswer), true),
-        (Err(CallFailure::NoConnection), false),
-      ] {
-        let outcome = Outcome {
-          answer,
-          verdict: Verdict::TryLater(None),
-        };
-        assert_eq!(outcome.may_have_arrived(), expected);
+    mod may_have_arrived {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_says_whether_the_message_can_be_there() {
+        for (answer, expected) in [
+          (Ok(200), true),
+          (Err(CallFailure::Status(500)), true),
+          (Err(CallFailure::NoAnswer), true),
+          (Err(CallFailure::NoConnection), false),
+        ] {
+          let outcome = Outcome {
+            answer,
+            verdict: Verdict::TryLater(None),
+          };
+          assert_eq!(outcome.may_have_arrived(), expected);
+        }
       }
     }
   }

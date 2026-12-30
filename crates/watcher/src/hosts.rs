@@ -254,6 +254,9 @@ mod tests {
     }
 
     mod next {
+      #[cfg(unix)]
+      use pretty_assertions::assert_eq;
+
       use super::*;
 
       #[tokio::test]
@@ -299,7 +302,6 @@ mod tests {
       async fn it_reads_an_agent_a_truenas_host_and_one_over_ssh_beside_one_that_hangs() {
         use mako_model::{Condition, Contact, Reported, Rule, RuleHosts, Secret, Setup};
         use mako_sources::{ssh_stand_in::StandIn as Ssh, stand_in};
-        use pretty_assertions::assert_eq;
 
         use crate::{Alerts, Now};
 

@@ -356,149 +356,151 @@ async fn work(
 
 #[cfg(test)]
 mod tests {
+  use mako_model::{
+    Alert, Condition, Destination, DownReason, Edit, HostSource, ItemEdit, Region, Rule, RuleHosts, Service,
+    TestResult, Trouble,
+  };
+  use mako_stand_in::{Received, Reply, Site};
+  use serde_json::Value;
+
   use super::*;
+  use crate::StateFile;
+
+  /// A watcher with one open alert, which no destination has heard of. So its start goes out at once.
+  struct Lab {
+    folder: tempfile::TempDir,
+    running: Option<Running>,
+    stand_ins: String,
+  }
+
+  impl Lab {
+    /// The rule sends to so many of the services, the first ones. `stand_ins` says who is in the place of whom.
+    fn new(services: Vec<Service>, count: usize, stand_ins: &[(&str, &Site)]) -> Self {
+      let destinations = (1..).zip(services);
+      let destinations = destinations.map(|(at, service)| Item::new(id(at), Destination::new(&name(at), service)));
+      let host = WatchedHost::new("box", "127.0.0.1:9", HostSource::Agent);
+      let alert = Alert {
+        host: id(20),
+        host_name: "box".into(),
+        id: AlertId::random().unwrap(),
+        rule: id(30),
+        rule_name: "Down".into(),
+        started: mako_model::now(),
+        trouble: Trouble::HostDown {
+          reason: DownReason::NoAnswer,
+        },
+      };
+      let setup = Setup {
+        destinations: destinations.collect(),
+        hosts: vec![Item::new(id(20), host)],
+        rules: vec![Item::new(id(30), rule(count))],
+        ..Setup::default()
+      };
+      let contents = serde_json::json!({ "alerts": [alert], "format": 1, "id": "0".repeat(32), "setup": setup });
+      let folder = tempfile::tempdir().unwrap();
+      StateFile::new(folder.path())
+        .write(contents.to_string().as_bytes())
+        .unwrap();
+      let pairs = stand_ins.iter().map(|(host, site)| format!("{host}={} ", site.url()));
+      let mut lab = Self {
+        folder,
+        running: None,
+        stand_ins: pairs.collect(),
+      };
+      lab.start();
+      lab
+    }
+
+    async fn edit(&self, edit: ItemEdit<Rule>) {
+      let instruction = Instruction::Edit(Edit::Rule(edit));
+      let change = ChangeId::random().unwrap();
+      let handle = self.running.as_ref().unwrap().handle();
+      let result = handle.change(change, instruction, Box::new(|| true)).await;
+      assert!(matches!(result, Some(ChangeResult::Saved(_))), "{result:?}");
+    }
+
+    async fn restart(&mut self) {
+      self.running.take().unwrap().stop().await;
+      self.start();
+    }
+
+    fn start(&mut self) {
+      let caller = Caller::new().with_stand_ins(&self.stand_ins);
+      let file = StateFile::new(self.folder.path());
+      self.running = Some(Running::start_with(file, updater(), caller).unwrap());
+    }
+
+    async fn test(&self, destination: u8) -> TestResult {
+      let handle = self.running.as_ref().unwrap().handle();
+      let answer = handle.test(id(destination), Box::new(|| true)).await;
+      let Some(TestAnswer::Tested {
+        result, ..
+      }) = answer
+      else {
+        panic!("{answer:?}");
+      };
+      result
+    }
+  }
+
+  fn discord(number: u8) -> Service {
+    Service::Discord {
+      address: Some(Secret::new(format!("https://discord.com/api/webhooks/{number}/token"))),
+    }
+  }
+
+  fn id(number: u8) -> ItemId {
+    format!("{number:016x}").try_into().unwrap()
+  }
+
+  fn json(request: &Received) -> Value {
+    serde_json::from_slice(&request.body).unwrap()
+  }
+
+  fn name(number: u8) -> String {
+    format!("Place {number}")
+  }
+
+  fn pager_duty() -> Service {
+    Service::PagerDuty {
+      key: Some(Secret::new("k".repeat(32))),
+      region: Region::Us,
+    }
+  }
+
+  fn rule(count: usize) -> Rule {
+    let condition = Condition::HostDown {
+      minutes: 1,
+    };
+    let destinations = (1..).take(count).map(id).collect();
+    Rule::new("Down", condition, RuleHosts::Every, destinations, None)
+  }
 
   /// It cannot look for a release, so no test calls anybody for one.
   fn updater() -> Updater {
     Updater::custom("http://127.0.0.1:9", "", "nowhere")
   }
 
-  mod is_same {
-    use pretty_assertions::assert_eq;
+  /// Waits for so many requests, while the other tasks go on.
+  async fn wait_for(site: &Arc<Site>, count: usize) -> Vec<Received> {
+    let site = site.clone();
+    tokio::task::spawn_blocking(move || site.wait_for(count)).await.unwrap()
+  }
 
-    use super::*;
-    use crate::StateFile;
-
-    #[test]
-    fn it_leaves_out_the_time_and_keeps_the_new_one() {
-      let folder = tempfile::tempdir().unwrap();
-      let watcher = Watcher::open(StateFile::new(folder.path()), Now::default()).unwrap();
-      let at = |wall| Now {
-        wall,
-        ..Now::default()
-      };
-      let last = watcher.report_on(at(1), Pings::default());
-      let mut next = watcher.report_on(at(2), Pings::default());
-      assert!(is_same(&last, &mut next));
-      let WatcherReport::Watching(watching) = &mut next else {
-        panic!("{next:?}");
-      };
-      assert_eq!(watching.now, 2);
-      watching.changes += 1;
-      assert!(!is_same(&last, &mut next));
-      assert!(!is_same(&WatcherReport::Stopped, &mut next));
-      assert!(is_same(&WatcherReport::Stopped, &mut WatcherReport::Stopped));
+  fn webhook(site: &Site) -> Service {
+    Service::Webhook {
+      address: Some(Secret::new(site.url())),
+      header: None,
     }
   }
 
-  mod running {
+  mod handle {
     use super::*;
 
-    mod start {
-      use std::{
-        io::Result,
-        sync::{LazyLock, Mutex},
-      };
-
-      use mako_model::Unusable;
-      use mako_stand_in::{Reply, Site, leaks};
-      use pretty_assertions::assert_eq;
-
-      use super::*;
-      use crate::{StateFile, recorder::LINES};
-
-      /// A disk whose code fails after so many saves.
-      struct Broken {
-        file: StateFile,
-        saves: Mutex<usize>,
-      }
-
-      impl Storage for Broken {
-        fn read(&self) -> Result<Option<Vec<u8>>> {
-          self.file.read()
-        }
-
-        fn write(&self, contents: &[u8]) -> Result<()> {
-          let mut saves = self.saves.lock().unwrap();
-          *saves = saves.checked_sub(1).expect("nobody planned this");
-          self.file.write(contents)
-        }
-      }
-
-      async fn report(running: &Running) -> Arc<WatcherReport> {
-        let mut reports = running.handle().follow();
-        reports.changed().await.unwrap();
-        reports.borrow().clone()
-      }
-
-      #[tokio::test]
-      async fn it_says_how_many_it_watches_and_no_names() {
-        LazyLock::force(&LINES);
-        let folder = tempfile::tempdir().unwrap();
-        let mut contents = serde_json::json!({ "format": 1, "id": "0".repeat(32), "setup": leaks::setup() });
-        // It may not look for a made-up host or service.
-        for list in ["destinations", "hosts"] {
-          contents["setup"][list] = serde_json::json!([]);
-        }
-        contents["setup"]["outside"] = serde_json::Value::Null;
-        for rule in contents["setup"]["rules"].as_array_mut().unwrap() {
-          rule["value"]["destinations"] = serde_json::json!([]);
-        }
-        let rules = contents["setup"]["rules"].as_array().unwrap().len();
-        StateFile::new(folder.path())
-          .write(contents.to_string().as_bytes())
-          .unwrap();
-        let running = Running::start(StateFile::new(folder.path()), updater()).unwrap();
-        let report = report(&running).await;
-        assert!(matches!(&*report, WatcherReport::Watching(watching) if watching.can_write));
-        running.stop().await;
-        let line = format!("the watcher is on, with hosts: 0, rules: {rules}, destinations: 0");
-        assert!(LINES.text().contains(&line), "{}", LINES.text());
-        assert_eq!(leaks::find(LINES.text().as_bytes()), Default::default());
-      }
-
-      #[tokio::test]
-      async fn it_says_why_it_does_not_run() {
-        let folder = tempfile::tempdir().unwrap();
-        StateFile::new(folder.path()).write(b"{").unwrap();
-        let running = Running::start(StateFile::new(folder.path()), updater()).unwrap();
-        assert_eq!(*report(&running).await, WatcherReport::CannotRead(Unusable::Damaged));
-        running.stop().await;
-      }
-
-      #[tokio::test]
-      async fn it_stops_whole_when_its_code_fails() {
-        let site = Site::http();
-        site.answer([Reply::status(200)]);
-        let folder = tempfile::tempdir().unwrap();
-        let outside = serde_json::json!({
-          "id": "1".repeat(16),
-          "value": { "address": site.url() },
-          "version": 1,
-        });
-        let setup = serde_json::json!({ "outside": outside });
-        let contents = serde_json::json!({ "format": 1, "id": "0".repeat(32), "setup": setup });
-        StateFile::new(folder.path())
-          .write(contents.to_string().as_bytes())
-          .unwrap();
-        // The first step saves the file in its newest form.
-        let storage = Broken {
-          file: StateFile::new(folder.path()),
-          saves: Mutex::new(0),
-        };
-        let mut running = Running::start(storage, updater()).unwrap();
-        // Its thread is gone, and with it all that called somebody.
-        assert!((&mut running.ended).await.is_err());
-        assert_eq!(*report(&running).await, WatcherReport::Stopped);
-      }
-    }
-
     mod change {
-      use mako_model::{Destination, Edit, ItemEdit, Secret, Service};
       use pretty_assertions::assert_eq;
 
       use super::*;
-      use crate::StateFile;
 
       #[tokio::test]
       async fn it_changes_nothing_for_a_mako_that_may_not_ask_any_more() {
@@ -528,159 +530,10 @@ mod tests {
       }
     }
 
-    mod services {
-      use mako_model::{
-        Alert, Condition, Destination, DownReason, Edit, HostSource, Item, ItemEdit, Region, Rule, RuleHosts, Service,
-        TestResult, Trouble, WatchedHost,
-      };
-      use mako_stand_in::{Received, Reply, Site};
+    mod test {
       use pretty_assertions::assert_eq;
-      use serde_json::Value;
 
       use super::*;
-      use crate::StateFile;
-
-      /// A watcher with one open alert, which no destination has heard of. So its start goes out at once.
-      struct Lab {
-        folder: tempfile::TempDir,
-        running: Option<Running>,
-        stand_ins: String,
-      }
-
-      impl Lab {
-        /// The rule sends to so many of the services, the first ones. `stand_ins` says who is in the place of whom.
-        fn new(services: Vec<Service>, count: usize, stand_ins: &[(&str, &Site)]) -> Self {
-          let destinations = (1..).zip(services);
-          let destinations = destinations.map(|(at, service)| Item::new(id(at), Destination::new(&name(at), service)));
-          let host = WatchedHost::new("box", "127.0.0.1:9", HostSource::Agent);
-          let alert = Alert {
-            host: id(20),
-            host_name: "box".into(),
-            id: AlertId::random().unwrap(),
-            rule: id(30),
-            rule_name: "Down".into(),
-            started: mako_model::now(),
-            trouble: Trouble::HostDown {
-              reason: DownReason::NoAnswer,
-            },
-          };
-          let setup = Setup {
-            destinations: destinations.collect(),
-            hosts: vec![Item::new(id(20), host)],
-            rules: vec![Item::new(id(30), rule(count))],
-            ..Setup::default()
-          };
-          let contents = serde_json::json!({ "alerts": [alert], "format": 1, "id": "0".repeat(32), "setup": setup });
-          let folder = tempfile::tempdir().unwrap();
-          StateFile::new(folder.path())
-            .write(contents.to_string().as_bytes())
-            .unwrap();
-          let pairs = stand_ins.iter().map(|(host, site)| format!("{host}={} ", site.url()));
-          let mut lab = Self {
-            folder,
-            running: None,
-            stand_ins: pairs.collect(),
-          };
-          lab.start();
-          lab
-        }
-
-        async fn edit(&self, edit: ItemEdit<Rule>) {
-          let instruction = Instruction::Edit(Edit::Rule(edit));
-          let change = ChangeId::random().unwrap();
-          let handle = self.running.as_ref().unwrap().handle();
-          let result = handle.change(change, instruction, Box::new(|| true)).await;
-          assert!(matches!(result, Some(ChangeResult::Saved(_))), "{result:?}");
-        }
-
-        async fn restart(&mut self) {
-          self.running.take().unwrap().stop().await;
-          self.start();
-        }
-
-        fn start(&mut self) {
-          let caller = Caller::new().with_stand_ins(&self.stand_ins);
-          let file = StateFile::new(self.folder.path());
-          self.running = Some(Running::start_with(file, updater(), caller).unwrap());
-        }
-
-        async fn test(&self, destination: u8) -> TestResult {
-          let handle = self.running.as_ref().unwrap().handle();
-          let answer = handle.test(id(destination), Box::new(|| true)).await;
-          let Some(TestAnswer::Tested {
-            result, ..
-          }) = answer
-          else {
-            panic!("{answer:?}");
-          };
-          result
-        }
-      }
-
-      fn discord(number: u8) -> Service {
-        Service::Discord {
-          address: Some(Secret::new(format!("https://discord.com/api/webhooks/{number}/token"))),
-        }
-      }
-
-      fn id(number: u8) -> ItemId {
-        format!("{number:016x}").try_into().unwrap()
-      }
-
-      fn json(request: &Received) -> Value {
-        serde_json::from_slice(&request.body).unwrap()
-      }
-
-      fn name(number: u8) -> String {
-        format!("Place {number}")
-      }
-
-      fn pager_duty() -> Service {
-        Service::PagerDuty {
-          key: Some(Secret::new("k".repeat(32))),
-          region: Region::Us,
-        }
-      }
-
-      fn rule(count: usize) -> Rule {
-        let condition = Condition::HostDown {
-          minutes: 1,
-        };
-        let destinations = (1..).take(count).map(id).collect();
-        Rule::new("Down", condition, RuleHosts::Every, destinations, None)
-      }
-
-      /// Waits for so many requests, while the other tasks go on.
-      async fn wait_for(site: &Arc<Site>, count: usize) -> Vec<Received> {
-        let site = site.clone();
-        tokio::task::spawn_blocking(move || site.wait_for(count)).await.unwrap()
-      }
-
-      fn webhook(site: &Site) -> Service {
-        Service::Webhook {
-          address: Some(Secret::new(site.url())),
-          header: None,
-        }
-      }
-
-      #[tokio::test]
-      async fn it_closes_a_test_after_a_restart_when_that_failed_before() {
-        let site = Arc::new(Site::http());
-        site.answer([Reply::status(202), Reply::status(503), Reply::status(202)]);
-        let mut lab = Lab::new(vec![pager_duty()], 0, &[("events.pagerduty.com", &site)]);
-        assert_eq!(lab.test(1).await, TestResult::Arrived(202));
-        wait_for(&site, 2).await;
-        lab.restart().await;
-        let told: Vec<_> = wait_for(&site, 3).await.iter().map(json).collect();
-        let actions: Vec<_> = told
-          .iter()
-          .map(|event| event["event_action"].as_str().unwrap())
-          .collect();
-        assert_eq!(actions, ["trigger", "resolve", "resolve"]);
-        for field in ["dedup_key", "routing_key"] {
-          assert!(told.iter().all(|event| event[field] == told[0][field]), "{told:?}");
-        }
-      }
 
       #[tokio::test]
       async fn it_holds_a_wait_of_discord_for_as_many_as_it_names() {
@@ -752,6 +605,155 @@ mod tests {
         tokio::time::sleep(2 * SECOND).await;
         assert_eq!(site.requests().len(), 1);
       }
+    }
+  }
+
+  mod is_same {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_leaves_out_the_time_and_keeps_the_new_one() {
+      let folder = tempfile::tempdir().unwrap();
+      let watcher = Watcher::open(StateFile::new(folder.path()), Now::default()).unwrap();
+      let at = |wall| Now {
+        wall,
+        ..Now::default()
+      };
+      let last = watcher.report_on(at(1), Pings::default());
+      let mut next = watcher.report_on(at(2), Pings::default());
+      assert!(is_same(&last, &mut next));
+      let WatcherReport::Watching(watching) = &mut next else {
+        panic!("{next:?}");
+      };
+      assert_eq!(watching.now, 2);
+      watching.changes += 1;
+      assert!(!is_same(&last, &mut next));
+      assert!(!is_same(&WatcherReport::Stopped, &mut next));
+      assert!(is_same(&WatcherReport::Stopped, &mut WatcherReport::Stopped));
+    }
+  }
+
+  mod running {
+    use super::*;
+
+    mod start {
+      use std::{
+        io::Result,
+        sync::{LazyLock, Mutex},
+      };
+
+      use mako_model::Unusable;
+      use mako_stand_in::leaks;
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+      use crate::recorder::LINES;
+
+      /// A disk whose code fails after so many saves.
+      struct Broken {
+        file: StateFile,
+        saves: Mutex<usize>,
+      }
+
+      impl Storage for Broken {
+        fn read(&self) -> Result<Option<Vec<u8>>> {
+          self.file.read()
+        }
+
+        fn write(&self, contents: &[u8]) -> Result<()> {
+          let mut saves = self.saves.lock().unwrap();
+          *saves = saves.checked_sub(1).expect("nobody planned this");
+          self.file.write(contents)
+        }
+      }
+
+      async fn report(running: &Running) -> Arc<WatcherReport> {
+        let mut reports = running.handle().follow();
+        reports.changed().await.unwrap();
+        reports.borrow().clone()
+      }
+
+      #[tokio::test]
+      async fn it_closes_a_test_after_a_restart_when_that_failed_before() {
+        let site = Arc::new(Site::http());
+        site.answer([Reply::status(202), Reply::status(503), Reply::status(202)]);
+        let mut lab = Lab::new(vec![pager_duty()], 0, &[("events.pagerduty.com", &site)]);
+        assert_eq!(lab.test(1).await, TestResult::Arrived(202));
+        wait_for(&site, 2).await;
+        lab.restart().await;
+        let told: Vec<_> = wait_for(&site, 3).await.iter().map(json).collect();
+        let actions: Vec<_> = told
+          .iter()
+          .map(|event| event["event_action"].as_str().unwrap())
+          .collect();
+        assert_eq!(actions, ["trigger", "resolve", "resolve"]);
+        for field in ["dedup_key", "routing_key"] {
+          assert!(told.iter().all(|event| event[field] == told[0][field]), "{told:?}");
+        }
+      }
+
+      #[tokio::test]
+      async fn it_says_how_many_it_watches_and_no_names() {
+        LazyLock::force(&LINES);
+        let folder = tempfile::tempdir().unwrap();
+        let mut contents = serde_json::json!({ "format": 1, "id": "0".repeat(32), "setup": leaks::setup() });
+        // It may not look for a made-up host or service.
+        for list in ["destinations", "hosts"] {
+          contents["setup"][list] = serde_json::json!([]);
+        }
+        contents["setup"]["outside"] = serde_json::Value::Null;
+        for rule in contents["setup"]["rules"].as_array_mut().unwrap() {
+          rule["value"]["destinations"] = serde_json::json!([]);
+        }
+        let rules = contents["setup"]["rules"].as_array().unwrap().len();
+        StateFile::new(folder.path())
+          .write(contents.to_string().as_bytes())
+          .unwrap();
+        let running = Running::start(StateFile::new(folder.path()), updater()).unwrap();
+        let report = report(&running).await;
+        assert!(matches!(&*report, WatcherReport::Watching(watching) if watching.can_write));
+        running.stop().await;
+        let line = format!("the watcher is on, with hosts: 0, rules: {rules}, destinations: 0");
+        assert!(LINES.text().contains(&line), "{}", LINES.text());
+        assert_eq!(leaks::find(LINES.text().as_bytes()), Default::default());
+      }
+
+      #[tokio::test]
+      async fn it_says_why_it_does_not_run() {
+        let folder = tempfile::tempdir().unwrap();
+        StateFile::new(folder.path()).write(b"{").unwrap();
+        let running = Running::start(StateFile::new(folder.path()), updater()).unwrap();
+        assert_eq!(*report(&running).await, WatcherReport::CannotRead(Unusable::Damaged));
+        running.stop().await;
+      }
+
+      #[tokio::test]
+      async fn it_stops_whole_when_its_code_fails() {
+        let site = Site::http();
+        site.answer([Reply::status(200)]);
+        let folder = tempfile::tempdir().unwrap();
+        let outside = serde_json::json!({
+          "id": "1".repeat(16),
+          "value": { "address": site.url() },
+          "version": 1,
+        });
+        let setup = serde_json::json!({ "outside": outside });
+        let contents = serde_json::json!({ "format": 1, "id": "0".repeat(32), "setup": setup });
+        StateFile::new(folder.path())
+          .write(contents.to_string().as_bytes())
+          .unwrap();
+        // The first step saves the file in its newest form.
+        let storage = Broken {
+          file: StateFile::new(folder.path()),
+          saves: Mutex::new(0),
+        };
+        let mut running = Running::start(storage, updater()).unwrap();
+        // Its thread is gone, and with it all that called somebody.
+        assert!((&mut running.ended).await.is_err());
+        assert_eq!(*report(&running).await, WatcherReport::Stopped);
+      }
 
       #[tokio::test]
       async fn it_tells_three_services_in_time_while_the_fourth_hangs() {
@@ -789,18 +791,11 @@ mod tests {
     }
 
     mod stop {
-      use mako_model::{
-        Cause, Condition, Destination, Edit, HostSource, ItemEdit, ItemId, Rule, RuleHosts, Secret, Service,
-        WatchedHost,
-      };
-      use mako_stand_in::{Reply, Site};
+      use mako_model::Cause;
       use pretty_assertions::assert_eq;
 
       use super::*;
-      use crate::{
-        Report, StateFile,
-        message::{Outcome, Verdict},
-      };
+      use crate::{Report, message::Verdict};
 
       /// As on an update of the agent.
       #[tokio::test]

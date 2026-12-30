@@ -49,34 +49,38 @@ impl Timer {
 mod tests {
   use super::*;
 
-  mod resume {
-    use pretty_assertions::assert_eq;
-
+  mod timer {
     use super::*;
 
-    #[test]
-    fn it_takes_what_is_left_and_never_more_than_at_first() {
-      const HOUR: i64 = 3_600_000;
-      let start = Now {
-        steady: Duration::from_secs(500),
-        wall: 100 * HOUR,
-      };
-      let timer = Timer::new(start, Duration::from_secs(3600));
-      let mut read: Timer = serde_json::from_str(&serde_json::to_string(&timer).unwrap()).unwrap();
-      for (passed, left) in [
-        (0, 3600),
-        (HOUR / 4, 2700),
-        (HOUR, 0),
-        (24 * HOUR, 0),
-        (-24 * HOUR, 3600),
-      ] {
-        let now = Now {
-          steady: Duration::from_secs(7),
-          wall: start.wall + passed,
+    mod resume {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_takes_what_is_left_and_never_more_than_at_first() {
+        const HOUR: i64 = 3_600_000;
+        let start = Now {
+          steady: Duration::from_secs(500),
+          wall: 100 * HOUR,
         };
-        read.resume(now);
-        assert_eq!(read.until(), Duration::from_secs(7 + left));
-        assert_eq!(read.wall(now), now.wall + left as i64 * 1000);
+        let timer = Timer::new(start, Duration::from_secs(3600));
+        let mut read: Timer = serde_json::from_str(&serde_json::to_string(&timer).unwrap()).unwrap();
+        for (passed, left) in [
+          (0, 3600),
+          (HOUR / 4, 2700),
+          (HOUR, 0),
+          (24 * HOUR, 0),
+          (-24 * HOUR, 3600),
+        ] {
+          let now = Now {
+            steady: Duration::from_secs(7),
+            wall: start.wall + passed,
+          };
+          read.resume(now);
+          assert_eq!(read.until(), Duration::from_secs(7 + left));
+          assert_eq!(read.wall(now), now.wall + left as i64 * 1000);
+        }
       }
     }
   }

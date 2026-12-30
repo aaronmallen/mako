@@ -439,404 +439,408 @@ mod tests {
     Destination::new("Place", service)
   }
 
-  mod change {
-    use pretty_assertions::assert_eq;
-
+  mod watcher {
     use super::*;
 
-    fn add(name: &str) -> Instruction {
-      Instruction::Edit(Edit::Destination(ItemEdit::Add(named(name, "http://192.0.2.1"))))
-    }
+    mod change {
+      use pretty_assertions::assert_eq;
 
-    fn named(name: &str, address: &str) -> Destination {
-      Destination::new(name, webhook(address).service().clone())
-    }
+      use super::*;
 
-    #[test]
-    fn it_does_the_same_change_once_whatever_happened_since() {
-      let mut lab = Lab::new(&["nas"]);
-      let id = ChangeId::random().unwrap();
-      let first = lab.watcher.change(lab.now, id, add("pi"));
-      let ChangeResult::Saved(saved) = first else {
-        panic!("{first:?}");
-      };
-      let count = lab.watcher.contents.changes;
-      let again = |lab: &mut Lab, has_moved_on| {
-        for _ in 0..2 {
-          let places = lab.watcher.setup().destinations.len();
-          assert_eq!(lab.watcher.change(lab.now, id, add("pi")), first);
-          assert_eq!(lab.watcher.setup().destinations.len(), places);
-          let fate = Fate::Saved {
-            has_moved_on,
-            saved,
-          };
-          assert_eq!(lab.watcher.fate(id), fate);
-          lab.restart();
-        }
-      };
-      again(&mut lab, false);
-      assert_eq!(lab.watcher.contents.changes, count);
-      // Another Mako changes the destination, and later takes it away.
-      let replace = ItemEdit::Replace {
-        id: saved.item,
-        value: named("berry", "http://192.0.2.1"),
-        version: 1,
-      };
-      lab.watcher.try_edit(lab.now, Edit::Destination(replace)).unwrap();
-      again(&mut lab, true);
-      let remove = ItemEdit::Remove {
-        id: saved.item,
-        rules: Vec::new(),
-        version: 2,
-      };
-      lab.watcher.try_edit(lab.now, Edit::Destination(remove)).unwrap();
-      again(&mut lab, true);
-      assert_eq!(lab.watcher.setup().destinations.len(), 1);
-    }
-
-    #[test]
-    fn it_keeps_a_notice_until_the_change_that_takes_it_away_is_saved() {
-      let mut lab = Lab::new(&["nas"]);
-      lab.lose_all(ARRIVED);
-      let replace = ItemEdit::Replace {
-        id: lab.place,
-        value: webhook("http://box.lan/two"),
-        version: 1,
-      };
-      lab.watcher.try_edit(lab.now, Edit::Destination(replace)).unwrap();
-      // Nobody hears at the old address that the alert is over, and the watcher gives up.
-      lab.run(700, OFF);
-      let notices = |lab: &Lab| -> Vec<_> {
-        let places = lab.watcher.contents.deliveries.old_places(lab.now);
-        places.map(|place| (place.id, place.until)).collect()
-      };
-      let before = notices(&lab);
-      let [(place, None)] = before[..] else {
-        panic!("{before:?}");
-      };
-      let count = lab.watcher.contents.changes;
-      let id = ChangeId::random().unwrap();
-      let dismiss = |lab: &mut Lab| lab.watcher.change(lab.now, id, Instruction::DismissOldPlace(place));
-      lab.disk.0.lock().unwrap().is_full = true;
-      assert_eq!(dismiss(&mut lab), ChangeResult::Refused(EditRefusal::CannotWrite));
-      assert_eq!(notices(&lab), before);
-      let unknown = Fate::NotKnown {
-        changes: count,
-      };
-      assert_eq!(lab.watcher.fate(id), unknown);
-      lab.disk.0.lock().unwrap().is_full = false;
-      for _ in 0..2 {
-        assert!(matches!(dismiss(&mut lab), ChangeResult::Saved(_)));
-        lab.restart();
-        assert_eq!(notices(&lab), []);
-        assert_eq!(lab.watcher.contents.changes, count + 1);
+      fn add(name: &str) -> Instruction {
+        Instruction::Edit(Edit::Destination(ItemEdit::Add(named(name, "http://192.0.2.1"))))
       }
-    }
 
-    #[test]
-    fn it_remembers_the_last_changes_and_counts_all() {
-      let mut lab = Lab::new(&[]);
-      let before = lab.watcher.contents.changes;
-      let ids: Vec<_> = (0..=Watching::REMEMBERED)
-        .map(|_| ChangeId::random().unwrap())
-        .collect();
-      for id in &ids {
-        lab.watcher.change(lab.now, *id, Instruction::DismissLost(lab.place));
+      fn named(name: &str, address: &str) -> Destination {
+        Destination::new(name, webhook(address).service().clone())
       }
-      lab.restart();
-      let changes = before + ids.len() as u64;
-      assert_eq!(
-        lab.watcher.fate(ids[0]),
-        Fate::NotKnown {
-          changes,
-        }
-      );
-      for id in &ids[1..] {
-        // A notice is of no version, so nothing can move on.
-        assert!(matches!(
-          lab.watcher.fate(*id),
-          Fate::Saved {
-            has_moved_on: false,
-            ..
+
+      #[test]
+      fn it_does_the_same_change_once_whatever_happened_since() {
+        let mut lab = Lab::new(&["nas"]);
+        let id = ChangeId::random().unwrap();
+        let first = lab.watcher.change(lab.now, id, add("pi"));
+        let ChangeResult::Saved(saved) = first else {
+          panic!("{first:?}");
+        };
+        let count = lab.watcher.contents.changes;
+        let again = |lab: &mut Lab, has_moved_on| {
+          for _ in 0..2 {
+            let places = lab.watcher.setup().destinations.len();
+            assert_eq!(lab.watcher.change(lab.now, id, add("pi")), first);
+            assert_eq!(lab.watcher.setup().destinations.len(), places);
+            let fate = Fate::Saved {
+              has_moved_on,
+              saved,
+            };
+            assert_eq!(lab.watcher.fate(id), fate);
+            lab.restart();
           }
-        ));
-      }
-      // A new file knows nothing.
-      let other = Watcher::open(Disk::default(), lab.now).unwrap();
-      let unknown = Fate::NotKnown {
-        changes: 0,
-      };
-      assert_eq!(other.fate(ids[5]), unknown);
-    }
-
-    #[test]
-    fn it_tries_a_change_again_that_it_did_not_save() {
-      let mut lab = Lab::new(&["nas"]);
-      let (full, taken) = (ChangeId::random().unwrap(), ChangeId::random().unwrap());
-      let refused = lab.watcher.change(lab.now, taken, add("Place"));
-      assert!(matches!(refused, ChangeResult::Refused(EditRefusal::Check(_))));
-      lab.disk.0.lock().unwrap().is_full = true;
-      let refused = lab.watcher.change(lab.now, full, add("pi"));
-      assert_eq!(refused, ChangeResult::Refused(EditRefusal::CannotWrite));
-      for id in [full, taken] {
-        assert!(matches!(lab.watcher.fate(id), Fate::NotKnown { .. }));
-      }
-      lab.disk.0.lock().unwrap().is_full = false;
-      for id in [full, taken] {
-        let name = id.to_string();
-        let saved = lab.watcher.change(lab.now, id, add(&name[..8]));
-        assert!(matches!(saved, ChangeResult::Saved(_)), "{saved:?}");
-      }
-    }
-  }
-
-  mod edit {
-    use pretty_assertions::assert_eq;
-
-    use super::*;
-
-    #[test]
-    fn it_saves_a_change_and_what_follows_from_it_at_once() {
-      let remove_rule = |lab: &Lab| {
-        Edit::Rule(ItemEdit::Remove {
-          id: lab.rule,
-          rules: Vec::new(),
+        };
+        again(&mut lab, false);
+        assert_eq!(lab.watcher.contents.changes, count);
+        // Another Mako changes the destination, and later takes it away.
+        let replace = ItemEdit::Replace {
+          id: saved.item,
+          value: named("berry", "http://192.0.2.1"),
           version: 1,
-        })
-      };
-      let new_address = |lab: &Lab| {
-        Edit::Destination(ItemEdit::Replace {
+        };
+        lab.watcher.try_edit(lab.now, Edit::Destination(replace)).unwrap();
+        again(&mut lab, true);
+        let remove = ItemEdit::Remove {
+          id: saved.item,
+          rules: Vec::new(),
+          version: 2,
+        };
+        lab.watcher.try_edit(lab.now, Edit::Destination(remove)).unwrap();
+        again(&mut lab, true);
+        assert_eq!(lab.watcher.setup().destinations.len(), 1);
+      }
+
+      #[test]
+      fn it_keeps_a_notice_until_the_change_that_takes_it_away_is_saved() {
+        let mut lab = Lab::new(&["nas"]);
+        lab.lose_all(ARRIVED);
+        let replace = ItemEdit::Replace {
           id: lab.place,
           value: webhook("http://box.lan/two"),
           version: 1,
-        })
-      };
-      let remove_place = |lab: &Lab| {
-        Edit::Destination(ItemEdit::Remove {
-          id: lab.place,
-          rules: vec![lab.rule],
-          version: 1,
-        })
-      };
-      /// What the change is, how many alerts stay open and what goes out.
-      type Try<'a> = (fn(&Lab) -> Edit, usize, &'a [&'a str]);
-      let edits: [Try<'_>; 3] = [
-        (remove_rule, 0, &["end nas"]),
-        (new_address, 1, &["end nas", "start nas"]),
-        (remove_place, 1, &["end nas"]),
-      ];
-      for (edit, open, sent) in edits {
-        let mut lab = Lab::new(&["nas"]);
-        lab.lose_all(ARRIVED);
-        assert_eq!(lab.sent(), ["start nas"]);
-        let edit = edit(&lab);
-        // It stops before the save.
+        };
+        lab.watcher.try_edit(lab.now, Edit::Destination(replace)).unwrap();
+        // Nobody hears at the old address that the alert is over, and the watcher gives up.
+        lab.run(700, OFF);
+        let notices = |lab: &Lab| -> Vec<_> {
+          let places = lab.watcher.contents.deliveries.old_places(lab.now);
+          places.map(|place| (place.id, place.until)).collect()
+        };
+        let before = notices(&lab);
+        let [(place, None)] = before[..] else {
+          panic!("{before:?}");
+        };
+        let count = lab.watcher.contents.changes;
+        let id = ChangeId::random().unwrap();
+        let dismiss = |lab: &mut Lab| lab.watcher.change(lab.now, id, Instruction::DismissOldPlace(place));
         lab.disk.0.lock().unwrap().is_full = true;
-        assert_eq!(
-          lab.watcher.try_edit(lab.now, edit.clone()),
-          Err(EditRefusal::CannotWrite)
-        );
+        assert_eq!(dismiss(&mut lab), ChangeResult::Refused(EditRefusal::CannotWrite));
+        assert_eq!(notices(&lab), before);
+        let unknown = Fate::NotKnown {
+          changes: count,
+        };
+        assert_eq!(lab.watcher.fate(id), unknown);
         lab.disk.0.lock().unwrap().is_full = false;
-        lab.restart();
-        lab.run(30, ARRIVED);
-        assert_eq!((lab.watcher.alerts().open().count(), lab.sent()), (1, Vec::new()));
-        // It stops right after the save.
-        let writes = lab.writes();
-        lab.watcher.try_edit(lab.now, edit).unwrap();
-        assert_eq!(lab.writes(), writes + 1);
-        lab.restart();
-        lab.run(30, ARRIVED);
-        assert_eq!(lab.watcher.alerts().open().count(), open);
-        // The old and the new address have a line each, so their order says nothing.
-        let mut told = lab.sent();
-        told.sort_unstable();
-        assert_eq!(told, sent);
+        for _ in 0..2 {
+          assert!(matches!(dismiss(&mut lab), ChangeResult::Saved(_)));
+          lab.restart();
+          assert_eq!(notices(&lab), []);
+          assert_eq!(lab.watcher.contents.changes, count + 1);
+        }
       }
-    }
-  }
 
-  mod open {
-    use pretty_assertions::assert_eq;
-
-    use super::*;
-
-    #[test]
-    fn it_ends_after_a_restart_what_ended_meanwhile() {
-      let mut lab = Lab::new(&["nas", "pi"]);
-      lab.lose_all(ARRIVED);
-      let started = std::mem::take(&mut lab.sent);
-      lab.restart();
-      // Both are still away for all that the watcher knows.
-      lab.report(lab.hosts[1], Report::Lost(Cause::NoAnswer));
-      lab.run(300, ARRIVED);
-      assert_eq!(lab.sent(), NOTHING);
-      lab.report(lab.hosts[0], Report::Reading(Snapshot::default().into()));
-      lab.run(60, ARRIVED);
-      assert_eq!(lab.sent, [("end nas".into(), started[0].1)]);
-    }
-
-    #[test]
-    fn it_keeps_the_order_of_what_waits() {
-      let mut lab = Lab::new(&["nas", "pi", "tower"]);
-      lab.lose_all(OFF);
-      lab.sent.clear();
-      lab.restart();
-      lab.run(900, ARRIVED);
-      assert_eq!(lab.sent(), ["start nas", "start pi", "start tower"]);
-    }
-
-    #[test]
-    fn it_repeats_only_the_message_whose_answer_it_missed() {
-      let mut lab = Lab::new(&["nas", "pi"]);
-      lab.lose_all(ARRIVED);
-      lab.sent.clear();
-      lab.report(lab.hosts[0], Report::Reading(Snapshot::default().into()));
-      let jobs = lab.watcher.step(lab.now);
-      lab.see(&jobs[0]);
-      let first = lab.sent[0].clone();
-      lab.restart();
-      lab.run(60, ARRIVED);
-      assert_eq!(lab.sent, [first.clone(), first]);
-    }
-  }
-
-  mod report_on {
-    use mako_model::Trouble;
-    use pretty_assertions::assert_eq;
-
-    use super::*;
-
-    #[test]
-    fn it_counts_all_alerts_and_gives_the_newest() {
-      let mut lab = Lab::new(&["nas"]);
-      let condition = Condition::Disk {
-        limit: 90.0,
-      };
-      let rule = Rule::new("Disks", condition, RuleHosts::Every, Vec::new(), None);
-      let rule = lab
-        .watcher
-        .try_edit(lab.now, Edit::Rule(ItemEdit::Add(rule)))
-        .unwrap()
-        .item;
-      let count = Watching::ALERTS + 1;
-      let open = (0..count).map(|number| Alert {
-        host: lab.hosts[0],
-        host_name: "nas".into(),
-        id: AlertId::random().unwrap(),
-        rule,
-        rule_name: "Disks".into(),
-        started: number as i64,
-        trouble: Trouble::DiskFull {
-          disk: number.to_string(),
-          limit: 90.0,
-          value: Some(95.0),
-        },
-      });
-      lab.watcher.alerts = Alerts::restore(lab.now, lab.watcher.setup().clone(), open);
-      let WatcherReport::Watching(watching) = lab.watcher.report_on(lab.now, Pings::default()) else {
-        panic!("it runs");
-      };
-      assert_eq!(watching.all_alerts, count);
-      let started: Vec<_> = watching.alerts.iter().map(|alert| alert.started).collect();
-      assert_eq!(started, (1..count as i64).rev().collect::<Vec<_>>());
-    }
-  }
-
-  mod set_hosts {
-    use pretty_assertions::assert_eq;
-
-    use super::*;
-
-    #[test]
-    fn it_ends_the_alerts_of_a_host_that_is_gone() {
-      let mut lab = Lab::new(&["nas", "pi"]);
-      lab.lose_all(ARRIVED);
-      let started = std::mem::take(&mut lab.sent);
-      let pi = lab.watcher.setup().hosts[1].clone();
-      lab.watcher.set_hosts(lab.now, &[pi]);
-      lab.run(1, ARRIVED);
-      assert_eq!(lab.sent, [("end nas".into(), started[0].1)]);
-    }
-  }
-
-  mod step {
-    use pretty_assertions::assert_eq;
-
-    use super::*;
-
-    #[test]
-    fn it_goes_on_while_it_cannot_write() {
-      for is_saved_in_time in [false, true] {
-        let mut lab = Lab::new(&["nas"]);
-        lab.disk.0.lock().unwrap().is_full = true;
-        lab.lose_all(ARRIVED);
-        assert_eq!((lab.sent(), lab.watcher.can_write()), (vec!["start nas".into()], false));
-        let edit = Edit::Destination(ItemEdit::Add(webhook("http://box.lan/two")));
-        assert!(lab.watcher.try_edit(lab.now, edit).is_err());
-        lab.disk.0.lock().unwrap().is_full = false;
-        if is_saved_in_time {
-          lab.run(61, ARRIVED);
-          assert!(lab.watcher.can_write());
+      #[test]
+      fn it_remembers_the_last_changes_and_counts_all() {
+        let mut lab = Lab::new(&[]);
+        let before = lab.watcher.contents.changes;
+        let ids: Vec<_> = (0..=Watching::REMEMBERED)
+          .map(|_| ChangeId::random().unwrap())
+          .collect();
+        for id in &ids {
+          lab.watcher.change(lab.now, *id, Instruction::DismissLost(lab.place));
         }
         lab.restart();
-        lab.report(lab.hosts[0], Report::Lost(Cause::NoAnswer));
-        lab.run(300, ARRIVED);
-        // The file knows nothing of a start that it could not hold, so the alert starts once more.
-        assert_eq!(lab.sent().len(), usize::from(!is_saved_in_time));
-      }
-    }
-
-    #[test]
-    fn it_writes_nothing_when_only_readings_come() {
-      let mut lab = Lab::new(&["nas", "pi"]);
-      lab.lose_all(ARRIVED);
-      lab.report(lab.hosts[0], Report::Reading(Snapshot::default().into()));
-      lab.run(1, ARRIVED);
-      let writes = lab.writes();
-      for _ in 0..60 {
-        lab.report(
-          lab.hosts[0],
-          Report::Reading(Snapshot::default().with_load(Some([1.0; 3])).into()),
+        let changes = before + ids.len() as u64;
+        assert_eq!(
+          lab.watcher.fate(ids[0]),
+          Fate::NotKnown {
+            changes,
+          }
         );
-        lab.run(1, ARRIVED);
-      }
-      assert_eq!(lab.writes(), writes);
-    }
-  }
-
-  mod test {
-    use mako_model::{Region, TestResult};
-    use pretty_assertions::assert_eq;
-
-    use super::*;
-
-    #[test]
-    fn it_works_while_the_file_cannot_be_written_and_says_what_can_stay_open() {
-      let mut lab = Lab::new(&[]);
-      let service = Service::PagerDuty {
-        key: Some(Secret::new("0".repeat(32))),
-        region: Region::Us,
-      };
-      let pager = Edit::Destination(ItemEdit::Add(Destination::new("Pager", service)));
-      let pager = lab.watcher.try_edit(lab.now, pager).unwrap().item;
-      for (destination, is_full, may_stay_open) in
-        [(pager, false, false), (pager, true, true), (lab.place, true, false)]
-      {
-        lab.disk.0.lock().unwrap().is_full = is_full;
-        // Long enough for another test and for another try to save.
-        lab.now.steady += Duration::from_secs(61);
-        let test = lab.watcher.test(lab.now, destination).unwrap();
-        let jobs = lab.watcher.step(lab.now);
-        assert_eq!(jobs.len(), 1);
-        assert_eq!(lab.watcher.test_answer(lab.now, destination, test), None);
-        lab.watcher.done(lab.now, jobs[0].place, ARRIVED);
-        let expected = TestAnswer::Tested {
-          may_stay_open,
-          result: TestResult::Arrived(200),
+        for id in &ids[1..] {
+          // A notice is of no version, so nothing can move on.
+          assert!(matches!(
+            lab.watcher.fate(*id),
+            Fate::Saved {
+              has_moved_on: false,
+              ..
+            }
+          ));
+        }
+        // A new file knows nothing.
+        let other = Watcher::open(Disk::default(), lab.now).unwrap();
+        let unknown = Fate::NotKnown {
+          changes: 0,
         };
-        assert_eq!(lab.watcher.test_answer(lab.now, destination, test), Some(expected));
-        for job in lab.watcher.step(lab.now) {
-          lab.watcher.done(lab.now, job.place, ARRIVED);
+        assert_eq!(other.fate(ids[5]), unknown);
+      }
+
+      #[test]
+      fn it_tries_a_change_again_that_it_did_not_save() {
+        let mut lab = Lab::new(&["nas"]);
+        let (full, taken) = (ChangeId::random().unwrap(), ChangeId::random().unwrap());
+        let refused = lab.watcher.change(lab.now, taken, add("Place"));
+        assert!(matches!(refused, ChangeResult::Refused(EditRefusal::Check(_))));
+        lab.disk.0.lock().unwrap().is_full = true;
+        let refused = lab.watcher.change(lab.now, full, add("pi"));
+        assert_eq!(refused, ChangeResult::Refused(EditRefusal::CannotWrite));
+        for id in [full, taken] {
+          assert!(matches!(lab.watcher.fate(id), Fate::NotKnown { .. }));
+        }
+        lab.disk.0.lock().unwrap().is_full = false;
+        for id in [full, taken] {
+          let name = id.to_string();
+          let saved = lab.watcher.change(lab.now, id, add(&name[..8]));
+          assert!(matches!(saved, ChangeResult::Saved(_)), "{saved:?}");
+        }
+      }
+    }
+
+    mod edit {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_saves_a_change_and_what_follows_from_it_at_once() {
+        let remove_rule = |lab: &Lab| {
+          Edit::Rule(ItemEdit::Remove {
+            id: lab.rule,
+            rules: Vec::new(),
+            version: 1,
+          })
+        };
+        let new_address = |lab: &Lab| {
+          Edit::Destination(ItemEdit::Replace {
+            id: lab.place,
+            value: webhook("http://box.lan/two"),
+            version: 1,
+          })
+        };
+        let remove_place = |lab: &Lab| {
+          Edit::Destination(ItemEdit::Remove {
+            id: lab.place,
+            rules: vec![lab.rule],
+            version: 1,
+          })
+        };
+        /// What the change is, how many alerts stay open and what goes out.
+        type Try<'a> = (fn(&Lab) -> Edit, usize, &'a [&'a str]);
+        let edits: [Try<'_>; 3] = [
+          (remove_rule, 0, &["end nas"]),
+          (new_address, 1, &["end nas", "start nas"]),
+          (remove_place, 1, &["end nas"]),
+        ];
+        for (edit, open, sent) in edits {
+          let mut lab = Lab::new(&["nas"]);
+          lab.lose_all(ARRIVED);
+          assert_eq!(lab.sent(), ["start nas"]);
+          let edit = edit(&lab);
+          // It stops before the save.
+          lab.disk.0.lock().unwrap().is_full = true;
+          assert_eq!(
+            lab.watcher.try_edit(lab.now, edit.clone()),
+            Err(EditRefusal::CannotWrite)
+          );
+          lab.disk.0.lock().unwrap().is_full = false;
+          lab.restart();
+          lab.run(30, ARRIVED);
+          assert_eq!((lab.watcher.alerts().open().count(), lab.sent()), (1, Vec::new()));
+          // It stops right after the save.
+          let writes = lab.writes();
+          lab.watcher.try_edit(lab.now, edit).unwrap();
+          assert_eq!(lab.writes(), writes + 1);
+          lab.restart();
+          lab.run(30, ARRIVED);
+          assert_eq!(lab.watcher.alerts().open().count(), open);
+          // The old and the new address have a line each, so their order says nothing.
+          let mut told = lab.sent();
+          told.sort_unstable();
+          assert_eq!(told, sent);
+        }
+      }
+    }
+
+    mod open {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_ends_after_a_restart_what_ended_meanwhile() {
+        let mut lab = Lab::new(&["nas", "pi"]);
+        lab.lose_all(ARRIVED);
+        let started = std::mem::take(&mut lab.sent);
+        lab.restart();
+        // Both are still away for all that the watcher knows.
+        lab.report(lab.hosts[1], Report::Lost(Cause::NoAnswer));
+        lab.run(300, ARRIVED);
+        assert_eq!(lab.sent(), NOTHING);
+        lab.report(lab.hosts[0], Report::Reading(Snapshot::default().into()));
+        lab.run(60, ARRIVED);
+        assert_eq!(lab.sent, [("end nas".into(), started[0].1)]);
+      }
+
+      #[test]
+      fn it_keeps_the_order_of_what_waits() {
+        let mut lab = Lab::new(&["nas", "pi", "tower"]);
+        lab.lose_all(OFF);
+        lab.sent.clear();
+        lab.restart();
+        lab.run(900, ARRIVED);
+        assert_eq!(lab.sent(), ["start nas", "start pi", "start tower"]);
+      }
+
+      #[test]
+      fn it_repeats_only_the_message_whose_answer_it_missed() {
+        let mut lab = Lab::new(&["nas", "pi"]);
+        lab.lose_all(ARRIVED);
+        lab.sent.clear();
+        lab.report(lab.hosts[0], Report::Reading(Snapshot::default().into()));
+        let jobs = lab.watcher.step(lab.now);
+        lab.see(&jobs[0]);
+        let first = lab.sent[0].clone();
+        lab.restart();
+        lab.run(60, ARRIVED);
+        assert_eq!(lab.sent, [first.clone(), first]);
+      }
+    }
+
+    mod report_on {
+      use mako_model::Trouble;
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_counts_all_alerts_and_gives_the_newest() {
+        let mut lab = Lab::new(&["nas"]);
+        let condition = Condition::Disk {
+          limit: 90.0,
+        };
+        let rule = Rule::new("Disks", condition, RuleHosts::Every, Vec::new(), None);
+        let rule = lab
+          .watcher
+          .try_edit(lab.now, Edit::Rule(ItemEdit::Add(rule)))
+          .unwrap()
+          .item;
+        let count = Watching::ALERTS + 1;
+        let open = (0..count).map(|number| Alert {
+          host: lab.hosts[0],
+          host_name: "nas".into(),
+          id: AlertId::random().unwrap(),
+          rule,
+          rule_name: "Disks".into(),
+          started: number as i64,
+          trouble: Trouble::DiskFull {
+            disk: number.to_string(),
+            limit: 90.0,
+            value: Some(95.0),
+          },
+        });
+        lab.watcher.alerts = Alerts::restore(lab.now, lab.watcher.setup().clone(), open);
+        let WatcherReport::Watching(watching) = lab.watcher.report_on(lab.now, Pings::default()) else {
+          panic!("it runs");
+        };
+        assert_eq!(watching.all_alerts, count);
+        let started: Vec<_> = watching.alerts.iter().map(|alert| alert.started).collect();
+        assert_eq!(started, (1..count as i64).rev().collect::<Vec<_>>());
+      }
+    }
+
+    mod set_hosts {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_ends_the_alerts_of_a_host_that_is_gone() {
+        let mut lab = Lab::new(&["nas", "pi"]);
+        lab.lose_all(ARRIVED);
+        let started = std::mem::take(&mut lab.sent);
+        let pi = lab.watcher.setup().hosts[1].clone();
+        lab.watcher.set_hosts(lab.now, &[pi]);
+        lab.run(1, ARRIVED);
+        assert_eq!(lab.sent, [("end nas".into(), started[0].1)]);
+      }
+    }
+
+    mod step {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_goes_on_while_it_cannot_write() {
+        for is_saved_in_time in [false, true] {
+          let mut lab = Lab::new(&["nas"]);
+          lab.disk.0.lock().unwrap().is_full = true;
+          lab.lose_all(ARRIVED);
+          assert_eq!((lab.sent(), lab.watcher.can_write()), (vec!["start nas".into()], false));
+          let edit = Edit::Destination(ItemEdit::Add(webhook("http://box.lan/two")));
+          assert!(lab.watcher.try_edit(lab.now, edit).is_err());
+          lab.disk.0.lock().unwrap().is_full = false;
+          if is_saved_in_time {
+            lab.run(61, ARRIVED);
+            assert!(lab.watcher.can_write());
+          }
+          lab.restart();
+          lab.report(lab.hosts[0], Report::Lost(Cause::NoAnswer));
+          lab.run(300, ARRIVED);
+          // The file knows nothing of a start that it could not hold, so the alert starts once more.
+          assert_eq!(lab.sent().len(), usize::from(!is_saved_in_time));
+        }
+      }
+
+      #[test]
+      fn it_writes_nothing_when_only_readings_come() {
+        let mut lab = Lab::new(&["nas", "pi"]);
+        lab.lose_all(ARRIVED);
+        lab.report(lab.hosts[0], Report::Reading(Snapshot::default().into()));
+        lab.run(1, ARRIVED);
+        let writes = lab.writes();
+        for _ in 0..60 {
+          lab.report(
+            lab.hosts[0],
+            Report::Reading(Snapshot::default().with_load(Some([1.0; 3])).into()),
+          );
+          lab.run(1, ARRIVED);
+        }
+        assert_eq!(lab.writes(), writes);
+      }
+    }
+
+    mod test {
+      use mako_model::{Region, TestResult};
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_works_while_the_file_cannot_be_written_and_says_what_can_stay_open() {
+        let mut lab = Lab::new(&[]);
+        let service = Service::PagerDuty {
+          key: Some(Secret::new("0".repeat(32))),
+          region: Region::Us,
+        };
+        let pager = Edit::Destination(ItemEdit::Add(Destination::new("Pager", service)));
+        let pager = lab.watcher.try_edit(lab.now, pager).unwrap().item;
+        for (destination, is_full, may_stay_open) in
+          [(pager, false, false), (pager, true, true), (lab.place, true, false)]
+        {
+          lab.disk.0.lock().unwrap().is_full = is_full;
+          // Long enough for another test and for another try to save.
+          lab.now.steady += Duration::from_secs(61);
+          let test = lab.watcher.test(lab.now, destination).unwrap();
+          let jobs = lab.watcher.step(lab.now);
+          assert_eq!(jobs.len(), 1);
+          assert_eq!(lab.watcher.test_answer(lab.now, destination, test), None);
+          lab.watcher.done(lab.now, jobs[0].place, ARRIVED);
+          let expected = TestAnswer::Tested {
+            may_stay_open,
+            result: TestResult::Arrived(200),
+          };
+          assert_eq!(lab.watcher.test_answer(lab.now, destination, test), Some(expected));
+          for job in lab.watcher.step(lab.now) {
+            lab.watcher.done(lab.now, job.place, ARRIVED);
+          }
         }
       }
     }

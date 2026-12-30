@@ -584,1106 +584,1112 @@ mod tests {
     }
   }
 
-  mod app_trouble {
-    use mako_model::{App, AppState, Tasks};
-    use pretty_assertions::assert_eq;
-
+  mod alerts {
     use super::*;
 
-    fn app(name: &str, state: AppState, needs_action: bool) -> App {
-      App::default()
-        .with_name(name.into())
-        .with_state(state)
-        .with_action_required(needs_action)
-    }
+    mod app_trouble {
+      use mako_model::{App, AppState, Tasks};
+      use pretty_assertions::assert_eq;
 
-    fn lab() -> Lab {
-      let mut lab = Lab::new();
-      lab.add_rule(9, Condition::AppTrouble);
-      lab
-    }
+      use super::*;
 
-    fn list(apps: &[App]) -> Snapshot {
-      Snapshot::default()
-        .with_apps_known(true)
-        .with_can_need_action(true)
-        .with_tasks(Tasks::Apps(apps.to_vec()))
-    }
-
-    /// Lets seconds pass, with this reading every ten of them.
-    fn stay(lab: &mut Lab, seconds: u64, snapshot: &Snapshot) -> Vec<String> {
-      lab.pass_with(seconds, |_, second| {
-        second
-          .is_multiple_of(10)
-          .then(|| Report::Reading(Box::new(snapshot.clone())))
-      })
-    }
-
-    #[test]
-    fn it_ends_after_five_minutes_in_a_row_without_the_trouble() {
-      let mut lab = lab();
-      let bad = list(&[app("photos", AppState::Crashed, true)]);
-      assert_eq!(
-        stay(&mut lab, 10, &bad),
-        ["start photos crashed", "start photos needs action"]
-      );
-      let half = list(&[app("photos", AppState::Running, true)]);
-      for _ in 0..5 {
-        assert_eq!(stay(&mut lab, 300, &half), NONE);
-        assert_eq!(stay(&mut lab, 10, &bad), NONE);
+      fn app(name: &str, state: AppState, needs_action: bool) -> App {
+        App::default()
+          .with_name(name.into())
+          .with_state(state)
+          .with_action_required(needs_action)
       }
-      assert_eq!(stay(&mut lab, 310, &half), ["end photos crashed"]);
-      let good = list(&[app("photos", AppState::Running, false)]);
-      assert_eq!(stay(&mut lab, 310, &good), ["end photos needs action"]);
-    }
 
-    #[test]
-    fn it_ends_when_the_app_or_all_of_truenas_is_gone() {
-      for after in [list(&[]), Snapshot::default()] {
-        let mut lab = lab();
-        stay(&mut lab, 10, &list(&[app("photos", AppState::Crashed, false)]));
-        assert_eq!(stay(&mut lab, 300, &after), NONE);
-        assert_eq!(stay(&mut lab, 10, &after), ["end photos crashed"]);
-      }
-    }
-
-    #[test]
-    fn it_leaves_out_what_is_no_app_with_a_name() {
-      let mut lab = lab();
-      let crashed = |name| app(name, AppState::Crashed, false);
-      let snapshot = list(&[
-        crashed(""),
-        crashed("photos"),
-        app("photos", AppState::Running, false),
-        crashed("photos"),
-      ])
-      .with_containers(Some(vec![crashed("box")]));
-      assert_eq!(lab.read(snapshot), ["start photos crashed"]);
-      // This TrueNAS cannot say that an app needs action.
-      let old = list(&[app("music", AppState::Running, true)]).with_can_need_action(false);
-      assert_eq!(lab.read(old), NONE);
-    }
-
-    #[test]
-    fn it_waits_until_the_list_is_known() {
-      let mut lab = lab();
-      let bad = list(&[app("photos", AppState::Crashed, false)]);
-      stay(&mut lab, 10, &bad);
-      lab.lose(Cause::NoAnswer);
-      assert_eq!(lab.pass(3600), NONE);
-      let unknown = list(&[]).with_apps_known(false);
-      assert_eq!(stay(&mut lab, 3600, &unknown), NONE);
-      assert_eq!(stay(&mut lab, 10, &bad), NONE);
-      let early = bad.with_apps_known(false);
-      let mut other = super::app_trouble::lab();
-      assert_eq!(stay(&mut other, 3600, &early), NONE);
-    }
-  }
-
-  mod disk {
-    use mako_model::Volume;
-    use pretty_assertions::assert_eq;
-
-    use super::*;
-
-    fn lab() -> Lab {
-      let mut lab = Lab::new();
-      lab.add_rule(
-        9,
-        Condition::Disk {
-          limit: 90.0,
-        },
-      );
-      lab
-    }
-
-    /// Lets seconds pass, with these disks and how full they are in a reading every ten of them.
-    fn stay(lab: &mut Lab, seconds: u64, disks: &[(&str, u64)]) -> Vec<String> {
-      let volumes: Vec<Volume> = disks
-        .iter()
-        .map(|(name, percent)| Volume::new(*name, *percent, 100))
-        .collect();
-      lab.pass_with(seconds, |_, second| {
-        let snapshot = Snapshot::default().with_volumes(volumes.clone());
-        second.is_multiple_of(10).then(|| Report::Reading(Box::new(snapshot)))
-      })
-    }
-
-    #[test]
-    fn it_ends_after_five_minutes_in_a_row_at_the_limit() {
-      let mut lab = lab();
-      assert_eq!(stay(&mut lab, 10, &[("/srv", 91)]), ["start /srv over 90: 91"]);
-      for _ in 0..5 {
-        assert_eq!(stay(&mut lab, 300, &[("/srv", 90)]), NONE);
-        assert_eq!(stay(&mut lab, 10, &[("/srv", 95)]), NONE);
-      }
-      assert_eq!(stay(&mut lab, 300, &[("/srv", 90)]), NONE);
-      assert_eq!(stay(&mut lab, 10, &[("/srv", 89)]), ["end /srv over 90: 89"]);
-    }
-
-    #[test]
-    fn it_ends_without_a_value_when_the_disk_is_gone() {
-      let mut lab = lab();
-      stay(&mut lab, 10, &[("tank", 95), ("C:\\", 96)]);
-      assert_eq!(stay(&mut lab, 300, &[("C:\\", 96)]), NONE);
-      // It is back in time.
-      assert_eq!(stay(&mut lab, 10, &[("tank", 95), ("C:\\", 96)]), NONE);
-      assert_eq!(stay(&mut lab, 300, &[("C:\\", 96)]), NONE);
-      assert_eq!(stay(&mut lab, 10, &[("C:\\", 96)]), ["end tank over 90: ?"]);
-    }
-
-    #[test]
-    fn it_looks_at_each_disk_by_itself() {
-      let mut lab = lab();
-      let volumes = vec![
-        Volume::new("/", 99, 100),
-        Volume::new("/media", 0, 100_000),
-        Volume::new("/none", 5, 0),
-        Volume::new("/twice", 1, 100),
-        Volume::new("/twice", 92, 100),
-        Volume::new("/twice", 3, 100),
-      ];
-      let snapshot = Snapshot::default().with_volumes(volumes);
-      assert!(snapshot.reading().disk().unwrap() < 1.0);
-      assert_eq!(lab.read(snapshot), ["start / over 90: 99", "start /twice over 90: 92"]);
-    }
-
-    #[test]
-    fn it_waits_while_the_host_is_down() {
-      let mut lab = lab();
-      stay(&mut lab, 10, &[("/", 95)]);
-      assert_eq!(stay(&mut lab, 290, &[("/", 10)]), NONE);
-      lab.lose(Cause::NoAnswer);
-      assert_eq!(lab.pass(3600), NONE);
-      assert_eq!(stay(&mut lab, 300, &[("/", 10)]), NONE);
-      assert_eq!(stay(&mut lab, 10, &[("/", 10)]), ["end / over 90: 10"]);
-    }
-  }
-
-  mod health {
-    use mako_model::Contact;
-    use pretty_assertions::assert_eq;
-
-    use super::*;
-
-    fn health(lab: &Lab) -> HostHealth {
-      lab.alerts.health(lab.now).next().unwrap().1
-    }
-
-    /// Watches one agent that a rule covers.
-    fn lab() -> Lab {
-      let mut lab = Lab::new();
-      lab.add_rule(
-        9,
-        Condition::HostDown {
-          minutes: 60,
-        },
-      );
-      lab
-    }
-
-    fn told(lab: &Lab) -> (Contact, Option<i64>) {
-      let health = health(lab);
-      (health.contact, health.lost_since)
-    }
-
-    #[test]
-    fn it_gives_a_restart_two_minutes() {
-      let mut lab = lab();
-      lab.read(Snapshot::default());
-      let read = lab.now.wall;
-      lab.report(Report::Installing(true));
-      lab.pass(5);
-      let left = Some(lab.now.wall);
-      lab.lose(Cause::NoAnswer);
-      assert_eq!(told(&lab), (Contact::Restarting, left));
-      lab.pass(119);
-      lab.lose(Cause::NoAnswer);
-      assert_eq!(told(&lab), (Contact::Restarting, left));
-      lab.pass(1);
-      assert_eq!(told(&lab), (Contact::NoAnswer, left));
-      assert_eq!(health(&lab).last_reading, Some(read));
-      lab.read(Snapshot::default());
-      assert_eq!(told(&lab), (Contact::Connected, None));
-    }
-
-    #[test]
-    fn it_says_nothing_of_a_host_that_no_rule_covers() {
-      let mut lab = Lab::new();
-      assert_eq!(lab.alerts.health(lab.now).count(), 0);
-      assert!(lab.alerts.covered().is_empty());
-      lab.add_rule(
-        9,
-        Condition::HostDown {
-          minutes: 60,
-        },
-      );
-      assert_eq!(lab.alerts.health(lab.now).count(), 1);
-      assert_eq!(lab.alerts.covered(), lab.setup.hosts);
-    }
-
-    #[test]
-    fn it_starts_anew_when_a_rule_covers_the_host_again() {
-      for report in [Report::Lost(Cause::SshLoginRefused), Report::Reading(Box::default())] {
+      fn lab() -> Lab {
         let mut lab = Lab::new();
-        lab.add_rule(8, Condition::AppTrouble);
-        assert_eq!(lab.report(report.clone()), NONE);
-        assert_ne!(health(&lab).contact, Contact::Waiting);
-        lab.setup.rules.clear();
-        assert_eq!(lab.apply(), NONE);
-        // A last word that was still on its way.
-        assert_eq!(lab.report(report), NONE);
+        lab.add_rule(9, Condition::AppTrouble);
+        lab
+      }
+
+      fn list(apps: &[App]) -> Snapshot {
+        Snapshot::default()
+          .with_apps_known(true)
+          .with_can_need_action(true)
+          .with_tasks(Tasks::Apps(apps.to_vec()))
+      }
+
+      /// Lets seconds pass, with this reading every ten of them.
+      fn stay(lab: &mut Lab, seconds: u64, snapshot: &Snapshot) -> Vec<String> {
+        lab.pass_with(seconds, |_, second| {
+          second
+            .is_multiple_of(10)
+            .then(|| Report::Reading(Box::new(snapshot.clone())))
+        })
+      }
+
+      #[test]
+      fn it_ends_after_five_minutes_in_a_row_without_the_trouble() {
+        let mut lab = lab();
+        let bad = list(&[app("photos", AppState::Crashed, true)]);
+        assert_eq!(
+          stay(&mut lab, 10, &bad),
+          ["start photos crashed", "start photos needs action"]
+        );
+        let half = list(&[app("photos", AppState::Running, true)]);
+        for _ in 0..5 {
+          assert_eq!(stay(&mut lab, 300, &half), NONE);
+          assert_eq!(stay(&mut lab, 10, &bad), NONE);
+        }
+        assert_eq!(stay(&mut lab, 310, &half), ["end photos crashed"]);
+        let good = list(&[app("photos", AppState::Running, false)]);
+        assert_eq!(stay(&mut lab, 310, &good), ["end photos needs action"]);
+      }
+
+      #[test]
+      fn it_ends_when_the_app_or_all_of_truenas_is_gone() {
+        for after in [list(&[]), Snapshot::default()] {
+          let mut lab = lab();
+          stay(&mut lab, 10, &list(&[app("photos", AppState::Crashed, false)]));
+          assert_eq!(stay(&mut lab, 300, &after), NONE);
+          assert_eq!(stay(&mut lab, 10, &after), ["end photos crashed"]);
+        }
+      }
+
+      #[test]
+      fn it_leaves_out_what_is_no_app_with_a_name() {
+        let mut lab = lab();
+        let crashed = |name| app(name, AppState::Crashed, false);
+        let snapshot = list(&[
+          crashed(""),
+          crashed("photos"),
+          app("photos", AppState::Running, false),
+          crashed("photos"),
+        ])
+        .with_containers(Some(vec![crashed("box")]));
+        assert_eq!(lab.read(snapshot), ["start photos crashed"]);
+        // This TrueNAS cannot say that an app needs action.
+        let old = list(&[app("music", AppState::Running, true)]).with_can_need_action(false);
+        assert_eq!(lab.read(old), NONE);
+      }
+
+      #[test]
+      fn it_waits_until_the_list_is_known() {
+        let mut lab = lab();
+        let bad = list(&[app("photos", AppState::Crashed, false)]);
+        stay(&mut lab, 10, &bad);
+        lab.lose(Cause::NoAnswer);
+        assert_eq!(lab.pass(3600), NONE);
+        let unknown = list(&[]).with_apps_known(false);
+        assert_eq!(stay(&mut lab, 3600, &unknown), NONE);
+        assert_eq!(stay(&mut lab, 10, &bad), NONE);
+        let early = bad.with_apps_known(false);
+        let mut other = super::app_trouble::lab();
+        assert_eq!(stay(&mut other, 3600, &early), NONE);
+      }
+    }
+
+    mod disk {
+      use mako_model::Volume;
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      fn lab() -> Lab {
+        let mut lab = Lab::new();
+        lab.add_rule(
+          9,
+          Condition::Disk {
+            limit: 90.0,
+          },
+        );
+        lab
+      }
+
+      /// Lets seconds pass, with these disks and how full they are in a reading every ten of them.
+      fn stay(lab: &mut Lab, seconds: u64, disks: &[(&str, u64)]) -> Vec<String> {
+        let volumes: Vec<Volume> = disks
+          .iter()
+          .map(|(name, percent)| Volume::new(*name, *percent, 100))
+          .collect();
+        lab.pass_with(seconds, |_, second| {
+          let snapshot = Snapshot::default().with_volumes(volumes.clone());
+          second.is_multiple_of(10).then(|| Report::Reading(Box::new(snapshot)))
+        })
+      }
+
+      #[test]
+      fn it_ends_after_five_minutes_in_a_row_at_the_limit() {
+        let mut lab = lab();
+        assert_eq!(stay(&mut lab, 10, &[("/srv", 91)]), ["start /srv over 90: 91"]);
+        for _ in 0..5 {
+          assert_eq!(stay(&mut lab, 300, &[("/srv", 90)]), NONE);
+          assert_eq!(stay(&mut lab, 10, &[("/srv", 95)]), NONE);
+        }
+        assert_eq!(stay(&mut lab, 300, &[("/srv", 90)]), NONE);
+        assert_eq!(stay(&mut lab, 10, &[("/srv", 89)]), ["end /srv over 90: 89"]);
+      }
+
+      #[test]
+      fn it_ends_without_a_value_when_the_disk_is_gone() {
+        let mut lab = lab();
+        stay(&mut lab, 10, &[("tank", 95), ("C:\\", 96)]);
+        assert_eq!(stay(&mut lab, 300, &[("C:\\", 96)]), NONE);
+        // It is back in time.
+        assert_eq!(stay(&mut lab, 10, &[("tank", 95), ("C:\\", 96)]), NONE);
+        assert_eq!(stay(&mut lab, 300, &[("C:\\", 96)]), NONE);
+        assert_eq!(stay(&mut lab, 10, &[("C:\\", 96)]), ["end tank over 90: ?"]);
+      }
+
+      #[test]
+      fn it_looks_at_each_disk_by_itself() {
+        let mut lab = lab();
+        let volumes = vec![
+          Volume::new("/", 99, 100),
+          Volume::new("/media", 0, 100_000),
+          Volume::new("/none", 5, 0),
+          Volume::new("/twice", 1, 100),
+          Volume::new("/twice", 92, 100),
+          Volume::new("/twice", 3, 100),
+        ];
+        let snapshot = Snapshot::default().with_volumes(volumes);
+        assert!(snapshot.reading().disk().unwrap() < 1.0);
+        assert_eq!(lab.read(snapshot), ["start / over 90: 99", "start /twice over 90: 92"]);
+      }
+
+      #[test]
+      fn it_waits_while_the_host_is_down() {
+        let mut lab = lab();
+        stay(&mut lab, 10, &[("/", 95)]);
+        assert_eq!(stay(&mut lab, 290, &[("/", 10)]), NONE);
+        lab.lose(Cause::NoAnswer);
+        assert_eq!(lab.pass(3600), NONE);
+        assert_eq!(stay(&mut lab, 300, &[("/", 10)]), NONE);
+        assert_eq!(stay(&mut lab, 10, &[("/", 10)]), ["end / over 90: 10"]);
+      }
+    }
+
+    mod health {
+      use mako_model::Contact;
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      fn health(lab: &Lab) -> HostHealth {
+        lab.alerts.health(lab.now).next().unwrap().1
+      }
+
+      /// Watches one agent that a rule covers.
+      fn lab() -> Lab {
+        let mut lab = Lab::new();
         lab.add_rule(
           9,
           Condition::HostDown {
             minutes: 60,
           },
         );
+        lab
+      }
+
+      fn told(lab: &Lab) -> (Contact, Option<i64>) {
+        let health = health(lab);
+        (health.contact, health.lost_since)
+      }
+
+      #[test]
+      fn it_gives_a_restart_two_minutes() {
+        let mut lab = lab();
+        lab.read(Snapshot::default());
+        let read = lab.now.wall;
+        lab.report(Report::Installing(true));
+        lab.pass(5);
+        let left = Some(lab.now.wall);
+        lab.lose(Cause::NoAnswer);
+        assert_eq!(told(&lab), (Contact::Restarting, left));
+        lab.pass(119);
+        lab.lose(Cause::NoAnswer);
+        assert_eq!(told(&lab), (Contact::Restarting, left));
+        lab.pass(1);
+        assert_eq!(told(&lab), (Contact::NoAnswer, left));
+        assert_eq!(health(&lab).last_reading, Some(read));
+        lab.read(Snapshot::default());
+        assert_eq!(told(&lab), (Contact::Connected, None));
+      }
+
+      #[test]
+      fn it_says_nothing_of_a_host_that_no_rule_covers() {
+        let mut lab = Lab::new();
+        assert_eq!(lab.alerts.health(lab.now).count(), 0);
+        assert!(lab.alerts.covered().is_empty());
+        lab.add_rule(
+          9,
+          Condition::HostDown {
+            minutes: 60,
+          },
+        );
+        assert_eq!(lab.alerts.health(lab.now).count(), 1);
+        assert_eq!(lab.alerts.covered(), lab.setup.hosts);
+      }
+
+      #[test]
+      fn it_starts_anew_when_a_rule_covers_the_host_again() {
+        for report in [Report::Lost(Cause::SshLoginRefused), Report::Reading(Box::default())] {
+          let mut lab = Lab::new();
+          lab.add_rule(8, Condition::AppTrouble);
+          assert_eq!(lab.report(report.clone()), NONE);
+          assert_ne!(health(&lab).contact, Contact::Waiting);
+          lab.setup.rules.clear();
+          assert_eq!(lab.apply(), NONE);
+          // A last word that was still on its way.
+          assert_eq!(lab.report(report), NONE);
+          lab.add_rule(
+            9,
+            Condition::HostDown {
+              minutes: 60,
+            },
+          );
+          assert_eq!(health(&lab), HostHealth::default());
+          assert_eq!(lab.pass(60), NONE);
+        }
+      }
+
+      #[test]
+      fn it_waits_for_the_first_contact_also_after_a_change() {
+        let mut lab = lab();
         assert_eq!(health(&lab), HostHealth::default());
-        assert_eq!(lab.pass(60), NONE);
+        lab.lose(Cause::KeyRefused);
+        assert_eq!(told(&lab), (Contact::KeyRefused, Some(lab.now.wall)));
+        lab.setup.hosts[0] = Item::new(id(1), WatchedHost::new("other", "192.0.2.1", HostSource::Agent));
+        lab.apply();
+        assert_eq!(health(&lab).contact, Contact::KeyRefused);
+        lab.setup.hosts[0] = Item::new(id(1), WatchedHost::new("other", "192.0.2.2", HostSource::Agent));
+        lab.apply();
+        assert_eq!(health(&lab), HostHealth::default());
       }
     }
 
-    #[test]
-    fn it_waits_for_the_first_contact_also_after_a_change() {
-      let mut lab = lab();
-      assert_eq!(health(&lab), HostHealth::default());
-      lab.lose(Cause::KeyRefused);
-      assert_eq!(told(&lab), (Contact::KeyRefused, Some(lab.now.wall)));
-      lab.setup.hosts[0] = Item::new(id(1), WatchedHost::new("other", "192.0.2.1", HostSource::Agent));
-      lab.apply();
-      assert_eq!(health(&lab).contact, Contact::KeyRefused);
-      lab.setup.hosts[0] = Item::new(id(1), WatchedHost::new("other", "192.0.2.2", HostSource::Agent));
-      lab.apply();
-      assert_eq!(health(&lab), HostHealth::default());
-    }
-  }
+    mod host_down {
+      use pretty_assertions::assert_eq;
 
-  mod host_down {
-    use pretty_assertions::assert_eq;
+      use super::*;
 
-    use super::*;
+      fn lab(minutes: u32) -> Lab {
+        let mut lab = Lab::new();
+        lab.add_rule(
+          9,
+          Condition::HostDown {
+            minutes,
+          },
+        );
+        lab
+      }
 
-    fn lab(minutes: u32) -> Lab {
-      let mut lab = Lab::new();
-      lab.add_rule(
-        9,
-        Condition::HostDown {
-          minutes,
-        },
-      );
-      lab
-    }
+      fn reading(_: &Lab, second: u64) -> Option<Report> {
+        second.is_multiple_of(10).then(|| Report::Reading(Box::default()))
+      }
 
-    fn reading(_: &Lab, second: u64) -> Option<Report> {
-      second.is_multiple_of(10).then(|| Report::Reading(Box::default()))
-    }
-
-    #[test]
-    fn it_counts_a_host_that_sends_nonsense() {
-      let mut lab = lab(5);
-      lab.read(Snapshot::default());
-      assert_eq!(lab.lose(Cause::CannotRead), NONE);
-      assert_eq!(lab.pass(299), NONE);
-      assert_eq!(lab.pass(1), ["start down: CannotRead"]);
-    }
-
-    #[test]
-    fn it_counts_a_host_that_was_never_there_from_when_the_watch_began() {
-      let mut lab = lab(5);
-      assert_eq!(lab.pass(299), NONE);
-      assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
-      assert_eq!(lab.pass(10_000), NONE);
-    }
-
-    #[test]
-    fn it_counts_from_when_the_agent_left_once_the_two_minutes_are_over() {
-      let mut lab = lab(5);
-      lab.read(Snapshot::default());
-      lab.pass(8);
-      lab.report(Report::Installing(true));
-      lab.lose(Cause::NoAnswer);
-      assert_eq!(lab.pass(299), NONE);
-      assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
-    }
-
-    #[test]
-    fn it_ends_with_the_first_reading_and_keeps_its_id() {
-      let mut lab = lab(1);
-      lab.pass(60);
-      let started = lab.alerts.open().next().unwrap().clone();
-      assert_eq!(
-        (started.host_name.as_str(), started.rule_name.as_str()),
-        ("host-1", "rule-9")
-      );
-      assert_eq!(started.id.to_string().len(), 32);
-      lab.pass(5);
-      let changes = lab.alerts.report(lab.now, id(1), Report::Reading(Box::default()));
-      assert_eq!(changes.len(), 1);
-      assert!(changes[0].is_end);
-      assert_eq!(changes[0].alert, started);
-      assert_eq!(lab.pass(59), NONE);
-      assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
-      assert_ne!(lab.alerts.open().next().unwrap().id, started.id);
-    }
-
-    #[test]
-    fn it_gives_an_agent_two_minutes_to_restart_after_an_update() {
-      let mut lab = lab(1);
-      let update = |lab: &mut Lab| {
+      #[test]
+      fn it_counts_a_host_that_sends_nonsense() {
+        let mut lab = lab(5);
         lab.read(Snapshot::default());
+        assert_eq!(lab.lose(Cause::CannotRead), NONE);
+        assert_eq!(lab.pass(299), NONE);
+        assert_eq!(lab.pass(1), ["start down: CannotRead"]);
+      }
+
+      #[test]
+      fn it_counts_a_host_that_was_never_there_from_when_the_watch_began() {
+        let mut lab = lab(5);
+        assert_eq!(lab.pass(299), NONE);
+        assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
+        assert_eq!(lab.pass(10_000), NONE);
+      }
+
+      #[test]
+      fn it_counts_from_when_the_agent_left_once_the_two_minutes_are_over() {
+        let mut lab = lab(5);
+        lab.read(Snapshot::default());
+        lab.pass(8);
         lab.report(Report::Installing(true));
         lab.lose(Cause::NoAnswer);
-      };
-      update(&mut lab);
-      assert_eq!(lab.pass(119), NONE);
-      assert_eq!(lab.read(Snapshot::default()), NONE);
-      update(&mut lab);
-      lab.pass(30);
-      // It tries again meanwhile.
-      lab.lose(Cause::NoAnswer);
-      assert_eq!(lab.pass(89), NONE);
-      assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
-      lab.read(Snapshot::default());
-      // The next time it goes without a word.
-      lab.lose(Cause::NoAnswer);
-      assert_eq!(lab.pass(60), ["start down: NoAnswer"]);
-    }
-
-    #[test]
-    fn it_starts_at_once_when_only_the_user_can_help() {
-      for (cause, reason) in [
-        (Cause::CertificateChanged, "CertificateChanged"),
-        (Cause::KeyMissing, "LoginRefused"),
-        (Cause::KeyOwnerMissing, "LoginRefused"),
-        (Cause::KeyRefused, "LoginRefused"),
-        (Cause::OldAgent, "AgentTooOld"),
-        (Cause::SshHostKeyChanged, "CannotRead"),
-        (Cause::SshLoginRefused, "LoginRefused"),
-      ] {
-        let mut lab = lab(1440);
-        lab.read(Snapshot::default());
-        assert_eq!(lab.lose(cause), [format!("start down: {reason}")]);
-        // Another reason does not make it another alert.
-        assert_eq!(lab.lose(Cause::NoAnswer), NONE);
-        assert_eq!(lab.pass(3600), NONE);
-        assert_eq!(lab.read(Snapshot::default()), [format!("end down: {reason}")]);
+        assert_eq!(lab.pass(299), NONE);
+        assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
       }
-    }
 
-    #[test]
-    fn it_starts_nothing_for_a_host_that_comes_and_goes() {
-      let mut lab = lab(5);
-      let told = lab.pass_with(3600, |_, second| match second % 60 {
-        0 => Some(Report::Lost(Cause::NoAnswer)),
-        30 => Some(Report::Reading(Box::default())),
-        _ => None,
-      });
-      assert_eq!(told, NONE);
-      assert_eq!(lab.pass_with(3600, reading), NONE);
-    }
-  }
-
-  mod keep_time {
-    use mako_model::RuleMetric;
-    use pretty_assertions::assert_eq;
-
-    use super::*;
-
-    const HOUR: i64 = 3600;
-
-    /// Moves the two clocks by so many seconds, each its own way.
-    fn jump(lab: &mut Lab, steady: i64, wall: i64) -> Vec<String> {
-      lab.now.steady += Duration::from_secs(steady.unsigned_abs());
-      lab.now.wall += wall * 1000;
-      let changes = lab.alerts.step(lab.now);
-      lab.tell(&changes)
-    }
-
-    fn lab() -> Lab {
-      let mut lab = Lab::new();
-      let metric = RuleMetric::Cpu;
-      lab.add_rule(
-        8,
-        Condition::Metric {
-          limit: 50.0,
-          metric,
-          minutes: 1,
-        },
-      );
-      lab.add_rule(
-        9,
-        Condition::HostDown {
-          minutes: 1,
-        },
-      );
-      lab
-    }
-
-    /// Lets seconds pass, with a reading every ten of them. The clock of the host is a day behind.
-    fn stay(lab: &mut Lab, seconds: u64, percent: f64) -> Vec<String> {
-      lab.pass_with(seconds, |lab, second| {
-        let snapshot = Snapshot::default()
-          .with_at(lab.now.wall - 24 * HOUR * 1000)
-          .with_cpu(percent);
-        second.is_multiple_of(10).then(|| Report::Reading(Box::new(snapshot)))
-      })
-    }
-
-    #[test]
-    fn it_counts_from_zero_after_a_gap_on_either_clock() {
-      for (steady, wall) in [(HOUR, HOUR), (0, HOUR), (HOUR, 0), (30, 1), (1, 30)] {
-        // Towards a start, and then towards an end.
-        let mut lab = lab();
-        assert_eq!(stay(&mut lab, 60, 95.0), NONE);
-        assert_eq!(jump(&mut lab, steady, wall), NONE);
-        assert_eq!(stay(&mut lab, 60, 95.0), NONE);
-        assert_eq!(stay(&mut lab, 10, 95.0), ["start Cpu over 50 for 1: 95"]);
-        assert_eq!(jump(&mut lab, steady, wall), NONE);
-        assert_eq!(stay(&mut lab, 60, 10.0), NONE);
-        assert_eq!(jump(&mut lab, steady, wall), NONE);
-        assert_eq!(stay(&mut lab, 60, 10.0), NONE);
-        assert_eq!(stay(&mut lab, 10, 10.0), ["end Cpu over 50 for 1: 10"]);
-        // A host that is silent.
-        lab.lose(Cause::NoAnswer);
-        assert_eq!(lab.pass(50), NONE);
-        assert_eq!(jump(&mut lab, steady, wall), NONE);
+      #[test]
+      fn it_ends_with_the_first_reading_and_keeps_its_id() {
+        let mut lab = lab(1);
+        lab.pass(60);
+        let started = lab.alerts.open().next().unwrap().clone();
+        assert_eq!(
+          (started.host_name.as_str(), started.rule_name.as_str()),
+          ("host-1", "rule-9")
+        );
+        assert_eq!(started.id.to_string().len(), 32);
+        lab.pass(5);
+        let changes = lab.alerts.report(lab.now, id(1), Report::Reading(Box::default()));
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].is_end);
+        assert_eq!(changes[0].alert, started);
         assert_eq!(lab.pass(59), NONE);
         assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
-        assert_eq!(jump(&mut lab, steady, wall), NONE);
-        lab.read(Snapshot::default());
-        // An agent that restarts after an update.
-        lab.report(Report::Installing(true));
-        lab.lose(Cause::NoAnswer);
-        assert_eq!(lab.pass(110), NONE);
-        assert_eq!(jump(&mut lab, steady, wall), NONE);
-        assert_eq!(lab.pass(119), NONE);
-        assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
+        assert_ne!(lab.alerts.open().next().unwrap().id, started.id);
       }
-    }
 
-    #[test]
-    fn it_goes_on_counting_when_the_clock_of_the_system_goes_back() {
-      let mut lab = lab();
-      assert_eq!(stay(&mut lab, 60, 95.0), NONE);
-      assert_eq!(jump(&mut lab, 0, -24 * HOUR), NONE);
-      assert_eq!(stay(&mut lab, 10, 95.0), ["start Cpu over 50 for 1: 95"]);
-      assert_eq!(stay(&mut lab, 60, 10.0), NONE);
-      assert_eq!(jump(&mut lab, 0, -24 * HOUR), NONE);
-      assert_eq!(stay(&mut lab, 10, 10.0), ["end Cpu over 50 for 1: 10"]);
-      lab.lose(Cause::NoAnswer);
-      assert_eq!(lab.pass(50), NONE);
-      assert_eq!(jump(&mut lab, 0, -24 * HOUR), NONE);
-      assert_eq!(lab.pass(10), ["start down: NoAnswer"]);
-      lab.read(Snapshot::default());
-      lab.report(Report::Installing(true));
-      lab.lose(Cause::NoAnswer);
-      assert_eq!(lab.pass(60), NONE);
-      assert_eq!(jump(&mut lab, 0, -24 * HOUR), NONE);
-      assert_eq!(lab.pass(59), NONE);
-      assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
-    }
-  }
-
-  mod metric {
-    use mako_model::{Gpu, RuleMetric, Sensor};
-    use pretty_assertions::assert_eq;
-
-    use super::*;
-
-    fn busy(percent: f64) -> Option<Report> {
-      Some(Report::Reading(Box::new(Snapshot::default().with_cpu(percent))))
-    }
-
-    fn cpu(limit: f64, minutes: u32) -> Condition {
-      Condition::Metric {
-        limit,
-        metric: RuleMetric::Cpu,
-        minutes,
-      }
-    }
-
-    fn lab(condition: Condition) -> Lab {
-      let mut lab = Lab::new();
-      lab.add_rule(9, condition);
-      lab
-    }
-
-    /// Lets seconds pass, with a reading every ten of them.
-    fn stay(lab: &mut Lab, seconds: u64, percent: f64) -> Vec<String> {
-      lab.pass_with(seconds, |_, second| {
-        second.is_multiple_of(10).then(|| busy(percent)).flatten()
-      })
-    }
-
-    #[test]
-    fn it_ends_after_the_same_time_at_or_under_the_limit() {
-      let mut lab = lab(cpu(90.0, 5));
-      assert_eq!(stay(&mut lab, 310, 95.0), ["start Cpu over 90 for 5: 95"]);
-      let id = lab.alerts.open().next().unwrap().id;
-      // It moves around the limit for an hour.
-      for _ in 0..12 {
-        assert_eq!(stay(&mut lab, 290, 90.0), NONE);
-        assert_eq!(stay(&mut lab, 10, 91.0), NONE);
-      }
-      assert_eq!(lab.alerts.open().next().unwrap().id, id);
-      assert_eq!(stay(&mut lab, 300, 90.0), NONE);
-      assert_eq!(stay(&mut lab, 10, 40.0), ["end Cpu over 90 for 5: 40"]);
-    }
-
-    #[test]
-    fn it_ends_without_a_value_when_the_host_lost_it() {
-      let mut lab = lab(Condition::Temperature {
-        limit: 80.0,
-        minutes: 1,
-        sensor: Sensor::Gpu,
-      });
-      let hot = |_: &Lab, second: u64| {
-        let gpus = vec![
-          Gpu::new("cool", 100.0).with_temperature(Some(40.0)),
-          Gpu::new("hot", 0.0).with_temperature(Some(85.5)),
-          Gpu::new("mute", 0.0),
-        ];
-        let snapshot = Snapshot::default().with_gpus(gpus);
-        second.is_multiple_of(10).then(|| Report::Reading(Box::new(snapshot)))
-      };
-      assert_eq!(lab.pass_with(70, hot), ["start Gpu over 80 °C for 1: 85.5"]);
-      assert_eq!(stay(&mut lab, 60, 0.0), NONE);
-      // The host was away for a while, so that time does not count.
-      assert_eq!(lab.pass(30), NONE);
-      assert_eq!(stay(&mut lab, 60, 0.0), NONE);
-      assert_eq!(stay(&mut lab, 10, 0.0), ["end Gpu over 80 °C for 1: ?"]);
-    }
-
-    #[test]
-    fn it_gives_the_same_result_at_each_pace() {
-      for pace in [1, 2, 10] {
-        let mut lab = lab(cpu(90.0, 1));
-        let mut at = Vec::new();
-        for second in 1..=400 {
-          let told = lab.pass_with(1, |_, _| {
-            let percent = if (100..=250).contains(&second) { 95.0 } else { 10.0 };
-            (second % pace == 0).then(|| busy(percent)).flatten()
-          });
-          at.extend(told.into_iter().map(|told| (second, told)));
-        }
-        let ended = if pace == 1 {
-          311
-        } else if pace == 2 {
-          312
-        } else {
-          320
+      #[test]
+      fn it_gives_an_agent_two_minutes_to_restart_after_an_update() {
+        let mut lab = lab(1);
+        let update = |lab: &mut Lab| {
+          lab.read(Snapshot::default());
+          lab.report(Report::Installing(true));
+          lab.lose(Cause::NoAnswer);
         };
-        assert_eq!(
-          at,
-          [
-            (160, "start Cpu over 90 for 1: 95".to_owned()),
-            (ended, "end Cpu over 90 for 1: 10".to_owned()),
-          ]
-        );
+        update(&mut lab);
+        assert_eq!(lab.pass(119), NONE);
+        assert_eq!(lab.read(Snapshot::default()), NONE);
+        update(&mut lab);
+        lab.pass(30);
+        // It tries again meanwhile.
+        lab.lose(Cause::NoAnswer);
+        assert_eq!(lab.pass(89), NONE);
+        assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
+        lab.read(Snapshot::default());
+        // The next time it goes without a word.
+        lab.lose(Cause::NoAnswer);
+        assert_eq!(lab.pass(60), ["start down: NoAnswer"]);
+      }
+
+      #[test]
+      fn it_starts_at_once_when_only_the_user_can_help() {
+        for (cause, reason) in [
+          (Cause::CertificateChanged, "CertificateChanged"),
+          (Cause::KeyMissing, "LoginRefused"),
+          (Cause::KeyOwnerMissing, "LoginRefused"),
+          (Cause::KeyRefused, "LoginRefused"),
+          (Cause::OldAgent, "AgentTooOld"),
+          (Cause::SshHostKeyChanged, "CannotRead"),
+          (Cause::SshLoginRefused, "LoginRefused"),
+        ] {
+          let mut lab = lab(1440);
+          lab.read(Snapshot::default());
+          assert_eq!(lab.lose(cause), [format!("start down: {reason}")]);
+          // Another reason does not make it another alert.
+          assert_eq!(lab.lose(Cause::NoAnswer), NONE);
+          assert_eq!(lab.pass(3600), NONE);
+          assert_eq!(lab.read(Snapshot::default()), [format!("end down: {reason}")]);
+        }
+      }
+
+      #[test]
+      fn it_starts_nothing_for_a_host_that_comes_and_goes() {
+        let mut lab = lab(5);
+        let told = lab.pass_with(3600, |_, second| match second % 60 {
+          0 => Some(Report::Lost(Cause::NoAnswer)),
+          30 => Some(Report::Reading(Box::default())),
+          _ => None,
+        });
+        assert_eq!(told, NONE);
+        assert_eq!(lab.pass_with(3600, reading), NONE);
       }
     }
 
-    #[test]
-    fn it_keeps_two_limits_apart() {
-      let mut lab = lab(cpu(50.0, 1));
-      lab.add_rule(8, cpu(90.0, 2));
-      assert_eq!(
-        stay(&mut lab, 130, 95.0),
-        ["start Cpu over 50 for 1: 95", "start Cpu over 90 for 2: 95"]
-      );
-      assert_eq!(stay(&mut lab, 300, 60.0), ["end Cpu over 90 for 2: 60"]);
-    }
+    mod keep_time {
+      use mako_model::RuleMetric;
+      use pretty_assertions::assert_eq;
 
-    #[test]
-    fn it_needs_every_value_over_the_limit_for_the_whole_time() {
-      let mut lab = lab(cpu(90.0, 5));
-      assert_eq!(stay(&mut lab, 600, 90.0), NONE);
-      assert_eq!(stay(&mut lab, 300, 90.1), NONE);
-      assert_eq!(stay(&mut lab, 10, 90.0), NONE);
-      assert_eq!(stay(&mut lab, 300, 100.0), NONE);
-      assert_eq!(stay(&mut lab, 10, 99.0), ["start Cpu over 90 for 5: 99"]);
-    }
+      use super::*;
 
-    #[test]
-    fn it_never_alerts_about_what_a_host_does_not_report() {
-      let mut lab = Lab::new();
-      for (number, metric) in [(2, RuleMetric::Gpu), (3, RuleMetric::Load), (4, RuleMetric::Memory)] {
+      const HOUR: i64 = 3600;
+
+      /// Moves the two clocks by so many seconds, each its own way.
+      fn jump(lab: &mut Lab, steady: i64, wall: i64) -> Vec<String> {
+        lab.now.steady += Duration::from_secs(steady.unsigned_abs());
+        lab.now.wall += wall * 1000;
+        let changes = lab.alerts.step(lab.now);
+        lab.tell(&changes)
+      }
+
+      fn lab() -> Lab {
+        let mut lab = Lab::new();
+        let metric = RuleMetric::Cpu;
         lab.add_rule(
-          number,
+          8,
           Condition::Metric {
-            limit: 1.0,
+            limit: 50.0,
             metric,
             minutes: 1,
           },
         );
-      }
-      for (number, sensor) in [(5, Sensor::Cpu), (6, Sensor::Gpu)] {
         lab.add_rule(
-          number,
-          Condition::Temperature {
-            limit: 1.0,
+          9,
+          Condition::HostDown {
             minutes: 1,
-            sensor,
           },
         );
+        lab
       }
-      assert_eq!(stay(&mut lab, 600, 100.0), NONE);
-    }
 
-    #[test]
-    fn it_starts_the_time_again_after_thirty_seconds_without_a_value() {
-      let mut lab = lab(cpu(90.0, 1));
-      // Readings that lack the value are no better than none, so these two high values prove nothing.
-      lab.pass_with(1, |_, _| busy(95.0));
-      assert_eq!(stay(&mut lab, 180, f64::NAN), NONE);
-      assert_eq!(stay(&mut lab, 10, 95.0), NONE);
-      // 29 seconds are still fine.
-      assert_eq!(lab.pass(19), NONE);
-      assert_eq!(stay(&mut lab, 10, 95.0), NONE);
-      assert_eq!(stay(&mut lab, 40, 95.0), ["start Cpu over 90 for 1: 95"]);
-      // The same holds towards an end.
-      assert_eq!(stay(&mut lab, 50, 10.0), NONE);
-      assert_eq!(lab.pass(20), NONE);
-      assert_eq!(stay(&mut lab, 60, 10.0), NONE);
-      assert_eq!(stay(&mut lab, 10, 10.0), ["end Cpu over 90 for 1: 10"]);
-    }
-  }
-
-  mod set_setup {
-    use mako_model::{App, AppState, RuleMetric, Tasks, Volume};
-    use pretty_assertions::assert_eq;
-
-    use super::*;
-
-    const ALL_ENDED: [&str; 5] = [
-      "end / over 90: ?",
-      "end Cpu over 50 for 1: ?",
-      "end down: NoAnswer",
-      "end photos None to Some(\"2\")",
-      "end photos crashed",
-    ];
-
-    fn cpu(limit: f64, minutes: u32) -> Condition {
-      Condition::Metric {
-        limit,
-        metric: RuleMetric::Cpu,
-        minutes,
+      /// Lets seconds pass, with a reading every ten of them. The clock of the host is a day behind.
+      fn stay(lab: &mut Lab, seconds: u64, percent: f64) -> Vec<String> {
+        lab.pass_with(seconds, |lab, second| {
+          let snapshot = Snapshot::default()
+            .with_at(lab.now.wall - 24 * HOUR * 1000)
+            .with_cpu(percent);
+          second.is_multiple_of(10).then(|| Report::Reading(Box::new(snapshot)))
+        })
       }
-    }
 
-    /// The IDs of the open alerts, by rule.
-    fn ids(lab: &Lab) -> Vec<(ItemId, AlertId)> {
-      let mut ids: Vec<_> = lab.alerts.open().map(|alert| (alert.rule, alert.id)).collect();
-      ids.sort_by_key(|(rule, _)| rule.to_string());
-      ids
-    }
-
-    /// Lets a minute and ten seconds pass, with this reading every ten of them.
-    fn minute(lab: &mut Lab, snapshot: &Snapshot) -> Vec<String> {
-      lab.pass_with(70, |_, second| {
-        second
-          .is_multiple_of(10)
-          .then(|| Report::Reading(Box::new(snapshot.clone())))
-      })
-    }
-
-    /// A host in trouble of each kind, with a rule for each and all alerts open.
-    fn open_lab() -> Lab {
-      let mut lab = Lab::new();
-      lab.add_rule(3, Condition::AppTrouble);
-      lab.add_rule(
-        4,
-        Condition::Disk {
-          limit: 90.0,
-        },
-      );
-      lab.add_rule(5, cpu(50.0, 1));
-      lab.add_rule(
-        6,
-        Condition::HostDown {
-          minutes: 1,
-        },
-      );
-      lab.add_rule(7, Condition::Update);
-      minute(&mut lab, &trouble());
-      lab.pass(70);
-      assert_eq!(lab.alerts.open().count(), 5);
-      lab
-    }
-
-    fn set_host(lab: &mut Lab, name: &str, address: &str, source: HostSource) -> Vec<String> {
-      lab.setup.hosts[0] = Item::new(id(1), WatchedHost::new(name, address, source));
-      sorted(lab.apply())
-    }
-
-    fn set_rule(lab: &mut Lab, number: u8, name: &str, condition: Condition, hosts: RuleHosts) -> Vec<String> {
-      let place = lab.setup.rules.iter().position(|rule| rule.id() == id(number)).unwrap();
-      lab.setup.rules[place] = Item::new(id(number), Rule::new(name, condition, hosts, Vec::new(), None));
-      lab.apply()
-    }
-
-    fn sorted(mut told: Vec<String>) -> Vec<String> {
-      told.sort();
-      told
-    }
-
-    fn trouble() -> Snapshot {
-      let app = App::default()
-        .with_name("photos".into())
-        .with_state(AppState::Crashed)
-        .with_update(Some("2".into()));
-      Snapshot::default()
-        .with_cpu(95.0)
-        .with_volumes(vec![Volume::new("/", 95, 100)])
-        .with_apps_known(true)
-        .with_tasks(Tasks::Apps(vec![app]))
-    }
-
-    #[test]
-    fn it_covers_a_host_that_is_added_later() {
-      let mut lab = Lab::new();
-      lab.add_rule(
-        9,
-        Condition::HostDown {
-          minutes: 1,
-        },
-      );
-      lab.pass_with(300, |_, _| Some(Report::Reading(Box::default())));
-      lab.add_host(2);
-      let told = lab.pass_with(59, |_, _| Some(Report::Reading(Box::default())));
-      assert_eq!(told, NONE);
-      let told = lab.pass_with(60, |_, _| Some(Report::Reading(Box::default())));
-      assert_eq!(told, ["start down: NoAnswer"]);
-      assert_eq!(lab.alerts.open().next().unwrap().host, id(2));
-    }
-
-    #[test]
-    fn it_does_nothing_for_a_rule_without_a_host() {
-      let mut lab = Lab::new();
-      lab.add_rule(9, cpu(50.0, 1));
-      set_rule(&mut lab, 9, "rule", cpu(50.0, 1), RuleHosts::Some(Vec::new()));
-      assert_eq!(minute(&mut lab, &trouble()), NONE);
-    }
-
-    #[test]
-    fn it_ends_all_alerts_of_what_is_gone() {
-      let mut lab = open_lab();
-      lab.setup.hosts.clear();
-      assert_eq!(sorted(lab.apply()), ALL_ENDED);
-      let mut lab = open_lab();
-      lab.setup.rules.clear();
-      assert_eq!(sorted(lab.apply()), ALL_ENDED);
-      let mut lab = open_lab();
-      let told = set_rule(&mut lab, 5, "rule", cpu(50.0, 1), RuleHosts::Some(vec![id(2)]));
-      assert_eq!(told, ["end Cpu over 50 for 1: ?"]);
-      assert_eq!(lab.alerts.open().count(), 4);
-    }
-
-    #[test]
-    fn it_ends_all_alerts_when_the_source_is_another_one() {
-      let mut lab = open_lab();
-      assert_eq!(set_host(&mut lab, "nas", "192.0.2.1", HostSource::Ssh), ALL_ENDED);
-      assert_eq!(lab.pass(59), NONE);
-      assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
-    }
-
-    #[test]
-    fn it_holds_an_open_alert_against_the_new_limit() {
-      let mut lab = open_lab();
-      let before = ids(&lab);
-      assert_eq!(set_rule(&mut lab, 5, "cpu", cpu(94.0, 7), RuleHosts::Every), NONE);
-      assert_eq!(ids(&lab), before);
-      let alert = lab.alerts.open().find(|alert| alert.rule == id(5)).unwrap();
-      assert_eq!(words(&alert.trouble), "Cpu over 94 for 7: 95");
-      let told = set_rule(&mut lab, 5, "cpu", cpu(95.0, 7), RuleHosts::Every);
-      assert_eq!(told, ["end Cpu over 95 for 7: 95"]);
-      let disk = Condition::Disk {
-        limit: 96.0,
-      };
-      assert_eq!(
-        set_rule(&mut lab, 4, "disk", disk, RuleHosts::Every),
-        ["end / over 96: 95"]
-      );
-    }
-
-    #[test]
-    fn it_starts_new_alerts_for_another_condition() {
-      let mut lab = open_lab();
-      let memory = Condition::Metric {
-        limit: 50.0,
-        metric: RuleMetric::Memory,
-        minutes: 1,
-      };
-      let told = set_rule(&mut lab, 5, "rule", memory, RuleHosts::Every);
-      assert_eq!(told, ["end Cpu over 50 for 1: ?"]);
-      let told = set_rule(&mut lab, 4, "rule", Condition::Update, RuleHosts::Every);
-      assert_eq!(told, ["end / over 90: ?"]);
-      let told = lab.read(trouble());
-      assert_eq!(told, ["start photos None to Some(\"2\")", "end down: NoAnswer"]);
-    }
-
-    #[test]
-    fn it_starts_what_counts_at_zero_with_a_new_limit_time_or_address() {
-      type Edit = fn(&mut Lab) -> Vec<String>;
-      let edits: [Edit; 3] = [
-        |lab| set_rule(lab, 9, "rule", cpu(60.0, 1), RuleHosts::Every),
-        |lab| set_rule(lab, 9, "rule", cpu(50.0, 2), RuleHosts::Every),
-        |lab| set_host(lab, "host", "192.0.2.9", HostSource::Agent),
-      ];
-      for (number, (edit, seconds)) in edits.into_iter().zip([60, 120, 60]).enumerate() {
-        for is_open in [false, true] {
-          let mut lab = Lab::new();
-          lab.add_rule(9, cpu(50.0, 1));
-          let mut percent = 95.0;
-          let stay = |lab: &mut Lab, seconds: u64, percent: f64| {
-            lab.pass_with(seconds, |_, second| {
-              second
-                .is_multiple_of(10)
-                .then(|| Report::Reading(Box::new(Snapshot::default().with_cpu(percent))))
-            })
-          };
-          if is_open {
-            assert_eq!(stay(&mut lab, 70, percent).len(), 1);
-            percent = 10.0;
-          }
-          assert_eq!(stay(&mut lab, 50, percent), NONE);
-          let told = edit(&mut lab);
-          if is_open && number == 0 {
-            // Its last value was not over the new limit either.
-            assert_eq!(told, ["end Cpu over 60 for 1: 10"]);
-            continue;
-          }
-          assert_eq!(told, NONE);
-          assert_eq!(stay(&mut lab, seconds, percent), NONE);
-          assert_eq!(stay(&mut lab, 10, percent).len(), 1);
+      #[test]
+      fn it_counts_from_zero_after_a_gap_on_either_clock() {
+        for (steady, wall) in [(HOUR, HOUR), (0, HOUR), (HOUR, 0), (30, 1), (1, 30)] {
+          // Towards a start, and then towards an end.
+          let mut lab = lab();
+          assert_eq!(stay(&mut lab, 60, 95.0), NONE);
+          assert_eq!(jump(&mut lab, steady, wall), NONE);
+          assert_eq!(stay(&mut lab, 60, 95.0), NONE);
+          assert_eq!(stay(&mut lab, 10, 95.0), ["start Cpu over 50 for 1: 95"]);
+          assert_eq!(jump(&mut lab, steady, wall), NONE);
+          assert_eq!(stay(&mut lab, 60, 10.0), NONE);
+          assert_eq!(jump(&mut lab, steady, wall), NONE);
+          assert_eq!(stay(&mut lab, 60, 10.0), NONE);
+          assert_eq!(stay(&mut lab, 10, 10.0), ["end Cpu over 50 for 1: 10"]);
+          // A host that is silent.
+          lab.lose(Cause::NoAnswer);
+          assert_eq!(lab.pass(50), NONE);
+          assert_eq!(jump(&mut lab, steady, wall), NONE);
+          assert_eq!(lab.pass(59), NONE);
+          assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
+          assert_eq!(jump(&mut lab, steady, wall), NONE);
+          lab.read(Snapshot::default());
+          // An agent that restarts after an update.
+          lab.report(Report::Installing(true));
+          lab.lose(Cause::NoAnswer);
+          assert_eq!(lab.pass(110), NONE);
+          assert_eq!(jump(&mut lab, steady, wall), NONE);
+          assert_eq!(lab.pass(119), NONE);
+          assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
         }
       }
-    }
 
-    #[test]
-    fn it_stays_the_same_alert_with_a_new_name_address_or_key() {
-      let mut lab = open_lab();
-      let before = ids(&lab);
-      assert_eq!(set_host(&mut lab, "nas", "192.0.2.1", HostSource::Agent), NONE);
-      assert_eq!(set_rule(&mut lab, 5, "busy", cpu(50.0, 1), RuleHosts::Every), NONE);
-      assert_eq!(set_host(&mut lab, "nas", "192.0.2.9", HostSource::Agent), NONE);
-      assert_eq!(ids(&lab), before);
-      let alert = lab.alerts.open().find(|alert| alert.rule == id(5)).unwrap();
-      assert_eq!((alert.host_name.as_str(), alert.rule_name.as_str()), ("nas", "busy"));
-      // The host at the new address has no such app or disk.
-      assert_eq!(lab.read(Snapshot::default().with_cpu(95.0)), ["end down: NoAnswer"]);
-      let told = lab.pass_with(290, |_, second| {
-        second
-          .is_multiple_of(10)
-          .then(|| Report::Reading(Box::new(Snapshot::default().with_cpu(95.0))))
-      });
-      assert_eq!(told, NONE);
-      let told = lab.pass_with(10, |_, second| {
-        (second == 10).then(|| Report::Reading(Box::new(Snapshot::default().with_cpu(95.0))))
-      });
-      assert_eq!(
-        sorted(told),
-        [
-          "end / over 90: ?",
-          "end photos None to Some(\"2\")",
-          "end photos crashed",
-        ]
-      );
-    }
-
-    #[test]
-    fn it_waits_for_a_reading_after_a_new_key() {
-      let source = |owner: &str| HostSource::TrueNas {
-        certificate: "ab".into(),
-        key: None,
-        key_owner: owner.into(),
-      };
-      let mut lab = Lab::new();
-      set_host(&mut lab, "nas", "192.0.2.1", source("root"));
-      lab.add_rule(
-        9,
-        Condition::HostDown {
-          minutes: 5,
-        },
-      );
-      assert_eq!(lab.lose(Cause::KeyRefused), ["start down: LoginRefused"]);
-      assert_eq!(set_host(&mut lab, "nas", "192.0.2.1", source("mako")), NONE);
-      assert_eq!(lab.pass(1000), NONE);
-      assert_eq!(lab.read(Snapshot::default()), ["end down: LoginRefused"]);
-    }
-  }
-
-  mod step {
-    use std::time::Instant;
-
-    use super::*;
-
-    #[test]
-    fn it_is_fast_with_a_full_setup() {
-      let mut lab = Lab::new();
-      for number in 2..=200 {
-        lab.add_host(number);
+      #[test]
+      fn it_goes_on_counting_when_the_clock_of_the_system_goes_back() {
+        let mut lab = lab();
+        assert_eq!(stay(&mut lab, 60, 95.0), NONE);
+        assert_eq!(jump(&mut lab, 0, -24 * HOUR), NONE);
+        assert_eq!(stay(&mut lab, 10, 95.0), ["start Cpu over 50 for 1: 95"]);
+        assert_eq!(stay(&mut lab, 60, 10.0), NONE);
+        assert_eq!(jump(&mut lab, 0, -24 * HOUR), NONE);
+        assert_eq!(stay(&mut lab, 10, 10.0), ["end Cpu over 50 for 1: 10"]);
+        lab.lose(Cause::NoAnswer);
+        assert_eq!(lab.pass(50), NONE);
+        assert_eq!(jump(&mut lab, 0, -24 * HOUR), NONE);
+        assert_eq!(lab.pass(10), ["start down: NoAnswer"]);
+        lab.read(Snapshot::default());
+        lab.report(Report::Installing(true));
+        lab.lose(Cause::NoAnswer);
+        assert_eq!(lab.pass(60), NONE);
+        assert_eq!(jump(&mut lab, 0, -24 * HOUR), NONE);
+        assert_eq!(lab.pass(59), NONE);
+        assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
       }
-      for number in 1..=100 {
+    }
+
+    mod metric {
+      use mako_model::{Gpu, RuleMetric, Sensor};
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      fn busy(percent: f64) -> Option<Report> {
+        Some(Report::Reading(Box::new(Snapshot::default().with_cpu(percent))))
+      }
+
+      fn cpu(limit: f64, minutes: u32) -> Condition {
+        Condition::Metric {
+          limit,
+          metric: RuleMetric::Cpu,
+          minutes,
+        }
+      }
+
+      fn lab(condition: Condition) -> Lab {
+        let mut lab = Lab::new();
+        lab.add_rule(9, condition);
+        lab
+      }
+
+      /// Lets seconds pass, with a reading every ten of them.
+      fn stay(lab: &mut Lab, seconds: u64, percent: f64) -> Vec<String> {
+        lab.pass_with(seconds, |_, second| {
+          second.is_multiple_of(10).then(|| busy(percent)).flatten()
+        })
+      }
+
+      #[test]
+      fn it_ends_after_the_same_time_at_or_under_the_limit() {
+        let mut lab = lab(cpu(90.0, 5));
+        assert_eq!(stay(&mut lab, 310, 95.0), ["start Cpu over 90 for 5: 95"]);
+        let id = lab.alerts.open().next().unwrap().id;
+        // It moves around the limit for an hour.
+        for _ in 0..12 {
+          assert_eq!(stay(&mut lab, 290, 90.0), NONE);
+          assert_eq!(stay(&mut lab, 10, 91.0), NONE);
+        }
+        assert_eq!(lab.alerts.open().next().unwrap().id, id);
+        assert_eq!(stay(&mut lab, 300, 90.0), NONE);
+        assert_eq!(stay(&mut lab, 10, 40.0), ["end Cpu over 90 for 5: 40"]);
+      }
+
+      #[test]
+      fn it_ends_without_a_value_when_the_host_lost_it() {
+        let mut lab = lab(Condition::Temperature {
+          limit: 80.0,
+          minutes: 1,
+          sensor: Sensor::Gpu,
+        });
+        let hot = |_: &Lab, second: u64| {
+          let gpus = vec![
+            Gpu::new("cool", 100.0).with_temperature(Some(40.0)),
+            Gpu::new("hot", 0.0).with_temperature(Some(85.5)),
+            Gpu::new("mute", 0.0),
+          ];
+          let snapshot = Snapshot::default().with_gpus(gpus);
+          second.is_multiple_of(10).then(|| Report::Reading(Box::new(snapshot)))
+        };
+        assert_eq!(lab.pass_with(70, hot), ["start Gpu over 80 °C for 1: 85.5"]);
+        assert_eq!(stay(&mut lab, 60, 0.0), NONE);
+        // The host was away for a while, so that time does not count.
+        assert_eq!(lab.pass(30), NONE);
+        assert_eq!(stay(&mut lab, 60, 0.0), NONE);
+        assert_eq!(stay(&mut lab, 10, 0.0), ["end Gpu over 80 °C for 1: ?"]);
+      }
+
+      #[test]
+      fn it_gives_the_same_result_at_each_pace() {
+        for pace in [1, 2, 10] {
+          let mut lab = lab(cpu(90.0, 1));
+          let mut at = Vec::new();
+          for second in 1..=400 {
+            let told = lab.pass_with(1, |_, _| {
+              let percent = if (100..=250).contains(&second) { 95.0 } else { 10.0 };
+              (second % pace == 0).then(|| busy(percent)).flatten()
+            });
+            at.extend(told.into_iter().map(|told| (second, told)));
+          }
+          let ended = if pace == 1 {
+            311
+          } else if pace == 2 {
+            312
+          } else {
+            320
+          };
+          assert_eq!(
+            at,
+            [
+              (160, "start Cpu over 90 for 1: 95".to_owned()),
+              (ended, "end Cpu over 90 for 1: 10".to_owned()),
+            ]
+          );
+        }
+      }
+
+      #[test]
+      fn it_keeps_two_limits_apart() {
+        let mut lab = lab(cpu(50.0, 1));
+        lab.add_rule(8, cpu(90.0, 2));
+        assert_eq!(
+          stay(&mut lab, 130, 95.0),
+          ["start Cpu over 50 for 1: 95", "start Cpu over 90 for 2: 95"]
+        );
+        assert_eq!(stay(&mut lab, 300, 60.0), ["end Cpu over 90 for 2: 60"]);
+      }
+
+      #[test]
+      fn it_needs_every_value_over_the_limit_for_the_whole_time() {
+        let mut lab = lab(cpu(90.0, 5));
+        assert_eq!(stay(&mut lab, 600, 90.0), NONE);
+        assert_eq!(stay(&mut lab, 300, 90.1), NONE);
+        assert_eq!(stay(&mut lab, 10, 90.0), NONE);
+        assert_eq!(stay(&mut lab, 300, 100.0), NONE);
+        assert_eq!(stay(&mut lab, 10, 99.0), ["start Cpu over 90 for 5: 99"]);
+      }
+
+      #[test]
+      fn it_never_alerts_about_what_a_host_does_not_report() {
+        let mut lab = Lab::new();
+        for (number, metric) in [(2, RuleMetric::Gpu), (3, RuleMetric::Load), (4, RuleMetric::Memory)] {
+          lab.add_rule(
+            number,
+            Condition::Metric {
+              limit: 1.0,
+              metric,
+              minutes: 1,
+            },
+          );
+        }
+        for (number, sensor) in [(5, Sensor::Cpu), (6, Sensor::Gpu)] {
+          lab.add_rule(
+            number,
+            Condition::Temperature {
+              limit: 1.0,
+              minutes: 1,
+              sensor,
+            },
+          );
+        }
+        assert_eq!(stay(&mut lab, 600, 100.0), NONE);
+      }
+
+      #[test]
+      fn it_starts_the_time_again_after_thirty_seconds_without_a_value() {
+        let mut lab = lab(cpu(90.0, 1));
+        // Readings that lack the value are no better than none, so these two high values prove nothing.
+        lab.pass_with(1, |_, _| busy(95.0));
+        assert_eq!(stay(&mut lab, 180, f64::NAN), NONE);
+        assert_eq!(stay(&mut lab, 10, 95.0), NONE);
+        // 29 seconds are still fine.
+        assert_eq!(lab.pass(19), NONE);
+        assert_eq!(stay(&mut lab, 10, 95.0), NONE);
+        assert_eq!(stay(&mut lab, 40, 95.0), ["start Cpu over 90 for 1: 95"]);
+        // The same holds towards an end.
+        assert_eq!(stay(&mut lab, 50, 10.0), NONE);
+        assert_eq!(lab.pass(20), NONE);
+        assert_eq!(stay(&mut lab, 60, 10.0), NONE);
+        assert_eq!(stay(&mut lab, 10, 10.0), ["end Cpu over 90 for 1: 10"]);
+      }
+    }
+
+    mod set_setup {
+      use mako_model::{App, AppState, RuleMetric, Tasks, Volume};
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      const ALL_ENDED: [&str; 5] = [
+        "end / over 90: ?",
+        "end Cpu over 50 for 1: ?",
+        "end down: NoAnswer",
+        "end photos None to Some(\"2\")",
+        "end photos crashed",
+      ];
+
+      fn cpu(limit: f64, minutes: u32) -> Condition {
+        Condition::Metric {
+          limit,
+          metric: RuleMetric::Cpu,
+          minutes,
+        }
+      }
+
+      /// The IDs of the open alerts, by rule.
+      fn ids(lab: &Lab) -> Vec<(ItemId, AlertId)> {
+        let mut ids: Vec<_> = lab.alerts.open().map(|alert| (alert.rule, alert.id)).collect();
+        ids.sort_by_key(|(rule, _)| rule.to_string());
+        ids
+      }
+
+      /// Lets a minute and ten seconds pass, with this reading every ten of them.
+      fn minute(lab: &mut Lab, snapshot: &Snapshot) -> Vec<String> {
+        lab.pass_with(70, |_, second| {
+          second
+            .is_multiple_of(10)
+            .then(|| Report::Reading(Box::new(snapshot.clone())))
+        })
+      }
+
+      /// A host in trouble of each kind, with a rule for each and all alerts open.
+      fn open_lab() -> Lab {
+        let mut lab = Lab::new();
+        lab.add_rule(3, Condition::AppTrouble);
         lab.add_rule(
-          number,
+          4,
+          Condition::Disk {
+            limit: 90.0,
+          },
+        );
+        lab.add_rule(5, cpu(50.0, 1));
+        lab.add_rule(
+          6,
+          Condition::HostDown {
+            minutes: 1,
+          },
+        );
+        lab.add_rule(7, Condition::Update);
+        minute(&mut lab, &trouble());
+        lab.pass(70);
+        assert_eq!(lab.alerts.open().count(), 5);
+        lab
+      }
+
+      fn set_host(lab: &mut Lab, name: &str, address: &str, source: HostSource) -> Vec<String> {
+        lab.setup.hosts[0] = Item::new(id(1), WatchedHost::new(name, address, source));
+        sorted(lab.apply())
+      }
+
+      fn set_rule(lab: &mut Lab, number: u8, name: &str, condition: Condition, hosts: RuleHosts) -> Vec<String> {
+        let place = lab.setup.rules.iter().position(|rule| rule.id() == id(number)).unwrap();
+        lab.setup.rules[place] = Item::new(id(number), Rule::new(name, condition, hosts, Vec::new(), None));
+        lab.apply()
+      }
+
+      fn sorted(mut told: Vec<String>) -> Vec<String> {
+        told.sort();
+        told
+      }
+
+      fn trouble() -> Snapshot {
+        let app = App::default()
+          .with_name("photos".into())
+          .with_state(AppState::Crashed)
+          .with_update(Some("2".into()));
+        Snapshot::default()
+          .with_cpu(95.0)
+          .with_volumes(vec![Volume::new("/", 95, 100)])
+          .with_apps_known(true)
+          .with_tasks(Tasks::Apps(vec![app]))
+      }
+
+      #[test]
+      fn it_covers_a_host_that_is_added_later() {
+        let mut lab = Lab::new();
+        lab.add_rule(
+          9,
+          Condition::HostDown {
+            minutes: 1,
+          },
+        );
+        lab.pass_with(300, |_, _| Some(Report::Reading(Box::default())));
+        lab.add_host(2);
+        let told = lab.pass_with(59, |_, _| Some(Report::Reading(Box::default())));
+        assert_eq!(told, NONE);
+        let told = lab.pass_with(60, |_, _| Some(Report::Reading(Box::default())));
+        assert_eq!(told, ["start down: NoAnswer"]);
+        assert_eq!(lab.alerts.open().next().unwrap().host, id(2));
+      }
+
+      #[test]
+      fn it_does_nothing_for_a_rule_without_a_host() {
+        let mut lab = Lab::new();
+        lab.add_rule(9, cpu(50.0, 1));
+        set_rule(&mut lab, 9, "rule", cpu(50.0, 1), RuleHosts::Some(Vec::new()));
+        assert_eq!(minute(&mut lab, &trouble()), NONE);
+      }
+
+      #[test]
+      fn it_ends_all_alerts_of_what_is_gone() {
+        let mut lab = open_lab();
+        lab.setup.hosts.clear();
+        assert_eq!(sorted(lab.apply()), ALL_ENDED);
+        let mut lab = open_lab();
+        lab.setup.rules.clear();
+        assert_eq!(sorted(lab.apply()), ALL_ENDED);
+        let mut lab = open_lab();
+        let told = set_rule(&mut lab, 5, "rule", cpu(50.0, 1), RuleHosts::Some(vec![id(2)]));
+        assert_eq!(told, ["end Cpu over 50 for 1: ?"]);
+        assert_eq!(lab.alerts.open().count(), 4);
+      }
+
+      #[test]
+      fn it_ends_all_alerts_when_the_source_is_another_one() {
+        let mut lab = open_lab();
+        assert_eq!(set_host(&mut lab, "nas", "192.0.2.1", HostSource::Ssh), ALL_ENDED);
+        assert_eq!(lab.pass(59), NONE);
+        assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
+      }
+
+      #[test]
+      fn it_holds_an_open_alert_against_the_new_limit() {
+        let mut lab = open_lab();
+        let before = ids(&lab);
+        assert_eq!(set_rule(&mut lab, 5, "cpu", cpu(94.0, 7), RuleHosts::Every), NONE);
+        assert_eq!(ids(&lab), before);
+        let alert = lab.alerts.open().find(|alert| alert.rule == id(5)).unwrap();
+        assert_eq!(words(&alert.trouble), "Cpu over 94 for 7: 95");
+        let told = set_rule(&mut lab, 5, "cpu", cpu(95.0, 7), RuleHosts::Every);
+        assert_eq!(told, ["end Cpu over 95 for 7: 95"]);
+        let disk = Condition::Disk {
+          limit: 96.0,
+        };
+        assert_eq!(
+          set_rule(&mut lab, 4, "disk", disk, RuleHosts::Every),
+          ["end / over 96: 95"]
+        );
+      }
+
+      #[test]
+      fn it_starts_new_alerts_for_another_condition() {
+        let mut lab = open_lab();
+        let memory = Condition::Metric {
+          limit: 50.0,
+          metric: RuleMetric::Memory,
+          minutes: 1,
+        };
+        let told = set_rule(&mut lab, 5, "rule", memory, RuleHosts::Every);
+        assert_eq!(told, ["end Cpu over 50 for 1: ?"]);
+        let told = set_rule(&mut lab, 4, "rule", Condition::Update, RuleHosts::Every);
+        assert_eq!(told, ["end / over 90: ?"]);
+        let told = lab.read(trouble());
+        assert_eq!(told, ["start photos None to Some(\"2\")", "end down: NoAnswer"]);
+      }
+
+      #[test]
+      fn it_starts_what_counts_at_zero_with_a_new_limit_time_or_address() {
+        type Edit = fn(&mut Lab) -> Vec<String>;
+        let edits: [Edit; 3] = [
+          |lab| set_rule(lab, 9, "rule", cpu(60.0, 1), RuleHosts::Every),
+          |lab| set_rule(lab, 9, "rule", cpu(50.0, 2), RuleHosts::Every),
+          |lab| set_host(lab, "host", "192.0.2.9", HostSource::Agent),
+        ];
+        for (number, (edit, seconds)) in edits.into_iter().zip([60, 120, 60]).enumerate() {
+          for is_open in [false, true] {
+            let mut lab = Lab::new();
+            lab.add_rule(9, cpu(50.0, 1));
+            let mut percent = 95.0;
+            let stay = |lab: &mut Lab, seconds: u64, percent: f64| {
+              lab.pass_with(seconds, |_, second| {
+                second
+                  .is_multiple_of(10)
+                  .then(|| Report::Reading(Box::new(Snapshot::default().with_cpu(percent))))
+              })
+            };
+            if is_open {
+              assert_eq!(stay(&mut lab, 70, percent).len(), 1);
+              percent = 10.0;
+            }
+            assert_eq!(stay(&mut lab, 50, percent), NONE);
+            let told = edit(&mut lab);
+            if is_open && number == 0 {
+              // Its last value was not over the new limit either.
+              assert_eq!(told, ["end Cpu over 60 for 1: 10"]);
+              continue;
+            }
+            assert_eq!(told, NONE);
+            assert_eq!(stay(&mut lab, seconds, percent), NONE);
+            assert_eq!(stay(&mut lab, 10, percent).len(), 1);
+          }
+        }
+      }
+
+      #[test]
+      fn it_stays_the_same_alert_with_a_new_name_address_or_key() {
+        let mut lab = open_lab();
+        let before = ids(&lab);
+        assert_eq!(set_host(&mut lab, "nas", "192.0.2.1", HostSource::Agent), NONE);
+        assert_eq!(set_rule(&mut lab, 5, "busy", cpu(50.0, 1), RuleHosts::Every), NONE);
+        assert_eq!(set_host(&mut lab, "nas", "192.0.2.9", HostSource::Agent), NONE);
+        assert_eq!(ids(&lab), before);
+        let alert = lab.alerts.open().find(|alert| alert.rule == id(5)).unwrap();
+        assert_eq!((alert.host_name.as_str(), alert.rule_name.as_str()), ("nas", "busy"));
+        // The host at the new address has no such app or disk.
+        assert_eq!(lab.read(Snapshot::default().with_cpu(95.0)), ["end down: NoAnswer"]);
+        let told = lab.pass_with(290, |_, second| {
+          second
+            .is_multiple_of(10)
+            .then(|| Report::Reading(Box::new(Snapshot::default().with_cpu(95.0))))
+        });
+        assert_eq!(told, NONE);
+        let told = lab.pass_with(10, |_, second| {
+          (second == 10).then(|| Report::Reading(Box::new(Snapshot::default().with_cpu(95.0))))
+        });
+        assert_eq!(
+          sorted(told),
+          [
+            "end / over 90: ?",
+            "end photos None to Some(\"2\")",
+            "end photos crashed",
+          ]
+        );
+      }
+
+      #[test]
+      fn it_waits_for_a_reading_after_a_new_key() {
+        let source = |owner: &str| HostSource::TrueNas {
+          certificate: "ab".into(),
+          key: None,
+          key_owner: owner.into(),
+        };
+        let mut lab = Lab::new();
+        set_host(&mut lab, "nas", "192.0.2.1", source("root"));
+        lab.add_rule(
+          9,
           Condition::HostDown {
             minutes: 5,
           },
         );
-      }
-      lab.pass(1);
-      let started = Instant::now();
-      assert_eq!(lab.alerts.step(lab.now), []);
-      let took = started.elapsed();
-      // Only a release build has to be fast.
-      assert!(cfg!(debug_assertions) || took < Duration::from_millis(10), "{took:?}");
-      println!("one step took {took:?}");
-    }
-  }
-
-  mod update {
-    use mako_model::{App, Tasks};
-    use pretty_assertions::assert_eq;
-
-    use super::*;
-
-    fn app(name: &str, version: &str, update: Option<&str>) -> App {
-      App::default()
-        .with_name(name.into())
-        .with_version(version.into())
-        .with_update(update.map(str::to_owned))
-    }
-
-    /// An agent greets the watcher and sends a reading.
-    fn greet(lab: &mut Lab, version: &str, orders: UpdateOrders) -> Vec<String> {
-      let told = lab.report(Report::Agent {
-        orders: Some(orders),
-        version: version.into(),
-      });
-      assert_eq!(told, NONE);
-      lab.read(Snapshot::default())
-    }
-
-    fn lab() -> Lab {
-      let mut lab = Lab::new();
-      lab.add_rule(9, Condition::Update);
-      lab
-    }
-
-    fn list(apps: &[App]) -> Snapshot {
-      Snapshot::default()
-        .with_apps_known(true)
-        .with_tasks(Tasks::Apps(apps.to_vec()))
-    }
-
-    #[test]
-    fn it_counts_the_agents_that_mako_marks_as_behind() {
-      for (version, orders, is_behind) in [
-        ("26.12.2", UpdateOrders::Accepted, true),
-        ("26.12.2", UpdateOrders::Impossible, true),
-        ("26.12.2", UpdateOrders::Off, false),
-        ("26.12.9", UpdateOrders::Accepted, false),
-        ("27.1.0", UpdateOrders::Accepted, false),
-        ("nonsense", UpdateOrders::Accepted, false),
-      ] {
-        let mut lab = lab();
-        assert_eq!(greet(&mut lab, version, orders), NONE);
-        lab.alerts.set_newest("26.12.9".into());
-        // Only a reading shows that the agent is still there.
-        assert_eq!(lab.pass(20), NONE);
-        let told = lab.read(Snapshot::default());
-        assert_eq!(
-          told,
-          if is_behind {
-            vec!["start agent 26.12.2 to 26.12.9"]
-          } else {
-            vec![]
-          }
-        );
+        assert_eq!(lab.lose(Cause::KeyRefused), ["start down: LoginRefused"]);
+        assert_eq!(set_host(&mut lab, "nas", "192.0.2.1", source("mako")), NONE);
+        assert_eq!(lab.pass(1000), NONE);
+        assert_eq!(lab.read(Snapshot::default()), ["end down: LoginRefused"]);
       }
     }
 
-    #[test]
-    fn it_ends_at_the_first_reading_of_an_agent_that_is_not_behind() {
-      for (version, orders) in [
-        ("26.12.9", UpdateOrders::Accepted),
-        ("27.1.0", UpdateOrders::Accepted),
-        ("26.12.2", UpdateOrders::Off),
-      ] {
+    mod step {
+      use std::time::Instant;
+
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_is_fast_with_a_full_setup() {
+        let mut lab = Lab::new();
+        for number in 2..=200 {
+          lab.add_host(number);
+        }
+        for number in 1..=100 {
+          lab.add_rule(
+            number,
+            Condition::HostDown {
+              minutes: 5,
+            },
+          );
+        }
+        lab.pass(1);
+        let started = Instant::now();
+        assert_eq!(lab.alerts.step(lab.now), []);
+        let took = started.elapsed();
+        // Only a release build has to be fast.
+        assert!(cfg!(debug_assertions) || took < Duration::from_millis(10), "{took:?}");
+        println!("one step took {took:?}");
+      }
+    }
+
+    mod update {
+      use mako_model::{App, Tasks};
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      fn app(name: &str, version: &str, update: Option<&str>) -> App {
+        App::default()
+          .with_name(name.into())
+          .with_version(version.into())
+          .with_update(update.map(str::to_owned))
+      }
+
+      /// An agent greets the watcher and sends a reading.
+      fn greet(lab: &mut Lab, version: &str, orders: UpdateOrders) -> Vec<String> {
+        let told = lab.report(Report::Agent {
+          orders: Some(orders),
+          version: version.into(),
+        });
+        assert_eq!(told, NONE);
+        lab.read(Snapshot::default())
+      }
+
+      fn lab() -> Lab {
+        let mut lab = Lab::new();
+        lab.add_rule(9, Condition::Update);
+        lab
+      }
+
+      fn list(apps: &[App]) -> Snapshot {
+        Snapshot::default()
+          .with_apps_known(true)
+          .with_tasks(Tasks::Apps(apps.to_vec()))
+      }
+
+      #[test]
+      fn it_counts_the_agents_that_mako_marks_as_behind() {
+        for (version, orders, is_behind) in [
+          ("26.12.2", UpdateOrders::Accepted, true),
+          ("26.12.2", UpdateOrders::Impossible, true),
+          ("26.12.2", UpdateOrders::Off, false),
+          ("26.12.9", UpdateOrders::Accepted, false),
+          ("27.1.0", UpdateOrders::Accepted, false),
+          ("nonsense", UpdateOrders::Accepted, false),
+        ] {
+          let mut lab = lab();
+          assert_eq!(greet(&mut lab, version, orders), NONE);
+          lab.alerts.set_newest("26.12.9".into());
+          // Only a reading shows that the agent is still there.
+          assert_eq!(lab.pass(20), NONE);
+          let told = lab.read(Snapshot::default());
+          assert_eq!(
+            told,
+            if is_behind {
+              vec!["start agent 26.12.2 to 26.12.9"]
+            } else {
+              vec![]
+            }
+          );
+        }
+      }
+
+      #[test]
+      fn it_ends_at_the_first_reading_of_an_agent_that_is_not_behind() {
+        for (version, orders) in [
+          ("26.12.9", UpdateOrders::Accepted),
+          ("27.1.0", UpdateOrders::Accepted),
+          ("26.12.2", UpdateOrders::Off),
+        ] {
+          let mut lab = lab();
+          lab.alerts.set_newest("26.12.9".into());
+          assert_eq!(
+            greet(&mut lab, "26.12.2", UpdateOrders::Accepted),
+            ["start agent 26.12.2 to 26.12.9"]
+          );
+          lab.lose(Cause::NoAnswer);
+          assert_eq!(lab.pass(3600), NONE);
+          assert_eq!(greet(&mut lab, version, orders), ["end agent 26.12.2 to 26.12.9"]);
+        }
+      }
+
+      #[test]
+      fn it_follows_the_updates_of_each_app() {
         let mut lab = lab();
-        lab.alerts.set_newest("26.12.9".into());
+        let apps = [
+          app("photos", "1.0", Some("1.1")),
+          app("music", "", Some(App::NEWER_VERSION)),
+          app("files", "3", Some(App::NEWER_IMAGE)),
+          app("", "3", Some("4")),
+          app("mail", "5", None),
+        ];
+        assert_eq!(lab.read(list(&apps).with_apps_known(false)), NONE);
         assert_eq!(
-          greet(&mut lab, "26.12.2", UpdateOrders::Accepted),
-          ["start agent 26.12.2 to 26.12.9"]
+          lab.read(list(&apps)),
+          [
+            "start files Some(\"3\") to None",
+            "start music None to None",
+            "start photos Some(\"1.0\") to Some(\"1.1\")",
+          ]
         );
+        // A still newer one is no news. An app that is up to date ends its alert at once, and one that is gone later.
+        let apps = [app("photos", "1.0", Some("1.2")), app("music", "9", None)];
+        assert_eq!(lab.read(list(&apps)), ["end music None to None"]);
+        let told = lab.pass_with(300, |_, second| {
+          second
+            .is_multiple_of(10)
+            .then(|| Report::Reading(Box::new(list(&apps))))
+        });
+        assert_eq!(told, ["end files Some(\"3\") to None"]);
         lab.lose(Cause::NoAnswer);
         assert_eq!(lab.pass(3600), NONE);
-        assert_eq!(greet(&mut lab, version, orders), ["end agent 26.12.2 to 26.12.9"]);
+        assert_eq!(lab.alerts.open().count(), 1);
       }
-    }
 
-    #[test]
-    fn it_follows_the_updates_of_each_app() {
-      let mut lab = lab();
-      let apps = [
-        app("photos", "1.0", Some("1.1")),
-        app("music", "", Some(App::NEWER_VERSION)),
-        app("files", "3", Some(App::NEWER_IMAGE)),
-        app("", "3", Some("4")),
-        app("mail", "5", None),
-      ];
-      assert_eq!(lab.read(list(&apps).with_apps_known(false)), NONE);
-      assert_eq!(
-        lab.read(list(&apps)),
-        [
-          "start files Some(\"3\") to None",
-          "start music None to None",
-          "start photos Some(\"1.0\") to Some(\"1.1\")",
-        ]
-      );
-      // A still newer one is no news. An app that is up to date ends its alert at once, and one that is gone later.
-      let apps = [app("photos", "1.0", Some("1.2")), app("music", "9", None)];
-      assert_eq!(lab.read(list(&apps)), ["end music None to None"]);
-      let told = lab.pass_with(300, |_, second| {
-        second
-          .is_multiple_of(10)
-          .then(|| Report::Reading(Box::new(list(&apps))))
-      });
-      assert_eq!(told, ["end files Some(\"3\") to None"]);
-      lab.lose(Cause::NoAnswer);
-      assert_eq!(lab.pass(3600), NONE);
-      assert_eq!(lab.alerts.open().count(), 1);
-    }
+      #[test]
+      fn it_needs_the_newest_release_only_for_an_agent_in_such_a_rule() {
+        let mut lab = Lab::new();
+        assert!(!lab.alerts.needs_newest());
+        lab.add_rule(8, Condition::AppTrouble);
+        assert!(!lab.alerts.needs_newest());
+        lab.add_rule(9, Condition::Update);
+        assert!(lab.alerts.needs_newest());
+        lab.setup.hosts[0] = Item::new(id(1), WatchedHost::new("host-1", "192.0.2.1", HostSource::Ssh));
+        lab.apply();
+        assert!(!lab.alerts.needs_newest());
+      }
 
-    #[test]
-    fn it_needs_the_newest_release_only_for_an_agent_in_such_a_rule() {
-      let mut lab = Lab::new();
-      assert!(!lab.alerts.needs_newest());
-      lab.add_rule(8, Condition::AppTrouble);
-      assert!(!lab.alerts.needs_newest());
-      lab.add_rule(9, Condition::Update);
-      assert!(lab.alerts.needs_newest());
-      lab.setup.hosts[0] = Item::new(id(1), WatchedHost::new("host-1", "192.0.2.1", HostSource::Ssh));
-      lab.apply();
-      assert!(!lab.alerts.needs_newest());
-    }
-
-    #[test]
-    fn it_stays_one_alert_when_a_still_newer_release_comes() {
-      let mut lab = lab();
-      // Nothing is known yet, or the look failed.
-      assert_eq!(greet(&mut lab, "26.12.2", UpdateOrders::Accepted), NONE);
-      lab.alerts.set_newest("26.12.9".into());
-      assert_eq!(lab.read(Snapshot::default()), ["start agent 26.12.2 to 26.12.9"]);
-      lab.alerts.set_newest("26.12.10".into());
-      assert_eq!(lab.read(Snapshot::default()), NONE);
-      assert_eq!(greet(&mut lab, "26.12.9", UpdateOrders::Accepted), NONE);
-      assert_eq!(
-        greet(&mut lab, "26.12.10", UpdateOrders::Accepted),
-        ["end agent 26.12.2 to 26.12.9"]
-      );
+      #[test]
+      fn it_stays_one_alert_when_a_still_newer_release_comes() {
+        let mut lab = lab();
+        // Nothing is known yet, or the look failed.
+        assert_eq!(greet(&mut lab, "26.12.2", UpdateOrders::Accepted), NONE);
+        lab.alerts.set_newest("26.12.9".into());
+        assert_eq!(lab.read(Snapshot::default()), ["start agent 26.12.2 to 26.12.9"]);
+        lab.alerts.set_newest("26.12.10".into());
+        assert_eq!(lab.read(Snapshot::default()), NONE);
+        assert_eq!(greet(&mut lab, "26.12.9", UpdateOrders::Accepted), NONE);
+        assert_eq!(
+          greet(&mut lab, "26.12.10", UpdateOrders::Accepted),
+          ["end agent 26.12.2 to 26.12.9"]
+        );
+      }
     }
   }
 }

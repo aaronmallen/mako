@@ -304,25 +304,29 @@ mod tests {
   }
 
   mod pings {
-    use pretty_assertions::assert_eq;
-
     use super::*;
 
-    #[test]
-    fn it_knows_since_when_it_fails() {
-      let mut pings = Pings::default();
-      let mut since = |answer, at| {
-        pings.add(Ping {
-          answer,
-          at,
-        });
-        pings.failing_since
-      };
-      assert_eq!(since(Ok(200), 1), None);
-      assert_eq!(since(Err(CallFailure::NoAnswer), 2), Some(2));
-      assert_eq!(since(Err(CallFailure::Status(500)), 3), Some(2));
-      assert_eq!(since(Ok(200), 4), None);
-      assert_eq!(since(Err(CallFailure::NoAnswer), 5), Some(5));
+    mod add {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_knows_since_when_it_fails() {
+        let mut pings = Pings::default();
+        let mut since = |answer, at| {
+          pings.add(Ping {
+            answer,
+            at,
+          });
+          pings.failing_since
+        };
+        assert_eq!(since(Ok(200), 1), None);
+        assert_eq!(since(Err(CallFailure::NoAnswer), 2), Some(2));
+        assert_eq!(since(Err(CallFailure::Status(500)), 3), Some(2));
+        assert_eq!(since(Ok(200), 4), None);
+        assert_eq!(since(Err(CallFailure::NoAnswer), 5), Some(5));
+      }
     }
   }
 }
