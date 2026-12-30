@@ -27,7 +27,7 @@ use crate::{
   palette::Palette,
   scroll,
   tip::{Mark, Pointer, tip},
-  widget::{TEXT_FONT, arrows, bar, button, count, heading, panel, segment, strong},
+  widget::{arrows, bar, button, count, heading, panel, segment, strong},
 };
 
 /// The space between graphs.
@@ -189,7 +189,7 @@ impl Mako {
                 .min_h(px(42.5))
                 .text_color(palette.muted)
                 .text_right()
-                .text_size(px(17.0))
+                .text_size(palette.text_size(17.0))
                 .child(readout),
             ),
         )
@@ -243,7 +243,7 @@ impl Mako {
         .items_center()
         .justify_center()
         .text_color(palette.accent_ink)
-        .text_size(px(19.0))
+        .text_size(palette.text_size(19.0))
         .when(!is_open, |zone| zone.opacity(0.3))
         .when(is_open, |zone| {
           zone
@@ -344,7 +344,12 @@ impl Mako {
             .child(div().text_color(palette.muted).child(subtitle)),
         )
         .child(self.plot(metric, cx))
-        .children(note.map(|note| div().text_color(palette.muted).text_size(px(18.0)).child(note)))
+        .children(note.map(|note| {
+          div()
+            .text_color(palette.muted)
+            .text_size(palette.text_size(18.0))
+            .child(note)
+        }))
         .children(self.overview.dragging.map(|tab| self.drop_zones(tab, tabs, row, cx))),
     )
   }
@@ -557,7 +562,7 @@ impl Mako {
             div()
               .ml_auto()
               .text_color(palette.muted)
-              .text_size(px(18.0))
+              .text_size(palette.text_size(18.0))
               .child("Click a host for its full btop view"),
           ),
       )
@@ -589,7 +594,7 @@ impl Mako {
           div().id("hosts").child(
             div()
               .min_w(px(1280.0))
-              .text_size(px(19.0))
+              .text_size(palette.text_size(19.0))
               .w_full()
               .child(head)
               .children(hosts.into_iter().map(|host| self.host_row(host, cx))),
@@ -805,7 +810,7 @@ impl Mako {
         .flex()
         .justify_between()
         .text_color(palette.muted)
-        .text_size(px(17.0))
+        .text_size(palette.text_size(17.0))
         .children(labels)
     };
     let y_axis = |labels| axis(labels).flex_col().flex_none().min_w(px(64.0)).text_right();
@@ -1145,14 +1150,14 @@ impl Render for DraggedTab {
       .border_2()
       .border_color(palette.accent)
       .flex()
-      .font_family(TEXT_FONT)
+      .font(self.mako.read(cx).fonts.text_font(palette.face.custom))
       .gap(px(10.0))
       .items_center()
       .opacity(0.9)
       .px(px(14.0))
       .py(px(8.0))
       .text_color(palette.accent_ink)
-      .text_size(px(20.0))
+      .text_size(palette.text_size(20.0))
       .child(icon(icon::metric(self.metric), palette.accent_ink))
       .child(name(self.metric))
   }

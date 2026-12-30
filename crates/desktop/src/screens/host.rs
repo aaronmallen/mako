@@ -595,7 +595,7 @@ impl Mako {
       .child(
         div()
           .text_color(palette.strong)
-          .text_size(px(24.0))
+          .text_size(palette.text_size(24.0))
           .child(app.name().clone()),
       )
       .children(
@@ -620,7 +620,7 @@ impl Mako {
               cx.notify();
             })
           })
-          .text_size(px(18.0))
+          .text_size(palette.text_size(18.0))
           .child("Close")
           .test_support(),
       )
@@ -893,7 +893,7 @@ impl Mako {
         .child(
           div()
             .text_color(palette.strong)
-            .text_size(px(26.0))
+            .text_size(palette.text_size(26.0))
             .child(self.traffic(bytes)),
         )
     };
@@ -957,7 +957,7 @@ impl Mako {
                     }
                     cx.notify();
                   }))
-                  .text_size(px(18.0))
+                  .text_size(palette.text_size(18.0))
                   .child("Reset totals")
                   .test_support(),
               ),
@@ -992,7 +992,7 @@ impl Mako {
                 cx.notify();
               }))
               .px(px(12.0))
-              .text_size(px(18.0))
+              .text_size(palette.text_size(18.0))
               .map(|toggle| {
                 if is_open {
                   toggle.bg(palette.wash).text_color(palette.accent_ink)
@@ -1049,7 +1049,7 @@ impl Mako {
       .min_w(px(56.0))
       .text_color(self.palette.strong)
       .text_right()
-      .text_size(px(26.0))
+      .text_size(self.palette.text_size(26.0))
       .child(text)
   }
 
@@ -1117,7 +1117,7 @@ impl Mako {
           .child(
             div()
               .text_color(palette.strong)
-              .text_size(px(26.0))
+              .text_size(palette.text_size(26.0))
               .child(format::rate(bytes)),
           )
       };
@@ -1194,7 +1194,7 @@ impl Mako {
             cx.notify();
           }))
           .px(px(12.0))
-          .text_size(px(18.0))
+          .text_size(palette.text_size(18.0))
           .test_support()
       }))
   }
@@ -1346,7 +1346,7 @@ impl Mako {
                   Input::new(&screen.filter)
                     .appearance(false)
                     .h(px(36.0))
-                    .text_size(px(19.0)),
+                    .text_size(palette.text_size(19.0)),
                 ),
             )
           })
@@ -1406,7 +1406,7 @@ impl Mako {
         div().id("tasks").child(
           div()
             .min_w(px(720.0))
-            .text_size(px(19.0))
+            .text_size(palette.text_size(19.0))
             .w_full()
             .child(head)
             .children(
@@ -1437,7 +1437,7 @@ impl Mako {
             .px(px(20.0))
             .py(px(10.0))
             .text_color(palette.muted)
-            .text_size(px(18.0))
+            .text_size(palette.text_size(18.0))
             .child(format!("Showing {limit} of the processes, sorted by {sort}.")),
         )
       })

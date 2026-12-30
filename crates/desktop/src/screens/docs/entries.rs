@@ -147,7 +147,7 @@ impl Mako {
         .bg(palette.panel)
         .border_color(palette.grid)
         .text_color(palette.muted)
-        .text_size(px(18.0))
+        .text_size(palette.text_size(18.0))
         .when(!can_write, |button| button.cursor_default().opacity(0.4))
     };
     let (key, found) = (&thing.key, thing.day);
@@ -235,7 +235,7 @@ impl Mako {
       .aria_label(if is_comment { "Your comment" } else { "What changed" })
       .h(px(130.0))
       .line_height(relative(1.4))
-      .text_size(px(20.0));
+      .text_size(palette.text_size(20.0));
     let form = div()
       .id("log-form")
       .aria_label(title)
@@ -282,12 +282,12 @@ impl Mako {
                 .appearance(false)
                 .aria_label("Day it happened, such as 27 Dec 2026")
                 .h(px(40.0))
-                .text_size(px(19.0)),
+                .text_size(palette.text_size(19.0)),
             ),
           )
-          .child(div().text_size(px(18.0)).child("A day, with no time."))
+          .child(div().text_size(palette.text_size(18.0)).child("A day, with no time."))
       }))
-      .child(div().max_w_full().text_color(palette.muted).text_size(px(18.0)).child(
+      .child(div().max_w_full().text_color(palette.muted).text_size(palette.text_size(18.0)).child(
         "Plain text. Line breaks stay. Markdown is not rendered here, so the log reads the same in Mako and in the file.",
       ))
       .children(writing.error.map(|error| {

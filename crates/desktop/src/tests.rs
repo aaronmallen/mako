@@ -642,6 +642,7 @@ mod changes;
 mod docs;
 mod docs_folder;
 mod entries;
+mod fonts;
 mod give_up;
 mod graphs;
 mod header;

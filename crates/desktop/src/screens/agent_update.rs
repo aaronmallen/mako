@@ -45,7 +45,7 @@ impl Mako {
     button(SharedString::from(format!("{place}: update {name}")), spoken, palette)
       .border_color(palette.accent)
       .px(px(if focus.is_some() { 16.0 } else { 12.0 }))
-      .text_size(px(if focus.is_some() { 19.0 } else { 18.0 }))
+      .text_size(palette.text_size(if focus.is_some() { 19.0 } else { 18.0 }))
       .when_some(focus, |button, focus| button.track_focus(focus))
       .when(press == Press::Busy, |button| button.cursor_default().opacity(0.45))
       .when(press != Press::Busy, |button| {
@@ -226,7 +226,7 @@ impl Mako {
       .min_w(px(0.0))
       .aria_label(notice.spoken())
       .role(Role::Status)
-      .text_size(px(18.0))
+      .text_size(palette.text_size(18.0))
       .child(
         div()
           .flex()
@@ -261,7 +261,7 @@ impl Mako {
             }))
             .px(px(0.0))
             .text_color(palette.accent_ink)
-            .text_size(px(18.0))
+            .text_size(palette.text_size(18.0))
             .underline()
             .child(label)
             .test_support(),

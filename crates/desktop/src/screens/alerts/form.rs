@@ -536,7 +536,7 @@ impl Mako {
         .py(px(2.0))
         .role(Role::Status)
         .text_color(palette.good)
-        .text_size(px(18.0))
+        .text_size(palette.text_size(18.0))
         .child("Saved")
         .test_support()
     })
@@ -665,7 +665,12 @@ impl Mako {
           .min_w(px(220.0))
           .px(px(12.0))
           .py(px(8.0))
-          .child(div().text_color(palette.muted).text_size(px(18.0)).child(title))
+          .child(
+            div()
+              .text_color(palette.muted)
+              .text_size(palette.text_size(18.0))
+              .child(title),
+          )
           .children(text.lines().map(|line| div().child(line.to_owned())))
           .test_support()
       });
@@ -1066,7 +1071,7 @@ pub(super) fn text_box(
         .aria_label(label)
         .disabled(is_locked)
         .h(px(40.0))
-        .text_size(px(19.0)),
+        .text_size(palette.text_size(19.0)),
     )
     .test_support()
 }

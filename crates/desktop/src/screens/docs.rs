@@ -610,7 +610,7 @@ impl Mako {
           cx.notify();
         }))
         .px(px(10.0))
-        .text_size(px(18.0))
+        .text_size(palette.text_size(18.0))
         .child(if is_done { "Copied" } else { "Copy" })
         .test_support()
       });
@@ -697,7 +697,7 @@ impl Mako {
           div()
             .ml_auto()
             .text_color(palette.muted)
-            .text_size(px(18.0))
+            .text_size(palette.text_size(18.0))
             .child(format!("Last looked {}", self.looked_at(host))),
         ),
       )
@@ -712,7 +712,7 @@ impl Mako {
           .px(px(20.0))
           .py(px(10.0))
           .text_color(palette.muted)
-          .text_size(px(18.0))
+          .text_size(palette.text_size(18.0))
           .child(foot),
       )
   }

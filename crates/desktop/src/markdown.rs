@@ -374,7 +374,7 @@ impl View<'_> {
       .gap(px(12.0))
       .line_height(relative(1.45))
       .min_w(px(0.0))
-      .text_size(px(21.0))
+      .text_size(self.palette.text_size(21.0))
       .children(blocks.map(|(index, block)| self.block(block, &index.to_string())))
   }
 
@@ -394,7 +394,7 @@ impl View<'_> {
           .mt(px(6.0))
           .role(Role::Heading)
           .text_color(palette.strong)
-          .text_size(px(HEADINGS[level - 1]))
+          .text_size(palette.text_size(HEADINGS[level - 1]))
           .when(level < 3, |heading| {
             heading.border_b_2().border_color(palette.grid).pb(px(4.0))
           })
@@ -501,7 +501,10 @@ impl View<'_> {
             .px(px(12.0))
             .py(px(10.0))
             .role(Role::Code)
-            .text_size(px(19.0))
+            .when(palette.face.proportional, |code| {
+              code.font_family(crate::widget::TEXT_FONT)
+            })
+            .text_size(palette.text_size(19.0))
             .whitespace_nowrap()
             .child(div().flex_none().child(SelectableText::new(
               SharedString::from(format!("{id} text")),
@@ -522,7 +525,7 @@ impl View<'_> {
           copy(&text, window, cx);
         })
         .px(px(10.0))
-        .text_size(px(18.0))
+        .text_size(palette.text_size(18.0))
         .child(if is_copied { "Copied" } else { "Copy" })
         .test_support(),
       )
@@ -532,7 +535,10 @@ impl View<'_> {
   /// One line of text that wraps. With links in it each word is an element, so that the keyboard can reach a link.
   fn line(&self, runs: &[Run], path: &str) -> AnyElement {
     let palette = self.palette;
-    if runs.iter().all(|run| run.link.is_none()) {
+    if runs
+      .iter()
+      .all(|run| run.link.is_none() && !(palette.face.proportional && run.style.is_code))
+    {
       let mut text = String::new();
       let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
       for run in runs {
@@ -621,7 +627,7 @@ impl View<'_> {
           .line_height(relative(1.0))
           .size(px(16.0))
           .text_color(palette.strong)
-          .text_size(px(18.0))
+          .text_size(palette.text_size(18.0))
           .when(is_done, |mark| mark.child("x")),
       ),
     }
@@ -658,7 +664,7 @@ impl View<'_> {
       .flex()
       .max_w_full()
       .role(Role::Table)
-      .text_size(px(19.0))
+      .text_size(palette.text_size(19.0))
       .child(
         div()
           .border_2()
@@ -753,6 +759,9 @@ fn styled(element: Div, style: Style, palette: &Palette) -> Div {
   element
     .when(style.is_bold, |text| {
       text.font_weight(FontWeight::BOLD).text_color(palette.strong)
+    })
+    .when(style.is_code && palette.face.proportional, |text| {
+      text.font_family(crate::widget::TEXT_FONT)
     })
     .when(style.is_code, |text| text.bg(palette.wash).text_color(palette.strong))
     .when(style.is_italic, Styled::italic)

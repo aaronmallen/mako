@@ -1,16 +1,16 @@
 use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
-  App, AvailableSpace, Context, FocusHandle, Font, FontFallbacks, InteractiveElement, IntoElement, KeyDownEvent,
-  ParentElement, Pixels, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task,
-  TestSupportExt, Window, WindowAppearance, WindowVisibility, component::Theme, div, point, prelude::FluentBuilder, px,
-  relative,
+  App, AvailableSpace, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
+  Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window,
+  WindowAppearance, WindowVisibility, component::Theme, div, point, prelude::FluentBuilder, px, relative,
 };
 use mako_config::{Host, Mode, Redraw, Settings};
 use mako_monitor::{HostState, Monitor};
 
 use crate::{
   chrome::{self, Layout, drag_area, left_buttons, right_buttons},
+  fonts::Fonts,
   icon::orb,
   leave::Way,
   palette::Palette,
@@ -42,7 +42,7 @@ impl Broken {
 impl Render for Broken {
   fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
     let palette = Palette::own(is_dark(Mode::System, window.appearance()));
-    base(&palette)
+    base(&palette, &Fonts::default())
       .gap(px(16.0))
       .p(px(24.0))
       .child(heading("Mako cannot start", 18.0, &palette))
@@ -62,6 +62,7 @@ pub struct Mako {
   pub(crate) docs_folder: DocsFolder,
   pub(crate) error: Option<SharedString>,
   pub(crate) focus: FocusHandle,
+  pub(crate) fonts: Fonts,
   /// Each way that Mako went, without a question or after one.
   #[cfg(test)]
   pub(crate) gone: Vec<&'static str>,
@@ -131,6 +132,7 @@ impl Mako {
       docs_folder: DocsFolder::new(window, cx),
       error: None,
       focus,
+      fonts: Fonts::default(),
       #[cfg(test)]
       gone: Vec::new(),
       #[cfg(test)]
@@ -164,6 +166,16 @@ impl Mako {
     .detach();
     this.follow_approval_notices();
     this.repaint(window, cx);
+    let system = cx.text_system().clone();
+    let families = cx.background_executor().spawn(async move { system.all_font_names() });
+    cx.spawn_in(window, async move |this, cx| {
+      let families = families.await;
+      let _ = this.update_in(cx, |this, window, cx| {
+        this.fonts.families = families;
+        this.repaint(window, cx);
+      });
+    })
+    .detach();
     this.start_ticker(cx);
     this.start_following(window, cx);
     this.start_update_checks(cx);
@@ -229,6 +241,39 @@ impl Mako {
     self.follow_approval_notices();
     self.follow_petitions();
     self.load_history(cx);
+    cx.notify();
+  }
+
+  pub(crate) fn repaint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    self.themes.take_settings(&self.settings);
+    let is_dark = is_dark(self.settings.mode(), window.appearance());
+    self.palette = self.themes.palette(is_dark);
+    self.palette.face = self.fonts.resolve(cx);
+    let palette = self.palette;
+    Theme::update(cx, |theme| {
+      theme.font_family = self.fonts.text_font(palette.face.custom).family;
+      // The kit sets the window's rem from this on every draw.
+      theme.font_size = px(16.0 * self.text_scale);
+      theme.mono_font_family = if palette.face.proportional {
+        TEXT_FONT.into()
+      } else {
+        theme.font_family.clone()
+      };
+      theme.radius = px(0.0);
+      theme.background = palette.ground.into();
+      theme.border = palette.line.into();
+      theme.popover = palette.panel.into();
+      theme.popover_foreground = palette.text.into();
+      theme.tab_active_foreground = palette.accent_ink.into();
+      theme.tab_bar_segmented = palette.ground.into();
+      theme.tab_foreground = palette.muted.into();
+      theme.window_border = palette.line.into();
+      theme.caret = palette.accent.into();
+      theme.foreground = palette.text.into();
+      theme.muted_foreground = palette.muted.into();
+      theme.selection = palette.line.into();
+    });
+    scroll::color(&palette, cx);
     cx.notify();
   }
 
@@ -335,7 +380,7 @@ impl Mako {
             .role(Role::Tab)
             .tab_index(0)
             .text_color(if is_open { palette.accent_ink } else { palette.muted })
-            .text_size(px(19.0))
+            .text_size(palette.text_size(19.0))
             .on_click(cx.listener(move |this, _, window, cx| match &screen {
               Screen::Lookup => this.open_lookup(None, window, cx),
               screen => this.go(screen.clone(), window, cx),
@@ -415,7 +460,7 @@ impl Mako {
     let width = window.viewport_size().width;
     let measure = |element: gpui_kit::AnyElement, window: &mut Window, cx: &mut Context<Self>| {
       let space = AvailableSpace::MaxContent;
-      text_base()
+      text_base(palette, &self.fonts)
         .child(element)
         .into_any_element()
         .layout_as_root(gpui_kit::size(space, space), window, cx)
@@ -555,34 +600,6 @@ impl Mako {
     cx.notify();
   }
 
-  fn repaint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    self.themes.take_settings(&self.settings);
-    let is_dark = is_dark(self.settings.mode(), window.appearance());
-    self.palette = self.themes.palette(is_dark);
-    let palette = self.palette;
-    Theme::update(cx, |theme| {
-      theme.font_family = TEXT_FONT.into();
-      // The kit sets the window's rem from this on every draw.
-      theme.font_size = px(16.0 * self.text_scale);
-      theme.mono_font_family = TEXT_FONT.into();
-      theme.radius = px(0.0);
-      theme.background = palette.ground.into();
-      theme.border = palette.line.into();
-      theme.popover = palette.panel.into();
-      theme.popover_foreground = palette.text.into();
-      theme.tab_active_foreground = palette.accent_ink.into();
-      theme.tab_bar_segmented = palette.ground.into();
-      theme.tab_foreground = palette.muted.into();
-      theme.window_border = palette.line.into();
-      theme.caret = palette.accent.into();
-      theme.foreground = palette.text.into();
-      theme.muted_foreground = palette.muted.into();
-      theme.selection = palette.line.into();
-    });
-    scroll::color(&palette, cx);
-    cx.notify();
-  }
-
   /// Moves what shows, or the notes in the banner while they have the keyboard. A positive distance goes up.
   fn scroll_by(&self, distance: Pixels, window: &Window, cx: &App) {
     if self.banner.notes.contains_focused(window, cx) {
@@ -682,7 +699,7 @@ impl Render for Mako {
       Screen::Overview => self.render_overview(window, cx).into_any_element(),
       Screen::Servers => self.render_servers(window, cx).into_any_element(),
     };
-    base(&palette)
+    base(&palette, &self.fonts)
       .id("mako")
       .on_key_down(cx.listener(Self::press))
       .track_focus(&self.focus)
@@ -735,8 +752,8 @@ impl Render for Mako {
   }
 }
 
-fn base(palette: &Palette) -> gpui_kit::Div {
-  text_base()
+fn base(palette: &Palette, fonts: &Fonts) -> gpui_kit::Div {
+  text_base(palette, fonts)
     .bg(palette.ground)
     .flex()
     .flex_col()
@@ -763,12 +780,9 @@ fn move_by(handle: &ScrollHandle, distance: Pixels) {
   handle.set_offset(point(offset.x, y));
 }
 
-fn text_base() -> gpui_kit::Div {
+fn text_base(palette: &Palette, fonts: &Fonts) -> gpui_kit::Div {
   div()
-    .font(Font {
-      fallbacks: Some(FontFallbacks::from_fonts(vec![widget::PIXEL_FONT.into()])),
-      ..gpui_kit::font(TEXT_FONT)
-    })
+    .font(fonts.text_font(palette.face.custom))
     .line_height(relative(1.1))
-    .text_size(widget::scaled(20.0))
+    .text_size(palette.text_size(20.0))
 }

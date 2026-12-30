@@ -181,7 +181,7 @@ fn values(
     .px(px(10.0))
     .py(px(8.0))
     .text_color(palette.text)
-    .text_size(px(18.0))
+    .text_size(palette.text_size(18.0))
     .whitespace_nowrap()
     .child(
       heading(time, 10.0, palette)

@@ -183,7 +183,7 @@ impl Mako {
           .items_center()
           .min_w(px(0.0))
           .child(name(host.name(), palette))
-          .child(badge(host.source().to_string(), palette.source(host.source())))
+          .child(badge(palette, host.source().to_string(), palette.source(host.source())))
           .child(
             div()
               .min_w(px(0.0))
@@ -270,7 +270,7 @@ pub(super) fn tag(text: String, palette: &Palette) -> Div {
     .border_dashed()
     .px(px(6.0))
     .text_color(palette.muted)
-    .text_size(px(17.0))
+    .text_size(palette.text_size(17.0))
     .child(text)
 }
 
@@ -316,7 +316,7 @@ fn own_row(index: usize, host: &Host, why: &str, palette: &Palette) -> impl Into
         .items_center()
         .min_w(px(0.0))
         .child(name(host.name(), palette))
-        .child(badge(host.source().to_string(), palette.source(host.source())))
+        .child(badge(palette, host.source().to_string(), palette.source(host.source())))
         .child(div().min_w(px(0.0)).text_color(palette.muted).child(address.to_owned())),
     )
     .child(div().text_color(palette.muted).child(why.to_owned()))

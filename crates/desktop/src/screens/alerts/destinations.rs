@@ -771,7 +771,7 @@ fn mark_of(kind: &str, palette: &Palette) -> impl IntoElement + use<> {
     .line_height(relative(1.0))
     .size(px(22.0))
     .text_color(palette.strong)
-    .text_size(px(18.0))
+    .text_size(palette.text_size(18.0))
     .when(kind == "PagerDuty", Styled::rounded_full)
     .when(kind == "Webhook", Styled::border_dashed)
     .child(sign)

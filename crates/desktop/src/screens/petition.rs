@@ -567,7 +567,7 @@ impl Mako {
               .max_w_full()
               .min_w(px(0.0))
               .text_color(color)
-              .text_size(px(21.0))
+              .text_size(palette.text_size(21.0))
               .child(title),
           )
           .children(lines.iter().map(|line| line.draw(palette)))
@@ -619,7 +619,7 @@ impl Mako {
               .min_w(px(0.0))
               .role(Role::Heading)
               .text_color(palette.strong)
-              .text_size(px(22.0))
+              .text_size(palette.text_size(22.0))
               .test_support()
               .when_some(places, |title, places| title.track_focus(&places.title))
               .child(title),
@@ -820,7 +820,7 @@ impl Mako {
           )
           .child(copy),
       )
-      .child(div().text_color(palette.muted).text_size(px(18.0)).child(
+      .child(div().text_color(palette.muted).text_size(palette.text_size(18.0)).child(
         "An agent with a folder of its own needs --state and that folder. The command says so when it finds no agent.",
       ));
     div()

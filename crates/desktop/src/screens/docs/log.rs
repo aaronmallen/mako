@@ -698,7 +698,7 @@ impl Mako {
           .appearance(false)
           .aria_label(label)
           .h(px(40.0))
-          .text_size(px(19.0)),
+          .text_size(palette.text_size(19.0)),
       )
     };
     let kinds = Kind::of_source(host.host().source()).iter().map(|kind| {
@@ -717,7 +717,7 @@ impl Mako {
         this.docs.log.kind = *kind;
         cx.notify();
       }))
-      .text_size(px(18.0))
+      .text_size(palette.text_size(18.0))
       .when(is_on, |button| {
         button
           .bg(palette.wash)
@@ -909,7 +909,7 @@ impl Mako {
             .pb(px(4.0))
             .role(Role::Heading)
             .text_color(palette.muted)
-            .text_size(px(21.0))
+            .text_size(palette.text_size(21.0))
             .child(label.clone())
             .test_support(),
         )
@@ -1115,7 +1115,12 @@ impl Mako {
         .filter(|_| at == LogPlace::Host && !has_form)
     };
     let form = || has_form.then(|| self.log_form(at, cx)).flatten();
-    let small = |text: String| div().text_color(palette.muted).text_size(px(18.0)).child(text);
+    let small = |text: String| {
+      div()
+        .text_color(palette.muted)
+        .text_size(palette.text_size(18.0))
+        .child(text)
+    };
     match &thing.item.kind {
       ItemKind::Found {
         comment,
@@ -1470,7 +1475,7 @@ fn change(line: &Line, id: String, palette: &Palette) -> impl IntoElement + use<
     .mt(px(5.0))
     .size(px(18.0))
     .text_color(color)
-    .text_size(px(18.0))
+    .text_size(palette.text_size(18.0))
     .when(line.sign() == Sign::Changed, Styled::border_dashed)
     .child(match line.sign() {
       Sign::Went => "-".to_owned(),
@@ -1924,7 +1929,7 @@ fn yours(label: &str, text: &str, palette: &Palette) -> Div {
         .gap(px(6.0))
         .items_center()
         .text_color(palette.muted)
-        .text_size(px(18.0))
+        .text_size(palette.text_size(18.0))
         .child(crate::icon::pen(14.0, palette.muted))
         .child(div().min_w(px(0.0)).child(label.to_owned())),
     )

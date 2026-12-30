@@ -105,7 +105,7 @@ impl Mako {
                   .appearance(false)
                   .aria_label("Find by name")
                   .h(px(40.0))
-                  .text_size(px(19.0)),
+                  .text_size(palette.text_size(19.0)),
               ),
           )
           .child(
@@ -400,7 +400,7 @@ fn columns([name, version, from]: [SharedString; 3], palette: &Palette) -> Div {
     .border_color(palette.grid)
     .flex()
     .line_height(relative(1.2))
-    .text_size(px(19.0))
+    .text_size(palette.text_size(19.0))
     .child(cell(0.44, name).pl(px(20.0)))
     .child(cell(0.36, version))
     .child(cell(0.2, from).text_color(palette.muted))
@@ -565,7 +565,7 @@ fn small(text: impl Into<SharedString>, palette: &Palette) -> Div {
   div()
     .line_height(relative(1.4))
     .text_color(palette.muted)
-    .text_size(px(18.0))
+    .text_size(palette.text_size(18.0))
     .child(text.into())
 }
 

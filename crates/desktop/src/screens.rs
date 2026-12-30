@@ -33,10 +33,14 @@ impl Mako {
       | Status::Offline(_)
       | Status::Stopped {
         ..
-      } => badge(format!("{source} · offline"), muted),
-      Status::Connected => badge(source.to_string(), palette.source(source)),
-      Status::Pending => badge(format!("{source} · pending"), muted),
-      Status::Restarting(_) => badge(format!("{source} · restarting"), (palette.text, palette.strong)),
+      } => badge(palette, format!("{source} · offline"), muted),
+      Status::Connected => badge(palette, source.to_string(), palette.source(source)),
+      Status::Pending => badge(palette, format!("{source} · pending"), muted),
+      Status::Restarting(_) => badge(
+        palette,
+        format!("{source} · restarting"),
+        (palette.text, palette.strong),
+      ),
     }
   }
 }

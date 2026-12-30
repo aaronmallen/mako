@@ -36,6 +36,7 @@ pub struct Palette {
   pub accent: Rgba,
   pub accent_ink: Rgba,
   pub bad: Rgba,
+  pub face: crate::fonts::Face,
   /// One color for each gem, in the order of `Gem::ALL`.
   gems: [Rgba; 8],
   pub good: Rgba,
@@ -61,6 +62,7 @@ impl Palette {
       good: color(0x6ee7a8),
       grid: color(0x23393b),
       ground: color(0x0f1a1c),
+      face: crate::fonts::Face::default(),
       gems: [
         0x6cc6ff, 0xffc83d, 0x6ee7a8, 0xff8fb3, 0xff7f50, 0xb8e04a, 0x35d0c5, 0xe8dcc0,
       ]
@@ -151,6 +153,7 @@ impl Palette {
         (340.0, 18.0),
         &["cpu_end", "temp_end", "used_end", "used_mid", "process_end", "hi_fg"],
       ),
+      face: crate::fonts::Face::default(),
       gems,
       good: state(
         "mako_good",
@@ -192,6 +195,7 @@ impl Palette {
       good: color(0x1f7a4d),
       grid: color(0xd9cfb8),
       ground: color(0xefe6d0),
+      face: crate::fonts::Face::default(),
       gems: [
         0x1d5fb8, 0xa36a00, 0x1f7a4d, 0xc02667, 0xd9480f, 0x5b7a00, 0x007a85, 0x6b6259,
       ]
@@ -231,6 +235,10 @@ impl Palette {
       SourceType::Ssh => (self.warn, self.warn),
       SourceType::TrueNas => (self.accent, self.accent_ink),
     }
+  }
+
+  pub fn text_size(&self, pixels: f32) -> gpui_kit::Rems {
+    crate::widget::scaled(if self.face.custom { pixels * 0.8 } else { pixels })
   }
 
   /// Moves a color toward white or black until it stands out from a panel. It keeps its hue.

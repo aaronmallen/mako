@@ -404,7 +404,7 @@ pub fn secret_input(
     .h(px(44.0))
     .px(px(12.0))
     .text_color(if is_locked { palette.muted } else { palette.text })
-    .text_size(px(19.0))
+    .text_size(palette.text_size(19.0))
     .w_full()
     .child(characters(field.clone(), placeholder, dim, *palette))
 }

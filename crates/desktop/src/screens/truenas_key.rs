@@ -301,7 +301,7 @@ impl Mako {
               .line_height(relative(1.4))
               .max_w(px(820.0))
               .text_color(palette.muted)
-              .text_size(px(18.0))
+              .text_size(palette.text_size(18.0))
               .child("The key gets the same rights as this account. An account with read access is a good choice."),
           )
       })

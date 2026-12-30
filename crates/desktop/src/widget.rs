@@ -26,7 +26,7 @@ pub fn arrows(text: &str, color: Rgba) -> Div {
   line.child(plain)
 }
 
-pub fn badge(text: impl Into<SharedString>, (edge, ink): (Rgba, Rgba)) -> Div {
+pub fn badge(palette: &Palette, text: impl Into<SharedString>, (edge, ink): (Rgba, Rgba)) -> Div {
   div()
     .border_1()
     .border_color(edge)
@@ -34,7 +34,7 @@ pub fn badge(text: impl Into<SharedString>, (edge, ink): (Rgba, Rgba)) -> Div {
     .px(px(8.0))
     .py(px(2.0))
     .text_color(ink)
-    .text_size(scaled(17.0))
+    .text_size(palette.text_size(17.0))
     .whitespace_nowrap()
     .child(text.into())
 }
@@ -72,7 +72,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, palette:
     .role(Role::Button)
     .tab_index(0)
     .text_color(palette.text)
-    .text_size(scaled(19.0))
+    .text_size(palette.text_size(19.0))
     .whitespace_nowrap()
 }
 
@@ -82,7 +82,7 @@ pub fn count(text: impl Into<SharedString>, palette: &Palette) -> Div {
     .px(px(8.0))
     .py(px(2.0))
     .text_color(palette.strong)
-    .text_size(scaled(17.0))
+    .text_size(palette.text_size(17.0))
     .child(text.into())
 }
 
@@ -105,10 +105,15 @@ pub fn gem_button(
 
 pub fn heading(text: impl Into<SharedString>, size: f32, palette: &Palette) -> Div {
   div()
-    .font_family(PIXEL_FONT)
+    .when(!palette.face.plain_titles, |title| title.font_family(PIXEL_FONT))
+    .when(palette.face.plain_titles, strong)
     .line_height(relative(1.5))
     .text_color(palette.strong)
-    .text_size(scaled(size))
+    .text_size(if palette.face.plain_titles {
+      palette.text_size(size * 1.5)
+    } else {
+      scaled(size)
+    })
     .child(text.into())
 }
 
@@ -120,7 +125,7 @@ pub fn link(id: String, label: impl Into<SharedString>, palette: &Palette) -> St
     .border_color(palette.panel)
     .px(px(0.0))
     .text_color(palette.accent_ink)
-    .text_size(scaled(18.0))
+    .text_size(palette.text_size(18.0))
     .underline()
     .child(label)
 }
@@ -228,7 +233,7 @@ pub fn segment(
     .role(Role::Button)
     .tab_index(0)
     .text_color(if chosen { palette.on_accent } else { palette.muted })
-    .text_size(scaled(19.0))
+    .text_size(palette.text_size(19.0))
     .when(chosen, |segment| segment.bg(palette.accent))
     .when(!is_last, |segment| segment.border_color(palette.line).border_r_2())
     .child(label)

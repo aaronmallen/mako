@@ -7,6 +7,7 @@
 mod app;
 mod chart;
 mod chrome;
+mod fonts;
 mod format;
 mod icon;
 mod leave;

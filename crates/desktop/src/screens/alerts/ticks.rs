@@ -109,7 +109,7 @@ impl Ticks {
             .appearance(false)
             .aria_label(format!("Narrow the {what}s by name"))
             .h(px(40.0))
-            .text_size(px(19.0)),
+            .text_size(palette.text_size(19.0)),
         )
         .test_support()
     });

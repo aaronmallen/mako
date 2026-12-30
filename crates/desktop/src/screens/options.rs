@@ -251,7 +251,7 @@ impl Mako {
             .appearance(false)
             .aria_label("Fixed network maximum")
             .h(px(40.0))
-            .text_size(px(19.0)),
+            .text_size(palette.text_size(19.0)),
         ),
     )
   }
@@ -307,7 +307,12 @@ impl Mako {
           .gap(px(2.0))
           .min_w(px(280.0))
           .child(div().text_color(palette.strong).child(label.into()))
-          .child(div().text_color(color).text_size(px(18.0)).child(hint.into())),
+          .child(
+            div()
+              .text_color(color)
+              .text_size(palette.text_size(18.0))
+              .child(hint.into()),
+          ),
       )
   }
 }

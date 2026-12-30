@@ -440,7 +440,7 @@ fn full_name(name: String, left: f32, window: &Window, palette: &Palette) -> Div
     .role(Role::Tooltip)
     .shadow(shadow(palette))
     .text_color(palette.strong)
-    .text_size(px(18.0))
+    .text_size(palette.text_size(18.0))
     .whitespace_normal()
     .w(px(wide.min(480.0).min(f32::from(size.width) - 2.0 * EDGE)))
     .child(name)
@@ -478,7 +478,7 @@ fn legend_button(
     .focus_visible(|style| style)
     .hover(move |style| style.bg(wash))
     .relative()
-    .text_size(px(18.0))
+    .text_size(palette.text_size(18.0))
     .when(has_ring, |button| {
       let ring = div().absolute().border_2().border_color(palette.strong);
       button.child(ring.bottom(px(-6.0)).left(px(-6.0)).right(px(-6.0)).top(px(-6.0)))

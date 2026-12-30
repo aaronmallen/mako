@@ -533,7 +533,7 @@ impl Mako {
           .line_height(relative(1.4))
           .px(px(14.0))
           .py(px(10.0))
-          .text_size(px(20.0)),
+          .text_size(palette.text_size(20.0)),
       );
     scroll::upright("update-notes-bar", area, &self.updates.notes_scroll)
       .bg(palette.panel)

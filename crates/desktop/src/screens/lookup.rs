@@ -290,7 +290,7 @@ impl Mako {
                   .appearance(false)
                   .aria_label("Search containers, images, programs, ports and hosts")
                   .h(px(40.0))
-                  .text_size(px(20.0)),
+                  .text_size(palette.text_size(20.0)),
               ),
           )
           .when(has_words, |row| {
@@ -524,7 +524,7 @@ impl Mako {
         .px(px(20.0))
         .py(px(14.0))
         .text_color(palette.muted)
-        .text_size(px(18.0))
+        .text_size(palette.text_size(18.0))
         .child("A row opens the docs of its host. Mako draws no link to a port: it cannot know which ports serve a web page.")
         .into_any_element(),
       Row::Host {
@@ -551,7 +551,7 @@ impl Mako {
             .pb(px(4.0))
             .role(Role::Heading)
             .text_color(palette.muted)
-            .text_size(px(18.0))
+            .text_size(palette.text_size(18.0))
             .child(
               div()
                 .flex()
@@ -559,7 +559,7 @@ impl Mako {
                 .items_center()
                 .max_w_full()
                 .text_color(palette.strong)
-                .text_size(px(22.0))
+                .text_size(palette.text_size(22.0))
                 .child(gem(18.0, *color))
                 .child(div().min_w(px(0.0)).child(name.clone())),
             )
@@ -741,7 +741,7 @@ impl Mako {
       div()
         .px(px(6.0))
         .text_color(palette.muted)
-        .text_size(px(17.0))
+        .text_size(palette.text_size(17.0))
         .child(text.to_owned())
     };
     let kind = small(thing.kind_name())
@@ -768,7 +768,7 @@ impl Mako {
           div()
             .min_w(px(0.0))
             .text_color(palette.muted)
-            .text_size(px(17.0))
+            .text_size(palette.text_size(17.0))
             .when(*is_local, |reach| {
               reach.border_b_1().border_color(palette.muted).border_dashed()
             })
@@ -1125,7 +1125,7 @@ fn less(host: &HostState, clock: &Clock) -> Option<Less> {
 fn pill(label: &'static str, is_on: bool, palette: &Palette) -> Stateful<Div> {
   button(SharedString::from(format!("lookup {label}")), label, palette)
     .aria_toggled(if is_on { Toggled::True } else { Toggled::False })
-    .text_size(px(18.0))
+    .text_size(palette.text_size(18.0))
     .when(is_on, |button| {
       button
         .bg(palette.wash)

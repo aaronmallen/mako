@@ -129,7 +129,7 @@ impl Mako {
         .flex_wrap()
         .gap(px(16.0))
         .items_start()
-        .child(badge(source.to_string(), palette.source(source)))
+        .child(badge(palette, source.to_string(), palette.source(source)))
         .child(div().flex_1().min_w(px(320.0)).child(text))
     });
     let line = |key: Div, action: &'static str, place: Div| {
@@ -160,7 +160,7 @@ impl Mako {
       .child(
         section("Keys").child(
           div()
-            .text_size(px(19.0))
+            .text_size(palette.text_size(19.0))
             .child(
               line(div().child("Key"), "Action", div().child("Where"))
                 .border_t_0()
@@ -257,7 +257,7 @@ impl Mako {
             view
               .render(document, document.len())
               .line_height(relative(1.4))
-              .text_size(px(20.0)),
+              .text_size(palette.text_size(20.0)),
           )
           .child(
             div()

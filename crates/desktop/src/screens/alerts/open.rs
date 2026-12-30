@@ -148,7 +148,7 @@ impl Mako {
             Input::new(&open.filter)
               .appearance(false)
               .h(px(40.0))
-              .text_size(px(20.0)),
+              .text_size(palette.text_size(20.0)),
           )
           .test_support(),
       )
@@ -331,7 +331,7 @@ impl Mako {
           .mt(px(2.0))
           .size(px(22.0))
           .text_color(color)
-          .text_size(px(18.0))
+          .text_size(palette.text_size(18.0))
           .child(if is_down { "×" } else { "!" }),
       )
       .child(
@@ -349,7 +349,7 @@ impl Mako {
               .gap_x(px(14.0))
               .gap_y(px(2.0))
               .text_color(palette.muted)
-              .text_size(px(18.0))
+              .text_size(palette.text_size(18.0))
               .child(since)
               .child(host)
               .child(rule)

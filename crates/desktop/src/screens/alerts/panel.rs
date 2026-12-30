@@ -37,7 +37,7 @@ impl Mako {
         .py(px(2.0))
         .role(Role::Status)
         .text_color(color)
-        .text_size(px(18.0))
+        .text_size(palette.text_size(18.0))
         .whitespace_nowrap()
         .child(text)
     };
@@ -104,7 +104,12 @@ impl Mako {
           .line_height(relative(1.4))
           .px(px(20.0))
           .py(px(16.0))
-          .child(div().text_color(palette.strong).text_size(px(22.0)).child(words.title))
+          .child(
+            div()
+              .text_color(palette.strong)
+              .text_size(palette.text_size(22.0))
+              .child(words.title),
+          )
           .children(words.body.into_iter().enumerate().map(|(at, line)| {
             div()
               .id(SharedString::from(format!("watcher-line-{at}")))

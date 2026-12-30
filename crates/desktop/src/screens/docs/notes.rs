@@ -389,7 +389,12 @@ impl Mako {
               .px(px(10.0))
               .py(px(8.0))
               .child(div().text_color(palette.strong).child(title))
-              .child(div().text_color(palette.muted).text_size(px(18.0)).child(text))
+              .child(
+                div()
+                  .text_color(palette.muted)
+                  .text_size(palette.text_size(18.0))
+                  .child(text),
+              )
           }))
       }))
       .child(div().flex().flex_wrap().gap(px(8.0)).children(buttons))
@@ -529,6 +534,9 @@ impl Mako {
               .bg(palette.ground)
               .border_2()
               .border_color(palette.line)
+              .when(palette.face.proportional, |field| {
+                field.font_family(crate::widget::TEXT_FONT)
+              })
               // Tab goes to the next button and types nothing.
               .capture_action(cx.listener(|_, _: &IndentInline, window, cx| {
                 window.focus_next(cx);
@@ -544,7 +552,7 @@ impl Mako {
                   .aria_label(format!("Notes of {name}, as Markdown"))
                   .h(px(420.0))
                   .line_height(relative(1.4))
-                  .text_size(px(20.0)),
+                  .text_size(palette.text_size(20.0)),
               ),
           )
           .into_any_element(),
@@ -555,7 +563,7 @@ impl Mako {
           .pt(px(10.0))
           .px(px(20.0))
           .text_color(palette.muted)
-          .text_size(px(18.0))
+          .text_size(palette.text_size(18.0))
           .child(
             "Markdown: # heading, **bold**, - list, - [ ] task, `code`. A blank line starts a new paragraph. Tab moves \
              on, and Esc goes to the buttons.",

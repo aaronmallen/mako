@@ -204,7 +204,7 @@ impl Mako {
               .line_height(relative(1.4))
               .max_w_full()
               .text_color(palette.muted)
-              .text_size(px(18.0))
+              .text_size(palette.text_size(18.0))
               .child(hint),
           )
           .children(folder.as_ref().map(|folder| self.docs_path(folder)))
@@ -228,7 +228,7 @@ impl Mako {
                 .px(px(10.0))
                 .py(px(2.0))
                 .text_color(palette.strong)
-                .text_size(px(18.0))
+                .text_size(palette.text_size(18.0))
                 .child("Set outside Mako, by MAKO_DOCS"),
             )
           }),
@@ -267,7 +267,7 @@ impl Mako {
         part()
           .line_height(relative(1.4))
           .text_color(palette.muted)
-          .text_size(px(18.0))
+          .text_size(palette.text_size(18.0))
           .child(WARNING),
       )
   }
@@ -593,7 +593,7 @@ impl Mako {
                   .appearance(false)
                   .aria_label(label)
                   .h(px(40.0))
-                  .text_size(px(19.0)),
+                  .text_size(palette.text_size(19.0)),
               ),
           )
           .child(

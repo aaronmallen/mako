@@ -147,7 +147,7 @@ impl Mako {
         .aria_label(label)
         .disabled(form.is_busy() && *input != form.key.code)
         .h(px(40.0))
-        .text_size(px(19.0)),
+        .text_size(palette.text_size(19.0)),
     );
     labelled(label, hint, input, palette)
   }
@@ -752,7 +752,7 @@ impl Mako {
           cx.listener(move |this, _, window, cx| this.show_form(Some(&host), window, cx))
         })
         .px(px(12.0))
-        .text_size(px(18.0))
+        .text_size(palette.text_size(18.0))
         .child("Edit")
         .test_support()
         .when_some(buttons, |button, (edit, _)| button.track_focus(edit)),
@@ -768,7 +768,7 @@ impl Mako {
           cx.listener(move |this, _, window, cx| this.remove_host(&name, true, window, cx))
         })
         .px(px(12.0))
-        .text_size(px(18.0))
+        .text_size(palette.text_size(18.0))
         .when(is_asking, |button| {
           button
             .bg(palette.warn)
@@ -815,7 +815,7 @@ impl Mako {
               div()
                 .mt(px(2.0))
                 .text_color(palette.muted)
-                .text_size(px(18.0))
+                .text_size(palette.text_size(18.0))
                 .child(host.host().description().clone()),
             )
           })
@@ -833,7 +833,7 @@ impl Mako {
       .child(
         cell(WIDTHS[4], 12.0, 12.0)
           .flex()
-          .child(badge(source.to_string(), palette.source(source))),
+          .child(badge(palette, source.to_string(), palette.source(source))),
       )
       .child(
         cell(WIDTHS[5], 12.0, 12.0)
@@ -855,7 +855,7 @@ impl Mako {
                 .id(SharedString::from(format!("servers: note {name}")))
                 .text_color(palette.muted)
                 .text_right()
-                .text_size(px(18.0))
+                .text_size(palette.text_size(18.0))
                 .aria_label(note.clone())
                 .child(note)
                 .test_support(),
@@ -883,7 +883,7 @@ impl Mako {
       .child(
         div()
           .min_w(px(TABLE_WIDTH))
-          .text_size(px(19.0))
+          .text_size(palette.text_size(19.0))
           .w_full()
           .child(
             row(palette)
@@ -968,7 +968,7 @@ impl Mako {
       cx.listener(move |this, _, window, cx| this.show_form(Some(&host), window, cx))
     })
     .px(px(12.0))
-    .text_size(px(18.0))
+    .text_size(palette.text_size(18.0))
     .child("Fix it")
     .test_support();
     Some(
@@ -978,7 +978,7 @@ impl Mako {
         .gap(px(6.0))
         .items_start()
         .mt(px(6.0))
-        .text_size(px(18.0))
+        .text_size(palette.text_size(18.0))
         .child(
           div()
             .line_height(relative(1.35))
@@ -1023,7 +1023,7 @@ impl Mako {
         .h(px(44.0))
         .items_center()
         .px(px(10.0))
-        .text_size(px(18.0))
+        .text_size(palette.text_size(18.0))
         .child("Custom")
         .child(ColorPicker::new(custom).accessibility_label("Custom gem color")),
     )
@@ -1159,7 +1159,12 @@ fn labelled(label: &'static str, hint: Option<SharedString>, input: impl IntoEle
     .min_w(px(300.0))
     .child(div().text_color(palette.muted).child(label))
     .child(input)
-    .children(hint.map(|hint| div().text_color(palette.muted).text_size(px(18.0)).child(hint)))
+    .children(hint.map(|hint| {
+      div()
+        .text_color(palette.muted)
+        .text_size(palette.text_size(18.0))
+        .child(hint)
+    }))
 }
 
 fn panel_color(name: &str, color: Gem, window: &mut Window, cx: &mut Context<Mako>) -> Entity<ColorPickerState> {
