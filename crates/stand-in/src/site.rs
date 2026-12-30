@@ -11,7 +11,7 @@ use rustls::{
   pki_types::{CertificateDer, PrivatePkcs8KeyDer},
 };
 
-use crate::{Received, wait};
+use crate::{Received, acceptor::Acceptor, wait};
 
 /// How long `wait_for` waits before it fails the test.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -144,6 +144,7 @@ impl Reply {
 
 /// A server that answers as a test tells it. At first it answers 200 to all.
 pub struct Site {
+  _acceptor: Acceptor,
   address: SocketAddr,
   certificate: Option<CertificateDer<'static>>,
   state: Arc<(Mutex<State>, Condvar)>,
@@ -167,17 +168,15 @@ impl Site {
     let config = config.map(Arc::new);
     let state = Arc::new((Mutex::new(State::default()), Condvar::new()));
     let shared = state.clone();
-    std::thread::spawn(move || {
-      for stream in listener.incoming().flatten() {
-        let (config, state) = (config.clone(), shared.clone());
-        // A client that leaves early is part of some tests.
-        std::thread::spawn(move || match config {
-          Some(config) => serve_securely(stream, config, &state).ok(),
-          None => serve(stream, &state).ok(),
-        });
-      }
+    let acceptor = Acceptor::start(listener, move |stream| {
+      // A client that leaves early is part of some tests.
+      match &config {
+        Some(config) => serve_securely(stream, config.clone(), &shared).ok(),
+        None => serve(stream, &shared).ok(),
+      };
     });
     Self {
+      _acceptor: acceptor,
       address,
       certificate,
       state,

@@ -9,7 +9,7 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use flate2::{Compression, write::GzEncoder};
 use minisign::{KeyAlgorithm, KeyPair};
 
-use crate::{Received, wait};
+use crate::{Received, acceptor::Acceptor, wait};
 
 /// What goes wrong with a release.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -32,6 +32,7 @@ pub enum Fault {
 
 /// Offers one release at a time, signed with a key of its own.
 pub struct Releases {
+  _acceptor: Acceptor,
   address: String,
   key: KeyPair,
   state: Arc<(Mutex<State>, Condvar)>,
@@ -44,14 +45,12 @@ impl Releases {
     let address = format!("http://{}", listener.local_addr().unwrap());
     let state = Arc::<(Mutex<State>, Condvar)>::default();
     let shared = state.clone();
-    std::thread::spawn(move || {
-      for stream in listener.incoming().flatten() {
-        let state = shared.clone();
-        // A client that leaves early is part of some tests.
-        std::thread::spawn(move || answer(stream, &state).ok());
-      }
+    let acceptor = Acceptor::start(listener, move |stream| {
+      // A client that leaves early is part of some tests.
+      answer(stream, &shared).ok();
     });
     Self {
+      _acceptor: acceptor,
       address,
       key: KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).unwrap(),
       state,
@@ -140,6 +139,13 @@ impl Releases {
   }
 }
 
+impl Drop for Releases {
+  /// Lets the downloads that wait go on, or their threads would never end.
+  fn drop(&mut self) {
+    self.let_go();
+  }
+}
+
 #[derive(Default)]
 struct State {
   archive: Vec<u8>,
@@ -196,4 +202,37 @@ fn pack(program: &[u8]) -> Vec<u8> {
     .append_data(&mut header, format!("mako-agent/mako-agent{EXE_SUFFIX}"), program)
     .unwrap();
   archive.into_inner().unwrap().finish().unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod releases {
+    use super::*;
+
+    mod drop {
+      use std::io::Read;
+
+      use super::*;
+
+      #[test]
+      fn it_frees_the_port_and_lets_a_held_download_go() {
+        let releases = Releases::start();
+        releases.offer_app("99.9.9", "", b"the whole file", Fault::None);
+        releases.hold();
+        let address = releases.address.trim_start_matches("http://").to_owned();
+        let mut stream = TcpStream::connect(&address).unwrap();
+        stream.write_all(b"GET /file HTTP/1.1\r\n\r\n").unwrap();
+        while releases.downloads() == 0 {
+          std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::mem::drop(releases);
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        assert!(answer.ends_with("the whole file"), "{answer}");
+        assert!(TcpStream::connect(&address).is_err());
+      }
+    }
+  }
 }
