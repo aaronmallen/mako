@@ -1900,6 +1900,8 @@ pub mod tests {
           .unwrap();
         lab.look(&ssh("pi", 2), "6.2");
         lab.wait_for_log("pi", "Kernel: 6.1 → 6.2");
+        // The write after the edit can find the change for the log before it knows the look for the facts.
+        lab.wait_for("pi", "Kernel: 6.2");
         assert_eq!(lab.log("pi").matches("Kernel: 6.1 → 6.2").count(), 1);
         lab.monitor.edit_host_as("pi", ssh("pi", 3), "", Computer::New).unwrap();
         lab.look(&ssh("pi", 3), "7.0");
