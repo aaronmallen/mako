@@ -403,11 +403,15 @@ mod tests {
       assert_eq!(key(&keyring), None);
       assert_eq!(key(&keyring), None);
       assert_eq!(counting.reads.load(Ordering::SeqCst), 2);
+      keyring.save_key("zq-old").unwrap();
+      assert_eq!(key(&keyring).as_deref(), Some("zq-old"));
+      assert_eq!(counting.reads.load(Ordering::SeqCst), 3);
+      // The old one is still in memory here.
       keyring.save_key("zq-new").unwrap();
       assert_eq!(key(&keyring).as_deref(), Some("zq-new"));
       *counting.key.lock().unwrap() = Some("zq-other".into());
       assert_eq!(key(&keyring).as_deref(), Some("zq-new"));
-      assert_eq!(counting.reads.load(Ordering::SeqCst), 3);
+      assert_eq!(counting.reads.load(Ordering::SeqCst), 4);
       std::thread::sleep(Duration::from_millis(400));
       assert_eq!(key(&keyring).as_deref(), Some("zq-other"));
     }

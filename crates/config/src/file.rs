@@ -333,6 +333,26 @@ mod tests {
       }
 
       #[test]
+      fn it_adds_a_host_only_when_the_file_has_none_of_its_name() {
+        let (_directory, file) = file(HOSTS);
+        let before = file.load().unwrap();
+        // Somebody adds one by hand meanwhile.
+        let edited = format!("{HOSTS}\n[[hosts]]\nname = 'attic'\naddress = 'attic.lan'\nsource = 'ssh'\n");
+        std::fs::write(file.path(), &edited).unwrap();
+        let with = |name| {
+          let host = Host::new(name, "10.0.0.7", SourceType::Ssh).unwrap();
+          before.clone().with_host(host).unwrap()
+        };
+        let error = file.save(&before, &with("attic")).unwrap_err();
+        assert!(matches!(error, Error::Invalid(_)), "{error}");
+        assert_eq!(std::fs::read_to_string(file.path()).unwrap(), edited);
+        file.save(&before, &with("shed")).unwrap();
+        let settings = file.load().unwrap();
+        let names: Vec<_> = settings.hosts().iter().map(Host::name).collect();
+        assert_eq!(names, ["pi", "box", "nas", "shed", "attic"]);
+      }
+
+      #[test]
       fn it_adds_and_removes_hosts_without_touching_the_others() {
         let (_directory, file) =
           file("# mine\n[[hosts]]\nname = 'pi' # shelf\naddress = 'pi.lan'\nsource = 'ssh'\nextra = 1\n");

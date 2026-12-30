@@ -573,7 +573,9 @@ mod tests {
       #[test]
       fn it_gives_a_new_host_the_first_free_color() {
         let settings = settings(&["a", "b", "c"]).without_host("b");
-        assert_eq!(settings.free_color(), Gem::Gold);
+        let new = Host::new("d", "d.lan", SourceType::Ssh).unwrap();
+        let settings = settings.with_host(new).unwrap();
+        assert_eq!(settings.hosts()[2].color, Some(Gem::Gold));
       }
     }
 

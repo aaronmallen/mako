@@ -146,7 +146,13 @@ fn write(entries: &impl Entries, keys: &Keys) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-  use std::{sync::Arc, time::Duration};
+  use std::{
+    sync::{
+      Arc,
+      atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+  };
 
   use super::*;
 
@@ -154,6 +160,8 @@ mod tests {
   #[derive(Default)]
   struct Memory {
     entries: Mutex<BTreeMap<String, String>>,
+    /// Whether the shared entry takes no write.
+    is_full: AtomicBool,
     /// How long it takes to give or remove the old entry of a host, so that two threads meet there.
     pause: Duration,
     reads: Mutex<BTreeMap<String, usize>>,
@@ -204,6 +212,9 @@ mod tests {
     }
 
     fn set(&self, name: &str, text: &str) -> ::keyring::Result<()> {
+      if name == NAME && self.is_full.load(Ordering::SeqCst) {
+        return Err(::keyring::Error::NoStorageAccess("full".into()));
+      }
       self.entries.lock().unwrap().insert(name.to_owned(), text.to_owned());
       Ok(())
     }
@@ -303,6 +314,18 @@ mod tests {
     }
 
     #[test]
+    fn it_moves_a_key_at_the_next_read_when_the_shared_entry_did_not_take_it() {
+      let entries = Memory::holding(&[("nas nas.lan", "1-key")]);
+      entries.is_full.store(true, Ordering::SeqCst);
+      assert_eq!(load_text(&entries, "nas nas.lan").as_deref(), Some("1-key"));
+      assert_eq!(entries.entry("nas nas.lan").as_deref(), Some("1-key"));
+      assert_eq!(entries.entry(NAME), None);
+      entries.is_full.store(false, Ordering::SeqCst);
+      assert_eq!(load_text(&entries, "nas nas.lan").as_deref(), Some("1-key"));
+      assert_eq!(entries.shared(), keys(&[("nas nas.lan", "1-key")]));
+    }
+
+    #[test]
     fn it_reads_the_old_entries_while_the_shared_one_is_damaged() {
       let entries = Memory::holding(&[(NAME, "zq-damaged"), ("nas nas.lan", "1-key")]);
       assert_eq!(load_text(&entries, "nas nas.lan").as_deref(), Some("1-key"));
@@ -354,6 +377,16 @@ mod tests {
         .collect();
       threads.into_iter().for_each(|thread| thread.join().unwrap());
       assert_eq!(entries.shared().len(), 8);
+    }
+
+    #[test]
+    fn it_keeps_every_old_key_when_the_shared_entry_does_not_take_the_new_one() {
+      let shared = r#"{"pi pi.lan":"2-key"}"#;
+      let entries = Memory::holding(&[(NAME, shared), ("nas nas.lan", "1-old")]);
+      entries.is_full.store(true, Ordering::SeqCst);
+      assert!(save(&entries, None, "nas nas.lan", "1-new").is_err());
+      assert_eq!(entries.entry("nas nas.lan").as_deref(), Some("1-old"));
+      assert_eq!(entries.entry(NAME).as_deref(), Some(shared));
     }
 
     #[test]
