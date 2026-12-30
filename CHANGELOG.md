@@ -69,6 +69,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   full flush. Each of these failed there.
 - When the system cannot confirm that an approval you took back is off the disk, the agent says so and tries again with
   the next change. A power cut could bring that approval back with no warning.
+- At its start the watcher deletes only the temporary files that it left behind itself. It also deleted your own files
+  beside its state when their names started the same, such as `.watcher.json.bak`.
 - Docs lists no containers of a Docker or Podman that runs on another computer. It showed them as those of the host
   when Podman, or Docker on Windows, was set to use another computer.
 - When you pick another docs folder, Mako asks before it uses a folder there with the name of a host and no ID of its

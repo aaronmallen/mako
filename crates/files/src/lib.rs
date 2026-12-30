@@ -6,6 +6,9 @@ use std::{
   path::Path,
 };
 
+/// How many random letters and digits end the name of a new file. `sweep` finds the files of older versions by it too.
+const RANDOM_LENGTH: usize = 6;
+
 /// How sure it is that a file which `save` wrote stays.
 #[derive(Debug)]
 pub enum Saved {
@@ -22,16 +25,22 @@ pub fn save(path: &Path, contents: &[u8]) -> Result<Saved> {
 }
 
 /// Deletes what a stop in the middle of `save` left behind, since it can hold a secret that is gone from the file.
-/// Nobody may save this file meanwhile.
+/// Nobody may save this file meanwhile. It goes through the whole folder, and then gives the first error.
 pub fn sweep(path: &Path) -> Result<()> {
   let prefix = prefix(path);
+  let mut result = Ok(());
   for entry in folder(path).read_dir()? {
-    let entry = entry?;
-    if entry.file_name().to_string_lossy().starts_with(&prefix) {
-      std::fs::remove_file(entry.path())?;
-    }
+    let removed = entry.and_then(|entry| {
+      let name = entry.file_name();
+      let is_left = name.to_string_lossy().strip_prefix(&prefix).is_some_and(is_random);
+      if is_left && entry.file_type()?.is_file() {
+        std::fs::remove_file(entry.path())?;
+      }
+      Ok(())
+    });
+    result = result.and(removed);
   }
-  Ok(())
+  result
 }
 
 /// Writes what the file holds to the disk. On macOS `sync_all` asks for a full flush, which a share over SMB refuses, so
@@ -61,6 +70,11 @@ fn has_no_flush(error: &Error) -> bool {
     .any(|errno| error.raw_os_error() == Some(errno.raw_os_error()))
 }
 
+/// Whether this can be what the library puts after the prefix of a new file.
+fn is_random(end: &str) -> bool {
+  end.len() == RANDOM_LENGTH && end.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
 /// How the name of each new file starts that is on its way to this place.
 fn prefix(path: &Path) -> String {
   format!(".{}.", path.file_name().unwrap_or_default().to_string_lossy())
@@ -71,6 +85,7 @@ fn save_in_steps(path: &Path, contents: &[u8], mut after_step: impl FnMut()) -> 
   let folder = folder(path);
   let mut file = tempfile::Builder::new()
     .prefix(&prefix(path))
+    .rand_bytes(RANDOM_LENGTH)
     .make_in(folder, rights::create_file)?;
   after_step();
   file.write_all(contents)?;
@@ -203,11 +218,23 @@ mod tests {
     fn it_deletes_only_what_a_stop_left_of_this_file() {
       let folder = tempfile::tempdir().unwrap();
       let path = folder.path().join("file");
-      for name in ["file", ".file.Ab3dEf", ".file", ".other.Ab3dEf"] {
+      let kept = [
+        ".file",
+        ".file.Ab-dEf",
+        ".file.backup.old",
+        ".file.bak",
+        ".other.Ab3dEf",
+        "file",
+      ];
+      for name in kept.into_iter().chain([".file.Ab3dEf", ".file.Zz9zZz"]) {
         std::fs::write(folder.path().join(name), "text").unwrap();
       }
+      std::fs::create_dir(folder.path().join(".file.Folder")).unwrap();
       sweep(&path).unwrap();
-      assert_eq!(names(folder.path()), [".file", ".other.Ab3dEf", "file"]);
+      let mut expected = kept.to_vec();
+      expected.push(".file.Folder");
+      expected.sort_unstable();
+      assert_eq!(names(folder.path()), expected);
     }
   }
 
