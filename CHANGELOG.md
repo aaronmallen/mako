@@ -38,6 +38,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   asks nothing.
 - On Windows, an agent removes only the old versions of itself that an update moved aside. It also removed files with a
   name that looks like one, such as `mako-agent2.old`.
+- When an agent cannot write what changed on its host, it tries again after ten minutes. It could wait an hour, and Mako
+  showed the old look and the error until then.
 - Mako shows a disk that is mounted at a place such as `/development` or `/runtime`. It hid each one whose name starts
   like a folder of the system, such as `/dev` or `/run`.
 - When a disk of an SSH host goes away, its page still shows what the other disks read and write. One reading showed

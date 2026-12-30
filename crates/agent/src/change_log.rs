@@ -89,8 +89,9 @@ impl ChangeLog {
     (self.state.number > 0).then(|| self.state.name(self.state.number))
   }
 
-  /// Compares a new look with those before it, and keeps what changed. When that fails, the log is as if this look never
-  /// was, and the next one finds the same changes.
+  /// Compares a new look with those before it, and keeps what changed. When the save fails, the log is as if this look
+  /// never was, and the next one finds the same changes. When a write after it fails, the look stays, and the next call
+  /// adds the entries that the log lacks.
   pub fn push(&mut self, at: i64, inventory: Inventory) -> Result<(), Error> {
     self.write_entries()?;
     let look = Look::new(at, inventory);

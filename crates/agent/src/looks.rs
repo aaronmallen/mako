@@ -151,7 +151,8 @@ impl Watcher {
         }
       },
     };
-    if !log.is_due(now) {
+    // A failed write can leave a new look in the log, so a retry does not ask how old that one is.
+    if self.not_before.is_none() && !log.is_due(now) {
       return;
     }
     let result = read().and_then(|inventory| {
@@ -160,6 +161,7 @@ impl Watcher {
     });
     match result {
       Ok(()) => {
+        self.not_before = None;
         self.latest.send_replace(Latest::of(log));
       }
       Err(reason) => {
@@ -233,6 +235,53 @@ mod tests {
 
     const HOUR: i64 = 3_600_000;
 
+    fn watcher(folder: &Path) -> (Watcher, watch::Receiver<Latest>) {
+      let (latest, receiver) = watch::channel(Latest::default());
+      let watcher = Watcher {
+        folder: folder.into(),
+        latest,
+        log: None,
+        not_before: None,
+      };
+      (watcher, receiver)
+    }
+
+    #[test]
+    fn it_looks_again_ten_minutes_after_a_write_that_failed() {
+      let start = mako_model::now();
+      for (name, has_looked) in [("changes.jsonl", false), ("inventory.json", true)] {
+        let folder = tempfile::tempdir().unwrap();
+        let (path, aside) = (folder.path().join(name), folder.path().join("aside"));
+        let mut looks = 0;
+        let mut read = || {
+          looks += 1;
+          Ok(Inventory::default())
+        };
+        let (mut watcher, receiver) = watcher(folder.path());
+        let mut log = ChangeLog::open(folder.path()).unwrap();
+        if has_looked {
+          log.push(start, Inventory::default()).unwrap();
+          std::fs::rename(&path, &aside).unwrap();
+        }
+        watcher.log = Some(log);
+        // Nobody can write to a folder as to a file.
+        std::fs::create_dir(&path).unwrap();
+        watcher.step(start + 2 * HOUR, &mut read);
+        assert!(receiver.borrow().failure.is_some(), "{name}");
+        assert!(watcher.not_before.unwrap() <= Instant::now() + RETRY);
+        std::fs::remove_dir(&path).unwrap();
+        if has_looked {
+          std::fs::rename(&aside, &path).unwrap();
+        }
+        watcher.not_before = Some(Instant::now());
+        for minutes in [10, 11] {
+          watcher.step(start + 2 * HOUR + minutes * 60_000, &mut read);
+        }
+        assert_eq!(receiver.borrow().failure, None);
+        assert_eq!(looks, 2, "{name}");
+      }
+    }
+
     #[test]
     fn it_looks_when_due_and_not_after_a_restart() {
       let folder = tempfile::tempdir().unwrap();
@@ -242,21 +291,11 @@ mod tests {
         Ok(Inventory::default())
       };
       let start = mako_model::now();
-      let watcher = || {
-        let (latest, receiver) = watch::channel(Latest::default());
-        let watcher = Watcher {
-          folder: folder.path().into(),
-          latest,
-          log: None,
-          not_before: None,
-        };
-        (watcher, receiver)
-      };
-      let (mut first, _receiver) = watcher();
+      let (mut first, _receiver) = watcher(folder.path());
       first.step(start, &mut read);
       first.step(start + HOUR / 2, &mut read);
       drop(first);
-      let (mut second, receiver) = watcher();
+      let (mut second, receiver) = watcher(folder.path());
       second.step(start + HOUR / 2, &mut read);
       assert!(receiver.borrow().look.is_some());
       // The computer slept, and wakes hours later.
@@ -268,13 +307,7 @@ mod tests {
     #[test]
     fn it_waits_after_a_failure_and_keeps_the_last_look() {
       let folder = tempfile::tempdir().unwrap();
-      let (latest, receiver) = watch::channel(Latest::default());
-      let mut watcher = Watcher {
-        folder: folder.path().into(),
-        latest,
-        log: None,
-        not_before: None,
-      };
+      let (mut watcher, receiver) = watcher(folder.path());
       let start = mako_model::now();
       watcher.step(start, &mut || Ok(Inventory::default()));
       watcher.step(start + 2 * HOUR, &mut || Err("no".into()));
