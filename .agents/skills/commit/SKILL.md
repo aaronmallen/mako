@@ -19,6 +19,9 @@ other people edit the working copy too. A commit that only adds files says "add"
 Run every check in the Checks section of `.agents/context/project.md` and read how each one ended. Do not commit
 while one fails.
 
+Decide with the `changelog` skill whether the change needs an entry in `CHANGELOG.md`. An entry goes in the same commit
+as its change.
+
 If the working copy holds unrelated work, split it off as the VCS file says. Never throw work away. If a change
 does not explain itself, ask before you write.
 

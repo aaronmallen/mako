@@ -29,4 +29,4 @@ mails the owner when it fails. Run it yourself when you change that file.
 
 No check covers the order of declarations. Read `.agents/context/code-style.md` and check that yourself.
 
-A change that a user can see also needs a line under Unreleased in `CHANGELOG.md`.
+Before each commit, decide with the `changelog` skill whether the change needs an entry in `CHANGELOG.md`.
