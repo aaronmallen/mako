@@ -133,14 +133,10 @@ impl<'a> Log<'a> {
         out.day(date.0, entries);
       }
       out.keep(day.text);
-      let is_here = self.days[..at].iter().all(|before| before.date != day.date);
-      let mut entries = if is_here {
-        days
-          .next_if(|(date, _)| date.0 == day.date)
-          .map(|(_, entries)| sorted(entries))
-      } else {
-        None
-      };
+      let is_first = || self.days[..at].iter().all(|before| before.date != day.date);
+      let mut entries = days
+        .next_if(|(date, _)| date.0 == day.date && is_first())
+        .map(|(_, entries)| sorted(entries));
       for entry in &day.entries {
         if let Some(entries) = &mut entries {
           while entries

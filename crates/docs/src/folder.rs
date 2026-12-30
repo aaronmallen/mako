@@ -300,8 +300,12 @@ impl Folder {
     }
   }
 
-  /// Adds entries to the log of a host. It passes over those that the log has had.
+  /// Adds entries to the log of a host. It passes over those that the log has had. Without an entry or a new name for the
+  /// log, it does not read the file.
   pub fn write_log(&self, record: &mut Record, entries: &[Entry]) -> Result<(), Problem> {
+    if entries.is_empty() && !record.renamed.contains(log::NAME) {
+      return Ok(());
+    }
     let folder = self.path(record);
     let mut lock = None;
     loop {
@@ -982,6 +986,18 @@ mod tests {
         let (_, page) = folder.log(&record, Some(stamp)).unwrap().unwrap();
         let is_theirs = |item: &Item| matches!(&item.kind, ItemKind::Yours { text, .. } if text == "Theirs");
         assert!(page.items.iter().any(is_theirs));
+      }
+
+      #[test]
+      fn it_reads_no_log_when_it_has_nothing_to_write() {
+        let shared = tempfile::tempdir().unwrap();
+        let mut mako = Mako::new(shared.path());
+        mako.sync("pi", "6.1", 1, true).unwrap();
+        let folder = Folder::open(shared.path()).unwrap();
+        fs::write(shared.path().join("pi/log.md"), "No log").unwrap();
+        assert_eq!(folder.write_log(mako.record("pi"), &[]), Ok(()));
+        let broken = Err(Problem::Broken("log.md".into()));
+        assert_eq!(folder.write_log(mako.record("pi"), &[change("a1-1".into(), 5)]), broken);
       }
 
       #[test]
