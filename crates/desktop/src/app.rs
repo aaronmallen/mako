@@ -788,6 +788,8 @@ impl Mako {
           this.follow_log(cx);
           if this.screen == Screen::Options {
             this.list_themes(cx);
+          } else if this.screen == Screen::Theme {
+            this.follow_editor(window, cx);
           }
           if this.themes.follow() {
             this.repaint(window, cx);

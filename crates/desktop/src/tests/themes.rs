@@ -53,6 +53,28 @@ fn write(stage: &Stage, name: &str, source: &str) {
 }
 
 #[test]
+fn it_asks_before_replacing_a_broken_file() {
+  let mut stage = edit();
+  write(&stage, "nord.theme", "broken");
+  stage.wait("no warning", |stage| {
+    stage
+      .label("theme-status")
+      .is_some_and(|text| text.contains("cannot read it"))
+  });
+  stage.click("theme-save");
+  assert!(!stage.shows("theme-theirs"));
+  assert_eq!(stage.monitor.themes().source("nord").unwrap(), b"broken");
+  stage.click("theme-mine");
+  stage.wait("not saved", |stage| {
+    stage.label("theme-status").as_deref() == Some("Saved.")
+  });
+  assert_eq!(
+    stage.monitor.themes().read("nord").unwrap().color("main_bg"),
+    Some(0x12_34_56)
+  );
+}
+
+#[test]
 fn it_asks_each_way_out_of_the_editor() {
   let mut stage = edit();
   stage.press(&["escape"]);
@@ -326,6 +348,30 @@ fn it_falls_back_while_a_theme_is_broken_or_gone() {
 }
 
 #[test]
+fn it_follows_an_unedited_file_and_restores_it_when_gone() {
+  let mut stage = edit();
+  stage.click("theme-discard");
+  write(&stage, "nord.theme", &NORD.replace("#2e3440", "#123456"));
+  stage.wait("no update", |stage| {
+    stage
+      .label("theme-status")
+      .is_some_and(|text| text.contains("new colors"))
+  });
+  std::fs::remove_file(stage.folder.path().join("themes/nord.theme")).unwrap();
+  stage.wait("not gone", |stage| {
+    stage.label("theme-status").is_some_and(|text| text.contains("gone"))
+  });
+  stage.click("theme-save");
+  stage.wait("not saved", |stage| {
+    stage.label("theme-status").as_deref() == Some("Saved.")
+  });
+  assert_eq!(
+    stage.monitor.themes().read("nord").unwrap().color("main_bg"),
+    Some(0x12_34_56)
+  );
+}
+
+#[test]
 fn it_follows_the_file_on_every_page_also_while_paused() {
   let mut stage = stage(SETTINGS, &[("nord.theme", NORD)]);
   let screens = [
@@ -440,6 +486,24 @@ fn it_keeps_a_theme_set_outside_mako() {
         .contains(&key.to_uppercase())
     );
   }
+}
+
+#[test]
+fn it_keeps_new_comments_and_unknown_names_on_save() {
+  let mut stage = edit();
+  let extra = "# a comment\ntheme[my_own]=\"#ffeecc\"\n";
+  write(&stage, "nord.theme", &format!("{NORD}{extra}"));
+  stage.click("theme-save");
+  stage.wait("not saved", |stage| {
+    stage.label("theme-status").as_deref() == Some("Saved.")
+  });
+  assert!(
+    String::from_utf8(stage.monitor.themes().source("nord").unwrap())
+      .unwrap()
+      .contains(extra)
+  );
+  stage.wait("no new colors", |stage| panel(stage) == 0x12_34_56);
+  assert!(!stage.shows("theme-mine"));
 }
 
 #[test]
@@ -601,6 +665,29 @@ fn it_reads_no_theme_when_the_settings_name_none() {
   assert_eq!(panel(&mut stage), 0x16_26_28);
   stage.turn_theme(Mode::Light);
   assert_eq!(panel(&mut stage), 0xff_fa_f0);
+}
+
+#[test]
+fn it_rechecks_the_file_before_keeping_mine() {
+  let mut stage = edit();
+  write(&stage, "nord.theme", &NORD.replace("#2e3440", "#543210"));
+  stage.wait("no choice", |stage| stage.shows("theme-mine"));
+  stage.capture("theme-conflict");
+  assert!(stage.label("diff-main_bg").unwrap().contains("#543210"));
+  stage.click("theme-continue");
+  assert!(!stage.shows("theme-mine"));
+  stage.click("theme-save");
+  write(&stage, "nord.theme", &NORD.replace("#2e3440", "#132435"));
+  stage.click("theme-mine");
+  stage.wait("no second choice", |stage| {
+    stage.label("diff-main_bg").is_some_and(|text| text.contains("#132435"))
+  });
+  stage.click("theme-theirs");
+  assert!(!stage.shows("back-main_bg"));
+  assert_eq!(
+    stage.monitor.themes().read("nord").unwrap().color("main_bg"),
+    Some(0x13_24_35)
+  );
 }
 
 #[test]

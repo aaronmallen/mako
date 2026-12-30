@@ -1,3 +1,4 @@
+mod outside;
 mod sample;
 
 use gpui_kit::{
@@ -51,11 +52,13 @@ const LABELS: [(&str, &str); 23] = [
 
 pub(crate) struct Editor {
   announce: Option<Task<()>>,
+  dark: bool,
   error: Option<String>,
   fields: Vec<Field>,
   label: String,
   leave: Option<Way>,
   name: String,
+  outside: outside::Outside,
   pub(crate) sample_scroll: gpui_kit::ScrollHandle,
   saved: bool,
   saving: bool,
@@ -141,6 +144,9 @@ impl Mako {
           }
           editor.error = None;
           editor.saved = false;
+          if editor.dirty() && editor.outside.changed.is_none() && !editor.outside.gone {
+            editor.outside.note = None;
+          }
           editor.announce = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
               .timer(std::time::Duration::from_millis(350))
@@ -177,11 +183,13 @@ impl Mako {
       .collect();
     self.theme_editor = Some(Editor {
       announce: None,
+      dark,
       error: None,
       fields,
       label,
       leave: None,
       name,
+      outside: outside::Outside::default(),
       sample_scroll: gpui_kit::ScrollHandle::new(),
       saved: false,
       saving: false,
@@ -209,6 +217,9 @@ impl Mako {
     let editor = self.theme_editor.as_ref().unwrap();
     let p = &self.palette;
     let mut page = div().flex().flex_col().gap(px(16.0));
+    if let Some(question) = self.theme_question(cx) {
+      page = page.child(question);
+    }
     for (title, start, end) in [
       ("Surfaces", 0, 6),
       ("Text", 6, 11),
@@ -288,13 +299,15 @@ impl Mako {
     let p = &self.palette;
     let invalid = editor.fields.iter().filter(|field| field.invalid).count();
     let dirty = editor.dirty();
-    let blocked = !dirty || invalid > 0 || editor.saving;
+    let blocked = (!dirty && !editor.outside.gone && editor.outside.changed.is_none()) || invalid > 0 || editor.saving;
     let (ink, status) = if editor.saving {
       (p.muted, "Saving…".into())
     } else if editor.leave.is_some() {
       (p.warn, "This theme is not saved".into())
     } else if let Some(error) = &editor.error {
       (p.bad, error.clone())
+    } else if let Some(note) = editor.outside.note {
+      (p.warn, note.into())
     } else if invalid == 1 {
       (p.warn, "One color cannot be read yet.".into())
     } else if invalid > 1 {
@@ -353,7 +366,7 @@ impl Mako {
           button("theme-save", save, p)
             .when(!blocked, |b| {
               b.border_color(p.accent)
-                .on_click(cx.listener(|this, _, window, cx| this.save_theme(window, cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.save_theme(false, window, cx)))
             })
             .child(save)
             .test_support()
@@ -370,6 +383,7 @@ impl Mako {
                   }
                 }
                 editor.error = None;
+                editor.outside = outside::Outside::default();
                 if let Some(way) = editor.leave.take() {
                   this.go_on(way, window, cx);
                 }
@@ -394,21 +408,38 @@ impl Mako {
     )
   }
 
-  fn save_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+  fn save_theme(&mut self, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
     let editor = self.theme_editor.as_mut().unwrap();
+    if editor.saving || editor.fields.iter().any(|field| field.invalid) {
+      return;
+    }
+    if !confirmed && editor.outside.changed.is_some() {
+      editor.outside.ask = true;
+      self.scroll.set_offset(Default::default());
+      cx.notify();
+      return;
+    }
     let colors = editor.fields.iter().map(|field| (field.key, field.color)).collect();
     let name = editor.name.clone();
-    let source = editor.source.clone();
+    let mut source = editor.outside.changed.clone().unwrap_or_else(|| editor.source.clone());
+    let dark = editor.dark;
     let files = self.monitor.themes();
+    editor.outside.reading = None;
     editor.saving = true;
     cx.notify();
     let job = cx.background_executor().spawn(async move {
-      let text = recolor(&source, &colors).map_err(|error| format!("Not saved: the file {error}."))?;
-      match files.save(&name, &source, &text) {
-        Ok(None) => Ok(text),
-        Ok(Some(_)) => Err("The file changed while you edited. Mako saved nothing".to_string()),
-        Err(error) => Err(format!("Not saved: {error}. Your colors are still here.")),
+      for _ in 0..2 {
+        let text = recolor(&source, &colors).map_err(|error| format!("Not saved: the file {error}."))?;
+        match files.save(&name, &source, &text) {
+          Ok(None) => return Ok(Ok(text)),
+          Ok(Some(now)) if !confirmed && outside::same_colors(&source, &now, dark) => {
+            source = now;
+          }
+          Ok(Some(now)) => return Ok(Err(now)),
+          Err(error) => return Err(format!("Not saved: {error}. Your colors are still here.")),
+        }
       }
+      Err("The file keeps changing. Try again.".into())
     });
     cx.spawn_in(window, async move |this, cx| {
       let result = job.await;
@@ -418,7 +449,13 @@ impl Mako {
         let leave = editor.leave.take();
         match result {
           Err(error) => editor.error = Some(error),
-          Ok(text) => {
+          Ok(Err(now)) => {
+            editor.outside.conflict(now);
+            editor.error = None;
+            this.scroll.set_offset(Default::default());
+          }
+          Ok(Ok(text)) => {
+            editor.outside = outside::Outside::default();
             editor.error = None;
             editor.saved = true;
             editor.source = text;

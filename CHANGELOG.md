@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Copy a theme in Options, including Mako's own two. Remove deletes a theme file after you confirm.
 - Edit a theme in Options. Pick each color or type its hex value. A sample shows your changes as you make them.
   Mako warns when colors are hard to tell apart and asks before you leave with unsaved changes.
+  If another program changes the colors too, Mako shows what differs and asks which to keep.
 - Set the redraw interval in Options or `redraw` in the settings file from `100ms` to `10s` in steps of `100ms`.
   Press `+` or `-` to change it by `100ms`. Hold the key to go faster.
   An older Mako can only open the file with `1s`, `2s`, `5s` or `10s`.
