@@ -3,7 +3,7 @@
 
 use std::{
   io::ErrorKind,
-  path::PathBuf,
+  path::{Path, PathBuf},
   sync::{Arc, Mutex},
   time::Duration,
 };
@@ -116,7 +116,7 @@ pub(crate) async fn follow(folder: PathBuf, start: Start, watcher: Arc<Mutex<Wat
       Ok(talk) => {
         let is_newer = is_older(Updater::VERSION, &talk.version);
         let before = since;
-        let heard = hear(talk, &watcher, &mut since, &mut may_restart, is_newer).await;
+        let heard = hear(talk, &folder, &watcher, &mut since, &mut may_restart, is_newer).await;
         if since != before {
           // It came, so the next one may start at once.
           started = None;
@@ -147,6 +147,7 @@ pub(crate) async fn follow(folder: PathBuf, start: Start, watcher: Arc<Mutex<Wat
 /// Follows a watcher that runs until the connection ends. It gives what to show then, and whether the watcher stops.
 async fn hear(
   talk: way::Talk,
+  folder: &Path,
   watcher: &Mutex<Watcher>,
   since: &mut Option<i64>,
   may_restart: &mut bool,
@@ -166,7 +167,12 @@ async fn hear(
     *since = Some(mako_model::now());
     if report == WatcherReport::Stopped && std::mem::take(may_restart) {
       log::warn!("the watcher had stopped, and Mako starts it again");
-      return (None, stop(talk).await);
+      // The watcher only talks on the connection that follows it, and takes no other question there.
+      let did_stop = match way::meet(folder).await {
+        Ok(talk) => stop(talk).await,
+        Err(_) => false,
+      };
+      return (None, did_stop);
     }
     lock(watcher).hear(report);
     answer = match talk.next().await {
@@ -271,6 +277,24 @@ mod tests {
       lab.until(&WatcherState::Watching).await;
       assert_eq!(way::meet(&lab.folder).await.unwrap().version, Updater::VERSION);
       assert_eq!(lab.starts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn it_starts_a_watcher_that_failed_only_once_more() {
+      let lab = Lab::new();
+      // It stays there when somebody asks it to stop, and says each time that it failed.
+      let failed = way::stand_in::StandIn::start(&lab.folder).await;
+      failed.show(WatcherReport::Stopped);
+      let starts = lab.starts.clone();
+      let start: Start = Box::new(move || {
+        starts.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+      });
+      tokio::spawn(follow(lab.folder.clone(), start, lab.watcher.clone()));
+      lab.until(&WatcherState::Stopped).await;
+      let stop = serde_json::to_string(&Question::Stop).unwrap();
+      let stops = failed.script().heard.iter().filter(|heard| **heard == stop).count();
+      assert_eq!((stops, lab.starts.load(Ordering::SeqCst)), (1, 1));
     }
 
     #[tokio::test]
