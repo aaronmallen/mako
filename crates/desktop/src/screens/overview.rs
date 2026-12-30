@@ -851,7 +851,7 @@ impl Mako {
                 let is_here = self.legend_metric() == metric;
                 let time = is_here.then(|| format::ago(self.captured_at - self.time_at(pointer)));
                 let marks = self.marks(pointer, metric, top);
-                tip(pointer, time, marks, fitted, drawn, self.scroll.bounds(), palette)
+                tip(pointer, time, marks, fitted, drawn, self)
               }))
               .test_support(),
           ),

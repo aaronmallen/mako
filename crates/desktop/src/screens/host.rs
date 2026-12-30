@@ -721,8 +721,7 @@ impl Mako {
         marks.collect(),
         frame.fitted(drawn.size.height),
         drawn,
-        self.scroll.bounds(),
-        palette,
+        self,
       )
     });
     let lines = lines.into_iter().map(|series| {

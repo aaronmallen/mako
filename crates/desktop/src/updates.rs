@@ -239,12 +239,13 @@ impl Mako {
           div()
             .id("update-title")
             .aria_label(title.clone())
+            .max_w_full()
             .role(Role::Status)
             .text_color(palette.strong)
             .child(title)
             .test_support(),
         )
-        .child(detail)
+        .child(div().max_w_full().child(detail))
         .children(progress.map(|percent| {
           div()
             .bg(palette.ground)
@@ -259,6 +260,7 @@ impl Mako {
             .flex()
             .flex_wrap()
             .gap(px(8.0))
+            .max_w_full()
             .ml_auto()
             .children(self.update_buttons("banner", actions, cx)),
         )
@@ -288,6 +290,10 @@ impl Mako {
       };
       let hint = SharedString::from(format!("Mako {version} is {state}"));
       button("update-chip", spoken, palette)
+        .max_w_full()
+        .whitespace_normal()
+        .h_auto()
+        .min_h(px(44.0 * self.text_scale.max(1.0)))
         .bg(palette.wash)
         .border_color(palette.accent)
         .occlude()
@@ -299,7 +305,7 @@ impl Mako {
         .text_color(palette.accent_ink)
         .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
         .child(icon(&UPDATE, palette.accent_ink))
-        .child(label)
+        .child(div().min_w(px(0.0)).child(label))
         .test_support()
         .into_any_element()
     })
@@ -489,6 +495,11 @@ impl Mako {
           Action::Install | Action::News | Action::OpenPage | Action::Restart
         );
         button(SharedString::from(format!("{place}: {label}")), label, palette)
+          .max_w_full()
+          .whitespace_normal()
+          .when(palette.face.custom, |b| {
+            b.h_auto().min_h(px(44.0 * self.text_scale.max(1.0)))
+          })
           .on_click(cx.listener(move |this, _, window, cx| this.run_update_action(action, window, cx)))
           .px(px(16.0))
           .when(is_main, |button| {

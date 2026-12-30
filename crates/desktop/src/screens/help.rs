@@ -138,11 +138,11 @@ impl Mako {
         .gap(px(16.0))
         .items_start()
         .child(badge(palette, source.to_string(), palette.source(source)))
-        .child(div().flex_1().min_w(px(320.0)).child(text))
+        .child(div().flex_1().min_w(palette.text_width(320.0)).max_w_full().child(text))
     });
     let line = |key: Div, action: &'static str, place: Div| {
       row(palette)
-        .min_h(px(42.0))
+        .min_h(crate::widget::scaled(42.0))
         .child(cell(0.26, 20.0, 12.0).child(key))
         .child(cell(0.48, 12.0, 12.0).child(action))
         .child(cell(0.26, 20.0, 20.0).child(place))
@@ -166,22 +166,26 @@ impl Mako {
         ),
       )
       .child(
-        section("Keys").child(
-          div()
-            .text_size(palette.text_size(19.0))
-            .child(
-              line(div().child("Key"), "Action", div().child("Where"))
-                .border_t_0()
-                .text_color(palette.muted),
-            )
-            .children(KEYS.map(|(key, action, place)| {
-              line(
-                div().text_color(palette.accent_ink).child(key),
-                action,
-                div().text_color(palette.muted).child(place),
+        section("Keys").child(crate::scroll::Across::new(
+          "keys-bar",
+          div().id("keys").child(
+            div()
+              .min_w(palette.text_width(492.0))
+              .text_size(palette.text_size(19.0))
+              .child(
+                line(div().child("Key"), "Action", div().child("Where"))
+                  .border_t_0()
+                  .text_color(palette.muted),
               )
-            })),
-        ),
+              .children(KEYS.map(|(key, action, place)| {
+                line(
+                  div().text_color(palette.accent_ink).child(key),
+                  action,
+                  div().text_color(palette.muted).child(place),
+                )
+              })),
+          ),
+        )),
       )
   }
 
@@ -211,9 +215,11 @@ impl Mako {
       .aria_label(format!("{version}, {}", news.date))
       .flex()
       .flex_wrap()
+      .min_w(px(0.0))
+      .max_w_full()
       .gap_x(px(16.0))
       .role(Role::Paragraph)
-      .child(version)
+      .child(div().max_w_full().child(version))
       .child(div().text_color(palette.muted).child(news.date.clone()))
       .test_support();
     let more = news.start.is_some().then(|| {
@@ -224,6 +230,10 @@ impl Mako {
       };
       let (ink, wash) = (palette.strong, palette.wash);
       button("news-more", label.clone(), palette)
+        .max_w_full()
+        .whitespace_normal()
+        .h_auto()
+        .min_h(px(44.0 * self.text_scale.max(1.0)))
         .aria_expanded(is_open)
         .hover(move |style| style.bg(wash).text_color(ink))
         .on_click(cx.listener(|this, _, _, cx| {

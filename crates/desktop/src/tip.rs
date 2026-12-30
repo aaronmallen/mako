@@ -5,8 +5,8 @@ use gpui_kit::{
 };
 
 use crate::{
+  app::Mako,
   chart::{Frame, Spot},
-  palette::Palette,
   widget::{heading, panel, strong},
 };
 
@@ -53,9 +53,9 @@ pub fn tip(
   marks: Vec<Mark>,
   frame: Frame,
   area: Bounds<Pixels>,
-  view: Bounds<Pixels>,
-  palette: &Palette,
+  mako: &Mako,
 ) -> Div {
+  let palette = &mako.palette;
   let near = time.as_ref().and_then(|_| nearest(&marks, frame, pointer));
   let squares = marks.iter().enumerate().map(|(index, mark)| {
     let is_near = near == Some(index);
@@ -111,7 +111,7 @@ pub fn tip(
     .children(
       time
         .filter(|_| !marks.is_empty())
-        .map(|time| values(pointer, time, marks, near, area, view, palette)),
+        .map(|time| values(pointer, time, marks, near, area, mako)),
     )
 }
 
@@ -139,16 +139,22 @@ fn values(
   marks: Vec<Mark>,
   near: Option<usize>,
   area: Bounds<Pixels>,
-  view: Bounds<Pixels>,
-  palette: &Palette,
+  mako: &Mako,
 ) -> AnyElement {
+  let view = mako.scroll.bounds();
+  let palette = &mako.palette;
+  let scale = mako.text_scale * if palette.face.custom { 1.2 } else { 1.0 };
   let at = f32::from(area.left()) + f32::from(area.size.width) * pointer.x;
   let edge = AWAY + 8.0;
   let (left, right) = (at - edge, f32::from(view.right()) - at - edge);
   // Below the top of the graph, or of the part of it in view.
   let top = (view.top() - area.top()).max(px(0.0)) + px(8.0);
-  let is_left = pointer.x > 0.5 || (right < ROOM && left > right);
-  let widest = if is_left { left } else { right }.clamp(0.0, WIDEST);
+  let is_left = if left.min(right) < ROOM * scale {
+    left > right
+  } else {
+    pointer.x > 0.5
+  };
+  let widest = if is_left { left } else { right }.clamp(0.0, WIDEST * scale);
   let order = order(&marks);
   let words = order.iter().map(|index| {
     let mark = &marks[*index];
@@ -177,7 +183,7 @@ fn values(
     .aria_label(label)
     .line_height(relative(1.25))
     .max_w(px(widest))
-    .min_w(px(widest.min(150.0)))
+    .min_w(px(widest.min(150.0 * scale)))
     .px(px(10.0))
     .py(px(8.0))
     .text_color(palette.text)

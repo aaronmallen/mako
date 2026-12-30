@@ -3,7 +3,7 @@ use pretty_assertions::assert_eq;
 use super::*;
 
 impl Stage {
-  fn scale_text(&mut self, scale: f32) {
+  pub(super) fn scale_text(&mut self, scale: f32) {
     let mako = self.mako.clone();
     self
       .cx
@@ -12,6 +12,113 @@ impl Stage {
       })
       .unwrap();
     self.draw();
+  }
+}
+
+#[test]
+fn it_fits_the_start_error_in_a_small_window() {
+  let mut stage = Stage::new(Vec::new());
+  let options = WindowOptions {
+    focus: false,
+    show: false,
+    window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds {
+      origin: Default::default(),
+      size: size(px(560.0), px(400.0)),
+    })),
+    ..Default::default()
+  };
+  let opening = stage.cx.update(|cx| {
+    gpui_kit::open_window(options, cx, |_, cx| {
+      cx.new(|_| crate::app::Broken::new("A long message. ".repeat(200)))
+    })
+  });
+  stage.cx.run_until_parked();
+  let (window, _) = stage.cx.foreground_executor().block_on(opening).unwrap();
+  for scale in [0.85, 1.5] {
+    stage.scale_text(scale);
+    stage
+      .cx
+      .update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let bounds = window.find("start-title").bounds();
+        assert!(bounds.right() <= px(560.0));
+        assert!(
+          (f32::from(bounds.size.height) - 27.0 * scale).abs() <= 1.0,
+          "{bounds:?}"
+        );
+      })
+      .unwrap();
+  }
+}
+
+#[test]
+fn it_fits_the_tabs_and_choices_with_both_faces() {
+  use crate::{
+    chrome::Layout,
+    widget::{PIXEL_FONT, TEXT_FONT},
+  };
+  let mut stage = Stage::with_size(560.0, 1200.0, Vec::new());
+  stage.wait("no fonts", |stage| stage.read(|mako| !mako.fonts.families.is_empty()));
+  for width in [560.0, 1360.0] {
+    stage.resize(width, 1200.0);
+    for (font, plain) in [(PIXEL_FONT, false), (TEXT_FONT, true)] {
+      for scale in [0.85, 1.0, 1.15, 1.3, 1.5] {
+        stage.open(Screen::Options);
+        stage.fit_text(font, plain, scale);
+        for layout in [
+          Layout::Mac,
+          Layout::Windows,
+          Layout::Linux {
+            left: [None; 3],
+            right: [
+              Some(gpui_kit::WindowButton::Close),
+              Some(gpui_kit::WindowButton::Minimize),
+              Some(gpui_kit::WindowButton::Maximize),
+            ],
+          },
+        ] {
+          stage.cx.update(|cx| {
+            stage.mako.update(cx, |mako, cx| {
+              mako.header_layout = Some(layout);
+              cx.notify();
+            })
+          });
+          stage.draw();
+          for id in [
+            "Overview",
+            "Lookup",
+            "Changes",
+            "Alerts",
+            "Servers",
+            "Options",
+            "Help",
+            "pause",
+            "update-chip",
+            "redraw",
+            "Mode: Light",
+            "theme_dark",
+          ] {
+            let bounds = stage.area(id);
+            assert!(
+              bounds.left() >= px(0.0) && bounds.right() <= px(width),
+              "{font} {scale} {layout:?} {id} {bounds:?}"
+            );
+          }
+          let height = f32::from(stage.area("Overview").size.height);
+          assert!((height - 44.0 * scale.max(1.0)).abs() <= 1.0, "{height}");
+        }
+        if scale == 1.5 {
+          stage.capture(&format!("options-{width}-{plain}"));
+        }
+        stage.open(Screen::Help);
+        if scale == 1.5 {
+          stage.capture(&format!("help-{width}-{plain}"));
+        }
+        let height = f32::from(stage.area("whats-new").size.height);
+        let expected = 19.5 * scale * if plain { 1.2 } else { 1.0 };
+        assert!((height - expected).abs() <= 1.0, "{height} wanted {expected}");
+      }
+    }
   }
 }
 

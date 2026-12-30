@@ -171,10 +171,18 @@ impl Mako {
       format!("The theme “{shown}” {reason}. Mako shows {own} until {until}.")
     });
     let select = button(SharedString::from(key), format!("{label}: {shown}"), palette)
+      .focus_visible(|style| style.h_auto().whitespace_normal())
       .track_focus(&choices.select[usize::from(dark)])
       .aria_expanded(open)
       .max_w_full()
-      .child(div().min_w(px(0.0)).truncate().child(shown))
+      .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(shown.clone()).build(window, cx))
+      .child(
+        div()
+          .min_w(px(0.0))
+          .overflow_hidden()
+          .text_ellipsis()
+          .child(display(name)),
+      )
       .child(swatches(&preview, palette))
       .child("▾")
       .when(!outside, |button| {

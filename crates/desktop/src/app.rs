@@ -38,23 +38,29 @@ const END: Pixels = px(1e9);
 const FOLLOW_INTERVAL: Duration = Duration::from_millis(500);
 
 /// The window shown when the settings or the history cannot be opened.
-pub struct Broken(SharedString);
+pub struct Broken(SharedString, ScrollHandle);
 
 impl Broken {
   pub fn new(message: String) -> Self {
-    Self(message.into())
+    Self(message.into(), ScrollHandle::new())
   }
 }
 
 impl Render for Broken {
   fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
     let palette = Palette::own(is_dark(Mode::System, window.appearance()));
-    base(&palette, &Fonts::default())
+    let message = base(&palette, &Fonts::default())
+      .id("start-error")
       .gap(px(16.0))
       .p(px(24.0))
-      .child(heading("Mako cannot start", 18.0, &palette))
+      .child(
+        heading("Mako cannot start", 18.0, &palette)
+          .id("start-title")
+          .test_support(),
+      )
       .child(self.0.clone())
-      .child("Fix this, then start Mako again.")
+      .child("Fix this, then start Mako again.");
+    scroll::upright("start-bar", message, &self.1)
   }
 }
 
@@ -75,6 +81,7 @@ pub struct Mako {
   pub(crate) gone: Vec<&'static str>,
   #[cfg(test)]
   pub(crate) header_layout: Option<Layout>,
+  header_scroll: ScrollHandle,
   pub(crate) help: HelpScreen,
   pub(crate) host_screen: HostScreen,
   pub(crate) hosts: Vec<HostState>,
@@ -97,7 +104,7 @@ pub struct Mako {
   pub(crate) scroll: ScrollHandle,
   pub(crate) servers: ServersScreen,
   pub(crate) settings: Settings,
-  text_scale: f32,
+  pub(crate) text_scale: f32,
   pub(crate) theme_editor: Option<crate::screens::theme::Editor>,
   pub(crate) themes: FollowedThemes,
   ticker: Task<()>,
@@ -145,6 +152,7 @@ impl Mako {
       gone: Vec::new(),
       #[cfg(test)]
       header_layout: None,
+      header_scroll: ScrollHandle::new(),
       help: HelpScreen::new(cx),
       host_screen: HostScreen::new(window, cx),
       last_tick: None,
@@ -469,7 +477,8 @@ impl Mako {
             .cursor_pointer()
             .flex()
             .focus_visible(move |style| style.border_color(strong))
-            .h(px(44.0))
+            .h(widget::scaled(44.0))
+            .min_h(px(44.0))
             .hover(move |style| style.text_color(strong))
             .items_center()
             .occlude()
@@ -496,6 +505,7 @@ impl Mako {
         .flex()
         .flex_wrap()
         .min_w(px(0.0))
+        .max_w_full()
         .gap(px(16.0))
         .items_center()
         .text_color(palette.muted)
@@ -901,12 +911,28 @@ impl Render for Mako {
         .when(!side, |page| page.child(self.theme_sample()))
         .into_any_element(),
     };
+    let top = div()
+      .id("window-top")
+      .flex()
+      .flex_col()
+      .flex_none()
+      .max_h((window.viewport_size().height - px(92.0)).max(px(100.0)))
+      .overflow_y_scroll()
+      .track_scroll(&self.header_scroll)
+      .child(self.header(window, cx))
+      .children(self.update_banner(window, cx));
     base(&palette, &self.fonts)
       .id("mako")
       .on_key_down(cx.listener(Self::press))
       .track_focus(&self.focus)
-      .child(self.header(window, cx))
-      .children(self.update_banner(window, cx))
+      .child(
+        div()
+          .id("top-area")
+          .relative()
+          .flex_none()
+          .child(top)
+          .child(scroll::page(&self.header_scroll)),
+      )
       .children(self.error.clone().map(|error| {
         div()
           .border_b_2()

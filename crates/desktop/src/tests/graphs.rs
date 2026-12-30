@@ -104,6 +104,25 @@ fn it_draws_every_graph_in_the_style_from_options() {
 }
 
 #[test]
+fn it_keeps_the_box_in_view_at_each_text_size() {
+  let mut stage = Stage::with_size(560.0, 1100.0, hosts());
+  stage.wait("no fonts", |stage| stage.read(|mako| !mako.fonts.families.is_empty()));
+  for name in [crate::widget::PIXEL_FONT, crate::widget::TEXT_FONT] {
+    for scale in [0.85, 1.5] {
+      stage.fit_text(name, false, scale);
+      for x in [0.02, 0.49, 0.98] {
+        stage.point_at("chart-CPU", x, 0.5);
+        let bounds = stage.area("graph-tip");
+        assert!(
+          bounds.left() >= px(0.0) && bounds.right() <= px(560.0) && bounds.bottom() <= px(1100.0),
+          "{bounds:?}"
+        );
+      }
+    }
+  }
+}
+
+#[test]
 fn it_keeps_the_box_inside_a_narrow_window_with_many_hosts() {
   let snapshot = Snapshot::default().with_core_count(4);
   let hosts = || {

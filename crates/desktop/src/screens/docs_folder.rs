@@ -205,7 +205,8 @@ impl Mako {
           .flex_col()
           .gap(px(4.0))
           .items_start()
-          .min_w(px(280.0))
+          .min_w(palette.text_width(280.0))
+          .max_w_full()
           .child(div().text_color(palette.strong).child("Docs folder"))
           .child(
             div()
@@ -595,12 +596,14 @@ impl Mako {
               .border_2()
               .border_color(palette.line)
               .flex_1()
-              .min_w(px(280.0))
+              .min_w(palette.text_width(280.0))
+              .max_w_full()
               .child(
                 Input::new(&self.docs_folder.typed)
                   .appearance(false)
                   .aria_label(label)
-                  .h(px(40.0))
+                  .h(crate::widget::scaled(40.0))
+                  .min_h(px(40.0))
                   .text_size(palette.text_size(19.0)),
               ),
           )

@@ -362,6 +362,10 @@ impl Palette {
     crate::widget::scaled(if self.face.custom { pixels * 0.8 } else { pixels })
   }
 
+  pub fn text_width(&self, pixels: f32) -> gpui_kit::Rems {
+    crate::widget::scaled(if self.face.custom { pixels * 1.2 } else { pixels })
+  }
+
   /// Moves a color toward white or black until it stands out from a panel. It keeps its hue.
   fn readable(&self, color: Rgba) -> Rgba {
     let target = if is_dark(self.panel) { WHITE } else { BLACK };

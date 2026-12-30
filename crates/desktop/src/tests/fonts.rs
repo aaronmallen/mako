@@ -3,6 +3,18 @@ use pretty_assertions::assert_eq;
 use super::*;
 
 impl Stage {
+  pub(super) fn fit_text(&mut self, name: &str, plain: bool, scale: f32) {
+    self.choose_font(name, plain);
+    self.scale_text(scale);
+    self.cx.update(|cx| {
+      self.mako.update(cx, |mako, cx| {
+        mako.palette.face.custom = true;
+        cx.notify();
+      })
+    });
+    self.draw();
+  }
+
   fn choose_font(&mut self, name: &str, plain_titles: bool) {
     let mako = self.mako.clone();
     self

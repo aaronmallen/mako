@@ -238,12 +238,13 @@ impl Mako {
         .bg(palette.ground)
         .border_2()
         .border_color(palette.line)
-        .w(px(120.0))
+        .w(palette.text_width(120.0))
         .child(
           Input::new(input)
             .appearance(false)
             .aria_label("Fixed network maximum")
-            .h(px(40.0))
+            .h(crate::widget::scaled(40.0))
+            .min_h(px(40.0))
             .text_size(palette.text_size(19.0)),
         ),
     )
@@ -298,7 +299,8 @@ impl Mako {
           .flex_1()
           .flex_col()
           .gap(px(2.0))
-          .min_w(px(280.0))
+          .min_w(palette.text_width(280.0))
+          .max_w_full()
           .child(div().text_color(palette.strong).child(label.into()))
           .child(
             div()

@@ -178,6 +178,31 @@ fn it_draws_the_notes_and_opens_only_pages() {
 }
 
 #[test]
+fn it_fits_the_banner_with_wide_and_narrow_text() {
+  let mut lab = offered("99.9.9", &long("A new thing", 50));
+  let stage = &mut lab.stage;
+  for width in [560.0, 1360.0] {
+    stage.resize(width, 1200.0);
+    for name in [crate::widget::PIXEL_FONT, crate::widget::TEXT_FONT] {
+      for scale in [0.85, 1.5] {
+        stage.fit_text(name, false, scale);
+        for id in ["update-title", "banner: What’s new", "banner: Later"] {
+          let bounds = stage.area(id);
+          assert!(
+            bounds.left() >= px(0.0) && bounds.right() <= px(width),
+            "{name} {scale} {id}: {bounds:?}"
+          );
+        }
+        stage.capture(&format!("banner-{width}-{name}-{scale}"));
+        stage.resize(width, 400.0);
+        assert!(stage.read(|mako| mako.scroll.bounds().size.height) > px(0.0));
+        stage.resize(width, 1200.0);
+      }
+    }
+  }
+}
+
+#[test]
 fn it_keeps_the_notes_as_they_are_until_somebody_checks() {
   let mut lab = offered("99.9.9", &long("A thing", 50));
   lab.stage.click("banner: What’s new");
