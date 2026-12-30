@@ -108,7 +108,7 @@ pub struct HostState {
   /// What the agent said about approval on this connection.
   link: Link,
   #[getset(get = "pub")]
-  live: VecDeque<Reading>,
+  live: Arc<VecDeque<Reading>>,
   /// What the host is and what runs on it, as the last look that worked saw it.
   #[getset(get = "pub")]
   pub(crate) look: Option<Arc<Look>>,
@@ -116,9 +116,8 @@ pub struct HostState {
   #[getset(get = "pub")]
   look_failure: Option<String>,
   #[getset(get = "pub")]
-  samples: VecDeque<Sample>,
-  #[getset(get = "pub")]
-  snapshot: Option<Snapshot>,
+  samples: Arc<VecDeque<Arc<Sample>>>,
+  snapshot: Arc<Option<Snapshot>>,
   #[getset(get = "pub")]
   status: Status,
   #[getset(get = "pub")]
@@ -139,13 +138,13 @@ impl HostState {
       is_update_awaited: false,
       last_seen,
       link: Link::default(),
-      live: recent.into(),
+      live: Arc::new(recent.into()),
       look: None,
       look_failure: None,
-      snapshot: None,
+      samples: Arc::default(),
+      snapshot: Arc::default(),
       status: Status::Pending,
       totals: BTreeMap::new(),
-      samples: VecDeque::new(),
       unsaved: None,
     }
   }
@@ -309,6 +308,10 @@ impl HostState {
     }
   }
 
+  pub fn snapshot(&self) -> &Option<Snapshot> {
+    &self.snapshot
+  }
+
   /// Why Mako does not try this host again, if it does not.
   pub fn stop(&self) -> Option<Stop> {
     match self.status {
@@ -355,7 +358,7 @@ impl HostState {
         known,
         presented,
       } => {
-        self.snapshot = None;
+        self.snapshot = Arc::default();
         self.status = Status::CertificateChanged {
           known: known.clone(),
           presented: presented.clone(),
@@ -371,7 +374,7 @@ impl HostState {
         ..
       } => {
         self.hang_up();
-        self.snapshot = None;
+        self.snapshot = Arc::default();
         let is_restarting = self.agent.as_mut().is_some_and(|agent| {
           agent.update = match std::mem::replace(&mut agent.update, AgentUpdate::None) {
             AgentUpdate::Installing => {
@@ -397,10 +400,9 @@ impl HostState {
       }
       Event::History(readings) => {
         let oldest = mako_model::now() - LIVE_WINDOW_MS;
-        self
-          .live
-          .extend(readings.iter().filter(|reading| reading.at() >= oldest));
-        self.live.make_contiguous().sort_by_key(Reading::at);
+        let live = Arc::make_mut(&mut self.live);
+        live.extend(readings.iter().filter(|reading| reading.at() >= oldest));
+        live.make_contiguous().sort_by_key(Reading::at);
       }
       Event::Look(Ok(look)) => {
         self.look = Some(Arc::new(look.as_ref().clone()));
@@ -469,23 +471,25 @@ impl HostState {
         *up += interface.upload() * seconds;
       }
     }
-    self.live.push_back(snapshot.reading());
-    self.samples.push_back(Sample {
+    let live = Arc::make_mut(&mut self.live);
+    let samples = Arc::make_mut(&mut self.samples);
+    live.push_back(snapshot.reading());
+    samples.push_back(Arc::new(Sample {
       at,
       cores: snapshot.cores().clone(),
       disk_read: snapshot.disk_read(),
       disk_write: snapshot.disk_write(),
       interfaces: snapshot.interfaces().clone(),
-    });
+    }));
     let oldest = at - LIVE_WINDOW_MS - LONGEST_STEP_MS;
-    while self.live.front().is_some_and(|reading| reading.at() < oldest) {
-      self.live.pop_front();
+    while live.front().is_some_and(|reading| reading.at() < oldest) {
+      live.pop_front();
     }
-    while self.samples.front().is_some_and(|sample| sample.at < oldest) {
-      self.samples.pop_front();
+    while samples.front().is_some_and(|sample| sample.at < oldest) {
+      samples.pop_front();
     }
     self.last_seen = Some(at);
-    self.snapshot = Some(snapshot.clone());
+    self.snapshot = Arc::new(Some(snapshot.clone()));
   }
 }
 
@@ -604,6 +608,32 @@ mod tests {
         assert_eq!(state.last_seen(), Some(1000));
         assert!(state.snapshot().is_none());
         assert_eq!(state.live().len(), 1);
+      }
+    }
+
+    mod clone {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_shares_the_readings_and_keeps_what_was_on_screen() {
+        let mut host = state();
+        host.apply(&snapshot(0, 5.0));
+        let shown = host.clone();
+        assert!(Arc::ptr_eq(&host.live, &shown.live));
+        assert!(Arc::ptr_eq(&host.samples, &shown.samples));
+        assert!(Arc::ptr_eq(&host.snapshot, &shown.snapshot));
+        host.apply(&snapshot(100, 10.0));
+        assert!(Arc::ptr_eq(&host.samples[0], &shown.samples[0]));
+        for step in 2..=2000 {
+          host.apply(&snapshot(step * 100, 10.0));
+        }
+        assert_eq!(host.samples.len(), 1351);
+        assert_eq!(host.live.len(), 1351);
+        assert_eq!(host.samples[0].at(), 65_000);
+        assert_eq!((shown.live.len(), shown.samples.len()), (1, 1));
+        assert_eq!(shown.snapshot().as_ref().unwrap().at(), 0);
       }
     }
 
