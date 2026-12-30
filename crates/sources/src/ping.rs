@@ -174,6 +174,22 @@ mod tests {
         assert_eq!(ping.latency(sent + WAKE * 2), Latency::Milliseconds(20.0));
         assert_eq!(ping.latency(sent + WAKE + LIFE), Latency::NoAnswer);
       }
+
+      #[test]
+      fn it_measures_both_ways_across_wakes_and_excludes_the_reading() {
+        let start = Instant::now();
+        let mut ping = Ping::new(start);
+        let sent = start + EVERY;
+        let number = ping.due(sent).unwrap();
+        let reply = sent + Duration::from_millis(120) * 2;
+        while ping.wake() < reply {
+          ping.check(ping.wake());
+        }
+        ping.answer(reply, number);
+        let end = reply + Duration::from_secs(2);
+        ping.reading_ended(end - sent);
+        assert_eq!(ping.latency(end), Latency::Milliseconds(240.0));
+      }
     }
 
     mod reading_ended {

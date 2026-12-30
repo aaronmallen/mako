@@ -662,7 +662,7 @@ Host key verification failed.\r
             continue
           fi
           count=$((count + 1))
-          if [ "$count" = 2 ]; then sleep 2; fi
+          if [ "$count" -ge 2 ]; then sleep 2; fi
           printf 'all %s\n' '<' '|@@ uptime' "|$count 1" '|@@ stat' '|cpu 1 1 1 1 1 1 1 1' '|@@ load' '|1 1 1' '>'
         done"#,
         starts.display()
@@ -670,15 +670,17 @@ Host key verification failed.\r
       let (sender, mut receiver) = mpsc::unbounded_channel();
       let source = crate::Source::new(Target::new("pi", address, SourceType::Ssh));
       let task = tokio::spawn(source.with_ssh(ssh.path()).run(sender));
-      let mut lowest = f64::INFINITY;
+      // The shell can take longer than both sleeps, but the reading must not count toward the ping.
+      let round_trip = (delay * 2) as f64;
+      let mut measured = false;
       for _ in 0..5 {
         loop {
           match timeout(PATIENCE, receiver.recv()).await.unwrap().unwrap() {
             Event::Connected(_) => {}
             Event::Snapshot(snapshot) => {
               if let Latency::Milliseconds(ms) = snapshot.latency() {
-                assert!(ms < 2000.0);
-                lowest = lowest.min(ms);
+                assert!((round_trip..2000.0).contains(&ms), "{ms}");
+                measured = true;
               }
               break;
             }
@@ -688,8 +690,7 @@ Host key verification failed.\r
       }
       task.abort();
       assert_eq!(std::fs::read_to_string(starts).unwrap(), "started\n");
-      let round_trip = (delay * 2) as f64;
-      assert!((round_trip..=round_trip + 50.0).contains(&lowest), "{lowest}");
+      assert!(measured);
     }
 
     #[tokio::test]
