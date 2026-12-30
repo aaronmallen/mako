@@ -201,6 +201,20 @@ fn it_goes_with_its_form() {
 }
 
 #[test]
+fn it_reserves_no_room_for_what_it_leaves_out() {
+  let mut page = Page::new(false, Palette::dark());
+  page.write(KEY);
+  page.paste(&"0".repeat(5_000_000));
+  assert_eq!(
+    page.change(|field, _| (field.length(), field.reserved())),
+    (10_000, 10_000)
+  );
+  page.press(&["ctrl-a"]);
+  page.paste("short");
+  assert_eq!(page.change(|field, _| (field.length(), field.reserved())), (5, 5));
+}
+
+#[test]
 fn it_says_that_one_is_saved_and_never_holds_it() {
   for (palette, name) in [
     (Palette::dark(), "secret-saved-dark"),

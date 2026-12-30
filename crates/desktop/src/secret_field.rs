@@ -142,7 +142,7 @@ impl SecretField {
     let room = MOST - (self.characters.len() - (end - start));
     let added = text.chars().filter(|typed| !typed.is_control()).take(room);
     // A new list with room for all, so the old one is overwritten and none has to grow.
-    let mut characters = Zeroizing::new(Vec::with_capacity(self.characters.len() + text.len()));
+    let mut characters = Zeroizing::new(Vec::with_capacity(MOST - room + text.len().min(room)));
     characters.extend(self.characters[..start].iter().copied().chain(added));
     let caret = characters.len();
     characters.extend_from_slice(&self.characters[end..]);
@@ -154,6 +154,12 @@ impl SecretField {
 
   fn selected(&self) -> Range<usize> {
     self.anchor.min(self.caret)..self.anchor.max(self.caret)
+  }
+
+  /// How many characters the field has memory for.
+  #[cfg(test)]
+  pub fn reserved(&self) -> usize {
+    self.characters.capacity()
   }
 }
 
