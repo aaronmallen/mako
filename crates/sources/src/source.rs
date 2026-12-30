@@ -190,6 +190,7 @@ impl Source {
             self.token.as_deref(),
             approval,
             self.interval,
+            &mut pace,
             &mut reporter,
           )
           .await

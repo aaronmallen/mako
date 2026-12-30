@@ -476,7 +476,8 @@ mod tests {
           std::thread::sleep(Duration::from_secs(10));
           Ok(seed.parse().unwrap())
         });
-        for _ in 0..10 {
+        // One comes each second.
+        for _ in 0..3 {
           lab.snapshot().await;
         }
         assert!(started.elapsed() < Duration::from_secs(9));

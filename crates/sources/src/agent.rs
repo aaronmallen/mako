@@ -9,13 +9,16 @@ use crate::{
   Approval, AskKey, Error, Event,
   approval::{self, Session},
   connect,
+  pace::Pace,
   source::Reporter,
   tls::{Trust, Verifier},
 };
 
 /// How long the client waits for the next message of an agent.
 const PATIENCE: Duration = Duration::from_secs(20);
-/// The same for a client that asked for fewer snapshots.
+/// The time between two snapshots of an agent that nobody asks for less.
+const SECOND: Duration = Duration::from_secs(1);
+/// The same as `PATIENCE` for a client that asked for fewer snapshots.
 const SLOW_PATIENCE: Duration = Duration::from_secs(30);
 
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -40,7 +43,7 @@ pub fn exported(socket: &Socket) -> Option<[u8; 32]> {
 }
 
 /// Reads an agent. With an interval, it asks for a snapshot that often alone, and drops what comes sooner from an agent
-/// that does not know such a wish.
+/// that does not know such a wish. Without one, it follows `pace` below a second, if the agent offers that.
 ///
 /// Mako takes any certificate, since stats are worth nothing to a thief. When an agent approved this Mako, the approval
 /// has the certificate of that one, and any other agent hears nothing that tells which Mako this is.
@@ -49,6 +52,7 @@ pub async fn run(
   token: Option<&String>,
   (known, key): (Option<&KnownAgent>, &AskKey),
   interval: Option<Duration>,
+  pace: &mut Pace,
   reporter: &mut Reporter,
 ) -> Result<(), Error> {
   let (address, port) = endpoint(host)?;
@@ -82,15 +86,14 @@ pub async fn run(
     },
   )
   .await?;
-  let (interval_ms, behind, looks, offer, orders, version) = match receive(&mut socket, PATIENCE).await? {
+  let (interval_ms, behind, looks, offer, orders, shortest, version) = match receive(&mut socket, PATIENCE).await? {
     Response::Welcome {
       approval,
       interval_ms,
       looks,
       now,
       orders,
-      // Mako asks no agent for less than a second yet.
-      shortest_ms: _,
+      shortest_ms,
       version,
     } => (
       interval_ms,
@@ -98,6 +101,7 @@ pub async fn run(
       looks,
       approval,
       orders,
+      shortest_ms.map(Duration::from_millis),
       version,
     ),
     Response::Refused => return Err(Error::OldAgent),
@@ -109,11 +113,16 @@ pub async fn run(
   } else {
     reporter.latest().map(|latest| latest - behind)
   };
+  // An older agent does not say its shortest time, and knows no `Pace`.
+  let shortest = shortest.filter(|shortest| interval.is_none() && *shortest < SECOND);
+  let fast = |pace: &Pace| Some(pace.fast()?.max(shortest?));
+  pace.catch_up();
+  let mut asked = fast(pace);
   send(
     &mut socket,
     &Request::Stream {
       docs: reporter.looks().is_on(),
-      interval_ms: interval.map(|interval| interval.as_millis() as u64),
+      interval_ms: interval.or(asked).map(|interval| interval.as_millis() as u64),
       since,
       updates: true,
     },
@@ -146,6 +155,15 @@ pub async fn run(
         match next {
           Ok(request) => send(&mut socket, &request).await?,
           Err(approval) => reporter.send(Event::Approval(approval)),
+        }
+        continue;
+      }
+      () = pace.changed(), if shortest.is_some() => {
+        let next = fast(pace);
+        if next != asked {
+          asked = next;
+          let interval_ms = next.unwrap_or(SECOND).as_millis() as u64;
+          send(&mut socket, &Request::Pace { interval_ms }).await?;
         }
         continue;
       }
@@ -336,6 +354,8 @@ pub mod stand_in {
     pub heard: Vec<String>,
     /// The start of the history that each connection asked for.
     pub histories: Vec<Option<i64>>,
+    /// The time between two snapshots that the last request asked for, if it did.
+    pub interval_ms: Option<u64>,
     /// Whether it ends each new connection at once.
     pub is_away: bool,
     /// Whether it knows no TLS newer than 1.2.
@@ -371,6 +391,13 @@ pub mod stand_in {
       let end = end.unwrap_or(self.entries.len());
       let entries = self.entries.get(known.map_or(0, |at| at + 1)..end);
       (entries.unwrap_or_default().to_vec(), failure)
+    }
+
+    /// Keeps to this time from now on, as an agent of its age does.
+    fn keep_to(&mut self, interval_ms: Option<u64>) -> tokio::time::Interval {
+      self.interval_ms = interval_ms;
+      let interval = interval_ms.unwrap_or(1000).max(self.shortest_ms.unwrap_or(1000));
+      tokio::time::interval(Duration::from_millis(interval))
     }
 
     fn news(&self) -> Option<Response> {
@@ -409,6 +436,7 @@ pub mod stand_in {
         failure: None,
         heard: Vec::new(),
         histories: Vec::new(),
+        interval_ms: None,
         is_away: false,
         is_old_tls: false,
         look: None,
@@ -673,7 +701,7 @@ pub mod stand_in {
     let mut fixed = None;
     let mut listed: Option<Listed> = None;
     let mut ping = tokio::time::interval(Duration::from_secs(8));
-    let mut timer = tokio::time::interval(Duration::from_millis(100));
+    let mut timer = tokio::time::interval(SECOND);
     loop {
       tokio::select! {
         news = told.recv() => match news.ok()? {
@@ -726,6 +754,10 @@ pub mod stand_in {
             listed = Some(Listed { id, script });
             answer(&mut socket, &Response::Asking(Asking::Waits { seconds: 600 })).await?;
           },
+          // An older agent has no such request.
+          Request::Pace { interval_ms } if is_streaming && script.lock().unwrap().shortest_ms.is_some() => {
+            timer = script.lock().unwrap().keep_to(Some(interval_ms));
+          }
           Request::Protected { request, ticket } => {
             let outcome = react(&mut script.lock().unwrap(), key.as_ref(), &request);
             if let Some(outcome) = outcome {
@@ -744,11 +776,12 @@ pub mod stand_in {
             standing = Some(new);
             answer(&mut socket, &Response::Approval(new)).await?;
           }
-          Request::Stream { docs, since, updates, .. } => {
+          Request::Stream { docs, interval_ms, since, updates } => {
             (has_docs, is_streaming) = (docs, true);
             let update = {
               let mut script = script.lock().unwrap();
               script.histories.push(since);
+              timer = script.keep_to(interval_ms);
               hears_updates = updates && script.answer.is_some();
               script.update.clone()
             };
@@ -764,8 +797,10 @@ pub mod stand_in {
           _ => return None,
         },
         _ = timer.tick(), if is_streaming => {
-          let snapshot = script.lock().unwrap().snapshot.clone().with_at(mako_model::now());
-          let snapshot = Box::new(snapshot);
+          let snapshot = {
+            let script = script.lock().unwrap();
+            Box::new(script.snapshot.clone().with_at(mako_model::now() + script.clock))
+          };
           answer(&mut socket, &Response::Snapshot { snapshot }).await?;
         }
       }
@@ -793,11 +828,66 @@ mod tests {
   }
   mod run {
     use pretty_assertions::assert_eq;
-    use tokio::sync::oneshot;
+    use tokio::sync::{oneshot, watch};
 
     use super::*;
 
+    const FAST: Duration = Duration::from_millis(100);
     const SLOW: Option<Duration> = Some(Duration::from_secs(10));
+
+    /// A source that reads a stand-in, with a pace that a test can change.
+    struct Lab {
+      agent: stand_in::StandIn,
+      events: mpsc::UnboundedReceiver<Event>,
+      /// How many messages of Mako the test has seen.
+      seen: usize,
+      task: tokio::task::JoinHandle<()>,
+      wish: watch::Sender<Option<Duration>>,
+    }
+
+    impl Lab {
+      async fn start(shortest_ms: Option<u64>, pace: Option<Duration>) -> Self {
+        Self::start_with_clock(shortest_ms, pace, 0).await
+      }
+
+      async fn start_with_clock(shortest_ms: Option<u64>, pace: Option<Duration>, clock: i64) -> Self {
+        let agent = stand_in::StandIn::start("26.12.4", None).await;
+        agent.script().clock = clock;
+        agent.script().shortest_ms = shortest_ms;
+        let host = Target::new("box", &agent.address, SourceType::Agent);
+        let (sender, events) = mpsc::unbounded_channel();
+        let (wish, pace) = watch::channel(pace);
+        Self {
+          agent,
+          events,
+          // The greeting.
+          seen: 1,
+          task: tokio::spawn(crate::Source::new(host).with_pace(pace).run(sender)),
+          wish,
+        }
+      }
+
+      async fn event(&mut self) -> Event {
+        timeout(PATIENCE, self.events.recv()).await.unwrap().unwrap()
+      }
+
+      /// Waits until Mako has said these next, and nothing else.
+      async fn hears(&mut self, next: &[&str]) {
+        let start = tokio::time::Instant::now();
+        while self.agent.script().heard.len() < self.seen + next.len() {
+          assert!(start.elapsed() < PATIENCE, "{:?}", self.agent.script().heard);
+          tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(self.agent.script().heard[self.seen..], *next);
+        self.seen += next.len();
+      }
+    }
+
+    impl Drop for Lab {
+      fn drop(&mut self) {
+        self.task.abort();
+      }
+    }
 
     /// Connects once to an agent that acts as 26.12.1 did, and says why that ended.
     async fn connect_once(
@@ -828,6 +918,7 @@ mod tests {
         token.as_ref(),
         (None, &AskKey::default()),
         interval,
+        &mut Pace::new(None),
         &mut Reporter::new(sender, None),
       )
       .await
@@ -870,14 +961,17 @@ mod tests {
         }
         // The answer comes once Mako has read all of them.
         socket.send(Message::Ping(Vec::new().into())).await.unwrap();
-        while !matches!(socket.next().await, Some(Ok(Message::Pong(_)))) {}
+        let answer = socket.next().await;
+        assert!(matches!(answer, Some(Ok(Message::Pong(_)))), "{answer:?}");
         tell.send(wish.to_text().unwrap().to_owned()).unwrap();
         socket.next().await;
       });
       let (sender, mut receiver) = mpsc::unbounded_channel();
       let mut reporter = Reporter::new(sender, None);
       let key = AskKey::default();
-      let connection = run(&host, None, (None, &key), interval, &mut reporter);
+      // It knows no wish for less than a second.
+      let mut pace = Pace::new(Some(watch::channel(Some(FAST)).1));
+      let connection = run(&host, None, (None, &key), interval, &mut pace, &mut reporter);
       let (ended, wish) = tokio::join!(
         async {
           let result = connection.await;
@@ -910,7 +1004,15 @@ mod tests {
       let start = tokio::time::Instant::now();
       let host = Target::new("box", &format!("{}:{port}", connect::DUAL_STACK), SourceType::Agent);
       let mut reporter = Reporter::new(mpsc::unbounded_channel().0, None);
-      let error = run(&host, None, (None, &AskKey::default()), None, &mut reporter).await;
+      let error = run(
+        &host,
+        None,
+        (None, &AskKey::default()),
+        None,
+        &mut Pace::new(None),
+        &mut reporter,
+      )
+      .await;
       assert!(matches!(error, Err(Error::Timeout(_))), "{error:?}");
       assert_eq!(start.elapsed().as_secs(), 15);
     }
@@ -921,6 +1023,92 @@ mod tests {
       assert_eq!(wish, r#"{"type":"stream","since":null,"updates":true}"#);
       assert_eq!(times, [0, 1000, 2000, 3000, 4000]);
       assert!((15..=20).contains(&waited.as_secs()), "{waited:?}");
+    }
+
+    #[tokio::test]
+    async fn it_asks_an_agent_for_each_new_pace_over_one_connection() {
+      let mut lab = Lab::start(Some(100), Some(FAST)).await;
+      lab
+        .hears(&[r#"{"type":"stream","interval_ms":100,"since":null,"updates":true}"#])
+        .await;
+      // The history is still on its way.
+      lab.agent.whisper(&Response::History {
+        readings: vec![Reading::default().with_at(1000)],
+      });
+      for (pace, interval) in [(5000, 1000), (300, 300), (1000, 1000), (900, 900)] {
+        lab.wish.send_replace(Some(Duration::from_millis(pace)));
+        lab
+          .hears(&[&format!(r#"{{"type":"pace","interval_ms":{interval}}}"#)])
+          .await;
+        assert_eq!(lab.agent.script().interval_ms, Some(interval));
+      }
+      for step in 1..=9 {
+        lab.wish.send_replace(Some(FAST * step));
+      }
+      lab.wish.send_replace(None);
+      lab.hears(&[r#"{"type":"pace","interval_ms":1000}"#]).await;
+      assert_eq!(lab.agent.script().histories.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn it_asks_as_before_from_a_second_up() {
+      let mut lab = Lab::start(Some(100), Some(SECOND)).await;
+      lab.hears(&[r#"{"type":"stream","since":null,"updates":true}"#]).await;
+      for pace in [Some(SECOND * 5), None, Some(SECOND * 2)] {
+        lab.wish.send_replace(pace);
+        tokio::time::sleep(FAST * 3).await;
+      }
+      lab.wish.send_replace(Some(FAST * 2));
+      lab.hears(&[r#"{"type":"pace","interval_ms":200}"#]).await;
+    }
+
+    #[tokio::test]
+    async fn it_asks_for_the_newest_pace_after_a_lost_connection() {
+      let mut lab = Lab::start(Some(100), Some(FAST)).await;
+      lab
+        .hears(&[r#"{"type":"stream","interval_ms":100,"since":null,"updates":true}"#])
+        .await;
+      lab.agent.leave();
+      while !matches!(lab.event().await, Event::Disconnected { .. }) {}
+      lab.wish.send_replace(Some(FAST * 4));
+      lab.agent.return_as("26.12.4");
+      while lab.agent.script().histories.len() < 2 {
+        lab.event().await;
+      }
+      assert_eq!(lab.agent.script().interval_ms, Some(400));
+    }
+
+    #[tokio::test]
+    async fn it_asks_no_older_agent_for_a_pace() {
+      let mut lab = Lab::start(None, Some(FAST)).await;
+      lab.hears(&[r#"{"type":"stream","since":null,"updates":true}"#]).await;
+      lab.wish.send_replace(Some(FAST * 3));
+      let mut count = 0;
+      while count < 3 {
+        match lab.event().await {
+          Event::Snapshot(_) => count += 1,
+          Event::Disconnected {
+            reason, ..
+          } => panic!("{reason}"),
+          _ => {}
+        }
+      }
+      lab.hears(&[]).await;
+    }
+
+    #[tokio::test]
+    async fn it_keeps_fast_readings_in_order_and_sets_their_time_right() {
+      let mut lab = Lab::start_with_clock(Some(100), Some(FAST), 3_600_000).await;
+      let mut last = mako_model::now() - 2000;
+      let mut count = 0;
+      while count < 10 {
+        if let Event::Snapshot(snapshot) = lab.event().await {
+          let at = snapshot.at();
+          assert!(at >= last && at <= mako_model::now() + 1000, "{last} {at}");
+          last = at;
+          count += 1;
+        }
+      }
     }
 
     #[tokio::test]

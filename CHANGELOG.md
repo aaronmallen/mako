@@ -10,8 +10,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 - Help has "What's New", with the changes of the version that you run and a link to those of all versions. After an
   update, "See what's new" takes you there.
-- An agent can send readings as often as every 100 ms to a Mako that asks for them. Update the agents on your hosts for
-  it.
+- An agent can send readings as often as every 100 ms, and Mako asks for them when it draws a host that often. Update
+  the agents on your hosts for it.
 
 ### Changed
 
