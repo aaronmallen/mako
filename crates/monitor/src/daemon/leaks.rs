@@ -920,150 +920,156 @@ fn write_setup(folder: &Path, setup: &Setup) {
   mako_files::save(&folder.join(FILE), contents.to_string().as_bytes()).unwrap();
 }
 
-/// The parts of the run: before a restart, after it, and with a damaged file.
-#[tokio::test(flavor = "multi_thread")]
-async fn it_lets_no_secret_and_no_address_out() {
-  static LOGGER: Once = Once::new();
-  LOGGER.call_once(|| {
-    log::set_logger(&Recorder).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
-  });
-  let root = tempfile::tempdir().unwrap();
-  let (folder, settings) = (root.path().join("watcher"), root.path().join("config.toml"));
-  let file = folder.join(FILE);
-  let (hosts, sites) = (Hosts::start(root.path()).await, Sites::start());
-  let keyring = Arc::new(TestKeyring::default());
-  hosts.settle(&settings, &keyring);
-  let setup = setup(&sites);
-  write_setup(&folder, &setup);
-  let stand_ins = sites.stand_ins();
-  let daemon = Daemon::start(&folder, &settings, &keyring, &stand_ins).await;
-  let mako = Mako::start(&folder, &root.path().join("between")).await;
-  mako.follow().await;
-  // The first test at each service fails or arrives, whichever message comes first there.
-  for destination in &setup.destinations {
-    mako.test(destination.id()).await;
-  }
-  mako.test(id(77)).await;
-  for edit in refused_edits(&setup) {
-    let result = mako.change(json!({ "edit": edit })).await;
-    assert!(matches!(result, Some(ChangeResult::Refused(_))), "{result:?}");
-  }
-  let fate = mako
-    .ask(&Question::Fate {
-      change: ChangeId::random().unwrap(),
+mod run_with {
+  use pretty_assertions::assert_eq;
+
+  use super::*;
+
+  /// The parts of the run: before a restart, after it, and with a damaged file.
+  #[tokio::test(flavor = "multi_thread")]
+  async fn it_lets_no_secret_and_no_address_out() {
+    static LOGGER: Once = Once::new();
+    LOGGER.call_once(|| {
+      log::set_logger(&Recorder).unwrap();
+      log::set_max_level(log::LevelFilter::Trace);
+    });
+    let root = tempfile::tempdir().unwrap();
+    let (folder, settings) = (root.path().join("watcher"), root.path().join("config.toml"));
+    let file = folder.join(FILE);
+    let (hosts, sites) = (Hosts::start(root.path()).await, Sites::start());
+    let keyring = Arc::new(TestKeyring::default());
+    hosts.settle(&settings, &keyring);
+    let setup = setup(&sites);
+    write_setup(&folder, &setup);
+    let stand_ins = sites.stand_ins();
+    let daemon = Daemon::start(&folder, &settings, &keyring, &stand_ins).await;
+    let mako = Mako::start(&folder, &root.path().join("between")).await;
+    mako.follow().await;
+    // The first test at each service fails or arrives, whichever message comes first there.
+    for destination in &setup.destinations {
+      mako.test(destination.id()).await;
+    }
+    mako.test(id(77)).await;
+    for edit in refused_edits(&setup) {
+      let result = mako.change(json!({ "edit": edit })).await;
+      assert!(matches!(result, Some(ChangeResult::Refused(_))), "{result:?}");
+    }
+    let fate = mako
+      .ask(&Question::Fate {
+        change: ChangeId::random().unwrap(),
+      })
+      .await;
+    assert!(matches!(fate, Answer::Fate { .. }), "{fate:?}");
+
+    // Nothing can take the place of a folder that holds something.
+    let kept = folder.join("kept.json");
+    std::fs::rename(&file, &kept).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    std::fs::write(file.join("something"), "").unwrap();
+    let add = |name: &str| {
+      let rule = Rule::new(name, mako_model::Condition::Update, RuleHosts::Every, Vec::new(), None);
+      json!({ "edit": { "rule": { "add": rule } } })
+    };
+    let refused = mako.change(add("Extra")).await;
+    assert_eq!(json!(refused), json!({ "refused": "cannot_write" }));
+    std::fs::remove_dir_all(&file).unwrap();
+    std::fs::rename(&kept, &file).unwrap();
+    let saved = mako.change(add("More")).await;
+    assert!(matches!(saved, Some(ChangeResult::Saved(_))), "{saved:?}");
+
+    let started: BTreeSet<_> = [
+      "app_crashed",
+      "app_needs_action",
+      "app_update",
+      "cpu",
+      "cpu_temperature",
+      "disk",
+      "host_down",
+    ]
+    .map(str::to_owned)
+    .into();
+    until("each kind of alert", || kinds(&sites.webhook, "started") == started).await;
+    let everything = [hosts.addresses(), sites.addresses()].concat();
+    check_file(&std::fs::read_to_string(&file).unwrap(), &everything);
+
+    // A program without the secret learns nothing, also not whether the watcher watches anything.
+    let busy = stranger(&folder).await;
+    let idle_root = tempfile::tempdir().unwrap();
+    let (idle_folder, idle_settings) = (idle_root.path().join("watcher"), idle_root.path().join("config.toml"));
+    let idle_keyring = Arc::new(TestKeyring::default());
+    let idle = Daemon::start(&idle_folder, &idle_settings, &idle_keyring, "").await;
+    let quiet = stranger(&idle_folder).await;
+    idle.stop().await;
+    for greeting in [&busy, &quiet] {
+      check_greeting(greeting.trim_ascii_end());
+      assert_eq!(leaked(greeting, &everything), BTreeSet::new());
+    }
+    let shape = |greeting: &[u8]| {
+      let text = json(json(greeting)["text"].as_str().unwrap().as_bytes());
+      (greeting.len(), text["version"].clone())
+    };
+    assert_eq!(shape(&busy), shape(&quiet));
+
+    daemon.stop().await;
+    let daemon = Daemon::start(&folder, &settings, &keyring, &stand_ins).await;
+    mako.follow().await;
+    hosts.get_well();
+    // An alert about an app or a disk needs five minutes to end by itself, and an alert goes with its rule.
+    let rules: Vec<_> = setup.rules.iter().map(Item::id).collect();
+    let remove = json!({ "id": id(9), "rules": rules, "version": 1 });
+    let removed = mako
+      .change(json!({ "edit": { "destination": { "remove": remove } } }))
+      .await;
+    assert!(matches!(removed, Some(ChangeResult::Saved(_))), "{removed:?}");
+    until("the end of an update", || {
+      kinds(&sites.webhook, "ended").contains("app_update")
     })
     .await;
-  assert!(matches!(fate, Answer::Fate { .. }), "{fate:?}");
-
-  // Nothing can take the place of a folder that holds something.
-  let kept = folder.join("kept.json");
-  std::fs::rename(&file, &kept).unwrap();
-  std::fs::create_dir(&file).unwrap();
-  std::fs::write(file.join("something"), "").unwrap();
-  let add = |name: &str| {
-    let rule = Rule::new(name, mako_model::Condition::Update, RuleHosts::Every, Vec::new(), None);
-    json!({ "edit": { "rule": { "add": rule } } })
-  };
-  let refused = mako.change(add("Extra")).await;
-  assert_eq!(json!(refused), json!({ "refused": "cannot_write" }));
-  std::fs::remove_dir_all(&file).unwrap();
-  std::fs::rename(&kept, &file).unwrap();
-  let saved = mako.change(add("More")).await;
-  assert!(matches!(saved, Some(ChangeResult::Saved(_))), "{saved:?}");
-
-  let started: BTreeSet<_> = [
-    "app_crashed",
-    "app_needs_action",
-    "app_update",
-    "cpu",
-    "cpu_temperature",
-    "disk",
-    "host_down",
-  ]
-  .map(str::to_owned)
-  .into();
-  until("each kind of alert", || kinds(&sites.webhook, "started") == started).await;
-  let everything = [hosts.addresses(), sites.addresses()].concat();
-  check_file(&std::fs::read_to_string(&file).unwrap(), &everything);
-
-  // A program without the secret learns nothing, also not whether the watcher watches anything.
-  let busy = stranger(&folder).await;
-  let idle_root = tempfile::tempdir().unwrap();
-  let (idle_folder, idle_settings) = (idle_root.path().join("watcher"), idle_root.path().join("config.toml"));
-  let idle_keyring = Arc::new(TestKeyring::default());
-  let idle = Daemon::start(&idle_folder, &idle_settings, &idle_keyring, "").await;
-  let quiet = stranger(&idle_folder).await;
-  idle.stop().await;
-  for greeting in [&busy, &quiet] {
-    check_greeting(greeting.trim_ascii_end());
-    assert_eq!(leaked(greeting, &everything), BTreeSet::new());
-  }
-  let shape = |greeting: &[u8]| {
-    let text = json(json(greeting)["text"].as_str().unwrap().as_bytes());
-    (greeting.len(), text["version"].clone())
-  };
-  assert_eq!(shape(&busy), shape(&quiet));
-
-  daemon.stop().await;
-  let daemon = Daemon::start(&folder, &settings, &keyring, &stand_ins).await;
-  mako.follow().await;
-  hosts.get_well();
-  // An alert about an app or a disk needs five minutes to end by itself, and an alert goes with its rule.
-  let rules: Vec<_> = setup.rules.iter().map(Item::id).collect();
-  let remove = json!({ "id": id(9), "rules": rules, "version": 1 });
-  let removed = mako
-    .change(json!({ "edit": { "destination": { "remove": remove } } }))
+    until("a host that is back", || {
+      kinds(&sites.webhook, "ended").contains("host_down")
+    })
     .await;
-  assert!(matches!(removed, Some(ChangeResult::Saved(_))), "{removed:?}");
-  until("the end of an update", || {
-    kinds(&sites.webhook, "ended").contains("app_update")
-  })
-  .await;
-  until("a host that is back", || {
-    kinds(&sites.webhook, "ended").contains("host_down")
-  })
-  .await;
-  for rule in [21, 22, 24, 26] {
-    // It changed when the destination went.
-    let remove = json!({ "id": id(rule), "version": 2 });
-    let removed = mako.change(json!({ "edit": { "rule": { "remove": remove } } })).await;
-    assert!(matches!(removed, Some(ChangeResult::Saved(_))), "{removed:?}");
-  }
-  until("each end", || kinds(&sites.webhook, "ended") == started).await;
-  // The others may be a message behind.
-  tokio::time::sleep(Duration::from_secs(2)).await;
-  check_file(&std::fs::read_to_string(&file).unwrap(), &everything);
+    for rule in [21, 22, 24, 26] {
+      // It changed when the destination went.
+      let remove = json!({ "id": id(rule), "version": 2 });
+      let removed = mako.change(json!({ "edit": { "rule": { "remove": remove } } })).await;
+      assert!(matches!(removed, Some(ChangeResult::Saved(_))), "{removed:?}");
+    }
+    until("each end", || kinds(&sites.webhook, "ended") == started).await;
+    // The others may be a message behind.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    check_file(&std::fs::read_to_string(&file).unwrap(), &everything);
 
-  daemon.stop().await;
-  let contents = std::fs::read_to_string(&file).unwrap();
-  let damaged = contents.replacen("\"rules\":[", &format!("\"rules\":[\"{}\",", said()), 1);
-  assert_ne!(damaged, contents);
-  std::fs::write(&file, damaged).unwrap();
-  let daemon = Daemon::start(&folder, &settings, &keyring, &stand_ins).await;
-  mako.follow().await;
-  let damaged = json!({ "type": "report", "report": { "cannot_read": "damaged" } });
-  until("a damaged report", || mako.reports().contains(&damaged)).await;
-  daemon.stop().await;
+    daemon.stop().await;
+    let contents = std::fs::read_to_string(&file).unwrap();
+    let damaged = contents.replacen("\"rules\":[", &format!("\"rules\":[\"{}\",", said()), 1);
+    assert_ne!(damaged, contents);
+    std::fs::write(&file, damaged).unwrap();
+    let daemon = Daemon::start(&folder, &settings, &keyring, &stand_ins).await;
+    mako.follow().await;
+    let damaged = json!({ "type": "report", "report": { "cannot_read": "damaged" } });
+    until("a damaged report", || mako.reports().contains(&damaged)).await;
+    daemon.stop().await;
 
-  let log = LOG.lock().unwrap().clone();
-  assert!(
-    log.iter().any(|line| line.contains("the watcher stops")),
-    "nothing was logged"
-  );
-  let leaking: Vec<_> = log
-    .iter()
-    .filter(|line| !leaked(line.as_bytes(), &everything).is_empty())
-    .collect();
-  assert_eq!(leaking, Vec::<&String>::new());
-  for greeting in mako.greetings() {
-    check_greeting(&greeting);
+    let log = LOG.lock().unwrap().clone();
+    assert!(
+      log.iter().any(|line| line.contains("the watcher stops")),
+      "nothing was logged"
+    );
+    let leaking: Vec<_> = log
+      .iter()
+      .filter(|line| !leaked(line.as_bytes(), &everything).is_empty())
+      .collect();
+    assert_eq!(leaking, Vec::<&String>::new());
+    for greeting in mako.greetings() {
+      check_greeting(&greeting);
+    }
+    let seen = check_answers(&mako.answers(), &everything);
+    // The Mako with the secret sees the address of each host, and of a service of the user alone.
+    let mut may_see = &places(&MAY_SEE) | &places(&MAY_LEAVE);
+    may_see.extend(hosts.addresses());
+    may_see.extend([&sites.outside, &sites.sentry, &sites.webhook].map(address));
+    assert_eq!(&seen - &may_see, BTreeSet::new());
+    check_services(&sites, &everything);
   }
-  let seen = check_answers(&mako.answers(), &everything);
-  // The Mako with the secret sees the address of each host, and of a service of the user alone.
-  let mut may_see = &places(&MAY_SEE) | &places(&MAY_LEAVE);
-  may_see.extend(hosts.addresses());
-  may_see.extend([&sites.outside, &sites.sentry, &sites.webhook].map(address));
-  assert_eq!(&seen - &may_see, BTreeSet::new());
-  check_services(&sites, &everything);
 }

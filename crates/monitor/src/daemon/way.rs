@@ -469,90 +469,94 @@ mod tests {
   }
 
   mod way {
-    use pretty_assertions::assert_eq;
-
     use super::*;
 
-    #[tokio::test]
-    async fn it_changes_nothing_for_a_mako_without_the_secret() {
-      let lab = Lab::start().await;
-      let place: Place = serde_json::from_slice(&std::fs::read(lab.folder.path().join(FILE)).unwrap()).unwrap();
-      let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, place.port)).await.unwrap();
-      let mut line = Line::new(stream, Bytes::random().unwrap());
-      let mako = Bytes::random().unwrap();
-      line.say(&mako).await.unwrap();
-      let Signed {
-        text, ..
-      } = line.hear(QUESTION_LIMIT).await.unwrap();
-      let greeting: Greeting = serde_json::from_str(&text).unwrap();
-      let randoms = Randoms {
-        mako,
-        watcher: greeting.random,
-      };
-      let question = serde_json::to_string(&add("Hook")).unwrap();
-      line.say_signed(Step::Question, &randoms, question).await.unwrap();
-      let answer = line.hear::<Answer>(ANSWER_LIMIT).await;
-      assert_eq!(answer.unwrap_err().kind(), ErrorKind::UnexpectedEof);
-      assert!(places(&lab.ask(&Question::Follow).await).is_empty());
-    }
+    mod serve {
+      use pretty_assertions::assert_eq;
 
-    #[tokio::test]
-    async fn it_closes_a_connection_that_proves_nothing_and_keeps_one_that_waits() {
-      let lab = Lab::start().await;
-      let talk = meet(lab.folder.path()).await.unwrap();
-      let (_, mut waiting) = talk.ask(&Question::Follow).await.unwrap();
-      let place: Place = serde_json::from_slice(&std::fs::read(lab.folder.path().join(FILE)).unwrap()).unwrap();
-      let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, place.port)).await.unwrap();
-      let mut stalled = Line::new(stream, place.secret);
-      stalled.say(&Bytes::<32>::random().unwrap()).await.unwrap();
-      stalled.hear::<Signed>(QUESTION_LIMIT).await.unwrap();
-      stalled.stream.write_all(b"half of a question").await.unwrap();
-      let end = timeout(PATIENCE * 3, stalled.hear::<Answer>(ANSWER_LIMIT)).await;
-      assert!(end.unwrap().is_err());
-      lab.ask(&add("Hook")).await;
-      let heard = async { while places(&waiting.next().await.unwrap()).is_empty() {} };
-      timeout(Duration::from_secs(10), heard).await.unwrap();
-      lab.running.stop().await;
-    }
+      use super::*;
 
-    #[tokio::test]
-    async fn it_sends_a_test_to_a_destination_that_is_there() {
-      let lab = Lab::start().await;
-      let Answer::Changed {
-        result: Some(ChangeResult::Saved(saved)),
-      } = lab.ask(&add("Hook")).await
-      else {
-        panic!("not saved");
-      };
-      let test = |destination| Question::Test {
-        destination,
-      };
-      let answer = lab.ask(&test(saved.item)).await;
-      assert!(matches!(
-        answer,
-        Answer::Tested {
-          answer: Some(TestAnswer::Tested { .. })
-        }
-      ));
-      let answer = lab.ask(&test(ItemId::random().unwrap())).await;
-      assert_eq!(
-        answer,
-        Answer::Tested {
-          answer: Some(TestAnswer::NoDestination)
-        }
-      );
-      lab.running.stop().await;
-    }
-
-    #[tokio::test]
-    async fn it_stops_when_mako_asks() {
-      let mut lab = Lab::start().await;
-      // It answers also when it was asked before and takes long to stop.
-      for _ in 0..3 {
-        let answer = timeout(Duration::from_secs(10), lab.ask(&Question::Stop)).await;
-        assert_eq!(answer.unwrap(), Answer::Stopping);
+      #[tokio::test]
+      async fn it_changes_nothing_for_a_mako_without_the_secret() {
+        let lab = Lab::start().await;
+        let place: Place = serde_json::from_slice(&std::fs::read(lab.folder.path().join(FILE)).unwrap()).unwrap();
+        let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, place.port)).await.unwrap();
+        let mut line = Line::new(stream, Bytes::random().unwrap());
+        let mako = Bytes::random().unwrap();
+        line.say(&mako).await.unwrap();
+        let Signed {
+          text, ..
+        } = line.hear(QUESTION_LIMIT).await.unwrap();
+        let greeting: Greeting = serde_json::from_str(&text).unwrap();
+        let randoms = Randoms {
+          mako,
+          watcher: greeting.random,
+        };
+        let question = serde_json::to_string(&add("Hook")).unwrap();
+        line.say_signed(Step::Question, &randoms, question).await.unwrap();
+        let answer = line.hear::<Answer>(ANSWER_LIMIT).await;
+        assert_eq!(answer.unwrap_err().kind(), ErrorKind::UnexpectedEof);
+        assert!(places(&lab.ask(&Question::Follow).await).is_empty());
       }
-      lab.stopped.recv().await.unwrap();
+
+      #[tokio::test]
+      async fn it_closes_a_connection_that_proves_nothing_and_keeps_one_that_waits() {
+        let lab = Lab::start().await;
+        let talk = meet(lab.folder.path()).await.unwrap();
+        let (_, mut waiting) = talk.ask(&Question::Follow).await.unwrap();
+        let place: Place = serde_json::from_slice(&std::fs::read(lab.folder.path().join(FILE)).unwrap()).unwrap();
+        let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, place.port)).await.unwrap();
+        let mut stalled = Line::new(stream, place.secret);
+        stalled.say(&Bytes::<32>::random().unwrap()).await.unwrap();
+        stalled.hear::<Signed>(QUESTION_LIMIT).await.unwrap();
+        stalled.stream.write_all(b"half of a question").await.unwrap();
+        let end = timeout(PATIENCE * 3, stalled.hear::<Answer>(ANSWER_LIMIT)).await;
+        assert!(end.unwrap().is_err());
+        lab.ask(&add("Hook")).await;
+        let heard = async { while places(&waiting.next().await.unwrap()).is_empty() {} };
+        timeout(Duration::from_secs(10), heard).await.unwrap();
+        lab.running.stop().await;
+      }
+
+      #[tokio::test]
+      async fn it_sends_a_test_to_a_destination_that_is_there() {
+        let lab = Lab::start().await;
+        let Answer::Changed {
+          result: Some(ChangeResult::Saved(saved)),
+        } = lab.ask(&add("Hook")).await
+        else {
+          panic!("not saved");
+        };
+        let test = |destination| Question::Test {
+          destination,
+        };
+        let answer = lab.ask(&test(saved.item)).await;
+        assert!(matches!(
+          answer,
+          Answer::Tested {
+            answer: Some(TestAnswer::Tested { .. })
+          }
+        ));
+        let answer = lab.ask(&test(ItemId::random().unwrap())).await;
+        assert_eq!(
+          answer,
+          Answer::Tested {
+            answer: Some(TestAnswer::NoDestination)
+          }
+        );
+        lab.running.stop().await;
+      }
+
+      #[tokio::test]
+      async fn it_stops_when_mako_asks() {
+        let mut lab = Lab::start().await;
+        // It answers also when it was asked before and takes long to stop.
+        for _ in 0..3 {
+          let answer = timeout(Duration::from_secs(10), lab.ask(&Question::Stop)).await;
+          assert_eq!(answer.unwrap(), Answer::Stopping);
+        }
+        lab.stopped.recv().await.unwrap();
+      }
     }
   }
 }
