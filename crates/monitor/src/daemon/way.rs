@@ -5,9 +5,6 @@
 //! the port after the watcher stopped learns nothing that Mako sends, such as the key of a destination. Mako proves it
 //! next, so nobody else can change the setup.
 
-#[cfg(any(test, feature = "stand-in"))]
-pub mod stand_in;
-
 use std::{io::ErrorKind, net::Ipv4Addr, path::Path, time::Duration};
 
 use mako_model::{Bytes, ChangeId, ChangeResult, Fate, Instruction, ItemId, TestAnswer, WatcherReport};
@@ -362,6 +359,9 @@ async fn answer(mut line: Line, version: String, handle: Handle, stop: mpsc::Sen
     }
   }
 }
+
+#[cfg(any(test, feature = "stand-in"))]
+pub mod stand_in;
 
 #[cfg(test)]
 impl Way {

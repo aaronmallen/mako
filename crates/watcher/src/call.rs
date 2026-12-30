@@ -18,10 +18,6 @@ use time::{OffsetDateTime, PrimitiveDateTime, macros::format_description};
 const ANSWER: usize = 64 * 1024;
 /// How long a call takes at most, from the lookup of the name to the end of the answer.
 const PATIENCE: Duration = Duration::from_secs(10);
-/// The variable that sends the calls to a fixed address to a server of a test: `host=url`, with a space between two. No
-/// release has it, and `scripts/package/agent` looks for its name in the program.
-#[cfg(any(test, feature = "stand-in"))]
-pub const STAND_INS: &str = "MAKO_STAND_IN_SERVICES";
 
 /// What a service said. Its text can repeat what it was sent, so this has no way to print it.
 pub struct Answer {
@@ -168,28 +164,6 @@ impl Caller {
   }
 }
 
-#[cfg(any(test, feature = "stand-in"))]
-impl Caller {
-  /// Sends the calls to the fixed addresses to these servers: `host=url`, with a space between two.
-  pub fn with_stand_ins(mut self, text: &str) -> Self {
-    self.stand_ins = stand_ins(text);
-    self
-  }
-
-  /// The address to call for this one. A server of a test has no certificate that the system trusts.
-  fn stand_in(&self, mut url: Url, is_fixed: bool) -> (Url, bool) {
-    let mut known = self.stand_ins.iter();
-    let Some((_, site)) = known.find(|(host, _)| is_fixed && url.host_str() == Some(host)) else {
-      return (url, is_fixed);
-    };
-    let place = "a stand-in has a scheme, a host and a port";
-    url.set_scheme(site.scheme()).expect(place);
-    url.set_host(site.host_str()).expect(place);
-    url.set_port(site.port()).expect(place);
-    (url, false)
-  }
-}
-
 impl Default for Caller {
   fn default() -> Self {
     Self::new()
@@ -285,14 +259,10 @@ fn retry_after(value: &str, now: OffsetDateTime) -> Option<Duration> {
   Some((date - now).try_into().unwrap_or_default())
 }
 
+/// The variable that sends the calls to a fixed address to a server of a test: `host=url`, with a space between two. No
+/// release has it, and `scripts/package/agent` looks for its name in the program.
 #[cfg(any(test, feature = "stand-in"))]
-fn stand_ins(text: &str) -> Vec<(String, Url)> {
-  let pairs = text.split_whitespace().map(|pair| {
-    let (host, url) = pair.split_once('=').expect("a stand-in is host=url");
-    (host.to_owned(), url.parse().expect("a stand-in has an address"))
-  });
-  pairs.collect()
-}
+pub const STAND_INS: &str = "MAKO_STAND_IN_SERVICES";
 
 #[cfg(test)]
 impl Call {
@@ -309,6 +279,37 @@ impl Call {
     self.is_fixed = false;
     self
   }
+}
+
+#[cfg(any(test, feature = "stand-in"))]
+impl Caller {
+  /// Sends the calls to the fixed addresses to these servers: `host=url`, with a space between two.
+  pub fn with_stand_ins(mut self, text: &str) -> Self {
+    self.stand_ins = stand_ins(text);
+    self
+  }
+
+  /// The address to call for this one. A server of a test has no certificate that the system trusts.
+  fn stand_in(&self, mut url: Url, is_fixed: bool) -> (Url, bool) {
+    let mut known = self.stand_ins.iter();
+    let Some((_, site)) = known.find(|(host, _)| is_fixed && url.host_str() == Some(host)) else {
+      return (url, is_fixed);
+    };
+    let place = "a stand-in has a scheme, a host and a port";
+    url.set_scheme(site.scheme()).expect(place);
+    url.set_host(site.host_str()).expect(place);
+    url.set_port(site.port()).expect(place);
+    (url, false)
+  }
+}
+
+#[cfg(any(test, feature = "stand-in"))]
+fn stand_ins(text: &str) -> Vec<(String, Url)> {
+  let pairs = text.split_whitespace().map(|pair| {
+    let (host, url) = pair.split_once('=').expect("a stand-in is host=url");
+    (host.to_owned(), url.parse().expect("a stand-in has an address"))
+  });
+  pairs.collect()
 }
 
 #[cfg(test)]

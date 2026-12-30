@@ -16,9 +16,6 @@ use crate::alerts::Report;
 const PATIENCE: Duration = Duration::from_secs(300);
 /// How long to wait before a host starts again whose code failed.
 const REST: Duration = Duration::from_secs(10);
-/// The program that a test puts in the place of `ssh`, for every watcher in the process.
-#[cfg(any(test, feature = "stand-in"))]
-static SSH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 /// What a host said, with the start that it belongs to.
 struct Heard {
@@ -136,13 +133,6 @@ impl Drop for Running {
   }
 }
 
-/// Puts this program in the place of `ssh`, for every watcher in the process from now on. A second call changes
-/// nothing.
-#[cfg(any(test, feature = "stand-in"))]
-pub fn use_ssh(program: std::path::PathBuf) {
-  let _ = SSH.set(program);
-}
-
 /// Reads one host for as long as it is wanted, and starts again when that ends in any way.
 async fn keep<F>(id: ItemId, run: impl Fn(UnboundedSender<Event>) -> F, tell: impl Fn(Event))
 where
@@ -211,6 +201,17 @@ fn source(id: ItemId, host: &WatchedHost) -> Source {
       .with_token(key.as_ref().map(|key| Zeroizing::new(key.expose().to_owned()))),
     HostSource::Agent | HostSource::Local | HostSource::Ssh => source,
   }
+}
+
+/// The program that a test puts in the place of `ssh`, for every watcher in the process.
+#[cfg(any(test, feature = "stand-in"))]
+static SSH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Puts this program in the place of `ssh`, for every watcher in the process from now on. A second call changes
+/// nothing.
+#[cfg(any(test, feature = "stand-in"))]
+pub fn use_ssh(program: std::path::PathBuf) {
+  let _ = SSH.set(program);
 }
 
 #[cfg(test)]
