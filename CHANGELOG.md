@@ -153,6 +153,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   could read the copy of a file that was yours alone.
 - Mako can save the docs of two hosts at the same time when links lead both to one folder. It could delete the new
   version of one while it wrote the other.
+- When another computer takes the name of a host while its agent sends what changed there, the log of the new computer
+  gets none of it. An entry of the old one could end up there.
 
 ## [26.12.3] - 2026-12-28
 

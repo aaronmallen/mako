@@ -805,12 +805,12 @@ impl Monitor {
               entries,
               is_last,
             } => {
-              keeper.take_changes(&name, entries, is_last);
+              keeper.take_changes(&host, entries, is_last);
               Ok(())
             }
             Event::Newest(newest) => {
               if let Some(ask) = &ask {
-                keeper.follow_agent(&name, newest, ask.clone());
+                keeper.follow_agent(&host, newest, ask.clone());
               }
               Ok(())
             }
@@ -1721,6 +1721,18 @@ pub mod tests {
             .unwrap();
         }
 
+        /// The agent of a host has one entry in its log, and sends it.
+        fn tell(&self, host: &Host, series: &str, what: &str) {
+          let line = Line::new(Sign::Came, format!("Installed {what}"));
+          let entry = Entry::new(EntryKind::Changes, 0, 3_600_000)
+            .with_id(format!("{series}-1"))
+            .with_lines(vec![line]);
+          let (ask, _) = mpsc::unbounded_channel();
+          let keeper = &self.monitor.keeper;
+          keeper.follow_agent(host, format!("{series}-1"), ask);
+          keeper.take_changes(host, vec![entry], true);
+        }
+
         /// Waits until this holds for the docs of a host.
         fn wait(&self, host: &str, until: impl Fn(&HostDocs) -> bool) {
           for _ in 0..1000 {
@@ -1849,16 +1861,6 @@ pub mod tests {
         std::fs::create_dir(&docs).unwrap();
         lab.pick(&docs);
         let host = |port| Host::new("box", &format!("127.0.0.1:{port}"), SourceType::Agent).unwrap();
-        let (ask, _asked) = mpsc::unbounded_channel();
-        let tell = |series: &str, what: &str| {
-          let line = Line::new(Sign::Came, format!("Installed {what}"));
-          let entry = Entry::new(EntryKind::Changes, 0, 3_600_000)
-            .with_id(format!("{series}-1"))
-            .with_lines(vec![line]);
-          let keeper = &lab.monitor.keeper;
-          keeper.follow_agent("box", format!("{series}-1"), ask.clone());
-          keeper.take_changes("box", vec![entry], true);
-        };
         lab.monitor.add_host(host(1), "").unwrap();
         lab.look(&host(1), "6.1");
         lab.wait("box", |docs| docs.folder.is_some());
@@ -1867,23 +1869,29 @@ pub mod tests {
           lab.monitor.add_host(host(3), "").unwrap();
         }];
         for (round, replace) in replace.iter().enumerate() {
+          let (old, new) = (host(round as u16 + 1), host(round as u16 + 2));
           rename(&docs, &away);
-          tell(&format!("a{round}"), "the-old-tool");
+          lab.tell(&old, &format!("a{round}"), "the-old-tool");
           replace();
-          tell(&format!("a9{round}"), &format!("tool-{round}"));
+          // The thread that writes can be late, and take this once the settings name the new computer.
+          lab.tell(&old, &format!("a{round}"), "the-old-tool");
           rename(&away, &docs);
-          lab.look(&host(round as u16 + 2), "7.0");
+          let kernel = format!("7.{round}");
+          lab.look(&new, &kernel);
           if round == 1 {
             // The folder of the first two is still there under this name.
             lab.wait("box", |docs| docs.question.is_some());
             lab.monitor.answer_docs(&["box".into()], Answer::KeepApart).unwrap();
           }
-          let logs = || {
+          let all = |read: &dyn Fn(&str) -> String| {
             names(&docs)
               .iter()
-              .map(|name| lab.log(&format!("docs/{name}")))
+              .map(|name| read(&format!("docs/{name}")))
               .collect::<String>()
           };
+          super::key_owner::wait("no look", || all(&|name| lab.facts(name)).contains(&kernel));
+          lab.tell(&new, &format!("a9{round}"), &format!("tool-{round}"));
+          let logs = || all(&|name| lab.log(name));
           super::key_owner::wait("no entry", || logs().contains(&format!("tool-{round}")));
           assert!(!logs().contains("the-old-tool"), "{}", logs());
         }
@@ -2074,6 +2082,25 @@ pub mod tests {
         lab.wait_for_log("docs/berry", "Kernel: 6.1 → 6.2");
         lab.monitor.forget_docs_return();
         assert_eq!(lab.monitor.docs().returned, None);
+      }
+
+      #[test]
+      fn it_writes_what_an_agent_told_while_the_folder_was_gone() {
+        let lab = Lab::new();
+        let docs = lab.docs.path().join("docs");
+        let away = lab.docs.path().join("away");
+        std::fs::create_dir(&docs).unwrap();
+        lab.pick(&docs);
+        let host = Host::new("box", "127.0.0.1:1", SourceType::Agent).unwrap();
+        lab.monitor.add_host(host.clone(), "").unwrap();
+        lab.look(&host, "6.1");
+        lab.wait("box", |docs| docs.folder.is_some());
+        rename(&docs, &away);
+        lab.tell(&host, "a1", "tool-1");
+        super::key_owner::wait("no problem", || lab.monitor.docs().problem.is_some());
+        rename(&away, &docs);
+        lab.monitor.keeper.follow_settings();
+        lab.wait_for_log("docs/box", "tool-1");
       }
     }
 

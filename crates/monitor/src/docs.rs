@@ -23,6 +23,8 @@ const AGAIN: Duration = Duration::from_secs(15);
 
 /// The log of an agent, as far as this Mako knows it.
 struct AgentLog {
+  /// Where the agent answers, which tells it from the agent of another computer that takes the name of its host.
+  address: String,
   ask: Ask,
   /// What came and is not in the docs yet.
   entries: Vec<Entry>,
@@ -94,11 +96,19 @@ impl Files {
   /// Does something with the docs of a host, after what waits for its folder. `makes` tells whether to make a folder.
   fn with<T>(&self, name: &str, makes: bool, act: impl FnOnce(&mut Place) -> Result<T, Problem>) -> Result<T, Problem> {
     let _turn = lock(&self.turn);
-    let settings = lock(&self.settings).clone();
+    let mut settings = lock(&self.settings).clone();
+    let (host, (saved, mut record)) = loop {
+      let host = settings.hosts().iter().find(|host| host.name() == name).cloned();
+      let host = host.ok_or_else(|| Problem::Other(format!("There is no host named {name}.")))?;
+      let record = self.record(&host)?;
+      // When another computer took the name between the two reads, the record is of the other one.
+      let now = lock(&self.settings).clone();
+      if now == settings {
+        break (host, record);
+      }
+      settings = now;
+    };
     let folder = Folder::open(settings.docs().as_deref().ok_or(Problem::Gone)?)?;
-    let host = settings.hosts().iter().find(|host| host.name() == name);
-    let host = host.ok_or_else(|| Problem::Other(format!("There is no host named {name}.")))?;
-    let (saved, mut record) = self.record(host)?;
     let others = || {
       let mut others = BTreeSet::new();
       for other in settings.hosts().iter().filter(|other| other.name() != name) {
@@ -110,7 +120,7 @@ impl Files {
     let spot = folder.find(&mut record, name, others, makes);
     let result = act(&mut Place {
       folder: &folder,
-      host,
+      host: &host,
       record: &mut record,
       spot,
     });
@@ -178,10 +188,11 @@ impl Keeper {
   }
 
   /// Notes the newest entry in the log of an agent, and how to ask for the entries after one.
-  pub fn follow_agent(&self, host: &str, newest: String, ask: Ask) {
+  pub fn follow_agent(&self, host: &Host, newest: String, ask: Ask) {
     let _ = self.orders.send(Order::Newest {
+      address: host.address().clone(),
       ask,
-      host: host.into(),
+      host: host.name().clone(),
       newest,
     });
   }
@@ -236,10 +247,11 @@ impl Keeper {
   }
 
   /// Writes entries that came from the log of an agent.
-  pub fn take_changes(&self, host: &str, entries: Vec<Entry>, is_last: bool) {
+  pub fn take_changes(&self, host: &Host, entries: Vec<Entry>, is_last: bool) {
     let _ = self.orders.send(Order::Changes {
+      address: host.address().clone(),
       entries,
-      host: host.into(),
+      host: host.name().clone(),
       is_last,
     });
   }
@@ -278,6 +290,7 @@ pub enum Lead {
 enum Order {
   All,
   Changes {
+    address: String,
     entries: Vec<Entry>,
     host: String,
     is_last: bool,
@@ -286,6 +299,7 @@ enum Order {
   Host(String),
   Look(String),
   Newest {
+    address: String,
     ask: Ask,
     host: String,
     newest: String,
@@ -382,7 +396,11 @@ impl Writer {
         problem: Some(problem),
         ..before.clone().unwrap_or_default()
       });
-      after.fetched = self.agents.get(host.name()).and_then(|agent| agent.fetched);
+      let agent = self
+        .agents
+        .get(host.name())
+        .filter(|agent| agent.address == *host.address());
+      after.fetched = agent.and_then(|agent| agent.fetched);
       if let Some(question) = &mut after.question {
         let asked = before.as_ref().and_then(|before| before.question.as_ref());
         // A host that had docs a moment ago is a new one now, when the user removed the old one and added it again.
@@ -437,11 +455,12 @@ impl Writer {
         match next {
           Order::All => is_all = true,
           Order::Changes {
+            address,
             entries,
             host,
             is_last,
           } => {
-            if let Some(agent) = self.agents.get_mut(&host) {
+            if let Some(agent) = self.agents.get_mut(&host).filter(|agent| agent.address == address) {
               let fetched = agent.fetched.get_or_insert_with(Fetched::default);
               for entry in &entries {
                 fetched.from = if fetched.entries == 0 {
@@ -467,16 +486,18 @@ impl Writer {
             new.insert(host, true);
           }
           Order::Newest {
+            address,
             ask,
             host,
             newest,
           } => {
-            let before = self.agents.remove(&host).map(|agent| agent.entries);
+            let before = self.agents.remove(&host).filter(|agent| agent.address == address);
             self.agents.insert(
               host.clone(),
               AgentLog {
+                address,
                 ask,
-                entries: before.unwrap_or_default(),
+                entries: before.map(|agent| agent.entries).unwrap_or_default(),
                 fetched: None,
                 is_asked: false,
                 newest,
@@ -547,7 +568,7 @@ impl Writer {
     let agent = self
       .agents
       .get_mut(host.name())
-      .filter(|_| host.source() == SourceType::Agent);
+      .filter(|agent| host.source() == SourceType::Agent && agent.address == *host.address());
     if let Some(agent) = &agent {
       entries.extend(agent.entries.iter().cloned());
     }
