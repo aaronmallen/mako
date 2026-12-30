@@ -171,6 +171,17 @@ impl Line {
     self
   }
 
+  /// Carry the last live value to now without filling a gap in history.
+  pub fn live(mut self) -> Self {
+    if let Some(part) = self.parts.last_mut()
+      && let Some(&(x, y)) = part.last()
+      && (0.0..1.0).contains(&x)
+    {
+      part.push((1.0, y));
+    }
+    self
+  }
+
   #[cfg(test)]
   pub fn parts(&self) -> &[Vec<Spot>] {
     &self.parts
@@ -179,6 +190,28 @@ impl Line {
 
 /// A point of a line, as shares of the width of its graph from the left and of its height from the bottom.
 pub type Spot = (f32, f32);
+
+/// An automatic scale grows at once. A smaller value must last five seconds.
+#[derive(Default)]
+pub struct Scale {
+  lower_since: Cell<Option<i64>>,
+  top: Cell<f64>,
+}
+
+impl Scale {
+  pub fn fit(&self, at: i64, needed: f64) -> f64 {
+    if needed < self.top.get() {
+      let since = self.lower_since.get().unwrap_or(at);
+      if at - since < 5000 {
+        self.lower_since.set(Some(since));
+        return self.top.get();
+      }
+    }
+    self.lower_since.set(None);
+    self.top.set(needed);
+    needed
+  }
+}
 
 /// Draws lines over a grid in all the room of its parent, and records where it was drawn so a pointer can be matched to
 /// a time.
@@ -356,6 +389,19 @@ mod tests {
   mod line {
     use super::*;
 
+    mod live {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_holds_only_the_last_reading_to_the_edge() {
+        let values = [(10, Some(10.0)), (90, Some(30.0))];
+        let line = Line::new(values.into_iter(), (0, 100), 100.0, 20, gpui_kit::rgb(0)).live();
+        assert_eq!(line.parts(), &[vec![(0.1, 0.1)], vec![(0.9, 0.3), (1.0, 0.3)]]);
+      }
+    }
+
     mod new {
       use pretty_assertions::assert_eq;
 
@@ -372,6 +418,31 @@ mod tests {
         ];
         let line = Line::new(values.into_iter(), (0, 100), 100.0, 20, gpui_kit::rgb(0));
         assert_eq!(line.parts(), &[vec![(0.0, 0.5), (0.1, 1.0)], vec![(0.8, 1.0)]]);
+      }
+    }
+  }
+
+  mod scale {
+    use super::*;
+
+    mod fit {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_waits_for_five_seconds_of_lower_values() {
+        let scale = Scale::default();
+        for (at, need, top) in [
+          (0, 2., 2.),
+          (1, 1., 2.),
+          (3000, 3., 3.),
+          (3100, 1., 3.),
+          (8099, 2., 3.),
+          (8100, 1., 1.),
+        ] {
+          assert_eq!(scale.fit(at, need), top);
+        }
       }
     }
   }

@@ -642,6 +642,7 @@ mod changes;
 mod docs;
 mod docs_folder;
 mod entries;
+mod fast_rows;
 mod fonts;
 mod give_up;
 mod graphs;
@@ -1103,10 +1104,10 @@ mod mako {
     ] {
       stage.click(id);
     }
-    stage.click(gpui_kit::ElementId::from(("app", 0_usize)));
+    stage.click("app-media-server");
     stage.save("host-details");
     stage.click("List: Containers");
-    stage.click(gpui_kit::ElementId::from(("app", 0_usize)));
+    stage.click("app-dev-shell");
     stage.click(gpui_kit::ElementId::from(("core", 3_usize)));
     stage.save("host-containers");
     stage.press(&["o"]);

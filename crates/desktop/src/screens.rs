@@ -16,6 +16,8 @@ pub mod servers;
 pub mod theme;
 pub mod truenas_key;
 
+use std::{cell::RefCell, collections::HashMap, time::Duration};
+
 use gpui_kit::Div;
 use mako_monitor::{HostState, Status};
 
@@ -43,6 +45,50 @@ impl Mako {
         (palette.text, palette.strong),
       ),
     }
+  }
+}
+
+/// Keep positions alone. Each redraw still takes the values from the newest reading.
+struct Order<K> {
+  at: i64,
+  key: K,
+  places: HashMap<String, usize>,
+}
+
+impl<K: PartialEq> Order<K> {
+  fn sort<T>(
+    saved: &RefCell<Option<Self>>,
+    mako: &Mako,
+    held: bool,
+    key: K,
+    rows: &mut Vec<T>,
+    name: impl Fn(&T) -> &str,
+    sort: impl FnOnce(&mut Vec<T>),
+  ) {
+    let mut order = saved.borrow_mut();
+    if mako.redraw().interval() >= Duration::from_secs(1) {
+      *order = None;
+      sort(rows);
+      return;
+    }
+    if let Some(last) = order.as_ref()
+      && last.key == key
+      && (held || mako.captured_at - last.at < 1000)
+    {
+      rows.retain(|row| last.places.contains_key(name(row)));
+      rows.sort_by_key(|row| last.places[name(row)]);
+      return;
+    }
+    sort(rows);
+    *order = Some(Self {
+      at: mako.captured_at,
+      key,
+      places: rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| (name(row).to_owned(), index))
+        .collect(),
+    });
   }
 }
 

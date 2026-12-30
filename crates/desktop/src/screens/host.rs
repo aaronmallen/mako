@@ -1,5 +1,5 @@
 use std::{
-  cell::Cell,
+  cell::{Cell, RefCell},
   collections::{BTreeMap, HashMap, HashSet},
   rc::Rc,
 };
@@ -19,18 +19,18 @@ use mako_monitor::{Agent, HostState, LIVE_WINDOW_MS, Sample, Status};
 use mako_sources::Stop;
 
 use super::{
-  Screen,
+  Order, Screen,
   agent_update::is_refused,
   approval::Place,
   overview::{self, cell, row},
 };
 use crate::{
   app::Mako,
-  chart::{Frame, Line, chart, spot},
+  chart::{Frame, Line, Scale, chart, spot},
   format,
   icon::{self, gem, icon},
   scroll,
-  tip::{Mark, Pointer, tip},
+  tip::{Mark, Pointer, Values, tip},
   widget::{arrows, bar, button, count, heading, meter, panel, panel_header, panel_title, parts, segment, toggled},
 };
 
@@ -72,15 +72,19 @@ impl CpuGraph {
 
 /// How a host view looks. The maps go by host name, so that each host keeps its own.
 pub struct HostScreen {
+  app_focus: HashMap<String, FocusHandle>,
   /// Where the graph of each panel was drawn, in the order of `Panel`.
   areas: [Rc<Cell<Bounds<Pixels>>>; 6],
   baselines: HashMap<String, Baseline>,
+  busiest: Cell<Option<(i64, usize, f64)>>,
   cpu_graphs: HashMap<String, CpuGraph>,
   /// Whether tasks show CPU as a share of one core, and not of the whole host.
   cpu_of_core: bool,
   descending: bool,
   /// The app whose details each host view shows.
   details: HashMap<String, String>,
+  disk: Scale,
+  download: Scale,
   filter: Entity<InputState>,
   filtering: bool,
   /// Where the pointer is, and on the graph of which panel.
@@ -89,12 +93,16 @@ pub struct HostScreen {
   /// Whether tasks show memory as a share of all the host has.
   memory_as_share: bool,
   pub(super) name_focus: FocusHandle,
+  order: RefCell<Option<Order<TaskOrder>>>,
+  over_rows: bool,
   panels: Vec<Panel>,
   /// The hosts that list their containers in place of their apps.
   showing_containers: HashSet<String>,
   sort: TaskSort,
+  tips: [Values; 6],
   /// The focus of the button that updates the agent.
   pub(super) update_focus: FocusHandle,
+  upload: Scale,
 }
 
 impl HostScreen {
@@ -102,22 +110,30 @@ impl HostScreen {
     let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name"));
     cx.observe(&filter, |_, _, cx| cx.notify()).detach();
     Self {
+      app_focus: HashMap::new(),
       areas: Default::default(),
       baselines: HashMap::new(),
+      busiest: Cell::default(),
       cpu_graphs: HashMap::new(),
       cpu_of_core: false,
       descending: true,
       details: HashMap::new(),
+      disk: Scale::default(),
+      download: Scale::default(),
       filter,
       filtering: false,
       hover: None,
       interfaces: HashMap::new(),
       memory_as_share: false,
       name_focus: cx.focus_handle(),
+      order: RefCell::default(),
+      over_rows: false,
       panels: Panel::ALL.to_vec(),
       showing_containers: HashSet::new(),
       sort: TaskSort::Cpu,
+      tips: Default::default(),
       update_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+      upload: Scale::default(),
     }
   }
 
@@ -128,6 +144,14 @@ impl HostScreen {
   /// Opens with these panels, or with all of them when none are remembered.
   pub fn reset(&mut self, panels: Option<Vec<Panel>>, window: &mut Window, cx: &mut App) {
     self.hover = None;
+    self.app_focus.clear();
+    self.busiest.set(None);
+    self.disk = Scale::default();
+    self.download = Scale::default();
+    self.tips = Default::default();
+    self.upload = Scale::default();
+    self.over_rows = false;
+    self.order.take();
     self.panels = panels.unwrap_or_else(|| Panel::ALL.to_vec());
     self.stop_filter(window, cx);
   }
@@ -135,6 +159,20 @@ impl HostScreen {
   pub fn stop_filter(&mut self, window: &mut Window, cx: &mut App) {
     self.filtering = false;
     self.filter.update(cx, |filter, cx| filter.set_value("", window, cx));
+  }
+
+  fn apps<'a>(&self, name: &str, snapshot: &'a Snapshot) -> (bool, &'a [Application]) {
+    if let Some(containers) = snapshot
+      .containers()
+      .as_ref()
+      .filter(|_| self.showing_containers.contains(name))
+    {
+      return (true, containers);
+    }
+    match snapshot.tasks() {
+      Tasks::Apps(apps) => (false, apps),
+      Tasks::Processes(_) => (false, &[]),
+    }
   }
 
   fn sort_by(&mut self, sort: TaskSort) {
@@ -229,6 +267,19 @@ impl Mako {
     let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) else {
       return;
     };
+    let mut before = std::mem::take(&mut self.host_screen.app_focus);
+    if let Some(snapshot) = host.snapshot().as_ref() {
+      let (_, apps) = self.host_screen.apps(name, snapshot);
+      for app in apps {
+        let focus = before
+          .remove(app.name())
+          .unwrap_or_else(|| cx.focus_handle().tab_index(0).tab_stop(true));
+        self.host_screen.app_focus.insert(app.name().clone(), focus);
+      }
+    }
+    if before.values().any(|focus| focus.is_focused(window)) {
+      self.focus_page(window, cx);
+    }
     let has_button = self.agent_notice(host).is_some_and(|notice| notice.press.is_some());
     if !has_button && self.host_screen.update_focus.is_focused(window) {
       window.focus(&self.host_screen.name_focus, cx);
@@ -441,8 +492,18 @@ impl Mako {
     let muted = |text: String| div().text_color(palette.muted).child(text);
     let caption = match graph {
       CpuGraph::Busiest => {
-        let busiest = cores.iter().enumerate().max_by(|left, right| left.1.total_cmp(right.1));
-        let (core, percent) = busiest.map_or((0, 0.0), |(core, percent)| (core, *percent));
+        let (_, core, percent) = self
+          .host_screen
+          .busiest
+          .get()
+          .filter(|(at, _, _)| self.captured_at - at < 1000)
+          .unwrap_or_else(|| {
+            let busiest = cores.iter().enumerate().max_by(|left, right| left.1.total_cmp(right.1));
+            let (core, percent) = busiest.map_or((0, 0.0), |(core, percent)| (core, *percent));
+            let value = (self.captured_at, core, percent);
+            self.host_screen.busiest.set(Some(value));
+            value
+          });
         parts(
           [
             ("Graph shows the busiest core.".into(), 0),
@@ -520,7 +581,7 @@ impl Mako {
                 .cpu_temperature()
                 .map(|celsius| format::temperature(celsius, self.settings.temperature()))
                 // Room for one more digit, so that a hot CPU does not break the line.
-                .map(|text| div().min_w(px(40.0)).text_right().child(text)),
+                .map(|text| div().min_w(crate::widget::scaled(56.0)).text_right().child(text)),
             ),
           )
           .child(self.reading(format::percent(snapshot.cpu()))),
@@ -637,20 +698,35 @@ impl Mako {
     let header = panel_header(palette)
       .child(panel_title(Some(icon::metric(Metric::Gpu)), "GPU", palette))
       .child(
-        div().ml_auto().text_color(palette.muted).children(
-          busiest
-            .and_then(|gpu| gpu.temperature())
-            .map(|celsius| format::temperature(celsius, self.settings.temperature())),
-        ),
+        div()
+          .ml_auto()
+          .min_w(crate::widget::scaled(56.0))
+          .text_right()
+          .text_color(palette.muted)
+          .children(
+            busiest
+              .and_then(|gpu| gpu.temperature())
+              .map(|celsius| format::temperature(celsius, self.settings.temperature())),
+          ),
       )
-      .child(self.reading(busiest.map_or_else(|| "n/a".into(), |gpu| format::percent(gpu.usage()))));
+      .when(!snapshot.gpus_pending(), |header| {
+        header.child(self.reading(busiest.map_or_else(|| "n/a".into(), |gpu| format::percent(gpu.usage()))))
+      });
     if busiest.is_none() {
+      let text = if snapshot.gpus_pending() {
+        "Waiting for its first reading."
+      } else {
+        "This host reports no GPU."
+      };
       return panel(palette).child(header).child(
         div()
+          .id("gpu-empty")
+          .aria_label(text)
           .px(px(20.0))
           .py(px(32.0))
           .text_color(palette.muted)
-          .child("This host reports no GPU."),
+          .child(text)
+          .test_support(),
       );
     }
     let cards = snapshot.gpus().iter().map(|gpu| {
@@ -723,14 +799,14 @@ impl Mako {
       tip(
         pointer,
         time,
-        marks.collect(),
+        self.host_screen.tips[panel as usize].at(pointer, self.captured_at, || marks.collect()),
         frame.fitted(drawn.size.height),
         drawn,
         self,
       )
     });
     let lines = lines.into_iter().map(|series| {
-      let line = Line::new(series.values.into_iter(), span, series.top, LIVE_GAP, series.color);
+      let line = Line::new(series.values.into_iter(), span, series.top, LIVE_GAP, series.color).live();
       if series.dashed { line.dashed() } else { line }
     });
     div()
@@ -838,7 +914,14 @@ impl Mako {
       let highest = rates(pick).filter_map(|(_, rate)| rate).fold(0.0, f64::max);
       format::traffic_ceiling(highest, 1e5, units)
     };
-    let (down_top, up_top) = (fitting(Interface::download), fitting(Interface::upload));
+    let down_top = self
+      .host_screen
+      .download
+      .fit(self.captured_at, fitting(Interface::download));
+    let up_top = self
+      .host_screen
+      .upload
+      .fit(self.captured_at, fitting(Interface::upload));
     let (down_top, up_top, scale) = match self.settings.network_scale() {
       NetworkScale::Auto => (down_top, up_top, "auto, each direction"),
       NetworkScale::Fixed => {
@@ -898,6 +981,8 @@ impl Mako {
           div()
             .text_color(palette.strong)
             .text_size(palette.text_size(26.0))
+            .min_w(crate::widget::scaled(94.0))
+            .text_right()
             .child(self.traffic(bytes)),
         )
     };
@@ -1025,7 +1110,9 @@ impl Mako {
         Panel::Network => self.network_panel(host, snapshot, cx),
         Panel::Storage => self.storage_panel(host, snapshot, cx),
         Panel::Tasks => {
-          rows.push(vec![self.task_panel(host, snapshot, cx).w_full().into_any_element()]);
+          rows.push(vec![
+            self.task_panel(host, snapshot, window, cx).w_full().into_any_element(),
+          ]);
           has_room = false;
           continue;
         }
@@ -1062,6 +1149,8 @@ impl Mako {
   }
 
   fn step_interface(&mut self, by: isize) {
+    self.host_screen.download = Scale::default();
+    self.host_screen.upload = Scale::default();
     let Screen::Host(name) = &self.screen else {
       return;
     };
@@ -1093,7 +1182,13 @@ impl Mako {
         .flatten()
         .fold(0.0, f64::max);
       let (top, scale) = match self.settings.disk_scale() {
-        DiskScale::Auto => (format::ceiling(highest, 1e6), "auto"),
+        DiskScale::Auto => (
+          self
+            .host_screen
+            .disk
+            .fit(self.captured_at, format::ceiling(highest, 1e6)),
+          "auto",
+        ),
         DiskScale::Fixed => (DISK_TOP, "fixed"),
       };
       let line = |name, color, pick: fn(&Sample) -> Option<f64>| Series {
@@ -1122,6 +1217,8 @@ impl Mako {
             div()
               .text_color(palette.strong)
               .text_size(palette.text_size(26.0))
+              .min_w(crate::widget::scaled(94.0))
+              .text_right()
               .child(format::rate(bytes)),
           )
       };
@@ -1217,26 +1314,21 @@ impl Mako {
     }
   }
 
-  fn task_panel(&self, host: &HostState, snapshot: &Snapshot, cx: &Context<Self>) -> Div {
+  fn task_panel(&self, host: &HostState, snapshot: &Snapshot, window: &Window, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let screen = &self.host_screen;
     let name = host.host().name();
     let tasks = snapshot.tasks();
     let total = snapshot.memory().total();
     let containers = snapshot.containers().as_ref();
-    let containers_shown = containers.filter(|_| screen.showing_containers.contains(name));
-    let apps = match (containers_shown, tasks) {
-      (Some(containers), _) => containers.as_slice(),
-      (None, Tasks::Apps(apps)) => apps.as_slice(),
-      (None, Tasks::Processes(_)) => &[],
-    };
+    let (containers_shown, apps) = screen.apps(name, snapshot);
     let details = screen
       .details
       .get(name)
       .and_then(|chosen| apps.iter().find(|app| app.name() == chosen));
     let filter = screen.filter.read(cx).value().to_lowercase();
     let (title, second, last, mut rows) = match tasks {
-      _ if containers_shown.is_some() => (
+      _ if containers_shown => (
         "Containers",
         "State",
         "Description",
@@ -1250,19 +1342,37 @@ impl Mako {
       ),
       Tasks::Processes(processes) => ("Processes", "PID", "User", processes.iter().map(process_row).collect()),
     };
-    let (updates, actions) = match containers_shown {
-      Some(_) => (0, 0),
-      None => snapshot.app_counts(),
+    let (updates, actions) = if containers_shown {
+      (0, 0)
+    } else {
+      snapshot.app_counts()
     };
     rows.retain(|row| filter.is_empty() || row.name.to_lowercase().contains(&filter));
-    rows.sort_by(|left, right| {
-      let order = match screen.sort {
-        TaskSort::Cpu => left.cpu.total_cmp(&right.cpu),
-        TaskSort::Memory => left.memory.cmp(&right.memory),
-      };
-      let order = if screen.descending { order.reverse() } else { order };
-      order.then_with(|| left.name.cmp(&right.name))
-    });
+    let held = screen.over_rows || screen.app_focus.values().any(|focus| focus.is_focused(window));
+    let key = TaskOrder {
+      descending: screen.descending,
+      filter: filter.clone(),
+      sort: screen.sort,
+      title,
+    };
+    Order::sort(
+      &screen.order,
+      self,
+      held,
+      key,
+      &mut rows,
+      |task| if task.flags.is_some() { &task.name } else { &task.second },
+      |rows| {
+        rows.sort_by(|left, right| {
+          let order = match screen.sort {
+            TaskSort::Cpu => left.cpu.total_cmp(&right.cpu),
+            TaskSort::Memory => left.memory.cmp(&right.memory),
+          };
+          let order = if screen.descending { order.reverse() } else { order };
+          order.then_with(|| left.name.cmp(&right.name))
+        })
+      },
+    );
     let limit = match tasks {
       Tasks::Apps(_) => rows.len(),
       Tasks::Processes(_) => TASK_ROWS,
@@ -1336,7 +1446,7 @@ impl Mako {
               }
             };
             let choices = [("Apps", false), ("Containers", true)];
-            header.child(self.switch("List", containers_shown.is_some(), &choices, set, cx))
+            header.child(self.switch("List", containers_shown, &choices, set, cx))
           })
           .child(count(shown, palette))
           .when(screen.filtering, |header| {
@@ -1404,7 +1514,7 @@ impl Mako {
               ),
           ),
       )
-      .children(details.map(|app| self.details(name, app, total, containers_shown.is_some(), cx)))
+      .children(details.map(|app| self.details(name, app, total, containers_shown, cx)))
       .child(scroll::Across::new(
         "tasks-bar",
         div().id("tasks").child(
@@ -1413,21 +1523,38 @@ impl Mako {
             .text_size(palette.text_size(19.0))
             .w_full()
             .child(head)
-            .children(
-              rows
-                .into_iter()
-                .enumerate()
-                .map(|(index, task)| self.task_row(index, task, name, (factor, total), cx)),
+            .child(
+              div()
+                .id("task-rows")
+                .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                  this.host_screen.over_rows = *over;
+                  cx.notify();
+                }))
+                .children(
+                  rows
+                    .into_iter()
+                    .map(|task| self.task_row(task, name, (factor, total), cx)),
+                ),
             ),
         ),
       ))
       .when(is_empty, |panel| {
-        let text = if filter.is_empty() {
+        let text = if snapshot.tasks_pending() {
+          "Waiting for its first reading."
+        } else if filter.is_empty() {
           "Nothing to list."
         } else {
           "No name matches this filter."
         };
-        panel.child(div().p(px(20.0)).text_color(palette.muted).child(text))
+        panel.child(
+          div()
+            .id("tasks-empty")
+            .aria_label(text)
+            .p(px(20.0))
+            .text_color(palette.muted)
+            .child(text)
+            .test_support(),
+        )
       })
       .when(capped, |panel| {
         let sort = match screen.sort {
@@ -1448,7 +1575,7 @@ impl Mako {
   }
 
   /// One app, container or process. The scale is what its CPU is multiplied by, and all the memory of its host.
-  fn task_row(&self, index: usize, task: TaskRow, host: &str, scale: (f64, u64), cx: &Context<Self>) -> Div {
+  fn task_row(&self, task: TaskRow, host: &str, scale: (f64, u64), cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let (factor, total) = scale;
     let cpu = task.cpu * factor;
@@ -1459,10 +1586,11 @@ impl Mako {
     };
     let name = div().min_w(px(0.0)).truncate().child(task.name.clone());
     let name = if task.flags.is_some() {
+      let focus = &self.host_screen.app_focus[&task.name];
       let is_open = self.host_screen.details.get(host) == Some(&task.name);
       let (ring, wash) = (palette.strong, palette.wash);
       name
-        .id(("app", index))
+        .id(SharedString::from(format!("app-{}", task.name)))
         .aria_label(format!("Show the details of {}", task.name))
         .aria_toggled(toggled(is_open))
         .border_2()
@@ -1489,6 +1617,7 @@ impl Mako {
         .underline()
         .when(is_open, |name| name.bg(wash))
         .test_support()
+        .track_focus(focus)
         .into_any_element()
     } else {
       name.into_any_element()
@@ -1518,9 +1647,19 @@ impl Mako {
           .gap(px(10.0))
           .items_center()
           .child(bar(cpu, palette))
-          .child(div().min_w(px(52.0)).text_right().child(format!("{cpu:.1}%"))),
+          .child(
+            div()
+              .min_w(crate::widget::scaled(52.0))
+              .text_right()
+              .child(format!("{cpu:.1}%")),
+          ),
       )
-      .child(cell(0.16, 12.0, 12.0).text_right().child(memory))
+      .child(
+        cell(0.16, 12.0, 12.0)
+          .min_w(crate::widget::scaled(104.0))
+          .text_right()
+          .child(memory),
+      )
       .child(
         cell(0.18, 12.0, 20.0)
           .flex()
@@ -1592,6 +1731,14 @@ impl Series {
       value,
     })
   }
+}
+
+#[derive(PartialEq)]
+struct TaskOrder {
+  descending: bool,
+  filter: String,
+  sort: TaskSort,
+  title: &'static str,
 }
 
 struct TaskRow {

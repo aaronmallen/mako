@@ -34,6 +34,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - When you hold `+` or `-`, Mako keeps drawing and saves the redraw time once you stop.
 - The color picker on Servers now turns dark with the rest of the window.
 - With a redraw time below `1s`, Mako reads a Mac over SSH more often if the Mac can give CPU counts.
+- Below `1s`, lists update their numbers at each redraw but sort at most once a second. Point at a row or move the
+  keyboard focus to it to hold the order.
 - Mako reads a Linux host over SSH every second while it shows, even if you change nothing in Options.
 - In a small window the page names move below the window buttons so you can reach them all.
 - The notes of an update scroll in a box of their own, and show bold words and links. Long ones pushed the page out of

@@ -17,6 +17,7 @@ const ROOM: f32 = 200.0;
 const WIDEST: f32 = 280.0;
 
 /// The value of one line at the moment the pointer marks.
+#[derive(Clone)]
 pub struct Mark {
   pub color: Rgba,
   pub name: SharedString,
@@ -26,7 +27,7 @@ pub struct Mark {
 }
 
 /// Where the pointer is on a graph, as shares of its width and height from the top left.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pointer {
   pub x: f32,
   pub y: f32,
@@ -42,6 +43,25 @@ impl Pointer {
       x: ((position.x - area.left()) / area.size.width).clamp(0.0, 1.0),
       y: ((position.y - area.top()) / area.size.height).clamp(0.0, 1.0),
     })
+  }
+}
+
+/// Moving the pointer takes a new reading at once. A still pointer updates at most four times a second.
+#[derive(Default)]
+pub struct Values(std::cell::RefCell<Option<(Pointer, i64, Vec<Mark>)>>);
+
+impl Values {
+  pub fn at(&self, pointer: Pointer, now: i64, read: impl FnOnce() -> Vec<Mark>) -> Vec<Mark> {
+    let mut saved = self.0.borrow_mut();
+    if let Some((place, at, marks)) = saved.as_ref()
+      && *place == pointer
+      && now - at < 250
+    {
+      return marks.clone();
+    }
+    let marks = read();
+    *saved = Some((pointer, now, marks.clone()));
+    marks
   }
 }
 
@@ -288,6 +308,36 @@ mod tests {
     #[test]
     fn it_puts_the_highest_first_and_keeps_the_order_of_equals() {
       assert_eq!(order(&marks(&[20.0, 90.0, 20.0, 55.0])), [1, 3, 0, 2]);
+    }
+  }
+
+  mod values {
+    use super::*;
+
+    mod at {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_waits_a_quarter_second_unless_the_pointer_moves() {
+        let saved = Values::default();
+        let read = |x, at| {
+          saved.at(
+            Pointer {
+              x,
+              y: 0.5,
+            },
+            at,
+            || marks(&[at as f64]),
+          )[0]
+            .value
+        };
+        assert_eq!(read(0.5, 0), 0.0);
+        assert_eq!(read(0.5, 249), 0.0);
+        assert_eq!(read(0.5, 250), 250.0);
+        assert_eq!(read(0.6, 251), 251.0);
+      }
     }
   }
 }

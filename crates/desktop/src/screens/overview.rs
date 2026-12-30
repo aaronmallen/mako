@@ -1,7 +1,7 @@
 mod legend;
 
 use std::{
-  cell::Cell,
+  cell::{Cell, RefCell},
   collections::{HashMap, HashSet},
   rc::Rc,
 };
@@ -18,15 +18,15 @@ use mako_monitor::{AgentUpdate, HostState, LIVE_WINDOW_MS, Status};
 use mako_sources::Stop;
 
 use self::legend::Legend;
-use super::{Screen, agent_update::is_refused};
+use super::{Order, Screen, agent_update::is_refused};
 use crate::{
   app::Mako,
-  chart::{Frame, Line, chart, spot},
+  chart::{Frame, Line, Scale, chart, spot},
   format,
   icon::{self, Icon, gem, icon},
   palette::Palette,
   scroll,
-  tip::{Mark, Pointer, tip},
+  tip::{Mark, Pointer, Values, tip},
   widget::{arrows, bar, button, count, heading, panel, segment, strong},
 };
 
@@ -281,7 +281,7 @@ impl Mako {
   }
 
   /// Makes the row with the keyboard focus the selected one.
-  fn follow_focus(&mut self, window: &Window, cx: &Context<Self>) {
+  fn follow_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     let names = self.hosts.iter().map(|host| host.host().name());
     let mut before = std::mem::take(&mut self.overview.focus);
     let focus = names.map(|name| {
@@ -291,13 +291,24 @@ impl Mako {
       (name.clone(), focus)
     });
     self.overview.focus = focus.collect();
+    if before.values().any(|focus| focus.is_focused(window)) {
+      self.overview.selected = None;
+      self.focus_page(window, cx);
+    }
     let focused = self.overview.focus.iter().find(|(_, focus)| focus.is_focused(window));
+    self.overview.has_row_focus = focused.is_some();
     if focused.is_some() || !self.focus.is_focused(window) {
       self.overview.selected = focused.map(|(name, _)| name.clone());
     }
   }
 
   fn gpu_note(&self) -> Option<String> {
+    let pending = self
+      .hosts
+      .iter()
+      .filter(|host| host.snapshot().as_ref().is_some_and(|s| s.gpus_pending()))
+      .map(|host| format!("{}: waiting for its first GPU reading.", host.host().name()))
+      .collect::<Vec<_>>();
     let names: Vec<&str> = self
       .hosts
       .iter()
@@ -305,18 +316,20 @@ impl Mako {
         host
           .snapshot()
           .as_ref()
-          .is_some_and(|snapshot| snapshot.gpus().is_empty())
+          .is_some_and(|snapshot| snapshot.gpus().is_empty() && !snapshot.gpus_pending())
       })
       .map(|host| host.host().name().as_str())
       .collect();
-    match names[..] {
+    let missing = match names[..] {
       [] => None,
       [only] => Some(format!("{only} reports no GPU, so it has no line here.")),
       [ref rest @ .., last] => Some(format!(
         "{} and {last} report no GPU, so they have no line here.",
         rest.join(", ")
       )),
-    }
+    };
+    let text = pending.into_iter().chain(missing).collect::<Vec<_>>().join(" ");
+    (!text.is_empty()).then_some(text)
   }
 
   /// One graph of the overview, with its tabs.
@@ -346,9 +359,12 @@ impl Mako {
         .child(self.plot(metric, cx))
         .children(note.map(|note| {
           div()
+            .id("gpu-note")
+            .aria_label(note.clone())
             .text_color(palette.muted)
             .text_size(palette.text_size(18.0))
             .child(note)
+            .test_support()
         }))
         .children(self.overview.dragging.map(|tab| self.drop_zones(tab, tabs, row, cx))),
     )
@@ -597,7 +613,15 @@ impl Mako {
               .text_size(palette.text_size(19.0))
               .w_full()
               .child(head)
-              .children(hosts.into_iter().map(|host| self.host_row(host, cx))),
+              .child(
+                div()
+                  .id("host-rows")
+                  .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                    this.overview.over_rows = *over;
+                    cx.notify();
+                  }))
+                  .children(hosts.into_iter().map(|host| self.host_row(host, cx))),
+              ),
           ),
         ))
       })
@@ -785,12 +809,22 @@ impl Mako {
     };
     let top = match metric {
       Metric::Load => format::ceiling(highest(), 1.0),
+      Metric::Network if overview.range == Range::Live => overview
+        .network
+        .fit(self.captured_at, format::traffic_ceiling(highest(), 1e6, units)),
       Metric::Network => format::traffic_ceiling(highest(), 1e6, units),
       _ => 100.0,
     };
     let lines = shown
       .into_iter()
-      .map(|(color, values)| Line::new(values.into_iter(), span, top, overview.range.gap(), color))
+      .map(|(color, values)| {
+        let line = Line::new(values.into_iter(), span, top, overview.range.gap(), color);
+        if overview.range == Range::Live {
+          line.live()
+        } else {
+          line
+        }
+      })
       .collect();
     let area = overview.areas[metric as usize].clone();
     let frame = Frame {
@@ -850,7 +884,8 @@ impl Mako {
               .children(overview.hover.map(|pointer| {
                 let is_here = self.legend_metric() == metric;
                 let time = is_here.then(|| format::ago(self.captured_at - self.time_at(pointer)));
-                let marks = self.marks(pointer, metric, top);
+                let marks =
+                  overview.tips[metric as usize].at(pointer, self.captured_at, || self.marks(pointer, metric, top));
                 tip(pointer, time, marks, fitted, drawn, self)
               }))
               .test_support(),
@@ -962,13 +997,23 @@ impl Mako {
       }
       .unwrap_or(-1.0)
     };
-    hosts.sort_by(|left, right| {
-      let order = match column {
-        Column::Name => left.host().name().cmp(right.host().name()),
-        _ => number(left).total_cmp(&number(right)),
-      };
-      if is_down { order.reverse() } else { order }
-    });
+    Order::sort(
+      &self.overview.order,
+      self,
+      self.overview.over_rows || self.overview.has_row_focus,
+      (column, is_down),
+      &mut hosts,
+      |host| host.host().name(),
+      |hosts| {
+        hosts.sort_by(|left, right| {
+          let order = match column {
+            Column::Name => left.host().name().cmp(right.host().name()),
+            _ => number(left).total_cmp(&number(right)),
+          };
+          if is_down { order.reverse() } else { order }
+        })
+      },
+    );
     hosts
   }
 
@@ -1008,6 +1053,7 @@ pub struct OverviewScreen {
   dragging: Option<Metric>,
   /// The keyboard focus of the row of each host.
   focus: HashMap<String, FocusHandle>,
+  has_row_focus: bool,
   hidden: HashSet<String>,
   history: Option<History>,
   /// Where the pointer is on the graph it was last over.
@@ -1016,13 +1062,17 @@ pub struct OverviewScreen {
   landing: Option<(Metric, bool)>,
   pub(crate) legend: Legend,
   loading: Option<Task<()>>,
+  network: Scale,
   /// The tabs the user opened, newest first. Each graph shows the newest of its own.
   opened: Vec<Metric>,
+  order: RefCell<Option<Order<(Column, bool)>>>,
+  over_rows: bool,
   /// A metric of the graph the pointer was last over, whose values the legend shows.
   pointed: Metric,
   range: Range,
   selected: Option<String>,
   sort: Option<(Column, bool)>,
+  tips: [Values; 6],
 }
 
 impl OverviewScreen {
@@ -1031,17 +1081,22 @@ impl OverviewScreen {
       areas: Default::default(),
       dragging: None,
       focus: HashMap::new(),
+      has_row_focus: false,
       hidden: HashSet::new(),
       history: None,
       hover: None,
       landing: None,
       legend: Legend::new(cx),
       loading: None,
+      network: Scale::default(),
       opened: Vec::new(),
+      order: RefCell::default(),
+      over_rows: false,
       pointed: Metric::default(),
       range: Range::default(),
       selected: None,
       sort: None,
+      tips: Default::default(),
     }
   }
 
@@ -1053,6 +1108,10 @@ impl OverviewScreen {
 
   pub fn leave(&mut self) {
     self.hover = None;
+    self.over_rows = false;
+    self.order.take();
+    self.tips = Default::default();
+    self.network = Scale::default();
     self.legend.close();
   }
 
