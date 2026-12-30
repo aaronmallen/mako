@@ -1,5 +1,7 @@
 //! What the user writes in the change log: entries of their own, and comments on those of Mako.
 
+use std::sync::Arc;
+
 use gpui_kit::{
   App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Role,
   SharedString, Stateful, StatefulInteractiveElement, Styled, TestSupportExt, Window,
@@ -18,7 +20,7 @@ use mako_model::Entry;
 use mako_monitor::LogOf;
 
 use super::{
-  log::{LogScreen, Thing, day_name, short_day, today, when},
+  log::{Key, LogScreen, Thing, day_name, short_day, today, when},
   notes::{Leave, help, reason},
 };
 use crate::{app::Mako, format, scroll, widget::button};
@@ -69,7 +71,7 @@ impl Mako {
   /// Opens the form for a new entry.
   pub(super) fn add_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     self.docs.log.page.reset();
-    self.write(Target::New, None, Some(today()), window, cx);
+    self.write(self.docs.log.log(), Target::New, None, Some(today()), window, cx);
   }
 
   /// Opens the form for the comment on the entry that the keyboard is on.
@@ -80,8 +82,11 @@ impl Mako {
         entry,
       } = &thing.item.kind
       && thing.changes().is_some()
+      && self.settings.docs().is_some()
+      && self.can_write_log(&thing.key.log)
     {
-      self.write(Target::Comment(entry.clone()), comment.clone(), None, window, cx);
+      let log = thing.key.log.clone();
+      self.write(log, Target::Comment(entry.clone()), comment.clone(), None, window, cx);
     }
   }
 
@@ -133,14 +138,14 @@ impl Mako {
     let (key, at) = (&thing.key, thing.day);
     let [comment, edit, delete] = names;
     let write = {
-      let (target, text) = (target.clone(), text.clone());
+      let (log, target, text) = (key.log.clone(), target.clone(), text.clone());
       cx.listener(move |this: &mut Self, _: &gpui_kit::ClickEvent, window, cx| {
         if can_write {
           let day = match target {
             Target::Comment(_) => None,
             _ => at,
           };
-          this.write(target.clone(), text.clone(), day, window, cx);
+          this.write(log.clone(), target.clone(), text.clone(), day, window, cx);
         }
       })
     };
@@ -157,7 +162,7 @@ impl Mako {
         ),
       );
     };
-    let noun = target.noun();
+    let (log, noun) = (key.log.clone(), target.noun());
     let place = match target {
       Target::Comment(entry) => Place::Comment(entry),
       Target::New => return None,
@@ -180,7 +185,7 @@ impl Mako {
           quiet(format!("log delete {key}"), delete)
             .on_click(cx.listener(move |this, _, window, cx| {
               if can_write {
-                this.delete_words(place.clone(), text.clone(), noun, window, cx);
+                this.delete_words(log.clone(), place.clone(), text.clone(), noun, window, cx);
               }
             }))
             .child("Delete")
@@ -439,18 +444,20 @@ impl Mako {
   pub(super) fn rescue_entry(&self, cx: &App) {
     let log = &self.docs.log;
     if let Some(writing) = log.writing.as_ref().filter(|writing| writing.is_dirty(cx))
-      && let Err(problem) =
-        self
-          .monitor
-          .keep_aside(&LogOf::Host(log.host().into()), FILE, &writing.field.read(cx).value())
+      && let Err(problem) = self
+        .monitor
+        .keep_aside(&writing.log, FILE, &writing.field.read(cx).value())
     {
-      log::error!("{}: the words that were not saved are lost: {problem}", log.host());
+      let name = match &*writing.log {
+        LogOf::Host(host) => host,
+        LogOf::Lab => "the lab",
+      };
+      log::error!("{name}: the words that were not saved are lost: {problem}");
     }
   }
 
   /// Saves what the form holds.
   pub(super) fn save_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let host = self.docs.log.host().to_owned();
     let Some(writing) = &mut self.docs.log.writing else {
       return;
     };
@@ -500,10 +507,10 @@ impl Mako {
       text: Some(typed.trim().to_owned()),
     };
     writing.is_saving = true;
-    let monitor = self.monitor.clone();
+    let (monitor, log) = (self.monitor.clone(), writing.log.clone());
     let saving = cx
       .background_executor()
-      .spawn(async move { monitor.note(&LogOf::Host(host), &change) });
+      .spawn(async move { monitor.note(&log, &change) });
     cx.spawn_in(window, async move |this, cx| {
       let noted = saving.await;
       let _ = this.update_in(cx, |this, window, cx| {
@@ -530,6 +537,7 @@ impl Mako {
 
   fn delete_words(
     &mut self,
+    of: Arc<LogOf>,
     place: Place,
     text: String,
     noun: &'static str,
@@ -541,17 +549,17 @@ impl Mako {
       place: place.clone(),
       text: None,
     };
-    let (monitor, host) = (self.monitor.clone(), self.docs.log.host().to_owned());
+    let monitor = self.monitor.clone();
     let deleting = cx.background_executor().spawn(async move {
-      let noted = monitor.note(&LogOf::Host(host.clone()), &change);
-      (host, noted)
+      let noted = monitor.note(&of, &change);
+      (of, noted)
     });
     cx.spawn_in(window, async move |this, cx| {
-      let (host, noted) = deleting.await;
+      let (of, noted) = deleting.await;
       let _ = this.update_in(cx, |this, window, cx| {
         let log = &mut this.docs.log;
         // The log of another host is open now, and this is no news of it.
-        if log.host() != host {
+        if log.log() != of {
           return;
         }
         log.said = None;
@@ -566,7 +574,7 @@ impl Mako {
                 text: Some(text),
               },
               focus,
-              host,
+              log: of,
               noun,
             });
             // The line with "Undo" is above the log.
@@ -729,7 +737,6 @@ impl Mako {
 
   /// Answers which of two texts stays. The other one goes in a file beside the log first.
   fn settle_entry(&mut self, keeps_mine: bool, window: &mut Window, cx: &mut Context<Self>) {
-    let host = self.docs.log.host().to_owned();
     let Some(writing) = &mut self.docs.log.writing else {
       return;
     };
@@ -741,7 +748,7 @@ impl Mako {
     let left = if keeps_mine { &theirs.text } else { mine.as_str() };
     // After a move alone, no words are left over.
     if theirs.text != mine.trim()
-      && let Err(problem) = self.monitor.keep_aside(&LogOf::Host(host), FILE, left)
+      && let Err(problem) = self.monitor.keep_aside(&writing.log, FILE, left)
     {
       writing.ask = Some(Ask::Failed(problem));
       return cx.notify();
@@ -796,7 +803,10 @@ impl Mako {
     };
     let is_comment = matches!(writing.target, Target::Comment(_));
     let said = if is_comment { "Comment saved." } else { "Entry saved." };
-    let key = SharedString::from(id.clone());
+    let key = Key {
+      log: writing.log.clone(),
+      name: id.clone().into(),
+    };
     if (writing.field.read(cx).value(), writing.day(cx)) != saved {
       // The user went on writing while Mako saved.
       if !is_comment {
@@ -826,16 +836,16 @@ impl Mako {
     let Some(undo) = &self.docs.log.undo else {
       return;
     };
-    let (change, host, noun) = (undo.change.clone(), undo.host.clone(), undo.noun);
+    let (change, of, noun) = (undo.change.clone(), undo.log.clone(), undo.noun);
     let monitor = self.monitor.clone();
     let writing = cx.background_executor().spawn(async move {
-      let noted = monitor.note(&LogOf::Host(host.clone()), &change);
-      (host, noted)
+      let noted = monitor.note(&of, &change);
+      (of, noted)
     });
     cx.spawn_in(window, async move |this, cx| {
-      let (host, noted) = writing.await;
+      let (of, noted) = writing.await;
       let _ = this.update_in(cx, |this, window, cx| {
-        if this.docs.log.host() != host {
+        if this.docs.log.log() != of {
           return;
         }
         let mut key = None;
@@ -843,7 +853,10 @@ impl Mako {
           Ok(Noted::Done(id)) => {
             this.docs.log.undo = None;
             this.docs.log.take_focus(window, cx);
-            key = Some(id.into());
+            key = Some(Key {
+              log: of,
+              name: id.into(),
+            });
           }
           Ok(Noted::Changed(_) | Noted::Twins) => {
             this.docs.log.said = Some(format!(
@@ -860,9 +873,10 @@ impl Mako {
     .detach();
   }
 
-  /// Opens the form with these words.
+  /// Opens the form with these words for a log.
   fn write(
     &mut self,
+    of: Arc<LogOf>,
     target: Target,
     text: Option<String>,
     day: Option<Date>,
@@ -926,6 +940,7 @@ impl Mako {
       from: (from, day),
       is_saving: false,
       leave: None,
+      log: of,
       target,
     });
     cx.notify();
@@ -942,8 +957,8 @@ impl Mako {
 enum Target {
   Comment(Entry),
   New,
-  /// An entry of theirs, by its key in the log and its ID in the file.
-  Yours(SharedString, String),
+  /// An entry of theirs, by its key on the screen and its ID in the file.
+  Yours(Key, String),
 }
 
 impl Target {
@@ -959,8 +974,8 @@ impl Target {
 pub(super) struct Undo {
   change: Change,
   focus: FocusHandle,
-  /// The host whose log they were in.
-  host: String,
+  /// The log that they were in.
+  log: Arc<LogOf>,
   noun: &'static str,
 }
 
@@ -984,6 +999,8 @@ pub(super) struct Writing {
   is_saving: bool,
   /// Where the user goes once this is saved.
   leave: Option<Leave>,
+  /// The log that it goes to.
+  log: Arc<LogOf>,
   target: Target,
 }
 
@@ -1001,9 +1018,12 @@ impl Writing {
   }
 
   /// The key of the entry that has the form, or nothing for a new one.
-  pub fn key(&self) -> Option<SharedString> {
+  pub fn key(&self) -> Option<Key> {
     match &self.target {
-      Target::Comment(entry) => Some(entry.id().clone().into()),
+      Target::Comment(entry) => Some(Key {
+        log: self.log.clone(),
+        name: entry.id().clone().into(),
+      }),
       Target::New => None,
       Target::Yours(key, _) => Some(key.clone()),
     }

@@ -562,7 +562,7 @@ pub enum Lead {
 }
 
 /// Whose change log this is. A host can have any name, `lab` too, so no name stands for the lab.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum LogOf {
   Host(String),
   Lab,

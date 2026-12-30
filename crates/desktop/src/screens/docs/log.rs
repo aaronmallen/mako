@@ -2,6 +2,7 @@
 
 use std::{
   collections::{HashMap, HashSet},
+  fmt::{self, Display, Formatter},
   sync::Arc,
   time::{Duration, Instant},
 };
@@ -114,6 +115,19 @@ impl Find {
   }
 }
 
+/// What tells an entry from all others, also after its file changed. Two logs can have entries of the same name.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct Key {
+  pub(super) log: Arc<LogOf>,
+  pub(super) name: SharedString,
+}
+
+impl Display for Key {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+    self.name.fmt(formatter)
+  }
+}
+
 /// What the log can be narrowed to.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Kind {
@@ -179,20 +193,20 @@ pub struct LogScreen {
   /// How many entries show.
   count: usize,
   /// The entry that the keyboard is on.
-  current: Option<SharedString>,
+  current: Option<Key>,
   find: Entity<InputState>,
   /// The entry that the user went to by its date.
-  found: Option<SharedString>,
+  found: Option<Key>,
   go_to: Entity<InputState>,
   host: String,
   kind: Kind,
   made: Option<Made>,
-  opened: HashMap<SharedString, usize>,
+  opened: HashMap<Key, usize>,
   pub(super) page: LongPage<Row>,
   /// Why the file cannot be read.
   problem: Option<Problem>,
   /// The entry to go to once the file has it.
-  reveal: Option<SharedString>,
+  reveal: Option<Key>,
   row_focus: FocusHandle,
   /// What happened to the words that the user wrote last.
   pub(super) said: Option<String>,
@@ -250,7 +264,7 @@ impl LogScreen {
   }
 
   /// Puts the keyboard on this entry.
-  pub(super) fn focus_row(&mut self, key: SharedString, window: &mut Window, cx: &mut App) {
+  pub(super) fn focus_row(&mut self, key: Key, window: &mut Window, cx: &mut App) {
     self.current = Some(key);
     self.take_focus(window, cx);
   }
@@ -307,10 +321,6 @@ impl LogScreen {
     })
   }
 
-  pub fn host(&self) -> &str {
-    &self.host
-  }
-
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
     let is_writing = self
       .writing
@@ -324,6 +334,11 @@ impl LogScreen {
 
   pub const fn is_writing(&self) -> bool {
     self.writing.is_some()
+  }
+
+  /// The log that is open.
+  pub(super) fn log(&self) -> Arc<LogOf> {
+    Arc::new(LogOf::Host(self.host.clone()))
   }
 
   /// Turns to the log of another host, from its top.
@@ -392,7 +407,7 @@ impl LogScreen {
     }
   }
 
-  fn form(&self) -> Option<(SharedString, FocusHandle)> {
+  fn form(&self) -> Option<(Key, FocusHandle)> {
     let writing = self.writing.as_ref()?;
     Some((writing.key()?, writing.form().clone()))
   }
@@ -416,7 +431,7 @@ impl LogScreen {
   }
 
   /// Scrolls to an entry that is this far down the log.
-  fn show(&mut self, key: &SharedString, at: usize) {
+  fn show(&mut self, key: &Key, at: usize) {
     self.count = self.count.max(at + 1);
     self.current = Some(key.clone());
     let Some(read) = &self.seen else {
@@ -453,7 +468,7 @@ impl LogScreen {
   /// Moves the keyboard to the next entry, or to the one before.
   fn step(&mut self, by: isize, window: &mut Window, cx: &mut App) -> bool {
     let rows = self.page.rows();
-    let things: Vec<(usize, &SharedString)> = rows
+    let things: Vec<(usize, &Key)> = rows
       .iter()
       .enumerate()
       .filter_map(|(at, row)| match row {
@@ -536,7 +551,8 @@ impl LogScreen {
 
   #[cfg(test)]
   pub fn opened(&self, key: &str) -> Option<usize> {
-    self.opened.get(key).copied()
+    let mut opened = self.opened.iter();
+    opened.find_map(|(opened, count)| (opened.name == key).then_some(*count))
   }
 }
 
@@ -546,20 +562,21 @@ struct Made {
   count: usize,
   find: Find,
   /// The entry that has the open form, and the focus of that.
-  form: Option<(SharedString, FocusHandle)>,
-  opened: HashMap<SharedString, usize>,
+  form: Option<(Key, FocusHandle)>,
+  opened: HashMap<Key, usize>,
   things: usize,
   today: Date,
 }
 
 impl Mako {
-  /// Whether the user can write in the log of a host now.
-  pub(super) fn can_write_log(&self, host: &str) -> bool {
-    let docs = self.docs_folder.now.hosts.get(host);
-    let is_blocked = docs
-      .and_then(|docs| docs.problem.as_ref())
-      .and_then(unwritten)
-      .is_some();
+  /// Whether the user can write in this log now.
+  pub(super) fn can_write_log(&self, log: &LogOf) -> bool {
+    let docs = &self.docs_folder.now;
+    let problem = match log {
+      LogOf::Host(host) => docs.hosts.get(host).and_then(|docs| docs.problem.as_ref()),
+      LogOf::Lab => docs.lab.problem.as_ref(),
+    };
+    let is_blocked = problem.and_then(unwritten).is_some();
     !is_blocked && !self.docs_folder.has_folder_problem()
   }
 
@@ -579,12 +596,12 @@ impl Mako {
     let turn = log.turn;
     let latest = log.waiting.as_ref().map(|(read, _)| read).or(log.seen.as_ref());
     let stamp = latest.map(|read| read.stamp);
-    let (monitor, host) = (self.monitor.clone(), log.host.clone());
+    let (monitor, host, of) = (self.monitor.clone(), log.host.clone(), log.log());
     let reading = cx.background_executor().spawn(async move {
-      let read = monitor.log(&LogOf::Host(host.clone()), stamp).map(|read| {
+      let read = monitor.log(&of, stamp).map(|read| {
         read.map(|(stamp, page)| Read {
           stamp,
-          things: things(page),
+          things: things(&of, page),
         })
       });
       (host, read)
@@ -742,7 +759,7 @@ impl Mako {
           .child(count)
           .test_support()
       }))
-      .child(self.log_writer(self.can_write_log(name), cx))
+      .child(self.log_writer(self.can_write_log(&log.log()), cx))
       .children(state_box)
       .children(unwritten.map(|reason| {
         let title = format!("Mako cannot write the change log of {name}");
@@ -896,9 +913,9 @@ impl Mako {
 
   /// What the keyboard does in the log. It returns whether the key was one of its own.
   pub(super) fn press_in_log(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-    let can_write = self.settings.docs().is_some() && self.can_write_log(self.docs.log.host());
+    let can_write = self.settings.docs().is_some() && self.can_write_log(&self.docs.log.log());
     match key {
-      "c" if can_write => self.comment_here(window, cx),
+      "c" => self.comment_here(window, cx),
       "w" if can_write => self.add_entry(window, cx),
       "/" | "f" => self.docs.log.search(window, cx),
       "g" => {
@@ -919,7 +936,7 @@ impl Mako {
   }
 
   /// Reads the log again at once, since the user changed it, and goes to this entry.
-  pub(super) fn read_log_now(&mut self, key: Option<SharedString>, cx: &mut Context<Self>) {
+  pub(super) fn read_log_now(&mut self, key: Option<Key>, cx: &mut Context<Self>) {
     let log = &mut self.docs.log;
     log.asked = None;
     log.reveal = key;
@@ -1003,7 +1020,7 @@ impl Mako {
     let outer = div().px(px(10.0)).py(px(2.0));
     let buttons = || {
       self
-        .log_buttons(thing, self.can_write_log(log.host()), cx)
+        .log_buttons(thing, self.can_write_log(&thing.key.log), cx)
         .filter(|_| !has_form)
     };
     let form = || has_form.then(|| self.log_form(cx)).flatten();
@@ -1280,8 +1297,7 @@ pub struct Thing {
   /// The day of this computer. The file has the day in UTC.
   pub(super) day: Option<Date>,
   pub(super) item: Item,
-  /// What tells it from the others, also after the file changed.
-  pub(super) key: SharedString,
+  pub(super) key: Key,
 }
 
 impl Thing {
@@ -1396,7 +1412,7 @@ fn counted(number: usize, one: &str, more: &str) -> String {
 }
 
 /// The entry that the keyboard comes to first.
-fn first(rows: &[Row]) -> Option<&SharedString> {
+fn first(rows: &[Row]) -> Option<&Key> {
   rows.iter().find_map(|row| match row {
     Row::Thing {
       thing, ..
@@ -1442,7 +1458,7 @@ fn is_kernel(package: &str) -> bool {
   starts.iter().any(|start| package.starts_with(start)) || names.contains(&package)
 }
 
-fn is_key(row: &Row, key: &SharedString) -> bool {
+fn is_key(row: &Row, key: &Key) -> bool {
   matches!(row, Row::Thing { thing, .. } if thing.key == *key)
 }
 
@@ -1497,7 +1513,7 @@ fn missing(reason: &str, fetched: Option<&Fetched>) -> String {
 
 /// How many looks of the new log found something that the search lets through and are not in the old one.
 fn news(old: &[Arc<Thing>], new: &[Arc<Thing>], find: &Find) -> usize {
-  let old: HashSet<&SharedString> = old.iter().map(|thing| &thing.key).collect();
+  let old: HashSet<&Key> = old.iter().map(|thing| &thing.key).collect();
   let new = new.iter().filter(|thing| thing.changes().is_some());
   new
     .filter(|thing| !old.contains(&thing.key) && find.lets_in(thing))
@@ -1642,13 +1658,13 @@ fn summary(entry: &Entry) -> Option<String> {
 }
 
 /// Puts the log in the order of the screen: the days of this computer, with the entries of the user first in each.
-fn things(page: Page) -> Things {
+fn things(log: &Arc<LogOf>, page: Page) -> Things {
   let mut typed = 0;
   let mut things: Vec<Arc<Thing>> = page
     .items
     .into_iter()
     .map(|item| {
-      let (day, key) = match &item.kind {
+      let (day, name) = match &item.kind {
         ItemKind::Found {
           entry, ..
         } => (Some(local_day(entry.to())), entry.id().clone()),
@@ -1669,7 +1685,10 @@ fn things(page: Page) -> Things {
       Arc::new(Thing {
         day,
         item,
-        key: key.into(),
+        key: Key {
+          log: log.clone(),
+          name: name.into(),
+        },
       })
     })
     .collect();
@@ -1759,4 +1778,50 @@ fn yours(label: &str, text: &str, palette: &Palette) -> Div {
         .child(div().min_w(px(0.0)).child(label.to_owned())),
     )
     .child(div().max_w_full().child(text.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod things {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_tells_the_same_entries_of_two_logs_apart() {
+      let text = "# Change log of box\n\n<!-- mako log 1 -->\n\n## 2026-12-27\n\n### In the hour before 12:00\n\n\
+                  <!-- mako a1-1 2026-12-27T11:00:00Z 2026-12-27T12:00:00Z -->\n\n- `+` Installed curl\n\n\
+                  ### You wrote\n\nMine, with no mark.\n\n## 2026-12-26\n\nA line of text.\n";
+      let read = |log| things(&Arc::new(log), Page::parse(text).unwrap());
+      let (host, lab) = (read(LogOf::Host("lab".into())), read(LogOf::Lab));
+      assert_eq!(
+        host.iter().map(|thing| thing.key.to_string()).collect::<Vec<_>>(),
+        ["typed 1", "a1-1", "typed 2"]
+      );
+      let both: Vec<Arc<Thing>> = host.iter().chain(&*lab).cloned().collect();
+      assert_eq!(both.iter().map(|thing| &thing.key).collect::<HashSet<_>>().len(), 6);
+      assert_eq!(news(&host, &both, &Find::default()), 1);
+      // A fold that is open in one of them stays closed in the other.
+      let made = Made {
+        count: STEP,
+        find: Find::default(),
+        form: None,
+        opened: HashMap::from([(lab[1].key.clone(), FOLD)]),
+        things: 0,
+        today: today(),
+      };
+      let (rows, _) = rows(&both, &made);
+      let open = rows.iter().filter_map(|row| match row {
+        Row::Thing {
+          open: Some(_),
+          thing,
+          ..
+        } => Some(&thing.key),
+        _ => None,
+      });
+      assert_eq!(open.collect::<Vec<_>>(), [&lab[1].key]);
+    }
+  }
 }
