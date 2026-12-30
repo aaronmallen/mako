@@ -232,18 +232,22 @@ mod tests {
   use super::*;
 
   mod gem {
-    use pretty_assertions::assert_eq;
-
     use super::*;
 
-    #[test]
-    fn it_reads_back_the_name_it_writes() {
-      for gem in Gem::ALL.into_iter().chain([Gem::Custom(0x00_6c_ff)]) {
-        assert_eq!(Gem::try_from(String::from(gem)).unwrap(), gem);
-      }
-      assert_eq!(String::from(Gem::Custom(0x00_6c_ff)), "#006cff");
-      for wrong in ["purple", "#fff", "#+12345", ""] {
-        assert!(Gem::try_from(wrong.to_owned()).is_err(), "{wrong}");
+    mod try_from {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_reads_back_the_name_it_writes() {
+        for gem in Gem::ALL.into_iter().chain([Gem::Custom(0x00_6c_ff)]) {
+          assert_eq!(Gem::try_from(String::from(gem)).unwrap(), gem);
+        }
+        assert_eq!(String::from(Gem::Custom(0x00_6c_ff)), "#006cff");
+        for wrong in ["purple", "#fff", "#+12345", ""] {
+          assert!(Gem::try_from(wrong.to_owned()).is_err(), "{wrong}");
+        }
       }
     }
   }

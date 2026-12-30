@@ -315,49 +315,53 @@ mod tests {
   }
 
   mod remembering {
-    use pretty_assertions::assert_eq;
-
     use super::*;
 
     fn key(keyring: &impl Keyring) -> Option<String> {
       keyring.load_key().unwrap().map(|key| key.as_str().to_owned())
     }
 
-    #[test]
-    fn it_reads_again_after_a_save_after_nothing_and_after_its_time() {
-      let counting = Arc::new(Counting::default());
-      let keyring = Remembering::new(counting.clone(), Duration::from_millis(300));
-      assert_eq!(key(&keyring), None);
-      assert_eq!(key(&keyring), None);
-      assert_eq!(counting.reads.load(Ordering::SeqCst), 2);
-      keyring.save_key("zq-old").unwrap();
-      assert_eq!(key(&keyring).as_deref(), Some("zq-old"));
-      assert_eq!(counting.reads.load(Ordering::SeqCst), 3);
-      // The old one is still in memory here.
-      keyring.save_key("zq-new").unwrap();
-      assert_eq!(key(&keyring).as_deref(), Some("zq-new"));
-      *counting.key.lock().unwrap() = Some("zq-other".into());
-      assert_eq!(key(&keyring).as_deref(), Some("zq-new"));
-      assert_eq!(counting.reads.load(Ordering::SeqCst), 4);
-      std::thread::sleep(Duration::from_millis(400));
-      assert_eq!(key(&keyring).as_deref(), Some("zq-other"));
-    }
+    mod load_key {
+      use pretty_assertions::assert_eq;
 
-    #[test]
-    fn it_reads_the_key_once_for_hosts_that_ask_at_once() {
-      let counting = Arc::new(Counting::default());
-      *counting.key.lock().unwrap() = Some("zq-key".into());
-      let keyring = Arc::new(Remembering::new(counting.clone(), Duration::from_secs(600)));
-      let threads: Vec<_> = (0..6)
-        .map(|_| {
-          let keyring = keyring.clone();
-          std::thread::spawn(move || key(&*keyring))
-        })
-        .collect();
-      for thread in threads {
-        assert_eq!(thread.join().unwrap().as_deref(), Some("zq-key"));
+      use super::*;
+
+      #[test]
+      fn it_reads_again_after_a_save_after_nothing_and_after_its_time() {
+        let counting = Arc::new(Counting::default());
+        let keyring = Remembering::new(counting.clone(), Duration::from_millis(300));
+        assert_eq!(key(&keyring), None);
+        assert_eq!(key(&keyring), None);
+        assert_eq!(counting.reads.load(Ordering::SeqCst), 2);
+        keyring.save_key("zq-old").unwrap();
+        assert_eq!(key(&keyring).as_deref(), Some("zq-old"));
+        assert_eq!(counting.reads.load(Ordering::SeqCst), 3);
+        // The old one is still in memory here.
+        keyring.save_key("zq-new").unwrap();
+        assert_eq!(key(&keyring).as_deref(), Some("zq-new"));
+        *counting.key.lock().unwrap() = Some("zq-other".into());
+        assert_eq!(key(&keyring).as_deref(), Some("zq-new"));
+        assert_eq!(counting.reads.load(Ordering::SeqCst), 4);
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(key(&keyring).as_deref(), Some("zq-other"));
       }
-      assert_eq!(counting.reads.load(Ordering::SeqCst), 1);
+
+      #[test]
+      fn it_reads_the_key_once_for_hosts_that_ask_at_once() {
+        let counting = Arc::new(Counting::default());
+        *counting.key.lock().unwrap() = Some("zq-key".into());
+        let keyring = Arc::new(Remembering::new(counting.clone(), Duration::from_secs(600)));
+        let threads: Vec<_> = (0..6)
+          .map(|_| {
+            let keyring = keyring.clone();
+            std::thread::spawn(move || key(&*keyring))
+          })
+          .collect();
+        for thread in threads {
+          assert_eq!(thread.join().unwrap().as_deref(), Some("zq-key"));
+        }
+        assert_eq!(counting.reads.load(Ordering::SeqCst), 1);
+      }
     }
   }
 

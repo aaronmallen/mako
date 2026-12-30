@@ -449,17 +449,21 @@ mod tests {
   use super::*;
 
   mod clock {
-    use pretty_assertions::assert_eq;
-
     use super::*;
 
-    #[test]
-    fn it_takes_a_format_that_works_and_refuses_others() {
-      for name in ["12h", "24h", "%H.%M"] {
-        assert_eq!(Clock::try_from(name.to_owned()).unwrap().to_string(), name);
-      }
-      for wrong in ["", "noon", "%Q"] {
-        assert!(Clock::try_from(wrong.to_owned()).is_err(), "{wrong}");
+    mod try_from {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_takes_a_format_that_works_and_refuses_others() {
+        for name in ["12h", "24h", "%H.%M"] {
+          assert_eq!(Clock::try_from(name.to_owned()).unwrap().to_string(), name);
+        }
+        for wrong in ["", "noon", "%Q"] {
+          assert!(Clock::try_from(wrong.to_owned()).is_err(), "{wrong}");
+        }
       }
     }
   }
