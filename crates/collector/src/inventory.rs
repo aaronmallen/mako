@@ -539,15 +539,17 @@ mod tests {
   mod read {
     use pretty_assertions::assert_eq;
 
+    use super::*;
+
     #[test]
     fn it_reads_this_computer_twice_with_one_result() {
-      let first = super::super::read().unwrap();
+      let first = read().unwrap();
       let facts = first.facts();
       for part in [facts.kernel(), facts.system(), facts.cpu()] {
         assert!(part.read().is_some_and(|text| !text.is_empty()), "{facts:?}");
       }
       assert!(facts.memory().read().is_some_and(|bytes| *bytes > 0), "{facts:?}");
-      assert_eq!(super::super::read().unwrap().facts(), facts);
+      assert_eq!(read().unwrap().facts(), facts);
     }
   }
 }
