@@ -722,6 +722,23 @@ mod mako {
   }
 
   #[test]
+  fn it_draws_each_tenth_of_a_second() {
+    let mut stage = Stage::with_themes("redraw = '100ms'", &[], Vec::new());
+    for _ in 0..10 {
+      stage.cx.update(|cx| {
+        stage.mako.update(cx, |mako, _| {
+          mako.paused = false;
+          mako.captured_at = 0;
+        });
+      });
+      stage.cx.advance_clock(Duration::from_millis(99));
+      assert_eq!(stage.read(|mako| mako.captured_at), 0);
+      stage.cx.advance_clock(Duration::from_millis(1));
+      assert_ne!(stage.read(|mako| mako.captured_at), 0);
+    }
+  }
+
+  #[test]
   fn it_draws_every_screen_in_both_modes() {
     let mut stage = Stage::new(hosts());
     for (mode, name) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
@@ -962,9 +979,9 @@ mod mako {
     stage.press(&["space"]);
     assert!(!stage.read(|mako| mako.paused));
     stage.press(&["+"]);
-    assert_eq!(stage.monitor.settings().redraw(), mako_config::Redraw::Two);
+    assert_eq!(stage.monitor.settings().redraw(), mako_config::Redraw::TWO);
     stage.press(&["-"]);
-    assert_eq!(stage.monitor.settings().redraw(), mako_config::Redraw::One);
+    assert_eq!(stage.monitor.settings().redraw(), mako_config::Redraw::ONE);
   }
 
   #[test]
@@ -1059,6 +1076,16 @@ mod mako {
     assert!(stage.shows("save-host"));
     stage.open(Screen::Host("nas-03".into()));
     stage.save("host-stopped");
+  }
+
+  #[test]
+  fn it_shows_a_redraw_time_between_the_choices() {
+    let mut stage = Stage::with_themes("redraw = '300ms'", &[], hosts());
+    assert_eq!(stage.label("redraw").as_deref(), Some("redraw 300ms"));
+    stage.open(Screen::Options);
+    stage.save("redraw-300ms");
+    stage.click("Redraw interval: 2s");
+    assert_eq!(stage.label("redraw").as_deref(), Some("redraw 2s"));
   }
 
   #[test]

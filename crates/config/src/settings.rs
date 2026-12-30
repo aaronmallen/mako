@@ -164,29 +164,71 @@ impl Panel {
   ];
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub enum Redraw {
-  #[serde(rename = "5s")]
-  Five,
-  #[default]
-  #[serde(rename = "1s")]
-  One,
-  #[serde(rename = "10s")]
-  Ten,
-  #[serde(rename = "2s")]
-  Two,
-}
+/// Tenths of a second, from one through a hundred.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(into = "String", try_from = "String")]
+pub struct Redraw(u8);
 
 impl Redraw {
-  pub const ALL: [Self; 4] = [Self::One, Self::Two, Self::Five, Self::Ten];
+  pub const ALL: [Self; 4] = [Self::ONE, Self::TWO, Self::FIVE, Self::TEN];
+  pub const FIVE: Self = Self(50);
+  pub const ONE: Self = Self(10);
+  pub const TEN: Self = Self(100);
+  pub const TWO: Self = Self(20);
 
   pub const fn interval(self) -> Duration {
-    Duration::from_secs(match self {
-      Self::Five => 5,
-      Self::One => 1,
-      Self::Ten => 10,
-      Self::Two => 2,
-    })
+    Duration::from_millis(self.0 as u64 * 100)
+  }
+}
+
+impl Default for Redraw {
+  fn default() -> Self {
+    Self::ONE
+  }
+}
+
+impl fmt::Display for Redraw {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let steps = self.0;
+    match (steps / 10, steps % 10) {
+      (0, _) => write!(formatter, "{steps}00ms"),
+      (seconds, 0) => write!(formatter, "{seconds}s"),
+      (seconds, tenth) => write!(formatter, "{seconds}.{tenth}s"),
+    }
+  }
+}
+
+impl From<Redraw> for String {
+  fn from(redraw: Redraw) -> Self {
+    redraw.to_string()
+  }
+}
+
+impl TryFrom<String> for Redraw {
+  type Error = Error;
+
+  fn try_from(text: String) -> Result<Self, Error> {
+    let steps = if let Some(number) = text.strip_suffix("00ms") {
+      number.parse::<u8>().ok()
+    } else {
+      text.strip_suffix('s').and_then(|number| {
+        let (whole, part) = number.split_once('.').unwrap_or((number, "0"));
+        if part.len() != 1 {
+          return None;
+        }
+        whole
+          .parse::<u8>()
+          .ok()?
+          .checked_mul(10)?
+          .checked_add(part.parse().ok()?)
+      })
+    };
+    match steps {
+      Some(steps @ 1..=100) if !text.starts_with('+') => Ok(Self(steps)),
+      _ => Err(Error::Invalid(format!(
+        "{text} is not a redraw time. Use 100ms to 10s in steps of 100ms, such as 300ms or 1.5s."
+      ))),
+    }
   }
 }
 
@@ -515,6 +557,28 @@ mod tests {
           let clock = Clock::try_from(old.to_owned()).unwrap();
           assert_eq!(clock.to_string(), new);
           assert_eq!(Clock::try_from(clock.to_string()).unwrap(), clock);
+        }
+      }
+    }
+  }
+
+  mod redraw {
+    use super::*;
+
+    mod try_from {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_writes_each_step_in_its_short_form() {
+        for step in 1..=100 {
+          let time = Redraw::try_from(format!("{step}00ms")).unwrap();
+          assert_eq!(time.interval(), Duration::from_millis(step * 100));
+          assert_eq!(Redraw::try_from(time.to_string()).unwrap(), time);
+        }
+        for (text, short) in [("0.5s", "500ms"), ("1000ms", "1s"), ("1500ms", "1.5s"), ("10s", "10s")] {
+          assert_eq!(Redraw::try_from(text.to_owned()).unwrap().to_string(), short);
         }
       }
     }

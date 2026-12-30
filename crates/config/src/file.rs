@@ -257,7 +257,7 @@ mod tests {
           assert_eq!((settings.theme(true), settings.theme(false)), ("mako-dark", "nord"));
           assert_eq!(settings.hosts().len(), 3);
           file
-            .save(&settings, &settings.clone().with_redraw(crate::Redraw::Two))
+            .save(&settings, &settings.clone().with_redraw(crate::Redraw::TWO))
             .unwrap();
           let saved = std::fs::read_to_string(file.path()).unwrap();
           assert!(saved.contains(&format!("theme_dark = {value} # mine")), "{saved}");
@@ -290,6 +290,36 @@ mod tests {
       }
 
       #[test]
+      fn it_reads_the_redraw_time_from_a_variable() {
+        if std::env::var_os("MAKO_TEST_REDRAW").is_none() {
+          let name = std::thread::current().name().unwrap().to_owned();
+          for text in ["300ms", "250ms"] {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+              .args(["--exact", &name])
+              .env("MAKO_TEST_REDRAW", "1")
+              .env("MAKO_REDRAW", text)
+              .output()
+              .unwrap();
+            let said = String::from_utf8_lossy(&child.stdout);
+            assert!(child.status.success() && said.contains("1 passed"), "{said}");
+          }
+          return;
+        }
+        let (_directory, file) = file("redraw = '5s'");
+        if std::env::var("MAKO_REDRAW").unwrap() == "300ms" {
+          assert_eq!(file.load().unwrap().redraw().to_string(), "300ms");
+        } else {
+          assert!(
+            file
+              .load()
+              .unwrap_err()
+              .to_string()
+              .contains("250ms is not a redraw time.")
+          );
+        }
+      }
+
+      #[test]
       fn it_reads_the_settings_of_26_12_1_with_its_presets() {
         let (_directory, file) = file(
           "redraw = '5s'\npreset = 'Preset 1'\npresets = [{ name = 'Preset 1', panels = ['cpu'] }]\n\n\
@@ -297,16 +327,16 @@ mod tests {
         );
         let settings = file.load().unwrap();
         let host = &settings.hosts()[0];
-        assert_eq!(settings.redraw(), crate::Redraw::Five);
+        assert_eq!(settings.redraw(), crate::Redraw::FIVE);
         assert_eq!(
           (host.name().as_str(), host.interface().as_deref()),
           ("pi", Some("eth0"))
         );
         assert_eq!(host.panels(), &None);
         file
-          .save(&settings, &settings.clone().with_redraw(crate::Redraw::Two))
+          .save(&settings, &settings.clone().with_redraw(crate::Redraw::TWO))
           .unwrap();
-        assert_eq!(file.load().unwrap(), settings.with_redraw(crate::Redraw::Two));
+        assert_eq!(file.load().unwrap(), settings.with_redraw(crate::Redraw::TWO));
       }
 
       #[test]
@@ -331,7 +361,7 @@ mod tests {
         assert_eq!((settings.theme(true), settings.theme(false)), ("coal", "chalk"));
         let changed = settings
           .clone()
-          .with_redraw(crate::Redraw::Two)
+          .with_redraw(crate::Redraw::TWO)
           .with_theme_dark(Some("amber".into()))
           .with_theme_light(None);
         file.save(&settings, &changed).unwrap();
@@ -339,6 +369,20 @@ mod tests {
           std::fs::read_to_string(file.path()).unwrap(),
           "theme_dark = 'nord'\nredraw = \"2s\"\n"
         );
+      }
+
+      #[test]
+      fn it_refuses_a_redraw_time_outside_the_steps() {
+        for text in ["0ms", "50ms", "250ms", "10.1s", "-1s", "1", "fast", ""] {
+          let (_directory, file) = file(&format!("redraw = '{text}'"));
+          let error = file.load().unwrap_err().to_string();
+          assert!(
+            error.contains(&format!(
+              "{text} is not a redraw time. Use 100ms to 10s in steps of 100ms, such as 300ms or 1.5s."
+            )),
+            "{error}"
+          );
+        }
       }
 
       #[test]
@@ -454,7 +498,7 @@ mod tests {
         let (_directory, file) = file("# keep\nredraw = \"5s\" # slow\nunknown = 1\n");
         let before = file.load().unwrap();
         file
-          .save(&before, &before.clone().with_redraw(crate::Redraw::Two))
+          .save(&before, &before.clone().with_redraw(crate::Redraw::TWO))
           .unwrap();
         assert_eq!(
           std::fs::read_to_string(file.path()).unwrap(),
@@ -564,6 +608,23 @@ mod tests {
         file.save(&settings, &more).unwrap();
         assert_eq!(file.load().unwrap(), more);
         assert_eq!(more.hosts()[3].approval(), Some(&known));
+      }
+
+      #[test]
+      fn it_keeps_the_form_of_a_redraw_time() {
+        let (_directory, file) = file("redraw = '0.5s' # fast\n");
+        let before = file.load().unwrap();
+        file
+          .save(
+            &before,
+            &before.clone().with_background_update(!before.background_update()),
+          )
+          .unwrap();
+        assert!(
+          std::fs::read_to_string(file.path())
+            .unwrap()
+            .starts_with("redraw = '0.5s' # fast\n")
+        );
       }
 
       #[test]

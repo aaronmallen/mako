@@ -534,7 +534,7 @@ fn it_shows_each_state_between_two_slow_redraws() {
     .update_window(lab.stage.window, |_, window, cx| {
       mako.update(cx, |mako, cx| {
         mako.paused = false;
-        mako.change_settings(|settings| settings.with_redraw(Redraw::Ten), window, cx);
+        mako.change_settings(|settings| settings.with_redraw(Redraw::TEN), window, cx);
       });
     })
     .unwrap();

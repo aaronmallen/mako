@@ -293,7 +293,7 @@ impl Mako {
       ("Live", palette.good)
     };
     let pause = if self.paused { "Resume" } else { "Pause" };
-    let interval = self.settings.redraw().interval().as_secs();
+    let interval = format!("redraw {}", self.settings.redraw());
     let layout = Layout::of(window, cx);
     #[cfg(test)]
     let layout = self.header_layout.unwrap_or(layout);
@@ -369,7 +369,13 @@ impl Mako {
             .test_support(),
         )
         .children(self.update_chip(cx))
-        .child(format!("redraw {interval}s"));
+        .child(
+          div()
+            .id("redraw")
+            .aria_label(interval.clone())
+            .child(interval.clone())
+            .test_support(),
+        );
       let content = div()
         .flex()
         .flex_1()
@@ -611,8 +617,11 @@ impl Mako {
   fn start_ticker(&mut self, cx: &Context<Self>) {
     let interval = self.settings.redraw().interval();
     self.ticker = cx.spawn(async move |this, cx| {
+      let mut tick = cx.background_executor().timer(interval);
       loop {
-        cx.background_executor().timer(interval).await;
+        tick.await;
+        // Start the next wait before the refresh. Only one tick can come due while it runs.
+        tick = cx.background_executor().timer(interval);
         let is_open = this.update(cx, |this, cx| {
           if !this.paused {
             this.refresh(cx);
@@ -626,11 +635,13 @@ impl Mako {
   }
 
   fn step_redraw(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-    let now = Redraw::ALL
-      .iter()
-      .position(|redraw| *redraw == self.settings.redraw())
-      .unwrap_or_default();
-    if let Some(next) = now.checked_add_signed(by).and_then(|next| Redraw::ALL.get(next)) {
+    let now = self.settings.redraw();
+    let next = if by > 0 {
+      Redraw::ALL.iter().find(|time| **time > now)
+    } else {
+      Redraw::ALL.iter().rev().find(|time| **time < now)
+    };
+    if let Some(next) = next {
       self.change_settings(|settings| settings.with_redraw(*next), window, cx);
     }
   }

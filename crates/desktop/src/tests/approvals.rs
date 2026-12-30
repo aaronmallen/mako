@@ -553,7 +553,7 @@ fn it_shows_a_change_between_two_slow_redraws_and_while_mako_is_paused() {
     .update_window(lab.stage.window, |_, window, cx| {
       mako.update(cx, |mako, cx| {
         mako.paused = false;
-        mako.change_settings(|settings| settings.with_redraw(Redraw::Ten), window, cx);
+        mako.change_settings(|settings| settings.with_redraw(Redraw::TEN), window, cx);
       });
     })
     .unwrap();

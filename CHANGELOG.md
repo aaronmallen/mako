@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Added
 
+- Set `redraw` in the settings file from `100ms` to `10s` in steps of `100ms`. An older Mako can only open the file
+  with `1s`, `2s`, `5s` or `10s`.
 - Help has "What's New", with the changes of the version that you run and a link to those of all versions. After an
   update, "See what's new" takes you there.
 - An agent can send readings as often as every 100 ms, and Mako asks for them when it draws a host that often. Update
