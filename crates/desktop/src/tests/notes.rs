@@ -279,6 +279,36 @@ fn it_keeps_the_edit_open_while_a_save_runs() {
 }
 
 #[test]
+fn it_keeps_a_text_that_the_file_has_too_without_a_backup() {
+  let mut lab = Lab::new(1200.0, Some("One\n"));
+  for leaves in [false, true] {
+    lab.start("edit-notes");
+    lab.stage.write("Mine ");
+    let text = lab.text();
+    lab.write_file(&text);
+    if leaves {
+      lab.stage.press(&["escape", "s"]);
+      lab.ask();
+      lab.stage.click("notes-save-first");
+    } else {
+      lab.stage.click("save-notes");
+    }
+    lab.stage.wait("the clash", |stage| stage.shows("notes-mine"));
+    lab.stage.click("notes-mine");
+    assert!(!lab.stage.shows("notes-ask"));
+    assert!(!lab.files().iter().any(|file| file.starts_with("notes (not kept, ")));
+    if leaves {
+      assert_eq!(lab.stage.read(|mako| mako.screen.clone()), Screen::Servers);
+    } else {
+      lab.status("Saved at ");
+      lab.stage.click("cancel-notes");
+    }
+    assert!(!lab.is_editing());
+  }
+  assert_eq!(lab.file(), "Mine Mine One\n");
+}
+
+#[test]
 fn it_loses_neither_text_when_the_file_changes_meanwhile() {
   for keeps_mine in [true, false] {
     let mut lab = Lab::new(1200.0, Some("One\n"));

@@ -436,6 +436,16 @@ impl Mako {
     };
     let theirs = theirs.clone();
     let mine = edit.field.read(cx).value();
+    if keeps_mine && theirs.text() == mine.as_str() {
+      // The file has this text already, so nothing is left over.
+      edit.ask = None;
+      edit.saving = Some(mine);
+      let seen = Seen {
+        document: Arc::new(Document::parse(&theirs.text())),
+        notes: theirs,
+      };
+      return self.take_saved(Ok(Ok(seen)), window, cx);
+    }
     let left = if keeps_mine { theirs.text() } else { mine.to_string() };
     if let Err(problem) = self.monitor.keep_aside(&host, FILE, &left) {
       edit.ask = Some(Ask::Failed(problem));

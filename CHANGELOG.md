@@ -61,6 +61,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   for those until its time was up. The same holds when it asks for approval.
 - The change log of a host calls a Debian package updated when only one of its two versions starts with the epoch `0:`.
   It said "Set back" for some.
+- "Keep mine" ends the question about changed notes when the file has the same text by now. It wrote one more backup
+  with each click and asked on.
 - When you change the day of an entry in the change log while Mako saves it, the form stays open with the new day. It
   closed, and the file kept the earlier day.
 - Cancel waits while Mako saves notes or an entry of the change log. You could discard the text and open another entry,
