@@ -4,11 +4,13 @@ pub mod inventory;
 mod local;
 mod quick;
 mod remote;
+mod slower;
 
 pub use filter::interfaces;
 pub use local::Collector;
 pub use quick::Quick;
 pub use remote::{Error, Heard, Parser, READ_ALL, script};
+pub use slower::Slower;
 
 const PROCESS_LIMIT: usize = 100;
 

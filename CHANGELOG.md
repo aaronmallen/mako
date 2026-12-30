@@ -51,6 +51,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   said that you had stopped it.
 - The watcher starts again with two hosts whose names differ only in case, such as `Pi` and `pi`, and with more than 200
   hosts. Nothing watched, and no alert went out.
+- When the program that reads the GPUs of a computer hangs, Mako and the agent end it after 30 seconds and ask again.
+  The GPUs went away and did not come back until a restart.
 - When `mako-agent approve` finds no agent on your folder, it says how to find the user and the folder of an agent that
   runs as a service, and what to run then.
 - On a Mac where you are not logged in on the screen, the install command stops before it changes anything. It put the

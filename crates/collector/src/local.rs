@@ -3,6 +3,7 @@ use std::{
   process::Command,
   sync::{
     Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
     mpsc::{self, RecvTimeoutError},
   },
   time::{Duration, Instant},
@@ -14,18 +15,21 @@ use sysinfo::{
   UpdateKind, Users,
 };
 
-use crate::{PROCESS_LIMIT, filter, gpu};
+use crate::{PROCESS_LIMIT, filter, gpu, inventory};
 
+/// How long a program that reads the GPUs may take.
+const GPU_PATIENCE: Duration = Duration::from_secs(30);
 /// The least time between two probes of the GPUs, each of which starts a program.
 const GPU_REST: Duration = Duration::from_secs(2);
 /// The same on a computer that showed none.
-const NO_GPU_REST: Duration = Duration::from_secs(60);
+pub const NO_GPU_REST: Duration = Duration::from_secs(60);
 
 pub struct Collector {
   components: Option<Components>,
   disks: Disks,
-  /// Hears of each snapshot, so that nothing asks for the GPUs more often than somebody reads them.
-  gpu_uses: mpsc::Sender<Instant>,
+  /// Hears of each snapshot, so that nothing asks for the GPUs more often than somebody reads them. Absent when this
+  /// reads no GPUs.
+  gpu_uses: Option<mpsc::Sender<Instant>>,
   gpus: Arc<Mutex<(Instant, Vec<Gpu>)>>,
   has_processes: bool,
   networks: Networks,
@@ -38,27 +42,34 @@ pub struct Collector {
 impl Collector {
   /// The process list costs the most, so a caller that reads none can leave it out.
   pub fn new(has_processes: bool) -> Result<Self, sysinfo::Error> {
-    let gpus = Arc::new(Mutex::new((Instant::now(), Vec::new())));
-    let latest = gpus.clone();
+    let mut collector = Self::without_gpus(has_processes)?;
+    let latest = collector.gpus.clone();
     let (gpu_uses, uses) = mpsc::channel();
     std::thread::spawn(move || {
       let mut pace = GpuPace::default();
       loop {
-        let read = read_gpus();
+        let read = read_gpus(&AtomicBool::new(false));
         let now = Instant::now();
-        pace.probe(now, !read.is_empty());
-        *latest.lock().unwrap() = (now, read);
+        pace.probe(now, read.as_ref().is_none_or(|read| !read.is_empty()));
+        if let Some(read) = read {
+          *latest.lock().unwrap() = (now, read);
+        }
         // The thread ends with its collector.
         if !pace.wait(&uses) {
           return;
         }
       }
     });
+    collector.gpu_uses = Some(gpu_uses);
+    Ok(collector)
+  }
+
+  pub(crate) fn without_gpus(has_processes: bool) -> Result<Self, sysinfo::Error> {
     let mut collector = Self {
       components: Components::new_with_refreshed_list().ok(),
       disks: Disks::new_with_refreshed_list()?,
-      gpu_uses,
-      gpus,
+      gpu_uses: None,
+      gpus: Arc::new(Mutex::new((Instant::now(), Vec::new()))),
       has_processes,
       networks: Networks::new_with_refreshed_list()?,
       refreshed: Instant::now(),
@@ -72,6 +83,14 @@ impl Collector {
     };
     collector.refresh();
     Ok(collector)
+  }
+
+  /// Goes on after a rest in which others read this host: with their GPUs, and with rates that count from now on.
+  pub fn resume(&mut self, newest: &Snapshot) {
+    if !newest.gpus_pending() {
+      *self.gpus.lock().unwrap() = (Instant::now(), newest.gpus().clone());
+    }
+    self.refresh();
   }
 
   pub fn snapshot(&mut self) -> Snapshot {
@@ -138,7 +157,9 @@ impl Collector {
 
   fn gpus(&self) -> Vec<Gpu> {
     // The thread lives as long as this sender.
-    let _ = self.gpu_uses.send(Instant::now());
+    if let Some(uses) = &self.gpu_uses {
+      let _ = uses.send(Instant::now());
+    }
     let gpus = self.gpus.lock().unwrap();
     if gpus.0.elapsed() > Duration::from_secs(90) {
       return Vec::new();
@@ -301,19 +322,52 @@ pub fn memory(system: &System) -> Memory {
     .with_used(used)
 }
 
-fn read_gpus() -> Vec<Gpu> {
-  let output = if cfg!(windows) {
-    Command::new("nvidia-smi").args(gpu::NVIDIA_QUERY).output()
-  } else {
-    Command::new("sh").args(["-c", gpu::SCRIPT]).output()
-  };
-  let text = output
-    .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-    .unwrap_or_default();
+/// Nothing when the program did not end in time or `is_over` came first. That does not mean that there is no GPU.
+pub fn read_gpus(is_over: &AtomicBool) -> Option<Vec<Gpu>> {
+  let text = run(gpu_command(), GPU_PATIENCE, is_over)?;
   if cfg!(windows) {
-    return text.lines().filter_map(gpu::nvidia).collect();
+    return Some(text.lines().filter_map(gpu::nvidia).collect());
   }
-  gpu::parse(&text.lines().collect::<Vec<_>>())
+  Some(gpu::parse(&text.lines().collect::<Vec<_>>()))
+}
+
+fn gpu_command() -> Command {
+  #[cfg(windows)]
+  {
+    use std::os::windows::process::CommandExt;
+    let mut command = Command::new("nvidia-smi");
+    // Without a window of its own.
+    command.args(gpu::NVIDIA_QUERY).creation_flags(0x0800_0000);
+    command
+  }
+  #[cfg(not(windows))]
+  {
+    use std::os::unix::process::CommandExt;
+    let mut command = Command::new("sh");
+    command.args(["-c", gpu::SCRIPT]).process_group(0);
+    command
+  }
+}
+
+/// What a program printed, which is nothing for one that is not there. It ends one that takes too long.
+fn run(command: Command, patience: Duration, is_over: &AtomicBool) -> Option<String> {
+  let Ok((mut child, output)) = inventory::start(command, "") else {
+    return Some(String::new());
+  };
+  let started = Instant::now();
+  loop {
+    match output.recv_timeout(patience.min(Duration::from_millis(100))) {
+      Ok(Ok(bytes)) => {
+        let _ = child.wait();
+        return Some(String::from_utf8_lossy(&bytes).into_owned());
+      }
+      Err(RecvTimeoutError::Timeout) if started.elapsed() < patience && !is_over.load(Ordering::Relaxed) => {}
+      _ => {
+        inventory::end(&mut child);
+        return None;
+      }
+    }
+  }
 }
 
 #[cfg(test)]
@@ -322,6 +376,22 @@ mod tests {
 
   mod collector {
     use super::*;
+
+    mod resume {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_goes_on_with_the_gpus_that_others_read() {
+        let mut collector = Collector::without_gpus(false).unwrap();
+        let newest = Snapshot::default().with_gpus(vec![Gpu::new("card", 12.0)]);
+        collector.resume(&newest);
+        assert_eq!(collector.snapshot().gpus(), newest.gpus());
+        collector.resume(&Snapshot::default().with_gpus_pending(true));
+        assert_eq!(collector.snapshot().gpus(), newest.gpus());
+      }
+    }
 
     mod snapshot {
       use pretty_assertions::assert_eq;
@@ -404,6 +474,41 @@ mod tests {
         let (probes, _) = follow(1..=130, false);
         assert_eq!(probes, [0, 60, 120]);
       }
+    }
+  }
+
+  #[cfg(unix)]
+  mod run {
+    use std::os::unix::process::CommandExt;
+
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    const LONG: Duration = Duration::from_secs(60);
+
+    fn shell(script: &str) -> Command {
+      let mut command = Command::new("sh");
+      command.args(["-c", script]).process_group(0);
+      command
+    }
+
+    #[test]
+    fn it_ends_a_program_that_hangs_or_that_nobody_needs() {
+      for (patience, is_over) in [(Duration::from_millis(300), false), (LONG, true)] {
+        let started = Instant::now();
+        // The output stays open until the inner program is gone too.
+        let read = run(shell("sleep 50 | cat"), patience, &AtomicBool::new(is_over));
+        assert_eq!(read, None);
+        assert!(started.elapsed() < Duration::from_secs(25));
+      }
+    }
+
+    #[test]
+    fn it_reads_nothing_from_a_program_that_is_not_there() {
+      let over = AtomicBool::new(false);
+      assert_eq!(run(Command::new("/no/such/program"), LONG, &over), Some(String::new()));
+      assert_eq!(run(shell("echo one"), LONG, &over), Some("one\n".into()));
     }
   }
 }

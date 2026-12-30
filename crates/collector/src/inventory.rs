@@ -136,6 +136,17 @@ enum System {
   Windows,
 }
 
+/// Ends a program with all that it started.
+pub(crate) fn end(child: &mut Child) {
+  #[cfg(unix)]
+  let _ = Command::new("sh")
+    .args(["-c", "kill -KILL -\"$1\"", "sh", &child.id().to_string()])
+    .stderr(Stdio::null())
+    .status();
+  let _ = child.kill();
+  let _ = child.wait();
+}
+
 /// Reads what `SCRIPT` printed.
 pub fn parse(text: &str) -> Result<Inventory, Error> {
   let frame = Frame::parse(text)?;
@@ -151,6 +162,30 @@ pub fn parse(text: &str) -> Result<Inventory, Error> {
 /// Looks at the computer this runs on. It takes some seconds, so call it from a thread of its own.
 pub fn read() -> Result<Inventory, Error> {
   parse(&output(command(), PATIENCE)?)
+}
+
+/// Starts a program with this input. Its whole output comes once it ends.
+pub(crate) fn start(
+  mut command: Command,
+  script: &str,
+) -> std::io::Result<(Child, mpsc::Receiver<std::io::Result<Vec<u8>>>)> {
+  let mut child = command
+    .stderr(Stdio::null())
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .spawn()?;
+  let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+  let (script, (sender, receiver)) = (script.to_owned(), mpsc::channel());
+  std::thread::spawn(move || {
+    // A shell that ends early closes this, and then the output is cut off too.
+    let _ = stdin.map(|mut stdin| stdin.write_all(script.as_bytes()));
+  });
+  std::thread::spawn(move || {
+    let mut bytes = Vec::new();
+    let result = stdout.map_or(Ok(0), |stdout| stdout.take(OUTPUT_LIMIT + 1).read_to_end(&mut bytes));
+    let _ = sender.send(result.map(|_| bytes));
+  });
+  Ok((child, receiver))
 }
 
 fn command() -> (Command, &'static str) {
@@ -180,35 +215,9 @@ fn command() -> (Command, &'static str) {
   }
 }
 
-/// Ends a look with all that it started.
-fn end(child: &mut Child) {
-  #[cfg(unix)]
-  let _ = Command::new("sh")
-    .args(["-c", "kill -KILL -\"$1\"", "sh", &child.id().to_string()])
-    .stderr(Stdio::null())
-    .status();
-  let _ = child.kill();
-  let _ = child.wait();
-}
-
 /// Runs a script and returns what it printed.
-fn output((mut command, script): (Command, &str), patience: Duration) -> Result<String, Error> {
-  let mut child = command
-    .stderr(Stdio::null())
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .spawn()?;
-  let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
-  let (script, (sender, receiver)) = (script.to_owned(), mpsc::channel());
-  std::thread::spawn(move || {
-    // A shell that ends early closes this, and then the output is cut off too.
-    let _ = stdin.map(|mut stdin| stdin.write_all(script.as_bytes()));
-  });
-  std::thread::spawn(move || {
-    let mut bytes = Vec::new();
-    let result = stdout.map_or(Ok(0), |stdout| stdout.take(OUTPUT_LIMIT + 1).read_to_end(&mut bytes));
-    let _ = sender.send(result.map(|_| bytes));
-  });
+fn output((command, script): (Command, &str), patience: Duration) -> Result<String, Error> {
+  let (mut child, receiver) = start(command, script)?;
   let result = receiver.recv_timeout(patience);
   end(&mut child);
   let bytes = result.map_err(|_| Error::Slow)??;

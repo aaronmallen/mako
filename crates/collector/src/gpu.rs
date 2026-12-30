@@ -1,5 +1,6 @@
 use mako_model::Gpu;
 
+#[cfg(windows)]
 pub const NVIDIA_QUERY: [&str; 2] = [
   "--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total,fan.speed,power.draw,power.limit",
   "--format=csv,noheader,nounits",
