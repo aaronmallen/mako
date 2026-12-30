@@ -20,6 +20,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Fixed
 
+- Mako asks a TrueNAS 27 host for its containers again when the first answer did not come or made no sense. The page of
+  the host showed none until Mako connected again.
 - Mako sends the secret of a token from 26.12.1 only to the agent that the token names. When another machine took the
   address of that agent, it got the secret.
 - The watcher does not run when another user of the computer can change its folder or its file, such as after a restore

@@ -190,20 +190,11 @@ pub async fn run(
   }
   let mut methods = vec!["system.info", "app.query"];
   if version == NEWEST {
-    state.containers = decode(
-      reporter,
-      "container.query",
-      client.call("container.query", json!([])).await,
-    );
-  }
-  if state.containers.is_some() {
-    methods.push("container.query");
-    if let Err(error) = client
-      .call("core.subscribe", json!(["container.metrics:{\"interval\":2}"]))
-      .await
-    {
-      log::warn!("{}: no container stats: {}", host.name(), reporter.explain(&error));
+    let answer = client.call("container.query", json!([])).await;
+    if !answer.as_ref().is_err_and(is_refusal) {
+      methods.push("container.query");
     }
+    state.learn(reporter, "container.query", answer);
   }
   let mut refresh = interval(Duration::from_secs(10));
   refresh.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -211,7 +202,18 @@ pub async fn run(
   let mut requests: Vec<(u64, &str, Instant)> = Vec::new();
   let mut look: Option<Look> = None;
   let mut has_stats = false;
+  let mut asks_for_metrics = false;
   loop {
+    // The first list can come late, and there is nothing to measure before it.
+    if state.containers.is_some() && !asks_for_metrics {
+      asks_for_metrics = true;
+      let params = json!(["container.metrics:{\"interval\":2}"]);
+      requests.push((
+        client.request("core.subscribe", params).await?,
+        "core.subscribe",
+        Instant::now(),
+      ));
+    }
     if look.as_ref().is_some_and(Look::is_done)
       && let Some(look) = look.take()
     {
@@ -242,7 +244,17 @@ pub async fn run(
         };
         if let Some(index) = requests.iter().position(|(id, ..)| message["id"].as_u64() == Some(*id)) {
           let (_, method, _) = requests.swap_remove(index);
-          state.learn(reporter, method, client::result(message, method));
+          let answer = client::result(message, method);
+          if method == "core.subscribe" {
+            if let Err(error) = answer {
+              log::warn!("{}: no container stats: {}", host.name(), reporter.explain(&error));
+            }
+            continue;
+          }
+          if method == "container.query" && state.containers.is_none() && answer.as_ref().is_err_and(is_refusal) {
+            methods.retain(|other| *other != method);
+          }
+          state.learn(reporter, method, answer);
           continue;
         }
         let collection = message["params"]["collection"].as_str().unwrap_or_default();
@@ -316,6 +328,12 @@ fn decode<T: serde::de::DeserializeOwned>(
     .and_then(|value| Ok(serde_json::from_value(value)?))
     .inspect_err(|error| log::warn!("{method}: {}", reporter.explain(error)))
     .ok()
+}
+
+/// Whether TrueNAS does not know a method or does not let this key use it, so that asking again is no use. It sends
+/// -32000 when it has too much to do, which passes.
+const fn is_refusal(error: &Error) -> bool {
+  matches!(error, Error::Rpc { code, .. } if *code != -32000)
 }
 
 /// Asks whose key this login used, and answers only when Mako did not know. The login of TrueNAS 27 that sends no key
@@ -399,41 +417,11 @@ mod tests {
       events
     }
 
-    /// Runs a source until a snapshot has apps, with a clock that runs ahead once Mako asked for them. It returns how
-    /// many there are, how often Mako asked and how many seconds went by.
+    /// Runs a source until a snapshot has apps. It returns how many there are, how often Mako asked and how many
+    /// seconds went by.
     async fn collect_apps(nas: &StandIn) -> (usize, usize, u64) {
-      let host = Target::new("nas", &nas.address, SourceType::TrueNas).with_key_owner(Some(OWNER.into()));
-      let (sender, mut receiver) = mpsc::unbounded_channel();
-      let source = Source::new(host).with_token(Some(Zeroizing::new(KEY.into())));
-      let task = tokio::spawn(source.run(sender));
-      while nas.calls("app.query") == 0 {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-      }
-      tokio::time::pause();
-      let start = Instant::now();
-      let count = 'apps: loop {
-        assert!(start.elapsed() < Duration::from_secs(60), "no apps came");
-        // The clock stands still while a blocking task runs, which gives the sockets time to deliver.
-        tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(5)))
-          .await
-          .unwrap();
-        tokio::time::advance(Duration::from_millis(250)).await;
-        while let Ok(event) = receiver.try_recv() {
-          match event {
-            Event::Snapshot(snapshot) => {
-              if let Some(apps) = snapshot.apps() {
-                break 'apps apps.len();
-              }
-            }
-            Event::Disconnected {
-              reason, ..
-            } => panic!("{reason}"),
-            _ => {}
-          }
-        }
-      };
-      task.abort();
-      (count, nas.calls("app.query"), start.elapsed().as_secs())
+      let (count, seconds) = collect_until(nas, "app.query", |snapshot| snapshot.apps().map(<[_]>::len)).await;
+      (count, nas.calls("app.query"), seconds)
     }
 
     /// Runs a source with a key that has an owner until it stops, or until a snapshot comes.
@@ -452,6 +440,44 @@ mod tests {
       }
       task.abort();
       events
+    }
+
+    /// Runs a source until `read` finds what it wants in a snapshot, with a clock that runs ahead once Mako called
+    /// `method`. It returns that and how many seconds went by.
+    async fn collect_until<T>(nas: &StandIn, method: &str, mut read: impl FnMut(&Snapshot) -> Option<T>) -> (T, u64) {
+      let host = Target::new("nas", &nas.address, SourceType::TrueNas).with_key_owner(Some(OWNER.into()));
+      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let source = Source::new(host).with_token(Some(Zeroizing::new(KEY.into())));
+      let task = tokio::spawn(source.run(sender));
+      while nas.calls(method) == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+      }
+      tokio::time::pause();
+      let start = Instant::now();
+      let found = 'found: loop {
+        assert!(start.elapsed() < Duration::from_secs(60), "nothing came");
+        // The clock stands still while a blocking task runs, which gives the sockets time to deliver.
+        tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(5)))
+          .await
+          .unwrap();
+        tokio::time::advance(Duration::from_millis(250)).await;
+        while let Ok(event) = receiver.try_recv() {
+          match event {
+            Event::Snapshot(snapshot) => {
+              if let Some(found) = read(&snapshot) {
+                break 'found found;
+              }
+            }
+            Event::Disconnected {
+              reason, ..
+            } => panic!("{reason}"),
+            _ => {}
+          }
+        }
+      };
+      task.abort();
+      tokio::time::resume();
+      (found, start.elapsed().as_secs())
     }
 
     /// Connects once, for as long as the server lets it, and says why that ended.
@@ -476,6 +502,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn it_asks_again_for_containers_after_a_failure_that_passes() {
+      for failure in [
+        Answer::Silence,
+        Answer::Result(Value::Null),
+        Answer::Error(json!({"code":-32000})),
+      ] {
+        let nas = StandIn::start(NEWEST).await;
+        let mut failure = Some(failure);
+        nas.on("container.query", move |_| failure.take().unwrap_or(Answer::Usual));
+        let mut lists = 0;
+        let (count, _) = collect_until(&nas, "container.query", |snapshot| {
+          let containers = snapshot.containers().as_ref()?;
+          lists += 1;
+          (lists == 2).then_some(containers.len())
+        })
+        .await;
+        assert_eq!(count, 2);
+        let script = nas.script();
+        let calls = script.received.iter();
+        let metrics = calls.filter(|(_, sent)| sent.to_string().contains("container.metrics"));
+        assert_eq!(metrics.count(), 1);
+      }
+    }
+
+    #[tokio::test]
     async fn it_asks_again_when_an_answer_never_comes() {
       let nas = StandIn::start(OLDER).await;
       let mut is_first = true;
@@ -489,6 +540,22 @@ mod tests {
       let (apps, asked, seconds) = collect_apps(&nas).await;
       assert_eq!((apps, asked), (2, 2));
       assert!((29..40).contains(&seconds), "{seconds}");
+    }
+
+    #[tokio::test]
+    async fn it_asks_once_for_containers_that_it_may_not_list() {
+      for code in [-32001, -32601] {
+        let nas = StandIn::start(NEWEST).await;
+        nas.on("container.query", move |_| Answer::Error(json!({"code":code})));
+        let mut count = 0;
+        collect_until(&nas, "container.query", |snapshot| {
+          assert!(snapshot.containers().is_none());
+          count += 1;
+          (count == 3).then_some(())
+        })
+        .await;
+        assert_eq!(nas.calls("container.query"), 1);
+      }
     }
 
     #[tokio::test]
