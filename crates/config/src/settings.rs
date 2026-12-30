@@ -262,6 +262,9 @@ pub struct Settings {
   docs: Option<PathBuf>,
   #[getset(get_copy = "pub")]
   graph_style: GraphStyle,
+  #[getset(skip)]
+  #[serde(skip_serializing_if = "Option::is_none")]
+  graphs: Option<Layout>,
   #[getset(get_copy = "pub")]
   history: History,
   #[getset(skip)]
@@ -283,7 +286,8 @@ pub struct Settings {
   network_scale: NetworkScale,
   #[getset(get_copy = "pub")]
   network_units: NetworkUnits,
-  #[getset(get = "pub")]
+  /// Kept as it was for versions that know only the original metrics.
+  #[getset(skip)]
   overview: Layout,
   /// The order of the panels in a host view. Panels it leaves out come last.
   #[getset(get = "pub")]
@@ -329,6 +333,10 @@ impl Settings {
 
   pub fn left_approvals(&self) -> &[LeftApproval] {
     &self.left_approvals
+  }
+
+  pub fn overview(&self) -> &Layout {
+    self.graphs.as_ref().unwrap_or(&self.overview)
   }
 
   /// The name of the theme for the dark or the light mode.
@@ -454,6 +462,11 @@ impl Settings {
     self
   }
 
+  pub fn with_overview(mut self, layout: Layout) -> Self {
+    self.graphs = Some(layout);
+    self
+  }
+
   /// Forgets the approval of a host, and leaves the host.
   pub fn without_approval(self, name: &str) -> Self {
     self.with_changed_host_by(name, |host| host.with_approval(None))
@@ -490,6 +503,7 @@ impl Default for Settings {
       disk_scale: DiskScale::default(),
       docs: None,
       graph_style: GraphStyle::default(),
+      graphs: None,
       history: History::default(),
       hosts: Vec::new(),
       install_updates: InstallUpdates::default(),

@@ -269,6 +269,7 @@ mod tests {
       .with_shows_docs(true);
     host.cpu_name = Some("CPU".into());
     let settings = Settings::default()
+      .with_overview(Layout::default())
       .with_theme_dark(Some("night".into()))
       .with_theme_light(Some("day".into()))
       .with_docs(Some("zq-docs".into()))
@@ -346,7 +347,7 @@ mod tests {
         let (settings, setup) = filled();
         assert_eq!(
           keys(&settings),
-          "background_update check_for_updates clock disk_scale docs graph_style history hosts install_updates left_approvals log_level mode network_maximum network_scale network_units overview panel_order redraw temperature theme_dark theme_light units vim_keys"
+          "background_update check_for_updates clock disk_scale docs graph_style graphs history hosts install_updates left_approvals log_level mode network_maximum network_scale network_units overview panel_order redraw temperature theme_dark theme_light units vim_keys"
         );
         assert_eq!(
           keys(&settings.hosts()[0]),

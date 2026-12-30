@@ -133,14 +133,39 @@ impl From<Layout> for Vec<Vec<Vec<Metric>>> {
 }
 
 impl From<Vec<Vec<Vec<Metric>>>> for Layout {
-  /// Falls back to one graph when a metric is missing or there twice, or when a row does not fit.
-  fn from(rows: Vec<Vec<Vec<Metric>>>) -> Self {
-    let tabs: Vec<Metric> = rows.iter().flatten().flatten().copied().collect();
-    let has_each = tabs.len() == Metric::ALL.len() && Metric::ALL.iter().all(|metric| tabs.contains(metric));
-    let fits = rows
-      .iter()
-      .all(|row| (1..=ROW).contains(&row.len()) && row.iter().all(|graph| !graph.is_empty()));
-    if has_each && fits { Self(rows) } else { Self::default() }
+  /// Keep the user's rows and put each new tab beside its predecessor.
+  fn from(mut rows: Vec<Vec<Vec<Metric>>>) -> Self {
+    let mut missing = Metric::ALL.to_vec();
+    if rows.is_empty()
+      || rows
+        .iter()
+        .any(|row| !(1..=ROW).contains(&row.len()) || row.iter().any(Vec::is_empty))
+    {
+      return Self::default();
+    }
+    for tab in rows.iter().flatten().flatten() {
+      let Some(index) = missing.iter().position(|other| other == tab) else {
+        return Self::default();
+      };
+      missing.remove(index);
+    }
+    for (index, tab) in Metric::ALL.into_iter().enumerate() {
+      if !missing.contains(&tab) {
+        continue;
+      }
+      if index == 0 {
+        rows[0][0].insert(0, tab);
+      } else {
+        let previous = Metric::ALL[index - 1];
+        for graph in rows.iter_mut().flatten() {
+          if let Some(index) = graph.iter().position(|other| *other == previous) {
+            graph.insert(index + 1, tab);
+            break;
+          }
+        }
+      }
+    }
+    Self(rows)
   }
 }
 
@@ -170,6 +195,26 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[test]
+      fn it_adds_missing_metrics_without_moving_other_tabs() {
+        assert_eq!(
+          Layout::from(vec![vec![vec![Gpu, Cpu, Disk, Network, Load]]]).rows(),
+          [vec![vec![Gpu, Memory, Cpu, Disk, Network, Load]]]
+        );
+        assert_eq!(
+          Layout::from(vec![vec![vec![Cpu, Gpu]], vec![vec![Memory, Disk]], vec![vec![Load]]]).rows(),
+          [
+            vec![vec![Cpu, Gpu]],
+            vec![vec![Memory, Disk, Network]],
+            vec![vec![Load]]
+          ]
+        );
+        assert_eq!(
+          Layout::from(vec![vec![vec![Disk], vec![Gpu]]]).rows(),
+          [vec![vec![Cpu, Disk, Network, Load], vec![Gpu, Memory]]]
+        );
+      }
 
       #[test]
       fn it_falls_back_to_one_graph_when_the_rows_make_no_sense() {

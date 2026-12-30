@@ -691,6 +691,41 @@ mod tests {
       }
 
       #[test]
+      fn it_keeps_the_earlier_overview_after_a_move_and_reset() {
+        use mako_model::Metric;
+
+        use crate::{Layout, Place};
+
+        #[derive(serde::Deserialize)]
+        struct Old {
+          overview: Layout,
+        }
+
+        let old = "overview = [[['cpu'], ['gpu', 'memory', 'disk', 'network', 'load']]] # keep\n";
+        let (_directory, file) = file(old);
+        let before = file.load().unwrap();
+        assert_eq!(before.overview().rows()[0].len(), 2);
+        let unchanged = before.clone().with_vim_keys(!before.vim_keys());
+        file.save(&before, &unchanged).unwrap();
+        assert!(!std::fs::read_to_string(file.path()).unwrap().contains("graphs"));
+        let layout = before.overview().moved(Metric::Gpu, Metric::Cpu, Place::Below).unwrap();
+        let moved = unchanged.clone().with_overview(layout);
+        file.save(&unchanged, &moved).unwrap();
+        assert_eq!(file.load().unwrap(), moved);
+        let reset = moved.clone().with_overview(Layout::default());
+        file.save(&moved, &reset).unwrap();
+        assert_eq!(file.load().unwrap(), reset);
+        let saved = std::fs::read_to_string(file.path()).unwrap();
+        assert!(saved.starts_with(old));
+        assert!(saved.contains("graphs"));
+        let future = saved.replace("\"gpu\"", "\"future\"");
+        assert!(future.contains("future"));
+        std::fs::write(file.path(), future).unwrap();
+        let legacy: Old = Compote::from(Toml::path(file.path())).extract().unwrap();
+        assert_eq!(&legacy.overview, before.overview());
+      }
+
+      #[test]
       fn it_keeps_the_layout_next_to_hosts() {
         use mako_model::Metric;
 
