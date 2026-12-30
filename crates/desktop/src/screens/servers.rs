@@ -65,11 +65,6 @@ pub(super) struct Form {
 }
 
 impl Form {
-  /// Whether the form waits for an answer, so that what it was sent must stay as it is.
-  pub(super) const fn is_busy(&self) -> bool {
-    self.is_saving || !self.key.is_idle()
-  }
-
   fn new(color: Gem, host: Option<&Host>, stop: Option<Stop>, window: &mut Window, cx: &mut Context<Mako>) -> Self {
     let color = host.map_or(color, Host::color);
     let custom = custom_color(
@@ -112,6 +107,11 @@ impl Form {
     })
     .detach();
     form
+  }
+
+  /// Whether the form waits for an answer, so that what it was sent must stay as it is.
+  pub(super) const fn is_busy(&self) -> bool {
+    self.is_saving || !self.key.is_idle()
   }
 
   fn focuses(&self, cx: &App) -> impl Iterator<Item = FocusHandle> {
@@ -1092,11 +1092,6 @@ impl ServersScreen {
     self.trusting = None;
   }
 
-  #[cfg(all(test, not(target_os = "macos")))]
-  pub fn picker(&self) -> Option<Entity<ColorPickerState>> {
-    self.picking.as_ref().map(|(_, picker)| picker.clone())
-  }
-
   #[cfg(test)]
   pub fn field_named(&self, label: &str) -> Entity<InputState> {
     let form = &self.form;
@@ -1110,6 +1105,11 @@ impl ServersScreen {
   #[cfg(test)]
   pub fn message(&self) -> Option<String> {
     self.form.key.message()
+  }
+
+  #[cfg(all(test, not(target_os = "macos")))]
+  pub fn picker(&self) -> Option<Entity<ColorPickerState>> {
+    self.picking.as_ref().map(|(_, picker)| picker.clone())
   }
 
   #[cfg(test)]

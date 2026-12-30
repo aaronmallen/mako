@@ -68,26 +68,6 @@ impl AlertsScreen {
     }
   }
 
-  pub(crate) fn show(&mut self, watcher: Watcher, now: i64, cx: &mut App) {
-    self
-      .destinations
-      .follow(self.watcher.shown().as_ref(), watcher.shown().as_ref(), cx);
-    self.destinations.trials.follow(watcher.shown().as_ref(), now, cx);
-    self
-      .open
-      .follow(self.watcher.shown().as_ref(), watcher.shown().as_ref(), now, cx);
-    self
-      .rules
-      .follow(self.watcher.shown().as_ref(), watcher.shown().as_ref(), cx);
-    if let Some(form) = &mut self.form {
-      form.follow(watcher.state());
-      if let Some(shown) = watcher.shown() {
-        form.see(&shown.watching, cx);
-      }
-    }
-    self.watcher = watcher;
-  }
-
   /// Takes in how the watcher does now, and returns whether that changed anything.
   pub fn follow(&mut self, watcher: Watcher, now: i64, cx: &mut App) -> bool {
     let has_changed = self.heard != watcher;
@@ -129,6 +109,26 @@ impl AlertsScreen {
       }
       | WatcherState::Stopped => true,
     }
+  }
+
+  pub(crate) fn show(&mut self, watcher: Watcher, now: i64, cx: &mut App) {
+    self
+      .destinations
+      .follow(self.watcher.shown().as_ref(), watcher.shown().as_ref(), cx);
+    self.destinations.trials.follow(watcher.shown().as_ref(), now, cx);
+    self
+      .open
+      .follow(self.watcher.shown().as_ref(), watcher.shown().as_ref(), now, cx);
+    self
+      .rules
+      .follow(self.watcher.shown().as_ref(), watcher.shown().as_ref(), cx);
+    if let Some(form) = &mut self.form {
+      form.follow(watcher.state());
+      if let Some(shown) = watcher.shown() {
+        form.see(&shown.watching, cx);
+      }
+    }
+    self.watcher = watcher;
   }
 
   /// The title of the page, where the focus goes first.

@@ -9,6 +9,28 @@ use crate::{
 };
 
 impl Mako {
+  /// Asks before the window closes and before Mako quits. A system that shuts down goes past this and waits for nothing.
+  pub(crate) fn watch_ways_out(window: &Window, cx: &mut Context<Self>) {
+    let this = cx.weak_entity();
+    window.on_window_should_close(cx, {
+      let this = this.clone();
+      move |window, cx| this.update(cx, |this, cx| this.may_close(window, cx)).unwrap_or(true)
+    });
+    let handle = window.window_handle();
+    App::on_action(cx, move |_: &Quit, cx| {
+      let this = this.clone();
+      // The window is busy with the key that asked for this.
+      cx.defer(move |cx| {
+        let is_open = handle.update(cx, |_, window, cx| {
+          this.update(cx, |this, cx| this.leave(Way::Quit, window, cx)).is_ok()
+        });
+        if !is_open.unwrap_or_default() {
+          cx.quit();
+        }
+      });
+    });
+  }
+
   /// Goes this way without a question.
   pub(crate) fn go_on(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
     #[cfg(test)]
@@ -50,28 +72,6 @@ impl Mako {
   /// Whether the system may close the window now. Otherwise the window asks what to do first.
   pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
     self.hold_for_form(Way::CloseWindow, window, cx).is_some() && self.may_leave(Leave::Close, window, cx)
-  }
-
-  /// Asks before the window closes and before Mako quits. A system that shuts down goes past this and waits for nothing.
-  pub(crate) fn watch_ways_out(window: &Window, cx: &mut Context<Self>) {
-    let this = cx.weak_entity();
-    window.on_window_should_close(cx, {
-      let this = this.clone();
-      move |window, cx| this.update(cx, |this, cx| this.may_close(window, cx)).unwrap_or(true)
-    });
-    let handle = window.window_handle();
-    App::on_action(cx, move |_: &Quit, cx| {
-      let this = this.clone();
-      // The window is busy with the key that asked for this.
-      cx.defer(move |cx| {
-        let is_open = handle.update(cx, |_, window, cx| {
-          this.update(cx, |this, cx| this.leave(Way::Quit, window, cx)).is_ok()
-        });
-        if !is_open.unwrap_or_default() {
-          cx.quit();
-        }
-      });
-    });
   }
 }
 

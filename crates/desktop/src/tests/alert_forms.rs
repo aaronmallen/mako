@@ -47,6 +47,30 @@ pub(super) struct Lab {
 }
 
 impl Lab {
+  pub(super) fn new(width: f32) -> Self {
+    Self::with_size(width, 3600.0)
+  }
+
+  pub(super) fn with_size(width: f32, height: f32) -> Self {
+    let runtime = Runtime::new().unwrap();
+    let mut stage = Stage::with_size(width, height, hosts());
+    stage.cx.allow_parking();
+    let folder = tempfile::tempdir().unwrap();
+    let watcher = runtime.block_on(StandIn::start(folder.path()));
+    stage
+      .monitor
+      .follow_watcher(folder.path().to_path_buf(), Box::new(|| Ok(())));
+    stage.open(Screen::Alerts);
+    let mut lab = Self {
+      _folder: folder,
+      _runtime: runtime,
+      stage,
+      watcher,
+    };
+    lab.connect(1);
+    lab
+  }
+
   /// What the box above the buttons says, once it starts with these words.
   pub(super) fn box_says(&mut self, words: &str) -> String {
     self.pass("the box did not come", |stage| {
@@ -57,10 +81,6 @@ impl Lab {
     let notice = self.stage.find("alert-form-notice".into()).unwrap();
     assert_eq!((notice.role(), notice.focused()), (Some(Role::Alert), Some(true)));
     notice.label().unwrap().to_owned()
-  }
-
-  pub(super) fn new(width: f32) -> Self {
-    Self::with_size(width, 3600.0)
   }
 
   /// Lets time pass as the window sees it until this is so.
@@ -103,26 +123,6 @@ impl Lab {
 
   pub(super) fn status(&mut self) -> String {
     self.stage.label("alert-form-status").unwrap()
-  }
-
-  pub(super) fn with_size(width: f32, height: f32) -> Self {
-    let runtime = Runtime::new().unwrap();
-    let mut stage = Stage::with_size(width, height, hosts());
-    stage.cx.allow_parking();
-    let folder = tempfile::tempdir().unwrap();
-    let watcher = runtime.block_on(StandIn::start(folder.path()));
-    stage
-      .monitor
-      .follow_watcher(folder.path().to_path_buf(), Box::new(|| Ok(())));
-    stage.open(Screen::Alerts);
-    let mut lab = Self {
-      _folder: folder,
-      _runtime: runtime,
-      stage,
-      watcher,
-    };
-    lab.connect(1);
-    lab
   }
 
   /// Waits until Mako asked for reports so many times, then shows the setup.

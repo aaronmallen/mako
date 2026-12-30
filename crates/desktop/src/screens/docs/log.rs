@@ -204,24 +204,6 @@ pub struct LogScreen {
 }
 
 impl LogScreen {
-  /// Puts the keyboard on this entry.
-  pub(super) fn focus_row(&mut self, key: SharedString, window: &mut Window, cx: &mut App) {
-    self.current = Some(key);
-    self.take_focus(window, cx);
-  }
-
-  /// The entry that the keyboard is on, or the first one.
-  pub(super) fn here(&self) -> Option<Arc<Thing>> {
-    let rows = self.page.rows();
-    let key = self.current.as_ref().or_else(|| first(rows))?;
-    rows.iter().find_map(|row| match row {
-      Row::Thing {
-        thing, ..
-      } if thing.key == *key => Some(thing.clone()),
-      _ => None,
-    })
-  }
-
   pub fn new(window: &mut Window, cx: &mut Context<Mako>) -> Self {
     let find = cx.new(|cx| InputState::new(window, cx).placeholder("Search the log"));
     let go_to = cx.new(|cx| InputState::new(window, cx).placeholder("27 Dec 2026"));
@@ -262,24 +244,10 @@ impl LogScreen {
     }
   }
 
-  /// Brings the entry with the open form into view.
-  pub(super) fn reveal_form(&self) {
-    let has_form = |row: &Row| {
-      matches!(
-        row,
-        Row::Thing {
-          form: Some(_),
-          ..
-        }
-      )
-    };
-    if let Some(row) = self.page.rows().iter().position(has_form) {
-      self.page.state().scroll_to_reveal_item(row + 1);
-    }
-  }
-
-  pub(super) fn take_focus(&self, window: &mut Window, cx: &mut App) {
-    window.focus(&self.row_focus, cx);
+  /// Puts the keyboard on this entry.
+  pub(super) fn focus_row(&mut self, key: SharedString, window: &mut Window, cx: &mut App) {
+    self.current = Some(key);
+    self.take_focus(window, cx);
   }
 
   /// Brings the rows up to date with the file and the search.
@@ -317,6 +285,18 @@ impl LogScreen {
     self.problem = None;
     self.seen = None;
     self.waiting = None;
+  }
+
+  /// The entry that the keyboard is on, or the first one.
+  pub(super) fn here(&self) -> Option<Arc<Thing>> {
+    let rows = self.page.rows();
+    let key = self.current.as_ref().or_else(|| first(rows))?;
+    rows.iter().find_map(|row| match row {
+      Row::Thing {
+        thing, ..
+      } if thing.key == *key => Some(thing.clone()),
+      _ => None,
+    })
   }
 
   pub fn host(&self) -> &str {
@@ -361,6 +341,22 @@ impl LogScreen {
     self.page.reset();
   }
 
+  /// Brings the entry with the open form into view.
+  pub(super) fn reveal_form(&self) {
+    let has_form = |row: &Row| {
+      matches!(
+        row,
+        Row::Thing {
+          form: Some(_),
+          ..
+        }
+      )
+    };
+    if let Some(row) = self.page.rows().iter().position(has_form) {
+      self.page.state().scroll_to_reveal_item(row + 1);
+    }
+  }
+
   pub fn search(&self, window: &mut Window, cx: &mut App) {
     self.page.reset();
     self.find.update(cx, |find, cx| find.focus(window, cx));
@@ -370,6 +366,10 @@ impl LogScreen {
     if !self.find.read(cx).value().is_empty() {
       self.find.update(cx, |find, cx| find.set_value("", window, cx));
     }
+  }
+
+  pub(super) fn take_focus(&self, window: &mut Window, cx: &mut App) {
+    window.focus(&self.row_focus, cx);
   }
 
   /// Whether new entries wait for the user to ask for them.

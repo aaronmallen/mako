@@ -470,12 +470,6 @@ pub struct Updates {
 }
 
 impl Updates {
-  /// Whether an agent at this version is behind the newest release, as far as Mako knows.
-  pub(crate) fn is_behind(&self, version: &str) -> bool {
-    let newest = self.newest.as_ref();
-    newest.is_some_and(|newest| mako_updater::is_older(version, newest))
-  }
-
   /// Compares this version with the one that ran last, which it keeps in a file in this folder.
   pub fn new(folder: Option<&Path>) -> Self {
     let is_updated = folder.is_some_and(|folder| {
@@ -497,10 +491,6 @@ impl Updates {
     }
   }
 
-  pub(crate) fn newest(&self) -> Option<&str> {
-    self.newest.as_deref()
-  }
-
   /// Updates that never check for anything.
   pub fn off() -> Self {
     Self {
@@ -518,22 +508,19 @@ impl Updates {
     }
   }
 
-  #[cfg(all(test, not(target_os = "macos")))]
-  pub fn with(updater: Updater) -> Self {
-    Self {
-      updater: Some(updater),
-      ..Self::off()
-    }
-  }
-
   /// Installs an update that is waiting, when Mako quits.
   pub fn finish(&mut self) {
     self.install(false);
   }
 
-  #[cfg(all(test, not(target_os = "macos")))]
-  pub const fn is_updated(&self) -> bool {
-    self.is_updated
+  /// Whether an agent at this version is behind the newest release, as far as Mako knows.
+  pub(crate) fn is_behind(&self, version: &str) -> bool {
+    let newest = self.newest.as_ref();
+    newest.is_some_and(|newest| mako_updater::is_older(version, newest))
+  }
+
+  pub(crate) fn newest(&self) -> Option<&str> {
+    self.newest.as_deref()
   }
 
   /// Counts a check that starts now, and returns its number.
@@ -583,6 +570,19 @@ impl Updates {
       self.newest = newest;
       self.newest_check = number;
     }
+  }
+
+  #[cfg(all(test, not(target_os = "macos")))]
+  pub fn with(updater: Updater) -> Self {
+    Self {
+      updater: Some(updater),
+      ..Self::off()
+    }
+  }
+
+  #[cfg(all(test, not(target_os = "macos")))]
+  pub const fn is_updated(&self) -> bool {
+    self.is_updated
   }
 
   #[cfg(test)]

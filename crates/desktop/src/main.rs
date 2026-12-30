@@ -16,9 +16,6 @@ mod markdown;
 mod palette;
 mod screens;
 mod secret_field;
-// gpui opens windows on macOS only from the main thread, which is not where tests run.
-#[cfg(all(test, not(target_os = "macos")))]
-mod tests;
 mod tip;
 mod updates;
 mod widget;
@@ -200,3 +197,7 @@ fn window_icon() -> Option<Arc<RgbaImage>> {
     .ok()?;
   Some(Arc::new(icon.into_rgba8()))
 }
+
+// gpui opens windows on macOS only from the main thread, which is not where tests run.
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests;

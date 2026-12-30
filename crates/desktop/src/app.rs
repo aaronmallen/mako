@@ -82,34 +82,6 @@ pub struct Mako {
 }
 
 impl Mako {
-  /// Takes the keyboard away from what has it.
-  pub(crate) fn focus_page(&self, window: &mut Window, cx: &mut App) {
-    window.focus(&self.focus, cx);
-  }
-
-  /// Shows how the agents do, also while Mako is paused and whatever the redraw interval is.
-  pub(crate) fn follow_agents(&mut self, cx: &mut Context<Self>) {
-    let watcher = self.monitor.watcher();
-    if self.monitor.follow_agents(&mut self.hosts)
-      | self.alerts.follow(watcher, mako_model::now(), cx)
-      | self.follow_approval_notices()
-      | self.follow_docs()
-      | self.follow_petitions()
-    {
-      cx.notify();
-    }
-  }
-
-  pub(crate) fn is_typing(&self, window: &Window, cx: &App) -> bool {
-    self.alerts.is_typing(window, cx)
-      || self.docs.is_typing(window, cx)
-      || self.docs_folder.is_typing(window, cx)
-      || self.host_screen.is_typing(window, cx)
-      || self.lookup.is_typing(window, cx)
-      || self.options.is_typing(window, cx)
-      || self.servers.is_typing(window, cx)
-  }
-
   pub fn new(monitor: Arc<Monitor>, updates: Updates, window: &mut Window, cx: &mut Context<Self>) -> Self {
     let focus = cx.focus_handle();
     window.focus(&focus, cx);
@@ -182,6 +154,68 @@ impl Mako {
     this
   }
 
+  /// Changes the settings, saves them and applies what takes effect at once.
+  pub fn change_settings(
+    &mut self,
+    change: impl FnOnce(Settings) -> Settings,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) {
+    let checked = self.settings.check_for_updates();
+    match self.monitor.update_settings(change) {
+      Ok(settings) => self.settings = settings,
+      Err(error) => self.error = Some(format!("The settings were not saved: {error}").into()),
+    }
+    log::set_max_level(self.settings.log_level());
+    if self.settings.check_for_updates() != checked {
+      self.switch_update_checks(cx);
+    }
+    self.repaint(window, cx);
+    self.start_ticker(cx);
+  }
+
+  /// Takes the keyboard away from what has it.
+  pub(crate) fn focus_page(&self, window: &mut Window, cx: &mut App) {
+    window.focus(&self.focus, cx);
+  }
+
+  /// Shows how the agents do, also while Mako is paused and whatever the redraw interval is.
+  pub(crate) fn follow_agents(&mut self, cx: &mut Context<Self>) {
+    let watcher = self.monitor.watcher();
+    if self.monitor.follow_agents(&mut self.hosts)
+      | self.alerts.follow(watcher, mako_model::now(), cx)
+      | self.follow_approval_notices()
+      | self.follow_docs()
+      | self.follow_petitions()
+    {
+      cx.notify();
+    }
+  }
+
+  pub fn go(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
+    self.leave(Way::Screen(screen), window, cx);
+  }
+
+  pub(crate) fn is_typing(&self, window: &Window, cx: &App) -> bool {
+    self.alerts.is_typing(window, cx)
+      || self.docs.is_typing(window, cx)
+      || self.docs_folder.is_typing(window, cx)
+      || self.host_screen.is_typing(window, cx)
+      || self.lookup.is_typing(window, cx)
+      || self.options.is_typing(window, cx)
+      || self.servers.is_typing(window, cx)
+  }
+
+  /// Takes the newest readings from the monitor, whether or not Mako is paused.
+  pub fn refresh(&mut self, cx: &mut Context<Self>) {
+    self.captured_at = mako_model::now();
+    self.hosts = self.monitor.hosts();
+    self.follow_approval_notices();
+    self.follow_petitions();
+    self.load_history(cx);
+    cx.notify();
+  }
+
   /// Shows this screen, whatever is on the one before it.
   pub(crate) fn show_screen(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
     if let Screen::Host(name) = &screen {
@@ -214,40 +248,6 @@ impl Mako {
     window.focus(focus, cx);
     self.follow_notes(cx);
     self.follow_log(cx);
-    self.load_history(cx);
-    cx.notify();
-  }
-
-  /// Changes the settings, saves them and applies what takes effect at once.
-  pub fn change_settings(
-    &mut self,
-    change: impl FnOnce(Settings) -> Settings,
-    window: &mut Window,
-    cx: &mut Context<Self>,
-  ) {
-    let checked = self.settings.check_for_updates();
-    match self.monitor.update_settings(change) {
-      Ok(settings) => self.settings = settings,
-      Err(error) => self.error = Some(format!("The settings were not saved: {error}").into()),
-    }
-    log::set_max_level(self.settings.log_level());
-    if self.settings.check_for_updates() != checked {
-      self.switch_update_checks(cx);
-    }
-    self.repaint(window, cx);
-    self.start_ticker(cx);
-  }
-
-  pub fn go(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
-    self.leave(Way::Screen(screen), window, cx);
-  }
-
-  /// Takes the newest readings from the monitor, whether or not Mako is paused.
-  pub fn refresh(&mut self, cx: &mut Context<Self>) {
-    self.captured_at = mako_model::now();
-    self.hosts = self.monitor.hosts();
-    self.follow_approval_notices();
-    self.follow_petitions();
     self.load_history(cx);
     cx.notify();
   }
