@@ -22,7 +22,7 @@ use tokio::{
 /// More than the longest report of a real watcher.
 const ANSWER_LIMIT: u64 = 16 * 1024 * 1024;
 const FILE: &str = "way.json";
-/// How long each side waits for the other to say who it is.
+/// How long each side waits for the other to prove who it is.
 const PATIENCE: Duration = Duration::from_secs(5);
 /// More than the longest change, with all the secrets of a destination.
 const QUESTION_LIMIT: u64 = 1024 * 1024;
@@ -299,10 +299,10 @@ async fn answer(mut line: Line, version: String, handle: Handle, stop: mpsc::Sen
     line
       .say_signed(Step::Greeting, &randoms, serde_json::to_string(&greeting)?)
       .await?;
-    std::io::Result::Ok(randoms)
+    // Only the question proves that this is Mako, so until then it may not take long.
+    line.hear_signed(Step::Question, &randoms, QUESTION_LIMIT).await
   };
-  let randoms = timeout(PATIENCE, greet).await??;
-  let question = line.hear_signed(Step::Question, &randoms, QUESTION_LIMIT).await?;
+  let question = timeout(PATIENCE, greet).await??;
   let Ok(question) = serde_json::from_str(&question) else {
     return line.say(&Answer::Unknown).await;
   };
@@ -494,6 +494,25 @@ mod tests {
       let answer = line.hear::<Answer>(ANSWER_LIMIT).await;
       assert_eq!(answer.unwrap_err().kind(), ErrorKind::UnexpectedEof);
       assert!(places(&lab.ask(&Question::Follow).await).is_empty());
+    }
+
+    #[tokio::test]
+    async fn it_closes_a_connection_that_proves_nothing_and_keeps_one_that_waits() {
+      let lab = Lab::start().await;
+      let talk = meet(lab.folder.path()).await.unwrap();
+      let (_, mut waiting) = talk.ask(&Question::Follow).await.unwrap();
+      let place: Place = serde_json::from_slice(&std::fs::read(lab.folder.path().join(FILE)).unwrap()).unwrap();
+      let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, place.port)).await.unwrap();
+      let mut stalled = Line::new(stream, place.secret);
+      stalled.say(&Bytes::<32>::random().unwrap()).await.unwrap();
+      stalled.hear::<Signed>(QUESTION_LIMIT).await.unwrap();
+      stalled.stream.write_all(b"half of a question").await.unwrap();
+      let end = timeout(PATIENCE * 3, stalled.hear::<Answer>(ANSWER_LIMIT)).await;
+      assert!(end.unwrap().is_err());
+      lab.ask(&add("Hook")).await;
+      let heard = async { while places(&waiting.next().await.unwrap()).is_empty() {} };
+      timeout(Duration::from_secs(10), heard).await.unwrap();
+      lab.running.stop().await;
     }
 
     #[tokio::test]
