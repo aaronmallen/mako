@@ -210,6 +210,7 @@ impl Mako {
       }
     }
     self.settings = self.monitor.settings();
+    self.show_hosts();
     self.overview.forget_history();
     self.refresh(cx);
   }

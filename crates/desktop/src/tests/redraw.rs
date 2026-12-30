@@ -1,7 +1,79 @@
 use mako_config::Redraw;
+use mako_sources::agent_stand_in::StandIn;
 use pretty_assertions::assert_eq;
 
 use super::*;
+
+fn visible(stage: &mut Stage, visible: bool) {
+  stage
+    .cx
+    .update(|cx| stage.mako.update(cx, |mako, cx| mako.set_visible(visible, cx)));
+  stage.draw();
+}
+
+#[test]
+fn it_asks_for_fast_readings_only_while_the_host_shows() {
+  let runtime = tokio::runtime::Runtime::new().unwrap();
+  for background in [false, true] {
+    let agent = runtime.block_on(StandIn::start("26.12.3", None));
+    agent.script().shortest_ms = Some(100);
+    let settings = format!(
+      "background_update = {background}\nredraw = '100ms'\n[[hosts]]\nname = 'box'\naddress = '{}'\nsource = 'agent'\n",
+      agent.address
+    );
+    let mut stage = Stage::with_themes(&settings, &[], Vec::new());
+    stage.cx.allow_parking();
+    let pace = |stage: &mut Stage, ms| {
+      stage.wait(&format!("no request for {ms} ms"), |_| {
+        agent.script().interval_ms == Some(ms)
+      });
+    };
+    stage.press(&["space"]);
+    pace(&mut stage, 100);
+    stage.open(Screen::Help);
+    pace(&mut stage, 1000);
+    stage.open(Screen::Host("box".into()));
+    pace(&mut stage, 100);
+    stage.press(&["d"]);
+    pace(&mut stage, 1000);
+    stage.press(&["d"]);
+    pace(&mut stage, 100);
+    stage.click("pause");
+    pace(&mut stage, 1000);
+    stage.click("pause");
+    pace(&mut stage, 100);
+    visible(&mut stage, false);
+    if background {
+      pace(&mut stage, 1000);
+    } else {
+      stage.wait("still connected", |_| !agent.has_connection());
+    }
+    visible(&mut stage, true);
+    stage.wait("no connection", |_| agent.has_connection());
+    pace(&mut stage, 100);
+    drop(stage);
+    let start = std::time::Instant::now();
+    while agent.has_connection() {
+      assert!(start.elapsed() < Duration::from_secs(5));
+      std::thread::sleep(Duration::from_millis(20));
+    }
+  }
+}
+
+#[test]
+fn it_draws_at_most_once_a_second_while_hidden() {
+  let mut stage = Stage::with_themes("redraw = '100ms'\nbackground_update = true", &[], Vec::new());
+  stage.press(&["space"]);
+  visible(&mut stage, false);
+  stage.cx.advance_clock(Duration::from_secs(1));
+  stage
+    .cx
+    .update(|cx| stage.mako.update(cx, |mako, _| mako.captured_at = 0));
+  stage.cx.advance_clock(Duration::from_millis(999));
+  assert_eq!(stage.read(|mako| mako.captured_at), 0);
+  stage.cx.advance_clock(Duration::from_millis(1));
+  assert_ne!(stage.read(|mako| mako.captured_at), 0);
+}
 
 #[test]
 fn it_keeps_another_change_while_the_time_waits() {

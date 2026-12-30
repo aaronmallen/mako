@@ -287,6 +287,7 @@ impl Mako {
           Err(error) => this.error = Some(format!("The host was not saved: {error}").into()),
         }
         this.settings = this.monitor.settings();
+        this.show_hosts();
         this.overview.forget_history();
         this.refresh(cx);
       });
@@ -924,6 +925,7 @@ impl Mako {
       self.error = Some(format!("The change was not saved: {error}").into());
     }
     self.settings = self.monitor.settings();
+    self.show_hosts();
     self.overview.forget_history();
     self.refresh(cx);
   }

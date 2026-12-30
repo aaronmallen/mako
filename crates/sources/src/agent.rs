@@ -538,6 +538,10 @@ pub mod stand_in {
       let _ = self.tell.send(Tell::HangUp);
     }
 
+    pub fn has_connection(&self) -> bool {
+      self.tell.receiver_count() > 0
+    }
+
     /// Ends every connection and takes no new one.
     pub fn leave(&self) {
       self.script().is_away = true;

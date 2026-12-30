@@ -112,6 +112,7 @@ impl Mako {
           }
         }
         this.settings = this.monitor.settings();
+        this.show_hosts();
         this.follow_agents(cx);
         cx.notify();
       });
@@ -258,6 +259,7 @@ impl Mako {
           }
         }
         this.settings = this.monitor.settings();
+        this.show_hosts();
         this.refresh(cx);
       });
     })

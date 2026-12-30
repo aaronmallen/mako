@@ -80,6 +80,7 @@ pub struct Mako {
   pub(crate) hosts: Vec<HostState>,
   /// Whether the left button went down on the header, so that the next move drags the window.
   pub(crate) is_moving: bool,
+  is_visible: bool,
   last_tick: Option<Instant>,
   pub(crate) lookup: Lookup,
   pub(crate) monitor: Arc<Monitor>,
@@ -121,13 +122,7 @@ impl Mako {
     cx.observe_window_appearance(window, |this, window, cx| this.repaint(window, cx))
       .detach();
     cx.observe_window_visibility(window, |this, visibility, _, cx| {
-      if !this.settings.background_update() {
-        this.monitor.ask_collecting(visibility == WindowVisibility::Visible);
-        let monitor = this.monitor.clone();
-        cx.background_executor()
-          .spawn(async move { monitor.follow_collecting() })
-          .detach();
-      }
+      this.set_visible(visibility == WindowVisibility::Visible, cx);
     })
     .detach();
     let is_dark = is_dark(settings.mode(), window.appearance());
@@ -152,6 +147,7 @@ impl Mako {
       lookup: Lookup::new(window, cx),
       hosts: monitor.hosts(),
       is_moving: false,
+      is_visible: true,
       monitor,
       open_reasons: OpenReasons::default(),
       options: OptionsScreen::new(&settings, window, cx),
@@ -321,6 +317,33 @@ impl Mako {
     cx.notify();
   }
 
+  pub(crate) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+    self.is_visible = visible;
+    self.last_tick = None;
+    self.start_ticker(cx);
+    if !self.settings.background_update() {
+      self.monitor.ask_collecting(visible);
+      let monitor = self.monitor.clone();
+      cx.background_executor()
+        .spawn(async move { monitor.follow_collecting() })
+        .detach();
+    }
+  }
+
+  /// Only live panels ask for faster readings. Overview shows all hosts in every range.
+  pub(crate) fn show_hosts(&self) {
+    let interval = self.redraw().interval();
+    match &self.screen {
+      _ if self.paused || !self.is_visible => self.monitor.show(&[], interval),
+      Screen::Overview => {
+        let names: Vec<_> = self.settings.hosts().iter().map(|host| host.name().as_str()).collect();
+        self.monitor.show(&names, interval);
+      }
+      Screen::Host(name) if !self.docs.is_open() => self.monitor.show(&[name], interval),
+      _ => self.monitor.show(&[], interval),
+    }
+  }
+
   /// Shows this screen, whatever is on the one before it.
   pub(crate) fn show_screen(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
     if let Screen::Host(name) = &screen {
@@ -352,6 +375,7 @@ impl Mako {
       self.open_changes(window, cx);
     }
     self.screen = screen;
+    self.show_hosts();
     self.scroll.set_offset(point(px(0.0), px(0.0)));
     let focus = if self.screen == Screen::Alerts {
       self.alerts.title()
@@ -367,6 +391,7 @@ impl Mako {
 
   pub fn toggle_pause(&mut self, cx: &mut Context<Self>) {
     self.paused = !self.paused;
+    self.show_hosts();
     if !self.paused {
       self.refresh(cx);
     }
@@ -699,7 +724,11 @@ impl Mako {
   }
 
   fn start_ticker(&mut self, cx: &Context<Self>) {
-    let interval = self.redraw().interval();
+    self.show_hosts();
+    let mut interval = self.redraw().interval();
+    if !self.is_visible {
+      interval = interval.max(Duration::from_secs(1));
+    }
     // A held key changes the interval without putting off the start of the wait.
     let first = interval.saturating_sub(self.last_tick.get_or_insert_with(Instant::now).elapsed());
     self.ticker = cx.spawn(async move |this, cx| {

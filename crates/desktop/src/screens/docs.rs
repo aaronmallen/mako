@@ -92,6 +92,10 @@ impl DocsScreen {
     self.is_open && matches!(self.tab, DocsTab::Log | DocsTab::Software)
   }
 
+  pub const fn is_open(&self) -> bool {
+    self.is_open
+  }
+
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
     self.changes.is_typing(window, cx)
       || self.log.is_typing(window, cx)
@@ -186,11 +190,6 @@ impl DocsScreen {
   #[cfg(test)]
   pub fn fail_entry(&mut self, problem: mako_docs::Problem) {
     self.log.fail(problem);
-  }
-
-  #[cfg(test)]
-  pub const fn is_open(&self) -> bool {
-    self.is_open
   }
 
   #[cfg(test)]
@@ -374,6 +373,7 @@ impl Mako {
       return;
     }
     self.docs.is_open = is_open;
+    self.show_hosts();
     let focus = if is_open && TABS.len() > 1 {
       &self.docs.tab_focus
     } else {
