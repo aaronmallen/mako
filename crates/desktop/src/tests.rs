@@ -9,7 +9,8 @@ use std::{
 };
 
 use gpui_kit::{
-  AnyWindowHandle, AppContext, AssetSource, Entity, HeadlessAppContext, SharedString, WindowBounds, WindowOptions,
+  AnyWindowHandle, AppContext, AssetSource, Entity, Focusable, HeadlessAppContext, SharedString, WindowBounds,
+  WindowOptions,
   platform::{current_headless_renderer, current_platform},
   px, size,
   test::{ElementSnapshot, TestWindowExt},
@@ -22,7 +23,7 @@ use mako_sources::{Event, Stop};
 use mako_stand_in::{Fault, Releases};
 use zeroize::Zeroizing;
 
-use crate::{app::Mako, screens::Screen, updates::Updates};
+use crate::{app::Mako, screens::Screen, secret_field::SecretField, updates::Updates};
 
 struct NoAssets;
 
@@ -340,6 +341,31 @@ impl Stage {
       })
       .unwrap();
     self.draw();
+  }
+
+  /// Types into a field of the form for a host, over what it had.
+  fn type_into(&mut self, label: &str, text: &str) {
+    let secret = self.read(|mako| mako.servers.secret_named(label));
+    let input = secret
+      .is_none()
+      .then(|| self.read(|mako| mako.servers.field_named(label)));
+    self
+      .cx
+      .update_window(self.window, |_, window, cx| {
+        if let Some(input) = input {
+          input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+          });
+        }
+        if let Some(secret) = secret {
+          secret.update(cx, SecretField::clear);
+          window.focus(&secret.focus_handle(cx), cx);
+        }
+      })
+      .unwrap();
+    self.draw();
+    self.write(text);
   }
 
   fn is_typing(&mut self) -> bool {

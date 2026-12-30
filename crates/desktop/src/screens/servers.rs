@@ -1,6 +1,6 @@
 use gpui_kit::{
-  App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Role,
-  ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
+  App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement,
+  Pixels, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
   component::{
     color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
     input::{Input, InputEvent, InputState},
@@ -24,7 +24,8 @@ use super::{
 use crate::{
   app::Mako,
   format,
-  palette::hex,
+  palette::{Palette, hex},
+  secret_field::{SecretField, secret_input},
   widget::{arrows, badge, button, gem_button, heading, panel, segment},
 };
 
@@ -113,10 +114,11 @@ impl Form {
     self.is_saving || !self.key.is_idle()
   }
 
-  fn inputs(&self) -> impl Iterator<Item = &Entity<InputState>> {
+  fn focuses(&self, cx: &App) -> impl Iterator<Item = FocusHandle> {
     [&self.name, &self.address, &self.description]
+      .map(|input| input.focus_handle(cx))
       .into_iter()
-      .chain(self.key.inputs())
+      .chain(self.key.focuses(cx))
   }
 
   fn recolor(&mut self, color: Gem) {
@@ -138,24 +140,15 @@ impl Mako {
   pub(super) fn field(&self, label: &'static str, hint: Option<SharedString>, input: &Entity<InputState>) -> Div {
     let palette = &self.palette;
     let form = &self.servers.form;
-    div()
-      .flex()
-      .flex_1()
-      .flex_col()
-      .gap(px(6.0))
-      .min_w(px(300.0))
-      .child(div().text_color(palette.muted).child(label))
-      .child(
-        div().bg(palette.ground).border_2().border_color(palette.line).child(
-          Input::new(input)
-            .appearance(false)
-            .aria_label(label)
-            .disabled(form.is_busy() && *input != form.key.code)
-            .h(px(40.0))
-            .text_size(px(19.0)),
-        ),
-      )
-      .children(hint.map(|hint| div().text_color(palette.muted).text_size(px(18.0)).child(hint)))
+    let input = div().bg(palette.ground).border_2().border_color(palette.line).child(
+      Input::new(input)
+        .appearance(false)
+        .aria_label(label)
+        .disabled(form.is_busy() && *input != form.key.code)
+        .h(px(40.0))
+        .text_size(px(19.0)),
+    );
+    labelled(label, hint, input, palette)
   }
 
   pub(crate) fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -203,7 +196,7 @@ impl Mako {
               .when_some(self.approvals.add(), |button, focus| button.track_focus(focus)),
           ),
       )
-      .when(is_open, |page| page.child(self.form(cx)))
+      .when(is_open, |page| page.child(self.form(window, cx)))
       .children(self.hosts.iter().filter_map(|host| self.certificate_notice(host, cx)))
       .children(self.docs_questions(cx))
       .children(self.telling_notices())
@@ -261,6 +254,7 @@ impl Mako {
       SourceType::Agent | SourceType::Local | SourceType::Ssh => (host, Zeroizing::default()),
     };
     self.servers.form.is_saving = true;
+    self.servers.form.key.set_locked(true, cx);
     let (number, _) = self.servers.start_try();
     let editing = self.servers.form.editing.clone();
     let monitor = self.monitor.clone();
@@ -286,6 +280,7 @@ impl Mako {
           Err(error) if is_waiting => {
             this.servers.waiting = None;
             this.servers.form.is_saving = false;
+            this.servers.form.key.set_locked(false, cx);
             this.servers.form.error = Some(error.to_string().into());
           }
           Err(error) => this.error = Some(format!("The host was not saved: {error}").into()),
@@ -296,6 +291,21 @@ impl Mako {
       });
     })
     .detach();
+  }
+
+  /// A field as `field` makes it, for a secret.
+  pub(super) fn secret_field(
+    &self,
+    label: &'static str,
+    hint: Option<SharedString>,
+    placeholder: &'static str,
+    field: &Entity<SecretField>,
+    window: &Window,
+    cx: &App,
+  ) -> Div {
+    let palette = &self.palette;
+    let input = secret_input(field, label.into(), placeholder.into(), palette, window, cx);
+    labelled(label, hint, input, palette)
   }
 
   /// Whether an edit may turn a host into another computer, while there are docs that would go on or start anew.
@@ -491,7 +501,7 @@ impl Mako {
     )
   }
 
-  fn form(&self, cx: &Context<Self>) -> Div {
+  fn form(&self, window: &Window, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let form = &self.servers.form;
     let hint = match form.source {
@@ -608,7 +618,7 @@ impl Mako {
           ),
       )
       .when(form.source == SourceType::TrueNas, |panel| {
-        panel.child(self.key_fields(cx))
+        panel.child(self.key_fields(window, cx))
       })
       .children(
         form
@@ -1074,10 +1084,7 @@ impl ServersScreen {
   }
 
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
-    self
-      .form
-      .inputs()
-      .any(|input| input.focus_handle(cx).is_focused(window))
+    self.form.focuses(cx).any(|focus| focus.is_focused(window))
   }
 
   pub fn leave(&mut self) {
@@ -1103,6 +1110,11 @@ impl ServersScreen {
   #[cfg(test)]
   pub fn message(&self) -> Option<String> {
     self.form.key.message()
+  }
+
+  #[cfg(test)]
+  pub fn secret_named(&self, label: &str) -> Option<Entity<SecretField>> {
+    self.form.key.secret_named(label)
   }
 }
 
@@ -1138,6 +1150,19 @@ fn custom_color(
   })
   .detach();
   picker
+}
+
+/// An input with its name above it and a hint below.
+fn labelled(label: &'static str, hint: Option<SharedString>, input: impl IntoElement, palette: &Palette) -> Div {
+  div()
+    .flex()
+    .flex_1()
+    .flex_col()
+    .gap(px(6.0))
+    .min_w(px(300.0))
+    .child(div().text_color(palette.muted).child(label))
+    .child(input)
+    .children(hint.map(|hint| div().text_color(palette.muted).text_size(px(18.0)).child(hint)))
 }
 
 fn panel_color(name: &str, color: Gem, window: &mut Window, cx: &mut Context<Mako>) -> Entity<ColorPickerState> {

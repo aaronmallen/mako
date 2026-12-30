@@ -92,21 +92,6 @@ impl Stage {
     self.cx.update(|cx| mako.update(cx, |mako, cx| mako.refresh(cx)));
     self.draw();
   }
-
-  fn type_into(&mut self, label: &str, text: &str) {
-    let input = self.read(|mako| mako.servers.field_named(label));
-    self
-      .cx
-      .update_window(self.window, |_, window, cx| {
-        input.update(cx, |input, cx| {
-          input.set_value("", window, cx);
-          input.focus(window, cx);
-        });
-      })
-      .unwrap();
-    self.draw();
-    self.write(text);
-  }
 }
 
 fn not_saved() -> Reaction {

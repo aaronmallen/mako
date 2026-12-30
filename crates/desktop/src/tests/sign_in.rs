@@ -49,19 +49,7 @@ impl Lab {
   }
 
   fn fill(&mut self, label: &str, text: &str) {
-    let input = self.stage.read(|mako| mako.servers.field_named(label));
-    self
-      .stage
-      .cx
-      .update_window(self.stage.window, |_, window, cx| {
-        input.update(cx, |input, cx| {
-          input.set_value("", window, cx);
-          input.focus(window, cx);
-        });
-      })
-      .unwrap();
-    self.stage.draw();
-    self.stage.write(text);
+    self.stage.type_into(label, text);
   }
 
   fn message(&mut self) -> Option<String> {
@@ -84,7 +72,20 @@ impl Lab {
     self.stage.press(&["enter"]);
   }
 
+  fn paste(&mut self, label: &str, text: &str) {
+    self.fill(label, "");
+    let item = gpui_kit::ClipboardItem::new_string(text.into());
+    self.stage.cx.update(|cx| cx.write_to_clipboard(item));
+    self
+      .stage
+      .press(&[if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" }]);
+  }
+
   fn value(&mut self, label: &str) -> String {
+    if let Some(field) = self.stage.read(|mako| mako.servers.secret_named(label)) {
+      let secret = self.stage.cx.update(|cx| field.read(cx).secret());
+      return secret.map_or_else(String::new, |secret| secret.expose().to_owned());
+    }
     let input = self.stage.read(|mako| mako.servers.field_named(label));
     self.stage.cx.update(|cx| input.read(cx).value().to_string())
   }
@@ -205,6 +206,17 @@ fn it_keeps_or_replaces_a_saved_key() {
 }
 
 #[test]
+fn it_keeps_the_spaces_of_a_password_and_not_those_around_a_key() {
+  let mut lab = Lab::new(1360.0, false);
+  lab.open();
+  lab.paste("Password", " two  words \n");
+  assert_eq!(lab.value("Password"), " two  words ");
+  lab.stage.click("Paste a key");
+  lab.paste("API key", " 7-key \n");
+  assert_eq!(lab.value("API key"), "7-key");
+}
+
+#[test]
 fn it_says_what_went_wrong_and_what_to_do() {
   let mut lab = Lab::new(560.0, false);
   lab.open();
@@ -284,6 +296,27 @@ fn it_sends_nothing_secret_to_an_http_address() {
   lab.stage.draw();
   assert!(lab.server.script().paths.is_empty());
   assert!(lab.stage.monitor.settings().hosts().is_empty());
+}
+
+#[test]
+fn it_wants_the_key_again_after_a_save_that_failed() {
+  let mut lab = Lab::new(1360.0, false);
+  lab.open();
+  lab.stage.click("Paste a key");
+  lab.fill("Key owner", OWNER);
+  lab.fill("API key", "7-key");
+  lab.stage.keyring.is_locked.store(true, Ordering::SeqCst);
+  lab.stage.press_only("save-host");
+  lab.assert_no_secrets();
+  lab.stage.wait("an error", |stage| {
+    stage.label("save-host").as_deref() == Some("Save host")
+  });
+  lab.stage.keyring.is_locked.store(false, Ordering::SeqCst);
+  lab.stage.click("save-host");
+  assert_eq!(lab.message().unwrap(), "Paste the key first.");
+  lab.fill("API key", "7-key");
+  lab.stage.press(&["enter"]);
+  lab.stage.wait_for_hosts(&["nas"]);
 }
 
 #[test]

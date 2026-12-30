@@ -39,6 +39,8 @@ pub struct SecretField {
   is_locked: bool,
   is_saved: bool,
   is_selecting: bool,
+  /// Whether the spaces around a pasted text are part of the secret.
+  keeps_spaces: bool,
   /// What an input method is still composing.
   marked: Option<Range<usize>>,
   view: Rc<Cell<View>>,
@@ -55,6 +57,7 @@ impl SecretField {
       is_locked: false,
       is_saved,
       is_selecting: false,
+      keeps_spaces: false,
       marked: None,
       view: Rc::default(),
     }
@@ -94,6 +97,12 @@ impl SecretField {
     }
   }
 
+  /// Keeps the spaces around a pasted text, for a password that can have some.
+  pub const fn with_spaces(mut self) -> Self {
+    self.keeps_spaces = true;
+    self
+  }
+
   fn delete(&mut self, to: usize, cx: &mut Context<Self>) {
     if self.anchor == self.caret {
       self.anchor = to.min(self.characters.len());
@@ -104,7 +113,12 @@ impl SecretField {
   fn insert_pasted(&mut self, item: ClipboardItem, cx: &mut Context<Self>) {
     for entry in item.into_entries() {
       if let ClipboardEntry::String(mut entry) = entry {
-        self.replace(self.selected(), entry.text.trim(), cx);
+        let text = if self.keeps_spaces {
+          entry.text.as_str()
+        } else {
+          entry.text.trim()
+        };
+        self.replace(self.selected(), text, cx);
         entry.text.zeroize();
       }
     }

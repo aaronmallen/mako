@@ -1,8 +1,8 @@
 //! How a TrueNAS host gets its key: from a sign-in, from the clipboard, or by keeping the one it has.
 
 use gpui_kit::{
-  App, AppContext, Context, Div, Entity, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-  TestSupportExt, Window,
+  App, AppContext, Context, Div, Entity, FocusHandle, Focusable, ParentElement, SharedString,
+  StatefulInteractiveElement, Styled, TestSupportExt, Window,
   component::input::{InputEvent, InputState},
   div,
   prelude::FluentBuilder,
@@ -15,6 +15,7 @@ use zeroize::Zeroizing;
 
 use crate::{
   app::Mako,
+  secret_field::{SecretField, SecretState},
   widget::{button, segment},
 };
 
@@ -23,13 +24,13 @@ const PLAIN_ADDRESS: &str = "Mako sends no password or key to an http:// address
 
 pub struct KeyForm {
   pub(super) code: Entity<InputState>,
-  key: Entity<InputState>,
+  key: Entity<SecretField>,
   message: Option<Message>,
   mode: KeyMode,
   /// The name that the key Mako makes will have.
   new_name: String,
   owner: Entity<InputState>,
-  password: Entity<InputState>,
+  password: Entity<SecretField>,
   phase: Phase,
   /// The TrueNAS host that already has a key.
   saved: Option<Host>,
@@ -41,36 +42,46 @@ impl KeyForm {
   pub fn new(host: Option<&Host>, stop: Option<Stop>, window: &mut Window, cx: &mut Context<Mako>) -> Self {
     let saved = host.filter(|host| host.source() == SourceType::TrueNas).cloned();
     let owner = saved.as_ref().map(known_owner).unwrap_or_default();
-    let mut input = |placeholder: &'static str, value: String, masked: bool| {
+    let key = cx.new(|cx| SecretField::new(false, cx));
+    let password = cx.new(|cx| SecretField::new(false, cx).with_spaces());
+    let mut input = |placeholder: &'static str, value: String| {
       cx.new(|cx| {
         InputState::new(window, cx)
           .default_value(value)
-          .masked(masked)
           .placeholder(placeholder)
       })
     };
     let form = Self {
-      code: input("123456", String::new(), false),
+      code: input("123456", String::new()),
       new_name: mako_monitor::key_name(),
-      key: input("Paste the key", String::new(), true),
+      key,
       message: (saved.is_some() && stop == Some(Stop::KeyOwner)).then(|| Message::new(OWNER_MISSING)),
       mode: if saved.is_some() {
         KeyMode::Keep
       } else {
         KeyMode::SignIn
       },
-      owner: input("mako-ro", owner, false),
-      password: input("", String::new(), true),
+      owner: input("mako-ro", owner),
+      password,
       phase: Phase::Idle,
       saved,
       tries_left: 0,
-      username: input("mako-ro", String::new(), false),
+      username: input("mako-ro", String::new()),
     };
-    for input in [&form.key, &form.owner, &form.password, &form.username] {
+    for input in [&form.owner, &form.username] {
       cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
         if matches!(event, InputEvent::PressEnter { .. }) {
           this.save_host(window, cx);
         }
+      })
+      .detach();
+    }
+    for field in [&form.key, &form.password] {
+      cx.subscribe_in(field, window, |this, _, event: &InputEvent, window, cx| {
+        if matches!(event, InputEvent::PressEnter { .. }) {
+          this.save_host(window, cx);
+        }
+        cx.notify();
       })
       .detach();
     }
@@ -90,8 +101,14 @@ impl KeyForm {
     form
   }
 
-  pub fn inputs(&self) -> [&Entity<InputState>; 5] {
-    [&self.code, &self.key, &self.owner, &self.password, &self.username]
+  pub fn focuses(&self, cx: &App) -> [FocusHandle; 5] {
+    [
+      self.code.focus_handle(cx),
+      self.key.focus_handle(cx),
+      self.owner.focus_handle(cx),
+      self.password.focus_handle(cx),
+      self.username.focus_handle(cx),
+    ]
   }
 
   pub const fn is_idle(&self) -> bool {
@@ -102,11 +119,18 @@ impl KeyForm {
     self.mode == KeyMode::SignIn
   }
 
+  /// Stops all changes to the key while Mako saves the host.
+  pub fn set_locked(&self, is_locked: bool, cx: &mut App) {
+    self.key.update(cx, |key, cx| key.set_locked(is_locked, cx));
+  }
+
   /// Forgets what must not stay in a field, and what TrueNAS said last.
   fn reset(&mut self, window: &mut Window, cx: &mut Context<Mako>) {
-    for input in [&self.code, &self.key, &self.password] {
-      take(input, window, cx);
+    take(&self.code, window, cx);
+    for field in [&self.key, &self.password] {
+      field.update(cx, SecretField::clear);
     }
+    self.set_locked(false, cx);
     self.message = None;
     self.phase = Phase::Idle;
   }
@@ -114,9 +138,7 @@ impl KeyForm {
   #[cfg(test)]
   pub fn field_named(&self, label: &str) -> Entity<InputState> {
     let field = match label {
-      "API key" => &self.key,
       "Key owner" => &self.owner,
-      "Password" => &self.password,
       "TrueNAS username" => &self.username,
       "Two-factor code" => &self.code,
       _ => panic!("no field is called {label}"),
@@ -127,6 +149,15 @@ impl KeyForm {
   #[cfg(test)]
   pub fn message(&self) -> Option<String> {
     self.message.as_ref().map(|message| message.text.to_string())
+  }
+
+  #[cfg(test)]
+  pub fn secret_named(&self, label: &str) -> Option<Entity<SecretField>> {
+    match label {
+      "API key" => Some(self.key.clone()),
+      "Password" => Some(self.password.clone()),
+      _ => None,
+    }
   }
 }
 
@@ -174,8 +205,7 @@ impl Mako {
           self.end_try(window, cx);
           let form = &mut self.servers.form;
           form.key.message = Some(Message::of(&failed, form.editing.is_some()));
-          let password = form.key.password.clone();
-          password.update(cx, |password, cx| password.focus(window, cx));
+          window.focus(&form.key.password.focus_handle(cx), cx);
         }
       }
     }
@@ -192,7 +222,7 @@ impl Mako {
     form.source == SourceType::TrueNas && needs_https && is_plain(&form.address.read(cx).value())
   }
 
-  pub(super) fn key_fields(&self, cx: &Context<Self>) -> Div {
+  pub(super) fn key_fields(&self, window: &Window, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let form = &self.servers.form.key;
     let is_busy = self.servers.form.is_busy();
@@ -264,7 +294,7 @@ impl Mako {
           .child(
             row()
               .child(self.field("TrueNAS username", None, &form.username))
-              .child(self.field("Password", None, &form.password)),
+              .child(self.secret_field("Password", None, "", &form.password, window, cx)),
           )
           .child(
             div()
@@ -278,10 +308,13 @@ impl Mako {
       .when(is_idle && form.mode == KeyMode::Paste, |fields| {
         fields.child(
           row()
-            .child(self.field(
+            .child(self.secret_field(
               "API key",
               Some("Kept in the operating system keyring, never in the config file.".into()),
+              "Paste the key",
               &form.key,
+              window,
+              cx,
             ))
             .child(self.field(
               "Key owner",
@@ -430,11 +463,11 @@ impl Mako {
     }
     let form = &mut self.servers.form.key;
     let username = form.username.read(cx).value().trim().to_owned();
-    if username.is_empty() || form.password.read(cx).value().is_empty() {
+    if username.is_empty() || form.password.read(cx).state() == SecretState::Empty {
       form.message = Some(Message::new("Enter a username and a password."));
       return;
     }
-    let password = take(&form.password, window, cx);
+    let password = take_secret(&form.password, cx);
     form.message = None;
     form.phase = Phase::Waiting(format!("Signing in to {} as {username}…", host.address()).into());
     let (number, cancel) = self.servers.start_try();
@@ -487,17 +520,15 @@ impl Mako {
   }
 
   /// What to save for a TrueNAS host that gets no new key from a sign-in, or nothing when the form says what is missing.
-  pub(super) fn with_typed_key(&mut self, host: Host, cx: &App) -> Option<(Host, Zeroizing<String>)> {
+  /// The form does not keep the key.
+  pub(super) fn with_typed_key(&mut self, host: Host, cx: &mut App) -> Option<(Host, Zeroizing<String>)> {
     let is_stopped = self.stop_of_edited() == Some(Stop::KeyOwner);
     let form = &mut self.servers.form.key;
     let owner = form.owner.read(cx).value().trim().to_owned();
     let is_pasting = form.mode == KeyMode::Paste;
     let had_owner = form.saved.as_ref().is_some_and(|host| !known_owner(host).is_empty());
-    let key = if is_pasting {
-      Zeroizing::new(form.key.read(cx).value().trim().to_owned())
-    } else {
-      Zeroizing::default()
-    };
+    let key = form.key.read(cx).secret().filter(|_| is_pasting);
+    let key = Zeroizing::new(key.map_or_else(String::new, |key| key.expose().trim().to_owned()));
     let missing = if is_pasting && key.is_empty() {
       Some("Paste the key first.")
     } else if owner.is_empty() && (is_pasting || is_stopped || had_owner) {
@@ -509,6 +540,7 @@ impl Mako {
     if missing.is_some() {
       return None;
     }
+    form.key.update(cx, SecretField::clear);
     Some((host.with_key_owner((!owner.is_empty()).then_some(owner)), key))
   }
 
@@ -541,13 +573,11 @@ impl Mako {
         form
           .address
           .update(cx, |input, cx| input.set_value(address, window, cx));
-        let password = form.key.password.clone();
-        password.update(cx, |password, cx| password.focus(window, cx));
+        window.focus(&form.key.password.focus_handle(cx), cx);
       }
       Remedy::Paste => {
         self.pick_key_mode(KeyMode::Paste, window, cx);
-        let key = self.servers.form.key.key.clone();
-        key.update(cx, |key, cx| key.focus(window, cx));
+        window.focus(&self.servers.form.key.key.focus_handle(cx), cx);
       }
     }
   }
@@ -659,4 +689,13 @@ fn take(input: &Entity<InputState>, window: &mut Window, cx: &mut Context<Mako>)
   let text = Zeroizing::new(input.read(cx).value().to_string());
   input.update(cx, |input, cx| input.set_value("", window, cx));
   text
+}
+
+/// Takes a secret out of its field, which wipes it there.
+fn take_secret(field: &Entity<SecretField>, cx: &mut App) -> Zeroizing<String> {
+  field.update(cx, |field, cx| {
+    let secret = field.secret();
+    field.clear(cx);
+    Zeroizing::new(secret.map_or_else(String::new, |secret| secret.expose().to_owned()))
+  })
 }
