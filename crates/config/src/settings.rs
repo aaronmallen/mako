@@ -8,9 +8,9 @@ use std::{
 use getset::{CopyGetters, Getters, WithSetters};
 use jiff::{ZonedDateTime, fmt::strtime};
 use mako_model::{ApprovalId, ItemId};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::{Error, Gem, Host, Layout, LeftApproval, SourceType, Temperature};
+use crate::{Error, Gem, Host, Layout, LeftApproval, OwnTheme, SourceType, Temperature, left_approval::Lenient};
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(into = "String", try_from = "String")]
@@ -237,6 +237,11 @@ pub struct Settings {
   redraw: Redraw,
   #[getset(get_copy = "pub")]
   temperature: Temperature,
+  /// The name of the theme for the dark mode, if the user picked one. `theme` gives the one that counts.
+  #[serde(deserialize_with = "theme")]
+  theme_dark: Option<String>,
+  #[serde(deserialize_with = "theme")]
+  theme_light: Option<String>,
   #[getset(get_copy = "pub")]
   units: Units,
   #[getset(get_copy = "pub")]
@@ -269,6 +274,16 @@ impl Settings {
 
   pub fn left_approvals(&self) -> &[LeftApproval] {
     &self.left_approvals
+  }
+
+  /// The name of the theme for the dark or the light mode.
+  pub fn theme(&self, is_dark: bool) -> &str {
+    let (picked, own) = if is_dark {
+      (&self.theme_dark, OwnTheme::Dark)
+    } else {
+      (&self.theme_light, OwnTheme::Light)
+    };
+    picked.as_deref().unwrap_or(own.name())
   }
 
   pub fn validate(&self) -> Result<(), Error> {
@@ -431,6 +446,8 @@ impl Default for Settings {
       panel_order: Panel::ALL.to_vec(),
       redraw: Redraw::default(),
       temperature: Temperature::default(),
+      theme_dark: None,
+      theme_light: None,
       units: Units::default(),
       vim_keys: false,
     }
@@ -443,6 +460,18 @@ pub enum Units {
   #[default]
   Binary,
   Decimal,
+}
+
+/// Reads the name of a theme. The watcher reads the settings too, so a value that is no name stops nothing.
+fn theme<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+  Ok(match Option::<Lenient<String>>::deserialize(deserializer)? {
+    Some(Lenient::Known(name)) if !name.is_empty() => Some(name),
+    Some(_) => {
+      log::warn!("the settings name a theme with a value that is no name, so Mako's own counts");
+      None
+    }
+    None => None,
+  })
 }
 
 /// Writes out the two codes that Mako took up to 26.12.3 and no longer knows. `%%` is no start of a code.

@@ -145,12 +145,20 @@ impl Theme {
 /// Why Mako cannot use a theme file.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum ThemeError {
+  #[error("is a link to nothing")]
+  DeadLink,
+  #[error("is gone from the folder")]
+  Gone,
   #[error("cannot be read: {0}")]
   Io(ErrorKind),
   #[error("holds no color that Mako can read")]
   NoColor,
   #[error("is not a file")]
   NotFile,
+  #[error("has a name that Mako cannot use")]
+  OddName,
+  #[error("has a name that belongs to Mako")]
+  OwnName,
   #[error("is larger than 64 KB")]
   TooLarge,
 }

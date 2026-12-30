@@ -8,6 +8,7 @@ mod left_approval;
 mod own_key;
 mod settings;
 mod theme;
+mod themes;
 
 pub use error::Error;
 pub use file::File;
@@ -22,3 +23,4 @@ pub use settings::{
   Settings, Units,
 };
 pub use theme::{Theme, ThemeError};
+pub use themes::{ListedTheme, OwnTheme, Themes};

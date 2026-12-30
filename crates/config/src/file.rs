@@ -7,7 +7,7 @@ use compote::{Compote, Env, Serialized, Toml};
 use getset::Getters;
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
 
-use crate::{Error, Host, Settings, env};
+use crate::{Error, Host, Settings, Themes, env};
 
 #[derive(Clone, Debug, Getters)]
 pub struct File {
@@ -71,6 +71,11 @@ impl File {
     }
     save_hosts(&mut document, before.hosts(), after.hosts())?;
     write(&self.path, &document.to_string())
+  }
+
+  /// The folder with the themes, beside this file.
+  pub fn themes(&self) -> Themes {
+    Themes::new(self.path.with_file_name("themes"))
   }
 }
 
@@ -244,6 +249,22 @@ mod tests {
       }
 
       #[test]
+      fn it_counts_a_theme_that_is_no_name_as_absent() {
+        for value in ["3", "true", "['nord']", "{ name = 'nord' }", "''"] {
+          let source = format!("theme_dark = {value} # mine\ntheme_light = 'nord'\n{HOSTS}");
+          let (_directory, file) = file(&source);
+          let settings = file.load().unwrap();
+          assert_eq!((settings.theme(true), settings.theme(false)), ("mako-dark", "nord"));
+          assert_eq!(settings.hosts().len(), 3);
+          file
+            .save(&settings, &settings.clone().with_redraw(crate::Redraw::Two))
+            .unwrap();
+          let saved = std::fs::read_to_string(file.path()).unwrap();
+          assert!(saved.contains(&format!("theme_dark = {value} # mine")), "{saved}");
+        }
+      }
+
+      #[test]
       fn it_leaves_out_what_is_damaged_in_the_list_of_left_approvals() {
         let good = "{ address = 'pi.lan', host = 'pi', id = '3fa9c21e', why = 'asked' }";
         for (list, expected) in [
@@ -286,6 +307,38 @@ mod tests {
           .save(&settings, &settings.clone().with_redraw(crate::Redraw::Two))
           .unwrap();
         assert_eq!(file.load().unwrap(), settings.with_redraw(crate::Redraw::Two));
+      }
+
+      #[test]
+      fn it_reads_the_themes_from_variables_and_never_saves_them() {
+        const CHILD: &str = "MAKO_TEST_THEMES";
+        if std::env::var_os(CHILD).is_none() {
+          // Variables count for the whole process, so this test runs once more in one of its own.
+          let name = std::thread::current().name().unwrap().to_owned();
+          let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name])
+            .env(CHILD, "1")
+            .env("MAKO_THEME_DARK", "coal")
+            .env("MAKO_THEME_LIGHT", "chalk")
+            .output()
+            .unwrap();
+          let said = String::from_utf8_lossy(&child.stdout);
+          assert!(child.status.success() && said.contains("1 passed"), "{said}");
+          return;
+        }
+        let (_directory, file) = file("theme_dark = 'nord'\n");
+        let settings = file.load().unwrap();
+        assert_eq!((settings.theme(true), settings.theme(false)), ("coal", "chalk"));
+        let changed = settings
+          .clone()
+          .with_redraw(crate::Redraw::Two)
+          .with_theme_dark(Some("amber".into()))
+          .with_theme_light(None);
+        file.save(&settings, &changed).unwrap();
+        assert_eq!(
+          std::fs::read_to_string(file.path()).unwrap(),
+          "theme_dark = 'nord'\nredraw = \"2s\"\n"
+        );
       }
 
       #[test]
@@ -358,6 +411,23 @@ mod tests {
         file.save(&owned, &owned.clone().without_key_owner("nas")).unwrap();
         let saved = std::fs::read_to_string(file.path()).unwrap();
         assert!(!saved.contains("key_"), "{saved}");
+      }
+
+      #[test]
+      fn it_adds_and_clears_the_themes() {
+        let (_directory, file) = file("clock = '12h' # mine\n");
+        let before = file.load().unwrap();
+        assert_eq!((before.theme(true), before.theme(false)), ("mako-dark", "mako-light"));
+        // A name that leads elsewhere is only that of a theme that is gone, so it stops nothing.
+        let picked = before
+          .clone()
+          .with_theme_dark(Some("../nord".into()))
+          .with_theme_light(Some("chalk".into()));
+        file.save(&before, &picked).unwrap();
+        assert_eq!(file.load().unwrap(), picked);
+        let cleared = picked.clone().with_theme_dark(None).with_theme_light(None);
+        file.save(&picked, &cleared).unwrap();
+        assert_eq!(std::fs::read_to_string(file.path()).unwrap(), "clock = '12h' # mine\n");
       }
 
       #[test]
@@ -583,6 +653,18 @@ mod tests {
         assert!(file.load().unwrap().left_approvals().is_empty());
         let saved = std::fs::read_to_string(file.path()).unwrap();
         assert!(saved.contains("# mine\nextra = 1"), "{saved}");
+      }
+    }
+
+    mod themes {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_lies_beside_the_settings() {
+        let (directory, file) = file("");
+        assert_eq!(file.themes().folder(), &directory.path().join("nested/themes"));
       }
     }
   }

@@ -46,7 +46,7 @@ impl LeftReason {
 /// What the file has in a place where Mako keeps an approval.
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum Lenient<T> {
+pub enum Lenient<T> {
   Known(T),
   Other(IgnoredAny),
 }
