@@ -944,6 +944,7 @@ pub mod tests {
               "+ App came: immich 1.123.0",
               "− App went: nextcloud 30.0.2",
               "~ App plex: 1.41.2 → 1.41.3",
+              "~ App vault: revision 1.0.14 → 1.0.15",
             ],
           ),
           off.with_id(id(3)),

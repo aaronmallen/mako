@@ -26,6 +26,9 @@ pub struct Container {
   /// What it opens on the host. The program behind each is this container.
   #[getset(get = "pub")]
   ports: Vec<Port>,
+  /// The version of the package that brings an app, when the program inside has one of its own.
+  #[getset(get = "pub")]
+  revision: Option<String>,
   /// The tag of the image, or the version of an app.
   #[getset(get = "pub")]
   version: Option<String>,

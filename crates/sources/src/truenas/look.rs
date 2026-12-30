@@ -341,10 +341,13 @@ mod tests {
           let app = mako_model::Container::default();
           app.with_name(name.into()).with_version(Some(version.into()))
         };
-        let photos = app("photos", "0.9.0").with_is_running(true).with_ports(vec![
-          Port::new(53, Protocol::Udp, Reach::Addresses(vec!["192.0.2.20".into()])),
-          Port::new(30041, Protocol::Tcp, Reach::Any),
-        ]);
+        let photos = app("photos", "0.9.0")
+          .with_is_running(true)
+          .with_ports(vec![
+            Port::new(53, Protocol::Udp, Reach::Addresses(vec!["192.0.2.20".into()])),
+            Port::new(30041, Protocol::Tcp, Reach::Any),
+          ])
+          .with_revision(Some("1.0.1".into()));
         assert_eq!(inventory.apps(), &Part::Read(vec![app("files", "3.1.5"), photos]));
         assert_eq!(
           (inventory.ports(), inventory.facts().kernel()),

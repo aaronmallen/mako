@@ -196,6 +196,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   changes nothing.
 - The change log of a host shows an edit from outside within a minute when it leaves the size and the time of the file
   as they were. It showed the old text until the next change.
+- The change log of a TrueNAS host has a line for an app update that raises only the revision, such as "App plex:
+  revision 1.0.14 → 1.0.15". It had none.
 
 ## [26.12.3] - 2026-12-28
 

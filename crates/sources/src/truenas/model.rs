@@ -108,12 +108,15 @@ impl Application {
         })
       })
     });
-    let version = self.metadata.app_version.as_ref().unwrap_or(&self.version);
+    let filled = |version: &String| Some(version.clone()).filter(|version| !version.is_empty());
+    let program = self.metadata.app_version.as_ref();
     mako_model::Container::default()
       .with_is_running(self.state == AppState::Running)
       .with_name(self.name.clone())
       .with_ports(join(listeners.collect()))
-      .with_version(Some(version.clone()).filter(|version| !version.is_empty()))
+      // Without a version of the program, the revision is the version.
+      .with_revision(program.and_then(|_| filled(&self.version)))
+      .with_version(filled(program.unwrap_or(&self.version)))
   }
 }
 

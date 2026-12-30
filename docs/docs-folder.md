@@ -307,6 +307,7 @@ meanwhile is not listed.
 - `+` App came: immich 1.123.0
 - `−` App went: nextcloud 30.0.2
 - `~` App plex: 1.41.2 → 1.41.3
+- `~` App vault: revision 1.0.14 → 1.0.15
 
 ## 2024-02-02
 

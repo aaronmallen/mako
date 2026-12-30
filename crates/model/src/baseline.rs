@@ -211,11 +211,26 @@ impl Found {
       let line = match (old, new) {
         (None, Some(new)) => Line::new(Sign::Came, spaced(&["App came:", name, &version(new)])),
         (Some(old), None) => Line::new(Sign::Went, spaced(&["App went:", name, &version(old)])),
-        (Some(old), Some(new)) if version(old) != version(new) => Line::new(
-          Sign::Changed,
-          format!("App {name}: {} → {}", version(old), version(new)),
-        ),
-        _ => continue,
+        (Some(old), Some(new)) => {
+          // Without a version of the program, the version is the revision. That says nothing about an update.
+          let is_other = |one: &Container, two: &Container| one.revision().is_none() && one.version() == two.revision();
+          if is_other(old, new) || is_other(new, old) {
+            continue;
+          }
+          let changed = |old: &Option<String>, new: &Option<String>| {
+            let both = old.clone().zip(new.clone());
+            both.filter(|(old, new)| old != new)
+          };
+          let line = if let Some((old, new)) = changed(old.version(), new.version()) {
+            format!("App {name}: {old} → {new}")
+          } else if let Some((old, new)) = changed(old.revision(), new.revision()) {
+            format!("App {name}: revision {old} → {new}")
+          } else {
+            continue;
+          };
+          Line::new(Sign::Changed, line)
+        }
+        (None, None) => continue,
       };
       self.now(from).apps.push(line);
     }
@@ -666,6 +681,40 @@ mod tests {
             "2-3 + GPU came: RTX",
             "2-3 ~ Address: 192.0.2.30 → 192.0.2.31",
           ]
+        );
+      }
+
+      #[test]
+      fn it_gives_the_revision_of_an_app_only_when_its_version_stays() {
+        let line = |old: [Option<&str>; 2], new: [Option<&str>; 2]| {
+          let looks = [old, new].map(|[version, revision]| {
+            let app = Container::default()
+              .with_name("plex".into())
+              .with_revision(revision.map(Into::into))
+              .with_version(version.map(Into::into));
+            Inventory::default().with_apps(Part::Read(vec![app]))
+          });
+          follow(looks)[1].join(", ")
+        };
+        let (version, revision) = (Some("1.41.2"), Some("1.0.14"));
+        for (new, said) in [
+          ([version, Some("1.0.15")], "1-2 ~ App plex: revision 1.0.14 → 1.0.15"),
+          ([Some("1.41.3"), Some("1.0.15")], "1-2 ~ App plex: 1.41.2 → 1.41.3"),
+          ([version, revision], ""),
+          // One of the two is not there any more.
+          ([version, None], ""),
+          ([None, revision], ""),
+          ([revision, None], ""),
+        ] {
+          assert_eq!(line([version, revision], new), said, "{new:?}");
+          if said.is_empty() {
+            assert_eq!(line(new, [version, revision]), "", "{new:?}");
+          }
+        }
+        // A look of an older Mako has no revision.
+        assert_eq!(
+          line([version, None], [Some("1.41.3"), revision]),
+          "1-2 ~ App plex: 1.41.2 → 1.41.3"
         );
       }
 
