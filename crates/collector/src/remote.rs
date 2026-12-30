@@ -278,6 +278,31 @@ mod tests {
       }
 
       #[test]
+      fn it_reads_the_other_processes_when_one_line_is_short() {
+        let frame = |ticks: u64, end: &str| {
+          format!(
+            "@@ uptime\n10.00 1.00\n@@ stat\ncpu {ticks} 0 0 1\n@@ load\n0 0 0\n@@ pagesize\n4096\n@@ processes\n\
+             7 (cut) S 1 1 1 0 -1 0 0 0 0 0 {ticks} 0{end}\n8 (gone) S 1 1\n\
+             42 (whole) S 1 1 1 0 -1 0 0 0 0 0 5 0 0 0 20 0 1 0 5 0 10 0\n@@ end"
+          )
+        };
+        let mut parser = Parser::default();
+        feed(&mut parser, &frame(100, ""));
+        let names = |snapshot: Snapshot| match snapshot.tasks() {
+          mako_model::Tasks::Processes(processes) => processes
+            .iter()
+            .map(|process| (process.name().clone(), process.cpu()))
+            .collect::<Vec<_>>(),
+          mako_model::Tasks::Apps(_) => panic!("a host lists processes"),
+        };
+        let whole = || ("whole".to_owned(), 0.0);
+        assert_eq!(names(feed(&mut parser, &frame(100, "")).unwrap()), [whole()]);
+        // The time that a cut line held still counts.
+        let snapshot = feed(&mut parser, &frame(200, " 0 0 20 0 1 0 5 0 10 0")).unwrap();
+        assert_eq!(names(snapshot), [("cut".to_owned(), 100.0), whole()]);
+      }
+
+      #[test]
       fn it_reads_the_same_without_a_process_list() {
         let frame = |seconds: u64, busy: u64, processes: &str| {
           format!(

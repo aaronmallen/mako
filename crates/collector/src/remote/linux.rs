@@ -164,9 +164,9 @@ fn processes(frame: &Frame, previous: Option<&Counters>, elapsed: u64) -> (Vec<P
       let (pid, rest) = line.split_once(" (")?;
       let (name, rest) = rest.rsplit_once(") ")?;
       let pid = pid.parse().ok()?;
-      let fields: Vec<&str> = rest.split_whitespace().collect();
-      let field = |index: usize| fields.get(index)?.parse::<u64>().ok();
-      let ticks = field(11)? + field(12)?;
+      let mut fields = rest.split_whitespace();
+      let mut field = |skipped: usize| fields.nth(skipped)?.parse::<u64>().ok();
+      let ticks = field(11)? + field(0)?;
       counters.insert(pid, ticks);
       let before = previous
         .and_then(|previous| previous.processes.get(&pid))
@@ -177,7 +177,7 @@ fn processes(frame: &Frame, previous: Option<&Counters>, elapsed: u64) -> (Vec<P
         name,
         users.get(&pid).copied().unwrap_or_default(),
         ticks.saturating_sub(before) as f64 / elapsed as f64 * 100.0,
-        field(21)? * page,
+        field(8)? * page,
       ))
     })
     .collect();
