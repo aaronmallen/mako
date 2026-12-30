@@ -163,6 +163,12 @@ impl Keeper {
     self.write(host, |_, folder| notes::save(folder, before, text))
   }
 
+  /// Drops what came from the agent of a host that had this name and is not in the docs yet, once the watch of that host
+  /// ended.
+  pub fn forget_agent(&self, host: &str) {
+    let _ = self.orders.send(Order::Forget(host.into()));
+  }
+
   /// Puts away what Mako did once the folder was back.
   pub fn forget_return(&self) {
     lock(&self.docs).returned = None;
@@ -287,6 +293,7 @@ enum Order {
     host: String,
     is_last: bool,
   },
+  Forget(String),
   Host(String),
   Look(String),
   Newest {
@@ -358,6 +365,9 @@ impl Writer {
               agent.entries.extend(entries);
             }
             new.entry(host).or_insert(false);
+          }
+          Order::Forget(host) => {
+            self.agents.remove(&host);
           }
           Order::Host(host) => {
             new.entry(host).or_insert(false);

@@ -324,6 +324,7 @@ impl Monitor {
       self.forget_token(&old);
     }
     if !connects_alike || old.name() != new.name() {
+      self.keeper.forget_agent(name);
       self.petitions.host_changed(name);
     }
     self.replace_watch(name, find(&settings, new.name()).unwrap_or(new));
@@ -658,6 +659,7 @@ impl Monitor {
     {
       self.tell_agent(host, known.clone());
     }
+    self.keeper.forget_agent(name);
     self.petitions.host_changed(name);
     self.watches().retain(|watch| lock(&watch.state).host().name() != name);
     Ok(Removal {
@@ -1854,6 +1856,54 @@ pub mod tests {
         lab.wait_for_log("docs/berry", "Kernel: 6.1 → 6.2");
         lab.monitor.forget_docs_return();
         assert_eq!(lab.monitor.docs().returned, None);
+      }
+
+      #[test]
+      fn it_drops_what_waits_of_a_computer_that_another_one_replaced() {
+        let lab = Lab::new();
+        let docs = lab.docs.path().join("docs");
+        let away = lab.docs.path().join("away");
+        std::fs::create_dir(&docs).unwrap();
+        lab.pick(&docs);
+        let host = |port| Host::new("box", &format!("127.0.0.1:{port}"), SourceType::Agent).unwrap();
+        let (ask, _asked) = mpsc::unbounded_channel();
+        let tell = |series: &str, what: &str| {
+          let line = Line::new(Sign::Came, format!("Installed {what}"));
+          let entry = Entry::new(EntryKind::Changes, 0, 3_600_000)
+            .with_id(format!("{series}-1"))
+            .with_lines(vec![line]);
+          let keeper = &lab.monitor.keeper;
+          keeper.follow_agent("box", format!("{series}-1"), ask.clone());
+          keeper.take_changes("box", vec![entry], true);
+        };
+        lab.monitor.add_host(host(1), "").unwrap();
+        lab.look(&host(1), "6.1");
+        lab.wait("box", |docs| docs.folder.is_some());
+        let replace: [&dyn Fn(); 2] = [&|| drop(lab.monitor.edit_host("box", host(2), "").unwrap()), &|| {
+          lab.monitor.remove_host("box").unwrap();
+          lab.monitor.add_host(host(3), "").unwrap();
+        }];
+        for (round, replace) in replace.iter().enumerate() {
+          rename(&docs, &away);
+          tell(&format!("a{round}"), "the-old-tool");
+          replace();
+          tell(&format!("a9{round}"), &format!("tool-{round}"));
+          rename(&away, &docs);
+          lab.look(&host(round as u16 + 2), "7.0");
+          if round == 1 {
+            // The folder of the first two is still there under this name.
+            lab.wait("box", |docs| docs.question.is_some());
+            lab.monitor.answer_docs(&["box".into()], Answer::KeepApart).unwrap();
+          }
+          let logs = || {
+            names(&docs)
+              .iter()
+              .map(|name| lab.log(&format!("docs/{name}")))
+              .collect::<String>()
+          };
+          super::key_owner::wait("no entry", || logs().contains(&format!("tool-{round}")));
+          assert!(!logs().contains("the-old-tool"), "{}", logs());
+        }
       }
 
       #[test]
