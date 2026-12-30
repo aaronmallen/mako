@@ -12,7 +12,7 @@ pub fn parse(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Co
     .get(1)
     .and_then(|line| number_after(line, "sec = "))
     .unwrap_or(seconds);
-  let counters = Counters {
+  let mut counters = Counters {
     disks: disks(frame.lines("diskio")),
     network: frame
       .lines("network")
@@ -25,13 +25,38 @@ pub fn parse(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Co
       })
       .collect(),
     seconds,
+    ticks: frame
+      .lines("ticks")
+      .first()
+      .map(|line| {
+        line
+          .split_whitespace()
+          .skip(1)
+          .map(str::parse)
+          .collect::<Result<Vec<u32>, _>>()
+          .ok()
+          .and_then(|ticks| ticks.try_into().ok())
+          .ok_or(Error::Missing("CPU"))
+      })
+      .transpose()?,
     ..Counters::default()
   };
-  let idle = frame
-    .first("cpu")?
-    .split(',')
-    .find_map(|part| part.trim().strip_suffix("% idle")?.parse::<f64>().ok())
-    .ok_or(Error::Missing("CPU"))?;
+  let idle = if let Some(ticks) = counters.ticks {
+    let before = previous.and_then(|base| base.ticks).unwrap_or(ticks);
+    let changes: [u64; 4] = std::array::from_fn(|i| u64::from(ticks[i].wrapping_sub(before[i])));
+    let total = changes.iter().sum::<u64>();
+    if total == 0 {
+      100.0 - previous.map_or(0.0, |base| base.cpu)
+    } else {
+      100.0 * changes[2] as f64 / total as f64
+    }
+  } else {
+    frame
+      .first("cpu")?
+      .split(',')
+      .find_map(|part| part.trim().strip_suffix("% idle")?.parse::<f64>().ok())
+      .ok_or(Error::Missing("CPU"))?
+  };
   let cores = value(frame.lines("memory"), "hw.ncpu").unwrap_or(1);
   let load: Vec<f64> = frame
     .first("load")?
@@ -39,26 +64,39 @@ pub fn parse(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Co
     .filter_map(|field| field.parse().ok())
     .collect();
   let (read, write) = super::disk_rates(&counters, previous);
+  counters.cpu = (100.0 - idle).clamp(0.0, 100.0);
   let snapshot = Snapshot::default()
     .with_core_count(cores as usize)
-    .with_cpu((100.0 - idle).clamp(0.0, 100.0))
+    .with_cpu(counters.cpu)
     .with_disk_read(Some(read))
     .with_disk_write(Some(write))
     .with_interfaces(super::interfaces(&counters, previous))
     .with_load(load.first_chunk().copied())
     .with_memory(memory(frame.lines("memory")))
-    .with_tasks(Tasks::Processes(Process::busiest(
-      processes(frame.lines("processes"), cores as f64),
-      PROCESS_LIMIT,
-    )))
-    .with_uptime((seconds - booted).max(0.0) as u64)
-    .with_volumes(super::volumes(frame.lines("volumes").iter().copied()));
+    .with_uptime((seconds - booted).max(0.0) as u64);
   Ok((snapshot, counters))
 }
 
 /// The time of its clock.
 pub fn seconds(frame: &Frame) -> Result<f64, Error> {
+  if let Some(line) = frame.lines("ticks").first() {
+    return line
+      .split_whitespace()
+      .next()
+      .and_then(|at| at.parse().ok())
+      .ok_or(Error::Missing("clock"));
+  }
   Ok(frame.first("uptime")?.parse().unwrap_or_default())
+}
+
+pub fn slow(frame: &Frame) -> Snapshot {
+  let cores = value(frame.lines("memory"), "hw.ncpu").unwrap_or(1);
+  Snapshot::default()
+    .with_tasks(Tasks::Processes(Process::busiest(
+      processes(frame.lines("processes"), cores as f64),
+      PROCESS_LIMIT,
+    )))
+    .with_volumes(super::volumes(frame.lines("volumes").iter().copied()))
 }
 
 /// Each disk has a line with its ID, and then one with its numbers.

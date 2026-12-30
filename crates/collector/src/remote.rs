@@ -14,11 +14,13 @@ const SPAN: f64 = 0.199;
 #[derive(Default)]
 struct Counters {
   busy: Vec<(u64, u64)>,
+  cpu: f64,
   /// The bytes that each disk read and wrote.
   disks: BTreeMap<String, (u64, u64)>,
   network: BTreeMap<String, (u64, u64)>,
   processes: HashMap<u32, u64>,
   seconds: f64,
+  ticks: Option<[u32; 4]>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -136,6 +138,7 @@ pub struct Parser {
   /// The newest GPUs, or nothing before the first answer.
   gpus: Option<Vec<Gpu>>,
   has_groups: bool,
+  is_mac: bool,
   is_ready: bool,
   quick: History,
   slow: History,
@@ -147,16 +150,17 @@ pub struct Parser {
 
 impl Parser {
   /// Whether the host answers for each group by itself.
-  pub fn has_groups(&self) -> bool {
-    self.has_groups
+  pub fn has_groups(&self, fast: bool) -> bool {
+    self.has_groups && (!self.is_mac || fast)
   }
 
   pub fn push(&mut self, line: &str) -> Result<Heard, Error> {
     if !self.is_ready {
       return match line.strip_prefix("@@ ready ") {
         None => Ok(Heard::Other),
-        Some(system @ ("Darwin" | "Linux")) => {
-          self.has_groups = system == "Linux";
+        Some(system @ ("Darwin" | "Darwin-fast" | "Linux")) => {
+          self.has_groups = system != "Darwin";
+          self.is_mac = system != "Linux";
           self.is_ready = true;
           Ok(Heard::Ready)
         }
@@ -205,17 +209,28 @@ impl Parser {
 
   /// Takes what a whole answer says.
   fn end(&mut self, group: Group, frame: &Frame) -> Result<Option<Snapshot>, Error> {
-    if group == Group::All && !frame.0.contains_key("stat") {
-      let seconds = macos::seconds(frame)?;
-      let base = self.quick.base(seconds);
+    if matches!(group, Group::All | Group::Gpu) && !gpu::is_late(frame.lines("gpu")) {
+      self.gpus = Some(gpu::parse(frame.lines("gpu")));
+    }
+    if self.is_mac || (group == Group::All && !frame.0.contains_key("stat")) {
+      if frame.0.contains_key("fallback") {
+        self.has_groups = false;
+        return Ok(None);
+      }
+      if frame.0.contains_key("late") || group == Group::Gpu {
+        return Ok(None);
+      }
+      if matches!(group, Group::All | Group::Slow) {
+        self.slow_values = Some(macos::slow(frame));
+        if group == Group::Slow {
+          return Ok(None);
+        }
+      }
+      let base = self.quick.base(macos::seconds(frame)?);
       let is_first = base.is_none();
       let (snapshot, counters) = macos::parse(frame, base)?;
       self.quick.0.push_back(counters);
-      let snapshot = snapshot.with_gpus(gpu::parse(frame.lines("gpu")));
-      return Ok((!is_first).then(|| snapshot.with_at(mako_model::now())));
-    }
-    if matches!(group, Group::All | Group::Gpu) && !gpu::is_late(frame.lines("gpu")) {
-      self.gpus = Some(gpu::parse(frame.lines("gpu")));
+      return Ok((!is_first).then(|| self.complete(snapshot)));
     }
     if matches!(group, Group::All | Group::Slow) && !frame.0.contains_key("late") {
       let base = self.slow.base(linux::seconds(frame)?);
@@ -242,7 +257,13 @@ impl Parser {
 pub fn script(has_processes: bool) -> String {
   let processes = if has_processes { "yes" } else { "no" };
   // On this computer something else ends a program that hangs.
-  let gpus = gpu::SCRIPT.replace("nvidia-smi --query", "within nvidia-smi --query");
+  let gpus = gpu::SCRIPT
+    .replace("nvidia-smi --query", "within nvidia-smi --query")
+    .replace("ioreg -r", "within ioreg -r")
+    .replace(
+      "grep '\"PerformanceStatistics\"'",
+      "grep -e '\"PerformanceStatistics\"' -e '^@@ late'",
+    );
   let script = include_str!("remote.sh").replace("#GPU", &gpus);
   format!("processes={processes}\n{script}")
 }
@@ -540,6 +561,43 @@ mod tests {
           feed(&mut parser, &third).unwrap().interfaces(),
           &[Interface::new("eth0", 0.0, 300.0), Interface::new("eth1", 0.0, 0.0)]
         );
+      }
+
+      #[test]
+      fn it_reads_a_mac_at_a_short_pace_and_returns_to_whole_readings() {
+        let mut parser = Parser::default();
+        assert_eq!(parser.push("@@ ready Darwin-fast").unwrap(), Heard::Ready);
+        assert!(parser.has_groups(true));
+        assert!(!parser.has_groups(false));
+        let quick = |clock: &str, user: u32, idle: u32, bytes: u64| {
+          format!(
+            "@@ uptime\n41242\n{{ sec = 1000 }}\n@@ memory\nhw.memsize: 34359738368\nhw.ncpu: 12\n\
+             Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 122553.\nAnonymous pages: 1099298.\n\
+             @@ load\n{{ 1.79 2.65 3.41 }}\n@@ network\nen0 1500 <Link#7> 02:00:00:00:00:01 38849436 0 {bytes} 8919270 0 3386439566 0\n\
+             @@ diskio\n+-o IOBlockStorageDriver  <class IOBlockStorageDriver, id 0x100000611, registered>\n\
+             \"Statistics\" = {{\"Bytes (Read)\"={bytes},\"Bytes (Write)\"=1506989228032}}\n\
+             @@ ticks\n{clock} {user} 1745921 {idle} 0"
+          )
+        };
+        assert!(answer(&mut parser, Group::Quick, &quick("41242.282", u32::MAX - 9, 100, 1000)).is_none());
+        answer(
+          &mut parser,
+          Group::Slow,
+          "@@ memory\nhw.ncpu: 12\n@@ processes\n341 root 24.0 8752 Browser",
+        );
+        answer(&mut parser, Group::Gpu, GPU);
+        let snapshot = answer(&mut parser, Group::Quick, &quick("41243.382", 10, 180, 2100)).unwrap();
+        assert_eq!(snapshot.cpu(), 20.0);
+        assert_eq!(snapshot.disk_read().unwrap().round(), 1000.0);
+        assert_eq!(snapshot.gpus().len(), 1);
+        let mako_model::Tasks::Processes(tasks) = snapshot.tasks() else {
+          panic!("missing tasks")
+        };
+        assert_eq!(tasks[0].cpu(), 2.0);
+        answer(&mut parser, Group::Quick, "@@ fallback");
+        assert!(!parser.has_groups(true));
+        let whole = "@@ uptime\n41245\n@@ cpu\nCPU usage: 25.0% user, 75.0% idle\n@@ load\n{ 1 2 3 }";
+        assert_eq!(feed(&mut parser, whole).unwrap().cpu(), 25.0);
       }
 
       #[test]

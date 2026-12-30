@@ -17,6 +17,12 @@ if timeout 30 true 2>/dev/null; then
     *) return 1 ;;
     esac
   }
+elif [ "$system" = Darwin ] && command -v perl >/dev/null 2>&1; then
+  within() {
+    perl -e 'alarm shift; exec @ARGV' 30 "$@" && return
+    [ "$?" = 142 ] || return 1
+    section late
+  }
 else
   within() { "$@"; }
 fi
@@ -46,16 +52,24 @@ linux_slow() {
   section processes && cat /proc/[0-9]*/stat 2>/dev/null
 }
 
-darwin() {
-  section uptime && date +%s && sysctl -n kern.boottime
-  section cpu && top -l 2 -n 0 -s 1 | grep '^CPU usage' | tail -n 1
-  section memory && sysctl hw.memsize hw.ncpu vm.swapusage && vm_stat
-  section load && sysctl -n vm.loadavg
-  section network && netstat -ibn
-  section diskio && ioreg -r -c IOBlockStorageDriver -d 1 -w 0 | grep -e '^+-o' -e '"Statistics"'
-  section volumes && df -Pkl
+darwin_quick() {
+  section uptime && date +%s && within sysctl -n kern.boottime
+  section memory && within sysctl hw.memsize hw.ncpu vm.swapusage && within vm_stat
+  section load && within sysctl -n vm.loadavg
+  section network && within netstat -ibn
+  section diskio && within ioreg -r -c IOBlockStorageDriver -d 1 -w 0 | grep -e '^+-o' -e '"Statistics"' -e '^@@ late'
+}
+
+darwin_slow() {
+  section volumes && within df -Pkl
   [ "${processes:-}" = yes ] || return
-  section processes && ps -Aceo pid=,user=,pcpu=,rss=,comm=
+  section processes && within ps -Aceo pid=,user=,pcpu=,rss=,comm=
+}
+
+darwin() {
+  section cpu && within top -l 2 -n 0 -s 1 | grep '^CPU usage' | tail -n 1
+  darwin_quick
+  darwin_slow
 }
 
 all() {
@@ -66,10 +80,20 @@ all() {
   gpu
 }
 
-quick() { linux_quick; }
+quick() {
+  case "$system" in
+  Darwin) darwin_quick ;;
+  *) linux_quick ;;
+  esac
+}
 
 # The CPU time of a process means nothing without that of the host at the same moment.
 slow() {
+  if [ "$system" = Darwin ]; then
+    section memory && within sysctl hw.ncpu
+    darwin_slow
+    return
+  fi
   section uptime && cat /proc/uptime
   section stat && grep '^cpu ' /proc/stat
   linux_slow
@@ -115,18 +139,76 @@ esac
 answer() {
   printf '%s <\n' "$1"
   "$1" | label "$1"
-  printf '%s >\n' "$1"
+  if [ "${reader:+yes} $1" = 'yes quick' ]; then
+    printf 'quick\n' >&4
+  else
+    printf '%s >\n' "$1"
+  fi
 }
 
 # The only reader of the input, which it never leaves to a command. It reads nothing of the host itself. The shell has
 # to know all of it before it says that it is ready: some read ahead, and would take a request for a part of the script.
-serve() {
-  printf '@@ ready %s\n' "$system"
+requests() {
+  printf '@@ ready %s\n' "$1"
   while read -r word rest; do
     case "$word $rest" in
     # A shell can print a word about a program that was ended. It must not pass for the reason of a lost connection.
     "read all" | "read quick" | "read slow" | "read gpu") answer "$rest" </dev/null 2>/dev/null & ;;
     esac
   done
+}
+# Start one counter reader on the first fast request. A whole reading still uses top.
+serve() {
+  reader=
+  if [ "$system" != Darwin ] || ! command -v osascript >/dev/null || ! perl -MIPC::Open2 -MMIME::Base64 -e 1 2>/dev/null; then
+    requests "$system"
+    return
+  fi
+  # shellcheck disable=SC2016
+  reader='
+    ObjC.import("Foundation");
+    ObjC.bindFunction("mach_host_self", ["unsigned int", []]);
+    ObjC.bindFunction("host_statistics", ["int", ["unsigned int", "int", "void *", "unsigned int *"]]);
+    var host = $.mach_host_self(), data = $.NSMutableData.dataWithLength(16), count = Ref("unsigned int");
+    var input = $.NSFileHandle.fileHandleWithStandardInput, output = $.NSFileHandle.fileHandleWithStandardOutput;
+    while (input.availableData.length) {
+      count[0] = 4;
+      if ($.host_statistics(host, 3, data.mutableBytes, count) || count[0] !== 4) break;
+      var line = Date.now() / 1000 + " " + ObjC.unwrap(data.base64EncodedStringWithOptions(0)) + "\n";
+      output.writeData($(line).dataUsingEncoding($.NSUTF8StringEncoding));
+    }'
+  # Only the word quick goes down the pipe. All other output goes straight to Mako.
+  {
+    # shellcheck disable=SC2016
+    requests Darwin-fast 4>&1 >&3 | perl -MIPC::Open2 -MMIME::Base64 -e '
+      $| = 1;
+      $SIG{PIPE} = "IGNORE";
+      $SIG{ALRM} = sub { die };
+      while (<STDIN>) {
+        if ($failed) {
+          print "quick |@@ fallback\nquick >\n";
+          next;
+        }
+        eval {
+          alarm 30;
+          $pid ||= open2($out, $in, "osascript", "-l", "JavaScript", "-e", $ARGV[0]);
+          print $in "quick\n" or die;
+          my $line = <$out>;
+          $line =~ /^(\d+(?:\.\d+)?) (\S+)$/ or die;
+          my ($at, $bytes) = ($1, decode_base64($2));
+          length($bytes) == 16 or die;
+          print "quick |@@ ticks\nquick |$at ", join(" ", unpack("V4", $bytes)), "\nquick >\n";
+        };
+        alarm 0;
+        if ($@) {
+          $failed = 1;
+          kill 9, $pid if $pid;
+          print "quick |@@ fallback\nquick >\n";
+        }
+      }
+      kill 9, $pid if $pid;
+      waitpid $pid, 0 if $pid;
+    ' "$reader" 2>/dev/null
+  } 3>&1
 }
 serve

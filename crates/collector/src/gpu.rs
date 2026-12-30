@@ -18,7 +18,7 @@ pub(crate) fn number_after(line: &str, key: &str) -> Option<f64> {
 
 /// Whether the program that reads them was ended before it was done, so that a list without them says nothing.
 pub fn is_late(lines: &[&str]) -> bool {
-  lines.contains(&"nvidia @@ late")
+  lines.contains(&"nvidia @@ late") || lines.contains(&"apple @@ late")
 }
 
 pub fn nvidia(line: &str) -> Option<Gpu> {

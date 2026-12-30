@@ -74,7 +74,7 @@ impl Requests {
   }
 }
 
-/// Reads a host over SSH. While a Linux host shows, it asks for each group of values by itself, at the pace that counts.
+/// Reads a host over SSH. Linux hosts and Macs with a short redraw time can answer each group separately.
 pub async fn run(program: &Path, host: &Target, pace: &mut Pace, reporter: &mut Reporter) -> Result<(), Error> {
   let mut child = shell(program, host)?;
   let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -95,7 +95,10 @@ pub async fn run(program: &Path, host: &Target, pace: &mut Pace, reporter: &mut 
   let next = look(program, host, reporter.looks());
   pin!(next);
   loop {
-    let request = requests.as_ref().and_then(Requests::next);
+    let request = requests.as_mut().and_then(|requests| {
+      requests.step = pace.shown().filter(|_| parser.has_groups(pace.fast().is_some()));
+      requests.next()
+    });
     tokio::select! {
       line = timeout_at(lost_at, lines.next_line()) => {
         let line = line??;
@@ -132,16 +135,11 @@ pub async fn run(program: &Path, host: &Target, pace: &mut Pace, reporter: &mut 
             }
           }
           Heard::Ready => {
-            requests = Some(Requests {
-              step: pace.shown().filter(|_| parser.has_groups()),
-              ..Requests::default()
-            });
+            requests = Some(Requests::default());
           }
         }
       }
-      () = pace.changed() => if let Some(requests) = &mut requests {
-        requests.step = pace.shown().filter(|_| parser.has_groups());
-      },
+      () = pace.changed() => {},
       group = async {
         let (group, due) = request?;
         if let Some(due) = due {
