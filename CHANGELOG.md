@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   Press `w` to add an entry for a host or the whole lab. You can edit it, delete it and undo the deletion.
   Pick a host’s name to open the same entry in its log. Use ← Changes to return to your place.
   Press `c` to comment on a change Mako found. The comment also shows in the host’s log.
+  Options warns you about problems and second copies of `lab-log.md` in the docs folder.
   Without a docs folder, Changes shows the logs that connected agents keep.
   Changes names each log it cannot read or that may lack recent changes, and tells you why.
 

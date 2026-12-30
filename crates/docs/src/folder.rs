@@ -465,6 +465,8 @@ impl Folder {
 pub enum Holds {
   /// Docs for this many of the hosts.
   Docs(usize),
+  /// A lab log and docs for this many hosts.
+  Lab(usize),
   Nothing,
   Other,
 }
@@ -522,6 +524,7 @@ pub fn look_into(root: &Path, hosts: &[&str]) -> Result<Holds, Unfit> {
   };
   let has_docs = |host: &&&str| folder.of_name(host).iter().any(|found| folder.has_docs(found));
   Ok(match hosts.iter().filter(has_docs).count() {
+    hosts if root.join(LAB).is_file() => Holds::Lab(hosts),
     0 => Holds::Other,
     hosts => Holds::Docs(hosts),
   })
@@ -910,6 +913,7 @@ mod tests {
         done(Folder::open(shared.path()).unwrap().change_lab(&new("Switch")));
         let read = || fs::read(shared.path().join("lab-log.md")).unwrap();
         let before = read();
+        assert_eq!(look_into(shared.path(), &[]), Ok(Holds::Lab(0)));
         // An older Mako looks only at the folders here too.
         let mut mako = Mako::new(shared.path());
         mako.sync("pi", "6.1", 1, true).unwrap();
@@ -919,7 +923,7 @@ mod tests {
         mako.record("berry").start_anew(1_798_362_000_000);
         mako.sync("berry", "7.0", 3, true).unwrap();
         Folder::open(shared.path()).unwrap().sweep().unwrap();
-        assert_eq!(look_into(shared.path(), &["berry", "lab-log.md"]), Ok(Holds::Docs(1)));
+        assert_eq!(look_into(shared.path(), &["berry", "lab-log.md"]), Ok(Holds::Lab(1)));
         assert_eq!(read(), before);
         assert_eq!(
           names(shared.path()),

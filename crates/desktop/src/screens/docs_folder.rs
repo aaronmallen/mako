@@ -186,7 +186,7 @@ impl Mako {
       "This folder comes from the variable MAKO_DOCS, so it cannot be changed here. Unset the variable to pick a folder \
        in Mako."
     } else if folder.is_some() {
-      "Notes and the change log of every host live here, as plain files."
+      "Notes and the change log of every host live here, and your entries for the whole lab, all as plain files."
     } else {
       "Notes, the change logs and your entries for the whole lab live in a folder of plain files that you pick. Until then Mako shows facts, software, containers and ports. Changes shows only what connected agents keep."
     };
@@ -289,7 +289,9 @@ impl Mako {
     let Some(folder) = folder else {
       return Vec::new();
     };
-    let notices = problems(&self.docs_folder.now, folder).into_iter().enumerate();
+    let notices = problems(&self.docs_folder.now, folder, self.screen == Screen::Options)
+      .into_iter()
+      .enumerate();
     let is_open = self.docs_folder.is_hosts_open;
     notices
       .map(|(index, notice)| {
@@ -432,10 +434,11 @@ impl Mako {
         holds,
       } => {
         let holds = match holds {
-          Holds::Docs(1) => "This folder holds docs from Mako for 1 of your hosts. Mako uses them.".into(),
           Holds::Docs(hosts) => {
             format!("This folder holds docs from Mako for {hosts} of your hosts. Mako uses them.")
           }
+          Holds::Lab(0) => "This folder holds a log of the whole lab from Mako, and no docs of a host. Mako uses the log and adds a folder for each host.".into(),
+          Holds::Lab(hosts) => format!("This folder holds docs from Mako for {hosts} of your hosts, and a log of the whole lab. Mako uses them."),
           Holds::Nothing => "This folder is empty, so every host starts with no notes there.".into(),
           Holds::Other => "This folder holds other files. Mako adds a folder for each host beside them and touches \
                            nothing else."
@@ -805,8 +808,51 @@ fn is_cut(path: &str) -> bool {
   path.chars().count() > PATH_END + 2
 }
 
+fn lab_problem(problem: &Problem) -> ProblemNotice {
+  let (title, body) = match problem {
+    Problem::Broken(_) => (
+      "Mako cannot read lab-log.md any more",
+      "It holds your entries for the whole lab, and somebody changed it by hand. Mako leaves it alone. Mend \
+       it in another program. If you rename it, Mako starts a new one, and the old entries stay in the file \
+       you renamed. The docs of your hosts are not touched."
+        .into(),
+    ),
+    Problem::Newer => (
+      "lab-log.md was written by a newer Mako",
+      "This Mako leaves it alone and shows no entries for the whole lab. The docs of your hosts are not \
+       touched. Update Mako to use it again."
+        .into(),
+    ),
+    Problem::ReadOnly => (
+      "Mako may read lab-log.md but not write to it",
+      "Its entries show on Changes, and you cannot write new ones there. The docs of your hosts are not \
+       touched."
+        .into(),
+    ),
+    Problem::InTheWay(_) => (
+      "A folder named lab-log.md is in the way",
+      "Mako keeps your entries for the whole lab in a file of that name. It leaves the folder alone and \
+       cannot write such entries. Rename the folder, and Mako makes the file. The docs of your hosts are \
+       not touched."
+        .into(),
+    ),
+    _ => (
+      "Mako cannot use lab-log.md",
+      format!(
+        "{} The docs of your hosts are not touched.",
+        format::sentence(&problem.to_string())
+      ),
+    ),
+  };
+  ProblemNotice {
+    body,
+    title: title.into(),
+    ..ProblemNotice::default()
+  }
+}
+
 /// What is wrong with the docs, each problem once.
-fn problems(docs: &Docs, folder: &Path) -> Vec<ProblemNotice> {
+fn problems(docs: &Docs, folder: &Path, options: bool) -> Vec<ProblemNotice> {
   if let Some(problem) = &docs.problem {
     return vec![words(problem, folder, &[])];
   }
@@ -827,21 +873,26 @@ fn problems(docs: &Docs, folder: &Path) -> Vec<ProblemNotice> {
     }
   }
   notices.extend(found.into_iter().map(|(problem, hosts)| words(problem, folder, &hosts)));
-  let copies: Vec<String> = docs
-    .hosts
-    .iter()
-    .flat_map(|(name, docs)| {
-      let folder = docs.folder.as_deref().and_then(Path::file_name);
-      let folder = folder.map_or_else(|| name.clone(), |folder| folder.to_string_lossy().into_owned());
-      docs.copies.iter().map(move |copy| format!("{folder}/{copy}"))
-    })
-    .collect();
+  if options && let Some(problem) = &docs.lab.problem {
+    notices.push(lab_problem(problem));
+  }
+  let mut copies = if options { docs.lab.copies.clone() } else { Vec::new() };
+  copies.extend(docs.hosts.iter().flat_map(|(name, docs)| {
+    let folder = docs.folder.as_deref().and_then(Path::file_name);
+    let folder = folder.map_or_else(|| name.clone(), |folder| folder.to_string_lossy().into_owned());
+    docs.copies.iter().map(move |copy| format!("{folder}/{copy}"))
+  }));
   if let [first, rest @ ..] = copies.as_slice() {
     let left = "Mako joins nothing and deletes nothing.";
     notices.push(if rest.is_empty() {
       ProblemNotice {
         body: format!("{first}. A sync tool may have left it. {left} Look at it yourself."),
-        title: "A second copy of a file is in the docs folder".into(),
+        title: if options && !docs.lab.copies.is_empty() {
+          "A second copy of lab-log.md is in the docs folder"
+        } else {
+          "A second copy of a file is in the docs folder"
+        }
+        .into(),
         ..ProblemNotice::default()
       }
     } else {
@@ -850,7 +901,11 @@ fn problems(docs: &Docs, folder: &Path) -> Vec<ProblemNotice> {
           "{}. A sync tool may have left them. {left} Look at them yourself.",
           copies.join(", ")
         ),
-        title: format!("{} second copies of files are in the docs folder", copies.len()),
+        title: if options && !docs.lab.copies.is_empty() {
+          format!("Second copies of {} files are in the docs folder", copies.len())
+        } else {
+          format!("{} second copies of files are in the docs folder", copies.len())
+        },
         ..ProblemNotice::default()
       }
     });

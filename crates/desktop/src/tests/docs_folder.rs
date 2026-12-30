@@ -199,9 +199,16 @@ fn it_picks_changes_and_stops_using_a_folder() {
   stage.click("docs-ask-no");
   assert!(!stage.shows("docs-ask"));
   assert_eq!(stage.saved_folder(), Some(first));
+  std::fs::write(second.path().join("lab-log.md"), "# Change log of the lab\n").unwrap();
   stage.click("docs-change");
   stage.answer(Pick::Folder(second.path().into()));
   stage.wait("Mako asks", |stage| stage.shows("docs-ask"));
+  assert!(
+    stage
+      .label("docs-ask")
+      .unwrap()
+      .contains("a log of the whole lab from Mako, and no docs of a host")
+  );
   stage.click("docs-ask-yes");
   assert_eq!(stage.saved_folder(), Some(second.path().into()));
   stage.click("docs-stop");
@@ -300,6 +307,67 @@ fn it_shows_each_problem_once() {
   narrow.turn_theme(Mode::Light);
   narrow.show_docs(long, docs([("pi", broken("pi", facts()))]));
   narrow.save("folder-narrow");
+}
+
+#[test]
+fn it_shows_lab_problems_and_second_copies_only_in_options() {
+  let mut stage = options(560.0);
+  stage.resize(560.0, 3600.0);
+  stage.turn_theme(Mode::Dark);
+  for (problem, title) in [
+    (
+      Problem::Broken("lab-log.md".into()),
+      "Mako cannot read lab-log.md any more",
+    ),
+    (Problem::Newer, "lab-log.md was written by a newer Mako"),
+    (Problem::ReadOnly, "Mako may read lab-log.md but not write to it"),
+    (
+      Problem::InTheWay("lab-log.md".into()),
+      "A folder named lab-log.md is in the way",
+    ),
+  ] {
+    let mut state = Docs::default();
+    state.lab.problem = Some(problem);
+    stage.show_docs("/srv/docs", state.clone());
+    let label = stage.label("docs-problem-0").unwrap();
+    assert!(
+      label.starts_with(title) && label.contains("The docs of your hosts are not touched."),
+      "{label}"
+    );
+    state.problem = Some(Problem::Gone);
+    stage.show_docs("/srv/docs", state);
+    assert!(!stage.shows("docs-problem-1"));
+    stage.show_docs("/srv/docs", Docs::default());
+    assert!(!stage.shows("docs-problem-0"));
+  }
+  let mut state = Docs::default();
+  state.lab.copies.push("lab-log (conflicted copy).md".into());
+  stage.show_docs("/srv/docs", state.clone());
+  assert!(
+    stage
+      .label("docs-problem-0")
+      .unwrap()
+      .starts_with("A second copy of lab-log.md")
+  );
+  stage.save("lab-copy");
+  stage.turn_theme(Mode::Light);
+  state
+    .hosts
+    .entry("pi".into())
+    .or_default()
+    .copies
+    .push("log (2).md".into());
+  state.lab.problem = Some(Problem::Broken("lab-log.md".into()));
+  stage.show_docs("/srv/docs", state);
+  let label = stage.label("docs-problem-1").unwrap();
+  assert!(label.contains("lab-log (conflicted copy).md, pi/log (2).md"), "{label}");
+  stage.save("lab-copies");
+  let mut lab = super::notes::Lab::new(900.0, None);
+  let mut state = Docs::default();
+  state.lab.problem = Some(Problem::Newer);
+  state.lab.copies.push("lab-log (2).md".into());
+  lab.stage.show_docs(lab.docs.path().to_str().unwrap(), state);
+  assert!(!lab.stage.shows("docs-problem-0"));
 }
 
 #[test]
