@@ -446,8 +446,17 @@ mod tests {
   mod store {
     use super::*;
 
+    /// The CPU of each average that a span longer than the detail shows.
+    fn averages(store: &Store, host: &str) -> Vec<f64> {
+      cpus(&store.history(host, 0, 25 * HOUR, 25 * 6).unwrap())
+    }
+
     fn cpu(at: i64, cpu: f64) -> Reading {
       Reading::default().with_at(at).with_cpu(Some(cpu))
+    }
+
+    fn cpus(readings: &[Reading]) -> Vec<f64> {
+      readings.iter().filter_map(Reading::cpu).collect()
     }
 
     fn store() -> (tempfile::TempDir, Store) {
@@ -473,6 +482,8 @@ mod tests {
         assert_eq!(store.latest("nas").unwrap(), None);
         assert_eq!(store.certificate("nas").unwrap(), None);
         assert_eq!(store.latest("pi").unwrap(), Some(1));
+        assert_eq!(averages(&store, "nas"), [0.0; 0]);
+        assert_eq!(averages(&store, "pi"), [1.0]);
       }
     }
 
@@ -514,14 +525,14 @@ mod tests {
         store
           .record("pi", &[cpu(HOUR, 10.0), cpu(HOUR + 1000, 30.0), cpu(100 * HOUR, 50.0)])
           .unwrap();
+        let detail = || cpus(&store.history("pi", 0, 24 * HOUR, 24 * 60 * 60).unwrap());
+        let long = || cpus(&store.history("pi", 0, 168 * HOUR, 168).unwrap());
+        assert_eq!(detail(), [10.0, 30.0]);
         store.prune(100 * HOUR, Duration::from_secs(30 * 24 * 60 * 60)).unwrap();
-        let history = store.history("pi", 0, 168 * HOUR, 168).unwrap();
-        assert_eq!(
-          history.iter().filter_map(Reading::cpu).collect::<Vec<_>>(),
-          [20.0, 50.0]
-        );
+        assert_eq!(detail(), [0.0; 0]);
+        assert_eq!(long(), [20.0, 50.0]);
         store.prune(100 * HOUR, Duration::from_secs(60 * 60)).unwrap();
-        assert_eq!(store.history("pi", 0, 168 * HOUR, 168).unwrap().len(), 1);
+        assert_eq!(long(), [50.0]);
       }
     }
 
@@ -544,6 +555,22 @@ mod tests {
         assert_eq!(kept(now - 48 * HOUR, now - 25 * HOUR).len(), 23);
         store.prune(now, keep).unwrap();
         assert_eq!(kept(0, now), averages);
+      }
+    }
+
+    mod keep_files {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_keeps_them_only_over_what_the_caller_saw() {
+        let (_directory, store) = store();
+        assert!(store.keep_files("pi", "", "A").unwrap());
+        assert!(store.keep_files("pi", "A", "B").unwrap());
+        assert!(!store.keep_files("pi", "A", "C").unwrap());
+        assert!(!store.keep_files("pi", "", "C").unwrap());
+        assert_eq!(store.files("pi").unwrap(), "B");
       }
     }
 
@@ -714,6 +741,21 @@ mod tests {
       }
     }
 
+    mod record {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_works_out_the_average_again_when_a_reading_changes() {
+        let (_directory, store) = store();
+        store.record("pi", &[cpu(0, 10.0), cpu(1000, 30.0)]).unwrap();
+        store.record("pi", &[cpu(1000, 50.0)]).unwrap();
+        assert_eq!(cpus(&store.history("pi", 0, 2000, 2).unwrap()), [10.0, 50.0]);
+        assert_eq!(averages(&store, "pi"), [30.0]);
+      }
+    }
+
     mod rename {
       use pretty_assertions::assert_eq;
 
@@ -723,13 +765,15 @@ mod tests {
       fn it_moves_history_and_the_certificate_over_old_leftovers() {
         let (_directory, store) = store();
         store.record("pi", &[cpu(1, 1.0), cpu(2, 1.0)]).unwrap();
-        store.record("berry", &[cpu(1, 9.0), cpu(9, 9.0)]).unwrap();
+        store.record("berry", &[cpu(1, 9.0), cpu(ROLLUP_MS, 9.0)]).unwrap();
         store.trust("pi", "abc").unwrap();
         let change = store.begin().unwrap();
         change.rename("pi", "berry").unwrap();
         change.commit().unwrap();
         assert_eq!(store.latest("pi").unwrap(), None);
         assert_eq!(store.latest("berry").unwrap(), Some(2));
+        assert_eq!(averages(&store, "pi"), [0.0; 0]);
+        assert_eq!(averages(&store, "berry"), [1.0]);
         assert_eq!(store.certificate("berry").unwrap().as_deref(), Some("abc"));
         let change = store.begin().unwrap();
         change.distrust("berry").unwrap();
