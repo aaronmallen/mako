@@ -260,7 +260,7 @@ mod tests {
     #[tokio::test]
     async fn it_puts_its_own_watcher_in_the_place_of_an_older_one() {
       let lab = Lab::new();
-      std::fs::create_dir(&lab.folder).unwrap();
+      mako_files::rights::create_folder(&lab.folder).unwrap();
       let old = Running::start(StateFile::new(&lab.folder), Updater::new()).unwrap();
       let (stop, mut stopped) = mpsc::channel(1);
       let way = Way::open(&lab.folder).await.unwrap().with_version("0.0.1");

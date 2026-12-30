@@ -15,6 +15,7 @@ use std::{
 
 use hosts::Keys;
 use mako_config::{File, Keyring, SystemKeyring};
+use mako_files::rights;
 use mako_model::{RuleHosts, WatcherReport};
 use mako_store::Store;
 use mako_updater::Updater;
@@ -159,9 +160,11 @@ fn rules(report: &WatcherReport) -> Vec<RuleHosts> {
 /// Takes the folder for this watcher alone, or gives nothing when another one holds it for longer than an old watcher
 /// takes to stop. The system gives it back when the process ends in any way.
 fn hold(folder: &Path, patience: Duration) -> Result<Option<Lock>, Error> {
-  mako_files::rights::create_folder(folder)?;
+  rights::create_folder(folder)?;
+  // It leaves a folder that is there as it is, and whoever can write in this one can change where the alerts go.
+  rights::check_own(folder)?;
   let path = folder.join(LOCK);
-  let file = match mako_files::rights::create_file(&path) {
+  let file = match rights::create_file(&path) {
     Err(error) if error.kind() == ErrorKind::AlreadyExists => OpenOptions::new().read(true).write(true).open(&path),
     file => file,
   }?;
@@ -201,6 +204,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn it_leaves_a_folder_that_others_can_change() {
+      let state = tempfile::tempdir().unwrap();
+      let folder = state.path().join("watcher-1");
+      rights::create_folder(&folder).unwrap();
+      rights::share(&folder, "w");
+      let error = hold(&folder, Duration::ZERO).unwrap_err();
+      assert!(error.to_string().contains("open to changes by other users"), "{error}");
+      assert!(!folder.join(LOCK).exists());
+      assert!(rights::read(&folder).unwrap().is_written_by_others);
+    }
+
+    #[test]
     fn it_lets_one_watcher_hold_a_folder() {
       let state = tempfile::tempdir().unwrap();
       let folder = state.path().join("mako/watcher-1");
@@ -209,7 +224,7 @@ mod tests {
       assert!(hold(&folder, Duration::from_millis(100)).unwrap().is_none());
       drop(first);
       assert!(hold(&folder, Duration::ZERO).unwrap().is_some());
-      let rights = mako_files::rights::read(&folder).unwrap();
+      let rights = rights::read(&folder).unwrap();
       assert!(!rights.is_read_by_others && !rights.is_written_by_others);
     }
   }

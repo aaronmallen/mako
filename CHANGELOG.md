@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Fixed
 
+- The watcher does not run when another user of the computer can change its folder or its file, such as after a restore
+  that loosened their rights. It used what it found there.
 - When a service asked Mako twice to wait, "Send a test" names the later time. It could name the earlier one, when Mako
   still had to wait.
 - When you correct the header of a webhook while a message is on its way with the old one, the watcher tries the new

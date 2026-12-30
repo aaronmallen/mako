@@ -147,6 +147,9 @@ services. When you open Mako, the watcher starts again with nothing set up.
 
 - **The watcher cannot read its file.** Alerts says why, and nothing is watched. For a damaged file, put it aside and
   open Mako again: the watcher starts with an empty setup. The log beside the folder names the file.
+- **Another user of the computer can change the file or its folder.** The watcher does not run, since somebody could
+  have changed where your alerts go. The log says which of the two it is. Look at your destinations, take the right to
+  write from the others, and open Mako again.
 - **The watcher cannot write its file.** It goes on watching and sending, but saves no change. Free some space, or fix
   the rights of the folder.
 - **A destination fails.** The watcher tries again until the message arrives, and Alerts shows the failure. A message

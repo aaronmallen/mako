@@ -5,6 +5,11 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
+use std::{
+  io::{Error, ErrorKind, Result},
+  path::Path,
+};
+
 #[cfg(unix)]
 pub use unix::{create_file, create_folder, owner, read, stop_others_writing};
 #[cfg(windows)]
@@ -20,9 +25,23 @@ pub struct Rights {
   pub is_written_by_others: bool,
 }
 
+/// Makes sure that this user owns a file or folder and that no other user can change it.
+pub fn check_own(path: &Path) -> Result<()> {
+  let rights = read(path)?;
+  let problem = if !rights.is_own {
+    "belongs to another user"
+  } else if rights.is_written_by_others {
+    "is open to changes by other users"
+  } else {
+    return Ok(());
+  };
+  let text = format!("{} {problem}", path.display());
+  Err(Error::new(ErrorKind::PermissionDenied, text))
+}
+
 /// Lets every user of the computer read or write.
 #[cfg(all(any(test, feature = "stand-in"), unix))]
-pub fn share(path: &std::path::Path, access: &str) {
+pub fn share(path: &Path, access: &str) {
   use std::os::unix::fs::PermissionsExt;
 
   let mut mode = path.metadata().unwrap().permissions().mode();
@@ -37,7 +56,7 @@ pub fn share(path: &std::path::Path, access: &str) {
 
 /// Lets every user of the computer read or write.
 #[cfg(all(any(test, feature = "stand-in"), windows))]
-pub fn share(path: &std::path::Path, access: &str) {
+pub fn share(path: &Path, access: &str) {
   let rights: Vec<&str> = [('r', "RX"), ('w', "W")]
     .into_iter()
     .filter(|(letter, _)| access.contains(*letter))
@@ -66,8 +85,43 @@ mod tests {
     is_written_by_others: false,
   };
 
+  mod check_own {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_refuses_what_another_user_owns() {
+      #[cfg(unix)]
+      let folder = "/".to_owned();
+      #[cfg(windows)]
+      let folder = std::env::var("SystemRoot").unwrap();
+      #[cfg(unix)]
+      if rustix::process::geteuid().is_root() {
+        return;
+      }
+      let error = check_own(folder.as_ref()).unwrap_err();
+      assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+      assert!(error.to_string().contains("belongs to another user"), "{error}");
+    }
+
+    #[test]
+    fn it_refuses_what_others_can_change_and_takes_what_they_can_read() {
+      let folder = tempfile::tempdir().unwrap();
+      for (access, is_fine) in [("r", true), ("w", false), ("rw", false)] {
+        let file = folder.path().join(access);
+        create_file(&file).unwrap();
+        share(&file, access);
+        let result = check_own(&file).map_err(|error| error.kind());
+        assert_eq!(result.is_ok(), is_fine, "{access}: {result:?}");
+      }
+      let gone = check_own(&folder.path().join("gone")).unwrap_err();
+      assert_eq!(gone.kind(), ErrorKind::NotFound);
+    }
+  }
+
   mod create_file {
-    use std::io::{ErrorKind, Write};
+    use std::io::Write;
 
     use pretty_assertions::assert_eq;
 

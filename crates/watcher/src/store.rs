@@ -34,10 +34,9 @@ impl StateFile {
     self.0.exists()
   }
 
-  /// Puts a file that only this user can open in the place of one that others can.
+  /// Puts a file that only this user can open in the place of one that others can read.
   fn close(&self, contents: &[u8]) {
-    let is_closed = |rights: rights::Rights| rights.is_own && !rights.is_read_by_others && !rights.is_written_by_others;
-    if rights::read(&self.0).is_ok_and(is_closed) {
+    if rights::read(&self.0).is_ok_and(|rights| !rights.is_read_by_others) {
       return;
     }
     match mako_files::save(&self.0, contents) {
@@ -52,13 +51,17 @@ impl Storage for StateFile {
     if mako_files::sweep(&self.0).is_err() {
       log::warn!("cannot look for what an earlier save of {NAME} left behind");
     }
-    match std::fs::read(&self.0) {
+    // Whoever can write the file can change where the alerts go.
+    match rights::check_own(&self.0).and_then(|()| std::fs::read(&self.0)) {
       Ok(contents) => {
         self.close(&contents);
         Ok(Some(contents))
       }
       Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-      Err(error) => Err(error),
+      Err(error) => {
+        log::error!("cannot use {NAME}: {error}");
+        Err(error)
+      }
     }
   }
 
@@ -341,17 +344,15 @@ mod tests {
       use super::*;
 
       #[test]
-      fn it_closes_a_file_that_others_can_open() {
-        for access in ["r", "w"] {
-          let folder = tempfile::tempdir().unwrap();
-          let path = folder.path().join(NAME);
-          std::fs::write(&path, WRITTEN).unwrap();
-          share(&path, access);
-          open(folder.path()).unwrap();
-          let rights = rights::read(&path).unwrap();
-          assert!(rights.is_own && !rights.is_read_by_others && !rights.is_written_by_others);
-          assert_eq!(std::fs::read_to_string(&path).unwrap(), WRITTEN);
-        }
+      fn it_closes_a_file_that_others_can_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(NAME);
+        mako_files::save(&path, WRITTEN.as_bytes()).unwrap();
+        share(&path, "r");
+        open(folder.path()).unwrap();
+        let rights = rights::read(&path).unwrap();
+        assert!(rights.is_own && !rights.is_read_by_others && !rights.is_written_by_others);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), WRITTEN);
       }
 
       #[test]
@@ -396,6 +397,20 @@ mod tests {
         // Nobody can read a folder as a file, whatever the user may do.
         std::fs::create_dir(folder.path().join(NAME)).unwrap();
         assert_eq!(open(folder.path()).err(), Some(Unusable::Unreadable));
+      }
+
+      #[test]
+      fn it_leaves_a_file_that_others_can_change() {
+        LazyLock::force(&LINES);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(NAME);
+        mako_files::save(&path, WRITTEN.as_bytes()).unwrap();
+        share(&path, "w");
+        let before = rights::read(&path).unwrap();
+        assert_eq!(open(folder.path()).err(), Some(Unusable::Unreadable));
+        assert_eq!(rights::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), WRITTEN);
+        assert!(LINES.text().contains("open to changes by other users"));
       }
 
       #[test]

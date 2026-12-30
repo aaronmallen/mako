@@ -33,6 +33,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+mako-files = { features = ["stand-in"], workspace = true }
 mako-sources = { features = ["stand-in"], workspace = true }
 mako-stand-in.workspace = true
 mako-watcher = { features = ["stand-in"], workspace = true }

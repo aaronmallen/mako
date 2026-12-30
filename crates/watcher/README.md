@@ -34,8 +34,9 @@ caller, and keeps no settings of its own.
   through its **`Handle`** how it does. When its code fails, all of it stops, also the calls to the outside address.
 - **`Watcher`** keeps the setup, the open alerts and the unsent messages together in one file, `watcher.json`, in the
   folder of the watcher. A change to the setup counts only once it is saved, together with what follows from it. A
-  message is in the file before it goes out, so after a restart its end still follows. A file that it cannot use stays
-  as it is, and the watcher does not run. The file keeps no key of a host, since Mako gives the hosts at each start.
+  message is in the file before it goes out, so after a restart its end still follows. A file that it cannot use, or
+  that another user can change, stays as it is, and the watcher does not run. The file keeps no key of a host, since
+  Mako gives the hosts at each start.
 
   It also keeps the IDs and results of the last 200 changes, and counts all of them. A Mako whose answer got lost can
   ask what became of a change, or send it again: the watcher does each change once.
