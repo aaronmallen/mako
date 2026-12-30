@@ -3,10 +3,12 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use gpui_kit::{Pixels, component::tooltip::Tooltip, list};
+use mako_monitor::{Agent, AgentUpdate, Status};
+use mako_sources::Stop;
 use tokio::sync::mpsc;
 
 use super::*;
-use crate::{icon::gem, scroll, widget::panel};
+use crate::{icon::gem, screens::agent_update::is_refused, scroll, widget::panel};
 
 impl LogScreen {
   /// Keep only new looks out of view. A fix to a comment or a deletion takes effect at once.
@@ -544,6 +546,7 @@ impl Mako {
               head
                 .child(self.changes_filters(cx))
                 .children(self.changes_less(cx))
+                .children(self.changes_progress())
                 .children(self.changes_empty(cx))
             }),
         )
@@ -584,6 +587,9 @@ impl Mako {
       return None;
     }
     let hosts = self.settings.hosts();
+    if log.round.read != hosts.len() + 1 {
+      return None;
+    }
     let less: Vec<_> = hosts
       .iter()
       .filter_map(|host| {
@@ -602,7 +608,16 @@ impl Mako {
           {
             "Its log may not be written. New changes wait in Mako.".into()
           }
-          None => return None,
+          None => {
+            let host = self.hosts.iter().find(|host| host.host().name() == name)?;
+            let has_log = log
+              .round
+              .logs
+              .get(&LogOf::Host(name.clone()))
+              .is_some_and(|read| !read.things.is_empty());
+            let failed = docs.hosts.get(name).is_some_and(|docs| docs.agent_failure.is_some());
+            incomplete(host, self.settings.clock(), has_log, failed)?
+          }
         };
         Some((name, why, problem == Some(&Problem::Unanswered)))
       })
@@ -663,6 +678,43 @@ impl Mako {
               .test_support()
           }))
         }),
+    )
+  }
+
+  fn changes_progress(&self) -> Option<impl IntoElement + use<>> {
+    let sending: Vec<_> = self
+      .settings
+      .hosts()
+      .iter()
+      .filter_map(|host| {
+        let name = host.name();
+        let fetched = self.docs_folder.now.hosts.get(name)?.fetched?;
+        (!fetched.is_done).then_some((name.as_str(), fetched))
+      })
+      .collect();
+    let ((last, fetched), rest) = sending.split_last()?;
+    let text = if rest.is_empty() {
+      progress(last, fetched)
+    } else {
+      let names = rest.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ");
+      let entries = counted(
+        sending.iter().map(|(_, fetched)| fetched.entries).sum(),
+        "entry",
+        "entries",
+      );
+      format!(
+        "Getting the logs from the agents of {names} and {last}: {entries} so far. You can read while it runs. Older entries join at the bottom."
+      )
+    };
+    Some(
+      div()
+        .id("changes-progress")
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .px(px(20.0))
+        .pt(px(12.0))
+        .child(text)
+        .test_support(),
     )
   }
 
@@ -760,4 +812,73 @@ pub(super) fn name(of: &LogOf) -> SharedString {
     LogOf::Host(host) => host.clone().into(),
     LogOf::Lab => "The whole lab".into(),
   }
+}
+
+fn incomplete(host: &HostState, clock: &Clock, has_log: bool, failed: bool) -> Option<String> {
+  let agent = host.agent().as_ref();
+  let is_agent = host.host().source() == SourceType::Agent;
+  let why = match host.status() {
+    Status::CertificateChanged {
+      ..
+    } => "Its certificate changed.".into(),
+    Status::Stopped {
+      stop,
+      reason,
+    } => match stop {
+      Stop::KeyOwner => "Stopped by Mako, which needs the owner of its key.".into(),
+      Stop::PlainHttp => "Stopped by Mako, because its address starts with http://.".into(),
+      Stop::Other => format!("Stopped by Mako: {}", format::sentence(reason)),
+    },
+    Status::Restarting(_) => "Its agent is restarting.".into(),
+    Status::Offline(_) if agent.is_some_and(|agent| *agent.update() == AgentUpdate::NotBack) => {
+      "Its agent is not back after its update.".into()
+    }
+    _ if is_agent && agent.and_then(Agent::looks) == Some(false) => "Docs are turned off on this host.".into(),
+    _ if is_agent && (is_refused(host) || agent.is_some_and(|agent| agent.looks().is_none())) => {
+      return Some("Its agent is too old for a log. Update it on Servers.".into());
+    }
+    Status::Offline(_) => match host.last_seen() {
+      Some(at) => format!("Offline since {}.", format::on_day(at, mako_model::now(), clock)),
+      None => "Mako has never reached this host.".into(),
+    },
+    Status::Pending => "Waiting for this host.".into(),
+    Status::Connected if failed => "Its agent could not send its log. Mako asks again.".into(),
+    Status::Connected if host.look_failure().is_some() => "The last look failed.".into(),
+    Status::Connected => {
+      if let Some(look) = host.look() {
+        let inventory = look.inventory();
+        let facts = inventory.facts();
+        let partial = [
+          facts.addresses().failure(),
+          facts.computer().failure(),
+          facts.cpu().failure(),
+          facts.disks().failure(),
+          facts.gpus().failure(),
+          facts.kernel().failure(),
+          facts.memory().failure(),
+          facts.system().failure(),
+          inventory.apps().failure(),
+          inventory.ports().failure(),
+        ]
+        .iter()
+        .any(Option::is_some)
+          || inventory
+            .containers()
+            .iter()
+            .any(|source| source.items().failure().is_some())
+          || inventory
+            .software()
+            .iter()
+            .any(|source| source.items().failure().is_some());
+        return partial.then(|| "The last look could not read everything. Its log may lack some changes.".into());
+      }
+      "The first look is under way.".into()
+    }
+  };
+  let effect = if has_log {
+    "Its log may lack the newest changes."
+  } else {
+    "No log yet."
+  };
+  Some(format!("{why} {effect}"))
 }

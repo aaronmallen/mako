@@ -1,11 +1,44 @@
 use std::{fmt::Write, fs};
 
 use mako_docs::Problem;
+use mako_model::{Inventory, Look, Part, Update, UpdateOrders, UpdateState};
+use mako_monitor::Fetched;
 use pretty_assertions::assert_eq;
 
-use super::{notes::Lab, *};
+use super::{
+  docs::{greeting, made, offline},
+  notes::Lab,
+  *,
+};
 
 const START: &str = "# Change log of the lab\n\n<!-- mako log 1 -->\n\nAll times are in UTC.\n\n## 2026-12-27\n";
+
+fn connected() -> Event {
+  Event::Connected("agent".into())
+}
+
+fn hosts(stage: &mut Stage, states: Vec<HostState>) {
+  stage.cx.update(|cx| {
+    stage.mako.update(cx, |mako, cx| {
+      mako.hosts = states;
+      cx.notify();
+    })
+  });
+  stage.draw();
+}
+
+fn look() -> Event {
+  Event::Look(Ok(Box::new(Look::new(mako_model::now(), Inventory::default()))))
+}
+
+fn ready(stage: &mut Stage) {
+  hosts(
+    stage,
+    ["box", "nas", "lab"]
+      .map(|name| made(name, SourceType::Ssh, &[connected(), look()]))
+      .into(),
+  );
+}
 
 fn three(width: f32) -> Lab {
   let mut file = START.to_owned();
@@ -56,8 +89,11 @@ fn it_answers_a_question_on_servers_from_the_list_of_missing_logs() {
   let host = Host::new("unknown", "127.0.0.1:4", SourceType::Ssh).unwrap();
   lab.stage.monitor.add_host(host, "").unwrap();
   lab.use_folder(true);
-  lab.stage.wait("a question", |stage| stage.shows("changes-less"));
+  lab.stage.wait("the list of hosts", |stage| stage.shows("changes-less"));
   lab.stage.click("changes-less");
+  lab
+    .stage
+    .wait("the question", |stage| stage.shows("changes-servers-unknown"));
   lab.stage.click("changes-servers-unknown");
   assert_eq!(lab.stage.read(|mako| mako.screen.clone()), Screen::Servers);
 }
@@ -335,6 +371,7 @@ fn it_names_broken_logs_and_reads_them_again_after_a_fix() {
       .unwrap()
       .contains("lab-log.md is not text")
   );
+  ready(stage);
   assert_eq!(
     stage.label("changes-less").unwrap(),
     "2 of 3 hosts give less than a full log. Show why"
@@ -350,8 +387,10 @@ fn it_names_broken_logs_and_reads_them_again_after_a_fix() {
     fs::write(root.join(file), &good).unwrap();
   }
   stage.wait("all logs back", |stage| {
-    !stage.shows("changes-warning") && !stage.shows("changes-less") && stage.shows("log host \"box\" a1-1")
+    !stage.shows("changes-warning") && stage.shows("log host \"box\" a1-1")
   });
+  ready(stage);
+  assert!(!stage.shows("changes-less"));
 }
 
 #[test]
@@ -425,6 +464,95 @@ fn it_reads_the_folder_again_when_it_returns() {
   lab.stage.wait("folder back", |stage| {
     !stage.shows("changes-warning") && stage.shows("log lab you-000001")
   });
+}
+
+#[test]
+fn it_says_how_far_one_or_several_agents_have_sent_their_logs() {
+  let mut lab = three(560.0);
+  let stage = &mut lab.stage;
+  for (name, count) in [("box", "640 entries"), ("nas", "1,280 entries")] {
+    stage.cx.update(|cx| {
+      stage.mako.update(cx, |mako, cx| {
+        mako.docs_folder.now.hosts.entry(name.into()).or_default().fetched = Some(Fetched {
+          entries: 640,
+          from: 0,
+          is_done: false,
+          to: mako_model::now(),
+        });
+        cx.notify();
+      })
+    });
+    stage.draw();
+    let line = stage.label("changes-progress").unwrap();
+    assert!(line.contains(count) && line.contains(name), "{line}");
+  }
+  stage.save("changes-sending");
+  stage.turn_theme(Mode::Dark);
+  stage.save("changes-sending-dark");
+}
+
+#[test]
+fn it_says_why_a_host_can_lack_changes_until_a_complete_look() {
+  let mut lab = three(900.0);
+  let stage = &mut lab.stage;
+  let agent = |events: &[Event]| made("box", SourceType::Agent, events);
+  let hello = || greeting(Some(true), Some(UpdateOrders::Accepted));
+  let stopped = |stop| Event::Disconnected {
+    cause: Cause::NoAnswer,
+    reason: "bad key".into(),
+    stop: Some(stop),
+  };
+  let restart = || {
+    agent(&[
+      connected(),
+      hello(),
+      Event::Update(Update {
+        attempt: 1,
+        state: UpdateState::Installing,
+      }),
+      offline(),
+    ])
+  };
+  let mut late = restart();
+  late.settle(std::time::Instant::now() + Duration::from_secs(120));
+  let partial = Inventory::default().with_ports(Part::Failed("no ports".into()));
+  let partial = Event::Look(Ok(Box::new(Look::new(mako_model::now(), partial))));
+  let seen = Event::Snapshot(Box::new(Snapshot::default().with_at(mako_model::now())));
+  for (host, words) in [
+    (agent(&[]), "Waiting for this host"),
+    (agent(&[offline()]), "never reached"),
+    (agent(&[connected(), hello()]), "first look"),
+    (agent(&[connected(), hello(), seen, offline()]), "Offline since"),
+    (agent(&[stopped(Stop::KeyOwner)]), "owner of its key"),
+    (agent(&[stopped(Stop::PlainHttp)]), "http://"),
+    (agent(&[stopped(Stop::Other)]), "bad key"),
+    (restart(), "restarting"),
+    (late, "not back"),
+    (agent(&[connected(), greeting(Some(false), None)]), "turned off"),
+    (agent(&[connected(), greeting(None, None)]), "too old"),
+    (
+      agent(&[Event::CertificateChanged {
+        known: "a".into(),
+        presented: "b".into(),
+      }]),
+      "certificate changed",
+    ),
+    (
+      agent(&[connected(), hello(), Event::Look(Err("failed".into()))]),
+      "last look failed",
+    ),
+    (agent(&[connected(), hello(), partial]), "could not read everything"),
+  ] {
+    hosts(stage, vec![host]);
+    if !stage.shows("changes-why-box") {
+      stage.click("changes-less");
+    }
+    let line = stage.label("changes-why-box").unwrap();
+    assert!(line.contains(words), "{words}: {line}");
+    assert!(stage.shows("log host \"box\" a1-1"));
+  }
+  ready(stage);
+  assert!(!stage.shows("changes-less"));
 }
 
 #[test]
@@ -511,6 +639,7 @@ fn it_shows_an_entire_entry_for_a_comment_and_names_a_broken_log() {
 fn it_shows_one_warning_for_a_full_or_read_only_folder_or_lab_file() {
   let mut lab = three(900.0);
   let stage = &mut lab.stage;
+  ready(stage);
   for (problem, words) in [
     (Some(Problem::Full), "disk with the docs folder is full"),
     (Some(Problem::ReadOnly), "may read the docs folder"),
