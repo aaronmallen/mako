@@ -277,7 +277,7 @@ mod tests {
   };
 
   use mako_model::{
-    AlertId, CallFailure, Cause, Condition, Destination, HostSource, ItemEdit, Rule, RuleHosts, Secret, Service,
+    Alert, AlertId, CallFailure, Cause, Condition, Destination, HostSource, ItemEdit, Rule, RuleHosts, Secret, Service,
     Snapshot, WatchedHost,
   };
 
@@ -495,6 +495,45 @@ mod tests {
     }
 
     #[test]
+    fn it_keeps_a_notice_until_the_change_that_takes_it_away_is_saved() {
+      let mut lab = Lab::new(&["nas"]);
+      lab.lose_all(ARRIVED);
+      let replace = ItemEdit::Replace {
+        id: lab.place,
+        value: webhook("http://box.lan/two"),
+        version: 1,
+      };
+      lab.watcher.try_edit(lab.now, Edit::Destination(replace)).unwrap();
+      // Nobody hears at the old address that the alert is over, and the watcher gives up.
+      lab.run(700, OFF);
+      let notices = |lab: &Lab| -> Vec<_> {
+        let places = lab.watcher.contents.deliveries.old_places(lab.now);
+        places.map(|place| (place.id, place.until)).collect()
+      };
+      let before = notices(&lab);
+      let [(place, None)] = before[..] else {
+        panic!("{before:?}");
+      };
+      let count = lab.watcher.contents.changes;
+      let id = ChangeId::random().unwrap();
+      let dismiss = |lab: &mut Lab| lab.watcher.change(lab.now, id, Instruction::DismissOldPlace(place));
+      lab.disk.0.lock().unwrap().is_full = true;
+      assert_eq!(dismiss(&mut lab), ChangeResult::Refused(EditRefusal::CannotWrite));
+      assert_eq!(notices(&lab), before);
+      let unknown = Fate::NotKnown {
+        changes: count,
+      };
+      assert_eq!(lab.watcher.fate(id), unknown);
+      lab.disk.0.lock().unwrap().is_full = false;
+      for _ in 0..2 {
+        assert!(matches!(dismiss(&mut lab), ChangeResult::Saved(_)));
+        lab.restart();
+        assert_eq!(notices(&lab), []);
+        assert_eq!(lab.watcher.contents.changes, count + 1);
+      }
+    }
+
+    #[test]
     fn it_remembers_the_last_changes_and_counts_all() {
       let mut lab = Lab::new(&[]);
       let before = lab.watcher.contents.changes;
@@ -658,6 +697,48 @@ mod tests {
       lab.restart();
       lab.run(60, ARRIVED);
       assert_eq!(lab.sent, [first.clone(), first]);
+    }
+  }
+
+  mod report_on {
+    use mako_model::Trouble;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_counts_all_alerts_and_gives_the_newest() {
+      let mut lab = Lab::new(&["nas"]);
+      let condition = Condition::Disk {
+        limit: 90.0,
+      };
+      let rule = Rule::new("Disks", condition, RuleHosts::Every, Vec::new(), None);
+      let rule = lab
+        .watcher
+        .try_edit(lab.now, Edit::Rule(ItemEdit::Add(rule)))
+        .unwrap()
+        .item;
+      let count = Watching::ALERTS + 1;
+      let open = (0..count).map(|number| Alert {
+        host: lab.hosts[0],
+        host_name: "nas".into(),
+        id: AlertId::random().unwrap(),
+        rule,
+        rule_name: "Disks".into(),
+        started: number as i64,
+        trouble: Trouble::DiskFull {
+          disk: number.to_string(),
+          limit: 90.0,
+          value: Some(95.0),
+        },
+      });
+      lab.watcher.alerts = Alerts::restore(lab.now, lab.watcher.setup().clone(), open);
+      let WatcherReport::Watching(watching) = lab.watcher.report_on(lab.now, Pings::default()) else {
+        panic!("it runs");
+      };
+      assert_eq!(watching.all_alerts, count);
+      let started: Vec<_> = watching.alerts.iter().map(|alert| alert.started).collect();
+      assert_eq!(started, (1..count as i64).rev().collect::<Vec<_>>());
     }
   }
 

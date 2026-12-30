@@ -64,6 +64,9 @@ mod tests {
 
     use super::*;
 
+    /// How long a question may take to reach the server, by the clock of the computer.
+    const PATIENCE: Duration = Duration::from_secs(20);
+
     struct Lab {
       is_needed: watch::Sender<bool>,
       newest: watch::Receiver<Option<String>>,
@@ -98,7 +101,13 @@ mod tests {
 
       /// Waits until the server got this many questions, while the clock stands still.
       async fn asked(&self, count: usize) {
+        let start = std::time::Instant::now();
         while self.releases.checks() < count {
+          assert!(
+            start.elapsed() < PATIENCE,
+            "{} of {count} questions came",
+            self.releases.checks()
+          );
           std::thread::sleep(Duration::from_millis(1));
           tokio::task::yield_now().await;
         }
