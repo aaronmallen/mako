@@ -205,15 +205,17 @@ enum Order {
   },
 }
 
-/// Whether two reports say the same, apart from when they say it.
-fn is_same(last: &WatcherReport, next: &WatcherReport) -> bool {
+/// Whether two reports say the same, apart from when they say it. The next one has the time of the last one while this
+/// compares them, since a copy of either can be large.
+fn is_same(last: &WatcherReport, next: &mut WatcherReport) -> bool {
   match (last, next) {
     (WatcherReport::Watching(last), WatcherReport::Watching(next)) => {
-      let mut last = last.clone();
-      last.now = next.now;
-      last == *next
+      let now = std::mem::replace(&mut next.now, last.now);
+      let is_same = last == next;
+      next.now = now;
+      is_same
     }
-    _ => last == next,
+    (last, next) => last == next,
   }
 }
 
@@ -332,9 +334,9 @@ async fn work(
       }
     }
     if tells {
-      let report = watcher.report_on(clock.now(), *has_called.borrow());
+      let mut report = watcher.report_on(clock.now(), *has_called.borrow());
       reports.send_if_modified(|last| {
-        let is_new = !is_same(last, &report);
+        let is_new = !is_same(last, &mut report);
         if is_new {
           *last = Arc::new(report);
         }
@@ -359,6 +361,34 @@ mod tests {
   /// It cannot look for a release, so no test calls anybody for one.
   fn updater() -> Updater {
     Updater::custom("http://127.0.0.1:9", "", "nowhere")
+  }
+
+  mod is_same {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::StateFile;
+
+    #[test]
+    fn it_leaves_out_the_time_and_keeps_the_new_one() {
+      let folder = tempfile::tempdir().unwrap();
+      let watcher = Watcher::open(StateFile::new(folder.path()), Now::default()).unwrap();
+      let at = |wall| Now {
+        wall,
+        ..Now::default()
+      };
+      let last = watcher.report_on(at(1), Pings::default());
+      let mut next = watcher.report_on(at(2), Pings::default());
+      assert!(is_same(&last, &mut next));
+      let WatcherReport::Watching(watching) = &mut next else {
+        panic!("{next:?}");
+      };
+      assert_eq!(watching.now, 2);
+      watching.changes += 1;
+      assert!(!is_same(&last, &mut next));
+      assert!(!is_same(&WatcherReport::Stopped, &mut next));
+      assert!(is_same(&WatcherReport::Stopped, &mut WatcherReport::Stopped));
+    }
   }
 
   mod running {
