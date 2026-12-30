@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Changed
 
+- Options calls the graph style "16-bit" by a new name, "Pixel". The graphs look the same, and your choice stays.
 - When Mako connects to a TrueNAS host again within a minute, it no longer asks for a history that it then leaves out.
 - The watcher no longer asks a TrueNAS host what each app and container uses, since no alert reads that.
 - The watcher no longer asks an SSH host for its processes every two seconds, since no alert reads them.

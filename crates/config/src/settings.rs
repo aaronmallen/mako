@@ -76,7 +76,7 @@ pub enum DocsTab {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub enum GraphStyle {
-  /// Hard pixel steps.
+  /// Hard pixel steps. Options calls it "Pixel", and settings files keep the name it had before.
   #[serde(rename = "16-bit")]
   SixteenBit,
   #[default]

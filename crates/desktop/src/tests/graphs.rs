@@ -65,7 +65,7 @@ fn it_draws_every_graph_in_the_style_from_options() {
     let mut stage = Stage::with_size(width, 2400.0, broken_hosts());
     stage.turn_theme(mode);
     assert_eq!(stage.monitor.settings().graph_style(), GraphStyle::Smooth);
-    for style in ["Smooth", "16-bit"] {
+    for style in ["Smooth", "Pixel"] {
       stage.press(&["o"]);
       stage.click(SharedString::from(format!("Graph style: {style}")));
       stage.save(&format!("graphs-options-{width}"));
@@ -209,13 +209,13 @@ fn it_shows_the_values_at_the_pointer_on_the_page_of_a_host() {
   }
   stage.press(&["o"]);
   stage.click("Network rates in: Bits");
-  stage.click("Graph style: 16-bit");
+  stage.click("Graph style: Pixel");
   stage.open(Screen::Host("workstation".into()));
   assert_eq!(stage.tip(), "");
   stage.point_at("chart-Network", 0.5, 0.95);
   let tip = stage.tip();
   assert!(tip.contains("Mbit/s") && tip.find("Down") < tip.find("Up"), "{tip}");
-  stage.save("tip-network-16-bit");
+  stage.save("tip-network-pixel");
   stage.press(&["5"]);
   assert_eq!(stage.tip(), "");
   stage.click(gpui_kit::ElementId::from(("core", 3_usize)));

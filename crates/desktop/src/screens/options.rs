@@ -53,10 +53,10 @@ impl Mako {
       ),
       self.option(
         "Graph style",
-        "Smooth draws each line as it is. 16-bit draws it in hard pixel steps. Pointing at a graph shows its values in \
+        "Smooth draws each line as it is. Pixel draws it in hard pixel steps. Pointing at a graph shows its values in \
          both",
         settings.graph_style(),
-        &[("Smooth", GraphStyle::Smooth), ("16-bit", GraphStyle::SixteenBit)],
+        &[("Smooth", GraphStyle::Smooth), ("Pixel", GraphStyle::SixteenBit)],
         Settings::with_graph_style,
         cx,
       ),
