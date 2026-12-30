@@ -97,36 +97,6 @@ pub fn cpu_name(name: &str, threads: usize) -> String {
   }
 }
 
-fn listed(lines: &[&str], system: System, main: Option<&str>) -> Option<Vec<String>> {
-  let mut interface = "";
-  let mut found: Vec<Address> = Vec::new();
-  for line in lines {
-    let address = if system == System::Windows {
-      let mut fields = line.splitn(3, '|');
-      let (alias, origin, address) = (fields.next()?, fields.next()?, fields.next()?);
-      Address::new(alias, address, if origin == "Random" { "temporary" } else { "" })
-    } else {
-      let mut words = line.split_whitespace();
-      if line.starts_with(|character: char| character.is_ascii_digit()) {
-        // `ip` numbers each line.
-        interface = words.nth(1).unwrap_or_default();
-      } else if !line.starts_with(char::is_whitespace) {
-        interface = words.next().unwrap_or_default().trim_end_matches(':');
-      }
-      let mut words = words.skip_while(|word| !matches!(*word, "inet" | "inet6")).skip(1);
-      let address = words.next().map(|word| word.trim_start_matches("addr:"));
-      let address = address.filter(|word| !word.is_empty()).or_else(|| words.next());
-      address.and_then(|address| Address::new(interface, address, line))
-    };
-    found.extend(address);
-  }
-  found.sort_by_key(|address| (Some(address.interface) != main, address.ip));
-  let mut found: Vec<String> = found.iter().map(|address| address.ip.to_string()).collect();
-  let mut seen = HashSet::new();
-  found.retain(|address| seen.insert(address.clone()));
-  (!found.is_empty()).then_some(found)
-}
-
 fn computer(lines: &[&str], system: System) -> Option<String> {
   if system == System::Darwin {
     let field = |name| lines.iter().find_map(|line| line.trim().strip_prefix(name));
@@ -275,6 +245,36 @@ fn linux_gpu(line: &str) -> Option<String> {
     .and_then(|(_, name)| name.strip_suffix(']'))
     .unwrap_or(device);
   Some(format!("{vendor} {device}"))
+}
+
+fn listed(lines: &[&str], system: System, main: Option<&str>) -> Option<Vec<String>> {
+  let mut interface = "";
+  let mut found: Vec<Address> = Vec::new();
+  for line in lines {
+    let address = if system == System::Windows {
+      let mut fields = line.splitn(3, '|');
+      let (alias, origin, address) = (fields.next()?, fields.next()?, fields.next()?);
+      Address::new(alias, address, if origin == "Random" { "temporary" } else { "" })
+    } else {
+      let mut words = line.split_whitespace();
+      if line.starts_with(|character: char| character.is_ascii_digit()) {
+        // `ip` numbers each line.
+        interface = words.nth(1).unwrap_or_default();
+      } else if !line.starts_with(char::is_whitespace) {
+        interface = words.next().unwrap_or_default().trim_end_matches(':');
+      }
+      let mut words = words.skip_while(|word| !matches!(*word, "inet" | "inet6")).skip(1);
+      let address = words.next().map(|word| word.trim_start_matches("addr:"));
+      let address = address.filter(|word| !word.is_empty()).or_else(|| words.next());
+      address.and_then(|address| Address::new(interface, address, line))
+    };
+    found.extend(address);
+  }
+  found.sort_by_key(|address| (Some(address.interface) != main, address.ip));
+  let mut found: Vec<String> = found.iter().map(|address| address.ip.to_string()).collect();
+  let mut seen = HashSet::new();
+  found.retain(|address| seen.insert(address.clone()));
+  (!found.is_empty()).then_some(found)
 }
 
 fn mac_disk(lines: &[&str]) -> Option<Disk> {
