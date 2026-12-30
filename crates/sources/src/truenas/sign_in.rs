@@ -328,192 +328,204 @@ mod tests {
       sign_in
     }
 
-    #[tokio::test]
-    async fn it_goes_on_after_the_connection_closed() {
-      for version in [OLDER, NEWEST] {
-        let nas = server(version, true).await;
-        let mut sign_in = start_with_code(&nas).await;
-        nas.hang_up().await;
-        let session = sign_in.send_code(code(stand_in::CODE)).await.unwrap();
-        assert_eq!(session.owner(), OWNER);
-        assert_eq!(nas.calls_with("PASSWORD_PLAIN"), 2);
+    mod send_code {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[tokio::test]
+      async fn it_goes_on_after_the_connection_closed() {
+        for version in [OLDER, NEWEST] {
+          let nas = server(version, true).await;
+          let mut sign_in = start_with_code(&nas).await;
+          nas.hang_up().await;
+          let session = sign_in.send_code(code(stand_in::CODE)).await.unwrap();
+          assert_eq!(session.owner(), OWNER);
+          assert_eq!(nas.calls_with("PASSWORD_PLAIN"), 2);
+        }
       }
-    }
 
-    #[tokio::test]
-    async fn it_holds_the_first_certificate_for_the_whole_sign_in() {
-      let nas = server(OLDER, false).await;
-      let first = nas.script().certificate.as_ref().unwrap().fingerprint();
-      let second = Certificate::self_signed();
-      nas.script().next_certificate = Some(second.clone());
-      let error = start(&nas, PASSWORD, None).await.unwrap_err();
-      assert_changed(&error, &first, &second);
-      assert!(nas.script().received.is_empty());
-
-      let nas = server(NEWEST, true).await;
-      let first = nas.script().certificate.as_ref().unwrap().fingerprint();
-      let mut sign_in = start_with_code(&nas).await;
-      sign_in.send_code(code(WRONG)).await.unwrap_err();
-      nas.script().certificate = Some(second.clone());
-      let error = sign_in.send_code(code(stand_in::CODE)).await.unwrap_err();
-      assert_changed(&error, &first, &second);
-      assert_eq!(nas.script().received.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn it_names_each_refusal() {
-      type Check = fn(&SignInError) -> bool;
-      let cases: [(Value, Check); 7] = [
-        (json!({"response_type":"AUTH_ERR"}), |error| {
-          matches!(error, SignInError::WrongPassword)
-        }),
-        (json!({"response_type":"EXPIRED"}), |error| {
-          matches!(error, SignInError::PasswordExpired)
-        }),
-        (json!({"response_type":"DENIED"}), |error| {
-          matches!(error, SignInError::NoAccess)
-        }),
-        (
-          json!({"response_type":"REDIRECT","urls":["https://192.0.2.7", "bad\nline", 5]}),
-          |error| error.to_string() == "TrueNAS wants the sign-in on https://192.0.2.7.",
-        ),
-        (
-          json!({"response_type":"REDIRECT"}),
-          |error| matches!(error, SignInError::AnotherAddress(urls) if urls.is_empty()),
-        ),
-        (json!({"response_type":PASSWORD}), |error| {
-          matches!(error, SignInError::Connection(Error::Protocol(_)))
-        }),
-        (json!(PASSWORD), |error| {
-          matches!(error, SignInError::Connection(Error::Protocol(_)))
-        }),
-      ];
-      for (answer, is_expected) in cases {
-        let nas = server(NEWEST, false).await;
-        let reply = answer.clone();
-        nas.on("auth.login_ex", move |_| stand_in::Answer::Result(reply.clone()));
+      #[tokio::test]
+      async fn it_holds_the_first_certificate_for_the_whole_sign_in() {
+        let nas = server(OLDER, false).await;
+        let first = nas.script().certificate.as_ref().unwrap().fingerprint();
+        let second = Certificate::self_signed();
+        nas.script().next_certificate = Some(second.clone());
         let error = start(&nas, PASSWORD, None).await.unwrap_err();
-        assert!(is_expected(&error), "{answer}: {error}");
-        assert_secret(&error);
-        assert_secret(&error.to_string());
-        assert_eq!(nas.script().received.len(), 1);
-        assert_eq!(nas.script().paths.len(), 1);
-      }
-    }
+        assert_changed(&error, &first, &second);
+        assert!(nas.script().received.is_empty());
 
-    #[tokio::test]
-    async fn it_reports_a_server_that_does_not_answer_well() {
-      let nas = server(NEWEST, false).await;
-      nas.script().versions.insert(NEWEST, StatusCode::BAD_GATEWAY);
-      let error = start(&nas, PASSWORD, None).await.unwrap_err();
-      assert!(
-        matches!(error, SignInError::Connection(Error::Status(StatusCode::BAD_GATEWAY))),
-        "{error}"
-      );
-      nas.script().versions.insert(NEWEST, StatusCode::OK);
-      nas.on("auth.me", |_| stand_in::Answer::Result(json!({"pw_name":""})));
-      let error = start(&nas, PASSWORD, None).await.unwrap_err();
-      assert!(matches!(error, SignInError::Connection(Error::Protocol(_))), "{error}");
-    }
-
-    #[tokio::test]
-    async fn it_sends_no_password_over_http() {
-      let nas = server(NEWEST, false).await;
-      nas.script().certificate = None;
-      let host = Target::new("nas", &format!("http://{}", nas.address), SourceType::TrueNas);
-      let error = SignIn::start(&host, OWNER, Zeroizing::new(PASSWORD.into()), None)
-        .await
-        .unwrap_err();
-      assert!(matches!(error, SignInError::PlainHttp), "{error}");
-      assert!(nas.script().paths.is_empty());
-    }
-
-    #[tokio::test]
-    async fn it_sends_no_password_to_another_certificate() {
-      let nas = server(NEWEST, false).await;
-      let shown = nas.script().certificate.clone().unwrap();
-      let error = start(&nas, PASSWORD, Some("saved".into())).await.unwrap_err();
-      assert_changed(&error, "saved", &shown);
-
-      // Even one that this computer trusts, because Mako saved another.
-      let trusted = stand_in::Authority::generate().sign();
-      nas.script().certificate = Some(trusted.clone());
-      let error = start(&nas, PASSWORD, Some("saved".into())).await.unwrap_err();
-      assert_changed(&error, "saved", &trusted);
-      assert!(nas.script().received.is_empty());
-
-      let Step::Done(session) = start(&nas, PASSWORD, Some(trusted.fingerprint())).await.unwrap() else {
-        panic!("TrueNAS asked for a code");
-      };
-      assert_eq!(session.certificate(), trusted.fingerprint());
-    }
-
-    #[tokio::test]
-    async fn it_shows_no_error_that_repeats_the_request() {
-      let nas = server(NEWEST, false).await;
-      nas.on("auth.login_ex", |request| {
-        stand_in::Answer::Error(json!({
-          "code":-32602,"message":request.to_string(),
-          "data":{"error":22,"reason":request.to_string(),"trace":{"formatted":request.to_string()}}
-        }))
-      });
-      let error = start(&nas, PASSWORD, None).await.unwrap_err();
-      assert_secret(&error);
-      assert_secret(&error.to_string());
-    }
-
-    #[tokio::test]
-    async fn it_signs_in_with_a_password() {
-      for version in [OLDER, NEWEST] {
-        let nas = server(version, false).await;
-        let step = start(&nas, PASSWORD, None).await.unwrap();
-        assert_secret(&step);
-        let Step::Done(session) = step else {
-          panic!("TrueNAS asked for a code");
-        };
-        assert_eq!(session.owner(), OWNER);
-        let shown = nas.script().certificate.as_ref().map(Certificate::fingerprint);
-        assert_eq!(Some(session.certificate()), shown.as_deref());
-      }
-    }
-
-    #[tokio::test]
-    async fn it_stops_after_three_wrong_codes() {
-      for version in [OLDER, NEWEST] {
-        let nas = server(version, true).await;
+        let nas = server(NEWEST, true).await;
+        let first = nas.script().certificate.as_ref().unwrap().fingerprint();
         let mut sign_in = start_with_code(&nas).await;
-        for _ in 0..2 {
-          sign_in.send_code(code(WRONG)).await.unwrap_err();
+        sign_in.send_code(code(WRONG)).await.unwrap_err();
+        nas.script().certificate = Some(second.clone());
+        let error = sign_in.send_code(code(stand_in::CODE)).await.unwrap_err();
+        assert_changed(&error, &first, &second);
+        assert_eq!(nas.script().received.len(), 2);
+      }
+
+      #[tokio::test]
+      async fn it_stops_after_three_wrong_codes() {
+        for version in [OLDER, NEWEST] {
+          let nas = server(version, true).await;
+          let mut sign_in = start_with_code(&nas).await;
+          for _ in 0..2 {
+            sign_in.send_code(code(WRONG)).await.unwrap_err();
+          }
+          for _ in 0..2 {
+            let error = sign_in.send_code(code(WRONG)).await.unwrap_err();
+            assert!(matches!(error, SignInError::NoCodeTriesLeft), "{error}");
+          }
+          assert_eq!(nas.calls_with("OTP_TOKEN"), 3);
+          assert!(sign_in.password.is_empty());
         }
-        for _ in 0..2 {
+      }
+
+      #[tokio::test]
+      async fn it_takes_another_code_after_a_wrong_one() {
+        for (version, passwords) in [(OLDER, 1), (NEWEST, 2)] {
+          let nas = server(version, true).await;
+          let mut sign_in = start_with_code(&nas).await;
+          assert_secret(&sign_in);
           let error = sign_in.send_code(code(WRONG)).await.unwrap_err();
-          assert!(matches!(error, SignInError::NoCodeTriesLeft), "{error}");
+          assert!(
+            matches!(
+              error,
+              SignInError::WrongCode {
+                left: 2
+              }
+            ),
+            "{error}"
+          );
+          assert_secret(&error);
+          let session = sign_in.send_code(code(&format!(" {} ", stand_in::CODE))).await.unwrap();
+          assert_eq!(session.owner(), OWNER);
+          assert_eq!(nas.calls_with("PASSWORD_PLAIN"), passwords);
         }
-        assert_eq!(nas.calls_with("OTP_TOKEN"), 3);
-        assert!(sign_in.password.is_empty());
       }
     }
 
-    #[tokio::test]
-    async fn it_takes_another_code_after_a_wrong_one() {
-      for (version, passwords) in [(OLDER, 1), (NEWEST, 2)] {
-        let nas = server(version, true).await;
-        let mut sign_in = start_with_code(&nas).await;
-        assert_secret(&sign_in);
-        let error = sign_in.send_code(code(WRONG)).await.unwrap_err();
-        assert!(
-          matches!(
-            error,
-            SignInError::WrongCode {
-              left: 2
-            }
+    mod start {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[tokio::test]
+      async fn it_names_each_refusal() {
+        type Check = fn(&SignInError) -> bool;
+        let cases: [(Value, Check); 7] = [
+          (json!({"response_type":"AUTH_ERR"}), |error| {
+            matches!(error, SignInError::WrongPassword)
+          }),
+          (json!({"response_type":"EXPIRED"}), |error| {
+            matches!(error, SignInError::PasswordExpired)
+          }),
+          (json!({"response_type":"DENIED"}), |error| {
+            matches!(error, SignInError::NoAccess)
+          }),
+          (
+            json!({"response_type":"REDIRECT","urls":["https://192.0.2.7", "bad\nline", 5]}),
+            |error| error.to_string() == "TrueNAS wants the sign-in on https://192.0.2.7.",
           ),
+          (
+            json!({"response_type":"REDIRECT"}),
+            |error| matches!(error, SignInError::AnotherAddress(urls) if urls.is_empty()),
+          ),
+          (json!({"response_type":PASSWORD}), |error| {
+            matches!(error, SignInError::Connection(Error::Protocol(_)))
+          }),
+          (json!(PASSWORD), |error| {
+            matches!(error, SignInError::Connection(Error::Protocol(_)))
+          }),
+        ];
+        for (answer, is_expected) in cases {
+          let nas = server(NEWEST, false).await;
+          let reply = answer.clone();
+          nas.on("auth.login_ex", move |_| stand_in::Answer::Result(reply.clone()));
+          let error = start(&nas, PASSWORD, None).await.unwrap_err();
+          assert!(is_expected(&error), "{answer}: {error}");
+          assert_secret(&error);
+          assert_secret(&error.to_string());
+          assert_eq!(nas.script().received.len(), 1);
+          assert_eq!(nas.script().paths.len(), 1);
+        }
+      }
+
+      #[tokio::test]
+      async fn it_reports_a_server_that_does_not_answer_well() {
+        let nas = server(NEWEST, false).await;
+        nas.script().versions.insert(NEWEST, StatusCode::BAD_GATEWAY);
+        let error = start(&nas, PASSWORD, None).await.unwrap_err();
+        assert!(
+          matches!(error, SignInError::Connection(Error::Status(StatusCode::BAD_GATEWAY))),
           "{error}"
         );
+        nas.script().versions.insert(NEWEST, StatusCode::OK);
+        nas.on("auth.me", |_| stand_in::Answer::Result(json!({"pw_name":""})));
+        let error = start(&nas, PASSWORD, None).await.unwrap_err();
+        assert!(matches!(error, SignInError::Connection(Error::Protocol(_))), "{error}");
+      }
+
+      #[tokio::test]
+      async fn it_sends_no_password_over_http() {
+        let nas = server(NEWEST, false).await;
+        nas.script().certificate = None;
+        let host = Target::new("nas", &format!("http://{}", nas.address), SourceType::TrueNas);
+        let error = SignIn::start(&host, OWNER, Zeroizing::new(PASSWORD.into()), None)
+          .await
+          .unwrap_err();
+        assert!(matches!(error, SignInError::PlainHttp), "{error}");
+        assert!(nas.script().paths.is_empty());
+      }
+
+      #[tokio::test]
+      async fn it_sends_no_password_to_another_certificate() {
+        let nas = server(NEWEST, false).await;
+        let shown = nas.script().certificate.clone().unwrap();
+        let error = start(&nas, PASSWORD, Some("saved".into())).await.unwrap_err();
+        assert_changed(&error, "saved", &shown);
+
+        // Even one that this computer trusts, because Mako saved another.
+        let trusted = stand_in::Authority::generate().sign();
+        nas.script().certificate = Some(trusted.clone());
+        let error = start(&nas, PASSWORD, Some("saved".into())).await.unwrap_err();
+        assert_changed(&error, "saved", &trusted);
+        assert!(nas.script().received.is_empty());
+
+        let Step::Done(session) = start(&nas, PASSWORD, Some(trusted.fingerprint())).await.unwrap() else {
+          panic!("TrueNAS asked for a code");
+        };
+        assert_eq!(session.certificate(), trusted.fingerprint());
+      }
+
+      #[tokio::test]
+      async fn it_shows_no_error_that_repeats_the_request() {
+        let nas = server(NEWEST, false).await;
+        nas.on("auth.login_ex", |request| {
+          stand_in::Answer::Error(json!({
+            "code":-32602,"message":request.to_string(),
+            "data":{"error":22,"reason":request.to_string(),"trace":{"formatted":request.to_string()}}
+          }))
+        });
+        let error = start(&nas, PASSWORD, None).await.unwrap_err();
         assert_secret(&error);
-        let session = sign_in.send_code(code(&format!(" {} ", stand_in::CODE))).await.unwrap();
-        assert_eq!(session.owner(), OWNER);
-        assert_eq!(nas.calls_with("PASSWORD_PLAIN"), passwords);
+        assert_secret(&error.to_string());
+      }
+
+      #[tokio::test]
+      async fn it_signs_in_with_a_password() {
+        for version in [OLDER, NEWEST] {
+          let nas = server(version, false).await;
+          let step = start(&nas, PASSWORD, None).await.unwrap();
+          assert_secret(&step);
+          let Step::Done(session) = step else {
+            panic!("TrueNAS asked for a code");
+          };
+          assert_eq!(session.owner(), OWNER);
+          let shown = nas.script().certificate.as_ref().map(Certificate::fingerprint);
+          assert_eq!(Some(session.certificate()), shown.as_deref());
+        }
       }
     }
   }

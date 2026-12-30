@@ -427,57 +427,61 @@ mod tests {
   }
 
   mod ask_key {
-    use pretty_assertions::assert_eq;
-
     use super::*;
 
-    #[tokio::test]
-    async fn it_asks_anew_on_each_connection_and_says_what_is_wrong() {
-      let mut lab = Lab::new().await;
-      let answers = std::sync::Mutex::new(vec![
-        Ok(lab.key()),
-        Ok(Key::random().unwrap()),
-        Err(KeyMissing::Damaged),
-        Err(KeyMissing::None),
-        Err(KeyMissing::Locked("it is locked".into())),
-      ]);
-      let known = lab.run(move || answers.lock().unwrap().pop().unwrap());
-      for (count, expected) in [
-        Approval::KeyMissing(KeyMissing::Locked("it is locked".into())),
-        Approval::KeyMissing(KeyMissing::None),
-        Approval::KeyMissing(KeyMissing::Damaged),
-        Approval::KeyMissing(KeyMissing::Other),
-        Approval::Approved(known.id),
-      ]
-      .into_iter()
-      .enumerate()
-      {
-        assert_eq!(lab.approval().await, expected);
-        assert_eq!(*lab.asked.lock().unwrap(), count + 1);
-        assert_eq!(lab.heard().contains("prove"), count == 4);
-        if count < 4 {
-          let error = lab.protected().await.unwrap_err();
-          assert_eq!(error, ProtectedError::NotSent(NotSent::NotApproved));
-        }
-        lab.agent.hang_up();
-      }
-      assert!(!lab.heard().contains("protected"));
-    }
+    mod start {
+      use pretty_assertions::assert_eq;
 
-    #[tokio::test]
-    async fn it_holds_up_no_stats() {
-      let mut lab = Lab::new().await;
-      let seed = lab.seed.clone();
-      let started = tokio::time::Instant::now();
-      let known = lab.run(move || {
-        std::thread::sleep(Duration::from_secs(10));
-        Ok(seed.parse().unwrap())
-      });
-      for _ in 0..10 {
-        lab.snapshot().await;
+      use super::*;
+
+      #[tokio::test]
+      async fn it_asks_anew_on_each_connection_and_says_what_is_wrong() {
+        let mut lab = Lab::new().await;
+        let answers = std::sync::Mutex::new(vec![
+          Ok(lab.key()),
+          Ok(Key::random().unwrap()),
+          Err(KeyMissing::Damaged),
+          Err(KeyMissing::None),
+          Err(KeyMissing::Locked("it is locked".into())),
+        ]);
+        let known = lab.run(move || answers.lock().unwrap().pop().unwrap());
+        for (count, expected) in [
+          Approval::KeyMissing(KeyMissing::Locked("it is locked".into())),
+          Approval::KeyMissing(KeyMissing::None),
+          Approval::KeyMissing(KeyMissing::Damaged),
+          Approval::KeyMissing(KeyMissing::Other),
+          Approval::Approved(known.id),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+          assert_eq!(lab.approval().await, expected);
+          assert_eq!(*lab.asked.lock().unwrap(), count + 1);
+          assert_eq!(lab.heard().contains("prove"), count == 4);
+          if count < 4 {
+            let error = lab.protected().await.unwrap_err();
+            assert_eq!(error, ProtectedError::NotSent(NotSent::NotApproved));
+          }
+          lab.agent.hang_up();
+        }
+        assert!(!lab.heard().contains("protected"));
       }
-      assert!(started.elapsed() < Duration::from_secs(9));
-      assert_eq!(lab.approval().await, Approval::Approved(known.id));
+
+      #[tokio::test]
+      async fn it_holds_up_no_stats() {
+        let mut lab = Lab::new().await;
+        let seed = lab.seed.clone();
+        let started = tokio::time::Instant::now();
+        let known = lab.run(move || {
+          std::thread::sleep(Duration::from_secs(10));
+          Ok(seed.parse().unwrap())
+        });
+        for _ in 0..10 {
+          lab.snapshot().await;
+        }
+        assert!(started.elapsed() < Duration::from_secs(9));
+        assert_eq!(lab.approval().await, Approval::Approved(known.id));
+      }
     }
   }
 
@@ -540,130 +544,146 @@ mod tests {
   }
 
   mod session {
-    use pretty_assertions::assert_eq;
-
     use super::*;
 
-    #[tokio::test]
-    async fn it_believes_no_word_that_it_did_not_ask_for() {
-      let mut lab = Lab::new().await;
-      lab.run(|| Err(KeyMissing::None));
-      assert_eq!(lab.approval().await, Approval::KeyMissing(KeyMissing::None));
-      let approved = Standing::Approved {
-        id: ApprovalId::random().unwrap(),
-      };
-      lab.agent.whisper(&mako_model::Response::Approval(approved));
-      lab.agent.whisper(&mako_model::Response::Outcome {
-        outcome: Outcome::Done,
-        ticket: 0,
-      });
-      for _ in 0..3 {
+    mod greet {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[tokio::test]
+      async fn it_needs_an_agent_that_offers_approval_and_a_new_tls() {
+        let mut lab = Lab::new().await;
+        lab.agent.script().offer = None;
+        lab.run_with_key();
+        assert_eq!(lab.approval().await, Approval::OldAgent);
+        let error = lab.protected().await.unwrap_err();
+        assert_eq!(error, ProtectedError::NotSent(NotSent::OldAgent));
+        lab.agent.script().offer = Some(Offer::Unavailable);
+        lab.agent.hang_up();
+        assert_eq!(lab.approval().await, Approval::NotOffered);
+        {
+          let mut script = lab.agent.script();
+          script.offer = Some(Offer::Offered);
+          script.is_old_tls = true;
+        }
+        lab.agent.hang_up();
+        assert_eq!(lab.approval().await, Approval::OldTls);
         lab.snapshot().await;
+        assert!(!lab.heard().contains("prove"));
+        assert_eq!(*lab.asked.lock().unwrap(), 0);
       }
-      let error = lab.protected().await.unwrap_err();
-      assert_eq!(error, ProtectedError::NotSent(NotSent::NotApproved));
-    }
 
-    #[tokio::test]
-    async fn it_follows_each_change_on_an_open_connection() {
-      let mut lab = Lab::new().await;
-      let known = lab.run_with_key();
-      assert_eq!(lab.approval().await, Approval::Approved(known.id));
-      // The agent says it twice, which is no news.
-      lab.agent.whisper(&mako_model::Response::Approval(Standing::Approved {
-        id: known.id,
-      }));
-      lab.agent.take_back();
-      assert_eq!(lab.approval().await, Approval::NotApproved);
-      let error = lab.protected().await.unwrap_err();
-      assert_eq!(error, ProtectedError::NotSent(NotSent::NotApproved));
-      let again = lab.agent.approve(lab.key().public());
-      assert_eq!(lab.approval().await, Approval::Approved(again.id));
-      assert!(!lab.heard().contains("protected"));
-    }
-
-    #[tokio::test]
-    async fn it_needs_an_agent_that_offers_approval_and_a_new_tls() {
-      let mut lab = Lab::new().await;
-      lab.agent.script().offer = None;
-      lab.run_with_key();
-      assert_eq!(lab.approval().await, Approval::OldAgent);
-      let error = lab.protected().await.unwrap_err();
-      assert_eq!(error, ProtectedError::NotSent(NotSent::OldAgent));
-      lab.agent.script().offer = Some(Offer::Unavailable);
-      lab.agent.hang_up();
-      assert_eq!(lab.approval().await, Approval::NotOffered);
-      {
-        let mut script = lab.agent.script();
-        script.offer = Some(Offer::Offered);
-        script.is_old_tls = true;
-      }
-      lab.agent.hang_up();
-      assert_eq!(lab.approval().await, Approval::OldTls);
-      lab.snapshot().await;
-      assert!(!lab.heard().contains("prove"));
-      assert_eq!(*lab.asked.lock().unwrap(), 0);
-    }
-
-    #[tokio::test]
-    async fn it_says_nothing_about_an_approval_that_does_not_exist() {
-      let mut lab = Lab::new().await;
-      lab.run_with(None, || Err(KeyMissing::None));
-      for _ in 0..3 {
-        assert!(!matches!(lab.event().await, Event::Approval(_)));
-      }
-      lab.snapshot().await;
-      assert_eq!(*lab.asked.lock().unwrap(), 0);
-    }
-
-    /// It does not need the key to see that, nor does it matter that this computer trusts the new certificate.
-    #[tokio::test]
-    async fn it_sees_another_certificate_without_a_key_and_when_the_system_trusts_it() {
-      let mut lab = Lab::new().await;
-      let known = lab.agent.approve(lab.key().public());
-      let presented = lab.agent.change_certificate();
-      crate::tls::TEST_ROOTS.lock().unwrap().push(lab.agent.certificate());
-      lab.run_with(Some(known.clone()), || Err(KeyMissing::None));
-      let changed = Approval::CertificateChanged {
-        known: known.certificate.to_string(),
-        presented,
-      };
-      assert_eq!(lab.approval().await, changed);
-    }
-
-    /// Whoever answers with another certificate gets nothing that tells which Mako this is.
-    #[tokio::test]
-    async fn it_tells_nothing_to_an_agent_with_another_certificate() {
-      let mut lab = Lab::new().await;
-      let known = lab.run_with_key();
-      assert_eq!(lab.approval().await, Approval::Approved(known.id));
-      // This one gets the secret of 26.12.1 and a proof.
-      let secret = "07".repeat(32);
-      assert!(lab.heard().contains(&secret) && lab.heard().contains("prove"));
-      let presented = lab.agent.change_certificate();
-      lab.agent.script().heard.clear();
-      lab.agent.hang_up();
-      let changed = Approval::CertificateChanged {
-        known: known.certificate.to_string(),
-        presented,
-      };
-      assert_eq!(lab.approval().await, changed);
-      for _ in 0..3 {
+      #[tokio::test]
+      async fn it_says_nothing_about_an_approval_that_does_not_exist() {
+        let mut lab = Lab::new().await;
+        lab.run_with(None, || Err(KeyMissing::None));
+        for _ in 0..3 {
+          assert!(!matches!(lab.event().await, Event::Approval(_)));
+        }
         lab.snapshot().await;
+        assert_eq!(*lab.asked.lock().unwrap(), 0);
       }
-      let error = lab.protected().await.unwrap_err();
-      assert_eq!(error, ProtectedError::NotSent(NotSent::CertificateChanged));
-      let heard = [r#"{"type":"hello","secret":""}"#, r#"{"type":"stream","since":"#];
-      let script = lab.agent.script();
-      assert_eq!(script.heard.len(), 2, "{:?}", script.heard);
-      assert!(
-        script
-          .heard
-          .iter()
-          .zip(heard)
-          .all(|(heard, start)| heard.starts_with(start))
-      );
-      assert_eq!(*lab.asked.lock().unwrap(), 1);
+    }
+
+    mod is_other_agent {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      /// It does not need the key to see that, nor does it matter that this computer trusts the new certificate.
+      #[tokio::test]
+      async fn it_sees_another_certificate_without_a_key_and_when_the_system_trusts_it() {
+        let mut lab = Lab::new().await;
+        let known = lab.agent.approve(lab.key().public());
+        let presented = lab.agent.change_certificate();
+        crate::tls::TEST_ROOTS.lock().unwrap().push(lab.agent.certificate());
+        lab.run_with(Some(known.clone()), || Err(KeyMissing::None));
+        let changed = Approval::CertificateChanged {
+          known: known.certificate.to_string(),
+          presented,
+        };
+        assert_eq!(lab.approval().await, changed);
+      }
+
+      /// Whoever answers with another certificate gets nothing that tells which Mako this is.
+      #[tokio::test]
+      async fn it_tells_nothing_to_an_agent_with_another_certificate() {
+        let mut lab = Lab::new().await;
+        let known = lab.run_with_key();
+        assert_eq!(lab.approval().await, Approval::Approved(known.id));
+        // This one gets the secret of 26.12.1 and a proof.
+        let secret = "07".repeat(32);
+        assert!(lab.heard().contains(&secret) && lab.heard().contains("prove"));
+        let presented = lab.agent.change_certificate();
+        lab.agent.script().heard.clear();
+        lab.agent.hang_up();
+        let changed = Approval::CertificateChanged {
+          known: known.certificate.to_string(),
+          presented,
+        };
+        assert_eq!(lab.approval().await, changed);
+        for _ in 0..3 {
+          lab.snapshot().await;
+        }
+        let error = lab.protected().await.unwrap_err();
+        assert_eq!(error, ProtectedError::NotSent(NotSent::CertificateChanged));
+        let heard = [r#"{"type":"hello","secret":""}"#, r#"{"type":"stream","since":"#];
+        let script = lab.agent.script();
+        assert_eq!(script.heard.len(), 2, "{:?}", script.heard);
+        assert!(
+          script
+            .heard
+            .iter()
+            .zip(heard)
+            .all(|(heard, start)| heard.starts_with(start))
+        );
+        assert_eq!(*lab.asked.lock().unwrap(), 1);
+      }
+    }
+
+    mod stand {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[tokio::test]
+      async fn it_believes_no_word_that_it_did_not_ask_for() {
+        let mut lab = Lab::new().await;
+        lab.run(|| Err(KeyMissing::None));
+        assert_eq!(lab.approval().await, Approval::KeyMissing(KeyMissing::None));
+        let approved = Standing::Approved {
+          id: ApprovalId::random().unwrap(),
+        };
+        lab.agent.whisper(&mako_model::Response::Approval(approved));
+        lab.agent.whisper(&mako_model::Response::Outcome {
+          outcome: Outcome::Done,
+          ticket: 0,
+        });
+        for _ in 0..3 {
+          lab.snapshot().await;
+        }
+        let error = lab.protected().await.unwrap_err();
+        assert_eq!(error, ProtectedError::NotSent(NotSent::NotApproved));
+      }
+
+      #[tokio::test]
+      async fn it_follows_each_change_on_an_open_connection() {
+        let mut lab = Lab::new().await;
+        let known = lab.run_with_key();
+        assert_eq!(lab.approval().await, Approval::Approved(known.id));
+        // The agent says it twice, which is no news.
+        lab.agent.whisper(&mako_model::Response::Approval(Standing::Approved {
+          id: known.id,
+        }));
+        lab.agent.take_back();
+        assert_eq!(lab.approval().await, Approval::NotApproved);
+        let error = lab.protected().await.unwrap_err();
+        assert_eq!(error, ProtectedError::NotSent(NotSent::NotApproved));
+        let again = lab.agent.approve(lab.key().public());
+        assert_eq!(lab.approval().await, Approval::Approved(again.id));
+        assert!(!lab.heard().contains("protected"));
+      }
     }
   }
 }

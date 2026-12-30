@@ -227,121 +227,129 @@ mod tests {
     }
   }
 
-  mod make_key {
-    use pretty_assertions::assert_eq;
-
+  mod session {
     use super::*;
 
-    #[tokio::test]
-    async fn it_adds_a_number_to_a_name_that_is_taken() {
-      let nas = StandIn::start(NEWEST).await;
-      let mut left = 2;
-      nas.on("api_key.create", move |_| {
-        if left == 0 {
-          return Answer::Usual;
-        }
-        left -= 1;
-        invalid(&["name must be unique"])
-      });
-      let mut session = session(&nas).await;
-      let key = session.make_key("workstation").await.unwrap();
-      assert_eq!(key.name(), "Mako on workstation 3");
+    mod delete_key {
+      use super::*;
 
-      nas.script().received.clear();
-      nas.on("api_key.create", |_| invalid(&["name must be unique"]));
-      let error = session.make_key("workstation").await.unwrap_err();
-      assert!(matches!(&error, KeyError::NamesTaken(name) if name == "Mako on workstation"));
-      let script = nas.script();
-      assert_eq!(script.received.len(), 20);
-      assert_eq!(script.received[19].1[0]["name"], "Mako on workstation 20");
-      assert!(script.received.iter().all(|(method, _)| method == "api_key.create"));
-    }
-
-    #[tokio::test]
-    async fn it_makes_a_key_for_the_account_that_signed_in() {
-      for version in [OLDER, NEWEST] {
-        let nas = StandIn::start(version).await;
+      #[tokio::test]
+      async fn it_names_a_key_that_it_could_not_delete() {
+        let nas = StandIn::start(NEWEST).await;
+        nas.on("api_key.delete", |_| Answer::HangUp);
         let mut session = session(&nas).await;
         let key = session.make_key("workstation").await.unwrap();
-        assert_eq!(key.name(), "Mako on workstation");
-        assert_eq!(key.owner(), OWNER);
-        assert_eq!(key.address(), &nas.address);
-        let shown = nas.script().certificate.as_ref().map(Certificate::fingerprint);
-        assert_eq!(Some(key.certificate()), shown.as_ref());
-        assert!(key.key().starts_with("8-"));
-        assert!(!format!("{key:?} {session:?}").contains(key.key().split_once('-').unwrap().1));
-        let sent = nas.script().received.last().cloned().unwrap();
-        assert_eq!(
-          sent,
-          (
-            "api_key.create".into(),
-            json!([{"name":"Mako on workstation","username":OWNER}])
-          )
-        );
-        assert_eq!(nas.calls("privilege.become_readonly"), 0);
-        session.delete_key(&key).await.unwrap();
-        assert_eq!(
-          nas.script().received.last().unwrap(),
-          &("api_key.delete".into(), json!([8]))
-        );
+        let error = session.delete_key(&key).await.unwrap_err();
+        assert!(error.to_string().contains("\"Mako on workstation\""), "{error}");
       }
     }
 
-    #[tokio::test]
-    async fn it_names_a_key_that_it_could_not_delete() {
-      let nas = StandIn::start(NEWEST).await;
-      nas.on("api_key.delete", |_| Answer::HangUp);
-      let mut session = session(&nas).await;
-      let key = session.make_key("workstation").await.unwrap();
-      let error = session.delete_key(&key).await.unwrap_err();
-      assert!(error.to_string().contains("\"Mako on workstation\""), "{error}");
-    }
+    mod make_key {
+      use pretty_assertions::assert_eq;
 
-    #[tokio::test]
-    async fn it_tells_a_clear_no_from_a_key_that_may_remain() {
-      type Handler = fn(&Value) -> Answer;
-      let cases: [(Handler, &str); 9] = [
-        (
-          |_| Answer::Error(json!({"code":-32001,"data":{"error":13,"reason":"[EACCES] no"}})),
-          "This account may not make API keys",
-        ),
-        (
-          |_| invalid(&["User lacks privilege\nrole membership."]),
-          "TrueNAS made no key: User lacks privilege role membership.",
-        ),
-        (
-          |_| invalid(&[]),
-          "TrueNAS made no key: [EINVAL] api_key_create: not good",
-        ),
-        (
-          |_| invalid(&["name must be unique", "User does not exist."]),
-          "TrueNAS made no key: name must be unique User does not exist.",
-        ),
-        (
-          |_| Answer::Error(json!({"code":-32001,"data":{"error":14,"reason":SECRET}})),
-          "may",
-        ),
-        (|_| Answer::HangUp, "may"),
-        (|_| Answer::Result(json!({"key":format!("9-{SECRET}")})), "may"),
-        (|_| Answer::Result(json!({"id":8,"key":format!("9-{SECRET}")})), "may"),
-        (|_| Answer::Result(json!(format!("9-{SECRET}"))), "may"),
-      ];
-      for (handler, message) in cases {
+      use super::*;
+
+      #[tokio::test]
+      async fn it_adds_a_number_to_a_name_that_is_taken() {
         let nas = StandIn::start(NEWEST).await;
-        nas.on("api_key.create", handler);
-        let error = session(&nas).await.make_key("workstation").await.unwrap_err();
-        assert!(!format!("{error:?} {error}").contains(SECRET), "{error:?}");
-        if message == "may" {
-          assert!(
-            matches!(&error, KeyError::MayRemain { address, name }
-              if *address == nas.address && name == "Mako on workstation"),
-            "{error}"
+        let mut left = 2;
+        nas.on("api_key.create", move |_| {
+          if left == 0 {
+            return Answer::Usual;
+          }
+          left -= 1;
+          invalid(&["name must be unique"])
+        });
+        let mut session = session(&nas).await;
+        let key = session.make_key("workstation").await.unwrap();
+        assert_eq!(key.name(), "Mako on workstation 3");
+
+        nas.script().received.clear();
+        nas.on("api_key.create", |_| invalid(&["name must be unique"]));
+        let error = session.make_key("workstation").await.unwrap_err();
+        assert!(matches!(&error, KeyError::NamesTaken(name) if name == "Mako on workstation"));
+        let script = nas.script();
+        assert_eq!(script.received.len(), 20);
+        assert_eq!(script.received[19].1[0]["name"], "Mako on workstation 20");
+        assert!(script.received.iter().all(|(method, _)| method == "api_key.create"));
+      }
+
+      #[tokio::test]
+      async fn it_makes_a_key_for_the_account_that_signed_in() {
+        for version in [OLDER, NEWEST] {
+          let nas = StandIn::start(version).await;
+          let mut session = session(&nas).await;
+          let key = session.make_key("workstation").await.unwrap();
+          assert_eq!(key.name(), "Mako on workstation");
+          assert_eq!(key.owner(), OWNER);
+          assert_eq!(key.address(), &nas.address);
+          let shown = nas.script().certificate.as_ref().map(Certificate::fingerprint);
+          assert_eq!(Some(key.certificate()), shown.as_ref());
+          assert!(key.key().starts_with("8-"));
+          assert!(!format!("{key:?} {session:?}").contains(key.key().split_once('-').unwrap().1));
+          let sent = nas.script().received.last().cloned().unwrap();
+          assert_eq!(
+            sent,
+            (
+              "api_key.create".into(),
+              json!([{"name":"Mako on workstation","username":OWNER}])
+            )
           );
-        } else {
-          assert!(error.to_string().starts_with(message), "{error}");
+          assert_eq!(nas.calls("privilege.become_readonly"), 0);
+          session.delete_key(&key).await.unwrap();
+          assert_eq!(
+            nas.script().received.last().unwrap(),
+            &("api_key.delete".into(), json!([8]))
+          );
         }
-        assert_eq!(nas.calls("api_key.create"), 1);
-        assert_eq!(nas.calls("api_key.delete"), 0);
+      }
+
+      #[tokio::test]
+      async fn it_tells_a_clear_no_from_a_key_that_may_remain() {
+        type Handler = fn(&Value) -> Answer;
+        let cases: [(Handler, &str); 9] = [
+          (
+            |_| Answer::Error(json!({"code":-32001,"data":{"error":13,"reason":"[EACCES] no"}})),
+            "This account may not make API keys",
+          ),
+          (
+            |_| invalid(&["User lacks privilege\nrole membership."]),
+            "TrueNAS made no key: User lacks privilege role membership.",
+          ),
+          (
+            |_| invalid(&[]),
+            "TrueNAS made no key: [EINVAL] api_key_create: not good",
+          ),
+          (
+            |_| invalid(&["name must be unique", "User does not exist."]),
+            "TrueNAS made no key: name must be unique User does not exist.",
+          ),
+          (
+            |_| Answer::Error(json!({"code":-32001,"data":{"error":14,"reason":SECRET}})),
+            "may",
+          ),
+          (|_| Answer::HangUp, "may"),
+          (|_| Answer::Result(json!({"key":format!("9-{SECRET}")})), "may"),
+          (|_| Answer::Result(json!({"id":8,"key":format!("9-{SECRET}")})), "may"),
+          (|_| Answer::Result(json!(format!("9-{SECRET}"))), "may"),
+        ];
+        for (handler, message) in cases {
+          let nas = StandIn::start(NEWEST).await;
+          nas.on("api_key.create", handler);
+          let error = session(&nas).await.make_key("workstation").await.unwrap_err();
+          assert!(!format!("{error:?} {error}").contains(SECRET), "{error:?}");
+          if message == "may" {
+            assert!(
+              matches!(&error, KeyError::MayRemain { address, name }
+                if *address == nas.address && name == "Mako on workstation"),
+              "{error}"
+            );
+          } else {
+            assert!(error.to_string().starts_with(message), "{error}");
+          }
+          assert_eq!(nas.calls("api_key.create"), 1);
+          assert_eq!(nas.calls("api_key.delete"), 0);
+        }
       }
     }
   }

@@ -167,8 +167,6 @@ mod tests {
   use super::*;
 
   mod exchange {
-    use pretty_assertions::assert_eq;
-
     use super::*;
 
     const NONCE: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
@@ -177,70 +175,80 @@ mod tests {
       Exchange::new("sam=a,b", "7-Secret64", std::array::from_fn(|index| index as u8)).unwrap()
     }
 
-    #[test]
-    fn it_needs_a_key_with_a_number() {
-      for key in ["", "-", "secret", "-secret", "7-", "a7-secret", "7secret"] {
-        let error = Exchange::new("sam", key, [0; 32]).err().unwrap();
-        assert!(matches!(error, Error::KeyFormat) && error.stop().is_some(), "{key}");
+    mod answer {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_refuses_a_broken_challenge() {
+        for rest in [
+          "",
+          ",s=c2FsdA==",
+          ",s=c2FsdA==,i=",
+          ",s=c2FsdA==,i=0",
+          ",s=c2FsdA==,i=1000001",
+          ",s=c2FsdA==,i=99999999999",
+          ",s=c2FsdA==,i=-1",
+          ",s=,i=1",
+          ",s=!,i=1",
+          ",i=1,s=c2FsdA==",
+        ] {
+          let challenge = format!("r={NONCE}more{rest}");
+          assert!(exchange().answer(&challenge).is_err(), "{rest}");
+        }
+      }
+
+      #[test]
+      fn it_sends_what_another_program_works_out() {
+        // From Python's hashlib and hmac.
+        let theirs = "ZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+f4CBgoM=";
+        let exchange = exchange();
+        assert_eq!(exchange.first(), format!("n,,n=sam=3Da=2Cb:7,r={NONCE}"));
+        let challenge = format!("r={NONCE}{theirs},s=MjM0NTY3ODk6Ozw9Pj9AQQ==,i=5000");
+        let (last, proof) = exchange.answer(&challenge).unwrap();
+        assert_eq!(
+          last,
+          format!(
+            "c=biws,r={NONCE}{theirs},\
+             p=GgvTUPidNv6vRZIJt+Af1oJlgGZSK4zBlbjCvAPwf9VEifAQxK8wlReuqwIHaxApSpR6AZmEdOllI1LTNgEBjg=="
+          )
+        );
+        let signature = "8Xtzhy0ZuSwuJmG/lJcxw4qLaFMKSb+H5jr9Y3Pg/wr6f/2LUj3pKBhlxILI0a4KIifXOfjc4f0QTyWdHMIC4g==";
+        proof.check(&format!("v={signature}")).unwrap();
+        for wrong in ["", "v=", "v=AAAA", "v=!", "e=invalid-proof", signature] {
+          assert!(proof.check(wrong).is_err(), "{wrong}");
+        }
+      }
+
+      #[test]
+      fn it_takes_a_nonce_that_goes_on_from_its_own() {
+        let own = exchange().nonce;
+        let joined = STANDARD.encode([&own[..], &[9; 32]].concat());
+        for (nonce, is_good) in [
+          (format!("{NONCE}more"), true),
+          (joined, true),
+          (NONCE.to_owned(), false),
+          (NONCE[..20].to_owned(), false),
+          (STANDARD.encode(&own[..31]), false),
+          (STANDARD.encode([9; 64]), false),
+          (String::new(), false),
+        ] {
+          let challenge = format!("r={nonce},s=c2FsdA==,i=1");
+          assert_eq!(exchange().answer(&challenge).is_ok(), is_good, "{nonce}");
+        }
       }
     }
 
-    #[test]
-    fn it_refuses_a_broken_challenge() {
-      for rest in [
-        "",
-        ",s=c2FsdA==",
-        ",s=c2FsdA==,i=",
-        ",s=c2FsdA==,i=0",
-        ",s=c2FsdA==,i=1000001",
-        ",s=c2FsdA==,i=99999999999",
-        ",s=c2FsdA==,i=-1",
-        ",s=,i=1",
-        ",s=!,i=1",
-        ",i=1,s=c2FsdA==",
-      ] {
-        let challenge = format!("r={NONCE}more{rest}");
-        assert!(exchange().answer(&challenge).is_err(), "{rest}");
-      }
-    }
+    mod new {
+      use super::*;
 
-    #[test]
-    fn it_sends_what_another_program_works_out() {
-      // From Python's hashlib and hmac.
-      let theirs = "ZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+f4CBgoM=";
-      let exchange = exchange();
-      assert_eq!(exchange.first(), format!("n,,n=sam=3Da=2Cb:7,r={NONCE}"));
-      let challenge = format!("r={NONCE}{theirs},s=MjM0NTY3ODk6Ozw9Pj9AQQ==,i=5000");
-      let (last, proof) = exchange.answer(&challenge).unwrap();
-      assert_eq!(
-        last,
-        format!(
-          "c=biws,r={NONCE}{theirs},\
-           p=GgvTUPidNv6vRZIJt+Af1oJlgGZSK4zBlbjCvAPwf9VEifAQxK8wlReuqwIHaxApSpR6AZmEdOllI1LTNgEBjg=="
-        )
-      );
-      let signature = "8Xtzhy0ZuSwuJmG/lJcxw4qLaFMKSb+H5jr9Y3Pg/wr6f/2LUj3pKBhlxILI0a4KIifXOfjc4f0QTyWdHMIC4g==";
-      proof.check(&format!("v={signature}")).unwrap();
-      for wrong in ["", "v=", "v=AAAA", "v=!", "e=invalid-proof", signature] {
-        assert!(proof.check(wrong).is_err(), "{wrong}");
-      }
-    }
-
-    #[test]
-    fn it_takes_a_nonce_that_goes_on_from_its_own() {
-      let own = exchange().nonce;
-      let joined = STANDARD.encode([&own[..], &[9; 32]].concat());
-      for (nonce, is_good) in [
-        (format!("{NONCE}more"), true),
-        (joined, true),
-        (NONCE.to_owned(), false),
-        (NONCE[..20].to_owned(), false),
-        (STANDARD.encode(&own[..31]), false),
-        (STANDARD.encode([9; 64]), false),
-        (String::new(), false),
-      ] {
-        let challenge = format!("r={nonce},s=c2FsdA==,i=1");
-        assert_eq!(exchange().answer(&challenge).is_ok(), is_good, "{nonce}");
+      #[test]
+      fn it_needs_a_key_with_a_number() {
+        for key in ["", "-", "secret", "-secret", "7-", "a7-secret", "7secret"] {
+          let error = Exchange::new("sam", key, [0; 32]).err().unwrap();
+          assert!(matches!(error, Error::KeyFormat) && error.stop().is_some(), "{key}");
+        }
       }
     }
   }
