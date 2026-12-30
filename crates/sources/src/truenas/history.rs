@@ -83,24 +83,28 @@ fn merge(graphs: Vec<Graph>, total: f64) -> Vec<Reading> {
     };
     for row in &graph.data {
       let value = |column: Option<usize>| *row.get(column?)?;
-      let (Some(at), Some(first)) = (value(Some(time)), value(columns[0])) else {
+      let [first, second] = columns.map(value);
+      let Some(at) = value(Some(time)).filter(|_| first.or(second).is_some()) else {
         continue;
       };
       let at = at as i64 / 10 * 10_000;
       let point = points.entry(at).or_default();
       let reading = point.reading.with_at(at);
-      let add = |sum: Option<f64>, kilobits: f64| Some(sum.unwrap_or_default() + kilobits.abs() * 125.0);
+      let add = |sum: Option<f64>, kilobits: Option<f64>| match kilobits {
+        Some(kilobits) => Some(sum.unwrap_or_default() + kilobits.abs() * 125.0),
+        None => sum,
+      };
       point.reading = match graph.name.as_str() {
-        "cpu" => reading.with_cpu(Some(first)),
+        "cpu" => reading.with_cpu(first),
         "interface" => reading
           .with_download(add(reading.download(), first))
-          .with_upload(add(reading.upload(), value(columns[1]).unwrap_or_default())),
-        "load" => reading.with_load(Some(first)),
+          .with_upload(add(reading.upload(), second)),
+        "load" => reading.with_load(first),
         _ => reading,
       };
       match graph.name.as_str() {
-        "arcsize" => point.arc = first,
-        "memory" => point.available = Some(first),
+        "arcsize" => point.arc = first.unwrap_or_default(),
+        "memory" => point.available = first,
         _ => {}
       }
     }
@@ -115,4 +119,44 @@ fn merge(graphs: Vec<Graph>, total: f64) -> Vec<Reading> {
       point.reading.with_memory(memory)
     })
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod merge {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_reads_each_direction_of_the_network_by_itself() {
+      let graph = |data| Graph {
+        data,
+        legend: ["time", "received", "sent"].map(Into::into).into(),
+        name: "interface".into(),
+      };
+      let row = |at, received, sent| vec![Some(at), received, sent];
+      let first = graph(vec![
+        row(10.0, None, Some(8.0)),
+        row(20.0, Some(8.0), None),
+        row(30.0, None, None),
+        row(40.0, Some(8.0), None),
+      ]);
+      let second = graph(vec![row(40.0, Some(16.0), Some(-24.0))]);
+      let rates: Vec<_> = merge(vec![first, second], 0.0)
+        .iter()
+        .map(|reading| (reading.at(), reading.download(), reading.upload()))
+        .collect();
+      assert_eq!(
+        rates,
+        [
+          (10_000, None, Some(1000.0)),
+          (20_000, Some(1000.0), None),
+          (40_000, Some(3000.0), Some(3000.0)),
+        ]
+      );
+    }
+  }
 }
