@@ -32,7 +32,8 @@ Within an implementation, order functions in these groups, alphabetically within
 4. Private instance methods.
 
 Put every item marked `#[cfg(test)]` (modules, constants, types and functions) after all other items, in the same
-group order, with the inline `mod tests` last.
+group order, with the inline `mod tests` last. An item marked `#[cfg(any(test, feature = "stand-in"))]`, alone or with a
+platform, counts as one of these.
 
 Treat restricted visibility such as `pub(crate)` and `pub(super)` as public for ordering. Do not change visibility
 to satisfy these rules. Apply alphabetical order to trait method declarations where behavior allows.
