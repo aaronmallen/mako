@@ -1,4 +1,5 @@
 use mako_config::GraphStyle;
+use mako_model::Latency;
 use pretty_assertions::assert_eq;
 
 use super::*;
@@ -100,6 +101,87 @@ fn it_draws_every_graph_in_the_style_from_options() {
       }
     }
     assert_eq!(stage.monitor.settings().graph_style(), GraphStyle::SixteenBit);
+  }
+}
+
+#[test]
+fn it_explains_missing_latency_without_an_interface() {
+  for (latency, reason) in [
+    (Latency::Busy, "Too busy to time"),
+    (Latency::Local, "This is the computer Mako runs on"),
+    (Latency::NoAnswer, "No answer to the last ping"),
+    (Latency::Pending, "Not measured yet"),
+  ] {
+    let source = if latency == Latency::Local {
+      SourceType::Local
+    } else {
+      SourceType::Agent
+    };
+    let snapshot = Snapshot::default().with_latency(latency);
+    let mut stage = Stage::new(vec![host("pi", source, Gem::Lime, 1.0, &snapshot)]);
+    stage.open(Screen::Host("pi".into()));
+    assert_eq!(
+      stage.label("host-latency").unwrap(),
+      format!("Latency to this host, n/a, {reason}")
+    );
+    assert!(!stage.shows("chart-Latency"));
+    assert!(!stage.shows("chart-Network"));
+  }
+}
+
+#[test]
+fn it_keeps_latency_separate_from_traffic() {
+  let snapshot = Snapshot::default()
+    .with_latency(Latency::Milliseconds(0.4))
+    .with_interfaces(vec![Interface::new("a", 10., 20.), Interface::new("b", 100., 200.)]);
+  for (width, mode, style) in [(560., Mode::Light, "Pixel"), (1200., Mode::Dark, "Smooth")] {
+    let mut stage = Stage::with_size(
+      width,
+      3200.,
+      vec![host("pi", SourceType::Agent, Gem::Lime, 1., &snapshot)],
+    );
+    stage.turn_theme(mode);
+    for scale in ["Auto", "Shared", "Fixed"] {
+      stage.press(&["o"]);
+      stage.click(SharedString::from(format!("Network scale: {scale}")));
+      stage.click(SharedString::from(format!("Graph style: {style}")));
+      stage.click(if scale == "Fixed" {
+        "Network rates in: Bits"
+      } else {
+        "Network rates in: Bytes"
+      });
+      stage.open(Screen::Host("pi".into()));
+      stage.set_clock();
+      stage.click("next-interface");
+      stage.click("reset-totals");
+      assert_eq!(stage.label("host-latency").unwrap(), "Latency to this host, 0.4 ms");
+      assert_eq!(
+        stage.label("latency-scale").unwrap(),
+        "Top of graph: 4 ms. The interface above does not change it."
+      );
+      assert_eq!(
+        stage.find("chart-Latency".into()).unwrap().bounds().size.height,
+        px(80.)
+      );
+      stage.point_at("chart-Latency", 0.5, 0.5);
+      assert_eq!(stage.tip(), "60s ago: Latency 0.4 ms, nearest");
+      stage.save(&format!("host-latency-{width}"));
+      stage.point_at("chart-Network", 0.5, 0.5);
+      assert!(stage.tip().contains("Down") && !stage.tip().contains("Latency"));
+    }
+    stage.change_host(
+      0,
+      &Event::Snapshot(Box::new(
+        snapshot
+          .clone()
+          .with_at(mako_model::now() + 1000)
+          .with_latency(Latency::NoAnswer),
+      )),
+    );
+    stage.set_clock();
+    stage.point_at("chart-Latency", 0.999, 0.5);
+    assert!(stage.tip().contains("Latency n/a"), "{}", stage.tip());
+    assert!(stage.label("host-latency").unwrap().contains("No answer"));
   }
 }
 

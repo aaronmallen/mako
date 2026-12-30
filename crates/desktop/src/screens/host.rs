@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 use mako_config::{DiskScale, Host, Layout, NetworkScale, Panel, SourceType};
 use mako_model::{
-  App as Application, AppState, CacheType, DiskUse, Interface, ItemId, Metric, Process, Snapshot, Tasks,
+  App as Application, AppState, CacheType, DiskUse, Interface, ItemId, Latency, Metric, Process, Snapshot, Tasks,
 };
 use mako_monitor::{Agent, HostState, LIVE_WINDOW_MS, Sample, Status};
 use mako_sources::Stop;
@@ -83,7 +83,7 @@ impl CpuGraph {
 pub struct HostScreen {
   app_focus: HashMap<String, FocusHandle>,
   /// Where the graph of each panel was drawn, in the order of `Panel`.
-  areas: [Rc<Cell<Bounds<Pixels>>>; 6],
+  areas: [Rc<Cell<Bounds<Pixels>>>; Panel::ALL.len() + 1],
   baselines: HashMap<String, Baseline>,
   busiest: Cell<Option<(i64, usize, f64)>>,
   cpu_graphs: HashMap<String, CpuGraph>,
@@ -100,7 +100,7 @@ pub struct HostScreen {
   fronts: HashMap<ItemId, Vec<Panel>>,
   host: Option<ItemId>,
   /// Where the pointer is, and on the graph of which panel.
-  hover: Option<(Panel, Pointer)>,
+  hover: Option<(usize, Pointer)>,
   interfaces: HashMap<String, String>,
   layout: Option<Layout<Panel>>,
   /// Whether tasks show memory as a share of all the host has.
@@ -115,7 +115,7 @@ pub struct HostScreen {
   tab_focus: [FocusHandle; 6],
   task_focus: Cell<Option<usize>>,
   task_scroll: ScrollHandle,
-  tips: [Values; 6],
+  tips: [Values; Panel::ALL.len() + 1],
   /// The focus of the button that updates the agent.
   pub(super) update_focus: FocusHandle,
   upload: Scale,
@@ -599,7 +599,7 @@ impl Mako {
       CpuGraph::Total => self.usage_chart(host, Panel::Cpu, Metric::Cpu, cx),
       graph => {
         let values = host.samples().iter().map(|sample| (sample.at(), graph.value(sample)));
-        self.live_chart(Panel::Cpu, vec![self.usage(host, "CPU", values)], cx)
+        self.live_chart(Some(Panel::Cpu), vec![self.usage(host, "CPU", values)], cx)
       }
     };
     let muted = |text: String| div().text_color(palette.muted).child(text);
@@ -897,52 +897,156 @@ impl Mako {
       .or(interfaces.first())
   }
 
-  /// The graph of a panel over the last two minutes, with the values at the pointer while that is over it.
-  fn live_chart(&self, panel: Panel, lines: Vec<Series>, cx: &Context<Self>) -> Stateful<Div> {
+  fn latency(&self, host: &HostState, snapshot: &Snapshot, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
-    let area = self.host_screen.areas[panel as usize].clone();
+    let latency = if host.host().source() == SourceType::Local {
+      Latency::Local
+    } else {
+      snapshot.latency()
+    };
+    let reason = format::latency_reason(latency);
+    let value = match latency {
+      Latency::Milliseconds(ms) => format::milliseconds(ms),
+      _ => "n/a".into(),
+    };
+    let label = format!(
+      "Latency to this host, {value}{}",
+      reason.map_or_else(String::new, |why| format!(", {why}"))
+    );
+    let values: Vec<_> = host
+      .live()
+      .iter()
+      .filter(|reading| reading.at() >= self.captured_at - LIVE_WINDOW_MS)
+      .map(|reading| (reading.at(), reading.latency()))
+      .collect();
+    let highest = values.iter().filter_map(|(_, value)| *value).reduce(f64::max);
+    div()
+      .border_t_2()
+      .border_color(palette.grid)
+      .pt(px(14.0))
+      .mx(px(20.0))
+      .mb(px(16.0))
+      .flex()
+      .flex_col()
+      .gap(px(10.0))
+      .child(
+        div()
+          .id("host-latency")
+          .role(Role::Group)
+          .aria_label(label)
+          .flex()
+          .flex_wrap()
+          .items_baseline()
+          .gap_x(px(14.0))
+          .gap_y(px(2.0))
+          .child(div().text_color(palette.muted).child("Latency to this host"))
+          .child(
+            div()
+              .text_color(palette.strong)
+              .text_size(palette.text_size(26.0))
+              .child(value),
+          )
+          .children(reason)
+          .test_support(),
+      )
+      .when_some(highest, |body, highest| {
+        let top = format::latency_ceiling(highest);
+        let series = Series {
+          color: palette.gem(host.host().color()),
+          dashed: false,
+          name: "Latency",
+          text: Box::new(format::milliseconds),
+          top,
+          values,
+        };
+        let scale = format!(
+          "Top of graph: {} ms. The interface above does not change it.",
+          format::count(top as usize)
+        );
+        body
+          .child(self.live_chart(None, vec![series], cx).test_support())
+          .child(
+            div()
+              .id("latency-scale")
+              .aria_label(scale.clone())
+              .text_color(palette.muted)
+              .child(scale)
+              .test_support(),
+          )
+      })
+  }
+
+  /// The graph of a panel over the last two minutes, with the values at the pointer while that is over it.
+  fn live_chart(&self, panel: Option<Panel>, lines: Vec<Series>, cx: &Context<Self>) -> Stateful<Div> {
+    let palette = &self.palette;
+    // Latency shares the Network panel but has its own pointer and cached values.
+    let index = panel.map_or(Panel::ALL.len(), |panel| panel as usize);
+    let latency = panel.is_none();
+    let area = self.host_screen.areas[index].clone();
     let drawn = area.get();
     let frame = Frame {
       grid: palette.grid,
-      height: CHART_HEIGHT,
+      height: if latency { 80.0 } else { CHART_HEIGHT },
       rows: 2,
       steps: CHART_STEPS,
       style: self.settings.graph_style(),
     };
     let span = (self.captured_at - LIVE_WINDOW_MS, self.captured_at);
-    let pointer = self.host_screen.hover.filter(|(over, _)| *over == panel);
+    let pointer = self.host_screen.hover.filter(|(over, _)| *over == index);
     let values = pointer.map(|(_, pointer)| {
       let back = (LIVE_WINDOW_MS as f64 * f64::from(1.0 - pointer.x)) as i64;
-      let marks = lines.iter().filter_map(|line| line.mark(self.captured_at - back, span));
+      let marks = lines.iter().filter_map(|line| {
+        line.mark(self.captured_at - back, span).or_else(|| {
+          latency.then(|| Mark {
+            color: line.color,
+            name: line.name.into(),
+            spot: None,
+            text: "n/a".into(),
+            value: 0.0,
+          })
+        })
+      });
       let time = Some(format::ago(back));
       tip(
         pointer,
         time,
-        self.host_screen.tips[panel as usize].at(pointer, self.captured_at, || marks.collect()),
+        self.host_screen.tips[index].at(pointer, self.captured_at, || marks.collect()),
         frame.fitted(drawn.size.height),
         drawn,
         self,
       )
     });
     let lines = lines.into_iter().map(|series| {
+      if latency {
+        return Line::latency(&series.values, span, series.top, LIVE_GAP, series.color, true);
+      }
       let line = Line::new(series.values.into_iter(), span, series.top, LIVE_GAP, series.color).live();
       if series.dashed { line.dashed() } else { line }
     });
     div()
-      .id(SharedString::from(format!("chart-{panel:?}")))
+      .id(SharedString::from(panel.map_or_else(
+        || "chart-Latency".to_owned(),
+        |panel| format!("chart-{panel:?}"),
+      )))
       .cursor_crosshair()
-      .flex_auto()
-      .min_h(px(CHART_HEIGHT))
+      .when(latency, |graph| {
+        graph
+          .flex_none()
+          .h(px(frame.height))
+          .role(Role::Image)
+          .aria_label("Latency over the last two minutes, graph")
+      })
+      .when(!latency, |graph| graph.flex_auto().min_h(px(CHART_HEIGHT)))
       .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
-        if !is_over && this.host_screen.hover.is_some_and(|(over, _)| over == panel) {
+        if !is_over && this.host_screen.hover.is_some_and(|(over, _)| over == index) {
           this.host_screen.hover = None;
           cx.notify();
         }
       }))
       .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
-        let area = this.host_screen.areas[panel as usize].get();
+        let area = this.host_screen.areas[index].get();
         if let Some(pointer) = Pointer::over(area, event.position).filter(|_| !cx.has_active_drag()) {
-          this.host_screen.hover = Some((panel, pointer));
+          this.host_screen.hover = Some((index, pointer));
           cx.notify();
         }
       }))
@@ -1014,7 +1118,8 @@ impl Mako {
             .py(px(32.0))
             .text_color(palette.muted)
             .child("This host reports no network traffic."),
-        );
+        )
+        .when(host.is_up(), |body| body.child(self.latency(host, snapshot, cx)));
     };
     let step = |id: &'static str, label: &'static str, arrow: &'static str, by: isize| {
       button(id, label, palette)
@@ -1150,7 +1255,7 @@ impl Mako {
               .child(rate("↓ down", interface.download()))
               .child(rate("↑ up", interface.upload())),
           )
-          .child(self.live_chart(Panel::Network, lines, cx).test_support())
+          .child(self.live_chart(Some(Panel::Network), lines, cx).test_support())
           .child(scale)
           .child(
             div()
@@ -1180,6 +1285,7 @@ impl Mako {
               ),
           ),
       )
+      .when(host.is_up(), |body| body.child(self.latency(host, snapshot, cx)))
   }
 
   fn panel_box(&self, open: Panel, snapshot: &Snapshot, cx: &Context<Self>) -> Div {
@@ -1481,7 +1587,7 @@ impl Mako {
             .child(rate("read", read))
             .child(rate("write", write)),
         )
-        .child(self.live_chart(Panel::Storage, lines, cx).test_support())
+        .child(self.live_chart(Some(Panel::Storage), lines, cx).test_support())
         .child(parts(
           [
             ("Solid is read, dashed is write.".into(), 0),
@@ -2020,7 +2126,7 @@ impl Mako {
 
   fn usage_chart(&self, host: &HostState, panel: Panel, metric: Metric, cx: &Context<Self>) -> Stateful<Div> {
     let values = host.live().iter().map(|reading| (reading.at(), reading.value(metric)));
-    self.live_chart(panel, vec![self.usage(host, overview::name(metric), values)], cx)
+    self.live_chart(Some(panel), vec![self.usage(host, overview::name(metric), values)], cx)
   }
 }
 

@@ -8,7 +8,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Added
 
-- Compare round trips to your hosts in the Latency tab on Overview. Gaps show when Mako had no measurement.
+- Compare round trips to your hosts in the Latency tab on Overview. Each host’s Network panel shows its own graph.
+  Gaps show when Mako had no measurement.
 - After an import, Mako ignores any old key for a new TrueNAS host until you sign in or paste a key.
   This holds even if you change the host’s name, address or source.
 - Drag a panel by its title to move it on one host, or drop it on another panel to make tabs. Mako remembers each
