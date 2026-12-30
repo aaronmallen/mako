@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - An agent with no Mako connected starts its GPU reading about six times a minute, as often as it needs one. It did so
   30 times.
 - The watcher no longer reads the processes of this computer each second, for the same reason.
+- Mako reads the history for a long range only while Overview shows it. It read it again and again on every other page
+  too.
 - The form of a TrueNAS host wipes the password and the API key from its memory once it sends them. After a save that
   failed, paste the key again.
 - Only you can open the folder and the database of the history. Mako also closes one from before that others could open,

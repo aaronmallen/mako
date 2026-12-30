@@ -121,6 +121,38 @@ fn it_keeps_the_box_inside_a_narrow_window_with_many_hosts() {
 }
 
 #[test]
+fn it_loads_history_only_while_overview_shows() {
+  const LATER: i64 = 13 * 60 * 1000;
+  let mut stage = Stage::new(Vec::new());
+  let host = Host::new("box", "127.0.0.1:1", SourceType::Ssh).unwrap();
+  stage.monitor.add_host(host, "").unwrap();
+  let mako = stage.mako.clone();
+  let turn_clock = |stage: &mut Stage, by: i64| {
+    stage.cx.update(|cx| {
+      mako.update(cx, |mako, cx| {
+        mako.captured_at += by;
+        mako.load_history(cx);
+        mako.overview.loaded()
+      })
+    })
+  };
+  stage.cx.update(|cx| mako.update(cx, |mako, cx| mako.refresh(cx)));
+  stage.draw();
+  stage.click("24h");
+  let (first, is_loading) = stage.read(|mako| mako.overview.loaded());
+  assert!(first.is_some() && !is_loading);
+  stage.press(&["?"]);
+  assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Help);
+  assert_eq!(turn_clock(&mut stage, LATER), (first, false));
+  // Mako is paused, so nothing but the way back can load the new span.
+  assert!(stage.read(|mako| mako.paused));
+  stage.press(&["m"]);
+  let (second, is_loading) = stage.read(|mako| mako.overview.loaded());
+  assert!(second > first && !is_loading);
+  assert_eq!(turn_clock(&mut stage, 0), (second, false));
+}
+
+#[test]
 fn it_shows_the_values_at_the_pointer_in_a_box() {
   let mut stage = Stage::with_size(1360.0, 1800.0, broken_hosts());
   stage.set_clock();

@@ -223,6 +223,7 @@ impl Mako {
     window.focus(focus, cx);
     self.follow_notes(cx);
     self.follow_log(cx);
+    self.load_history(cx);
     cx.notify();
   }
 

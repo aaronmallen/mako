@@ -54,10 +54,10 @@ struct History {
 }
 
 impl Mako {
-  /// Loads the readings a long range needs, once per point of its chart.
+  /// Loads the readings a long range needs, once per point of its chart. Only Overview shows them.
   pub(crate) fn load_history(&mut self, cx: &mut Context<Self>) {
     let range = self.overview.range;
-    if range == Range::Live {
+    if range == Range::Live || self.screen != Screen::Overview {
       return;
     }
     let span = range.span(self.captured_at);
@@ -1137,6 +1137,15 @@ impl OverviewScreen {
     self.opened.retain(|opened| *opened != metric);
     self.opened.insert(0, metric);
     self.pointed = metric;
+  }
+
+  /// The span of the loaded history, and whether a load runs.
+  #[cfg(test)]
+  pub fn loaded(&self) -> (Option<(i64, i64)>, bool) {
+    (
+      self.history.as_ref().map(|history| history.span),
+      self.loading.is_some(),
+    )
   }
 
   #[cfg(test)]
