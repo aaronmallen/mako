@@ -194,6 +194,7 @@ impl Mako {
       return;
     }
     let typed = writing.field.read(cx).value();
+    let typed_day = writing.day(cx);
     writing.ask = None;
     writing.error = None;
     if typed.trim().is_empty() {
@@ -202,7 +203,7 @@ impl Mako {
         _ => "Write what changed first.",
       });
     }
-    let day = format::read_day(&writing.day(cx), today());
+    let day = format::read_day(&typed_day, today());
     if writing.date.is_some() && writing.error.is_none() {
       writing.error = match day {
         None => Some("Mako cannot read this date. Pick a day, such as 27 Dec 2026."),
@@ -239,7 +240,9 @@ impl Mako {
       .spawn(async move { monitor.note(&host, &change) });
     cx.spawn_in(window, async move |this, cx| {
       let noted = saving.await;
-      let _ = this.update_in(cx, |this, window, cx| this.take_noted(noted, &typed, window, cx));
+      let _ = this.update_in(cx, |this, window, cx| {
+        this.take_noted(noted, (typed, typed_day), window, cx)
+      });
     })
     .detach();
   }
@@ -752,7 +755,14 @@ impl Mako {
     }
   }
 
-  fn take_noted(&mut self, noted: Result<Noted, Problem>, saved: &str, window: &mut Window, cx: &mut Context<Self>) {
+  /// Goes on after a save. `saved` is the text and the day that were sent.
+  fn take_noted(
+    &mut self,
+    noted: Result<Noted, Problem>,
+    saved: (SharedString, SharedString),
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) {
     let Some(writing) = &mut self.docs.log.writing else {
       return;
     };
@@ -776,13 +786,13 @@ impl Mako {
     let is_comment = matches!(writing.target, Target::Comment(_));
     let said = if is_comment { "Comment saved." } else { "Entry saved." };
     let key = SharedString::from(id.clone());
-    if writing.field.read(cx).value() != saved {
+    if (writing.field.read(cx).value(), writing.day(cx)) != saved {
       // The user went on writing while Mako saved.
       if !is_comment {
         writing.target = Target::Yours(key, id);
       }
-      writing.before = Some(saved.trim().to_owned());
-      writing.from.0 = saved.to_owned().into();
+      writing.before = Some(saved.0.trim().to_owned());
+      writing.from = saved;
       writing.ask = writing.leave.is_some().then_some(Ask::Leave);
       return self.read_log_now(None, cx);
     }

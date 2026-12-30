@@ -121,6 +121,40 @@ fn it_keeps_a_running_save_away_from_the_next_entry() {
 }
 
 #[test]
+fn it_keeps_a_day_that_changes_during_a_save() {
+  let mut lab = lab(1200.0, &sample());
+  lab.stage.press(&["w"]);
+  lab.stage.write("New fan");
+  // The save waits until the next `draw`.
+  let window = lab.stage.window;
+  let last_week = day(7);
+  lab
+    .stage
+    .cx
+    .update_window(window, |_, window, cx| {
+      for key in [SAVE, "tab", if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }] {
+        window.press(key, cx);
+        window.render_frame(cx);
+      }
+      window.input(&last_week, cx);
+    })
+    .unwrap();
+  lab.stage.wait("the first save", |stage| {
+    stage.label("log-status").as_deref() == Some("Not saved")
+  });
+  let heading = |days_ago| {
+    let day = chrono::Local::now().date_naive() - chrono::Days::new(days_ago);
+    format!("## {day}\n\n### You wrote")
+  };
+  assert!(lab.log().contains(&heading(0)), "{}", lab.log());
+  lab.stage.press(&[SAVE]);
+  wait_for_form(&mut lab, false);
+  let log = lab.log();
+  assert!(log.contains(&heading(7)) && !log.contains(&heading(0)), "{log}");
+  assert_eq!(log.matches("New fan").count(), 1);
+}
+
+#[test]
 fn it_says_what_is_wrong_with_an_entry() {
   let mut lab = lab(560.0, &sample());
   lab.stage.press(&["w"]);
