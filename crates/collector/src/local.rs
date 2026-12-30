@@ -87,14 +87,9 @@ impl Collector {
       .with_disk_read(Some(read))
       .with_disk_write(Some(write))
       .with_gpus(self.gpus())
-      .with_interfaces(self.interfaces(elapsed))
-      .with_load(
-        System::load_average()
-          .ok()
-          .filter(|_| !cfg!(windows))
-          .map(|load| [load.one, load.five, load.fifteen]),
-      )
-      .with_memory(self.memory())
+      .with_interfaces(interfaces(&self.networks, elapsed))
+      .with_load(load())
+      .with_memory(memory(&self.system))
       .with_tasks(Tasks::Processes(self.processes(cores.len())))
       .with_uptime(System::uptime().unwrap_or_default())
       .with_volumes(self.volumes())
@@ -149,34 +144,6 @@ impl Collector {
       return Vec::new();
     }
     gpus.1.clone()
-  }
-
-  fn interfaces(&self, elapsed: f64) -> Vec<Interface> {
-    filter::interfaces(
-      self
-        .networks
-        .iter()
-        .filter(|(_, network)| network.total_received() + network.total_transmitted() > 0)
-        .map(|(name, network)| {
-          Interface::new(
-            name.to_string_lossy(),
-            network.received() as f64 / elapsed,
-            network.transmitted() as f64 / elapsed,
-          )
-        })
-        .collect(),
-    )
-  }
-
-  fn memory(&self) -> Memory {
-    let total = self.system.total_memory();
-    let used = self.system.used_memory();
-    Memory::default()
-      .with_cached(total.saturating_sub(used).saturating_sub(self.system.free_memory()))
-      .with_swap_total(self.system.total_swap())
-      .with_swap_used(self.system.used_swap())
-      .with_total(total)
-      .with_used(used)
   }
 
   fn processes(&self, cores: usize) -> Vec<Process> {
@@ -296,6 +263,42 @@ impl GpuPace {
       }
     }
   }
+}
+
+/// Takes the seconds since the refresh of `networks` before the last one.
+pub fn interfaces(networks: &Networks, elapsed: f64) -> Vec<Interface> {
+  filter::interfaces(
+    networks
+      .iter()
+      .filter(|(_, network)| network.total_received() + network.total_transmitted() > 0)
+      .map(|(name, network)| {
+        Interface::new(
+          name.to_string_lossy(),
+          network.received() as f64 / elapsed,
+          network.transmitted() as f64 / elapsed,
+        )
+      })
+      .collect(),
+  )
+}
+
+/// Absent on a host that has none, such as Windows.
+pub fn load() -> Option<[f64; 3]> {
+  System::load_average()
+    .ok()
+    .filter(|_| !cfg!(windows))
+    .map(|load| [load.one, load.five, load.fifteen])
+}
+
+pub fn memory(system: &System) -> Memory {
+  let total = system.total_memory();
+  let used = system.used_memory();
+  Memory::default()
+    .with_cached(total.saturating_sub(used).saturating_sub(system.free_memory()))
+    .with_swap_total(system.total_swap())
+    .with_swap_used(system.used_swap())
+    .with_total(total)
+    .with_used(used)
 }
 
 fn read_gpus() -> Vec<Gpu> {

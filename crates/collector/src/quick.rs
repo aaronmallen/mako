@@ -1,0 +1,414 @@
+use std::{
+  collections::HashSet,
+  sync::{
+    Mutex,
+    mpsc::{self, RecvTimeoutError},
+  },
+  time::{Duration, Instant},
+};
+
+use mako_model::{Gpu, Snapshot};
+use sysinfo::{
+  CpuRefreshKind, Disk, DiskRefreshKind, Disks, MINIMUM_CPU_UPDATE_INTERVAL, MemoryRefreshKind, Networks, System,
+};
+
+use crate::local;
+
+/// The time between two looks for disks that came or went.
+const DISK_REST: Duration = Duration::from_secs(10);
+/// The same when another reader was looking.
+const DISK_RETRY: Duration = Duration::from_secs(1);
+
+/// Held while a thread lists the disks. When a disk hangs, no more than one thread hangs with it.
+static LISTING: Mutex<()> = Mutex::new(());
+
+/// Reads the numbers that the system has at hand. It starts no program, and leaves all that touches a mounted disk to a
+/// thread that it does not wait for.
+pub struct Quick {
+  /// Absent until the first list of the disks has come.
+  drives: Option<Vec<Drive>>,
+  lap: Lap,
+  lists: DiskLists,
+  networks: Networks,
+  systems: Vec<System>,
+  turns: Turns,
+}
+
+impl Quick {
+  /// Makes a reader for one reading in each `step`.
+  pub fn new(step: Duration) -> Result<Self, sysinfo::Error> {
+    Self::with_list(step, list_disks)
+  }
+
+  fn with_list(step: Duration, list: impl Fn() -> Option<Vec<Disk>> + Send + 'static) -> Result<Self, sysinfo::Error> {
+    let turns = Turns::new(step, Instant::now());
+    let mut systems = Vec::with_capacity(turns.used.len());
+    for _ in &turns.used {
+      let mut system = System::new()?;
+      system.refresh_cpu_specifics(CpuRefreshKind::nothing().with_usage());
+      systems.push(system);
+    }
+    // `sysinfo` counts from the refresh of each.
+    let turns = Turns::new(step, Instant::now());
+    let networks = Networks::new_with_refreshed_list()?;
+    Ok(Self {
+      drives: None,
+      lap: Lap(Instant::now()),
+      lists: DiskLists::start(list),
+      networks,
+      systems,
+      turns,
+    })
+  }
+
+  /// Reads the quick numbers and puts in the newest of the others: `gpus`, and from `slow` the tasks, the volumes and
+  /// the temperature. One that has not come yet is `None`. A call less than a step after the last one waits for the
+  /// rest of it.
+  pub fn snapshot(&mut self, gpus: Option<Vec<Gpu>>, slow: Option<&Snapshot>) -> Snapshot {
+    let (turn, wait) = self.turns.next(Instant::now());
+    std::thread::sleep(wait);
+    let system = &mut self.systems[turn];
+    system.refresh_cpu_specifics(CpuRefreshKind::nothing().with_usage());
+    // Not before the refresh: `sysinfo` counts from its own start of it, and must not find the next one too early.
+    self.turns.used(turn, Instant::now());
+    system.refresh_memory_specifics(MemoryRefreshKind::everything());
+    let cores: Vec<f64> = system.cpus().iter().map(|cpu| cpu.usage().into()).collect();
+    let snapshot = Snapshot::default()
+      .with_core_count(cores.len())
+      .with_cpu(f64::from(system.global_cpu_usage()).clamp(0.0, 100.0))
+      .with_cores(cores)
+      .with_load(local::load())
+      .with_memory(local::memory(system))
+      .with_uptime(System::uptime().unwrap_or_default());
+
+    let elapsed = self.lap.take(Instant::now());
+    self.networks.refresh(true);
+    let (read, write) = self.disk_rates(elapsed).unzip();
+    let snapshot = snapshot
+      .with_at(mako_model::now())
+      .with_disk_read(read)
+      .with_disk_write(write)
+      .with_gpus_pending(gpus.is_none())
+      .with_gpus(gpus.unwrap_or_default())
+      .with_interfaces(local::interfaces(&self.networks, elapsed))
+      .with_tasks_pending(slow.is_none());
+    match slow {
+      None => snapshot,
+      Some(slow) => snapshot
+        .with_cpu_temperature(slow.cpu_temperature())
+        .with_tasks(slow.tasks().clone())
+        .with_volumes(slow.volumes().clone()),
+    }
+  }
+
+  fn disk_rates(&mut self, elapsed: f64) -> Option<(f64, f64)> {
+    let rates = self.drives.as_mut().map(|drives| {
+      drives.iter_mut().map(Drive::moved).fold((0.0, 0.0), |sum, moved| {
+        (sum.0 + moved.0 as f64 / elapsed, sum.1 + moved.1 as f64 / elapsed)
+      })
+    });
+    // A new disk counts from here on.
+    if let Some(list) = self.lists.newest() {
+      self.drives = Some(Drive::follow(self.drives.take().unwrap_or_default(), list));
+    }
+    rates
+  }
+}
+
+/// A thread that lists the disks now and then. To list them touches each, and one can hang.
+struct DiskLists {
+  lists: mpsc::Receiver<Vec<Disk>>,
+  /// The thread ends once this is gone.
+  _use: mpsc::Sender<()>,
+}
+
+impl DiskLists {
+  fn start(list: impl Fn() -> Option<Vec<Disk>> + Send + 'static) -> Self {
+    let (sender, lists) = mpsc::channel();
+    let (in_use, uses) = mpsc::channel::<()>();
+    std::thread::spawn(move || {
+      loop {
+        let found = list();
+        let rest = if found.is_some() { DISK_REST } else { DISK_RETRY };
+        if found.is_some_and(|found| sender.send(found).is_err()) {
+          return;
+        }
+        if uses.recv_timeout(rest) != Err(RecvTimeoutError::Timeout) {
+          return;
+        }
+      }
+    });
+    Self {
+      lists,
+      _use: in_use,
+    }
+  }
+
+  fn newest(&self) -> Option<Vec<Disk>> {
+    self.lists.try_iter().last()
+  }
+}
+
+/// A disk and the bytes that it had read and written at the last reading.
+struct Drive {
+  disk: Disk,
+  read: u64,
+  written: u64,
+}
+
+impl Drive {
+  /// The disks of a new list. One that was there before goes on from its last reading.
+  fn follow(old: Vec<Self>, list: Vec<Disk>) -> Vec<Self> {
+    let mut seen = HashSet::new();
+    list
+      .into_iter()
+      .filter(|disk| seen.insert(disk.name().to_owned()))
+      // The system counts nothing for a disk such as a ZFS dataset, and each one costs a read.
+      .filter(|disk| disk.usage().total_read_bytes + disk.usage().total_written_bytes > 0)
+      .map(|disk| {
+        let before = old
+          .iter()
+          .find(|old| old.disk.name() == disk.name() && old.disk.mount_point() == disk.mount_point());
+        let mut drive = Self {
+          disk,
+          read: 0,
+          written: 0,
+        };
+        match before {
+          None => {
+            drive.moved();
+          }
+          Some(before) => (drive.read, drive.written) = (before.read, before.written),
+        }
+        drive
+      })
+      .collect()
+  }
+
+  /// The bytes read and written since the last call.
+  fn moved(&mut self) -> (u64, u64) {
+    self.disk.refresh_specifics(DiskRefreshKind::nothing().with_io_usage());
+    let usage = self.disk.usage();
+    let moved = (
+      usage.total_read_bytes.saturating_sub(self.read),
+      usage.total_written_bytes.saturating_sub(self.written),
+    );
+    (self.read, self.written) = (usage.total_read_bytes, usage.total_written_bytes);
+    moved
+  }
+}
+
+/// The time of the last reading.
+struct Lap(Instant);
+
+impl Lap {
+  /// The seconds since the last reading.
+  fn take(&mut self, now: Instant) -> f64 {
+    let elapsed = now.saturating_duration_since(self.0).as_secs_f64().max(0.001);
+    self.0 = now;
+    elapsed
+  }
+}
+
+/// Whose turn it is to read the CPU. `sysinfo` gives the old value again when asked twice within 200 ms, so for shorter
+/// steps two take turns.
+struct Turns {
+  /// The last reading of all.
+  last: Instant,
+  next: usize,
+  step: Duration,
+  /// When each was last used.
+  used: Vec<Instant>,
+}
+
+impl Turns {
+  fn new(step: Duration, now: Instant) -> Self {
+    let count = if step < MINIMUM_CPU_UPDATE_INTERVAL { 2 } else { 1 };
+    Self {
+      last: now,
+      next: 0,
+      step,
+      used: vec![now; count],
+    }
+  }
+
+  /// The one to use, and how long it still has to wait. Without the wait for a whole step, one late reading would leave
+  /// the two so close together that all later ones come in pairs.
+  fn next(&self, now: Instant) -> (usize, Duration) {
+    let ready = (self.used[self.next] + MINIMUM_CPU_UPDATE_INTERVAL).max(self.last + self.step);
+    (self.next, ready.saturating_duration_since(now))
+  }
+
+  fn used(&mut self, turn: usize, now: Instant) {
+    self.last = now;
+    self.used[turn] = now;
+    self.next = (turn + 1) % self.used.len();
+  }
+}
+
+/// Nothing while another thread is at it.
+fn list_disks() -> Option<Vec<Disk>> {
+  let _guard = LISTING.try_lock().ok()?;
+  let disks = Disks::new_with_refreshed_list_specifics(DiskRefreshKind::nothing().with_io_usage()).ok()?;
+  Some(disks.into())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  const STEP: Duration = Duration::from_millis(100);
+
+  mod drive {
+    use super::*;
+
+    mod follow {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_goes_on_with_a_disk_that_was_there_and_starts_a_new_one_at_nothing() {
+        let list = || {
+          let kind = DiskRefreshKind::nothing().with_io_usage();
+          Vec::from(Disks::new_with_refreshed_list_specifics(kind).unwrap())
+        };
+        // A container may show no disk that the system counts for.
+        let mut drives = Drive::follow(Vec::new(), list());
+        let Some(first) = drives.first_mut() else {
+          return;
+        };
+        assert!(first.read + first.written > 0);
+        (first.read, first.written) = (1, 2);
+        let drives = Drive::follow(drives, list());
+        assert_eq!((drives[0].read, drives[0].written), (1, 2));
+      }
+    }
+  }
+
+  mod lap {
+    use super::*;
+
+    mod take {
+      use super::*;
+
+      #[test]
+      fn it_shows_no_spike_after_a_late_reading() {
+        let start = Instant::now();
+        let mut lap = Lap(start);
+        let mut before = 0;
+        for at in [100, 200, 1700, 1800, 1890] {
+          // A steady 1000 bytes a second.
+          let rate = (at - before) as f64 / lap.take(start + Duration::from_millis(at));
+          assert!((rate - 1000.0).abs() < 0.01, "{rate} at {at}");
+          before = at;
+        }
+      }
+    }
+  }
+
+  mod quick {
+    use super::*;
+
+    mod snapshot {
+      use mako_model::{Process, Tasks, Volume};
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+      use crate::Collector;
+
+      #[test]
+      fn it_puts_in_what_the_others_read_and_says_what_has_not_come() {
+        let mut quick = Quick::new(STEP).unwrap();
+        let early = quick.snapshot(None, None);
+        assert!(early.gpus_pending() && early.tasks_pending());
+        let slow = Snapshot::default()
+          .with_cpu_temperature(Some(45.0))
+          .with_tasks(Tasks::Processes(vec![Process::new(1, "init", "root", 0.0, 9)]))
+          .with_volumes(vec![Volume::new("/", 40, 100)]);
+        let whole = quick.snapshot(Some(vec![Gpu::new("card", 12.0)]), Some(&slow));
+        assert!(!whole.gpus_pending() && !whole.tasks_pending());
+        assert_eq!(whole.gpus(), &[Gpu::new("card", 12.0)]);
+        assert_eq!(
+          (whole.cpu_temperature(), whole.tasks(), whole.volumes()),
+          (slow.cpu_temperature(), slow.tasks(), slow.volumes())
+        );
+      }
+
+      #[test]
+      fn it_reads_the_same_host_as_a_full_reading() {
+        let names = |snapshot: &Snapshot| -> Vec<String> {
+          let interfaces = snapshot.interfaces().iter();
+          interfaces.map(|interface| interface.name().clone()).collect()
+        };
+        let full = Collector::new(false).unwrap().snapshot();
+        let mut quick = Quick::new(STEP).unwrap();
+        for _ in 0..3 {
+          let snapshot = quick.snapshot(None, None);
+          assert_eq!(snapshot.cores().len(), full.core_count());
+          assert_eq!(snapshot.memory().total(), full.memory().total());
+          assert_eq!(snapshot.load().is_some(), full.load().is_some());
+          assert_eq!(names(&snapshot), names(&full));
+          assert!((0.0..=100.0).contains(&snapshot.cpu()));
+        }
+      }
+
+      #[test]
+      fn it_waits_for_no_disk() {
+        let (release, hang) = mpsc::channel::<()>();
+        let list = move || {
+          let _ = hang.recv();
+          None
+        };
+        let mut quick = Quick::with_list(STEP, list).unwrap();
+        for _ in 0..3 {
+          let snapshot = quick.snapshot(None, None);
+          assert_eq!((snapshot.disk_read(), snapshot.disk_write()), (None, None));
+          assert!(snapshot.memory().total() > 0);
+        }
+        drop(release);
+      }
+    }
+  }
+
+  mod turns {
+    use super::*;
+
+    mod next {
+      use super::*;
+
+      /// The times of 50 readings by a caller that asks on a fixed beat, but for call 20, which comes late.
+      fn follow(step: Duration, late: Duration) -> Vec<Instant> {
+        let start = Instant::now();
+        let mut turns = Turns::new(step, start);
+        let mut used = turns.used.clone();
+        let mut now = start;
+        let mut times = Vec::new();
+        for index in 1..=50 {
+          now = now.max(start + step * index) + if index == 20 { late } else { Duration::ZERO };
+          let (turn, wait) = turns.next(now);
+          now += wait;
+          assert!(now - used[turn] >= MINIMUM_CPU_UPDATE_INTERVAL, "{step:?} {index}");
+          used[turn] = now;
+          turns.used(turn, now);
+          times.push(now);
+        }
+        times
+      }
+
+      #[test]
+      fn it_keeps_readings_a_step_apart_also_after_a_late_one() {
+        for step in [100, 200, 300].map(Duration::from_millis) {
+          for late in [0, 50, 100, 170].map(Duration::from_millis) {
+            let times = follow(step, late);
+            for (index, pair) in times.windows(2).enumerate() {
+              let gap = pair[1] - pair[0];
+              let longest = if index == 18 { step + late } else { step };
+              assert!((step..=longest).contains(&gap), "{step:?} {late:?} {index} {gap:?}");
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -203,6 +203,10 @@ pub struct Snapshot {
   disk_write: Option<f64>,
   #[getset(get = "pub")]
   gpus: Vec<Gpu>,
+  /// Whether `gpus` is empty only because no reading of them has come yet.
+  #[getset(get_copy = "pub")]
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  gpus_pending: bool,
   #[getset(get = "pub")]
   interfaces: Vec<Interface>,
   #[getset(get_copy = "pub")]
@@ -211,6 +215,10 @@ pub struct Snapshot {
   memory: Memory,
   #[getset(get = "pub")]
   tasks: Tasks,
+  /// The same as `gpus_pending` for `tasks`, and for the temperature and the volumes, which come with them.
+  #[getset(get_copy = "pub")]
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  tasks_pending: bool,
   /// Why an agent at 26.12.1 could not update itself. Later ones wait for an order and never say this.
   #[getset(get = "pub")]
   update_error: Option<String>,
@@ -399,6 +407,23 @@ mod tests {
         assert_eq!(snapshot.apps(), None);
         assert_eq!(snapshot.with_apps_known(true).apps(), Some(&[][..]));
         assert_eq!(Snapshot::default().with_apps_known(true).apps(), None);
+      }
+    }
+
+    mod gpus_pending {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_is_written_only_while_something_has_not_come() {
+        let whole = serde_json::to_string(&Snapshot::default()).unwrap();
+        assert!(!whole.contains("pending"), "{whole}");
+        let read: Snapshot = serde_json::from_str(&whole).unwrap();
+        assert!(!read.gpus_pending() && !read.tasks_pending());
+        let early = Snapshot::default().with_gpus_pending(true).with_tasks_pending(true);
+        let written = serde_json::to_string(&early).unwrap();
+        assert_eq!(serde_json::from_str::<Snapshot>(&written).unwrap(), early);
       }
     }
 

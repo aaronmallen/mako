@@ -2,10 +2,12 @@ mod filter;
 mod gpu;
 pub mod inventory;
 mod local;
+mod quick;
 mod remote;
 
 pub use filter::interfaces;
 pub use local::Collector;
+pub use quick::Quick;
 pub use remote::{Error, Heard, Parser, READ_ALL, script};
 
 const PROCESS_LIMIT: usize = 100;
