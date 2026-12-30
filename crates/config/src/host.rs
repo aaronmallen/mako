@@ -276,6 +276,18 @@ mod tests {
       }
 
       #[test]
+      fn it_refuses_a_query_and_a_fragment() {
+        for address in [
+          "box.lan?lab:2222",
+          "box.lan#lab:2222",
+          "box.lan:2222#",
+          "sam@box.lan#lab",
+        ] {
+          assert!(Host::new("box", address, SourceType::Ssh).is_err(), "{address}");
+        }
+      }
+
+      #[test]
       fn it_refuses_addresses_ssh_would_read_as_options() {
         for address in [
           "-oProxyCommand=id",

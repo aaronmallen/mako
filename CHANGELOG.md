@@ -49,6 +49,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   connects again.
 - Mako reaches an agent or a TrueNAS host over IPv4 when its name also has IPv6 addresses that do not answer. It waited
   for those until its time was up. The same holds when it asks for approval.
+- Mako refuses an address with a `#`, such as `box.lan#lab:2222`. It ignored all after the `#`, so it used the default
+  port.
 - A look that cannot read the ports of a host no longer counts as one that found none. The docs dropped a port after one
   good look without it, and left a new one out, when the look before had failed.
 - On macOS, the watcher reads the keys of all hosts that it needs with one read of the keyring, and not with one for

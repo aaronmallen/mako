@@ -87,7 +87,12 @@ impl Target {
       .filter(|host| !host.starts_with('-'))
       .ok_or_else(invalid)?;
     let user = url.username();
-    if user.starts_with('-') || url.password().is_some() || !matches!(url.path(), "" | "/") || url.query().is_some() {
+    if user.starts_with('-')
+      || url.password().is_some()
+      || !matches!(url.path(), "" | "/")
+      || url.query().is_some()
+      || url.fragment().is_some()
+    {
       return Err(invalid());
     }
     if user.is_empty() {
