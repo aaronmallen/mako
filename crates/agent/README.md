@@ -10,17 +10,17 @@ can fill the gap for the time it was closed. It also works on Windows, which Mak
 
 ## What it does
 
-- **Reads the host** through `mako-collector`: every second while a Mako is connected, and every ten seconds while none
-  is. A watcher can ask for a reading every ten seconds, and then costs the host no more than nobody. A Mako can ask for
-  one as often as every 100 ms, in steps of 100 ms. CPU, memory, network and disk speeds then come each time, and
-  processes, temperatures, disk space and GPUs as fast as the host gives them.
+- **Reads the host** through `mako-collector` every ten seconds with no client or just a watcher at that pace.
+  Mako normally asks for a reading every second. While the host shows, Mako can ask for readings as often as every
+  100 ms, in steps of 100 ms. CPU, memory, network and disk speeds then come each time, and processes, temperatures,
+  disk space and GPUs as fast as the host gives them.
 - **Keeps seven days of readings** in `history.jsonl`, one for each ten seconds.
 - **Looks at what the host is** each hour: its hardware, software, containers and open ports. It keeps every change for
   good, and sends both to a Mako that asks. `--no-inventory` turns that off: the agent does not look, sends nothing and
   forgets the last look. The changes from before stay in the folder. Once it is on again, the log says for which time it
   was off and starts anew.
 - **Serves them** over a WebSocket with TLS on port 7332. It asks for no token, so anyone who can reach the port can see
-  the stats. The [main README] says how to limit that.
+  the stats and make the agent read the host ten times a second. The [main README] says how to limit that.
 - **Knows which Makos a person approved** on this host, and does what a protected request asks only for those. The stats
   and the order to update need no approval.
 - **Installs a signed release when told to**, by Mako or by `mako-agent update`. `--no-update` refuses the order from

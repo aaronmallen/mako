@@ -11,15 +11,16 @@ A desktop app that shows the CPU, GPU, memory, disk, network and load of every h
 > [!WARNING]
 > Mako is in active development. Features and settings may change without notice, and you may meet bugs.
 
-Mako reads each host in one of three ways:
+Mako reads each host in one of four ways:
 
 | Source | Use it for | What you need |
 | --- | --- | --- |
+| This machine | The computer running Mako | Nothing else |
 | TrueNAS API | TrueNAS 25.10 or later | A username and password, or an API key |
 | Agent | Linux, macOS and Windows hosts where you can install a program | `mako-agent` |
 | SSH | Linux and macOS hosts where you cannot | A login that works with no password prompt |
 
-An agent sends stats every second and keeps the last seven days, so Mako can fill the gap after you close it.
+An agent keeps the last seven days of stats, so Mako can fill the gap after you close it.
 SSH hosts have a gap for the time Mako was closed. Mako can also send [alerts](#alerts) about your hosts, from your own
 computer.
 
@@ -34,6 +35,32 @@ End it with `| sh -s -- --uninstall` to remove the agent. On Windows, download t
 it yourself.
 
 There is no token, and any number of computers can watch one host. An app at 26.12.1 has to update first.
+
+## How often Mako reads a host
+
+In Options, set **Redraw interval** for all pages. Press `+` or `=` to make the interval 100 ms longer, or `-` to make
+it 100 ms shorter. Hold the key to go faster. In a text field, these keys just type.
+
+In the settings file, use `redraw = "300ms"`, for example. Pick any multiple of 100 ms from `100ms` to `10s`.
+Write milliseconds as a whole number or seconds with at most one decimal place: `500ms` and `0.5s` mean the same
+thing. `MAKO_REDRAW` takes the same values and overrides the file.
+
+| Source | Fastest reading | At the default redraw interval of `1s` |
+| --- | --- | --- |
+| This machine | 100 ms | Every second |
+| Agent with fast readings | 100 ms | Every second |
+| Older agent | 1 second | Every second |
+| SSH to Linux | 100 ms | Every second while the host shows |
+| SSH to a Mac | 100 ms if the Mac can supply CPU counters | Mako reads CPU usage with `top`, then rests 2 seconds between readings |
+| TrueNAS API | 2 seconds | Every 2 seconds |
+
+Below a second, Mako asks for faster readings only for the hosts on Overview or the host whose live panels you
+have open. Pausing, hiding the window or opening another page stops those fast requests. If a host cannot keep up,
+it sends what it can. Mako keeps the last value for each number until the next one arrives.
+
+Shorter intervals use more CPU on this computer and the hosts you see, and send more data over the network.
+Above a second, only the drawing slows down. The interval does not change how often Mako saves history or checks
+alerts.
 
 ## Themes
 
@@ -51,8 +78,8 @@ the folder and the colors.
 - its containers and open ports
 - every change to these since the agent first looked
 
-A list of versions tells an attacker which holes to try. Anyone who can reach the port can also make the agent install
-the newest signed release and restart, and nothing else.
+A list of versions tells an attacker which holes to try. Anyone who can reach the port can also make the agent read
+the host ten times a second, or install the newest signed release and restart. Neither needs approval.
 
 The setup of [alerts](#alerts) is not on the agent, so it is not among those.
 

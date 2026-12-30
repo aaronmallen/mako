@@ -110,6 +110,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Security
 
+- Anyone who can reach the agent on port 7332 can ask it to read the host ten times a second, without approval.
+  Keep the port on a network you trust.
 - The watcher does not run when another user of the computer can change its folder or its file. It used what it found
   there.
 - Mako sends the secret of a token from 26.12.1 only to the agent that the token names. When another machine took the
