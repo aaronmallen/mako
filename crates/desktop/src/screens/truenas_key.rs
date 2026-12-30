@@ -285,7 +285,7 @@ impl Mako {
           .child(
             div()
               .line_height(relative(1.4))
-              .max_w(px(820.0))
+              .max_w(palette.text_width(820.0))
               .text_color(palette.muted)
               .child(hint),
           ),
@@ -300,7 +300,7 @@ impl Mako {
           .child(
             div()
               .line_height(relative(1.4))
-              .max_w(px(820.0))
+              .max_w(palette.text_width(820.0))
               .text_color(palette.muted)
               .text_size(palette.text_size(18.0))
               .child("The key gets the same rights as this account. An account with read access is a good choice."),
@@ -331,7 +331,11 @@ impl Mako {
         } else {
           "Mako does not know which account owns this key. TrueNAS 27 needs the name to log in."
         };
-        fields.child(self.field("Key owner", Some(hint.into()), &form.owner).max_w(px(640.0)))
+        fields.child(
+          self
+            .field("Key owner", Some(hint.into()), &form.owner)
+            .max_w(palette.text_width(640.0)),
+        )
       })
       .map(|fields| match &form.phase {
         Phase::Idle => fields,
@@ -344,7 +348,7 @@ impl Mako {
           fields.child(
             self
               .field("Two-factor code", Some(hint.into()), &form.code)
-              .max_w(px(640.0)),
+              .max_w(palette.text_width(640.0)),
           )
         }
         Phase::Waiting(text) => fields.child(
@@ -355,7 +359,7 @@ impl Mako {
             .flex()
             .gap(px(12.0))
             .items_center()
-            .max_w(px(820.0))
+            .max_w(palette.text_width(820.0))
             .px(px(16.0))
             .py(px(12.0))
             .text_color(palette.strong)
@@ -372,14 +376,16 @@ impl Mako {
           .gap_x(px(16.0))
           .gap_y(px(10.0))
           .items_center()
-          .max_w(px(820.0))
+          .max_w(palette.text_width(820.0))
           .px(px(16.0))
           .py(px(12.0))
           .child(
             div()
-              .flex_1()
+              .flex_auto()
               .line_height(relative(1.4))
-              .min_w(px(320.0))
+              .w(palette.text_width(320.0))
+              .min_w(px(0.0))
+              .max_w_full()
               .text_color(palette.warn)
               .child(text),
           )

@@ -146,7 +146,8 @@ impl Mako {
         .appearance(false)
         .aria_label(label)
         .disabled(form.is_busy() && *input != form.key.code)
-        .h(px(40.0))
+        .h(crate::widget::scaled(40.0))
+        .min_h(px(40.0))
         .text_size(palette.text_size(19.0)),
     );
     labelled(label, hint, input, palette)
@@ -160,7 +161,7 @@ impl Mako {
     self.prepare_approvals(Place::Servers, window, cx);
     let palette = self.palette;
     let width = window.viewport_size().width;
-    let is_narrow = width < px(TABLE_WIDTH + PAGE_EDGES);
+    let is_narrow = width < px(TABLE_WIDTH * self.width_scale().max(1.0) + PAGE_EDGES);
     let is_open = self.servers.is_open;
     let label = if is_open { "Close" } else { "+ Add host" };
     let hosts = match self.hosts.len() {
@@ -211,7 +212,7 @@ impl Mako {
       .child(
         div()
           .line_height(relative(1.5))
-          .max_w(px(820.0))
+          .max_w(palette.text_width(820.0))
           .text_color(palette.muted)
           .child(
             "Keys are kept in the operating system keyring, never in the config file. Mako never saves a TrueNAS \
@@ -370,10 +371,12 @@ impl Mako {
         .child(
           div()
             .flex()
-            .flex_1()
+            .flex_auto()
             .flex_col()
             .gap(px(4.0))
-            .min_w(px(420.0))
+            .w(palette.text_width(420.0))
+            .min_w(px(0.0))
+            .max_w_full()
             .child(
               div()
                 .text_color(palette.warn)
@@ -432,6 +435,8 @@ impl Mako {
           div()
             .flex()
             .gap(px(8.0))
+            .flex_wrap()
+            .max_w_full()
             .child("Gem color for")
             .child(div().text_color(palette.strong).child(name.clone())),
         )
@@ -564,27 +569,27 @@ impl Mako {
           .gap(px(6.0))
           .child(div().text_color(palette.muted).child("How it reports"))
           .child(
-            div()
-              .flex()
-              .child(
-                div()
-                  .border_2()
-                  .border_color(palette.line)
-                  .flex()
-                  .children(SOURCES.into_iter().enumerate().map(|(index, (label, source))| {
-                    let is_off = is_busy || (source == SourceType::Local && has_local);
-                    segment(label, label, source == form.source, index + 1 == SOURCES.len(), palette)
-                      .when(is_off, |choice| palette.disabled(choice.cursor_default(), 0.4))
-                      .when(!is_off, |choice| {
-                        choice.on_click(cx.listener(move |this, _, window, cx| {
-                          this.end_try(window, cx);
-                          this.servers.form.error = None;
-                          this.servers.form.source = source;
-                        }))
-                      })
-                      .test_support()
-                  })),
-              ),
+            div().flex().child(
+              div()
+                .border_2()
+                .border_color(palette.line)
+                .flex()
+                .max_w_full()
+                .flex_wrap()
+                .children(SOURCES.into_iter().enumerate().map(|(index, (label, source))| {
+                  let is_off = is_busy || (source == SourceType::Local && has_local);
+                  segment(label, label, source == form.source, index + 1 == SOURCES.len(), palette)
+                    .when(is_off, |choice| palette.disabled(choice.cursor_default(), 0.4))
+                    .when(!is_off, |choice| {
+                      choice.on_click(cx.listener(move |this, _, window, cx| {
+                        this.end_try(window, cx);
+                        this.servers.form.error = None;
+                        this.servers.form.source = source;
+                      }))
+                    })
+                    .test_support()
+                })),
+            ),
           )
           .child(div().text_color(palette.muted).child(hint))
           .children(self.source_words().map(|words| {
@@ -725,7 +730,8 @@ impl Mako {
         palette,
       )
       .px(px(0.0))
-      .w(px(44.0))
+      .w(crate::widget::scaled(44.0))
+      .min_w(px(44.0))
       .when(is_end, |button| palette.disabled(button.cursor_default(), 0.3))
       .when(!is_end, |button| {
         button.on_click(cx.listener(move |this, _, _, cx| this.move_host(&name, by, cx)))
@@ -740,6 +746,9 @@ impl Mako {
       .is_some_and(|(picking, _)| *picking == name);
     let actions = div()
       .flex()
+      .max_w_full()
+      .flex_wrap()
+      .justify_end()
       .gap(px(8.0))
       .children(press.map(|press| self.agent_button("servers", &name, press, None, cx)))
       .child(
@@ -830,11 +839,13 @@ impl Mako {
           })
           .children(self.approval_warning(host, cx)),
       )
-      .child(cell(WIDTHS[3], 12.0, 12.0).truncate().child(address))
+      .child(cell(WIDTHS[3], 12.0, 12.0).child(address))
       .child(
-        cell(WIDTHS[4], 12.0, 12.0)
-          .flex()
-          .child(badge(palette, source.to_string(), palette.source(source))),
+        cell(WIDTHS[4], 12.0, 12.0).flex().child(
+          badge(palette, source.to_string(), palette.source(source))
+            .max_w_full()
+            .whitespace_normal(),
+        ),
       )
       .child(
         cell(WIDTHS[5], 12.0, 12.0)
@@ -883,7 +894,7 @@ impl Mako {
       .when_some(self.approvals.table(), |table, focus| table.track_focus(focus))
       .child(
         div()
-          .min_w(px(TABLE_WIDTH))
+          .min_w(px(TABLE_WIDTH * self.width_scale().max(1.0)))
           .text_size(palette.text_size(19.0))
           .w_full()
           .child(
@@ -1002,19 +1013,24 @@ impl Mako {
   ) -> Div {
     let palette = &self.palette;
     let is_custom = matches!(chosen, Gem::Custom(_));
-    let swatches = div().flex().flex_wrap().gap(px(8.0)).children(Gem::ALL.map(|color| {
-      let pick = pick.clone();
-      let label = color.to_string();
-      gem_button(
-        SharedString::from(format!("{id}-{label}")),
-        label,
-        palette.gem(color),
-        color == chosen,
-        palette,
-      )
-      .on_click(cx.listener(move |this, _, _, cx| pick(this, color, cx)))
-      .test_support()
-    }));
+    let swatches = div()
+      .max_w_full()
+      .flex()
+      .flex_wrap()
+      .gap(px(8.0))
+      .children(Gem::ALL.map(|color| {
+        let pick = pick.clone();
+        let label = color.to_string();
+        gem_button(
+          SharedString::from(format!("{id}-{label}")),
+          label,
+          palette.gem(color),
+          color == chosen,
+          palette,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| pick(this, color, cx)))
+        .test_support()
+      }));
     swatches.child(
       div()
         .bg(if is_custom { palette.wash } else { palette.ground })
@@ -1022,7 +1038,8 @@ impl Mako {
         .border_color(if is_custom { palette.accent } else { palette.line })
         .flex()
         .gap(px(8.0))
-        .h(px(44.0))
+        .h(crate::widget::scaled(44.0))
+        .min_h(px(44.0))
         .items_center()
         .px(px(10.0))
         .text_size(palette.text_size(18.0))
@@ -1155,11 +1172,19 @@ fn custom_color(
 fn labelled(label: &'static str, hint: Option<SharedString>, input: impl IntoElement, palette: &Palette) -> Div {
   div()
     .flex()
-    .flex_1()
+    .flex_auto()
     .flex_col()
     .gap(px(6.0))
-    .min_w(px(300.0))
-    .child(div().text_color(palette.muted).child(label))
+    .w(palette.text_width(300.0))
+    .min_w(px(0.0))
+    .max_w_full()
+    .child(
+      div()
+        .id(SharedString::from(format!("field {label}")))
+        .test_support()
+        .text_color(palette.muted)
+        .child(label),
+    )
     .child(input)
     .children(hint.map(|hint| {
       div()

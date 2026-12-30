@@ -457,6 +457,10 @@ impl Mako {
         cx.notify();
       }))
     })
+    .max_w_full()
+    .whitespace_normal()
+    .h_auto()
+    .min_h(px(44.0 * self.text_scale.max(1.0)))
     .child(label)
     .a11y_disabled(!is_on)
     .test_support()
@@ -493,8 +497,14 @@ impl Mako {
           .py(px(14.0))
           .role(Role::Image)
           .text_color(palette.strong)
-          .text_size(size)
-          .children(code.split('-').map(|group| div().child(group.to_owned())))
+          .text_size(crate::widget::scaled(f32::from(size)))
+          .flex_wrap()
+          .max_w_full()
+          .children(
+            code
+              .split('-')
+              .map(|group| div().flex_none().whitespace_nowrap().child(group.to_owned())),
+          )
           .test_support(),
       )
       .children(time.map(|(time, color)| {
@@ -732,7 +742,7 @@ impl Mako {
       .focus_visible(move |style| style.border_color(ring))
       .gap(px(10.0))
       .items_center()
-      .min_h(px(44.0))
+      .min_h(px(44.0 * self.text_scale.max(1.0)))
       .px(px(6.0))
       .on_click(cx.listener(move |this, _, _, cx| {
         if let Some(panel) = this.approvals.petitions.panel_mut(&owner) {

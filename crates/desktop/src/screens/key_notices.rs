@@ -111,11 +111,13 @@ impl Mako {
         .child(
           div()
             .flex()
-            .flex_1()
+            .flex_auto()
             .flex_col()
             .gap(px(4.0))
             .line_height(relative(1.4))
-            .min_w(px(320.0))
+            .w(palette.text_width(320.0))
+            .min_w(px(0.0))
+            .max_w_full()
             .child(div().text_color(palette.warn).child(title))
             .child(text)
             .children(

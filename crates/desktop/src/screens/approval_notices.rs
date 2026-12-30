@@ -95,7 +95,15 @@ impl Mako {
     let head = row()
       .border_b_2()
       .py(px(10.0))
-      .child(div().flex_1().min_w(px(240.0)).text_color(palette.warn).child(count))
+      .child(
+        div()
+          .flex_auto()
+          .w(palette.text_width(240.0))
+          .min_w(px(0.0))
+          .max_w_full()
+          .text_color(palette.warn)
+          .child(count),
+      )
       .child(dismiss_all);
     let rows = notices.left.iter().enumerate().map(|(at, left)| {
       let (title, mut lines) = words(left);
@@ -125,12 +133,14 @@ impl Mako {
             .id(SharedString::from(format!("approval-notice-{at}")))
             .aria_label(spoken)
             .flex()
-            .flex_1()
+            .flex_auto()
             .flex_col()
             .gap(px(4.0))
             .items_start()
             .line_height(relative(1.4))
-            .min_w(px(320.0))
+            .w(palette.text_width(320.0))
+            .min_w(px(0.0))
+            .max_w_full()
             .role(Role::Status)
             .child(div().max_w_full().min_w(px(0.0)).text_color(palette.warn).child(title))
             .children(lines.iter().map(|line| line.draw(palette)))

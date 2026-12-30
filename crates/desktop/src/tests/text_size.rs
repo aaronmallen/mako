@@ -80,6 +80,62 @@ fn it_fits_graphs_and_live_panels_for_every_source() {
 }
 
 #[test]
+fn it_fits_the_server_form_and_color_picker() {
+  let mut stage = Stage::with_size(1360.0, 3200.0, hosts());
+  stage.press(&["s"]);
+  stage.click("color-nas-01");
+  for width in [560.0, 1360.0] {
+    stage.resize(width, 3200.0);
+    for (font, plain) in [(crate::widget::PIXEL_FONT, false), (crate::widget::TEXT_FONT, true)] {
+      for scale in [0.85, 1.5] {
+        stage.fit_text(font, plain, scale);
+        for id in ["gem-Teal", "close-picker"] {
+          let bounds = stage.area(id);
+          assert!(
+            bounds.left() >= px(24.0) && bounds.right() <= px(width - 24.0),
+            "{id} {bounds:?}"
+          );
+        }
+        stage.capture(&format!("picker-{width}-{plain}-{scale}"));
+      }
+    }
+  }
+  stage.click("add-host");
+  stage.click("TrueNAS API");
+  stage.type_into("Password", "test input");
+  for width in [560.0, 1360.0] {
+    stage.resize(width, 3200.0);
+    for (font, plain) in [(crate::widget::PIXEL_FONT, false), (crate::widget::TEXT_FONT, true)] {
+      stage.fit_text(font, plain, 1.0);
+      let normal = f32::from(stage.area("field Password").size.height);
+      for scale in [0.85, 1.5] {
+        stage.fit_text(font, plain, scale);
+        for id in [
+          "TrueNAS API",
+          "This machine",
+          "form-gem-Teal",
+          "save-host",
+          "Paste a key",
+          "field Name",
+          "field Password",
+        ] {
+          let bounds = stage.area(id);
+          assert!(
+            bounds.left() >= px(24.0) && bounds.right() <= px(width - 24.0),
+            "{id} {bounds:?}"
+          );
+        }
+        let height = f32::from(stage.area("field Password").size.height);
+        assert!((height - normal * scale).abs() <= 1.0, "{height} {normal}");
+        let secret = stage.read(|mako| mako.servers.secret_named("Password")).unwrap();
+        stage.cx.update(|cx| secret.read(cx).check_caret());
+        stage.capture(&format!("signin-{width}-{plain}-{scale}"));
+      }
+    }
+  }
+}
+
+#[test]
 fn it_fits_the_start_error_in_a_small_window() {
   let mut stage = Stage::new(Vec::new());
   let options = WindowOptions {

@@ -227,7 +227,11 @@ impl Mako {
         .role(Role::Status)
         .text_size(palette.text_size(18.0))
         .when(place == Place::Page, |details| {
-          details.bg(palette.panel).max_w(px(900.0)).px(px(16.0)).py(px(12.0))
+          details
+            .bg(palette.panel)
+            .max_w(palette.text_width(900.0))
+            .px(px(16.0))
+            .py(px(12.0))
         })
         .focus_visible({
           let ring = palette.strong;
@@ -393,6 +397,10 @@ impl Mako {
       palette,
     )
     .border_color(edge)
+    .max_w_full()
+    .whitespace_normal()
+    .h_auto()
+    .min_h(px(44.0 * self.text_scale.max(1.0)))
     .when(!is_on, |button| palette.disabled(button.cursor_default(), 0.45))
     .when(is_on, |button| {
       button.on_click(cx.listener(move |this, _, window, cx| match control {
@@ -453,7 +461,7 @@ impl Mako {
       .h_auto()
       .justify_start()
       .line_height(relative(1.2))
-      .min_h(px(44.0))
+      .min_h(px(44.0 * self.text_scale.max(1.0)))
       .on_click(cx.listener(move |this, _, _, cx| {
         // A question or a result closes first.
         let was_called = this.approvals.give_ups.put_away(&turned.0) || is_called;

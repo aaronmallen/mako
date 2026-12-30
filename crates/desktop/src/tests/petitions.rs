@@ -193,6 +193,32 @@ fn it_asks_two_hosts_at_once_and_keeps_them_apart() {
 }
 
 #[test]
+fn it_fits_the_code_in_whole_groups_at_both_text_sizes() {
+  let ready = agent("box", false, VERSION, OFFERED, &[]);
+  let mut stage = Stage::with_size(560.0, 1900.0, vec![ready]);
+  stage.press(&["s"]);
+  stage.show_step(code_step(595_000));
+  for width in [560.0, 1360.0] {
+    stage.resize(width, 1900.0);
+    for scale in [0.85, 1.5] {
+      stage.scale_text(scale);
+      let bounds = stage.area("petition code: box");
+      assert!(
+        bounds.left() >= px(24.0) && bounds.right() <= px(width - 24.0),
+        "{bounds:?}"
+      );
+      let line = (width * 0.054).min(36.0) * scale * 1.2;
+      let height = f32::from(bounds.size.height) - 32.0;
+      assert!(
+        (height - line).abs() < 1.0 || (height - 2.0 * line - 18.0).abs() < 1.0,
+        "{bounds:?}"
+      );
+      stage.capture(&format!("code-{width}-{scale}"));
+    }
+  }
+}
+
+#[test]
 fn it_keeps_the_keyboard_where_the_user_types() {
   let mut lab = Lab::with(false);
   lab.ask();

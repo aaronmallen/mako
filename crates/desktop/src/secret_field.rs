@@ -156,6 +156,14 @@ impl SecretField {
     self.anchor.min(self.caret)..self.anchor.max(self.caret)
   }
 
+  #[cfg(test)]
+  pub fn check_caret(&self) {
+    let view = self.view.get();
+    let x = view.x(self.caret);
+    assert!(x >= view.area.left() && x < view.area.right());
+    assert_eq!(view.index(x), self.caret);
+  }
+
   /// How many characters the field has memory for.
   #[cfg(test)]
   pub fn reserved(&self) -> usize {
@@ -401,7 +409,9 @@ pub fn secret_input(
     .border_color(palette.line)
     .cursor_text()
     .focus(move |style| style.border_color(ring))
-    .h(px(44.0))
+    .overflow_hidden()
+    .h(crate::widget::scaled(44.0))
+    .min_h(px(44.0))
     .px(px(12.0))
     .text_color(if is_locked { palette.muted } else { palette.text })
     .text_size(palette.text_size(19.0))
