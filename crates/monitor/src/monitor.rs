@@ -1,4 +1,5 @@
 use std::{
+  collections::BTreeMap,
   path::PathBuf,
   sync::{
     Arc, Mutex, MutexGuard, OnceLock, TryLockError,
@@ -420,6 +421,16 @@ impl Monitor {
   /// Reads the change log of a host or of the lab, unless it is as it was at `seen`. Call it as `notes` is called.
   pub fn log(&self, of: &LogOf, seen: Option<Stamp>) -> Result<Option<(Stamp, Page)>, Problem> {
     self.keeper.log(of, seen)
+  }
+
+  /// Reads the change logs of all hosts and of the lab in one round, except those that are as they were at `seen`.
+  /// `take` gets each one as it is read, or nothing for one that did not change. Call it as `notes` is called.
+  pub fn logs(
+    &self,
+    seen: &BTreeMap<LogOf, Stamp>,
+    take: impl FnMut(LogOf, Result<Option<(Stamp, Page)>, Problem>),
+  ) -> Result<(), Problem> {
+    self.keeper.logs(seen, take)
   }
 
   /// Moves a host up or down the list that every screen follows.
@@ -1819,6 +1830,26 @@ pub mod tests {
         Host::new(name, &format!("127.0.0.1:{port}"), SourceType::Ssh).unwrap()
       }
 
+      /// One round of all logs, and what came of each: the number of its entries, or nothing when it is as before.
+      fn round(
+        monitor: &Monitor,
+        seen: &mut BTreeMap<LogOf, Stamp>,
+      ) -> BTreeMap<LogOf, Result<Option<usize>, Problem>> {
+        let mut came = BTreeMap::new();
+        let before = seen.clone();
+        let take = |of: LogOf, read: Result<Option<(Stamp, Page)>, Problem>| {
+          let read = read.map(|read| {
+            read.map(|(stamp, page)| {
+              seen.insert(of.clone(), stamp);
+              page.items.len()
+            })
+          });
+          assert_eq!(came.insert(of, read), None);
+        };
+        monitor.logs(&before, take).unwrap();
+        came
+      }
+
       /// A new entry of the user.
       fn words(text: &str) -> mako_docs::Change {
         mako_docs::Change {
@@ -2117,6 +2148,164 @@ pub mod tests {
           Ok(Noted::Done(_))
         ));
         assert_eq!(lab.monitor.docs().lab.problem, None);
+      }
+
+      #[test]
+      fn it_reads_all_logs_with_one_list_and_only_what_changed() {
+        let lab = Lab::new();
+        let of = |number: usize| LogOf::Host(format!("host-{number}"));
+        lab.monitor.remove_host("pi").unwrap();
+        for number in 0..20 {
+          lab
+            .monitor
+            .add_host(ssh(&format!("host-{number}"), number as u16 + 1), "")
+            .unwrap();
+          lab.monitor.note(&of(number), &words("Bought it")).unwrap();
+          lab.wait_for(&format!("host-{number}"), "Mako could not read this yet.");
+        }
+        lab.monitor.note(&LogOf::Lab, &words("Switch")).unwrap();
+        let mut seen = BTreeMap::new();
+        let came = round(&lab.monitor, &mut seen);
+        assert_eq!(came.len(), 21);
+        assert!(came.values().all(|read| *read == Ok(Some(1))), "{came:?}");
+        // The thread can still write a file or two, so this waits for a round with no news.
+        let quiet = |seen: &mut BTreeMap<LogOf, Stamp>| {
+          for _ in 0..1000 {
+            mako_docs::tally::take();
+            if round(&lab.monitor, seen).values().all(|read| *read == Ok(None)) {
+              return mako_docs::tally::take();
+            }
+            std::thread::sleep(Duration::from_millis(10));
+          }
+          panic!("each round has news");
+        };
+        let nothing = mako_docs::tally::Tally {
+          files: Vec::new(),
+          ids: 20,
+          lists: 1,
+        };
+        assert_eq!(quiet(&mut seen), nothing);
+        for (changed, file) in [(of(7), "log.md"), (LogOf::Lab, "lab-log.md")] {
+          // Mako reads a log again once its stamp is old, so each part starts with new ones.
+          seen.clear();
+          round(&lab.monitor, &mut seen);
+          quiet(&mut seen);
+          lab.monitor.note(&changed, &words("And another")).unwrap();
+          mako_docs::tally::take();
+          let came = round(&lab.monitor, &mut seen);
+          let tally = mako_docs::tally::take();
+          let news: Vec<_> = came.into_iter().filter(|(_, read)| *read != Ok(None)).collect();
+          assert_eq!(news, [(changed, Ok(Some(2)))]);
+          assert_eq!((tally.lists, tally.files), (1, vec![file.into()]));
+          quiet(&mut seen);
+        }
+      }
+
+      #[test]
+      fn it_reads_each_log_of_a_round_beside_those_that_fail() {
+        let lab = Lab::new();
+        for name in ["broken", "newer", "unread", "asked"] {
+          lab.monitor.add_host(ssh(name, 2), "").unwrap();
+        }
+        let of = |name: &str| LogOf::Host(name.into());
+        for name in ["pi", "broken", "newer", "unread"] {
+          lab.monitor.note(&of(name), &words("Bought it")).unwrap();
+          lab.wait_for(name, "Mako could not read this yet.");
+        }
+        let path = |name: &str| lab.docs.path().join(name).join("log.md");
+        let newer = lab.log("newer").replace("mako log 1", "mako log 99");
+        assert_ne!(newer, lab.log("newer"));
+        std::fs::write(path("newer"), newer).unwrap();
+        std::fs::write(path("broken"), "Mine").unwrap();
+        std::fs::remove_file(path("unread")).unwrap();
+        std::fs::create_dir(path("unread")).unwrap();
+        std::fs::create_dir(lab.docs.path().join("asked")).unwrap();
+        std::fs::write(path("asked"), "Theirs").unwrap();
+        let came = round(&lab.monitor, &mut BTreeMap::new());
+        assert_eq!(came[&of("pi")], Ok(Some(1)));
+        assert_eq!(came[&LogOf::Lab], Ok(Some(0)));
+        assert_eq!(came[&of("broken")], Err(Problem::Broken("log.md".into())));
+        assert_eq!(came[&of("newer")], Err(Problem::Newer));
+        assert_eq!(came[&of("asked")], Err(Problem::Unanswered));
+        assert!(came[&of("unread")].is_err());
+      }
+
+      #[test]
+      fn it_reads_no_log_of_another_host_in_a_round() {
+        let lab = Lab::new();
+        lab.monitor.add_host(ssh("nas", 2), "").unwrap();
+        let of = |name: &str| LogOf::Host(name.into());
+        for (name, count) in [("pi", 1), ("nas", 2)] {
+          for number in 0..count {
+            lab.monitor.note(&of(name), &words(&format!("Entry {number}"))).unwrap();
+          }
+          lab.wait_for(name, "Mako could not read this yet.");
+        }
+        let mut seen = BTreeMap::new();
+        round(&lab.monitor, &mut seen);
+        // The two swap their names.
+        for (old, new, port) in [("pi", "other", 1), ("nas", "pi", 2), ("other", "nas", 1)] {
+          lab.monitor.edit_host(old, ssh(new, port), "").unwrap();
+        }
+        let came = round(&lab.monitor, &mut seen);
+        assert_eq!((&came[&of("pi")], &came[&of("nas")]), (&Ok(Some(2)), &Ok(Some(1))));
+        // Another Mako moves a folder and the user removes and adds hosts, all after the list of the round.
+        let mut came = BTreeMap::new();
+        lab
+          .monitor
+          .logs(&BTreeMap::new(), |of, read| {
+            if came.is_empty() {
+              // One of them has a number when its new name was not free yet.
+              for name in lab.names() {
+                rename(
+                  &lab.docs.path().join(&name),
+                  &lab.docs.path().join(format!("moved {name}")),
+                );
+              }
+            }
+            came.insert(of, read.map(|read| read.unwrap().1.items.len()));
+          })
+          .unwrap();
+        assert_eq!((&came[&of("pi")], &came[&of("nas")]), (&Ok(2), &Ok(1)));
+        let mut names = Vec::new();
+        lab
+          .monitor
+          .logs(&BTreeMap::new(), |of, _| {
+            if names.is_empty() {
+              let other = if of == LogOf::Host("pi".into()) { "nas" } else { "pi" };
+              lab.monitor.remove_host(other).unwrap();
+            }
+            names.push(of);
+          })
+          .unwrap();
+        assert_eq!((names.len(), &names[1]), (2, &LogOf::Lab));
+      }
+
+      #[test]
+      fn it_saves_in_the_middle_of_a_round_and_stops_when_the_folder_goes() {
+        let lab = Lab::new();
+        let (docs, away) = (lab.docs.path().join("docs"), lab.docs.path().join("away"));
+        std::fs::create_dir(&docs).unwrap();
+        lab.pick(&docs);
+        lab.monitor.add_host(ssh("nas", 2), "").unwrap();
+        // This would wait for ever if the round kept its turn.
+        let mut counts = Vec::new();
+        let take = |_, read: Result<Option<(Stamp, Page)>, Problem>| {
+          counts.push(read.unwrap().unwrap().1.items.len());
+          lab.monitor.note(&LogOf::Lab, &words("Switch")).unwrap();
+        };
+        lab.monitor.logs(&BTreeMap::new(), take).unwrap();
+        assert_eq!(counts, [0, 0, 2]);
+        let mut count = 0;
+        let read = lab.monitor.logs(&BTreeMap::new(), |_, _| {
+          count += 1;
+          rename(&docs, &away);
+        });
+        assert_eq!((read, count), (Err(Problem::Gone), 1));
+        assert_eq!(
+          lab.monitor.logs(&BTreeMap::new(), |_, _| panic!("a log")),
+          Err(Problem::Gone)
+        );
       }
 
       #[test]

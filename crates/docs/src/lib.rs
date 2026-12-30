@@ -15,3 +15,6 @@ pub use notes::{Notes, Saved};
 pub use page::{Change, Item, ItemKind, Noted, Page, Place, Theirs};
 pub use problem::Problem;
 pub use record::{Answer, Record};
+
+#[cfg(any(test, feature = "stand-in"))]
+pub mod tally;

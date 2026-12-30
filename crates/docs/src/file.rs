@@ -186,6 +186,8 @@ impl Drop for Lock {
 
 /// Reads a file, or nothing when it is not there.
 pub fn read(folder: &Path, name: &str) -> Result<Option<String>, Problem> {
+  #[cfg(any(test, feature = "stand-in"))]
+  crate::tally::add(|tally| tally.files.push(name.into()));
   match fs::read(folder.join(name)) {
     Ok(bytes) => String::from_utf8(bytes)
       .map(Some)

@@ -7,6 +7,10 @@ publish = false
 repository.workspace = true
 version.workspace = true
 
+[features]
+# Counts what Mako opens, for the tests of other crates.
+stand-in = []
+
 [dependencies]
 getset.workspace = true
 jiff = { features = ["alloc"], workspace = true }

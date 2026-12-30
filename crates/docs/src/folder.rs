@@ -1,8 +1,10 @@
 use std::{
   collections::{BTreeMap, BTreeSet},
   fs,
+  hash::{DefaultHasher, Hash, Hasher},
   io::{BufReader, ErrorKind},
   path::{Path, PathBuf},
+  sync::Arc,
   time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -27,6 +29,8 @@ const FRESH: Duration = Duration::from_secs(30);
 /// The folder that the user picked.
 #[derive(Clone, Debug)]
 pub struct Folder {
+  /// The folders at the top as they were a moment ago, for one round of reads.
+  known: Option<Arc<[String]>>,
   root: PathBuf,
 }
 
@@ -37,6 +41,7 @@ impl Folder {
       return Err(Problem::Gone);
     }
     Ok(Self {
+      known: None,
       root: root.into(),
     })
   }
@@ -186,7 +191,15 @@ impl Folder {
     if self.root.join(LAB).is_dir() {
       return Ok((seen != Some(Stamp::default())).then(Default::default));
     }
-    read_log(&self.root, LAB, seen, Instant::now()).map_err(of_lab)
+    read_log(&self.root, LAB, "", seen, Instant::now()).map_err(of_lab)
+  }
+
+  /// Lists the folder now, so that the reads of one round do not each do it.
+  pub fn listed(self) -> Result<Self, Problem> {
+    Ok(Self {
+      known: Some(self.folders()?.into()),
+      ..self
+    })
   }
 
   /// Reads the log of a host, unless it looks as it was at `seen` and that is not long ago.
@@ -208,6 +221,14 @@ impl Folder {
   /// Keeps a text for the lab's log that the user did not choose in a file beside it, and returns the name of that file.
   pub fn set_lab_aside(&self, text: &str, at: i64) -> Result<String, Problem> {
     notes::set_aside(&self.root, LAB, text, at)
+  }
+
+  /// Takes the list of another one, if that is of the same folder.
+  pub fn sharing(mut self, listed: &Self) -> Self {
+    if self.root == listed.root {
+      self.known.clone_from(&listed.known);
+    }
+    self
   }
 
   /// Removes what a Mako that stopped in the middle left behind. It follows no link out of the root.
@@ -311,6 +332,8 @@ impl Folder {
 
   /// The names of all that is at the top of the folder.
   fn entries(&self) -> Result<Vec<String>, Problem> {
+    #[cfg(any(test, feature = "stand-in"))]
+    crate::tally::add(|tally| tally.lists += 1);
     let mut names = Vec::new();
     for entry in fs::read_dir(&self.root)? {
       names.push(entry?.file_name().to_string_lossy().into_owned());
@@ -320,14 +343,20 @@ impl Folder {
 
   /// The folder with this name, or with one that macOS and Windows take for the same.
   fn existing(&self, name: &str) -> Option<String> {
-    let folders = self.folders().unwrap_or_default();
+    let folders = self
+      .known
+      .clone()
+      .unwrap_or_else(|| self.folders().unwrap_or_default().into());
     let exact = folders.iter().find(|folder| *folder == name);
     exact
       .or_else(|| folders.iter().find(|folder| is_same(folder, name)))
       .cloned()
   }
 
+  /// The names of the folders at the top. This always looks anew.
   fn folders(&self) -> Result<Vec<String>, Problem> {
+    #[cfg(any(test, feature = "stand-in"))]
+    crate::tally::add(|tally| tally.lists += 1);
     let mut folders = Vec::new();
     for entry in fs::read_dir(&self.root)? {
       let entry = entry?;
@@ -380,6 +409,8 @@ impl Folder {
   }
 
   fn id(&self, folder: &str) -> Option<String> {
+    #[cfg(any(test, feature = "stand-in"))]
+    crate::tally::add(|tally| tally.ids += 1);
     let file = fs::File::open(self.root.join(folder).join(facts::NAME)).ok()?;
     facts::id(BufReader::new(file))
   }
@@ -402,7 +433,7 @@ impl Folder {
 
   /// The same as `log`, at this time.
   fn log_at(&self, record: &Record, seen: Option<Stamp>, now: Instant) -> Result<Option<(Stamp, Page)>, Problem> {
-    read_log(&self.path(record), log::NAME, seen, now)
+    read_log(&self.path(record), log::NAME, &record.id, seen, now)
   }
 
   /// The folders here that can be of a host with this name, those with docs first. One can be of an older Mako that did
@@ -451,6 +482,8 @@ pub enum Spot {
 /// How a file was when Mako read it.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Stamp {
+  /// Which file it was, by its folder and the ID of the docs. Two hosts can swap their names.
+  place: u64,
   read: Option<Instant>,
   /// Its size and the time of its last change.
   state: (u64, Option<SystemTime>),
@@ -484,6 +517,7 @@ pub fn look_into(root: &Path, hosts: &[&str]) -> Result<Holds, Unfit> {
     return Ok(Holds::Nothing);
   }
   let folder = Folder {
+    known: None,
     root: root.into(),
   };
   let has_docs = |host: &&&str| folder.of_name(host).iter().any(|found| folder.has_docs(found));
@@ -537,21 +571,33 @@ fn of_lab(problem: Problem) -> Problem {
   }
 }
 
-/// Reads this log, unless it looks as it was at `seen` and that is not long before `now`.
-fn read_log(folder: &Path, name: &str, seen: Option<Stamp>, now: Instant) -> Result<Option<(Stamp, Page)>, Problem> {
+/// Reads this log, unless it looks as it was at `seen` and that is not long before `now`. `id` is that of its docs.
+fn read_log(
+  folder: &Path,
+  name: &str,
+  id: &str,
+  seen: Option<Stamp>,
+  now: Instant,
+) -> Result<Option<(Stamp, Page)>, Problem> {
   // Before the read, so that a change during it counts as new the next time.
   let state = match fs::metadata(folder.join(name)) {
-    Err(error) if error.kind() == ErrorKind::NotFound => (0, None),
+    // Without its folder, nobody knows what the log holds.
+    Err(error) if error.kind() == ErrorKind::NotFound && folder.is_dir() => (0, None),
     data => {
       let data = data?;
       (data.len(), data.modified().ok())
     }
   };
+  let mut hasher = DefaultHasher::new();
+  (folder, id).hash(&mut hasher);
   let stamp = Stamp {
+    place: hasher.finish(),
     read: Some(now),
     state,
   };
-  let seen = seen.filter(|seen| seen.state == state).and_then(|seen| seen.read);
+  let seen = seen
+    .filter(|seen| (seen.place, seen.state) == (stamp.place, state))
+    .and_then(|seen| seen.read);
   if seen.is_some_and(|read| now.duration_since(read) < FRESH) {
     return Ok(None);
   }

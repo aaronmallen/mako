@@ -4,7 +4,7 @@ use std::{
   collections::{BTreeMap, BTreeSet},
   path::{Path, PathBuf},
   sync::{
-    Arc, Mutex,
+    Arc, Mutex, MutexGuard,
     mpsc::{Receiver, RecvTimeoutError, Sender, channel},
   },
   time::{Duration, Instant},
@@ -73,20 +73,42 @@ pub struct Fetched {
 /// Finds the files of each host and of the lab. One at a time, so that a save and the thread that writes agree where
 /// they are.
 struct Files {
+  /// Held by the one that gets the next turn, so that a round of reads cannot take turn after turn before a save.
+  next: Mutex<()>,
   settings: Arc<Mutex<Settings>>,
   store: Arc<Store>,
   turn: Mutex<()>,
 }
 
 impl Files {
+  /// Finds the docs folder.
+  fn folder(&self) -> Result<Folder, Problem> {
+    let root = lock(&self.settings).docs().clone();
+    Folder::open(root.as_deref().ok_or(Problem::Gone)?)
+  }
+
+  /// Reads a log, unless it is as it was at `seen`. `listed` is a folder that was listed a moment ago.
+  fn log(&self, of: &LogOf, seen: Option<Stamp>, listed: Option<&Folder>) -> Result<Option<(Stamp, Page)>, Problem> {
+    match of {
+      LogOf::Host(host) => self.read(
+        host,
+        listed,
+        |folder, record| folder.log(record, seen),
+        || Ok((seen != Some(Stamp::default())).then(Default::default)),
+      ),
+      LogOf::Lab => self.with_lab(|folder| folder.lab_log(seen)),
+    }
+  }
+
   /// Reads something of a host, or takes what stands for no docs.
   fn read<T>(
     &self,
     name: &str,
+    listed: Option<&Folder>,
     read: impl FnOnce(&Folder, &Record) -> Result<T, Problem>,
     none: impl FnOnce() -> Result<T, Problem>,
   ) -> Result<T, Problem> {
-    self.with(name, false, |place| match place.spot.clone() {
+    self.with(name, false, listed, |place| match place.spot.clone() {
       Ok(Spot::Ready(_)) => read(place.folder, place.record),
       Ok(Spot::Nothing) => none(),
       Ok(Spot::Question(_)) => Err(Problem::Unanswered),
@@ -106,9 +128,22 @@ impl Files {
     Ok((text, record))
   }
 
-  /// Does something with the docs of a host, after what waits for its folder. `makes` tells whether to make a folder.
-  fn with<T>(&self, name: &str, makes: bool, act: impl FnOnce(&mut Place) -> Result<T, Problem>) -> Result<T, Problem> {
-    let _turn = lock(&self.turn);
+  /// Waits for a turn. Those that wait get it before the one that has it gets it again.
+  fn turn(&self) -> MutexGuard<'_, ()> {
+    let _next = lock(&self.next);
+    lock(&self.turn)
+  }
+
+  /// Does something with the docs of a host, after what waits for its folder. `makes` tells whether to make a folder,
+  /// and `listed` is a folder that was listed a moment ago.
+  fn with<T>(
+    &self,
+    name: &str,
+    makes: bool,
+    listed: Option<&Folder>,
+    act: impl FnOnce(&mut Place) -> Result<T, Problem>,
+  ) -> Result<T, Problem> {
+    let _turn = self.turn();
     let mut settings = lock(&self.settings).clone();
     let (host, (saved, mut record)) = loop {
       let host = settings.hosts().iter().find(|host| host.name() == name).cloned();
@@ -121,7 +156,10 @@ impl Files {
       }
       settings = now;
     };
-    let folder = Folder::open(settings.docs().as_deref().ok_or(Problem::Gone)?)?;
+    let mut folder = Folder::open(settings.docs().as_deref().ok_or(Problem::Gone)?)?;
+    if let Some(listed) = listed {
+      folder = folder.sharing(listed);
+    }
     let others = || {
       let mut others = BTreeSet::new();
       for other in settings.hosts().iter().filter(|other| other.name() != name) {
@@ -150,9 +188,8 @@ impl Files {
 
   /// Does something with the log of the lab, which needs no host.
   fn with_lab<T>(&self, act: impl FnOnce(&Folder) -> Result<T, Problem>) -> Result<T, Problem> {
-    let _turn = lock(&self.turn);
-    let root = lock(&self.settings).docs().clone();
-    act(&Folder::open(root.as_deref().ok_or(Problem::Gone)?)?)
+    let _turn = self.turn();
+    act(&self.folder()?)
   }
 }
 
@@ -184,6 +221,7 @@ impl Keeper {
     let docs = Arc::default();
     let (orders, inbox) = channel();
     let files = Arc::new(Files {
+      next: Mutex::new(()),
       settings,
       store,
       turn: Mutex::new(()),
@@ -237,23 +275,43 @@ impl Keeper {
 
   /// Reads a log, unless it is as it was at `seen`.
   pub fn log(&self, of: &LogOf, seen: Option<Stamp>) -> Result<Option<(Stamp, Page)>, Problem> {
-    match of {
-      LogOf::Host(host) => self.files.read(
-        host,
-        |folder, record| folder.log(record, seen),
-        || Ok(Some(Default::default())),
-      ),
-      LogOf::Lab => {
-        let read = self.files.with_lab(|folder| folder.lab_log(seen));
-        // A screen reads again and again, so only news goes to the thread.
-        if let Err(problem) = &read
-          && lock(&self.docs).lab.problem.as_ref() != Some(problem)
-        {
-          let _ = self.orders.send(Order::Lab);
-        }
-        read
+    let read = self.files.log(of, seen, None);
+    self.tell_lab(of, &read);
+    read
+  }
+
+  /// Reads the logs of all hosts and of the lab, except those that are as they were at `seen`. `take` gets each one as
+  /// it is read, or nothing for one that did not change. A folder that is gone is one problem for all.
+  pub fn logs(
+    &self,
+    seen: &BTreeMap<LogOf, Stamp>,
+    mut take: impl FnMut(LogOf, Result<Option<(Stamp, Page)>, Problem>),
+  ) -> Result<(), Problem> {
+    let listed = self.files.folder()?.listed()?;
+    let settings = lock(&self.files.settings).clone();
+    let hosts = settings.hosts().iter().map(|host| LogOf::Host(host.name().clone()));
+    for of in hosts.chain([LogOf::Lab]) {
+      let stamp = seen.get(&of).copied();
+      let mut read = self.files.log(&of, stamp, Some(&listed));
+      if read == Err(Problem::Gone) {
+        // Somebody renamed the folder of this host since the list, or the whole docs folder is gone.
+        self.files.folder()?;
+        read = self.files.log(&of, stamp, None);
       }
+      let is_there = |name: &String| {
+        lock(&self.files.settings)
+          .hosts()
+          .iter()
+          .any(|host| host.name() == name)
+      };
+      // The user can remove or rename a host during the round.
+      if matches!(&of, LogOf::Host(name) if !is_there(name)) {
+        continue;
+      }
+      self.tell_lab(&of, &read);
+      take(of, read);
     }
+    Ok(())
   }
 
   /// Puts the words of the user in a log, unless somebody changed the same words meanwhile.
@@ -267,7 +325,7 @@ impl Keeper {
   /// Reads the notes of a host. This waits for the disk or the share.
   pub fn notes(&self, host: &str) -> Result<Notes, Problem> {
     let read = |folder: &Folder, record: &Record| notes::read(&folder.path(record));
-    self.files.read(host, read, || Ok(Notes::default()))
+    self.files.read(host, None, read, || Ok(Notes::default()))
   }
 
   /// Saves the notes of a host, unless they changed since `before`. This makes the first file of a host that Mako never
@@ -301,9 +359,19 @@ impl Keeper {
     let _ = self.orders.send(Order::Look(host.into()));
   }
 
+  /// Lets the thread look at the log of the lab after a read that failed. A screen reads again and again, so only news
+  /// goes there.
+  fn tell_lab<T>(&self, of: &LogOf, read: &Result<T, Problem>) {
+    if let (LogOf::Lab, Err(problem)) = (of, read)
+      && lock(&self.docs).lab.problem.as_ref() != Some(problem)
+    {
+      let _ = self.orders.send(Order::Lab);
+    }
+  }
+
   /// Writes something of the user in the folder of a host.
   fn write<T>(&self, host: &str, write: impl FnOnce(&Place, &Path) -> Result<T, Problem>) -> Result<T, Problem> {
-    let result = self.files.with(host, true, |place| {
+    let result = self.files.with(host, true, None, |place| {
       let folder = place.ready()?;
       place.folder.check(place.record)?;
       write(place, &folder)
@@ -343,7 +411,7 @@ pub enum Lead {
 }
 
 /// Whose change log this is. A host can have any name, `lab` too, so no name stands for the lab.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum LogOf {
   Host(String),
   Lab,
@@ -627,7 +695,7 @@ impl Writer {
     let files = Arc::clone(&self.files);
     looks::begin(&files.store, host, false).map_err(unread)?;
     let looked = looks::load(&files.store, host).map_err(unread)?;
-    files.with(host.name(), looked.shown().is_some(), |place| {
+    files.with(host.name(), looked.shown().is_some(), None, |place| {
       let mut docs = HostDocs::default();
       match place.spot.clone()? {
         Spot::Nothing => return Ok(docs),
@@ -717,4 +785,45 @@ fn lead(host: &Host, known: Option<&BTreeSet<String>>, names: &BTreeSet<String>)
 
 fn unread(error: mako_store::Error) -> Problem {
   Problem::Other(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod files {
+    use super::*;
+
+    mod turn {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_goes_to_the_one_that_waits_first() {
+        let folder = tempfile::tempdir().unwrap();
+        let files = Files {
+          next: Mutex::new(()),
+          settings: Arc::default(),
+          store: Arc::new(Store::open(&folder.path().join("mako.db")).unwrap()),
+          turn: Mutex::new(()),
+        };
+        let order = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+          let turn = files.turn();
+          scope.spawn(|| {
+            let _turn = files.turn();
+            lock(&order).push("save");
+          });
+          while files.next.try_lock().is_ok() {
+            std::thread::yield_now();
+          }
+          drop(turn);
+          let _turn = files.turn();
+          lock(&order).push("round");
+        });
+        assert_eq!(*lock(&order), ["save", "round"]);
+      }
+    }
+  }
 }
