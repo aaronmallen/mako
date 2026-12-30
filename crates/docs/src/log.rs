@@ -14,20 +14,52 @@ use mako_model::{Entry, EntryKind, Line};
 
 use crate::Problem;
 
-pub const NAME: &str = "log.md";
 pub const COMMENT: &str = "<!-- mako ";
 /// The longest time between two looks that is still an hour, since a look can start late.
 const HOUR_MS: i64 = 65 * 60 * 1000;
 /// How the heading of a mark about parts ends.
 pub const KNOWN: &str = " known from here";
+pub const NAME: &str = "log.md";
+pub const OFF: &str = "Docs were turned off";
 /// The longest time between two looks that needs no reason.
 const SHORT_MS: i64 = 90 * 60 * 1000;
-pub const OFF: &str = "Docs were turned off";
 pub const STARTED: &str = "The log starts here";
 /// The only words above the first day.
 pub const TIMES: &str = "All times are in UTC.";
 pub const TITLE: &str = "# Change log of ";
 const VERSION: u32 = 1;
+
+#[derive(Clone, Debug)]
+struct Day<'a> {
+  date: NaiveDate,
+  /// Each entry that a look gave, with all that people wrote below it.
+  entries: Vec<Found<'a>>,
+  /// The heading, and all before the first of those entries.
+  text: &'a str,
+}
+
+/// An entry of Mako as the file has it.
+#[derive(Clone, Debug)]
+struct Found<'a> {
+  from: i64,
+  id: Id<'a>,
+  text: &'a str,
+  to: i64,
+}
+
+impl<'a> Found<'a> {
+  /// The lines about changes, with their marks.
+  fn lines(&self) -> impl Iterator<Item = &'a str> + use<'a> {
+    self.text.lines().filter_map(|line| line.trim_end().strip_prefix("- "))
+  }
+}
+
+/// What a piece of the file starts with.
+enum Head<'a> {
+  Day(NaiveDate),
+  Found(Found<'a>),
+  Start,
+}
 
 /// The name of an entry that a look gave: a series and a number.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -47,6 +79,94 @@ impl<'a> Id<'a> {
       number,
       series,
     })
+  }
+}
+
+/// The place of an entry in its day.
+#[derive(Debug, Default)]
+struct Key {
+  number: u64,
+  series: String,
+  /// In seconds, as the file has it.
+  to: i64,
+}
+
+impl Key {
+  fn is_newer_than(&self, id: &Id, to: i64) -> bool {
+    let to = to / 1000;
+    self.to > to || (self.to == to && self.series == id.series && self.number > id.number)
+  }
+}
+
+/// The changes that the log has, to find those that two Makos saw.
+struct Known {
+  /// Who found each line, and between which looks.
+  lines: HashMap<String, Vec<(String, i64, i64)>>,
+  /// The parts that a mark says are known, and when.
+  marks: Vec<(String, String, i64)>,
+  /// The time of the first entry.
+  oldest: i64,
+}
+
+impl Known {
+  fn of(log: &Log) -> Self {
+    let mut known = Self {
+      lines: HashMap::new(),
+      marks: Vec::new(),
+      oldest: i64::MAX,
+    };
+    for entry in log.days.iter().flat_map(|day| &day.entries) {
+      known.oldest = known.oldest.min(entry.to);
+      let heading = entry.text.lines().next().unwrap_or_default();
+      if heading.ends_with(KNOWN) {
+        known.marks.push((heading.into(), entry.id.series.into(), entry.to));
+      }
+      for line in entry.lines() {
+        let place = (entry.id.series.to_owned(), entry.from, entry.to);
+        known.lines.entry(line.to_owned()).or_default().push(place);
+      }
+    }
+    known
+  }
+
+  /// The entry with only what is new, or nothing when the log says all of it.
+  fn without(&mut self, entry: &Entry, series: &str) -> Option<Entry> {
+    match entry.kind() {
+      EntryKind::Changes => {}
+      EntryKind::Known(_) => {
+        let heading = format!("### {}", heading(entry, true));
+        let is_known = self
+          .marks
+          .iter()
+          .any(|(known, by, at)| *known == heading && by != series && *at <= entry.to());
+        if is_known {
+          return None;
+        }
+        self.marks.push((heading, series.into(), entry.to()));
+      }
+      EntryKind::Off => {}
+      // Another Mako, or the agent before this one, knows more than nothing.
+      EntryKind::Started if self.oldest < entry.to() => return None,
+      EntryKind::Started => {}
+    }
+    self.oldest = self.oldest.min(entry.to());
+    let mut keep = |lines: &[Line]| {
+      let mut kept = Vec::new();
+      for line in lines {
+        let places = self.lines.entry(change(line)).or_default();
+        let is_known = places
+          .iter()
+          .any(|(by, from, to)| by != series && *from < entry.to() && entry.from() < *to);
+        if !is_known {
+          places.push((series.to_owned(), entry.from(), entry.to()));
+          kept.push(line.clone());
+        }
+      }
+      kept
+    };
+    let (lines, others) = (keep(entry.lines()), keep(entry.others()));
+    let is_empty = lines.is_empty() && others.is_empty() && entry.kind() == &EntryKind::Changes;
+    (!is_empty).then(|| entry.clone().with_lines(lines).with_others(others))
   }
 }
 
@@ -92,6 +212,18 @@ impl<'a> Log<'a> {
       Some(_) => Ok(log),
       None => Err(Problem::Broken(NAME.into())),
     }
+  }
+
+  /// The number of the newest entry of each series that this log has had, also when somebody deleted it.
+  pub fn has(&self) -> BTreeMap<String, u64> {
+    let mut has = BTreeMap::new();
+    let entries = self.days.iter().flat_map(|day| &day.entries);
+    let entries = entries.map(|entry| (entry.id.series, entry.id.number));
+    for (series, number) in entries.chain(self.start.lines().filter_map(mark)) {
+      let last = has.entry(series.to_owned()).or_default();
+      *last = number.max(*last);
+    }
+    has
   }
 
   /// Puts entries in their places. It leaves out those that were in the log before, and each change that another Mako
@@ -156,18 +288,6 @@ impl<'a> Log<'a> {
       out.day(date.0, entries);
     }
     out.finish()
-  }
-
-  /// The number of the newest entry of each series that this log has had, also when somebody deleted it.
-  pub fn has(&self) -> BTreeMap<String, u64> {
-    let mut has = BTreeMap::new();
-    let entries = self.days.iter().flat_map(|day| &day.entries);
-    let entries = entries.map(|entry| (entry.id.series, entry.id.number));
-    for (series, number) in entries.chain(self.start.lines().filter_map(mark)) {
-      let last = has.entry(series.to_owned()).or_default();
-      *last = number.max(*last);
-    }
-    has
   }
 
   /// Whether a later part of the file has this day, for a file that is not in order.
@@ -252,131 +372,11 @@ impl<'a> Log<'a> {
   }
 }
 
-#[derive(Clone, Debug)]
-struct Day<'a> {
-  date: NaiveDate,
-  /// Each entry that a look gave, with all that people wrote below it.
-  entries: Vec<Found<'a>>,
-  /// The heading, and all before the first of those entries.
-  text: &'a str,
-}
-
-/// An entry of Mako as the file has it.
-#[derive(Clone, Debug)]
-struct Found<'a> {
-  from: i64,
-  id: Id<'a>,
-  text: &'a str,
-  to: i64,
-}
-
-impl<'a> Found<'a> {
-  /// The lines about changes, with their marks.
-  fn lines(&self) -> impl Iterator<Item = &'a str> + use<'a> {
-    self.text.lines().filter_map(|line| line.trim_end().strip_prefix("- "))
-  }
-}
-
-/// What a piece of the file starts with.
-enum Head<'a> {
-  Day(NaiveDate),
-  Found(Found<'a>),
-  Start,
-}
-
-/// The place of an entry in its day.
-#[derive(Debug, Default)]
-struct Key {
-  number: u64,
-  series: String,
-  /// In seconds, as the file has it.
-  to: i64,
-}
-
-impl Key {
-  fn is_newer_than(&self, id: &Id, to: i64) -> bool {
-    let to = to / 1000;
-    self.to > to || (self.to == to && self.series == id.series && self.number > id.number)
-  }
-}
-
-/// The changes that the log has, to find those that two Makos saw.
-struct Known {
-  /// The parts that a mark says are known, and when.
-  marks: Vec<(String, String, i64)>,
-  /// The time of the first entry.
-  oldest: i64,
-  /// Who found each line, and between which looks.
-  lines: HashMap<String, Vec<(String, i64, i64)>>,
-}
-
-impl Known {
-  fn of(log: &Log) -> Self {
-    let mut known = Self {
-      lines: HashMap::new(),
-      marks: Vec::new(),
-      oldest: i64::MAX,
-    };
-    for entry in log.days.iter().flat_map(|day| &day.entries) {
-      known.oldest = known.oldest.min(entry.to);
-      let heading = entry.text.lines().next().unwrap_or_default();
-      if heading.ends_with(KNOWN) {
-        known.marks.push((heading.into(), entry.id.series.into(), entry.to));
-      }
-      for line in entry.lines() {
-        let place = (entry.id.series.to_owned(), entry.from, entry.to);
-        known.lines.entry(line.to_owned()).or_default().push(place);
-      }
-    }
-    known
-  }
-
-  /// The entry with only what is new, or nothing when the log says all of it.
-  fn without(&mut self, entry: &Entry, series: &str) -> Option<Entry> {
-    match entry.kind() {
-      EntryKind::Changes => {}
-      EntryKind::Known(_) => {
-        let heading = format!("### {}", heading(entry, true));
-        let is_known = self
-          .marks
-          .iter()
-          .any(|(known, by, at)| *known == heading && by != series && *at <= entry.to());
-        if is_known {
-          return None;
-        }
-        self.marks.push((heading, series.into(), entry.to()));
-      }
-      EntryKind::Off => {}
-      // Another Mako, or the agent before this one, knows more than nothing.
-      EntryKind::Started if self.oldest < entry.to() => return None,
-      EntryKind::Started => {}
-    }
-    self.oldest = self.oldest.min(entry.to());
-    let mut keep = |lines: &[Line]| {
-      let mut kept = Vec::new();
-      for line in lines {
-        let places = self.lines.entry(change(line)).or_default();
-        let is_known = places
-          .iter()
-          .any(|(by, from, to)| by != series && *from < entry.to() && entry.from() < *to);
-        if !is_known {
-          places.push((series.to_owned(), entry.from(), entry.to()));
-          kept.push(line.clone());
-        }
-      }
-      kept
-    };
-    let (lines, others) = (keep(entry.lines()), keep(entry.others()));
-    let is_empty = lines.is_empty() && others.is_empty() && entry.kind() == &EntryKind::Changes;
-    (!is_empty).then(|| entry.clone().with_lines(lines).with_others(others))
-  }
-}
-
 /// The file that is written, piece by piece.
 struct Out {
-  is_windows: bool,
   /// Whether the last piece is a new one.
   is_new: bool,
+  is_windows: bool,
   text: String,
 }
 
@@ -387,23 +387,6 @@ impl Out {
       is_windows,
       text: String::new(),
     }
-  }
-
-  fn day(&mut self, date: NaiveDate, entries: Vec<(Key, String)>) {
-    self.add(&format!("## {date}\n\n"));
-    for (_, text) in sorted(entries).into_iter().rev() {
-      self.add(&text);
-    }
-  }
-
-  fn finish(mut self) -> String {
-    if self.is_new {
-      let ending = if self.is_windows { "\r\n" } else { "\n" };
-      let length = self.text.trim_end().len();
-      self.text.truncate(length);
-      self.text.push_str(ending);
-    }
-    self.text
   }
 
   /// Adds a piece of Mako, after an empty line.
@@ -423,6 +406,23 @@ impl Out {
     self.is_new = true;
   }
 
+  fn day(&mut self, date: NaiveDate, entries: Vec<(Key, String)>) {
+    self.add(&format!("## {date}\n\n"));
+    for (_, text) in sorted(entries).into_iter().rev() {
+      self.add(&text);
+    }
+  }
+
+  fn finish(mut self) -> String {
+    if self.is_new {
+      let ending = if self.is_windows { "\r\n" } else { "\n" };
+      let length = self.text.trim_end().len();
+      self.text.truncate(length);
+      self.text.push_str(ending);
+    }
+    self.text
+  }
+
   fn keep(&mut self, text: &str) {
     if !text.is_empty() {
       self.text.push_str(text);
@@ -431,9 +431,22 @@ impl Out {
   }
 }
 
+pub fn day(at: i64) -> NaiveDate {
+  time(at).date_naive()
+}
+
 /// A log with nothing in it.
 pub fn empty(host: &str) -> String {
   format!("{TITLE}{host}\n\n<!-- mako log {VERSION} -->\n\n{TIMES}\n")
+}
+
+/// The name of an entry and its two times, in a mark that starts with these words.
+pub fn marked_entry<'a>(line: &'a str, start: &str) -> Option<(&'a str, i64, i64)> {
+  let mut words = line.strip_prefix(start)?.strip_suffix("-->")?.split_whitespace();
+  let id = words.next()?;
+  Id::parse(id)?;
+  let mut time = || Some(DateTime::parse_from_rfc3339(words.next()?).ok()?.timestamp_millis());
+  Some((id, time()?, time()?))
 }
 
 /// The file with another name of the host at its top, unless a person changed that line.
@@ -447,13 +460,14 @@ pub fn renamed(text: &str, host: &str) -> String {
   }
 }
 
+/// A time in a mark.
+pub fn stamp(at: i64) -> String {
+  time(at).format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
 /// One change as it stands in the file, after the dash.
 fn change(line: &Line) -> String {
   format!("`{}` {}", line.sign(), line.text().replace(char::is_control, " "))
-}
-
-pub fn day(at: i64) -> NaiveDate {
-  time(at).date_naive()
 }
 
 /// The comment that names an entry.
@@ -506,15 +520,6 @@ fn mark(line: &str) -> Option<(&str, u64)> {
   Some((words.next()?, words.next()?.parse().ok()?))
 }
 
-/// The name of an entry and its two times, in a mark that starts with these words.
-pub fn marked_entry<'a>(line: &'a str, start: &str) -> Option<(&'a str, i64, i64)> {
-  let mut words = line.strip_prefix(start)?.strip_suffix("-->")?.split_whitespace();
-  let id = words.next()?;
-  Id::parse(id)?;
-  let mut time = || Some(DateTime::parse_from_rfc3339(words.next()?).ok()?.timestamp_millis());
-  Some((id, time()?, time()?))
-}
-
 fn marked(series: &str, number: u64) -> String {
   format!("<!-- mako has {series} {number} -->")
 }
@@ -525,11 +530,6 @@ fn sorted(mut entries: Vec<(Key, String)>) -> Vec<(Key, String)> {
     (left.to, &left.series, left.number).cmp(&(right.to, &right.series, right.number))
   });
   entries
-}
-
-/// A time in a mark.
-pub fn stamp(at: i64) -> String {
-  time(at).format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
 /// An entry as the file has it, with an empty line at its end.
@@ -610,6 +610,14 @@ pub mod tests {
   const AGENT: &str = "a5e0c41d29ab7";
   const MAKO: &str = "m7b20f6c8d1e4";
 
+  /// The log on the page about the docs folder.
+  pub fn sample() -> &'static str {
+    let page = include_str!("../../../docs/docs-folder.md");
+    let start = page.find("### `media-box/log.md`").unwrap();
+    let sample = page[start..].split("```").nth(1).unwrap();
+    sample.strip_prefix("markdown\n").unwrap()
+  }
+
   fn at(text: &str) -> i64 {
     DateTime::parse_from_rfc3339(text).unwrap().timestamp_millis()
   }
@@ -621,16 +629,16 @@ pub mod tests {
       .with_lines(lines.iter().map(|line| to_line(line)).collect())
   }
 
-  /// A change an hour long that ends at this hour of a day.
-  fn hour(id: &str, day: u32, hour: u32, line: &str) -> Entry {
-    let time = |hour| format!("2026-12-{day:02}T{hour:02}:00:00Z");
-    changes(id, &time(hour - 1), &time(hour), &[line])
-  }
-
   /// The headings of a log, without their marks.
   fn headings(text: &str) -> Vec<&str> {
     let headings = text.lines().filter(|line| line.starts_with("##"));
     headings.map(|line| line.trim_start_matches('#').trim()).collect()
+  }
+
+  /// A change an hour long that ends at this hour of a day.
+  fn hour(id: &str, day: u32, hour: u32, line: &str) -> Entry {
+    let time = |hour| format!("2026-12-{day:02}T{hour:02}:00:00Z");
+    changes(id, &time(hour - 1), &time(hour), &[line])
   }
 
   fn log(entries: &[Entry]) -> String {
@@ -639,14 +647,6 @@ pub mod tests {
 
   fn mark_of(id: &str, kind: EntryKind, time: &str) -> Entry {
     Entry::new(kind, at(time), at(time)).with_id(id.into())
-  }
-
-  /// The log on the page about the docs folder.
-  pub fn sample() -> &'static str {
-    let page = include_str!("../../../docs/docs-folder.md");
-    let start = page.find("### `media-box/log.md`").unwrap();
-    let sample = page[start..].split("```").nth(1).unwrap();
-    sample.strip_prefix("markdown\n").unwrap()
   }
 
   fn to_line(line: &str) -> Line {

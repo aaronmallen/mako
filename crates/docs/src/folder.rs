@@ -22,56 +22,6 @@ use crate::{
 /// The files that make a folder the docs of a host.
 const FILES: [&str; 3] = [facts::NAME, log::NAME, notes::NAME];
 
-/// What is in a folder that the user may pick.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Holds {
-  /// Docs for this many of the hosts.
-  Docs(usize),
-  Nothing,
-  Other,
-}
-
-/// Why the user cannot pick a folder.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum Unfit {
-  #[error("That is a file, not a folder.")]
-  File,
-  #[error("That folder does not exist. Make it first, then try again.")]
-  Missing,
-  #[error("Mako may not read that folder.")]
-  NoAccess,
-}
-
-/// Looks what a folder holds, before the user picks it.
-pub fn look_into(root: &Path, hosts: &[&str]) -> Result<Holds, Unfit> {
-  let data = fs::metadata(root).map_err(|error| match error.kind() {
-    ErrorKind::PermissionDenied => Unfit::NoAccess,
-    _ => Unfit::Missing,
-  })?;
-  if !data.is_dir() {
-    return Err(Unfit::File);
-  }
-  if !root.is_absolute() {
-    return Err(Unfit::Missing);
-  }
-  let mut entries = fs::read_dir(root).map_err(|_| Unfit::NoAccess)?;
-  if entries.next().is_none() {
-    return Ok(Holds::Nothing);
-  }
-  let folder = Folder {
-    root: root.into(),
-  };
-  let has_docs = |host: &&&str| {
-    folder
-      .existing(&folder_name(host))
-      .is_some_and(|found| folder.has_docs(&found))
-  };
-  Ok(match hosts.iter().filter(has_docs).count() {
-    0 => Holds::Other,
-    hosts => Holds::Docs(hosts),
-  })
-}
-
 /// The folder that the user picked.
 #[derive(Clone, Debug)]
 pub struct Folder {
@@ -349,6 +299,20 @@ impl Folder {
       .cloned()
   }
 
+  fn folders(&self) -> Result<Vec<String>, Problem> {
+    let mut folders = Vec::new();
+    for entry in fs::read_dir(&self.root)? {
+      let entry = entry?;
+      if fs::metadata(entry.path()).is_ok_and(|data| data.is_dir())
+        && let Ok(name) = entry.file_name().into_string()
+      {
+        folders.push(name);
+      }
+    }
+    folders.sort();
+    Ok(folders)
+  }
+
   /// Gives the folder the name that its host has now.
   fn follow_name(&self, record: &mut Record, host: &str) -> Result<(), Problem> {
     if record.name == host {
@@ -366,20 +330,6 @@ impl Folder {
     record.renamed = [facts::NAME, log::NAME].map(Into::into).into();
     host.clone_into(&mut record.name);
     Ok(())
-  }
-
-  fn folders(&self) -> Result<Vec<String>, Problem> {
-    let mut folders = Vec::new();
-    for entry in fs::read_dir(&self.root)? {
-      let entry = entry?;
-      if fs::metadata(entry.path()).is_ok_and(|data| data.is_dir())
-        && let Ok(name) = entry.file_name().into_string()
-      {
-        folders.push(name);
-      }
-    }
-    folders.sort();
-    Ok(folders)
   }
 
   /// The first name with a number that nothing has.
@@ -432,6 +382,15 @@ impl Folder {
   }
 }
 
+/// What is in a folder that the user may pick.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Holds {
+  /// Docs for this many of the hosts.
+  Docs(usize),
+  Nothing,
+  Other,
+}
+
 /// Where the docs of a host are.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Spot {
@@ -445,6 +404,47 @@ pub enum Spot {
 /// How a file was when Mako read it: its size and the time of its last change.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Stamp(u64, Option<SystemTime>);
+
+/// Why the user cannot pick a folder.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum Unfit {
+  #[error("That is a file, not a folder.")]
+  File,
+  #[error("That folder does not exist. Make it first, then try again.")]
+  Missing,
+  #[error("Mako may not read that folder.")]
+  NoAccess,
+}
+
+/// Looks what a folder holds, before the user picks it.
+pub fn look_into(root: &Path, hosts: &[&str]) -> Result<Holds, Unfit> {
+  let data = fs::metadata(root).map_err(|error| match error.kind() {
+    ErrorKind::PermissionDenied => Unfit::NoAccess,
+    _ => Unfit::Missing,
+  })?;
+  if !data.is_dir() {
+    return Err(Unfit::File);
+  }
+  if !root.is_absolute() {
+    return Err(Unfit::Missing);
+  }
+  let mut entries = fs::read_dir(root).map_err(|_| Unfit::NoAccess)?;
+  if entries.next().is_none() {
+    return Ok(Holds::Nothing);
+  }
+  let folder = Folder {
+    root: root.into(),
+  };
+  let has_docs = |host: &&&str| {
+    folder
+      .existing(&folder_name(host))
+      .is_some_and(|found| folder.has_docs(&found))
+  };
+  Ok(match hosts.iter().filter(has_docs).count() {
+    0 => Holds::Other,
+    hosts => Holds::Docs(hosts),
+  })
+}
 
 /// Whether a name is what Syncthing, Dropbox, Nextcloud, iCloud and others give a second copy.
 fn is_copy(name: &str) -> bool {
@@ -845,6 +845,10 @@ mod tests {
 
       use super::*;
 
+      fn sum(text: &str) -> &str {
+        text.split("sum=").nth(1).unwrap().split(' ').next().unwrap()
+      }
+
       #[test]
       fn it_leaves_newer_facts_of_another_mako_alone() {
         let shared = tempfile::tempdir().unwrap();
@@ -922,10 +926,6 @@ mod tests {
         let text = read(shared.path(), "pi");
         assert!(text.contains("- more") && text.contains("Kernel: 6.2"), "{text}");
       }
-
-      fn sum(text: &str) -> &str {
-        text.split("sum=").nth(1).unwrap().split(' ').next().unwrap()
-      }
     }
 
     mod write_log {
@@ -942,35 +942,6 @@ mod tests {
         Entry::new(EntryKind::Changes, (hour - 1) * HOUR, hour * HOUR)
           .with_id(id)
           .with_lines(vec![line])
-      }
-
-      #[test]
-      fn it_keeps_what_two_makos_write_at_the_same_moment() {
-        let shared = tempfile::tempdir().unwrap();
-        let mut first = Mako::new(shared.path());
-        first.sync("pi", "6.1", 1, true).unwrap();
-        let record = first.record("pi").clone();
-        let folder = Folder::open(shared.path()).unwrap();
-        std::thread::scope(|scope| {
-          for own in ["m1", "m2"] {
-            let (folder, mut record) = (&folder, record.clone());
-            scope.spawn(move || {
-              for number in 1..=20 {
-                let both = change(format!("a1-{number}"), number);
-                let mine = change(format!("{own}-{number}"), number);
-                folder.write_log(&mut record, &[both, mine]).unwrap();
-              }
-            });
-          }
-        });
-        let text = fs::read_to_string(shared.path().join("pi/log.md")).unwrap();
-        for series in ["a1", "m1", "m2"] {
-          for number in 1..=20 {
-            let line = format!("Installed {series}-{number}\n");
-            assert_eq!(text.matches(&line).count(), 1, "{line}");
-          }
-        }
-        assert_eq!(names(&shared.path().join("pi")), ["facts.md", "log.md"]);
       }
 
       #[test]
@@ -1030,6 +1001,35 @@ mod tests {
         let (_, page) = folder.log(&record, Some(stamp)).unwrap().unwrap();
         let is_theirs = |item: &Item| matches!(&item.kind, ItemKind::Yours { text, .. } if text == "Theirs");
         assert!(page.items.iter().any(is_theirs));
+      }
+
+      #[test]
+      fn it_keeps_what_two_makos_write_at_the_same_moment() {
+        let shared = tempfile::tempdir().unwrap();
+        let mut first = Mako::new(shared.path());
+        first.sync("pi", "6.1", 1, true).unwrap();
+        let record = first.record("pi").clone();
+        let folder = Folder::open(shared.path()).unwrap();
+        std::thread::scope(|scope| {
+          for own in ["m1", "m2"] {
+            let (folder, mut record) = (&folder, record.clone());
+            scope.spawn(move || {
+              for number in 1..=20 {
+                let both = change(format!("a1-{number}"), number);
+                let mine = change(format!("{own}-{number}"), number);
+                folder.write_log(&mut record, &[both, mine]).unwrap();
+              }
+            });
+          }
+        });
+        let text = fs::read_to_string(shared.path().join("pi/log.md")).unwrap();
+        for series in ["a1", "m1", "m2"] {
+          for number in 1..=20 {
+            let line = format!("Installed {series}-{number}\n");
+            assert_eq!(text.matches(&line).count(), 1, "{line}");
+          }
+        }
+        assert_eq!(names(&shared.path().join("pi")), ["facts.md", "log.md"]);
       }
 
       #[test]

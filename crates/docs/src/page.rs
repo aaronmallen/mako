@@ -13,80 +13,6 @@ use crate::{
 const COMMENT: &str = "Comment:";
 const YOURS: &str = "### You wrote";
 
-/// Something that a person writes in the log.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Change {
-  /// What it said when the person began, or nothing for a new one.
-  pub before: Option<String>,
-  pub place: Place,
-  /// What it says now, or nothing to delete it.
-  pub text: Option<String>,
-}
-
-/// Where a person writes in the log.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Place {
-  /// On this entry of Mako.
-  Comment(Entry),
-  /// An entry of their own. The ID is empty for a new one, and for one that somebody typed into the file.
-  Yours { day: NaiveDate, id: String },
-}
-
-/// One thing in the log.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Item {
-  /// The day whose heading it is under, if there is one above it.
-  pub day: Option<NaiveDate>,
-  pub kind: ItemKind,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ItemKind {
-  Found {
-    comment: Option<String>,
-    entry: Entry,
-  },
-  /// A comment on an entry that is no longer in the file. The entry has only its name and its times.
-  Lost {
-    comment: String,
-    entry: Entry,
-  },
-  /// What somebody typed into the file and Mako does not know.
-  Typed(String),
-  Yours {
-    id: String,
-    text: String,
-  },
-}
-
-/// How a change to the log went.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Noted {
-  /// Somebody else changed the same words or deleted them, so nothing was written. This is what they say now.
-  Changed(Option<String>),
-  /// It is in the file. An entry of the person has this ID.
-  Done(String),
-}
-
-/// All that is in a log, with the newest day first.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Page {
-  pub items: Vec<Item>,
-}
-
-impl Page {
-  pub fn parse(text: &str) -> Result<Self, Problem> {
-    Log::parse(text)?;
-    let blocks = blocks(text);
-    let mut items: Vec<Item> = blocks.into_iter().filter_map(Block::into_item).collect();
-    // The sort keeps the order inside a day, and puts what has no day at the end.
-    items.sort_by_key(|item| Reverse(item.day));
-    Ok(Self {
-      items,
-    })
-  }
-}
-
 /// A part of the file, without the empty lines after it.
 #[derive(Debug)]
 struct Block {
@@ -147,115 +73,14 @@ enum BlockKind {
   },
 }
 
-/// A walk over the lines of the file.
-struct Lines<'a> {
-  at: usize,
-  text: &'a str,
-}
-
-impl<'a> Lines<'a> {
-  /// The next line, without its end.
-  fn peek(&self) -> Option<&'a str> {
-    let line = self.text[self.at..].split_inclusive('\n').next()?;
-    Some(line.trim_end_matches(['\n', '\r']))
-  }
-
-  /// Takes lines as long as this holds, and returns where they are, without the empty ones at the end.
-  fn take_while(&mut self, holds: impl Fn(&str) -> bool) -> Range<usize> {
-    let start = self.at;
-    while self.peek().is_some_and(&holds) {
-      self.skip();
-    }
-    start..start + self.text[start..self.at].trim_end().len()
-  }
-
-  /// Passes over one line.
-  fn skip(&mut self) {
-    let line = self.text[self.at..].split_inclusive('\n').next();
-    self.at += line.map_or(0, str::len);
-  }
-
-  fn skip_empty(&mut self) {
-    while self.peek().is_some_and(|line| line.trim().is_empty()) {
-      self.skip();
-    }
-  }
-}
-
-/// Puts the words of a person in the file, or says that they changed meanwhile. All else keeps its place.
-pub fn change(text: &str, change: &Change) -> Result<(String, Noted), Problem> {
-  Log::parse(text)?;
-  let blocks = blocks(text);
-  let words = change.text.as_deref().map(clean);
-  let (spot, id) = match &change.place {
-    Place::Comment(entry) => (comment_on(&blocks, entry.id()), entry.id().clone()),
-    Place::Yours {
-      day,
-      id,
-    } => {
-      let spot = yours(&blocks, *day, id, change.before.as_deref());
-      let id = if id.is_empty() { new_id(text)? } else { id.clone() };
-      (spot, id)
-    }
-  };
-  let now = spot.as_ref().map(|spot| spot.text.clone());
-  if now == words {
-    // Somebody did the same, or it says that already.
-    let has_moved =
-      matches!(&change.place, Place::Yours { day, .. } if spot.as_ref().is_some_and(|spot| spot.day != Some(*day)));
-    if !has_moved {
-      return Ok((text.into(), Noted::Done(id)));
-    }
-  }
-  if now != change.before {
-    return Ok((text.into(), Noted::Changed(now)));
-  }
-  let mut file = File {
-    is_windows: text.contains("\r\n"),
-    text: text.into(),
-  };
-  let block = words.map(|words| match &change.place {
-    Place::Comment(entry) => comment(entry, &words),
-    Place::Yours {
-      ..
-    } => format!("{YOURS}\n\n<!-- mako {id} -->\n\n{}", guarded(&words)),
-  });
-  match (&change.place, spot, block) {
-    (_, None, None) => {}
-    (_, Some(spot), None) => file.remove(spot.range),
-    (Place::Comment(_), Some(spot), Some(block)) => file.replace(spot.range, &block),
-    (Place::Comment(entry), None, Some(block)) => {
-      let found = blocks
-        .iter()
-        .find(|block| matches!(&block.kind, BlockKind::Found { entry: found, .. } if found.id() == entry.id()));
-      match found {
-        Some(found) => file.insert(found.range.end, &block),
-        None => file.insert_in(log::day(entry.to()), &block),
-      }
-    }
-    (
-      Place::Yours {
-        day, ..
-      },
-      Some(spot),
-      Some(block),
-    ) => {
-      if spot.day == Some(*day) {
-        file.replace(spot.range, &block);
-      } else {
-        file.remove(spot.range);
-        file.insert_in(*day, &block);
-      }
-    }
-    (
-      Place::Yours {
-        day, ..
-      },
-      None,
-      Some(block),
-    ) => file.insert_in(*day, &block),
-  }
-  Ok((file.text, Noted::Done(id)))
+/// Something that a person writes in the log.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Change {
+  /// What it said when the person began, or nothing for a new one.
+  pub before: Option<String>,
+  pub place: Place,
+  /// What it says now, or nothing to delete it.
+  pub text: Option<String>,
 }
 
 /// The file while words go into it.
@@ -332,11 +157,186 @@ impl File {
   }
 }
 
+/// One thing in the log.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Item {
+  /// The day whose heading it is under, if there is one above it.
+  pub day: Option<NaiveDate>,
+  pub kind: ItemKind,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ItemKind {
+  Found {
+    comment: Option<String>,
+    entry: Entry,
+  },
+  /// A comment on an entry that is no longer in the file. The entry has only its name and its times.
+  Lost {
+    comment: String,
+    entry: Entry,
+  },
+  /// What somebody typed into the file and Mako does not know.
+  Typed(String),
+  Yours {
+    id: String,
+    text: String,
+  },
+}
+
+/// A walk over the lines of the file.
+struct Lines<'a> {
+  at: usize,
+  text: &'a str,
+}
+
+impl<'a> Lines<'a> {
+  /// The next line, without its end.
+  fn peek(&self) -> Option<&'a str> {
+    let line = self.text[self.at..].split_inclusive('\n').next()?;
+    Some(line.trim_end_matches(['\n', '\r']))
+  }
+
+  /// Passes over one line.
+  fn skip(&mut self) {
+    let line = self.text[self.at..].split_inclusive('\n').next();
+    self.at += line.map_or(0, str::len);
+  }
+
+  fn skip_empty(&mut self) {
+    while self.peek().is_some_and(|line| line.trim().is_empty()) {
+      self.skip();
+    }
+  }
+
+  /// Takes lines as long as this holds, and returns where they are, without the empty ones at the end.
+  fn take_while(&mut self, holds: impl Fn(&str) -> bool) -> Range<usize> {
+    let start = self.at;
+    while self.peek().is_some_and(&holds) {
+      self.skip();
+    }
+    start..start + self.text[start..self.at].trim_end().len()
+  }
+}
+
+/// How a change to the log went.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Noted {
+  /// Somebody else changed the same words or deleted them, so nothing was written. This is what they say now.
+  Changed(Option<String>),
+  /// It is in the file. An entry of the person has this ID.
+  Done(String),
+}
+
+/// All that is in a log, with the newest day first.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Page {
+  pub items: Vec<Item>,
+}
+
+impl Page {
+  pub fn parse(text: &str) -> Result<Self, Problem> {
+    Log::parse(text)?;
+    let blocks = blocks(text);
+    let mut items: Vec<Item> = blocks.into_iter().filter_map(Block::into_item).collect();
+    // The sort keeps the order inside a day, and puts what has no day at the end.
+    items.sort_by_key(|item| Reverse(item.day));
+    Ok(Self {
+      items,
+    })
+  }
+}
+
+/// Where a person writes in the log.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Place {
+  /// On this entry of Mako.
+  Comment(Entry),
+  /// An entry of their own. The ID is empty for a new one, and for one that somebody typed into the file.
+  Yours { day: NaiveDate, id: String },
+}
+
 /// Words of a person in the file.
 struct Spot {
   day: Option<NaiveDate>,
   range: Range<usize>,
   text: String,
+}
+
+/// Puts the words of a person in the file, or says that they changed meanwhile. All else keeps its place.
+pub fn change(text: &str, change: &Change) -> Result<(String, Noted), Problem> {
+  Log::parse(text)?;
+  let blocks = blocks(text);
+  let words = change.text.as_deref().map(clean);
+  let (spot, id) = match &change.place {
+    Place::Comment(entry) => (comment_on(&blocks, entry.id()), entry.id().clone()),
+    Place::Yours {
+      day,
+      id,
+    } => {
+      let spot = yours(&blocks, *day, id, change.before.as_deref());
+      let id = if id.is_empty() { new_id(text)? } else { id.clone() };
+      (spot, id)
+    }
+  };
+  let now = spot.as_ref().map(|spot| spot.text.clone());
+  if now == words {
+    // Somebody did the same, or it says that already.
+    let has_moved =
+      matches!(&change.place, Place::Yours { day, .. } if spot.as_ref().is_some_and(|spot| spot.day != Some(*day)));
+    if !has_moved {
+      return Ok((text.into(), Noted::Done(id)));
+    }
+  }
+  if now != change.before {
+    return Ok((text.into(), Noted::Changed(now)));
+  }
+  let mut file = File {
+    is_windows: text.contains("\r\n"),
+    text: text.into(),
+  };
+  let block = words.map(|words| match &change.place {
+    Place::Comment(entry) => comment(entry, &words),
+    Place::Yours {
+      ..
+    } => format!("{YOURS}\n\n<!-- mako {id} -->\n\n{}", guarded(&words)),
+  });
+  match (&change.place, spot, block) {
+    (_, None, None) => {}
+    (_, Some(spot), None) => file.remove(spot.range),
+    (Place::Comment(_), Some(spot), Some(block)) => file.replace(spot.range, &block),
+    (Place::Comment(entry), None, Some(block)) => {
+      let found = blocks
+        .iter()
+        .find(|block| matches!(&block.kind, BlockKind::Found { entry: found, .. } if found.id() == entry.id()));
+      match found {
+        Some(found) => file.insert(found.range.end, &block),
+        None => file.insert_in(log::day(entry.to()), &block),
+      }
+    }
+    (
+      Place::Yours {
+        day, ..
+      },
+      Some(spot),
+      Some(block),
+    ) => {
+      if spot.day == Some(*day) {
+        file.replace(spot.range, &block);
+      } else {
+        file.remove(spot.range);
+        file.insert_in(*day, &block);
+      }
+    }
+    (
+      Place::Yours {
+        day, ..
+      },
+      None,
+      Some(block),
+    ) => file.insert_in(*day, &block),
+  }
+  Ok((file.text, Noted::Done(id)))
 }
 
 /// Takes the file apart.
@@ -477,6 +477,32 @@ fn guarded(text: &str) -> String {
     }
   };
   text.split('\n').map(guard).collect::<Vec<_>>().join("\n")
+}
+
+/// Whether this line stands above the changes that nobody chose.
+fn is_intro(line: &str) -> bool {
+  let line = line.trim_end();
+  let count = |text: &str| !text.is_empty() && text.chars().all(|character| character.is_ascii_digit());
+  let other = line.strip_prefix("And ").and_then(|line| {
+    line
+      .strip_suffix(" other packages:")
+      .or_else(|| line.strip_suffix(" other package:"))
+  });
+  let all = line
+    .strip_suffix(" packages that nobody chose:")
+    .or_else(|| line.strip_suffix(" package that nobody chose:"));
+  other.or(all).is_some_and(count)
+}
+
+/// Whether this is the sentence that Mako puts above the changes of an entry.
+fn is_reason(line: &str) -> bool {
+  let starts = [
+    "The agent was off, so",
+    "Mako was closed, so",
+    "Docs were turned off on",
+    "The log starts here,",
+  ];
+  starts.iter().any(|start| line.starts_with(start)) || line.contains(" are known from ")
 }
 
 /// Whether a line that a `\` is before, or could be, starts as a heading, a quote or a mark does.
@@ -649,32 +675,6 @@ fn take_yours(lines: &mut Lines) -> (BlockKind, Range<usize>) {
     text,
   };
   (kind, start..start + lines.text[start..lines.at].trim_end().len())
-}
-
-/// Whether this line stands above the changes that nobody chose.
-fn is_intro(line: &str) -> bool {
-  let line = line.trim_end();
-  let count = |text: &str| !text.is_empty() && text.chars().all(|character| character.is_ascii_digit());
-  let other = line.strip_prefix("And ").and_then(|line| {
-    line
-      .strip_suffix(" other packages:")
-      .or_else(|| line.strip_suffix(" other package:"))
-  });
-  let all = line
-    .strip_suffix(" packages that nobody chose:")
-    .or_else(|| line.strip_suffix(" package that nobody chose:"));
-  other.or(all).is_some_and(count)
-}
-
-/// Whether this is the sentence that Mako puts above the changes of an entry.
-fn is_reason(line: &str) -> bool {
-  let starts = [
-    "The agent was off, so",
-    "Mako was closed, so",
-    "Docs were turned off on",
-    "The log starts here,",
-  ];
-  starts.iter().any(|start| line.starts_with(start)) || line.contains(" are known from ")
 }
 
 fn to_line(line: &str) -> Option<Line> {

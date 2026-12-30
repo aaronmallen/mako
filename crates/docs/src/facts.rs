@@ -10,9 +10,9 @@ use ring::digest::{SHA256, digest};
 
 use crate::Problem;
 
-pub const NAME: &str = "facts.md";
 const COMMENT: &str = "<!-- mako facts ";
 const INTRODUCTION: &str = "Mako writes this file. Put your own words in `notes.md`.";
+pub const NAME: &str = "facts.md";
 const NONE: &str = "None.";
 const NOT_READ: &str = "Mako could not read this yet.";
 const VERSION: u32 = 1;

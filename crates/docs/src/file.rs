@@ -198,6 +198,21 @@ mod tests {
       }
 
       #[test]
+      fn it_takes_over_from_a_mako_that_stopped() {
+        let folder = tempfile::tempdir().unwrap();
+        let left = folder.path().join(".mako-abc.tmp");
+        fs::write(&left, "half").unwrap();
+        fs::write(folder.path().join(LOCK), "gone").unwrap();
+        fs::write(folder.path().join(".mako-mine"), "").unwrap();
+        let lock = Lock::take_after(folder.path(), Duration::from_millis(100)).unwrap();
+        assert!(!left.exists());
+        drop(lock);
+        let kept: Vec<_> = fs::read_dir(folder.path()).unwrap().flatten().collect();
+        assert_eq!(kept[0].file_name(), ".mako-mine");
+        assert_eq!(kept.len(), 1);
+      }
+
+      #[test]
       fn it_takes_turns_and_leaves_nothing_behind() {
         let folder = tempfile::tempdir().unwrap();
         fs::write(folder.path().join("count"), "0").unwrap();
@@ -214,21 +229,6 @@ mod tests {
         });
         assert_eq!(read(folder.path(), "count").unwrap().as_deref(), Some("40"));
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
-      }
-
-      #[test]
-      fn it_takes_over_from_a_mako_that_stopped() {
-        let folder = tempfile::tempdir().unwrap();
-        let left = folder.path().join(".mako-abc.tmp");
-        fs::write(&left, "half").unwrap();
-        fs::write(folder.path().join(LOCK), "gone").unwrap();
-        fs::write(folder.path().join(".mako-mine"), "").unwrap();
-        let lock = Lock::take_after(folder.path(), Duration::from_millis(100)).unwrap();
-        assert!(!left.exists());
-        drop(lock);
-        let kept: Vec<_> = fs::read_dir(folder.path()).unwrap().flatten().collect();
-        assert_eq!(kept[0].file_name(), ".mako-mine");
-        assert_eq!(kept.len(), 1);
       }
     }
 

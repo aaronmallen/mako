@@ -45,6 +45,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn it_cuts_a_long_name_between_two_letters() {
+      let name = folder_name(&"é".repeat(150));
+      assert_eq!(name, "é".repeat(100));
+      let name = folder_name(&format!("{}. x", "a".repeat(198)));
+      assert_eq!(name, format!("{}--", "a".repeat(198)));
+    }
+
+    #[test]
     fn it_gives_a_name_that_every_system_takes() {
       for (host, folder) in [
         ("media-box", "media-box"),
@@ -68,14 +76,6 @@ mod tests {
       ] {
         assert_eq!(folder_name(host), folder, "{host}");
       }
-    }
-
-    #[test]
-    fn it_cuts_a_long_name_between_two_letters() {
-      let name = folder_name(&"é".repeat(150));
-      assert_eq!(name, "é".repeat(100));
-      let name = folder_name(&format!("{}. x", "a".repeat(198)));
-      assert_eq!(name, format!("{}--", "a".repeat(198)));
     }
   }
 }
