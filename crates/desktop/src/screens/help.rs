@@ -47,7 +47,11 @@ const KEYS: [(&str, &str, &str); 31] = [
     "Anywhere",
   ),
   ("d", "Switch between the live panels and the docs", "Host view"),
-  ("1 to 6", "Show or hide a panel", "Host view"),
+  (
+    "1 to 6",
+    "Show or hide a panel. Bring one behind a tab to the front",
+    "Host view",
+  ),
   ("b and n", "Previous or next interface", "Host view"),
   ("f or /", "Filter apps or processes", "Host view"),
   ("Left and Right", "Change the sort column", "Host view"),

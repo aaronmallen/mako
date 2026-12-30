@@ -8,7 +8,10 @@ use gpui_kit::{
   App, AppContext, Bounds, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
   MouseMoveEvent, ParentElement, Pixels, Rgba, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement,
   Styled, TestSupportExt, Window,
-  component::input::{Input, InputState},
+  component::{
+    input::{Input, InputState},
+    tooltip::Tooltip,
+  },
   div,
   prelude::FluentBuilder,
   px, relative,
@@ -204,6 +207,11 @@ impl HostScreen {
       Tasks::Apps(apps) => (false, apps),
       Tasks::Processes(_) => (false, &[]),
     }
+  }
+
+  fn behind(&self, panel: Panel) -> bool {
+    let tabs = self.tabs(panel);
+    tabs.contains(&panel) && self.front(&tabs) != Some(panel)
   }
 
   fn front(&self, tabs: &[Panel]) -> Option<Panel> {
@@ -1248,9 +1256,17 @@ impl Mako {
           .enumerate()
           .map(|(index, (panel, name))| {
             let is_open = self.host_screen.panels.contains(&panel);
+            let behind = self.host_screen.behind(panel);
+            let (state, tip) = if behind {
+              ("behind a tab", "Bring it to the front")
+            } else if is_open {
+              ("shown", "Hide it")
+            } else {
+              ("hidden", "Show it")
+            };
             let label = format!("{} {name}", index + 1);
-            button(("panel", index), label.clone(), palette)
-              .aria_toggled(toggled(is_open))
+            button(("panel", index), format!("{label}, {state}"), palette)
+              .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
               .on_click(cx.listener(move |this, _, window, cx| {
                 this.toggle_panel(panel, window, cx);
                 cx.notify();
@@ -1258,10 +1274,12 @@ impl Mako {
               .px(px(12.0))
               .text_size(palette.text_size(18.0))
               .map(|toggle| {
-                if is_open {
+                if behind {
+                  toggle.border_dashed().border_color(palette.accent)
+                } else if is_open {
                   toggle.bg(palette.wash).text_color(palette.accent_ink)
                 } else {
-                  toggle.bg(palette.ground).text_color(palette.muted)
+                  toggle.line_through().text_color(palette.muted)
                 }
               })
               .child(label)
@@ -1922,6 +1940,13 @@ impl Mako {
 
   /// Shows or hides a panel, and remembers it for this host.
   fn toggle_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+    if self.host_screen.behind(panel) {
+      self.host_screen.open(panel);
+      if self.host_screen.is_typing(window, cx) {
+        self.focus_page(window, cx);
+      }
+      return;
+    }
     self.host_screen.toggle(panel);
     if self.host_screen.panels.contains(&panel) {
       self.host_screen.open(panel);

@@ -47,6 +47,70 @@ fn processes(count: u32) -> Snapshot {
 }
 
 #[test]
+fn it_brings_a_tab_forward_before_hiding_it_by_key_or_button() {
+  for click in [false, true] {
+    let mut stage = arranged("layout = [[['cpu','gpu'],['memory']]]");
+    let press = |stage: &mut Stage, index: usize| {
+      if click {
+        stage.click(gpui_kit::ElementId::from(("panel", index)));
+      } else {
+        stage.press(&[&(index + 1).to_string()]);
+      }
+    };
+    let state = |stage: &mut Stage| {
+      stage
+        .cx
+        .update_window(stage.window, |_, window, _| {
+          window
+            .find(gpui_kit::ElementId::from(("panel", 1usize)))
+            .label()
+            .unwrap()
+            .to_owned()
+        })
+        .unwrap()
+    };
+    let before = stage.monitor.settings();
+    assert_eq!(state(&mut stage), "2 GPU, behind a tab");
+    press(&mut stage, 1);
+    assert_eq!(state(&mut stage), "2 GPU, shown");
+    assert!(stage.shows("panel-Gpu"));
+    assert_eq!(stage.monitor.settings(), before);
+    press(&mut stage, 1);
+    assert_eq!(state(&mut stage), "2 GPU, hidden");
+    assert!(stage.shows("panel-Cpu") && !stage.shows("tab-Gpu"));
+    assert!(
+      !stage.monitor.settings().hosts()[0]
+        .panels()
+        .as_ref()
+        .unwrap()
+        .contains(&Panel::Gpu)
+    );
+    press(&mut stage, 1);
+    assert!(stage.shows("panel-Gpu"));
+    stage.click("tab-Cpu");
+    assert_eq!(state(&mut stage), "2 GPU, behind a tab");
+    press(&mut stage, 2);
+    assert!(!stage.shows("panel-Memory"));
+    stage.save("host-panel-buttons");
+    press(&mut stage, 2);
+    assert!(stage.shows("panel-Memory"));
+  }
+}
+
+#[test]
+fn it_filters_a_list_behind_a_tab_or_hidden() {
+  for key in ["f", "/"] {
+    let mut stage = arranged(SIX);
+    stage.press(&[key]);
+    assert!(stage.is_typing() && stage.shows("panel-Tasks"));
+    stage.press(&["escape", "6"]);
+    assert!(!stage.shows("tab-Tasks"));
+    stage.press(&[key]);
+    assert!(stage.is_typing() && stage.shows("panel-Tasks"));
+  }
+}
+
+#[test]
 fn it_fits_six_tabs_and_three_boxes_in_both_themes() {
   for (kind, line) in [("tabs", SIX), ("boxes", THREE)] {
     let mut stage = arranged(line);
@@ -213,11 +277,12 @@ fn it_opens_tabs_by_keyboard_and_returns_focus_when_the_bar_goes() {
   focus(&mut stage, Panel::Memory);
   stage.press(&["space"]);
   assert!(stage.shows("panel-Memory"));
-  stage.press(&["1"]);
+  focus(&mut stage, Panel::Cpu);
+  stage.press(&["3"]);
   assert!(page_has_focus(&mut stage));
-  assert!(!stage.shows("tab-Memory"));
-  stage.press(&["1"]);
-  assert!(stage.shows("panel-Cpu"));
+  assert!(!stage.shows("tab-Cpu"));
+  stage.press(&["3"]);
+  assert!(stage.shows("panel-Memory"));
 }
 
 #[test]
