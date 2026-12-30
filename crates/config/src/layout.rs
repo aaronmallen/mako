@@ -1,17 +1,19 @@
 use mako_model::Metric;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
-/// How many graphs fit side by side.
+use crate::Panel;
+
+/// How many boxes fit side by side.
 const ROW: usize = 3;
 
-/// The graphs of the overview: rows of up to three, each with its own metric tabs.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(from = "Vec<Vec<Vec<Metric>>>", into = "Vec<Vec<Vec<Metric>>>")]
-pub struct Layout(Vec<Vec<Vec<Metric>>>);
+/// Rows of up to three boxes, each with its own tabs.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct Layout<T = Metric>(Vec<Vec<Vec<T>>>);
 
-impl Layout {
-  /// Moves a tab to a place on the graph that holds another tab, or returns nothing when it cannot go there.
-  pub fn moved(&self, tab: Metric, onto: Metric, place: Place) -> Option<Self> {
+impl<T: Copy + Eq> Layout<T> {
+  /// Moves a tab to a place on a box, or returns nothing when it cannot go there.
+  pub fn moved(&self, tab: T, onto: T, place: Place<T>) -> Option<Self> {
     let (from, to) = (self.find(tab)?, self.find(onto)?);
     let mut rows = self.0.clone();
     let is_alone = rows[from.0][from.1].len() == 1;
@@ -25,7 +27,7 @@ impl Layout {
     }
     rows[from.0][from.1].retain(|other| *other != tab);
     let graph = &mut rows[to.0][to.1];
-    let spot = |graph: &[Metric], anchor| graph.iter().position(|other| *other == anchor).unwrap_or(graph.len());
+    let spot = |graph: &[T], anchor| graph.iter().position(|other| *other == anchor).unwrap_or(graph.len());
     match place {
       Place::Above => rows.insert(to.0, vec![vec![tab]]),
       Place::After(anchor) => graph.insert((spot(graph, anchor) + 1).min(graph.len()), tab),
@@ -42,11 +44,11 @@ impl Layout {
     Some(Self(rows))
   }
 
-  pub fn rows(&self) -> &[Vec<Vec<Metric>>] {
+  pub fn rows(&self) -> &[Vec<Vec<T>>] {
     &self.0
   }
 
-  fn find(&self, tab: Metric) -> Option<(usize, usize)> {
+  fn find(&self, tab: T) -> Option<(usize, usize)> {
     self.0.iter().enumerate().find_map(|(row, graphs)| {
       let graph = graphs.iter().position(|graph| graph.contains(&tab))?;
       Some((row, graph))
@@ -54,9 +56,73 @@ impl Layout {
   }
 }
 
+impl Layout<Panel> {
+  /// Pair the shown panels as on a wide page. Hidden panels keep a row without taking a place in a pair.
+  pub fn first(order: &[Panel], shown: &[Panel]) -> Self {
+    let mut rows: Vec<Vec<Vec<Panel>>> = Vec::new();
+    let mut open: Option<usize> = None;
+    for &panel in order {
+      if shown.contains(&panel) {
+        if panel == Panel::Tasks {
+          open = None;
+        } else if let Some(index) = open.take() {
+          rows[index].push(vec![panel]);
+          continue;
+        } else {
+          open = Some(rows.len());
+        }
+      }
+      rows.push(vec![vec![panel]]);
+    }
+    Self(rows)
+  }
+
+  /// Ignore names from newer versions and give each missing panel its own row.
+  pub fn from_names(names: Vec<Vec<Vec<String>>>) -> Option<Self> {
+    let mut rows = Vec::new();
+    let mut missing = Panel::ALL.to_vec();
+    for row in names {
+      if !(1..=ROW).contains(&row.len()) {
+        return None;
+      }
+      let mut boxes = Vec::new();
+      for names in row {
+        if names.is_empty() {
+          return None;
+        }
+        let mut tabs = Vec::new();
+        for name in names {
+          let value = serde::de::value::StringDeserializer::<serde::de::value::Error>::new(name);
+          if let Ok(panel) = Panel::deserialize(value) {
+            let index = missing.iter().position(|other| *other == panel)?;
+            tabs.push(missing.remove(index));
+          }
+        }
+        if !tabs.is_empty() {
+          boxes.push(tabs);
+        }
+      }
+      if !boxes.is_empty() {
+        rows.push(boxes);
+      }
+    }
+    if rows.is_empty() {
+      return None;
+    }
+    rows.extend(missing.into_iter().map(|panel| vec![vec![panel]]));
+    Some(Self(rows))
+  }
+}
+
 impl Default for Layout {
   fn default() -> Self {
     Self(vec![vec![Metric::ALL.to_vec()]])
+  }
+}
+
+impl<'de> Deserialize<'de> for Layout {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    Vec::<Vec<Vec<Metric>>>::deserialize(deserializer).map(Self::from)
   }
 }
 
@@ -78,12 +144,12 @@ impl From<Vec<Vec<Vec<Metric>>>> for Layout {
   }
 }
 
-/// Where a tab lands on a graph.
+/// Where a tab lands on a box.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Place {
+pub enum Place<T = Metric> {
   Above,
-  After(Metric),
-  Before(Metric),
+  After(T),
+  Before(T),
   Below,
   Left,
   Right,
@@ -155,6 +221,224 @@ mod tests {
         assert_eq!(moved.rows()[0][0], [Gpu, Memory, Disk, Network, Load, Cpu]);
         assert_eq!(moved.moved(Cpu, Gpu, Place::Before(Gpu)), Some(layout.clone()));
         assert_eq!(layout.moved(Cpu, Cpu, Place::Before(Cpu)), None);
+      }
+    }
+  }
+
+  mod panel_layout {
+    use Panel::{Cpu, Gpu, Memory, Network, Storage, Tasks};
+
+    use super::*;
+
+    mod first {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      fn rows(hidden: &[Panel]) -> Vec<Vec<Vec<Panel>>> {
+        let shown: Vec<_> = Panel::ALL.into_iter().filter(|panel| !hidden.contains(panel)).collect();
+        Layout::first(&Panel::ALL, &shown).0
+      }
+
+      #[test]
+      fn it_keeps_hidden_panels_in_order_without_counting_them_in_pairs() {
+        assert_eq!(
+          rows(&[Cpu]),
+          [
+            vec![vec![Cpu]],
+            vec![vec![Gpu], vec![Memory]],
+            vec![vec![Storage], vec![Network]],
+            vec![vec![Tasks]]
+          ]
+        );
+        assert_eq!(
+          rows(&[Gpu]),
+          [
+            vec![vec![Cpu], vec![Memory]],
+            vec![vec![Gpu]],
+            vec![vec![Storage], vec![Network]],
+            vec![vec![Tasks]]
+          ]
+        );
+        assert_eq!(
+          rows(&[Tasks]),
+          [
+            vec![vec![Cpu], vec![Gpu]],
+            vec![vec![Memory], vec![Storage]],
+            vec![vec![Network]],
+            vec![vec![Tasks]]
+          ]
+        );
+        assert_eq!(
+          rows(&Panel::ALL),
+          [
+            vec![vec![Cpu]],
+            vec![vec![Gpu]],
+            vec![vec![Memory]],
+            vec![vec![Storage]],
+            vec![vec![Network]],
+            vec![vec![Tasks]]
+          ]
+        );
+      }
+
+      #[test]
+      fn it_starts_a_new_row_on_each_side_of_tasks() {
+        assert_eq!(
+          rows(&[]),
+          [
+            vec![vec![Cpu], vec![Gpu]],
+            vec![vec![Memory], vec![Storage]],
+            vec![vec![Network]],
+            vec![vec![Tasks]]
+          ]
+        );
+        let order = [Gpu, Tasks, Network, Memory, Storage, Cpu];
+        assert_eq!(
+          Layout::first(&order, &Panel::ALL).rows(),
+          [
+            vec![vec![Gpu]],
+            vec![vec![Tasks]],
+            vec![vec![Network], vec![Memory]],
+            vec![vec![Storage], vec![Cpu]]
+          ]
+        );
+      }
+    }
+
+    mod from_names {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_drops_unknown_names_and_adds_missing_panels_in_order() {
+        let layout = Layout::from_names(vec![
+          vec![vec!["new".into()]],
+          vec![
+            vec!["tasks".into(), "new".into()],
+            vec!["new".into()],
+            vec!["gpu".into()],
+          ],
+        ])
+        .unwrap();
+        assert_eq!(
+          layout.rows(),
+          [
+            vec![vec![Tasks], vec![Gpu]],
+            vec![vec![Cpu]],
+            vec![vec![Memory]],
+            vec![vec![Storage]],
+            vec![vec![Network]]
+          ]
+        );
+        assert_eq!(
+          layout.moved(Cpu, Gpu, Place::Left).unwrap().rows()[0],
+          [vec![Tasks], vec![Cpu], vec![Gpu]]
+        );
+      }
+
+      #[test]
+      fn it_rejects_empty_duplicate_and_oversize_rows() {
+        let cpu = vec!["cpu".to_owned()];
+        for rows in [
+          vec![],
+          vec![vec![vec!["new".into()]]],
+          vec![vec![], vec![cpu.clone()]],
+          vec![vec![cpu.clone(), vec![]]],
+          vec![vec![cpu.clone()], vec![cpu.clone()]],
+          vec![vec![cpu, vec!["new".into()], vec!["gpu".into()], vec!["tasks".into()]]],
+        ] {
+          assert_eq!(Layout::from_names(rows), None);
+        }
+      }
+    }
+
+    mod moved {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      fn layout() -> Layout<Panel> {
+        Layout(vec![
+          vec![vec![Cpu, Gpu], vec![Memory], vec![Storage]],
+          vec![vec![Network]],
+          vec![vec![Tasks]],
+        ])
+      }
+
+      #[test]
+      fn it_keeps_each_panel_once_and_fits_every_row() {
+        for tab in Panel::ALL {
+          for onto in Panel::ALL {
+            for place in [
+              Place::Above,
+              Place::After(onto),
+              Place::Before(onto),
+              Place::Below,
+              Place::Left,
+              Place::Right,
+              Place::Tabs,
+            ] {
+              if let Some(result) = layout().moved(tab, onto, place) {
+                let panels: Vec<_> = result.rows().iter().flatten().flatten().copied().collect();
+                assert_eq!(panels.len(), Panel::ALL.len());
+                assert!(Panel::ALL.iter().all(|panel| panels.contains(panel)));
+                assert!(
+                  result
+                    .rows()
+                    .iter()
+                    .all(|row| (1..=3).contains(&row.len()) && row.iter().all(|tabs| !tabs.is_empty()))
+                );
+              }
+            }
+          }
+        }
+      }
+
+      #[test]
+      fn it_moves_between_rows_and_boxes() {
+        let first = vec![vec![Cpu, Gpu], vec![Memory], vec![Storage]];
+        let tasks = vec![vec![Tasks]];
+        let net = vec![vec![Network]];
+        let moved = |place| layout().moved(Tasks, Network, place).unwrap().0;
+        assert_eq!(moved(Place::Above), [first.clone(), tasks.clone(), net.clone()]);
+        assert_eq!(moved(Place::Below), [first.clone(), net.clone(), tasks.clone()]);
+        assert_eq!(moved(Place::Left), [first.clone(), vec![vec![Tasks], vec![Network]]]);
+        assert_eq!(moved(Place::Right), [first, vec![vec![Network], vec![Tasks]]]);
+        assert_eq!(
+          layout().moved(Storage, Cpu, Place::Left).unwrap().rows(),
+          [vec![vec![Storage], vec![Cpu, Gpu], vec![Memory]], net, tasks]
+        );
+      }
+
+      #[test]
+      fn it_moves_between_tabs_and_along_a_bar() {
+        let moved = |place| layout().moved(Tasks, Cpu, place).unwrap().0;
+        let expected = |tabs| vec![vec![tabs, vec![Memory], vec![Storage]], vec![vec![Network]]];
+        assert_eq!(moved(Place::Before(Cpu)), expected(vec![Tasks, Cpu, Gpu]));
+        assert_eq!(moved(Place::After(Cpu)), expected(vec![Cpu, Tasks, Gpu]));
+        assert_eq!(moved(Place::Tabs), expected(vec![Cpu, Gpu, Tasks]));
+        assert_eq!(
+          layout().moved(Cpu, Gpu, Place::After(Gpu)).unwrap().rows(),
+          [
+            vec![vec![Gpu, Cpu], vec![Memory], vec![Storage]],
+            vec![vec![Network]],
+            vec![vec![Tasks]]
+          ]
+        );
+      }
+
+      #[test]
+      fn it_refuses_self_drops_and_a_fourth_box() {
+        assert_eq!(layout().moved(Tasks, Tasks, Place::Tabs), None);
+        for place in [Place::Before(Cpu), Place::After(Cpu)] {
+          assert_eq!(layout().moved(Cpu, Gpu, place), None);
+        }
+        for place in [Place::Left, Place::Right] {
+          assert_eq!(layout().moved(Tasks, Memory, place), None);
+          assert_eq!(layout().moved(Gpu, Memory, place), None);
+        }
       }
     }
   }
