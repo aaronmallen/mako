@@ -21,7 +21,7 @@ use markdown::{
 use crate::{
   palette::Palette,
   scroll,
-  widget::{arrows, button},
+  widget::{arrows, button, open_page},
 };
 
 /// More lists and quotes than this inside each other are no text of a person, and reading them could take forever.
@@ -78,6 +78,41 @@ impl Document {
     Self {
       blocks: reader.blocks(&root.children),
     }
+  }
+
+  /// The document up to the end of this many items of its lists.
+  pub fn first_items(&self, mut count: usize) -> Self {
+    let mut blocks = Vec::new();
+    for block in &self.blocks {
+      if count == 0 {
+        break;
+      }
+      blocks.push(match block {
+        Block::List(items) => {
+          let items: Vec<_> = items.iter().take(count).cloned().collect();
+          count -= items.len();
+          Block::List(items)
+        }
+        block => block.clone(),
+      });
+    }
+    Self {
+      blocks,
+    }
+  }
+
+  /// Whether it holds more than headings.
+  pub fn has_words(&self) -> bool {
+    self.blocks.iter().any(|block| !matches!(block, Block::Heading(..)))
+  }
+
+  /// How many items its lists have.
+  pub fn items(&self) -> usize {
+    let lists = self.blocks.iter().map(|block| match block {
+      Block::List(items) => items.len(),
+      _ => 0,
+    });
+    lists.sum()
   }
 
   pub const fn len(&self) -> usize {
@@ -558,7 +593,7 @@ impl View<'_> {
             .cursor_pointer()
             .focus_visible(move |style| style.border_color(ring))
             .gap(px(4.0))
-            .on_click(move |_, _, cx| cx.open_url(&target))
+            .on_click(move |_, _, cx| open_page(&target, cx))
             .tab_index(0)
             .child(arrows("↗", palette.accent_ink).flex_none())
         } else {

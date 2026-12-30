@@ -1,11 +1,23 @@
-use gpui_kit::{Context, Div, IntoElement, ParentElement, Styled, div, px, relative};
+use std::rc::Rc;
+
+use gpui_kit::{
+  App, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement,
+  Styled, TestSupportExt, div, px, relative,
+};
 use mako_config::SourceType;
+use mako_updater::Updater;
 
 use super::overview::{cell, row};
 use crate::{
   app::Mako,
-  widget::{badge, heading, panel, panel_header},
+  markdown::View,
+  news::News,
+  widget::{arrows, badge, button, heading, open_page, panel, panel_header},
 };
+
+/// What changed in every version. It is part of the program, so Help needs neither a file nor a network.
+const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
+const CHANGELOG_PAGE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/src/branch/main/CHANGELOG.md");
 
 const KEYS: [(&str, &str, &str); 30] = [
   ("Up and Down", "Select a host, or scroll", "Anywhere"),
@@ -73,8 +85,32 @@ const SOURCES: [(SourceType, &str); 4] = [
   ),
 ];
 
+/// What Help shows of the version that runs.
+pub struct HelpScreen {
+  /// Whether every change shows, when there are many.
+  is_open: bool,
+  /// The changes of the version that runs. Absent when the changelog says nothing about it.
+  pub(crate) news: Option<News>,
+  /// The heading of the changes.
+  title: FocusHandle,
+}
+
+impl HelpScreen {
+  pub fn new(cx: &App) -> Self {
+    Self {
+      is_open: false,
+      news: News::read(CHANGELOG, Updater::VERSION),
+      title: cx.focus_handle(),
+    }
+  }
+
+  pub(crate) const fn leave(&mut self) {
+    self.is_open = false;
+  }
+}
+
 impl Mako {
-  pub(crate) fn render_help(&mut self, _: &mut Context<Self>) -> impl IntoElement + use<> {
+  pub(crate) fn render_help(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
     let section =
       |title: &'static str| panel(palette).child(panel_header(palette).child(heading(title, 13.0, palette)));
@@ -99,6 +135,7 @@ impl Mako {
       .flex_col()
       .gap(px(24.0))
       .child(heading("Help", 18.0, palette))
+      .children(self.help.news.as_ref().map(|news| self.whats_new(news, cx)))
       .child(
         section("How hosts report").child(
           div()
@@ -128,6 +165,101 @@ impl Mako {
               )
             })),
         ),
+      )
+  }
+
+  /// What changed in the version that runs.
+  fn whats_new(&self, news: &News, cx: &Context<Self>) -> Div {
+    let palette = &self.palette;
+    let is_open = self.help.is_open;
+    let version = format!("Mako {}, the version you run", news.version);
+    let document = news.start.as_ref().filter(|_| !is_open).unwrap_or(&news.whole);
+    let view = View {
+      copied: None,
+      id: "news",
+      // An entry of the changelog holds no block of code.
+      on_copy: Rc::new(|_, _, _| {}),
+      palette,
+    };
+    let title = heading("What's New", 13.0, palette)
+      .id("whats-new")
+      .aria_label("What's New")
+      .aria_level(2)
+      .focus_visible(Styled::underline)
+      .role(Role::Heading)
+      .test_support()
+      .track_focus(&self.help.title);
+    let about = div()
+      .id("news-version")
+      .aria_label(format!("{version}, {}", news.date))
+      .flex()
+      .flex_wrap()
+      .gap_x(px(16.0))
+      .role(Role::Paragraph)
+      .child(version)
+      .child(div().text_color(palette.muted).child(news.date.clone()))
+      .test_support();
+    let more = news.start.is_some().then(|| {
+      let label = if is_open {
+        "Show fewer".to_owned()
+      } else {
+        format!("Show all {} changes", news.changes)
+      };
+      let (ink, wash) = (palette.strong, palette.wash);
+      button("news-more", label.clone(), palette)
+        .aria_expanded(is_open)
+        .hover(move |style| style.bg(wash).text_color(ink))
+        .on_click(cx.listener(|this, _, _, cx| {
+          this.help.is_open = !this.help.is_open;
+          cx.notify();
+        }))
+        .child(label)
+        .test_support()
+    });
+    let (ink, wash) = (palette.strong, palette.wash);
+    let all = button("all-versions", "All versions, opens in your browser", palette)
+      .bg(palette.panel)
+      .border_color(palette.panel)
+      .hover(move |style| style.bg(wash).text_color(ink))
+      .on_click(|_, _, cx| open_page(CHANGELOG_PAGE, cx))
+      .px(px(0.0))
+      .role(Role::Link)
+      .text_color(palette.accent_ink)
+      .child(div().underline().child("All versions"))
+      .child(arrows("↗", palette.accent_ink))
+      .test_support();
+    panel(palette)
+      .child(
+        panel_header(palette)
+          .gap_x(px(16.0))
+          .gap_y(px(6.0))
+          .child(title)
+          .child(about),
+      )
+      .child(
+        div()
+          .flex()
+          .flex_col()
+          .gap(px(12.0))
+          .min_w(px(0.0))
+          .px(px(20.0))
+          .py(px(16.0))
+          .child(
+            view
+              .render(document, document.len())
+              .line_height(relative(1.4))
+              .text_size(px(20.0)),
+          )
+          .child(
+            div()
+              .flex()
+              .flex_wrap()
+              .gap_x(px(20.0))
+              .gap_y(px(8.0))
+              .items_center()
+              .children(more)
+              .child(all),
+          ),
       )
   }
 }

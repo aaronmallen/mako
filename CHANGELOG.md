@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ## [Unreleased]
 
+### Added
+
+- Help has "What's New", with the changes of the version that you run and a link to those of all versions.
+
 ### Changed
 
 - Each page, list, table, code block and large text field that holds more than fits shows a scroll bar. Drag its block,

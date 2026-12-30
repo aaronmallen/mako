@@ -15,7 +15,8 @@ second release of January 2027 is `27.1.2`.
 
 1. Set `version` in `Cargo.toml` and run `cargo check`, so that `Cargo.lock` follows.
 2. Read the entries under `[Unreleased]` in `CHANGELOG.md` again and move them to a heading for the version, as the
-    release part of the [changelog skill] says. They become the release notes, and Mako shows them under "What's new".
+    release part of the [changelog skill] says. They become the release notes, and Mako shows them under "What's new" in
+    the update banner and under "What's New" in Help.
 3. Commit the version and its entry together, tag the commit `26.12.1-rc.1`, and push both.
 4. When a job fails because of the code, fix it in a new commit and tag that one `26.12.1-rc.2`. When a job fails for
     another reason, such as a lost connection, run it again.

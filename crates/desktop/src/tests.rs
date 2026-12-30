@@ -623,6 +623,7 @@ mod docs_folder;
 mod entries;
 mod give_up;
 mod graphs;
+mod help;
 mod legend;
 mod lookup;
 

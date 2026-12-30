@@ -13,6 +13,7 @@ mod leave;
 mod logger;
 mod long_page;
 mod markdown;
+mod news;
 mod palette;
 mod screens;
 mod scroll;

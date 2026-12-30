@@ -15,8 +15,8 @@ use crate::{
   palette::Palette,
   screens::{
     Screen, agent_update::OpenReasons, alerts::AlertsScreen, approval::Approvals, docs::DocsScreen,
-    docs_folder::DocsFolder, host::HostScreen, lookup::Lookup, options::OptionsScreen, overview::OverviewScreen,
-    servers::ServersScreen,
+    docs_folder::DocsFolder, help::HelpScreen, host::HostScreen, lookup::Lookup, options::OptionsScreen,
+    overview::OverviewScreen, servers::ServersScreen,
   },
   scroll,
   updates::Updates,
@@ -63,6 +63,7 @@ pub struct Mako {
   /// Each way that Mako went, without a question or after one.
   #[cfg(test)]
   pub(crate) gone: Vec<&'static str>,
+  pub(crate) help: HelpScreen,
   pub(crate) host_screen: HostScreen,
   pub(crate) hosts: Vec<HostState>,
   /// Whether the left button went down on the header, so that the next move drags the window.
@@ -123,6 +124,7 @@ impl Mako {
       focus,
       #[cfg(test)]
       gone: Vec::new(),
+      help: HelpScreen::new(cx),
       host_screen: HostScreen::new(window, cx),
       lookup: Lookup::new(window, cx),
       hosts: monitor.hosts(),
@@ -234,6 +236,7 @@ impl Mako {
     let was_shown = matches!(self.screen, Screen::Host(_) | Screen::Servers);
     self.approvals.leave(was_shown);
     self.docs_folder.leave();
+    self.help.leave();
     if screen != Screen::Alerts {
       self.alerts.leave();
     }

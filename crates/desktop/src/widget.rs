@@ -1,5 +1,5 @@
 use gpui_kit::{
-  BoxShadow, Div, ElementId, FontWeight, InteractiveElement, MouseButton, ParentElement, Rgba, Role, SharedString,
+  App, BoxShadow, Div, ElementId, FontWeight, InteractiveElement, MouseButton, ParentElement, Rgba, Role, SharedString,
   Stateful, StatefulInteractiveElement, Styled, Toggled, div, point, prelude::FluentBuilder, px, relative,
 };
 
@@ -148,6 +148,13 @@ pub fn meter(name: impl Into<SharedString>, percent: f64, value: impl Into<Share
     )
 }
 
+/// Opens a page in the browser.
+pub fn open_page(url: &str, cx: &mut App) {
+  #[cfg(test)]
+  cx.default_global::<Opened>().0.push(url.to_owned());
+  cx.open_url(url);
+}
+
 pub fn panel(palette: &Palette) -> Div {
   div()
     .bg(palette.panel)
@@ -252,3 +259,11 @@ pub fn text_link(id: impl Into<ElementId>, text: impl Into<SharedString>, palett
 pub const fn toggled(on: bool) -> Toggled {
   if on { Toggled::True } else { Toggled::False }
 }
+
+/// The pages that opened in the browser.
+#[cfg(test)]
+#[derive(Default)]
+pub struct Opened(pub Vec<String>);
+
+#[cfg(test)]
+impl gpui_kit::Global for Opened {}
