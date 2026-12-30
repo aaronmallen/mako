@@ -201,9 +201,11 @@ pub struct LogScreen {
   find: Entity<InputState>,
   /// The entry that the user went to by its date.
   found: Option<Key>,
+  gap: Option<String>,
   go_to: Entity<InputState>,
   kind: Kind,
   made: Option<Made>,
+  news_label: Option<(Instant, String)>,
   /// The log that is open. On the page of all logs, it is the one that a new entry goes to.
   of: Arc<LogOf>,
   opened: HashMap<Key, usize>,
@@ -250,9 +252,11 @@ impl LogScreen {
       current: None,
       find,
       found: None,
+      gap: None,
       go_to,
       kind: Kind::All,
       made: None,
+      news_label: None,
       of: Arc::new(match at {
         LogPlace::Changes => LogOf::Lab,
         LogPlace::Host => LogOf::Host(String::new()),
@@ -318,6 +322,7 @@ impl LogScreen {
     self.round = changes::Round::default();
     self.turn += 1;
     self.made = None;
+    self.news_label = None;
     self.problem = None;
     self.seen = None;
     self.waiting = None;
@@ -450,6 +455,20 @@ impl LogScreen {
       .rposition(|thing| thing.day.is_some() && made.find.lets_in(thing));
     if let Some(at) = read.things.iter().position(is_there).or(last) {
       let key = read.things[at].key.clone();
+      self.gap = read.things[at]
+        .day
+        .filter(|found| *found != day && self.at == LogPlace::Changes)
+        .map(|found| {
+          let date = short_day(day, made.today);
+          if found > day {
+            format!("No log goes back to {date}. This is the start of the oldest one.")
+          } else {
+            format!(
+              "Nothing on {date}. This is the entry before it, of {}.",
+              short_day(found, made.today)
+            )
+          }
+        });
       self.found = Some(key.clone());
       self.show(&key, at);
     }
@@ -692,15 +711,6 @@ impl Mako {
         })
         .child(div().h(px(16.0)));
     }
-    let field = |entity: &Entity<InputState>, label: String| {
-      div().bg(palette.ground).border_2().border_color(palette.line).child(
-        Input::new(entity)
-          .appearance(false)
-          .aria_label(label)
-          .h(px(40.0))
-          .text_size(palette.text_size(19.0)),
-      )
-    };
     let kinds = Kind::of_source(host.host().source()).iter().map(|kind| {
       let is_on = log.kind == *kind;
       button(
@@ -753,19 +763,11 @@ impl Mako {
           .px(px(20.0))
           .py(px(12.0))
           .child(
-            field(&log.find, "Search the change log".into())
+            field(&log.find, "Search the change log", palette)
               .flex_1()
               .min_w(px(220.0)),
           )
-          .child(
-            div()
-              .flex()
-              .gap(px(8.0))
-              .items_center()
-              .text_color(palette.muted)
-              .child("Go to")
-              .child(field(&log.go_to, "Go to a date, such as 27 Dec 2026".into()).w(px(160.0))),
-          ),
+          .child(go_to(log, palette)),
       )
       .child(
         div()
@@ -845,18 +847,23 @@ impl Mako {
       .child(div().h(px(8.0)))
   }
 
-  /// The button that shows entries that came while the user reads. It stays at the bottom of the window.
+  /// The button that shows entries that came while the user reads.
   pub(super) fn log_news(&self, at: LogPlace, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
     let palette = &self.palette;
-    let label = match self.docs.log_on(at).waiting() {
+    let log = self.docs.log_on(at);
+    let label = match log.waiting() {
       0 => return None,
+      _ if at == LogPlace::Changes => log.news_label.as_ref()?.1.clone(),
       1 => "1 new entry. Show it".to_owned(),
       count => format!("{} new entries. Show them", format::count(count)),
     };
     Some(
       div()
         .absolute()
-        .bottom(px(16.0))
+        .map(|bar| match at {
+          LogPlace::Changes => bar.top(px(8.0)),
+          LogPlace::Host => bar.bottom(px(16.0)),
+        })
         .flex()
         .justify_center()
         .left_0()
@@ -868,14 +875,30 @@ impl Mako {
             .on_click(cx.listener(move |this, _, window, cx| {
               let log = this.docs.log_on_mut(at);
               if let Some((read, _)) = log.waiting.take() {
+                log.news_label = None;
                 let find = log.finding(cx);
-                let mut things = read.things.iter();
-                let newest = things.find(|thing| thing.changes().is_some() && find.lets_in(thing));
-                let newest = newest.map(|thing| thing.key.clone());
+                let known: HashSet<_> = log
+                  .seen
+                  .iter()
+                  .flat_map(|seen| seen.things.iter().map(|thing| &thing.key))
+                  .collect();
+                let newest = read
+                  .things
+                  .iter()
+                  .enumerate()
+                  .find(|(_, thing)| thing.changes().is_some() && !known.contains(&thing.key) && find.lets_in(thing))
+                  .map(|(index, thing)| (index, thing.key.clone()));
                 log.seen = Some(read);
-                log.current = newest;
-                log.follow(cx);
-                log.page.reset();
+                if at == LogPlace::Changes
+                  && let Some((index, key)) = newest
+                {
+                  log.found = None;
+                  log.show(&key, index);
+                } else {
+                  log.current = newest.map(|(_, key)| key);
+                  log.follow(cx);
+                  log.page.reset();
+                }
                 window.focus(&log.row_focus, cx);
               }
               cx.notify();
@@ -968,7 +991,27 @@ impl Mako {
         form,
         open,
         thing,
-      }) => self.log_thing(at, thing, find.as_deref(), *open, form.is_some(), cx),
+      }) => {
+        let row = self.log_thing(at, thing, find.as_deref(), *open, form.is_some(), cx);
+        if log.found.as_ref() == Some(&thing.key)
+          && let Some(gap) = &log.gap
+        {
+          return div()
+            .child(
+              div()
+                .id("changes-gap")
+                .aria_label(gap.clone())
+                .role(Role::Status)
+                .px(px(20.0))
+                .text_color(palette.muted)
+                .child(gap.clone())
+                .test_support(),
+            )
+            .child(row)
+            .into_any_element();
+        }
+        row
+      }
     }
   }
 
@@ -1510,6 +1553,16 @@ fn counted(number: usize, one: &str, more: &str) -> String {
   format!("{} {}", format::count(number), if number == 1 { one } else { more })
 }
 
+fn field(entity: &Entity<InputState>, label: &'static str, palette: &Palette) -> Div {
+  div().bg(palette.ground).border_2().border_color(palette.line).child(
+    Input::new(entity)
+      .appearance(false)
+      .aria_label(label)
+      .h(px(40.0))
+      .text_size(palette.text_size(19.0)),
+  )
+}
+
 /// The entry that the keyboard comes to first.
 fn first(rows: &[Row]) -> Option<&Key> {
   rows.iter().find_map(|row| match row {
@@ -1531,6 +1584,16 @@ fn fold_words(entry: &Entry) -> String {
     counted(count, "other package", "other packages"),
     verb(entry.others())
   )
+}
+
+fn go_to(log: &LogScreen, palette: &Palette) -> Div {
+  div()
+    .flex()
+    .gap(px(8.0))
+    .items_center()
+    .text_color(palette.muted)
+    .child("Go to")
+    .child(field(&log.go_to, "Go to a date, such as 27 Dec 2026", palette).w(px(160.0)))
 }
 
 fn is_driver(package: &str) -> bool {

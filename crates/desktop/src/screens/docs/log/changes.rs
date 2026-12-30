@@ -8,6 +8,77 @@ use tokio::sync::mpsc;
 use super::*;
 use crate::{icon::gem, scroll, widget::panel};
 
+impl LogScreen {
+  /// Keep only new looks out of view. A fix to a comment or a deletion takes effect at once.
+  fn take_changes(&mut self, things: Things, fetching: &HashSet<LogOf>, cx: &App) {
+    let read = Read {
+      stamp: Stamp::default(),
+      things,
+    };
+    if let Some(old) = &self.seen
+      && !self.takes_next
+    {
+      let known: HashSet<_> = old.things.iter().map(|thing| &thing.key).collect();
+      let find = self.finding(cx);
+      let visible: Vec<_> = read
+        .things
+        .iter()
+        .filter(|thing| {
+          let of = thing.key.log.as_ref();
+          thing.changes().is_none()
+            || !self.round.logs.contains_key(of)
+            || fetching.contains(of)
+            || known.contains(&thing.key)
+            || !find.lets_in(thing)
+        })
+        .cloned()
+        .collect();
+      let count = read.things.len() - visible.len();
+      if count > 0 {
+        self.seen = Some(Read {
+          stamp: read.stamp,
+          things: Arc::new(visible),
+        });
+        self.waiting = Some((read, count));
+        return;
+      }
+    }
+    self.news_label = None;
+    self.take(Ok(Some(read)), true, cx);
+  }
+
+  fn update_news(&mut self) {
+    let (Some((read, count)), Some(seen)) = (&self.waiting, &self.seen) else {
+      self.news_label = None;
+      return;
+    };
+    if self
+      .news_label
+      .as_ref()
+      .is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(60))
+    {
+      return;
+    }
+    let known: HashSet<_> = seen.things.iter().map(|thing| &thing.key).collect();
+    let hosts: HashSet<_> = read
+      .things
+      .iter()
+      .filter(|thing| !known.contains(&thing.key))
+      .map(|thing| &thing.key.log)
+      .collect();
+    let label = if *count == 1 {
+      "1 new entry. Show it".into()
+    } else {
+      format!(
+        "{} new entries on {}. Show them",
+        format::count(*count),
+        counted(hosts.len(), "host", "hosts")
+      )
+    };
+    self.news_label = Some((Instant::now(), label));
+  }
+}
+
 impl Mako {
   pub(super) fn change_origin(&self, of: &LogOf) -> AnyElement {
     let palette = &self.palette;
@@ -66,6 +137,14 @@ impl Mako {
     log.asked = Some((Instant::now(), true));
     log.turn += 1;
     let turn = log.turn;
+    let fetching: HashSet<_> = self
+      .docs_folder
+      .now
+      .hosts
+      .iter()
+      .filter(|(_, docs)| docs.fetched.is_some_and(|state| !state.is_done))
+      .map(|(name, _)| LogOf::Host(name.clone()))
+      .collect();
     let monitor = self.monitor.clone();
     let mut round = log.round.clone();
     let (send, mut receive) = mpsc::unbounded_channel();
@@ -119,14 +198,7 @@ impl Mako {
             {
               log.count = log.count.max((index + 1).next_multiple_of(STEP));
             }
-            log.take(
-              Ok(Some(Read {
-                stamp: Stamp::default(),
-                things,
-              })),
-              true,
-              cx,
-            );
+            log.take_changes(things, &fetching, cx);
             cx.notify();
           }
         });
@@ -136,6 +208,7 @@ impl Mako {
         let log = &mut this.docs.changes;
         if log.turn == turn {
           log.round = round;
+          log.update_news();
           log.asked = Some((Instant::now(), false));
           if let Err(problem) = result {
             log.round.logs.clear();
@@ -154,6 +227,7 @@ impl Mako {
     log.count = STEP;
     log.current = None;
     log.found = None;
+    log.go_to.update(cx, |field, cx| field.set_value("", window, cx));
     log.opened.clear();
     log.stop_search(window, cx);
     if !log.asked.is_some_and(|(_, busy)| busy) {
@@ -162,7 +236,7 @@ impl Mako {
   }
 
   pub(crate) fn press_changes(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-    matches!(key, "j" | "k" | "up" | "down") && self.press_in_log(LogPlace::Changes, key, window, cx)
+    matches!(key, "j" | "k" | "up" | "down" | "g") && self.press_in_log(LogPlace::Changes, key, window, cx)
   }
 
   pub(crate) fn render_changes(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -201,6 +275,7 @@ impl Mako {
         },
       )
       .child(scroll::page(&state))
+      .children(self.log_news(LogPlace::Changes, cx))
       .test_support()
       .into_any_element()
   }
@@ -230,7 +305,13 @@ impl Mako {
         .when(self.settings.docs().is_none(), |head| {
           head.child(self.docs_first_use(cx))
         })
-        .child(panel(palette).border_b_0().h(px(12.0)))
+        .child(
+          panel(palette)
+            .border_b_0()
+            .px(px(20.0))
+            .py(px(12.0))
+            .when(self.settings.docs().is_some(), |head| head.child(go_to(log, palette))),
+        )
     } else if index > log.page.rows().len() {
       part.pb(px(24.0)).child(
         panel(palette)

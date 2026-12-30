@@ -63,7 +63,7 @@ const KEYS: [(&str, &str, &str); 31] = [
   ),
   ("w", "Add an entry to the change log", "Docs of a host"),
   ("c", "Comment on an entry of the change log", "Docs of a host"),
-  ("g", "Go to a day in the change log", "Docs of a host"),
+  ("g", "Go to a day in the change log", "Docs of a host, Changes"),
   ("/ or f", "Find in the software or in the change log", "Docs of a host"),
   ("Tab", "Move between buttons and fields", "Anywhere"),
   ("q", "Quit", "Anywhere"),

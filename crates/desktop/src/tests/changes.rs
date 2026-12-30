@@ -80,6 +80,32 @@ fn it_follows_servers_order_and_drops_removed_hosts_and_old_folders() {
 }
 
 #[test]
+fn it_goes_to_a_day_before_or_between_entries_and_ignores_bad_dates() {
+  let mut file = START.to_owned();
+  for n in 0..110 {
+    writeln!(file, "\n### You wrote\n\n<!-- mako you-{n:06} -->\n\nEntry {n}.").unwrap();
+  }
+  file.push_str("\n## 2026-12-22\n\n### You wrote\n\n<!-- mako you-000200 -->\n\nFirst.\n");
+  let mut lab = Lab::with_file(560.0, Some(("log.md", &file)));
+  let stage = &mut lab.stage;
+  stage.press(&["t"]);
+  stage.wait("first entries", |stage| stage.shows("log host \"box\" you-000000"));
+  stage.press(&["g"]);
+  stage.write("not a date");
+  assert!(!stage.shows("log host \"box\" you-000200"));
+  for (date, prefix) in [
+    ("24 Dec 2026", "Nothing on 24 Dec"),
+    ("2020-01-01", "No log goes back to 1 Jan 2020"),
+  ] {
+    stage.press(&["ctrl-a"]);
+    stage.write(date);
+    assert!(stage.shows("log host \"box\" you-000200"));
+    assert!(stage.label("changes-gap").unwrap().starts_with(prefix));
+  }
+  stage.save("changes-day");
+}
+
+#[test]
 fn it_keeps_folds_apart_and_names_every_log() {
   let mut lab = three(560.0);
   let stage = &mut lab.stage;
@@ -111,6 +137,39 @@ fn it_keeps_folds_apart_and_names_every_log() {
   stage.save("changes-light");
   stage.press(&["j", "enter"]);
   assert!(!stage.shows("log line host \"box\" a1-1 other 0"));
+}
+
+#[test]
+fn it_keeps_two_hosts_new_entries_back_while_folds_work_and_a_comment_changes() {
+  let mut lab = three(900.0);
+  let stage = &mut lab.stage;
+  assert!(!stage.shows("log-news"));
+  for host in ["box", "nas"] {
+    let path = lab.docs.path().join(host).join("log.md");
+    let file = fs::read_to_string(&path).unwrap();
+    let second = file.replace("a1-1", "a1-2").replace("12:00:00Z", "12:01:00Z");
+    fs::write(
+      path,
+      format!(
+        "{second}\n{}\n> Comment: New comment.\n",
+        file.strip_prefix(START).unwrap()
+      ),
+    )
+    .unwrap();
+  }
+  stage.wait("news of both hosts", |stage| stage.shows("log-news"));
+  assert_eq!(
+    stage.label("log-news").as_deref(),
+    Some("2 new entries on 2 hosts. Show them")
+  );
+  assert!(!stage.shows("log host \"box\" a1-2"));
+  stage.click("log fold host \"box\" a1-1");
+  assert!(stage.shows("log line host \"box\" a1-1 other 0"));
+  stage.turn_theme(Mode::Dark);
+  stage.save("changes-news");
+  stage.click("log-news");
+  assert!(!stage.shows("log-news"));
+  assert!(stage.shows("log host \"box\" a1-2") && stage.shows("log host \"nas\" a1-2"));
 }
 
 #[test]
