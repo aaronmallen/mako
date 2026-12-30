@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Changed
 
+- When Mako connects to a TrueNAS host again within a minute, it no longer asks for a history that it then leaves out.
 - The watcher no longer asks a TrueNAS host what each app and container uses, since no alert reads that.
 - The watcher no longer asks an SSH host for its processes every two seconds, since no alert reads them.
 - An agent with no Mako connected starts its GPU reading about six times a minute, as often as it needs one. It did so

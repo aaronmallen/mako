@@ -7,6 +7,8 @@ use serde_json::json;
 use super::{Client, Error, Reading};
 
 const DAY: i64 = 24 * 60 * 60;
+/// The shortest time that Mako asks the history of, in seconds.
+const SHORTEST: i64 = 60;
 
 #[derive(Deserialize)]
 struct Graph {
@@ -38,6 +40,10 @@ struct Point {
 pub async fn load(client: &mut Client, latest: Option<i64>, memory: Option<f64>) -> Result<Vec<Reading>, Error> {
   let now = mako_model::now() / 1000;
   let since = latest.map_or(now - 90 * DAY, |latest| (latest / 1000).max(now - 90 * DAY));
+  // Live readings wait for this, and so short a gap gets no history below.
+  if now - since < SHORTEST {
+    return Ok(Vec::new());
+  }
   let graphs: Vec<GraphName> = serde_json::from_value(client.call("reporting.graphs", json!([])).await?)?;
   let interfaces = graphs
     .into_iter()
@@ -56,7 +62,7 @@ pub async fn load(client: &mut Client, latest: Option<i64>, memory: Option<f64>)
   );
   let mut readings = Vec::new();
   for (start, end) in [(since, now - DAY), (since.max(now - DAY), now)] {
-    if end - start < 60 {
+    if end - start < SHORTEST {
       continue;
     }
     let query = json!([wanted, {"aggregate":false,"end":end,"start":start}]);
@@ -122,8 +128,27 @@ fn merge(graphs: Vec<Graph>, total: f64) -> Vec<Reading> {
 
 #[cfg(test)]
 mod tests {
-  use super::*;
+  use super::{
+    super::stand_in::{OLDER, StandIn},
+    *,
+  };
+  use crate::tls::Trust;
 
+  mod load {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn it_asks_nothing_after_a_gap_of_under_a_minute() {
+      let nas = StandIn::start(OLDER).await;
+      let url = format!("https://{}", nas.address).parse().unwrap();
+      let mut client = Client::connect(&url, Trust::Any).await.unwrap();
+      let latest = mako_model::now() - 10_000;
+      let readings = load(&mut client, Some(latest), None).await.unwrap();
+      assert_eq!((readings.len(), nas.script().received.len()), (0, 0));
+    }
+  }
   mod merge {
     use pretty_assertions::assert_eq;
 
