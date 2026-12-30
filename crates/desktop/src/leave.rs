@@ -61,6 +61,9 @@ impl Mako {
 
   /// Goes this way, or asks first and goes there once the user settled what to do with what they typed.
   pub(crate) fn leave(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
+    if !self.save_redraw(cx) {
+      return;
+    }
     let Some(way) = self.hold_for_form(way, window, cx) else {
       return;
     };
@@ -79,7 +82,9 @@ impl Mako {
 
   /// Whether the system may close the window now. Otherwise the window asks what to do first.
   pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-    self.hold_for_form(Way::CloseWindow, window, cx).is_some() && self.may_leave(Leave::Close, window, cx)
+    self.save_redraw(cx)
+      && self.hold_for_form(Way::CloseWindow, window, cx).is_some()
+      && self.may_leave(Leave::Close, window, cx)
   }
 }
 

@@ -1,4 +1,7 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+  sync::Arc,
+  time::{Duration, Instant},
+};
 
 use gpui_kit::{
   App, AvailableSpace, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
@@ -73,6 +76,7 @@ pub struct Mako {
   pub(crate) hosts: Vec<HostState>,
   /// Whether the left button went down on the header, so that the next move drags the window.
   pub(crate) is_moving: bool,
+  last_tick: Option<Instant>,
   pub(crate) lookup: Lookup,
   pub(crate) monitor: Arc<Monitor>,
   pub(crate) open_reasons: OpenReasons,
@@ -80,6 +84,7 @@ pub struct Mako {
   pub(crate) overview: OverviewScreen,
   pub(crate) palette: Palette,
   pub(crate) paused: bool,
+  pending_redraw: Option<(Redraw, Task<()>)>,
   pub(crate) screen: Screen,
   pub(crate) scroll: ScrollHandle,
   pub(crate) servers: ServersScreen,
@@ -139,6 +144,7 @@ impl Mako {
       header_layout: None,
       help: HelpScreen::new(cx),
       host_screen: HostScreen::new(window, cx),
+      last_tick: None,
       lookup: Lookup::new(window, cx),
       hosts: monitor.hosts(),
       is_moving: false,
@@ -148,6 +154,7 @@ impl Mako {
       overview: OverviewScreen::new(cx),
       palette: Palette::dark(),
       paused: false,
+      pending_redraw: None,
       screen: Screen::Overview,
       scroll: ScrollHandle::new(),
       servers: ServersScreen::new(window, cx),
@@ -159,6 +166,9 @@ impl Mako {
     };
     Self::watch_ways_out(window, cx);
     cx.on_app_quit(|this, cx| {
+      if let Err(error) = this.write_redraw() {
+        log::error!("The settings were not saved: {error}");
+      }
       this.rescue_notes(cx);
       this.updates.finish();
       std::future::ready(())
@@ -189,6 +199,7 @@ impl Mako {
     window: &mut Window,
     cx: &mut Context<Self>,
   ) {
+    let redraw = self.redraw();
     let checked = self.settings.check_for_updates();
     match self.monitor.update_settings(change) {
       Ok(settings) => self.settings = settings,
@@ -199,7 +210,9 @@ impl Mako {
       self.switch_update_checks(cx);
     }
     self.repaint(window, cx);
-    self.start_ticker(cx);
+    if self.redraw() != redraw {
+      self.start_ticker(cx);
+    }
   }
 
   /// Takes the keyboard away from what has it.
@@ -232,6 +245,13 @@ impl Mako {
       || self.lookup.is_typing(window, cx)
       || self.options.is_typing(window, cx)
       || self.servers.is_typing(window, cx)
+  }
+
+  pub(crate) fn redraw(&self) -> Redraw {
+    self
+      .pending_redraw
+      .as_ref()
+      .map_or(self.settings.redraw(), |(time, _)| *time)
   }
 
   /// Takes the newest readings from the monitor, whether or not Mako is paused.
@@ -274,6 +294,31 @@ impl Mako {
       theme.selection = palette.line.into();
     });
     scroll::color(&palette, cx);
+    cx.notify();
+  }
+
+  pub(crate) fn save_redraw(&mut self, cx: &mut Context<Self>) -> bool {
+    if let Err(error) = self.write_redraw() {
+      self.error = Some(format!("The settings were not saved: {error}").into());
+      self.start_ticker(cx);
+      cx.notify();
+      return false;
+    }
+    true
+  }
+
+  pub(crate) fn set_redraw(&mut self, time: Redraw, cx: &mut Context<Self>) {
+    if time == self.redraw() || mako_config::File::is_set_outside("redraw") {
+      return;
+    }
+    self.pending_redraw = (time != self.settings.redraw()).then(|| {
+      let save = cx.spawn(async move |this, cx| {
+        cx.background_executor().timer(Duration::from_millis(500)).await;
+        let _ = this.update(cx, |this, cx| this.save_redraw(cx));
+      });
+      (time, save)
+    });
+    self.start_ticker(cx);
     cx.notify();
   }
 
@@ -342,7 +387,7 @@ impl Mako {
       ("Live", palette.good)
     };
     let pause = if self.paused { "Resume" } else { "Pause" };
-    let interval = format!("redraw {}", self.settings.redraw());
+    let interval = format!("redraw {}", self.redraw());
     let layout = Layout::of(window, cx);
     #[cfg(test)]
     let layout = self.header_layout.unwrap_or(layout);
@@ -571,8 +616,8 @@ impl Mako {
       "o" | "f2" => self.go(Screen::Options, window, cx),
       "?" | "f1" => self.go(Screen::Help, window, cx),
       "space" => self.toggle_pause(cx),
-      "+" | "=" => self.step_redraw(1, window, cx),
-      "-" => self.step_redraw(-1, window, cx),
+      "+" | "=" => self.step_redraw(1, cx),
+      "-" => self.step_redraw(-1, cx),
       "q" => self.leave(Way::Quit, window, cx),
       key => {
         let handled = match self.screen {
@@ -642,14 +687,17 @@ impl Mako {
   }
 
   fn start_ticker(&mut self, cx: &Context<Self>) {
-    let interval = self.settings.redraw().interval();
+    let interval = self.redraw().interval();
+    // A held key changes the interval without putting off the start of the wait.
+    let first = interval.saturating_sub(self.last_tick.get_or_insert_with(Instant::now).elapsed());
     self.ticker = cx.spawn(async move |this, cx| {
-      let mut tick = cx.background_executor().timer(interval);
+      let mut tick = cx.background_executor().timer(first);
       loop {
         tick.await;
         // Start the next wait before the refresh. Only one tick can come due while it runs.
         tick = cx.background_executor().timer(interval);
         let is_open = this.update(cx, |this, cx| {
+          this.last_tick = Some(Instant::now());
           if !this.paused {
             this.refresh(cx);
           }
@@ -661,16 +709,23 @@ impl Mako {
     });
   }
 
-  fn step_redraw(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-    let now = self.settings.redraw();
+  fn step_redraw(&mut self, by: isize, cx: &mut Context<Self>) {
+    let now = self.redraw();
     let next = if by > 0 {
       Redraw::ALL.iter().find(|time| **time > now)
     } else {
       Redraw::ALL.iter().rev().find(|time| **time < now)
     };
     if let Some(next) = next {
-      self.change_settings(|settings| settings.with_redraw(*next), window, cx);
+      self.set_redraw(*next, cx);
     }
+  }
+
+  fn write_redraw(&mut self) -> Result<(), mako_monitor::Error> {
+    if let Some((time, _)) = self.pending_redraw.take() {
+      self.settings = self.monitor.update_settings(|settings| settings.with_redraw(time))?;
+    }
+    Ok(())
   }
 
   #[cfg(test)]

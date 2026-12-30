@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Changed
 
+- When you hold `+` or `-`, Mako keeps drawing and saves the redraw time once you stop.
 - Mako reads a Linux host over SSH every second while it shows, even if you change nothing in Options.
 - In a small window the page names move below the window buttons so you can reach them all.
 - The notes of an update scroll in a box of their own, and show bold words and links. Long ones pushed the page out of

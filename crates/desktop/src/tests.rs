@@ -981,9 +981,9 @@ mod mako {
     stage.press(&["space"]);
     assert!(!stage.read(|mako| mako.paused));
     stage.press(&["+"]);
-    assert_eq!(stage.monitor.settings().redraw(), mako_config::Redraw::TWO);
+    assert_eq!(stage.read(Mako::redraw), mako_config::Redraw::TWO);
     stage.press(&["-"]);
-    assert_eq!(stage.monitor.settings().redraw(), mako_config::Redraw::ONE);
+    assert_eq!(stage.read(Mako::redraw), mako_config::Redraw::ONE);
   }
 
   #[test]
@@ -1168,6 +1168,7 @@ mod mako {
 mod newest;
 mod notes;
 mod petitions;
+mod redraw;
 mod rows;
 mod scroll_bars;
 mod secret_field;
