@@ -237,15 +237,24 @@ pub struct Page {
 }
 
 impl Page {
+  /// The page of a log that would get these entries, the oldest first.
+  pub fn of(entries: &[Entry]) -> Self {
+    Self::read(&log::written(entries))
+  }
+
   pub fn parse(text: &str) -> Result<Self, Problem> {
     Log::parse(text)?;
+    Ok(Self::read(text))
+  }
+
+  fn read(text: &str) -> Self {
     let blocks = blocks(text);
     let mut items: Vec<Item> = blocks.into_iter().filter_map(Block::into_item).collect();
     // The sort keeps the order inside a day, and puts what has no day at the end.
     items.sort_by_key(|item| Reverse(item.day));
-    Ok(Self {
+    Self {
       items,
-    })
+    }
   }
 }
 

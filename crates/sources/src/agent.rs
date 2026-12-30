@@ -192,9 +192,7 @@ pub async fn run(
       } => {
         let at = look.at() + behind;
         reporter.send(Event::Look(Ok(Box::new(look.with_at(at)))));
-        newest
-          .into_iter()
-          .for_each(|newest| reporter.send(Event::Newest(newest)));
+        reporter.send(Event::Newest(newest));
       }
       Response::LookFailed {
         reason,
@@ -204,9 +202,7 @@ pub async fn run(
         newest,
       } => {
         reporter.send(Event::Looked(at + behind));
-        newest
-          .into_iter()
-          .for_each(|newest| reporter.send(Event::Newest(newest)));
+        reporter.send(Event::Newest(newest));
       }
       Response::Snapshot {
         snapshot,
@@ -988,7 +984,7 @@ mod tests {
             changes, ..
           } => ask = Some(changes),
           Event::Look(look) => looked = look.unwrap().at(),
-          Event::Newest(newest) => ask.as_ref().unwrap().send(Some(format!("not {newest}"))).unwrap(),
+          Event::Newest(Some(newest)) => ask.as_ref().unwrap().send(Some(format!("not {newest}"))).unwrap(),
           Event::Changes {
             entries, ..
           } => break entries[0].clone(),

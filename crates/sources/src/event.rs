@@ -54,8 +54,8 @@ pub enum Event {
   Look(Result<Box<Look>, String>),
   /// Another look of an agent found the same host at this time.
   Looked(i64),
-  /// The name of the newest entry in the change log of an agent.
-  Newest(String),
+  /// The name of the newest entry in the change log of an agent, or nothing for an empty log. It follows each look.
+  Newest(Option<String>),
   Snapshot(Box<Snapshot>),
   Trusted(String),
   /// What the agent says about its newest try to update. It repeats the last of these to each new connection.

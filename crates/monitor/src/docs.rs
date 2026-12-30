@@ -40,13 +40,108 @@ struct AgentLog {
   /// Why the agent could not read all of its log the last time.
   failure: Option<String>,
   fetched: Option<Fetched>,
+  /// Whether it told of a newer entry while an answer was on its way.
+  has_news: bool,
   /// Whether this Mako asked for what it lacks since it heard of the newest entry.
   is_asked: bool,
+  /// Whether the answer on its way is of no use, since the folder that has its first part is gone from the settings.
+  is_late: bool,
+  /// Whether an answer is on its way. The agent drops it for a new request, so there is one at a time.
+  is_open: bool,
+  /// The name of the newest entry, which is empty for an empty log.
   newest: String,
+}
+
+impl AgentLog {
+  const fn new(address: String, ask: Ask) -> Self {
+    Self {
+      address,
+      again: None,
+      ask,
+      entries: Vec::new(),
+      failure: None,
+      fetched: None,
+      has_news: false,
+      is_asked: false,
+      is_late: false,
+      is_open: false,
+      newest: String::new(),
+    }
+  }
+
+  /// Asks for the entries that come after those that Mako `has`, unless it did. It returns whether any are missing.
+  fn ask_after(&mut self, has: &BTreeMap<String, u64>) -> bool {
+    let newest = Id::parse(&self.newest).filter(|newest| newest.series.starts_with('a'));
+    let last = newest.map_or(0, |newest| has.get(newest.series).copied().unwrap_or_default());
+    let Some(newest) = newest.filter(|newest| newest.number > last) else {
+      self.failure = None;
+      return false;
+    };
+    if !self.is_asked && !self.is_open {
+      // Nobody listens when the connection ended, and the next one tells the newest again.
+      let after = (last > 0).then(|| format!("{}-{last}", newest.series));
+      self.is_asked = self.ask.send(after).is_ok();
+      self.is_open = self.is_asked;
+    }
+    true
+  }
+
+  /// Takes a part of the answer.
+  fn take(&mut self, entries: Vec<Entry>, failure: Option<String>, is_last: bool) {
+    self.is_open &= !is_last;
+    if self.is_late {
+      self.is_late = !is_last;
+      self.is_asked &= !is_last;
+      return;
+    }
+    let fetched = self.fetched.get_or_insert_with(Fetched::default);
+    for entry in &entries {
+      fetched.from = if fetched.entries == 0 {
+        entry.to()
+      } else {
+        fetched.from.min(entry.to())
+      };
+      fetched.to = fetched.to.max(entry.to());
+      fetched.entries += 1;
+    }
+    fetched.is_done = is_last;
+    self.entries.extend(entries);
+    if is_last {
+      self.is_asked &= !std::mem::take(&mut self.has_news) || failure.is_some();
+      self.again = failure.as_ref().map(|_| Instant::now() + ASK_AGAIN);
+      self.failure = failure;
+    }
+  }
+}
+
+/// The log of an agent as far as it came, for a Mako with no docs folder.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentPage {
+  pub came: Came,
+  /// How many entries came so far.
+  pub entries: usize,
+  /// Tells this state of the log from others.
+  pub mark: u64,
+  /// What `log.md` would hold, or nothing when it is as it was at the mark that the caller knows.
+  pub page: Option<Page>,
 }
 
 /// Asks an agent for the entries of its log after the one with this name, or for all.
 type Ask = UnboundedSender<Option<String>>;
+
+/// How much of the log of an agent is here.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum Came {
+  /// Up to the newest entry, also when the log is empty.
+  All,
+  /// The agent could not read on, for this reason. Mako asks again.
+  Failed(String),
+  /// Mako asked, and more is to come. When the connection ends, that is after the next one.
+  #[default]
+  Part,
+  /// The agent said that this is all, but it has told of a newer entry.
+  Short,
+}
 
 /// What the screens show about the docs folder.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -213,12 +308,13 @@ pub struct HostDocs {
 pub struct Keeper {
   docs: Arc<Mutex<Docs>>,
   files: Arc<Files>,
+  kept: Kept,
   orders: Sender<Order>,
 }
 
 impl Keeper {
   pub fn start(settings: Arc<Mutex<Settings>>, store: Arc<Store>) -> std::io::Result<Self> {
-    let docs = Arc::default();
+    let (docs, kept) = (Arc::default(), Kept::default());
     let (orders, inbox) = channel();
     let files = Arc::new(Files {
       next: Mutex::new(()),
@@ -230,7 +326,11 @@ impl Keeper {
       agents: BTreeMap::new(),
       docs: Arc::clone(&docs),
       files: Arc::clone(&files),
+      has_folder: false,
+      is_wanted: false,
+      kept: Arc::clone(&kept),
       known: None,
+      mark: 0,
       swept: PathBuf::new(),
     };
     std::thread::Builder::new()
@@ -239,8 +339,35 @@ impl Keeper {
     Ok(Self {
       docs,
       files,
+      kept,
       orders,
     })
+  }
+
+  /// The log of the agent of a host, as far as it came since `ask_agents`. There is none for another kind of host, for
+  /// an agent that told of no log since Mako started, or with a docs folder.
+  pub fn agent_log(&self, host: &str, seen: Option<u64>) -> Option<AgentPage> {
+    let settings = lock(&self.files.settings).clone();
+    let host = settings.hosts().iter().find(|known| known.name() == host)?;
+    let (mut page, entries) = {
+      let kept = lock(&self.kept);
+      let log = kept.get(host.name()).filter(|log| log.address == *host.address())?;
+      let page = AgentPage {
+        came: log.came.clone(),
+        entries: log.entries.len(),
+        mark: log.mark,
+        page: None,
+      };
+      (page, (seen != Some(log.mark)).then(|| log.entries.clone()))
+    };
+    page.page = entries.map(|entries| Page::of(&entries));
+    (host.source() == SourceType::Agent).then_some(page)
+  }
+
+  /// Asks each agent for its log, now or once it connects, until there is a docs folder. A second call asks for nothing
+  /// more.
+  pub fn ask_agents(&self) {
+    let _ = self.orders.send(Order::Ask);
   }
 
   pub fn docs(&self) -> Docs {
@@ -248,12 +375,12 @@ impl Keeper {
   }
 
   /// Notes the newest entry in the log of an agent, and how to ask for the entries after one.
-  pub fn follow_agent(&self, host: &Host, newest: String, ask: Ask) {
+  pub fn follow_agent(&self, host: &Host, newest: Option<String>, ask: Ask) {
     let _ = self.orders.send(Order::Newest {
       address: host.address().clone(),
       ask,
       host: host.name().clone(),
-      newest,
+      newest: newest.unwrap_or_default(),
     });
   }
 
@@ -312,6 +439,15 @@ impl Keeper {
       take(of, read);
     }
     Ok(())
+  }
+
+  /// Keeps what came from the agent of a host that had this name, once its watch ended. It is the same computer still.
+  pub fn move_agent(&self, name: &str, host: &Host) {
+    let _ = self.orders.send(Order::Move {
+      address: host.address().clone(),
+      from: name.into(),
+      to: host.name().clone(),
+    });
   }
 
   /// Puts the words of the user in a log, unless somebody changed the same words meanwhile.
@@ -389,6 +525,21 @@ impl Keeper {
   }
 }
 
+/// The logs of agents by the names of their hosts, for as long as there is no docs folder.
+type Kept = Arc<Mutex<BTreeMap<String, KeptLog>>>;
+
+/// The log of an agent that goes in no file.
+#[derive(Default)]
+struct KeptLog {
+  address: String,
+  came: Came,
+  /// The oldest first.
+  entries: Vec<Entry>,
+  /// The number of the newest entry of each series.
+  has: BTreeMap<String, u64>,
+  mark: u64,
+}
+
 /// How the log of the lab does.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct LabDocs {
@@ -419,6 +570,7 @@ pub enum LogOf {
 
 enum Order {
   All,
+  Ask,
   Changes {
     address: String,
     entries: Vec<Entry>,
@@ -430,6 +582,11 @@ enum Order {
   Host(String),
   Lab,
   Look(String),
+  Move {
+    address: String,
+    from: String,
+    to: String,
+  },
   Newest {
     address: String,
     ask: Ask,
@@ -474,13 +631,29 @@ struct Writer {
   agents: BTreeMap<String, AgentLog>,
   docs: Arc<Mutex<Docs>>,
   files: Arc<Files>,
+  /// Whether the settings had a docs folder the last time, also one that is gone.
+  has_folder: bool,
+  /// Whether somebody wants the logs of the agents with no docs folder.
+  is_wanted: bool,
+  kept: Kept,
   /// The folder and the hosts of the last time that the folder was there.
   known: Option<(PathBuf, BTreeSet<String>)>,
+  /// The last mark that a kept log got.
+  mark: u64,
   /// The folder that has nothing left from a Mako that stopped in the middle.
   swept: PathBuf,
 }
 
 impl Writer {
+  /// Lets the entries that were in no file go into the new folder.
+  fn enter_folder(&mut self) {
+    for (name, log) in std::mem::take(&mut *lock(&self.kept)) {
+      if let Some(agent) = self.agents.get_mut(&name).filter(|agent| agent.address == log.address) {
+        agent.entries.splice(..0, log.entries);
+      }
+    }
+  }
+
   /// Writes what waits for these hosts with a new look, for every host that had a problem, or for all. Then it looks how
   /// the log of the lab does, when there is news of that or of a host.
   fn follow(&mut self, new: &BTreeMap<String, bool>, is_all: bool, is_lab: bool) {
@@ -488,8 +661,18 @@ impl Writer {
     let Some(root) = settings.docs() else {
       self.known = None;
       *lock(&self.docs) = Docs::default();
+      if std::mem::take(&mut self.has_folder) {
+        self.leave_folder();
+      }
+      if self.is_wanted {
+        self.keep_logs();
+      }
       return;
     };
+    self.is_wanted = false;
+    if !std::mem::replace(&mut self.has_folder, true) {
+      self.enter_folder();
+    }
     let opened = Folder::open(root).and_then(|folder| {
       if self.swept != *root {
         folder.sweep()?;
@@ -517,7 +700,6 @@ impl Writer {
       }
     }
     lock(&self.docs).hosts.retain(|name, _| names.contains(name));
-    self.agents.retain(|name, _| names.contains(name));
     for host in settings.hosts() {
       let before = lock(&self.docs).hosts.get(host.name()).cloned();
       let news = new.get(host.name()).copied();
@@ -578,6 +760,53 @@ impl Writer {
     lock(&self.docs).lab = after;
   }
 
+  /// Keeps what came from the agents, and asks for what is missing.
+  fn keep_logs(&mut self) {
+    let mut kept = lock(&self.kept);
+    for (name, agent) in &mut self.agents {
+      let mut log = kept
+        .remove(name)
+        .filter(|log| log.address == agent.address)
+        .unwrap_or_default();
+      let before = (log.entries.len(), log.came.clone());
+      for entry in agent.entries.drain(..) {
+        let Some(id) = Id::parse(entry.id()) else {
+          continue;
+        };
+        let last = log.has.entry(id.series.to_owned()).or_default();
+        if id.number > *last {
+          *last = id.number;
+          log.entries.push(entry);
+        }
+      }
+      let is_missing = agent.ask_after(&log.has);
+      log.came = match &agent.failure {
+        _ if !is_missing => Came::All,
+        Some(failure) => Came::Failed(failure.clone()),
+        None if agent.is_asked && !agent.is_open => Came::Short,
+        None => Came::Part,
+      };
+      if log.mark == 0 || before != (log.entries.len(), log.came.clone()) {
+        self.mark += 1;
+        log.mark = self.mark;
+      }
+      log.address.clone_from(&agent.address);
+      kept.insert(name.clone(), log);
+    }
+  }
+
+  /// Forgets what is in the files of the folder that the user stopped using, so that a new request gets all.
+  fn leave_folder(&mut self) {
+    for agent in self.agents.values_mut() {
+      agent.again = None;
+      agent.entries.clear();
+      agent.failure = None;
+      agent.fetched = None;
+      agent.is_asked = false;
+      agent.is_late = agent.is_open;
+    }
+  }
+
   /// Tells the hosts that were renamed from those that were removed while the folder was gone. A host that has the
   /// folder of an old name is that host.
   fn returned(&self, settings: &Settings, known: &BTreeSet<String>, names: &BTreeSet<String>) -> Returned {
@@ -616,6 +845,7 @@ impl Writer {
       while let Some(next) = order {
         match next {
           Order::All => is_all = true,
+          Order::Ask => self.is_wanted = true,
           Order::Changes {
             address,
             entries,
@@ -624,27 +854,13 @@ impl Writer {
             is_last,
           } => {
             if let Some(agent) = self.agents.get_mut(&host).filter(|agent| agent.address == address) {
-              let fetched = agent.fetched.get_or_insert_with(Fetched::default);
-              for entry in &entries {
-                fetched.from = if fetched.entries == 0 {
-                  entry.to()
-                } else {
-                  fetched.from.min(entry.to())
-                };
-                fetched.to = fetched.to.max(entry.to());
-                fetched.entries += 1;
-              }
-              fetched.is_done = is_last;
-              agent.entries.extend(entries);
-              if is_last {
-                agent.again = failure.as_ref().map(|_| Instant::now() + ASK_AGAIN);
-                agent.failure = failure;
-              }
+              agent.take(entries, failure, is_last);
             }
             new.entry(host).or_insert(false);
           }
           Order::Forget(host) => {
             self.agents.remove(&host);
+            lock(&self.kept).remove(&host);
           }
           Order::Host(host) => {
             new.entry(host).or_insert(false);
@@ -653,6 +869,22 @@ impl Writer {
           Order::Look(host) => {
             new.insert(host, true);
           }
+          Order::Move {
+            address,
+            from,
+            to,
+          } => {
+            let mut kept = lock(&self.kept);
+            if let Some(mut log) = kept.remove(&from) {
+              log.address.clone_from(&address);
+              kept.insert(to.clone(), log);
+            }
+            if let Some(mut agent) = self.agents.remove(&from) {
+              agent.address = address;
+              self.agents.insert(to.clone(), agent);
+            }
+            new.entry(to).or_insert(false);
+          }
           Order::Newest {
             address,
             ask,
@@ -660,20 +892,19 @@ impl Writer {
             newest,
           } => {
             let before = self.agents.remove(&host).filter(|agent| agent.address == address);
-            let (entries, failure) = before.map(|agent| (agent.entries, agent.failure)).unwrap_or_default();
-            self.agents.insert(
-              host.clone(),
-              AgentLog {
-                address,
-                again: None,
-                ask,
-                entries,
-                failure,
-                fetched: None,
-                is_asked: false,
-                newest,
-              },
-            );
+            let mut agent = before.unwrap_or_else(|| AgentLog::new(address, ask.clone()));
+            if !agent.ask.same_channel(&ask) {
+              (agent.has_news, agent.is_late, agent.is_open) = (false, false, false);
+            }
+            // The first agents with a log say nothing when they cannot read it, so the second news ends the wait.
+            if agent.is_open && !agent.has_news {
+              agent.has_news = true;
+            } else {
+              (agent.has_news, agent.is_open) = (false, false);
+              (agent.fetched, agent.is_asked) = (None, false);
+            }
+            (agent.again, agent.ask, agent.newest) = (None, ask, newest);
+            self.agents.insert(host.clone(), agent);
             new.entry(host).or_insert(false);
           }
         }
@@ -754,20 +985,14 @@ impl Writer {
     let Some(agent) = agent else {
       return Ok(());
     };
-    let came = std::mem::take(&mut agent.entries);
-    if let Some(newest) = Id::parse(&agent.newest).filter(|newest| newest.series.starts_with('a')) {
-      let came = came.iter().filter_map(|entry| Id::parse(entry.id()));
-      let came = came.filter(|id| id.series == newest.series).map(|id| id.number).max();
-      let last = came.unwrap_or_default().max(number(newest.series));
-      if newest.number <= last {
-        agent.failure = None;
-      }
-      if newest.number > last && !agent.is_asked {
-        agent.is_asked = true;
-        // Nobody listens when the connection ended, and the next one tells the newest again.
-        let _ = agent.ask.send((last > 0).then(|| format!("{}-{last}", newest.series)));
+    let mut has = has;
+    for entry in std::mem::take(&mut agent.entries) {
+      if let Some(id) = Id::parse(entry.id()) {
+        let last = has.entry(id.series.to_owned()).or_default();
+        *last = id.number.max(*last);
       }
     }
+    agent.ask_after(&has);
     Ok(())
   }
 }

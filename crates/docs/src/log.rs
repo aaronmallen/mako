@@ -465,6 +465,17 @@ pub fn stamp(at: i64) -> String {
   time(at).strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
+/// A log with these entries, as Mako would write it.
+pub fn written(entries: &[Entry]) -> String {
+  let start = empty("an agent");
+  let log = Log {
+    days: Vec::new(),
+    is_windows: false,
+    start: &start,
+  };
+  log.with(entries)
+}
+
 /// One change as it stands in the file, after the dash.
 fn change(line: &Line) -> String {
   format!("`{}` {}", line.sign(), line.text().replace(char::is_control, " "))

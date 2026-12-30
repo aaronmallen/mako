@@ -23,7 +23,7 @@ use tokio::{
 use zeroize::Zeroizing;
 
 use crate::{
-  Approval, Docs, HostState, LIVE_WINDOW_MS, LogOf, Offering, SeenApproval, Status, Watcher,
+  AgentPage, Approval, Docs, HostState, LIVE_WINDOW_MS, LogOf, Offering, SeenApproval, Status, Watcher,
   docs::Keeper,
   give_up::{Telling, left_behind},
   looks,
@@ -188,6 +188,13 @@ impl Monitor {
     self.change(|| self.add(host, token, None))
   }
 
+  /// The change log of an agent, as far as it came since `ask_agents`, with its page unless that is as it was at the mark
+  /// `seen`. There is none for a host of another kind, for an agent that told of no log since Mako started, and with a
+  /// docs folder.
+  pub fn agent_log(&self, host: &str, seen: Option<u64>) -> Option<AgentPage> {
+    self.keeper.agent_log(host, seen)
+  }
+
   /// Says what to do with docs that were there before, under the name of each of these hosts.
   pub fn answer_docs(&self, hosts: &[String], answer: Answer) -> Result<(), Error> {
     for host in hosts {
@@ -203,6 +210,12 @@ impl Monitor {
     }
     self.keeper.follow_settings();
     Ok(())
+  }
+
+  /// Asks each agent for its change log when there is no docs folder, now or once it connects. More calls ask for nothing
+  /// more.
+  pub fn ask_agents(&self) {
+    self.keeper.ask_agents();
   }
 
   /// Asks every watch to stop or to start again, for a window that should not collect while it is hidden. This waits for
@@ -304,7 +317,12 @@ impl Monitor {
       self.forget_token(&old);
     }
     if !connects_alike || old.name() != new.name() {
-      self.keeper.forget_agent(name);
+      let is_same = connects_alike || computer == Computer::Same;
+      if is_same && [&old, &new].iter().all(|host| host.source() == SourceType::Agent) {
+        self.keeper.move_agent(name, &new);
+      } else {
+        self.keeper.forget_agent(name);
+      }
       self.petitions.host_changed(name);
     }
     self.replace_watch(name, find(&settings, new.name()).unwrap_or(new));
@@ -1705,7 +1723,7 @@ pub mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
-      use crate::{HostDocs, Lead, Returned};
+      use crate::{Came, HostDocs, Lead, Returned};
 
       struct Lab {
         docs: tempfile::TempDir,
@@ -1726,6 +1744,13 @@ pub mod tests {
           lab.pick(lab.docs.path());
           lab.monitor.add_host(ssh("pi", 1), "").unwrap();
           lab
+        }
+
+        fn drop_folder(&self) {
+          self
+            .monitor
+            .update_settings(|settings| settings.with_docs(None))
+            .unwrap();
         }
 
         fn facts(&self, folder: &str) -> String {
@@ -1764,8 +1789,21 @@ pub mod tests {
             .with_lines(vec![line]);
           let (ask, _) = mpsc::unbounded_channel();
           let keeper = &self.monitor.keeper;
-          keeper.follow_agent(host, format!("{series}-1"), ask);
+          keeper.follow_agent(host, Some(format!("{series}-1")), ask);
           keeper.take_changes(host, vec![entry], None, true);
+        }
+
+        /// Waits until this much of the log of an agent is here, and returns its page.
+        fn until_came(&self, host: &str, came: &Came, entries: usize) -> Page {
+          for _ in 0..1000 {
+            if let Some(log) = self.monitor.agent_log(host, None)
+              && (&log.came, log.entries) == (came, entries)
+            {
+              return log.page.unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(10));
+          }
+          panic!("{:?}", self.monitor.agent_log(host, None));
         }
 
         /// Waits until this holds for the docs of a host.
@@ -1798,6 +1836,21 @@ pub mod tests {
           }
           panic!("{:?}, {:?}, {}", self.monitor.docs(), self.names(), self.log(folder));
         }
+      }
+
+      fn agent(name: &str, address: &str) -> Host {
+        Host::new(name, address, SourceType::Agent).unwrap()
+      }
+
+      /// Waits for the next request that an agent gets.
+      fn asked(requests: &mut mpsc::UnboundedReceiver<Option<String>>) -> Option<String> {
+        for _ in 0..1000 {
+          if let Ok(after) = requests.try_recv() {
+            return after;
+          }
+          std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("nobody asked");
       }
 
       /// An entry in the log of an agent, which looks each hour.
@@ -1884,6 +1937,93 @@ pub mod tests {
         lab.wait_for("pi (2)", "Kernel: 6.2");
         lab.wait("pi", |docs| docs.question.is_none());
         assert_eq!(lab.facts("pi"), before);
+      }
+
+      #[test]
+      fn it_asks_anew_once_a_late_answer_ended_after_the_folder_is_no_longer_used() {
+        let lab = Lab::new();
+        let (host, keeper) = (agent("box", "127.0.0.1:1"), &lab.monitor.keeper);
+        lab.monitor.add_host(host.clone(), "").unwrap();
+        lab.look(&host, "6.1");
+        let (ask, mut requests) = mpsc::unbounded_channel();
+        keeper.follow_agent(&host, Some("a1-5".into()), ask);
+        assert_eq!(asked(&mut requests), None);
+        keeper.take_changes(&host, (1..=3).map(entry).collect(), None, false);
+        lab.wait_for_log("box", "tool-3");
+        lab.drop_folder();
+        lab.monitor.ask_agents();
+        lab.until_came("box", &Came::Part, 0);
+        assert!(requests.try_recv().is_err(), "the agent would drop its answer");
+        // This rest alone would look like the whole log.
+        keeper.take_changes(&host, vec![entry(4), entry(5)], None, false);
+        keeper.take_changes(&host, Vec::new(), None, true);
+        assert_eq!(asked(&mut requests), None);
+        keeper.take_changes(&host, (1..=5).map(entry).collect(), None, true);
+        assert_eq!(lab.until_came("box", &Came::All, 5).items.len(), 5);
+      }
+
+      #[test]
+      fn it_asks_the_agents_for_their_logs_once_with_no_folder() {
+        let lab = Lab::new();
+        lab.drop_folder();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let start = || runtime.block_on(mako_sources::agent_stand_in::StandIn::start("26.12.3", None));
+        let (full, empty, off, old) = (start(), start(), start(), start());
+        let look = |at| Look::new(at, Inventory::default());
+        full.look(look(1), (1..=5).map(entry));
+        empty.look(look(1), []);
+        off.script().looks = Some(false);
+        for (name, stand_in) in [("full", &full), ("empty", &empty), ("off", &off), ("old", &old)] {
+          lab.monitor.add_host(agent(name, &stand_in.address), "").unwrap();
+        }
+        lab.monitor.add_host(agent("away", "127.0.0.1:1"), "").unwrap();
+        let is_online = |name: &str| {
+          let hosts = lab.monitor.hosts();
+          hosts.iter().any(|host| host.host().name() == name && host.is_online())
+        };
+        super::key_owner::wait("offline", || ["full", "empty", "off", "old"].into_iter().all(is_online));
+        super::key_owner::wait("no look", || {
+          ["full", "empty"].iter().all(|name| {
+            let host = lab
+              .monitor
+              .settings()
+              .hosts()
+              .iter()
+              .find(|host| host.name() == *name)
+              .cloned();
+            crate::looks::load(&lab.monitor.store, &host.unwrap())
+              .unwrap()
+              .look()
+              .is_some()
+          })
+        });
+        assert_eq!(lab.monitor.agent_log("full", None), None);
+        lab.monitor.ask_agents();
+        lab.monitor.ask_agents();
+        let page = lab.until_came("full", &Came::All, 5);
+        assert_eq!(lab.until_came("empty", &Came::All, 0), Page::default());
+        for name in ["away", "off", "old", "pi"] {
+          assert_eq!(lab.monitor.agent_log(name, None), None);
+        }
+        let mark = lab.monitor.agent_log("full", None).unwrap().mark;
+        assert_eq!(lab.monitor.agent_log("full", Some(mark)).unwrap().page, None);
+        // All goes into the files once there are some, and nobody asks for it again.
+        lab.pick(lab.docs.path());
+        lab.wait_for_log("full", "tool-5");
+        let of = LogOf::Host("full".into());
+        assert_eq!(lab.monitor.log(&of, None).unwrap().unwrap().1, page);
+        assert_eq!(lab.monitor.agent_log("full", None), None);
+        assert_eq!(full.script().wanted, [None]);
+        lab.drop_folder();
+        lab.monitor.ask_agents();
+        assert_eq!(lab.until_came("full", &Came::All, 5), page);
+        assert_eq!(full.script().wanted, [None, None]);
+        full.look(look(2), [entry(6)]);
+        lab.until_came("full", &Came::All, 6);
+        assert_eq!(full.script().wanted, [None, None, Some("a1-5".into())]);
+        for stand_in in [&empty, &off, &old] {
+          assert_eq!(stand_in.script().wanted, []);
+        }
       }
 
       #[test]
@@ -1987,6 +2127,74 @@ pub mod tests {
         let names = lab.names();
         assert_eq!((names.len(), names[0].as_str()), (2, "pi"));
         assert!(lab.facts(&names[1]).contains("Kernel: 6.2") && names[1].starts_with("pi (until "));
+      }
+
+      #[test]
+      fn it_keeps_the_entries_of_an_agent_as_long_as_it_is_the_same_computer() {
+        let lab = Lab::new();
+        lab.drop_folder();
+        let (host, keeper) = (agent("box", "127.0.0.1:1"), &lab.monitor.keeper);
+        lab.monitor.add_host(host.clone(), "").unwrap();
+        lab.monitor.ask_agents();
+        let (ask, mut requests) = mpsc::unbounded_channel();
+        keeper.follow_agent(&host, Some("a1-5".into()), ask);
+        assert_eq!(asked(&mut requests), None);
+        lab.until_came("box", &Came::Part, 0);
+        keeper.take_changes(&host, (1..=3).map(entry).collect(), None, false);
+        let page = lab.until_came("box", &Came::Part, 3);
+        assert_eq!(page, Page::of(&[entry(1), entry(2), entry(3)]));
+        // The connection ends between two parts.
+        let (ask, mut requests) = mpsc::unbounded_channel();
+        keeper.follow_agent(&host, Some("a1-5".into()), ask.clone());
+        assert_eq!(asked(&mut requests), Some("a1-3".into()));
+        keeper.take_changes(&host, vec![entry(4), entry(5)], None, true);
+        lab.until_came("box", &Came::All, 5);
+        // The agent lost its state folder. One that does not know an entry sends all.
+        keeper.follow_agent(&host, Some("a2-2".into()), ask.clone());
+        assert_eq!(asked(&mut requests), None);
+        let other = |number: i64| entry(number + 5).with_id(format!("a2-{number}"));
+        keeper.take_changes(&host, vec![entry(5), other(1)], None, true);
+        lab.until_came("box", &Came::Short, 6);
+        // It tells of one more while it answers.
+        keeper.follow_agent(&host, Some("a2-3".into()), ask.clone());
+        assert_eq!(asked(&mut requests), Some("a2-1".into()));
+        keeper.follow_agent(&host, Some("a2-4".into()), ask.clone());
+        keeper.take_changes(&host, vec![other(2), other(3)], None, true);
+        assert_eq!(asked(&mut requests), Some("a2-3".into()));
+        keeper.take_changes(&host, Vec::new(), Some("no".into()), true);
+        lab.until_came("box", &Came::Failed("no".into()), 8);
+        assert_eq!(asked(&mut requests), Some("a2-3".into()));
+        // An older agent says nothing when it cannot read its log. The looks of the next hours make Mako ask again.
+        for _ in 0..2 {
+          keeper.follow_agent(&host, Some("a2-4".into()), ask.clone());
+        }
+        assert_eq!(asked(&mut requests), Some("a2-3".into()));
+        keeper.take_changes(&host, vec![other(4)], None, true);
+        let page = lab.until_came("box", &Came::All, 9);
+        // Nobody can reach this host.
+        lab.monitor.edit_host("box", agent("crate", "127.0.0.1:1"), "").unwrap();
+        assert_eq!(lab.until_came("crate", &Came::All, 9), page);
+        let moved = agent("crate", "127.0.0.1:2");
+        lab
+          .monitor
+          .edit_host_as("crate", moved.clone(), "", Computer::Same)
+          .unwrap();
+        assert_eq!(lab.until_came("crate", &Came::All, 9), page);
+        assert_eq!(lab.monitor.agent_log("box", None), None);
+        lab.monitor.remove_host("crate").unwrap();
+        lab.monitor.add_host(moved.clone(), "").unwrap();
+        let is_gone = || lab.monitor.agent_log("crate", None).is_none();
+        super::key_owner::wait("it is still there", is_gone);
+        let (ask, mut requests) = mpsc::unbounded_channel();
+        keeper.follow_agent(&moved, Some("a2-4".into()), ask);
+        assert_eq!(asked(&mut requests), None);
+        lab.until_came("crate", &Came::Part, 0);
+        lab
+          .monitor
+          .edit_host("crate", agent("crate", "127.0.0.1:3"), "")
+          .unwrap();
+        assert!(is_gone());
+        assert_eq!(names(lab.docs.path()), [""; 0]);
       }
 
       #[test]
