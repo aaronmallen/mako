@@ -300,7 +300,7 @@ impl Draft {
     let alerts = match alerts {
       0 => return None,
       1 => "its 1 open alert".to_owned(),
-      count => format!("its {} open alerts", format::thousands(count)),
+      count => format!("its {} open alerts", format::count(count)),
     };
     joins.then(|| {
       (
@@ -584,7 +584,7 @@ impl Draft {
         length,
       } => format!(
         "A name has 100 characters at most. This one has {}.",
-        format::thousands(length)
+        format::count(length)
       ),
     })
   }
@@ -742,7 +742,7 @@ impl Draft {
     let count = match ended.len() {
       0 => return None,
       1 => "1 open alert".to_owned(),
-      count => format!("{} open alerts", format::thousands(count)),
+      count => format!("{} open alerts", format::count(count)),
     };
     let why = if is_other {
       "will alert on something else".to_owned()
@@ -1208,7 +1208,7 @@ fn names<'a, T: Named>(ids: &[ItemId], items: &'a [Item<T>]) -> Vec<&'a str> {
 /// A number with commas between the thousands.
 fn number(number: f64) -> String {
   if number.fract() == 0.0 && number >= 0.0 {
-    format::thousands(number as usize)
+    format::count(number as usize)
   } else {
     number.to_string()
   }

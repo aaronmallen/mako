@@ -260,7 +260,7 @@ impl Draft {
         length,
       } => format!(
         "A name has 100 characters at most. This one has {}.",
-        format::thousands(length)
+        format::count(length)
       ),
     })
   }
@@ -928,7 +928,7 @@ fn name_words(problem: &Problem, name: &str) -> String {
       length, ..
     } => format!(
       "A name has 100 characters at most. This one has {}.",
-      format::thousands(*length)
+      format::count(*length)
     ),
     problem => format!("This name does not work: {problem}."),
   }
@@ -962,7 +962,7 @@ fn header_value_words(problem: &Problem) -> String {
       length, ..
     } => format!(
       "A header value has 4,000 characters at most. This one has {}.",
-      format::thousands(*length)
+      format::count(*length)
     ),
     _ => "A header value holds only letters, digits, signs and spaces of plain ASCII.".into(),
   }
@@ -1047,8 +1047,8 @@ fn secret_words(kind: ServiceKind, problem: &Problem) -> String {
       },
     ) => format!(
       "This address is {} characters long. The most is {}.",
-      format::thousands(*length),
-      format::thousands(*most)
+      format::count(*length),
+      format::count(*most)
     ),
     (_, Problem::Missing) => "Paste the webhook address.".into(),
     (_, Problem::NotDiscord | Problem::NotWeb | Problem::WrongAddress) => {

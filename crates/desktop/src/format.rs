@@ -146,19 +146,6 @@ pub fn temperature(celsius: f64, unit: Temperature) -> String {
   format!("{:.0}{sign}", unit.from_celsius(celsius))
 }
 
-/// A number with a comma before each three digits.
-pub fn thousands(number: usize) -> String {
-  let digits = number.to_string();
-  let mut text = String::new();
-  for (index, digit) in digits.chars().enumerate() {
-    if index > 0 && (digits.len() - index).is_multiple_of(3) {
-      text.push(',');
-    }
-    text.push(digit);
-  }
-  text
-}
-
 pub fn time(at: i64, clock: &Clock) -> String {
   local(at)
     .format(match clock {

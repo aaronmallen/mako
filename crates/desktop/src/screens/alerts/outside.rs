@@ -107,7 +107,7 @@ impl Fields for Address {
       (is_plain, typed.chars().count())
     });
     let count = if length > COUNTS_FROM {
-      format!(" ({} now)", format::thousands(length))
+      format!(" ({} now)", format::count(length))
     } else {
       String::new()
     };
@@ -388,8 +388,8 @@ fn problem(problem: &Problem) -> String {
       most,
     } => format!(
       "This address is {} characters long. The most is {}.",
-      format::thousands(*length),
-      format::thousands(*most)
+      format::count(*length),
+      format::count(*most)
     ),
     problem => format!("This address does not work: {problem}."),
   }

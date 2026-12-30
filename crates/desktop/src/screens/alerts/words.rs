@@ -203,7 +203,7 @@ pub fn minutes(count: u32) -> String {
   if count == 1 {
     "1 minute".into()
   } else {
-    format!("{} minutes", crate::format::thousands(count as usize))
+    format!("{} minutes", crate::format::count(count as usize))
   }
 }
 
@@ -259,7 +259,7 @@ pub fn counted(count: usize, what: &str) -> String {
   match count {
     0 => format!("no {what}"),
     1 => format!("1 {what}"),
-    count => format!("{} {what}s", crate::format::thousands(count)),
+    count => format!("{} {what}s", crate::format::count(count)),
   }
 }
 

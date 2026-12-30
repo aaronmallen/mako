@@ -29,7 +29,7 @@ use super::{
 };
 use crate::{
   app::Mako,
-  format,
+  format::{self, local_day},
   long_page::{self, LongPage},
   palette::Palette,
   screens::Screen,
@@ -1383,10 +1383,6 @@ fn news(old: &[Arc<Thing>], new: &[Arc<Thing>]) -> usize {
   let old: HashSet<&SharedString> = old.iter().map(|thing| &thing.key).collect();
   let new = new.iter().filter(|thing| thing.changes().is_some());
   new.filter(|thing| !old.contains(&thing.key)).count()
-}
-
-fn local_day(at: i64) -> NaiveDate {
-  format::local_day(at)
 }
 
 /// A box that says what is wrong, or why there is no log.

@@ -203,7 +203,7 @@ impl State {
         } else {
           format!(
             "{} waiting messages go out now, oldest first. Each keeps the time at which its alert started or ended.",
-            format::thousands(health.waiting)
+            format::count(health.waiting)
           )
         };
         Self::new(Tone::Good, "Works again", help)
@@ -625,7 +625,7 @@ impl Mako {
     let count = if lost.count == 1 {
       format!("1 message never arrived, given up {last}.")
     } else {
-      let count = format::thousands(usize::try_from(lost.count).unwrap_or(usize::MAX));
+      let count = format::count(usize::try_from(lost.count).unwrap_or(usize::MAX));
       format!("{count} messages never arrived, the last one {last}.")
     };
     let text = format!(
@@ -881,8 +881,8 @@ fn waiting(health: &DestinationHealth, time: &impl Fn(i64) -> String) -> String 
     (0, _) => String::new(),
     (1, Some(since)) => format!("1 message waits, since {since}."),
     (1, None) => "1 message waits.".into(),
-    (count, Some(since)) => format!("{} messages wait, the oldest since {since}.", format::thousands(count)),
-    (count, None) => format!("{} messages wait.", format::thousands(count)),
+    (count, Some(since)) => format!("{} messages wait, the oldest since {since}.", format::count(count)),
+    (count, None) => format!("{} messages wait.", format::count(count)),
   }
 }
 
@@ -916,7 +916,7 @@ fn removal_question(name: &str, rules: &[Item<Rule>], id: ItemId, waiting: usize
   match waiting {
     0 => {}
     1 => said += " 1 message that waits there is dropped.",
-    count => said += &format!(" {} messages that wait there are dropped.", format::thousands(count)),
+    count => said += &format!(" {} messages that wait there are dropped.", format::count(count)),
   }
   match open {
     0 => {}
