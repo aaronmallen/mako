@@ -13,6 +13,7 @@ use std::{
 use mako_stand_in::{Fault, Releases};
 use mako_updater::{Progress, Updater};
 
+const ARGUMENTS: [&str; 2] = ["run", "two words"];
 const KEY: &str = "STAND_IN_KEY";
 /// A file that each version locks, as `mako-agent` does with its folder.
 const LOCK: &str = "STAND_IN_LOCK";
@@ -36,7 +37,7 @@ fn agent(program: &Path, version: &str) -> ExitCode {
   let updater = Updater::custom(variable(MANIFEST), variable(KEY), program).for_agent();
   let mut log = fs::File::options().append(true).open(variable(LOG)).unwrap();
   // In one piece, since the test reads this file meanwhile.
-  let line = format!("{version} {} {}\n", arguments.join(" "), std::process::id());
+  let line = format!("{version} {arguments:?} {}\n", std::process::id());
   log.write_all(line.as_bytes()).unwrap();
   loop {
     let release = updater.check().release.unwrap().unwrap();
@@ -77,7 +78,7 @@ fn it_updates_twice_in_a_row_and_leaves_nothing_behind() {
     let releases = Releases::start();
     releases.offer(VERSIONS[1], &make(VERSIONS[1]), Fault::None);
     let mut first = Command::new(&program)
-      .args(["run", "two words"])
+      .args(ARGUMENTS)
       .env(KEY, releases.key())
       .env(LOCK, lock.path())
       .env(LOG, log.path())
@@ -95,7 +96,7 @@ fn it_updates_twice_in_a_row_and_leaves_nothing_behind() {
       let mut last = String::new();
       for (line, version) in lines.lines().zip(VERSIONS) {
         let (start, process) = line.rsplit_once(' ').unwrap();
-        assert_eq!(start, format!("{version} run two words"));
+        assert_eq!(start, format!("{version} {ARGUMENTS:?}"));
         process.clone_into(&mut last);
       }
       last
@@ -111,7 +112,8 @@ fn it_updates_twice_in_a_row_and_leaves_nothing_behind() {
       let stopped = Command::new("taskkill").args(["/F", "/PID", &newest]).status();
       assert!(stopped.unwrap().success());
     }
-    first.wait().unwrap();
+    // On Windows the first one also says so when the newest did not end well.
+    assert!(!first.wait().unwrap().success());
     until(|| files(folder.path()) == [program.clone()]);
     // Windows removes no program that still runs.
     until(|| fs::remove_file(&program).is_ok());

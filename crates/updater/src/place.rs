@@ -249,6 +249,16 @@ mod tests {
       let missing = folder.path().join("missing");
       assert!(matches!(lock(&missing), Err(Error::Lock(_))));
     }
+
+    #[test]
+    fn it_keeps_other_updates_out_until_the_file_goes() {
+      let folder = tempfile::tempdir().unwrap();
+      let held = lock(folder.path()).unwrap();
+      assert!(held.is_some());
+      assert!(try_lock(folder.path()).unwrap().is_none());
+      drop(held);
+      assert!(lock(folder.path()).unwrap().is_some());
+    }
   }
 
   #[cfg(unix)]
