@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 
 const DETAIL_MS: i64 = 48 * 60 * 60 * 1000;
 const ROLLUP_MS: i64 = 10 * 60 * 1000;
+/// The version of the history. It goes up only for a change that an older Mako cannot live with. A part that only adds
+/// tables keeps it, since an older Mako leaves those alone and refuses any version above its own. The next one is 3.
+const VERSION: u32 = 1;
 
 /// Changes to what is kept for hosts that happen together. Dropping it before `commit` undoes them all.
 pub struct Change<'store> {
@@ -32,6 +35,11 @@ impl Change<'_> {
     Ok(())
   }
 
+  /// What Mako remembers about the files of a host, or an empty text.
+  pub fn files(&self, host: &str) -> Result<String, Error> {
+    files(&self.connection, host)
+  }
+
   pub fn forget(&self, host: &str) -> Result<(), Error> {
     for table in ["certificates", "readings", "rollups"] {
       self
@@ -41,11 +49,6 @@ impl Change<'_> {
     self.forget_docs(host)
   }
 
-  /// What Mako remembers about the files of a host, or an empty text.
-  pub fn files(&self, host: &str) -> Result<String, Error> {
-    files(&self.connection, host)
-  }
-
   /// Forgets what a host is and the changes that wait for its docs, for one that is another computer now.
   pub fn forget_docs(&self, host: &str) -> Result<(), Error> {
     self.connection.execute(
@@ -53,6 +56,15 @@ impl Change<'_> {
       [host],
     )?;
     self.connection.execute("DELETE FROM docs WHERE host = ?1", [host])?;
+    Ok(())
+  }
+
+  /// Keeps what Mako remembers about the files of a host.
+  pub fn keep_files(&self, host: &str, files: &str) -> Result<(), Error> {
+    self.connection.execute(
+      "INSERT INTO docs (host, files) VALUES (?1, ?2) ON CONFLICT (host) DO UPDATE SET files = excluded.files",
+      [host, files],
+    )?;
     Ok(())
   }
 
@@ -71,15 +83,6 @@ impl Change<'_> {
         params![docs, serde_json::to_string(entry)?],
       )?;
     }
-    Ok(())
-  }
-
-  /// Keeps what Mako remembers about the files of a host.
-  pub fn keep_files(&self, host: &str, files: &str) -> Result<(), Error> {
-    self.connection.execute(
-      "INSERT INTO docs (host, files) VALUES (?1, ?2) ON CONFLICT (host) DO UPDATE SET files = excluded.files",
-      [host, files],
-    )?;
     Ok(())
   }
 
@@ -149,10 +152,6 @@ pub struct Looked {
   #[getset(get = "pub")]
   shown: Option<Inventory>,
 }
-
-/// The version of the history. It goes up only for a change that an older Mako cannot live with. A part that only adds
-/// tables keeps it, since an older Mako leaves those alone and refuses any version above its own. The next one is 3.
-const VERSION: u32 = 1;
 
 pub struct Store {
   connection: Mutex<Connection>,
@@ -673,6 +672,20 @@ mod tests {
       }
 
       #[test]
+      fn it_keeps_history_across_restarts_and_refuses_newer_files() {
+        let (directory, store) = store();
+        store.record("pi", &[cpu(1, 1.0)]).unwrap();
+        drop(store);
+        let path = directory.path().join("nested/history.db");
+        assert!(Store::open(&path).unwrap().latest("pi").unwrap().is_some());
+        Connection::open(&path)
+          .unwrap()
+          .pragma_update(None, "user_version", 9)
+          .unwrap();
+        assert!(matches!(Store::open(&path), Err(Error::Newer(9))));
+      }
+
+      #[test]
       fn it_keeps_others_out_of_a_new_history_and_of_an_open_one() {
         let directory = tempfile::tempdir().unwrap();
         share(directory.path(), "rw");
@@ -724,20 +737,6 @@ mod tests {
           assert_eq!(version, 1, "{before:?}");
           assert_eq!(Store::open(&path).unwrap().looked("pi").unwrap().number(), 3);
         }
-      }
-
-      #[test]
-      fn it_keeps_history_across_restarts_and_refuses_newer_files() {
-        let (directory, store) = store();
-        store.record("pi", &[cpu(1, 1.0)]).unwrap();
-        drop(store);
-        let path = directory.path().join("nested/history.db");
-        assert!(Store::open(&path).unwrap().latest("pi").unwrap().is_some());
-        Connection::open(&path)
-          .unwrap()
-          .pragma_update(None, "user_version", 9)
-          .unwrap();
-        assert!(matches!(Store::open(&path), Err(Error::Newer(9))));
       }
     }
 
