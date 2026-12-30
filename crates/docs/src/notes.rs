@@ -117,16 +117,17 @@ pub fn save(folder: &Path, before: &Notes, text: &str) -> Result<Saved, Problem>
   Ok(Saved::Done(notes))
 }
 
-/// Keeps a text that the user did not choose in a file beside this one, and returns the name of that file.
-pub fn set_aside(folder: &Path, name: &str, text: &str, at: i64) -> Result<String, Problem> {
-  let stem = name.trim_end_matches(".md");
+/// Keeps a text that the user did not choose in a file beside this one, with the same rights, and returns the name of
+/// that file.
+pub fn set_aside(folder: &Path, source: &str, text: &str, at: i64) -> Result<String, Problem> {
+  let stem = source.trim_end_matches(".md");
   let time = DateTime::from_timestamp_millis(at).unwrap_or_default();
   let first = format!("{stem} (not kept, {})", time.format("%-d %b %H-%M"));
   let names = (2..).map(|number| format!("{first} ({number}).md"));
   let lock = Lock::take(folder)?;
   let mut names = std::iter::once(format!("{first}.md")).chain(names);
   let name = names.find(|name| !folder.join(name).exists()).unwrap_or_default();
-  lock.write(&name, text)?;
+  lock.write_like(source, &name, text)?;
   Ok(name)
 }
 
@@ -278,6 +279,29 @@ mod tests {
       fs::remove_file(folder.path().join(NAME)).unwrap();
       assert!(matches!(save(&folder, &before, "Mine\n"), Saved::Done(_)));
       assert_eq!(now(&folder), "Mine\n");
+    }
+  }
+
+  #[cfg(unix)]
+  mod set_aside {
+    use std::os::unix::fs::PermissionsExt;
+
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_gives_the_copy_the_rights_of_the_file() {
+      let folder = folder("One\n");
+      let mode = |name: &str| {
+        let data = fs::metadata(folder.path().join(name)).unwrap();
+        data.permissions().mode() & 0o777
+      };
+      for rights in [0o600, 0o444, 0o664] {
+        fs::set_permissions(folder.path().join(NAME), fs::Permissions::from_mode(rights)).unwrap();
+        let name = super::super::set_aside(folder.path(), NAME, "Two\n", 0).unwrap();
+        assert_eq!(mode(&name), rights);
+      }
     }
   }
 }

@@ -85,6 +85,11 @@ impl Lock {
   /// Puts this text in a file of the folder, or leaves the file as it was. A link stays a link. It fails when another
   /// Mako took the lock from this one meanwhile.
   pub fn write(&self, name: &str, text: &str) -> Result<(), Problem> {
+    self.write_like(name, name, text)
+  }
+
+  /// Does as `write`, and gives a new file the rights of the one named `source`, if that is there.
+  pub fn write_like(&self, source: &str, name: &str, text: &str) -> Result<(), Problem> {
     let path = self.folder.join(name);
     let (target, old) = match fs::canonicalize(&path) {
       Ok(target) => {
@@ -110,8 +115,9 @@ impl Lock {
       builder.permissions(fs::Permissions::from_mode(0o666));
     }
     let mut file = builder.tempfile_in(target.parent().unwrap_or(&self.folder))?;
-    if let Some(old) = old {
-      file.as_file().set_permissions(old)?;
+    let rights = old.or_else(|| Some(fs::metadata(self.folder.join(source)).ok()?.permissions()));
+    if let Some(rights) = rights {
+      file.as_file().set_permissions(rights)?;
     }
     file.write_all(text.as_bytes())?;
     mako_files::sync(file.as_file())?;

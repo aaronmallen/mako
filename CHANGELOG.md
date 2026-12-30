@@ -96,6 +96,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - `facts.md` shows the new version of a program when only its dots moved, as from 1.2.34 to 1.23.4. It kept the old one.
 - Mako adds no entry to `log.md` twice when you joined two copies of the file by hand and the number at its top is lower
   than that of its newest entry.
+- The copy that Mako keeps of the text you did not pick in a conflict has the rights of its file. Others on the computer
+  could read the copy of a file that was yours alone.
 
 ## [26.12.3] - 2026-12-28
 
