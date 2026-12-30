@@ -11,7 +11,6 @@ mod random;
 mod reading;
 mod secret;
 mod setup;
-mod shown;
 mod snapshot;
 mod target;
 mod temperature;
