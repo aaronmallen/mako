@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{ffi::OsString, path::Path, sync::Arc, time::Duration};
 
 use gpui_kit::{
   AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
@@ -591,6 +591,14 @@ impl Updates {
   }
 }
 
+/// What a Mako that restarts passes on, so that it uses the same settings file. The new one can start in another folder.
+pub fn restart_arguments(config: Option<&Path>) -> Vec<OsString> {
+  config.map_or_else(Vec::new, |config| {
+    let config = std::path::absolute(config).unwrap_or_else(|_| config.into());
+    vec!["--config".into(), config.into()]
+  })
+}
+
 /// Lays out the changelog section of a release: its headings, and one paragraph for each entry.
 fn notes_view(notes: &str, palette: &Palette) -> Div {
   let mut blocks: Vec<(bool, String)> = Vec::new();
@@ -625,6 +633,29 @@ fn notes_view(notes: &str, palette: &Palette) -> Div {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  mod restart_arguments {
+    use clap::Parser;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_gives_nothing_without_a_settings_file() {
+      assert_eq!(restart_arguments(None), [""; 0]);
+    }
+
+    #[test]
+    fn it_names_the_settings_file_by_its_whole_path() {
+      let whole = std::env::current_dir().unwrap().join("my lab").join("config.toml");
+      for config in [Path::new("my lab/config.toml"), &whole] {
+        let arguments = restart_arguments(Some(config));
+        assert_eq!(arguments, [OsString::from("--config"), whole.clone().into()]);
+        let cli = crate::Cli::try_parse_from(std::iter::once("mako".into()).chain(arguments)).unwrap();
+        assert_eq!(cli.config.as_deref(), Some(whole.as_path()));
+      }
+    }
+  }
 
   mod updates {
     use super::*;

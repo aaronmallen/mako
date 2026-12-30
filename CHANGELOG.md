@@ -155,6 +155,9 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - A Mako that slept while it saved notes, or whose share did not answer for a while, no longer writes over what another
   Mako saved meanwhile. It says that the save failed.
 - Mako refuses to save notes over 1 MB and keeps your text in the editor. It saved them, and could not open them again.
+- A Mako that you started with `--config` uses the same settings file when it restarts for an update, on Linux and
+  macOS. It came back with the usual one. On Windows the installer starts Mako and cannot pass the file on, so start
+  Mako there yourself after an update.
 - Lookup says why Mako stopped talking to a host, such as a missing key or an address that starts with `http://`. It
   said that you had stopped it.
 - "Undo" for an entry or a comment that you deleted from a change log stays with its host. When you opened another host

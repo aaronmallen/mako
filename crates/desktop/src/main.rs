@@ -87,11 +87,13 @@ fn main() {
     log::error!("cannot start: {error}");
   }
   if let Ok(monitor) = &monitor {
-    follow_watcher(monitor, cli.config);
+    follow_watcher(monitor, cli.config.clone());
   }
+  let restart_arguments = updates::restart_arguments(cli.config.as_deref());
   let updates = Updates::new(dir_spec::state_home().map(|folder| folder.join("mako")).as_deref());
   gpui_kit::application().run(move |cx| {
     prepare(cx);
+    cx.set_restart_arguments(restart_arguments);
     #[cfg(target_os = "macos")]
     set_dock_icon();
     cx.bind_keys([
