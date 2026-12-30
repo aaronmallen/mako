@@ -268,6 +268,67 @@ fn it_narrows_to_a_kind_and_to_one_host() {
 }
 
 #[test]
+fn it_says_why_mako_stopped_a_host() {
+  let no_key = mako_sources::Error::MissingKey.to_string();
+  let stops = [
+    (
+      "owner",
+      Stop::KeyOwner,
+      "no owner",
+      "Stopped by Mako, which needs the name of the account that owns its key. Add it on Servers.",
+    ),
+    (
+      "http",
+      Stop::PlainHttp,
+      "http",
+      "Stopped by Mako, because its address starts with http://. Change it on Servers.",
+    ),
+    (
+      "refused",
+      Stop::Other,
+      "TrueNAS refused this key",
+      "Mako stopped talking to this host: TrueNAS refused this key.",
+    ),
+    (
+      "no-key",
+      Stop::Other,
+      &no_key,
+      "Mako has no key for it yet. Give it one on Servers.",
+    ),
+  ];
+  for has_list in [true, false] {
+    let hosts = stops.map(|(name, stop, reason, _)| {
+      let stopped = Event::Disconnected {
+        cause: Cause::NoAnswer,
+        reason: reason.into(),
+        stop: Some(stop),
+      };
+      let known = has_list.then(|| look(runs(Part::Missing, vec![tcp(22)])));
+      let events: Vec<Event> = known.into_iter().chain([stopped]).collect();
+      made(name, SourceType::TrueNas, &events)
+    });
+    let mut stage = stage(1200.0, hosts.into());
+    if !stage.shows("less owner") {
+      stage.click("lookup-why");
+    }
+    stage.save(if has_list {
+      "lookup-stopped"
+    } else {
+      "lookup-stopped-blind"
+    });
+    for (name, _, _, why) in stops {
+      let said = stage.label(&format!("less {name}")).unwrap();
+      let end = if has_list {
+        "Its list is from the last look, today at "
+      } else {
+        "It has no list yet."
+      };
+      assert!(said.starts_with(&format!("{name}: {why} {end}")), "{said}");
+    }
+  }
+}
+
+#[test]
 fn it_says_why_there_is_no_list() {
   let mut none = stage(1200.0, Vec::new());
   assert!(none.label("lookup-empty").unwrap().starts_with("No hosts yet. "));

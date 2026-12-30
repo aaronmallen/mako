@@ -152,6 +152,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - A Mako that slept while it saved notes, or whose share did not answer for a while, no longer writes over what another
   Mako saved meanwhile. It says that the save failed.
 - Mako refuses to save notes over 1 MB and keeps your text in the editor. It saved them, and could not open them again.
+- Lookup says why Mako stopped talking to a host, such as a missing key or an address that starts with `http://`. It
+  said that you had stopped it.
 - "Undo" for an entry or a comment that you deleted from a change log stays with its host. When you opened another host
   before the delete was done, it showed there and wrote the words into the log of that host.
 - "Go to" in a change log lands on an entry that shows when you search the log or pick a kind. It could pick a hidden

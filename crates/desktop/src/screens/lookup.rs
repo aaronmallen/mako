@@ -17,6 +17,7 @@ use gpui_kit::{
 use mako_config::{Clock, SourceType};
 use mako_model::{Container, Look, Part, Port, Reach};
 use mako_monitor::{Agent, HostState, Status};
+use mako_sources::{Error, Stop};
 
 use super::{Screen, agent_update::is_refused};
 use crate::{
@@ -1028,6 +1029,13 @@ fn less(host: &HostState, clock: &Clock) -> Option<Less> {
         },
         _,
       ) => blind("The certificate of this host changed. Mako will not look until you check it on Servers."),
+      (
+        Status::Stopped {
+          reason,
+          stop,
+        },
+        _,
+      ) => blind(&format!("{} It has no list yet.", stopped(reason, *stop))),
       _ if host.last_seen().is_some() => blind("Mako has not looked at this host yet, so it has no list."),
       _ => blind("Mako has never reached this host, so it has no list."),
     };
@@ -1056,8 +1064,14 @@ fn less(host: &HostState, clock: &Clock) -> Option<Less> {
       return kept("The agent is restarting after an update. Its list is from the last look.".into());
     }
     Status::Stopped {
-      ..
-    } => return kept("Stopped by you on Servers. Its list is from the last look.".into()),
+      reason,
+      stop,
+    } => {
+      return kept(format!(
+        "{} Its list is from the last look, {at}.",
+        stopped(reason, *stop)
+      ));
+    }
   }
   if let Some(reason) = failure {
     return kept(format!(
@@ -1150,6 +1164,20 @@ fn short(digest: &str) -> String {
   match (code.get(..4), code.len().checked_sub(4).and_then(|end| code.get(end..))) {
     (Some(start), Some(end)) if code.len() > 12 => format!("{kind}:{start}…{end}"),
     _ => format!("{kind}:{code}"),
+  }
+}
+
+/// Why Mako itself stopped talking to a host, and where to mend it.
+fn stopped(reason: &str, stop: Stop) -> String {
+  match stop {
+    Stop::KeyOwner => {
+      "Stopped by Mako, which needs the name of the account that owns its key. Add it on Servers.".into()
+    }
+    Stop::Other if reason == Error::MissingKey.to_string() => {
+      "Mako has no key for it yet. Give it one on Servers.".into()
+    }
+    Stop::Other => format!("Mako stopped talking to this host: {}", format::sentence(reason)),
+    Stop::PlainHttp => "Stopped by Mako, because its address starts with http://. Change it on Servers.".into(),
   }
 }
 
