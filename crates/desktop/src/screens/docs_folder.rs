@@ -893,6 +893,10 @@ fn words(problem: &Problem, folder: &Path, hosts: &[String]) -> ProblemNotice {
       }
       .to_owned(),
     ),
+    Problem::Busy(file) => (
+      format!("{} changes each time that Mako tries", of(file)),
+      "Another program writes to it again and again. Mako changed nothing in it and tries again by itself.".into(),
+    ),
     Problem::Full => (
       "The disk with the docs folder is full".into(),
       "Mako cannot save. What it has to write waits until there is room.".into(),

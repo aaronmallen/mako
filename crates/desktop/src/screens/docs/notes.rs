@@ -290,15 +290,9 @@ impl Mako {
         "The file stays as it was.".into(),
       ),
       Ask::Failed(problem) => {
-        let help = match problem {
-          Problem::Full => "Make room, then try again.",
-          Problem::ReadOnly => "Let Mako write to the folder, then try again.",
-          Problem::TooLarge(_) => "Mako opens no notes over 1 MB. Make them shorter, then try again.",
-          _ => "Try again in a moment.",
-        };
         (
           format!("The notes were not saved: {}", reason(problem)),
-          format!("Your text is still here. {help}"),
+          help(problem).into(),
         )
       }
       Ask::Leave => (
@@ -918,13 +912,32 @@ struct Seen {
   notes: Notes,
 }
 
+/// What to do when a save fails.
+pub(super) const fn help(problem: &Problem) -> &'static str {
+  match problem {
+    Problem::Busy(_) => {
+      "Another program writes to the file again and again. Mako changed nothing in it. Your text is still here. Wait \
+       until that program is done, then try again."
+    }
+    Problem::Full => "Your text is still here. Make room, then try again.",
+    Problem::ReadOnly => "Your text is still here. Let Mako write to the folder, then try again.",
+    Problem::TooLarge(_) => {
+      "Your text is still here. Mako opens no notes over 1 MB. Make them shorter, then try again."
+    }
+    _ => "Your text is still here. Try again in a moment.",
+  }
+}
+
 /// A problem in the middle of a sentence.
 pub(super) fn reason(problem: &Problem) -> String {
   match problem {
     Problem::Broken(file) => format!("{file} is not text any more"),
-    Problem::Full | Problem::Newer | Problem::Other(_) | Problem::TooLarge(_) | Problem::Unanswered => {
-      problem.to_string()
-    }
+    Problem::Busy(_)
+    | Problem::Full
+    | Problem::Newer
+    | Problem::Other(_)
+    | Problem::TooLarge(_)
+    | Problem::Unanswered => problem.to_string(),
     Problem::Gone => "Mako cannot find the docs folder".into(),
     Problem::ReadOnly => "Mako may not write to the docs folder".into(),
   }

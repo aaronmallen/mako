@@ -143,6 +143,11 @@ impl DocsScreen {
   }
 
   #[cfg(test)]
+  pub fn fail_entry(&mut self, problem: mako_docs::Problem) {
+    self.log.fail(problem);
+  }
+
+  #[cfg(test)]
   pub const fn is_open(&self) -> bool {
     self.is_open
   }

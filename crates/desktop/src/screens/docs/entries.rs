@@ -18,7 +18,7 @@ use mako_model::Entry;
 
 use super::{
   log::{LogScreen, Thing, day_name, short_day, today, when},
-  notes::{Leave, reason},
+  notes::{Leave, help, reason},
 };
 use crate::{app::Mako, format, widget::button};
 
@@ -48,6 +48,14 @@ impl LogScreen {
     };
     window.focus(&writing.focus, cx);
     true
+  }
+
+  /// Lets the save of the text end in this problem.
+  #[cfg(test)]
+  pub fn fail(&mut self, problem: Problem) {
+    if let Some(writing) = &mut self.writing {
+      writing.ask = Some(Ask::Failed(problem));
+    }
   }
 
   #[cfg(test)]
@@ -610,14 +618,9 @@ impl Mako {
       ),
       Ask::Discard => ("Discard what you wrote?".into(), "Nothing in the file changes.".into()),
       Ask::Failed(problem) => {
-        let help = match problem {
-          Problem::Full => "Make room, then try again.",
-          Problem::ReadOnly => "Let Mako write to the folder, then try again.",
-          _ => "Try again in a moment.",
-        };
         (
           format!("Your {noun} was not saved: {}", reason(problem)),
-          format!("Your text is still here. {help}"),
+          help(problem).into(),
         )
       }
       Ask::Gone => (

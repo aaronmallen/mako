@@ -6,7 +6,7 @@ use jiff::Timestamp;
 
 use crate::{
   Problem,
-  file::{self, Lock},
+  file::{self, Lock, TRIES},
 };
 
 /// A file above this size is no notes.
@@ -105,10 +105,6 @@ pub fn read(folder: &Path) -> Result<Notes, Problem> {
 /// text that `read` would refuse.
 pub fn save(folder: &Path, before: &Notes, text: &str) -> Result<Saved, Problem> {
   let lock = Lock::take(folder)?;
-  let now = read(folder)?;
-  if now.is_there() && now != *before {
-    return Ok(Saved::Changed(now));
-  }
   let notes = Notes {
     file: Some(before.with(text)),
   };
@@ -116,10 +112,16 @@ pub fn save(folder: &Path, before: &Notes, text: &str) -> Result<Saved, Problem>
   if file.len() as u64 > LARGEST {
     return Err(Problem::TooLarge(NAME.into()));
   }
-  if now != notes {
-    lock.write(NAME, file)?;
+  for _ in 0..TRIES {
+    let now = read(folder)?;
+    if now.is_there() && now != *before {
+      return Ok(Saved::Changed(now));
+    }
+    if now == notes || lock.write(NAME, now.file.as_deref(), file)? {
+      return Ok(Saved::Done(notes));
+    }
   }
-  Ok(Saved::Done(notes))
+  Err(Problem::Busy(NAME.into()))
 }
 
 /// Keeps a text that the user did not choose in a file beside this one, with the same rights, and returns the name of
@@ -130,10 +132,14 @@ pub fn set_aside(folder: &Path, source: &str, text: &str, at: i64) -> Result<Str
   let first = format!("{stem} (not kept, {})", time.strftime("%-d %b %H-%M"));
   let names = (2..).map(|number| format!("{first} ({number}).md"));
   let lock = Lock::take(folder)?;
-  let mut names = std::iter::once(format!("{first}.md")).chain(names);
-  let name = names.find(|name| !folder.join(name).exists()).unwrap_or_default();
-  lock.write_like(source, &name, text)?;
-  Ok(name)
+  let names = std::iter::once(format!("{first}.md")).chain(names);
+  let mut free = names.filter(|name| !folder.join(name).exists());
+  loop {
+    let name = free.next().unwrap_or_default();
+    if lock.write_like(source, &name, None, text)? {
+      return Ok(name);
+    }
+  }
 }
 
 #[cfg(test)]
@@ -141,6 +147,7 @@ mod tests {
   use std::fs;
 
   use super::*;
+  use crate::file::tests::save_meanwhile;
 
   fn folder(text: &str) -> tempfile::TempDir {
     let folder = tempfile::tempdir().unwrap();
@@ -225,6 +232,17 @@ mod tests {
       assert_eq!(fs::read_to_string(folder.path().join(aside)).unwrap(), "Two\n");
       let second = set_aside(folder.path(), NAME, "Three", 1_798_411_380_000).unwrap();
       assert_eq!(second, "notes (not kept, 27 Dec 22-43) (2).md");
+    }
+
+    #[test]
+    fn it_gives_both_texts_when_the_file_changed_at_the_last_moment() {
+      let folder = folder("One\n");
+      let before = read(folder.path()).unwrap();
+      save_meanwhile(&folder.path().join(NAME), "Two\n");
+      let Saved::Changed(theirs) = save(&folder, &before, "Mine\n") else {
+        panic!("it was saved");
+      };
+      assert_eq!((theirs.text().as_str(), now(&folder).as_str()), ("Two\n", "Two\n"));
     }
 
     #[test]

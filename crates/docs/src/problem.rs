@@ -6,6 +6,9 @@ pub enum Problem {
   /// The file with this name is not text, or it is not as Mako wrote it.
   #[error("cannot read {0} any more")]
   Broken(String),
+  /// Another program saves the file with this name again and again.
+  #[error("{0} changes each time that Mako tries")]
+  Busy(String),
   #[error("the disk with the docs folder is full")]
   Full,
   /// The docs folder is not there.

@@ -41,15 +41,11 @@ impl Folder {
 
   /// Puts the words of a person in the log of a host, unless somebody changed the same words meanwhile.
   pub fn change_log(&self, record: &Record, change: &Change) -> Result<Noted, Problem> {
-    let folder = self.path(record);
-    let lock = Lock::take(&folder)?;
-    let old = file::read(&folder, log::NAME)?;
-    let text = old.clone().unwrap_or_else(|| log::empty(&record.name));
-    let (new, noted) = page::change(&text, change)?;
-    if new != text {
-      lock.write(log::NAME, &new)?;
-    }
-    Ok(noted)
+    Lock::take(&self.path(record))?.edit(log::NAME, |old| {
+      let text = old.map_or_else(|| log::empty(&record.name), Into::into);
+      let (new, noted) = page::change(&text, change)?;
+      Ok(((new != text).then_some(new), noted))
+    })
   }
 
   /// Refuses to write among files that a newer Mako wrote.
@@ -201,18 +197,17 @@ impl Folder {
     is_new: bool,
   ) -> Result<(), Problem> {
     let folder = self.path(record);
-    let modified = fs::metadata(folder.join(facts::NAME)).and_then(|data| data.modified());
-    let modified = modified.map_or(0, |time| {
-      time
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |time| time.as_millis() as i64)
-    });
-    let is_newest = is_new || at >= modified;
     let parts = facts::parts(inventory);
-    let mut lock = None;
-    loop {
-      let old = file::read(&folder, facts::NAME)?;
-      let mut facts = match &old {
+    // The new text, if there is one, and the parts that are then written.
+    let make = |old: Option<&str>| {
+      let modified = fs::metadata(folder.join(facts::NAME)).and_then(|data| data.modified());
+      let modified = modified.map_or(0, |time| {
+        time
+          .duration_since(UNIX_EPOCH)
+          .map_or(0, |time| time.as_millis() as i64)
+      });
+      let is_newest = is_new || at >= modified;
+      let mut facts = match old {
         Some(text) => Facts::parse(text)?,
         None => Facts {
           id: record.id.clone(),
@@ -239,22 +234,17 @@ impl Folder {
         }
         written.extend(sum.map(|sum| ((*name).to_owned(), sum)));
       }
-      let is_same = match &old {
-        Some(old) => Facts::parse(old).as_ref() == Ok(&facts),
-        None => false,
-      };
-      if !is_same {
-        // Another Mako may write it at this moment, so look at the file again.
-        let Some(lock) = &lock else {
-          lock = Some(Lock::take(&folder)?);
-          continue;
-        };
-        lock.write(facts::NAME, &facts.text())?;
-      }
-      record.renamed.remove(facts::NAME);
-      record.written = written;
-      return Ok(());
+      let is_same = old.is_some_and(|old| Facts::parse(old).as_ref() == Ok(&facts));
+      Ok(((!is_same).then(|| facts.text()), written))
+    };
+    let (new, mut written) = make(file::read(&folder, facts::NAME)?.as_deref())?;
+    if new.is_some() {
+      // Another Mako may write it at this moment, so look at the file again.
+      written = Lock::take(&folder)?.edit(facts::NAME, make)?;
     }
+    record.renamed.remove(facts::NAME);
+    record.written = written;
+    Ok(())
   }
 
   /// Adds entries to the log of a host. It passes over those that the log has had. Without an entry or a new name for the
@@ -264,27 +254,21 @@ impl Folder {
       return Ok(());
     }
     let folder = self.path(record);
-    let mut lock = None;
-    loop {
-      let old = file::read(&folder, log::NAME)?;
+    // The new text, if there is one.
+    let make = |old: Option<&str>| {
       if old.is_none() && entries.is_empty() {
-        break;
+        return Ok((None, ()));
       }
-      let mut text = old.clone().unwrap_or_else(|| log::empty(&record.name));
-      text = Log::parse(&text)?.with(entries);
+      let text = old.map_or_else(|| log::empty(&record.name), Into::into);
+      let mut text = Log::parse(&text)?.with(entries);
       if record.renamed.contains(log::NAME) {
         text = log::renamed(&text, &record.name);
       }
-      if old.as_ref() == Some(&text) {
-        break;
-      }
+      Ok((Some(text).filter(|text| old != Some(text)), ()))
+    };
+    if make(file::read(&folder, log::NAME)?.as_deref())?.0.is_some() {
       // Another Mako may write it at this moment, so look at the file again.
-      let Some(lock) = &lock else {
-        lock = Some(Lock::take(&folder)?);
-        continue;
-      };
-      lock.write(log::NAME, &text)?;
-      break;
+      Lock::take(&folder)?.edit(log::NAME, make)?;
     }
     record.renamed.remove(log::NAME);
     Ok(())
@@ -471,7 +455,7 @@ mod tests {
   use mako_model::{Facts as Hardware, Part};
 
   use super::*;
-  use crate::facts::tests::sample;
+  use crate::{facts::tests::sample, file::tests::save_meanwhile};
 
   /// One Mako with some hosts and the folder that it shares.
   struct Mako<'a> {
@@ -561,6 +545,62 @@ mod tests {
 
   mod folder {
     use super::*;
+
+    mod change_log {
+      use mako_model::EntryKind;
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+      use crate::Place;
+
+      #[test]
+      fn it_keeps_what_another_program_saves_at_the_last_moment() {
+        let shared = tempfile::tempdir().unwrap();
+        let mut mako = Mako::new(shared.path());
+        mako.sync("pi", "6.1", 1, true).unwrap();
+        let folder = Folder::open(shared.path()).unwrap();
+        let found = Entry::new(EntryKind::Started, 0, 0).with_id("a1-1".into());
+        folder
+          .write_log(mako.record("pi"), std::slice::from_ref(&found))
+          .unwrap();
+        let record = mako.record("pi").clone();
+        let path = shared.path().join("pi/log.md");
+        let now = || fs::read_to_string(&path).unwrap();
+        let mut count = 0;
+        // Another program adds a line at the end, right before Mako replaces the file.
+        let mut change = |place: Place, before: Option<&str>, text: Option<&str>| {
+          count += 1;
+          let line = format!("Theirs {count}");
+          save_meanwhile(&path, &format!("{}\n{line}\n", now()));
+          let change = Change {
+            before: before.map(Into::into),
+            place,
+            text: text.map(Into::into),
+          };
+          let Noted::Done(id) = folder.change_log(&record, &change).unwrap() else {
+            panic!("{}", now());
+          };
+          for number in 1..=count {
+            assert!(now().contains(&format!("Theirs {number}\n")), "{}", now());
+          }
+          assert_eq!(text.is_some_and(|text| now().contains(text)), text.is_some());
+          id
+        };
+        let day = "1970-01-01".parse().unwrap();
+        let yours = |id: &str| Place::Yours {
+          day,
+          from: Some(day),
+          id: id.into(),
+        };
+        let id = change(yours(""), None, Some("My entry"));
+        change(Place::Comment(found.clone()), None, Some("My comment"));
+        change(yours(&id), Some("My entry"), None);
+        assert!(!now().contains("My entry"));
+        // This is what an undo does.
+        change(yours(&id), None, Some("My entry"));
+        assert!(now().contains("My comment"));
+      }
+    }
 
     mod check {
       use pretty_assertions::assert_eq;
@@ -850,6 +890,19 @@ mod tests {
       }
 
       #[test]
+      fn it_keeps_what_another_program_saves_at_the_last_moment() {
+        let shared = tempfile::tempdir().unwrap();
+        let mut mako = Mako::new(shared.path());
+        mako.sync("pi", "6.1", 1, true).unwrap();
+        let mut theirs = Facts::parse(&read(shared.path(), "pi")).unwrap();
+        theirs.set_part("Software", "- theirs".into());
+        save_meanwhile(&shared.path().join("pi/facts.md"), &theirs.text());
+        mako.sync("pi", "6.2", 2, true).unwrap();
+        let text = read(shared.path(), "pi");
+        assert!(text.contains("- theirs") && text.contains("Kernel: 6.2"), "{text}");
+      }
+
+      #[test]
       fn it_leaves_newer_facts_of_another_mako_alone() {
         let shared = tempfile::tempdir().unwrap();
         let week = 7 * 24 * 3_600_000;
@@ -1002,6 +1055,25 @@ mod tests {
         let (_, page) = folder.log(&record, Some(stamp)).unwrap().unwrap();
         let is_theirs = |item: &Item| matches!(&item.kind, ItemKind::Yours { text, .. } if text == "Theirs");
         assert!(page.items.iter().any(is_theirs));
+      }
+
+      #[test]
+      fn it_keeps_what_another_program_saves_at_the_last_moment() {
+        let shared = tempfile::tempdir().unwrap();
+        let mut mako = Mako::new(shared.path());
+        mako.sync("pi", "6.1", 1, true).unwrap();
+        let folder = Folder::open(shared.path()).unwrap();
+        folder
+          .write_log(mako.record("pi"), &[change("a1-1".into(), 1)])
+          .unwrap();
+        let path = shared.path().join("pi/log.md");
+        let text = fs::read_to_string(&path).unwrap();
+        save_meanwhile(&path, &(text + "\nTheirs\n"));
+        folder
+          .write_log(mako.record("pi"), &[change("a1-2".into(), 2)])
+          .unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("Theirs\n") && text.contains("Installed a1-2"), "{text}");
       }
 
       #[test]

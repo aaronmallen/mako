@@ -473,6 +473,31 @@ fn it_says_when_another_mako_moved_an_entry() {
 }
 
 #[test]
+fn it_says_when_the_file_changes_at_each_try() {
+  let mut lab = lab(1200.0, &sample());
+  lab.stage.press(&["w"]);
+  lab.stage.write("New fan");
+  let mako = lab.stage.mako.clone();
+  lab.stage.cx.update(|cx| {
+    mako.update(cx, |mako, cx| {
+      mako.docs.fail_entry(mako_docs::Problem::Busy("log.md".into()));
+      cx.notify();
+    });
+  });
+  lab.stage.draw();
+  lab.stage.save("entry-busy");
+  assert_eq!(
+    lab.stage.label("log-ask").unwrap(),
+    "Your entry was not saved: log.md changes each time that Mako tries. Another program writes to the file again and \
+     again. Mako changed nothing in it. Your text is still here. Wait until that program is done, then try again."
+  );
+  assert_eq!(text(&mut lab), "New fan");
+  lab.stage.click("log-again");
+  lab.stage.wait("the entry", |stage| !stage.shows("log-ask"));
+  assert!(lab.log().contains("New fan"));
+}
+
+#[test]
 fn it_says_when_the_log_may_not_be_written() {
   let mut lab = lab(1200.0, &sample());
   let mako = lab.stage.mako.clone();

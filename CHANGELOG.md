@@ -179,6 +179,9 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - When an agent cannot read its change log, or stops part way, the log of the host says that entries may be missing, and
   why. Mako asks again every five minutes, and the words go once that works. It said nothing before. The agent needs
   this version too.
+- When another program saves the log, the notes or the facts of a host while Mako writes the same file, Mako starts
+  again from what that program saved. It wrote over it before. When the file changes at each try, Mako says so and
+  changes nothing.
 
 ## [26.12.3] - 2026-12-28
 
