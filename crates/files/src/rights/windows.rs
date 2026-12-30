@@ -251,25 +251,8 @@ pub fn read(path: &Path) -> Result<Rights> {
 
 /// Takes the right of others to write, and leaves all else as it is.
 pub fn stop_others_writing(path: &Path) -> Result<()> {
-  let (security, user) = (Security::read(path)?, User::new()?);
-  let Some(entries) = security.entries()? else {
-    // There is no list to change, and one for this user alone would take more than the right to write.
-    return Err(ErrorKind::PermissionDenied.into());
-  };
-  for entry in entries {
-    // SAFETY: the entry lives as long as `security`, and nothing else reads it now. Its kind has a mask in this place.
-    unsafe {
-      let header = &mut (*entry).Header;
-      header.AceFlags &= !(INHERITED_ACE as u8);
-      let has_sid = matches!(header.AceType, ALLOWED | ALLOWED_CALLBACK);
-      if has_sid && !user.is_trusted(sid(entry)) {
-        if (*entry).Mask & GENERIC_ALL != 0 {
-          (*entry).Mask |= GENERIC_EXECUTE | GENERIC_READ;
-        }
-        (*entry).Mask &= !WRITE;
-      }
-    }
-  }
+  let security = Security::read(path)?;
+  take_write(&security, &User::new()?)?;
   // SAFETY: the path ends with a zero, and the list lives as long as `security`.
   check(unsafe {
     SetNamedSecurityInfoW(
@@ -300,6 +283,12 @@ fn check(code: u32) -> Result<()> {
   }
 }
 
+/// Whether this entry is of a kind that lets somebody in and has a mask and a SID in the usual places.
+fn has_sid(entry: *mut ACCESS_ALLOWED_ACE) -> bool {
+  // SAFETY: the entry comes from a list that still lives, and each kind of entry starts with a header.
+  matches!(unsafe { (*entry).Header.AceType }, ALLOWED | ALLOWED_CALLBACK)
+}
+
 /// The path as Windows takes it. A long one has to be written in full.
 fn name(path: &Path) -> Vec<u16> {
   let full = || Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?));
@@ -321,7 +310,7 @@ fn ok(result: i32) -> Result<()> {
 
 /// What an entry lets somebody else do here, or nothing when it gives nobody else a right.
 fn others_mask(entry: *mut ACCESS_ALLOWED_ACE, user: &User) -> Option<u32> {
-  // SAFETY: the entry comes from a list that still lives, and each kind of entry starts with a header.
+  // SAFETY: as in `has_sid`.
   let ACE_HEADER {
     AceFlags: flags,
     AceType: kind,
@@ -330,12 +319,27 @@ fn others_mask(entry: *mut ACCESS_ALLOWED_ACE, user: &User) -> Option<u32> {
   if u32::from(flags) & INHERIT_ONLY_ACE != 0 || DENIED.contains(&kind) {
     return None;
   }
-  if !matches!(kind, ALLOWED | ALLOWED_CALLBACK) {
+  if !has_sid(entry) {
     // Nobody knows whom it lets in.
     return Some(READ | WRITE);
   }
   // SAFETY: these two kinds have a mask and a SID in these places.
   (!user.is_trusted(sid(entry))).then(|| unsafe { (*entry).Mask })
+}
+
+/// Reads a list of rights as Windows writes it.
+fn parse(rights: &str) -> Result<Local> {
+  let mut descriptor = null_mut();
+  // SAFETY: the text ends with a zero, and the descriptor outlives the call.
+  ok(unsafe {
+    ConvertStringSecurityDescriptorToSecurityDescriptorW(
+      wide(rights.as_ref()).as_ptr(),
+      SDDL_REVISION_1,
+      &mut descriptor,
+      null_mut(),
+    )
+  })?;
+  Ok(Local(descriptor))
 }
 
 /// The rights of what this program makes: all for its user, the system and its administrators, and none from above.
@@ -351,18 +355,9 @@ fn private() -> Result<Local> {
     let length = (0..).take_while(|index| *start.add(*index) != 0).count();
     String::from_utf16_lossy(std::slice::from_raw_parts(start, length))
   };
-  let rights = format!("O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
-  let mut descriptor = null_mut();
-  // SAFETY: the text ends with a zero, and the descriptor outlives the call.
-  ok(unsafe {
-    ConvertStringSecurityDescriptorToSecurityDescriptorW(
-      wide(rights.as_ref()).as_ptr(),
-      SDDL_REVISION_1,
-      &mut descriptor,
-      null_mut(),
-    )
-  })?;
-  Ok(Local(descriptor))
+  parse(&format!(
+    "O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+  ))
 }
 
 const fn sid(entry: *mut ACCESS_ALLOWED_ACE) -> PSID {
@@ -370,6 +365,84 @@ const fn sid(entry: *mut ACCESS_ALLOWED_ACE) -> PSID {
   unsafe { (&raw mut (*entry).SidStart).cast() }
 }
 
+/// Takes the right of others to write from the list in memory. When it cannot, the list stays as it is.
+fn take_write(security: &Security, user: &User) -> Result<()> {
+  let Some(entries) = security.entries()? else {
+    // There is no list to change, and one for this user alone would take more than the right to write.
+    return Err(ErrorKind::PermissionDenied.into());
+  };
+  // An entry of another kind that lets others in would go on doing so.
+  if entries
+    .iter()
+    .any(|entry| !has_sid(*entry) && others_mask(*entry, user).is_some())
+  {
+    return Err(ErrorKind::Unsupported.into());
+  }
+  for entry in entries {
+    // SAFETY: the entry lives as long as `security`, and nothing else reads it now. Its kind has a mask in this place.
+    unsafe {
+      (*entry).Header.AceFlags &= !(INHERITED_ACE as u8);
+      if has_sid(entry) && !user.is_trusted(sid(entry)) {
+        if (*entry).Mask & GENERIC_ALL != 0 {
+          (*entry).Mask |= GENERIC_EXECUTE | GENERIC_READ;
+        }
+        (*entry).Mask &= !WRITE;
+      }
+    }
+  }
+  Ok(())
+}
+
 fn wide(text: &OsStr) -> Vec<u16> {
   text.encode_wide().chain([0]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod take_write {
+    use pretty_assertions::assert_eq;
+    use windows_sys::Win32::Security::GetSecurityDescriptorDacl;
+
+    use super::*;
+
+    /// The flags and the mask of the first entry.
+    fn first(security: &Security) -> (u8, u32) {
+      let entry = security.entries().unwrap().unwrap()[0];
+      // SAFETY: the list lives as long as `security`, and its first entry has a mask.
+      unsafe { ((*entry).Header.AceFlags, (*entry).Mask) }
+    }
+
+    /// A list where everyone may do everything, with this entry behind that one.
+    fn security(entry: &str) -> Security {
+      let descriptor = parse(&format!("D:(A;ID;FA;;;WD){entry}")).unwrap();
+      let (mut has_list, mut list, mut is_default) = (0, null_mut(), 0);
+      // SAFETY: the descriptor lives as long as the list, and each pointer is to a variable that outlives the call.
+      ok(unsafe { GetSecurityDescriptorDacl(descriptor.0, &mut has_list, &mut list, &mut is_default) }).unwrap();
+      Security {
+        list,
+        owner: null_mut(),
+        _descriptor: descriptor,
+      }
+    }
+
+    #[test]
+    fn it_changes_nothing_when_there_is_an_entry_that_it_cannot_change() {
+      let security = security("(OA;;CCDC;bf967aba-0de6-11d0-a285-00aa003049e2;;WD)");
+      let before = first(&security);
+      let error = take_write(&security, &User::new().unwrap()).unwrap_err();
+      assert_eq!(error.kind(), ErrorKind::Unsupported);
+      assert_eq!(first(&security), before);
+    }
+
+    #[test]
+    fn it_takes_the_right_to_write_beside_an_entry_that_denies() {
+      let security = security("(OD;;CCDC;bf967aba-0de6-11d0-a285-00aa003049e2;;WD)");
+      take_write(&security, &User::new().unwrap()).unwrap();
+      let (flags, mask) = first(&security);
+      assert_eq!((flags, mask & WRITE), (0, 0));
+      assert!(mask & READ != 0);
+    }
+  }
 }
