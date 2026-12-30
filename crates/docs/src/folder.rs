@@ -1,7 +1,7 @@
 use std::{
   collections::{BTreeMap, BTreeSet},
   fs,
-  io::ErrorKind,
+  io::{BufReader, ErrorKind},
   path::{Path, PathBuf},
   time::{SystemTime, UNIX_EPOCH},
 };
@@ -127,9 +127,16 @@ impl Folder {
     copies
   }
 
-  /// Finds the docs of a host, and first does what waits for them: a new name, or an end. `others` holds the folders of
-  /// the other hosts of this Mako. Without docs, `makes` tells whether to make a folder.
-  pub fn find(&self, record: &mut Record, host: &str, others: &BTreeSet<String>, makes: bool) -> Result<Spot, Problem> {
+  /// Finds the docs of a host, and first does what waits for them: a new name, or an end. `others` gives the folders of
+  /// the other hosts of this Mako, and is asked only when this host has no folder yet. Without docs, `makes` tells
+  /// whether to make a folder.
+  pub fn find(
+    &self,
+    record: &mut Record,
+    host: &str,
+    others: impl FnOnce() -> Result<BTreeSet<String>, Problem>,
+    makes: bool,
+  ) -> Result<Spot, Problem> {
     // In another root, a folder of the same name can be of another host.
     let is_same_root = record.root == self.root;
     while let Some(retired) = record.retired.last() {
@@ -159,7 +166,7 @@ impl Folder {
     }
     let name = folder_name(host);
     let existing = self.existing(&name);
-    let is_taken = others.iter().any(|other| is_same(other, &name));
+    let is_taken = others()?.iter().any(|other| is_same(other, &name));
     let folder = match existing {
       Some(existing) if !is_taken && self.has_docs(&existing) => {
         let id = self.id(&existing);
@@ -393,8 +400,8 @@ impl Folder {
   }
 
   fn id(&self, folder: &str) -> Option<String> {
-    let text = file::read(&self.root.join(folder), facts::NAME).ok()??;
-    facts::id(&text)
+    let file = fs::File::open(self.root.join(folder).join(facts::NAME)).ok()?;
+    facts::id(BufReader::new(file))
   }
 
   /// Finds the docs with this ID: in the folder where they were, or in the one that somebody renamed it to. `by_name`
@@ -505,10 +512,10 @@ mod tests {
     fn sync(&mut self, host: &str, kernel: &str, at: i64, is_new: bool) -> Result<Spot, Problem> {
       self.record(host);
       let others = self.records.iter().filter(|(name, _)| name != host);
-      let others = others.filter_map(|(_, record)| record.folder().clone()).collect();
+      let others: BTreeSet<String> = others.filter_map(|(_, record)| record.folder().clone()).collect();
       let folder = Folder::open(self.folder)?;
       let record = self.record(host);
-      let spot = folder.find(record, host, &others, true)?;
+      let spot = folder.find(record, host, || Ok(others), true)?;
       if matches!(spot, Spot::Ready(_)) {
         folder.write_facts(record, Some(&with_kernel(kernel)), at, is_new)?;
       }
@@ -659,6 +666,21 @@ mod tests {
       }
 
       #[test]
+      fn it_asks_for_the_other_folders_only_to_name_a_new_one() {
+        let shared = tempfile::tempdir().unwrap();
+        let mut mako = Mako::new(shared.path());
+        mako.sync("pi", "6.1", 1, true).unwrap();
+        let folder = Folder::open(shared.path()).unwrap();
+        let spot = folder.find(mako.record("pi"), "pi", || panic!("the folder is known"), false);
+        assert_eq!(spot, Ok(Spot::Ready(shared.path().join("pi"))));
+        // A name that may be taken never looks free.
+        let locked = Problem::Other("the database is locked".into());
+        let spot = folder.find(mako.record("nas"), "nas", || Err(locked.clone()), true);
+        assert_eq!(spot, Err(locked));
+        assert_eq!(names(shared.path()), ["pi"]);
+      }
+
+      #[test]
       fn it_finishes_a_rename_once_the_folder_is_back() {
         let shared = tempfile::tempdir().unwrap();
         let (docs, away) = (shared.path().join("docs"), shared.path().join("away"));
@@ -728,7 +750,10 @@ mod tests {
           ["pi", "pi (until 27 Dec 2026)", "pi (until 27 Dec 2026) (2)"]
         );
         assert_eq!(read(shared.path(), "pi (until 27 Dec 2026)"), old);
-        assert_ne!(facts::id(&read(shared.path(), "pi")), facts::id(&old));
+        assert_ne!(
+          facts::id(read(shared.path(), "pi").as_bytes()),
+          facts::id(old.as_bytes())
+        );
       }
 
       #[test]
@@ -770,7 +795,7 @@ mod tests {
         fs::write(shared.path().join("nas"), "A file").unwrap();
         let mut mako = Mako::new(shared.path());
         let folder = Folder::open(shared.path()).unwrap();
-        let spot = folder.find(mako.record("pi"), "pi", &BTreeSet::new(), false);
+        let spot = folder.find(mako.record("pi"), "pi", || Ok(BTreeSet::new()), false);
         assert_eq!(spot, Ok(Spot::Nothing));
         assert_eq!(mako.sync("pi", "6.1", 1, true), ready("pi"));
         assert_eq!(names(&shared.path().join("pi")), ["facts.md", "map.png"]);

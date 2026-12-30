@@ -99,12 +99,15 @@ impl Files {
     let host = settings.hosts().iter().find(|host| host.name() == name);
     let host = host.ok_or_else(|| Problem::Other(format!("There is no host named {name}.")))?;
     let (saved, mut record) = self.record(host)?;
-    let mut others = BTreeSet::new();
-    for other in settings.hosts().iter().filter(|other| other.name() != name) {
-      others.extend(self.record(other)?.1.folder().clone());
-    }
+    let others = || {
+      let mut others = BTreeSet::new();
+      for other in settings.hosts().iter().filter(|other| other.name() != name) {
+        others.extend(self.record(other)?.1.folder().clone());
+      }
+      Ok(others)
+    };
     let before = record.clone();
-    let spot = folder.find(&mut record, name, &others, makes);
+    let spot = folder.find(&mut record, name, others, makes);
     let result = act(&mut Place {
       folder: &folder,
       host,
