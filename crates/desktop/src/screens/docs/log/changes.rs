@@ -48,6 +48,9 @@ impl LogScreen {
   }
 
   fn count_line(&self, cx: &App) -> String {
+    if let Some(progress) = self.round.progress() {
+      return progress;
+    }
     let find = self.finding(cx);
     let words = self.find.read(cx).value();
     let words = words.trim();
@@ -286,12 +289,12 @@ impl Mako {
             .iter()
             .filter_map(|of| round.logs.get(of).map(|read| &read.things)),
         );
-        let _ = send.send(all);
+        let _ = send.send((all, round.logs.len() + round.problems.len()));
       });
       (round, result)
     });
     cx.spawn(async move |this, cx| {
-      while let Some(things) = receive.recv().await {
+      while let Some((things, read)) = receive.recv().await {
         let _ = this.update(cx, |this, cx| {
           let log = &mut this.docs.changes;
           if log.turn == turn {
@@ -309,6 +312,7 @@ impl Mako {
             {
               log.count = log.count.max((index + 1).next_multiple_of(STEP));
             }
+            log.round.read = read;
             log.take_changes(things, &fetching, cx);
             cx.notify();
           }
@@ -318,11 +322,15 @@ impl Mako {
       let _ = this.update(cx, |this, cx| {
         let log = &mut this.docs.changes;
         if log.turn == turn {
-          log.round = round;
+          log.round.read = round.order.len();
+          log.round.logs = round.logs;
+          log.round.problems = round.problems;
+          log.problem = None;
           log.update_news();
           log.asked = Some((Instant::now(), false));
           if let Err(problem) = result {
             log.round.logs.clear();
+            log.round.problems.clear();
             log.take(Err(problem), false, cx);
           }
           cx.notify();
@@ -400,6 +408,39 @@ impl Mako {
     self.docs.changes.page.state().scroll_by(distance);
   }
 
+  fn changes_empty(&self, cx: &App) -> Option<Div> {
+    let log = &self.docs.changes;
+    if log.round.progress().is_some() || log.problem.is_some() || log.finding(cx) != Find::default() {
+      return None;
+    }
+    let (title, body) = if self.settings.hosts().is_empty() {
+      (
+        "No hosts yet",
+        "Add the computers of your lab, and what changes on them shows here.",
+      )
+    } else if log.shown.entries == 0 {
+      (
+        "No changes yet",
+        "Mako writes here what is different from the look before, for every host.",
+      )
+    } else {
+      return None;
+    };
+    Some(
+      div()
+        .px(px(20.0))
+        .pt(px(12.0))
+        .child(
+          div()
+            .id("changes-empty")
+            .aria_label(title)
+            .child(heading(title, 8.0, &self.palette))
+            .test_support(),
+        )
+        .child(body),
+    )
+  }
+
   fn changes_filters(&self, cx: &Context<Self>) -> Div {
     let log = &self.docs.changes;
     let palette = &self.palette;
@@ -447,7 +488,9 @@ impl Mako {
           .child(
             div()
               .id("changes-count")
-              .role(Role::Status)
+              .when(log.round.read == 0 || log.round.progress().is_none(), |line| {
+                line.role(Role::Status)
+              })
               .aria_label(count.clone())
               .text_color(palette.muted)
               .min_w(px(200.0))
@@ -492,12 +535,16 @@ impl Mako {
         .when(self.settings.docs().is_none(), |head| {
           head.child(self.docs_first_use(cx))
         })
+        .children(self.changes_warnings())
         .child(
           panel(palette)
             .border_b_0()
             .py(px(12.0))
             .when(self.settings.docs().is_some(), |head| {
-              head.child(self.changes_filters(cx))
+              head
+                .child(self.changes_filters(cx))
+                .children(self.changes_less(cx))
+                .children(self.changes_empty(cx))
             }),
         )
     } else if index > log.page.rows().len() {
@@ -529,14 +576,137 @@ impl Mako {
     };
     frame.child(body).into_any_element()
   }
+
+  fn changes_less(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+    let log = &self.docs.changes;
+    let docs = &self.docs_folder.now;
+    if log.problem.is_some() || docs.problem.is_some() {
+      return None;
+    }
+    let hosts = self.settings.hosts();
+    let less: Vec<_> = hosts
+      .iter()
+      .filter_map(|host| {
+        let name = host.name();
+        let problem = log.round.problems.get(&LogOf::Host(name.clone()));
+        let why = match problem {
+          Some(Problem::Broken(_)) => "Its log.md is not text that Mako can read. Mako leaves the file alone.".into(),
+          Some(Problem::Newer) => "A newer Mako wrote its log. Update Mako to read it.".into(),
+          Some(Problem::Unanswered) => format!("Docs named {name} are in the folder already."),
+          Some(problem) => format::sentence(&format!("Mako cannot read its log: {}", reason(problem))),
+          None
+            if docs
+              .hosts
+              .get(name)
+              .is_some_and(|host| host.problem == Some(Problem::ReadOnly)) =>
+          {
+            "Its log may not be written. New changes wait in Mako.".into()
+          }
+          None => return None,
+        };
+        Some((name, why, problem == Some(&Problem::Unanswered)))
+      })
+      .collect();
+    if less.is_empty() {
+      return None;
+    }
+    let palette = &self.palette;
+    let open = log.round.is_open;
+    let verb = if less.len() == 1 { "gives" } else { "give" };
+    let action = if open { "Hide why" } else { "Show why" };
+    let label = format!(
+      "{} of {} {verb} less than a full log. {action}",
+      less.len(),
+      counted(hosts.len(), "host", "hosts")
+    );
+    Some(
+      div()
+        .mx(px(20.0))
+        .mt(px(12.0))
+        .px(px(14.0))
+        .py(px(8.0))
+        .border_2()
+        .border_color(palette.grid)
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+          button("changes-less", label.clone(), palette)
+            .h_auto()
+            .aria_expanded(open)
+            .on_click(cx.listener(move |this, _, _, cx| {
+              this.docs.changes.round.is_open = !open;
+              cx.notify();
+            }))
+            .child(label)
+            .test_support(),
+        )
+        .when(open, |panel| {
+          panel.children(less.into_iter().map(|(name, why, question)| {
+            let line = format!("{name}: {why}");
+            div()
+              .id(SharedString::from(format!("changes-why-{name}")))
+              .aria_label(line.clone())
+              .child(line)
+              .when(question, |row| {
+                row.child(
+                  button(
+                    SharedString::from(format!("changes-servers-{name}")),
+                    "Say on Servers whose they are",
+                    palette,
+                  )
+                  .on_click(cx.listener(|this, _, window, cx| this.go(Screen::Servers, window, cx)))
+                  .child("Say on Servers whose they are")
+                  .test_support(),
+                )
+              })
+              .test_support()
+          }))
+        }),
+    )
+  }
+
+  fn changes_warnings(&self) -> Option<impl IntoElement + use<>> {
+    let log = &self.docs.changes;
+    let docs = &self.docs_folder.now;
+    let palette = &self.palette;
+    let (title, body) = if let Some(problem) = log.problem.as_ref().or(docs.problem.as_ref()) {
+      match problem {
+        Problem::Gone => ("Mako cannot find the docs folder", "A drive may be unplugged or a share not mounted. Mako makes no new folder in its place. The logs come back when the folder does.".into()),
+        Problem::Full => ("The disk with the docs folder is full", "Mako cannot save. What it has to write waits until there is room.".into()),
+        Problem::ReadOnly => ("Mako may read the docs folder but not write to it", "The logs show. What Mako has to write waits until it may.".into()),
+        _ => ("Mako cannot read the docs folder", format::sentence(&reason(problem))),
+      }
+    } else if let Some(problem) = log.round.problems.get(&LogOf::Lab) {
+      let why = match problem {
+        Problem::Broken(_) => "lab-log.md is not text that Mako can read. Mako leaves the file alone.".into(),
+        Problem::Newer => "A newer Mako wrote lab-log.md. Update Mako to read it.".into(),
+        _ => format::sentence(&format!("Mako cannot read lab-log.md: {}", reason(problem))),
+      };
+      (
+        "Mako cannot read the log of the whole lab",
+        format!("{why} The logs of the hosts show below."),
+      )
+    } else if docs.lab.problem == Some(Problem::ReadOnly) {
+      (
+        "Mako cannot write the log of the whole lab",
+        "lab-log.md may not be written. Its entries show below. You can still write entries for hosts.".into(),
+      )
+    } else {
+      return None;
+    };
+    Some(notice("changes-warning", title, &body, palette.warn, palette.warn).test_support())
+  }
 }
 
 #[derive(Clone, Default)]
 pub(super) struct Round {
   folder: Option<PathBuf>,
+  is_open: bool,
   logs: BTreeMap<LogOf, Read>,
   order: Vec<LogOf>,
   problems: BTreeMap<LogOf, Problem>,
+  read: usize,
 }
 
 impl Round {
@@ -565,6 +735,22 @@ impl Round {
         " {} hosts could not be searched. The box below names them.",
         names.len()
       ),
+    }
+  }
+
+  fn progress(&self) -> Option<String> {
+    let total = self.order.len().checked_sub(1)?;
+    if self.read >= self.order.len() {
+      None
+    } else if total == 0 {
+      Some("Reading the log of the whole lab…".into())
+    } else if self.read == 0 {
+      Some(format!("Reading the logs of {}…", counted(total, "host", "hosts")))
+    } else {
+      Some(format!(
+        "Read {} of {total} logs so far. The others join as they are read.",
+        self.read
+      ))
     }
   }
 }

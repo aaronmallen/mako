@@ -1,5 +1,6 @@
 use std::{fmt::Write, fs};
 
+use mako_docs::Problem;
 use pretty_assertions::assert_eq;
 
 use super::{notes::Lab, *};
@@ -44,6 +45,21 @@ fn three(width: f32) -> Lab {
     stage.shows("log lab you-000001") && stage.shows("log host \"lab\" a1-1")
   });
   lab
+}
+
+#[test]
+fn it_answers_a_question_on_servers_from_the_list_of_missing_logs() {
+  let mut lab = three(900.0);
+  let path = lab.docs.path().join("unknown");
+  fs::create_dir(&path).unwrap();
+  fs::write(path.join("log.md"), START).unwrap();
+  let host = Host::new("unknown", "127.0.0.1:4", SourceType::Ssh).unwrap();
+  lab.stage.monitor.add_host(host, "").unwrap();
+  lab.use_folder(true);
+  lab.stage.wait("a question", |stage| stage.shows("changes-less"));
+  lab.stage.click("changes-less");
+  lab.stage.click("changes-servers-unknown");
+  assert_eq!(lab.stage.read(|mako| mako.screen.clone()), Screen::Servers);
 }
 
 #[test]
@@ -180,6 +196,58 @@ fn it_keeps_folds_apart_and_names_every_log() {
 }
 
 #[test]
+fn it_keeps_the_lab_when_twenty_logs_fail_and_when_no_hosts_remain() {
+  let mut lab = three(560.0);
+  lab.stage.open(Screen::Servers);
+  for port in 4..=20 {
+    let name = format!("extra-{port}");
+    fs::create_dir(lab.docs.path().join(&name)).unwrap();
+    fs::write(lab.docs.path().join(&name).join("log.md"), START).unwrap();
+    let host = Host::new(&name, &format!("127.0.0.1:{port}"), SourceType::Ssh).unwrap();
+    lab.stage.monitor.add_host(host, "").unwrap();
+  }
+  for host in ["box", "lab", "nas"] {
+    let file = lab.docs.path().join(host).join("log.md");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(file).unwrap();
+  }
+  lab.use_folder(true);
+  lab.stage.resize(560.0, 400.0);
+  lab.stage.press(&["t"]);
+  lab.stage.wait("twenty failed logs", |stage| {
+    stage
+      .label("changes-less")
+      .is_some_and(|line| line.starts_with("20 of 20"))
+  });
+  for _ in 0..8 {
+    if lab.stage.center("changes-less".into()).y < gpui_kit::px(390.0) {
+      break;
+    }
+    lab.stage.press(&["pagedown"]);
+  }
+  lab.stage.click("changes-less");
+  assert!(
+    lab
+      .stage
+      .label("changes-why-box")
+      .unwrap()
+      .contains("Mako cannot read its log")
+  );
+  lab.stage.press(&["end"]);
+  assert!(lab.stage.shows("log lab you-000001"));
+  lab.stage.save("changes-many-errors");
+  lab.stage.open(Screen::Servers);
+  for host in lab.stage.monitor.settings().hosts() {
+    lab.stage.monitor.remove_host(host.name()).unwrap();
+  }
+  lab.use_folder(true);
+  lab.stage.resize(560.0, 1200.0);
+  lab.stage.press(&["t"]);
+  lab.stage.wait("lab alone", |stage| stage.shows("log lab you-000001"));
+  assert_eq!(lab.stage.label("changes-empty").unwrap(), "No hosts yet");
+}
+
+#[test]
 fn it_keeps_two_hosts_new_entries_back_while_folds_work_and_a_comment_changes() {
   let mut lab = three(900.0);
   let stage = &mut lab.stage;
@@ -250,6 +318,43 @@ fn it_loads_a_hundred_at_a_time_and_follows_an_outside_edit_while_paused() {
 }
 
 #[test]
+fn it_names_broken_logs_and_reads_them_again_after_a_fix() {
+  let mut lab = three(560.0);
+  let root = lab.docs.path();
+  let good = fs::read(root.join("box/log.md")).unwrap();
+  fs::write(root.join("box/log.md"), [0xff]).unwrap();
+  fs::write(root.join("nas/log.md"), START.replace("log 1", "log 2")).unwrap();
+  fs::write(root.join("lab-log.md"), [0xff]).unwrap();
+  let stage = &mut lab.stage;
+  stage.wait("two hosts and the lab", |stage| {
+    stage.shows("changes-warning") && stage.shows("changes-less")
+  });
+  assert!(
+    stage
+      .label("changes-warning")
+      .unwrap()
+      .contains("lab-log.md is not text")
+  );
+  assert_eq!(
+    stage.label("changes-less").unwrap(),
+    "2 of 3 hosts give less than a full log. Show why"
+  );
+  stage.click("changes-less");
+  assert!(stage.label("changes-why-box").unwrap().contains("not text"));
+  assert!(stage.label("changes-why-nas").unwrap().contains("newer Mako"));
+  assert!(stage.shows("log host \"lab\" a1-1"));
+  stage.save("changes-errors");
+  stage.turn_theme(Mode::Dark);
+  stage.save("changes-errors-dark");
+  for file in ["box/log.md", "nas/log.md", "lab-log.md"] {
+    fs::write(root.join(file), &good).unwrap();
+  }
+  stage.wait("all logs back", |stage| {
+    !stage.shows("changes-warning") && !stage.shows("changes-less") && stage.shows("log host \"box\" a1-1")
+  });
+}
+
+#[test]
 fn it_narrows_a_long_host_list_by_name_and_follows_a_rename() {
   let mut lab = three(560.0);
   lab.stage.open(Screen::Servers);
@@ -304,6 +409,22 @@ fn it_opens_by_key_or_pointer_and_leaves_the_key_to_a_field() {
   assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Lookup);
   stage.click("Changes");
   assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Changes);
+}
+
+#[test]
+fn it_reads_the_folder_again_when_it_returns() {
+  let mut lab = three(900.0);
+  let root = lab.docs.path();
+  let away = root.with_extension("away");
+  fs::rename(root, &away).unwrap();
+  lab.stage.wait("folder missing", |stage| {
+    stage.shows("changes-warning") && !stage.shows("log lab you-000001")
+  });
+  fs::rename(away, root).unwrap();
+  assert!(!lab.stage.shows("changes-less"));
+  lab.stage.wait("folder back", |stage| {
+    !stage.shows("changes-warning") && stage.shows("log lab you-000001")
+  });
 }
 
 #[test]
@@ -384,4 +505,27 @@ fn it_shows_an_entire_entry_for_a_comment_and_names_a_broken_log() {
   lab
     .stage
     .wait("typed text", |stage| stage.shows("log host \"box\" typed 1"));
+}
+
+#[test]
+fn it_shows_one_warning_for_a_full_or_read_only_folder_or_lab_file() {
+  let mut lab = three(900.0);
+  let stage = &mut lab.stage;
+  for (problem, words) in [
+    (Some(Problem::Full), "disk with the docs folder is full"),
+    (Some(Problem::ReadOnly), "may read the docs folder"),
+    (None, "cannot write the log of the whole lab"),
+  ] {
+    stage.cx.update(|cx| {
+      stage.mako.update(cx, |mako, cx| {
+        mako.docs_folder.now.problem = problem;
+        mako.docs_folder.now.lab.problem = Some(Problem::ReadOnly);
+        cx.notify();
+      })
+    });
+    stage.draw();
+    assert!(stage.label("changes-warning").unwrap().contains(words));
+    assert!(stage.shows("log lab you-000001"));
+    assert!(!stage.shows("changes-less"));
+  }
 }
