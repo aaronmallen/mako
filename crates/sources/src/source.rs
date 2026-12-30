@@ -272,6 +272,16 @@ mod tests {
           }
         }
 
+        /// Waits for a snapshot that has the list of apps.
+        async fn apps(&mut self) -> Box<Snapshot> {
+          loop {
+            let snapshot = self.snapshot().await;
+            if snapshot.apps().is_some() {
+              return snapshot;
+            }
+          }
+        }
+
         /// Waits until the host is lost, and fails on an event that a watcher has no use for.
         async fn lose(&mut self) -> Cause {
           loop {
@@ -345,6 +355,24 @@ mod tests {
       }
 
       #[tokio::test]
+      async fn it_asks_truenas_for_no_live_app_or_container_data() {
+        for version in [OLDER, NEWEST] {
+          let nas = Nas::start(version).await;
+          let snapshot = Watch::start(trusted(&nas)).apps().await;
+          assert_eq!(snapshot.apps().unwrap().len(), 2);
+          assert_eq!(nas.calls("container.query"), 0);
+          let script = nas.script();
+          let subscribed: Vec<_> = script
+            .received
+            .iter()
+            .filter(|(method, _)| method == "core.subscribe")
+            .map(|(_, sent)| sent[0].as_str().unwrap())
+            .collect();
+          assert_eq!(subscribed, [r#"reporting.realtime:{"interval":2}"#]);
+        }
+      }
+
+      #[tokio::test]
       async fn it_logs_an_id_and_a_cause_and_no_word_of_an_error() {
         recorder::start();
         let refusal = || Answer::Error(json!({"code":-32001,"message":MARK,"data":{"reason":MARK}}));
@@ -363,16 +391,9 @@ mod tests {
           }
 
           nas.on("privilege.become_readonly", move |_| refusal());
-          for method in ["app.query", "container.query", "system.info"] {
+          for method in ["app.query", "system.info"] {
             nas.on(method, |_| Answer::Result(json!({MARK:[MARK]})));
           }
-          nas.on("core.subscribe", move |request| {
-            if request.to_string().contains("realtime") {
-              Answer::Usual
-            } else {
-              refusal()
-            }
-          });
           Watch::start(trusted(&nas)).snapshot().await;
           nas.on("core.subscribe", move |_| refusal());
           assert_eq!(Watch::start(trusted(&nas)).lose().await, Cause::CannotRead);
@@ -399,7 +420,12 @@ mod tests {
         }
         let log = recorder::text();
         let lines: Vec<&str> = log.lines().filter(|line| line.contains(ID)).collect();
-        for cause in ["CertificateChanged", "OldAgent", "NoAnswer", "no app stats: CannotRead"] {
+        for cause in [
+          "CertificateChanged",
+          "OldAgent",
+          "NoAnswer",
+          "no read-only login: CannotRead",
+        ] {
           assert!(lines.contains(&format!("{ID}: {cause}").as_str()), "{log}");
         }
         for secret in [MARK, "127.0.0.1", KEY, OWNER] {

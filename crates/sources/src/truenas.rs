@@ -183,14 +183,16 @@ pub async fn run(
   client
     .call("core.subscribe", json!(["reporting.realtime:{\"interval\":2}"]))
     .await?;
-  if let Err(error) = client
-    .call("core.subscribe", json!(["app.stats:{\"interval\":2}"]))
-    .await
+  // No alert reads what an app uses, or any container.
+  if !reporter.is_watcher()
+    && let Err(error) = client
+      .call("core.subscribe", json!(["app.stats:{\"interval\":2}"]))
+      .await
   {
     log::warn!("{}: no app stats: {}", host.name(), reporter.explain(&error));
   }
   let mut methods = vec!["system.info", "app.query"];
-  if version == NEWEST {
+  if version == NEWEST && !reporter.is_watcher() {
     let answer = client.call("container.query", json!([])).await;
     if !answer.as_ref().is_err_and(is_refusal) {
       methods.push("container.query");
