@@ -1,4 +1,4 @@
-use std::{cell::Cell, rc::Rc};
+use std::{borrow::Cow, cell::Cell, rc::Rc};
 
 use gpui_kit::{
   Bounds, ContentMask, IntoElement, PathBuilder, Pixels, Point, Rgba, Styled, Window, canvas, fill, point, px, size,
@@ -198,9 +198,11 @@ pub fn chart(lines: Vec<Line>, frame: Frame, area: Rc<Cell<Bounds<Pixels>>>) -> 
           bounds,
         }),
         |window| {
+          let width = f32::from(bounds.size.width) * window.scale_factor();
           for line in &lines {
             for part in &line.parts {
-              match (&part[..], frame.style) {
+              let points = columns(part, width);
+              match (&points[..], frame.style) {
                 ([only], _) => frame.draw_steps(&[*only], line, bounds, window),
                 (part, GraphStyle::SixteenBit) => frame.draw_steps(&stairs(part), line, bounds, window),
                 (part, GraphStyle::Smooth) => frame.draw_smooth(part, line, bounds, window),
@@ -219,6 +221,37 @@ pub fn chart(lines: Vec<Line>, frame: Frame, area: Rc<Cell<Bounds<Pixels>>>) -> 
 pub fn spot(at: i64, value: f64, (from, to): (i64, i64), top: f64) -> Spot {
   let x = (at - from) as f64 / (to - from).max(1) as f64;
   (x as f32, (value / top).clamp(0.0, 1.0) as f32)
+}
+
+/// Keep the ends and both extremes of each pixel in time order. Only the drawing drops points.
+fn columns(part: &[Spot], width: f32) -> Cow<'_, [Spot]> {
+  if width <= 0.0 || part.len() <= width as usize {
+    return Cow::Borrowed(part);
+  }
+  let pixel = |spot: &Spot| (spot.0 * width).floor();
+  let mut points = Vec::with_capacity(part.len());
+  for group in part.chunk_by(|a, b| pixel(a) == pixel(b)) {
+    let (mut low, mut high) = (0, 0);
+    for (index, point) in group.iter().enumerate().skip(1) {
+      if point.1 < group[low].1 {
+        low = index;
+      }
+      if point.1 > group[high].1 {
+        high = index;
+      }
+    }
+    points.push(group[0]);
+    let last = group.len() - 1;
+    for index in [low.min(high), low.max(high)] {
+      if index > 0 && index < last {
+        points.push(group[index]);
+      }
+    }
+    if last > 0 {
+      points.push(group[last]);
+    }
+  }
+  Cow::Owned(points)
 }
 
 /// The parts of a run that a dashed 16-bit line draws, when the line is already this long.
@@ -245,6 +278,38 @@ fn stairs(part: &[Spot]) -> Vec<Spot> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  mod columns {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_keeps_both_extremes_in_order_between_the_ends() {
+      let part = [(0.0, 0.3), (0.1, 1.0), (0.2, 0.4), (0.3, 0.0), (0.4, 0.5)];
+      assert_eq!(&*columns(&part, 1.0), &[part[0], part[1], part[3], part[4]]);
+      for width in [0.0, 6.0, 12.0] {
+        assert!(matches!(columns(&part, width), Cow::Borrowed(_)));
+      }
+    }
+
+    #[test]
+    fn it_keeps_the_full_height_of_a_moving_spike_in_both_styles() {
+      for start in 0..50 {
+        let span = (start * 100, start * 100 + 120_000);
+        let points: Vec<_> = (start..start + 1200)
+          .map(|i| spot(i * 100, if i == 600 { 100.0 } else { 0.0 }, span, 100.0))
+          .collect();
+        let peak = spot(60_000, 100.0, span, 100.0);
+        for width in [100.0, 200.0, 900.0] {
+          let smooth = columns(&points, width);
+          assert!(smooth.len() <= 4 * width as usize);
+          assert!(smooth.contains(&peak));
+          assert!(stairs(&smooth).contains(&peak));
+        }
+      }
+    }
+  }
 
   mod dashes {
     use pretty_assertions::assert_eq;

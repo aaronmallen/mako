@@ -60,6 +60,29 @@ fn broken_hosts() -> Vec<HostState> {
 }
 
 #[test]
+fn it_draws_a_single_fast_spike_and_keeps_its_value_at_the_pointer() {
+  let host = Host::new("peak", "peak.lan", SourceType::Agent).unwrap();
+  let mut state = HostState::new(host, None, Vec::new());
+  state.apply(&Event::Connected("agent".into()));
+  let now = mako_model::now();
+  for step in 0..=1200 {
+    let cpu = if step == 600 { 100.0 } else { 0.0 };
+    let snapshot = Snapshot::default().with_at(now - (1200 - step) * 100).with_cpu(cpu);
+    state.apply(&Event::Snapshot(Box::new(snapshot)));
+  }
+  let mut stage = Stage::with_size(560.0, 1600.0, vec![state]);
+  stage.set_clock();
+  for style in ["Smooth", "Pixel"] {
+    stage.press(&["o"]);
+    stage.click(SharedString::from(format!("Graph style: {style}")));
+    stage.press(&["m"]);
+    stage.save(&format!("peak-{style}"));
+    stage.point_at("chart-CPU", 0.5, 0.5);
+    assert!(stage.tip().contains("peak 100%"), "{}", stage.tip());
+  }
+}
+
+#[test]
 fn it_draws_every_graph_in_the_style_from_options() {
   for (width, mode) in [(1200.0, Mode::Dark), (560.0, Mode::Light)] {
     let mut stage = Stage::with_size(width, 2400.0, broken_hosts());
