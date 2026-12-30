@@ -115,9 +115,9 @@ impl Setup {
     for item in &self.destinations {
       check::check_name(&item.value, Some(item.id), &self.destinations)?;
     }
+    // Mako takes any number of hosts, also two whose names differ only in case, so the names say nothing about the file.
     for item in &self.hosts {
       item.value.check()?;
-      check::check_name(&item.value, Some(item.id), &self.hosts)?;
     }
     for item in &self.rules {
       item.value.check()?;
@@ -477,6 +477,26 @@ mod tests {
         let copy = Rule::new("Other", rule.condition(), RuleHosts::Every, Vec::new(), rule.starter());
         twice.rules.push(Item::new(id(21), copy));
         assert_eq!(twice.checked(), Err(CheckError::new(Field::Starter, Problem::Taken)));
+      }
+
+      #[test]
+      fn it_refuses_a_destination_or_a_rule_whose_name_is_taken_and_a_host_with_a_wrong_address() {
+        let mut destinations = setup();
+        let copy = Destination::new("PLACE 10", destinations.destinations[0].value().service().clone());
+        destinations.destinations.push(Item::new(id(14), copy));
+        let mut rules = setup();
+        let condition = rules.rules[0].value().condition();
+        let copy = Rule::new("HOST DOWN", condition, RuleHosts::Every, Vec::new(), None);
+        rules.rules.push(Item::new(id(21), copy));
+        let mut hosts = setup();
+        hosts.hosts[0] = hosts.hosts[0].changed(WatchedHost::new("box", "sam@box.lan", HostSource::Agent));
+        for (setup, field, problem) in [
+          (destinations, Field::Name, Problem::Taken),
+          (rules, Field::Name, Problem::Taken),
+          (hosts, Field::Address, Problem::WrongAddress),
+        ] {
+          assert_eq!(setup.checked(), Err(CheckError::new(field, problem)));
+        }
       }
 
       #[test]

@@ -438,6 +438,23 @@ mod tests {
       use super::*;
 
       #[test]
+      fn it_writes_each_list_of_hosts_that_mako_takes_so_that_it_can_read_it() {
+        let many = (0..201).map(|number| format!("host-{number}"));
+        for names in [vec!["Pi".to_owned(), "pi".to_owned()], many.collect()] {
+          let folder = tempfile::tempdir().unwrap();
+          let mut watcher = open(folder.path()).unwrap();
+          let host = |name: &String| {
+            let value = WatchedHost::new(name, "box.lan", HostSource::Agent);
+            Item::new(ItemId::random().unwrap(), value)
+          };
+          let hosts: Vec<_> = names.iter().map(host).collect();
+          watcher.set_hosts(Now::default(), &hosts);
+          drop(watcher);
+          assert_eq!(open(folder.path()).unwrap().setup().hosts, hosts);
+        }
+      }
+
+      #[test]
       fn it_writes_no_key_of_a_host() {
         let folder = tempfile::tempdir().unwrap();
         let mut watcher = open(folder.path()).unwrap();

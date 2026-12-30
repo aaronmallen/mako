@@ -156,6 +156,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   version of one while it wrote the other.
 - When another computer takes the name of a host while its agent sends what changed there, the log of the new computer
   gets none of it. An entry of the old one could end up there.
+- The watcher starts again with two hosts whose names differ only in case, such as `Pi` and `pi`, and with more than 200
+  hosts. It took its file for damaged, so nothing watched and no alert went out.
 
 ## [26.12.3] - 2026-12-28
 
