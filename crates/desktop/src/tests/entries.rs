@@ -190,6 +190,64 @@ fn it_comments_on_an_entry_of_mako() {
 }
 
 #[test]
+fn it_keeps_a_delete_and_its_undo_on_their_host() {
+  for (id, words) in [("a1b2-9", "I did this by hand."), ("you-000001", "New router.")] {
+    let mut lab = lab(1200.0, &sample());
+    let den = Host::new("den", "127.0.0.1:1", SourceType::Ssh).unwrap();
+    lab.stage.monitor.add_host(den, "").unwrap();
+    // This also shows the new host.
+    lab.use_folder(true);
+    // It shows its change log from now on.
+    lab.stage.open(Screen::Host("den".into()));
+    lab.stage.press(&["d", "3"]);
+    lab.stage.wait("the other log", |stage| stage.shows("log-add"));
+    let said = lab.stage.label("log-said");
+    lab.stage.open(Screen::Host("box".into()));
+    let other = lab.docs.path().join("den/log.md");
+    let before = std::fs::read_to_string(&other).ok();
+    let delete = format!("log delete {id}");
+    // Each answer waits until the next `draw`, and then the other host is open.
+    let leave = |lab: &mut Lab, button: String| {
+      lab.stage.press_only(SharedString::from(button));
+      lab.stage.open(Screen::Host("den".into()));
+      lab.stage.wait("the other log", |stage| stage.shows("log-add"));
+      assert!(!lab.stage.shows("log-deleted"), "{id}");
+      assert_eq!(lab.stage.label("log-said"), said, "{id}");
+      assert_eq!(std::fs::read_to_string(&other).ok(), before, "{id}");
+      lab.stage.open(Screen::Host("box".into()));
+    };
+    let find = |lab: &mut Lab, button: &str| {
+      lab.stage.wait(button, |stage| stage.find(button.to_owned()).is_some());
+    };
+    find(&mut lab, &delete);
+    leave(&mut lab, delete.clone());
+    assert!(!lab.log().contains(words));
+    // A delete that fails is no news there either.
+    lab.write_log(&sample());
+    find(&mut lab, &delete);
+    lab.write_log(&sample().replace(words, "Theirs."));
+    leave(&mut lab, delete.clone());
+    assert!(lab.log().contains("Theirs."));
+    lab.write_log(&sample());
+    // It reads the log anew after another host.
+    lab.stage.open(Screen::Host("den".into()));
+    lab.stage.open(Screen::Host("box".into()));
+    find(&mut lab, &delete);
+    for is_taken in [false, true] {
+      lab.stage.click(SharedString::from(delete.clone()));
+      lab.stage.wait("the way back", |stage| stage.shows("log-undo"));
+      assert!(!lab.log().contains(words));
+      if is_taken {
+        lab.write_log(&sample().replace(words, "Theirs."));
+      }
+      leave(&mut lab, "log-undo".into());
+      assert_eq!(lab.log().contains(words), !is_taken, "{id}");
+      find(&mut lab, &delete);
+    }
+  }
+}
+
+#[test]
 fn it_keeps_a_day_that_changes_during_a_save() {
   let mut lab = lab(1200.0, &sample());
   lab.stage.press(&["w"]);

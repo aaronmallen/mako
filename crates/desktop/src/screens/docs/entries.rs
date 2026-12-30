@@ -532,13 +532,18 @@ impl Mako {
       text: None,
     };
     let (monitor, host) = (self.monitor.clone(), self.docs.log.host().to_owned());
-    let deleting = cx
-      .background_executor()
-      .spawn(async move { monitor.note(&host, &change) });
+    let deleting = cx.background_executor().spawn(async move {
+      let noted = monitor.note(&host, &change);
+      (host, noted)
+    });
     cx.spawn_in(window, async move |this, cx| {
-      let noted = deleting.await;
+      let (host, noted) = deleting.await;
       let _ = this.update_in(cx, |this, window, cx| {
         let log = &mut this.docs.log;
+        // The log of another host is open now, and this is no news of it.
+        if log.host() != host {
+          return;
+        }
         log.said = None;
         match noted {
           Ok(Noted::Done(_)) => {
@@ -551,6 +556,7 @@ impl Mako {
                 text: Some(text),
               },
               focus,
+              host,
               noun,
             });
             // The line with "Undo" is above the log.
@@ -812,14 +818,18 @@ impl Mako {
     let Some(undo) = &self.docs.log.undo else {
       return;
     };
-    let (change, noun) = (undo.change.clone(), undo.noun);
-    let (monitor, host) = (self.monitor.clone(), self.docs.log.host().to_owned());
-    let writing = cx
-      .background_executor()
-      .spawn(async move { monitor.note(&host, &change) });
+    let (change, host, noun) = (undo.change.clone(), undo.host.clone(), undo.noun);
+    let monitor = self.monitor.clone();
+    let writing = cx.background_executor().spawn(async move {
+      let noted = monitor.note(&host, &change);
+      (host, noted)
+    });
     cx.spawn_in(window, async move |this, cx| {
-      let noted = writing.await;
+      let (host, noted) = writing.await;
       let _ = this.update_in(cx, |this, window, cx| {
+        if this.docs.log.host() != host {
+          return;
+        }
         let mut key = None;
         match noted {
           Ok(Noted::Done(id)) => {
@@ -938,6 +948,8 @@ impl Target {
 pub(super) struct Undo {
   change: Change,
   focus: FocusHandle,
+  /// The host whose log they were in.
+  host: String,
   noun: &'static str,
 }
 
