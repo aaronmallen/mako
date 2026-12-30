@@ -60,6 +60,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   when Podman, or Docker on Windows, was set to use another computer.
 - When you pick another docs folder, Mako asks before it uses a folder there with the name of a host and no ID of its
   docs. It took that folder for the one of the host and wrote in it.
+- A Mako that slept while it saved notes, or whose share did not answer for a while, no longer writes over what another
+  Mako saved meanwhile. It says that the save failed.
 
 ## [26.12.3] - 2026-12-28
 

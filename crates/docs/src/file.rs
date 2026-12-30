@@ -82,7 +82,8 @@ impl Lock {
     Ok(())
   }
 
-  /// Puts this text in a file of the folder, or leaves the file as it was. A link stays a link.
+  /// Puts this text in a file of the folder, or leaves the file as it was. A link stays a link. It fails when another
+  /// Mako took the lock from this one meanwhile.
   pub fn write(&self, name: &str, text: &str) -> Result<(), Problem> {
     let path = self.folder.join(name);
     let (target, old) = match fs::canonicalize(&path) {
@@ -114,18 +115,24 @@ impl Lock {
     }
     file.write_all(text.as_bytes())?;
     mako_files::sync(file.as_file())?;
+    if !self.is_held() {
+      return Err(Problem::Other("another Mako wrote to these docs meanwhile".into()));
+    }
     // The library replaces no file on Windows that another program has open to read. The standard one does.
     fs::rename(file.into_temp_path(), target)?;
     Ok(())
+  }
+
+  /// Whether the lock is still its own. Another Mako can take it from one that slept for a while.
+  fn is_held(&self) -> bool {
+    fs::read(self.folder.join(LOCK)).is_ok_and(|owner| owner == self.token.as_bytes())
   }
 }
 
 impl Drop for Lock {
   fn drop(&mut self) {
-    let path = self.folder.join(LOCK);
-    // Another Mako can have taken it from one that slept for a while.
-    if fs::read(&path).is_ok_and(|owner| owner == self.token.as_bytes()) {
-      let _ = fs::remove_file(path);
+    if self.is_held() {
+      let _ = fs::remove_file(self.folder.join(LOCK));
     }
   }
 }
@@ -187,6 +194,19 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[test]
+      fn it_leaves_the_newer_text_to_a_mako_that_took_over() {
+        let folder = tempfile::tempdir().unwrap();
+        let first = Lock::take(folder.path()).unwrap();
+        let second = Lock::take_after(folder.path(), Duration::from_millis(100)).unwrap();
+        second.write("notes.md", "second").unwrap();
+        assert!(matches!(first.write("notes.md", "first"), Err(Problem::Other(_))));
+        drop(second);
+        assert!(matches!(first.write("notes.md", "first"), Err(Problem::Other(_))));
+        assert_eq!(read(folder.path(), "notes.md").unwrap().as_deref(), Some("second"));
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+      }
 
       #[test]
       fn it_takes_turns_and_leaves_nothing_behind() {
