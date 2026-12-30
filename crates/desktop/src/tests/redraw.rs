@@ -61,6 +61,32 @@ fn it_asks_for_fast_readings_only_while_the_host_shows() {
 }
 
 #[test]
+fn it_disables_the_choices_when_a_variable_sets_the_time() {
+  if std::env::var_os("MAKO_TEST_REDRAW").is_none() {
+    let name = std::thread::current().name().unwrap().to_owned();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+      .args(["--exact", &name])
+      .env("MAKO_TEST_REDRAW", "1")
+      .env("MAKO_REDRAW", "300ms")
+      .output()
+      .unwrap();
+    let said = String::from_utf8_lossy(&child.stdout);
+    assert!(child.status.success() && said.contains("1 passed"), "{said}");
+    return;
+  }
+  let mut stage = Stage::new(Vec::new());
+  stage.open(Screen::Options);
+  for id in ["redraw-minus", "redraw-plus", "Redraw interval: 2s"] {
+    assert_eq!(stage.find(id.into()).unwrap().disabled(), Some(true));
+  }
+  stage.press(&["+"]);
+  stage.cx.advance_clock(Duration::from_secs(1));
+  assert_eq!(stage.read(Mako::redraw).to_string(), "300ms");
+  assert!(!stage.folder.path().join("config.toml").exists());
+  stage.save("redraw-locked");
+}
+
+#[test]
 fn it_draws_at_most_once_a_second_while_hidden() {
   let mut stage = Stage::with_themes("redraw = '100ms'\nbackground_update = true", &[], Vec::new());
   stage.press(&["space"]);
@@ -86,6 +112,21 @@ fn it_keeps_another_change_while_the_time_waits() {
   stage.open(Screen::Help);
   assert_eq!(stage.monitor.settings().clock(), &Clock::Twelve);
   assert_eq!(stage.monitor.settings().redraw(), Redraw::TWO);
+}
+
+#[test]
+fn it_repeats_a_held_button_and_saves_once_after_release() {
+  let mut stage = Stage::new(Vec::new());
+  stage.open(Screen::Options);
+  let at = stage.center("redraw-plus".into());
+  stage.pointer(at, false, true);
+  stage.cx.advance_clock(Duration::from_millis(700));
+  stage.release(at);
+  let time = stage.read(Mako::redraw);
+  assert!(time > Redraw::ONE.shifted(1));
+  assert_eq!(stage.monitor.settings().redraw(), Redraw::ONE);
+  stage.cx.advance_clock(Duration::from_secs(1));
+  assert_eq!(stage.monitor.settings().redraw(), time);
 }
 
 #[test]
@@ -125,6 +166,51 @@ fn it_saves_before_leaving_and_stays_once_on_failure() {
       }
     }
   }
+}
+
+#[test]
+fn it_steps_from_the_keyboard_in_options() {
+  let mut stage = Stage::with_size(1360.0, 1800.0, Vec::new());
+  stage.open(Screen::Options);
+  for _ in 0..60 {
+    if stage.find("redraw-minus".into()).unwrap().focused() == Some(true) {
+      break;
+    }
+    stage.press(&["tab"]);
+  }
+  stage.save("redraw-focus");
+  stage.press(&["enter"]);
+  assert_eq!(stage.read(Mako::redraw).to_string(), "900ms");
+}
+
+#[test]
+fn it_steps_in_both_directions_and_reopens_at_the_saved_time() {
+  let mut stage = Stage::new(Vec::new());
+  stage.open(Screen::Options);
+  stage.click("Redraw interval: 100ms");
+  assert_eq!(stage.find("redraw-minus".into()).unwrap().disabled(), Some(true));
+  stage.click("redraw-plus");
+  stage.click("redraw-plus");
+  assert_eq!(
+    stage.label("redraw-time").as_deref(),
+    Some("Redraw interval, 300 milliseconds")
+  );
+  stage.save("redraw-light");
+  stage.click("Redraw interval: 10s");
+  assert_eq!(stage.find("redraw-plus".into()).unwrap().disabled(), Some(true));
+  stage.click("redraw-minus");
+  stage.cx.advance_clock(Duration::from_millis(500));
+  let text = std::fs::read_to_string(stage.folder.path().join("config.toml")).unwrap();
+  assert!(text.contains("redraw = \"9.9s\""));
+  let mut again = Stage::with_themes(&text, &[], Vec::new());
+  again.turn_theme(Mode::Dark);
+  again.resize(560.0, 1800.0);
+  again.open(Screen::Options);
+  assert_eq!(
+    again.label("redraw-time").as_deref(),
+    Some("Redraw interval, 9.9 seconds")
+  );
+  again.save("redraw-dark");
 }
 
 #[test]

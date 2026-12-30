@@ -324,6 +324,7 @@ impl Mako {
   }
 
   pub(crate) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+    self.options.holding = None;
     self.is_visible = visible;
     self.last_tick = None;
     self.start_ticker(cx);
@@ -375,6 +376,7 @@ impl Mako {
     if screen != Screen::Alerts {
       self.alerts.leave();
     }
+    self.options.holding = None;
     self.overview.leave();
     self.servers.leave();
     if screen == Screen::Changes {

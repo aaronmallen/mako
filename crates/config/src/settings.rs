@@ -172,12 +172,26 @@ pub struct Redraw(u8);
 impl Redraw {
   pub const ALL: [Self; 4] = [Self::ONE, Self::TWO, Self::FIVE, Self::TEN];
   pub const FIVE: Self = Self(50);
+  pub const HALF: Self = Self(5);
+  pub const LEAST: Self = Self(1);
   pub const ONE: Self = Self(10);
   pub const TEN: Self = Self(100);
   pub const TWO: Self = Self(20);
 
   pub const fn interval(self) -> Duration {
     Duration::from_millis(self.0 as u64 * 100)
+  }
+
+  pub fn shifted(self, steps: i8) -> Self {
+    Self(self.0.saturating_add_signed(steps).clamp(1, 100))
+  }
+
+  pub fn spoken(self) -> String {
+    match self.0 {
+      1..=9 => format!("{} milliseconds", self.interval().as_millis()),
+      10 => "1 second".into(),
+      _ => format!("{} seconds", f32::from(self.0) / 10.0),
+    }
   }
 }
 

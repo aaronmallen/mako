@@ -49,6 +49,8 @@ impl Lab {
   }
 
   fn turn(&mut self, state: &str) {
+    // The update banner can put this row below the window.
+    self.stage.press(&["end"]);
     self
       .stage
       .click(SharedString::from(format!("Check for updates automatically: {state}")));

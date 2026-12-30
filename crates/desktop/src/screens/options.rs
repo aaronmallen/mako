@@ -1,8 +1,9 @@
+mod redraw;
 mod themes;
 
 use gpui_kit::{
   App, AppContext, Context, Div, Entity, Focusable, IntoElement, ParentElement, Rgba, SharedString,
-  StatefulInteractiveElement, Styled, TestSupportExt, Window,
+  StatefulInteractiveElement, Styled, Task, TestSupportExt, Window,
   component::input::{Input, InputEvent, InputState},
   div,
   prelude::FluentBuilder,
@@ -10,7 +11,7 @@ use gpui_kit::{
 };
 use log::LevelFilter;
 use mako_config::{
-  Clock, DiskScale, GraphStyle, History, InstallUpdates, Layout, Mode, NetworkScale, NetworkUnits, Redraw, Settings,
+  Clock, DiskScale, GraphStyle, History, InstallUpdates, Layout, Mode, NetworkScale, NetworkUnits, Settings,
   Temperature, Units,
 };
 
@@ -74,19 +75,7 @@ impl Mako {
       ),
     ];
     let refresh = [
-      self.choices(
-        "Redraw interval",
-        "How often charts and tables update",
-        self.redraw(),
-        &[
-          ("1s", Redraw::ONE),
-          ("2s", Redraw::TWO),
-          ("5s", Redraw::FIVE),
-          ("10s", Redraw::TEN),
-        ],
-        |this, time, _, cx| this.set_redraw(time, cx),
-        cx,
-      ),
+      self.redraw_option(cx),
       self.option(
         "Update in the background",
         "Keep collecting while the window is hidden",
@@ -203,35 +192,6 @@ impl Mako {
       .child(self.group("Updates", std::iter::once(status).chain(updates)))
   }
 
-  fn choices<T: Clone + PartialEq + 'static>(
-    &self,
-    label: &'static str,
-    hint: &'static str,
-    now: T,
-    choices: &[(&str, T)],
-    set: impl Fn(&mut Self, T, &mut Window, &mut Context<Self>) + Copy + 'static,
-    cx: &Context<Self>,
-  ) -> Div {
-    let palette = &self.palette;
-    let last = choices.len() - 1;
-    self.option_row(label, hint, palette.muted).child(
-      div()
-        .border_2()
-        .border_color(palette.line)
-        .flex()
-        .flex_wrap()
-        .children(choices.iter().enumerate().map(|(index, (name, value))| {
-          let (name, value) = (SharedString::from((*name).to_owned()), value.clone());
-          let id = SharedString::from(format!("{label}: {name}"));
-          segment(id, name, value == now, index == last, palette)
-            .on_click(cx.listener(move |this, _, window, cx| {
-              set(this, value.clone(), window, cx);
-            }))
-            .test_support()
-        })),
-    )
-  }
-
   fn graph_layout(&self, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let is_default = *self.settings.overview() == Layout::default();
@@ -298,15 +258,23 @@ impl Mako {
     set: fn(Settings, T) -> Settings,
     cx: &Context<Self>,
   ) -> Div {
-    self.choices(
-      label,
-      hint,
-      now,
-      choices,
-      move |this, value, window, cx| {
-        this.change_settings(|settings| set(settings, value), window, cx);
-      },
-      cx,
+    let palette = &self.palette;
+    let last = choices.len() - 1;
+    self.option_row(label, hint, palette.muted).child(
+      div()
+        .border_2()
+        .border_color(palette.line)
+        .flex()
+        .flex_wrap()
+        .children(choices.iter().enumerate().map(|(index, (name, value))| {
+          let (name, value) = (SharedString::from((*name).to_owned()), value.clone());
+          let id = SharedString::from(format!("{label}: {name}"));
+          segment(id, name, value == now, index == last, palette)
+            .on_click(cx.listener(move |this, _, window, cx| {
+              this.change_settings(|settings| set(settings, value.clone()), window, cx);
+            }))
+            .test_support()
+        })),
     )
   }
 
@@ -343,7 +311,10 @@ impl Mako {
 }
 
 pub struct OptionsScreen {
+  pub(crate) holding: Option<Task<()>>,
   network_maximum: Entity<InputState>,
+  redraw_minus: gpui_kit::FocusHandle,
+  redraw_plus: gpui_kit::FocusHandle,
   pub(crate) themes: themes::Choices,
 }
 
@@ -367,7 +338,10 @@ impl OptionsScreen {
     )
     .detach();
     Self {
+      holding: None,
       network_maximum,
+      redraw_minus: cx.focus_handle().tab_index(0).tab_stop(true),
+      redraw_plus: cx.focus_handle().tab_index(0).tab_stop(true),
       themes: themes::Choices::new(window, cx),
     }
   }
