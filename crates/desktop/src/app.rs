@@ -129,7 +129,7 @@ impl Mako {
       monitor,
       open_reasons: OpenReasons::default(),
       options: OptionsScreen::new(&settings, window, cx),
-      overview: OverviewScreen::default(),
+      overview: OverviewScreen::new(cx),
       palette: Palette::dark(),
       paused: false,
       screen: Screen::Overview,
@@ -401,6 +401,10 @@ impl Mako {
       return;
     }
     if modifiers.control || modifiers.platform || modifiers.alt || modifiers.function {
+      return;
+    }
+    if stroke.key == "escape" && self.screen == Screen::Overview && self.close_legend(window, cx) {
+      cx.stop_propagation();
       return;
     }
     if !self.focus.is_focused(window) {

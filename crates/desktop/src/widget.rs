@@ -1,6 +1,6 @@
 use gpui_kit::{
-  Div, ElementId, FontWeight, InteractiveElement, MouseButton, ParentElement, Rgba, Role, SharedString, Stateful,
-  StatefulInteractiveElement, Styled, Toggled, div, point, prelude::FluentBuilder, px, relative,
+  BoxShadow, Div, ElementId, FontWeight, InteractiveElement, MouseButton, ParentElement, Rgba, Role, SharedString,
+  Stateful, StatefulInteractiveElement, Styled, Toggled, div, point, prelude::FluentBuilder, px, relative,
 };
 
 use crate::{
@@ -154,13 +154,7 @@ pub fn panel(palette: &Palette) -> Div {
     .flex()
     .flex_col()
     .min_w(px(0.0))
-    .shadow(vec![gpui_kit::BoxShadow {
-      blur_radius: px(0.0),
-      color: palette.shadow.into(),
-      inset: false,
-      offset: point(px(4.0), px(4.0)),
-      spread_radius: px(0.0),
-    }])
+    .shadow(shadow(palette))
 }
 
 pub fn panel_header(palette: &Palette) -> Div {
@@ -214,6 +208,17 @@ pub fn segment(
     .when(chosen, |segment| segment.bg(palette.accent))
     .when(!is_last, |segment| segment.border_color(palette.line).border_r_2())
     .child(label)
+}
+
+/// The hard shadow of a panel.
+pub fn shadow(palette: &Palette) -> Vec<BoxShadow> {
+  vec![BoxShadow {
+    blur_radius: px(0.0),
+    color: palette.shadow.into(),
+    inset: false,
+    offset: point(px(4.0), px(4.0)),
+    spread_radius: px(0.0),
+  }]
 }
 
 pub fn strong(element: Div) -> Div {

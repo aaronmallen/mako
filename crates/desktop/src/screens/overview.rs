@@ -1,3 +1,5 @@
+mod legend;
+
 use std::{
   cell::Cell,
   collections::{HashMap, HashSet},
@@ -7,7 +9,7 @@ use std::{
 use gpui_kit::{
   AnyElement, AppContext, Bounds, Context, Div, DragMoveEvent, FocusHandle, FontWeight, InteractiveElement,
   IntoElement, MouseMoveEvent, ParentElement, Pixels, Render, Rgba, Role, SharedString, Stateful,
-  StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, component::tooltip::Tooltip, deferred, div,
+  StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, component::tooltip::Tooltip, div,
   prelude::FluentBuilder, px, relative,
 };
 use mako_config::Place;
@@ -15,6 +17,7 @@ use mako_model::{Metric, Reading, Snapshot};
 use mako_monitor::{AgentUpdate, HostState, LIVE_WINDOW_MS, Status};
 use mako_sources::Stop;
 
+use self::legend::Legend;
 use super::{Screen, agent_update::is_refused};
 use crate::{
   app::Mako,
@@ -23,7 +26,7 @@ use crate::{
   icon::{self, Icon, gem, icon},
   palette::Palette,
   tip::{Mark, Pointer, tip},
-  widget::{TEXT_FONT, arrows, bar, button, count, heading, panel, segment, strong, toggled},
+  widget::{TEXT_FONT, arrows, bar, button, count, heading, panel, segment, strong},
 };
 
 /// The space between graphs.
@@ -31,7 +34,6 @@ const GAP: f32 = 24.0;
 const GRAPH_HEIGHT: f32 = 240.0;
 /// How many heights a line can have in 16-bit.
 const GRAPH_STEPS: u8 = 70;
-const LEGEND_SIZE: usize = 4;
 /// About 22 characters.
 const NAME_WIDTH: f32 = 168.0;
 /// The least width of a graph that shares its row.
@@ -131,6 +133,7 @@ impl Mako {
       self.overview.landing = None;
     }
     self.follow_focus(window, cx);
+    self.follow_legend(window, cx);
     let palette = self.palette;
     let up = self.hosts.iter().filter(|host| host.is_up()).count();
     let clock = format::clock(self.captured_at, self.settings.clock());
@@ -144,9 +147,9 @@ impl Mako {
       .flat_map(|row| row.chunks(fitting));
     let metric = name(self.legend_metric());
     let readout = if self.overview.hover.is_some() {
-      format!("Cursor values for {metric}. Click a host to hide its line")
+      format!("Values at the pointer for {metric}. Click a host to hide or show its line")
     } else {
-      format!("Latest values for {metric}. Click a host to hide its line")
+      format!("Latest values for {metric}. Click a host to hide or show its line")
     };
     div()
       .flex()
@@ -176,18 +179,35 @@ impl Mako {
             .flex_col()
             .gap(px(6.0))
             .items_end()
-            .child(self.legend(cx))
-            .child(div().text_color(palette.muted).text_size(px(17.0)).child(readout)),
+            .child(self.legend(window, cx))
+            .child(
+              // The room for two lines, so that no other words move the graphs.
+              div()
+                .line_height(relative(1.25))
+                .min_h(px(42.5))
+                .text_color(palette.muted)
+                .text_right()
+                .text_size(px(17.0))
+                .child(readout),
+            ),
         )
       })
-      .children(rows.map(|row| {
+      .child(
+        // Tab goes to a group after all that is in none, so it reaches the list of more hosts first.
         div()
           .flex()
+          .flex_col()
           .gap(px(GAP))
-          .items_start()
-          .children(row.iter().map(|tabs| self.graph(tabs, row.len(), window, cx).flex_1()))
-      }))
-      .child(self.host_table(cx))
+          .tab_group()
+          .children(rows.map(|row| {
+            div()
+              .flex()
+              .gap(px(GAP))
+              .items_start()
+              .children(row.iter().map(|tabs| self.graph(tabs, row.len(), window, cx).flex_1()))
+          }))
+          .child(self.host_table(cx)),
+      )
   }
 
   /// Splits a tab out of its graph, merges it into another or gives it another place among its neighbors.
@@ -571,126 +591,6 @@ impl Mako {
           ),
         )
       })
-  }
-
-  fn legend(&self, cx: &Context<Self>) -> Div {
-    let palette = &self.palette;
-    let mut entries: Vec<_> = self.hosts.iter().map(|host| self.legend_entry(host, cx)).collect();
-    let rest = entries.split_off(entries.len().min(LEGEND_SIZE));
-    let hidden = self
-      .hosts
-      .iter()
-      .skip(LEGEND_SIZE)
-      .filter(|host| self.overview.hidden.contains(host.host().name()))
-      .count();
-    let more = match hidden {
-      0 => format!("+{} more", rest.len()),
-      hidden => format!("+{} more · {hidden} hidden", rest.len()),
-    };
-    let is_open = self.overview.legend_open;
-    div()
-      .flex()
-      .flex_wrap()
-      .gap(px(8.0))
-      .justify_end()
-      .children(entries)
-      .when(!rest.is_empty(), |legend| {
-        legend.child(
-          div()
-            .relative()
-            .child(
-              button("more-hosts", more.clone(), palette)
-                .aria_expanded(is_open)
-                .on_click(cx.listener(|this, _, _, cx| {
-                  this.overview.legend_open = !this.overview.legend_open;
-                  cx.notify();
-                }))
-                .text_size(px(18.0))
-                .when(is_open, |button| button.bg(palette.wash).text_color(palette.accent_ink))
-                .child(more)
-                .test_support(),
-            )
-            .when(is_open, |anchor| {
-              anchor.child(
-                deferred(
-                  panel(palette)
-                    .id("more-hosts-list")
-                    .absolute()
-                    .gap(px(6.0))
-                    .max_h(px(320.0))
-                    .min_w(px(280.0))
-                    .occlude()
-                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                      this.overview.legend_open = false;
-                      cx.notify();
-                    }))
-                    .overflow_y_scroll()
-                    .p(px(8.0))
-                    .right_0()
-                    .top(px(50.0))
-                    .children(rest),
-                )
-                .with_priority(1),
-              )
-            }),
-        )
-      })
-  }
-
-  fn legend_entry(&self, host: &HostState, cx: &Context<Self>) -> impl IntoElement + use<> {
-    let palette = &self.palette;
-    let name = host.host().name().clone();
-    let is_hidden = self.overview.hidden.contains(&name);
-    let metric = self.legend_metric();
-    let is_up = host.is_up();
-    let value = match (self.value_at_cursor(host, metric), host.status()) {
-      (Some(value), _) => format::value(metric, value, self.settings.network_units()),
-      (
-        None,
-        Status::CertificateChanged {
-          ..
-        }
-        | Status::Offline(_)
-        | Status::Stopped {
-          ..
-        },
-      ) => "offline".to_owned(),
-      (None, Status::Pending) => "pending".to_owned(),
-      (None, Status::Restarting(_)) => "restarting".to_owned(),
-      (None, Status::Connected) => "n/a".to_owned(),
-    };
-    button(SharedString::from(format!("legend-{name}")), name.clone(), palette)
-      .aria_toggled(toggled(!is_hidden))
-      .justify_start()
-      .on_click({
-        let name = name.clone();
-        cx.listener(move |this, _, _, cx| {
-          if !this.overview.hidden.remove(&name) {
-            this.overview.hidden.insert(name.clone());
-          }
-          cx.notify();
-        })
-      })
-      .px(px(12.0))
-      .text_size(px(18.0))
-      .when(!is_up, Styled::border_dashed)
-      .when(is_hidden || !is_up, |entry| entry.text_color(palette.muted))
-      .child(
-        div()
-          .when(is_hidden, |gem| gem.opacity(0.3))
-          .when(!is_up, |gem| gem.opacity(0.6))
-          .child(gem(
-            14.0,
-            if is_up {
-              palette.gem(host.host().color())
-            } else {
-              palette.muted
-            },
-          )),
-      )
-      .child(name)
-      .child(strong(div()).min_w(px(64.0)).ml_auto().text_right().child(value))
-      .test_support()
   }
 
   /// What the legend shows values of: the graph the pointer was last over.
@@ -1092,7 +992,6 @@ impl Mako {
   }
 }
 
-#[derive(Default)]
 pub struct OverviewScreen {
   /// Where the graph of each metric was drawn, in the order of `Metric::ALL`.
   areas: [Rc<Cell<Bounds<Pixels>>>; 6],
@@ -1106,7 +1005,7 @@ pub struct OverviewScreen {
   hover: Option<Pointer>,
   /// The tab under a dragged one, and whether that one would land after it.
   landing: Option<(Metric, bool)>,
-  legend_open: bool,
+  pub(crate) legend: Legend,
   loading: Option<Task<()>>,
   /// The tabs the user opened, newest first. Each graph shows the newest of its own.
   opened: Vec<Metric>,
@@ -1118,6 +1017,25 @@ pub struct OverviewScreen {
 }
 
 impl OverviewScreen {
+  pub fn new(cx: &Context<Mako>) -> Self {
+    Self {
+      areas: Default::default(),
+      dragging: None,
+      focus: HashMap::new(),
+      hidden: HashSet::new(),
+      history: None,
+      hover: None,
+      landing: None,
+      legend: Legend::new(cx),
+      loading: None,
+      opened: Vec::new(),
+      pointed: Metric::default(),
+      range: Range::default(),
+      selected: None,
+      sort: None,
+    }
+  }
+
   /// Drops the loaded history, for when the names it goes by have changed.
   pub fn forget_history(&mut self) {
     self.history = None;
@@ -1126,7 +1044,7 @@ impl OverviewScreen {
 
   pub fn leave(&mut self) {
     self.hover = None;
-    self.legend_open = false;
+    self.legend.close();
   }
 
   /// Which of its tabs a graph shows.

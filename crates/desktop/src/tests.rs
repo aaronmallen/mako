@@ -349,6 +349,18 @@ impl Stage {
     }));
   }
 
+  /// Gives the window another size.
+  fn resize(&mut self, width: f32, height: f32) {
+    self
+      .cx
+      .update_window(self.window, |_, window, cx| {
+        window.resize(size(px(width), px(height)));
+        window.bounds_changed(cx);
+      })
+      .unwrap();
+    self.draw();
+  }
+
   /// Saves what the window shows when `MAKO_SCREENSHOTS` names a folder.
   fn save(&mut self, name: &str) {
     self.draw();
@@ -381,6 +393,16 @@ impl Stage {
       })
       .unwrap();
     self.draw();
+  }
+
+  /// Turns the wheel over this place. A negative distance goes down.
+  fn turn_wheel(&mut self, position: gpui_kit::Point<gpui_kit::Pixels>, distance: f32) {
+    self.pointer(position, false, false);
+    self.send(gpui_kit::PlatformInput::Scroll(gpui_kit::ScrollEvent {
+      delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(distance))),
+      position,
+      ..Default::default()
+    }));
   }
 
   /// Types into a field of the form for a host, over what it had.
@@ -601,6 +623,7 @@ mod docs_folder;
 mod entries;
 mod give_up;
 mod graphs;
+mod legend;
 mod lookup;
 
 mod mako {
@@ -707,7 +730,6 @@ mod mako {
       .unwrap();
     stage.save("overview-hover");
     stage.click("GPU");
-    stage.click("more-hosts");
     stage.save("overview-gpu");
     stage.click("Network");
     stage.save("overview-network");

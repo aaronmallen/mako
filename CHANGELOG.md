@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Changed
 
+- The row of hosts above the graphs of Overview shows as many as the window has room for, and "+N more" holds the rest.
+  It showed four. No value moves an entry, the keyboard reaches each host in the list, and Esc closes the list.
+- A host name of more than 22 characters ends in dots there. The whole name shows when you point at it or reach it with
+  the keyboard.
 - Options calls the graph style "16-bit" by a new name, "Pixel". The graphs look the same, and your choice stays.
 - When Mako connects to a TrueNAS host again within a minute, it no longer asks for a history that it then leaves out.
 - The watcher no longer asks a TrueNAS host what each app and container uses, since no alert reads that.
