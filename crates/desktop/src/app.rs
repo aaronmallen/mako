@@ -883,6 +883,7 @@ impl Render for Mako {
       Screen::Changes | Screen::Host(_) | Screen::Lookup | Screen::Servers | Screen::Theme => Some(px(1360.0)),
       Screen::Overview => None,
     };
+    let side = self.screen == Screen::Theme && window.viewport_size().width >= px(988.0);
     let screen = match self.screen.clone() {
       Screen::Alerts => self.render_alerts(window, cx).into_any_element(),
       Screen::Changes => self.render_changes(window, cx),
@@ -893,7 +894,10 @@ impl Render for Mako {
       Screen::Options => self.render_options(cx).into_any_element(),
       Screen::Overview => self.render_overview(window, cx).into_any_element(),
       Screen::Servers => self.render_servers(window, cx).into_any_element(),
-      Screen::Theme => self.render_theme(cx).into_any_element(),
+      Screen::Theme => self
+        .render_theme(cx)
+        .when(!side, |page| page.child(self.theme_sample()))
+        .into_any_element(),
     };
     base(&palette, &self.fonts)
       .id("mako")
@@ -944,7 +948,33 @@ impl Render for Mako {
           )
           .size_full();
         let page = div().flex_1().min_h(px(0.0)).relative().child(page);
-        page.child(scroll::page(&self.scroll)).into_any_element()
+        let page = page.child(scroll::page(&self.scroll));
+        if side {
+          div()
+            .flex()
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .max_w(px(1360.0))
+            .mx_auto()
+            .child(page.min_w(px(0.0)))
+            .child(
+              div()
+                .w(px(440.0))
+                .flex()
+                .flex_col()
+                .pr(px(16.0))
+                .pt(px(24.0))
+                .child(scroll::upright(
+                  "sample-bar",
+                  div().id("sample-area").child(self.theme_sample()),
+                  &self.theme_editor.as_ref().unwrap().sample_scroll,
+                )),
+            )
+            .into_any_element()
+        } else {
+          page.into_any_element()
+        }
       })
   }
 }

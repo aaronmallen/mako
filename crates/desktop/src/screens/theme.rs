@@ -1,6 +1,8 @@
+mod sample;
+
 use gpui_kit::{
-  App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, ParentElement, SharedString,
-  StatefulInteractiveElement, Styled, TestSupportExt, Window,
+  App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, ParentElement, Role, SharedString,
+  StatefulInteractiveElement, Styled, Task, TestSupportExt, Window,
   base::A11yDisabledExt,
   component::{
     color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
@@ -48,11 +50,13 @@ const LABELS: [(&str, &str); 23] = [
 ];
 
 pub(crate) struct Editor {
+  announce: Option<Task<()>>,
   error: Option<String>,
   fields: Vec<Field>,
   label: String,
   leave: Option<Way>,
   name: String,
+  pub(crate) sample_scroll: gpui_kit::ScrollHandle,
   saved: bool,
   saving: bool,
   source: Vec<u8>,
@@ -137,6 +141,17 @@ impl Mako {
           }
           editor.error = None;
           editor.saved = false;
+          editor.announce = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+              .timer(std::time::Duration::from_millis(350))
+              .await;
+            let _ = this.update(cx, |this, cx| {
+              if let Some(editor) = &mut this.theme_editor {
+                editor.announce = None;
+                cx.notify();
+              }
+            });
+          }));
           cx.notify();
         })
         .detach();
@@ -161,11 +176,13 @@ impl Mako {
       })
       .collect();
     self.theme_editor = Some(Editor {
+      announce: None,
       error: None,
       fields,
       label,
       leave: None,
       name,
+      sample_scroll: gpui_kit::ScrollHandle::new(),
       saved: false,
       saving: false,
       source,
@@ -256,6 +273,9 @@ impl Mako {
           };
           row = row.child(div().w_full().text_color(p.warn).child(reason));
         }
+        if let Some(warning) = editor.warning(index, p, cx) {
+          row = row.child(warning);
+        }
         group = group.child(row);
       }
       page = page.child(group);
@@ -293,6 +313,7 @@ impl Mako {
       (p.muted, "No changes".into())
     };
     let save = if editor.error.is_some() { "Try again" } else { "Save" };
+    let count = editor.count();
     Some(
       div()
         .flex()
@@ -309,6 +330,15 @@ impl Mako {
             .test_support(),
         )
         .child(div().max_w_full().text_color(p.strong).child(editor.label.clone()))
+        .child(
+          div()
+            .id("theme-contrast")
+            .aria_label(count.clone())
+            .text_color(p.muted)
+            .text_size(p.text_size(18.0))
+            .child(count)
+            .test_support(),
+        )
         .child(
           div()
             .id("theme-status")

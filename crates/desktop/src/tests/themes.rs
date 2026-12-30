@@ -199,6 +199,36 @@ fn it_copies_the_colors_seen_before_the_file_changed() {
 }
 
 #[test]
+fn it_counts_the_pairs_in_each_copy_and_offers_a_fix() {
+  for (key, expected) in [
+    ("theme_dark-copy", "All colors can be told apart."),
+    ("theme_light-copy", "2 pairs are hard to tell apart."),
+  ] {
+    let mut stage = stage("", &[]);
+    stage.open(Screen::Options);
+    stage.click(key);
+    stage.click("make-copy");
+    stage.wait("no sample", |stage| stage.shows("theme-sample"));
+    assert_eq!(stage.label("theme-contrast").as_deref(), Some(expected));
+    if key == "theme_light-copy" {
+      assert!(stage.shows("warn-mako_good") && stage.shows("warn-mako_bad"));
+      stage.press(&["ctrl-a"]);
+      stage.write("#777777");
+      assert!(stage.shows("warn-cpu_box"));
+      stage.capture("theme-contrast");
+      stage.click("fix-cpu_box");
+      assert!(!stage.shows("warn-cpu_box"));
+      stage.click("theme-save");
+      stage.wait("warnings blocked Save", |stage| {
+        stage
+          .label("theme-status")
+          .is_some_and(|status| status.starts_with("Saved."))
+      });
+    }
+  }
+}
+
+#[test]
 fn it_creates_the_folder_and_reports_a_failure() {
   let mut stage = Stage::new(hosts());
   stage.open(Screen::Options);
@@ -209,6 +239,48 @@ fn it_creates_the_folder_and_reports_a_failure() {
   std::fs::write(&path, "occupied").unwrap();
   stage.click("themes-open");
   stage.wait("no folder error", |stage| stage.shows("themes-error"));
+}
+
+#[test]
+#[cfg(not(windows))]
+fn it_draws_each_color_in_the_sample() {
+  let colors: std::collections::BTreeMap<_, _> = crate::palette::Palette::dark()
+    .colors()
+    .iter()
+    .enumerate()
+    .map(|(i, (key, _))| (*key, 0x23_40_60 + 0x07_03_05 * i as u32))
+    .collect();
+  let mut stage = stage(SETTINGS, &[("nord.theme", &mako_config::new_theme(&colors))]);
+  stage.open(Screen::Options);
+  stage.wait("no edit", |stage| stage.shows("theme_dark-edit"));
+  stage.click("theme_dark-edit");
+  stage.capture("theme-sample");
+  let area = stage.area("theme-sample");
+  let scale = stage
+    .cx
+    .update_window(stage.window, |_, window, _| window.scale_factor())
+    .unwrap();
+  let image = stage.cx.capture_screenshot(stage.window).unwrap();
+  let mut missing = colors;
+  let mut seen = std::collections::HashSet::new();
+  for y in (f32::from(area.top()) * scale) as u32..(f32::from(area.bottom()) * scale) as u32 {
+    for x in (f32::from(area.left()) * scale) as u32..(f32::from(area.right()) * scale) as u32 {
+      let [r, g, b, _] = image.get_pixel(x, y).0;
+      seen.insert(u32::from_be_bytes([0, r, g, b]));
+    }
+  }
+  missing.retain(|_, color| !seen.contains(color));
+  assert!(missing.is_empty(), "{missing:?}");
+  stage.resize(560.0, 800.0);
+  stage.press(&["escape"]);
+  stage.click("theme_dark-edit");
+  stage.press(&["ctrl-a"]);
+  stage.write("#abcdef");
+  stage.press(&["escape"]);
+  stage.click("theme-keep");
+  stage.press(&["end"]);
+  stage.capture("theme-narrow");
+  assert!(stage.area("theme-sample").right() <= px(560.0));
 }
 
 #[test]

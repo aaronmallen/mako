@@ -38,7 +38,7 @@ pub struct Palette {
   pub bad: Rgba,
   pub face: crate::fonts::Face,
   /// One color for each gem, in the order of `Gem::ALL`.
-  gems: [Rgba; 8],
+  pub(crate) gems: [Rgba; 8],
   pub good: Rgba,
   pub grid: Rgba,
   pub ground: Rgba,
@@ -369,11 +369,27 @@ impl Palette {
   }
 }
 
+pub fn contrast(one: Rgba, other: Rgba) -> f32 {
+  let (one, other) = (brightness(one) + 0.05, brightness(other) + 0.05);
+  one.max(other) / one.min(other)
+}
+
 /// A color as red, green and blue bytes.
 pub fn hex(color: Rgba) -> u32 {
   [color.r, color.g, color.b].into_iter().fold(0, |bytes, part| {
     bytes << 8 | (part.clamp(0.0, 1.0) * 255.0).round() as u32
   })
+}
+
+/// Moves a color toward another by a share, to a color that a file can hold.
+pub fn mix(from: Rgba, to: Rgba, share: f32) -> Rgba {
+  let part = |from: f32, to: f32| ((from + (to - from) * share) * 255.0).round() / 255.0;
+  Rgba {
+    a: from.a,
+    b: part(from.b, to.b),
+    g: part(from.g, to.g),
+    r: part(from.r, to.r),
+  }
 }
 
 /// How bright a color looks, from 0 for black to 1 for white, as WCAG measures it.
@@ -390,11 +406,6 @@ fn brightness(color: Rgba) -> f32 {
 
 fn color(hex: u32) -> Rgba {
   gpui_kit::rgb(hex)
-}
-
-fn contrast(one: Rgba, other: Rgba) -> f32 {
-  let (one, other) = (brightness(one) + 0.05, brightness(other) + 0.05);
-  one.max(other) / one.min(other)
 }
 
 fn from_hsl(hue: f32, saturation: f32, lightness: f32) -> Rgba {
@@ -464,17 +475,6 @@ fn median(values: impl Iterator<Item = f32>) -> Option<f32> {
   } else {
     upper
   })
-}
-
-/// Moves a color toward another by a share, to a color that a file can hold.
-fn mix(from: Rgba, to: Rgba, share: f32) -> Rgba {
-  let part = |from: f32, to: f32| ((from + (to - from) * share) * 255.0).round() / 255.0;
-  Rgba {
-    a: from.a,
-    b: part(from.b, to.b),
-    g: part(from.g, to.g),
-    r: part(from.r, to.r),
-  }
 }
 
 /// Moves the color of a marked row until it can be told from its panel, and text can be read on both.
