@@ -31,9 +31,10 @@ use crate::{
 
 /// The space between graphs.
 const GAP: f32 = 24.0;
+/// The least height of a graph. It grows with the tallest graph of its row.
 const GRAPH_HEIGHT: f32 = 240.0;
 /// How many heights a line can have in 16-bit.
-const GRAPH_STEPS: u8 = 70;
+const GRAPH_STEPS: f32 = 70.0;
 /// About 22 characters.
 const NAME_WIDTH: f32 = 168.0;
 /// The least width of a graph that shares its row.
@@ -200,11 +201,11 @@ impl Mako {
           .gap(px(GAP))
           .tab_group()
           .children(rows.map(|row| {
-            div()
-              .flex()
-              .gap(px(GAP))
-              .items_start()
-              .children(row.iter().map(|tabs| self.graph(tabs, row.len(), window, cx).flex_1()))
+            div().flex().gap(px(GAP)).children(
+              row
+                .iter()
+                .map(|tabs| self.graph(tabs, row.len(), cx).flex_1().test_support()),
+            )
           }))
           .child(self.host_table(cx)),
       )
@@ -318,14 +319,16 @@ impl Mako {
   }
 
   /// One graph of the overview, with its tabs.
-  fn graph(&self, tabs: &[Metric], row: usize, window: &Window, cx: &Context<Self>) -> Div {
+  fn graph(&self, tabs: &[Metric], row: usize, cx: &Context<Self>) -> Stateful<Div> {
     let palette = &self.palette;
     let metric = self.overview.metric(tabs);
     let (title, subtitle) = describe(metric);
     let note = (metric == Metric::Gpu).then(|| self.gpu_note()).flatten();
-    panel(palette).child(self.metric_tabs(tabs, cx)).child(
+    let graph = panel(palette).id(SharedString::from(format!("graph-{}", name(tabs[0]))));
+    graph.child(self.metric_tabs(tabs, cx).test_support()).child(
       div()
         .flex()
+        .flex_auto()
         .flex_col()
         .gap(px(16.0))
         .px(px(24.0))
@@ -339,7 +342,7 @@ impl Mako {
             .child(heading(title, 15.0, palette))
             .child(div().text_color(palette.muted).child(subtitle)),
         )
-        .child(self.plot(metric, window, cx))
+        .child(self.plot(metric, cx))
         .children(note.map(|note| div().text_color(palette.muted).text_size(px(18.0)).child(note)))
         .children(self.overview.dragging.map(|tab| self.drop_zones(tab, tabs, row, cx))),
     )
@@ -754,7 +757,7 @@ impl Mako {
       })
   }
 
-  fn plot(&self, metric: Metric, window: &Window, cx: &Context<Self>) -> Div {
+  fn plot(&self, metric: Metric, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let overview = &self.overview;
     let units = self.settings.network_units();
@@ -794,11 +797,10 @@ impl Mako {
       style: self.settings.graph_style(),
     };
     let drawn = area.get();
-    let y_labels = (0..=4).rev().map(|step| match (metric, step) {
-      (Metric::Load | Metric::Network, 0) => "0".to_owned(),
-      (Metric::Load, _) => format!("{}", top / 4.0 * f64::from(step)),
-      _ => format::value(metric, top / 4.0 * f64::from(step), units),
-    });
+    let fitted = frame.fitted(drawn.size.height);
+    let y_labels = (0..=fitted.rows).rev();
+    let y_labels = y_labels.map(|step| format::mark(metric, top / fitted.rows as f64 * step as f64, units));
+    let y_labels: Vec<String> = y_labels.collect();
     let axis = |labels: Vec<String>| {
       div()
         .flex()
@@ -807,28 +809,24 @@ impl Mako {
         .text_size(px(17.0))
         .children(labels)
     };
+    let y_axis = |labels| axis(labels).flex_col().flex_none().min_w(px(64.0)).text_right();
     div()
       .flex()
-      .gap(px(12.0))
-      .child(
-        axis(y_labels.collect())
-          .flex_col()
-          .flex_none()
-          .h(px(GRAPH_HEIGHT))
-          .min_w(px(64.0))
-          .text_right(),
-      )
+      .flex_auto()
+      .flex_col()
+      .gap(px(8.0))
       .child(
         div()
           .flex()
-          .flex_1()
-          .flex_col()
-          .gap(px(8.0))
-          .min_w(px(0.0))
+          .flex_auto()
+          .gap(px(12.0))
+          .min_h(px(GRAPH_HEIGHT))
+          .child(y_axis(y_labels.clone()))
           .child(
             div()
               .id(SharedString::from(format!("chart-{}", name(metric))))
               .cursor_crosshair()
+              .flex_1()
               .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
                 if !is_over && this.overview.pointed == metric {
                   this.overview.hover = None;
@@ -849,11 +847,18 @@ impl Mako {
                 let is_here = self.legend_metric() == metric;
                 let time = is_here.then(|| format::ago(self.captured_at - self.time_at(pointer)));
                 let marks = self.marks(pointer, metric, top);
-                tip(pointer, time, marks, frame, drawn, window.viewport_size(), palette)
+                tip(pointer, time, marks, fitted, drawn, self.scroll.bounds(), palette)
               }))
               .test_support(),
-          )
-          .child(axis(self.time_labels(span))),
+          ),
+      )
+      .child(
+        div()
+          .flex()
+          .gap(px(12.0))
+          // The same labels again, unseen, give the times the left edge of the graph.
+          .child(y_axis(y_labels).h(px(0.0)).invisible())
+          .child(axis(self.time_labels(span)).flex_1().min_w(px(0.0))),
       )
   }
 

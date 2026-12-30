@@ -8,6 +8,8 @@ use crate::{
   palette::Palette,
 };
 
+/// The width of a character at the size of text of a page.
+const CHARACTER: f32 = 8.0;
 pub const PIXEL_FONT: &str = "Press Start 2P";
 pub const TEXT_FONT: &str = "VT323";
 
@@ -176,6 +178,13 @@ pub fn panel_title(symbol: Option<&'static Icon>, text: impl Into<SharedString>,
     .items_center()
     .children(symbol.map(|symbol| icon(symbol, palette.accent_ink)))
     .child(heading(text, 13.0, palette))
+}
+
+/// A line of text that breaks only between its parts. A part with a number has room for this many characters, so that a
+/// new value moves nothing.
+pub fn parts<const N: usize>(parts: [(String, u8); N], color: Rgba) -> Div {
+  let parts = parts.map(|(text, room)| arrows(&text, color).min_w(px(f32::from(room) * CHARACTER)));
+  div().flex().flex_wrap().gap_x(px(CHARACTER)).children(parts)
 }
 
 /// One choice in a row of joined buttons.

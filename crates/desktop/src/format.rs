@@ -59,6 +59,22 @@ pub fn local_day(at: i64) -> Date {
   local(at).date()
 }
 
+/// A label of an axis. It has as many digits as its value needs.
+pub fn mark(metric: Metric, value: f64, units: NetworkUnits) -> String {
+  match metric {
+    Metric::Cpu | Metric::Disk | Metric::Gpu | Metric::Memory => format!("{value}%"),
+    Metric::Load | Metric::Network if value == 0.0 => "0".into(),
+    Metric::Load => value.to_string(),
+    Metric::Network => {
+      let (names, value) = traffic_units(value, units);
+      let (value, unit) = scale(value, 1000.0, 1);
+      let is_short = (value * 10.0 - (value * 10.0).round()).abs() < 1e-6;
+      let digits = if unit > 1 { 2 - usize::from(is_short) } else { 0 };
+      format!("{value:.digits$} {}/s", names[unit])
+    }
+  }
+}
+
 /// A time today, or the day for anything older.
 pub fn moment(at: i64, now: i64, clock: &Clock) -> String {
   if local(at).date() == local(now).date() {
@@ -86,9 +102,7 @@ pub fn percent(value: f64) -> String {
 }
 
 pub fn rate(bytes: f64) -> String {
-  let (value, unit) = scale(bytes, 1000.0, 1);
-  let digits = usize::from(unit > 1);
-  format!("{value:.digits$} {}/s", ["B", "KB", "MB", "GB", "TB"][unit])
+  traffic(bytes, NetworkUnits::Bytes)
 }
 
 /// Reads a day that a person typed. Without a year it is one of this year.
@@ -170,12 +184,10 @@ pub fn time(at: i64, clock: &Clock) -> String {
 
 /// A network rate, in the units the user chose.
 pub fn traffic(bytes: f64, units: NetworkUnits) -> String {
-  if units == NetworkUnits::Bytes {
-    return rate(bytes);
-  }
-  let (value, unit) = scale(bytes * 8.0, 1000.0, 1);
+  let (names, value) = traffic_units(bytes, units);
+  let (value, unit) = scale(value, 1000.0, 1);
   let digits = usize::from(unit > 1);
-  format!("{value:.digits$} {}/s", ["bit", "kbit", "Mbit", "Gbit", "Tbit"][unit])
+  format!("{value:.digits$} {}/s", names[unit])
 }
 
 /// The top of a network chart, in bytes, that reads well in the units the user chose.
@@ -234,6 +246,14 @@ fn scale(value: f64, base: f64, lowest: usize) -> (f64, usize) {
     unit += 1;
   }
   (scaled, unit)
+}
+
+const fn traffic_units(bytes: f64, units: NetworkUnits) -> ([&'static str; 5], f64) {
+  let names = match units {
+    NetworkUnits::Bits => ["bit", "kbit", "Mbit", "Gbit", "Tbit"],
+    NetworkUnits::Bytes => ["B", "KB", "MB", "GB", "TB"],
+  };
+  (names, bytes * per_byte(units))
 }
 
 #[cfg(test)]
@@ -317,6 +337,24 @@ mod tests {
           of_system(second)
         );
       }
+    }
+  }
+
+  mod mark {
+    use mako_config::NetworkUnits::{Bits, Bytes};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_keeps_the_digits_of_a_grid_with_eight_parts() {
+      assert_eq!(mark(Metric::Cpu, 87.5, Bytes), "87.5%");
+      assert_eq!(mark(Metric::Cpu, 0.0, Bytes), "0%");
+      assert_eq!(mark(Metric::Load, 0.125, Bytes), "0.125");
+      assert_eq!(mark(Metric::Network, 0.0, Bytes), "0");
+      assert_eq!(mark(Metric::Network, 1.25e6, Bytes), "1.25 MB/s");
+      assert_eq!(mark(Metric::Network, 2.5e6, Bytes), "2.5 MB/s");
+      assert_eq!(mark(Metric::Network, 125e6, Bits), "1.0 Gbit/s");
     }
   }
 

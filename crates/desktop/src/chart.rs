@@ -10,25 +10,42 @@ const DASH: f32 = 6.0;
 /// The width of a 16-bit line.
 const PEN: f32 = 3.0;
 
+/// The most space between two lines of the grid.
+const WIDEST_ROW: f32 = 120.0;
+
 /// The look of a graph, apart from its lines.
 #[derive(Clone, Copy)]
 pub struct Frame {
   pub grid: Rgba,
+  /// The least height of the graph, or its real one after [`Frame::fitted`].
   pub height: f32,
   pub rows: usize,
   /// How many heights a line can have in 16-bit.
-  pub steps: u8,
+  pub steps: f32,
   pub style: GraphStyle,
 }
 
 impl Frame {
+  /// The same look on a graph that grew to this height. A step of a 16-bit line keeps its size, and the grid gets more
+  /// lines when they would be too far apart.
+  pub fn fitted(self, height: Pixels) -> Self {
+    let height = f32::from(height).max(self.height);
+    let mut rows = self.rows;
+    while height / rows as f32 > WIDEST_ROW {
+      rows *= 2;
+    }
+    Self {
+      height,
+      rows,
+      steps: (self.steps * height / self.height).round(),
+      ..self
+    }
+  }
+
   /// How far below the top of the graph the middle of a line is at this share of its height.
   pub fn top(self, share: f32) -> Pixels {
     let (share, edge) = match self.style {
-      GraphStyle::SixteenBit => {
-        let steps = f32::from(self.steps);
-        ((share * steps).round() / steps, PEN / 2.0)
-      }
+      GraphStyle::SixteenBit => ((share * self.steps).round() / self.steps, PEN / 2.0),
       GraphStyle::Smooth => (share, 1.0),
     };
     px(self.height - edge - (self.height - PEN) * share)
@@ -163,11 +180,18 @@ impl Line {
 /// A point of a line, as shares of the width of its graph from the left and of its height from the bottom.
 pub type Spot = (f32, f32);
 
-/// Draws lines over a grid, and records where it was drawn so a pointer can be matched to a time.
+/// Draws lines over a grid in all the room of its parent, and records where it was drawn so a pointer can be matched to
+/// a time.
 pub fn chart(lines: Vec<Line>, frame: Frame, area: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
   canvas(
-    move |bounds, _, _| area.set(bounds),
+    move |bounds, window, _| {
+      // The labels and the values at the pointer were laid out for the place it had before.
+      if area.replace(bounds) != bounds {
+        window.request_animation_frame();
+      }
+    },
     move |bounds, (), window, _| {
+      let frame = frame.fitted(bounds.size.height);
       frame.draw_grid(bounds, window);
       window.with_content_mask(
         Some(ContentMask {
@@ -187,8 +211,8 @@ pub fn chart(lines: Vec<Line>, frame: Frame, area: Rc<Cell<Bounds<Pixels>>>) -> 
       );
     },
   )
-  .h(px(frame.height))
-  .w_full()
+  .absolute()
+  .size_full()
 }
 
 /// Places a reading between two times and below the top of its graph.
@@ -232,6 +256,35 @@ mod tests {
       assert_eq!(dashes(0.0, 20.0), [(0.0, 3.0), (12.0, 15.0)]);
       assert_eq!(dashes(8.0, 10.0), [(4.0, 7.0)]);
       assert_eq!(dashes(14.0, 2.0), [(0.0, 1.0)]);
+    }
+  }
+
+  mod frame {
+    use super::*;
+
+    mod fitted {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_adds_lines_and_steps_as_the_graph_grows() {
+        let least = Frame {
+          grid: gpui_kit::rgb(0),
+          height: 120.0,
+          rows: 2,
+          steps: 39.0,
+          style: GraphStyle::SixteenBit,
+        };
+        let fitted = |height: f32| {
+          let frame = least.fitted(px(height));
+          (frame.height, frame.rows, frame.steps)
+        };
+        assert_eq!(fitted(0.0), (120.0, 2, 39.0));
+        assert_eq!(fitted(240.0), (240.0, 2, 78.0));
+        assert_eq!(fitted(241.0), (241.0, 4, 78.0));
+        assert_eq!(fitted(1000.0), (1000.0, 16, 325.0));
+      }
     }
   }
 

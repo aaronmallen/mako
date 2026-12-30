@@ -258,7 +258,10 @@ impl Mako {
   pub(super) fn render_docs(&self, host: &HostState, window: &Window, cx: &Context<Self>) -> Div {
     let state = self.docs_state(host);
     let is_wide = window.viewport_size().width >= px(TWO_COLUMNS) && !self.docs.notes.is_editing();
-    let panels = [self.notes_panel(host, cx), self.facts_panel(host, &state, cx)];
+    let panels = [
+      self.notes_panel(host, cx).id("panel-notes").test_support(),
+      self.facts_panel(host, &state, cx).id("panel-facts").test_support(),
+    ];
     let panels = panels.map(|panel| {
       if is_wide {
         panel.flex_1()
@@ -270,7 +273,6 @@ impl Mako {
       div()
         .flex()
         .gap(px(24.0))
-        .items_start()
         .when(!is_wide, Styled::flex_col)
         .children(panels),
     )

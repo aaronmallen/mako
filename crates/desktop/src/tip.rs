@@ -1,5 +1,5 @@
 use gpui_kit::{
-  AnyElement, Bounds, Div, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Rgba, SharedString, Size,
+  AnyElement, Bounds, Div, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Rgba, SharedString,
   StatefulInteractiveElement, Styled, TestSupportExt, anchored, canvas, deferred, div, fill, point,
   prelude::FluentBuilder, px, relative, size,
 };
@@ -46,14 +46,14 @@ impl Pointer {
 }
 
 /// Marks a moment on a graph with a dashed line and a square on each of its lines. The graph under the pointer gives the
-/// time, and also has a box with every value.
+/// time, and also has a box with every value. The view is the part of the window that the page scrolls in.
 pub fn tip(
   pointer: Pointer,
   time: Option<String>,
   marks: Vec<Mark>,
   frame: Frame,
   area: Bounds<Pixels>,
-  window: Size<Pixels>,
+  view: Bounds<Pixels>,
   palette: &Palette,
 ) -> Div {
   let near = time.as_ref().and_then(|_| nearest(&marks, frame, pointer));
@@ -61,6 +61,11 @@ pub fn tip(
     let is_near = near == Some(index);
     let side = if is_near { 14.0 } else { 10.0 };
     div()
+      .id(if is_near {
+        "tip-nearest".into()
+      } else {
+        SharedString::from(format!("tip-{index}"))
+      })
       .absolute()
       .bg(mark.color)
       .border_2()
@@ -69,6 +74,7 @@ pub fn tip(
       .ml(px(-side / 2.0))
       .size(px(side))
       .top(frame.top(mark.spot.1) - px(side / 2.0))
+      .test_support()
   });
   let strong = palette.strong;
   let line = canvas(
@@ -85,7 +91,7 @@ pub fn tip(
       }
     },
   );
-  let squares: Vec<Div> = squares.collect();
+  let squares: Vec<_> = squares.collect();
   div()
     .absolute()
     .bottom_0()
@@ -105,7 +111,7 @@ pub fn tip(
     .children(
       time
         .filter(|_| !marks.is_empty())
-        .map(|time| values(pointer, time, marks, near, area, window, palette)),
+        .map(|time| values(pointer, time, marks, near, area, view, palette)),
     )
 }
 
@@ -133,12 +139,14 @@ fn values(
   marks: Vec<Mark>,
   near: Option<usize>,
   area: Bounds<Pixels>,
-  window: Size<Pixels>,
+  view: Bounds<Pixels>,
   palette: &Palette,
 ) -> AnyElement {
   let at = f32::from(area.left()) + f32::from(area.size.width) * pointer.x;
   let edge = AWAY + 8.0;
-  let (left, right) = (at - edge, f32::from(window.width) - at - edge);
+  let (left, right) = (at - edge, f32::from(view.right()) - at - edge);
+  // Below the top of the graph, or of the part of it in view.
+  let top = (view.top() - area.top()).max(px(0.0)) + px(8.0);
   let is_left = pointer.x > 0.5 || (right < ROOM && left > right);
   let widest = if is_left { left } else { right }.clamp(0.0, WIDEST);
   let order = order(&marks);
@@ -193,7 +201,7 @@ fn values(
     .absolute()
     .left(relative(pointer.x))
     .ml(px(if is_left { -AWAY } else { AWAY }))
-    .top(px(8.0))
+    .top(top)
     .child(deferred(
       anchored()
         .anchor(corner)
@@ -218,7 +226,7 @@ mod tests {
     },
     height: 103.0,
     rows: 2,
-    steps: 10,
+    steps: 10.0,
     style: GraphStyle::Smooth,
   };
 

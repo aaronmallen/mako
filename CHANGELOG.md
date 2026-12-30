@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Changed
 
+- The panels in a row end at the same height, on Overview, on the page of a host and in its docs. The graph of a shorter
+  panel grows to fill the room, and gets more grid lines when they would be far apart.
 - The row of hosts above the graphs of Overview shows as many as the window has room for, and "+N more" holds the rest.
   It showed four. No value moves an entry, the keyboard reaches each host in the list, and Esc closes the list.
 - A host name of more than 22 characters ends in dots there. The whole name shows when you point at it or reach it with

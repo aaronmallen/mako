@@ -1117,5 +1117,6 @@ mod mako {
 mod newest;
 mod notes;
 mod petitions;
+mod rows;
 mod secret_field;
 mod sign_in;
