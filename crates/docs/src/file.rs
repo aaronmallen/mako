@@ -99,7 +99,15 @@ impl Lock {
 
   /// Follows the folder to its new name.
   pub fn move_to(&mut self, folder: &Path) -> io::Result<()> {
-    fs::rename(&self.folder, folder)?;
+    let mut refusals = 0;
+    while let Err(error) = fs::rename(&self.folder, folder) {
+      // Windows moves no folder while another Mako looks at the lock in it, which takes a moment.
+      if !cfg!(windows) || error.kind() != ErrorKind::PermissionDenied || refusals == 20 {
+        return Err(error);
+      }
+      refusals += 1;
+      std::thread::sleep(STEP);
+    }
     self.folder = folder.into();
     Ok(())
   }

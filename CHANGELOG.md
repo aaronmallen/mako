@@ -75,6 +75,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Saving your notes no longer shows the old text for a moment.
 - When you pick another docs folder, Mako asks before it uses a folder there with the name of a host and no ID of its
   docs. It took that folder for the one of the host and wrote in it.
+- When you rename a host, its docs folder no longer moves onto a file with the new name. It gets a number, as it does
+  when a folder has that name.
 - The watcher, and an agent on Windows, delete only old files of their own. They could delete yours when the names
   looked alike, such as `.watcher.json.bak` or `mako-agent2.old`.
 

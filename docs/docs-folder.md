@@ -34,6 +34,8 @@ The folder of a host has the name of the host, changed the same way on every sys
 - A dot at the start, and each dot or space at the end, turns into `-`.
 - A name that Windows keeps for itself, such as `CON` or `nul.txt`, gets a `-` after its first part: `CON-`, `nul-.txt`.
 - A name longer than 200 bytes is cut there.
+- `lab-log.md`, in upper or lower case, gets a number: `lab-log.md (2)`. Mako keeps that name for a file of the whole
+  lab.
 
 When another host has that folder already, the new one gets a number: `pi (2)`. Names that differ only in case count as
 the same, since macOS and Windows see one folder.
@@ -45,6 +47,11 @@ the same, since macOS and Windows see one folder.
 | `nas.` | `nas-` |
 | `CON` | `CON-` |
 | `Pi`, when `pi` is there | `Pi (2)` |
+| `lab-log.md` | `lab-log.md (2)` |
+
+A folder never moves onto a file. When an older Mako shares the docs folder and renames a host to `lab-log.md` there, it
+can replace the file of that name on some Windows systems, so give no host that name. When an older Mako made a folder
+`lab-log.md` for a host, this one renames it once it needs the file. Every Mako finds the folder again by its ID.
 
 ## Which host a folder belongs to
 

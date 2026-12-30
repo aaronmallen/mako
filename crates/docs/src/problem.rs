@@ -14,6 +14,9 @@ pub enum Problem {
   /// The docs folder is not there.
   #[error("cannot find the docs folder")]
   Gone,
+  /// A folder that is not of Mako has the name that a file of Mako needs.
+  #[error("a folder named {0} is in the way")]
+  InTheWay(String),
   /// A newer Mako wrote them.
   #[error("a newer Mako wrote these docs")]
   Newer,

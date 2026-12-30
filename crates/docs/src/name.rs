@@ -1,9 +1,27 @@
+/// The file of the lab, which stands beside the folders of the hosts.
+pub const LAB: &str = "lab-log.md";
 const LONGEST: usize = 200;
 /// What Windows keeps for itself, with or without an ending.
 const RESERVED: [&str; 6] = ["AUX", "CON", "CONIN$", "CONOUT$", "NUL", "PRN"];
 
-/// The name of the folder for a host, which works on every system and never leaves the docs folder.
+/// The name of the folder for a host, which works on every system, never leaves the docs folder and is never that of the
+/// lab's file.
 pub fn folder_name(host: &str) -> String {
+  let name = plain_name(host);
+  if is_same(&name, LAB) {
+    format!("{name} (2)")
+  } else {
+    name
+  }
+}
+
+/// Whether macOS and Windows take two names for the same.
+pub fn is_same(left: &str, right: &str) -> bool {
+  left.to_lowercase() == right.to_lowercase()
+}
+
+/// The name that a Mako from before the lab had a file gives the folder of a host.
+pub fn plain_name(host: &str) -> String {
   let mut name = String::new();
   for (at, character) in host.char_indices() {
     if at + character.len_utf8() > LONGEST {
@@ -71,6 +89,11 @@ mod tests {
         ("LPT²", "LPT²-"),
         ("com10", "com10"),
         ("console", "console"),
+        ("lab-log.md", "lab-log.md (2)"),
+        ("Lab-Log.MD", "Lab-Log.MD (2)"),
+        ("lab-log.md (2)", "lab-log.md (2)"),
+        ("lab-log.md.", "lab-log.md-"),
+        ("lab-log", "lab-log"),
         ("Büro 東京", "Büro 東京"),
         (" ", "-"),
       ] {

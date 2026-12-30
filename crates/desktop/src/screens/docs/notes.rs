@@ -944,6 +944,7 @@ pub(super) fn reason(problem: &Problem) -> String {
     Problem::Broken(file) => format!("{file} is not text any more"),
     Problem::Busy(_)
     | Problem::Full
+    | Problem::InTheWay(_)
     | Problem::Newer
     | Problem::Other(_)
     | Problem::TooLarge(_)

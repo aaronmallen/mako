@@ -907,6 +907,10 @@ fn words(problem: &Problem, folder: &Path, hosts: &[String]) -> ProblemNotice {
        back when the folder does."
         .into(),
     ),
+    Problem::InTheWay(file) => (
+      format!("A folder named {file} is in the way"),
+      "Mako needs that name for a file. It leaves the folder alone. Rename the folder, and Mako makes the file.".into(),
+    ),
     Problem::Newer => (
       "These docs were written by a newer Mako".into(),
       "This Mako shows them and writes nothing, so that it breaks nothing. Update Mako to write again.".into(),
