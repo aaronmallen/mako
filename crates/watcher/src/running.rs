@@ -95,8 +95,8 @@ impl Handle {
   }
 
   /// Watches these hosts from now on, the hosts of Mako.
-  pub fn set_hosts(&self, hosts: Vec<Item<WatchedHost>>) {
-    let _ = self.orders.send(Order::Hosts(hosts));
+  pub fn set_hosts(&self, hosts: Vec<Item<WatchedHost>>, omitted: Vec<ItemId>) {
+    let _ = self.orders.send(Order::Hosts(hosts, omitted));
   }
 
   /// Asks for a test of a destination, which goes on also when nobody waits for its result. The watcher looks at `may_ask`
@@ -126,7 +126,7 @@ enum Order {
     answer: oneshot::Sender<Fate>,
     change: ChangeId,
   },
-  Hosts(Vec<Item<WatchedHost>>),
+  Hosts(Vec<Item<WatchedHost>>, Vec<ItemId>),
   /// Somebody new wants to hear how the watcher does.
   Report,
   Stop,
@@ -291,8 +291,8 @@ async fn work(
           let _ = answer.send(watcher.fate(change));
           false
         }
-        Some(Order::Hosts(new)) => {
-          watcher.set_hosts(clock.now(), &new);
+        Some(Order::Hosts(new, omitted)) => {
+          watcher.set_hosts(clock.now(), &new, &omitted);
           hosts.set(&watcher.alerts().covered());
           set_needs_newest.send_replace(watcher.alerts().needs_newest());
           true
@@ -815,7 +815,7 @@ mod tests {
           let host = WatchedHost::new(name, "127.0.0.1:9", HostSource::Agent);
           Item::new(ItemId::random().unwrap(), host)
         });
-        watcher.set_hosts(at(0), &hosts);
+        watcher.set_hosts(at(0), &hosts, &[]);
         let hosts = hosts.map(|host| host.id());
         let mut add = |edit| watcher.try_edit(at(0), edit).unwrap().item;
         let service = Service::Webhook {

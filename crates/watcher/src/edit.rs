@@ -30,7 +30,7 @@ pub fn edit(setup: &Setup, edit: Edit) -> Result<Edited, EditRefusal> {
 
 /// Puts the hosts of Mako in the place of those in a setup. A host that changed gets a new version, and a rule that named
 /// a host that is gone names it no more.
-pub fn with_hosts(setup: &Setup, hosts: &[Item<WatchedHost>]) -> Setup {
+pub fn with_hosts(setup: &Setup, hosts: &[Item<WatchedHost>], omitted: &[ItemId]) -> Setup {
   let mut setup = setup.clone();
   let old = std::mem::take(&mut setup.hosts);
   for host in hosts {
@@ -41,12 +41,21 @@ pub fn with_hosts(setup: &Setup, hosts: &[Item<WatchedHost>]) -> Setup {
       None => Item::new(host.id(), host.value().clone()),
     });
   }
-  let all: Vec<ItemId> = setup.rules.iter().map(Item::id).collect();
-  for gone in old
-    .iter()
-    .filter(|item| !hosts.iter().any(|host| host.id() == item.id()))
-  {
-    leave_rules(&mut setup.rules, gone.id(), ListKind::Hosts, &all).expect("each rule counts as seen");
+  // A host may have left the watch long before it left the settings.
+  for item in &mut setup.rules {
+    let rule = item.value();
+    let RuleHosts::Some(ids) = rule.hosts() else { continue };
+    let mut kept = ids.clone();
+    kept.retain(|id| omitted.contains(id) || hosts.iter().any(|host| host.id() == *id));
+    if kept != *ids {
+      *item = item.changed(Rule::new(
+        rule.name(),
+        rule.condition(),
+        RuleHosts::Some(kept),
+        rule.destinations().clone(),
+        rule.starter(),
+      ));
+    }
   }
   setup
 }
@@ -126,8 +135,8 @@ fn edit_outside(outside: &mut Option<Item<Outside>>, edit: ItemEdit<Outside>) ->
 
 fn edit_rule(setup: &mut Setup, edit: ItemEdit<Rule>) -> Result<ItemId, EditRefusal> {
   let show = |item: &Item<Rule>| ShownItem::Rule(item.clone());
-  let (id, value) = match edit {
-    ItemEdit::Add(value) => (None, value),
+  let (id, value, previous) = match edit {
+    ItemEdit::Add(value) => (None, value, &[][..]),
     ItemEdit::Remove {
       id,
       version,
@@ -142,8 +151,12 @@ fn edit_rule(setup: &mut Setup, edit: ItemEdit<Rule>) -> Result<ItemId, EditRefu
       value,
       version,
     } => {
-      at_version(&setup.rules, id, version, show)?;
-      (Some(id), value)
+      let old = at_version(&setup.rules, id, version, show)?;
+      let previous = match old.value().hosts() {
+        RuleHosts::Every => &[][..],
+        RuleHosts::Some(ids) => ids.as_slice(),
+      };
+      (Some(id), value, previous)
     }
   };
   value.check().map_err(EditRefusal::Check)?;
@@ -151,9 +164,9 @@ fn edit_rule(setup: &mut Setup, edit: ItemEdit<Rule>) -> Result<ItemId, EditRefu
   value.check_starter(id, &setup.rules).map_err(EditRefusal::Check)?;
   let hosts = match value.hosts() {
     RuleHosts::Every => RuleHosts::Every,
-    RuleHosts::Some(ids) => RuleHosts::Some(known(ids, &setup.hosts)?),
+    RuleHosts::Some(ids) => RuleHosts::Some(known(ids, &setup.hosts, previous)?),
   };
-  let destinations = known(value.destinations(), &setup.destinations)?;
+  let destinations = known(value.destinations(), &setup.destinations, &[])?;
   let value = Rule::new(value.name(), value.condition(), hosts, destinations, value.starter());
   put(&mut setup.rules, id, value)
 }
@@ -241,11 +254,11 @@ fn keep_service_secrets(service: Service, old: &Service) -> Result<Service, Edit
   })
 }
 
-/// The items that a rule names, each once. All of them have to be there.
-fn known<T: Named>(ids: &[ItemId], items: &[Item<T>]) -> Result<Vec<ItemId>, EditRefusal> {
+/// The items that a rule names, each once. Only a host the rule already names may be absent.
+fn known<T: Named>(ids: &[ItemId], items: &[Item<T>], previous: &[ItemId]) -> Result<Vec<ItemId>, EditRefusal> {
   let mut known = Vec::new();
   for id in ids {
-    if !items.iter().any(|item| item.id() == *id) {
+    if !previous.contains(id) && !items.iter().any(|item| item.id() == *id) {
       return Err(EditRefusal::Gone {
         id: *id,
         list: T::LIST,
@@ -333,7 +346,7 @@ mod tests {
         let id = ItemId::random().unwrap();
         let mut hosts = self.0.hosts.clone();
         hosts.push(Item::new(id, agent(name)));
-        self.0 = with_hosts(&self.0, &hosts);
+        self.0 = with_hosts(&self.0, &hosts, &[]);
         id
       }
 
@@ -567,7 +580,7 @@ mod tests {
       let id = lab.add_rule("rule", RuleHosts::Some(vec![host, host]), vec![place, place]);
       assert_eq!(*lab.0.rules[0].value().hosts(), RuleHosts::Some(vec![host]));
       assert_eq!(*lab.0.rules[0].value().destinations(), [place]);
-      lab.0 = with_hosts(&lab.0, &[]);
+      lab.0 = with_hosts(&lab.0, &[], &[]);
       let edit = Edit::Rule(ItemEdit::Add(rule("other", RuleHosts::Some(vec![host]), vec![])));
       assert_eq!(
         lab.refused(edit),
@@ -665,8 +678,8 @@ mod tests {
 
     #[test]
     fn it_changes_the_version_of_a_changed_host_alone() {
-      let setup = with_hosts(&Setup::default(), &hosts(&[(1, "one"), (2, "two")]));
-      let setup = with_hosts(&setup, &hosts(&[(1, "uno"), (2, "two")]));
+      let setup = with_hosts(&Setup::default(), &hosts(&[(1, "one"), (2, "two")]), &[]);
+      let setup = with_hosts(&setup, &hosts(&[(1, "uno"), (2, "two")]), &[]);
       let state: Vec<_> = setup
         .hosts
         .iter()
@@ -678,7 +691,7 @@ mod tests {
     #[test]
     fn it_takes_a_gone_host_out_of_each_rule() {
       let both = hosts(&[(1, "one"), (2, "two")]);
-      let mut setup = with_hosts(&Setup::default(), &both);
+      let mut setup = with_hosts(&Setup::default(), &both, &[]);
       let condition = Condition::HostDown {
         minutes: 5,
       };
@@ -689,7 +702,7 @@ mod tests {
           .rules
           .push(Item::new(format!("{number:016x}").try_into().unwrap(), rule));
       }
-      let setup = with_hosts(&setup, &both[1..]);
+      let setup = with_hosts(&setup, &both[1..], &[]);
       let rules: Vec<_> = setup
         .rules
         .iter()

@@ -304,6 +304,37 @@ fn it_goes_to_the_saved_rule_and_asks_nothing_about_an_untouched_one() {
 }
 
 #[test]
+fn it_keeps_a_host_that_only_the_rule_knows() {
+  let mut lab = Lab::new(1360.0);
+  let mut list = watching();
+  let rule = Rule::new(
+    "Both",
+    Condition::Update,
+    RuleHosts::Some(vec![id(1), id(9)]),
+    vec![id(10)],
+    None,
+  );
+  list.setup.rules = vec![Item::new(id(20), rule)];
+  lab.show(list.clone());
+  lab.pass("the rule did not come", |stage| {
+    stage.label("rules-summary").as_deref() == Some("1 rule.")
+  });
+  lab.edit(20);
+  list.setup.hosts.remove(0);
+  lab.show(list);
+  lab.pass("the host stays", |stage| {
+    stage.find(format!("rule-host-{}", String::from(id(1)))).is_none()
+  });
+  lab.fill("rule-name", "Mine");
+  lab.save_rule();
+  assert!(lab.last_sent().contains(&format!(
+    r#""some":["{}","{}"]"#,
+    String::from(id(1)),
+    String::from(id(9))
+  )));
+}
+
+#[test]
 fn it_keeps_the_exact_temperature_in_every_unit() {
   let mut lab = Lab::new(1360.0);
   for (number, unit) in (0_u32..).zip(UNITS) {

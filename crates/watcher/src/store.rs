@@ -448,7 +448,7 @@ mod tests {
             Item::new(ItemId::random().unwrap(), value)
           };
           let hosts: Vec<_> = names.iter().map(host).collect();
-          watcher.set_hosts(Now::default(), &hosts);
+          watcher.set_hosts(Now::default(), &hosts, &[]);
           drop(watcher);
           assert_eq!(open(folder.path()).unwrap().setup().hosts, hosts);
         }
@@ -464,7 +464,7 @@ mod tests {
           key_owner: "root".into(),
         };
         let host = Item::new(ItemId::random().unwrap(), WatchedHost::new("nas", "nas.lan", source));
-        watcher.set_hosts(Now::default(), std::slice::from_ref(&host));
+        watcher.set_hosts(Now::default(), std::slice::from_ref(&host), &[]);
         let file = std::fs::read_to_string(folder.path().join(NAME)).unwrap();
         assert!(file.contains("nas.lan") && !file.contains("zq-host-key"), "{file}");
         assert_eq!(

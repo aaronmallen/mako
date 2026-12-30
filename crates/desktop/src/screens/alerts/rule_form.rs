@@ -319,20 +319,25 @@ impl Draft {
   /// an item that went.
   fn follow(&mut self, watching: &Arc<Watching>, cx: &App) -> Option<u64> {
     let old = std::mem::replace(&mut self.watching, watching.clone());
-    self.hosts.follow(&old.setup.hosts, &watching.setup.hosts, cx);
+    let now = watching.setup.rules.iter().find(|rule| Some(rule.id()) == self.id);
+    let kept = match now.map(|rule| rule.value().hosts()) {
+      Some(RuleHosts::Some(ids)) => ids.as_slice(),
+      _ => &[],
+    };
+    self.hosts.follow(&old.setup.hosts, &watching.setup.hosts, kept, cx);
     self
       .destinations
-      .follow(&old.setup.destinations, &watching.setup.destinations, cx);
-    let now = watching.setup.rules.iter().find(|rule| Some(rule.id()) == self.id)?;
+      .follow(&old.setup.destinations, &watching.setup.destinations, &[], cx);
+    let now = now?;
     let hosts = match self.was.hosts() {
       RuleHosts::Every => RuleHosts::Every,
-      RuleHosts::Some(hosts) => RuleHosts::Some(still(hosts, &watching.setup.hosts)),
+      RuleHosts::Some(hosts) => RuleHosts::Some(still(hosts, &watching.setup.hosts, kept)),
     };
     let was = Rule::new(
       self.was.name(),
       self.was.condition(),
       hosts,
-      still(self.was.destinations(), &watching.setup.destinations),
+      still(self.was.destinations(), &watching.setup.destinations, &[]),
       self.was.starter(),
     );
     (*now.value() == was).then(|| {
@@ -1257,7 +1262,7 @@ const fn own_name(kind: Kind, metric: RuleMetric, sensor: Sensor) -> &'static st
 }
 
 /// Those of the items that are still there.
-fn still<T>(ids: &[ItemId], items: &[Item<T>]) -> Vec<ItemId> {
-  let is_there = |id: &&ItemId| items.iter().any(|item| item.id() == **id);
+fn still<T>(ids: &[ItemId], items: &[Item<T>], kept: &[ItemId]) -> Vec<ItemId> {
+  let is_there = |id: &&ItemId| kept.contains(id) || items.iter().any(|item| item.id() == **id);
   ids.iter().filter(is_there).copied().collect()
 }

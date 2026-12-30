@@ -130,8 +130,8 @@ impl Watcher {
 
   /// Watches the hosts of Mako from now on, which no Mako has to ask for. The alerts that no longer apply end, as after a
   /// change.
-  pub fn set_hosts(&mut self, now: Now, hosts: &[Item<WatchedHost>]) {
-    let setup = with_hosts(&self.contents.setup, hosts);
+  pub fn set_hosts(&mut self, now: Now, hosts: &[Item<WatchedHost>], omitted: &[ItemId]) {
+    let setup = with_hosts(&self.contents.setup, hosts, omitted);
     if setup == self.contents.setup {
       return;
     }
@@ -348,7 +348,7 @@ mod tests {
           Item::new(ItemId::random().unwrap(), host)
         })
         .collect();
-      watcher.set_hosts(now, &hosts);
+      watcher.set_hosts(now, &hosts, &[]);
       let hosts = hosts.iter().map(Item::id).collect();
       let mut add = |edit| watcher.try_edit(now, edit).unwrap().item;
       let place = add(Edit::Destination(ItemEdit::Add(webhook("http://box.lan/one"))));
@@ -756,9 +756,59 @@ mod tests {
         lab.lose_all(ARRIVED);
         let started = std::mem::take(&mut lab.sent);
         let pi = lab.watcher.setup().hosts[1].clone();
-        lab.watcher.set_hosts(lab.now, &[pi]);
+        lab.watcher.set_hosts(lab.now, &[pi], &[]);
         lab.run(1, ARRIVED);
         assert_eq!(lab.sent, [("end nas".into(), started[0].1)]);
+      }
+
+      #[test]
+      fn it_keeps_an_omitted_host_until_it_leaves_the_settings() {
+        let mut lab = Lab::new(&["nas"]);
+        let hosts = lab.watcher.setup().hosts.clone();
+        let rule = |name: &str| {
+          Rule::new(
+            name,
+            Condition::HostDown {
+              minutes: 1,
+            },
+            RuleHosts::Some(lab.hosts.clone()),
+            vec![lab.place],
+            None,
+          )
+        };
+        let replace = |name: &str, version| {
+          Edit::Rule(ItemEdit::Replace {
+            id: lab.rule,
+            value: rule(name),
+            version,
+          })
+        };
+        lab.watcher.try_edit(lab.now, replace("Down", 1)).unwrap();
+        lab.watcher.set_hosts(lab.now, &[], &lab.hosts);
+        lab.watcher.save(lab.now);
+        let change = replace("Away", 2);
+        let add = Edit::Rule(ItemEdit::Add(rule("New")));
+        lab.restart();
+        lab.watcher.try_edit(lab.now, change).unwrap();
+        assert!(matches!(
+          lab.watcher.try_edit(lab.now, add),
+          Err(EditRefusal::Gone { .. })
+        ));
+        lab.lose_all(ARRIVED);
+        assert!(lab.sent.is_empty());
+        let WatcherReport::Watching(watching) = lab.watcher.report_on(lab.now, Pings::default()) else {
+          panic!("it runs")
+        };
+        assert!(watching.sends_nothing(watching.setup.rules[0].value()));
+        lab.watcher.set_hosts(lab.now, &hosts, &[]);
+        lab.lose_all(ARRIVED);
+        assert_eq!(lab.sent(), ["start nas"]);
+        lab.watcher.set_hosts(lab.now, &[], &lab.hosts);
+        lab.watcher.set_hosts(lab.now, &[], &[]);
+        assert_eq!(
+          lab.watcher.setup().rules[0].value().hosts(),
+          &RuleHosts::Some(Vec::new())
+        );
       }
     }
 

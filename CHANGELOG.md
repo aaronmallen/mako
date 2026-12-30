@@ -59,6 +59,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Fixed
 
+- Alert rules keep a TrueNAS host while it waits for a trusted certificate or a key.
+
 - Give each host in the settings file an ID of its own. Mako refuses a file in which two hosts have the same one, such
   as a copied entry, and names the one that needs another.
 - Mako refuses an address with a `#`, such as `box.lan#lab:2222`. It ignored all after the `#`, so it used the default

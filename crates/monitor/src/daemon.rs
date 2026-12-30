@@ -16,7 +16,7 @@ use std::{
 use hosts::Keys;
 use mako_config::{File, Keyring, SystemKeyring};
 use mako_files::rights;
-use mako_model::{Item, RuleHosts, WatchedHost, WatcherReport};
+use mako_model::{Item, ItemId, RuleHosts, WatchedHost, WatcherReport};
 use mako_store::Store;
 use mako_updater::Updater;
 use mako_watcher::{Handle, Running, StateFile, call::Caller};
@@ -36,6 +36,11 @@ const LOOK: Duration = Duration::from_secs(60);
 /// How long a watcher waits for an older one to stop, which a newer Mako asked to.
 const PATIENCE: Duration = Duration::from_secs(10);
 const STEP: Duration = Duration::from_millis(50);
+
+struct Hosts {
+  omitted: Vec<ItemId>,
+  watched: Vec<Item<WatchedHost>>,
+}
 
 /// The folder of the watcher for one settings file: `mako/watcher-…` in the state folder of this user.
 pub fn folder(settings: &File) -> Option<PathBuf> {
@@ -128,7 +133,7 @@ async fn follow(file: File, keyring: Arc<dyn Keyring>, store: Arc<Store>, handle
         read_hosts(&file, is_changed, &mut keys, keyring.as_ref(), &store, &given)
       });
       match hosts.await {
-        Ok(Ok(hosts)) => handle.set_hosts(hosts),
+        Ok(Ok(hosts)) => handle.set_hosts(hosts.watched, hosts.omitted),
         // The watcher goes on with the hosts it has, and tries again at the next look.
         Ok(Err(error)) => log::warn!("the watcher cannot read the hosts of Mako: {error}"),
         Err(_) => log::error!("the watcher failed to read the hosts of Mako"),
@@ -172,12 +177,23 @@ fn read_hosts(
   keyring: &dyn Keyring,
   store: &Store,
   rules: &[RuleHosts],
-) -> Result<Vec<Item<WatchedHost>>, Error> {
+) -> Result<Hosts, Error> {
   // Before the load, so that the next one that works reads the keys again when this one fails.
   if is_changed {
     keys.forget_reads();
   }
-  Ok(keys.watched(&file.load()?, keyring, store, rules)?)
+  let settings = file.load()?;
+  let watched = keys.watched(&settings, keyring, store, rules)?;
+  let omitted = settings
+    .hosts()
+    .iter()
+    .map(|host| host.id())
+    .filter(|id| !watched.iter().any(|host| host.id() == *id))
+    .collect();
+  Ok(Hosts {
+    omitted,
+    watched,
+  })
 }
 
 /// The hosts that each rule of the watcher covers.
@@ -263,8 +279,45 @@ mod tests {
         std::fs::write(&path, format!("{themes}{host}")).unwrap();
         let (keyring, mut keys) = (StandIn::default(), Keys::default());
         let hosts = read_hosts(&file, true, &mut keys, &keyring, &store, &[RuleHosts::Every]).unwrap();
-        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts.watched.len(), 1);
       }
+    }
+
+    #[test]
+    fn it_lists_each_host_that_the_watcher_leaves_out() {
+      let folder = tempfile::tempdir().unwrap();
+      let file = File::new(Some(folder.path().join("config.toml"))).unwrap();
+      let store = Store::open(&folder.path().join("history.db")).unwrap();
+      let before = file.load().unwrap();
+      let mut settings = before.clone();
+      for (name, address, owner) in [
+        ("untrusted", "nas.lan", Some("root")),
+        ("missing", "nas.lan", None),
+        ("empty", "nas.lan", Some("")),
+        (&"n".repeat(101), "nas.lan", Some("root")),
+        ("long", &"a".repeat(261), Some("root")),
+        ("plain", "http://nas.lan", Some("root")),
+      ] {
+        if name != "untrusted" {
+          store.trust(name, &"ab".repeat(32)).unwrap();
+        }
+        let host = Host::new(name, address, SourceType::TrueNas)
+          .unwrap()
+          .with_key_owner(owner.map(str::to_owned));
+        settings = settings.with_host(host).unwrap();
+      }
+      file.save(&before, &settings).unwrap();
+      let hosts = read_hosts(
+        &file,
+        true,
+        &mut Keys::default(),
+        &StandIn::default(),
+        &store,
+        &[RuleHosts::Every],
+      )
+      .unwrap();
+      assert!(hosts.watched.is_empty());
+      assert_eq!(hosts.omitted, settings.hosts().iter().map(Host::id).collect::<Vec<_>>());
     }
 
     #[test]
@@ -284,9 +337,9 @@ mod tests {
         let hosts = read_hosts(&file, is_changed, &mut keys, &keyring, &store, &[RuleHosts::Every])?;
         let HostSource::TrueNas {
           key, ..
-        } = hosts[0].value().source()
+        } = hosts.watched[0].value().source()
         else {
-          panic!("{hosts:?}");
+          panic!("{:?}", hosts.watched);
         };
         Ok::<_, Error>(key.clone())
       };

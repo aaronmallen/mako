@@ -62,8 +62,8 @@ impl Ticks {
   }
 
   /// Takes in a new list, and unticks what is gone from it.
-  pub fn follow<T: Named>(&mut self, old: &[Item<T>], new: &[Item<T>], cx: &App) {
-    let is_there = |id: ItemId| new.iter().any(|item| item.id() == id);
+  pub fn follow<T: Named>(&mut self, old: &[Item<T>], new: &[Item<T>], kept: &[ItemId], cx: &App) {
+    let is_there = |id: ItemId| kept.contains(&id) || new.iter().any(|item| item.id() == id);
     let gone = old
       .iter()
       .filter(|item| self.chosen.contains(&item.id()) && !is_there(item.id()));
