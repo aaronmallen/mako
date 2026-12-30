@@ -2,13 +2,22 @@ pub mod rights;
 
 use std::{
   fs::File,
-  io::{Result, Write},
+  io::{Error, Result, Write},
   path::Path,
 };
 
+/// How sure it is that a file which `save` wrote stays.
+#[derive(Debug)]
+pub enum Saved {
+  /// It stays, or the system has no way to tell.
+  Kept,
+  /// The file is in place, but the system could not flush its folder. A power cut could bring the old file back.
+  Loose(Error),
+}
+
 /// Writes a file that only this user can open. It goes to a new file, which then takes the place of the old one. So a
-/// stop leaves the one or the other, and never a part.
-pub fn save(path: &Path, contents: &[u8]) -> Result<()> {
+/// stop leaves the one or the other, and never a part. After an error the old one is still there.
+pub fn save(path: &Path, contents: &[u8]) -> Result<Saved> {
   save_in_steps(path, contents, || {})
 }
 
@@ -42,13 +51,23 @@ fn folder(path: &Path) -> &Path {
     .unwrap_or(Path::new("."))
 }
 
+/// Whether a folder gave this error since its file system flushes none, as some shares do.
+#[cfg(unix)]
+fn has_no_flush(error: &Error) -> bool {
+  use rustix::io::Errno;
+
+  [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP]
+    .iter()
+    .any(|errno| error.raw_os_error() == Some(errno.raw_os_error()))
+}
+
 /// How the name of each new file starts that is on its way to this place.
 fn prefix(path: &Path) -> String {
   format!(".{}.", path.file_name().unwrap_or_default().to_string_lossy())
 }
 
 /// Calls `after_step` after each step, where a stop could come.
-fn save_in_steps(path: &Path, contents: &[u8], mut after_step: impl FnMut()) -> Result<()> {
+fn save_in_steps(path: &Path, contents: &[u8], mut after_step: impl FnMut()) -> Result<Saved> {
   let folder = folder(path);
   let mut file = tempfile::Builder::new()
     .prefix(&prefix(path))
@@ -61,10 +80,13 @@ fn save_in_steps(path: &Path, contents: &[u8], mut after_step: impl FnMut()) -> 
   // The library moves no file to a long path on Windows.
   std::fs::rename(file.into_temp_path(), path)?;
   after_step();
-  // Without this, a power cut could bring the old file back.
   #[cfg(unix)]
-  let _ = File::open(folder).and_then(|folder| sync(&folder));
-  Ok(())
+  if let Err(error) = File::open(folder).and_then(|folder| sync(&folder))
+    && !has_no_flush(&error)
+  {
+    return Ok(Saved::Loose(error));
+  }
+  Ok(Saved::Kept)
 }
 
 /// Calls `full`, and `plain` when the file system does not support that one.
@@ -92,6 +114,20 @@ mod tests {
       .collect();
     names.sort();
     names
+  }
+
+  #[cfg(unix)]
+  mod has_no_flush {
+    use rustix::io::Errno;
+
+    use super::*;
+
+    #[test]
+    fn it_tells_a_folder_that_has_no_flush_from_one_that_failed() {
+      assert!(has_no_flush(&Errno::INVAL.into()));
+      assert!(has_no_flush(&Errno::NOTSUP.into()));
+      assert!(!has_no_flush(&Errno::IO.into()));
+    }
   }
 
   mod save {
@@ -126,6 +162,26 @@ mod tests {
       assert!(rights.is_own && !rights.is_read_by_others && !rights.is_written_by_others);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn it_says_when_it_wrote_the_file_but_could_not_flush_the_folder() {
+      use std::os::unix::fs::PermissionsExt;
+
+      let folder = tempfile::tempdir().unwrap();
+      let path = folder.path().join("file");
+      assert!(matches!(save(&path, b"the old one").unwrap(), Saved::Kept));
+      if rustix::process::geteuid().is_root() {
+        return;
+      }
+      let allow = |mode| std::fs::set_permissions(folder.path(), PermissionsExt::from_mode(mode)).unwrap();
+      // This user can still write there, but not open the folder.
+      allow(0o300);
+      let saved = save(&path, b"new");
+      allow(0o700);
+      assert!(matches!(saved.unwrap(), Saved::Loose(_)));
+      assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    }
+
     #[test]
     fn it_takes_its_new_file_away_when_that_cannot_take_the_place() {
       let folder = tempfile::tempdir().unwrap();
@@ -157,7 +213,7 @@ mod tests {
 
   #[cfg(unix)]
   mod sync {
-    use std::io::{Error, ErrorKind};
+    use std::io::ErrorKind;
 
     use pretty_assertions::assert_eq;
     use rustix::io::Errno;

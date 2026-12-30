@@ -13,6 +13,7 @@ for `mako-agent`, `mako-monitor` and `mako-watcher`.
 - **`rights`** makes a file or a folder for this user alone, reads what others may do with one, refuses one that others
   can change, and takes their right to write.
 - **`save`** puts new contents in the place of a file in one step, so that a stop leaves the old file or the new one.
+  It says when a power cut could still bring the old one back.
 - **`sweep`** deletes what a stop in the middle of that left behind.
 
 The feature `stand-in` adds `rights::share`, with which a test opens a file to others.

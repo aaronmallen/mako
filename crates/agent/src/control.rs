@@ -375,7 +375,7 @@ fn carry_out(question: Question, requests: &Requests) -> Answer {
       }) => Answer::Revoked {
         is_connected: approvals.is_connected(&approval.key),
         name: approval.name,
-        not_saved: saved.err(),
+        not_saved: saved.err().map(|unsaved| unsaved.to_string()),
       },
     },
   }

@@ -40,7 +40,7 @@ impl StateFile {
       return;
     }
     match mako_files::save(&self.0, contents) {
-      Ok(()) => log::warn!("others could open {NAME}, which holds keys, and now they cannot"),
+      Ok(_) => log::warn!("others could open {NAME}, which holds keys, and now they cannot"),
       Err(_) => log::error!("others may be able to open {NAME}, which holds keys, and the watcher cannot change that"),
     }
   }
@@ -66,7 +66,7 @@ impl Storage for StateFile {
   }
 
   fn write(&self, contents: &[u8]) -> Result<()> {
-    mako_files::save(&self.0, contents)
+    mako_files::save(&self.0, contents).map(|_| ())
   }
 }
 

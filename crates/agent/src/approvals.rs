@@ -7,7 +7,7 @@ use std::{
   sync::{Arc, Mutex},
 };
 
-use mako_files::rights;
+use mako_files::{Saved, rights};
 use mako_model::{ApprovalId, GaveUp, PublicKey, clean_name};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -85,7 +85,10 @@ impl Approvals {
       key,
       name: clean_name(name),
     });
-    write(folder, &list).map_err(|error| reason(&error))?;
+    if let Saved::Loose(_) = write(folder, &list).map_err(|error| reason(&error))? {
+      // The old file could come back, so what was taken back stays until a later change is sure to last.
+      list.extend(self.list().into_iter().filter(|approval| approval.is_taken_back));
+    }
     self.list.send_replace(list);
     Ok(before)
   }
@@ -130,11 +133,11 @@ impl Approvals {
         saved,
       }) => {
         eprintln!("mako-agent: approval given up by its Mako: {id} {}", approval.name);
-        if let Err(reason) = &saved {
-          eprintln!("mako-agent: could not save the approvals: {reason}. {id} would come back at the next start");
+        if let Err(unsaved) = &saved {
+          unsaved.warn(id);
         }
         GaveUp::Gone {
-          not_saved: saved.err(),
+          not_saved: saved.err().map(|unsaved| unsaved.to_string()),
         }
       }
     }
@@ -167,8 +170,8 @@ impl Approvals {
     if !approval.is_taken_back {
       eprintln!("mako-agent: approval taken back on this host: {id} {}", approval.name);
     }
-    if let Err(reason) = &taken_back.saved {
-      eprintln!("mako-agent: could not save the approvals: {reason}. {id} would come back at the next start");
+    if let Err(unsaved) = &taken_back.saved {
+      unsaved.warn(id);
     }
     Some(taken_back)
   }
@@ -179,7 +182,7 @@ impl Approvals {
   }
 
   /// Takes back the approval with this ID, or gives nothing when there is none. It counts no more from here on, also
-  /// when that cannot be saved. Then the entry stays with a mark, and this or any other change tries again.
+  /// when that is not sure to be saved. Then the entry stays with a mark, and this or any other change tries again.
   pub fn take_back(&self, id: ApprovalId) -> Option<TakenBack> {
     let folder = self.grip.folder().ok()?;
     let _changing = self.changing.lock().unwrap();
@@ -191,7 +194,11 @@ impl Approvals {
     });
     let mut list = self.list();
     list.retain(|approval| !approval.is_taken_back);
-    let saved = write(folder, &list).map_err(|error| reason(&error));
+    let saved = match write(folder, &list) {
+      Ok(Saved::Kept) => Ok(()),
+      Ok(Saved::Loose(error)) => Err(Unsaved::Loose(reason(&error))),
+      Err(error) => Err(Unsaved::Failed(reason(&error))),
+    };
     if saved.is_ok() {
       self.list.send_replace(list);
     }
@@ -245,8 +252,29 @@ impl Drop for Presence {
 pub struct TakenBack {
   /// As it was before, so `is_taken_back` says whether it did not count then either.
   pub approval: Approval,
-  /// Why the file still has it, if it does. An agent that starts now would count it again.
-  pub saved: Result<(), String>,
+  /// Why the file has it or can have it again, if so. An agent that starts then would count it.
+  pub saved: Result<(), Unsaved>,
+}
+
+/// Why it is not sure that the file lacks an approval which was taken back.
+#[derive(Debug, thiserror::Error)]
+pub enum Unsaved {
+  #[error("{0}")]
+  Failed(String),
+  /// The file lacks it now, but a power cut could bring the old file back.
+  #[error("the system does not confirm that the new list is on the disk ({0})")]
+  Loose(String),
+}
+
+impl Unsaved {
+  fn warn(&self, id: ApprovalId) {
+    match self {
+      Self::Failed(reason) => {
+        eprintln!("mako-agent: could not save the approvals: {reason}. {id} would come back at the next start");
+      }
+      Self::Loose(_) => eprintln!("mako-agent: {self}. {id} could come back after a power cut"),
+    }
+  }
 }
 
 /// Reads the whole list, or nothing of it when any part is wrong.
@@ -289,7 +317,7 @@ pub fn reason(error: &std::io::Error) -> String {
     .unwrap_or_default()
 }
 
-fn write(folder: &Path, approvals: &[Approval]) -> std::io::Result<()> {
+fn write(folder: &Path, approvals: &[Approval]) -> std::io::Result<Saved> {
   let contents = Contents {
     approvals: approvals.to_vec(),
   };
@@ -625,6 +653,33 @@ pub mod tests {
         approvals.take_back(one).unwrap().saved.unwrap();
         drop(approvals);
         assert!(lab.start().list().is_empty());
+      }
+
+      #[cfg(unix)]
+      #[test]
+      fn it_stays_until_the_system_confirms_that_the_new_list_is_on_the_disk() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if rustix::process::geteuid().is_root() {
+          return;
+        }
+        let lab = Lab::new();
+        let approvals = lab.start();
+        let (one, known) = (id(), key());
+        approvals.approve(one, known, "desk").unwrap();
+        let allow = |mode| std::fs::set_permissions(lab.0.path(), PermissionsExt::from_mode(mode)).unwrap();
+        // The agent can still write there, but not open the folder to flush it.
+        allow(0o300);
+        let saved = approvals.take_back(one).unwrap().saved;
+        approvals.approve(id(), key(), "laptop").unwrap();
+        allow(0o700);
+        assert!(matches!(saved, Err(Unsaved::Loose(_))));
+        assert_eq!(approvals.approved(&known), None);
+        assert!(!approvals.is_free(one));
+        assert_eq!(read(lab.0.path()).unwrap().len(), 1);
+        approvals.take_back(one).unwrap().saved.unwrap();
+        assert!(approvals.is_free(one));
+        assert_eq!(approvals.list().len(), 1);
       }
     }
   }

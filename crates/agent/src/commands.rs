@@ -14,7 +14,7 @@ use mako_model::{ApprovalId, Code, clean};
 use mako_updater::{Updater, is_older};
 
 use crate::{
-  approvals::{self, Approvals, TakenBack},
+  approvals::{self, Approvals, TakenBack, Unsaved},
   control::{self, Answer, Listed, Question, Trouble},
   folder::{self, Refusal},
   requests::{Ended, Waiting},
@@ -461,8 +461,16 @@ fn revoke_alone(folder: &Path, id: ApprovalId) -> Option<Reply> {
       folder.display()
     )),
     Some(TakenBack {
-      saved: Err(reason), ..
+      saved: Err(Unsaved::Failed(reason)),
+      ..
     }) => not_written(&reason),
+    Some(TakenBack {
+      saved: Err(unsaved), ..
+    }) => Reply::error(&format!(
+      "took back {id} in {}, but {unsaved}. After a power cut, run {} to see whether it came back.",
+      folder.join(approvals::FILE).display(),
+      whole("mako-agent approvals")
+    )),
   })
 }
 
