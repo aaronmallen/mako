@@ -1262,13 +1262,22 @@ impl Mako {
     };
     let outer = div().px(px(10.0)).py(px(2.0));
     let buttons = || {
-      self
-        .log_buttons(at, thing, self.can_write_log(&thing.key.log), &id, cx)
-        .filter(|_| {
-          !has_form
-            && (at == LogPlace::Host
-              || (self.settings.docs().is_some() && matches!(thing.item.kind, ItemKind::Yours { .. })))
-        })
+      if has_form || (at == LogPlace::Changes && self.settings.docs().is_none()) {
+        return None;
+      }
+      let can_write = self.can_write_log(&thing.key.log);
+      let row = self.log_buttons(at, thing, can_write, &id, cx)?;
+      Some(row.when(!can_write && at == LogPlace::Changes, |row| {
+        let why = format!("The log of {} may not be written.", changes::name(&thing.key.log));
+        row.child(
+          div()
+            .id(SharedString::from(format!("log blocked {id}")))
+            .aria_label(why.clone())
+            .text_color(palette.warn)
+            .child(why)
+            .test_support(),
+        )
+      }))
     };
     let form = || has_form.then(|| self.log_form(at, cx)).flatten();
     let small = |text: String| {

@@ -402,7 +402,7 @@ impl Mako {
   }
 
   pub(crate) fn press_changes(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-    matches!(key, "j" | "k" | "up" | "down" | "g" | "/" | "f" | "w")
+    matches!(key, "j" | "k" | "up" | "down" | "g" | "/" | "f" | "w" | "c")
       && self.press_in_log(LogPlace::Changes, key, window, cx)
   }
 

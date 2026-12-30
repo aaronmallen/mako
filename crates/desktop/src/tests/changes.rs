@@ -164,6 +164,77 @@ fn it_asks_about_unsaved_words_before_leaving_a_host() {
 }
 
 #[test]
+fn it_comments_on_equal_ids_without_mixing_hosts() {
+  let mut lab = three(900.0);
+  let stage = &mut lab.stage;
+  stage.resize(900.0, 2600.0);
+  stage.press(&["c"]);
+  assert!(!stage.shows("log-save"));
+  stage.click("log host \"box\" a1-1");
+  stage.press(&["c"]);
+  stage.write("New fan");
+  stage.save("changes-comment");
+  stage.press(&[SAVE]);
+  stage.wait("comment on box", |stage| stage.shows("log edit host \"box\" a1-1"));
+  assert_eq!(stage.label("log-said").unwrap(), "Comment saved on box.");
+  stage.click("log comment host \"nas\" a1-1");
+  stage.write("New disk");
+  stage.press(&[SAVE]);
+  stage.wait("comment on nas", |stage| stage.shows("log edit host \"nas\" a1-1"));
+  let file = |name: &str| fs::read_to_string(lab.docs.path().join(name).join("log.md")).unwrap();
+  assert!(file("box").contains("New fan") && !file("box").contains("New disk"));
+  assert!(file("nas").contains("New disk") && !file("nas").contains("New fan"));
+  stage.click("log edit host \"nas\" a1-1");
+  stage.write("A ");
+  stage.press(&[SAVE]);
+  stage.wait("edited", |stage| {
+    !stage.shows("log-save") && file("nas").contains("A New disk")
+  });
+  stage.click("log delete host \"nas\" a1-1");
+  stage.wait("deleted", |stage| stage.shows("log-undo"));
+  assert_eq!(stage.label("log-deleted").unwrap(), "Your comment on nas was deleted.");
+  stage.click("log-undo");
+  stage.wait("restored", |stage| {
+    !stage.shows("log-undo") && file("nas").contains("A New disk")
+  });
+  stage.open(Screen::Host("box".into()));
+  stage.press(&["3"]);
+  stage.wait("same comment", |stage| stage.shows("log edit a1-1"));
+  stage.click("log edit a1-1");
+  stage.write("Quiet ");
+  stage.press(&[SAVE]);
+  stage.wait("saved on the host", |stage| {
+    !stage.shows("log-save") && file("box").contains("Quiet New fan")
+  });
+  stage.press(&["t"]);
+  stage.wait("back on Changes", |stage| stage.shows("log edit host \"box\" a1-1"));
+  stage.click("log edit host \"box\" a1-1");
+  assert_eq!(draft(stage), "Quiet New fan");
+  stage.write("Still ");
+  let path = lab.docs.path().join("box/log.md");
+  fs::write(&path, file("box").replace("Quiet New fan", "Theirs")).unwrap();
+  stage.press(&[SAVE]);
+  stage.wait("conflict", |stage| stage.shows("log-mine"));
+  stage.click("log-mine");
+  stage.wait("kept mine", |stage| {
+    !stage.shows("log-save") && file("box").contains("Still Quiet New fan")
+  });
+  assert!(
+    fs::read_dir(path.parent().unwrap()).unwrap().flatten().any(|file| file
+      .file_name()
+      .to_string_lossy()
+      .starts_with("log (not kept")
+      && fs::read_to_string(file.path()).unwrap().contains("Theirs"))
+  );
+  stage.click("log edit host \"box\" a1-1");
+  stage.write("Again ");
+  fs::write(&path, file("lab")).unwrap();
+  stage.press(&[SAVE]);
+  stage.wait("deleted", |stage| stage.shows("log-write-again"));
+  assert_eq!(draft(stage), "Again Still Quiet New fan");
+}
+
+#[test]
 fn it_deletes_and_restores_the_right_entry_after_the_filter_changes() {
   let mut lab = three(560.0);
   let root = lab.docs.path();
@@ -368,6 +439,30 @@ fn it_goes_to_a_day_before_or_between_entries_and_ignores_bad_dates() {
     assert!(stage.label("changes-gap").unwrap().starts_with(prefix));
   }
   stage.save("changes-day");
+}
+
+#[test]
+fn it_keeps_a_comment_when_its_entry_disappears_and_checks_each_hosts_access() {
+  let mut lab = three(900.0);
+  let stage = &mut lab.stage;
+  stage.resize(900.0, 2600.0);
+  stage.cx.update(|cx| {
+    stage.mako.update(cx, |mako, cx| {
+      mako.docs_folder.now.hosts.entry("nas".into()).or_default().problem = Some(Problem::ReadOnly);
+      cx.notify();
+    })
+  });
+  stage.draw();
+  assert!(stage.shows("log blocked host \"nas\" a1-1"));
+  stage.click("log comment host \"nas\" a1-1");
+  assert!(!stage.shows("log-save"));
+  stage.click("log comment host \"box\" a1-1");
+  stage.write("Keep this");
+  let path = lab.docs.path().join("box/log.md");
+  fs::write(&path, START).unwrap();
+  stage.press(&[SAVE]);
+  stage.wait("kept under its day", |stage| stage.shows("log host \"box\" lost a1-1"));
+  assert!(fs::read_to_string(path).unwrap().contains("Keep this"));
 }
 
 #[test]
