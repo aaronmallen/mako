@@ -24,7 +24,7 @@ use tokio::{
 use zeroize::Zeroizing;
 
 use crate::{
-  AgentPage, Approval, Docs, HostState, LIVE_WINDOW_MS, LogOf, Offering, SeenApproval, Status, Watcher,
+  AgentPage, Approval, Docs, HostState, LIVE_WINDOW_MS, LogOf, Offering, SeenApproval, Status, Watcher, Windows,
   docs::Keeper,
   give_up::{Telling, left_behind},
   looks,
@@ -47,6 +47,8 @@ pub enum Computer {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+  #[error("Another Mako is open. Close every other Mako, also one with other settings, then try again.")]
+  AnotherWindow,
   #[error("The approval of {0} is not as it was a moment ago.")]
   ApprovalChanged(String),
   #[error("{0} has no lost approval.")]
@@ -55,6 +57,8 @@ pub enum Error {
   CertificateMoved(String),
   #[error(transparent)]
   Configuration(#[from] mako_config::Error),
+  #[error("Another Mako imports a setup right now. Wait a moment, then open Mako again.")]
+  Importing,
   #[error("{0}")]
   Io(#[from] std::io::Error),
   #[error("{cause} Mako also could not put the old settings back, so look at this host after a restart: {lost}")]
@@ -111,6 +115,7 @@ pub struct Monitor {
   /// The folder of the watcher, once Mako follows it.
   pub(crate) watcher_folder: OnceLock<PathBuf>,
   pub(crate) watches: Arc<Mutex<Vec<Watch>>>,
+  pub(crate) windows: Windows,
 }
 
 impl Monitor {
@@ -128,12 +133,13 @@ impl Monitor {
     history: Option<PathBuf>,
     keyring: Arc<dyn Keyring>,
   ) -> Result<Self, Error> {
-    let file = File::new(config)?;
-    let settings = file.load()?;
     let history = match history {
       Some(path) => path,
       None => history_path()?,
     };
+    let windows = Windows::shared(&history, Duration::from_secs(30))?;
+    let file = File::new(config)?;
+    let settings = file.load()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
       .enable_all()
       .worker_threads(2)
@@ -154,6 +160,7 @@ impl Monitor {
       watcher: Arc::default(),
       watcher_folder: OnceLock::new(),
       watches: Arc::default(),
+      windows,
     };
     for host in settings.hosts() {
       let watch = monitor.watch(host.clone());

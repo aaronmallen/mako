@@ -10,6 +10,7 @@ mod names;
 mod petition;
 mod sign_in;
 mod watcher;
+mod windows;
 
 pub use approval::{Approval, LostApproval, Offering};
 pub use change::{AskNow, Change, ChangeNews, TestNews};
@@ -22,3 +23,4 @@ pub use names::{NameProblem, check_names, propose_names};
 pub use petition::{Petition, PetitionEnd, PetitionStep};
 pub use sign_in::{Cause, Pending, Progress, SignInFailed, key_name};
 pub use watcher::{Shown, Start, Watcher, WatcherState};
+pub use windows::Windows;
