@@ -1003,7 +1003,26 @@ mod tests {
           }
         });
         let (stamp, page) = folder.log(&record, None).unwrap().unwrap();
-        assert_eq!(page.items.len(), 40);
+        let (mut found, mut mine) = (Vec::new(), Vec::new());
+        for item in &page.items {
+          match &item.kind {
+            ItemKind::Found {
+              entry, ..
+            } => found.push(entry.id().clone()),
+            ItemKind::Yours {
+              text, ..
+            } => mine.push(text.clone()),
+            other => panic!("nobody wrote {other:?}"),
+          }
+        }
+        let sent = |words: &str| {
+          let mut sent: Vec<String> = (1..=20).map(|number| format!("{words}{number}")).collect();
+          sent.sort();
+          sent
+        };
+        found.sort();
+        mine.sort();
+        assert_eq!((found, mine), (sent("a1-"), sent("Mine ")));
         assert_eq!(folder.log(&record, Some(stamp)), Ok(None));
         let path = shared.path().join("pi/log.md");
         let text = fs::read_to_string(&path).unwrap();
