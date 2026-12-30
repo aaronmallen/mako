@@ -275,6 +275,14 @@ pub async fn run(
               state.container_stats = stats;
             }
           }
+          Some("notify_unsubscribed") if collection.starts_with("app.stats") => {
+            log::warn!("{}: TrueNAS ended the app stats", host.name());
+            state.stats.clear();
+          }
+          Some("notify_unsubscribed") if collection.starts_with("container.metrics") => {
+            log::warn!("{}: TrueNAS ended the container stats", host.name());
+            state.container_stats.clear();
+          }
           Some("notify_unsubscribed") if collection.starts_with("reporting.realtime") => {
             return Err(Error::Protocol("TrueNAS ended the live stats; check the REPORTING_READ role".into()));
           }
@@ -555,6 +563,32 @@ mod tests {
         })
         .await;
         assert_eq!(nas.calls("container.query"), 1);
+      }
+    }
+
+    #[tokio::test]
+    async fn it_drops_the_usage_of_apps_and_containers_when_their_stream_ends() {
+      for ended in ["app.stats", "container.metrics"] {
+        let nas = StandIn::start(NEWEST).await;
+        let mut is_ended = false;
+        let (apps, containers) = collect_until(&nas, "app.query", |snapshot| {
+          let (apps, containers) = (snapshot.apps()?, snapshot.containers().as_ref()?);
+          assert_eq!((apps.len(), containers.len()), (2, 2));
+          let used = (apps[0].memory() > 0, containers[0].memory() > 0);
+          if is_ended {
+            return Some(used);
+          }
+          if used == (true, true) {
+            is_ended = true;
+            let mut script = nas.script();
+            let update = script.updates.iter_mut().find(|(name, _)| *name == ended).unwrap();
+            update.1 = Value::Null;
+          }
+          None
+        })
+        .await
+        .0;
+        assert_eq!((apps, containers), (ended != "app.stats", ended != "container.metrics"));
       }
     }
 

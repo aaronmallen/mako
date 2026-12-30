@@ -219,7 +219,7 @@ pub struct Script {
   pub paths: Vec<String>,
   /// The method and the parameters of each call, in order.
   pub received: Vec<(String, Value)>,
-  /// The live stats: the name of each collection and its fields.
+  /// The live stats: the name of each collection and its fields. One without fields ends.
   pub updates: Vec<(&'static str, Value)>,
   /// How each API version answers. One that is not here is not found.
   pub versions: HashMap<&'static str, StatusCode>,
@@ -373,7 +373,11 @@ fn reply(method: &str) -> Answer {
 async fn send_updates(socket: &mut WebSocketStream<impl AsyncRead + AsyncWrite + Unpin>, script: &Mutex<Script>) {
   let updates = script.lock().unwrap().updates.clone();
   for (collection, fields) in updates {
-    let update = json!({"method":"collection_update","params":{"collection":collection,"fields":fields}});
+    let update = if fields.is_null() {
+      json!({"method":"notify_unsubscribed","params":{"collection":collection,"error":null}})
+    } else {
+      json!({"method":"collection_update","params":{"collection":collection,"fields":fields}})
+    };
     let _ = socket.send(Message::text(update.to_string())).await;
   }
 }

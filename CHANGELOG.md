@@ -20,6 +20,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Fixed
 
+- When TrueNAS ends the live stats of its apps or containers and goes on with those of the host, Mako no longer shows
+  the last ones as if they were live.
 - Mako asks a TrueNAS 27 host for its containers again when the first answer did not come or made no sense. The page of
   the host showed none until Mako connected again.
 - Mako sends the secret of a token from 26.12.1 only to the agent that the token names. When another machine took the
