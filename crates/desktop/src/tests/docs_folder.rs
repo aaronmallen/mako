@@ -301,6 +301,7 @@ fn it_shows_each_problem_once() {
   let mut narrow = options(560.0);
   let long = "/Volumes/Tank/Users/somebody/Library/Mobile Documents/com~apple~CloudDocs/Homelab/notes/lab-docs";
   narrow.show_docs(long, docs([("pi", broken("pi", facts()))]));
+  narrow.press(&["down"; 12]);
   narrow.click("docs-path-more");
   assert_eq!(narrow.label("docs-path-more").unwrap(), "Show less");
   assert_eq!(narrow.label("docs-path").unwrap(), long);

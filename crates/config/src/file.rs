@@ -288,6 +288,24 @@ mod tests {
       }
 
       #[test]
+      fn it_keeps_bad_text_settings_until_a_new_choice() {
+        let source = "font = 3\npixel_titles = 'yes'\ntext_size = '200%'\n";
+        let (_dir, file) = file(source);
+        let settings = file.load().unwrap();
+        assert_eq!(settings, Settings::default());
+        let changed = settings.clone().with_redraw(crate::Redraw::TWO);
+        file.save(&settings, &changed).unwrap();
+        assert!(std::fs::read_to_string(file.path()).unwrap().starts_with(source));
+        let picked = changed
+          .clone()
+          .with_font(Some("Lab Mono".into()))
+          .with_text_size(crate::TextSize::Largest)
+          .with_pixel_titles(false);
+        file.save(&changed, &picked).unwrap();
+        assert_eq!(file.load().unwrap(), picked);
+      }
+
+      #[test]
       fn it_leaves_out_what_is_damaged_in_the_list_of_left_approvals() {
         let good = "{ address = 'pi.lan', host = 'pi', id = '3fa9c21e', why = 'asked' }";
         for (list, expected) in [

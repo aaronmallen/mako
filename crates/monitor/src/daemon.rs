@@ -270,17 +270,18 @@ mod tests {
     use crate::monitor::tests::monitor::StandIn;
 
     #[test]
-    fn it_finds_the_hosts_beside_a_theme_that_is_no_name() {
+    fn it_finds_the_hosts_beside_bad_appearance_settings() {
       let folder = tempfile::tempdir().unwrap();
       let path = folder.path().join("config.toml");
       let host = "[[hosts]]\nname = 'pi'\naddress = 'pi.lan'\nsource = 'ssh'\n";
       let file = File::new(Some(path.clone())).unwrap();
       let store = Store::open(&folder.path().join("history.db")).unwrap();
-      for themes in [
+      for appearance in [
+        "font = 3\ntext_size = '200%'\npixel_titles = []\n",
         "theme_dark = 3\ntheme_light = []\n",
         "theme_dark = '../../etc/passwd'\n",
       ] {
-        std::fs::write(&path, format!("{themes}{host}")).unwrap();
+        std::fs::write(&path, format!("{appearance}{host}")).unwrap();
         let (keyring, mut keys) = (StandIn::default(), Keys::default());
         let hosts = read_hosts(&file, true, &mut keys, &keyring, &store, &[RuleHosts::Every]).unwrap();
         assert_eq!(hosts.watched.len(), 1);

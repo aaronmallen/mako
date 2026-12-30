@@ -1,9 +1,13 @@
+mod font;
 mod redraw;
 mod themes;
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui_kit::{
-  App, AppContext, Context, Div, Entity, Focusable, IntoElement, ParentElement, Rgba, SharedString,
+  App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Rgba, SharedString,
   StatefulInteractiveElement, Styled, Task, TestSupportExt, Window,
+  base::A11yDisabledExt,
   component::input::{Input, InputEvent, InputState},
   div,
   prelude::FluentBuilder,
@@ -11,8 +15,8 @@ use gpui_kit::{
 };
 use log::LevelFilter;
 use mako_config::{
-  Clock, DiskScale, GraphStyle, History, InstallUpdates, Layout, Mode, NetworkScale, NetworkUnits, Settings,
-  Temperature, Units,
+  Clock, DiskScale, File, GraphStyle, History, InstallUpdates, Layout, Mode, NetworkScale, NetworkUnits, Settings,
+  Temperature, TextSize, Units,
 };
 
 use crate::{
@@ -36,6 +40,29 @@ impl Mako {
       ),
       self.theme_option(true, cx),
       self.theme_option(false, cx),
+      self.font_option(cx),
+      self.option(
+        "Text size",
+        "Buttons and rows grow with it",
+        settings.text_size(),
+        &[
+          ("85%", TextSize::Small),
+          ("100%", TextSize::Normal),
+          ("115%", TextSize::Large),
+          ("130%", TextSize::VeryLarge),
+          ("150%", TextSize::Largest),
+        ],
+        Settings::with_text_size,
+        cx,
+      ),
+      self.option(
+        "Pixel titles",
+        "Off draws titles in the font above",
+        settings.pixel_titles(),
+        &ON_OFF,
+        Settings::with_pixel_titles,
+        cx,
+      ),
       self.option(
         "Clock",
         "How times are shown",
@@ -261,30 +288,54 @@ impl Mako {
   ) -> Div {
     let palette = &self.palette;
     let last = choices.len() - 1;
-    self.option_row(label, hint, palette.muted).child(
-      div()
-        .border_2()
-        .border_color(palette.line)
-        .flex()
-        .flex_wrap()
-        .children(choices.iter().enumerate().map(|(index, (name, value))| {
-          let (name, value) = (SharedString::from((*name).to_owned()), value.clone());
-          let id = SharedString::from(format!("{label}: {name}"));
-          segment(id, name, value == now, index == last, palette)
-            .on_click(cx.listener(move |this, _, window, cx| {
-              this.change_settings(|settings| set(settings, value.clone()), window, cx);
-            }))
-            .test_support()
-        })),
-    )
+    let key = match label {
+      "Text size" => Some("text_size"),
+      "Pixel titles" => Some("pixel_titles"),
+      _ => None,
+    }
+    .filter(|key| File::is_set_outside(key));
+    self
+      .option_row(label, hint, palette.muted)
+      .child(
+        div()
+          .border_2()
+          .border_color(palette.line)
+          .flex()
+          .flex_wrap()
+          .children(choices.iter().enumerate().map(|(index, (name, value))| {
+            let (name, value) = (SharedString::from((*name).to_owned()), value.clone());
+            let id = SharedString::from(format!("{label}: {name}"));
+            segment(id, name, value == now, index == last, palette)
+              .when(key.is_none(), |button| {
+                button.on_click(cx.listener(move |this, _, window, cx| {
+                  if matches!(label, "Text size" | "Pixel titles") {
+                    this.options.reveal.set(Some(label));
+                  }
+                  this.change_settings(|settings| set(settings, value.clone()), window, cx);
+                }))
+              })
+              .test_support()
+              .a11y_disabled(key.is_some())
+          })),
+      )
+      .children(key.map(|key| self.outside_tag(key)))
   }
 
   /// The name of an option and what it does, for the choices to follow.
   fn option_row(&self, label: impl Into<SharedString>, hint: impl Into<SharedString>, color: Rgba) -> Div {
     let palette = &self.palette;
+    let label = label.into();
     div()
       .border_color(palette.grid)
       .border_t_2()
+      .relative()
+      .when(
+        self.options.reveal.get().is_some_and(|target| target == label.as_ref()),
+        |row| {
+          self.options.reveal.set(None);
+          row.child(self.scroll_into_view(&Rc::new(Cell::new(true))))
+        },
+      )
       .flex()
       .flex_wrap()
       .gap_x(px(24.0))
@@ -296,12 +347,13 @@ impl Mako {
       .child(
         div()
           .flex()
-          .flex_1()
+          .flex_auto()
           .flex_col()
           .gap(px(2.0))
-          .min_w(palette.text_width(280.0))
+          .w(palette.text_width(280.0))
+          .min_w(px(0.0))
           .max_w_full()
-          .child(div().text_color(palette.strong).child(label.into()))
+          .child(div().text_color(palette.strong).child(label))
           .child(
             div()
               .text_color(color)
@@ -310,13 +362,25 @@ impl Mako {
           ),
       )
   }
+
+  fn outside_tag(&self, key: &str) -> impl IntoElement + use<> {
+    let tag = format!("Set outside Mako, by MAKO_{}", key.to_uppercase());
+    div()
+      .id(SharedString::from(format!("{key}-outside")))
+      .aria_label(tag.clone())
+      .text_color(self.palette.muted)
+      .child(tag)
+      .test_support()
+  }
 }
 
 pub struct OptionsScreen {
+  pub(crate) font: font::Choices,
   pub(crate) holding: Option<Task<()>>,
   network_maximum: Entity<InputState>,
   redraw_minus: gpui_kit::FocusHandle,
   redraw_plus: gpui_kit::FocusHandle,
+  reveal: Cell<Option<&'static str>>,
   pub(crate) themes: themes::Choices,
 }
 
@@ -340,16 +404,19 @@ impl OptionsScreen {
     )
     .detach();
     Self {
+      font: font::Choices::new(window, cx),
       holding: None,
       network_maximum,
       redraw_minus: cx.focus_handle().tab_index(0).tab_stop(true),
       redraw_plus: cx.focus_handle().tab_index(0).tab_stop(true),
+      reveal: Cell::new(None),
       themes: themes::Choices::new(window, cx),
     }
   }
 
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
     self.network_maximum.focus_handle(cx).is_focused(window)
+      || self.font.filter.focus_handle(cx).is_focused(window)
       || self.themes.filter.focus_handle(cx).is_focused(window)
       || self.themes.name.focus_handle(cx).is_focused(window)
   }

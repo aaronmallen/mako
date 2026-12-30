@@ -23,19 +23,17 @@ impl Fonts {
       plain_titles: self.plain_titles,
       ..Face::default()
     };
-    let Some(name) = self.name.as_ref().filter(|name| {
-      name.as_ref() != TEXT_FONT && self.families.binary_search_by(|item| item.as_str().cmp(name)).is_ok()
-    }) else {
+    let Some(name) = self
+      .name
+      .as_ref()
+      .filter(|name| name.as_ref() != TEXT_FONT && self.families.iter().any(|item| item == name.as_ref()))
+    else {
       return face;
     };
     let system = cx.text_system();
     let chosen = font(name.clone());
     let id = system.resolve_font(&chosen);
     let width = |ch| system.advance(id, px(20.0), ch).map(|size| size.width);
-    let mut required = ('A'..='Z').chain('a'..='z').chain('0'..='9').chain(['%']);
-    if required.any(|ch| width(ch).is_err()) {
-      return face;
-    }
     // Keep the faces in use even if the font file goes away.
     for weight in [FontWeight::NORMAL, FontWeight::BOLD] {
       for style in [FontStyle::Normal, FontStyle::Italic] {
@@ -64,4 +62,8 @@ impl Fonts {
       ..font(family)
     }
   }
+}
+
+pub fn required() -> impl Iterator<Item = char> {
+  ('A'..='Z').chain('a'..='z').chain('0'..='9').chain(['%'])
 }

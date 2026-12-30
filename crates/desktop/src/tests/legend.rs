@@ -265,7 +265,7 @@ fn it_hides_a_host_in_the_list_and_moves_nothing() {
 fn it_keeps_each_entry_where_it_is_whatever_a_host_says() {
   let mut stage = Stage::new(lab(&LAB[..7]));
   stage.press(&["o"]);
-  stage.press(&["down"; 6]);
+  stage.press(&["down"; 14]);
   stage.click("Network rates in: Bits");
   stage.press(&["m"]);
   let before = LAB.map(|name| stage.entry(name));

@@ -187,6 +187,7 @@ impl Mako {
       .child("▾")
       .when(!outside, |button| {
         button.on_click(cx.listener(move |this, _, window, cx| {
+          this.options.font.open = false;
           let choices = &mut this.options.themes;
           choices.leave();
           choices.open = (!open).then_some(dark);
@@ -216,15 +217,7 @@ impl Mako {
       .px(px(20.0))
       .pb(px(12.0));
     if outside {
-      let tag = format!("Set outside Mako, by MAKO_{}", key.to_uppercase());
-      actions = actions.child(
-        div()
-          .id(SharedString::from(format!("{key}-outside")))
-          .aria_label(tag.clone())
-          .text_color(palette.muted)
-          .child(tag)
-          .test_support(),
-      );
+      actions = actions.child(self.outside_tag(key));
     }
     let action = choices
       .action

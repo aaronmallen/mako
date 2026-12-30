@@ -553,7 +553,7 @@ impl Mako {
   }
 
   /// Lies over a part of the page and scrolls to it once, since it can come up where the user does not look.
-  pub(super) fn scroll_into_view(&self, hides: &Rc<Cell<bool>>) -> impl IntoElement + use<> {
+  pub(in crate::screens) fn scroll_into_view(&self, hides: &Rc<Cell<bool>>) -> impl IntoElement + use<> {
     let (hides, scroll) = (hides.clone(), self.scroll.clone());
     canvas(
       move |bounds, window, cx| {

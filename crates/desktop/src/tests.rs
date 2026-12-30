@@ -1155,6 +1155,7 @@ mod mako {
     stage.click("CPU");
     assert_eq!(rows(&stage)[0].len(), 3);
     stage.press(&["o"]);
+    stage.press(&["down"; 14]);
     stage.click("reset-layout");
     assert_eq!(rows(&stage), [vec![Metric::ALL.to_vec()]]);
   }

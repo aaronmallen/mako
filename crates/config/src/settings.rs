@@ -262,6 +262,9 @@ pub struct Settings {
   /// The folder with the docs of the hosts, if the user picked one.
   #[getset(get = "pub")]
   docs: Option<PathBuf>,
+  #[getset(get = "pub")]
+  #[serde(deserialize_with = "font")]
+  font: Option<String>,
   #[getset(get_copy = "pub")]
   graph_style: GraphStyle,
   #[getset(skip)]
@@ -295,9 +298,15 @@ pub struct Settings {
   #[getset(get = "pub")]
   panel_order: Vec<Panel>,
   #[getset(get_copy = "pub")]
+  #[serde(deserialize_with = "pixel_titles")]
+  pixel_titles: bool,
+  #[getset(get_copy = "pub")]
   redraw: Redraw,
   #[getset(get_copy = "pub")]
   temperature: Temperature,
+  #[getset(get_copy = "pub")]
+  #[serde(deserialize_with = "text_size")]
+  text_size: TextSize,
   /// The name of the theme for the dark mode, if the user picked one. `theme` gives the one that counts.
   #[serde(deserialize_with = "theme")]
   theme_dark: Option<String>,
@@ -517,6 +526,7 @@ impl Default for Settings {
       clock: Clock::default(),
       disk_scale: DiskScale::default(),
       docs: None,
+      font: None,
       graph_style: GraphStyle::default(),
       graphs: None,
       history: History::default(),
@@ -530,8 +540,10 @@ impl Default for Settings {
       network_units: NetworkUnits::default(),
       overview: Layout::default(),
       panel_order: Panel::ALL.to_vec(),
+      pixel_titles: true,
       redraw: Redraw::default(),
       temperature: Temperature::default(),
+      text_size: TextSize::default(),
       theme_dark: None,
       theme_light: None,
       units: Units::default(),
@@ -542,11 +554,60 @@ impl Default for Settings {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum TextSize {
+  #[serde(rename = "115%")]
+  Large = 115,
+  #[serde(rename = "150%")]
+  Largest = 150,
+  #[default]
+  #[serde(rename = "100%")]
+  Normal = 100,
+  #[serde(rename = "85%")]
+  Small = 85,
+  #[serde(rename = "130%")]
+  VeryLarge = 130,
+}
+
+impl TextSize {
+  pub fn scale(self) -> f32 {
+    f32::from(self as u8) / 100.0
+  }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Units {
   #[default]
   Binary,
   Decimal,
+}
+
+fn font<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+  Ok(match Option::<Lenient<String>>::deserialize(deserializer)? {
+    Some(Lenient::Known(name)) if !name.trim().is_empty() && !name.contains(char::is_control) => Some(name),
+    Some(_) => {
+      log::warn!("Invalid font. Mako uses VT323.");
+      None
+    }
+    None => None,
+  })
+}
+
+fn pixel_titles<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+  Ok(bool::deserialize(deserializer).unwrap_or_else(|_| {
+    log::warn!("Invalid pixel_titles. Mako uses pixel titles.");
+    true
+  }))
+}
+
+fn text_size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<TextSize, D::Error> {
+  Ok(match Lenient::<TextSize>::deserialize(deserializer)? {
+    Lenient::Known(value) => value,
+    _ => {
+      log::warn!("Invalid text_size. Mako uses 100%.");
+      TextSize::default()
+    }
+  })
 }
 
 /// Reads the name of a theme. The watcher reads the settings too, so a value that is no name stops nothing.

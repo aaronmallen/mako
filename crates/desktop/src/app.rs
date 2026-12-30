@@ -137,6 +137,7 @@ impl Mako {
     })
     .detach();
     let is_dark = is_dark(settings.mode(), window.appearance());
+    let text_scale = settings.text_size().scale();
     let themes = FollowedThemes::new(monitor.themes(), &settings, is_dark);
     let mut this = Self {
       alerts: AlertsScreen::new(&monitor, window, cx),
@@ -147,7 +148,11 @@ impl Mako {
       docs_folder: DocsFolder::new(window, cx),
       error: None,
       focus,
-      fonts: Fonts::default(),
+      fonts: Fonts {
+        name: settings.font().clone().map(Into::into),
+        plain_titles: !settings.pixel_titles(),
+        ..Fonts::default()
+      },
       #[cfg(test)]
       gone: Vec::new(),
       #[cfg(test)]
@@ -174,7 +179,7 @@ impl Mako {
       scroll: ScrollHandle::new(),
       servers: ServersScreen::new(window, cx),
       settings,
-      text_scale: 1.0,
+      text_scale,
       theme_editor: None,
       themes,
       ticker: Task::ready(()),
@@ -193,7 +198,17 @@ impl Mako {
     this.follow_approval_notices();
     this.repaint(window, cx);
     let system = cx.text_system().clone();
-    let families = cx.background_executor().spawn(async move { system.all_font_names() });
+    let families = cx.background_executor().spawn(async move {
+      let mut names = system.all_font_names();
+      names.retain(|name| !name.starts_with('.') && !name.trim().is_empty() && !name.contains(char::is_control));
+      names.sort_by_cached_key(|name| name.to_lowercase());
+      names.dedup_by(|left, right| left.to_lowercase() == right.to_lowercase());
+      names.retain(|name| {
+        let id = system.resolve_font(&gpui_kit::font(name.clone()));
+        crate::fonts::required().all(|ch| system.advance(id, px(20.0), ch).is_ok())
+      });
+      names
+    });
     cx.spawn_in(window, async move |this, cx| {
       let families = families.await;
       let _ = this.update_in(cx, |this, window, cx| {
@@ -218,7 +233,17 @@ impl Mako {
     let redraw = self.redraw();
     let checked = self.settings.check_for_updates();
     match self.monitor.update_settings(change) {
-      Ok(settings) => self.settings = settings,
+      Ok(settings) => {
+        if settings.font() != self.settings.font()
+          || settings.pixel_titles() != self.settings.pixel_titles()
+          || settings.text_size() != self.settings.text_size()
+        {
+          self.fonts.name = settings.font().clone().map(Into::into);
+          self.fonts.plain_titles = !settings.pixel_titles();
+          self.text_scale = settings.text_size().scale();
+        }
+        self.settings = settings;
+      }
       Err(error) => self.error = Some(format!("The settings were not saved: {error}").into()),
     }
     log::set_max_level(self.settings.log_level());
@@ -383,6 +408,7 @@ impl Mako {
     self.docs_folder.leave();
     self.help.leave();
     self.options.themes.leave();
+    self.options.font.open = false;
     if screen == Screen::Options {
       self.list_themes(cx);
     }
@@ -949,7 +975,11 @@ impl Render for Mako {
       .children(self.update_banner(window, cx));
     base(&palette, &self.fonts)
       .id("mako")
-      .capture_key_down(cx.listener(|this, _, _, cx| {
+      .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+        if this.options.font.open && this.font_key(&event.keystroke.key, window, cx) {
+          cx.stop_propagation();
+          return;
+        }
         if this.docs.clear_visit() {
           cx.notify();
         }

@@ -62,6 +62,14 @@ Shorter intervals use more CPU on this computer and the hosts you see, and send 
 Above a second, only the drawing slows down. The interval does not change how often Mako saves history or checks
 alerts.
 
+## Fonts and text size
+
+In Options, pick an installed font, set the text size or turn off pixel titles to use the same font for titles.
+Mako reads fonts at startup. If your font is missing, Mako uses VT323 and tries again the next time it starts.
+
+The settings are `font = "VT323"`, `text_size = "100%"` and `pixel_titles = true` by default. Choose `85%`, `100%`,
+`115%`, `130%` or `150%`. `MAKO_FONT`, `MAKO_TEXT_SIZE` and `MAKO_PIXEL_TITLES` override these settings.
+
 ## Themes
 
 In Options, press "Open folder" beside the themes. Copy a btop `.theme` file there and pick it for dark or light mode.
