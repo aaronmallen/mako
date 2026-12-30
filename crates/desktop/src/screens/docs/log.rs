@@ -1815,9 +1815,146 @@ fn yours(label: &str, text: &str, palette: &Palette) -> Div {
     .child(div().max_w_full().child(text.to_owned()))
 }
 
+/// Joins already read logs in Servers order. A host's own page keeps its file order.
+#[cfg(test)]
+fn joined<'a>(logs: impl IntoIterator<Item = &'a Things>) -> Things {
+  use std::cmp::Reverse;
+
+  let mut all = Vec::new();
+  for (host, log) in logs.into_iter().enumerate() {
+    for group in log.chunk_by(|a, b| a.day == b.day) {
+      let time = |thing: &Arc<Thing>| match &thing.item.kind {
+        ItemKind::Found {
+          entry, ..
+        }
+        | ItemKind::Lost {
+          entry, ..
+        } => Some(entry.to()),
+        _ => None,
+      };
+      // Text before the first look takes its time. After that it follows the look above it.
+      let mut at = group.iter().find_map(time);
+      for thing in group {
+        at = time(thing).or(at);
+        let (rank, when) = match (&*thing.key.log, thing.day, &thing.item.kind) {
+          (LogOf::Lab, ..) => (0, None),
+          (_, None, _)
+          | (
+            _,
+            _,
+            ItemKind::Yours {
+              ..
+            },
+          ) => (1, None),
+          _ => (2, at),
+        };
+        all.push(((Reverse(thing.day), rank, Reverse(when), host), thing.clone()));
+      }
+    }
+  }
+  all.sort_by_key(|(key, _)| *key);
+  Arc::new(all.into_iter().map(|(_, thing)| thing).collect())
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  mod joined {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn look(id: &str, to: i64) -> Item {
+      Item {
+        day: None,
+        kind: ItemKind::Found {
+          comment: None,
+          entry: Entry::new(EntryKind::Changes, to - 3_600_000, to).with_id(id.into()),
+        },
+      }
+    }
+
+    #[test]
+    fn it_keeps_text_beside_looks_and_sorts_by_the_later_look() {
+      let midnight = 20_000 * DAY_MS;
+      let day = Some(local_day(midnight));
+      let typed = || Item {
+        day,
+        kind: ItemKind::Typed("text".into()),
+      };
+      let yours = |id: &str| Item {
+        day,
+        kind: ItemKind::Yours {
+          id: id.into(),
+          text: id.into(),
+        },
+      };
+      let read = |of, items| {
+        things(
+          &Arc::new(of),
+          Page {
+            items,
+          },
+        )
+      };
+      let pi = read(
+        LogOf::Host("pi".into()),
+        vec![
+          typed(),
+          look("latest", midnight + 120_000),
+          look("early", midnight),
+          typed(),
+          look("middle", midnight + 60_000),
+          yours("pi"),
+        ],
+      );
+      let mut long = look("long", midnight + 60_000);
+      if let ItemKind::Found {
+        entry, ..
+      } = &mut long.kind
+      {
+        *entry = entry.clone().with_from(midnight - 9 * DAY_MS);
+      }
+      let nas = read(
+        LogOf::Host("nas".into()),
+        vec![long, look("tie", midnight + 60_000), yours("nas")],
+      );
+      let lab = read(LogOf::Lab, vec![yours("lab")]);
+      let empty = read(LogOf::Host("empty".into()), vec![]);
+      let all = joined([&pi, &empty, &nas, &lab]);
+      assert_eq!(
+        all.iter().map(|t| t.key.to_string()).collect::<Vec<_>>(),
+        [
+          "lab", "pi", "nas", "typed 1", "latest", "middle", "long", "tie", "early", "typed 2"
+        ]
+      );
+      assert_eq!(pi[3].key.to_string(), "early");
+      assert_eq!(all[6].day, day);
+    }
+
+    #[test]
+    fn it_orders_ten_thousand_entries_across_twenty_hosts() {
+      let logs: Vec<_> = (0..20)
+        .map(|host| {
+          let items = (0..500)
+            .map(|n| look(&n.to_string(), (n * 20 + host) * 60_000))
+            .collect();
+          things(
+            &Arc::new(LogOf::Host(host.to_string())),
+            Page {
+              items,
+            },
+          )
+        })
+        .collect();
+      let all = joined(&logs);
+      assert_eq!(all.len(), 10_000);
+      for (n, thing) in all.iter().rev().enumerate() {
+        assert_eq!(thing.changes().unwrap().to(), n as i64 * 60_000);
+      }
+    }
+  }
 
   mod things {
     use pretty_assertions::assert_eq;
