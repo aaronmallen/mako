@@ -65,10 +65,10 @@ impl Drop for Local {
 
 /// The owner and the access list of a file or folder.
 struct Security {
-  list: *mut ACL,
-  owner: PSID,
   /// Holds the memory that the other two point into.
   _descriptor: Local,
+  list: *mut ACL,
+  owner: PSID,
 }
 
 impl Security {

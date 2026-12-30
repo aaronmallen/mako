@@ -184,6 +184,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn it_tells_that_another_user_owns_a_folder_of_the_system() {
+      #[cfg(unix)]
+      let (folder, is_own) = ("/", rustix::process::geteuid().is_root());
+      #[cfg(windows)]
+      let (folder, is_own) = (std::env::var("SystemRoot").unwrap(), false);
+      assert_eq!(read(folder.as_ref()).unwrap().is_own, is_own);
+    }
+
+    #[test]
     fn it_tells_what_others_may_do() {
       let folder = tempfile::tempdir().unwrap();
       for (access, is_read, is_written) in [("r", true, false), ("w", false, true), ("rw", true, true)] {
@@ -198,15 +207,6 @@ mod tests {
           "{access}"
         );
       }
-    }
-
-    #[test]
-    fn it_tells_that_another_user_owns_a_folder_of_the_system() {
-      #[cfg(unix)]
-      let (folder, is_own) = ("/", rustix::process::geteuid().is_root());
-      #[cfg(windows)]
-      let (folder, is_own) = (std::env::var("SystemRoot").unwrap(), false);
-      assert_eq!(read(folder.as_ref()).unwrap().is_own, is_own);
     }
   }
 
