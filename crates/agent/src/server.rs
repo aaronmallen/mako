@@ -453,9 +453,10 @@ mod tests {
               .then(|| {
                 let log = ChangeLog::open(folder.path()).unwrap();
                 let (sender, latest) = watch::channel(Latest::default());
-                let folder = folder.path().into();
+                let folder = folder.path().to_owned();
                 (
                   Host {
+                    folder: folder.clone(),
                     latest: sender,
                     log,
                   },
@@ -557,6 +558,7 @@ mod tests {
 
     /// The change log of an agent, and the way to tell its connections about a look.
     struct Host {
+      folder: PathBuf,
       latest: watch::Sender<Latest>,
       log: ChangeLog,
     }
@@ -1557,6 +1559,7 @@ mod tests {
           if let Response::Changes {
             entries,
             is_last,
+            ..
           } = hear_docs(socket).await
           {
             return (entries, is_last);
@@ -1711,6 +1714,37 @@ mod tests {
         };
         assert_eq!(entries[0].kind(), &EntryKind::Started);
         task.abort();
+      }
+
+      #[tokio::test]
+      async fn it_says_that_it_cannot_read_its_log_and_gives_all_once_it_can() {
+        let mut agent = Agent::start();
+        let looks = agent.looks.as_mut().unwrap();
+        looks.look(1000, "1");
+        let folder = looks.folder.clone();
+        let (log, aside) = (folder.join("changes.jsonl"), folder.join("aside"));
+        std::fs::rename(&log, &aside).unwrap();
+        // Nobody can read a folder as a file, whatever the user may do.
+        std::fs::create_dir(&log).unwrap();
+        let (mut socket, _) = agent.connect_for_docs().await;
+        say(&mut socket, ALL).await;
+        let said = loop {
+          if let Response::Changes {
+            entries,
+            failure,
+            is_last,
+          } = hear_docs(&mut socket).await
+          {
+            assert!(entries.is_empty() && is_last);
+            break failure;
+          }
+        };
+        assert!(said.is_some_and(|reason| !reason.contains("os error")));
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::rename(&aside, &log).unwrap();
+        say(&mut socket, ALL).await;
+        assert_eq!(hear_changes(&mut socket).await.0.len(), 1);
+        assert!(hear_changes(&mut socket).await.1);
       }
 
       #[tokio::test]

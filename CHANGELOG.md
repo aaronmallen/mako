@@ -174,6 +174,9 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   hosts. It took its file for damaged, so nothing watched and no alert went out.
 - When a newer Mako started the watcher and this one cannot read the first thing that it says, Alerts says that this
   Mako is too old. It said that the watcher does not answer.
+- When an agent cannot read its change log, or stops part way, the log of the host says that entries may be missing, and
+  why. Mako asks again every five minutes, and the words go once that works. It said nothing before. The agent needs
+  this version too.
 
 ## [26.12.3] - 2026-12-28
 

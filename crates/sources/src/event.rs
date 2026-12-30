@@ -33,9 +33,11 @@ pub enum Event {
     known: String,
     presented: String,
   },
-  /// Entries of the change log of an agent, the oldest first, and whether the log ends there.
+  /// Entries of the change log of an agent, the oldest first, and whether they are the last that come.
   Changes {
     entries: Vec<Entry>,
+    /// Why the agent could not read on, when its log goes on after these.
+    failure: Option<String>,
     is_last: bool,
   },
   Connected(String),

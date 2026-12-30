@@ -171,6 +171,7 @@ pub async fn run(
       )),
       Response::Changes {
         entries,
+        failure,
         is_last,
       } => {
         let entries = entries.into_iter().map(|entry| {
@@ -179,6 +180,7 @@ pub async fn run(
         });
         reporter.send(Event::Changes {
           entries: entries.collect(),
+          failure,
           is_last,
         });
       }
@@ -330,6 +332,8 @@ pub mod stand_in {
     pub clock: i64,
     /// Its change log.
     pub entries: Vec<Entry>,
+    /// After how many entries it cannot read its change log any more, and why.
+    pub failure: Option<(usize, String)>,
     /// Every message that came, as it came.
     pub heard: Vec<String>,
     /// The start of the history that each connection asked for.
@@ -359,10 +363,14 @@ pub mod stand_in {
   }
 
   impl Script {
-    fn changes(&mut self, after: Option<String>) -> Vec<Entry> {
+    /// The entries after this one, and why there are no more when it cannot read all.
+    fn changes(&mut self, after: Option<String>) -> (Vec<Entry>, Option<String>) {
       let known = self.entries.iter().position(|entry| Some(entry.id()) == after.as_ref());
       self.wanted.push(after);
-      self.entries[known.map_or(0, |at| at + 1)..].to_vec()
+      let (end, failure) = self.failure.clone().unzip();
+      let end = end.unwrap_or(self.entries.len());
+      let entries = self.entries.get(known.map_or(0, |at| at + 1)..end);
+      (entries.unwrap_or_default().to_vec(), failure)
     }
 
     fn news(&self) -> Option<Response> {
@@ -398,6 +406,7 @@ pub mod stand_in {
         certificate: Certificate::self_signed(),
         clock: 0,
         entries: Vec::new(),
+        failure: None,
         heard: Vec::new(),
         histories: Vec::new(),
         is_away: false,
@@ -696,12 +705,12 @@ pub mod stand_in {
             answer(&mut socket, &Response::Asking(Asking::Answered { id, random })).await?;
           },
           Request::Changes { after } => {
-            let entries = script.lock().unwrap().changes(after);
+            let (entries, failure) = script.lock().unwrap().changes(after);
             // One at a time, as a long log comes in parts.
             for entry in entries {
-              answer(&mut socket, &Response::Changes { entries: vec![entry], is_last: false }).await?;
+              answer(&mut socket, &Response::Changes { entries: vec![entry], failure: None, is_last: false }).await?;
             }
-            answer(&mut socket, &Response::Changes { entries: Vec::new(), is_last: true }).await?;
+            answer(&mut socket, &Response::Changes { entries: Vec::new(), failure, is_last: true }).await?;
           }
           Request::Introduce { introduction, proof } => if let Some((commitment, id, random)) = fixed.take() {
             let key = *introduction.key();

@@ -409,6 +409,29 @@ fn it_says_how_the_log_is() {
     "{unwritten}"
   );
   lab.stage.save("log-unwritten");
+  let failed = |fetched| HostDocs {
+    agent_failure: Some("permission denied".into()),
+    fetched,
+    ..HostDocs::default()
+  };
+  show(&mut lab, failed(None));
+  let missing = lab.stage.label("log-missing").unwrap();
+  assert!(
+    missing.starts_with(
+      "Entries may be missing from the log of box. Its agent cannot read its own change log: permission denied. What \
+       Mako got before shows below."
+    ),
+    "{missing}"
+  );
+  show(&mut lab, failed(Some(fetched)));
+  let missing = lab.stage.label("log-missing").unwrap();
+  assert!(
+    missing.contains("Its agent stopped part way through its own change log: permission denied. Entries up to "),
+    "{missing}"
+  );
+  lab.stage.save("log-missing");
+  show(&mut lab, HostDocs::default());
+  assert!(!lab.stage.shows("log-missing"));
   lab.write_log("no log");
   lab.stage.wait("the question", |stage| stage.shows("log-problem"));
   let question = lab.stage.label("log-problem").unwrap();

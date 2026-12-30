@@ -7,7 +7,7 @@ use std::{
     Arc, Mutex,
     mpsc::{Receiver, RecvTimeoutError, Sender, channel},
   },
-  time::Duration,
+  time::{Duration, Instant},
 };
 
 use mako_config::{Host, Settings, SourceType};
@@ -21,13 +21,24 @@ use crate::{looks, monitor::lock};
 /// How often Mako looks whether a folder that was gone is back, and tries again what failed.
 const AGAIN: Duration = Duration::from_secs(15);
 
+/// How long to wait before Mako asks an agent again that could not read its log.
+const ASK_AGAIN: Duration = if cfg!(test) {
+  Duration::from_millis(100)
+} else {
+  Duration::from_secs(300)
+};
+
 /// The log of an agent, as far as this Mako knows it.
 struct AgentLog {
   /// Where the agent answers, which tells it from the agent of another computer that takes the name of its host.
   address: String,
+  /// When to ask again, after the agent could not read its log.
+  again: Option<Instant>,
   ask: Ask,
   /// What came and is not in the docs yet.
   entries: Vec<Entry>,
+  /// Why the agent could not read all of its log the last time.
+  failure: Option<String>,
   fetched: Option<Fetched>,
   /// Whether this Mako asked for what it lacks since it heard of the newest entry.
   is_asked: bool,
@@ -138,6 +149,8 @@ impl Files {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HostDocs {
+  /// Why its agent could not read all of its own log, so that entries may be missing here.
+  pub agent_failure: Option<String>,
   /// The names of second copies that a sync tool made.
   pub copies: Vec<String>,
   /// What came from its agent since Mako last asked.
@@ -246,11 +259,12 @@ impl Keeper {
     })
   }
 
-  /// Writes entries that came from the log of an agent.
-  pub fn take_changes(&self, host: &Host, entries: Vec<Entry>, is_last: bool) {
+  /// Writes entries that came from the log of an agent. `failure` says why the agent could not read on.
+  pub fn take_changes(&self, host: &Host, entries: Vec<Entry>, failure: Option<String>, is_last: bool) {
     let _ = self.orders.send(Order::Changes {
       address: host.address().clone(),
       entries,
+      failure,
       host: host.name().clone(),
       is_last,
     });
@@ -292,6 +306,7 @@ enum Order {
   Changes {
     address: String,
     entries: Vec<Entry>,
+    failure: Option<String>,
     host: String,
     is_last: bool,
   },
@@ -400,6 +415,7 @@ impl Writer {
         .agents
         .get(host.name())
         .filter(|agent| agent.address == *host.address());
+      after.agent_failure = agent.and_then(|agent| agent.failure.clone());
       after.fetched = agent.and_then(|agent| agent.fetched);
       if let Some(question) = &mut after.question {
         let asked = before.as_ref().and_then(|before| before.question.as_ref());
@@ -446,7 +462,11 @@ impl Writer {
     loop {
       // The hosts with news, and whether that is a look.
       let (mut new, mut is_all) = (BTreeMap::new(), false);
-      let mut order = match inbox.recv_timeout(AGAIN) {
+      let again = self.agents.values().filter_map(|agent| agent.again).min();
+      let wait = again.map_or(AGAIN, |again| {
+        AGAIN.min(again.saturating_duration_since(Instant::now()))
+      });
+      let mut order = match inbox.recv_timeout(wait) {
         Err(RecvTimeoutError::Disconnected) => return,
         Err(RecvTimeoutError::Timeout) => None,
         Ok(order) => Some(order),
@@ -457,6 +477,7 @@ impl Writer {
           Order::Changes {
             address,
             entries,
+            failure,
             host,
             is_last,
           } => {
@@ -473,6 +494,10 @@ impl Writer {
               }
               fetched.is_done = is_last;
               agent.entries.extend(entries);
+              if is_last {
+                agent.again = failure.as_ref().map(|_| Instant::now() + ASK_AGAIN);
+                agent.failure = failure;
+              }
             }
             new.entry(host).or_insert(false);
           }
@@ -492,12 +517,15 @@ impl Writer {
             newest,
           } => {
             let before = self.agents.remove(&host).filter(|agent| agent.address == address);
+            let (entries, failure) = before.map(|agent| (agent.entries, agent.failure)).unwrap_or_default();
             self.agents.insert(
               host.clone(),
               AgentLog {
                 address,
+                again: None,
                 ask,
-                entries: before.map(|agent| agent.entries).unwrap_or_default(),
+                entries,
+                failure,
                 fetched: None,
                 is_asked: false,
                 newest,
@@ -507,6 +535,13 @@ impl Writer {
           }
         }
         order = inbox.try_recv().ok();
+      }
+      let now = Instant::now();
+      for (host, agent) in &mut self.agents {
+        if agent.again.take_if(|again| *again <= now).is_some() {
+          agent.is_asked = false;
+          new.entry(host.clone()).or_insert(false);
+        }
       }
       self.follow(&new, is_all);
     }
@@ -581,6 +616,9 @@ impl Writer {
       let came = came.iter().filter_map(|entry| Id::parse(entry.id()));
       let came = came.filter(|id| id.series == newest.series).map(|id| id.number).max();
       let last = came.unwrap_or_default().max(number(newest.series));
+      if newest.number <= last {
+        agent.failure = None;
+      }
       if newest.number > last && !agent.is_asked {
         agent.is_asked = true;
         // Nobody listens when the connection ended, and the next one tells the newest again.

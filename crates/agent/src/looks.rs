@@ -11,7 +11,10 @@ use mako_collector::inventory;
 use mako_model::{Inventory, Look, Response};
 use tokio::sync::watch;
 
-use crate::change_log::{ChangeLog, Entries};
+use crate::{
+  approvals::reason,
+  change_log::{ChangeLog, Entries},
+};
 
 /// About how many bytes of the change log go into one message.
 const CHANGES_CHUNK: usize = 256 * 1024;
@@ -71,9 +74,8 @@ impl News {
 
   /// Sends the entries after the one with this name, or all of them.
   pub fn ask(&mut self, after: Option<&str>) {
-    self.changes = ChangeLog::entries(&self.looks.folder, after)
-      .inspect_err(|error| eprintln!("mako-agent: cannot read the change log: {error}"))
-      .ok();
+    let entries = ChangeLog::entries(&self.looks.folder, after).unwrap_or_else(Entries::failed);
+    self.changes = Some(entries);
   }
 
   /// The next message, or nothing when the agent stopped looking.
@@ -89,12 +91,17 @@ impl News {
       }
       if let Some(changes) = &mut self.changes {
         let entries = changes.next_part(CHANGES_CHUNK);
-        let is_last = entries.is_empty();
+        let failure = changes.failure.take().map(|error| {
+          eprintln!("mako-agent: cannot read the change log: {error}");
+          reason(&error)
+        });
+        let is_last = entries.is_empty() || failure.is_some();
         if is_last {
           self.changes = None;
         }
         return Some(Response::Changes {
           entries,
+          failure,
           is_last,
         });
       }

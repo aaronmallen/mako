@@ -690,6 +690,7 @@ impl Mako {
       .is_some_and(|read| read.things.iter().all(|thing| is_mark(thing)));
     let docs = self.docs_folder.now.hosts.get(name);
     let unwritten = docs.and_then(|docs| docs.problem.as_ref()).and_then(unwritten);
+    let failure = docs.and_then(|docs| docs.agent_failure.as_ref());
     head
       .child(
         div()
@@ -749,6 +750,11 @@ impl Mako {
           "{reason} The entries so far show below. New changes wait in Mako and go into the file once it can be written."
         );
         notice("log-unwritten", &title, &body, palette.warn, palette.warn).test_support()
+      }))
+      .children(failure.map(|reason| {
+        let title = format!("Entries may be missing from the log of {name}");
+        let body = missing(reason, self.fetched(name).as_ref());
+        notice("log-missing", &title, &body, palette.warn, palette.warn).test_support()
       }))
       .children(self.fetched(name).filter(|fetched| fetched.entries >= MANY).map(|fetched| {
         let text = progress(name, &fetched);
@@ -1467,6 +1473,25 @@ fn mark_words(entry: &Entry, clock: &Clock) -> String {
        listed."
     ),
     EntryKind::Started => format!("The log starts here, on {at}. Nothing before it is known."),
+  }
+}
+
+/// What an agent that cannot read its own log means for this one. It sends the oldest entries first.
+fn missing(reason: &str, fetched: Option<&Fetched>) -> String {
+  let rest = "Mako asks again by itself, and this goes once that works.";
+  match fetched.filter(|fetched| fetched.entries > 0) {
+    Some(fetched) => {
+      let last = short_day(local_day(fetched.to), today());
+      format!(
+        "Its agent stopped part way through its own change log: {} Entries up to {last} are here, newer ones may not \
+         be. {rest}",
+        format::sentence(reason)
+      )
+    }
+    None => format!(
+      "Its agent cannot read its own change log: {} What Mako got before shows below. {rest}",
+      format::sentence(reason)
+    ),
   }
 }
 

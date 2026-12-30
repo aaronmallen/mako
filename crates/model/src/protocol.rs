@@ -155,7 +155,11 @@ pub enum Response {
   /// Some entries of the change log, the oldest first. A long log takes many of these.
   Changes {
     entries: Vec<Entry>,
-    /// Whether the log ends here.
+    /// Why the agent could not read on, when the log goes on after these. An older agent never says so, and an older
+    /// Mako passes over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failure: Option<String>,
+    /// Whether these are the last that come.
     is_last: bool,
   },
   History {
@@ -298,6 +302,45 @@ mod tests {
           read(r#"{"type":"refused","why":"not_approved"}"#),
           Outcome::Refused(Refused::NotApproved)
         );
+      }
+    }
+  }
+
+  mod response {
+    use super::*;
+
+    mod deserialize {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      /// The message about the change log as 26.12.3 knows it.
+      #[derive(Deserialize)]
+      #[serde(rename_all = "snake_case", tag = "type")]
+      enum Released {
+        Changes { entries: Vec<Entry>, is_last: bool },
+      }
+
+      #[test]
+      fn it_reads_the_changes_of_an_older_agent_and_an_older_mako_reads_those_of_this_one() {
+        let older = r#"{"type":"changes","entries":[],"is_last":true}"#;
+        let Response::Changes {
+          failure, ..
+        } = serde_json::from_str(older).unwrap()
+        else {
+          panic!("another message");
+        };
+        assert_eq!(failure, None);
+        let sent = Response::Changes {
+          entries: Vec::new(),
+          failure: Some("permission denied".into()),
+          is_last: true,
+        };
+        let Released::Changes {
+          entries,
+          is_last,
+        } = serde_json::from_str(&serde_json::to_string(&sent).unwrap()).unwrap();
+        assert!(entries.is_empty() && is_last);
       }
     }
   }

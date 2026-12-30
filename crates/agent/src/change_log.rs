@@ -35,7 +35,7 @@ impl ChangeLog {
   /// The entries after the one with this name, or all of them when the log has none with it.
   pub fn entries(folder: &Path, after: Option<&str>) -> std::io::Result<Entries> {
     let file = match File::open(folder.join(LOG)) {
-      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Entries(None)),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Entries::default()),
       file => file?,
     };
     let mut reader = BufReader::new(file);
@@ -53,7 +53,10 @@ impl ChangeLog {
         }
       }
     }
-    Ok(Entries(Some(reader)))
+    Ok(Entries {
+      failure: None,
+      reader: Some(Box::new(reader)),
+    })
   }
 
   /// Takes back what the folder holds, and fails while another agent uses it.
@@ -182,15 +185,27 @@ impl ChangeLog {
 }
 
 /// Reads the log from one place to its end.
-#[derive(Debug)]
-pub struct Entries(Option<BufReader<File>>);
+#[derive(Default)]
+pub struct Entries {
+  /// Why it could not read on.
+  pub failure: Option<std::io::Error>,
+  reader: Option<Box<dyn BufRead + Send>>,
+}
 
 impl Entries {
+  /// Those of a log that cannot be opened.
+  pub fn failed(error: std::io::Error) -> Self {
+    Self {
+      failure: Some(error),
+      reader: None,
+    }
+  }
+
   /// The next entries, about as many as one message can take. It passes over damaged lines, and gives nothing only at the
-  /// end or when it cannot read on.
+  /// end or when it cannot read on. Then `failure` says why.
   pub fn next_part(&mut self, bytes: usize) -> Vec<Entry> {
     let (mut entries, mut length) = (Vec::new(), 0);
-    let Some(reader) = &mut self.0 else {
+    let Some(reader) = &mut self.reader else {
       return entries;
     };
     while length < bytes || entries.is_empty() {
@@ -202,7 +217,8 @@ impl Entries {
           entries.extend(parse(&line));
         }
         Err(error) => {
-          eprintln!("mako-agent: cannot read the change log: {error}");
+          self.failure = Some(error);
+          self.reader = None;
           break;
         }
       }
@@ -582,6 +598,15 @@ mod tests {
 
       use super::*;
 
+      /// A disk that breaks.
+      struct Broken;
+
+      impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+          Err(ErrorKind::PermissionDenied.into())
+        }
+      }
+
       #[test]
       fn it_gives_100_000_changes_in_parts_from_any_place() {
         let folder = tempfile::tempdir().unwrap();
@@ -612,6 +637,23 @@ mod tests {
         let mut entries = ChangeLog::entries(folder.path(), Some("a2-5")).unwrap();
         assert_eq!(entries.next_part(1)[0].id(), "a1-1");
         assert!(ChangeLog::open(folder.path()).is_ok());
+      }
+
+      #[test]
+      fn it_gives_what_came_before_a_failure_and_says_why_it_ends() {
+        let entry = Entry::new(EntryKind::Changes, 1, 2).with_id("a1-1".into());
+        let text = serde_json::to_string(&entry).unwrap() + "\n";
+        let reader = BufReader::new(std::io::Cursor::new(text).chain(Broken));
+        let mut entries = Entries {
+          failure: None,
+          reader: Some(Box::new(reader)),
+        };
+        assert_eq!(numbers(&entries.next_part(usize::MAX)), ["1"]);
+        assert_eq!(
+          entries.failure.take().map(|error| error.kind()),
+          Some(ErrorKind::PermissionDenied)
+        );
+        assert!(entries.next_part(1).is_empty() && entries.failure.is_none());
       }
 
       #[test]

@@ -803,9 +803,10 @@ impl Monitor {
             }),
             Event::Changes {
               entries,
+              failure,
               is_last,
             } => {
-              keeper.take_changes(&host, entries, is_last);
+              keeper.take_changes(&host, entries, failure, is_last);
               Ok(())
             }
             Event::Newest(newest) => {
@@ -1730,7 +1731,7 @@ pub mod tests {
           let (ask, _) = mpsc::unbounded_channel();
           let keeper = &self.monitor.keeper;
           keeper.follow_agent(host, format!("{series}-1"), ask);
-          keeper.take_changes(host, vec![entry], true);
+          keeper.take_changes(host, vec![entry], None, true);
         }
 
         /// Waits until this holds for the docs of a host.
@@ -1763,6 +1764,14 @@ pub mod tests {
           }
           panic!("{:?}, {:?}, {}", self.monitor.docs(), self.names(), self.log(folder));
         }
+      }
+
+      /// An entry in the log of an agent, which looks each hour.
+      fn entry(number: i64) -> Entry {
+        let line = Line::new(Sign::Came, format!("Installed tool-{number}"));
+        Entry::new(EntryKind::Changes, (number - 1) * 3_600_000, number * 3_600_000)
+          .with_id(format!("a1-{number}"))
+          .with_lines(vec![line])
       }
 
       fn names(folder: &Path) -> Vec<String> {
@@ -1815,12 +1824,6 @@ pub mod tests {
         let lab = Lab::new();
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let agent = runtime.block_on(mako_sources::agent_stand_in::StandIn::start("26.12.3", None));
-        let entry = |number: i64| {
-          let line = Line::new(Sign::Came, format!("Installed tool-{number}"));
-          Entry::new(EntryKind::Changes, (number - 1) * 3_600_000, number * 3_600_000)
-            .with_id(format!("a1-{number}"))
-            .with_lines(vec![line])
-        };
         let look = |at| Look::new(at, Inventory::default());
         agent.look(look(1), (1..=5).map(entry));
         let host = Host::new("box", &agent.address, SourceType::Agent).unwrap();
@@ -2018,6 +2021,36 @@ pub mod tests {
         lab.monitor.keeper.follow_settings();
         lab.wait_for("pi", "Kernel: 6.2");
         lab.wait("pi", |docs| docs.problem.is_none());
+      }
+
+      #[test]
+      fn it_says_that_an_agent_cannot_read_its_log_and_asks_again() {
+        let lab = Lab::new();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let agent = runtime.block_on(mako_sources::agent_stand_in::StandIn::start("26.12.3", None));
+        agent.script().failure = Some((2, "permission denied".into()));
+        agent.look(Look::new(1, Inventory::default()), (1..=5).map(entry));
+        let host = Host::new("box", &agent.address, SourceType::Agent).unwrap();
+        lab.monitor.add_host(host, "").unwrap();
+        lab.wait_for_log("box", "tool-2");
+        // It stopped part way, and then it cannot even open the log.
+        for end in [2, 0] {
+          agent.script().failure = Some((end, format!("no more than {end}")));
+          lab.wait("box", |docs| {
+            docs.agent_failure.as_deref() == Some(&format!("no more than {end}"))
+          });
+          assert!(!lab.log("box").contains("tool-3"));
+        }
+        agent.script().failure = None;
+        lab.wait_for_log("box", "tool-5");
+        lab.wait("box", |docs| docs.agent_failure.is_none());
+        let text = lab.log("box");
+        for number in 1..=5 {
+          assert_eq!(text.matches(&format!("Installed tool-{number}")).count(), 1);
+        }
+        let script = agent.script();
+        assert_eq!((&script.wanted[0], &script.wanted[1]), (&None, &Some("a1-2".into())));
+        assert_eq!(script.histories.len(), 1, "it connected again");
       }
 
       #[test]
