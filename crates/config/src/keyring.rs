@@ -2,8 +2,9 @@
 mod hosts;
 
 use std::{
-  path::PathBuf,
-  sync::{Mutex, PoisonError},
+  fs::File,
+  path::{Path, PathBuf},
+  sync::{Mutex, MutexGuard, PoisonError},
   time::{Duration, Instant},
 };
 
@@ -171,6 +172,19 @@ impl Keyring for SystemKeyring {
   }
 }
 
+/// Waits until no other thread has the mutex and no other process has the file. On a system that cannot lock the file it
+/// goes on without.
+pub fn turn(mutex: &'static Mutex<()>, path: Option<&Path>) -> (MutexGuard<'static, ()>, Option<File>) {
+  let turn = mutex.lock().unwrap_or_else(PoisonError::into_inner);
+  let file = path.and_then(|path| {
+    let file = open(path).and_then(|file| file.lock().map(|()| file));
+    file
+      .inspect_err(|error| log::warn!("cannot lock {}: {error}", path.display()))
+      .ok()
+  });
+  (turn, file)
+}
+
 /// Calls the keyring, and once more over a new connection when the first one broke. On Linux the connection to the
 /// Secret Service ends when that service restarts, and every later call would fail with it.
 fn again<T>(call: impl Fn() -> ::keyring::Result<T>) -> ::keyring::Result<T> {
@@ -223,6 +237,17 @@ fn entry(host: &Host) -> ::keyring::Result<::keyring::Entry> {
 #[cfg(target_os = "macos")]
 fn hosts_lock() -> Option<PathBuf> {
   Some(dir_spec::state_home()?.join("mako/hosts.lock"))
+}
+
+/// Windows locks no file that is open only to append.
+fn open(path: &Path) -> std::io::Result<File> {
+  std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
+  File::options()
+    .read(true)
+    .write(true)
+    .create(true)
+    .truncate(false)
+    .open(path)
 }
 
 fn own_entry() -> ::keyring::Result<::keyring::Entry> {

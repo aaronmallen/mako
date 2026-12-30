@@ -5,12 +5,7 @@
 //! there too, so that an older Mako still finds it. A new key removes the old entry, so that no Mako uses one that is
 //! out of date.
 
-use std::{
-  collections::BTreeMap,
-  fs::File,
-  path::Path,
-  sync::{Mutex, MutexGuard, PoisonError},
-};
+use std::{collections::BTreeMap, path::Path, sync::Mutex};
 
 use zeroize::{Zeroize, Zeroizing};
 
@@ -41,7 +36,7 @@ impl Drop for Keys {
 
 /// Takes the key of a host out of both places.
 pub fn delete(entries: &impl Entries, lock: Option<&Path>, host: &str) -> Result<(), Error> {
-  let _turn = turn(lock);
+  let _turn = super::turn(&TURN, lock);
   change(entries, |keys| {
     // The removed key wipes itself.
     keys.0.remove(host).map(Zeroizing::new).is_some()
@@ -58,7 +53,7 @@ pub fn load(entries: &impl Entries, lock: Option<&Path>, host: &str) -> Result<O
     return Ok(Some(Zeroizing::new(key.clone())));
   }
   // Another thread or Mako can move or delete the key until this has the lock, so it reads the shared entry again.
-  let _turn = turn(lock);
+  let _turn = super::turn(&TURN, lock);
   let mut keys = read(entries)?;
   if let Some(key) = keys.0.get(host) {
     return Ok(Some(Zeroizing::new(key.clone())));
@@ -78,7 +73,7 @@ pub fn load(entries: &impl Entries, lock: Option<&Path>, host: &str) -> Result<O
 
 /// Keeps a new key for a host.
 pub fn save(entries: &impl Entries, lock: Option<&Path>, host: &str, key: &str) -> Result<(), Error> {
-  let _turn = turn(lock);
+  let _turn = super::turn(&TURN, lock);
   change(entries, |keys| {
     let old = keys.0.insert(host.to_owned(), key.to_owned()).map(Zeroizing::new);
     old.is_none_or(|old| *old != key)
@@ -114,27 +109,6 @@ fn read(entries: &impl Entries) -> Result<Keys, Error> {
     log::warn!("the shared entry of the keyring is damaged");
     Keys::default()
   }))
-}
-
-/// Waits until no other thread and no other Mako of this user changes the keys of the hosts.
-fn turn(lock: Option<&Path>) -> (MutexGuard<'static, ()>, Option<File>) {
-  let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-  let file = lock.and_then(|path| {
-    let file = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))
-      .and_then(|()| {
-        File::options()
-          .read(true)
-          .write(true)
-          .create(true)
-          .truncate(false)
-          .open(path)
-      })
-      .and_then(|file| file.lock().map(|()| file));
-    file
-      .inspect_err(|error| log::warn!("cannot lock {}: {error}", path.display()))
-      .ok()
-  });
-  (turn, file)
 }
 
 fn write(entries: &impl Entries, keys: &Keys) -> Result<(), Error> {
