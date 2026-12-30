@@ -55,9 +55,10 @@ the same, since macOS and Windows see one folder.
 | `Pi`, when `pi` is there | `Pi (2)` |
 | `lab-log.md` | `lab-log.md (2)` |
 
-A folder never moves onto a file. When an older Mako shares the docs folder and renames a host to `lab-log.md` there, it
-can replace the file of that name on some Windows systems, so give no host that name. When an older Mako made a folder
-`lab-log.md` for a host, this one renames it once it needs the file. Every Mako finds the folder again by its ID.
+Mako keeps host folders separate from the lab log. If an older Mako shares the folder, avoid the host name `lab-log.md`.
+On some Windows systems, the older Mako can replace the lab log when it renames a host to `lab-log.md`. If an older
+Mako made a folder of that name for a host, this one renames it once it needs the file. Every Mako finds the folder
+again by its ID.
 
 ## Which host a folder belongs to
 
@@ -177,12 +178,15 @@ day, or under "No date" when it has none.
 
 ## `lab-log.md`
 
-This is the log of the whole lab. It has the form of `log.md`, with the title "Change log of the lab", and holds only
-your own entries. Mako makes it with the first one. It has no ID and belongs to no host, also not to one named `lab`.
-What you type into it by hand stays, as in `log.md`.
+On "Changes", press `w` and pick "The whole lab" under "About". Mako makes `lab-log.md` when you save the first
+entry for the lab. It has the form of `log.md`, with the title "Change log of the lab". It has no host ID, even if
+you have a host named `lab`. What you type into it by hand stays, as in `log.md`.
 
-An older Mako that knows nothing of this file leaves it alone. If you have a file of that name that Mako did not make,
-Mako leaves it as it is and says that it cannot read it.
+Entries for a host and comments on its changes go in that host's `log.md`. You see the same words on "Changes" and
+in the host's own log.
+
+If Mako cannot read `lab-log.md`, it leaves the file alone and tells you why in Options. You can still read the
+logs of your hosts.
 
 ## Second copies
 

@@ -243,6 +243,13 @@ approval while other users can write to its folder. It still sends stats, and it
 The page of a host has "Docs" beside its live stats: what the host is, its software, and a log of what changed. "Lookup"
 lists the containers and open ports of all hosts in one place.
 
+Press `t` for "Changes". It shows the logs of all your hosts and the whole lab together, newest first. Search every
+log or narrow the list by host or kind of change. With a docs folder, pick a host's name to see the entry in its log.
+Press `c` to comment on a change Mako found, or `w` to add an entry for a host or the whole lab.
+
+Without a docs folder, "Changes" shows only what connected agents keep. Agents check for changes even while Mako is
+closed.
+
 | Host | What Mako reads | When it looks for changes |
 | --- | --- | --- |
 | Agent | Hardware, software, containers and open ports | Each hour, also while Mako is closed |
@@ -267,8 +274,8 @@ It holds plain Markdown that you can read with no Mako. You can keep it in a pri
 folder, and two computers can share it. Mako never runs Git. [The docs folder](docs/docs-folder.md) says what each file
 holds.
 
-Your notes, entries and comments are in that folder and nowhere else, so back it up. An agent can give its own changes
-back to an empty folder, but not your words.
+Back up the folder. It holds the only copy of your notes, entries and comments. Entries for the whole lab live only
+in `lab-log.md`, beside the host folders. An agent can give its own changes back to an empty folder, but not your words.
 
 ### Docker access
 
