@@ -5,7 +5,7 @@ use mako_model::{ItemId, KnownAgent, SourceType, Target};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::{DocsTab, Error, Panel};
+use crate::{DocsTab, Error, Layout, Panel, left_approval::Lenient};
 
 /// The color of a host's gem and of its lines.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -118,6 +118,9 @@ pub struct Host {
   #[getset(get = "pub", set_with = "pub")]
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub(crate) key_owner: Option<String>,
+  #[getset(get = "pub", set_with = "pub")]
+  #[serde(default, deserialize_with = "read_layout", skip_serializing_if = "Option::is_none")]
+  pub(crate) layout: Option<Layout<Panel>>,
   #[getset(get = "pub")]
   name: String,
   /// The panels its host view opens with. It is absent until the user shows or hides one, and empty when all are hidden.
@@ -149,6 +152,7 @@ impl Host {
       interface: None,
       key_name: None,
       key_owner: None,
+      layout: None,
       name: name.trim().to_owned(),
       panels: None,
       shows_docs: false,
@@ -225,6 +229,16 @@ fn id_of(name: &str) -> ItemId {
     (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
   });
   hash.to_be_bytes().into()
+}
+
+fn read_layout<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Layout<Panel>>, D::Error> {
+  if let Lenient::Known(names) = Lenient::deserialize(deserializer)?
+    && let Some(layout) = Layout::from_names(names)
+  {
+    return Ok(Some(layout));
+  }
+  log::warn!("a host has an invalid layout, so Mako will use the panel order");
+  Ok(None)
 }
 
 #[cfg(test)]

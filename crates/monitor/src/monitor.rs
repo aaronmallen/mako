@@ -9,8 +9,8 @@ use std::{
 };
 
 use mako_config::{
-  DocsTab, File, Gem, Host, KeyError, Keyring, LeftReason, Panel, Remembering, Settings, SourceType, SystemKeyring,
-  Themes,
+  DocsTab, File, Gem, Host, KeyError, Keyring, Layout, LeftReason, Panel, Remembering, Settings, SourceType,
+  SystemKeyring, Themes,
 };
 use mako_docs::{Answer, Noted, Notes, Page, Problem, Record, Saved, Stamp};
 use mako_model::{ApprovalId, Averager, Cause, Key, KnownAgent, Look, Reading};
@@ -235,6 +235,35 @@ impl Monitor {
     self.follow_collecting();
     self.keeper.follow_settings();
     result
+  }
+
+  /// Apply a move to the current layout, or clear it when the change gives none.
+  pub fn change_layout(
+    &self,
+    name: &str,
+    shown: &[Panel],
+    change: impl FnOnce(&Layout<Panel>) -> Option<Layout<Panel>>,
+  ) -> Result<(), Error> {
+    let _guard = lock(&self.changes);
+    let settings = self.commit(|settings| {
+      let host = settings
+        .hosts()
+        .iter()
+        .find(|host| host.name() == name)
+        .ok_or_else(|| mako_config::Error::Invalid(format!("There is no host named {name}.")))?;
+      let first;
+      let layout = match host.layout() {
+        Some(layout) => layout,
+        None => {
+          first = Layout::first(&settings.arranged(&Panel::ALL), shown);
+          &first
+        }
+      };
+      let next = change(layout);
+      Ok(settings.with_changed_host_by(name, |host| host.with_layout(next)))
+    })?;
+    self.show_changes(settings.hosts());
+    Ok(())
   }
 
   /// How the docs folder does.
@@ -601,6 +630,7 @@ impl Monitor {
 
   /// Changes how a host is shown, without a new connection.
   fn change_host(&self, name: &str, change: impl FnOnce(Host) -> Host) -> Result<(), Error> {
+    let _guard = lock(&self.changes);
     let settings = self.commit(|settings| {
       let host = settings.hosts().iter().find(|host| host.name() == name).cloned();
       match host {
@@ -1719,6 +1749,168 @@ pub mod tests {
         lab.until_approved("box", &known);
         wait("no stats", || lab.state("box").snapshot().is_some());
         assert_eq!(lab.keyring.loads.load(Ordering::SeqCst), 0);
+      }
+    }
+
+    mod change_layout {
+      use mako_config::{
+        Panel::{Cpu, Gpu, Memory, Network, Storage, Tasks},
+        Place,
+      };
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      fn add(monitor: &Monitor, name: &str) {
+        monitor
+          .add_host(Host::new(name, "127.0.0.1:1", SourceType::Ssh).unwrap(), "")
+          .unwrap();
+      }
+
+      fn arrange(monitor: &Monitor, name: &str) -> Result<(), Error> {
+        monitor.change_layout(name, &Panel::ALL, |layout| layout.moved(Gpu, Cpu, Place::Tabs))
+      }
+
+      fn saved(monitor: &Monitor, name: &str) -> Option<Layout<Panel>> {
+        monitor
+          .settings()
+          .hosts()
+          .iter()
+          .find(|host| host.name() == name)
+          .unwrap()
+          .layout()
+          .clone()
+      }
+
+      #[test]
+      fn it_clears_one_host_and_keeps_the_other_after_a_restart() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        add(&monitor, "a");
+        add(&monitor, "b");
+        std::thread::scope(|scope| {
+          scope.spawn(|| arrange(&monitor, "a").unwrap());
+          scope.spawn(|| arrange(&monitor, "b").unwrap());
+        });
+        let expected = saved(&monitor, "b").unwrap();
+        assert_eq!(saved(&monitor, "a").as_ref(), Some(&expected));
+        let path = folder.path().join("config.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+          text
+            .lines()
+            .filter(|line| line.starts_with("layout = "))
+            .collect::<Vec<_>>(),
+          vec![r#"layout = [[["cpu", "gpu"]], [["memory"], ["storage"]], [["network"]], [["tasks"]]]"#; 2]
+        );
+        drop(monitor);
+        let monitor = open(&folder);
+        assert_eq!(saved(&monitor, "a").as_ref(), Some(&expected));
+        monitor.change_layout("a", &[], |_| None).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap().matches("layout = ").count(), 1);
+        drop(monitor);
+        let monitor = open(&folder);
+        assert_eq!(saved(&monitor, "a"), None);
+        assert_eq!(saved(&monitor, "b"), Some(expected));
+      }
+
+      #[test]
+      fn it_keeps_the_layout_through_edits_until_removal() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        add(&monitor, "a");
+        add(&monitor, "b");
+        arrange(&monitor, "a").unwrap();
+        let expected = saved(&monitor, "a").unwrap();
+        let renamed = Host::new("c", "127.0.0.1:2", SourceType::Agent).unwrap();
+        monitor.edit_host("a", renamed, "").unwrap();
+        monitor.move_host("c", 1).unwrap();
+        monitor.set_panels("c", vec![Tasks]).unwrap();
+        monitor.set_color("c", Gem::Pink).unwrap();
+        monitor.set_interface("c", "eth0".into()).unwrap();
+        monitor.set_docs_tab("c", true, DocsTab::Software).unwrap();
+        drop(monitor);
+        let monitor = open(&folder);
+        assert_eq!(saved(&monitor, "c"), Some(expected));
+        assert_eq!(saved(&monitor, "b"), None);
+        monitor.remove_host("c").unwrap();
+        add(&monitor, "c");
+        assert_eq!(saved(&monitor, "c"), None);
+      }
+
+      #[test]
+      fn it_leaves_memory_alone_when_the_host_is_gone_or_the_write_fails() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        add(&monitor, "a");
+        arrange(&monitor, "a").unwrap();
+        let before = monitor.settings();
+        std::fs::write(folder.path().join("config.toml"), "").unwrap();
+        assert!(monitor.change_layout("a", &[], |_| None).is_err());
+        assert_eq!(monitor.settings(), before);
+        block_settings(&folder);
+        assert!(monitor.change_layout("a", &[], |_| None).is_err());
+        assert_eq!(monitor.settings(), before);
+      }
+
+      #[test]
+      fn it_serializes_moves_clears_and_changes_to_shown_panels() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        add(&monitor, "a");
+        let clear = || monitor.change_layout("a", &[], |_| None).unwrap();
+        let shown = [Cpu, Memory, Storage, Network, Tasks];
+        let first = Layout::first(&Panel::ALL, &shown);
+        let moved = first.moved(Tasks, Cpu, Place::Above).unwrap();
+        let change = || {
+          monitor
+            .change_layout("a", &shown, |layout| layout.moved(Tasks, Cpu, Place::Above))
+            .unwrap()
+        };
+        let panels = || monitor.set_panels("a", shown.to_vec()).unwrap();
+        for order in 0..3 {
+          let run = |left: &(dyn Fn() + Sync), right: &dyn Fn()| {
+            monitor.set_panels("a", vec![]).unwrap();
+            match order {
+              0 => {
+                left();
+                right();
+              }
+              1 => {
+                right();
+                left();
+              }
+              _ => std::thread::scope(|scope| {
+                scope.spawn(left);
+                right();
+              }),
+            }
+            let layout = saved(&monitor, "a");
+            assert_eq!(monitor.file.load().unwrap(), monitor.settings());
+            assert_eq!(monitor.hosts()[0].host().layout(), &layout);
+            layout
+          };
+          clear();
+          arrange(&monitor, "a").unwrap();
+          let layout = run(&clear, &change);
+          match order {
+            0 => assert_eq!(layout.as_ref(), Some(&moved)),
+            1 => assert_eq!(layout, None),
+            _ => assert!(layout.is_none() || layout.as_ref() == Some(&moved)),
+          }
+          clear();
+          arrange(&monitor, "a").unwrap();
+          assert_eq!(run(&clear, &panels), None);
+          assert_eq!(
+            monitor.settings().hosts()[0].panels().as_deref(),
+            Some(shown.as_slice())
+          );
+          assert_eq!(run(&change, &panels).as_ref(), Some(&moved));
+          assert_eq!(
+            monitor.settings().hosts()[0].panels().as_deref(),
+            Some(shown.as_slice())
+          );
+        }
       }
     }
 

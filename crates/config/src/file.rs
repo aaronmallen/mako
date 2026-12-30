@@ -247,6 +247,23 @@ mod tests {
       }
 
       #[test]
+      fn it_counts_a_damaged_panel_layout_as_none() {
+        let source = format!("panel_order = ['gpu', 'cpu']\n{HOSTS}panels = ['tasks']\n");
+        let (_dir, clean) = file(&source);
+        let expected = clean.load().unwrap();
+        for bad in [
+          "4",
+          "['cpu']",
+          "[[['cpu'], ['cpu']]]",
+          "[[[]]]",
+          "[[['cpu'], ['gpu'], ['memory'], ['tasks']]]",
+        ] {
+          let (_dir, damaged) = file(&format!("{source}layout = {bad}\n"));
+          assert_eq!(damaged.load().unwrap(), expected);
+        }
+      }
+
+      #[test]
       fn it_keeps_a_left_approval_whose_reason_a_later_version_wrote() {
         let list = "left_approvals = [{ address = 'pi.lan', host = 'pi', id = '3fa9c21e', why = 'moved' }]";
         let settings = file(list).1.load().unwrap();
@@ -614,6 +631,46 @@ mod tests {
         file.save(&settings, &more).unwrap();
         assert_eq!(file.load().unwrap(), more);
         assert_eq!(more.hosts()[3].approval(), Some(&known));
+      }
+
+      #[test]
+      fn it_keeps_old_and_new_panel_settings_until_the_layout_changes() {
+        use crate::Panel::{Cpu, Gpu, Memory, Network, Storage, Tasks};
+
+        let layout = "layout = [[[ 'gpu', 'new' ]]] # keep";
+        for line in ["", layout] {
+          let source = format!("panel_order = ['gpu', 'cpu']\n{HOSTS}panels = ['tasks']\nextra = 1 # keep\n{line}\n");
+          let (_dir, file) = file(&source);
+          let before = file.load().unwrap();
+          let host = &before.hosts()[2];
+          assert_eq!(before.arranged(&[Cpu, Gpu]), [Gpu, Cpu]);
+          assert_eq!(host.panels(), &Some(vec![Tasks]));
+          if line.is_empty() {
+            assert_eq!(host.layout(), &None);
+          } else {
+            assert_eq!(
+              host.layout().as_ref().unwrap().rows(),
+              [
+                vec![vec![Gpu]],
+                vec![vec![Cpu]],
+                vec![vec![Memory]],
+                vec![vec![Storage]],
+                vec![vec![Network]],
+                vec![vec![Tasks]]
+              ]
+            );
+          }
+          let after = before
+            .clone()
+            .with_changed_host_by("nas", |host| host.with_color(Gem::Pink));
+          file.save(&before, &after).unwrap();
+          let saved = std::fs::read_to_string(file.path()).unwrap();
+          assert!(saved.contains("extra = 1 # keep"));
+          assert_eq!(
+            saved.lines().find(|line| line.starts_with("layout")),
+            (!line.is_empty()).then_some(line)
+          );
+        }
       }
 
       #[test]

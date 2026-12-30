@@ -389,6 +389,7 @@ impl Settings {
       .ok_or_else(|| Error::Invalid(format!("There is no host named {name}.")))?;
     let color = host.color.or(old.color);
     let (cpu_name, interface, panels) = (old.cpu_name.take(), old.interface.take(), old.panels.take());
+    let layout = old.layout.take();
     let (docs_tab, shows_docs) = (old.docs_tab, old.shows_docs);
     let id = old.id();
     let (key_name, key_owner) = if old.source() == host.source() {
@@ -403,6 +404,7 @@ impl Settings {
     old.color = color;
     old.cpu_name = old.cpu_name.take().or(cpu_name);
     old.interface = old.interface.take().or(interface);
+    old.layout = layout;
     old.panels = old.panels.take().or(panels);
     old.docs_tab = old.docs_tab.or(docs_tab);
     old.id = Some(id);
