@@ -241,6 +241,7 @@ pub fn snapshots() -> [Snapshot; 2] {
 
 /// The names of all fields in a JSON message that are not on the list, also of those inside other fields. A field in
 /// another one has both names, such as `sender.version`. Fields in a list have the name of the list before them.
+/// A dot or a backslash that is part of a name has a backslash before it.
 pub fn unlisted(json: &[u8], listed: &[&str]) -> BTreeSet<String> {
   let mut names = BTreeSet::new();
   collect("", &serde_json::from_slice(json).unwrap(), &mut names);
@@ -263,8 +264,9 @@ fn collect(parent: &str, value: &Value, names: &mut BTreeSet<String>) {
     Value::Array(items) => items.iter().for_each(|item| collect(parent, item, names)),
     Value::Object(fields) => {
       for (name, value) in fields {
+        let name = name.replace('\\', r"\\").replace('.', r"\.");
         let name = if parent.is_empty() {
-          name.clone()
+          name
         } else {
           format!("{parent}.{name}")
         };
@@ -480,6 +482,14 @@ mod tests {
       let listed = ["id", "sender", "sender.name", "cards", "cards.title", "missing"];
       let names: Vec<_> = unlisted(json, &listed).into_iter().collect();
       assert_eq!(names, ["cards.color", "sender.os"]);
+    }
+
+    #[test]
+    fn it_tells_a_name_with_a_dot_from_a_field_in_another() {
+      let listed = ["embeds", "embeds.fields"];
+      assert_eq!(unlisted(br#"{"embeds":[{"fields":1}]}"#, &listed), BTreeSet::new());
+      let names: Vec<_> = unlisted(br#"{"embeds.fields":1}"#, &listed).into_iter().collect();
+      assert_eq!(names, [r"embeds\.fields"]);
     }
   }
 }
