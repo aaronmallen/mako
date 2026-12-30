@@ -340,11 +340,6 @@ fn approve_command(said: &str) -> Option<&str> {
   rest.lines().next().map(str::trim)
 }
 
-fn text(output: &Output) -> String {
-  let both = [&output.stdout[..], &output.stderr[..]].concat();
-  String::from_utf8(both).unwrap()
-}
-
 /// Finds a port that stays free while the agent stops and starts. Systems give the ports from 32768 on to whoever asks
 /// for any, so one from there can be gone before the next start. Each test locks the one it takes.
 fn take_port() -> (u16, fs::File) {
@@ -356,6 +351,11 @@ fn take_port() -> (u16, fs::File) {
     (lock.try_lock().is_ok() && is_free(port)).then_some((port, lock))
   });
   ports.next().expect("one of these ports is free")
+}
+
+fn text(output: &Output) -> String {
+  let both = [&output.stdout[..], &output.stderr[..]].concat();
+  String::from_utf8(both).unwrap()
 }
 
 #[test]

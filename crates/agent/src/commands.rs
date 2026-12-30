@@ -386,6 +386,15 @@ fn question(waiting: &Waiting) -> String {
   )
 }
 
+/// A word as a shell takes it, in single quotes when it holds more than letters, digits and `-./_:@+=,%`.
+fn quote(word: &str) -> String {
+  let is_plain = |sign: char| sign.is_ascii_alphanumeric() || "-./_:@+=,%".contains(sign);
+  if !word.is_empty() && word.chars().all(is_plain) {
+    return word.to_owned();
+  }
+  format!("'{}'", word.replace('\'', r"'\''"))
+}
+
 /// Ends this request, since the person said no.
 async fn refuse(folder: &Path, id: ApprovalId) -> Reply {
   let question = Question::Refuse {
@@ -637,15 +646,6 @@ fn waiting(seen: &[Waiting]) -> String {
   )
 }
 
-/// A word as a shell takes it, in single quotes when it holds more than letters, digits and `-./_:@+=,%`.
-fn quote(word: &str) -> String {
-  let is_plain = |sign: char| sign.is_ascii_alphanumeric() || "-./_:@+=,%".contains(sign);
-  if !word.is_empty() && word.chars().all(is_plain) {
-    return word.to_owned();
-  }
-  format!("'{}'", word.replace('\'', r"'\''"))
-}
-
 /// Keeps a command on one line, so that a person can copy it.
 fn whole(command: &str) -> String {
   command.replace(' ', "\u{a0}")
@@ -729,6 +729,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn it_says_what_is_special_about_a_row() {
+      let mut lost = listed(1, "3fa9c21e", "desk");
+      lost.is_taken_back = true;
+      let text = table(vec![lost, listed(0, "9d04b7aa", "desk")], false);
+      assert!(text.contains("taken back, not saved") && text.contains("not known"));
+      assert!(text.contains("Two are named desk."));
+      assert!(text.contains("3fa9c21e was taken back, but that is not saved."));
+      assert_eq!(table(Vec::new(), true), "No Mako is approved on this agent.");
+      assert!(table(vec![listed(0, "9d04b7aa", "desk")], true).starts_with("1 Mako is approved"));
+    }
+
+    #[test]
     fn it_shows_the_newest_first_in_columns() {
       let at = Local::now().timestamp_millis();
       let day = |at| {
@@ -743,18 +755,6 @@ mod tests {
         day(0)
       );
       assert_eq!(wrap(&table(list, true)), expected);
-    }
-
-    #[test]
-    fn it_says_what_is_special_about_a_row() {
-      let mut lost = listed(1, "3fa9c21e", "desk");
-      lost.is_taken_back = true;
-      let text = table(vec![lost, listed(0, "9d04b7aa", "desk")], false);
-      assert!(text.contains("taken back, not saved") && text.contains("not known"));
-      assert!(text.contains("Two are named desk."));
-      assert!(text.contains("3fa9c21e was taken back, but that is not saved."));
-      assert_eq!(table(Vec::new(), true), "No Mako is approved on this agent.");
-      assert!(table(vec![listed(0, "9d04b7aa", "desk")], true).starts_with("1 Mako is approved"));
     }
   }
 

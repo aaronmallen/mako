@@ -36,22 +36,22 @@ const STEP: Duration = Duration::from_millis(50);
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum Answer {
-  Approvals {
-    approvals: Vec<Listed>,
-  },
   /// The request got the answer that the command gave.
   Answered {
     /// The ID of the approval that this Mako had before.
     before: Option<ApprovalId>,
   },
+  Approvals {
+    approvals: Vec<Listed>,
+  },
   /// The list is damaged, so nobody counts as approved.
   Damaged,
-  /// No approval has this ID.
-  NotListed,
   /// The request had ended before the command answered it, or no answer can end it.
   Ended {
     how: Ended,
   },
+  /// No approval has this ID.
+  NotListed,
   /// The Makos that wait for an answer.
   Requests {
     requests: Vec<Waiting>,
@@ -131,13 +131,6 @@ impl Line {
     Ok(serde_json::from_slice(&text)?)
   }
 
-  async fn say<T: Serialize + Sync>(&mut self, message: &T) -> std::io::Result<()> {
-    let mut text = serde_json::to_vec(message)?;
-    text.push(b'\n');
-    self.stream.write_all(&text).await?;
-    self.stream.flush().await
-  }
-
   /// Gives the text of a signed message, or nothing when somebody without the secret sent it.
   async fn hear_signed(&mut self, step: Step, randoms: &Randoms, limit: u64) -> std::io::Result<String> {
     let Signed {
@@ -149,6 +142,13 @@ impl Line {
     } else {
       Err(ErrorKind::PermissionDenied.into())
     }
+  }
+
+  async fn say<T: Serialize + Sync>(&mut self, message: &T) -> std::io::Result<()> {
+    let mut text = serde_json::to_vec(message)?;
+    text.push(b'\n');
+    self.stream.write_all(&text).await?;
+    self.stream.flush().await
   }
 
   async fn say_signed(&mut self, step: Step, randoms: &Randoms, text: String) -> std::io::Result<()> {
@@ -464,17 +464,17 @@ mod tests {
       }
     }
 
+    async fn list(&self) -> Result<Answer, Trouble> {
+      timeout(PATIENCE + Duration::from_secs(5), ask(&self.state, Question::Approvals))
+        .await
+        .unwrap()
+    }
+
     /// Runs an agent until the returned task ends. It holds the folder from the start.
     async fn start(&self) -> tokio::task::JoinHandle<()> {
       let approvals = Approvals::open(folder::hold(&self.state));
       let control = Control::open(&self.state).await.unwrap();
       tokio::spawn(control.serve(Requests::new(&approvals, String::new())))
-    }
-
-    async fn list(&self) -> Result<Answer, Trouble> {
-      timeout(PATIENCE + Duration::from_secs(5), ask(&self.state, Question::Approvals))
-        .await
-        .unwrap()
     }
   }
 

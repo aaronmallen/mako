@@ -166,8 +166,8 @@ impl Room {
 #[derive(Clone, Copy, Debug)]
 #[repr(u8)]
 pub enum Stage {
-  Secured = 1,
   Greeted = 2,
+  Secured = 1,
 }
 
 /// The connection that has to go for a new one, or nothing when that is the new one itself. The new one counts for its

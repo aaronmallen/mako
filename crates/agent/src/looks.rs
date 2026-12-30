@@ -40,6 +40,14 @@ impl Latest {
   }
 }
 
+/// The looks of this agent, for as long as anyone holds this.
+#[derive(Clone, Debug)]
+pub struct Looks {
+  /// The folder with the change log.
+  pub folder: PathBuf,
+  pub latest: watch::Receiver<Latest>,
+}
+
 /// What one Mako hears about the looks and the change log.
 pub struct News {
   /// The part of the change log that this Mako asked for and that it does not have yet.
@@ -116,14 +124,6 @@ impl News {
   }
 }
 
-/// The looks of this agent, for as long as anyone holds this.
-#[derive(Clone, Debug)]
-pub struct Looks {
-  /// The folder with the change log.
-  pub folder: PathBuf,
-  pub latest: watch::Receiver<Latest>,
-}
-
 /// The thread that looks.
 struct Watcher {
   folder: PathBuf,
@@ -133,6 +133,18 @@ struct Watcher {
 }
 
 impl Watcher {
+  /// Says so once, and not again with each try.
+  fn fail(&self, reason: String) {
+    self.latest.send_if_modified(|latest| {
+      let is_new = latest.failure.as_ref() != Some(&reason);
+      if is_new {
+        eprintln!("mako-agent: the look at this host failed: {reason}");
+        latest.failure = Some(reason);
+      }
+      is_new
+    });
+  }
+
   /// Looks if that is due. It opens the log again and again, since the agent before this one may still hold it.
   fn step(&mut self, now: i64, read: &mut impl FnMut() -> Result<Inventory, String>) {
     if self.not_before.is_some_and(|not_before| Instant::now() < not_before) {
@@ -169,18 +181,6 @@ impl Watcher {
         self.fail(reason);
       }
     }
-  }
-
-  /// Says so once, and not again with each try.
-  fn fail(&self, reason: String) {
-    self.latest.send_if_modified(|latest| {
-      let is_new = latest.failure.as_ref() != Some(&reason);
-      if is_new {
-        eprintln!("mako-agent: the look at this host failed: {reason}");
-        latest.failure = Some(reason);
-      }
-      is_new
-    });
   }
 }
 

@@ -547,18 +547,6 @@ mod tests {
       use super::*;
 
       #[tokio::test(start_paused = true)]
-      async fn it_ends_an_exchange_that_stops_half_way() {
-        let lab = Lab::new();
-        let requests = requests(&lab);
-        let mut asker = asker(&requests);
-        asker.ask(Bytes::random().unwrap());
-        let started = Instant::now();
-        assert_eq!(asker.news().await, Asking::Ended(Ending::RanOut));
-        assert_eq!(started.elapsed().as_secs(), 10);
-        assert!(!asker.is_open());
-      }
-
-      #[tokio::test(start_paused = true)]
       async fn it_ends_a_request_that_nobody_answers() {
         let lab = Lab::new();
         let requests = requests(&lab);
@@ -569,6 +557,18 @@ mod tests {
         assert!(requests.list().is_empty());
         assert_eq!(requests.confirm(mako.id), Err(Ended::RanOut));
         assert!(requests.approvals.list().is_empty());
+      }
+
+      #[tokio::test(start_paused = true)]
+      async fn it_ends_an_exchange_that_stops_half_way() {
+        let lab = Lab::new();
+        let requests = requests(&lab);
+        let mut asker = asker(&requests);
+        asker.ask(Bytes::random().unwrap());
+        let started = Instant::now();
+        assert_eq!(asker.news().await, Asking::Ended(Ending::RanOut));
+        assert_eq!(started.elapsed().as_secs(), 10);
+        assert!(!asker.is_open());
       }
     }
   }

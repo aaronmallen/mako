@@ -611,6 +611,22 @@ pub mod tests {
       use super::*;
 
       #[test]
+      fn it_comes_back_after_a_restart_when_it_was_not_saved() {
+        let lab = Lab::new();
+        let approvals = lab.start();
+        let (one, known) = (id(), key());
+        approvals.approve(one, known, "desk").unwrap();
+        let block = lab.block();
+        approvals.take_back(one).unwrap().saved.unwrap_err();
+        drop((block, approvals));
+        let approvals = lab.start();
+        assert_eq!(approvals.approved(&known), Some(one));
+        approvals.take_back(one).unwrap().saved.unwrap();
+        drop(approvals);
+        assert!(lab.start().list().is_empty());
+      }
+
+      #[test]
       fn it_counts_at_once_and_is_saved_later_when_it_cannot_be_saved() {
         let lab = Lab::new();
         let approvals = lab.start();
@@ -637,22 +653,6 @@ pub mod tests {
         assert!(approvals.take_back(ids[0]).is_none());
         drop(approvals);
         assert_eq!(lab.start().list().len(), 1);
-      }
-
-      #[test]
-      fn it_comes_back_after_a_restart_when_it_was_not_saved() {
-        let lab = Lab::new();
-        let approvals = lab.start();
-        let (one, known) = (id(), key());
-        approvals.approve(one, known, "desk").unwrap();
-        let block = lab.block();
-        approvals.take_back(one).unwrap().saved.unwrap_err();
-        drop((block, approvals));
-        let approvals = lab.start();
-        assert_eq!(approvals.approved(&known), Some(one));
-        approvals.take_back(one).unwrap().saved.unwrap();
-        drop(approvals);
-        assert!(lab.start().list().is_empty());
       }
 
       #[cfg(unix)]

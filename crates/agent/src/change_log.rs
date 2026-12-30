@@ -32,24 +32,6 @@ pub struct ChangeLog {
 }
 
 impl ChangeLog {
-  /// Takes back what the folder holds, and fails while another agent uses it.
-  pub fn open(folder: &Path) -> Result<Self, Error> {
-    let lock = lock(&folder.join(LOCK))?;
-    let state = match read_state(&folder.join(STATE))? {
-      Some(state) => state,
-      None => State::new()?,
-    };
-    let last = repair(&folder.join(LOG))?;
-    let mut log = Self {
-      folder: folder.into(),
-      _lock: lock,
-      unwritten: state.unwritten_after(last.as_deref()),
-      state,
-    };
-    log.write_entries()?;
-    Ok(log)
-  }
-
   /// The entries after the one with this name, or all of them when the log has none with it.
   pub fn entries(folder: &Path, after: Option<&str>) -> std::io::Result<Entries> {
     let file = match File::open(folder.join(LOG)) {
@@ -72,6 +54,42 @@ impl ChangeLog {
       }
     }
     Ok(Entries(Some(reader)))
+  }
+
+  /// Takes back what the folder holds, and fails while another agent uses it.
+  pub fn open(folder: &Path) -> Result<Self, Error> {
+    let lock = lock(&folder.join(LOCK))?;
+    let state = match read_state(&folder.join(STATE))? {
+      Some(state) => state,
+      None => State::new()?,
+    };
+    let last = repair(&folder.join(LOG))?;
+    let mut log = Self {
+      folder: folder.into(),
+      _lock: lock,
+      unwritten: state.unwritten_after(last.as_deref()),
+      state,
+    };
+    log.write_entries()?;
+    Ok(log)
+  }
+
+  /// Forgets the last look, so that nobody learns later what changed while this was off. The log stays.
+  pub fn turn_off(folder: &Path) -> Result<(), Error> {
+    let Some(state) = read_state(&folder.join(STATE))? else {
+      return Ok(());
+    };
+    let Some(look) = &state.look else {
+      return Ok(());
+    };
+    let mut log = Self::open(folder)?;
+    let next = State {
+      baseline: Baseline::default(),
+      look: None,
+      off_since: Some(look.at()),
+      ..state
+    };
+    log.save(next)
   }
 
   /// Whether it is time for the next look.
@@ -121,24 +139,6 @@ impl ChangeLog {
     self.unwritten = self.state.pending.clone();
     self.keep_time(at)?;
     self.write_entries()
-  }
-
-  /// Forgets the last look, so that nobody learns later what changed while this was off. The log stays.
-  pub fn turn_off(folder: &Path) -> Result<(), Error> {
-    let Some(state) = read_state(&folder.join(STATE))? else {
-      return Ok(());
-    };
-    let Some(look) = &state.look else {
-      return Ok(());
-    };
-    let mut log = Self::open(folder)?;
-    let next = State {
-      baseline: Baseline::default(),
-      look: None,
-      off_since: Some(look.at()),
-      ..state
-    };
-    log.save(next)
   }
 
   /// Notes that a look found nothing new. The time of the file says so, and its contents stay.
@@ -357,14 +357,14 @@ mod tests {
 
   const HOUR: i64 = 3_600_000;
 
+  fn all(folder: &Path) -> Vec<Entry> {
+    ChangeLog::entries(folder, None).unwrap().next_part(usize::MAX)
+  }
+
   /// A host with this version of one program.
   fn host(version: &str) -> Inventory {
     let package = Package::new("nginx", Some(version.into()), Some(true));
     Inventory::default().with_software(vec![Source::new("apt", Part::Read(vec![package]))])
-  }
-
-  fn all(folder: &Path) -> Vec<Entry> {
-    ChangeLog::entries(folder, None).unwrap().next_part(usize::MAX)
   }
 
   fn numbers(entries: &[Entry]) -> Vec<&str> {
@@ -459,6 +459,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn it_gives_other_names_in_a_new_folder_and_lets_one_agent_in() {
+      let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+      let logs = folders.each_ref().map(|folder| {
+        let mut log = ChangeLog::open(folder.path()).unwrap();
+        log.push(HOUR, host("1")).unwrap();
+        log
+      });
+      assert_ne!(all(folders[0].path())[0].id(), all(folders[1].path())[0].id());
+      assert!(ChangeLog::open(folders[0].path()).is_err());
+      drop(logs);
+      assert!(ChangeLog::open(folders[0].path()).is_ok());
+    }
+
+    #[test]
     fn it_goes_on_after_a_restart_between_two_looks() {
       let folder = tempfile::tempdir().unwrap();
       ChangeLog::open(folder.path()).unwrap().push(HOUR, host("1")).unwrap();
@@ -487,25 +501,6 @@ mod tests {
     }
 
     #[test]
-    fn it_neither_loses_nor_doubles_an_entry_when_the_agent_stops_in_between() {
-      let folder = tempfile::tempdir().unwrap();
-      let mut log = ChangeLog::open(folder.path()).unwrap();
-      log.push(HOUR, host("1")).unwrap();
-      let before = std::fs::read(folder.path().join(LOG)).unwrap();
-      log.push(2 * HOUR, host("2")).unwrap();
-      drop(log);
-      let after = std::fs::read(folder.path().join(LOG)).unwrap();
-      // It stopped before the entry was in the log, half way through it, and right behind it.
-      for half in [&before[..], &after[..before.len() + 9], &after[..]] {
-        std::fs::write(folder.path().join(LOG), half).unwrap();
-        let mut log = ChangeLog::open(folder.path()).unwrap();
-        assert_eq!(std::fs::read(folder.path().join(LOG)).unwrap(), after);
-        log.push(3 * HOUR, host("2")).unwrap();
-        assert_eq!(numbers(&all(folder.path())), ["1", "2"]);
-      }
-    }
-
-    #[test]
     fn it_keeps_what_a_port_waits_for() {
       let folder = tempfile::tempdir().unwrap();
       let open = |ports: &[u16]| {
@@ -520,20 +515,6 @@ mod tests {
       assert_eq!(numbers(&entries), ["1", "2"]);
       assert_eq!((entries[1].from(), entries[1].to()), (HOUR, 2 * HOUR));
       assert_eq!(entries[1].lines()[0].text(), "Port opened: 80/tcp, program not known");
-    }
-
-    #[test]
-    fn it_gives_other_names_in_a_new_folder_and_lets_one_agent_in() {
-      let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
-      let logs = folders.each_ref().map(|folder| {
-        let mut log = ChangeLog::open(folder.path()).unwrap();
-        log.push(HOUR, host("1")).unwrap();
-        log
-      });
-      assert_ne!(all(folders[0].path())[0].id(), all(folders[1].path())[0].id());
-      assert!(ChangeLog::open(folders[0].path()).is_err());
-      drop(logs);
-      assert!(ChangeLog::open(folders[0].path()).is_ok());
     }
 
     #[test]
@@ -554,6 +535,25 @@ mod tests {
       log.push(2 * HOUR, host("2")).unwrap();
       assert!(is_private());
       assert_eq!(numbers(&all(folder.path())), ["1", "2"]);
+    }
+
+    #[test]
+    fn it_neither_loses_nor_doubles_an_entry_when_the_agent_stops_in_between() {
+      let folder = tempfile::tempdir().unwrap();
+      let mut log = ChangeLog::open(folder.path()).unwrap();
+      log.push(HOUR, host("1")).unwrap();
+      let before = std::fs::read(folder.path().join(LOG)).unwrap();
+      log.push(2 * HOUR, host("2")).unwrap();
+      drop(log);
+      let after = std::fs::read(folder.path().join(LOG)).unwrap();
+      // It stopped before the entry was in the log, half way through it, and right behind it.
+      for half in [&before[..], &after[..before.len() + 9], &after[..]] {
+        std::fs::write(folder.path().join(LOG), half).unwrap();
+        let mut log = ChangeLog::open(folder.path()).unwrap();
+        assert_eq!(std::fs::read(folder.path().join(LOG)).unwrap(), after);
+        log.push(3 * HOUR, host("2")).unwrap();
+        assert_eq!(numbers(&all(folder.path())), ["1", "2"]);
+      }
     }
 
     #[test]
@@ -591,17 +591,6 @@ mod tests {
       assert_eq!((entries[1].from(), entries[1].to()), (HOUR, 3 * HOUR));
     }
 
-    #[test]
-    fn it_writes_the_entries_later_when_the_log_cannot_be_written() {
-      let folder = tempfile::tempdir().unwrap();
-      let mut log = ChangeLog::open(folder.path()).unwrap();
-      std::fs::create_dir(folder.path().join(LOG)).unwrap();
-      assert!(log.push(HOUR, host("1")).is_err());
-      std::fs::remove_dir(folder.path().join(LOG)).unwrap();
-      log.push(2 * HOUR, host("1")).unwrap();
-      assert_eq!(numbers(&all(folder.path())), ["1"]);
-    }
-
     #[cfg(unix)]
     #[test]
     fn it_lets_nobody_else_read_the_files() {
@@ -615,6 +604,17 @@ mod tests {
           .mode();
         assert_eq!(mode & 0o777, 0o600, "{name}");
       }
+    }
+
+    #[test]
+    fn it_writes_the_entries_later_when_the_log_cannot_be_written() {
+      let folder = tempfile::tempdir().unwrap();
+      let mut log = ChangeLog::open(folder.path()).unwrap();
+      std::fs::create_dir(folder.path().join(LOG)).unwrap();
+      assert!(log.push(HOUR, host("1")).is_err());
+      std::fs::remove_dir(folder.path().join(LOG)).unwrap();
+      log.push(2 * HOUR, host("1")).unwrap();
+      assert_eq!(numbers(&all(folder.path())), ["1"]);
     }
   }
 

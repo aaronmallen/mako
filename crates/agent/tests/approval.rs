@@ -114,14 +114,6 @@ impl Mako {
     }
   }
 
-  async fn asking(&mut self) -> Asking {
-    loop {
-      if let Response::Asking(asking) = self.hear().await {
-        return asking;
-      }
-    }
-  }
-
   async fn connect(agent: &Agent, state: &Path, key: &Key) -> Self {
     let mut mako = Self::greet(agent, state).await;
     let proof = key.prove(Purpose::Connect, &mako.connection()).unwrap();
@@ -132,12 +124,6 @@ impl Mako {
       })
       .await;
     mako
-  }
-
-  /// The bytes that this connection alone has.
-  fn connection(&self) -> [u8; 32] {
-    let (_, session) = self.socket.get_ref().get_ref();
-    session.export_keying_material([0; 32], CONNECTION_LABEL, None).unwrap()
   }
 
   async fn greet(agent: &Agent, state: &Path) -> Self {
@@ -164,6 +150,20 @@ impl Mako {
     mako.socket.send(Message::text(r#"{"type":"hello"}"#)).await.unwrap();
     assert!(matches!(mako.hear().await, Response::Welcome { .. }));
     mako
+  }
+
+  async fn asking(&mut self) -> Asking {
+    loop {
+      if let Response::Asking(asking) = self.hear().await {
+        return asking;
+      }
+    }
+  }
+
+  /// The bytes that this connection alone has.
+  fn connection(&self) -> [u8; 32] {
+    let (_, session) = self.socket.get_ref().get_ref();
+    session.export_keying_material([0; 32], CONNECTION_LABEL, None).unwrap()
   }
 
   async fn hear(&mut self) -> Response {
@@ -365,129 +365,6 @@ mod approve {
     Mako::connect(agent, state, key).await.standing().await
   }
 
-  #[tokio::test(flavor = "multi_thread")]
-  async fn it_approves_nobody_without_a_terminal() {
-    let (_folder, state) = state();
-    let agent = started(&state);
-    let none = command(&state, &["approve"]);
-    assert_eq!((none.code, none.error.as_str()), (1, ""));
-    assert!(none.output.starts_with("No Mako asks for approval right now."));
-    let one = Mako::ask(&agent, &state, "desk").await;
-    let mut process = Command::new(AGENT)
-      .args(["approve", "--state"])
-      .arg(&state)
-      .stdin(Stdio::piped())
-      .stdout(Stdio::piped())
-      .spawn()
-      .unwrap();
-    // The command may end before it reads this.
-    let _ = process.stdin.take().unwrap().write_all(b"y\n");
-    let output = process.wait_with_output().unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.contains(&one.code.to_string()) && text.contains("This is not a terminal"));
-    assert_eq!(standing(&agent, &state, &one.key).await, Standing::NotApproved);
-  }
-
-  #[tokio::test(flavor = "multi_thread")]
-  async fn it_approves_the_one_with_the_code_among_many_with_one_name() {
-    let (_folder, state) = state();
-    let agent = started(&state);
-    let mut strangers = Vec::new();
-    for _ in 0..15 {
-      strangers.push(Mako::ask(&agent, &state, "desk").await);
-    }
-    let mut real = Mako::ask(&agent, &state, "desk").await;
-    for _ in 0..15 {
-      strangers.push(Mako::ask(&agent, &state, "desk").await);
-    }
-    for (typed, code) in [("hello", 2), ("0000-0000", 1)] {
-      let said = command(&state, &["approve", typed]);
-      assert_eq!((said.code, said.output.as_str()), (code, ""), "{said:?}");
-    }
-    let list = command(&state, &["approve"]).output;
-    assert!(list.starts_with("31 Makos ask this agent for approval."));
-    assert!(list.contains(&real.code.to_string()));
-    let typed = real.code.to_string().to_lowercase().replace('-', "");
-    let said = command(&state, &["approve", &typed]);
-    assert_eq!((said.code, said.error.as_str()), (0, ""));
-    assert!(said.output.contains(&format!("ID {}", real.id)));
-    assert_eq!(real.mako.asking().await, Asking::Ended(Ending::Confirmed));
-    let approved = Standing::Approved {
-      id: real.id,
-    };
-    // An update starts the next version on the same folder.
-    let list = command(&state, &["approvals"]).output;
-    assert!(list.starts_with("1 Mako is approved") && list.contains(&real.id.to_string()));
-    let line = format!("mako-agent: approved a Mako: {} desk from 127.0.0.1\n", real.id);
-    assert_eq!(agent.log().matches(&line).count(), 1);
-    let stranger = strangers.pop().unwrap();
-    drop((agent, strangers));
-    let agent = started(&state);
-    assert_eq!(standing(&agent, &state, &real.key).await, approved);
-    assert_eq!(standing(&agent, &state, &stranger.key).await, Standing::NotApproved);
-  }
-
-  #[tokio::test(flavor = "multi_thread")]
-  async fn it_says_when_the_agent_cannot_save_that() {
-    let (_folder, state) = state();
-    let agent = started(&state);
-    std::fs::create_dir_all(state.join("approvals.json").join("in the way")).unwrap();
-    let mut one = Mako::ask(&agent, &state, "desk").await;
-    let said = command(&state, &["approve", &one.code.to_string()]);
-    assert_eq!(said.code, 1);
-    assert!(
-      said
-        .error
-        .starts_with("mako-agent: the agent could not save the approval: ")
-    );
-    assert!(matches!(
-      one.mako.asking().await,
-      Asking::Ended(Ending::NotSaved { .. })
-    ));
-    assert_eq!(standing(&agent, &state, &one.key).await, Standing::NotApproved);
-    assert!(agent.log().contains(&format!(". {} is not approved\n", one.id)));
-  }
-
-  #[test]
-  fn it_says_when_no_agent_answers() {
-    let (_folder, state) = state();
-    let said = command(&state, &["approve"]);
-    assert_eq!((said.code, said.output.as_str()), (1, ""));
-    let start = format!("mako-agent: no agent that knows approval holds {}.", state.display());
-    assert!(said.error.starts_with(&start));
-    assert!(!state.exists());
-  }
-
-  /// The agent of a service has its own user and folder, and the caller names neither.
-  #[cfg(unix)]
-  #[test]
-  fn it_says_how_to_find_an_agent_on_another_folder() {
-    let (folder, state) = state();
-    let _agent = started(&state);
-    let output = Command::new(AGENT)
-      .arg("approve")
-      .env_remove("MAKO_AGENT_STATE")
-      .env("XDG_STATE_HOME", folder.path())
-      .stdin(Stdio::null())
-      .output()
-      .unwrap();
-    let error = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    let looked = folder.path().join("mako-agent");
-    assert!(
-      error
-        .replace('\n', " ")
-        .contains(&format!("{}. This command looked only there.", looked.display()))
-    );
-    assert!(error.contains(",args | grep mako-agent\n"), "{error}");
-    assert!(
-      error.contains("\n  sudo -u <user> -- <program> --state <folder> approve\n"),
-      "{error}"
-    );
-    assert!(!looked.exists());
-  }
-
   /// The questions that the command asks at a terminal. Windows has another kind of terminal, which no test opens.
   #[cfg(unix)]
   mod terminal {
@@ -653,6 +530,129 @@ mod approve {
       assert!(said.contains("somebody else on this host answered this request first, with no."));
       assert_eq!(two.mako.asking().await, Asking::Ended(Ending::Refused));
     }
+  }
+
+  #[tokio::test(flavor = "multi_thread")]
+  async fn it_approves_nobody_without_a_terminal() {
+    let (_folder, state) = state();
+    let agent = started(&state);
+    let none = command(&state, &["approve"]);
+    assert_eq!((none.code, none.error.as_str()), (1, ""));
+    assert!(none.output.starts_with("No Mako asks for approval right now."));
+    let one = Mako::ask(&agent, &state, "desk").await;
+    let mut process = Command::new(AGENT)
+      .args(["approve", "--state"])
+      .arg(&state)
+      .stdin(Stdio::piped())
+      .stdout(Stdio::piped())
+      .spawn()
+      .unwrap();
+    // The command may end before it reads this.
+    let _ = process.stdin.take().unwrap().write_all(b"y\n");
+    let output = process.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains(&one.code.to_string()) && text.contains("This is not a terminal"));
+    assert_eq!(standing(&agent, &state, &one.key).await, Standing::NotApproved);
+  }
+
+  #[tokio::test(flavor = "multi_thread")]
+  async fn it_approves_the_one_with_the_code_among_many_with_one_name() {
+    let (_folder, state) = state();
+    let agent = started(&state);
+    let mut strangers = Vec::new();
+    for _ in 0..15 {
+      strangers.push(Mako::ask(&agent, &state, "desk").await);
+    }
+    let mut real = Mako::ask(&agent, &state, "desk").await;
+    for _ in 0..15 {
+      strangers.push(Mako::ask(&agent, &state, "desk").await);
+    }
+    for (typed, code) in [("hello", 2), ("0000-0000", 1)] {
+      let said = command(&state, &["approve", typed]);
+      assert_eq!((said.code, said.output.as_str()), (code, ""), "{said:?}");
+    }
+    let list = command(&state, &["approve"]).output;
+    assert!(list.starts_with("31 Makos ask this agent for approval."));
+    assert!(list.contains(&real.code.to_string()));
+    let typed = real.code.to_string().to_lowercase().replace('-', "");
+    let said = command(&state, &["approve", &typed]);
+    assert_eq!((said.code, said.error.as_str()), (0, ""));
+    assert!(said.output.contains(&format!("ID {}", real.id)));
+    assert_eq!(real.mako.asking().await, Asking::Ended(Ending::Confirmed));
+    let approved = Standing::Approved {
+      id: real.id,
+    };
+    // An update starts the next version on the same folder.
+    let list = command(&state, &["approvals"]).output;
+    assert!(list.starts_with("1 Mako is approved") && list.contains(&real.id.to_string()));
+    let line = format!("mako-agent: approved a Mako: {} desk from 127.0.0.1\n", real.id);
+    assert_eq!(agent.log().matches(&line).count(), 1);
+    let stranger = strangers.pop().unwrap();
+    drop((agent, strangers));
+    let agent = started(&state);
+    assert_eq!(standing(&agent, &state, &real.key).await, approved);
+    assert_eq!(standing(&agent, &state, &stranger.key).await, Standing::NotApproved);
+  }
+
+  /// The agent of a service has its own user and folder, and the caller names neither.
+  #[cfg(unix)]
+  #[test]
+  fn it_says_how_to_find_an_agent_on_another_folder() {
+    let (folder, state) = state();
+    let _agent = started(&state);
+    let output = Command::new(AGENT)
+      .arg("approve")
+      .env_remove("MAKO_AGENT_STATE")
+      .env("XDG_STATE_HOME", folder.path())
+      .stdin(Stdio::null())
+      .output()
+      .unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let looked = folder.path().join("mako-agent");
+    assert!(
+      error
+        .replace('\n', " ")
+        .contains(&format!("{}. This command looked only there.", looked.display()))
+    );
+    assert!(error.contains(",args | grep mako-agent\n"), "{error}");
+    assert!(
+      error.contains("\n  sudo -u <user> -- <program> --state <folder> approve\n"),
+      "{error}"
+    );
+    assert!(!looked.exists());
+  }
+
+  #[test]
+  fn it_says_when_no_agent_answers() {
+    let (_folder, state) = state();
+    let said = command(&state, &["approve"]);
+    assert_eq!((said.code, said.output.as_str()), (1, ""));
+    let start = format!("mako-agent: no agent that knows approval holds {}.", state.display());
+    assert!(said.error.starts_with(&start));
+    assert!(!state.exists());
+  }
+
+  #[tokio::test(flavor = "multi_thread")]
+  async fn it_says_when_the_agent_cannot_save_that() {
+    let (_folder, state) = state();
+    let agent = started(&state);
+    std::fs::create_dir_all(state.join("approvals.json").join("in the way")).unwrap();
+    let mut one = Mako::ask(&agent, &state, "desk").await;
+    let said = command(&state, &["approve", &one.code.to_string()]);
+    assert_eq!(said.code, 1);
+    assert!(
+      said
+        .error
+        .starts_with("mako-agent: the agent could not save the approval: ")
+    );
+    assert!(matches!(
+      one.mako.asking().await,
+      Asking::Ended(Ending::NotSaved { .. })
+    ));
+    assert_eq!(standing(&agent, &state, &one.key).await, Standing::NotApproved);
+    assert!(agent.log().contains(&format!(". {} is not approved\n", one.id)));
   }
 }
 

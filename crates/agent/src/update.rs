@@ -99,6 +99,8 @@ pub async fn watch(updater: Option<Updater>, orders: &Orders) -> PathBuf {
 
 #[cfg(all(test, unix))]
 mod tests {
+  use super::*;
+
   mod install {
     use std::{os::unix::fs::PermissionsExt, path::Path, time::Duration};
 
@@ -333,6 +335,4 @@ mod tests {
       assert!(error.contains("ermission denied"), "{error}");
     }
   }
-
-  use super::*;
 }
