@@ -5,7 +5,7 @@ use std::{
 };
 
 use gpui_kit::{
-  AnyElement, App, AppContext, Bounds, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+  App, AppContext, Bounds, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
   MouseMoveEvent, ParentElement, Pixels, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
   TestSupportExt, Window,
   component::input::{Input, InputState},
@@ -13,8 +13,10 @@ use gpui_kit::{
   prelude::FluentBuilder,
   px, relative,
 };
-use mako_config::{DiskScale, NetworkScale, Panel, SourceType};
-use mako_model::{App as Application, AppState, CacheType, DiskUse, Interface, Metric, Process, Snapshot, Tasks};
+use mako_config::{DiskScale, Host, Layout, NetworkScale, Panel, SourceType};
+use mako_model::{
+  App as Application, AppState, CacheType, DiskUse, Interface, ItemId, Metric, Process, Snapshot, Tasks,
+};
 use mako_monitor::{Agent, HostState, LIVE_WINDOW_MS, Sample, Status};
 use mako_sources::Stop;
 
@@ -31,7 +33,9 @@ use crate::{
   icon::{self, gem, icon},
   scroll,
   tip::{Mark, Pointer, Values, tip},
-  widget::{arrows, bar, button, count, heading, meter, panel, panel_header, panel_title, parts, segment, toggled},
+  widget::{
+    arrows, bar, button, count, heading, meter, panel, panel_header, panel_title, parts, segment, strong, toggled,
+  },
 };
 
 /// The least height of a graph. It grows with the tallest panel of its row.
@@ -87,9 +91,12 @@ pub struct HostScreen {
   download: Scale,
   filter: Entity<InputState>,
   filtering: bool,
+  fronts: HashMap<ItemId, Vec<Panel>>,
+  host: Option<ItemId>,
   /// Where the pointer is, and on the graph of which panel.
   hover: Option<(Panel, Pointer)>,
   interfaces: HashMap<String, String>,
+  layout: Option<Layout<Panel>>,
   /// Whether tasks show memory as a share of all the host has.
   memory_as_share: bool,
   pub(super) name_focus: FocusHandle,
@@ -99,6 +106,7 @@ pub struct HostScreen {
   /// The hosts that list their containers in place of their apps.
   showing_containers: HashSet<String>,
   sort: TaskSort,
+  tab_focus: [FocusHandle; 6],
   tips: [Values; 6],
   /// The focus of the button that updates the agent.
   pub(super) update_focus: FocusHandle,
@@ -122,8 +130,11 @@ impl HostScreen {
       download: Scale::default(),
       filter,
       filtering: false,
+      fronts: HashMap::new(),
+      host: None,
       hover: None,
       interfaces: HashMap::new(),
+      layout: None,
       memory_as_share: false,
       name_focus: cx.focus_handle(),
       order: RefCell::default(),
@@ -131,6 +142,7 @@ impl HostScreen {
       panels: Panel::ALL.to_vec(),
       showing_containers: HashSet::new(),
       sort: TaskSort::Cpu,
+      tab_focus: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
       tips: Default::default(),
       update_focus: cx.focus_handle().tab_index(0).tab_stop(true),
       upload: Scale::default(),
@@ -142,7 +154,7 @@ impl HostScreen {
   }
 
   /// Opens with these panels, or with all of them when none are remembered.
-  pub fn reset(&mut self, panels: Option<Vec<Panel>>, window: &mut Window, cx: &mut App) {
+  pub fn reset(&mut self, host: Option<&Host>, window: &mut Window, cx: &mut App) {
     self.hover = None;
     self.app_focus.clear();
     self.busiest.set(None);
@@ -152,7 +164,11 @@ impl HostScreen {
     self.upload = Scale::default();
     self.over_rows = false;
     self.order.take();
-    self.panels = panels.unwrap_or_else(|| Panel::ALL.to_vec());
+    self.host = host.map(Host::id);
+    self.layout = host.and_then(|host| host.layout().clone());
+    self.panels = host
+      .and_then(|host| host.panels().clone())
+      .unwrap_or_else(|| Panel::ALL.to_vec());
     self.stop_filter(window, cx);
   }
 
@@ -175,15 +191,56 @@ impl HostScreen {
     }
   }
 
+  fn front(&self, tabs: &[Panel]) -> Option<Panel> {
+    let shown = |panel: &&Panel| self.panels.contains(panel) && tabs.contains(panel);
+    self
+      .host
+      .and_then(|id| self.fronts.get(&id))
+      .and_then(|recent| recent.iter().rev().find(shown))
+      .or_else(|| tabs.iter().find(shown))
+      .copied()
+  }
+
+  fn open(&mut self, panel: Panel) {
+    let tabs = self.tabs(panel);
+    if let Some(id) = self.host
+      && tabs.len() > 1
+    {
+      let previous = self.front(&tabs);
+      let recent = self.fronts.entry(id).or_default();
+      recent.retain(|tab| *tab != panel && Some(*tab) != previous);
+      recent.extend(previous.filter(|tab| *tab != panel));
+      recent.push(panel);
+    }
+    self.hover = None;
+  }
+
   fn sort_by(&mut self, sort: TaskSort) {
     self.descending = self.sort != sort || !self.descending;
     self.sort = sort;
+  }
+
+  fn tabs(&self, panel: Panel) -> Vec<Panel> {
+    self
+      .layout
+      .as_ref()
+      .and_then(|layout| layout.rows().iter().flatten().find(|tabs| tabs.contains(&panel)))
+      .into_iter()
+      .flatten()
+      .filter(|tab| self.panels.contains(tab))
+      .copied()
+      .collect()
   }
 
   fn toggle(&mut self, panel: Panel) {
     let is_open = |open: Panel| self.panels.contains(&open) != (open == panel);
     self.panels = Panel::ALL.into_iter().filter(|open| is_open(*open)).collect();
     self.hover = None;
+  }
+
+  #[cfg(test)]
+  pub fn panel_focus(&self, panel: Panel) -> FocusHandle {
+    self.tab_focus[panel as usize].clone()
   }
 
   #[cfg(test)]
@@ -303,13 +360,14 @@ impl Mako {
     match key {
       "1" | "2" | "3" | "4" | "5" | "6" => {
         let index = usize::from(key.as_bytes()[0] - b'1');
-        self.toggle_panel(Panel::ALL[index]);
+        self.toggle_panel(Panel::ALL[index], window, cx);
       }
       "b" => self.step_interface(-1),
       "f" | "/" => {
         if !self.host_screen.panels.contains(&Panel::Tasks) {
-          self.toggle_panel(Panel::Tasks);
+          self.toggle_panel(Panel::Tasks, window, cx);
         }
+        self.host_screen.open(Panel::Tasks);
         self.host_screen.filtering = true;
         let filter = self.host_screen.filter.clone();
         filter.update(cx, |filter, cx| filter.focus(window, cx));
@@ -581,17 +639,18 @@ impl Mako {
         )
         .test_support()
     };
-    panel(palette)
+    self
+      .panel_box(Panel::Cpu, snapshot, cx)
       .child(
         panel_header(palette)
-          .child(panel_title(Some(icon::metric(Metric::Cpu)), "CPU", palette))
-          .children(
-            host
-              .host()
-              .cpu_name()
-              .clone()
-              .map(|name| div().text_color(palette.muted).child(name)),
-          )
+          .children(self.panel_heading(Panel::Cpu, snapshot))
+          .children(host.host().cpu_name().clone().map(|name| {
+            div()
+              .max_w_full()
+              .whitespace_normal()
+              .text_color(palette.muted)
+              .child(name)
+          }))
           .when(!cores.is_empty(), |header| {
             let choices = [("Total", CpuGraph::Total), ("Busiest core", CpuGraph::Busiest)];
             header.child(self.switch("CPU graph", graph, &choices, set_graph.clone(), cx))
@@ -717,7 +776,7 @@ impl Mako {
     let palette = &self.palette;
     let busiest = snapshot.busiest_gpu();
     let header = panel_header(palette)
-      .child(panel_title(Some(icon::metric(Metric::Gpu)), "GPU", palette))
+      .children(self.panel_heading(Panel::Gpu, snapshot))
       .child(
         div()
           .ml_auto()
@@ -739,7 +798,7 @@ impl Mako {
       } else {
         "This host reports no GPU."
       };
-      return panel(palette).child(header).child(
+      return self.panel_box(Panel::Gpu, snapshot, cx).child(header).child(
         div()
           .id("gpu-empty")
           .aria_label(text)
@@ -776,7 +835,7 @@ impl Mako {
         .child(gpu.name().to_owned())
         .children(meters)
     });
-    panel(palette).child(header).child(
+    self.panel_box(Panel::Gpu, snapshot, cx).child(header).child(
       div()
         .flex()
         .flex_auto()
@@ -868,10 +927,11 @@ impl Mako {
       let text = format!("{} / {}", self.size(memory.swap_used()), self.size(memory.swap_total()));
       meter("Swap", share(memory.swap_used(), memory.swap_total()), text, palette)
     });
-    panel(palette)
+    self
+      .panel_box(Panel::Memory, snapshot, cx)
       .child(
         panel_header(palette)
-          .child(panel_title(Some(icon::metric(Metric::Memory)), "Memory", palette))
+          .children(self.panel_heading(Panel::Memory, snapshot))
           .child(self.reading(format::percent(used)).ml_auto()),
       )
       .child(
@@ -900,18 +960,22 @@ impl Mako {
   fn network_panel(&self, host: &HostState, snapshot: &Snapshot, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let interfaces = snapshot.interfaces();
-    let header =
-      panel_header(palette)
-        .py(px(8.0))
-        .child(panel_title(Some(icon::metric(Metric::Network)), "Network", palette));
+    let header = panel_header(palette)
+      .py(px(8.0))
+      .children(self.panel_heading(Panel::Network, snapshot));
     let Some(interface) = self.interface(host, interfaces) else {
-      return panel(palette).child(header).child(
-        div()
-          .px(px(20.0))
-          .py(px(32.0))
-          .text_color(palette.muted)
-          .child("This host reports no network traffic."),
-      );
+      return self
+        .panel_box(Panel::Network, snapshot, cx)
+        .when(self.host_screen.tabs(Panel::Network).len() < 2, |body| {
+          body.child(header)
+        })
+        .child(
+          div()
+            .px(px(20.0))
+            .py(px(32.0))
+            .text_color(palette.muted)
+            .child("This host reports no network traffic."),
+        );
     };
     let step = |id: &'static str, label: &'static str, arrow: &'static str, by: isize| {
       button(id, label, palette)
@@ -1008,7 +1072,8 @@ impl Mako {
             .child(self.traffic(bytes)),
         )
     };
-    panel(palette)
+    self
+      .panel_box(Panel::Network, snapshot, cx)
       .child(
         header.child(
           div()
@@ -1016,10 +1081,12 @@ impl Mako {
             .gap(px(8.0))
             .items_center()
             .ml_auto()
+            .max_w_full()
             .child(step("previous-interface", "Previous interface", "◀", -1))
             .child(
               div()
-                .min_w(self.palette.text_width(80.0))
+                .min_w(px(0.0))
+                .whitespace_normal()
                 .text_center()
                 .text_color(palette.strong)
                 .child(interface.name().clone()),
@@ -1076,13 +1143,84 @@ impl Mako {
       )
   }
 
+  fn panel_box(&self, open: Panel, snapshot: &Snapshot, cx: &Context<Self>) -> Div {
+    let palette = self.palette;
+    let tabs = self.host_screen.tabs(open);
+    panel(&palette).when(tabs.len() > 1, |body| {
+      body.child(
+        div()
+          .id(("panel-tabs", open as usize))
+          .role(Role::TabList)
+          .aria_label("Panels in this box")
+          .flex()
+          .flex_wrap()
+          .border_b_2()
+          .border_color(palette.grid)
+          .children(tabs.into_iter().map(|tab| {
+            let selected = tab == open;
+            let label = panel_name(tab, Some(snapshot));
+            let ink = if selected { palette.accent_ink } else { palette.muted };
+            strong(div())
+              .id(SharedString::from(format!("tab-{tab:?}")))
+              .role(Role::Tab)
+              .aria_label(label)
+              .aria_selected(selected)
+              .track_focus(&self.host_screen.tab_focus[tab as usize])
+              .flex()
+              .flex_1()
+              .items_center()
+              .justify_center()
+              .gap(px(10.0))
+              .min_w(palette.text_width(120.0))
+              .min_h(px((48.0 * self.text_scale).max(48.0)))
+              .border_r_2()
+              .border_color(palette.line)
+              .cursor_pointer()
+              .text_size(palette.text_size(20.0))
+              .text_color(ink)
+              .when(selected, |tab| tab.bg(palette.wash))
+              .hover(move |style| style.bg(palette.wash).text_color(palette.text))
+              .relative()
+              .focus_visible(move |style| style.border(px(3.0)).border_color(palette.accent))
+              .when(selected, |tab| {
+                tab.child(
+                  div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(3.0))
+                    .bg(palette.accent),
+                )
+              })
+              .on_click(cx.listener(move |this, _, window, cx| {
+                this.host_screen.open(tab);
+                if this.host_screen.is_typing(window, cx) && tab != Panel::Tasks {
+                  this.focus_page(window, cx);
+                }
+                cx.notify();
+              }))
+              .child(icon(panel_icon(tab), ink))
+              .child(label)
+              .test_support()
+          })),
+      )
+    })
+  }
+
+  fn panel_heading(&self, panel: Panel, snapshot: &Snapshot) -> Option<Div> {
+    (self.host_screen.tabs(panel).len() < 2).then(|| {
+      panel_title(
+        Some(panel_icon(panel)),
+        panel_name(panel, Some(snapshot)),
+        &self.palette,
+      )
+    })
+  }
+
   fn panel_toggles(&self, snapshot: Option<&Snapshot>, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
-    let tasks = match snapshot.map(Snapshot::tasks) {
-      Some(Tasks::Apps(_)) => "Apps",
-      _ => "Processes",
-    };
-    let names = ["CPU", "GPU", "Memory", storage_title(snapshot), "Network", tasks];
+    let names = Panel::ALL.map(|panel| panel_name(panel, snapshot));
     div()
       .flex()
       .flex_wrap()
@@ -1098,8 +1236,8 @@ impl Mako {
             let label = format!("{} {name}", index + 1);
             button(("panel", index), label.clone(), palette)
               .aria_toggled(toggled(is_open))
-              .on_click(cx.listener(move |this, _, _, cx| {
-                this.toggle_panel(panel);
+              .on_click(cx.listener(move |this, _, window, cx| {
+                this.toggle_panel(panel, window, cx);
                 cx.notify();
               }))
               .px(px(12.0))
@@ -1127,41 +1265,52 @@ impl Mako {
     } else {
       1
     };
-    let width = (available - 24.0 * (columns - 1) as f32) / columns as f32;
-    let mut rows: Vec<Vec<AnyElement>> = Vec::new();
-    // The tasks take a row of their own. The rest go side by side.
-    let mut has_room = false;
-    for open in self.settings.arranged(&self.host_screen.panels) {
-      let panel = match open {
-        Panel::Cpu => self.cpu_panel(host, snapshot, width, cx),
-        Panel::Gpu => self.gpu_panel(host, snapshot, cx),
-        Panel::Memory => self.memory_panel(host, snapshot, cx),
-        Panel::Network => self.network_panel(host, snapshot, cx),
-        Panel::Storage => self.storage_panel(host, snapshot, cx),
-        Panel::Tasks => {
-          rows.push(vec![
-            self.task_panel(host, snapshot, window, cx).w_full().into_any_element(),
-          ]);
-          has_room = false;
-          continue;
-        }
-      };
-      let panel = panel
-        .id(SharedString::from(format!("panel-{open:?}")))
-        .w(px(width))
-        .test_support()
-        .into_any_element();
-      match rows.last_mut().filter(|row| has_room && row.len() < columns) {
-        Some(row) => row.push(panel),
-        None => rows.push(vec![panel]),
-      }
-      has_room = true;
+    let screen = &self.host_screen;
+    if screen.panels.is_empty() {
+      return div()
+        .border_2()
+        .border_dashed()
+        .border_color(self.palette.line)
+        .text_color(self.palette.muted)
+        .text_center()
+        .px(px(20.0))
+        .py(px(32.0))
+        .child("All six panels are hidden. Press 1 to 6 to bring one back.");
     }
-    div()
-      .flex()
-      .flex_col()
-      .gap(px(24.0))
-      .children(rows.into_iter().map(|row| div().flex().gap(px(24.0)).children(row)))
+    let first;
+    let layout = match &screen.layout {
+      Some(layout) => layout,
+      None => {
+        first = Layout::first(&self.settings.arranged(&Panel::ALL), &screen.panels);
+        &first
+      }
+    };
+    let mut rows = div().flex().flex_col().gap(px(24.0));
+    for row in layout.rows() {
+      let visible: Vec<_> = row.iter().filter_map(|tabs| screen.front(tabs)).collect();
+      for chunk in visible.chunks(columns) {
+        let half = screen.layout.is_none() && columns > 1 && chunk.len() == 1 && chunk[0] != Panel::Tasks;
+        let count = if half { 2 } else { chunk.len() } as f32;
+        let width = (available - 24.0 * (count - 1.0)) / count;
+        rows = rows.child(div().flex().gap(px(24.0)).children(chunk.iter().map(|&open| {
+          let panel = match open {
+            Panel::Cpu => self.cpu_panel(host, snapshot, width, cx),
+            Panel::Gpu => self.gpu_panel(host, snapshot, cx),
+            Panel::Memory => self.memory_panel(host, snapshot, cx),
+            Panel::Network => self.network_panel(host, snapshot, cx),
+            Panel::Storage => self.storage_panel(host, snapshot, cx),
+            Panel::Tasks => self.task_panel(host, snapshot, window, cx),
+          };
+          panel
+            .id(SharedString::from(format!("panel-{open:?}")))
+            .aria_label(panel_name(open, Some(snapshot)))
+            .role(Role::Group)
+            .w(px(width))
+            .test_support()
+        })));
+      }
+    }
+    rows
   }
 
   fn reading(&self, text: String) -> Div {
@@ -1281,12 +1430,13 @@ impl Mako {
       let text = format!("{percent:.0}% of {}", self.size(volume.total()));
       meter(volume.name().clone(), percent, text, palette)
     });
-    panel(palette)
-      .child(panel_header(palette).child(panel_title(
-        Some(icon::metric(Metric::Disk)),
-        storage_title(Some(snapshot)),
-        palette,
-      )))
+    self
+      .panel_box(Panel::Storage, snapshot, cx)
+      .children(
+        self
+          .panel_heading(Panel::Storage, snapshot)
+          .map(|title| panel_header(palette).child(title)),
+      )
       .child(
         div()
           .flex()
@@ -1461,12 +1611,14 @@ impl Mako {
       )
       .child(cell(0.18, 12.0, 20.0).text_right().child(last));
     let is_empty = rows.is_empty();
-    panel(palette)
+    self
+      .panel_box(Panel::Tasks, snapshot, cx)
       .child(
         panel_header(palette)
-          .when(containers.is_none(), |header| {
-            header.child(heading(title, 13.0, palette))
-          })
+          .when(
+            containers.is_none() && self.host_screen.tabs(Panel::Tasks).len() < 2,
+            |header| header.child(heading(title, 13.0, palette)),
+          )
           .when(containers.is_some(), |header| {
             let name = name.clone();
             let set = move |this: &mut Self, is_shown: bool| {
@@ -1703,8 +1855,18 @@ impl Mako {
   }
 
   /// Shows or hides a panel, and remembers it for this host.
-  fn toggle_panel(&mut self, panel: Panel) {
+  fn toggle_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
     self.host_screen.toggle(panel);
+    if self.host_screen.panels.contains(&panel) {
+      self.host_screen.open(panel);
+    }
+    for tab in Panel::ALL {
+      if self.host_screen.tab_focus[tab as usize].is_focused(window)
+        && (!self.host_screen.panels.contains(&tab) || self.host_screen.tabs(tab).len() < 2)
+      {
+        self.focus_page(window, cx);
+      }
+    }
     let Screen::Host(name) = &self.screen else {
       return;
     };
@@ -1788,6 +1950,31 @@ struct TaskRow {
 enum TaskSort {
   Cpu,
   Memory,
+}
+
+fn panel_icon(panel: Panel) -> &'static icon::Icon {
+  match panel {
+    Panel::Cpu => icon::metric(Metric::Cpu),
+    Panel::Gpu => icon::metric(Metric::Gpu),
+    Panel::Memory => icon::metric(Metric::Memory),
+    Panel::Network => icon::metric(Metric::Network),
+    Panel::Storage => icon::metric(Metric::Disk),
+    Panel::Tasks => &icon::LIST,
+  }
+}
+
+fn panel_name(panel: Panel, snapshot: Option<&Snapshot>) -> &'static str {
+  match panel {
+    Panel::Cpu => "CPU",
+    Panel::Gpu => "GPU",
+    Panel::Memory => "Memory",
+    Panel::Network => "Network",
+    Panel::Storage => storage_title(snapshot),
+    Panel::Tasks => match snapshot.map(Snapshot::tasks) {
+      Some(Tasks::Apps(_)) => "Apps",
+      _ => "Processes",
+    },
+  }
 }
 
 fn process_row(process: &Process) -> TaskRow {

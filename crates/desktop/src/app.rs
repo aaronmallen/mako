@@ -370,8 +370,7 @@ impl Mako {
     if let Screen::Host(name) = &screen {
       let settings = self.monitor.settings();
       let host = settings.hosts().iter().find(|host| host.name() == name);
-      let panels = host.and_then(|host| host.panels().clone());
-      self.host_screen.reset(panels, window, cx);
+      self.host_screen.reset(host, window, cx);
       let (is_open, tab) = (host.is_some_and(Host::shows_docs), host.and_then(Host::docs_tab));
       self.docs.reset(name, is_open, tab, window, cx);
     }
