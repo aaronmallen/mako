@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 
-use mako_model::{Memory, Process, Snapshot, Tasks, Volume};
+use mako_model::{Memory, Process, Snapshot, Tasks};
 
 use super::{Counters, Error, Frame};
-use crate::{PROCESS_LIMIT, filter, gpu::number_after};
+use crate::{PROCESS_LIMIT, gpu::number_after};
 
 pub fn parse(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Counters), Error> {
   let seconds: f64 = frame.first("uptime")?.parse().unwrap_or_default();
@@ -52,7 +52,7 @@ pub fn parse(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Co
       PROCESS_LIMIT,
     )))
     .with_uptime((seconds - booted).max(0.0) as u64)
-    .with_volumes(volumes(frame.lines("volumes")));
+    .with_volumes(super::volumes(frame.lines("volumes").iter().copied()));
   Ok((snapshot, counters))
 }
 
@@ -125,21 +125,4 @@ fn value(lines: &[&str], name: &str) -> Option<u64> {
   lines
     .iter()
     .find_map(|line| line.strip_prefix(name)?.strip_prefix(':')?.trim().parse().ok())
-}
-
-fn volumes(lines: &[&str]) -> Vec<Volume> {
-  filter::volumes(
-    lines
-      .iter()
-      .skip(1)
-      .filter_map(|line| {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        let size = |index: usize| fields.get(index)?.parse::<u64>().ok();
-        let (total, available) = (size(1)?, size(3)?);
-        let mount = fields.get(5..)?.join(" ");
-        filter::is_storage(fields[0], &mount)
-          .then(|| Volume::new(mount, total.saturating_sub(available) * 1024, total * 1024))
-      })
-      .collect(),
-  )
 }

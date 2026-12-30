@@ -3,9 +3,9 @@ mod macos;
 
 use std::collections::{BTreeMap, HashMap};
 
-use mako_model::{Interface, Snapshot};
+use mako_model::{Interface, Snapshot, Volume};
 
-use crate::gpu;
+use crate::{filter, gpu};
 
 #[derive(Default)]
 struct Counters {
@@ -119,7 +119,7 @@ fn growth(now: (u64, u64), before: Option<&(u64, u64)>) -> (u64, u64) {
 
 fn interfaces(now: &Counters, previous: Option<&Counters>) -> Vec<Interface> {
   let elapsed = elapsed(now, previous);
-  crate::filter::interfaces(
+  filter::interfaces(
     now
       .network
       .iter()
@@ -127,6 +127,24 @@ fn interfaces(now: &Counters, previous: Option<&Counters>) -> Vec<Interface> {
       .map(|(name, bytes)| {
         let (received, sent) = growth(*bytes, previous.and_then(|previous| previous.network.get(name)));
         Interface::new(name, received as f64 / elapsed, sent as f64 / elapsed)
+      })
+      .collect(),
+  )
+}
+
+/// Reads the table of `df` from the column that tells what a volume is: its type on Linux, where the caller takes the
+/// device off, and its device on macOS.
+fn volumes<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Volume> {
+  filter::volumes(
+    lines
+      .skip(1)
+      .filter_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let size = |index: usize| fields.get(index)?.parse::<u64>().ok();
+        let (total, available) = (size(1)?, size(3)?);
+        let mount = fields.get(5..)?.join(" ");
+        filter::is_storage(fields[0], &mount)
+          .then(|| Volume::new(mount, total.saturating_sub(available) * 1024, total * 1024))
       })
       .collect(),
   )
