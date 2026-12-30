@@ -12,6 +12,10 @@ use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use serde::{Deserialize, Serialize};
 
 const DETAIL_MS: i64 = 48 * 60 * 60 * 1000;
+/// A host can replace our other values, but only this reader knows its latency.
+const REPLACE: &str = "ON CONFLICT(host, at) DO UPDATE SET
+  cpu = excluded.cpu, disk = excluded.disk, download = excluded.download, gpu = excluded.gpu,
+  latency = coalesce(excluded.latency, latency), load = excluded.load, memory = excluded.memory, upload = excluded.upload";
 const ROLLUP_MS: i64 = 10 * 60 * 1000;
 /// The version of the history. It goes up only for a change that an older Mako cannot live with. A part that only adds
 /// tables keeps it, since an older Mako leaves those alone and refuses any version above its own. The next one is 3.
@@ -189,6 +193,16 @@ impl Store {
       VERSION | 2 => {}
       newer => return Err(Error::Newer(newer)),
     }
+    for table in ["readings", "rollups"] {
+      let present: bool = transaction.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = 'latency')",
+        [table],
+        |row| row.get(0),
+      )?;
+      if !present {
+        transaction.execute(&format!("ALTER TABLE {table} ADD COLUMN latency REAL"), [])?;
+      }
+    }
     transaction.execute_batch(include_str!("docs.sql"))?;
     transaction.pragma_update(None, "user_version", VERSION)?;
     transaction.commit()?;
@@ -259,7 +273,7 @@ impl Store {
     let connection = self.lock();
     let mut statement = connection.prepare_cached(&format!(
       "SELECT (at - :from) / :bucket * :bucket + :from AS bucket_at, avg(cpu), avg(disk), avg(download), avg(gpu),
-              avg(load), avg(memory), avg(upload)
+              avg(latency), avg(load), avg(memory), avg(upload)
          FROM {table}
         WHERE host = :host AND at >= :from AND at < :to
         GROUP BY bucket_at
@@ -387,9 +401,10 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Reading> {
       .with_disk(row.get(2)?)
       .with_download(row.get(3)?)
       .with_gpu(row.get(4)?)
-      .with_load(row.get(5)?)
-      .with_memory(row.get(6)?)
-      .with_upload(row.get(7)?),
+      .with_latency(row.get(5)?)
+      .with_load(row.get(6)?)
+      .with_memory(row.get(7)?)
+      .with_upload(row.get(8)?),
   )
 }
 
@@ -402,10 +417,10 @@ fn record(connection: &Connection, host: &str, readings: &[Reading]) -> Result<(
     return Ok(());
   };
   {
-    let mut insert = connection.prepare_cached(
-      "INSERT OR REPLACE INTO readings (host, at, cpu, disk, download, gpu, load, memory, upload)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-    )?;
+    let mut insert = connection.prepare_cached(&format!(
+      "INSERT INTO readings (host, at, cpu, disk, download, gpu, latency, load, memory, upload)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) {REPLACE}"
+    ))?;
     for reading in readings {
       insert.execute(params![
         host,
@@ -414,19 +429,21 @@ fn record(connection: &Connection, host: &str, readings: &[Reading]) -> Result<(
         reading.disk(),
         reading.download(),
         reading.gpu(),
+        reading.latency(),
         reading.load(),
         reading.memory(),
         reading.upload(),
       ])?;
     }
   }
-  let mut average = connection.prepare_cached(
-    "INSERT OR REPLACE INTO rollups (host, at, cpu, disk, download, gpu, load, memory, upload)
-     SELECT host, at / :size * :size, avg(cpu), avg(disk), avg(download), avg(gpu), avg(load), avg(memory), avg(upload)
+  let mut average = connection.prepare_cached(&format!(
+    "INSERT INTO rollups (host, at, cpu, disk, download, gpu, latency, load, memory, upload)
+     SELECT host, at / :size * :size, avg(cpu), avg(disk), avg(download), avg(gpu), avg(latency),
+            avg(load), avg(memory), avg(upload)
        FROM readings
       WHERE host = :host AND at >= :first / :size * :size AND at < (:last / :size + 1) * :size
-      GROUP BY at / :size",
-  )?;
+      GROUP BY at / :size {REPLACE}"
+  ))?;
   average.execute(named_params! {":first": first, ":host": host, ":last": last, ":size": ROLLUP_MS})?;
   Ok(())
 }
@@ -607,6 +624,23 @@ mod tests {
       }
 
       #[test]
+      fn it_keeps_latency_gaps_in_detail_and_averages() {
+        let (_directory, store) = store();
+        let readings = [
+          cpu(0, 10.0).with_latency(Some(10.0)),
+          cpu(1, 20.0),
+          cpu(2, 30.0).with_latency(Some(20.0)),
+          cpu(ROLLUP_MS, 40.0),
+        ];
+        store.record("pi", &readings).unwrap();
+        assert_eq!(store.history("pi", 0, ROLLUP_MS + 1, ROLLUP_MS + 1).unwrap(), readings);
+        for hours in [1, 25] {
+          let rows = store.history("pi", 0, hours * HOUR, hours * 6).unwrap();
+          assert_eq!(rows, [cpu(0, 20.0).with_latency(Some(15.0)), cpu(ROLLUP_MS, 40.0)]);
+        }
+      }
+
+      #[test]
       fn it_serves_long_ranges_after_the_detail_is_pruned() {
         let (_directory, store) = store();
         store
@@ -627,6 +661,24 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[test]
+      fn it_keeps_local_latency_even_after_pruning_the_detail() {
+        let (_directory, store) = store();
+        let keep = Duration::from_secs(7 * 24 * 60 * 60);
+        store.record("pi", &[cpu(0, 1.0).with_latency(Some(12.0))]).unwrap();
+        store.import("pi", &[cpu(0, 2.0)], HOUR, keep).unwrap();
+        assert_eq!(
+          store.history("pi", 0, HOUR, 1).unwrap(),
+          [cpu(0, 2.0).with_latency(Some(12.0))]
+        );
+        store.prune(72 * HOUR, keep).unwrap();
+        store.import("pi", &[cpu(0, 3.0)], 72 * HOUR, keep).unwrap();
+        assert_eq!(
+          store.history("pi", 0, 72 * HOUR, 1).unwrap(),
+          [cpu(0, 3.0).with_latency(Some(12.0))]
+        );
+      }
 
       #[test]
       fn it_keeps_no_more_of_90_days_than_a_limit_of_seven_allows() {
@@ -686,6 +738,42 @@ mod tests {
       fn is_private(path: &Path) -> bool {
         let rights = rights::read(path).unwrap();
         rights.is_own && !rights.is_read_by_others && !rights.is_written_by_others
+      }
+
+      #[test]
+      fn it_adds_latency_once_and_still_accepts_writes_from_26_12_3() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("history.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(include_str!("schema.sql")).unwrap();
+        old.pragma_update(None, "user_version", 1).unwrap();
+        let write = |value| {
+          old
+            .execute(
+              "INSERT OR REPLACE INTO readings (host, at, cpu, disk, download, gpu, load, memory, upload)
+            VALUES ('pi', 0, ?1, NULL, NULL, NULL, NULL, NULL, NULL)",
+              [value],
+            )
+            .unwrap();
+          old.execute("INSERT OR REPLACE INTO rollups (host, at, cpu, disk, download, gpu, load, memory, upload)
+            SELECT host, at / 600000 * 600000, avg(cpu), avg(disk), avg(download), avg(gpu), avg(load), avg(memory), avg(upload)
+            FROM readings WHERE host = 'pi' GROUP BY at / 600000", []).unwrap();
+        };
+        write(5.0);
+        old
+          .execute_batch("BEGIN; ALTER TABLE readings ADD COLUMN latency REAL; ROLLBACK")
+          .unwrap();
+        for value in [5.0, 6.0] {
+          let store = Store::open(&path).unwrap();
+          for hours in [1, 25] {
+            assert_eq!(store.history("pi", 0, hours * HOUR, 1).unwrap(), [cpu(0, value)]);
+          }
+          write(6.0);
+        }
+        let store = Store::open(&path).unwrap();
+        let measured = cpu(0, 7.0).with_latency(Some(9.0));
+        store.record("pi", &[measured]).unwrap();
+        assert_eq!(store.history("pi", 0, 25 * HOUR, 1).unwrap(), [measured]);
       }
 
       #[test]
