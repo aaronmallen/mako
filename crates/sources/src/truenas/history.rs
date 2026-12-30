@@ -129,7 +129,7 @@ fn merge(graphs: Vec<Graph>, total: f64) -> Vec<Reading> {
 #[cfg(test)]
 mod tests {
   use super::{
-    super::stand_in::{OLDER, StandIn},
+    super::stand_in::{Answer, OLDER, StandIn},
     *,
   };
   use crate::tls::Trust;
@@ -139,14 +139,70 @@ mod tests {
 
     use super::*;
 
-    #[tokio::test]
-    async fn it_asks_nothing_after_a_gap_of_under_a_minute() {
+    /// Whether these are the times wanted. The clock is read a moment apart, and the time of a reading is cut to ten
+    /// seconds.
+    fn are_near(times: &[i64], wanted: &[i64]) -> bool {
+      times.len() == wanted.len()
+        && times
+          .iter()
+          .zip(wanted)
+          .all(|(time, wanted)| (-5..=15).contains(&(time - wanted)))
+    }
+
+    /// Loads the history since so many seconds ago. The server puts one point at the start of each range that it is
+    /// asked for. It returns the time of each reading and the ranges, all in seconds before now, and how many
+    /// requests came.
+    async fn load_since(latest: Option<i64>) -> (Vec<i64>, Vec<(i64, i64)>, usize) {
       let nas = StandIn::start(OLDER).await;
+      nas.on("reporting.get_data", |asked| {
+        let start = &asked[1]["start"];
+        Answer::Result(json!([{"name":"cpu","legend":["time","cpu"],"data":[[start,25]]}]))
+      });
       let url = format!("https://{}", nas.address).parse().unwrap();
       let mut client = Client::connect(&url, Trust::Any).await.unwrap();
-      let latest = mako_model::now() - 10_000;
-      let readings = load(&mut client, Some(latest), None).await.unwrap();
-      assert_eq!((readings.len(), nas.script().received.len()), (0, 0));
+      let now = mako_model::now();
+      let latest = latest.map(|seconds| now - seconds * 1000);
+      let readings = load(&mut client, latest, None).await.unwrap();
+      let ago = |seconds: i64| now / 1000 - seconds;
+      let script = nas.script();
+      let ranges = script
+        .received
+        .iter()
+        .filter(|(method, _)| method == "reporting.get_data")
+        .map(|(_, asked)| {
+          (
+            ago(asked[1]["start"].as_i64().unwrap()),
+            ago(asked[1]["end"].as_i64().unwrap()),
+          )
+        });
+      let times = readings.iter().map(|reading| ago(reading.at() / 1000)).collect();
+      (times, ranges.collect(), script.received.len())
+    }
+
+    #[tokio::test]
+    async fn it_asks_for_90_days_in_two_ranges_that_meet() {
+      let (times, ranges, _) = load_since(None).await;
+      let [(start, middle), (next, end)] = ranges[..] else {
+        panic!("{ranges:?}");
+      };
+      assert_eq!(middle, next);
+      assert!(are_near(&[start, middle, end], &[90 * DAY, DAY, 0]), "{ranges:?}");
+      assert!(are_near(&times, &[90 * DAY, DAY]), "{times:?}");
+    }
+
+    #[tokio::test]
+    async fn it_asks_nothing_after_a_gap_of_under_a_minute() {
+      assert_eq!(load_since(Some(10)).await, (Vec::new(), Vec::new(), 0));
+    }
+
+    #[tokio::test]
+    async fn it_starts_at_the_latest_reading() {
+      let (times, ranges, _) = load_since(Some(3600)).await;
+      let [(start, end)] = ranges[..] else {
+        panic!("{ranges:?}");
+      };
+      assert!(are_near(&[start, end], &[3600, 0]), "{ranges:?}");
+      assert!(are_near(&times, &[3600]), "{times:?}");
     }
   }
   mod merge {

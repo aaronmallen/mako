@@ -591,7 +591,7 @@ mod tests {
           assert!((590..=600).contains(&left.as_secs()));
           codes.push(request.code.to_string());
           let shown = format!("{request:?} {}", recorder::text());
-          assert!(!shown.contains(&codes[0]) && !shown.contains(&*lab.key.to_text()));
+          assert!(codes.iter().all(|code| !shown.contains(code)) && !shown.contains(&*lab.key.to_text()));
           lab.agent.confirm(request.id);
           assert_eq!(request.end(&lab.cancel).await, RequestEnd::Confirmed);
         }

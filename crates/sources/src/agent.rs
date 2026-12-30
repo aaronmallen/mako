@@ -764,7 +764,7 @@ pub mod stand_in {
 
 #[cfg(test)]
 mod tests {
-  use mako_model::{Entry, EntryKind, Inventory, Look, SourceType};
+  use mako_model::{Entry, EntryKind, Inventory, Look, Reading, SourceType};
   use tokio::sync::mpsc;
 
   use super::*;
@@ -921,6 +921,36 @@ mod tests {
       );
       assert_eq!(times, [0, 10_000, 20_000, 30_000]);
       assert!((25..=30).contains(&waited.as_secs()), "{waited:?}");
+    }
+
+    #[tokio::test]
+    async fn it_moves_the_history_by_the_gap_between_the_clocks() {
+      let agent = stand_in::StandIn::start("26.12.3", None).await;
+      agent.script().clock = 3_600_000;
+      let host = Target::new("box", &agent.address, SourceType::Agent);
+      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let task = tokio::spawn(crate::Source::new(host).with_latest(Some(20_000)).run(sender));
+      let mut event = async || {
+        timeout(Duration::from_secs(10), receiver.recv())
+          .await
+          .unwrap()
+          .unwrap()
+      };
+      // The agent has read the cutoff once it sends a snapshot.
+      while !matches!(event().await, Event::Snapshot(_)) {}
+      let since = agent.script().histories[0].unwrap();
+      agent.whisper(&Response::History {
+        readings: vec![Reading::default().with_at(3_630_000)],
+      });
+      let at = loop {
+        if let Event::History(readings) = event().await {
+          break readings[0].at();
+        }
+      };
+      task.abort();
+      // The two clocks are read a moment apart.
+      let near = |time: i64, wanted: i64| (time - wanted).abs() < 1000;
+      assert!(near(since, 3_620_000) && near(at, 30_000), "{since} {at}");
     }
 
     #[tokio::test]
