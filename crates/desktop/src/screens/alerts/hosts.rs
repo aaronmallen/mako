@@ -16,40 +16,6 @@ use crate::{
   widget::{badge, button, heading, panel, panel_header, panel_title},
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Tone {
-  Bad,
-  Good,
-  Quiet,
-  Warn,
-}
-
-impl Tone {
-  const fn color(self, palette: &Palette) -> Rgba {
-    match self {
-      Self::Bad => palette.bad,
-      Self::Good => palette.good,
-      Self::Quiet => palette.muted,
-      Self::Warn => palette.warn,
-    }
-  }
-
-  /// Whether somebody has to look at the host.
-  const fn needs_look(self) -> bool {
-    matches!(self, Self::Bad | Self::Warn)
-  }
-}
-
-/// How a host does at the watcher, in words.
-#[derive(Debug)]
-struct State {
-  /// What to type on this computer.
-  command: Option<String>,
-  help: Option<String>,
-  text: String,
-  tone: Tone,
-}
-
 impl Mako {
   pub(super) fn hosts_part(&self, shown: &Shown, cx: &Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
@@ -238,6 +204,76 @@ impl Mako {
   }
 }
 
+/// How a host does at the watcher, in words.
+#[derive(Debug)]
+struct State {
+  /// What to type on this computer.
+  command: Option<String>,
+  help: Option<String>,
+  text: String,
+  tone: Tone,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Tone {
+  Bad,
+  Good,
+  Quiet,
+  Warn,
+}
+
+impl Tone {
+  const fn color(self, palette: &Palette) -> Rgba {
+    match self {
+      Self::Bad => palette.bad,
+      Self::Good => palette.good,
+      Self::Quiet => palette.muted,
+      Self::Warn => palette.warn,
+    }
+  }
+
+  /// Whether somebody has to look at the host.
+  const fn needs_look(self) -> bool {
+    matches!(self, Self::Bad | Self::Warn)
+  }
+}
+
+pub(super) fn name(name: &str, palette: &Palette) -> Div {
+  div().min_w(px(0.0)).text_color(palette.strong).child(name.to_owned())
+}
+
+pub(super) fn row<I: Into<ElementId>>(
+  id: I,
+  said: String,
+  palette: &Palette,
+) -> impl InteractiveElement + IntoElement + ParentElement + Styled + use<I> {
+  div()
+    .id(id)
+    .aria_label(said)
+    .border_b_1()
+    .border_color(palette.grid)
+    .flex()
+    .flex_col()
+    .gap(px(4.0))
+    .line_height(relative(1.4))
+    .min_w(px(0.0))
+    .px(px(20.0))
+    .py(px(12.0))
+    .role(Role::ListItem)
+    .test_support()
+}
+
+pub(super) fn tag(text: String, palette: &Palette) -> Div {
+  div()
+    .border_1()
+    .border_color(palette.grid)
+    .border_dashed()
+    .px(px(6.0))
+    .text_color(palette.muted)
+    .text_size(px(17.0))
+    .child(text)
+}
+
 /// Where a host of this Mako is, in words.
 fn address(host: &Host) -> &str {
   if host.source() == SourceType::Local {
@@ -266,21 +302,6 @@ fn is_covered(watching: &Watching, id: ItemId) -> bool {
   watching.covered().any(|host| host.id() == id)
 }
 
-pub(super) fn name(name: &str, palette: &Palette) -> Div {
-  div().min_w(px(0.0)).text_color(palette.strong).child(name.to_owned())
-}
-
-pub(super) fn tag(text: String, palette: &Palette) -> Div {
-  div()
-    .border_1()
-    .border_color(palette.grid)
-    .border_dashed()
-    .px(px(6.0))
-    .text_color(palette.muted)
-    .text_size(px(17.0))
-    .child(text)
-}
-
 /// A host of this Mako that the watcher does not watch, and why.
 fn own_row(index: usize, host: &Host, why: &str, palette: &Palette) -> impl IntoElement + use<> {
   let address = address(host);
@@ -299,27 +320,6 @@ fn own_row(index: usize, host: &Host, why: &str, palette: &Palette) -> impl Into
         .child(div().min_w(px(0.0)).text_color(palette.muted).child(address.to_owned())),
     )
     .child(div().text_color(palette.muted).child(why.to_owned()))
-}
-
-pub(super) fn row<I: Into<ElementId>>(
-  id: I,
-  said: String,
-  palette: &Palette,
-) -> impl InteractiveElement + IntoElement + ParentElement + Styled + use<I> {
-  div()
-    .id(id)
-    .aria_label(said)
-    .border_b_1()
-    .border_color(palette.grid)
-    .flex()
-    .flex_col()
-    .gap(px(4.0))
-    .line_height(relative(1.4))
-    .min_w(px(0.0))
-    .px(px(20.0))
-    .py(px(12.0))
-    .role(Role::ListItem)
-    .test_support()
 }
 
 /// The command that makes SSH forget the key of a host.

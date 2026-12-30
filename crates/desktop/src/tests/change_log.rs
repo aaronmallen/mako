@@ -8,8 +8,8 @@ use pretty_assertions::assert_eq;
 
 use super::{notes::Lab, *};
 
-const HOUR: i64 = 60 * 60 * 1000;
 const DAY: i64 = 24 * HOUR;
+const HOUR: i64 = 60 * 60 * 1000;
 
 /// Writes a log as the file has it.
 struct File(String);
@@ -67,20 +67,11 @@ impl File {
   }
 }
 
-fn time(at: i64) -> DateTime<Utc> {
-  DateTime::from_timestamp_millis(at).unwrap()
-}
-
-/// Noon today, so that an hour before or after it is the same day.
-fn noon() -> i64 {
-  let noon = chrono::Local::now().date_naive().and_hms_opt(12, 0, 0).unwrap();
-  noon.and_local_timezone(chrono::Local).unwrap().timestamp_millis()
-}
-
-fn packages(count: usize) -> Vec<String> {
-  (0..count)
-    .map(|index| format!("~ Updated lib{index:03} 1.0 → 1.1 (apt)"))
-    .collect()
+pub(super) fn lab(width: f32, log: &str) -> Lab {
+  let mut lab = Lab::with_file(width, Some(("log.md", log)));
+  lab.stage.press(&["3"]);
+  lab.stage.wait("the log shows", |stage| stage.shows("log-count"));
+  lab
 }
 
 /// Each kind of entry and each kind of change.
@@ -137,15 +128,24 @@ pub(super) fn sample() -> String {
   file.0
 }
 
-pub(super) fn lab(width: f32, log: &str) -> Lab {
-  let mut lab = Lab::with_file(width, Some(("log.md", log)));
-  lab.stage.press(&["3"]);
-  lab.stage.wait("the log shows", |stage| stage.shows("log-count"));
-  lab
-}
-
 fn count(lab: &mut Lab) -> String {
   lab.stage.label("log-count").unwrap()
+}
+
+/// Noon today, so that an hour before or after it is the same day.
+fn noon() -> i64 {
+  let noon = chrono::Local::now().date_naive().and_hms_opt(12, 0, 0).unwrap();
+  noon.and_local_timezone(chrono::Local).unwrap().timestamp_millis()
+}
+
+fn packages(count: usize) -> Vec<String> {
+  (0..count)
+    .map(|index| format!("~ Updated lib{index:03} 1.0 → 1.1 (apt)"))
+    .collect()
+}
+
+fn time(at: i64) -> DateTime<Utc> {
+  DateTime::from_timestamp_millis(at).unwrap()
 }
 
 fn type_in(lab: &mut Lab, key: &str, words: &str) {
@@ -155,55 +155,6 @@ fn type_in(lab: &mut Lab, key: &str, words: &str) {
   }
   lab.stage.press(&[key]);
   lab.stage.write(words);
-}
-
-#[test]
-fn it_shows_each_kind_of_entry() {
-  let mut lab = lab(1200.0, &sample());
-  let said = count(&mut lab);
-  assert!(said.starts_with("4 entries since "), "{said}");
-  assert!(said.ends_with(". Mako looks only while it is open."), "{said}");
-  let first = lab.stage.label("log a1b2-9").unwrap();
-  assert_eq!(first, "Today, In the hour before 12:00, 6 changes");
-  assert!(lab.stage.shows("log day Today") && lab.stage.shows("log day Yesterday"));
-  assert!(!lab.stage.shows("log line a1b2-8 other 0"));
-  lab.stage.turn_theme(Mode::Dark);
-  lab.stage.save("log-dark");
-  lab.stage.click("log fold a1b2-8");
-  assert!(lab.stage.shows("log line a1b2-8 other 0"));
-  assert_eq!(lab.stage.label("log more a1b2-8").unwrap(), "Show 50 more of 212");
-  lab.stage.press(&["pagedown"]);
-  lab.stage.click("log more a1b2-8");
-  assert_eq!(lab.stage.read(|mako| mako.docs.open_changes("a1b2-8")), Some(100));
-  lab.stage.press(&["end"]);
-  lab.stage.save("log-end");
-  let mark = lab.stage.label("log a1b2-1").unwrap();
-  assert!(
-    mark.starts_with("The log starts here, on ") && mark.ends_with("Nothing before it is known."),
-    "{mark}"
-  );
-  let known = lab.stage.label("log a1b2-5").unwrap();
-  assert!(known.starts_with("Containers are known from "), "{known}");
-  let far = lab.stage.label("log m1b2-6").unwrap();
-  assert!(far.ends_with(", 7 days apart, 1 change"), "{far}");
-  assert!(
-    lab
-      .stage
-      .label("log typed 1")
-      .unwrap()
-      .contains("Typed into the file, not by Mako")
-  );
-  let yours = lab.stage.label("log you-000001").unwrap();
-  assert_eq!(yours, "Your entry of Yesterday: New router.");
-}
-
-#[test]
-fn it_fits_a_narrow_window() {
-  let mut lab = lab(560.0, &sample());
-  let bounds = lab.stage.find("log a1b2-9".into()).unwrap().bounds();
-  assert!(bounds.right() <= px(560.0));
-  lab.stage.turn_theme(Mode::Light);
-  lab.stage.save("log-narrow");
 }
 
 #[test]
@@ -231,23 +182,12 @@ fn it_finds_words_and_kinds() {
 }
 
 #[test]
-fn it_moves_by_entry_and_by_day() {
-  let mut lab = lab(1200.0, &sample());
-  let current = |lab: &mut Lab| lab.stage.read(|mako| mako.docs.current_change());
-  lab.stage.press(&["down"]);
-  assert_eq!(current(&mut lab).as_deref(), Some("a1b2-9"));
-  lab.stage.press(&["j"]);
-  assert_eq!(current(&mut lab).as_deref(), Some("a1b2-8"));
-  lab.stage.press(&["enter"]);
-  assert!(lab.stage.shows("log line a1b2-8 other 0"));
-  lab.stage.press(&["enter"]);
-  assert!(!lab.stage.shows("log line a1b2-8 other 0"));
-  lab.stage.press(&["k", "up"]);
-  let day = time(noon() - 9 * DAY).format("%-d %b %Y").to_string();
-  type_in(&mut lab, "g", &day);
-  assert_eq!(current(&mut lab).as_deref(), Some("m1b2-6"));
-  assert!(lab.stage.shows("log m1b2-6"));
-  lab.stage.save("log-day");
+fn it_fits_a_narrow_window() {
+  let mut lab = lab(560.0, &sample());
+  let bounds = lab.stage.find("log a1b2-9".into()).unwrap().bounds();
+  assert!(bounds.right() <= px(560.0));
+  lab.stage.turn_theme(Mode::Light);
+  lab.stage.save("log-narrow");
 }
 
 #[test]
@@ -268,6 +208,56 @@ fn it_keeps_the_page_still_when_an_entry_comes() {
   lab.stage.save("log-news");
   lab.stage.click("log-news");
   assert!(lab.stage.shows("log a1b2-10") && !lab.stage.shows("log-news"));
+}
+
+#[test]
+fn it_moves_by_entry_and_by_day() {
+  let mut lab = lab(1200.0, &sample());
+  let current = |lab: &mut Lab| lab.stage.read(|mako| mako.docs.current_change());
+  lab.stage.press(&["down"]);
+  assert_eq!(current(&mut lab).as_deref(), Some("a1b2-9"));
+  lab.stage.press(&["j"]);
+  assert_eq!(current(&mut lab).as_deref(), Some("a1b2-8"));
+  lab.stage.press(&["enter"]);
+  assert!(lab.stage.shows("log line a1b2-8 other 0"));
+  lab.stage.press(&["enter"]);
+  assert!(!lab.stage.shows("log line a1b2-8 other 0"));
+  lab.stage.press(&["k", "up"]);
+  let day = time(noon() - 9 * DAY).format("%-d %b %Y").to_string();
+  type_in(&mut lab, "g", &day);
+  assert_eq!(current(&mut lab).as_deref(), Some("m1b2-6"));
+  assert!(lab.stage.shows("log m1b2-6"));
+  lab.stage.save("log-day");
+}
+
+#[test]
+fn it_opens_a_very_long_log() {
+  let mut file = File::new();
+  let noon = noon();
+  for index in 0..12_000_i64 {
+    let at = noon - index * 2 * HOUR;
+    if index % 12 == 0 {
+      file.day(at);
+    }
+    file.found(
+      &format!("a1b2-{}", 20_000 - index),
+      at - HOUR,
+      at,
+      &["~ Updated curl 1 → 2 (apt)"],
+      &packages(8),
+    );
+  }
+  let mut lab = Lab::with_file(1200.0, Some(("log.md", &file.0)));
+  let start = std::time::Instant::now();
+  lab.stage.press(&["3"]);
+  lab.stage.wait("the log shows", |stage| stage.shows("log a1b2-20000"));
+  println!("a log of 108,000 changes opened in {:?}", start.elapsed());
+  let start = std::time::Instant::now();
+  type_in(&mut lab, "/", "curl");
+  assert_eq!(count(&mut lab), "12,000 changes in 12,000 entries, from the whole log");
+  println!("a search took {:?}", start.elapsed());
+  lab.stage.press(&["escape", "end"]);
+  assert!(lab.stage.shows("log-older"));
 }
 
 #[test]
@@ -358,31 +348,41 @@ fn it_says_how_the_log_is() {
 }
 
 #[test]
-fn it_opens_a_very_long_log() {
-  let mut file = File::new();
-  let noon = noon();
-  for index in 0..12_000_i64 {
-    let at = noon - index * 2 * HOUR;
-    if index % 12 == 0 {
-      file.day(at);
-    }
-    file.found(
-      &format!("a1b2-{}", 20_000 - index),
-      at - HOUR,
-      at,
-      &["~ Updated curl 1 → 2 (apt)"],
-      &packages(8),
-    );
-  }
-  let mut lab = Lab::with_file(1200.0, Some(("log.md", &file.0)));
-  let start = std::time::Instant::now();
-  lab.stage.press(&["3"]);
-  lab.stage.wait("the log shows", |stage| stage.shows("log a1b2-20000"));
-  println!("a log of 108,000 changes opened in {:?}", start.elapsed());
-  let start = std::time::Instant::now();
-  type_in(&mut lab, "/", "curl");
-  assert_eq!(count(&mut lab), "12,000 changes in 12,000 entries, from the whole log");
-  println!("a search took {:?}", start.elapsed());
-  lab.stage.press(&["escape", "end"]);
-  assert!(lab.stage.shows("log-older"));
+fn it_shows_each_kind_of_entry() {
+  let mut lab = lab(1200.0, &sample());
+  let said = count(&mut lab);
+  assert!(said.starts_with("4 entries since "), "{said}");
+  assert!(said.ends_with(". Mako looks only while it is open."), "{said}");
+  let first = lab.stage.label("log a1b2-9").unwrap();
+  assert_eq!(first, "Today, In the hour before 12:00, 6 changes");
+  assert!(lab.stage.shows("log day Today") && lab.stage.shows("log day Yesterday"));
+  assert!(!lab.stage.shows("log line a1b2-8 other 0"));
+  lab.stage.turn_theme(Mode::Dark);
+  lab.stage.save("log-dark");
+  lab.stage.click("log fold a1b2-8");
+  assert!(lab.stage.shows("log line a1b2-8 other 0"));
+  assert_eq!(lab.stage.label("log more a1b2-8").unwrap(), "Show 50 more of 212");
+  lab.stage.press(&["pagedown"]);
+  lab.stage.click("log more a1b2-8");
+  assert_eq!(lab.stage.read(|mako| mako.docs.open_changes("a1b2-8")), Some(100));
+  lab.stage.press(&["end"]);
+  lab.stage.save("log-end");
+  let mark = lab.stage.label("log a1b2-1").unwrap();
+  assert!(
+    mark.starts_with("The log starts here, on ") && mark.ends_with("Nothing before it is known."),
+    "{mark}"
+  );
+  let known = lab.stage.label("log a1b2-5").unwrap();
+  assert!(known.starts_with("Containers are known from "), "{known}");
+  let far = lab.stage.label("log m1b2-6").unwrap();
+  assert!(far.ends_with(", 7 days apart, 1 change"), "{far}");
+  assert!(
+    lab
+      .stage
+      .label("log typed 1")
+      .unwrap()
+      .contains("Typed into the file, not by Mako")
+  );
+  let yours = lab.stage.label("log you-000001").unwrap();
+  assert_eq!(yours, "Your entry of Yesterday: New router.");
 }

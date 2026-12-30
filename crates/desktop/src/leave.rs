@@ -8,20 +8,28 @@ use crate::{
   screens::{Screen, alerts::form::Form, docs::Leave},
 };
 
-/// What the user asked for that takes them away from what they typed.
-pub enum Way {
-  CloseWindow,
-  /// Another form on the same page.
-  Form(Box<Form>),
-  Quit,
-  /// The restart that puts in an update of Mako.
-  Restart,
-  Screen(Screen),
-  /// Out of the form, and no further.
-  Up,
-}
-
 impl Mako {
+  /// Goes this way without a question.
+  pub(crate) fn go_on(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
+    #[cfg(test)]
+    self.gone.push(match way {
+      Way::CloseWindow => "close",
+      Way::Form(_) => "form",
+      Way::Quit => "quit",
+      Way::Restart => "restart",
+      Way::Screen(_) => "screen",
+      Way::Up => "up",
+    });
+    match way {
+      Way::CloseWindow => window.remove_window(),
+      Way::Form(form) => self.show_alert_form(*form, window, cx),
+      Way::Quit => cx.quit(),
+      Way::Restart => self.restart_for_update(cx),
+      Way::Screen(screen) => self.show_screen(screen, window, cx),
+      Way::Up => {}
+    }
+  }
+
   /// Goes this way, or asks first and goes there once the user settled what to do with what they typed.
   pub(crate) fn leave(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
     let Some(way) = self.hold_for_form(way, window, cx) else {
@@ -65,25 +73,17 @@ impl Mako {
       });
     });
   }
+}
 
-  /// Goes this way without a question.
-  pub(crate) fn go_on(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
-    #[cfg(test)]
-    self.gone.push(match way {
-      Way::CloseWindow => "close",
-      Way::Form(_) => "form",
-      Way::Quit => "quit",
-      Way::Restart => "restart",
-      Way::Screen(_) => "screen",
-      Way::Up => "up",
-    });
-    match way {
-      Way::CloseWindow => window.remove_window(),
-      Way::Form(form) => self.show_alert_form(*form, window, cx),
-      Way::Quit => cx.quit(),
-      Way::Restart => self.restart_for_update(cx),
-      Way::Screen(screen) => self.show_screen(screen, window, cx),
-      Way::Up => {}
-    }
-  }
+/// What the user asked for that takes them away from what they typed.
+pub enum Way {
+  CloseWindow,
+  /// Another form on the same page.
+  Form(Box<Form>),
+  Quit,
+  /// The restart that puts in an update of Mako.
+  Restart,
+  Screen(Screen),
+  /// Out of the form, and no further.
+  Up,
 }

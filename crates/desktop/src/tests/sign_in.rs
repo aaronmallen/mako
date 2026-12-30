@@ -67,11 +67,6 @@ impl Lab {
     self.fill("TrueNAS username", OWNER);
   }
 
-  fn sign_in(&mut self) {
-    self.fill("Password", PASSWORD);
-    self.stage.press(&["enter"]);
-  }
-
   fn paste(&mut self, label: &str, text: &str) {
     self.fill(label, "");
     let item = gpui_kit::ClipboardItem::new_string(text.into());
@@ -79,6 +74,11 @@ impl Lab {
     self
       .stage
       .press(&[if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" }]);
+  }
+
+  fn sign_in(&mut self) {
+    self.fill("Password", PASSWORD);
+    self.stage.press(&["enter"]);
   }
 
   fn value(&mut self, label: &str) -> String {

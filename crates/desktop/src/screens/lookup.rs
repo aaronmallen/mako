@@ -28,149 +28,18 @@ use crate::{
   widget::{button, heading, link, panel},
 };
 
+/// What the README says about an agent that may read Docker.
+const DOCKER_PAGE: &str = "https://aaronmallen.dev/aaron/mako#docker-access";
 /// How many rows of a host show before the user asks for all.
 const FEW: usize = 8;
 /// The width of a window from which a row has three columns.
 const THREE_COLUMNS: f32 = 760.0;
-/// What the README says about an agent that may read Docker.
-const DOCKER_PAGE: &str = "https://aaronmallen.dev/aaron/mako#docker-access";
-
-/// What the list holds.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum Show {
-  #[default]
-  All,
-  Ports,
-  Things,
-}
-
-/// How the list is sorted.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum Order {
-  #[default]
-  Host,
-  Name,
-  Port,
-}
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Kind {
   App,
   Container,
   Port,
-}
-
-/// A container, an app or a port with no container.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Thing {
-  host: SharedString,
-  is_stopped: bool,
-  kind: Kind,
-  /// Empty for a port whose program is not known.
-  name: String,
-  ports: Vec<(u16, String, String, bool)>,
-  what: String,
-}
-
-impl Thing {
-  fn new(kind: Kind, host: &str) -> Self {
-    Self {
-      host: host.to_owned().into(),
-      is_stopped: false,
-      kind,
-      name: String::new(),
-      ports: Vec::new(),
-      what: String::new(),
-    }
-  }
-
-  /// Whether a search finds it. Digits alone are the number of a port.
-  fn fits(&self, query: &str) -> bool {
-    if query.is_empty() {
-      return true;
-    }
-    if query.bytes().all(|byte| byte.is_ascii_digit()) {
-      return query
-        .parse()
-        .is_ok_and(|query: u16| self.ports.iter().any(|(number, ..)| *number == query));
-    }
-    let has = |text: &str| text.to_lowercase().contains(query);
-    has(&self.name) || has(&self.what) || has(&self.host) || self.ports.iter().any(|(_, port, ..)| has(port))
-  }
-
-  fn key(&self) -> String {
-    let port = self.ports.first().filter(|_| self.kind == Kind::Port);
-    let name = port.map_or(&self.name, |(_, port, ..)| port);
-    format!("{} {} {name}", self.host, self.kind_name())
-  }
-
-  const fn kind_name(&self) -> &'static str {
-    match self.kind {
-      Kind::App => "app",
-      Kind::Container => "container",
-      Kind::Port => "port",
-    }
-  }
-
-  /// What a screen reader says.
-  fn said(&self) -> String {
-    let ports: Vec<&str> = self.ports.iter().map(|(_, port, ..)| port.as_str()).collect();
-    let ports = ports.join(", ");
-    let host = &self.host;
-    let mut parts = match self.kind {
-      Kind::Port if self.name.is_empty() => vec![format!("Port {ports}"), "program not known".into()],
-      Kind::Port => vec![format!("Port {ports}"), format!("program {}", self.name)],
-      _ => vec![format!(
-        "{} {}",
-        if self.kind == Kind::App { "App" } else { "Container" },
-        self.name
-      )],
-    };
-    if self.kind != Kind::Port {
-      parts.extend(self.is_stopped.then(|| "stopped".to_owned()));
-      parts.extend((!self.what.is_empty()).then(|| self.what.trim_end_matches('.').to_owned()));
-      parts.push(if ports.is_empty() {
-        "no ports".into()
-      } else {
-        format!("ports {ports}")
-      });
-    }
-    format!("{}, on {host}. Opens the docs of {host}.", parts.join(", "))
-  }
-}
-
-/// A row of the screen.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Row {
-  Foot,
-  Host {
-    color: Rgba,
-    count: String,
-    name: SharedString,
-    note: String,
-  },
-  More(SharedString, usize),
-  /// Whether it names its host, as in a list that is not by host.
-  Thing(Thing, bool),
-}
-
-impl long_page::Row for Row {
-  fn is_same(&self, other: &Self) -> bool {
-    match (self, other) {
-      (Self::Foot, Self::Foot) => true,
-      (
-        Self::Host {
-          name, ..
-        },
-        Self::Host {
-          name: other, ..
-        },
-      ) => name == other,
-      (Self::More(host, _), Self::More(other, _)) => host == other,
-      (Self::Thing(thing, _), Self::Thing(other, _)) => thing.key() == other.key(),
-      _ => false,
-    }
-  }
 }
 
 /// Why a host gives less than all.
@@ -180,15 +49,6 @@ struct Less {
   /// Whether an agent lacks access to Docker.
   lacks_docker: bool,
   why: String,
-}
-
-/// The words around the list.
-#[derive(Default)]
-struct Shown {
-  count: String,
-  /// The title and the text in the place of the list.
-  empty: Option<(String, String)>,
-  less: Vec<(String, String, bool)>,
 }
 
 pub struct Lookup {
@@ -225,9 +85,13 @@ impl Lookup {
     }
   }
 
-  #[cfg(test)]
-  pub fn current(&self) -> Option<String> {
-    self.current.clone()
+  /// Empties the search. It returns whether there was one.
+  pub fn clear(&self, window: &mut Window, cx: &mut App) -> bool {
+    let has_words = !self.find.read(cx).value().is_empty();
+    if has_words {
+      self.find.update(cx, |find, cx| find.set_value("", window, cx));
+    }
+    has_words
   }
 
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
@@ -251,15 +115,6 @@ impl Lookup {
   pub fn search(&self, window: &mut Window, cx: &mut App) {
     self.page.reset();
     self.find.update(cx, |find, cx| find.focus(window, cx));
-  }
-
-  /// Empties the search. It returns whether there was one.
-  pub fn clear(&self, window: &mut Window, cx: &mut App) -> bool {
-    let has_words = !self.find.read(cx).value().is_empty();
-    if has_words {
-      self.find.update(cx, |find, cx| find.set_value("", window, cx));
-    }
-    has_words
   }
 
   /// Moves the keyboard to the next row, or to the one before.
@@ -286,6 +141,11 @@ impl Lookup {
       self.page.state().scroll_to_reveal_item(row + 1);
       window.focus(&self.row_focus, cx);
     }
+  }
+
+  #[cfg(test)]
+  pub fn current(&self) -> Option<String> {
+    self.current.clone()
   }
 }
 
@@ -335,52 +195,6 @@ impl Mako {
     let draw = cx.processor(move |this, index: usize, _, cx| this.lookup_item(index, is_wide, cx));
     list(self.lookup.page.state().clone(), draw)
       .size_full()
-      .into_any_element()
-  }
-
-  /// The top of the screen, one of its rows, or its foot.
-  fn lookup_item(&self, index: usize, is_wide: bool, cx: &Context<Self>) -> AnyElement {
-    let palette = &self.palette;
-    let page = &self.lookup.page;
-    let frame = |part: Div| {
-      let part = part.border_color(palette.line).border_x_2();
-      div()
-        .px(px(24.0))
-        .w_full()
-        .child(div().max_w(px(1312.0)).mx_auto().w_full().child(part))
-    };
-    if index > page.rows().len() {
-      let foot = panel(palette).border_t_0().h(px(2.0));
-      return div().pb(px(24.0)).child(frame(foot)).into_any_element();
-    }
-    let part = || panel(palette).border_y_0();
-    if index > 0 {
-      return frame(part().child(self.lookup_row(&page.rows()[index - 1], is_wide, cx))).into_any_element();
-    }
-    div()
-      .flex()
-      .flex_col()
-      .gap(px(24.0))
-      .pt(px(24.0))
-      .track_focus(page.top())
-      .w_full()
-      .child(
-        div().px(px(24.0)).w_full().child(
-          div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .max_w(px(1312.0))
-            .mx_auto()
-            .w_full()
-            .child(heading("Lookup", 18.0, palette))
-            .child(div().line_height(relative(1.4)).text_color(palette.muted).child(
-              "The containers, apps and open ports of every host. A list to look things up in. It changes nothing on a \
-               host.",
-            )),
-        ),
-      )
-      .child(frame(part().border_t_2().child(self.lookup_head(cx))))
       .into_any_element()
   }
 
@@ -559,6 +373,52 @@ impl Mako {
       }))
   }
 
+  /// The top of the screen, one of its rows, or its foot.
+  fn lookup_item(&self, index: usize, is_wide: bool, cx: &Context<Self>) -> AnyElement {
+    let palette = &self.palette;
+    let page = &self.lookup.page;
+    let frame = |part: Div| {
+      let part = part.border_color(palette.line).border_x_2();
+      div()
+        .px(px(24.0))
+        .w_full()
+        .child(div().max_w(px(1312.0)).mx_auto().w_full().child(part))
+    };
+    if index > page.rows().len() {
+      let foot = panel(palette).border_t_0().h(px(2.0));
+      return div().pb(px(24.0)).child(frame(foot)).into_any_element();
+    }
+    let part = || panel(palette).border_y_0();
+    if index > 0 {
+      return frame(part().child(self.lookup_row(&page.rows()[index - 1], is_wide, cx))).into_any_element();
+    }
+    div()
+      .flex()
+      .flex_col()
+      .gap(px(24.0))
+      .pt(px(24.0))
+      .track_focus(page.top())
+      .w_full()
+      .child(
+        div().px(px(24.0)).w_full().child(
+          div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .max_w(px(1312.0))
+            .mx_auto()
+            .w_full()
+            .child(heading("Lookup", 18.0, palette))
+            .child(div().line_height(relative(1.4)).text_color(palette.muted).child(
+              "The containers, apps and open ports of every host. A list to look things up in. It changes nothing on a \
+               host.",
+            )),
+        ),
+      )
+      .child(frame(part().border_t_2().child(self.lookup_head(cx))))
+      .into_any_element()
+  }
+
   /// The box that folds the hosts that give less than a full list.
   fn lookup_less(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
@@ -720,121 +580,6 @@ impl Mako {
     }
   }
 
-  fn lookup_thing(&self, thing: &Thing, names_host: bool, is_wide: bool, cx: &Context<Self>) -> AnyElement {
-    let palette = &self.palette;
-    let key = thing.key();
-    let is_current = self.lookup.current.as_ref() == Some(&key);
-    let (wash, ring) = (palette.wash, palette.strong);
-    let is_faint = thing.is_stopped || thing.name.is_empty();
-    let small = |text: &str| {
-      div()
-        .px(px(6.0))
-        .text_color(palette.muted)
-        .text_size(px(17.0))
-        .child(text.to_owned())
-    };
-    let kind = small(thing.kind_name())
-      .border_1()
-      .border_color(palette.line)
-      .flex_none()
-      .when(thing.kind == Kind::Port, Styled::border_dashed);
-    let column = |share: f32| {
-      let column = div().min_w(px(0.0));
-      if is_wide {
-        column.flex_none().w(relative(share)).pr(px(16.0))
-      } else {
-        column.w_full()
-      }
-    };
-    let ports = thing.ports.iter().map(|(_, port, reach, is_local)| {
-      div()
-        .flex()
-        .gap(px(6.0))
-        .items_baseline()
-        .max_w_full()
-        .child(div().text_color(palette.strong).child(port.clone()))
-        .child(
-          div()
-            .min_w(px(0.0))
-            .text_color(palette.muted)
-            .text_size(px(17.0))
-            .when(*is_local, |reach| {
-              reach.border_b_1().border_color(palette.muted).border_dashed()
-            })
-            .child(reach.clone()),
-        )
-    });
-    let host = thing.host.clone();
-    div()
-      .id(SharedString::from(key))
-      .aria_label(thing.said())
-      .border_2()
-      .border_color(palette.panel)
-      .cursor_pointer()
-      .flex()
-      .flex_wrap()
-      .focus_visible(move |style| style.bg(wash).border_color(ring))
-      .gap_y(px(4.0))
-      .hover(move |style| style.bg(wash))
-      .items_start()
-      .line_height(relative(1.35))
-      .min_h(px(44.0))
-      .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-        let host = host.to_string();
-        this.go(Screen::Host(host), window, cx);
-        this.show_docs(true, window, cx);
-      }))
-      .px(px(18.0))
-      .py(px(8.0))
-      .role(Role::Button)
-      .when(is_current, |row| row.track_focus(&self.lookup.row_focus))
-      .child(
-        column(0.26)
-          .flex()
-          .flex_wrap()
-          .gap_x(px(8.0))
-          .gap_y(px(4.0))
-          .items_baseline()
-          .child(kind)
-          .child(
-            div()
-              .max_w_full()
-              .text_color(if is_faint { palette.muted } else { palette.strong })
-              .child(if thing.name.is_empty() {
-                "not known".to_owned()
-              } else {
-                thing.name.clone()
-              }),
-          )
-          .when(thing.is_stopped, |name| {
-            name.child(small("stopped").border_1().border_color(palette.muted).border_dashed())
-          }),
-      )
-      .child(
-        column(0.38)
-          .pt(px(1.0))
-          .text_color(palette.muted)
-          .child(thing.what.clone()),
-      )
-      .child(
-        column(0.36)
-          .pt(px(1.0))
-          .flex()
-          .flex_wrap()
-          .gap_x(px(12.0))
-          .gap_y(px(4.0))
-          .children(ports)
-          .when(thing.ports.is_empty(), |ports| {
-            ports.child(div().text_color(palette.muted).child("no ports"))
-          })
-          .when(names_host, |ports| {
-            ports.child(div().text_color(palette.muted).child(format!("on {}", thing.host)))
-          }),
-      )
-      .test_support()
-      .into_any_element()
-  }
-
   /// What fits the search, and the words about it.
   fn lookup_rows(&self, query: &str) -> (Vec<Row>, Shown) {
     let lookup = &self.lookup;
@@ -973,6 +718,261 @@ impl Mako {
     rows.push(Row::Foot);
     (rows, shown)
   }
+
+  fn lookup_thing(&self, thing: &Thing, names_host: bool, is_wide: bool, cx: &Context<Self>) -> AnyElement {
+    let palette = &self.palette;
+    let key = thing.key();
+    let is_current = self.lookup.current.as_ref() == Some(&key);
+    let (wash, ring) = (palette.wash, palette.strong);
+    let is_faint = thing.is_stopped || thing.name.is_empty();
+    let small = |text: &str| {
+      div()
+        .px(px(6.0))
+        .text_color(palette.muted)
+        .text_size(px(17.0))
+        .child(text.to_owned())
+    };
+    let kind = small(thing.kind_name())
+      .border_1()
+      .border_color(palette.line)
+      .flex_none()
+      .when(thing.kind == Kind::Port, Styled::border_dashed);
+    let column = |share: f32| {
+      let column = div().min_w(px(0.0));
+      if is_wide {
+        column.flex_none().w(relative(share)).pr(px(16.0))
+      } else {
+        column.w_full()
+      }
+    };
+    let ports = thing.ports.iter().map(|(_, port, reach, is_local)| {
+      div()
+        .flex()
+        .gap(px(6.0))
+        .items_baseline()
+        .max_w_full()
+        .child(div().text_color(palette.strong).child(port.clone()))
+        .child(
+          div()
+            .min_w(px(0.0))
+            .text_color(palette.muted)
+            .text_size(px(17.0))
+            .when(*is_local, |reach| {
+              reach.border_b_1().border_color(palette.muted).border_dashed()
+            })
+            .child(reach.clone()),
+        )
+    });
+    let host = thing.host.clone();
+    div()
+      .id(SharedString::from(key))
+      .aria_label(thing.said())
+      .border_2()
+      .border_color(palette.panel)
+      .cursor_pointer()
+      .flex()
+      .flex_wrap()
+      .focus_visible(move |style| style.bg(wash).border_color(ring))
+      .gap_y(px(4.0))
+      .hover(move |style| style.bg(wash))
+      .items_start()
+      .line_height(relative(1.35))
+      .min_h(px(44.0))
+      .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+        let host = host.to_string();
+        this.go(Screen::Host(host), window, cx);
+        this.show_docs(true, window, cx);
+      }))
+      .px(px(18.0))
+      .py(px(8.0))
+      .role(Role::Button)
+      .when(is_current, |row| row.track_focus(&self.lookup.row_focus))
+      .child(
+        column(0.26)
+          .flex()
+          .flex_wrap()
+          .gap_x(px(8.0))
+          .gap_y(px(4.0))
+          .items_baseline()
+          .child(kind)
+          .child(
+            div()
+              .max_w_full()
+              .text_color(if is_faint { palette.muted } else { palette.strong })
+              .child(if thing.name.is_empty() {
+                "not known".to_owned()
+              } else {
+                thing.name.clone()
+              }),
+          )
+          .when(thing.is_stopped, |name| {
+            name.child(small("stopped").border_1().border_color(palette.muted).border_dashed())
+          }),
+      )
+      .child(
+        column(0.38)
+          .pt(px(1.0))
+          .text_color(palette.muted)
+          .child(thing.what.clone()),
+      )
+      .child(
+        column(0.36)
+          .pt(px(1.0))
+          .flex()
+          .flex_wrap()
+          .gap_x(px(12.0))
+          .gap_y(px(4.0))
+          .children(ports)
+          .when(thing.ports.is_empty(), |ports| {
+            ports.child(div().text_color(palette.muted).child("no ports"))
+          })
+          .when(names_host, |ports| {
+            ports.child(div().text_color(palette.muted).child(format!("on {}", thing.host)))
+          }),
+      )
+      .test_support()
+      .into_any_element()
+  }
+}
+
+/// How the list is sorted.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Order {
+  #[default]
+  Host,
+  Name,
+  Port,
+}
+
+/// A row of the screen.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Row {
+  Foot,
+  Host {
+    color: Rgba,
+    count: String,
+    name: SharedString,
+    note: String,
+  },
+  More(SharedString, usize),
+  /// Whether it names its host, as in a list that is not by host.
+  Thing(Thing, bool),
+}
+
+impl long_page::Row for Row {
+  fn is_same(&self, other: &Self) -> bool {
+    match (self, other) {
+      (Self::Foot, Self::Foot) => true,
+      (
+        Self::Host {
+          name, ..
+        },
+        Self::Host {
+          name: other, ..
+        },
+      ) => name == other,
+      (Self::More(host, _), Self::More(other, _)) => host == other,
+      (Self::Thing(thing, _), Self::Thing(other, _)) => thing.key() == other.key(),
+      _ => false,
+    }
+  }
+}
+
+/// What the list holds.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Show {
+  #[default]
+  All,
+  Ports,
+  Things,
+}
+
+/// The words around the list.
+#[derive(Default)]
+struct Shown {
+  count: String,
+  /// The title and the text in the place of the list.
+  empty: Option<(String, String)>,
+  less: Vec<(String, String, bool)>,
+}
+
+/// A container, an app or a port with no container.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thing {
+  host: SharedString,
+  is_stopped: bool,
+  kind: Kind,
+  /// Empty for a port whose program is not known.
+  name: String,
+  ports: Vec<(u16, String, String, bool)>,
+  what: String,
+}
+
+impl Thing {
+  fn new(kind: Kind, host: &str) -> Self {
+    Self {
+      host: host.to_owned().into(),
+      is_stopped: false,
+      kind,
+      name: String::new(),
+      ports: Vec::new(),
+      what: String::new(),
+    }
+  }
+
+  /// Whether a search finds it. Digits alone are the number of a port.
+  fn fits(&self, query: &str) -> bool {
+    if query.is_empty() {
+      return true;
+    }
+    if query.bytes().all(|byte| byte.is_ascii_digit()) {
+      return query
+        .parse()
+        .is_ok_and(|query: u16| self.ports.iter().any(|(number, ..)| *number == query));
+    }
+    let has = |text: &str| text.to_lowercase().contains(query);
+    has(&self.name) || has(&self.what) || has(&self.host) || self.ports.iter().any(|(_, port, ..)| has(port))
+  }
+
+  fn key(&self) -> String {
+    let port = self.ports.first().filter(|_| self.kind == Kind::Port);
+    let name = port.map_or(&self.name, |(_, port, ..)| port);
+    format!("{} {} {name}", self.host, self.kind_name())
+  }
+
+  const fn kind_name(&self) -> &'static str {
+    match self.kind {
+      Kind::App => "app",
+      Kind::Container => "container",
+      Kind::Port => "port",
+    }
+  }
+
+  /// What a screen reader says.
+  fn said(&self) -> String {
+    let ports: Vec<&str> = self.ports.iter().map(|(_, port, ..)| port.as_str()).collect();
+    let ports = ports.join(", ");
+    let host = &self.host;
+    let mut parts = match self.kind {
+      Kind::Port if self.name.is_empty() => vec![format!("Port {ports}"), "program not known".into()],
+      Kind::Port => vec![format!("Port {ports}"), format!("program {}", self.name)],
+      _ => vec![format!(
+        "{} {}",
+        if self.kind == Kind::App { "App" } else { "Container" },
+        self.name
+      )],
+    };
+    if self.kind != Kind::Port {
+      parts.extend(self.is_stopped.then(|| "stopped".to_owned()));
+      parts.extend((!self.what.is_empty()).then(|| self.what.trim_end_matches('.').to_owned()));
+      parts.push(if ports.is_empty() {
+        "no ports".into()
+      } else {
+        format!("ports {ports}")
+      });
+    }
+    format!("{}, on {host}. Opens the docs of {host}.", parts.join(", "))
+  }
 }
 
 /// How many containers and apps these are, and how many ports they have in all.
@@ -989,6 +989,15 @@ fn is_first_look(host: &HostState) -> bool {
   let agent = host.agent().as_ref();
   let looks = agent.is_none_or(|agent| agent.looks() == Some(true));
   host.look().is_none() && host.look_failure().is_none() && looks && *host.status() == Status::Connected
+}
+
+/// The place of a row in its host.
+fn key_of(thing: &Thing) -> (u16, String) {
+  let port = thing.ports.first().map_or(0, |(number, ..)| *number);
+  (
+    if thing.kind == Kind::Port { port } else { 0 },
+    thing.name.to_lowercase(),
+  )
 }
 
 /// Why a host gives less than a full list, if it does.
@@ -1207,13 +1216,4 @@ fn things(host: &str, look: &Look) -> Vec<Thing> {
   }
   things.sort_by_cached_key(|thing| (thing.kind == Kind::Port, Reverse(!thing.is_stopped), key_of(thing)));
   things
-}
-
-/// The place of a row in its host.
-fn key_of(thing: &Thing) -> (u16, String) {
-  let port = thing.ports.first().map_or(0, |(number, ..)| *number);
-  (
-    if thing.kind == Kind::Port { port } else { 0 },
-    thing.name.to_lowercase(),
-  )
 }

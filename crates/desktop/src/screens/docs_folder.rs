@@ -40,14 +40,6 @@ enum Ask {
   Stop,
 }
 
-/// How the system answered when Mako asked for a folder.
-pub enum Pick {
-  Cancelled,
-  Folder(PathBuf),
-  /// This desktop has no window to pick a folder in.
-  NoWindow,
-}
-
 pub struct DocsFolder {
   ask: Option<Ask>,
   has_window: bool,
@@ -115,125 +107,6 @@ impl DocsFolder {
 }
 
 impl Mako {
-  /// Takes over how the docs folder does. It returns whether that changed anything.
-  pub(crate) fn follow_docs(&mut self) -> bool {
-    let now = self.monitor.docs();
-    if now == self.docs_folder.now {
-      return false;
-    }
-    let is_asked = |name: &String| now.hosts.get(name).is_some_and(|docs| docs.question.is_some());
-    self.docs_folder.split.retain(is_asked);
-    self.docs_folder.now = now;
-    true
-  }
-
-  /// Opens the folder window of the system.
-  pub(crate) fn pick_folder(&mut self, cx: &mut Context<Self>) {
-    if self.docs_folder.is_waiting || Monitor::has_docs_from_outside() {
-      return;
-    }
-    self.docs_folder.ask = None;
-    self.docs_folder.is_waiting = true;
-    cx.notify();
-    // A test must not open a window on the desktop of whoever runs it.
-    if cfg!(test) {
-      return;
-    }
-    let picking = cx.prompt_for_paths(PathPromptOptions {
-      directories: true,
-      files: false,
-      multiple: false,
-      prompt: Some("Use this folder".into()),
-    });
-    cx.spawn(async move |this, cx| {
-      let pick = match picking.await {
-        Ok(Ok(Some(folders))) => folders.into_iter().next().map_or(Pick::Cancelled, Pick::Folder),
-        Ok(Ok(None)) | Err(_) => Pick::Cancelled,
-        Ok(Err(error)) => {
-          log::warn!("this desktop gives no folder window: {error}");
-          Pick::NoWindow
-        }
-      };
-      let _ = this.update(cx, |this, cx| this.take_pick(pick, cx));
-    })
-    .detach();
-  }
-
-  /// The docs in the folder that Mako did not put there, one box for each thing that led to them.
-  pub(super) fn docs_questions(&self, cx: &Context<Self>) -> Vec<impl IntoElement + use<>> {
-    let mut groups: BTreeMap<(Lead, Option<&String>), Vec<&String>> = BTreeMap::new();
-    for (name, docs) in &self.docs_folder.now.hosts {
-      if let Some(question) = &docs.question {
-        let alone = self.docs_folder.split.contains(name).then_some(name);
-        groups.entry((question.lead, alone)).or_default().push(name);
-      }
-    }
-    let groups = groups.into_iter();
-    groups
-      .map(|((lead, _), names)| self.docs_question(lead, names.into_iter().cloned().collect(), cx))
-      .collect()
-  }
-
-  /// What is wrong with the docs, for Options and for the docs of a host. Each problem is one box, however many hosts
-  /// have it.
-  pub(super) fn docs_problems(&self, cx: &Context<Self>) -> Vec<Stateful<Div>> {
-    let palette = &self.palette;
-    let folder = self.settings.docs().as_ref();
-    let Some(folder) = folder else {
-      return Vec::new();
-    };
-    let notices = problems(&self.docs_folder.now, folder).into_iter().enumerate();
-    let is_open = self.docs_folder.is_hosts_open;
-    notices
-      .map(|(index, notice)| {
-        let label = if is_open { "Hide the hosts" } else { "Show the hosts" };
-        div()
-          .id(SharedString::from(format!("docs-problem-{index}")))
-          .aria_label(format!("{}. {}", notice.title, notice.body))
-          .border_2()
-          .border_color(palette.warn)
-          .flex()
-          .flex_col()
-          .gap(px(6.0))
-          .items_start()
-          .line_height(relative(1.4))
-          .px(px(16.0))
-          .py(px(12.0))
-          .role(Role::Alert)
-          .child(div().max_w_full().text_color(palette.warn).child(notice.title))
-          .child(div().max_w_full().child(notice.body))
-          .when(notice.hosts.len() > 1, |notice_box| {
-            notice_box
-              .child(
-                link(format!("docs-hosts-{index}"), label, palette)
-                  .aria_expanded(is_open)
-                  .on_click(cx.listener(|this, _, _, cx| {
-                    this.docs_folder.is_hosts_open = !this.docs_folder.is_hosts_open;
-                    cx.notify();
-                  }))
-                  .test_support(),
-              )
-              .when(is_open, |notice_box| {
-                let hosts = notice.hosts.join(", ");
-                notice_box.child(div().max_w_full().text_color(palette.muted).child(hosts))
-              })
-          })
-          .when(notice.is_done, |notice_box| {
-            notice_box.child(
-              button("docs-returned", "Dismiss", palette)
-                .on_click(cx.listener(|this, _, _, cx| {
-                  this.monitor.forget_docs_return();
-                  this.follow_docs();
-                  cx.notify();
-                }))
-                .child("Dismiss")
-                .test_support(),
-            )
-          })
-      })
-      .collect()
-  }
-
   /// Asks for a folder on the page of a host, in the place of what needs one.
   pub(super) fn docs_first_use(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
@@ -399,6 +272,125 @@ impl Mako {
       )
   }
 
+  /// What is wrong with the docs, for Options and for the docs of a host. Each problem is one box, however many hosts
+  /// have it.
+  pub(super) fn docs_problems(&self, cx: &Context<Self>) -> Vec<Stateful<Div>> {
+    let palette = &self.palette;
+    let folder = self.settings.docs().as_ref();
+    let Some(folder) = folder else {
+      return Vec::new();
+    };
+    let notices = problems(&self.docs_folder.now, folder).into_iter().enumerate();
+    let is_open = self.docs_folder.is_hosts_open;
+    notices
+      .map(|(index, notice)| {
+        let label = if is_open { "Hide the hosts" } else { "Show the hosts" };
+        div()
+          .id(SharedString::from(format!("docs-problem-{index}")))
+          .aria_label(format!("{}. {}", notice.title, notice.body))
+          .border_2()
+          .border_color(palette.warn)
+          .flex()
+          .flex_col()
+          .gap(px(6.0))
+          .items_start()
+          .line_height(relative(1.4))
+          .px(px(16.0))
+          .py(px(12.0))
+          .role(Role::Alert)
+          .child(div().max_w_full().text_color(palette.warn).child(notice.title))
+          .child(div().max_w_full().child(notice.body))
+          .when(notice.hosts.len() > 1, |notice_box| {
+            notice_box
+              .child(
+                link(format!("docs-hosts-{index}"), label, palette)
+                  .aria_expanded(is_open)
+                  .on_click(cx.listener(|this, _, _, cx| {
+                    this.docs_folder.is_hosts_open = !this.docs_folder.is_hosts_open;
+                    cx.notify();
+                  }))
+                  .test_support(),
+              )
+              .when(is_open, |notice_box| {
+                let hosts = notice.hosts.join(", ");
+                notice_box.child(div().max_w_full().text_color(palette.muted).child(hosts))
+              })
+          })
+          .when(notice.is_done, |notice_box| {
+            notice_box.child(
+              button("docs-returned", "Dismiss", palette)
+                .on_click(cx.listener(|this, _, _, cx| {
+                  this.monitor.forget_docs_return();
+                  this.follow_docs();
+                  cx.notify();
+                }))
+                .child("Dismiss")
+                .test_support(),
+            )
+          })
+      })
+      .collect()
+  }
+
+  /// The docs in the folder that Mako did not put there, one box for each thing that led to them.
+  pub(super) fn docs_questions(&self, cx: &Context<Self>) -> Vec<impl IntoElement + use<>> {
+    let mut groups: BTreeMap<(Lead, Option<&String>), Vec<&String>> = BTreeMap::new();
+    for (name, docs) in &self.docs_folder.now.hosts {
+      if let Some(question) = &docs.question {
+        let alone = self.docs_folder.split.contains(name).then_some(name);
+        groups.entry((question.lead, alone)).or_default().push(name);
+      }
+    }
+    let groups = groups.into_iter();
+    groups
+      .map(|((lead, _), names)| self.docs_question(lead, names.into_iter().cloned().collect(), cx))
+      .collect()
+  }
+
+  /// Takes over how the docs folder does. It returns whether that changed anything.
+  pub(crate) fn follow_docs(&mut self) -> bool {
+    let now = self.monitor.docs();
+    if now == self.docs_folder.now {
+      return false;
+    }
+    let is_asked = |name: &String| now.hosts.get(name).is_some_and(|docs| docs.question.is_some());
+    self.docs_folder.split.retain(is_asked);
+    self.docs_folder.now = now;
+    true
+  }
+
+  /// Opens the folder window of the system.
+  pub(crate) fn pick_folder(&mut self, cx: &mut Context<Self>) {
+    if self.docs_folder.is_waiting || Monitor::has_docs_from_outside() {
+      return;
+    }
+    self.docs_folder.ask = None;
+    self.docs_folder.is_waiting = true;
+    cx.notify();
+    // A test must not open a window on the desktop of whoever runs it.
+    if cfg!(test) {
+      return;
+    }
+    let picking = cx.prompt_for_paths(PathPromptOptions {
+      directories: true,
+      files: false,
+      multiple: false,
+      prompt: Some("Use this folder".into()),
+    });
+    cx.spawn(async move |this, cx| {
+      let pick = match picking.await {
+        Ok(Ok(Some(folders))) => folders.into_iter().next().map_or(Pick::Cancelled, Pick::Folder),
+        Ok(Ok(None)) | Err(_) => Pick::Cancelled,
+        Ok(Err(error)) => {
+          log::warn!("this desktop gives no folder window: {error}");
+          Pick::NoWindow
+        }
+      };
+      let _ = this.update(cx, |this, cx| this.take_pick(pick, cx));
+    })
+    .detach();
+  }
+
   /// Takes what the user picked. A first folder counts at once, and another one only after a question.
   pub(crate) fn take_pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
     self.docs_folder.is_waiting = false;
@@ -406,6 +398,19 @@ impl Mako {
       Pick::Cancelled => {}
       Pick::Folder(folder) => self.look_into(folder, false, cx),
       Pick::NoWindow => self.docs_folder.has_window = false,
+    }
+    cx.notify();
+  }
+
+  fn answer_docs(&mut self, hosts: Vec<String>, answer: Answer, cx: &mut Context<Self>) {
+    // The box goes away at once. When the answer cannot be saved, the monitor still has the question.
+    for host in &hosts {
+      if let Some(docs) = self.docs_folder.now.hosts.get_mut(host) {
+        docs.question = None;
+      }
+    }
+    if let Err(error) = self.monitor.answer_docs(&hosts, answer) {
+      self.error = Some(format!("The answer was not saved: {error}").into());
     }
     cx.notify();
   }
@@ -698,19 +703,6 @@ impl Mako {
       .test_support()
   }
 
-  fn answer_docs(&mut self, hosts: Vec<String>, answer: Answer, cx: &mut Context<Self>) {
-    // The box goes away at once. When the answer cannot be saved, the monitor still has the question.
-    for host in &hosts {
-      if let Some(docs) = self.docs_folder.now.hosts.get_mut(host) {
-        docs.question = None;
-      }
-    }
-    if let Err(error) = self.monitor.answer_docs(&hosts, answer) {
-      self.error = Some(format!("The answer was not saved: {error}").into());
-    }
-    cx.notify();
-  }
-
   /// Looks what a folder holds, away from the screen, since a share can be slow. Then Mako uses it, or asks first.
   fn look_into(&mut self, folder: PathBuf, is_typed: bool, cx: &mut Context<Self>) {
     let monitor = self.monitor.clone();
@@ -768,6 +760,14 @@ impl Mako {
     };
     self.look_into(folder, true, cx);
   }
+}
+
+/// How the system answered when Mako asked for a folder.
+pub enum Pick {
+  Cancelled,
+  Folder(PathBuf),
+  /// This desktop has no window to pick a folder in.
+  NoWindow,
 }
 
 /// One box about the docs folder.

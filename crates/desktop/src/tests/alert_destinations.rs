@@ -17,9 +17,54 @@ use super::{
 
 const MINUTE: i64 = 60_000;
 
+impl Stage {
+  fn destinations(&mut self, watching: Watching) {
+    self.show_watcher(watcher(WatcherState::Watching, Some((watching, 0))));
+  }
+
+  fn moment(&mut self, at: i64, now: i64) -> String {
+    self.read(|mako| crate::format::moment(at, now, mako.settings.clock()))
+  }
+}
+
 fn discord() -> Service {
   Service::Discord {
     address: secret("https://discord.com/api/webhooks/1/SECRET"),
+  }
+}
+
+/// One that got nothing through for five minutes, with two messages that wait.
+fn failing(delivery: Delivery, failure: CallFailure) -> DestinationHealth {
+  let now = mako_model::now();
+  DestinationHealth {
+    failing_since: Some(now - 5 * MINUTE),
+    failure: Some(failure),
+    next_try: Some(now + MINUTE),
+    waiting: 2,
+    waiting_since: Some(now - 6 * MINUTE),
+    ..health(delivery)
+  }
+}
+
+fn health(delivery: Delivery) -> DestinationHealth {
+  DestinationHealth {
+    delivery,
+    ..watching().destinations[0]
+  }
+}
+
+fn of(kind: &str, number: u8) -> String {
+  format!("destination-{kind}{}", String::from(id(number)))
+}
+
+fn old_place(name: &str, service: ServiceKind, to_end: usize, may_be_open: usize, until: Option<i64>) -> OldPlace {
+  OldPlace {
+    id: PlaceId::random().unwrap(),
+    may_be_open,
+    name: name.into(),
+    service,
+    to_end,
+    until,
   }
 }
 
@@ -30,10 +75,28 @@ fn pager_duty(region: Region) -> Service {
   }
 }
 
+fn secret(text: &str) -> Option<Secret> {
+  Some(Secret::new(text))
+}
+
 fn sentry() -> Service {
   Service::Sentry {
     dsn: secret("https://SECRET@o0.ingest.sentry.io/77"),
   }
+}
+
+fn tested(result: TestResult) -> Answer {
+  Answer::Tested {
+    answer: Some(TestAnswer::Tested {
+      may_stay_open: false,
+      result,
+    }),
+  }
+}
+
+/// How many tests went out.
+fn tests(lab: &Lab) -> usize {
+  asked(&lab.watcher, "\"type\":\"test\"")
 }
 
 fn webhook(address: &str) -> Service {
@@ -41,14 +104,6 @@ fn webhook(address: &str) -> Service {
     address: secret(address),
     header: None,
   }
-}
-
-fn secret(text: &str) -> Option<Secret> {
-  Some(Secret::new(text))
-}
-
-fn of(kind: &str, number: u8) -> String {
-  format!("destination-{kind}{}", String::from(id(number)))
 }
 
 /// A watcher with these destinations, from number 40 on, and no rules.
@@ -73,34 +128,172 @@ fn with(destinations: Vec<(&str, Service, DestinationHealth)>) -> Watching {
   watching
 }
 
-fn health(delivery: Delivery) -> DestinationHealth {
-  DestinationHealth {
-    delivery,
-    ..watching().destinations[0]
+#[test]
+fn it_dismisses_messages_that_never_arrived_for_every_mako() {
+  let mut lab = Lab::new(1360.0);
+  let mut list = watching();
+  let last = list.now - MINUTE;
+  for health in &mut list.destinations {
+    health.lost = Some(Lost {
+      count: 3,
+      last,
+    });
+  }
+  lab.show(list.clone());
+  lab.pass("the box did not come", |stage| stage.find(of("lost-", 10)).is_some());
+  let time = lab.stage.moment(last, list.now);
+  let text = lab.stage.label(&of("lost-", 10)).unwrap();
+  assert!(
+    text.starts_with(&format!("3 messages never arrived, the last one {time}.")),
+    "{text}"
+  );
+  lab.stage.save("destinations-lost");
+
+  let dismiss = SharedString::from(of("dismiss-", 10));
+  // A click does not move the focus, and a key does.
+  while lab.stage.find(dismiss.to_string()).unwrap().focused() != Some(true) {
+    lab.stage.press(&["tab"]);
+  }
+  lab.say(refused(EditRefusal::CannotWrite));
+  lab.stage.click(dismiss.clone());
+  lab.pass("the refusal did not come", |stage| {
+    stage.label(&of("lost-note-", 10)).as_deref() == Some("Not dismissed: the watcher could not write its file.")
+  });
+  lab.say(saved_as(id(10), None));
+  lab.stage.click(dismiss.clone());
+  list.changes += 1;
+  list.destinations[0].lost = None;
+  lab.show(list.clone());
+  lab.pass("the box stays", |stage| stage.find(of("lost-", 10)).is_none());
+  assert_eq!(lab.sent(), 2);
+  // Its button is gone, so the focus is on its row.
+  assert_eq!(lab.stage.find(of("", 10)).unwrap().focused(), Some(true));
+
+  // Another Mako removes it, and the focus goes to the next one.
+  list.setup.destinations.remove(0);
+  list.destinations.remove(0);
+  lab.show(list);
+  lab.pass("the row stays", |stage| stage.find(of("", 10)).is_none());
+  assert_eq!(lab.stage.find(of("", 11)).unwrap().focused(), Some(true));
+}
+
+#[test]
+fn it_has_words_for_each_reason() {
+  let mut stage = Stage::with_size(1360.0, 2600.0, hosts());
+  stage.open(Screen::Alerts);
+  for (failure, words) in [
+    (CallFailure::NoAnswer, "no answer in 10 seconds"),
+    (CallFailure::NoConnection, "no connection"),
+    (CallFailure::NoSuchAddress, "there is no such address"),
+    (CallFailure::NoThread, "the thread in Discord is not there"),
+    (CallFailure::NotTrusted, "its certificate is not trusted"),
+    (CallFailure::Redirect, "it points to another address"),
+    (
+      CallFailure::Status(400),
+      "the service did not accept this message (answer 400)",
+    ),
+    (CallFailure::Status(401), "the key was refused (answer 401)"),
+    (CallFailure::Status(404), "nothing is at that address (answer 404)"),
+    (
+      CallFailure::Status(418),
+      "an answer that the watcher does not know (answer 418)",
+    ),
+    (CallFailure::Status(429), "too many messages (answer 429)"),
+    (CallFailure::Status(502), "an error at the service (answer 502)"),
+  ] {
+    stage.destinations(with(vec![(
+      "Home",
+      webhook("https://hooks.example.com/x"),
+      failing(Delivery::Fails, failure),
+    )]));
+    let said = stage.label(&of("state-", 40)).unwrap();
+    assert!(said.ends_with(&format!(": {words}")), "{said}");
   }
 }
 
-/// One that got nothing through for five minutes, with two messages that wait.
-fn failing(delivery: Delivery, failure: CallFailure) -> DestinationHealth {
-  let now = mako_model::now();
-  DestinationHealth {
-    failing_since: Some(now - 5 * MINUTE),
-    failure: Some(failure),
-    next_try: Some(now + MINUTE),
-    waiting: 2,
-    waiting_since: Some(now - 6 * MINUTE),
-    ..health(delivery)
-  }
+#[test]
+fn it_lets_nobody_press_anything_in_an_old_list_or_one_that_cannot_be_saved() {
+  let mut stage = Stage::with_size(1360.0, 2600.0, hosts());
+  stage.open(Screen::Alerts);
+  let lost = DestinationHealth {
+    lost: Some(Lost {
+      count: 3,
+      last: mako_model::now(),
+    }),
+    ..health(Delivery::Works)
+  };
+  let mut list = with(vec![("Home", discord(), lost)]);
+  let gone = WatcherState::NoAnswer {
+    since: None,
+  };
+  stage.show_watcher(watcher(gone, Some((list.clone(), 5))));
+  let summary = stage.label("destinations-summary").unwrap();
+  assert_eq!(summary, "As of the last contact: 1 destination.");
+  assert!(stage.label("destinations-lead").unwrap().contains("last knew them"));
+  assert!(stage.find(of("lost-", 40)).is_some() && stage.find(of("dismiss-", 40)).is_none());
+  list.can_write = false;
+  stage.destinations(list.clone());
+  assert!(stage.label("destinations-lead").unwrap().contains("cannot write"));
+  assert!(stage.find(of("dismiss-", 40)).is_none());
+  list.can_write = true;
+  stage.destinations(list);
+  assert!(stage.find(of("dismiss-", 40)).is_some());
 }
 
-impl Stage {
-  fn destinations(&mut self, watching: Watching) {
-    self.show_watcher(watcher(WatcherState::Watching, Some((watching, 0))));
-  }
+#[test]
+fn it_names_the_rules_that_use_one_and_asks_again_when_more_do() {
+  let mut lab = Lab::new(1360.0);
+  let mut list = watching();
+  let down = Condition::HostDown {
+    minutes: 5,
+  };
+  let rule = |name: &str, destinations| Rule::new(name, down, RuleHosts::Every, destinations, None);
+  list.setup.rules = vec![
+    Item::new(id(20), rule("Host down", vec![id(10)])),
+    Item::new(id(22), rule("Both", vec![id(10), id(11)])),
+    Item::new(id(23), rule("Only", vec![id(10)])),
+  ];
+  list.alerts = vec![super::alert_rules::alert(1, 1)];
+  list.all_alerts = 1;
+  list.destinations[0].waiting = 2;
+  lab.show(list.clone());
+  lab.pass("the rules did not come", |stage| {
+    stage.find("rule-".to_owned() + &String::from(id(23))).is_some()
+  });
+  lab.stage.click(SharedString::from(of("remove-", 10)));
+  assert_eq!(
+    lab.stage.label("removal-question").as_deref(),
+    Some(
+      "Remove “Home”? 3 rules use it and lose it. Then “Host down” and “Only” send nothing. 2 messages that wait \
+       there are dropped. For 10 minutes the watcher tries to send the end of its 1 open alert. Then it forgets the key."
+    )
+  );
+  lab.stage.save("destinations-remove");
+  let mut now = list.setup.rules.clone();
+  now.push(Item::new(id(24), rule("New", vec![id(10)])));
+  lab.say(refused(EditRefusal::StillUsed(now)));
+  lab.stage.click("alert-form-save");
+  lab.box_says("More rules use “Home” now");
+  let question = lab.stage.label("removal-question").unwrap();
+  assert!(
+    question.starts_with("Remove “Home”? 4 rules use it and lose it. Then “Host down”, “Only” and “New”"),
+    "{question}"
+  );
+}
 
-  fn moment(&mut self, at: i64, now: i64) -> String {
-    self.read(|mako| crate::format::moment(at, now, mako.settings.clock()))
-  }
+#[test]
+fn it_removes_one_that_no_rule_uses() {
+  let mut lab = Lab::new(1360.0);
+  let remove = SharedString::from(of("remove-", 11));
+  lab.stage.click(remove);
+  assert_eq!(
+    lab.stage.label("removal-question").as_deref(),
+    Some("Remove “Pager”? No rule uses it.")
+  );
+  lab.say(saved_as(id(11), None));
+  lab.stage.click("alert-form-save");
+  lab.pass("the form stays", |stage| !stage.shows("alert-form"));
+  assert_eq!(asked(&lab.watcher, "\"remove\""), 1);
 }
 
 #[test]
@@ -255,40 +448,6 @@ fn it_says_how_each_does_and_what_to_do() {
 }
 
 #[test]
-fn it_has_words_for_each_reason() {
-  let mut stage = Stage::with_size(1360.0, 2600.0, hosts());
-  stage.open(Screen::Alerts);
-  for (failure, words) in [
-    (CallFailure::NoAnswer, "no answer in 10 seconds"),
-    (CallFailure::NoConnection, "no connection"),
-    (CallFailure::NoSuchAddress, "there is no such address"),
-    (CallFailure::NoThread, "the thread in Discord is not there"),
-    (CallFailure::NotTrusted, "its certificate is not trusted"),
-    (CallFailure::Redirect, "it points to another address"),
-    (
-      CallFailure::Status(400),
-      "the service did not accept this message (answer 400)",
-    ),
-    (CallFailure::Status(401), "the key was refused (answer 401)"),
-    (CallFailure::Status(404), "nothing is at that address (answer 404)"),
-    (
-      CallFailure::Status(418),
-      "an answer that the watcher does not know (answer 418)",
-    ),
-    (CallFailure::Status(429), "too many messages (answer 429)"),
-    (CallFailure::Status(502), "an error at the service (answer 502)"),
-  ] {
-    stage.destinations(with(vec![(
-      "Home",
-      webhook("https://hooks.example.com/x"),
-      failing(Delivery::Fails, failure),
-    )]));
-    let said = stage.label(&of("state-", 40)).unwrap();
-    assert!(said.ends_with(&format!(": {words}")), "{said}");
-  }
-}
-
-#[test]
 fn it_says_when_discord_makes_all_its_destinations_wait() {
   let mut stage = Stage::with_size(1360.0, 2600.0, hosts());
   stage.open(Screen::Alerts);
@@ -314,132 +473,23 @@ fn it_says_when_discord_makes_all_its_destinations_wait() {
 }
 
 #[test]
-fn it_shows_none_one_five_and_twenty() {
-  let mut stage = Stage::with_size(560.0, 6000.0, hosts());
-  stage.open(Screen::Alerts);
-  stage.destinations(with(Vec::new()));
-  assert_eq!(
-    stage.label("destinations-summary").as_deref(),
-    Some("None yet. Without one, no alert leaves the watcher.")
-  );
-  for kind in ["PagerDuty", "Discord", "Sentry", "Webhook"] {
-    let card = stage.label(&format!("destination-kind-{kind}")).unwrap();
-    assert!(card.starts_with(kind), "{card}");
-  }
-  stage.save("destinations-none");
-  let long = "n".repeat(100);
-  for (count, summary) in [(1, "1 destination."), (5, "5 destinations."), (20, "20 destinations.")] {
-    let list = (0..count).map(|_| (&*long, discord(), health(Delivery::NeverUsed)));
-    let mut list = with(list.collect());
-    let down = watching().setup.rules[0].value().condition();
-    let rule = |name, to| Rule::new(name, down, RuleHosts::Every, to, None);
-    list.setup.rules = vec![
-      Item::new(id(20), rule("One", vec![id(40)])),
-      Item::new(id(21), rule("Two", vec![id(40)])),
-    ];
-    stage.destinations(list);
-    assert_eq!(stage.label("destinations-summary").as_deref(), Some(summary));
-    assert!(!stage.shows("destination-kind-Discord"));
-    assert_eq!(stage.shows("destinations-lead"), count == 20);
-    assert!(stage.label(&of("", 40)).unwrap().contains("2 rules use it."));
-    for number in (40..).take(count) {
-      assert!(stage.find(of("", number)).unwrap().bounds().right() <= px(560.0));
-    }
-  }
-  assert!(stage.label(&of("", 41)).unwrap().contains("no rule uses it."));
-  stage.save("destinations-twenty");
-}
-
-#[test]
-fn it_lets_nobody_press_anything_in_an_old_list_or_one_that_cannot_be_saved() {
-  let mut stage = Stage::with_size(1360.0, 2600.0, hosts());
-  stage.open(Screen::Alerts);
-  let lost = DestinationHealth {
-    lost: Some(Lost {
-      count: 3,
-      last: mako_model::now(),
-    }),
-    ..health(Delivery::Works)
-  };
-  let mut list = with(vec![("Home", discord(), lost)]);
-  let gone = WatcherState::NoAnswer {
-    since: None,
-  };
-  stage.show_watcher(watcher(gone, Some((list.clone(), 5))));
-  let summary = stage.label("destinations-summary").unwrap();
-  assert_eq!(summary, "As of the last contact: 1 destination.");
-  assert!(stage.label("destinations-lead").unwrap().contains("last knew them"));
-  assert!(stage.find(of("lost-", 40)).is_some() && stage.find(of("dismiss-", 40)).is_none());
-  list.can_write = false;
-  stage.destinations(list.clone());
-  assert!(stage.label("destinations-lead").unwrap().contains("cannot write"));
-  assert!(stage.find(of("dismiss-", 40)).is_none());
-  list.can_write = true;
-  stage.destinations(list);
-  assert!(stage.find(of("dismiss-", 40)).is_some());
-}
-
-#[test]
-fn it_dismisses_messages_that_never_arrived_for_every_mako() {
+fn it_says_while_a_test_runs_and_when_no_answer_came() {
   let mut lab = Lab::new(1360.0);
-  let mut list = watching();
-  let last = list.now - MINUTE;
-  for health in &mut list.destinations {
-    health.lost = Some(Lost {
-      count: 3,
-      last,
-    });
-  }
-  lab.show(list.clone());
-  lab.pass("the box did not come", |stage| stage.find(of("lost-", 10)).is_some());
-  let time = lab.stage.moment(last, list.now);
-  let text = lab.stage.label(&of("lost-", 10)).unwrap();
-  assert!(
-    text.starts_with(&format!("3 messages never arrived, the last one {time}.")),
-    "{text}"
-  );
-  lab.stage.save("destinations-lost");
-
-  let dismiss = SharedString::from(of("dismiss-", 10));
-  // A click does not move the focus, and a key does.
-  while lab.stage.find(dismiss.to_string()).unwrap().focused() != Some(true) {
-    lab.stage.press(&["tab"]);
-  }
-  lab.say(refused(EditRefusal::CannotWrite));
-  lab.stage.click(dismiss.clone());
-  lab.pass("the refusal did not come", |stage| {
-    stage.label(&of("lost-note-", 10)).as_deref() == Some("Not dismissed: the watcher could not write its file.")
+  lab.watcher.script().reaction = Reaction::Silent;
+  lab.stage.click(SharedString::from(of("test-", 10)));
+  lab.pass("nothing says that it runs", |stage| {
+    stage.find(of("testing-", 10)).is_some()
   });
-  lab.say(saved_as(id(10), None));
-  lab.stage.click(dismiss.clone());
-  list.changes += 1;
-  list.destinations[0].lost = None;
-  lab.show(list.clone());
-  lab.pass("the box stays", |stage| stage.find(of("lost-", 10)).is_none());
-  assert_eq!(lab.sent(), 2);
-  // Its button is gone, so the focus is on its row.
-  assert_eq!(lab.stage.find(of("", 10)).unwrap().focused(), Some(true));
-
-  // Another Mako removes it, and the focus goes to the next one.
-  list.setup.destinations.remove(0);
-  list.destinations.remove(0);
-  lab.show(list);
-  lab.pass("the row stays", |stage| stage.find(of("", 10)).is_none());
-  assert_eq!(lab.stage.find(of("", 11)).unwrap().focused(), Some(true));
-}
-
-fn tested(result: TestResult) -> Answer {
-  Answer::Tested {
-    answer: Some(TestAnswer::Tested {
-      may_stay_open: false,
-      result,
-    }),
-  }
-}
-
-/// How many tests went out.
-fn tests(lab: &Lab) -> usize {
-  asked(&lab.watcher, "\"type\":\"test\"")
+  assert_eq!(lab.stage.label(&of("test-", 10)).as_deref(), Some("Sending…: Home"));
+  lab.stage.save("destinations-testing");
+  lab.watcher.leave();
+  lab.pass("no result came", |stage| stage.find(of("result-", 10)).is_some());
+  let result = lab.stage.label(&of("result-", 10)).unwrap();
+  assert!(
+    result.starts_with("Home: No answer from the watcher. Mako does not know"),
+    "{result}"
+  );
+  assert!(lab.stage.find(of("testing-", 10)).is_none());
 }
 
 #[test]
@@ -478,23 +528,68 @@ fn it_sends_a_test_and_says_what_came_of_it() {
 }
 
 #[test]
-fn it_says_while_a_test_runs_and_when_no_answer_came() {
+fn it_sends_no_test_where_none_can_go() {
   let mut lab = Lab::new(1360.0);
-  lab.watcher.script().reaction = Reaction::Silent;
-  lab.stage.click(SharedString::from(of("test-", 10)));
-  lab.pass("nothing says that it runs", |stage| {
-    stage.find(of("testing-", 10)).is_some()
-  });
-  assert_eq!(lab.stage.label(&of("test-", 10)).as_deref(), Some("Sending…: Home"));
-  lab.stage.save("destinations-testing");
-  lab.watcher.leave();
-  lab.pass("no result came", |stage| stage.find(of("result-", 10)).is_some());
-  let result = lab.stage.label(&of("result-", 10)).unwrap();
-  assert!(
-    result.starts_with("Home: No answer from the watcher. Mako does not know"),
-    "{result}"
+  let mut list = watching();
+  let until = list.now + 10 * MINUTE;
+  list.destinations[0] = DestinationHealth {
+    next_try: Some(until),
+    ..health(Delivery::ToldToWait)
+  };
+  list.destinations[0].destination = id(10);
+  list.destinations[1].delivery = Delivery::Gone;
+  lab.show(list.clone());
+  lab.pass("nothing says why", |stage| stage.find(of("no-test-", 10)).is_some());
+  let time = lab.stage.moment(until, list.now);
+  assert_eq!(
+    lab.stage.label(&of("no-test-", 10)),
+    Some(format!("No test now: Discord said to wait until {time}."))
   );
-  assert!(lab.stage.find(of("testing-", 10)).is_none());
+  assert_eq!(
+    lab.stage.label(&of("no-test-", 11)).as_deref(),
+    Some("No test: the webhook is gone.")
+  );
+  lab.stage.click(SharedString::from(of("test-", 10)));
+  lab.stage.click(SharedString::from(of("test-", 11)));
+  lab.stage.draw();
+  assert_eq!(tests(&lab), 0);
+}
+
+#[test]
+fn it_shows_none_one_five_and_twenty() {
+  let mut stage = Stage::with_size(560.0, 6000.0, hosts());
+  stage.open(Screen::Alerts);
+  stage.destinations(with(Vec::new()));
+  assert_eq!(
+    stage.label("destinations-summary").as_deref(),
+    Some("None yet. Without one, no alert leaves the watcher.")
+  );
+  for kind in ["PagerDuty", "Discord", "Sentry", "Webhook"] {
+    let card = stage.label(&format!("destination-kind-{kind}")).unwrap();
+    assert!(card.starts_with(kind), "{card}");
+  }
+  stage.save("destinations-none");
+  let long = "n".repeat(100);
+  for (count, summary) in [(1, "1 destination."), (5, "5 destinations."), (20, "20 destinations.")] {
+    let list = (0..count).map(|_| (&*long, discord(), health(Delivery::NeverUsed)));
+    let mut list = with(list.collect());
+    let down = watching().setup.rules[0].value().condition();
+    let rule = |name, to| Rule::new(name, down, RuleHosts::Every, to, None);
+    list.setup.rules = vec![
+      Item::new(id(20), rule("One", vec![id(40)])),
+      Item::new(id(21), rule("Two", vec![id(40)])),
+    ];
+    stage.destinations(list);
+    assert_eq!(stage.label("destinations-summary").as_deref(), Some(summary));
+    assert!(!stage.shows("destination-kind-Discord"));
+    assert_eq!(stage.shows("destinations-lead"), count == 20);
+    assert!(stage.label(&of("", 40)).unwrap().contains("2 rules use it."));
+    for number in (40..).take(count) {
+      assert!(stage.find(of("", number)).unwrap().bounds().right() <= px(560.0));
+    }
+  }
+  assert!(stage.label(&of("", 41)).unwrap().contains("no rule uses it."));
+  stage.save("destinations-twenty");
 }
 
 #[test]
@@ -536,101 +631,6 @@ fn it_shows_the_test_of_another_mako() {
   lab.stage.open(Screen::Alerts);
   lab.stage.draw();
   assert!(lab.stage.find(of("result-", 10)).is_none());
-}
-
-#[test]
-fn it_sends_no_test_where_none_can_go() {
-  let mut lab = Lab::new(1360.0);
-  let mut list = watching();
-  let until = list.now + 10 * MINUTE;
-  list.destinations[0] = DestinationHealth {
-    next_try: Some(until),
-    ..health(Delivery::ToldToWait)
-  };
-  list.destinations[0].destination = id(10);
-  list.destinations[1].delivery = Delivery::Gone;
-  lab.show(list.clone());
-  lab.pass("nothing says why", |stage| stage.find(of("no-test-", 10)).is_some());
-  let time = lab.stage.moment(until, list.now);
-  assert_eq!(
-    lab.stage.label(&of("no-test-", 10)),
-    Some(format!("No test now: Discord said to wait until {time}."))
-  );
-  assert_eq!(
-    lab.stage.label(&of("no-test-", 11)).as_deref(),
-    Some("No test: the webhook is gone.")
-  );
-  lab.stage.click(SharedString::from(of("test-", 10)));
-  lab.stage.click(SharedString::from(of("test-", 11)));
-  lab.stage.draw();
-  assert_eq!(tests(&lab), 0);
-}
-
-fn old_place(name: &str, service: ServiceKind, to_end: usize, may_be_open: usize, until: Option<i64>) -> OldPlace {
-  OldPlace {
-    id: PlaceId::random().unwrap(),
-    may_be_open,
-    name: name.into(),
-    service,
-    to_end,
-    until,
-  }
-}
-
-#[test]
-fn it_removes_one_that_no_rule_uses() {
-  let mut lab = Lab::new(1360.0);
-  let remove = SharedString::from(of("remove-", 11));
-  lab.stage.click(remove);
-  assert_eq!(
-    lab.stage.label("removal-question").as_deref(),
-    Some("Remove “Pager”? No rule uses it.")
-  );
-  lab.say(saved_as(id(11), None));
-  lab.stage.click("alert-form-save");
-  lab.pass("the form stays", |stage| !stage.shows("alert-form"));
-  assert_eq!(asked(&lab.watcher, "\"remove\""), 1);
-}
-
-#[test]
-fn it_names_the_rules_that_use_one_and_asks_again_when_more_do() {
-  let mut lab = Lab::new(1360.0);
-  let mut list = watching();
-  let down = Condition::HostDown {
-    minutes: 5,
-  };
-  let rule = |name: &str, destinations| Rule::new(name, down, RuleHosts::Every, destinations, None);
-  list.setup.rules = vec![
-    Item::new(id(20), rule("Host down", vec![id(10)])),
-    Item::new(id(22), rule("Both", vec![id(10), id(11)])),
-    Item::new(id(23), rule("Only", vec![id(10)])),
-  ];
-  list.alerts = vec![super::alert_rules::alert(1, 1)];
-  list.all_alerts = 1;
-  list.destinations[0].waiting = 2;
-  lab.show(list.clone());
-  lab.pass("the rules did not come", |stage| {
-    stage.find("rule-".to_owned() + &String::from(id(23))).is_some()
-  });
-  lab.stage.click(SharedString::from(of("remove-", 10)));
-  assert_eq!(
-    lab.stage.label("removal-question").as_deref(),
-    Some(
-      "Remove “Home”? 3 rules use it and lose it. Then “Host down” and “Only” send nothing. 2 messages that wait \
-       there are dropped. For 10 minutes the watcher tries to send the end of its 1 open alert. Then it forgets the key."
-    )
-  );
-  lab.stage.save("destinations-remove");
-  let mut now = list.setup.rules.clone();
-  now.push(Item::new(id(24), rule("New", vec![id(10)])));
-  lab.say(refused(EditRefusal::StillUsed(now)));
-  lab.stage.click("alert-form-save");
-  lab.box_says("More rules use “Home” now");
-  let question = lab.stage.label("removal-question").unwrap();
-  assert!(
-    question.starts_with("Remove “Home”? 4 rules use it and lose it. Then “Host down”, “Only” and “New”"),
-    "{question}"
-  );
 }
 
 #[test]

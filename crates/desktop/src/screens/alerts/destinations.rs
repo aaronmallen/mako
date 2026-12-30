@@ -104,140 +104,6 @@ impl Dismissal {
   }
 }
 
-/// How a destination does, in words.
-#[derive(Debug, PartialEq)]
-struct State {
-  help: String,
-  title: String,
-  tone: Tone,
-}
-
-impl State {
-  fn new(tone: Tone, title: impl Into<String>, help: impl Into<String>) -> Self {
-    Self {
-      help: help.into(),
-      title: title.into(),
-      tone,
-    }
-  }
-
-  fn of(item: &Item<ShownDestination>, watching: &Watching, clock: &Clock) -> Self {
-    let Some(health) = health(watching, item.id()) else {
-      return Self::new(Tone::Quiet, "Not known yet", "");
-    };
-    let service = item.value().service();
-    let time = |at| format::moment(at, watching.now, clock);
-    let since = health
-      .failing_since
-      .map_or("now".to_owned(), |at| format!("since {}", time(at)));
-    let waiting = waiting(health, &time);
-    match health.delivery {
-      Delivery::Fails => {
-        let title = match health.failure {
-          Some(failure) => format!("Fails {since}: {}", reason(failure)),
-          None => format!("Fails {since}"),
-        };
-        let help = match (health.waiting, health.next_try) {
-          (0, _) => "Nothing waits. The watcher tries again with the next alert.".to_owned(),
-          (_, Some(at)) => format!(
-            "The watcher tries again at {}, with longer waits up to 15 minutes. {waiting} {} The other destinations are \
-             not held up.",
-            time(at),
-            go_out(health.waiting)
-          ),
-          (_, None) => format!(
-            "The watcher tries again now, with longer waits up to 15 minutes. {waiting} {} The other destinations are \
-             not held up.",
-            go_out(health.waiting)
-          ),
-        };
-        Self::new(Tone::Warning, title, help)
-      }
-      Delivery::Gone => Self::new(
-        Tone::Bad,
-        "Gone",
-        "Discord says that this webhook does not exist, and asks not to call it again. The watcher stopped trying, and a \
-         test is not possible. Edit it and give it a new address.",
-      ),
-      Delivery::NeverUsed => Self::new(
-        Tone::Quiet,
-        "Never used",
-        "Nothing was sent yet. Send a test to see that it arrives.",
-      ),
-      Delivery::Refused => refused(service, health, &since, &waiting, &time),
-      Delivery::ToldToWait => {
-        let title = match health.next_try {
-          Some(at) => format!("Told to wait until {}", time(at)),
-          None => "Told to wait".into(),
-        };
-        let why = match service {
-          ShownService::Discord {
-            ..
-          } if shares_wait(item.id(), health, watching) => {
-            "Discord had too many messages and named this time. It says so for all its webhooks at once, so each Discord \
-             destination waits."
-          }
-          ShownService::Discord {
-            ..
-          } => "Discord had too many messages and named this time.",
-          ShownService::PagerDuty {
-            ..
-          } => "PagerDuty asked for this pause.",
-          ShownService::Sentry {
-            ..
-          } => "Sentry asked for this pause.",
-          ShownService::Webhook {
-            ..
-          } => "Your server asked for this pause.",
-        };
-        Self::new(
-          Tone::Warning,
-          title,
-          joined(&[why, "Nothing to do but wait.", &waiting]),
-        )
-      }
-      // A message that just came is on its way, and says nothing about a failure before.
-      Delivery::Works if health.waiting_since.is_some_and(|at| watching.now - at >= LATE) => {
-        let help = if health.waiting == 1 {
-          "1 waiting message goes out now. It keeps the time at which its alert started or ended.".to_owned()
-        } else {
-          format!(
-            "{} waiting messages go out now, oldest first. Each keeps the time at which its alert started or ended.",
-            format::count(health.waiting)
-          )
-        };
-        Self::new(Tone::Good, "Works again", help)
-      }
-      Delivery::Works => {
-        let title = match health.arrived {
-          Some(at) => format!("Works, last sent {}", time(at)),
-          None => "Works".into(),
-        };
-        Self::new(Tone::Good, title, "")
-      }
-    }
-  }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Tone {
-  Bad,
-  Good,
-  Quiet,
-  Warning,
-}
-
-impl Tone {
-  pub(super) const fn color(self, palette: &Palette) -> Rgba {
-    match self {
-      Self::Bad => palette.bad,
-      Self::Good => palette.good,
-      Self::Quiet => palette.muted,
-      Self::Warning => palette.warn,
-    }
-  }
-}
-
 impl Mako {
   pub(super) fn destinations_part(
     &self,
@@ -480,41 +346,33 @@ impl Mako {
       .children(form)
   }
 
-  fn remove_destination(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
-    let Some(shown) = self.alerts.watcher.shown() else {
+  fn dismiss_lost(&mut self, id: ItemId, cx: &mut Context<Self>) {
+    let mut change = self.monitor.change_watcher(Instruction::DismissLost(id));
+    let Some(dismissal) = self.alerts.destinations.dismissals.get_mut(&id) else {
       return;
     };
-    let watching = shown.watching.clone();
-    let item = watching.setup.destinations.iter().find(|item| item.id() == id);
-    let (Some(item), Some(row)) = (item, self.alerts.destinations.rows.get(id)) else {
-      return;
-    };
-    let name = item.value().name().clone();
-    let users: Vec<_> = watching
-      .setup
-      .rules
-      .iter()
-      .filter(|rule| rule.value().destinations().contains(&id))
-      .cloned()
-      .collect();
-    let waiting = health(&watching, id).map_or(0, |health| health.waiting);
-    let open = open_alerts(&watching, id);
-    let asked = name.clone();
-    let removal = Removal {
-      edit: Box::new(|id, version, rules| {
-        Edit::Destination(ItemEdit::Remove {
-          id,
-          rules,
-          version,
-        })
-      }),
-      item: format!("“{name}”"),
-      question: Box::new(move |rules| removal_question(&asked, rules, id, waiting, open)),
-      rules: users,
-    };
-    let after = self.alerts.destinations.rows.after(&watching.setup.destinations, id);
-    let form = Form::new(Part::Destinations, Some((id, item.version())), removal, &row.remove, cx).removing(after);
-    self.open_alert_form(form, window, cx);
+    dismissal.note = None;
+    dismissal.task = Some(cx.spawn(async move |this, cx| {
+      while let Some(news) = change.next().await {
+        let is_last = news != ChangeNews::NoAnswer;
+        let is_open = this.update(cx, |this, cx| this.hear_dismissal(id, &news, cx));
+        if is_last || is_open.is_err() {
+          return;
+        }
+      }
+    }));
+    cx.notify();
+  }
+
+  fn hear_dismissal(&mut self, id: ItemId, news: &ChangeNews, cx: &mut Context<Self>) {
+    if let Some(dismissal) = self.alerts.destinations.dismissals.get_mut(&id) {
+      dismissal.note = not_dismissed(news);
+      if *news != ChangeNews::NoAnswer {
+        dismissal.task = None;
+      }
+    }
+    self.follow_agents(cx);
+    cx.notify();
   }
 
   /// What a destination is, with a card for each kind that opens the form on it.
@@ -579,35 +437,6 @@ impl Mako {
       .py(px(16.0))
       .child("A destination is where alerts go. Without one, no alert leaves the watcher. Pick the kind you use:")
       .child(div().flex().flex_wrap().gap(px(10.0)).children(cards))
-  }
-
-  fn dismiss_lost(&mut self, id: ItemId, cx: &mut Context<Self>) {
-    let mut change = self.monitor.change_watcher(Instruction::DismissLost(id));
-    let Some(dismissal) = self.alerts.destinations.dismissals.get_mut(&id) else {
-      return;
-    };
-    dismissal.note = None;
-    dismissal.task = Some(cx.spawn(async move |this, cx| {
-      while let Some(news) = change.next().await {
-        let is_last = news != ChangeNews::NoAnswer;
-        let is_open = this.update(cx, |this, cx| this.hear_dismissal(id, &news, cx));
-        if is_last || is_open.is_err() {
-          return;
-        }
-      }
-    }));
-    cx.notify();
-  }
-
-  fn hear_dismissal(&mut self, id: ItemId, news: &ChangeNews, cx: &mut Context<Self>) {
-    if let Some(dismissal) = self.alerts.destinations.dismissals.get_mut(&id) {
-      dismissal.note = not_dismissed(news);
-      if *news != ChangeNews::NoAnswer {
-        dismissal.task = None;
-      }
-    }
-    self.follow_agents(cx);
-    cx.notify();
   }
 
   /// The box about the messages that never arrived.
@@ -690,6 +519,216 @@ impl Mako {
       )
       .children(dismiss)
   }
+
+  fn remove_destination(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
+    let Some(shown) = self.alerts.watcher.shown() else {
+      return;
+    };
+    let watching = shown.watching.clone();
+    let item = watching.setup.destinations.iter().find(|item| item.id() == id);
+    let (Some(item), Some(row)) = (item, self.alerts.destinations.rows.get(id)) else {
+      return;
+    };
+    let name = item.value().name().clone();
+    let users: Vec<_> = watching
+      .setup
+      .rules
+      .iter()
+      .filter(|rule| rule.value().destinations().contains(&id))
+      .cloned()
+      .collect();
+    let waiting = health(&watching, id).map_or(0, |health| health.waiting);
+    let open = open_alerts(&watching, id);
+    let asked = name.clone();
+    let removal = Removal {
+      edit: Box::new(|id, version, rules| {
+        Edit::Destination(ItemEdit::Remove {
+          id,
+          rules,
+          version,
+        })
+      }),
+      item: format!("“{name}”"),
+      question: Box::new(move |rules| removal_question(&asked, rules, id, waiting, open)),
+      rules: users,
+    };
+    let after = self.alerts.destinations.rows.after(&watching.setup.destinations, id);
+    let form = Form::new(Part::Destinations, Some((id, item.version())), removal, &row.remove, cx).removing(after);
+    self.open_alert_form(form, window, cx);
+  }
+}
+
+/// How a destination does, in words.
+#[derive(Debug, PartialEq)]
+struct State {
+  help: String,
+  title: String,
+  tone: Tone,
+}
+
+impl State {
+  fn new(tone: Tone, title: impl Into<String>, help: impl Into<String>) -> Self {
+    Self {
+      help: help.into(),
+      title: title.into(),
+      tone,
+    }
+  }
+
+  fn of(item: &Item<ShownDestination>, watching: &Watching, clock: &Clock) -> Self {
+    let Some(health) = health(watching, item.id()) else {
+      return Self::new(Tone::Quiet, "Not known yet", "");
+    };
+    let service = item.value().service();
+    let time = |at| format::moment(at, watching.now, clock);
+    let since = health
+      .failing_since
+      .map_or("now".to_owned(), |at| format!("since {}", time(at)));
+    let waiting = waiting(health, &time);
+    match health.delivery {
+      Delivery::Fails => {
+        let title = match health.failure {
+          Some(failure) => format!("Fails {since}: {}", reason(failure)),
+          None => format!("Fails {since}"),
+        };
+        let help = match (health.waiting, health.next_try) {
+          (0, _) => "Nothing waits. The watcher tries again with the next alert.".to_owned(),
+          (_, Some(at)) => format!(
+            "The watcher tries again at {}, with longer waits up to 15 minutes. {waiting} {} The other destinations are \
+             not held up.",
+            time(at),
+            go_out(health.waiting)
+          ),
+          (_, None) => format!(
+            "The watcher tries again now, with longer waits up to 15 minutes. {waiting} {} The other destinations are \
+             not held up.",
+            go_out(health.waiting)
+          ),
+        };
+        Self::new(Tone::Warning, title, help)
+      }
+      Delivery::Gone => Self::new(
+        Tone::Bad,
+        "Gone",
+        "Discord says that this webhook does not exist, and asks not to call it again. The watcher stopped trying, and a \
+         test is not possible. Edit it and give it a new address.",
+      ),
+      Delivery::NeverUsed => Self::new(
+        Tone::Quiet,
+        "Never used",
+        "Nothing was sent yet. Send a test to see that it arrives.",
+      ),
+      Delivery::Refused => refused(service, health, &since, &waiting, &time),
+      Delivery::ToldToWait => {
+        let title = match health.next_try {
+          Some(at) => format!("Told to wait until {}", time(at)),
+          None => "Told to wait".into(),
+        };
+        let why = match service {
+          ShownService::Discord {
+            ..
+          } if shares_wait(item.id(), health, watching) => {
+            "Discord had too many messages and named this time. It says so for all its webhooks at once, so each Discord \
+             destination waits."
+          }
+          ShownService::Discord {
+            ..
+          } => "Discord had too many messages and named this time.",
+          ShownService::PagerDuty {
+            ..
+          } => "PagerDuty asked for this pause.",
+          ShownService::Sentry {
+            ..
+          } => "Sentry asked for this pause.",
+          ShownService::Webhook {
+            ..
+          } => "Your server asked for this pause.",
+        };
+        Self::new(
+          Tone::Warning,
+          title,
+          joined(&[why, "Nothing to do but wait.", &waiting]),
+        )
+      }
+      // A message that just came is on its way, and says nothing about a failure before.
+      Delivery::Works if health.waiting_since.is_some_and(|at| watching.now - at >= LATE) => {
+        let help = if health.waiting == 1 {
+          "1 waiting message goes out now. It keeps the time at which its alert started or ended.".to_owned()
+        } else {
+          format!(
+            "{} waiting messages go out now, oldest first. Each keeps the time at which its alert started or ended.",
+            format::count(health.waiting)
+          )
+        };
+        Self::new(Tone::Good, "Works again", help)
+      }
+      Delivery::Works => {
+        let title = match health.arrived {
+          Some(at) => format!("Works, last sent {}", time(at)),
+          None => "Works".into(),
+        };
+        Self::new(Tone::Good, title, "")
+      }
+    }
+  }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Tone {
+  Bad,
+  Good,
+  Quiet,
+  Warning,
+}
+
+impl Tone {
+  pub(super) const fn color(self, palette: &Palette) -> Rgba {
+    match self {
+      Self::Bad => palette.bad,
+      Self::Good => palette.good,
+      Self::Quiet => palette.muted,
+      Self::Warning => palette.warn,
+    }
+  }
+}
+
+/// What the user reads when a press on "Dismiss" did not simply work.
+pub(super) fn not_dismissed(news: &ChangeNews) -> Option<String> {
+  let text = match news {
+    ChangeNews::MovedOn(_) | ChangeNews::Saved(_) => return None,
+    ChangeNews::CannotTell => "Mako cannot tell whether the watcher dismissed it. If it still shows, press again.",
+    ChangeNews::NoAnswer => {
+      "The watcher did not answer. It may or may not have dismissed this. Mako asks once it reaches the watcher."
+    }
+    ChangeNews::NotRunning => "Not dismissed: the watcher does not run now.",
+    ChangeNews::NotSaved => "Not dismissed: the watcher did not answer. Try again.",
+    ChangeNews::NotSent(_) => "Not dismissed: Mako cannot reach the watcher.",
+    ChangeNews::Refused(EditRefusal::CannotWrite) => "Not dismissed: the watcher could not write its file.",
+    ChangeNews::Refused(_) => "Not dismissed: the watcher refused it.",
+  };
+  Some(text.into())
+}
+
+pub(super) fn reason(failure: CallFailure) -> String {
+  match failure {
+    CallFailure::NoAnswer => "no answer in 10 seconds".into(),
+    CallFailure::NoConnection => "no connection".into(),
+    CallFailure::NoSuchAddress => "there is no such address".into(),
+    CallFailure::NoThread => "the thread in Discord is not there".into(),
+    CallFailure::NotTrusted => "its certificate is not trusted".into(),
+    CallFailure::Redirect => "it points to another address".into(),
+    CallFailure::Status(status) => {
+      let what = match status {
+        400 | 413 | 415 | 422 => "the service did not accept this message",
+        401 | 403 => "the key was refused",
+        404 | 410 => "nothing is at that address",
+        429 => "too many messages",
+        500.. => "an error at the service",
+        _ => "an answer that the watcher does not know",
+      };
+      format!("{what} (answer {status})")
+    }
+  }
 }
 
 const fn go_out(waiting: usize) -> &'static str {
@@ -738,21 +777,13 @@ fn mark_of(kind: &str, palette: &Palette) -> impl IntoElement + use<> {
     .child(sign)
 }
 
-/// What the user reads when a press on "Dismiss" did not simply work.
-pub(super) fn not_dismissed(news: &ChangeNews) -> Option<String> {
-  let text = match news {
-    ChangeNews::MovedOn(_) | ChangeNews::Saved(_) => return None,
-    ChangeNews::CannotTell => "Mako cannot tell whether the watcher dismissed it. If it still shows, press again.",
-    ChangeNews::NoAnswer => {
-      "The watcher did not answer. It may or may not have dismissed this. Mako asks once it reaches the watcher."
-    }
-    ChangeNews::NotRunning => "Not dismissed: the watcher does not run now.",
-    ChangeNews::NotSaved => "Not dismissed: the watcher did not answer. Try again.",
-    ChangeNews::NotSent(_) => "Not dismissed: Mako cannot reach the watcher.",
-    ChangeNews::Refused(EditRefusal::CannotWrite) => "Not dismissed: the watcher could not write its file.",
-    ChangeNews::Refused(_) => "Not dismissed: the watcher refused it.",
+/// How many open alerts send to a destination.
+fn open_alerts(watching: &Watching, id: ItemId) -> usize {
+  let sends_there = |rule: ItemId| {
+    let rule = watching.setup.rules.iter().find(|item| item.id() == rule);
+    rule.is_some_and(|rule| rule.value().destinations().contains(&id))
   };
-  Some(text.into())
+  watching.alerts.iter().filter(|alert| sends_there(alert.rule)).count()
 }
 
 const fn origin(service: &ShownService) -> Option<&Origin> {
@@ -793,28 +824,6 @@ fn place(service: &ShownService) -> String {
     } => format!("{origin}/…"),
     // It is always https there, but for a Sentry of one's own.
     _ => origin.strip_prefix("https://").unwrap_or(&origin).to_owned(),
-  }
-}
-
-pub(super) fn reason(failure: CallFailure) -> String {
-  match failure {
-    CallFailure::NoAnswer => "no answer in 10 seconds".into(),
-    CallFailure::NoConnection => "no connection".into(),
-    CallFailure::NoSuchAddress => "there is no such address".into(),
-    CallFailure::NoThread => "the thread in Discord is not there".into(),
-    CallFailure::NotTrusted => "its certificate is not trusted".into(),
-    CallFailure::Redirect => "it points to another address".into(),
-    CallFailure::Status(status) => {
-      let what = match status {
-        400 | 413 | 415 | 422 => "the service did not accept this message",
-        401 | 403 => "the key was refused",
-        404 | 410 => "nothing is at that address",
-        429 => "too many messages",
-        500.. => "an error at the service",
-        _ => "an answer that the watcher does not know",
-      };
-      format!("{what} (answer {status})")
-    }
   }
 }
 
@@ -864,37 +873,6 @@ fn refused(
   State::new(Tone::Bad, title, joined(&[what, &next, advice, waiting]))
 }
 
-/// Whether another Discord destination waits for the same time.
-fn shares_wait(id: ItemId, health: &DestinationHealth, watching: &Watching) -> bool {
-  let mut others = watching.setup.destinations.iter().filter(|item| item.id() != id);
-  others.any(|item| {
-    let is_discord = matches!(item.value().service(), ShownService::Discord { .. });
-    let other = self::health(watching, item.id());
-    is_discord && other.is_some_and(|other| other.delivery == health.delivery && other.next_try == health.next_try)
-  })
-}
-
-/// Says how many messages wait and since when, or nothing.
-fn waiting(health: &DestinationHealth, time: &impl Fn(i64) -> String) -> String {
-  let since = health.waiting_since.map(time);
-  match (health.waiting, since) {
-    (0, _) => String::new(),
-    (1, Some(since)) => format!("1 message waits, since {since}."),
-    (1, None) => "1 message waits.".into(),
-    (count, Some(since)) => format!("{} messages wait, the oldest since {since}.", format::count(count)),
-    (count, None) => format!("{} messages wait.", format::count(count)),
-  }
-}
-
-/// How many open alerts send to a destination.
-fn open_alerts(watching: &Watching, id: ItemId) -> usize {
-  let sends_there = |rule: ItemId| {
-    let rule = watching.setup.rules.iter().find(|item| item.id() == rule);
-    rule.is_some_and(|rule| rule.value().destinations().contains(&id))
-  };
-  watching.alerts.iter().filter(|alert| sends_there(alert.rule)).count()
-}
-
 /// The question before a destination goes, with the rules that use it now.
 fn removal_question(name: &str, rules: &[Item<Rule>], id: ItemId, waiting: usize, open: usize) -> String {
   let mut said = format!("Remove “{name}”?");
@@ -928,4 +906,26 @@ fn removal_question(name: &str, rules: &[Item<Rule>], id: ItemId, waiting: usize
     }
   }
   said
+}
+
+/// Whether another Discord destination waits for the same time.
+fn shares_wait(id: ItemId, health: &DestinationHealth, watching: &Watching) -> bool {
+  let mut others = watching.setup.destinations.iter().filter(|item| item.id() != id);
+  others.any(|item| {
+    let is_discord = matches!(item.value().service(), ShownService::Discord { .. });
+    let other = self::health(watching, item.id());
+    is_discord && other.is_some_and(|other| other.delivery == health.delivery && other.next_try == health.next_try)
+  })
+}
+
+/// Says how many messages wait and since when, or nothing.
+fn waiting(health: &DestinationHealth, time: &impl Fn(i64) -> String) -> String {
+  let since = health.waiting_since.map(time);
+  match (health.waiting, since) {
+    (0, _) => String::new(),
+    (1, Some(since)) => format!("1 message waits, since {since}."),
+    (1, None) => "1 message waits.".into(),
+    (count, Some(since)) => format!("{} messages wait, the oldest since {since}.", format::count(count)),
+    (count, None) => format!("{} messages wait.", format::count(count)),
+  }
 }

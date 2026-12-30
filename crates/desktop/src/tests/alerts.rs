@@ -11,15 +11,6 @@ use super::*;
 const MINUTE: i64 = 60_000;
 
 impl Stage {
-  /// What a screen reader says for each fact in the panel of the watcher.
-  fn facts(&mut self) -> Vec<String> {
-    let names = ["Last contact", "Hosts", "Rules", "Destinations", "Outside address"];
-    names
-      .iter()
-      .filter_map(|name| self.label(&format!("watcher-fact-{name}")))
-      .collect()
-  }
-
   /// Shows a watcher as if the monitor had heard this of it.
   pub(super) fn show_watcher(&mut self, watcher: Watcher) {
     let mako = self.mako.clone();
@@ -31,10 +22,30 @@ impl Stage {
     });
     self.draw();
   }
+
+  /// What a screen reader says for each fact in the panel of the watcher.
+  fn facts(&mut self) -> Vec<String> {
+    let names = ["Last contact", "Hosts", "Rules", "Destinations", "Outside address"];
+    names
+      .iter()
+      .filter_map(|name| self.label(&format!("watcher-fact-{name}")))
+      .collect()
+  }
 }
 
 pub(super) fn id(number: u8) -> ItemId {
   format!("{number:016x}").try_into().unwrap()
+}
+
+/// A watcher in this state, with a setup from so many minutes ago if there is one.
+pub(super) fn watcher(state: WatcherState, shown: Option<(Watching, i64)>) -> Watcher {
+  let is_old = state != WatcherState::Watching;
+  let shown = shown.map(|(watching, minutes)| Shown {
+    at: mako_model::now() - minutes * MINUTE,
+    is_old,
+    watching: Arc::new(watching),
+  });
+  Watcher::new(shown, state)
 }
 
 /// A watcher of three hosts with two rules, two destinations and an outside address.
@@ -117,17 +128,6 @@ pub(super) fn watching() -> Watching {
   }
 }
 
-/// A watcher in this state, with a setup from so many minutes ago if there is one.
-pub(super) fn watcher(state: WatcherState, shown: Option<(Watching, i64)>) -> Watcher {
-  let is_old = state != WatcherState::Watching;
-  let shown = shown.map(|(watching, minutes)| Shown {
-    at: mako_model::now() - minutes * MINUTE,
-    is_old,
-    watching: Arc::new(watching),
-  });
-  Watcher::new(shown, state)
-}
-
 mod open_alerts {
   use pretty_assertions::assert_eq;
 
@@ -170,6 +170,35 @@ mod open_alerts {
   }
 
   #[test]
+  fn it_cuts_a_long_name_until_somebody_presses_it() {
+    let mut stage = Stage::with_size(560.0, 1400.0, hosts());
+    stage.turn_theme(Mode::Light);
+    stage.open(Screen::Alerts);
+    let long = "photo-library-with-face-search-".repeat(6);
+    let disk = Trouble::DiskFull {
+      disk: "/srv".into(),
+      limit: 90.0,
+      value: None,
+    };
+    stage.show_watcher(with(vec![
+      alert(1, 1, 1, crashed(&long)),
+      alert(2, 2, 2, disk),
+      alert(3, 3, 3, down()),
+    ]));
+    let height = |stage: &mut Stage| stage.find(name("alert-text", 1)).unwrap().bounds().size.height;
+    let short = height(&mut stage);
+    assert!(stage.label(&name("alert", 1)).unwrap().contains(&long));
+    assert_eq!(stage.label(&name("alert-text", 1)).as_deref(), Some("Show all of it"));
+    stage.save("alerts-long");
+    stage.click(SharedString::from(name("alert-text", 1)));
+    assert!(height(&mut stage) > short * 2.0);
+    let right = stage.find(name("alert", 1)).unwrap().bounds().right();
+    assert!(right <= px(560.0));
+    stage.click(SharedString::from(name("alert-text", 1)));
+    assert_eq!(height(&mut stage), short);
+  }
+
+  #[test]
   fn it_leads_only_to_a_host_of_this_mako() {
     let mut stage = Stage::new(hosts());
     let host = Host::new("my-nas", "other.lan:1", SourceType::Agent).unwrap();
@@ -196,25 +225,50 @@ mod open_alerts {
   }
 
   #[test]
-  fn it_tells_nothing_wrong_from_nothing_watched() {
+  fn it_marks_what_starts_and_ends_and_keeps_the_focus() {
     let mut stage = Stage::new(hosts());
     stage.open(Screen::Alerts);
-    stage.show_watcher(with(Vec::new()));
-    assert_eq!(
-      stage.label("no-open-alerts").as_deref(),
-      Some("Nothing is wrong. The watcher watches 3 hosts and no rule is over its limit.")
+    let (first, second) = (alert(1, 1, 5, down()), alert(2, 1, 9, crashed("plex")));
+    stage.show_watcher(with(vec![first.clone(), second.clone()]));
+    let spoken = stage.label(&name("alert", 1)).unwrap();
+    assert!(
+      spoken.starts_with("Host down on nas. nas is down: no answer. since "),
+      "{spoken}"
     );
-    assert_eq!(stage.label("open-alerts-count").as_deref(), Some("Open now: none"));
-    let mut empty = watching();
-    empty.setup.hosts.clear();
-    stage.show_watcher(watcher(WatcherState::Watching, Some((empty, 0))));
-    assert_eq!(
-      stage.label("no-open-alerts").as_deref(),
-      Some("Nothing is open, and nothing can open yet: no rule covers a host.")
-    );
-    stage.show_watcher(watcher(WatcherState::Connecting, None));
-    assert!(!stage.shows("no-open-alerts"));
-    assert!(!stage.shows("open-alerts-count"));
+    assert!(spoken.ends_with(". Rule Busy."), "{spoken}");
+    assert!(!spoken.contains("new"));
+    let focused = |stage: &mut Stage| {
+      [name("alert", 1), name("alert", 2), "open-alerts-title".to_owned()]
+        .into_iter()
+        .find(|id| {
+          stage
+            .find(id.clone())
+            .is_some_and(|element| element.focused() == Some(true))
+        })
+    };
+    stage.press(&["tab"]);
+    assert_eq!(focused(&mut stage), Some(name("alert", 1)));
+    let third = alert(3, 1, 0, crashed("photos"));
+    stage.show_watcher(with(vec![third.clone(), second.clone()]));
+    assert!(stage.label(&name("alert", 3)).unwrap().contains(", new. Rule"));
+    assert!(stage.label(&name("alert", 1)).unwrap().contains(", ended at "));
+    assert_eq!(focused(&mut stage), Some(name("alert", 2)));
+    assert_eq!(stage.label("open-alerts-count").as_deref(), Some("Open now: 2 alerts"));
+    stage.save("alerts-ended");
+    stage.show_watcher(with(vec![third]));
+    assert_eq!(focused(&mut stage).as_deref(), Some("open-alerts-title"));
+    let mako = stage.mako.clone();
+    let later = mako_model::now() + MINUTE;
+    let has_changed = stage
+      .cx
+      .update(|cx| mako.update(cx, |mako, cx| mako.alerts.follow(Watcher::default(), later, cx)));
+    assert!(has_changed);
+    stage.cx.update(|cx| mako.update(cx, |_, cx| cx.notify()));
+    stage.draw();
+    assert_eq!(stage.label(&name("alert", 1)), None);
+    assert!(!stage.label(&name("alert", 3)).unwrap().contains("new"));
+    stage.show_watcher(watcher(WatcherState::Stopped, None));
+    assert_eq!(stage.find("watcher-title".into()).unwrap().focused(), Some(true));
   }
 
   #[test]
@@ -269,79 +323,79 @@ mod open_alerts {
   }
 
   #[test]
-  fn it_marks_what_starts_and_ends_and_keeps_the_focus() {
+  fn it_tells_nothing_wrong_from_nothing_watched() {
     let mut stage = Stage::new(hosts());
     stage.open(Screen::Alerts);
-    let (first, second) = (alert(1, 1, 5, down()), alert(2, 1, 9, crashed("plex")));
-    stage.show_watcher(with(vec![first.clone(), second.clone()]));
-    let spoken = stage.label(&name("alert", 1)).unwrap();
-    assert!(
-      spoken.starts_with("Host down on nas. nas is down: no answer. since "),
-      "{spoken}"
+    stage.show_watcher(with(Vec::new()));
+    assert_eq!(
+      stage.label("no-open-alerts").as_deref(),
+      Some("Nothing is wrong. The watcher watches 3 hosts and no rule is over its limit.")
     );
-    assert!(spoken.ends_with(". Rule Busy."), "{spoken}");
-    assert!(!spoken.contains("new"));
-    let focused = |stage: &mut Stage| {
-      [name("alert", 1), name("alert", 2), "open-alerts-title".to_owned()]
-        .into_iter()
-        .find(|id| {
-          stage
-            .find(id.clone())
-            .is_some_and(|element| element.focused() == Some(true))
-        })
-    };
-    stage.press(&["tab"]);
-    assert_eq!(focused(&mut stage), Some(name("alert", 1)));
-    let third = alert(3, 1, 0, crashed("photos"));
-    stage.show_watcher(with(vec![third.clone(), second.clone()]));
-    assert!(stage.label(&name("alert", 3)).unwrap().contains(", new. Rule"));
-    assert!(stage.label(&name("alert", 1)).unwrap().contains(", ended at "));
-    assert_eq!(focused(&mut stage), Some(name("alert", 2)));
-    assert_eq!(stage.label("open-alerts-count").as_deref(), Some("Open now: 2 alerts"));
-    stage.save("alerts-ended");
-    stage.show_watcher(with(vec![third]));
-    assert_eq!(focused(&mut stage).as_deref(), Some("open-alerts-title"));
-    let mako = stage.mako.clone();
-    let later = mako_model::now() + MINUTE;
-    let has_changed = stage
-      .cx
-      .update(|cx| mako.update(cx, |mako, cx| mako.alerts.follow(Watcher::default(), later, cx)));
-    assert!(has_changed);
-    stage.cx.update(|cx| mako.update(cx, |_, cx| cx.notify()));
-    stage.draw();
-    assert_eq!(stage.label(&name("alert", 1)), None);
-    assert!(!stage.label(&name("alert", 3)).unwrap().contains("new"));
-    stage.show_watcher(watcher(WatcherState::Stopped, None));
-    assert_eq!(stage.find("watcher-title".into()).unwrap().focused(), Some(true));
+    assert_eq!(stage.label("open-alerts-count").as_deref(), Some("Open now: none"));
+    let mut empty = watching();
+    empty.setup.hosts.clear();
+    stage.show_watcher(watcher(WatcherState::Watching, Some((empty, 0))));
+    assert_eq!(
+      stage.label("no-open-alerts").as_deref(),
+      Some("Nothing is open, and nothing can open yet: no rule covers a host.")
+    );
+    stage.show_watcher(watcher(WatcherState::Connecting, None));
+    assert!(!stage.shows("no-open-alerts"));
+    assert!(!stage.shows("open-alerts-count"));
+  }
+}
+
+mod tab {
+  use pretty_assertions::assert_eq;
+
+  use super::*;
+
+  #[test]
+  fn it_marks_the_tab_while_something_needs_a_look_and_drops_the_mark_by_itself() {
+    let mut stage = Stage::with_size(560.0, 900.0, Vec::new());
+    let mut fine = watching();
+    for health in &mut fine.destinations {
+      health.delivery = Delivery::Works;
+    }
+    stage.show_watcher(watcher(WatcherState::Watching, Some((fine.clone(), 0))));
+    assert_eq!(stage.label("Alerts").as_deref(), Some("Alerts"));
+    let mut failing = fine.clone();
+    failing.destinations[0].delivery = Delivery::Fails;
+    for (state, shown) in [
+      (WatcherState::Watching, Some((failing, 0))),
+      (
+        WatcherState::NoAnswer {
+          since: None,
+        },
+        Some((fine.clone(), 5)),
+      ),
+      (WatcherState::Stopped, None),
+    ] {
+      stage.show_watcher(watcher(state.clone(), shown));
+      assert_eq!(
+        stage.label("Alerts").as_deref(),
+        Some("Alerts, needs a look"),
+        "{state:?}"
+      );
+    }
+    stage.save("alerts-tab-needs-a-look");
+    stage.show_watcher(watcher(WatcherState::Watching, Some((fine, 0))));
+    assert_eq!(stage.label("Alerts").as_deref(), Some("Alerts"));
   }
 
   #[test]
-  fn it_cuts_a_long_name_until_somebody_presses_it() {
-    let mut stage = Stage::with_size(560.0, 1400.0, hosts());
-    stage.turn_theme(Mode::Light);
-    stage.open(Screen::Alerts);
-    let long = "photo-library-with-face-search-".repeat(6);
-    let disk = Trouble::DiskFull {
-      disk: "/srv".into(),
-      limit: 90.0,
-      value: None,
-    };
-    stage.show_watcher(with(vec![
-      alert(1, 1, 1, crashed(&long)),
-      alert(2, 2, 2, disk),
-      alert(3, 3, 3, down()),
-    ]));
-    let height = |stage: &mut Stage| stage.find(name("alert-text", 1)).unwrap().bounds().size.height;
-    let short = height(&mut stage);
-    assert!(stage.label(&name("alert", 1)).unwrap().contains(&long));
-    assert_eq!(stage.label(&name("alert-text", 1)).as_deref(), Some("Show all of it"));
-    stage.save("alerts-long");
-    stage.click(SharedString::from(name("alert-text", 1)));
-    assert!(height(&mut stage) > short * 2.0);
-    let right = stage.find(name("alert", 1)).unwrap().bounds().right();
-    assert!(right <= px(560.0));
-    stage.click(SharedString::from(name("alert-text", 1)));
-    assert_eq!(height(&mut stage), short);
+  fn it_opens_alerts_by_its_key_but_not_while_the_user_types() {
+    let mut stage = Stage::new(Vec::new());
+    stage.press(&["a"]);
+    assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Alerts);
+    stage.press(&["u"]);
+    assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Lookup);
+    stage.press(&["/"]);
+    assert!(stage.is_typing());
+    stage.write("a");
+    assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Lookup);
+    stage.press(&["escape", "escape", "?"]);
+    assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Help);
   }
 }
 
@@ -391,6 +445,25 @@ mod watcher_panel {
       ]
     );
     stage.save("alerts-new");
+  }
+
+  #[test]
+  fn it_fits_a_narrow_window_and_the_light_theme() {
+    let mut stage = Stage::with_size(560.0, 900.0, hosts());
+    stage.open(Screen::Alerts);
+    let away = watcher(
+      WatcherState::NoAnswer {
+        since: Some(mako_model::now()),
+      },
+      Some((watching(), 0)),
+    );
+    stage.show_watcher(away);
+    stage.turn_theme(Mode::Light);
+    stage.save("alerts-narrow");
+    for name in ["watcher-state", "watcher-fact-Hosts"] {
+      let bounds = stage.find(name.into()).unwrap().bounds();
+      assert!(bounds.right() <= px(560.0), "{name}");
+    }
   }
 
   #[test]
@@ -494,78 +567,5 @@ mod watcher_panel {
       assert_eq!(says_sleep, is_watching, "{shot}");
       stage.save(&format!("alerts-{shot}"));
     }
-  }
-
-  #[test]
-  fn it_fits_a_narrow_window_and_the_light_theme() {
-    let mut stage = Stage::with_size(560.0, 900.0, hosts());
-    stage.open(Screen::Alerts);
-    let away = watcher(
-      WatcherState::NoAnswer {
-        since: Some(mako_model::now()),
-      },
-      Some((watching(), 0)),
-    );
-    stage.show_watcher(away);
-    stage.turn_theme(Mode::Light);
-    stage.save("alerts-narrow");
-    for name in ["watcher-state", "watcher-fact-Hosts"] {
-      let bounds = stage.find(name.into()).unwrap().bounds();
-      assert!(bounds.right() <= px(560.0), "{name}");
-    }
-  }
-}
-
-mod tab {
-  use pretty_assertions::assert_eq;
-
-  use super::*;
-
-  #[test]
-  fn it_opens_alerts_by_its_key_but_not_while_the_user_types() {
-    let mut stage = Stage::new(Vec::new());
-    stage.press(&["a"]);
-    assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Alerts);
-    stage.press(&["u"]);
-    assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Lookup);
-    stage.press(&["/"]);
-    assert!(stage.is_typing());
-    stage.write("a");
-    assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Lookup);
-    stage.press(&["escape", "escape", "?"]);
-    assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Help);
-  }
-
-  #[test]
-  fn it_marks_the_tab_while_something_needs_a_look_and_drops_the_mark_by_itself() {
-    let mut stage = Stage::with_size(560.0, 900.0, Vec::new());
-    let mut fine = watching();
-    for health in &mut fine.destinations {
-      health.delivery = Delivery::Works;
-    }
-    stage.show_watcher(watcher(WatcherState::Watching, Some((fine.clone(), 0))));
-    assert_eq!(stage.label("Alerts").as_deref(), Some("Alerts"));
-    let mut failing = fine.clone();
-    failing.destinations[0].delivery = Delivery::Fails;
-    for (state, shown) in [
-      (WatcherState::Watching, Some((failing, 0))),
-      (
-        WatcherState::NoAnswer {
-          since: None,
-        },
-        Some((fine.clone(), 5)),
-      ),
-      (WatcherState::Stopped, None),
-    ] {
-      stage.show_watcher(watcher(state.clone(), shown));
-      assert_eq!(
-        stage.label("Alerts").as_deref(),
-        Some("Alerts, needs a look"),
-        "{state:?}"
-      );
-    }
-    stage.save("alerts-tab-needs-a-look");
-    stage.show_watcher(watcher(WatcherState::Watching, Some((fine, 0))));
-    assert_eq!(stage.label("Alerts").as_deref(), Some("Alerts"));
   }
 }

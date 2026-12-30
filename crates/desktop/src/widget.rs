@@ -121,21 +121,6 @@ pub fn link(id: String, label: impl Into<SharedString>, palette: &Palette) -> St
     .child(label)
 }
 
-/// Text that leads to another place.
-pub fn text_link(id: impl Into<ElementId>, text: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
-  let (text, ring) = (text.into(), palette.strong);
-  div()
-    .id(id)
-    .aria_label(text.clone())
-    .cursor_pointer()
-    .focus_visible(move |style| style.text_color(ring))
-    .role(Role::Link)
-    .tab_index(0)
-    .text_color(palette.accent_ink)
-    .underline()
-    .child(text)
-}
-
 /// A name, a bar and a value on one row.
 pub fn meter(name: impl Into<SharedString>, percent: f64, value: impl Into<SharedString>, palette: &Palette) -> Div {
   div()
@@ -233,6 +218,21 @@ pub fn segment(
 
 pub fn strong(element: Div) -> Div {
   element.font_weight(FontWeight::BOLD)
+}
+
+/// Text that leads to another place.
+pub fn text_link(id: impl Into<ElementId>, text: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
+  let (text, ring) = (text.into(), palette.strong);
+  div()
+    .id(id)
+    .aria_label(text.clone())
+    .cursor_pointer()
+    .focus_visible(move |style| style.text_color(ring))
+    .role(Role::Link)
+    .tab_index(0)
+    .text_color(palette.accent_ink)
+    .underline()
+    .child(text)
 }
 
 pub const fn toggled(on: bool) -> Toggled {

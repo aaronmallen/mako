@@ -92,32 +92,87 @@ fn it_adds_changes_and_deletes_an_entry() {
 }
 
 #[test]
-fn it_keeps_a_running_save_away_from_the_next_entry() {
+fn it_asks_before_words_are_lost_and_keeps_them_when_a_save_fails() {
   let mut lab = lab(1200.0, &sample());
-  lab.stage.press(&["down"]);
-  lab.stage.click("log edit a1b2-9");
-  lab.stage.write("Mine ");
-  lab.stage.press(&["escape"]);
-  // The save waits until the next `draw`.
-  lab.stage.press_only("log-save");
-  assert_eq!(lab.stage.label("log-status").unwrap(), "Saving…");
-  for way_out in ["log-cancel", "log comment a1b2-8"] {
-    lab.stage.press_only(way_out);
-    assert!(!lab.stage.shows("log-ask"), "{way_out}");
-    assert!(text(&mut lab).starts_with("Mine I did this"), "{way_out}");
-  }
-  wait_for_form(&mut lab, false);
-  assert!(lab.log().contains("Mine I did this"));
-  lab.stage.click("log comment a1b2-8");
-  assert_eq!(text(&mut lab), "");
-  lab.stage.write("Second");
-  lab.stage.press(&[SAVE]);
-  wait_for_form(&mut lab, false);
-  let log = lab.log();
+  lab.stage.press(&["w"]);
+  lab.stage.write("New fan");
+  lab.stage.press(&["escape", "1"]);
   assert!(
-    log.contains("> Comment: Mine I did this") && log.contains("> Comment: Second"),
-    "{log}"
+    lab
+      .stage
+      .label("log-ask")
+      .unwrap()
+      .starts_with("Your entry is not saved.")
   );
+  lab.stage.click("log-go-on");
+  assert_eq!(text(&mut lab), "New fan");
+  let away = lab.docs.path().with_extension("away");
+  std::fs::rename(lab.docs.path(), &away).unwrap();
+  lab.stage.press(&[SAVE]);
+  lab.stage.wait("the reason", |stage| stage.shows("log-ask"));
+  let asked = lab.stage.label("log-ask").unwrap();
+  assert!(
+    asked.starts_with("Your entry was not saved: Mako cannot find the docs folder."),
+    "{asked}"
+  );
+  std::fs::rename(&away, lab.docs.path()).unwrap();
+  lab.stage.press(&["escape", "s"]);
+  lab.stage.click("log-save-first");
+  lab
+    .stage
+    .wait("the screen", |stage| stage.read(|mako| mako.screen == Screen::Servers));
+  assert!(lab.log().contains("New fan"));
+}
+
+#[test]
+fn it_asks_before_words_are_lost_on_each_way_out_of_the_app() {
+  let mut lab = lab(1200.0, &sample());
+  lab.stage.press(&["w"]);
+  lab.stage.write("New fan");
+  lab.stage.press(&["escape"]);
+  let before = lab.stage.gone();
+  for way in ["system close", "close button", "Quit", "restart"] {
+    lab.stage.leave_app(way);
+    let asked = lab.stage.label("log-ask").unwrap();
+    assert!(asked.starts_with("Your entry is not saved."), "{way}: {asked}");
+    assert_eq!(lab.stage.gone(), before, "{way}");
+    lab.stage.click("log-go-on");
+    assert_eq!(text(&mut lab), "New fan", "{way}");
+    assert_eq!(lab.log(), sample(), "{way}");
+  }
+  lab.stage.leave_app("restart");
+  // The save waits until the next `draw`, and the restart waits for the save.
+  lab.stage.press_only("log-save-first");
+  assert_eq!(lab.stage.gone(), before);
+  lab
+    .stage
+    .wait("the restart", |stage| stage.gone().last() == Some(&"restart"));
+  assert!(lab.log().contains("New fan"));
+}
+
+#[test]
+fn it_comments_on_an_entry_of_mako() {
+  let mut lab = lab(1200.0, &sample());
+  lab.stage.press(&["down", "down", "c"]);
+  lab.stage.write("After a backup");
+  lab.stage.press(&["enter"]);
+  lab.stage.write("# not a heading");
+  assert!(lab.stage.shows("log-save"));
+  lab.stage.save("comment-form");
+  lab.stage.press(&[SAVE]);
+  lab.stage.wait("the comment", |stage| stage.shows("log edit a1b2-8"));
+  assert_eq!(lab.stage.label("log-said").unwrap(), "Comment saved.");
+  let file = lab.log();
+  assert!(
+    file.contains("> Comment: After a backup\n> \\# not a heading"),
+    "{file}"
+  );
+  lab.stage.turn_theme(Mode::Dark);
+  lab.stage.save("comment");
+  lab.stage.click("log delete a1b2-8");
+  lab.stage.wait("the way back", |stage| stage.shows("log-undo"));
+  assert_eq!(lab.stage.label("log-deleted").unwrap(), "Your comment was deleted.");
+  assert!(!lab.log().contains("After a backup"));
 }
 
 #[test]
@@ -155,56 +210,32 @@ fn it_keeps_a_day_that_changes_during_a_save() {
 }
 
 #[test]
-fn it_says_what_is_wrong_with_an_entry() {
-  let mut lab = lab(560.0, &sample());
-  lab.stage.press(&["w"]);
-  lab.stage.press(&[SAVE]);
-  assert_eq!(lab.stage.label("log-error").unwrap(), "Write what changed first.");
-  lab.stage.write("New fan");
-  set_day(&mut lab, "soon");
-  lab.stage.press(&[SAVE]);
-  let error = lab.stage.label("log-error").unwrap();
-  assert_eq!(error, "Mako cannot read this date. Pick a day, such as 27 Dec 2026.");
-  let tomorrow = chrono::Local::now().date_naive() + chrono::Days::new(1);
-  lab
-    .stage
-    .press(&[if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }]);
-  lab.stage.write(&tomorrow.format("%-d %b %Y").to_string());
-  lab.stage.press(&[SAVE]);
-  assert!(
-    lab
-      .stage
-      .label("log-error")
-      .unwrap()
-      .starts_with("That day has not come yet.")
-  );
-  lab.stage.turn_theme(Mode::Light);
-  lab.stage.save("entry-error");
-}
-
-#[test]
-fn it_comments_on_an_entry_of_mako() {
+fn it_keeps_a_running_save_away_from_the_next_entry() {
   let mut lab = lab(1200.0, &sample());
-  lab.stage.press(&["down", "down", "c"]);
-  lab.stage.write("After a backup");
-  lab.stage.press(&["enter"]);
-  lab.stage.write("# not a heading");
-  assert!(lab.stage.shows("log-save"));
-  lab.stage.save("comment-form");
+  lab.stage.press(&["down"]);
+  lab.stage.click("log edit a1b2-9");
+  lab.stage.write("Mine ");
+  lab.stage.press(&["escape"]);
+  // The save waits until the next `draw`.
+  lab.stage.press_only("log-save");
+  assert_eq!(lab.stage.label("log-status").unwrap(), "Saving…");
+  for way_out in ["log-cancel", "log comment a1b2-8"] {
+    lab.stage.press_only(way_out);
+    assert!(!lab.stage.shows("log-ask"), "{way_out}");
+    assert!(text(&mut lab).starts_with("Mine I did this"), "{way_out}");
+  }
+  wait_for_form(&mut lab, false);
+  assert!(lab.log().contains("Mine I did this"));
+  lab.stage.click("log comment a1b2-8");
+  assert_eq!(text(&mut lab), "");
+  lab.stage.write("Second");
   lab.stage.press(&[SAVE]);
-  lab.stage.wait("the comment", |stage| stage.shows("log edit a1b2-8"));
-  assert_eq!(lab.stage.label("log-said").unwrap(), "Comment saved.");
-  let file = lab.log();
+  wait_for_form(&mut lab, false);
+  let log = lab.log();
   assert!(
-    file.contains("> Comment: After a backup\n> \\# not a heading"),
-    "{file}"
+    log.contains("> Comment: Mine I did this") && log.contains("> Comment: Second"),
+    "{log}"
   );
-  lab.stage.turn_theme(Mode::Dark);
-  lab.stage.save("comment");
-  lab.stage.click("log delete a1b2-8");
-  lab.stage.wait("the way back", |stage| stage.shows("log-undo"));
-  assert_eq!(lab.stage.label("log-deleted").unwrap(), "Your comment was deleted.");
-  assert!(!lab.log().contains("After a backup"));
 }
 
 #[test]
@@ -262,62 +293,31 @@ fn it_loses_no_words_that_changed_elsewhere() {
 }
 
 #[test]
-fn it_asks_before_words_are_lost_on_each_way_out_of_the_app() {
-  let mut lab = lab(1200.0, &sample());
+fn it_says_what_is_wrong_with_an_entry() {
+  let mut lab = lab(560.0, &sample());
   lab.stage.press(&["w"]);
+  lab.stage.press(&[SAVE]);
+  assert_eq!(lab.stage.label("log-error").unwrap(), "Write what changed first.");
   lab.stage.write("New fan");
-  lab.stage.press(&["escape"]);
-  let before = lab.stage.gone();
-  for way in ["system close", "close button", "Quit", "restart"] {
-    lab.stage.leave_app(way);
-    let asked = lab.stage.label("log-ask").unwrap();
-    assert!(asked.starts_with("Your entry is not saved."), "{way}: {asked}");
-    assert_eq!(lab.stage.gone(), before, "{way}");
-    lab.stage.click("log-go-on");
-    assert_eq!(text(&mut lab), "New fan", "{way}");
-    assert_eq!(lab.log(), sample(), "{way}");
-  }
-  lab.stage.leave_app("restart");
-  // The save waits until the next `draw`, and the restart waits for the save.
-  lab.stage.press_only("log-save-first");
-  assert_eq!(lab.stage.gone(), before);
+  set_day(&mut lab, "soon");
+  lab.stage.press(&[SAVE]);
+  let error = lab.stage.label("log-error").unwrap();
+  assert_eq!(error, "Mako cannot read this date. Pick a day, such as 27 Dec 2026.");
+  let tomorrow = chrono::Local::now().date_naive() + chrono::Days::new(1);
   lab
     .stage
-    .wait("the restart", |stage| stage.gone().last() == Some(&"restart"));
-  assert!(lab.log().contains("New fan"));
-}
-
-#[test]
-fn it_asks_before_words_are_lost_and_keeps_them_when_a_save_fails() {
-  let mut lab = lab(1200.0, &sample());
-  lab.stage.press(&["w"]);
-  lab.stage.write("New fan");
-  lab.stage.press(&["escape", "1"]);
+    .press(&[if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }]);
+  lab.stage.write(&tomorrow.format("%-d %b %Y").to_string());
+  lab.stage.press(&[SAVE]);
   assert!(
     lab
       .stage
-      .label("log-ask")
+      .label("log-error")
       .unwrap()
-      .starts_with("Your entry is not saved.")
+      .starts_with("That day has not come yet.")
   );
-  lab.stage.click("log-go-on");
-  assert_eq!(text(&mut lab), "New fan");
-  let away = lab.docs.path().with_extension("away");
-  std::fs::rename(lab.docs.path(), &away).unwrap();
-  lab.stage.press(&[SAVE]);
-  lab.stage.wait("the reason", |stage| stage.shows("log-ask"));
-  let asked = lab.stage.label("log-ask").unwrap();
-  assert!(
-    asked.starts_with("Your entry was not saved: Mako cannot find the docs folder."),
-    "{asked}"
-  );
-  std::fs::rename(&away, lab.docs.path()).unwrap();
-  lab.stage.press(&["escape", "s"]);
-  lab.stage.click("log-save-first");
-  lab
-    .stage
-    .wait("the screen", |stage| stage.read(|mako| mako.screen == Screen::Servers));
-  assert!(lab.log().contains("New fan"));
+  lab.stage.turn_theme(Mode::Light);
+  lab.stage.save("entry-error");
 }
 
 #[test]

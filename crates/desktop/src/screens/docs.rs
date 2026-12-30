@@ -31,14 +31,14 @@ use crate::{
 
 /// How many disks or addresses show before the user asks for all.
 const FEW: usize = 4;
-/// The width of a window from which the notes and the facts stand side by side.
-const TWO_COLUMNS: f32 = 960.0;
 /// Each tab with its name, in the order of the keys 1 to 3.
 const TABS: [(DocsTab, &str); 3] = [
   (DocsTab::Notes, "Notes and facts"),
   (DocsTab::Software, "Software"),
   (DocsTab::Log, "Change log"),
 ];
+/// The width of a window from which the notes and the facts stand side by side.
+const TWO_COLUMNS: f32 = 960.0;
 
 /// How the docs of a host look on its page.
 pub struct DocsScreen {
@@ -71,19 +71,20 @@ impl DocsScreen {
     }
   }
 
-  #[cfg(test)]
-  pub const fn is_open(&self) -> bool {
-    self.is_open
-  }
-
-  /// Whether what shows has too many rows for the page to draw them all.
-  pub fn is_long(&self) -> bool {
-    self.is_open && matches!(self.tab, DocsTab::Log | DocsTab::Software)
+  /// Reads the files anew, as after a change of folder.
+  pub fn forget(&mut self) {
+    self.log.forget();
+    self.notes.forget();
   }
 
   /// Whether the user writes notes, or in the log.
   pub const fn is_editing(&self) -> bool {
     self.notes.is_editing() || self.log.is_writing()
+  }
+
+  /// Whether what shows has too many rows for the page to draw them all.
+  pub fn is_long(&self) -> bool {
+    self.is_open && matches!(self.tab, DocsTab::Log | DocsTab::Software)
   }
 
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
@@ -99,37 +100,15 @@ impl DocsScreen {
     is_typing || self.log.leave_text(window, cx)
   }
 
-  /// The entry that the keyboard is on.
-  #[cfg(test)]
-  pub fn current_change(&self) -> Option<String> {
-    self.log.current()
-  }
-
-  /// How many folded changes of an entry show.
-  #[cfg(test)]
-  pub fn open_changes(&self, key: &str) -> Option<usize> {
-    self.log.opened(key)
-  }
-
-  #[cfg(test)]
-  pub fn entry_field(&self) -> Option<gpui_kit::Entity<gpui_kit::base::input::TextareaState>> {
-    self.log.field()
-  }
-
-  #[cfg(test)]
-  pub fn notes_field(&self) -> Option<gpui_kit::Entity<gpui_kit::base::input::TextareaState>> {
-    self.notes.field()
-  }
-
-  /// Reads the files anew, as after a change of folder.
-  pub fn forget(&mut self) {
-    self.log.forget();
-    self.notes.forget();
-  }
-
-  /// Whether this part of the docs shows.
-  pub fn shows(&self, tab: DocsTab) -> bool {
-    self.is_open && self.tab == tab
+  /// Opens the page of a host as it was left.
+  pub fn reset(&mut self, host: &str, is_open: bool, tab: Option<DocsTab>, window: &mut Window, cx: &mut App) {
+    self.copied = None;
+    self.log.open(host, window, cx);
+    self.notes.open(host);
+    self.software.reset(window, cx);
+    self.is_open = is_open;
+    let is_known = |tab: &DocsTab| TABS.iter().any(|(known, _)| known == tab);
+    self.tab = tab.filter(is_known).unwrap_or_default();
   }
 
   /// Moves a long page. A positive distance goes down.
@@ -142,21 +121,74 @@ impl DocsScreen {
     page.scroll_by(distance);
   }
 
+  /// Whether this part of the docs shows.
+  pub fn shows(&self, tab: DocsTab) -> bool {
+    self.is_open && self.tab == tab
+  }
+
   pub fn stop_search(&self, window: &mut Window, cx: &mut App) {
     self.log.stop_search(window, cx);
     self.software.stop_search(window, cx);
   }
 
-  /// Opens the page of a host as it was left.
-  pub fn reset(&mut self, host: &str, is_open: bool, tab: Option<DocsTab>, window: &mut Window, cx: &mut App) {
-    self.copied = None;
-    self.log.open(host, window, cx);
-    self.notes.open(host);
-    self.software.reset(window, cx);
-    self.is_open = is_open;
-    let is_known = |tab: &DocsTab| TABS.iter().any(|(known, _)| known == tab);
-    self.tab = tab.filter(is_known).unwrap_or_default();
+  /// The entry that the keyboard is on.
+  #[cfg(test)]
+  pub fn current_change(&self) -> Option<String> {
+    self.log.current()
   }
+
+  #[cfg(test)]
+  pub fn entry_field(&self) -> Option<gpui_kit::Entity<gpui_kit::base::input::TextareaState>> {
+    self.log.field()
+  }
+
+  #[cfg(test)]
+  pub const fn is_open(&self) -> bool {
+    self.is_open
+  }
+
+  #[cfg(test)]
+  pub fn notes_field(&self) -> Option<gpui_kit::Entity<gpui_kit::base::input::TextareaState>> {
+    self.notes.field()
+  }
+
+  /// How many folded changes of an entry show.
+  #[cfg(test)]
+  pub fn open_changes(&self, key: &str) -> Option<usize> {
+    self.log.opened(key)
+  }
+}
+
+/// What the docs of a host say about that host as a whole.
+struct DocsState {
+  /// The title and the text in the place of what a look gives.
+  blank: Option<(String, String)>,
+  notice: Option<Notice>,
+}
+
+impl DocsState {
+  fn blank(title: &str, body: impl Into<String>) -> Self {
+    Self {
+      blank: Some((title.into(), body.into())),
+      notice: None,
+    }
+  }
+
+  fn none() -> Self {
+    Self::blank(
+      "Mako has no facts for this host yet",
+      "They show here after its first look.",
+    )
+  }
+}
+
+/// One row of the facts.
+struct Fact {
+  /// Whether each value has a button that copies it.
+  is_copied: bool,
+  label: &'static str,
+  problem: Option<String>,
+  values: Vec<String>,
 }
 
 impl Mako {
@@ -269,118 +301,6 @@ impl Mako {
       .children(is_log.then(|| self.log_news(cx)).flatten())
       .test_support()
       .into_any_element()
-  }
-
-  /// The top of a long page, one of its rows, or its foot.
-  fn long_docs_item(&self, name: &str, index: usize, cx: &Context<Self>) -> AnyElement {
-    let palette = &self.palette;
-    let is_log = self.docs.tab == DocsTab::Log;
-    let (count, top) = if is_log {
-      (self.docs.log.page.rows().len(), self.docs.log.page.top())
-    } else {
-      (self.docs.software.page.rows().len(), self.docs.software.page.top())
-    };
-    let frame = |part: Div| {
-      let part = part.border_color(palette.line).border_x_2();
-      div()
-        .px(px(24.0))
-        .w_full()
-        .child(div().max_w(px(1312.0)).mx_auto().w_full().child(part))
-    };
-    if index > count {
-      if !is_log && let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) {
-        let foot = panel(palette).border_t_0().child(self.software_foot(host, cx));
-        return div().pb(px(24.0)).child(frame(foot)).into_any_element();
-      }
-      let foot = panel(palette).border_t_0().h(px(if is_log { 16.0 } else { 2.0 }));
-      return div().pb(px(24.0)).child(frame(foot)).into_any_element();
-    }
-    let part = || panel(palette).border_y_0();
-    if index > 0 {
-      let row = if is_log {
-        self.log_row(index - 1, cx)
-      } else {
-        self.software_row(index - 1, cx)
-      };
-      return frame(part().child(row)).into_any_element();
-    }
-    let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) else {
-      return div()
-        .p(px(24.0))
-        .child(format!("There is no host named {name}."))
-        .into_any_element();
-    };
-    let state = self.docs_state(host);
-    let (id, head) = if is_log {
-      ("log-top", self.log_head(host, &state, cx))
-    } else {
-      ("software-top", self.software_head(host, &state, cx))
-    };
-    let head = part().border_t_2().child(head.id(id).test_support());
-    div()
-      .flex()
-      .flex_col()
-      .gap(px(24.0))
-      .pt(px(24.0))
-      .track_focus(top)
-      .w_full()
-      .child(
-        div().px(px(24.0)).w_full().child(
-          div()
-            .flex()
-            .flex_col()
-            .gap(px(24.0))
-            .max_w(px(1312.0))
-            .mx_auto()
-            .w_full()
-            .child(self.host_top(host, cx))
-            .child(self.docs_top(host, &state, cx)),
-        ),
-      )
-      .child(frame(head))
-      .into_any_element()
-  }
-
-  /// The tabs, and the box that says how the host is.
-  fn docs_top(&self, host: &HostState, state: &DocsState, cx: &Context<Self>) -> Div {
-    let palette = &self.palette;
-    div()
-      .flex()
-      .flex_col()
-      .gap(px(24.0))
-      .when(TABS.len() > 1, |docs| docs.child(self.docs_tabs(cx)))
-      .children(state.notice.as_ref().map(|notice| {
-        let last = format!("{} {}", notice.body, self.last_look(host));
-        let body = if notice.names_look { last } else { notice.body.clone() };
-        let color = if notice.is_bad { palette.warn } else { palette.line };
-        div()
-          .id("docs-notice")
-          .aria_label(format!("{} {}", notice.title, body.trim()))
-          .bg(palette.panel)
-          .border_2()
-          .border_color(color)
-          .flex()
-          .flex_wrap()
-          .gap_x(px(12.0))
-          .gap_y(px(4.0))
-          .line_height(relative(1.4))
-          .px(px(16.0))
-          .py(px(12.0))
-          .role(Role::Status)
-          .child(
-            div()
-              .max_w_full()
-              .text_color(if notice.is_bad { palette.warn } else { palette.strong })
-              .child(notice.title.clone()),
-          )
-          .child(
-            div()
-              .max_w_full()
-              .text_color(palette.muted)
-              .child(body.trim().to_owned()),
-          )
-          .test_support()
-      }))
   }
 
   /// Shows the docs of the open host, or its live panels, and remembers that.
@@ -561,6 +481,48 @@ impl Mako {
       .test_support()
   }
 
+  /// The tabs, and the box that says how the host is.
+  fn docs_top(&self, host: &HostState, state: &DocsState, cx: &Context<Self>) -> Div {
+    let palette = &self.palette;
+    div()
+      .flex()
+      .flex_col()
+      .gap(px(24.0))
+      .when(TABS.len() > 1, |docs| docs.child(self.docs_tabs(cx)))
+      .children(state.notice.as_ref().map(|notice| {
+        let last = format!("{} {}", notice.body, self.last_look(host));
+        let body = if notice.names_look { last } else { notice.body.clone() };
+        let color = if notice.is_bad { palette.warn } else { palette.line };
+        div()
+          .id("docs-notice")
+          .aria_label(format!("{} {}", notice.title, body.trim()))
+          .bg(palette.panel)
+          .border_2()
+          .border_color(color)
+          .flex()
+          .flex_wrap()
+          .gap_x(px(12.0))
+          .gap_y(px(4.0))
+          .line_height(relative(1.4))
+          .px(px(16.0))
+          .py(px(12.0))
+          .role(Role::Status)
+          .child(
+            div()
+              .max_w_full()
+              .text_color(if notice.is_bad { palette.warn } else { palette.strong })
+              .child(notice.title.clone()),
+          )
+          .child(
+            div()
+              .max_w_full()
+              .text_color(palette.muted)
+              .child(body.trim().to_owned()),
+          )
+          .test_support()
+      }))
+  }
+
   fn fact(&self, host: &str, fact: Fact, cx: &Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
     let label = fact.label;
@@ -701,6 +663,76 @@ impl Mako {
     }
   }
 
+  /// The top of a long page, one of its rows, or its foot.
+  fn long_docs_item(&self, name: &str, index: usize, cx: &Context<Self>) -> AnyElement {
+    let palette = &self.palette;
+    let is_log = self.docs.tab == DocsTab::Log;
+    let (count, top) = if is_log {
+      (self.docs.log.page.rows().len(), self.docs.log.page.top())
+    } else {
+      (self.docs.software.page.rows().len(), self.docs.software.page.top())
+    };
+    let frame = |part: Div| {
+      let part = part.border_color(palette.line).border_x_2();
+      div()
+        .px(px(24.0))
+        .w_full()
+        .child(div().max_w(px(1312.0)).mx_auto().w_full().child(part))
+    };
+    if index > count {
+      if !is_log && let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) {
+        let foot = panel(palette).border_t_0().child(self.software_foot(host, cx));
+        return div().pb(px(24.0)).child(frame(foot)).into_any_element();
+      }
+      let foot = panel(palette).border_t_0().h(px(if is_log { 16.0 } else { 2.0 }));
+      return div().pb(px(24.0)).child(frame(foot)).into_any_element();
+    }
+    let part = || panel(palette).border_y_0();
+    if index > 0 {
+      let row = if is_log {
+        self.log_row(index - 1, cx)
+      } else {
+        self.software_row(index - 1, cx)
+      };
+      return frame(part().child(row)).into_any_element();
+    }
+    let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) else {
+      return div()
+        .p(px(24.0))
+        .child(format!("There is no host named {name}."))
+        .into_any_element();
+    };
+    let state = self.docs_state(host);
+    let (id, head) = if is_log {
+      ("log-top", self.log_head(host, &state, cx))
+    } else {
+      ("software-top", self.software_head(host, &state, cx))
+    };
+    let head = part().border_t_2().child(head.id(id).test_support());
+    div()
+      .flex()
+      .flex_col()
+      .gap(px(24.0))
+      .pt(px(24.0))
+      .track_focus(top)
+      .w_full()
+      .child(
+        div().px(px(24.0)).w_full().child(
+          div()
+            .flex()
+            .flex_col()
+            .gap(px(24.0))
+            .max_w(px(1312.0))
+            .mx_auto()
+            .w_full()
+            .child(self.host_top(host, cx))
+            .child(self.docs_top(host, &state, cx)),
+        ),
+      )
+      .child(frame(head))
+      .into_any_element()
+  }
+
   fn looked_at(&self, host: &HostState) -> String {
     let at = host.look().as_ref().map_or(0, |look| look.at());
     format::on_day(at, mako_model::now(), self.settings.clock())
@@ -728,38 +760,6 @@ impl Mako {
     }
     cx.notify();
   }
-}
-
-/// What the docs of a host say about that host as a whole.
-struct DocsState {
-  /// The title and the text in the place of what a look gives.
-  blank: Option<(String, String)>,
-  notice: Option<Notice>,
-}
-
-impl DocsState {
-  fn blank(title: &str, body: impl Into<String>) -> Self {
-    Self {
-      blank: Some((title.into(), body.into())),
-      notice: None,
-    }
-  }
-
-  fn none() -> Self {
-    Self::blank(
-      "Mako has no facts for this host yet",
-      "They show here after its first look.",
-    )
-  }
-}
-
-/// One row of the facts.
-struct Fact {
-  /// Whether each value has a button that copies it.
-  is_copied: bool,
-  label: &'static str,
-  problem: Option<String>,
-  values: Vec<String>,
 }
 
 /// The box above the docs of a host that is not as usual.

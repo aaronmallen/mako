@@ -238,15 +238,23 @@ impl Stage {
       .unwrap()
   }
 
+  /// The ways that Mako went so far.
+  fn gone(&mut self) -> Vec<&'static str> {
+    self.read(|mako| mako.gone.clone())
+  }
+
+  fn is_typing(&mut self) -> bool {
+    let mako = self.mako.clone();
+    self
+      .cx
+      .update_window(self.window, |_, window, cx| mako.read(cx).is_typing(window, cx))
+      .unwrap()
+  }
+
   fn label(&mut self, id: &str) -> Option<String> {
     self
       .find(id.to_owned())
       .and_then(|element| element.label().map(ToOwned::to_owned))
-  }
-
-  /// The ways that Mako went so far.
-  fn gone(&mut self) -> Vec<&'static str> {
-    self.read(|mako| mako.gone.clone())
   }
 
   /// Tries to leave the app this way, as the system or the user would.
@@ -398,14 +406,6 @@ impl Stage {
       .unwrap();
     self.draw();
     self.write(text);
-  }
-
-  fn is_typing(&mut self) -> bool {
-    let mako = self.mako.clone();
-    self
-      .cx
-      .update_window(self.window, |_, window, cx| mako.read(cx).is_typing(window, cx))
-      .unwrap()
   }
 
   /// Draws until this is so.
@@ -599,7 +599,9 @@ mod change_log;
 mod docs;
 mod docs_folder;
 mod entries;
+mod give_up;
 mod graphs;
+mod lookup;
 
 mod mako {
   use mako_model::Metric::{self, Cpu, Disk, Gpu, Load, Memory, Network};
@@ -711,6 +713,25 @@ mod mako {
     stage.save("overview-network");
   }
 
+  #[cfg(target_os = "linux")]
+  #[test]
+  fn it_drops_a_download_that_the_user_cancels() {
+    let folder = tempfile::tempdir().unwrap();
+    let program = folder.path().join("mako.AppImage");
+    let (_releases, updater) = offer(Fault::None, &program);
+    let mut stage = Stage::with_updates(size(px(1360.0), px(1330.0)), hosts(), Updates::with(updater));
+    stage.wait_for_update("Version 99.9.9 is available");
+    // The download waits until the next `draw`.
+    stage.press_only("banner: Update now");
+    stage.press_only("banner: Cancel");
+    stage.draw();
+    stage.wait_for_update("Version 99.9.9 is available");
+    assert!(stage.shows("banner: Update now") && !stage.shows("banner: Restart now"));
+    let mako = stage.mako.clone();
+    stage.cx.update(|cx| mako.update(cx, |mako, _| mako.updates.finish()));
+    assert_eq!(std::fs::read_to_string(&program).unwrap(), "the old version");
+  }
+
   #[test]
   fn it_edits_moves_and_recolors_hosts() {
     let mut stage = Stage::new(Vec::new());
@@ -775,25 +796,6 @@ mod mako {
         .unwrap()
     });
     assert_eq!(wide - narrow, px(1040.0));
-  }
-
-  #[cfg(target_os = "linux")]
-  #[test]
-  fn it_drops_a_download_that_the_user_cancels() {
-    let folder = tempfile::tempdir().unwrap();
-    let program = folder.path().join("mako.AppImage");
-    let (_releases, updater) = offer(Fault::None, &program);
-    let mut stage = Stage::with_updates(size(px(1360.0), px(1330.0)), hosts(), Updates::with(updater));
-    stage.wait_for_update("Version 99.9.9 is available");
-    // The download waits until the next `draw`.
-    stage.press_only("banner: Update now");
-    stage.press_only("banner: Cancel");
-    stage.draw();
-    stage.wait_for_update("Version 99.9.9 is available");
-    assert!(stage.shows("banner: Update now") && !stage.shows("banner: Restart now"));
-    let mako = stage.mako.clone();
-    stage.cx.update(|cx| mako.update(cx, |mako, _| mako.updates.finish()));
-    assert_eq!(std::fs::read_to_string(&program).unwrap(), "the old version");
   }
 
   #[cfg(target_os = "linux")]
@@ -1090,8 +1092,6 @@ mod mako {
   }
 }
 
-mod give_up;
-mod lookup;
 mod newest;
 mod notes;
 mod petitions;

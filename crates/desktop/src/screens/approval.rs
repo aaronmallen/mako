@@ -82,19 +82,45 @@ impl Approvals {
     }
   }
 
+  pub const fn table(&self) -> Option<&FocusHandle> {
+    self.table.as_ref()
+  }
+
   /// Takes the place for the keyboard after its control has gone.
   pub fn take_fallback(&mut self) -> Option<FocusHandle> {
     self.fallback.take()
-  }
-
-  pub const fn table(&self) -> Option<&FocusHandle> {
-    self.table.as_ref()
   }
 
   #[cfg(test)]
   pub fn show_petitions(&mut self, petitions: Vec<mako_monitor::Petition>) {
     self.petitions.show(petitions);
   }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Control {
+  Ask {
+    is_on: bool,
+    label: &'static str,
+  },
+  Close,
+  Forget {
+    is_sure: bool,
+  },
+  /// Forgets it at one press, since the agent has given it up already.
+  ForgetNow,
+  GiveUp {
+    is_on: bool,
+  },
+  GiveUpNow {
+    is_again: bool,
+    is_on: bool,
+  },
+  Keep,
+  KeepHost,
+  /// Removes the host, and leaves its approval.
+  RemoveOnly,
+  Show,
 }
 
 /// What the keyboard can be on in a row.
@@ -121,6 +147,42 @@ impl Focus {
   fn is_held(&self, window: &Window, cx: &Context<Mako>) -> bool {
     let buttons = [&self.edit, &self.line, &self.remove];
     self.details.contains_focused(window, cx) || buttons.iter().any(|focus| focus.is_focused(window))
+  }
+}
+
+pub(super) enum Line {
+  /// Something to run on the host.
+  Command(String),
+  Quiet(String),
+  Text(String),
+  Warning(String),
+}
+
+impl Line {
+  pub(super) fn draw(&self, palette: &Palette) -> Div {
+    let line = div().max_w_full().min_w(px(0.0)).child(self.text().to_owned());
+    match self {
+      Self::Command(_) => line
+        .bg(palette.ground)
+        .border_1()
+        .border_color(palette.grid)
+        .px(px(8.0))
+        .py(px(4.0)),
+      Self::Quiet(_) => line.text_color(palette.muted),
+      Self::Text(_) => line,
+      Self::Warning(_) => line.text_color(palette.warn),
+    }
+  }
+
+  pub(super) fn text(&self) -> &str {
+    let (Self::Command(text) | Self::Quiet(text) | Self::Text(text) | Self::Warning(text)) = self;
+    text
+  }
+}
+
+impl From<&str> for Line {
+  fn from(text: &str) -> Self {
+    Self::Text(text.to_owned())
   }
 }
 
@@ -724,68 +786,6 @@ impl Place {
       Self::Page => "host",
       Self::Servers => "servers",
     }
-  }
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Control {
-  Ask {
-    is_on: bool,
-    label: &'static str,
-  },
-  Close,
-  Forget {
-    is_sure: bool,
-  },
-  /// Forgets it at one press, since the agent has given it up already.
-  ForgetNow,
-  GiveUp {
-    is_on: bool,
-  },
-  GiveUpNow {
-    is_again: bool,
-    is_on: bool,
-  },
-  Keep,
-  KeepHost,
-  /// Removes the host, and leaves its approval.
-  RemoveOnly,
-  Show,
-}
-
-pub(super) enum Line {
-  /// Something to run on the host.
-  Command(String),
-  Quiet(String),
-  Text(String),
-  Warning(String),
-}
-
-impl Line {
-  pub(super) fn draw(&self, palette: &Palette) -> Div {
-    let line = div().max_w_full().min_w(px(0.0)).child(self.text().to_owned());
-    match self {
-      Self::Command(_) => line
-        .bg(palette.ground)
-        .border_1()
-        .border_color(palette.grid)
-        .px(px(8.0))
-        .py(px(4.0)),
-      Self::Quiet(_) => line.text_color(palette.muted),
-      Self::Text(_) => line,
-      Self::Warning(_) => line.text_color(palette.warn),
-    }
-  }
-
-  pub(super) fn text(&self) -> &str {
-    let (Self::Command(text) | Self::Quiet(text) | Self::Text(text) | Self::Warning(text)) = self;
-    text
-  }
-}
-
-impl From<&str> for Line {
-  fn from(text: &str) -> Self {
-    Self::Text(text.to_owned())
   }
 }
 

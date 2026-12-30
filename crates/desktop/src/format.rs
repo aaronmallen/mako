@@ -37,19 +37,6 @@ pub fn clock(at: i64, clock: &Clock) -> String {
     .to_string()
 }
 
-pub fn day(at: i64) -> String {
-  local(at).format("%b %-d").to_string()
-}
-
-/// A time today, or the day for anything older.
-pub fn moment(at: i64, now: i64, clock: &Clock) -> String {
-  if local(at).date_naive() == local(now).date_naive() {
-    time(at, clock)
-  } else {
-    format!("{} {}", day(at), time(at, clock))
-  }
-}
-
 /// A number with a comma at each thousand.
 pub fn count(number: usize) -> String {
   let digits = number.to_string();
@@ -63,9 +50,22 @@ pub fn count(number: usize) -> String {
   text
 }
 
-/// A day with its year, as in 27 Dec 2026.
-pub fn whole_day(at: i64) -> String {
-  local(at).format("%-d %b %Y").to_string()
+pub fn day(at: i64) -> String {
+  local(at).format("%b %-d").to_string()
+}
+
+/// The day of a time, on this computer.
+pub fn local_day(at: i64) -> NaiveDate {
+  local(at).date_naive()
+}
+
+/// A time today, or the day for anything older.
+pub fn moment(at: i64, now: i64, clock: &Clock) -> String {
+  if local(at).date_naive() == local(now).date_naive() {
+    time(at, clock)
+  } else {
+    format!("{} {}", day(at), time(at, clock))
+  }
 }
 
 /// A day in the past, with the year when that is another one.
@@ -91,11 +91,20 @@ pub fn rate(bytes: f64) -> String {
   format!("{value:.digits$} {}/s", ["B", "KB", "MB", "GB", "TB"][unit])
 }
 
-/// A network rate without its unit, for a table with no room for one.
-pub fn short_traffic(bytes: f64, units: NetworkUnits) -> String {
-  let (value, unit) = scale(bytes * per_byte(units), 1000.0, 1);
-  let digits = usize::from(unit > 1);
-  format!("{value:.digits$}{}", ["B", "K", "M", "G", "T"][unit])
+/// Reads a day that a person typed. Without a year it is one of this year.
+pub fn read_day(text: &str, today: NaiveDate) -> Option<NaiveDate> {
+  let text = text.trim().replace(',', "");
+  let with_year = format!("{text} {}", today.year());
+  let styles = ["%Y-%m-%d", "%d %b %Y", "%b %d %Y"];
+  let read = |text: &str| {
+    styles
+      .iter()
+      .find_map(|style| NaiveDate::parse_from_str(text, style).ok())
+  };
+  // A year of two digits would be one of long ago.
+  read(&text)
+    .or_else(|| read(&with_year))
+    .filter(|day| day.year() >= 1000)
 }
 
 /// The words of a program or a host as a sentence that others can follow.
@@ -106,6 +115,13 @@ pub fn sentence(text: &str) -> String {
   } else {
     format!("{text}.")
   }
+}
+
+/// A network rate without its unit, for a table with no room for one.
+pub fn short_traffic(bytes: f64, units: NetworkUnits) -> String {
+  let (value, unit) = scale(bytes * per_byte(units), 1000.0, 1);
+  let digits = usize::from(unit > 1);
+  format!("{value:.digits$}{}", ["B", "K", "M", "G", "T"][unit])
 }
 
 /// Since when something is so, as it stands behind a sentence.
@@ -194,25 +210,9 @@ pub fn weekday(at: i64) -> String {
   local(at).format("%a").to_string()
 }
 
-/// The day of a time, on this computer.
-pub fn local_day(at: i64) -> NaiveDate {
-  local(at).date_naive()
-}
-
-/// Reads a day that a person typed. Without a year it is one of this year.
-pub fn read_day(text: &str, today: NaiveDate) -> Option<NaiveDate> {
-  let text = text.trim().replace(',', "");
-  let with_year = format!("{text} {}", today.year());
-  let styles = ["%Y-%m-%d", "%d %b %Y", "%b %d %Y"];
-  let read = |text: &str| {
-    styles
-      .iter()
-      .find_map(|style| NaiveDate::parse_from_str(text, style).ok())
-  };
-  // A year of two digits would be one of long ago.
-  read(&text)
-    .or_else(|| read(&with_year))
-    .filter(|day| day.year() >= 1000)
+/// A day with its year, as in 27 Dec 2026.
+pub fn whole_day(at: i64) -> String {
+  local(at).format("%-d %b %Y").to_string()
 }
 
 fn local(at: i64) -> DateTime<Local> {

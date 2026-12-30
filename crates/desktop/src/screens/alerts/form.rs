@@ -20,11 +20,22 @@ use crate::{app::Mako, leave::Way, palette::Palette, screens::Screen, widget::bu
 /// How long "Saved" shows beside the title of a part.
 const SAVED: i64 = 4000;
 
+/// What came of a form that another one waited for.
+pub enum Back {
+  Cancelled,
+  NotSaved,
+  /// The new item, and its name.
+  Saved(ListKind, ItemId, String),
+}
+
 /// The item that a form changes and the version that the user saw, or nothing for a new item.
 pub type Base = Option<(ItemId, u64)>;
 
 /// What a form holds above its buttons.
 pub trait Fields {
+  /// Takes in what came of a form for a new item that this form waited for.
+  fn came_back(&mut self, _: Back, _: &mut App) {}
+
   /// Whether the watcher can get it as it is. A new item can be good from the start.
   fn can_save(&self, cx: &App) -> bool {
     self.has_changed(cx)
@@ -42,11 +53,11 @@ pub trait Fields {
     None
   }
 
-  /// Overwrites a secret that was typed, if there is one.
-  fn forget_secret(&mut self, cx: &mut App);
-
   /// Takes out something that the item names and that is gone from the watcher.
   fn forget_gone(&mut self, _: ListKind, _: ItemId, _: &mut App) {}
+
+  /// Overwrites a secret that was typed, if there is one.
+  fn forget_secret(&mut self, cx: &mut App);
 
   /// Whether there is anything to save.
   fn has_changed(&self, cx: &App) -> bool;
@@ -65,92 +76,13 @@ pub trait Fields {
   /// Where the focus goes first: a field that is wrong, or else the first one.
   fn start(&self, cx: &App) -> FocusHandle;
 
-  /// Asks again with these rules, since more of them name the item than the user saw.
-  fn use_rules(&mut self, _: Vec<Item<Rule>>) {}
-
-  /// Takes in what came of a form for a new item that this form waited for.
-  fn came_back(&mut self, _: Back, _: &mut App) {}
-
   /// The name that the user gave the item, if it has one.
   fn typed_name(&self, _: &App) -> Option<String> {
     None
   }
-}
 
-type MakeEdit = Box<dyn Fn(ItemId, u64, Vec<ItemId>) -> Edit>;
-type MakeQuestion = Box<dyn Fn(&[Item<Rule>]) -> String>;
-
-/// The question before an item goes.
-pub struct Removal {
-  /// Makes the change, with the rules that the user saw.
-  pub edit: MakeEdit,
-  /// What goes, as it stands in a sentence.
-  pub item: String,
-  /// Asks, and says what the change does to these rules.
-  pub question: MakeQuestion,
-  /// The rules that name it.
-  pub rules: Vec<Item<Rule>>,
-}
-
-impl Fields for Removal {
-  fn compare(&self, _: &ShownItem, _: &App) -> Option<[String; 2]> {
-    None
-  }
-
-  fn edit(&mut self, base: Base, _: &mut App) -> Option<Edit> {
-    let rules = self.rules.iter().map(Item::id).collect();
-    base.map(|(id, version)| (self.edit)(id, version, rules))
-  }
-
-  fn forget_secret(&mut self, _: &mut App) {}
-
-  fn has_changed(&self, _: &App) -> bool {
-    false
-  }
-
-  fn item(&self) -> String {
-    self.item.clone()
-  }
-
-  fn render(&self, mako: &Mako, _: &mut Window, _: &mut Context<Mako>) -> AnyElement {
-    let question = (self.question)(&self.rules);
-    div()
-      .id("removal-question")
-      .aria_label(question.clone())
-      .role(Role::Label)
-      .text_color(mako.palette.warn)
-      .child(question)
-      .test_support()
-      .into_any_element()
-  }
-
-  fn set_locked(&mut self, _: bool, _: &mut App) {}
-
-  fn show_error(&mut self, _: CheckError, _: &mut App) {}
-
-  fn start(&self, cx: &App) -> FocusHandle {
-    cx.focus_handle()
-  }
-
-  fn use_rules(&mut self, rules: Vec<Item<Rule>>) {
-    self.rules = rules;
-  }
-}
-
-/// The part of the page that a form belongs to.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Part {
-  Destinations,
-  Outside,
-  Rules,
-}
-
-/// What came of a form that another one waited for.
-pub enum Back {
-  Cancelled,
-  NotSaved,
-  /// The new item, and its name.
-  Saved(ListKind, ItemId, String),
+  /// Asks again with these rules, since more of them name the item than the user saw.
+  fn use_rules(&mut self, _: Vec<Item<Rule>>) {}
 }
 
 /// The form that is open on the page.
@@ -175,10 +107,10 @@ pub struct Form {
   opener: FocusHandle,
   part: Part,
   stage: Stage,
-  /// Whether the form under this one heard what came of it.
-  told_under: bool,
   /// Waits for what comes of a change. Mako stops asking when this goes.
   task: Task<()>,
+  /// Whether the form under this one heard what came of it.
+  told_under: bool,
   /// The form that handed over to this one. It comes back when this one closes.
   under: Option<Box<Self>>,
   /// Where the focus was when Mako asked what to do with what was typed.
@@ -211,6 +143,10 @@ impl Form {
       was_at: None,
       way: None,
     }
+  }
+
+  pub fn fields(&self) -> &dyn Fields {
+    self.fields.as_ref()
   }
 
   /// Takes in how the watcher does while the form is open. What was typed stays. It returns whether that changed
@@ -253,15 +189,9 @@ impl Form {
     has_changed
   }
 
-  /// Shows the form what the watcher has now, and each one that waits under it.
-  pub fn see(&mut self, watching: &Arc<Watching>, cx: &mut App) {
-    let version = self.fields.follow(watching, cx);
-    if let (Stage::Open, Some((id, _)), Some(version)) = (self.stage, self.base, version) {
-      self.base = Some((id, version));
-    }
-    if let Some(under) = &mut self.under {
-      under.see(watching, cx);
-    }
+  /// Whether it shows fields to type in, and not the question of a removal.
+  pub const fn is_edit(&self) -> bool {
+    !self.is_removal
   }
 
   /// Whether the focus is in one of the fields, so that no key means anything but itself.
@@ -269,18 +199,9 @@ impl Form {
     self.fields_focus.contains_focused(window, cx)
   }
 
-  pub fn fields(&self) -> &dyn Fields {
-    self.fields.as_ref()
-  }
-
   /// The item that it changes. A new one has none.
   pub fn item(&self) -> Option<ItemId> {
     self.base.map(|(id, _)| id)
-  }
-
-  /// Whether it shows fields to type in, and not the question of a removal.
-  pub const fn is_edit(&self) -> bool {
-    !self.is_removal
   }
 
   pub const fn part(&self) -> Part {
@@ -297,6 +218,17 @@ impl Form {
     }
   }
 
+  /// Shows the form what the watcher has now, and each one that waits under it.
+  pub fn see(&mut self, watching: &Arc<Watching>, cx: &mut App) {
+    let version = self.fields.follow(watching, cx);
+    if let (Stage::Open, Some((id, _)), Some(version)) = (self.stage, self.base, version) {
+      self.base = Some((id, version));
+    }
+    if let Some(under) = &mut self.under {
+      under.see(watching, cx);
+    }
+  }
+
   /// Whether this form, or one that waits under it, holds something that is not saved.
   fn has_unsaved(&self, cx: &App) -> bool {
     let is_unsaved = self.stage != Stage::Open || (!self.is_removal && self.fields.has_changed(cx));
@@ -304,64 +236,8 @@ impl Form {
   }
 }
 
-/// What the box above the buttons says.
-#[derive(Clone, Debug, PartialEq)]
-enum Notice {
-  /// Another Mako added one while this form for a new one was open.
-  Added(ShownItem),
-  CannotTell(Option<ShownItem>),
-  CannotWrite,
-  /// Another Mako changed the item.
-  Changed(ShownItem),
-  Discard,
-  /// The user wants to go elsewhere, and what they typed is not saved.
-  Leave,
-  /// The user wants to go elsewhere while nobody knows whether the change was saved.
-  LeaveUnknown,
-  /// It was saved, and another Mako changed it since.
-  MovedOn(Option<ShownItem>),
-  NoAnswer,
-  NotSaved,
-  NotSent {
-    state: WatcherState,
-  },
-  Refused(String),
-  Removed,
-  /// More rules name the item than the user saw.
-  StillUsed,
-}
-
-/// What a button in the box does.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Press {
-  AskNow,
-  Close,
-  /// Saves over what is there now.
-  KeepMine,
-  KeepEditing,
-  /// Drops what was typed and goes where the user wanted.
-  Leave,
-  Save,
-  SaveAsNew,
-  /// Goes back to waiting for the watcher.
-  Stay,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Stage {
-  Open,
-  Saving,
-  /// The answer got lost, and Mako does not know yet what came of it.
-  Unknown,
-}
-
-/// A notice in words.
-struct Words {
-  body: Vec<String>,
-  buttons: Vec<(&'static str, Press)>,
-  is_bad: bool,
-  title: String,
-}
+type MakeEdit = Box<dyn Fn(ItemId, u64, Vec<ItemId>) -> Edit>;
+type MakeQuestion = Box<dyn Fn(&[Item<Rule>]) -> String>;
 
 impl Mako {
   /// Asks whether to drop what was typed, or closes the form when there is nothing to lose.
@@ -374,6 +250,26 @@ impl Mako {
     } else {
       self.close_alert_form(window, cx);
     }
+  }
+
+  /// Leaves a field with `Esc`, or asks when what was typed is not saved. It returns whether there was anything to do.
+  pub(crate) fn escape_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    let Some(form) = &self.alerts.form else {
+      return false;
+    };
+    match form.notice {
+      Some(Notice::Discard | Notice::Leave) => self.press_notice(Press::KeepEditing, window, cx),
+      Some(Notice::LeaveUnknown) => self.press_notice(Press::Stay, window, cx),
+      _ if form.is_typing(window, cx) && form.has_unsaved(cx) => self.leave(Way::Up, window, cx),
+      _ => return false,
+    }
+    true
+  }
+
+  /// Opens a form over the one that is open, which comes back as it was when the new one closes.
+  pub(crate) fn hand_over(&mut self, mut form: Form, window: &mut Window, cx: &mut Context<Self>) {
+    form.under = self.alerts.form.take().map(Box::new);
+    self.show_alert_form(form, window, cx);
   }
 
   /// Takes in what came of the change that the form sent.
@@ -454,26 +350,6 @@ impl Mako {
     self.show_notice(notice, window, cx);
   }
 
-  /// Leaves a field with `Esc`, or asks when what was typed is not saved. It returns whether there was anything to do.
-  pub(crate) fn escape_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-    let Some(form) = &self.alerts.form else {
-      return false;
-    };
-    match form.notice {
-      Some(Notice::Discard | Notice::Leave) => self.press_notice(Press::KeepEditing, window, cx),
-      Some(Notice::LeaveUnknown) => self.press_notice(Press::Stay, window, cx),
-      _ if form.is_typing(window, cx) && form.has_unsaved(cx) => self.leave(Way::Up, window, cx),
-      _ => return false,
-    }
-    true
-  }
-
-  /// Opens a form over the one that is open, which comes back as it was when the new one closes.
-  pub(crate) fn hand_over(&mut self, mut form: Form, window: &mut Window, cx: &mut Context<Self>) {
-    form.under = self.alerts.form.take().map(Box::new);
-    self.show_alert_form(form, window, cx);
-  }
-
   /// Keeps the user here while something is not saved, and asks what to do with it. Otherwise it gives the way back.
   pub(crate) fn hold_for_form(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) -> Option<Way> {
     let Some(form) = &mut self.alerts.form else {
@@ -501,17 +377,6 @@ impl Mako {
   /// Opens a form, and asks first when another one holds something that is not saved.
   pub(crate) fn open_alert_form(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) {
     self.leave(Way::Form(Box::new(form)), window, cx);
-  }
-
-  pub(crate) fn show_alert_form(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) {
-    let start = if form.is_removal {
-      form.notice_focus.clone()
-    } else {
-      form.fields.start(cx)
-    };
-    self.alerts.form = Some(form);
-    window.focus(&start, cx);
-    cx.notify();
   }
 
   /// The form, for the part of the page that it belongs to.
@@ -675,6 +540,38 @@ impl Mako {
         .child("Saved")
         .test_support()
     })
+  }
+
+  /// Lies over a part of the page and scrolls to it once, since it can come up where the user does not look.
+  pub(super) fn scroll_into_view(&self, hides: &Rc<Cell<bool>>) -> impl IntoElement + use<> {
+    let (hides, scroll) = (hides.clone(), self.scroll.clone());
+    canvas(
+      move |bounds, window, cx| {
+        if hides.take() {
+          let (page, offset) = (scroll.bounds(), scroll.offset());
+          let below = (bounds.bottom() - page.bottom()).min(bounds.top() - page.top());
+          let by = below.max(px(0.0)) + (bounds.top() - page.top()).min(px(0.0));
+          if by != px(0.0) {
+            scroll.set_offset(point(offset.x, offset.y - by));
+            window.defer(cx, |window, _| window.refresh());
+          }
+        }
+      },
+      |_, (), _, _| {},
+    )
+    .absolute()
+    .size_full()
+  }
+
+  pub(crate) fn show_alert_form(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) {
+    let start = if form.is_removal {
+      form.notice_focus.clone()
+    } else {
+      form.fields.start(cx)
+    };
+    self.alerts.form = Some(form);
+    window.focus(&start, cx);
+    cx.notify();
   }
 
   /// Closes the form, and goes where the user wanted to go meanwhile.
@@ -857,27 +754,6 @@ impl Mako {
     }
   }
 
-  /// Lies over a part of the page and scrolls to it once, since it can come up where the user does not look.
-  pub(super) fn scroll_into_view(&self, hides: &Rc<Cell<bool>>) -> impl IntoElement + use<> {
-    let (hides, scroll) = (hides.clone(), self.scroll.clone());
-    canvas(
-      move |bounds, window, cx| {
-        if hides.take() {
-          let (page, offset) = (scroll.bounds(), scroll.offset());
-          let below = (bounds.bottom() - page.bottom()).min(bounds.top() - page.top());
-          let by = below.max(px(0.0)) + (bounds.top() - page.top()).min(px(0.0));
-          if by != px(0.0) {
-            scroll.set_offset(point(offset.x, offset.y - by));
-            window.defer(cx, |window, _| window.refresh());
-          }
-        }
-      },
-      |_, (), _, _| {},
-    )
-    .absolute()
-    .size_full()
-  }
-
   fn show_notice(&mut self, notice: Notice, window: &mut Window, cx: &mut Context<Self>) {
     if let Some(form) = &mut self.alerts.form {
       form.has_failed |= matches!(
@@ -895,6 +771,33 @@ impl Mako {
       cx.notify();
     }
   }
+}
+
+/// What the box above the buttons says.
+#[derive(Clone, Debug, PartialEq)]
+enum Notice {
+  /// Another Mako added one while this form for a new one was open.
+  Added(ShownItem),
+  CannotTell(Option<ShownItem>),
+  CannotWrite,
+  /// Another Mako changed the item.
+  Changed(ShownItem),
+  Discard,
+  /// The user wants to go elsewhere, and what they typed is not saved.
+  Leave,
+  /// The user wants to go elsewhere while nobody knows whether the change was saved.
+  LeaveUnknown,
+  /// It was saved, and another Mako changed it since.
+  MovedOn(Option<ShownItem>),
+  NoAnswer,
+  NotSaved,
+  NotSent {
+    state: WatcherState,
+  },
+  Refused(String),
+  Removed,
+  /// More rules name the item than the user saw.
+  StillUsed,
 }
 
 impl Notice {
@@ -1031,6 +934,103 @@ impl Notice {
       ),
     }
   }
+}
+
+/// The part of the page that a form belongs to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Part {
+  Destinations,
+  Outside,
+  Rules,
+}
+
+/// What a button in the box does.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Press {
+  AskNow,
+  Close,
+  KeepEditing,
+  /// Saves over what is there now.
+  KeepMine,
+  /// Drops what was typed and goes where the user wanted.
+  Leave,
+  Save,
+  SaveAsNew,
+  /// Goes back to waiting for the watcher.
+  Stay,
+}
+
+/// The question before an item goes.
+pub struct Removal {
+  /// Makes the change, with the rules that the user saw.
+  pub edit: MakeEdit,
+  /// What goes, as it stands in a sentence.
+  pub item: String,
+  /// Asks, and says what the change does to these rules.
+  pub question: MakeQuestion,
+  /// The rules that name it.
+  pub rules: Vec<Item<Rule>>,
+}
+
+impl Fields for Removal {
+  fn compare(&self, _: &ShownItem, _: &App) -> Option<[String; 2]> {
+    None
+  }
+
+  fn edit(&mut self, base: Base, _: &mut App) -> Option<Edit> {
+    let rules = self.rules.iter().map(Item::id).collect();
+    base.map(|(id, version)| (self.edit)(id, version, rules))
+  }
+
+  fn forget_secret(&mut self, _: &mut App) {}
+
+  fn has_changed(&self, _: &App) -> bool {
+    false
+  }
+
+  fn item(&self) -> String {
+    self.item.clone()
+  }
+
+  fn render(&self, mako: &Mako, _: &mut Window, _: &mut Context<Mako>) -> AnyElement {
+    let question = (self.question)(&self.rules);
+    div()
+      .id("removal-question")
+      .aria_label(question.clone())
+      .role(Role::Label)
+      .text_color(mako.palette.warn)
+      .child(question)
+      .test_support()
+      .into_any_element()
+  }
+
+  fn set_locked(&mut self, _: bool, _: &mut App) {}
+
+  fn show_error(&mut self, _: CheckError, _: &mut App) {}
+
+  fn start(&self, cx: &App) -> FocusHandle {
+    cx.focus_handle()
+  }
+
+  fn use_rules(&mut self, rules: Vec<Item<Rule>>) {
+    self.rules = rules;
+  }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Stage {
+  Open,
+  Saving,
+  /// The answer got lost, and Mako does not know yet what came of it.
+  Unknown,
+}
+
+/// A notice in words.
+struct Words {
+  body: Vec<String>,
+  buttons: Vec<(&'static str, Press)>,
+  is_bad: bool,
+  title: String,
 }
 
 /// Whether "Saved" has shown for long enough.

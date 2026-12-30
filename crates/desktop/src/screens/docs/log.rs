@@ -52,64 +52,6 @@ const SHORT_MS: i64 = 90 * 60 * 1000;
 /// How many entries show at first, and how many more with each press.
 const STEP: usize = 100;
 
-/// What the log can be narrowed to.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum Kind {
-  #[default]
-  All,
-  Apps,
-  Containers,
-  Facts,
-  Ports,
-  Software,
-  Yours,
-}
-
-impl Kind {
-  /// The kinds that a source can give.
-  const fn of_source(source: SourceType) -> &'static [Self] {
-    match source {
-      SourceType::TrueNas => &[Self::All, Self::Apps, Self::Facts, Self::Yours],
-      _ => &[
-        Self::All,
-        Self::Software,
-        Self::Containers,
-        Self::Ports,
-        Self::Facts,
-        Self::Yours,
-      ],
-    }
-  }
-
-  /// What a change is about, by the words that Mako starts it with.
-  fn of(change: &str) -> Self {
-    let starts = |words: &[&str]| words.iter().any(|word| change.starts_with(word));
-    if starts(&["Installed ", "Removed ", "Set back ", "Updated "]) {
-      Self::Software
-    } else if starts(&["Container "]) {
-      Self::Containers
-    } else if starts(&["Port "]) {
-      Self::Ports
-    } else if starts(&["App "]) {
-      Self::Apps
-    } else {
-      Self::Facts
-    }
-  }
-
-  const fn label(self) -> &'static str {
-    match self {
-      Self::All => "All",
-      Self::Apps => "Apps",
-      Self::Containers => "Containers",
-      Self::Facts => "Facts",
-      Self::Ports => "Ports",
-      Self::Software => "Software",
-      Self::Yours => "Yours",
-    }
-  }
-}
-
 /// What the user looks for in the log.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Find {
@@ -167,102 +109,62 @@ impl Find {
   }
 }
 
-/// One thing in the log, where the screen has it.
-#[derive(Debug, Eq, PartialEq)]
-pub struct Thing {
-  /// The day of this computer. The file has the day in UTC.
-  pub(super) day: Option<NaiveDate>,
-  pub(super) item: Item,
-  /// What tells it from the others, also after the file changed.
-  pub(super) key: SharedString,
+/// What the log can be narrowed to.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Kind {
+  #[default]
+  All,
+  Apps,
+  Containers,
+  Facts,
+  Ports,
+  Software,
+  Yours,
 }
 
-impl Thing {
-  /// An entry with changes, or nothing for a line that is none.
-  pub(super) fn changes(&self) -> Option<&Entry> {
-    match &self.item.kind {
-      ItemKind::Found {
-        entry, ..
-      } if *entry.kind() == EntryKind::Changes => Some(entry),
-      _ => None,
-    }
-  }
-}
-
-pub type Things = Arc<Vec<Arc<Thing>>>;
-
-/// A row of the log.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Row {
-  Day(SharedString),
-  Older(SharedString),
-  Thing {
-    find: Option<Arc<Find>>,
-    /// The form that is open in it.
-    form: Option<FocusHandle>,
-    /// How many of its folded changes show.
-    open: Option<usize>,
-    thing: Arc<Thing>,
-  },
-}
-
-impl long_page::Row for Row {
-  fn is_same(&self, other: &Self) -> bool {
-    match (self, other) {
-      (Self::Day(day), Self::Day(other)) => day == other,
-      (Self::Older(_), Self::Older(_)) => true,
-      (
-        Self::Thing {
-          thing, ..
-        },
-        Self::Thing {
-          thing: other, ..
-        },
-      ) => thing.key == other.key,
-      _ => false,
+impl Kind {
+  /// What a change is about, by the words that Mako starts it with.
+  fn of(change: &str) -> Self {
+    let starts = |words: &[&str]| words.iter().any(|word| change.starts_with(word));
+    if starts(&["Installed ", "Removed ", "Set back ", "Updated "]) {
+      Self::Software
+    } else if starts(&["Container "]) {
+      Self::Containers
+    } else if starts(&["Port "]) {
+      Self::Ports
+    } else if starts(&["App "]) {
+      Self::Apps
+    } else {
+      Self::Facts
     }
   }
 
-  fn focus(&self) -> Option<FocusHandle> {
+  /// The kinds that a source can give.
+  const fn of_source(source: SourceType) -> &'static [Self] {
+    match source {
+      SourceType::TrueNas => &[Self::All, Self::Apps, Self::Facts, Self::Yours],
+      _ => &[
+        Self::All,
+        Self::Software,
+        Self::Containers,
+        Self::Ports,
+        Self::Facts,
+        Self::Yours,
+      ],
+    }
+  }
+
+  const fn label(self) -> &'static str {
     match self {
-      Self::Thing {
-        form, ..
-      } => form.clone(),
-      _ => None,
+      Self::All => "All",
+      Self::Apps => "Apps",
+      Self::Containers => "Containers",
+      Self::Facts => "Facts",
+      Self::Ports => "Ports",
+      Self::Software => "Software",
+      Self::Yours => "Yours",
     }
   }
-}
-
-/// What the rows are made of.
-#[derive(Clone, Debug, PartialEq)]
-struct Made {
-  count: usize,
-  find: Find,
-  /// The entry that has the open form, and the focus of that.
-  form: Option<(SharedString, FocusHandle)>,
-  opened: HashMap<SharedString, usize>,
-  things: usize,
-  today: NaiveDate,
-}
-
-/// What one log and one search give.
-#[derive(Debug, Default)]
-struct Shown {
-  /// How many entries have a hit.
-  entries: usize,
-  hits: usize,
-  is_narrowed: bool,
-  /// How many looks found a change.
-  looks: usize,
-  /// The first day that the log knows.
-  since: Option<NaiveDate>,
-}
-
-/// A log from the file.
-#[derive(Clone)]
-struct Read {
-  stamp: Stamp,
-  things: Things,
 }
 
 pub struct LogScreen {
@@ -302,6 +204,24 @@ pub struct LogScreen {
 }
 
 impl LogScreen {
+  /// Puts the keyboard on this entry.
+  pub(super) fn focus_row(&mut self, key: SharedString, window: &mut Window, cx: &mut App) {
+    self.current = Some(key);
+    self.take_focus(window, cx);
+  }
+
+  /// The entry that the keyboard is on, or the first one.
+  pub(super) fn here(&self) -> Option<Arc<Thing>> {
+    let rows = self.page.rows();
+    let key = self.current.as_ref().or_else(|| first(rows))?;
+    rows.iter().find_map(|row| match row {
+      Row::Thing {
+        thing, ..
+      } if thing.key == *key => Some(thing.clone()),
+      _ => None,
+    })
+  }
+
   pub fn new(window: &mut Window, cx: &mut Context<Mako>) -> Self {
     let find = cx.new(|cx| InputState::new(window, cx).placeholder("Search the log"));
     let go_to = cx.new(|cx| InputState::new(window, cx).placeholder("27 Dec 2026"));
@@ -342,47 +262,6 @@ impl LogScreen {
     }
   }
 
-  #[cfg(test)]
-  pub fn current(&self) -> Option<String> {
-    self.current.as_ref().map(ToString::to_string)
-  }
-
-  #[cfg(test)]
-  pub fn opened(&self, key: &str) -> Option<usize> {
-    self.opened.get(key).copied()
-  }
-
-  pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
-    let is_writing = self
-      .writing
-      .as_ref()
-      .is_some_and(|writing| writing.is_typing(window, cx));
-    is_writing
-      || [&self.find, &self.go_to]
-        .iter()
-        .any(|field| field.focus_handle(cx).is_focused(window))
-  }
-
-  pub fn host(&self) -> &str {
-    &self.host
-  }
-
-  pub const fn is_writing(&self) -> bool {
-    self.writing.is_some()
-  }
-
-  /// The entry that the keyboard is on, or the first one.
-  pub(super) fn here(&self) -> Option<Arc<Thing>> {
-    let rows = self.page.rows();
-    let key = self.current.as_ref().or_else(|| first(rows))?;
-    rows.iter().find_map(|row| match row {
-      Row::Thing {
-        thing, ..
-      } if thing.key == *key => Some(thing.clone()),
-      _ => None,
-    })
-  }
-
   /// Brings the entry with the open form into view.
   pub(super) fn reveal_form(&self) {
     let has_form = |row: &Row| {
@@ -399,62 +278,8 @@ impl LogScreen {
     }
   }
 
-  /// Puts the keyboard on this entry.
-  pub(super) fn focus_row(&mut self, key: SharedString, window: &mut Window, cx: &mut App) {
-    self.current = Some(key);
-    self.take_focus(window, cx);
-  }
-
   pub(super) fn take_focus(&self, window: &mut Window, cx: &mut App) {
     window.focus(&self.row_focus, cx);
-  }
-
-  /// Turns to the log of another host, from its top.
-  pub fn open(&mut self, host: &str, window: &mut Window, cx: &mut App) {
-    if self.host != host {
-      host.clone_into(&mut self.host);
-      self.forget();
-    }
-    if let Some((read, _)) = self.waiting.take() {
-      self.seen = Some(read);
-    }
-    self.count = STEP;
-    self.current = None;
-    self.found = None;
-    self.reveal = None;
-    self.said = None;
-    self.undo = None;
-    self.writing = None;
-    self.kind = Kind::All;
-    self.opened.clear();
-    self.stop_search(window, cx);
-    self.go_to.update(cx, |field, cx| field.set_value("", window, cx));
-    self.page.reset();
-  }
-
-  /// Reads the log again from the start, as after a change of folder.
-  pub fn forget(&mut self) {
-    self.asked = None;
-    self.made = None;
-    self.problem = None;
-    self.seen = None;
-    self.waiting = None;
-  }
-
-  pub fn search(&self, window: &mut Window, cx: &mut App) {
-    self.page.reset();
-    self.find.update(cx, |find, cx| find.focus(window, cx));
-  }
-
-  pub fn stop_search(&self, window: &mut Window, cx: &mut App) {
-    if !self.find.read(cx).value().is_empty() {
-      self.find.update(cx, |find, cx| find.set_value("", window, cx));
-    }
-  }
-
-  /// Whether new entries wait for the user to ask for them.
-  pub fn waiting(&self) -> usize {
-    self.waiting.as_ref().map_or(0, |(_, count)| *count)
   }
 
   /// Brings the rows up to date with the file and the search.
@@ -483,6 +308,73 @@ impl LogScreen {
     self.page.set_rows(rows);
     self.shown = shown;
     self.made = Some(made);
+  }
+
+  /// Reads the log again from the start, as after a change of folder.
+  pub fn forget(&mut self) {
+    self.asked = None;
+    self.made = None;
+    self.problem = None;
+    self.seen = None;
+    self.waiting = None;
+  }
+
+  pub fn host(&self) -> &str {
+    &self.host
+  }
+
+  pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+    let is_writing = self
+      .writing
+      .as_ref()
+      .is_some_and(|writing| writing.is_typing(window, cx));
+    is_writing
+      || [&self.find, &self.go_to]
+        .iter()
+        .any(|field| field.focus_handle(cx).is_focused(window))
+  }
+
+  pub const fn is_writing(&self) -> bool {
+    self.writing.is_some()
+  }
+
+  /// Turns to the log of another host, from its top.
+  pub fn open(&mut self, host: &str, window: &mut Window, cx: &mut App) {
+    if self.host != host {
+      host.clone_into(&mut self.host);
+      self.forget();
+    }
+    if let Some((read, _)) = self.waiting.take() {
+      self.seen = Some(read);
+    }
+    self.count = STEP;
+    self.current = None;
+    self.found = None;
+    self.reveal = None;
+    self.said = None;
+    self.undo = None;
+    self.writing = None;
+    self.kind = Kind::All;
+    self.opened.clear();
+    self.stop_search(window, cx);
+    self.go_to.update(cx, |field, cx| field.set_value("", window, cx));
+    self.page.reset();
+  }
+
+  pub fn search(&self, window: &mut Window, cx: &mut App) {
+    self.page.reset();
+    self.find.update(cx, |find, cx| find.focus(window, cx));
+  }
+
+  pub fn stop_search(&self, window: &mut Window, cx: &mut App) {
+    if !self.find.read(cx).value().is_empty() {
+      self.find.update(cx, |find, cx| find.set_value("", window, cx));
+    }
+  }
+
+  /// Whether new entries wait for the user to ask for them.
+  pub fn waiting(&self) -> usize {
+    self.waiting.as_ref().map_or(0, |(_, count)| *count)
   }
 
   fn form(&self) -> Option<(SharedString, FocusHandle)> {
@@ -604,9 +496,41 @@ impl LogScreen {
       self.show(&key, at);
     }
   }
+
+  #[cfg(test)]
+  pub fn current(&self) -> Option<String> {
+    self.current.as_ref().map(ToString::to_string)
+  }
+
+  #[cfg(test)]
+  pub fn opened(&self, key: &str) -> Option<usize> {
+    self.opened.get(key).copied()
+  }
+}
+
+/// What the rows are made of.
+#[derive(Clone, Debug, PartialEq)]
+struct Made {
+  count: usize,
+  find: Find,
+  /// The entry that has the open form, and the focus of that.
+  form: Option<(SharedString, FocusHandle)>,
+  opened: HashMap<SharedString, usize>,
+  things: usize,
+  today: NaiveDate,
 }
 
 impl Mako {
+  /// Whether the user can write in the log of a host now.
+  pub(super) fn can_write_log(&self, host: &str) -> bool {
+    let docs = self.docs_folder.now.hosts.get(host);
+    let is_blocked = docs
+      .and_then(|docs| docs.problem.as_ref())
+      .and_then(unwritten)
+      .is_some();
+    !is_blocked && !self.docs_folder.has_folder_problem()
+  }
+
   /// Reads the log that shows when its file changed. The answer comes later, since a share can be slow.
   pub(crate) fn follow_log(&mut self, cx: &mut Context<Self>) {
     let log = &self.docs.log;
@@ -646,50 +570,6 @@ impl Mako {
       });
     })
     .detach();
-  }
-
-  /// Reads the log again at once, since the user changed it, and goes to this entry.
-  pub(super) fn read_log_now(&mut self, key: Option<SharedString>, cx: &mut Context<Self>) {
-    let log = &mut self.docs.log;
-    log.asked = None;
-    log.reveal = key;
-    log.takes_next = true;
-    self.follow_log(cx);
-    cx.notify();
-  }
-
-  /// Whether the user can write in the log of a host now.
-  pub(super) fn can_write_log(&self, host: &str) -> bool {
-    let docs = self.docs_folder.now.hosts.get(host);
-    let is_blocked = docs
-      .and_then(|docs| docs.problem.as_ref())
-      .and_then(unwritten)
-      .is_some();
-    !is_blocked && !self.docs_folder.has_folder_problem()
-  }
-
-  /// What the keyboard does in the log. It returns whether the key was one of its own.
-  pub(super) fn press_in_log(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-    let can_write = self.settings.docs().is_some() && self.can_write_log(self.docs.log.host());
-    match key {
-      "c" if can_write => self.comment_here(window, cx),
-      "w" if can_write => self.add_entry(window, cx),
-      "/" | "f" => self.docs.log.search(window, cx),
-      "g" => {
-        self.docs.log.page.reset();
-        self.docs.log.go_to.update(cx, |field, cx| field.focus(window, cx));
-      }
-      "down" | "j" => {
-        self.docs.log.step(1, window, cx);
-      }
-      "k" | "up" => {
-        if !self.docs.log.step(-1, window, cx) {
-          self.focus_page(window, cx);
-        }
-      }
-      _ => return false,
-    }
-    true
   }
 
   /// What is above the entries.
@@ -972,6 +852,40 @@ impl Mako {
         thing,
       }) => self.log_thing(thing, find.as_deref(), *open, form.is_some(), cx),
     }
+  }
+
+  /// What the keyboard does in the log. It returns whether the key was one of its own.
+  pub(super) fn press_in_log(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    let can_write = self.settings.docs().is_some() && self.can_write_log(self.docs.log.host());
+    match key {
+      "c" if can_write => self.comment_here(window, cx),
+      "w" if can_write => self.add_entry(window, cx),
+      "/" | "f" => self.docs.log.search(window, cx),
+      "g" => {
+        self.docs.log.page.reset();
+        self.docs.log.go_to.update(cx, |field, cx| field.focus(window, cx));
+      }
+      "down" | "j" => {
+        self.docs.log.step(1, window, cx);
+      }
+      "k" | "up" => {
+        if !self.docs.log.step(-1, window, cx) {
+          self.focus_page(window, cx);
+        }
+      }
+      _ => return false,
+    }
+    true
+  }
+
+  /// Reads the log again at once, since the user changed it, and goes to this entry.
+  pub(super) fn read_log_now(&mut self, key: Option<SharedString>, cx: &mut Context<Self>) {
+    let log = &mut self.docs.log;
+    log.asked = None;
+    log.reveal = key;
+    log.takes_next = true;
+    self.follow_log(cx);
+    cx.notify();
   }
 
   fn fetched(&self, host: &str) -> Option<Fetched> {
@@ -1258,6 +1172,136 @@ impl Mako {
   }
 }
 
+/// A log from the file.
+#[derive(Clone)]
+struct Read {
+  stamp: Stamp,
+  things: Things,
+}
+
+/// A row of the log.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Row {
+  Day(SharedString),
+  Older(SharedString),
+  Thing {
+    find: Option<Arc<Find>>,
+    /// The form that is open in it.
+    form: Option<FocusHandle>,
+    /// How many of its folded changes show.
+    open: Option<usize>,
+    thing: Arc<Thing>,
+  },
+}
+
+impl long_page::Row for Row {
+  fn focus(&self) -> Option<FocusHandle> {
+    match self {
+      Self::Thing {
+        form, ..
+      } => form.clone(),
+      _ => None,
+    }
+  }
+
+  fn is_same(&self, other: &Self) -> bool {
+    match (self, other) {
+      (Self::Day(day), Self::Day(other)) => day == other,
+      (Self::Older(_), Self::Older(_)) => true,
+      (
+        Self::Thing {
+          thing, ..
+        },
+        Self::Thing {
+          thing: other, ..
+        },
+      ) => thing.key == other.key,
+      _ => false,
+    }
+  }
+}
+
+/// What one log and one search give.
+#[derive(Debug, Default)]
+struct Shown {
+  /// How many entries have a hit.
+  entries: usize,
+  hits: usize,
+  is_narrowed: bool,
+  /// How many looks found a change.
+  looks: usize,
+  /// The first day that the log knows.
+  since: Option<NaiveDate>,
+}
+
+/// One thing in the log, where the screen has it.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Thing {
+  /// The day of this computer. The file has the day in UTC.
+  pub(super) day: Option<NaiveDate>,
+  pub(super) item: Item,
+  /// What tells it from the others, also after the file changed.
+  pub(super) key: SharedString,
+}
+
+impl Thing {
+  /// An entry with changes, or nothing for a line that is none.
+  pub(super) fn changes(&self) -> Option<&Entry> {
+    match &self.item.kind {
+      ItemKind::Found {
+        entry, ..
+      } if *entry.kind() == EntryKind::Changes => Some(entry),
+      _ => None,
+    }
+  }
+}
+
+pub type Things = Arc<Vec<Arc<Thing>>>;
+
+/// The heading of a day.
+pub(super) fn day_name(day: NaiveDate, today: NaiveDate) -> String {
+  match (today - day).num_days() {
+    0 => "Today".into(),
+    1 => "Yesterday".into(),
+    _ if day.year() == today.year() => day.format("%a %-d %b").to_string(),
+    _ => day.format("%-d %b %Y").to_string(),
+  }
+}
+
+/// A day inside a sentence, with the year when that is another one.
+pub(super) fn short_day(day: NaiveDate, today: NaiveDate) -> String {
+  let style = if day.year() == today.year() {
+    "%-d %b"
+  } else {
+    "%-d %b %Y"
+  };
+  day.format(style).to_string()
+}
+
+pub(super) fn today() -> NaiveDate {
+  local_day(mako_model::now())
+}
+
+/// When the look was that found this. No look knows the exact time of a change.
+pub(super) fn when(entry: &Entry, clock: &Clock) -> String {
+  let (from, to) = (entry.from(), entry.to());
+  let time = |at| format::time(at, clock);
+  if entry.id().starts_with('a') && to - from <= HOUR_MS {
+    return format!("In the hour before {}", time(to));
+  }
+  let days = [from, to].map(local_day);
+  if days[0] == days[1] {
+    return format!("Between {} and {}", time(from), time(to));
+  }
+  let [first, last] = days.map(|day| short_day(day, today()));
+  let apart = match (to - from + DAY_MS / 2) / DAY_MS {
+    days if to - from < DAY_MS || days < 1 => String::new(),
+    1 => ", 1 day apart".into(),
+    days => format!(", {days} days apart"),
+  };
+  format!("Between {first} at {} and {last} at {}{apart}", time(from), time(to))
+}
+
 /// One change with its mark. The arrow between two versions is drawn, since the font lacks it.
 fn change(line: &Line, id: String, palette: &Palette) -> impl IntoElement + use<> {
   let color = match line.sign() {
@@ -1311,16 +1355,6 @@ fn counted(number: usize, one: &str, more: &str) -> String {
   format!("{} {}", format::count(number), if number == 1 { one } else { more })
 }
 
-/// The heading of a day.
-pub(super) fn day_name(day: NaiveDate, today: NaiveDate) -> String {
-  match (today - day).num_days() {
-    0 => "Today".into(),
-    1 => "Yesterday".into(),
-    _ if day.year() == today.year() => day.format("%a %-d %b").to_string(),
-    _ => day.format("%-d %b %Y").to_string(),
-  }
-}
-
 /// The entry that the keyboard comes to first.
 fn first(rows: &[Row]) -> Option<&SharedString> {
   rows.iter().find_map(|row| match row {
@@ -1342,6 +1376,30 @@ fn fold_words(entry: &Entry) -> String {
     counted(count, "other package", "other packages"),
     verb(entry.others())
   )
+}
+
+fn is_driver(package: &str) -> bool {
+  let parts = ["driver", "firmware", "nvidia"];
+  parts.iter().any(|part| package.contains(part))
+}
+
+fn is_kernel(package: &str) -> bool {
+  let starts = [
+    "kernel-core",
+    "kernel-default",
+    "linux-image",
+    "pve-kernel",
+    "proxmox-kernel",
+  ];
+  let names = [
+    "kernel",
+    "linux",
+    "linux-hardened",
+    "linux-lts",
+    "linux-virt",
+    "linux-zen",
+  ];
+  starts.iter().any(|start| package.starts_with(start)) || names.contains(&package)
 }
 
 fn is_key(row: &Row, key: &SharedString) -> bool {
@@ -1404,6 +1462,14 @@ fn notice(id: &'static str, title: &str, body: &str, line: Rgba, ink: Rgba) -> S
     .role(Role::Alert)
     .child(div().max_w_full().text_color(ink).child(title.to_owned()))
     .child(div().max_w_full().child(body.to_owned()))
+}
+
+/// The package that a line about software names.
+fn package(change: &str) -> &str {
+  let rest = ["Installed ", "Removed ", "Set back ", "Updated "]
+    .iter()
+    .find_map(|word| change.strip_prefix(word));
+  rest.unwrap_or(change).split(' ').next().unwrap_or_default()
 }
 
 fn progress(name: &str, fetched: &Fetched) -> String {
@@ -1475,16 +1541,6 @@ fn rows(things: &[Arc<Thing>], made: &Made) -> (Vec<Row>, Shown) {
   (rows, shown)
 }
 
-/// A day inside a sentence, with the year when that is another one.
-pub(super) fn short_day(day: NaiveDate, today: NaiveDate) -> String {
-  let style = if day.year() == today.year() {
-    "%-d %b"
-  } else {
-    "%-d %b %Y"
-  };
-  day.format(style).to_string()
-}
-
 /// The sentence about an entry that has only software that nobody chose. It names each kernel and driver.
 fn summary(entry: &Entry) -> Option<String> {
   if !entry.lines().is_empty() || entry.others().is_empty() {
@@ -1524,38 +1580,6 @@ fn summary(entry: &Entry) -> Option<String> {
   Some(summary)
 }
 
-fn is_driver(package: &str) -> bool {
-  let parts = ["driver", "firmware", "nvidia"];
-  parts.iter().any(|part| package.contains(part))
-}
-
-fn is_kernel(package: &str) -> bool {
-  let starts = [
-    "kernel-core",
-    "kernel-default",
-    "linux-image",
-    "pve-kernel",
-    "proxmox-kernel",
-  ];
-  let names = [
-    "kernel",
-    "linux",
-    "linux-hardened",
-    "linux-lts",
-    "linux-virt",
-    "linux-zen",
-  ];
-  starts.iter().any(|start| package.starts_with(start)) || names.contains(&package)
-}
-
-/// The package that a line about software names.
-fn package(change: &str) -> &str {
-  let rest = ["Installed ", "Removed ", "Set back ", "Updated "]
-    .iter()
-    .find_map(|word| change.strip_prefix(word));
-  rest.unwrap_or(change).split(' ').next().unwrap_or_default()
-}
-
 /// Puts the log in the order of the screen: the days of this computer, with the entries of the user first in each.
 fn things(page: Page) -> Things {
   let mut typed = 0;
@@ -1592,10 +1616,6 @@ fn things(page: Page) -> Things {
   // What has no day comes last.
   things.sort_by_key(|thing| (std::cmp::Reverse(thing.day), !is_yours(thing)));
   Arc::new(things)
-}
-
-pub(super) fn today() -> NaiveDate {
-  local_day(mako_model::now())
 }
 
 /// Why the log does not show, as a title and what to do.
@@ -1643,26 +1663,6 @@ fn verb(lines: &[Line]) -> &'static str {
     // A new kernel comes beside the old one, and that is part of an update.
     "updated"
   }
-}
-
-/// When the look was that found this. No look knows the exact time of a change.
-pub(super) fn when(entry: &Entry, clock: &Clock) -> String {
-  let (from, to) = (entry.from(), entry.to());
-  let time = |at| format::time(at, clock);
-  if entry.id().starts_with('a') && to - from <= HOUR_MS {
-    return format!("In the hour before {}", time(to));
-  }
-  let days = [from, to].map(local_day);
-  if days[0] == days[1] {
-    return format!("Between {} and {}", time(from), time(to));
-  }
-  let [first, last] = days.map(|day| short_day(day, today()));
-  let apart = match (to - from + DAY_MS / 2) / DAY_MS {
-    days if to - from < DAY_MS || days < 1 => String::new(),
-    1 => ", 1 day apart".into(),
-    days => format!(", {days} days apart"),
-  };
-  format!("Between {first} at {} and {last} at {}{apart}", time(from), time(to))
 }
 
 /// Why the time of a change is not known closer.

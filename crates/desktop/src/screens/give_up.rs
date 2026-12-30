@@ -13,6 +13,19 @@ use super::{
 };
 use crate::app::Mako;
 
+/// What a removal does with the approval of a host.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Effect {
+  /// Mako tells the agent, unless the user wants to leave the approval.
+  GivesUp(ApprovalId),
+  /// There is nothing to leave behind.
+  Plain,
+  /// These other hosts in the list are the same agent, and go on using the approval.
+  Shared(Vec<String>),
+  /// The approval stays on the host.
+  Stays(ApprovalId),
+}
+
 /// What the user does to give up approvals and to remove hosts.
 #[derive(Default)]
 pub struct GiveUps {
@@ -367,19 +380,6 @@ impl Mako {
     }
     Some((lines, controls))
   }
-}
-
-/// What a removal does with the approval of a host.
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum Effect {
-  /// Mako tells the agent, unless the user wants to leave the approval.
-  GivesUp(ApprovalId),
-  /// There is nothing to leave behind.
-  Plain,
-  /// These other hosts in the list are the same agent, and go on using the approval.
-  Shared(Vec<String>),
-  /// The approval stays on the host.
-  Stays(ApprovalId),
 }
 
 /// A removal that the user has to confirm.

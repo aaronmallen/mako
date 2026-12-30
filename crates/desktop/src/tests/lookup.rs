@@ -28,18 +28,18 @@ fn container(name: &str, image: &str, version: &str, ports: &[u16]) -> Container
     .with_version(Some(version.into()))
 }
 
-fn look(inventory: Inventory) -> Event {
-  Event::Look(Ok(Box::new(Look::new(mako_model::now() - 60_000, inventory))))
+fn count(stage: &mut Stage) -> String {
+  stage.label("lookup-count").unwrap()
 }
 
-fn runs(containers: Part<Vec<Container>>, ports: Vec<Port>) -> Inventory {
-  Inventory::default()
-    .with_containers(vec![Source::new("docker", containers)])
-    .with_ports(Part::Read(ports))
-}
-
-fn tcp(number: u16) -> Port {
-  Port::new(number, Protocol::Tcp, Reach::Any)
+fn find(stage: &mut Stage, words: &str) {
+  stage.press(&["escape"]);
+  if !words.is_empty() {
+    if !stage.is_typing() {
+      stage.press(&["/"]);
+    }
+    stage.write(words);
+  }
 }
 
 /// Hosts of each kind, and one for each reason to give less.
@@ -96,6 +96,16 @@ fn lab() -> Vec<HostState> {
   ]
 }
 
+fn look(inventory: Inventory) -> Event {
+  Event::Look(Ok(Box::new(Look::new(mako_model::now() - 60_000, inventory))))
+}
+
+fn runs(containers: Part<Vec<Container>>, ports: Vec<Port>) -> Inventory {
+  Inventory::default()
+    .with_containers(vec![Source::new("docker", containers)])
+    .with_ports(Part::Read(ports))
+}
+
 fn stage(width: f32, hosts: Vec<HostState>) -> Stage {
   let mut stage = Stage::with_size(width, 1400.0, hosts);
   stage.press(&["u"]);
@@ -103,18 +113,72 @@ fn stage(width: f32, hosts: Vec<HostState>) -> Stage {
   stage
 }
 
-fn count(stage: &mut Stage) -> String {
-  stage.label("lookup-count").unwrap()
+fn tcp(number: u16) -> Port {
+  Port::new(number, Protocol::Tcp, Reach::Any)
 }
 
-fn find(stage: &mut Stage, words: &str) {
-  stage.press(&["escape"]);
-  if !words.is_empty() {
-    if !stage.is_typing() {
-      stage.press(&["/"]);
-    }
-    stage.write(words);
+#[test]
+fn it_finds_names_images_ports_and_hosts() {
+  let mut stage = stage(1200.0, lab());
+  let blind = " 4 hosts could not be searched: htpc, attic, pi, nas-03.";
+  let cases = [
+    ("jellyfin", "1 hit on 1 host."),
+    ("PMS-Docker", "1 hit on 1 host."),
+    ("sshd", "3 hits on 3 hosts."),
+    ("22", "3 hits on 3 hosts."),
+    ("2283", "1 hit on 1 host."),
+    ("99999999", "Nothing matches \"99999999\"."),
+    ("nas-01", "2 hits on 1 host."),
+    ("zzz", "Nothing matches \"zzz\"."),
+  ];
+  for (words, said) in cases {
+    find(&mut stage, words);
+    assert_eq!(count(&mut stage), format!("{said}{blind}"), "{words}");
   }
+  find(&mut stage, "sshd");
+  stage.click("lookup By port");
+  stage.save("lookup-search");
+  assert!(stage.shows("build-01 port 22/tcp") && !stage.shows("lookup host build-01"));
+  // New data changes neither the search nor the row in use.
+  stage.press(&["down", "down"]);
+  let current = |stage: &mut Stage| stage.read(|mako| mako.lookup.current());
+  let before = current(&mut stage);
+  assert!(before.is_some());
+  let mako = stage.mako.clone();
+  stage.cx.update(|cx| {
+    mako.update(cx, |mako, cx| {
+      let more = runs(
+        Part::Read(vec![container("new", "sshd-tools", "1", &[])]),
+        vec![tcp(22)],
+      );
+      mako.hosts[0].apply(&look(more));
+      cx.notify();
+    });
+  });
+  stage.draw();
+  assert_eq!(current(&mut stage), before);
+  assert!(
+    count(&mut stage).starts_with("4 hits on 4 hosts."),
+    "{}",
+    count(&mut stage)
+  );
+  stage.press(&["enter"]);
+  let Screen::Host(host) = stage.read(|mako| mako.screen.clone()) else {
+    panic!("it opened no host");
+  };
+  assert!(before.unwrap().starts_with(&host));
+  assert!(stage.read(|mako| mako.docs.is_open()));
+}
+
+#[test]
+fn it_fits_a_narrow_window() {
+  let mut stage = stage(560.0, lab());
+  for id in ["media-box container mailserver", "lookup host media-box", "Help"] {
+    let bounds = stage.find(id.into()).unwrap().bounds();
+    assert!(bounds.right() <= px(560.0), "{id}");
+  }
+  stage.turn_theme(Mode::Light);
+  stage.save("lookup-narrow");
 }
 
 #[test]
@@ -176,59 +240,6 @@ fn it_lists_what_runs_on_each_host() {
 }
 
 #[test]
-fn it_finds_names_images_ports_and_hosts() {
-  let mut stage = stage(1200.0, lab());
-  let blind = " 4 hosts could not be searched: htpc, attic, pi, nas-03.";
-  let cases = [
-    ("jellyfin", "1 hit on 1 host."),
-    ("PMS-Docker", "1 hit on 1 host."),
-    ("sshd", "3 hits on 3 hosts."),
-    ("22", "3 hits on 3 hosts."),
-    ("2283", "1 hit on 1 host."),
-    ("99999999", "Nothing matches \"99999999\"."),
-    ("nas-01", "2 hits on 1 host."),
-    ("zzz", "Nothing matches \"zzz\"."),
-  ];
-  for (words, said) in cases {
-    find(&mut stage, words);
-    assert_eq!(count(&mut stage), format!("{said}{blind}"), "{words}");
-  }
-  find(&mut stage, "sshd");
-  stage.click("lookup By port");
-  stage.save("lookup-search");
-  assert!(stage.shows("build-01 port 22/tcp") && !stage.shows("lookup host build-01"));
-  // New data changes neither the search nor the row in use.
-  stage.press(&["down", "down"]);
-  let current = |stage: &mut Stage| stage.read(|mako| mako.lookup.current());
-  let before = current(&mut stage);
-  assert!(before.is_some());
-  let mako = stage.mako.clone();
-  stage.cx.update(|cx| {
-    mako.update(cx, |mako, cx| {
-      let more = runs(
-        Part::Read(vec![container("new", "sshd-tools", "1", &[])]),
-        vec![tcp(22)],
-      );
-      mako.hosts[0].apply(&look(more));
-      cx.notify();
-    });
-  });
-  stage.draw();
-  assert_eq!(current(&mut stage), before);
-  assert!(
-    count(&mut stage).starts_with("4 hits on 4 hosts."),
-    "{}",
-    count(&mut stage)
-  );
-  stage.press(&["enter"]);
-  let Screen::Host(host) = stage.read(|mako| mako.screen.clone()) else {
-    panic!("it opened no host");
-  };
-  assert!(before.unwrap().starts_with(&host));
-  assert!(stage.read(|mako| mako.docs.is_open()));
-}
-
-#[test]
 fn it_narrows_to_a_kind_and_to_one_host() {
   let mut stage = stage(1200.0, lab());
   stage.click("lookup Ports");
@@ -254,17 +265,6 @@ fn it_narrows_to_a_kind_and_to_one_host() {
   stage.press(&["escape"]);
   stage.click("lookup-widen");
   assert!(stage.shows("lookup host build-01"));
-}
-
-#[test]
-fn it_fits_a_narrow_window() {
-  let mut stage = stage(560.0, lab());
-  for id in ["media-box container mailserver", "lookup host media-box", "Help"] {
-    let bounds = stage.find(id.into()).unwrap().bounds();
-    assert!(bounds.right() <= px(560.0), "{id}");
-  }
-  stage.turn_theme(Mode::Light);
-  stage.save("lookup-narrow");
 }
 
 #[test]

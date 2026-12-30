@@ -54,11 +54,6 @@ impl Stage {
     self.find(id.to_owned()).unwrap().focused() == Some(true)
   }
 
-  /// What the panel says while Mako waits for something.
-  fn waits(&mut self) -> Option<String> {
-    self.label("petition wait: box")
-  }
-
   /// Shows a request at this step.
   fn show_step(&mut self, step: PetitionStep) {
     let petition = Petition {
@@ -75,6 +70,11 @@ impl Stage {
       });
     });
     self.draw();
+  }
+
+  /// What the panel says while Mako waits for something.
+  fn waits(&mut self) -> Option<String> {
+    self.label("petition wait: box")
   }
 }
 

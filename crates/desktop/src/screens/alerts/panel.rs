@@ -17,11 +17,11 @@ use crate::{
 
 /// How long nobody reached the watcher before that looks bad: longer than a restart of its host.
 const LONG: i64 = 60 * 60 * 1000;
+const NOTHING_RUNS: &str =
+  "Nothing is watched and nothing is sent, and the outside address gets no calls. Stats go on.";
 /// Said whenever the setup is on screen, since it is easy to forget.
 const SLEEP: &str = "The watcher runs on this computer, also when Mako is closed. While this computer sleeps or is \
                      off, nothing is watched and no alert goes out.";
-const NOTHING_RUNS: &str =
-  "Nothing is watched and nothing is sent, and the outside address gets no calls. Stats go on.";
 
 impl Mako {
   pub(super) fn watcher_panel(&self) -> impl IntoElement + use<> {
@@ -158,6 +158,36 @@ impl Words {
     }
   }
 
+  fn no_answer(since: Option<i64>, shown: Option<&Shown>, now: i64, clock: &Clock) -> Self {
+    let title = since.map_or_else(
+      || "Mako cannot start the watcher".to_owned(),
+      |since| {
+        format!(
+          "The watcher has not answered since {}",
+          format::moment(since, now, clock)
+        )
+      },
+    );
+    let tone = if since.is_some_and(|since| now - since < LONG) {
+      Tone::Warning
+    } else {
+      Tone::Bad
+    };
+    let mut words = Self::new(
+      "No answer",
+      tone,
+      title,
+      &["Mako keeps trying to reach it, and starts it again when none runs. Until then nothing may be watched."],
+    );
+    if let Some(shown) = shown {
+      let at = format::moment(shown.at, now, clock);
+      words
+        .body
+        .push(format!("Below is what Mako knew at {at}. It may be out of date."));
+    }
+    words
+  }
+
   fn of(watcher: &Watcher, now: i64, clock: &Clock) -> Self {
     match watcher.state() {
       WatcherState::CannotRead(reason) => {
@@ -205,36 +235,6 @@ impl Words {
       ),
       WatcherState::Watching => Self::watching(watcher.shown().as_ref()),
     }
-  }
-
-  fn no_answer(since: Option<i64>, shown: Option<&Shown>, now: i64, clock: &Clock) -> Self {
-    let title = since.map_or_else(
-      || "Mako cannot start the watcher".to_owned(),
-      |since| {
-        format!(
-          "The watcher has not answered since {}",
-          format::moment(since, now, clock)
-        )
-      },
-    );
-    let tone = if since.is_some_and(|since| now - since < LONG) {
-      Tone::Warning
-    } else {
-      Tone::Bad
-    };
-    let mut words = Self::new(
-      "No answer",
-      tone,
-      title,
-      &["Mako keeps trying to reach it, and starts it again when none runs. Until then nothing may be watched."],
-    );
-    if let Some(shown) = shown {
-      let at = format::moment(shown.at, now, clock);
-      words
-        .body
-        .push(format!("Below is what Mako knew at {at}. It may be out of date."));
-    }
-    words
   }
 
   fn watching(shown: Option<&Shown>) -> Self {

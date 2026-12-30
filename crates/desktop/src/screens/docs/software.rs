@@ -29,138 +29,36 @@ use crate::{
 /// How many of the others show at first, and how many more with each press.
 const STEP: usize = 100;
 
-/// The versions of each program, by its name in small letters, its name and its source.
-type Programs<'a> = BTreeMap<(String, &'a str, &'a str), BTreeSet<&'a str>>;
-
-/// A row of the list.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Row {
-  /// The names of the columns, for the chosen software or for the others.
-  Columns(bool),
-  Group {
-    hint: SharedString,
-    /// What a screen reader says.
-    label: SharedString,
-    title: &'static str,
-  },
-  More(SharedString),
-  /// The line that opens the others. It has no button while a search opens them.
-  Others {
-    button: Option<bool>,
-    title: SharedString,
-  },
-  Program {
-    from: SharedString,
-    name: SharedString,
-    version: SharedString,
-  },
-}
-
-impl long_page::Row for Row {
-  fn is_same(&self, other: &Self) -> bool {
-    match (self, other) {
-      (
-        Self::Program {
-          from,
-          name,
-          ..
-        },
-        Self::Program {
-          from: other_from,
-          name: other_name,
-          ..
-        },
-      ) => name == other_name && from == other_from,
-      (Self::Columns(chosen), Self::Columns(other)) => chosen == other,
-      _ => std::mem::discriminant(self) == std::mem::discriminant(other),
-    }
-  }
-}
-
-/// What one look and one search give.
-#[derive(Default)]
-struct Shown {
-  count: String,
-  /// The sources that could not be read, each with why.
-  failures: Vec<(String, String)>,
-  is_empty: bool,
-  /// What the search looked for, when nothing has it.
-  missed: Option<String>,
-  /// The sources that gave something.
-  sources: Vec<String>,
-}
-
-pub struct Software {
-  find: Entity<InputState>,
-  is_open: bool,
-  /// The look and the search that the rows are of, and which of the others showed.
-  made_from: Option<(Arc<Look>, String, bool, usize)>,
-  pub(super) page: LongPage<Row>,
-  shown: Shown,
-  /// How many of the others show.
-  step: usize,
-}
-
-impl Software {
-  pub fn new(window: &mut Window, cx: &mut Context<Mako>) -> Self {
-    let find = cx.new(|cx| InputState::new(window, cx).placeholder("Press / to search"));
-    cx.observe(&find, |_, _, cx| cx.notify()).detach();
-    Self {
-      find,
-      is_open: false,
-      made_from: None,
-      page: LongPage::new(cx),
-      shown: Shown::default(),
-      step: STEP,
-    }
-  }
-
-  pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
-    self.find.focus_handle(cx).is_focused(window)
-  }
-
-  pub fn reset(&mut self, window: &mut Window, cx: &mut App) {
-    self.is_open = false;
-    self.step = STEP;
-    self.stop_search(window, cx);
-    self.page.reset();
-  }
-
-  /// Goes to the search field.
-  pub fn search(&self, window: &mut Window, cx: &mut App) {
-    self.page.reset();
-    self.find.update(cx, |find, cx| find.focus(window, cx));
-  }
-
-  pub fn stop_search(&self, window: &mut Window, cx: &mut App) {
-    if !self.find.read(cx).value().is_empty() {
-      self.find.update(cx, |find, cx| find.set_value("", window, cx));
-    }
-  }
-
-  /// Brings the rows up to date with the last look and the search.
-  pub fn follow(&mut self, look: Option<&Arc<Look>>, cx: &App) {
-    let Some(look) = look else {
-      self.made_from = None;
-      self.shown = Shown::default();
-      self.page.set_rows(Vec::new());
-      return;
-    };
-    let query = self.find.read(cx).value().trim().to_owned();
-    let is_same = self.made_from.as_ref().is_some_and(|(made, asked, is_open, step)| {
-      Arc::ptr_eq(made, look) && *asked == query && *is_open == self.is_open && *step == self.step
-    });
-    if is_same {
-      return;
-    }
-    let (rows, shown) = rows(look.inventory().software(), &query, self.is_open, self.step);
-    self.page.set_rows(rows);
-    self.shown = shown;
-    self.made_from = Some((look.clone(), query, self.is_open, self.step));
-  }
-}
-
 impl Mako {
+  /// Leads to what runs on this host.
+  pub(super) fn software_foot(&self, host: &HostState, cx: &Context<Self>) -> Div {
+    let palette = &self.palette;
+    let words = if host.host().source() == SourceType::TrueNas {
+      "The Containers switch on Live shows what each container uses right now. Lookup shows which ones exist on every \
+       host and what each runs."
+    } else {
+      "Containers and open ports are on a screen of their own, for all hosts at once."
+    };
+    let name = host.host().name().clone();
+    div()
+      .border_color(palette.grid)
+      .border_t_2()
+      .flex()
+      .flex_wrap()
+      .gap_x(px(16.0))
+      .gap_y(px(8.0))
+      .items_center()
+      .px(px(20.0))
+      .py(px(12.0))
+      .child(small(words, palette).flex_1().min_w(px(280.0)))
+      .child(
+        button("software-lookup", "Containers and ports of this host", palette)
+          .on_click(cx.listener(move |this, _, window, cx| this.open_lookup(Some(name.clone()), window, cx)))
+          .child("Containers and ports of this host")
+          .test_support(),
+      )
+  }
+
   /// What is above the list of software: its title, the search and what could not be read.
   pub(super) fn software_head(&self, host: &HostState, state: &DocsState, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
@@ -251,35 +149,6 @@ impl Mako {
           .child(text)
           .test_support()
       }))
-  }
-
-  /// Leads to what runs on this host.
-  pub(super) fn software_foot(&self, host: &HostState, cx: &Context<Self>) -> Div {
-    let palette = &self.palette;
-    let words = if host.host().source() == SourceType::TrueNas {
-      "The Containers switch on Live shows what each container uses right now. Lookup shows which ones exist on every \
-       host and what each runs."
-    } else {
-      "Containers and open ports are on a screen of their own, for all hosts at once."
-    };
-    let name = host.host().name().clone();
-    div()
-      .border_color(palette.grid)
-      .border_t_2()
-      .flex()
-      .flex_wrap()
-      .gap_x(px(16.0))
-      .gap_y(px(8.0))
-      .items_center()
-      .px(px(20.0))
-      .py(px(12.0))
-      .child(small(words, palette).flex_1().min_w(px(280.0)))
-      .child(
-        button("software-lookup", "Containers and ports of this host", palette)
-          .on_click(cx.listener(move |this, _, window, cx| this.open_lookup(Some(name.clone()), window, cx)))
-          .child("Containers and ports of this host")
-          .test_support(),
-      )
   }
 
   pub(super) fn software_row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
@@ -381,6 +250,137 @@ impl Mako {
         .role(Role::ListItem)
         .test_support()
         .into_any_element(),
+    }
+  }
+}
+
+/// The versions of each program, by its name in small letters, its name and its source.
+type Programs<'a> = BTreeMap<(String, &'a str, &'a str), BTreeSet<&'a str>>;
+
+/// A row of the list.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Row {
+  /// The names of the columns, for the chosen software or for the others.
+  Columns(bool),
+  Group {
+    hint: SharedString,
+    /// What a screen reader says.
+    label: SharedString,
+    title: &'static str,
+  },
+  More(SharedString),
+  /// The line that opens the others. It has no button while a search opens them.
+  Others {
+    button: Option<bool>,
+    title: SharedString,
+  },
+  Program {
+    from: SharedString,
+    name: SharedString,
+    version: SharedString,
+  },
+}
+
+impl long_page::Row for Row {
+  fn is_same(&self, other: &Self) -> bool {
+    match (self, other) {
+      (
+        Self::Program {
+          from,
+          name,
+          ..
+        },
+        Self::Program {
+          from: other_from,
+          name: other_name,
+          ..
+        },
+      ) => name == other_name && from == other_from,
+      (Self::Columns(chosen), Self::Columns(other)) => chosen == other,
+      _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+    }
+  }
+}
+
+/// What one look and one search give.
+#[derive(Default)]
+struct Shown {
+  count: String,
+  /// The sources that could not be read, each with why.
+  failures: Vec<(String, String)>,
+  is_empty: bool,
+  /// What the search looked for, when nothing has it.
+  missed: Option<String>,
+  /// The sources that gave something.
+  sources: Vec<String>,
+}
+
+pub struct Software {
+  find: Entity<InputState>,
+  is_open: bool,
+  /// The look and the search that the rows are of, and which of the others showed.
+  made_from: Option<(Arc<Look>, String, bool, usize)>,
+  pub(super) page: LongPage<Row>,
+  shown: Shown,
+  /// How many of the others show.
+  step: usize,
+}
+
+impl Software {
+  pub fn new(window: &mut Window, cx: &mut Context<Mako>) -> Self {
+    let find = cx.new(|cx| InputState::new(window, cx).placeholder("Press / to search"));
+    cx.observe(&find, |_, _, cx| cx.notify()).detach();
+    Self {
+      find,
+      is_open: false,
+      made_from: None,
+      page: LongPage::new(cx),
+      shown: Shown::default(),
+      step: STEP,
+    }
+  }
+
+  /// Brings the rows up to date with the last look and the search.
+  pub fn follow(&mut self, look: Option<&Arc<Look>>, cx: &App) {
+    let Some(look) = look else {
+      self.made_from = None;
+      self.shown = Shown::default();
+      self.page.set_rows(Vec::new());
+      return;
+    };
+    let query = self.find.read(cx).value().trim().to_owned();
+    let is_same = self.made_from.as_ref().is_some_and(|(made, asked, is_open, step)| {
+      Arc::ptr_eq(made, look) && *asked == query && *is_open == self.is_open && *step == self.step
+    });
+    if is_same {
+      return;
+    }
+    let (rows, shown) = rows(look.inventory().software(), &query, self.is_open, self.step);
+    self.page.set_rows(rows);
+    self.shown = shown;
+    self.made_from = Some((look.clone(), query, self.is_open, self.step));
+  }
+
+  pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+    self.find.focus_handle(cx).is_focused(window)
+  }
+
+  pub fn reset(&mut self, window: &mut Window, cx: &mut App) {
+    self.is_open = false;
+    self.step = STEP;
+    self.stop_search(window, cx);
+    self.page.reset();
+  }
+
+  /// Goes to the search field.
+  pub fn search(&self, window: &mut Window, cx: &mut App) {
+    self.page.reset();
+    self.find.update(cx, |find, cx| find.focus(window, cx));
+  }
+
+  pub fn stop_search(&self, window: &mut Window, cx: &mut App) {
+    if !self.find.read(cx).value().is_empty() {
+      self.find.update(cx, |find, cx| find.set_value("", window, cx));
     }
   }
 }

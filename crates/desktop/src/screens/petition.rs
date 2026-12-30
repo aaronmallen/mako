@@ -19,81 +19,284 @@ use crate::{
 const COMMAND: &str = "mako-agent approve";
 const MINUTE_MS: i64 = 60_000;
 
-/// The requests as they show, which follow the monitor.
-#[derive(Default)]
-pub struct Petitions {
-  /// The host whose panel the keyboard goes to, wherever it is.
-  called: Option<String>,
-  /// The minutes that each request still waits, as the screen shows them.
-  minutes: Vec<Option<i64>>,
-  panels: Vec<Panel>,
-  shown: Vec<Petition>,
+#[derive(Clone, Copy)]
+enum Act {
+  Again,
+  Cancel,
+  Copy,
+  Dismiss,
+  No,
+  Replace,
+  Yes,
 }
 
-impl Petitions {
-  /// Gives each panel its places for the keyboard, and moves it to the title when the panel asks or ends something. It
-  /// returns the panel that has the keyboard, by its host, and the title of that panel if it is still there.
-  pub fn prepare(
-    &mut self,
-    rest: &FocusHandle,
-    window: &mut Window,
-    cx: &mut Context<Mako>,
-  ) -> Option<(String, Option<FocusHandle>)> {
-    let held = self
-      .panels
-      .iter()
-      .find(|panel| panel.focus.contains_focused(window, cx));
-    let held = held.map(|panel| panel.host.clone());
-    let shown = &self.shown;
-    self
-      .panels
-      .retain(|panel| shown.iter().any(|petition| petition.host == panel.host));
-    for petition in shown {
-      let stage = Stage::of(&petition.step);
-      let at = self.panels.iter().position(|panel| panel.host == petition.host);
-      let at = at.unwrap_or_else(|| {
-        self.panels.push(Panel::new(&petition.host, stage, cx));
-        self.panels.len() - 1
-      });
-      let panel = &mut self.panels[at];
-      if panel.stage != stage {
-        panel.stage = stage;
-        panel.is_ticked = false;
-        panel.is_copied = false;
-        // It takes the keyboard from nobody who types elsewhere, such as in the form.
-        let is_free = held.as_ref() == Some(&panel.host) || rest.is_focused(window);
-        if matches!(stage, Stage::Ended | Stage::Question) && is_free {
-          window.focus(&panel.title, cx);
-        }
-      }
-      if self.called.as_ref() == Some(&panel.host) {
-        window.focus(&panel.title, cx);
-        self.called = None;
-      }
+impl Act {
+  const fn id(self) -> &'static str {
+    match self {
+      Self::Again => "again",
+      Self::Cancel => "cancel",
+      Self::Copy => "copy",
+      Self::Dismiss => "dismiss",
+      Self::No => "no",
+      Self::Replace => "replace",
+      Self::Yes => "yes",
     }
-    held.map(|host| {
-      let title = self.panel(&host).map(|panel| panel.title.clone());
-      (host, title)
-    })
   }
 
-  /// The request for a host that has not ended.
-  pub fn running(&self, host: &str) -> bool {
-    let mut shown = self.shown.iter();
-    shown.any(|petition| petition.host == host && !matches!(petition.step, PetitionStep::Ended(_)))
+  const fn is_main(self) -> bool {
+    matches!(self, Self::Again | Self::Replace | Self::Yes)
+  }
+}
+
+/// Whether a request that ended offers another one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Again {
+  /// The user can, and should look at the host first.
+  Anyway,
+  No,
+  Yes,
+}
+
+/// The words of a request that has ended.
+struct Ending {
+  asks_again: Again,
+  lines: Vec<Line>,
+  title: String,
+  tone: Tone,
+}
+
+impl Ending {
+  fn of(petition: &Petition, end: &PetitionEnd) -> Self {
+    let host = &petition.host;
+    let revoke = |id: &ApprovalId| Line::Command(format!("mako-agent revoke {id}"));
+    let new = |tone, asks_again, title: String, lines| Self {
+      asks_again,
+      lines,
+      title,
+      tone,
+    };
+    match end {
+      PetitionEnd::Approved {
+        id,
+        old: None,
+      } => new(
+        Tone::Good,
+        Again::No,
+        format!("{host} approved this Mako"),
+        vec![Line::Text(format!(
+          "ID {id}. Approval turns nothing on by itself. This panel stays until you dismiss it or leave the page."
+        ))],
+      ),
+      PetitionEnd::Approved {
+        id,
+        old: Some(old),
+      } => new(
+        Tone::Good,
+        Again::No,
+        format!("{host} approved this Mako. The old approval is still there"),
+        vec![
+          Line::Text(format!(
+            "The new ID is {id}. The host also still lists {old}, from the key that Mako lost. Take that one back on \
+             the host:"
+          )),
+          revoke(old),
+        ],
+      ),
+      PetitionEnd::Denied(_) => new(
+        Tone::Bad,
+        Again::Anyway,
+        format!("Nothing was saved. Somebody may be between Mako and {host}"),
+        vec![
+          "The host told Mako that somebody approved this code, and you say you did not. A computer between the two \
+           can claim that."
+            .into(),
+          Line::Text(format!(
+            "Go to {host} itself, look at what it lists, and take back what you do not know:"
+          )),
+          Line::Command("mako-agent approvals".into()),
+          Line::Command("mako-agent revoke <ID>".into()),
+          "Do not ask again until you know what happened.".into(),
+        ],
+      ),
+      PetitionEnd::HostChanged => new(
+        Tone::Quiet,
+        Again::No,
+        "The request ended, because this host changed in Mako".into(),
+        vec![
+          "Its name, address or source changed. Nothing was saved. Ask again from the row of the host as it is now."
+            .into(),
+        ],
+      ),
+      // The panel asks about this one in place of an ending.
+      PetitionEnd::KeyDamaged => new(
+        Tone::Warn,
+        Again::No,
+        "Mako’s key in the keyring is damaged".into(),
+        Vec::new(),
+      ),
+      PetitionEnd::KeyringLocked(reason) => new(
+        Tone::Warn,
+        Again::Yes,
+        "The keyring is locked, so Mako cannot use its key".into(),
+        vec![
+          "Nothing was sent. Unlock the keyring of this computer, then ask again.".into(),
+          Line::Quiet(format!("The keyring says: “{reason}”")),
+        ],
+      ),
+      PetitionEnd::NoNewKey(reason) => new(
+        Tone::Warn,
+        Again::Yes,
+        "Mako could not make and save a new key".into(),
+        vec![
+          Line::Quiet(format!("Nothing was sent. The keyring says: “{reason}”")),
+          "Mako needs a keyring to keep its key. Start one, then ask again.".into(),
+        ],
+      ),
+      PetitionEnd::NotChecked => new(
+        Tone::Quiet,
+        Again::No,
+        format!("Saved. Mako could not check with {host} yet"),
+        vec!["Mako checks as soon as it reaches the host, and the row then says whether the approval holds.".into()],
+      ),
+      PetitionEnd::NotListed => new(
+        Tone::Warn,
+        Again::No,
+        format!("{host} does not list this Mako after all"),
+        vec![
+          "Mako saved the approval, connected again and asked. The host does not list it. The row shows the lost \
+           approval."
+            .into(),
+        ],
+      ),
+      PetitionEnd::NotSaved {
+        id,
+        reason,
+      } => new(
+        Tone::Bad,
+        Again::Yes,
+        format!("Mako could not save the approval, though {host} has it"),
+        vec![
+          "Its config file may not be written. So Mako does not use this approval, but the host lists it.".into(),
+          Line::Quiet(reason.clone()),
+          "Fix the file and ask again, which leaves one approval on the host. Or take it back there:".into(),
+          revoke(id),
+        ],
+      ),
+      PetitionEnd::OtherCertificate => new(
+        Tone::Bad,
+        Again::No,
+        format!("{host} shows another certificate than a moment ago"),
+        vec![
+          "Mako saved the approval for the certificate it saw first. Another one answers now, so the approval is on \
+           hold. The row shows both."
+            .into(),
+        ],
+      ),
+      PetitionEnd::Request {
+        end,
+        id,
+      } => Self::of_request(host, end, id.as_ref()),
+    }
   }
 
-  fn panel(&self, host: &str) -> Option<&Panel> {
-    self.panels.iter().find(|panel| panel.host == host)
-  }
-
-  fn panel_mut(&mut self, host: &str) -> Option<&mut Panel> {
-    self.panels.iter_mut().find(|panel| panel.host == host)
-  }
-
-  #[cfg(test)]
-  pub fn show(&mut self, petitions: Vec<Petition>) {
-    self.shown = petitions;
+  /// The words when the request ended before Mako asked its user.
+  fn of_request(host: &str, end: &RequestEnd, id: Option<&ApprovalId>) -> Self {
+    let nothing = "Nothing was sent and nothing was saved.";
+    let maybe = |first: &str, last: &str, may_be_approved: bool| {
+      let Some(id) = id.filter(|_| may_be_approved) else {
+        return vec![Line::Text(first.trim_start().to_owned())];
+      };
+      vec![
+        Line::Text(format!(
+          "Mako saved nothing. The host may have said yes just before.{first}"
+        )),
+        "If you stop here, look at the host and take back what you do not want:".into(),
+        Line::Command(format!("mako-agent revoke {id}")),
+        last.into(),
+      ]
+    };
+    let (tone, asks_again, title, lines) = match end {
+      RequestEnd::Broken {
+        may_be_approved,
+      } => {
+        let safe = "Asking again is safe. It leaves one approval on the host, not two.";
+        let first = if *may_be_approved { "" } else { "Mako saved nothing." };
+        let title = format!("The connection to {host} broke while the request waited");
+        (Tone::Warn, Again::Yes, title, maybe(first, safe, *may_be_approved))
+      }
+      RequestEnd::Cancelled => {
+        let line = if id.is_some() {
+          format!("It is off the list of {host}. Nothing was saved.")
+        } else {
+          "Nothing was saved.".into()
+        };
+        let title = "You cancelled the request".into();
+        (Tone::Quiet, Again::Yes, title, vec![Line::Text(line)])
+      }
+      RequestEnd::Confirmed | RequestEnd::Malformed => {
+        let line = "Nothing was saved. You can ask again. If it happens again, the agent needs an update, or what \
+                    answers at this address is not an agent.";
+        let title = format!("Mako stopped the request: {host} gave an answer that makes no sense");
+        (Tone::Warn, Again::Yes, title, vec![line.into()])
+      }
+      RequestEnd::NoAnswer => {
+        let title = format!("{host} did not answer the request");
+        let line = "Mako reached it and heard nothing in time. Nothing was saved.";
+        (Tone::Warn, Again::Yes, title, vec![line.into()])
+      }
+      RequestEnd::NotReached(reason) => {
+        let title = format!("Mako could not reach {host} to ask");
+        let lines = vec![nothing.into(), Line::Quiet(reason.clone())];
+        (Tone::Warn, Again::Yes, title, lines)
+      }
+      RequestEnd::NotSaved(reason) => {
+        let lines = vec![
+          "Nothing was saved, here or there. The agent says:".into(),
+          Line::Quiet(format!("“{reason}”")),
+          "Fix that on the host, then ask again.".into(),
+        ];
+        let title = format!("{host} could not save the approval");
+        (Tone::Warn, Again::Yes, title, lines)
+      }
+      RequestEnd::OldAgent => {
+        let line = "It changed since you pressed. Update the agent first, then ask again.";
+        let title = format!("The agent of {host} is too old for approval now");
+        (Tone::Warn, Again::No, title, vec![line.into()])
+      }
+      RequestEnd::RanOut => {
+        let title = format!("Nobody confirmed on {host} within 10 minutes");
+        let line = "The request ran out. Nothing was saved.";
+        (Tone::Warn, Again::Yes, title, vec![line.into()])
+      }
+      RequestEnd::Refused => {
+        let title = format!("The person at {host} said no");
+        let line = "Nothing was saved, here or there.";
+        (Tone::Warn, Again::Yes, title, vec![line.into()])
+      }
+      RequestEnd::Restarting {
+        may_be_approved,
+      } => {
+        let safe = "Asking again is safe once it is back. It leaves one approval on the host, not two.";
+        let first = if *may_be_approved {
+          " It comes back by itself in a moment."
+        } else {
+          "Mako saved nothing. It comes back by itself in a moment."
+        };
+        let title = format!("{host} restarts, so the request ended");
+        (Tone::Quiet, Again::Yes, title, maybe(first, safe, *may_be_approved))
+      }
+      RequestEnd::Unavailable => {
+        let line = "It changed since you pressed. The log of the agent on the host has the reason.";
+        let title = format!("The agent of {host} can no longer offer approval");
+        (Tone::Warn, Again::No, title, vec![line.into()])
+      }
+    };
+    Self {
+      asks_again,
+      lines,
+      title,
+      tone,
+    }
   }
 }
 
@@ -110,6 +313,19 @@ impl Mako {
       self.follow_petitions();
       self.show_petition(host, window, cx);
     }
+  }
+
+  /// Whether Mako can ask the agent of this host for approval now.
+  pub(super) fn can_ask_approval(&self, host: &HostState) -> bool {
+    let is_lost = match host.approval() {
+      Some(Approval::Never) => true,
+      Some(Approval::Lost(lost)) => !matches!(lost, LostApproval::OldAgent | LostApproval::Unavailable),
+      Some(Approval::Approved | Approval::NotKnown) | None => false,
+    };
+    is_lost
+      && is_reached(host)
+      && host.offering() == Offering::Offered
+      && !self.approvals.petitions.running(host.host().name())
   }
 
   /// Takes over how the requests go. It returns whether that changed what shows.
@@ -144,6 +360,13 @@ impl Mako {
     self.follow_petitions();
   }
 
+  /// The other hosts that approved the key that Mako has now.
+  pub(super) fn others_approved(&self, name: &str) -> Vec<String> {
+    let hosts = self.hosts.iter().map(HostState::host);
+    let others = hosts.filter(|host| host.approval().is_some() && host.name() != name);
+    others.map(|host| host.name().clone()).collect()
+  }
+
   pub(crate) fn petition_panels(&self, window: &Window, cx: &Context<Self>) -> Vec<Div> {
     let shown = self.approvals.petitions.shown.iter();
     shown
@@ -159,26 +382,6 @@ impl Mako {
     self.approvals.petitions.called = Some(host.to_owned());
     self.scroll.set_offset(gpui_kit::point(px(0.0), px(0.0)));
     cx.notify();
-  }
-
-  /// Whether Mako can ask the agent of this host for approval now.
-  pub(super) fn can_ask_approval(&self, host: &HostState) -> bool {
-    let is_lost = match host.approval() {
-      Some(Approval::Never) => true,
-      Some(Approval::Lost(lost)) => !matches!(lost, LostApproval::OldAgent | LostApproval::Unavailable),
-      Some(Approval::Approved | Approval::NotKnown) | None => false,
-    };
-    is_lost
-      && is_reached(host)
-      && host.offering() == Offering::Offered
-      && !self.approvals.petitions.running(host.host().name())
-  }
-
-  /// The other hosts that approved the key that Mako has now.
-  pub(super) fn others_approved(&self, name: &str) -> Vec<String> {
-    let hosts = self.hosts.iter().map(HostState::host);
-    let others = hosts.filter(|host| host.approval().is_some() && host.name() != name);
-    others.map(|host| host.name().clone()).collect()
   }
 
   fn answer_petition(&mut self, host: &str, has_matched: bool, cx: &mut Context<Self>) {
@@ -642,292 +845,6 @@ impl Mako {
   }
 }
 
-/// Whether the agent of a host is there and stays for now.
-pub(super) fn is_reached(host: &HostState) -> bool {
-  host.is_online() && !host.agent().as_ref().is_some_and(Agent::is_updating)
-}
-
-#[derive(Clone, Copy)]
-enum Act {
-  Again,
-  Cancel,
-  Copy,
-  Dismiss,
-  No,
-  Replace,
-  Yes,
-}
-
-impl Act {
-  const fn id(self) -> &'static str {
-    match self {
-      Self::Again => "again",
-      Self::Cancel => "cancel",
-      Self::Copy => "copy",
-      Self::Dismiss => "dismiss",
-      Self::No => "no",
-      Self::Replace => "replace",
-      Self::Yes => "yes",
-    }
-  }
-
-  const fn is_main(self) -> bool {
-    matches!(self, Self::Again | Self::Replace | Self::Yes)
-  }
-}
-
-/// Whether a request that ended offers another one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Again {
-  /// The user can, and should look at the host first.
-  Anyway,
-  No,
-  Yes,
-}
-
-/// The words of a request that has ended.
-struct Ending {
-  asks_again: Again,
-  lines: Vec<Line>,
-  title: String,
-  tone: Tone,
-}
-
-impl Ending {
-  fn of(petition: &Petition, end: &PetitionEnd) -> Self {
-    let host = &petition.host;
-    let revoke = |id: &ApprovalId| Line::Command(format!("mako-agent revoke {id}"));
-    let new = |tone, asks_again, title: String, lines| Self {
-      asks_again,
-      lines,
-      title,
-      tone,
-    };
-    match end {
-      PetitionEnd::Approved {
-        id,
-        old: None,
-      } => new(
-        Tone::Good,
-        Again::No,
-        format!("{host} approved this Mako"),
-        vec![Line::Text(format!(
-          "ID {id}. Approval turns nothing on by itself. This panel stays until you dismiss it or leave the page."
-        ))],
-      ),
-      PetitionEnd::Approved {
-        id,
-        old: Some(old),
-      } => new(
-        Tone::Good,
-        Again::No,
-        format!("{host} approved this Mako. The old approval is still there"),
-        vec![
-          Line::Text(format!(
-            "The new ID is {id}. The host also still lists {old}, from the key that Mako lost. Take that one back on \
-             the host:"
-          )),
-          revoke(old),
-        ],
-      ),
-      PetitionEnd::Denied(_) => new(
-        Tone::Bad,
-        Again::Anyway,
-        format!("Nothing was saved. Somebody may be between Mako and {host}"),
-        vec![
-          "The host told Mako that somebody approved this code, and you say you did not. A computer between the two \
-           can claim that."
-            .into(),
-          Line::Text(format!(
-            "Go to {host} itself, look at what it lists, and take back what you do not know:"
-          )),
-          Line::Command("mako-agent approvals".into()),
-          Line::Command("mako-agent revoke <ID>".into()),
-          "Do not ask again until you know what happened.".into(),
-        ],
-      ),
-      PetitionEnd::HostChanged => new(
-        Tone::Quiet,
-        Again::No,
-        "The request ended, because this host changed in Mako".into(),
-        vec![
-          "Its name, address or source changed. Nothing was saved. Ask again from the row of the host as it is now."
-            .into(),
-        ],
-      ),
-      // The panel asks about this one in place of an ending.
-      PetitionEnd::KeyDamaged => new(
-        Tone::Warn,
-        Again::No,
-        "Mako’s key in the keyring is damaged".into(),
-        Vec::new(),
-      ),
-      PetitionEnd::KeyringLocked(reason) => new(
-        Tone::Warn,
-        Again::Yes,
-        "The keyring is locked, so Mako cannot use its key".into(),
-        vec![
-          "Nothing was sent. Unlock the keyring of this computer, then ask again.".into(),
-          Line::Quiet(format!("The keyring says: “{reason}”")),
-        ],
-      ),
-      PetitionEnd::NoNewKey(reason) => new(
-        Tone::Warn,
-        Again::Yes,
-        "Mako could not make and save a new key".into(),
-        vec![
-          Line::Quiet(format!("Nothing was sent. The keyring says: “{reason}”")),
-          "Mako needs a keyring to keep its key. Start one, then ask again.".into(),
-        ],
-      ),
-      PetitionEnd::NotChecked => new(
-        Tone::Quiet,
-        Again::No,
-        format!("Saved. Mako could not check with {host} yet"),
-        vec!["Mako checks as soon as it reaches the host, and the row then says whether the approval holds.".into()],
-      ),
-      PetitionEnd::NotListed => new(
-        Tone::Warn,
-        Again::No,
-        format!("{host} does not list this Mako after all"),
-        vec![
-          "Mako saved the approval, connected again and asked. The host does not list it. The row shows the lost \
-           approval."
-            .into(),
-        ],
-      ),
-      PetitionEnd::NotSaved {
-        id,
-        reason,
-      } => new(
-        Tone::Bad,
-        Again::Yes,
-        format!("Mako could not save the approval, though {host} has it"),
-        vec![
-          "Its config file may not be written. So Mako does not use this approval, but the host lists it.".into(),
-          Line::Quiet(reason.clone()),
-          "Fix the file and ask again, which leaves one approval on the host. Or take it back there:".into(),
-          revoke(id),
-        ],
-      ),
-      PetitionEnd::OtherCertificate => new(
-        Tone::Bad,
-        Again::No,
-        format!("{host} shows another certificate than a moment ago"),
-        vec![
-          "Mako saved the approval for the certificate it saw first. Another one answers now, so the approval is on \
-           hold. The row shows both."
-            .into(),
-        ],
-      ),
-      PetitionEnd::Request {
-        end,
-        id,
-      } => Self::of_request(host, end, id.as_ref()),
-    }
-  }
-
-  /// The words when the request ended before Mako asked its user.
-  fn of_request(host: &str, end: &RequestEnd, id: Option<&ApprovalId>) -> Self {
-    let nothing = "Nothing was sent and nothing was saved.";
-    let maybe = |first: &str, last: &str, may_be_approved: bool| {
-      let Some(id) = id.filter(|_| may_be_approved) else {
-        return vec![Line::Text(first.trim_start().to_owned())];
-      };
-      vec![
-        Line::Text(format!(
-          "Mako saved nothing. The host may have said yes just before.{first}"
-        )),
-        "If you stop here, look at the host and take back what you do not want:".into(),
-        Line::Command(format!("mako-agent revoke {id}")),
-        last.into(),
-      ]
-    };
-    let (tone, asks_again, title, lines) = match end {
-      RequestEnd::Broken {
-        may_be_approved,
-      } => {
-        let safe = "Asking again is safe. It leaves one approval on the host, not two.";
-        let first = if *may_be_approved { "" } else { "Mako saved nothing." };
-        let title = format!("The connection to {host} broke while the request waited");
-        (Tone::Warn, Again::Yes, title, maybe(first, safe, *may_be_approved))
-      }
-      RequestEnd::Cancelled => {
-        let line = if id.is_some() {
-          format!("It is off the list of {host}. Nothing was saved.")
-        } else {
-          "Nothing was saved.".into()
-        };
-        let title = "You cancelled the request".into();
-        (Tone::Quiet, Again::Yes, title, vec![Line::Text(line)])
-      }
-      RequestEnd::Confirmed | RequestEnd::Malformed => {
-        let line = "Nothing was saved. You can ask again. If it happens again, the agent needs an update, or what \
-                    answers at this address is not an agent.";
-        let title = format!("Mako stopped the request: {host} gave an answer that makes no sense");
-        (Tone::Warn, Again::Yes, title, vec![line.into()])
-      }
-      RequestEnd::NoAnswer => {
-        let title = format!("{host} did not answer the request");
-        let line = "Mako reached it and heard nothing in time. Nothing was saved.";
-        (Tone::Warn, Again::Yes, title, vec![line.into()])
-      }
-      RequestEnd::NotReached(reason) => {
-        let title = format!("Mako could not reach {host} to ask");
-        let lines = vec![nothing.into(), Line::Quiet(reason.clone())];
-        (Tone::Warn, Again::Yes, title, lines)
-      }
-      RequestEnd::NotSaved(reason) => {
-        let lines = vec![
-          "Nothing was saved, here or there. The agent says:".into(),
-          Line::Quiet(format!("“{reason}”")),
-          "Fix that on the host, then ask again.".into(),
-        ];
-        let title = format!("{host} could not save the approval");
-        (Tone::Warn, Again::Yes, title, lines)
-      }
-      RequestEnd::OldAgent => {
-        let line = "It changed since you pressed. Update the agent first, then ask again.";
-        let title = format!("The agent of {host} is too old for approval now");
-        (Tone::Warn, Again::No, title, vec![line.into()])
-      }
-      RequestEnd::RanOut => {
-        let title = format!("Nobody confirmed on {host} within 10 minutes");
-        let line = "The request ran out. Nothing was saved.";
-        (Tone::Warn, Again::Yes, title, vec![line.into()])
-      }
-      RequestEnd::Refused => {
-        let title = format!("The person at {host} said no");
-        let line = "Nothing was saved, here or there.";
-        (Tone::Warn, Again::Yes, title, vec![line.into()])
-      }
-      RequestEnd::Restarting {
-        may_be_approved,
-      } => {
-        let safe = "Asking again is safe once it is back. It leaves one approval on the host, not two.";
-        let first = if *may_be_approved {
-          " It comes back by itself in a moment."
-        } else {
-          "Mako saved nothing. It comes back by itself in a moment."
-        };
-        let title = format!("{host} restarts, so the request ended");
-        (Tone::Quiet, Again::Yes, title, maybe(first, safe, *may_be_approved))
-      }
-      RequestEnd::Unavailable => {
-        let line = "It changed since you pressed. The log of the agent on the host has the reason.";
-        let title = format!("The agent of {host} can no longer offer approval");
-        (Tone::Warn, Again::No, title, vec![line.into()])
-      }
-    };
-    Self {
-      asks_again,
-      lines,
-      title,
-      tone,
-    }
-  }
-}
-
 /// What the window keeps for one panel.
 struct Panel {
   focus: FocusHandle,
@@ -950,6 +867,84 @@ impl Panel {
       // The next press of Tab goes on from here, and none stops here.
       title: cx.focus_handle().tab_index(0).tab_stop(false),
     }
+  }
+}
+
+/// The requests as they show, which follow the monitor.
+#[derive(Default)]
+pub struct Petitions {
+  /// The host whose panel the keyboard goes to, wherever it is.
+  called: Option<String>,
+  /// The minutes that each request still waits, as the screen shows them.
+  minutes: Vec<Option<i64>>,
+  panels: Vec<Panel>,
+  shown: Vec<Petition>,
+}
+
+impl Petitions {
+  /// Gives each panel its places for the keyboard, and moves it to the title when the panel asks or ends something. It
+  /// returns the panel that has the keyboard, by its host, and the title of that panel if it is still there.
+  pub fn prepare(
+    &mut self,
+    rest: &FocusHandle,
+    window: &mut Window,
+    cx: &mut Context<Mako>,
+  ) -> Option<(String, Option<FocusHandle>)> {
+    let held = self
+      .panels
+      .iter()
+      .find(|panel| panel.focus.contains_focused(window, cx));
+    let held = held.map(|panel| panel.host.clone());
+    let shown = &self.shown;
+    self
+      .panels
+      .retain(|panel| shown.iter().any(|petition| petition.host == panel.host));
+    for petition in shown {
+      let stage = Stage::of(&petition.step);
+      let at = self.panels.iter().position(|panel| panel.host == petition.host);
+      let at = at.unwrap_or_else(|| {
+        self.panels.push(Panel::new(&petition.host, stage, cx));
+        self.panels.len() - 1
+      });
+      let panel = &mut self.panels[at];
+      if panel.stage != stage {
+        panel.stage = stage;
+        panel.is_ticked = false;
+        panel.is_copied = false;
+        // It takes the keyboard from nobody who types elsewhere, such as in the form.
+        let is_free = held.as_ref() == Some(&panel.host) || rest.is_focused(window);
+        if matches!(stage, Stage::Ended | Stage::Question) && is_free {
+          window.focus(&panel.title, cx);
+        }
+      }
+      if self.called.as_ref() == Some(&panel.host) {
+        window.focus(&panel.title, cx);
+        self.called = None;
+      }
+    }
+    held.map(|host| {
+      let title = self.panel(&host).map(|panel| panel.title.clone());
+      (host, title)
+    })
+  }
+
+  /// The request for a host that has not ended.
+  pub fn running(&self, host: &str) -> bool {
+    let mut shown = self.shown.iter();
+    shown.any(|petition| petition.host == host && !matches!(petition.step, PetitionStep::Ended(_)))
+  }
+
+  fn panel(&self, host: &str) -> Option<&Panel> {
+    self.panels.iter().find(|panel| panel.host == host)
+  }
+
+  fn panel_mut(&mut self, host: &str) -> Option<&mut Panel> {
+    self.panels.iter_mut().find(|panel| panel.host == host)
+  }
+
+  #[cfg(test)]
+  pub fn show(&mut self, petitions: Vec<Petition>) {
+    self.shown = petitions;
   }
 }
 
@@ -984,6 +979,11 @@ enum Tone {
   Good,
   Quiet,
   Warn,
+}
+
+/// Whether the agent of a host is there and stays for now.
+pub(super) fn is_reached(host: &HostState) -> bool {
+  host.is_online() && !host.agent().as_ref().is_some_and(Agent::is_updating)
 }
 
 /// The whole minutes that a request still waits, or nothing when it does not wait for the host.

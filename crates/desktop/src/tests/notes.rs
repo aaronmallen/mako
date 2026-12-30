@@ -82,6 +82,31 @@ impl Lab {
     lab
   }
 
+  pub fn log(&self) -> String {
+    std::fs::read_to_string(self.docs.path().join("box/log.md")).unwrap_or_default()
+  }
+
+  pub fn use_folder(&mut self, uses: bool) {
+    let folder = uses.then(|| self.docs.path().to_owned());
+    let mako = self.stage.mako.clone();
+    self
+      .stage
+      .monitor
+      .update_settings(|settings| settings.with_docs(folder))
+      .unwrap();
+    self.stage.cx.update(|cx| {
+      mako.update(cx, |mako, cx| {
+        mako.settings = mako.monitor.settings();
+        mako.refresh(cx);
+      });
+    });
+    self.stage.draw();
+  }
+
+  pub fn write_log(&self, text: &str) {
+    self.write("log.md", text);
+  }
+
   fn ask(&mut self) -> String {
     self.stage.wait("Mako asks", |stage| stage.shows("notes-ask"));
     self.stage.label("notes-ask").unwrap()
@@ -119,23 +144,6 @@ impl Lab {
     self.stage.cx.update(|cx| field.read(cx).value().to_string())
   }
 
-  pub fn use_folder(&mut self, uses: bool) {
-    let folder = uses.then(|| self.docs.path().to_owned());
-    let mako = self.stage.mako.clone();
-    self
-      .stage
-      .monitor
-      .update_settings(|settings| settings.with_docs(folder))
-      .unwrap();
-    self.stage.cx.update(|cx| {
-      mako.update(cx, |mako, cx| {
-        mako.settings = mako.monitor.settings();
-        mako.refresh(cx);
-      });
-    });
-    self.stage.draw();
-  }
-
   fn write(&self, name: &str, text: &str) {
     let folder = self.docs.path().join("box");
     std::fs::create_dir_all(&folder).unwrap();
@@ -145,13 +153,212 @@ impl Lab {
   fn write_file(&self, text: &str) {
     self.write("notes.md", text);
   }
+}
 
-  pub fn log(&self) -> String {
-    std::fs::read_to_string(self.docs.path().join("box/log.md")).unwrap_or_default()
+#[test]
+fn it_asks_before_text_is_lost() {
+  let mut lab = Lab::new(1200.0, Some("Mine\n"));
+  for (key, screen) in [
+    ("s", Screen::Servers),
+    ("m", Screen::Overview),
+    ("d", Screen::Host("box".into())),
+  ] {
+    lab.start("edit-notes");
+    lab.stage.write("New ");
+    lab.stage.press(&["escape", key]);
+    let asked = lab.ask();
+    assert!(
+      asked.starts_with("The notes of box have changes that are not saved"),
+      "{asked}"
+    );
+    lab.stage.click("notes-go-on");
+    assert!(lab.is_editing() && lab.text().contains("New "));
+    lab.stage.press(&["escape", key]);
+    lab.ask();
+    lab.stage.click("notes-discard");
+    assert_eq!(lab.stage.read(|mako| mako.screen.clone()), screen);
+    assert_eq!(lab.file(), "Mine\n");
+    lab.stage.open(Screen::Host("box".into()));
+    if !lab.stage.read(|mako| mako.docs.is_open()) {
+      lab.stage.press(&["d"]);
+    }
   }
+  lab.start("edit-notes");
+  lab.stage.write("Kept ");
+  lab.stage.press(&["escape", "2"]);
+  lab.ask();
+  lab.stage.save("notes-leave");
+  lab.stage.click("notes-save-first");
+  lab
+    .stage
+    .wait("the software shows", |stage| stage.read(|mako| !mako.docs.is_editing()));
+  assert_eq!(lab.file(), "Kept Mine\n");
+  assert!(lab.stage.read(|mako| mako.docs.is_long()));
+}
 
-  pub fn write_log(&self, text: &str) {
-    self.write("log.md", text);
+#[test]
+fn it_asks_before_text_is_lost_on_each_way_out_of_the_app() {
+  let mut lab = Lab::new(1200.0, Some("Mine\n"));
+  lab.start("edit-notes");
+  lab.stage.write("New ");
+  lab.stage.press(&["escape"]);
+  let before = lab.stage.gone();
+  for way in ["system close", "close button", "Quit", "restart"] {
+    lab.stage.leave_app(way);
+    let asked = lab.ask();
+    assert!(
+      asked.starts_with("The notes of box have changes that are not saved"),
+      "{asked}"
+    );
+    assert_eq!(lab.stage.gone(), before, "{way}");
+    lab.stage.click("notes-go-on");
+    assert_eq!(
+      (lab.text().as_str(), lab.file().as_str()),
+      ("New Mine\n", "Mine\n"),
+      "{way}"
+    );
+  }
+  lab.stage.leave_app("restart");
+  // The save waits until the next `draw`, and the restart waits for the save.
+  lab.stage.press_only("notes-save-first");
+  assert_eq!(lab.stage.gone(), before);
+  lab
+    .stage
+    .wait("the restart", |stage| stage.gone().last() == Some(&"restart"));
+  assert_eq!(lab.file(), "New Mine\n");
+}
+
+#[test]
+fn it_asks_for_a_folder_and_keeps_the_text_of_a_failed_save() {
+  let mut lab = Lab::new(1200.0, Some("One\n"));
+  lab.use_folder(false);
+  assert!(lab.stage.shows("docs-first-use"));
+  lab.stage.save("notes-no-folder");
+  lab.stage.click("docs-first-pick");
+  assert!(lab.stage.shows("docs-waiting"));
+  let (mako, folder) = (lab.stage.mako.clone(), lab.docs.path().to_owned());
+  lab
+    .stage
+    .cx
+    .update(|cx| mako.update(cx, |mako, cx| mako.take_pick(Pick::Folder(folder), cx)));
+  lab.start("edit-notes");
+  lab.stage.write("Mine ");
+  let away = lab.docs.path().with_extension("away");
+  std::fs::rename(lab.docs.path(), &away).unwrap();
+  lab.stage.click("save-notes");
+  let asked = lab.ask();
+  assert!(
+    asked.starts_with("The notes were not saved: Mako cannot find the docs folder."),
+    "{asked}"
+  );
+  lab.stage.save("notes-failed");
+  std::fs::rename(&away, lab.docs.path()).unwrap();
+  lab.stage.click("notes-again");
+  lab.status("Saved at ");
+  assert_eq!(lab.file(), "Mine One\n");
+}
+
+#[test]
+fn it_follows_what_happens_to_the_file() {
+  let mut lab = Lab::new(1200.0, Some("One\n"));
+  lab.stage.wait("the notes show", |stage| stage.shows("edit-notes"));
+  lab.write_file("Two\n");
+  lab
+    .stage
+    .wait("the new text", |stage| stage.label("notes 0").as_deref() == Some("Two"));
+  let line = lab.stage.label("notes-line").unwrap();
+  assert!(line.starts_with("notes.md changed outside Mako at "), "{line}");
+  std::fs::remove_file(lab.docs.path().join("box/notes.md")).unwrap();
+  lab.stage.wait("the file is gone", |stage| stage.shows("start-notes"));
+  assert_eq!(
+    lab.stage.label("notes-line").unwrap(),
+    "notes.md was deleted outside Mako."
+  );
+  std::fs::write(lab.docs.path().join("box/notes.md"), [0xff, 0xfe, 0]).unwrap();
+  lab.stage.wait("no text", |stage| stage.shows("notes-blocked"));
+  let blocked = lab.stage.label("notes-blocked").unwrap();
+  assert!(blocked.starts_with("Mako cannot read notes.md as text."), "{blocked}");
+  assert!(!lab.stage.shows("edit-notes"));
+  let large = std::fs::File::create(lab.docs.path().join("box/notes.md")).unwrap();
+  large.set_len(2 << 20).unwrap();
+  lab.stage.wait("too large", |stage| {
+    stage
+      .label("notes-blocked")
+      .is_some_and(|words| words.starts_with("notes.md is too large"))
+  });
+  lab.stage.save("notes-large");
+}
+
+#[test]
+fn it_keeps_a_text_that_the_file_has_too_without_a_backup() {
+  let mut lab = Lab::new(1200.0, Some("One\n"));
+  for leaves in [false, true] {
+    lab.start("edit-notes");
+    lab.stage.write("Mine ");
+    let text = lab.text();
+    lab.write_file(&text);
+    if leaves {
+      lab.stage.press(&["escape", "s"]);
+      lab.ask();
+      lab.stage.click("notes-save-first");
+    } else {
+      lab.stage.click("save-notes");
+    }
+    lab.stage.wait("the clash", |stage| stage.shows("notes-mine"));
+    lab.stage.click("notes-mine");
+    assert!(!lab.stage.shows("notes-ask"));
+    assert!(!lab.files().iter().any(|file| file.starts_with("notes (not kept, ")));
+    if leaves {
+      assert_eq!(lab.stage.read(|mako| mako.screen.clone()), Screen::Servers);
+    } else {
+      lab.status("Saved at ");
+      lab.stage.click("cancel-notes");
+    }
+    assert!(!lab.is_editing());
+  }
+  assert_eq!(lab.file(), "Mine Mine One\n");
+}
+
+#[test]
+fn it_keeps_the_edit_open_while_a_save_runs() {
+  let mut lab = Lab::new(1200.0, Some("One\n"));
+  lab.start("edit-notes");
+  lab.stage.write("Mine ");
+  // The save waits until the next `draw`.
+  lab.stage.press_only("save-notes");
+  assert_eq!(lab.stage.label("notes-status").unwrap(), "Saving…");
+  lab.stage.press_only("cancel-notes");
+  assert!(lab.is_editing() && !lab.stage.shows("notes-ask"));
+  lab.status("Saved at ");
+  assert_eq!(lab.file(), "Mine One\n");
+  lab.stage.click("cancel-notes");
+  assert!(!lab.is_editing());
+}
+
+#[test]
+fn it_loses_neither_text_when_the_file_changes_meanwhile() {
+  for keeps_mine in [true, false] {
+    let mut lab = Lab::new(1200.0, Some("One\n"));
+    lab.start("edit-notes");
+    lab.stage.write("Mine ");
+    lab.write_file("Theirs\n");
+    lab.stage.click("save-notes");
+    assert!(
+      lab
+        .ask()
+        .starts_with("notes.md changed outside Mako while you were writing")
+    );
+    lab.stage.save("notes-conflict");
+    assert_eq!(lab.file(), "Theirs\n");
+    lab.stage.click(if keeps_mine { "notes-mine" } else { "notes-theirs" });
+    if keeps_mine {
+      lab.status("Saved at ");
+    }
+    assert_eq!(lab.file(), if keeps_mine { "Mine One\n" } else { "Theirs\n" });
+    let files = lab.files();
+    let aside = files.iter().find(|file| file.starts_with("notes (not kept, ")).unwrap();
+    let aside = std::fs::read_to_string(lab.docs.path().join("box").join(aside)).unwrap();
+    assert_eq!(aside, if keeps_mine { "Theirs\n" } else { "Mine One\n" });
   }
 }
 
@@ -219,211 +426,4 @@ fn it_starts_saves_and_reads_notes() {
   lab.stage.click("cancel-notes");
   assert!(!lab.is_editing());
   assert!(lab.stage.shows("notes 0"));
-}
-
-#[test]
-fn it_asks_before_text_is_lost_on_each_way_out_of_the_app() {
-  let mut lab = Lab::new(1200.0, Some("Mine\n"));
-  lab.start("edit-notes");
-  lab.stage.write("New ");
-  lab.stage.press(&["escape"]);
-  let before = lab.stage.gone();
-  for way in ["system close", "close button", "Quit", "restart"] {
-    lab.stage.leave_app(way);
-    let asked = lab.ask();
-    assert!(
-      asked.starts_with("The notes of box have changes that are not saved"),
-      "{asked}"
-    );
-    assert_eq!(lab.stage.gone(), before, "{way}");
-    lab.stage.click("notes-go-on");
-    assert_eq!(
-      (lab.text().as_str(), lab.file().as_str()),
-      ("New Mine\n", "Mine\n"),
-      "{way}"
-    );
-  }
-  lab.stage.leave_app("restart");
-  // The save waits until the next `draw`, and the restart waits for the save.
-  lab.stage.press_only("notes-save-first");
-  assert_eq!(lab.stage.gone(), before);
-  lab
-    .stage
-    .wait("the restart", |stage| stage.gone().last() == Some(&"restart"));
-  assert_eq!(lab.file(), "New Mine\n");
-}
-
-#[test]
-fn it_asks_before_text_is_lost() {
-  let mut lab = Lab::new(1200.0, Some("Mine\n"));
-  for (key, screen) in [
-    ("s", Screen::Servers),
-    ("m", Screen::Overview),
-    ("d", Screen::Host("box".into())),
-  ] {
-    lab.start("edit-notes");
-    lab.stage.write("New ");
-    lab.stage.press(&["escape", key]);
-    let asked = lab.ask();
-    assert!(
-      asked.starts_with("The notes of box have changes that are not saved"),
-      "{asked}"
-    );
-    lab.stage.click("notes-go-on");
-    assert!(lab.is_editing() && lab.text().contains("New "));
-    lab.stage.press(&["escape", key]);
-    lab.ask();
-    lab.stage.click("notes-discard");
-    assert_eq!(lab.stage.read(|mako| mako.screen.clone()), screen);
-    assert_eq!(lab.file(), "Mine\n");
-    lab.stage.open(Screen::Host("box".into()));
-    if !lab.stage.read(|mako| mako.docs.is_open()) {
-      lab.stage.press(&["d"]);
-    }
-  }
-  lab.start("edit-notes");
-  lab.stage.write("Kept ");
-  lab.stage.press(&["escape", "2"]);
-  lab.ask();
-  lab.stage.save("notes-leave");
-  lab.stage.click("notes-save-first");
-  lab
-    .stage
-    .wait("the software shows", |stage| stage.read(|mako| !mako.docs.is_editing()));
-  assert_eq!(lab.file(), "Kept Mine\n");
-  assert!(lab.stage.read(|mako| mako.docs.is_long()));
-}
-
-#[test]
-fn it_keeps_the_edit_open_while_a_save_runs() {
-  let mut lab = Lab::new(1200.0, Some("One\n"));
-  lab.start("edit-notes");
-  lab.stage.write("Mine ");
-  // The save waits until the next `draw`.
-  lab.stage.press_only("save-notes");
-  assert_eq!(lab.stage.label("notes-status").unwrap(), "Saving…");
-  lab.stage.press_only("cancel-notes");
-  assert!(lab.is_editing() && !lab.stage.shows("notes-ask"));
-  lab.status("Saved at ");
-  assert_eq!(lab.file(), "Mine One\n");
-  lab.stage.click("cancel-notes");
-  assert!(!lab.is_editing());
-}
-
-#[test]
-fn it_keeps_a_text_that_the_file_has_too_without_a_backup() {
-  let mut lab = Lab::new(1200.0, Some("One\n"));
-  for leaves in [false, true] {
-    lab.start("edit-notes");
-    lab.stage.write("Mine ");
-    let text = lab.text();
-    lab.write_file(&text);
-    if leaves {
-      lab.stage.press(&["escape", "s"]);
-      lab.ask();
-      lab.stage.click("notes-save-first");
-    } else {
-      lab.stage.click("save-notes");
-    }
-    lab.stage.wait("the clash", |stage| stage.shows("notes-mine"));
-    lab.stage.click("notes-mine");
-    assert!(!lab.stage.shows("notes-ask"));
-    assert!(!lab.files().iter().any(|file| file.starts_with("notes (not kept, ")));
-    if leaves {
-      assert_eq!(lab.stage.read(|mako| mako.screen.clone()), Screen::Servers);
-    } else {
-      lab.status("Saved at ");
-      lab.stage.click("cancel-notes");
-    }
-    assert!(!lab.is_editing());
-  }
-  assert_eq!(lab.file(), "Mine Mine One\n");
-}
-
-#[test]
-fn it_loses_neither_text_when_the_file_changes_meanwhile() {
-  for keeps_mine in [true, false] {
-    let mut lab = Lab::new(1200.0, Some("One\n"));
-    lab.start("edit-notes");
-    lab.stage.write("Mine ");
-    lab.write_file("Theirs\n");
-    lab.stage.click("save-notes");
-    assert!(
-      lab
-        .ask()
-        .starts_with("notes.md changed outside Mako while you were writing")
-    );
-    lab.stage.save("notes-conflict");
-    assert_eq!(lab.file(), "Theirs\n");
-    lab.stage.click(if keeps_mine { "notes-mine" } else { "notes-theirs" });
-    if keeps_mine {
-      lab.status("Saved at ");
-    }
-    assert_eq!(lab.file(), if keeps_mine { "Mine One\n" } else { "Theirs\n" });
-    let files = lab.files();
-    let aside = files.iter().find(|file| file.starts_with("notes (not kept, ")).unwrap();
-    let aside = std::fs::read_to_string(lab.docs.path().join("box").join(aside)).unwrap();
-    assert_eq!(aside, if keeps_mine { "Theirs\n" } else { "Mine One\n" });
-  }
-}
-
-#[test]
-fn it_follows_what_happens_to_the_file() {
-  let mut lab = Lab::new(1200.0, Some("One\n"));
-  lab.stage.wait("the notes show", |stage| stage.shows("edit-notes"));
-  lab.write_file("Two\n");
-  lab
-    .stage
-    .wait("the new text", |stage| stage.label("notes 0").as_deref() == Some("Two"));
-  let line = lab.stage.label("notes-line").unwrap();
-  assert!(line.starts_with("notes.md changed outside Mako at "), "{line}");
-  std::fs::remove_file(lab.docs.path().join("box/notes.md")).unwrap();
-  lab.stage.wait("the file is gone", |stage| stage.shows("start-notes"));
-  assert_eq!(
-    lab.stage.label("notes-line").unwrap(),
-    "notes.md was deleted outside Mako."
-  );
-  std::fs::write(lab.docs.path().join("box/notes.md"), [0xff, 0xfe, 0]).unwrap();
-  lab.stage.wait("no text", |stage| stage.shows("notes-blocked"));
-  let blocked = lab.stage.label("notes-blocked").unwrap();
-  assert!(blocked.starts_with("Mako cannot read notes.md as text."), "{blocked}");
-  assert!(!lab.stage.shows("edit-notes"));
-  let large = std::fs::File::create(lab.docs.path().join("box/notes.md")).unwrap();
-  large.set_len(2 << 20).unwrap();
-  lab.stage.wait("too large", |stage| {
-    stage
-      .label("notes-blocked")
-      .is_some_and(|words| words.starts_with("notes.md is too large"))
-  });
-  lab.stage.save("notes-large");
-}
-
-#[test]
-fn it_asks_for_a_folder_and_keeps_the_text_of_a_failed_save() {
-  let mut lab = Lab::new(1200.0, Some("One\n"));
-  lab.use_folder(false);
-  assert!(lab.stage.shows("docs-first-use"));
-  lab.stage.save("notes-no-folder");
-  lab.stage.click("docs-first-pick");
-  assert!(lab.stage.shows("docs-waiting"));
-  let (mako, folder) = (lab.stage.mako.clone(), lab.docs.path().to_owned());
-  lab
-    .stage
-    .cx
-    .update(|cx| mako.update(cx, |mako, cx| mako.take_pick(Pick::Folder(folder), cx)));
-  lab.start("edit-notes");
-  lab.stage.write("Mine ");
-  let away = lab.docs.path().with_extension("away");
-  std::fs::rename(lab.docs.path(), &away).unwrap();
-  lab.stage.click("save-notes");
-  let asked = lab.ask();
-  assert!(
-    asked.starts_with("The notes were not saved: Mako cannot find the docs folder."),
-    "{asked}"
-  );
-  lab.stage.save("notes-failed");
-  std::fs::rename(&away, lab.docs.path()).unwrap();
-  lab.stage.click("notes-again");
-  lab.status("Saved at ");
-  assert_eq!(lab.file(), "Mine One\n");
 }

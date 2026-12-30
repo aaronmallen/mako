@@ -8,6 +8,21 @@ use super::{
   *,
 };
 
+impl Lab {
+  fn says(&mut self, id: &str) -> String {
+    self.stage.label(id).unwrap_or_default()
+  }
+
+  /// Shows a setup, and waits until the summary of the part starts with these words.
+  fn show_until(&mut self, watching: Watching, words: &str) {
+    self.show(watching);
+    self.pass("the part did not change", |stage| {
+      let summary = stage.label("outside-summary");
+      summary.is_some_and(|summary| summary.starts_with(words))
+    });
+  }
+}
+
 /// A setup with nothing to call.
 fn bare() -> Watching {
   let mut watching = watching();
@@ -28,19 +43,105 @@ fn failing(failure: CallFailure, minutes: i64) -> Watching {
   watching
 }
 
-impl Lab {
-  fn says(&mut self, id: &str) -> String {
-    self.stage.label(id).unwrap_or_default()
+#[test]
+fn it_says_at_the_field_what_is_wrong() {
+  let mut lab = Lab::new(560.0);
+  lab.stage.turn_theme(Mode::Light);
+  lab.show_until(bare(), "Not set.");
+  lab.stage.click("outside-main");
+  let long = format!("https://a.example/{}", "x".repeat(2100));
+  for (typed, words) in [
+    ("ftp://a.example", "The address must start with http:// or https://."),
+    ("https://a.example/a b", "An address cannot hold a space."),
+    (&long, "This address is 2,118 characters long. The most is 2,000."),
+  ] {
+    lab.paste(typed);
+    lab.stage.click("alert-form-save");
+    assert_eq!(lab.says("outside-error"), words);
+    assert!(lab.stage.shows("alert-form"));
   }
+  assert!(lab.says("outside-hint").contains("(2,118 now)"));
+  lab.paste(&long[..2000]);
+  assert!(!lab.stage.shows("outside-error"));
+  lab.stage.save("outside-long");
+  assert!(lab.says("outside-hint").contains("(2,000 now)"));
+  assert_eq!(lab.sent(), 0);
+  lab.watcher.script().reaction = Reaction::Silent;
+  lab.stage.click("alert-form-save");
+  assert!(lab.status().starts_with("Saving."));
+  assert!(!lab.stage.shows("outside-error"));
+}
 
-  /// Shows a setup, and waits until the summary of the part starts with these words.
-  fn show_until(&mut self, watching: Watching, words: &str) {
-    self.show(watching);
-    self.pass("the part did not change", |stage| {
-      let summary = stage.label("outside-summary");
-      summary.is_some_and(|summary| summary.starts_with(words))
-    });
+#[test]
+fn it_says_how_the_calls_go() {
+  let mut stage = Stage::with_size(1360.0, 2600.0, hosts());
+  stage.open(Screen::Alerts);
+  let mut new = watching();
+  new.pings = Pings::default();
+  let running = WatcherState::Watching;
+  for (state, watching, summary, line) in [
+    (&running, new, "Set. The first call goes out now.", "starting now"),
+    (&running, watching(), "Answers. Last call at ", "was answered."),
+    (
+      &running,
+      failing(CallFailure::NoConnection, 1),
+      "Fails since ",
+      "One miss can be chance.",
+    ),
+    (
+      &running,
+      failing(CallFailure::NoAnswer, 4 * 24 * 60),
+      "Fails since ",
+      "failed: no answer in 10 seconds. The service behind it",
+    ),
+    (
+      &running,
+      failing(CallFailure::NoSuchAddress, 1),
+      "Fails since ",
+      "failed: there is no such address.",
+    ),
+    (
+      &running,
+      failing(CallFailure::Redirect, 1),
+      "Fails since ",
+      "failed: it points to another address, which the watcher does not follow.",
+    ),
+    (
+      &running,
+      failing(CallFailure::Status(404), 1),
+      "Fails since ",
+      "failed: it answered 404.",
+    ),
+    (
+      &WatcherState::Stopped,
+      watching(),
+      "Not called now: the watcher does not run.",
+      "nothing calls this address",
+    ),
+  ] {
+    stage.show_watcher(watcher(state.clone(), Some((watching, 0))));
+    let said = stage.label("outside-summary").unwrap();
+    assert!(said.contains(summary), "{said}");
+    let said = stage.label("outside-call").unwrap();
+    assert!(said.contains(line), "{said}");
   }
+  let button = stage.find("outside-main".into()).unwrap();
+  assert_eq!(button.disabled(), Some(true));
+  stage.click("outside-main");
+  assert!(!stage.shows("alert-form"));
+}
+
+#[test]
+fn it_says_when_another_mako_was_first() {
+  let mut lab = Lab::new(1360.0);
+  lab.show_until(bare(), "Not set.");
+  lab.stage.click("outside-main");
+  lab.paste("https://a.example");
+  let theirs = watching().setup.item(id(30)).unwrap();
+  lab.say(refused(mako_model::EditRefusal::Moved(Some(theirs))));
+  lab.stage.click("alert-form-save");
+  let said = lab.box_says("Another Mako set the outside address first.");
+  assert!(said.ends_with("It cannot be shown."), "{said}");
 }
 
 #[test]
@@ -101,105 +202,4 @@ fn it_sets_replaces_and_removes_the_address() {
   lab.pass("the form stays", |stage| !stage.shows("alert-form"));
   assert_eq!(lab.says("outside-main"), "Add an address");
   assert_eq!(lab.stage.find("outside-main".into()).unwrap().focused(), Some(true));
-}
-
-#[test]
-fn it_says_at_the_field_what_is_wrong() {
-  let mut lab = Lab::new(560.0);
-  lab.stage.turn_theme(Mode::Light);
-  lab.show_until(bare(), "Not set.");
-  lab.stage.click("outside-main");
-  let long = format!("https://a.example/{}", "x".repeat(2100));
-  for (typed, words) in [
-    ("ftp://a.example", "The address must start with http:// or https://."),
-    ("https://a.example/a b", "An address cannot hold a space."),
-    (&long, "This address is 2,118 characters long. The most is 2,000."),
-  ] {
-    lab.paste(typed);
-    lab.stage.click("alert-form-save");
-    assert_eq!(lab.says("outside-error"), words);
-    assert!(lab.stage.shows("alert-form"));
-  }
-  assert!(lab.says("outside-hint").contains("(2,118 now)"));
-  lab.paste(&long[..2000]);
-  assert!(!lab.stage.shows("outside-error"));
-  lab.stage.save("outside-long");
-  assert!(lab.says("outside-hint").contains("(2,000 now)"));
-  assert_eq!(lab.sent(), 0);
-  lab.watcher.script().reaction = Reaction::Silent;
-  lab.stage.click("alert-form-save");
-  assert!(lab.status().starts_with("Saving."));
-  assert!(!lab.stage.shows("outside-error"));
-}
-
-#[test]
-fn it_says_when_another_mako_was_first() {
-  let mut lab = Lab::new(1360.0);
-  lab.show_until(bare(), "Not set.");
-  lab.stage.click("outside-main");
-  lab.paste("https://a.example");
-  let theirs = watching().setup.item(id(30)).unwrap();
-  lab.say(refused(mako_model::EditRefusal::Moved(Some(theirs))));
-  lab.stage.click("alert-form-save");
-  let said = lab.box_says("Another Mako set the outside address first.");
-  assert!(said.ends_with("It cannot be shown."), "{said}");
-}
-
-#[test]
-fn it_says_how_the_calls_go() {
-  let mut stage = Stage::with_size(1360.0, 2600.0, hosts());
-  stage.open(Screen::Alerts);
-  let mut new = watching();
-  new.pings = Pings::default();
-  let running = WatcherState::Watching;
-  for (state, watching, summary, line) in [
-    (&running, new, "Set. The first call goes out now.", "starting now"),
-    (&running, watching(), "Answers. Last call at ", "was answered."),
-    (
-      &running,
-      failing(CallFailure::NoConnection, 1),
-      "Fails since ",
-      "One miss can be chance.",
-    ),
-    (
-      &running,
-      failing(CallFailure::NoAnswer, 4 * 24 * 60),
-      "Fails since ",
-      "failed: no answer in 10 seconds. The service behind it",
-    ),
-    (
-      &running,
-      failing(CallFailure::NoSuchAddress, 1),
-      "Fails since ",
-      "failed: there is no such address.",
-    ),
-    (
-      &running,
-      failing(CallFailure::Redirect, 1),
-      "Fails since ",
-      "failed: it points to another address, which the watcher does not follow.",
-    ),
-    (
-      &running,
-      failing(CallFailure::Status(404), 1),
-      "Fails since ",
-      "failed: it answered 404.",
-    ),
-    (
-      &WatcherState::Stopped,
-      watching(),
-      "Not called now: the watcher does not run.",
-      "nothing calls this address",
-    ),
-  ] {
-    stage.show_watcher(watcher(state.clone(), Some((watching, 0))));
-    let said = stage.label("outside-summary").unwrap();
-    assert!(said.contains(summary), "{said}");
-    let said = stage.label("outside-call").unwrap();
-    assert!(said.contains(line), "{said}");
-  }
-  let button = stage.find("outside-main".into()).unwrap();
-  assert_eq!(button.disabled(), Some(true));
-  stage.click("outside-main");
-  assert!(!stage.shows("alert-form"));
 }

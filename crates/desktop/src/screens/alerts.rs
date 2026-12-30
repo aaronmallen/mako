@@ -68,41 +68,6 @@ impl AlertsScreen {
     }
   }
 
-  /// Takes in how the watcher does now, and returns whether that changed anything.
-  pub fn follow(&mut self, watcher: Watcher, now: i64, cx: &mut App) -> bool {
-    let has_changed = self.heard != watcher;
-    if has_changed {
-      self.heard = watcher.clone();
-      self.show(watcher, now, cx);
-    }
-    let was_saved = self.saved.is_some();
-    self.saved = self.saved.filter(|(_, at)| !form::is_saved_over(*at, now));
-    let was_added = self.rules.starters.tidy(now);
-    let has_paused = self.destinations.trials.tidy(now);
-    self.open.tidy(now) || was_added || has_paused || has_changed || was_saved != self.saved.is_some()
-  }
-
-  /// Forgets what the user saw on the page, as they leave it.
-  pub fn leave(&mut self) {
-    self.form = None;
-    self.destinations.trials.leave();
-  }
-
-  pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
-    let is_in_form = self.form.as_ref().is_some_and(|form| form.is_typing(window, cx));
-    is_in_form || self.open.filter().focus_handle(cx).is_focused(window)
-  }
-
-  #[cfg(test)]
-  pub const fn filter(&self) -> &gpui_kit::Entity<gpui_kit::component::input::InputState> {
-    self.open.filter()
-  }
-
-  #[cfg(test)]
-  pub const fn watcher(&self) -> &Watcher {
-    &self.watcher
-  }
-
   pub(crate) fn show(&mut self, watcher: Watcher, now: i64, cx: &mut App) {
     self
       .destinations
@@ -121,6 +86,31 @@ impl AlertsScreen {
       }
     }
     self.watcher = watcher;
+  }
+
+  /// Takes in how the watcher does now, and returns whether that changed anything.
+  pub fn follow(&mut self, watcher: Watcher, now: i64, cx: &mut App) -> bool {
+    let has_changed = self.heard != watcher;
+    if has_changed {
+      self.heard = watcher.clone();
+      self.show(watcher, now, cx);
+    }
+    let was_saved = self.saved.is_some();
+    self.saved = self.saved.filter(|(_, at)| !form::is_saved_over(*at, now));
+    let was_added = self.rules.starters.tidy(now);
+    let has_paused = self.destinations.trials.tidy(now);
+    self.open.tidy(now) || was_added || has_paused || has_changed || was_saved != self.saved.is_some()
+  }
+
+  pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+    let is_in_form = self.form.as_ref().is_some_and(|form| form.is_typing(window, cx));
+    is_in_form || self.open.filter().focus_handle(cx).is_focused(window)
+  }
+
+  /// Forgets what the user saw on the page, as they leave it.
+  pub fn leave(&mut self) {
+    self.form = None;
+    self.destinations.trials.leave();
   }
 
   /// Whether Mako cannot reach the watcher, the watcher cannot do its job, or a destination fails.
@@ -144,6 +134,16 @@ impl AlertsScreen {
   /// The title of the page, where the focus goes first.
   pub const fn title(&self) -> &FocusHandle {
     &self.title
+  }
+
+  #[cfg(test)]
+  pub const fn filter(&self) -> &gpui_kit::Entity<gpui_kit::component::input::InputState> {
+    self.open.filter()
+  }
+
+  #[cfg(test)]
+  pub const fn watcher(&self) -> &Watcher {
+    &self.watcher
   }
 }
 

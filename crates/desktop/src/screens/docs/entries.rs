@@ -36,86 +36,6 @@ enum Ask {
   Leave,
 }
 
-/// What the user writes.
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum Target {
-  Comment(Entry),
-  New,
-  /// An entry of theirs, by its key in the log and its ID in the file.
-  Yours(SharedString, String),
-}
-
-impl Target {
-  const fn noun(&self) -> &'static str {
-    match self {
-      Self::Comment(_) => "comment",
-      Self::New | Self::Yours(..) => "entry",
-    }
-  }
-}
-
-/// Words that went from the log, for the user to take back.
-pub(super) struct Undo {
-  change: Change,
-  focus: FocusHandle,
-  noun: &'static str,
-}
-
-/// The form that is open.
-pub(super) struct Writing {
-  ask: Option<Ask>,
-  /// What the file had when the form opened, or nothing for something new.
-  before: Option<String>,
-  /// The day of an entry, as the user types it.
-  date: Option<Entity<InputState>>,
-  error: Option<&'static str>,
-  field: Entity<TextareaState>,
-  /// The focus of the button that saves.
-  focus: FocusHandle,
-  /// The focus of the whole form, which keeps it alive while it is out of view.
-  form: FocusHandle,
-  /// The text and the day at the start.
-  from: (SharedString, SharedString),
-  is_saving: bool,
-  /// Where the user goes once this is saved.
-  leave: Option<Leave>,
-  target: Target,
-}
-
-impl Writing {
-  pub fn form(&self) -> &FocusHandle {
-    &self.form
-  }
-
-  /// The key of the entry that has the form, or nothing for a new one.
-  pub fn key(&self) -> Option<SharedString> {
-    match &self.target {
-      Target::Comment(entry) => Some(entry.id().clone().into()),
-      Target::New => None,
-      Target::Yours(key, _) => Some(key.clone()),
-    }
-  }
-
-  pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
-    let is_dated = self
-      .date
-      .as_ref()
-      .is_some_and(|date| date.focus_handle(cx).is_focused(window));
-    is_dated || self.field.focus_handle(cx).is_focused(window)
-  }
-
-  fn day(&self, cx: &App) -> SharedString {
-    self
-      .date
-      .as_ref()
-      .map_or_else(SharedString::default, |date| date.read(cx).value())
-  }
-
-  fn is_dirty(&self, cx: &App) -> bool {
-    self.field.read(cx).value() != self.from.0 || self.day(cx) != self.from.1
-  }
-}
-
 impl LogScreen {
   /// Goes from the text to the buttons of the form. It returns whether the user was in the text.
   pub fn leave_text(&self, window: &mut Window, cx: &mut App) -> bool {
@@ -152,188 +72,108 @@ impl Mako {
     }
   }
 
-  /// Whether the user may leave the log now, as `may_leave` says of the notes.
-  pub(super) fn may_leave_log(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) -> bool {
-    let Some(writing) = &mut self.docs.log.writing else {
-      self.docs.log.undo = None;
-      self.docs.log.said = None;
-      return true;
-    };
-    if !writing.is_dirty(cx) && !writing.is_saving {
-      self.docs.log.writing = None;
-      return true;
-    }
-    writing.leave = Some(leave);
-    if !writing.is_saving {
-      writing.ask = Some(Ask::Leave);
-      window.focus(&writing.focus, cx);
-    }
-    cx.notify();
-    false
-  }
-
-  /// Keeps words that are not saved in a file beside the log, when nobody can answer any more.
-  pub(super) fn rescue_entry(&self, cx: &App) {
-    let log = &self.docs.log;
-    if let Some(writing) = log.writing.as_ref().filter(|writing| writing.is_dirty(cx))
-      && let Err(problem) = self
-        .monitor
-        .keep_aside(log.host(), FILE, &writing.field.read(cx).value())
-    {
-      log::error!("{}: the words that were not saved are lost: {problem}", log.host());
-    }
-  }
-
-  /// Saves what the form holds.
-  pub(super) fn save_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let host = self.docs.log.host().to_owned();
-    let Some(writing) = &mut self.docs.log.writing else {
-      return;
-    };
-    if writing.is_saving {
-      return;
-    }
-    let typed = writing.field.read(cx).value();
-    let typed_day = writing.day(cx);
-    writing.ask = None;
-    writing.error = None;
-    if typed.trim().is_empty() {
-      writing.error = Some(match writing.target {
-        Target::Comment(_) => "Write the comment first.",
-        _ => "Write what changed first.",
-      });
-    }
-    let day = format::read_day(&typed_day, today());
-    if writing.date.is_some() && writing.error.is_none() {
-      writing.error = match day {
-        None => Some("Mako cannot read this date. Pick a day, such as 27 Dec 2026."),
-        Some(day) if day > today() => {
-          Some("That day has not come yet. The log holds what happened, so pick today or a day before.")
-        }
-        Some(_) => None,
-      };
-    }
-    cx.notify();
-    if writing.error.is_some() {
-      return;
-    }
-    let day = day.unwrap_or_else(today);
-    let change = Change {
-      before: writing.before.clone(),
-      place: match &writing.target {
-        Target::Comment(entry) => Place::Comment(entry.clone()),
-        Target::New => Place::Yours {
-          day,
-          id: String::new(),
-        },
-        Target::Yours(_, id) => Place::Yours {
-          day,
-          id: id.clone(),
-        },
-      },
-      text: Some(typed.trim().to_owned()),
-    };
-    writing.is_saving = true;
-    let monitor = self.monitor.clone();
-    let saving = cx
-      .background_executor()
-      .spawn(async move { monitor.note(&host, &change) });
-    cx.spawn_in(window, async move |this, cx| {
-      let noted = saving.await;
-      let _ = this.update_in(cx, |this, window, cx| {
-        this.take_noted(noted, (typed, typed_day), window, cx)
-      });
-    })
-    .detach();
-  }
-
-  /// The way to add an entry, or the form for it, and what went from the log last.
-  pub(super) fn log_writer(&self, can_write: bool, cx: &Context<Self>) -> Div {
+  /// The buttons under the words of the user: "Edit" and "Delete", or "Comment" for an entry of Mako that has none.
+  pub(super) fn log_buttons(&self, thing: &Thing, can_write: bool, cx: &Context<Self>) -> Option<Div> {
     let palette = &self.palette;
-    let log = &self.docs.log;
-    let is_adding = log
-      .writing
-      .as_ref()
-      .is_some_and(|writing| writing.target == Target::New);
-    let line = match (&log.said, can_write) {
-      (_, false) => "You cannot write now: the change log may not be written.".to_owned(),
-      (Some(said), true) => said.clone(),
-      (None, true) => "For what Mako cannot see: a new power supply, a setting on the router.".into(),
+    let clock = self.settings.clock();
+    let day = thing
+      .day
+      .map_or_else(|| "no date".to_owned(), |day| day_name(day, today()));
+    let (target, text, names) = match &thing.item.kind {
+      ItemKind::Found {
+        comment,
+        entry,
+      } => {
+        thing.changes()?;
+        let on = format!("on the entry of {day}, {}", when(entry, clock));
+        let names = [
+          format!("Comment {on}"),
+          format!("Edit your comment {on}"),
+          format!("Delete your comment {on}"),
+        ];
+        (Target::Comment(entry.clone()), comment.clone(), names)
+      }
+      ItemKind::Yours {
+        id,
+        text,
+      } => {
+        let names = [
+          String::new(),
+          format!("Edit your entry of {day}"),
+          format!("Delete your entry of {day}"),
+        ];
+        (Target::Yours(thing.key.clone(), id.clone()), Some(text.clone()), names)
+      }
+      ItemKind::Lost {
+        ..
+      }
+      | ItemKind::Typed(_) => return None,
     };
-    div()
-      .flex()
-      .flex_col()
-      .gap(px(10.0))
-      .pt(px(12.0))
-      .px(px(20.0))
-      .map(|writer| {
-        if is_adding {
-          return writer.children(self.log_form(cx));
+    let quiet = |id: String, name: String| {
+      button(SharedString::from(id), name, palette)
+        .bg(palette.panel)
+        .border_color(palette.grid)
+        .text_color(palette.muted)
+        .text_size(px(18.0))
+        .when(!can_write, |button| button.cursor_default().opacity(0.4))
+    };
+    let (key, at) = (&thing.key, thing.day);
+    let [comment, edit, delete] = names;
+    let write = {
+      let (target, text) = (target.clone(), text.clone());
+      cx.listener(move |this: &mut Self, _: &gpui_kit::ClickEvent, window, cx| {
+        if can_write {
+          let day = match target {
+            Target::Comment(_) => None,
+            _ => at,
+          };
+          this.write(target.clone(), text.clone(), day, window, cx);
         }
-        writer.child(
-          div()
-            .flex()
-            .flex_wrap()
-            .gap_x(px(14.0))
-            .gap_y(px(8.0))
-            .items_center()
-            .child(
-              button("log-add", "Add an entry", palette)
-                .border_color(palette.accent)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                  if can_write {
-                    this.add_entry(window, cx);
-                  }
-                }))
-                .px(px(14.0))
-                .tooltip(|window, cx| {
-                  gpui_kit::component::tooltip::Tooltip::new("Press w to add an entry").build(window, cx)
-                })
-                .track_focus(&log.add_focus)
-                .when(!can_write, |button| button.cursor_default().opacity(0.4))
-                .child("+ Add an entry")
-                .test_support()
-                .a11y_disabled(!can_write),
-            )
-            .child(
-              div()
-                .id("log-said")
-                .aria_label(line.clone())
-                .line_height(relative(1.4))
-                .max_w_full()
-                .role(Role::Status)
-                .text_color(palette.muted)
-                .child(line)
-                .test_support(),
-            ),
-        )
       })
-      .children(log.undo.as_ref().map(|undo| {
-        let line = format!("Your {} was deleted.", undo.noun);
-        div()
-          .id("log-deleted")
-          .aria_label(line.clone())
-          .border_2()
-          .border_color(palette.grid)
-          .flex()
-          .flex_wrap()
-          .gap_x(px(14.0))
-          .gap_y(px(8.0))
-          .items_center()
-          .px(px(12.0))
-          .py(px(8.0))
-          .role(Role::Status)
-          .child(line)
-          .child(
-            button("log-undo", "Undo", palette)
-              .on_click(cx.listener(|this, _, window, cx| this.undo_delete(window, cx)))
-              .px(px(14.0))
-              .track_focus(&undo.focus)
-              .child("Undo")
-              .test_support(),
-          )
-          .test_support()
-      }))
+    };
+    let row = div().flex().flex_wrap().gap(px(8.0)).mt(px(4.0));
+    let Some(text) = text else {
+      return Some(
+        row.child(
+          quiet(format!("log comment {key}"), comment)
+            .on_click(write)
+            .child(crate::icon::pen(14.0, palette.muted))
+            .child("Comment")
+            .test_support()
+            .a11y_disabled(!can_write),
+        ),
+      );
+    };
+    let noun = target.noun();
+    let place = match target {
+      Target::Comment(entry) => Place::Comment(entry),
+      Target::New => return None,
+      Target::Yours(_, id) => Place::Yours {
+        day: at.unwrap_or_else(today),
+        id,
+      },
+    };
+    Some(
+      row
+        .child(
+          quiet(format!("log edit {key}"), edit)
+            .on_click(write)
+            .child("Edit")
+            .test_support()
+            .a11y_disabled(!can_write),
+        )
+        .child(
+          quiet(format!("log delete {key}"), delete)
+            .on_click(cx.listener(move |this, _, window, cx| {
+              if can_write {
+                this.delete_words(place.clone(), text.clone(), noun, window, cx);
+              }
+            }))
+            .child("Delete")
+            .test_support()
+            .a11y_disabled(!can_write),
+        ),
+    )
   }
 
   /// The form, where it is open.
@@ -472,108 +312,188 @@ impl Mako {
     Some(form)
   }
 
-  /// The buttons under the words of the user: "Edit" and "Delete", or "Comment" for an entry of Mako that has none.
-  pub(super) fn log_buttons(&self, thing: &Thing, can_write: bool, cx: &Context<Self>) -> Option<Div> {
+  /// The way to add an entry, or the form for it, and what went from the log last.
+  pub(super) fn log_writer(&self, can_write: bool, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
-    let clock = self.settings.clock();
-    let day = thing
-      .day
-      .map_or_else(|| "no date".to_owned(), |day| day_name(day, today()));
-    let (target, text, names) = match &thing.item.kind {
-      ItemKind::Found {
-        comment,
-        entry,
-      } => {
-        thing.changes()?;
-        let on = format!("on the entry of {day}, {}", when(entry, clock));
-        let names = [
-          format!("Comment {on}"),
-          format!("Edit your comment {on}"),
-          format!("Delete your comment {on}"),
-        ];
-        (Target::Comment(entry.clone()), comment.clone(), names)
-      }
-      ItemKind::Yours {
-        id,
-        text,
-      } => {
-        let names = [
-          String::new(),
-          format!("Edit your entry of {day}"),
-          format!("Delete your entry of {day}"),
-        ];
-        (Target::Yours(thing.key.clone(), id.clone()), Some(text.clone()), names)
-      }
-      ItemKind::Lost {
-        ..
-      }
-      | ItemKind::Typed(_) => return None,
+    let log = &self.docs.log;
+    let is_adding = log
+      .writing
+      .as_ref()
+      .is_some_and(|writing| writing.target == Target::New);
+    let line = match (&log.said, can_write) {
+      (_, false) => "You cannot write now: the change log may not be written.".to_owned(),
+      (Some(said), true) => said.clone(),
+      (None, true) => "For what Mako cannot see: a new power supply, a setting on the router.".into(),
     };
-    let quiet = |id: String, name: String| {
-      button(SharedString::from(id), name, palette)
-        .bg(palette.panel)
-        .border_color(palette.grid)
-        .text_color(palette.muted)
-        .text_size(px(18.0))
-        .when(!can_write, |button| button.cursor_default().opacity(0.4))
-    };
-    let (key, at) = (&thing.key, thing.day);
-    let [comment, edit, delete] = names;
-    let write = {
-      let (target, text) = (target.clone(), text.clone());
-      cx.listener(move |this: &mut Self, _: &gpui_kit::ClickEvent, window, cx| {
-        if can_write {
-          let day = match target {
-            Target::Comment(_) => None,
-            _ => at,
-          };
-          this.write(target.clone(), text.clone(), day, window, cx);
+    div()
+      .flex()
+      .flex_col()
+      .gap(px(10.0))
+      .pt(px(12.0))
+      .px(px(20.0))
+      .map(|writer| {
+        if is_adding {
+          return writer.children(self.log_form(cx));
         }
-      })
-    };
-    let row = div().flex().flex_wrap().gap(px(8.0)).mt(px(4.0));
-    let Some(text) = text else {
-      return Some(
-        row.child(
-          quiet(format!("log comment {key}"), comment)
-            .on_click(write)
-            .child(crate::icon::pen(14.0, palette.muted))
-            .child("Comment")
-            .test_support()
-            .a11y_disabled(!can_write),
-        ),
-      );
-    };
-    let noun = target.noun();
-    let place = match target {
-      Target::Comment(entry) => Place::Comment(entry),
-      Target::New => return None,
-      Target::Yours(_, id) => Place::Yours {
-        day: at.unwrap_or_else(today),
-        id,
-      },
-    };
-    Some(
-      row
-        .child(
-          quiet(format!("log edit {key}"), edit)
-            .on_click(write)
-            .child("Edit")
-            .test_support()
-            .a11y_disabled(!can_write),
+        writer.child(
+          div()
+            .flex()
+            .flex_wrap()
+            .gap_x(px(14.0))
+            .gap_y(px(8.0))
+            .items_center()
+            .child(
+              button("log-add", "Add an entry", palette)
+                .border_color(palette.accent)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                  if can_write {
+                    this.add_entry(window, cx);
+                  }
+                }))
+                .px(px(14.0))
+                .tooltip(|window, cx| {
+                  gpui_kit::component::tooltip::Tooltip::new("Press w to add an entry").build(window, cx)
+                })
+                .track_focus(&log.add_focus)
+                .when(!can_write, |button| button.cursor_default().opacity(0.4))
+                .child("+ Add an entry")
+                .test_support()
+                .a11y_disabled(!can_write),
+            )
+            .child(
+              div()
+                .id("log-said")
+                .aria_label(line.clone())
+                .line_height(relative(1.4))
+                .max_w_full()
+                .role(Role::Status)
+                .text_color(palette.muted)
+                .child(line)
+                .test_support(),
+            ),
         )
-        .child(
-          quiet(format!("log delete {key}"), delete)
-            .on_click(cx.listener(move |this, _, window, cx| {
-              if can_write {
-                this.delete_words(place.clone(), text.clone(), noun, window, cx);
-              }
-            }))
-            .child("Delete")
-            .test_support()
-            .a11y_disabled(!can_write),
-        ),
-    )
+      })
+      .children(log.undo.as_ref().map(|undo| {
+        let line = format!("Your {} was deleted.", undo.noun);
+        div()
+          .id("log-deleted")
+          .aria_label(line.clone())
+          .border_2()
+          .border_color(palette.grid)
+          .flex()
+          .flex_wrap()
+          .gap_x(px(14.0))
+          .gap_y(px(8.0))
+          .items_center()
+          .px(px(12.0))
+          .py(px(8.0))
+          .role(Role::Status)
+          .child(line)
+          .child(
+            button("log-undo", "Undo", palette)
+              .on_click(cx.listener(|this, _, window, cx| this.undo_delete(window, cx)))
+              .px(px(14.0))
+              .track_focus(&undo.focus)
+              .child("Undo")
+              .test_support(),
+          )
+          .test_support()
+      }))
+  }
+
+  /// Whether the user may leave the log now, as `may_leave` says of the notes.
+  pub(super) fn may_leave_log(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    let Some(writing) = &mut self.docs.log.writing else {
+      self.docs.log.undo = None;
+      self.docs.log.said = None;
+      return true;
+    };
+    if !writing.is_dirty(cx) && !writing.is_saving {
+      self.docs.log.writing = None;
+      return true;
+    }
+    writing.leave = Some(leave);
+    if !writing.is_saving {
+      writing.ask = Some(Ask::Leave);
+      window.focus(&writing.focus, cx);
+    }
+    cx.notify();
+    false
+  }
+
+  /// Keeps words that are not saved in a file beside the log, when nobody can answer any more.
+  pub(super) fn rescue_entry(&self, cx: &App) {
+    let log = &self.docs.log;
+    if let Some(writing) = log.writing.as_ref().filter(|writing| writing.is_dirty(cx))
+      && let Err(problem) = self
+        .monitor
+        .keep_aside(log.host(), FILE, &writing.field.read(cx).value())
+    {
+      log::error!("{}: the words that were not saved are lost: {problem}", log.host());
+    }
+  }
+
+  /// Saves what the form holds.
+  pub(super) fn save_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let host = self.docs.log.host().to_owned();
+    let Some(writing) = &mut self.docs.log.writing else {
+      return;
+    };
+    if writing.is_saving {
+      return;
+    }
+    let typed = writing.field.read(cx).value();
+    let typed_day = writing.day(cx);
+    writing.ask = None;
+    writing.error = None;
+    if typed.trim().is_empty() {
+      writing.error = Some(match writing.target {
+        Target::Comment(_) => "Write the comment first.",
+        _ => "Write what changed first.",
+      });
+    }
+    let day = format::read_day(&typed_day, today());
+    if writing.date.is_some() && writing.error.is_none() {
+      writing.error = match day {
+        None => Some("Mako cannot read this date. Pick a day, such as 27 Dec 2026."),
+        Some(day) if day > today() => {
+          Some("That day has not come yet. The log holds what happened, so pick today or a day before.")
+        }
+        Some(_) => None,
+      };
+    }
+    cx.notify();
+    if writing.error.is_some() {
+      return;
+    }
+    let day = day.unwrap_or_else(today);
+    let change = Change {
+      before: writing.before.clone(),
+      place: match &writing.target {
+        Target::Comment(entry) => Place::Comment(entry.clone()),
+        Target::New => Place::Yours {
+          day,
+          id: String::new(),
+        },
+        Target::Yours(_, id) => Place::Yours {
+          day,
+          id: id.clone(),
+        },
+      },
+      text: Some(typed.trim().to_owned()),
+    };
+    writing.is_saving = true;
+    let monitor = self.monitor.clone();
+    let saving = cx
+      .background_executor()
+      .spawn(async move { monitor.note(&host, &change) });
+    cx.spawn_in(window, async move |this, cx| {
+      let noted = saving.await;
+      let _ = this.update_in(cx, |this, window, cx| {
+        this.take_noted(noted, (typed, typed_day), window, cx)
+      });
+    })
+    .detach();
   }
 
   /// Ends the form without a save, unless one is on its way. Its result is for this form alone.
@@ -913,5 +833,85 @@ impl Mako {
       this.docs.log.reveal_form();
       cx.notify();
     });
+  }
+}
+
+/// What the user writes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Target {
+  Comment(Entry),
+  New,
+  /// An entry of theirs, by its key in the log and its ID in the file.
+  Yours(SharedString, String),
+}
+
+impl Target {
+  const fn noun(&self) -> &'static str {
+    match self {
+      Self::Comment(_) => "comment",
+      Self::New | Self::Yours(..) => "entry",
+    }
+  }
+}
+
+/// Words that went from the log, for the user to take back.
+pub(super) struct Undo {
+  change: Change,
+  focus: FocusHandle,
+  noun: &'static str,
+}
+
+/// The form that is open.
+pub(super) struct Writing {
+  ask: Option<Ask>,
+  /// What the file had when the form opened, or nothing for something new.
+  before: Option<String>,
+  /// The day of an entry, as the user types it.
+  date: Option<Entity<InputState>>,
+  error: Option<&'static str>,
+  field: Entity<TextareaState>,
+  /// The focus of the button that saves.
+  focus: FocusHandle,
+  /// The focus of the whole form, which keeps it alive while it is out of view.
+  form: FocusHandle,
+  /// The text and the day at the start.
+  from: (SharedString, SharedString),
+  is_saving: bool,
+  /// Where the user goes once this is saved.
+  leave: Option<Leave>,
+  target: Target,
+}
+
+impl Writing {
+  pub fn form(&self) -> &FocusHandle {
+    &self.form
+  }
+
+  pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+    let is_dated = self
+      .date
+      .as_ref()
+      .is_some_and(|date| date.focus_handle(cx).is_focused(window));
+    is_dated || self.field.focus_handle(cx).is_focused(window)
+  }
+
+  /// The key of the entry that has the form, or nothing for a new one.
+  pub fn key(&self) -> Option<SharedString> {
+    match &self.target {
+      Target::Comment(entry) => Some(entry.id().clone().into()),
+      Target::New => None,
+      Target::Yours(key, _) => Some(key.clone()),
+    }
+  }
+
+  fn day(&self, cx: &App) -> SharedString {
+    self
+      .date
+      .as_ref()
+      .map_or_else(SharedString::default, |date| date.read(cx).value())
+  }
+
+  fn is_dirty(&self, cx: &App) -> bool {
+    self.field.read(cx).value() != self.from.0 || self.day(cx) != self.from.1
   }
 }

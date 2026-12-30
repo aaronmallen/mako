@@ -15,32 +15,6 @@ use crate::{app::Mako, widget::button};
 
 const MINUTE: i64 = 60_000;
 
-/// The "Dismiss" of each old place, and what came of it.
-#[derive(Default)]
-pub struct OldPlaces {
-  dismissals: HashMap<PlaceId, Dismissal>,
-}
-
-impl OldPlaces {
-  /// Takes in a new report.
-  pub fn follow(&mut self, watching: Option<&Watching>, cx: &App) {
-    let Some(watching) = watching else {
-      return;
-    };
-    let places = &watching.old_places;
-    self
-      .dismissals
-      .retain(|id, _| places.iter().any(|place| place.id == *id));
-    for place in places {
-      self.dismissals.entry(place.id).or_insert_with(|| Dismissal {
-        focus: cx.focus_handle().tab_index(0).tab_stop(true),
-        note: None,
-        task: None,
-      });
-    }
-  }
-}
-
 struct Dismissal {
   focus: FocusHandle,
   note: Option<String>,
@@ -72,6 +46,33 @@ impl Mako {
         .pt(px(14.0))
         .children(boxes)
     })
+  }
+
+  fn dismiss_place(&mut self, id: PlaceId, cx: &mut Context<Self>) {
+    let mut change = self.monitor.change_watcher(Instruction::DismissOldPlace(id));
+    let Some(dismissal) = self.alerts.destinations.old_places.dismissals.get_mut(&id) else {
+      return;
+    };
+    dismissal.note = None;
+    dismissal.task = Some(cx.spawn(async move |this, cx| {
+      while let Some(news) = change.next().await {
+        let is_last = news != ChangeNews::NoAnswer;
+        let is_open = this.update(cx, |this, cx| {
+          if let Some(dismissal) = this.alerts.destinations.old_places.dismissals.get_mut(&id) {
+            dismissal.note = not_dismissed(&news);
+            if is_last {
+              dismissal.task = None;
+            }
+          }
+          this.follow_agents(cx);
+          cx.notify();
+        });
+        if is_last || is_open.is_err() {
+          return;
+        }
+      }
+    }));
+    cx.notify();
   }
 
   fn old_place_box(&self, place: &OldPlace, text: String, can_change: bool, cx: &Context<Self>) -> impl IntoElement {
@@ -138,32 +139,31 @@ impl Mako {
       )
       .children(dismiss)
   }
+}
 
-  fn dismiss_place(&mut self, id: PlaceId, cx: &mut Context<Self>) {
-    let mut change = self.monitor.change_watcher(Instruction::DismissOldPlace(id));
-    let Some(dismissal) = self.alerts.destinations.old_places.dismissals.get_mut(&id) else {
+/// The "Dismiss" of each old place, and what came of it.
+#[derive(Default)]
+pub struct OldPlaces {
+  dismissals: HashMap<PlaceId, Dismissal>,
+}
+
+impl OldPlaces {
+  /// Takes in a new report.
+  pub fn follow(&mut self, watching: Option<&Watching>, cx: &App) {
+    let Some(watching) = watching else {
       return;
     };
-    dismissal.note = None;
-    dismissal.task = Some(cx.spawn(async move |this, cx| {
-      while let Some(news) = change.next().await {
-        let is_last = news != ChangeNews::NoAnswer;
-        let is_open = this.update(cx, |this, cx| {
-          if let Some(dismissal) = this.alerts.destinations.old_places.dismissals.get_mut(&id) {
-            dismissal.note = not_dismissed(&news);
-            if is_last {
-              dismissal.task = None;
-            }
-          }
-          this.follow_agents(cx);
-          cx.notify();
-        });
-        if is_last || is_open.is_err() {
-          return;
-        }
-      }
-    }));
-    cx.notify();
+    let places = &watching.old_places;
+    self
+      .dismissals
+      .retain(|id, _| places.iter().any(|place| place.id == *id));
+    for place in places {
+      self.dismissals.entry(place.id).or_insert_with(|| Dismissal {
+        focus: cx.focus_handle().tab_index(0).tab_stop(true),
+        note: None,
+        task: None,
+      });
+    }
   }
 }
 

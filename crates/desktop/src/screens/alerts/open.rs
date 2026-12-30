@@ -27,10 +27,10 @@ use crate::{
   widget::{button, panel, panel_header, panel_title, text_link},
 };
 
-/// A sentence with more letters than this is cut until somebody presses it.
-const LONG_TEXT: usize = 110;
 /// The same for the name of a host.
 const LONG_NAME: usize = 40;
+/// A sentence with more letters than this is cut until somebody presses it.
+const LONG_TEXT: usize = 110;
 /// How long a new alert carries its tag, and how long one that ended stays in the list.
 const MARKED: i64 = 60_000;
 /// How many alerts show at first, and how many more each press shows.
@@ -38,93 +38,35 @@ const PAGE: usize = 20;
 /// How many letters of the name of a host its link has.
 const SHORT_NAME: usize = 24;
 
-/// What the list of open alerts holds between two frames.
-pub struct OpenAlerts {
-  /// Those that ended a moment ago, and when Mako saw that.
-  ended: Vec<(Alert, i64)>,
-  /// The alerts of which the whole sentence shows.
-  expanded: HashSet<AlertId>,
-  filter: Entity<InputState>,
-  /// The new alerts, and when Mako saw them first.
-  new: HashMap<AlertId, i64>,
-  /// The alert that the page scrolls to, until it did.
-  reveal: Option<(AlertId, Rc<Cell<bool>>)>,
-  rows: HashMap<AlertId, FocusHandle>,
-  shown: usize,
-  title: FocusHandle,
-}
-
-impl OpenAlerts {
-  pub fn new(window: &mut Window, cx: &mut Context<Mako>) -> Self {
-    let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Narrow by host, rule or kind"));
-    cx.observe(&filter, |_, _, cx| cx.notify()).detach();
-    Self {
-      ended: Vec::new(),
-      expanded: HashSet::new(),
-      filter,
-      new: HashMap::new(),
-      reveal: None,
-      rows: HashMap::new(),
-      shown: PAGE,
-      title: cx.focus_handle(),
-    }
-  }
-
-  /// Notes which alerts started and ended between two reports.
-  pub fn follow(&mut self, old: Option<&Shown>, new: Option<&Shown>, now: i64, cx: &App) {
-    let old = old.map(|shown| &*shown.watching);
-    let new = new.map(|shown| &*shown.watching);
-    if old.map(|old| old.id) != new.map(|new| new.id) {
-      self.ended.clear();
-      self.expanded.clear();
-      self.new.clear();
-    }
-    let Some(new) = new else {
-      return;
-    };
-    for alert in &new.alerts {
-      self
-        .rows
-        .entry(alert.id)
-        .or_insert_with(|| cx.focus_handle().tab_index(0).tab_stop(true));
-    }
-    self
-      .ended
-      .retain(|(ended, _)| new.alerts.iter().all(|alert| alert.id != ended.id));
-    // Of a list that was cut nobody can say whether an alert ended or only fell off its end.
-    let is_whole = |watching: &Watching| watching.all_alerts == watching.alerts.len();
-    let Some(old) = old.filter(|old| old.id == new.id && is_whole(old) && is_whole(new)) else {
-      return;
-    };
-    let ids = |watching: &Watching| -> HashSet<_> { watching.alerts.iter().map(|alert| alert.id).collect() };
-    let (before, after) = (ids(old), ids(new));
-    self.new.extend(after.difference(&before).map(|id| (*id, now)));
-    let ended = old.alerts.iter().filter(|alert| !after.contains(&alert.id));
-    self.ended.extend(ended.map(|alert| (alert.clone(), now)));
-  }
-
-  pub const fn filter(&self) -> &Entity<InputState> {
-    &self.filter
-  }
-
-  /// Lets go of the marks that are a minute old, and returns whether there were any.
-  pub fn tidy(&mut self, now: i64) -> bool {
-    let marks = self.ended.len() + self.new.len();
-    self.ended.retain(|(_, at)| now - at < MARKED);
-    self.new.retain(|_, at| now - *at < MARKED);
-    marks != self.ended.len() + self.new.len()
-  }
-
-  /// The alerts to list, the newest first, each with the time it ended if it did.
-  fn list<'a>(&'a self, watching: &'a Watching) -> Vec<(&'a Alert, Option<i64>)> {
-    let ended = self.ended.iter().map(|(alert, at)| (alert, Some(*at)));
-    let mut list: Vec<_> = watching.alerts.iter().map(|alert| (alert, None)).chain(ended).collect();
-    list.sort_by_key(|(alert, _)| Reverse(alert.started));
-    list
-  }
-}
-
 impl Mako {
+  /// Goes from a rule to the newest of its open alerts.
+  pub(super) fn go_to_alerts(&mut self, rule: ItemId, window: &mut Window, cx: &mut Context<Self>) {
+    let Some(shown) = self.alerts.watcher.shown() else {
+      return;
+    };
+    let watching = shown.watching.clone();
+    let open = &mut self.alerts.open;
+    let list = open.list(&watching);
+    let is_of = |(alert, ended): &(&Alert, Option<i64>)| alert.rule == rule && ended.is_none();
+    let Some(at) = list.iter().position(is_of) else {
+      return;
+    };
+    let id = list[at].0.id;
+    // Among many alerts, those of the rule would be hard to find.
+    let query = if list.len() > PAGE {
+      list[at].0.rule_name.clone()
+    } else {
+      String::new()
+    };
+    open.shown = open.shown.max(at + 1);
+    open.filter.update(cx, |filter, cx| filter.set_value(query, window, cx));
+    if let Some(row) = open.rows.get(&id) {
+      window.focus(row, cx);
+    }
+    open.reveal = Some((id, Rc::new(Cell::new(true))));
+    cx.notify();
+  }
+
   pub(super) fn open_alerts(
     &self,
     shown: &Shown,
@@ -264,34 +206,6 @@ impl Mako {
           .children(rows),
       )
       .children(more)
-  }
-
-  /// Goes from a rule to the newest of its open alerts.
-  pub(super) fn go_to_alerts(&mut self, rule: ItemId, window: &mut Window, cx: &mut Context<Self>) {
-    let Some(shown) = self.alerts.watcher.shown() else {
-      return;
-    };
-    let watching = shown.watching.clone();
-    let open = &mut self.alerts.open;
-    let list = open.list(&watching);
-    let is_of = |(alert, ended): &(&Alert, Option<i64>)| alert.rule == rule && ended.is_none();
-    let Some(at) = list.iter().position(is_of) else {
-      return;
-    };
-    let id = list[at].0.id;
-    // Among many alerts, those of the rule would be hard to find.
-    let query = if list.len() > PAGE {
-      list[at].0.rule_name.clone()
-    } else {
-      String::new()
-    };
-    open.shown = open.shown.max(at + 1);
-    open.filter.update(cx, |filter, cx| filter.set_value(query, window, cx));
-    if let Some(row) = open.rows.get(&id) {
-      window.focus(row, cx);
-    }
-    open.reveal = Some((id, Rc::new(Cell::new(true))));
-    cx.notify();
   }
 
   fn alert_row(
@@ -455,6 +369,92 @@ impl Mako {
 
   fn trouble(&self, alert: &Alert) -> String {
     words::trouble(&alert.host_name, &alert.trouble, self.settings.temperature())
+  }
+}
+
+/// What the list of open alerts holds between two frames.
+pub struct OpenAlerts {
+  /// Those that ended a moment ago, and when Mako saw that.
+  ended: Vec<(Alert, i64)>,
+  /// The alerts of which the whole sentence shows.
+  expanded: HashSet<AlertId>,
+  filter: Entity<InputState>,
+  /// The new alerts, and when Mako saw them first.
+  new: HashMap<AlertId, i64>,
+  /// The alert that the page scrolls to, until it did.
+  reveal: Option<(AlertId, Rc<Cell<bool>>)>,
+  rows: HashMap<AlertId, FocusHandle>,
+  shown: usize,
+  title: FocusHandle,
+}
+
+impl OpenAlerts {
+  pub fn new(window: &mut Window, cx: &mut Context<Mako>) -> Self {
+    let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Narrow by host, rule or kind"));
+    cx.observe(&filter, |_, _, cx| cx.notify()).detach();
+    Self {
+      ended: Vec::new(),
+      expanded: HashSet::new(),
+      filter,
+      new: HashMap::new(),
+      reveal: None,
+      rows: HashMap::new(),
+      shown: PAGE,
+      title: cx.focus_handle(),
+    }
+  }
+
+  pub const fn filter(&self) -> &Entity<InputState> {
+    &self.filter
+  }
+
+  /// Notes which alerts started and ended between two reports.
+  pub fn follow(&mut self, old: Option<&Shown>, new: Option<&Shown>, now: i64, cx: &App) {
+    let old = old.map(|shown| &*shown.watching);
+    let new = new.map(|shown| &*shown.watching);
+    if old.map(|old| old.id) != new.map(|new| new.id) {
+      self.ended.clear();
+      self.expanded.clear();
+      self.new.clear();
+    }
+    let Some(new) = new else {
+      return;
+    };
+    for alert in &new.alerts {
+      self
+        .rows
+        .entry(alert.id)
+        .or_insert_with(|| cx.focus_handle().tab_index(0).tab_stop(true));
+    }
+    self
+      .ended
+      .retain(|(ended, _)| new.alerts.iter().all(|alert| alert.id != ended.id));
+    // Of a list that was cut nobody can say whether an alert ended or only fell off its end.
+    let is_whole = |watching: &Watching| watching.all_alerts == watching.alerts.len();
+    let Some(old) = old.filter(|old| old.id == new.id && is_whole(old) && is_whole(new)) else {
+      return;
+    };
+    let ids = |watching: &Watching| -> HashSet<_> { watching.alerts.iter().map(|alert| alert.id).collect() };
+    let (before, after) = (ids(old), ids(new));
+    self.new.extend(after.difference(&before).map(|id| (*id, now)));
+    let ended = old.alerts.iter().filter(|alert| !after.contains(&alert.id));
+    self.ended.extend(ended.map(|alert| (alert.clone(), now)));
+  }
+
+  /// Lets go of the marks that are a minute old, and returns whether there were any.
+  pub fn tidy(&mut self, now: i64) -> bool {
+    let marks = self.ended.len() + self.new.len();
+    self.ended.retain(|(_, at)| now - at < MARKED);
+    self.new.retain(|_, at| now - *at < MARKED);
+    marks != self.ended.len() + self.new.len()
+  }
+
+  /// The alerts to list, the newest first, each with the time it ended if it did.
+  fn list<'a>(&'a self, watching: &'a Watching) -> Vec<(&'a Alert, Option<i64>)> {
+    let ended = self.ended.iter().map(|(alert, at)| (alert, Some(*at)));
+    let mut list: Vec<_> = watching.alerts.iter().map(|alert| (alert, None)).chain(ended).collect();
+    list.sort_by_key(|(alert, _)| Reverse(alert.started));
+    list
   }
 }
 

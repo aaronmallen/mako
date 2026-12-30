@@ -57,14 +57,19 @@ pub(super) struct Form {
   pub(super) editing: Option<String>,
   pub(super) error: Option<SharedString>,
   pub(super) is_saving: bool,
+  pub(super) key: KeyForm,
   /// Whether the user tried to save without saying which computer it is.
   lacks_computer: bool,
-  pub(super) key: KeyForm,
   name: Entity<InputState>,
   pub(super) source: SourceType,
 }
 
 impl Form {
+  /// Whether the form waits for an answer, so that what it was sent must stay as it is.
+  pub(super) const fn is_busy(&self) -> bool {
+    self.is_saving || !self.key.is_idle()
+  }
+
   fn new(color: Gem, host: Option<&Host>, stop: Option<Stop>, window: &mut Window, cx: &mut Context<Mako>) -> Self {
     let color = host.map_or(color, Host::color);
     let custom = custom_color(
@@ -107,11 +112,6 @@ impl Form {
     })
     .detach();
     form
-  }
-
-  /// Whether the form waits for an answer, so that what it was sent must stay as it is.
-  pub(super) const fn is_busy(&self) -> bool {
-    self.is_saving || !self.key.is_idle()
   }
 
   fn focuses(&self, cx: &App) -> impl Iterator<Item = FocusHandle> {
@@ -321,59 +321,6 @@ impl Mako {
     })
   }
 
-  /// Asks whether the host that the user edits is still the same computer.
-  fn computer_choice(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-    let palette = &self.palette;
-    let form = &self.servers.form;
-    let is_missing = form.lacks_computer && form.computer.is_none();
-    let hint = match form.computer {
-      None if is_missing => "Say whether this is the same computer.".into(),
-      None => "Mako asks because its docs either go on or start anew.".into(),
-      Some(Computer::New) => format!(
-        "Its docs start anew. The old docs stay in the folder as \"{} (until {})\".",
-        form.editing.as_deref().unwrap_or_default(),
-        format::whole_day(mako_model::now())
-      ),
-      Some(Computer::Same) => "Its docs go on: notes, facts and the change log stay with it.".into(),
-    };
-    let choices = [("The same computer", Computer::Same), ("A new computer", Computer::New)];
-    div()
-      .flex()
-      .flex_col()
-      .gap(px(6.0))
-      .items_start()
-      .child(
-        div()
-          .text_color(palette.muted)
-          .child("The address or the source changed. Is this still the same computer?"),
-      )
-      .child(
-        div()
-          .border_2()
-          .border_color(palette.line)
-          .flex()
-          .children(choices.into_iter().enumerate().map(|(index, (label, computer))| {
-            segment(label, label, form.computer == Some(computer), index == 1, palette)
-              .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.servers.form.is_busy() {
-                  this.servers.form.computer = Some(computer);
-                  cx.notify();
-                }
-              }))
-              .test_support()
-          })),
-      )
-      .child(
-        div()
-          .id("computer-hint")
-          .aria_label(hint.clone())
-          .role(if is_missing { Role::Alert } else { Role::Status })
-          .text_color(if is_missing { palette.warn } else { palette.muted })
-          .child(hint)
-          .test_support(),
-      )
-  }
-
   /// Says that a host has a new certificate, and what to do about it.
   fn certificate_notice(&self, host: &HostState, cx: &Context<Self>) -> Option<Div> {
     let Status::CertificateChanged {
@@ -499,6 +446,59 @@ impl Mako {
             .test_support(),
         ),
     )
+  }
+
+  /// Asks whether the host that the user edits is still the same computer.
+  fn computer_choice(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    let palette = &self.palette;
+    let form = &self.servers.form;
+    let is_missing = form.lacks_computer && form.computer.is_none();
+    let hint = match form.computer {
+      None if is_missing => "Say whether this is the same computer.".into(),
+      None => "Mako asks because its docs either go on or start anew.".into(),
+      Some(Computer::New) => format!(
+        "Its docs start anew. The old docs stay in the folder as \"{} (until {})\".",
+        form.editing.as_deref().unwrap_or_default(),
+        format::whole_day(mako_model::now())
+      ),
+      Some(Computer::Same) => "Its docs go on: notes, facts and the change log stay with it.".into(),
+    };
+    let choices = [("The same computer", Computer::Same), ("A new computer", Computer::New)];
+    div()
+      .flex()
+      .flex_col()
+      .gap(px(6.0))
+      .items_start()
+      .child(
+        div()
+          .text_color(palette.muted)
+          .child("The address or the source changed. Is this still the same computer?"),
+      )
+      .child(
+        div()
+          .border_2()
+          .border_color(palette.line)
+          .flex()
+          .children(choices.into_iter().enumerate().map(|(index, (label, computer))| {
+            segment(label, label, form.computer == Some(computer), index == 1, palette)
+              .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.servers.form.is_busy() {
+                  this.servers.form.computer = Some(computer);
+                  cx.notify();
+                }
+              }))
+              .test_support()
+          })),
+      )
+      .child(
+        div()
+          .id("computer-hint")
+          .aria_label(hint.clone())
+          .role(if is_missing { Role::Alert } else { Role::Status })
+          .text_color(if is_missing { palette.warn } else { palette.muted })
+          .child(hint)
+          .test_support(),
+      )
   }
 
   fn form(&self, window: &Window, cx: &Context<Self>) -> Div {

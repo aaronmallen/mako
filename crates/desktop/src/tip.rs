@@ -242,6 +242,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn it_finds_none_without_lines() {
+      let pointer = Pointer {
+        x: 0.5,
+        y: 0.5,
+      };
+      assert_eq!(nearest(&[], FRAME, pointer), None);
+    }
+
+    #[test]
     fn it_finds_the_line_beside_the_pointer() {
       let near = |y: f32| {
         nearest(
@@ -254,15 +263,6 @@ mod tests {
         )
       };
       assert_eq!([near(0.0), near(0.4), near(1.0)], [Some(1), Some(2), Some(0)]);
-    }
-
-    #[test]
-    fn it_finds_none_without_lines() {
-      let pointer = Pointer {
-        x: 0.5,
-        y: 0.5,
-      };
-      assert_eq!(nearest(&[], FRAME, pointer), None);
     }
   }
 

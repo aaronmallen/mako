@@ -23,10 +23,6 @@ pub struct Lab {
 }
 
 impl Lab {
-  fn new() -> Self {
-    Self::with(true)
-  }
-
   /// A host whose agent has approved this Mako or not.
   pub fn with(is_approved: bool) -> Self {
     let runtime = Runtime::new().unwrap();
@@ -58,6 +54,10 @@ impl Lab {
       stage,
       runtime,
     }
+  }
+
+  fn new() -> Self {
+    Self::with(true)
   }
 
   /// Adds a host whose agent has not approved this Mako, and gives that agent.
@@ -135,22 +135,8 @@ pub fn certificate_changed() -> Event {
   })
 }
 
-/// A title as a sentence of its own.
-fn ended(title: &str) -> String {
-  let stop = if title.ends_with('…') { "" } else { "." };
-  format!("{title}{stop}")
-}
-
 pub fn id() -> ApprovalId {
   "3fa9c21e".parse().unwrap()
-}
-
-fn known() -> KnownAgent {
-  KnownAgent {
-    certificate: Bytes::from([1; 32]),
-    id: id(),
-    key: Bytes::from([2; 32]),
-  }
 }
 
 pub fn left(host: &str, id: &str, why: LeftReason) -> LeftApproval {
@@ -164,6 +150,20 @@ pub fn left(host: &str, id: &str, why: LeftReason) -> LeftApproval {
 
 pub fn line(name: &str, title: &str) -> String {
   format!("Approval of {name}: {} Shows the details.", ended(title))
+}
+
+/// A title as a sentence of its own.
+fn ended(title: &str) -> String {
+  let stop = if title.ends_with('…') { "" } else { "." };
+  format!("{title}{stop}")
+}
+
+fn known() -> KnownAgent {
+  KnownAgent {
+    certificate: Bytes::from([1; 32]),
+    id: id(),
+    key: Bytes::from([2; 32]),
+  }
 }
 
 fn samples() -> Vec<HostState> {

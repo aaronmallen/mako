@@ -25,22 +25,6 @@ const COUNTS_FROM: usize = 200;
 /// alarm by then.
 const LONG: i64 = 10 * 60 * 1000;
 
-/// What this part holds between two frames.
-pub struct OutsidePart {
-  /// The button that adds an address, or replaces the one that is there.
-  main: FocusHandle,
-  remove: FocusHandle,
-}
-
-impl OutsidePart {
-  pub fn new(cx: &App) -> Self {
-    Self {
-      main: cx.focus_handle().tab_index(0).tab_stop(true),
-      remove: cx.focus_handle().tab_index(0).tab_stop(true),
-    }
-  }
-}
-
 /// The form with one field.
 struct Address {
   /// What is wrong with the text. It goes as soon as the text changes.
@@ -156,6 +140,13 @@ impl Fields for Address {
   fn start(&self, cx: &App) -> FocusHandle {
     self.field.focus_handle(cx)
   }
+}
+
+/// How the calls go.
+struct Call {
+  is_bad: bool,
+  line: String,
+  summary: String,
 }
 
 impl Mako {
@@ -314,11 +305,20 @@ impl Mako {
   }
 }
 
-/// How the calls go.
-struct Call {
-  is_bad: bool,
-  line: String,
-  summary: String,
+/// What this part holds between two frames.
+pub struct OutsidePart {
+  /// The button that adds an address, or replaces the one that is there.
+  main: FocusHandle,
+  remove: FocusHandle,
+}
+
+impl OutsidePart {
+  pub fn new(cx: &App) -> Self {
+    Self {
+      main: cx.focus_handle().tab_index(0).tab_stop(true),
+      remove: cx.focus_handle().tab_index(0).tab_stop(true),
+    }
+  }
 }
 
 fn call(watching: &Watching, state: &WatcherState, clock: &Clock) -> Call {

@@ -15,32 +15,10 @@ const DOWN: Condition = Condition::HostDown {
   minutes: 5,
 };
 
-const fn load(minutes: u32) -> Condition {
-  Condition::Metric {
-    limit: 12.5,
-    metric: RuleMetric::Load,
-    minutes,
+impl Stage {
+  fn rules(&mut self, watching: Watching) {
+    self.show_watcher(watcher(WatcherState::Watching, Some((watching, 0))));
   }
-}
-
-const fn gpu() -> Condition {
-  Condition::Metric {
-    limit: 95.0,
-    metric: RuleMetric::Gpu,
-    minutes: 10,
-  }
-}
-
-fn rule(name: &str, condition: Condition, hosts: RuleHosts, destinations: Vec<mako_model::ItemId>) -> Rule {
-  Rule::new(name, condition, hosts, destinations, None)
-}
-
-/// The watcher with these rules, from number 20 on.
-fn with(rules: Vec<Rule>) -> Watching {
-  let mut watching = watching();
-  let rules = (20..).zip(rules);
-  watching.setup.rules = rules.map(|(number, rule)| Item::new(id(number), rule)).collect();
-  watching
 }
 
 /// An open alert of the first rule.
@@ -62,8 +40,20 @@ fn alert_id(number: u8) -> AlertId {
   format!("{number:032x}").try_into().unwrap()
 }
 
-fn row(number: u8) -> String {
-  of("", number)
+const fn gpu() -> Condition {
+  Condition::Metric {
+    limit: 95.0,
+    metric: RuleMetric::Gpu,
+    minutes: 10,
+  }
+}
+
+const fn load(minutes: u32) -> Condition {
+  Condition::Metric {
+    limit: 12.5,
+    metric: RuleMetric::Load,
+    minutes,
+  }
 }
 
 fn of(kind: &str, number: u8) -> String {
@@ -75,124 +65,20 @@ fn of(kind: &str, number: u8) -> String {
   format!("rule-{kind}{}", String::from(id(number)))
 }
 
-impl Stage {
-  fn rules(&mut self, watching: Watching) {
-    self.show_watcher(watcher(WatcherState::Watching, Some((watching, 0))));
-  }
+fn row(number: u8) -> String {
+  of("", number)
 }
 
-#[test]
-fn it_says_what_each_rule_does_and_which_send_nothing() {
-  let to = || vec![id(10)];
-  let some = |numbers: &[u8]| RuleHosts::Some(numbers.iter().map(|number| id(*number)).collect());
-  let heat = Condition::Temperature {
-    limit: 85.0,
-    minutes: 1,
-    sensor: Sensor::Cpu,
-  };
-  let rules = [
-    (
-      rule("Host down", DOWN, RuleHosts::Every, vec![id(10), id(11)]),
-      "Host down for 5 minutes. On every host, also those added later. To 2 destinations.",
-      "",
-    ),
-    (
-      rule("Heat", heat, some(&[1]), to()),
-      "CPU temperature over 85 °C for 1 minute. On nas. To Home (Discord).",
-      "",
-    ),
-    (
-      rule("Load", load(30), some(&[]), to()),
-      "Load over 12.5 for 30 minutes. On no host. To Home (Discord).",
-      "It sends nothing: it covers no host. Edit it",
-    ),
-    (
-      rule(
-        "Disk",
-        Condition::Disk {
-          limit: 90.0,
-        },
-        some(&[1, 2]),
-        Vec::new(),
-      ),
-      "A disk or pool over 90% full. On 2 hosts. To no destination.",
-      "It sends nothing: it has no destination.",
-    ),
-    (
-      rule("Nobody", Condition::Update, some(&[]), Vec::new()),
-      "An update is available for an agent or a TrueNAS app. On no host. To no destination.",
-      "It sends nothing: it covers no host and has no destination.",
-    ),
-    (
-      rule("Apps", Condition::AppTrouble, some(&[2, 3]), to()),
-      "A TrueNAS app crashed or needs action.",
-      "It sends nothing: none of its hosts can report this. pi and tower cannot report this: not a TrueNAS host.",
-    ),
-    (
-      rule("GPU", gpu(), RuleHosts::Every, to()),
-      "GPU over 95% for 10 minutes.",
-      "pi cannot report this: no GPU that the watcher can read. The rule works for the others.",
-    ),
-    (
-      rule("Only", DOWN, RuleHosts::Every, vec![id(11)]),
-      "To Pager (Discord).",
-      "Its only destination, Pager, fails now.",
-    ),
-  ];
-  let mut list = with(rules.iter().map(|(rule, ..)| rule.clone()).collect());
-  list.hosts[1].health.reports.apps = Reported::No;
-  list.hosts[1].health.reports.needs_action = Reported::No;
-  list.hosts[1].health.reports.gpu = Reported::No;
-  list.hosts[2].health.reports.apps = Reported::No;
-  list.hosts[2].health.reports.needs_action = Reported::No;
-  for (width, theme) in [(1360.0, Mode::Dark), (560.0, Mode::Light)] {
-    let mut stage = Stage::with_size(width, 3200.0, hosts());
-    stage.turn_theme(theme);
-    stage.open(Screen::Alerts);
-    stage.rules(list.clone());
-    assert_eq!(
-      stage.label("rules-summary").as_deref(),
-      Some("8 rules. 4 send nothing.")
-    );
-    for (number, (_, words, note)) in (20..).zip(&rules) {
-      let said = stage.label(&row(number)).unwrap();
-      assert!(said.contains(words) && said.contains(note), "{said}");
-      let is_silent = said.contains("It sends nothing");
-      assert_eq!(is_silent, note.starts_with("It sends nothing"), "{said}");
-      let right = stage.find(row(number)).unwrap().bounds().right();
-      assert!(right <= px(width));
-    }
-    stage.save(&format!("rules-{width}"));
-  }
+fn rule(name: &str, condition: Condition, hosts: RuleHosts, destinations: Vec<mako_model::ItemId>) -> Rule {
+  Rule::new(name, condition, hosts, destinations, None)
 }
 
-#[test]
-fn it_shows_a_temperature_in_the_unit_from_options() {
-  let heat = Condition::Temperature {
-    limit: 85.0,
-    minutes: 5,
-    sensor: Sensor::Gpu,
-  };
-  let mut stage = Stage::with_size(1360.0, 2600.0, hosts());
-  stage.open(Screen::Alerts);
-  stage.rules(with(vec![rule("Heat", heat, RuleHosts::Every, vec![id(10)])]));
-  for (unit, limit) in [
-    (mako_config::Temperature::Celsius, "85 °C"),
-    (mako_config::Temperature::Fahrenheit, "185 °F"),
-    (mako_config::Temperature::Kelvin, "358 K"),
-    (mako_config::Temperature::Rankine, "645 °R"),
-  ] {
-    let mako = stage.mako.clone();
-    let changed = stage.cx.update_window(stage.window, |_, window, cx| {
-      mako.update(cx, |mako, cx| {
-        mako.change_settings(|settings| settings.with_temperature(unit), window, cx);
-      });
-    });
-    changed.unwrap();
-    stage.draw();
-    let said = stage.label(&row(20)).unwrap();
-    assert!(said.contains(&format!("GPU temperature over {limit} for")), "{said}");
-  }
+/// The watcher with these rules, from number 20 on.
+fn with(rules: Vec<Rule>) -> Watching {
+  let mut watching = watching();
+  let rules = (20..).zip(rules);
+  watching.setup.rules = rules.map(|(number, rule)| Item::new(id(number), rule)).collect();
+  watching
 }
 
 #[test]
@@ -366,5 +252,119 @@ fn it_says_that_a_destination_that_was_told_to_wait_fails() {
     stage.rules(list);
     let said = stage.label(&row(20)).unwrap();
     assert_eq!(said.contains("fails now"), fails, "{delivery:?}: {said}");
+  }
+}
+
+#[test]
+fn it_says_what_each_rule_does_and_which_send_nothing() {
+  let to = || vec![id(10)];
+  let some = |numbers: &[u8]| RuleHosts::Some(numbers.iter().map(|number| id(*number)).collect());
+  let heat = Condition::Temperature {
+    limit: 85.0,
+    minutes: 1,
+    sensor: Sensor::Cpu,
+  };
+  let rules = [
+    (
+      rule("Host down", DOWN, RuleHosts::Every, vec![id(10), id(11)]),
+      "Host down for 5 minutes. On every host, also those added later. To 2 destinations.",
+      "",
+    ),
+    (
+      rule("Heat", heat, some(&[1]), to()),
+      "CPU temperature over 85 °C for 1 minute. On nas. To Home (Discord).",
+      "",
+    ),
+    (
+      rule("Load", load(30), some(&[]), to()),
+      "Load over 12.5 for 30 minutes. On no host. To Home (Discord).",
+      "It sends nothing: it covers no host. Edit it",
+    ),
+    (
+      rule(
+        "Disk",
+        Condition::Disk {
+          limit: 90.0,
+        },
+        some(&[1, 2]),
+        Vec::new(),
+      ),
+      "A disk or pool over 90% full. On 2 hosts. To no destination.",
+      "It sends nothing: it has no destination.",
+    ),
+    (
+      rule("Nobody", Condition::Update, some(&[]), Vec::new()),
+      "An update is available for an agent or a TrueNAS app. On no host. To no destination.",
+      "It sends nothing: it covers no host and has no destination.",
+    ),
+    (
+      rule("Apps", Condition::AppTrouble, some(&[2, 3]), to()),
+      "A TrueNAS app crashed or needs action.",
+      "It sends nothing: none of its hosts can report this. pi and tower cannot report this: not a TrueNAS host.",
+    ),
+    (
+      rule("GPU", gpu(), RuleHosts::Every, to()),
+      "GPU over 95% for 10 minutes.",
+      "pi cannot report this: no GPU that the watcher can read. The rule works for the others.",
+    ),
+    (
+      rule("Only", DOWN, RuleHosts::Every, vec![id(11)]),
+      "To Pager (Discord).",
+      "Its only destination, Pager, fails now.",
+    ),
+  ];
+  let mut list = with(rules.iter().map(|(rule, ..)| rule.clone()).collect());
+  list.hosts[1].health.reports.apps = Reported::No;
+  list.hosts[1].health.reports.needs_action = Reported::No;
+  list.hosts[1].health.reports.gpu = Reported::No;
+  list.hosts[2].health.reports.apps = Reported::No;
+  list.hosts[2].health.reports.needs_action = Reported::No;
+  for (width, theme) in [(1360.0, Mode::Dark), (560.0, Mode::Light)] {
+    let mut stage = Stage::with_size(width, 3200.0, hosts());
+    stage.turn_theme(theme);
+    stage.open(Screen::Alerts);
+    stage.rules(list.clone());
+    assert_eq!(
+      stage.label("rules-summary").as_deref(),
+      Some("8 rules. 4 send nothing.")
+    );
+    for (number, (_, words, note)) in (20..).zip(&rules) {
+      let said = stage.label(&row(number)).unwrap();
+      assert!(said.contains(words) && said.contains(note), "{said}");
+      let is_silent = said.contains("It sends nothing");
+      assert_eq!(is_silent, note.starts_with("It sends nothing"), "{said}");
+      let right = stage.find(row(number)).unwrap().bounds().right();
+      assert!(right <= px(width));
+    }
+    stage.save(&format!("rules-{width}"));
+  }
+}
+
+#[test]
+fn it_shows_a_temperature_in_the_unit_from_options() {
+  let heat = Condition::Temperature {
+    limit: 85.0,
+    minutes: 5,
+    sensor: Sensor::Gpu,
+  };
+  let mut stage = Stage::with_size(1360.0, 2600.0, hosts());
+  stage.open(Screen::Alerts);
+  stage.rules(with(vec![rule("Heat", heat, RuleHosts::Every, vec![id(10)])]));
+  for (unit, limit) in [
+    (mako_config::Temperature::Celsius, "85 °C"),
+    (mako_config::Temperature::Fahrenheit, "185 °F"),
+    (mako_config::Temperature::Kelvin, "358 K"),
+    (mako_config::Temperature::Rankine, "645 °R"),
+  ] {
+    let mako = stage.mako.clone();
+    let changed = stage.cx.update_window(stage.window, |_, window, cx| {
+      mako.update(cx, |mako, cx| {
+        mako.change_settings(|settings| settings.with_temperature(unit), window, cx);
+      });
+    });
+    changed.unwrap();
+    stage.draw();
+    let said = stage.label(&row(20)).unwrap();
+    assert!(said.contains(&format!("GPU temperature over {limit} for")), "{said}");
   }
 }

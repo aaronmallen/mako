@@ -48,6 +48,53 @@ impl Mako {
     }
   }
 
+  pub(crate) fn restart_for_update(&mut self, cx: &mut Context<Self>) {
+    if self.updates.install(true) {
+      if let Some(path) = self.updates.updater.as_ref().and_then(Updater::path)
+        && cfg!(target_os = "linux")
+      {
+        // The program that runs now sits in a folder that goes away with it. The AppImage is what must start.
+        cx.set_restart_path(path.to_owned());
+      }
+      cx.restart();
+    } else if let Phase::Failed(error) = &self.updates.phase {
+      self.error = Some(error.clone());
+    }
+    cx.notify();
+  }
+
+  pub(crate) fn run_update_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+    match action {
+      Action::Cancel => {
+        if let Some(release) = self.updates.release().cloned() {
+          self.updates.task = Task::ready(());
+          self.updates.phase = Phase::Available(release);
+          self.updates.is_shown = true;
+        }
+      }
+      Action::Check => self.check_for_updates(cx),
+      Action::Dismiss => self.updates.is_updated = false,
+      Action::Install => {
+        if let Some(release) = self.updates.release().cloned() {
+          self.updates.is_shown = true;
+          self.download_update(release, cx);
+        }
+      }
+      Action::Later => {
+        self.updates.is_shown = false;
+        self.updates.shows_notes = false;
+      }
+      Action::Notes => self.updates.shows_notes = !self.updates.shows_notes,
+      Action::OpenPage => {
+        if let Some(release) = self.updates.release() {
+          cx.open_url(&release.page());
+        }
+      }
+      Action::Restart => self.leave(Way::Restart, window, cx),
+    }
+    cx.notify();
+  }
+
   /// Checks for updates now and then once a day, for as long as the setting is on.
   pub(crate) fn start_update_checks(&self, cx: &Context<Self>) {
     cx.spawn(async move |this, cx| {
@@ -331,53 +378,6 @@ impl Mako {
     format::moment(at, mako_model::now(), self.settings.clock())
   }
 
-  pub(crate) fn restart_for_update(&mut self, cx: &mut Context<Self>) {
-    if self.updates.install(true) {
-      if let Some(path) = self.updates.updater.as_ref().and_then(Updater::path)
-        && cfg!(target_os = "linux")
-      {
-        // The program that runs now sits in a folder that goes away with it. The AppImage is what must start.
-        cx.set_restart_path(path.to_owned());
-      }
-      cx.restart();
-    } else if let Phase::Failed(error) = &self.updates.phase {
-      self.error = Some(error.clone());
-    }
-    cx.notify();
-  }
-
-  pub(crate) fn run_update_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-    match action {
-      Action::Cancel => {
-        if let Some(release) = self.updates.release().cloned() {
-          self.updates.task = Task::ready(());
-          self.updates.phase = Phase::Available(release);
-          self.updates.is_shown = true;
-        }
-      }
-      Action::Check => self.check_for_updates(cx),
-      Action::Dismiss => self.updates.is_updated = false,
-      Action::Install => {
-        if let Some(release) = self.updates.release().cloned() {
-          self.updates.is_shown = true;
-          self.download_update(release, cx);
-        }
-      }
-      Action::Later => {
-        self.updates.is_shown = false;
-        self.updates.shows_notes = false;
-      }
-      Action::Notes => self.updates.shows_notes = !self.updates.shows_notes,
-      Action::OpenPage => {
-        if let Some(release) = self.updates.release() {
-          cx.open_url(&release.page());
-        }
-      }
-      Action::Restart => self.leave(Way::Restart, window, cx),
-    }
-    cx.notify();
-  }
-
   fn take_check(&mut self, number: usize, check: Check, cx: &mut Context<Self>) {
     self.take_newest(number, check.newest);
     let result = check.release;
@@ -470,6 +470,12 @@ pub struct Updates {
 }
 
 impl Updates {
+  /// Whether an agent at this version is behind the newest release, as far as Mako knows.
+  pub(crate) fn is_behind(&self, version: &str) -> bool {
+    let newest = self.newest.as_ref();
+    newest.is_some_and(|newest| mako_updater::is_older(version, newest))
+  }
+
   /// Compares this version with the one that ran last, which it keeps in a file in this folder.
   pub fn new(folder: Option<&Path>) -> Self {
     let is_updated = folder.is_some_and(|folder| {
@@ -489,6 +495,10 @@ impl Updates {
       updater: Some(Updater::new()),
       ..Self::off()
     }
+  }
+
+  pub(crate) fn newest(&self) -> Option<&str> {
+    self.newest.as_deref()
   }
 
   /// Updates that never check for anything.
@@ -521,19 +531,9 @@ impl Updates {
     self.install(false);
   }
 
-  /// Whether an agent at this version is behind the newest release, as far as Mako knows.
-  pub(crate) fn is_behind(&self, version: &str) -> bool {
-    let newest = self.newest.as_ref();
-    newest.is_some_and(|newest| mako_updater::is_older(version, newest))
-  }
-
   #[cfg(all(test, not(target_os = "macos")))]
   pub const fn is_updated(&self) -> bool {
     self.is_updated
-  }
-
-  pub(crate) fn newest(&self) -> Option<&str> {
-    self.newest.as_deref()
   }
 
   /// Counts a check that starts now, and returns its number.

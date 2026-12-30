@@ -31,53 +31,10 @@ use crate::{
   widget::{button, heading, segment},
 };
 
-/// The limit in percent that a condition starts with.
-const PERCENT: &str = "90";
 /// How long a value has to stay over its limit in a new rule, in minutes.
 const MINUTES: &str = "5";
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Kind {
-  AppTrouble,
-  Disk,
-  HostDown,
-  Metric,
-  Temperature,
-  Update,
-}
-
-impl Kind {
-  /// In the order in which the form shows them.
-  const ALL: [(Self, &str); 6] = [
-    (Self::HostDown, "Host down"),
-    (Self::Metric, "A metric"),
-    (Self::Disk, "Disk nearly full"),
-    (Self::Temperature, "Temperature"),
-    (Self::AppTrouble, "App trouble"),
-    (Self::Update, "Update"),
-  ];
-
-  const fn has_minutes(self) -> bool {
-    matches!(self, Self::HostDown | Self::Metric | Self::Temperature)
-  }
-}
-
-/// What the number of a limit counts. A limit stays when the condition changes to one that counts the same.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Measure {
-  Load,
-  Network,
-  Percent,
-  Temperature,
-}
-
-/// What is wrong with each field.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct Errors {
-  limit: Option<String>,
-  minutes: Option<String>,
-  name: Option<String>,
-}
+/// The limit in percent that a condition starts with.
+const PERCENT: &str = "90";
 
 /// A rule while somebody edits it.
 struct Draft {
@@ -258,6 +215,12 @@ impl Draft {
     }
   }
 
+  /// Whether a TrueNAS host says which app crashed, and not which one needs action.
+  fn crashes_only(&self, id: ItemId) -> bool {
+    let health = self.watching.hosts.iter().find(|health| health.host == id);
+    self.kind == Kind::AppTrouble && health.is_some_and(|host| host.health.reports.needs_action == Reported::No)
+  }
+
   /// The destinations to tick.
   fn destination_choices(&self) -> Vec<Choice> {
     let choice = |item: &Item<ShownDestination>| {
@@ -310,6 +273,35 @@ impl Draft {
     })
   }
 
+  /// Says which open alerts a save ends.
+  fn ends(&self, cx: &App) -> Option<String> {
+    let rule = self.rule(cx).ok()?;
+    let id = self.id?;
+    let is_other = !rule.condition().is_same_trouble(self.was.condition());
+    let covers = |host| match rule.hosts() {
+      RuleHosts::Every => true,
+      RuleHosts::Some(hosts) => hosts.contains(&host),
+    };
+    let ended = self.watching.alerts.iter().filter(|alert| alert.rule == id);
+    let ended: Vec<_> = ended.filter(|alert| is_other || !covers(alert.host)).collect();
+    let mut hosts: Vec<_> = ended.iter().map(|alert| alert.host_name.as_str()).collect();
+    hosts.sort_unstable();
+    hosts.dedup();
+    let count = match ended.len() {
+      0 => return None,
+      1 => "1 open alert".to_owned(),
+      count => format!("{} open alerts", format::count(count)),
+    };
+    let why = if is_other {
+      "will alert on something else".to_owned()
+    } else {
+      format!("will no longer cover {}", words::listed(&hosts))
+    };
+    Some(format!(
+      "Saving ends {count}, since the rule {why}. Each destination hears that."
+    ))
+  }
+
   /// Names the rule after its condition, until the user types a name.
   fn fill_name(&mut self, window: &mut Window, cx: &mut App) {
     let now = self.name.read(cx).value();
@@ -321,18 +313,6 @@ impl Draft {
     self.filled = propose_names(&[name], &taken).remove(0);
     let filled = self.filled.clone();
     self.name.update(cx, |name, cx| name.set_value(filled, window, cx));
-  }
-
-  /// Shows the same temperature in another unit.
-  fn follow_unit(&mut self, unit: Temperature, window: &mut Window, cx: &mut App) {
-    if self.unit == unit {
-      return;
-    }
-    let limit = self.limit(cx).ok().filter(|_| self.measure == Measure::Temperature);
-    self.unit = unit;
-    if let Some(limit) = limit {
-      self.show_temperature(limit, window, cx);
-    }
   }
 
   /// Takes in what the watcher has now. It gives the version of the rule if nobody changed it, but for what left it with
@@ -359,6 +339,66 @@ impl Draft {
       self.was = was;
       now.version()
     })
+  }
+
+  /// Shows the same temperature in another unit.
+  fn follow_unit(&mut self, unit: Temperature, window: &mut Window, cx: &mut App) {
+    if self.unit == unit {
+      return;
+    }
+    let limit = self.limit(cx).ok().filter(|_| self.measure == Measure::Temperature);
+    self.unit = unit;
+    if let Some(limit) = limit {
+      self.show_temperature(limit, window, cx);
+    }
+  }
+
+  /// What the user has to know about the condition.
+  fn hint(&self) -> String {
+    match (self.kind, self.metric, self.sensor) {
+      (Kind::AppTrouble, ..) => {
+        "Each app counts by itself, when it crashed or needs action. “Needs action” exists from TrueNAS 27.".into()
+      }
+      (Kind::Disk, ..) => {
+        "Each disk or pool counts by itself, so one full disk alerts though the others are empty. The \
+                           alert ends after five minutes at or under the limit."
+          .into()
+      }
+      (Kind::HostDown, ..) => "The watcher had no reading from the host for that time. A refused login or a changed \
+                               certificate counts at once. A restart after an agent update does not count."
+        .into(),
+      (Kind::Metric, RuleMetric::Cpu | RuleMetric::Memory, _) => {
+        "The value has to stay over the limit for the whole time. The alert ends once it stayed at or under it for the \
+         same time."
+          .into()
+      }
+      (Kind::Metric, RuleMetric::Gpu, _) => {
+        "The busiest GPU counts. It has to stay over the limit for the whole time.".into()
+      }
+      (Kind::Metric, RuleMetric::Load, _) => "The 1 minute average. A host with 8 cores is busy at about 8.".into(),
+      (Kind::Metric, RuleMetric::Download | RuleMetric::Upload, _) => {
+        "The number on Overview: the network interfaces of a host together, without loopback and most virtual ones. \
+         Always in Mbit/s here, whatever Options says about rates."
+          .into()
+      }
+      (Kind::Temperature, _, sensor) => {
+        let (range, sign) = (self.unit.limits(), words::sign(self.unit));
+        let hottest = if sensor == Sensor::Gpu {
+          "The hottest GPU counts. "
+        } else {
+          ""
+        };
+        format!(
+          "{hottest}The value has to stay over the limit for the whole time. The limit is in {sign}, the unit from \
+           Options, from {} to {}.",
+          range.start(),
+          range.end()
+        )
+      }
+      (Kind::Update, ..) => {
+        "An agent or a TrueNAS app has a newer version. Agents that refuse updates make no alert.".into()
+      }
+    }
   }
 
   /// The hosts to tick, each with whether it can report what the condition needs.
@@ -436,85 +476,6 @@ impl Draft {
       words::listed(&cannot)
     );
     Some((note, false))
-  }
-
-  /// Whether a TrueNAS host says which app crashed, and not which one needs action.
-  fn crashes_only(&self, id: ItemId) -> bool {
-    let health = self.watching.hosts.iter().find(|health| health.host == id);
-    self.kind == Kind::AppTrouble && health.is_some_and(|host| host.health.reports.needs_action == Reported::No)
-  }
-
-  /// The condition with made-up numbers, for what does not follow from them.
-  fn shape(&self) -> Condition {
-    let (limit, minutes) = (50.0, 5);
-    match self.kind {
-      Kind::AppTrouble => Condition::AppTrouble,
-      Kind::Disk => Condition::Disk {
-        limit,
-      },
-      Kind::HostDown => Condition::HostDown {
-        minutes,
-      },
-      Kind::Metric => Condition::Metric {
-        limit,
-        metric: self.metric,
-        minutes,
-      },
-      Kind::Temperature => Condition::Temperature {
-        limit,
-        minutes,
-        sensor: self.sensor,
-      },
-      Kind::Update => Condition::Update,
-    }
-  }
-
-  /// What the user has to know about the condition.
-  fn hint(&self) -> String {
-    match (self.kind, self.metric, self.sensor) {
-      (Kind::AppTrouble, ..) => {
-        "Each app counts by itself, when it crashed or needs action. “Needs action” exists from TrueNAS 27.".into()
-      }
-      (Kind::Disk, ..) => {
-        "Each disk or pool counts by itself, so one full disk alerts though the others are empty. The \
-                           alert ends after five minutes at or under the limit."
-          .into()
-      }
-      (Kind::HostDown, ..) => "The watcher had no reading from the host for that time. A refused login or a changed \
-                               certificate counts at once. A restart after an agent update does not count."
-        .into(),
-      (Kind::Metric, RuleMetric::Cpu | RuleMetric::Memory, _) => {
-        "The value has to stay over the limit for the whole time. The alert ends once it stayed at or under it for the \
-         same time."
-          .into()
-      }
-      (Kind::Metric, RuleMetric::Gpu, _) => {
-        "The busiest GPU counts. It has to stay over the limit for the whole time.".into()
-      }
-      (Kind::Metric, RuleMetric::Load, _) => "The 1 minute average. A host with 8 cores is busy at about 8.".into(),
-      (Kind::Metric, RuleMetric::Download | RuleMetric::Upload, _) => {
-        "The number on Overview: the network interfaces of a host together, without loopback and most virtual ones. \
-         Always in Mbit/s here, whatever Options says about rates."
-          .into()
-      }
-      (Kind::Temperature, _, sensor) => {
-        let (range, sign) = (self.unit.limits(), words::sign(self.unit));
-        let hottest = if sensor == Sensor::Gpu {
-          "The hottest GPU counts. "
-        } else {
-          ""
-        };
-        format!(
-          "{hottest}The value has to stay over the limit for the whole time. The limit is in {sign}, the unit from \
-           Options, from {} to {}.",
-          range.start(),
-          range.end()
-        )
-      }
-      (Kind::Update, ..) => {
-        "An agent or a TrueNAS app has a newer version. Agents that refuse updates make no alert.".into()
-      }
-    }
   }
 
   /// The limit as the watcher keeps it, which is in °C for a temperature.
@@ -637,6 +598,31 @@ impl Draft {
     format!("This rule says: {condition}, on {hosts}, to {destinations}.")
   }
 
+  /// The condition with made-up numbers, for what does not follow from them.
+  fn shape(&self) -> Condition {
+    let (limit, minutes) = (50.0, 5);
+    match self.kind {
+      Kind::AppTrouble => Condition::AppTrouble,
+      Kind::Disk => Condition::Disk {
+        limit,
+      },
+      Kind::HostDown => Condition::HostDown {
+        minutes,
+      },
+      Kind::Metric => Condition::Metric {
+        limit,
+        metric: self.metric,
+        minutes,
+      },
+      Kind::Temperature => Condition::Temperature {
+        limit,
+        minutes,
+        sensor: self.sensor,
+      },
+      Kind::Update => Condition::Update,
+    }
+  }
+
   fn show_temperature(&mut self, celsius: f64, window: &mut Window, cx: &mut App) {
     let shown = self.unit.limit(celsius).to_string();
     self.typed = Some((celsius, shown.clone()));
@@ -724,35 +710,94 @@ impl Draft {
       words::temperature(*celsius, unit)
     ))
   }
+}
 
-  /// Says which open alerts a save ends.
-  fn ends(&self, cx: &App) -> Option<String> {
-    let rule = self.rule(cx).ok()?;
-    let id = self.id?;
-    let is_other = !rule.condition().is_same_trouble(self.was.condition());
-    let covers = |host| match rule.hosts() {
-      RuleHosts::Every => true,
-      RuleHosts::Some(hosts) => hosts.contains(&host),
-    };
-    let ended = self.watching.alerts.iter().filter(|alert| alert.rule == id);
-    let ended: Vec<_> = ended.filter(|alert| is_other || !covers(alert.host)).collect();
-    let mut hosts: Vec<_> = ended.iter().map(|alert| alert.host_name.as_str()).collect();
-    hosts.sort_unstable();
-    hosts.dedup();
-    let count = match ended.len() {
-      0 => return None,
-      1 => "1 open alert".to_owned(),
-      count => format!("{} open alerts", format::count(count)),
-    };
-    let why = if is_other {
-      "will alert on something else".to_owned()
-    } else {
-      format!("will no longer cover {}", words::listed(&hosts))
-    };
-    Some(format!(
-      "Saving ends {count}, since the rule {why}. Each destination hears that."
-    ))
+/// What is wrong with each field.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct Errors {
+  limit: Option<String>,
+  minutes: Option<String>,
+  name: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Kind {
+  AppTrouble,
+  Disk,
+  HostDown,
+  Metric,
+  Temperature,
+  Update,
+}
+
+impl Kind {
+  /// In the order in which the form shows them.
+  const ALL: [(Self, &str); 6] = [
+    (Self::HostDown, "Host down"),
+    (Self::Metric, "A metric"),
+    (Self::Disk, "Disk nearly full"),
+    (Self::Temperature, "Temperature"),
+    (Self::AppTrouble, "App trouble"),
+    (Self::Update, "Update"),
+  ];
+
+  const fn has_minutes(self) -> bool {
+    matches!(self, Self::HostDown | Self::Metric | Self::Temperature)
   }
+}
+
+impl Mako {
+  pub(super) fn add_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let opener = self.alerts.rules.add.clone();
+    self.open_rule_form(None, &opener, window, cx);
+  }
+
+  pub(super) fn edit_rule(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
+    let row = self.alerts.rules.rows.get(id);
+    if let Some(opener) = row.map(|row| row.main.clone()) {
+      self.open_rule_form(Some(id), &opener, window, cx);
+    }
+  }
+
+  fn open_rule_form(&mut self, id: Option<ItemId>, opener: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
+    let Some(watching) = self.alerts.watcher.shown().as_ref().map(|shown| shown.watching.clone()) else {
+      return;
+    };
+    let item = id.and_then(|id| watching.setup.rules.iter().find(|rule| rule.id() == id));
+    let base = item.map(|item| (item.id(), item.version()));
+    let unit = self.settings.temperature();
+    let draft = Draft::new(item, watching.clone(), unit, window, cx);
+    let fields = [draft.limit.clone(), draft.minutes.clone(), draft.name.clone()];
+    for filter in [draft.hosts.filter(), draft.destinations.filter()] {
+      cx.observe(filter, |_, _, cx| cx.notify()).detach();
+    }
+    let draft = cx.new(|_| draft);
+    for (index, field) in fields.iter().enumerate() {
+      let draft = draft.clone();
+      // An error goes as soon as its field changes.
+      cx.subscribe(field, move |_, _, event: &InputEvent, cx| {
+        if matches!(event, InputEvent::Change) {
+          draft.update(cx, |draft, _| {
+            let errors = &mut draft.errors;
+            *[&mut errors.limit, &mut errors.minutes, &mut errors.name][index] = None;
+          });
+          cx.notify();
+        }
+      })
+      .detach();
+    }
+    let form = Form::new(Part::Rules, base, RuleFields(draft), opener, cx);
+    self.open_alert_form(form, window, cx);
+  }
+}
+
+/// What the number of a limit counts. A limit stays when the condition changes to one that counts the same.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Measure {
+  Load,
+  Network,
+  Percent,
+  Temperature,
 }
 
 /// Finds one of the two lists in the form.
@@ -761,7 +806,126 @@ type Of = fn(&mut Draft) -> &mut Ticks;
 /// The form of one rule.
 struct RuleFields(Entity<Draft>);
 
+impl RuleFields {
+  /// A row of joined buttons, each of which changes the rule.
+  fn choices<T: Copy + 'static, const COUNT: usize>(
+    &self,
+    title: &'static str,
+    choices: [(&'static str, bool, T); COUNT],
+    choose: fn(&mut Draft, T, &mut Window, &mut App),
+    draft: &Draft,
+    palette: &Palette,
+    cx: &Context<Mako>,
+  ) -> Div {
+    let is_locked = draft.is_locked;
+    let buttons = choices
+      .into_iter()
+      .enumerate()
+      .map(|(index, (label, is_chosen, choice))| {
+        let form = self.0.clone();
+        let id = SharedString::from(format!("{title}: {label}"));
+        segment(id, label, is_chosen, index + 1 == COUNT, palette)
+          .when(is_locked, |button| button.cursor_default().opacity(0.6))
+          .on_click(cx.listener(move |_, _, window, cx| {
+            form.update(cx, |draft, cx| choose(draft, choice, window, cx));
+            cx.notify();
+          }))
+          .test_support()
+      });
+    labelled(title, palette).child(
+      div().flex().child(
+        div()
+          .border_2()
+          .border_color(palette.line)
+          .flex()
+          .flex_wrap()
+          .children(buttons),
+      ),
+    )
+  }
+
+  fn destinations(&self, draft: &Draft, add: &FocusHandle, palette: &Palette, cx: &Context<Mako>) -> Div {
+    let (choices, owner) = (
+      draft.destination_choices(),
+      (&self.0, (|draft| &mut draft.destinations) as Of),
+    );
+    let list = draft
+      .destinations
+      .render("destination", &choices, owner, draft.is_locked, palette, cx);
+    let can_add = !draft.is_locked && draft.watching.setup.destinations.len() < ListKind::Destinations.most();
+    let add = button("rule-add-destination", "Add a destination for this rule", palette)
+      .when(!can_add, |button| button.text_color(palette.muted))
+      .when(can_add, |button| {
+        button.on_click(cx.listener(|this, _, window, cx| this.add_destination_for_rule(window, cx)))
+      })
+      .child("+ Add a destination")
+      .test_support()
+      .track_focus(add)
+      .a11y_disabled(!can_add);
+    labelled("Destinations", palette)
+      .child(list)
+      .child(div().flex().child(add))
+      .children(
+        draft
+          .back
+          .clone()
+          .map(|back| said("rule-back", back, palette.text, Role::Status)),
+      )
+      .children(draft.destination_note().map(|(note, is_bad)| {
+        let color = if is_bad { palette.warn } else { palette.muted };
+        said("rule-destinations-note", note, color, Role::Status)
+      }))
+  }
+
+  fn hosts(&self, draft: &Draft, palette: &Palette, cx: &Context<Mako>) -> Div {
+    let every = [
+      ("Every host", draft.is_every, true),
+      ("Some hosts", !draft.is_every, false),
+    ];
+    let choose = |draft: &mut Draft, is_every, _: &mut Window, _: &mut App| {
+      if !draft.is_locked {
+        draft.is_every = is_every;
+      }
+    };
+    let choices = draft.host_choices();
+    let list = (!draft.is_every).then(|| {
+      let owner = (&self.0, (|draft| &mut draft.hosts) as Of);
+      draft
+        .hosts
+        .render("host", &choices, owner, draft.is_locked, palette, cx)
+    });
+    let later = "Also covers hosts that are added on Servers later.";
+    self
+      .choices("Hosts", every, choose, draft, palette, cx)
+      .when(draft.is_every, |hosts| {
+        hosts.child(said("rule-hosts-later", later, palette.muted, Role::Label))
+      })
+      .children(list)
+      .children(draft.host_note().map(|(note, is_bad)| {
+        let color = if is_bad { palette.warn } else { palette.muted };
+        said("rule-hosts-note", note, color, Role::Status)
+      }))
+  }
+}
+
 impl Fields for RuleFields {
+  fn came_back(&mut self, back: Back, cx: &mut App) {
+    self.0.update(cx, |draft, _| {
+      draft.back = Some(match back {
+        Back::Saved(ListKind::Destinations, id, name) => {
+          if !draft.destinations.chosen.contains(&id) {
+            draft.destinations.toggle(id);
+          }
+          format!("“{name}” was saved and is chosen for this rule.")
+        }
+        Back::Saved(..) | Back::Cancelled => "You are back from Destinations. Nothing changed.".into(),
+        Back::NotSaved => {
+          "The destination could not be saved, so it is not here. What you typed in this rule is as you left it.".into()
+        }
+      });
+    });
+  }
+
   fn can_save(&self, cx: &App) -> bool {
     self.0.read(cx).id.is_none() || self.has_changed(cx)
   }
@@ -829,28 +993,6 @@ impl Fields for RuleFields {
   }
 
   fn forget_secret(&mut self, _: &mut App) {}
-
-  fn came_back(&mut self, back: Back, cx: &mut App) {
-    self.0.update(cx, |draft, _| {
-      draft.back = Some(match back {
-        Back::Saved(ListKind::Destinations, id, name) => {
-          if !draft.destinations.chosen.contains(&id) {
-            draft.destinations.toggle(id);
-          }
-          format!("“{name}” was saved and is chosen for this rule.")
-        }
-        Back::Saved(..) | Back::Cancelled => "You are back from Destinations. Nothing changed.".into(),
-        Back::NotSaved => {
-          "The destination could not be saved, so it is not here. What you typed in this rule is as you left it.".into()
-        }
-      });
-    });
-  }
-
-  fn typed_name(&self, cx: &App) -> Option<String> {
-    let draft = self.0.read(cx);
-    Some(draft.name.read(cx).value().trim().to_owned())
-  }
 
   fn has_changed(&self, cx: &App) -> bool {
     let draft = self.0.read(cx);
@@ -1020,152 +1162,10 @@ impl Fields for RuleFields {
     };
     field.focus_handle(cx)
   }
-}
 
-impl RuleFields {
-  /// A row of joined buttons, each of which changes the rule.
-  fn choices<T: Copy + 'static, const COUNT: usize>(
-    &self,
-    title: &'static str,
-    choices: [(&'static str, bool, T); COUNT],
-    choose: fn(&mut Draft, T, &mut Window, &mut App),
-    draft: &Draft,
-    palette: &Palette,
-    cx: &Context<Mako>,
-  ) -> Div {
-    let is_locked = draft.is_locked;
-    let buttons = choices
-      .into_iter()
-      .enumerate()
-      .map(|(index, (label, is_chosen, choice))| {
-        let form = self.0.clone();
-        let id = SharedString::from(format!("{title}: {label}"));
-        segment(id, label, is_chosen, index + 1 == COUNT, palette)
-          .when(is_locked, |button| button.cursor_default().opacity(0.6))
-          .on_click(cx.listener(move |_, _, window, cx| {
-            form.update(cx, |draft, cx| choose(draft, choice, window, cx));
-            cx.notify();
-          }))
-          .test_support()
-      });
-    labelled(title, palette).child(
-      div().flex().child(
-        div()
-          .border_2()
-          .border_color(palette.line)
-          .flex()
-          .flex_wrap()
-          .children(buttons),
-      ),
-    )
-  }
-
-  fn destinations(&self, draft: &Draft, add: &FocusHandle, palette: &Palette, cx: &Context<Mako>) -> Div {
-    let (choices, owner) = (
-      draft.destination_choices(),
-      (&self.0, (|draft| &mut draft.destinations) as Of),
-    );
-    let list = draft
-      .destinations
-      .render("destination", &choices, owner, draft.is_locked, palette, cx);
-    let can_add = !draft.is_locked && draft.watching.setup.destinations.len() < ListKind::Destinations.most();
-    let add = button("rule-add-destination", "Add a destination for this rule", palette)
-      .when(!can_add, |button| button.text_color(palette.muted))
-      .when(can_add, |button| {
-        button.on_click(cx.listener(|this, _, window, cx| this.add_destination_for_rule(window, cx)))
-      })
-      .child("+ Add a destination")
-      .test_support()
-      .track_focus(add)
-      .a11y_disabled(!can_add);
-    labelled("Destinations", palette)
-      .child(list)
-      .child(div().flex().child(add))
-      .children(
-        draft
-          .back
-          .clone()
-          .map(|back| said("rule-back", back, palette.text, Role::Status)),
-      )
-      .children(draft.destination_note().map(|(note, is_bad)| {
-        let color = if is_bad { palette.warn } else { palette.muted };
-        said("rule-destinations-note", note, color, Role::Status)
-      }))
-  }
-
-  fn hosts(&self, draft: &Draft, palette: &Palette, cx: &Context<Mako>) -> Div {
-    let every = [
-      ("Every host", draft.is_every, true),
-      ("Some hosts", !draft.is_every, false),
-    ];
-    let choose = |draft: &mut Draft, is_every, _: &mut Window, _: &mut App| {
-      if !draft.is_locked {
-        draft.is_every = is_every;
-      }
-    };
-    let choices = draft.host_choices();
-    let list = (!draft.is_every).then(|| {
-      let owner = (&self.0, (|draft| &mut draft.hosts) as Of);
-      draft
-        .hosts
-        .render("host", &choices, owner, draft.is_locked, palette, cx)
-    });
-    let later = "Also covers hosts that are added on Servers later.";
-    self
-      .choices("Hosts", every, choose, draft, palette, cx)
-      .when(draft.is_every, |hosts| {
-        hosts.child(said("rule-hosts-later", later, palette.muted, Role::Label))
-      })
-      .children(list)
-      .children(draft.host_note().map(|(note, is_bad)| {
-        let color = if is_bad { palette.warn } else { palette.muted };
-        said("rule-hosts-note", note, color, Role::Status)
-      }))
-  }
-}
-
-impl Mako {
-  pub(super) fn add_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let opener = self.alerts.rules.add.clone();
-    self.open_rule_form(None, &opener, window, cx);
-  }
-
-  pub(super) fn edit_rule(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
-    let row = self.alerts.rules.rows.get(id);
-    if let Some(opener) = row.map(|row| row.main.clone()) {
-      self.open_rule_form(Some(id), &opener, window, cx);
-    }
-  }
-
-  fn open_rule_form(&mut self, id: Option<ItemId>, opener: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
-    let Some(watching) = self.alerts.watcher.shown().as_ref().map(|shown| shown.watching.clone()) else {
-      return;
-    };
-    let item = id.and_then(|id| watching.setup.rules.iter().find(|rule| rule.id() == id));
-    let base = item.map(|item| (item.id(), item.version()));
-    let unit = self.settings.temperature();
-    let draft = Draft::new(item, watching.clone(), unit, window, cx);
-    let fields = [draft.limit.clone(), draft.minutes.clone(), draft.name.clone()];
-    for filter in [draft.hosts.filter(), draft.destinations.filter()] {
-      cx.observe(filter, |_, _, cx| cx.notify()).detach();
-    }
-    let draft = cx.new(|_| draft);
-    for (index, field) in fields.iter().enumerate() {
-      let draft = draft.clone();
-      // An error goes as soon as its field changes.
-      cx.subscribe(field, move |_, _, event: &InputEvent, cx| {
-        if matches!(event, InputEvent::Change) {
-          draft.update(cx, |draft, _| {
-            let errors = &mut draft.errors;
-            *[&mut errors.limit, &mut errors.minutes, &mut errors.name][index] = None;
-          });
-          cx.notify();
-        }
-      })
-      .detach();
-    }
-    let form = Form::new(Part::Rules, base, RuleFields(draft), opener, cx);
-    self.open_alert_form(form, window, cx);
+  fn typed_name(&self, cx: &App) -> Option<String> {
+    let draft = self.0.read(cx);
+    Some(draft.name.read(cx).value().trim().to_owned())
   }
 }
 

@@ -32,6 +32,20 @@ const LARGE: usize = 500_000;
 /// More marks than this inside the words of one paragraph are no text of a person either.
 const MARKS: usize = 2000;
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Block {
+  Code(String),
+  Heading(u8, Vec<Run>),
+  /// Each item with its mark.
+  List(Vec<(Mark, Vec<Block>)>),
+  /// What Mako does not show, in words.
+  Note(String),
+  Quote(Vec<Block>),
+  Rule,
+  Table(Vec<Vec<Vec<Run>>>),
+  Text(Vec<Run>),
+}
+
 /// What happens once somebody copied a block of code.
 type Copied = dyn Fn(&str, &mut Window, &mut App);
 
@@ -70,41 +84,11 @@ impl Document {
   }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum Block {
-  Code(String),
-  Heading(u8, Vec<Run>),
-  /// Each item with its mark.
-  List(Vec<(Mark, Vec<Block>)>),
-  /// What Mako does not show, in words.
-  Note(String),
-  Quote(Vec<Block>),
-  Rule,
-  Table(Vec<Vec<Vec<Run>>>),
-  Text(Vec<Run>),
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Mark {
   Dot,
   Number(u32),
   Task(bool),
-}
-
-/// A piece of a line that looks the same from start to end.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct Run {
-  link: Option<String>,
-  style: Style,
-  text: String,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct Style {
-  is_bold: bool,
-  is_code: bool,
-  is_italic: bool,
-  is_struck: bool,
 }
 
 /// Turns what the parser gives into what Mako shows.
@@ -317,6 +301,22 @@ impl Reader<'_> {
       .unwrap_or_default()
       .to_owned()
   }
+}
+
+/// A piece of a line that looks the same from start to end.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct Run {
+  link: Option<String>,
+  style: Style,
+  text: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Style {
+  is_bold: bool,
+  is_code: bool,
+  is_italic: bool,
+  is_struck: bool,
 }
 
 /// Draws documents, and gives what it draws names that differ from those of another view.

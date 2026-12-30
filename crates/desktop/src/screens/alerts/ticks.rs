@@ -85,42 +85,6 @@ impl Ticks {
     self.seen = focused;
   }
 
-  /// Where the focus goes when something is wrong with the list.
-  pub fn start(&self, choices: &[Choice], cx: &App) -> FocusHandle {
-    let first = choices.first().and_then(|choice| self.rows.get(&choice.id));
-    first.cloned().unwrap_or_else(|| self.filter.focus_handle(cx))
-  }
-
-  pub fn toggle(&mut self, id: ItemId) {
-    self.error = None;
-    if self.chosen.contains(&id) {
-      self.chosen.retain(|chosen| *chosen != id);
-    } else {
-      self.chosen.push(id);
-    }
-  }
-
-  fn know<T>(&mut self, items: &[Item<T>], cx: &App) {
-    for item in items {
-      self
-        .rows
-        .entry(item.id())
-        .or_insert_with(|| cx.focus_handle().tab_index(0).tab_stop(true));
-    }
-  }
-
-  fn narrowed<'a>(&self, choices: &'a [Choice], cx: &App) -> Vec<&'a Choice> {
-    let query = if choices.len() > NARROWS {
-      self.filter.read(cx).value().trim().to_lowercase()
-    } else {
-      String::new()
-    };
-    let hits = choices
-      .iter()
-      .filter(|choice| choice.name.to_lowercase().contains(&query));
-    hits.collect()
-  }
-
   /// The list, and what happened to it since the form opened. `what` is one item in it, and `of` finds this in the form.
   pub fn render<T: 'static>(
     &self,
@@ -244,5 +208,41 @@ impl Ticks {
         let id = SharedString::from(format!("rule-{what}-error"));
         said(id, error, palette.warn, Role::Alert)
       }))
+  }
+
+  /// Where the focus goes when something is wrong with the list.
+  pub fn start(&self, choices: &[Choice], cx: &App) -> FocusHandle {
+    let first = choices.first().and_then(|choice| self.rows.get(&choice.id));
+    first.cloned().unwrap_or_else(|| self.filter.focus_handle(cx))
+  }
+
+  pub fn toggle(&mut self, id: ItemId) {
+    self.error = None;
+    if self.chosen.contains(&id) {
+      self.chosen.retain(|chosen| *chosen != id);
+    } else {
+      self.chosen.push(id);
+    }
+  }
+
+  fn know<T>(&mut self, items: &[Item<T>], cx: &App) {
+    for item in items {
+      self
+        .rows
+        .entry(item.id())
+        .or_insert_with(|| cx.focus_handle().tab_index(0).tab_stop(true));
+    }
+  }
+
+  fn narrowed<'a>(&self, choices: &'a [Choice], cx: &App) -> Vec<&'a Choice> {
+    let query = if choices.len() > NARROWS {
+      self.filter.read(cx).value().trim().to_lowercase()
+    } else {
+      String::new()
+    };
+    let hits = choices
+      .iter()
+      .filter(|choice| choice.name.to_lowercase().contains(&query));
+    hits.collect()
   }
 }

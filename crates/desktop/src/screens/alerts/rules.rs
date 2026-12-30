@@ -28,108 +28,20 @@ const FOLD: usize = 12;
 /// How many names a row lists in full. Of more, it shows one less and a way to the rest.
 const NAMES: usize = 4;
 
-/// The two lists of names in a row.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-enum Names {
-  Destinations,
-  Hosts,
-}
-
-/// What this part holds between two frames.
-pub struct RulesPart {
-  /// The button that adds a rule.
-  pub(super) add: FocusHandle,
-  /// The button in the form of a rule that adds a destination.
-  pub(super) add_destination: FocusHandle,
-  /// The lists that the user opened.
-  expanded: HashSet<(ItemId, Names)>,
-  is_unfolded: bool,
-  pub(super) rows: Rows,
-  pub(super) starters: Starters,
-}
-
-impl RulesPart {
-  pub fn new(cx: &App) -> Self {
-    Self {
-      add: cx.focus_handle().tab_index(0).tab_stop(true),
-      add_destination: cx.focus_handle().tab_index(0).tab_stop(true),
-      expanded: HashSet::new(),
-      is_unfolded: false,
-      rows: Rows::new(cx),
-      starters: Starters::new(cx),
-    }
-  }
-
-  /// Takes in a new list.
-  pub fn follow(&mut self, old: Option<&Shown>, new: Option<&Shown>, cx: &App) {
-    let rules = |shown: Option<&Shown>| -> Vec<ItemId> {
-      let rules = shown.map(|shown| shown.watching.setup.rules.iter());
-      rules.into_iter().flatten().map(Item::id).collect()
-    };
-    self.rows.follow(&rules(old), &rules(new), cx);
-  }
-}
-
-/// Why nothing comes of a rule, or not from every host.
-#[derive(Debug, Default, PartialEq)]
-struct Notes {
-  /// The rule works, and this is good to know.
-  aside: Option<String>,
-  /// The only destination fails now.
-  fails: Option<String>,
-  sends_nothing: Option<String>,
-}
-
-impl Notes {
-  fn of(rule: &Rule, watching: &Watching) -> Self {
-    let hosts: Vec<_> = watching.hosts_of(rule).collect();
-    let is_named = matches!(rule.hosts(), RuleHosts::Some(_));
-    let condition = rule.condition();
-    let cannot: Vec<_> = hosts
-      .iter()
-      .filter(|host| watching.reports(host.id(), condition) == Reported::No)
-      .map(|host| host.value())
-      .collect();
-    let has_hosts = !hosts.is_empty() || !is_named;
-    let sends_nothing = match (has_hosts, rule.destinations().is_empty()) {
-      (false, false) => Some("It sends nothing: it covers no host. Edit it to pick hosts, or “every host”.".to_owned()),
-      (false, true) => {
-        Some("It sends nothing: it covers no host and has no destination. Edit it to add both.".to_owned())
-      }
-      (true, true) => Some("It sends nothing: it has no destination. Edit it to pick one.".to_owned()),
-      (true, false) if hosts.is_empty() => {
-        Some("It sends nothing yet: the watcher watches no host. It covers each one that you add.".to_owned())
-      }
-      (true, false) if cannot.len() == hosts.len() => Some(format!(
-        "It sends nothing: none of its hosts can report this. {}",
-        why_not(&cannot, condition)
-      )),
-      (true, false) => None,
-    };
-    let aside = (!cannot.is_empty() && cannot.len() < hosts.len())
-      .then(|| format!("{} The rule works for the others.", why_not(&cannot, condition)));
-    let fails = match rule.destinations().as_slice() {
-      [only] => {
-        let mut all = watching.setup.destinations.iter();
-        let only = all.find(|item| item.id() == *only && watching.is_failing(item.id()));
-        only.map(|only| {
-          format!(
-            "Its only destination, {}, fails now. Alerts from this rule do not arrive. Look at Destinations.",
-            only.value().name()
-          )
-        })
-      }
-      _ => None,
-    };
-    Self {
-      aside,
-      fails: fails.filter(|_| sends_nothing.is_none()),
-      sends_nothing,
-    }
-  }
-}
-
 impl Mako {
+  /// Goes from an open alert to its rule.
+  pub(super) fn go_to_rule(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
+    let shown = self.alerts.watcher.shown().as_ref();
+    let at = shown.and_then(|shown| shown.watching.setup.rules.iter().position(|rule| rule.id() == id));
+    let Some(at) = at else {
+      return;
+    };
+    let part = &mut self.alerts.rules;
+    part.is_unfolded |= at >= FOLD;
+    part.rows.focus(id, window, cx);
+    cx.notify();
+  }
+
   pub(super) fn rules_part(
     &self,
     shown: &Shown,
@@ -257,19 +169,6 @@ impl Mako {
       .children(rows)
       .children(more)
       .children(self.starters_box(shown, window, cx))
-  }
-
-  /// Goes from an open alert to its rule.
-  pub(super) fn go_to_rule(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
-    let shown = self.alerts.watcher.shown().as_ref();
-    let at = shown.and_then(|shown| shown.watching.setup.rules.iter().position(|rule| rule.id() == id));
-    let Some(at) = at else {
-      return;
-    };
-    let part = &mut self.alerts.rules;
-    part.is_unfolded |= at >= FOLD;
-    part.rows.focus(id, window, cx);
-    cx.notify();
   }
 
   /// The names after "On" or "To" in a row, and a way to the rest when there are many.
@@ -493,6 +392,107 @@ impl Mako {
           .filter_map(|(note, color, _)| Some(div().text_color(color).child(note?))),
       )
       .children(buttons)
+  }
+}
+
+/// The two lists of names in a row.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Names {
+  Destinations,
+  Hosts,
+}
+
+/// Why nothing comes of a rule, or not from every host.
+#[derive(Debug, Default, PartialEq)]
+struct Notes {
+  /// The rule works, and this is good to know.
+  aside: Option<String>,
+  /// The only destination fails now.
+  fails: Option<String>,
+  sends_nothing: Option<String>,
+}
+
+impl Notes {
+  fn of(rule: &Rule, watching: &Watching) -> Self {
+    let hosts: Vec<_> = watching.hosts_of(rule).collect();
+    let is_named = matches!(rule.hosts(), RuleHosts::Some(_));
+    let condition = rule.condition();
+    let cannot: Vec<_> = hosts
+      .iter()
+      .filter(|host| watching.reports(host.id(), condition) == Reported::No)
+      .map(|host| host.value())
+      .collect();
+    let has_hosts = !hosts.is_empty() || !is_named;
+    let sends_nothing = match (has_hosts, rule.destinations().is_empty()) {
+      (false, false) => Some("It sends nothing: it covers no host. Edit it to pick hosts, or “every host”.".to_owned()),
+      (false, true) => {
+        Some("It sends nothing: it covers no host and has no destination. Edit it to add both.".to_owned())
+      }
+      (true, true) => Some("It sends nothing: it has no destination. Edit it to pick one.".to_owned()),
+      (true, false) if hosts.is_empty() => {
+        Some("It sends nothing yet: the watcher watches no host. It covers each one that you add.".to_owned())
+      }
+      (true, false) if cannot.len() == hosts.len() => Some(format!(
+        "It sends nothing: none of its hosts can report this. {}",
+        why_not(&cannot, condition)
+      )),
+      (true, false) => None,
+    };
+    let aside = (!cannot.is_empty() && cannot.len() < hosts.len())
+      .then(|| format!("{} The rule works for the others.", why_not(&cannot, condition)));
+    let fails = match rule.destinations().as_slice() {
+      [only] => {
+        let mut all = watching.setup.destinations.iter();
+        let only = all.find(|item| item.id() == *only && watching.is_failing(item.id()));
+        only.map(|only| {
+          format!(
+            "Its only destination, {}, fails now. Alerts from this rule do not arrive. Look at Destinations.",
+            only.value().name()
+          )
+        })
+      }
+      _ => None,
+    };
+    Self {
+      aside,
+      fails: fails.filter(|_| sends_nothing.is_none()),
+      sends_nothing,
+    }
+  }
+}
+
+/// What this part holds between two frames.
+pub struct RulesPart {
+  /// The button that adds a rule.
+  pub(super) add: FocusHandle,
+  /// The button in the form of a rule that adds a destination.
+  pub(super) add_destination: FocusHandle,
+  /// The lists that the user opened.
+  expanded: HashSet<(ItemId, Names)>,
+  is_unfolded: bool,
+  pub(super) rows: Rows,
+  pub(super) starters: Starters,
+}
+
+impl RulesPart {
+  pub fn new(cx: &App) -> Self {
+    Self {
+      add: cx.focus_handle().tab_index(0).tab_stop(true),
+      add_destination: cx.focus_handle().tab_index(0).tab_stop(true),
+      expanded: HashSet::new(),
+      is_unfolded: false,
+      rows: Rows::new(cx),
+      starters: Starters::new(cx),
+    }
+  }
+
+  /// Takes in a new list.
+  pub fn follow(&mut self, old: Option<&Shown>, new: Option<&Shown>, cx: &App) {
+    let rules = |shown: Option<&Shown>| -> Vec<ItemId> {
+      let rules = shown.map(|shown| shown.watching.setup.rules.iter());
+      rules.into_iter().flatten().map(Item::id).collect()
+    };
+    self.rows.follow(&rules(old), &rules(new), cx);
   }
 }
 

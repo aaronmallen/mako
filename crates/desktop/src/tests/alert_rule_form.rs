@@ -19,28 +19,6 @@ const UNITS: [Temperature; 4] = [
 ];
 
 impl Lab {
-  /// What a tick row says and whether it is ticked.
-  fn tick(&mut self, what: &str, number: u8) -> (String, bool) {
-    let row = format!("rule-{what}-{}", String::from(id(number)));
-    let row = self.stage.find(row).unwrap();
-    let is_ticked = row.checked() == Some(true);
-    (row.label().unwrap().to_owned(), is_ticked)
-  }
-
-  fn toggle(&mut self, what: &str, number: u8) {
-    let row = format!("rule-{what}-{}", String::from(id(number)));
-    self.stage.click(SharedString::from(row));
-  }
-
-  fn last_sent(&self) -> String {
-    let script = self.watcher.script();
-    let mut changes = script.heard.iter().rev();
-    changes
-      .find(|heard| heard.contains("\"type\":\"change\""))
-      .unwrap()
-      .clone()
-  }
-
   fn alerts_on(&mut self, kind: &str) {
     self.pick("What it alerts on", kind);
   }
@@ -59,6 +37,15 @@ impl Lab {
     } else {
       self.paste(text);
     }
+  }
+
+  fn last_sent(&self) -> String {
+    let script = self.watcher.script();
+    let mut changes = script.heard.iter().rev();
+    changes
+      .find(|heard| heard.contains("\"type\":\"change\""))
+      .unwrap()
+      .clone()
   }
 
   fn pick(&mut self, title: &str, label: &str) {
@@ -86,6 +73,19 @@ impl Lab {
     set.unwrap();
     self.stage.draw();
   }
+
+  /// What a tick row says and whether it is ticked.
+  fn tick(&mut self, what: &str, number: u8) -> (String, bool) {
+    let row = format!("rule-{what}-{}", String::from(id(number)));
+    let row = self.stage.find(row).unwrap();
+    let is_ticked = row.checked() == Some(true);
+    (row.label().unwrap().to_owned(), is_ticked)
+  }
+
+  fn toggle(&mut self, what: &str, number: u8) {
+    let row = format!("rule-{what}-{}", String::from(id(number)));
+    self.stage.click(SharedString::from(row));
+  }
 }
 
 /// An alert of the rule 20 on `pi`.
@@ -108,6 +108,17 @@ fn with_rule(name: &str, condition: Condition) -> Watching {
   let rule = Rule::new(name, condition, RuleHosts::Every, vec![id(10)], None);
   watching.setup.rules = vec![Item::new(id(20), rule)];
   watching
+}
+
+/// A temperature as a sentence has it.
+fn words(unit: Temperature, limit: u16) -> String {
+  let sign = match unit {
+    Temperature::Celsius => "°C",
+    Temperature::Fahrenheit => "°F",
+    Temperature::Kelvin => "K",
+    Temperature::Rankine => "°R",
+  };
+  format!("over {limit} {sign}")
 }
 
 #[test]
@@ -195,264 +206,6 @@ fn it_adds_a_rule_of_each_condition() {
 }
 
 #[test]
-fn it_goes_to_the_saved_rule_and_asks_nothing_about_an_untouched_one() {
-  let mut lab = Lab::new(1360.0);
-  lab.stage.click("rules-add");
-  // Nobody typed anything, so there is nothing to lose.
-  lab.stage.click("alert-form-cancel");
-  assert!(!lab.stage.shows("alert-form"));
-  assert_eq!(lab.stage.find("rules-add".into()).unwrap().focused(), Some(true));
-  lab.stage.click("rules-add");
-  lab.alerts_on("Update");
-  lab.stage.click("alert-form-cancel");
-  lab.box_says("Discard what you typed?");
-  lab.stage.click("notice-Keep editing");
-  lab.save_rule();
-  let mut list = watching();
-  let rule = Rule::new("Updates", Condition::Update, RuleHosts::Every, Vec::new(), None);
-  list.setup.rules.push(Item::new(id(40), rule));
-  lab.show(list);
-  let row = format!("rule-{}", String::from(id(40)));
-  lab.pass("the rule did not come", |stage| stage.find(row.clone()).is_some());
-  lab.stage.draw();
-  assert_eq!(lab.stage.find(row).unwrap().focused(), Some(true));
-}
-
-#[test]
-fn it_keeps_what_the_next_condition_counts_too() {
-  let mut lab = Lab::new(1360.0);
-  lab.stage.click("rules-add");
-  lab.fill("rule-limit", "70");
-  lab.fill("rule-minutes", "12");
-  lab.pick("Which metric", "Memory");
-  assert!(lab.sentence().contains("Memory over 70% for 12 minutes"));
-  lab.alerts_on("Host down");
-  assert!(lab.sentence().contains("Host down for 12 minutes"));
-  lab.alerts_on("Disk nearly full");
-  assert!(lab.sentence().contains("over 70% full"));
-  lab.alerts_on("Temperature");
-  assert!(lab.sentence().contains("CPU temperature over 85 °C for 12 minutes"));
-  // A load has no start value, since it follows from how many cores a host has.
-  lab.alerts_on("A metric");
-  lab.pick("Which metric", "Load");
-  assert_eq!(lab.sentence(), "This rule is not complete yet. Type each number.");
-  // The name follows until the user types one.
-  assert!(lab.stage.shows("rule-name-hint"));
-  lab.fill("rule-name", "Mine");
-  assert!(!lab.stage.shows("rule-name-hint"));
-  lab.alerts_on("Update");
-  lab.save_rule();
-  assert_eq!(asked(&lab.watcher, "\"name\":\"Mine\""), 1);
-}
-
-#[test]
-fn it_says_at_each_field_what_is_wrong() {
-  let mut lab = Lab::new(560.0);
-  lab.stage.turn_theme(Mode::Light);
-  lab.stage.click("rules-add");
-  let long = "n".repeat(101);
-  for (kind, field, text, words) in [
-    ("CPU", "rule-limit", "", "Type a limit."),
-    ("CPU", "rule-limit", "abc", "“abc” is not a number."),
-    ("CPU", "rule-limit", "95.5", "Only whole numbers work here, such as 96."),
-    ("CPU", "rule-limit", "0", "The lowest is 1 %."),
-    ("CPU", "rule-limit", "100", "The highest is 99 %."),
-    (
-      "Load",
-      "rule-limit",
-      "8.55",
-      "A load takes one decimal at most, such as 8.5.",
-    ),
-    ("Load", "rule-limit", "0", "The lowest is 0.1."),
-    ("Load", "rule-limit", "1001", "The highest is 1,000."),
-    ("Download", "rule-limit", "100001", "The highest is 100,000 Mbit/s."),
-    ("CPU", "rule-minutes", "", "Type how many minutes."),
-    ("CPU", "rule-minutes", "1.5", "Only whole minutes work here."),
-    ("CPU", "rule-minutes", "0", "The shortest is 1 minute."),
-    (
-      "CPU",
-      "rule-minutes",
-      "1441",
-      "The longest is 1,440 minutes, which is a day.",
-    ),
-    ("CPU", "rule-name", "", "A rule needs a name."),
-    (
-      "CPU",
-      "rule-name",
-      &long,
-      "A name has 100 characters at most. This one has 101.",
-    ),
-    (
-      "CPU",
-      "rule-name",
-      "host DOWN",
-      "Another rule is named “host DOWN”. Pick another name.",
-    ),
-  ] {
-    lab.pick("Which metric", kind);
-    for (other, good) in [("rule-limit", "50"), ("rule-minutes", "5"), ("rule-name", "Mine")] {
-      lab.fill(other, if other == field { text } else { good });
-    }
-    lab.stage.click("alert-form-save");
-    let error = format!("{field}-error");
-    assert_eq!(lab.stage.label(&error).as_deref(), Some(words), "{text}");
-  }
-  let right = lab.stage.find("alert-form".into()).unwrap().bounds().right();
-  assert!(right <= px(560.0));
-  lab.stage.save("rule-form-error");
-  // It goes as soon as the field changes, and nothing went out meanwhile.
-  lab.fill("rule-name", "Mine");
-  assert!(lab.stage.find("rule-name-error".into()).is_none());
-  assert_eq!(lab.sent(), 0);
-}
-
-#[test]
-fn it_keeps_the_exact_temperature_in_every_unit() {
-  let mut lab = Lab::new(1360.0);
-  for (number, unit) in (0_u32..).zip(UNITS) {
-    lab.stage.click("rules-add");
-    lab.set_unit(unit);
-    lab.alerts_on("Temperature");
-    let start = words(unit, unit.starting_limit());
-    assert!(lab.sentence().contains(&start), "{}", lab.sentence());
-    let range = unit.limits();
-    for (typed, error) in [
-      (range.start() - 1, "The lowest is "),
-      (range.end() + 1, "The highest is "),
-    ] {
-      lab.fill("rule-limit", &typed.to_string());
-      lab.stage.click("alert-form-save");
-      let said = lab.stage.label("rule-limit-error").unwrap();
-      assert!(said.starts_with(error), "{said}");
-    }
-    lab.stage.click("alert-form-cancel");
-    lab.stage.click("notice-Discard");
-
-    // A limit that somebody typed in one unit, seen in another.
-    let limit = unit.limit_to_celsius(unit.starting_limit() + 1);
-    let heat = Condition::Temperature {
-      limit,
-      minutes: 1,
-      sensor: Sensor::Cpu,
-    };
-    for (step, shown) in (0_u32..).zip(UNITS) {
-      let name = format!("Heat {number}{step}");
-      lab.set_unit(shown);
-      lab.show(with_rule(&name, heat));
-      let row = format!("rule-{}", String::from(id(20)));
-      lab.pass("the rule did not come", |stage| {
-        stage.label(&row).is_some_and(|label| label.contains(&name))
-      });
-      lab.edit(20);
-      assert!(
-        lab.sentence().contains(&words(shown, shown.limit(limit))),
-        "{unit:?} {shown:?}"
-      );
-      // The unit can change while the form is open.
-      for other in UNITS.into_iter().filter(|_| step == number) {
-        lab.set_unit(other);
-        assert!(lab.sentence().contains(&words(other, other.limit(limit))));
-      }
-      lab.fill("rule-name", &format!("{name} new"));
-      lab.save_rule();
-      let sent = format!("\"limit\":{limit:?}");
-      let script = lab.watcher.script();
-      let last = script
-        .heard
-        .iter()
-        .rfind(|heard| heard.contains("\"type\":\"change\""))
-        .unwrap();
-      assert!(last.contains(&sent) && last.contains(&format!("{name} new")), "{last}");
-    }
-  }
-}
-
-/// A temperature as a sentence has it.
-fn words(unit: Temperature, limit: u16) -> String {
-  let sign = match unit {
-    Temperature::Celsius => "°C",
-    Temperature::Fahrenheit => "°F",
-    Temperature::Kelvin => "K",
-    Temperature::Rankine => "°R",
-  };
-  format!("over {limit} {sign}")
-}
-
-#[test]
-fn it_says_in_which_unit_a_temperature_was_typed() {
-  let mut lab = Lab::new(1360.0);
-  lab.set_unit(Temperature::Celsius);
-  let heat = Condition::Temperature {
-    limit: Temperature::Fahrenheit.limit_to_celsius(184),
-    minutes: 5,
-    sensor: Sensor::Cpu,
-  };
-  lab.show(with_rule("Heat", heat));
-  lab.pass("the rule did not come", |stage| {
-    stage.label("rules-summary").as_deref() == Some("1 rule.")
-  });
-  lab.edit(20);
-  assert_eq!(
-    lab.stage.label("rule-typed").as_deref(),
-    Some(
-      "This limit was typed as 184 °F and shows as the nearest whole number. Saving does not change it unless you \
-       type a new one."
-    )
-  );
-  assert_eq!(lab.status(), "No changes");
-  lab.stage.save("rule-form-typed");
-  lab.fill("rule-limit", "80");
-  assert!(!lab.stage.shows("rule-typed"));
-}
-
-#[test]
-fn it_says_which_alerts_end_and_settles_a_clash() {
-  let mut lab = Lab::new(1360.0);
-  let down = Condition::HostDown {
-    minutes: 5,
-  };
-  let mut list = with_rule("Down", down);
-  list.alerts = vec![down_alert(list.now)];
-  list.all_alerts = 1;
-  lab.show(list.clone());
-  lab.pass("the rule did not come", |stage| {
-    stage.label("rules-summary").as_deref() == Some("1 rule.")
-  });
-  lab.edit(20);
-  lab.fill("rule-minutes", "7");
-  assert!(!lab.stage.shows("rule-ends"));
-  lab.alerts_on("Update");
-  assert_eq!(
-    lab.stage.label("rule-ends").as_deref(),
-    Some("Saving ends 1 open alert, since the rule will alert on something else. Each destination hears that.")
-  );
-  lab.alerts_on("Host down");
-  let theirs = Rule::new("Theirs", down, RuleHosts::Some(vec![id(1)]), Vec::new(), None);
-  let theirs = list.setup.rules[0].changed(theirs);
-  lab.say(refused(EditRefusal::Moved(Some(ShownItem::Rule(theirs)))));
-  lab.stage.click("alert-form-save");
-  lab.box_says("Another Mako changed the rule while this form was open");
-  let pane = |stage: &mut Stage, index: usize| {
-    let id = gpui_kit::ElementId::from(("notice-pane", index));
-    let pane = stage.cx.update_window(stage.window, |_, window, _| window.try_find(id));
-    pane.unwrap().unwrap().label().unwrap().to_owned()
-  };
-  assert_eq!(
-    pane(&mut lab.stage, 0),
-    "Yours, not saved: Down\nHost down for 7 minutes\nOn every host\nTo Home"
-  );
-  assert_eq!(
-    pane(&mut lab.stage, 1),
-    "On the watcher now: Theirs\nHost down for 5 minutes\nOn nas\nTo no destination"
-  );
-  lab.stage.save("rule-form-clash");
-  lab.say(saved_as(id(20), Some(3)));
-  lab.stage.click("notice-Keep mine");
-  lab.pass("the form stays", |stage| !stage.shows("alert-form"));
-  assert_eq!(asked(&lab.watcher, "\"version\":2"), 1);
-}
-
-#[test]
 fn it_adds_no_rule_to_100() {
   let mut lab = Lab::new(1360.0);
   let mut list = watching();
@@ -527,113 +280,115 @@ fn it_chooses_hosts_and_destinations() {
 }
 
 #[test]
-fn it_says_which_hosts_cannot_report() {
-  let mut lab = Lab::with_size(560.0, 4000.0);
-  let long = "h".repeat(100);
-  let mut list = watching();
-  let old = list.setup.hosts[1].value().clone();
-  let mut value = serde_json::to_value(&old).unwrap();
-  value["name"] = long.clone().into();
-  let host = serde_json::from_value(value).unwrap();
-  list.setup.hosts[1] = list.setup.hosts[1].changed(host);
-  for (health, can) in list
-    .hosts
-    .iter_mut()
-    .zip([Reported::Yes, Reported::No, Reported::Unknown])
-  {
-    health.health.reports.gpu = can;
-  }
-  lab.show(list);
-  lab.pass("the hosts did not come", |stage| {
-    stage.label("hosts-summary").is_some() || stage.shows("rules-add")
-  });
+fn it_goes_to_the_saved_rule_and_asks_nothing_about_an_untouched_one() {
+  let mut lab = Lab::new(1360.0);
   lab.stage.click("rules-add");
-  lab.pick("Which metric", "GPU");
-  lab.pass("the new reports did not come", |stage| {
-    stage.label("rule-hosts-note").is_some_and(|note| note.contains(&long))
-  });
-  let note = lab.stage.label("rule-hosts-note").unwrap();
-  assert_eq!(
-    note,
-    format!("1 host cannot report this: {long}. The rule works for the others.")
-  );
-  lab.pick("Hosts", "Some hosts");
-  assert_eq!(lab.tick("host", 1).0, "nas, Agent");
-  assert!(
-    lab
-      .tick("host", 2)
-      .0
-      .starts_with(&format!("{long}, Agent, cannot report this: "))
-  );
-  assert_eq!(lab.tick("host", 3).0, "tower, Agent, not known yet");
-  lab.toggle("host", 2);
-  let note = lab.stage.label("rule-hosts-note").unwrap();
-  assert!(note.starts_with("None of the chosen hosts can report this"), "{note}");
-  let right = lab.stage.find("alert-form".into()).unwrap().bounds().right();
-  assert!(right <= px(560.0));
-  lab.stage.save("rule-form-cannot");
+  // Nobody typed anything, so there is nothing to lose.
+  lab.stage.click("alert-form-cancel");
+  assert!(!lab.stage.shows("alert-form"));
+  assert_eq!(lab.stage.find("rules-add".into()).unwrap().focused(), Some(true));
+  lab.stage.click("rules-add");
+  lab.alerts_on("Update");
+  lab.stage.click("alert-form-cancel");
+  lab.box_says("Discard what you typed?");
+  lab.stage.click("notice-Keep editing");
   lab.save_rule();
+  let mut list = watching();
+  let rule = Rule::new("Updates", Condition::Update, RuleHosts::Every, Vec::new(), None);
+  list.setup.rules.push(Item::new(id(40), rule));
+  lab.show(list);
+  let row = format!("rule-{}", String::from(id(40)));
+  lab.pass("the rule did not come", |stage| stage.find(row.clone()).is_some());
+  lab.stage.draw();
+  assert_eq!(lab.stage.find(row).unwrap().focused(), Some(true));
 }
 
 #[test]
-fn it_ticks_among_200_hosts_with_the_keyboard() {
-  let mut lab = Lab::with_size(1360.0, 6000.0);
-  let mut list = watching();
-  let host = list.setup.hosts[0].value().clone();
-  let named = |number: usize| {
-    let mut value = serde_json::to_value(&host).unwrap();
-    value["name"] = format!("host-{number:03}").into();
-    Item::new(
-      id(u8::try_from(number).unwrap()),
-      serde_json::from_value(value).unwrap(),
-    )
-  };
-  list.setup.hosts = (1..=200).map(named).collect();
-  let pager = list.setup.destinations[0].value().clone();
-  let named = |number: u8| {
-    let mut value = serde_json::to_value(&pager).unwrap();
-    value["name"] = format!("place-{number}").into();
-    Item::new(id(number), serde_json::from_value(value).unwrap())
-  };
-  list.setup.destinations = (221..=240).map(named).collect();
-  lab.show(list);
+fn it_keeps_the_exact_temperature_in_every_unit() {
+  let mut lab = Lab::new(1360.0);
+  for (number, unit) in (0_u32..).zip(UNITS) {
+    lab.stage.click("rules-add");
+    lab.set_unit(unit);
+    lab.alerts_on("Temperature");
+    let start = words(unit, unit.starting_limit());
+    assert!(lab.sentence().contains(&start), "{}", lab.sentence());
+    let range = unit.limits();
+    for (typed, error) in [
+      (range.start() - 1, "The lowest is "),
+      (range.end() + 1, "The highest is "),
+    ] {
+      lab.fill("rule-limit", &typed.to_string());
+      lab.stage.click("alert-form-save");
+      let said = lab.stage.label("rule-limit-error").unwrap();
+      assert!(said.starts_with(error), "{said}");
+    }
+    lab.stage.click("alert-form-cancel");
+    lab.stage.click("notice-Discard");
+
+    // A limit that somebody typed in one unit, seen in another.
+    let limit = unit.limit_to_celsius(unit.starting_limit() + 1);
+    let heat = Condition::Temperature {
+      limit,
+      minutes: 1,
+      sensor: Sensor::Cpu,
+    };
+    for (step, shown) in (0_u32..).zip(UNITS) {
+      let name = format!("Heat {number}{step}");
+      lab.set_unit(shown);
+      lab.show(with_rule(&name, heat));
+      let row = format!("rule-{}", String::from(id(20)));
+      lab.pass("the rule did not come", |stage| {
+        stage.label(&row).is_some_and(|label| label.contains(&name))
+      });
+      lab.edit(20);
+      assert!(
+        lab.sentence().contains(&words(shown, shown.limit(limit))),
+        "{unit:?} {shown:?}"
+      );
+      // The unit can change while the form is open.
+      for other in UNITS.into_iter().filter(|_| step == number) {
+        lab.set_unit(other);
+        assert!(lab.sentence().contains(&words(other, other.limit(limit))));
+      }
+      lab.fill("rule-name", &format!("{name} new"));
+      lab.save_rule();
+      let sent = format!("\"limit\":{limit:?}");
+      let script = lab.watcher.script();
+      let last = script
+        .heard
+        .iter()
+        .rfind(|heard| heard.contains("\"type\":\"change\""))
+        .unwrap();
+      assert!(last.contains(&sent) && last.contains(&format!("{name} new")), "{last}");
+    }
+  }
+}
+
+#[test]
+fn it_keeps_what_the_next_condition_counts_too() {
+  let mut lab = Lab::new(1360.0);
   lab.stage.click("rules-add");
-  lab.pick("Hosts", "Some hosts");
-  let last = format!("rule-host-{}", String::from(id(200)));
-  lab.pass("the hosts did not come", |stage| stage.find(last.clone()).is_some());
-  // A click leaves the focus in the limit. From there it is minutes, name, two buttons, the filter, and the rows.
-  for _ in 0..5 + 30 {
-    lab.stage.press(&["tab"]);
-  }
-  let at = (1..=200).find(|number| {
-    let row = format!("rule-host-{}", String::from(id(*number)));
-    lab.stage.find(row).and_then(|row| row.focused()) == Some(true)
-  });
-  assert_eq!(at, Some(30));
-  lab.stage.press(&["space"]);
-  assert!(lab.tick("host", 30).1);
-  lab.stage.draw();
-  let row = format!("rule-host-{}", String::from(id(30)));
-  let row = lab.stage.find(row).unwrap().bounds();
-  let frame = lab.stage.find("rule-host-list".into()).unwrap().bounds();
-  assert!(
-    row.top() >= frame.top() && row.bottom() <= frame.bottom(),
-    "{row:?} {frame:?}"
-  );
-  lab.stage.save("rule-form-many");
-  lab.fill("rule-host-filter", "HOST-19");
-  let gone = format!("rule-host-{}", String::from(id(30)));
-  assert!(lab.stage.find(gone).is_none());
-  lab.toggle("host", 195);
-  lab.fill("rule-host-filter", "nothing");
-  assert!(lab.sentence().contains("on host-030 and host-195"));
-  for number in 221..=240 {
-    lab.fill("rule-destination-filter", &format!("place-{number}"));
-    lab.toggle("destination", number);
-  }
+  lab.fill("rule-limit", "70");
+  lab.fill("rule-minutes", "12");
+  lab.pick("Which metric", "Memory");
+  assert!(lab.sentence().contains("Memory over 70% for 12 minutes"));
+  lab.alerts_on("Host down");
+  assert!(lab.sentence().contains("Host down for 12 minutes"));
+  lab.alerts_on("Disk nearly full");
+  assert!(lab.sentence().contains("over 70% full"));
+  lab.alerts_on("Temperature");
+  assert!(lab.sentence().contains("CPU temperature over 85 °C for 12 minutes"));
+  // A load has no start value, since it follows from how many cores a host has.
+  lab.alerts_on("A metric");
+  lab.pick("Which metric", "Load");
+  assert_eq!(lab.sentence(), "This rule is not complete yet. Type each number.");
+  // The name follows until the user types one.
+  assert!(lab.stage.shows("rule-name-hint"));
+  lab.fill("rule-name", "Mine");
+  assert!(!lab.stage.shows("rule-name-hint"));
+  lab.alerts_on("Update");
   lab.save_rule();
-  let sent = lab.last_sent();
-  assert!((221..=240).all(|number| sent.contains(&String::from(id(number)))));
+  assert_eq!(asked(&lab.watcher, "\"name\":\"Mine\""), 1);
 }
 
 #[test]
@@ -697,6 +452,94 @@ fn it_lets_go_of_what_another_mako_removes() {
 }
 
 #[test]
+fn it_says_at_each_field_what_is_wrong() {
+  let mut lab = Lab::new(560.0);
+  lab.stage.turn_theme(Mode::Light);
+  lab.stage.click("rules-add");
+  let long = "n".repeat(101);
+  for (kind, field, text, words) in [
+    ("CPU", "rule-limit", "", "Type a limit."),
+    ("CPU", "rule-limit", "abc", "“abc” is not a number."),
+    ("CPU", "rule-limit", "95.5", "Only whole numbers work here, such as 96."),
+    ("CPU", "rule-limit", "0", "The lowest is 1 %."),
+    ("CPU", "rule-limit", "100", "The highest is 99 %."),
+    (
+      "Load",
+      "rule-limit",
+      "8.55",
+      "A load takes one decimal at most, such as 8.5.",
+    ),
+    ("Load", "rule-limit", "0", "The lowest is 0.1."),
+    ("Load", "rule-limit", "1001", "The highest is 1,000."),
+    ("Download", "rule-limit", "100001", "The highest is 100,000 Mbit/s."),
+    ("CPU", "rule-minutes", "", "Type how many minutes."),
+    ("CPU", "rule-minutes", "1.5", "Only whole minutes work here."),
+    ("CPU", "rule-minutes", "0", "The shortest is 1 minute."),
+    (
+      "CPU",
+      "rule-minutes",
+      "1441",
+      "The longest is 1,440 minutes, which is a day.",
+    ),
+    ("CPU", "rule-name", "", "A rule needs a name."),
+    (
+      "CPU",
+      "rule-name",
+      &long,
+      "A name has 100 characters at most. This one has 101.",
+    ),
+    (
+      "CPU",
+      "rule-name",
+      "host DOWN",
+      "Another rule is named “host DOWN”. Pick another name.",
+    ),
+  ] {
+    lab.pick("Which metric", kind);
+    for (other, good) in [("rule-limit", "50"), ("rule-minutes", "5"), ("rule-name", "Mine")] {
+      lab.fill(other, if other == field { text } else { good });
+    }
+    lab.stage.click("alert-form-save");
+    let error = format!("{field}-error");
+    assert_eq!(lab.stage.label(&error).as_deref(), Some(words), "{text}");
+  }
+  let right = lab.stage.find("alert-form".into()).unwrap().bounds().right();
+  assert!(right <= px(560.0));
+  lab.stage.save("rule-form-error");
+  // It goes as soon as the field changes, and nothing went out meanwhile.
+  lab.fill("rule-name", "Mine");
+  assert!(lab.stage.find("rule-name-error".into()).is_none());
+  assert_eq!(lab.sent(), 0);
+}
+
+#[test]
+fn it_says_in_which_unit_a_temperature_was_typed() {
+  let mut lab = Lab::new(1360.0);
+  lab.set_unit(Temperature::Celsius);
+  let heat = Condition::Temperature {
+    limit: Temperature::Fahrenheit.limit_to_celsius(184),
+    minutes: 5,
+    sensor: Sensor::Cpu,
+  };
+  lab.show(with_rule("Heat", heat));
+  lab.pass("the rule did not come", |stage| {
+    stage.label("rules-summary").as_deref() == Some("1 rule.")
+  });
+  lab.edit(20);
+  assert_eq!(
+    lab.stage.label("rule-typed").as_deref(),
+    Some(
+      "This limit was typed as 184 °F and shows as the nearest whole number. Saving does not change it unless you \
+       type a new one."
+    )
+  );
+  assert_eq!(lab.status(), "No changes");
+  lab.stage.save("rule-form-typed");
+  lab.fill("rule-limit", "80");
+  assert!(!lab.stage.shows("rule-typed"));
+}
+
+#[test]
 fn it_says_what_a_rule_with_open_alerts_does_next() {
   let mut lab = Lab::new(1360.0);
   let down = Condition::HostDown {
@@ -721,6 +564,102 @@ fn it_says_what_a_rule_with_open_alerts_does_next() {
     lab.stage.label("rule-ends").as_deref(),
     Some("Saving ends 1 open alert, since the rule will no longer cover pi. Each destination hears that.")
   );
+}
+
+#[test]
+fn it_says_which_alerts_end_and_settles_a_clash() {
+  let mut lab = Lab::new(1360.0);
+  let down = Condition::HostDown {
+    minutes: 5,
+  };
+  let mut list = with_rule("Down", down);
+  list.alerts = vec![down_alert(list.now)];
+  list.all_alerts = 1;
+  lab.show(list.clone());
+  lab.pass("the rule did not come", |stage| {
+    stage.label("rules-summary").as_deref() == Some("1 rule.")
+  });
+  lab.edit(20);
+  lab.fill("rule-minutes", "7");
+  assert!(!lab.stage.shows("rule-ends"));
+  lab.alerts_on("Update");
+  assert_eq!(
+    lab.stage.label("rule-ends").as_deref(),
+    Some("Saving ends 1 open alert, since the rule will alert on something else. Each destination hears that.")
+  );
+  lab.alerts_on("Host down");
+  let theirs = Rule::new("Theirs", down, RuleHosts::Some(vec![id(1)]), Vec::new(), None);
+  let theirs = list.setup.rules[0].changed(theirs);
+  lab.say(refused(EditRefusal::Moved(Some(ShownItem::Rule(theirs)))));
+  lab.stage.click("alert-form-save");
+  lab.box_says("Another Mako changed the rule while this form was open");
+  let pane = |stage: &mut Stage, index: usize| {
+    let id = gpui_kit::ElementId::from(("notice-pane", index));
+    let pane = stage.cx.update_window(stage.window, |_, window, _| window.try_find(id));
+    pane.unwrap().unwrap().label().unwrap().to_owned()
+  };
+  assert_eq!(
+    pane(&mut lab.stage, 0),
+    "Yours, not saved: Down\nHost down for 7 minutes\nOn every host\nTo Home"
+  );
+  assert_eq!(
+    pane(&mut lab.stage, 1),
+    "On the watcher now: Theirs\nHost down for 5 minutes\nOn nas\nTo no destination"
+  );
+  lab.stage.save("rule-form-clash");
+  lab.say(saved_as(id(20), Some(3)));
+  lab.stage.click("notice-Keep mine");
+  lab.pass("the form stays", |stage| !stage.shows("alert-form"));
+  assert_eq!(asked(&lab.watcher, "\"version\":2"), 1);
+}
+
+#[test]
+fn it_says_which_hosts_cannot_report() {
+  let mut lab = Lab::with_size(560.0, 4000.0);
+  let long = "h".repeat(100);
+  let mut list = watching();
+  let old = list.setup.hosts[1].value().clone();
+  let mut value = serde_json::to_value(&old).unwrap();
+  value["name"] = long.clone().into();
+  let host = serde_json::from_value(value).unwrap();
+  list.setup.hosts[1] = list.setup.hosts[1].changed(host);
+  for (health, can) in list
+    .hosts
+    .iter_mut()
+    .zip([Reported::Yes, Reported::No, Reported::Unknown])
+  {
+    health.health.reports.gpu = can;
+  }
+  lab.show(list);
+  lab.pass("the hosts did not come", |stage| {
+    stage.label("hosts-summary").is_some() || stage.shows("rules-add")
+  });
+  lab.stage.click("rules-add");
+  lab.pick("Which metric", "GPU");
+  lab.pass("the new reports did not come", |stage| {
+    stage.label("rule-hosts-note").is_some_and(|note| note.contains(&long))
+  });
+  let note = lab.stage.label("rule-hosts-note").unwrap();
+  assert_eq!(
+    note,
+    format!("1 host cannot report this: {long}. The rule works for the others.")
+  );
+  lab.pick("Hosts", "Some hosts");
+  assert_eq!(lab.tick("host", 1).0, "nas, Agent");
+  assert!(
+    lab
+      .tick("host", 2)
+      .0
+      .starts_with(&format!("{long}, Agent, cannot report this: "))
+  );
+  assert_eq!(lab.tick("host", 3).0, "tower, Agent, not known yet");
+  lab.toggle("host", 2);
+  let note = lab.stage.label("rule-hosts-note").unwrap();
+  assert!(note.starts_with("None of the chosen hosts can report this"), "{note}");
+  let right = lab.stage.find("alert-form".into()).unwrap().bounds().right();
+  assert!(right <= px(560.0));
+  lab.stage.save("rule-form-cannot");
+  lab.save_rule();
 }
 
 #[test]
@@ -752,4 +691,65 @@ fn it_starts_with_the_only_destination() {
       .label("rule-destinations-note")
       .is_some_and(|note| note.starts_with("There is no destination yet"))
   });
+}
+
+#[test]
+fn it_ticks_among_200_hosts_with_the_keyboard() {
+  let mut lab = Lab::with_size(1360.0, 6000.0);
+  let mut list = watching();
+  let host = list.setup.hosts[0].value().clone();
+  let named = |number: usize| {
+    let mut value = serde_json::to_value(&host).unwrap();
+    value["name"] = format!("host-{number:03}").into();
+    Item::new(
+      id(u8::try_from(number).unwrap()),
+      serde_json::from_value(value).unwrap(),
+    )
+  };
+  list.setup.hosts = (1..=200).map(named).collect();
+  let pager = list.setup.destinations[0].value().clone();
+  let named = |number: u8| {
+    let mut value = serde_json::to_value(&pager).unwrap();
+    value["name"] = format!("place-{number}").into();
+    Item::new(id(number), serde_json::from_value(value).unwrap())
+  };
+  list.setup.destinations = (221..=240).map(named).collect();
+  lab.show(list);
+  lab.stage.click("rules-add");
+  lab.pick("Hosts", "Some hosts");
+  let last = format!("rule-host-{}", String::from(id(200)));
+  lab.pass("the hosts did not come", |stage| stage.find(last.clone()).is_some());
+  // A click leaves the focus in the limit. From there it is minutes, name, two buttons, the filter, and the rows.
+  for _ in 0..5 + 30 {
+    lab.stage.press(&["tab"]);
+  }
+  let at = (1..=200).find(|number| {
+    let row = format!("rule-host-{}", String::from(id(*number)));
+    lab.stage.find(row).and_then(|row| row.focused()) == Some(true)
+  });
+  assert_eq!(at, Some(30));
+  lab.stage.press(&["space"]);
+  assert!(lab.tick("host", 30).1);
+  lab.stage.draw();
+  let row = format!("rule-host-{}", String::from(id(30)));
+  let row = lab.stage.find(row).unwrap().bounds();
+  let frame = lab.stage.find("rule-host-list".into()).unwrap().bounds();
+  assert!(
+    row.top() >= frame.top() && row.bottom() <= frame.bottom(),
+    "{row:?} {frame:?}"
+  );
+  lab.stage.save("rule-form-many");
+  lab.fill("rule-host-filter", "HOST-19");
+  let gone = format!("rule-host-{}", String::from(id(30)));
+  assert!(lab.stage.find(gone).is_none());
+  lab.toggle("host", 195);
+  lab.fill("rule-host-filter", "nothing");
+  assert!(lab.sentence().contains("on host-030 and host-195"));
+  for number in 221..=240 {
+    lab.fill("rule-destination-filter", &format!("place-{number}"));
+    lab.toggle("destination", number);
+  }
+  lab.save_rule();
+  let sent = lab.last_sent();
+  assert!((221..=240).all(|number| sent.contains(&String::from(id(number)))));
 }

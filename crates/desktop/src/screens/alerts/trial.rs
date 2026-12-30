@@ -22,129 +22,6 @@ use crate::{app::Mako, format, widget::button};
 /// How long after a test the next one to the same destination waits, in milliseconds.
 const PAUSE: i64 = 5_000;
 
-/// The tests of each destination, as this Mako sees them.
-pub struct Trials {
-  /// Since when the page shows tests. It moves on when the user leaves Alerts.
-  from: i64,
-  trials: HashMap<ItemId, Trial>,
-}
-
-impl Trials {
-  pub fn new() -> Self {
-    Self {
-      from: mako_model::now(),
-      trials: HashMap::new(),
-    }
-  }
-
-  /// Takes in a new report, and forgets the tests of each destination that went or changed.
-  pub fn follow(&mut self, new: Option<&Shown>, now: i64, cx: &App) {
-    let Some(shown) = new else {
-      return;
-    };
-    let watching = &*shown.watching;
-    let items = &watching.setup.destinations;
-    self.trials.retain(|id, _| items.iter().any(|item| item.id() == *id));
-    for item in items {
-      let trial = self
-        .trials
-        .entry(item.id())
-        .or_insert_with(|| Trial::new(item, self.from, cx));
-      if trial.version != item.version() {
-        *trial = Trial::new(item, now, cx);
-      }
-      let seen = health(watching, item.id()).and_then(|health| health.test);
-      match seen.filter(|test| test.started >= trial.from) {
-        Some(test) if test.result.is_none() => trial.ended = None,
-        Some(_) if trial.ended.is_none() => {
-          trial.ended = Some(now);
-          trial.pause_ends = Some(now + PAUSE);
-        }
-        _ => {}
-      }
-    }
-  }
-
-  /// Forgets each result, as the user leaves Alerts.
-  pub fn leave(&mut self) {
-    let now = mako_model::now();
-    self.from = now;
-    for trial in self.trials.values_mut() {
-      trial.from = now;
-      trial.own = None;
-    }
-  }
-
-  /// Ends the pause after a test, and returns whether one ended.
-  pub fn tidy(&mut self, now: i64) -> bool {
-    let mut has_changed = false;
-    for trial in self.trials.values_mut() {
-      if trial.pause_ends.is_some_and(|at| at <= now) {
-        trial.pause_ends = None;
-        has_changed = true;
-      }
-    }
-    has_changed
-  }
-}
-
-/// The test of one destination.
-struct Trial {
-  button: FocusHandle,
-  /// When this Mako saw the last test end.
-  ended: Option<i64>,
-  /// The page shows no test that started before this.
-  from: i64,
-  /// What this Mako heard of its own test, and when.
-  own: Option<(TestNews, i64)>,
-  pause_ends: Option<i64>,
-  result: FocusHandle,
-  /// Hears the answer while the test runs.
-  task: Option<Task<()>>,
-  /// The version of the destination, since a change to it ends what shows of its test.
-  version: u64,
-  /// Whether the destination failed when this Mako sent its test.
-  was_failing: bool,
-}
-
-impl Trial {
-  fn new(item: &Item<ShownDestination>, from: i64, cx: &App) -> Self {
-    Self {
-      button: cx.focus_handle().tab_index(0).tab_stop(true),
-      ended: None,
-      from,
-      own: None,
-      pause_ends: None,
-      result: cx.focus_handle().tab_index(0).tab_stop(true),
-      task: None,
-      version: item.version(),
-      was_failing: false,
-    }
-  }
-}
-
-/// What the box under a destination says of its test.
-#[derive(Debug, PartialEq)]
-struct Said {
-  lines: Vec<String>,
-  title: String,
-  tone: Tone,
-}
-
-impl Said {
-  fn new(tone: Tone, title: impl Into<String>, lines: &[&str]) -> Self {
-    Self {
-      lines: lines
-        .iter()
-        .filter(|line| !line.is_empty())
-        .map(|line| (*line).to_owned())
-        .collect(),
-      title: title.into(),
-      tone,
-    }
-  }
-}
-
 impl Mako {
   /// What shows of the test of a destination, and the button that sends one.
   pub(super) fn trial_part(
@@ -275,6 +152,21 @@ impl Mako {
     (boxes, send)
   }
 
+  fn hear_test(&mut self, id: ItemId, news: TestNews, window: &mut Window, cx: &mut Context<Self>) {
+    // The destination went meanwhile, so the result belongs nowhere.
+    let Some(trial) = self.alerts.destinations.trials.trials.get_mut(&id) else {
+      return;
+    };
+    let now = mako_model::now();
+    trial.task = None;
+    trial.own = Some((news, now));
+    trial.ended = Some(now);
+    trial.pause_ends = Some(now + PAUSE);
+    window.focus(&trial.result, cx);
+    self.follow_agents(cx);
+    cx.notify();
+  }
+
   fn send_test(&mut self, id: ItemId, cx: &mut Context<Self>) {
     let is_failing = self
       .alerts
@@ -299,25 +191,164 @@ impl Mako {
     }));
     cx.notify();
   }
+}
 
-  fn hear_test(&mut self, id: ItemId, news: TestNews, window: &mut Window, cx: &mut Context<Self>) {
-    // The destination went meanwhile, so the result belongs nowhere.
-    let Some(trial) = self.alerts.destinations.trials.trials.get_mut(&id) else {
+/// What the box under a destination says of its test.
+#[derive(Debug, PartialEq)]
+struct Said {
+  lines: Vec<String>,
+  title: String,
+  tone: Tone,
+}
+
+impl Said {
+  fn new(tone: Tone, title: impl Into<String>, lines: &[&str]) -> Self {
+    Self {
+      lines: lines
+        .iter()
+        .filter(|line| !line.is_empty())
+        .map(|line| (*line).to_owned())
+        .collect(),
+      title: title.into(),
+      tone,
+    }
+  }
+}
+
+/// The test of one destination.
+struct Trial {
+  button: FocusHandle,
+  /// When this Mako saw the last test end.
+  ended: Option<i64>,
+  /// The page shows no test that started before this.
+  from: i64,
+  /// What this Mako heard of its own test, and when.
+  own: Option<(TestNews, i64)>,
+  pause_ends: Option<i64>,
+  result: FocusHandle,
+  /// Hears the answer while the test runs.
+  task: Option<Task<()>>,
+  /// The version of the destination, since a change to it ends what shows of its test.
+  version: u64,
+  /// Whether the destination failed when this Mako sent its test.
+  was_failing: bool,
+}
+
+impl Trial {
+  fn new(item: &Item<ShownDestination>, from: i64, cx: &App) -> Self {
+    Self {
+      button: cx.focus_handle().tab_index(0).tab_stop(true),
+      ended: None,
+      from,
+      own: None,
+      pause_ends: None,
+      result: cx.focus_handle().tab_index(0).tab_stop(true),
+      task: None,
+      version: item.version(),
+      was_failing: false,
+    }
+  }
+}
+
+/// The tests of each destination, as this Mako sees them.
+pub struct Trials {
+  /// Since when the page shows tests. It moves on when the user leaves Alerts.
+  from: i64,
+  trials: HashMap<ItemId, Trial>,
+}
+
+impl Trials {
+  pub fn new() -> Self {
+    Self {
+      from: mako_model::now(),
+      trials: HashMap::new(),
+    }
+  }
+
+  /// Takes in a new report, and forgets the tests of each destination that went or changed.
+  pub fn follow(&mut self, new: Option<&Shown>, now: i64, cx: &App) {
+    let Some(shown) = new else {
       return;
     };
+    let watching = &*shown.watching;
+    let items = &watching.setup.destinations;
+    self.trials.retain(|id, _| items.iter().any(|item| item.id() == *id));
+    for item in items {
+      let trial = self
+        .trials
+        .entry(item.id())
+        .or_insert_with(|| Trial::new(item, self.from, cx));
+      if trial.version != item.version() {
+        *trial = Trial::new(item, now, cx);
+      }
+      let seen = health(watching, item.id()).and_then(|health| health.test);
+      match seen.filter(|test| test.started >= trial.from) {
+        Some(test) if test.result.is_none() => trial.ended = None,
+        Some(_) if trial.ended.is_none() => {
+          trial.ended = Some(now);
+          trial.pause_ends = Some(now + PAUSE);
+        }
+        _ => {}
+      }
+    }
+  }
+
+  /// Forgets each result, as the user leaves Alerts.
+  pub fn leave(&mut self) {
     let now = mako_model::now();
-    trial.task = None;
-    trial.own = Some((news, now));
-    trial.ended = Some(now);
-    trial.pause_ends = Some(now + PAUSE);
-    window.focus(&trial.result, cx);
-    self.follow_agents(cx);
-    cx.notify();
+    self.from = now;
+    for trial in self.trials.values_mut() {
+      trial.from = now;
+      trial.own = None;
+    }
+  }
+
+  /// Ends the pause after a test, and returns whether one ended.
+  pub fn tidy(&mut self, now: i64) -> bool {
+    let mut has_changed = false;
+    for trial in self.trials.values_mut() {
+      if trial.pause_ends.is_some_and(|at| at <= now) {
+        trial.pause_ends = None;
+        has_changed = true;
+      }
+    }
+    has_changed
+  }
+}
+
+const fn gone(service: &ShownService) -> &'static str {
+  match service {
+    ShownService::Discord {
+      ..
+    } => "the webhook is gone",
+    _ => "the address is gone",
   }
 }
 
 fn health(watching: &Watching, id: ItemId) -> Option<&DestinationHealth> {
   watching.destinations.iter().find(|health| health.destination == id)
+}
+
+/// Where the user finds the test at the service.
+const fn look_for(service: &ShownService) -> &'static str {
+  match service {
+    ShownService::Discord {
+      ..
+    } => "In Discord, look in the channel of this webhook for a message that starts with “Mako test”.",
+    ShownService::PagerDuty {
+      ..
+    } => {
+      "In PagerDuty, look at the incidents of this service for one named “Mako test”. It closes by itself right away."
+    }
+    ShownService::Sentry {
+      ..
+    } => {
+      "In Sentry, look at the issues of the project for one named “Mako test”. Mako cannot close it: resolve it there."
+    }
+    ShownService::Webhook {
+      ..
+    } => "On your server, look for one POST whose JSON has \"state\": \"test\".",
+  }
 }
 
 /// Why no test can go out now, if none can.
@@ -333,15 +364,6 @@ fn no_test(service: &ShownService, health: &DestinationHealth, now: i64, clock: 
       None => format!("No test now: {} said to wait.", words::service(service)),
     }),
     _ => None,
-  }
-}
-
-const fn gone(service: &ShownService) -> &'static str {
-  match service {
-    ShownService::Discord {
-      ..
-    } => "the webhook is gone",
-    _ => "the address is gone",
   }
 }
 
@@ -444,27 +466,5 @@ fn result_words(
       ),
       &["Nothing went out. Try again after that time."],
     ),
-  }
-}
-
-/// Where the user finds the test at the service.
-const fn look_for(service: &ShownService) -> &'static str {
-  match service {
-    ShownService::Discord {
-      ..
-    } => "In Discord, look in the channel of this webhook for a message that starts with “Mako test”.",
-    ShownService::PagerDuty {
-      ..
-    } => {
-      "In PagerDuty, look at the incidents of this service for one named “Mako test”. It closes by itself right away."
-    }
-    ShownService::Sentry {
-      ..
-    } => {
-      "In Sentry, look at the issues of the project for one named “Mako test”. Mako cannot close it: resolve it there."
-    }
-    ShownService::Webhook {
-      ..
-    } => "On your server, look for one POST whose JSON has \"state\": \"test\".",
   }
 }

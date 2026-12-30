@@ -13,9 +13,8 @@ use super::{
 const ADDRESS: &str = "https://discord.com/api/webhooks/123/";
 
 impl Lab {
-  fn fill_secret(&mut self, text: &str) {
-    self.stage.click("destination-form-secret");
-    self.paste(text);
+  fn field_error(&mut self, field: &str) -> Option<String> {
+    self.stage.label(&format!("destination-form-{field}-error"))
   }
 
   fn fill_destination_name(&mut self, text: &str) {
@@ -27,9 +26,125 @@ impl Lab {
     }
   }
 
-  fn field_error(&mut self, field: &str) -> Option<String> {
-    self.stage.label(&format!("destination-form-{field}-error"))
+  fn fill_secret(&mut self, text: &str) {
+    self.stage.click("destination-form-secret");
+    self.paste(text);
   }
+}
+
+impl Lab {
+  fn fill_header(&mut self, name: &str, value: &str) {
+    self.stage.click("destination-form-header-name");
+    if name.is_empty() {
+      self.stage.press(&["ctrl-a", "backspace"]);
+    } else {
+      self.paste(name);
+    }
+    self.stage.click("destination-form-header-value");
+    if value.is_empty() {
+      self.stage.press(&["ctrl-a", "backspace"]);
+    } else {
+      self.paste(value);
+    }
+  }
+
+  /// Opens the form of a saved webhook, with a secret header or without.
+  fn open_hook(&mut self, has_header: bool) {
+    let mut list = watching();
+    list.setup.destinations.push(hook("Hook", has_header));
+    self.show(list);
+    let edit = format!("destination-edit-{}", String::from(id(12)));
+    self.pass("the hook did not come", |stage| stage.find(edit.clone()).is_some());
+    self.stage.click(edit);
+  }
+}
+
+fn hook(name: &str, has_header: bool) -> Item<ShownDestination> {
+  let service = Service::Webhook {
+    address: Some(Secret::new("https://hooks.example.com/zq")),
+    header: has_header.then(|| Header {
+      name: "X-Token".into(),
+      value: Some(Secret::new("zq-value")),
+    }),
+  };
+  Item::new(id(12), Destination::new(name, service)).map(Destination::shown)
+}
+
+#[test]
+fn it_adds_a_destination_from_a_rule_and_goes_back_to_it() {
+  let mut lab = Lab::new(1360.0);
+  lab.stage.click("rules-add");
+  lab.stage.click("rule-name");
+  lab.paste("High CPU");
+  lab.stage.click("rule-add-destination");
+  // No question about the rule comes.
+  assert!(!lab.stage.shows("alert-form-notice"));
+  assert_eq!(
+    lab.stage.label("destination-form-waits").as_deref(),
+    Some(
+      "The rule “High CPU” waits for this destination. What you typed there is kept. Save and Cancel both lead back \
+       to it."
+    )
+  );
+  lab.stage.save("destination-form-from-rule");
+  // Cancel goes back with nothing changed, and asks nothing.
+  lab.stage.click("alert-form-cancel");
+  assert_eq!(
+    lab.stage.label("rule-back").as_deref(),
+    Some("You are back from Destinations. Nothing changed.")
+  );
+  assert_eq!(
+    lab.stage.find("rule-add-destination".into()).unwrap().focused(),
+    Some(true)
+  );
+  // A failed save keeps the user there, and Cancel says so in the rule.
+  lab.stage.click("rule-add-destination");
+  lab.fill_destination_name("Phone");
+  lab.fill_secret(&format!("{ADDRESS}{MARK}"));
+  lab.say(refused(EditRefusal::CannotWrite));
+  lab.stage.click("alert-form-save");
+  lab.box_says("");
+  assert!(lab.stage.shows("destination-form-waits"));
+  lab.stage.click("alert-form-cancel");
+  if lab.stage.shows("notice-Discard") {
+    lab.stage.click("notice-Discard");
+  }
+  lab.pass("the rule did not come back", |stage| stage.shows("rule-back"));
+  assert_eq!(
+    lab.stage.label("rule-back").as_deref(),
+    Some("The destination could not be saved, so it is not here. What you typed in this rule is as you left it.")
+  );
+  // Save goes back with the new one chosen.
+  lab.stage.click("rule-add-destination");
+  lab.fill_destination_name("Phone");
+  lab.fill_secret(&format!("{ADDRESS}{MARK}"));
+  lab.say(saved_as(id(12), Some(1)));
+  lab.stage.click("alert-form-save");
+  lab.pass("the rule did not come back", |stage| {
+    stage.label("rule-back").as_deref() == Some("“Phone” was saved and is chosen for this rule.")
+  });
+  let mut list = watching();
+  let service = Service::Discord {
+    address: Some(Secret::new(format!("{ADDRESS}{MARK}"))),
+  };
+  list
+    .setup
+    .destinations
+    .push(Item::new(id(12), Destination::new("Phone", service)).map(Destination::shown));
+  lab.show(list);
+  let row = format!("rule-destination-{}", String::from(id(12)));
+  lab.pass("the destination did not come", |stage| {
+    stage.find(row.clone()).is_some()
+  });
+  assert_eq!(lab.stage.find(row).unwrap().checked(), Some(true));
+  // What was typed in the rule is still there, with the new destination.
+  lab.say(saved_as(id(40), Some(2)));
+  lab.stage.click("alert-form-save");
+  let watcher = &lab.watcher;
+  let chosen = format!("\"destinations\":[\"{}\"]", String::from(id(12)));
+  lab.stage.wait("the rule did not go out", |_| {
+    asked(watcher, "\"name\":\"High CPU\"") == 1 && asked(watcher, &chosen) == 1
+  });
 }
 
 #[test]
@@ -83,115 +198,6 @@ fn it_adds_a_discord_destination_and_says_what_is_wrong() {
   lab.stage.wait("it did not go out", |_| asked(watcher, MARK) == 1);
   assert_eq!(asked(&lab.watcher, "\"name\":\"Alerts\""), 1);
   assert_eq!(asked(&lab.watcher, "thread_id=77"), 1);
-}
-
-#[test]
-fn it_edits_the_name_without_the_secret_and_replaces_the_secret() {
-  let mut lab = Lab::new(1360.0);
-  let mut list = watching();
-  // An open alert sends to Home.
-  list.alerts = vec![super::alert_rules::alert(1, 1)];
-  list.all_alerts = 1;
-  lab.show(list.clone());
-  let to_alerts = format!("rule-alerts-{}", String::from(id(20)));
-  lab.pass("the alert did not come", |stage| {
-    stage.find(to_alerts.clone()).is_some()
-  });
-  lab.stage.click(format!("destination-edit-{}", String::from(id(10))));
-  assert_eq!(
-    lab.stage.label("destination-form-saved").as_deref(),
-    Some("Saved: discord.com. The rest cannot be shown.")
-  );
-  assert_eq!(
-    lab.stage.label("destination-form-kind-note").as_deref(),
-    Some("The kind cannot change once saved. Add a new destination for another kind.")
-  );
-  lab.fill_destination_name("House");
-  assert!(!lab.stage.shows("destination-form-moves"));
-  lab.say(saved_as(id(10), Some(2)));
-  lab.stage.click("alert-form-save");
-  lab.pass("the form stays", |stage| !stage.shows("alert-form"));
-  let sent = lab.watcher.script().heard.last().cloned().unwrap();
-  assert!(
-    sent.contains("\"name\":\"House\"") && sent.contains("\"address\":null"),
-    "{sent}"
-  );
-
-  lab.stage.click(format!("destination-edit-{}", String::from(id(10))));
-  lab.fill_secret(&format!("{ADDRESS}{MARK}"));
-  let moves = lab.stage.label("destination-form-moves").unwrap();
-  assert!(
-    moves.starts_with("Saving moves this destination to a new place while 1 alert is open.")
-      && moves.contains("The old channel gets the end messages."),
-    "{moves}"
-  );
-  lab.stage.save("destination-form-edit");
-  lab.say(refused(EditRefusal::Check(CheckError::new(
-    Field::Address,
-    Problem::CutShort,
-  ))));
-  lab.stage.click("alert-form-save");
-  lab.pass("the error did not come", |stage| {
-    stage.shows("destination-form-secret-error")
-  });
-  lab.say(saved_as(id(10), Some(3)));
-  lab.stage.click("alert-form-save");
-  let watcher = &lab.watcher;
-  lab.stage.wait("it did not go out", |_| asked(watcher, MARK) == 2);
-}
-
-#[test]
-fn it_says_why_add_is_off_with_twenty() {
-  let mut lab = Lab::new(1360.0);
-  let mut list = watching();
-  let value = list.setup.destinations[0].value().clone();
-  list.setup.destinations = (40..60).map(|number| Item::new(id(number), value.clone())).collect();
-  lab.show(list);
-  lab.pass("the list did not come", |stage| {
-    stage
-      .label("destinations-add")
-      .is_some_and(|label| label.contains("which is the most"))
-  });
-  lab.stage.click("destinations-add");
-  assert!(!lab.stage.shows("alert-form"));
-}
-
-impl Lab {
-  fn fill_header(&mut self, name: &str, value: &str) {
-    self.stage.click("destination-form-header-name");
-    if name.is_empty() {
-      self.stage.press(&["ctrl-a", "backspace"]);
-    } else {
-      self.paste(name);
-    }
-    self.stage.click("destination-form-header-value");
-    if value.is_empty() {
-      self.stage.press(&["ctrl-a", "backspace"]);
-    } else {
-      self.paste(value);
-    }
-  }
-
-  /// Opens the form of a saved webhook, with a secret header or without.
-  fn open_hook(&mut self, has_header: bool) {
-    let mut list = watching();
-    list.setup.destinations.push(hook("Hook", has_header));
-    self.show(list);
-    let edit = format!("destination-edit-{}", String::from(id(12)));
-    self.pass("the hook did not come", |stage| stage.find(edit.clone()).is_some());
-    self.stage.click(edit);
-  }
-}
-
-fn hook(name: &str, has_header: bool) -> Item<ShownDestination> {
-  let service = Service::Webhook {
-    address: Some(Secret::new("https://hooks.example.com/zq")),
-    header: has_header.then(|| Header {
-      name: "X-Token".into(),
-      value: Some(Secret::new("zq-value")),
-    }),
-  };
-  Item::new(id(12), Destination::new(name, service)).map(Destination::shown)
 }
 
 #[test]
@@ -260,84 +266,6 @@ fn it_adds_a_webhook_with_a_secret_header() {
     asked(watcher, "\"name\":\"Authorization\"") == 1
   });
   assert_eq!(asked(&lab.watcher, MARK), 1);
-}
-
-#[test]
-fn it_keeps_replaces_and_removes_a_saved_header() {
-  let mut lab = Lab::new(1360.0);
-  lab.open_hook(true);
-  assert_eq!(
-    lab.stage.label("destination-form-saved").as_deref(),
-    Some("Saved: https://hooks.example.com/… The rest cannot be shown, also not a user name and password in it.")
-  );
-  assert_eq!(
-    lab.stage.label("destination-form-header-saved").as_deref(),
-    Some("A header named “X-Token” is saved. Its value cannot be shown.")
-  );
-  assert!(!lab.stage.shows("destination-form-header-name"));
-  lab.stage.save("destination-form-webhook-edit");
-  // A saved value does not go to a new address.
-  lab.fill_secret("https://other.example.com/zq");
-  lab.stage.click("alert-form-save");
-  let error = lab.field_error("header-value").unwrap();
-  assert!(
-    error.starts_with("The address changed, so type the header value again"),
-    "{error}"
-  );
-  lab.stage.click("destination-form-header-replace-it");
-  lab.fill_header("X-Other", "");
-  lab.stage.click("alert-form-save");
-  assert_eq!(
-    lab.field_error("header-value").as_deref(),
-    Some("The header name changed, so type its value again.")
-  );
-  assert_eq!(lab.sent(), 0);
-  lab.stage.click("destination-form-header-remove-it");
-  lab.say(saved_as(id(12), Some(2)));
-  lab.stage.click("alert-form-save");
-  let watcher = &lab.watcher;
-  lab
-    .stage
-    .wait("it did not go out", |_| asked(watcher, "\"header\":null") == 1);
-}
-
-#[test]
-fn it_counts_no_header_that_it_does_not_show() {
-  let mut lab = Lab::new(1360.0);
-  lab.open_hook(true);
-  let is_save_off = |lab: &mut Lab| lab.stage.find("alert-form-save".into()).unwrap().disabled();
-  assert_eq!(is_save_off(&mut lab), Some(true));
-  lab.stage.click("destination-form-header-replace-it");
-  lab.fill_header("X-Other", MARK);
-  assert_ne!(is_save_off(&mut lab), Some(true));
-  lab.stage.click("destination-form-header-keep-it");
-  assert_eq!(is_save_off(&mut lab), Some(true));
-  lab.stage.click("alert-form-cancel");
-  assert!(!lab.stage.shows("alert-form"));
-}
-
-#[test]
-fn it_shows_no_two_sides_that_hide_an_edit_of_the_header() {
-  for has_header in [true, false] {
-    let mut lab = Lab::new(1360.0);
-    lab.open_hook(has_header);
-    if has_header {
-      lab.stage.click("destination-form-header-remove-it");
-    } else {
-      lab.fill_header("X-Token", MARK);
-    }
-    let theirs = ShownItem::Destination(hook("House", has_header));
-    lab.say(refused(EditRefusal::Moved(Some(theirs))));
-    lab.stage.click("alert-form-save");
-    let said = lab.box_says("Another Mako changed the destination while this form was open.");
-    assert!(said.ends_with("cannot be shown, since it can hold a secret."), "{said}");
-    let pane = gpui_kit::ElementId::from(("notice-pane", 0_usize));
-    let pane = lab
-      .stage
-      .cx
-      .update_window(lab.stage.window, |_, window, _| window.try_find(pane).is_some());
-    assert!(!pane.unwrap());
-  }
 }
 
 #[test]
@@ -472,99 +400,6 @@ fn it_adds_sentry_and_says_that_mako_cannot_close_its_issues() {
 }
 
 #[test]
-fn it_opens_the_form_on_the_kind_of_a_card() {
-  let mut lab = Lab::new(1360.0);
-  let mut list = watching();
-  list.setup.destinations.clear();
-  list.destinations.clear();
-  list.setup.rules.clear();
-  lab.show(list);
-  lab.pass("the cards did not come", |stage| {
-    stage.shows("destination-kind-Webhook")
-  });
-  lab.stage.click("destination-kind-Webhook");
-  let find = lab.stage.label("destination-form-find").unwrap();
-  assert!(find.starts_with("Any http:// or https:// address"), "{find}");
-}
-
-#[test]
-fn it_adds_a_destination_from_a_rule_and_goes_back_to_it() {
-  let mut lab = Lab::new(1360.0);
-  lab.stage.click("rules-add");
-  lab.stage.click("rule-name");
-  lab.paste("High CPU");
-  lab.stage.click("rule-add-destination");
-  // No question about the rule comes.
-  assert!(!lab.stage.shows("alert-form-notice"));
-  assert_eq!(
-    lab.stage.label("destination-form-waits").as_deref(),
-    Some(
-      "The rule “High CPU” waits for this destination. What you typed there is kept. Save and Cancel both lead back \
-       to it."
-    )
-  );
-  lab.stage.save("destination-form-from-rule");
-  // Cancel goes back with nothing changed, and asks nothing.
-  lab.stage.click("alert-form-cancel");
-  assert_eq!(
-    lab.stage.label("rule-back").as_deref(),
-    Some("You are back from Destinations. Nothing changed.")
-  );
-  assert_eq!(
-    lab.stage.find("rule-add-destination".into()).unwrap().focused(),
-    Some(true)
-  );
-  // A failed save keeps the user there, and Cancel says so in the rule.
-  lab.stage.click("rule-add-destination");
-  lab.fill_destination_name("Phone");
-  lab.fill_secret(&format!("{ADDRESS}{MARK}"));
-  lab.say(refused(EditRefusal::CannotWrite));
-  lab.stage.click("alert-form-save");
-  lab.box_says("");
-  assert!(lab.stage.shows("destination-form-waits"));
-  lab.stage.click("alert-form-cancel");
-  if lab.stage.shows("notice-Discard") {
-    lab.stage.click("notice-Discard");
-  }
-  lab.pass("the rule did not come back", |stage| stage.shows("rule-back"));
-  assert_eq!(
-    lab.stage.label("rule-back").as_deref(),
-    Some("The destination could not be saved, so it is not here. What you typed in this rule is as you left it.")
-  );
-  // Save goes back with the new one chosen.
-  lab.stage.click("rule-add-destination");
-  lab.fill_destination_name("Phone");
-  lab.fill_secret(&format!("{ADDRESS}{MARK}"));
-  lab.say(saved_as(id(12), Some(1)));
-  lab.stage.click("alert-form-save");
-  lab.pass("the rule did not come back", |stage| {
-    stage.label("rule-back").as_deref() == Some("“Phone” was saved and is chosen for this rule.")
-  });
-  let mut list = watching();
-  let service = Service::Discord {
-    address: Some(Secret::new(format!("{ADDRESS}{MARK}"))),
-  };
-  list
-    .setup
-    .destinations
-    .push(Item::new(id(12), Destination::new("Phone", service)).map(Destination::shown));
-  lab.show(list);
-  let row = format!("rule-destination-{}", String::from(id(12)));
-  lab.pass("the destination did not come", |stage| {
-    stage.find(row.clone()).is_some()
-  });
-  assert_eq!(lab.stage.find(row).unwrap().checked(), Some(true));
-  // What was typed in the rule is still there, with the new destination.
-  lab.say(saved_as(id(40), Some(2)));
-  lab.stage.click("alert-form-save");
-  let watcher = &lab.watcher;
-  let chosen = format!("\"destinations\":[\"{}\"]", String::from(id(12)));
-  lab.stage.wait("the rule did not go out", |_| {
-    asked(watcher, "\"name\":\"High CPU\"") == 1 && asked(watcher, &chosen) == 1
-  });
-}
-
-#[test]
 fn it_asks_once_and_names_both_when_the_user_leaves_from_a_rule() {
   let mut lab = Lab::new(1360.0);
   lab.stage.click("rules-add");
@@ -581,4 +416,169 @@ fn it_asks_once_and_names_both_when_the_user_leaves_from_a_rule() {
   lab.stage.click("notice-Discard");
   lab.pass("Mako did not leave", |stage| !stage.shows("alert-form"));
   assert!(!lab.stage.shows("alert-form-notice"));
+}
+
+#[test]
+fn it_counts_no_header_that_it_does_not_show() {
+  let mut lab = Lab::new(1360.0);
+  lab.open_hook(true);
+  let is_save_off = |lab: &mut Lab| lab.stage.find("alert-form-save".into()).unwrap().disabled();
+  assert_eq!(is_save_off(&mut lab), Some(true));
+  lab.stage.click("destination-form-header-replace-it");
+  lab.fill_header("X-Other", MARK);
+  assert_ne!(is_save_off(&mut lab), Some(true));
+  lab.stage.click("destination-form-header-keep-it");
+  assert_eq!(is_save_off(&mut lab), Some(true));
+  lab.stage.click("alert-form-cancel");
+  assert!(!lab.stage.shows("alert-form"));
+}
+
+#[test]
+fn it_edits_the_name_without_the_secret_and_replaces_the_secret() {
+  let mut lab = Lab::new(1360.0);
+  let mut list = watching();
+  // An open alert sends to Home.
+  list.alerts = vec![super::alert_rules::alert(1, 1)];
+  list.all_alerts = 1;
+  lab.show(list.clone());
+  let to_alerts = format!("rule-alerts-{}", String::from(id(20)));
+  lab.pass("the alert did not come", |stage| {
+    stage.find(to_alerts.clone()).is_some()
+  });
+  lab.stage.click(format!("destination-edit-{}", String::from(id(10))));
+  assert_eq!(
+    lab.stage.label("destination-form-saved").as_deref(),
+    Some("Saved: discord.com. The rest cannot be shown.")
+  );
+  assert_eq!(
+    lab.stage.label("destination-form-kind-note").as_deref(),
+    Some("The kind cannot change once saved. Add a new destination for another kind.")
+  );
+  lab.fill_destination_name("House");
+  assert!(!lab.stage.shows("destination-form-moves"));
+  lab.say(saved_as(id(10), Some(2)));
+  lab.stage.click("alert-form-save");
+  lab.pass("the form stays", |stage| !stage.shows("alert-form"));
+  let sent = lab.watcher.script().heard.last().cloned().unwrap();
+  assert!(
+    sent.contains("\"name\":\"House\"") && sent.contains("\"address\":null"),
+    "{sent}"
+  );
+
+  lab.stage.click(format!("destination-edit-{}", String::from(id(10))));
+  lab.fill_secret(&format!("{ADDRESS}{MARK}"));
+  let moves = lab.stage.label("destination-form-moves").unwrap();
+  assert!(
+    moves.starts_with("Saving moves this destination to a new place while 1 alert is open.")
+      && moves.contains("The old channel gets the end messages."),
+    "{moves}"
+  );
+  lab.stage.save("destination-form-edit");
+  lab.say(refused(EditRefusal::Check(CheckError::new(
+    Field::Address,
+    Problem::CutShort,
+  ))));
+  lab.stage.click("alert-form-save");
+  lab.pass("the error did not come", |stage| {
+    stage.shows("destination-form-secret-error")
+  });
+  lab.say(saved_as(id(10), Some(3)));
+  lab.stage.click("alert-form-save");
+  let watcher = &lab.watcher;
+  lab.stage.wait("it did not go out", |_| asked(watcher, MARK) == 2);
+}
+
+#[test]
+fn it_keeps_replaces_and_removes_a_saved_header() {
+  let mut lab = Lab::new(1360.0);
+  lab.open_hook(true);
+  assert_eq!(
+    lab.stage.label("destination-form-saved").as_deref(),
+    Some("Saved: https://hooks.example.com/… The rest cannot be shown, also not a user name and password in it.")
+  );
+  assert_eq!(
+    lab.stage.label("destination-form-header-saved").as_deref(),
+    Some("A header named “X-Token” is saved. Its value cannot be shown.")
+  );
+  assert!(!lab.stage.shows("destination-form-header-name"));
+  lab.stage.save("destination-form-webhook-edit");
+  // A saved value does not go to a new address.
+  lab.fill_secret("https://other.example.com/zq");
+  lab.stage.click("alert-form-save");
+  let error = lab.field_error("header-value").unwrap();
+  assert!(
+    error.starts_with("The address changed, so type the header value again"),
+    "{error}"
+  );
+  lab.stage.click("destination-form-header-replace-it");
+  lab.fill_header("X-Other", "");
+  lab.stage.click("alert-form-save");
+  assert_eq!(
+    lab.field_error("header-value").as_deref(),
+    Some("The header name changed, so type its value again.")
+  );
+  assert_eq!(lab.sent(), 0);
+  lab.stage.click("destination-form-header-remove-it");
+  lab.say(saved_as(id(12), Some(2)));
+  lab.stage.click("alert-form-save");
+  let watcher = &lab.watcher;
+  lab
+    .stage
+    .wait("it did not go out", |_| asked(watcher, "\"header\":null") == 1);
+}
+
+#[test]
+fn it_opens_the_form_on_the_kind_of_a_card() {
+  let mut lab = Lab::new(1360.0);
+  let mut list = watching();
+  list.setup.destinations.clear();
+  list.destinations.clear();
+  list.setup.rules.clear();
+  lab.show(list);
+  lab.pass("the cards did not come", |stage| {
+    stage.shows("destination-kind-Webhook")
+  });
+  lab.stage.click("destination-kind-Webhook");
+  let find = lab.stage.label("destination-form-find").unwrap();
+  assert!(find.starts_with("Any http:// or https:// address"), "{find}");
+}
+
+#[test]
+fn it_says_why_add_is_off_with_twenty() {
+  let mut lab = Lab::new(1360.0);
+  let mut list = watching();
+  let value = list.setup.destinations[0].value().clone();
+  list.setup.destinations = (40..60).map(|number| Item::new(id(number), value.clone())).collect();
+  lab.show(list);
+  lab.pass("the list did not come", |stage| {
+    stage
+      .label("destinations-add")
+      .is_some_and(|label| label.contains("which is the most"))
+  });
+  lab.stage.click("destinations-add");
+  assert!(!lab.stage.shows("alert-form"));
+}
+
+#[test]
+fn it_shows_no_two_sides_that_hide_an_edit_of_the_header() {
+  for has_header in [true, false] {
+    let mut lab = Lab::new(1360.0);
+    lab.open_hook(has_header);
+    if has_header {
+      lab.stage.click("destination-form-header-remove-it");
+    } else {
+      lab.fill_header("X-Token", MARK);
+    }
+    let theirs = ShownItem::Destination(hook("House", has_header));
+    lab.say(refused(EditRefusal::Moved(Some(theirs))));
+    lab.stage.click("alert-form-save");
+    let said = lab.box_says("Another Mako changed the destination while this form was open.");
+    assert!(said.ends_with("cannot be shown, since it can hold a secret."), "{said}");
+    let pane = gpui_kit::ElementId::from(("notice-pane", 0_usize));
+    let pane = lab
+      .stage
+      .cx
+      .update_window(lab.stage.window, |_, window, _| window.try_find(pane).is_some());
+    assert!(!pane.unwrap());
+  }
 }

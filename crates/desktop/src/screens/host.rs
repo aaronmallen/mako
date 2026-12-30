@@ -153,71 +153,6 @@ impl HostScreen {
 }
 
 impl Mako {
-  pub(crate) fn press_on_host(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-    if key == "d" {
-      self.show_docs(!self.docs.is_open, window, cx);
-      return true;
-    }
-    if self.docs.is_open {
-      return self.press_on_docs(key, window, cx);
-    }
-    match key {
-      "1" | "2" | "3" | "4" | "5" | "6" => {
-        let index = usize::from(key.as_bytes()[0] - b'1');
-        self.toggle_panel(Panel::ALL[index]);
-      }
-      "b" => self.step_interface(-1),
-      "f" | "/" => {
-        if !self.host_screen.panels.contains(&Panel::Tasks) {
-          self.toggle_panel(Panel::Tasks);
-        }
-        self.host_screen.filtering = true;
-        let filter = self.host_screen.filter.clone();
-        filter.update(cx, |filter, cx| filter.focus(window, cx));
-      }
-      "left" | "right" => {
-        self.host_screen.sort = match self.host_screen.sort {
-          TaskSort::Cpu => TaskSort::Memory,
-          TaskSort::Memory => TaskSort::Cpu,
-        };
-      }
-      "n" => self.step_interface(1),
-      "r" => self.host_screen.descending = !self.host_screen.descending,
-      _ => return false,
-    }
-    true
-  }
-
-  /// Does what the page of a host needs before it is drawn.
-  pub(super) fn prepare_host(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-    self.prepare_approvals(Place::Page, window, cx);
-    let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) else {
-      return;
-    };
-    let has_button = self.agent_notice(host).is_some_and(|notice| notice.press.is_some());
-    if !has_button && self.host_screen.update_focus.is_focused(window) {
-      window.focus(&self.host_screen.name_focus, cx);
-    }
-  }
-
-  pub(crate) fn render_host(
-    &mut self,
-    name: &str,
-    window: &mut Window,
-    cx: &mut Context<Self>,
-  ) -> impl IntoElement + use<> {
-    self.prepare_host(name, window, cx);
-    let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) else {
-      return div().child(format!("There is no host named {name}."));
-    };
-    let body = match host.snapshot() {
-      _ if self.docs.is_open => self.render_docs(host, window, cx).into_any_element(),
-      Some(snapshot) => self.panels(host, snapshot, window, cx).into_any_element(),
-      None => self.absence(host, cx).into_any_element(),
-    };
-    self.host_top(host, cx).child(body)
-  }
-
   /// What the live panels and the docs of a host have above them: its name, and the boxes that need the user.
   pub(super) fn host_top(&self, host: &HostState, cx: &Context<Self>) -> Div {
     let palette = self.palette;
@@ -279,6 +214,71 @@ impl Mako {
       })
       .children(self.approval_box(Place::Page, host, cx))
       .children(notice.map(|notice| self.agent_strip(name, &notice, cx)))
+  }
+
+  /// Does what the page of a host needs before it is drawn.
+  pub(super) fn prepare_host(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    self.prepare_approvals(Place::Page, window, cx);
+    let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) else {
+      return;
+    };
+    let has_button = self.agent_notice(host).is_some_and(|notice| notice.press.is_some());
+    if !has_button && self.host_screen.update_focus.is_focused(window) {
+      window.focus(&self.host_screen.name_focus, cx);
+    }
+  }
+
+  pub(crate) fn press_on_host(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    if key == "d" {
+      self.show_docs(!self.docs.is_open, window, cx);
+      return true;
+    }
+    if self.docs.is_open {
+      return self.press_on_docs(key, window, cx);
+    }
+    match key {
+      "1" | "2" | "3" | "4" | "5" | "6" => {
+        let index = usize::from(key.as_bytes()[0] - b'1');
+        self.toggle_panel(Panel::ALL[index]);
+      }
+      "b" => self.step_interface(-1),
+      "f" | "/" => {
+        if !self.host_screen.panels.contains(&Panel::Tasks) {
+          self.toggle_panel(Panel::Tasks);
+        }
+        self.host_screen.filtering = true;
+        let filter = self.host_screen.filter.clone();
+        filter.update(cx, |filter, cx| filter.focus(window, cx));
+      }
+      "left" | "right" => {
+        self.host_screen.sort = match self.host_screen.sort {
+          TaskSort::Cpu => TaskSort::Memory,
+          TaskSort::Memory => TaskSort::Cpu,
+        };
+      }
+      "n" => self.step_interface(1),
+      "r" => self.host_screen.descending = !self.host_screen.descending,
+      _ => return false,
+    }
+    true
+  }
+
+  pub(crate) fn render_host(
+    &mut self,
+    name: &str,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) -> impl IntoElement + use<> {
+    self.prepare_host(name, window, cx);
+    let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) else {
+      return div().child(format!("There is no host named {name}."));
+    };
+    let body = match host.snapshot() {
+      _ if self.docs.is_open => self.render_docs(host, window, cx).into_any_element(),
+      Some(snapshot) => self.panels(host, snapshot, window, cx).into_any_element(),
+      None => self.absence(host, cx).into_any_element(),
+    };
+    self.host_top(host, cx).child(body)
   }
 
   fn absence(&self, host: &HostState, cx: &Context<Self>) -> impl IntoElement + use<> {

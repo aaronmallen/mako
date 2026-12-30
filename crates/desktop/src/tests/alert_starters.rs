@@ -9,19 +9,6 @@ use super::{
   *,
 };
 
-/// The setup of the watcher with the rules of these starters, and nothing of the user's own.
-fn with(starters: &[Starter]) -> Watching {
-  let mut watching = watching();
-  let rules = (20..).zip(starters);
-  let rules = rules.map(|(number, starter)| Item::new(id(number), starter.rule(starter.name(), vec![id(10)])));
-  watching.setup.rules = rules.collect();
-  watching
-}
-
-fn taken(field: Field) -> Answer {
-  refused(EditRefusal::Check(CheckError::new(field, Problem::Taken)))
-}
-
 impl Lab {
   fn note(&mut self, key: &str) -> Option<String> {
     self.stage.label(&format!("starter-note-{key}"))
@@ -35,6 +22,19 @@ impl Lab {
     });
     self.stage.draw();
   }
+}
+
+fn taken(field: Field) -> Answer {
+  refused(EditRefusal::Check(CheckError::new(field, Problem::Taken)))
+}
+
+/// The setup of the watcher with the rules of these starters, and nothing of the user's own.
+fn with(starters: &[Starter]) -> Watching {
+  let mut watching = watching();
+  let rules = (20..).zip(starters);
+  let rules = rules.map(|(number, starter)| Item::new(id(number), starter.rule(starter.name(), vec![id(10)])));
+  watching.setup.rules = rules.collect();
+  watching
 }
 
 #[test]
@@ -119,6 +119,65 @@ fn it_adds_all_and_says_which_failed() {
 }
 
 #[test]
+fn it_folds_and_says_what_is_missing() {
+  let mut lab = Lab::new(560.0);
+  lab.stage.turn_theme(Mode::Light);
+  let mut list = with(&[]);
+  list.setup.destinations.clear();
+  lab.offer(list.clone(), Some("Start with these four rules"));
+  lab.pass("nothing says that there is no destination", |stage| {
+    stage.label("starters-note").as_deref()
+      == Some("There is no destination yet. A starter you add now sends nothing until it gets one.")
+  });
+  list.setup.hosts.clear();
+  lab.show(list);
+  lab.pass("nothing says that there is no host", |stage| {
+    stage
+      .label("starters-note")
+      .is_some_and(|note| note.starts_with("There is no host and no destination yet."))
+  });
+  let right = lab.stage.find("starters".into()).unwrap().bounds().right();
+  assert!(right <= px(560.0));
+  lab.stage.save("starters-narrow");
+  lab.watcher.script().answers = [saved_as(id(20), Some(1))].into();
+  lab.stage.click("starter-add-app");
+  lab.pass("it is not added", |stage| {
+    stage.label("starter-note-app").as_deref() == Some("Added.")
+  });
+  assert_eq!(asked(&lab.watcher, "\"destinations\":[]"), 1);
+
+  let mut lab = Lab::new(1360.0);
+  lab.offer(
+    with(&[Starter::HostDown, Starter::AppTrouble]),
+    Some("2 starter rules are not added"),
+  );
+  assert!(lab.stage.find("starter-add-disk".into()).is_none());
+  lab.stage.click("starters-toggle");
+  let mako = lab.stage.mako.clone();
+  let window = lab.stage.window;
+  let set = lab.stage.cx.update_window(window, |_, window, cx| {
+    mako.update(cx, |mako, cx| {
+      mako.change_settings(
+        |settings| settings.with_temperature(Temperature::Fahrenheit),
+        window,
+        cx,
+      );
+    });
+  });
+  set.unwrap();
+  lab.stage.draw();
+  assert_eq!(lab.stage.label("starters-all").as_deref(), Some("Add all 2"));
+  lab.stage.save("starters-two-left");
+  // A removed one is offered again.
+  lab.offer(with(&[Starter::HostDown]), Some("3 starter rules are not added"));
+  assert!(lab.stage.shows("starter-add-app"));
+  // Nobody can add one while the watcher cannot write.
+  let mut list = with(&[Starter::HostDown]);
+  list.can_write = false;
+  lab.offer(list, None);
+}
+
+#[test]
 fn it_says_when_another_mako_was_first() {
   let mut lab = Lab::with_size(1360.0, 4000.0);
   lab.offer(with(&[]), Some("Start with these four rules"));
@@ -183,63 +242,4 @@ fn it_waits_for_a_lost_answer_and_holds_the_rest() {
   });
   assert_eq!(asked(&lab.watcher, "\"starter\":\"host_down\""), 1);
   assert_eq!(asked(&lab.watcher, "\"starter\":\"disk_full\""), 0);
-}
-
-#[test]
-fn it_folds_and_says_what_is_missing() {
-  let mut lab = Lab::new(560.0);
-  lab.stage.turn_theme(Mode::Light);
-  let mut list = with(&[]);
-  list.setup.destinations.clear();
-  lab.offer(list.clone(), Some("Start with these four rules"));
-  lab.pass("nothing says that there is no destination", |stage| {
-    stage.label("starters-note").as_deref()
-      == Some("There is no destination yet. A starter you add now sends nothing until it gets one.")
-  });
-  list.setup.hosts.clear();
-  lab.show(list);
-  lab.pass("nothing says that there is no host", |stage| {
-    stage
-      .label("starters-note")
-      .is_some_and(|note| note.starts_with("There is no host and no destination yet."))
-  });
-  let right = lab.stage.find("starters".into()).unwrap().bounds().right();
-  assert!(right <= px(560.0));
-  lab.stage.save("starters-narrow");
-  lab.watcher.script().answers = [saved_as(id(20), Some(1))].into();
-  lab.stage.click("starter-add-app");
-  lab.pass("it is not added", |stage| {
-    stage.label("starter-note-app").as_deref() == Some("Added.")
-  });
-  assert_eq!(asked(&lab.watcher, "\"destinations\":[]"), 1);
-
-  let mut lab = Lab::new(1360.0);
-  lab.offer(
-    with(&[Starter::HostDown, Starter::AppTrouble]),
-    Some("2 starter rules are not added"),
-  );
-  assert!(lab.stage.find("starter-add-disk".into()).is_none());
-  lab.stage.click("starters-toggle");
-  let mako = lab.stage.mako.clone();
-  let window = lab.stage.window;
-  let set = lab.stage.cx.update_window(window, |_, window, cx| {
-    mako.update(cx, |mako, cx| {
-      mako.change_settings(
-        |settings| settings.with_temperature(Temperature::Fahrenheit),
-        window,
-        cx,
-      );
-    });
-  });
-  set.unwrap();
-  lab.stage.draw();
-  assert_eq!(lab.stage.label("starters-all").as_deref(), Some("Add all 2"));
-  lab.stage.save("starters-two-left");
-  // A removed one is offered again.
-  lab.offer(with(&[Starter::HostDown]), Some("3 starter rules are not added"));
-  assert!(lab.stage.shows("starter-add-app"));
-  // Nobody can add one while the watcher cannot write.
-  let mut list = with(&[Starter::HostDown]);
-  list.can_write = false;
-  lab.offer(list, None);
 }

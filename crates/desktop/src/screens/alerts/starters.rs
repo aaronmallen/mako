@@ -17,99 +17,13 @@ use crate::{
   widget::{button, link},
 };
 
-/// How the adding of a starter goes.
-#[derive(Clone, Debug, PartialEq)]
-enum Progress {
-  /// It is there, since this time.
-  Added(i64),
-  Failed(String),
-  /// It went out, and nobody knows yet whether the watcher has it.
-  NoAnswer,
-  Now,
-  Waiting,
-  /// Another Mako was first, as this one heard at this time.
-  WasThere(i64),
-}
-
-/// One starter, and what became of it since the user pressed.
-struct Offer {
-  focus: FocusHandle,
-  progress: Option<Progress>,
-  starter: Starter,
-}
-
-impl Offer {
-  /// Whether the user can take it now.
-  const fn is_free(&self) -> bool {
-    matches!(self.progress, None | Some(Progress::Failed(_)))
-  }
-
-  /// Whether it shows. One that is there stays for a moment, so that the user reads what became of it.
-  fn shows(&self, watching: &Watching) -> bool {
-    self.progress.is_some() || !is_taken(self.starter, watching)
-  }
-}
-
-/// What the box of the starters holds between two frames.
-pub struct Starters {
-  add_all: FocusHandle,
-  is_unfolded: bool,
-  offers: [Offer; 4],
-  queue: VecDeque<Starter>,
-  /// Hears what comes of the one that goes now.
-  task: Option<Task<()>>,
-}
-
-impl Starters {
-  pub fn new(cx: &App) -> Self {
-    Self {
-      add_all: cx.focus_handle().tab_index(0).tab_stop(true),
-      is_unfolded: false,
-      offers: Starter::ALL.map(|starter| Offer {
-        focus: cx.focus_handle().tab_index(0).tab_stop(true),
-        progress: None,
-        starter,
-      }),
-      queue: VecDeque::new(),
-      task: None,
-    }
-  }
-
-  /// Takes away what the user has read by now, and returns whether there was anything.
-  pub fn tidy(&mut self, now: i64) -> bool {
-    let mut has_changed = false;
-    for offer in &mut self.offers {
-      if let Some(Progress::Added(at) | Progress::WasThere(at)) = offer.progress
-        && is_saved_over(at, now)
-      {
-        offer.progress = None;
-        has_changed = true;
-      }
-    }
-    has_changed
-  }
-
-  /// Moves the focus on from a button that is gone, to the next starter or else to the title of the rules.
-  fn move_on(&self, watching: &Watching, title: &FocusHandle, window: &mut Window, cx: &mut App) {
-    let open = |offer: &&Offer| offer.is_free() && !is_taken(offer.starter, watching);
-    let is_lost = |offer: &Offer| offer.focus.is_focused(window) && !offer.shows(watching);
-    let is_all_lost = self.add_all.is_focused(window) && self.offers.iter().filter(open).count() < 2;
-    // While they go, the focus stays where the user pressed.
-    if self.task.is_none() && is_all_lost || self.offers.iter().any(is_lost) {
-      let next = self.offers.iter().find(open);
-      let next = next.or_else(|| self.offers.iter().find(|offer| offer.shows(watching)));
-      window.focus(next.map_or(title, |offer| &offer.focus), cx);
-    }
-  }
-
-  fn set(&mut self, starter: Starter, progress: Progress) {
-    if let Some(offer) = self.offers.iter_mut().find(|offer| offer.starter == starter) {
-      offer.progress = Some(progress);
-    }
-  }
-}
-
 impl Mako {
+  /// Whether a rule can be added now.
+  pub(super) fn can_add_rule(&self, watching: &Watching) -> bool {
+    let is_watching = *self.alerts.watcher.state() == WatcherState::Watching;
+    is_watching && watching.can_write && watching.setup.rules.len() < ListKind::Rules.most()
+  }
+
   /// The box with the starters that the watcher does not have. It is open while there is no rule, and folds after that.
   pub(super) fn starters_box(
     &self,
@@ -235,36 +149,6 @@ impl Mako {
     Some(div().px(px(20.0)).py(px(14.0)).child(frame))
   }
 
-  /// Whether a rule can be added now.
-  pub(super) fn can_add_rule(&self, watching: &Watching) -> bool {
-    let is_watching = *self.alerts.watcher.state() == WatcherState::Watching;
-    is_watching && watching.can_write && watching.setup.rules.len() < ListKind::Rules.most()
-  }
-
-  /// Adds these starters one after another. One that fails does not stop the rest.
-  fn add_starters(&mut self, starters: &[Starter], cx: &mut Context<Self>) {
-    let Some(shown) = self.alerts.watcher.shown().as_ref().map(|shown| shown.watching.clone()) else {
-      return;
-    };
-    let part = &mut self.alerts.rules.starters;
-    for starter in starters {
-      let is_free = part
-        .offers
-        .iter()
-        .any(|offer| offer.starter == *starter && offer.is_free());
-      if is_free && !is_taken(*starter, &shown) {
-        part.set(*starter, Progress::Waiting);
-        part.queue.push_back(*starter);
-      }
-    }
-    // The first rule would fold the box, and with it what becomes of the rest.
-    part.is_unfolded = true;
-    if part.task.is_none() {
-      self.add_next(cx);
-    }
-    cx.notify();
-  }
-
   fn add_next(&mut self, cx: &mut Context<Self>) {
     let shown = self.alerts.watcher.shown().as_ref().map(|shown| shown.watching.clone());
     let part = &mut self.alerts.rules.starters;
@@ -292,6 +176,30 @@ impl Mako {
         }
       }
     }));
+  }
+
+  /// Adds these starters one after another. One that fails does not stop the rest.
+  fn add_starters(&mut self, starters: &[Starter], cx: &mut Context<Self>) {
+    let Some(shown) = self.alerts.watcher.shown().as_ref().map(|shown| shown.watching.clone()) else {
+      return;
+    };
+    let part = &mut self.alerts.rules.starters;
+    for starter in starters {
+      let is_free = part
+        .offers
+        .iter()
+        .any(|offer| offer.starter == *starter && offer.is_free());
+      if is_free && !is_taken(*starter, &shown) {
+        part.set(*starter, Progress::Waiting);
+        part.queue.push_back(*starter);
+      }
+    }
+    // The first rule would fold the box, and with it what becomes of the rest.
+    part.is_unfolded = true;
+    if part.task.is_none() {
+      self.add_next(cx);
+    }
+    cx.notify();
   }
 
   fn hear_starter(&mut self, starter: Starter, news: &ChangeNews, cx: &mut Context<Self>) {
@@ -408,6 +316,98 @@ impl Mako {
         .track_focus(&offer.focus)
         .a11y_disabled(!can_add),
       )
+  }
+}
+
+/// One starter, and what became of it since the user pressed.
+struct Offer {
+  focus: FocusHandle,
+  progress: Option<Progress>,
+  starter: Starter,
+}
+
+impl Offer {
+  /// Whether the user can take it now.
+  const fn is_free(&self) -> bool {
+    matches!(self.progress, None | Some(Progress::Failed(_)))
+  }
+
+  /// Whether it shows. One that is there stays for a moment, so that the user reads what became of it.
+  fn shows(&self, watching: &Watching) -> bool {
+    self.progress.is_some() || !is_taken(self.starter, watching)
+  }
+}
+
+/// How the adding of a starter goes.
+#[derive(Clone, Debug, PartialEq)]
+enum Progress {
+  /// It is there, since this time.
+  Added(i64),
+  Failed(String),
+  /// It went out, and nobody knows yet whether the watcher has it.
+  NoAnswer,
+  Now,
+  Waiting,
+  /// Another Mako was first, as this one heard at this time.
+  WasThere(i64),
+}
+
+/// What the box of the starters holds between two frames.
+pub struct Starters {
+  add_all: FocusHandle,
+  is_unfolded: bool,
+  offers: [Offer; 4],
+  queue: VecDeque<Starter>,
+  /// Hears what comes of the one that goes now.
+  task: Option<Task<()>>,
+}
+
+impl Starters {
+  pub fn new(cx: &App) -> Self {
+    Self {
+      add_all: cx.focus_handle().tab_index(0).tab_stop(true),
+      is_unfolded: false,
+      offers: Starter::ALL.map(|starter| Offer {
+        focus: cx.focus_handle().tab_index(0).tab_stop(true),
+        progress: None,
+        starter,
+      }),
+      queue: VecDeque::new(),
+      task: None,
+    }
+  }
+
+  /// Takes away what the user has read by now, and returns whether there was anything.
+  pub fn tidy(&mut self, now: i64) -> bool {
+    let mut has_changed = false;
+    for offer in &mut self.offers {
+      if let Some(Progress::Added(at) | Progress::WasThere(at)) = offer.progress
+        && is_saved_over(at, now)
+      {
+        offer.progress = None;
+        has_changed = true;
+      }
+    }
+    has_changed
+  }
+
+  /// Moves the focus on from a button that is gone, to the next starter or else to the title of the rules.
+  fn move_on(&self, watching: &Watching, title: &FocusHandle, window: &mut Window, cx: &mut App) {
+    let open = |offer: &&Offer| offer.is_free() && !is_taken(offer.starter, watching);
+    let is_lost = |offer: &Offer| offer.focus.is_focused(window) && !offer.shows(watching);
+    let is_all_lost = self.add_all.is_focused(window) && self.offers.iter().filter(open).count() < 2;
+    // While they go, the focus stays where the user pressed.
+    if self.task.is_none() && is_all_lost || self.offers.iter().any(is_lost) {
+      let next = self.offers.iter().find(open);
+      let next = next.or_else(|| self.offers.iter().find(|offer| offer.shows(watching)));
+      window.focus(next.map_or(title, |offer| &offer.focus), cx);
+    }
+  }
+
+  fn set(&mut self, starter: Starter, progress: Progress) {
+    if let Some(offer) = self.offers.iter_mut().find(|offer| offer.starter == starter) {
+      offer.progress = Some(progress);
+    }
   }
 }
 

@@ -31,25 +31,10 @@ pub const APPROVED: Icon = [
   ".##.....##.",
   "....###....",
 ];
-
 const ARROW_DOWN: Arrow = ["...#...", "...#...", "...#...", ".#####.", "..###..", "...#..."];
 const ARROW_LEFT: Arrow = [".......", "..#....", ".##....", "#######", ".##....", "..#...."];
-const ARROW_RIGHT: Arrow = [".......", "....#..", "....##.", "#######", "....##.", "....#.."];
 const ARROW_OUT: Arrow = [".######", ".....##", "....#.#", "...#..#", "..#...#", ".#....."];
-const PEN: Icon = [
-  "........##.",
-  ".......####",
-  "......#.###",
-  ".....#...#.",
-  "....#...#..",
-  "...#...#...",
-  "..#...#....",
-  ".#...#.....",
-  ".##.#......",
-  ".###.......",
-  "...........",
-];
-
+const ARROW_RIGHT: Arrow = [".......", "....#..", "....##.", "#######", "....##.", "....#.."];
 const ARROW_UP: Arrow = ["...#...", "..###..", ".#####.", "...#...", "...#...", "...#..."];
 
 pub const CLOSE: Icon = [
@@ -115,7 +100,6 @@ const GPU: Icon = [
   "###########",
   ".#.#.......",
 ];
-
 const HEAD_DOWN: Arrow = [".......", "#######", ".#####.", "..###..", "...#...", "......."];
 const HEAD_LEFT: Arrow = ["....#..", "...##..", "..###..", "...##..", "....#..", "......."];
 const HEAD_RIGHT: Arrow = ["..#....", "..##...", "..###..", "..##...", "..#....", "......."];
@@ -206,6 +190,20 @@ const NETWORK: Icon = [
   "...........",
 ];
 
+pub const NOT_APPROVED: Icon = [
+  "....###....",
+  ".##.....##.",
+  ".#.......#.",
+  "...........",
+  "#.........#",
+  "#....#....#",
+  "#.........#",
+  "...........",
+  ".#.......#.",
+  ".##.....##.",
+  "....###....",
+];
+
 /// The app icon as single pixels, each with its place and color.
 static ORB: LazyLock<Vec<(f32, f32, Rgba)>> = LazyLock::new(|| {
   image::load_from_memory(include_bytes!("../assets/icons/32x32.png"))
@@ -219,18 +217,18 @@ static ORB: LazyLock<Vec<(f32, f32, Rgba)>> = LazyLock::new(|| {
     .unwrap_or_default()
 });
 
-pub const NOT_APPROVED: Icon = [
-  "....###....",
-  ".##.....##.",
-  ".#.......#.",
+const PEN: Icon = [
+  "........##.",
+  ".......####",
+  "......#.###",
+  ".....#...#.",
+  "....#...#..",
+  "...#...#...",
+  "..#...#....",
+  ".#...#.....",
+  ".##.#......",
+  ".###.......",
   "...........",
-  "#.........#",
-  "#....#....#",
-  "#.........#",
-  "...........",
-  ".#.......#.",
-  ".##.....##.",
-  "....###....",
 ];
 
 pub const UPDATE: Icon = [
@@ -296,11 +294,6 @@ pub fn gem(edge: f32, color: Rgba) -> impl IntoElement {
   })
 }
 
-/// The mark of what the user wrote.
-pub fn pen(edge: f32, color: Rgba) -> impl IntoElement {
-  pixels(&PEN, edge, move |_| [Some(color.into()), None])
-}
-
 pub fn icon(rows: &'static Icon, color: Rgba) -> impl IntoElement {
   pixels(rows, 22.0, move |_| [Some(color.into()), None])
 }
@@ -329,6 +322,11 @@ pub fn orb() -> impl IntoElement {
   )
   .flex_none()
   .size(px(32.0))
+}
+
+/// The mark of what the user wrote.
+pub fn pen(edge: f32, color: Rgba) -> impl IntoElement {
+  pixels(&PEN, edge, move |_| [Some(color.into()), None])
 }
 
 pub fn pixels(

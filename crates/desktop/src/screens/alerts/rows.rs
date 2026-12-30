@@ -9,6 +9,24 @@ use std::{
 use gpui_kit::{App, FocusHandle, Window};
 use mako_model::{Item, ItemId};
 
+/// Where the focus can be in one row.
+pub struct Row {
+  /// The button that edits the item.
+  pub main: FocusHandle,
+  pub remove: FocusHandle,
+  pub row: FocusHandle,
+}
+
+impl Row {
+  fn new(cx: &App) -> Self {
+    Self {
+      main: cx.focus_handle().tab_index(0).tab_stop(true),
+      remove: cx.focus_handle().tab_index(0).tab_stop(true),
+      row: cx.focus_handle(),
+    }
+  }
+}
+
 /// The rows of a list, by their items.
 pub struct Rows {
   /// The items that went away since the report before, each with the one that comes after it.
@@ -41,6 +59,12 @@ impl Rows {
       .map_or(&self.title, |row| &row.remove)
   }
 
+  /// Puts the focus on the row of an item, and scrolls the page to it.
+  pub fn focus(&self, id: ItemId, window: &mut Window, cx: &mut App) {
+    window.focus(self.get(id).map_or(&self.title, |row| &row.row), cx);
+    self.reveal.replace(Some((id, Rc::new(Cell::new(true)))));
+  }
+
   /// Takes in a new list, and notes where the focus goes when its item is not on it any more.
   pub fn follow(&mut self, old: &[ItemId], new: &[ItemId], cx: &App) {
     for id in new {
@@ -52,12 +76,6 @@ impl Rows {
       let next = after.or_else(|| old[..at].iter().rev().find(|next| new.contains(next)));
       self.gone.extend(self.rows.remove(id).map(|row| (row, next.copied())));
     }
-  }
-
-  /// Puts the focus on the row of an item, and scrolls the page to it.
-  pub fn focus(&self, id: ItemId, window: &mut Window, cx: &mut App) {
-    window.focus(self.get(id).map_or(&self.title, |row| &row.row), cx);
-    self.reveal.replace(Some((id, Rc::new(Cell::new(true)))));
   }
 
   pub fn get(&self, id: ItemId) -> Option<&Row> {
@@ -103,23 +121,5 @@ impl Rows {
 
   pub const fn title(&self) -> &FocusHandle {
     &self.title
-  }
-}
-
-/// Where the focus can be in one row.
-pub struct Row {
-  /// The button that edits the item.
-  pub main: FocusHandle,
-  pub remove: FocusHandle,
-  pub row: FocusHandle,
-}
-
-impl Row {
-  fn new(cx: &App) -> Self {
-    Self {
-      main: cx.focus_handle().tab_index(0).tab_stop(true),
-      remove: cx.focus_handle().tab_index(0).tab_stop(true),
-      row: cx.focus_handle(),
-    }
   }
 }
