@@ -405,9 +405,10 @@ mod tests {
 
     #[test]
     fn it_finds_a_mark_in_base64_wherever_it_starts() {
-      for before in ["", "s", "sa", "sam", "sam:"] {
+      // The last two bytes are no text. They give the two characters that differ between the kinds of Base64.
+      for before in [&b""[..], b"s", b"sa", b"sam", b"sam:", b"\xfb\xff"] {
         for after in ["", "x", "xy"] {
-          let text = format!("{before}{}{after}", PLACE.mark());
+          let text = [before, PLACE.mark().as_bytes(), after.as_bytes()].concat();
           for encoded in [BASE64_STANDARD.encode(&text), BASE64_URL_SAFE_NO_PAD.encode(&text)] {
             for around in ["", "a", "a/b", "abc"] {
               let line = format!("https://box.lan/{around}{encoded}{around}");

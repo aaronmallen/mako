@@ -289,6 +289,50 @@ fn serve_securely(mut stream: TcpStream, config: Arc<ServerConfig>, state: &(Mut
 mod tests {
   use super::*;
 
+  mod reply {
+    use super::*;
+
+    mod send {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      /// Notes how many bytes come before each flush.
+      #[derive(Default)]
+      struct Recorder {
+        flushed: Vec<usize>,
+        waiting: usize,
+      }
+
+      impl Read for Recorder {
+        fn read(&mut self, _: &mut [u8]) -> Result<usize> {
+          Ok(0)
+        }
+      }
+
+      impl Write for Recorder {
+        fn flush(&mut self) -> Result<()> {
+          self.flushed.push(std::mem::take(&mut self.waiting));
+          Ok(())
+        }
+
+        fn write(&mut self, bytes: &[u8]) -> Result<usize> {
+          self.waiting += bytes.len();
+          Ok(bytes.len())
+        }
+      }
+
+      #[test]
+      fn it_sends_each_byte_of_a_drip_by_itself() {
+        let mut stream = Recorder::default();
+        Reply::Drip(Duration::ZERO).send(&mut stream).unwrap();
+        assert!(stream.flushed.len() > 10);
+        assert_eq!(stream.flushed, vec![1; stream.flushed.len()]);
+        assert_eq!(stream.waiting, 0);
+      }
+    }
+  }
+
   mod site {
     use super::*;
 
@@ -308,7 +352,7 @@ mod tests {
     }
 
     mod answer {
-      use std::time::Instant;
+      use std::{io::ErrorKind, time::Instant};
 
       use pretty_assertions::assert_eq;
 
@@ -363,10 +407,18 @@ mod tests {
         let site = Site::http();
         site.answer([Reply::Silence, Reply::Endless]);
         let mut silent = open(&site, GET);
+        // The other request could get this reply if it came first.
+        site.wait_for(1);
         silent.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
-        assert!(silent.read(&mut [0]).is_err());
+        let error = silent.read(&mut [0]).unwrap_err();
+        assert!(
+          matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock),
+          "{error}"
+        );
         let mut much = vec![0; 1 << 20];
-        open(&site, GET).read_exact(&mut much).unwrap();
+        let mut endless = open(&site, GET);
+        endless.set_read_timeout(Some(PATIENCE)).unwrap();
+        endless.read_exact(&mut much).unwrap();
         assert!(much.ends_with(b"aaaa"));
       }
 
