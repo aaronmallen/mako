@@ -242,7 +242,7 @@ pub enum UpdateOrders {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateState {
-  /// The reason, for Mako to show.
+  /// The reason, for Mako to show. An agent up to 26.12.3 sends the whole error.
   Failed(String),
   /// It has not tried since it started.
   #[default]

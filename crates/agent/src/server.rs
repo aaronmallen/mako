@@ -2154,6 +2154,19 @@ mod tests {
         assert_eq!(lab.releases.downloads(), 3);
       }
 
+      #[tokio::test]
+      async fn it_sends_nothing_that_the_new_version_printed() {
+        let lab = Lab::current().await;
+        let program = b"#!/bin/sh\necho cannot open /home/one/secret >&2\nexit 1\n";
+        lab.releases.offer("99.9.9", program, Fault::None);
+        let mut socket = lab.connect(0, UpdateState::Idle).await;
+        say(&mut socket, ORDER).await;
+        assert_eq!(hear_update(&mut socket).await, Some((1, UpdateState::Installing)));
+        let reason = "The new version does not start on this host.";
+        let failed = UpdateState::Failed(reason.into());
+        assert_eq!(hear_update(&mut socket).await, Some((1, failed)));
+      }
+
       #[test]
       fn it_shows_two_makos_a_failure_and_then_an_update() {
         let wait = |what: &str, is_done: &dyn Fn() -> bool| {
@@ -2192,7 +2205,9 @@ mod tests {
         lab.releases.offer("99.9.9", NEW, Fault::None);
         std::fs::remove_file(lab.folder.path().join("mako-agent")).unwrap();
         assert!(makos[0].update_agent("box"));
-        all(&AgentUpdate::Failed("No such file or directory (os error 2)".into()));
+        all(&AgentUpdate::Failed(
+          "The agent cannot put the new version in its place.".into(),
+        ));
 
         std::fs::write(lab.folder.path().join("mako-agent"), "the old version").unwrap();
         std::fs::set_permissions(

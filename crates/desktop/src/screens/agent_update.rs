@@ -109,7 +109,7 @@ impl Mako {
         Tone::Bad,
         "update failed",
         "Agent update failed",
-        format!("Version {version} still runs."),
+        format!("Version {version} still runs. The log of the agent on the host says more."),
       )
       .with_press(Press::Again)
       .with_reason(reason),

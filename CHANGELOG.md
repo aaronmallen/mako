@@ -12,6 +12,9 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - The watcher no longer reads the processes of this computer each second, for the same reason.
 - Only you can open the folder and the database of the history. Mako also closes one from before that others could open,
   and says so in its log.
+- When the update of an agent fails, the agent sends Mako a short reason and keeps the whole error in its own log, which
+  Mako now points to. The error could hold a path on that host, and anyone who can reach the agent can ask how the
+  update went.
 
 ### Fixed
 

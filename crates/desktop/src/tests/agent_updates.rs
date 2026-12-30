@@ -274,7 +274,8 @@ fn it_marks_the_hosts_on_overview() {
   for (name, sign, _) in expected {
     assert_eq!(stage.label(&format!("mark-{name}")).as_deref(), sign, "{name}");
   }
-  let failed = "Open failed, Agent update failed. The download stopped. Version 26.12.2 still runs.";
+  let failed = "Open failed, Agent update failed. The download stopped. Version 26.12.2 still runs. The log of the \
+                agent on the host says more.";
   assert_eq!(stage.label("host-failed").unwrap(), failed);
   assert_eq!(stage.label("host-off").unwrap(), "Open off");
   stage.turn_theme(Mode::Dark);
@@ -385,13 +386,18 @@ fn it_says_how_each_agent_does() {
     ),
     (
       "failed",
-      Some("Agent update failed. The download stopped. Version 26.12.2 still runs.".into()),
+      Some(
+        "Agent update failed. The download stopped. Version 26.12.2 still runs. The log of the agent on the host says \
+         more."
+          .into(),
+      ),
       again("failed"),
     ),
     (
       "failed-long",
       Some(format!(
-        "Agent update failed. {LONG_REASON} Version 26.12.2 still runs."
+        "Agent update failed. {LONG_REASON} Version 26.12.2 still runs. The log of the agent on the host says \
+         more."
       )),
       again("failed-long"),
     ),

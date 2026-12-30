@@ -86,7 +86,12 @@ pub async fn watch(updater: Option<Updater>, orders: &Orders) -> PathBuf {
       Ok(None) => orders.end(UpdateState::Newest),
       Err(error) => {
         eprintln!("mako-agent: cannot update: {error}");
-        orders.end(UpdateState::Failed(error.to_string()));
+        // Anyone who can reach this agent can hear this, so the error itself stays in the log.
+        let reason = match &error {
+          Error::Update(error) => error.reason(),
+          _ => "The update stopped.",
+        };
+        orders.end(UpdateState::Failed(reason.into()));
       }
     }
   }

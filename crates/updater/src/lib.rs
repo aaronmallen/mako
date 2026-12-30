@@ -114,6 +114,28 @@ pub enum Error {
   Version(#[from] semver::Error),
 }
 
+impl Error {
+  /// One of a few sentences for people elsewhere. Unlike the error itself, it holds nothing that a program or a server
+  /// said, such as a path on this computer.
+  pub const fn reason(&self) -> &'static str {
+    use cargo_packager_updater::Error as Library;
+
+    match self {
+      Self::Address(_) | Self::Version(_) => "The agent cannot get the new release.",
+      Self::Busy => "Another update of the agent does not end.",
+      Self::DoesNotStart(_) => "The new version does not start on this host.",
+      Self::Installed(_) => "The agent cannot tell which version is installed. Try again.",
+      Self::Io(_) => "The agent cannot put the new version in its place.",
+      Self::Lock(_) => "The agent cannot keep other updates out of its folder. Try again.",
+      Self::Missing(_) | Self::Update(Library::TargetNotFound(_)) => "The new release has no agent for this host.",
+      Self::Update(Library::Base64(_) | Library::Minisign(_) | Library::SignatureUtf8(_)) => {
+        "The signature of the new version is wrong."
+      }
+      Self::Update(_) => "The agent cannot get the new release.",
+    }
+  }
+}
+
 /// How much of a download has arrived, for another thread to read.
 #[derive(Debug, Default)]
 pub struct Progress {
