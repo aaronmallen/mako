@@ -152,6 +152,7 @@ requests() {
   printf '@@ ready %s\n' "$1"
   while read -r word rest; do
     case "$word $rest" in
+    "ping "*) printf '@@ pong %s\n' "$rest" ;;
     # A shell can print a word about a program that was ended. It must not pass for the reason of a lost connection.
     "read all" | "read quick" | "read slow" | "read gpu") answer "$rest" </dev/null 2>/dev/null & ;;
     esac

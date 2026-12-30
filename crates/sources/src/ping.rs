@@ -51,17 +51,19 @@ impl Ping {
     }
   }
 
-  pub(crate) fn due(&mut self, now: Instant) -> Option<u64> {
+  pub(crate) fn check(&mut self, now: Instant) {
     // A late wake may win the race with a reply that is already waiting.
     self.stalled = self.sent.is_some() && now - self.checked > Duration::from_millis(50);
     self.checked = now;
-    if let Some(sent) = self.sent {
-      if now - sent < LIFE {
-        return None;
-      }
+    if self.sent.is_some_and(|sent| now - sent >= LIFE) {
+      self.sent = None;
       self.missing = Latency::NoAnswer;
     }
-    if now < self.next {
+  }
+
+  pub(crate) fn due(&mut self, now: Instant) -> Option<u64> {
+    self.check(now);
+    if self.sent.is_some() || now < self.next {
       return None;
     }
     self.bytes = 0;
@@ -85,6 +87,13 @@ impl Ping {
 
   pub(crate) fn received(&mut self, bytes: usize) {
     self.bytes = self.bytes.saturating_add(bytes);
+  }
+
+  pub(crate) fn reading_ended(&mut self, elapsed: Duration) {
+    if elapsed >= LIFE {
+      self.last = None;
+      self.missing = Latency::Busy;
+    }
   }
 
   /// Keeps measuring while the reader waits for a message, including the answer to a call.
@@ -113,6 +122,10 @@ impl Ping {
         }
       }
     }
+  }
+
+  pub(crate) fn waiting(&self) -> bool {
+    self.sent.is_some()
   }
 
   pub(crate) fn wake(&self) -> Instant {
@@ -160,6 +173,23 @@ mod tests {
         ping.answer(sent + WAKE * 2, number);
         assert_eq!(ping.latency(sent + WAKE * 2), Latency::Milliseconds(20.0));
         assert_eq!(ping.latency(sent + WAKE + LIFE), Latency::NoAnswer);
+      }
+    }
+
+    mod reading_ended {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_marks_a_reading_that_outlasted_the_measurement_busy() {
+        let start = Instant::now();
+        let mut ping = Ping::new(start);
+        let sent = start + EVERY;
+        let number = ping.due(sent).unwrap();
+        ping.answer(sent + WAKE, number);
+        ping.reading_ended(LIFE + WAKE);
+        assert_eq!(ping.latency(sent + LIFE + WAKE), Latency::Busy);
       }
     }
   }

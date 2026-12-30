@@ -12,6 +12,7 @@ use tokio::{
 use crate::{
   Error, Event,
   pace::Pace,
+  ping::Ping,
   source::{Looks, Reporter},
 };
 
@@ -83,9 +84,9 @@ pub async fn run(program: &Path, host: &Target, pace: &mut Pace, reporter: &mut 
   };
   let complaint = tokio::spawn(complaint(stderr));
   // No alert reads a process.
-  let script = mako_collector::script(!reporter.is_watcher());
-  // A host that ends early closes this. Its output ends then too, and `ssh` says why.
-  let _ = stdin.write_all(script.as_bytes()).await;
+  let mut outgoing = mako_collector::script(!reporter.is_watcher()).into_bytes();
+  let mut ping = Ping::new(Instant::now());
+  let mut started = None;
   let mut lines = BufReader::new(stdout).take(inventory::OUTPUT_LIMIT).lines();
   let mut parser = Parser::default();
   let mut connected = false;
@@ -95,11 +96,21 @@ pub async fn run(program: &Path, host: &Target, pace: &mut Pace, reporter: &mut 
   let next = look(program, host, reporter.looks());
   pin!(next);
   loop {
+    ping.check(Instant::now());
     let request = requests.as_mut().and_then(|requests| {
       requests.step = pace.shown().filter(|_| parser.has_groups(pace.fast().is_some()));
       requests.next()
     });
     tokio::select! {
+      // Keep reading and counting down even when the host takes no input.
+      written = stdin.write(&outgoing), if !outgoing.is_empty() => {
+        match written {
+          Ok(count) if count > 0 => { outgoing.drain(..count); }
+          // A host that ends early closes this. Its output ends then too, and `ssh` says why.
+          _ => outgoing.clear(),
+        }
+      }
+      () = sleep_until(ping.wake()), if ping.waiting() => {},
       line = timeout_at(lost_at, lines.next_line()) => {
         let line = line??;
         // The end of a line may be missing here, so what came of it does not count.
@@ -109,6 +120,13 @@ pub async fn run(program: &Path, host: &Target, pace: &mut Pace, reporter: &mut 
         let Some(line) = line else {
           break;
         };
+        if let Some(number) = line.strip_prefix("@@ pong ") {
+          if let Ok(number) = number.parse() {
+            ping.answer(Instant::now(), number);
+          }
+          continue;
+        }
+        ping.received(line.len() + 1);
         match parser.push(&line)? {
           Heard::End(group, snapshot) => {
             lines.get_mut().set_limit(inventory::OUTPUT_LIMIT);
@@ -116,14 +134,18 @@ pub async fn run(program: &Path, host: &Target, pace: &mut Pace, reporter: &mut 
               requests.ended(group, Instant::now());
             }
             if matches!(group, Group::All | Group::Quick) {
-              lost_at = Instant::now() + PATIENCE;
+              let now = Instant::now();
+              if let Some(started) = started.take() {
+                ping.reading_ended(now - started);
+              }
+              lost_at = now + PATIENCE;
             }
             if let Some(snapshot) = snapshot {
               if !connected {
                 reporter.send(Event::Connected("key login · no agent".into()));
                 connected = true;
               }
-              reporter.send(Event::Snapshot(snapshot));
+              reporter.send(Event::Snapshot(Box::new(snapshot.with_latency(ping.latency(Instant::now())))));
             }
           }
           Heard::Other => {}
@@ -146,9 +168,16 @@ pub async fn run(program: &Path, host: &Target, pace: &mut Pace, reporter: &mut 
           sleep_until(due).await;
         }
         Some(group)
-      }, if request.is_some() => if let (Some(group), Some(requests)) = (group, &mut requests) {
-        requests.asked(group, Instant::now());
-        let _ = stdin.write_all(group.request().as_bytes()).await;
+      }, if request.is_some() && outgoing.is_empty() => if let (Some(group), Some(requests)) = (group, &mut requests) {
+        let now = Instant::now();
+        if matches!(group, Group::All | Group::Quick) {
+          started = Some(now);
+          if let Some(number) = ping.due(now) {
+            outgoing.extend_from_slice(format!("ping {number}\n").as_bytes());
+          }
+        }
+        requests.asked(group, now);
+        outgoing.extend_from_slice(group.request().as_bytes());
       },
       result = &mut next, if connected => {
         reporter.look(result);
@@ -606,7 +635,7 @@ Host key verification failed.\r
 
   #[cfg(unix)]
   mod run {
-    use mako_model::SourceType;
+    use mako_model::{Latency, SourceType};
     use pretty_assertions::assert_eq;
     use tokio::sync::{mpsc, watch};
 
@@ -615,6 +644,54 @@ Host key verification failed.\r
     const FAST: Duration = Duration::from_millis(100);
     const REFUSED: &str = "me@pi.lan: Permission denied (publickey).";
 
+    async fn measure(address: &str, delay: u64) {
+      let folder = tempfile::tempdir().unwrap();
+      let ssh = stand_in::StandIn::new(folder.path());
+      let starts = folder.path().join("starts");
+      ssh.run(&format!(
+        r#"
+        echo started >> '{}'
+        while read -r line && [ "$line" != serve ]; do :; done
+        echo '@@ ready Linux'
+        count=0
+        while read -r word rest; do
+          if [ "$word" = ping ]; then
+            sleep 0.{delay:03}
+            sleep 0.{delay:03}
+            echo "@@ pong $rest"
+            continue
+          fi
+          count=$((count + 1))
+          if [ "$count" = 2 ]; then sleep 2; fi
+          printf 'all %s\n' '<' '|@@ uptime' "|$count 1" '|@@ stat' '|cpu 1 1 1 1 1 1 1 1' '|@@ load' '|1 1 1' '>'
+        done"#,
+        starts.display()
+      ));
+      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let source = crate::Source::new(Target::new("pi", address, SourceType::Ssh));
+      let task = tokio::spawn(source.with_ssh(ssh.path()).run(sender));
+      let mut lowest = f64::INFINITY;
+      for _ in 0..5 {
+        loop {
+          match timeout(PATIENCE, receiver.recv()).await.unwrap().unwrap() {
+            Event::Connected(_) => {}
+            Event::Snapshot(snapshot) => {
+              if let Latency::Milliseconds(ms) = snapshot.latency() {
+                assert!(ms < 2000.0);
+                lowest = lowest.min(ms);
+              }
+              break;
+            }
+            other => panic!("{other:?}"),
+          }
+        }
+      }
+      task.abort();
+      assert_eq!(std::fs::read_to_string(starts).unwrap(), "started\n");
+      let round_trip = (delay * 2) as f64;
+      assert!((round_trip..=round_trip + 50.0).contains(&lowest), "{lowest}");
+    }
+
     #[tokio::test]
     async fn it_asks_again_after_each_answer_and_never_twice() {
       let folder = tempfile::tempdir().unwrap();
@@ -622,7 +699,7 @@ Host key verification failed.\r
       let asked = folder.path().join("asked");
       ssh.run(&format!(
         "while read -r line && [ \"$line\" != serve ]; do :; done; echo Welcome.; echo '@@ ready Linux'; \
-         while read -r line; do echo \"$line\" >> '{}'; [ \"$(wc -l < '{}')\" -lt 3 ] || continue; \
+         while read -r line; do case \"$line\" in ping\\ *) continue ;; esac; echo \"$line\" >> '{}'; [ \"$(wc -l < '{}')\" -lt 3 ] || continue; \
          printf 'all %s\\n' '<' '|@@ uptime' \"|$(wc -l < '{}') 1\" '|@@ stat' '|cpu 1 1 1 1 1 1 1 1' '|@@ load' '|1 1 1' '>'; done",
         asked.display(),
         asked.display(),
@@ -727,6 +804,7 @@ Host key verification failed.\r
     #[tokio::test]
     async fn it_loses_a_host_that_sends_no_reading() {
       for script in [
+        "exec sleep 60",
         "while echo Welcome.; do sleep 0.01; done",
         "echo '@@ ready Linux'; while echo '@@ pong 1'; do sleep 0.01; done",
         // It answers for the GPUs alone.
@@ -759,6 +837,11 @@ Host key verification failed.\r
         assert_eq!(end.unwrap_err().to_string(), "the host stopped answering");
         assert!((45..=50).contains(&waited), "{waited}");
       }
+    }
+
+    #[tokio::test]
+    async fn it_measures_both_ways_over_one_session_with_or_without_a_port() {
+      tokio::join!(measure("alias", 40), measure("alias:2222", 120));
     }
 
     #[tokio::test]

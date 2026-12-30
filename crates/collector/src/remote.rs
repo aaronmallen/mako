@@ -786,7 +786,8 @@ mod tests {
           if index == 1 {
             std::thread::sleep(std::time::Duration::from_millis(210));
           }
-          self.send(Group::All.request());
+          self.send(&format!("ping {index}\n{}", Group::All.request()));
+          assert_eq!(self.line(), format!("@@ pong {index}"));
           let snapshot = loop {
             match parser.push(&self.line()).unwrap() {
               Heard::End(_, snapshot) => break snapshot,
@@ -872,6 +873,33 @@ mod tests {
           scope.spawn(move || Host::start(&shell, &super::super::script(true), None).read(count));
         }
       });
+    }
+
+    #[test]
+    fn it_answers_pings_before_each_long_process_list() {
+      let script =
+        with_reading("section processes; awk 'BEGIN {for (i=1;i<=2000;i++) print i, \"user 1.0 20000 job\"}'");
+      for shell in shells() {
+        let mut host = Host::start(&shell, &script, None);
+        for number in 1..=3 {
+          host.send(&format!("ping {number}\nread all\n"));
+          assert_eq!(host.line(), format!("@@ pong {number}"));
+          assert_eq!(host.line(), "all <");
+          let mut parser = Parser {
+            is_ready: true,
+            ..Parser::default()
+          };
+          loop {
+            let line = host.line();
+            if line == "all >" {
+              break;
+            }
+            parser.push(&line).unwrap();
+          }
+          assert_eq!(parser.texts[0].lines().count(), 2001);
+          assert!(parser.texts[0].ends_with("2000 user 1.0 20000 job\n"));
+        }
+      }
     }
 
     #[test]
