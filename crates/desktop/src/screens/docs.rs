@@ -43,6 +43,8 @@ const TWO_COLUMNS: f32 = 960.0;
 
 /// How the docs of a host look on its page.
 pub struct DocsScreen {
+  /// The log on the page with the logs of all hosts.
+  changes: LogScreen,
   /// The address that was copied last.
   copied: Option<String>,
   /// Whether the page shows the docs in place of the live panels.
@@ -60,9 +62,10 @@ pub struct DocsScreen {
 impl DocsScreen {
   pub fn new(window: &mut Window, cx: &mut Context<Mako>) -> Self {
     Self {
+      changes: LogScreen::new(LogPlace::Changes, window, cx),
       copied: None,
       is_open: false,
-      log: LogScreen::new(window, cx),
+      log: LogScreen::new(LogPlace::Host, window, cx),
       notes: NotesScreen::new(cx),
       open_facts: HashSet::new(),
       software: Software::new(window, cx),
@@ -74,13 +77,14 @@ impl DocsScreen {
 
   /// Reads the files anew, as after a change of folder.
   pub fn forget(&mut self) {
+    self.changes.forget();
     self.log.forget();
     self.notes.forget();
   }
 
   /// Whether the user writes notes, or in the log.
   pub const fn is_editing(&self) -> bool {
-    self.notes.is_editing() || self.log.is_writing()
+    self.notes.is_editing() || self.log.is_writing() || self.changes.is_writing()
   }
 
   /// Whether what shows has too many rows for the page to draw them all.
@@ -89,7 +93,10 @@ impl DocsScreen {
   }
 
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
-    self.log.is_typing(window, cx) || self.notes.is_typing(window, cx) || self.software.is_typing(window, cx)
+    self.changes.is_typing(window, cx)
+      || self.log.is_typing(window, cx)
+      || self.notes.is_typing(window, cx)
+      || self.software.is_typing(window, cx)
   }
 
   /// Goes from the text that the user writes to its buttons. It returns whether the user was in the text.
@@ -98,7 +105,7 @@ impl DocsScreen {
     if is_typing {
       window.focus(&self.notes.focus, cx);
     }
-    is_typing || self.log.leave_text(window, cx)
+    is_typing || self.log.leave_text(window, cx) || self.changes.leave_text(window, cx)
   }
 
   /// Opens the page of a host as it was left.
@@ -132,6 +139,27 @@ impl DocsScreen {
     self.software.stop_search(window, cx);
   }
 
+  /// The log on this page.
+  const fn log_on(&self, at: LogPlace) -> &LogScreen {
+    match at {
+      LogPlace::Changes => &self.changes,
+      LogPlace::Host => &self.log,
+    }
+  }
+
+  const fn log_on_mut(&mut self, at: LogPlace) -> &mut LogScreen {
+    match at {
+      LogPlace::Changes => &mut self.changes,
+      LogPlace::Host => &mut self.log,
+    }
+  }
+
+  /// Whether the log on this page offers to take back a delete.
+  #[cfg(test)]
+  pub const fn can_undo_on(&self, at: LogPlace) -> bool {
+    self.log_on(at).undo.is_some()
+  }
+
   /// The entry that the keyboard is on.
   #[cfg(test)]
   pub fn current_change(&self) -> Option<String> {
@@ -141,6 +169,12 @@ impl DocsScreen {
   #[cfg(test)]
   pub fn entry_field(&self) -> Option<gpui_kit::Entity<gpui_kit::base::input::TextareaState>> {
     self.log.field()
+  }
+
+  /// The text of the form on this page.
+  #[cfg(test)]
+  pub fn entry_on(&self, at: LogPlace) -> Option<gpui_kit::Entity<gpui_kit::base::input::TextareaState>> {
+    self.log_on(at).field()
   }
 
   #[cfg(test)]
@@ -202,6 +236,15 @@ struct Fact {
   values: Vec<String>,
 }
 
+/// The page that a change log stands on. Each has a search, folds, a form and an undo of its own.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LogPlace {
+  /// The page with the logs of all hosts.
+  Changes,
+  /// The page of one host.
+  Host,
+}
+
 impl Mako {
   /// The two buttons that pick what the page of a host shows.
   pub(super) fn docs_switch(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -238,7 +281,7 @@ impl Mako {
       .iter()
       .position(|(tab, _)| *tab == self.docs.tab)
       .unwrap_or_default();
-    if self.docs.tab == DocsTab::Log && self.press_in_log(key, window, cx) {
+    if self.docs.tab == DocsTab::Log && self.press_in_log(LogPlace::Host, key, window, cx) {
       return true;
     }
     let next = match key {
@@ -312,7 +355,7 @@ impl Mako {
       })
       .child(list(state.clone(), draw).size_full())
       .child(scroll::page(&state))
-      .children(is_log.then(|| self.log_news(cx)).flatten())
+      .children(is_log.then(|| self.log_news(LogPlace::Host, cx)).flatten())
       .test_support()
       .into_any_element()
   }
@@ -704,7 +747,7 @@ impl Mako {
     let part = || panel(palette).border_y_0();
     if index > 0 {
       let row = if is_log {
-        self.log_row(index - 1, cx)
+        self.log_row(LogPlace::Host, index - 1, cx)
       } else {
         self.software_row(index - 1, cx)
       };

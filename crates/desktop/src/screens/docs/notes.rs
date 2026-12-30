@@ -22,7 +22,7 @@ use mako_config::DocsTab;
 use mako_docs::{Notes, Problem, Saved, notes::STARTER};
 use mako_monitor::{HostState, LogOf};
 
-use super::blank;
+use super::{LogPlace, blank};
 use crate::{
   app::Mako,
   format,
@@ -235,10 +235,10 @@ impl Mako {
 
   /// Saves what the user writes, in the notes or in the log.
   pub(crate) fn save_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    if self.docs.log.is_writing() {
-      self.save_entry(window, cx);
-    } else {
-      self.save_notes(window, cx);
+    let places = [LogPlace::Host, LogPlace::Changes];
+    match places.into_iter().find(|at| self.docs.log_on(*at).is_writing()) {
+      Some(at) => self.save_entry(at, window, cx),
+      None => self.save_notes(window, cx),
     }
   }
 

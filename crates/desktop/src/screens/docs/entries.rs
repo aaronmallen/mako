@@ -20,6 +20,7 @@ use mako_model::Entry;
 use mako_monitor::LogOf;
 
 use super::{
+  LogPlace,
   log::{Key, LogScreen, Thing, day_name, short_day, today, when},
   notes::{Leave, help, reason},
 };
@@ -69,14 +70,21 @@ impl LogScreen {
 
 impl Mako {
   /// Opens the form for a new entry.
-  pub(super) fn add_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    self.docs.log.page.reset();
-    self.write(self.docs.log.log(), Target::New, None, Some(today()), window, cx);
+  pub(crate) fn add_entry(&mut self, at: LogPlace, window: &mut Window, cx: &mut Context<Self>) {
+    self.docs.log_on(at).page.reset();
+    self.write(
+      (at, self.docs.log_on(at).log()),
+      Target::New,
+      None,
+      Some(today()),
+      window,
+      cx,
+    );
   }
 
   /// Opens the form for the comment on the entry that the keyboard is on.
-  pub(super) fn comment_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    if let Some(thing) = self.docs.log.here()
+  pub(super) fn comment_here(&mut self, at: LogPlace, window: &mut Window, cx: &mut Context<Self>) {
+    if let Some(thing) = self.docs.log_on(at).here()
       && let ItemKind::Found {
         comment,
         entry,
@@ -86,12 +94,19 @@ impl Mako {
       && self.can_write_log(&thing.key.log)
     {
       let log = thing.key.log.clone();
-      self.write(log, Target::Comment(entry.clone()), comment.clone(), None, window, cx);
+      self.write(
+        (at, log),
+        Target::Comment(entry.clone()),
+        comment.clone(),
+        None,
+        window,
+        cx,
+      );
     }
   }
 
   /// The buttons under the words of the user: "Edit" and "Delete", or "Comment" for an entry of Mako that has none.
-  pub(super) fn log_buttons(&self, thing: &Thing, can_write: bool, cx: &Context<Self>) -> Option<Div> {
+  pub(super) fn log_buttons(&self, at: LogPlace, thing: &Thing, can_write: bool, cx: &Context<Self>) -> Option<Div> {
     let palette = &self.palette;
     let clock = self.settings.clock();
     let day = thing
@@ -135,7 +150,7 @@ impl Mako {
         .text_size(px(18.0))
         .when(!can_write, |button| button.cursor_default().opacity(0.4))
     };
-    let (key, at) = (&thing.key, thing.day);
+    let (key, found) = (&thing.key, thing.day);
     let [comment, edit, delete] = names;
     let write = {
       let (log, target, text) = (key.log.clone(), target.clone(), text.clone());
@@ -143,9 +158,9 @@ impl Mako {
         if can_write {
           let day = match target {
             Target::Comment(_) => None,
-            _ => at,
+            _ => found,
           };
-          this.write(log.clone(), target.clone(), text.clone(), day, window, cx);
+          this.write((at, log.clone()), target.clone(), text.clone(), day, window, cx);
         }
       })
     };
@@ -167,8 +182,8 @@ impl Mako {
       Target::Comment(entry) => Place::Comment(entry),
       Target::New => return None,
       Target::Yours(_, id) => Place::Yours {
-        day: at.unwrap_or_else(today),
-        from: at,
+        day: found.unwrap_or_else(today),
+        from: found,
         id,
       },
     };
@@ -185,7 +200,7 @@ impl Mako {
           quiet(format!("log delete {key}"), delete)
             .on_click(cx.listener(move |this, _, window, cx| {
               if can_write {
-                this.delete_words(log.clone(), place.clone(), text.clone(), noun, window, cx);
+                this.delete_words((at, log.clone()), place.clone(), text.clone(), noun, window, cx);
               }
             }))
             .child("Delete")
@@ -196,9 +211,9 @@ impl Mako {
   }
 
   /// The form, where it is open.
-  pub(super) fn log_form(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+  pub(super) fn log_form(&self, at: LogPlace, cx: &Context<Self>) -> Option<Stateful<Div>> {
     let palette = &self.palette;
-    let writing = self.docs.log.writing.as_ref()?;
+    let writing = self.docs.log_on(at).writing.as_ref()?;
     let is_comment = matches!(writing.target, Target::Comment(_));
     let title = match (&writing.target, &writing.before) {
       (Target::Comment(_), None) => "Comment on this entry",
@@ -285,7 +300,7 @@ impl Mako {
           .child(error)
           .test_support()
       }))
-      .children(writing.ask.as_ref().map(|ask| self.log_ask(ask, writing.target.noun(), cx)))
+      .children(writing.ask.as_ref().map(|ask| self.log_ask(at, ask, writing.target.noun(), cx)))
       .child(
         div()
           .flex()
@@ -295,7 +310,7 @@ impl Mako {
           .child(
             button("log-save", "Save", palette)
               .border_color(palette.accent)
-              .on_click(cx.listener(|this, _, window, cx| this.save_entry(window, cx)))
+              .on_click(cx.listener(move |this, _, window, cx| this.save_entry(at, window, cx)))
               .px(px(14.0))
               .track_focus(&writing.focus)
               .when(is_off, |button| button.cursor_default().opacity(0.4))
@@ -305,12 +320,12 @@ impl Mako {
           )
           .child(
             button("log-cancel", "Cancel", palette)
-              .on_click(cx.listener(|this, _, window, cx| match &mut this.docs.log.writing {
+              .on_click(cx.listener(move |this, _, window, cx| match &mut this.docs.log_on_mut(at).writing {
                 Some(writing) if writing.is_dirty(cx) && !writing.is_saving => {
                   writing.ask = Some(Ask::Discard);
                   cx.notify();
                 }
-                _ => this.close_entry(window, cx),
+                _ => this.close_entry(at, window, cx),
               }))
               .px(px(14.0))
               .when(writing.is_saving, |button| button.cursor_default().opacity(0.4))
@@ -332,9 +347,9 @@ impl Mako {
   }
 
   /// The way to add an entry, or the form for it, and what went from the log last.
-  pub(super) fn log_writer(&self, can_write: bool, cx: &Context<Self>) -> Div {
+  pub(super) fn log_writer(&self, at: LogPlace, can_write: bool, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
-    let log = &self.docs.log;
+    let log = self.docs.log_on(at);
     let is_adding = log
       .writing
       .as_ref()
@@ -352,7 +367,7 @@ impl Mako {
       .px(px(20.0))
       .map(|writer| {
         if is_adding {
-          return writer.children(self.log_form(cx));
+          return writer.children(self.log_form(at, cx));
         }
         writer.child(
           div()
@@ -366,7 +381,7 @@ impl Mako {
                 .border_color(palette.accent)
                 .on_click(cx.listener(move |this, _, window, cx| {
                   if can_write {
-                    this.add_entry(window, cx);
+                    this.add_entry(at, window, cx);
                   }
                 }))
                 .px(px(14.0))
@@ -410,7 +425,7 @@ impl Mako {
           .child(line)
           .child(
             button("log-undo", "Undo", palette)
-              .on_click(cx.listener(|this, _, window, cx| this.undo_delete(window, cx)))
+              .on_click(cx.listener(move |this, _, window, cx| this.undo_delete(at, window, cx)))
               .px(px(14.0))
               .track_focus(&undo.focus)
               .child("Undo")
@@ -422,43 +437,49 @@ impl Mako {
 
   /// Whether the user may leave the log now, as `may_leave` says of the notes.
   pub(super) fn may_leave_log(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) -> bool {
-    let Some(writing) = &mut self.docs.log.writing else {
-      self.docs.log.undo = None;
-      self.docs.log.said = None;
-      return true;
-    };
-    if !writing.is_dirty(cx) && !writing.is_saving {
-      self.docs.log.writing = None;
-      return true;
+    for at in [LogPlace::Host, LogPlace::Changes] {
+      let log = self.docs.log_on_mut(at);
+      let Some(writing) = &mut log.writing else {
+        log.undo = None;
+        log.said = None;
+        continue;
+      };
+      if !writing.is_dirty(cx) && !writing.is_saving {
+        log.writing = None;
+        continue;
+      }
+      writing.leave = Some(leave);
+      if !writing.is_saving {
+        writing.ask = Some(Ask::Leave);
+        window.focus(&writing.focus, cx);
+      }
+      cx.notify();
+      return false;
     }
-    writing.leave = Some(leave);
-    if !writing.is_saving {
-      writing.ask = Some(Ask::Leave);
-      window.focus(&writing.focus, cx);
-    }
-    cx.notify();
-    false
+    true
   }
 
-  /// Keeps words that are not saved in a file beside the log, when nobody can answer any more.
+  /// Keeps words that are not saved in a file beside their log, when nobody can answer any more.
   pub(super) fn rescue_entry(&self, cx: &App) {
-    let log = &self.docs.log;
-    if let Some(writing) = log.writing.as_ref().filter(|writing| writing.is_dirty(cx))
-      && let Err(problem) = self
-        .monitor
-        .keep_aside(&writing.log, FILE, &writing.field.read(cx).value())
-    {
-      let name = match &*writing.log {
-        LogOf::Host(host) => host,
-        LogOf::Lab => "the lab",
-      };
-      log::error!("{name}: the words that were not saved are lost: {problem}");
+    for at in [LogPlace::Host, LogPlace::Changes] {
+      let log = self.docs.log_on(at);
+      if let Some(writing) = log.writing.as_ref().filter(|writing| writing.is_dirty(cx))
+        && let Err(problem) = self
+          .monitor
+          .keep_aside(&writing.log, FILE, &writing.field.read(cx).value())
+      {
+        let name = match &*writing.log {
+          LogOf::Host(host) => host,
+          LogOf::Lab => "the lab",
+        };
+        log::error!("{name}: the words that were not saved are lost: {problem}");
+      }
     }
   }
 
   /// Saves what the form holds.
-  pub(super) fn save_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let Some(writing) = &mut self.docs.log.writing else {
+  pub(crate) fn save_entry(&mut self, at: LogPlace, window: &mut Window, cx: &mut Context<Self>) {
+    let Some(writing) = &mut self.docs.log_on_mut(at).writing else {
       return;
     };
     if writing.is_saving {
@@ -507,22 +528,22 @@ impl Mako {
       text: Some(typed.trim().to_owned()),
     };
     writing.is_saving = true;
-    let (monitor, log) = (self.monitor.clone(), writing.log.clone());
+    let (monitor, log, form) = (self.monitor.clone(), writing.log.clone(), writing.form.clone());
     let saving = cx
       .background_executor()
       .spawn(async move { monitor.note(&log, &change) });
     cx.spawn_in(window, async move |this, cx| {
       let noted = saving.await;
       let _ = this.update_in(cx, |this, window, cx| {
-        this.take_noted(noted, (typed, typed_day), window, cx)
+        this.take_noted((at, &form), noted, (typed, typed_day), window, cx)
       });
     })
     .detach();
   }
 
   /// Ends the form without a save, unless one is on its way. Its result is for this form alone.
-  fn close_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let Some(writing) = self.docs.log.writing.take_if(|writing| !writing.is_saving) else {
+  fn close_entry(&mut self, at: LogPlace, window: &mut Window, cx: &mut Context<Self>) {
+    let Some(writing) = self.docs.log_on_mut(at).writing.take_if(|writing| !writing.is_saving) else {
       return;
     };
     cx.notify();
@@ -530,14 +551,14 @@ impl Mako {
       return self.finish_leave(leave, window, cx);
     }
     match writing.key() {
-      Some(key) => self.docs.log.focus_row(key, window, cx),
-      None => window.focus(&self.docs.log.add_focus, cx),
+      Some(key) => self.docs.log_on_mut(at).focus_row(key, window, cx),
+      None => window.focus(&self.docs.log_on(at).add_focus, cx),
     }
   }
 
   fn delete_words(
     &mut self,
-    of: Arc<LogOf>,
+    (at, of): (LogPlace, Arc<LogOf>),
     place: Place,
     text: String,
     noun: &'static str,
@@ -557,16 +578,19 @@ impl Mako {
     cx.spawn_in(window, async move |this, cx| {
       let (of, noted) = deleting.await;
       let _ = this.update_in(cx, |this, window, cx| {
-        let log = &mut this.docs.log;
+        let is_shown = this.shows_log(at);
+        let log = this.docs.log_on_mut(at);
         // The log of another host is open now, and this is no news of it.
-        if log.log() != of {
+        if !log.has(&of) {
           return;
         }
         log.said = None;
         match noted {
           Ok(Noted::Done(_)) => {
             let focus = cx.focus_handle().tab_index(0).tab_stop(true);
-            window.focus(&focus, cx);
+            if is_shown {
+              window.focus(&focus, cx);
+            }
             log.undo = Some(Undo {
               change: Change {
                 before: None,
@@ -609,13 +633,13 @@ impl Mako {
           }
           Err(problem) => log.said = Some(format!("Your {noun} was not deleted: {}.", reason(&problem))),
         }
-        this.read_log_now(None, cx);
+        this.read_log_now(at, None, cx);
       });
     })
     .detach();
   }
 
-  fn log_ask(&self, ask: &Ask, noun: &'static str, cx: &Context<Self>) -> impl IntoElement + use<> {
+  fn log_ask(&self, at: LogPlace, ask: &Ask, noun: &'static str, cx: &Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
     let (title, body) = match ask {
       Ask::Conflict(theirs) => (
@@ -645,7 +669,7 @@ impl Mako {
         let to = theirs
           .day
           .map_or_else(|| "a place with no day".into(), |day| short_day(day, today()));
-        let mine = self.docs.log.writing.as_ref();
+        let mine = self.docs.log_on(at).writing.as_ref();
         let has_two = mine.is_some_and(|writing| writing.field.read(cx).value().trim() != theirs.text);
         let mut body = format!("Another Mako moved it to {to}. Mako changed nothing. Pick which day and text to keep.");
         if has_two {
@@ -667,15 +691,16 @@ impl Mako {
           .into(),
       ),
     };
-    let choice = |id: &'static str, label: &'static str, act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-      button(id, label, palette)
-        .on_click(cx.listener(move |this, _, window, cx| act(this, window, cx)))
-        .px(px(14.0))
-        .child(label)
-        .test_support()
-    };
-    let go_on = choice("log-go-on", "Keep writing", |this, window, cx| {
-      if let Some(writing) = &mut this.docs.log.writing {
+    let choice =
+      |id: &'static str, label: &'static str, act: fn(&mut Self, LogPlace, &mut Window, &mut Context<Self>)| {
+        button(id, label, palette)
+          .on_click(cx.listener(move |this, _, window, cx| act(this, at, window, cx)))
+          .px(px(14.0))
+          .child(label)
+          .test_support()
+      };
+    let go_on = choice("log-go-on", "Keep writing", |this, at, window, cx| {
+      if let Some(writing) = &mut this.docs.log_on_mut(at).writing {
         writing.ask = None;
         if writing.leave.take() == Some(Leave::News) {
           window.focus(&this.banner.news, cx);
@@ -694,11 +719,11 @@ impl Mako {
           "Take the file’s"
         };
         vec![
-          choice("log-mine", "Keep mine", |this, window, cx| {
-            this.settle_entry(true, window, cx)
+          choice("log-mine", "Keep mine", |this, at, window, cx| {
+            this.settle_entry(at, true, window, cx)
           }),
-          choice("log-theirs", theirs, |this, window, cx| {
-            this.settle_entry(false, window, cx);
+          choice("log-theirs", theirs, |this, at, window, cx| {
+            this.settle_entry(at, false, window, cx);
           }),
           go_on,
         ]
@@ -706,11 +731,11 @@ impl Mako {
       Ask::Discard => vec![discard(), go_on],
       Ask::Failed(_) => vec![choice("log-again", "Try again", Self::save_entry), go_on],
       Ask::Gone => vec![
-        choice("log-write-again", "Save", |this, window, cx| {
-          if let Some(writing) = &mut this.docs.log.writing {
+        choice("log-write-again", "Save", |this, at, window, cx| {
+          if let Some(writing) = &mut this.docs.log_on_mut(at).writing {
             writing.before = None;
           }
-          this.save_entry(window, cx);
+          this.save_entry(at, window, cx);
         }),
         discard(),
         go_on,
@@ -736,8 +761,8 @@ impl Mako {
   }
 
   /// Answers which of two texts stays. The other one goes in a file beside the log first.
-  fn settle_entry(&mut self, keeps_mine: bool, window: &mut Window, cx: &mut Context<Self>) {
-    let Some(writing) = &mut self.docs.log.writing else {
+  fn settle_entry(&mut self, at: LogPlace, keeps_mine: bool, window: &mut Window, cx: &mut Context<Self>) {
+    let Some(writing) = &mut self.docs.log_on_mut(at).writing else {
       return;
     };
     let Some(Ask::Conflict(theirs) | Ask::Moved(theirs)) = &writing.ask else {
@@ -756,22 +781,25 @@ impl Mako {
     if keeps_mine {
       writing.before = Some(theirs.text);
       writing.found = theirs.day;
-      self.save_entry(window, cx);
+      self.save_entry(at, window, cx);
     } else {
-      self.read_log_now(None, cx);
-      self.close_entry(window, cx);
+      self.read_log_now(at, None, cx);
+      self.close_entry(at, window, cx);
     }
   }
 
-  /// Goes on after a save. `saved` is the text and the day that were sent.
+  /// Goes on after a save from this form. `saved` is the text and the day that were sent.
   fn take_noted(
     &mut self,
+    (at, form): (LogPlace, &FocusHandle),
     noted: Result<Noted, Problem>,
     saved: (SharedString, SharedString),
     window: &mut Window,
     cx: &mut Context<Self>,
   ) {
-    let Some(writing) = &mut self.docs.log.writing else {
+    let is_shown = self.shows_log(at);
+    let writing = self.docs.log_on_mut(at).writing.as_mut();
+    let Some(writing) = writing.filter(|writing| writing.form == *form) else {
       return;
     };
     writing.is_saving = false;
@@ -816,24 +844,27 @@ impl Mako {
       writing.found = format::read_day(&saved.1, today());
       writing.from = saved;
       writing.ask = writing.leave.is_some().then_some(Ask::Leave);
-      return self.read_log_now(None, cx);
+      return self.read_log_now(at, None, cx);
     }
     let leave = writing.leave.take();
-    let log = &mut self.docs.log;
+    let log = self.docs.log_on_mut(at);
     log.writing = None;
     log.undo = None;
     log.said = Some(said.into());
     if let Some(leave) = leave {
-      self.read_log_now(None, cx);
+      self.read_log_now(at, None, cx);
       return self.finish_leave(leave, window, cx);
     }
-    log.focus_row(key.clone(), window, cx);
+    log.set_current(key.clone());
+    if is_shown {
+      log.take_focus(window, cx);
+    }
     // An entry can go to another day, but a comment is where the user wrote it.
-    self.read_log_now((!is_comment).then_some(key), cx);
+    self.read_log_now(at, (!is_comment).then_some(key), cx);
   }
 
-  fn undo_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let Some(undo) = &self.docs.log.undo else {
+  fn undo_delete(&mut self, at: LogPlace, window: &mut Window, cx: &mut Context<Self>) {
+    let Some(undo) = &self.docs.log_on(at).undo else {
       return;
     };
     let (change, of, noun) = (undo.change.clone(), undo.log.clone(), undo.noun);
@@ -845,29 +876,33 @@ impl Mako {
     cx.spawn_in(window, async move |this, cx| {
       let (of, noted) = writing.await;
       let _ = this.update_in(cx, |this, window, cx| {
-        if this.docs.log.log() != of {
+        let is_shown = this.shows_log(at);
+        let log = this.docs.log_on_mut(at);
+        if !log.has(&of) {
           return;
         }
         let mut key = None;
         match noted {
           Ok(Noted::Done(id)) => {
-            this.docs.log.undo = None;
-            this.docs.log.take_focus(window, cx);
+            log.undo = None;
+            if is_shown {
+              log.take_focus(window, cx);
+            }
             key = Some(Key {
               log: of,
               name: id.into(),
             });
           }
           Ok(Noted::Changed(_) | Noted::Twins) => {
-            this.docs.log.said = Some(format!(
+            log.said = Some(format!(
               "Somebody wrote another {noun} there meanwhile, so yours did not come back."
             ));
           }
           Err(problem) => {
-            this.docs.log.said = Some(format!("Your {noun} did not come back: {}.", reason(&problem)));
+            log.said = Some(format!("Your {noun} did not come back: {}.", reason(&problem)));
           }
         }
-        this.read_log_now(key, cx);
+        this.read_log_now(at, key, cx);
       });
     })
     .detach();
@@ -876,27 +911,20 @@ impl Mako {
   /// Opens the form with these words for a log.
   fn write(
     &mut self,
-    of: Arc<LogOf>,
+    (at, of): (LogPlace, Arc<LogOf>),
     target: Target,
     text: Option<String>,
     day: Option<Date>,
     window: &mut Window,
     cx: &mut Context<Self>,
   ) {
-    if self
-      .docs
-      .log
-      .writing
-      .as_ref()
-      .is_some_and(|writing| writing.is_dirty(cx) || writing.is_saving)
-    {
+    let open = self.docs.log_on_mut(at).writing.as_mut();
+    if let Some(writing) = open.filter(|writing| writing.is_dirty(cx) || writing.is_saving) {
       // One form at a time. This leads back to the words that are not saved.
-      if let Some(writing) = &mut self.docs.log.writing {
-        if !writing.is_saving {
-          writing.ask = Some(Ask::Leave);
-        }
-        window.focus(&writing.focus, cx);
+      if !writing.is_saving {
+        writing.ask = Some(Ask::Leave);
       }
+      window.focus(&writing.focus, cx);
       return cx.notify();
     }
     let hint = match target {
@@ -926,7 +954,7 @@ impl Mako {
       cx.observe(&date, |_, _, cx| cx.notify()).detach();
       date
     });
-    let log = &mut self.docs.log;
+    let log = self.docs.log_on_mut(at);
     log.said = None;
     log.writing = Some(Writing {
       ask: None,
@@ -945,8 +973,8 @@ impl Mako {
     });
     cx.notify();
     // The form makes its entry taller, and only a frame tells how much.
-    cx.on_next_frame(window, |this, _, cx| {
-      this.docs.log.reveal_form();
+    cx.on_next_frame(window, move |this, _, cx| {
+      this.docs.log_on(at).reveal_form();
       cx.notify();
     });
   }

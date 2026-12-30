@@ -24,7 +24,7 @@ use mako_model::{Entry, EntryKind, Line, Sign};
 use mako_monitor::{Fetched, HostState, LogOf};
 
 use super::{
-  DocsState,
+  DocsState, LogPlace,
   entries::{Undo, Writing},
   notes::reason,
 };
@@ -190,6 +190,8 @@ pub struct LogScreen {
   pub(super) add_focus: FocusHandle,
   /// When Mako last asked for the log, and whether the answer is on its way.
   asked: Option<(Instant, bool)>,
+  /// The page that it stands on.
+  at: LogPlace,
   /// How many entries show.
   count: usize,
   /// The entry that the keyboard is on.
@@ -198,9 +200,10 @@ pub struct LogScreen {
   /// The entry that the user went to by its date.
   found: Option<Key>,
   go_to: Entity<InputState>,
-  host: String,
   kind: Kind,
   made: Option<Made>,
+  /// The log that is open. On the page of all logs, it is the one that a new entry goes to.
+  of: Arc<LogOf>,
   opened: HashMap<Key, usize>,
   pub(super) page: LongPage<Row>,
   /// Why the file cannot be read.
@@ -223,15 +226,15 @@ pub struct LogScreen {
 }
 
 impl LogScreen {
-  pub fn new(window: &mut Window, cx: &mut Context<Mako>) -> Self {
+  pub fn new(at: LogPlace, window: &mut Window, cx: &mut Context<Mako>) -> Self {
     let find = cx.new(|cx| InputState::new(window, cx).placeholder("Search the log"));
     let go_to = cx.new(|cx| InputState::new(window, cx).placeholder("27 Dec 2026"));
     cx.observe(&find, |_, _, cx| cx.notify()).detach();
-    cx.subscribe(&go_to, |this, field, event: &InputEvent, cx| {
+    cx.subscribe(&go_to, move |this, field, event: &InputEvent, cx| {
       if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. })
         && let Some(day) = format::read_day(&field.read(cx).value(), today())
       {
-        this.docs.log.go_to_day(day, cx);
+        this.docs.log_on_mut(at).go_to_day(day, cx);
         cx.notify();
       }
     })
@@ -239,14 +242,18 @@ impl LogScreen {
     Self {
       add_focus: cx.focus_handle().tab_index(0).tab_stop(true),
       asked: None,
+      at,
       count: STEP,
       current: None,
       find,
       found: None,
       go_to,
-      host: String::new(),
       kind: Kind::All,
       made: None,
+      of: Arc::new(match at {
+        LogPlace::Changes => LogOf::Lab,
+        LogPlace::Host => LogOf::Host(String::new()),
+      }),
       opened: HashMap::new(),
       page: LongPage::new(cx),
       problem: None,
@@ -265,7 +272,7 @@ impl LogScreen {
 
   /// Puts the keyboard on this entry.
   pub(super) fn focus_row(&mut self, key: Key, window: &mut Window, cx: &mut App) {
-    self.current = Some(key);
+    self.set_current(key);
     self.take_focus(window, cx);
   }
 
@@ -309,6 +316,11 @@ impl LogScreen {
     self.waiting = None;
   }
 
+  /// Whether it shows this log now. A late answer about another one is no news here.
+  pub(super) fn has(&self, log: &LogOf) -> bool {
+    self.at == LogPlace::Changes || *self.of == *log
+  }
+
   /// The entry that the keyboard is on, or the first one.
   pub(super) fn here(&self) -> Option<Arc<Thing>> {
     let rows = self.page.rows();
@@ -338,13 +350,14 @@ impl LogScreen {
 
   /// The log that is open.
   pub(super) fn log(&self) -> Arc<LogOf> {
-    Arc::new(LogOf::Host(self.host.clone()))
+    self.of.clone()
   }
 
   /// Turns to the log of another host, from its top.
   pub fn open(&mut self, host: &str, window: &mut Window, cx: &mut App) {
-    if self.host != host {
-      host.clone_into(&mut self.host);
+    let of = LogOf::Host(host.to_owned());
+    if *self.of != of {
+      self.of = Arc::new(of);
       self.forget();
     }
     if let Some((read, _)) = self.waiting.take() {
@@ -383,6 +396,11 @@ impl LogScreen {
   pub fn search(&self, window: &mut Window, cx: &mut App) {
     self.page.reset();
     self.find.update(cx, |find, cx| find.focus(window, cx));
+  }
+
+  /// Makes this the entry that the keyboard comes to in the log.
+  pub(super) fn set_current(&mut self, key: Key) {
+    self.current = Some(key);
   }
 
   pub fn stop_search(&self, window: &mut Window, cx: &mut App) {
@@ -586,28 +604,30 @@ impl Mako {
     let is_due = log
       .asked
       .is_none_or(|(at, is_waiting)| !is_waiting && at.elapsed() >= EVERY);
-    let is_shown = matches!(&self.screen, Screen::Host(name) if *name == log.host);
-    if !is_due || !is_shown || !self.docs.shows(DocsTab::Log) || self.settings.docs().is_none() {
+    let Screen::Host(host) = &self.screen else {
+      return;
+    };
+    if !is_due || !self.shows_log(LogPlace::Host) || self.settings.docs().is_none() {
       return;
     }
+    let host = host.clone();
     let log = &mut self.docs.log;
     log.asked = Some((Instant::now(), true));
     log.turn += 1;
     let turn = log.turn;
     let latest = log.waiting.as_ref().map(|(read, _)| read).or(log.seen.as_ref());
     let stamp = latest.map(|read| read.stamp);
-    let (monitor, host, of) = (self.monitor.clone(), log.host.clone(), log.log());
+    let (monitor, of) = (self.monitor.clone(), log.log());
     let reading = cx.background_executor().spawn(async move {
-      let read = monitor.log(&of, stamp).map(|read| {
+      monitor.log(&of, stamp).map(|read| {
         read.map(|(stamp, page)| Read {
           stamp,
           things: things(&of, page),
         })
-      });
-      (host, read)
+      })
     });
     cx.spawn(async move |this, cx| {
-      let (host, read) = reading.await;
+      let read = reading.await;
       let _ = this.update(cx, |this, cx| {
         // Any other answer is of a host that the user left, of another folder, or from before a change of the user.
         if this.docs.log.turn == turn && this.docs.log.asked.is_some() {
@@ -759,7 +779,7 @@ impl Mako {
           .child(count)
           .test_support()
       }))
-      .child(self.log_writer(self.can_write_log(&log.log()), cx))
+      .child(self.log_writer(LogPlace::Host, self.can_write_log(&log.log()), cx))
       .children(state_box)
       .children(unwritten.map(|reason| {
         let title = format!("Mako cannot write the change log of {name}");
@@ -814,9 +834,9 @@ impl Mako {
   }
 
   /// The button that shows entries that came while the user reads. It stays at the bottom of the window.
-  pub(super) fn log_news(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+  pub(super) fn log_news(&self, at: LogPlace, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
     let palette = &self.palette;
-    let label = match self.docs.log.waiting() {
+    let label = match self.docs.log_on(at).waiting() {
       0 => return None,
       1 => "1 new entry. Show it".to_owned(),
       count => format!("{} new entries. Show them", format::count(count)),
@@ -833,8 +853,8 @@ impl Mako {
           button("log-news", label.clone(), palette)
             .bg(palette.wash)
             .border_color(palette.accent)
-            .on_click(cx.listener(|this, _, window, cx| {
-              let log = &mut this.docs.log;
+            .on_click(cx.listener(move |this, _, window, cx| {
+              let log = this.docs.log_on_mut(at);
               if let Some((read, _)) = log.waiting.take() {
                 let find = log.finding(cx);
                 let mut things = read.things.iter();
@@ -857,9 +877,9 @@ impl Mako {
     )
   }
 
-  pub(super) fn log_row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
+  pub(super) fn log_row(&self, at: LogPlace, index: usize, cx: &Context<Self>) -> AnyElement {
     let palette = &self.palette;
-    let log = &self.docs.log;
+    let log = self.docs.log_on(at);
     let row = log.page.rows().get(index);
     match row {
       None => div().into_any_element(),
@@ -892,8 +912,8 @@ impl Mako {
         .py(px(16.0))
         .child(
           button("log-older", "Show older", palette)
-            .on_click(cx.listener(|this, _, _, cx| {
-              this.docs.log.count += STEP;
+            .on_click(cx.listener(move |this, _, _, cx| {
+              this.docs.log_on_mut(at).count += STEP;
               cx.notify();
             }))
             .px(px(14.0))
@@ -907,26 +927,30 @@ impl Mako {
         form,
         open,
         thing,
-      }) => self.log_thing(thing, find.as_deref(), *open, form.is_some(), cx),
+      }) => self.log_thing(at, thing, find.as_deref(), *open, form.is_some(), cx),
     }
   }
 
   /// What the keyboard does in the log. It returns whether the key was one of its own.
-  pub(super) fn press_in_log(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-    let can_write = self.settings.docs().is_some() && self.can_write_log(&self.docs.log.log());
+  pub(super) fn press_in_log(&mut self, at: LogPlace, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    let can_write = self.settings.docs().is_some() && self.can_write_log(&self.docs.log_on(at).log());
     match key {
-      "c" => self.comment_here(window, cx),
-      "w" if can_write => self.add_entry(window, cx),
-      "/" | "f" => self.docs.log.search(window, cx),
+      "c" => self.comment_here(at, window, cx),
+      "w" if can_write => self.add_entry(at, window, cx),
+      "/" | "f" => self.docs.log_on(at).search(window, cx),
       "g" => {
-        self.docs.log.page.reset();
-        self.docs.log.go_to.update(cx, |field, cx| field.focus(window, cx));
+        self.docs.log_on(at).page.reset();
+        self
+          .docs
+          .log_on(at)
+          .go_to
+          .update(cx, |field, cx| field.focus(window, cx));
       }
       "down" | "j" => {
-        self.docs.log.step(1, window, cx);
+        self.docs.log_on_mut(at).step(1, window, cx);
       }
       "k" | "up" => {
-        if !self.docs.log.step(-1, window, cx) {
+        if !self.docs.log_on_mut(at).step(-1, window, cx) {
           self.focus_page(window, cx);
         }
       }
@@ -936,13 +960,23 @@ impl Mako {
   }
 
   /// Reads the log again at once, since the user changed it, and goes to this entry.
-  pub(super) fn read_log_now(&mut self, key: Option<Key>, cx: &mut Context<Self>) {
-    let log = &mut self.docs.log;
+  pub(super) fn read_log_now(&mut self, at: LogPlace, key: Option<Key>, cx: &mut Context<Self>) {
+    let log = self.docs.log_on_mut(at);
     log.asked = None;
     log.reveal = key;
     log.takes_next = true;
     self.follow_log(cx);
     cx.notify();
+  }
+
+  /// Whether the log on this page is what the user sees now.
+  pub(super) fn shows_log(&self, at: LogPlace) -> bool {
+    match (at, &self.screen) {
+      (LogPlace::Host, Screen::Host(name)) => {
+        self.docs.shows(DocsTab::Log) && *self.docs.log.of == LogOf::Host(name.clone())
+      }
+      _ => false,
+    }
   }
 
   fn fetched(&self, host: &str) -> Option<Fetched> {
@@ -973,6 +1007,7 @@ impl Mako {
 
   fn log_thing(
     &self,
+    at: LogPlace,
     thing: &Arc<Thing>,
     find: Option<&Find>,
     open: Option<usize>,
@@ -981,7 +1016,7 @@ impl Mako {
   ) -> AnyElement {
     let palette = &self.palette;
     let clock = self.settings.clock();
-    let log = &self.docs.log;
+    let log = self.docs.log_on(at);
     let is_current = log.current.as_ref().map_or_else(
       || first(log.page.rows()).is_some_and(|key| *key == thing.key),
       |current| *current == thing.key,
@@ -1009,7 +1044,7 @@ impl Mako {
           gpui_kit::MouseButton::Left,
           cx.listener({
             let key = key.clone();
-            move |this, _, _, _| this.docs.log.current = Some(key.clone())
+            move |this, _, _, _| this.docs.log_on_mut(at).current = Some(key.clone())
           }),
         )
         .px(px(8.0))
@@ -1020,10 +1055,10 @@ impl Mako {
     let outer = div().px(px(10.0)).py(px(2.0));
     let buttons = || {
       self
-        .log_buttons(thing, self.can_write_log(&thing.key.log), cx)
+        .log_buttons(at, thing, self.can_write_log(&thing.key.log), cx)
         .filter(|_| !has_form)
     };
-    let form = || has_form.then(|| self.log_form(cx)).flatten();
+    let form = || has_form.then(|| self.log_form(at, cx)).flatten();
     let small = |text: String| div().text_color(palette.muted).text_size(px(18.0)).child(text);
     match &thing.item.kind {
       ItemKind::Found {
@@ -1047,7 +1082,7 @@ impl Mako {
         let toggle = {
           let key = key.clone();
           move |this: &mut Self, cx: &mut Context<Self>| {
-            let opened = &mut this.docs.log.opened;
+            let opened = &mut this.docs.log_on_mut(at).opened;
             if opened.remove(&key).is_none() {
               opened.insert(key.clone(), FOLD);
             }
@@ -1130,7 +1165,7 @@ impl Mako {
                 article.child(
                   button(SharedString::from(format!("log more {key}")), label.clone(), palette)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                      this.docs.log.opened.insert(key.clone(), next);
+                      this.docs.log_on_mut(at).opened.insert(key.clone(), next);
                       cx.notify();
                     }))
                     .px(px(14.0))

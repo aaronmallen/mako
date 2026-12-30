@@ -8,6 +8,7 @@ use super::{
   notes::Lab,
   *,
 };
+use crate::screens::docs::LogPlace;
 
 /// An entry of Mako, since a log of none says so in the place of its count.
 const OLD: &str = "
@@ -276,6 +277,55 @@ fn it_keeps_a_day_that_changes_during_a_save() {
   let log = lab.log();
   assert!(log.contains(&heading(7)) && !log.contains(&heading(0)), "{log}");
   assert_eq!(log.matches("New fan").count(), 1);
+}
+
+#[test]
+fn it_keeps_a_form_on_each_page() {
+  let mut lab = lab(1200.0, &sample());
+  lab.stage.press(&["w"]);
+  lab.stage.write("On the host");
+  let (mako, window) = (lab.stage.mako.clone(), lab.stage.window);
+  lab
+    .stage
+    .cx
+    .update_window(window, |_, window, cx| {
+      mako.update(cx, |mako, cx| mako.add_entry(LogPlace::Changes, window, cx));
+      let field = mako.read(cx).docs.entry_on(LogPlace::Changes).unwrap();
+      field.update(cx, |field, cx| field.set_value("On the lab", window, cx));
+      mako.update(cx, |mako, cx| mako.save_entry(LogPlace::Changes, window, cx));
+    })
+    .unwrap();
+  lab.stage.wait("the save of the other page", |stage| {
+    stage.read(|mako| mako.docs.entry_on(LogPlace::Changes)).is_none()
+  });
+  let file = lab.docs.path().join("lab-log.md");
+  assert!(std::fs::read_to_string(&file).unwrap().contains("On the lab"));
+  assert_eq!(text(&mut lab), "On the host");
+  assert_eq!(lab.log(), sample());
+  lab.stage.click("log-save");
+  wait_for_form(&mut lab, false);
+  assert!(lab.log().contains("On the host"));
+  assert!(!std::fs::read_to_string(&file).unwrap().contains("On the host"));
+}
+
+#[test]
+fn it_keeps_a_late_delete_on_its_page() {
+  let mut lab = lab(1200.0, &sample());
+  // The answer waits until the next `draw`, and then another page is open.
+  lab.stage.press_only("log delete you-000001");
+  lab.stage.open(Screen::Servers);
+  lab.stage.wait("the answer", |stage| {
+    stage.read(|mako| mako.docs.can_undo_on(LogPlace::Host))
+  });
+  assert!(!lab.log().contains("New router."));
+  assert!(!lab.stage.read(|mako| mako.docs.can_undo_on(LogPlace::Changes)));
+  // It leaves the keyboard with the page that shows.
+  let (mako, window) = (lab.stage.mako.clone(), lab.stage.window);
+  let is_there = lab
+    .stage
+    .cx
+    .update_window(window, |_, window, cx| mako.read(cx).focus.is_focused(window));
+  assert!(is_there.unwrap());
 }
 
 #[test]
