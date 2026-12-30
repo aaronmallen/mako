@@ -868,15 +868,17 @@ impl Mako {
         (palette.gem(host.host().color()), values.collect::<Vec<_>>())
       })
       .collect::<Vec<_>>();
-    let highest = shown
-      .iter()
-      .flat_map(|(_, values)| values)
-      .filter(|(at, _)| *at >= span.0)
-      .filter_map(|(_, value)| *value)
-      .fold(0.0, f64::max);
+    let highest = || {
+      shown
+        .iter()
+        .flat_map(|(_, values)| values)
+        .filter(|(at, _)| *at >= span.0)
+        .filter_map(|(_, value)| *value)
+        .fold(0.0, f64::max)
+    };
     let top = match metric {
-      Metric::Load => format::ceiling(highest, 1.0),
-      Metric::Network => format::traffic_ceiling(highest, 1e6, units),
+      Metric::Load => format::ceiling(highest(), 1.0),
+      Metric::Network => format::traffic_ceiling(highest(), 1e6, units),
       _ => 100.0,
     };
     let lines = shown
