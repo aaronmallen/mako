@@ -75,6 +75,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   for those until its time was up. The same holds when it asks for approval.
 - The change log of a host calls a Debian package updated when only one of its two versions starts with the epoch `0:`.
   It said "Set back" for some.
+- When you change two lines of the notes, a save leaves the ending of each line between them, as long as you add and
+  remove no line. In a file with both kinds of line ending, Mako gave such a line another one.
 - A large text pasted into a field for a secret no longer stalls Mako or fills its memory. The field takes 10,000
   characters, but Mako made room for all of the text.
 - "Keep mine" ends the question about changed notes when the file has the same text by now. It wrote one more backup

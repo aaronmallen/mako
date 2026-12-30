@@ -45,7 +45,8 @@ impl Notes {
     text.trim_start_matches(MARK).replace("\r\n", "\n")
   }
 
-  /// The file with this text in it. Every line that stays keeps its end.
+  /// The file with this text in it. Every line that stays keeps its end. When the edit adds or removes lines, that holds
+  /// for the lines before its first change and after its last one. The rest end as the first line of the file does.
   fn with(&self, text: &str) -> String {
     let old = self.file.as_deref().unwrap_or_default();
     let start = if old.starts_with(MARK) { MARK } else { "" };
@@ -64,7 +65,11 @@ impl Notes {
     let is_windows = old.first().is_some_and(|line| line.ends_with("\r\n"));
     let mut file = start.to_owned();
     file.extend(old[..before].iter().copied());
-    for line in &new[before..new.len() - after] {
+    for (at, line) in new.iter().enumerate().take(new.len() - after).skip(before) {
+      if old.len() == new.len() && is_same(&(&old[at], line)) {
+        file.push_str(old[at]);
+        continue;
+      }
       match line
         .strip_suffix('\n')
         .filter(|line| is_windows && !line.ends_with('\r'))
@@ -226,6 +231,8 @@ mod tests {
         ("\u{feff}a\r\n", "a\n", "\u{feff}a\r\n"),
         ("a\n\n\tb  \n", "a\n\n\tb  \n", "a\n\n\tb  \n"),
         ("a\r\na\na\r\n", "a\na\n", "a\r\na\n"),
+        ("a\r\nb\nc\r\n", "x\nb\ny\n", "x\r\nb\ny\r\n"),
+        ("a\r\nb\nc\r\n", "x\nb\nc\ny\n", "x\r\nb\r\nc\r\ny\r\n"),
         ("a", "", ""),
         ("", "a", "a"),
       ] {
