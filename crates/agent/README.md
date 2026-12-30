@@ -40,10 +40,11 @@ default is `mako-agent` in the user's folder for state, and `--state` or `MAKO_A
 | `identity.json`  | The certificate and its key, and the secret for Mako 26.12.1 |
 | `inventory.json` | The last look at this host, to compare the next one with     |
 
-`changes.jsonl` only grows, with one entry a line, and only its owner can read it. Each entry has a name that stays the
-same: one for the folder, which starts with `a`, and a number. The agent writes `inventory.json` first, with the new
-entries in it, so a stop in between loses none. A look that finds nothing new changes no file but the time of
-`inventory.json`.
+`changes.jsonl` only grows, with one entry a line, and only its owner can read it. When others can open an old one, the
+agent takes that right from them and says so in its log. It uses no log that belongs to another user. Each entry has a
+name that stays the same: one for the folder, which starts with `a`, and a number. The agent writes `inventory.json`
+first, with the new entries in it, so a stop in between loses none. A look that finds nothing new changes no file but
+the time of `inventory.json`.
 
 The agent offers approval only when all of this is true. In every other case it sends stats, and its log says once why
 it offers none.

@@ -17,6 +17,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - When the update of an agent fails, the agent sends Mako a short reason and keeps the whole error in its own log, which
   Mako now points to. The error could hold a path on that host, and anyone who can reach the agent can ask how the
   update went.
+- Only you can open the list of what changed on a host. Its agent also closes one that others could open, such as after
+  a restore, and says so in its log. It does not use a list that belongs to another user.
 
 ### Fixed
 

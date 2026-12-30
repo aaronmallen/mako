@@ -165,10 +165,9 @@ impl ChangeLog {
       lines.push(b'\n');
     }
     let path = self.folder.join(LOG);
-    if let Err(error) = rights::create_file(&path)
-      && error.kind() != ErrorKind::AlreadyExists
-    {
-      return Err(error.into());
+    match rights::create_file(&path) {
+      Err(error) if error.kind() == ErrorKind::AlreadyExists => keep_private(&path)?,
+      file => drop(file?),
     }
     let mut file = OpenOptions::new().append(true).open(&path)?;
     let length = file.metadata()?.len();
@@ -247,6 +246,20 @@ impl State {
   }
 }
 
+/// Makes sure that this user owns the log and that nobody else can open it.
+fn keep_private(path: &Path) -> std::io::Result<()> {
+  let rights = rights::read(path)?;
+  if !rights.is_own {
+    let text = format!("{} belongs to another user", path.display());
+    return Err(std::io::Error::new(ErrorKind::PermissionDenied, text));
+  }
+  if rights.is_read_by_others || rights.is_written_by_others {
+    rights::make_private(path)?;
+    eprintln!("mako-agent: others could open {}, and now they cannot", path.display());
+  }
+  Ok(())
+}
+
 /// Keeps other agents out of the log. A file system with no locks lets this one go on.
 fn lock(path: &Path) -> Result<Option<File>, Error> {
   let file = match rights::create_file(path) {
@@ -307,10 +320,11 @@ fn read_state(path: &Path) -> Result<Option<State>, Error> {
 
 /// Cuts off half a line that a power cut left at the end, and gives the name of the last entry.
 fn repair(path: &Path) -> Result<Option<String>, Error> {
-  let file = match OpenOptions::new().read(true).write(true).open(path) {
+  match keep_private(path) {
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-    file => file?,
-  };
+    result => result?,
+  }
+  let file = OpenOptions::new().read(true).write(true).open(path)?;
   let mut reader = BufReader::new(&file);
   let (mut whole, mut last, mut line) = (0, Vec::new(), Vec::new());
   loop {
@@ -418,6 +432,27 @@ mod tests {
     }
   }
 
+  mod keep_private {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_refuses_what_another_user_owns() {
+      #[cfg(unix)]
+      let folder = "/".to_owned();
+      #[cfg(windows)]
+      let folder = std::env::var("SystemRoot").unwrap();
+      #[cfg(unix)]
+      if rustix::process::geteuid().is_root() {
+        return;
+      }
+      let error = keep_private(folder.as_ref()).unwrap_err();
+      assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+      assert!(error.to_string().contains("belongs to another user"), "{error}");
+    }
+  }
+
   mod open {
     use pretty_assertions::assert_eq;
 
@@ -499,6 +534,26 @@ mod tests {
       assert!(ChangeLog::open(folders[0].path()).is_err());
       drop(logs);
       assert!(ChangeLog::open(folders[0].path()).is_ok());
+    }
+
+    #[test]
+    fn it_makes_a_log_private_that_others_can_open() {
+      let folder = tempfile::tempdir().unwrap();
+      let path = folder.path().join(LOG);
+      let is_private = || {
+        let rights = rights::read(&path).unwrap();
+        !rights.is_read_by_others && !rights.is_written_by_others
+      };
+      ChangeLog::open(folder.path()).unwrap().push(HOUR, host("1")).unwrap();
+      rights::share(&path, "rw");
+      assert!(!is_private());
+      let mut log = ChangeLog::open(folder.path()).unwrap();
+      assert!(is_private());
+      // The same happens to a log that somebody opens up while the agent runs.
+      rights::share(&path, "r");
+      log.push(2 * HOUR, host("2")).unwrap();
+      assert!(is_private());
+      assert_eq!(numbers(&all(folder.path())), ["1", "2"]);
     }
 
     #[test]
