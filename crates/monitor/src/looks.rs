@@ -35,7 +35,11 @@ pub fn forget(store: &Store, host: &Host) -> Result<(), Error> {
   if looked.look().is_none() {
     return Ok(());
   }
-  let looked = looked.with_baseline(None).with_look(None).with_shown(None);
+  let looked = looked
+    .with_baseline(None)
+    .with_look(None)
+    .with_ports(None)
+    .with_shown(None);
   change.keep_look(host.name(), &looked, &[])?;
   change.commit()
 }
@@ -133,9 +137,14 @@ fn origin(host: &Host) -> String {
 }
 
 fn with_look(looked: Looked, look: Look) -> Looked {
-  let before = looked.look().as_ref().map(Look::inventory);
-  let shown = look.inventory().shown_after(before, looked.shown().as_ref());
-  looked.with_look(Some(look)).with_shown(Some(shown))
+  let ports = |look: &Look| look.inventory().ports().read().cloned();
+  let before = looked.ports().clone();
+  let before = before.or_else(|| looked.look().as_ref().and_then(ports));
+  let shown = look
+    .inventory()
+    .shown_after(before.as_deref().unwrap_or_default(), looked.shown().as_ref());
+  let ports = ports(&look).or(before);
+  looked.with_look(Some(look)).with_ports(ports).with_shown(Some(shown))
 }
 
 #[cfg(test)]
@@ -235,6 +244,31 @@ mod tests {
         let looked = load(&store, &pi).unwrap();
         assert_eq!(looked.look(), &Some(look(4, "6.2", 80)));
         assert!(looked.series().starts_with('m') && looked.series().len() == 13);
+      }
+    }
+
+    #[test]
+    fn it_counts_a_look_that_could_not_read_the_ports_as_no_look_at_them() {
+      let failed = |hour: i64| Look::new(hour * HOUR, Inventory::default().with_ports(Part::Failed("no".into())));
+      let looks = [
+        (look(1, "6.1", 22), 22),
+        (look(2, "6.1", 22), 22),
+        (failed(3), 22),
+        // 80 is new here, and 22 is gone for the first time.
+        (look(4, "6.1", 80), 22),
+        (failed(5), 22),
+        (failed(6), 22),
+        (look(7, "6.1", 80), 80),
+      ];
+      let folder = tempfile::tempdir().unwrap();
+      let store = open(&folder);
+      let pi = host(SourceType::Ssh, "pi.lan");
+      for (look, port) in looks {
+        let at = look.at() / HOUR;
+        keep(&store, &pi, look, true).unwrap();
+        let shown = load(&store, &pi).unwrap().shown().clone().unwrap();
+        let ports: Vec<_> = shown.ports().read().unwrap().iter().map(Port::number).collect();
+        assert_eq!(ports, [port], "{at}");
       }
     }
 

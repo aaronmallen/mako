@@ -397,10 +397,7 @@ mod tests {
       let locked = look();
       let failed = Part::Failed("a package manager is at work".into());
       assert_eq!(named(&locked), ("dnf".to_owned(), failed));
-      assert_eq!(
-        locked.shown_after(Some(&whole), Some(&whole)).software(),
-        whole.software()
-      );
+      assert_eq!(locked.shown_after(&[], Some(&whole)).software(), whole.software());
     }
 
     #[test]

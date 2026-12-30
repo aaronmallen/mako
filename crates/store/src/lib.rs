@@ -7,7 +7,7 @@ use std::{
 
 use getset::{CopyGetters, Getters, WithSetters};
 use mako_files::rights;
-use mako_model::{Baseline, Entry, Inventory, Look, Reading};
+use mako_model::{Baseline, Entry, Inventory, Look, Port, Reading};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use serde::{Deserialize, Serialize};
 
@@ -145,6 +145,9 @@ pub struct Looked {
   /// Where Mako read the host. At another place it is another computer.
   #[getset(get = "pub")]
   origin: String,
+  /// The ports of the last look that could read them. It is absent in a row that Mako 26.12.3 or before wrote.
+  #[getset(get = "pub")]
+  ports: Option<Vec<Port>>,
   /// What the names of those changes start with.
   #[getset(get = "pub")]
   series: String,
