@@ -30,6 +30,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   asks nothing.
 - On Windows, an agent removes only the old versions of itself that an update moved aside. It also removed files with a
   name that looks like one, such as `mako-agent2.old`.
+- Mako shows a disk that is mounted at a place such as `/development` or `/runtime`. It hid each one whose name starts
+  like a folder of the system, such as `/dev` or `/run`.
 - When a disk of an SSH host goes away, its page still shows what the other disks read and write. One reading showed
   nothing.
 - While dnf installs or updates packages, Docs keeps the last list of them. It showed an error in its place.

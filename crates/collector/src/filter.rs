@@ -15,6 +15,7 @@ pub fn is_storage(filesystem: &str, mount: &str) -> bool {
     "autofs", "cifs", "devfs", "devtmpfs", "efivarfs", "fuse.", "nfs", "none", "nullfs", "overlay", "ramfs", "smb",
     "squashfs", "tmpfs",
   ];
+  // One that ends in a slash hides only what is below it.
   let system = [
     "/System/Volumes/",
     "/boot",
@@ -26,7 +27,11 @@ pub fn is_storage(filesystem: &str, mount: &str) -> bool {
     "/var/lib/docker/",
     "/var/lib/kubelet/",
   ];
-  let hidden = system.iter().any(|prefix| mount.starts_with(prefix)) && mount != "/System/Volumes/Data";
+  let is_in = |place: &&str| {
+    let rest = mount.strip_prefix(*place);
+    rest.is_some_and(|rest| place.ends_with('/') || rest.is_empty() || rest.starts_with('/'))
+  };
+  let hidden = system.iter().any(is_in) && mount != "/System/Volumes/Data";
   !hidden && !pseudo.iter().any(|prefix| filesystem.starts_with(prefix))
 }
 
@@ -106,6 +111,38 @@ mod tests {
     #[test]
     fn it_keeps_virtual_interfaces_when_a_host_has_no_others() {
       assert_eq!(names(&["lo", "wg0"]), ["wg0"]);
+    }
+  }
+
+  mod is_storage {
+    use super::*;
+
+    #[test]
+    fn it_hides_a_system_mount_and_all_below_it() {
+      for mount in [
+        "/boot",
+        "/boot/efi",
+        "/dev/shm",
+        "/run/user/1000",
+        "/snap/core24/1",
+        "/System/Volumes/VM",
+      ] {
+        assert!(!is_storage("ext4", mount), "{mount}");
+      }
+    }
+
+    #[test]
+    fn it_shows_a_mount_whose_name_only_starts_like_one() {
+      for mount in [
+        "/bootstrap",
+        "/development",
+        "/efiles",
+        "/runtime",
+        "/var/lib/docker",
+        "/System/Volumes/Data",
+      ] {
+        assert!(is_storage("ext4", mount), "{mount}");
+      }
     }
   }
 
