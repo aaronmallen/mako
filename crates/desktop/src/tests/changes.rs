@@ -11,12 +11,18 @@ use super::{
   notes::Lab,
   *,
 };
-use crate::screens::docs_folder::Pick;
+use crate::screens::{docs::LogPlace, docs_folder::Pick};
 
+const SAVE: &str = if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" };
 const START: &str = "# Change log of the lab\n\n<!-- mako log 1 -->\n\nAll times are in UTC.\n\n## 2026-12-27\n";
 
 fn connected() -> Event {
   Event::Connected("agent".into())
+}
+
+fn draft(stage: &mut Stage) -> String {
+  let field = stage.read(|mako| mako.docs.entry_on(LogPlace::Changes)).unwrap();
+  stage.cx.update(|cx| field.read(cx).value().to_string())
 }
 
 fn hosts(stage: &mut Stage, states: Vec<HostState>) {
@@ -83,6 +89,51 @@ fn three(width: f32) -> Lab {
 }
 
 #[test]
+fn it_adds_to_the_lab_or_a_host_and_reveals_a_hidden_entry() {
+  let mut lab = three(560.0);
+  let stage = &mut lab.stage;
+  stage.resize(560.0, 2200.0);
+  stage.press(&["w"]);
+  assert_eq!(stage.label("changes-about").unwrap(), "About: The whole lab");
+  stage.write("New switch tgw");
+  stage.press(&[SAVE]);
+  stage.wait("saved for the lab", |stage| {
+    stage.label("log-said").as_deref() == Some("Entry saved for the whole lab.")
+  });
+  assert!(
+    fs::read_to_string(lab.docs.path().join("lab-log.md"))
+      .unwrap()
+      .contains("New switch tgw")
+  );
+  stage.press(&["home"]);
+  stage.click("changes-host");
+  stage.click("changes-choice-2");
+  stage.click("log-add");
+  assert_eq!(stage.label("changes-about").unwrap(), "About: box");
+  stage.write("New fan");
+  stage.click("changes-about");
+  stage.save("changes-about");
+  stage.click("changes-choice-2");
+  assert_eq!(stage.label("changes-about").unwrap(), "About: nas");
+  assert_eq!(draft(stage), "New fan");
+  stage.turn_theme(Mode::Dark);
+  stage.save("changes-adding");
+  stage.click("log-save");
+  stage.wait("saved but hidden", |stage| stage.shows("changes-show"));
+  assert_eq!(
+    stage.label("log-said").unwrap(),
+    "Entry saved for nas. The filters hide it."
+  );
+  stage.click("changes-show");
+  assert_eq!(stage.label("changes-host").unwrap(), "Show changes: All hosts");
+  assert!(
+    fs::read_to_string(lab.docs.path().join("nas/log.md"))
+      .unwrap()
+      .contains("New fan")
+  );
+}
+
+#[test]
 fn it_answers_a_question_on_servers_from_the_list_of_missing_logs() {
   let mut lab = three(900.0);
   let path = lab.docs.path().join("unknown");
@@ -110,6 +161,57 @@ fn it_asks_about_unsaved_words_before_leaving_a_host() {
   assert_eq!(lab.stage.read(|mako| mako.screen.clone()), Screen::Host("box".into()));
   lab.stage.click("log-discard");
   assert_eq!(lab.stage.read(|mako| mako.screen.clone()), Screen::Changes);
+}
+
+#[test]
+fn it_edits_and_moves_a_lab_entry_and_keeps_both_versions_on_conflict() {
+  let mut lab = three(900.0);
+  let path = lab.docs.path().join("lab-log.md");
+  let stage = &mut lab.stage;
+  stage.resize(900.0, 2200.0);
+  stage.click("log edit lab you-000001");
+  stage.write("Mine. ");
+  let file = fs::read_to_string(&path).unwrap();
+  fs::write(&path, file.replace("New switch.", "Their switch.")).unwrap();
+  stage.press(&[SAVE]);
+  stage.wait("a conflict", |stage| stage.shows("log-ask"));
+  assert!(stage.label("log-ask").unwrap().contains("lab-log (not kept"));
+  stage.click("log-mine");
+  stage.wait("saved", |stage| !stage.shows("log-save"));
+  assert!(fs::read_to_string(&path).unwrap().contains("Mine. New switch."));
+  assert!(fs::read_dir(lab.docs.path()).unwrap().flatten().any(|file| {
+    file.file_name().to_string_lossy().starts_with("lab-log (not kept")
+      && fs::read_to_string(file.path()).unwrap().contains("Their switch.")
+  }));
+  stage.click("log edit lab you-000001");
+  stage.press(&["tab", if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }]);
+  stage.write("1 Jan 2020");
+  stage.press(&[SAVE]);
+  stage.wait("moved", |stage| !stage.shows("log-save"));
+  assert!(fs::read_to_string(path).unwrap().contains("## 2020-01-01"));
+}
+
+#[test]
+fn it_edits_the_same_host_file_and_keeps_a_draft_after_an_outside_delete() {
+  let mut lab = three(900.0);
+  lab.write_log(&format!(
+    "{START}\n### You wrote\n\n<!-- mako you-000001 -->\n\nHost entry.\n"
+  ));
+  let stage = &mut lab.stage;
+  stage.resize(900.0, 2300.0);
+  stage.wait("outside entry", |stage| stage.shows("log edit host \"box\" you-000001"));
+  stage.click("log edit host \"box\" you-000001");
+  stage.write("Mine. ");
+  let file = lab.docs.path().join("box/log.md");
+  fs::write(&file, START).unwrap();
+  stage.wait("outside delete", |stage| !stage.shows("log host \"box\" you-000001"));
+  assert!(stage.shows("log-save"));
+  stage.press(&[SAVE]);
+  stage.wait("deleted", |stage| stage.shows("log-write-again"));
+  assert_eq!(draft(stage), "Mine. Host entry.");
+  stage.click("log-write-again");
+  stage.wait("back", |stage| !stage.shows("log-save"));
+  assert!(fs::read_to_string(file).unwrap().contains("Mine. Host entry."));
 }
 
 #[test]
@@ -197,6 +299,37 @@ fn it_goes_to_a_day_before_or_between_entries_and_ignores_bad_dates() {
     assert!(stage.label("changes-gap").unwrap().starts_with(prefix));
   }
   stage.save("changes-day");
+}
+
+#[test]
+fn it_keeps_a_draft_through_a_rename_removal_and_a_missing_folder() {
+  let mut lab = three(900.0);
+  lab.stage.click("changes-host");
+  lab.stage.click("changes-choice-3");
+  lab.stage.press(&["w"]);
+  lab.stage.write("My draft");
+  let renamed = Host::new("store", "127.0.0.1:2", SourceType::Ssh).unwrap();
+  lab.stage.monitor.edit_host("nas", renamed, "").unwrap();
+  lab.use_folder(true);
+  lab.stage.wait("rename", |stage| {
+    stage.label("changes-about").as_deref() == Some("About: store")
+  });
+  lab.stage.monitor.remove_host("store").unwrap();
+  lab.use_folder(true);
+  lab.stage.wait("removal", |stage| {
+    stage.label("changes-about").as_deref() == Some("About: Pick what it is about")
+  });
+  lab.stage.press(&[SAVE]);
+  assert_eq!(draft(&mut lab.stage), "My draft");
+  lab.stage.click("changes-about");
+  lab.stage.click("changes-choice-0");
+  let away = lab.docs.path().with_extension("away");
+  fs::rename(lab.docs.path(), &away).unwrap();
+  lab.stage.wait("a way to copy", |stage| stage.shows("log-copy"));
+  fs::rename(away, lab.docs.path()).unwrap();
+  assert_eq!(draft(&mut lab.stage), "My draft");
+  lab.stage.press(&["escape", "s"]);
+  assert!(lab.stage.shows("log-ask"));
 }
 
 #[test]
@@ -521,6 +654,29 @@ fn it_reads_the_folder_again_when_it_returns() {
   lab.stage.wait("folder back", |stage| {
     !stage.shows("changes-warning") && stage.shows("log lab you-000001")
   });
+}
+
+#[test]
+fn it_saves_a_copy_beside_the_lab_log_when_the_system_ends_mako() {
+  let mut lab = three(900.0);
+  let stage = &mut lab.stage;
+  stage.resize(900.0, 2100.0);
+  stage.press(&["w"]);
+  stage.write("Unsaved lab entry");
+  stage.press(&["escape"]);
+  let before = stage.gone();
+  for way in ["system close", "close button", "Quit", "restart"] {
+    stage.leave_app(way);
+    assert!(stage.shows("log-ask"));
+    assert_eq!(stage.gone(), before);
+    stage.click("log-go-on");
+    assert_eq!(draft(stage), "Unsaved lab entry");
+  }
+  stage.cx.update(|cx| stage.mako.read(cx).rescue_notes(cx));
+  assert!(fs::read_dir(lab.docs.path()).unwrap().flatten().any(|file| {
+    file.file_name().to_string_lossy().starts_with("lab-log (not kept")
+      && fs::read_to_string(file.path()).unwrap().contains("Unsaved lab entry")
+  }));
 }
 
 #[test]

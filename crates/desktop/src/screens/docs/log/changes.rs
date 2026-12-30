@@ -42,6 +42,7 @@ impl LogScreen {
           things: Arc::new(visible),
         });
         self.waiting = Some((read, count));
+        self.reveal_saved(cx);
         return;
       }
     }
@@ -235,6 +236,10 @@ impl Mako {
   pub(super) fn follow_changes(&mut self, cx: &mut Context<Self>) {
     let log = &mut self.docs.changes;
     log.picker.follow(self.settings.hosts());
+    log.about.follow(self.settings.hosts());
+    if let Some(writing) = &mut log.writing {
+      writing.follow(log.about.of.as_ref());
+    }
     let folder = self.settings.docs().clone();
     let order: Vec<_> = self
       .settings
@@ -397,7 +402,8 @@ impl Mako {
   }
 
   pub(crate) fn press_changes(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-    matches!(key, "j" | "k" | "up" | "down" | "g" | "/" | "f") && self.press_in_log(LogPlace::Changes, key, window, cx)
+    matches!(key, "j" | "k" | "up" | "down" | "g" | "/" | "f" | "w")
+      && self.press_in_log(LogPlace::Changes, key, window, cx)
   }
 
   pub(crate) fn render_changes(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -447,6 +453,20 @@ impl Mako {
 
   pub(crate) fn scroll_changes(&self, distance: Pixels) {
     self.docs.changes.page.state().scroll_by(distance);
+  }
+
+  pub(in crate::screens::docs) fn show_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let log = &mut self.docs.changes;
+    let Some(key) = log.hidden.take() else {
+      return;
+    };
+    log.kind = Kind::All;
+    log.stop_search(window, cx);
+    self.pick_host(false, None, window, cx);
+    let log = &mut self.docs.changes;
+    log.follow(cx);
+    log.reveal = Some(key);
+    log.reveal_saved(cx);
   }
 
   fn changes_empty(&self, cx: &App) -> Option<Div> {
@@ -514,7 +534,7 @@ impl Mako {
               .flex_1()
               .min_w(px(220.0)),
           )
-          .child(self.host_picker(cx))
+          .child(self.host_picker(false, cx))
           .child(go_to(log, palette)),
       )
       .child(self.log_kinds(
@@ -558,7 +578,7 @@ impl Mako {
                   let log = &mut this.docs.changes;
                   log.kind = Kind::All;
                   log.stop_search(window, cx);
-                  this.pick_host(None, window, cx);
+                  this.pick_host(false, None, window, cx);
                 }))
                 .child("Show everything")
                 .test_support(),
@@ -596,6 +616,11 @@ impl Mako {
             .child(self.changes_filters(cx))
             .children(self.changes_less(cx))
             .children(self.changes_progress())
+            .child(self.log_writer(
+              LogPlace::Changes,
+              self.settings.docs().is_some() && !self.docs_folder.has_folder_problem() && log.problem.is_none(),
+              cx,
+            ))
             .children(self.changes_empty(cx)),
         )
     } else if index > log.page.rows().len() {
@@ -822,7 +847,7 @@ pub(super) struct Round {
   is_open: bool,
   logs: BTreeMap<LogOf, Read>,
   order: Vec<LogOf>,
-  problems: BTreeMap<LogOf, Problem>,
+  pub(super) problems: BTreeMap<LogOf, Problem>,
   read: usize,
 }
 

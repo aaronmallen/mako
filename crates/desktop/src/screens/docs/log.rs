@@ -195,6 +195,7 @@ impl Kind {
 }
 
 pub struct LogScreen {
+  pub(super) about: picker::Picker,
   pub(super) add_focus: FocusHandle,
   /// When Mako last asked for the log, and whether the answer is on its way.
   asked: Option<(Instant, bool)>,
@@ -209,6 +210,7 @@ pub struct LogScreen {
   found: Option<Key>,
   gap: Option<String>,
   go_to: Entity<InputState>,
+  pub(super) hidden: Option<Key>,
   kind: Kind,
   made: Option<Made>,
   news_label: Option<(Instant, String)>,
@@ -266,6 +268,7 @@ impl LogScreen {
     })
     .detach();
     Self {
+      about: picker::Picker::new(true, window, cx),
       add_focus: cx.focus_handle().tab_index(0).tab_stop(true),
       asked: None,
       at,
@@ -275,6 +278,7 @@ impl LogScreen {
       found: None,
       gap: None,
       go_to,
+      hidden: None,
       kind: Kind::All,
       made: None,
       news_label: None,
@@ -284,7 +288,7 @@ impl LogScreen {
       }),
       opened: HashMap::new(),
       page: LongPage::new(cx),
-      picker: picker::Picker::new(window, cx),
+      picker: picker::Picker::new(false, window, cx),
       problem: None,
       reveal: None,
       round: changes::Round::default(),
@@ -324,6 +328,7 @@ impl LogScreen {
     self.turn += 1;
     self.made = None;
     self.searching = None;
+    self.hidden = None;
     self.news_label = None;
     self.problem = None;
     self.seen = None;
@@ -333,6 +338,18 @@ impl LogScreen {
   /// Whether it shows this log now. A late answer about another one is no news here.
   pub(super) fn has(&self, log: &LogOf) -> bool {
     self.at == LogPlace::Changes || *self.of == *log
+  }
+
+  pub(super) fn has_form_row(&self) -> bool {
+    self.page.rows().iter().any(|row| {
+      matches!(
+        row,
+        Row::Thing {
+          form: Some(_),
+          ..
+        }
+      )
+    })
   }
 
   /// The entry that the keyboard is on, or the first one.
@@ -353,6 +370,7 @@ impl LogScreen {
       .as_ref()
       .is_some_and(|writing| writing.is_typing(window, cx));
     is_writing
+      || self.about.is_typing(window, cx)
       || self.picker.is_typing(window, cx)
       || [&self.find, &self.go_to]
         .iter()
@@ -365,7 +383,11 @@ impl LogScreen {
 
   /// The log that is open.
   pub(super) fn log(&self) -> Arc<LogOf> {
-    self.of.clone()
+    if self.at == LogPlace::Changes {
+      Arc::new(self.picker.of.clone().unwrap_or(LogOf::Lab))
+    } else {
+      self.of.clone()
+    }
   }
 
   /// Turns to the log of another host, from its top.
@@ -517,6 +539,22 @@ impl LogScreen {
     Some((read.things.clone(), made))
   }
 
+  fn reveal_saved(&mut self, cx: &App) {
+    let seen = self.seen.as_ref().map(|seen| seen.things.clone()).unwrap_or_default();
+    if let Some(key) = &self.reveal
+      && let Some(at) = seen.iter().position(|thing| thing.key == *key)
+    {
+      let key = key.clone();
+      self.reveal = None;
+      if self.at == LogPlace::Changes && !self.finding(cx).lets_in(&seen[at]) {
+        self.hidden = Some(key);
+        self.page.reset();
+      } else {
+        self.show(&key, at);
+      }
+    }
+  }
+
   /// Scrolls to an entry that is this far down the log.
   fn show(&mut self, key: &Key, at: usize) {
     self.count = self.count.max(at + 1);
@@ -533,6 +571,7 @@ impl LogScreen {
       things: 0,
       today: today(),
     });
+    made.form = self.form();
     made.count = self.count;
     made.things = Arc::as_ptr(&read.things) as usize;
     let (rows, shown) = rows(&read.things, &made);
@@ -608,14 +647,7 @@ impl LogScreen {
     } else {
       self.wait_with(read, &self.finding(cx));
     }
-    let seen = self.seen.as_ref().map(|seen| seen.things.clone()).unwrap_or_default();
-    if let Some(key) = &self.reveal
-      && let Some(at) = seen.iter().position(|thing| thing.key == *key)
-    {
-      let key = key.clone();
-      self.reveal = None;
-      self.show(&key, at);
-    }
+    self.reveal_saved(cx);
   }
 
   /// Keeps a log back while it has new entries that the search lets through, and shows it at once when it has none.
@@ -667,6 +699,27 @@ impl Mako {
     };
     let is_blocked = problem.and_then(unwritten).is_some();
     !is_blocked && !self.docs_folder.has_folder_problem()
+  }
+
+  pub(super) fn cannot_write(&self, of: &LogOf) -> Option<String> {
+    let log = &self.docs.changes;
+    if self.settings.docs().is_none() {
+      return Some("Pick a docs folder first.".into());
+    }
+    if let LogOf::Host(name) = of
+      && !self.settings.hosts().iter().any(|host| host.name() == name)
+    {
+      return Some("Pick what it is about.".into());
+    }
+    if let Some(problem) = log
+      .problem
+      .as_ref()
+      .or(self.docs_folder.now.problem.as_ref())
+      .or(log.round.problems.get(of))
+    {
+      return Some(format::sentence(&reason(problem)));
+    }
+    (!self.can_write_log(of)).then(|| "This log may not be written.".into())
   }
 
   /// Reads the log that shows when its file changed. The answer comes later, since a share can be slow.
@@ -1023,7 +1076,12 @@ impl Mako {
 
   /// What the keyboard does in the log. It returns whether the key was one of its own.
   pub(super) fn press_in_log(&mut self, at: LogPlace, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-    let can_write = self.settings.docs().is_some() && self.can_write_log(&self.docs.log_on(at).log());
+    let can_write = self.settings.docs().is_some()
+      && if at == LogPlace::Changes {
+        !self.docs_folder.has_folder_problem() && self.docs.changes.problem.is_none()
+      } else {
+        self.can_write_log(&self.docs.log_on(at).log())
+      };
     match key {
       "c" => self.comment_here(at, window, cx),
       "w" if can_write => self.add_entry(at, window, cx),
@@ -1054,7 +1112,7 @@ impl Mako {
     let log = self.docs.log_on_mut(at);
     log.asked = None;
     log.reveal = key;
-    log.takes_next = true;
+    log.takes_next = at == LogPlace::Host;
     self.follow_log(cx);
     cx.notify();
   }
@@ -1205,8 +1263,12 @@ impl Mako {
     let outer = div().px(px(10.0)).py(px(2.0));
     let buttons = || {
       self
-        .log_buttons(at, thing, self.can_write_log(&thing.key.log), cx)
-        .filter(|_| at == LogPlace::Host && !has_form)
+        .log_buttons(at, thing, self.can_write_log(&thing.key.log), &id, cx)
+        .filter(|_| {
+          !has_form
+            && (at == LogPlace::Host
+              || (self.settings.docs().is_some() && matches!(thing.item.kind, ItemKind::Yours { .. })))
+        })
     };
     let form = || has_form.then(|| self.log_form(at, cx)).flatten();
     let small = |text: String| {
@@ -1840,14 +1902,14 @@ fn rows(things: &[Arc<Thing>], made: &Made) -> (Vec<Row>, Shown) {
   let mut start: Option<usize> = None;
   let count = if is_narrowed { things.len() } else { made.count };
   for thing in things {
-    if made.find.of.as_ref().is_some_and(|of| *of != *thing.key.log) {
+    let has_form = made.form.as_ref().is_some_and(|(key, _)| *key == thing.key);
+    if !has_form && made.find.of.as_ref().is_some_and(|of| *of != *thing.key.log) {
       continue;
     }
     shown.looks += usize::from(thing.changes().is_some());
     shown.since = thing.day.or(shown.since);
     if let Some(find) = &find {
       let hits = find.hits(thing);
-      let has_form = made.form.as_ref().is_some_and(|(key, _)| *key == thing.key);
       if hits == 0 && !has_form {
         continue;
       }
@@ -1857,7 +1919,7 @@ fn rows(things: &[Arc<Thing>], made: &Made) -> (Vec<Row>, Shown) {
       hosts.insert(&thing.key.log);
     }
     shown.entries += 1;
-    if shown.entries > count {
+    if shown.entries > count && !has_form {
       continue;
     }
     if last != Some(thing.day) {

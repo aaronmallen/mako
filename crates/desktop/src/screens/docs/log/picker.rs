@@ -7,6 +7,10 @@ use super::*;
 use crate::{scroll, widget::panel};
 
 impl LogScreen {
+  pub(super) fn picker_mut(&mut self, about: bool) -> &mut Picker {
+    if about { &mut self.about } else { &mut self.picker }
+  }
+
   pub(super) fn reset_filter(&mut self) {
     self.count = STEP;
     self.current = None;
@@ -18,15 +22,19 @@ impl LogScreen {
 }
 
 impl Mako {
-  pub(super) fn host_picker(&self, cx: &Context<Self>) -> Div {
-    let picker = &self.docs.changes.picker;
+  pub(in crate::screens::docs) fn host_picker(&self, about: bool, cx: &Context<Self>) -> Div {
+    let log = &self.docs.changes;
+    let picker = if about { &log.about } else { &log.picker };
     let palette = &self.palette;
-    let name = picker.of.as_ref().map_or("All hosts".into(), changes::name);
-    let toggle = button("changes-host", format!("Show changes: {name}"), palette)
+    let default = if about { "Pick what it is about" } else { "All hosts" };
+    let name = picker.of.as_ref().map_or(default.into(), changes::name);
+    let id = if about { "changes-about" } else { "changes-host" };
+    let label = if about { "About" } else { "Show changes" };
+    let toggle = button(id, format!("{label}: {name}"), palette)
       .track_focus(&picker.button)
       .aria_expanded(picker.open)
       .when(picker.of.is_some(), |button| button.border_color(palette.accent))
-      .on_click(cx.listener(|this, _, window, cx| this.toggle_hosts(window, cx)))
+      .on_click(cx.listener(move |this, _, window, cx| this.toggle_hosts(about, window, cx)))
       .child(div().max_w(px(240.0)).truncate().child(name))
       .child(arrows("▾", palette.muted))
       .test_support();
@@ -34,15 +42,20 @@ impl Mako {
       .relative()
       .flex_none()
       .child(toggle)
-      .capture_key_down(cx.listener(Self::picker_key))
+      .capture_key_down(cx.listener(move |this, event, window, cx| this.picker_key(about, event, window, cx)))
       .when(picker.open, |anchor| {
-        let items = self.host_choices(cx).into_iter().enumerate().map(|(index, of)| {
+        let items = self.host_choices(about, cx).into_iter().enumerate().map(|(index, of)| {
           let name = of.as_ref().map_or("All hosts".into(), changes::name);
           let selected = of == picker.of;
           let active = index == picker.active;
-          let disabled = of == Some(LogOf::Lab) && self.settings.docs().is_none();
-          let label = if disabled {
-            format!("{name}. Needs a docs folder.")
+          let why = if about {
+            of.as_ref().and_then(|of| self.cannot_write(of))
+          } else {
+            (of == Some(LogOf::Lab) && self.settings.docs().is_none()).then(|| "Needs a docs folder.".into())
+          };
+          let disabled = why.is_some();
+          let label = if let Some(why) = why {
+            format!("{name}. {why}")
           } else {
             name.to_string()
           };
@@ -62,7 +75,7 @@ impl Mako {
               row
                 .cursor_pointer()
                 .hover(move |style| style.underline())
-                .on_click(cx.listener(move |this, _, window, cx| this.pick_host(of.clone(), window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.pick_host(about, of.clone(), window, cx)))
             })
             .child(label)
             .test_support()
@@ -79,8 +92,8 @@ impl Mako {
           .occlude()
           .w(px(340.0))
           .max_h(px(280.0))
-          .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-            this.docs.changes.picker.open = false;
+          .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+            this.docs.changes.picker_mut(about).open = false;
             cx.notify();
           }))
           .when(self.settings.hosts().len() >= 9, |list| {
@@ -98,28 +111,41 @@ impl Mako {
       })
   }
 
-  pub(super) fn pick_host(&mut self, of: Option<LogOf>, window: &mut Window, cx: &mut Context<Self>) {
+  pub(in crate::screens::docs) fn pick_host(
+    &mut self,
+    about: bool,
+    of: Option<LogOf>,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) {
+    if about && of.as_ref().is_none_or(|of| self.cannot_write(of).is_some()) {
+      return;
+    }
     let log = &mut self.docs.changes;
-    log.picker.id = match &of {
-      Some(LogOf::Host(name)) => self
-        .settings
-        .hosts()
-        .iter()
-        .find(|host| host.name() == name)
-        .map(mako_config::Host::id),
-      _ => None,
-    };
-    log.picker.of = of;
-    log.picker.open = false;
-    window.focus(&log.picker.button, cx);
-    log.reset_filter();
+    let picker = log.picker_mut(about);
+    picker.select(of.clone(), self.settings.hosts());
+    picker.open = false;
+    window.focus(&picker.button, cx);
+    if about {
+      if let (Some(writing), Some(of)) = (&mut log.writing, of) {
+        writing.choose(of);
+      }
+    } else {
+      log.reset_filter();
+    }
     cx.notify();
   }
 
-  fn host_choices(&self, cx: &App) -> Vec<Option<LogOf>> {
-    let words = self.docs.changes.picker.narrow.read(cx).value().trim().to_lowercase();
+  fn host_choices(&self, about: bool, cx: &App) -> Vec<Option<LogOf>> {
+    let picker = if about {
+      &self.docs.changes.about
+    } else {
+      &self.docs.changes.picker
+    };
+    let words = picker.narrow.read(cx).value().trim().to_lowercase();
     [None, Some(LogOf::Lab)]
       .into_iter()
+      .skip(usize::from(about))
       .chain(
         self
           .settings
@@ -136,17 +162,17 @@ impl Mako {
       .collect()
   }
 
-  fn picker_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+  fn picker_key(&mut self, about: bool, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
     let key = event.keystroke.key.as_str();
-    if !self.docs.changes.picker.open {
+    if !self.docs.changes.picker_mut(about).open {
       if key == "down" {
-        self.toggle_hosts(window, cx);
+        self.toggle_hosts(about, window, cx);
         cx.stop_propagation();
       }
       return;
     }
-    let choices = self.host_choices(cx);
-    let picker = &mut self.docs.changes.picker;
+    let choices = self.host_choices(about, cx);
+    let picker = self.docs.changes.picker_mut(about);
     let last = choices.len().saturating_sub(1);
     match key {
       "tab" => {
@@ -154,12 +180,12 @@ impl Mako {
         cx.notify();
         return;
       }
-      "escape" => self.toggle_hosts(window, cx),
+      "escape" => self.toggle_hosts(about, window, cx),
       "enter" => {
         if let Some(of) = choices.get(picker.active)
           && (of != &Some(LogOf::Lab) || self.settings.docs().is_some())
         {
-          self.pick_host(of.clone(), window, cx);
+          self.pick_host(about, of.clone(), window, cx);
         }
       }
       "down" | "end" | "home" | "up" => {
@@ -177,8 +203,18 @@ impl Mako {
     cx.notify();
   }
 
-  fn toggle_hosts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let picker = &mut self.docs.changes.picker;
+  fn toggle_hosts(&mut self, about: bool, window: &mut Window, cx: &mut Context<Self>) {
+    if about
+      && !self
+        .docs
+        .changes
+        .writing
+        .as_ref()
+        .is_some_and(|writing| writing.can_choose())
+    {
+      return;
+    }
+    let picker = self.docs.changes.picker_mut(about);
     picker.open = !picker.open;
     if picker.open {
       picker.narrow.update(cx, |field, cx| field.set_value("", window, cx));
@@ -194,6 +230,7 @@ impl Mako {
         Some(LogOf::Lab) => 1,
         None => 0,
       };
+      picker.active = picker.active.saturating_sub(usize::from(about));
       picker.scroll.scroll_to_item(picker.active);
     }
     if picker.open && self.settings.hosts().len() >= 9 {
@@ -205,21 +242,21 @@ impl Mako {
   }
 }
 
-pub(super) struct Picker {
+pub(in crate::screens::docs) struct Picker {
   active: usize,
   button: FocusHandle,
   id: Option<ItemId>,
   narrow: Entity<InputState>,
-  pub(super) of: Option<LogOf>,
+  pub(in crate::screens::docs) of: Option<LogOf>,
   pub(super) open: bool,
   scroll: ScrollHandle,
 }
 
 impl Picker {
-  pub(super) fn new(window: &mut Window, cx: &mut Context<Mako>) -> Self {
+  pub(super) fn new(about: bool, window: &mut Window, cx: &mut Context<Mako>) -> Self {
     let narrow = cx.new(|cx| InputState::new(window, cx).placeholder("Narrow by name"));
-    cx.subscribe(&narrow, |this, _, _: &InputEvent, cx| {
-      this.docs.changes.picker.active = 0;
+    cx.subscribe(&narrow, move |this, _, _: &InputEvent, cx| {
+      this.docs.changes.picker_mut(about).active = 0;
       cx.notify();
     })
     .detach();
@@ -248,5 +285,13 @@ impl Picker {
 
   pub(super) fn is_typing(&self, window: &Window, cx: &App) -> bool {
     self.narrow.focus_handle(cx).is_focused(window)
+  }
+
+  pub(in crate::screens::docs) fn select(&mut self, of: Option<LogOf>, hosts: &[mako_config::Host]) {
+    self.id = match &of {
+      Some(LogOf::Host(name)) => hosts.iter().find(|host| host.name() == name).map(mako_config::Host::id),
+      _ => None,
+    };
+    self.of = of;
   }
 }

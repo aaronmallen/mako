@@ -58,14 +58,14 @@ const KEYS: [(&str, &str, &str); 31] = [
   (
     "Ctrl+S or Cmd+S",
     "Save the notes, an entry or a comment",
-    "Docs of a host",
+    "Docs of a host, Changes",
   ),
   (
     "j and k, or Up and Down",
     "Next or previous entry of the change log",
     "Docs of a host, Changes",
   ),
-  ("w", "Add an entry to the change log", "Docs of a host"),
+  ("w", "Add an entry to the change log", "Docs of a host, Changes"),
   ("c", "Comment on an entry of the change log", "Docs of a host"),
   ("g", "Go to a day in the change log", "Docs of a host, Changes"),
   (

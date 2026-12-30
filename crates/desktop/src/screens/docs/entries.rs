@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-  App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Role,
-  SharedString, Stateful, StatefulInteractiveElement, Styled, TestSupportExt, Window,
+  App, AppContext, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+  ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, TestSupportExt, Window,
   base::{
     A11yDisabledExt,
     input::{IndentInline, OutdentInline, TextareaState},
@@ -106,7 +106,14 @@ impl Mako {
   }
 
   /// The buttons under the words of the user: "Edit" and "Delete", or "Comment" for an entry of Mako that has none.
-  pub(super) fn log_buttons(&self, at: LogPlace, thing: &Thing, can_write: bool, cx: &Context<Self>) -> Option<Div> {
+  pub(super) fn log_buttons(
+    &self,
+    at: LogPlace,
+    thing: &Thing,
+    can_write: bool,
+    id: &str,
+    cx: &Context<Self>,
+  ) -> Option<Div> {
     let palette = &self.palette;
     let clock = self.settings.clock();
     let day = thing
@@ -168,7 +175,7 @@ impl Mako {
     let Some(text) = text else {
       return Some(
         row.child(
-          quiet(format!("log comment {key}"), comment)
+          quiet(format!("log comment {id}"), comment)
             .on_click(write)
             .child(crate::icon::pen(14.0, palette.muted))
             .child("Comment")
@@ -190,23 +197,25 @@ impl Mako {
     Some(
       row
         .child(
-          quiet(format!("log edit {key}"), edit)
+          quiet(format!("log edit {id}"), edit)
             .on_click(write)
             .child("Edit")
             .test_support()
             .a11y_disabled(!can_write),
         )
-        .child(
-          quiet(format!("log delete {key}"), delete)
-            .on_click(cx.listener(move |this, _, window, cx| {
-              if can_write {
-                this.delete_words((at, log.clone()), place.clone(), text.clone(), noun, window, cx);
-              }
-            }))
-            .child("Delete")
-            .test_support()
-            .a11y_disabled(!can_write),
-        ),
+        .when(at == LogPlace::Host, |row| {
+          row.child(
+            quiet(format!("log delete {id}"), delete)
+              .on_click(cx.listener(move |this, _, window, cx| {
+                if can_write {
+                  this.delete_words((at, log.clone()), place.clone(), text.clone(), noun, window, cx);
+                }
+              }))
+              .child("Delete")
+              .test_support()
+              .a11y_disabled(!can_write),
+          )
+        }),
     )
   }
 
@@ -222,7 +231,9 @@ impl Mako {
       (Target::Yours(..), _) => "Edit your entry",
     };
     let is_dirty = writing.is_dirty(cx);
-    let is_off = writing.is_saving || (!is_dirty && writing.field.read(cx).value().trim().is_empty());
+    let blocked = self.write_block(at);
+    let is_off =
+      blocked.is_some() || writing.is_saving || (!is_dirty && writing.field.read(cx).value().trim().is_empty());
     let status = if writing.is_saving {
       "Saving…"
     } else if is_dirty {
@@ -252,6 +263,15 @@ impl Mako {
       .role(Role::Form)
       .track_focus(&writing.form)
       .child(div().text_color(palette.strong).child(title))
+      .when(at == LogPlace::Changes, |form| {
+        let about = div().flex().flex_wrap().items_center().gap(px(8.0)).child("About");
+        let about = if writing.can_choose() { about.child(self.host_picker(true, cx)) } else { about.child(subject(&writing.log).to_owned()) };
+        form.child(about).children(writing.rename.clone()).when_some(blocked, |form, why| {
+          let text = writing.field.read(cx).value();
+          form.child(div().id("log-blocked").role(Role::Status).aria_label(why.clone()).text_color(palette.warn).child(why).test_support())
+            .child(button("log-copy", "Copy the text", palette).on_click(cx.listener(move |_, _, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))).child("Copy the text").test_support())
+        })
+      })
       .child(
         div()
           .bg(palette.panel)
@@ -353,9 +373,14 @@ impl Mako {
     let is_adding = log
       .writing
       .as_ref()
-      .is_some_and(|writing| writing.target == Target::New);
+      .is_some_and(|writing| writing.target == Target::New || (at == LogPlace::Changes && !log.has_form_row()));
     let line = match (&log.said, can_write) {
+      (_, false) if at == LogPlace::Changes && self.settings.docs().is_none() => {
+        "Pick a docs folder to add an entry.".into()
+      }
+      (_, false) if at == LogPlace::Changes => self.cannot_write(&LogOf::Lab).unwrap_or_default(),
       (_, false) => "You cannot write now: the change log may not be written.".to_owned(),
+      (Some(said), true) if log.hidden.is_some() => format!("{said} The filters hide it."),
       (Some(said), true) => said.clone(),
       (None, true) => "For what Mako cannot see: a new power supply, a setting on the router.".into(),
     };
@@ -404,7 +429,15 @@ impl Mako {
                 .text_color(palette.muted)
                 .child(line)
                 .test_support(),
-            ),
+            )
+            .when(log.hidden.is_some(), |line| {
+              line.child(
+                button("changes-show", "Show it", palette)
+                  .on_click(cx.listener(|this, _, window, cx| this.show_saved(window, cx)))
+                  .child("Show it")
+                  .test_support(),
+              )
+            }),
         )
       })
       .children(log.undo.as_ref().map(|undo| {
@@ -479,6 +512,9 @@ impl Mako {
 
   /// Saves what the form holds.
   pub(crate) fn save_entry(&mut self, at: LogPlace, window: &mut Window, cx: &mut Context<Self>) {
+    if self.write_block(at).is_some() {
+      return;
+    }
     let Some(writing) = &mut self.docs.log_on_mut(at).writing else {
       return;
     };
@@ -641,12 +677,16 @@ impl Mako {
 
   fn log_ask(&self, at: LogPlace, ask: &Ask, noun: &'static str, cx: &Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
+    let where_to = match self.docs.log_on(at).writing.as_ref().map(|writing| &*writing.log) {
+      Some(LogOf::Lab) => "the docs folder as “lab-log (not kept, …).md”".into(),
+      Some(LogOf::Host(name)) if at == LogPlace::Changes => format!("the folder of {name} as “log (not kept, …).md”"),
+      _ => "the docs folder, in a file named \"log (not kept, …).md\"".into(),
+    };
     let (title, body) = match ask {
       Ask::Conflict(theirs) => (
         format!("This {noun} changed outside Mako while you were writing"),
         format!(
-          "In the file now:\n\"{}\"\n\nPick which text to keep. The other one is saved in the docs folder, in a file \
-           named \"log (not kept, …).md\".",
+          "In the file now:\n\"{}\"\n\nPick which text to keep. The other one is saved in {where_to}.",
           theirs.text
         ),
       ),
@@ -674,7 +714,7 @@ impl Mako {
         let mut body = format!("Another Mako moved it to {to}. Mako changed nothing. Pick which day and text to keep.");
         if has_two {
           body.push_str(&format!(
-            " The other text is saved in the docs folder, in a file named \"log (not kept, …).md\".\n\nIn the file \
+            " The other text is saved in {where_to}.\n\nIn the file \
              now:\n\"{}\"",
             theirs.text
           ));
@@ -830,7 +870,12 @@ impl Mako {
       }
     };
     let is_comment = matches!(writing.target, Target::Comment(_));
-    let said = if is_comment { "Comment saved." } else { "Entry saved." };
+    let said = match (at, is_comment) {
+      (LogPlace::Changes, false) => format!("Entry saved for {}.", subject(&writing.log)),
+      (LogPlace::Changes, true) => format!("Comment saved on {}.", subject(&writing.log)),
+      (_, true) => "Comment saved.".into(),
+      (_, false) => "Entry saved.".into(),
+    };
     let key = Key {
       log: writing.log.clone(),
       name: id.clone().into(),
@@ -850,7 +895,7 @@ impl Mako {
     let log = self.docs.log_on_mut(at);
     log.writing = None;
     log.undo = None;
-    log.said = Some(said.into());
+    log.said = Some(said);
     if let Some(leave) = leave {
       self.read_log_now(at, None, cx);
       return self.finish_leave(leave, window, cx);
@@ -956,6 +1001,10 @@ impl Mako {
     });
     let log = self.docs.log_on_mut(at);
     log.said = None;
+    log.hidden = None;
+    if at == LogPlace::Changes {
+      log.about.select(Some((*of).clone()), self.settings.hosts());
+    }
     log.writing = Some(Writing {
       ask: None,
       before: text,
@@ -969,6 +1018,7 @@ impl Mako {
       is_saving: false,
       leave: None,
       log: of,
+      rename: None,
       target,
     });
     cx.notify();
@@ -977,6 +1027,18 @@ impl Mako {
       this.docs.log_on(at).reveal_form();
       cx.notify();
     });
+  }
+
+  fn write_block(&self, at: LogPlace) -> Option<String> {
+    if at == LogPlace::Host {
+      return None;
+    }
+    let log = &self.docs.changes;
+    let writing = log.writing.as_ref()?;
+    if log.about.of.is_none() {
+      return Some("Pick what it is about.".into());
+    }
+    self.cannot_write(&writing.log)
   }
 }
 
@@ -1029,10 +1091,34 @@ pub(super) struct Writing {
   leave: Option<Leave>,
   /// The log that it goes to.
   log: Arc<LogOf>,
+  rename: Option<String>,
   target: Target,
 }
 
 impl Writing {
+  pub(super) fn can_choose(&self) -> bool {
+    self.target == Target::New && !self.is_saving
+  }
+
+  pub(super) fn choose(&mut self, of: LogOf) {
+    if self.can_choose() {
+      self.log = Arc::new(of);
+      self.rename = None;
+    }
+  }
+
+  pub(super) fn follow(&mut self, of: Option<&LogOf>) {
+    if let Some(of) = of
+      && *self.log != *of
+    {
+      self.rename = Some(format!("{} is now called {}.", subject(&self.log), subject(of)));
+      self.log = Arc::new(of.clone());
+      if let Target::Yours(key, _) = &mut self.target {
+        key.log = self.log.clone();
+      }
+    }
+  }
+
   pub fn form(&self) -> &FocusHandle {
     &self.form
   }
@@ -1066,5 +1152,12 @@ impl Writing {
 
   fn is_dirty(&self, cx: &App) -> bool {
     self.field.read(cx).value() != self.from.0 || self.day(cx) != self.from.1
+  }
+}
+
+fn subject(of: &LogOf) -> &str {
+  match of {
+    LogOf::Host(name) => name,
+    LogOf::Lab => "the whole lab",
   }
 }

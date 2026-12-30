@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   the agents on your hosts for it.
 - Press `t` to open Changes. It shows the change logs of all hosts and the whole lab together, newest first.
   Search every log, narrow by host or kind, or press `g` to go to a day. New entries wait until you ask to see them.
+  Add or edit an entry for a host or the whole lab with `w` or the buttons on Changes.
   Without a docs folder, Changes shows the logs that connected agents keep.
   Changes names each log it cannot read or that may lack recent changes, and tells you why.
 
