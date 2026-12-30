@@ -134,8 +134,9 @@ for each series how far it has written:
 ```
 
 An entry up to that number that is not in the file was deleted, and no Mako writes it again, also not one that never saw
-it. If you delete that comment too, Mako takes the highest number it finds among the entries. When another Mako found
-the same change on an SSH host and has not written it yet, it cannot know that you deleted it, and it may still add it.
+it. If you delete that comment too, or an entry in the file has a higher number, Mako takes the highest number it finds
+among the entries. When another Mako found the same change on an SSH host and has not written it yet, it cannot know
+that you deleted it, and it may still add it.
 
 ### Your entries and comments
 

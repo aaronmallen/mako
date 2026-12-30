@@ -165,12 +165,11 @@ impl<'a> Log<'a> {
   /// The number of the newest entry of each series that this log has had, also when somebody deleted it.
   pub fn has(&self) -> BTreeMap<String, u64> {
     let mut has = BTreeMap::new();
-    for entry in self.days.iter().flat_map(|day| &day.entries) {
-      let last = has.entry(entry.id.series.to_owned()).or_default();
-      *last = entry.id.number.max(*last);
-    }
-    for (series, number) in self.start.lines().filter_map(mark) {
-      has.insert(series.to_owned(), number);
+    let entries = self.days.iter().flat_map(|day| &day.entries);
+    let entries = entries.map(|entry| (entry.id.series, entry.id.number));
+    for (series, number) in entries.chain(self.start.lines().filter_map(mark)) {
+      let last = has.entry(series.to_owned()).or_default();
+      *last = number.max(*last);
     }
     has
   }
@@ -707,6 +706,19 @@ pub mod tests {
         let more = with(&unmarked, &[hour("a1-4", 5, 7, "+ y")]);
         assert_eq!(more.matches("### ").count(), 3);
         assert!(more.contains("<!-- mako log 1 -->\n<!-- mako has a1 4 -->\n"), "{more}");
+      }
+
+      #[test]
+      fn it_adds_nothing_twice_when_a_mark_is_behind() {
+        let entries: Vec<Entry> = (11..=12)
+          .map(|number| hour(&format!("a1-{number}"), 5, number, "+ x"))
+          .collect();
+        let merged = log(&entries).replace("mako has a1 12", "mako has a1 11");
+        assert_eq!(Log::parse(&merged).unwrap().has(), [("a1".to_owned(), 12)].into());
+        assert_eq!(with(&merged, &entries), merged);
+        let more = with(&merged, &[hour("a1-13", 5, 13, "+ y")]);
+        assert_eq!(more.matches("### ").count(), 3);
+        assert!(more.contains("<!-- mako has a1 13 -->"), "{more}");
       }
 
       #[test]
