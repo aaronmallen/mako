@@ -35,6 +35,12 @@ it yourself.
 
 There is no token, and any number of computers can watch one host. An app at 26.12.1 has to update first.
 
+## Themes
+
+In Options, press "Open folder" beside the themes. Copy a btop `.theme` file there and pick it for dark or light mode.
+If the colors make Mako hard to read, rename the file or move it out of the folder. See [Themes](docs/themes.md) for
+the folder and the colors.
+
 ## What an agent shares
 
 **Anyone who can reach port 7332 can read this about the host**, with no password:

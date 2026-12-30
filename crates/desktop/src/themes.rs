@@ -39,6 +39,15 @@ impl FollowedThemes {
     self.light.follow(&self.files) || is_changed
   }
 
+  pub fn issue(&self, dark: bool) -> Option<Option<ThemeError>> {
+    let followed = if dark { &self.dark } else { &self.light };
+    match followed.state {
+      State::Failed(error) => Some(Some(error)),
+      State::Waiting => Some(None),
+      _ => None,
+    }
+  }
+
   /// The colors for this mode. While a theme cannot be shown, they are Mako's own for the mode.
   pub fn palette(&self, is_dark: bool) -> Palette {
     let followed = if is_dark { &self.dark } else { &self.light };
@@ -46,6 +55,13 @@ impl FollowedThemes {
       State::Failed(_) | State::Waiting => Palette::own(is_dark),
       State::Own(own) => Palette::own(*own == OwnTheme::Dark),
       State::Shown(theme) => Palette::from_theme(theme, is_dark),
+    }
+  }
+
+  pub fn preview(&mut self, dark: bool, name: &str, theme: Theme) {
+    let followed = self.of_mut(dark);
+    if followed.name == name {
+      followed.take(Ok(theme));
     }
   }
 

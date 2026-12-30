@@ -94,7 +94,7 @@ pub struct Mako {
   pub(crate) servers: ServersScreen,
   pub(crate) settings: Settings,
   text_scale: f32,
-  themes: FollowedThemes,
+  pub(crate) themes: FollowedThemes,
   ticker: Task<()>,
   pub(crate) updates: Updates,
 }
@@ -339,6 +339,10 @@ impl Mako {
     self.approvals.leave(was_shown);
     self.docs_folder.leave();
     self.help.leave();
+    self.options.themes.open = None;
+    if screen == Screen::Options {
+      self.list_themes(cx);
+    }
     if screen != Screen::Alerts {
       self.alerts.leave();
     }
@@ -558,6 +562,12 @@ impl Mako {
     if modifiers.control || modifiers.platform || modifiers.alt || modifiers.function {
       return;
     }
+    if stroke.key == "escape" && self.options.themes.open.take().is_some() {
+      window.focus(&self.focus, cx);
+      cx.notify();
+      cx.stop_propagation();
+      return;
+    }
     if stroke.key == "escape" && self.screen == Screen::Overview && self.close_legend(window, cx) {
       cx.stop_propagation();
       return;
@@ -673,6 +683,9 @@ impl Mako {
           this.follow_agents(cx);
           this.follow_notes(cx);
           this.follow_log(cx);
+          if this.screen == Screen::Options {
+            this.list_themes(cx);
+          }
           if this.themes.follow() {
             this.repaint(window, cx);
           }

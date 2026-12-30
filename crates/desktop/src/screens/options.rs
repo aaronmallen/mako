@@ -1,3 +1,5 @@
+mod themes;
+
 use gpui_kit::{
   App, AppContext, Context, Div, Entity, Focusable, IntoElement, ParentElement, Rgba, SharedString,
   StatefulInteractiveElement, Styled, TestSupportExt, Window,
@@ -31,6 +33,8 @@ impl Mako {
         Settings::with_mode,
         cx,
       ),
+      self.theme_option(true, cx),
+      self.theme_option(false, cx),
       self.option(
         "Clock",
         "How times are shown",
@@ -340,6 +344,7 @@ impl Mako {
 
 pub struct OptionsScreen {
   network_maximum: Entity<InputState>,
+  pub(crate) themes: themes::Choices,
 }
 
 impl OptionsScreen {
@@ -363,10 +368,11 @@ impl OptionsScreen {
     .detach();
     Self {
       network_maximum,
+      themes: themes::Choices::new(window, cx),
     }
   }
 
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
-    self.network_maximum.focus_handle(cx).is_focused(window)
+    self.network_maximum.focus_handle(cx).is_focused(window) || self.themes.filter.focus_handle(cx).is_focused(window)
   }
 }

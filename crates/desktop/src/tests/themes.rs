@@ -139,6 +139,19 @@ fn it_colors_what_is_open() {
 }
 
 #[test]
+fn it_creates_the_folder_and_reports_a_failure() {
+  let mut stage = Stage::new(hosts());
+  stage.open(Screen::Options);
+  let path = stage.folder.path().join("themes");
+  stage.click("themes-open");
+  stage.wait("folder missing", |_| path.is_dir());
+  std::fs::remove_dir(&path).unwrap();
+  std::fs::write(&path, "occupied").unwrap();
+  stage.click("themes-open");
+  stage.wait("no folder error", |stage| stage.shows("themes-error"));
+}
+
+#[test]
 fn it_falls_back_while_a_theme_is_broken_or_gone() {
   let mut stage = stage(SETTINGS, &[("nord.theme", NORD)]);
   for source in ["theme[main_bg]=", "nothing"] {
@@ -212,6 +225,84 @@ fn it_gives_the_colors_to_the_widget_kit() {
 }
 
 #[test]
+fn it_keeps_a_theme_set_outside_mako() {
+  const CHILD: &str = "MAKO_TEST_THEME_OPTIONS";
+  if std::env::var_os(CHILD).is_none() {
+    let name = std::thread::current().name().unwrap().to_owned();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+      .args(["--exact", &name])
+      .env(CHILD, "1")
+      .env("MAKO_THEME_DARK", "coal")
+      .env("MAKO_THEME_LIGHT", "chalk")
+      .output()
+      .unwrap();
+    assert!(
+      child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+      "{child:?}"
+    );
+    return;
+  }
+  let mut stage = stage(SETTINGS, &[]);
+  stage.open(Screen::Options);
+  for key in ["theme_dark", "theme_light"] {
+    stage.click(key);
+    assert!(!stage.shows("theme-list"));
+    assert!(
+      stage
+        .label(&format!("{key}-outside"))
+        .unwrap()
+        .contains(&key.to_uppercase())
+    );
+  }
+}
+
+#[test]
+fn it_lists_changes_and_keeps_the_search_in_a_large_folder() {
+  let mut stage = stage(SETTINGS, &[]);
+  for index in 0..300 {
+    write(&stage, &format!("theme-{index}.theme"), NORD);
+  }
+  stage.open(Screen::Options);
+  stage.click("theme_dark");
+  stage.wait("themes missing", |stage| stage.shows("theme: theme-299"));
+  stage.click("theme-filter");
+  stage.write("theme-299");
+  assert!(!stage.shows("theme: theme-298"));
+  let path = stage.folder.path().join("themes/theme-299.theme");
+  std::fs::write(&path, "no color").unwrap();
+  stage.wait("still valid", |stage| {
+    stage
+      .label("theme: theme-299")
+      .is_some_and(|label| label.contains("Broken:"))
+  });
+  assert!(stage.is_typing());
+  std::fs::remove_file(&path).unwrap();
+  stage.wait("still in the list", |stage| !stage.shows("theme: theme-299"));
+  write(&stage, "theme-299.theme", NORD);
+  stage.wait("not back", |stage| stage.shows("theme: theme-299"));
+  assert!(stage.is_typing());
+  stage.press(&["escape"]);
+  assert!(!stage.shows("theme-list"));
+}
+
+#[test]
+fn it_names_the_missing_or_broken_choice() {
+  let mut stage = stage(SETTINGS, &[("chalk.theme", "bad")]);
+  stage.open(Screen::Options);
+  stage.wait("no reasons", |stage| {
+    stage
+      .label("theme_dark-warning")
+      .is_some_and(|text| text.contains("gone from the folder"))
+      && stage
+        .label("theme_light-warning")
+        .is_some_and(|text| text.contains("holds no color"))
+  });
+  stage.click("Mode: Light");
+  assert_eq!(stage.monitor.settings().mode(), Mode::Light);
+  assert_eq!(stage.monitor.settings().theme(false), "chalk");
+}
+
+#[test]
 fn it_opens_in_its_own_colors_when_the_file_hangs() {
   hold(true);
   let start = std::time::Instant::now();
@@ -240,6 +331,39 @@ fn it_opens_in_its_own_colors_when_the_file_hangs() {
     assert_ne!(shown, 0x2e_34_40);
     shown == 0x11_11_11
   });
+}
+
+#[test]
+fn it_picks_and_keeps_the_example_and_skips_a_broken_file() {
+  let example = include_str!("../../../../docs/themes.md")
+    .split("```text\n")
+    .nth(1)
+    .unwrap()
+    .split("```")
+    .next()
+    .unwrap();
+  let mut stage = stage(
+    "mode = 'dark'",
+    &[("harbor.theme", example), ("broken.theme", "nothing")],
+  );
+  stage.open(Screen::Options);
+  stage.click("theme_dark");
+  stage.wait("example missing", |stage| stage.shows("theme: harbor"));
+  stage.capture("theme-choices");
+  stage.click("theme: broken");
+  assert_eq!(stage.monitor.settings().theme(true), "mako-dark");
+  stage.click("theme: harbor");
+  assert_eq!(stage.monitor.settings().theme(true), "harbor");
+  assert_eq!(panel(&mut stage), 0x16_26_28);
+  let settings = mako_config::File::new(Some(stage.folder.path().join("config.toml")))
+    .unwrap()
+    .load()
+    .unwrap();
+  assert_eq!(settings.theme(true), "harbor");
+  assert_eq!(settings.theme(false), "mako-light");
+  stage.click("theme_light");
+  stage.click("theme: mako-dark");
+  assert_eq!(stage.monitor.settings().theme(false), "mako-dark");
 }
 
 #[test]
