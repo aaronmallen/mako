@@ -19,6 +19,7 @@ use crate::{
     overview::OverviewScreen, servers::ServersScreen,
   },
   scroll,
+  themes::FollowedThemes,
   updates::{Banner, Updates},
   widget::{self, TEXT_FONT, button, heading},
 };
@@ -40,7 +41,7 @@ impl Broken {
 
 impl Render for Broken {
   fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-    let palette = palette(Mode::System, window.appearance());
+    let palette = Palette::own(is_dark(Mode::System, window.appearance()));
     base(&palette)
       .gap(px(16.0))
       .p(px(24.0))
@@ -80,6 +81,7 @@ pub struct Mako {
   pub(crate) scroll: ScrollHandle,
   pub(crate) servers: ServersScreen,
   pub(crate) settings: Settings,
+  themes: FollowedThemes,
   ticker: Task<()>,
   pub(crate) updates: Updates,
 }
@@ -115,6 +117,8 @@ impl Mako {
       }
     })
     .detach();
+    let is_dark = is_dark(settings.mode(), window.appearance());
+    let themes = FollowedThemes::new(monitor.themes(), &settings, is_dark);
     let mut this = Self {
       alerts: AlertsScreen::new(&monitor, window, cx),
       approvals: Approvals::default(),
@@ -141,6 +145,7 @@ impl Mako {
       scroll: ScrollHandle::new(),
       servers: ServersScreen::new(window, cx),
       settings,
+      themes,
       ticker: Task::ready(()),
       updates,
     };
@@ -154,7 +159,7 @@ impl Mako {
     this.follow_approval_notices();
     this.repaint(window, cx);
     this.start_ticker(cx);
-    this.start_following_agents(cx);
+    this.start_following(window, cx);
     this.start_update_checks(cx);
     this
   }
@@ -497,7 +502,9 @@ impl Mako {
   }
 
   fn repaint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    self.palette = palette(self.settings.mode(), window.appearance());
+    self.themes.take_settings(&self.settings);
+    let is_dark = is_dark(self.settings.mode(), window.appearance());
+    self.palette = self.themes.palette(is_dark);
     let palette = self.palette;
     Theme::update(cx, |theme| {
       theme.font_family = TEXT_FONT.into();
@@ -536,14 +543,18 @@ impl Mako {
     move_by(&self.scroll, distance);
   }
 
-  fn start_following_agents(&self, cx: &Context<Self>) {
-    cx.spawn(async move |this, cx| {
+  /// Catches up with the agents and with the files that Mako shows, also while it is paused.
+  fn start_following(&self, window: &Window, cx: &Context<Self>) {
+    cx.spawn_in(window, async move |this, cx| {
       loop {
         cx.background_executor().timer(FOLLOW_INTERVAL).await;
-        let followed = this.update(cx, |this, cx| {
+        let followed = this.update_in(cx, |this, window, cx| {
           this.follow_agents(cx);
           this.follow_notes(cx);
           this.follow_log(cx);
+          if this.themes.follow() {
+            this.repaint(window, cx);
+          }
         });
         if followed.is_err() {
           return;
@@ -667,17 +678,17 @@ fn base(palette: &Palette) -> gpui_kit::Div {
     .text_size(px(20.0))
 }
 
+/// Whether Mako is dark in this mode.
+const fn is_dark(mode: Mode, system: WindowAppearance) -> bool {
+  match mode {
+    Mode::Dark => true,
+    Mode::Light => false,
+    Mode::System => matches!(system, WindowAppearance::Dark | WindowAppearance::VibrantDark),
+  }
+}
+
 fn move_by(handle: &ScrollHandle, distance: Pixels) {
   let offset = handle.offset();
   let y = (offset.y + distance).clamp(-handle.max_offset().y, px(0.0));
   handle.set_offset(point(offset.x, y));
-}
-
-fn palette(mode: Mode, system: WindowAppearance) -> Palette {
-  let is_dark = match mode {
-    Mode::Dark => true,
-    Mode::Light => false,
-    Mode::System => matches!(system, WindowAppearance::Dark | WindowAppearance::VibrantDark),
-  };
-  if is_dark { Palette::dark() } else { Palette::light() }
 }

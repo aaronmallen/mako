@@ -80,17 +80,18 @@ impl Palette {
   /// The colors of a theme file. What the file leaves out follows from the rest. In a file with no color that only Mako
   /// knows, each color also moves until it can be read, since btop puts them on other backgrounds. The mode counts only
   /// for a file without a background.
-  #[cfg_attr(not(test), expect(dead_code, reason = "the settings name no theme yet"))]
   pub fn from_theme(theme: &Theme, is_dark_mode: bool) -> Self {
-    let own = |is_dark| if is_dark { Self::dark() } else { Self::light() };
     let written = |name: &str| theme.color(name).map(color);
     let (panel, ground) = match written("main_bg") {
       Some(panel) => (panel, ground_of(panel)),
-      None => (own(is_dark_mode).panel, own(is_dark_mode).ground),
+      None => {
+        let own = Self::own(is_dark_mode);
+        (own.panel, own.ground)
+      }
     };
     let ground = written("mako_ground").unwrap_or(ground);
     let is_dark_panel = is_dark(panel);
-    let own = own(is_dark_panel);
+    let own = Self::own(is_dark_panel);
     // What a color moves toward until it can be read, and the other end.
     let (target, other_end) = if is_dark_panel { (WHITE, BLACK) } else { (BLACK, WHITE) };
     let is_for_mako = theme.is_for_mako();
@@ -205,6 +206,11 @@ impl Palette {
       warn: color(0xa14a00),
       wash: color(0xf6dcc6),
     }
+  }
+
+  /// Mako's own colors for the dark or the light mode.
+  pub fn own(is_dark: bool) -> Self {
+    if is_dark { Self::dark() } else { Self::light() }
   }
 
   pub fn gem(&self, gem: Gem) -> Rgba {

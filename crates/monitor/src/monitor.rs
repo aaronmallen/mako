@@ -10,6 +10,7 @@ use std::{
 
 use mako_config::{
   DocsTab, File, Gem, Host, KeyError, Keyring, LeftReason, Panel, Remembering, Settings, SourceType, SystemKeyring,
+  Themes,
 };
 use mako_docs::{Answer, Noted, Notes, Page, Problem, Record, Saved, Stamp};
 use mako_model::{ApprovalId, Averager, Cause, Key, KnownAgent, Look, Reading};
@@ -520,6 +521,11 @@ impl Monitor {
 
   pub fn settings(&self) -> Settings {
     lock(&self.settings).clone()
+  }
+
+  /// The folder with the themes of the user.
+  pub fn themes(&self) -> Themes {
+    self.file.themes()
   }
 
   /// Says which hosts show and how often Mako draws them. Each of them is read that often, as far as it can be. The rest

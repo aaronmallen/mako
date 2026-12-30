@@ -7,7 +7,7 @@ use std::{
 };
 
 use gpui_kit::{
-  AnyElement, AppContext, Bounds, Context, Div, DragMoveEvent, FocusHandle, FontWeight, InteractiveElement,
+  AnyElement, AppContext, Bounds, Context, Div, DragMoveEvent, Entity, FocusHandle, FontWeight, InteractiveElement,
   IntoElement, MouseMoveEvent, ParentElement, Pixels, Render, Rgba, Role, SharedString, Stateful,
   StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, component::tooltip::Tooltip, div,
   prelude::FluentBuilder, px, relative,
@@ -248,7 +248,7 @@ impl Mako {
         .when(is_open, |zone| {
           zone
             .drag_over::<Tab>(move |style, _, _, _| style.bg(lit))
-            .on_drop(cx.listener(move |this, tab: &Tab, window, cx| this.drop_tab(tab.metric, onto, place, window, cx)))
+            .on_drop(cx.listener(move |this, tab: &Tab, window, cx| this.drop_tab(tab.0, onto, place, window, cx)))
         })
         .child(if is_side && !is_open && row >= 3 {
           "Row is full"
@@ -664,20 +664,17 @@ impl Mako {
         this.overview.open(metric);
         cx.notify();
       }))
-      .on_drag(
-        Tab {
+      .on_drag(Tab(metric), move |_, _, _, cx| {
+        mako.update(cx, |this, cx| {
+          this.overview.dragging = Some(metric);
+          this.overview.hover = None;
+          cx.notify();
+        });
+        cx.new(|_| DraggedTab {
+          mako: mako.clone(),
           metric,
-          palette: *palette,
-        },
-        move |tab, _, _, cx| {
-          mako.update(cx, |this, cx| {
-            this.overview.dragging = Some(metric);
-            this.overview.hover = None;
-            cx.notify();
-          });
-          cx.new(|_| *tab)
-        },
-      )
+        })
+      })
       .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<Tab>, _, cx| {
         let (bounds, pointer) = (event.bounds, event.event.position);
         let landing = if this.overview.dragging != Some(metric) && bounds.contains(&pointer) {
@@ -697,7 +694,7 @@ impl Mako {
         } else {
           Place::Before(metric)
         };
-        this.drop_tab(tab.metric, metric, place, window, cx);
+        this.drop_tab(tab.0, metric, place, window, cx);
       }))
       .relative()
       .role(Role::Tab)
@@ -735,7 +732,7 @@ impl Mako {
       .flex()
       .flex_wrap()
       .on_drop(cx.listener(move |this, tab: &Tab, window, cx| {
-        this.drop_tab(tab.metric, onto, Place::Tabs, window, cx);
+        this.drop_tab(tab.0, onto, Place::Tabs, window, cx);
       }))
       .overflow_hidden()
       .relative()
@@ -1133,16 +1130,16 @@ impl Range {
   }
 }
 
-/// A metric tab on its way to another place, which is also what the pointer carries.
-#[derive(Clone, Copy)]
-struct Tab {
+/// What the pointer shows of a metric tab on its way to another place.
+struct DraggedTab {
+  mako: Entity<Mako>,
   metric: Metric,
-  palette: Palette,
 }
 
-impl Render for Tab {
-  fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-    let palette = &self.palette;
+impl Render for DraggedTab {
+  fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    // The theme can change while the tab is on its way.
+    let palette = &self.mako.read(cx).palette;
     div()
       .bg(palette.wash)
       .border_2()
@@ -1160,6 +1157,9 @@ impl Render for Tab {
       .child(name(self.metric))
   }
 }
+
+/// A metric tab on its way to another place.
+struct Tab(Metric);
 
 pub fn cell(width: f32, left: f32, right: f32) -> Div {
   div()

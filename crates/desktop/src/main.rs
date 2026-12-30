@@ -18,6 +18,7 @@ mod palette;
 mod screens;
 mod scroll;
 mod secret_field;
+mod themes;
 mod tip;
 mod updates;
 mod widget;
