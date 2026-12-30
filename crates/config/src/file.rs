@@ -16,6 +16,11 @@ pub struct File {
 }
 
 impl File {
+  /// Whether a variable such as `MAKO_CLOCK` sets this key, so that Mako cannot change it.
+  pub fn is_set_outside(key: &str) -> bool {
+    std::env::var_os(format!("MAKO_{}", key.to_uppercase())).is_some()
+  }
+
   pub fn new(path: Option<PathBuf>) -> Result<Self, Error> {
     let path = match path.or_else(|| env::CONFIG_PATH.value().ok()) {
       Some(path) => std::path::absolute(path)?,
@@ -26,11 +31,6 @@ impl File {
     Ok(Self {
       path,
     })
-  }
-
-  /// Whether a variable such as `MAKO_CLOCK` sets this key, so that Mako cannot change it.
-  pub fn is_set_outside(key: &str) -> bool {
-    std::env::var_os(format!("MAKO_{}", key.to_uppercase())).is_some()
   }
 
   pub fn load(&self) -> Result<Settings, Error> {
@@ -236,6 +236,14 @@ mod tests {
       }
 
       #[test]
+      fn it_keeps_a_left_approval_whose_reason_a_later_version_wrote() {
+        let list = "left_approvals = [{ address = 'pi.lan', host = 'pi', id = '3fa9c21e', why = 'moved' }]";
+        let settings = file(list).1.load().unwrap();
+        let why = settings.left_approvals()[0].why;
+        assert!(why == crate::LeftReason::Unknown && !why.is_certain());
+      }
+
+      #[test]
       fn it_leaves_out_what_is_damaged_in_the_list_of_left_approvals() {
         let good = "{ address = 'pi.lan', host = 'pi', id = '3fa9c21e', why = 'asked' }";
         for (list, expected) in [
@@ -250,14 +258,6 @@ mod tests {
           );
           assert_eq!(settings.hosts().len(), 3);
         }
-      }
-
-      #[test]
-      fn it_keeps_a_left_approval_whose_reason_a_later_version_wrote() {
-        let list = "left_approvals = [{ address = 'pi.lan', host = 'pi', id = '3fa9c21e', why = 'moved' }]";
-        let settings = file(list).1.load().unwrap();
-        let why = settings.left_approvals()[0].why;
-        assert!(why == crate::LeftReason::Unknown && !why.is_certain());
       }
 
       #[test]
@@ -298,6 +298,38 @@ mod tests {
       use super::*;
 
       #[test]
+      fn it_adds_a_host_only_when_the_file_has_none_of_its_name() {
+        let (_directory, file) = file(HOSTS);
+        let before = file.load().unwrap();
+        // Somebody adds one by hand meanwhile.
+        let edited = format!("{HOSTS}\n[[hosts]]\nname = 'attic'\naddress = 'attic.lan'\nsource = 'ssh'\n");
+        std::fs::write(file.path(), &edited).unwrap();
+        let with = |name| {
+          let host = Host::new(name, "10.0.0.7", SourceType::Ssh).unwrap();
+          before.clone().with_host(host).unwrap()
+        };
+        let error = file.save(&before, &with("attic")).unwrap_err();
+        assert!(matches!(error, Error::Invalid(_)), "{error}");
+        assert_eq!(std::fs::read_to_string(file.path()).unwrap(), edited);
+        file.save(&before, &with("shed")).unwrap();
+        let settings = file.load().unwrap();
+        let names: Vec<_> = settings.hosts().iter().map(Host::name).collect();
+        assert_eq!(names, ["pi", "box", "nas", "shed", "attic"]);
+      }
+
+      #[test]
+      fn it_adds_and_clears_the_docs_folder() {
+        let (_directory, file) = file("clock = '12h' # mine\n");
+        let before = file.load().unwrap();
+        assert_eq!(before.docs(), &None);
+        let picked = before.with_docs(Some("/srv/docs of the lab".into()));
+        file.save(&file.load().unwrap(), &picked).unwrap();
+        assert_eq!(file.load().unwrap(), picked);
+        file.save(&picked, &picked.clone().with_docs(None)).unwrap();
+        assert_eq!(std::fs::read_to_string(file.path()).unwrap(), "clock = '12h' # mine\n");
+      }
+
+      #[test]
       fn it_adds_and_clears_the_owner_of_a_key() {
         let source = "[[hosts]]\nname = 'nas' # shelf\naddress = 'nas.lan'\nsource = 'truenas'\ncolor = 'gold'\n\n# small\n\
                       [[hosts]]\nname = 'pi'\naddress = 'pi.lan'\nsource = 'ssh'\n";
@@ -318,38 +350,6 @@ mod tests {
         file.save(&owned, &owned.clone().without_key_owner("nas")).unwrap();
         let saved = std::fs::read_to_string(file.path()).unwrap();
         assert!(!saved.contains("key_"), "{saved}");
-      }
-
-      #[test]
-      fn it_adds_and_clears_the_docs_folder() {
-        let (_directory, file) = file("clock = '12h' # mine\n");
-        let before = file.load().unwrap();
-        assert_eq!(before.docs(), &None);
-        let picked = before.with_docs(Some("/srv/docs of the lab".into()));
-        file.save(&file.load().unwrap(), &picked).unwrap();
-        assert_eq!(file.load().unwrap(), picked);
-        file.save(&picked, &picked.clone().with_docs(None)).unwrap();
-        assert_eq!(std::fs::read_to_string(file.path()).unwrap(), "clock = '12h' # mine\n");
-      }
-
-      #[test]
-      fn it_adds_a_host_only_when_the_file_has_none_of_its_name() {
-        let (_directory, file) = file(HOSTS);
-        let before = file.load().unwrap();
-        // Somebody adds one by hand meanwhile.
-        let edited = format!("{HOSTS}\n[[hosts]]\nname = 'attic'\naddress = 'attic.lan'\nsource = 'ssh'\n");
-        std::fs::write(file.path(), &edited).unwrap();
-        let with = |name| {
-          let host = Host::new(name, "10.0.0.7", SourceType::Ssh).unwrap();
-          before.clone().with_host(host).unwrap()
-        };
-        let error = file.save(&before, &with("attic")).unwrap_err();
-        assert!(matches!(error, Error::Invalid(_)), "{error}");
-        assert_eq!(std::fs::read_to_string(file.path()).unwrap(), edited);
-        file.save(&before, &with("shed")).unwrap();
-        let settings = file.load().unwrap();
-        let names: Vec<_> = settings.hosts().iter().map(Host::name).collect();
-        assert_eq!(names, ["pi", "box", "nas", "shed", "attic"]);
       }
 
       #[test]
@@ -489,6 +489,26 @@ mod tests {
       }
 
       #[test]
+      fn it_keeps_the_layout_next_to_hosts() {
+        use mako_model::Metric;
+
+        use crate::{Layout, Place};
+
+        let (_directory, file) = file("[[hosts]]\nname = 'pi'\naddress = 'pi.lan'\nsource = 'ssh'\n");
+        let mut before = file.load().unwrap();
+        for _ in 0..2 {
+          let layout = before.overview().moved(Metric::Gpu, Metric::Cpu, Place::Below);
+          let after = before.clone().with_overview(layout.unwrap_or_default());
+          file.save(&before, &after).unwrap();
+          assert_eq!(file.load().unwrap(), after);
+          before = after;
+        }
+        let after = before.clone().with_overview(Layout::default());
+        file.save(&before, &after).unwrap();
+        assert_eq!(file.load().unwrap(), after);
+      }
+
+      #[test]
       fn it_leaves_out_a_field_that_someone_removed_from_the_file() {
         let source = "[[hosts]]\nname = 'pi'\naddress = 'pi.lan'\nsource = 'ssh'\ninterface = 'eth0'\n";
         let (_directory, file) = file(source);
@@ -555,26 +575,6 @@ mod tests {
         assert!(file.load().unwrap().left_approvals().is_empty());
         let saved = std::fs::read_to_string(file.path()).unwrap();
         assert!(saved.contains("# mine\nextra = 1"), "{saved}");
-      }
-
-      #[test]
-      fn it_keeps_the_layout_next_to_hosts() {
-        use mako_model::Metric;
-
-        use crate::{Layout, Place};
-
-        let (_directory, file) = file("[[hosts]]\nname = 'pi'\naddress = 'pi.lan'\nsource = 'ssh'\n");
-        let mut before = file.load().unwrap();
-        for _ in 0..2 {
-          let layout = before.overview().moved(Metric::Gpu, Metric::Cpu, Place::Below);
-          let after = before.clone().with_overview(layout.unwrap_or_default());
-          file.save(&before, &after).unwrap();
-          assert_eq!(file.load().unwrap(), after);
-          before = after;
-        }
-        let after = before.clone().with_overview(Layout::default());
-        file.save(&before, &after).unwrap();
-        assert_eq!(file.load().unwrap(), after);
       }
     }
   }

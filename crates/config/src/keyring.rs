@@ -36,9 +36,9 @@ pub trait Keyring: Send + Sync {
 /// A keyring that gives the key of this Mako from memory for a while after it read it. All hosts ask for that key each
 /// time they connect, and the system can ask the user each time it is read. Reads that come at once wait for one.
 pub struct Remembering<K> {
-  keyring: K,
   /// The last key that the keyring gave, and when.
   kept: Mutex<Option<(Instant, Zeroizing<String>)>>,
+  keyring: K,
   /// How long a key stays. Mako sees a key that somebody else changed in the keyring after this time.
   time: Duration,
 }
@@ -46,8 +46,8 @@ pub struct Remembering<K> {
 impl<K: Keyring> Remembering<K> {
   pub const fn new(keyring: K, time: Duration) -> Self {
     Self {
-      keyring,
       kept: Mutex::new(None),
+      keyring,
       time,
     }
   }
@@ -199,47 +199,15 @@ pub fn turn(mutex: &'static Mutex<()>, path: Option<&Path>) -> (MutexGuard<'stat
   (turn, file)
 }
 
+/// The name of the entry of a host, which Mako 26.12.2 and before kept each key in.
+fn account(host: &Host) -> String {
+  format!("{} {}", host.name(), host.address())
+}
+
 /// Calls the keyring, and once more over a new connection when the first one broke. On Linux the connection to the
 /// Secret Service ends when that service restarts, and every later call would fail with it.
 fn again<T>(call: impl Fn() -> ::keyring::Result<T>) -> ::keyring::Result<T> {
   retried(call, reconnect)
-}
-
-fn retried<T>(call: impl Fn() -> ::keyring::Result<T>, reconnect: impl FnOnce() -> bool) -> ::keyring::Result<T> {
-  match call() {
-    Err(::keyring::Error::PlatformFailure(error)) => {
-      if reconnect() {
-        log::info!("the keyring failed ({error}), so Mako connects to it anew");
-        call()
-      } else {
-        Err(::keyring::Error::PlatformFailure(error))
-      }
-    }
-    result => result,
-  }
-}
-
-/// Puts a new connection to the Secret Service in the place of the old one. It says whether there is one.
-#[cfg(all(unix, not(target_os = "macos")))]
-fn reconnect() -> bool {
-  match zbus_secret_service_keyring_store::Store::new() {
-    Ok(store) => {
-      keyring_core::set_default_store(store);
-      true
-    }
-    Err(_) => false,
-  }
-}
-
-/// The keychain of macOS and the store of Windows keep no connection that could break.
-#[cfg(not(all(unix, not(target_os = "macos"))))]
-const fn reconnect() -> bool {
-  false
-}
-
-/// The name of the entry of a host, which Mako 26.12.2 and before kept each key in.
-fn account(host: &Host) -> String {
-  format!("{} {}", host.name(), host.address())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -266,6 +234,38 @@ fn open(path: &Path) -> std::io::Result<File> {
 
 fn own_entry() -> ::keyring::Result<::keyring::Entry> {
   ::keyring::Entry::new(SERVICE, OWN_KEY)
+}
+
+/// Puts a new connection to the Secret Service in the place of the old one. It says whether there is one.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn reconnect() -> bool {
+  match zbus_secret_service_keyring_store::Store::new() {
+    Ok(store) => {
+      keyring_core::set_default_store(store);
+      true
+    }
+    Err(_) => false,
+  }
+}
+
+/// The keychain of macOS and the store of Windows keep no connection that could break.
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+const fn reconnect() -> bool {
+  false
+}
+
+fn retried<T>(call: impl Fn() -> ::keyring::Result<T>, reconnect: impl FnOnce() -> bool) -> ::keyring::Result<T> {
+  match call() {
+    Err(::keyring::Error::PlatformFailure(error)) => {
+      if reconnect() {
+        log::info!("the keyring failed ({error}), so Mako connects to it anew");
+        call()
+      } else {
+        Err(::keyring::Error::PlatformFailure(error))
+      }
+    }
+    result => result,
+  }
 }
 
 #[cfg(test)]
@@ -314,6 +314,53 @@ mod tests {
     }
   }
 
+  mod remembering {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn key(keyring: &impl Keyring) -> Option<String> {
+      keyring.load_key().unwrap().map(|key| key.as_str().to_owned())
+    }
+
+    #[test]
+    fn it_reads_again_after_a_save_after_nothing_and_after_its_time() {
+      let counting = Arc::new(Counting::default());
+      let keyring = Remembering::new(counting.clone(), Duration::from_millis(300));
+      assert_eq!(key(&keyring), None);
+      assert_eq!(key(&keyring), None);
+      assert_eq!(counting.reads.load(Ordering::SeqCst), 2);
+      keyring.save_key("zq-old").unwrap();
+      assert_eq!(key(&keyring).as_deref(), Some("zq-old"));
+      assert_eq!(counting.reads.load(Ordering::SeqCst), 3);
+      // The old one is still in memory here.
+      keyring.save_key("zq-new").unwrap();
+      assert_eq!(key(&keyring).as_deref(), Some("zq-new"));
+      *counting.key.lock().unwrap() = Some("zq-other".into());
+      assert_eq!(key(&keyring).as_deref(), Some("zq-new"));
+      assert_eq!(counting.reads.load(Ordering::SeqCst), 4);
+      std::thread::sleep(Duration::from_millis(400));
+      assert_eq!(key(&keyring).as_deref(), Some("zq-other"));
+    }
+
+    #[test]
+    fn it_reads_the_key_once_for_hosts_that_ask_at_once() {
+      let counting = Arc::new(Counting::default());
+      *counting.key.lock().unwrap() = Some("zq-key".into());
+      let keyring = Arc::new(Remembering::new(counting.clone(), Duration::from_secs(600)));
+      let threads: Vec<_> = (0..6)
+        .map(|_| {
+          let keyring = keyring.clone();
+          std::thread::spawn(move || key(&*keyring))
+        })
+        .collect();
+      for thread in threads {
+        assert_eq!(thread.join().unwrap().as_deref(), Some("zq-key"));
+      }
+      assert_eq!(counting.reads.load(Ordering::SeqCst), 1);
+    }
+  }
+
   mod retried {
     use std::cell::Cell;
 
@@ -337,20 +384,6 @@ mod tests {
     }
 
     #[test]
-    fn it_gives_the_error_when_no_new_connection_comes() {
-      let calls = Cell::new(0);
-      let call = || -> ::keyring::Result<u8> {
-        calls.set(calls.get() + 1);
-        Err(broken())
-      };
-      assert!(matches!(
-        retried(call, || false),
-        Err(::keyring::Error::PlatformFailure(_))
-      ));
-      assert_eq!(calls.get(), 1);
-    }
-
-    #[test]
     fn it_does_not_call_again_for_a_locked_keyring_or_a_missing_entry() {
       for error in [
         ::keyring::Error::NoStorageAccess("locked".into()),
@@ -368,52 +401,19 @@ mod tests {
         assert_eq!(calls.get(), 1);
       }
     }
-  }
-
-  mod remembering {
-    use pretty_assertions::assert_eq;
-
-    use super::*;
-
-    fn key(keyring: &impl Keyring) -> Option<String> {
-      keyring.load_key().unwrap().map(|key| key.as_str().to_owned())
-    }
 
     #[test]
-    fn it_reads_the_key_once_for_hosts_that_ask_at_once() {
-      let counting = Arc::new(Counting::default());
-      *counting.key.lock().unwrap() = Some("zq-key".into());
-      let keyring = Arc::new(Remembering::new(counting.clone(), Duration::from_secs(600)));
-      let threads: Vec<_> = (0..6)
-        .map(|_| {
-          let keyring = keyring.clone();
-          std::thread::spawn(move || key(&*keyring))
-        })
-        .collect();
-      for thread in threads {
-        assert_eq!(thread.join().unwrap().as_deref(), Some("zq-key"));
-      }
-      assert_eq!(counting.reads.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn it_reads_again_after_a_save_after_nothing_and_after_its_time() {
-      let counting = Arc::new(Counting::default());
-      let keyring = Remembering::new(counting.clone(), Duration::from_millis(300));
-      assert_eq!(key(&keyring), None);
-      assert_eq!(key(&keyring), None);
-      assert_eq!(counting.reads.load(Ordering::SeqCst), 2);
-      keyring.save_key("zq-old").unwrap();
-      assert_eq!(key(&keyring).as_deref(), Some("zq-old"));
-      assert_eq!(counting.reads.load(Ordering::SeqCst), 3);
-      // The old one is still in memory here.
-      keyring.save_key("zq-new").unwrap();
-      assert_eq!(key(&keyring).as_deref(), Some("zq-new"));
-      *counting.key.lock().unwrap() = Some("zq-other".into());
-      assert_eq!(key(&keyring).as_deref(), Some("zq-new"));
-      assert_eq!(counting.reads.load(Ordering::SeqCst), 4);
-      std::thread::sleep(Duration::from_millis(400));
-      assert_eq!(key(&keyring).as_deref(), Some("zq-other"));
+    fn it_gives_the_error_when_no_new_connection_comes() {
+      let calls = Cell::new(0);
+      let call = || -> ::keyring::Result<u8> {
+        calls.set(calls.get() + 1);
+        Err(broken())
+      };
+      assert!(matches!(
+        retried(call, || false),
+        Err(::keyring::Error::PlatformFailure(_))
+      ));
+      assert_eq!(calls.get(), 1);
     }
   }
 }

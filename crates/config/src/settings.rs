@@ -63,6 +63,16 @@ pub enum DiskScale {
   Fixed,
 }
 
+/// A part of the docs of a host.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DocsTab {
+  Log,
+  #[default]
+  Notes,
+  Software,
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub enum GraphStyle {
   /// Hard pixel steps.
@@ -127,16 +137,6 @@ pub enum NetworkUnits {
   Bits,
   #[default]
   Bytes,
-}
-
-/// A part of the docs of a host.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum DocsTab {
-  Log,
-  #[default]
-  Notes,
-  Software,
 }
 
 /// A panel of the host view.
@@ -391,19 +391,19 @@ impl Settings {
     self
   }
 
-  pub fn without_left_approval(mut self, address: &str, id: ApprovalId) -> Self {
-    self
-      .left_approvals
-      .retain(|left| left.address != address || left.id != id);
-    self
-  }
-
   /// Forgets whose key a host has, for one that gets another key.
   pub fn without_key_owner(mut self, name: &str) -> Self {
     for host in self.hosts.iter_mut().filter(|host| host.name() == name) {
       host.key_name = None;
       host.key_owner = None;
     }
+    self
+  }
+
+  pub fn without_left_approval(mut self, address: &str, id: ApprovalId) -> Self {
+    self
+      .left_approvals
+      .retain(|left| left.address != address || left.id != id);
     self
   }
 }
