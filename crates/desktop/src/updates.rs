@@ -23,8 +23,8 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const NOTES_LEAST: Pixels = px(96.0);
 const NOTES_MOST: Pixels = px(360.0);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(150);
-/// What the window keeps for everything but the notes.
-const ROOM: Pixels = px(300.0);
+/// The wrapped header and banner take 300 pixels. Leave the page its top padding and a line.
+const ROOM: Pixels = px(300.0 + 24.0 + 28.0);
 /// How often Mako looks at whether a day has passed since the last check.
 const WAKE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
