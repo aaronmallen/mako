@@ -1,21 +1,14 @@
 name: Audit
 
-# It stands apart from lint, so that a new notice about a dependency stops no other change and no release.
+# It runs each night and on no push. A new notice breaks it whatever a commit changed, and must stop no change and no
+# release.
 
 on:
-  pull_request:
-    paths:
-      - Cargo.lock
-  push:
-    branches:
-      - main
-    paths:
-      - Cargo.lock
   schedule:
-    - cron: "0 9 * * 1"
+    - cron: "0 9 * * *"
   workflow_dispatch:
 
-# A weekly run belongs to nobody, so its mail goes to the owner of the repository.
+# A nightly run belongs to nobody, so its mail goes to the owner of the repository.
 enable-email-notifications: true
 
 env:
