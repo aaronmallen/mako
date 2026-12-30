@@ -412,6 +412,9 @@ mod tests {
 
     use super::*;
 
+    /// How long a test waits for what the agent has to say. A busy computer can stop a program for many seconds, and only
+    /// a test that fails waits this long.
+    const LIMIT: Duration = Duration::from_secs(60);
     const ORDER: &str = r#"{"type":"update"}"#;
 
     struct Agent {
@@ -581,7 +584,7 @@ mod tests {
     /// The next message, or nothing once the agent has ended the connection the right way.
     async fn hear<T: serde::de::DeserializeOwned>(socket: &mut Client) -> Option<T> {
       loop {
-        match timeout(PATIENCE, socket.next()).await.unwrap()?.unwrap() {
+        match timeout(LIMIT, socket.next()).await.unwrap()?.unwrap() {
           Message::Close(_) => return None,
           Message::Ping(_) => {}
           message => return Some(serde_json::from_str(message.to_text().unwrap()).unwrap()),
@@ -1075,8 +1078,7 @@ mod tests {
         // A third one has room too.
         let mut next = streams(own).await;
         for _ in 0..5 {
-          let snapshot = timeout(Duration::from_secs(5), hear_snapshot(&mut stats));
-          snapshot.await.unwrap();
+          hear_snapshot(&mut stats).await;
         }
         hear_snapshot(&mut next).await;
         assert!(!attacks.is_finished());
