@@ -1,12 +1,12 @@
 use std::{path::Path, process::Stdio, time::Duration};
 
-use mako_collector::{Parser, inventory};
+use mako_collector::{Heard, Parser, READ_ALL, inventory};
 use mako_model::{Inventory, Target};
 use tokio::{
   io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
   pin,
   process::{Child, Command},
-  time::timeout,
+  time::{Instant, sleep_until, timeout, timeout_at},
 };
 
 use crate::{
@@ -14,6 +14,10 @@ use crate::{
   source::{Looks, Reporter},
 };
 
+/// How long a host may send no line of a reading before it counts as lost.
+const PATIENCE: Duration = Duration::from_secs(45);
+/// How long a host rests between two readings.
+const REST: Duration = Duration::from_secs(2);
 /// How `ssh` ends when something of its own failed. Any other number comes from the host.
 const SSH_FAILED: i32 = 255;
 
@@ -26,18 +30,19 @@ pub async fn run(program: &Path, host: &Target, reporter: &mut Reporter) -> Resu
   let complaint = tokio::spawn(complaint(stderr));
   // No alert reads a process.
   let script = mako_collector::script(!reporter.is_watcher());
-  if stdin.write_all(script.as_bytes()).await.is_ok() {
-    let _ = stdin.shutdown().await;
-  }
-  drop(stdin);
+  // A host that ends early closes this. Its output ends then too, and `ssh` says why.
+  let _ = stdin.write_all(script.as_bytes()).await;
   let mut lines = BufReader::new(stdout).take(inventory::OUTPUT_LIMIT).lines();
   let mut parser = Parser::default();
   let mut connected = false;
+  let mut lost_at = Instant::now() + PATIENCE;
+  // When to ask for the next reading. It is absent while the host works on one, so that no two ever wait.
+  let mut ask_at = None;
   let next = look(program, host, reporter.looks());
   pin!(next);
   loop {
     tokio::select! {
-      line = timeout(Duration::from_secs(45), lines.next_line()) => {
+      line = timeout_at(lost_at, lines.next_line()) => {
         let line = line??;
         // The end of a line may be missing here, so what came of it does not count.
         if lines.get_ref().limit() == 0 {
@@ -46,17 +51,28 @@ pub async fn run(program: &Path, host: &Target, reporter: &mut Reporter) -> Resu
         let Some(line) = line else {
           break;
         };
-        if line == "@@ end" {
-          // Each sample may be that long.
-          lines.get_mut().set_limit(inventory::OUTPUT_LIMIT);
-        }
-        if let Some(snapshot) = parser.push(&line)? {
-          if !connected {
-            reporter.send(Event::Connected("key login · polls every 2s".into()));
-            connected = true;
+        match parser.push(&line)? {
+          Heard::End(snapshot) => {
+            // Each reading may be that long.
+            lines.get_mut().set_limit(inventory::OUTPUT_LIMIT);
+            lost_at = Instant::now() + PATIENCE;
+            ask_at = Some(Instant::now() + REST);
+            if let Some(snapshot) = snapshot {
+              if !connected {
+                reporter.send(Event::Connected("key login · polls every 2s".into()));
+                connected = true;
+              }
+              reporter.send(Event::Snapshot(snapshot));
+            }
           }
-          reporter.send(Event::Snapshot(Box::new(snapshot)));
+          Heard::Other => {}
+          Heard::Part => lost_at = Instant::now() + PATIENCE,
+          Heard::Ready => ask_at = Some(Instant::now()),
         }
+      }
+      () = sleep_until(ask_at.unwrap_or(lost_at)), if ask_at.is_some() => {
+        ask_at = None;
+        let _ = stdin.write_all(READ_ALL.as_bytes()).await;
       }
       result = &mut next, if connected => {
         reporter.look(result);
@@ -417,6 +433,32 @@ Host key verification failed.\r
     const REFUSED: &str = "me@pi.lan: Permission denied (publickey).";
 
     #[tokio::test]
+    async fn it_asks_again_after_each_answer_and_never_twice() {
+      let folder = tempfile::tempdir().unwrap();
+      let ssh = stand_in::StandIn::new(folder.path());
+      let asked = folder.path().join("asked");
+      ssh.run(&format!(
+        "while read -r line && [ \"$line\" != serve ]; do :; done; echo Welcome.; echo '@@ ready Linux'; \
+         while read -r line; do echo \"$line\" >> '{}'; [ \"$(wc -l < '{}')\" -lt 3 ] || continue; \
+         printf 'all %s\\n' '<' '|@@ uptime' '|1 1' '|@@ stat' '|cpu 1 1 1 1 1 1 1 1' '|@@ load' '|1 1 1' '>'; done",
+        asked.display(),
+        asked.display()
+      ));
+      let host = Target::new("pi", "pi.lan", SourceType::Ssh);
+      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let mut reporter = Reporter::new(sender, None);
+      let path = ssh.path();
+      let run = super::super::run(&path, &host, &mut reporter);
+      // The third request gets no answer, so no other one follows.
+      assert!(timeout(REST * 5, run).await.is_err());
+      assert_eq!(std::fs::read_to_string(&asked).unwrap(), READ_ALL.repeat(3));
+      assert!(matches!(receiver.recv().await, Some(Event::Connected(_))));
+      assert!(matches!(receiver.recv().await, Some(Event::Snapshot(_))));
+      drop(reporter);
+      assert!(receiver.recv().await.is_none());
+    }
+
+    #[tokio::test]
     async fn it_comes_back_by_itself_once_the_key_is_right() {
       let folder = tempfile::tempdir().unwrap();
       let ssh = stand_in::StandIn::new(folder.path());
@@ -449,7 +491,7 @@ Host key verification failed.\r
       for output in ["yes", "tr '\\0' x </dev/zero"] {
         let folder = tempfile::tempdir().unwrap();
         let ssh = stand_in::StandIn::new(folder.path());
-        ssh.run(&format!("cat >/dev/null; {output} 2>/dev/null"));
+        ssh.run(&format!("{output} 2>/dev/null"));
         let host = Target::new("pi", "pi.lan", SourceType::Ssh);
         let mut reporter = Reporter::new(mpsc::unbounded_channel().0, None);
         let path = ssh.path();
@@ -462,14 +504,47 @@ Host key verification failed.\r
     }
 
     #[tokio::test]
+    async fn it_loses_a_host_that_sends_no_reading() {
+      for script in [
+        "while echo Welcome.; do sleep 0.01; done",
+        "echo '@@ ready Linux'; while echo '@@ pong 1'; do sleep 0.01; done",
+      ] {
+        let folder = tempfile::tempdir().unwrap();
+        let ssh = stand_in::StandIn::new(folder.path());
+        ssh.run(script);
+        let host = Target::new("pi", "pi.lan", SourceType::Ssh);
+        let mut reporter = Reporter::new(mpsc::unbounded_channel().0, None);
+        let path = ssh.path();
+        let run = super::super::run(&path, &host, &mut reporter);
+        pin!(run);
+        // Lets real lines come between the steps of the clock.
+        tokio::time::pause();
+        let mut waited = 0;
+        let end = loop {
+          tokio::select! {
+            biased;
+            end = &mut run => break end,
+            _ = tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(50))) => {
+              tokio::time::advance(Duration::from_secs(5)).await;
+              waited += 5;
+            }
+          }
+        };
+        tokio::time::resume();
+        assert_eq!(end.unwrap_err().to_string(), "the host stopped answering");
+        assert!((45..=50).contains(&waited), "{waited}");
+      }
+    }
+
+    #[tokio::test]
     async fn it_takes_any_number_of_samples_that_are_not_too_long() {
       let folder = tempfile::tempdir().unwrap();
       let ssh = stand_in::StandIn::new(folder.path());
       // Three of these are longer than one may be.
       ssh.run(
-        "cat >/dev/null; i=0; while [ $i -lt 3 ]; do i=$((i + 1)); printf '@@ uptime\\n%s 1\\n' $i; \
-         printf '@@ stat\\ncpu 1 1 1 1 1 1 1 1\\n@@ load\\n1 1 1\\n@@ filler\\n'; \
-         yes 0123456 | head -c 8000000; echo '@@ end'; done",
+        "echo '@@ ready Linux'; i=0; while [ $i -lt 3 ]; do i=$((i + 1)); echo 'all <'; \
+         printf 'all |%s\\n' '@@ uptime' \"$i 1\" '@@ stat' 'cpu 1 1 1 1 1 1 1 1' '@@ load' '1 1 1' '@@ filler'; \
+         yes 'all |12' | head -c 8000000; echo 'all >'; done",
       );
       let host = Target::new("pi", "pi.lan", SourceType::Ssh);
       let (sender, mut receiver) = mpsc::unbounded_channel();

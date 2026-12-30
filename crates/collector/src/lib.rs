@@ -6,7 +6,7 @@ mod remote;
 
 pub use filter::interfaces;
 pub use local::Collector;
-pub use remote::{Error, Parser, script};
+pub use remote::{Error, Heard, Parser, READ_ALL, script};
 
 const PROCESS_LIMIT: usize = 100;
 

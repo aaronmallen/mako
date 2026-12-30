@@ -42,13 +42,66 @@ darwin() {
   section processes && ps -Aceo pid=,user=,pcpu=,rss=,comm=
 }
 
-while :; do
+all() {
   case "$system" in
   Linux) linux ;;
   Darwin) darwin ;;
-  *) section "unsupported $system" ;;
   esac
   section gpu && gpus
-  section end || exit
-  sleep 2
-done
+}
+
+# Marks each line of its input as text of the reading that the first argument names. A write of up to 512 bytes, or 4096
+# on Linux, stays in one piece between the writes of others. So it sends as many whole lines at once as fit, and cuts a
+# line that is longer: the next piece starts with a "+". It holds nothing back once a new section starts.
+if command -v awk >/dev/null 2>&1; then
+  case "$(awk -W version 2>&1 </dev/null)" in
+  # Else it reads all of its input before it goes on.
+  mawk*) interactive=yes ;;
+  *) interactive= ;;
+  esac
+  label() {
+    # shellcheck disable=SC2016
+    awk ${interactive:+-W interactive} -v "word=$1" -v "limit=$limit" '
+      function send() { if (held != "") { printf "%s", held; fflush() } held = "" }
+      function add(mark, text) {
+        text = word " " mark text "\n"
+        if (length(held) + length(text) > limit) send()
+        held = held text
+      }
+      BEGIN { room = limit - length(word) - 3 }
+      /^@@ / { send() }
+      {
+        mark = "|"
+        while (length($0) > room) { add(mark, substr($0, 1, room)); $0 = substr($0, room + 1); mark = "+" }
+        add(mark, $0)
+      }
+      END { send() }'
+  }
+else
+  label() {
+    while IFS= read -r line || [ -n "$line" ]; do printf '%s |%s\n' "$1" "$line"; done
+  }
+fi
+case "$system" in
+Linux) limit=4096 ;;
+*) limit=512 ;;
+esac
+
+# Runs in the background, so that the loop below goes on at once.
+answer() {
+  printf '%s <\n' "$1"
+  "$1" | label "$1"
+  printf '%s >\n' "$1"
+}
+
+# The only reader of the input, which it never leaves to a command. It reads nothing of the host itself. The shell has
+# to know all of it before it says that it is ready: some read ahead, and would take a request for a part of the script.
+serve() {
+  printf '@@ ready %s\n' "$system"
+  while read -r word rest; do
+    case "$word $rest" in
+    "read all") answer all </dev/null & ;;
+    esac
+  done
+}
+serve
