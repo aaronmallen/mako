@@ -243,11 +243,15 @@ pub struct Settings {
 }
 
 impl Settings {
-  /// Puts panels in the order the user chose.
+  /// Puts panels in the order the user chose, each once.
   pub fn arranged(&self, panels: &[Panel]) -> Vec<Panel> {
-    let rest = Panel::ALL.iter().filter(|panel| !self.panel_order.contains(panel));
-    let order = self.panel_order.iter().chain(rest);
-    order.filter(|panel| panels.contains(panel)).copied().collect()
+    let mut arranged = Vec::new();
+    for panel in self.panel_order.iter().chain(&Panel::ALL) {
+      if panels.contains(panel) && !arranged.contains(panel) {
+        arranged.push(*panel);
+      }
+    }
+    arranged
   }
 
   /// The first color no host has, or the first of all when every color is taken.
@@ -475,6 +479,14 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[test]
+      fn it_gives_a_panel_once_that_the_order_names_twice() {
+        let order = [Panel::Memory, Panel::Cpu, Panel::Memory, Panel::Cpu];
+        let settings = Settings::default().with_panel_order(order.into());
+        let panels = settings.arranged(&[Panel::Cpu, Panel::Gpu, Panel::Memory]);
+        assert_eq!(panels, [Panel::Memory, Panel::Cpu, Panel::Gpu]);
+      }
 
       #[test]
       fn it_puts_panels_the_order_leaves_out_last() {
