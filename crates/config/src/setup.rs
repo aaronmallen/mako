@@ -1,7 +1,10 @@
 //! The fields that can travel to another Mako. Only names link the lists in this file.
 
+mod read;
+
 use mako_model::{Condition, ItemId, Region, RuleHosts, ShownService, ShownSetup, Starter};
-use serde::Serialize;
+pub use read::Refusal;
+use serde::{Deserialize, Serialize};
 
 use crate::{
   Clock, DiskScale, DocsTab, Error, Gem, GraphStyle, History, Host, InstallUpdates, Layout, Mode, NetworkScale,
@@ -11,13 +14,15 @@ use crate::{
 const HOSTS: usize = 200;
 const KIND: &str = "mako-setup";
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Destination {
   pub name: String,
   pub service: Service,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Export {
   pub destinations: Vec<Destination>,
   pub hosts: Vec<Server>,
@@ -115,7 +120,8 @@ impl Export {
   }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Options {
   #[serde(skip_serializing_if = "Option::is_none")]
   pub background_update: Option<bool>,
@@ -180,7 +186,8 @@ impl From<&Settings> for Options {
   }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Rule {
   pub condition: Condition,
   pub destinations: Vec<String>,
@@ -190,7 +197,8 @@ pub struct Rule {
   pub starter: Option<Starter>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Server {
   #[serde(skip_serializing_if = "Option::is_none")]
   pub address: Option<String>,
@@ -235,7 +243,8 @@ impl TryFrom<&Host> for Server {
   }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 #[serde(rename_all = "snake_case")]
 pub enum Service {
   Discord,
@@ -252,7 +261,7 @@ mod tests {
   use super::*;
   use crate::{LeftApproval, LeftReason};
 
-  fn filled() -> (Settings, ShownSetup) {
+  pub(super) fn filled() -> (Settings, ShownSetup) {
     let approval = KnownAgent {
       certificate: Bytes::random().unwrap(),
       id: "deadbeef".parse().unwrap(),

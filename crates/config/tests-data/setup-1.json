@@ -1,0 +1,104 @@
+{
+  "destinations": [
+    {
+      "name": "Place 0",
+      "service": "discord"
+    },
+    {
+      "name": "Place 1",
+      "service": {
+        "pager_duty": {
+          "region": "eu"
+        }
+      }
+    },
+    {
+      "name": "Place 2",
+      "service": "sentry"
+    },
+    {
+      "name": "Place 3",
+      "service": {
+        "webhook": {
+          "header": "X-Key"
+        }
+      }
+    }
+  ],
+  "hosts": [
+    {
+      "address": "box.lan",
+      "approval": true,
+      "color": "blue",
+      "cpu_name": "CPU",
+      "description": "Server",
+      "docs_tab": "notes",
+      "interface": "eth1",
+      "name": "box",
+      "panels": [
+        "cpu"
+      ],
+      "shows_docs": true,
+      "source": "agent"
+    }
+  ],
+  "kind": "mako-setup",
+  "mako": "26.12.3",
+  "options": {
+    "background_update": true,
+    "check_for_updates": true,
+    "clock": "24h",
+    "disk_scale": "auto",
+    "graph_style": "smooth",
+    "history": "30d",
+    "install_updates": "ask",
+    "log_level": "WARN",
+    "mode": "system",
+    "network_maximum": 1000,
+    "network_scale": "auto",
+    "network_units": "bytes",
+    "overview": [
+      [
+        [
+          "cpu",
+          "gpu",
+          "memory",
+          "disk",
+          "network",
+          "load"
+        ]
+      ]
+    ],
+    "panel_order": [
+      "cpu",
+      "gpu",
+      "memory",
+      "storage",
+      "network",
+      "tasks"
+    ],
+    "redraw": "1s",
+    "temperature": "celsius",
+    "units": "binary",
+    "vim_keys": false
+  },
+  "outside": true,
+  "rules": [
+    {
+      "condition": {
+        "host_down": {
+          "minutes": 5
+        }
+      },
+      "destinations": [
+        "Place 0"
+      ],
+      "hosts": [
+        "box"
+      ],
+      "name": "Down",
+      "starter": "host_down"
+    }
+  ],
+  "saved_at": 1
+}

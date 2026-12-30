@@ -1,0 +1,425 @@
+use std::{io::Read, path::Path};
+
+use mako_model::{Header, Item, ListKind, check_name, clean};
+use serde_json::Value;
+
+use super::*;
+
+const LIMIT: u64 = 16 * 1024 * 1024;
+
+impl Destination {
+  pub fn incomplete(&self) -> mako_model::Destination {
+    let service = match &self.service {
+      Service::Discord => mako_model::Service::Discord {
+        address: None,
+      },
+      Service::PagerDuty {
+        region,
+      } => mako_model::Service::PagerDuty {
+        key: None,
+        region: *region,
+      },
+      Service::Sentry => mako_model::Service::Sentry {
+        dsn: None,
+      },
+      Service::Webhook {
+        header,
+      } => mako_model::Service::Webhook {
+        address: None,
+        header: header.as_ref().map(|name| Header {
+          name: name.clone(),
+          value: None,
+        }),
+      },
+    };
+    mako_model::Destination::new(&self.name, service)
+  }
+}
+
+impl Export {
+  pub fn parse(bytes: &[u8]) -> Result<Self, Refusal> {
+    if bytes.len() as u64 > LIMIT {
+      return Err(Refusal::TooLarge);
+    }
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let raw: Value = serde_json::from_slice(bytes).map_err(|_| broken("file"))?;
+    if raw.get("kind").and_then(Value::as_str) != Some(KIND) {
+      return Err(Refusal::NotSetup);
+    }
+    let mako = raw["mako"].as_str().ok_or_else(|| broken("version"))?;
+    if version(mako)? > version(env!("CARGO_PKG_VERSION"))? {
+      return Err(Refusal::Newer(clean(mako, 40)));
+    }
+    for (key, limit) in [
+      ("hosts", HOSTS),
+      ("rules", ListKind::Rules.most()),
+      ("destinations", ListKind::Destinations.most()),
+    ] {
+      if raw[key].as_array().is_some_and(|items| items.len() > limit) {
+        return Err(Refusal::TooLarge);
+      }
+    }
+    let export: Self = serde_json::from_slice(bytes).map_err(|_| bad_part(&raw))?;
+    let options = &export.options;
+    if options.network_maximum.is_some_and(|n| !(1..=999_999).contains(&n))
+      || options.panel_order.as_ref().is_some_and(|panels| repeated(panels))
+      || options
+        .overview
+        .as_ref()
+        .is_some_and(|layout| json_value(layout) != raw["options"]["overview"])
+    {
+      return Err(broken("options"));
+    }
+    let mut settings = Settings::default();
+    for (i, server) in export.hosts.iter().enumerate() {
+      let wrong = || broken(&format!("host {}", i + 1));
+      if server.approval && server.source != SourceType::Agent
+        || server.source == SourceType::Local
+          && (raw["hosts"][i].get("address").is_some() || server.cpu_name.is_some() || server.interface.is_some())
+        || server.panels.as_ref().is_some_and(|panels| repeated(panels))
+      {
+        return Err(wrong());
+      }
+      let host = server.host().map_err(|_| wrong())?;
+      if host.name() != &server.name || host.address() != server.address.as_deref().unwrap_or_default() {
+        return Err(wrong());
+      }
+      if settings.hosts().iter().any(|known| known.name() == host.name()) {
+        return Err(duplicate("host", &server.name));
+      }
+      settings = settings.with_host(host).map_err(|_| wrong())?;
+    }
+    let mut destinations = Vec::new();
+    for (i, item) in export.destinations.iter().enumerate() {
+      let wrong = || broken(&format!("destination {}", i + 1));
+      let destination = item.incomplete().checked().map_err(|_| wrong())?;
+      if destination.name() != &item.name {
+        return Err(wrong());
+      }
+      check_name(&destination, None, &destinations).map_err(|_| duplicate("destination", &item.name))?;
+      destinations.push(Item::new(ItemId::random().map_err(|_| wrong())?, destination));
+    }
+    let mut rules = Vec::new();
+    for (i, item) in export.rules.iter().enumerate() {
+      let wrong = || broken(&format!("rule {}", i + 1));
+      if raw["rules"][i].get("hosts").is_none()
+        || json_value(&item.condition) != raw["rules"][i]["condition"]
+        || item.hosts.as_ref().is_some_and(|names| {
+          names.len() > HOSTS
+            || repeated(names)
+            || names
+              .iter()
+              .any(|name| !export.hosts.iter().any(|host| &host.name == name))
+        })
+        || item.destinations.len() > destinations.len()
+        || repeated(&item.destinations)
+        || item
+          .destinations
+          .iter()
+          .any(|name| !export.destinations.iter().any(|dest| &dest.name == name))
+      {
+        return Err(wrong());
+      }
+      let rule = mako_model::Rule::new(&item.name, item.condition, RuleHosts::Every, Vec::new(), item.starter);
+      if rule.name() != &item.name {
+        return Err(wrong());
+      }
+      rule.check().map_err(|_| wrong())?;
+      check_name(&rule, None, &rules).map_err(|_| duplicate("rule", &item.name))?;
+      rule.check_starter(None, &rules).map_err(|_| wrong())?;
+      rules.push(Item::new(ItemId::random().map_err(|_| wrong())?, rule));
+    }
+    Ok(export)
+  }
+
+  pub fn read(path: &Path) -> Result<Self, Refusal> {
+    if !std::fs::metadata(path)?.is_file() {
+      return Err(Refusal::NotSetup);
+    }
+    let file = crate::theme::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+      return Err(Refusal::NotSetup);
+    }
+    if metadata.len() > LIMIT {
+      return Err(Refusal::TooLarge);
+    }
+    let mut bytes = Vec::new();
+    (&file).take(LIMIT).read_to_end(&mut bytes)?;
+    if file.metadata()?.len() > LIMIT {
+      return Err(Refusal::TooLarge);
+    }
+    Self::parse(&bytes)
+  }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Refusal {
+  #[error("Mako cannot read the {0} in this setup.")]
+  Broken(String),
+  #[error("More than one {kind} has the name {name}.")]
+  Duplicate { kind: &'static str, name: String },
+  #[error("Mako {0} wrote this file. Update Mako first.")]
+  Newer(String),
+  #[error("This file is not a Mako setup.")]
+  NotSetup,
+  #[error("Mako could not open the setup: {0}")]
+  Open(#[from] std::io::Error),
+  #[error("This setup is too large.")]
+  TooLarge,
+}
+
+impl Server {
+  pub fn host(&self) -> Result<Host, Error> {
+    let mut host = Host::new(&self.name, self.address.as_deref().unwrap_or_default(), self.source)?
+      .with_color(self.color)
+      .with_description(self.description.clone())
+      .with_docs_tab(self.docs_tab)
+      .with_interface(self.interface.clone())
+      .with_panels(self.panels.clone())
+      .with_shows_docs(self.shows_docs);
+    host.cpu_name = self.cpu_name.clone();
+    host.validate()?;
+    Ok(host)
+  }
+}
+
+fn bad_part(raw: &Value) -> Refusal {
+  for key in ["hosts", "destinations", "rules"] {
+    let Some(list) = raw[key].as_array() else {
+      return broken(key);
+    };
+    for (i, value) in list.iter().enumerate() {
+      let bad = match key {
+        "hosts" => Server::deserialize(value).is_err(),
+        "rules" => Rule::deserialize(value).is_err(),
+        _ => Destination::deserialize(value).is_err(),
+      };
+      if bad {
+        return broken(&format!("{} {}", key.trim_end_matches('s'), i + 1));
+      }
+    }
+  }
+  if Options::deserialize(&raw["options"]).is_err() {
+    return broken("options");
+  }
+  broken("file")
+}
+
+fn broken(part: &str) -> Refusal {
+  Refusal::Broken(part.to_owned())
+}
+
+fn duplicate(kind: &'static str, name: &str) -> Refusal {
+  Refusal::Duplicate {
+    kind,
+    name: clean(name, 100),
+  }
+}
+
+fn json_value(value: &impl Serialize) -> Value {
+  serde_json::to_value(value).expect("a layout or condition is JSON")
+}
+
+fn repeated<T: Eq>(items: &[T]) -> bool {
+  items.iter().enumerate().any(|(i, item)| items[..i].contains(item))
+}
+
+fn version(text: &str) -> Result<[u64; 3], Refusal> {
+  let mut parts = text.split('.');
+  let mut numbers = [0; 3];
+  for n in &mut numbers {
+    let part = parts.next().ok_or_else(|| broken("version"))?;
+    if part.starts_with('+') || part.len() > 1 && part.starts_with('0') {
+      return Err(broken("version"));
+    }
+    *n = part.parse().map_err(|_| broken("version"))?;
+  }
+  if parts.next().is_some() {
+    return Err(broken("version"));
+  }
+  Ok(numbers)
+}
+
+#[cfg(test)]
+mod tests {
+  use serde_json::json;
+
+  use super::*;
+
+  const SAVED: &[u8] = include_bytes!("../../tests-data/setup-1.json");
+
+  fn parse(value: &Value) -> Result<Export, Refusal> {
+    Export::parse(&serde_json::to_vec(value).unwrap())
+  }
+
+  fn saved() -> Value {
+    serde_json::from_slice(SAVED).unwrap()
+  }
+
+  mod export {
+    use super::*;
+
+    mod parse {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_checks_each_list_and_names_the_broken_part() {
+        for (part, field, value) in [
+          ("hosts", "address", json!("user:private@pi.lan")),
+          ("hosts", "extra", json!(true)),
+          ("hosts", "color", json!("none")),
+          ("hosts", "panels", json!(["cpu", "cpu"])),
+          ("hosts", "source", json!("ssh")),
+          ("destinations", "service", json!({"webhook":{"header":"Bad Name"}})),
+          ("destinations", "name", json!("")),
+          ("rules", "condition", json!({"host_down":{"minutes":0}})),
+          ("rules", "condition", json!({"host_down":{"minutes":5,"extra":true}})),
+          ("rules", "hosts", json!(["unknown"])),
+          ("rules", "destinations", json!(["unknown"])),
+        ] {
+          let mut input = saved();
+          input[part][0][field] = value;
+          let error = parse(&input).unwrap_err();
+          assert!(!error.to_string().contains("private"));
+          assert!(
+            matches!(error, Refusal::Broken(ref what) if what.ends_with(" 1")),
+            "{field}: {error}"
+          );
+        }
+      }
+
+      #[test]
+      fn it_checks_the_options_before_a_default_can_hide_a_bad_one() {
+        for (key, value) in [
+          ("network_maximum", json!(0)),
+          ("network_maximum", json!(1_000_000)),
+          ("clock", json!("bad")),
+          ("overview", json!([[["cpu"]]])),
+          ("panel_order", json!(["gpu", "gpu"])),
+          ("unknown", json!(true)),
+        ] {
+          let mut input = saved();
+          input["options"][key] = value;
+          assert!(matches!(parse(&input), Err(Refusal::Broken(_))), "{key}");
+        }
+      }
+
+      #[test]
+      fn it_gives_the_version_priority_over_other_bad_fields() {
+        let mut input = json!({"kind":KIND,"mako":"99.1.0","hosts":false});
+        assert!(matches!(parse(&input),Err(Refusal::Newer(version)) if version == "99.1.0"));
+        for bad in ["broken", "", "99.1", "99.01.2", "3.4.5.6"] {
+          input["mako"] = json!(bad);
+          assert!(matches!(parse(&input), Err(Refusal::Broken(_))));
+        }
+        assert!(matches!(parse(&json!({"other":1})), Err(Refusal::NotSetup)));
+      }
+
+      #[test]
+      fn it_reads_an_older_file_and_keeps_an_absent_option_absent() {
+        let mut input = saved();
+        input["options"].as_object_mut().unwrap().remove("units");
+        input["mako"] = json!("26.1.1");
+        assert_eq!(parse(&input).unwrap().options.units, None);
+        let mut windows = vec![0xef, 0xbb, 0xbf];
+        windows.extend(std::str::from_utf8(SAVED).unwrap().replace('\n', "\r\n").as_bytes());
+        assert_eq!(Export::parse(&windows).unwrap(), Export::parse(SAVED).unwrap());
+      }
+
+      #[test]
+      fn it_reads_what_this_mako_writes() {
+        let (settings, setup) = crate::setup::tests::filled();
+        let export = Export::new(&settings, &setup, 7).unwrap();
+        assert_eq!(Export::parse(&export.bytes().unwrap()).unwrap(), export);
+      }
+
+      #[test]
+      fn it_refuses_a_cut_or_deep_file() {
+        for end in 0..SAVED.trim_ascii_end().len() {
+          assert!(Export::parse(&SAVED[..end]).is_err(), "{end}");
+        }
+        for data in [&[0xff][..], b"\x89PNG", &vec![b'['; 100_000], b"[]"] {
+          assert!(Export::parse(data).is_err());
+        }
+      }
+
+      #[test]
+      fn it_refuses_a_second_local_host_or_an_address_for_one() {
+        let mut input = saved();
+        let local =
+          json!({"name":"desk","source":"local","color":"blue","approval":false,"description":"","shows_docs":false});
+        input["hosts"].as_array_mut().unwrap().push(local.clone());
+        assert!(parse(&input).is_ok());
+        input["hosts"][1]["address"] = json!("secret");
+        assert!(matches!(parse(&input), Err(Refusal::Broken(_))));
+        input["hosts"][1] = local.clone();
+        input["hosts"][1]["name"] = json!("other");
+        input["hosts"].as_array_mut().unwrap().push(local);
+        assert!(matches!(parse(&input), Err(Refusal::Broken(_))));
+      }
+
+      #[test]
+      fn it_refuses_a_second_rule_from_one_starter() {
+        let mut input = saved();
+        let mut other = input["rules"][0].clone();
+        other["name"] = json!("Other");
+        input["rules"].as_array_mut().unwrap().push(other);
+        assert!(matches!(parse(&input), Err(Refusal::Broken(_))));
+      }
+
+      #[test]
+      fn it_refuses_duplicate_names_and_long_lists() {
+        for (key, limit) in [("hosts", 200), ("rules", 100), ("destinations", 20)] {
+          let mut input = saved();
+          let first = input[key][0].clone();
+          let mut copy = first.clone();
+          if key == "rules" {
+            copy["starter"] = Value::Null;
+          }
+          input[key].as_array_mut().unwrap().push(copy);
+          assert!(matches!(parse(&input), Err(Refusal::Duplicate { .. })), "{key}");
+          input[key] = Value::Array(vec![first; limit + 1]);
+          assert!(matches!(parse(&input), Err(Refusal::TooLarge)));
+        }
+      }
+    }
+
+    mod read {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_checks_the_file_before_reading_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("setup.json");
+        assert!(matches!(Export::read(folder.path()), Err(Refusal::NotSetup)));
+        assert!(matches!(Export::read(&path), Err(Refusal::Open(_))));
+        std::fs::File::create(&path).unwrap().set_len(LIMIT + 1).unwrap();
+        assert!(matches!(Export::read(&path), Err(Refusal::TooLarge)));
+        std::fs::write(&path, SAVED).unwrap();
+        assert_eq!(Export::read(&path).unwrap(), Export::parse(SAVED).unwrap());
+      }
+
+      #[cfg(unix)]
+      #[test]
+      fn it_refuses_a_pipe_and_a_device_without_waiting() {
+        let folder = tempfile::tempdir().unwrap();
+        let pipe = folder.path().join("pipe.json");
+        assert!(
+          std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+        );
+        for path in [pipe.as_path(), Path::new("/dev/zero")] {
+          assert!(matches!(Export::read(path), Err(Refusal::NotSetup)));
+        }
+      }
+    }
+  }
+}

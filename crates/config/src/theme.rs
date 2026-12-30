@@ -178,6 +178,19 @@ pub(crate) enum Value {
   Empty,
 }
 
+/// Opens a file to read, and waits for nothing: opening a pipe would block until someone writes to it.
+pub(crate) fn open(path: &Path) -> std::io::Result<File> {
+  let mut options = File::options();
+  options.read(true);
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    options.custom_flags((rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOCTTY).bits() as i32);
+  }
+  options.open(path)
+}
+
 pub(crate) fn read_source(path: &Path) -> Result<Vec<u8>, ThemeError> {
   // It looks twice, since opening a device can do something, and another file can take the place meanwhile.
   if !std::fs::metadata(path)?.is_file() {
@@ -242,19 +255,6 @@ fn color(value: &str) -> Option<u32> {
   });
   let color = (0..3).try_fold(0, |color, _| Some(color << 8 | numbers.next()??))?;
   numbers.next().is_none().then_some(color)
-}
-
-/// Opens a file to read, and waits for nothing: opening a pipe would block until someone writes to it.
-fn open(path: &Path) -> std::io::Result<File> {
-  let mut options = File::options();
-  options.read(true);
-  #[cfg(unix)]
-  {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    options.custom_flags((rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOCTTY).bits() as i32);
-  }
-  options.open(path)
 }
 
 #[cfg(test)]
