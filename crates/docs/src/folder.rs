@@ -223,10 +223,13 @@ impl Folder {
     self.root.join(record.folder.as_deref().unwrap_or_default())
   }
 
-  /// Removes what a Mako that stopped in the middle left behind.
+  /// Removes what a Mako that stopped in the middle left behind. It follows no link out of the root.
   pub fn sweep(&self) -> Result<(), Problem> {
     for folder in self.folders()? {
-      file::sweep(&self.root.join(folder))?;
+      let folder = self.root.join(folder);
+      if !folder.is_symlink() {
+        file::sweep(&folder)?;
+      }
     }
     Ok(())
   }
@@ -785,6 +788,26 @@ mod tests {
         }
         assert_eq!(Folder::open(Path::new("docs")).err(), Some(Problem::Gone));
         assert_eq!(names(shared.path()), ["file"]);
+      }
+    }
+
+    #[cfg(unix)]
+    mod sweep {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_cleans_the_folders_here_and_follows_no_link() {
+        let (shared, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        fs::create_dir(shared.path().join("pi")).unwrap();
+        for folder in [elsewhere.path(), &shared.path().join("pi")] {
+          fs::write(folder.join(".mako-x.tmp"), "half").unwrap();
+        }
+        std::os::unix::fs::symlink(elsewhere.path(), shared.path().join("nas")).unwrap();
+        Folder::open(shared.path()).unwrap().sweep().unwrap();
+        assert!(names(&shared.path().join("pi")).is_empty());
+        assert_eq!(names(elsewhere.path()), [".mako-x.tmp"]);
       }
     }
 

@@ -20,7 +20,9 @@ Mako writes a file only when something changed. No file says when Mako last look
 writes a file whole or not at all, keeps its mode, and follows a link in place of replacing it. It never runs Git.
 
 Mako puts `.mako.lock` in the folder of a host while it writes there, and builds a new version of a file as
-`.mako-*.tmp`. Both are gone a moment later. If Mako stopped in the middle, the next start removes them.
+`.mako-*.tmp`. Both are gone a moment later. If Mako stopped in the middle, the next start removes them. It follows no
+link to do so. When a file or a folder here is a link to somewhere else, a `.mako-*.tmp` can stay there, and you may
+delete it while Mako is closed.
 
 Keep other files in these folders if you like. Mako does not touch them.
 

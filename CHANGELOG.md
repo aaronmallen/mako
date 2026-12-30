@@ -103,6 +103,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   than that of its newest entry.
 - The copy that Mako keeps of the text you did not pick in a conflict has the rights of its file. Others on the computer
   could read the copy of a file that was yours alone.
+- Mako can save the docs of two hosts at the same time when links lead both to one folder. It could delete the new
+  version of one while it wrote the other.
 
 ## [26.12.3] - 2026-12-28
 

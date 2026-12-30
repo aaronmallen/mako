@@ -162,31 +162,14 @@ pub fn sweep(folder: &Path) -> Result<(), Problem> {
   Ok(())
 }
 
-/// The half-written files here, and beside each file that a link here names.
+/// The half-written files here. One that a link led to another folder stays there, since the lock is not for that.
 fn leftovers(folder: &Path) -> Vec<PathBuf> {
-  let mut found = Vec::new();
-  let mut folders = vec![folder.to_owned()];
-  for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-    if entry.file_type().is_ok_and(|kind| kind.is_symlink())
-      && entry.path().extension().is_some_and(|extension| extension == "md")
-      && let Ok(target) = fs::canonicalize(entry.path())
-      && let Some(parent) = target.parent()
-    {
-      folders.push(parent.to_owned());
-    }
-  }
-  for folder in folders {
-    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-      let name = entry.file_name();
-      let is_ours = name
-        .to_str()
-        .is_some_and(|name| name.starts_with(TEMPORARY.0) && name.ends_with(TEMPORARY.1));
-      if is_ours {
-        found.push(entry.path());
-      }
-    }
-  }
-  found
+  let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+  let is_ours = |name: &str| name.starts_with(TEMPORARY.0) && name.ends_with(TEMPORARY.1);
+  entries
+    .filter(|entry| entry.file_name().to_str().is_some_and(is_ours))
+    .map(|entry| entry.path())
+    .collect()
 }
 
 #[cfg(test)]
@@ -265,7 +248,9 @@ mod tests {
         fs::write(&target, "old").unwrap();
         fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
         symlink(&target, folder.path().join("facts.md")).unwrap();
-        fs::write(elsewhere.path().join(".mako-x.tmp"), "half").unwrap();
+        // Another host can have a link to this folder too, and write there now.
+        let other = elsewhere.path().join(".mako-x.tmp");
+        fs::write(&other, "half").unwrap();
         let lock = Lock::take(folder.path()).unwrap();
         lock.write("facts.md", "new").unwrap();
         lock.write("log.md", "new").unwrap();
@@ -278,7 +263,8 @@ mod tests {
         assert_eq!(fs::read_to_string(&target).unwrap(), "new");
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&target), 0o640);
-        assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 1);
+        assert!(other.exists());
+        assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 2);
         fs::write(folder.path().join("plain"), "").unwrap();
         assert_eq!(mode(&folder.path().join("log.md")), mode(&folder.path().join("plain")));
       }
