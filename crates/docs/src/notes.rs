@@ -153,26 +153,30 @@ mod tests {
   }
 
   mod notes {
-    use pretty_assertions::assert_eq;
-
     use super::*;
 
-    #[test]
-    fn it_counts_the_headings_alone_as_no_notes() {
-      for (text, is_empty) in [
-        ("", true),
-        (STARTER, true),
-        ("\u{feff}# Backups\r\n", true),
-        ("# Backups\n\nNone.\n", false),
-      ] {
-        let folder = folder(text);
-        assert_eq!(
-          super::super::read(folder.path()).unwrap().is_empty(),
-          is_empty,
-          "{text:?}"
-        );
+    mod is_empty {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_counts_the_headings_alone_as_no_notes() {
+        for (text, is_empty) in [
+          ("", true),
+          (STARTER, true),
+          ("\u{feff}# Backups\r\n", true),
+          ("# Backups\n\nNone.\n", false),
+        ] {
+          let folder = folder(text);
+          assert_eq!(
+            super::super::read(folder.path()).unwrap().is_empty(),
+            is_empty,
+            "{text:?}"
+          );
+        }
+        assert!(Notes::default().is_empty() && !Notes::default().is_there());
       }
-      assert!(Notes::default().is_empty() && !Notes::default().is_there());
     }
   }
 

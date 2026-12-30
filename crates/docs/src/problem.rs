@@ -41,21 +41,25 @@ impl From<io::Error> for Problem {
 mod tests {
   use super::*;
 
-  mod from_error {
-    use pretty_assertions::assert_eq;
-
+  mod problem {
     use super::*;
 
-    #[test]
-    fn it_tells_a_full_disk_from_one_that_may_not_be_written() {
-      for (kind, problem) in [
-        (ErrorKind::NotFound, Problem::Gone),
-        (ErrorKind::PermissionDenied, Problem::ReadOnly),
-        (ErrorKind::QuotaExceeded, Problem::Full),
-        (ErrorKind::ReadOnlyFilesystem, Problem::ReadOnly),
-        (ErrorKind::StorageFull, Problem::Full),
-      ] {
-        assert_eq!(Problem::from(io::Error::from(kind)), problem);
+    mod from {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_tells_a_full_disk_from_one_that_may_not_be_written() {
+        for (kind, problem) in [
+          (ErrorKind::NotFound, Problem::Gone),
+          (ErrorKind::PermissionDenied, Problem::ReadOnly),
+          (ErrorKind::QuotaExceeded, Problem::Full),
+          (ErrorKind::ReadOnlyFilesystem, Problem::ReadOnly),
+          (ErrorKind::StorageFull, Problem::Full),
+        ] {
+          assert_eq!(Problem::from(io::Error::from(kind)), problem);
+        }
       }
     }
   }

@@ -343,43 +343,53 @@ pub mod tests {
   }
 
   mod facts {
-    use pretty_assertions::assert_eq;
-
     use super::*;
 
-    #[test]
-    fn it_reads_back_what_a_formatter_left() {
-      let facts = file(&sample());
-      let text = facts.text();
-      assert_eq!(Facts::parse(&text), Ok(facts.clone()));
-      let formatted = text
-        .replace("\n- ", "\n*   ")
-        .replace("\n\n", "\n\n\n")
-        .replace('\n', "\r\n");
-      let read = Facts::parse(&format!("\u{feff}{formatted}")).unwrap();
-      assert_eq!((&read.id, &read.title), (&facts.id, &facts.title));
-      assert_eq!(id(formatted.as_bytes()).as_deref(), Some("5e0c41d29ab7"));
+    mod parse {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_reads_back_what_a_formatter_left() {
+        let facts = file(&sample());
+        let text = facts.text();
+        assert_eq!(Facts::parse(&text), Ok(facts.clone()));
+        let formatted = text
+          .replace("\n- ", "\n*   ")
+          .replace("\n\n", "\n\n\n")
+          .replace('\n', "\r\n");
+        let read = Facts::parse(&format!("\u{feff}{formatted}")).unwrap();
+        assert_eq!((&read.id, &read.title), (&facts.id, &facts.title));
+        assert_eq!(id(formatted.as_bytes()).as_deref(), Some("5e0c41d29ab7"));
+      }
+
+      #[test]
+      fn it_refuses_what_a_person_or_a_newer_mako_wrote() {
+        let text = file(&sample()).text();
+        let broken = Err(Problem::Broken("facts.md".into()));
+        assert_eq!(Facts::parse(&text.replace("16 GiB", "32 GiB")), broken);
+        assert_eq!(Facts::parse(&text.replace("<!-- mako facts", "<!--")), broken);
+        assert_eq!(Facts::parse("Mine"), broken);
+        let newer = text.replace("mako facts 1", "mako facts 2").replace(" sum=", " other=");
+        assert_eq!(Facts::parse(&newer), Err(Problem::Newer));
+        assert_eq!(id(newer.as_bytes()).as_deref(), Some("5e0c41d29ab7"));
+      }
     }
 
-    #[test]
-    fn it_refuses_what_a_person_or_a_newer_mako_wrote() {
-      let text = file(&sample()).text();
-      let broken = Err(Problem::Broken("facts.md".into()));
-      assert_eq!(Facts::parse(&text.replace("16 GiB", "32 GiB")), broken);
-      assert_eq!(Facts::parse(&text.replace("<!-- mako facts", "<!--")), broken);
-      assert_eq!(Facts::parse("Mine"), broken);
-      let newer = text.replace("mako facts 1", "mako facts 2").replace(" sum=", " other=");
-      assert_eq!(Facts::parse(&newer), Err(Problem::Newer));
-      assert_eq!(id(newer.as_bytes()).as_deref(), Some("5e0c41d29ab7"));
-    }
+    mod text {
+      use pretty_assertions::assert_eq;
 
-    #[test]
-    fn it_writes_the_sample_of_the_page() {
-      let page = include_str!("../../../docs/docs-folder.md");
-      let start = page.find("### `media-box/facts.md`").unwrap();
-      let sample_text = page[start..].split("```").nth(1).unwrap();
-      let sample_text = sample_text.strip_prefix("markdown\n").unwrap();
-      assert_eq!(file(&sample()).text(), sample_text);
+      use super::*;
+
+      #[test]
+      fn it_writes_the_sample_of_the_page() {
+        let page = include_str!("../../../docs/docs-folder.md");
+        let start = page.find("### `media-box/facts.md`").unwrap();
+        let sample_text = page[start..].split("```").nth(1).unwrap();
+        let sample_text = sample_text.strip_prefix("markdown\n").unwrap();
+        assert_eq!(file(&sample()).text(), sample_text);
+      }
     }
   }
 

@@ -975,84 +975,88 @@ mod tests {
   }
 
   mod page {
-    use pretty_assertions::assert_eq;
-
     use super::*;
 
-    #[test]
-    fn it_opens_a_hundred_thousand_entries() {
-      let entries: Vec<Entry> = (1..=100_000)
-        .map(|number| {
-          let line = Line::new(Sign::Changed, format!("Updated package-{number} 1.0 → 1.1 (apt)"));
-          Entry::new(EntryKind::Changes, (number - 1) * 3_600_000, number * 3_600_000)
-            .with_id(format!("a1-{number}"))
-            .with_lines(vec![line])
-        })
-        .collect();
-      let text = Log::parse(&log::empty("pi")).unwrap().with(&entries);
-      let time = std::time::Instant::now();
-      let page = Page::parse(&text).unwrap();
-      println!("{:?} to open {} bytes", time.elapsed(), text.len());
-      assert_eq!(page.items.len(), 100_000);
-    }
+    mod parse {
+      use pretty_assertions::assert_eq;
 
-    #[test]
-    fn it_reads_the_sample_of_the_page() {
-      let id = |number| format!("a5e0c41d29ab7-{number}");
-      assert_eq!(
-        short(sample()),
-        [
-          "27 yours Moved the backups to the new disk.".to_owned(),
-          format!("27 {} > Needed for the new tunnel.", id(6)),
-          format!("27 {}", id(5)),
-          format!("20 {}", id(4)),
-          format!("01 {}", id(3)),
-          "01 m7b20f6c8d1e4-1".into(),
-          format!("02 {}", id(1)),
-        ]
-      );
-      let entry = |number| found(sample(), &id(number)).unwrap().0;
-      assert_eq!((entry(6).lines().len(), entry(6).others().len()), (13, 2));
-      assert_eq!(entry(6).lines()[1], Line::new(Sign::Went, "Removed htop 3.3.0 (apt)"));
-      assert_eq!(entry(4).kind(), &EntryKind::Known(vec!["Containers".into()]));
-      assert_eq!(
-        (entry(3).kind(), entry(1).kind()),
-        (&EntryKind::Off, &EntryKind::Started)
-      );
-      assert_eq!(entry(1).to(), 1_706_882_520_000);
-    }
+      use super::*;
 
-    #[test]
-    fn it_shows_what_people_typed() {
-      let text = sample()
-        .replace("All times are in UTC.\n", "All times are in UTC.\n\nBought it\nused\n")
-        .replace("> Comment: Needed", "Typed\n\nmore\n\n> Comment: Needed")
-        .replace(
-          "## 2026-12-20\n",
-          "And below\n\n> A quote\n\n## 2026-12-20\n\n* Changed the fan\n",
-        )
-        .replace(
-          "## 2024-02-02\n",
-          "### You wrote\n\nBy hand\n# with a line\n\n> Comment: of nothing\n\n### Loose\n\n## 2024-02-02\n",
+      #[test]
+      fn it_opens_a_hundred_thousand_entries() {
+        let entries: Vec<Entry> = (1..=100_000)
+          .map(|number| {
+            let line = Line::new(Sign::Changed, format!("Updated package-{number} 1.0 → 1.1 (apt)"));
+            Entry::new(EntryKind::Changes, (number - 1) * 3_600_000, number * 3_600_000)
+              .with_id(format!("a1-{number}"))
+              .with_lines(vec![line])
+          })
+          .collect();
+        let text = Log::parse(&log::empty("pi")).unwrap().with(&entries);
+        let time = std::time::Instant::now();
+        let page = Page::parse(&text).unwrap();
+        println!("{:?} to open {} bytes", time.elapsed(), text.len());
+        assert_eq!(page.items.len(), 100_000);
+      }
+
+      #[test]
+      fn it_reads_the_sample_of_the_page() {
+        let id = |number| format!("a5e0c41d29ab7-{number}");
+        assert_eq!(
+          short(sample()),
+          [
+            "27 yours Moved the backups to the new disk.".to_owned(),
+            format!("27 {} > Needed for the new tunnel.", id(6)),
+            format!("27 {}", id(5)),
+            format!("20 {}", id(4)),
+            format!("01 {}", id(3)),
+            "01 m7b20f6c8d1e4-1".into(),
+            format!("02 {}", id(1)),
+          ]
         );
-      assert_eq!(
-        short(&text),
-        [
-          "27 yours Moved the backups to the new disk.",
-          "27 a5e0c41d29ab7-6 > Needed for the new tunnel.",
-          "27 typed Typed\n\nmore",
-          "27 a5e0c41d29ab7-5",
-          "27 typed And below\n\n> A quote",
-          "20 typed * Changed the fan",
-          "20 a5e0c41d29ab7-4",
-          "01 a5e0c41d29ab7-3",
-          "01 m7b20f6c8d1e4-1",
-          "01 no ID By hand\n# with a line\n\n> Comment: of nothing",
-          "01 typed ### Loose",
-          "02 a5e0c41d29ab7-1",
-          "none typed Bought it\nused",
-        ]
-      );
+        let entry = |number| found(sample(), &id(number)).unwrap().0;
+        assert_eq!((entry(6).lines().len(), entry(6).others().len()), (13, 2));
+        assert_eq!(entry(6).lines()[1], Line::new(Sign::Went, "Removed htop 3.3.0 (apt)"));
+        assert_eq!(entry(4).kind(), &EntryKind::Known(vec!["Containers".into()]));
+        assert_eq!(
+          (entry(3).kind(), entry(1).kind()),
+          (&EntryKind::Off, &EntryKind::Started)
+        );
+        assert_eq!(entry(1).to(), 1_706_882_520_000);
+      }
+
+      #[test]
+      fn it_shows_what_people_typed() {
+        let text = sample()
+          .replace("All times are in UTC.\n", "All times are in UTC.\n\nBought it\nused\n")
+          .replace("> Comment: Needed", "Typed\n\nmore\n\n> Comment: Needed")
+          .replace(
+            "## 2026-12-20\n",
+            "And below\n\n> A quote\n\n## 2026-12-20\n\n* Changed the fan\n",
+          )
+          .replace(
+            "## 2024-02-02\n",
+            "### You wrote\n\nBy hand\n# with a line\n\n> Comment: of nothing\n\n### Loose\n\n## 2024-02-02\n",
+          );
+        assert_eq!(
+          short(&text),
+          [
+            "27 yours Moved the backups to the new disk.",
+            "27 a5e0c41d29ab7-6 > Needed for the new tunnel.",
+            "27 typed Typed\n\nmore",
+            "27 a5e0c41d29ab7-5",
+            "27 typed And below\n\n> A quote",
+            "20 typed * Changed the fan",
+            "20 a5e0c41d29ab7-4",
+            "01 a5e0c41d29ab7-3",
+            "01 m7b20f6c8d1e4-1",
+            "01 no ID By hand\n# with a line\n\n> Comment: of nothing",
+            "01 typed ### Loose",
+            "02 a5e0c41d29ab7-1",
+            "none typed Bought it\nused",
+          ]
+        );
+      }
     }
   }
 }

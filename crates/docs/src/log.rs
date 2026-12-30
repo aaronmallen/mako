@@ -949,12 +949,14 @@ pub mod tests {
   mod renamed {
     use pretty_assertions::assert_eq;
 
+    use super::*;
+
     #[test]
     fn it_changes_the_title_of_mako_alone() {
-      let text = super::empty("pi");
-      assert_eq!(super::super::renamed(&text, "berry"), super::empty("berry"));
+      let text = empty("pi");
+      assert_eq!(renamed(&text, "berry"), empty("berry"));
       let mine = text.replace("# Change log of pi", "# Mine");
-      assert_eq!(super::super::renamed(&mine, "berry"), mine);
+      assert_eq!(renamed(&mine, "berry"), mine);
     }
   }
 }
