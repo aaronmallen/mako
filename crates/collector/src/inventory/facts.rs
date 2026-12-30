@@ -47,27 +47,6 @@ impl<'a> Address<'a> {
   }
 }
 
-pub fn parse(frame: &Frame) -> Facts {
-  let system = frame.system;
-  let main = frame.lines("route").iter().find_map(|line| route(line, system));
-  Facts::default()
-    .with_addresses(frame.part("addresses", |lines| listed(lines, system, main)))
-    .with_computer(frame.part("computer", |lines| computer(lines, system)))
-    .with_cpu(frame.part("cpu", cpu))
-    .with_disks(frame.part("disks", |lines| disks(lines, system)))
-    .with_gpus(frame.part("gpus", |lines| gpus(lines, system)))
-    .with_kernel(frame.part("kernel", |lines| {
-      let version = lines.first()?.trim();
-      Some(if system == System::Darwin {
-        format!("Darwin {version}")
-      } else {
-        version.to_owned()
-      })
-    }))
-    .with_memory(frame.part("memory", memory))
-    .with_system(frame.part("system", |lines| name(lines, system)))
-}
-
 /// Puts addresses in an order that stays, without those that say little about the host or change by themselves.
 pub fn addresses<'a>(addresses: impl IntoIterator<Item = &'a str>) -> Vec<String> {
   let addresses = addresses
@@ -95,6 +74,27 @@ pub fn cpu_name(name: &str, threads: usize) -> String {
   } else {
     format!("{name}, {threads}")
   }
+}
+
+pub fn parse(frame: &Frame) -> Facts {
+  let system = frame.system;
+  let main = frame.lines("route").iter().find_map(|line| route(line, system));
+  Facts::default()
+    .with_addresses(frame.part("addresses", |lines| listed(lines, system, main)))
+    .with_computer(frame.part("computer", |lines| computer(lines, system)))
+    .with_cpu(frame.part("cpu", cpu))
+    .with_disks(frame.part("disks", |lines| disks(lines, system)))
+    .with_gpus(frame.part("gpus", |lines| gpus(lines, system)))
+    .with_kernel(frame.part("kernel", |lines| {
+      let version = lines.first()?.trim();
+      Some(if system == System::Darwin {
+        format!("Darwin {version}")
+      } else {
+        version.to_owned()
+      })
+    }))
+    .with_memory(frame.part("memory", memory))
+    .with_system(frame.part("system", |lines| name(lines, system)))
 }
 
 fn computer(lines: &[&str], system: System) -> Option<String> {
