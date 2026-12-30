@@ -1,7 +1,13 @@
-use std::time::Duration;
+use std::{
+  sync::{
+    Arc, Mutex, PoisonError,
+    mpsc::{RecvTimeoutError, Sender, channel},
+  },
+  time::Duration,
+};
 
-use mako_collector::{Collector, inventory};
-use mako_model::Inventory;
+use mako_collector::{Collector, Slower, inventory, read_fast};
+use mako_model::{Inventory, Snapshot};
 use tokio::{
   pin,
   sync::{mpsc, oneshot},
@@ -9,38 +15,144 @@ use tokio::{
 
 use crate::{
   Error, Event,
+  pace::Pace,
   source::{Looks, Reporter},
 };
 
 const INTERVAL: Duration = Duration::from_secs(1);
 
-/// Reads the computer Mako runs on, from a thread that ends when nobody listens. A watcher gets no processes, since no
-/// alert reads them.
-pub async fn run(reporter: &mut Reporter) -> Result<(), Error> {
-  let (sender, mut receiver) = mpsc::channel(1);
-  let has_processes = !reporter.is_watcher();
-  std::thread::spawn(move || {
-    let mut collector = match Collector::new(has_processes) {
-      Ok(collector) => collector,
-      Err(error) => {
-        let _ = sender.blocking_send(Err(Error::Local(error.to_string())));
-        return;
+/// What the thread of `Full` does next.
+enum Call {
+  /// It starts with the newest reading of those that read meanwhile, if there is one.
+  GoOn(Option<Box<Snapshot>>),
+  Rest,
+}
+
+type Readings = mpsc::Receiver<Result<Snapshot, Error>>;
+
+/// The thread that reads all of this computer each second. It rests while others read it faster.
+struct Full {
+  calls: Sender<Call>,
+  readings: Readings,
+}
+
+impl Full {
+  fn start(make: impl FnOnce() -> Result<Collector, String> + Send + 'static) -> Self {
+    let (calls, called) = channel();
+    let (sender, readings) = mpsc::channel(1);
+    std::thread::spawn(move || {
+      let mut collector = match make() {
+        Ok(collector) => collector,
+        Err(error) => {
+          let _ = sender.blocking_send(Err(Error::Local(error)));
+          return;
+        }
+      };
+      loop {
+        let mut call = called.recv_timeout(INTERVAL);
+        while let Ok(Call::Rest) = call {
+          call = called.recv().map_err(|_| RecvTimeoutError::Disconnected);
+        }
+        match call {
+          Ok(Call::GoOn(Some(newest))) => collector.resume(&newest),
+          Ok(Call::GoOn(None)) => {}
+          Err(RecvTimeoutError::Timeout) if sender.blocking_send(Ok(collector.snapshot())).is_ok() => {}
+          _ => return,
+        }
       }
-    };
-    loop {
-      std::thread::sleep(INTERVAL);
-      if sender.blocking_send(Ok(collector.snapshot())).is_err() {
-        return;
-      }
+    });
+    Self {
+      calls,
+      readings,
     }
-  });
+  }
+}
+
+/// Reads this computer at any pace. Below a second the quick numbers come by themselves, so that nothing slow holds them
+/// up. Each thread ends by itself once nobody listens, so none of this waits for one.
+struct Readers {
+  fast: Option<Readings>,
+  full: Option<Full>,
+  make: fn(bool) -> Result<Collector, String>,
+  newest: Option<Snapshot>,
+  slower: Arc<Mutex<Slower>>,
+  /// A watcher gets no processes, since no alert reads them.
+  with_processes: bool,
+}
+
+impl Readers {
+  fn new(with_processes: bool, step: Option<Duration>) -> Self {
+    let mut readers = Self {
+      fast: None,
+      full: None,
+      make: |with_processes| Collector::new(with_processes).map_err(|error| error.to_string()),
+      newest: None,
+      slower: Arc::new(Mutex::new(Slower::new(with_processes))),
+      with_processes,
+    };
+    readers.follow(step);
+    readers
+  }
+
+  /// Reads once in each `step` from now on, or once a second without one.
+  fn follow(&mut self, step: Option<Duration>) {
+    // The thread behind it hears that nobody listens.
+    let was_fast = self.fast.take().is_some();
+    let mut slower = self.slower.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(step) = step {
+      if !was_fast {
+        if let Some(full) = &self.full {
+          let _ = full.calls.send(Call::Rest);
+        }
+        slower.start(self.newest.as_ref());
+      }
+      self.fast = Some(start_fast(step, self.slower.clone()));
+      return;
+    }
+    if was_fast {
+      slower.rest();
+    }
+    let (make, with_processes) = (self.make, self.with_processes);
+    let full = self
+      .full
+      .get_or_insert_with(|| Full::start(move || make(with_processes)));
+    if was_fast {
+      // One that came while the others read is old.
+      while full.readings.try_recv().is_ok() {}
+      let _ = full.calls.send(Call::GoOn(self.newest.clone().map(Box::new)));
+    }
+  }
+
+  async fn next(&mut self) -> Result<Snapshot, Error> {
+    let readings = match (&mut self.fast, &mut self.full) {
+      (Some(fast), _) => fast,
+      (None, Some(full)) => &mut full.readings,
+      (None, None) => return Err(Error::Closed),
+    };
+    let snapshot = readings.recv().await.ok_or(Error::Closed)??;
+    self.newest = Some(snapshot.clone());
+    Ok(snapshot)
+  }
+}
+
+impl Drop for Readers {
+  fn drop(&mut self) {
+    self.fast = None;
+    self.slower.lock().unwrap_or_else(PoisonError::into_inner).rest();
+  }
+}
+
+/// Reads the computer Mako runs on.
+pub async fn run(pace: &mut Pace, reporter: &mut Reporter) -> Result<(), Error> {
+  let mut readers = Readers::new(!reporter.is_watcher(), pace.fast());
   let mut connected = false;
   let next = look(reporter.looks());
   pin!(next);
   loop {
     tokio::select! {
-      snapshot = receiver.recv() => {
-        let snapshot = snapshot.ok_or(Error::Closed)??;
+      () = pace.changed() => readers.follow(pace.fast()),
+      snapshot = readers.next() => {
+        let snapshot = snapshot?;
         if !connected {
           reporter.send(Event::Connected("read directly · no agent".into()));
           connected = true;
@@ -66,28 +178,131 @@ async fn look(looks: Looks) -> Result<Inventory, String> {
   result.map_err(|error| error.to_string())
 }
 
+/// Starts the thread that reads this computer once in each `step`.
+fn start_fast(step: Duration, slower: Arc<Mutex<Slower>>) -> Readings {
+  let (sender, readings) = mpsc::channel(1);
+  std::thread::spawn(move || {
+    let give = |snapshot| drop(sender.blocking_send(Ok(snapshot)));
+    if let Err(error) = read_fast(step, &slower, || sender.is_closed(), give) {
+      let _ = sender.blocking_send(Err(Error::Local(error.to_string())));
+    }
+  });
+  readings
+}
+
 #[cfg(test)]
 mod tests {
-  use mako_model::{SourceType, Target};
-  use tokio::time::timeout;
+  use mako_model::{SourceType, Target, Tasks};
+  use tokio::time::{Instant, timeout};
 
   use super::*;
   use crate::Source;
 
-  mod run {
+  const FAST: Option<Duration> = Some(Duration::from_millis(100));
+  /// Long enough for a slow computer.
+  const LONG: Duration = Duration::from_secs(20);
+
+  mod readers {
     use super::*;
+
+    mod follow {
+      use super::*;
+
+      async fn next(readers: &mut Readers) -> Snapshot {
+        timeout(LONG, readers.next()).await.unwrap().unwrap()
+      }
+
+      #[tokio::test]
+      async fn it_goes_back_to_the_full_reading_and_ends_the_fast_ones() {
+        let mut readers = Readers::new(true, FAST);
+        while next(&mut readers).await.tasks_pending() {}
+        assert!(readers.full.is_none());
+        readers.follow(None);
+        let full = next(&mut readers).await;
+        assert!(!full.gpus_pending() && !full.tasks_pending());
+        let start = Instant::now();
+        while Arc::strong_count(&readers.slower) > 1 {
+          assert!(start.elapsed() < LONG);
+          tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // It reads once a second again.
+        let start = Instant::now();
+        next(&mut readers).await;
+        next(&mut readers).await;
+        assert!(start.elapsed() > INTERVAL);
+      }
+
+      #[tokio::test]
+      async fn it_starts_the_fast_ones_with_the_values_of_the_full_reading() {
+        let mut readers = Readers::new(true, None);
+        let full = next(&mut readers).await;
+        assert!(matches!(full.tasks(), Tasks::Processes(processes) if !processes.is_empty()));
+        readers.follow(FAST);
+        let mut before = full;
+        for _ in 0..20 {
+          let fast = next(&mut readers).await;
+          assert!(!fast.gpus_pending() && !fast.tasks_pending());
+          assert!(fast.at() >= before.at());
+          before = fast;
+        }
+      }
+
+      #[tokio::test]
+      async fn it_waits_for_no_full_reading_that_hangs() {
+        let mut readers = Readers::new(true, FAST);
+        readers.make = |_| {
+          std::thread::park();
+          Err("it hangs".into())
+        };
+        next(&mut readers).await;
+        readers.follow(None);
+        assert!(timeout(INTERVAL * 2, readers.next()).await.is_err());
+        readers.follow(FAST);
+        let start = Instant::now();
+        for _ in 0..20 {
+          next(&mut readers).await;
+        }
+        // At one a second these would take twice as long.
+        assert!(start.elapsed() < Duration::from_secs(10));
+      }
+    }
+  }
+
+  mod run {
+    use pretty_assertions::assert_eq;
+    use tokio::sync::watch;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn it_changes_its_pace_without_a_new_connection() {
+      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let (wish, pace) = watch::channel(None);
+      let source = Source::new(Target::new("desk", "", SourceType::Local)).with_pace(pace);
+      let task = tokio::spawn(source.run(sender));
+      let mut connections = 0;
+      for (pace, count) in [(None, 1), (FAST, 20), (None, 2)] {
+        wish.send_replace(pace);
+        let mut snapshots = 0;
+        while snapshots < count {
+          match timeout(LONG, receiver.recv()).await.unwrap().unwrap() {
+            Event::Connected(_) => connections += 1,
+            Event::Snapshot(_) => snapshots += 1,
+            Event::Look(_) => {}
+            other => panic!("{other:?}"),
+          }
+        }
+      }
+      assert_eq!(connections, 1);
+      task.abort();
+    }
 
     #[tokio::test]
     async fn it_reads_the_computer_it_runs_on() {
       let (sender, mut receiver) = mpsc::unbounded_channel();
       let source = Source::new(Target::new("desk", "", SourceType::Local));
       let task = tokio::spawn(source.run(sender));
-      let mut next = async || {
-        timeout(Duration::from_secs(20), receiver.recv())
-          .await
-          .unwrap()
-          .unwrap()
-      };
+      let mut next = async || timeout(LONG, receiver.recv()).await.unwrap().unwrap();
       assert!(matches!(next().await, Event::Connected(detail) if detail == "read directly · no agent"));
       let Event::Snapshot(snapshot) = next().await else {
         panic!("no snapshot");

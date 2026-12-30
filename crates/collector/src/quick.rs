@@ -101,6 +101,11 @@ impl Quick {
     }
   }
 
+  /// Waits until the next reading may start.
+  pub fn wait(&self) {
+    std::thread::sleep(self.turns.next(Instant::now()).1);
+  }
+
   fn disk_rates(&mut self, elapsed: f64) -> Option<(f64, f64)> {
     let rates = self.drives.as_mut().map(|drives| {
       drives.iter_mut().map(Drive::moved).fold((0.0, 0.0), |sum, moved| {

@@ -3,12 +3,12 @@ use std::{path::PathBuf, time::Duration};
 use getset::WithSetters;
 use mako_model::{Inventory, KnownAgent, Look, SourceType, Target};
 use tokio::{
-  sync::mpsc::UnboundedSender,
+  sync::{mpsc::UnboundedSender, watch},
   time::{Instant, sleep},
 };
 use zeroize::Zeroizing;
 
-use crate::{AskKey, Error, Event, agent, local, ssh, truenas};
+use crate::{AskKey, Error, Event, agent, local, pace::Pace, ssh, truenas};
 
 /// How long Mako waits after a look that failed.
 const LOOK_AGAIN: Duration = Duration::from_secs(600);
@@ -135,6 +135,8 @@ pub struct Source {
   key: AskKey,
   latest: Option<i64>,
   looks: Looks,
+  #[getset(skip)]
+  pace: Option<watch::Receiver<Option<Duration>>>,
   /// The `ssh` program, which only tests change.
   ssh: PathBuf,
   token: Option<Zeroizing<String>>,
@@ -166,6 +168,7 @@ impl Source {
         last: None,
         not_before: None,
       },
+      pace: None,
       ssh: "ssh".into(),
       token: None,
     }
@@ -175,8 +178,10 @@ impl Source {
     let mut reporter = Reporter::new(sender, self.latest);
     reporter.is_watcher = self.is_watcher;
     reporter.looks = self.looks;
+    let mut pace = Pace::new(self.pace.take());
     let mut delay = 2;
     loop {
+      pace.catch_up();
       let result = match self.host.source() {
         SourceType::Agent => {
           let approval = (self.approval.as_ref(), &self.key);
@@ -189,7 +194,7 @@ impl Source {
           )
           .await
         }
-        SourceType::Local => local::run(&mut reporter).await,
+        SourceType::Local => local::run(&mut pace, &mut reporter).await,
         SourceType::Ssh => ssh::run(&self.ssh, &self.host, &mut reporter).await,
         SourceType::TrueNas => {
           truenas::run(
@@ -229,6 +234,15 @@ impl Source {
       sleep(Duration::from_secs(delay)).await;
       delay = (delay * 2).min(30);
     }
+  }
+
+  /// Follows how often Mako draws this host while it shows, and reads the host as if it did not show while there is
+  /// nothing. A watcher keeps its own pace.
+  pub fn with_pace(mut self, pace: watch::Receiver<Option<Duration>>) -> Self {
+    if !self.is_watcher {
+      self.pace = Some(pace);
+    }
+    self
   }
 }
 
@@ -370,6 +384,14 @@ mod tests {
             .collect();
           assert_eq!(subscribed, [r#"reporting.realtime:{"interval":2}"#]);
         }
+      }
+
+      #[test]
+      fn it_keeps_its_own_pace() {
+        let pace = || watch::channel(Some(Duration::from_millis(100))).1;
+        let target = || Target::new(ID, "", SourceType::Local);
+        assert!(Source::for_watcher(target()).with_pace(pace()).pace.is_none());
+        assert!(Source::new(target()).with_pace(pace()).pace.is_some());
       }
 
       #[tokio::test]
@@ -561,6 +583,33 @@ mod tests {
         assert_eq!(lose(source()).await, (Cause::NoAnswer, false));
         let wrong = Source::new(Target::new("box", "box.lan/path", SourceType::Agent));
         assert_eq!(lose(wrong).await, (Cause::CannotRead, true));
+      }
+
+      #[tokio::test]
+      async fn it_asks_truenas_for_no_interval_under_two_seconds() {
+        for version in [OLDER, NEWEST] {
+          let nas = Nas::start(version).await;
+          let host = Target::new("nas", &nas.address, SourceType::TrueNas).with_key_owner(Some(OWNER.into()));
+          let (sender, mut receiver) = mpsc::unbounded_channel();
+          let source = Source::new(host)
+            .with_pace(watch::channel(Some(Duration::from_millis(100))).1)
+            .with_token(Some(Zeroizing::new(KEY.into())));
+          let task = tokio::spawn(source.run(sender));
+          let mut next = async || while !matches!(receiver.recv().await, Some(Event::Snapshot(_))) {};
+          timeout(Duration::from_secs(20), next()).await.unwrap();
+          let script = nas.script();
+          let subscribed = script.received.iter().filter(|(method, _)| method == "core.subscribe");
+          let realtime: Vec<&str> = subscribed
+            .filter_map(|(_, sent)| sent[0].as_str())
+            .filter(|name| name.contains("interval"))
+            .collect();
+          assert!(!realtime.is_empty());
+          assert!(
+            realtime.iter().all(|name| name.contains(r#""interval":2"#)),
+            "{realtime:?}"
+          );
+          task.abort();
+        }
       }
 
       #[cfg(unix)]

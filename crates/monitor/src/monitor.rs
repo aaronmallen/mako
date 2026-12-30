@@ -14,7 +14,11 @@ use mako_docs::{Answer, Noted, Notes, Page, Problem, Record, Saved, Stamp};
 use mako_model::{ApprovalId, Averager, Cause, Key, KnownAgent, Look, Reading};
 use mako_sources::{Approval as Heard, AskKey, Event, KeyMissing, Looks, Source, Stop};
 use mako_store::{Change, Store};
-use tokio::{runtime::Runtime, sync::mpsc, task::JoinHandle};
+use tokio::{
+  runtime::Runtime,
+  sync::{mpsc, watch},
+  task::JoinHandle,
+};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -86,8 +90,8 @@ impl LeftKey {
 
 /// Watches the hosts in the settings until it is dropped.
 ///
-/// Its methods read and write files, the database and the keyring, so a window calls all but `hosts` and `settings`
-/// from a background thread.
+/// Its methods read and write files, the database and the keyring, so a window calls all but `hosts`, `settings` and
+/// `show` from a background thread.
 pub struct Monitor {
   /// Held while a host is added, edited, removed or trusted, so that those run one at a time.
   changes: Mutex<()>,
@@ -488,6 +492,18 @@ impl Monitor {
     lock(&self.settings).clone()
   }
 
+  /// Says which hosts show and how often Mako draws them. Each of them is read that often, as far as it can be. The rest
+  /// go back to the pace of a host that nobody looks at.
+  pub fn show(&self, names: &[&str], redraw: Duration) {
+    for watch in self.watches().iter() {
+      let is_shown = names.contains(&lock(&watch.state).host().name().as_str());
+      let pace = is_shown.then_some(redraw);
+      watch
+        .pace
+        .send_if_modified(|before| std::mem::replace(before, pace) != pace);
+    }
+  }
+
   /// Hands hosts whose color or description changed to their watches, which keep their connections.
   pub(crate) fn show_changes(&self, hosts: &[Host]) {
     for watch in self.watches().iter() {
@@ -665,12 +681,14 @@ impl Monitor {
 
   /// Watches a host in the place of the one that had this name.
   fn replace_watch(&self, name: &str, host: Host) {
-    let watch = self.watch(host);
+    let mut watch = self.watch(host);
     let mut watches = self.watches();
     if let Some(old) = watches
       .iter_mut()
       .find(|watch| lock(&watch.state).host().name() == name)
     {
+      // A host that shows still does.
+      watch.pace = old.pace.clone();
       *old = watch;
     }
   }
@@ -685,7 +703,7 @@ impl Monitor {
     }
   }
 
-  fn spawn(&self, host: Host, state: Arc<Mutex<HostState>>) -> JoinHandle<()> {
+  fn spawn(&self, host: Host, state: Arc<Mutex<HostState>>, pace: watch::Receiver<Option<Duration>>) -> JoinHandle<()> {
     let (keyring, store) = (self.keyring.clone(), self.store.clone());
     let own_key = self.keyring.clone();
     let (file, keeper, settings) = (self.file.clone(), self.keeper.clone(), self.settings.clone());
@@ -731,6 +749,7 @@ impl Monitor {
         .with_certificate(certificate)
         .with_latest(latest)
         .with_looks(Looks::after(last_look))
+        .with_pace(pace)
         .with_token(token);
       let mut ask = None;
       let mut averager = Averager::default();
@@ -848,7 +867,7 @@ impl Monitor {
         state.look_again(Instant::now());
         state.host().clone()
       };
-      watch.task = Some(self.spawn(self.saved_host(host), watch.state.clone()));
+      watch.task = Some(self.spawn(self.saved_host(host), watch.state.clone(), watch.pace.subscribe()));
     }
   }
 
@@ -911,6 +930,7 @@ impl Monitor {
     let mut state = HostState::new(host, last_seen, recent);
     state.look = look.map(Arc::new);
     Watch {
+      pace: watch::Sender::new(None),
       state: Arc::new(Mutex::new(state)),
       task: None,
     }
@@ -926,6 +946,8 @@ pub struct Removal {
 }
 
 pub(crate) struct Watch {
+  /// How often Mako draws the host, or nothing while it does not show.
+  pace: watch::Sender<Option<Duration>>,
   pub(crate) state: Arc<Mutex<HostState>>,
   task: Option<JoinHandle<()>>,
 }
@@ -3084,6 +3106,81 @@ pub mod tests {
       }
     }
 
+    mod show {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      const FAST: Duration = Duration::from_millis(100);
+
+      fn paces(monitor: &Monitor) -> Vec<Option<Duration>> {
+        monitor.watches().iter().map(|watch| *watch.pace.borrow()).collect()
+      }
+
+      #[test]
+      fn it_does_nothing_when_it_says_the_same_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        for name in ["pi", "nas"] {
+          let host = Host::new(name, "127.0.0.1:1", SourceType::Ssh).unwrap();
+          monitor.add_host(host, "").unwrap();
+        }
+        let mut pace = monitor.watches()[0].pace.subscribe();
+        monitor.show(&["pi"], FAST);
+        assert_eq!(paces(&monitor), [Some(FAST), None]);
+        assert!(pace.has_changed().unwrap());
+        pace.mark_unchanged();
+        monitor.show(&["pi"], FAST);
+        assert!(!pace.has_changed().unwrap());
+        monitor.show(&["nas"], FAST * 20);
+        assert_eq!(paces(&monitor), [None, Some(FAST * 20)]);
+      }
+
+      #[test]
+      fn it_reads_this_computer_that_fast_and_no_slower_for_a_host_that_hangs() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        // It takes the connection and says nothing.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = silent.local_addr().unwrap().to_string();
+        monitor
+          .add_host(Host::new("mute", &address, SourceType::Agent).unwrap(), "")
+          .unwrap();
+        monitor
+          .add_host(Host::new("desk", "", SourceType::Local).unwrap(), "")
+          .unwrap();
+        monitor.show(&["mute", "desk"], FAST);
+        let start = Instant::now();
+        // At one a second these would take twice as long.
+        while monitor.hosts()[1].samples().len() < 30 {
+          assert!(start.elapsed() < Duration::from_secs(15));
+          std::thread::sleep(Duration::from_millis(10));
+        }
+      }
+
+      #[test]
+      fn it_still_counts_after_a_pause_and_a_change_of_the_host() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        let host = |name, address| Host::new(name, address, SourceType::Ssh).unwrap();
+        monitor.add_host(host("pi", "127.0.0.1:1"), "").unwrap();
+        monitor.show(&["pi"], FAST);
+        monitor.set_collecting(false);
+        monitor.set_collecting(true);
+        assert_eq!(paces(&monitor), [Some(FAST)]);
+        monitor.edit_host("pi", host("box", "127.0.0.1:2"), "").unwrap();
+        assert_eq!(paces(&monitor), [Some(FAST)]);
+        let state = monitor.watches()[0].state.clone();
+        lock(&state).apply(&Event::CertificateChanged {
+          known: "a".into(),
+          presented: "b".into(),
+        });
+        monitor.trust_certificate("box", "b").unwrap();
+        assert_eq!(paces(&monitor), [Some(FAST)]);
+        assert!(!Arc::ptr_eq(&state, &monitor.watches()[0].state));
+      }
+    }
+
     mod sign_in {
       use mako_sources::{
         SignInError,
@@ -3488,6 +3585,7 @@ pub mod tests {
         let state = Arc::new(Mutex::new(HostState::new(host, None, Vec::new())));
         lock(&state).apply(&changed);
         monitor.watches().push(Watch {
+          pace: watch::Sender::new(None),
           state,
           task: Some(monitor.runtime.spawn(async {})),
         });

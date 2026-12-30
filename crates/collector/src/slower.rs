@@ -222,6 +222,14 @@ fn read_slow(has_processes: bool) -> Read<Snapshot> {
 }
 
 #[cfg(test)]
+impl Slower {
+  /// Whether no reading was asked for since the last rest.
+  pub(crate) fn is_resting(&self) -> bool {
+    self.gpus.asked.is_none() && self.slow.asked.is_none()
+  }
+}
+
+#[cfg(test)]
 mod tests {
   use std::sync::Mutex;
 

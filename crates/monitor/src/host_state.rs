@@ -559,6 +559,17 @@ mod tests {
       }
 
       #[test]
+      fn it_adds_up_the_same_traffic_at_any_pace() {
+        for pace in [100, 1000, 5000] {
+          let mut state = HostState::new(Host::new("pi", "pi.lan", SourceType::Agent).unwrap(), None, Vec::new());
+          for step in 0..=20_000 / pace {
+            state.apply(&snapshot(step * pace, 300.0));
+          }
+          assert!((state.totals()["eth0"].0 - 6000.0).abs() < 1e-6, "{:?}", state.totals());
+        }
+      }
+
+      #[test]
       fn it_forgets_readings_older_than_the_live_window() {
         let mut state = state();
         for second in 0..600 {

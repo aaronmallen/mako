@@ -1,3 +1,4 @@
+mod fast;
 mod filter;
 mod gpu;
 pub mod inventory;
@@ -6,6 +7,7 @@ mod quick;
 mod remote;
 mod slower;
 
+pub use fast::read_fast;
 pub use filter::interfaces;
 pub use local::Collector;
 pub use quick::Quick;
