@@ -20,6 +20,10 @@ const SERVICE: &str = "dev.aaronmallen.mako";
 pub trait Keyring: Send + Sync {
   fn delete(&self, host: &Host) -> Result<(), Error>;
   fn load(&self, host: &Host) -> Result<Option<Zeroizing<String>>, Error>;
+  /// The same for several hosts, in their order. A keyring that has them in one place reads it once.
+  fn load_all(&self, hosts: &[&Host]) -> Vec<Result<Option<Zeroizing<String>>, Error>> {
+    hosts.iter().map(|host| self.load(host)).collect()
+  }
   /// What the entry for the key of this Mako holds. `load_key` in this crate reads it.
   fn load_key(&self) -> Result<Option<Zeroizing<String>>, Error>;
   /// A file to lock while a key is made, if other processes use this keyring too.
@@ -60,6 +64,10 @@ impl<K: Keyring> Keyring for Remembering<K> {
 
   fn load(&self, host: &Host) -> Result<Option<Zeroizing<String>>, Error> {
     self.keyring.load(host)
+  }
+
+  fn load_all(&self, hosts: &[&Host]) -> Vec<Result<Option<Zeroizing<String>>, Error>> {
+    self.keyring.load_all(hosts)
   }
 
   fn load_key(&self) -> Result<Option<Zeroizing<String>>, Error> {
@@ -141,6 +149,12 @@ impl Keyring for SystemKeyring {
       Err(::keyring::Error::NoEntry) => Ok(None),
       Err(error) => Err(error.into()),
     }
+  }
+
+  #[cfg(target_os = "macos")]
+  fn load_all(&self, hosts: &[&Host]) -> Vec<Result<Option<Zeroizing<String>>, Error>> {
+    let names: Vec<_> = hosts.iter().map(|host| account(host)).collect();
+    hosts::load_all(&SystemEntries, hosts_lock().as_deref(), &names)
   }
 
   fn load_key(&self) -> Result<Option<Zeroizing<String>>, Error> {

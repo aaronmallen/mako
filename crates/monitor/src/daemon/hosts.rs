@@ -32,12 +32,8 @@ impl Keys {
     store: &Store,
     rules: &[RuleHosts],
   ) -> Result<Vec<Item<WatchedHost>>, mako_store::Error> {
-    let mut watched = Vec::new();
+    let mut sources = Vec::new();
     for host in settings.hosts() {
-      let is_covered = rules.iter().any(|hosts| match hosts {
-        RuleHosts::Every => true,
-        RuleHosts::Some(ids) => ids.contains(&host.id()),
-      });
       let source = match host.source() {
         SourceType::Agent => HostSource::Agent,
         SourceType::Local => HostSource::Local,
@@ -51,11 +47,32 @@ impl Keys {
           };
           HostSource::TrueNas {
             certificate,
-            key: self.key(keyring, host, is_covered),
+            key: None,
             key_owner,
           }
         }
       };
+      sources.push((host, source));
+    }
+    let is_covered = |host: &Host| {
+      rules.iter().any(|hosts| match hosts {
+        RuleHosts::Every => true,
+        RuleHosts::Some(ids) => ids.contains(&host.id()),
+      })
+    };
+    let hosts = sources.iter().map(|(host, _)| *host);
+    let needed: Vec<_> = hosts
+      .filter(|host| host.source() == SourceType::TrueNas && is_covered(host))
+      .collect();
+    self.read(keyring, needed);
+    let mut watched = Vec::new();
+    for (host, mut source) in sources {
+      if let HostSource::TrueNas {
+        key, ..
+      } = &mut source
+      {
+        *key = self.kept.get(&host.id()).cloned();
+      }
       let value = WatchedHost::new(host.name(), host.address(), source);
       match value.check() {
         Ok(()) => watched.push(Item::new(host.id(), value)),
@@ -66,25 +83,23 @@ impl Keys {
     Ok(watched)
   }
 
-  /// The key of a host from the keyring, or the one it gave last while it does not answer or no rule needs it.
-  fn key(&mut self, keyring: &dyn Keyring, host: &Host, is_covered: bool) -> Option<Secret> {
+  /// Reads the keys of these hosts that it did not read since the settings changed. A host keeps the key that it had
+  /// while the keyring does not answer.
+  fn read(&mut self, keyring: &dyn Keyring, mut hosts: Vec<&Host>) {
     // Also after an error, so that a keyring that asks the user does not ask again and again.
-    if !is_covered || !self.read.insert(host.id()) {
-      return self.kept.get(&host.id()).cloned();
+    hosts.retain(|host| self.read.insert(host.id()));
+    if hosts.is_empty() {
+      return;
     }
-    match keyring.load(host) {
-      Ok(Some(key)) => {
-        let key = Secret::new(key.as_str());
-        self.kept.insert(host.id(), key.clone());
-        Some(key)
-      }
-      Ok(None) => {
-        self.kept.remove(&host.id());
-        None
-      }
-      Err(error) => {
-        log::warn!("the keyring does not give the key of a host: {error}");
-        self.kept.get(&host.id()).cloned()
+    for (host, key) in hosts.iter().zip(keyring.load_all(&hosts)) {
+      match key {
+        Ok(Some(key)) => {
+          self.kept.insert(host.id(), Secret::new(key.as_str()));
+        }
+        Ok(None) => {
+          self.kept.remove(&host.id());
+        }
+        Err(error) => log::warn!("the keyring does not give the key of a host: {error}"),
       }
     }
   }

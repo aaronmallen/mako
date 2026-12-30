@@ -43,6 +43,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   connects again.
 - Mako reaches an agent or a TrueNAS host over IPv4 when its name also has IPv6 addresses that do not answer. It waited
   for those until its time was up. The same holds when it asks for approval.
+- On macOS, the watcher reads the keys of all hosts that it needs with one read of the keyring, and not with one for
+  each host.
 - A panel that `panel_order` names twice shows once on the page of a host.
 - Mako no longer writes back a host or a setting of a host that someone removed from the settings file while Mako was
   open. When it has to change the list and a host is gone there, it changes nothing and says so.

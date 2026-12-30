@@ -28,11 +28,20 @@ pub trait Entries {
 #[derive(Default)]
 struct Keys(BTreeMap<String, String>);
 
+impl Keys {
+  fn key(&self, host: &str) -> Option<Zeroizing<String>> {
+    self.0.get(host).cloned().map(Zeroizing::new)
+  }
+}
+
 impl Drop for Keys {
   fn drop(&mut self) {
     self.0.values_mut().for_each(Zeroize::zeroize);
   }
 }
+
+/// The key of a host, or nothing when it has none.
+type Loaded = Result<Option<Zeroizing<String>>, Error>;
 
 /// Takes the key of a host out of both places.
 pub fn delete(entries: &impl Entries, lock: Option<&Path>, host: &str) -> Result<(), Error> {
@@ -48,27 +57,24 @@ pub fn delete(entries: &impl Entries, lock: Option<&Path>, host: &str) -> Result
 }
 
 /// The key of a host, from the shared entry or else from its old one.
-pub fn load(entries: &impl Entries, lock: Option<&Path>, host: &str) -> Result<Option<Zeroizing<String>>, Error> {
-  if let Some(key) = read(entries)?.0.get(host) {
-    return Ok(Some(Zeroizing::new(key.clone())));
+pub fn load(entries: &impl Entries, lock: Option<&Path>, host: &str) -> Loaded {
+  match read(entries)?.key(host) {
+    None => move_old(entries, lock, host),
+    key => Ok(key),
   }
-  // Another thread or Mako can move or delete the key until this has the lock, so it reads the shared entry again.
-  let _turn = super::turn(&TURN, lock);
-  let mut keys = read(entries)?;
-  if let Some(key) = keys.0.get(host) {
-    return Ok(Some(Zeroizing::new(key.clone())));
-  }
-  let key = match entries.get(host) {
-    Ok(key) => Zeroizing::new(key),
-    Err(::keyring::Error::NoEntry) => return Ok(None),
-    Err(error) => return Err(error.into()),
+}
+
+/// The same for several hosts, with one read of the shared entry for all keys that it holds.
+pub fn load_all(entries: &impl Entries, lock: Option<&Path>, hosts: &[String]) -> Vec<Loaded> {
+  let shared = read(entries);
+  let load = |host: &String| match &shared {
+    Ok(keys) => match keys.key(host) {
+      None => move_old(entries, lock, host),
+      key => Ok(key),
+    },
+    Err(error) => Err(Error::Invalid(error.to_string())),
   };
-  keys.0.insert(host.to_owned(), key.to_string());
-  // The old entry still holds it, so the next read tries again.
-  if let Err(error) = write(entries, &keys) {
-    log::warn!("the keyring did not take a key into its shared entry: {error}");
-  }
-  Ok(Some(key))
+  hosts.iter().map(load).collect()
 }
 
 /// Keeps a new key for a host.
@@ -92,6 +98,27 @@ pub fn save(entries: &impl Entries, lock: Option<&Path>, host: &str, key: &str) 
 fn change(entries: &impl Entries, edit: impl FnOnce(&mut Keys) -> bool) -> Result<(), Error> {
   let mut keys = read(entries)?;
   if edit(&mut keys) { write(entries, &keys) } else { Ok(()) }
+}
+
+/// Takes the key of a host from its old entry into the shared one, which did not hold it a moment ago.
+fn move_old(entries: &impl Entries, lock: Option<&Path>, host: &str) -> Loaded {
+  // Another thread or Mako can move or delete the key until this has the lock, so it reads the shared entry again.
+  let _turn = super::turn(&TURN, lock);
+  let mut keys = read(entries)?;
+  if let Some(key) = keys.key(host) {
+    return Ok(Some(key));
+  }
+  let key = match entries.get(host) {
+    Ok(key) => Zeroizing::new(key),
+    Err(::keyring::Error::NoEntry) => return Ok(None),
+    Err(error) => return Err(error.into()),
+  };
+  keys.0.insert(host.to_owned(), key.to_string());
+  // The old entry still holds it, so the next read tries again.
+  if let Err(error) = write(entries, &keys) {
+    log::warn!("the keyring did not take a key into its shared entry: {error}");
+  }
+  Ok(Some(key))
 }
 
 /// What the shared entry holds. A damaged one counts as empty, so the old entries still give their keys.
@@ -281,6 +308,31 @@ mod tests {
       assert_eq!(load_text(&entries, "nas nas.lan").as_deref(), Some("1-key"));
       assert_eq!(load_text(&entries, "pi pi.lan"), None);
       assert_eq!(entries.shared(), keys(&[("nas nas.lan", "1-key")]));
+    }
+  }
+
+  mod load_all {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_reads_the_shared_entry_once_and_the_old_one_of_a_host_that_is_not_there() {
+      let shared = r#"{"box box.lan":"1-key","nas nas.lan":"2-key"}"#;
+      let entries = Memory::holding(&[(NAME, shared), ("nas nas.lan", "2-old"), ("pi pi.lan", "3-key")]);
+      let load = |hosts: &[&str]| -> Vec<_> {
+        let hosts: Vec<_> = hosts.iter().map(ToString::to_string).collect();
+        let keys = load_all(&entries, None, &hosts).into_iter();
+        keys.map(|key| key.unwrap().map(|key| key.to_string())).collect()
+      };
+      assert_eq!(
+        load(&["nas nas.lan", "box box.lan"]),
+        [Some("2-key".into()), Some("1-key".into())]
+      );
+      assert_eq!((entries.reads(NAME), entries.reads("nas nas.lan")), (1, 0));
+      let found = load(&["box box.lan", "pi pi.lan", "attic attic.lan"]);
+      assert_eq!(found, [Some("1-key".into()), Some("3-key".into()), None]);
+      assert_eq!(entries.shared().len(), 3);
     }
   }
 
