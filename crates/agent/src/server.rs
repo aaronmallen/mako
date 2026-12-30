@@ -44,9 +44,8 @@ const SILENCE: Duration = Duration::from_secs(20);
 /// The stats that a Mako asked for. Only these leave lines in the log, so that a stranger who asks for approval over and
 /// over cannot fill it.
 struct Feed {
-  /// The next part of the history to send.
-  chunk: Option<Vec<Reading>>,
-  history: std::vec::IntoIter<Vec<Reading>>,
+  /// What is left of the history to send.
+  history: std::vec::IntoIter<Reading>,
   live: watch::Receiver<Option<Utf8Bytes>>,
   log: Log,
   peer: SocketAddr,
@@ -57,15 +56,14 @@ impl Feed {
     log.line(&format!("{peer} connected"));
     // It listens first, so that no reading falls between the history and the first snapshot.
     let live = samples.subscribe(interval_ms);
-    let readings = samples.history.lock().unwrap().since(since);
-    let mut history = readings
-      .chunks(HISTORY_CHUNK)
-      .map(<[Reading]>::to_vec)
-      .collect::<Vec<_>>()
-      .into_iter();
+    // A watcher asks from the end of time, and needs no look at a week of readings.
+    let history = if since == Some(i64::MAX) {
+      Vec::new()
+    } else {
+      samples.history.lock().unwrap().since(since)
+    };
     Self {
-      chunk: history.next(),
-      history,
+      history: history.into_iter(),
       live,
       log: log.clone(),
       peer,
@@ -74,8 +72,12 @@ impl Feed {
 
   /// The next part of the history, and after the last one each snapshot. It ends when the agent does.
   async fn next(&mut self) -> Option<Message> {
-    if let Some(readings) = self.chunk.take() {
-      self.chunk = self.history.next();
+    let readings: Vec<_> = self.history.by_ref().take(HISTORY_CHUNK).collect();
+    if !readings.is_empty() {
+      if self.history.len() == 0 {
+        // The connection can last for months, and would hold the memory of the whole history.
+        self.history = Vec::new().into_iter();
+      }
       return Some(message(&Response::History {
         readings,
       }));
@@ -2312,6 +2314,36 @@ mod tests {
       assert_eq!(seeded.count(), 2);
       assert!(first.memory().total() > 0);
       assert!(second.at() > first.at());
+    }
+
+    #[tokio::test]
+    async fn it_sends_a_long_history_in_parts_and_none_from_the_end_of_time() {
+      let agent = Agent::start();
+      for step in 0..=4500 {
+        let reading = Reading::default().with_at(step * 10_000).with_cpu(Some(1.0));
+        agent.samples.history.lock().unwrap().push(reading);
+      }
+      let histories = async |since: &str| {
+        let mut socket = agent.dial().await;
+        say(&mut socket, r#"{"type":"hello"}"#).await;
+        hear::<Response>(&mut socket).await.unwrap();
+        say(&mut socket, &format!(r#"{{"type":"stream","since":{since}}}"#)).await;
+        let mut parts = Vec::new();
+        while let Response::History {
+          readings,
+        } = hear(&mut socket).await.unwrap()
+        {
+          parts.push(readings);
+        }
+        parts
+      };
+      let parts = histories("null").await;
+      assert_eq!(parts[..2].iter().map(Vec::len).collect::<Vec<_>>(), [2000, 2000]);
+      let times: Vec<_> = parts.concat().iter().map(Reading::at).collect();
+      let seeded: Vec<_> = (0..4500).map(|step| step * 10_000).collect();
+      let start = times.iter().position(|at| *at == 0).unwrap();
+      assert_eq!(times[start..start + 4500], seeded);
+      assert!(histories(&i64::MAX.to_string()).await.is_empty());
     }
 
     #[tokio::test]

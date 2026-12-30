@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   update went.
 - Only you can open the list of what changed on a host. Its agent also closes one that others could open, such as after
   a restore, and says so in its log. It does not use a list that belongs to another user.
+- An agent holds its history in memory once and not twice while it sends all of it to a Mako.
 
 ### Fixed
 
