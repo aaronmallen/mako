@@ -290,6 +290,29 @@ impl Mako {
           .any(|file| file.name == name && file.theme.is_ok())
       {
         let label = if asking { "Confirm: remove it" } else { "Remove" };
+        if !asking {
+          actions = actions.child(
+            button(
+              SharedString::from(format!("{key}-edit")),
+              format!("Edit {shown}"),
+              palette,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+              let name = this.settings.theme(dark);
+              if let Some(file) = this
+                .options
+                .themes
+                .entries()
+                .iter()
+                .find(|file| file.name == name && file.theme.is_ok())
+              {
+                this.edit_theme(file.name.clone(), display(name), file.source.clone(), dark, window, cx);
+              }
+            }))
+            .child("Edit")
+            .test_support(),
+          );
+        }
         if asking && notice.is_none() {
           let next = if self.settings.theme(!dark) == name {
             "its own themes for dark and for light."
@@ -604,6 +627,17 @@ impl Mako {
         let choices = &mut this.options.themes;
         choices.busy = false;
         let removing = matches!(choices.action, Some((_, Action::Remove { .. })));
+        if matches!(result, Ok(false))
+          && let Some((
+            _,
+            Action::Copy {
+              text, ..
+            },
+          )) = choices.action.take()
+        {
+          this.edit_theme(name.clone(), display(&name), text, dark, window, cx);
+          return;
+        }
         if (removing || result.is_ok()) && choices.action.take().is_some() {
           window.focus(&choices.select[usize::from(dark)], cx);
         }

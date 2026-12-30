@@ -8,6 +8,17 @@ use crate::{palette::hex, themes::tests::hold};
 const NORD: &str = "theme[main_bg]=\"#2e3440\"\ntheme[main_fg]=\"#eceff4\"\n";
 const SETTINGS: &str = "theme_dark = 'nord'\ntheme_light = 'chalk'\nmode = 'dark'\n";
 
+fn edit() -> Stage {
+  let mut stage = stage(SETTINGS, &[("nord.theme", NORD)]);
+  stage.open(Screen::Options);
+  stage.wait("no edit", |stage| stage.shows("theme_dark-edit"));
+  stage.click("theme_dark-edit");
+  assert!(stage.is_typing());
+  stage.press(&["ctrl-a"]);
+  stage.write("#123456");
+  stage
+}
+
 /// Mako with these settings and files in its folder of themes.
 fn stage(settings: &str, themes: &[(&str, &str)]) -> Stage {
   Stage::with_themes(settings, themes, hosts())
@@ -39,6 +50,34 @@ fn panel(stage: &mut Stage) -> u32 {
 
 fn write(stage: &Stage, name: &str, source: &str) {
   std::fs::write(stage.folder.path().join("themes").join(name), source).unwrap();
+}
+
+#[test]
+fn it_asks_each_way_out_of_the_editor() {
+  let mut stage = edit();
+  stage.press(&["escape"]);
+  for way in ["escape", "m", "q", "Quit", "close button", "close", "restart", "page"] {
+    match way {
+      "escape" => (),
+      "m" | "q" => stage.press(&[way]),
+      "page" => stage.open(Screen::Help),
+      _ => stage.leave_app(way),
+    }
+    assert_eq!(
+      stage.label("theme-status").as_deref(),
+      Some("This theme is not saved"),
+      "{way}"
+    );
+    stage.click("theme-keep");
+  }
+  let paused = stage.read(|mako| mako.paused);
+  stage.press(&["space"]);
+  assert_eq!(stage.read(|mako| mako.paused), !paused);
+  assert_eq!(stage.label("theme-status").as_deref(), Some("Not saved yet"));
+  stage.press(&["escape"]);
+  stage.click("theme-discard");
+  assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Options);
+  assert_eq!(stage.monitor.themes().source("nord").unwrap(), NORD.as_bytes());
 }
 
 #[test]
@@ -153,6 +192,8 @@ fn it_copies_the_colors_seen_before_the_file_changed() {
   let copy = stage.monitor.themes().read("my nord").unwrap();
   assert_eq!(crate::palette::Palette::from_theme(&copy, true).colors(), before);
   assert_eq!(stage.monitor.settings().theme(true), "nord");
+  stage.wait("editor missing", |stage| stage.shows("theme-back"));
+  stage.click("theme-back");
   stage.click("theme_light");
   stage.wait("not listed", |stage| stage.shows("theme: my nord"));
 }
@@ -168,6 +209,33 @@ fn it_creates_the_folder_and_reports_a_failure() {
   std::fs::write(&path, "occupied").unwrap();
   stage.click("themes-open");
   stage.wait("no folder error", |stage| stage.shows("themes-error"));
+}
+
+#[test]
+fn it_edits_and_saves_the_panel_before_leaving() {
+  let mut stage = edit();
+  stage.capture("theme-editor");
+  assert_eq!(panel(&mut stage), 0x2e_34_40);
+  stage.click("back-main_bg");
+  assert_eq!(stage.label("theme-status").as_deref(), Some("No changes"));
+  stage.click("main_bg");
+  stage.press(&["ctrl-a"]);
+  stage.write("qmos");
+  stage.click("theme-save");
+  assert_eq!(
+    stage.label("theme-status").as_deref(),
+    Some("One color cannot be read yet.")
+  );
+  stage.press(&["ctrl-a"]);
+  stage.write("#123456");
+  stage.click("theme-back");
+  stage.click("theme-save");
+  stage.wait("still editing", |stage| stage.shows("theme_dark"));
+  assert_eq!(panel(&mut stage), 0x12_34_56);
+  assert_eq!(
+    stage.monitor.themes().read("nord").unwrap().color("main_bg"),
+    Some(0x12_34_56)
+  );
 }
 
 #[test]
@@ -320,6 +388,28 @@ fn it_keeps_the_copy_name_after_a_write_failure() {
   std::fs::remove_dir(&path).unwrap();
   stage.click("make-copy");
   stage.wait("no copy", |stage| stage.monitor.themes().read("coal").is_ok());
+}
+
+#[test]
+fn it_keeps_the_edit_after_a_write_error_or_conflict() {
+  let mut stage = edit();
+  let lock = stage.folder.path().join("themes/.mako-lock");
+  std::fs::create_dir(&lock).unwrap();
+  stage.click("theme-save");
+  stage.wait("no error", |stage| {
+    stage.label("theme-save").as_deref() == Some("Try again")
+  });
+  std::fs::remove_dir(lock).unwrap();
+  let other = NORD.replace("#2e3440", "#eeeeee");
+  write(&stage, "nord.theme", &other);
+  stage.click("theme-save");
+  stage.wait("no conflict", |stage| {
+    stage
+      .label("theme-status")
+      .is_some_and(|status| status.contains("file changed"))
+  });
+  assert_eq!(stage.monitor.themes().source("nord").unwrap(), other.as_bytes());
+  assert!(stage.shows("back-main_bg"));
 }
 
 #[test]

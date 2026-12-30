@@ -95,6 +95,7 @@ pub struct Mako {
   pub(crate) servers: ServersScreen,
   pub(crate) settings: Settings,
   text_scale: f32,
+  pub(crate) theme_editor: Option<crate::screens::theme::Editor>,
   pub(crate) themes: FollowedThemes,
   ticker: Task<()>,
   pub(crate) updates: Updates,
@@ -160,6 +161,7 @@ impl Mako {
       servers: ServersScreen::new(window, cx),
       settings,
       text_scale: 1.0,
+      theme_editor: None,
       themes,
       ticker: Task::ready(()),
       updates,
@@ -245,6 +247,10 @@ impl Mako {
       || self.lookup.is_typing(window, cx)
       || self.options.is_typing(window, cx)
       || self.servers.is_typing(window, cx)
+      || self
+        .theme_editor
+        .as_ref()
+        .is_some_and(|editor| editor.is_typing(window, cx))
   }
 
   pub(crate) fn redraw(&self) -> Redraw {
@@ -374,6 +380,9 @@ impl Mako {
     if screen == Screen::Changes {
       self.open_changes(window, cx);
     }
+    if screen != Screen::Theme {
+      self.theme_editor = None;
+    }
     self.screen = screen;
     self.show_hosts();
     self.scroll.set_offset(point(px(0.0), px(0.0)));
@@ -428,7 +437,9 @@ impl Mako {
         .flex_wrap()
         .gap(px(4.0))
         .children(tabs.clone().into_iter().map(|(label, screen)| {
-          let is_open = self.screen == screen || (screen == Screen::Overview && matches!(self.screen, Screen::Host(_)));
+          let is_open = self.screen == screen
+            || (screen == Screen::Overview && matches!(self.screen, Screen::Host(_)))
+            || (screen == Screen::Options && self.screen == Screen::Theme);
           let strong = palette.strong;
           // A fault at the watcher shows on the tab, so that it does not hide behind another page.
           let needs_look = screen == Screen::Alerts && self.alerts.needs_look();
@@ -587,6 +598,11 @@ impl Mako {
     if modifiers.control || modifiers.platform || modifiers.alt || modifiers.function {
       return;
     }
+    if stroke.key == "escape" && self.screen == Screen::Theme {
+      self.go(Screen::Options, window, cx);
+      cx.stop_propagation();
+      return;
+    }
     if stroke.key == "escape" && self.options.themes.cancel(window, cx) {
       cx.stop_propagation();
       return;
@@ -664,7 +680,7 @@ impl Mako {
           Screen::Host(_) => self.press_on_host(key, window, cx),
           Screen::Lookup => self.press_on_lookup(key, window, cx),
           Screen::Overview => self.press_on_overview(key, window, cx),
-          Screen::Alerts | Screen::Help | Screen::Options | Screen::Servers => false,
+          Screen::Alerts | Screen::Help | Screen::Options | Screen::Servers | Screen::Theme => false,
         };
         if !handled {
           match key {
@@ -785,7 +801,7 @@ impl Render for Mako {
     let palette = self.palette;
     let width = match self.screen {
       Screen::Alerts | Screen::Help | Screen::Options => Some(px(1000.0)),
-      Screen::Changes | Screen::Host(_) | Screen::Lookup | Screen::Servers => Some(px(1360.0)),
+      Screen::Changes | Screen::Host(_) | Screen::Lookup | Screen::Servers | Screen::Theme => Some(px(1360.0)),
       Screen::Overview => None,
     };
     let screen = match self.screen.clone() {
@@ -798,6 +814,7 @@ impl Render for Mako {
       Screen::Options => self.render_options(cx).into_any_element(),
       Screen::Overview => self.render_overview(window, cx).into_any_element(),
       Screen::Servers => self.render_servers(window, cx).into_any_element(),
+      Screen::Theme => self.render_theme(cx).into_any_element(),
     };
     base(&palette, &self.fonts)
       .id("mako")
@@ -826,6 +843,7 @@ impl Render for Mako {
               .child("Dismiss"),
           )
       }))
+      .children(self.theme_bar(cx))
       .child(if self.is_long() {
         div().flex_1().min_h(px(0.0)).child(screen).into_any_element()
       } else {

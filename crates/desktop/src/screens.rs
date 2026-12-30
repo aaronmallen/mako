@@ -13,6 +13,7 @@ pub mod options;
 pub mod overview;
 pub mod petition;
 pub mod servers;
+pub mod theme;
 pub mod truenas_key;
 
 use gpui_kit::Div;
@@ -55,4 +56,5 @@ pub enum Screen {
   Options,
   Overview,
   Servers,
+  Theme,
 }

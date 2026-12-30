@@ -64,6 +64,9 @@ impl Mako {
     if !self.save_redraw(cx) {
       return;
     }
+    let Some(way) = self.hold_for_theme(way, window, cx) else {
+      return;
+    };
     let Some(way) = self.hold_for_form(way, window, cx) else {
       return;
     };
@@ -83,6 +86,7 @@ impl Mako {
   /// Whether the system may close the window now. Otherwise the window asks what to do first.
   pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
     self.save_redraw(cx)
+      && self.hold_for_theme(Way::CloseWindow, window, cx).is_some()
       && self.hold_for_form(Way::CloseWindow, window, cx).is_some()
       && self.may_leave(Leave::Close, window, cx)
   }
