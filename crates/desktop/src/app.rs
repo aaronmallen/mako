@@ -757,7 +757,7 @@ impl Render for Mako {
     };
     let screen = match self.screen.clone() {
       Screen::Alerts => self.render_alerts(window, cx).into_any_element(),
-      Screen::Changes => self.render_changes(cx),
+      Screen::Changes => self.render_changes(window, cx),
       Screen::Help => self.render_help(cx).into_any_element(),
       Screen::Host(name) if self.is_long() => self.render_long_docs(&name, window, cx),
       Screen::Host(name) => self.render_host(&name, window, cx).into_any_element(),

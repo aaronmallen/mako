@@ -135,6 +135,7 @@ impl DocsScreen {
   }
 
   pub fn stop_search(&self, window: &mut Window, cx: &mut App) {
+    self.changes.stop_search(window, cx);
     self.log.stop_search(window, cx);
     self.software.stop_search(window, cx);
   }

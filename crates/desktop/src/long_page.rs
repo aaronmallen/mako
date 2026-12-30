@@ -65,11 +65,7 @@ impl<T: Row> LongPage<T> {
     }
     // The first row that shows, or else the next one that is still there.
     let shown = at.item_ix - 1;
-    let find = |row: &T| new[start..new_end].iter().position(|new| new.is_same(row));
-    let kept = old[shown..old_end]
-      .iter()
-      .enumerate()
-      .find_map(|(index, row)| Some((index, find(row)?)));
+    let kept = T::kept(&old[shown..old_end], &new[start..new_end]);
     let (item_ix, offset_in_item) = match kept {
       Some((0, index)) => (start + index + 1, at.offset_in_item),
       Some((_, index)) => (start + index + 1, px(0.0)),
@@ -100,7 +96,15 @@ impl<T: Row> LongPage<T> {
 }
 
 /// One row of a long page.
-pub trait Row: PartialEq {
+pub trait Row: PartialEq + Sized {
+  /// The first old row still in view, with its new place.
+  fn kept(old: &[Self], new: &[Self]) -> Option<(usize, usize)> {
+    old
+      .iter()
+      .enumerate()
+      .find_map(|(index, row)| Some((index, new.iter().position(|new| new.is_same(row))?)))
+  }
+
   /// What the user types in inside this row. The row stays alive as long as that has the keyboard.
   fn focus(&self) -> Option<FocusHandle> {
     None

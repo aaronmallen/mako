@@ -49,6 +49,15 @@ impl LogScreen {
 
   fn count_line(&self, cx: &App) -> String {
     let find = self.finding(cx);
+    let words = self.find.read(cx).value();
+    let words = words.trim();
+    if self
+      .searching
+      .as_ref()
+      .is_some_and(|(_, at)| at.elapsed() >= Duration::from_millis(300))
+    {
+      return format!("Searching every log for “{words}”…");
+    }
     let shown = &self.shown;
     let entries = counted(shown.entries, "entry", "entries");
     let hosts = counted(shown.hosts, "host", "hosts");
@@ -60,6 +69,7 @@ impl LogScreen {
         "{entries} on {hosts}{back}. Agents look every hour. Other hosts are looked at while Mako is open."
       );
     }
+    let missed = self.round.missed(&find);
     if shown.entries == 0 {
       let kind = match find.kind {
         Kind::All => String::new(),
@@ -72,7 +82,17 @@ impl LogScreen {
         Some(LogOf::Host(name)) => format!(" in the log of {name}"),
       };
       let gap = self.gap.as_deref().unwrap_or_default();
-      return format!("Nothing{kind}{place}. Mako looked in every log, back to its start. {gap}")
+      let query = if words.is_empty() {
+        String::new()
+      } else {
+        format!(" has “{words}” in it")
+      };
+      let extent = if missed.is_empty() {
+        ", back to its start"
+      } else {
+        " it could read"
+      };
+      return format!("Nothing{kind}{query}{place}. Mako looked in every log{extent}.{missed} {gap}")
         .trim_end()
         .to_owned();
     }
@@ -86,7 +106,53 @@ impl LogScreen {
     } else {
       String::new()
     };
-    format!("{changes}{entries} {place}, from the whole of every log.")
+    format!("{changes}{entries} {place}, from the whole of every log.{missed}")
+  }
+
+  fn search_changes(&mut self, cx: &mut Context<Mako>) {
+    let Some((things, made)) = self.prepare(cx) else {
+      self.searching = None;
+      return;
+    };
+    if made.find.words.is_empty() {
+      self.searching = None;
+      let (rows, shown) = rows(&things, &made);
+      self.page.set_rows(rows);
+      self.shown = shown;
+      self.made = Some(made);
+      return;
+    }
+    if self.searching.as_ref().is_some_and(|(pending, _)| *pending == made) {
+      return;
+    }
+    self.searching = Some((made.clone(), Instant::now()));
+    let work = cx.background_executor().spawn(async move {
+      let answer = rows(&things, &made);
+      (made, answer)
+    });
+    cx.spawn(async move |this, cx| {
+      cx.background_executor().timer(Duration::from_millis(300)).await;
+      let _ = this.update(cx, |this, cx| {
+        if this.docs.changes.searching.is_some() {
+          cx.notify();
+        }
+      });
+    })
+    .detach();
+    cx.spawn(async move |this, cx| {
+      let (made, (rows, shown)) = work.await;
+      let _ = this.update(cx, |this, cx| {
+        let log = &mut this.docs.changes;
+        if log.searching.as_ref().is_some_and(|(pending, _)| *pending == made) && log.finding(cx) == made.find {
+          log.searching = None;
+          log.page.set_rows(rows);
+          log.shown = shown;
+          log.made = Some(made);
+          cx.notify();
+        }
+      });
+    })
+    .detach();
   }
 
   fn update_news(&mut self) {
@@ -197,6 +263,7 @@ impl Mako {
         match read {
           Ok(None) => return,
           Ok(Some((stamp, page))) => {
+            round.problems.remove(&of);
             let things = things(&Arc::new(of.clone()), page);
             round.logs.insert(
               of,
@@ -206,7 +273,8 @@ impl Mako {
               },
             );
           }
-          Err(_) => {
+          Err(problem) => {
+            round.problems.insert(of.clone(), problem);
             if round.logs.remove(&of).is_none() {
               return;
             }
@@ -280,12 +348,13 @@ impl Mako {
   }
 
   pub(crate) fn press_changes(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-    matches!(key, "j" | "k" | "up" | "down" | "g") && self.press_in_log(LogPlace::Changes, key, window, cx)
+    matches!(key, "j" | "k" | "up" | "down" | "g" | "/" | "f") && self.press_in_log(LogPlace::Changes, key, window, cx)
   }
 
-  pub(crate) fn render_changes(&mut self, cx: &mut Context<Self>) -> AnyElement {
+  pub(crate) fn render_changes(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
     let log = &mut self.docs.changes;
-    log.follow(cx);
+    log.page.size_for(window);
+    log.search_changes(cx);
     if log.news_label.is_none() && log.waiting.is_some() && !log.asked.is_some_and(|(_, busy)| busy) {
       log.update_news();
     }
@@ -346,6 +415,11 @@ impl Mako {
           .items_center()
           .gap(px(12.0))
           .px(px(20.0))
+          .child(
+            field(&log.find, "Search every change log", palette)
+              .flex_1()
+              .min_w(px(220.0)),
+          )
           .child(self.host_picker(cx))
           .child(go_to(log, palette)),
       )
@@ -462,6 +536,37 @@ pub(super) struct Round {
   folder: Option<PathBuf>,
   logs: BTreeMap<LogOf, Read>,
   order: Vec<LogOf>,
+  problems: BTreeMap<LogOf, Problem>,
+}
+
+impl Round {
+  fn missed(&self, find: &Find) -> String {
+    if find.words.is_empty() {
+      return String::new();
+    }
+    let names: Vec<_> = self
+      .problems
+      .keys()
+      .filter(|of| find.of.as_ref().is_none_or(|chosen| chosen == *of))
+      .map(|of| match of {
+        LogOf::Lab => "the whole lab",
+        LogOf::Host(host) => host.as_str(),
+      })
+      .collect();
+    match names.split_last() {
+      None => String::new(),
+      Some((name, [])) => format!(" {name} could not be searched."),
+      Some((last, rest)) if names.len() <= 4 => format!(
+        " {} hosts could not be searched: {} and {last}.",
+        names.len(),
+        rest.join(", ")
+      ),
+      _ => format!(
+        " {} hosts could not be searched. The box below names them.",
+        names.len()
+      ),
+    }
+  }
 }
 
 pub(super) fn name(of: &LogOf) -> SharedString {

@@ -305,3 +305,83 @@ fn it_opens_by_key_or_pointer_and_leaves_the_key_to_a_field() {
   stage.click("Changes");
   assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Changes);
 }
+
+#[test]
+fn it_searches_a_fold_alone_and_with_each_filter_or_both() {
+  let mut lab = three(560.0);
+  let stage = &mut lab.stage;
+  let wait = |stage: &mut Stage, prefix: &str| {
+    stage.wait(prefix, |stage| {
+      stage
+        .label("changes-count")
+        .is_some_and(|line| line.starts_with(prefix))
+    });
+  };
+  stage.press(&["/"]);
+  stage.write("libcurl");
+  wait(stage, "3 changes in 3 entries on 3 hosts");
+  assert!(stage.shows("log line host \"lab\" a1-1 other 0"));
+  assert!(!stage.shows("log line host \"lab\" a1-1 0"));
+  stage.save("changes-search");
+  stage.click("log-Ports");
+  wait(stage, "Nothing about ports has “libcurl” in it.");
+  stage.click("changes-host");
+  stage.click("changes-choice-3");
+  wait(stage, "Nothing about ports has “libcurl” in it in the log of nas.");
+  stage.click("log-All");
+  wait(stage, "1 change in 1 entry on nas");
+  stage.click("log-Software");
+  stage.wait("the fold on nas", |stage| {
+    stage.shows("log line host \"nas\" a1-1 other 0") && !stage.shows("log host \"lab\" a1-1")
+  });
+  stage.turn_theme(Mode::Dark);
+  stage.save("changes-search-both");
+  stage.press(&["f", "escape"]);
+  wait(stage, "2 changes in 1 entry on nas");
+  assert!(!stage.is_typing());
+}
+
+#[test]
+fn it_searches_past_the_first_hundred_and_keeps_the_last_query() {
+  let mut file = START.to_owned();
+  for n in 0..10_000 {
+    writeln!(file, "\n### You wrote\n\n<!-- mako you-{n:06} -->\n\nEntry {n}.").unwrap();
+  }
+  file.push_str("\nA hand-written line.\n");
+  let mut lab = Lab::with_file(900.0, Some(("log.md", &file)));
+  let stage = &mut lab.stage;
+  stage.press(&["t"]);
+  stage.wait("first entries", |stage| stage.shows("log host \"box\" you-000000"));
+  stage.press(&["f"]);
+  stage.write("entry");
+  stage.press(&["ctrl-a"]);
+  stage.write("Entry 9999.");
+  stage.wait("last hit", |stage| stage.shows("log host \"box\" you-009999"));
+  assert!(!stage.shows("log host \"box\" you-000000"));
+  assert!(stage.label("changes-count").unwrap().starts_with("1 change in 1 entry"));
+}
+
+#[test]
+fn it_shows_an_entire_entry_for_a_comment_and_names_a_broken_log() {
+  let mut lab = three(900.0);
+  lab.write_log(&change_log::sample());
+  fs::write(lab.docs.path().join("nas/log.md"), [0xff]).unwrap();
+  lab.stage.press(&["f"]);
+  lab.stage.write("by hand");
+  lab
+    .stage
+    .wait("new entry with a matching comment", |stage| stage.shows("log-news"));
+  lab.stage.click("log-news");
+  lab.stage.wait("the comment and the error", |stage| {
+    stage.shows("log line host \"box\" a1b2-9 5")
+      && stage
+        .label("changes-count")
+        .unwrap()
+        .contains("nas could not be searched.")
+  });
+  lab.stage.press(&["f", "ctrl-a"]);
+  lab.stage.write("power supply");
+  lab
+    .stage
+    .wait("typed text", |stage| stage.shows("log host \"box\" typed 1"));
+}

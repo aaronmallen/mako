@@ -225,6 +225,7 @@ pub struct LogScreen {
   row_focus: FocusHandle,
   /// What happened to the words that the user wrote last.
   pub(super) said: Option<String>,
+  searching: Option<(Made, Instant)>,
   seen: Option<Read>,
   shown: Shown,
   /// Whether the next log shows at once, since the user changed it.
@@ -239,9 +240,22 @@ pub struct LogScreen {
 
 impl LogScreen {
   pub fn new(at: LogPlace, window: &mut Window, cx: &mut Context<Mako>) -> Self {
-    let find = cx.new(|cx| InputState::new(window, cx).placeholder("Search the log"));
+    let placeholder = if at == LogPlace::Changes {
+      "Search every log"
+    } else {
+      "Search the log"
+    };
+    let find = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
     let go_to = cx.new(|cx| InputState::new(window, cx).placeholder("27 Dec 2026"));
-    cx.observe(&find, |_, _, cx| cx.notify()).detach();
+    cx.subscribe(&find, move |this, _, event: &InputEvent, cx| {
+      if matches!(event, InputEvent::Change) {
+        if at == LogPlace::Changes {
+          this.docs.changes.reset_filter();
+        }
+        cx.notify();
+      }
+    })
+    .detach();
     cx.subscribe(&go_to, move |this, field, event: &InputEvent, cx| {
       if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. })
         && let Some(day) = format::read_day(&field.read(cx).value(), today())
@@ -276,6 +290,7 @@ impl LogScreen {
       round: changes::Round::default(),
       row_focus: cx.focus_handle().tab_index(0).tab_stop(true),
       said: None,
+      searching: None,
       seen: None,
       shown: Shown::default(),
       takes_next: false,
@@ -294,39 +309,12 @@ impl LogScreen {
 
   /// Brings the rows up to date with the file and the search.
   pub fn follow(&mut self, cx: &App) {
-    let find = self.finding(cx);
-    if self.made.as_ref().is_none_or(|made| made.find != find)
-      && let Some((read, _)) = self.waiting.take()
-    {
-      if self.at == LogPlace::Changes {
-        self.news_label = None;
-        self.take_changes(read.things, &HashSet::new(), cx);
-      } else {
-        self.wait_with(read, &find);
-      }
+    if let Some((things, made)) = self.prepare(cx) {
+      let (rows, shown) = rows(&things, &made);
+      self.page.set_rows(rows);
+      self.shown = shown;
+      self.made = Some(made);
     }
-    let Some(read) = &self.seen else {
-      self.made = None;
-      self.shown = Shown::default();
-      self.page.set_rows(Vec::new());
-      return;
-    };
-    let made = Made {
-      changes: self.at == LogPlace::Changes,
-      count: self.count,
-      find,
-      form: self.form(),
-      opened: self.opened.clone(),
-      things: Arc::as_ptr(&read.things) as usize,
-      today: today(),
-    };
-    if self.made.as_ref() == Some(&made) {
-      return;
-    }
-    let (rows, shown) = rows(&read.things, &made);
-    self.page.set_rows(rows);
-    self.shown = shown;
-    self.made = Some(made);
   }
 
   /// Reads the log again from the start, as after a change of folder.
@@ -335,6 +323,7 @@ impl LogScreen {
     self.round = changes::Round::default();
     self.turn += 1;
     self.made = None;
+    self.searching = None;
     self.news_label = None;
     self.problem = None;
     self.seen = None;
@@ -459,6 +448,9 @@ impl LogScreen {
 
   /// Goes to the newest entry on this day or before it that the search lets through, or else to the oldest one.
   fn go_to_day(&mut self, day: Date, cx: &App) {
+    if self.at == LogPlace::Changes && self.searching.is_some() {
+      return;
+    }
     self.follow(cx);
     let (Some(read), Some(made)) = (&self.seen, &self.made) else {
       return;
@@ -489,6 +481,40 @@ impl LogScreen {
     } else if self.at == LogPlace::Changes {
       self.gap = Some("Nothing to go to: no entry fits what you chose.".into());
     }
+  }
+
+  fn prepare(&mut self, cx: &App) -> Option<(Things, Made)> {
+    let find = self.finding(cx);
+    if self.searching.as_ref().is_none_or(|(made, _)| made.find != find)
+      && self.made.as_ref().is_none_or(|made| made.find != find)
+      && let Some((read, _)) = self.waiting.take()
+    {
+      if self.at == LogPlace::Changes {
+        self.news_label = None;
+        self.take_changes(read.things, &HashSet::new(), cx);
+      } else {
+        self.wait_with(read, &find);
+      }
+    }
+    let Some(read) = &self.seen else {
+      self.made = None;
+      self.shown = Shown::default();
+      self.page.set_rows(Vec::new());
+      return None;
+    };
+    let made = Made {
+      changes: self.at == LogPlace::Changes,
+      count: self.count,
+      find,
+      form: self.form(),
+      opened: self.opened.clone(),
+      things: Arc::as_ptr(&read.things) as usize,
+      today: today(),
+    };
+    if self.made.as_ref() == Some(&made) {
+      return None;
+    }
+    Some((read.things.clone(), made))
   }
 
   /// Scrolls to an entry that is this far down the log.
@@ -1418,7 +1444,29 @@ pub enum Row {
   },
 }
 
+impl Row {
+  fn identity(&self) -> (Option<&Key>, Option<&SharedString>) {
+    match self {
+      Self::Day(day) => (None, Some(day)),
+      Self::Older(_) => (None, None),
+      Self::Starts(starts) => (Some(&starts[0].key), None),
+      Self::Thing {
+        thing, ..
+      } => (Some(&thing.key), None),
+    }
+  }
+}
+
 impl long_page::Row for Row {
+  fn kept(old: &[Self], new: &[Self]) -> Option<(usize, usize)> {
+    // Two searches can have thousands of hits and none in common.
+    let positions: HashMap<_, _> = new.iter().enumerate().map(|(i, row)| (row.identity(), i)).collect();
+    old
+      .iter()
+      .enumerate()
+      .find_map(|(i, row)| Some((i, *positions.get(&row.identity())?)))
+  }
+
   fn focus(&self) -> Option<FocusHandle> {
     match self {
       Self::Thing {
@@ -1429,19 +1477,7 @@ impl long_page::Row for Row {
   }
 
   fn is_same(&self, other: &Self) -> bool {
-    match (self, other) {
-      (Self::Day(day), Self::Day(other)) => day == other,
-      (Self::Older(_), Self::Older(_)) => true,
-      (
-        Self::Thing {
-          thing, ..
-        },
-        Self::Thing {
-          thing: other, ..
-        },
-      ) => thing.key == other.key,
-      _ => false,
-    }
+    self.identity() == other.identity()
   }
 }
 
