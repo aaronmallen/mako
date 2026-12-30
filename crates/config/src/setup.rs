@@ -1,0 +1,513 @@
+//! The fields that can travel to another Mako. Only names link the lists in this file.
+
+use mako_model::{Condition, ItemId, Region, RuleHosts, ShownService, ShownSetup, Starter};
+use serde::Serialize;
+
+use crate::{
+  Clock, DiskScale, DocsTab, Error, Gem, GraphStyle, History, Host, InstallUpdates, Layout, Mode, NetworkScale,
+  NetworkUnits, Panel, Redraw, Settings, SourceType, Temperature, Units,
+};
+
+const HOSTS: usize = 200;
+const KIND: &str = "mako-setup";
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Destination {
+  pub name: String,
+  pub service: Service,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Export {
+  pub destinations: Vec<Destination>,
+  pub hosts: Vec<Server>,
+  pub kind: String,
+  pub mako: String,
+  pub options: Options,
+  pub outside: bool,
+  pub rules: Vec<Rule>,
+  pub saved_at: i64,
+}
+
+impl Export {
+  pub fn new(settings: &Settings, setup: &ShownSetup, saved_at: i64) -> Result<Self, Error> {
+    if settings.hosts().len() > HOSTS {
+      return Err(Error::Invalid(format!("Mako can export at most {HOSTS} hosts.")));
+    }
+    let hosts = settings
+      .hosts()
+      .iter()
+      .map(Server::try_from)
+      .collect::<Result<_, _>>()?;
+    let destinations = setup
+      .destinations
+      .iter()
+      .map(|item| {
+        let service = match item.value().service() {
+          ShownService::Discord {
+            ..
+          } => Service::Discord,
+          ShownService::PagerDuty {
+            region, ..
+          } => Service::PagerDuty {
+            region: *region,
+          },
+          ShownService::Sentry {
+            ..
+          } => Service::Sentry,
+          ShownService::Webhook {
+            header, ..
+          } => Service::Webhook {
+            header: header.clone(),
+          },
+        };
+        Destination {
+          name: item.value().name().clone(),
+          service,
+        }
+      })
+      .collect();
+    let host = |id: &ItemId| {
+      settings
+        .hosts()
+        .iter()
+        .find(|host| host.id() == *id)
+        .map(|host| host.name().clone())
+    };
+    let destination = |id: &ItemId| {
+      setup
+        .destinations
+        .iter()
+        .find(|item| item.id() == *id)
+        .map(|item| item.value().name().clone())
+    };
+    let rules = setup
+      .rules
+      .iter()
+      .map(|item| {
+        let rule = item.value();
+        Rule {
+          condition: rule.condition(),
+          destinations: rule.destinations().iter().filter_map(destination).collect(),
+          hosts: match rule.hosts() {
+            RuleHosts::Every => None,
+            RuleHosts::Some(ids) => Some(ids.iter().filter_map(host).collect()),
+          },
+          name: rule.name().clone(),
+          starter: rule.starter(),
+        }
+      })
+      .collect();
+    Ok(Self {
+      destinations,
+      hosts,
+      kind: KIND.into(),
+      mako: env!("CARGO_PKG_VERSION").into(),
+      options: Options::from(settings),
+      outside: setup.outside.is_some(),
+      rules,
+      saved_at,
+    })
+  }
+
+  pub fn bytes(&self) -> Result<Vec<u8>, Error> {
+    serde_json::to_vec_pretty(self).map_err(|_| Error::Invalid("Mako could not write the setup.".into()))
+  }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Options {
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub background_update: Option<bool>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub check_for_updates: Option<bool>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub clock: Option<Clock>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub disk_scale: Option<DiskScale>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub graph_style: Option<GraphStyle>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub history: Option<History>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub install_updates: Option<InstallUpdates>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub log_level: Option<log::LevelFilter>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub mode: Option<Mode>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub network_maximum: Option<u32>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub network_scale: Option<NetworkScale>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub network_units: Option<NetworkUnits>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub overview: Option<Layout>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub panel_order: Option<Vec<Panel>>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub redraw: Option<Redraw>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub temperature: Option<Temperature>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub units: Option<Units>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub vim_keys: Option<bool>,
+}
+
+impl From<&Settings> for Options {
+  fn from(settings: &Settings) -> Self {
+    Self {
+      background_update: Some(settings.background_update()),
+      check_for_updates: Some(settings.check_for_updates()),
+      clock: Some(settings.clock().clone()),
+      disk_scale: Some(settings.disk_scale()),
+      graph_style: Some(settings.graph_style()),
+      history: Some(settings.history()),
+      install_updates: Some(settings.install_updates()),
+      log_level: Some(settings.log_level()),
+      mode: Some(settings.mode()),
+      network_maximum: Some(settings.network_maximum()).filter(|value| (1..=999_999).contains(value)),
+      network_scale: Some(settings.network_scale()),
+      network_units: Some(settings.network_units()),
+      overview: Some(settings.overview().clone()),
+      panel_order: Some(settings.panel_order().clone()),
+      redraw: Some(settings.redraw()),
+      temperature: Some(settings.temperature()),
+      units: Some(settings.units()),
+      vim_keys: Some(settings.vim_keys()),
+    }
+  }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Rule {
+  pub condition: Condition,
+  pub destinations: Vec<String>,
+  /// None covers every host, including those added later.
+  pub hosts: Option<Vec<String>>,
+  pub name: String,
+  pub starter: Option<Starter>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Server {
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub address: Option<String>,
+  pub approval: bool,
+  pub color: Gem,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub cpu_name: Option<String>,
+  pub description: String,
+  pub docs_tab: Option<DocsTab>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub interface: Option<String>,
+  pub name: String,
+  pub panels: Option<Vec<Panel>>,
+  pub shows_docs: bool,
+  pub source: SourceType,
+}
+
+impl TryFrom<&Host> for Server {
+  type Error = Error;
+
+  fn try_from(host: &Host) -> Result<Self, Error> {
+    let remote = host.source() != SourceType::Local;
+    if remote && host.validate().is_err() {
+      return Err(Error::Invalid(format!(
+        "Check the address of {} and remove any password.",
+        host.name()
+      )));
+    }
+    Ok(Self {
+      address: remote.then(|| host.address().clone()),
+      approval: host.approval().is_some(),
+      color: host.color(),
+      cpu_name: host.cpu_name().clone().filter(|_| remote),
+      description: host.description().clone(),
+      docs_tab: host.docs_tab(),
+      interface: host.interface().clone().filter(|_| remote),
+      name: host.name().clone(),
+      panels: host.panels().clone(),
+      shows_docs: host.shows_docs(),
+      source: host.source(),
+    })
+  }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Service {
+  Discord,
+  PagerDuty { region: Region },
+  Sentry,
+  Webhook { header: Option<String> },
+}
+
+#[cfg(test)]
+mod tests {
+  use mako_model::{Bytes, Header, Item, KnownAgent, Outside, Secret, Setup};
+  use serde_json::json;
+
+  use super::*;
+  use crate::{LeftApproval, LeftReason};
+
+  fn filled() -> (Settings, ShownSetup) {
+    let approval = KnownAgent {
+      certificate: Bytes::random().unwrap(),
+      id: "deadbeef".parse().unwrap(),
+      key: Bytes::random().unwrap(),
+    };
+    let mut host = Host::new("box", "box.lan", SourceType::Agent)
+      .unwrap()
+      .with_approval(Some(approval.clone()))
+      .with_key_name(Some("zq-name".into()))
+      .with_key_owner(Some("zq-owner".into()))
+      .with_panels(Some(vec![Panel::Cpu]))
+      .with_interface(Some("eth1".into()))
+      .with_docs_tab(Some(DocsTab::Notes))
+      .with_shows_docs(true);
+    host.cpu_name = Some("CPU".into());
+    let settings = Settings::default()
+      .with_theme_dark(Some("night".into()))
+      .with_theme_light(Some("day".into()))
+      .with_docs(Some("zq-docs".into()))
+      .with_left_approval(LeftApproval {
+        address: "zq-left.lan".into(),
+        host: "zq-left".into(),
+        id: approval.id,
+        why: LeftReason::Removed,
+      })
+      .with_host(host.clone())
+      .unwrap();
+    let services = [
+      mako_model::Service::Discord {
+        address: Some(Secret::new("https://zq-chat.example/zq-path")),
+      },
+      mako_model::Service::PagerDuty {
+        key: Some(Secret::new("zq-pager")),
+        region: Region::Eu,
+      },
+      mako_model::Service::Sentry {
+        dsn: Some(Secret::new("https://zq-user@zq-sentry.example/1")),
+      },
+      mako_model::Service::Webhook {
+        address: Some(Secret::new(
+          "https://zq-user:zq-password@zq-hook.example/zq-path?zq-query",
+        )),
+        header: Some(Header {
+          name: "X-Key".into(),
+          value: Some(Secret::new("zq-value")),
+        }),
+      },
+    ];
+    let id = || ItemId::random().unwrap();
+    let destinations: Vec<_> = services
+      .into_iter()
+      .enumerate()
+      .map(|(n, service)| Item::new(id(), mako_model::Destination::new(&format!("Place {n}"), service)))
+      .collect();
+    let rule = mako_model::Rule::new(
+      "Updates",
+      Condition::Update,
+      RuleHosts::Some(vec![host.id(), id()]),
+      vec![destinations[0].id(), id()],
+      Some(Starter::HostDown),
+    );
+    let outside = Outside {
+      address: Secret::new("https://zq-user:zq-password@zq-outside.example"),
+    };
+    let setup = Setup {
+      destinations,
+      outside: Some(Item::new(id(), outside)),
+      rules: vec![Item::new(id(), rule)],
+      ..Setup::default()
+    };
+    (settings, setup.shown())
+  }
+
+  fn keys(value: &impl Serialize) -> String {
+    let value = serde_json::to_value(value).unwrap();
+    let mut keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    keys.join(" ")
+  }
+
+  mod export {
+    use super::*;
+
+    mod bytes {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_accounts_for_every_source_field() {
+        let (settings, setup) = filled();
+        assert_eq!(
+          keys(&settings),
+          "background_update check_for_updates clock disk_scale docs graph_style history hosts install_updates left_approvals log_level mode network_maximum network_scale network_units overview panel_order redraw temperature theme_dark theme_light units vim_keys"
+        );
+        assert_eq!(
+          keys(&settings.hosts()[0]),
+          "address approval color cpu_name description docs_tab id interface key_name key_owner name panels shows_docs source"
+        );
+        assert_eq!(keys(&setup), "destinations hosts outside rules");
+        assert_eq!(
+          keys(setup.rules[0].value()),
+          "condition destinations hosts name starter"
+        );
+        for (item, fields) in setup
+          .destinations
+          .iter()
+          .zip(["address", "has_key region", "address", "address header"])
+        {
+          assert_eq!(keys(item.value()), "name service");
+          let service = serde_json::to_value(item.value().service()).unwrap();
+          assert_eq!(keys(service.as_object().unwrap().values().next().unwrap()), fields);
+        }
+      }
+
+      #[test]
+      fn it_holds_no_secret() {
+        let (settings, setup) = filled();
+        let export = Export::new(&settings, &setup, 1).unwrap();
+        let text = String::from_utf8(export.bytes().unwrap()).unwrap();
+        assert!(!text.contains("zq-") && !text.contains("deadbeef"));
+        let approval = serde_json::to_value(settings.hosts()[0].approval().unwrap()).unwrap();
+        for value in approval.as_object().unwrap().values() {
+          assert!(!text.contains(value.as_str().unwrap()));
+        }
+        assert!(export.outside && export.hosts[0].approval);
+        assert_eq!(export.rules[0].hosts, Some(vec!["box".to_owned()]));
+        assert_eq!(export.rules[0].destinations, ["Place 0"]);
+        assert_eq!(
+          export.destinations[1].service,
+          Service::PagerDuty {
+            region: Region::Eu
+          }
+        );
+        assert_eq!(
+          export.destinations[3].service,
+          Service::Webhook {
+            header: Some("X-Key".into())
+          }
+        );
+        assert_eq!(
+          export.bytes().unwrap(),
+          Export::new(&settings, &setup, 1).unwrap().bytes().unwrap()
+        );
+      }
+
+      #[test]
+      fn it_writes_an_empty_setup() {
+        let mut export = Export::new(&Settings::default(), &ShownSetup::default(), 1).unwrap();
+        export.mako = "26.12.3".into();
+        assert_eq!(
+          String::from_utf8(export.bytes().unwrap()).unwrap(),
+          r#"{
+  "destinations": [],
+  "hosts": [],
+  "kind": "mako-setup",
+  "mako": "26.12.3",
+  "options": {
+    "background_update": true,
+    "check_for_updates": true,
+    "clock": "24h",
+    "disk_scale": "auto",
+    "graph_style": "smooth",
+    "history": "30d",
+    "install_updates": "ask",
+    "log_level": "WARN",
+    "mode": "system",
+    "network_maximum": 1000,
+    "network_scale": "auto",
+    "network_units": "bytes",
+    "overview": [
+      [
+        [
+          "cpu",
+          "gpu",
+          "memory",
+          "disk",
+          "network",
+          "load"
+        ]
+      ]
+    ],
+    "panel_order": [
+      "cpu",
+      "gpu",
+      "memory",
+      "storage",
+      "network",
+      "tasks"
+    ],
+    "redraw": "1s",
+    "temperature": "celsius",
+    "units": "binary",
+    "vim_keys": false
+  },
+  "outside": false,
+  "rules": [],
+  "saved_at": 1
+}"#
+        );
+      }
+    }
+
+    mod new {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_leaves_out_local_details_and_an_unused_maximum() {
+        let local =
+          json!({"name":"desk", "source":"local", "address":"zq-address", "cpu_name":"zq-cpu", "interface":"zq-link"});
+        let ssh = Host::new("pi", "me@pi.lan", SourceType::Ssh).unwrap();
+        let settings = Settings::default()
+          .with_host(serde_json::from_value(local).unwrap())
+          .unwrap()
+          .with_host(ssh)
+          .unwrap()
+          .with_network_maximum(0);
+        let export = Export::new(&settings, &ShownSetup::default(), 1).unwrap();
+        let text = String::from_utf8(export.bytes().unwrap()).unwrap();
+        assert!(!text.contains("zq-") && !text.contains("network_maximum"));
+        assert_eq!(export.hosts[1].address.as_deref(), Some("me@pi.lan"));
+      }
+
+      #[test]
+      fn it_refuses_an_address_with_a_password() {
+        for (source, address) in [
+          (SourceType::TrueNas, "https://user:password@nas.lan"),
+          (SourceType::Ssh, "user:password@pi.lan"),
+        ] {
+          let mut settings = Settings::default();
+          settings
+            .hosts
+            .push(serde_json::from_value(json!({"name":"box", "source":source, "address":address})).unwrap());
+          let error = Export::new(&settings, &ShownSetup::default(), 1)
+            .unwrap_err()
+            .to_string();
+          assert!(error.contains("box") && !error.contains(address));
+        }
+      }
+
+      #[test]
+      fn it_refuses_more_than_two_hundred_hosts() {
+        let mut settings = Settings::default();
+        settings
+          .hosts
+          .resize(201, Host::new("pi", "pi.lan", SourceType::Agent).unwrap());
+        assert!(
+          Export::new(&settings, &ShownSetup::default(), 1)
+            .unwrap_err()
+            .to_string()
+            .contains("200")
+        );
+      }
+    }
+  }
+}

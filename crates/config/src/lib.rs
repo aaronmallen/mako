@@ -7,6 +7,7 @@ mod layout;
 mod left_approval;
 mod own_key;
 mod settings;
+pub mod setup;
 mod theme;
 mod theme_text;
 mod themes;
