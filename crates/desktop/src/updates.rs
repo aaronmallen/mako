@@ -1,8 +1,9 @@
-use std::{ffi::OsString, path::Path, sync::Arc, time::Duration};
+use std::{ffi::OsString, path::Path, rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::{
-  AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-  StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, div, prelude::FluentBuilder, px, relative,
+  AnyElement, App, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels, Role,
+  ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window,
+  component::tooltip::Tooltip, div, point, prelude::FluentBuilder, px, relative,
 };
 use mako_config::InstallUpdates;
 use mako_updater::{Check, Download, Progress, Release, Updater};
@@ -12,12 +13,18 @@ use crate::{
   format,
   icon::{UPDATE, icon},
   leave::Way,
-  palette::Palette,
+  markdown::{Document, View},
+  scroll,
   widget::button,
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// The least and the most height of the notes in the banner.
+const NOTES_LEAST: Pixels = px(96.0);
+const NOTES_MOST: Pixels = px(360.0);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(150);
+/// What the window keeps for everything but the notes.
+const ROOM: Pixels = px(300.0);
 /// How often Mako looks at whether a day has passed since the last check.
 const WAKE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
@@ -28,9 +35,30 @@ pub enum Action {
   Dismiss,
   Install,
   Later,
+  News,
   Notes,
   OpenPage,
   Restart,
+}
+
+/// What the keyboard reaches in the banner.
+pub struct Banner {
+  /// The button that leads to what is new in this version.
+  pub(crate) news: FocusHandle,
+  pub(crate) notes: FocusHandle,
+  /// The button that opens and closes the notes. Its name changes with each press, and the focus stays on it.
+  toggle: FocusHandle,
+}
+
+impl Banner {
+  pub fn new(cx: &App) -> Self {
+    let stop = || cx.focus_handle().tab_index(0).tab_stop(true);
+    Self {
+      news: stop(),
+      notes: stop(),
+      toggle: stop(),
+    }
+  }
 }
 
 impl Mako {
@@ -73,7 +101,7 @@ impl Mako {
         }
       }
       Action::Check => self.check_for_updates(cx),
-      Action::Dismiss => self.updates.is_updated = false,
+      Action::Dismiss => self.updates.dismiss(),
       Action::Install => {
         if let Some(release) = self.updates.release().cloned() {
           self.updates.is_shown = true;
@@ -84,7 +112,15 @@ impl Mako {
         self.updates.is_shown = false;
         self.updates.shows_notes = false;
       }
-      Action::Notes => self.updates.shows_notes = !self.updates.shows_notes,
+      Action::News => {
+        // The focus comes back here when the user stays to save something.
+        window.focus(&self.banner.news, cx);
+        self.leave(Way::News, window, cx);
+      }
+      Action::Notes => {
+        self.updates.shows_notes = !self.updates.shows_notes;
+        self.updates.notes_scroll.set_offset(point(px(0.0), px(0.0)));
+      }
       Action::OpenPage => {
         if let Some(release) = self.updates.release() {
           cx.open_url(&release.page());
@@ -119,21 +155,21 @@ impl Mako {
     }
   }
 
-  pub(crate) fn update_banner(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+  pub(crate) fn update_banner(&self, window: &Window, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
     let palette = &self.palette;
     let updates = &self.updates;
     let version = updates.release().map(Release::version).unwrap_or_default();
     let mut progress = None;
     let is_quiet = self.settings.install_updates() == InstallUpdates::OnQuit && !updates.is_shown;
     let (title, detail, actions) = match &updates.phase {
-      Phase::Available(release) if updates.is_shown => {
+      Phase::Available(_) if updates.is_shown => {
         let notes = if updates.shows_notes {
           "Hide notes"
         } else {
           "What’s new"
         };
         let mut actions = vec![self.install_action()];
-        if release.notes().is_some() {
+        if updates.notes.is_some() {
           actions.push((notes, Action::Notes));
         }
         actions.push(("Later", Action::Later));
@@ -171,15 +207,19 @@ impl Mako {
       _ if updates.is_updated => (
         format!("Mako was updated to {}", Updater::VERSION),
         String::new(),
-        vec![("Dismiss", Action::Dismiss)],
+        if self.help.news.is_some() {
+          vec![("See what’s new", Action::News), ("Dismiss", Action::Dismiss)]
+        } else {
+          vec![("Dismiss", Action::Dismiss)]
+        },
       ),
       _ => return None,
     };
     let notes = updates
-      .release()
-      .and_then(Release::notes)
+      .notes
+      .as_ref()
       .filter(|_| updates.shows_notes && matches!(updates.phase, Phase::Available(_)))
-      .map(|notes| notes_view(notes, palette));
+      .map(|notes| self.update_notes(notes, version, window));
     Some(
       div()
         .id("update-banner")
@@ -194,9 +234,16 @@ impl Mako {
         .items_center()
         .px(px(24.0))
         .py(px(10.0))
-        .role(Role::Status)
         .child(icon(&UPDATE, palette.accent_ink))
-        .child(div().text_color(palette.strong).child(title))
+        .child(
+          div()
+            .id("update-title")
+            .aria_label(title.clone())
+            .role(Role::Status)
+            .text_color(palette.strong)
+            .child(title)
+            .test_support(),
+        )
         .child(detail)
         .children(progress.map(|percent| {
           div()
@@ -222,13 +269,19 @@ impl Mako {
   /// The button in the header that brings back a banner put off until later.
   pub(crate) fn update_chip(&self, cx: &Context<Self>) -> Option<AnyElement> {
     let palette = &self.palette;
-    let label = match self.updates.phase {
-      Phase::Available(_) | Phase::DownloadFailed(..) => "Update",
-      Phase::Ready(..) => "Restart to update",
+    let version = self.updates.release().map(Release::version).unwrap_or_default();
+    let (label, state) = match self.updates.phase {
+      Phase::Available(_) | Phase::DownloadFailed(..) => ("Update", "available"),
+      Phase::Ready(..) => ("Restart to update", "ready"),
       _ => return None,
     };
     (!self.updates.is_shown).then(|| {
-      let spoken = if label == "Update" { "Update Mako" } else { label };
+      let spoken = if state == "ready" {
+        format!("Restart to update Mako to {version}")
+      } else {
+        format!("Update Mako to {version}")
+      };
+      let hint = SharedString::from(format!("Mako {version} is {state}"));
       button("update-chip", spoken, palette)
         .bg(palette.wash)
         .border_color(palette.accent)
@@ -239,6 +292,7 @@ impl Mako {
         }))
         .px(px(12.0))
         .text_color(palette.accent_ink)
+        .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
         .child(icon(&UPDATE, palette.accent_ink))
         .child(label)
         .test_support()
@@ -296,10 +350,15 @@ impl Mako {
     };
     let number = self.updates.begin_check();
     self.updates.phase = Phase::Checking;
-    let check = cx.background_executor().spawn(async move { updater.check() });
+    self.updates.shows_notes = false;
+    let check = cx.background_executor().spawn(async move {
+      let check = updater.check();
+      let notes = read_notes(&check);
+      (check, notes)
+    });
     self.updates.task = cx.spawn(async move |this, cx| {
-      let result = check.await;
-      let _ = this.update(cx, |this, cx| this.take_check(number, result, cx));
+      let (check, notes) = check.await;
+      let _ = this.update(cx, |this, cx| this.take_check(number, check, notes, cx));
     });
     cx.notify();
   }
@@ -378,7 +437,7 @@ impl Mako {
     format::moment(at, mako_model::now(), self.settings.clock())
   }
 
-  fn take_check(&mut self, number: usize, check: Check, cx: &mut Context<Self>) {
+  fn take_check(&mut self, number: usize, check: Check, notes: Option<Document>, cx: &mut Context<Self>) {
     self.take_newest(number, check.newest);
     let result = check.release;
     if result.is_ok() {
@@ -388,6 +447,7 @@ impl Mako {
       Ok(Some(release)) => {
         let is_quiet = self.settings.install_updates() == InstallUpdates::OnQuit && self.updates.can_install();
         self.updates.is_shown = !is_quiet;
+        self.updates.notes = notes;
         if is_quiet {
           self.download_update(release, cx);
         } else {
@@ -419,7 +479,10 @@ impl Mako {
     actions
       .into_iter()
       .map(|(label, action)| {
-        let is_main = matches!(action, Action::Install | Action::OpenPage | Action::Restart);
+        let is_main = matches!(
+          action,
+          Action::Install | Action::News | Action::OpenPage | Action::Restart
+        );
         button(SharedString::from(format!("{place}: {label}")), label, palette)
           .on_click(cx.listener(move |this, _, window, cx| this.run_update_action(action, window, cx)))
           .px(px(16.0))
@@ -428,9 +491,50 @@ impl Mako {
           })
           .child(label)
           .test_support()
+          .when(matches!(action, Action::News), |button| {
+            button.track_focus(&self.banner.news)
+          })
+          .when(matches!(action, Action::Notes), |button| {
+            button.track_focus(&self.banner.toggle)
+          })
           .into_any_element()
       })
       .collect()
+  }
+
+  /// The notes of the release on offer. They scroll in a box of their own, so that the buttons and the page stay.
+  fn update_notes(&self, notes: &Document, version: &str, window: &Window) -> Div {
+    let palette = &self.palette;
+    let has_focus = self.banner.notes.is_focused(window) && window.last_input_was_keyboard();
+    let room = (window.viewport_size().height - ROOM).clamp(NOTES_LEAST, NOTES_MOST);
+    let view = View {
+      copied: None,
+      id: "update-note",
+      // The view copies the code itself.
+      on_copy: Rc::new(|_, _, _| {}),
+      palette,
+    };
+    let area = div()
+      .id("update-notes")
+      .aria_label(format!("What is new in Mako {version}"))
+      .max_h(room - px(4.0))
+      .role(Role::Region)
+      .tab_index(0)
+      .track_focus(&self.banner.notes)
+      .child(
+        view
+          .render(notes, notes.len())
+          .gap(px(10.0))
+          .line_height(relative(1.4))
+          .px(px(14.0))
+          .py(px(10.0))
+          .text_size(px(20.0)),
+      );
+    scroll::upright("update-notes-bar", area, &self.updates.notes_scroll)
+      .bg(palette.panel)
+      .border_2()
+      .border_color(if has_focus { palette.strong } else { palette.line })
+      .w_full()
   }
 }
 
@@ -462,6 +566,9 @@ pub struct Updates {
   newest: Option<String>,
   /// The check that `newest` comes from. An answer to an earlier one changes nothing.
   newest_check: usize,
+  /// What is new in the release that the last check found.
+  notes: Option<Document>,
+  pub(crate) notes_scroll: ScrollHandle,
   phase: Phase,
   shows_notes: bool,
   task: Task<()>,
@@ -501,11 +608,18 @@ impl Updates {
       is_updated: false,
       newest: None,
       newest_check: 0,
+      notes: None,
+      notes_scroll: ScrollHandle::new(),
       phase: Phase::Idle,
       shows_notes: false,
       task: Task::ready(()),
       updater: None,
     }
+  }
+
+  /// Ends the news that this version is new.
+  pub(crate) const fn dismiss(&mut self) {
+    self.is_updated = false;
   }
 
   /// Installs an update that is waiting, when Mako quits.
@@ -589,6 +703,11 @@ impl Updates {
   pub(crate) fn set_newest(&mut self, version: Option<&str>) {
     self.newest = version.map(ToOwned::to_owned);
   }
+
+  #[cfg(all(test, not(target_os = "macos")))]
+  pub const fn set_updated(&mut self) {
+    self.is_updated = true;
+  }
 }
 
 /// What a Mako that restarts passes on, so that it uses the same settings file. The new one can start in another folder.
@@ -599,35 +718,10 @@ pub fn restart_arguments(config: Option<&Path>) -> Vec<OsString> {
   })
 }
 
-/// Lays out the changelog section of a release: its headings, and one paragraph for each entry.
-fn notes_view(notes: &str, palette: &Palette) -> Div {
-  let mut blocks: Vec<(bool, String)> = Vec::new();
-  for line in notes.lines().map(str::trim_end).filter(|line| !line.is_empty()) {
-    if let Some(heading) = line.strip_prefix('#') {
-      blocks.push((true, heading.trim_start_matches('#').trim().to_owned()));
-    } else if let Some(entry) = line.strip_prefix("- ") {
-      blocks.push((false, format!("· {entry}")));
-    } else if let Some((false, entry)) = blocks.last_mut() {
-      entry.push(' ');
-      entry.push_str(line.trim_start());
-    } else {
-      blocks.push((false, line.to_owned()));
-    }
-  }
-  div()
-    .flex()
-    .flex_col()
-    .gap(px(4.0))
-    .line_height(relative(1.4))
-    .pb(px(4.0))
-    .pl(px(38.0))
-    .pt(px(8.0))
-    .w_full()
-    .children(blocks.into_iter().map(|(is_heading, text)| {
-      div()
-        .when(is_heading, |line| line.text_color(palette.strong))
-        .child(text.replace('`', ""))
-    }))
+/// The notes of the release that a check found, ready to show.
+fn read_notes(check: &Check) -> Option<Document> {
+  let release = check.release.as_ref().ok()?.as_ref()?;
+  release.notes().map(Document::parse).filter(|notes| notes.len() > 0)
 }
 
 #[cfg(test)]

@@ -107,6 +107,10 @@ impl HelpScreen {
   pub(crate) const fn leave(&mut self) {
     self.is_open = false;
   }
+
+  pub(crate) const fn title(&self) -> &FocusHandle {
+    &self.title
+  }
 }
 
 impl Mako {

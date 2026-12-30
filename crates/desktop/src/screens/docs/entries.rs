@@ -667,8 +667,11 @@ impl Mako {
     let go_on = choice("log-go-on", "Keep writing", |this, window, cx| {
       if let Some(writing) = &mut this.docs.log.writing {
         writing.ask = None;
-        writing.leave = None;
-        writing.field.update(cx, |field, cx| field.focus(window, cx));
+        if writing.leave.take() == Some(Leave::News) {
+          window.focus(&this.banner.news, cx);
+        } else {
+          writing.field.update(cx, |field, cx| field.focus(window, cx));
+        }
       }
       cx.notify();
     });

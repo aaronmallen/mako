@@ -8,10 +8,13 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Added
 
-- Help has "What's New", with the changes of the version that you run and a link to those of all versions.
+- Help has "What's New", with the changes of the version that you run and a link to those of all versions. After an
+  update, "See what's new" takes you there.
 
 ### Changed
 
+- The notes of an update scroll in a box of their own, and show bold words and links. Long ones pushed the page out of
+  the window.
 - When a save of a TrueNAS host fails, paste the key again. The form now wipes the password and the key from its memory
   once it sends them.
 - Each page, list, table, code block and large text field that holds more than fits shows a scroll bar. Drag its block,

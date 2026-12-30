@@ -19,7 +19,7 @@ use crate::{
     overview::OverviewScreen, servers::ServersScreen,
   },
   scroll,
-  updates::Updates,
+  updates::{Banner, Updates},
   widget::{self, TEXT_FONT, button, heading},
 };
 
@@ -54,6 +54,7 @@ impl Render for Broken {
 pub struct Mako {
   pub(crate) alerts: AlertsScreen,
   pub(crate) approvals: Approvals,
+  pub(crate) banner: Banner,
   /// When the shown readings were taken. It stands still while Mako is paused.
   pub(crate) captured_at: i64,
   pub(crate) docs: DocsScreen,
@@ -117,6 +118,7 @@ impl Mako {
     let mut this = Self {
       alerts: AlertsScreen::new(&monitor, window, cx),
       approvals: Approvals::default(),
+      banner: Banner::new(cx),
       captured_at: mako_model::now(),
       docs: DocsScreen::new(window, cx),
       docs_folder: DocsFolder::new(window, cx),
@@ -392,7 +394,10 @@ impl Mako {
   }
 
   /// How far a page up or down goes. A few lines stay in view.
-  fn page_height(&self, window: &Window) -> Pixels {
+  fn page_height(&self, window: &Window, cx: &App) -> Pixels {
+    if self.banner.notes.contains_focused(window, cx) {
+      return self.updates.notes_scroll.bounds().size.height - LINE / 2.0;
+    }
     (window.viewport_size().height - px(200.0)).max(LINE)
   }
 
@@ -468,6 +473,7 @@ impl Mako {
       "q" => self.leave(Way::Quit, window, cx),
       key => {
         let handled = match self.screen {
+          _ if self.banner.notes.contains_focused(window, cx) => false,
           Screen::Host(_) => self.press_on_host(key, window, cx),
           Screen::Lookup => self.press_on_lookup(key, window, cx),
           Screen::Overview => self.press_on_overview(key, window, cx),
@@ -475,12 +481,12 @@ impl Mako {
         };
         if !handled {
           match key {
-            "down" => self.scroll_by(-LINE),
-            "end" => self.scroll_by(-END),
-            "home" => self.scroll_by(END),
-            "pagedown" => self.scroll_by(-self.page_height(window)),
-            "pageup" => self.scroll_by(self.page_height(window)),
-            "up" => self.scroll_by(LINE),
+            "down" => self.scroll_by(-LINE, window, cx),
+            "end" => self.scroll_by(-END, window, cx),
+            "home" => self.scroll_by(END, window, cx),
+            "pagedown" => self.scroll_by(-self.page_height(window, cx), window, cx),
+            "pageup" => self.scroll_by(self.page_height(window, cx), window, cx),
+            "up" => self.scroll_by(LINE, window, cx),
             _ => return,
           }
         }
@@ -514,8 +520,11 @@ impl Mako {
     cx.notify();
   }
 
-  /// Moves what shows. A positive distance goes up.
-  fn scroll_by(&self, distance: Pixels) {
+  /// Moves what shows, or the notes in the banner while they have the keyboard. A positive distance goes up.
+  fn scroll_by(&self, distance: Pixels, window: &Window, cx: &App) {
+    if self.banner.notes.contains_focused(window, cx) {
+      return move_by(&self.updates.notes_scroll, distance);
+    }
     if self.screen == Screen::Lookup {
       self.lookup.scroll_by(-distance);
       return;
@@ -524,9 +533,7 @@ impl Mako {
       self.docs.scroll_by(-distance);
       return;
     }
-    let offset = self.scroll.offset();
-    let y = (offset.y + distance).clamp(-self.scroll.max_offset().y, px(0.0));
-    self.scroll.set_offset(point(offset.x, y));
+    move_by(&self.scroll, distance);
   }
 
   fn start_following_agents(&self, cx: &Context<Self>) {
@@ -597,7 +604,7 @@ impl Render for Mako {
       .on_key_down(cx.listener(Self::press))
       .track_focus(&self.focus)
       .child(self.header(window, cx))
-      .children(self.update_banner(cx))
+      .children(self.update_banner(window, cx))
       .children(self.error.clone().map(|error| {
         div()
           .border_b_2()
@@ -658,6 +665,12 @@ fn base(palette: &Palette) -> gpui_kit::Div {
     .size_full()
     .text_color(palette.text)
     .text_size(px(20.0))
+}
+
+fn move_by(handle: &ScrollHandle, distance: Pixels) {
+  let offset = handle.offset();
+  let y = (offset.y + distance).clamp(-handle.max_offset().y, px(0.0));
+  handle.set_offset(point(offset.x, y));
 }
 
 fn palette(mode: Mode, system: WindowAppearance) -> Palette {

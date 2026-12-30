@@ -6,9 +6,9 @@ use super::*;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
-struct Lab {
-  releases: Releases,
-  stage: Stage,
+pub(super) struct Lab {
+  pub(super) releases: Releases,
+  pub(super) stage: Stage,
 }
 
 impl Lab {
@@ -19,7 +19,7 @@ impl Lab {
     Self::open(releases)
   }
 
-  fn open(releases: Releases) -> Self {
+  pub(super) fn open(releases: Releases) -> Self {
     // A build with no key, so nothing installs. Windows checks only for a program that is in a folder.
     let updater = Updater::custom(releases.manifest(), "", "folder/mako");
     let stage = Stage::with_updates(size(px(1360.0), px(2400.0)), Vec::new(), Updates::with(updater));
@@ -33,7 +33,7 @@ impl Lab {
   }
 
   /// Lets Mako look again as it does once an hour, when this much time has passed since its last check.
-  fn after(&mut self, milliseconds: i64) {
+  pub(super) fn after(&mut self, milliseconds: i64) {
     let mako = self.stage.mako.clone();
     self.stage.cx.update(|cx| {
       mako.update(cx, |mako, cx| {
@@ -63,7 +63,7 @@ impl Lab {
     }
   }
 
-  fn until_newest(&mut self, version: &str) {
+  pub(super) fn until_newest(&mut self, version: &str) {
     self.until(version, |lab| lab.newest().as_deref() == Some(version));
   }
 }

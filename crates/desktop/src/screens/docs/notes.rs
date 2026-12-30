@@ -26,6 +26,7 @@ use super::blank;
 use crate::{
   app::Mako,
   format,
+  leave::Way,
   markdown::{Document, View},
   screens::Screen,
   scroll,
@@ -76,6 +77,7 @@ pub enum Leave {
   Close,
   Go(Screen),
   Live,
+  News,
   Quit,
   Restart,
   Tab(DocsTab),
@@ -133,6 +135,7 @@ impl Mako {
       Leave::Close => window.remove_window(),
       Leave::Go(screen) => self.go(screen, window, cx),
       Leave::Live => self.show_docs(false, window, cx),
+      Leave::News => self.leave(Way::News, window, cx),
       Leave::Quit => cx.quit(),
       Leave::Restart => self.run_update_action(Action::Restart, window, cx),
       Leave::Tab(tab) => self.show_tab(tab, window, cx),
@@ -327,8 +330,11 @@ impl Mako {
     let keep_writing = choice("notes-go-on", "Keep writing", |this, window, cx| {
       if let Some(edit) = &mut this.docs.notes.edit {
         edit.ask = None;
-        edit.leave = None;
-        edit.field.update(cx, |field, cx| field.focus(window, cx));
+        if edit.leave.take() == Some(Leave::News) {
+          window.focus(&this.banner.news, cx);
+        } else {
+          edit.field.update(cx, |field, cx| field.focus(window, cx));
+        }
       }
       cx.notify();
     });

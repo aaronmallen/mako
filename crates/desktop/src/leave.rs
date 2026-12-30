@@ -37,6 +37,7 @@ impl Mako {
     self.gone.push(match way {
       Way::CloseWindow => "close",
       Way::Form(_) => "form",
+      Way::News => "news",
       Way::Quit => "quit",
       Way::Restart => "restart",
       Way::Screen(_) => "screen",
@@ -45,6 +46,12 @@ impl Mako {
     match way {
       Way::CloseWindow => window.remove_window(),
       Way::Form(form) => self.show_alert_form(*form, window, cx),
+      Way::News => {
+        self.updates.dismiss();
+        // Help starts with the news, so its top has them in view.
+        self.show_screen(Screen::Help, window, cx);
+        window.focus(self.help.title(), cx);
+      }
       Way::Quit => cx.quit(),
       Way::Restart => self.restart_for_update(cx),
       Way::Screen(screen) => self.show_screen(screen, window, cx),
@@ -60,6 +67,7 @@ impl Mako {
     let from_docs = match &way {
       Way::CloseWindow => Some(Leave::Close),
       Way::Form(_) | Way::Up => None,
+      Way::News => Some(Leave::News),
       Way::Quit => Some(Leave::Quit),
       Way::Restart => Some(Leave::Restart),
       Way::Screen(screen) => Some(Leave::Go(screen.clone())),
@@ -80,6 +88,8 @@ pub enum Way {
   CloseWindow,
   /// Another form on the same page.
   Form(Box<Form>),
+  /// To what is new in this version, in Help.
+  News,
   Quit,
   /// The restart that puts in an update of Mako.
   Restart,
