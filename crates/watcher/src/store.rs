@@ -213,8 +213,8 @@ fn parse(bytes: &[u8]) -> std::result::Result<Contents, Unusable> {
   if head.format > FORMAT {
     return Err(Unusable::Newer);
   }
-  let contents: Contents = serde_json::from_slice(bytes).map_err(|_| Unusable::Damaged)?;
-  contents.setup.check().map_err(|_| Unusable::Damaged)?;
+  let mut contents: Contents = serde_json::from_slice(bytes).map_err(|_| Unusable::Damaged)?;
+  contents.setup = contents.setup.checked().map_err(|_| Unusable::Damaged)?;
   Ok(contents)
 }
 

@@ -914,7 +914,7 @@ fn version(place: Place) -> String {
 
 /// Writes the setup of the watcher into its folder, as a watcher that ran before would have left it.
 fn write_setup(folder: &Path, setup: &Setup) {
-  assert_eq!(setup.check(), Ok(()));
+  assert_eq!(setup.clone().checked().as_ref(), Ok(setup));
   mako_files::rights::create_folder(folder).unwrap();
   let contents = json!({ "format": 1, "id": "0".repeat(32), "setup": setup });
   mako_files::save(&folder.join(FILE), contents.to_string().as_bytes()).unwrap();

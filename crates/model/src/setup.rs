@@ -105,12 +105,14 @@ pub struct Setup {
 }
 
 impl Setup {
-  /// Checks every part, and that no secret is missing but the keys of hosts, which come from Mako. This is for a setup
-  /// that comes from a file.
-  pub fn check(&self) -> Result<(), CheckError> {
-    for item in &self.destinations {
-      item.value.clone().checked()?;
+  /// Checks every part, and that no secret is missing but the keys of hosts, which come from Mako. It gives back what to
+  /// keep, with the ID and the version of each part as they were. This is for a setup that comes from a file.
+  pub fn checked(mut self) -> Result<Self, CheckError> {
+    for item in &mut self.destinations {
+      item.value = item.value.clone().checked()?;
       item.value.check_secrets()?;
+    }
+    for item in &self.destinations {
       check::check_name(&item.value, Some(item.id), &self.destinations)?;
     }
     for item in &self.hosts {
@@ -122,10 +124,10 @@ impl Setup {
       check::check_name(&item.value, Some(item.id), &self.rules)?;
       item.value.check_starter(Some(item.id), &self.rules)?;
     }
-    if let Some(outside) = &self.outside {
-      outside.value.clone().checked()?;
+    if let Some(outside) = &mut self.outside {
+      outside.value = outside.value.clone().checked()?;
     }
-    Ok(())
+    Ok(self)
   }
 
   /// What a Mako may see.
@@ -459,22 +461,22 @@ mod tests {
   mod setup {
     use super::*;
 
-    mod check {
+    mod checked {
       use pretty_assertions::assert_eq;
 
       use super::*;
 
       #[test]
       fn it_finds_a_starter_that_is_there_twice_and_needs_no_key_of_a_host() {
-        assert_eq!(setup().check(), Ok(()));
+        assert_eq!(setup().checked(), Ok(setup()));
         let mut keyless = setup();
         keyless.hosts[2] = keyless.hosts[2].changed(WatchedHost::new("nas", "nas.lan", true_nas(None)));
-        assert_eq!(keyless.check(), Ok(()));
+        assert!(keyless.checked().is_ok());
         let mut twice = setup();
         let rule = twice.rules[0].value();
         let copy = Rule::new("Other", rule.condition(), RuleHosts::Every, Vec::new(), rule.starter());
         twice.rules.push(Item::new(id(21), copy));
-        assert_eq!(twice.check(), Err(CheckError::new(Field::Starter, Problem::Taken)));
+        assert_eq!(twice.checked(), Err(CheckError::new(Field::Starter, Problem::Taken)));
       }
 
       #[test]

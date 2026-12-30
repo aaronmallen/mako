@@ -345,7 +345,7 @@ mod tests {
       fn ok(&mut self, edit: Edit) -> ItemId {
         let edited = change(&self.0, edit).unwrap();
         self.0 = edited.setup;
-        assert_eq!(self.0.check(), Ok(()));
+        assert_eq!(self.0.clone().checked().as_ref(), Ok(&self.0));
         edited.id
       }
 

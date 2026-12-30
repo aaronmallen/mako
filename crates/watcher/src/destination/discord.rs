@@ -188,6 +188,7 @@ mod tests {
 
   use super::*;
   use crate::{
+    Now, StateFile, Watcher,
     destination::tests::{marked, try_message},
     message::tests::{change, disk, messages},
   };
@@ -238,6 +239,32 @@ mod tests {
       }
       let call = super::super::call(&Secret::new(ADDRESS), &Message::test(0), 0);
       assert_eq!(call.fixed_url(), Some(format!("{ADDRESS}?wait=true").as_str()));
+    }
+
+    #[tokio::test]
+    async fn it_drops_what_somebody_added_to_the_address_in_the_file() {
+      let folder = tempfile::tempdir().unwrap();
+      let item = json!({
+        "id": "0000000000000001",
+        "value": {
+          "name": "Place",
+          "service": {"discord": {"address": format!("{ADDRESS}?with_components=true&thread_id=5&wait=false")}},
+        },
+        "version": 7,
+      });
+      let contents = json!({"format": 1, "id": "0".repeat(32), "setup": {"destinations": [item]}});
+      mako_files::save(&folder.path().join("watcher.json"), contents.to_string().as_bytes()).unwrap();
+      let watcher = Watcher::open(StateFile::new(folder.path()), Now::default()).unwrap();
+      let item = &watcher.setup().destinations[0];
+      assert_eq!(
+        (item.id().to_string().as_str(), item.version()),
+        ("0000000000000001", 7)
+      );
+      let (request, _) = try_message(item.value().service(), &Message::test(0), Reply::status(200)).await;
+      assert_eq!(
+        request.path,
+        "/api/webhooks/000000000000000000/PLACEHOLDER?thread_id=5&wait=true"
+      );
     }
 
     #[tokio::test]

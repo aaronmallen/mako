@@ -29,6 +29,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Fixed
 
+- When somebody adds something to the address of a Discord webhook in the file of the watcher, the watcher sends Discord
+  the thread alone, as it does for an address from Mako. It sent all of it.
 - Mako no longer drops the history that a TrueNAS host kept when that host fails to say how much memory it has.
 - In the history that Mako takes from a TrueNAS host, a moment with only a download or only an upload keeps that one
   and shows the other as unknown. Mako dropped a lone upload, and took a missing one as zero.
