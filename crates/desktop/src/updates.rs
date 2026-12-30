@@ -109,10 +109,10 @@ impl Mako {
         vec![("Try again", Action::Install), ("Later", Action::Later)],
       ),
       Phase::Downloading(_, done) if !is_quiet => {
-        progress = Some(done.percent());
+        progress = done.percent();
         (
           format!("Downloading Mako {version}"),
-          format!("{}%", done.percent()),
+          progress.map_or_else(String::new, |percent| format!("{percent}%")),
           vec![("Cancel", Action::Cancel)],
         )
       }
@@ -216,7 +216,10 @@ impl Mako {
         vec![("Try again", Action::Install)],
       ),
       Phase::Downloading(release, progress) => (
-        format!("Downloading {}: {}%", release.version(), progress.percent()),
+        match progress.percent() {
+          None => format!("Downloading {}", release.version()),
+          Some(percent) => format!("Downloading {}: {percent}%", release.version()),
+        },
         vec![("Cancel", Action::Cancel)],
       ),
       Phase::Failed(error) => {

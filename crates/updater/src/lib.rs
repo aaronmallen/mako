@@ -144,9 +144,11 @@ pub struct Progress {
 }
 
 impl Progress {
-  pub fn percent(&self) -> u64 {
-    let total = self.total.load(Ordering::Relaxed).max(1);
-    (self.done.load(Ordering::Relaxed) * 100 / total).min(100)
+  /// The share that has arrived, or nothing while the size is not known. Not every server says it.
+  pub fn percent(&self) -> Option<u64> {
+    let total = self.total.load(Ordering::Relaxed);
+    let done = self.done.load(Ordering::Relaxed) * 100;
+    done.checked_div(total).map(|percent| percent.min(100))
   }
 }
 
@@ -330,6 +332,32 @@ mod tests {
         ("26.12.1", "?"),
       ] {
         assert!(!is_older(version, than), "{version} and {than}");
+      }
+    }
+  }
+
+  mod release {
+    use super::*;
+
+    mod download {
+      use mako_stand_in::{Fault, Releases};
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_gives_a_percentage_only_when_the_server_says_the_size() {
+        for (fault, percent) in [(Fault::None, Some(100)), (Fault::NoLength, None)] {
+          let releases = Releases::start();
+          releases.offer("99.9.9", b"new", fault);
+          let updater = Updater::custom(releases.manifest(), releases.key(), "mako-agent").for_agent();
+          let release = updater.check().release.unwrap().unwrap();
+          let progress = Progress::default();
+          assert_eq!(progress.percent(), None);
+          release.download(&progress).unwrap();
+          assert!(progress.done.load(Ordering::Relaxed) > 0);
+          assert_eq!(progress.percent(), percent, "{fault:?}");
+        }
       }
     }
   }

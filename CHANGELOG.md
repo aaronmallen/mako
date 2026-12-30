@@ -91,6 +91,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - A slow update of an agent no longer replaces a newer version that another update has just installed. When the
   installed agent does not answer in time, or nothing can keep other updates out of its folder, the update changes
   nothing and says that you can try again.
+- While Mako does not know the size of an update, it shows "Downloading" with no figure. It showed 100% from the first
+  byte on.
 - Docs lists no containers of a Docker or Podman that runs on another computer. It showed them as those of the host
   when Podman, or Docker on Windows, was set to use another computer.
 - When you pick another docs folder, Mako asks before it uses a folder there with the name of a host and no ID of its

@@ -18,6 +18,8 @@ pub enum Fault {
   BrokenDownload,
   /// The release has no file for this system.
   MissingSystem,
+  /// The server does not say how long the file is.
+  NoLength,
   #[default]
   None,
   /// The server takes the connection and says nothing.
@@ -170,10 +172,11 @@ fn answer(mut stream: TcpStream, (state, changed): &(Mutex<State>, Condvar)) -> 
     return wait(stream);
   }
   let length = body.len();
-  write!(
-    stream,
-    "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {length}\r\n\r\n"
-  )?;
+  write!(stream, "HTTP/1.1 200 OK\r\nconnection: close\r\n")?;
+  if fault != Fault::NoLength || !is_file {
+    write!(stream, "content-length: {length}\r\n")?;
+  }
+  write!(stream, "\r\n")?;
   match fault {
     Fault::BrokenDownload if is_file => stream.write_all(&body[..length / 2]),
     Fault::Stall if is_file => {
