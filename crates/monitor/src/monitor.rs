@@ -200,6 +200,12 @@ impl Monitor {
     Ok(())
   }
 
+  /// Asks every watch to stop or to start again, for a window that should not collect while it is hidden. This waits for
+  /// nothing. `follow_collecting` does what the last call asked.
+  pub fn ask_collecting(&self, collecting: bool) {
+    self.collecting.store(collecting, Ordering::SeqCst);
+  }
+
   /// Runs one change to the hosts at a time. It ends with a task for every watch that should have one, which also
   /// starts the old watch again when an edit failed.
   pub(crate) fn change<T>(&self, change: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
@@ -367,6 +373,29 @@ impl Monitor {
     has_changed
   }
 
+  /// Starts or stops the watches as the last call to `ask_collecting` asked. A watch that writes ends its write first,
+  /// so call this away from the screen. While a host is being changed, or while another thread is in here, this returns
+  /// at once: whoever holds the lock asks again after letting it go, so no request is lost.
+  pub fn follow_collecting(&self) {
+    loop {
+      let guard = match self.changes.try_lock() {
+        Err(TryLockError::WouldBlock) => return,
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Ok(guard) => guard,
+      };
+      let collecting = self.collecting.load(Ordering::SeqCst);
+      if collecting {
+        self.start_watches();
+      } else {
+        self.stop_watches();
+      }
+      drop(guard);
+      if self.collecting.load(Ordering::SeqCst) == collecting {
+        return;
+      }
+    }
+  }
+
   /// Keeps the watcher in this folder running, and follows it from now on. `start` starts it when none runs.
   pub fn follow_watcher(&self, folder: PathBuf, start: Start) {
     let watcher = self.watcher.clone();
@@ -434,13 +463,6 @@ impl Monitor {
   /// agent, and a note says so.
   pub fn remove_host(&self, name: &str) -> Result<Removal, Error> {
     self.change(|| self.remove(name, false))
-  }
-
-  /// Stops or restarts every watch, for a window that should not collect while it is hidden. While a host is being
-  /// changed this returns at once, and the end of that change does it.
-  pub fn set_collecting(&self, collecting: bool) {
-    self.collecting.store(collecting, Ordering::SeqCst);
-    self.follow_collecting();
   }
 
   pub fn set_color(&self, name: &str, color: Gem) -> Result<(), Error> {
@@ -594,35 +616,6 @@ impl Monitor {
         },
       }
     })
-  }
-
-  /// Starts or stops the watches as the last call to `set_collecting` asked. Whoever holds the lock asks again after
-  /// letting it go, so a request that finds it held is not lost.
-  fn follow_collecting(&self) {
-    loop {
-      let guard = match self.changes.try_lock() {
-        Err(TryLockError::WouldBlock) => return,
-        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        Ok(guard) => guard,
-      };
-      let collecting = self.collecting.load(Ordering::SeqCst);
-      for watch in self.watches().iter_mut() {
-        if collecting && watch.task.is_none() {
-          let host = {
-            let mut state = lock(&watch.state);
-            state.look_again(Instant::now());
-            state.host().clone()
-          };
-          watch.task = Some(self.spawn(self.saved_host(host), watch.state.clone()));
-        } else if !collecting {
-          self.stop(watch.task.take(), &watch.state);
-        }
-      }
-      drop(guard);
-      if self.collecting.load(Ordering::SeqCst) == collecting {
-        return;
-      }
-    }
   }
 
   fn forget_token(&self, host: &Host) {
@@ -846,11 +839,33 @@ impl Monitor {
     });
   }
 
+  /// Starts each watch that has no task.
+  fn start_watches(&self) {
+    for watch in self.watches().iter_mut().filter(|watch| watch.task.is_none()) {
+      let host = {
+        let mut state = lock(&watch.state);
+        state.look_again(Instant::now());
+        state.host().clone()
+      };
+      watch.task = Some(self.spawn(self.saved_host(host), watch.state.clone()));
+    }
+  }
+
   fn stop(&self, task: Option<JoinHandle<()>>, state: &Mutex<HostState>) {
     if let Some(task) = task {
       task.abort();
       let _ = self.runtime.block_on(task);
       lock(state).hang_up();
+    }
+  }
+
+  /// Stops every watch. The lock on the list is free while this waits, so that the screens can read the hosts.
+  fn stop_watches(&self) {
+    let stopped: Vec<_> = (self.watches().iter_mut())
+      .map(|watch| (watch.task.take(), watch.state.clone()))
+      .collect();
+    for (task, state) in stopped {
+      self.stop(task, &state);
     }
   }
 
@@ -1031,6 +1046,15 @@ fn with_learned_owner(saved: Host, shown: Option<&Host>) -> Host {
   match learned.filter(|_| saved.key_owner().as_deref() == Some("")) {
     Some(owner) => saved.with_key_owner(Some(owner)),
     None => saved,
+  }
+}
+
+#[cfg(test)]
+impl Monitor {
+  /// Asks for this and waits until it is done, unless a host is being changed.
+  pub(crate) fn set_collecting(&self, collecting: bool) {
+    self.ask_collecting(collecting);
+    self.follow_collecting();
   }
 }
 
@@ -2205,6 +2229,50 @@ pub mod tests {
         let taken = Host::new("nas", "127.0.0.1:2", SourceType::Ssh).unwrap();
         assert!(monitor.edit_host("berry", taken, "").is_err());
         assert_eq!(monitor.hosts().len(), 2);
+      }
+    }
+
+    mod follow_collecting {
+      use super::{key_owner::wait, *};
+
+      #[test]
+      fn it_waits_for_a_write_with_the_list_free_and_never_starts_a_second_watch() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        let host = Host::new("pi", "127.0.0.1:1", SourceType::Ssh).unwrap();
+        monitor.add_host(host, "").unwrap();
+        monitor.set_collecting(false);
+        let (is_writing, may_end) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let task = {
+          let (is_writing, may_end) = (is_writing.clone(), may_end.clone());
+          // As a watch that waits for the database, which nothing can abort.
+          monitor.runtime.spawn(async move {
+            tokio::task::block_in_place(|| {
+              is_writing.store(true, Ordering::SeqCst);
+              wait("nobody let it end", || may_end.load(Ordering::SeqCst));
+              is_writing.store(false, Ordering::SeqCst);
+            });
+          })
+        };
+        wait("no write", || is_writing.load(Ordering::SeqCst));
+        monitor.watches()[0].task = Some(task);
+        let has_task = || {
+          let watches = monitor.watches.try_lock().ok()?;
+          Some(watches[0].task.is_some())
+        };
+        std::thread::scope(|scope| {
+          let hiding = scope.spawn(|| monitor.follow_collecting());
+          wait("the list is locked", || has_task() == Some(false));
+          monitor.ask_collecting(true);
+          // It returns at once, and the other thread does what was asked.
+          monitor.follow_collecting();
+          assert!(!hiding.is_finished());
+          assert!(is_writing.load(Ordering::SeqCst));
+          assert_eq!(has_task(), Some(false));
+          may_end.store(true, Ordering::SeqCst);
+        });
+        assert!(!is_writing.load(Ordering::SeqCst));
+        assert_eq!(has_task(), Some(true));
       }
     }
 

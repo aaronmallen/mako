@@ -102,9 +102,13 @@ impl Mako {
       .detach();
     cx.observe_window_appearance(window, |this, window, cx| this.repaint(window, cx))
       .detach();
-    cx.observe_window_visibility(window, |this, visibility, _, _| {
+    cx.observe_window_visibility(window, |this, visibility, _, cx| {
       if !this.settings.background_update() {
-        this.monitor.set_collecting(visibility == WindowVisibility::Visible);
+        this.monitor.ask_collecting(visibility == WindowVisibility::Visible);
+        let monitor = this.monitor.clone();
+        cx.background_executor()
+          .spawn(async move { monitor.follow_collecting() })
+          .detach();
       }
     })
     .detach();
