@@ -395,6 +395,24 @@ fn it_filters_by_host_and_kind_alone_and_together() {
 }
 
 #[test]
+fn it_follows_a_visited_host_through_a_rename_and_returns_on_removal() {
+  let mut lab = three(900.0);
+  lab.stage.click("visit host \"nas\" a1-1");
+  lab.stage.wait("host", |stage| stage.shows("log a1-1"));
+  lab.stage.press(&["d"]);
+  let renamed = Host::new("store", "127.0.0.1:2", SourceType::Ssh).unwrap();
+  lab.stage.monitor.edit_host("nas", renamed, "").unwrap();
+  lab.use_folder(true);
+  lab.stage.wait("rename", |stage| {
+    stage.read(|mako| mako.screen.clone()) == Screen::Host("store".into())
+  });
+  assert_eq!(lab.stage.label("back").as_deref(), Some("Back to Changes"));
+  lab.stage.monitor.remove_host("store").unwrap();
+  lab.use_folder(true);
+  lab.stage.wait("back", |stage| stage.shows("changes"));
+}
+
+#[test]
 fn it_follows_servers_order_and_drops_removed_hosts_and_old_folders() {
   let mut lab = three(900.0);
   lab.stage.open(Screen::Servers);
@@ -616,6 +634,79 @@ fn it_keeps_two_hosts_new_entries_back_while_folds_work_and_a_comment_changes() 
 }
 
 #[test]
+fn it_links_to_a_host_and_returns_to_the_same_search() {
+  let mut lab = three(560.0);
+  let stage = &mut lab.stage;
+  stage.resize(560.0, 2200.0);
+  assert!(!stage.shows("visit lab you-000001"));
+  stage.press(&["/"]);
+  stage.write("libcurl");
+  stage.wait("search", |stage| stage.shows("log line host \"box\" a1-1 other 0"));
+  stage.click("visit host \"box\" a1-1");
+  stage.wait("host", |stage| stage.shows("log a1-1"));
+  assert_eq!(stage.label("back").as_deref(), Some("Back to Changes"));
+  stage.save("changes-visit");
+  stage.press(&["c"]);
+  stage.write("Keep me");
+  stage.click("back");
+  assert!(stage.shows("log-ask"));
+  stage.click("log-discard");
+  stage.wait("same search", |stage| stage.shows("log line host \"box\" a1-1 other 0"));
+  assert!(!stage.shows("log lab you-000001"));
+  stage.turn_theme(Mode::Dark);
+  stage.save("changes-return");
+  stage.open(Screen::Host("box".into()));
+  stage.wait("remembered", |stage| stage.shows("log a1-1"));
+  assert_eq!(stage.label("back").as_deref(), Some("Back to the overview"));
+}
+
+#[test]
+fn it_links_to_a_late_entry_and_says_when_it_is_gone() {
+  let mut file = START.to_owned();
+  for n in 0..210 {
+    writeln!(file, "\n### You wrote\n\n<!-- mako you-{n:06} -->\n\nEntry {n}.").unwrap();
+  }
+  let mut lab = Lab::with_file(900.0, Some(("log.md", &file)));
+  let stage = &mut lab.stage;
+  stage.press(&["t"]);
+  stage.wait("first entry", |stage| stage.shows("log host \"box\" you-000000"));
+  stage.press(&["/"]);
+  stage.write("Entry 209.");
+  stage.wait("deep match", |stage| stage.shows("visit host \"box\" you-000209"));
+  stage.click("visit host \"box\" you-000209");
+  stage.wait("deep link", |stage| stage.shows("log you-000209"));
+  assert_eq!(
+    stage.read(|mako| mako.docs.current_change()).as_deref(),
+    Some("you-000209")
+  );
+  stage.press(&["t"]);
+  stage.wait("back", |stage| stage.shows("visit host \"box\" you-000209"));
+  fs::write(lab.docs.path().join("box/log.md"), START).unwrap();
+  stage.click("visit host \"box\" you-000209");
+  stage.wait("gone", |stage| stage.shows("log-gone"));
+}
+
+#[test]
+fn it_links_to_typed_words_after_their_number_changes() {
+  let file = format!("{START}\nMy words.\n");
+  let mut lab = Lab::with_file(900.0, Some(("log.md", &file)));
+  let stage = &mut lab.stage;
+  stage.press(&["t"]);
+  stage.wait("typed", |stage| stage.shows("visit host \"box\" typed 1"));
+  fs::write(
+    lab.docs.path().join("box/log.md"),
+    file.replace("## 2026-12-27", "## 2026-12-28\n\nOther words.\n\n## 2026-12-27"),
+  )
+  .unwrap();
+  stage.click("visit host \"box\" typed 1");
+  stage.wait("same words", |stage| stage.shows("log typed 2"));
+  assert_eq!(
+    stage.read(|mako| mako.docs.current_change()).as_deref(),
+    Some("typed 2")
+  );
+}
+
+#[test]
 fn it_loads_a_hundred_at_a_time_and_follows_an_outside_edit_while_paused() {
   let mut file = START.to_owned();
   for n in 0..210 {
@@ -817,6 +908,21 @@ fn it_reads_the_folder_again_when_it_returns() {
   assert!(!lab.stage.shows("changes-less"));
   lab.stage.wait("folder back", |stage| {
     !stage.shows("changes-warning") && stage.shows("log lab you-000001")
+  });
+}
+
+#[test]
+fn it_reports_a_broken_file_and_a_missing_entry_on_return() {
+  let mut lab = three(900.0);
+  let stage = &mut lab.stage;
+  fs::write(lab.docs.path().join("box/log.md"), [0xff]).unwrap();
+  stage.click("visit host \"box\" a1-1");
+  stage.wait("broken log", |stage| stage.shows("log-problem"));
+  stage.click("back");
+  stage.wait("next entry", |stage| {
+    stage
+      .label("changes-gap")
+      .is_some_and(|line| line.starts_with("The entry you came from"))
   });
 }
 

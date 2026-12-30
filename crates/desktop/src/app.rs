@@ -399,6 +399,8 @@ impl Mako {
     if screen != Screen::Theme {
       self.theme_editor = None;
     }
+    let returning = screen == Screen::Changes && self.docs.from_changes.is_some();
+    self.docs.from_changes = None;
     self.screen = screen;
     self.show_hosts();
     self.scroll.set_offset(point(px(0.0), px(0.0)));
@@ -408,6 +410,9 @@ impl Mako {
       &self.focus
     };
     window.focus(focus, cx);
+    if returning {
+      self.docs.focus_changes(window, cx);
+    }
     self.follow_notes(cx);
     self.follow_log(cx);
     self.load_history(cx);
@@ -460,7 +465,13 @@ impl Mako {
         .gap(px(4.0))
         .children(tabs.clone().into_iter().map(|(label, screen)| {
           let is_open = self.screen == screen
-            || (screen == Screen::Overview && matches!(self.screen, Screen::Host(_)))
+            || (matches!(self.screen, Screen::Host(_))
+              && screen
+                == if self.docs.from_changes.is_some() {
+                  Screen::Changes
+                } else {
+                  Screen::Overview
+                })
             || (screen == Screen::Options && self.screen == Screen::Theme);
           let strong = palette.strong;
           // A fault at the watcher shows on the tab, so that it does not hide behind another page.
@@ -890,6 +901,17 @@ impl Mako {
 impl Render for Mako {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let palette = self.palette;
+    if let Some(id) = self.docs.from_changes {
+      if let Some(host) = self.settings.hosts().iter().find(|host| host.id() == id) {
+        if !matches!(&self.screen, Screen::Host(name) if name == host.name()) && !self.docs.is_editing() {
+          let name = host.name().clone();
+          self.screen = Screen::Host(name.clone());
+          self.docs.rename_visit(&name, window, cx);
+        }
+      } else if !self.docs.is_editing() {
+        self.show_screen(Screen::Changes, window, cx);
+      }
+    }
     let width = match self.screen {
       Screen::Alerts | Screen::Help | Screen::Options => Some(px(1000.0)),
       Screen::Changes | Screen::Host(_) | Screen::Lookup | Screen::Servers | Screen::Theme => Some(px(1360.0)),
@@ -923,6 +945,19 @@ impl Render for Mako {
       .children(self.update_banner(window, cx));
     base(&palette, &self.fonts)
       .id("mako")
+      .capture_key_down(cx.listener(|this, _, _, cx| {
+        if this.docs.clear_visit() {
+          cx.notify();
+        }
+      }))
+      .on_mouse_down(
+        gpui_kit::MouseButton::Left,
+        cx.listener(|this, _, _, cx| {
+          if this.docs.clear_visit() {
+            cx.notify();
+          }
+        }),
+      )
       .on_key_down(cx.listener(Self::press))
       .track_focus(&self.focus)
       .child(

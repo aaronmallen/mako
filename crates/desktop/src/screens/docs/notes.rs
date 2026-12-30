@@ -75,6 +75,7 @@ impl Edit {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Leave {
   Close,
+  Entry(Arc<super::log::Thing>),
   Go(Screen),
   Live,
   News,
@@ -133,6 +134,7 @@ impl Mako {
     self.docs.notes.edit = None;
     match leave {
       Leave::Close => window.remove_window(),
+      Leave::Entry(thing) => self.visit_entry(thing, window, cx),
       Leave::Go(screen) => self.go(screen, window, cx),
       Leave::Live => self.show_docs(false, window, cx),
       Leave::News => self.leave(Way::News, window, cx),

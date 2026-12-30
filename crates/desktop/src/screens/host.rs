@@ -170,6 +170,11 @@ impl Mako {
         format::uptime(snapshot.uptime())
       )
     });
+    let (back, label, to) = if self.docs.from_changes.is_some() {
+      ("Back to Changes", "← Changes", Screen::Changes)
+    } else {
+      ("Back to the overview", "← Overview", Screen::Overview)
+    };
     let title = div()
       .flex()
       .flex_wrap()
@@ -177,10 +182,10 @@ impl Mako {
       .gap_y(px(12.0))
       .items_center()
       .child(
-        button("back", "Back to the overview", &palette)
+        button("back", back, &palette)
           .bg(palette.panel)
-          .on_click(cx.listener(|this, _, window, cx| this.go(Screen::Overview, window, cx)))
-          .child(arrows("← Overview", palette.text))
+          .on_click(cx.listener(move |this, _, window, cx| this.go(to.clone(), window, cx)))
+          .child(arrows(label, palette.text))
           .test_support(),
       )
       .child(gem(

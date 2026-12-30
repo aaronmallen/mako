@@ -7,10 +7,61 @@ use mako_monitor::{Agent, AgentUpdate, Came, Status};
 use mako_sources::Stop;
 use tokio::sync::mpsc;
 
-use super::*;
+use super::{super::Leave, *};
 use crate::{icon::gem, screens::agent_update::is_refused, scroll, widget::panel};
 
 impl LogScreen {
+  pub(super) fn arrive(&mut self, cx: &App) {
+    let (Some(read), Some((target, after))) = (&self.seen, self.visit.take()) else {
+      return;
+    };
+    let typed = |thing: &Thing| {
+      thing
+        .key
+        .name
+        .strip_prefix("typed ")
+        .and_then(|n| n.parse::<usize>().ok())
+    };
+    let found = if let Some(n) = typed(&target) {
+      read
+        .things
+        .iter()
+        .enumerate()
+        .filter(|(_, thing)| thing.key.log == target.key.log && thing.item == target.item)
+        .min_by_key(|(_, thing)| typed(thing).unwrap_or_default().abs_diff(n))
+        .map(|(at, _)| at)
+    } else {
+      read.things.iter().position(|thing| thing.key == target.key)
+    };
+    if let Some(at) = found {
+      let key = read.things[at].key.clone();
+      self.current = Some(key.clone());
+      if self.at == LogPlace::Host {
+        self.found = Some(key.clone());
+        self.show(&key, at);
+      }
+      return;
+    }
+    let find = self.finding(cx);
+    let mut choices = read.things.iter().enumerate().filter(|(_, thing)| find.lets_in(thing));
+    let next = choices
+      .clone()
+      .find(|(_, thing)| Some(&thing.key) == after.as_ref())
+      .or_else(|| choices.clone().find(|(_, thing)| thing.day <= target.day))
+      .or_else(|| choices.next_back());
+    self.gap = Some(if self.at == LogPlace::Changes {
+      "The entry you came from is no longer there. This is the one that stood after it.".into()
+    } else {
+      "The entry you came for is no longer in this log. It was deleted meanwhile. The log shows the day it was on."
+        .into()
+    });
+    if let Some((at, thing)) = next {
+      let key = thing.key.clone();
+      self.found = Some(key.clone());
+      self.show(&key, at);
+    }
+  }
+
   /// Keep only new looks out of view. A fix to a comment or a deletion takes effect at once.
   pub(super) fn take_changes(&mut self, things: Things, fetching: &HashSet<LogOf>, cx: &App) {
     let read = Read {
@@ -197,7 +248,8 @@ impl LogScreen {
 }
 
 impl Mako {
-  pub(super) fn change_origin(&self, of: &LogOf) -> AnyElement {
+  pub(super) fn change_origin(&self, thing: &Arc<Thing>, id: &str, cx: &Context<Self>) -> AnyElement {
+    let of = &*thing.key.log;
     let palette = &self.palette;
     let label = name(of);
     let LogOf::Host(host) = of else {
@@ -218,19 +270,31 @@ impl Mako {
     } else {
       host.clone()
     };
-    div()
-      .flex()
-      .items_center()
-      .gap(px(8.0))
-      .child(gem(14.0, color))
-      .child(
-        div()
-          .id("change-host")
-          .text_color(palette.accent_ink)
-          .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-          .child(short),
-      )
-      .into_any_element()
+    let tag = div().flex().items_center().gap(px(8.0)).child(gem(14.0, color)).child(
+      div()
+        .id("change-host")
+        .text_color(palette.accent_ink)
+        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+        .child(short),
+    );
+    if self.settings.docs().is_none() {
+      return tag.into_any_element();
+    }
+    let target = thing.clone();
+    button(
+      SharedString::from(format!("visit {id}")),
+      format!("Show this entry in the log of {host}"),
+      palette,
+    )
+    .self_start()
+    .child(tag)
+    .on_click(cx.listener(move |this, _, window, cx| {
+      if this.may_leave(Leave::Entry(target.clone()), window, cx) {
+        this.visit_entry(target.clone(), window, cx);
+      }
+    }))
+    .test_support()
+    .into_any_element()
   }
 
   pub(super) fn follow_changes(&mut self, cx: &mut Context<Self>) {
@@ -374,6 +438,9 @@ impl Mako {
           log.problem = None;
           log.update_news();
           log.asked = Some((Instant::now(), false));
+          if this.screen == Screen::Changes {
+            log.arrive(cx);
+          }
           if let Err(problem) = result {
             log.round.logs.clear();
             log.round.problems.clear();
@@ -389,6 +456,11 @@ impl Mako {
   pub(crate) fn open_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     let log = &mut self.docs.changes;
     log.picker.open = false;
+    if self.docs.from_changes.is_some() {
+      log.asked = None;
+      return;
+    }
+    log.visit = None;
     log.page.reset();
     log.count = STEP;
     log.current = None;
@@ -467,6 +539,52 @@ impl Mako {
     log.follow(cx);
     log.reveal = Some(key);
     log.reveal_saved(cx);
+  }
+
+  pub(in crate::screens::docs) fn visit_entry(
+    &mut self,
+    target: Arc<Thing>,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) {
+    let LogOf::Host(name) = &*target.key.log else {
+      return;
+    };
+    let Some(id) = self
+      .settings
+      .hosts()
+      .iter()
+      .find(|host| host.name() == name)
+      .map(mako_config::Host::id)
+    else {
+      return;
+    };
+    self.show_screen(Screen::Host(name.clone()), window, cx);
+    self.docs.from_changes = Some(id);
+    self.docs.changes.current = Some(target.key.clone());
+    let mut rows = self
+      .docs
+      .changes
+      .page
+      .rows()
+      .iter()
+      .skip_while(|row| !is_key(row, &target.key))
+      .skip(1);
+    let after = rows.find_map(|row| match row {
+      Row::Thing {
+        thing, ..
+      } => Some(thing.key.clone()),
+      _ => None,
+    });
+    self.docs.changes.visit = Some((target.clone(), after));
+    self.docs.is_open = true;
+    self.docs.tab = DocsTab::Log;
+    self.docs.log.forget();
+    self.docs.log.visit = Some((target, None));
+    self.docs.log.take_focus(window, cx);
+    self.remember_docs();
+    self.show_hosts();
+    self.follow_log(cx);
   }
 
   fn changes_empty(&self, cx: &App) -> Option<Div> {

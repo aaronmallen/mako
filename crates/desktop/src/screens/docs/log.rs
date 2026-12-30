@@ -236,6 +236,7 @@ pub struct LogScreen {
   turn: u64,
   /// A log with entries that the user did not see yet, and how many. It waits, so that nothing moves.
   pub(super) undo: Option<Undo>,
+  visit: Option<(Arc<Thing>, Option<Key>)>,
   waiting: Option<(Read, usize)>,
   pub(super) writing: Option<Writing>,
 }
@@ -300,9 +301,14 @@ impl LogScreen {
       takes_next: false,
       turn: 0,
       undo: None,
+      visit: None,
       waiting: None,
       writing: None,
     }
+  }
+
+  pub(super) fn clear_outline(&mut self) -> bool {
+    self.gap.is_none() && self.found.take().is_some()
   }
 
   /// Puts the keyboard on this entry.
@@ -406,6 +412,8 @@ impl LogScreen {
     self.reveal = None;
     self.said = None;
     self.undo = None;
+    self.visit = None;
+    self.gap = None;
     self.writing = None;
     self.kind = Kind::All;
     self.opened.clear();
@@ -761,6 +769,7 @@ impl Mako {
           this.docs.log.asked = Some((Instant::now(), false));
           let is_fetching = this.fetched(&host).is_some_and(|fetched| !fetched.is_done);
           this.docs.log.take(read, is_fetching, cx);
+          this.docs.log.arrive(cx);
           cx.notify();
         }
       });
@@ -807,6 +816,18 @@ impl Mako {
         })
         .child(div().h(px(16.0)));
     }
+    let head = head.when(log.found.is_none(), |head| {
+      head.children(log.gap.as_ref().map(|_| {
+        notice(
+          "log-gone",
+          "The entry you came for is no longer in this log",
+          "It was deleted meanwhile. The log shows the day it was on.",
+          palette.warn,
+          palette.strong,
+        )
+        .test_support()
+      }))
+    });
     let looks = if host.host().source() == SourceType::Agent {
       "every hour, also while Mako is closed"
     } else {
@@ -1226,7 +1247,7 @@ impl Mako {
       (LogOf::Lab, LogPlace::Changes) => format!("lab {key}"),
       _ => key.to_string(),
     };
-    let origin = || (at == LogPlace::Changes).then(|| self.change_origin(&key.log));
+    let origin = || (at == LogPlace::Changes).then(|| self.change_origin(thing, &id, cx));
     let say_where = |say: String| {
       if at == LogPlace::Changes {
         format!("{}, {say}", changes::name(&key.log))

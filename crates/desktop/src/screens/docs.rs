@@ -47,6 +47,7 @@ pub struct DocsScreen {
   changes: LogScreen,
   /// The address that was copied last.
   copied: Option<String>,
+  pub(crate) from_changes: Option<mako_model::ItemId>,
   /// Whether the page shows the docs in place of the live panels.
   pub(super) is_open: bool,
   log: LogScreen,
@@ -64,6 +65,7 @@ impl DocsScreen {
     Self {
       changes: LogScreen::new(LogPlace::Changes, window, cx),
       copied: None,
+      from_changes: None,
       is_open: false,
       log: LogScreen::new(LogPlace::Host, window, cx),
       notes: NotesScreen::new(cx),
@@ -73,6 +75,14 @@ impl DocsScreen {
       tab: DocsTab::default(),
       tab_focus: cx.focus_handle().tab_index(0).tab_stop(true),
     }
+  }
+
+  pub(crate) fn clear_visit(&mut self) -> bool {
+    self.from_changes.is_some() && self.log.clear_outline()
+  }
+
+  pub(crate) fn focus_changes(&self, window: &mut Window, cx: &mut App) {
+    self.changes.take_focus(window, cx);
   }
 
   /// Reads the files anew, as after a change of folder.
@@ -110,6 +120,10 @@ impl DocsScreen {
       window.focus(&self.notes.focus, cx);
     }
     is_typing || self.log.leave_text(window, cx) || self.changes.leave_text(window, cx)
+  }
+
+  pub(crate) fn rename_visit(&mut self, host: &str, window: &mut Window, cx: &mut App) {
+    self.reset(host, self.is_open, Some(self.tab), window, cx);
   }
 
   /// Opens the page of a host as it was left.
