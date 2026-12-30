@@ -11,6 +11,7 @@ use std::{
 
 use mako_model::{Bytes, WatcherReport};
 use mako_updater::Updater;
+use serde_json::Value;
 use tokio::{net::TcpListener, sync::watch};
 
 use super::{Answer, FILE, Greeting, Line, PATIENCE, Place, QUESTION_LIMIT, Question, Randoms, Step};
@@ -38,7 +39,7 @@ pub struct StandIn {
   is_away: Arc<AtomicBool>,
   /// Goes up each time that it leaves, which ends each connection.
   leaves: watch::Sender<u64>,
-  reports: watch::Sender<Option<WatcherReport>>,
+  reports: watch::Sender<Option<Value>>,
   script: Arc<Mutex<Script>>,
 }
 
@@ -101,14 +102,22 @@ impl StandIn {
 
   /// Sends this report to each Mako that follows, now and when it comes later.
   pub fn show(&self, report: WatcherReport) {
-    self.reports.send_replace(Some(report));
+    let answer = Answer::Report {
+      report,
+    };
+    self.show_odd(serde_json::to_value(answer).unwrap());
+  }
+
+  /// Does as `show` with any answer, such as one that only a later version knows.
+  pub fn show_odd(&self, answer: Value) {
+    self.reports.send_replace(Some(answer));
   }
 }
 
 async fn answer(
   mut line: Line,
   script: &Mutex<Script>,
-  mut reports: watch::Receiver<Option<WatcherReport>>,
+  mut reports: watch::Receiver<Option<Value>>,
 ) -> std::io::Result<()> {
   let randoms = Randoms {
     mako: line.hear(QUESTION_LIMIT).await?,
@@ -133,11 +142,7 @@ async fn answer(
     loop {
       let report = reports.borrow_and_update().clone();
       if let Some(report) = report {
-        line
-          .say(&Answer::Report {
-            report,
-          })
-          .await?;
+        line.say(&report).await?;
       }
       if reports.changed().await.is_err() {
         return Ok(());

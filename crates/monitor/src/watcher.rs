@@ -153,8 +153,11 @@ async fn hear(
   may_restart: &mut bool,
   is_newer: bool,
 ) -> (Option<WatcherState>, bool) {
-  let Ok((mut answer, mut talk)) = talk.ask(&Question::Follow).await else {
-    return (None, false);
+  let is_too_new = |error: &std::io::Error| error.kind() == ErrorKind::InvalidData && is_newer;
+  let (mut answer, mut talk) = match talk.ask(&Question::Follow).await {
+    Err(error) if is_too_new(&error) => return (Some(WatcherState::MakoTooOld), false),
+    Err(_) => return (None, false),
+    Ok(first) => first,
   };
   loop {
     let report = match answer {
@@ -177,9 +180,7 @@ async fn hear(
     lock(watcher).hear(report);
     answer = match talk.next().await {
       Ok(answer) => answer,
-      Err(error) if error.kind() == ErrorKind::InvalidData && is_newer => {
-        return (Some(WatcherState::MakoTooOld), false);
-      }
+      Err(error) if is_too_new(&error) => return (Some(WatcherState::MakoTooOld), false),
       Err(_) => return (None, false),
     };
   }
@@ -324,6 +325,42 @@ mod tests {
       timeout(Duration::from_secs(20), again).await.unwrap();
       lab.until(&WatcherState::Watching).await;
       assert_eq!(lab.starts.load(Ordering::SeqCst), 2);
+    }
+  }
+
+  mod hear {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    async fn hear(lab: &Lab, is_newer: bool) -> Option<WatcherState> {
+      let talk = way::meet(&lab.folder).await.unwrap();
+      let (mut since, mut may_restart) = (None, false);
+      let heard = super::super::hear(talk, &lab.folder, &lab.watcher, &mut since, &mut may_restart, is_newer);
+      timeout(Duration::from_secs(20), heard).await.unwrap().0
+    }
+
+    #[tokio::test]
+    async fn it_says_that_mako_is_too_old_only_for_a_first_report_of_a_newer_watcher() {
+      let lab = Lab::new();
+      let watcher = way::stand_in::StandIn::start(&lab.folder).await;
+      watcher.show_odd(serde_json::json!({ "type": "report", "report": { "dreaming": {} } }));
+      assert_eq!(hear(&lab, true).await, Some(WatcherState::MakoTooOld));
+      assert_eq!(hear(&lab, false).await, None);
+    }
+
+    #[tokio::test]
+    async fn it_says_that_nobody_answers_when_the_connection_ends_before_the_first_report() {
+      let lab = Lab::new();
+      let watcher = way::stand_in::StandIn::start(&lab.folder).await;
+      let leave = async {
+        while watcher.script().heard.is_empty() {
+          tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        watcher.leave();
+      };
+      let (state, ()) = tokio::join!(hear(&lab, true), leave);
+      assert_eq!(state, None);
     }
   }
 }
