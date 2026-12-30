@@ -1,7 +1,10 @@
 use std::{
   collections::HashSet,
   process::Command,
-  sync::{Arc, Mutex},
+  sync::{
+    Arc, Mutex,
+    mpsc::{self, RecvTimeoutError},
+  },
   time::{Duration, Instant},
 };
 
@@ -13,9 +16,16 @@ use sysinfo::{
 
 use crate::{PROCESS_LIMIT, filter, gpu};
 
+/// The least time between two probes of the GPUs, each of which starts a program.
+const GPU_REST: Duration = Duration::from_secs(2);
+/// The same on a computer that showed none.
+const NO_GPU_REST: Duration = Duration::from_secs(60);
+
 pub struct Collector {
   components: Option<Components>,
   disks: Disks,
+  /// Hears of each snapshot, so that nothing asks for the GPUs more often than somebody reads them.
+  gpu_uses: mpsc::Sender<Instant>,
   gpus: Arc<Mutex<(Instant, Vec<Gpu>)>>,
   has_processes: bool,
   networks: Networks,
@@ -29,19 +39,25 @@ impl Collector {
   /// The process list costs the most, so a caller that reads none can leave it out.
   pub fn new(has_processes: bool) -> Result<Self, sysinfo::Error> {
     let gpus = Arc::new(Mutex::new((Instant::now(), Vec::new())));
-    let latest = Arc::downgrade(&gpus);
+    let latest = gpus.clone();
+    let (gpu_uses, uses) = mpsc::channel();
     std::thread::spawn(move || {
-      while let Some(gpus) = latest.upgrade() {
+      let mut pace = GpuPace::default();
+      loop {
         let read = read_gpus();
-        let found = !read.is_empty();
-        *gpus.lock().unwrap() = (Instant::now(), read);
-        drop(gpus);
-        std::thread::sleep(Duration::from_secs(if found { 2 } else { 60 }));
+        let now = Instant::now();
+        pace.probe(now, !read.is_empty());
+        *latest.lock().unwrap() = (now, read);
+        // The thread ends with its collector.
+        if !pace.wait(&uses) {
+          return;
+        }
       }
     });
     let mut collector = Self {
       components: Components::new_with_refreshed_list().ok(),
       disks: Disks::new_with_refreshed_list()?,
+      gpu_uses,
       gpus,
       has_processes,
       networks: Networks::new_with_refreshed_list()?,
@@ -126,6 +142,8 @@ impl Collector {
   }
 
   fn gpus(&self) -> Vec<Gpu> {
+    // The thread lives as long as this sender.
+    let _ = self.gpu_uses.send(Instant::now());
     let gpus = self.gpus.lock().unwrap();
     if gpus.0.elapsed() > Duration::from_secs(90) {
       return Vec::new();
@@ -232,6 +250,54 @@ impl Collector {
   }
 }
 
+/// When to ask for the GPUs again: just before the next snapshot, going by the time between the last two.
+#[derive(Default)]
+struct GpuPace {
+  /// The end of the wait that follows each probe.
+  not_before: Option<Instant>,
+  /// The time between the last two snapshots.
+  step: Duration,
+  /// The last snapshot, and whether it came after the last probe.
+  used: Option<(Instant, bool)>,
+}
+
+impl GpuPace {
+  /// Absent while no snapshot used the last probe.
+  fn due(&self) -> Option<Instant> {
+    let (used, _) = self.used.filter(|(_, is_new)| *is_new)?;
+    // A probe can take a second, and has to be done when the snapshot comes.
+    let next = used + self.step.saturating_sub(GPU_REST);
+    Some(self.not_before.map_or(next, |not_before| next.max(not_before)))
+  }
+
+  fn probe(&mut self, now: Instant, has_found: bool) {
+    self.not_before = Some(now + if has_found { GPU_REST } else { NO_GPU_REST });
+    self.used = self.used.map(|(used, _)| (used, false));
+  }
+
+  fn take(&mut self, now: Instant) {
+    self.step = self
+      .used
+      .map_or(Duration::ZERO, |(used, _)| now.saturating_duration_since(used));
+    self.used = Some((now, true));
+  }
+
+  /// Returns when the next probe is due, or with `false` when no snapshot will come any more.
+  fn wait(&mut self, uses: &mpsc::Receiver<Instant>) -> bool {
+    loop {
+      let result = match self.due() {
+        None => uses.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        Some(due) => uses.recv_timeout(due.saturating_duration_since(Instant::now())),
+      };
+      match result {
+        Ok(at) => self.take(at),
+        Err(RecvTimeoutError::Disconnected) => return false,
+        Err(RecvTimeoutError::Timeout) => return true,
+      }
+    }
+  }
+}
+
 fn read_gpus() -> Vec<Gpu> {
   let output = if cfg!(windows) {
     Command::new("nvidia-smi").args(gpu::NVIDIA_QUERY).output()
@@ -280,6 +346,60 @@ mod tests {
           panic!("a host lists processes");
         };
         assert!(processes.iter().any(|process| process.memory() > 0));
+      }
+    }
+  }
+
+  mod gpu_pace {
+    use super::*;
+
+    mod due {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      /// Takes snapshots at these seconds. It returns when it probed, and the greatest age of what a snapshot showed.
+      fn follow(snapshots: impl IntoIterator<Item = u64>, has_found: bool) -> (Vec<u64>, u64) {
+        let start = Instant::now();
+        let mut pace = GpuPace::default();
+        pace.probe(start, has_found);
+        let (mut probes, mut oldest) = (vec![0], 0);
+        for second in snapshots {
+          let now = start + Duration::from_secs(second);
+          while let Some(due) = pace.due().filter(|due| *due < now) {
+            pace.probe(due, has_found);
+            probes.push((due - start).as_secs());
+          }
+          oldest = oldest.max(second - probes[probes.len() - 1]);
+          pace.take(now);
+        }
+        (probes, oldest)
+      }
+
+      #[test]
+      fn it_goes_back_to_a_fast_pace_at_once() {
+        let (probes, _) = follow([1, 10, 20, 30, 31, 32, 33, 34], true);
+        assert_eq!(probes, [0, 2, 17, 28, 31, 33]);
+      }
+
+      #[test]
+      fn it_probes_every_two_seconds_for_a_reading_each_second() {
+        let (probes, oldest) = follow(1..=60, true);
+        assert_eq!(probes, (0..60).step_by(2).collect::<Vec<_>>());
+        assert!(oldest <= 2, "{oldest}");
+      }
+
+      #[test]
+      fn it_probes_once_just_before_each_slow_reading() {
+        let (probes, oldest) = follow((10..=60).step_by(10), true);
+        assert_eq!(probes, [0, 10, 28, 38, 48, 58]);
+        assert!(oldest <= 10, "{oldest}");
+      }
+
+      #[test]
+      fn it_waits_a_minute_when_it_found_none() {
+        let (probes, _) = follow(1..=130, false);
+        assert_eq!(probes, [0, 60, 120]);
       }
     }
   }
