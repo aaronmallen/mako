@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use gpui_kit::{Pixels, component::tooltip::Tooltip, list};
-use mako_monitor::{Agent, AgentUpdate, Status};
+use mako_monitor::{Agent, AgentUpdate, Came, Status};
 use mako_sources::Stop;
 use tokio::sync::mpsc;
 
@@ -70,6 +70,9 @@ impl LogScreen {
       let back = shown
         .since
         .map_or(String::new(), |day| format!(", back to {}", short_day(day, today())));
+      if self.round.folder.is_none() {
+        return format!("{entries} on {hosts}{back}. Agents look every hour.");
+      }
       return format!(
         "{entries} on {hosts}{back}. Agents look every hour. Other hosts are looked at while Mako is open."
       );
@@ -245,13 +248,17 @@ impl Mako {
       log.round.folder = folder;
       log.round.order = order;
     }
-    if log.round.folder.is_none() || log.asked.is_some_and(|(at, busy)| busy || at.elapsed() < EVERY) {
+    let agents_only = log.round.folder.is_none();
+    if agents_only && log.picker.of == Some(LogOf::Lab) {
+      log.picker.of = None;
+    }
+    if log.asked.is_some_and(|(at, busy)| busy || at.elapsed() < EVERY) {
       return;
     }
     log.asked = Some((Instant::now(), true));
     log.turn += 1;
     let turn = log.turn;
-    let fetching: HashSet<_> = self
+    let mut fetching: HashSet<_> = self
       .docs_folder
       .now
       .hosts
@@ -260,9 +267,46 @@ impl Mako {
       .map(|(name, _)| LogOf::Host(name.clone()))
       .collect();
     let monitor = self.monitor.clone();
+    if agents_only {
+      monitor.ask_agents();
+      for (of, (_, came)) in &log.round.agents {
+        if *came != Came::All {
+          fetching.insert(of.clone());
+        }
+      }
+    }
     let mut round = log.round.clone();
     let (send, mut receive) = mpsc::unbounded_channel();
     let reading = cx.background_executor().spawn(async move {
+      if agents_only {
+        let mut changed = false;
+        for of in &round.order {
+          let LogOf::Host(host) = of else {
+            continue;
+          };
+          let mark = round.agents.get(of).map(|(mark, _)| *mark);
+          if let Some(agent) = monitor.agent_log(host, mark) {
+            round.agents.insert(of.clone(), (agent.mark, agent.came));
+            if let Some(page) = agent.page {
+              round.logs.insert(
+                of.clone(),
+                Read {
+                  stamp: Stamp::default(),
+                  things: things(&Arc::new(of.clone()), page),
+                },
+              );
+              changed = true;
+            }
+          } else {
+            round.agents.remove(of);
+            changed |= round.logs.remove(of).is_some();
+          }
+        }
+        if changed {
+          let _ = send.send((round.joined(), round.order.len()));
+        }
+        return (round, Ok(()));
+      }
       let stamps = round.logs.iter().map(|(of, read)| (of.clone(), read.stamp)).collect();
       let result = monitor.logs(&stamps, |of, read| {
         match read {
@@ -285,13 +329,7 @@ impl Mako {
             }
           }
         }
-        let all = joined(
-          round
-            .order
-            .iter()
-            .filter_map(|of| round.logs.get(of).map(|read| &read.things)),
-        );
-        let _ = send.send((all, round.logs.len() + round.problems.len()));
+        let _ = send.send((round.joined(), round.logs.len() + round.problems.len()));
       });
       (round, result)
     });
@@ -325,6 +363,7 @@ impl Mako {
         let log = &mut this.docs.changes;
         if log.turn == turn {
           log.round.read = round.order.len();
+          log.round.agents = round.agents;
           log.round.logs = round.logs;
           log.round.problems = round.problems;
           log.problem = None;
@@ -420,6 +459,18 @@ impl Mako {
         "No hosts yet",
         "Add the computers of your lab, and what changes on them shows here.",
       )
+    } else if self.settings.docs().is_none() && log.shown.entries == 0 {
+      let has_agent = self
+        .settings
+        .hosts()
+        .iter()
+        .any(|host| host.source() == SourceType::Agent);
+      let title = if has_agent {
+        "No agent has sent a log yet"
+      } else {
+        "No log to show"
+      };
+      (title, "Only hosts with an agent keep a log without a docs folder.")
     } else if log.shown.entries == 0 {
       (
         "No changes yet",
@@ -542,13 +593,10 @@ impl Mako {
           panel(palette)
             .border_b_0()
             .py(px(12.0))
-            .when(self.settings.docs().is_some(), |head| {
-              head
-                .child(self.changes_filters(cx))
-                .children(self.changes_less(cx))
-                .children(self.changes_progress())
-                .children(self.changes_empty(cx))
-            }),
+            .child(self.changes_filters(cx))
+            .children(self.changes_less(cx))
+            .children(self.changes_progress())
+            .children(self.changes_empty(cx)),
         )
     } else if index > log.page.rows().len() {
       part.pb(px(24.0)).child(
@@ -596,6 +644,9 @@ impl Mako {
         let name = host.name();
         let problem = log.round.problems.get(&LogOf::Host(name.clone()));
         let why = match problem {
+          None if log.round.folder.is_none() && host.source() != SourceType::Agent => {
+            "No agent, so it has a log only once there is a docs folder.".into()
+          }
           Some(Problem::Broken(_)) => "Its log.md is not text that Mako can read. Mako leaves the file alone.".into(),
           Some(Problem::Newer) => "A newer Mako wrote its log. Update Mako to read it.".into(),
           Some(Problem::Unanswered) => format!("Docs named {name} are in the folder already."),
@@ -609,12 +660,25 @@ impl Mako {
             "Its log may not be written. New changes wait in Mako.".into()
           }
           None => {
-            let host = self.hosts.iter().find(|host| host.host().name() == name)?;
+            let state = self.hosts.iter().find(|host| host.host().name() == name);
+            if log.round.folder.is_none()
+              && !log.round.agents.contains_key(&LogOf::Host(name.clone()))
+              && state
+                .is_none_or(|host| matches!(host.status(), Status::Offline(_) | Status::Pending) && !is_refused(host))
+            {
+              return Some((name, "Offline. No log yet.".into(), false));
+            }
+            let host = state?;
             let has_log = log
               .round
               .logs
               .get(&LogOf::Host(name.clone()))
               .is_some_and(|read| !read.things.is_empty());
+            if log.round.folder.is_none()
+              && let Some(why) = log.round.agent_reason(host, self.settings.clock())
+            {
+              return Some((name, why, false));
+            }
             let failed = docs.hosts.get(name).is_some_and(|docs| docs.agent_failure.is_some());
             incomplete(host, self.settings.clock(), has_log, failed)?
           }
@@ -753,6 +817,7 @@ impl Mako {
 
 #[derive(Clone, Default)]
 pub(super) struct Round {
+  agents: BTreeMap<LogOf, (u64, Came)>,
   folder: Option<PathBuf>,
   is_open: bool,
   logs: BTreeMap<LogOf, Read>,
@@ -762,6 +827,45 @@ pub(super) struct Round {
 }
 
 impl Round {
+  fn agent_reason(&self, host: &HostState, clock: &Clock) -> Option<String> {
+    let of = LogOf::Host(host.host().name().clone());
+    let latest = self.logs.get(&of).and_then(|read| {
+      read.things.iter().find_map(|thing| match &thing.item.kind {
+        ItemKind::Found {
+          entry, ..
+        } => Some(entry),
+        _ => None,
+      })
+    });
+    match self.agents.get(&of).map(|(_, came)| came) {
+      Some(Came::Failed(reason)) => Some(format!(
+        "Its agent could not send the log: {} Mako asks again.",
+        format::sentence(reason)
+      )),
+      Some(Came::Short) => Some(match latest {
+        Some(entry) => format!(
+          "Its agent sent its log only up to {}. Mako asks again.",
+          format::on_day(entry.to(), mako_model::now(), clock)
+        ),
+        None => "Its agent has sent nothing yet. Mako asks again.".into(),
+      }),
+      Some(Came::Part) if latest.is_some() && host.is_online() => Some("Its agent is sending its log.".into()),
+      _ if host.is_online() && host.agent().as_ref().and_then(Agent::looks) == Some(true) && latest.is_none() => {
+        Some("Connected. Its agent has sent nothing yet.".into())
+      }
+      _ => None,
+    }
+  }
+
+  fn joined(&self) -> Things {
+    joined(
+      self
+        .order
+        .iter()
+        .filter_map(|of| self.logs.get(of).map(|read| &read.things)),
+    )
+  }
+
   fn missed(&self, find: &Find) -> String {
     if find.words.is_empty() {
       return String::new();
@@ -791,6 +895,7 @@ impl Round {
   }
 
   fn progress(&self) -> Option<String> {
+    self.folder.as_ref()?;
     let total = self.order.len().checked_sub(1)?;
     if self.read >= self.order.len() {
       None
@@ -881,4 +986,49 @@ fn incomplete(host: &HostState, clock: &Clock, has_log: bool, failed: bool) -> O
     "No log yet."
   };
   Some(format!("{why} {effect}"))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod round {
+    use super::*;
+
+    mod agent_reason {
+      use mako_config::Host;
+      use mako_sources::Event;
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_distinguishes_a_partial_log_from_one_that_stopped_short() {
+        let mut host = HostState::new(Host::new("box", "box.lan", SourceType::Agent).unwrap(), None, vec![]);
+        host.apply(&Event::Connected("agent".into()));
+        let of = LogOf::Host("box".into());
+        let entry = Entry::new(EntryKind::Changes, 0, 3_600_000)
+          .with_id("a1-1".into())
+          .with_lines(vec![Line::new(Sign::Came, "Installed curl")]);
+        let mut round = Round::default();
+        round.logs.insert(
+          of.clone(),
+          Read {
+            stamp: Stamp::default(),
+            things: things(&Arc::new(of.clone()), Page::of(&[entry])),
+          },
+        );
+        for (came, words) in [
+          (Came::Part, "sending its log"),
+          (Came::Short, "only up to"),
+          (Came::Failed("busy".into()), "busy"),
+        ] {
+          round.agents.insert(of.clone(), (1, came));
+          assert!(round.agent_reason(&host, &Clock::TwentyFour).unwrap().contains(words));
+        }
+        round.agents.insert(of, (2, Came::All));
+        assert_eq!(round.agent_reason(&host, &Clock::TwentyFour), None);
+      }
+    }
+  }
 }

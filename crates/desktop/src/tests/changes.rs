@@ -1,8 +1,9 @@
 use std::{fmt::Write, fs};
 
 use mako_docs::Problem;
-use mako_model::{Inventory, Look, Part, Update, UpdateOrders, UpdateState};
+use mako_model::{Entry, EntryKind, Inventory, Line, Look, Part, Sign, Update, UpdateOrders, UpdateState};
 use mako_monitor::Fetched;
+use mako_sources::agent_stand_in::StandIn;
 use pretty_assertions::assert_eq;
 
 use super::{
@@ -10,6 +11,7 @@ use super::{
   notes::Lab,
   *,
 };
+use crate::screens::docs_folder::Pick;
 
 const START: &str = "# Change log of the lab\n\n<!-- mako log 1 -->\n\nAll times are in UTC.\n\n## 2026-12-27\n";
 
@@ -451,6 +453,61 @@ fn it_opens_by_key_or_pointer_and_leaves_the_key_to_a_field() {
 }
 
 #[test]
+fn it_reads_agents_then_their_files_and_returns_to_agents() {
+  let runtime = tokio::runtime::Runtime::new().unwrap();
+  let agent = runtime.block_on(StandIn::start("26.12.3", None));
+  let entries = (1..=105).map(|number| {
+    Entry::new(EntryKind::Changes, (number - 1) * 3_600_000, number * 3_600_000)
+      .with_id(format!("a1-{number}"))
+      .with_lines(vec![Line::new(Sign::Came, format!("Installed tool-{number}"))])
+  });
+  agent.look(Look::new(1, Inventory::default()), entries);
+  let settings = format!(
+    "[[hosts]]\nname = 'box'\naddress = '{}'\nsource = 'agent'\n",
+    agent.address
+  );
+  let mut stage = Stage::with_themes(&settings, &[], Vec::new());
+  stage.cx.allow_parking();
+  stage.resize(560.0, 1500.0);
+  stage.press(&["space", "t"]);
+  stage.wait("agent log", |stage| stage.shows("log host \"box\" a1-105"));
+  assert!(stage.label("changes-count").unwrap().starts_with("105 entries"));
+  stage.save("changes-agent");
+  stage.click("changes-host");
+  assert!(stage.label("changes-choice-1").unwrap().contains("Needs a docs folder"));
+  stage.press(&["escape", "/"]);
+  stage.write("tool-1");
+  stage.wait("match past 100", |stage| {
+    stage.label("changes-count").unwrap().starts_with("17 changes")
+  });
+  stage.press(&["escape"]);
+  stage.click("docs-first-pick");
+  let folder = tempfile::tempdir().unwrap();
+  stage.answer(Pick::Folder(folder.path().into()));
+  stage.wait("only file entries", |stage| {
+    !stage.shows("docs-first-use")
+      && stage
+        .label("changes-count")
+        .is_some_and(|label| label.starts_with("105 entries"))
+  });
+  assert!(folder.path().join("box/log.md").exists());
+  stage.resize(1360.0, 3000.0);
+  stage.open(Screen::Options);
+  stage.click("docs-stop");
+  assert!(
+    stage
+      .label("docs-ask")
+      .unwrap()
+      .contains("Changes shows only what connected agents keep")
+  );
+  stage.click("docs-ask-yes");
+  stage.press(&["t"]);
+  stage.wait("agent log again", |stage| {
+    stage.shows("docs-first-use") && stage.shows("log host \"box\" a1-105")
+  });
+}
+
+#[test]
 fn it_reads_the_folder_again_when_it_returns() {
   let mut lab = three(900.0);
   let root = lab.docs.path();
@@ -633,6 +690,30 @@ fn it_shows_an_entire_entry_for_a_comment_and_names_a_broken_log() {
   lab
     .stage
     .wait("typed text", |stage| stage.shows("log host \"box\" typed 1"));
+}
+
+#[test]
+fn it_shows_no_log_without_an_agent_and_links_to_options_without_a_folder_window() {
+  for (source, title) in [("ssh", "No log to show"), ("agent", "No agent has sent a log yet")] {
+    let settings = format!("[[hosts]]\nname = 'box'\naddress = '127.0.0.1:1'\nsource = '{source}'\n");
+    let mut stage = Stage::with_themes(&settings, &[], Vec::new());
+    stage.resize(560.0, 1500.0);
+    stage.press(&["t"]);
+    stage.wait(title, |stage| stage.label("changes-empty").as_deref() == Some(title));
+    stage.click("docs-first-pick");
+    stage.answer(Pick::NoWindow);
+    stage.wait("a host with no log", |stage| stage.shows("changes-less"));
+    stage.click("changes-less");
+    let why = stage.label("changes-why-box").unwrap();
+    assert!(
+      why.contains(if source == "ssh" { "No agent" } else { "Offline" }),
+      "{why}"
+    );
+    stage.turn_theme(Mode::Dark);
+    stage.save(&format!("changes-none-{source}"));
+    stage.click("docs-first-pick");
+    assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Options);
+  }
 }
 
 #[test]

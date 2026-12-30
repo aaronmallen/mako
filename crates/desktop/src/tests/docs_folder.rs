@@ -11,7 +11,7 @@ use crate::screens::docs_folder::Pick;
 
 impl Stage {
   /// Answers the folder window of the system, which a test never opens.
-  fn answer(&mut self, pick: Pick) {
+  pub(super) fn answer(&mut self, pick: Pick) {
     let mako = self.mako.clone();
     self
       .cx

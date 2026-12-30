@@ -111,8 +111,17 @@ impl Mako {
   pub(super) fn docs_first_use(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
     let state = &self.docs_folder;
-    let why = "Notes and the change log live in a folder of plain files that you pick. Facts and software show without \
-               one.";
+    let (title, why) = if self.screen == Screen::Changes {
+      (
+        "This is what the agents keep. A docs folder adds the rest",
+        "With a folder: the changes of hosts with no agent, your own entries and comments, entries for the whole lab, and a log that stays when an agent is gone.",
+      )
+    } else {
+      (
+        "Pick a folder for your docs",
+        "Notes and the change log live in a folder of plain files that you pick. Facts and software show without one.",
+      )
+    };
     let label = if state.has_window {
       "Pick a folder…"
     } else {
@@ -121,7 +130,7 @@ impl Mako {
     let is_waiting = state.is_waiting;
     div()
       .id("docs-first-use")
-      .aria_label(format!("Pick a folder for your docs. {why} {WARNING}"))
+      .aria_label(format!("{title}. {why} {WARNING}"))
       .border_2()
       .border_color(palette.line)
       .border_dashed()
@@ -134,7 +143,7 @@ impl Mako {
       .px(px(20.0))
       .py(px(24.0))
       .role(Role::Group)
-      .child(div().text_color(palette.strong).child("Pick a folder for your docs"))
+      .child(div().text_color(palette.strong).child(title))
       .child(div().max_w_full().text_color(palette.muted).child(why))
       .child(div().max_w_full().text_color(palette.muted).child(WARNING))
       .child(
@@ -179,8 +188,7 @@ impl Mako {
     } else if folder.is_some() {
       "Notes and the change log of every host live here, as plain files."
     } else {
-      "Notes and the change log live in a folder of plain files that you pick. Until then Mako shows facts, software, \
-       containers and ports, but no notes and no log."
+      "Notes, the change logs and your entries for the whole lab live in a folder of plain files that you pick. Until then Mako shows facts, software, containers and ports. Changes shows only what connected agents keep."
     };
     let part = || div().border_color(palette.grid).border_t_2().px(px(20.0)).py(px(12.0));
     let row = part()
@@ -441,7 +449,7 @@ impl Mako {
       }
       Ask::Stop => (
         format!("Stop using {now}?"),
-        "The files stay where they are. Mako shows no notes and no log until you pick a folder again.".into(),
+        "The files stay where they are. Until you pick a folder again, Mako shows no notes and no log of a host, and Changes shows only what connected agents keep.".into(),
         "Facts, software, containers and ports still show.",
         "Stop using it",
       ),
