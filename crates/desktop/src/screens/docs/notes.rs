@@ -387,7 +387,8 @@ impl Mako {
               .border_2()
               .border_color(palette.grid)
               .flex_1()
-              .min_w(px(240.0))
+              .min_w(palette.text_width(240.0))
+              .max_w_full()
               .px(px(10.0))
               .py(px(8.0))
               .child(div().text_color(palette.strong).child(title))
@@ -552,7 +553,8 @@ impl Mako {
                 Textarea::new(&edit.field)
                   .appearance(false)
                   .aria_label(format!("Notes of {name}, as Markdown"))
-                  .h(px(420.0))
+                  .h(crate::widget::scaled(420.0))
+                  .min_h(px(420.0))
                   .line_height(relative(1.4))
                   .text_size(palette.text_size(20.0)),
               ),

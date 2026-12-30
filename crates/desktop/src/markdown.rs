@@ -613,7 +613,12 @@ impl View<'_> {
 
   fn mark(&self, mark: Mark) -> Div {
     let palette = self.palette;
-    let line = div().flex().flex_none().h(px(30.0)).items_center();
+    let line = div()
+      .flex()
+      .flex_none()
+      .h(crate::widget::scaled(30.0))
+      .min_h(px(30.0))
+      .items_center();
     match mark {
       Mark::Dot => line.child(div().bg(palette.muted).size(px(6.0))),
       Mark::Number(number) => line.text_color(palette.muted).child(format!("{number}.")),
@@ -625,7 +630,7 @@ impl View<'_> {
           .items_center()
           .justify_center()
           .line_height(relative(1.0))
-          .size(px(16.0))
+          .size(crate::widget::scaled(16.0))
           .text_color(palette.strong)
           .text_size(palette.text_size(18.0))
           .when(is_done, |mark| mark.child("x")),
@@ -644,7 +649,8 @@ impl View<'_> {
         div()
           .border_b_2()
           .border_color(palette.grid)
-          .h(px(42.0))
+          .h(crate::widget::scaled(42.0))
+          .min_h(px(42.0))
           .px(px(12.0))
           .py(px(6.0))
           .text_color(if row == 0 { palette.muted } else { palette.text })

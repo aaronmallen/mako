@@ -196,10 +196,10 @@ impl Mako {
       });
       self.lookup.current = first;
     }
-    self.lookup.page.size_for(window);
+    self.lookup.page.size_for(window, &self.fonts, self.palette.face.custom);
     self.lookup.page.set_rows(rows);
     self.lookup.shown = shown;
-    let is_wide = window.viewport_size().width >= px(THREE_COLUMNS);
+    let is_wide = window.viewport_size().width >= px(THREE_COLUMNS * self.width_scale());
     let draw = cx.processor(move |this, index: usize, _, cx| this.lookup_item(index, is_wide, cx));
     let state = self.lookup.page.state();
     div()
@@ -284,12 +284,14 @@ impl Mako {
               .border_2()
               .border_color(palette.line)
               .flex_1()
-              .min_w(px(220.0))
+              .min_w(palette.text_width(220.0))
+              .max_w_full()
               .child(
                 Input::new(&lookup.find)
                   .appearance(false)
                   .aria_label("Search containers, images, programs, ports and hosts")
-                  .h(px(40.0))
+                  .h(crate::widget::scaled(40.0))
+                  .min_h(px(40.0))
                   .text_size(palette.text_size(20.0)),
               ),
           )
@@ -459,7 +461,7 @@ impl Mako {
           .flex_wrap()
           .gap_x(px(14.0))
           .items_center()
-          .child(title)
+          .child(div().id("lookup-less-title").max_w_full().child(title).test_support())
           .child(
             link(
               "lookup-why".into(),
@@ -488,7 +490,8 @@ impl Mako {
             .child(
               div()
                 .flex_1()
-                .min_w(px(280.0))
+                .min_w(palette.text_width(280.0))
+                .max_w_full()
                 .text_color(palette.muted)
                 .child(why.clone())
                 .when(*lacks_docker, |why| {
@@ -497,6 +500,10 @@ impl Mako {
                   why.child(
                     div().flex().child(
                       button(id, words, palette)
+                        .max_w_full()
+                        .h_auto()
+                        .min_h(px(44.0 * self.text_scale.max(1.0)))
+                        .whitespace_normal()
                         .bg(palette.panel)
                         .border_color(palette.panel)
                         .on_click(|_, _, cx| cx.open_url(DOCKER_PAGE))
@@ -565,7 +572,7 @@ impl Mako {
             )
             .child(div().child(count.clone()))
             .when(!note.is_empty(), |head| {
-              head.child(div().flex_1().min_w(px(260.0)).child(note.clone()))
+              head.child(div().flex_1().min_w(palette.text_width(260.0)).max_w_full().child(note.clone()))
             })
             .test_support(),
         )
@@ -789,7 +796,7 @@ impl Mako {
       .hover(move |style| style.bg(wash))
       .items_start()
       .line_height(relative(1.35))
-      .min_h(px(44.0))
+      .min_h(px(44.0 * self.text_scale.max(1.0)))
       .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
         let host = host.to_string();
         this.go(Screen::Host(host), window, cx);
@@ -1124,6 +1131,7 @@ fn less(host: &HostState, clock: &Clock) -> Option<Less> {
 /// A button that is one choice out of a few.
 fn pill(label: &'static str, is_on: bool, palette: &Palette) -> Stateful<Div> {
   button(SharedString::from(format!("lookup {label}")), label, palette)
+    .max_w_full()
     .aria_toggled(if is_on { Toggled::True } else { Toggled::False })
     .text_size(palette.text_size(18.0))
     .when(is_on, |button| {

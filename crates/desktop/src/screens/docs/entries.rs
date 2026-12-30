@@ -242,7 +242,8 @@ impl Mako {
     let field = Textarea::new(&writing.field)
       .appearance(false)
       .aria_label(if is_comment { "Your comment" } else { "What changed" })
-      .h(px(130.0))
+      .h(crate::widget::scaled(130.0))
+      .min_h(px(130.0))
       .line_height(relative(1.4))
       .text_size(palette.text_size(20.0));
     let form = div()
@@ -295,11 +296,11 @@ impl Mako {
           .text_color(palette.muted)
           .child("Day it happened")
           .child(
-            div().bg(palette.panel).border_2().border_color(palette.line).w(px(170.0)).child(
+            div().bg(palette.panel).border_2().border_color(palette.line).w(palette.text_width(170.0)).max_w_full().child(
               Input::new(date)
                 .appearance(false)
                 .aria_label("Day it happened, such as 27 Dec 2026")
-                .h(px(40.0))
+                .h(crate::widget::scaled(40.0)).min_h(px(40.0))
                 .text_size(palette.text_size(19.0)),
             ),
           )

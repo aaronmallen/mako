@@ -480,7 +480,7 @@ impl Mako {
 
   pub(crate) fn render_changes(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
     let log = &mut self.docs.changes;
-    log.page.size_for(window);
+    log.page.size_for(window, &self.fonts, self.palette.face.custom);
     log.search_changes(cx);
     if log.news_label.is_none() && log.waiting.is_some() && !log.asked.is_some_and(|(_, busy)| busy) {
       log.update_news();
@@ -650,7 +650,8 @@ impl Mako {
           .child(
             field(&log.find, "Search every change log", palette)
               .flex_1()
-              .min_w(px(220.0)),
+              .min_w(palette.text_width(220.0))
+              .max_w_full(),
           )
           .child(self.host_picker(false, cx))
           .child(go_to(log, palette)),
@@ -684,7 +685,8 @@ impl Mako {
               })
               .aria_label(count.clone())
               .text_color(palette.muted)
-              .min_w(px(200.0))
+              .min_w(palette.text_width(200.0))
+              .max_w_full()
               .flex_1()
               .child(count)
               .test_support(),

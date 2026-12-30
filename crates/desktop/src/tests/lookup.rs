@@ -182,6 +182,53 @@ fn it_fits_a_narrow_window() {
 }
 
 #[test]
+fn it_fits_the_filters_and_notices_at_both_text_sizes() {
+  let mut stage = stage(560.0, lab());
+  stage.click("lookup-why");
+  for width in [560.0, 1360.0] {
+    stage.resize(width, 1750.0);
+    for (font, plain) in [(crate::widget::PIXEL_FONT, false), (crate::widget::TEXT_FONT, true)] {
+      for scale in [0.85, 1.5] {
+        stage.fit_text(font, plain, scale);
+        let notice = stage.area("lookup-less");
+        let title = stage.area("lookup-less-title");
+        assert!(title.right() <= notice.right());
+        if plain && width == 1360.0 {
+          let expected = 20.0 * 0.8 * 1.4 * scale;
+          assert!((f32::from(title.size.height) - expected).abs() <= 1.0, "{title:?}");
+        }
+        for id in [
+          "lookup Containers and apps",
+          "lookup By name",
+          "lookup-why",
+          "lookup-count",
+          "lookup-less",
+        ] {
+          let bounds = stage.area(id);
+          assert!(
+            bounds.left() >= px(24.0) && bounds.right() <= px(width - 24.0),
+            "{id}: {bounds:?}"
+          );
+        }
+        stage.capture(&format!("lookup-{width}-{plain}-{scale}"));
+      }
+    }
+  }
+}
+
+#[test]
+fn it_keeps_the_first_row_when_text_grows() {
+  let mut stage = stage(560.0, lab());
+  stage.resize(560.0, 500.0);
+  stage.press(&["down"; 8]);
+  let first = |stage: &mut Stage| stage.read(|mako| mako.lookup.state().logical_scroll_top().item_ix);
+  let row = first(&mut stage);
+  assert!(row > 0);
+  stage.scale_text(1.5);
+  assert_eq!(first(&mut stage), row);
+}
+
+#[test]
 fn it_lists_what_runs_on_each_host() {
   let mut stage = stage(1200.0, lab());
   assert_eq!(

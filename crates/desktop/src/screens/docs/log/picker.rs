@@ -35,7 +35,10 @@ impl Mako {
       .aria_expanded(picker.open)
       .when(picker.of.is_some(), |button| button.border_color(palette.accent))
       .on_click(cx.listener(move |this, _, window, cx| this.toggle_hosts(about, window, cx)))
-      .child(div().max_w(px(240.0)).truncate().child(name))
+      .h_auto()
+      .min_h(crate::widget::scaled(44.0))
+      .whitespace_normal()
+      .child(div().max_w(palette.text_width(240.0)).child(name))
       .child(arrows("▾", palette.muted))
       .test_support();
     div()
@@ -90,7 +93,8 @@ impl Mako {
         let list = panel(palette)
           .id("changes-hosts")
           .occlude()
-          .w(px(340.0))
+          .w(palette.text_width(340.0))
+          .max_w(px(512.0))
           .max_h(px(280.0))
           .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
             this.docs.changes.picker_mut(about).open = false;
@@ -105,7 +109,7 @@ impl Mako {
           div()
             .absolute()
             .left_0()
-            .top(px(46.0))
+            .top(relative(1.0))
             .child(deferred(anchored().anchor(Anchor::TopLeft).snap_to_window().child(list)).with_priority(1)),
         )
       })

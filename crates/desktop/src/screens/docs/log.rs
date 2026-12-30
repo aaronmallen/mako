@@ -856,7 +856,7 @@ impl Mako {
           .child(
             field(&log.find, "Search the change log", palette)
               .flex_1()
-              .min_w(px(220.0)),
+              .min_w(palette.text_width(220.0)).max_w_full(),
           )
           .child(go_to(log, palette)),
       )
@@ -1712,7 +1712,8 @@ fn field(entity: &Entity<InputState>, label: &'static str, palette: &Palette) ->
     Input::new(entity)
       .appearance(false)
       .aria_label(label)
-      .h(px(40.0))
+      .h(crate::widget::scaled(40.0))
+      .min_h(px(40.0))
       .text_size(palette.text_size(19.0)),
   )
 }
@@ -1747,7 +1748,11 @@ fn go_to(log: &LogScreen, palette: &Palette) -> Div {
     .items_center()
     .text_color(palette.muted)
     .child("Go to")
-    .child(field(&log.go_to, "Go to a date, such as 27 Dec 2026", palette).w(px(160.0)))
+    .child(
+      field(&log.go_to, "Go to a date, such as 27 Dec 2026", palette)
+        .w(palette.text_width(160.0))
+        .max_w_full(),
+    )
 }
 
 fn is_driver(package: &str) -> bool {

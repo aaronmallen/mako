@@ -1,6 +1,6 @@
 //! A page with too many rows to draw at once.
 
-use gpui_kit::{App, FocusHandle, ListAlignment, ListOffset, ListState, Pixels, Window, px};
+use gpui_kit::{App, FocusHandle, ListAlignment, ListOffset, ListState, Pixels, SharedString, Window, px};
 
 /// How much of the page is ready above and below what shows.
 const OVERDRAW: Pixels = px(400.0);
@@ -8,6 +8,7 @@ const OVERDRAW: Pixels = px(400.0);
 /// The rows of a page and how far down it the user is. The first item of its list is the top of the page and the last one
 /// is its foot. The rows are between them.
 pub struct LongPage<T> {
+  layout: Option<(Pixels, Option<SharedString>, bool, bool)>,
   row_height: Pixels,
   rows: Vec<T>,
   state: ListState,
@@ -18,6 +19,7 @@ pub struct LongPage<T> {
 impl<T: Row> LongPage<T> {
   pub fn new(cx: &App) -> Self {
     let page = Self {
+      layout: None,
       row_height: px(39.0),
       rows: Vec::new(),
       state: ListState::new(0, ListAlignment::Top, OVERDRAW),
@@ -77,12 +79,24 @@ impl<T: Row> LongPage<T> {
     });
   }
 
-  /// Refresh the estimate for unseen rows when the size changes.
-  pub fn size_for(&mut self, window: &Window) {
+  /// Drop old measurements but keep the first visible row and its focus.
+  pub fn size_for(&mut self, window: &Window, fonts: &crate::fonts::Fonts, custom: bool) {
     let height = crate::widget::scaled(39.0).to_pixels(window.rem_size());
-    if height != self.row_height {
+    let layout = (
+      window.viewport_size().width,
+      fonts.name.clone(),
+      fonts.plain_titles,
+      custom,
+    );
+    if height != self.row_height || self.layout.as_ref() != Some(&layout) {
+      let at = self.state.logical_scroll_top();
+      self.layout = Some(layout);
       self.row_height = height;
-      drop(self.state.clone().with_uniform_item_height(height));
+      self.reset();
+      self
+        .state
+        .splice_focusable(1..self.rows.len() + 1, self.rows.iter().map(Row::focus));
+      self.state.scroll_to(at);
     }
   }
 

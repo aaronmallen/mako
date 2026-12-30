@@ -325,7 +325,7 @@ impl Mako {
 
   pub(super) fn render_docs(&self, host: &HostState, window: &Window, cx: &Context<Self>) -> Div {
     let state = self.docs_state(host);
-    let is_wide = window.viewport_size().width >= px(TWO_COLUMNS) && !self.docs.notes.is_editing();
+    let is_wide = window.viewport_size().width >= px(TWO_COLUMNS * self.width_scale()) && !self.docs.notes.is_editing();
     let panels = [
       self.notes_panel(host, cx).id("panel-notes").test_support(),
       self.facts_panel(host, &state, cx).id("panel-facts").test_support(),
@@ -353,11 +353,19 @@ impl Mako {
     let look = look.and_then(|host| host.look().clone());
     let is_log = self.docs.tab == DocsTab::Log;
     let state = if is_log {
-      self.docs.log.page.size_for(window);
+      self
+        .docs
+        .log
+        .page
+        .size_for(window, &self.fonts, self.palette.face.custom);
       self.docs.log.follow(cx);
       self.docs.log.page.state().clone()
     } else {
-      self.docs.software.page.size_for(window);
+      self
+        .docs
+        .software
+        .page
+        .size_for(window, &self.fonts, self.palette.face.custom);
       self.docs.software.follow(look.as_ref(), cx);
       self.docs.software.page.state().clone()
     };
@@ -653,7 +661,8 @@ impl Mako {
           .flex_none()
           .text_color(palette.muted)
           .w(relative(0.24))
-          .min_w(px(90.0))
+          .min_w(palette.text_width(90.0))
+          .max_w_full()
           .child(label),
       )
       .child(

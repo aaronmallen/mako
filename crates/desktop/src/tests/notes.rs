@@ -329,6 +329,43 @@ fn it_drops_a_look_from_before_the_answer_to_a_clash() {
 }
 
 #[test]
+fn it_fits_markdown_at_both_text_sizes() {
+  let mut lab = Lab::new(560.0, Some(NOTES));
+  let stage = &mut lab.stage;
+  stage.wait("the notes show", |stage| stage.shows("notes 0"));
+  for width in [560.0, 1360.0] {
+    stage.resize(width, 1700.0);
+    for (font, plain) in [(crate::widget::PIXEL_FONT, false), (crate::widget::TEXT_FONT, true)] {
+      for scale in [0.85, 1.5] {
+        stage.fit_text(font, plain, scale);
+        let panel = stage.area("panel-notes");
+        for id in ["notes 0", "notes 4 copy", "notes 5"] {
+          let bounds = stage.area(id);
+          assert!(
+            bounds.left() >= panel.left() && bounds.right() <= panel.right() && panel.right() <= px(width),
+            "{id}: {bounds:?} {panel:?}"
+          );
+        }
+        stage.capture(&format!("notes-{width}-{plain}-{scale}"));
+        for (key, id) in [("2", "software-top"), ("3", "log-top")] {
+          stage.press(&[key]);
+          let bounds = stage.area(id);
+          assert!(
+            bounds.left() >= px(0.0) && bounds.right() <= px(width),
+            "{id}: {bounds:?}"
+          );
+          if key == "2" {
+            assert!(stage.area("software-lookup").right() <= bounds.right());
+          }
+          stage.capture(&format!("{id}-{width}-{plain}-{scale}"));
+        }
+        stage.press(&["1"]);
+      }
+    }
+  }
+}
+
+#[test]
 fn it_follows_what_happens_to_the_file() {
   let mut lab = Lab::new(1200.0, Some("One\n"));
   lab.stage.wait("the notes show", |stage| stage.shows("edit-notes"));
@@ -387,6 +424,19 @@ fn it_keeps_a_text_that_the_file_has_too_without_a_backup() {
     assert!(!lab.is_editing());
   }
   assert_eq!(lab.file(), "Mine Mine One\n");
+}
+
+#[test]
+fn it_keeps_the_caret_and_draft_when_text_grows() {
+  let mut lab = Lab::new(560.0, Some("notes"));
+  lab.start("edit-notes");
+  lab.stage.write("ab");
+  lab.stage.press(&["left"]);
+  let before = lab.text();
+  lab.stage.scale_text(1.5);
+  lab.stage.write("X");
+  assert_eq!(lab.text(), before.replace("ab", "aXb"));
+  assert!(lab.is_editing());
 }
 
 #[test]

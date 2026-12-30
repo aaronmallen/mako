@@ -50,9 +50,18 @@ impl Mako {
       .items_center()
       .px(px(20.0))
       .py(px(12.0))
-      .child(small(words, palette).flex_1().min_w(px(280.0)))
+      .child(
+        small(words, palette)
+          .flex_1()
+          .min_w(palette.text_width(280.0))
+          .max_w_full(),
+      )
       .child(
         button("software-lookup", "Containers and ports of this host", palette)
+          .max_w_full()
+          .h_auto()
+          .min_h(px(44.0 * self.text_scale.max(1.0)))
+          .whitespace_normal()
           .on_click(cx.listener(move |this, _, window, cx| this.open_lookup(Some(name.clone()), window, cx)))
           .child("Containers and ports of this host")
           .test_support(),
@@ -98,13 +107,14 @@ impl Mako {
               .border_2()
               .border_color(palette.line)
               .flex_1()
-              .max_w(px(420.0))
-              .min_w(px(220.0))
+              .max_w(palette.text_width(420.0))
+              .min_w(palette.text_width(220.0))
               .child(
                 Input::new(&software.find)
                   .appearance(false)
                   .aria_label("Find by name")
-                  .h(px(40.0))
+                  .h(crate::widget::scaled(40.0))
+                  .min_h(px(40.0))
                   .text_size(palette.text_size(19.0)),
               ),
           )
@@ -212,7 +222,8 @@ impl Mako {
             .flex_1()
             .flex_col()
             .gap(px(2.0))
-            .min_w(px(280.0))
+            .min_w(palette.text_width(280.0))
+            .max_w_full()
             .child(
               div()
                 .id("software-others")
