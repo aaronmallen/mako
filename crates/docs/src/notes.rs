@@ -96,7 +96,8 @@ pub fn read(folder: &Path) -> Result<Notes, Problem> {
   })
 }
 
-/// Writes the notes, unless the file changed since `before`. Notes that somebody deleted are written again.
+/// Writes the notes, unless the file changed since `before`. Notes that somebody deleted are written again. It refuses a
+/// text that `read` would refuse.
 pub fn save(folder: &Path, before: &Notes, text: &str) -> Result<Saved, Problem> {
   let lock = Lock::take(folder)?;
   let now = read(folder)?;
@@ -106,8 +107,12 @@ pub fn save(folder: &Path, before: &Notes, text: &str) -> Result<Saved, Problem>
   let notes = Notes {
     file: Some(before.with(text)),
   };
+  let file = notes.file.as_deref().unwrap_or_default();
+  if file.len() as u64 > LARGEST {
+    return Err(Problem::TooLarge(NAME.into()));
+  }
   if now != notes {
-    lock.write(NAME, notes.file.as_deref().unwrap_or_default())?;
+    lock.write(NAME, file)?;
   }
   Ok(Saved::Done(notes))
 }
@@ -243,6 +248,27 @@ mod tests {
       let result = super::super::save(folder.path(), &before, "Mine\n");
       assert_eq!(result, Err(Problem::ReadOnly));
       assert_eq!(now(&folder), "One\n");
+    }
+
+    #[test]
+    fn it_refuses_what_it_could_not_open_again() {
+      let largest = LARGEST as usize;
+      for (old, fits) in [
+        ("a\n", "b".repeat(largest)),
+        // Each line gets one byte more on its way to the file.
+        ("a\r\n", format!("{}bb", "\n".repeat(largest / 2 - 1))),
+      ] {
+        let folder = folder(old);
+        let before = read(folder.path()).unwrap();
+        let result = super::super::save(folder.path(), &before, &format!("{fits}b"));
+        assert_eq!(result, Err(Problem::TooLarge("notes.md".into())));
+        assert_eq!(now(&folder), old);
+        let Saved::Done(saved) = save(&folder, &before, &fits) else {
+          panic!("it changed");
+        };
+        assert_eq!(now(&folder).len(), largest);
+        assert!(read(folder.path()).unwrap() == saved && saved.text() == fits);
+      }
     }
 
     #[test]

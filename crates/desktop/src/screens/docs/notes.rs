@@ -472,6 +472,7 @@ impl Mako {
         let help = match problem {
           Problem::Full => "Make room, then try again.",
           Problem::ReadOnly => "Let Mako write to the folder, then try again.",
+          Problem::TooLarge(_) => "Mako opens no notes over 1 MB. Make them shorter, then try again.",
           _ => "Try again in a moment.",
         };
         (
