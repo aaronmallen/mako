@@ -224,7 +224,7 @@ mod tests {
 
   #[cfg(unix)]
   mod output {
-    use std::{os::unix::fs::PermissionsExt, path::Path};
+    use std::{os::unix::fs::PermissionsExt, path::Path, time::Instant};
 
     use mako_model::{Baseline, Container, Look};
     use pretty_assertions::assert_eq;
@@ -262,6 +262,16 @@ mod tests {
       )
     }
 
+    /// Whether a process runs. A container may have nobody who clears away one that ended, which Linux marks with a Z.
+    fn is_running(id: &str) -> bool {
+      if let Ok(state) = std::fs::read_to_string(format!("/proc/{id}/stat")) {
+        return !state.rsplit(')').next().unwrap().trim_start().starts_with('Z');
+      }
+      let mut kill = Command::new("sh");
+      kill.args(["-c", "kill -0 \"$1\"", "sh", id]).stderr(Stdio::null());
+      kill.status().unwrap().success()
+    }
+
     /// Runs only these parts of the script, as on a Linux host.
     fn look_on_linux(command: Command, script: &str, parts: &str) -> Inventory {
       let functions = script.split("\nsystem=").next().unwrap();
@@ -296,14 +306,16 @@ mod tests {
 
     #[test]
     fn it_asks_docker_for_nothing_that_holds_secrets() {
-      // It fills in the fields that it is asked for, and puts a secret in each that Mako has no use for.
+      // It answers only when it is asked for these fields and no other.
       let inventory = look_with_docker(
         r#"case "$1 $2" in
           "context inspect") echo unix:///var/run/docker.sock ;;
           "ps -aq") echo 0a1b ;;
-          "container inspect") printf '%s\n' "$4" | sed \
-            -e 's|{{.Name}}|/web|' -e 's|{{.Config.Image}}|nginx:1.27|' -e 's|{{.Image}}|sha256:aa|' \
-            -e 's|{{.State.Running}}|true|' -e 's|{{json .NetworkSettings.Ports}}|{}|' -e 's|{{[^}]*}}|hunter2|g' ;;
+          "container inspect") case "$4" in
+            '{{.Name}}|{{.Config.Image}}|{{.Image}}|{{.State.Running}}|{{json .NetworkSettings.Ports}}')
+              echo '/web|nginx:1.27|sha256:aa|true|{}' ;;
+            *) echo hunter2 ;;
+          esac ;;
           *) echo hunter2 ;;
         esac"#,
       );
@@ -325,9 +337,17 @@ mod tests {
       let mut command = Command::new("sh");
       std::os::unix::process::CommandExt::process_group(&mut command, 0);
       command.arg("-s");
-      let started = std::time::Instant::now();
-      let error = super::super::output((command, "sleep 600 & sleep 600"), Duration::from_millis(200)).unwrap_err();
+      let folder = tempfile::tempdir().unwrap();
+      let path = folder.path().join("id");
+      let script = format!("sleep 600 & echo $! > '{}'; sleep 600", path.display());
+      let started = Instant::now();
+      let error = super::super::output((command, &script), Duration::from_secs(2)).unwrap_err();
       assert!(matches!(error, Error::Slow), "{error}");
+      let id = std::fs::read_to_string(path).unwrap();
+      while is_running(id.trim()) {
+        assert!(started.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(10));
+      }
       assert!(started.elapsed() < Duration::from_secs(60));
     }
 
@@ -472,6 +492,14 @@ mod tests {
         assert_eq!(engines, expected);
         assert!(!calls.contains(" ps "), "{calls}");
       }
+    }
+
+    #[test]
+    fn it_refuses_more_than_the_limit() {
+      let send = |bytes: u64| super::super::output((command().0, &format!("head -c {bytes} /dev/zero")), PATIENCE);
+      assert_eq!(send(OUTPUT_LIMIT).unwrap().len() as u64, OUTPUT_LIMIT);
+      let error = send(OUTPUT_LIMIT + 1).unwrap_err();
+      assert!(matches!(error, Error::TooLong), "{error}");
     }
   }
 

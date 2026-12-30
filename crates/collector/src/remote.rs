@@ -238,6 +238,15 @@ mod tests {
         assert_eq!(processes[0].user(), "dev");
         assert_eq!(processes[0].cpu(), 25.0);
         assert_eq!(processes[0].memory(), 40960);
+        // The card starts its count of received bytes again, and a second one comes.
+        let third = frame(14, 150, 250, 5000, 100).replace(
+          "  eth0: 5000 0 0 0 0 0 0 0 5000 0",
+          "  eth0: 100 0 0 0 0 0 0 0 5600 0\n  eth1: 70 0 0 0 0 0 0 0 80 0",
+        );
+        assert_eq!(
+          feed(&mut parser, &third).unwrap().interfaces(),
+          &[Interface::new("eth0", 0.0, 300.0), Interface::new("eth1", 0.0, 0.0)]
+        );
       }
 
       #[test]
@@ -275,6 +284,14 @@ mod tests {
         };
         assert_eq!(processes[0].name(), "Google Chrome He");
         assert_eq!(processes[0].cpu(), 2.0);
+        let third = frame(1106, 5000).replace(
+          "aa:bb 5 0 5000 5 0 5000 0",
+          "aa:bb 5 0 100 5 0 5600 0\nen1 1500 <Link#9> aa:cc 5 0 70 5 0 80 0",
+        );
+        assert_eq!(
+          feed(&mut parser, &third).unwrap().interfaces(),
+          &[Interface::new("en0", 0.0, 300.0), Interface::new("en1", 0.0, 0.0)]
+        );
       }
 
       #[test]
