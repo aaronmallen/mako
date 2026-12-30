@@ -8,7 +8,7 @@ use std::{
 use getset::{CopyGetters, Getters, WithSetters};
 use mako_files::rights;
 use mako_model::{Baseline, Entry, Inventory, Look, Port, Reading};
-use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, named_params, params};
 use serde::{Deserialize, Serialize};
 
 const DETAIL_MS: i64 = 48 * 60 * 60 * 1000;
@@ -24,6 +24,7 @@ const VERSION: u32 = 1;
 /// Changes to what is kept for hosts that happen together. Dropping it before `commit` undoes them all.
 pub struct Change<'store> {
   connection: MutexGuard<'store, Connection>,
+  restore: Option<(i32, bool)>,
 }
 
 impl Change<'_> {
@@ -117,6 +118,10 @@ impl Drop for Change<'_> {
     if !self.connection.is_autocommit() {
       let _ = self.connection.execute_batch("ROLLBACK");
     }
+    if let Some((sync, full)) = self.restore {
+      let _ = self.connection.pragma_update(None, "synchronous", sync);
+      let _ = self.connection.pragma_update(None, "fullfsync", full);
+    }
   }
 }
 
@@ -165,6 +170,23 @@ pub struct Store {
 }
 
 impl Store {
+  /// Checks an import after a stop. Never create a history or its tables to answer this.
+  pub fn has_import(path: &Path, id: &str) -> Result<bool, Error> {
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    connection.busy_timeout(Duration::from_secs(5))?;
+    // A writer may still commit the ID. Wait for it before deciding which files to keep.
+    connection.execute_batch("BEGIN IMMEDIATE")?;
+    let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version > 2 {
+      return Err(Error::Newer(version));
+    }
+    Ok(
+      connection.query_row("SELECT EXISTS(SELECT 1 FROM imports WHERE id = ?1)", [id], |row| {
+        row.get(0)
+      })?,
+    )
+  }
+
   /// Opens the history, and makes it when there is none. Its folder is for Mako alone, so nobody else may open it.
   pub fn open(path: &Path) -> Result<Self, Error> {
     if let Some(folder) = path.parent() {
@@ -204,6 +226,7 @@ impl Store {
       }
     }
     transaction.execute_batch(include_str!("docs.sql"))?;
+    transaction.execute_batch("CREATE TABLE IF NOT EXISTS imports (id TEXT PRIMARY KEY NOT NULL)")?;
     transaction.pragma_update(None, "user_version", VERSION)?;
     transaction.commit()?;
     Ok(Self {
@@ -217,7 +240,27 @@ impl Store {
     connection.execute_batch("BEGIN IMMEDIATE")?;
     Ok(Change {
       connection,
+      restore: None,
     })
+  }
+
+  /// Commits the ID and the history together, with a sync of the write-ahead log before returning.
+  pub fn begin_import(&self, id: &str) -> Result<Change<'_>, Error> {
+    let connection = self.lock();
+    let sync = connection.pragma_query_value(None, "synchronous", |row| row.get(0))?;
+    let full = connection.pragma_query_value(None, "fullfsync", |row| row.get(0))?;
+    let change = Change {
+      connection,
+      restore: Some((sync, full)),
+    };
+    change.connection.pragma_update(None, "synchronous", "FULL")?;
+    #[cfg(target_os = "macos")]
+    change.connection.pragma_update(None, "fullfsync", true)?;
+    change.connection.execute_batch("BEGIN IMMEDIATE")?;
+    change
+      .connection
+      .execute("INSERT INTO imports (id) VALUES (?1)", [id])?;
+    Ok(change)
   }
 
   pub fn certificate(&self, host: &str) -> Result<Option<String>, Error> {
@@ -590,6 +633,103 @@ mod tests {
 
   mod store {
     use super::*;
+
+    mod begin_import {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      fn sync(connection: &Connection) -> (i32, bool) {
+        let level = connection
+          .pragma_query_value(None, "synchronous", |row| row.get(0))
+          .unwrap();
+        let full = connection
+          .pragma_query_value(None, "fullfsync", |row| row.get(0))
+          .unwrap();
+        (level, full)
+      }
+
+      #[test]
+      fn it_keeps_the_id_and_the_history_together_and_restores_both_settings() {
+        let (folder, store) = store();
+        let path = folder.path().join("nested/history.db");
+        let before = sync(&store.lock());
+        assert_eq!(before, (1, false));
+        for (id, commit) in [("first", true), ("next", false)] {
+          let change = store.begin_import(id).unwrap();
+          assert_eq!(sync(&change.connection), (2, cfg!(target_os = "macos")));
+          change.trust(id, "abc").unwrap();
+          if commit {
+            change.commit().unwrap();
+          } else {
+            drop(change);
+          }
+          assert_eq!(sync(&store.lock()), before);
+          assert_eq!(store.certificate(id).unwrap().is_some(), commit);
+          assert_eq!(Store::has_import(&path, id).unwrap(), commit);
+        }
+        assert!(store.begin_import("first").is_err());
+        assert_eq!(sync(&store.lock()), before);
+        store.begin_import("last").unwrap().commit().unwrap();
+        drop(store);
+        assert!(Store::has_import(&path, "first").unwrap());
+        assert!(Store::has_import(&path, "last").unwrap());
+      }
+
+      #[test]
+      fn it_loses_an_uncommitted_import_after_a_stop() {
+        let (folder, store) = store();
+        let folder = folder.path().join("nested");
+        let change = store.begin_import("first").unwrap();
+        change.trust("box", "abc").unwrap();
+        for ending in ["", "-wal"] {
+          let name = |stem: &str| folder.join(format!("{stem}.db{ending}"));
+          std::fs::write(name("after"), std::fs::read(name("history")).unwrap()).unwrap();
+        }
+        let path = folder.join("after.db");
+        assert!(!Store::has_import(&path, "first").unwrap());
+        assert_eq!(Store::open(&path).unwrap().certificate("box").unwrap(), None);
+      }
+    }
+
+    mod has_import {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_does_not_guess_when_another_writer_holds_the_history() {
+        let (folder, store) = store();
+        let _change = store.begin_import("first").unwrap();
+        assert!(Store::has_import(&folder.path().join("nested/history.db"), "first").is_err());
+      }
+
+      #[test]
+      fn it_never_makes_or_repairs_a_history_to_answer() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("history.db");
+        let ask = || Store::has_import(&path, "one");
+        assert!(ask().is_err());
+        assert!(!path.exists());
+        std::fs::write(&path, b"broken history").unwrap();
+        assert!(ask().is_err());
+        std::fs::remove_file(&path).unwrap();
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(include_str!("schema.sql")).unwrap();
+        old.pragma_update(None, "user_version", VERSION).unwrap();
+        assert!(ask().is_err());
+        assert_eq!(
+          old
+            .query_row("SELECT count(*) FROM sqlite_master WHERE name = 'imports'", [], |row| {
+              row.get::<_, i64>(0)
+            })
+            .unwrap(),
+          0
+        );
+        old.pragma_update(None, "user_version", 9).unwrap();
+        assert!(matches!(ask(), Err(Error::Newer(9))));
+      }
+    }
 
     mod history {
       use pretty_assertions::assert_eq;
