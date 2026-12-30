@@ -42,13 +42,13 @@ impl Looks {
     }
   }
 
-  pub const fn is_on(self) -> bool {
-    self.is_on
-  }
-
   pub fn is_due(self) -> bool {
     let may_try = self.not_before.is_none_or(|not_before| not_before <= Instant::now());
     self.is_on && may_try && Look::is_due(self.last, mako_model::now())
+  }
+
+  pub const fn is_on(self) -> bool {
+    self.is_on
   }
 }
 
@@ -563,6 +563,29 @@ mod tests {
         assert_eq!(lose(wrong).await, (Cause::CannotRead, true));
       }
 
+      #[cfg(unix)]
+      #[tokio::test]
+      async fn it_gives_the_cause_of_a_lost_ssh_login() {
+        let folder = tempfile::tempdir().unwrap();
+        let ssh = crate::ssh::stand_in::StandIn::new(folder.path());
+        let source = |ssh| Source::new(Target::new("pi", "pi.lan", SourceType::Ssh)).with_ssh(ssh);
+        for (complaint, code, cause) in [
+          ("me@pi.lan: Permission denied (publickey).", 255, Cause::SshLoginRefused),
+          ("Host key verification failed.", 255, Cause::SshHostKeyChanged),
+          (
+            "ssh: connect to host pi.lan port 22: No route to host",
+            255,
+            Cause::NoAnswer,
+          ),
+          ("sh: not found", 127, Cause::CannotRead),
+        ] {
+          ssh.fail(complaint, code);
+          assert_eq!(lose(source(ssh.path())).await, (cause, false), "{complaint}");
+        }
+        let missing = source(folder.path().join("missing"));
+        assert_eq!(lose(missing).await, (Cause::CannotRead, false));
+      }
+
       #[tokio::test]
       async fn it_gives_the_cause_of_a_lost_truenas() {
         for version in [OLDER, NEWEST] {
@@ -591,29 +614,6 @@ mod tests {
             (Cause::KeyRefused, true)
           );
         }
-      }
-
-      #[cfg(unix)]
-      #[tokio::test]
-      async fn it_gives_the_cause_of_a_lost_ssh_login() {
-        let folder = tempfile::tempdir().unwrap();
-        let ssh = crate::ssh::stand_in::StandIn::new(folder.path());
-        let source = |ssh| Source::new(Target::new("pi", "pi.lan", SourceType::Ssh)).with_ssh(ssh);
-        for (complaint, code, cause) in [
-          ("me@pi.lan: Permission denied (publickey).", 255, Cause::SshLoginRefused),
-          ("Host key verification failed.", 255, Cause::SshHostKeyChanged),
-          (
-            "ssh: connect to host pi.lan port 22: No route to host",
-            255,
-            Cause::NoAnswer,
-          ),
-          ("sh: not found", 127, Cause::CannotRead),
-        ] {
-          ssh.fail(complaint, code);
-          assert_eq!(lose(source(ssh.path())).await, (cause, false), "{complaint}");
-        }
-        let missing = source(folder.path().join("missing"));
-        assert_eq!(lose(missing).await, (Cause::CannotRead, false));
       }
     }
   }

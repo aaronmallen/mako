@@ -11,6 +11,13 @@ struct AppNetwork {
   tx_bytes: f64,
 }
 
+/// A port of an app, and where it is on the host.
+#[derive(Deserialize)]
+struct AppPort {
+  host_ports: Vec<HostPort>,
+  protocol: String,
+}
+
 #[derive(Deserialize)]
 pub struct AppStats {
   pub(super) app_name: String,
@@ -20,13 +27,6 @@ pub struct AppStats {
   memory: u64,
   #[serde(default)]
   networks: Vec<AppNetwork>,
-}
-
-/// A port of an app, and where it is on the host.
-#[derive(Deserialize)]
-struct AppPort {
-  host_ports: Vec<HostPort>,
-  protocol: String,
 }
 
 #[derive(Deserialize)]

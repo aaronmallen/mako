@@ -127,10 +127,6 @@ impl Look {
     Ok(inventory)
   }
 
-  pub const fn is_done(&self) -> bool {
-    self.open.is_empty()
-  }
-
   /// Takes a message if it answers one of the questions, and gives it back if not.
   pub fn hear(&mut self, message: Value) -> Option<Value> {
     let id = message["id"].as_u64();
@@ -140,6 +136,10 @@ impl Look {
     let (_, method) = self.open.swap_remove(index);
     self.answers.insert(method, client::result(message, method));
     None
+  }
+
+  pub const fn is_done(&self) -> bool {
+    self.open.is_empty()
   }
 
   fn take<T: DeserializeOwned>(&mut self, method: &str) -> Result<T, String> {

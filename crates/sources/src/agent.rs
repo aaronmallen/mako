@@ -13,12 +13,31 @@ use crate::{
   tls::{Trust, Verifier},
 };
 
-pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
-
 /// How long the client waits for the next message of an agent.
 const PATIENCE: Duration = Duration::from_secs(20);
 /// The same for a client that asked for fewer snapshots.
 const SLOW_PATIENCE: Duration = Duration::from_secs(30);
+
+pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// The address and the port of an agent, as a URL has them.
+pub fn endpoint(host: &Target) -> Result<(String, u16), Error> {
+  let (address, port) = host.endpoint()?;
+  let address = if address.contains(':') {
+    format!("[{address}]")
+  } else {
+    address
+  };
+  Ok((address, port.unwrap_or(mako_model::AGENT_PORT)))
+}
+
+/// The bytes that this connection has and no other.
+pub fn exported(socket: &Socket) -> Option<[u8; 32]> {
+  match socket.get_ref() {
+    MaybeTlsStream::Rustls(stream) => approval::connection(stream.get_ref().1),
+    _ => None,
+  }
+}
 
 /// Reads an agent. With an interval, it asks for a snapshot that often alone, and drops what comes sooner from an agent
 /// that does not know such a wish.
@@ -215,25 +234,6 @@ pub async fn run(
   }
 }
 
-/// The address and the port of an agent, as a URL has them.
-pub fn endpoint(host: &Target) -> Result<(String, u16), Error> {
-  let (address, port) = host.endpoint()?;
-  let address = if address.contains(':') {
-    format!("[{address}]")
-  } else {
-    address
-  };
-  Ok((address, port.unwrap_or(mako_model::AGENT_PORT)))
-}
-
-/// The bytes that this connection has and no other.
-pub fn exported(socket: &Socket) -> Option<[u8; 32]> {
-  match socket.get_ref() {
-    MaybeTlsStream::Rustls(stream) => approval::connection(stream.get_ref().1),
-    _ => None,
-  }
-}
-
 /// Network delay looks like a small clock difference, so this counts only a gap of two seconds or more.
 fn clock_gap(milliseconds: i64) -> i64 {
   if milliseconds.abs() < 2000 { 0 } else { milliseconds }
@@ -278,17 +278,6 @@ pub mod stand_in {
   use super::*;
   use crate::truenas::stand_in::{Certificate, acceptor_with};
 
-  type Client = WebSocketStream<tokio_rustls::server::TlsStream<TcpStream>>;
-
-  /// What it does with a protected request of a Mako that it approved.
-  #[derive(Clone, Debug)]
-  pub enum Reaction {
-    /// It does what the request asks.
-    Act,
-    Say(Outcome),
-    Silent,
-  }
-
   /// What it does when a Mako asks for approval.
   #[derive(Clone, Copy, Debug, Eq, PartialEq)]
   pub enum Asked {
@@ -298,12 +287,36 @@ pub mod stand_in {
     Silent,
   }
 
+  type Client = WebSocketStream<tokio_rustls::server::TlsStream<TcpStream>>;
+
+  /// Keeps a request on the list for as long as its connection holds this.
+  struct Listed<'a> {
+    id: ApprovalId,
+    script: &'a Mutex<Script>,
+  }
+
+  impl Drop for Listed<'_> {
+    fn drop(&mut self) {
+      let mut script = self.script.lock().unwrap();
+      script.petitions.retain(|petition| petition.id != self.id);
+    }
+  }
+
   /// A request that waits for `confirm` or `end`.
   #[derive(Clone, Copy, Debug)]
   pub struct Petition {
     pub code: Code,
     pub id: ApprovalId,
     pub key: PublicKey,
+  }
+
+  /// What it does with a protected request of a Mako that it approved.
+  #[derive(Clone, Debug)]
+  pub enum Reaction {
+    /// It does what the request asks.
+    Act,
+    Say(Outcome),
+    Silent,
   }
 
   pub struct Script {
@@ -548,19 +561,6 @@ pub mod stand_in {
     }
   }
 
-  /// Keeps a request on the list for as long as its connection holds this.
-  struct Listed<'a> {
-    id: ApprovalId,
-    script: &'a Mutex<Script>,
-  }
-
-  impl Drop for Listed<'_> {
-    fn drop(&mut self) {
-      let mut script = self.script.lock().unwrap();
-      script.petitions.retain(|petition| petition.id != self.id);
-    }
-  }
-
   /// What every connection hears of.
   #[derive(Clone, Debug)]
   enum Tell {
@@ -788,6 +788,51 @@ mod tests {
 
     const SLOW: Option<Duration> = Some(Duration::from_secs(10));
 
+    /// Connects once to an agent that acts as 26.12.1 did, and says why that ended.
+    async fn connect_once(
+      certificate: Certificate,
+      secret: &str,
+      token: Option<String>,
+      interval: Option<Duration>,
+    ) -> (Error, Option<Event>) {
+      let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+      let host = Target::new("box", &listener.local_addr().unwrap().to_string(), SourceType::Agent);
+      let expected = format!(r#"{{"type":"hello","secret":"{secret}"}}"#);
+      tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let stream = acceptor(&certificate).accept(stream).await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let hello = socket.next().await.unwrap().unwrap();
+        let answer = if hello.to_text().unwrap() == expected {
+          r#"{"type":"welcome","interval_ms":1000,"now":0,"version":"26.12.1"}"#
+        } else {
+          r#"{"type":"refused"}"#
+        };
+        socket.send(Message::text(answer)).await.unwrap();
+        socket.next().await;
+      });
+      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let error = run(
+        &host,
+        token.as_ref(),
+        (None, &AskKey::default()),
+        interval,
+        &mut Reporter::new(sender, None),
+      )
+      .await
+      .unwrap_err();
+      while let Some(event) = receiver.recv().await {
+        let Event::Agent {
+          orders, ..
+        } = event
+        else {
+          return (error, Some(event));
+        };
+        assert_eq!(orders, None);
+      }
+      (error, None)
+    }
+
     /// Connects to an agent that acts as 26.12.2 did and has a snapshot for each of these seconds. It returns what the
     /// agent was asked for, the times of the snapshots that arrived, and how long Mako waited for more.
     async fn connect_to_second_release(seconds: i64, interval: Option<Duration>) -> (String, Vec<i64>, Duration) {
@@ -843,51 +888,6 @@ mod tests {
         }
       }
       (wish.0, times, ended.1 - wish.1)
-    }
-
-    /// Connects once to an agent that acts as 26.12.1 did, and says why that ended.
-    async fn connect_once(
-      certificate: Certificate,
-      secret: &str,
-      token: Option<String>,
-      interval: Option<Duration>,
-    ) -> (Error, Option<Event>) {
-      let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-      let host = Target::new("box", &listener.local_addr().unwrap().to_string(), SourceType::Agent);
-      let expected = format!(r#"{{"type":"hello","secret":"{secret}"}}"#);
-      tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let stream = acceptor(&certificate).accept(stream).await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-        let hello = socket.next().await.unwrap().unwrap();
-        let answer = if hello.to_text().unwrap() == expected {
-          r#"{"type":"welcome","interval_ms":1000,"now":0,"version":"26.12.1"}"#
-        } else {
-          r#"{"type":"refused"}"#
-        };
-        socket.send(Message::text(answer)).await.unwrap();
-        socket.next().await;
-      });
-      let (sender, mut receiver) = mpsc::unbounded_channel();
-      let error = run(
-        &host,
-        token.as_ref(),
-        (None, &AskKey::default()),
-        interval,
-        &mut Reporter::new(sender, None),
-      )
-      .await
-      .unwrap_err();
-      while let Some(event) = receiver.recv().await {
-        let Event::Agent {
-          orders, ..
-        } = event
-        else {
-          return (error, Some(event));
-        };
-        assert_eq!(orders, None);
-      }
-      (error, None)
     }
 
     #[tokio::test]

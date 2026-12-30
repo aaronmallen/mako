@@ -820,6 +820,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn it_says_read_only_only_when_truenas_agreed() {
+      let refusal = json!({"code":-32001,"message":"no"});
+      for (version, answer, detail) in [
+        (NEWEST, Some(Ok(Value::Null)), "API v27.0.0 · read-only login"),
+        (NEWEST, Some(Ok(json!(false))), "API v27.0.0"),
+        (NEWEST, Some(Ok(json!({"readonly":true}))), "API v27.0.0"),
+        (NEWEST, Some(Err(refusal)), "API v27.0.0"),
+        (OLDER, None, "API v25.10.0"),
+      ] {
+        let nas = StandIn::start(version).await;
+        if let Some(answer) = answer {
+          nas.on("privilege.become_readonly", move |_| match answer.clone() {
+            Ok(result) => Answer::Result(result),
+            Err(error) => Answer::Error(error),
+          });
+        }
+        let events = collect(&nas.address, None).await;
+        assert!(
+          matches!(&events[1], Event::Connected(shown) if shown == detail),
+          "{events:?}"
+        );
+        assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
+        let script = nas.script();
+        let first: Vec<&str> = script
+          .received
+          .iter()
+          .take(2)
+          .map(|(method, _)| method.as_str())
+          .collect();
+        assert_eq!(first, ["auth.login_with_api_key", "privilege.become_readonly"]);
+      }
+    }
+
+    #[tokio::test]
     async fn it_says_when_the_app_list_has_not_arrived() {
       let app = json!({"name":"photos","state":"RUNNING"});
       type Case = (&'static str, fn(Value) -> Answer, Value, &'static [Option<usize>]);
@@ -861,40 +895,6 @@ mod tests {
           while !matches!(receiver.recv().await.unwrap(), Event::Disconnected { .. }) {}
         }
         task.abort();
-      }
-    }
-
-    #[tokio::test]
-    async fn it_says_read_only_only_when_truenas_agreed() {
-      let refusal = json!({"code":-32001,"message":"no"});
-      for (version, answer, detail) in [
-        (NEWEST, Some(Ok(Value::Null)), "API v27.0.0 · read-only login"),
-        (NEWEST, Some(Ok(json!(false))), "API v27.0.0"),
-        (NEWEST, Some(Ok(json!({"readonly":true}))), "API v27.0.0"),
-        (NEWEST, Some(Err(refusal)), "API v27.0.0"),
-        (OLDER, None, "API v25.10.0"),
-      ] {
-        let nas = StandIn::start(version).await;
-        if let Some(answer) = answer {
-          nas.on("privilege.become_readonly", move |_| match answer.clone() {
-            Ok(result) => Answer::Result(result),
-            Err(error) => Answer::Error(error),
-          });
-        }
-        let events = collect(&nas.address, None).await;
-        assert!(
-          matches!(&events[1], Event::Connected(shown) if shown == detail),
-          "{events:?}"
-        );
-        assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
-        let script = nas.script();
-        let first: Vec<&str> = script
-          .received
-          .iter()
-          .take(2)
-          .map(|(method, _)| method.as_str())
-          .collect();
-        assert_eq!(first, ["auth.login_with_api_key", "privilege.become_readonly"]);
       }
     }
 

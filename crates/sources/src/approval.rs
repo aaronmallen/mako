@@ -64,6 +64,13 @@ impl Default for AskKey {
   }
 }
 
+/// One protected request on its way to the agent.
+struct Errand {
+  is_sent: Arc<AtomicBool>,
+  request: Protected,
+  tell: oneshot::Sender<Result<Outcome, NotSent>>,
+}
+
 /// Why Mako has no key for an agent that approved it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum KeyMissing {
@@ -122,24 +129,17 @@ impl ProtectedRequests {
   }
 }
 
-/// These belong to a connection that has ended.
-impl Default for ProtectedRequests {
-  fn default() -> Self {
-    Self(mpsc::unbounded_channel().0)
-  }
-}
-
 impl fmt::Debug for ProtectedRequests {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     formatter.write_str("ProtectedRequests")
   }
 }
 
-/// One protected request on its way to the agent.
-struct Errand {
-  is_sent: Arc<AtomicBool>,
-  request: Protected,
-  tell: oneshot::Sender<Result<Outcome, NotSent>>,
+/// These belong to a connection that has ended.
+impl Default for ProtectedRequests {
+  fn default() -> Self {
+    Self(mpsc::unbounded_channel().0)
+  }
 }
 
 /// What one connection with an agent knows about the approval.
@@ -616,6 +616,21 @@ mod tests {
       assert_eq!(*lab.asked.lock().unwrap(), 0);
     }
 
+    /// It does not need the key to see that, nor does it matter that this computer trusts the new certificate.
+    #[tokio::test]
+    async fn it_sees_another_certificate_without_a_key_and_when_the_system_trusts_it() {
+      let mut lab = Lab::new().await;
+      let known = lab.agent.approve(lab.key().public());
+      let presented = lab.agent.change_certificate();
+      crate::tls::TEST_ROOTS.lock().unwrap().push(lab.agent.certificate());
+      lab.run_with(Some(known.clone()), || Err(KeyMissing::None));
+      let changed = Approval::CertificateChanged {
+        known: known.certificate.to_string(),
+        presented,
+      };
+      assert_eq!(lab.approval().await, changed);
+    }
+
     /// Whoever answers with another certificate gets nothing that tells which Mako this is.
     #[tokio::test]
     async fn it_tells_nothing_to_an_agent_with_another_certificate() {
@@ -649,21 +664,6 @@ mod tests {
           .all(|(heard, start)| heard.starts_with(start))
       );
       assert_eq!(*lab.asked.lock().unwrap(), 1);
-    }
-
-    /// It does not need the key to see that, nor does it matter that this computer trusts the new certificate.
-    #[tokio::test]
-    async fn it_sees_another_certificate_without_a_key_and_when_the_system_trusts_it() {
-      let mut lab = Lab::new().await;
-      let known = lab.agent.approve(lab.key().public());
-      let presented = lab.agent.change_certificate();
-      crate::tls::TEST_ROOTS.lock().unwrap().push(lab.agent.certificate());
-      lab.run_with(Some(known.clone()), || Err(KeyMissing::None));
-      let changed = Approval::CertificateChanged {
-        known: known.certificate.to_string(),
-        presented,
-      };
-      assert_eq!(lab.approval().await, changed);
     }
   }
 }

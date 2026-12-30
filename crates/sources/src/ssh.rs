@@ -80,6 +80,52 @@ async fn complaint(stderr: impl AsyncReadExt + Unpin) -> String {
   text
 }
 
+/// Says why `ssh` ended before the host sent anything. It ends with the same number for a refused login and for a host
+/// that does not answer, so its words decide. They are English on every system. A host can send a text of its own
+/// before them, so only the last two lines count.
+fn explain(complaint: &str, code: i32) -> Error {
+  let last = last_line(complaint);
+  if code != SSH_FAILED {
+    return Error::SshShell(last);
+  }
+  let mut end = complaint
+    .lines()
+    .map(str::trim)
+    .filter(|line| !line.is_empty())
+    .rev()
+    .take(2);
+  if last == "Host key verification failed." {
+    Error::SshHostKey(last)
+  } else if end.any(is_refusal) {
+    Error::SshLogin(last)
+  } else {
+    Error::Ssh(last)
+  }
+}
+
+/// Whether `ssh` says here that the host took no key, such as `me@pi.lan: Permission denied (publickey,password).`
+fn is_refusal(line: &str) -> bool {
+  let methods = line
+    .strip_suffix(").")
+    .and_then(|line| line.rsplit_once("Permission denied ("));
+  let is_denied = methods.is_some_and(|(who, methods)| {
+    (who.is_empty() || who.ends_with(": "))
+      && methods
+        .chars()
+        .all(|letter| letter.is_ascii_alphanumeric() || ",-".contains(letter))
+  });
+  is_denied || line.starts_with("Received disconnect from ") && line.ends_with(": Too many authentication failures")
+}
+
+fn last_line(complaint: &str) -> String {
+  complaint
+    .lines()
+    .map(str::trim)
+    .rfind(|line| !line.is_empty())
+    .unwrap_or("connection closed")
+    .to_owned()
+}
+
 /// Looks at the host when that is due, over a connection of its own. So a look that takes long holds no reading up.
 async fn look(program: &Path, host: &Target, looks: Looks) -> Result<Inventory, String> {
   looks.due().await;
@@ -157,52 +203,6 @@ fn shell(program: &Path, host: &Target) -> Result<Child, Error> {
     .spawn()
     .map_err(Error::SshProgram)?;
   Ok(child)
-}
-
-/// Says why `ssh` ended before the host sent anything. It ends with the same number for a refused login and for a host
-/// that does not answer, so its words decide. They are English on every system. A host can send a text of its own
-/// before them, so only the last two lines count.
-fn explain(complaint: &str, code: i32) -> Error {
-  let last = last_line(complaint);
-  if code != SSH_FAILED {
-    return Error::SshShell(last);
-  }
-  let mut end = complaint
-    .lines()
-    .map(str::trim)
-    .filter(|line| !line.is_empty())
-    .rev()
-    .take(2);
-  if last == "Host key verification failed." {
-    Error::SshHostKey(last)
-  } else if end.any(is_refusal) {
-    Error::SshLogin(last)
-  } else {
-    Error::Ssh(last)
-  }
-}
-
-/// Whether `ssh` says here that the host took no key, such as `me@pi.lan: Permission denied (publickey,password).`
-fn is_refusal(line: &str) -> bool {
-  let methods = line
-    .strip_suffix(").")
-    .and_then(|line| line.rsplit_once("Permission denied ("));
-  let is_denied = methods.is_some_and(|(who, methods)| {
-    (who.is_empty() || who.ends_with(": "))
-      && methods
-        .chars()
-        .all(|letter| letter.is_ascii_alphanumeric() || ",-".contains(letter))
-  });
-  is_denied || line.starts_with("Received disconnect from ") && line.ends_with(": Too many authentication failures")
-}
-
-fn last_line(complaint: &str) -> String {
-  complaint
-    .lines()
-    .map(str::trim)
-    .rfind(|line| !line.is_empty())
-    .unwrap_or("connection closed")
-    .to_owned()
 }
 
 /// A stand-in for the `ssh` program in tests, which does what a test tells it to.
@@ -375,6 +375,15 @@ Host key verification failed.\r
     }
 
     #[tokio::test]
+    async fn it_fails_when_the_connection_breaks_half_way() {
+      let half = "cat > /dev/null; printf '@@ on Linux\\n@@ kernel\\n 6.1\\n 0\\n'";
+      assert_eq!(look_with("half", half).await, Err("the look ended half way".into()));
+      let broken = format!("{half}; echo 'client_loop: send disconnect: Broken pipe' >&2; exit 255");
+      let error = look_with("broken", &broken).await.unwrap_err();
+      assert_eq!(error, "client_loop: send disconnect: Broken pipe");
+    }
+
+    #[tokio::test]
     async fn it_reads_the_same_as_an_agent_would() {
       let over_ssh = look_with("same", "exec sh -c \"$last\"").await.unwrap();
       let direct = inventory::read().unwrap();
@@ -388,15 +397,6 @@ Host key verification failed.\r
       };
       assert_eq!(names(&over_ssh), names(&direct));
       assert!(over_ssh.ports().failure().is_none(), "{:?}", over_ssh.ports());
-    }
-
-    #[tokio::test]
-    async fn it_fails_when_the_connection_breaks_half_way() {
-      let half = "cat > /dev/null; printf '@@ on Linux\\n@@ kernel\\n 6.1\\n 0\\n'";
-      assert_eq!(look_with("half", half).await, Err("the look ended half way".into()));
-      let broken = format!("{half}; echo 'client_loop: send disconnect: Broken pipe' >&2; exit 255");
-      let error = look_with("broken", &broken).await.unwrap_err();
-      assert_eq!(error, "client_loop: send disconnect: Broken pipe");
     }
 
     #[tokio::test]
