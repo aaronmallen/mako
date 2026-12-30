@@ -1,4 +1,4 @@
-//! `log.md`, where Mako adds what changed and people write why.
+//! `log.md`, where Mako adds what changed and people write why. `lab-log.md` has the same form.
 //!
 //! Every byte that is not a new entry of Mako stays as it is. So this takes the text apart into pieces that together
 //! are the whole file, and puts new ones between them.
@@ -435,9 +435,9 @@ pub fn day(at: i64) -> Date {
   TimeZone::UTC.to_datetime(time(at)).date()
 }
 
-/// A log with nothing in it.
-pub fn empty(host: &str) -> String {
-  format!("{TITLE}{host}\n\n<!-- mako log {VERSION} -->\n\n{TIMES}\n")
+/// A log with nothing in it, of a host or of the lab.
+pub fn empty(name: &str) -> String {
+  format!("{TITLE}{name}\n\n<!-- mako log {VERSION} -->\n\n{TIMES}\n")
 }
 
 /// The name of an entry and its two times, in a mark that starts with these words.

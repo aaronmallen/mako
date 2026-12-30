@@ -41,13 +41,16 @@ impl Folder {
     })
   }
 
+  /// Puts the words of a person in the log of the lab, unless somebody changed the same words meanwhile. The first ones
+  /// make the file.
+  pub fn change_lab(&self, change: &Change) -> Result<Noted, Problem> {
+    self.clear_lab()?;
+    change_in(&self.root, LAB, "the lab", change).map_err(of_lab)
+  }
+
   /// Puts the words of a person in the log of a host, unless somebody changed the same words meanwhile.
   pub fn change_log(&self, record: &Record, change: &Change) -> Result<Noted, Problem> {
-    Lock::take(&self.path(record))?.edit(log::NAME, |old| {
-      let text = old.map_or_else(|| log::empty(&record.name), Into::into);
-      let (new, noted) = page::change(&text, change)?;
-      Ok(((new != text).then_some(new), noted))
-    })
+    change_in(&self.path(record), log::NAME, &record.name, change)
   }
 
   /// Refuses to write among files that a newer Mako wrote.
@@ -87,13 +90,7 @@ impl Folder {
 
   /// The names of second copies that a sync tool made when two computers changed one file. Mako leaves them alone.
   pub fn copies(&self, record: &Record) -> Vec<String> {
-    let entries = fs::read_dir(self.path(record)).into_iter().flatten().flatten();
-    let mut copies: Vec<String> = entries
-      .filter_map(|entry| entry.file_name().into_string().ok())
-      .filter(|name| is_copy(name))
-      .collect();
-    copies.sort();
-    copies
+    copies_in(&self.path(record), &[log::NAME, notes::NAME])
   }
 
   /// Finds the docs of a host, and first does what waits for them: a new name, or an end. `others` gives the folders of
@@ -170,6 +167,19 @@ impl Folder {
     Ok(Spot::Ready(self.path(record)))
   }
 
+  /// The names of second copies of the lab's log, as `copies` gives those of a host.
+  pub fn lab_copies(&self) -> Vec<String> {
+    copies_in(&self.root, &[LAB])
+  }
+
+  /// Reads the log of the lab, as `log` does that of a host. It is empty while a folder has its name.
+  pub fn lab_log(&self, seen: Option<Stamp>) -> Result<Option<(Stamp, Page)>, Problem> {
+    if self.root.join(LAB).is_dir() {
+      return Ok((seen != Some(Stamp::default())).then(Default::default));
+    }
+    read_log(&self.root, LAB, seen, Instant::now()).map_err(of_lab)
+  }
+
   /// Reads the log of a host, unless it looks as it was at `seen` and that is not long ago.
   pub fn log(&self, record: &Record, seen: Option<Stamp>) -> Result<Option<(Stamp, Page)>, Problem> {
     self.log_at(record, seen, Instant::now())
@@ -186,8 +196,14 @@ impl Folder {
     self.root.join(record.folder.as_deref().unwrap_or_default())
   }
 
+  /// Keeps a text for the lab's log that the user did not choose in a file beside it, and returns the name of that file.
+  pub fn set_lab_aside(&self, text: &str, at: i64) -> Result<String, Problem> {
+    notes::set_aside(&self.root, LAB, text, at)
+  }
+
   /// Removes what a Mako that stopped in the middle left behind. It follows no link out of the root.
   pub fn sweep(&self) -> Result<(), Problem> {
+    file::sweep(&self.root)?;
     for folder in self.folders()? {
       let folder = self.root.join(folder);
       if !folder.is_symlink() {
@@ -377,26 +393,7 @@ impl Folder {
 
   /// The same as `log`, at this time.
   fn log_at(&self, record: &Record, seen: Option<Stamp>, now: Instant) -> Result<Option<(Stamp, Page)>, Problem> {
-    let folder = self.path(record);
-    // Before the read, so that a change during it counts as new the next time.
-    let state = match fs::metadata(folder.join(log::NAME)) {
-      Err(error) if error.kind() == ErrorKind::NotFound => (0, None),
-      data => {
-        let data = data?;
-        (data.len(), data.modified().ok())
-      }
-    };
-    let stamp = Stamp {
-      read: Some(now),
-      state,
-    };
-    let seen = seen.filter(|seen| seen.state == state).and_then(|seen| seen.read);
-    if seen.is_some_and(|read| now.duration_since(read) < FRESH) {
-      return Ok(None);
-    }
-    let text = file::read(&folder, log::NAME)?;
-    let page = text.map_or_else(|| Ok(Page::default()), |text| Page::parse(&text))?;
-    Ok(Some((stamp, page)))
+    read_log(&self.path(record), log::NAME, seen, now)
   }
 
   /// The folders here that can be of a host with this name, those with docs first. One can be of an older Mako that did
@@ -487,13 +484,33 @@ pub fn look_into(root: &Path, hosts: &[&str]) -> Result<Holds, Unfit> {
   })
 }
 
-/// Whether a name is what Syncthing, Dropbox, Nextcloud, iCloud and others give a second copy.
-fn is_copy(name: &str) -> bool {
+/// Puts the words of a person in this log. `title` is what a new one is about.
+fn change_in(folder: &Path, name: &str, title: &str, change: &Change) -> Result<Noted, Problem> {
+  Lock::take(folder)?.edit(name, |old| {
+    let text = old.map_or_else(|| log::empty(title), Into::into);
+    let (new, noted) = page::change(&text, change)?;
+    Ok(((new != text).then_some(new), noted))
+  })
+}
+
+/// The second copies here of the files with these names.
+fn copies_in(folder: &Path, files: &[&str]) -> Vec<String> {
+  let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+  let mut copies: Vec<String> = entries
+    .filter_map(|entry| entry.file_name().into_string().ok())
+    .filter(|name| files.iter().any(|file| is_copy(name, file)) && !folder.join(name).is_dir())
+    .collect();
+  copies.sort();
+  copies
+}
+
+/// Whether a name is what Syncthing, Dropbox, Nextcloud, iCloud and others give a second copy of this file.
+fn is_copy(name: &str, file: &str) -> bool {
   let name = name.to_lowercase();
   let Some(stem) = name.strip_suffix(".md") else {
     return false;
   };
-  let Some(rest) = stem.strip_prefix("log").or_else(|| stem.strip_prefix("notes")) else {
+  let Some(rest) = stem.strip_prefix(file.trim_end_matches(".md")) else {
     return false;
   };
   let is_number = |text: &str| !text.is_empty() && text.chars().all(|character| character.is_ascii_digit());
@@ -501,6 +518,37 @@ fn is_copy(name: &str) -> bool {
   rest.starts_with(".sync-conflict-")
     || rest.strip_prefix(' ').is_some_and(is_number)
     || in_brackets.is_some_and(|words| is_number(words) || words.contains("conflict"))
+}
+
+/// The problem with the name of the lab's file, since a log does not know its own.
+fn of_lab(problem: Problem) -> Problem {
+  match problem {
+    Problem::Broken(_) => Problem::Broken(LAB.into()),
+    problem => problem,
+  }
+}
+
+/// Reads this log, unless it looks as it was at `seen` and that is not long before `now`.
+fn read_log(folder: &Path, name: &str, seen: Option<Stamp>, now: Instant) -> Result<Option<(Stamp, Page)>, Problem> {
+  // Before the read, so that a change during it counts as new the next time.
+  let state = match fs::metadata(folder.join(name)) {
+    Err(error) if error.kind() == ErrorKind::NotFound => (0, None),
+    data => {
+      let data = data?;
+      (data.len(), data.modified().ok())
+    }
+  };
+  let stamp = Stamp {
+    read: Some(now),
+    state,
+  };
+  let seen = seen.filter(|seen| seen.state == state).and_then(|seen| seen.read);
+  if seen.is_some_and(|read| now.duration_since(read) < FRESH) {
+    return Ok(None);
+  }
+  let text = file::read(folder, name)?;
+  let page = text.map_or_else(|| Ok(Page::default()), |text| Page::parse(&text))?;
+  Ok(Some((stamp, page)))
 }
 
 #[cfg(test)]
@@ -598,6 +646,232 @@ mod tests {
 
   mod folder {
     use super::*;
+
+    mod change_lab {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+      use crate::{Place, Theirs};
+
+      const START: &str = "# Change log of the lab\n\n<!-- mako log 1 -->\n\nAll times are in UTC.\n";
+
+      fn change(from: &str, to: &str, id: &str, before: Option<&str>, text: Option<&str>) -> Change {
+        Change {
+          before: before.map(Into::into),
+          place: Place::Yours {
+            day: to.parse().unwrap(),
+            from: from.parse().ok(),
+            id: id.into(),
+          },
+          text: text.map(Into::into),
+        }
+      }
+
+      fn done(noted: Result<Noted, Problem>) -> String {
+        match noted {
+          Ok(Noted::Done(id)) => id,
+          other => panic!("{other:?}"),
+        }
+      }
+
+      fn new(text: &str) -> Change {
+        change("", "2026-12-27", "", None, Some(text))
+      }
+
+      #[test]
+      fn it_gives_the_same_text_as_in_the_log_of_a_host() {
+        let start = format!(
+          "{START}\nBought it used\n\n## 2026-12-27\n\n### You wrote\n\nBy hand\n\nTyped  \n\n## 2026-12-20\n\n* More\n"
+        );
+        for start in [start.clone(), start.replace('\n', "\r\n")] {
+          let shared = tempfile::tempdir().unwrap();
+          let mut mako = Mako::new(shared.path());
+          mako.sync("pi", "6.1", 1, true).unwrap();
+          let record = mako.record("pi").clone();
+          let folder = Folder::open(shared.path()).unwrap();
+          let files = ["lab-log.md", "pi/log.md"].map(|name| shared.path().join(name));
+          for file in &files {
+            fs::write(file, &start).unwrap();
+          }
+          // What each file holds, with one name for the entry that each gave its own.
+          let same = |ids: &[String; 2]| {
+            let texts = [0, 1].map(|at| fs::read_to_string(&files[at]).unwrap().replace(&ids[at], "you-1"));
+            assert_eq!(texts[0], texts[1]);
+            texts[0].clone()
+          };
+          let both = |ids: &[String; 2], from: &str, to: &str, before: Option<&str>, text: Option<&str>| {
+            let [lab, host] = ids.each_ref().map(|id| change(from, to, id, before, text));
+            [done(folder.change_lab(&lab)), done(folder.change_log(&record, &host))]
+          };
+          let (day, other) = ("2026-12-27", "2026-12-24");
+          let none = [String::new(), String::new()];
+          let ids = both(&none, "", day, None, Some("Switch\n\n# new"));
+          let added = same(&ids);
+          both(&ids, day, day, Some("Switch\n\n# new"), Some("Rack"));
+          assert_ne!(same(&ids), added);
+          both(&ids, day, other, Some("Rack"), Some("Rack"));
+          let moved = same(&ids);
+          assert!(moved.contains("## 2026-12-24"), "{moved}");
+          both(&ids, other, other, Some("Rack"), None);
+          assert_eq!(fs::read_to_string(&files[0]).unwrap(), start);
+          both(&ids, other, other, None, Some("Rack"));
+          assert_eq!(same(&ids), moved);
+          both(&ids, other, other, Some("Rack"), None);
+          let by_hand = "By hand\n\nTyped";
+          let ids = both(&none, day, day, Some(by_hand), Some("Mine"));
+          same(&ids);
+        }
+      }
+
+      #[cfg(unix)]
+      #[test]
+      fn it_keeps_a_link_and_the_rights_of_the_file() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let (shared, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let target = elsewhere.path().join("ours.md");
+        fs::write(&target, START).unwrap();
+        let set = |mode| fs::set_permissions(&target, fs::Permissions::from_mode(mode)).unwrap();
+        set(0o640);
+        let link = shared.path().join("lab-log.md");
+        symlink(&target, &link).unwrap();
+        let folder = Folder::open(shared.path()).unwrap();
+        done(folder.change_lab(&new("Switch")));
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o640);
+        let text = fs::read_to_string(&target).unwrap();
+        assert!(text.contains("Switch"), "{text}");
+        set(0o440);
+        assert_eq!(folder.change_lab(&new("Rack")), Err(Problem::ReadOnly));
+        assert_eq!(fs::read_to_string(&target).unwrap(), text);
+      }
+
+      #[test]
+      fn it_keeps_what_another_program_saves_at_the_last_moment() {
+        let shared = tempfile::tempdir().unwrap();
+        let folder = Folder::open(shared.path()).unwrap();
+        let path = shared.path().join("lab-log.md");
+        save_meanwhile(&path, &format!("{START}\nTheirs\n"));
+        done(folder.change_lab(&new("Mine")));
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\nTheirs\n") && text.contains("\nMine\n"), "{text}");
+      }
+
+      #[test]
+      fn it_keeps_what_two_makos_write_at_the_same_moment() {
+        let shared = tempfile::tempdir().unwrap();
+        std::thread::scope(|scope| {
+          for own in ["a", "b"] {
+            let folder = Folder::open(shared.path()).unwrap();
+            scope.spawn(move || {
+              for number in 1..=20 {
+                done(folder.change_lab(&new(&format!("Entry {own}{number}."))));
+              }
+            });
+          }
+        });
+        let folder = Folder::open(shared.path()).unwrap();
+        let text = fs::read_to_string(shared.path().join("lab-log.md")).unwrap();
+        for own in ["a", "b"] {
+          for number in 1..=20 {
+            assert_eq!(text.matches(&format!("Entry {own}{number}.\n")).count(), 1, "{text}");
+          }
+        }
+        let day = "2026-12-27";
+        let id = done(folder.change_lab(&new("Switch")));
+        done(folder.change_lab(&change(day, day, &id, Some("Switch"), Some("Theirs"))));
+        let theirs = Theirs {
+          day: day.parse().ok(),
+          text: "Theirs".into(),
+        };
+        assert_eq!(
+          folder.change_lab(&change(day, day, &id, Some("Switch"), Some("Mine"))),
+          Ok(Noted::Changed(Some(theirs)))
+        );
+      }
+
+      #[test]
+      fn it_leaves_what_it_cannot_read() {
+        let newer = START.replace("log 1", "log 2");
+        let broken = || Problem::Broken("lab-log.md".into());
+        for (bytes, problem) in [
+          (&b"\xff\xfe\0"[..], broken()),
+          (b"# My lab\n\nMine\n", broken()),
+          (newer.as_bytes(), Problem::Newer),
+        ] {
+          let shared = tempfile::tempdir().unwrap();
+          let path = shared.path().join("lab-log.md");
+          fs::write(&path, bytes).unwrap();
+          let folder = Folder::open(shared.path()).unwrap();
+          assert_eq!(folder.lab_log(None), Err(problem.clone()));
+          assert_eq!(folder.change_lab(&new("Mine")), Err(problem));
+          assert_eq!(fs::read(&path).unwrap(), bytes);
+          assert_eq!(names(shared.path()), ["lab-log.md"]);
+        }
+        let shared = tempfile::tempdir().unwrap();
+        let root = shared.path().join("docs");
+        fs::create_dir(&root).unwrap();
+        let folder = Folder::open(&root).unwrap();
+        fs::remove_dir(&root).unwrap();
+        assert_eq!(folder.change_lab(&new("Mine")), Err(Problem::Gone));
+        assert!(!root.exists());
+      }
+
+      #[test]
+      fn it_makes_the_file_with_the_first_entry() {
+        let shared = tempfile::tempdir().unwrap();
+        let folder = Folder::open(shared.path()).unwrap();
+        let day = "2026-12-27";
+        // Nothing is there to delete.
+        done(folder.change_lab(&change(day, day, "you-8c1f03", None, None)));
+        assert!(names(shared.path()).is_empty());
+        let id = done(folder.change_lab(&new("New switch in the rack.")));
+        assert_eq!(names(shared.path()), ["lab-log.md"]);
+        assert_eq!(
+          fs::read_to_string(shared.path().join("lab-log.md")).unwrap(),
+          format!("{START}\n## {day}\n\n### You wrote\n\n<!-- mako {id} -->\n\nNew switch in the rack.\n")
+        );
+      }
+
+      #[test]
+      fn it_moves_the_folder_of_a_host_out_of_the_way() {
+        let shared = tempfile::tempdir().unwrap();
+        let mut old = Mako::new(shared.path());
+        old.sync("old", "6.1", 1, true).unwrap();
+        fs::rename(shared.path().join("old"), shared.path().join("lab-log.md")).unwrap();
+        let folder = Folder::open(shared.path()).unwrap();
+        let (stamp, page) = folder.lab_log(None).unwrap().unwrap();
+        assert_eq!(page, Page::default());
+        assert_eq!(folder.lab_log(Some(stamp)), Ok(None));
+        done(folder.change_lab(&new("Switch")));
+        assert_eq!(names(shared.path()), ["lab-log.md", "lab-log.md (2)"]);
+        let (_, page) = folder.lab_log(Some(stamp)).unwrap().unwrap();
+        assert_eq!(page.items.len(), 1);
+      }
+
+      #[test]
+      fn it_writes_a_file_that_the_work_on_hosts_leaves_alone() {
+        let shared = tempfile::tempdir().unwrap();
+        done(Folder::open(shared.path()).unwrap().change_lab(&new("Switch")));
+        let read = || fs::read(shared.path().join("lab-log.md")).unwrap();
+        let before = read();
+        // An older Mako looks only at the folders here too.
+        let mut mako = Mako::new(shared.path());
+        mako.sync("pi", "6.1", 1, true).unwrap();
+        mako.sync("lab", "6.1", 1, true).unwrap();
+        mako.rename("pi", "berry");
+        mako.sync("berry", "6.2", 2, true).unwrap();
+        mako.record("berry").start_anew(1_798_362_000_000);
+        mako.sync("berry", "7.0", 3, true).unwrap();
+        Folder::open(shared.path()).unwrap().sweep().unwrap();
+        assert_eq!(look_into(shared.path(), &["berry", "lab-log.md"]), Ok(Holds::Docs(1)));
+        assert_eq!(read(), before);
+        assert_eq!(
+          names(shared.path()),
+          ["berry", "berry (until 27 Dec 2026)", "lab", "lab-log.md"]
+        );
+      }
+    }
 
     mod change_log {
       use mako_model::EntryKind;
@@ -1004,6 +1278,64 @@ mod tests {
       }
     }
 
+    mod lab_copies {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_names_the_copies_of_the_file_of_the_lab_alone() {
+        let shared = tempfile::tempdir().unwrap();
+        let copies = [
+          "lab-log (1).md",
+          "lab-log (conflicted copy 2026-12-27 101500).md",
+          "lab-log.sync-conflict-20261227-101500-ABCDEFG.md",
+        ];
+        for name in copies
+          .iter()
+          .chain(&["lab-log.md", "lab-logs.md", "log 2.md", "notes 2.md"])
+        {
+          fs::write(shared.path().join(name), "").unwrap();
+        }
+        // A host can have such a name.
+        fs::create_dir(shared.path().join("lab-log 2.md")).unwrap();
+        let folder = Folder::open(shared.path()).unwrap();
+        folder.set_lab_aside("Mine", 0).unwrap();
+        assert_eq!(folder.lab_copies(), copies);
+      }
+    }
+
+    mod lab_log {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+      use crate::ItemKind;
+
+      #[test]
+      fn it_reads_the_sample_of_the_page() {
+        let page = include_str!("../../../docs/docs-folder.md");
+        let sample = page.split("### `lab-log.md`\n\n```markdown\n").nth(1).unwrap();
+        let sample = sample.split("```").next().unwrap();
+        let shared = tempfile::tempdir().unwrap();
+        let folder = Folder::open(shared.path()).unwrap();
+        let (stamp, page) = folder.lab_log(None).unwrap().unwrap();
+        assert_eq!(page, Page::default());
+        assert_eq!(folder.lab_log(Some(stamp)), Ok(None));
+        assert!(names(shared.path()).is_empty());
+        fs::write(shared.path().join("lab-log.md"), sample).unwrap();
+        let (stamp, page) = folder.lab_log(Some(stamp)).unwrap().unwrap();
+        let days: Vec<String> = page.items.iter().map(|item| item.day.unwrap().to_string()).collect();
+        assert_eq!(days, ["2026-12-27", "2026-12-20"]);
+        assert!(
+          page
+            .items
+            .iter()
+            .all(|item| matches!(item.kind, ItemKind::Yours { .. }))
+        );
+        assert_eq!(folder.lab_log(Some(stamp)), Ok(None));
+      }
+    }
+
     mod log {
       use mako_model::EntryKind;
       use pretty_assertions::assert_eq;
@@ -1055,12 +1387,28 @@ mod tests {
       }
     }
 
-    #[cfg(unix)]
+    mod set_lab_aside {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_keeps_the_text_beside_the_file_of_the_lab() {
+        let shared = tempfile::tempdir().unwrap();
+        let folder = Folder::open(shared.path()).unwrap();
+        let name = folder.set_lab_aside("Mine", 1_798_411_380_000).unwrap();
+        assert_eq!(name, "lab-log (not kept, 27 Dec 22-43).md");
+        assert_eq!(fs::read_to_string(shared.path().join(name)).unwrap(), "Mine");
+        assert_eq!(names(shared.path()).len(), 1);
+      }
+    }
+
     mod sweep {
       use pretty_assertions::assert_eq;
 
       use super::*;
 
+      #[cfg(unix)]
       #[test]
       fn it_cleans_the_folders_here_and_follows_no_link() {
         let (shared, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -1072,6 +1420,17 @@ mod tests {
         Folder::open(shared.path()).unwrap().sweep().unwrap();
         assert!(names(&shared.path().join("pi")).is_empty());
         assert_eq!(names(elsewhere.path()), [".mako-x.tmp"]);
+      }
+
+      #[test]
+      fn it_removes_only_what_mako_left_at_the_top() {
+        let shared = tempfile::tempdir().unwrap();
+        let kept = [".git", ".mako-mine", "lab-log.md", "map.tmp"];
+        for name in kept.iter().chain(&[".mako-x.tmp", ".mako.lock"]) {
+          fs::write(shared.path().join(name), "Mine").unwrap();
+        }
+        Folder::open(shared.path()).unwrap().sweep().unwrap();
+        assert_eq!(names(shared.path()), kept);
       }
     }
 

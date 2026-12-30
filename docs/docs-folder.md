@@ -16,13 +16,19 @@ Each host has a folder with three files.
 | `facts.md` | Mako alone | The hardware, the software, the containers and the open ports |
 | `log.md` | Both | The change log of Mako, with your entries and comments |
 
+Beside those folders stands one file for the whole lab.
+
+| File | Who writes it | What it holds |
+| --- | --- | --- |
+| `lab-log.md` | You alone | What concerns no single host, such as a new switch |
+
 Mako writes a file only when something changed. No file says when Mako last looked, and none holds live stats. Mako
 writes a file whole or not at all, keeps its mode, and follows a link in place of replacing it. It never runs Git.
 
 Mako puts `.mako.lock` in the folder of a host while it writes there, and builds a new version of a file as
-`.mako-*.tmp`. Both are gone a moment later. If Mako stopped in the middle, the next start removes them. It follows no
-link to do so. When a file or a folder here is a link to somewhere else, a `.mako-*.tmp` can stay there, and you may
-delete it while Mako is closed.
+`.mako-*.tmp`. For `lab-log.md`, both stand at the top of the docs folder. They are gone a moment later. If Mako stopped
+in the middle, the next start removes them. It follows no link to do so. When a file or a folder here is a link to
+somewhere else, a `.mako-*.tmp` can stay there, and you may delete it while Mako is closed.
 
 Keep other files in these folders if you like. Mako does not touch them.
 
@@ -34,8 +40,8 @@ The folder of a host has the name of the host, changed the same way on every sys
 - A dot at the start, and each dot or space at the end, turns into `-`.
 - A name that Windows keeps for itself, such as `CON` or `nul.txt`, gets a `-` after its first part: `CON-`, `nul-.txt`.
 - A name longer than 200 bytes is cut there.
-- `lab-log.md`, in upper or lower case, gets a number: `lab-log.md (2)`. Mako keeps that name for a file of the whole
-  lab.
+- `lab-log.md`, in upper or lower case, gets a number: `lab-log.md (2)`. Mako keeps that name for the file of the
+  whole lab.
 
 When another host has that folder already, the new one gets a number: `pi (2)`. Names that differ only in case count as
 the same, since macOS and Windows see one folder.
@@ -169,19 +175,28 @@ gets a `\` in front. Mako takes it off again when it shows the text.
 Anything else that you type into the file stays as it is. Mako shows it as "Typed into the file, not by Mako", under its
 day, or under "No date" when it has none.
 
+## `lab-log.md`
+
+This is the log of the whole lab. It has the form of `log.md`, with the title "Change log of the lab", and holds only
+your own entries. Mako makes it with the first one. It has no ID and belongs to no host, also not to one named `lab`.
+What you type into it by hand stays, as in `log.md`.
+
+An older Mako that knows nothing of this file leaves it alone. If you have a file of that name that Mako did not make,
+Mako leaves it as it is and says that it cannot read it.
+
 ## Second copies
 
 Sync tools such as Syncthing or Dropbox keep a second copy when two computers changed a file, such as `log (conflicted
-copy).md`. Mako names such a copy of `notes.md` or `log.md` on its screens. It joins nothing and deletes nothing. Copy
-over what you want to keep, then delete the copy.
+copy).md`. Mako names such a copy of `notes.md`, `log.md` or `lab-log.md` on its screens. It joins nothing and deletes
+nothing. Copy over what you want to keep, then delete the copy.
 
-When you pick one of two versions in Mako, it saves the other one as `notes (not kept, 27 Dec 22-43).md`. Mako does not
-name that one as a second copy.
+When you pick one of two versions in Mako, it saves the other one as `notes (not kept, 27 Dec 22-43).md`, in the same
+folder. Mako does not name that one as a second copy.
 
 ## When Mako cannot read or write
 
 Mako leaves a file alone and says so when it is not UTF-8 text, when its first comment is missing or broken, or when the
-sum of `facts.md` is wrong. The other files of that host go on.
+sum of `facts.md` is wrong. The other files go on.
 
 When the folder is gone, Mako does not make it again. When it is gone, full or read-only, what Mako has to write waits
 in its database until it can.
@@ -189,8 +204,8 @@ in its database until it can.
 ## The version of the format
 
 The number after `mako facts` and `mako log` is the version of the format. This page is about version 1. A Mako that
-finds a higher number shows what it can read, writes nothing to that host's docs and says to update Mako. A newer Mako
-reads every older version.
+finds a higher number shows what it can read, writes nothing to the docs of that host, or to `lab-log.md` when the
+number is there, and says to update Mako. A newer Mako reads every older version.
 
 ## A full sample
 
@@ -323,6 +338,32 @@ meanwhile is not listed.
 <!-- mako a5e0c41d29ab7-1 2024-02-02T14:02:00Z 2024-02-02T14:02:00Z -->
 
 The log starts here, on 2024-02-02 at 14:02. Nothing before it is known.
+```
+
+### `lab-log.md`
+
+```markdown
+# Change log of the lab
+
+<!-- mako log 1 -->
+
+All times are in UTC.
+
+## 2026-12-27
+
+### You wrote
+
+<!-- mako you-41b7e2 -->
+
+New switch in the rack. All hosts were off from 14:00 to 14:20.
+
+## 2026-12-20
+
+### You wrote
+
+<!-- mako you-0d93fa -->
+
+The provider gave the lab another address.
 ```
 
 `notes.md` holds whatever you write. Mako starts it with four headings: What this host is for, Where its config lives,
