@@ -60,10 +60,9 @@ impl ChangeLog {
     if let Some(after) = after {
       // A name stands in its own quotes, so this finds no other one that starts the same.
       let wanted = format!("\"id\":\"{after}\"");
-      let mut line = String::new();
       loop {
-        line.clear();
-        if reader.read_line(&mut line)? == 0 {
+        let line = read_line(&mut reader)?;
+        if line.is_empty() {
           reader.seek(SeekFrom::Start(0))?;
           break;
         }
@@ -188,25 +187,26 @@ impl ChangeLog {
 pub struct Entries(Option<BufReader<File>>);
 
 impl Entries {
-  /// The next entries, about as many as one message can take, or nothing at the end.
+  /// The next entries, about as many as one message can take. It passes over damaged lines, and gives nothing only at the
+  /// end or when it cannot read on.
   pub fn next_part(&mut self, bytes: usize) -> Vec<Entry> {
     let (mut entries, mut length) = (Vec::new(), 0);
     let Some(reader) = &mut self.0 else {
       return entries;
     };
-    let mut line = String::new();
-    while length < bytes {
-      line.clear();
-      match reader.read_line(&mut line) {
+    while length < bytes || entries.is_empty() {
+      match read_line(reader) {
         // One without an end is on its way into the file.
-        Ok(_) if !line.ends_with('\n') => break,
-        Ok(read) => length += read,
+        Ok(line) if !line.ends_with('\n') => break,
+        Ok(line) => {
+          length += line.len();
+          entries.extend(parse(&line));
+        }
         Err(error) => {
           eprintln!("mako-agent: cannot read the change log: {error}");
           break;
         }
       }
-      entries.extend(parse(&line));
     }
     entries
   }
@@ -264,6 +264,13 @@ fn parse(line: &str) -> Option<Entry> {
   serde_json::from_str(line)
     .inspect_err(|error| eprintln!("mako-agent: passing over a damaged line of the change log: {error}"))
     .ok()
+}
+
+/// The next line, or nothing at the end. A damaged one can hold bytes that are no text, and must not end the reading.
+fn read_line(reader: &mut impl BufRead) -> std::io::Result<String> {
+  let mut line = Vec::new();
+  reader.read_until(b'\n', &mut line)?;
+  Ok(String::from_utf8(line).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
 }
 
 fn read_state(path: &Path) -> Result<Option<State>, Error> {
@@ -388,6 +395,26 @@ mod tests {
       let mut entries = ChangeLog::entries(folder.path(), Some("a2-5")).unwrap();
       assert_eq!(entries.next_part(1)[0].id(), "a1-1");
       assert!(ChangeLog::open(folder.path()).is_ok());
+    }
+
+    #[test]
+    fn it_goes_on_behind_more_damage_than_one_part_can_hold() {
+      let folder = tempfile::tempdir().unwrap();
+      let line = |number| {
+        let entry = Entry::new(EntryKind::Changes, 1, 2).with_id(format!("a1-{number}"));
+        serde_json::to_string(&entry).unwrap() + "\n"
+      };
+      let damage = [b"\xff\xfe\n", &[&[b'x'; 1023][..], b"\n"].concat().repeat(300)[..]].concat();
+      std::fs::write(
+        folder.path().join(LOG),
+        [line(1).as_bytes(), &damage, line(2).as_bytes()].concat(),
+      )
+      .unwrap();
+      let mut entries = ChangeLog::entries(folder.path(), Some("a1-1")).unwrap();
+      assert_eq!(numbers(&entries.next_part(256 * 1024)), ["2"]);
+      assert!(entries.next_part(1).is_empty());
+      let mut entries = ChangeLog::entries(folder.path(), Some("a1-2")).unwrap();
+      assert!(entries.next_part(1).is_empty());
     }
   }
 

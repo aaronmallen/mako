@@ -42,6 +42,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   name that looks like one, such as `mako-agent2.old`.
 - When an agent cannot write what changed on its host, it tries again after ten minutes. It could wait an hour, and Mako
   showed the old look and the error until then.
+- When a part of an agent's change log is damaged, Mako shows the changes after it too. A long damaged part hid them
+  all, and so did a few bytes that are no text.
 - Mako shows a disk that is mounted at a place such as `/development` or `/runtime`. It hid each one whose name starts
   like a folder of the system, such as `/dev` or `/run`.
 - When a disk of an SSH host goes away, its page still shows what the other disks read and write. One reading showed
