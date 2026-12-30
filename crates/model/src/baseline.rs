@@ -533,274 +533,278 @@ fn spaced(words: &[&str]) -> String {
 mod tests {
   use super::*;
 
-  mod compare {
-    use pretty_assertions::assert_eq;
-
+  mod baseline {
     use super::*;
-    use crate::{Facts, Reach, Source};
 
-    fn apt(packages: &[(&str, &str, bool)]) -> Inventory {
-      let packages = packages.iter();
-      let packages =
-        packages.map(|(name, version, is_chosen)| Package::new(*name, Some((*version).to_owned()), Some(*is_chosen)));
-      software(Part::Read(packages.collect()))
-    }
+    mod compare {
+      use pretty_assertions::assert_eq;
 
-    fn container(name: &str, image: &str, version: &str) -> Container {
-      Container::default()
-        .with_name(name.into())
-        .with_image(Some(image.into()))
-        .with_version(Some(version.into()))
-    }
+      use super::*;
+      use crate::{Facts, Reach, Source};
 
-    fn docker(part: Part<Vec<Container>>) -> Inventory {
-      Inventory::default().with_containers(vec![Source::new("Docker", part)])
-    }
+      fn apt(packages: &[(&str, &str, bool)]) -> Inventory {
+        let packages = packages.iter();
+        let packages =
+          packages.map(|(name, version, is_chosen)| Package::new(*name, Some((*version).to_owned()), Some(*is_chosen)));
+        software(Part::Read(packages.collect()))
+      }
 
-    /// Looks at one host after another, and gives what each look found in the words of the log.
-    fn follow(looks: impl IntoIterator<Item = Inventory>) -> Vec<Vec<String>> {
-      let mut baseline = Baseline::default();
-      let looks = looks.into_iter().zip(1..).map(|(inventory, at)| {
-        // The callers keep it over a restart.
-        let kept = serde_json::from_str::<Baseline>(&serde_json::to_string(&baseline).unwrap()).unwrap();
-        let (next, entries) = kept.compare(&Look::new(at, inventory));
-        baseline = next;
-        entries.iter().flat_map(words).collect()
-      });
-      looks.collect()
-    }
-
-    fn open(ports: &[(u16, Option<&str>)]) -> Inventory {
-      let ports = ports.iter();
-      let ports = ports.map(|(number, program)| {
-        Port::new(*number, Protocol::Tcp, Reach::Any).with_program(program.map(str::to_owned))
-      });
-      Inventory::default().with_ports(Part::Read(ports.collect()))
-    }
-
-    fn software(part: Part<Vec<Package>>) -> Inventory {
-      Inventory::default().with_software(vec![Source::new("apt", part)])
-    }
-
-    fn words(entry: &Entry) -> Vec<String> {
-      let window = format!("{}-{}", entry.from(), entry.to());
-      let lines = entry.lines().iter().map(|line| (line, ""));
-      let others = entry.others().iter().map(|line| (line, " other"));
-      let mark = (*entry.kind() != EntryKind::Changes).then(|| format!("{window} {:?}", entry.kind()));
-      let lines = lines.chain(others);
-      let lines = lines.map(|(line, kind)| format!("{window}{kind} {} {}", line.sign(), line.text()));
-      lines.chain(mark).collect()
-    }
-
-    #[test]
-    fn it_finds_nothing_in_a_look_that_is_the_same() {
-      let one = apt(&[("a", "1", true), ("b", "1", false)]);
-      let turned = apt(&[("b", "1", true), ("a", "1", false)]);
-      assert_eq!(follow([one, turned])[1], Vec::<String>::new());
-    }
-
-    #[test]
-    fn it_gives_another_program_behind_a_port() {
-      let looks = follow([
-        open(&[(80, None)]),
-        open(&[(80, None)]),
-        open(&[(80, Some("nginx"))]),
-        open(&[(80, None)]),
-        open(&[(80, Some("systemd"))]),
-        open(&[(80, Some("caddy"))]),
-        open(&[(80, Some("nginx"))]),
-      ]);
-      assert_eq!(looks[1..6].concat(), Vec::<String>::new());
-      assert_eq!(looks[6], ["6-7 ~ Port 80/tcp now belongs to nginx, was caddy"]);
-    }
-
-    #[test]
-    fn it_gives_each_fact_that_changed() {
-      let facts = |system: &str, memory, disks: &[&str], gpus: &[&str], addresses: &[&str]| {
-        let all = |values: &[&str]| values.iter().map(|value| (*value).to_owned()).collect::<Vec<_>>();
-        let disks = disks.iter().map(|name| Disk::new(*name, None)).collect();
-        Inventory::default().with_facts(
-          Facts::default()
-            .with_addresses(Part::Read(all(addresses)))
-            .with_disks(Part::Read(disks))
-            .with_gpus(Part::Read(all(gpus)))
-            .with_memory(Part::Read(memory))
-            .with_system(Part::Read(system.into())),
-        )
-      };
-      let looks = follow([
-        facts(
-          "Debian 12",
-          8 << 30,
-          &["A", "A", "B"],
-          &["Arc"],
-          &["192.0.2.30", "192.0.2.9"],
-        ),
-        facts(
-          "Debian 12",
-          (8 << 30) + (100 << 20),
-          &["B", "A", "A"],
-          &["Arc"],
-          &["192.0.2.9", "192.0.2.30"],
-        ),
-        facts(
-          "Debian 13",
-          16 << 30,
-          &["A", "C"],
-          &["RTX"],
-          &["192.0.2.9", "192.0.2.31"],
-        ),
-      ]);
-      assert_eq!(looks[1], Vec::<String>::new());
-      assert_eq!(
-        looks[2],
-        [
-          "2-3 ~ System: Debian 12 → Debian 13",
-          "2-3 ~ Memory: 8 GiB → 16 GiB",
-          "2-3 ~ Disk swapped: A → C",
-          "2-3 − Disk went: B",
-          "2-3 − GPU went: Arc",
-          "2-3 + GPU came: RTX",
-          "2-3 ~ Address: 192.0.2.30 → 192.0.2.31",
-        ]
-      );
-    }
-
-    #[test]
-    fn it_gives_what_happened_to_apps() {
-      let app = |name: &str, version: &str| {
+      fn container(name: &str, image: &str, version: &str) -> Container {
         Container::default()
           .with_name(name.into())
+          .with_image(Some(image.into()))
           .with_version(Some(version.into()))
-      };
-      let apps = |apps| Inventory::default().with_apps(Part::Read(apps));
-      let looks = follow([
-        apps(vec![app("nextcloud", "30.0.2"), app("plex", "1.41.2")]),
-        apps(vec![app("plex", "1.41.3"), app("immich", "1.123.0")]),
-      ]);
-      assert_eq!(
-        looks[1],
-        [
-          "1-2 + App came: immich 1.123.0",
-          "1-2 − App went: nextcloud 30.0.2",
-          "1-2 ~ App plex: 1.41.2 → 1.41.3",
-        ]
-      );
-    }
-
-    #[test]
-    fn it_gives_what_happened_to_containers() {
-      let latest = |digest: &str| container("watchtower", "watchtower", "latest").with_digest(Some(digest.into()));
-      let looks = follow([
-        docker(Part::Read(vec![
-          container("jellyfin", "jellyfin/jellyfin", "10.10.2"),
-          container("portainer", "portainer-ce", "2.21.4"),
-          container("stopped", "nginx", "1").with_is_running(true),
-          latest("sha256:aa"),
-        ])),
-        docker(Part::Read(vec![
-          container("uptime-kuma", "uptime-kuma", "1.23.16"),
-          latest("sha256:bb"),
-          container("stopped", "nginx", "1"),
-          container("jellyfin", "jellyfin/jellyfin", "10.10.3"),
-        ])),
-      ]);
-      assert_eq!(
-        looks[1],
-        [
-          "1-2 ~ Container jellyfin runs another image: jellyfin/jellyfin:10.10.2 → jellyfin/jellyfin:10.10.3",
-          "1-2 − Container went: portainer, image portainer-ce:2.21.4",
-          "1-2 + Container came: uptime-kuma, image uptime-kuma:1.23.16",
-          "1-2 ~ Container watchtower runs another image: sha256:aa → sha256:bb",
-        ]
-      );
-    }
-
-    #[test]
-    fn it_gives_what_happened_to_software() {
-      let looks = follow([
-        apt(&[
-          ("docker-ce", "27.3.1", true),
-          ("htop", "3.3.0", true),
-          ("libssl3", "3.0.14", false),
-          ("linux-image", "6.1", false),
-          ("nginx", "1.27.3", true),
-        ]),
-        apt(&[
-          ("tailscale", "1.78.1", true),
-          ("nginx", "1.26.2", true),
-          ("linux-image", "6.2", false),
-          ("linux-image", "6.1", false),
-          ("libssl3", "3.0.15", false),
-          ("docker-ce", "27.4.0", true),
-        ]),
-      ]);
-      assert_eq!(looks[0], ["1-1 Started"]);
-      assert_eq!(
-        looks[1],
-        [
-          "1-2 ~ Updated docker-ce 27.3.1 → 27.4.0 (apt)",
-          "1-2 − Removed htop 3.3.0 (apt)",
-          "1-2 ~ Set back nginx 1.27.3 → 1.26.2 (apt)",
-          "1-2 + Installed tailscale 1.78.1 (apt)",
-          "1-2 other ~ Updated libssl3 3.0.14 → 3.0.15 (apt)",
-          "1-2 other + Installed linux-image 6.2 (apt)",
-        ]
-      );
-    }
-
-    #[test]
-    fn it_keeps_what_was_there_when_a_look_failed() {
-      let before = apt(&[("a", "1", true), ("b", "1", true)]);
-      let after = apt(&[("a", "2", true), ("b", "1", true)]);
-      for failure in [
-        Part::Failed("locked".into()),
-        Part::NoAccess("no".into()),
-        Part::NotOffered,
-      ] {
-        let looks = follow([before.clone(), software(failure), Inventory::default(), after.clone()]);
-        assert_eq!(looks[1..3].concat(), Vec::<String>::new());
-        assert_eq!(looks[3], ["1-4 ~ Updated a 1 → 2 (apt)"]);
       }
-    }
 
-    #[test]
-    fn it_marks_what_it_can_read_from_now_on() {
-      let web = || Part::Read(vec![container("web", "nginx", "1")]);
-      let both = || docker(web()).with_ports(Part::Read(vec![Port::new(22, Protocol::Tcp, Reach::Any)]));
-      let looks = follow([docker(Part::NoAccess("no".into())), both(), both()]);
-      assert_eq!(looks[1], [r#"2-2 Known(["Containers", "Ports"])"#]);
-      assert_eq!(looks[2], Vec::<String>::new());
-      let installed = follow([docker(Part::Missing), docker(web())]);
-      assert_eq!(installed[1], ["1-2 + Container came: web, image nginx:1"]);
-    }
+      fn docker(part: Part<Vec<Container>>) -> Inventory {
+        Inventory::default().with_containers(vec![Source::new("Docker", part)])
+      }
 
-    #[test]
-    fn it_puts_the_looks_in_order_when_the_clock_went_back() {
-      let (baseline, _) = Baseline::default().compare(&Look::new(500, apt(&[("a", "1", true)])));
-      let (_, entries) = baseline.compare(&Look::new(100, apt(&[("a", "2", true)])));
-      assert_eq!((entries[0].from(), entries[0].to()), (100, 500));
-    }
+      /// Looks at one host after another, and gives what each look found in the words of the log.
+      fn follow(looks: impl IntoIterator<Item = Inventory>) -> Vec<Vec<String>> {
+        let mut baseline = Baseline::default();
+        let looks = looks.into_iter().zip(1..).map(|(inventory, at)| {
+          // The callers keep it over a restart.
+          let kept = serde_json::from_str::<Baseline>(&serde_json::to_string(&baseline).unwrap()).unwrap();
+          let (next, entries) = kept.compare(&Look::new(at, inventory));
+          baseline = next;
+          entries.iter().flat_map(words).collect()
+        });
+        looks.collect()
+      }
 
-    #[test]
-    fn it_waits_for_a_second_look_at_a_port() {
-      let (ssh, web) = ((22, Some("sshd")), (80, Some("nginx")));
-      let looks = follow([
-        open(&[ssh, (7000, None)]),
-        open(&[ssh, web]),
-        // One look that failed is no look.
-        Inventory::default().with_ports(Part::Failed("no".into())),
-        open(&[web, ssh]),
-        open(&[ssh]),
-        open(&[web, ssh]),
-        open(&[ssh]),
-        open(&[ssh]),
-      ]);
-      assert_eq!(looks[1..3].concat(), Vec::<String>::new());
-      // Mako saw 7000 once alone, so it never counted as open.
-      assert_eq!(looks[3], ["1-2 + Port opened: 80/tcp, by nginx"]);
-      assert_eq!(looks[4..7].concat(), Vec::<String>::new());
-      assert_eq!(looks[7], ["6-7 − Port closed: 80/tcp, was nginx"]);
+      fn open(ports: &[(u16, Option<&str>)]) -> Inventory {
+        let ports = ports.iter();
+        let ports = ports.map(|(number, program)| {
+          Port::new(*number, Protocol::Tcp, Reach::Any).with_program(program.map(str::to_owned))
+        });
+        Inventory::default().with_ports(Part::Read(ports.collect()))
+      }
+
+      fn software(part: Part<Vec<Package>>) -> Inventory {
+        Inventory::default().with_software(vec![Source::new("apt", part)])
+      }
+
+      fn words(entry: &Entry) -> Vec<String> {
+        let window = format!("{}-{}", entry.from(), entry.to());
+        let lines = entry.lines().iter().map(|line| (line, ""));
+        let others = entry.others().iter().map(|line| (line, " other"));
+        let mark = (*entry.kind() != EntryKind::Changes).then(|| format!("{window} {:?}", entry.kind()));
+        let lines = lines.chain(others);
+        let lines = lines.map(|(line, kind)| format!("{window}{kind} {} {}", line.sign(), line.text()));
+        lines.chain(mark).collect()
+      }
+
+      #[test]
+      fn it_finds_nothing_in_a_look_that_is_the_same() {
+        let one = apt(&[("a", "1", true), ("b", "1", false)]);
+        let turned = apt(&[("b", "1", true), ("a", "1", false)]);
+        assert_eq!(follow([one, turned])[1], Vec::<String>::new());
+      }
+
+      #[test]
+      fn it_gives_another_program_behind_a_port() {
+        let looks = follow([
+          open(&[(80, None)]),
+          open(&[(80, None)]),
+          open(&[(80, Some("nginx"))]),
+          open(&[(80, None)]),
+          open(&[(80, Some("systemd"))]),
+          open(&[(80, Some("caddy"))]),
+          open(&[(80, Some("nginx"))]),
+        ]);
+        assert_eq!(looks[1..6].concat(), Vec::<String>::new());
+        assert_eq!(looks[6], ["6-7 ~ Port 80/tcp now belongs to nginx, was caddy"]);
+      }
+
+      #[test]
+      fn it_gives_each_fact_that_changed() {
+        let facts = |system: &str, memory, disks: &[&str], gpus: &[&str], addresses: &[&str]| {
+          let all = |values: &[&str]| values.iter().map(|value| (*value).to_owned()).collect::<Vec<_>>();
+          let disks = disks.iter().map(|name| Disk::new(*name, None)).collect();
+          Inventory::default().with_facts(
+            Facts::default()
+              .with_addresses(Part::Read(all(addresses)))
+              .with_disks(Part::Read(disks))
+              .with_gpus(Part::Read(all(gpus)))
+              .with_memory(Part::Read(memory))
+              .with_system(Part::Read(system.into())),
+          )
+        };
+        let looks = follow([
+          facts(
+            "Debian 12",
+            8 << 30,
+            &["A", "A", "B"],
+            &["Arc"],
+            &["192.0.2.30", "192.0.2.9"],
+          ),
+          facts(
+            "Debian 12",
+            (8 << 30) + (100 << 20),
+            &["B", "A", "A"],
+            &["Arc"],
+            &["192.0.2.9", "192.0.2.30"],
+          ),
+          facts(
+            "Debian 13",
+            16 << 30,
+            &["A", "C"],
+            &["RTX"],
+            &["192.0.2.9", "192.0.2.31"],
+          ),
+        ]);
+        assert_eq!(looks[1], Vec::<String>::new());
+        assert_eq!(
+          looks[2],
+          [
+            "2-3 ~ System: Debian 12 → Debian 13",
+            "2-3 ~ Memory: 8 GiB → 16 GiB",
+            "2-3 ~ Disk swapped: A → C",
+            "2-3 − Disk went: B",
+            "2-3 − GPU went: Arc",
+            "2-3 + GPU came: RTX",
+            "2-3 ~ Address: 192.0.2.30 → 192.0.2.31",
+          ]
+        );
+      }
+
+      #[test]
+      fn it_gives_what_happened_to_apps() {
+        let app = |name: &str, version: &str| {
+          Container::default()
+            .with_name(name.into())
+            .with_version(Some(version.into()))
+        };
+        let apps = |apps| Inventory::default().with_apps(Part::Read(apps));
+        let looks = follow([
+          apps(vec![app("nextcloud", "30.0.2"), app("plex", "1.41.2")]),
+          apps(vec![app("plex", "1.41.3"), app("immich", "1.123.0")]),
+        ]);
+        assert_eq!(
+          looks[1],
+          [
+            "1-2 + App came: immich 1.123.0",
+            "1-2 − App went: nextcloud 30.0.2",
+            "1-2 ~ App plex: 1.41.2 → 1.41.3",
+          ]
+        );
+      }
+
+      #[test]
+      fn it_gives_what_happened_to_containers() {
+        let latest = |digest: &str| container("watchtower", "watchtower", "latest").with_digest(Some(digest.into()));
+        let looks = follow([
+          docker(Part::Read(vec![
+            container("jellyfin", "jellyfin/jellyfin", "10.10.2"),
+            container("portainer", "portainer-ce", "2.21.4"),
+            container("stopped", "nginx", "1").with_is_running(true),
+            latest("sha256:aa"),
+          ])),
+          docker(Part::Read(vec![
+            container("uptime-kuma", "uptime-kuma", "1.23.16"),
+            latest("sha256:bb"),
+            container("stopped", "nginx", "1"),
+            container("jellyfin", "jellyfin/jellyfin", "10.10.3"),
+          ])),
+        ]);
+        assert_eq!(
+          looks[1],
+          [
+            "1-2 ~ Container jellyfin runs another image: jellyfin/jellyfin:10.10.2 → jellyfin/jellyfin:10.10.3",
+            "1-2 − Container went: portainer, image portainer-ce:2.21.4",
+            "1-2 + Container came: uptime-kuma, image uptime-kuma:1.23.16",
+            "1-2 ~ Container watchtower runs another image: sha256:aa → sha256:bb",
+          ]
+        );
+      }
+
+      #[test]
+      fn it_gives_what_happened_to_software() {
+        let looks = follow([
+          apt(&[
+            ("docker-ce", "27.3.1", true),
+            ("htop", "3.3.0", true),
+            ("libssl3", "3.0.14", false),
+            ("linux-image", "6.1", false),
+            ("nginx", "1.27.3", true),
+          ]),
+          apt(&[
+            ("tailscale", "1.78.1", true),
+            ("nginx", "1.26.2", true),
+            ("linux-image", "6.2", false),
+            ("linux-image", "6.1", false),
+            ("libssl3", "3.0.15", false),
+            ("docker-ce", "27.4.0", true),
+          ]),
+        ]);
+        assert_eq!(looks[0], ["1-1 Started"]);
+        assert_eq!(
+          looks[1],
+          [
+            "1-2 ~ Updated docker-ce 27.3.1 → 27.4.0 (apt)",
+            "1-2 − Removed htop 3.3.0 (apt)",
+            "1-2 ~ Set back nginx 1.27.3 → 1.26.2 (apt)",
+            "1-2 + Installed tailscale 1.78.1 (apt)",
+            "1-2 other ~ Updated libssl3 3.0.14 → 3.0.15 (apt)",
+            "1-2 other + Installed linux-image 6.2 (apt)",
+          ]
+        );
+      }
+
+      #[test]
+      fn it_keeps_what_was_there_when_a_look_failed() {
+        let before = apt(&[("a", "1", true), ("b", "1", true)]);
+        let after = apt(&[("a", "2", true), ("b", "1", true)]);
+        for failure in [
+          Part::Failed("locked".into()),
+          Part::NoAccess("no".into()),
+          Part::NotOffered,
+        ] {
+          let looks = follow([before.clone(), software(failure), Inventory::default(), after.clone()]);
+          assert_eq!(looks[1..3].concat(), Vec::<String>::new());
+          assert_eq!(looks[3], ["1-4 ~ Updated a 1 → 2 (apt)"]);
+        }
+      }
+
+      #[test]
+      fn it_marks_what_it_can_read_from_now_on() {
+        let web = || Part::Read(vec![container("web", "nginx", "1")]);
+        let both = || docker(web()).with_ports(Part::Read(vec![Port::new(22, Protocol::Tcp, Reach::Any)]));
+        let looks = follow([docker(Part::NoAccess("no".into())), both(), both()]);
+        assert_eq!(looks[1], [r#"2-2 Known(["Containers", "Ports"])"#]);
+        assert_eq!(looks[2], Vec::<String>::new());
+        let installed = follow([docker(Part::Missing), docker(web())]);
+        assert_eq!(installed[1], ["1-2 + Container came: web, image nginx:1"]);
+      }
+
+      #[test]
+      fn it_puts_the_looks_in_order_when_the_clock_went_back() {
+        let (baseline, _) = Baseline::default().compare(&Look::new(500, apt(&[("a", "1", true)])));
+        let (_, entries) = baseline.compare(&Look::new(100, apt(&[("a", "2", true)])));
+        assert_eq!((entries[0].from(), entries[0].to()), (100, 500));
+      }
+
+      #[test]
+      fn it_waits_for_a_second_look_at_a_port() {
+        let (ssh, web) = ((22, Some("sshd")), (80, Some("nginx")));
+        let looks = follow([
+          open(&[ssh, (7000, None)]),
+          open(&[ssh, web]),
+          // One look that failed is no look.
+          Inventory::default().with_ports(Part::Failed("no".into())),
+          open(&[web, ssh]),
+          open(&[ssh]),
+          open(&[web, ssh]),
+          open(&[ssh]),
+          open(&[ssh]),
+        ]);
+        assert_eq!(looks[1..3].concat(), Vec::<String>::new());
+        // Mako saw 7000 once alone, so it never counted as open.
+        assert_eq!(looks[3], ["1-2 + Port opened: 80/tcp, by nginx"]);
+        assert_eq!(looks[4..7].concat(), Vec::<String>::new());
+        assert_eq!(looks[7], ["6-7 − Port closed: 80/tcp, was nginx"]);
+      }
     }
   }
 

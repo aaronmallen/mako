@@ -426,17 +426,21 @@ mod tests {
     }
   }
 
-  mod is_due {
+  mod look {
     use super::*;
 
-    #[test]
-    fn it_waits_an_hour_and_not_for_a_clock_that_went_back() {
-      let hour = 3_600_000;
-      assert!(Look::is_due(None, 0));
-      assert!(!Look::is_due(Some(hour), hour));
-      assert!(!Look::is_due(Some(hour), 2 * hour - 1));
-      assert!(Look::is_due(Some(hour), 2 * hour));
-      assert!(Look::is_due(Some(hour), hour - 1));
+    mod is_due {
+      use super::*;
+
+      #[test]
+      fn it_waits_an_hour_and_not_for_a_clock_that_went_back() {
+        let hour = 3_600_000;
+        assert!(Look::is_due(None, 0));
+        assert!(!Look::is_due(Some(hour), hour));
+        assert!(!Look::is_due(Some(hour), 2 * hour - 1));
+        assert!(Look::is_due(Some(hour), 2 * hour));
+        assert!(Look::is_due(Some(hour), hour - 1));
+      }
     }
   }
 

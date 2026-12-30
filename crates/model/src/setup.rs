@@ -555,6 +555,24 @@ mod tests {
       }
     }
 
+    mod fmt {
+      use super::*;
+
+      #[test]
+      fn it_prints_no_secret_in_either_form() {
+        let setup = setup();
+        let mut printed = format!("{setup:?} {setup:#?} {:?}", setup.shown());
+        for item in &setup.destinations {
+          printed += &format!("{:?}", item.value().service());
+        }
+        for item in &setup.hosts {
+          printed += &format!("{:?} {:?}", item.value().source(), item.value().target());
+        }
+        printed += &format!("{:?}", setup.outside);
+        assert!(!printed.contains(MARK), "{printed}");
+      }
+    }
+
     mod shown {
       use pretty_assertions::assert_eq;
 
@@ -594,20 +612,6 @@ mod tests {
           shown.outside.unwrap().value().as_ref().unwrap().to_string(),
           "https://ping.example.com"
         );
-      }
-
-      #[test]
-      fn it_prints_no_secret_in_either_form() {
-        let setup = setup();
-        let mut printed = format!("{setup:?} {setup:#?} {:?}", setup.shown());
-        for item in &setup.destinations {
-          printed += &format!("{:?}", item.value().service());
-        }
-        for item in &setup.hosts {
-          printed += &format!("{:?} {:?}", item.value().source(), item.value().target());
-        }
-        printed += &format!("{:?}", setup.outside);
-        assert!(!printed.contains(MARK), "{printed}");
       }
     }
   }
