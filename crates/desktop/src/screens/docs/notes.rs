@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 use mako_config::DocsTab;
 use mako_docs::{Notes, Problem, Saved, notes::STARTER};
-use mako_monitor::HostState;
+use mako_monitor::{HostState, LogOf};
 
 use super::blank;
 use crate::{
@@ -224,7 +224,10 @@ impl Mako {
     self.rescue_entry(cx);
     let notes = &self.docs.notes;
     if let Some(edit) = notes.edit.as_ref().filter(|edit| edit.is_dirty(cx))
-      && let Err(problem) = self.monitor.keep_aside(&notes.host, FILE, &edit.field.read(cx).value())
+      && let Err(problem) =
+        self
+          .monitor
+          .keep_aside(&LogOf::Host(notes.host.clone()), FILE, &edit.field.read(cx).value())
     {
       log::error!("{}: the notes that were not saved are lost: {problem}", notes.host);
     }
@@ -701,7 +704,7 @@ impl Mako {
       return self.take_saved(Ok(Ok(seen)), window, cx);
     }
     let left = if keeps_mine { theirs.text() } else { mine.to_string() };
-    if let Err(problem) = self.monitor.keep_aside(&host, FILE, &left) {
+    if let Err(problem) = self.monitor.keep_aside(&LogOf::Host(host), FILE, &left) {
       edit.ask = Some(Ask::Failed(problem));
       cx.notify();
       return;

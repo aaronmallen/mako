@@ -22,7 +22,7 @@ use tokio::{
 use zeroize::Zeroizing;
 
 use crate::{
-  Approval, Docs, HostState, LIVE_WINDOW_MS, Offering, SeenApproval, Status, Watcher,
+  Approval, Docs, HostState, LIVE_WINDOW_MS, LogOf, Offering, SeenApproval, Status, Watcher,
   docs::Keeper,
   give_up::{Telling, left_behind},
   looks,
@@ -411,14 +411,15 @@ impl Monitor {
     states.collect()
   }
 
-  /// Keeps a text that the user did not choose in a file beside `file`, and returns the name of the new one.
-  pub fn keep_aside(&self, host: &str, file: &str, text: &str) -> Result<String, Problem> {
-    self.keeper.set_aside(host, file, text)
+  /// Keeps a text that the user did not choose in a file beside `file`, and returns the name of the new one. For the lab
+  /// that is always its log.
+  pub fn keep_aside(&self, of: &LogOf, file: &str, text: &str) -> Result<String, Problem> {
+    self.keeper.set_aside(of, file, text)
   }
 
-  /// Reads the change log of a host, unless it is as it was at `seen`. Call it as `notes` is called.
-  pub fn log(&self, host: &str, seen: Option<Stamp>) -> Result<Option<(Stamp, Page)>, Problem> {
-    self.keeper.log(host, seen)
+  /// Reads the change log of a host or of the lab, unless it is as it was at `seen`. Call it as `notes` is called.
+  pub fn log(&self, of: &LogOf, seen: Option<Stamp>) -> Result<Option<(Stamp, Page)>, Problem> {
+    self.keeper.log(of, seen)
   }
 
   /// Moves a host up or down the list that every screen follows.
@@ -434,9 +435,9 @@ impl Monitor {
     Ok(())
   }
 
-  /// Writes, changes or deletes an entry or a comment of the user in the change log of a host.
-  pub fn note(&self, host: &str, change: &mako_docs::Change) -> Result<Noted, Problem> {
-    self.keeper.note(host, change)
+  /// Writes, changes or deletes an entry or a comment of the user in the change log of a host or of the lab.
+  pub fn note(&self, of: &LogOf, change: &mako_docs::Change) -> Result<Noted, Problem> {
+    self.keeper.note(of, change)
   }
 
   /// Reads the notes of a host from the docs folder. A share can hold this up, so call it away from the screen. While
@@ -1818,6 +1819,19 @@ pub mod tests {
         Host::new(name, &format!("127.0.0.1:{port}"), SourceType::Ssh).unwrap()
       }
 
+      /// A new entry of the user.
+      fn words(text: &str) -> mako_docs::Change {
+        mako_docs::Change {
+          before: None,
+          place: mako_docs::Place::Yours {
+            day: "2026-12-27".parse().unwrap(),
+            from: None,
+            id: String::new(),
+          },
+          text: Some(text.into()),
+        }
+      }
+
       #[test]
       fn it_asks_about_docs_that_were_there() {
         let lab = Lab::new();
@@ -1974,6 +1988,26 @@ pub mod tests {
       }
 
       #[test]
+      fn it_keeps_the_log_of_a_host_named_lab_apart() {
+        for name in ["lab", "Lab"] {
+          let lab = Lab::new();
+          lab.monitor.add_host(ssh(name, 2), "").unwrap();
+          let host = LogOf::Host(name.into());
+          for (of, text) in [(&host, "Of the host"), (&LogOf::Lab, "Of the lab")] {
+            assert!(matches!(lab.monitor.note(of, &words(text)), Ok(Noted::Done(_))));
+          }
+          let file = std::fs::read_to_string(lab.docs.path().join("lab-log.md")).unwrap();
+          assert!(file.contains("Of the lab") && !file.contains("Of the host"), "{file}");
+          let log = lab.log(name);
+          assert!(log.contains("Of the host") && !log.contains("Of the lab"), "{log}");
+          for of in [&host, &LogOf::Lab] {
+            let (_, page) = lab.monitor.log(of, None).unwrap().unwrap();
+            assert_eq!(page.items.len(), 1);
+          }
+        }
+      }
+
+      #[test]
       fn it_keeps_the_notes_of_a_host_that_nobody_reached() {
         let lab = Lab::new();
         let none = lab.monitor.notes("pi").unwrap();
@@ -1983,16 +2017,10 @@ pub mod tests {
           panic!("they changed");
         };
         lab.wait_for("pi", "Mako could not read this yet.");
-        let change = mako_docs::Change {
-          before: None,
-          place: mako_docs::Place::Yours {
-            day: "2026-12-27".parse().unwrap(),
-            from: None,
-            id: String::new(),
-          },
-          text: Some("Bought it".into()),
-        };
-        assert!(matches!(lab.monitor.note("pi", &change), Ok(Noted::Done(_))));
+        assert!(matches!(
+          lab.monitor.note(&LogOf::Host("pi".into()), &words("Bought it")),
+          Ok(Noted::Done(_))
+        ));
         // Somebody else writes them, and the host gets another name.
         let path = |host: &str| lab.docs.path().join(host).join("notes.md");
         std::fs::write(path("pi"), "Theirs\n").unwrap();
@@ -2002,15 +2030,16 @@ pub mod tests {
         };
         assert_eq!(theirs.text(), "Theirs\n");
         assert_eq!(lab.monitor.notes("berry"), Ok(theirs.clone()));
+        let berry = LogOf::Host("berry".into());
         // Mako writes the new name into the log by itself, so the file can still change once.
         let is_settled = (0..500).any(|_| {
           std::thread::sleep(Duration::from_millis(10));
-          let (stamp, page) = lab.monitor.log("berry", None).unwrap().unwrap();
+          let (stamp, page) = lab.monitor.log(&berry, None).unwrap().unwrap();
           assert_eq!(page.items.len(), 1);
-          lab.monitor.log("berry", Some(stamp)) == Ok(None)
+          lab.monitor.log(&berry, Some(stamp)) == Ok(None)
         });
         assert!(is_settled);
-        let aside = lab.monitor.keep_aside("berry", "notes.md", &theirs.text()).unwrap();
+        let aside = lab.monitor.keep_aside(&berry, "notes.md", &theirs.text()).unwrap();
         assert!(matches!(
           lab.monitor.save_notes("berry", &theirs, "Mine too\n"),
           Ok(Saved::Done(_))
@@ -2043,6 +2072,51 @@ pub mod tests {
         lab.monitor.keeper.follow_settings();
         lab.wait_for("pi", "Kernel: 6.2");
         lab.wait("pi", |docs| docs.problem.is_none());
+      }
+
+      #[test]
+      fn it_names_what_is_wrong_with_the_log_of_the_lab_alone() {
+        let lab = Lab::new();
+        let path = lab.docs.path().join("lab-log.md");
+        let broken = |file: &str| Some(Problem::Broken(file.into()));
+        let until = |problem: Option<Problem>| {
+          super::key_owner::wait("another problem", || lab.monitor.docs().lab.problem == problem);
+        };
+        // The thread is done with the new host, so only the read can tell it.
+        lab.look(&ssh("pi", 1), "6.1");
+        lab.wait_for("pi", "Kernel: 6.1");
+        lab.wait("pi", |docs| docs.folder.is_some());
+        std::fs::write(&path, "Mine").unwrap();
+        assert_eq!(lab.monitor.log(&LogOf::Lab, None).err(), broken("lab-log.md"));
+        until(broken("lab-log.md"));
+        assert_eq!(
+          lab.monitor.note(&LogOf::Lab, &words("Switch")).err(),
+          broken("lab-log.md")
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Mine");
+        // The host goes on, and its look finds that the file is well again.
+        std::fs::write(lab.docs.path().join("lab-log 2.md"), "Theirs").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        lab.look(&ssh("pi", 1), "6.2");
+        lab.wait_for("pi", "Kernel: 6.2");
+        until(None);
+        assert_eq!(lab.monitor.docs().lab.copies, ["lab-log 2.md"]);
+        // A folder in the way reads as an empty log, and Mako still tells of it.
+        std::fs::create_dir(&path).unwrap();
+        lab.look(&ssh("pi", 1), "6.2");
+        until(Some(Problem::InTheWay("lab-log.md".into())));
+        std::fs::remove_dir(&path).unwrap();
+        lab.look(&ssh("pi", 1), "6.2");
+        until(None);
+        // The lab goes on while a host has a problem.
+        std::fs::write(lab.docs.path().join("pi/facts.md"), "Mine").unwrap();
+        lab.look(&ssh("pi", 1), "6.3");
+        lab.wait("pi", |docs| docs.problem == broken("facts.md"));
+        assert!(matches!(
+          lab.monitor.note(&LogOf::Lab, &words("Switch")),
+          Ok(Noted::Done(_))
+        ));
+        assert_eq!(lab.monitor.docs().lab.problem, None);
       }
 
       #[test]
@@ -2138,6 +2212,84 @@ pub mod tests {
         lab.wait_for_log("docs/berry", "Kernel: 6.1 → 6.2");
         lab.monitor.forget_docs_return();
         assert_eq!(lab.monitor.docs().returned, None);
+      }
+
+      #[test]
+      fn it_writes_each_entry_of_the_lab_once_while_the_folder_goes_away() {
+        let lab = Lab::new();
+        let (docs, away) = (lab.docs.path().join("docs"), lab.docs.path().join("away"));
+        std::fs::create_dir(&docs).unwrap();
+        lab.pick(&docs);
+        let (written, failed) = (AtomicBool::new(false), AtomicBool::new(false));
+        std::thread::scope(|scope| {
+          scope.spawn(|| {
+            // It goes on until a write met the folder gone, and then for a few more.
+            let (mut number, mut left) = (0, 5);
+            while left > 0 {
+              // The user presses "Save" again after a failure.
+              while lab
+                .monitor
+                .note(&LogOf::Lab, &words(&format!("Entry {number}.")))
+                .is_err()
+              {
+                failed.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(10));
+              }
+              written.store(true, Ordering::SeqCst);
+              number += 1;
+              left -= i32::from(failed.load(Ordering::SeqCst));
+            }
+            let text = std::fs::read_to_string(docs.join("lab-log.md")).unwrap();
+            for number in 0..number {
+              assert_eq!(
+                text.matches(&format!("Entry {number}.\n")).count(),
+                1,
+                "{number}: {text}"
+              );
+            }
+          });
+          super::key_owner::wait("no entry", || written.load(Ordering::SeqCst));
+          rename(&docs, &away);
+          super::key_owner::wait("no failure", || failed.load(Ordering::SeqCst));
+          assert!(!docs.exists());
+          rename(&away, &docs);
+        });
+      }
+
+      #[test]
+      fn it_writes_the_log_of_the_lab_with_no_hosts() {
+        let lab = Lab::new();
+        lab.monitor.remove_host("pi").unwrap();
+        let count = || {
+          let read = lab.monitor.log(&LogOf::Lab, None);
+          read.map(|read| read.unwrap().1.items.len())
+        };
+        assert_eq!((count(), lab.names()), (Ok(0), vec![]));
+        lab.monitor.note(&LogOf::Lab, &words("Switch")).unwrap();
+        assert_eq!((count(), lab.names()), (Ok(1), vec!["lab-log.md".into()]));
+        let file = || std::fs::read_to_string(lab.docs.path().join("lab-log.md")).unwrap();
+        let before = file();
+        // Another folder starts another log, and the old file stays.
+        let other = lab.docs.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join("lab-log 2.md"), "Theirs").unwrap();
+        lab.pick(&other);
+        assert_eq!(count(), Ok(0));
+        super::key_owner::wait("no copy", || !lab.monitor.docs().lab.copies.is_empty());
+        lab.monitor.note(&LogOf::Lab, &words("Rack")).unwrap();
+        let aside = lab.monitor.keep_aside(&LogOf::Lab, "lab-log.md", "Mine").unwrap();
+        assert!(aside.starts_with("lab-log (not kept, "), "{aside}");
+        assert_eq!(names(&other).len(), 3);
+        // Mako stops using a folder.
+        lab
+          .monitor
+          .update_settings(|settings| settings.with_docs(None))
+          .unwrap();
+        assert_eq!(count(), Err(Problem::Gone));
+        assert_eq!(lab.monitor.note(&LogOf::Lab, &words("Lost")), Err(Problem::Gone));
+        super::key_owner::wait("still docs", || lab.monitor.docs() == Docs::default());
+        lab.pick(lab.docs.path());
+        assert_eq!((count(), file()), (Ok(1), before));
       }
 
       #[test]

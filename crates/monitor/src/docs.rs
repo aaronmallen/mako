@@ -52,7 +52,8 @@ type Ask = UnboundedSender<Option<String>>;
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Docs {
   pub hosts: BTreeMap<String, HostDocs>,
-  /// What concerns the whole folder. Then each host shows what it had before.
+  pub lab: LabDocs,
+  /// What concerns the whole folder. Then each host and the lab show what they had before.
   pub problem: Option<Problem>,
   /// What Mako did once the folder was back, for hosts that changed meanwhile. The user puts it away.
   pub returned: Option<Returned>,
@@ -69,7 +70,8 @@ pub struct Fetched {
   pub to: i64,
 }
 
-/// Finds the files of each host. One at a time, so that a save and the thread that writes agree where they are.
+/// Finds the files of each host and of the lab. One at a time, so that a save and the thread that writes agree where
+/// they are.
 struct Files {
   settings: Arc<Mutex<Settings>>,
   store: Arc<Store>,
@@ -144,6 +146,13 @@ impl Files {
       }
     }
     result
+  }
+
+  /// Does something with the log of the lab, which needs no host.
+  fn with_lab<T>(&self, act: impl FnOnce(&Folder) -> Result<T, Problem>) -> Result<T, Problem> {
+    let _turn = lock(&self.turn);
+    let root = lock(&self.settings).docs().clone();
+    act(&Folder::open(root.as_deref().ok_or(Problem::Gone)?)?)
   }
 }
 
@@ -226,18 +235,33 @@ impl Keeper {
     lock(&self.docs).returned = None;
   }
 
-  /// Reads the log of a host, unless it is as it was at `seen`.
-  pub fn log(&self, host: &str, seen: Option<Stamp>) -> Result<Option<(Stamp, Page)>, Problem> {
-    self.files.read(
-      host,
-      |folder, record| folder.log(record, seen),
-      || Ok(Some(Default::default())),
-    )
+  /// Reads a log, unless it is as it was at `seen`.
+  pub fn log(&self, of: &LogOf, seen: Option<Stamp>) -> Result<Option<(Stamp, Page)>, Problem> {
+    match of {
+      LogOf::Host(host) => self.files.read(
+        host,
+        |folder, record| folder.log(record, seen),
+        || Ok(Some(Default::default())),
+      ),
+      LogOf::Lab => {
+        let read = self.files.with_lab(|folder| folder.lab_log(seen));
+        // A screen reads again and again, so only news goes to the thread.
+        if let Err(problem) = &read
+          && lock(&self.docs).lab.problem.as_ref() != Some(problem)
+        {
+          let _ = self.orders.send(Order::Lab);
+        }
+        read
+      }
+    }
   }
 
-  /// Puts the words of the user in the log of a host, unless somebody changed the same words meanwhile.
-  pub fn note(&self, host: &str, change: &Change) -> Result<Noted, Problem> {
-    self.write(host, |place, _| place.folder.change_log(place.record, change))
+  /// Puts the words of the user in a log, unless somebody changed the same words meanwhile.
+  pub fn note(&self, of: &LogOf, change: &Change) -> Result<Noted, Problem> {
+    match of {
+      LogOf::Host(host) => self.write(host, |place, _| place.folder.change_log(place.record, change)),
+      LogOf::Lab => self.write_lab(|folder| folder.change_lab(change)),
+    }
   }
 
   /// Reads the notes of a host. This waits for the disk or the share.
@@ -252,11 +276,13 @@ impl Keeper {
     self.write(host, |_, folder| notes::save(folder, before, text))
   }
 
-  /// Keeps a text that the user did not choose in a file beside the one with this name.
-  pub fn set_aside(&self, host: &str, name: &str, text: &str) -> Result<String, Problem> {
-    self.write(host, |_, folder| {
-      notes::set_aside(folder, name, text, mako_model::now())
-    })
+  /// Keeps a text that the user did not choose in a file beside the one with this name. The lab has only its log.
+  pub fn set_aside(&self, of: &LogOf, name: &str, text: &str) -> Result<String, Problem> {
+    let now = mako_model::now();
+    match of {
+      LogOf::Host(host) => self.write(host, |_, folder| notes::set_aside(folder, name, text, now)),
+      LogOf::Lab => self.write_lab(|folder| folder.set_lab_aside(text, now)),
+    }
   }
 
   /// Writes entries that came from the log of an agent. `failure` says why the agent could not read on.
@@ -286,6 +312,21 @@ impl Keeper {
     let _ = self.orders.send(Order::Host(host.into()));
     result
   }
+
+  /// Writes something of the user for the lab.
+  fn write_lab<T>(&self, write: impl FnOnce(&Folder) -> Result<T, Problem>) -> Result<T, Problem> {
+    let result = self.files.with_lab(write);
+    let _ = self.orders.send(Order::Lab);
+    result
+  }
+}
+
+/// How the log of the lab does.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct LabDocs {
+  /// The names of second copies that a sync tool made.
+  pub copies: Vec<String>,
+  pub problem: Option<Problem>,
 }
 
 /// What led to a question about docs that were there before.
@@ -301,6 +342,13 @@ pub enum Lead {
   Renamed,
 }
 
+/// Whose change log this is. A host can have any name, `lab` too, so no name stands for the lab.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LogOf {
+  Host(String),
+  Lab,
+}
+
 enum Order {
   All,
   Changes {
@@ -312,6 +360,7 @@ enum Order {
   },
   Forget(String),
   Host(String),
+  Lab,
   Look(String),
   Newest {
     address: String,
@@ -364,8 +413,9 @@ struct Writer {
 }
 
 impl Writer {
-  /// Writes what waits for these hosts with a new look, for every host that had a problem, or for all.
-  fn follow(&mut self, new: &BTreeMap<String, bool>, is_all: bool) {
+  /// Writes what waits for these hosts with a new look, for every host that had a problem, or for all. Then it looks how
+  /// the log of the lab does, when there is news of that or of a host.
+  fn follow(&mut self, new: &BTreeMap<String, bool>, is_all: bool, is_lab: bool) {
     let settings = lock(&self.files.settings).clone();
     let Some(root) = settings.docs() else {
       self.known = None;
@@ -434,6 +484,30 @@ impl Writer {
       }
       lock(&self.docs).hosts.insert(host.name().clone(), after);
     }
+    let before = lock(&self.docs).lab.clone();
+    if is_all || is_back || is_lab || !new.is_empty() || before.problem.is_some() {
+      self.follow_lab(before);
+    }
+  }
+
+  fn follow_lab(&self, before: LabDocs) {
+    let after = self.files.with_lab(|folder| {
+      Ok(LabDocs {
+        copies: folder.lab_copies(),
+        problem: folder.check_lab().and_then(|()| folder.lab_log(None)).err(),
+      })
+    });
+    let old = before.problem.clone();
+    let after = after.unwrap_or_else(|problem| LabDocs {
+      problem: Some(problem),
+      ..before
+    });
+    if let Some(problem) = &after.problem
+      && old.as_ref() != Some(problem)
+    {
+      log::warn!("the docs of the lab: {problem}");
+    }
+    lock(&self.docs).lab = after;
   }
 
   /// Tells the hosts that were renamed from those that were removed while the folder was gone. A host that has the
@@ -458,10 +532,10 @@ impl Writer {
   }
 
   fn run(mut self, inbox: &Receiver<Order>) {
-    self.follow(&BTreeMap::new(), true);
+    self.follow(&BTreeMap::new(), true, false);
     loop {
       // The hosts with news, and whether that is a look.
-      let (mut new, mut is_all) = (BTreeMap::new(), false);
+      let (mut new, mut is_all, mut is_lab) = (BTreeMap::new(), false, false);
       let again = self.agents.values().filter_map(|agent| agent.again).min();
       let wait = again.map_or(AGAIN, |again| {
         AGAIN.min(again.saturating_duration_since(Instant::now()))
@@ -507,6 +581,7 @@ impl Writer {
           Order::Host(host) => {
             new.entry(host).or_insert(false);
           }
+          Order::Lab => is_lab = true,
           Order::Look(host) => {
             new.insert(host, true);
           }
@@ -543,7 +618,7 @@ impl Writer {
           new.entry(host.clone()).or_insert(false);
         }
       }
-      self.follow(&new, is_all);
+      self.follow(&new, is_all, is_lab);
     }
   }
 

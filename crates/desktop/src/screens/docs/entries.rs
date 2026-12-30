@@ -15,6 +15,7 @@ use gpui_kit::{
 use jiff::civil::Date;
 use mako_docs::{Change, ItemKind, Noted, Place, Problem, Theirs};
 use mako_model::Entry;
+use mako_monitor::LogOf;
 
 use super::{
   log::{LogScreen, Thing, day_name, short_day, today, when},
@@ -438,9 +439,10 @@ impl Mako {
   pub(super) fn rescue_entry(&self, cx: &App) {
     let log = &self.docs.log;
     if let Some(writing) = log.writing.as_ref().filter(|writing| writing.is_dirty(cx))
-      && let Err(problem) = self
-        .monitor
-        .keep_aside(log.host(), FILE, &writing.field.read(cx).value())
+      && let Err(problem) =
+        self
+          .monitor
+          .keep_aside(&LogOf::Host(log.host().into()), FILE, &writing.field.read(cx).value())
     {
       log::error!("{}: the words that were not saved are lost: {problem}", log.host());
     }
@@ -501,7 +503,7 @@ impl Mako {
     let monitor = self.monitor.clone();
     let saving = cx
       .background_executor()
-      .spawn(async move { monitor.note(&host, &change) });
+      .spawn(async move { monitor.note(&LogOf::Host(host), &change) });
     cx.spawn_in(window, async move |this, cx| {
       let noted = saving.await;
       let _ = this.update_in(cx, |this, window, cx| {
@@ -541,7 +543,7 @@ impl Mako {
     };
     let (monitor, host) = (self.monitor.clone(), self.docs.log.host().to_owned());
     let deleting = cx.background_executor().spawn(async move {
-      let noted = monitor.note(&host, &change);
+      let noted = monitor.note(&LogOf::Host(host.clone()), &change);
       (host, noted)
     });
     cx.spawn_in(window, async move |this, cx| {
@@ -739,7 +741,7 @@ impl Mako {
     let left = if keeps_mine { &theirs.text } else { mine.as_str() };
     // After a move alone, no words are left over.
     if theirs.text != mine.trim()
-      && let Err(problem) = self.monitor.keep_aside(&host, FILE, left)
+      && let Err(problem) = self.monitor.keep_aside(&LogOf::Host(host), FILE, left)
     {
       writing.ask = Some(Ask::Failed(problem));
       return cx.notify();
@@ -827,7 +829,7 @@ impl Mako {
     let (change, host, noun) = (undo.change.clone(), undo.host.clone(), undo.noun);
     let monitor = self.monitor.clone();
     let writing = cx.background_executor().spawn(async move {
-      let noted = monitor.note(&host, &change);
+      let noted = monitor.note(&LogOf::Host(host.clone()), &change);
       (host, noted)
     });
     cx.spawn_in(window, async move |this, cx| {

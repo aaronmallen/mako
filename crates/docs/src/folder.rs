@@ -67,6 +67,15 @@ impl Folder {
     Ok(())
   }
 
+  /// Tells of a folder in the way of the lab's file. One with an ID is of a host, and `clear_lab` moves it before a
+  /// write.
+  pub fn check_lab(&self) -> Result<(), Problem> {
+    if self.root.join(LAB).is_dir() && self.id(LAB).is_none() {
+      return Err(Problem::InTheWay(LAB.into()));
+    }
+    Ok(())
+  }
+
   /// Gives the lab's file its name back from the folder of a host, which an older Mako can have put there. Every Mako
   /// finds that folder again by its ID. A folder with no ID stays, since Mako did not make it.
   pub fn clear_lab(&self) -> Result<(), Problem> {
@@ -949,6 +958,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(folder.check(mako.record("pi")), Err(Problem::Newer));
+      }
+    }
+
+    mod check_lab {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_tells_of_a_folder_that_is_not_of_a_host() {
+        let shared = tempfile::tempdir().unwrap();
+        let folder = Folder::open(shared.path()).unwrap();
+        let path = shared.path().join("lab-log.md");
+        assert_eq!(folder.check_lab(), Ok(()));
+        fs::create_dir(&path).unwrap();
+        assert_eq!(folder.check_lab(), Err(Problem::InTheWay("lab-log.md".into())));
+        fs::remove_dir(&path).unwrap();
+        Mako::new(shared.path()).sync("old", "6.1", 1, true).unwrap();
+        fs::rename(shared.path().join("old"), &path).unwrap();
+        assert_eq!(folder.check_lab(), Ok(()));
       }
     }
 

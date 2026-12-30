@@ -20,7 +20,7 @@ use jiff::civil::Date;
 use mako_config::{Clock, DocsTab, SourceType};
 use mako_docs::{Item, ItemKind, Page, Problem, Stamp};
 use mako_model::{Entry, EntryKind, Line, Sign};
-use mako_monitor::{Fetched, HostState};
+use mako_monitor::{Fetched, HostState, LogOf};
 
 use super::{
   DocsState,
@@ -581,7 +581,7 @@ impl Mako {
     let stamp = latest.map(|read| read.stamp);
     let (monitor, host) = (self.monitor.clone(), log.host.clone());
     let reading = cx.background_executor().spawn(async move {
-      let read = monitor.log(&host, stamp).map(|read| {
+      let read = monitor.log(&LogOf::Host(host.clone()), stamp).map(|read| {
         read.map(|(stamp, page)| Read {
           stamp,
           things: things(page),
