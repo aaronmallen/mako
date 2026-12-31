@@ -1,8 +1,9 @@
 use std::{
   collections::HashSet,
+  io::ErrorKind,
   process::Command,
   sync::{
-    Arc, Mutex,
+    Arc, Mutex, PoisonError,
     atomic::{AtomicBool, Ordering},
     mpsc::{self, RecvTimeoutError},
   },
@@ -322,13 +323,21 @@ pub fn memory(system: &System) -> Memory {
     .with_used(used)
 }
 
-/// Nothing when the program did not end in time or `is_over` came first. That does not mean that there is no GPU.
+/// Nothing when the program did not end in time or `is_over` came first, or when it failed a moment after it found a
+/// GPU. None of these means that there is no GPU.
 pub fn read_gpus(is_over: &AtomicBool) -> Option<Vec<Gpu>> {
-  let text = run(gpu_command(), GPU_PATIENCE, is_over)?;
-  if cfg!(windows) {
-    return Some(text.lines().filter_map(gpu::nvidia).collect());
-  }
-  Some(gpu::parse(&text.lines().collect::<Vec<_>>()))
+  /// When a probe last found one.
+  static FOUND: Mutex<Option<Instant>> = Mutex::new(None);
+  let (text, is_success) = run(gpu_command(), GPU_PATIENCE, is_over)?;
+  let lines: Vec<&str> = text.lines().collect();
+  let gpus = if cfg!(windows) {
+    lines.iter().copied().filter_map(gpu::nvidia).collect()
+  } else {
+    gpu::parse(&lines)
+  };
+  let has_failed = !is_success || lines.contains(&"nvidia @@ failed");
+  let mut found = FOUND.lock().unwrap_or_else(PoisonError::into_inner);
+  settle(gpus, has_failed, &mut found, Instant::now())
 }
 
 fn gpu_command() -> Command {
@@ -349,25 +358,48 @@ fn gpu_command() -> Command {
   }
 }
 
-/// What a program printed, which is nothing for one that is not there. It ends one that takes too long.
-fn run(command: Command, patience: Duration, is_over: &AtomicBool) -> Option<String> {
-  let Ok((mut child, output)) = inventory::start(command, "") else {
-    return Some(String::new());
+/// What a program printed and whether it did its work, or nothing for one that takes too long. One that is not there has
+/// nothing to print, and one that prints too much is ended.
+fn run(command: Command, patience: Duration, is_over: &AtomicBool) -> Option<(String, bool)> {
+  let (mut child, output) = match inventory::start(command, "") {
+    Ok(started) => started,
+    Err(error) => return Some((String::new(), error.kind() == ErrorKind::NotFound)),
   };
-  let started = Instant::now();
-  loop {
-    match output.recv_timeout(patience.min(Duration::from_millis(100))) {
-      Ok(Ok(bytes)) => {
-        let _ = child.wait();
-        return Some(String::from_utf8_lossy(&bytes).into_owned());
+  let (started, mut text) = (Instant::now(), None);
+  let mut result = None;
+  while started.elapsed() < patience && !is_over.load(Ordering::Relaxed) {
+    if text.is_none() {
+      match output.recv_timeout(patience.min(Duration::from_millis(100))) {
+        Ok(Ok(bytes)) if bytes.len() as u64 <= inventory::OUTPUT_LIMIT => {
+          text = Some(String::from_utf8_lossy(&bytes).into_owned());
+        }
+        Err(RecvTimeoutError::Timeout) => {}
+        _ => {
+          result = Some((String::new(), false));
+          break;
+        }
       }
-      Err(RecvTimeoutError::Timeout) if started.elapsed() < patience && !is_over.load(Ordering::Relaxed) => {}
-      _ => {
-        inventory::end(&mut child);
-        return None;
-      }
+      continue;
+    }
+    // A program can close its output and go on.
+    match child.try_wait() {
+      Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+      Ok(Some(status)) => return text.map(|text| (text, status.success())),
+      Err(_) => break,
     }
   }
+  inventory::end(&mut child);
+  result
+}
+
+/// Leaves the last GPUs as they are when a probe fails, and says that there is none once that goes on for a while.
+fn settle(gpus: Vec<Gpu>, has_failed: bool, found: &mut Option<Instant>, now: Instant) -> Option<Vec<Gpu>> {
+  if !gpus.is_empty() {
+    *found = Some(now);
+  } else if has_failed && found.is_some_and(|found| now < found + NO_GPU_REST) {
+    return None;
+  }
+  Some(gpus)
 }
 
 #[cfg(test)]
@@ -495,20 +527,93 @@ mod tests {
 
     #[test]
     fn it_ends_a_program_that_hangs_or_that_nobody_needs() {
-      for (patience, is_over) in [(Duration::from_millis(300), false), (LONG, true)] {
-        let started = Instant::now();
-        // The output stays open until the inner program is gone too.
-        let read = run(shell("sleep 50 | cat"), patience, &AtomicBool::new(is_over));
-        assert_eq!(read, None);
-        assert!(started.elapsed() < Duration::from_secs(25));
+      // The output of the first stays open until the inner program is gone too. The second closes it and goes on. Each
+      // would end by itself before `LONG` is over, and then the result would be a text.
+      for script in ["sleep 50 | cat", "exec >&-; sleep 50"] {
+        for (patience, is_over) in [(Duration::from_millis(300), false), (LONG, true)] {
+          let over = AtomicBool::new(false);
+          let read = std::thread::scope(|scope| {
+            scope.spawn(|| {
+              std::thread::sleep(Duration::from_millis(300));
+              over.store(is_over, Ordering::Relaxed);
+            });
+            run(shell(script), patience, &over)
+          });
+          assert_eq!(read, None);
+        }
       }
+    }
+
+    #[test]
+    fn it_ends_a_program_that_prints_too_much() {
+      let script = |bytes: u64| format!("head -c {bytes} /dev/zero");
+      let read = |script: &str| run(shell(script), LONG, &AtomicBool::new(false));
+      let limit = inventory::OUTPUT_LIMIT;
+      assert_eq!(read(&script(limit)).map(|(text, _)| text.len() as u64), Some(limit));
+      assert_eq!(
+        read(&format!("{}; sleep 50", script(limit + 1))),
+        Some((String::new(), false))
+      );
     }
 
     #[test]
     fn it_reads_nothing_from_a_program_that_is_not_there() {
       let over = AtomicBool::new(false);
-      assert_eq!(run(Command::new("/no/such/program"), LONG, &over), Some(String::new()));
-      assert_eq!(run(shell("echo one"), LONG, &over), Some("one\n".into()));
+      assert_eq!(
+        run(Command::new("/no/such/program"), LONG, &over),
+        Some((String::new(), true))
+      );
+      assert_eq!(run(shell("echo one"), LONG, &over), Some(("one\n".into(), true)));
+    }
+
+    #[test]
+    fn it_tells_a_program_that_failed_from_one_that_found_nothing() {
+      let over = AtomicBool::new(false);
+      assert_eq!(run(shell("exit 0"), LONG, &over), Some((String::new(), true)));
+      assert_eq!(
+        run(shell("echo one; exit 3"), LONG, &over),
+        Some(("one\n".into(), false))
+      );
+      // This one is there, and cannot start.
+      assert_eq!(run(Command::new("/"), LONG, &over), Some((String::new(), false)));
+    }
+
+    #[test]
+    fn it_tells_that_nvidia_smi_failed() {
+      use std::os::unix::fs::PermissionsExt;
+
+      let folder = tempfile::tempdir().unwrap();
+      let program = folder.path().join("nvidia-smi");
+      std::fs::write(&program, "#!/bin/sh\necho 'Failed to initialize NVML'\nexit 9\n").unwrap();
+      std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+      let mut command = gpu_command();
+      command.env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin", folder.path().display()));
+      let (text, _) = run(command, LONG, &AtomicBool::new(false)).unwrap();
+      assert!(text.lines().any(|line| line == "nvidia @@ failed"), "{text}");
+    }
+  }
+
+  mod settle {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_keeps_the_last_gpus_through_a_short_failure_only() {
+      let (start, mut found) = (Instant::now(), None);
+      let gpus = vec![Gpu::new("card", 12.0)];
+      let mut after = |seconds, gpus: &[Gpu], has_failed| {
+        let now = start + Duration::from_secs(seconds);
+        super::super::settle(gpus.to_vec(), has_failed, &mut found, now)
+      };
+      // A driver that never worked shows no card, and nobody waits for one.
+      assert_eq!(after(0, &[], true), Some(Vec::new()));
+      assert_eq!(after(1, &gpus, false), Some(gpus.clone()));
+      assert_eq!(after(3, &[], true), None);
+      assert_eq!(after(60, &[], true), None);
+      assert_eq!(after(61, &[], true), Some(Vec::new()));
+      assert_eq!(after(62, &gpus, true), Some(gpus.clone()));
+      assert_eq!(after(63, &[], false), Some(Vec::new()));
     }
   }
 }

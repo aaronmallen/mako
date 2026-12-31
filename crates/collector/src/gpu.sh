@@ -1,6 +1,6 @@
 if command -v nvidia-smi >/dev/null 2>&1; then
-  nvidia-smi --query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total,fan.speed,power.draw,power.limit \
-    --format=csv,noheader,nounits 2>/dev/null | sed 's/^/nvidia /'
+  { nvidia-smi --query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total,fan.speed,power.draw,power.limit \
+    --format=csv,noheader,nounits 2>/dev/null || echo '@@ failed'; } | sed 's/^/nvidia /'
 fi
 if [ "$(uname -s)" = Darwin ]; then
   ioreg -r -c IOAccelerator -d 1 -w 0 | grep '"PerformanceStatistics"' | sed 's/^ */apple /'

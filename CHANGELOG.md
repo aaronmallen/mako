@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   a stream faster than once a second. Update the agents on your hosts for it.
 - When Mako cannot read all of the docs folder for a while, such as on a slow share, it now says so and tries again. It
   could forget to rename the docs of a host and leave them under the old name.
+- When `nvidia-smi` fails once, the GPUs of a host no longer go away for a minute.
 
 ### Security
 
