@@ -1,7 +1,7 @@
 //! The watcher of Mako, which runs without a window on the computer of Mako and sends alerts also while Mako is closed.
 //! It watches the hosts of one settings file, with the keys in the keyring, and stops while the computer sleeps.
 
-mod hosts;
+pub(crate) mod hosts;
 pub mod way;
 
 use std::{

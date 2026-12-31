@@ -158,6 +158,11 @@ pub(crate) async fn follow(
   }
 }
 
+/// Asks a watcher to stop, and says whether it does.
+pub(crate) async fn stop(talk: way::Talk) -> bool {
+  matches!(talk.ask(&Question::Stop).await, Ok((Answer::Stopping, _)))
+}
+
 /// Follows a watcher that runs until the connection ends. It gives what to show then, and whether the watcher stops.
 async fn hear(
   talk: way::Talk,
@@ -202,11 +207,6 @@ async fn hear(
       Err(_) => return (None, false),
     };
   }
-}
-
-/// Asks a watcher to stop, and says whether it does.
-async fn stop(talk: way::Talk) -> bool {
-  matches!(talk.ask(&Question::Stop).await, Ok((Answer::Stopping, _)))
 }
 
 #[cfg(test)]

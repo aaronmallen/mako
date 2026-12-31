@@ -140,8 +140,8 @@ impl Monitor {
       Some(path) => path,
       None => history_path()?,
     };
-    let windows = crate::import::open(&history, &*keyring)?;
     let file = File::new(config)?;
+    let windows = crate::import::open(&history, file.path(), &*keyring)?;
     let settings = file.load()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
       .enable_all()
