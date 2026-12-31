@@ -100,9 +100,14 @@ pub(super) fn call(address: &Secret, message: &Message, now: i64) -> Call {
 /// Whether the answer says that the thread in the address is not there. That Discord uses another code than the one for
 /// a webhook is a guess from its list of codes.
 pub(super) fn lacks_thread(address: &Secret, answer: &Answer) -> bool {
-  let code = json(answer)["code"].as_i64();
+  if answer.status != 404 {
+    return false;
+  }
   let has_thread = Url::parse(address.expose()).is_ok_and(|url| url.query_pairs().any(|(name, _)| name == "thread_id"));
-  answer.status == 404 && has_thread && code.is_some_and(|code| code != UNKNOWN_WEBHOOK)
+  has_thread
+    && json(answer)["code"]
+      .as_i64()
+      .is_some_and(|code| code != UNKNOWN_WEBHOOK)
 }
 
 pub(super) fn verdict(answer: &Answer) -> Verdict {
