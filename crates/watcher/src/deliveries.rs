@@ -1,8 +1,6 @@
 mod place;
 mod timer;
 
-#[cfg(test)]
-use std::time::Duration;
 use std::{
   collections::{HashMap, HashSet},
   sync::Arc,
@@ -267,6 +265,9 @@ fn is_same_place(one: &Service, other: &Service) -> bool {
   };
   address(one) == address(other)
 }
+
+#[cfg(test)]
+use std::time::Duration;
 
 #[cfg(test)]
 impl Deliveries {
