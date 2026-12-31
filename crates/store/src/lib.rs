@@ -972,6 +972,27 @@ mod tests {
       }
     }
 
+    mod looked {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_reads_a_look_from_before_mako_kept_the_ports() {
+        let (directory, store) = store();
+        // As Mako 26.12.3 wrote it.
+        let old = r#"{"baseline":null,"look":null,"number":7,"origin":"agent pi.lan","series":"m1","shown":null}"#;
+        (store.lock().unwrap())
+          .execute("INSERT INTO docs (host, looked) VALUES ('pi', ?1)", [old])
+          .unwrap();
+        drop(store);
+        let store = Store::open(&directory.path().join("nested/history.db")).unwrap();
+        let looked = store.looked("pi").unwrap();
+        assert_eq!((looked.series().as_str(), looked.number()), ("m1", 7));
+        assert_eq!(looked.ports(), &None);
+      }
+    }
+
     mod open {
       use mako_files::rights::share;
       use pretty_assertions::assert_eq;
