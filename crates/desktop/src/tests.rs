@@ -780,6 +780,29 @@ mod mako {
 
   #[cfg(target_os = "linux")]
   #[test]
+  fn it_drops_a_download_before_an_import_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let program = folder.path().join("mako.AppImage");
+    let (_releases, updater) = offer(Fault::None, &program);
+    let mut stage = Stage::with_updates(size(px(1360.0), px(1330.0)), hosts(), Updates::with(updater));
+    stage.wait_for_update("Version 99.9.9 is available");
+    stage.click("banner: Update now");
+    stage.wait_for_update("Version 99.9.9 is downloaded");
+    let mako = stage.mako.clone();
+    stage
+      .cx
+      .update(|cx| mako.update(cx, |mako, cx| mako.restart(Some(folder.path().join("copy.json")), cx)));
+    stage.wait_for_update("Version 99.9.9 is available");
+    stage.cx.advance_clock(Duration::from_secs(11));
+    stage.wait("restart timed out", |stage| {
+      stage.read(|mako| mako.error.as_ref().is_some_and(|text| text.contains("did not restart")))
+    });
+    stage.cx.update(|cx| mako.update(cx, |mako, _| mako.updates.finish()));
+    assert_ne!(std::fs::read_to_string(&program).unwrap(), "the new version\n");
+  }
+
+  #[cfg(target_os = "linux")]
+  #[test]
   fn it_drops_a_download_that_the_user_cancels() {
     let folder = tempfile::tempdir().unwrap();
     let program = folder.path().join("mako.AppImage");

@@ -41,6 +41,7 @@ pub type Start = Box<dyn Fn() -> std::io::Result<()> + Send + Sync>;
 #[derive(Clone, Debug, Default, Getters, PartialEq)]
 #[getset(get = "pub")]
 pub struct Watcher {
+  is_newer: bool,
   shown: Option<Shown>,
   pub(crate) state: WatcherState,
 }
@@ -49,6 +50,7 @@ impl Watcher {
   /// A watcher as the window could see it, for a test of the window.
   pub const fn new(shown: Option<Shown>, state: WatcherState) -> Self {
     Self {
+      is_newer: false,
       shown,
       state,
     }
@@ -200,7 +202,11 @@ async fn hear(
     if let WatcherReport::Watching(watching) = &report {
       received(&watching.setup);
     }
-    lock(watcher).hear(report);
+    {
+      let mut current = lock(watcher);
+      current.is_newer = is_newer;
+      current.hear(report);
+    }
     answer = match talk.next().await {
       Ok(answer) => answer,
       Err(error) if is_too_new(&error) => return (Some(WatcherState::MakoTooOld), false),

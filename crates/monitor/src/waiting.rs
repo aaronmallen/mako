@@ -164,7 +164,7 @@ pub(crate) mod tests {
 
   pub(crate) fn follow(monitor: &Monitor, folder: &tempfile::TempDir) -> Running {
     let path = folder.path().join("watcher");
-    std::fs::create_dir_all(&path).unwrap();
+    mako_files::rights::create_folder(&path).unwrap();
     let running = monitor.runtime.block_on(async {
       let running = Running::start(StateFile::new(&path), Updater::new()).unwrap();
       let (stop, _) = tokio::sync::mpsc::channel(1);

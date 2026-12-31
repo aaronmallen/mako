@@ -53,7 +53,7 @@ impl Mako {
         window.focus(self.help.title(), cx);
       }
       Way::Quit => cx.quit(),
-      Way::Restart => self.restart_for_update(cx),
+      Way::Restart => self.restart(None, cx),
       Way::Screen(screen) => self.show_screen(screen, window, cx),
       Way::Up => {}
     }

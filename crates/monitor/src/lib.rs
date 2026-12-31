@@ -22,7 +22,7 @@ pub use docs::{AgentPage, Came, Docs, Fetched, HostDocs, LabDocs, Lead, LogOf, Q
 pub use export::{Backup, Counts, ExportError, Marks};
 pub use give_up::{GiveUpEnd, SeenApproval};
 pub use host_state::{Agent, AgentUpdate, HostState, LIVE_WINDOW_MS, Sample, Status};
-pub use import::Outcome;
+pub use import::{ImportError, ImportQuestion, Outcome};
 pub use mako_sources::Cancel;
 pub use monitor::{Computer, Error, LeftKey, Monitor, Removal};
 pub use names::{NameProblem, check_names, propose_names};

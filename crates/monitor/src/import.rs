@@ -7,7 +7,10 @@ use std::{
   time::{Duration, Instant},
 };
 
-use mako_config::{File, Host, Keyring, SourceType};
+use mako_config::{
+  File, Host, Keyring, SourceType,
+  setup::{Export, Refusal},
+};
 use mako_files::{Saved, rights};
 use mako_model::{fingerprint, now};
 use mako_store::Store;
@@ -300,7 +303,86 @@ struct Entry {
   source: SourceType,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum ImportError {
+  #[error("Another import is waiting for a restart.")]
+  Busy,
+  #[error("The setup changed. Look at the question again.")]
+  Changed,
+  #[error(transparent)]
+  Export(#[from] crate::ExportError),
+  #[error(transparent)]
+  File(#[from] io::Error),
+  #[error(transparent)]
+  Monitor(#[from] Error),
+  #[error("The watcher is newer. Update Mako first.")]
+  Newer,
+  #[error("The watcher cannot save its file.")]
+  ReadOnly,
+  #[error(transparent)]
+  Refused(#[from] Refusal),
+}
+
+#[derive(Clone, Debug)]
+pub struct ImportQuestion {
+  export: Export,
+  marks: Marks,
+  pub path: PathBuf,
+  plan: Plan,
+}
+
+impl ImportQuestion {
+  pub const fn plan(&self) -> &Plan {
+    &self.plan
+  }
+}
+
 impl Monitor {
+  /// Save the copy before asking the next start to change either file.
+  pub fn ask_import(&self, question: &ImportQuestion) -> Result<PathBuf, ImportError> {
+    let marks = self.import_marks()?;
+    if marks != question.marks {
+      return Err(ImportError::Changed);
+    }
+    let mut plan = question.plan.clone();
+    plan.approvals = self.plan(&question.export)?.approvals;
+    let watcher = self.watcher_folder.get().ok_or(ImportError::Changed)?.clone();
+    let folder = self.history.with_file_name("import");
+    rights::create_folder(&folder)?;
+    private(&folder)?;
+    if matches!(note(&folder)?, Some(Note::Asked(_) | Note::Changing(_))) {
+      return Err(ImportError::Busy);
+    }
+    let backup = self.backup()?;
+    if backup.marks != marks || self.import_marks()? != marks {
+      return Err(ImportError::Changed);
+    }
+    let asked = Note::Asked(Asked {
+      copy: backup.path.clone(),
+      marks,
+      plan: serde_json::to_value(plan).map_err(io::Error::other)?,
+      settings: self.file.path().clone(),
+      version: mako_updater::Updater::VERSION.into(),
+      watcher,
+    });
+    if let Err(error) = write_note(&folder, &asked) {
+      self.cancel_import(&backup.path)?;
+      return Err(error.into());
+    }
+    Ok(backup.path)
+  }
+
+  pub fn cancel_import(&self, copy: &Path) -> Result<(), Error> {
+    let folder = self.history.with_file_name("import");
+    if let Some(Note::Asked(asked)) = note(&folder)?
+      && asked.settings == *self.file.path()
+      && asked.copy == copy
+    {
+      remove(&folder.join(NOTE))?;
+    }
+    Ok(())
+  }
+
   pub fn dismiss_import(&self) -> Result<(), Error> {
     let folder = self.history.with_file_name("import");
     if matches!(note(&folder)?, Some(Note::Over(_))) {
@@ -314,6 +396,35 @@ impl Monitor {
       Some(Note::Over(result)) => Ok(Some(result)),
       _ => Ok(None),
     }
+  }
+
+  pub fn read_import(&self, path: &Path) -> Result<ImportQuestion, ImportError> {
+    let export = Export::read(path)?;
+    let marks = self.import_marks()?;
+    let plan = self.plan(&export)?;
+    if self.import_marks()? != marks {
+      return Err(ImportError::Changed);
+    }
+    Ok(ImportQuestion {
+      export,
+      marks,
+      path: path.to_owned(),
+      plan,
+    })
+  }
+
+  fn import_marks(&self) -> Result<Marks, ImportError> {
+    if self.another_window()? {
+      return Err(Error::AnotherWindow.into());
+    }
+    let watching = self.current()?;
+    if *self.watcher().is_newer() {
+      return Err(ImportError::Newer);
+    }
+    if !watching.can_write {
+      return Err(ImportError::ReadOnly);
+    }
+    Ok(Marks::read(self.file.path(), &watching)?)
   }
 }
 
@@ -937,6 +1048,193 @@ mod tests {
             }
           }
         }
+      }
+    }
+  }
+
+  mod monitor {
+    use super::*;
+    use crate::{monitor::tests::monitor::open_with, waiting::tests::follow};
+
+    const SAVED: &[u8] = include_bytes!("../../config/tests-data/setup-1.json");
+
+    mod ask_import {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_checks_again_before_the_copy_and_cancels_only_its_own_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("from.json");
+        write(&path, SAVED).unwrap();
+        let monitor = open_with(&root, &Arc::default());
+        assert!(matches!(monitor.read_import(&path), Err(ImportError::Export(_))));
+        let running = follow(&monitor, &root);
+        let question = monitor.read_import(&path).unwrap();
+        let other = Windows::shared(&monitor.history, WAIT).unwrap();
+        assert!(matches!(
+          monitor.ask_import(&question),
+          Err(ImportError::Monitor(Error::AnotherWindow))
+        ));
+        drop(other);
+        monitor.update_settings(|s| s.with_network_maximum(77)).unwrap();
+        assert!(matches!(monitor.ask_import(&question), Err(ImportError::Changed)));
+        assert!(!monitor.copies_folder().exists());
+        let question = monitor.read_import(&path).unwrap();
+        let copy = monitor.ask_import(&question).unwrap();
+        let folder = root.path().join("import");
+        monitor.cancel_import(&path).unwrap();
+        assert!(matches!(note(&folder).unwrap(), Some(Note::Asked(_))));
+        assert_eq!(Export::read(&copy).unwrap().options.network_maximum, Some(77));
+        monitor.cancel_import(&copy).unwrap();
+        assert!(note(&folder).unwrap().is_none());
+        monitor.runtime.block_on(running.stop());
+      }
+
+      #[test]
+      fn it_checks_each_kind_of_change_before_and_after_the_question() {
+        use mako_model::{
+          Condition, Destination, Edit, Instruction, ItemEdit, Outside, Rule, RuleHosts, Secret, Service,
+        };
+        for kind in ["rule", "destination", "outside", "settings"] {
+          for after in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("from.json");
+            write(&path, SAVED).unwrap();
+            let monitor = open_with(&root, &Arc::default());
+            let running = follow(&monitor, &root);
+            let question = monitor.read_import(&path).unwrap();
+            if after {
+              monitor.ask_import(&question).unwrap();
+            }
+            let edit = match kind {
+              "rule" => Some(Edit::Rule(ItemEdit::Add(Rule::new(
+                "Test",
+                Condition::Update,
+                RuleHosts::Every,
+                vec![],
+                None,
+              )))),
+              "destination" => Some(Edit::Destination(ItemEdit::Add(Destination::new(
+                "Test",
+                Service::Webhook {
+                  address: Some(Secret::new("https://example.org/zq-hook")),
+                  header: None,
+                },
+              )))),
+              "outside" => Some(Edit::Outside(ItemEdit::Add(Outside {
+                address: Secret::new("https://example.org/zq-outside"),
+              }))),
+              _ => None,
+            };
+            if let Some(edit) = edit {
+              let mut change = monitor.change_watcher(Instruction::Edit(edit));
+              let news = monitor.runtime.block_on(change.next());
+              assert!(matches!(news, Some(crate::ChangeNews::Saved(_))), "{kind}: {news:?}");
+            } else {
+              monitor.update_settings(|s| s.with_network_maximum(42)).unwrap();
+            }
+            if !after {
+              assert!(matches!(monitor.ask_import(&question), Err(ImportError::Changed)));
+            }
+            monitor.runtime.block_on(running.stop());
+            drop(monitor);
+            let monitor = open_with(&root, &Arc::default());
+            let result = monitor.import_result().unwrap();
+            assert_eq!(result.is_some(), after);
+            if let Some(result) = result {
+              assert!(result.failure.unwrap().contains("changed"));
+            }
+            assert!(monitor.settings().hosts().is_empty());
+          }
+        }
+      }
+
+      #[test]
+      fn it_imports_the_saved_format_and_then_its_own_copy() {
+        const CHILD: &str = "MAKO_TEST_IMPORT";
+        if let Some(path) = std::env::var_os("MAKO_TEST_WATCH_IMPORT") {
+          let root = Path::new(&path);
+          let file = File::new(Some(root.join("config.toml"))).unwrap();
+          daemon::run_with(
+            file,
+            &root.join("watcher"),
+            Arc::new(StandIn::default()),
+            &root.join("history.db"),
+            mako_watcher::call::Caller::new(),
+          )
+          .unwrap();
+          return;
+        }
+        if let Some(path) = std::env::var_os(CHILD) {
+          let root = Path::new(&path);
+          let history = root.join("history.db");
+          let file = File::new(Some(root.join("config.toml"))).unwrap();
+          let _held = open(&history, file.path(), &StandIn::default()).unwrap();
+          let Some(Note::Over(outcome)) = note(&root.join("import")).unwrap() else {
+            panic!("no result")
+          };
+          assert_eq!(outcome.failure, None);
+          let settings = file.load().unwrap();
+          let watcher = read(&root.join("watcher/watcher.json"), true).unwrap().unwrap();
+          let json: serde_json::Value = serde_json::from_slice(&watcher).unwrap();
+          assert_eq!(settings.hosts()[0].name(), "box");
+          assert_eq!(settings.waiting().destinations.len(), 4);
+          assert_eq!(
+            json["setup"]["rules"].as_array().unwrap().len(),
+            Export::parse(SAVED).unwrap().rules.len()
+          );
+          return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("from.json");
+        write(&path, SAVED).unwrap();
+        let monitor = open_with(&root, &Arc::default());
+        monitor.update_settings(|s| s.with_network_maximum(77)).unwrap();
+        let mut watcher = Command::new(std::env::current_exe().unwrap())
+          .args(["--exact", std::thread::current().name().unwrap()])
+          .env("MAKO_TEST_WATCH_IMPORT", root.path())
+          .spawn()
+          .unwrap();
+        monitor.follow_watcher(root.path().join("watcher"), Box::new(|| Ok(())));
+        let deadline = Instant::now() + WAIT;
+        while monitor.current().is_err() {
+          if Instant::now() > deadline {
+            let _ = watcher.kill();
+            panic!("watcher did not start");
+          }
+          std::thread::sleep(Duration::from_millis(10));
+        }
+        let question = monitor.read_import(&path).unwrap();
+        let copy = monitor.ask_import(&question).unwrap();
+        drop(monitor);
+        let child = Command::new(std::env::current_exe().unwrap())
+          .args(["--exact", std::thread::current().name().unwrap()])
+          .env(CHILD, root.path())
+          .output()
+          .unwrap();
+        if !child.status.success() {
+          let _ = watcher.kill();
+        }
+        assert!(watcher.wait().unwrap().success(), "{child:?}");
+        assert!(
+          child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+          "{child:?}"
+        );
+        let monitor = open_with(&root, &Arc::default());
+        assert_eq!(monitor.import_result().unwrap().unwrap().copy, copy);
+        monitor.dismiss_import().unwrap();
+        assert!(monitor.import_result().unwrap().is_none());
+        let running = follow(&monitor, &root);
+        let question = monitor.read_import(&copy).unwrap();
+        monitor.ask_import(&question).unwrap();
+        monitor.runtime.block_on(running.stop());
+        drop(monitor);
+        let monitor = open_with(&root, &Arc::default());
+        assert!(monitor.settings().hosts().is_empty());
+        assert_eq!(monitor.settings().network_maximum(), 77);
+        assert!(monitor.settings().waiting().is_empty());
       }
     }
   }

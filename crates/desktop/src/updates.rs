@@ -76,15 +76,40 @@ impl Mako {
     }
   }
 
-  pub(crate) fn restart_for_update(&mut self, cx: &mut Context<Self>) {
-    if self.updates.install(true) {
+  /// A copy names the pending import. Its restart must run the same version.
+  pub(crate) fn restart(&mut self, copy: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
+    let importing = copy.is_some();
+    if let Some(copy) = copy {
+      self.updates.task = Task::ready(());
+      self.updates.phase = self.updates.release().cloned().map_or(Phase::Idle, Phase::Available);
+      self.updates.is_shown = true;
+      let monitor = self.monitor.clone();
+      cx.spawn(async move |this, cx| {
+        cx.background_executor().timer(Duration::from_secs(10)).await;
+        let result = cx
+          .background_executor()
+          .spawn(async move { monitor.cancel_import(&copy) })
+          .await;
+        let _ = this.update(cx, |this, cx| {
+          this.error = Some(match result {
+            Ok(()) => "Mako did not restart. Nothing changed.".into(),
+            Err(error) => format!("Mako did not restart and could not cancel the import: {error}").into(),
+          });
+          cx.notify();
+        });
+      })
+      .detach();
+    }
+    if importing || self.updates.install(true) {
       if let Some(path) = self.updates.updater.as_ref().and_then(Updater::path)
         && cfg!(target_os = "linux")
       {
         // The program that runs now sits in a folder that goes away with it. The AppImage is what must start.
         cx.set_restart_path(path.to_owned());
       }
-      cx.restart();
+      if !cfg!(test) || !importing {
+        cx.restart();
+      }
     } else if let Phase::Failed(error) = &self.updates.phase {
       self.error = Some(error.clone());
     }
