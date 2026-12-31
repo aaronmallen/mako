@@ -43,7 +43,13 @@ for program in "$out/mako" "$out/mako.exe"; do
     exit 1
   fi
 done
-cargo packager --release --packages mako --target "$target" --formats "$formats"
+# Every disk image has the volume name Mako, so two builds on one Mac get in each other's way. The jobs of a release for
+# Apple silicon and Intel can run at the same time, and the second waits here.
+case ",$formats," in
+*,dmg,*) set -- lockf -k /tmp/mako-dmg.lock ;;
+*) set -- ;;
+esac
+"$@" cargo packager --release --packages mako --target "$target" --formats "$formats"
 
 # cargo-packager stops short of a pacman package: it leaves a PKGBUILD and the files.
 case ",$formats," in
