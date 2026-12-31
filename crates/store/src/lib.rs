@@ -11,6 +11,9 @@ use mako_model::{Baseline, Entry, Inventory, Look, Port, Reading};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, named_params, params};
 use serde::{Deserialize, Serialize};
 
+/// The averages of all columns, in the order that `read` and the tables have.
+const AVERAGES: &str =
+  "avg(cpu), avg(disk), avg(download), avg(gpu), avg(latency), avg(load), avg(memory), avg(upload)";
 const DETAIL_MS: i64 = 48 * 60 * 60 * 1000;
 /// A host can replace our other values, but only this reader knows its latency.
 const REPLACE: &str = "ON CONFLICT(host, at) DO UPDATE SET
@@ -330,8 +333,7 @@ impl Store {
     };
     let connection = self.lock()?;
     let mut statement = connection.prepare_cached(&format!(
-      "SELECT (at - :from) / :bucket * :bucket + :from AS bucket_at, avg(cpu), avg(disk), avg(download), avg(gpu),
-              avg(latency), avg(load), avg(memory), avg(upload)
+      "SELECT (at - :from) / :bucket * :bucket + :from AS bucket_at, {AVERAGES}
          FROM {table}
         WHERE host = :host AND at >= :from AND at < :to
         GROUP BY bucket_at
@@ -499,8 +501,7 @@ fn record(connection: &Connection, host: &str, readings: &[Reading]) -> Result<(
   }
   let mut average = connection.prepare_cached(&format!(
     "INSERT INTO rollups (host, at, cpu, disk, download, gpu, latency, load, memory, upload)
-     SELECT host, at / :size * :size, avg(cpu), avg(disk), avg(download), avg(gpu), avg(latency),
-            avg(load), avg(memory), avg(upload)
+     SELECT host, at / :size * :size, {AVERAGES}
        FROM readings
       WHERE host = :host AND at >= :first / :size * :size AND at < (:last / :size + 1) * :size
       GROUP BY at / :size {REPLACE}"
@@ -830,6 +831,24 @@ mod tests {
         assert_eq!(history[0].cpu(), Some(4.5));
         assert_eq!(history[0].gpu(), None);
         assert_eq!(history[5].at(), 50 * 60_000);
+      }
+
+      #[test]
+      fn it_gives_each_metric_in_its_own_place() {
+        let (_directory, store) = store();
+        let reading = cpu(ROLLUP_MS, 1.0)
+          .with_disk(Some(2.0))
+          .with_download(Some(3.0))
+          .with_gpu(Some(4.0))
+          .with_latency(Some(5.0))
+          .with_load(Some(6.0))
+          .with_memory(Some(7.0))
+          .with_upload(Some(8.0));
+        store.record("pi", &[reading]).unwrap();
+        for hours in [1, 25] {
+          let history = store.history("pi", ROLLUP_MS, ROLLUP_MS + hours * HOUR, 1).unwrap();
+          assert_eq!(history, [reading], "{hours} hours");
+        }
       }
 
       #[test]
