@@ -1367,15 +1367,18 @@ mod tests {
   }
 
   mod is_same_place {
+    use pretty_assertions::assert_eq;
+
     use super::*;
 
     #[test]
     fn it_tells_the_regions_of_pagerduty_apart() {
-      let regions = [Region::Eu, Region::Us].map(|region| Service::PagerDuty {
+      let pager = |region| Service::PagerDuty {
         key: None,
         region,
-      });
-      assert!(!is_same_place(&regions[0], &regions[1]));
+      };
+      let results = [Region::Eu, Region::Us].map(|region| is_same_place(&pager(Region::Eu), &pager(region)));
+      assert_eq!(results, [true, false]);
     }
   }
 }
