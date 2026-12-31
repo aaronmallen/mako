@@ -1,4 +1,3 @@
-use gpui_kit::test::TestWindowExt;
 use mako_model::{
   CheckError, Destination, EditRefusal, Field, Header, Item, Problem, Region, Secret, Service, ShownDestination,
   ShownItem,
@@ -8,6 +7,7 @@ use pretty_assertions::assert_eq;
 use super::{
   alert_forms::{Lab, MARK, asked, refused, saved_as},
   alerts::{id, watching},
+  *,
 };
 
 const ADDRESS: &str = "https://discord.com/api/webhooks/123/";

@@ -23,7 +23,8 @@ use mako_sources::{Event, Stop};
 use mako_stand_in::{Fault, Releases};
 use zeroize::Zeroizing;
 
-use crate::{app::Mako, leave::Way, screens::Screen, secret_field::SecretField, updates::Updates};
+use super::*;
+use crate::{leave::Way, screens::Screen, secret_field::SecretField};
 
 struct NoAssets;
 
