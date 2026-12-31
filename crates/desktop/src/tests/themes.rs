@@ -756,3 +756,44 @@ fn it_shows_the_theme_from_the_first_frame() {
   let mut stage = stage(SETTINGS, &[("nord.theme", NORD)]);
   assert_eq!(panel(&mut stage), 0x2e_34_40);
 }
+
+#[test]
+fn it_waits_for_a_save_before_it_leaves() {
+  for fails in [false, true] {
+    let mut stage = edit();
+    stage.click("theme-discard");
+    std::fs::remove_file(stage.folder.path().join("themes/nord.theme")).unwrap();
+    stage.wait("not gone", |stage| {
+      stage.label("theme-status").is_some_and(|text| text.contains("gone"))
+    });
+    if fails {
+      std::fs::create_dir(stage.folder.path().join("themes/.mako-lock")).unwrap();
+    }
+    let ways = stage.gone().len();
+    stage.press_only("theme-save");
+    let mako = stage.mako.clone();
+    stage
+      .cx
+      .update_window(stage.window, |_, window, cx| {
+        mako.update(cx, |mako, cx| mako.go(Screen::Options, window, cx));
+      })
+      .unwrap();
+    assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Theme);
+    if fails {
+      stage.wait("no error", |stage| {
+        stage.label("theme-save").as_deref() == Some("Try again")
+      });
+      assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Theme);
+      assert_eq!(stage.gone().len(), ways);
+    } else {
+      stage.wait("still editing", |stage| {
+        stage.read(|mako| mako.screen.clone()) == Screen::Options
+      });
+      assert_eq!(stage.gone().len(), ways + 1);
+      assert_eq!(
+        stage.monitor.themes().read("nord").unwrap().color("main_bg"),
+        Some(0x2e_34_40)
+      );
+    }
+  }
+}

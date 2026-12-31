@@ -203,7 +203,7 @@ impl Mako {
 
   pub(crate) fn hold_for_theme(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) -> Option<Way> {
     if let Some(editor) = &mut self.theme_editor
-      && editor.dirty()
+      && (editor.dirty() || editor.saving)
     {
       editor.leave = Some(way);
       window.focus(&self.focus, cx);
