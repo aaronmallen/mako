@@ -63,6 +63,39 @@ fn files(folder: &Path) -> Vec<PathBuf> {
   entries.map(|entry| entry.unwrap().path()).collect()
 }
 
+fn main() -> ExitCode {
+  let program = std::env::current_exe().unwrap();
+  if let Some(version) = version(&program) {
+    return agent(&program, &version);
+  }
+  // What nextest asks before it runs a test.
+  let arguments: Vec<String> = std::env::args().collect();
+  if arguments.iter().any(|argument| argument == "--list") {
+    if !arguments.iter().any(|argument| argument == "--ignored") {
+      println!("{NAME}: test");
+    }
+    return ExitCode::SUCCESS;
+  }
+  it_updates_twice_in_a_row_and_leaves_nothing_behind();
+  ExitCode::SUCCESS
+}
+
+fn until(mut is_done: impl FnMut() -> bool) {
+  // Each step takes a second or two, and more than a minute on a computer with far too much to do.
+  let deadline = Instant::now() + Duration::from_secs(300);
+  while !is_done() {
+    assert!(Instant::now() < deadline, "it took too long");
+    std::thread::sleep(Duration::from_millis(50));
+  }
+}
+
+/// The version at the end of a program that `make` made.
+fn version(program: &Path) -> Option<String> {
+  let bytes = fs::read(program).unwrap();
+  let end = String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(64)..]).into_owned();
+  end.split_once(&MARK.concat()).map(|(_, version)| version.to_owned())
+}
+
 fn it_updates_twice_in_a_row_and_leaves_nothing_behind() {
   let own = fs::read(std::env::current_exe().unwrap()).unwrap();
   let make = |version: &str| [&own[..], MARK.concat().as_bytes(), version.as_bytes()].concat();
@@ -127,37 +160,4 @@ fn it_updates_twice_in_a_row_and_leaves_nothing_behind() {
     // Windows removes no program that still runs.
     until(|| fs::remove_file(&program).is_ok());
   }
-}
-
-fn main() -> ExitCode {
-  let program = std::env::current_exe().unwrap();
-  if let Some(version) = version(&program) {
-    return agent(&program, &version);
-  }
-  // What nextest asks before it runs a test.
-  let arguments: Vec<String> = std::env::args().collect();
-  if arguments.iter().any(|argument| argument == "--list") {
-    if !arguments.iter().any(|argument| argument == "--ignored") {
-      println!("{NAME}: test");
-    }
-    return ExitCode::SUCCESS;
-  }
-  it_updates_twice_in_a_row_and_leaves_nothing_behind();
-  ExitCode::SUCCESS
-}
-
-fn until(mut is_done: impl FnMut() -> bool) {
-  // Each step takes a second or two, and more than a minute on a computer with far too much to do.
-  let deadline = Instant::now() + Duration::from_secs(300);
-  while !is_done() {
-    assert!(Instant::now() < deadline, "it took too long");
-    std::thread::sleep(Duration::from_millis(50));
-  }
-}
-
-/// The version at the end of a program that `make` made.
-fn version(program: &Path) -> Option<String> {
-  let bytes = fs::read(program).unwrap();
-  let end = String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(64)..]).into_owned();
-  end.split_once(&MARK.concat()).map(|(_, version)| version.to_owned())
 }
