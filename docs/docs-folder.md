@@ -25,6 +25,16 @@ Beside those folders stands one file for the whole lab.
 Mako writes a file only when something changed. No file says when Mako last looked, and none holds live stats. Mako
 writes a file whole or not at all, keeps its mode, and follows a link in place of replacing it. It never runs Git.
 
+Mako follows a link only to a place inside the docs folder. Someone else who can write to a shared folder could
+otherwise turn a link to a file of yours. If a file or a host folder of your own is a link to somewhere else, name that
+place in the settings file, and Mako writes there too:
+
+```toml
+docs_links = ["/srv/notes/media-box.md", "/srv/docs/nas"]
+```
+
+Each entry is the full path of a file or a folder, and not of the link. A folder counts with all in it.
+
 Mako puts `.mako.lock` in the folder of a host while it writes there, and builds a new version of a file as
 `.mako-*.tmp`. For `lab-log.md`, both stand at the top of the docs folder. They are gone a moment later. If Mako stopped
 in the middle, the next start removes them. It follows no link to do so. When a file or a folder here is a link to

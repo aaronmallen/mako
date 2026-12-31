@@ -4685,9 +4685,11 @@ dependencies = [
  "mako-model",
  "pretty_assertions",
  "ring",
+ "rustix",
  "serde",
  "tempfile",
  "thiserror 2.0.24",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

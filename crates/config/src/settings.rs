@@ -262,6 +262,10 @@ pub struct Settings {
   /// The folder with the docs of the hosts, if the user picked one.
   #[getset(get = "pub")]
   docs: Option<PathBuf>,
+  /// The files and folders outside the docs folder that a link in it may lead to when Mako writes.
+  #[getset(get = "pub")]
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  docs_links: Vec<PathBuf>,
   #[getset(get = "pub")]
   #[serde(deserialize_with = "font")]
   font: Option<String>,
@@ -529,6 +533,7 @@ impl Default for Settings {
       clock: Clock::default(),
       disk_scale: DiskScale::default(),
       docs: None,
+      docs_links: Vec::new(),
       font: None,
       graph_style: GraphStyle::default(),
       graphs: None,

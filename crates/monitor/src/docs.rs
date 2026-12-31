@@ -178,8 +178,7 @@ struct Files {
 impl Files {
   /// Finds the docs folder.
   fn folder(&self) -> Result<Folder, Problem> {
-    let root = lock(&self.settings).docs().clone();
-    Folder::open(root.as_deref().ok_or(Problem::Gone)?)
+    open(&lock(&self.settings).clone())
   }
 
   /// Reads a log, unless it is as it was at `seen`. `listed` is a folder that was listed a moment ago.
@@ -251,7 +250,7 @@ impl Files {
       }
       settings = now;
     };
-    let mut folder = Folder::open(settings.docs().as_deref().ok_or(Problem::Gone)?)?;
+    let mut folder = open(&settings)?;
     if let Some(listed) = listed {
       folder = folder.sharing(listed);
     }
@@ -453,7 +452,7 @@ impl Keeper {
   /// Puts the words of the user in a log, unless somebody changed the same words meanwhile.
   pub fn note(&self, of: &LogOf, change: &Change) -> Result<Noted, Problem> {
     match of {
-      LogOf::Host(host) => self.write(host, |place, _| place.folder.change_log(place.record, change)),
+      LogOf::Host(host) => self.write(host, |place| place.folder.change_log(place.record, change)),
       LogOf::Lab => self.write_lab(|folder| folder.change_lab(change)),
     }
   }
@@ -467,14 +466,14 @@ impl Keeper {
   /// Saves the notes of a host, unless they changed since `before`. This makes the first file of a host that Mako never
   /// reached.
   pub fn save_notes(&self, host: &str, before: &Notes, text: &str) -> Result<Saved, Problem> {
-    self.write(host, |_, folder| notes::save(folder, before, text))
+    self.write(host, |place| place.folder.save_notes(place.record, before, text))
   }
 
   /// Keeps a text that the user did not choose in a file beside the one with this name. The lab has only its log.
   pub fn set_aside(&self, of: &LogOf, name: &str, text: &str) -> Result<String, Problem> {
     let now = mako_model::now();
     match of {
-      LogOf::Host(host) => self.write(host, |_, folder| notes::set_aside(folder, name, text, now)),
+      LogOf::Host(host) => self.write(host, |place| place.folder.set_aside(place.record, name, text, now)),
       LogOf::Lab => self.write_lab(|folder| folder.set_lab_aside(text, now)),
     }
   }
@@ -506,11 +505,11 @@ impl Keeper {
   }
 
   /// Writes something of the user in the folder of a host.
-  fn write<T>(&self, host: &str, write: impl FnOnce(&Place, &Path) -> Result<T, Problem>) -> Result<T, Problem> {
+  fn write<T>(&self, host: &str, write: impl FnOnce(&Place) -> Result<T, Problem>) -> Result<T, Problem> {
     let result = self.files.with(host, true, None, |place| {
-      let folder = place.ready()?;
+      place.check_ready()?;
       place.folder.check(place.record)?;
-      write(place, &folder)
+      write(place)
     });
     // The other files of a new folder follow, and the screens learn where it is.
     let _ = self.orders.send(Order::Host(host.into()));
@@ -604,11 +603,11 @@ struct Place<'a> {
 }
 
 impl Place<'_> {
-  fn ready(&self) -> Result<PathBuf, Problem> {
+  fn check_ready(&self) -> Result<(), Problem> {
     match self.spot.clone()? {
       Spot::Nothing => Err(Problem::Gone),
       Spot::Question(_) => Err(Problem::Unanswered),
-      Spot::Ready(folder) => Ok(folder),
+      Spot::Ready(_) => Ok(()),
     }
   }
 }
@@ -673,7 +672,7 @@ impl Writer {
     if !std::mem::replace(&mut self.has_folder, true) {
       self.enter_folder();
     }
-    let opened = Folder::open(root).and_then(|folder| {
+    let opened = open(&settings).and_then(|folder| {
       if self.swept != *root {
         folder.sweep()?;
         self.swept.clone_from(root);
@@ -1006,6 +1005,12 @@ fn lead(host: &Host, known: Option<&BTreeSet<String>>, names: &BTreeSet<String>)
     Some(_) => Lead::Renamed,
     None => Lead::Picked,
   }
+}
+
+/// Finds the docs folder, and where links in it may lead.
+fn open(settings: &Settings) -> Result<Folder, Problem> {
+  let folder = Folder::open(settings.docs().as_deref().ok_or(Problem::Gone)?)?;
+  Ok(folder.with_links(settings.docs_links()))
 }
 
 fn unread(error: mako_store::Error) -> Problem {

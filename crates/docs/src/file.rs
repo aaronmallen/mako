@@ -2,12 +2,15 @@
 
 use std::{
   fs,
-  io::{self, ErrorKind, Write},
+  io::{self, ErrorKind, Read, Write},
   path::{Path, PathBuf},
   time::{Duration, Instant},
 };
 
-use crate::Problem;
+use crate::{
+  Problem,
+  bounds::{Bounds, Dir},
+};
 
 /// A lock that stays the same for this long is from a Mako that stopped in the middle. This looks at no clock but the
 /// one of this computer, since a share can have another.
@@ -21,50 +24,61 @@ pub const TRIES: usize = 10;
 /// Keeps other Makos from writing to the folder of one host.
 #[derive(Debug)]
 pub struct Lock {
+  bounds: Bounds,
+  /// The folder itself, which stays the same one when somebody puts a link in its place. It is empty for a moment while
+  /// the folder moves.
+  dir: Option<Dir>,
+  /// Where the folder was.
   folder: PathBuf,
   token: String,
 }
 
 impl Lock {
-  /// Waits for its turn. Then no other Mako writes here, so what one left behind goes.
-  pub fn take(folder: &Path) -> Result<Self, Problem> {
-    Self::take_after(folder, FORGOTTEN)
+  /// Waits for its turn. Then no other Mako writes here, so what one left behind goes. It refuses a folder outside the
+  /// bounds.
+  pub fn take(bounds: Bounds, folder: &Path) -> Result<Self, Problem> {
+    Self::take_after(bounds, folder, FORGOTTEN)
   }
 
-  fn take_after(folder: &Path, forgotten: Duration) -> Result<Self, Problem> {
+  fn take_after(bounds: Bounds, folder: &Path, forgotten: Duration) -> Result<Self, Problem> {
     let token = mako_model::random_digits()?;
-    let path = folder.join(LOCK);
     let mut seen: Option<(Vec<u8>, Instant)> = None;
     let mut refusals = 0;
     loop {
-      match fs::OpenOptions::new().create_new(true).write(true).open(&path) {
+      // Not held during a wait, since Windows would not let another Mako move the folder.
+      let dir = bounds.open(folder)?;
+      match dir.create(LOCK) {
         Ok(mut file) => {
+          let left = leftovers(&dir);
           let lock = Self {
+            bounds,
+            dir: Some(dir),
             folder: folder.into(),
             token,
           };
           file.write_all(lock.token.as_bytes())?;
           drop(file);
-          for path in leftovers(folder) {
-            let _ = fs::remove_file(path);
+          for name in left {
+            let _ = lock.dir()?.remove(&name);
           }
           return Ok(lock);
         }
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
         // Windows refuses the name for a moment after another Mako removed its lock, and for good in a folder that no
         // one may write.
-        Err(error) if cfg!(windows) && error.kind() == ErrorKind::PermissionDenied && refusals < 20 => {
+        Err(error) if is_passing(&error) && refusals < 20 => {
           refusals += 1;
+          drop(dir);
           std::thread::sleep(STEP);
           continue;
         }
         Err(error) => return Err(error.into()),
       }
-      let owner = fs::read(&path).unwrap_or_default();
+      let owner = read_in(&dir, LOCK).unwrap_or_default();
       match &seen {
         Some((known, since)) if *known == owner => {
           if since.elapsed() >= forgotten {
-            match fs::remove_file(&path) {
+            match dir.remove(LOCK) {
               Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
               _ => seen = None,
             }
@@ -73,6 +87,7 @@ impl Lock {
         }
         _ => seen = Some((owner, Instant::now())),
       }
+      drop(dir);
       std::thread::sleep(STEP);
     }
   }
@@ -97,18 +112,31 @@ impl Lock {
     Err(Problem::Busy(name.into()))
   }
 
+  /// Where the folder was when this took the lock.
+  pub fn folder(&self) -> &Path {
+    &self.folder
+  }
+
   /// Follows the folder to its new name.
-  pub fn move_to(&mut self, folder: &Path) -> io::Result<()> {
+  pub fn move_to(&mut self, folder: &Path) -> Result<(), Problem> {
     let mut refusals = 0;
+    // Windows moves no folder that is open.
+    if cfg!(windows) {
+      self.dir = None;
+    }
     while let Err(error) = fs::rename(&self.folder, folder) {
       // Windows moves no folder while another Mako looks at the lock in it, which takes a moment.
-      if !cfg!(windows) || error.kind() != ErrorKind::PermissionDenied || refusals == 20 {
-        return Err(error);
+      if !is_passing(&error) || refusals == 20 {
+        self.dir = self.dir.take().or_else(|| self.bounds.open(&self.folder).ok());
+        return Err(error.into());
       }
       refusals += 1;
       std::thread::sleep(STEP);
     }
     self.folder = folder.into();
+    if self.dir.is_none() {
+      self.dir = Some(self.bounds.open(folder)?);
+    }
     Ok(())
   }
 
@@ -120,43 +148,60 @@ impl Lock {
 
   /// Does as `write`, and gives a new file the rights of the one named `source`, if that is there.
   pub fn write_like(&self, source: &str, name: &str, old: Option<&str>, text: &str) -> Result<bool, Problem> {
-    let path = self.folder.join(name);
-    let (target, rights) = match fs::canonicalize(&path) {
-      Ok(target) => {
-        let permissions = fs::metadata(&target)?.permissions();
-        (target, Some(permissions))
-      }
-      Err(error) if error.kind() == ErrorKind::NotFound && fs::symlink_metadata(&path).is_err() => (path, None),
-      Err(error) if error.kind() == ErrorKind::NotFound => {
-        return Err(Problem::Other(format!("{name} is a link to nothing")));
-      }
-      Err(error) => return Err(error.into()),
+    let own = self.dir()?;
+    let (elsewhere, name) = self.bounds.target(own, &self.folder, name)?;
+    let dir = elsewhere.as_ref().unwrap_or(own);
+    let rights = match dir.read(&name) {
+      Err(error) if error.kind() == ErrorKind::NotFound => None,
+      file => Some(file?.metadata()?.permissions()),
     };
     if rights.as_ref().is_some_and(fs::Permissions::readonly) {
       return Err(Problem::ReadOnly);
     }
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(TEMPORARY.0).suffix(TEMPORARY.1);
-    #[cfg(unix)]
-    {
-      use std::os::unix::fs::PermissionsExt;
-
-      // As any program makes a file, and not for this user alone.
-      builder.permissions(fs::Permissions::from_mode(0o666));
+    let new = format!("{}{}{}", TEMPORARY.0, mako_model::random_digits()?, TEMPORARY.1);
+    let result = self.replace(dir, &new, &name, rights, source, old, text);
+    if result != Ok(true) {
+      let _ = dir.remove(&new);
     }
-    let mut file = builder.tempfile_in(target.parent().unwrap_or(&self.folder))?;
+    result
+  }
+
+  fn dir(&self) -> Result<&Dir, Problem> {
+    self.dir.as_ref().ok_or(Problem::Gone)
+  }
+
+  /// Whether the lock is still its own. Another Mako can take it from one that slept for a while.
+  fn is_held(&self) -> bool {
+    let owner = self.dir().and_then(|dir| Ok(read_in(dir, LOCK)?));
+    owner.is_ok_and(|owner| owner == self.token.as_bytes())
+  }
+
+  /// Writes the new file `from`, and puts it in the place of `to` when that still holds `old`.
+  #[allow(clippy::too_many_arguments)]
+  fn replace(
+    &self,
+    dir: &Dir,
+    from: &str,
+    to: &str,
+    rights: Option<fs::Permissions>,
+    source: &str,
+    old: Option<&str>,
+    text: &str,
+  ) -> Result<bool, Problem> {
+    let mut file = dir.create(from)?;
     let rights = rights.or_else(|| Some(fs::metadata(self.folder.join(source)).ok()?.permissions()));
     if let Some(rights) = rights {
-      file.as_file().set_permissions(rights)?;
+      file.set_permissions(rights)?;
     }
     file.write_all(text.as_bytes())?;
-    mako_files::sync(file.as_file())?;
+    mako_files::sync(&file)?;
+    drop(file);
     if !self.is_held() {
       return Err(Problem::Other("another Mako wrote to these docs meanwhile".into()));
     }
     #[cfg(test)]
     tests::act_meanwhile();
-    let now = match fs::read(&target) {
+    let now = match read_in(dir, to) {
       Err(error) if error.kind() == ErrorKind::NotFound => None,
       now => Some(now?),
     };
@@ -165,21 +210,17 @@ impl Lock {
     }
     // A program that saves the file in the moment before this still loses its text. No system can compare and replace a
     // file in one step.
-    // The library replaces no file on Windows that another program has open to read. The standard one does.
-    fs::rename(file.into_temp_path(), target)?;
+    dir.rename(from, to)?;
     Ok(true)
-  }
-
-  /// Whether the lock is still its own. Another Mako can take it from one that slept for a while.
-  fn is_held(&self) -> bool {
-    fs::read(self.folder.join(LOCK)).is_ok_and(|owner| owner == self.token.as_bytes())
   }
 }
 
 impl Drop for Lock {
   fn drop(&mut self) {
-    if self.is_held() {
-      let _ = fs::remove_file(self.folder.join(LOCK));
+    if self.is_held()
+      && let Ok(dir) = self.dir()
+    {
+      let _ = dir.remove(LOCK);
     }
   }
 }
@@ -198,21 +239,30 @@ pub fn read(folder: &Path, name: &str) -> Result<Option<String>, Problem> {
 }
 
 /// Removes what a Mako that stopped in the middle left in the folder of a host.
-pub fn sweep(folder: &Path) -> Result<(), Problem> {
-  if folder.join(LOCK).exists() || !leftovers(folder).is_empty() {
-    Lock::take(folder)?;
+pub fn sweep(bounds: Bounds, folder: &Path) -> Result<(), Problem> {
+  if folder.join(LOCK).exists() || !leftovers(&bounds.open(folder)?).is_empty() {
+    Lock::take(bounds, folder)?;
   }
   Ok(())
 }
 
+/// Whether Windows gives this error while another program has a file or a folder open for a moment. The number is that of
+/// a sharing violation, which has no kind of its own.
+fn is_passing(error: &io::Error) -> bool {
+  cfg!(windows) && (error.kind() == ErrorKind::PermissionDenied || error.raw_os_error() == Some(32))
+}
+
 /// The half-written files here. One that a link led to another folder stays there, since the lock is not for that.
-fn leftovers(folder: &Path) -> Vec<PathBuf> {
-  let entries = fs::read_dir(folder).into_iter().flatten().flatten();
-  let is_ours = |name: &str| name.starts_with(TEMPORARY.0) && name.ends_with(TEMPORARY.1);
-  entries
-    .filter(|entry| entry.file_name().to_str().is_some_and(is_ours))
-    .map(|entry| entry.path())
-    .collect()
+fn leftovers(dir: &Dir) -> Vec<String> {
+  let is_ours = |name: &String| name.starts_with(TEMPORARY.0) && name.ends_with(TEMPORARY.1);
+  let names = dir.names().unwrap_or_default();
+  names.into_iter().filter(is_ours).collect()
+}
+
+fn read_in(dir: &Dir, name: &str) -> io::Result<Vec<u8>> {
+  let mut bytes = Vec::new();
+  dir.read(name)?.read_to_end(&mut bytes)?;
+  Ok(bytes)
 }
 
 #[cfg(test)]
@@ -245,6 +295,19 @@ pub mod tests {
     });
   }
 
+  /// Takes the lock of a folder with nothing around it.
+  pub fn take(folder: &Path) -> Result<Lock, Problem> {
+    Lock::take(within(folder), folder)
+  }
+
+  /// Lets Mako write in this folder alone.
+  pub fn within(folder: &Path) -> Bounds {
+    Bounds {
+      approved: Vec::new(),
+      root: folder.into(),
+    }
+  }
+
   mod lock {
     use super::*;
 
@@ -262,7 +325,7 @@ pub mod tests {
           count += 1;
           fs::write(&file, count.to_string()).unwrap();
         });
-        let lock = Lock::take(folder.path()).unwrap();
+        let lock = take(folder.path()).unwrap();
         let result = lock.edit("log.md", |_| Ok((Some("mine".into()), ())));
         assert_eq!(result, Err(Problem::Busy("log.md".into())));
         assert_eq!(fs::read_to_string(&path).unwrap(), TRIES.to_string());
@@ -275,7 +338,7 @@ pub mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("log.md");
         save_meanwhile(&path, "theirs, ");
-        let lock = Lock::take(folder.path()).unwrap();
+        let lock = take(folder.path()).unwrap();
         let add = |old: Option<&str>| Ok((Some(old.unwrap_or_default().to_owned() + "mine"), ()));
         lock.edit("log.md", add).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "theirs, mine");
@@ -290,8 +353,8 @@ pub mod tests {
       #[test]
       fn it_leaves_the_newer_text_to_a_mako_that_took_over() {
         let folder = tempfile::tempdir().unwrap();
-        let first = Lock::take(folder.path()).unwrap();
-        let second = Lock::take_after(folder.path(), Duration::from_millis(100)).unwrap();
+        let first = take(folder.path()).unwrap();
+        let second = Lock::take_after(within(folder.path()), folder.path(), Duration::from_millis(100)).unwrap();
         assert!(second.write("notes.md", None, "second").unwrap());
         let write = || first.write("notes.md", Some("second"), "first");
         assert!(matches!(write(), Err(Problem::Other(_))));
@@ -308,7 +371,7 @@ pub mod tests {
         fs::write(&left, "half").unwrap();
         fs::write(folder.path().join(LOCK), "gone").unwrap();
         fs::write(folder.path().join(".mako-mine"), "").unwrap();
-        let lock = Lock::take_after(folder.path(), Duration::from_millis(100)).unwrap();
+        let lock = Lock::take_after(within(folder.path()), folder.path(), Duration::from_millis(100)).unwrap();
         assert!(!left.exists());
         drop(lock);
         let kept: Vec<_> = fs::read_dir(folder.path()).unwrap().flatten().collect();
@@ -324,7 +387,7 @@ pub mod tests {
           for _ in 0..4 {
             scope.spawn(|| {
               for _ in 0..10 {
-                let lock = Lock::take(folder.path()).unwrap();
+                let lock = take(folder.path()).unwrap();
                 let old = read(folder.path(), "count").unwrap().unwrap();
                 let count: u32 = old.parse().unwrap();
                 assert!(lock.write("count", Some(&old), &(count + 1).to_string()).unwrap());
@@ -356,7 +419,11 @@ pub mod tests {
         // Another host can have a link to this folder too, and write there now.
         let other = elsewhere.path().join(".mako-x.tmp");
         fs::write(&other, "half").unwrap();
-        let lock = Lock::take(folder.path()).unwrap();
+        let bounds = Bounds {
+          approved: vec![target.clone()],
+          ..within(folder.path())
+        };
+        let lock = Lock::take(bounds, folder.path()).unwrap();
         assert!(lock.write("facts.md", Some("old"), "new").unwrap());
         assert!(lock.write("log.md", None, "new").unwrap());
         drop(lock);
@@ -380,11 +447,77 @@ pub mod tests {
         let path = folder.path().join("facts.md");
         fs::write(&path, "old").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
-        let lock = Lock::take(folder.path()).unwrap();
+        let lock = take(folder.path()).unwrap();
         assert_eq!(lock.write("facts.md", Some("old"), "new"), Err(Problem::ReadOnly));
         assert_eq!(fs::read_to_string(&path).unwrap(), "old");
         symlink("nowhere", folder.path().join("log.md")).unwrap();
         assert!(lock.write("log.md", None, "new").is_err());
+      }
+
+      #[test]
+      fn it_writes_through_a_link_only_where_the_user_allows_it() {
+        let shared = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let outside = elsewhere.path().join("mine.md");
+        let inside = shared.path().join("own.md");
+        for path in [&outside, &inside] {
+          fs::write(path, "old").unwrap();
+        }
+        let host = shared.path().join("pi");
+        fs::create_dir(&host).unwrap();
+        symlink(&outside, host.join("facts.md")).unwrap();
+        symlink("../own.md", host.join("log.md")).unwrap();
+        symlink(elsewhere.path(), shared.path().join("nas")).unwrap();
+        let allow = |approved: &[&Path]| Bounds {
+          approved: approved.iter().map(|path| path.to_path_buf()).collect(),
+          ..within(shared.path())
+        };
+        // A path through the docs folder is no word of the user, since others can turn the link.
+        for bounds in [allow(&[]), allow(&[&shared.path().join("nas")])] {
+          assert!(Lock::take(bounds.clone(), &shared.path().join("nas")).is_err());
+          let lock = Lock::take(bounds, &host).unwrap();
+          let refused = lock.write("facts.md", Some("old"), "new").unwrap_err();
+          assert!(refused.to_string().contains("docs_links"), "{refused}");
+          drop(lock);
+        }
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "old");
+        assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 1);
+        for approved in [outside.as_path(), elsewhere.path()] {
+          fs::write(&outside, "old").unwrap();
+          let lock = Lock::take(allow(&[approved]), &host).unwrap();
+          assert!(lock.write("facts.md", Some("old"), "new").unwrap());
+          assert_eq!(fs::read_to_string(&outside).unwrap(), "new");
+        }
+        let nas = Lock::take(allow(&[elsewhere.path()]), &shared.path().join("nas")).unwrap();
+        assert!(nas.write("log.md", None, "new").unwrap());
+        assert!(elsewhere.path().join("log.md").exists());
+        let lock = Lock::take(allow(&[]), &host).unwrap();
+        assert!(lock.write("log.md", Some("old"), "new").unwrap());
+        assert_eq!(fs::read_to_string(&inside).unwrap(), "new");
+        assert!(host.join("log.md").is_symlink() && host.join("facts.md").is_symlink());
+      }
+
+      #[test]
+      fn it_writes_to_the_folder_that_it_locked_after_a_link_took_its_place() {
+        let shared = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let (own, moved) = (shared.path().join("pi"), shared.path().join("moved"));
+        fs::create_dir(&own).unwrap();
+        fs::write(own.join("notes.md"), "old").unwrap();
+        fs::write(elsewhere.path().join("notes.md"), "old").unwrap();
+        let (from, to, target) = (own.clone(), moved.clone(), elsewhere.path().to_owned());
+        meanwhile(move || {
+          if fs::rename(&from, &to).is_ok() {
+            symlink(&target, &from).unwrap();
+          }
+        });
+        let lock = Lock::take(within(shared.path()), &own).unwrap();
+        assert!(lock.write("notes.md", Some("old"), "new").unwrap());
+        drop(lock);
+        assert_eq!(fs::read_to_string(moved.join("notes.md")).unwrap(), "new");
+        assert_eq!(fs::read_dir(&moved).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(elsewhere.path().join("notes.md")).unwrap(), "old");
+        assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 1);
       }
     }
   }

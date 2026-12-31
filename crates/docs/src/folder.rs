@@ -12,7 +12,8 @@ use jiff::Timestamp;
 use mako_model::{Entry, Inventory};
 
 use crate::{
-  Answer, Change, Noted, Page, Problem, Record,
+  Answer, Change, Noted, Notes, Page, Problem, Record, Saved,
+  bounds::Bounds,
   facts::{self, Facts},
   file::{self, Lock},
   log::{self, Log},
@@ -29,6 +30,8 @@ const FRESH: Duration = Duration::from_secs(30);
 /// The folder that the user picked.
 #[derive(Clone, Debug)]
 pub struct Folder {
+  /// Where links may lead outside.
+  approved: Vec<PathBuf>,
   /// The folders at the top as they were a moment ago, for one round of reads.
   known: Option<Arc<[String]>>,
   root: PathBuf,
@@ -41,6 +44,7 @@ impl Folder {
       return Err(Problem::Gone);
     }
     Ok(Self {
+      approved: Vec::new(),
       known: None,
       root: root.into(),
     })
@@ -50,12 +54,12 @@ impl Folder {
   /// make the file.
   pub fn change_lab(&self, change: &Change) -> Result<Noted, Problem> {
     self.clear_lab()?;
-    change_in(&self.root, LAB, "the lab", change).map_err(of_lab)
+    self.change_in(&self.root, LAB, "the lab", change).map_err(of_lab)
   }
 
   /// Puts the words of a person in the log of a host, unless somebody changed the same words meanwhile.
   pub fn change_log(&self, record: &Record, change: &Change) -> Result<Noted, Problem> {
-    change_in(&self.path(record), log::NAME, &record.name, change)
+    self.change_in(&self.path(record), log::NAME, &record.name, change)
   }
 
   /// Refuses to write among files that a newer Mako wrote.
@@ -87,9 +91,9 @@ impl Folder {
     let folders = self.folders()?.into_iter();
     for name in folders.filter(|folder| is_same(folder, LAB) && self.id(folder).is_some()) {
       let path = self.root.join(&name);
-      let moved = Lock::take(&path).and_then(|mut lock| {
+      let moved = self.lock(&path).and_then(|mut lock| {
         let new = self.free(&folder_name(&name))?;
-        Ok(lock.move_to(&self.root.join(new))?)
+        lock.move_to(&self.root.join(new))
       });
       // Another Mako may have moved it meanwhile.
       if path.is_dir() {
@@ -218,9 +222,19 @@ impl Folder {
     self.root.join(record.folder.as_deref().unwrap_or_default())
   }
 
+  /// Saves the notes of a host, unless they changed since `before`.
+  pub fn save_notes(&self, record: &Record, before: &Notes, text: &str) -> Result<Saved, Problem> {
+    notes::save(&self.lock(&self.path(record))?, before, text)
+  }
+
+  /// Keeps a text of a host that the user did not choose in a file beside `source`, and returns the name of that file.
+  pub fn set_aside(&self, record: &Record, source: &str, text: &str, at: i64) -> Result<String, Problem> {
+    notes::set_aside(&self.lock(&self.path(record))?, source, text, at)
+  }
+
   /// Keeps a text for the lab's log that the user did not choose in a file beside it, and returns the name of that file.
   pub fn set_lab_aside(&self, text: &str, at: i64) -> Result<String, Problem> {
-    notes::set_aside(&self.root, LAB, text, at)
+    notes::set_aside(&self.lock(&self.root)?, LAB, text, at)
   }
 
   /// Takes the list of another one, if that is of the same folder.
@@ -233,14 +247,20 @@ impl Folder {
 
   /// Removes what a Mako that stopped in the middle left behind. It follows no link out of the root.
   pub fn sweep(&self) -> Result<(), Problem> {
-    file::sweep(&self.root)?;
+    file::sweep(self.bounds(), &self.root)?;
     for folder in self.folders()? {
       let folder = self.root.join(folder);
       if !folder.is_symlink() {
-        file::sweep(&folder)?;
+        file::sweep(self.bounds(), &folder)?;
       }
     }
     Ok(())
+  }
+
+  /// Lets links lead to these files and folders outside. Mako writes to no other place there.
+  pub fn with_links(mut self, approved: &[PathBuf]) -> Self {
+    self.approved = approved.to_vec();
+    self
   }
 
   /// Writes each part of the facts that is new to this Mako, and each that is missing. `at` is the time of the look,
@@ -296,7 +316,7 @@ impl Folder {
     let (new, mut written) = make(file::read(&folder, facts::NAME)?.as_deref())?;
     if new.is_some() {
       // Another Mako may write it at this moment, so look at the file again.
-      written = Lock::take(&folder)?.edit(facts::NAME, make)?;
+      written = self.lock(&folder)?.edit(facts::NAME, make)?;
     }
     record.renamed.remove(facts::NAME);
     record.written = written;
@@ -324,10 +344,26 @@ impl Folder {
     };
     if make(file::read(&folder, log::NAME)?.as_deref())?.0.is_some() {
       // Another Mako may write it at this moment, so look at the file again.
-      Lock::take(&folder)?.edit(log::NAME, make)?;
+      self.lock(&folder)?.edit(log::NAME, make)?;
     }
     record.renamed.remove(log::NAME);
     Ok(())
+  }
+
+  fn bounds(&self) -> Bounds {
+    Bounds {
+      approved: self.approved.clone(),
+      root: self.root.clone(),
+    }
+  }
+
+  /// Puts the words of a person in this log. `title` is what a new one is about.
+  fn change_in(&self, folder: &Path, name: &str, title: &str, change: &Change) -> Result<Noted, Problem> {
+    self.lock(folder)?.edit(name, |old| {
+      let text = old.map_or_else(|| log::empty(title), Into::into);
+      let (new, noted) = page::change(&text, change)?;
+      Ok(((new != text).then_some(new), noted))
+    })
   }
 
   /// The names of all that is at the top of the folder.
@@ -385,7 +421,7 @@ impl Folder {
         .iter()
         .any(|entry| entry != old && is_same(entry, &name));
       let new = if is_free { name } else { self.free(&name)? };
-      Lock::take(&self.root.join(old))?.move_to(&self.root.join(&new))?;
+      self.lock(&self.root.join(old))?.move_to(&self.root.join(&new))?;
       record.folder = Some(new);
     }
     record.renamed = [facts::NAME, log::NAME].map(Into::into).into();
@@ -431,6 +467,10 @@ impl Folder {
       .find(|folder| self.id(folder).is_some_and(|other| other == id))
   }
 
+  fn lock(&self, folder: &Path) -> Result<Lock, Problem> {
+    Lock::take(self.bounds(), folder)
+  }
+
   /// The same as `log`, at this time.
   fn log_at(&self, record: &Record, seen: Option<Stamp>, now: Instant) -> Result<Option<(Stamp, Page)>, Problem> {
     read_log(&self.path(record), log::NAME, &record.id, seen, now)
@@ -456,7 +496,7 @@ impl Folder {
     let day = Timestamp::from_millisecond(retired.at).unwrap_or_default();
     let name = format!("{} (until {})", plain_name(&retired.name), day.strftime("%-d %b %Y"));
     let name = self.free(&name)?;
-    Ok(Lock::take(&self.root.join(folder))?.move_to(&self.root.join(name))?)
+    self.lock(&self.root.join(folder))?.move_to(&self.root.join(name))
   }
 }
 
@@ -519,6 +559,7 @@ pub fn look_into(root: &Path, hosts: &[&str]) -> Result<Holds, Unfit> {
     return Ok(Holds::Nothing);
   }
   let folder = Folder {
+    approved: Vec::new(),
     known: None,
     root: root.into(),
   };
@@ -527,15 +568,6 @@ pub fn look_into(root: &Path, hosts: &[&str]) -> Result<Holds, Unfit> {
     hosts if root.join(LAB).is_file() => Holds::Lab(hosts),
     0 => Holds::Other,
     hosts => Holds::Docs(hosts),
-  })
-}
-
-/// Puts the words of a person in this log. `title` is what a new one is about.
-fn change_in(folder: &Path, name: &str, title: &str, change: &Change) -> Result<Noted, Problem> {
-  Lock::take(folder)?.edit(name, |old| {
-    let text = old.map_or_else(|| log::empty(title), Into::into);
-    let (new, noted) = page::change(&text, change)?;
-    Ok(((new != text).then_some(new), noted))
   })
 }
 
@@ -794,6 +826,9 @@ mod tests {
         let link = shared.path().join("lab-log.md");
         symlink(&target, &link).unwrap();
         let folder = Folder::open(shared.path()).unwrap();
+        assert!(folder.change_lab(&new("Switch")).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), START);
+        let folder = folder.with_links(std::slice::from_ref(&target));
         done(folder.change_lab(&new("Switch")));
         assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
         assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o640);

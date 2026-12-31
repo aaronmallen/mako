@@ -11,6 +11,12 @@ version.workspace = true
 # Counts what Mako opens, for the tests of other crates.
 stand-in = []
 
+[target.'cfg(unix)'.dependencies]
+rustix = { features = ["fs"], workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { features = ["Win32_Storage_FileSystem"], workspace = true }
+
 [dependencies]
 getset.workspace = true
 jiff = { features = ["alloc"], workspace = true }
@@ -18,8 +24,8 @@ mako-files.workspace = true
 mako-model.workspace = true
 ring.workspace = true
 serde.workspace = true
-tempfile.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true
+tempfile.workspace = true

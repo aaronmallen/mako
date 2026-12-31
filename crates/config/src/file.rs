@@ -477,6 +477,17 @@ mod tests {
       }
 
       #[test]
+      fn it_adds_and_clears_the_links_out_of_the_docs_folder() {
+        let (_directory, file) = file("clock = '12h' # mine\n");
+        let before = file.load().unwrap();
+        let linked = before.clone().with_docs_links(vec!["/srv/notes.md".into()]);
+        file.save(&before, &linked).unwrap();
+        assert_eq!(file.load().unwrap(), linked);
+        file.save(&linked, &before).unwrap();
+        assert_eq!(std::fs::read_to_string(file.path()).unwrap(), "clock = '12h' # mine\n");
+      }
+
+      #[test]
       fn it_adds_and_clears_the_owner_of_a_key() {
         let source = "[[hosts]]\nname = 'nas' # shelf\naddress = 'nas.lan'\nsource = 'truenas'\ncolor = 'gold'\n\n# small\n\
                       [[hosts]]\nname = 'pi'\naddress = 'pi.lan'\nsource = 'ssh'\n";

@@ -103,8 +103,7 @@ pub fn read(folder: &Path) -> Result<Notes, Problem> {
 
 /// Writes the notes, unless the file changed since `before`. Notes that somebody deleted are written again. It refuses a
 /// text that `read` would refuse.
-pub fn save(folder: &Path, before: &Notes, text: &str) -> Result<Saved, Problem> {
-  let lock = Lock::take(folder)?;
+pub(crate) fn save(lock: &Lock, before: &Notes, text: &str) -> Result<Saved, Problem> {
   let notes = Notes {
     file: Some(before.with(text)),
   };
@@ -113,7 +112,7 @@ pub fn save(folder: &Path, before: &Notes, text: &str) -> Result<Saved, Problem>
     return Err(Problem::TooLarge(NAME.into()));
   }
   for _ in 0..TRIES {
-    let now = read(folder)?;
+    let now = read(lock.folder())?;
     if now.is_there() && now != *before {
       return Ok(Saved::Changed(now));
     }
@@ -126,14 +125,13 @@ pub fn save(folder: &Path, before: &Notes, text: &str) -> Result<Saved, Problem>
 
 /// Keeps a text that the user did not choose in a file beside this one, with the same rights, and returns the name of
 /// that file.
-pub fn set_aside(folder: &Path, source: &str, text: &str, at: i64) -> Result<String, Problem> {
+pub(crate) fn set_aside(lock: &Lock, source: &str, text: &str, at: i64) -> Result<String, Problem> {
   let stem = source.trim_end_matches(".md");
   let time = Timestamp::from_millisecond(at).unwrap_or_default();
   let first = format!("{stem} (not kept, {})", time.strftime("%-d %b %H-%M"));
   let names = (2..).map(|number| format!("{first} ({number}).md"));
-  let lock = Lock::take(folder)?;
   let names = std::iter::once(format!("{first}.md")).chain(names);
-  let mut free = names.filter(|name| !folder.join(name).exists());
+  let mut free = names.filter(|name| !lock.folder().join(name).exists());
   loop {
     let name = free.next().unwrap_or_default();
     if lock.write_like(source, &name, None, text)? {
@@ -147,7 +145,7 @@ mod tests {
   use std::fs;
 
   use super::*;
-  use crate::file::tests::save_meanwhile;
+  use crate::file::tests::{save_meanwhile, take};
 
   fn folder(text: &str) -> tempfile::TempDir {
     let folder = tempfile::tempdir().unwrap();
@@ -198,7 +196,7 @@ mod tests {
       fs::write(folder.path().join(NAME), [0xff, 0xfe, 0]).unwrap();
       let broken = Err(Problem::Broken(NAME.into()));
       assert_eq!(super::super::read(folder.path()), broken);
-      assert!(super::super::save(folder.path(), &Notes::default(), "Mine").is_err());
+      assert!(super::super::save(&take(folder.path()).unwrap(), &Notes::default(), "Mine").is_err());
       let file = fs::File::create(folder.path().join(NAME)).unwrap();
       file.set_len(LARGEST + 1).unwrap();
       let too_large = Err(Problem::TooLarge(NAME.into()));
@@ -213,7 +211,7 @@ mod tests {
     use super::*;
 
     fn save(folder: &tempfile::TempDir, before: &Notes, text: &str) -> Saved {
-      super::super::save(folder.path(), before, text).unwrap()
+      super::super::save(&take(folder.path()).unwrap(), before, text).unwrap()
     }
 
     #[test]
@@ -225,12 +223,12 @@ mod tests {
         panic!("it was saved");
       };
       assert_eq!((theirs.text().as_str(), now(&folder).as_str()), ("Two\n", "Two\n"));
-      let aside = set_aside(folder.path(), NAME, &theirs.text(), 1_798_411_380_000).unwrap();
+      let aside = set_aside(&take(folder.path()).unwrap(), NAME, &theirs.text(), 1_798_411_380_000).unwrap();
       assert_eq!(aside, "notes (not kept, 27 Dec 22-43).md");
       assert!(matches!(save(&folder, &theirs, "Mine\n"), Saved::Done(_)));
       assert_eq!(now(&folder), "Mine\n");
       assert_eq!(fs::read_to_string(folder.path().join(aside)).unwrap(), "Two\n");
-      let second = set_aside(folder.path(), NAME, "Three", 1_798_411_380_000).unwrap();
+      let second = set_aside(&take(folder.path()).unwrap(), NAME, "Three", 1_798_411_380_000).unwrap();
       assert_eq!(second, "notes (not kept, 27 Dec 22-43) (2).md");
     }
 
@@ -275,7 +273,7 @@ mod tests {
       let before = read(folder.path()).unwrap();
       let path = folder.path().join(NAME);
       fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
-      let result = super::super::save(folder.path(), &before, "Mine\n");
+      let result = super::super::save(&take(folder.path()).unwrap(), &before, "Mine\n");
       assert_eq!(result, Err(Problem::ReadOnly));
       assert_eq!(now(&folder), "One\n");
     }
@@ -290,7 +288,7 @@ mod tests {
       ] {
         let folder = folder(old);
         let before = read(folder.path()).unwrap();
-        let result = super::super::save(folder.path(), &before, &format!("{fits}b"));
+        let result = super::super::save(&take(folder.path()).unwrap(), &before, &format!("{fits}b"));
         assert_eq!(result, Err(Problem::TooLarge("notes.md".into())));
         assert_eq!(now(&folder), old);
         let Saved::Done(saved) = save(&folder, &before, &fits) else {
@@ -328,7 +326,7 @@ mod tests {
       };
       for rights in [0o600, 0o444, 0o664] {
         fs::set_permissions(folder.path().join(NAME), fs::Permissions::from_mode(rights)).unwrap();
-        let name = super::super::set_aside(folder.path(), NAME, "Two\n", 0).unwrap();
+        let name = super::super::set_aside(&take(folder.path()).unwrap(), NAME, "Two\n", 0).unwrap();
         assert_eq!(mode(&name), rights);
       }
     }
