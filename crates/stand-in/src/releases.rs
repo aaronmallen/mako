@@ -218,9 +218,14 @@ mod tests {
     use super::*;
 
     mod drop {
-      use std::io::Read;
+      use std::{
+        io::Read,
+        time::{Duration, Instant},
+      };
 
       use super::*;
+
+      const PATIENCE: Duration = Duration::from_secs(20);
 
       #[test]
       fn it_frees_the_port_and_lets_a_held_download_go() {
@@ -230,8 +235,11 @@ mod tests {
         let address = releases.address.trim_start_matches("http://").to_owned();
         let mut stream = TcpStream::connect(&address).unwrap();
         stream.write_all(b"GET /file HTTP/1.1\r\n\r\n").unwrap();
+        stream.set_read_timeout(Some(PATIENCE)).unwrap();
+        let begun = Instant::now();
         while releases.downloads() == 0 {
-          std::thread::sleep(std::time::Duration::from_millis(5));
+          assert!(begun.elapsed() < PATIENCE, "the server counts no download");
+          std::thread::sleep(Duration::from_millis(5));
         }
         std::mem::drop(releases);
         let mut answer = String::new();
