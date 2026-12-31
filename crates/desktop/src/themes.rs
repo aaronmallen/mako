@@ -61,6 +61,8 @@ impl FollowedThemes {
   pub fn preview(&mut self, dark: bool, name: &str, theme: Theme) {
     let followed = self.of_mut(dark);
     if followed.name == name {
+      // A look that is under way can hold the file from before.
+      followed.answer = None;
       followed.take(Ok(theme));
     }
   }
@@ -229,6 +231,75 @@ pub mod tests {
       #[test]
       fn it_says_at_once_why_a_theme_never_showed() {
         assert!(Followed::new("nord").take(Err(ThemeError::Gone)));
+      }
+    }
+  }
+
+  mod followed_themes {
+    use super::*;
+
+    mod preview {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      /// Both modes with one theme, and an answer from before under way for each.
+      fn followed() -> (tempfile::TempDir, FollowedThemes) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("config.toml");
+        std::fs::write(&path, "theme_dark = 'nord'\ntheme_light = 'nord'\n").unwrap();
+        std::fs::create_dir(folder.path().join("themes")).unwrap();
+        std::fs::write(folder.path().join("themes/nord.theme"), source("#101010")).unwrap();
+        let file = mako_config::File::new(Some(path)).unwrap();
+        let mut themes = FollowedThemes::new(file.themes(), &file.load().unwrap(), true);
+        for is_dark in [true, false] {
+          let (sender, answer) = channel();
+          sender.send(Ok(theme("#101010"))).unwrap();
+          themes.of_mut(is_dark).answer = Some(answer);
+        }
+        (folder, themes)
+      }
+
+      fn source(color: &str) -> String {
+        format!("theme[main_bg]=\"{color}\"")
+      }
+
+      fn theme(color: &str) -> Theme {
+        Theme::parse(source(color).as_bytes()).unwrap()
+      }
+
+      #[test]
+      fn it_drops_an_answer_from_before_and_follows_the_file_again() {
+        let (folder, mut themes) = followed();
+        let path = folder.path().join("themes/nord.theme");
+        std::fs::write(&path, source("#202020")).unwrap();
+        for is_dark in [true, false] {
+          themes.preview(is_dark, "nord", theme("#202020"));
+        }
+        assert!(!themes.follow());
+        for is_dark in [true, false] {
+          assert_eq!(themes.of_mut(is_dark).state, State::Shown(theme("#202020")));
+        }
+        std::fs::write(&path, source("#303030")).unwrap();
+        let start = std::time::Instant::now();
+        while [true, false]
+          .iter()
+          .any(|is_dark| themes.of_mut(*is_dark).state != State::Shown(theme("#303030")))
+        {
+          assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the later edit does not show"
+          );
+          std::thread::sleep(Duration::from_millis(5));
+          themes.follow();
+        }
+      }
+
+      #[test]
+      fn it_leaves_the_look_at_another_theme_alone() {
+        let (_folder, mut themes) = followed();
+        themes.preview(true, "coal", theme("#202020"));
+        assert!(themes.dark.answer.is_some());
       }
     }
   }

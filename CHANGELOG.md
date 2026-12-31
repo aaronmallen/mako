@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ## [Unreleased]
 
+### Fixed
+
+- After you save a theme, its old colors no longer come back for a moment.
+
 ## [26.12.4] - 2026-12-31
 
 ### Added
