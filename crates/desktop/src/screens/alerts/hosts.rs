@@ -1,11 +1,13 @@
 //! The hosts of this Mako as the watcher sees them: those that a rule covers, and the rest.
 
+use std::collections::{HashMap, HashSet};
+
 use gpui_kit::{
   Context, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Rgba, Role, SharedString,
   StatefulInteractiveElement, Styled, TestSupportExt, div, prelude::FluentBuilder, px, relative,
 };
 use mako_config::{Clock, Host, SourceType};
-use mako_model::{Contact, HostHealth, ItemId, RuleHosts, ShownHost, ShownSource, Watching};
+use mako_model::{Contact, HostHealth, Item, RuleHosts, ShownHost, ShownSource, Watching};
 use mako_monitor::Shown;
 
 use crate::{
@@ -30,23 +32,36 @@ impl Mako {
         "{n} TrueNAS hosts have no keys yet, so the watcher does not know them. Give the keys on Servers."
       )),
     };
-    let watched: Vec<_> = settings
-      .hosts()
+    let on_watcher: HashMap<_, _> = watching
+      .setup
+      .hosts
       .iter()
-      .filter_map(|host| {
-        let shown = watching.setup.hosts.iter().find(|shown| shown.id() == host.id())?;
-        is_covered(watching, host.id()).then(|| (host, state(shown.value(), health(watching, host.id()), clock)))
-      })
+      .map(|shown| (shown.id(), shown.value()))
       .collect();
+    let covered: HashSet<_> = watching.covered().map(Item::id).collect();
+    let healths: HashMap<_, _> = watching.hosts.iter().map(|host| (host.host, host.health)).collect();
+    let mut watched = Vec::new();
+    let mut others = Vec::new();
+    let mut reached = 0;
+    for host in settings.hosts() {
+      match on_watcher.get(&host.id()) {
+        None => others.push((
+          host,
+          "Not set up all the way on Servers, so the watcher cannot read it.",
+        )),
+        Some(shown) if covered.contains(&host.id()) => {
+          let health = healths.get(&host.id()).copied().unwrap_or_default();
+          reached += usize::from(health.contact == Contact::Connected);
+          watched.push((host, state(shown, health, clock)));
+        }
+        Some(_) => others.push((host, "No rule covers it.")),
+      }
+    }
     let trouble: Vec<_> = watched
       .iter()
       .filter(|(_, state)| state.tone.needs_look())
       .map(|(host, _)| host.name().as_str())
       .collect();
-    let reached = watched
-      .iter()
-      .filter(|(host, _)| health(watching, host.id()).contact == Contact::Connected)
-      .count();
     let mut summary = match watched.len() {
       0 => "None. A rule picks the hosts to watch.".to_owned(),
       count => format!("{count} watched, {reached} reached now."),
@@ -104,18 +119,8 @@ impl Mako {
       .map(|(host, state)| self.watched_row(host, state, watching, shown.is_old, cx))
       .collect();
     let watched = (!rows.is_empty()).then(|| group("Watched", palette).children(rows));
-    let others: Vec<_> = settings
-      .hosts()
-      .iter()
-      .filter_map(|host| {
-        let on_watcher = watching.setup.hosts.iter().any(|shown| shown.id() == host.id());
-        let why = match host.source() {
-          _ if !on_watcher => "Not set up all the way on Servers, so the watcher cannot read it.",
-          _ if is_covered(watching, host.id()) => return None,
-          _ => "No rule covers it.",
-        };
-        Some((host, why))
-      })
+    let others: Vec<_> = others
+      .into_iter()
       .enumerate()
       .map(|(index, (host, why))| own_row(index, host, why, palette))
       .collect();
@@ -301,10 +306,9 @@ pub(super) fn waiting_hosts<'a>(
   settings: &'a mako_config::Settings,
   watching: &'a Watching,
 ) -> impl Iterator<Item = &'a Host> {
-  settings.hosts().iter().filter(|host| {
-    host.source() == SourceType::TrueNas
-      && settings.waiting().keys.contains(&host.id())
-      && !watching.setup.hosts.iter().any(|item| item.id() == host.id())
+  let known: HashSet<_> = watching.setup.hosts.iter().map(Item::id).collect();
+  settings.hosts().iter().filter(move |host| {
+    host.source() == SourceType::TrueNas && settings.waiting().keys.contains(&host.id()) && !known.contains(&host.id())
   })
 }
 
@@ -325,15 +329,6 @@ fn group(title: &'static str, palette: &Palette) -> Div {
       .px(px(20.0))
       .child(heading(title, 11.0, palette)),
   )
-}
-
-fn health(watching: &Watching, id: ItemId) -> HostHealth {
-  let health = watching.hosts.iter().find(|host| host.host == id);
-  health.map(|host| host.health).unwrap_or_default()
-}
-
-fn is_covered(watching: &Watching, id: ItemId) -> bool {
-  watching.covered().any(|host| host.id() == id)
 }
 
 /// A host of this Mako that the watcher does not watch, and why.
