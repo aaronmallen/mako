@@ -1,7 +1,7 @@
 //! Shows Markdown. It loads nothing from the network: a picture shows as words, and a link opens only when somebody
 //! presses it.
 
-use std::{collections::HashMap, ops::Range, rc::Rc};
+use std::{cell::Cell, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 
 use gpui_kit::{
   AnyElement, App, ClipboardItem, Div, FontStyle, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
@@ -19,6 +19,7 @@ use markdown::{
 };
 
 use crate::{
+  diagram::drawings::{Drawings, Picture},
   palette::Palette,
   scroll,
   widget::{arrows, button, open_page},
@@ -36,6 +37,7 @@ const MARKS: usize = 2000;
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Block {
   Code(String),
+  Diagram(usize, Arc<str>),
   Heading(u8, Vec<Run>),
   /// Each item with its mark.
   List(Vec<(Mark, Vec<Block>)>),
@@ -71,6 +73,7 @@ impl Document {
       };
     };
     let mut reader = Reader {
+      diagrams: Cell::default(),
       links: HashMap::new(),
       text,
     };
@@ -78,6 +81,26 @@ impl Document {
     Self {
       blocks: reader.blocks(&root.children),
     }
+  }
+
+  pub fn diagrams(&self) -> Vec<Arc<str>> {
+    fn collect(blocks: &[Block], out: &mut Vec<Arc<str>>) {
+      for block in blocks {
+        match block {
+          Block::Diagram(_, source) => out.push(source.clone()),
+          Block::Quote(inner) => collect(inner, out),
+          Block::List(items) => {
+            for (_, inner) in items {
+              collect(inner, out);
+            }
+          }
+          _ => {}
+        }
+      }
+    }
+    let mut out = Vec::new();
+    collect(&self.blocks, &mut out);
+    out
   }
 
   /// The document up to the end of this many items of its lists.
@@ -129,6 +152,7 @@ enum Mark {
 
 /// Turns what the parser gives into what Mako shows.
 struct Reader<'a> {
+  diagrams: Cell<usize>,
   /// The targets of links that stand elsewhere in the text.
   links: HashMap<String, String>,
   text: &'a str,
@@ -140,6 +164,16 @@ impl Reader<'_> {
     for node in nodes {
       match node {
         Node::Blockquote(quote) => blocks.push(Block::Quote(self.blocks(&quote.children))),
+        Node::Code(code)
+          if code
+            .lang
+            .as_deref()
+            .is_some_and(|lang| lang.eq_ignore_ascii_case("mermaid")) =>
+        {
+          let index = self.diagrams.get();
+          self.diagrams.set(index + 1);
+          blocks.push(Block::Diagram(index, code.value.as_str().into()));
+        }
         Node::Code(code) => blocks.push(Block::Code(code.value.clone())),
         Node::Definition(_) => {}
         Node::FootnoteDefinition(note) => {
@@ -359,6 +393,7 @@ struct Style {
 pub struct View<'a> {
   /// The block of code that was copied last.
   pub copied: Option<&'a str>,
+  pub drawings: Option<&'a Drawings>,
   pub id: &'static str,
   pub on_copy: Rc<Copied>,
   pub palette: &'a Palette,
@@ -383,6 +418,7 @@ impl View<'_> {
     let id = SharedString::from(format!("{} {path}", self.id));
     match block {
       Block::Code(code) => self.code(code, id),
+      Block::Diagram(index, source) => self.diagram(*index, source, id),
       Block::Heading(level, runs) => {
         let level = usize::from(*level).clamp(1, HEADINGS.len());
         div()
@@ -480,8 +516,6 @@ impl View<'_> {
 
   fn code(&self, code: &str, id: SharedString) -> AnyElement {
     let palette = self.palette;
-    let is_copied = self.copied == Some(code);
-    let (copy, text) = (Rc::clone(&self.on_copy), code.to_owned());
     div()
       .bg(palette.ground)
       .border_2()
@@ -512,22 +546,81 @@ impl View<'_> {
             ))),
         )),
       )
+      .child(self.copy(code, id, "Copy this block of code"))
+      .into_any_element()
+  }
+
+  fn copy(&self, code: &str, id: SharedString, label: &'static str) -> AnyElement {
+    let palette = self.palette;
+    let is_copied = self.copied == Some(code);
+    let (copy, text) = (Rc::clone(&self.on_copy), code.to_owned());
+    button(SharedString::from(format!("{id} copy")), label, palette)
+      .bg(palette.panel)
+      .m(px(6.0))
+      .on_click(move |_, window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        copy(&text, window, cx);
+      })
+      .px(px(10.0))
+      .text_size(palette.text_size(18.0))
+      .child(if is_copied { "Copied" } else { "Copy" })
+      .test_support()
+      .into_any_element()
+  }
+
+  fn diagram(&self, index: usize, source: &str, id: SharedString) -> AnyElement {
+    let Some(drawings) = self.drawings else {
+      return self.code(source, id);
+    };
+    let palette = self.palette;
+    let frame = div()
+      .min_w(px(0.))
+      .flex_none()
+      .bg(palette.ground)
+      .border_2()
+      .border_color(palette.grid);
+    let drawing = match drawings.get(index) {
+      Some(Ok(drawing)) => drawing,
+      Some(Err(_)) => return self.code(source, id),
+      None => {
+        return frame
+          .h(px(160.))
+          .flex()
+          .items_center()
+          .justify_center()
+          .when(drawings.waiting, |frame| frame.child("Drawing the diagram"))
+          .into_any_element();
+      }
+    };
+    let name = drawing
+      .title
+      .as_deref()
+      .or(drawing.description.as_deref())
+      .unwrap_or(drawing.kind.label());
+    frame
+      .flex()
+      .flex_col()
       .child(
-        button(
-          SharedString::from(format!("{id} copy")),
-          "Copy this block of code",
-          palette,
-        )
-        .bg(palette.panel)
-        .m(px(6.0))
-        .on_click(move |_, window, cx| {
-          cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-          copy(&text, window, cx);
-        })
-        .px(px(10.0))
-        .text_size(palette.text_size(18.0))
-        .child(if is_copied { "Copied" } else { "Copy" })
-        .test_support(),
+        div()
+          .id(id.clone())
+          .aria_label(name.to_owned())
+          .role(Role::Image)
+          .bg(drawing.ground)
+          .p(px(16.))
+          .child(Picture(drawing.clone()))
+          .test_support(),
+      )
+      .child(
+        div()
+          .flex()
+          .items_center()
+          .justify_between()
+          .border_t_2()
+          .border_color(palette.grid)
+          .pl(px(12.))
+          .text_size(palette.text_size(18.))
+          .child(drawing.kind.label())
+          .child(self.copy(source, id, "Copy the source of this diagram")),
       )
       .into_any_element()
   }
@@ -810,6 +903,19 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[test]
+    fn it_keeps_only_mermaid_fences_as_diagrams() {
+      let doc =
+        Document::parse("```MeRmAiD extra\none\n```\n\n> ~~~mermaid\n> two\n> ~~~\n\n- ```mermaid\n  three\n  ```");
+      assert_eq!(
+        doc.diagrams().iter().map(|s| s.as_ref()).collect::<Vec<_>>(),
+        vec!["one", "two", "three"]
+      );
+      for source in ["```rust\none\n```", "```\none\n```", "    one"] {
+        assert_eq!(Document::parse(source).blocks, vec![Block::Code("one".into())]);
+      }
+    }
 
     #[test]
     fn it_reads_each_part_of_markdown() {

@@ -550,6 +550,7 @@ impl Mako {
     let has_focus = self.banner.notes.is_focused(window) && window.last_input_was_keyboard();
     let room = (window.viewport_size().height - ROOM).clamp(NOTES_LEAST, NOTES_MOST);
     let view = View {
+      drawings: None,
       copied: None,
       id: "update-note",
       // The view copies the code itself.

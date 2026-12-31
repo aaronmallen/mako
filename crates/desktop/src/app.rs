@@ -984,6 +984,7 @@ impl Render for Mako {
         self.show_screen(Screen::Changes, window, cx);
       }
     }
+    self.note_diagrams(cx);
     let width = match self.screen {
       Screen::Alerts | Screen::Help | Screen::Options => Some(px(1000.0)),
       Screen::Changes | Screen::Host(_) | Screen::Lookup | Screen::Servers | Screen::Theme => Some(px(1360.0)),

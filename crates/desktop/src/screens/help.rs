@@ -200,6 +200,7 @@ impl Mako {
     let version = format!("Mako {}, the version you run", news.version);
     let document = news.start.as_ref().filter(|_| !is_open).unwrap_or(&news.whole);
     let view = View {
+      drawings: None,
       copied: None,
       id: "news",
       // An entry of the changelog holds no block of code.

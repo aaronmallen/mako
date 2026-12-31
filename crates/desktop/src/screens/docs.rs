@@ -51,7 +51,7 @@ pub struct DocsScreen {
   /// Whether the page shows the docs in place of the live panels.
   pub(super) is_open: bool,
   log: LogScreen,
-  notes: NotesScreen,
+  pub(crate) notes: NotesScreen,
   /// The hosts and the facts whose whole list shows.
   open_facts: HashSet<(String, &'static str)>,
   software: Software,

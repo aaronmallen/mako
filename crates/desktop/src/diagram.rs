@@ -1,4 +1,4 @@
-#[cfg_attr(test, allow(dead_code, reason = "the notes view does not use the painter yet"))]
+pub mod drawings;
 pub mod paint;
 
 use std::{
@@ -29,7 +29,7 @@ pub struct Diagram {
   pub title: Option<String>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Error {
   Cancelled,
   Empty,
@@ -49,6 +49,18 @@ pub enum Kind {
   Flowchart,
   Sequence,
   State,
+}
+
+impl Kind {
+  pub fn label(self) -> &'static str {
+    match self {
+      Self::Class => "Class diagram",
+      Self::Er => "ER diagram",
+      Self::Flowchart => "Flowchart",
+      Self::Sequence => "Sequence diagram",
+      Self::State => "State diagram",
+    }
+  }
 }
 
 pub struct Style {

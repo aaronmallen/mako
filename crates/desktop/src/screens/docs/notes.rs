@@ -25,6 +25,7 @@ use mako_monitor::{HostState, LogOf};
 use super::{LogPlace, blank};
 use crate::{
   app::Mako,
+  diagram::drawings::Drawings,
   format,
   leave::Way,
   markdown::{Document, View},
@@ -183,6 +184,23 @@ impl Mako {
     }
     cx.notify();
     false
+  }
+
+  pub(crate) fn note_diagrams(&mut self, cx: &mut Context<Self>) {
+    let shown = self.docs.shows(DocsTab::Notes) && self.settings.docs().is_some();
+    let notes = &mut self.docs.notes;
+    let document = if !shown || !matches!(&self.screen,Screen::Host(name) if name==&notes.host) {
+      None
+    } else if let Some(edit) = &notes.edit {
+      edit.preview.clone()
+    } else {
+      notes
+        .seen
+        .as_ref()
+        .and_then(|seen| seen.as_ref().ok())
+        .map(|seen| seen.document.clone())
+    };
+    notes.drawings.sync(document, self.palette, cx);
   }
 
   /// The panel with the notes: to read, or to write.
@@ -685,6 +703,7 @@ impl Mako {
     let this = cx.entity().downgrade();
     View {
       copied: self.docs.notes.copied.as_deref(),
+      drawings: Some(&self.docs.notes.drawings),
       id,
       on_copy: Rc::new(move |code, _, cx| {
         let _ = this.update(cx, |this, cx| {
@@ -858,6 +877,7 @@ pub struct NotesScreen {
   /// The block of code that was copied last.
   copied: Option<String>,
   count: usize,
+  pub(crate) drawings: Drawings,
   edit: Option<Edit>,
   /// The focus of the button that starts an edit or saves it.
   pub(super) focus: FocusHandle,
@@ -875,6 +895,7 @@ impl NotesScreen {
       asked: None,
       copied: None,
       count: BLOCKS,
+      drawings: Drawings::default(),
       edit: None,
       focus: cx.focus_handle().tab_index(0).tab_stop(true),
       host: String::new(),

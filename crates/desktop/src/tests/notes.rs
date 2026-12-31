@@ -5,6 +5,7 @@ use pretty_assertions::assert_eq;
 use super::*;
 use crate::screens::docs_folder::Pick;
 
+const DIAGRAM: &str = "```mermaid\nflowchart LR\nA --> B\n```\n";
 const NOTES: &str = "\
 # What this host is for
 
@@ -273,6 +274,63 @@ fn it_asks_for_a_folder_and_keeps_the_text_of_a_failed_save() {
 }
 
 #[test]
+fn it_draws_diagrams_after_either_answer_to_a_conflict() {
+  for mine in [false, true] {
+    let mut lab = Lab::new(1200., Some(DIAGRAM));
+    lab.start("edit-notes");
+    lab.stage.write(" ");
+    lab.write_file(&DIAGRAM.replace("A --> B", "B --> C"));
+    lab.stage.click("save-notes");
+    lab.ask();
+    lab.stage.click(if mine { "notes-mine" } else { "notes-theirs" });
+    if mine {
+      lab.status("Saved at ");
+      lab.stage.click("cancel-notes");
+    }
+    lab
+      .stage
+      .wait("a diagram", |s| s.label("notes 0").as_deref() == Some("Flowchart"));
+  }
+}
+
+#[test]
+fn it_draws_diagrams_in_notes_preview_and_after_a_save() {
+  let mut lab = Lab::new(560., Some(DIAGRAM));
+  lab
+    .stage
+    .wait("notes diagram", |s| s.label("notes 0").as_deref() == Some("Flowchart"));
+  lab.stage.click("notes 0 copy");
+  assert_eq!(
+    lab
+      .stage
+      .cx
+      .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+      .unwrap(),
+    "flowchart LR\nA --> B"
+  );
+  lab.start("edit-notes");
+  lab.stage.write(" ");
+  lab.stage.click("Preview");
+  lab.stage.wait("preview diagram", |s| {
+    s.label("preview 0").as_deref() == Some("Flowchart")
+  });
+  lab.stage.click("save-notes");
+  lab.status("Saved at ");
+  lab.stage.click("cancel-notes");
+  lab
+    .stage
+    .wait("saved diagram", |s| s.label("notes 0").as_deref() == Some("Flowchart"));
+  lab.write_file("Before\n\n```mermaid\nbad\n```\n\nAfter");
+  lab.stage.wait("source and neighbours", |s| {
+    s.shows("notes 0") && s.label("notes 1").as_deref() == Some("bad") && s.shows("notes 2")
+  });
+  lab.write_file(DIAGRAM);
+  lab.stage.wait("repaired diagram", |s| {
+    s.label("notes 0").as_deref() == Some("Flowchart")
+  });
+}
+
+#[test]
 fn it_drops_a_look_from_before_a_save_ended() {
   // The answer comes after the save, or while it runs.
   for comes_late in [true, false] {
@@ -480,6 +538,26 @@ fn it_loses_neither_text_when_the_file_changes_meanwhile() {
     let aside = std::fs::read_to_string(lab.docs.path().join("box").join(aside)).unwrap();
     assert_eq!(aside, if keeps_mine { "Theirs\n" } else { "Mine One\n" });
   }
+}
+
+#[test]
+fn it_never_loads_a_diagram_link_or_picture() {
+  let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+  listener.set_nonblocking(true).unwrap();
+  let url = format!("http://{}", listener.local_addr().unwrap());
+  let source = format!(
+    "```mermaid\nflowchart LR\nA --> B\nclick A \"{url}\"\n```\n\n```mermaid\nflowchart LR\nA@{{ img: \"{url}\" }}\n```"
+  );
+  let mut lab = Lab::new(1200., Some(&source));
+  lab.stage.wait("diagram and rejected picture", |s| {
+    s.shows("notes 0") && s.shows("notes 1")
+  });
+  lab.start("edit-notes");
+  lab.stage.click("Preview");
+  lab
+    .stage
+    .wait("preview", |s| s.shows("preview 0") && s.shows("preview 1"));
+  assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
 }
 
 #[test]
