@@ -2046,7 +2046,7 @@ mod tests {
         let seen = SeenApproval::of(&second.state());
         second.monitor.remove_approved_host("box", &seen, true).unwrap();
         assert_eq!(second.monitor.telling()[0].id, second_id);
-        let end = std::time::Instant::now() + PATIENCE;
+        let end = std::time::Instant::now() + LIMIT;
         while !second.monitor.telling().is_empty() {
           assert!(std::time::Instant::now() < end);
           std::thread::sleep(Duration::from_millis(10));
