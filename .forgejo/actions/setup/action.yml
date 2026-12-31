@@ -13,7 +13,7 @@ runs:
         github_token: ""
     # The previous checkout can leave a large target until the next build ends.
     - if: runner.os == 'Windows'
-      shell: powershell
+      shell: cmd
       run: mbx gc
     - if: runner.os == 'Linux'
       shell: bash
