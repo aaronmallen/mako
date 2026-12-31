@@ -23,6 +23,8 @@ const MANIFEST: &str = "STAND_IN_MANIFEST";
 /// Comes before the version at the end of a program. Its two halves keep it from being in the program twice.
 const MARK: [&str; 2] = ["stand-in", "-version:"];
 const NAME: &str = "it_updates_twice_in_a_row_and_leaves_nothing_behind";
+/// Each step takes a second or two, and more than a minute on a computer with far too much to do.
+const PATIENCE: Duration = Duration::from_secs(300);
 /// The variable that tells an agent on Windows that another one started it.
 const ROLE: &str = "MAKO_AGENT_ROLE";
 const VERSIONS: [&str; 3] = ["99.9.1", "99.9.2", "99.9.3"];
@@ -81,8 +83,7 @@ fn main() -> ExitCode {
 }
 
 fn until(mut is_done: impl FnMut() -> bool) {
-  // Each step takes a second or two, and more than a minute on a computer with far too much to do.
-  let deadline = Instant::now() + Duration::from_secs(300);
+  let deadline = Instant::now() + PATIENCE;
   while !is_done() {
     assert!(Instant::now() < deadline, "it took too long");
     std::thread::sleep(Duration::from_millis(50));
@@ -129,12 +130,23 @@ fn it_updates_twice_in_a_row_and_leaves_nothing_behind() {
       .spawn()
       .unwrap();
     // Waits until this many versions have started, and returns the process of the last.
-    let started = |count: usize| {
-      let mut lines = String::new();
-      until(|| {
-        lines = fs::read_to_string(log.path()).unwrap();
-        lines.ends_with('\n') && lines.lines().count() == count
-      });
+    let mut started = |count: usize| {
+      let deadline = Instant::now() + PATIENCE;
+      let lines = loop {
+        let ended = first.try_wait().unwrap();
+        let lines = fs::read_to_string(log.path()).unwrap();
+        if lines.ends_with('\n') && lines.lines().count() == count {
+          break lines;
+        }
+        if let Some(status) = ended {
+          panic!("the agent ended with {status} before {count} versions started, and its log is:\n{lines}");
+        }
+        assert!(
+          Instant::now() < deadline,
+          "{count} versions did not start in time, and the log is:\n{lines}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+      };
       let mut last = String::new();
       for (line, version) in lines.lines().zip(VERSIONS) {
         let (start, process) = line.rsplit_once(' ').unwrap();
