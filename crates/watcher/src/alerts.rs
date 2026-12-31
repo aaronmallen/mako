@@ -146,6 +146,7 @@ impl Alerts {
       }
       if before.address() != host.address() {
         track.forget_time(now);
+        track.parts.values_mut().for_each(|part| part.last = None);
       }
       if find(&old.rules, rule_id).is_some_and(|old| old.condition() != rule.condition()) {
         track.forget_time(now);
@@ -1437,6 +1438,17 @@ mod tests {
           set_rule(&mut lab, 4, "disk", disk, RuleHosts::Every),
           ["end / over 96: 95"]
         );
+      }
+
+      #[test]
+      fn it_holds_no_value_from_the_old_address_against_a_new_limit() {
+        let mut lab = open_lab();
+        assert_eq!(set_host(&mut lab, "nas", "192.0.2.9", HostSource::Agent), NONE);
+        let before = ids(&lab);
+        assert_eq!(set_rule(&mut lab, 5, "cpu", cpu(96.0, 1), RuleHosts::Every), NONE);
+        assert_eq!(ids(&lab), before);
+        let told = minute(&mut lab, &Snapshot::default().with_cpu(95.0));
+        assert_eq!(told, ["end down: NoAnswer", "end Cpu over 96 for 1: 95"]);
       }
 
       #[test]
