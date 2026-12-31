@@ -1,4 +1,4 @@
-use mako_model::{Reported, Reports, Snapshot, Tasks, UpdateOrders};
+use mako_model::{Latency, Reported, Reports, Snapshot, Tasks, UpdateOrders};
 
 use super::sight::Agent;
 
@@ -34,6 +34,7 @@ pub(super) struct Counts {
   cpu_temperature: Count,
   gpu: Count,
   gpu_temperature: Count,
+  latency: Reported,
   load: Count,
   /// What the last reading said for sure: about apps, and about their need for action.
   tasks: Option<(Reported, Reported)>,
@@ -53,6 +54,7 @@ impl Counts {
       cpu_temperature: self.cpu_temperature.reported(),
       gpu: self.gpu.reported(),
       gpu_temperature: self.gpu_temperature.reported(),
+      latency: self.latency,
       load: self.load.reported(),
       needs_action,
     }
@@ -65,6 +67,12 @@ impl Counts {
     self
       .gpu_temperature
       .add(gpus.iter().any(|gpu| gpu.temperature().is_some()));
+    // Even a long run of missed replies says nothing about whether the host can answer.
+    match snapshot.latency() {
+      Latency::Local => self.latency = Reported::No,
+      Latency::Milliseconds(_) => self.latency = Reported::Yes,
+      Latency::Busy | Latency::NoAnswer | Latency::Pending => {}
+    }
     self.load.add(snapshot.load().is_some());
     if agent.is_some() && snapshot.load().is_none() {
       // An agent on Windows, which has no such thing. The other agents send it with every reading.
@@ -109,6 +117,23 @@ mod tests {
         Agent {
           orders: Some(orders),
           version: "26.12.2".into(),
+        }
+      }
+
+      #[test]
+      fn it_keeps_latency_unknown_until_a_reply_and_remembers_it_after_gaps() {
+        let mut counts = Counts::default();
+        let mut local = counts;
+        local.take(&Snapshot::default().with_latency(Latency::Local), None);
+        assert_eq!(local.reports(None).latency, Reported::No);
+        for expected in [Reported::Unknown, Reported::Yes] {
+          if expected == Reported::Yes {
+            counts.take(&Snapshot::default().with_latency(Latency::Milliseconds(0.4)), None);
+          }
+          for _ in 0..20 {
+            counts.take(&Snapshot::default().with_latency(Latency::NoAnswer), None);
+          }
+          assert_eq!(counts.reports(None).latency, expected);
         }
       }
 

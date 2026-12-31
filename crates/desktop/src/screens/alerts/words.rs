@@ -37,6 +37,13 @@ pub const fn cannot_report(source: &ShownSource, condition: Condition) -> &'stat
     ) => "no GPU that the watcher can read",
     (
       Condition::Metric {
+        metric: RuleMetric::Latency,
+        ..
+      },
+      ShownSource::Local,
+    ) => "the watcher runs on it",
+    (
+      Condition::Metric {
         metric: RuleMetric::Load,
         ..
       },

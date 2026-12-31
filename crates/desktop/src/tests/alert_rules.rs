@@ -82,6 +82,34 @@ fn with(rules: Vec<Rule>) -> Watching {
 }
 
 #[test]
+fn it_explains_why_a_latency_rule_for_this_computer_sends_nothing() {
+  let condition = Condition::Metric {
+    limit: 100.0,
+    metric: RuleMetric::Latency,
+    minutes: 5,
+  };
+  let mut list = with(vec![rule(
+    "High latency",
+    condition,
+    RuleHosts::Some(vec![id(1)]),
+    vec![id(10)],
+  )]);
+  list.setup.hosts[0] = Item::new(id(1), WatchedHost::new("desk", "", HostSource::Local).shown());
+  list.hosts[0].health.reports.latency = Reported::No;
+  let mut stage = Stage::new(hosts());
+  stage.open(Screen::Alerts);
+  stage.rules(list);
+  let said = stage.label(&row(20)).unwrap();
+  assert!(
+    said.contains(
+      "It sends nothing: none of its hosts can report this. desk cannot report this: the watcher runs on it."
+    ),
+    "{said}"
+  );
+  stage.save("latency-local-rule");
+}
+
+#[test]
 fn it_folds_many_rules_and_long_lists() {
   let mut stage = Stage::with_size(1360.0, 8000.0, hosts());
   stage.open(Screen::Alerts);

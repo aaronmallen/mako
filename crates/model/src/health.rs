@@ -58,6 +58,7 @@ pub struct Reports {
   pub cpu_temperature: Reported,
   pub gpu: Reported,
   pub gpu_temperature: Reported,
+  pub latency: Reported,
   pub load: Reported,
   /// Whether an app needs action, which TrueNAS says from version 27 on.
   pub needs_action: Reported,
@@ -79,7 +80,7 @@ impl Reports {
       } => match metric {
         RuleMetric::Cpu | RuleMetric::Download | RuleMetric::Memory | RuleMetric::Upload => Reported::Yes,
         RuleMetric::Gpu => self.gpu,
-        RuleMetric::Latency => Reported::Unknown,
+        RuleMetric::Latency => self.latency,
         RuleMetric::Load => self.load,
       },
       Condition::Temperature {
@@ -93,6 +94,27 @@ impl Reports {
         (Reported::No, Reported::No) => Reported::No,
         _ => Reported::Unknown,
       },
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod reports {
+    use super::*;
+
+    mod deserialize {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_leaves_latency_unknown_for_an_older_watcher() {
+        let reports: Reports = serde_json::from_str(r#"{"load":"yes"}"#).unwrap();
+        assert_eq!((reports.load, reports.latency), (Reported::Yes, Reported::Unknown));
+      }
     }
   }
 }

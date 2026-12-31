@@ -80,6 +80,7 @@ report report.watching.hosts.health.reports.apps
 report report.watching.hosts.health.reports.cpu_temperature
 report report.watching.hosts.health.reports.gpu
 report report.watching.hosts.health.reports.gpu_temperature
+report report.watching.hosts.health.reports.latency
 report report.watching.hosts.health.reports.load
 report report.watching.hosts.health.reports.needs_action
 report report.watching.hosts.host
