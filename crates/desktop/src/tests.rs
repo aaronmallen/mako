@@ -669,6 +669,7 @@ mod give_up;
 mod graphs;
 mod header;
 mod help;
+mod host_heights;
 mod host_layout;
 mod legend;
 mod lookup;

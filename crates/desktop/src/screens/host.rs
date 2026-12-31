@@ -51,6 +51,8 @@ const CHART_STEPS: f32 = 39.0;
 const DISK_TOP: f64 = 200e6;
 /// The least height of a graph in a row with a height of its own.
 const LEAST_CHART: f32 = 60.0;
+/// The least height of a list beside a graph, in such a row.
+const LEAST_LIST: f32 = 160.0;
 const LIVE_GAP: i64 = 15_000;
 /// Bytes a second in one megabit a second.
 const MEGABIT: f64 = 125_000.0;
@@ -1938,7 +1940,11 @@ impl Mako {
       div()
         .relative()
         .flex_1()
-        .min_h(px(320.0))
+        .min_h(px(if screen.is_sized(Panel::Tasks) {
+          LEAST_LIST
+        } else {
+          320.0
+        }))
         .child(
           div()
             .absolute()
