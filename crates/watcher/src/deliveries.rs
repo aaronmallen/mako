@@ -912,25 +912,26 @@ mod tests {
 
       #[test]
       fn it_goes_on_where_it_was() {
-        let mut lab = Lab::new(1);
-        for host in ["a", "b", "c"] {
-          lab.start(host);
-        }
-        lab.run(20, |_, text| {
-          if text == "start a" {
-            ARRIVED
-          } else {
-            told(3600, Scope::Service)
+        for scope in [Scope::Destination, Scope::Service] {
+          let mut lab = Lab::new(1);
+          for host in ["a", "b", "c"] {
+            lab.start(host);
           }
-        });
-        lab.end("a");
-        lab.sent();
-        lab.restart(600);
-        assert_eq!(lab.deliveries.next_try(), Some(Duration::from_secs(5 + 3600 - 620)));
-        lab.pass(3600);
-        lab.run(1, |_, _| ARRIVED);
-        let texts: Vec<_> = lab.sent.iter().map(|(.., text)| text.as_str()).collect();
-        assert_eq!(texts, ["start b", "start c", "end a"]);
+          lab.run(
+            20,
+            |_, text| {
+              if text == "start a" { ARRIVED } else { told(3600, scope) }
+            },
+          );
+          lab.end("a");
+          lab.sent();
+          lab.restart(600);
+          assert_eq!(lab.deliveries.next_try(), Some(Duration::from_secs(5 + 3600 - 620)));
+          lab.pass(3600);
+          lab.run(1, |_, _| ARRIVED);
+          let texts: Vec<_> = lab.sent.iter().map(|(.., text)| text.as_str()).collect();
+          assert_eq!(texts, ["start b", "start c", "end a"]);
+        }
       }
 
       #[test]

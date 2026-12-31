@@ -376,7 +376,7 @@ async fn work(
 #[cfg(test)]
 mod tests {
   use mako_model::{
-    Alert, Condition, Destination, DownReason, Edit, HostSource, ItemEdit, Region, Rule, RuleHosts, Service,
+    Alert, Condition, Delivery, Destination, DownReason, Edit, HostSource, ItemEdit, Region, Rule, RuleHosts, Service,
     TestResult, Trouble,
   };
   use mako_stand_in::{Received, Reply, Site};
@@ -434,6 +434,20 @@ mod tests {
         panic!("{answer:?}");
       };
       result
+    }
+
+    /// Waits until the watcher says that a destination does so.
+    async fn wait_until(&self, destination: u8, delivery: Delivery) {
+      let mut reports = self.running.as_ref().unwrap().handle().follow();
+      let does = reports.wait_for(|report| {
+        let WatcherReport::Watching(watching) = &**report else {
+          return false;
+        };
+        let mut known = watching.destinations.iter();
+        known.any(|health| health.destination == id(destination) && health.delivery == delivery)
+      });
+      let result = timeout(20 * SECOND, does).await;
+      assert!(matches!(result, Ok(Ok(_))), "it is not {delivery:?}");
     }
   }
 
@@ -646,62 +660,49 @@ mod tests {
 
       #[tokio::test]
       async fn it_holds_a_wait_of_discord_for_as_many_as_it_names() {
-        const WAIT: Duration = Duration::from_secs(6);
         for is_global in [true, false] {
-          let (site, other) = (Arc::new(Site::http()), Site::http());
-          let body = serde_json::json!({ "global": is_global, "message": "slow", "retry_after": WAIT.as_secs() });
+          let (site, other) = (Site::http(), Site::http());
+          // The wait is never over before the test is.
+          let body = serde_json::json!({ "global": is_global, "message": "slow", "retry_after": 3600 });
           site.answer([Reply::status(429).with_body(body.to_string()), Reply::status(200)]);
           let services = vec![discord(1), discord(2), webhook(&other)];
           let mut lab = Lab::new(services, 1, &[("discord.com", &site)]);
-          wait_for(&site, 1).await;
-          let asked = Instant::now();
+          lab.wait_until(1, Delivery::ToldToWait).await;
           for _ in 0..2 {
-            // The answer may still be on its way.
-            tokio::time::sleep(Duration::from_millis(300)).await;
             assert!(matches!(lab.test(1).await, TestResult::ToldToWait(_)));
             lab.restart().await;
           }
           assert_eq!(lab.test(3).await, TestResult::Arrived(200));
           let result = lab.test(2).await;
-          if is_global {
-            // A slow computer can get here after the wait is over.
-            let is_over = asked.elapsed() >= WAIT;
-            let is_held = matches!(result, TestResult::ToldToWait(_));
-            assert!(is_held || is_over && result == TestResult::Arrived(200), "{result:?}");
-          } else {
-            assert_eq!(result, TestResult::Arrived(200));
-          }
+          assert!(
+            matches!(result, TestResult::ToldToWait(_)) == is_global
+              && (result == TestResult::Arrived(200)) != is_global,
+            "{result:?}"
+          );
           // The second one gets the alert too from now on.
-          let count = site.requests().len();
           let replace = ItemEdit::Replace {
             id: id(30),
             value: rule(2),
             version: 1,
           };
           lab.edit(replace).await;
-          let requests = wait_for(&site, count + 1).await;
-          let (first, took) = (&requests[count].path, asked.elapsed());
-          if is_global {
-            assert!(took + Duration::from_millis(100) >= WAIT, "{took:?}");
-          } else {
-            assert!(first.starts_with("/api/webhooks/2/"), "{first}");
-            assert!(took < WAIT, "{took:?}");
-          }
-          let requests = wait_for(&site, count + 2).await;
-          let mut targets: Vec<_> = requests[count..].iter().map(|request| request.path.clone()).collect();
-          targets.sort();
-          assert_eq!(targets, [1, 2].map(|at| format!("/api/webhooks/{at}/token?wait=true")));
+          let expected: &[u8] = if is_global { &[1] } else { &[1, 2, 2] };
+          site.wait_for(expected.len());
+          // It sends nothing more after this.
+          lab.running.take().unwrap().stop().await;
+          let targets: Vec<_> = site.requests().into_iter().map(|request| request.path).collect();
+          let path = |at: &u8| format!("/api/webhooks/{at}/token?wait=true");
+          assert_eq!(targets, expected.iter().map(path).collect::<Vec<_>>());
         }
       }
 
       #[tokio::test]
       async fn it_never_calls_a_webhook_again_that_discord_removed() {
-        let site = Arc::new(Site::http());
+        let site = Site::http();
         site.answer([Reply::status(404).with_body(r#"{"code":10015,"message":"Unknown Webhook"}"#)]);
         let mut lab = Lab::new(vec![discord(1)], 1, &[("discord.com", &site)]);
-        wait_for(&site, 1).await;
+        lab.wait_until(1, Delivery::Gone).await;
         for _ in 0..2 {
-          tokio::time::sleep(Duration::from_millis(300)).await;
           assert_eq!(lab.test(1).await, TestResult::Gone);
           lab.restart().await;
         }
@@ -711,7 +712,8 @@ mod tests {
           version: 1,
         };
         lab.edit(remove).await;
-        tokio::time::sleep(2 * SECOND).await;
+        // It sends nothing more after this.
+        lab.running.take().unwrap().stop().await;
         assert_eq!(site.requests().len(), 1);
       }
     }
