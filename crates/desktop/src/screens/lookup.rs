@@ -2,7 +2,8 @@
 
 use std::{
   cmp::Reverse,
-  collections::{BTreeSet, HashSet},
+  collections::{BTreeSet, HashMap, HashSet},
+  sync::Arc,
 };
 
 use gpui_kit::{
@@ -37,6 +38,55 @@ const FEW: usize = 8;
 /// The width of a window from which a row has three columns.
 const THREE_COLUMNS: f32 = 760.0;
 
+/// What runs on every host, kept for as long as no look at it changes.
+#[derive(Default)]
+struct Inventories {
+  /// The things of all hosts in the order that the user picked, and what they are made of.
+  all: Option<(Order, Vec<Things>, Things)>,
+  /// By the name of the host, with the look that they are from.
+  hosts: HashMap<String, (Arc<Look>, Things)>,
+}
+
+impl Inventories {
+  /// Sorts what is new, and drops what is gone.
+  fn follow(&mut self, hosts: &[HostState], order: Order) {
+    let mut old = std::mem::take(&mut self.hosts);
+    let mut parts = Vec::new();
+    for host in hosts {
+      let Some(look) = host.look() else { continue };
+      let name = host.host().name();
+      let made = old
+        .remove(name)
+        .filter(|(made, _)| Arc::ptr_eq(made, look))
+        .unwrap_or_else(|| (look.clone(), Arc::new(things(name, look))));
+      parts.push(made.1.clone());
+      self.hosts.insert(name.clone(), made);
+    }
+    if order == Order::Host {
+      self.all = None;
+      return;
+    }
+    let is_same = self.all.as_ref().is_some_and(|(made, from, _)| {
+      *made == order && from.len() == parts.len() && from.iter().zip(&parts).all(|(old, new)| Arc::ptr_eq(old, new))
+    });
+    if is_same {
+      return;
+    }
+    let mut all: Vec<Arc<Thing>> = parts.iter().flat_map(|things| things.iter().cloned()).collect();
+    if order == Order::Name {
+      // A port with no known program comes last.
+      all.sort_by_cached_key(|thing| (thing.name.is_empty(), thing.name.to_lowercase()));
+    } else {
+      all.sort_by_key(|thing| thing.ports.first().map_or((true, 0), |(port, ..)| (false, *port)));
+    }
+    self.all = Some((order, parts, Arc::new(all)));
+  }
+
+  fn of(&self, host: &str) -> &[Arc<Thing>] {
+    self.hosts.get(host).map_or(&[], |(_, things)| things)
+  }
+}
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Kind {
   App,
@@ -57,6 +107,7 @@ pub struct Lookup {
   /// The row that the keyboard is on.
   current: Option<String>,
   find: Entity<InputState>,
+  inventories: Inventories,
   is_less_open: bool,
   /// The one host that shows, when the user came from its docs.
   only: Option<String>,
@@ -76,6 +127,7 @@ impl Lookup {
     Self {
       current: None,
       find,
+      inventories: Inventories::default(),
       is_less_open: false,
       only: None,
       open: HashSet::new(),
@@ -183,6 +235,7 @@ impl Mako {
     if only.is_some_and(|only| !self.hosts.iter().any(|host| *host.host().name() == only)) {
       self.lookup.only = None;
     }
+    self.lookup.inventories.follow(&self.hosts, self.lookup.order);
     let (rows, shown) = self.lookup_rows(&query);
     let is_there = |key: &String| {
       rows
@@ -622,17 +675,21 @@ impl Mako {
       ));
       return (Vec::new(), shown);
     }
+    let fits = |thing: &&Arc<Thing>| {
+      let shows = match lookup.show {
+        Show::All => true,
+        Show::Ports => !thing.ports.is_empty(),
+        Show::Things => thing.kind != Kind::Port,
+      };
+      shows && thing.fits(&wanted)
+    };
     let mut groups = Vec::new();
     let mut blind = Vec::new();
     let mut found = 0;
     for (host, less) in &hosts {
       let name = host.host().name();
       let is_blind = is_first(host) || less.as_ref().is_some_and(|less| less.is_blind);
-      let all = host
-        .look()
-        .as_deref()
-        .filter(|_| !is_blind)
-        .map_or_else(Vec::new, |look| things(name, look));
+      let all = if is_blind { &[] } else { lookup.inventories.of(name) };
       found += all.len();
       if is_blind {
         blind.push(name.as_str());
@@ -640,15 +697,7 @@ impl Mako {
       if let Some(less) = less {
         shown.less.push((name.clone(), less.why.clone(), less.lacks_docker));
       }
-      let fits = |thing: &Thing| {
-        let shows = match lookup.show {
-          Show::All => true,
-          Show::Ports => !thing.ports.is_empty(),
-          Show::Things => thing.kind != Kind::Port,
-        };
-        shows && thing.fits(&wanted)
-      };
-      let things: Vec<Thing> = all.into_iter().filter(fits).collect();
+      let things: Vec<Arc<Thing>> = all.iter().filter(fits).cloned().collect();
       groups.push((host, less, things));
     }
     let counts = groups.iter().map(|(_, _, things)| count(things));
@@ -683,7 +732,15 @@ impl Mako {
       }
     };
     let mut rows = Vec::new();
-    if lookup.order == Order::Host {
+    if let Some((.., all)) = &lookup.inventories.all {
+      let names: HashSet<&str> = groups
+        .iter()
+        .filter(|(_, _, things)| !things.is_empty())
+        .map(|(host, ..)| host.host().name().as_str())
+        .collect();
+      let things = all.iter().filter(|thing| names.contains(&*thing.host)).filter(fits);
+      rows.extend(things.map(|thing| Row::Thing(thing.clone(), true)));
+    } else {
       for (host, less, things) in groups {
         let name = SharedString::from(host.host().name().clone());
         let note = if is_first(host) {
@@ -724,15 +781,6 @@ impl Mako {
           rows.push(Row::More(name, total));
         }
       }
-    } else {
-      let mut things: Vec<Thing> = groups.into_iter().flat_map(|(_, _, things)| things).collect();
-      if lookup.order == Order::Name {
-        // A port with no known program comes last.
-        things.sort_by_cached_key(|thing| (thing.name.is_empty(), thing.name.to_lowercase()));
-      } else {
-        things.sort_by_key(|thing| thing.ports.first().map_or((true, 0), |(port, ..)| (false, *port)));
-      }
-      rows.extend(things.into_iter().map(|thing| Row::Thing(thing, true)));
     }
     rows.push(Row::Foot);
     (rows, shown)
@@ -875,7 +923,7 @@ pub enum Row {
   },
   More(SharedString, usize),
   /// Whether it names its host, as in a list that is not by host.
-  Thing(Thing, bool),
+  Thing(Arc<Thing>, bool),
 }
 
 impl long_page::Row for Row {
@@ -994,8 +1042,11 @@ impl Thing {
   }
 }
 
+/// What runs on a host, sorted.
+type Things = Arc<Vec<Arc<Thing>>>;
+
 /// How many containers and apps these are, and how many ports they have in all.
-fn count(things: &[Thing]) -> (usize, usize) {
+fn count(things: &[Arc<Thing>]) -> (usize, usize) {
   let all = things.iter().filter(|thing| thing.kind != Kind::Port).count();
   (all, things.iter().map(|thing| thing.ports.len()).sum())
 }
@@ -1201,7 +1252,7 @@ fn stopped(reason: &str, stop: Stop) -> String {
 }
 
 /// What runs on a host: the containers and apps by name, then the ports that none of them has.
-fn things(host: &str, look: &Look) -> Vec<Thing> {
+fn things(host: &str, look: &Look) -> Vec<Arc<Thing>> {
   let inventory = look.inventory();
   let mut things = Vec::new();
   let mut taken = BTreeSet::new();
@@ -1262,5 +1313,84 @@ fn things(host: &str, look: &Look) -> Vec<Thing> {
     });
   }
   things.sort_by_cached_key(|thing| (thing.kind == Kind::Port, Reverse(!thing.is_stopped), key_of(thing)));
-  things
+  things.into_iter().map(Arc::new).collect()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod inventories {
+    use super::*;
+
+    mod follow {
+      use mako_config::Host;
+      use mako_model::{Inventory, Protocol};
+      use mako_sources::Event;
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      fn host(name: &str, ports: &[u16]) -> HostState {
+        let mut host = HostState::new(Host::new(name, "box.lan", SourceType::Ssh).unwrap(), None, Vec::new());
+        look(&mut host, ports);
+        host
+      }
+
+      fn look(host: &mut HostState, ports: &[u16]) {
+        let ports = ports
+          .iter()
+          .map(|port| Port::new(*port, Protocol::Tcp, Reach::Any))
+          .collect();
+        let inventory = Inventory::default().with_ports(Part::Read(ports));
+        host.apply(&Event::Look(Ok(Box::new(Look::new(0, inventory)))));
+      }
+
+      /// The ports of all hosts, in the order of the list.
+      fn ports(inventories: &Inventories) -> Vec<(&str, u16)> {
+        let (.., all) = inventories.all.as_ref().unwrap();
+        all.iter().map(|thing| (&*thing.host, thing.ports[0].0)).collect()
+      }
+
+      #[test]
+      fn it_keeps_what_it_sorted_while_no_look_changes() {
+        let mut hosts = vec![host("box", &[443, 22]), host("nas", &[80])];
+        let mut inventories = Inventories::default();
+        inventories.follow(&hosts, Order::Port);
+        assert_eq!(ports(&inventories), [("box", 22), ("nas", 80), ("box", 443)]);
+        let kept = |inventories: &Inventories| {
+          let all = inventories.all.as_ref().map(|(.., all)| all.clone()).unwrap();
+          (
+            all,
+            inventories.hosts["box"].1.clone(),
+            inventories.hosts["nas"].1.clone(),
+          )
+        };
+        let before = kept(&inventories);
+        inventories.follow(&hosts, Order::Port);
+        let after = kept(&inventories);
+        assert!(Arc::ptr_eq(&before.0, &after.0) && Arc::ptr_eq(&before.1, &after.1));
+        look(&mut hosts[1], &[8080]);
+        inventories.follow(&hosts, Order::Port);
+        let after = kept(&inventories);
+        assert!(Arc::ptr_eq(&before.1, &after.1) && !Arc::ptr_eq(&before.2, &after.2));
+        assert_eq!(ports(&inventories), [("box", 22), ("box", 443), ("nas", 8080)]);
+      }
+
+      #[test]
+      fn it_takes_a_new_name_and_drops_a_removed_host() {
+        let mut hosts = vec![host("box", &[22]), host("nas", &[80])];
+        let mut inventories = Inventories::default();
+        inventories.follow(&hosts, Order::Name);
+        hosts[0] = host("attic", &[22]);
+        inventories.follow(&hosts, Order::Name);
+        assert_eq!(ports(&inventories), [("attic", 22), ("nas", 80)]);
+        assert!(inventories.of("box").is_empty());
+        hosts.pop();
+        inventories.follow(&hosts, Order::Host);
+        assert!(inventories.of("nas").is_empty() && inventories.all.is_none());
+        assert_eq!(inventories.of("attic").len(), 1);
+      }
+    }
+  }
 }
