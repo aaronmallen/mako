@@ -634,6 +634,17 @@ mod tests {
       use super::*;
 
       #[tokio::test]
+      async fn it_calls_nobody_for_a_mako_that_may_not_ask_any_more() {
+        let site = Site::http();
+        let mut lab = Lab::new(vec![webhook(&site)], 0, &[]);
+        let running = lab.running.take().unwrap();
+        assert_eq!(running.handle().test(id(1), Box::new(|| false)).await, None);
+        // It waits for each message that is on its way.
+        running.stop().await;
+        assert_eq!(site.requests().len(), 0);
+      }
+
+      #[tokio::test]
       async fn it_holds_a_wait_of_discord_for_as_many_as_it_names() {
         const WAIT: Duration = Duration::from_secs(6);
         for is_global in [true, false] {
