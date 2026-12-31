@@ -52,7 +52,7 @@ Put tests in an inline `#[cfg(test)] mod tests` at the end of the file. Nest the
     (`with_host::it_allows_this_machine_once`).
 
 Every module imports `use super::*;`, in the place the formatter's import groups put it. Import
-`pretty_assertions::assert_eq` in each leaf module that asserts, never in the top `mod tests`, where it makes
+`pretty_assertions::assert_eq` in each leaf module that calls `assert_eq!`, never in the top `mod tests`, where it makes
 nested glob imports ambiguous. Never write a flat `mod tests` of long test names.
 
 Inside a test module, put imports first, then fixtures in the usual order (constants, types, helper functions),
