@@ -1324,7 +1324,7 @@ fn it_shows_the_first_logs_of_a_new_folder_however_late_they_come() {
     };
     write(&lab, 1, 1..=3);
     lab.stage.wait("the first entries", |stage| {
-      stage.find(format!("{newest}3").into()).is_some()
+      stage.find(format!("{newest}3")).is_some()
     });
     assert!(!lab.stage.shows("log-news"));
     assert!(lab.stage.label(count).unwrap().starts_with("3 entries"));
@@ -1334,6 +1334,6 @@ fn it_shows_the_first_logs_of_a_new_folder_however_late_they_come() {
       lab.stage.label("log-news").as_deref().map(|label| &label[..11]),
       Some("1 new entry")
     );
-    assert!(lab.stage.find(format!("{newest}4").into()).is_none());
+    assert!(lab.stage.find(format!("{newest}4")).is_none());
   }
 }
