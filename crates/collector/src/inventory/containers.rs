@@ -80,10 +80,12 @@ fn image_and_tag(image: &str) -> (Option<String>, Option<String>) {
 }
 
 fn read(frame: &Frame, section: &str) -> Part<Vec<Container>> {
-  let part = frame.part(section, |lines| {
-    let mut containers: Vec<Container> = lines.iter().filter_map(|line| container(line)).collect();
+  let part = frame.try_part(section, |lines| {
+    // Without the row that Mako cannot read, its container would look removed.
+    let containers = lines.iter().map(|line| container(line)).collect::<Option<Vec<_>>>();
+    let mut containers = containers.ok_or("Mako cannot read the list of containers")?;
     containers.sort_by(|left, right| left.name().cmp(right.name()));
-    (!containers.is_empty()).then_some(containers)
+    Ok((!containers.is_empty()).then_some(containers))
   });
   match part {
     Part::Failed(reason) => {
@@ -115,7 +117,24 @@ mod tests {
 
     fn sources(section: &str, body: &str) -> Vec<Source<Container>> {
       let text = format!("@@ on Linux\n@@ {section}\n {}\n@@ end\n", body.replace('\n', "\n "));
-      super::super::parse(&Frame::parse(&text.replace("\n !", "\n!")).unwrap())
+      let text = text.replace("\n !", "\n!").replace("\n @@", "\n@@");
+      super::super::parse(&Frame::parse(&text).unwrap())
+    }
+
+    #[test]
+    fn it_fails_the_whole_list_of_an_engine_for_one_bad_row() {
+      let failed = Part::Failed("Mako cannot read the list of containers".into());
+      for body in [
+        format!("{DOCKER}\n/cut|nginx:1.27|sha256:ee"),
+        format!("/odd|nginx:1.27|sha256:ee|true|[]\n{DOCKER}"),
+        "warning: no such field".to_owned(),
+      ] {
+        let body = format!("{body}\n0\n@@ podman\nweb|nginx:1.27|0a1b|true|null\n0");
+        let sources = sources("docker", &body);
+        assert_eq!(sources[0].items(), &failed, "{body}");
+        assert_eq!(sources[1].items().read().map(Vec::len), Some(1));
+      }
+      assert_eq!(sources("docker", "\n0")[0].items(), &Part::Missing);
     }
 
     #[test]
