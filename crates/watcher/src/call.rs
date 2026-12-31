@@ -281,6 +281,15 @@ impl Call {
   }
 }
 
+#[cfg(test)]
+impl Caller {
+  /// Waits this long for an answer.
+  pub(crate) const fn with_patience(mut self, patience: Duration) -> Self {
+    self.patience = patience;
+    self
+  }
+}
+
 #[cfg(any(test, feature = "stand-in"))]
 impl Caller {
   /// Sends the calls to the fixed addresses to these servers: `host=url`, with a space between two.
@@ -335,10 +344,7 @@ mod tests {
       const NOWHERE: &str = "http://127.0.0.1:1";
 
       fn caller(patience: Duration) -> Caller {
-        Caller {
-          patience,
-          ..Caller::new()
-        }
+        Caller::new().with_patience(patience)
       }
 
       async fn get(url: &str) -> Result<Answer, CallFailure> {

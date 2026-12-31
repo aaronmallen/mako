@@ -1,7 +1,7 @@
 use std::{
   io::{Read, Result, Write},
   net::{SocketAddr, TcpListener, TcpStream},
-  sync::{Arc, Condvar, Mutex},
+  sync::{Arc, Barrier, Condvar, Mutex},
   time::Duration,
 };
 
@@ -65,6 +65,8 @@ pub enum Reply {
   Endless,
   /// It reads the request and ends the connection.
   Hangup,
+  /// It reads the request and answers 200 once the test meets it here.
+  Held(Arc<Barrier>),
   /// It ends the connection before it reads the request. When it becomes the next reply while the site reads one, that
   /// request does not count.
   Refusal,
@@ -142,6 +144,10 @@ impl Reply {
         }
       }
       Self::Hangup | Self::Refusal => Ok(()),
+      Self::Held(gate) => {
+        gate.wait();
+        Self::status(200).send(stream)
+      }
       Self::Silence => wait(stream),
     }
   }
