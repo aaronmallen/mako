@@ -90,12 +90,13 @@ impl Dir {
     })
   }
 
-  /// Makes a new file that any program may use as the umask says.
-  pub fn create(&self, name: &str) -> io::Result<File> {
+  /// Makes a new file, for this user alone or as any program makes one.
+  pub fn create(&self, name: &str, is_private: bool) -> io::Result<File> {
     use rustix::fs::{Mode, OFlags, openat};
 
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
-    Ok(openat(&self.handle, name, flags, Mode::from_raw_mode(0o666))?.into())
+    let mode = if is_private { 0o600 } else { 0o666 };
+    Ok(openat(&self.handle, name, flags, Mode::from_raw_mode(mode))?.into())
   }
 
   /// The names of all that is here.
@@ -158,8 +159,8 @@ impl Dir {
     })
   }
 
-  /// Makes a new file with the rights that its folder gives.
-  pub fn create(&self, name: &str) -> io::Result<File> {
+  /// Makes a new file. Its folder says who may use it, also when it `is_private`.
+  pub fn create(&self, name: &str, _is_private: bool) -> io::Result<File> {
     fs::OpenOptions::new()
       .create_new(true)
       .write(true)

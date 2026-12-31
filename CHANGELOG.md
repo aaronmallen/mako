@@ -29,6 +29,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - If a link in your docs folder leads outside it, add the path it leads to to `docs_links` in the settings file.
   Until then, Mako reads through the link but writes nothing there. Someone who shares the folder could use a link to
   make Mako write to your other files.
+- A new version of a private file in the docs folder starts private. Before, other users of the computer could open it
+  for a moment and read it.
 
 ## [26.12.4] - 2026-12-31
 

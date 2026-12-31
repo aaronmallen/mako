@@ -53,7 +53,7 @@ impl Lock {
       }
       // Not held during a wait, since Windows would not let another Mako move the folder.
       let dir = bounds.open(folder)?;
-      match dir.create(LOCK) {
+      match dir.create(LOCK, false) {
         Ok(mut file) => {
           let left = leftovers(&dir);
           let lock = Self {
@@ -179,8 +179,9 @@ impl Lock {
     if rights.as_ref().is_some_and(fs::Permissions::readonly) {
       return Err(Problem::ReadOnly);
     }
+    let rights = rights.or_else(|| Some(fs::metadata(self.folder.join(source)).ok()?.permissions()));
     let new = format!("{}{}{}", TEMPORARY.0, mako_model::random_digits()?, TEMPORARY.1);
-    let result = self.replace(dir, &new, &name, rights, source, old, text);
+    let result = self.replace(dir, &new, &name, rights, old, text);
     if result != Ok(true) {
       let _ = dir.remove(&new);
     }
@@ -198,19 +199,19 @@ impl Lock {
   }
 
   /// Writes the new file `from`, and puts it in the place of `to` when that still holds `old`.
-  #[allow(clippy::too_many_arguments)]
   fn replace(
     &self,
     dir: &Dir,
     from: &str,
     to: &str,
     rights: Option<fs::Permissions>,
-    source: &str,
     old: Option<&str>,
     text: &str,
   ) -> Result<bool, Problem> {
-    let mut file = dir.create(from)?;
-    let rights = rights.or_else(|| Some(fs::metadata(self.folder.join(source)).ok()?.permissions()));
+    // Nobody else may open it before it has its rights, since who opened it then can read on.
+    let mut file = dir.create(from, rights.is_some())?;
+    #[cfg(test)]
+    tests::note_new(&file);
     if let Some(rights) = rights {
       file.set_permissions(rights)?;
     }
@@ -293,6 +294,7 @@ pub mod tests {
   use super::*;
 
   thread_local! {
+    static CREATED: RefCell<Vec<fs::Metadata>> = const { RefCell::new(Vec::new()) };
     static MEANWHILE: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
   }
 
@@ -301,9 +303,20 @@ pub mod tests {
     MEANWHILE.with_borrow_mut(|act| act.iter_mut().for_each(|act| act()));
   }
 
+  /// How each new file started in this test since the last call.
+  #[cfg(unix)]
+  pub fn created() -> Vec<fs::Metadata> {
+    CREATED.take()
+  }
+
   /// Lets another program act each time that Mako is about to replace a file, in this test alone.
   pub fn meanwhile(act: impl FnMut() + 'static) {
     MEANWHILE.set(Some(Box::new(act)));
+  }
+
+  /// Keeps how a new file starts, for `created`.
+  pub fn note_new(file: &fs::File) {
+    CREATED.with_borrow_mut(|created| created.push(file.metadata().unwrap()));
   }
 
   /// Lets another program save this text once, right before Mako replaces the file.
@@ -516,6 +529,29 @@ pub mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "old");
         symlink("nowhere", folder.path().join("log.md")).unwrap();
         assert!(lock.write("log.md", None, "new").is_err());
+      }
+
+      #[test]
+      fn it_starts_a_file_with_no_more_rights_than_the_one_it_is_like() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("notes.md");
+        let lock = take(folder.path()).unwrap();
+        assert!(lock.write("notes.md", None, "old").unwrap());
+        let mode = |data: &fs::Metadata| data.permissions().mode() & 0o777;
+        let modes = || created().iter().map(mode).collect::<Vec<_>>();
+        fs::write(folder.path().join("plain"), "").unwrap();
+        let plain = mode(&fs::metadata(folder.path().join("plain")).unwrap());
+        assert_eq!(modes(), [plain]);
+        for rights in [0o600, 0o640, 0o664] {
+          fs::set_permissions(&path, fs::Permissions::from_mode(rights)).unwrap();
+          assert!(lock.write("notes.md", Some("old"), "old").unwrap());
+          let copy = format!("copy {rights}.md");
+          assert!(lock.write_like("notes.md", &copy, None, "mine").unwrap());
+          assert_eq!(modes(), [0o600, 0o600]);
+          for name in ["notes.md", &copy] {
+            assert_eq!(mode(&fs::metadata(folder.path().join(name)).unwrap()), rights);
+          }
+        }
       }
 
       #[test]
