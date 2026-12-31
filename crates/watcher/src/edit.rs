@@ -1,6 +1,6 @@
 use mako_model::{
-  Destination, Edit, EditRefusal, Field, Header, Item, ItemEdit, ItemId, ListKind, Named, Outside, Rule, RuleHosts,
-  Secret, Service, Setup, ShownItem, WatchedHost, check_name,
+  Destination, Edit, EditRefusal, Field, Header, Item, ItemEdit, ItemId, Named, Outside, Rule, RuleHosts, Secret,
+  Service, Setup, ShownItem, WatchedHost, check_name,
 };
 
 /// What came out of a change.
@@ -119,7 +119,7 @@ fn edit_destination(setup: &mut Setup, edit: ItemEdit<Destination>) -> Result<It
       version,
     } => {
       at_version(list, id, version, show)?;
-      leave_rules(&mut setup.rules, id, ListKind::Destinations, &rules)?;
+      leave_rules(&mut setup.rules, id, &rules)?;
       list.retain(|item| item.id() != id);
       return Ok(id);
     }
@@ -293,14 +293,10 @@ fn keep_service_secrets(service: Service, old: &Service) -> Result<Service, Edit
   })
 }
 
-/// Takes an item out of each rule that names it. A rule stays when nothing is left in it. The user has to have seen all
-/// of these rules.
-fn leave_rules(rules: &mut [Item<Rule>], id: ItemId, list: ListKind, seen: &[ItemId]) -> Result<(), EditRefusal> {
-  let names = |rule: &Rule| match (list, rule.hosts()) {
-    (ListKind::Destinations, _) => rule.destinations().contains(&id),
-    (ListKind::Hosts, RuleHosts::Some(hosts)) => hosts.contains(&id),
-    _ => false,
-  };
+/// Takes a destination out of each rule that names it. A rule stays when nothing is left in it. The user has to have seen
+/// all of these rules.
+fn leave_rules(rules: &mut [Item<Rule>], id: ItemId, seen: &[ItemId]) -> Result<(), EditRefusal> {
+  let names = |rule: &Rule| rule.destinations().contains(&id);
   if rules
     .iter()
     .any(|rule| names(rule.value()) && !seen.contains(&rule.id()))
@@ -308,18 +304,14 @@ fn leave_rules(rules: &mut [Item<Rule>], id: ItemId, list: ListKind, seen: &[Ite
     let now = rules.iter().filter(|rule| names(rule.value())).cloned().collect();
     return Err(EditRefusal::StillUsed(now));
   }
-  let without = |ids: &[ItemId]| ids.iter().copied().filter(|other| *other != id).collect::<Vec<_>>();
   for item in rules.iter_mut().filter(|rule| names(rule.value())) {
     let rule = item.value();
-    let hosts = match rule.hosts() {
-      RuleHosts::Every => RuleHosts::Every,
-      RuleHosts::Some(hosts) => RuleHosts::Some(without(hosts)),
-    };
-    let destinations = without(rule.destinations());
+    let mut destinations = rule.destinations().clone();
+    destinations.retain(|other| *other != id);
     *item = item.changed(Rule::new(
       rule.name(),
       rule.condition(),
-      hosts,
+      rule.hosts().clone(),
       destinations,
       rule.starter(),
     ));
@@ -349,7 +341,7 @@ mod tests {
   use super::*;
 
   mod edit {
-    use mako_model::{CheckError, Condition, HostSource, Problem, Region, Starter};
+    use mako_model::{CheckError, Condition, HostSource, ListKind, Problem, Region, Starter};
     use pretty_assertions::assert_eq;
 
     use super::{super::edit as change, *};
