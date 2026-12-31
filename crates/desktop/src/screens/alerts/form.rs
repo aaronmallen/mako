@@ -536,10 +536,16 @@ impl Mako {
   pub(super) fn saved_badge(&self, part: Part) -> Option<impl IntoElement + use<>> {
     let palette = &self.palette;
     let is_saved = self.alerts.saved.is_some_and(|(saved, _)| saved == part);
+    let text = if part == Part::Destinations {
+      self.alerts.destinations.completed.clone()
+    } else {
+      None
+    }
+    .unwrap_or_else(|| "Saved".into());
     is_saved.then(|| {
       div()
         .id("alert-saved")
-        .aria_label("Saved")
+        .aria_label(text.clone())
         .border_2()
         .border_color(palette.good)
         .px(px(10.0))
@@ -547,7 +553,7 @@ impl Mako {
         .role(Role::Status)
         .text_color(palette.good)
         .text_size(palette.text_size(18.0))
-        .child("Saved")
+        .child(text)
         .test_support()
     })
   }
@@ -613,6 +619,19 @@ impl Mako {
         Some(after) => form.opener = after,
         None => {
           self.alerts.saved = Some((form.part, mako_model::now()));
+          self.alerts.destinations.completed = match (form.part, form.base, self.alerts.watcher.shown()) {
+            (Part::Destinations, Some((id, 0)), Some(shown)) => {
+              form
+                .fields
+                .typed_name(cx)
+                .map(|name| match super::destinations::open_alerts(&shown.watching, id) {
+                  0 => format!("{name} is complete. Send a test to see that it arrives."),
+                  1 => format!("{name} is complete. Its 1 open alert goes out now."),
+                  n => format!("{name} is complete. Its {n} open alerts go out now."),
+                })
+            }
+            _ => None,
+          };
           match (saved, form.under.as_mut()) {
             // The form under this one waited for the new item, and the focus goes back there.
             (Some(saved), Some(under)) if form.part == Part::Destinations => {

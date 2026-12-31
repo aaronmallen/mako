@@ -419,6 +419,118 @@ fn it_asks_once_and_names_both_when_the_user_leaves_from_a_rule() {
 }
 
 #[test]
+fn it_completes_or_removes_each_imported_kind() {
+  use mako_config::setup::{Destination as Place, Service as Kind, Waiting};
+  for (kind, need, secret) in [
+    (Kind::Discord, "webhook address", format!("{ADDRESS}{MARK}")),
+    (
+      Kind::PagerDuty {
+        region: Region::Eu,
+      },
+      "integration key",
+      "0".repeat(32),
+    ),
+    (Kind::Sentry, "DSN", format!("https://{MARK}@example.org/7")),
+    (
+      Kind::Webhook {
+        header: Some("X-Test".into()),
+      },
+      "value of its header",
+      "https://example.org/send".into(),
+    ),
+  ] {
+    let mut lab = Lab::new(1360.0);
+    let settings = lab
+      .stage
+      .monitor
+      .update_settings(|s| {
+        s.with_waiting(Waiting {
+          destinations: vec![Item::new(
+            id(12),
+            Place {
+              name: "Pending".into(),
+              service: kind.clone(),
+            },
+          )],
+          ..Default::default()
+        })
+      })
+      .unwrap();
+    let mako = lab.stage.mako.clone();
+    lab.stage.cx.update(|cx| {
+      mako.update(cx, |this, cx| {
+        this.settings = settings;
+        cx.notify();
+      })
+    });
+    let key = String::from(id(12));
+    lab.pass("row", |stage| {
+      stage
+        .label(&format!("incomplete-{key}"))
+        .is_some_and(|s| s.contains(need))
+    });
+    assert_eq!(
+      lab.stage.label("Alerts").as_deref(),
+      Some("Alerts, 1 destination is not complete")
+    );
+    lab.stage.click(format!("omit-{key}"));
+    assert!(
+      lab
+        .stage
+        .label(&format!("incomplete-{key}"))
+        .unwrap()
+        .contains("Remove “Pending”")
+    );
+    lab.stage.click(format!("omit-{key}"));
+    lab.stage.click(format!("omit-{key}"));
+    lab.stage.click(format!("complete-{key}"));
+    lab.pass("remove", |stage| stage.find(format!("incomplete-{key}")).is_none());
+    let settings = lab
+      .stage
+      .monitor
+      .update_settings(|s| {
+        s.with_waiting(Waiting {
+          destinations: vec![Item::new(
+            id(12),
+            Place {
+              name: "Pending".into(),
+              service: kind.clone(),
+            },
+          )],
+          ..Default::default()
+        })
+      })
+      .unwrap();
+    lab.stage.cx.update(|cx| {
+      mako.update(cx, |this, cx| {
+        this.settings = settings;
+        cx.notify();
+      })
+    });
+    lab.pass("back", |stage| stage.find(format!("incomplete-{key}")).is_some());
+    lab.stage.click(format!("complete-{key}"));
+    lab.stage.click("alert-form-save");
+    assert_eq!(lab.sent(), 0);
+    lab.fill_secret(&secret);
+    if matches!(kind, Kind::Webhook { .. }) {
+      lab.stage.click("destination-form-header-value");
+      lab.paste(MARK);
+      lab.stage.save("setup-complete");
+    }
+    lab.say(saved_as(id(12), Some(1)));
+    lab.stage.click("alert-form-save");
+    let watcher = &lab.watcher;
+    lab.stage.wait("completion", |_| asked(watcher, "\"version\":0") == 1);
+    assert_eq!(asked(watcher, &key), 1);
+    lab.pass("saved", |stage| {
+      stage
+        .label("alert-saved")
+        .is_some_and(|s| s.contains("Pending is complete"))
+    });
+  }
+}
+
+#[test]
 fn it_counts_no_header_that_it_does_not_show() {
   let mut lab = Lab::new(1360.0);
   lab.open_hook(true);

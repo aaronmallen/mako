@@ -74,7 +74,10 @@ impl Mako {
     } else {
       "A starter you removed is offered again. One you renamed or edited still counts as added."
     };
+    let only_waiting = watching.setup.destinations.is_empty() && !self.settings.waiting().destinations.is_empty();
+    let can_add = can_add && !only_waiting;
     let note = match (watching.setup.hosts.is_empty(), watching.setup.destinations.is_empty()) {
+      (_, true) if only_waiting => Some("No destination is complete yet. Complete one, then add these rules."),
       (false, false) => None,
       (false, true) => Some("There is no destination yet. A starter you add now sends nothing until it gets one."),
       (true, false) => {

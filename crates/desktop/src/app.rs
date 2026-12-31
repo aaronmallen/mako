@@ -269,6 +269,13 @@ impl Mako {
   /// Shows how the agents do, also while Mako is paused and whatever the redraw interval is.
   pub(crate) fn follow_agents(&mut self, cx: &mut Context<Self>) {
     let watcher = self.monitor.watcher();
+    if !self.settings.waiting().is_empty() {
+      let current = self.monitor.settings();
+      if self.settings.waiting() != current.waiting() {
+        self.settings = current;
+        cx.notify();
+      }
+    }
     if self.monitor.follow_agents(&mut self.hosts)
       | self.alerts.follow(watcher, mako_model::now(), cx)
       | self.follow_approval_notices()
@@ -511,10 +518,16 @@ impl Mako {
             || (screen == Screen::Options && self.screen == Screen::Theme);
           let strong = palette.strong;
           // A fault at the watcher shows on the tab, so that it does not hide behind another page.
-          let needs_look = screen == Screen::Alerts && self.alerts.needs_look();
+          let missing = self.settings.waiting().destinations.len();
+          let needs_look = screen == Screen::Alerts && (missing > 0 || self.alerts.needs_look());
           #[cfg(test)]
           let needs_look = needs_look || (screen == Screen::Alerts && self.header_layout.is_some());
-          let spoken = if needs_look { "Alerts, needs a look" } else { label };
+          let spoken = match (needs_look, missing) {
+            (false, _) => label.to_owned(),
+            (true, 0) => "Alerts, needs a look".into(),
+            (true, 1) => "Alerts, 1 destination is not complete".into(),
+            (true, n) => format!("Alerts, {n} destinations are not complete"),
+          };
           div()
             .id(label)
             .aria_label(spoken)

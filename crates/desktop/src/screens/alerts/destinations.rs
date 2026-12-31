@@ -7,7 +7,7 @@ use gpui_kit::{
   StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, base::A11yDisabledExt, div, prelude::FluentBuilder,
   px, relative,
 };
-use mako_config::Clock;
+use mako_config::{Clock, setup::Service};
 use mako_model::{
   CallFailure, Delivery, DestinationHealth, Edit, EditRefusal, Instruction, Item, ItemEdit, ItemId, ListKind, Lost,
   Origin, Region, Rule, ServiceKind, ShownDestination, ShownService, Watching,
@@ -37,8 +37,11 @@ const LATE: i64 = 10_000;
 pub struct DestinationsPart {
   /// The button that adds one.
   pub(super) add: FocusHandle,
+  asked: Option<ItemId>,
+  pub(super) completed: Option<String>,
   dismissals: HashMap<ItemId, Dismissal>,
   pub(super) old_places: OldPlaces,
+  removing: bool,
   pub(super) rows: Rows,
   pub(super) trials: Trials,
 }
@@ -47,8 +50,11 @@ impl DestinationsPart {
   pub fn new(cx: &App) -> Self {
     Self {
       add: cx.focus_handle().tab_index(0).tab_stop(true),
+      asked: None,
+      completed: None,
       dismissals: HashMap::new(),
       old_places: OldPlaces::default(),
+      removing: false,
       rows: Rows::new(cx),
       trials: Trials::new(),
     }
@@ -118,11 +124,18 @@ impl Mako {
     let can_change = can_test && watching.can_write;
     part.move_on(watching, can_change, window, cx);
     let failing = items.iter().filter(|item| watching.is_failing(item.id())).count();
-    let mut summary = match items.len() {
+    let missing = &self.settings.waiting().destinations;
+    let mut summary = match items.len() + missing.len() {
       0 => "None yet. Without one, no alert leaves the watcher.".to_owned(),
       1 => "1 destination.".to_owned(),
       count => format!("{count} destinations."),
     };
+    match missing.len() {
+      0 => {}
+      _ if items.is_empty() => summary += " None is complete.",
+      1 => summary += " 1 is not complete.",
+      n => summary += &format!(" {n} are not complete."),
+    }
     match failing {
       0 => {}
       1 => summary += " 1 does not take messages now.",
@@ -131,7 +144,11 @@ impl Mako {
     if shown.is_old {
       summary = format!("As of the last contact: {summary}");
     }
-    let color = if failing == 0 { palette.muted } else { palette.warn };
+    let color = if failing == 0 && missing.is_empty() {
+      palette.muted
+    } else {
+      palette.warn
+    };
     let header = panel_header(palette)
       .child(
         panel_title(None, "Destinations", palette)
@@ -230,11 +247,14 @@ impl Mako {
       .children(above.map(|form| div().px(px(20.0)).pt(px(14.0)).child(form)))
       .children(old_places)
       .children(
-        items
-          .is_empty()
-          .then(|| self.kinds(can_change && self.alerts.form.is_none(), cx)),
+        (items.is_empty() && missing.is_empty()).then(|| self.kinds(can_change && self.alerts.form.is_none(), cx)),
       )
       .children(rows)
+      .children(
+        missing
+          .iter()
+          .map(|item| self.waiting_row(item, watching, can_change, cx)),
+      )
   }
 
   fn destination_row(
@@ -531,6 +551,37 @@ impl Mako {
       .children(dismiss)
   }
 
+  fn omit_destination(&mut self, id: ItemId, cx: &mut Context<Self>) {
+    let part = &mut self.alerts.destinations;
+    if part.removing {
+      return;
+    }
+    if part.asked != Some(id) {
+      part.asked = Some(id);
+      cx.notify();
+      return;
+    }
+    part.removing = true;
+    let monitor = self.monitor.clone();
+    cx.spawn(async move |this, cx| {
+      let result = cx
+        .background_executor()
+        .spawn(async move { monitor.omit(mako_monitor::Omit::Destination(id)).await })
+        .await;
+      let _ = this.update(cx, |this, cx| {
+        this.alerts.destinations.removing = false;
+        this.alerts.destinations.asked = None;
+        if result.is_err() {
+          this.error = Some("Mako could not remove the destination. Check Alerts and try again.".into());
+        }
+        this.settings = this.monitor.settings();
+        cx.notify();
+      });
+    })
+    .detach();
+    cx.notify();
+  }
+
   fn remove_destination(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
     let Some(shown) = self.alerts.watcher.shown() else {
       return;
@@ -550,6 +601,7 @@ impl Mako {
       .collect();
     let waiting = health(&watching, id).map_or(0, |health| health.waiting);
     let open = open_alerts(&watching, id);
+    let incomplete: Vec<_> = self.settings.waiting().destinations.iter().map(Item::id).collect();
     let asked = name.clone();
     let removal = Removal {
       edit: Box::new(|id, version, rules| {
@@ -560,12 +612,132 @@ impl Mako {
         })
       }),
       item: format!("“{name}”"),
-      question: Box::new(move |rules| removal_question(&asked, rules, id, waiting, open)),
+      question: Box::new(move |rules| removal_question(&asked, rules, id, waiting, open, &incomplete)),
       rules: users,
     };
     let after = self.alerts.destinations.rows.after(&watching.setup.destinations, id);
     let form = Form::new(Part::Destinations, Some((id, item.version())), removal, &row.remove, cx).removing(after);
     self.open_alert_form(form, window, cx);
+  }
+
+  fn waiting_row(
+    &self,
+    item: &Item<mako_config::setup::Destination>,
+    watching: &Watching,
+    can_change: bool,
+    cx: &Context<Self>,
+  ) -> impl IntoElement + use<> {
+    let palette = &self.palette;
+    let id = item.id();
+    let place = item.value();
+    let name = &place.name;
+    let (kind, need) = details(&place.service);
+    let uses = watching
+      .setup
+      .rules
+      .iter()
+      .filter(|r| r.value().destinations().contains(&id))
+      .count();
+    let users = match uses {
+      0 => "no rule uses it".to_owned(),
+      1 => "1 rule uses it".into(),
+      n => format!("{n} rules use it"),
+    };
+    let full = watching.setup.destinations.len() >= ListKind::Destinations.most();
+    let part = &self.alerts.destinations;
+    let asking = part.asked == Some(id);
+    let enabled = can_change && !part.removing && self.alerts.form.is_none();
+    let label = if asking { "Remove" } else { "Complete it" };
+    let other = if asking { "Cancel" } else { "Remove" };
+    let question = if asking {
+      format!(
+        "Remove “{name}”? {} A rule with no other destination then sends nothing.",
+        match uses {
+          0 => "No rule uses it.".into(),
+          1 => "1 rule uses it and loses it.".into(),
+          n => format!("{n} rules use it and lose it."),
+        }
+      )
+    } else if !can_change {
+      if watching.can_write {
+        "Mako cannot reach the watcher, so nothing can be completed now.".into()
+      } else {
+        "The watcher cannot save, so nothing can be completed now.".into()
+      }
+    } else if full {
+      "The watcher holds 20 destinations, which is the most. Remove one to complete this.".into()
+    } else {
+      "It came with a setup file, which holds no key and no address. Nothing is sent there, and no message waits. Once complete, it gets the alerts that are open then.".into()
+    };
+    let text = format!("Not complete: it needs {need}");
+    let key = String::from(id);
+    div()
+      .id(SharedString::from(format!("incomplete-{key}")))
+      .aria_label(format!("{name}. {kind}. {users}. {text}. {question}"))
+      .flex()
+      .flex_col()
+      .gap(px(8.0))
+      .p(px(20.0))
+      .border_t_2()
+      .border_dashed()
+      .border_color(palette.line)
+      .child(
+        div()
+          .flex()
+          .flex_wrap()
+          .gap(px(12.0))
+          .child(name.clone())
+          .child(kind)
+          .child(users),
+      )
+      .child(div().text_color(palette.warn).child(text))
+      .child(div().text_color(palette.muted).child(question))
+      .when(enabled, |row| {
+        row.child(
+          div()
+            .flex()
+            .flex_wrap()
+            .gap(px(8.0))
+            .when(!full || asking, |d| {
+              d.child(
+                button(
+                  SharedString::from(format!("complete-{key}")),
+                  format!("{label}: {name}"),
+                  palette,
+                )
+                .border_color(palette.accent)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                  if asking {
+                    this.omit_destination(id, cx)
+                  } else {
+                    this.alerts.destinations.asked = None;
+                    this.edit_destination(id, window, cx)
+                  }
+                }))
+                .child(label)
+                .test_support(),
+              )
+            })
+            .child(
+              button(
+                SharedString::from(format!("omit-{key}")),
+                format!("{other}: {name}"),
+                palette,
+              )
+              .on_click(cx.listener(move |this, _, _, cx| {
+                if asking {
+                  this.alerts.destinations.asked = None;
+                  cx.notify();
+                } else {
+                  this.omit_destination(id, cx)
+                }
+              }))
+              .child(other)
+              .test_support(),
+            ),
+        )
+      })
+      .test_support()
   }
 }
 
@@ -703,6 +875,28 @@ impl Tone {
   }
 }
 
+pub(super) fn details(service: &Service) -> (String, &'static str) {
+  match service {
+    Service::Discord => ("Discord".to_owned(), "the webhook address"),
+    Service::PagerDuty {
+      region,
+    } => (
+      format!("PagerDuty, {}", if *region == Region::Eu { "EU" } else { "US" }),
+      "the integration key",
+    ),
+    Service::Sentry => ("Sentry".into(), "the DSN"),
+    Service::Webhook {
+      header: Some(header),
+    } => (
+      format!("Webhook, header {header}"),
+      "the address and the value of its header",
+    ),
+    Service::Webhook {
+      header: None,
+    } => ("Webhook".into(), "the address"),
+  }
+}
+
 /// What the user reads when a press on "Dismiss" did not simply work.
 pub(super) fn not_dismissed(news: &ChangeNews) -> Option<String> {
   let text = match news {
@@ -718,6 +912,15 @@ pub(super) fn not_dismissed(news: &ChangeNews) -> Option<String> {
     ChangeNews::Refused(_) => "Not dismissed: the watcher refused it.",
   };
   Some(text.into())
+}
+
+/// How many open alerts send to a destination.
+pub(super) fn open_alerts(watching: &Watching, id: ItemId) -> usize {
+  let sends_there = |rule: ItemId| {
+    let rule = watching.setup.rules.iter().find(|item| item.id() == rule);
+    rule.is_some_and(|rule| rule.value().destinations().contains(&id))
+  };
+  watching.alerts.iter().filter(|alert| sends_there(alert.rule)).count()
 }
 
 pub(super) fn reason(failure: CallFailure) -> String {
@@ -786,15 +989,6 @@ fn mark_of(kind: &str, palette: &Palette) -> impl IntoElement + use<> {
     .when(kind == "PagerDuty", Styled::rounded_full)
     .when(kind == "Webhook", Styled::border_dashed)
     .child(sign)
-}
-
-/// How many open alerts send to a destination.
-fn open_alerts(watching: &Watching, id: ItemId) -> usize {
-  let sends_there = |rule: ItemId| {
-    let rule = watching.setup.rules.iter().find(|item| item.id() == rule);
-    rule.is_some_and(|rule| rule.value().destinations().contains(&id))
-  };
-  watching.alerts.iter().filter(|alert| sends_there(alert.rule)).count()
 }
 
 const fn origin(service: &ShownService) -> Option<&Origin> {
@@ -885,7 +1079,14 @@ fn refused(
 }
 
 /// The question before a destination goes, with the rules that use it now.
-fn removal_question(name: &str, rules: &[Item<Rule>], id: ItemId, waiting: usize, open: usize) -> String {
+fn removal_question(
+  name: &str,
+  rules: &[Item<Rule>],
+  id: ItemId,
+  waiting: usize,
+  open: usize,
+  incomplete: &[ItemId],
+) -> String {
   let mut said = format!("Remove “{name}”?");
   match rules.len() {
     0 => said += " No rule uses it.",
@@ -894,7 +1095,13 @@ fn removal_question(name: &str, rules: &[Item<Rule>], id: ItemId, waiting: usize
   }
   let silent: Vec<_> = rules
     .iter()
-    .filter(|rule| rule.value().destinations().iter().all(|other| *other == id))
+    .filter(|rule| {
+      rule
+        .value()
+        .destinations()
+        .iter()
+        .all(|other| *other == id || incomplete.contains(other))
+    })
     .map(|rule| format!("“{}”", rule.value().name()))
     .collect();
   match silent.as_slice() {

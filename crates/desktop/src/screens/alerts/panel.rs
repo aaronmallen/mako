@@ -52,7 +52,11 @@ impl Mako {
         .aria_label(side)
         .test_support()
     });
-    let facts = facts(&self.alerts.watcher, self.settings.clock());
+    let facts = facts(
+      &self.alerts.watcher,
+      self.settings.clock(),
+      self.settings.waiting().destinations.len(),
+    );
     let is_old = self.alerts.watcher.shown().as_ref().is_some_and(|shown| shown.is_old);
     let facts = (!facts.is_empty()).then(|| {
       div()
@@ -305,7 +309,7 @@ fn destinations(watching: &Watching) -> String {
 }
 
 /// What the watcher does, as a name and a value on each line. It is empty without a setup.
-fn facts(watcher: &Watcher, clock: &Clock) -> Vec<(&'static str, String)> {
+fn facts(watcher: &Watcher, clock: &Clock, missing: usize) -> Vec<(&'static str, String)> {
   let Some(shown) = watcher.shown() else {
     return Vec::new();
   };
@@ -314,7 +318,14 @@ fn facts(watcher: &Watcher, clock: &Clock) -> Vec<(&'static str, String)> {
     ("Last contact", format::moment(shown.at, mako_model::now(), clock)),
     ("Hosts", hosts(watching)),
     ("Rules", rules(watching)),
-    ("Destinations", destinations(watching)),
+    (
+      "Destinations",
+      match missing {
+        0 => destinations(watching),
+        1 => format!("{}. 1 is not complete", destinations(watching)),
+        n => format!("{}. {n} are not complete", destinations(watching)),
+      },
+    ),
     ("Outside address", outside(watching, clock)),
   ]
 }

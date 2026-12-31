@@ -183,7 +183,7 @@ impl DestinationFields {
 
 impl Fields for DestinationFields {
   fn can_save(&self, cx: &App) -> bool {
-    self.0.read(cx).id.is_none() || self.has_changed(cx)
+    self.0.read(cx).saved.is_none() || self.has_changed(cx)
   }
 
   fn compare(&self, theirs: &ShownItem, cx: &App) -> Option<[String; 2]> {
@@ -235,7 +235,10 @@ impl Fields for DestinationFields {
   fn has_changed(&self, cx: &App) -> bool {
     let draft = self.0.read(cx);
     let name = draft.name.read(cx).value().trim().to_owned();
-    let was = draft.saved.as_ref().map_or("", |saved| saved.name().as_str());
+    let was = draft.saved.as_ref().map_or_else(
+      || draft.completing.as_deref().unwrap_or_default(),
+      |saved| saved.name().as_str(),
+    );
     name != was
       || draft.secret.read(cx).state() == SecretState::Typed
       || draft.header_changed(cx)
@@ -249,10 +252,12 @@ impl Fields for DestinationFields {
   fn render(&self, mako: &Mako, window: &mut Window, cx: &mut Context<Mako>) -> AnyElement {
     let (palette, draft) = (&mako.palette, self.0.read(cx));
     let kind = draft.kind;
-    let title = if draft.id.is_some() {
-      "Edit the destination"
+    let title = if let Some(name) = &draft.completing {
+      format!("Complete {name}")
+    } else if draft.id.is_some() {
+      "Edit the destination".into()
     } else {
-      "A new destination"
+      "A new destination".into()
     };
     let kinds = OFFERED.into_iter().enumerate().map(|(index, choice)| {
       let form = self.0.clone();
@@ -509,6 +514,7 @@ impl Fields for DestinationFields {
 
 /// What the user typed, and what is wrong with it.
 struct Draft {
+  completing: Option<String>,
   errors: Errors,
   header_mode: HeaderMode,
   header_name: Entity<InputState>,
@@ -519,6 +525,7 @@ struct Draft {
   is_locked: bool,
   kind: ServiceKind,
   name: Entity<InputState>,
+  original_header: String,
   /// The region of a PagerDuty account.
   region: Region,
   /// The destination as it was when the form opened.
@@ -568,7 +575,7 @@ impl Draft {
     let checked_name = if errors.name.is_some() { "-" } else { &name };
     let destination = Destination::new(checked_name, service);
     let checked = destination.checked().and_then(|destination| {
-      if self.id.is_none() {
+      if self.saved.is_none() {
         destination.check_secrets()?;
       }
       Ok(destination)
@@ -650,7 +657,7 @@ impl Draft {
 
   /// Whether a save would change the header of a webhook.
   fn header_changed(&self, cx: &App) -> bool {
-    let has_name = !self.header_name.read(cx).value().trim().is_empty();
+    let has_name = self.header_name.read(cx).value().trim() != self.original_header;
     let has_value = self.header_value.read(cx).state() == SecretState::Typed;
     self.header_mode != HeaderMode::Keep || (self.shows_header_fields() && (has_name || has_value))
   }
@@ -805,7 +812,15 @@ impl Mako {
 
   pub(super) fn edit_destination(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
     let row = self.alerts.destinations.rows.get(id);
-    if let Some(opener) = row.map(|row| row.main.clone()) {
+    if let Some(opener) = row.map(|row| row.main.clone()).or_else(|| {
+      self
+        .settings
+        .waiting()
+        .destinations
+        .iter()
+        .any(|d| d.id() == id)
+        .then(|| self.alerts.destinations.rows.title().clone())
+    }) {
       self.open_destination_form(Some(id), ServiceKind::Discord, &opener, None, window, cx);
     }
   }
@@ -823,21 +838,49 @@ impl Mako {
       return;
     };
     let item = id.and_then(|id| watching.setup.destinations.iter().find(|item| item.id() == id));
-    let base = item.map(|item| (item.id(), item.version()));
+    let pending = self
+      .settings
+      .waiting()
+      .destinations
+      .iter()
+      .find(|p| Some(p.id()) == id && item.is_none())
+      .map(Item::value);
+    let base = id.map(|id| (id, item.map_or(0, Item::version)));
     let saved = item.map(Item::value).cloned();
     let kind = saved.as_ref().map_or(kind, |saved| shown_kind(saved.service()));
     let name = saved.as_ref().map_or(String::new(), |saved| saved.name().clone());
+    use mako_config::setup::Service as Pending;
+    let completing = pending.map(|p| p.name.clone());
+    let name = completing.clone().unwrap_or(name);
+    let (kind, header) = match pending.map(|p| &p.service) {
+      Some(Pending::Discord) => (ServiceKind::Discord, None),
+      Some(Pending::Sentry) => (ServiceKind::Sentry, None),
+      Some(Pending::PagerDuty {
+        ..
+      }) => (ServiceKind::PagerDuty, None),
+      Some(Pending::Webhook {
+        header,
+      }) => (ServiceKind::Webhook, header.clone()),
+      None => (kind, None),
+    };
     let name = cx.new(|cx| InputState::new(window, cx).default_value(name));
     let secret = cx.new(|cx| SecretField::new(saved.is_some(), cx));
-    let header_name = cx.new(|cx| InputState::new(window, cx));
+    let original_header = header.unwrap_or_default();
+    let header_name = cx.new(|cx| InputState::new(window, cx).default_value(original_header.clone()));
     let header_value = cx.new(|cx| SecretField::new(false, cx));
     let region = match saved.as_ref().map(ShownDestination::service) {
       Some(ShownService::PagerDuty {
         region, ..
       }) => *region,
-      _ => Region::Us,
+      _ => match pending.map(|p| &p.service) {
+        Some(Pending::PagerDuty {
+          region,
+        }) => *region,
+        _ => Region::Us,
+      },
     };
     let draft = cx.new(|_| Draft {
+      completing,
       errors: Errors::default(),
       header_mode: HeaderMode::Keep,
       header_name: header_name.clone(),
@@ -847,6 +890,7 @@ impl Mako {
       is_locked: false,
       kind,
       name: name.clone(),
+      original_header,
       region,
       saved,
       secret: secret.clone(),

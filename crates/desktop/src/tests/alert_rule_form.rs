@@ -400,6 +400,70 @@ fn it_keeps_a_host_that_only_the_rule_knows() {
 }
 
 #[test]
+fn it_keeps_a_waiting_destination_only_on_its_rule() {
+  use mako_config::setup::{Destination, Service, Waiting};
+  let mut lab = Lab::new(1360.0);
+  let settings = lab
+    .stage
+    .monitor
+    .update_settings(|s| {
+      s.with_waiting(Waiting {
+        destinations: vec![Item::new(
+          id(12),
+          Destination {
+            name: "Pending".into(),
+            service: Service::Discord,
+          },
+        )],
+        ..Default::default()
+      })
+    })
+    .unwrap();
+  let mako = lab.stage.mako.clone();
+  lab.stage.cx.update(|cx| {
+    mako.update(cx, |this, cx| {
+      this.settings = settings;
+      cx.notify();
+    })
+  });
+  let mut list = watching();
+  list.setup.destinations.clear();
+  list.setup.rules.clear();
+  lab.show(list.clone());
+  lab.pass("starter", |stage| {
+    stage
+      .label("starters-note")
+      .is_some_and(|s| s.contains("No destination is complete yet"))
+  });
+  list.setup.rules = vec![Item::new(
+    id(20),
+    Rule::new("Waiting", Condition::Update, RuleHosts::Every, vec![id(12)], None),
+  )];
+  lab.show(list);
+  lab.pass("rule", |stage| {
+    stage
+      .label(&format!("rule-{}", String::from(id(20))))
+      .is_some_and(|s| s.contains("its only destination, Pending, is not complete"))
+  });
+  lab.edit(20);
+  assert_eq!(
+    lab.tick("destination", 12),
+    ("Pending, Discord, not complete".into(), true)
+  );
+  assert!(lab.sentence().contains("to Pending"));
+  lab.fill("rule-name", "Renamed");
+  lab.save_rule();
+  assert!(lab.last_sent().contains(&String::from(id(12))));
+  lab.stage.click("rules-add");
+  assert!(
+    lab
+      .stage
+      .find(format!("rule-destination-{}", String::from(id(12))))
+      .is_none()
+  );
+}
+
+#[test]
 fn it_keeps_a_waiting_host_on_a_rule_and_says_why_it_sends_nothing() {
   let mut lab = Lab::new(1360.0);
   let host = mako_config::Host::new("waiting", "test.example", mako_config::SourceType::TrueNas).unwrap();

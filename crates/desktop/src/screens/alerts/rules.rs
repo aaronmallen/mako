@@ -300,6 +300,15 @@ impl Mako {
       .iter()
       .filter_map(|id| watching.setup.destinations.iter().find(|item| item.id() == *id))
       .map(|item| format!("{} ({})", item.value().name(), words::service(item.value().service())))
+      .chain(
+        self
+          .settings
+          .waiting()
+          .destinations
+          .iter()
+          .filter(|item| rule.destinations().contains(&item.id()))
+          .map(|item| format!("{} (not complete)", item.value().name)),
+      )
       .collect();
     let count = |names: &[String], what: &str| match names {
       [] => format!("no {what}"),
@@ -443,7 +452,33 @@ impl Notes {
       .collect();
     let has_hosts = !hosts.is_empty() || !is_named;
     let waiting = waiting_names(settings, watching, rule.hosts());
+    let missing: Vec<_> = settings
+      .waiting()
+      .destinations
+      .iter()
+      .filter(|item| rule.destinations().contains(&item.id()))
+      .map(|item| item.value().name.as_str())
+      .collect();
+    let complete: Vec<_> = watching
+      .setup
+      .destinations
+      .iter()
+      .filter(|item| rule.destinations().contains(&item.id()))
+      .collect();
+    let waiting_note = match missing.as_slice() {
+      [] => None,
+      [one] => Some(format!("{one} is not complete")),
+      many => Some(format!("{} are not complete", many.join(" and "))),
+    };
     let sends_nothing = match (has_hosts, rule.destinations().is_empty()) {
+      (_, false) if !missing.is_empty() && complete.is_empty() => Some(if missing.len() == 1 {
+        format!(
+          "It sends nothing: its only destination, {}, is not complete. Look at Destinations.",
+          missing[0]
+        )
+      } else {
+        "It sends nothing: none of its destinations is complete. Look at Destinations.".into()
+      }),
       (_, false) if hosts.is_empty() && !waiting.is_empty() => Some(format!(
         "It sends nothing until {}. Give {} on Servers.",
         if waiting.len() == 1 {
@@ -480,7 +515,17 @@ impl Notes {
           )
         })
       }
-      _ => None,
+      _ => waiting_note.map(|note| {
+        if !complete.is_empty() && complete.iter().all(|item| watching.is_failing(item.id())) {
+          let failing = match complete.as_slice() {
+            [one] => format!("{} fails", one.value().name()),
+            _ => "the others fail".into(),
+          };
+          format!("It sends nothing now: {note}, and {failing}. Look at Destinations.")
+        } else {
+          format!("{note}, so nothing goes there yet.")
+        }
+      }),
     };
     Self {
       aside,

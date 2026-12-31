@@ -326,9 +326,10 @@ impl Draft {
       _ => &[],
     };
     self.hosts.follow(&old.setup.hosts, &watching.setup.hosts, kept, cx);
+    let destinations = now.map_or(&[][..], |rule| rule.value().destinations().as_slice());
     self
       .destinations
-      .follow(&old.setup.destinations, &watching.setup.destinations, &[], cx);
+      .follow(&old.setup.destinations, &watching.setup.destinations, destinations, cx);
     let now = now?;
     let hosts = match self.was.hosts() {
       RuleHosts::Every => RuleHosts::Every,
@@ -338,7 +339,7 @@ impl Draft {
       self.was.name(),
       self.was.condition(),
       hosts,
-      still(self.was.destinations(), &watching.setup.destinations, &[]),
+      still(self.was.destinations(), &watching.setup.destinations, destinations),
       self.was.starter(),
     );
     (*now.value() == was).then(|| {
@@ -626,7 +627,16 @@ impl Draft {
         words::listed_or(&shown, "no host")
       }
     };
-    let destinations = names(&self.destinations.chosen, &self.watching.setup.destinations);
+    let mut destinations = names(&self.destinations.chosen, &self.watching.setup.destinations);
+    destinations.extend(
+      mako
+        .settings
+        .waiting()
+        .destinations
+        .iter()
+        .filter(|item| self.destinations.chosen.contains(&item.id()))
+        .map(|item| item.value().name.as_str()),
+    );
     let destinations = words::listed_or(&destinations, "no destination");
     format!("This rule says: {condition}, on {hosts}, to {destinations}.")
   }
@@ -881,9 +891,24 @@ impl RuleFields {
   fn destinations(&self, draft: &Draft, mako: &Mako, cx: &Context<Mako>) -> Div {
     let palette = &mako.palette;
     let add = &mako.alerts.rules.add_destination;
-    let (choices, owner) = (
+    let (mut choices, owner) = (
       draft.destination_choices(),
       (&self.0, (|draft| &mut draft.destinations) as Of),
+    );
+    let missing = &mako.settings.waiting().destinations;
+    choices.extend(
+      missing
+        .iter()
+        .filter(|item| draft.was.destinations().contains(&item.id()))
+        .map(|item| Choice {
+          id: item.id(),
+          is_bad: true,
+          name: item.value().name.clone(),
+          note: format!(
+            "{}, not complete",
+            super::destinations::details(&item.value().service).0
+          ),
+        }),
     );
     let list = draft
       .destinations
@@ -911,10 +936,20 @@ impl RuleFields {
           .clone()
           .map(|back| said("rule-back", back, palette.text, Role::Status)),
       )
-      .children(draft.destination_note().map(|(note, is_bad)| {
-        let color = if is_bad { palette.warn } else { palette.muted };
-        said("rule-destinations-note", note, color, Role::Status)
-      }))
+      .children(
+        (if !missing.is_empty() && draft.watching.setup.destinations.is_empty() {
+          Some((
+            "No destination is complete yet. Complete one on Destinations.".to_owned(),
+            true,
+          ))
+        } else {
+          draft.destination_note()
+        })
+        .map(|(note, is_bad)| {
+          let color = if is_bad { palette.warn } else { palette.muted };
+          said("rule-destinations-note", note, color, Role::Status)
+        }),
+      )
   }
 
   fn hosts(&self, draft: &Draft, mako: &Mako, cx: &Context<Mako>) -> Div {
