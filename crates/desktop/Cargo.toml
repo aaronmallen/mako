@@ -82,6 +82,7 @@ jiff = { features = ["tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"], work
 log = { features = ["std"], workspace = true }
 mako-config.workspace = true
 mako-docs.workspace = true
+mako-files.workspace = true
 mako-model.workspace = true
 mako-monitor.workspace = true
 mako-sources.workspace = true
@@ -100,6 +101,7 @@ windows-sys = { features = ["Win32_System_Threading"], workspace = true }
 
 [dev-dependencies]
 gpui-kit = { features = ["test-support"], workspace = true }
+mako-files = { features = ["stand-in"], workspace = true }
 mako-monitor = { features = ["stand-in"], workspace = true }
 mako-sources = { features = ["stand-in"], workspace = true }
 pretty_assertions.workspace = true

@@ -10,6 +10,11 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 - After you save a theme, its old colors no longer come back for a moment.
 
+### Security
+
+- Only you can read the log that Mako writes about itself. Other users of the computer could read the names of hosts
+  and errors in it. Mako also closes the logs that it already has.
+
 ## [26.12.4] - 2026-12-31
 
 ### Added

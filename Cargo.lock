@@ -4582,6 +4582,7 @@ dependencies = [
  "log",
  "mako-config",
  "mako-docs",
+ "mako-files",
  "mako-model",
  "mako-monitor",
  "mako-sources",
