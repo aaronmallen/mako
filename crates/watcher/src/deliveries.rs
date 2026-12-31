@@ -32,6 +32,9 @@ use crate::{
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Deliveries {
+  /// Whether something that goes in the file changed since the last `take_has_changed`.
+  #[serde(skip)]
+  has_changed: bool,
   /// The addresses that the user took away and that may still have open alerts.
   left: Vec<OldPlace>,
   places: Vec<Place>,
@@ -45,11 +48,13 @@ pub struct Deliveries {
 impl Deliveries {
   /// Forgets that alerts may be open at an address that the user took away.
   pub fn dismiss_left(&mut self, place: PlaceId) {
+    self.has_changed = true;
     self.left.retain(|left| left.id != place);
   }
 
   /// Forgets how many messages never arrived at a destination.
   pub fn dismiss_lost(&mut self, destination: ItemId) {
+    self.has_changed = true;
     if let Some(place) = self.current(destination) {
       place.dismiss_lost();
     }
@@ -63,6 +68,7 @@ impl Deliveries {
     if let Some(timer) = found.done(now, outcome) {
       self.told.push((found.service().kind(), timer));
     }
+    self.has_changed = true;
     self.sweep(now);
   }
 
@@ -83,6 +89,7 @@ impl Deliveries {
 
   /// Goes on after a restart, with what the file held.
   pub fn resume(&mut self, now: Now) {
+    self.has_changed = true;
     self.told.iter_mut().for_each(|(_, timer)| timer.resume(now));
     self.places.iter_mut().for_each(|place| place.resume(now));
   }
@@ -90,6 +97,7 @@ impl Deliveries {
   /// Follows the setup from now on. `open` holds the alerts that are open under this setup, after the changes that it
   /// caused went into `take_changes`.
   pub fn set_setup<'a>(&mut self, now: Now, setup: &Setup, open: impl Iterator<Item = &'a Alert>) {
+    self.has_changed = true;
     let rules = setup.rules.iter();
     self.routes = rules
       .map(|rule| (rule.id(), rule.value().destinations().clone()))
@@ -139,12 +147,16 @@ impl Deliveries {
     self.sweep(now);
     let told: HashSet<_> = self.told.iter().map(|(kind, _)| *kind).collect();
     let is_free = |place: &&mut Place| place.is_last(now) || !told.contains(&place.service().kind());
+    let starts_last = self.places.iter().any(|place| place.starts_last(now));
     let free = self.places.iter_mut().filter(is_free);
-    free.filter_map(|place| place.take(now)).collect()
+    let jobs: Vec<_> = free.filter_map(|place| place.take(now)).collect();
+    self.has_changed |= starts_last || !jobs.is_empty();
+    jobs
   }
 
   /// Puts the starts and ends of alerts in the lines of the destinations that their rules name.
   pub fn take_changes(&mut self, now: Now, changes: Vec<Change>) {
+    self.has_changed |= !changes.is_empty();
     for change in changes {
       let destinations: Vec<_> = self.destinations(change.alert.rule).collect();
       let is_end = change.is_end;
@@ -157,6 +169,11 @@ impl Deliveries {
         }
       }
     }
+  }
+
+  /// Whether something that goes in the file changed since the last call. It can say so when nothing did.
+  pub(crate) const fn take_has_changed(&mut self) -> bool {
+    std::mem::replace(&mut self.has_changed, false)
   }
 
   /// Asks for a test of a destination, which `take` gives out before all that waits there. It gives the ID of the test
@@ -188,6 +205,7 @@ impl Deliveries {
 
   /// Forgets each wait that is over, and each old address with nothing left to do, together with its secret.
   fn sweep(&mut self, now: Now) {
+    let before = (self.places.len(), self.told.len());
     self.told.retain(|(_, timer)| !timer.is_over(now));
     // A service can have asked for two waits. The last one in the map counts, and that has to be the longest.
     self.told.sort_by_key(|(_, timer)| timer.until());
@@ -205,6 +223,7 @@ impl Deliveries {
       }
       _ => true,
     });
+    self.has_changed |= before != (self.places.len(), self.told.len());
   }
 
   /// The wait that holds for every destination at this service.

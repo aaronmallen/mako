@@ -364,6 +364,11 @@ impl Place {
     self.limit(now);
   }
 
+  /// Whether the next `take` begins with the last tries at an address that the user took away.
+  pub(super) fn starts_last(&self, now: Now) -> bool {
+    self.is_last(now) && self.leaving.is_some_and(|leaving| !leaving.is_last)
+  }
+
   /// How it does. `told` is a wait that holds for its whole service.
   pub(super) fn status(&self, now: Now, told: Option<Timer>) -> DestinationHealth {
     let told = told.filter(|timer| !timer.is_over(now));
@@ -395,9 +400,8 @@ impl Place {
 
   /// Gives the next message to send, if one may go out now.
   pub(super) fn take(&mut self, now: Now) -> Option<Job> {
-    if let Some(leaving) = &mut self.leaving
-      && leaving.until.is_over(now)
-      && !leaving.is_last
+    if self.starts_last(now)
+      && let Some(leaving) = &mut self.leaving
     {
       leaving.is_last = true;
       self.hold = None;

@@ -188,11 +188,9 @@ impl Store {
     self.failed.is_none()
   }
 
-  /// Saves what is not in the file yet. After a save that failed, it tries again once a minute.
-  pub(crate) fn keep(&mut self, now: Duration, contents: &Contents) {
-    if self.failed.is_none_or(|failed| now.saturating_sub(failed) >= PAUSE) {
-      self.save(now, contents);
-    }
+  /// Whether a save may go ahead now. After one that failed, that is once a minute.
+  pub(crate) fn may_try(&self, now: Duration) -> bool {
+    self.failed.is_none_or(|failed| now.saturating_sub(failed) >= PAUSE)
   }
 
   /// Saves what is not in the file yet, and says whether the file holds it now.
@@ -345,7 +343,9 @@ mod tests {
         assert!(!store.save(Duration::ZERO, &contents));
         assert_eq!(format(), 1);
         full.store(false, Ordering::Relaxed);
-        store.keep(PAUSE, &contents);
+        assert!(!store.may_try(PAUSE - Duration::from_secs(1)));
+        assert!(store.may_try(PAUSE));
+        assert!(store.save(PAUSE, &contents));
         assert_eq!(format(), 2);
         let (mut store, mut contents) = Store::open(file.clone(), Duration::ZERO).unwrap();
         assert_eq!(contents.alerts.len(), 1);

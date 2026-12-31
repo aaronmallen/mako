@@ -20,6 +20,8 @@ use crate::{
 pub struct Watcher {
   alerts: Alerts,
   contents: Contents,
+  /// Something that goes in the file may have changed since the last save, so that `step` has to look.
+  is_dirty: bool,
   store: Store,
 }
 
@@ -33,6 +35,7 @@ impl Watcher {
     Ok(Self {
       alerts,
       contents,
+      is_dirty: true,
       store,
     })
   }
@@ -92,6 +95,7 @@ impl Watcher {
   pub fn report(&mut self, now: Now, host: ItemId, report: Report) -> bool {
     let changes = self.alerts.report(now, host, report);
     let has_changed = !changes.is_empty();
+    self.is_dirty |= has_changed;
     self.contents.deliveries.take_changes(now, changes);
     has_changed
   }
@@ -139,8 +143,8 @@ impl Watcher {
     self.contents.deliveries.take_changes(now, changes);
     self.contents.deliveries.set_setup(now, &setup, self.alerts.open());
     self.contents.setup = setup;
-    note_alerts(&mut self.contents, &self.alerts);
-    self.store.keep(now.steady, &self.contents);
+    self.is_dirty = true;
+    self.keep(now);
   }
 
   /// Takes in the newest release of the agent.
@@ -157,10 +161,10 @@ impl Watcher {
   /// If the save fails, the messages go out all the same, since silence is worse than a message that comes twice.
   pub fn step(&mut self, now: Now) -> Vec<Job> {
     let changes = self.alerts.step(now);
+    self.is_dirty |= !changes.is_empty();
     self.contents.deliveries.take_changes(now, changes);
     let jobs = self.contents.deliveries.take(now);
-    note_alerts(&mut self.contents, &self.alerts);
-    self.store.keep(now.steady, &self.contents);
+    self.keep(now);
     jobs
   }
 
@@ -217,6 +221,15 @@ impl Watcher {
     self.put(now, contents, id, saved)?;
     self.alerts = alerts;
     Ok(saved)
+  }
+
+  /// Saves what may have changed. After a save that failed, it tries again once a minute.
+  fn keep(&mut self, now: Now) {
+    self.is_dirty |= self.contents.deliveries.take_has_changed() || !self.can_write();
+    if self.is_dirty && self.store.may_try(now.steady) {
+      note_alerts(&mut self.contents, &self.alerts);
+      self.is_dirty = !self.store.save(now.steady, &self.contents);
+    }
   }
 
   /// Saves these contents, with what became of the change that led to them, and goes on with them. Or it changes nothing.
@@ -396,6 +409,11 @@ mod tests {
       for _ in 0..seconds {
         loop {
           let jobs = self.watcher.step(self.now);
+          if self.watcher.can_write() {
+            // Whatever the step held for unchanged is so.
+            let file = self.disk.0.lock().unwrap().file.clone();
+            assert!(file == self.watcher.contents.bytes().ok(), "the file is behind");
+          }
           if jobs.is_empty() {
             break;
           }
@@ -1021,6 +1039,25 @@ mod tests {
           // The file knows nothing of a start that it could not hold, so the alert starts once more.
           assert_eq!(lab.sent().len(), usize::from(!is_saved_in_time));
         }
+      }
+
+      #[test]
+      fn it_looks_at_the_file_again_only_after_a_change() {
+        let mut lab = Lab::new(&["nas", "pi"]);
+        lab.lose_all(OFF);
+        lab.run(20, OFF);
+        let writes = lab.writes();
+        // A step that turned the contents into JSON would see this, and write the file.
+        lab.watcher.contents.changes += 1;
+        for _ in 0..10 {
+          lab.now.steady += Duration::from_secs(1);
+          assert!(lab.watcher.step(lab.now).is_empty());
+        }
+        assert_eq!(lab.writes(), writes);
+        // The next try is in the file before it goes out.
+        lab.now.steady += Duration::from_secs(90);
+        assert_eq!(lab.watcher.step(lab.now).len(), 1);
+        assert_eq!(lab.writes(), writes + 1);
       }
 
       #[test]
