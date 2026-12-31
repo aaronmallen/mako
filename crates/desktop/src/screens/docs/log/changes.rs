@@ -5,10 +5,13 @@ use std::{collections::BTreeMap, path::PathBuf};
 use gpui_kit::{Pixels, component::tooltip::Tooltip, list};
 use mako_monitor::{Agent, AgentUpdate, Came, Status};
 use mako_sources::Stop;
-use tokio::sync::mpsc;
+use tokio::sync::watch;
 
 use super::{super::Leave, *};
 use crate::{icon::gem, screens::agent_update::is_refused, scroll, widget::panel};
+
+/// How long logs gather between two that show, since each time joins and sorts all of them.
+const GATHER: Duration = Duration::from_millis(100);
 
 impl LogScreen {
   pub(super) fn arrive(&mut self, cx: &App) {
@@ -248,6 +251,55 @@ impl LogScreen {
 }
 
 impl Mako {
+  /// Shows the logs of a round as they arrive, and returns the round once all of them show. Those that come soon after
+  /// one another show together.
+  fn show_arrivals(
+    turn: u64,
+    mut receive: watch::Receiver<Round>,
+    fetching: HashSet<LogOf>,
+    cx: &Context<Self>,
+  ) -> Task<Round> {
+    cx.spawn(async move |this, cx| {
+      let mut is_first = true;
+      while receive.changed().await.is_ok() {
+        if !is_first {
+          cx.background_executor().timer(GATHER).await;
+        }
+        is_first = false;
+        let round = receive.borrow_and_update().clone();
+        let read = round.read;
+        let things = cx.background_executor().spawn(async move { round.joined() }).await;
+        let _ = this.update(cx, |this, cx| {
+          let log = &mut this.docs.changes;
+          #[cfg(test)]
+          {
+            log.joins += 1;
+          }
+          if log.turn == turn {
+            // A late log can push the row under the reader past the last loaded hundred.
+            let top = log.page.state().logical_scroll_top().item_ix;
+            if top > 0
+              && let Some(rows) = log.page.rows().get(top - 1..)
+              && let Some(key) = rows.iter().rev().find_map(|row| match row {
+                Row::Thing {
+                  thing, ..
+                } => Some(&thing.key),
+                _ => None,
+              })
+              && let Some(index) = things.iter().position(|thing| &thing.key == key)
+            {
+              log.count = log.count.max((index + 1).next_multiple_of(STEP));
+            }
+            log.round.read = read;
+            log.take_changes(things, &fetching, cx);
+            cx.notify();
+          }
+        });
+      }
+      receive.borrow().clone()
+    })
+  }
+
   pub(super) fn change_origin(&self, thing: &Arc<Thing>, id: &str, cx: &Context<Self>) -> AnyElement {
     let of = &*thing.key.log;
     let palette = &self.palette;
@@ -348,90 +400,60 @@ impl Mako {
         }
       }
     }
-    let mut round = log.round.clone();
-    let (send, mut receive) = mpsc::unbounded_channel();
+    let (send, receive) = watch::channel(log.round.clone());
     let reading = cx.background_executor().spawn(async move {
       if agents_only {
-        let mut changed = false;
-        for of in &round.order {
-          let LogOf::Host(host) = of else {
-            continue;
-          };
-          let mark = round.agents.get(of).map(|(mark, _)| *mark);
-          if let Some(agent) = monitor.agent_log(host, mark) {
-            round.agents.insert(of.clone(), (agent.mark, agent.came));
-            if let Some(page) = agent.page {
-              round.logs.insert(
-                of.clone(),
-                Read {
-                  stamp: Stamp::default(),
-                  things: things(&Arc::new(of.clone()), page),
-                },
-              );
-              changed = true;
-            }
-          } else {
-            round.agents.remove(of);
-            changed |= round.logs.remove(of).is_some();
-          }
-        }
-        if changed {
-          let _ = send.send((round.joined(), round.order.len()));
-        }
-        return (round, Ok(()));
-      }
-      let stamps = round.logs.iter().map(|(of, read)| (of.clone(), read.stamp)).collect();
-      let result = monitor.logs(&stamps, |of, read| {
-        match read {
-          Ok(None) => return,
-          Ok(Some((stamp, page))) => {
-            round.problems.remove(&of);
-            let things = things(&Arc::new(of.clone()), page);
-            round.logs.insert(
-              of,
-              Read {
-                stamp,
-                things,
-              },
-            );
-          }
-          Err(problem) => {
-            round.problems.insert(of.clone(), problem);
-            if round.logs.remove(&of).is_none() {
-              return;
+        send.send_if_modified(|round| {
+          let mut changed = false;
+          for of in &round.order {
+            let LogOf::Host(host) = of else {
+              continue;
+            };
+            let mark = round.agents.get(of).map(|(mark, _)| *mark);
+            if let Some(agent) = monitor.agent_log(host, mark) {
+              round.agents.insert(of.clone(), (agent.mark, agent.came));
+              if let Some(page) = agent.page {
+                round.logs.insert(
+                  of.clone(),
+                  Read {
+                    stamp: Stamp::default(),
+                    things: things(&Arc::new(of.clone()), page),
+                  },
+                );
+                changed = true;
+              }
+            } else {
+              round.agents.remove(of);
+              changed |= round.logs.remove(of).is_some();
             }
           }
-        }
-        let _ = send.send((round.joined(), round.logs.len() + round.problems.len()));
-      });
-      (round, result)
-    });
-    cx.spawn(async move |this, cx| {
-      while let Some((things, read)) = receive.recv().await {
-        let _ = this.update(cx, |this, cx| {
-          let log = &mut this.docs.changes;
-          if log.turn == turn {
-            // A late log can push the row under the reader past the last loaded hundred.
-            let top = log.page.state().logical_scroll_top().item_ix;
-            if top > 0
-              && let Some(rows) = log.page.rows().get(top - 1..)
-              && let Some(key) = rows.iter().rev().find_map(|row| match row {
-                Row::Thing {
-                  thing, ..
-                } => Some(&thing.key),
-                _ => None,
-              })
-              && let Some(index) = things.iter().position(|thing| &thing.key == key)
-            {
-              log.count = log.count.max((index + 1).next_multiple_of(STEP));
-            }
-            log.round.read = read;
-            log.take_changes(things, &fetching, cx);
-            cx.notify();
-          }
+          round.read = round.order.len();
+          changed
         });
+        return Ok(());
       }
-      let (round, result) = reading.await;
+      let stamps = send
+        .borrow()
+        .logs
+        .iter()
+        .map(|(of, read)| (of.clone(), read.stamp))
+        .collect();
+      monitor.logs(&stamps, |of, read| {
+        let read = match read {
+          Ok(None) => return,
+          Ok(Some((stamp, page))) => Ok(Read {
+            stamp,
+            things: things(&Arc::new(of.clone()), page),
+          }),
+          Err(problem) => Err(problem),
+        };
+        send.send_if_modified(|round| round.take(of, read));
+      })
+    });
+    let showing = Self::show_arrivals(turn, receive, fetching, cx);
+    cx.spawn(async move |this, cx| {
+      let round = showing.await;
+      let result = reading.await;
       let _ = this.update(cx, |this, cx| {
         let log = &mut this.docs.changes;
         if log.turn == turn {
@@ -962,6 +984,28 @@ impl Mako {
     };
     Some(notice("changes-warning", title, &body, palette.warn, palette.warn).test_support())
   }
+
+  /// Starts a round that reads nothing, and returns what brings it a log with this many changes of a host. Dropping that ends the round.
+  #[cfg(test)]
+  pub(crate) fn hold_changes(&mut self, cx: &Context<Self>) -> impl Fn(&str, usize) + use<> {
+    let log = &mut self.docs.changes;
+    log.turn += 1;
+    log.asked = Some((cx.background_executor().now(), true));
+    log.round.logs.clear();
+    let (send, receive) = watch::channel(log.round.clone());
+    Self::show_arrivals(log.turn, receive, HashSet::new(), cx).detach();
+    move |host, changes| {
+      let of = LogOf::Host(host.into());
+      let entry = Entry::new(EntryKind::Changes, 0, 3_600_000)
+        .with_id("a1-1".into())
+        .with_lines(vec![Line::new(Sign::Came, "Installed curl"); changes]);
+      let read = Read {
+        stamp: Stamp::default(),
+        things: things(&Arc::new(of.clone()), Page::of(&[entry])),
+      };
+      send.send_if_modified(|round| round.take(of, Ok(read)));
+    }
+  }
 }
 
 #[derive(Clone, Default)]
@@ -1058,6 +1102,23 @@ impl Round {
         self.read
       ))
     }
+  }
+
+  /// Takes what the file of a log gave. It says whether the list changed.
+  fn take(&mut self, of: LogOf, read: Result<Read, Problem>) -> bool {
+    let is_changed = match read {
+      Ok(read) => {
+        self.problems.remove(&of);
+        self.logs.insert(of, read);
+        true
+      }
+      Err(problem) => {
+        self.problems.insert(of.clone(), problem);
+        self.logs.remove(&of).is_some()
+      }
+    };
+    self.read = self.logs.len() + self.problems.len();
+    is_changed
   }
 }
 

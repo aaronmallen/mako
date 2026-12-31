@@ -186,6 +186,11 @@ impl DocsScreen {
   }
 
   #[cfg(test)]
+  pub const fn changes_joins(&self) -> usize {
+    self.changes.joins
+  }
+
+  #[cfg(test)]
   pub fn changes_loaded(&self) -> usize {
     self.changes.page.rows().len()
   }

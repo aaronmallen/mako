@@ -12,7 +12,7 @@ use std::{
 
 use gpui_kit::{
   AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement,
-  IntoElement, ListOffset, ParentElement, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+  IntoElement, ListOffset, ParentElement, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Task,
   TestSupportExt, Window,
   base::input::InputEvent,
   component::input::{Input, InputState},
@@ -211,6 +211,9 @@ pub struct LogScreen {
   gap: Option<String>,
   go_to: Entity<InputState>,
   pub(super) hidden: Option<Key>,
+  /// How many times the logs of all hosts were joined.
+  #[cfg(test)]
+  pub(super) joins: usize,
   kind: Kind,
   made: Option<Made>,
   news_label: Option<(Instant, String)>,
@@ -280,6 +283,8 @@ impl LogScreen {
       gap: None,
       go_to,
       hidden: None,
+      #[cfg(test)]
+      joins: 0,
       kind: Kind::All,
       made: None,
       news_label: None,

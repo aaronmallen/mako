@@ -1154,6 +1154,50 @@ fn it_searches_past_the_first_hundred_and_keeps_the_last_query() {
 }
 
 #[test]
+fn it_shows_a_burst_of_logs_together_and_a_late_one_as_it_comes() {
+  let mut lab = three(900.0);
+  let stage = &mut lab.stage;
+  stage.wait("the round did not end", |stage| {
+    stage.read(|mako| !mako.docs.changes_asked().unwrap().1)
+  });
+  let mako = stage.mako.clone();
+  let bring = stage.cx.update(|cx| mako.update(cx, |mako, cx| mako.hold_changes(cx)));
+  let before = stage.read(|mako| mako.docs.changes_joins());
+  let joins = |stage: &mut Stage| stage.read(|mako| mako.docs.changes_joins()) - before;
+  let has = |stage: &mut Stage, host: &str, changes: &str| {
+    stage
+      .label(&format!("log host \"{host}\" a1-1"))
+      .is_some_and(|label| label.ends_with(&format!(", {changes}")))
+  };
+  bring("box", 1);
+  stage.draw();
+  assert!(has(stage, "box", "1 change"));
+  for count in 1..=20 {
+    for host in ["nas", "lab"] {
+      bring(host, count);
+      stage.draw();
+    }
+  }
+  assert!(!stage.shows("log host \"nas\" a1-1"));
+  assert_eq!(joins(stage), 1);
+  stage.cx.background_executor.advance_clock(Duration::from_millis(100));
+  stage.draw();
+  assert!(has(stage, "nas", "20 changes") && has(stage, "lab", "20 changes"));
+  assert_eq!(joins(stage), 2);
+  // No other look starts while this one lasts.
+  let asked = stage.read(|mako| mako.docs.changes_asked());
+  stage.cx.background_executor.advance_clock(EVERY);
+  stage.draw();
+  assert_eq!(stage.read(|mako| mako.docs.changes_asked()), asked);
+  bring("nas", 3);
+  drop(bring);
+  stage.cx.background_executor.advance_clock(Duration::from_millis(100));
+  stage.draw();
+  assert!(has(stage, "nas", "3 changes"));
+  assert_eq!(joins(stage), 3);
+}
+
+#[test]
 fn it_shows_an_entire_entry_for_a_comment_and_names_a_broken_log() {
   let mut lab = three(900.0);
   lab.write_log(&change_log::sample());
