@@ -52,7 +52,10 @@ impl Mako {
     let watching = &*shown.watching;
     let rules = &watching.setup.rules;
     part.rows.move_on(window, cx);
-    let notes: Vec<_> = rules.iter().map(|rule| Notes::of(rule.value(), watching)).collect();
+    let notes: Vec<_> = rules
+      .iter()
+      .map(|rule| Notes::of(rule.value(), watching, &self.settings))
+      .collect();
     let silent = notes.iter().filter(|notes| notes.sends_nothing.is_some()).count();
     let mut summary = match (rules.len(), silent) {
       (0, _) => "None yet. Nothing is worth an alert until there is a rule.".to_owned(),
@@ -289,6 +292,7 @@ impl Mako {
       RuleHosts::Some(_) => watching
         .hosts_of(rule)
         .map(|host| host.value().name().clone())
+        .chain(waiting_names(&self.settings, watching, rule.hosts()))
         .collect(),
     };
     let destinations: Vec<_> = rule
@@ -305,6 +309,7 @@ impl Mako {
     let notes = [
       (notes.sends_nothing, palette.warn, true),
       (notes.fails, palette.warn, false),
+      (notes.waiting, palette.warn, false),
       (notes.aside, palette.muted, false),
     ];
     let said = format!(
@@ -423,10 +428,11 @@ struct Notes {
   /// The only destination fails now.
   fails: Option<String>,
   sends_nothing: Option<String>,
+  waiting: Option<String>,
 }
 
 impl Notes {
-  fn of(rule: &Rule, watching: &Watching) -> Self {
+  fn of(rule: &Rule, watching: &Watching, settings: &mako_config::Settings) -> Self {
     let hosts: Vec<_> = watching.hosts_of(rule).collect();
     let is_named = matches!(rule.hosts(), RuleHosts::Some(_));
     let condition = rule.condition();
@@ -436,7 +442,17 @@ impl Notes {
       .map(|host| host.value())
       .collect();
     let has_hosts = !hosts.is_empty() || !is_named;
+    let waiting = waiting_names(settings, watching, rule.hosts());
     let sends_nothing = match (has_hosts, rule.destinations().is_empty()) {
+      (_, false) if hosts.is_empty() && !waiting.is_empty() => Some(format!(
+        "It sends nothing until {}. Give {} on Servers.",
+        if waiting.len() == 1 {
+          format!("{} has its key", waiting[0])
+        } else {
+          format!("{} have their keys", waiting.join(" and "))
+        },
+        if waiting.len() == 1 { "it" } else { "them" }
+      )),
       (false, false) => Some("It sends nothing: it covers no host. Edit it to pick hosts, or “every host”.".to_owned()),
       (false, true) => {
         Some("It sends nothing: it covers no host and has no destination. Edit it to add both.".to_owned())
@@ -470,6 +486,19 @@ impl Notes {
       aside,
       fails: fails.filter(|_| sends_nothing.is_none()),
       sends_nothing,
+      waiting: (!hosts.is_empty() && !waiting.is_empty()).then(|| {
+        if waiting.len() == 1 {
+          format!(
+            "{} waits for its key, so this rule does not watch it yet. Give it on Servers.",
+            waiting[0]
+          )
+        } else {
+          format!(
+            "{} wait for their keys, so this rule does not watch them yet. Give them on Servers.",
+            waiting.join(" and ")
+          )
+        }
+      }),
     }
   }
 }
@@ -511,6 +540,16 @@ impl RulesPart {
 
 fn alerts_of(watching: &Watching, id: ItemId) -> usize {
   watching.alerts.iter().filter(|alert| alert.rule == id).count()
+}
+
+fn waiting_names(settings: &mako_config::Settings, watching: &Watching, hosts: &RuleHosts) -> Vec<String> {
+  super::hosts::waiting_hosts(settings, watching)
+    .filter(|h| match hosts {
+      RuleHosts::Every => true,
+      RuleHosts::Some(ids) => ids.contains(&h.id()),
+    })
+    .map(|h| h.name().clone())
+    .collect()
 }
 
 /// Says which hosts cannot report what a rule needs, and why, with the hosts of one reason together.

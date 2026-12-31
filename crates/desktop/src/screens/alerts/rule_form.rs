@@ -598,14 +598,22 @@ impl Draft {
   }
 
   /// Reads the rule back as a sentence.
-  fn sentence(&self, cx: &App) -> String {
+  fn sentence(&self, mako: &Mako, cx: &App) -> String {
     let Ok(condition) = self.condition(cx) else {
       return "This rule is not complete yet. Type each number.".into();
     };
     let condition = words::condition(condition, self.unit);
     let hosts = match self.covers() {
       RuleHosts::Every => "every host".to_owned(),
-      RuleHosts::Some(hosts) => words::listed_or(&names(&hosts, &self.watching.setup.hosts), "no host"),
+      RuleHosts::Some(hosts) => {
+        let mut shown = names(&hosts, &self.watching.setup.hosts);
+        shown.extend(
+          super::hosts::waiting_hosts(&mako.settings, &self.watching)
+            .filter(|h| hosts.contains(&h.id()))
+            .map(|h| h.name().as_str()),
+        );
+        words::listed_or(&shown, "no host")
+      }
     };
     let destinations = names(&self.destinations.chosen, &self.watching.setup.destinations);
     let destinations = words::listed_or(&destinations, "no destination");
@@ -898,7 +906,8 @@ impl RuleFields {
       }))
   }
 
-  fn hosts(&self, draft: &Draft, palette: &Palette, cx: &Context<Mako>) -> Div {
+  fn hosts(&self, draft: &Draft, mako: &Mako, cx: &Context<Mako>) -> Div {
+    let palette = &mako.palette;
     let every = [
       ("Every host", draft.is_every, true),
       ("Some hosts", !draft.is_every, false),
@@ -908,7 +917,20 @@ impl RuleFields {
         draft.is_every = is_every;
       }
     };
-    let choices = draft.host_choices();
+    let mut choices = draft.host_choices();
+    let available = choices.len();
+    if let RuleHosts::Some(ids) = draft.was.hosts() {
+      choices.extend(
+        super::hosts::waiting_hosts(&mako.settings, &draft.watching)
+          .filter(|host| ids.contains(&host.id()))
+          .map(|host| Choice {
+            id: host.id(),
+            is_bad: true,
+            name: host.name().clone(),
+            note: "waits for its key".into(),
+          }),
+      );
+    }
     let list = (!draft.is_every).then(|| {
       let owner = (&self.0, (|draft| &mut draft.hosts) as Of);
       draft
@@ -922,10 +944,15 @@ impl RuleFields {
         hosts.child(said("rule-hosts-later", later, palette.muted, Role::Label))
       })
       .children(list)
-      .children(draft.host_note().map(|(note, is_bad)| {
-        let color = if is_bad { palette.warn } else { palette.muted };
-        said("rule-hosts-note", note, color, Role::Status)
-      }))
+      .children(
+        draft
+          .host_note()
+          .filter(|_| available > 0 || choices.is_empty())
+          .map(|(note, is_bad)| {
+            let color = if is_bad { palette.warn } else { palette.muted };
+            said("rule-hosts-note", note, color, Role::Status)
+          }),
+      )
   }
 }
 
@@ -1099,7 +1126,12 @@ impl Fields for RuleFields {
           .border_dashed()
           .px(px(12.0))
           .py(px(8.0))
-          .child(said("rule-sentence", draft.sentence(cx), palette.strong, Role::Status)),
+          .child(said(
+            "rule-sentence",
+            draft.sentence(mako, cx),
+            palette.strong,
+            Role::Status,
+          )),
       )
       .child(self.choices("What it alerts on", kinds, Draft::choose, draft, palette, cx))
       .when(kind == Kind::Metric, |form| {
@@ -1135,7 +1167,7 @@ impl Fields for RuleFields {
             field.child(said("rule-name-hint", name_hint, palette.muted, Role::Label))
           }),
       )
-      .child(self.hosts(draft, palette, cx))
+      .child(self.hosts(draft, mako, cx))
       .child(self.destinations(draft, mako, cx))
       .children(
         draft

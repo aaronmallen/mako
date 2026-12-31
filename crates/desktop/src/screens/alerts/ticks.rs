@@ -54,6 +54,12 @@ impl Ticks {
       seen: None,
     };
     ticks.know(items, cx);
+    for id in &ticks.chosen {
+      ticks
+        .rows
+        .entry(*id)
+        .or_insert_with(|| cx.focus_handle().tab_index(0).tab_stop(true));
+    }
     ticks
   }
 

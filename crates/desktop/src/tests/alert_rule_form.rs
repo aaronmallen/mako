@@ -335,6 +335,57 @@ fn it_keeps_a_host_that_only_the_rule_knows() {
 }
 
 #[test]
+fn it_keeps_a_waiting_host_on_a_rule_and_says_why_it_sends_nothing() {
+  let mut lab = Lab::new(1360.0);
+  let host = mako_config::Host::new("waiting", "test.example", mako_config::SourceType::TrueNas).unwrap();
+  let key = host.id();
+  let settings = lab
+    .stage
+    .monitor
+    .update_settings(|s| {
+      s.with_host(host).unwrap().with_waiting(mako_config::setup::Waiting {
+        keys: vec![key],
+        ..Default::default()
+      })
+    })
+    .unwrap();
+  let mako = lab.stage.mako.clone();
+  lab
+    .stage
+    .cx
+    .update(|cx| mako.update(cx, |this, _| this.settings = settings));
+  let mut list = watching();
+  list.setup.rules = vec![Item::new(
+    id(20),
+    Rule::new(
+      "Waiting",
+      Condition::Update,
+      RuleHosts::Some(vec![key]),
+      vec![id(10)],
+      None,
+    ),
+  )];
+  lab.show(list);
+  lab.pass("waiting host", |stage| {
+    stage
+      .label(&format!("rule-{}", String::from(id(20))))
+      .is_some_and(|s| s.contains("until waiting has its key"))
+  });
+  lab.edit(20);
+  let tick = lab.stage.find(format!("rule-host-{}", String::from(key))).unwrap();
+  assert_eq!(tick.checked(), Some(true));
+  assert!(tick.label().unwrap().contains("waits for its key"));
+  lab.stage.save("setup-waiting");
+  assert!(lab.sentence().contains("on waiting"));
+  lab.fill("rule-name", "Renamed");
+  lab.save_rule();
+  assert!(lab.last_sent().contains(&String::from(key)));
+  lab.stage.click("rules-add");
+  lab.pick("Hosts", "Some hosts");
+  assert!(lab.stage.find(format!("rule-host-{}", String::from(key))).is_none());
+}
+
+#[test]
 fn it_keeps_the_exact_temperature_in_every_unit() {
   let mut lab = Lab::new(1360.0);
   for (number, unit) in (0_u32..).zip(UNITS) {

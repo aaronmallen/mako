@@ -66,7 +66,14 @@ pub(super) struct Form {
 }
 
 impl Form {
-  fn new(color: Gem, host: Option<&Host>, stop: Option<Stop>, window: &mut Window, cx: &mut Context<Mako>) -> Self {
+  fn new(
+    color: Gem,
+    host: Option<&Host>,
+    needs_key: bool,
+    stop: Option<Stop>,
+    window: &mut Window,
+    cx: &mut Context<Mako>,
+  ) -> Self {
     let color = host.map_or(color, Host::color);
     let custom = custom_color(
       color,
@@ -77,7 +84,7 @@ impl Form {
       window,
       cx,
     );
-    let key = KeyForm::new(host, stop, window, cx);
+    let key = KeyForm::new(host.filter(|_| !needs_key), stop, window, cx);
     let mut input = |placeholder: &'static str, value: Option<&String>| {
       let value = value.cloned().unwrap_or_default();
       cx.new(|cx| {
@@ -132,7 +139,7 @@ impl Form {
 impl Mako {
   pub(super) fn close_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     self.end_try(window, cx);
-    self.servers.form = Form::new(Gem::default(), None, None, window, cx);
+    self.servers.form = Form::new(Gem::default(), None, false, None, window, cx);
     self.servers.is_open = false;
     window.focus(&self.focus, cx);
     cx.notify();
@@ -945,7 +952,8 @@ impl Mako {
     self.end_try(window, cx);
     let shown = host.and_then(|host| self.hosts.iter().find(|shown| shown.host().name() == host.name()));
     let stop = shown.and_then(HostState::stop);
-    self.servers.form = Form::new(self.settings.free_color(), host, stop, window, cx);
+    let needs_key = host.is_some_and(|h| self.settings.waiting().keys.contains(&h.id()));
+    self.servers.form = Form::new(self.settings.free_color(), host, needs_key, stop, window, cx);
     self.servers.is_open = true;
     self.servers.picking = None;
     self.scroll.set_offset(point(px(0.0), px(0.0)));
@@ -966,6 +974,9 @@ impl Mako {
     let palette = &self.palette;
     let name = host.host().name();
     let reason = match stop {
+      _ if host.host().source() == SourceType::TrueNas && self.settings.waiting().keys.contains(&host.host().id()) => {
+        "Stopped. Mako has no saved key for this host. Edit it here, then sign in or paste a key."
+      }
       Stop::KeyOwner => "Stopped. Mako needs the name of the account that owns its key.",
       Stop::Other => reason,
       Stop::PlainHttp => "Stopped. The address starts with http://, and Mako sends no key there.",
@@ -1088,7 +1099,7 @@ pub struct ServersScreen {
 impl ServersScreen {
   pub fn new(window: &mut Window, cx: &mut Context<Mako>) -> Self {
     Self {
-      form: Form::new(Gem::default(), None, None, window, cx),
+      form: Form::new(Gem::default(), None, false, None, window, cx),
       is_open: false,
       key_notices: KeyNotices::default(),
       picking: None,

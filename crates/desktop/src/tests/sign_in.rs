@@ -299,6 +299,44 @@ fn it_sends_nothing_secret_to_an_http_address() {
 }
 
 #[test]
+fn it_starts_an_imported_host_on_sign_in_until_a_key_is_saved() {
+  let mut lab = Lab::new(1360.0, false);
+  lab.stage.monitor.add_host(nas(None), "old").unwrap();
+  let settings = lab
+    .stage
+    .monitor
+    .update_settings(|s| {
+      let id = s.hosts()[0].id();
+      s.with_waiting(mako_config::setup::Waiting {
+        keys: vec![id],
+        ..Default::default()
+      })
+    })
+    .unwrap();
+  let mako = lab.stage.mako.clone();
+  lab
+    .stage
+    .cx
+    .update(|cx| mako.update(cx, |this, _| this.settings = settings));
+  lab.stage.press(&["s", "space"]);
+  lab.stage.wait_for_hosts(&["nas"]);
+  lab.stage.click("edit-nas");
+  lab.stage.save("setup-sign-in");
+  assert!(!lab.stage.shows("Keep the saved key"));
+  lab.stage.click("save-host");
+  assert_eq!(lab.message().unwrap(), "Enter a username and a password.");
+  lab.stage.click("Paste a key");
+  lab.fill("API key", "8-key");
+  lab.fill("Key owner", "ana");
+  lab.stage.press(&["enter"]);
+  lab.stage.wait("saved key", |stage| {
+    stage.monitor.settings().waiting().keys.is_empty() && !stage.shows("save-host")
+  });
+  lab.stage.click("edit-nas");
+  assert_eq!(lab.value("Key owner"), "ana");
+}
+
+#[test]
 fn it_wants_the_key_again_after_a_save_that_failed() {
   let mut lab = Lab::new(1360.0, false);
   lab.open();

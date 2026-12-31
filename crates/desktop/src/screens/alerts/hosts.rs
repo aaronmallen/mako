@@ -22,6 +22,14 @@ impl Mako {
     let watching = &*shown.watching;
     let settings = self.monitor.settings();
     let clock = settings.clock();
+    let waiting = waiting_hosts(&settings, watching).count();
+    let message = match waiting {
+      0 => None,
+      1 => Some("1 TrueNAS host has no key yet, so the watcher does not know it. Give the key on Servers.".to_owned()),
+      n => Some(format!(
+        "{n} TrueNAS hosts have no keys yet, so the watcher does not know them. Give the keys on Servers."
+      )),
+    };
     let watched: Vec<_> = settings
       .hosts()
       .iter()
@@ -115,6 +123,14 @@ impl Mako {
     panel(palette)
       .child(header)
       .child(lead)
+      .children(message.map(|text| {
+        div().px(px(20.0)).text_size(palette.text_size(18.0)).child(super::said(
+          "hosts-waiting",
+          text,
+          palette.muted,
+          Role::Status,
+        ))
+      }))
       .children(watched)
       .children(others)
   }
@@ -279,6 +295,17 @@ pub(super) fn tag(text: String, palette: &Palette) -> Div {
     .text_color(palette.muted)
     .text_size(palette.text_size(17.0))
     .child(text)
+}
+
+pub(super) fn waiting_hosts<'a>(
+  settings: &'a mako_config::Settings,
+  watching: &'a Watching,
+) -> impl Iterator<Item = &'a Host> {
+  settings.hosts().iter().filter(|host| {
+    host.source() == SourceType::TrueNas
+      && settings.waiting().keys.contains(&host.id())
+      && !watching.setup.hosts.iter().any(|item| item.id() == host.id())
+  })
 }
 
 /// Where a host of this Mako is, in words.

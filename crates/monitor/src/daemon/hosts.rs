@@ -176,6 +176,13 @@ mod tests {
           assert!(keys.kept.is_empty());
         }
         assert_eq!(keyring.loads.load(Ordering::SeqCst), 1);
+        keyring.save(&nas, "zq-new").unwrap();
+        keys.forget_reads();
+        let ready = settings.with_waiting(mako_config::setup::Waiting::default());
+        assert_eq!(
+          sources(&watched(&mut keys, &ready)),
+          [("nas", &true_nas(Some("zq-new")))]
+        );
       }
 
       #[test]
