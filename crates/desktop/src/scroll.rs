@@ -16,14 +16,14 @@ use gpui_kit::{
 
 use crate::palette::Palette;
 
-/// The room that a bar takes.
-pub const WIDTH: f32 = 16.0;
 /// The space around the block at rest.
 const INSET: f32 = 3.0;
 /// The space around the block while somebody drags it.
 const INSET_HELD: f32 = 1.0;
 /// The least length of the block with the space at both of its ends.
 const SHORTEST: f32 = 48.0 + 2.0 * INSET;
+/// The room that a bar takes.
+pub const WIDTH: f32 = 16.0;
 
 /// Something wide with a bar under it while not all of it fits.
 #[derive(IntoElement)]

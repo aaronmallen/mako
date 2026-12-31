@@ -14,77 +14,6 @@ const PATIENCE: Duration = Duration::from_millis(500);
 
 type Answer = Result<Theme, ThemeError>;
 
-/// The theme for the dark mode and the one for the light mode.
-pub struct FollowedThemes {
-  dark: Followed,
-  files: Themes,
-  light: Followed,
-}
-
-impl FollowedThemes {
-  pub fn new(files: Themes, settings: &Settings, is_dark: bool) -> Self {
-    let mut themes = Self {
-      dark: Followed::new(settings.theme(true)),
-      files,
-      light: Followed::new(settings.theme(false)),
-    };
-    let files = themes.files.clone();
-    themes.of_mut(is_dark).start(&files);
-    themes
-  }
-
-  /// Takes what the last looks found and looks again. It waits for nothing, and says whether a theme changed.
-  pub fn follow(&mut self) -> bool {
-    let is_changed = self.dark.follow(&self.files);
-    self.light.follow(&self.files) || is_changed
-  }
-
-  pub fn issue(&self, dark: bool) -> Option<Option<ThemeError>> {
-    let followed = if dark { &self.dark } else { &self.light };
-    match followed.state {
-      State::Failed(error) => Some(Some(error)),
-      State::Waiting => Some(None),
-      _ => None,
-    }
-  }
-
-  /// The colors for this mode. While a theme cannot be shown, they are Mako's own for the mode.
-  pub fn palette(&self, is_dark: bool) -> Palette {
-    let followed = if is_dark { &self.dark } else { &self.light };
-    match &followed.state {
-      State::Failed(_) | State::Waiting => Palette::own(is_dark),
-      State::Own(own) => Palette::own(*own == OwnTheme::Dark),
-      State::Shown(theme) => Palette::from_theme(theme, is_dark),
-    }
-  }
-
-  pub fn preview(&mut self, dark: bool, name: &str, theme: Theme) {
-    let followed = self.of_mut(dark);
-    if followed.name == name {
-      // A look that is under way can hold the file from before.
-      followed.answer = None;
-      followed.take(Ok(theme));
-    }
-  }
-
-  /// Follows the themes that the settings name now. An answer about another one counts no more.
-  pub fn take_settings(&mut self, settings: &Settings) {
-    let files = self.files.clone();
-    for is_dark in [true, false] {
-      let name = settings.theme(is_dark);
-      let followed = self.of_mut(is_dark);
-      if followed.name != name {
-        *followed = Followed::new(name);
-        followed.look(&files);
-      }
-    }
-  }
-
-  const fn of_mut(&mut self, is_dark: bool) -> &mut Followed {
-    if is_dark { &mut self.dark } else { &mut self.light }
-  }
-}
-
 struct Followed {
   /// The answer of the look that is under way.
   answer: Option<Receiver<Answer>>,
@@ -169,6 +98,77 @@ impl Followed {
     }
     self.state = state;
     true
+  }
+}
+
+/// The theme for the dark mode and the one for the light mode.
+pub struct FollowedThemes {
+  dark: Followed,
+  files: Themes,
+  light: Followed,
+}
+
+impl FollowedThemes {
+  pub fn new(files: Themes, settings: &Settings, is_dark: bool) -> Self {
+    let mut themes = Self {
+      dark: Followed::new(settings.theme(true)),
+      files,
+      light: Followed::new(settings.theme(false)),
+    };
+    let files = themes.files.clone();
+    themes.of_mut(is_dark).start(&files);
+    themes
+  }
+
+  /// Takes what the last looks found and looks again. It waits for nothing, and says whether a theme changed.
+  pub fn follow(&mut self) -> bool {
+    let is_changed = self.dark.follow(&self.files);
+    self.light.follow(&self.files) || is_changed
+  }
+
+  pub fn issue(&self, dark: bool) -> Option<Option<ThemeError>> {
+    let followed = if dark { &self.dark } else { &self.light };
+    match followed.state {
+      State::Failed(error) => Some(Some(error)),
+      State::Waiting => Some(None),
+      _ => None,
+    }
+  }
+
+  /// The colors for this mode. While a theme cannot be shown, they are Mako's own for the mode.
+  pub fn palette(&self, is_dark: bool) -> Palette {
+    let followed = if is_dark { &self.dark } else { &self.light };
+    match &followed.state {
+      State::Failed(_) | State::Waiting => Palette::own(is_dark),
+      State::Own(own) => Palette::own(*own == OwnTheme::Dark),
+      State::Shown(theme) => Palette::from_theme(theme, is_dark),
+    }
+  }
+
+  pub fn preview(&mut self, dark: bool, name: &str, theme: Theme) {
+    let followed = self.of_mut(dark);
+    if followed.name == name {
+      // A look that is under way can hold the file from before.
+      followed.answer = None;
+      followed.take(Ok(theme));
+    }
+  }
+
+  /// Follows the themes that the settings name now. An answer about another one counts no more.
+  pub fn take_settings(&mut self, settings: &Settings) {
+    let files = self.files.clone();
+    for is_dark in [true, false] {
+      let name = settings.theme(is_dark);
+      let followed = self.of_mut(is_dark);
+      if followed.name != name {
+        *followed = Followed::new(name);
+        followed.look(&files);
+      }
+    }
+  }
+
+  const fn of_mut(&mut self, is_dark: bool) -> &mut Followed {
+    if is_dark { &mut self.dark } else { &mut self.light }
   }
 }
 

@@ -51,6 +51,34 @@ pub enum Column {
   Name,
 }
 
+/// What the pointer shows of a metric tab on its way to another place.
+struct DraggedTab {
+  mako: Entity<Mako>,
+  metric: Metric,
+}
+
+impl Render for DraggedTab {
+  fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    // The theme can change while the tab is on its way.
+    let palette = &self.mako.read(cx).palette;
+    div()
+      .bg(palette.wash)
+      .border_2()
+      .border_color(palette.accent)
+      .flex()
+      .font(self.mako.read(cx).fonts.text_font(palette.face.custom))
+      .gap(px(10.0))
+      .items_center()
+      .opacity(0.9)
+      .px(px(14.0))
+      .py(px(8.0))
+      .text_color(palette.accent_ink)
+      .text_size(palette.text_size(20.0))
+      .child(icon(icon::metric(self.metric), palette.accent_ink))
+      .child(name(self.metric))
+  }
+}
+
 struct History {
   /// The readings of each host, by its name.
   hosts: HashMap<String, Vec<Reading>>,
@@ -1244,34 +1272,6 @@ impl Range {
       _ => (now / step + 1) * step,
     };
     (to - self.length(), to)
-  }
-}
-
-/// What the pointer shows of a metric tab on its way to another place.
-struct DraggedTab {
-  mako: Entity<Mako>,
-  metric: Metric,
-}
-
-impl Render for DraggedTab {
-  fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    // The theme can change while the tab is on its way.
-    let palette = &self.mako.read(cx).palette;
-    div()
-      .bg(palette.wash)
-      .border_2()
-      .border_color(palette.accent)
-      .flex()
-      .font(self.mako.read(cx).fonts.text_font(palette.face.custom))
-      .gap(px(10.0))
-      .items_center()
-      .opacity(0.9)
-      .px(px(14.0))
-      .py(px(8.0))
-      .text_color(palette.accent_ink)
-      .text_size(palette.text_size(20.0))
-      .child(icon(icon::metric(self.metric), palette.accent_ink))
-      .child(name(self.metric))
   }
 }
 

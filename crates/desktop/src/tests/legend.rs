@@ -19,6 +19,29 @@ const LAB: [&str; 12] = [
 ];
 
 impl Stage {
+  /// The hosts in the row and in the list, by where they are.
+  pub(super) fn legend(&mut self) -> (Vec<String>, Vec<String>) {
+    let (shown, _) = self.read(|mako| mako.overview.legend.counts());
+    let names = self.read(|mako| {
+      let names = mako.hosts.iter().map(|host| host.host().name().clone());
+      names.collect::<Vec<_>>()
+    });
+    let mut found: Vec<_> = names
+      .into_iter()
+      .filter_map(|name| Some((self.entry(&name)?, name)))
+      .collect();
+    let mut rest = found.split_off(shown);
+    found.sort_by_key(|(bounds, _)| bounds.left());
+    rest.sort_by_key(|(bounds, _)| bounds.top());
+    let names = |found: Vec<(_, String)>| found.into_iter().map(|(_, name)| name).collect();
+    (names(found), names(rest))
+  }
+
+  /// How far the page is scrolled down.
+  pub(super) fn page_offset(&mut self) -> gpui_kit::Pixels {
+    -self.read(|mako| mako.scroll.offset().y)
+  }
+
   /// Changes the hosts that Mako shows.
   fn change_hosts(&mut self, change: impl FnOnce(&mut Vec<HostState>)) {
     let mako = self.mako.clone();
@@ -60,29 +83,6 @@ impl Stage {
     let is_open = self.read(|mako| mako.overview.legend.is_open());
     assert_eq!(self.shows("more-hosts-list"), is_open);
     is_open
-  }
-
-  /// The hosts in the row and in the list, by where they are.
-  pub(super) fn legend(&mut self) -> (Vec<String>, Vec<String>) {
-    let (shown, _) = self.read(|mako| mako.overview.legend.counts());
-    let names = self.read(|mako| {
-      let names = mako.hosts.iter().map(|host| host.host().name().clone());
-      names.collect::<Vec<_>>()
-    });
-    let mut found: Vec<_> = names
-      .into_iter()
-      .filter_map(|name| Some((self.entry(&name)?, name)))
-      .collect();
-    let mut rest = found.split_off(shown);
-    found.sort_by_key(|(bounds, _)| bounds.left());
-    rest.sort_by_key(|(bounds, _)| bounds.top());
-    let names = |found: Vec<(_, String)>| found.into_iter().map(|(_, name)| name).collect();
-    (names(found), names(rest))
-  }
-
-  /// How far the page is scrolled down.
-  pub(super) fn page_offset(&mut self) -> gpui_kit::Pixels {
-    -self.read(|mako| mako.scroll.offset().y)
   }
 
   /// Presses Tab until this has the keyboard.

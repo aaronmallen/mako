@@ -19,6 +19,10 @@ const UNITS: [Temperature; 4] = [
 ];
 
 impl Lab {
+  pub(super) fn pick(&mut self, title: &str, label: &str) {
+    self.stage.click(SharedString::from(format!("{title}: {label}")));
+  }
+
   fn alerts_on(&mut self, kind: &str) {
     self.pick("What it alerts on", kind);
   }
@@ -46,10 +50,6 @@ impl Lab {
       .find(|heard| heard.contains("\"type\":\"change\""))
       .unwrap()
       .clone()
-  }
-
-  pub(super) fn pick(&mut self, title: &str, label: &str) {
-    self.stage.click(SharedString::from(format!("{title}: {label}")));
   }
 
   /// Saves a new rule, and waits until the form is gone.

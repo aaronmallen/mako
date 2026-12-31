@@ -27,6 +27,15 @@ impl Stage {
   }
 }
 
+/// How far below the top of a graph of Overview a line at this share should be.
+fn line_at(height: f32, share: f32, style: &str) -> f32 {
+  if style == "Smooth" {
+    return height - 1.0 - (height - 3.0) * share;
+  }
+  let steps = (height * 70.0 / 240.0).round();
+  height - 1.5 - (height - 3.0) * (share * steps).round() / steps
+}
+
 /// Two hosts whose CPU never moves, at 30% and 60%. Neither has a GPU, and their names fill a few lines.
 fn steady_hosts() -> Vec<HostState> {
   [
@@ -42,15 +51,6 @@ fn steady_hosts() -> Vec<HostState> {
     state
   })
   .into()
-}
-
-/// How far below the top of a graph of Overview a line at this share should be.
-fn line_at(height: f32, share: f32, style: &str) -> f32 {
-  if style == "Smooth" {
-    return height - 1.0 - (height - 3.0) * share;
-  }
-  let steps = (height * 70.0 / 240.0).round();
-  height - 1.5 - (height - 3.0) * (share * steps).round() / steps
 }
 
 #[test]
@@ -97,6 +97,22 @@ fn it_ends_the_graphs_of_a_row_at_one_height() {
 }
 
 #[test]
+fn it_ends_the_notes_and_the_facts_at_one_height() {
+  for disks in [0, 40] {
+    let facts = Facts::default()
+      .with_addresses(Part::Read((0..disks).map(|end| format!("192.0.2.{end}")).collect()))
+      .with_system(Part::Read("Debian 13 (trixie)".into()));
+    let look = Look::new(mako_model::now(), Inventory::default().with_facts(facts));
+    let host = made("box", SourceType::Agent, &[Event::Look(Ok(Box::new(look)))]);
+    let mut stage = Stage::with_size(1200.0, 1200.0, vec![host]);
+    stage.open(Screen::Host("box".into()));
+    stage.press(&["d"]);
+    stage.assert_even(&["panel-notes", "panel-facts"]);
+    stage.save(&format!("rows-docs-{disks}"));
+  }
+}
+
+#[test]
 fn it_ends_the_panels_of_a_host_at_one_height() {
   let mut stage = Stage::with_size(1200.0, 2600.0, hosts());
   for (host, mode) in [("workstation", Mode::Dark), ("nas-01", Mode::Light)] {
@@ -122,22 +138,6 @@ fn it_ends_the_panels_of_a_host_at_one_height() {
   stage.resize(800.0, 2600.0);
   assert_eq!(stage.height("chart-Gpu"), 120.0);
   assert_eq!(stage.height("chart-Memory"), 120.0);
-}
-
-#[test]
-fn it_ends_the_notes_and_the_facts_at_one_height() {
-  for disks in [0, 40] {
-    let facts = Facts::default()
-      .with_addresses(Part::Read((0..disks).map(|end| format!("192.0.2.{end}")).collect()))
-      .with_system(Part::Read("Debian 13 (trixie)".into()));
-    let look = Look::new(mako_model::now(), Inventory::default().with_facts(facts));
-    let host = made("box", SourceType::Agent, &[Event::Look(Ok(Box::new(look)))]);
-    let mut stage = Stage::with_size(1200.0, 1200.0, vec![host]);
-    stage.open(Screen::Host("box".into()));
-    stage.press(&["d"]);
-    stage.assert_even(&["panel-notes", "panel-facts"]);
-    stage.save(&format!("rows-docs-{disks}"));
-  }
 }
 
 #[test]

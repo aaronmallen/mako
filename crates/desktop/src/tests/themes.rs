@@ -8,22 +8,6 @@ use crate::{palette::hex, themes::tests::hold};
 const NORD: &str = "theme[main_bg]=\"#2e3440\"\ntheme[main_fg]=\"#eceff4\"\n";
 const SETTINGS: &str = "theme_dark = 'nord'\ntheme_light = 'chalk'\nmode = 'dark'\n";
 
-fn edit() -> Stage {
-  let mut stage = stage(SETTINGS, &[("nord.theme", NORD)]);
-  stage.open(Screen::Options);
-  stage.wait("no edit", |stage| stage.shows("theme_dark-edit"));
-  stage.click("theme_dark-edit");
-  assert!(stage.is_typing());
-  stage.press(&["ctrl-a"]);
-  stage.write("#123456");
-  stage
-}
-
-/// Mako with these settings and files in its folder of themes.
-fn stage(settings: &str, themes: &[(&str, &str)]) -> Stage {
-  Stage::with_themes(settings, themes, hosts())
-}
-
 /// Turns the theme to one with this panel, and looks for what still has a color of the last one.
 #[cfg(not(windows))]
 fn assert_no_old_color(stage: &mut Stage, new: &str) {
@@ -44,8 +28,24 @@ fn assert_no_old_color(stage: &mut Stage, new: &str) {
   assert_eq!(old.map(|color| count(stage, color)), [0; 3], "{old:x?} are still there");
 }
 
+fn edit() -> Stage {
+  let mut stage = stage(SETTINGS, &[("nord.theme", NORD)]);
+  stage.open(Screen::Options);
+  stage.wait("no edit", |stage| stage.shows("theme_dark-edit"));
+  stage.click("theme_dark-edit");
+  assert!(stage.is_typing());
+  stage.press(&["ctrl-a"]);
+  stage.write("#123456");
+  stage
+}
+
 fn panel(stage: &mut Stage) -> u32 {
   stage.read(|mako| hex(mako.palette.panel))
+}
+
+/// Mako with these settings and files in its folder of themes.
+fn stage(settings: &str, themes: &[(&str, &str)]) -> Stage {
+  Stage::with_themes(settings, themes, hosts())
 }
 
 fn write(stage: &Stage, name: &str, source: &str) {

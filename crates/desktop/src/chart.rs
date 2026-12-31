@@ -221,9 +221,6 @@ impl Line {
   }
 }
 
-/// A point of a line, as shares of the width of its graph from the left and of its height from the bottom.
-pub type Spot = (f32, f32);
-
 /// An automatic scale grows at once. A smaller value must last five seconds.
 #[derive(Default)]
 pub struct Scale {
@@ -245,6 +242,9 @@ impl Scale {
     needed
   }
 }
+
+/// A point of a line, as shares of the width of its graph from the left and of its height from the bottom.
+pub type Spot = (f32, f32);
 
 /// Draws lines over a grid in all the room of its parent, and records where it was drawn so a pointer can be matched to
 /// a time.

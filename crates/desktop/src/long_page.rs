@@ -111,14 +111,6 @@ impl<T: Row> LongPage<T> {
 
 /// One row of a long page.
 pub trait Row: PartialEq + Sized {
-  /// The first old row still in view, with its new place.
-  fn kept(old: &[Self], new: &[Self]) -> Option<(usize, usize)> {
-    old
-      .iter()
-      .enumerate()
-      .find_map(|(index, row)| Some((index, new.iter().position(|new| new.is_same(row))?)))
-  }
-
   /// What the user types in inside this row. The row stays alive as long as that has the keyboard.
   fn focus(&self) -> Option<FocusHandle> {
     None
@@ -126,4 +118,12 @@ pub trait Row: PartialEq + Sized {
 
   /// Whether this is the same row with other words.
   fn is_same(&self, other: &Self) -> bool;
+
+  /// The first old row still in view, with its new place.
+  fn kept(old: &[Self], new: &[Self]) -> Option<(usize, usize)> {
+    old
+      .iter()
+      .enumerate()
+      .find_map(|(index, row)| Some((index, new.iter().position(|new| new.is_same(row))?)))
+  }
 }

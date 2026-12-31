@@ -115,25 +115,6 @@ impl Stage {
     Self::with_size(1360.0, 1330.0, hosts)
   }
 
-  /// Mako with these settings, and with these files in its folder of themes.
-  fn with_themes(settings: &str, themes: &[(&str, &str)], hosts: Vec<HostState>) -> Self {
-    let folder = tempfile::tempdir().unwrap();
-    std::fs::write(folder.path().join("config.toml"), settings).unwrap();
-    std::fs::create_dir(folder.path().join("themes")).unwrap();
-    for (name, source) in themes {
-      std::fs::write(folder.path().join("themes").join(name), source).unwrap();
-    }
-    Self::with_folder(folder, size(px(1360.0), px(1330.0)), hosts, Updates::off())
-  }
-
-  fn with_size(width: f32, height: f32, hosts: Vec<HostState>) -> Self {
-    Self::with_updates(size(px(width), px(height)), hosts, Updates::off())
-  }
-
-  fn with_updates(size: gpui_kit::Size<gpui_kit::Pixels>, hosts: Vec<HostState>, updates: Updates) -> Self {
-    Self::with_folder(tempfile::tempdir().unwrap(), size, hosts, updates)
-  }
-
   /// Mako with the settings and the history in this folder.
   fn with_folder(
     folder: tempfile::TempDir,
@@ -190,6 +171,25 @@ impl Stage {
     };
     stage.draw();
     stage
+  }
+
+  fn with_size(width: f32, height: f32, hosts: Vec<HostState>) -> Self {
+    Self::with_updates(size(px(width), px(height)), hosts, Updates::off())
+  }
+
+  /// Mako with these settings, and with these files in its folder of themes.
+  fn with_themes(settings: &str, themes: &[(&str, &str)], hosts: Vec<HostState>) -> Self {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("config.toml"), settings).unwrap();
+    std::fs::create_dir(folder.path().join("themes")).unwrap();
+    for (name, source) in themes {
+      std::fs::write(folder.path().join("themes").join(name), source).unwrap();
+    }
+    Self::with_folder(folder, size(px(1360.0), px(1330.0)), hosts, Updates::off())
+  }
+
+  fn with_updates(size: gpui_kit::Size<gpui_kit::Pixels>, hosts: Vec<HostState>, updates: Updates) -> Self {
+    Self::with_folder(tempfile::tempdir().unwrap(), size, hosts, updates)
   }
 
   /// Saves the last frame as it is, and lets no waiting work go on.

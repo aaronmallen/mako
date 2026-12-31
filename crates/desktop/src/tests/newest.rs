@@ -12,13 +12,6 @@ pub(super) struct Lab {
 }
 
 impl Lab {
-  /// Opens a Mako that checks at once, at a time when this version is the newest.
-  fn new(version: &str) -> Self {
-    let releases = Releases::start();
-    releases.offer_app(version, "", b"new", Fault::None);
-    Self::open(releases)
-  }
-
   pub(super) fn open(releases: Releases) -> Self {
     // A build with no key, so nothing installs. Windows checks only for a program that is in a folder.
     let updater = Updater::custom(releases.manifest(), "", "folder/mako");
@@ -32,6 +25,13 @@ impl Lab {
     lab
   }
 
+  /// Opens a Mako that checks at once, at a time when this version is the newest.
+  fn new(version: &str) -> Self {
+    let releases = Releases::start();
+    releases.offer_app(version, "", b"new", Fault::None);
+    Self::open(releases)
+  }
+
   /// Lets Mako look again as it does once an hour, when this much time has passed since its last check.
   pub(super) fn after(&mut self, milliseconds: i64) {
     let mako = self.stage.mako.clone();
@@ -42,6 +42,10 @@ impl Lab {
       });
     });
     self.stage.draw();
+  }
+
+  pub(super) fn until_newest(&mut self, version: &str) {
+    self.until(version, |lab| lab.newest().as_deref() == Some(version));
   }
 
   fn newest(&mut self) -> Option<String> {
@@ -63,10 +67,6 @@ impl Lab {
       self.stage.draw();
       std::thread::sleep(Duration::from_millis(10));
     }
-  }
-
-  pub(super) fn until_newest(&mut self, version: &str) {
-    self.until(version, |lab| lab.newest().as_deref() == Some(version));
   }
 }
 
