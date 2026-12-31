@@ -1,4 +1,5 @@
 mod font;
+mod needed;
 mod orb;
 mod redraw;
 pub(crate) mod setup;
@@ -29,7 +30,8 @@ use crate::{
 const ON_OFF: [(&str, bool); 2] = [("On", true), ("Off", false)];
 
 impl Mako {
-  pub(crate) fn render_options(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+  pub(crate) fn render_options(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    self.prepare_needed(window, cx);
     let settings = &self.settings;
     let appearance = [
       self.option(
@@ -381,6 +383,7 @@ impl Mako {
 pub struct OptionsScreen {
   pub(crate) font: font::Choices,
   pub(crate) holding: Option<Task<()>>,
+  needed: needed::Needed,
   network_maximum: Entity<InputState>,
   pub(crate) orb: orb::Choices,
   redraw_minus: gpui_kit::FocusHandle,
@@ -412,6 +415,7 @@ impl OptionsScreen {
     Self {
       font: font::Choices::new(window, cx),
       holding: None,
+      needed: needed::Needed::default(),
       network_maximum,
       orb: orb::Choices::new(settings, window, cx),
       redraw_minus: cx.focus_handle().tab_index(0).tab_stop(true),

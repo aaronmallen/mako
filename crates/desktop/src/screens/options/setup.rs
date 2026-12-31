@@ -114,7 +114,13 @@ impl Mako {
           .test_support()
           .a11y_disabled(off),
       );
-    let mut body = div().flex().flex_col().gap(px(10.0)).p(px(16.0)).child(row);
+    let mut body = div()
+      .track_focus(&setup.group)
+      .flex()
+      .flex_col()
+      .gap(px(10.0))
+      .p(px(16.0))
+      .child(row);
     if let Some((count, path)) = &setup.copies {
       let text = if *count == 1 {
         "1 copy of an older setup is in …/mako/setups.".into()
@@ -133,6 +139,7 @@ impl Mako {
     if let Some(result) = &setup.result {
       body = body.child(self.import_answer(result, cx));
     }
+    body = body.children(self.needed(cx));
     let mut buttons = div().flex().flex_wrap().gap(px(8.0));
     let mut close = true;
     let (title, line, color) = match &setup.answer {
@@ -544,6 +551,7 @@ pub struct Setup {
   answer: Answer,
   copies: Option<(usize, PathBuf)>,
   export: FocusHandle,
+  pub(super) group: FocusHandle,
   has_copy: bool,
   result: Option<Outcome>,
   result_title: FocusHandle,
@@ -571,6 +579,7 @@ impl Setup {
       answer: Answer::Rest,
       copies: None,
       export: cx.focus_handle().tab_index(0).tab_stop(true),
+      group: cx.focus_handle(),
       has_copy: false,
       result: None,
       result_title: cx.focus_handle(),

@@ -25,6 +25,49 @@ fn options() -> Stage {
   stage
 }
 
+fn waiting(stage: &mut Stage) {
+  use mako_config::setup::{Destination, Service, Waiting};
+  let mut watching = alerts::watching();
+  watching.setup.outside = None;
+  watching.pings = Default::default();
+  let watcher = alerts::watcher(WatcherState::Watching, Some((watching, 0)));
+  stage.monitor.show_watcher(watcher.clone());
+  stage.show_watcher(watcher);
+  let nas = mako_config::Host::new("store", "test.example", SourceType::TrueNas).unwrap();
+  let agent = approvals::agent("box", false, "26.12.3", None, &[]);
+  let wait = Waiting {
+    approvals: vec![agent.host().id()],
+    destinations: vec![mako_model::Item::new(
+      alerts::id(12),
+      Destination {
+        name: "Office".into(),
+        service: Service::Discord,
+      },
+    )],
+    keys: vec![nas.id()],
+    outside: true,
+  };
+  let settings = stage
+    .monitor
+    .update_settings(|s| {
+      s.with_host(nas.clone())
+        .unwrap()
+        .with_host(agent.host().clone())
+        .unwrap()
+        .with_waiting(wait)
+    })
+    .unwrap();
+  let mako = stage.mako.clone();
+  stage.cx.update(|cx| {
+    mako.update(cx, |this, cx| {
+      this.settings = settings;
+      this.hosts = vec![HostState::new(nas, None, Vec::new()), agent];
+      cx.notify();
+    })
+  });
+  stage.draw();
+}
+
 #[test]
 fn it_asks_before_replacing_a_typed_path() {
   let folder = tempfile::tempdir().unwrap();
@@ -73,6 +116,36 @@ fn it_disables_export_until_the_watcher_returns() {
 }
 
 #[test]
+fn it_folds_two_hundred_keys_after_eight() {
+  let mut stage = options();
+  let settings = stage
+    .monitor
+    .update_settings(|mut s| {
+      let mut wait = mako_config::setup::Waiting::default();
+      for n in 0..200 {
+        let host = mako_config::Host::new(&format!("host-{n}"), "test.example", SourceType::TrueNas).unwrap();
+        wait.keys.push(host.id());
+        s = s.with_host(host).unwrap();
+      }
+      s.with_waiting(wait)
+    })
+    .unwrap();
+  let mako = stage.mako.clone();
+  stage.cx.update(|cx| {
+    mako.update(cx, |this, cx| {
+      this.settings = settings;
+      cx.notify();
+    })
+  });
+  stage.draw();
+  assert_eq!(stage.label("needed-title").as_deref(), Some("200 things need you"));
+  assert!(stage.shows("needed-open-7"));
+  assert!(!stage.shows("needed-open-8"));
+  stage.click("needed-more");
+  assert!(stage.shows("needed-open-199"));
+}
+
+#[test]
 fn it_keeps_the_answer_until_close_and_says_when_the_folder_is_gone() {
   let mut stage = options();
   let folder = tempfile::tempdir().unwrap();
@@ -92,6 +165,51 @@ fn it_keeps_the_answer_until_close_and_says_when_the_folder_is_gone() {
   stage.save("setup-failed");
   stage.click("setup-close");
   assert!(!stage.shows("setup-answer"));
+}
+
+#[test]
+fn it_leaves_the_line_when_settings_cannot_be_saved() {
+  let mut stage = options();
+  waiting(&mut stage);
+  let path = stage.folder.path().join("config.toml");
+  std::fs::remove_file(&path).unwrap();
+  std::fs::create_dir(path).unwrap();
+  stage.click("needed-skip-2");
+  stage.wait("not saved", |stage| {
+    stage.read(|m| m.error.as_ref().is_some_and(|e| e.contains("The line stays")))
+  });
+  assert!(stage.shows("needed-skip-2"));
+}
+
+#[test]
+fn it_opens_each_place_that_an_import_needs() {
+  for n in 0..4 {
+    let mut stage = options();
+    waiting(&mut stage);
+    assert_eq!(
+      stage.label("needed-title").as_deref(),
+      Some("2 things need you, and 2 can wait")
+    );
+    if n == 0 {
+      stage.save("setup-needed");
+    }
+    stage.click(format!("needed-open-{n}"));
+    match n {
+      0 => assert!(stage.shows("save-host")),
+      1 => assert!(stage.shows("destination-form-secret")),
+      2 => assert!(stage.shows("alert-form") && !stage.shows("destination-form-secret")),
+      _ => assert!(stage.details("servers", "box").is_some()),
+    }
+  }
+}
+
+#[test]
+fn it_opens_nothing_for_a_host_that_went() {
+  let mut stage = options();
+  waiting(&mut stage);
+  stage.monitor.update_settings(|s| s.without_host("store")).unwrap();
+  stage.click("needed-open-0");
+  assert_eq!(stage.read(|m| m.screen.clone()), Screen::Options);
 }
 
 #[test]
@@ -183,6 +301,26 @@ fn it_shows_a_failure_or_a_key_left_in_the_keyring() {
         .is_some_and(|e| e.contains("could not put the result away"))
     }));
   }
+}
+
+#[test]
+fn it_skips_optional_lines_and_follows_the_rest_while_paused() {
+  let mut stage = options();
+  waiting(&mut stage);
+  stage.click("needed-skip-3");
+  stage.wait("approval", |stage| !stage.shows("needed-open-3"));
+  stage.click("needed-skip-2");
+  stage.wait("outside", |stage| !stage.shows("needed-open-2"));
+  stage.show_watcher(alerts::watcher(WatcherState::Stopped, None));
+  assert!(stage.label("needed-title").unwrap().contains("cannot tell"));
+  stage
+    .monitor
+    .update_settings(|s| s.with_waiting(Default::default()))
+    .unwrap();
+  let mako = stage.mako.clone();
+  stage.cx.update(|cx| mako.update(cx, |this, cx| this.follow_agents(cx)));
+  stage.draw();
+  assert!(!stage.shows("needed-title"));
 }
 
 #[test]

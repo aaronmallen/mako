@@ -980,7 +980,7 @@ impl Render for Mako {
       Screen::Host(name) if self.is_long() => self.render_long_docs(&name, window, cx),
       Screen::Host(name) => self.render_host(&name, window, cx).into_any_element(),
       Screen::Lookup => self.render_lookup(window, cx),
-      Screen::Options => self.render_options(cx).into_any_element(),
+      Screen::Options => self.render_options(window, cx).into_any_element(),
       Screen::Overview => self.render_overview(window, cx).into_any_element(),
       Screen::Servers => self.render_servers(window, cx).into_any_element(),
       Screen::Theme => self

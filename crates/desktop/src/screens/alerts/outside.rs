@@ -150,6 +150,24 @@ struct Call {
 }
 
 impl Mako {
+  pub(crate) fn open_outside_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let base = self.outside_base();
+    let fields = Address {
+      error: Rc::default(),
+      field: cx.new(|cx| SecretField::new(false, cx)),
+      replaces: base.is_some(),
+    };
+    // The page shows what is in the field, such as how long it is.
+    let error = fields.error.clone();
+    cx.subscribe(&fields.field, move |_, _, _: &InputEvent, cx| {
+      error.take();
+      cx.notify();
+    })
+    .detach();
+    let form = Form::new(Part::Outside, base, fields, &self.alerts.outside.main, cx);
+    self.open_alert_form(form, window, cx);
+  }
+
   pub(super) fn outside_part(
     &self,
     shown: &Shown,
@@ -226,24 +244,6 @@ impl Mako {
         })
         .children(form);
     panel(palette).child(header).child(body)
-  }
-
-  fn open_outside_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let base = self.outside_base();
-    let fields = Address {
-      error: Rc::default(),
-      field: cx.new(|cx| SecretField::new(false, cx)),
-      replaces: base.is_some(),
-    };
-    // The page shows what is in the field, such as how long it is.
-    let error = fields.error.clone();
-    cx.subscribe(&fields.field, move |_, _, _: &InputEvent, cx| {
-      error.take();
-      cx.notify();
-    })
-    .detach();
-    let form = Form::new(Part::Outside, base, fields, &self.alerts.outside.main, cx);
-    self.open_alert_form(form, window, cx);
   }
 
   fn outside_base(&self) -> Base {

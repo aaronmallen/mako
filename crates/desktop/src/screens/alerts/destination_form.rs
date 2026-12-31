@@ -810,7 +810,7 @@ impl Mako {
     );
   }
 
-  pub(super) fn edit_destination(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
+  pub(crate) fn edit_destination(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
     let row = self.alerts.destinations.rows.get(id);
     if let Some(opener) = row.map(|row| row.main.clone()).or_else(|| {
       self

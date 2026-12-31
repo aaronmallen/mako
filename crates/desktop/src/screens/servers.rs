@@ -318,6 +318,20 @@ impl Mako {
     labelled(label, hint, input, palette)
   }
 
+  pub(crate) fn show_form(&mut self, host: Option<&Host>, window: &mut Window, cx: &mut Context<Self>) {
+    self.end_try(window, cx);
+    let shown = host.and_then(|host| self.hosts.iter().find(|shown| shown.host().name() == host.name()));
+    let stop = shown.and_then(HostState::stop);
+    let needs_key = host.is_some_and(|h| self.settings.waiting().keys.contains(&h.id()));
+    self.servers.form = Form::new(self.settings.free_color(), host, needs_key, stop, window, cx);
+    self.servers.is_open = true;
+    self.servers.picking = None;
+    self.scroll.set_offset(point(px(0.0), px(0.0)));
+    let name = self.servers.form.name.clone();
+    name.update(cx, |name, cx| name.focus(window, cx));
+    cx.notify();
+  }
+
   /// Whether an edit may turn a host into another computer, while there are docs that would go on or start anew.
   fn asks_for_computer(&self, cx: &App) -> bool {
     let form = &self.servers.form;
@@ -946,20 +960,6 @@ impl Mako {
     self.show_hosts();
     self.overview.forget_history();
     self.refresh(cx);
-  }
-
-  fn show_form(&mut self, host: Option<&Host>, window: &mut Window, cx: &mut Context<Self>) {
-    self.end_try(window, cx);
-    let shown = host.and_then(|host| self.hosts.iter().find(|shown| shown.host().name() == host.name()));
-    let stop = shown.and_then(HostState::stop);
-    let needs_key = host.is_some_and(|h| self.settings.waiting().keys.contains(&h.id()));
-    self.servers.form = Form::new(self.settings.free_color(), host, needs_key, stop, window, cx);
-    self.servers.is_open = true;
-    self.servers.picking = None;
-    self.scroll.set_offset(point(px(0.0), px(0.0)));
-    let name = self.servers.form.name.clone();
-    name.update(cx, |name, cx| name.focus(window, cx));
-    cx.notify();
   }
 
   /// Says why Mako stopped talking to a host. It sits under the name, where a narrow window shows it.

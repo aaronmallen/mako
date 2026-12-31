@@ -875,7 +875,7 @@ impl Tone {
   }
 }
 
-pub(super) fn details(service: &Service) -> (String, &'static str) {
+pub(crate) fn details(service: &Service) -> (String, &'static str) {
   match service {
     Service::Discord => ("Discord".to_owned(), "the webhook address"),
     Service::PagerDuty {

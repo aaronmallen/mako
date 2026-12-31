@@ -305,6 +305,14 @@ impl Mako {
     Some(line.mt(px(6.0)).test_support())
   }
 
+  pub(crate) fn open_approval(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    self.prepare_approvals(Place::Servers, window, cx);
+    self.approvals.turned.insert((name.to_owned(), false));
+    self.approvals.turned.remove(&(name.to_owned(), true));
+    self.approvals.focus_details(name, window, cx);
+    cx.notify();
+  }
+
   /// Gives each agent on the screen its places for the keyboard, and notes where that goes when a control leaves.
   pub(crate) fn prepare_approvals(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
     let held_panel = self.approvals.petitions.prepare(&self.focus, window, cx);
