@@ -169,8 +169,12 @@ impl Draft {
       return Err(errors);
     }
     // A number that the condition has no field for does not get into it.
-    let (limit, minutes) = (limit.unwrap_or_default(), minutes.unwrap_or_default() as u32);
-    Ok(match self.kind {
+    Ok(self.condition_with(limit.unwrap_or_default(), minutes.unwrap_or_default() as u32))
+  }
+
+  /// The condition that the user chose, with these numbers.
+  const fn condition_with(&self, limit: f64, minutes: u32) -> Condition {
+    match self.kind {
       Kind::AppTrouble => Condition::AppTrouble,
       Kind::Disk => Condition::Disk {
         limit,
@@ -189,7 +193,7 @@ impl Draft {
         sensor: self.sensor,
       },
       Kind::Update => Condition::Update,
-    })
+    }
   }
 
   /// What the limit of the condition counts, if it has one.
@@ -642,28 +646,8 @@ impl Draft {
   }
 
   /// The condition with made-up numbers, for what does not follow from them.
-  fn shape(&self) -> Condition {
-    let (limit, minutes) = (50.0, 5);
-    match self.kind {
-      Kind::AppTrouble => Condition::AppTrouble,
-      Kind::Disk => Condition::Disk {
-        limit,
-      },
-      Kind::HostDown => Condition::HostDown {
-        minutes,
-      },
-      Kind::Metric => Condition::Metric {
-        limit,
-        metric: self.metric,
-        minutes,
-      },
-      Kind::Temperature => Condition::Temperature {
-        limit,
-        minutes,
-        sensor: self.sensor,
-      },
-      Kind::Update => Condition::Update,
-    }
+  const fn shape(&self) -> Condition {
+    self.condition_with(50.0, 5)
   }
 
   fn show_temperature(&mut self, celsius: f64, window: &mut Window, cx: &mut App) {
