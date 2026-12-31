@@ -370,6 +370,25 @@ impl Mako {
     true
   }
 
+  pub(crate) fn path_input(&self, input: &Entity<InputState>, label: &'static str) -> Div {
+    let palette = &self.palette;
+    div()
+      .bg(palette.ground)
+      .border_2()
+      .border_color(palette.line)
+      .flex_1()
+      .min_w(palette.text_width(280.0))
+      .max_w_full()
+      .child(
+        Input::new(input)
+          .appearance(false)
+          .aria_label(label)
+          .h(crate::widget::scaled(40.0))
+          .min_h(px(40.0))
+          .text_size(palette.text_size(19.0)),
+      )
+  }
+
   /// Opens the folder window of the system.
   pub(crate) fn pick_folder(&mut self, cx: &mut Context<Self>) {
     if self.docs_folder.is_waiting || Monitor::has_docs_from_outside() {
@@ -389,14 +408,12 @@ impl Mako {
       prompt: Some("Use this folder".into()),
     });
     cx.spawn(async move |this, cx| {
-      let pick = match picking.await {
-        Ok(Ok(Some(folders))) => folders.into_iter().next().map_or(Pick::Cancelled, Pick::Folder),
-        Ok(Ok(None)) | Err(_) => Pick::Cancelled,
-        Ok(Err(error)) => {
-          log::warn!("this desktop gives no folder window: {error}");
-          Pick::NoWindow
-        }
-      };
+      let pick = Pick::from_answer(
+        picking
+          .await
+          .ok()
+          .map(|answer| answer.map(|folders| folders.and_then(|folders| folders.into_iter().next()))),
+      );
       let _ = this.update(cx, |this, cx| this.take_pick(pick, cx));
     })
     .detach();
@@ -593,23 +610,7 @@ impl Mako {
           .flex()
           .flex_wrap()
           .gap(px(8.0))
-          .child(
-            div()
-              .bg(palette.ground)
-              .border_2()
-              .border_color(palette.line)
-              .flex_1()
-              .min_w(palette.text_width(280.0))
-              .max_w_full()
-              .child(
-                Input::new(&self.docs_folder.typed)
-                  .appearance(false)
-                  .aria_label(label)
-                  .h(crate::widget::scaled(40.0))
-                  .min_h(px(40.0))
-                  .text_size(palette.text_size(19.0)),
-              ),
-          )
+          .child(self.path_input(&self.docs_folder.typed, label))
           .child(
             button("docs-use-path", "Use this path", palette)
               .on_click(cx.listener(|this, _, _, cx| this.use_typed_folder(cx)))
@@ -759,18 +760,10 @@ impl Mako {
   }
 
   fn use_typed_folder(&mut self, cx: &mut Context<Self>) {
-    let typed = self.docs_folder.typed.read(cx).value().trim().to_owned();
-    if typed.is_empty() {
+    let Some(folder) = typed_path(&self.docs_folder.typed.read(cx).value()) else {
       self.docs_folder.typed_error = Some("Type a path first.".into());
       cx.notify();
       return;
-    }
-    let folder = match typed.strip_prefix('~') {
-      Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => dir_spec::home().map_or_else(
-        || PathBuf::from(&typed),
-        |home| home.join(rest.trim_start_matches(['/', '\\'])),
-      ),
-      _ => PathBuf::from(&typed),
     };
     self.look_into(folder, true, cx);
   }
@@ -784,6 +777,19 @@ pub enum Pick {
   NoWindow,
 }
 
+impl Pick {
+  pub(crate) fn from_answer<E: std::fmt::Display>(answer: Option<Result<Option<PathBuf>, E>>) -> Self {
+    match answer {
+      Some(Ok(Some(path))) => Self::Folder(path),
+      Some(Ok(None)) | None => Self::Cancelled,
+      Some(Err(error)) => {
+        log::warn!("this desktop gives no file window: {error}");
+        Self::NoWindow
+      }
+    }
+  }
+}
+
 /// One box about the docs folder.
 #[derive(Debug, Default, Eq, PartialEq)]
 struct ProblemNotice {
@@ -793,6 +799,20 @@ struct ProblemNotice {
   /// Whether it tells what happened and not what is wrong, so that the user puts it away.
   is_done: bool,
   title: String,
+}
+
+pub(crate) fn typed_path(text: &str) -> Option<PathBuf> {
+  let typed = text.trim();
+  if typed.is_empty() {
+    return None;
+  }
+  Some(match typed.strip_prefix('~') {
+    Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => dir_spec::home().map_or_else(
+      || PathBuf::from(typed),
+      |home| home.join(rest.trim_start_matches(['/', '\\'])),
+    ),
+    _ => PathBuf::from(typed),
+  })
 }
 
 /// A few names in a sentence.

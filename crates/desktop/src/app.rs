@@ -416,6 +416,7 @@ impl Mako {
     self.options.font.open = false;
     self.options.orb.open = false;
     if screen == Screen::Options {
+      self.list_copies(cx);
       self.list_themes(cx);
     }
     if screen != Screen::Alerts {

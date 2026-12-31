@@ -1179,6 +1179,7 @@ mod redraw;
 mod rows;
 mod scroll_bars;
 mod secret_field;
+mod setup;
 mod sign_in;
 mod text_size;
 mod themes;

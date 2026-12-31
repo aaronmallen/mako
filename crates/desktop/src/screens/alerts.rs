@@ -136,14 +136,13 @@ impl AlertsScreen {
     &self.title
   }
 
-  #[cfg(test)]
-  pub const fn filter(&self) -> &gpui_kit::Entity<gpui_kit::component::input::InputState> {
-    self.open.filter()
+  pub const fn watcher(&self) -> &Watcher {
+    &self.watcher
   }
 
   #[cfg(test)]
-  pub const fn watcher(&self) -> &Watcher {
-    &self.watcher
+  pub const fn filter(&self) -> &gpui_kit::Entity<gpui_kit::component::input::InputState> {
+    self.open.filter()
   }
 }
 

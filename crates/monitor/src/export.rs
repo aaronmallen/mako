@@ -68,7 +68,7 @@ impl Monitor {
   pub fn backup(&self) -> Result<Backup, ExportError> {
     let at = now();
     let (bytes, counts, marks) = self.export_bytes(at)?;
-    let folder = self.history.with_file_name("setups");
+    let folder = self.copies_folder();
     rights::create_folder(&folder)?;
     rights::check_own(&folder)?;
     if rights::read(&folder)?.is_read_by_others {
@@ -93,6 +93,10 @@ impl Monitor {
       });
     }
     unreachable!()
+  }
+
+  pub fn copies_folder(&self) -> PathBuf {
+    self.history.with_file_name("setups")
   }
 
   pub(crate) fn current(&self) -> Result<Arc<Watching>, ExportError> {
@@ -147,6 +151,13 @@ fn save(path: &Path, bytes: &[u8]) -> Result<(), ExportError> {
       log::warn!("could not flush the setup folder: {error}");
       Ok(())
     }
+  }
+}
+
+#[cfg(feature = "stand-in")]
+impl Monitor {
+  pub fn show_watcher(&self, watcher: crate::Watcher) {
+    *lock(&self.watcher) = watcher;
   }
 }
 

@@ -1,6 +1,7 @@
 mod font;
 mod orb;
 mod redraw;
+pub(crate) mod setup;
 mod themes;
 
 use std::{cell::Cell, rc::Rc};
@@ -217,6 +218,7 @@ impl Mako {
       .child(self.group("Host view", host))
       .child(self.group("Input and logging", input))
       .child(self.docs_options(cx))
+      .child(self.setup_options(cx))
       .child(self.group("Overview", [self.graph_layout(cx)]))
       .child(self.group("Updates", std::iter::once(status).chain(updates)))
   }
@@ -384,6 +386,7 @@ pub struct OptionsScreen {
   redraw_minus: gpui_kit::FocusHandle,
   redraw_plus: gpui_kit::FocusHandle,
   reveal: Cell<Option<&'static str>>,
+  pub(crate) setup: setup::Setup,
   pub(crate) themes: themes::Choices,
 }
 
@@ -414,6 +417,7 @@ impl OptionsScreen {
       redraw_minus: cx.focus_handle().tab_index(0).tab_stop(true),
       redraw_plus: cx.focus_handle().tab_index(0).tab_stop(true),
       reveal: Cell::new(None),
+      setup: setup::Setup::new(window, cx),
       themes: themes::Choices::new(window, cx),
     }
   }
@@ -421,6 +425,7 @@ impl OptionsScreen {
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
     self.network_maximum.focus_handle(cx).is_focused(window)
       || self.font.filter.focus_handle(cx).is_focused(window)
+      || self.setup.typed.focus_handle(cx).is_focused(window)
       || self.themes.filter.focus_handle(cx).is_focused(window)
       || self.themes.name.focus_handle(cx).is_focused(window)
   }
