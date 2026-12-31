@@ -106,7 +106,10 @@ pub fn error() -> String {
 /// address, with JSON escapes, or in two of those at once.
 pub fn find(bytes: &[u8]) -> BTreeSet<Place> {
   let texts = readings(bytes);
-  let is_there = |place: &Place| texts.iter().any(|text| text.contains(&place.mark()));
+  let is_there = |place: &Place| {
+    let mark = place.mark();
+    texts.iter().any(|text| text.contains(&mark))
+  };
   Place::ALL.into_iter().filter(is_there).collect()
 }
 
@@ -114,7 +117,10 @@ pub fn find(bytes: &[u8]) -> BTreeSet<Place> {
 /// cannot choose, such as those of its own servers.
 pub fn find_texts(bytes: &[u8], texts: &[String]) -> BTreeSet<String> {
   let readings = readings(bytes);
-  let is_there = |text: &&String| readings.iter().any(|reading| reading.contains(&text.to_lowercase()));
+  let is_there = |text: &&String| {
+    let text = text.to_lowercase();
+    readings.iter().any(|reading| reading.contains(&text))
+  };
   texts.iter().filter(is_there).cloned().collect()
 }
 
