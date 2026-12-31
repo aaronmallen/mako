@@ -130,12 +130,21 @@ impl Asked {
         .collect();
       result.came = Counts {
         hosts: plan.servers.len(),
+        missing_theme: false,
         destinations: plan.places.len(),
         rules: plan.watch.len(),
       };
       result.keys = plan.keys.clone();
       result.lost = plan.lost().into_iter().map(str::to_owned).collect();
       result.outside = plan.outside.clone();
+      let mut themes = Vec::new();
+      if let Some(chosen) = &plan.themes {
+        result.themes = chosen.notes.clone();
+        for (name, bytes) in &chosen.files {
+          mako_config::check_name(name, []).map_err(|_| Error::Import("Invalid theme name.".into()))?;
+          themes.push((name.clone(), fingerprint(bytes)));
+        }
+      }
       let change = Changing {
         checks: [
           self.marks.settings.clone(),
@@ -147,6 +156,7 @@ impl Asked {
         id: mako_model::ItemId::random().map_err(io::Error::other)?.to_string(),
         result: result.clone(),
         settings: self.settings.clone(),
+        themes,
         watcher: self.watcher.clone(),
       };
       Ok((lock, store, plan, change, new, changed))
@@ -162,13 +172,23 @@ impl Asked {
         return clean(folder, step);
       }
     };
-    let note = Note::Changing(change);
+    let note = Note::Changing(Box::new(change));
     write_note(folder, &note)?;
     step();
     let Note::Changing(mut change) = note else {
       unreachable!()
     };
     let saved = (|| -> Result<(), Error> {
+      if let Some(chosen) = &plan.themes {
+        let themes = File::new(Some(self.settings.clone()))?.themes();
+        for (index, (name, bytes)) in chosen.files.iter().enumerate() {
+          if let Err(e) = themes.create(name, bytes) {
+            change.themes.truncate(index);
+            return Err(Error::Import(format!("Mako could not save the theme {name}: {e}")));
+          }
+          step();
+        }
+      }
       let transaction = store.begin_import(&change.id)?;
       for name in plan.hosts.go.iter().chain(&plan.hosts.come) {
         if !plan.renamed.as_ref().is_some_and(|(from, _)| from == name) {
@@ -221,6 +241,8 @@ struct Changing {
   id: String,
   result: Outcome,
   settings: PathBuf,
+  #[serde(default)]
+  themes: Vec<(String, String)>,
   watcher: PathBuf,
 }
 
@@ -276,6 +298,19 @@ impl Changing {
       }
       .map_err(|e| write_error(folder, path, e))?;
       step();
+    }
+    if !committed && !self.themes.is_empty() {
+      let themes = File::new(Some(paths[0].clone()))?.themes();
+      for (name, check) in self.themes {
+        if mako_config::check_name(&name, []).is_ok()
+          && let Ok(bytes) = themes.source(&name)
+          && fingerprint(&bytes) == check
+        {
+          themes
+            .remove(&name, &bytes)
+            .map_err(|e| problem(folder, themes.folder(), e))?;
+        }
+      }
     }
     let mut result = self.result;
     if committed {
@@ -353,7 +388,11 @@ impl Monitor {
       return Err(ImportError::Changed);
     }
     let mut plan = question.plan.clone();
-    plan.approvals = self.plan(&question.export)?.approvals;
+    let current = self.plan(&question.export)?;
+    if current.themes != plan.themes {
+      return Err(ImportError::Changed);
+    }
+    plan.approvals = current.approvals;
     let watcher = self.watcher_folder.get().ok_or(ImportError::Changed)?.clone();
     let folder = self.history.with_file_name("import");
     rights::create_folder(&folder)?;
@@ -460,7 +499,7 @@ impl Monitor {
 #[serde(tag = "state", rename_all = "lowercase")]
 enum Note {
   Asked(Asked),
-  Changing(Changing),
+  Changing(Box<Changing>),
   Over(Outcome),
 }
 
@@ -476,6 +515,8 @@ pub struct Outcome {
   pub lost: Vec<String>,
   pub outside: Vec<String>,
   pub seen: bool,
+  #[serde(default)]
+  pub themes: Vec<String>,
 }
 
 pub(crate) fn open(history: &Path, settings: &Path, keyring: &dyn Keyring) -> Result<Windows, Error> {
@@ -745,6 +786,25 @@ mod tests {
       lab
     }
 
+    fn choose(lab: &Lab, missing: bool) {
+      let Some(Note::Asked(mut asked)) = note(&lab.folder).unwrap() else {
+        panic!()
+      };
+      let folder = File::new(Some(lab.paths[0].clone())).unwrap().themes();
+      let mut selection = mako_config::setup::Selection {
+        dark: "north".into(),
+        light: "north".into(),
+        colors: Default::default(),
+      };
+      if !missing {
+        selection
+          .colors
+          .insert("north".into(), [("main_bg".into(), 0x112233)].into());
+      }
+      asked.plan["themes"] = serde_json::to_value(crate::plan::ThemePlan::new(&selection, &folder).unwrap()).unwrap();
+      write_note(&lab.folder, &Note::Asked(asked)).unwrap();
+    }
+
     fn host(name: &str, source: SourceType) -> Host {
       Host::new(
         name,
@@ -762,6 +822,52 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[test]
+      fn it_adds_a_theme_beside_another_or_uses_the_same_colors() {
+        for kind in ["other", "same", "gone", "missing", "blocked", "old"] {
+          let lab = ask(
+            Settings::default().with_theme_dark(Some("mine".into())),
+            Settings::default(),
+            false,
+          );
+          let file = File::new(Some(lab.paths[0].clone())).unwrap();
+          let themes = file.themes();
+          if kind == "other" {
+            themes.create("NORTH", b"theme[main_bg]=#123456").unwrap();
+            themes.create("North-2", b"other").unwrap();
+          }
+          if kind == "same" {
+            themes.create("north", b"# mine\ntheme[main_bg]=#112233").unwrap();
+          }
+          if kind != "old" {
+            choose(&lab, kind == "missing");
+          }
+          if kind == "blocked" {
+            fs::write(themes.folder(), b"blocked").unwrap();
+          }
+          lab.start().unwrap();
+          let after = file.load().unwrap();
+          let name = match kind {
+            "other" => "north-3",
+            "blocked" | "old" => "mine",
+            _ => "north",
+          };
+          assert_eq!(after.theme(true), name, "{kind}");
+          if kind == "other" {
+            assert_eq!(themes.read("NORTH").unwrap().color("main_bg"), Some(0x123456));
+          }
+          if kind == "same" {
+            assert!(themes.source(name).unwrap().starts_with(b"# mine"));
+          }
+          if matches!(kind, "other" | "same" | "gone") {
+            assert_eq!(themes.read(name).unwrap().color("main_bg"), Some(0x112233));
+          }
+          if kind == "missing" {
+            assert!(themes.read(name).is_err());
+          }
+        }
+      }
 
       #[test]
       fn it_gives_a_new_host_a_clean_table_and_marks_it_as_waiting() {
@@ -890,7 +996,7 @@ mod tests {
         }
         for settings in [false, true] {
           for watcher in [false, true] {
-            for step in 1..=10 {
+            for step in 1..=11 {
               let mut before = Settings::default();
               if settings {
                 before = before.with_host(host("old", SourceType::Ssh)).unwrap();
@@ -900,6 +1006,7 @@ mod tests {
                 Settings::default().with_host(host("new", SourceType::Ssh)).unwrap(),
                 watcher,
               );
+              choose(&lab, false);
               Store::open(&lab.history).unwrap().trust("new", "old").unwrap();
               let old = lab.paths.each_ref().map(|p| read(p, false).unwrap());
               let child = Command::new(std::env::current_exe().unwrap())
@@ -909,8 +1016,18 @@ mod tests {
                 .output()
                 .unwrap();
               assert_eq!(child.status.code(), Some(23), "{child:?}");
+              let theme = lab.root.path().join("themes/north.theme");
+              let edited = step == 7;
+              if edited {
+                assert!(theme.exists());
+                fs::write(&theme, b"mine").unwrap();
+              }
               lab.start().unwrap();
-              let committed = !(5..9).contains(&step);
+              let committed = !(5..10).contains(&step);
+              assert_eq!(theme.exists(), committed || edited, "step {step}");
+              if edited {
+                assert_eq!(fs::read(&theme).unwrap(), b"mine");
+              }
               assert_eq!(
                 Store::open(&lab.history).unwrap().certificate("new").unwrap().is_none(),
                 committed

@@ -60,6 +60,9 @@ impl Export {
       }
     }
     let export: Self = serde_json::from_slice(bytes).map_err(|_| bad_part(&raw))?;
+    if let Some(themes) = &export.themes {
+      themes.check()?;
+    }
     let options = &export.options;
     if options.network_maximum.is_some_and(|n| !(1..=999_999).contains(&n))
       || options.panel_order.as_ref().is_some_and(|panels| repeated(panels))
@@ -316,6 +319,25 @@ mod tests {
           let mut input = saved();
           input["options"][key] = value;
           assert!(matches!(parse(&input), Err(Refusal::Broken(_))), "{key}");
+        }
+      }
+
+      #[test]
+      fn it_checks_themes_and_their_colors() {
+        let mut file = saved();
+        for (name, colors) in [
+          ("../north", serde_json::json!({})),
+          ("CON", serde_json::json!({})),
+          ("mako-dark", serde_json::json!({"mako-dark":{"main_bg":1}})),
+          ("sea", serde_json::json!({"sea":{"main_bg":16777216}})),
+          ("sea", serde_json::json!({"sea":{"unknown":1}})),
+          (
+            "sea",
+            serde_json::json!({"sea":{"main_bg":1},"sky":{"main_bg":2},"fog":{"main_bg":3}}),
+          ),
+        ] {
+          file["themes"] = serde_json::json!({"dark":name,"light":"sky","colors":colors});
+          assert!(matches!(parse(&file), Err(Refusal::Broken(_))));
         }
       }
 

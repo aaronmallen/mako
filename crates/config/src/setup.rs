@@ -1,7 +1,9 @@
 //! The fields that can travel to another Mako. Only names link the lists in this file.
 
+mod colors;
 mod read;
 
+pub use colors::Selection;
 use mako_model::{Condition, Item, ItemId, Region, RuleHosts, ShownService, ShownSetup, Starter};
 pub use read::Refusal;
 use serde::{Deserialize, Serialize};
@@ -70,6 +72,8 @@ pub struct Export {
   pub outside: bool,
   pub rules: Vec<Rule>,
   pub saved_at: i64,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub themes: Option<Selection>,
 }
 
 impl Export {
@@ -129,6 +133,7 @@ impl Export {
       outside: setup.outside.is_some() || settings.waiting().outside,
       rules,
       saved_at,
+      themes: None,
     })
   }
 

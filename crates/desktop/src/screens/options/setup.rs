@@ -221,7 +221,15 @@ impl Mako {
             count(counts.destinations, "destination")
           )
         };
-        (title, text, palette.good)
+        if counts.missing_theme {
+          (
+            title,
+            format!("{text}\nMako saved a missing or broken theme by name alone."),
+            palette.warn,
+          )
+        } else {
+          (title, text, palette.good)
+        }
       }
       Answer::Typed(error, existing) => {
         let label = if existing.is_some() {
@@ -394,6 +402,7 @@ impl Mako {
       if !result.lost.is_empty() {
         lines.push(format!("What the copy cannot bring back: {}.", result.lost.join(", ")));
       }
+      lines.extend(result.themes.iter().map(|line| incoming::plain(line, 300)));
       for option in &result.outside {
         lines.push(format!("The setting for {option} stays as this computer sets it."));
       }

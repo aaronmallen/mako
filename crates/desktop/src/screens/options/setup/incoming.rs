@@ -251,6 +251,23 @@ impl Mako {
           facts = facts.child(row);
         }
         let mut notes = Vec::new();
+        if let Some(themes) = &plan.themes
+          && !themes.notes.is_empty()
+        {
+          let text = themes
+            .notes
+            .iter()
+            .map(|line| plain(line, 300))
+            .collect::<Vec<_>>()
+            .join("\n");
+          facts = facts.child(div().text_color(palette.strong).child("Themes")).child(
+            div()
+              .id("import-themes")
+              .aria_label(text.clone())
+              .child(text)
+              .test_support(),
+          );
+        }
         if plan.shorter
           && let Some(history) = &plan.options.history
         {
@@ -476,11 +493,7 @@ impl Setup {
   }
 }
 
-fn file(path: &Path) -> String {
-  plain(&path.file_name().unwrap_or_default().to_string_lossy(), 200)
-}
-
-fn plain(text: &str, limit: usize) -> String {
+pub(super) fn plain(text: &str, limit: usize) -> String {
   let mut chars = text
     .chars()
     .filter(|c| !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'));
@@ -489,6 +502,10 @@ fn plain(text: &str, limit: usize) -> String {
     line.push('…');
   }
   line
+}
+
+fn file(path: &Path) -> String {
+  plain(&path.file_name().unwrap_or_default().to_string_lossy(), 200)
 }
 
 fn refused(error: ImportError) -> Incoming {

@@ -121,7 +121,15 @@ fn it_asks_before_replacing_a_typed_path() {
 #[test]
 fn it_checks_again_and_blocks_the_window_until_the_restart_times_out() {
   let mut stage = options();
-  ask(&mut stage, Some(SAVED));
+  stage
+    .monitor
+    .themes()
+    .create("nord", b"theme[main_bg]=#334455")
+    .unwrap();
+  let mut file: serde_json::Value = serde_json::from_slice(SAVED).unwrap();
+  file["themes"] = serde_json::json!({"dark":"nord","light":"mako-light","colors":{"nord":{"main_bg":1}}});
+  ask(&mut stage, Some(&serde_json::to_vec(&file).unwrap()));
+  assert!(stage.label("import-themes").unwrap().contains("nord comes as nord-2"));
   assert!(stage.shows("import-yes"), "{:?}", stage.label("import-summary"));
   assert!(stage.label("import-list-1").unwrap().contains("Host down"));
   stage.save("setup-question");
@@ -347,6 +355,7 @@ fn it_opens_the_answer_once_and_keeps_the_notices_until_dismissal() {
         address: "test.example".into(),
       }],
       lost: vec!["TrueNAS keys".into()],
+      themes: vec!["nord comes as nord-2, since a theme here has that name and other colors.".into()],
       ..Default::default()
     })
     .unwrap();
@@ -357,6 +366,7 @@ fn it_opens_the_answer_once_and_keeps_the_notices_until_dismissal() {
   assert!(stage.monitor.import_result().unwrap().unwrap().seen);
   let details = stage.label("import-details").unwrap();
   assert!(details.contains("before-import.json") && details.contains("TrueNAS keys") && !details.contains("partpart"));
+  assert!(details.contains("nord comes as nord-2"));
   stage.save("setup-result");
   std::fs::remove_file(copy).unwrap();
   let folder = std::mem::replace(&mut stage.folder, tempfile::tempdir().unwrap());

@@ -1,8 +1,8 @@
 //! The question and the work that Mako does if the answer is yes.
 
 use mako_config::{
-  Error, LeftApproval, LeftReason, Settings, SourceType,
-  setup::{Destination, Export, Options, Server, Service, Waiting},
+  Error, LeftApproval, LeftReason, OwnTheme, Settings, SourceType, Themes, check_name,
+  setup::{Destination, Export, Options, Selection, Server, Service, Waiting},
 };
 use mako_model::{Item, ItemId, Rule, RuleHosts, ShownSetup};
 use serde::{Deserialize, Serialize};
@@ -19,13 +19,19 @@ pub struct Difference {
 impl crate::Monitor {
   pub fn plan(&self, export: &Export) -> Result<Plan, crate::ExportError> {
     let watching = self.current()?;
-    Ok(Plan::new(
+    let mut plan = Plan::new(
       &self.settings(),
       &watching.setup,
       watching.all_alerts,
       &self.hosts(),
       export,
-    )?)
+    )?;
+    plan.themes = export
+      .themes
+      .as_ref()
+      .map(|choice| ThemePlan::new(choice, &self.themes()))
+      .transpose()?;
+    Ok(plan)
   }
 }
 
@@ -45,6 +51,7 @@ pub struct Plan {
   pub rules: Difference,
   pub servers: Vec<Item<Server>>,
   pub shorter: bool,
+  pub themes: Option<ThemePlan>,
   pub waiting: Waiting,
   pub watch: Vec<Item<Rule>>,
 }
@@ -232,6 +239,7 @@ impl Plan {
       rules,
       servers,
       shorter,
+      themes: None,
       waiting,
       watch,
     })
@@ -262,6 +270,11 @@ impl Plan {
 
   pub fn settings(&self, before: &Settings) -> Result<Settings, Error> {
     let mut settings = self.options.apply(before.clone(), &mut Vec::new());
+    if let Some(themes) = &self.themes {
+      settings = settings
+        .with_theme_dark(Some(themes.dark.clone()))
+        .with_theme_light(Some(themes.light.clone()));
+    }
     for host in before.hosts() {
       settings = settings.without_host(host.name());
     }
@@ -272,6 +285,94 @@ impl Plan {
       settings = settings.with_left_approval(note.clone());
     }
     Ok(settings.with_waiting(self.waiting.clone()))
+  }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct ThemePlan {
+  dark: String,
+  pub files: Vec<(String, Vec<u8>)>,
+  light: String,
+  pub notes: Vec<String>,
+}
+
+impl ThemePlan {
+  pub fn new(selection: &Selection, folder: &Themes) -> Result<Self, Error> {
+    selection.check().map_err(|_| Error::Invalid("Broken themes.".into()))?;
+    let mut plan = Self::default();
+    let mut names = Vec::new();
+    if !selection.colors.is_empty() {
+      match folder.folder().read_dir() {
+        Ok(entries) => {
+          for entry in entries {
+            let file = entry?.file_name().to_string_lossy().into_owned();
+            if file.to_lowercase().ends_with(".theme") {
+              names.push(file[..file.len() - 6].to_owned());
+            }
+          }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+      }
+    }
+    names.sort();
+    let mut choose = |name: &str| -> Result<String, Error> {
+      if let Some(own) = OwnTheme::named(name) {
+        return Ok(own.name().into());
+      }
+      if !selection.colors.contains_key(name) {
+        plan.notes.push(format!(
+          "{name} comes by name alone. If it is missing here, Mako uses its own colors."
+        ));
+        return Ok(name.into());
+      }
+      let mut target = name.to_owned();
+      if let Some(found) = names
+        .iter()
+        .find(|other| other.as_str() == name)
+        .or_else(|| names.iter().find(|other| other.to_lowercase() == name.to_lowercase()))
+      {
+        if folder.read(found).is_ok_and(|theme| selection.same(name, &theme)) {
+          plan.notes.push(format!("Mako keeps {found}. It has the same colors."));
+          return Ok(found.clone());
+        }
+        for n in 2.. {
+          let suffix = format!("-{n}");
+          target = format!("{}{suffix}", name.chars().take(64 - suffix.len()).collect::<String>());
+          if check_name(
+            &target,
+            names
+              .iter()
+              .map(String::as_str)
+              .chain([selection.dark.as_str(), selection.light.as_str()]),
+          )
+          .is_ok()
+          {
+            break;
+          }
+        }
+        plan.notes.push(format!(
+          "{name} comes as {target}, since a theme here has that name and other colors."
+        ));
+      } else {
+        plan.notes.push(format!("Mako adds {name}."));
+      }
+      names.push(target.clone());
+      plan.files.push((
+        target.clone(),
+        selection
+          .text(name)
+          .map_err(|_| Error::Invalid("Broken theme.".into()))?,
+      ));
+      Ok(target)
+    };
+    plan.dark = choose(&selection.dark)?;
+    plan.light = if selection.light == selection.dark {
+      plan.dark.clone()
+    } else {
+      choose(&selection.light)?
+    };
+    Ok(plan)
   }
 }
 

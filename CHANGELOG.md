@@ -12,8 +12,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   Gaps show when Mako had no measurement.
 - Set a latency alert in milliseconds. The watcher measures the round trip from its own computer.
   Older watchers cannot read the file while it holds a latency rule, an open latency alert or a waiting latency message.
-- Export your hosts, options, layouts and alert rules in Options. Keep the file private. It holds host addresses,
-  but no keys, passwords, docs or history.
+- Export your hosts, options, layouts, chosen themes and alert rules in Options. Keep the file private. It holds host
+  addresses, but no keys, passwords, docs or history.
 - Import a setup in Options. Mako saves a copy, restarts and replaces the setup on this computer. The copy cannot
   restore lost keys, approvals or history. Close every other Mako first.
 - After an import, Mako ignores any old key for a new TrueNAS host until you sign in or paste a key.
