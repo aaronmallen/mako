@@ -453,13 +453,15 @@ impl Stage {
 
   /// Draws until this is so.
   fn wait(&mut self, why: &str, mut is_so: impl FnMut(&mut Self) -> bool) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut last = std::time::Instant::now();
+    let deadline = last + Duration::from_secs(10);
     while !is_so(self) {
       assert!(std::time::Instant::now() < deadline, "{why}");
-      let pause = Duration::from_millis(20);
-      std::thread::sleep(pause);
-      // The timers of the app follow a clock of the test.
-      self.cx.background_executor.advance_clock(pause);
+      std::thread::sleep(Duration::from_millis(20));
+      // The timers of the app follow a clock of the test. It keeps up with the real one, also when a draw is slow.
+      let now = std::time::Instant::now();
+      self.cx.background_executor.advance_clock(now - last);
+      last = now;
       self.draw();
     }
   }

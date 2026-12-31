@@ -179,6 +179,12 @@ impl DocsScreen {
     self.log_on(at).undo.is_some()
   }
 
+  /// When Mako last asked for the logs of all hosts, and whether it still reads them.
+  #[cfg(test)]
+  pub const fn changes_asked(&self) -> Option<(std::time::Instant, bool)> {
+    self.changes.asked()
+  }
+
   #[cfg(test)]
   pub fn changes_loaded(&self) -> usize {
     self.changes.page.rows().len()

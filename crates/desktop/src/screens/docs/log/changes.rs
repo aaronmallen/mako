@@ -321,10 +321,14 @@ impl Mako {
     if agents_only && log.picker.of == Some(LogOf::Lab) {
       log.picker.of = None;
     }
-    if log.asked.is_some_and(|(at, busy)| busy || at.elapsed() < EVERY) {
+    let now = cx.background_executor().now();
+    if log
+      .asked
+      .is_some_and(|(at, busy)| busy || now.duration_since(at) < EVERY)
+    {
       return;
     }
-    log.asked = Some((Instant::now(), true));
+    log.asked = Some((now, true));
     log.turn += 1;
     let turn = log.turn;
     let mut fetching: HashSet<_> = self
@@ -437,7 +441,7 @@ impl Mako {
           log.round.problems = round.problems;
           log.problem = None;
           log.update_news();
-          log.asked = Some((Instant::now(), false));
+          log.asked = Some((cx.background_executor().now(), false));
           if this.screen == Screen::Changes {
             log.arrive(cx);
           }

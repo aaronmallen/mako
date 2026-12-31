@@ -673,6 +673,11 @@ impl LogScreen {
   }
 
   #[cfg(test)]
+  pub(super) const fn asked(&self) -> Option<(Instant, bool)> {
+    self.asked
+  }
+
+  #[cfg(test)]
   pub fn current(&self) -> Option<String> {
     self.current.as_ref().map(ToString::to_string)
   }
@@ -736,9 +741,10 @@ impl Mako {
       return self.follow_changes(cx);
     }
     let log = &self.docs.log;
+    let now = cx.background_executor().now();
     let is_due = log
       .asked
-      .is_none_or(|(at, is_waiting)| !is_waiting && at.elapsed() >= EVERY);
+      .is_none_or(|(at, is_waiting)| !is_waiting && now.duration_since(at) >= EVERY);
     let Screen::Host(host) = &self.screen else {
       return;
     };
@@ -747,7 +753,7 @@ impl Mako {
     }
     let host = host.clone();
     let log = &mut self.docs.log;
-    log.asked = Some((Instant::now(), true));
+    log.asked = Some((now, true));
     log.turn += 1;
     let turn = log.turn;
     let latest = log.waiting.as_ref().map(|(read, _)| read).or(log.seen.as_ref());
@@ -766,7 +772,7 @@ impl Mako {
       let _ = this.update(cx, |this, cx| {
         // Any other answer is of a host that the user left, of another folder, or from before a change of the user.
         if this.docs.log.turn == turn && this.docs.log.asked.is_some() {
-          this.docs.log.asked = Some((Instant::now(), false));
+          this.docs.log.asked = Some((cx.background_executor().now(), false));
           let is_fetching = this.fetched(&host).is_some_and(|fetched| !fetched.is_done);
           this.docs.log.take(read, is_fetching, cx);
           this.docs.log.arrive(cx);

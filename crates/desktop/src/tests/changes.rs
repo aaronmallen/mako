@@ -13,6 +13,8 @@ use super::{
 };
 use crate::screens::{docs::LogPlace, docs_folder::Pick};
 
+/// How often Mako looks at the logs again.
+const EVERY: Duration = Duration::from_secs(2);
 const SAVE: &str = if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" };
 const START: &str = "# Change log of the lab\n\n<!-- mako log 1 -->\n\nAll times are in UTC.\n\n## 2026-12-27\n";
 
@@ -37,6 +39,25 @@ fn hosts(stage: &mut Stage, states: Vec<HostState>) {
 
 fn look() -> Event {
   Event::Look(Ok(Box::new(Look::new(mako_model::now(), Inventory::default()))))
+}
+
+/// Has Mako look at the logs again as soon as it may, and checks that it does not look before.
+fn look_again(stage: &mut Stage) {
+  let asked = |stage: &mut Stage| stage.read(|mako| mako.docs.changes_asked()).unwrap();
+  let poll = |stage: &mut Stage| {
+    let mako = stage.mako.clone();
+    stage.cx.update(|cx| mako.update(cx, |mako, cx| mako.follow_log(cx)));
+  };
+  poll(stage);
+  stage.wait("the look did not end", |stage| !asked(stage).1);
+  let last = asked(stage);
+  let clock = stage.cx.background_executor.clone();
+  clock.advance_clock((last.0 + EVERY - Duration::from_millis(1)).duration_since(clock.now()));
+  poll(stage);
+  assert_eq!(asked(stage), last, "it looked too early");
+  clock.advance_clock(Duration::from_millis(1));
+  poll(stage);
+  assert_eq!(asked(stage).0, last.0 + EVERY, "it did not look");
 }
 
 fn ready(stage: &mut Stage) {
@@ -726,6 +747,7 @@ fn it_loads_a_hundred_at_a_time_and_follows_an_outside_edit_while_paused() {
   let before = lab.stage.center("log host \"box\" you-000198".into());
   fs::write(lab.docs.path().join("lab-log.md"), &file).unwrap();
   lab.write_log(&file.replace("Entry 198.", "Changed."));
+  look_again(&mut lab.stage);
   lab.stage.wait("the new lab log above the reader", |stage| {
     stage
       .label("log host \"box\" you-000198")
@@ -736,6 +758,7 @@ fn it_loads_a_hundred_at_a_time_and_follows_an_outside_edit_while_paused() {
   lab.stage.press(&["home"]);
   lab.write_log(&file.replace("Entry 0.", "New switch."));
   fs::remove_file(lab.docs.path().join("lab-log.md")).unwrap();
+  look_again(&mut lab.stage);
   lab.stage.wait("an edit outside", |stage| {
     stage
       .label("log host \"box\" you-000000")
