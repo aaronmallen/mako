@@ -269,13 +269,12 @@ impl Snapshot {
 
   pub fn reading(&self) -> Reading {
     let sum = |rate: fn(&Interface) -> f64| self.interfaces.iter().map(rate).sum::<f64>();
-    let (used, total) = self.volumes.iter().fold((0, 0), |(used, total), volume| {
-      (used + volume.used, total + volume.total)
-    });
+    // A host can say any size, and the sum of two may not fit in 64 bits.
+    let bytes = |size: fn(&Volume) -> u64| self.volumes.iter().map(|volume| u128::from(size(volume))).sum();
     Reading::default()
       .with_at(self.at)
       .with_cpu(Some(self.cpu))
-      .with_disk(percent(used, total))
+      .with_disk(percent(bytes(Volume::used), bytes(Volume::total)))
       .with_download(Some(sum(Interface::download)))
       .with_gpu(self.busiest_gpu().map(Gpu::usage))
       .with_latency(match self.latency {
@@ -283,7 +282,7 @@ impl Snapshot {
         _ => None,
       })
       .with_load(self.load.map(|[one, ..]| one))
-      .with_memory(percent(self.memory.used, self.memory.total))
+      .with_memory(percent(self.memory.used.into(), self.memory.total.into()))
       .with_upload(Some(sum(Interface::upload)))
   }
 }
@@ -321,11 +320,11 @@ impl Volume {
   }
 
   pub fn percent(&self) -> f64 {
-    percent(self.used, self.total).unwrap_or_default()
+    percent(self.used.into(), self.total.into()).unwrap_or_default()
   }
 }
 
-fn percent(part: u64, whole: u64) -> Option<f64> {
+fn percent(part: u128, whole: u128) -> Option<f64> {
   (whole > 0).then(|| (part as f64 / whole as f64 * 100.0).min(100.0))
 }
 
@@ -464,6 +463,19 @@ mod tests {
         assert_eq!(reading.gpu(), None);
         assert_eq!(reading.load(), None);
         assert_eq!(reading.disk(), None);
+      }
+
+      #[test]
+      fn it_sums_the_largest_volumes() {
+        const HALF: u64 = 1 << 63;
+
+        for (used, percent) in [(HALF / 2, 50.0), (HALF, 100.0)] {
+          let volumes = ["a", "b"].map(|name| Volume::new(name, used, HALF));
+          let reading = Snapshot::default().with_volumes(volumes.into()).reading();
+          assert_eq!(reading.disk(), Some(percent));
+        }
+        let empty = Snapshot::default().with_volumes(vec![Volume::new("a", 0, 0)]);
+        assert_eq!(empty.reading().disk(), None);
       }
 
       #[test]
