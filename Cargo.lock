@@ -4694,7 +4694,6 @@ dependencies = [
 name = "mako-files"
 version = "26.12.4"
 dependencies = [
- "mako-model",
  "pretty_assertions",
  "rustix",
  "tempfile",

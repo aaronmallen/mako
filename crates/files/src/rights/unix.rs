@@ -6,7 +6,6 @@ use std::{
   io::Result,
   os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
   path::Path,
-  process::Command,
 };
 
 use super::Rights;
@@ -52,14 +51,9 @@ pub fn make_private(path: &Path) -> Result<()> {
   std::fs::set_permissions(path, Permissions::from_mode(mode & !OTHERS))
 }
 
-/// The name of the user who owns this, or the number after a `#` when the system has no name for it.
+/// The ID of the user who owns this, after a `#` as `sudo -u` takes it. A look for the name could hang.
 pub fn owner(path: &Path) -> Option<String> {
-  let id = path.metadata().ok()?.uid().to_string();
-  let output = Command::new("id").args(["-nu", &id]).output().ok();
-  let name = output
-    .filter(|output| output.status.success())
-    .map(|output| mako_model::clean(&String::from_utf8_lossy(&output.stdout), 64));
-  Some(name.filter(|name| !name.is_empty()).unwrap_or_else(|| format!("#{id}")))
+  Some(format!("#{}", path.metadata().ok()?.uid()))
 }
 
 pub fn read(path: &Path) -> Result<Rights> {
@@ -95,7 +89,7 @@ mod tests {
 
   #[cfg(target_os = "macos")]
   mod access_list {
-    use std::io::ErrorKind;
+    use std::{io::ErrorKind, process::Command};
 
     use pretty_assertions::assert_eq;
 
@@ -118,6 +112,12 @@ mod tests {
         .collect()
     }
 
+    /// The name of this user.
+    fn me() -> String {
+      let output = Command::new("id").arg("-un").output().unwrap();
+      String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
     /// What others may do: read and write.
     fn others(path: &Path) -> (bool, bool) {
       let rights = read(path).unwrap();
@@ -127,7 +127,7 @@ mod tests {
     #[test]
     fn it_counts_what_the_list_lets_others_do_beside_the_mode() {
       let folder = tempfile::tempdir().unwrap();
-      let own = format!("user:{} allow read,write", owner(folder.path()).unwrap());
+      let own = format!("user:{} allow read,write", me());
       let cases = [
         ("user:nobody allow read", (true, false)),
         ("user:nobody allow write", (false, true)),
@@ -174,7 +174,7 @@ mod tests {
     #[test]
     fn it_takes_every_right_of_others_and_none_of_this_user() {
       let folder = tempfile::tempdir().unwrap();
-      let own = format!("user:{} allow list", owner(folder.path()).unwrap());
+      let own = format!("user:{} allow list", me());
       allow(folder.path(), &own);
       allow(folder.path(), "everyone allow list,search,add_file");
       allow(folder.path(), "user:nobody allow readattr");
@@ -195,6 +195,19 @@ mod tests {
         list(folder.path()),
         ["group:everyone deny delete", "group:everyone allow list"]
       );
+    }
+  }
+  mod owner {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_gives_the_id_as_sudo_takes_it() {
+      let folder = tempfile::tempdir().unwrap();
+      let id = rustix::process::geteuid().as_raw();
+      assert_eq!(owner(folder.path()), Some(format!("#{id}")));
+      assert_eq!(owner(&folder.path().join("gone")), None);
     }
   }
 }

@@ -749,7 +749,7 @@ mod tests {
       let folder = Path::new("/home/one/my state");
       let said = wrap(&foreign(folder, Path::new("/"), "revoke 3fa9c21e"));
       assert!(
-        said.contains("mako-agent revoke 3fa9c21e --state '/home/one/my state'"),
+        said.contains("sudo -u '#0' mako-agent revoke 3fa9c21e --state '/home/one/my state'"),
         "{said}"
       );
       let trouble = Trouble::Refused(Refusal::Open(folder.into()));

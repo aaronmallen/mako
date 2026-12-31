@@ -346,7 +346,7 @@ mod approvals {
       let said = command(Path::new("/"), args);
       assert_eq!(said.code, 1);
       let expected = format!(
-        "mako-agent: / belongs to the user root, and these commands work only for that user. Run: sudo -u root \
+        "mako-agent: / belongs to the user #0, and these commands work only for that user. Run: sudo -u '#0' \
          mako-agent {} --state /",
         args.join(" ")
       );
