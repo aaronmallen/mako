@@ -15,6 +15,7 @@ runs:
     - if: runner.os == 'Windows'
       shell: cmd
       run: mbx gc
-    - if: runner.os == 'Linux'
+    # Linux ARM64 packages only the agent, which needs no desktop libraries.
+    - if: runner.os == 'Linux' && inputs.target != 'aarch64-unknown-linux-gnu'
       shell: bash
       run: bash scripts/ci/linux-libraries "${{ inputs.target }}"
