@@ -79,6 +79,7 @@ impl Reports {
       } => match metric {
         RuleMetric::Cpu | RuleMetric::Download | RuleMetric::Memory | RuleMetric::Upload => Reported::Yes,
         RuleMetric::Gpu => self.gpu,
+        RuleMetric::Latency => Reported::Unknown,
         RuleMetric::Load => self.load,
       },
       Condition::Temperature {

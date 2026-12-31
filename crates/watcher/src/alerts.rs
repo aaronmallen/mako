@@ -1089,7 +1089,7 @@ mod tests {
     }
 
     mod metric {
-      use mako_model::{Gpu, RuleMetric, Sensor};
+      use mako_model::{Gpu, Latency, RuleMetric, Sensor};
       use pretty_assertions::assert_eq;
 
       use super::*;
@@ -1232,6 +1232,35 @@ mod tests {
           );
         }
         assert_eq!(stay(&mut lab, 600, 100.0), NONE);
+      }
+
+      #[test]
+      fn it_starts_and_ends_latency_alerts_across_missed_replies() {
+        let mut lab = lab(Condition::Metric {
+          limit: 5000.0,
+          metric: RuleMetric::Latency,
+          minutes: 1,
+        });
+        let mut pass = |seconds, latency| {
+          lab.pass_with(seconds, |_, second| {
+            second
+              .is_multiple_of(10)
+              .then(|| Report::Reading(Box::new(Snapshot::default().with_latency(latency))))
+          })
+        };
+        let high = Latency::Milliseconds(6000.0);
+        let low = Latency::Milliseconds(5000.0);
+        assert_eq!(pass(70, Latency::Pending), NONE);
+        assert_eq!(pass(30, high), NONE);
+        assert_eq!(pass(30, Latency::Busy), NONE);
+        assert_eq!(pass(30, high), NONE);
+        assert_eq!(pass(10, Latency::NoAnswer), NONE);
+        assert_eq!(pass(30, high), ["start Latency over 5000 for 1: 6000"]);
+        assert_eq!(pass(60, low), NONE);
+        assert_eq!(pass(10, low), ["end Latency over 5000 for 1: 5000"]);
+        assert_eq!(pass(70, high), ["start Latency over 5000 for 1: 6000"]);
+        assert_eq!(pass(60, Latency::NoAnswer), NONE);
+        assert_eq!(pass(10, Latency::NoAnswer), ["end Latency over 5000 for 1: ?"]);
       }
 
       #[test]

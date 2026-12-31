@@ -14,12 +14,12 @@ use std::{
 
 use mako_config::{File, Host, Keyring, Settings, SourceType};
 use mako_model::{
-  Bytes, ChangeId, ChangeResult, Destination, Instruction, Item, ItemId, Outside, Rule, RuleHosts, Secret, Service,
-  Setup, UpdateOrders, UpdateState, Volume,
+  Bytes, ChangeId, ChangeResult, Condition, Destination, Instruction, Item, ItemId, Outside, Rule, RuleHosts,
+  RuleMetric, Secret, Service, Setup, UpdateOrders, UpdateState, Volume,
 };
 use mako_sources::{
   agent_stand_in::StandIn as OtherAgent,
-  stand_in::{Answer as NasAnswer, NEWEST, StandIn as Nas},
+  stand_in::{Answer as NasAnswer, NEWEST, OnPing, StandIn as Nas},
 };
 use mako_stand_in::{
   Certificate, Received, Reply, Site,
@@ -283,6 +283,7 @@ impl Hosts {
     {
       let mut script = nas.script();
       script.key = (key(), Place::KeyOwner.mark());
+      script.on_ping = OnPing::Delay(Duration::from_millis(100));
       script.updates = stats(90);
     }
     nas.on("app.query", |_| NasAnswer::Result(json!([app("CRASHED", true)])));
@@ -827,7 +828,16 @@ fn setup(sites: &Sites) -> Setup {
   let outside = marked_address(&address(&sites.outside), Place::OutsidePassword, Place::OutsidePath);
   let destinations = sites.destinations();
   let everywhere: Vec<_> = destinations.iter().map(Item::id).collect();
-  let marked = leaks::setup();
+  let mut marked = leaks::setup();
+  let latency = Condition::Metric {
+    limit: 50.0,
+    metric: RuleMetric::Latency,
+    minutes: 1,
+  };
+  marked.rules.push(Item::new(
+    id(27),
+    Rule::new("Slow link", latency, RuleHosts::Every, Vec::new(), None),
+  ));
   let rules = marked.rules.iter().map(|item| {
     let (name, condition) = (item.value().name(), item.value().condition());
     let rule = Rule::new(name, condition, RuleHosts::Every, everywhere.clone(), None);
@@ -985,6 +995,7 @@ mod run_with {
       "cpu_temperature",
       "disk",
       "host_down",
+      "latency",
     ]
     .map(str::to_owned)
     .into();
@@ -1029,7 +1040,7 @@ mod run_with {
       kinds(&sites.webhook, "ended").contains("host_down")
     })
     .await;
-    for rule in [21, 22, 24, 26] {
+    for rule in [21, 22, 24, 26, 27] {
       // It changed when the destination went.
       let remove = json!({ "id": id(rule), "version": 2 });
       let removed = mako.change(json!({ "edit": { "rule": { "remove": remove } } })).await;

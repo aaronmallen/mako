@@ -126,6 +126,7 @@ const fn code(kind: Kind) -> &'static str {
     Kind::Gpu => "gpu",
     Kind::GpuTemperature => "gpu_temperature",
     Kind::HostDown => "host_down",
+    Kind::Latency => "latency",
     Kind::Load => "load",
     Kind::Memory => "memory",
     Kind::Upload => "upload",

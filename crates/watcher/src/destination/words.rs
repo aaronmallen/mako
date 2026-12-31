@@ -116,6 +116,7 @@ pub(super) const fn kind(kind: Kind) -> &'static str {
     Kind::Gpu => "GPU",
     Kind::GpuTemperature => "GPU temperature",
     Kind::HostDown => "Host down",
+    Kind::Latency => "Latency",
     Kind::Load => "Load",
     Kind::Memory => "Memory",
     Kind::Upload => "Upload",
@@ -146,7 +147,7 @@ pub(super) fn sentence(message: &Message) -> &'static str {
     Kind::AppCrashed => "An app on TrueNAS crashed.",
     Kind::AppNeedsAction => "An app on TrueNAS needs action.",
     Kind::AppUpdate => "A newer version of an app on TrueNAS is out.",
-    Kind::Cpu | Kind::Download | Kind::Gpu | Kind::Load | Kind::Memory | Kind::Upload => {
+    Kind::Cpu | Kind::Download | Kind::Gpu | Kind::Latency | Kind::Load | Kind::Memory | Kind::Upload => {
       "The value stayed over its limit for the whole time."
     }
     Kind::CpuTemperature | Kind::GpuTemperature => "The temperature stayed over its limit for the whole time.",
@@ -266,6 +267,7 @@ fn trouble(facts: &Facts, plain: fn(&str) -> String) -> String {
     Kind::Cpu | Kind::CpuTemperature => "CPU".to_owned(),
     Kind::Download => "download".to_owned(),
     Kind::Gpu | Kind::GpuTemperature => "GPU".to_owned(),
+    Kind::Latency => "latency".to_owned(),
     Kind::Load => "load".to_owned(),
     Kind::Memory => "memory".to_owned(),
     Kind::Upload => "upload".to_owned(),
@@ -279,6 +281,7 @@ const fn unit(kind: Kind) -> &'static str {
   match kind.unit() {
     Some(Unit::Celsius) => " °C",
     Some(Unit::MegabitsPerSecond) => " Mbit/s",
+    Some(Unit::Milliseconds) => " ms",
     Some(Unit::Percent) => "%",
     Some(Unit::Load) | None => "",
   }
@@ -414,12 +417,15 @@ mod tests {
         "Ended: nas-01, download over 90 Mbit/s, last 93.4",
         "nas-01: GPU over 90% for 5 minutes, now 93.4%",
         "Ended: nas-01, GPU over 90%, last 93.4%",
+        "nas-01: latency over 90 ms for 5 minutes, now 93.4 ms",
+        "Ended: nas-01, latency over 90 ms, last 93.4 ms",
         "nas-01: load over 90 for 5 minutes, now 93.4",
         "Ended: nas-01, load over 90, last 93.4",
         "nas-01: memory over 90% for 5 minutes, now 93.4%",
         "Ended: nas-01, memory over 90%, last 93.4%",
         "nas-01: upload over 90 Mbit/s for 5 minutes, now 93.4",
         "Ended: nas-01, upload over 90 Mbit/s, last 93.4",
+        "Ended: nas-01, latency over 90 ms",
         "Mako test: nothing is wrong",
       ];
       assert_eq!(lines, expected);

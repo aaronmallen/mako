@@ -8,6 +8,7 @@ pub fn amount(metric: RuleMetric, value: f64) -> String {
   match metric {
     RuleMetric::Cpu | RuleMetric::Gpu | RuleMetric::Memory => percent(value),
     RuleMetric::Download | RuleMetric::Upload => format!("{} Mbit/s", decimal(value)),
+    RuleMetric::Latency => format!("{} ms", decimal(value)),
     RuleMetric::Load => decimal(value).to_string(),
   }
 }
@@ -174,6 +175,7 @@ pub const fn metric(metric: RuleMetric) -> &'static str {
     RuleMetric::Cpu => "CPU",
     RuleMetric::Download => "Download",
     RuleMetric::Gpu => "GPU",
+    RuleMetric::Latency => "Latency",
     RuleMetric::Load => "Load",
     RuleMetric::Memory => "Memory",
     RuleMetric::Upload => "Upload",
@@ -352,6 +354,10 @@ mod tests {
           "Host down for 1,440 minutes",
         ),
         (metric(RuleMetric::Cpu, 90.0, 5), "CPU over 90% for 5 minutes"),
+        (
+          metric(RuleMetric::Latency, 100.0, 5),
+          "Latency over 100 ms for 5 minutes",
+        ),
         (metric(RuleMetric::Load, 8.5, 1), "Load over 8.5 for 1 minute"),
         (
           metric(RuleMetric::Upload, 40.0, 30),
@@ -435,7 +441,7 @@ mod tests {
     }
 
     #[test]
-    fn it_has_words_for_each_of_the_14_kinds() {
+    fn it_has_words_for_each_kind() {
       let metric = |metric, value, limit| {
         say(&Trouble::Metric {
           limit,
@@ -457,6 +463,7 @@ mod tests {
         metric(RuleMetric::Load, 71.24, 64.0),
         metric(RuleMetric::Download, 1940.0, 800.0),
         metric(RuleMetric::Upload, 512.0, 400.0),
+        metric(RuleMetric::Latency, 240.0, 100.0),
         say(&Trouble::DiskFull {
           disk: "/srv".into(),
           limit: 90.0,
@@ -495,6 +502,7 @@ mod tests {
           "Load: Load at 71.2. The limit is 64.",
           "Download: Download at 1940 Mbit/s. The limit is 800 Mbit/s.",
           "Upload: Upload at 512 Mbit/s. The limit is 400 Mbit/s.",
+          "Latency: Latency at 240 ms. The limit is 100 ms.",
           "Disk nearly full: Disk /srv is 90.4% full. The limit is 90%.",
           "CPU temperature: CPU at 91 °C. The limit is 85 °C.",
           "GPU temperature: GPU at 84.3 °C. The limit is 84 °C.",

@@ -80,6 +80,7 @@ impl Facts {
         RuleMetric::Cpu => Kind::Cpu,
         RuleMetric::Download => Kind::Download,
         RuleMetric::Gpu => Kind::Gpu,
+        RuleMetric::Latency => Kind::Latency,
         RuleMetric::Load => Kind::Load,
         RuleMetric::Memory => Kind::Memory,
         RuleMetric::Upload => Kind::Upload,
@@ -173,6 +174,7 @@ pub enum Kind {
   Gpu,
   GpuTemperature,
   HostDown,
+  Latency,
   Load,
   Memory,
   Upload,
@@ -185,6 +187,7 @@ impl Kind {
       Self::Cpu | Self::Disk | Self::Gpu | Self::Memory => Some(Unit::Percent),
       Self::CpuTemperature | Self::GpuTemperature => Some(Unit::Celsius),
       Self::Download | Self::Upload => Some(Unit::MegabitsPerSecond),
+      Self::Latency => Some(Unit::Milliseconds),
       Self::Load => Some(Unit::Load),
       Self::AgentUpdate | Self::AppCrashed | Self::AppNeedsAction | Self::AppUpdate | Self::HostDown => None,
     }
@@ -312,6 +315,7 @@ pub enum Unit {
   Celsius,
   Load,
   MegabitsPerSecond,
+  Milliseconds,
   Percent,
 }
 
@@ -509,12 +513,20 @@ pub(crate) mod tests {
       };
       [start.into(), end.into()]
     });
-    alerts.chain([Message::test(5000)]).collect()
+    let missing = Trouble::Metric {
+      limit: 90.0,
+      metric: RuleMetric::Latency,
+      minutes: 5,
+      value: None,
+    };
+    alerts
+      .chain([change(missing, true).into(), Message::test(5000)])
+      .collect()
   }
 
   /// One alert of each kind. The names and versions hold the marks of the leak helper.
   pub(crate) fn troubles() -> Vec<Trouble> {
-    use RuleMetric::{Cpu, Download, Gpu, Load, Memory, Upload};
+    use RuleMetric::{Cpu, Download, Gpu, Latency, Load, Memory, Upload};
     let (app, version) = (|| Place::App.mark(), Place::AppVersion.mark());
     let metric = |metric| Trouble::Metric {
       limit: 90.0,
@@ -551,7 +563,7 @@ pub(crate) mod tests {
       temperature(Sensor::Cpu),
       temperature(Sensor::Gpu),
     ];
-    troubles.extend([Cpu, Download, Gpu, Load, Memory, Upload].map(metric));
+    troubles.extend([Cpu, Download, Gpu, Latency, Load, Memory, Upload].map(metric));
     troubles
   }
 

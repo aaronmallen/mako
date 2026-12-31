@@ -100,7 +100,7 @@ Every field is always there. It is `null` when it does not apply or when Mako do
 | `item` | text | The name of the disk, pool or app, up to 200 characters |
 | `value` | number | The value that started or ended the alert, with one decimal at most |
 | `limit` | number | The limit in the rule |
-| `unit` | text | What `value` and `limit` count: `percent`, `load`, `megabits_per_second` or `celsius` |
+| `unit` | text | What `value` and `limit` count: `percent`, `load`, `megabits_per_second`, `milliseconds` or `celsius` |
 | `minutes` | number | How long the value has to stay over the limit before an alert starts |
 | `reason` | text | Why a host is down: `no_answer`, `login_refused`, `certificate_changed`, `agent_too_old` or `cannot_read` |
 | `current_version` | text | The version that has an update, up to 50 characters |
@@ -117,7 +117,7 @@ The kinds, and the fields that go with each:
 | Kind | Fields |
 | --- | --- |
 | `host_down` | `reason` |
-| `cpu`, `gpu`, `memory`, `load`, `download`, `upload` | `value`, `limit`, `unit`, `minutes` |
+| `cpu`, `gpu`, `memory`, `load`, `download`, `upload`, `latency` | `value`, `limit`, `unit`, `minutes` |
 | `cpu_temperature`, `gpu_temperature` | `value`, `limit`, `unit`, `minutes` |
 | `disk` | `item`, `value`, `limit`, `unit` |
 | `app_crashed`, `app_needs_action` | `item` |

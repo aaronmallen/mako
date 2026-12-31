@@ -184,6 +184,7 @@ pub enum RuleMetric {
   Cpu,
   Download,
   Gpu,
+  Latency,
   Load,
   Memory,
   Upload,
@@ -194,6 +195,7 @@ impl RuleMetric {
     match self {
       Self::Cpu | Self::Gpu | Self::Memory => Limits::PERCENT,
       Self::Download | Self::Upload => Limits::whole(1.0, 100_000.0),
+      Self::Latency => Limits::whole(1.0, 5000.0),
       Self::Load => Limits {
         decimals: 1,
         highest: 1000.0,
@@ -333,6 +335,7 @@ mod tests {
           (RuleMetric::Cpu, 1.0, 99.0),
           (RuleMetric::Gpu, 1.0, 99.0),
           (RuleMetric::Memory, 1.0, 99.0),
+          (RuleMetric::Latency, 1.0, 5000.0),
           (RuleMetric::Load, 0.1, 1000.0),
           (RuleMetric::Download, 1.0, 100_000.0),
           (RuleMetric::Upload, 1.0, 100_000.0),
@@ -358,6 +361,7 @@ mod tests {
         };
         assert_eq!(metric(RuleMetric::Load, 0.7, 5), None);
         assert_eq!(metric(RuleMetric::Load, 8.25, 5), decimals(1));
+        assert_eq!(metric(RuleMetric::Latency, 1.5, 5), decimals(0));
         assert_eq!(metric(RuleMetric::Cpu, 90.5, 5), decimals(0));
       }
     }

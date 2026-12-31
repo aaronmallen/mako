@@ -138,7 +138,7 @@ impl Draft {
       self.measure = measure;
       self.typed = None;
       let start = match measure {
-        Measure::Load | Measure::Network => String::new(),
+        Measure::Latency | Measure::Load | Measure::Network => String::new(),
         Measure::Percent => PERCENT.to_owned(),
         Measure::Temperature => self.unit.starting_limit().to_string(),
       };
@@ -200,6 +200,7 @@ impl Draft {
       Kind::Metric => Some(match self.metric {
         RuleMetric::Cpu | RuleMetric::Gpu | RuleMetric::Memory => Measure::Percent,
         RuleMetric::Download | RuleMetric::Upload => Measure::Network,
+        RuleMetric::Latency => Measure::Latency,
         RuleMetric::Load => Measure::Load,
       }),
       Kind::Temperature => Some(Measure::Temperature),
@@ -380,6 +381,12 @@ impl Draft {
       (Kind::Metric, RuleMetric::Gpu, _) => {
         "The busiest GPU counts. It has to stay over the limit for the whole time.".into()
       }
+      (Kind::Metric, RuleMetric::Latency, _) => {
+        "The round trip from the computer that the watcher runs on. It has to stay over the limit for the whole time. \
+         A good limit depends on the link: look at the Latency graph on Overview first. A host that does not answer \
+         makes no latency alert. That is what “Host down” is for."
+          .into()
+      }
       (Kind::Metric, RuleMetric::Load, _) => "The 1 minute average. A host with 8 cores is busy at about 8.".into(),
       (Kind::Metric, RuleMetric::Download | RuleMetric::Upload, _) => {
         "The number on Overview: the network interfaces of a host together, without loopback and most virtual ones. \
@@ -498,6 +505,7 @@ impl Draft {
 
   fn limit_problem(&self, problem: &Problem, cx: &App) -> String {
     let sign = match self.measure {
+      Measure::Latency => " ms".into(),
       Measure::Load => String::new(),
       Measure::Network => " Mbit/s".into(),
       Measure::Percent => " %".into(),
@@ -529,6 +537,7 @@ impl Draft {
   /// The numbers that the field of the limit takes, in the unit that shows.
   fn limits(&self) -> Limits {
     match self.measure {
+      Measure::Latency => RuleMetric::Latency.limits(),
       Measure::Load => RuleMetric::Load.limits(),
       Measure::Network => RuleMetric::Download.limits(),
       Measure::Percent => Limits::PERCENT,
@@ -799,6 +808,7 @@ impl Mako {
 /// What the number of a limit counts. A limit stays when the condition changes to one that counts the same.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Measure {
+  Latency,
   Load,
   Network,
   Percent,
@@ -1040,6 +1050,7 @@ impl Fields for RuleFields {
       .map(|(choice, label)| (label, choice == sensor, (kind, metric, choice)));
     let limit = draft.counts().map(|measure| {
       let (label, after) = match measure {
+        Measure::Latency => ("Over", "ms"),
         Measure::Load => ("Over", "(the 1 minute average)"),
         Measure::Network => ("Over", "Mbit/s"),
         Measure::Percent if kind == Kind::Disk => ("Full over", "%"),
@@ -1259,6 +1270,7 @@ const fn own_name(kind: Kind, metric: RuleMetric, sensor: Sensor) -> &'static st
     (Kind::Metric, RuleMetric::Cpu, _) => "High CPU",
     (Kind::Metric, RuleMetric::Download, _) => "High download",
     (Kind::Metric, RuleMetric::Gpu, _) => "High GPU",
+    (Kind::Metric, RuleMetric::Latency, _) => "High latency",
     (Kind::Metric, RuleMetric::Load, _) => "High load",
     (Kind::Metric, RuleMetric::Memory, _) => "High memory",
     (Kind::Metric, RuleMetric::Upload, _) => "High upload",

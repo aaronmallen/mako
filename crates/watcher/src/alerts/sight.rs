@@ -269,6 +269,7 @@ fn metric_value(snapshot: &Snapshot, metric: RuleMetric) -> Option<f64> {
     RuleMetric::Cpu => reading.cpu(),
     RuleMetric::Download => reading.download().map(megabits),
     RuleMetric::Gpu => reading.gpu(),
+    RuleMetric::Latency => reading.latency(),
     RuleMetric::Load => reading.load(),
     RuleMetric::Memory => reading.memory(),
     RuleMetric::Upload => reading.upload().map(megabits),
