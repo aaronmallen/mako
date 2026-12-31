@@ -1085,6 +1085,17 @@ mod tests {
 
       use super::*;
 
+      /// The starts of so many new alerts.
+      fn starts(count: usize) -> Vec<Change> {
+        let alerts = (0..count).map(|number| alert(&number.to_string(), 0));
+        let changes = alerts.map(|alert| Change {
+          alert,
+          at: 0,
+          is_end: false,
+        });
+        changes.collect()
+      }
+
       #[test]
       fn it_gives_up_the_oldest_start_that_was_never_tried_when_too_many_wait() {
         let mut lab = Lab::new(1);
@@ -1156,28 +1167,45 @@ mod tests {
       }
 
       #[test]
-      fn it_stays_quick_with_full_lines_everywhere() {
+      fn it_makes_room_for_new_starts_at_every_destination() {
         let mut lab = Lab::new(20);
-        let changes = |count: usize| {
-          let alerts = (0..count).map(|number| alert(&number.to_string(), 0));
-          let changes = alerts.map(|alert| Change {
-            alert,
-            at: 0,
-            is_end: false,
-          });
-          changes.collect::<Vec<_>>()
-        };
-        lab.deliveries.take_changes(lab.now, changes(place::LINE));
-        let start = Instant::now();
-        lab.deliveries.take_changes(lab.now, changes(10));
+        lab.deliveries.take_changes(lab.now, starts(place::LINE));
+        lab.deliveries.take_changes(lab.now, starts(10));
+        for number in 1..=20 {
+          let status = lab.status(number);
+          assert_eq!((status.waiting, status.lost.unwrap().count), (place::LINE, 10));
+        }
         let jobs = lab.deliveries.take(lab.now);
         assert_eq!(jobs.len(), 20);
         for job in jobs {
           lab.deliveries.done(lab.now, job.place, ARRIVED);
         }
-        lab.deliveries.statuses(lab.now).for_each(drop);
-        // It takes a few milliseconds. The limit leaves room for a busy build machine.
-        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        assert!((1..=20).all(|number| lab.status(number).waiting == place::LINE - 1));
+      }
+
+      #[ignore = "it measures time, so run it alone and in a release build"]
+      #[test]
+      fn it_stays_quick_with_full_lines_everywhere() {
+        let mut lab = Lab::new(20);
+        lab.deliveries.take_changes(lab.now, starts(place::LINE));
+        let samples = (0..5).map(|_| {
+          let changes = starts(10);
+          let start = Instant::now();
+          lab.deliveries.take_changes(lab.now, changes);
+          // Each destination takes ten starts.
+          for _ in 0..10 {
+            for job in lab.deliveries.take(lab.now) {
+              lab.deliveries.done(lab.now, job.place, ARRIVED);
+            }
+          }
+          lab.deliveries.statuses(lab.now).for_each(drop);
+          start.elapsed()
+        });
+        // Something else on the computer can hold up one of them, but not all.
+        let took = samples.min().unwrap();
+        // Only a release build has to be fast.
+        assert!(cfg!(debug_assertions) || took < Duration::from_millis(100), "{took:?}");
+        println!("ten starts took {took:?}");
       }
     }
 

@@ -1591,6 +1591,23 @@ mod tests {
 
       use super::*;
 
+      /// Two hundred hosts and a hundred rules for all of them.
+      fn full_lab() -> Lab {
+        let mut lab = Lab::new();
+        for number in 2..=200 {
+          lab.add_host(number);
+        }
+        for number in 1..=100 {
+          lab.add_rule(
+            number,
+            Condition::HostDown {
+              minutes: 5,
+            },
+          );
+        }
+        lab
+      }
+
       mod host_down {
         use pretty_assertions::assert_eq;
 
@@ -1716,27 +1733,31 @@ mod tests {
         }
       }
 
+      #[ignore = "it measures time, so run it alone and in a release build"]
       #[test]
       fn it_is_fast_with_a_full_setup() {
-        let mut lab = Lab::new();
-        for number in 2..=200 {
-          lab.add_host(number);
-        }
-        for number in 1..=100 {
-          lab.add_rule(
-            number,
-            Condition::HostDown {
-              minutes: 5,
-            },
-          );
-        }
-        lab.pass(1);
-        let started = Instant::now();
-        assert_eq!(lab.alerts.step(lab.now), []);
-        let took = started.elapsed();
+        let mut lab = full_lab();
+        let samples = (0..20).map(|_| {
+          lab.now.steady += Duration::from_secs(1);
+          lab.now.wall += 1000;
+          let started = Instant::now();
+          lab.alerts.step(lab.now);
+          started.elapsed()
+        });
+        // Something else on the computer can hold up one of them, but not all.
+        let took = samples.min().unwrap();
         // Only a release build has to be fast.
         assert!(cfg!(debug_assertions) || took < Duration::from_millis(10), "{took:?}");
         println!("one step took {took:?}");
+      }
+
+      #[test]
+      fn it_starts_nothing_early_with_a_full_setup() {
+        let mut lab = full_lab();
+        assert_eq!(lab.pass(299), NONE);
+        lab.now.steady += Duration::from_secs(1);
+        lab.now.wall += 1000;
+        assert_eq!(lab.alerts.step(lab.now).len(), 200 * 100);
       }
     }
   }
