@@ -1,7 +1,7 @@
 use mako_config::Temperature;
 use mako_model::{
-  Alert, Condition, DownReason, EditRefusal, Item, ListKind, Reported, Rule, RuleHosts, Sensor, ShownItem, Trouble,
-  Watching,
+  Alert, Condition, DownReason, EditRefusal, HostSource, Item, ListKind, Reported, Rule, RuleHosts, Sensor, ShownItem,
+  Trouble, WatchedHost, Watching,
 };
 use pretty_assertions::assert_eq;
 
@@ -155,6 +155,13 @@ fn it_adds_a_rule_of_each_condition() {
       r#"{"metric":{"limit":40.0,"metric":"upload","minutes":5}}"#,
     ),
     (
+      vec![("Which metric", "Latency")],
+      vec![("rule-limit", "100")],
+      "Latency over 100 ms for 5 minutes",
+      "High latency",
+      r#"{"metric":{"limit":100.0,"metric":"latency","minutes":5}}"#,
+    ),
+    (
       vec![("What it alerts on", "Disk nearly full")],
       vec![],
       "A disk or pool over 90% full",
@@ -225,6 +232,64 @@ fn it_adds_no_rule_to_100() {
   });
   lab.stage.click("rules-add");
   assert!(!lab.stage.shows("alert-form"));
+}
+
+#[test]
+fn it_changes_a_latency_rule_after_the_watcher_returns_it() {
+  let mut lab = Lab::with_size(560.0, 3200.0);
+  lab.stage.click("rules-add");
+  lab.fill("rule-minutes", "12");
+  lab.pick("Which metric", "Latency");
+  assert_eq!(
+    lab.sentence(),
+    "This rule says: Latency over … ms for 12 minutes, on every host, to no destination."
+  );
+  assert!(lab.stage.label("rule-hint").unwrap().contains("the watcher runs on"));
+  lab.stage.save("latency-rule-empty");
+  lab.fill("rule-limit", "123");
+  lab.pick("Which metric", "CPU");
+  assert!(lab.sentence().contains("CPU over 90% for 12 minutes"));
+  lab.pick("Which metric", "Latency");
+  assert!(lab.sentence().contains("Latency over … ms for 12 minutes"));
+  lab.fill("rule-limit", "5000");
+  lab.save_rule();
+  let sent: serde_json::Value = serde_json::from_str(&lab.last_sent()).unwrap();
+  let rule: Rule = serde_json::from_value(sent["instruction"]["edit"]["rule"]["add"].clone()).unwrap();
+  assert_eq!(rule.name(), "High latency");
+  let mut list = watching();
+  list.setup.rules.push(Item::new(id(40), rule));
+  lab.show(list.clone());
+  let row = format!("rule-{}", String::from(id(40)));
+  lab.pass("the rule did not come", |stage| stage.find(row.clone()).is_some());
+  lab.edit(40);
+  assert!(lab.sentence().contains("Latency over 5,000 ms for 12 minutes"));
+  lab.fill("rule-name", "Mine");
+  lab.fill("rule-limit", "99");
+  assert!(lab.sentence().contains("Latency over 99 ms for 12 minutes"));
+  lab.say(saved_as(id(40), Some(2)));
+  lab.stage.click("alert-form-save");
+  lab.pass("the form stays", |stage| !stage.shows("alert-form"));
+  assert!(lab.last_sent().contains(r#""limit":99.0,"metric":"latency""#));
+  let sent: serde_json::Value = serde_json::from_str(&lab.last_sent()).unwrap();
+  let changed: Rule = serde_json::from_value(sent["instruction"]["edit"]["rule"]["replace"]["value"].clone()).unwrap();
+  list.setup.rules[2] = list.setup.rules[2].changed(changed);
+  lab.show(list);
+  lab.pass("the edit did not come", |stage| {
+    stage.label(&row).is_some_and(|s| s.contains("Mine"))
+  });
+  lab.edit(40);
+  assert!(lab.sentence().contains("Latency over 99 ms for 12 minutes"));
+  lab.alerts_on("Host down");
+  lab.save_rule();
+  assert!(lab.last_sent().contains(r#""host_down":{"minutes":12}"#));
+  assert!(lab.last_sent().contains(r#""name":"Mine""#));
+  lab
+    .stage
+    .click(SharedString::from(format!("rule-remove-{}", String::from(id(40)))));
+  lab.say(saved_as(id(40), None));
+  lab.stage.click("alert-form-save");
+  lab.pass("the form stays", |stage| !stage.shows("alert-form"));
+  assert!(lab.last_sent().contains(r#""rule":{"remove""#));
 }
 
 #[test]
@@ -545,6 +610,16 @@ fn it_says_at_each_field_what_is_wrong() {
     ("CPU", "rule-limit", "95.5", "Only whole numbers work here, such as 96."),
     ("CPU", "rule-limit", "0", "The lowest is 1 %."),
     ("CPU", "rule-limit", "100", "The highest is 99 %."),
+    ("Latency", "rule-limit", "", "Type a limit."),
+    ("Latency", "rule-limit", "fast", "“fast” is not a number."),
+    (
+      "Latency",
+      "rule-limit",
+      "12.5",
+      "Only whole numbers work here, such as 13.",
+    ),
+    ("Latency", "rule-limit", "0", "The lowest is 1 ms."),
+    ("Latency", "rule-limit", "5001", "The highest is 5,000 ms."),
     (
       "Load",
       "rule-limit",
@@ -693,6 +768,44 @@ fn it_says_which_alerts_end_and_settles_a_clash() {
   lab.stage.click("notice-Keep mine");
   lab.pass("the form stays", |stage| !stage.shows("alert-form"));
   assert_eq!(asked(&lab.watcher, "\"version\":2"), 1);
+}
+
+#[test]
+fn it_says_which_hosts_can_report_latency() {
+  let mut lab = Lab::with_size(560.0, 3200.0);
+  lab.stage.turn_theme(Mode::Light);
+  let mut list = watching();
+  list.setup.hosts[0] = Item::new(id(1), WatchedHost::new("desk", "", HostSource::Local).shown());
+  list.hosts[0].health.reports.latency = Reported::No;
+  list.hosts[1].health.reports.latency = Reported::Yes;
+  lab.show(list);
+  lab.stage.click("rules-add");
+  lab.stage.click("rule-limit");
+  lab.stage.press(&["shift-tab", "enter"]);
+  assert!(lab.sentence().contains("Latency over … ms for 5 minutes"));
+  lab.fill("rule-limit", "100");
+  lab.pick("Hosts", "Some hosts");
+  lab.pass("the reports did not come", |stage| {
+    stage
+      .label(&format!("rule-host-{}", String::from(id(1))))
+      .is_some_and(|s| s.contains("desk"))
+  });
+  assert_eq!(
+    lab.tick("host", 1).0,
+    "desk, This computer, cannot report this: the watcher runs on it"
+  );
+  assert_eq!(lab.tick("host", 2).0, "pi, Agent");
+  assert_eq!(lab.tick("host", 3).0, "tower, Agent, not known yet");
+  lab.toggle("host", 1);
+  assert!(
+    lab
+      .stage
+      .label("rule-hosts-note")
+      .unwrap()
+      .contains("the watcher runs on it")
+  );
+  lab.stage.save("latency-rule-local");
+  lab.save_rule();
 }
 
 #[test]

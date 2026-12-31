@@ -114,14 +114,15 @@ says so on the Alerts page, and the [outside address](#when-the-watcher-stops) l
 The watcher sends nothing until you add a rule and a destination on Alerts. It reads only the hosts that a rule covers,
 with the settings and keys of Mako, so it needs nothing on the hosts and no [approval](#approve-a-mako). An SSH host
 uses the login of your user on this computer, as Mako does. It watches this computer too, but "Host down" cannot alert
-for it, since the watcher stops with it.
+for it, since the watcher stops with it. Latency measures the round trip from the watcher to another host, so this
+computer has no latency. Use "Host down" to hear when a host stops answering.
 
 A rule watches for one of these:
 
 | Condition | An alert starts when |
 | --- | --- |
 | Host down | The watcher has not reached the host for a set time, or a refused login or a changed certificate stopped it |
-| Metric over a limit | CPU, GPU, memory, load or network stays over a limit for a set time |
+| Metric over a limit | CPU, GPU, memory, load, network or latency in milliseconds stays over a limit for a set time |
 | Disk nearly full | One disk or pool passes a limit. Each is looked at by itself |
 | Temperature over a limit | CPU or GPU temperature stays over a limit |
 | TrueNAS app trouble | An app crashed or needs action. "Needs action" exists from TrueNAS 27 |

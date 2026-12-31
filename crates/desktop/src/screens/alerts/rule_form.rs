@@ -479,6 +479,11 @@ impl Draft {
     }
     if cannot.len() == covered.len() {
       let which = if self.is_every { "hosts" } else { "chosen hosts" };
+      if self.counts() == Some(Measure::Latency) {
+        let note =
+          format!("None of the {which} can report this now, so the rule alerts on nothing: the watcher runs on it.");
+        return Some((note, true));
+      }
       let note = format!("None of the {which} can report this, so the rule sends nothing. It still saves.");
       return Some((note, true));
     }
@@ -599,10 +604,16 @@ impl Draft {
 
   /// Reads the rule back as a sentence.
   fn sentence(&self, mako: &Mako, cx: &App) -> String {
-    let Ok(condition) = self.condition(cx) else {
-      return "This rule is not complete yet. Type each number.".into();
+    let condition = match self.condition(cx) {
+      Ok(condition) => words::condition(condition, self.unit),
+      Err(_) if self.counts() == Some(Measure::Latency) && self.limit.read(cx).value().trim().is_empty() => {
+        let Ok(minutes) = Limits::MINUTES.parse(&self.minutes.read(cx).value()) else {
+          return "This rule is not complete yet. Type each number.".into();
+        };
+        format!("Latency over … ms for {}", words::minutes(minutes as u32))
+      }
+      Err(_) => return "This rule is not complete yet. Type each number.".into(),
     };
-    let condition = words::condition(condition, self.unit);
     let hosts = match self.covers() {
       RuleHosts::Every => "every host".to_owned(),
       RuleHosts::Some(hosts) => {
@@ -1071,6 +1082,7 @@ impl Fields for RuleFields {
       RuleMetric::Load,
       RuleMetric::Download,
       RuleMetric::Upload,
+      RuleMetric::Latency,
     ]
     .map(|choice| (words::metric(choice), choice == metric, (kind, choice, sensor)));
     let sensors = [(Sensor::Cpu, "CPU"), (Sensor::Gpu, "GPU")]
@@ -1277,6 +1289,14 @@ fn number_field(
   error: Option<&String>,
   palette: &Palette,
 ) -> Div {
+  let spoken = if id == "rule-limit" && draft.measure == Measure::Latency {
+    Some(match error {
+      Some(error) => format!("{label}, invalid, {error}"),
+      None => format!("{label}, ms"),
+    })
+  } else {
+    None
+  };
   labelled(label, palette)
     .child(
       div()
@@ -1284,7 +1304,17 @@ fn number_field(
         .gap(px(10.0))
         .items_center()
         .flex_wrap()
-        .child(text_box(id, field, label, error.is_some(), draft.is_locked, palette).w(palette.text_width(120.0)))
+        .child(
+          text_box(
+            id,
+            field,
+            spoken.as_deref().unwrap_or(label),
+            error.is_some(),
+            draft.is_locked,
+            palette,
+          )
+          .w(palette.text_width(120.0)),
+        )
         .child(div().text_color(palette.muted).child(after)),
     )
     .children(error.map(|error| {

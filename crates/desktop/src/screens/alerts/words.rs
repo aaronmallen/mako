@@ -8,6 +8,7 @@ pub fn amount(metric: RuleMetric, value: f64) -> String {
   match metric {
     RuleMetric::Cpu | RuleMetric::Gpu | RuleMetric::Memory => percent(value),
     RuleMetric::Download | RuleMetric::Upload => format!("{} Mbit/s", decimal(value)),
+    RuleMetric::Latency if value.fract() == 0.0 => format!("{} ms", crate::format::count(value as usize)),
     RuleMetric::Latency => format!("{} ms", decimal(value)),
     RuleMetric::Load => decimal(value).to_string(),
   }

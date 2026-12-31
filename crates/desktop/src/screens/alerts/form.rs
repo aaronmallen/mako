@@ -1071,7 +1071,7 @@ pub(super) fn labelled(label: &'static str, palette: &Palette) -> Div {
 pub(super) fn text_box(
   id: &'static str,
   field: &Entity<InputState>,
-  label: &'static str,
+  label: &str,
   is_wrong: bool,
   is_locked: bool,
   palette: &Palette,
@@ -1084,7 +1084,7 @@ pub(super) fn text_box(
     .child(
       Input::new(field)
         .appearance(false)
-        .aria_label(label)
+        .aria_label(label.to_owned())
         .disabled(is_locked)
         .h(crate::widget::scaled(40.0))
         .min_h(px(40.0))

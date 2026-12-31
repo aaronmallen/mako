@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 - Compare round trips to your hosts in the Latency tab on Overview. Each host’s Network panel shows its own graph.
   Gaps show when Mako had no measurement.
+- Set a latency alert in milliseconds. The watcher measures the round trip from its own computer.
+  Older watchers cannot read the file while it holds a latency rule, an open latency alert or a waiting latency message.
 - Export your hosts, options, layouts and alert rules in Options. Keep the file private. It holds host addresses,
   but no keys, passwords, docs or history.
 - After an import, Mako ignores any old key for a new TrueNAS host until you sign in or paste a key.
