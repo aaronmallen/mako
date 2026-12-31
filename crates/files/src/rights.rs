@@ -1,4 +1,4 @@
-//! Who may use a file or a folder. Unix has a mode for that, and Windows an access list.
+//! Who may use a file or a folder. Unix has a mode for that, Windows an access list, and macOS both.
 
 #[cfg(unix)]
 mod unix;

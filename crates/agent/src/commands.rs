@@ -608,10 +608,12 @@ fn trouble(folder: &Path, trouble: Trouble, command: &str) -> Reply {
     Trouble::Refused(Refusal::Foreign(path)) => foreign(folder, &path, command),
     Trouble::Refused(Refusal::Key(_) | Refusal::Open(_)) => format!(
       "others can write to {shown}, or read the key of the agent in it, so the agent offers no approval.\nOn Linux and \
-       macOS: {}, and {} on the files in it.\nOn Windows: in the Security tab of the folder, leave only the user that \
-       the agent runs as, SYSTEM and Administrators.\nThen restart the agent.",
+       macOS: {}, and {} on the files in it.\nOn macOS also: {}, which takes away access lists.\n\
+       On Windows: in the Security tab of the folder, leave only the user that the agent runs as, SYSTEM and \
+       Administrators.\nThen restart the agent.",
       whole(&format!("chmod 700 {}", quote(&folder.to_string_lossy()))),
-      whole("chmod 600")
+      whole("chmod 600"),
+      whole(&format!("chmod -RN {}", quote(&folder.to_string_lossy())))
     ),
     Trouble::Refused(Refusal::NoLock(_)) => format!(
       "the agent cannot hold {shown} for itself on this file system, so it offers no approval. Move the folder to a \

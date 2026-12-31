@@ -14,6 +14,9 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 - Only you can read the log that Mako writes about itself. Other users of the computer could read the names of hosts
   and errors in it. Mako also closes the logs that it already has.
+- On macOS, Mako and the agent now also look at the access list of a file, which `chmod +a` adds. Others could read a
+  key or change where alerts go through one, although the file looked private. If the agent now refuses its folder, run
+  `chmod -RN` on it.
 
 ## [26.12.4] - 2026-12-31
 

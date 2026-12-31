@@ -61,7 +61,7 @@ it offers none.
   approved, and the agent leaves the file as it is.
 
 On Windows, the system and its administrators may have access, as root has on Unix. On macOS, the agent looks at the
-mode of a file and not at an access list that somebody added with `chmod +a`.
+mode of a file and at its access list, which `chmod +a` adds and `chmod -N` takes away.
 
 ## What an approved Mako can do that others cannot
 

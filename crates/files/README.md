@@ -5,7 +5,8 @@
 ## Why it exists
 
 An agent runs as a service and has no keyring to ask, so its key, its approvals and the secrets of the watcher lie in
-files. Linux and macOS have a mode for who may open one, and Windows an access list. This crate holds that code once,
+files. Linux and macOS have a mode for who may open one, Windows has an access list, and macOS can have
+one beside the mode. This crate holds that code once,
 for `mako-agent`, `mako-monitor` and `mako-watcher`.
 
 ## What it holds
