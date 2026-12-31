@@ -49,6 +49,8 @@ const CHART_HEIGHT: f32 = 120.0;
 const CHART_STEPS: f32 = 39.0;
 /// The top of the disk graph when its scale is fixed, in bytes a second.
 const DISK_TOP: f64 = 200e6;
+/// The least height of a graph in a row with a height of its own.
+const LEAST_CHART: f32 = 60.0;
 const LIVE_GAP: i64 = 15_000;
 /// Bytes a second in one megabit a second.
 const MEGABIT: f64 = 125_000.0;
@@ -236,6 +238,15 @@ impl HostScreen {
       .and_then(|recent| recent.iter().rev().find(shown))
       .or_else(|| tabs.iter().find(shown))
       .copied()
+  }
+
+  /// Whether the row of a panel has a height of its own.
+  fn is_sized(&self, panel: Panel) -> bool {
+    self.layout.as_ref().is_some_and(|layout| {
+      let mut rows = layout.rows().iter();
+      let row = rows.position(|row| row.iter().flatten().any(|other| *other == panel));
+      row.is_some_and(|row| layout.height(row).is_some())
+    })
   }
 
   fn open(&mut self, panel: Panel) {
@@ -1097,7 +1108,14 @@ impl Mako {
           .role(Role::Image)
           .aria_label("Latency over the last two minutes, graph")
       })
-      .when(!latency, |graph| graph.flex_auto().min_h(px(CHART_HEIGHT)))
+      .when_some(panel, |graph, panel| {
+        let least = if self.host_screen.is_sized(panel) {
+          LEAST_CHART
+        } else {
+          CHART_HEIGHT
+        };
+        graph.flex_auto().min_h(px(least))
+      })
       .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
         if !is_over && this.host_screen.hover.is_some_and(|(over, _)| over == index) {
           this.host_screen.hover = None;
@@ -1512,13 +1530,19 @@ impl Mako {
       }
     };
     let mut rows = div().flex().flex_col().gap(px(24.0));
-    for row in layout.rows() {
+    for (at, row) in layout.rows().iter().enumerate() {
       let visible: Vec<_> = row.iter().filter_map(|tabs| screen.front(tabs)).collect();
       for chunk in visible.chunks(columns) {
+        // A list alone in its row is as tall as what it lists.
+        let height = layout.height(at).filter(|_| *chunk != [Panel::Tasks]);
         let half = screen.layout.is_none() && columns > 1 && chunk.len() == 1 && chunk[0] != Panel::Tasks;
         let count = if half { 2 } else { chunk.len() } as f32;
         let width = (available - 24.0 * (count - 1.0)) / count;
-        rows = rows.child(div().flex().gap(px(24.0)).children(chunk.iter().map(|&open| {
+        let line = div()
+          .flex()
+          .gap(px(24.0))
+          .when_some(height, |line, height| line.min_h(px(height as f32)));
+        rows = rows.child(line.children(chunk.iter().map(|&open| {
           let panel = match open {
             Panel::Cpu => self.cpu_panel(host, snapshot, width, cx),
             Panel::Gpu => self.gpu_panel(host, snapshot, cx),

@@ -233,6 +233,32 @@ fn it_drags_titles_and_tabs_to_each_place() {
 }
 
 #[test]
+fn it_draws_low_graphs_and_leaves_the_latency_graph_alone() {
+  for style in ["smooth", "16-bit"] {
+    for (height, chart) in [(1, Some(60.0)), (900, None)] {
+      let sizes = format!("sizes = [{{ row = [['network'], ['memory']], height = {height} }}]");
+      let mut stage = arranged(&format!("layout = [[['network'],['memory']]]\n{sizes}"));
+      let style = if style == "smooth" { "Smooth" } else { "Pixel" };
+      stage.press(&["o"]);
+      stage.turn_options(OptionsPage::Graphs);
+      stage.click(SharedString::from(format!("Graph style: {style}")));
+      stage.open(Screen::Host("workstation".into()));
+      let (network, memory) = (stage.area("panel-Network"), stage.area("panel-Memory"));
+      assert_eq!(network.size.height, memory.size.height);
+      let area = stage.area("chart-Network");
+      match chart {
+        Some(chart) => assert_eq!(area.size.height, px(chart)),
+        None => assert_eq!(network.size.height, px(height as f32)),
+      }
+      stage.pointer(area.center(), false, false);
+      let mark = stage.area("tip-nearest").center();
+      assert!(area.contains(&mark), "{mark:?} is not in {area:?}");
+      stage.save(&format!("low-host-{style}-{height}"));
+    }
+  }
+}
+
+#[test]
 fn it_drops_in_a_narrow_window_using_the_wide_rows() {
   let mut stage = arranged("");
   stage.resize(560., 4200.);

@@ -107,6 +107,78 @@ fn it_draws_every_graph_in_the_style_from_options() {
 }
 
 #[test]
+fn it_draws_low_graphs_with_their_marks_on_the_lines() {
+  // A line at the top, one at the bottom and one between them.
+  let hosts = || {
+    let host = |name: &str, color, cpu| {
+      let host = Host::new(name, "box.lan", SourceType::Agent).unwrap().with_color(color);
+      let mut state = HostState::new(host, None, Vec::new());
+      state.apply(&Event::Connected("agent".into()));
+      let now = mako_model::now();
+      for ago in (0..=120).rev() {
+        let snapshot = Snapshot::default().with_at(now - ago * 1000).with_cpu(cpu);
+        state.apply(&Event::Snapshot(Box::new(snapshot)));
+      }
+      state
+    };
+    vec![
+      host("top", Gem::Pink, 100.0),
+      host("low", Gem::Lime, 0.0),
+      host("middle", Gem::Gold, 30.0),
+    ]
+  };
+  let names = "[['cpu', 'gpu', 'memory', 'disk', 'network', 'load']], [['latency']]";
+  for (width, mode, style) in [(1360.0, Mode::Dark, "Pixel"), (560.0, Mode::Light, "Smooth")] {
+    // The least, one between and the greatest height of a row.
+    for height in [1, 460, 1200] {
+      let folder = tempfile::tempdir().unwrap();
+      let sizes = format!(
+        "graphs = [{names}]\ngraph_sizes = [{{ row = [['cpu', 'gpu', 'memory', 'disk', 'network', 'load']], height = {height} }}, \
+         {{ row = [['latency']], height = {height} }}]\n"
+      );
+      std::fs::write(folder.path().join("config.toml"), sizes).unwrap();
+      let mut stage = Stage::with_folder(folder, size(px(width), px(3200.0)), hosts(), Updates::off());
+      stage.turn_theme(mode);
+      stage.press(&["o"]);
+      stage.turn_options(OptionsPage::Graphs);
+      stage.click(SharedString::from(format!("Graph style: {style}")));
+      stage.press(&["m"]);
+      stage.set_clock();
+      let row = stage.area("graph-CPU").size.height;
+      let chart = stage.area("chart-CPU");
+      match height {
+        1 => assert_eq!(chart.size.height, px(120.0)),
+        _ => assert_eq!(row, px(height as f32)),
+      }
+      let labels = stage.label("axis-CPU").unwrap();
+      let expected = match height {
+        1 => "100%, 50%, 0%",
+        460 => "100%, 75%, 50%, 25%, 0%",
+        _ => "100%, 93.75%",
+      };
+      assert!(labels.starts_with(expected), "{labels}");
+      for (y, name, percent) in [(0.01, "top", 100), (0.99, "low", 0), (0.7, "middle", 30)] {
+        stage.point_at("chart-CPU", 0.5, y);
+        assert!(
+          stage.tip().contains(&format!("{name} {percent}%, nearest")),
+          "{}",
+          stage.tip()
+        );
+        let mark = stage.area("tip-nearest").center().y - chart.top();
+        let line = chart.size.height * (1.0 - percent as f32 / 100.0);
+        assert!(
+          (mark - line).abs() <= px(3.0),
+          "{name} at {height}: {mark:?} is not {line:?}"
+        );
+      }
+      stage.save(&format!("low-overview-{style}-{height}"));
+      let empty = stage.area("latency-empty");
+      assert_eq!(empty, stage.area("chart-Latency"));
+    }
+  }
+}
+
+#[test]
 fn it_explains_missing_latency_without_an_interface() {
   for (latency, reason) in [
     (Latency::Busy, "Too busy to time"),
@@ -247,6 +319,25 @@ fn it_keeps_the_box_inside_a_narrow_window_with_many_hosts() {
         "{name} at {width}: {tip:?}"
       );
       assert!(tip.right() < line || tip.left() > line, "{name} at {width}: {tip:?}");
+    }
+  }
+}
+
+#[test]
+fn it_keeps_the_labels_of_a_low_graph_apart_at_each_text_size() {
+  for (size, scale) in [("85%", 0.85), ("100%", 1.0), ("150%", 1.5)] {
+    for height in [1, 400, 430, 460] {
+      let settings = format!(
+        "text_size = '{size}'\ngraph_sizes = [{{ row = [['cpu', 'gpu', 'memory', 'disk', 'network', 'latency', 'load']], height = {height} }}]"
+      );
+      let mut stage = Stage::with_themes(&settings, &[], hosts());
+      let (axis, chart) = (stage.area("axis-CPU"), stage.area("chart-CPU"));
+      assert_eq!(axis.size.height, chart.size.height);
+      let labels = stage.label("axis-CPU").unwrap().split(", ").count();
+      assert_eq!(labels, if chart.size.height < px(200.0) { 3 } else { 5 });
+      // The letters are 17 pixels tall at the normal size.
+      let apart = axis.size.height / labels as f32;
+      assert!(apart > px(17.0 * scale), "{size} at {height}: {apart:?}");
     }
   }
 }

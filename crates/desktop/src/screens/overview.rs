@@ -32,14 +32,18 @@ use crate::{
 
 /// The space between graphs.
 const GAP: f32 = 24.0;
-/// The least height of a graph. It grows with the tallest graph of its row.
+/// The least height of a graph in a row that nobody resized. It grows with the tallest graph of its row.
 const GRAPH_HEIGHT: f32 = 240.0;
 /// How many heights a line can have in 16-bit.
 const GRAPH_STEPS: f32 = 70.0;
 /// About 22 characters.
 const NAME_WIDTH: f32 = 168.0;
+/// The least height of a graph in a row with a height of its own.
+const LEAST_HEIGHT: f32 = 120.0;
 /// The least width of a graph that shares its row.
 const NARROWEST: f32 = 340.0;
+/// The least width of a graph with a time at each quarter.
+const NARROW: f32 = 200.0;
 const POINTS: i64 = 120;
 /// The share of the table each column takes, from Host to Load.
 const WIDTHS: [f32; 9] = [0.22, 0.13, 0.055, 0.1, 0.1, 0.1, 0.1, 0.125, 0.07];
@@ -172,12 +176,9 @@ impl Mako {
     let fitting = ((width + GAP) / (NARROWEST * self.width_scale() + GAP))
       .floor()
       .max(1.0) as usize;
-    let rows = self
-      .settings
-      .overview()
-      .rows()
-      .iter()
-      .flat_map(|row| row.chunks(fitting));
+    let layout = self.settings.overview();
+    let rows = layout.rows().iter().enumerate();
+    let rows = rows.flat_map(|(at, row)| row.chunks(fitting).map(move |graphs| (graphs, layout.height(at))));
     let metric = name(self.legend_metric());
     let readout = if self.overview.hover.is_some() {
       format!("Values at the pointer for {metric}. Click a host to hide or show its line")
@@ -233,12 +234,18 @@ impl Mako {
           .flex_col()
           .gap(px(GAP))
           .tab_group()
-          .children(rows.map(|row| {
-            div().flex().gap(px(GAP)).children(
-              row
-                .iter()
-                .map(|tabs| self.graph(tabs, row.len(), cx).flex_1().test_support()),
-            )
+          .children(rows.map(|(row, height)| {
+            let graphs = row.iter();
+            div()
+              .flex()
+              .gap(px(GAP))
+              .when_some(height, |row, height| row.min_h(px(height as f32)))
+              .children(graphs.map(|tabs| {
+                self
+                  .graph(tabs, row.len(), height.is_some(), cx)
+                  .flex_1()
+                  .test_support()
+              }))
           }))
           .child(self.host_table(cx)),
       )
@@ -343,8 +350,8 @@ impl Mako {
     (!text.is_empty()).then_some(text)
   }
 
-  /// One graph of the overview, with its tabs.
-  fn graph(&self, tabs: &[Metric], row: usize, cx: &Context<Self>) -> Stateful<Div> {
+  /// One graph of the overview, with its tabs. It can be lower than normal in a row with a height of its own.
+  fn graph(&self, tabs: &[Metric], row: usize, is_sized: bool, cx: &Context<Self>) -> Stateful<Div> {
     let palette = &self.palette;
     let metric = self.overview.metric(tabs);
     let (title, subtitle) = describe(metric);
@@ -367,7 +374,7 @@ impl Mako {
             .child(heading(title, 15.0, palette))
             .child(div().text_color(palette.muted).child(subtitle)),
         )
-        .child(self.plot(metric, cx))
+        .child(self.plot(metric, is_sized, cx))
         .children(note.map(|note| {
           div()
             .id("gpu-note")
@@ -819,7 +826,7 @@ impl Mako {
       })
   }
 
-  fn plot(&self, metric: Metric, cx: &Context<Self>) -> Div {
+  fn plot(&self, metric: Metric, is_sized: bool, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let overview = &self.overview;
     let units = self.settings.network_units();
@@ -901,6 +908,9 @@ impl Mako {
     };
     let mut times = self.time_labels(span);
     let room = f32::from(drawn.size.width);
+    if room < NARROW * self.text_scale {
+      times = times.into_iter().step_by(2).collect();
+    }
     let character = if palette.face.custom { 13.6 } else { 6.8 } * self.text_scale;
     while times.len() > 2 && times.iter().map(|time| time.chars().count() + 1).sum::<usize>() as f32 * character > room
     {
@@ -923,8 +933,13 @@ impl Mako {
           .flex()
           .flex_auto()
           .gap(px(12.0))
-          .min_h(px(GRAPH_HEIGHT))
-          .child(y_axis(y_labels.clone()))
+          .min_h(px(if is_sized { LEAST_HEIGHT } else { GRAPH_HEIGHT }))
+          .child(
+            y_axis(y_labels.clone())
+              .id(SharedString::from(format!("axis-{}", name(metric))))
+              .aria_label(y_labels.join(", "))
+              .test_support(),
+          )
           .child(
             div()
               .id(SharedString::from(format!("chart-{}", name(metric))))

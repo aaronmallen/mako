@@ -10,6 +10,8 @@ const DASH: f32 = 6.0;
 /// The width of a 16-bit line.
 const PEN: f32 = 3.0;
 
+/// The least height of a graph with more than one line inside it.
+const LEAST_FULL: f32 = 200.0;
 /// The most space between two lines of the grid.
 const WIDEST_ROW: f32 = 120.0;
 
@@ -17,7 +19,7 @@ const WIDEST_ROW: f32 = 120.0;
 #[derive(Clone, Copy)]
 pub struct Frame {
   pub grid: Rgba,
-  /// The least height of the graph, or its real one after [`Frame::fitted`].
+  /// The normal height of the graph, or its real one after [`Frame::fitted`].
   pub height: f32,
   pub rows: usize,
   /// How many heights a line can have in 16-bit.
@@ -26,11 +28,19 @@ pub struct Frame {
 }
 
 impl Frame {
-  /// The same look on a graph that grew to this height. A step of a 16-bit line keeps its size, and the grid gets more
-  /// lines when they would be too far apart.
+  /// The same look on a graph of this height. A step of a 16-bit line keeps its size, and the grid has more lines when
+  /// they would be too far apart and fewer in a low graph. A graph that was not drawn yet has its normal height.
   pub fn fitted(self, height: Pixels) -> Self {
-    let height = f32::from(height).max(self.height);
-    let mut rows = self.rows;
+    let height = if height > px(0.0) {
+      f32::from(height)
+    } else {
+      self.height
+    };
+    let mut rows = if height < LEAST_FULL {
+      self.rows.min(2)
+    } else {
+      self.rows
+    };
     while height / rows as f32 > WIDEST_ROW {
       rows *= 2;
     }
@@ -400,7 +410,7 @@ mod tests {
 
       #[test]
       fn it_adds_lines_and_steps_as_the_graph_grows() {
-        let least = Frame {
+        let normal = Frame {
           grid: gpui_kit::rgb(0),
           height: 120.0,
           rows: 2,
@@ -408,13 +418,30 @@ mod tests {
           style: GraphStyle::SixteenBit,
         };
         let fitted = |height: f32| {
-          let frame = least.fitted(px(height));
+          let frame = normal.fitted(px(height));
           (frame.height, frame.rows, frame.steps)
         };
         assert_eq!(fitted(0.0), (120.0, 2, 39.0));
         assert_eq!(fitted(240.0), (240.0, 2, 78.0));
         assert_eq!(fitted(241.0), (241.0, 4, 78.0));
         assert_eq!(fitted(1000.0), (1000.0, 16, 325.0));
+      }
+
+      #[test]
+      fn it_leaves_out_lines_and_steps_in_a_low_graph() {
+        let normal = Frame {
+          grid: gpui_kit::rgb(0),
+          height: 240.0,
+          rows: 4,
+          steps: 70.0,
+          style: GraphStyle::SixteenBit,
+        };
+        for (height, rows, steps) in [(240.0, 4, 70.0), (200.0, 4, 58.0), (199.0, 2, 58.0), (120.0, 2, 35.0)] {
+          let frame = normal.fitted(px(height));
+          assert_eq!((frame.height, frame.rows, frame.steps), (height, rows, steps));
+          // The highest line and the lowest one stay inside.
+          assert!(frame.top(1.0) >= px(1.0) && frame.top(0.0) <= px(height - 1.0));
+        }
       }
     }
   }
