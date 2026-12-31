@@ -15,20 +15,24 @@ pub struct Received {
 }
 
 impl Received {
-  /// Reads one request, with a body whose length its headers give. It fails when the client leaves before the end.
+  /// Reads one request, with a body whose length its headers give. It fails when the client leaves before the end, and
+  /// when a header or that length makes no sense.
   pub(crate) fn read(stream: impl Read) -> Result<Self> {
     let mut stream = BufReader::new(stream);
     let mut line = || -> Result<String> {
       let mut line = String::new();
       stream.read_line(&mut line)?;
-      if !line.ends_with('\n') {
-        return Err(ErrorKind::UnexpectedEof.into());
-      }
-      Ok(line.trim_end().to_owned())
+      let line = line.strip_suffix('\n').ok_or(ErrorKind::UnexpectedEof)?;
+      Ok(line.strip_suffix('\r').unwrap_or(line).to_owned())
     };
     let first = line()?;
     let mut headers = Vec::new();
-    while let Some((name, value)) = line()?.split_once(':') {
+    loop {
+      let line = line()?;
+      if line.is_empty() {
+        break;
+      }
+      let (name, value) = line.split_once(':').ok_or(ErrorKind::InvalidData)?;
       headers.push((name.to_lowercase(), value.trim().to_owned()));
     }
     let mut parts = first.split(' ').filter(|part| !part.is_empty());
@@ -42,8 +46,8 @@ impl Received {
       method: method.to_owned(),
       path: path.to_owned(),
     };
-    let length = received.header("content-length").and_then(|length| length.parse().ok());
-    received.body.resize(length.unwrap_or_default(), 0);
+    let length = received.header("content-length").map_or(Ok(0), str::parse);
+    received.body.resize(length.map_err(|_| ErrorKind::InvalidData)?, 0);
     stream.read_exact(&mut received.body)?;
     Ok(received)
   }
@@ -82,6 +86,22 @@ mod tests {
       }
 
       #[test]
+      fn it_takes_no_header_or_length_that_makes_no_sense() {
+        for headers in [
+          "Host box.lan",
+          " ",
+          "Host: box.lan\r\n\t",
+          "Content-Length:",
+          "Content-Length: -1",
+          "Content-Length: four",
+        ] {
+          let text = format!("POST /a HTTP/1.1\r\n{headers}\r\n\r\nbody");
+          let error = Received::read(text.as_bytes()).unwrap_err();
+          assert_eq!(error.kind(), ErrorKind::InvalidData, "{headers:?}");
+        }
+      }
+
+      #[test]
       fn it_wants_a_method_and_a_target() {
         for text in ["\r\n\r\n", "GET\r\n\r\n", "GET \r\n\r\n"] {
           let error = Received::read(text.as_bytes()).unwrap_err();
@@ -89,6 +109,7 @@ mod tests {
         }
         let request = Received::read(&b"GET /a\r\n\r\n"[..]).unwrap();
         assert_eq!((request.method.as_str(), request.path.as_str()), ("GET", "/a"));
+        assert_eq!(request.body, b"");
       }
     }
   }

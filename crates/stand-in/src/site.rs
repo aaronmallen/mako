@@ -389,7 +389,7 @@ mod tests {
       }
 
       #[test]
-      fn it_keeps_its_reply_for_the_next_one_when_a_client_leaves_early() {
+      fn it_keeps_its_reply_for_the_next_one_when_a_request_is_not_whole() {
         let site = Site::http();
         site.answer([Reply::status(429), Reply::status(204)]);
         for request in ["", "GET / HTTP/1.1\r\n"] {
@@ -397,6 +397,12 @@ mod tests {
           stream.shutdown(std::net::Shutdown::Write).unwrap();
           // The site ends the connection once it is done with it.
           wait(stream).ok();
+        }
+        for request in [
+          "GET / HTTP/1.1\r\nHost\r\n\r\n",
+          "GET / HTTP/1.1\r\nContent-Length: x\r\n\r\n",
+        ] {
+          assert_eq!(call(&site, request), "");
         }
         assert!(call(&site, GET).starts_with("HTTP/1.1 429 "));
         assert_eq!(site.requests().len(), 1);
