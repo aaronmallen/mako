@@ -408,11 +408,19 @@ mod watcher_panel {
   fn it_counts_what_the_watcher_does() {
     let mut stage = Stage::new(hosts());
     stage.open(Screen::Alerts);
-    let clock = Clock::TwentyFour;
-    let time = crate::format::time(mako_model::now(), &clock);
-    stage.show_watcher(watcher(WatcherState::Watching, Some((watching(), 0))));
+    // 14 Nov 2023 at 22:13 in UTC.
+    let at = 1_700_000_000_000;
+    let shown = Shown {
+      at,
+      is_old: false,
+      watching: Arc::new(watching()),
+    };
+    stage.show_watcher(Watcher::new(Some(shown), WatcherState::Watching));
     let facts = stage.facts();
-    assert!(facts[0].starts_with(&format!("Last contact: {}", &time[..2])) || time.ends_with("00"));
+    let here = jiff::Timestamp::from_millisecond(at)
+      .unwrap()
+      .to_zoned_datetime(jiff::tz::TimeZone::system());
+    assert_eq!(facts[0], here.strftime("Last contact: %b %-d %H:%M").to_string());
     assert_eq!(
       facts[1..4],
       [
