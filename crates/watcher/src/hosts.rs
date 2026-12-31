@@ -255,7 +255,6 @@ mod tests {
     }
 
     mod next {
-      #[cfg(unix)]
       use pretty_assertions::assert_eq;
 
       use super::*;
@@ -263,7 +262,7 @@ mod tests {
       #[tokio::test]
       async fn it_drops_what_an_old_connection_still_says() {
         let mut hosts = Hosts::default();
-        // Nothing answers at these addresses.
+        // Nobody reads these addresses, since the test never waits.
         hosts.set(&[item(1, agent("nas", "127.0.0.1:1"))]);
         let old = hosts.running[&id(1)].number;
         hosts.set(&[
@@ -292,9 +291,18 @@ mod tests {
             hosts.sender.send(late).unwrap();
           }
         }
-        // The new connections fail, and nothing else comes.
-        for _ in 0..2 {
-          assert!(matches!(next(&mut hosts).await, (_, Report::Lost(Cause::NoAnswer))));
+        for host in [id(1), id(2)] {
+          let current = Heard {
+            host,
+            number: hosts.running[&host].number,
+            report: Some(Report::Lost(Cause::NoAnswer)),
+          };
+          hosts.sender.send(current).unwrap();
+        }
+        for expected in [id(1), id(2)] {
+          let (host, report) = next(&mut hosts).await;
+          assert_eq!(host, expected);
+          assert!(matches!(report, Report::Lost(Cause::NoAnswer)));
         }
       }
 

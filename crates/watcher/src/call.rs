@@ -339,9 +339,17 @@ mod tests {
 
       /// It stands in each part of a call that can hold a secret.
       const MARK: &str = "00MARKED00";
-      /// An address where nothing listens. The system gives this port to no server of another test. A port that a socket
-      /// holds without listening would not do, as macOS does not refuse a connection to it.
-      const NOWHERE: &str = "http://127.0.0.1:1";
+      /// An address where nothing can listen, since a system never gives this port away.
+      const NOWHERE: &str = "http://127.0.0.1:0";
+
+      /// Knows no name at all, and asks nobody.
+      struct Nobody;
+
+      impl Resolve for Nobody {
+        fn resolve(&self, _: Name) -> Resolving {
+          Box::pin(async { Err(Unknown.into()) })
+        }
+      }
 
       fn caller(patience: Duration) -> Caller {
         Caller::new().with_patience(patience)
@@ -349,6 +357,14 @@ mod tests {
 
       async fn get(url: &str) -> Result<Answer, CallFailure> {
         caller(PATIENCE).send(Call::own(Method::Get, url), &[]).await
+      }
+
+      /// A caller that finds no address by its name.
+      fn without_names(patience: Duration) -> Caller {
+        Caller {
+          own: client().dns_resolver(Arc::new(Nobody)).build().ok(),
+          ..caller(patience)
+        }
       }
 
       #[tokio::test]
@@ -396,27 +412,39 @@ mod tests {
       async fn it_leaks_nothing_with_any_failure() {
         let lines = *LINES;
         let (site, secure) = (Site::http(), Site::https(Certificate::SelfSigned));
+        // It has a site of its own, since on a slow computer the call can end before the site reads it.
+        let silent = Site::http();
+        silent.answer([Reply::Silence]);
         site.answer([
           Reply::Hangup,
-          Reply::Silence,
           Reply::redirect(&format!("http://box.lan/{MARK}")),
           Reply::status(403).with_body(MARK).with_header("x-said", MARK),
         ]);
         let place = |url: String| url.replacen("://", &format!("://sam:{MARK}@"), 1) + &format!("/{MARK}?key={MARK}");
         let own = |url: String| Call::own(Method::Post, &place(url));
         let mut said = String::new();
-        for (call, expected) in [
-          (own(site.url()), CallFailure::NoAnswer),
-          (own(site.url()), CallFailure::NoAnswer),
-          (own(site.url()), CallFailure::Redirect),
-          (own(site.url()), CallFailure::Status(403)),
-          (own(NOWHERE.into()), CallFailure::NoConnection),
-          (own("http://nobody.invalid".into()), CallFailure::NoSuchAddress),
-          (Call::fixed(Method::Post, &place(secure.url())), CallFailure::NotTrusted),
+        // Only the call that nobody answers uses up its time.
+        let (short, long) = (Duration::from_millis(500), Duration::from_secs(60));
+        for (call, patience, expected) in [
+          (own(site.url()), long, CallFailure::NoAnswer),
+          (own(silent.url()), short, CallFailure::NoAnswer),
+          (own(site.url()), long, CallFailure::Redirect),
+          (own(site.url()), long, CallFailure::Status(403)),
+          (own(NOWHERE.into()), long, CallFailure::NoConnection),
+          (own("http://nobody.invalid".into()), long, CallFailure::NoSuchAddress),
+          (
+            Call::fixed(Method::Post, &place(secure.url())),
+            long,
+            CallFailure::NotTrusted,
+          ),
         ] {
           let call = call.with_body(MARK).with_header("x-token", MARK);
-          // Windows tries a closed port for two seconds before it says no.
-          let answer = caller(Duration::from_secs(5)).send(call, &[]).await;
+          let caller = if expected == CallFailure::NoSuchAddress {
+            without_names(patience)
+          } else {
+            caller(patience)
+          };
+          let answer = caller.send(call, &[]).await;
           let failure = answer.and_then(Answer::success).err().unwrap();
           assert_eq!(failure, expected);
           said += &format!("{failure} {failure:?} ");
@@ -515,7 +543,8 @@ mod tests {
         site.answer([Reply::Hangup]);
         let cut = get(&site.url()).await.err().unwrap();
         let closed = get(NOWHERE).await.err().unwrap();
-        let unknown = get("http://nobody.invalid").await.err().unwrap();
+        let call = Call::own(Method::Get, "http://nobody.invalid");
+        let unknown = without_names(PATIENCE).send(call, &[]).await.err().unwrap();
         assert_eq!(
           [cut, closed, unknown],
           [
@@ -528,6 +557,21 @@ mod tests {
           [cut, closed, unknown].map(CallFailure::may_have_arrived),
           [true, false, false]
         );
+      }
+    }
+  }
+
+  mod names {
+    use super::*;
+
+    mod resolve {
+      use super::*;
+
+      #[tokio::test]
+      async fn it_says_that_a_name_is_unknown() {
+        // No system takes this name, so it asks no server about it.
+        let error = Names.resolve("no\0body".parse().unwrap()).await.err().unwrap();
+        assert!(error.is::<Unknown>(), "{error:?}");
       }
     }
   }
