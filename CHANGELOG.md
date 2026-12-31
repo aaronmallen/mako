@@ -48,6 +48,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   still.
 - A huge or endless file in the docs folder can no longer fill the memory of Mako. It opens notes up to 1 MiB and any
   other file up to 64 MiB, and says when one is too large.
+- A Sentry destination at Sentry itself now always uses `https://`, also when a dot ends the host in the DSN, as in
+  `http://key@sentry.io./0`. Its key went over the network in the open.
 
 ## [26.12.4] - 2026-12-31
 

@@ -51,9 +51,11 @@ impl Dsn {
     url.set_path(&path);
     url.set_query(None);
     url.set_fragment(None);
-    let is_hosted = url
-      .host_str()
-      .is_some_and(|host| host == "sentry.io" || host.ends_with(".sentry.io"));
+    // A name with a dot at its end is the same one.
+    let is_hosted = url.host_str().is_some_and(|host| {
+      let host = host.strip_suffix('.').unwrap_or(host);
+      host == "sentry.io" || host.ends_with(".sentry.io")
+    });
     // The key never goes to Sentry in the open, also when somebody typed it so.
     if is_hosted && url.scheme() == "http" {
       url
@@ -273,6 +275,12 @@ mod tests {
             "https://key@o0.ingest.sentry.io/7",
           ),
           ("http://key@sentry.io:80/7", true, "https://key@sentry.io/7"),
+          ("http://key@sentry.io./7", true, "https://key@sentry.io./7"),
+          (
+            "http://key@o0.ingest.sentry.io./7",
+            true,
+            "https://key@o0.ingest.sentry.io./7",
+          ),
           (
             "http://key@o0.ingest.us.sentry.io:8080/7/",
             true,
@@ -284,6 +292,7 @@ mod tests {
             "http://key:old@box.lan:9000/sentry/7",
           ),
           ("https://key@notsentry.io/7", false, "https://key@notsentry.io/7"),
+          ("http://key@notsentry.io./7", false, "http://key@notsentry.io./7"),
         ] {
           let dsn = Dsn::parse(typed).unwrap();
           assert_eq!((dsn.is_hosted(), dsn.url().as_str()), (is_hosted, kept));
