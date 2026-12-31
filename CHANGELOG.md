@@ -22,6 +22,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   wait behind "Show them".
 - When an agent stands still for a while, such as in a paused container, it no longer drops your request for approval or
   a stream faster than once a second. Update the agents on your hosts for it.
+- When Mako cannot read all of the docs folder for a while, such as on a slow share, it now says so and tries again. It
+  could forget to rename the docs of a host and leave them under the old name.
 
 ### Security
 

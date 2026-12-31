@@ -2,7 +2,7 @@
 
 use std::{
   collections::{BTreeMap, BTreeSet},
-  io::BufRead,
+  io::{self, BufRead, ErrorKind},
 };
 
 use mako_model::{Container, Disk, Inventory, Package, Part, Port, Protocol, Reach, Source, size};
@@ -87,10 +87,17 @@ impl Facts {
 
 /// The ID of the docs that a file belongs to, also when somebody changed the rest of it. This reads the file up to the
 /// comment that has it and no further.
-pub fn id(file: impl BufRead) -> Option<String> {
-  let mut lines = file.lines().map_while(Result::ok);
-  let line = lines.find(|line| line.trim().starts_with(COMMENT))?;
-  comment(&line).map(|(_, id, _)| id)
+pub fn id(file: impl BufRead) -> io::Result<Option<String>> {
+  for line in file.lines() {
+    match line {
+      Ok(line) if line.trim().starts_with(COMMENT) => return Ok(comment(&line).map(|(_, id, _)| id)),
+      Ok(_) => {}
+      // It is no text.
+      Err(error) if error.kind() == ErrorKind::InvalidData => break,
+      Err(error) => return Err(error),
+    }
+  }
+  Ok(None)
 }
 
 /// The text of each part, or nothing for a part that no look has read. Two Makos that see the same host get the same.
@@ -361,7 +368,7 @@ pub mod tests {
           .replace('\n', "\r\n");
         let read = Facts::parse(&format!("\u{feff}{formatted}")).unwrap();
         assert_eq!((&read.id, &read.title), (&facts.id, &facts.title));
-        assert_eq!(id(formatted.as_bytes()).as_deref(), Some("5e0c41d29ab7"));
+        assert_eq!(id(formatted.as_bytes()).unwrap().as_deref(), Some("5e0c41d29ab7"));
       }
 
       #[test]
@@ -373,7 +380,7 @@ pub mod tests {
         assert_eq!(Facts::parse("Mine"), broken);
         let newer = text.replace("mako facts 1", "mako facts 2").replace(" sum=", " other=");
         assert_eq!(Facts::parse(&newer), Err(Problem::Newer));
-        assert_eq!(id(newer.as_bytes()).as_deref(), Some("5e0c41d29ab7"));
+        assert_eq!(id(newer.as_bytes()).unwrap().as_deref(), Some("5e0c41d29ab7"));
       }
     }
 
@@ -414,8 +421,8 @@ pub mod tests {
       let text = file(&sample()).text();
       let line = text.lines().nth(2).unwrap();
       let moved = format!("{}\n\n{line}\n", text.replacen(line, "", 1));
-      assert_eq!(id(moved.as_bytes()).as_deref(), Some("5e0c41d29ab7"));
-      assert_eq!(id("# media-box\n".as_bytes()), None);
+      assert_eq!(id(moved.as_bytes()).unwrap().as_deref(), Some("5e0c41d29ab7"));
+      assert_eq!(id("# media-box\n".as_bytes()).unwrap(), None);
     }
 
     #[test]
@@ -423,7 +430,7 @@ pub mod tests {
       let text = file(&sample()).text();
       let head: String = text.split_inclusive('\n').take(3).collect();
       assert_eq!(
-        id(BufReader::new(head.as_bytes().chain(Rest))).as_deref(),
+        id(BufReader::new(head.as_bytes().chain(Rest))).unwrap().as_deref(),
         Some("5e0c41d29ab7")
       );
     }

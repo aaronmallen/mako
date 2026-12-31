@@ -79,7 +79,7 @@ impl Folder {
   /// Tells of a folder in the way of the lab's file. One with an ID is of a host, and `clear_lab` moves it before a
   /// write.
   pub fn check_lab(&self) -> Result<(), Problem> {
-    if self.root.join(LAB).is_dir() && self.id(LAB).is_none() {
+    if self.root.join(LAB).is_dir() && self.id(LAB)?.is_none() {
       return Err(Problem::InTheWay(LAB.into()));
     }
     Ok(())
@@ -89,7 +89,10 @@ impl Folder {
   /// finds that folder again by its ID. A folder with no ID stays, since Mako did not make it.
   pub fn clear_lab(&self) -> Result<(), Problem> {
     let folders = self.folders()?.into_iter();
-    for name in folders.filter(|folder| is_same(folder, LAB) && self.id(folder).is_some()) {
+    for name in folders.filter(|folder| is_same(folder, LAB)) {
+      if self.id(&name)?.is_none() {
+        continue;
+      }
       let path = self.root.join(&name);
       let moved = self.lock(&path).and_then(|mut lock| {
         let new = self.free(&folder_name(&name))?;
@@ -128,11 +131,12 @@ impl Folder {
       record.retired.pop();
     }
     if !is_same_root {
+      let found = match &record.folder {
+        Some(folder) => self.locate(folder, &record.id, false)?,
+        None => None,
+      };
+      // Not before the search, since the name of a folder counts once this is the root.
       record.root.clone_from(&self.root);
-      let found = record
-        .folder
-        .as_ref()
-        .and_then(|folder| self.locate(folder, &record.id, false));
       if found.is_none() {
         record.answer = None;
         record.folder = None;
@@ -140,7 +144,7 @@ impl Folder {
       }
     }
     if let Some(folder) = &record.folder {
-      if let Some(found) = self.locate(folder, &record.id, is_same_root) {
+      if let Some(found) = self.locate(folder, &record.id, is_same_root)? {
         record.folder = Some(found);
         self.follow_name(record, host)?;
         return Ok(Spot::Ready(self.path(record)));
@@ -151,10 +155,10 @@ impl Folder {
     let name = folder_name(host);
     let others = others()?;
     let is_free = |folder: &String| !others.iter().any(|other| is_same(other, folder));
-    let existing = self.of_name(host).into_iter().find(is_free);
+    let existing = self.of_name(host)?.into_iter().find(is_free);
     let folder = match existing {
       Some(existing) if self.has_docs(&existing) => {
-        let id = self.id(&existing);
+        let id = self.id(&existing)?;
         let is_known = id.as_ref().is_some_and(|id| *id == record.id);
         match record.answer {
           Some(Answer::KeepApart) if !is_known => makes.then(|| self.free(&name)).transpose()?,
@@ -378,15 +382,14 @@ impl Folder {
   }
 
   /// The folder with this name, or with one that macOS and Windows take for the same.
-  fn existing(&self, name: &str) -> Option<String> {
-    let folders = self
-      .known
-      .clone()
-      .unwrap_or_else(|| self.folders().unwrap_or_default().into());
+  fn existing(&self, name: &str) -> Result<Option<String>, Problem> {
+    let folders = match &self.known {
+      Some(known) => Arc::clone(known),
+      None => self.folders()?.into(),
+    };
     let exact = folders.iter().find(|folder| *folder == name);
-    exact
-      .or_else(|| folders.iter().find(|folder| is_same(folder, name)))
-      .cloned()
+    let found = exact.or_else(|| folders.iter().find(|folder| is_same(folder, name)));
+    Ok(found.cloned())
   }
 
   /// The names of the folders at the top. This always looks anew.
@@ -396,9 +399,10 @@ impl Folder {
     let mut folders = Vec::new();
     for entry in fs::read_dir(&self.root)? {
       let entry = entry?;
-      if fs::metadata(entry.path()).is_ok_and(|data| data.is_dir())
-        && let Ok(name) = entry.file_name().into_string()
-      {
+      let kind = entry.file_type()?;
+      // A link to nothing is no folder.
+      let is_folder = kind.is_dir() || (kind.is_symlink() && entry.path().is_dir());
+      if is_folder && let Ok(name) = entry.file_name().into_string() {
         folders.push(name);
       }
     }
@@ -444,27 +448,36 @@ impl Folder {
     FILES.iter().any(|file| self.root.join(folder).join(file).exists())
   }
 
-  fn id(&self, folder: &str) -> Option<String> {
+  /// The ID of the docs in this folder, if it has one that Mako can read.
+  fn id(&self, folder: &str) -> Result<Option<String>, Problem> {
     #[cfg(any(test, feature = "stand-in"))]
     crate::tally::add(|tally| tally.ids += 1);
-    let file = fs::File::open(self.root.join(folder).join(facts::NAME)).ok()?;
-    facts::id(BufReader::new(file))
+    match fs::File::open(self.root.join(folder).join(facts::NAME)) {
+      Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+      file => Ok(facts::id(BufReader::new(file?))?),
+    }
   }
 
   /// Finds the docs with this ID: in the folder where they were, or in the one that somebody renamed it to. `by_name`
   /// tells whether the folder where they were also counts when it has no ID.
-  fn locate(&self, folder: &str, id: &str, by_name: bool) -> Option<String> {
-    let known = self.existing(folder);
-    if known
-      .as_ref()
-      .is_some_and(|known| self.id(known).map_or(by_name, |other| other == id))
+  fn locate(&self, folder: &str, id: &str, by_name: bool) -> Result<Option<String>, Problem> {
+    let known = self.existing(folder)?;
+    if let Some(known) = known
+      && self.id(&known)?.map_or(by_name, |other| other == id)
     {
-      return known;
+      return Ok(Some(known));
     }
-    let folders = self.folders().unwrap_or_default();
-    folders
-      .into_iter()
-      .find(|folder| self.id(folder).is_some_and(|other| other == id))
+    // One folder that cannot be read may be the one, so nobody knows without it that there is none.
+    let mut problem = None;
+    for folder in self.folders()? {
+      match self.id(&folder) {
+        Ok(Some(other)) if other == id => return Ok(Some(folder)),
+        // The top of a drive can have folders of the system, which nobody may enter.
+        Ok(_) | Err(Problem::ReadOnly) => {}
+        Err(unread) => problem = Some(unread),
+      }
+    }
+    problem.map_or(Ok(None), Err)
   }
 
   fn lock(&self, folder: &Path) -> Result<Lock, Problem> {
@@ -478,19 +491,19 @@ impl Folder {
 
   /// The folders here that can be of a host with this name, those with docs first. One can be of an older Mako that did
   /// not keep off the lab's file.
-  fn of_name(&self, host: &str) -> Vec<String> {
-    let old = Some(plain_name(host)).filter(|name| is_same(name, LAB));
-    let old = old
-      .and_then(|name| self.existing(&name))
-      .filter(|name| self.has_docs(name));
-    let mut found: Vec<String> = self.existing(&folder_name(host)).into_iter().chain(old).collect();
+  fn of_name(&self, host: &str) -> Result<Vec<String>, Problem> {
+    let old = match Some(plain_name(host)).filter(|name| is_same(name, LAB)) {
+      Some(name) => self.existing(&name)?.filter(|name| self.has_docs(name)),
+      None => None,
+    };
+    let mut found: Vec<String> = self.existing(&folder_name(host))?.into_iter().chain(old).collect();
     found.sort_by_key(|name| !self.has_docs(name));
-    found
+    Ok(found)
   }
 
   /// Names a folder after the day on which its host turned into another computer.
   fn retire(&self, retired: &Retired, by_name: bool) -> Result<(), Problem> {
-    let Some(folder) = self.locate(&retired.folder, &retired.id, by_name) else {
+    let Some(folder) = self.locate(&retired.folder, &retired.id, by_name)? else {
       return Ok(());
     };
     let day = Timestamp::from_millisecond(retired.at).unwrap_or_default();
@@ -563,8 +576,12 @@ pub fn look_into(root: &Path, hosts: &[&str]) -> Result<Holds, Unfit> {
     known: None,
     root: root.into(),
   };
-  let has_docs = |host: &&&str| folder.of_name(host).iter().any(|found| folder.has_docs(found));
-  Ok(match hosts.iter().filter(has_docs).count() {
+  let mut count = 0;
+  for host in hosts {
+    let found = folder.of_name(host).map_err(|_| Unfit::NoAccess)?;
+    count += usize::from(found.iter().any(|found| folder.has_docs(found)));
+  }
+  Ok(match count {
     hosts if root.join(LAB).is_file() => Holds::Lab(hosts),
     0 => Holds::Other,
     hosts => Holds::Docs(hosts),
@@ -1313,6 +1330,42 @@ mod tests {
         }
       }
 
+      #[cfg(unix)]
+      #[test]
+      fn it_keeps_what_waits_when_it_cannot_search_the_whole_folder() {
+        let shared = tempfile::tempdir().unwrap();
+        let mut mako = Mako::new(shared.path());
+        mako.sync("pi", "6.1", 1, true).unwrap();
+        // Somebody renamed the folder, and its facts cannot be read for a while.
+        let moved = shared.path().join("moved");
+        fs::rename(shared.path().join("pi"), &moved).unwrap();
+        fs::rename(moved.join("facts.md"), moved.join("kept")).unwrap();
+        std::os::unix::fs::symlink("facts.md", moved.join("facts.md")).unwrap();
+        mako.record("pi").start_anew(1_798_362_000_000);
+        for _ in 0..2 {
+          assert!(matches!(mako.sync("pi", "7.0", 2, true), Err(Problem::Other(_))));
+          assert_eq!(names(shared.path()), ["moved"]);
+        }
+        fs::rename(moved.join("kept"), moved.join("facts.md")).unwrap();
+        assert_eq!(mako.sync("pi", "7.0", 2, true), ready("pi"));
+        assert_eq!(names(shared.path()), ["pi", "pi (until 27 Dec 2026)"]);
+      }
+
+      #[cfg(unix)]
+      #[test]
+      fn it_leaves_out_a_folder_that_it_may_not_enter() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let shared = tempfile::tempdir().unwrap();
+        let system = shared.path().join("lost+found");
+        fs::create_dir(&system).unwrap();
+        fs::set_permissions(&system, fs::Permissions::from_mode(0o000)).unwrap();
+        let mut mako = Mako::new(shared.path());
+        mako.sync("pi", "6.1", 1, true).unwrap();
+        fs::remove_dir_all(shared.path().join("pi")).unwrap();
+        assert_eq!(mako.sync("pi", "6.1", 1, true), ready("pi"));
+      }
+
       #[test]
       fn it_leaves_the_docs_of_another_computer_with_the_day_they_end() {
         let shared = tempfile::tempdir().unwrap();
@@ -1329,8 +1382,8 @@ mod tests {
         );
         assert_eq!(read(shared.path(), "pi (until 27 Dec 2026)"), old);
         assert_ne!(
-          facts::id(read(shared.path(), "pi").as_bytes()),
-          facts::id(old.as_bytes())
+          facts::id(read(shared.path(), "pi").as_bytes()).unwrap(),
+          facts::id(old.as_bytes()).unwrap()
         );
       }
 
