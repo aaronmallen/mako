@@ -33,20 +33,7 @@ pub fn save(path: &Path, contents: &[u8]) -> Result<Saved> {
 /// Deletes what a stop in the middle of `save` left behind, since it can hold a secret that is gone from the file.
 /// Nobody may save this file meanwhile. It goes through the whole folder, and then gives the first error.
 pub fn sweep(path: &Path) -> Result<()> {
-  let prefix = prefix(path);
-  let mut result = Ok(());
-  for entry in folder(path).read_dir()? {
-    let removed = entry.and_then(|entry| {
-      let name = entry.file_name();
-      let is_left = name.to_string_lossy().strip_prefix(&prefix).is_some_and(is_random);
-      if is_left && entry.file_type()?.is_file() {
-        std::fs::remove_file(entry.path())?;
-      }
-      Ok(())
-    });
-    result = result.and(removed);
-  }
-  result
+  sweep_with(path, |left| std::fs::remove_file(left))
 }
 
 /// Writes what the file holds to the disk. On macOS `sync_all` asks for a full flush, which a share over SMB refuses, so
@@ -103,6 +90,24 @@ fn save_in_steps(path: &Path, contents: &[u8], mut after_step: impl FnMut()) -> 
     return Ok(Saved::Loose(error));
   }
   Ok(Saved::Kept)
+}
+
+/// Does what `sweep` says, and takes each file away with `remove`.
+fn sweep_with(path: &Path, mut remove: impl FnMut(&Path) -> Result<()>) -> Result<()> {
+  let prefix = prefix(path);
+  let mut result = Ok(());
+  for entry in folder(path).read_dir()? {
+    let removed = entry.and_then(|entry| {
+      let name = entry.file_name();
+      let is_left = name.to_string_lossy().strip_prefix(&prefix).is_some_and(is_random);
+      if is_left && entry.file_type()?.is_file() {
+        remove(&entry.path())?;
+      }
+      Ok(())
+    });
+    result = result.and(removed);
+  }
+  result
 }
 
 /// Calls `full`, and `plain` when the file system does not support that one.
@@ -257,6 +262,33 @@ mod tests {
       }
       sweep(&path).unwrap();
       assert_eq!(names(folder.path()), ["file"]);
+    }
+  }
+
+  mod sweep_with {
+    use std::io::ErrorKind;
+
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_goes_on_after_an_error_and_gives_the_first() {
+      let folder = tempfile::tempdir().unwrap();
+      let path = folder.path().join("file");
+      for end in ["aaaaaa", "bbbbbb", "cccccc"] {
+        std::fs::write(folder.path().join(format!("{}{end}", prefix(&path))), "text").unwrap();
+      }
+      let mut errors = [ErrorKind::PermissionDenied, ErrorKind::ResourceBusy].into_iter();
+      let mut attempts = 0;
+      let result = sweep_with(&path, |left| {
+        attempts += 1;
+        errors
+          .next()
+          .map_or_else(|| std::fs::remove_file(left), |kind| Err(kind.into()))
+      });
+      assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
+      assert_eq!((attempts, names(folder.path()).len()), (3, 2));
     }
   }
 
