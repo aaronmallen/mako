@@ -59,7 +59,7 @@ pub fn quick(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Co
 
 /// The time since the host started.
 pub fn seconds(frame: &Frame) -> Result<f64, Error> {
-  Ok(numbers(frame.first("uptime")?).first().copied().unwrap_or_default())
+  super::clock(frame.first("uptime")?)
 }
 
 /// Reads the tasks, the temperature and the volumes, and leaves the rest of the snapshot empty.

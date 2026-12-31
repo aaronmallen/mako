@@ -268,6 +268,14 @@ pub fn script(has_processes: bool) -> String {
   format!("processes={processes}\n{script}")
 }
 
+/// The time that starts a line, in seconds. A bad one must not pass for a host that started again.
+fn clock(line: &str) -> Result<f64, Error> {
+  let seconds = line.split_whitespace().next().and_then(|at| at.parse::<f64>().ok());
+  seconds
+    .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+    .ok_or(Error::Missing("clock"))
+}
+
 fn disk_rates(now: &Counters, previous: Option<&Counters>) -> (f64, f64) {
   let elapsed = elapsed(now, previous);
   let (read, written) = now
@@ -695,6 +703,49 @@ mod tests {
         assert_ne!(with.tasks(), &none());
         assert_eq!(without.tasks(), &none());
         assert_eq!(without, with.with_tasks(none()));
+      }
+
+      #[test]
+      fn it_refuses_a_bad_clock_and_keeps_its_history() {
+        let mac =
+          |clock: &str| format!("@@ uptime\n{clock}\n@@ cpu\nCPU usage: 20.0% user, 80.0% idle\n@@ load\n{{ 1 1 1 }}");
+        let ticks = |clock: &str| format!("@@ uptime\n9\n@@ load\n{{ 1 1 1 }}\n@@ ticks\n{clock} 1 1 1 1");
+        let linux = |clock: &str| quick(1000).replace("10.00 1.00", &format!("{clock} 1.00"));
+        let slow = |clock: &str| slow(1000).replace("10.00 1.00", &format!("{clock} 1.00"));
+        type Case<'a> = (Group, bool, &'a dyn Fn(&str) -> String);
+        let cases: [Case; 4] = [
+          (Group::Quick, false, &linux),
+          (Group::Slow, false, &slow),
+          (Group::Quick, true, &mac),
+          (Group::Quick, true, &ticks),
+        ];
+        for (group, is_mac, frame) in cases {
+          let mut parser = Parser {
+            is_mac,
+            ..Parser::default()
+          };
+          answer(&mut parser, group, &frame("10"));
+          for clock in ["", "ten", "-1", "NaN", "inf"] {
+            // A mark takes the place of a missing clock, or the next field would.
+            let text = frame(if clock.is_empty() { "|" } else { clock });
+            let name = group.request().trim().strip_prefix("read ").unwrap();
+            for line in text.lines() {
+              parser.push(&format!("{name} |{line}")).unwrap();
+            }
+            let result = parser.push(&format!("{name} >"));
+            assert!(matches!(result, Err(Error::Missing("clock"))), "{clock} {result:?}");
+          }
+          answer(&mut parser, group, &frame("12"));
+          let history = if group == Group::Slow {
+            &parser.slow
+          } else {
+            &parser.quick
+          };
+          assert_eq!(
+            history.0.iter().map(|counters| counters.seconds).collect::<Vec<_>>(),
+            [10.0, 12.0]
+          );
+        }
       }
 
       #[test]

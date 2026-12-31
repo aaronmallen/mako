@@ -79,14 +79,10 @@ pub fn parse(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Co
 
 /// The time of its clock.
 pub fn seconds(frame: &Frame) -> Result<f64, Error> {
-  if let Some(line) = frame.lines("ticks").first() {
-    return line
-      .split_whitespace()
-      .next()
-      .and_then(|at| at.parse().ok())
-      .ok_or(Error::Missing("clock"));
+  match frame.lines("ticks").first() {
+    None => super::clock(frame.first("uptime")?),
+    Some(line) => super::clock(line),
   }
-  Ok(frame.first("uptime")?.parse().unwrap_or_default())
 }
 
 pub fn slow(frame: &Frame) -> Snapshot {
