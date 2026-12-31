@@ -170,6 +170,25 @@ mod tests {
     }
 
     #[test]
+    fn it_sends_latency_in_milliseconds_even_when_the_last_value_is_missing() {
+      let mut sent = Vec::new();
+      for message in messages() {
+        let data = serde_json::to_value(body(&message)).unwrap();
+        if data["kind"] == "latency" {
+          assert_eq!(data["unit"], "milliseconds");
+          assert_eq!(data["limit"], json!(90.0));
+          assert_eq!(data["minutes"], 5);
+          assert_eq!(data["reason"], Value::Null);
+          sent.push(json!([data["state"], data["value"]]));
+        }
+      }
+      assert_eq!(
+        sent,
+        [json!(["started", 93.4]), json!(["ended", 93.4]), json!(["ended", null])]
+      );
+    }
+
+    #[test]
     fn it_sends_the_examples_of_the_page() {
       let blocks = PAGE
         .split("```json\n")
@@ -197,25 +216,6 @@ mod tests {
         example["sender"]["version"] = json!(env!("CARGO_PKG_VERSION"));
         assert_eq!(serde_json::to_value(body(&message)).unwrap(), example);
       }
-    }
-
-    #[test]
-    fn it_sends_latency_in_milliseconds_even_when_the_last_value_is_missing() {
-      let mut sent = Vec::new();
-      for message in messages() {
-        let data = serde_json::to_value(body(&message)).unwrap();
-        if data["kind"] == "latency" {
-          assert_eq!(data["unit"], "milliseconds");
-          assert_eq!(data["limit"], json!(90.0));
-          assert_eq!(data["minutes"], 5);
-          assert_eq!(data["reason"], Value::Null);
-          sent.push(json!([data["state"], data["value"]]));
-        }
-      }
-      assert_eq!(
-        sent,
-        [json!(["started", 93.4]), json!(["ended", 93.4]), json!(["ended", null])]
-      );
     }
 
     #[tokio::test]

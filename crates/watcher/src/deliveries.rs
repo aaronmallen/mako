@@ -957,23 +957,6 @@ mod tests {
       use super::*;
 
       #[test]
-      fn it_ends_at_a_destination_that_leaves_only_what_that_one_can_have() {
-        let mut lab = Lab::new(4);
-        lab.start("nas");
-        // The first has it, the second may have it, the third cannot, and the fourth hears of it at this moment.
-        lab.run(1, |number, _| match number {
-          1 | 4 => ARRIVED,
-          2 => LOST_ANSWER,
-          _ => OFF,
-        });
-        lab.sent();
-        lab.name(&[4]);
-        lab.run(100, |_, _| ARRIVED);
-        assert_eq!(lab.sent(), ["1 1 end nas", "10 2 start nas", "10 2 end nas"]);
-        assert_eq!(lab.status(3).waiting, 0);
-      }
-
-      #[test]
       fn it_ends_a_start_that_was_on_its_way_when_the_destination_left() {
         for (outcome, expected) in [
           (ARRIVED, vec!["0 1 end nas"]),
@@ -989,6 +972,23 @@ mod tests {
           lab.run(100, |_, _| ARRIVED);
           assert_eq!(lab.sent(), expected);
         }
+      }
+
+      #[test]
+      fn it_ends_at_a_destination_that_leaves_only_what_that_one_can_have() {
+        let mut lab = Lab::new(4);
+        lab.start("nas");
+        // The first has it, the second may have it, the third cannot, and the fourth hears of it at this moment.
+        lab.run(1, |number, _| match number {
+          1 | 4 => ARRIVED,
+          2 => LOST_ANSWER,
+          _ => OFF,
+        });
+        lab.sent();
+        lab.name(&[4]);
+        lab.run(100, |_, _| ARRIVED);
+        assert_eq!(lab.sent(), ["1 1 end nas", "10 2 start nas", "10 2 end nas"]);
+        assert_eq!(lab.status(3).waiting, 0);
       }
 
       #[test]
