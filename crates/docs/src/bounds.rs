@@ -145,11 +145,22 @@ impl Dir {
       FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
 
-    let handle = fs::OpenOptions::new()
-      .read(true)
-      .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-      .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-      .open(real)?;
+    let mut refusals = 0;
+    let handle = loop {
+      let handle = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(real);
+      match handle {
+        // A sharing violation: another Mako moves the folder now, which takes a moment.
+        Err(error) if error.raw_os_error() == Some(32) && refusals < 20 => {
+          refusals += 1;
+          std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        handle => break handle?,
+      }
+    };
     if fs::canonicalize(real)? != real {
       return Err(io::Error::other("another program moved a folder of the docs"));
     }
