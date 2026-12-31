@@ -6,14 +6,18 @@ mod unix;
 mod windows;
 
 use std::{
-  io::{Error, ErrorKind, Result},
+  io::{Error, ErrorKind, Read, Result},
   path::Path,
 };
 
 #[cfg(unix)]
 pub use unix::{create_file, create_folder, make_private, owner, read, stop_others_writing};
+#[cfg(unix)]
+use unix::{open_itself, read_open};
 #[cfg(windows)]
 pub use windows::{create_file, create_folder, make_private, owner, read, stop_others_writing};
+#[cfg(windows)]
+use windows::{open_itself, read_open};
 
 /// What others than the user of this program may do. The administrators of the computer do not count, since they can do
 /// everything anyway.
@@ -32,16 +36,41 @@ pub fn check_own(path: &Path) -> Result<()> {
   check(path, read(path)?)
 }
 
+/// Reads a file of at most `limit` bytes that this user owns and that no other user can open. It follows no link, and
+/// checks the file that it opened, so nobody can put another in its place after the check.
+pub fn read_private(path: &Path, limit: u64) -> Result<Vec<u8>> {
+  let file = open_itself(path)?;
+  if !file.metadata()?.is_file() {
+    return Err(refusal(path, "is not a plain file"));
+  }
+  let rights = read_open(&file)?;
+  if !rights.is_own {
+    return Err(refusal(path, "belongs to another user"));
+  }
+  if rights.is_read_by_others || rights.is_written_by_others {
+    return Err(refusal(path, "is open to other users"));
+  }
+  let mut contents = Vec::new();
+  file.take(limit.saturating_add(1)).read_to_end(&mut contents)?;
+  if contents.len() as u64 > limit {
+    return Err(refusal(path, "is too long"));
+  }
+  Ok(contents)
+}
+
 fn check(path: &Path, rights: Rights) -> Result<()> {
-  let problem = if !rights.is_own {
-    "belongs to another user"
+  if !rights.is_own {
+    Err(refusal(path, "belongs to another user"))
   } else if rights.is_written_by_others {
-    "is open to changes by other users"
+    Err(refusal(path, "is open to changes by other users"))
   } else {
-    return Ok(());
-  };
+    Ok(())
+  }
+}
+
+fn refusal(path: &Path, problem: &str) -> Error {
   let text = format!("{} {problem}", path.display());
-  Err(Error::new(ErrorKind::PermissionDenied, text))
+  Error::new(ErrorKind::PermissionDenied, text)
 }
 
 /// Lets every user of the computer read or write.
@@ -207,6 +236,60 @@ mod tests {
           "{access}"
         );
       }
+    }
+  }
+
+  mod read_private {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn refusal(path: &Path) -> String {
+      let error = read_private(path, 4).unwrap_err();
+      assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+      error.to_string()
+    }
+
+    #[test]
+    fn it_reads_a_file_for_this_user_alone_up_to_the_limit() {
+      let folder = tempfile::tempdir().unwrap();
+      let file = folder.path().join("file");
+      create_file(&file).unwrap();
+      std::fs::write(&file, "text").unwrap();
+      assert_eq!(read_private(&file, 4).unwrap(), b"text");
+      std::fs::write(&file, "texts").unwrap();
+      assert!(refusal(&file).contains("is too long"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn it_refuses_a_file_that_another_user_owns() {
+      if !rustix::process::geteuid().is_root() {
+        assert!(refusal("/etc/passwd".as_ref()).contains("belongs to another user"));
+      }
+    }
+
+    #[test]
+    fn it_refuses_a_file_that_others_can_open() {
+      let folder = tempfile::tempdir().unwrap();
+      for access in ["r", "w"] {
+        let file = folder.path().join(access);
+        create_file(&file).unwrap();
+        share(&file, access);
+        assert!(refusal(&file).contains("is open to other users"), "{access}");
+      }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn it_refuses_a_link_and_a_folder() {
+      let folder = tempfile::tempdir().unwrap();
+      let (file, link) = (folder.path().join("file"), folder.path().join("link"));
+      create_file(&file).unwrap();
+      std::os::unix::fs::symlink(&file, &link).unwrap();
+      assert!(read_private(&file, 4).is_ok());
+      assert!(read_private(&link, 4).is_err());
+      assert!(refusal(folder.path()).contains("is not a plain file"));
     }
   }
 

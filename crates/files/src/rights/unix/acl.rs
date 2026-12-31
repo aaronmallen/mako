@@ -2,8 +2,9 @@
 
 use std::{
   ffi::{CString, c_char, c_int, c_void},
+  fs::File,
   io::{Error, ErrorKind, Result},
-  os::unix::ffi::OsStrExt,
+  os::{fd::AsRawFd, unix::ffi::OsStrExt},
   path::Path,
   ptr::null_mut,
 };
@@ -42,8 +43,13 @@ struct Memory(*mut c_void);
 impl Memory {
   /// The access list, or nothing when there is none.
   fn list(path: &Path) -> Result<Option<Self>> {
+    let name = name(path)?;
     // SAFETY: the path ends with a zero.
-    let list = unsafe { acl_get_file(name(path)?.as_ptr(), EXTENDED) };
+    Self::new(unsafe { acl_get_file(name.as_ptr(), EXTENDED) })
+  }
+
+  /// Takes the list that the system just gave.
+  fn new(list: *mut c_void) -> Result<Option<Self>> {
     if !list.is_null() {
       return Ok(Some(Self(list)));
     }
@@ -95,6 +101,7 @@ unsafe extern "C" {
   fn acl_delete_entry(list: *mut c_void, entry: *mut c_void) -> c_int;
   fn acl_free(memory: *mut c_void) -> c_int;
   fn acl_get_entry(list: *mut c_void, position: c_int, entry: *mut *mut c_void) -> c_int;
+  fn acl_get_fd_np(file: c_int, kind: c_int) -> *mut c_void;
   fn acl_get_file(path: *const c_char, kind: c_int) -> *mut c_void;
   fn acl_get_flag_np(flags: *mut c_void, flag: c_int) -> c_int;
   fn acl_get_flagset_np(entry: *mut c_void, flags: *mut *mut c_void) -> c_int;
@@ -132,12 +139,13 @@ pub fn limit(path: &Path, kept: u64) -> Result<()> {
 
 /// All that the list lets others do here. It does not look at what the list denies.
 pub fn others(path: &Path) -> Result<u64> {
-  let Some(list) = Memory::list(path)? else {
-    return Ok(0);
-  };
-  let entries = list.others()?;
-  let here = entries.iter().filter(|entry| !entry.is_for_new);
-  Ok(here.fold(0, |rights, entry| rights | entry.rights))
+  rights_of_others(Memory::list(path)?)
+}
+
+/// Does as `others` for the file that is open.
+pub fn others_open(file: &File) -> Result<u64> {
+  // SAFETY: the file stays open during the call.
+  rights_of_others(Memory::new(unsafe { acl_get_fd_np(file.as_raw_fd(), EXTENDED) })?)
 }
 
 /// Whether an entry is for the user of this program.
@@ -170,4 +178,13 @@ fn ok(result: c_int) -> Result<()> {
   } else {
     Err(Error::last_os_error())
   }
+}
+
+fn rights_of_others(list: Option<Memory>) -> Result<u64> {
+  let Some(list) = list else {
+    return Ok(0);
+  };
+  let entries = list.others()?;
+  let here = entries.iter().filter(|entry| !entry.is_for_new);
+  Ok(here.fold(0, |rights, entry| rights | entry.rights))
 }

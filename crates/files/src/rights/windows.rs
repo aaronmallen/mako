@@ -1,8 +1,12 @@
 use std::{
   ffi::{OsStr, c_void},
-  fs::File,
+  fs::{File, OpenOptions},
   io::{Error, ErrorKind, Result},
-  os::windows::{ffi::OsStrExt, io::FromRawHandle},
+  os::windows::{
+    ffi::OsStrExt,
+    fs::OpenOptionsExt,
+    io::{AsRawHandle, FromRawHandle},
+  },
   path::Path,
   ptr::{null, null_mut},
 };
@@ -15,7 +19,7 @@ use windows_sys::Win32::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
     Authorization::{
       ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW,
-      SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+      GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
     },
     DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetSecurityDescriptorDacl, GetTokenInformation, INHERIT_ONLY_ACE,
     INHERITED_ACE, IsWellKnownSid, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID,
@@ -24,8 +28,8 @@ use windows_sys::Win32::{
   },
   Storage::FileSystem::{
     CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL, FILE_DELETE_CHILD,
-    FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
-    FILE_WRITE_EA, WRITE_DAC, WRITE_OWNER,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, WRITE_DAC, WRITE_OWNER,
   },
   System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
@@ -78,6 +82,29 @@ impl Security {
     let code = unsafe {
       GetNamedSecurityInfoW(
         name(path).as_ptr(),
+        SE_FILE_OBJECT,
+        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+        &mut owner,
+        null_mut(),
+        &mut list,
+        null_mut(),
+        &mut descriptor,
+      )
+    };
+    check(code)?;
+    Ok(Self {
+      list,
+      owner,
+      _descriptor: Local(descriptor),
+    })
+  }
+
+  fn read_open(file: &File) -> Result<Self> {
+    let (mut descriptor, mut list, mut owner) = (null_mut(), null_mut(), null_mut());
+    // SAFETY: the file is open, and each pointer is to a variable that lives longer than the call.
+    let code = unsafe {
+      GetSecurityInfo(
+        file.as_raw_handle(),
         SE_FILE_OBJECT,
         OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
         &mut owner,
@@ -221,6 +248,14 @@ pub fn make_private(path: &Path) -> Result<()> {
   }
 }
 
+/// Opens a file to read it, and never what a link leads to.
+pub fn open_itself(path: &Path) -> Result<File> {
+  OpenOptions::new()
+    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+    .read(true)
+    .open(path)
+}
+
 /// Windows has no command that runs a program as another user in one line, so the name would help nobody.
 pub fn owner(_: &Path) -> Option<String> {
   None
@@ -228,6 +263,11 @@ pub fn owner(_: &Path) -> Option<String> {
 
 pub fn read(path: &Path) -> Result<Rights> {
   rights(&Security::read(path)?, &User::new()?)
+}
+
+/// Does as `read` for the file that is open, whatever is at its path now.
+pub fn read_open(file: &File) -> Result<Rights> {
+  rights(&Security::read_open(file)?, &User::new()?)
 }
 
 /// Takes the right of others to write, and leaves their other rights. What the folder above handed down becomes part of

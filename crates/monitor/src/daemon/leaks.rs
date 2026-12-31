@@ -502,7 +502,7 @@ impl Mako {
       .parse::<u16>()
       .unwrap()
       .into();
-    std::fs::write(self.between.join("way.json"), place.to_string()).unwrap();
+    mako_files::save(&self.between.join("way.json"), place.to_string().as_bytes()).unwrap();
   }
 
   /// The reports of the watcher, as they came.

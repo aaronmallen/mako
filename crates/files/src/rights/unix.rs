@@ -2,11 +2,13 @@
 mod acl;
 
 use std::{
-  fs::{DirBuilder, File, OpenOptions, Permissions},
+  fs::{DirBuilder, File, Metadata, OpenOptions, Permissions},
   io::Result,
   os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
   path::Path,
 };
+
+use rustix::fs::OFlags;
 
 use super::Rights;
 
@@ -51,27 +53,32 @@ pub fn make_private(path: &Path) -> Result<()> {
   std::fs::set_permissions(path, Permissions::from_mode(mode & !OTHERS))
 }
 
+/// Opens a file to read it, and never what a link leads to. It does not wait for a pipe.
+pub fn open_itself(path: &Path) -> Result<File> {
+  let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
+  OpenOptions::new()
+    .custom_flags(flags.bits() as i32)
+    .read(true)
+    .open(path)
+}
+
 /// The ID of the user who owns this, after a `#` as `sudo -u` takes it. A look for the name could hang.
 pub fn owner(path: &Path) -> Option<String> {
   Some(format!("#{}", path.metadata().ok()?.uid()))
 }
 
 pub fn read(path: &Path) -> Result<Rights> {
-  let metadata = path.metadata()?;
-  let rights = Rights {
-    is_own: is_this_user(metadata.uid()),
-    is_read_by_others: metadata.mode() & OTHERS_READ != 0,
-    is_written_by_others: metadata.mode() & OTHERS_WRITE != 0,
-  };
+  let rights = rights(&path.metadata()?);
   #[cfg(target_os = "macos")]
-  let rights = {
-    let others = acl::others(path)?;
-    Rights {
-      is_read_by_others: rights.is_read_by_others || others & acl::READ != 0,
-      is_written_by_others: rights.is_written_by_others || others & acl::WRITE != 0,
-      ..rights
-    }
-  };
+  let rights = with_list(rights, acl::others(path)?);
+  Ok(rights)
+}
+
+/// Does as `read` for the file that is open, whatever is at its path now.
+pub fn read_open(file: &File) -> Result<Rights> {
+  let rights = rights(&file.metadata()?);
+  #[cfg(target_os = "macos")]
+  let rights = with_list(rights, acl::others_open(file)?);
   Ok(rights)
 }
 
@@ -85,6 +92,24 @@ pub fn stop_others_writing(path: &Path) -> Result<()> {
 
 fn is_this_user(id: u32) -> bool {
   id == rustix::process::geteuid().as_raw()
+}
+
+fn rights(metadata: &Metadata) -> Rights {
+  Rights {
+    is_own: is_this_user(metadata.uid()),
+    is_read_by_others: metadata.mode() & OTHERS_READ != 0,
+    is_written_by_others: metadata.mode() & OTHERS_WRITE != 0,
+  }
+}
+
+/// Adds what the access list lets others do.
+#[cfg(target_os = "macos")]
+const fn with_list(rights: Rights, others: u64) -> Rights {
+  Rights {
+    is_read_by_others: rights.is_read_by_others || others & acl::READ != 0,
+    is_written_by_others: rights.is_written_by_others || others & acl::WRITE != 0,
+    ..rights
+  }
 }
 
 #[cfg(test)]
@@ -147,6 +172,11 @@ mod tests {
         allow(&file, entry);
         assert_eq!(file.metadata().unwrap().mode() & 0o777, 0o600);
         assert_eq!(others(&file), expected, "{entry}");
+        // Nobody can open the one that says no to everyone.
+        if !entry.contains("deny") {
+          let open = open_itself(&file).unwrap();
+          assert_eq!(read_open(&open).unwrap(), read(&file).unwrap(), "{entry}");
+        }
         let result = check_own(&file).map_err(|error| error.kind());
         let refused = Err(ErrorKind::PermissionDenied);
         assert_eq!(result, if expected.1 { refused } else { Ok(()) }, "{entry}");

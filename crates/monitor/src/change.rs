@@ -434,7 +434,7 @@ mod tests {
       place["port"] = listener.local_addr().unwrap().port().into();
       let between = self.folder.path().join("between");
       std::fs::create_dir(&between).unwrap();
-      std::fs::write(between.join("way.json"), place.to_string()).unwrap();
+      mako_files::save(&between.join("way.json"), place.to_string().as_bytes()).unwrap();
       let (mode, connections) = (self.mode.clone(), self.connections.clone());
       tokio::spawn(async move {
         loop {

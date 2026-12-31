@@ -7,6 +7,7 @@
 
 use std::{io::ErrorKind, net::Ipv4Addr, path::Path, time::Duration};
 
+use mako_files::rights;
 use mako_model::{Bytes, ChangeId, ChangeResult, Fate, Instruction, ItemId, TestAnswer, WatcherReport};
 use mako_updater::Updater;
 use mako_watcher::Handle;
@@ -22,6 +23,8 @@ use tokio::{
 /// More than the longest report of a real watcher.
 const ANSWER_LIMIT: u64 = 16 * 1024 * 1024;
 const FILE: &str = "way.json";
+/// More than the file of any watcher.
+const FILE_LIMIT: u64 = 4 * 1024;
 /// How long each side waits for the other to prove who it is.
 const PATIENCE: Duration = Duration::from_secs(5);
 /// More than the longest change, with all the secrets of a destination.
@@ -250,12 +253,14 @@ impl Way {
   }
 }
 
-/// Connects to the watcher that holds this folder, and makes sure that it knows the secret in the file there.
+/// Connects to the watcher that holds this folder, and makes sure that it knows the secret in the file there. It takes no
+/// file that another user could have written or read, since anybody with the secret can pass for the watcher.
 pub async fn meet(folder: &Path) -> std::io::Result<Talk> {
+  rights::check_own(folder)?;
   let Place {
     port,
     secret,
-  } = serde_json::from_slice(&std::fs::read(folder.join(FILE))?)?;
+  } = serde_json::from_slice(&rights::read_private(&folder.join(FILE), FILE_LIMIT)?)?;
   let meet = async {
     let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
     let mut line = Line::new(stream, secret);
@@ -454,6 +459,20 @@ mod tests {
       let heard = async { while places(&talk.next().await.unwrap()).is_empty() {} };
       timeout(Duration::from_secs(10), heard).await.unwrap();
       lab.running.stop().await;
+    }
+
+    #[tokio::test]
+    async fn it_refuses_a_file_or_a_folder_that_others_can_use() {
+      let lab = Lab::start().await;
+      let path = lab.folder.path().join(FILE);
+      let refusal = async || meet(lab.folder.path()).await.err().map(|error| error.kind());
+      assert_eq!(refusal().await, None);
+      rights::share(&path, "r");
+      assert_eq!(refusal().await, Some(ErrorKind::PermissionDenied));
+      rights::make_private(&path).unwrap();
+      assert_eq!(refusal().await, None);
+      rights::share(lab.folder.path(), "w");
+      assert_eq!(refusal().await, Some(ErrorKind::PermissionDenied));
     }
 
     #[tokio::test]

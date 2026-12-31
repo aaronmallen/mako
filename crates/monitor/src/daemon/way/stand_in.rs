@@ -53,7 +53,7 @@ impl StandIn {
       secret,
     };
     std::fs::create_dir_all(folder).unwrap();
-    std::fs::write(folder.join(FILE), serde_json::to_vec(&place).unwrap()).unwrap();
+    mako_files::save(&folder.join(FILE), &serde_json::to_vec(&place).unwrap()).unwrap();
     let script = Arc::new(Mutex::new(Script {
       answers: VecDeque::new(),
       heard: Vec::new(),

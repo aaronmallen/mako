@@ -31,6 +31,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   make Mako write to your other files.
 - A new version of a private file in the docs folder starts private. Before, other users of the computer could open it
   for a moment and read it.
+- Mako no longer talks to its watcher when another user of the computer could have read or changed the file that says
+  where to find it. A webhook address or key could have gone to that user.
 
 ## [26.12.4] - 2026-12-31
 
