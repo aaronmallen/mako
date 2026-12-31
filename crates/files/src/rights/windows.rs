@@ -227,26 +227,7 @@ pub fn owner(_: &Path) -> Option<String> {
 }
 
 pub fn read(path: &Path) -> Result<Rights> {
-  let (security, user) = (Security::read(path)?, User::new()?);
-  let mut rights = Rights {
-    is_own: user.is_trusted(security.owner),
-    is_read_by_others: false,
-    is_written_by_others: false,
-  };
-  let Some(entries) = security.entries()? else {
-    return Ok(Rights {
-      is_read_by_others: true,
-      is_written_by_others: true,
-      ..rights
-    });
-  };
-  for entry in entries {
-    if let Some(mask) = others_mask(entry, &user) {
-      rights.is_read_by_others |= mask & READ != 0;
-      rights.is_written_by_others |= mask & WRITE != 0;
-    }
-  }
-  Ok(rights)
+  rights(&Security::read(path)?, &User::new()?)
 }
 
 /// Takes the right of others to write, and leaves their other rights. What the folder above handed down becomes part of
@@ -361,6 +342,29 @@ fn private() -> Result<Local> {
   ))
 }
 
+/// What a list lets others than this user do.
+fn rights(security: &Security, user: &User) -> Result<Rights> {
+  let mut rights = Rights {
+    is_own: user.is_trusted(security.owner),
+    is_read_by_others: false,
+    is_written_by_others: false,
+  };
+  let Some(entries) = security.entries()? else {
+    return Ok(Rights {
+      is_read_by_others: true,
+      is_written_by_others: true,
+      ..rights
+    });
+  };
+  for entry in entries {
+    if let Some(mask) = others_mask(entry, user) {
+      rights.is_read_by_others |= mask & READ != 0;
+      rights.is_written_by_others |= mask & WRITE != 0;
+    }
+  }
+  Ok(rights)
+}
+
 const fn sid(entry: *mut ACCESS_ALLOWED_ACE) -> PSID {
   // SAFETY: this only works out an address. The SID starts where `SidStart` is.
   unsafe { (&raw mut (*entry).SidStart).cast() }
@@ -402,6 +406,32 @@ fn wide(text: &OsStr) -> Vec<u16> {
 mod tests {
   use super::*;
 
+  /// What a file of this user with no access list has. It points into the user, who has to live as long.
+  fn without_list(user: &User) -> Security {
+    Security {
+      list: null_mut(),
+      owner: user.sid(),
+      _descriptor: Local(null_mut()),
+    }
+  }
+
+  mod rights {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_lets_everyone_in_when_there_is_no_list() {
+      let user = User::new().unwrap();
+      let expected = Rights {
+        is_own: true,
+        is_read_by_others: true,
+        is_written_by_others: true,
+      };
+      assert_eq!(super::super::rights(&without_list(&user), &user).unwrap(), expected);
+    }
+  }
+
   mod take_write {
     use pretty_assertions::assert_eq;
     use windows_sys::Win32::Security::GetSecurityDescriptorDacl;
@@ -435,6 +465,13 @@ mod tests {
       let error = take_write(&security, &User::new().unwrap()).unwrap_err();
       assert_eq!(error.kind(), ErrorKind::Unsupported);
       assert_eq!(first(&security), before);
+    }
+
+    #[test]
+    fn it_refuses_a_file_without_a_list() {
+      let user = User::new().unwrap();
+      let error = take_write(&without_list(&user), &user).unwrap_err();
+      assert_eq!(error.kind(), ErrorKind::PermissionDenied);
     }
 
     #[test]
