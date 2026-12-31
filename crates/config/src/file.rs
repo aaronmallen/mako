@@ -5,9 +5,10 @@ use std::{
 
 use compote::{Compote, Env, Serialized, Toml};
 use getset::Getters;
+use serde::de::{DeserializeOwned, IntoDeserializer};
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
 
-use crate::{Error, Host, Settings, Themes, env};
+use crate::{Error, Host, Layout, Panel, Settings, Themes, env};
 
 #[derive(Clone, Debug, Getters)]
 pub struct File {
@@ -39,7 +40,7 @@ impl File {
       .merge(Env::prefixed("MAKO_").split("__").ignore(env::COMPOTE_IGNORE))
       .extract()?;
     settings.validate()?;
-    Ok(settings.with_colors())
+    Ok(settings.with_colors().with_sizes())
   }
 
   pub fn save(&self, before: &Settings, after: &Settings) -> Result<(), Error> {
@@ -51,9 +52,20 @@ impl File {
     let mut document: DocumentMut = source.parse()?;
     let old = toml_edit::ser::to_document(before)?;
     let new = toml_edit::ser::to_document(after)?;
+    let is_outside = |key: &str| {
+      let holds_graphs = key == "graph_sizes" && ["graphs", "overview"].into_iter().any(Self::is_set_outside);
+      holds_graphs || Self::is_set_outside(key)
+    };
+    let (rows, sizes) = (before.overview().rows(), before.overview().sizes());
+    if after.overview().rows() == rows && after.overview().sizes() != sizes && !is_outside("graph_sizes") {
+      let saved = document.get("graphs").or_else(|| document.get("overview"));
+      let saved = saved.map_or_else(|| Some(Layout::default()), read::<Layout>);
+      if saved.is_none_or(|saved| saved.rows() != rows) {
+        return Err(moved_meanwhile());
+      }
+    }
     for (key, item) in new.iter() {
-      if key == "hosts" || old.get(key).map(ToString::to_string) == Some(item.to_string()) || Self::is_set_outside(key)
-      {
+      if key == "hosts" || old.get(key).map(ToString::to_string) == Some(item.to_string()) || is_outside(key) {
         continue;
       }
       let Ok(mut value) = item.clone().into_value() else {
@@ -65,7 +77,7 @@ impl File {
       document[key] = Item::Value(value);
     }
     for (key, _) in old.iter() {
-      if key != "hosts" && !new.contains_key(key) && !Self::is_set_outside(key) {
+      if key != "hosts" && !new.contains_key(key) && !is_outside(key) {
         if matches!(key, "theme_dark" | "theme_light")
           && let Some(current) = document.get(key)
           && current.as_str() != old[key].as_str()
@@ -116,6 +128,19 @@ fn is_named(table: &Table, host: &Host) -> bool {
   table.get("name").and_then(Item::as_str) == Some(host.name())
 }
 
+/// The error for a size whose rows are gone from the file.
+fn moved_meanwhile() -> Error {
+  Error::Invalid("another Mako moved these graphs. Open Mako again to see where they are".into())
+}
+
+fn read<T: DeserializeOwned>(item: &Item) -> Option<T> {
+  T::deserialize(item.clone().into_value().ok()?.into_deserializer()).ok()
+}
+
+fn rows(layout: &Option<Layout<Panel>>) -> Option<&[Vec<Vec<Panel>>]> {
+  layout.as_ref().map(Layout::rows)
+}
+
 fn save_hosts(document: &mut DocumentMut, before: &[Host], after: &[Host]) -> Result<(), Error> {
   if before == after {
     return Ok(());
@@ -150,6 +175,14 @@ fn save_hosts(document: &mut DocumentMut, before: &[Host], after: &[Host]) -> Re
             old.name()
           ))
         })?;
+        let layout = tables[at].get("layout").and_then(read).and_then(Layout::from_names);
+        if !host.sizes.is_empty()
+          && host.sizes != old.sizes
+          && (old.layout().is_none() || rows(old.layout()) == rows(host.layout()))
+          && rows(&layout) != rows(old.layout())
+        {
+          return Err(moved_meanwhile());
+        }
         changed(
           tables.remove(at),
           toml_edit::ser::to_document(old)?.as_table(),
@@ -724,7 +757,7 @@ mod tests {
       fn it_keeps_the_earlier_overview_after_a_move_and_reset() {
         use mako_model::Metric;
 
-        use crate::{Layout, Place};
+        use crate::Place;
 
         #[derive(serde::Deserialize)]
         struct Old {
@@ -763,7 +796,7 @@ mod tests {
       fn it_keeps_the_layout_next_to_hosts() {
         use mako_model::Metric;
 
-        use crate::{Layout, Place};
+        use crate::Place;
 
         let (_directory, file) = file("[[hosts]]\nname = 'pi'\naddress = 'pi.lan'\nsource = 'ssh'\n");
         let mut before = file.load().unwrap();
@@ -780,6 +813,100 @@ mod tests {
       }
 
       #[test]
+      fn it_keeps_the_sizes_apart_from_what_older_versions_read() {
+        use mako_model::Metric;
+
+        use crate::Place;
+
+        /// How 26.12.4 reads the rows.
+        #[derive(serde::Deserialize)]
+        struct Old {
+          graphs: Option<Vec<Vec<Vec<Metric>>>>,
+          hosts: Vec<OldHost>,
+          overview: Vec<Vec<Vec<Metric>>>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct OldHost {
+          layout: Option<Vec<Vec<Vec<String>>>>,
+        }
+
+        let old = "overview = [[['cpu', 'gpu'], ['memory', 'disk', 'network', 'latency', 'load']]] # keep\n";
+        let source = format!("{old}extra = 1 # mine\n{HOSTS}layout = [[['cpu'], ['gpu', 'new']], [['later']]] # nas\n");
+        let (_directory, file) = file(&source);
+        let before = file.load().unwrap();
+        let sized = before.overview().clone().with_height(0, Some(300.0));
+        let sized = before.clone().with_overview(sized.with_shares(0, &[0.64, 0.36]));
+        let layout = before.hosts()[2].layout().clone().unwrap().with_height(0, Some(200.0));
+        let sized = sized.with_changed_host_by("nas", |host| host.with_layout(Some(layout.clone())));
+        file.save(&before, &sized).unwrap();
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        for kept in [
+          old,
+          "extra = 1 # mine\n",
+          "# box\n",
+          "layout = [[['cpu'], ['gpu', 'new']], [['later']]] # nas\n",
+          "graph_sizes = [{ height = 300, row = [[\"cpu\", \"gpu\"], ",
+          "shares = [0.64, 0.36] }]\n",
+        ] {
+          assert!(text.contains(kept), "{kept}: {text}");
+        }
+        assert!(!text.contains("graphs ="), "{text}");
+        assert_eq!(file.load().unwrap(), sized);
+        let read: Old = Compote::from(Toml::path(file.path())).extract().unwrap();
+        assert_eq!(read.overview, before.overview().rows());
+        assert!(read.graphs.is_none());
+        assert_eq!(
+          read.hosts[2].layout.as_ref().unwrap()[0],
+          [vec!["cpu"], vec!["gpu", "new"]]
+        );
+        // Another host gets no size, and a move, a new name and an edit keep them.
+        assert!(sized.hosts()[..2].iter().all(|host| host.sizes.is_empty()));
+        let renamed = Host::new("rack", "nas.lan", SourceType::TrueNas).unwrap();
+        let edited = sized.clone().with_changed_host("nas", renamed).unwrap();
+        let edited = edited.with_moved_host("rack", -1);
+        file.save(&sized, &edited).unwrap();
+        let settings = file.load().unwrap();
+        assert_eq!(settings, edited);
+        assert_eq!(settings.hosts()[1].layout(), &Some(layout));
+        // A move writes the rows with the sizes that are left, and a cleared layout takes them along.
+        let moved = settings
+          .overview()
+          .moved(Metric::Gpu, Metric::Cpu, Place::Below)
+          .unwrap();
+        let moved = settings.clone().with_overview(moved);
+        file.save(&settings, &moved).unwrap();
+        assert_eq!(file.load().unwrap(), moved);
+        assert_eq!(moved.overview().height(0), Some(300));
+        let cleared = moved.clone().with_overview(Layout::default());
+        let cleared = cleared.with_changed_host_by("rack", |host| host.with_layout(None));
+        file.save(&moved, &cleared).unwrap();
+        assert_eq!(file.load().unwrap(), cleared);
+        assert!(!std::fs::read_to_string(file.path()).unwrap().contains("sizes"));
+      }
+
+      #[test]
+      fn it_keeps_the_sizes_of_two_makos_for_different_hosts() {
+        let source = HOSTS.replace("# pi", "layout = [[['cpu'], ['gpu']]]");
+        let (_directory, file) = file(&source);
+        let before = file.load().unwrap();
+        let sized = |name: &str, height| {
+          before.clone().with_changed_host_by(name, |host| {
+            let layout = host
+              .layout()
+              .clone()
+              .unwrap_or_else(|| Layout::first(&Panel::ALL, &Panel::ALL));
+            host.with_layout(Some(layout.with_height(0, Some(height))))
+          })
+        };
+        file.save(&before, &sized("pi", 200.0)).unwrap();
+        file.save(&before, &sized("box", 300.0)).unwrap();
+        let settings = file.load().unwrap();
+        let height = |host: usize| settings.hosts()[host].layout().as_ref()?.height(0);
+        assert_eq!([height(0), height(1), height(2)], [Some(200), Some(300), None]);
+      }
+
+      #[test]
       fn it_leaves_out_a_field_that_someone_removed_from_the_file() {
         let source = "[[hosts]]\nname = 'pi'\naddress = 'pi.lan'\nsource = 'ssh'\ninterface = 'eth0'\n";
         let (_directory, file) = file(source);
@@ -792,6 +919,37 @@ mod tests {
         let settings = file.load().unwrap();
         let host = &settings.hosts()[0];
         assert_eq!((host.interface(), host.shows_docs()), (&None, true));
+      }
+
+      #[test]
+      fn it_refuses_a_size_for_rows_that_another_mako_moved() {
+        use mako_model::Metric;
+
+        use crate::Place;
+
+        let (_directory, file) = file(HOSTS);
+        let before = file.load().unwrap();
+        let overview = before.overview().clone().with_height(0, Some(300.0));
+        let first = Layout::first(&Panel::ALL, &Panel::ALL);
+        let with_layout = |layout| {
+          before
+            .clone()
+            .with_changed_host_by("pi", |host| host.with_layout(Some(layout)))
+        };
+        let sized = [
+          before.clone().with_overview(overview),
+          with_layout(first.clone().with_height(0, Some(300.0))),
+        ];
+        let split = before.overview().moved(Metric::Gpu, Metric::Cpu, Place::Below);
+        let merged = first.moved(Panel::Gpu, Panel::Cpu, Place::Tabs);
+        let moved = with_layout(merged.unwrap()).with_overview(split.unwrap());
+        file.save(&before, &moved).unwrap();
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        for sized in sized {
+          assert!(file.save(&before, &sized).is_err());
+          assert_eq!(std::fs::read_to_string(file.path()).unwrap(), text);
+        }
+        assert_eq!(file.load().unwrap(), moved);
       }
 
       #[test]

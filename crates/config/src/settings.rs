@@ -7,11 +7,14 @@ use std::{
 
 use getset::{CopyGetters, Getters, WithSetters};
 use jiff::{ZonedDateTime, fmt::strtime};
-use mako_model::{ApprovalId, ItemId};
+use mako_model::{ApprovalId, ItemId, Metric};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
-  Error, Gem, Host, Layout, LeftApproval, OwnTheme, SourceType, Temperature, left_approval::Lenient, setup::Waiting,
+  Error, Gem, Host, Layout, LeftApproval, OwnTheme, SourceType, Temperature,
+  layout::{SavedSize, read_sizes},
+  left_approval::Lenient,
+  setup::Waiting,
 };
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -269,6 +272,10 @@ pub struct Settings {
   #[getset(get = "pub")]
   #[serde(deserialize_with = "font")]
   font: Option<String>,
+  /// The sizes of the rows of Overview, as the file holds them. `overview` gives a layout that has them.
+  #[getset(skip)]
+  #[serde(deserialize_with = "read_sizes", skip_serializing_if = "Vec::is_empty")]
+  graph_sizes: Vec<SavedSize<Metric>>,
   #[getset(get_copy = "pub")]
   graph_style: GraphStyle,
   #[getset(skip)]
@@ -418,7 +425,7 @@ impl Settings {
       .ok_or_else(|| Error::Invalid(format!("There is no host named {name}.")))?;
     let color = host.color.or(old.color);
     let (cpu_name, interface, panels) = (old.cpu_name.take(), old.interface.take(), old.panels.take());
-    let layout = old.layout.take();
+    let (layout, sizes) = (old.layout.take(), std::mem::take(&mut old.sizes));
     let (docs_tab, shows_docs) = (old.docs_tab, old.shows_docs);
     let id = old.id();
     let (key_name, key_owner) = if old.source() == host.source() {
@@ -434,6 +441,7 @@ impl Settings {
     old.cpu_name = old.cpu_name.take().or(cpu_name);
     old.interface = old.interface.take().or(interface);
     old.layout = layout;
+    old.sizes = sizes;
     old.panels = old.panels.take().or(panels);
     old.docs_tab = old.docs_tab.or(docs_tab);
     old.id = Some(id);
@@ -490,7 +498,27 @@ impl Settings {
   }
 
   pub fn with_overview(mut self, layout: Layout) -> Self {
-    self.graphs = Some(layout);
+    let sizes = layout.sizes();
+    // New sizes alone leave the rows where the file has them.
+    if self.graphs.is_none() && self.overview.rows() == layout.rows() && self.graph_sizes != sizes {
+      self.overview = layout;
+    } else {
+      self.overview = self.overview.with_sizes(&[]);
+      self.graphs = Some(layout);
+    }
+    self.graph_sizes = sizes;
+    self
+  }
+
+  /// Gives the layouts from a file the sizes beside them, as far as they still fit.
+  pub(crate) fn with_sizes(mut self) -> Self {
+    let layout = self.graphs.as_mut().unwrap_or(&mut self.overview);
+    *layout = std::mem::take(layout).with_sizes(&self.graph_sizes);
+    self.graph_sizes = layout.sizes();
+    for host in &mut self.hosts {
+      let layout = host.layout.take().map(|layout| layout.with_sizes(&host.sizes));
+      *host = host.clone().with_layout(layout);
+    }
     self
   }
 
@@ -535,6 +563,7 @@ impl Default for Settings {
       docs: None,
       docs_links: Vec::new(),
       font: None,
+      graph_sizes: Vec::new(),
       graph_style: GraphStyle::default(),
       graphs: None,
       history: History::default(),

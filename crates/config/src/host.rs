@@ -5,7 +5,11 @@ use mako_model::{ItemId, KnownAgent, SourceType, Target};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::{DocsTab, Error, Layout, Panel, left_approval::Lenient};
+use crate::{
+  DocsTab, Error, Layout, Panel,
+  layout::{SavedSize, read_sizes},
+  left_approval::Lenient,
+};
 
 /// The color of a host's gem and of its lines.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -118,7 +122,7 @@ pub struct Host {
   #[getset(get = "pub", set_with = "pub")]
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub(crate) key_owner: Option<String>,
-  #[getset(get = "pub", set_with = "pub")]
+  #[getset(get = "pub")]
   #[serde(default, deserialize_with = "read_layout", skip_serializing_if = "Option::is_none")]
   pub(crate) layout: Option<Layout<Panel>>,
   #[getset(get = "pub")]
@@ -131,6 +135,9 @@ pub struct Host {
   #[getset(get_copy = "pub", set_with = "pub")]
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub(crate) shows_docs: bool,
+  /// The sizes of the rows of its layout, as the file holds them. The layout has them too.
+  #[serde(default, deserialize_with = "read_sizes", skip_serializing_if = "Vec::is_empty")]
+  pub(crate) sizes: Vec<SavedSize<Panel>>,
   #[getset(get_copy = "pub")]
   source: SourceType,
 }
@@ -156,6 +163,7 @@ impl Host {
       name: name.trim().to_owned(),
       panels: None,
       shows_docs: false,
+      sizes: Vec::new(),
       source,
     };
     host.validate()?;
@@ -219,6 +227,13 @@ impl Host {
 
   pub fn with_color(mut self, color: Gem) -> Self {
     self.color = Some(color);
+    self
+  }
+
+  /// Takes a layout with its sizes, or clears both.
+  pub fn with_layout(mut self, layout: Option<Layout<Panel>>) -> Self {
+    self.sizes = layout.as_ref().map(Layout::sizes).unwrap_or_default();
+    self.layout = layout;
     self
   }
 }
