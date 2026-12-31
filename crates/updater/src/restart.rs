@@ -81,6 +81,23 @@ mod windows {
       .stdin(Stdio::piped())
       .spawn()
   }
+
+  #[cfg(test)]
+  mod tests {
+    use super::*;
+
+    mod start {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_uses_the_words_and_the_code_of_earlier_agents() {
+        let words = [ROLE, ROLE_CHILD, ROLE_TIDY];
+        assert_eq!((words, AGAIN), (["MAKO_AGENT_ROLE", "child", "tidy"], 75));
+      }
+    }
+  }
 }
 
 use std::{
