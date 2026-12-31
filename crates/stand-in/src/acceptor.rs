@@ -5,6 +5,7 @@ use std::{
     atomic::{AtomicBool, Ordering},
   },
   thread::JoinHandle,
+  time::Duration,
 };
 
 /// Takes connections in a thread of its own. Once this is dropped, that thread has ended and the port is free.
@@ -15,19 +16,28 @@ pub struct Acceptor {
 }
 
 impl Acceptor {
-  /// Gives each connection to `serve`, in one more thread that can outlive this.
-  pub fn start(listener: TcpListener, serve: impl Fn(TcpStream) + Clone + Send + 'static) -> Self {
+  /// Gives each connection to `serve`, in one more thread that can outlive this. Each read and write there has the
+  /// patience of the limits, until `serve` calls `wait_for_ever`. A connection over the limit of threads ends at once.
+  pub fn start(listener: TcpListener, limits: Limits, serve: impl Fn(TcpStream) + Clone + Send + 'static) -> Self {
     let address = listener.local_addr().unwrap();
     let is_done = Arc::<AtomicBool>::default();
     let done = is_done.clone();
     let thread = std::thread::spawn(move || {
+      // Each thread holds one more, and this one the first.
+      let slots = Arc::new(());
       for stream in listener.incoming() {
         if done.load(Ordering::SeqCst) {
           return;
         }
-        if let Ok(stream) = stream {
-          let serve = serve.clone();
-          std::thread::spawn(move || serve(stream));
+        if let Ok(stream) = stream
+          && Arc::strong_count(&slots) <= limits.threads
+          && set_patience(&stream, Some(limits.patience)).is_ok()
+        {
+          let (serve, slot) = (serve.clone(), slots.clone());
+          std::thread::spawn(move || {
+            let _slot = slot;
+            serve(stream);
+          });
         }
       }
     });
@@ -51,6 +61,34 @@ impl Drop for Acceptor {
   }
 }
 
+/// What a server takes from its clients.
+#[derive(Clone, Copy)]
+pub struct Limits {
+  /// How long a client may say nothing before its request is whole.
+  pub patience: Duration,
+  /// How many connections there may be at once.
+  pub threads: usize,
+}
+
+impl Default for Limits {
+  fn default() -> Self {
+    Self {
+      patience: Duration::from_secs(20),
+      threads: 256,
+    }
+  }
+}
+
+/// Lets a client take its time once its request is whole, since some replies wait for it.
+pub fn wait_for_ever(stream: &TcpStream) -> std::io::Result<()> {
+  set_patience(stream, None)
+}
+
+fn set_patience(stream: &TcpStream, patience: Option<Duration>) -> std::io::Result<()> {
+  stream.set_read_timeout(patience)?;
+  stream.set_write_timeout(patience)
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -66,11 +104,33 @@ mod tests {
       use super::*;
 
       #[test]
+      fn it_ends_while_every_thread_is_taken() {
+        let limits = Limits {
+          threads: 1,
+          ..Limits::default()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (sender, served) = std::sync::mpsc::channel();
+        let acceptor = Acceptor::start(listener, limits, move |stream| {
+          sender.send(()).unwrap();
+          wait_for_ever(&stream).unwrap();
+          crate::wait(stream).ok();
+        });
+        let _first = TcpStream::connect(address).unwrap();
+        served.recv().unwrap();
+        // The server ends the second one, since the first has the only thread.
+        crate::wait(TcpStream::connect(address).unwrap()).ok();
+        std::mem::drop(acceptor);
+        assert!(served.try_recv().is_err());
+      }
+
+      #[test]
       fn it_frees_the_port_and_ends_the_thread() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let served = Arc::<AtomicUsize>::default();
-        let acceptor = Acceptor::start(listener, {
+        let acceptor = Acceptor::start(listener, Limits::default(), {
           let served = served.clone();
           move |_| {
             served.fetch_add(1, Ordering::SeqCst);

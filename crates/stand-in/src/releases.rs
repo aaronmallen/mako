@@ -9,7 +9,11 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use flate2::{Compression, write::GzEncoder};
 use minisign::{KeyAlgorithm, KeyPair};
 
-use crate::{Received, acceptor::Acceptor, wait};
+use crate::{
+  Received,
+  acceptor::{Acceptor, Limits, wait_for_ever},
+  wait,
+};
 
 /// What goes wrong with a release.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -45,7 +49,7 @@ impl Releases {
     let address = format!("http://{}", listener.local_addr().unwrap());
     let state = Arc::<(Mutex<State>, Condvar)>::default();
     let shared = state.clone();
-    let acceptor = Acceptor::start(listener, move |stream| {
+    let acceptor = Acceptor::start(listener, Limits::default(), move |stream| {
       // A client that leaves early is part of some tests.
       answer(stream, &shared).ok();
     });
@@ -160,6 +164,7 @@ struct State {
 
 fn answer(mut stream: TcpStream, (state, changed): &(Mutex<State>, Condvar)) -> std::io::Result<()> {
   let path = Received::read(&stream)?.path;
+  wait_for_ever(&stream)?;
   let is_file = path.starts_with("/file");
   let mut state = state.lock().unwrap();
   state.requests.push(path);

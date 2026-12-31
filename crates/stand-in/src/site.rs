@@ -11,7 +11,11 @@ use rustls::{
   pki_types::{CertificateDer, PrivatePkcs8KeyDer},
 };
 
-use crate::{Received, acceptor::Acceptor, wait};
+use crate::{
+  Received,
+  acceptor::{Acceptor, Limits, wait_for_ever},
+  wait,
+};
 
 /// How long `wait_for` waits before it fails the test.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -161,6 +165,10 @@ impl Site {
 
   /// Starts a site at an address of this computer, such as `[::1]:0`, over `https` when it has a certificate.
   pub fn start(address: &str, certificate: Option<Certificate>) -> Self {
+    Self::start_within(address, certificate, Limits::default())
+  }
+
+  fn start_within(address: &str, certificate: Option<Certificate>, limits: Limits) -> Self {
     let listener = TcpListener::bind(address).unwrap();
     let address = listener.local_addr().unwrap();
     assert!(address.ip().is_loopback(), "a test server stays on this computer");
@@ -168,11 +176,14 @@ impl Site {
     let config = config.map(Arc::new);
     let state = Arc::new((Mutex::new(State::default()), Condvar::new()));
     let shared = state.clone();
-    let acceptor = Acceptor::start(listener, move |stream| {
+    let acceptor = Acceptor::start(listener, limits, move |stream| {
       // A client that leaves early is part of some tests.
       match &config {
         Some(config) => serve_securely(stream, config.clone(), &shared).ok(),
-        None => serve(stream, &shared).ok(),
+        None => stream
+          .try_clone()
+          .and_then(|socket| serve(stream, &socket, &shared))
+          .ok(),
       };
     });
     Self {
@@ -257,13 +268,14 @@ fn provider() -> Arc<CryptoProvider> {
   Arc::new(provider)
 }
 
-/// Handles one connection, which carries one request.
-fn serve(mut stream: impl Read + Write, (state, changed): &(Mutex<State>, Condvar)) -> Result<()> {
+/// Handles one connection, which carries one request. `socket` is what `stream` runs over.
+fn serve(mut stream: impl Read + Write, socket: &TcpStream, (state, changed): &(Mutex<State>, Condvar)) -> Result<()> {
   if state.lock().unwrap().refuses() {
     return Ok(());
   }
   // A client that leaves before its request is whole takes no reply.
   let received = Received::read(&mut stream)?;
+  wait_for_ever(socket)?;
   let reply = {
     let mut state = state.lock().unwrap();
     state.requests.push(received);
@@ -279,8 +291,9 @@ fn serve_securely(mut stream: TcpStream, config: Arc<ServerConfig>, state: &(Mut
   while connection.is_handshaking() {
     connection.complete_io(&mut stream)?;
   }
+  let socket = stream.try_clone()?;
   let mut stream = StreamOwned::new(connection, stream);
-  serve(&mut stream, state)?;
+  serve(&mut stream, &socket, state)?;
   stream.conn.send_close_notify();
   stream.flush()
 }
@@ -478,6 +491,56 @@ mod tests {
         let other = ask(Certificate::OtherName, "localhost").unwrap_err();
         assert!(other.contains("not valid for name"), "{other}");
         assert!(ask(Certificate::OtherName, "elsewhere.example").is_ok());
+      }
+    }
+
+    mod start_within {
+      use std::time::Instant;
+
+      use super::*;
+
+      const SHORT: Duration = Duration::from_millis(100);
+
+      #[test]
+      fn it_gives_up_on_a_client_that_does_not_finish_its_request() {
+        let limits = Limits {
+          patience: SHORT,
+          threads: 1,
+        };
+        for (certificate, start) in [(None, "GET / HTTP/1.1\r\n"), (Some(Certificate::SelfSigned), "")] {
+          let site = Site::start_within("127.0.0.1:0", certificate, limits);
+          // More than once, so each one gave its thread back.
+          for _ in 0..3 {
+            let begun = Instant::now();
+            // The site ends a connection at once while the one before still has the thread.
+            loop {
+              assert!(begun.elapsed() < PATIENCE, "the site keeps its thread");
+              let opened = Instant::now();
+              let mut idle = open(&site, start);
+              idle.set_read_timeout(Some(PATIENCE)).unwrap();
+              assert!(!matches!(idle.read(&mut [0]), Ok(1..)));
+              assert!(opened.elapsed() < PATIENCE, "the site waits for ever");
+              if opened.elapsed() >= SHORT {
+                break;
+              }
+            }
+          }
+          assert!(site.requests().is_empty());
+        }
+      }
+
+      #[test]
+      fn it_stays_silent_for_longer_than_a_request_may_take() {
+        let limits = Limits {
+          patience: SHORT,
+          ..Limits::default()
+        };
+        let site = Site::start_within("127.0.0.1:0", None, limits);
+        site.answer([Reply::Silence]);
+        let mut silent = open(&site, "GET / HTTP/1.1\r\n\r\n");
+        silent.set_read_timeout(Some(SHORT * 5)).unwrap();
+        // The end of the connection would be no error.
+        assert!(silent.read(&mut [0]).is_err());
       }
     }
 
