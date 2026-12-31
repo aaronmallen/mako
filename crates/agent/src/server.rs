@@ -723,6 +723,17 @@ mod tests {
       }
     }
 
+    /// Lets this many seconds pass for a client that takes all that comes and answers no ping. It returns whether the agent
+    /// kept the connection. Snapshots come by the real clock, so on a slow computer they would fill the connection of a
+    /// client that takes nothing, and the agent would give up on that.
+    async fn hold(socket: &mut Client, seconds: u64) -> bool {
+      let mut nowhere = tokio::io::sink();
+      tokio::select! {
+        () = pass(seconds) => true,
+        _ = tokio::io::copy(socket.get_mut(), &mut nowhere) => false,
+      }
+    }
+
     /// A host with this version of one program.
     fn host(version: &str) -> Inventory {
       let package = Package::new("nginx", Some(version.into()), Some(true));
@@ -2490,16 +2501,16 @@ mod tests {
       let agent = Agent::start_here();
       let mut socket = agent.stream_at(1000).await;
       tokio::time::pause();
-      pass(30).await;
+      assert!(hold(&mut socket, 30).await);
       say(&mut socket, r#"{"type":"pace","interval_ms":200}"#).await;
-      pass(19).await;
+      assert!(hold(&mut socket, 19).await);
       agent.wait_for_paces(&[200]);
       say(&mut socket, r#"{"type":"pace","interval_ms":1000}"#).await;
-      pass(40).await;
+      assert!(hold(&mut socket, 40).await);
       say(&mut socket, r#"{"type":"pace","interval_ms":200}"#).await;
-      pass(1).await;
+      assert!(hold(&mut socket, 1).await);
       agent.wait_for_paces(&[200]);
-      pass(29).await;
+      assert!(!hold(&mut socket, 29).await);
       agent.wait_for_paces(&[]);
     }
 
