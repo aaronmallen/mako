@@ -250,7 +250,13 @@ fn keyless<S: Serializer>(setup: &Setup, serializer: S) -> std::result::Result<S
 
 #[cfg(test)]
 mod tests {
-  use std::{path::Path, sync::LazyLock};
+  use std::{
+    path::Path,
+    sync::{
+      Arc, LazyLock,
+      atomic::{AtomicBool, Ordering},
+    },
+  };
 
   use mako_model::{Destination, Edit, EditRefusal, ItemEdit, Secret, Service};
   use mako_stand_in::leaks;
@@ -260,6 +266,25 @@ mod tests {
 
   /// The file as the first version wrote it. It stays, so that each later version proves that it can read it.
   const WRITTEN: &str = include_str!("../tests-data/watcher-1.json");
+
+  /// A disk that can be full.
+  struct Disk {
+    file: StateFile,
+    is_full: Arc<AtomicBool>,
+  }
+
+  impl Storage for Disk {
+    fn read(&self) -> Result<Option<Vec<u8>>> {
+      self.file.read()
+    }
+
+    fn write(&self, contents: &[u8]) -> Result<()> {
+      if self.is_full.load(Ordering::Relaxed) {
+        return Err(ErrorKind::StorageFull.into());
+      }
+      self.file.write(contents)
+    }
+  }
 
   fn add(name: &str) -> Edit {
     let service = Service::Webhook {
@@ -284,208 +309,6 @@ mod tests {
 
   mod store {
     use super::*;
-
-    mod edit {
-      use std::sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-      };
-
-      use mako_model::{Item, ItemId, Rule, RuleHosts};
-      use pretty_assertions::assert_eq;
-
-      use super::*;
-      use crate::message::{Outcome, Verdict, tests::change};
-
-      /// A disk that can be full.
-      struct Disk {
-        file: StateFile,
-        is_full: Arc<AtomicBool>,
-      }
-
-      impl Storage for Disk {
-        fn read(&self) -> Result<Option<Vec<u8>>> {
-          self.file.read()
-        }
-
-        fn write(&self, contents: &[u8]) -> Result<()> {
-          if self.is_full.load(Ordering::Relaxed) {
-            return Err(ErrorKind::StorageFull.into());
-          }
-          self.file.write(contents)
-        }
-      }
-
-      #[test]
-      fn it_keeps_format_two_for_an_open_latency_alert_after_a_failed_save() {
-        let folder = tempfile::tempdir().unwrap();
-        let file = StateFile::new(folder.path());
-        let full = Arc::new(AtomicBool::new(false));
-        let disk = Disk {
-          file: file.clone(),
-          is_full: full.clone(),
-        };
-        let format = || {
-          let bytes = file.read().unwrap().unwrap();
-          let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-          json["format"].as_u64().unwrap()
-        };
-        let (mut store, mut contents) = Store::open(disk, Duration::ZERO).unwrap();
-        assert_eq!(format(), 1);
-        let trouble = Trouble::Metric {
-          limit: 100.0,
-          metric: RuleMetric::Latency,
-          minutes: 5,
-          value: Some(240.0),
-        };
-        contents.alerts.push(change(trouble, false).alert);
-        full.store(true, Ordering::Relaxed);
-        assert!(!store.save(Duration::ZERO, &contents));
-        assert_eq!(format(), 1);
-        full.store(false, Ordering::Relaxed);
-        assert!(!store.may_try(PAUSE - Duration::from_secs(1)));
-        assert!(store.may_try(PAUSE));
-        assert!(store.save(PAUSE, &contents));
-        assert_eq!(format(), 2);
-        let (mut store, mut contents) = Store::open(file.clone(), Duration::ZERO).unwrap();
-        assert_eq!(contents.alerts.len(), 1);
-        contents.alerts.clear();
-        assert!(store.save(Duration::ZERO, &contents));
-        assert_eq!(format(), 1);
-      }
-
-      #[test]
-      fn it_keeps_the_format_of_a_waiting_latency_message_across_restarts() {
-        let now = Now::default();
-        let arrived = Outcome {
-          answer: Ok(200),
-          verdict: Verdict::Arrived(None),
-        };
-        for sent in [false, true] {
-          let folder = tempfile::tempdir().unwrap();
-          let file = StateFile::new(folder.path());
-          let restart = |store: &mut Store, contents: &Contents, format: u32| {
-            assert!(store.save(now.steady, contents));
-            let bytes = file.read().unwrap().unwrap();
-            let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(json["format"], format);
-            let (store, mut contents) = Store::open(file.clone(), now.steady).unwrap();
-            contents.deliveries.resume(now);
-            contents
-              .deliveries
-              .set_setup(now, &contents.setup, contents.alerts.iter());
-            (store, contents)
-          };
-          let (mut store, mut contents) = Store::open(file.clone(), now.steady).unwrap();
-          let metric = RuleMetric::Latency;
-          let mut start = change(
-            Trouble::Metric {
-              limit: 100.0,
-              metric,
-              minutes: 5,
-              value: Some(240.0),
-            },
-            false,
-          );
-          let destination = ItemId::random().unwrap();
-          let condition = Condition::Metric {
-            limit: 100.0,
-            metric,
-            minutes: 5,
-          };
-          let rule = Rule::new("Slow", condition, RuleHosts::Every, vec![destination], None);
-          let service = Service::Webhook {
-            address: Some(Secret::new("https://example.com")),
-            header: None,
-          };
-          contents
-            .setup
-            .destinations
-            .push(Item::new(destination, Destination::new("Home", service)));
-          contents.setup.rules.push(Item::new(start.alert.rule, rule));
-          let (mut store, mut contents) = restart(&mut store, &contents, 2);
-          contents.alerts.push(start.alert.clone());
-          contents.deliveries.take_changes(now, vec![start.clone()]);
-          let (mut store, mut contents) = restart(&mut store, &contents, 2);
-          let deliver = |contents: &mut Contents| {
-            let job = contents.deliveries.take(now).pop().unwrap();
-            contents.deliveries.done(now, job.place, arrived);
-          };
-          if sent {
-            deliver(&mut contents);
-          }
-          start.is_end = true;
-          contents.deliveries.take_changes(now, vec![start]);
-          contents.alerts.clear();
-          contents.setup.rules.clear();
-          contents
-            .deliveries
-            .set_setup(now, &contents.setup, contents.alerts.iter());
-          let (mut store, mut contents) = restart(&mut store, &contents, 2);
-          if sent {
-            deliver(&mut contents);
-          } else {
-            contents.setup.destinations.clear();
-            contents
-              .deliveries
-              .set_setup(now, &contents.setup, contents.alerts.iter());
-          }
-          let _ = restart(&mut store, &contents, 1);
-        }
-      }
-
-      #[test]
-      fn it_keeps_the_old_setup_when_the_save_fails_and_tries_again() {
-        let folder = tempfile::tempdir().unwrap();
-        let is_full = Arc::new(AtomicBool::new(false));
-        let disk = Disk {
-          file: StateFile::new(folder.path()),
-          is_full: is_full.clone(),
-        };
-        let mut store = Watcher::open(disk, Now::default()).unwrap();
-        store.try_edit(Now::default(), add("one")).unwrap();
-        is_full.store(true, Ordering::Relaxed);
-        let at = |seconds| Now {
-          steady: Duration::from_secs(seconds),
-          wall: 0,
-        };
-        let start = at(100);
-        assert_eq!(store.try_edit(start, add("two")), Err(EditRefusal::CannotWrite));
-        assert_eq!((names(&store), store.can_write()), (vec!["one"], false));
-        assert_eq!(names(&open(folder.path()).unwrap()), ["one"]);
-        // A change that is wrong hears so first.
-        assert!(matches!(store.try_edit(start, add("one")), Err(EditRefusal::Check(_))));
-        is_full.store(false, Ordering::Relaxed);
-        store.step(at(159));
-        assert!(!store.can_write());
-        store.step(at(160));
-        assert!(store.can_write());
-        // A change does not wait for the minute.
-        is_full.store(true, Ordering::Relaxed);
-        store.try_edit(start, add("two")).unwrap_err();
-        is_full.store(false, Ordering::Relaxed);
-        store.try_edit(start, add("two")).unwrap();
-        assert_eq!((names(&store), store.can_write()), (vec!["one", "two"], true));
-      }
-
-      #[test]
-      fn it_keeps_two_changes_of_the_same_moment() {
-        let folder = tempfile::tempdir().unwrap();
-        let store = Mutex::new(open(folder.path()).unwrap());
-        std::thread::scope(|scope| {
-          for name in ["one", "two"] {
-            let store = &store;
-            scope.spawn(move || store.lock().unwrap().try_edit(Now::default(), add(name)).unwrap());
-          }
-        });
-        let id = store.lock().unwrap().id();
-        drop(store);
-        let again = open(folder.path()).unwrap();
-        let mut names = names(&again);
-        names.sort_unstable();
-        assert_eq!((names, again.id()), (vec!["one", "two"], id));
-      }
-    }
 
     mod open {
       use mako_files::rights::share;
@@ -652,10 +475,129 @@ mod tests {
     }
 
     mod save {
-      use mako_model::{HostSource, Item, ItemId, WatchedHost};
+      use mako_model::{HostSource, Item, ItemId, Rule, RuleHosts, WatchedHost};
       use pretty_assertions::assert_eq;
 
       use super::*;
+      use crate::message::{Outcome, Verdict, tests::change};
+
+      #[test]
+      fn it_keeps_format_two_for_an_open_latency_alert_after_a_failed_save() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = StateFile::new(folder.path());
+        let full = Arc::new(AtomicBool::new(false));
+        let disk = Disk {
+          file: file.clone(),
+          is_full: full.clone(),
+        };
+        let format = || {
+          let bytes = file.read().unwrap().unwrap();
+          let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+          json["format"].as_u64().unwrap()
+        };
+        let (mut store, mut contents) = Store::open(disk, Duration::ZERO).unwrap();
+        assert_eq!(format(), 1);
+        let trouble = Trouble::Metric {
+          limit: 100.0,
+          metric: RuleMetric::Latency,
+          minutes: 5,
+          value: Some(240.0),
+        };
+        contents.alerts.push(change(trouble, false).alert);
+        full.store(true, Ordering::Relaxed);
+        assert!(!store.save(Duration::ZERO, &contents));
+        assert_eq!(format(), 1);
+        full.store(false, Ordering::Relaxed);
+        assert!(!store.may_try(PAUSE - Duration::from_secs(1)));
+        assert!(store.may_try(PAUSE));
+        assert!(store.save(PAUSE, &contents));
+        assert_eq!(format(), 2);
+        let (mut store, mut contents) = Store::open(file.clone(), Duration::ZERO).unwrap();
+        assert_eq!(contents.alerts.len(), 1);
+        contents.alerts.clear();
+        assert!(store.save(Duration::ZERO, &contents));
+        assert_eq!(format(), 1);
+      }
+
+      #[test]
+      fn it_keeps_the_format_of_a_waiting_latency_message_across_restarts() {
+        let now = Now::default();
+        let arrived = Outcome {
+          answer: Ok(200),
+          verdict: Verdict::Arrived(None),
+        };
+        for sent in [false, true] {
+          let folder = tempfile::tempdir().unwrap();
+          let file = StateFile::new(folder.path());
+          let restart = |store: &mut Store, contents: &Contents, format: u32| {
+            assert!(store.save(now.steady, contents));
+            let bytes = file.read().unwrap().unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(json["format"], format);
+            let (store, mut contents) = Store::open(file.clone(), now.steady).unwrap();
+            contents.deliveries.resume(now);
+            contents
+              .deliveries
+              .set_setup(now, &contents.setup, contents.alerts.iter());
+            (store, contents)
+          };
+          let (mut store, mut contents) = Store::open(file.clone(), now.steady).unwrap();
+          let metric = RuleMetric::Latency;
+          let mut start = change(
+            Trouble::Metric {
+              limit: 100.0,
+              metric,
+              minutes: 5,
+              value: Some(240.0),
+            },
+            false,
+          );
+          let destination = ItemId::random().unwrap();
+          let condition = Condition::Metric {
+            limit: 100.0,
+            metric,
+            minutes: 5,
+          };
+          let rule = Rule::new("Slow", condition, RuleHosts::Every, vec![destination], None);
+          let service = Service::Webhook {
+            address: Some(Secret::new("https://example.com")),
+            header: None,
+          };
+          contents
+            .setup
+            .destinations
+            .push(Item::new(destination, Destination::new("Home", service)));
+          contents.setup.rules.push(Item::new(start.alert.rule, rule));
+          let (mut store, mut contents) = restart(&mut store, &contents, 2);
+          contents.alerts.push(start.alert.clone());
+          contents.deliveries.take_changes(now, vec![start.clone()]);
+          let (mut store, mut contents) = restart(&mut store, &contents, 2);
+          let deliver = |contents: &mut Contents| {
+            let job = contents.deliveries.take(now).pop().unwrap();
+            contents.deliveries.done(now, job.place, arrived);
+          };
+          if sent {
+            deliver(&mut contents);
+          }
+          start.is_end = true;
+          contents.deliveries.take_changes(now, vec![start]);
+          contents.alerts.clear();
+          contents.setup.rules.clear();
+          contents
+            .deliveries
+            .set_setup(now, &contents.setup, contents.alerts.iter());
+          let (mut store, mut contents) = restart(&mut store, &contents, 2);
+          if sent {
+            deliver(&mut contents);
+          } else {
+            contents.setup.destinations.clear();
+            contents
+              .deliveries
+              .set_setup(now, &contents.setup, contents.alerts.iter());
+          }
+          let _ = restart(&mut store, &contents, 1);
+        }
+      }
 
       #[test]
       fn it_writes_each_list_of_hosts_that_mako_takes_so_that_it_can_read_it() {
@@ -691,6 +633,70 @@ mod tests {
           open(folder.path()).unwrap().setup().hosts,
           [host.map(WatchedHost::without_key)]
         );
+      }
+    }
+  }
+
+  mod watcher {
+    use super::*;
+
+    mod edit {
+      use std::sync::Mutex;
+
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_keeps_the_old_setup_when_the_save_fails_and_tries_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let is_full = Arc::new(AtomicBool::new(false));
+        let disk = Disk {
+          file: StateFile::new(folder.path()),
+          is_full: is_full.clone(),
+        };
+        let mut store = Watcher::open(disk, Now::default()).unwrap();
+        store.try_edit(Now::default(), add("one")).unwrap();
+        is_full.store(true, Ordering::Relaxed);
+        let at = |seconds| Now {
+          steady: Duration::from_secs(seconds),
+          wall: 0,
+        };
+        let start = at(100);
+        assert_eq!(store.try_edit(start, add("two")), Err(EditRefusal::CannotWrite));
+        assert_eq!((names(&store), store.can_write()), (vec!["one"], false));
+        assert_eq!(names(&open(folder.path()).unwrap()), ["one"]);
+        // A change that is wrong hears so first.
+        assert!(matches!(store.try_edit(start, add("one")), Err(EditRefusal::Check(_))));
+        is_full.store(false, Ordering::Relaxed);
+        store.step(at(159));
+        assert!(!store.can_write());
+        store.step(at(160));
+        assert!(store.can_write());
+        // A change does not wait for the minute.
+        is_full.store(true, Ordering::Relaxed);
+        store.try_edit(start, add("two")).unwrap_err();
+        is_full.store(false, Ordering::Relaxed);
+        store.try_edit(start, add("two")).unwrap();
+        assert_eq!((names(&store), store.can_write()), (vec!["one", "two"], true));
+      }
+
+      #[test]
+      fn it_keeps_two_changes_of_the_same_moment() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Mutex::new(open(folder.path()).unwrap());
+        std::thread::scope(|scope| {
+          for name in ["one", "two"] {
+            let store = &store;
+            scope.spawn(move || store.lock().unwrap().try_edit(Now::default(), add(name)).unwrap());
+          }
+        });
+        let id = store.lock().unwrap().id();
+        drop(store);
+        let again = open(folder.path()).unwrap();
+        let mut names = names(&again);
+        names.sort_unstable();
+        assert_eq!((names, again.id()), (vec!["one", "two"], id));
       }
     }
   }
