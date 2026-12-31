@@ -1,4 +1,4 @@
-use std::{ffi::OsString, path::Path, rc::Rc, sync::Arc, time::Duration};
+use std::{ffi::OsString, path::Path, rc::Rc, sync::Arc, thread, time::Duration};
 
 use gpui_kit::{
   AnyElement, App, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels, Role,
@@ -7,6 +7,7 @@ use gpui_kit::{
 };
 use mako_config::InstallUpdates;
 use mako_updater::{Check, Download, Progress, Release, Updater};
+use tokio::sync::{Mutex, oneshot};
 
 use crate::{
   app::Mako,
@@ -411,14 +412,11 @@ impl Mako {
 
   fn download_update(&mut self, release: Release, cx: &mut Context<Self>) {
     let progress = Arc::new(Progress::default());
-    let download = {
-      let (release, progress) = (release.clone(), progress.clone());
-      cx.background_executor()
-        .spawn(async move { release.download(&progress) })
-    };
-    self.updates.phase = Phase::Downloading(release.clone(), progress);
+    self.updates.phase = Phase::Downloading(release.clone(), progress.clone());
     self.updates.shows_notes = false;
-    // A cancel drops this task. The thread may go on to the end of the file, and nobody takes what it returns.
+    let transfer = self.updates.transfer.clone();
+    // A cancel drops this task. The thread may go on to the end of the file, and nobody takes what it returns. The next
+    // download waits until then.
     self.updates.task = cx.spawn(async move |this, cx| {
       let ticker = cx.spawn({
         let this = this.clone();
@@ -428,7 +426,15 @@ impl Mako {
           }
         }
       });
-      let result = download.await;
+      let turn = transfer.lock_owned().await;
+      let (send, receive) = oneshot::channel();
+      let new = release.clone();
+      // When no thread starts, or it panics, `receive` gives an error.
+      let _worker = thread::Builder::new().spawn(move || {
+        let _turn = turn;
+        let _ = send.send(new.download(&progress).map_err(|error| error.to_string()));
+      });
+      let result = receive.await.unwrap_or_else(|_| Err("the download stopped".into()));
       drop(ticker);
       let _ = this.update(cx, |this, cx| {
         this.updates.phase = match result {
@@ -436,7 +442,7 @@ impl Mako {
           Err(error) => {
             log::error!("cannot download {}: {error}", release.version());
             this.updates.is_shown = true;
-            Phase::DownloadFailed(release, error.to_string().into())
+            Phase::DownloadFailed(release, error.into())
           }
         };
         cx.notify();
@@ -615,6 +621,8 @@ pub struct Updates {
   phase: Phase,
   shows_notes: bool,
   task: Task<()>,
+  /// Held by the thread that downloads a release, also after a cancel, so that there is never more than one.
+  transfer: Arc<Mutex<()>>,
   /// Absent in tests, which must not reach for the network.
   updater: Option<Updater>,
 }
@@ -656,6 +664,7 @@ impl Updates {
       phase: Phase::Idle,
       shows_notes: false,
       task: Task::ready(()),
+      transfer: Arc::default(),
       updater: None,
     }
   }

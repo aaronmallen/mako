@@ -437,6 +437,30 @@ fn it_refuses_an_update_with_a_wrong_signature() {
   assert_eq!(std::fs::read_to_string(&program).unwrap(), "the old version");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn it_retries_a_canceled_download_once_the_first_one_ends() {
+  let folder = tempfile::tempdir().unwrap();
+  let program = folder.path().join("mako.AppImage");
+  let (releases, updater) = offer(Fault::None, &program);
+  releases.hold();
+  let mut stage = Stage::with_updates(size(px(1360.0), px(1330.0)), hosts(), Updates::with(updater));
+  stage.wait_for_update("Version 99.9.9 is available");
+  stage.click("banner: Update now");
+  stage.wait("the download did not start", |_| releases.downloads() == 1);
+  stage.click("banner: Cancel");
+  stage.wait_for_update("Version 99.9.9 is available");
+  stage.click("banner: Update now");
+  // A second transfer would ask the server at once.
+  let begun = std::time::Instant::now();
+  stage.wait("time stands still", |_| begun.elapsed() > Duration::from_millis(500));
+  stage.wait_for_update("Downloading 99.9.9");
+  assert_eq!(releases.downloads(), 1);
+  releases.let_go();
+  stage.wait_for_update("Version 99.9.9 is downloaded");
+  assert_eq!(releases.downloads(), 2);
+}
+
 #[test]
 fn it_says_once_that_a_new_version_runs() {
   let folder = tempfile::tempdir().unwrap();
