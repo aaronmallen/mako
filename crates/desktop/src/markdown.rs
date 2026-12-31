@@ -416,7 +416,7 @@ struct Style {
 pub struct View<'a> {
   /// The block of code that was copied last.
   pub copied: Option<&'a str>,
-  pub drawings: Option<&'a Drawings>,
+  pub drawings: Option<(&'a Drawings, gpui_kit::WeakEntity<crate::app::Mako>)>,
   pub id: &'static str,
   pub on_copy: Rc<Copied>,
   pub palette: &'a Palette,
@@ -597,7 +597,7 @@ impl View<'_> {
   }
 
   fn diagram(&self, index: usize, source: &str, id: SharedString) -> AnyElement {
-    let Some(drawings) = self.drawings else {
+    let Some((drawings, entity)) = &self.drawings else {
       return self.code(source, id);
     };
     let palette = self.palette;
@@ -620,22 +620,50 @@ impl View<'_> {
           .into_any_element();
       }
     };
-    let name = drawing
-      .title
-      .as_deref()
-      .or(drawing.description.as_deref())
-      .unwrap_or(drawing.kind.label());
+    let name = [
+      drawing.title.as_deref(),
+      drawing.description.as_deref(),
+      Some(drawing.kind.label()),
+      Some("Open at full size"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(". ");
+    let scale = drawings.scales[index].clone();
+    let hint = match scale.get() {
+      s if s < 0.55 => "Too small to read here. Click it for full size",
+      s if s < 1. => "Click it for full size",
+      _ => drawing.kind.label(),
+    };
+    let entity = entity.clone();
+    let wash = palette.wash;
+    let ring = palette.accent_ink;
+    let text: Arc<str> = source.into();
+    let picture = drawing.clone();
     frame
       .flex()
       .flex_col()
       .child(
         div()
           .id(id.clone())
-          .aria_label(name.to_owned())
-          .role(Role::Image)
+          .aria_label(name)
+          .role(Role::Button)
+          .track_focus(&drawings.focus[index])
+          .tab_index(0)
+          .cursor_pointer()
+          .hover(move |s| s.bg(wash))
+          .border_2()
+          .border_color(drawing.ground)
+          .focus_visible(move |s| s.border_color(ring))
+          .on_click(move |_, window, cx| {
+            let _ = entity.update(cx, |this, cx| {
+              this.open_diagram(index, text.clone(), picture.clone(), window, cx)
+            });
+          })
           .bg(drawing.ground)
-          .p(px(16.))
-          .child(Picture(drawing.clone()))
+          .p(px(14.))
+          .child(Picture(drawing.clone(), scale))
           .test_support(),
       )
       .child(
@@ -647,7 +675,9 @@ impl View<'_> {
           .border_color(palette.grid)
           .pl(px(12.))
           .text_size(palette.text_size(18.))
-          .child(drawing.kind.label())
+          .gap(px(10.))
+          .child(crate::diagram::full::corners(ring))
+          .child(div().flex_1().min_w(px(0.)).child(hint))
           .child(self.copy(source, id, "Copy the source of this diagram")),
       )
       .into_any_element()

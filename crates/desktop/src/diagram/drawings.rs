@@ -1,14 +1,16 @@
 use std::{
+  cell::Cell,
   collections::HashMap,
   panic::{AssertUnwindSafe, catch_unwind},
+  rc::Rc,
   sync::Arc,
   thread,
   time::Duration,
 };
 
 use gpui_kit::{
-  App, AvailableSpace, Bounds, Context, Element, ElementId, Font, GlobalElementId, InspectorElementId, LayoutId,
-  Pixels, Style, TextSystem, Window, WindowTextSystem, point, px, size,
+  App, AvailableSpace, Bounds, Context, Element, ElementId, FocusHandle, Font, GlobalElementId, InspectorElementId,
+  LayoutId, Pixels, Style, TextSystem, Window, WindowTextSystem, point, px, size,
 };
 use merman::OperationControl;
 use tokio::sync::oneshot;
@@ -35,8 +37,11 @@ pub struct Drawings {
   dark: bool,
   document: Option<Arc<Document>>,
   entries: Vec<Answer>,
+  pub focus: Vec<FocusHandle>,
+  pub full: Option<super::full::Full>,
   old: HashMap<Arc<str>, Answer>,
   running: Option<OperationControl>,
+  pub scales: Vec<Rc<Cell<f32>>>,
   shapes: usize,
   sources: Vec<Arc<str>>,
   turn: u64,
@@ -71,6 +76,11 @@ impl Drawings {
         self.shapes = 0;
         self.entries.clear();
         self.sources = sources;
+        let count = self.sources.len().min(COUNT);
+        self
+          .focus
+          .resize_with(count, || cx.focus_handle().tab_index(0).tab_stop(true));
+        self.scales.resize_with(count, || Rc::new(Cell::new(1.)));
         self
           .cache
           .retain(|source, _| self.sources.iter().take(COUNT).any(|s| s == source));
@@ -92,6 +102,11 @@ impl Drawings {
         continue;
       }
       if let Some(answer) = self.cache.get(&source) {
+        if let (Some(full), Ok(drawing)) = (&mut self.full, answer)
+          && source == full.source
+        {
+          full.drawing = drawing.clone();
+        }
         if let Ok(drawing) = answer {
           self.shapes += drawing.count;
         }
@@ -154,7 +169,7 @@ impl Drop for Drawings {
   }
 }
 
-pub struct Picture(pub Arc<Drawing>);
+pub struct Picture(pub Arc<Drawing>, pub Rc<Cell<f32>>);
 
 impl Element for Picture {
   type PrepaintState = ();
@@ -175,6 +190,9 @@ impl Element for Picture {
     _: &mut App,
   ) {
     let scale = self.0.fit(bounds.size);
+    if self.1.replace(scale) != scale {
+      window.refresh();
+    }
     let offset = (bounds.size.width - self.0.size.width * scale) / 2.;
     self.0.paint(bounds.origin + point(offset, px(0.)), scale, window);
   }

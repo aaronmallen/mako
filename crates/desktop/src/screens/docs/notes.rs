@@ -169,6 +169,7 @@ impl Mako {
   /// Whether the user may leave the page now. With text that is not saved, Mako asks first and
   /// goes on after the answer.
   pub(crate) fn may_leave(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    self.docs.notes.drawings.full = None;
     let Some(edit) = &mut self.docs.notes.edit else {
       return self.may_leave_log(leave, window, cx);
     };
@@ -180,7 +181,7 @@ impl Mako {
     // A save on its way goes on to the end, and then Mako leaves.
     if edit.saving.is_none() {
       edit.ask = Some(Ask::Leave);
-      window.focus(&self.docs.notes.focus, cx);
+      window.focus(&self.docs.notes.answer, cx);
     }
     cx.notify();
     false
@@ -189,7 +190,11 @@ impl Mako {
   pub(crate) fn note_diagrams(&mut self, cx: &mut Context<Self>) {
     let shown = self.docs.shows(DocsTab::Notes) && self.settings.docs().is_some();
     let notes = &mut self.docs.notes;
-    let document = if !shown || !matches!(&self.screen,Screen::Host(name) if name==&notes.host) {
+    let on_page = shown && matches!(&self.screen,Screen::Host(name) if name==&notes.host);
+    if !on_page || notes.edit.as_ref().is_some_and(|edit| edit.ask.is_some()) {
+      notes.drawings.full = None;
+    }
+    let document = if !on_page {
       None
     } else if let Some(edit) = &notes.edit {
       edit.preview.clone()
@@ -346,6 +351,9 @@ impl Mako {
     let choice = |id: &'static str, label: &'static str, act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
       button(id, label, palette)
         .on_click(cx.listener(move |this, _, window, cx| act(this, window, cx)))
+        .when(id == "notes-go-on", |button| {
+          button.track_focus(&self.docs.notes.answer)
+        })
         .px(px(16.0))
         .child(label)
         .test_support()
@@ -703,7 +711,7 @@ impl Mako {
     let this = cx.entity().downgrade();
     View {
       copied: self.docs.notes.copied.as_deref(),
-      drawings: Some(&self.docs.notes.drawings),
+      drawings: Some((&self.docs.notes.drawings, this.clone())),
       id,
       on_copy: Rc::new(move |code, _, cx| {
         let _ = this.update(cx, |this, cx| {
@@ -859,7 +867,24 @@ impl Mako {
       Ok(Err(changed)) => edit.ask = Some(Ask::Conflict(changed)),
       Err(problem) => edit.ask = Some(Ask::Failed(problem)),
     }
+    if self.docs.notes.edit.as_ref().is_some_and(|edit| edit.ask.is_some())
+      && self.docs.notes.drawings.full.take().is_some()
+    {
+      window.focus(&self.docs.notes.answer, cx);
+    }
     cx.notify();
+  }
+
+  #[cfg(test)]
+  pub(crate) fn fail_save(&mut self, conflict: bool, window: &mut Window, cx: &mut Context<Self>) {
+    let edit = self.docs.notes.edit.as_mut().unwrap();
+    edit.saving = Some(edit.field.read(cx).value());
+    let result = if conflict {
+      Ok(Err(edit.before.clone()))
+    } else {
+      Err(Problem::Full)
+    };
+    self.take_saved(result, window, cx);
   }
 
   /// Starts a look that reads the file now, and returns what brings its answer.
@@ -872,10 +897,11 @@ impl Mako {
 }
 
 pub struct NotesScreen {
+  answer: FocusHandle,
   /// When Mako last asked for the notes, and whether the answer is on its way.
   asked: Option<(Instant, bool)>,
   /// The block of code that was copied last.
-  copied: Option<String>,
+  pub(crate) copied: Option<String>,
   count: usize,
   pub(crate) drawings: Drawings,
   edit: Option<Edit>,
@@ -892,6 +918,7 @@ pub struct NotesScreen {
 impl NotesScreen {
   pub fn new(cx: &App) -> Self {
     Self {
+      answer: cx.focus_handle().tab_index(0).tab_stop(true),
       asked: None,
       copied: None,
       count: BLOCKS,

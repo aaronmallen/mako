@@ -1,4 +1,5 @@
 pub mod drawings;
+pub mod full;
 pub mod paint;
 
 use std::{

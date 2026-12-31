@@ -274,6 +274,32 @@ fn it_asks_for_a_folder_and_keeps_the_text_of_a_failed_save() {
 }
 
 #[test]
+fn it_closes_a_diagram_before_showing_a_save_problem() {
+  for conflict in [true, false] {
+    let mut lab = Lab::new(1200., Some(DIAGRAM));
+    lab.start("edit-notes");
+    lab.stage.write(" ");
+    let draft = lab.text();
+    lab.stage.click("Preview");
+    lab.stage.wait("preview", |s| s.shows("preview 0"));
+    lab.stage.click("preview 0");
+    let mako = lab.stage.mako.clone();
+    lab
+      .stage
+      .cx
+      .update_window(lab.stage.window, |_, window, cx| {
+        mako.update(cx, |this, cx| this.fail_save(conflict, window, cx));
+      })
+      .unwrap();
+    lab.ask();
+    assert!(!lab.stage.shows("diagram-view"));
+    lab.stage.press(&["enter"]);
+    assert!(!lab.stage.shows("notes-ask"));
+    assert_eq!(lab.text(), draft);
+  }
+}
+
+#[test]
 fn it_draws_diagrams_after_either_answer_to_a_conflict() {
   for mine in [false, true] {
     let mut lab = Lab::new(1200., Some(DIAGRAM));
@@ -287,19 +313,20 @@ fn it_draws_diagrams_after_either_answer_to_a_conflict() {
       lab.status("Saved at ");
       lab.stage.click("cancel-notes");
     }
-    lab
-      .stage
-      .wait("a diagram", |s| s.label("notes 0").as_deref() == Some("Flowchart"));
+    lab.stage.wait("a diagram", |s| {
+      s.label("notes 0").as_deref() == Some("Flowchart. Open at full size")
+    });
   }
 }
 
 #[test]
 fn it_draws_diagrams_in_notes_preview_and_after_a_save() {
   let mut lab = Lab::new(560., Some(DIAGRAM));
-  lab
-    .stage
-    .wait("notes diagram", |s| s.label("notes 0").as_deref() == Some("Flowchart"));
+  lab.stage.wait("notes diagram", |s| {
+    s.label("notes 0").as_deref() == Some("Flowchart. Open at full size")
+  });
   lab.stage.click("notes 0 copy");
+  assert!(!lab.stage.shows("diagram-view"));
   assert_eq!(
     lab
       .stage
@@ -312,21 +339,21 @@ fn it_draws_diagrams_in_notes_preview_and_after_a_save() {
   lab.stage.write(" ");
   lab.stage.click("Preview");
   lab.stage.wait("preview diagram", |s| {
-    s.label("preview 0").as_deref() == Some("Flowchart")
+    s.label("preview 0").as_deref() == Some("Flowchart. Open at full size")
   });
   lab.stage.click("save-notes");
   lab.status("Saved at ");
   lab.stage.click("cancel-notes");
-  lab
-    .stage
-    .wait("saved diagram", |s| s.label("notes 0").as_deref() == Some("Flowchart"));
+  lab.stage.wait("saved diagram", |s| {
+    s.label("notes 0").as_deref() == Some("Flowchart. Open at full size")
+  });
   lab.write_file("Before\n\n```mermaid\nbad\n```\n\nAfter");
   lab.stage.wait("source and neighbours", |s| {
     s.shows("notes 0") && s.label("notes 1").as_deref() == Some("bad") && s.shows("notes 2")
   });
   lab.write_file(DIAGRAM);
   lab.stage.wait("repaired diagram", |s| {
-    s.label("notes 0").as_deref() == Some("Flowchart")
+    s.label("notes 0").as_deref() == Some("Flowchart. Open at full size")
   });
 }
 
@@ -471,6 +498,33 @@ fn it_follows_what_happens_to_the_file() {
 }
 
 #[test]
+fn it_keeps_a_diagram_open_until_the_user_leaves_or_mako_asks() {
+  let mut lab = Lab::new(1200., Some(DIAGRAM));
+  lab.start("edit-notes");
+  lab.stage.write(" ");
+  let draft = lab.text();
+  lab.stage.click("Preview");
+  lab.stage.wait("preview", |s| s.shows("preview 0"));
+  for way in ["escape", "system close", "Quit", "restart"] {
+    lab.stage.click("preview 0");
+    assert!(lab.stage.shows("diagram-view"));
+    lab.stage.press(&["ctrl-s", "cmd-s", "d", "e", "/", "1"]);
+    assert!(lab.stage.shows("diagram-view"));
+    if way == "escape" {
+      lab.stage.press(&["escape"]);
+    } else {
+      lab.stage.leave_app(way);
+      lab.ask();
+      lab.stage.click("notes-go-on");
+    }
+    assert!(!lab.stage.shows("diagram-view"));
+    assert!(lab.stage.shows("preview 0"));
+    assert_eq!(lab.file(), DIAGRAM);
+    assert_eq!(lab.text(), draft);
+  }
+}
+
+#[test]
 fn it_keeps_a_text_that_the_file_has_too_without_a_backup() {
   let mut lab = Lab::new(1200.0, Some("One\n"));
   for leaves in [false, true] {
@@ -574,6 +628,56 @@ fn it_never_loads_a_diagram_link_or_picture() {
     .stage
     .wait("preview", |s| s.shows("preview 0") && s.shows("preview 1"));
   assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+}
+
+#[test]
+fn it_opens_a_diagram_by_click_and_enter_and_returns_focus() {
+  let mut lab = Lab::new(560., Some(DIAGRAM));
+  lab.stage.wait("picture", |s| s.shows("notes 0"));
+  lab.stage.click("notes 0");
+  assert_eq!(
+    lab.stage.label("diagram-view").as_deref(),
+    Some("Flowchart, at full size")
+  );
+  lab.stage.press(&["escape"]);
+  assert!(!lab.stage.shows("diagram-view"));
+  lab.stage.press(&["enter"]);
+  assert!(lab.stage.shows("diagram-view"));
+  lab.stage.press(&["tab", "tab", "enter"]);
+  assert!(!lab.stage.shows("diagram-view"));
+  lab.stage.press(&["enter"]);
+  lab.write_file("No picture");
+  lab
+    .stage
+    .wait("new text", |s| s.label("notes 0").as_deref() == Some("No picture"));
+  assert!(lab.stage.shows("diagram-view"));
+  lab.stage.click("diagram-close");
+  assert!(!lab.stage.shows("diagram-view"));
+}
+
+#[test]
+fn it_scrolls_a_full_diagram_to_each_edge() {
+  let source = "```mermaid\nflowchart TD\nA --> B --> C --> D --> E --> F\nA --> G & H & I & J & K & L & M & N\n```";
+  let mut lab = Lab::new(560., Some(source));
+  lab.stage.wait("picture", |s| s.shows("notes 0"));
+  lab.stage.click("notes 0");
+  lab.stage.resize(560., 400.);
+  lab.stage.draw();
+  lab.stage.press(&["home"]);
+  let scroll = lab
+    .stage
+    .read(|m| m.docs.notes.drawings.full.as_ref().unwrap().scroll.clone());
+  assert!(
+    scroll.max_offset().y > px(60.) && scroll.max_offset().x > px(60.),
+    "{:?}",
+    scroll.max_offset()
+  );
+  lab.stage.press(&["right", "down"]);
+  assert_eq!(scroll.offset(), gpui_kit::point(px(-60.), px(-60.)));
+  lab.stage.press(&["end"]);
+  assert_eq!(scroll.offset(), scroll.max_offset() * -1.);
+  lab.stage.press(&["home"]);
+  assert_eq!(scroll.offset(), gpui_kit::point(px(0.), px(0.)));
 }
 
 #[test]

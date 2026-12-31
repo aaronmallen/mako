@@ -1019,6 +1019,9 @@ impl Render for Mako {
     base(&palette, &self.fonts)
       .id("mako")
       .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+        if this.diagram_key(event, window, cx) {
+          return;
+        }
         if this.options.font.open && this.font_key(&event.keystroke.key, window, cx) {
           cx.stop_propagation();
           return;
@@ -1120,6 +1123,7 @@ impl Render for Mako {
           page.into_any_element()
         }
       })
+      .children(self.diagram_view(window, cx))
       .into_any_element()
   }
 }

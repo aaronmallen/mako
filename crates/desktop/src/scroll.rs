@@ -263,6 +263,14 @@ pub fn field() -> EditorScrollbarRenderer {
   Rc::new(|field, _, _| Bar::new("field-bar", Axis::Vertical, field).into_any_element())
 }
 
+pub fn horizontal(id: impl Into<ElementId>, handle: &ScrollHandle) -> Div {
+  div()
+    .flex_none()
+    .h(px(WIDTH))
+    .relative()
+    .child(Bar::new(id, Axis::Horizontal, handle.clone()))
+}
+
 /// The bar of a page, in the margin at the edge of the window. The last pixels stay free, since a person takes hold of
 /// the window there.
 pub fn page<H: ScrollbarHandle + Clone>(handle: &H) -> Div {
