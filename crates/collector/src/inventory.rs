@@ -98,12 +98,17 @@ impl<'a> Frame<'a> {
 
   /// Reads one part. It is missing when the host has no command for it or when the command found nothing.
   fn part<T>(&self, name: &str, read: impl FnOnce(&[&'a str]) -> Option<T>) -> Part<T> {
+    self.try_part(name, |lines| Ok(read(lines)))
+  }
+
+  /// Reads one part as `part` does. It fails when `read` gives a reason.
+  fn try_part<T>(&self, name: &str, read: impl FnOnce(&[&'a str]) -> Result<Option<T>, String>) -> Part<T> {
     let Some(section) = self.sections.get(name) else {
       return Part::Missing;
     };
-    match section.failure() {
-      Some(reason) => Part::Failed(reason),
-      None => read(&section.lines).map_or(Part::Missing, Part::Read),
+    match section.failure().map_or_else(|| read(&section.lines), Err) {
+      Err(reason) => Part::Failed(reason),
+      Ok(value) => value.map_or(Part::Missing, Part::Read),
     }
   }
 }

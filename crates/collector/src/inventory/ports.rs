@@ -2,11 +2,19 @@ use std::{
   collections::{BTreeMap, BTreeSet, HashMap, HashSet},
   net::{IpAddr, Ipv4Addr, Ipv6Addr},
   ops::RangeInclusive,
+  rc::Rc,
 };
 
 use mako_model::{Part, Port, Protocol, Reach};
 
 use super::{Frame, System};
+
+/// How many listeners Mako reads from one host. Each program that holds a socket makes one, so that a short list of
+/// sockets and one of programs could make far more than there is memory for.
+const LISTENER_LIMIT: usize = 256 * 1024;
+
+/// How many bytes the names of their programs may take.
+const NAME_LIMIT: usize = 16 * 1024 * 1024;
 
 /// One socket that waits for others to reach it.
 pub struct Listener {
@@ -17,16 +25,27 @@ pub struct Listener {
   pub protocol: Protocol,
 }
 
-impl Listener {
-  /// Leaves out the zone behind an address.
-  fn new(protocol: Protocol, address: &str, number: u16, program: Option<String>) -> Option<Self> {
-    let address: IpAddr = address.split('%').next()?.parse().ok()?;
-    Some(Self {
-      address: address.to_canonical(),
+/// The listeners of one host, up to a limit.
+#[derive(Default)]
+struct Listeners {
+  list: Vec<Listener>,
+  name_bytes: usize,
+}
+
+impl Listeners {
+  /// Fails before it copies more than a host can have.
+  fn add(&mut self, protocol: Protocol, address: IpAddr, number: u16, program: Option<&str>) -> Result<(), String> {
+    self.name_bytes += program.map_or(0, str::len);
+    if self.list.len() == LISTENER_LIMIT || self.name_bytes > NAME_LIMIT {
+      return Err("the host lists far more ports than Mako reads".into());
+    }
+    self.list.push(Listener {
+      address,
       number,
-      program,
+      program: program.map(str::to_owned),
       protocol,
-    })
+    });
+    Ok(())
   }
 }
 
@@ -47,17 +66,19 @@ pub fn join(listeners: Vec<Listener>) -> Vec<Port> {
 }
 
 pub fn parse(frame: &Frame) -> Part<Vec<Port>> {
-  frame.part("ports", |lines| {
-    let mut listeners = match frame.system {
-      System::Darwin => mac(lines),
-      System::Linux => linux(lines),
-      System::Windows => lines.iter().filter_map(|line| windows(line)).collect(),
-    };
+  frame.try_part("ports", |lines| {
+    let mut listeners = Listeners::default();
+    match frame.system {
+      System::Darwin => mac(lines, &mut listeners)?,
+      System::Linux => linux(lines, &mut listeners)?,
+      System::Windows => windows(lines, &mut listeners)?,
+    }
+    let mut listeners = listeners.list;
     let range = lines.iter().find_map(|line| range(line)).unwrap_or(49_152..=u16::MAX);
     leave_out_agent(&mut listeners, &range);
     leave_out_senders(&mut listeners, &range);
     let ports = join(listeners);
-    (!ports.is_empty()).then_some(ports)
+    Ok((!ports.is_empty()).then_some(ports))
   })
 }
 
@@ -67,6 +88,12 @@ pub fn protocol(name: &str) -> Option<Protocol> {
     "udp" => Some(Protocol::Udp),
     _ => None,
   }
+}
+
+/// Reads an address and leaves out the zone behind it.
+fn address(text: &str) -> Option<IpAddr> {
+  let address: IpAddr = text.split('%').next()?.parse().ok()?;
+  Some(address.to_canonical())
 }
 
 /// Drops the port on which `mako-agent` hears the commands on its own host. It has a new number at each start, so the
@@ -101,12 +128,12 @@ fn leave_out_senders(listeners: &mut Vec<Listener>, range: &RangeInclusive<u16>)
   );
 }
 
-fn linux(lines: &[&str]) -> Vec<Listener> {
+fn linux(lines: &[&str], listeners: &mut Listeners) -> Result<(), String> {
   let names: HashMap<&str, &str> = lines
     .iter()
     .filter_map(|line| line.strip_prefix("named /proc/")?.split_once("/comm:"))
     .collect();
-  let mut programs: HashMap<&str, Vec<&str>> = HashMap::new();
+  let mut programs: HashMap<&str, BTreeSet<&str>> = HashMap::new();
   for (process, socket) in lines
     .iter()
     .filter_map(|line| line.strip_prefix("holds ")?.split_once(' '))
@@ -114,7 +141,6 @@ fn linux(lines: &[&str]) -> Vec<Listener> {
     let name = names.get(process).map(|name| name.trim_end_matches("-MainThread"));
     programs.entry(socket).or_default().extend(name);
   }
-  let mut listeners = Vec::new();
   for line in lines {
     let fields: Vec<&str> = line.split(' ').collect();
     let [table, address, socket] = fields[..] else {
@@ -131,18 +157,17 @@ fn linux(lines: &[&str]) -> Vec<Listener> {
     else {
       continue;
     };
-    let programs = programs.get(socket).map(Vec::as_slice).unwrap_or_default();
-    let names = programs.iter().map(|name| Some((*name).to_owned()));
-    // One with no program is still a port.
-    let names = names.chain(programs.is_empty().then_some(None));
-    listeners.extend(names.map(|program| Listener {
-      address,
-      number,
-      program,
-      protocol,
-    }));
+    match programs.get(socket).filter(|programs| !programs.is_empty()) {
+      // One with no program is still a port.
+      None => listeners.add(protocol, address, number, None)?,
+      Some(programs) => {
+        for program in programs {
+          listeners.add(protocol, address, number, Some(program))?;
+        }
+      }
+    }
   }
-  listeners
+  Ok(())
 }
 
 /// Linux writes an address as groups of four bytes, each group from its end.
@@ -157,13 +182,12 @@ fn linux_address(hex: &str) -> Option<IpAddr> {
   address.ok().map(|address| address.to_canonical())
 }
 
-fn mac(lines: &[&str]) -> Vec<Listener> {
-  let mut programs: HashMap<(Protocol, u16), BTreeSet<String>> = HashMap::new();
-  let mut listeners = Vec::new();
-  let (mut name, mut kind, mut any) = (String::new(), None, None);
+fn mac(lines: &[&str], listeners: &mut Listeners) -> Result<(), String> {
+  let mut programs: HashMap<(Protocol, u16), BTreeSet<Rc<str>>> = HashMap::new();
+  let (mut name, mut kind, mut any) = (Rc::<str>::from(""), None, None);
   for field in lines.iter().filter_map(|line| line.strip_prefix("lsof ")) {
     match field.split_at_checked(1) {
-      Some(("c", rest)) => name = rest.replace("\\x20", " "),
+      Some(("c", rest)) => name = rest.replace("\\x20", " ").into(),
       Some(("t", "IPv4")) => any = Some(IpAddr::from(Ipv4Addr::UNSPECIFIED)),
       Some(("t", "IPv6")) => any = Some(IpAddr::from(Ipv6Addr::UNSPECIFIED)),
       Some(("P", rest)) => kind = protocol(&rest.to_lowercase()),
@@ -177,13 +201,14 @@ fn mac(lines: &[&str]) -> Vec<Listener> {
           continue;
         };
         programs.entry((protocol, number)).or_default().insert(name.clone());
-        let any = any.to_string();
-        let address = if address == "*" {
-          &any
+        let found = if address == "*" {
+          Some(any)
         } else {
-          address.trim_matches(['[', ']'])
+          self::address(address.trim_matches(['[', ']']))
         };
-        listeners.extend(Listener::new(protocol, address, number, Some(name.clone())));
+        if let Some(address) = found {
+          listeners.add(protocol, address, number, Some(&name))?;
+        }
       }
       _ => {}
     }
@@ -206,18 +231,25 @@ fn mac(lines: &[&str]) -> Vec<Listener> {
       IpAddr::from(Ipv4Addr::UNSPECIFIED)
     } else {
       IpAddr::from(Ipv6Addr::UNSPECIFIED)
-    }
-    .to_string();
-    let address = if address == "*" { any.as_str() } else { address };
-    let Ok(number) = number.parse() else {
+    };
+    let found = if address == "*" {
+      Some(any)
+    } else {
+      self::address(address)
+    };
+    let (Some(address), Ok(number)) = (found, number.parse()) else {
       continue;
     };
-    let names = programs.get(&(protocol, number)).cloned().unwrap_or_default();
-    let is_unknown = names.is_empty();
-    let names = names.into_iter().map(Some).chain(is_unknown.then_some(None));
-    listeners.extend(names.filter_map(|program| Listener::new(protocol, address, number, program)));
+    match programs.get(&(protocol, number)) {
+      None => listeners.add(protocol, address, number, None)?,
+      Some(programs) => {
+        for program in programs {
+          listeners.add(protocol, address, number, Some(program))?;
+        }
+      }
+    }
   }
-  listeners
+  Ok(())
 }
 
 /// The program behind a port. The one that starts all others can hold a port for another until someone connects, so it
@@ -248,16 +280,20 @@ fn reach(addresses: &BTreeSet<IpAddr>) -> Reach {
   Reach::Addresses(kept.map(ToString::to_string).collect())
 }
 
-fn windows(line: &str) -> Option<Listener> {
-  let mut fields = line.splitn(4, '|');
-  let (kind, address, number) = (fields.next()?, fields.next()?, fields.next()?);
-  let program = fields.next().map(str::trim).filter(|program| !program.is_empty());
-  Listener::new(
-    protocol(kind)?,
-    address,
-    number.parse().ok()?,
-    program.map(str::to_owned),
-  )
+fn windows(lines: &[&str], listeners: &mut Listeners) -> Result<(), String> {
+  for line in lines {
+    let fields: Vec<&str> = line.splitn(4, '|').collect();
+    let [kind, address, number, ref program @ ..] = fields[..] else {
+      continue;
+    };
+    let (Some(protocol), Some(address), Ok(number)) = (protocol(kind), self::address(address), number.parse()) else {
+      continue;
+    };
+    let program = program.first().map(|program| program.trim());
+    let program = program.filter(|program| !program.is_empty());
+    listeners.add(protocol, address, number, program)?;
+  }
+  Ok(())
 }
 
 #[cfg(test)]
@@ -342,6 +378,34 @@ mod tests {
     }
 
     #[test]
+    fn it_fails_the_ports_of_a_host_that_lists_too_many() {
+      let long = "x".repeat(1024 * 1024);
+      let sockets = "tcp 00000000:0016 100\n".repeat(2000);
+      let programs: String = (0..2000)
+        .map(|id| format!("holds {id} 100\nnamed /proc/{id}/comm:{id}\n"))
+        .collect();
+      let opened = "tcp4 0 0 *.22 *.* LISTEN\n".repeat(2000);
+      let named: String = (0..2000).map(|id| format!("lsof c{id}\nlsof n*:22\n")).collect();
+      let numbers: String = (1..100).map(|number| format!("lsof n*:{number}\n")).collect();
+      for (system, lines) in [
+        ("Linux", format!("{sockets}{programs}")),
+        ("Linux", format!("{sockets}holds 1 100\nnamed /proc/1/comm:{long}")),
+        ("Darwin", format!("lsof tIPv4\nlsof PTCP\n{named}{opened}")),
+        ("Darwin", format!("lsof tIPv4\nlsof PTCP\nlsof c{long}\n{numbers}")),
+      ] {
+        let text = format!(
+          "@@ on {system}\n@@ ports\n {}\n 0\n@@ end\n",
+          lines.trim_end().replace('\n', "\n ")
+        );
+        assert_eq!(
+          super::super::parse(&Frame::parse(&text).unwrap()),
+          Part::Failed("the host lists far more ports than Mako reads".into()),
+          "{system}"
+        );
+      }
+    }
+
+    #[test]
     fn it_reads_a_linux_host() {
       let lines = "tcp 00000000:0016 100\ntcp6 00000000000000000000000000000000:0016 101\ntcp 0100007F:1538 102\n\
                    tcp 1F0200C0:2482 103\ntcp 1F0200C0:1F90 104\nudp 00000000:A2A9 105\n\
@@ -391,6 +455,18 @@ mod tests {
                    lsof f13\nlsof tIPv4\nlsof PUDP\nlsof n*:*\nlsof f14\nlsof tIPv4\nlsof PUDP\n\
                    lsof n192.0.2.40:5000->203.0.113.9:443";
       assert_eq!(ports("Darwin", lines), ["3000/tcp node Local", "8080/tcp node Any"]);
+    }
+
+    #[test]
+    fn it_reads_a_port_that_many_processes_of_one_program_share() {
+      let sockets = "tcp 00000000:0050 100\n".repeat(2000);
+      let programs: Vec<String> = (0..2000)
+        .map(|id| format!("holds {id} 100\nnamed /proc/{id}/comm:nginx"))
+        .collect();
+      assert_eq!(
+        ports("Linux", &format!("{sockets}{}", programs.join("\n"))),
+        ["80/tcp nginx Any"]
+      );
     }
 
     #[test]
