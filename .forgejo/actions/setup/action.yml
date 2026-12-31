@@ -11,6 +11,10 @@ runs:
       with:
         cache: false
         github_token: ""
+    # The previous checkout can leave a large target until the next build ends.
+    - if: runner.os == 'Windows'
+      shell: powershell
+      run: mbx gc
     - if: runner.os == 'Linux'
       shell: bash
       run: bash scripts/ci/linux-libraries "${{ inputs.target }}"
