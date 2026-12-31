@@ -1,18 +1,19 @@
 //! The panel that says how the watcher does.
 
 use gpui_kit::{
-  InteractiveElement, IntoElement, ParentElement, Rgba, Role, SharedString, StatefulInteractiveElement, Styled,
-  TestSupportExt, div, prelude::FluentBuilder, px, relative,
+  Context, Div, InteractiveElement, IntoElement, ParentElement, Rgba, Role, SharedString, StatefulInteractiveElement,
+  Styled, TestSupportExt, div, prelude::FluentBuilder, px, relative,
 };
 use mako_config::Clock;
 use mako_model::Unusable;
 use mako_monitor::{Shown, Watcher, WatcherState};
 
+use super::Page;
 use crate::{
   app::Mako,
   format,
   palette::Palette,
-  widget::{panel, panel_header, panel_title},
+  widget::{button, panel, panel_header, panel_title},
 };
 
 /// How long nobody reached the watcher before that looks bad: longer than a restart of its host.
@@ -27,29 +28,18 @@ impl Mako {
   pub(super) fn watcher_panel(&self) -> impl IntoElement + use<> {
     let palette = &self.palette;
     let words = Words::of(&self.alerts.watcher, mako_model::now(), self.settings.clock());
-    let color = words.tone.color(palette);
-    let state = |id: &'static str, text: &'static str, color: Rgba| {
-      div()
-        .id(id)
-        .border_2()
-        .border_color(color)
-        .px(px(10.0))
-        .py(px(2.0))
-        .role(Role::Status)
-        .text_color(color)
-        .text_size(palette.text_size(18.0))
-        .max_w_full()
-        .child(text)
-    };
     // It is read out as a whole, so that a change is heard once.
-    let spoken = format!("{}. {}", words.badge, words.title);
-    let badge = state("watcher-state", words.badge, color)
-      .aria_label(spoken)
-      .when(words.tone == Tone::Quiet, |badge| badge.border_dashed())
+    let badge = words
+      .tag(palette)
+      .id("watcher-state")
+      .aria_label(format!("{}. {}", words.badge, words.title))
+      .role(Role::Status)
       .test_support();
     let side = words.side.map(|side| {
-      state("watcher-side", side, palette.warn)
+      tag(side, palette.warn, palette)
+        .id("watcher-side")
         .aria_label(side)
+        .role(Role::Status)
         .test_support()
     });
     let contact = self.alerts.watcher.shown().as_ref().map(|shown| {
@@ -132,6 +122,84 @@ impl Mako {
           .children(contact),
       )
   }
+
+  /// A line above the tabs that says how the watcher does, for the tabs that do not show its panel.
+  pub(super) fn watcher_strip(&self, shown: &Shown, cx: &Context<Self>) -> impl IntoElement + use<> {
+    let palette = &self.palette;
+    let words = Words::of(&self.alerts.watcher, mako_model::now(), self.settings.clock());
+    let is_well = words.is_well();
+    let is_new = is_well && !shown.is_old && shown.watching.setup.rules.is_empty();
+    let note = if shown.is_old {
+      let dated = matches!(self.alerts.watcher.state(), WatcherState::NoAnswer { .. });
+      let line = words.body.last().filter(|_| dated);
+      Some(
+        line
+          .map_or("What shows below is from the last contact.", String::as_str)
+          .to_owned(),
+      )
+    } else {
+      is_new.then(|| "Add a destination first, so alerts have a place to go. Then add rules.".to_owned())
+    };
+    let (label, to) = if is_new && self.alerts.tabs.chosen() != Page::Destinations {
+      ("Add a destination", Page::Destinations)
+    } else if is_well {
+      ("About the watcher", Page::Watcher)
+    } else {
+      ("What to do", Page::Watcher)
+    };
+    let spoken = [Some(format!("{}. {}", words.badge, words.title)), note.clone()];
+    let line = match words.tone {
+      Tone::Bad => palette.bad,
+      Tone::Warning => palette.warn,
+      _ if words.side.is_some() => palette.warn,
+      Tone::Good | Tone::Quiet => palette.line,
+    };
+    div()
+      .id("watcher-strip")
+      .aria_label(spoken.into_iter().flatten().collect::<Vec<_>>().join(". "))
+      .bg(palette.panel)
+      .border_2()
+      .border_color(line)
+      .flex()
+      .flex_wrap()
+      .gap_x(px(16.0))
+      .gap_y(px(8.0))
+      .items_center()
+      .line_height(relative(1.4))
+      .px(px(16.0))
+      .py(px(10.0))
+      .role(Role::Status)
+      .child(words.tag(palette))
+      .child(
+        div()
+          .flex()
+          .flex_auto()
+          .flex_col()
+          .gap(px(2.0))
+          .w(palette.text_width(280.0))
+          .min_w(px(0.0))
+          .max_w_full()
+          .child(div().text_color(palette.strong).child(words.title))
+          .children(note),
+      )
+      .child(
+        button("watcher-strip-open", label, palette)
+          .on_click(cx.listener(move |this, _, window, cx| {
+            this.alerts.tabs.open(to);
+            // The strip leaves or says something else, so the focus goes on to what it led to.
+            let title = if to == Page::Watcher {
+              &this.alerts.watcher_title
+            } else {
+              this.alerts.destinations.title()
+            };
+            window.focus(title, cx);
+            cx.notify();
+          }))
+          .child(label)
+          .test_support(),
+      )
+      .test_support()
+  }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -173,6 +241,11 @@ impl Words {
       title,
       tone,
     }
+  }
+
+  /// Whether the watcher does all that it is for.
+  fn is_well(&self) -> bool {
+    self.tone == Tone::Good && self.side.is_none()
   }
 
   fn no_answer(since: Option<i64>, shown: Option<&Shown>, now: i64, clock: &Clock) -> Self {
@@ -254,6 +327,12 @@ impl Words {
     }
   }
 
+  /// The badge in a box of its color.
+  fn tag(&self, palette: &Palette) -> Div {
+    let tag = tag(self.badge, self.tone.color(palette), palette);
+    tag.when(self.tone == Tone::Quiet, Styled::border_dashed)
+  }
+
   fn watching(shown: Option<&Shown>) -> Self {
     let watching = shown.map(|shown| &shown.watching);
     if watching.is_some_and(|watching| !watching.can_write) {
@@ -291,6 +370,17 @@ impl Words {
 
 /// Whether the watcher does all that it is for.
 pub(super) fn is_well(watcher: &Watcher) -> bool {
-  let words = Words::of(watcher, mako_model::now(), &Clock::default());
-  words.tone == Tone::Good && words.side.is_none()
+  Words::of(watcher, mako_model::now(), &Clock::default()).is_well()
+}
+
+fn tag(text: &'static str, color: Rgba, palette: &Palette) -> Div {
+  div()
+    .border_2()
+    .border_color(color)
+    .px(px(10.0))
+    .py(px(2.0))
+    .text_color(color)
+    .text_size(palette.text_size(18.0))
+    .max_w_full()
+    .child(text)
 }

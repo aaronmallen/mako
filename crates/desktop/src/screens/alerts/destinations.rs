@@ -75,6 +75,10 @@ impl DestinationsPart {
     }
   }
 
+  pub(super) const fn title(&self) -> &FocusHandle {
+    self.rows.title()
+  }
+
   /// Moves the focus on from what is gone, to the row that it was in or to the next one.
   fn move_on(&self, watching: &Watching, can_dismiss: bool, window: &mut Window, cx: &mut App) {
     self.rows.move_on(window, cx);

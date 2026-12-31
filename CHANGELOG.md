@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 ### Changed
 
 - Alerts now has tabs for open alerts, rules, destinations, hosts and the watcher. A tab shows "!" when something behind
-  it needs a look, and "✎" while a form there is not saved.
+  it needs a look, and "✎" while a form there is not saved. A line above the tabs says how the watcher does.
 
 ### Fixed
 

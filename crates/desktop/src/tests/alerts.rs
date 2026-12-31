@@ -250,7 +250,7 @@ mod open_alerts {
             .is_some_and(|element| element.focused() == Some(true))
         })
     };
-    stage.press(&["tab", "tab"]);
+    stage.press(&["tab", "tab", "tab"]);
     assert_eq!(focused(&mut stage), Some(name("alert", 1)));
     let third = alert(3, 1, 0, crashed("photos"));
     stage.show_watcher(with(vec![third.clone(), second.clone()]));

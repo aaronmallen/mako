@@ -210,6 +210,9 @@ impl Mako {
         .flex_col()
         .gap(px(24.0))
         .track_focus(&alerts.setup)
+        .when(alerts.tabs.chosen() != Page::Watcher, |page| {
+          page.child(self.watcher_strip(shown, cx))
+        })
         .child(tabs)
         .map(|page| match alerts.tabs.chosen() {
           Page::Destinations => page.child(self.destinations_part(shown, window, cx)),

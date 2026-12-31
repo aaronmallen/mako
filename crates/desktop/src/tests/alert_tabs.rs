@@ -1,10 +1,12 @@
+use gpui_kit::Role;
 use mako_model::{Destination, Item, RuleHosts, Service};
+use mako_monitor::{Shown, Watcher, WatcherState};
 use pretty_assertions::assert_eq;
 
 use super::{
   alert_forms::{Lab, MARK},
   alert_rules::alert,
-  alerts::{id, watching},
+  alerts::{id, watcher, watching},
   *,
 };
 use crate::screens::alerts::Page;
@@ -131,6 +133,101 @@ fn it_fits_each_tab_in_both_themes() {
         }
         lab.stage.save(&format!("alert-tabs-{mode:?}-{width}-{name}"));
       }
+    }
+  }
+}
+
+#[test]
+fn it_says_how_the_watcher_is_above_the_other_tabs() {
+  let now = mako_model::now();
+  let gone = |minutes: i64| WatcherState::NoAnswer {
+    since: Some(now - minutes * 60_000),
+  };
+  let mut new = watching();
+  new.setup.rules.clear();
+  let mut full = watching();
+  full.can_write = false;
+  let cases = [
+    (
+      "well",
+      WatcherState::Watching,
+      watching(),
+      "Watching. The watcher is watching",
+      "About the watcher",
+    ),
+    (
+      "new",
+      WatcherState::Watching,
+      new,
+      "Watching. The watcher is ready and has no rules yet. Add a destination first, so alerts have a place to go. Then \
+       add rules.",
+      "Add a destination",
+    ),
+    (
+      "full",
+      WatcherState::Watching,
+      full,
+      "Watching. The watcher is watching, but cannot save",
+      "What to do",
+    ),
+    (
+      "warning",
+      gone(5),
+      watching(),
+      "No answer. The watcher has not answered since",
+      "What to do",
+    ),
+    (
+      "bad",
+      WatcherState::Stopped,
+      watching(),
+      "Stopped. The watcher stopped by a fault. What shows below is from the last contact.",
+      "What to do",
+    ),
+  ];
+  for mode in [Mode::Dark, Mode::Light] {
+    for width in [1000.0, 560.0] {
+      let mut stage = Stage::with_size(width, 900.0, hosts());
+      stage.open(Screen::Alerts);
+      stage.turn_theme(mode);
+      for (name, state, list, words, label) in cases.clone() {
+        stage.turn_to(Page::Open);
+        let is_old = state != WatcherState::Watching;
+        let shown = watcher(state.clone(), Some((list, 5)))
+          .shown()
+          .clone()
+          .map(|shown| Shown {
+            is_old,
+            ..shown
+          });
+        stage.show_watcher(Watcher::new(shown, state));
+        let strip = stage.find("watcher-strip".into()).unwrap();
+        assert_eq!(strip.role(), Some(Role::Status));
+        let said = strip.label().unwrap();
+        assert!(said.starts_with(words), "{said}");
+        assert_eq!(
+          said.contains(". Below is what Mako knew at "),
+          name == "warning",
+          "{said}"
+        );
+        assert_eq!(stage.label("watcher-strip-open").as_deref(), Some(label));
+        let (strip, button) = (strip.bounds(), stage.area("watcher-strip-open"));
+        assert!(strip.right() <= px(width) && button.right() <= strip.right(), "{name}");
+        assert!(strip.bottom() <= stage.area("Alerts-tabs").top());
+        stage.save(&format!("alert-strip-{name}-{mode:?}-{width}"));
+        stage.click("watcher-strip-open");
+        if name == "new" {
+          assert_eq!(stage.read(|mako| mako.alerts.tabs.chosen()), Page::Destinations);
+          assert_eq!(stage.find("destinations-title".into()).unwrap().focused(), Some(true));
+          assert_eq!(stage.label("watcher-strip-open").as_deref(), Some("About the watcher"));
+          stage.click("watcher-strip-open");
+        }
+        assert_eq!(stage.find("watcher-title".into()).unwrap().focused(), Some(true));
+        assert!(!stage.shows("watcher-strip"));
+      }
+      stage.show_watcher(watcher(WatcherState::Connecting, None));
+      stage.turn_to(Page::Open);
+      assert!(!stage.shows("watcher-strip"));
     }
   }
 }
