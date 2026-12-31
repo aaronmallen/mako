@@ -151,6 +151,11 @@ pub enum Error {
   Json(#[from] serde_json::Error),
   #[error("this history was written by a newer Mako (version {0})")]
   Newer(u32),
+  #[error(
+    "others may be able to open {}, and Mako cannot change that. Make sure that it belongs to you and that nobody else \
+     can use it, then open Mako again", .0.display()
+  )]
+  Open(PathBuf),
   #[error("history database: {0}")]
   Sqlite(#[from] rusqlite::Error),
 }
@@ -188,8 +193,11 @@ pub struct Store {
 }
 
 impl Store {
-  /// Checks an import after a stop. Never create a history or its tables to answer this.
+  /// Checks an import after a stop. Never create a history or its tables to answer this, and never repair its rights. A
+  /// history that others can change is no proof of anything.
   pub fn has_import(path: &Path, id: &str) -> Result<bool, Error> {
+    check_private(folder(path))?;
+    each_file(path, check_private)?;
     let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     connection.busy_timeout(Duration::from_secs(5))?;
     // A writer may still commit the ID. Wait for it before deciding which files to keep.
@@ -205,23 +213,18 @@ impl Store {
     )
   }
 
-  /// Opens the history, and makes it when there is none. Its folder is for Mako alone, so nobody else may open it.
+  /// Opens the history, and makes it when there is none. Its folder is for Mako alone, so nobody else may open it. It
+  /// takes the rights of others away, and fails when it cannot.
   pub fn open(path: &Path) -> Result<Self, Error> {
-    if let Some(folder) = path.parent() {
-      rights::create_folder(folder)?;
-      close(folder);
-    }
+    rights::create_folder(folder(path))?;
+    close(folder(path))?;
     if let Err(error) = rights::create_file(path)
       && error.kind() != ErrorKind::AlreadyExists
     {
       return Err(error.into());
     }
     // SQLite gives the two files that it adds the rights of the database, so only old ones can be open.
-    for ending in ["", "-wal", "-shm"] {
-      let mut file = path.as_os_str().to_owned();
-      file.push(ending);
-      close(&PathBuf::from(file));
-    }
+    each_file(path, close)?;
     let mut connection = Connection::open(path)?;
     connection.busy_timeout(Duration::from_secs(5))?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -418,28 +421,53 @@ impl Store {
   }
 }
 
-/// Takes the rights of others from a folder or a file of the history. It logs that they had some, or still have.
-fn close(path: &Path) {
-  let is_closed = |rights: rights::Rights| rights.is_own && !rights.is_read_by_others && !rights.is_written_by_others;
-  let rights = match rights::read(path) {
-    Err(error) if error.kind() == ErrorKind::NotFound => return,
-    Ok(rights) if is_closed(rights) => return,
-    rights => rights,
-  };
-  let is_own = rights.is_ok_and(|rights| rights.is_own);
-  if is_own && rights::make_private(path).is_ok() && rights::read(path).is_ok_and(is_closed) {
-    log::warn!("others could open {}, and now they cannot", path.display());
+/// Fails unless a folder or a file of the history is for this user alone.
+fn check_private(path: &Path) -> Result<(), Error> {
+  let rights = rights::read(path)?;
+  if rights.is_own && !rights.is_read_by_others && !rights.is_written_by_others {
+    Ok(())
   } else {
-    log::error!(
-      "others may be able to open {}, and Mako cannot change that",
-      path.display()
-    );
+    Err(Error::Open(path.into()))
   }
+}
+
+/// Takes the rights of others from a folder or a file of the history, and logs that they had some.
+fn close(path: &Path) -> Result<(), Error> {
+  match check_private(path) {
+    Err(Error::Open(_)) => {}
+    result => return result,
+  }
+  if rights::read(path)?.is_own {
+    // What it could not take shows in the next check.
+    let _ = rights::make_private(path);
+  }
+  check_private(path)?;
+  log::warn!("others could open {}, and now they cannot", path.display());
+  Ok(())
+}
+
+/// Calls this with the database, and with those of the two files that SQLite adds which are there.
+fn each_file(path: &Path, check: fn(&Path) -> Result<(), Error>) -> Result<(), Error> {
+  check(path)?;
+  for ending in ["-wal", "-shm"] {
+    let mut file = path.as_os_str().to_owned();
+    file.push(ending);
+    match check(Path::new(&file)) {
+      Err(Error::Io(error)) if error.kind() == ErrorKind::NotFound => {}
+      result => result?,
+    }
+  }
+  Ok(())
 }
 
 fn files(connection: &Connection, host: &str) -> Result<String, Error> {
   let files = connection.query_row("SELECT files FROM docs WHERE host = ?1", [host], |row| row.get(0));
   Ok(files.optional()?.unwrap_or_default())
+}
+
+fn folder(path: &Path) -> &Path {
+  let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty());
+  folder.unwrap_or(Path::new("."))
 }
 
 fn looked(connection: &Connection, host: &str) -> Result<Looked, Error> {
@@ -816,6 +844,7 @@ mod tests {
         for ending in ["", "-wal"] {
           let name = |stem: &str| folder.join(format!("{stem}.db{ending}"));
           std::fs::write(name("after"), std::fs::read(name("history")).unwrap()).unwrap();
+          rights::make_private(&name("after")).unwrap();
         }
         let path = folder.join("after.db");
         assert!(!Store::has_import(&path, "first").unwrap());
@@ -824,6 +853,8 @@ mod tests {
     }
 
     mod has_import {
+      use std::io::Write;
+
       use pretty_assertions::assert_eq;
 
       use super::*;
@@ -836,15 +867,38 @@ mod tests {
       }
 
       #[test]
+      fn it_gives_no_answer_from_a_history_that_others_can_open() {
+        let (directory, store) = store();
+        store.begin_import("first").unwrap().commit().unwrap();
+        let folder = directory.path().join("nested");
+        let path = folder.join("history.db");
+        // The other two files are there while the store is open.
+        for part in ["", "history.db", "history.db-shm", "history.db-wal"] {
+          let part = folder.join(part);
+          assert!(Store::has_import(&path, "first").unwrap());
+          rights::share(&part, "r");
+          let before = rights::read(&part).unwrap();
+          let result = Store::has_import(&path, "first");
+          assert!(matches!(result, Err(Error::Open(_))), "{}: {result:?}", part.display());
+          assert_eq!(rights::read(&part).unwrap(), before);
+          rights::make_private(&part).unwrap();
+        }
+      }
+
+      #[test]
       fn it_never_makes_or_repairs_a_history_to_answer() {
         let folder = tempfile::tempdir().unwrap();
+        rights::make_private(folder.path()).unwrap();
         let path = folder.path().join("history.db");
         let ask = || Store::has_import(&path, "one");
         assert!(ask().is_err());
         assert!(!path.exists());
-        std::fs::write(&path, b"broken history").unwrap();
-        assert!(ask().is_err());
-        std::fs::remove_file(&path).unwrap();
+        rights::create_file(&path)
+          .unwrap()
+          .write_all(b"broken history")
+          .unwrap();
+        assert!(matches!(ask(), Err(Error::Sqlite(_))));
+        std::fs::write(&path, "").unwrap();
         let old = Connection::open(&path).unwrap();
         old.execute_batch(include_str!("schema.sql")).unwrap();
         old.pragma_update(None, "user_version", VERSION).unwrap();
@@ -1179,6 +1233,17 @@ mod tests {
           assert_eq!(version, 1, "{before:?}");
           assert_eq!(Store::open(&path).unwrap().looked("pi").unwrap().number(), 3);
         }
+      }
+
+      #[cfg(unix)]
+      #[test]
+      fn it_refuses_what_it_cannot_close() {
+        // Root owns this folder and may write there, so it closes nothing in it.
+        if rights::read(Path::new("/")).unwrap().is_own {
+          return;
+        }
+        let result = Store::open(Path::new("/history.db"));
+        assert!(matches!(result, Err(Error::Open(_))));
       }
     }
 

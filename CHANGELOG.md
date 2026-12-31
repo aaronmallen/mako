@@ -33,6 +33,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   for a moment and read it.
 - Mako no longer talks to its watcher when another user of the computer could have read or changed the file that says
   where to find it. A webhook address or key could have gone to that user.
+- Mako does not open a history that other users of the computer can open when it cannot stop that. It went on, and only
+  its log said so. The error names the folder or file to close.
 
 ## [26.12.4] - 2026-12-31
 
