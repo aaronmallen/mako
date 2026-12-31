@@ -11,6 +11,8 @@ mod edit;
 mod host;
 mod rule;
 
+use std::collections::HashSet;
+
 pub use address::Dsn;
 pub use check::{CheckError, Field, Limits, NAME, Problem, check_name};
 pub use destination::{
@@ -105,9 +107,23 @@ pub struct Setup {
 }
 
 impl Setup {
-  /// Checks every part, and that no secret is missing but the keys of hosts, which come from Mako. It gives back what to
-  /// keep, with the ID and the version of each part as they were. This is for a setup that comes from a file.
+  /// Checks every part, and that no secret is missing but the keys of hosts, which come from Mako. No two parts may have
+  /// the same ID. It gives back what to keep, with the ID and the version of each part as they were. This is for a setup
+  /// that comes from a file.
   pub fn checked(mut self) -> Result<Self, CheckError> {
+    let mut ids = HashSet::new();
+    let destinations = self.destinations.iter().map(Item::id);
+    let hosts = self.hosts.iter().map(Item::id);
+    let outside = self.outside.iter().map(Item::id);
+    let rules = self.rules.iter().map(Item::id);
+    if !destinations
+      .chain(hosts)
+      .chain(outside)
+      .chain(rules)
+      .all(|id| ids.insert(id))
+    {
+      return Err(CheckError::new(Field::List, Problem::Taken));
+    }
     for item in &mut self.destinations {
       item.value = item.value.clone().checked()?;
       item.value.check_secrets()?;
@@ -542,6 +558,25 @@ mod tests {
           let mut setup = setup();
           setup.destinations = vec![Item::new(id(10), Destination::new("place", service))];
           assert_eq!(setup.checked(), Err(CheckError::new(field, Problem::Missing)));
+        }
+      }
+
+      #[test]
+      fn it_refuses_an_id_that_two_parts_share() {
+        let changes: [fn(&mut Setup); 4] = [
+          |setup| {
+            let value = Destination::new("Other", setup.destinations[0].value().service().clone());
+            setup.destinations.push(Item::new(setup.destinations[0].id(), value));
+          },
+          |setup| setup.hosts[0].id = setup.hosts[1].id,
+          |setup| setup.hosts[0].id = setup.rules[0].id,
+          |setup| setup.hosts[0].id = setup.outside.as_ref().unwrap().id,
+        ];
+        for (at, change) in changes.into_iter().enumerate() {
+          let mut setup = setup();
+          change(&mut setup);
+          let taken = Err(CheckError::new(Field::List, Problem::Taken));
+          assert_eq!(setup.checked(), taken, "{at}");
         }
       }
     }
