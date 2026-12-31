@@ -323,7 +323,6 @@ mod tests {
   use super::*;
 
   /// Fetches a release of 99.9.9 that holds this program.
-  #[cfg(unix)]
   fn download(program: &[u8]) -> Download {
     let releases = Releases::start();
     releases.offer("99.9.9", program, Fault::None);
@@ -332,22 +331,34 @@ mod tests {
     release.download(&Progress::default()).unwrap()
   }
 
-  #[cfg(unix)]
   mod download {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
 
     mod replace {
+      #[cfg(unix)]
+      use std::os::unix::fs::PermissionsExt;
+
+      use flate2::{Compression, write::GzEncoder};
       use pretty_assertions::assert_eq;
 
       use super::*;
 
+      #[cfg(unix)]
       fn answer(version: &str) -> String {
         format!("#!/bin/sh\necho mako-agent {version}\n")
       }
 
+      /// Packs an archive with one program of this name.
+      fn pack(name: &str) -> Vec<u8> {
+        let mut archive = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        let mut header = tar::Header::new_gnu();
+        header.set_size(3);
+        archive.append_data(&mut header, name, &b"new"[..]).unwrap();
+        archive.into_inner().unwrap().finish().unwrap()
+      }
+
       /// Puts a program in a new folder, and updates it to 99.9.9.
+      #[cfg(unix)]
       fn update(installed: &str) -> (Result<String, Error>, String) {
         let folder = tempfile::tempdir().unwrap();
         let program = folder.path().join("mako-agent");
@@ -358,6 +369,30 @@ mod tests {
       }
 
       #[test]
+      fn it_changes_nothing_when_the_archive_holds_no_agent() {
+        let folder = tempfile::tempdir().unwrap();
+        let name = format!("mako-agent{EXE_SUFFIX}");
+        let program = folder.path().join(&name);
+        std::fs::write(&program, "installed").unwrap();
+        let download = Download {
+          bytes: pack("mako-agent/mako-agent-2"),
+          ..download(b"")
+        };
+        let result = download.replace(&program);
+        assert!(
+          matches!(&result, Err(Error::Missing(missing)) if *missing == name),
+          "{result:?}"
+        );
+        let files: Vec<_> = std::fs::read_dir(folder.path())
+          .unwrap()
+          .map(|entry| entry.unwrap().path())
+          .collect();
+        assert_eq!(files, [program.as_path()]);
+        assert_eq!(std::fs::read(&program).unwrap(), b"installed");
+      }
+
+      #[cfg(unix)]
+      #[test]
       fn it_leaves_a_program_whose_version_it_cannot_read() {
         let installed = answer("nightly");
         let (result, left) = update(&installed);
@@ -365,6 +400,7 @@ mod tests {
         assert_eq!(left, installed);
       }
 
+      #[cfg(unix)]
       #[test]
       fn it_replaces_a_program_that_does_not_run() {
         let (result, left) = update("#!/bin/sh\nexit 1\n");
