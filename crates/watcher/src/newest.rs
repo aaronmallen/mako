@@ -14,11 +14,20 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 ///
 /// It only reads which version is the newest, as Mako does. The signature is for the program, which stays on the
 /// server.
-pub async fn follow(updater: Updater, mut is_needed: watch::Receiver<bool>, newest: watch::Sender<Option<String>>) {
+pub async fn follow(updater: Updater, is_needed: watch::Receiver<bool>, newest: watch::Sender<Option<String>>) {
   if !updater.can_install() {
     log::warn!("this build has no key for updates, so the watcher does not look for a newer agent");
     return;
   }
+  follow_with(|| look(updater.clone()), is_needed, newest).await;
+}
+
+/// Does what `follow` says, with this way to look.
+async fn follow_with<F: Future<Output = Option<String>>>(
+  look: impl Fn() -> F,
+  mut is_needed: watch::Receiver<bool>,
+  newest: watch::Sender<Option<String>>,
+) {
   let mut due = Instant::now();
   loop {
     // This fails once nobody can need it any more.
@@ -34,7 +43,7 @@ pub async fn follow(updater: Updater, mut is_needed: watch::Receiver<bool>, newe
         continue;
       }
     }
-    let found = look(updater.clone()).await;
+    let found = look().await;
     due = Instant::now() + if found.is_some() { DAY } else { HOUR };
     match found {
       Some(version) => {
@@ -60,143 +69,174 @@ mod tests {
   mod follow {
     use mako_stand_in::{Fault, Releases};
     use pretty_assertions::assert_eq;
-    use tokio::{task::JoinHandle, time::sleep};
+    use tokio::{task::JoinHandle, time::timeout};
 
     use super::*;
 
-    /// How long a question may take to reach the server, by the clock of the computer.
+    /// How long the server and the threads may take for a question and its answer.
     const PATIENCE: Duration = Duration::from_secs(20);
 
     struct Lab {
-      is_needed: watch::Sender<bool>,
+      _is_needed: watch::Sender<bool>,
       newest: watch::Receiver<Option<String>>,
-      releases: Releases,
-      started: Instant,
       task: JoinHandle<()>,
     }
 
     impl Lab {
-      /// Follows a server where this version is the newest, or one that has none.
-      fn start(version: Option<&str>, fault: Fault, is_needed: bool) -> Self {
-        let releases = Releases::start();
-        if let Some(version) = version {
-          releases.offer(version, b"program", fault);
-        }
-        let key = releases.key();
-        Self::with_key(releases, &key, is_needed)
-      }
-
-      fn with_key(releases: Releases, key: &str, is_needed: bool) -> Self {
+      fn start(releases: &Releases, key: &str) -> Self {
         let updater = Updater::custom(releases.manifest(), key, "mako-agent").for_agent();
         let (tell, newest) = watch::channel(None);
-        let (is_needed, needed) = watch::channel(is_needed);
+        let (is_needed, needed) = watch::channel(true);
         Self {
-          is_needed,
+          _is_needed: is_needed,
           newest,
-          releases,
-          started: Instant::now(),
           task: tokio::spawn(follow(updater, needed, tell)),
         }
       }
+    }
 
-      /// Waits until the server got this many questions, while the clock stands still.
-      async fn asked(&self, count: usize) {
-        let start = std::time::Instant::now();
-        while self.releases.checks() < count {
-          assert!(
-            start.elapsed() < PATIENCE,
-            "{} of {count} questions came",
-            self.releases.checks()
-          );
-          std::thread::sleep(Duration::from_millis(1));
-          tokio::task::yield_now().await;
+    #[tokio::test]
+    async fn it_does_nothing_without_a_key() {
+      let releases = Releases::start();
+      releases.offer("99.9.9", b"program", Fault::None);
+      let lab = Lab::start(&releases, "");
+      timeout(PATIENCE, lab.task).await.unwrap().unwrap();
+      assert_eq!(releases.checks(), 0);
+      assert_eq!(*lab.newest.borrow(), None);
+    }
+
+    #[tokio::test]
+    async fn it_holds_nothing_up_when_the_server_says_nothing() {
+      let releases = Releases::start();
+      releases.offer("99.9.9", b"program", Fault::Silence);
+      let lab = Lab::start(&releases, &releases.key());
+      let asked = async {
+        while releases.checks() == 0 {
+          tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+      };
+      timeout(PATIENCE, asked).await.unwrap();
+      assert_eq!(*lab.newest.borrow(), None);
+      lab.task.abort();
+      assert!(timeout(PATIENCE, lab.task).await.unwrap().unwrap_err().is_cancelled());
+    }
+
+    /// Mako says so too. The program itself is what the signature is for.
+    #[tokio::test]
+    async fn it_names_any_release_of_the_server_and_downloads_none() {
+      for (version, fault) in [
+        // This one is no newer than the agent that asks.
+        (Updater::VERSION, Fault::None),
+        ("99.9.9", Fault::None),
+        ("99.9.9", Fault::MissingSystem),
+        ("99.9.9", Fault::WrongSignature),
+      ] {
+        let releases = Releases::start();
+        releases.offer(version, b"program", fault);
+        let mut lab = Lab::start(&releases, &releases.key());
+        timeout(PATIENCE, lab.newest.changed()).await.unwrap().unwrap();
+        assert_eq!(lab.newest.borrow().as_deref(), Some(version));
+        assert_eq!(releases.requests(), ["/latest.json"]);
+      }
+    }
+  }
+
+  mod follow_with {
+    use std::sync::{Arc, Mutex};
+
+    use pretty_assertions::assert_eq;
+    use tokio::time::{sleep, timeout};
+
+    use super::*;
+
+    /// Follows made-up looks, with a clock that goes on by itself when nothing else does.
+    struct Lab {
+      /// When it looked, in hours since the start.
+      asked: Arc<Mutex<Vec<u64>>>,
+      /// What a look finds.
+      found: Arc<Mutex<Option<&'static str>>>,
+      is_needed: watch::Sender<bool>,
+      newest: watch::Receiver<Option<String>>,
+    }
+
+    impl Lab {
+      fn start(found: Option<&'static str>, is_needed: bool) -> Self {
+        let (asked, found) = (Arc::<Mutex<Vec<u64>>>::default(), Arc::new(Mutex::new(found)));
+        let (tell, newest) = watch::channel(None);
+        let (is_needed, needed) = watch::channel(is_needed);
+        let (seen, answer, started) = (asked.clone(), found.clone(), Instant::now());
+        let look = move || {
+          seen.lock().unwrap().push(started.elapsed().as_secs() / 3600);
+          std::future::ready(answer.lock().unwrap().map(str::to_owned))
+        };
+        tokio::spawn(follow_with(look, needed, tell));
+        Self {
+          asked,
+          found,
+          is_needed,
+          newest,
         }
       }
 
-      /// The next version it learns, and how many hours that took.
-      async fn learned(&mut self) -> (Option<String>, u64) {
-        self.newest.changed().await.unwrap();
-        let hours = self.started.elapsed().as_secs() / 3600;
-        (self.newest.borrow_and_update().clone(), hours)
+      fn asked(&self) -> Vec<u64> {
+        self.asked.lock().unwrap().clone()
       }
 
-      fn offer(&self, version: &str) {
-        self.releases.offer(version, b"program", Fault::None);
+      fn find(&self, version: Option<&'static str>) {
+        *self.found.lock().unwrap() = version;
+      }
+
+      /// The next version it learns.
+      async fn learned(&mut self) -> Option<String> {
+        timeout(DAY * 2, self.newest.changed()).await.unwrap().unwrap();
+        self.newest.borrow_and_update().clone()
       }
     }
 
     #[tokio::test(start_paused = true)]
     async fn it_asks_nothing_while_nobody_needs_it() {
-      let mut lab = Lab::start(Some("99.9.9"), Fault::None, false);
+      let mut lab = Lab::start(Some("1"), false);
       sleep(3 * DAY).await;
-      assert_eq!(lab.releases.checks(), 0);
+      assert_eq!(lab.asked().len(), 0);
       lab.is_needed.send_replace(true);
-      assert_eq!(lab.learned().await, (Some("99.9.9".into()), 72));
+      assert_eq!(lab.learned().await.as_deref(), Some("1"));
       lab.is_needed.send_replace(false);
       sleep(3 * DAY).await;
-      assert_eq!(lab.releases.checks(), 1);
+      assert_eq!(lab.asked(), [72]);
+      lab.find(Some("2"));
+      lab.is_needed.send_replace(true);
+      assert_eq!(lab.learned().await.as_deref(), Some("2"));
       // It looked a moment ago, so it does not look again.
-      lab.is_needed.send_replace(true);
-      lab.offer("99.9.10");
-      assert_eq!(lab.learned().await, (Some("99.9.10".into()), 6 * 24));
       lab.is_needed.send_replace(false);
+      sleep(HOUR).await;
       lab.is_needed.send_replace(true);
       sleep(HOUR).await;
-      assert_eq!(lab.releases.checks(), 2);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn it_does_nothing_without_a_key() {
-      let releases = Releases::start();
-      releases.offer("99.9.9", b"program", Fault::None);
-      let lab = Lab::with_key(releases, "", true);
-      lab.task.await.unwrap();
-      assert_eq!(lab.releases.checks(), 0);
-      assert_eq!(*lab.newest.borrow(), None);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn it_holds_nothing_up_when_the_server_says_nothing() {
-      let lab = Lab::start(Some("99.9.9"), Fault::Silence, true);
-      lab.asked(1).await;
-      sleep(2 * DAY).await;
-      assert_eq!(*lab.newest.borrow(), None);
-      lab.task.abort();
-      assert!(lab.task.await.unwrap_err().is_cancelled());
+      assert_eq!(lab.asked(), [72, 144]);
     }
 
     #[tokio::test(start_paused = true)]
     async fn it_keeps_what_it_knew_and_tries_again_after_an_hour() {
-      let mut lab = Lab::start(None, Fault::None, true);
-      lab.asked(1).await;
-      lab.offer("99.9.9");
-      assert_eq!(lab.learned().await, (Some("99.9.9".into()), 1));
-      lab.releases.break_down();
-      sleep(DAY + Duration::from_secs(1)).await;
-      lab.asked(3).await;
-      assert_eq!(*lab.newest.borrow(), Some("99.9.9".into()));
-      lab.offer("99.9.10");
-      assert_eq!(lab.learned().await, (Some("99.9.10".into()), 26));
+      let mut lab = Lab::start(None, true);
+      sleep(HOUR / 2).await;
+      assert_eq!((lab.asked(), lab.newest.borrow().clone()), (vec![0], None));
+      lab.find(Some("1"));
+      assert_eq!(lab.learned().await.as_deref(), Some("1"));
+      lab.find(None);
+      sleep(DAY + HOUR / 2).await;
+      assert_eq!(lab.asked(), [0, 1, 25]);
+      assert_eq!(lab.newest.borrow().as_deref(), Some("1"));
+      lab.find(Some("2"));
+      assert_eq!(lab.learned().await.as_deref(), Some("2"));
+      assert_eq!(lab.asked(), [0, 1, 25, 26]);
     }
 
     #[tokio::test(start_paused = true)]
     async fn it_looks_soon_after_the_start_and_then_once_a_day() {
-      // This one is no newer than the agent that asks.
-      let mut lab = Lab::start(Some(Updater::VERSION), Fault::None, true);
-      assert_eq!(lab.learned().await, (Some(Updater::VERSION.into()), 0));
-      lab.offer("99.9.9");
-      assert_eq!(lab.learned().await, (Some("99.9.9".into()), 24));
-      assert_eq!(lab.releases.requests(), ["/latest.json"; 2]);
-    }
-
-    /// Mako says so too. The program itself is what the signature is for.
-    #[tokio::test(start_paused = true)]
-    async fn it_names_a_release_with_no_good_file_and_downloads_none() {
-      for fault in [Fault::MissingSystem, Fault::WrongSignature] {
-        let mut lab = Lab::start(Some("99.9.9"), fault, true);
-        assert_eq!(lab.learned().await.0, Some("99.9.9".into()));
-        assert_eq!(lab.releases.downloads(), 0);
-      }
+      let mut lab = Lab::start(Some("1"), true);
+      assert_eq!(lab.learned().await.as_deref(), Some("1"));
+      lab.find(Some("2"));
+      assert_eq!(lab.learned().await.as_deref(), Some("2"));
+      assert_eq!(lab.asked(), [0, 24]);
     }
   }
 }
