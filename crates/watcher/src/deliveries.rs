@@ -867,6 +867,25 @@ mod tests {
       use super::*;
 
       #[test]
+      fn it_ends_a_start_at_an_old_address_whose_answer_it_missed() {
+        for (destinations, expected) in [
+          (vec![], vec!["1 end nas"]),
+          (vec![webhook(1, "http://box.lan/new")], vec!["1 end nas", "1 start nas"]),
+        ] {
+          let mut lab = Lab::new(1);
+          lab.start("nas");
+          assert_eq!(lab.deliveries.take(lab.now).len(), 1);
+          lab.setup.destinations = destinations;
+          lab.set_setup();
+          lab.restart(1);
+          lab.run(100, |_, _| ARRIVED);
+          let sent = lab.sent.iter().map(|(_, number, text)| format!("{number} {text}"));
+          assert_eq!(sent.collect::<Vec<_>>(), expected);
+          assert_eq!(lab.deliveries.old_places(lab.now).count(), 0);
+        }
+      }
+
+      #[test]
       fn it_goes_on_where_it_was() {
         let mut lab = Lab::new(1);
         for host in ["a", "b", "c"] {

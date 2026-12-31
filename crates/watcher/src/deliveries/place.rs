@@ -263,6 +263,8 @@ impl Place {
     }
     if let Some(leaving) = &mut self.leaving {
       leaving.until.resume(now);
+      // Nobody hears any more what came of a start that was on its way, so its end follows and not another try.
+      self.settle(now);
     }
   }
 
