@@ -56,7 +56,9 @@ impl Icons {
     if color.is_none() && self.current.is_none() {
       return Ok(());
     }
-    let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)?.as_raw() else {
+    let handle =
+      HasWindowHandle::window_handle(window).map_err(|error| format!("cannot read the window handle: {error}"))?;
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
       return Err("no Windows handle".into());
     };
     self.replace(handle.hwnd.get() as HWND, color)
