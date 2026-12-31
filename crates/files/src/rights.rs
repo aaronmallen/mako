@@ -291,6 +291,27 @@ mod tests {
       assert!(read_private(&link, 4).is_err());
       assert!(refusal(folder.path()).contains("is not a plain file"));
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn it_refuses_a_link_to_a_file() {
+      /// `ERROR_PRIVILEGE_NOT_HELD`.
+      const MAY_NOT_LINK: i32 = 1314;
+
+      let folder = tempfile::tempdir().unwrap();
+      let (file, link) = (folder.path().join("file"), folder.path().join("link"));
+      create_file(&file).unwrap();
+      match std::os::windows::fs::symlink_file(&file, &link) {
+        // Only an administrator or a computer in developer mode may make a link. The machines of CI may.
+        Err(error) if error.raw_os_error() == Some(MAY_NOT_LINK) && std::env::var_os("CI").is_none() => {
+          eprintln!("SKIPPED: this user may not make a link");
+          return;
+        }
+        result => result.unwrap(),
+      }
+      assert!(read_private(&file, 4).is_ok());
+      assert!(refusal(&link).contains("is not a plain file"));
+    }
   }
 
   mod stop_others_writing {
