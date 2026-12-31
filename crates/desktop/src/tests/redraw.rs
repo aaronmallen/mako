@@ -76,6 +76,7 @@ fn it_disables_the_choices_when_a_variable_sets_the_time() {
   }
   let mut stage = Stage::new(Vec::new());
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::General);
   for id in ["redraw-minus", "redraw-plus", "Redraw interval: 2s"] {
     assert_eq!(stage.find(id.into()).unwrap().disabled(), Some(true));
   }
@@ -133,7 +134,9 @@ fn it_goes_faster_after_ten_repeats_and_speaks_once() {
 fn it_keeps_another_change_while_the_time_waits() {
   let mut stage = Stage::new(Vec::new());
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::General);
   stage.press(&["+"]);
+  stage.turn_options(OptionsPage::Graphs);
   stage.click("Clock: 12h");
   assert_eq!(stage.monitor.settings().clock(), &Clock::Twelve);
   assert_eq!(stage.monitor.settings().redraw(), Redraw::ONE);
@@ -146,6 +149,7 @@ fn it_keeps_another_change_while_the_time_waits() {
 fn it_repeats_a_held_button_and_saves_once_after_release() {
   let mut stage = Stage::new(Vec::new());
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::General);
   let at = stage.center("redraw-plus".into());
   stage.pointer(at, false, true);
   stage.cx.advance_clock(Duration::from_millis(700));
@@ -221,6 +225,7 @@ fn it_shows_the_limits_without_writing() {
 fn it_steps_from_the_keyboard_in_options() {
   let mut stage = Stage::with_size(1360.0, 1800.0, Vec::new());
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::General);
   for _ in 0..60 {
     if stage.find("redraw-minus".into()).unwrap().focused() == Some(true) {
       break;
@@ -236,6 +241,7 @@ fn it_steps_from_the_keyboard_in_options() {
 fn it_steps_in_both_directions_and_reopens_at_the_saved_time() {
   let mut stage = Stage::new(Vec::new());
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::General);
   stage.click("Redraw interval: 100ms");
   assert_eq!(stage.find("redraw-minus".into()).unwrap().disabled(), Some(true));
   stage.click("redraw-plus");
@@ -255,6 +261,7 @@ fn it_steps_in_both_directions_and_reopens_at_the_saved_time() {
   again.turn_theme(Mode::Dark);
   again.resize(560.0, 1800.0);
   again.open(Screen::Options);
+  again.turn_options(OptionsPage::General);
   assert_eq!(
     again.label("redraw-time").as_deref(),
     Some("Redraw interval, 9.9 seconds")
@@ -282,6 +289,7 @@ fn it_steps_on_each_page_while_the_picture_stands_still() {
     Screen::Theme,
   ] {
     if page == Screen::Theme {
+      stage.turn_options(OptionsPage::Look);
       stage.wait("no theme", |stage| stage.shows("theme_dark-edit"));
       stage.click("theme_dark-edit");
     } else {

@@ -75,6 +75,7 @@ fn it_draws_a_single_fast_spike_and_keeps_its_value_at_the_pointer() {
   stage.set_clock();
   for style in ["Smooth", "Pixel"] {
     stage.press(&["o"]);
+    stage.turn_options(OptionsPage::Graphs);
     stage.click(SharedString::from(format!("Graph style: {style}")));
     stage.press(&["m"]);
     stage.save(&format!("peak-{style}"));
@@ -91,6 +92,7 @@ fn it_draws_every_graph_in_the_style_from_options() {
     assert_eq!(stage.monitor.settings().graph_style(), GraphStyle::Smooth);
     for style in ["Smooth", "Pixel"] {
       stage.press(&["o"]);
+      stage.turn_options(OptionsPage::Graphs);
       stage.click(SharedString::from(format!("Graph style: {style}")));
       stage.save(&format!("graphs-options-{width}"));
       stage.press(&["m"]);
@@ -143,6 +145,7 @@ fn it_keeps_latency_separate_from_traffic() {
     stage.turn_theme(mode);
     for scale in ["Auto", "Shared", "Fixed"] {
       stage.press(&["o"]);
+      stage.turn_options(OptionsPage::Graphs);
       stage.click(SharedString::from(format!("Network scale: {scale}")));
       stage.click(SharedString::from(format!("Graph style: {style}")));
       stage.click(if scale == "Fixed" {
@@ -336,6 +339,7 @@ fn it_shows_the_values_at_the_pointer_on_the_page_of_a_host() {
     stage.save(&format!("tip-{chart}"));
   }
   stage.press(&["o"]);
+  stage.turn_options(OptionsPage::Graphs);
   stage.click("Network rates in: Bits");
   stage.click("Graph style: Pixel");
   stage.open(Screen::Host("workstation".into()));

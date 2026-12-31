@@ -626,6 +626,7 @@ impl Mako {
     cx.spawn_in(window, async move |this, cx| {
       let result = job.await;
       let _ = this.update_in(cx, |this, window, cx| {
+        let is_shown = this.options.tabs.chosen() == Page::Look;
         let choices = &mut this.options.themes;
         choices.busy = false;
         let removing = matches!(choices.action, Some((_, Action::Remove { .. })));
@@ -640,7 +641,7 @@ impl Mako {
           this.edit_theme(name.clone(), display(&name), text, dark, window, cx);
           return;
         }
-        if (removing || result.is_ok()) && choices.action.take().is_some() {
+        if (removing || result.is_ok()) && choices.action.take().is_some() && is_shown {
           window.focus(&choices.select[usize::from(dark)], cx);
         }
         match result {

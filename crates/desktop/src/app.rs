@@ -22,9 +22,18 @@ use crate::{
   leave::Way,
   palette::Palette,
   screens::{
-    Screen, agent_update::OpenReasons, alerts::AlertsScreen, approval::Approvals, docs::DocsScreen,
-    docs_folder::DocsFolder, help::HelpScreen, host::HostScreen, lookup::Lookup, options::OptionsScreen,
-    overview::OverviewScreen, servers::ServersScreen,
+    Screen,
+    agent_update::OpenReasons,
+    alerts::AlertsScreen,
+    approval::Approvals,
+    docs::DocsScreen,
+    docs_folder::DocsFolder,
+    help::HelpScreen,
+    host::HostScreen,
+    lookup::Lookup,
+    options::{self, OptionsScreen},
+    overview::OverviewScreen,
+    servers::ServersScreen,
   },
   scroll,
   themes::FollowedThemes,
@@ -730,7 +739,7 @@ impl Mako {
     if modifiers.control || modifiers.platform || modifiers.alt || modifiers.function {
       return;
     }
-    if stroke.key == "escape" && self.cancel_question(window, cx) {
+    if stroke.key == "escape" && self.shows_setup() && self.cancel_question(window, cx) {
       cx.stop_propagation();
       return;
     }
@@ -739,7 +748,10 @@ impl Mako {
       cx.stop_propagation();
       return;
     }
-    if stroke.key == "escape" && self.options.themes.cancel(window, cx) {
+    if stroke.key == "escape"
+      && self.options.tabs.chosen() == options::Page::Look
+      && self.options.themes.cancel(window, cx)
+    {
       cx.stop_propagation();
       return;
     }
@@ -822,7 +834,8 @@ impl Mako {
           Screen::Lookup => self.press_on_lookup(key, window, cx),
           Screen::Overview => self.press_on_overview(key, window, cx),
           Screen::Alerts => self.alerts.press(key, window),
-          Screen::Help | Screen::Options | Screen::Servers | Screen::Theme => false,
+          Screen::Options => self.options.press(key, window),
+          Screen::Help | Screen::Servers | Screen::Theme => false,
         };
         if !handled {
           match key {

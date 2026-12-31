@@ -24,7 +24,11 @@ use mako_stand_in::{Fault, Releases};
 use zeroize::Zeroizing;
 
 use super::*;
-use crate::{leave::Way, screens::Screen, secret_field::SecretField};
+use crate::{
+  leave::Way,
+  screens::{Screen, options::Page as OptionsPage},
+  secret_field::SecretField,
+};
 
 struct NoAssets;
 
@@ -452,6 +456,18 @@ impl Stage {
     self.write(text);
   }
 
+  /// Opens a tab of Options.
+  fn turn_options(&mut self, page: OptionsPage) {
+    let mako = self.mako.clone();
+    self.cx.update(|cx| {
+      mako.update(cx, |mako, cx| {
+        mako.options.tabs.open(page);
+        cx.notify();
+      });
+    });
+    self.draw();
+  }
+
   /// Draws until this is so.
   fn wait(&mut self, why: &str, mut is_so: impl FnMut(&mut Self) -> bool) {
     let mut last = std::time::Instant::now();
@@ -659,6 +675,7 @@ mod lookup;
 mod mako;
 mod newest;
 mod notes;
+mod option_tabs;
 mod orb;
 #[cfg(not(windows))] // GPUI has no headless screenshot renderer on Windows.
 mod path_placement;

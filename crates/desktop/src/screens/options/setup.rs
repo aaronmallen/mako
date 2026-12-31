@@ -19,6 +19,7 @@ use crate::{
   screens::{
     Screen,
     docs_folder::{Pick, typed_path},
+    options::Page,
   },
   widget::button,
 };
@@ -333,6 +334,7 @@ impl Mako {
     self.options.setup.has_copy = result.copy.is_file();
     self.options.setup.result = Some(result);
     if first {
+      self.options.tabs.open(Page::Docs);
       self.show_screen(Screen::Options, window, cx);
       self.options.reveal.set(Some("Move this setup"));
       window.focus(&self.options.setup.result_title, cx);
@@ -343,15 +345,20 @@ impl Mako {
   }
 
   pub(crate) fn take_export(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+    let is_shown = self.shows_setup();
     let setup = &mut self.options.setup;
     match pick {
       Pick::Cancelled => {
         setup.answer = Answer::Rest;
-        window.focus(&setup.export, cx);
+        if is_shown {
+          window.focus(&setup.export, cx);
+        }
       }
       Pick::NoWindow => {
         setup.answer = Answer::Typed(None, None);
-        setup.typed.update(cx, |input, cx| input.focus(window, cx));
+        if is_shown {
+          setup.typed.update(cx, |input, cx| input.focus(window, cx));
+        }
       }
       Pick::Folder(path) => self.save_export(path, false, window, cx),
     }
@@ -551,7 +558,7 @@ impl Mako {
       let answer = saving.await;
       let _ = this.update_in(cx, |this, window, cx| {
         this.options.setup.answer = answer;
-        if this.screen == Screen::Options {
+        if this.shows_setup() {
           window.focus(&this.options.setup.title, cx);
         }
         cx.notify();

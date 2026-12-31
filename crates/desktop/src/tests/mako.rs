@@ -92,6 +92,7 @@ fn it_draws_every_screen_in_both_modes() {
   let mut stage = Stage::new(hosts());
   for (mode, name) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
     stage.press(&["o"]);
+    stage.turn_options(OptionsPage::Look);
     stage.click(if mode == Mode::Dark {
       "Mode: Dark"
     } else {
@@ -533,6 +534,7 @@ fn it_shows_more_of_a_host_on_request() {
   stage.click(gpui_kit::ElementId::from(("core", 3_usize)));
   stage.save("host-containers");
   stage.press(&["o"]);
+  stage.turn_options(OptionsPage::Graphs);
   for id in [
     "Network rates in: Bits",
     "Network scale: Fixed",
@@ -576,6 +578,7 @@ fn it_splits_merges_and_reorders_graphs_by_dragging_tabs() {
   stage.click("CPU");
   assert_eq!(rows(&stage)[0].len(), 3);
   stage.press(&["o"]);
+  stage.turn_options(OptionsPage::Graphs);
   stage.press(&["down"; 14]);
   stage.click("reset-layout");
   assert_eq!(rows(&stage), [vec![Metric::ALL.to_vec()]]);

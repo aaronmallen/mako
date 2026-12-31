@@ -24,7 +24,7 @@ impl Stage {
   }
 
   /// Shows docs in this state, in a folder with this path.
-  fn show_docs(&mut self, folder: &str, docs: Docs) {
+  pub(super) fn show_docs(&mut self, folder: &str, docs: Docs) {
     let mako = self.mako.clone();
     let folder = Some(PathBuf::from(folder));
     self.cx.update(|cx| {
@@ -52,7 +52,7 @@ impl Stage {
   }
 }
 
-fn broken(folder: &str, problem: Problem) -> HostDocs {
+pub(super) fn broken(folder: &str, problem: Problem) -> HostDocs {
   HostDocs {
     folder: Some(Path::new("/srv/docs").join(folder)),
     problem: Some(problem),
@@ -60,7 +60,7 @@ fn broken(folder: &str, problem: Problem) -> HostDocs {
   }
 }
 
-fn docs(hosts: impl IntoIterator<Item = (&'static str, HostDocs)>) -> Docs {
+pub(super) fn docs(hosts: impl IntoIterator<Item = (&'static str, HostDocs)>) -> Docs {
   Docs {
     hosts: hosts.into_iter().map(|(name, docs)| (name.to_owned(), docs)).collect(),
     ..Docs::default()
@@ -71,6 +71,7 @@ fn options(width: f32) -> Stage {
   let mut stage = Stage::with_size(width, 2600.0, Vec::new());
   stage.cx.allow_parking();
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Docs);
   stage
 }
 

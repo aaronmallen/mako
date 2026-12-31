@@ -35,17 +35,18 @@ fn ask(stage: &mut Stage, bytes: Option<&[u8]>) {
   });
 }
 
-fn options() -> Stage {
+pub(super) fn options() -> Stage {
   let mut stage = Stage::with_size(1150., 3200., vec![]);
   stage.cx.allow_parking();
   let watcher = alerts::watcher(WatcherState::Watching, Some((alerts::watching(), 0)));
   stage.monitor.show_watcher(watcher.clone());
   stage.show_watcher(watcher);
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Docs);
   stage
 }
 
-fn waiting(stage: &mut Stage) {
+pub(super) fn waiting(stage: &mut Stage) {
   use mako_config::setup::{Destination, Service, Waiting};
   let mut watching = alerts::watching();
   watching.setup.outside = None;
@@ -280,6 +281,7 @@ fn it_keeps_the_answer_until_close_and_says_when_the_folder_is_gone() {
   });
   stage.open(Screen::Servers);
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Docs);
   assert_eq!(
     stage.label("setup-answer").as_deref(),
     Some("Not saved: the place is gone")
@@ -318,8 +320,20 @@ fn it_opens_each_place_that_an_import_needs() {
     stage.click(format!("needed-open-{n}"));
     match n {
       0 => assert!(stage.shows("save-host")),
-      1 => assert!(stage.shows("destination-form-secret")),
-      2 => assert!(stage.shows("alert-form") && !stage.shows("destination-form-secret")),
+      1 => {
+        assert!(stage.shows("destination-form-secret"));
+        assert_eq!(
+          stage.read(|mako| mako.alerts.tabs.chosen()),
+          crate::screens::alerts::Page::Destinations
+        );
+      }
+      2 => {
+        assert!(stage.shows("alert-form") && !stage.shows("destination-form-secret"));
+        assert_eq!(
+          stage.read(|mako| mako.alerts.tabs.chosen()),
+          crate::screens::alerts::Page::Watcher
+        );
+      }
       _ => assert!(stage.details("servers", "box").is_some()),
     }
   }
@@ -375,6 +389,7 @@ fn it_opens_the_answer_once_and_keeps_the_notices_until_dismissal() {
   assert_eq!(stage.read(|m| m.screen.clone()), Screen::Overview);
   assert_eq!(stage.read(|m| m.servers.key_notices.keys().len()), 1);
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Docs);
   assert!(stage.label("import-details").unwrap().contains("no longer"));
   assert!(!stage.shows("import-folder"));
   stage.click("import-dismiss");
@@ -429,6 +444,7 @@ fn it_questions_an_empty_file_and_a_full_one_before_changing_anything() {
   assert!(stage.label("import-list-5").unwrap().contains("test-99"));
   stage.open(Screen::Servers);
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Docs);
   assert!(!stage.shows("import-question"));
   assert!(!stage.monitor.copies_folder().exists());
 }

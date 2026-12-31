@@ -578,6 +578,7 @@ fn it_shows_the_page_of_a_host_in_a_narrow_window() {
     stage.save(&format!("agent-page-narrow-{name}"));
   }
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Updates);
   stage.save("agent-options-narrow");
 }
 

@@ -265,6 +265,7 @@ fn it_hides_a_host_in_the_list_and_moves_nothing() {
 fn it_keeps_each_entry_where_it_is_whatever_a_host_says() {
   let mut stage = Stage::new(lab(&LAB[..7]));
   stage.press(&["o"]);
+  stage.turn_options(OptionsPage::Graphs);
   stage.press(&["down"; 14]);
   stage.click("Network rates in: Bits");
   stage.press(&["m"]);
@@ -442,6 +443,7 @@ fn it_shows_latency_in_the_past_independently_of_the_last_reply() {
     assert!(stage.label("legend-new").unwrap().contains("0.4 ms"));
     stage.save(&format!("latency-{name}"));
     stage.press(&["o"]);
+    stage.turn_options(OptionsPage::Graphs);
     stage.click("Graph style: Pixel");
     stage.press(&["m"]);
     stage.click("Latency");

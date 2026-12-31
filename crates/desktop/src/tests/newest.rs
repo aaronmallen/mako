@@ -22,6 +22,7 @@ impl Lab {
     };
     lab.stage.cx.allow_parking();
     lab.stage.press(&["o"]);
+    lab.stage.turn_options(OptionsPage::Updates);
     lab
   }
 

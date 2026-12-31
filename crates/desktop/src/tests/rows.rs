@@ -147,6 +147,7 @@ fn it_marks_the_lines_of_a_graph_that_grew() {
   let mut heights = Vec::new();
   for style in ["Smooth", "Pixel"] {
     stage.press(&["o"]);
+    stage.turn_options(OptionsPage::Graphs);
     stage.click(SharedString::from(format!("Graph style: {style}")));
     stage.press(&["m"]);
     for width in [1300.0, 800.0] {

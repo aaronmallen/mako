@@ -55,6 +55,7 @@ fn it_draws_each_page_when_the_font_is_missing() {
 fn it_draws_only_the_visible_part_of_a_long_font_list() {
   let mut stage = Stage::new(hosts());
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
   stage.wait("no fonts", |stage| stage.read(|mako| !mako.fonts.families.is_empty()));
   stage.cx.update(|cx| {
     stage.mako.update(cx, |mako, cx| {
@@ -95,6 +96,7 @@ fn it_keeps_choices_set_outside_mako() {
   }
   let mut stage = Stage::new(hosts());
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
   stage.wait("no fonts", |stage| stage.read(|mako| !mako.fonts.families.is_empty()));
   for key in ["font", "orb", "pixel_titles", "text_size"] {
     assert!(
@@ -125,6 +127,7 @@ fn it_keeps_the_name_of_a_missing_font() {
     hosts(),
   );
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
   stage.wait("no warning", |stage| stage.shows("font-warning"));
   assert!(stage.label("font-warning").unwrap().contains("No such font for Mako"));
   assert_eq!(
@@ -141,6 +144,7 @@ fn it_keeps_the_name_of_a_missing_font() {
 fn it_picks_the_font_and_size_in_options() {
   let mut stage = Stage::new(hosts());
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
   stage.wait("no fonts", |stage| stage.read(|mako| !mako.fonts.families.is_empty()));
   stage.read(|mako| {
     let names = &mako.fonts.families;

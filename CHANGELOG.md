@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 - Alerts now has tabs for open alerts, rules, destinations, hosts and the watcher. A tab shows "!" when something behind
   it needs a look, and "✎" while a form there is not saved. A line above the tabs says how the watcher does.
+- Options now has the tabs General, Appearance, Units and graphs, Docs and setup, and Updates. A "!" shows when an
+  update waits, the docs folder has a problem or an import left something for you to do.
 
 ### Fixed
 

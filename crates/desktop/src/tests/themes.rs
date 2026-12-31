@@ -31,6 +31,7 @@ fn assert_no_old_color(stage: &mut Stage, new: &str) {
 fn edit() -> Stage {
   let mut stage = stage(SETTINGS, &[("nord.theme", NORD)]);
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
   stage.wait("no edit", |stage| stage.shows("theme_dark-edit"));
   stage.click("theme_dark-edit");
   assert!(stage.is_typing());
@@ -203,6 +204,7 @@ fn it_colors_what_is_open() {
 fn it_copies_the_colors_seen_before_the_file_changed() {
   let mut stage = stage(SETTINGS, &[("nord.theme", NORD)]);
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
   let before = stage.read(|mako| mako.palette.colors());
   stage.click("theme_dark-copy");
   assert!(stage.is_typing());
@@ -228,6 +230,7 @@ fn it_counts_the_pairs_in_each_copy_and_offers_a_fix() {
   ] {
     let mut stage = stage("", &[]);
     stage.open(Screen::Options);
+    stage.turn_options(OptionsPage::Look);
     stage.click(key);
     stage.click("make-copy");
     stage.wait("no sample", |stage| stage.shows("theme-sample"));
@@ -254,6 +257,7 @@ fn it_counts_the_pairs_in_each_copy_and_offers_a_fix() {
 fn it_creates_the_folder_and_reports_a_failure() {
   let mut stage = Stage::new(hosts());
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
   let path = stage.folder.path().join("themes");
   stage.click("themes-open");
   stage.wait("folder missing", |_| path.is_dir());
@@ -274,6 +278,7 @@ fn it_draws_each_color_in_the_sample() {
     .collect();
   let mut stage = stage(SETTINGS, &[("nord.theme", &mako_config::new_theme(&colors))]);
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
   stage.wait("no edit", |stage| stage.shows("theme_dark-edit"));
   stage.click("theme_dark-edit");
   stage.capture("theme-sample");
@@ -433,6 +438,7 @@ fn it_gives_the_colors_to_the_widget_kit() {
 fn it_keeps_a_file_changed_after_the_first_click() {
   let mut stage = stage(SETTINGS, &[("nord.theme", NORD)]);
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
   stage.wait("no remove", |stage| stage.shows("theme_dark-remove"));
   stage.click("theme_dark-remove");
   stage.click("Mode: Light");
@@ -440,6 +446,7 @@ fn it_keeps_a_file_changed_after_the_first_click() {
   stage.click("theme_dark-remove");
   stage.open(Screen::Overview);
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
   assert_eq!(stage.label("theme_dark-remove").as_deref(), Some("Remove nord"));
   stage.click("theme_dark-remove");
   write(&stage, "nord.theme", "theme[main_bg]=\"#123456\"");
@@ -476,6 +483,7 @@ fn it_keeps_a_theme_set_outside_mako() {
   }
   let mut stage = stage(SETTINGS, &[]);
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
   for key in ["theme_dark", "theme_light"] {
     stage.click(key);
     assert!(!stage.shows("theme-list"));
@@ -512,6 +520,7 @@ fn it_keeps_the_copy_name_after_a_write_failure() {
   let path = stage.folder.path().join("themes/.mako-lock");
   std::fs::create_dir(&path).unwrap();
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
   stage.click("theme_dark-copy");
   stage.press(&["ctrl-a"]);
   stage.write("coal");
@@ -555,6 +564,7 @@ fn it_lists_changes_and_keeps_the_search_in_a_large_folder() {
     write(&stage, &format!("theme-{index}.theme"), NORD);
   }
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
   stage.click("theme_dark");
   stage.wait("themes missing", |stage| stage.shows("theme: theme-299"));
   stage.click("theme-filter");
@@ -581,6 +591,7 @@ fn it_lists_changes_and_keeps_the_search_in_a_large_folder() {
 fn it_names_the_missing_or_broken_choice() {
   let mut stage = stage(SETTINGS, &[("chalk.theme", "bad")]);
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
   stage.wait("no reasons", |stage| {
     stage
       .label("theme_dark-warning")
@@ -639,6 +650,7 @@ fn it_picks_and_keeps_the_example_and_skips_a_broken_file() {
     &[("harbor.theme", example), ("broken.theme", "nothing")],
   );
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
   stage.click("theme_dark");
   stage.wait("example missing", |stage| stage.shows("theme: harbor"));
   stage.capture("theme-choices");
@@ -694,6 +706,7 @@ fn it_rechecks_the_file_before_keeping_mine() {
 fn it_refuses_a_taken_name_and_returns_to_copy_on_cancel() {
   let mut stage = stage("", &[("Coal.theme", NORD)]);
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
   stage.click("theme_light-copy");
   stage.press(&["ctrl-a"]);
   stage.write("coal");
@@ -714,6 +727,7 @@ fn it_refuses_a_taken_name_and_returns_to_copy_on_cancel() {
 fn it_removes_a_shared_file_and_resets_both_choices() {
   let mut stage = stage("theme_dark='nord'\ntheme_light='nord'\n", &[("nord.theme", NORD)]);
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
   stage.wait("no remove", |stage| stage.shows("theme_dark-remove"));
   stage.click("theme_dark-remove");
   assert!(
@@ -737,6 +751,7 @@ fn it_removes_a_shared_file_and_resets_both_choices() {
 fn it_reports_a_removed_file_when_settings_cannot_be_saved() {
   let mut stage = stage(SETTINGS, &[("nord.theme", NORD)]);
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
   stage.wait("no remove", |stage| stage.shows("theme_dark-remove"));
   stage.click("theme_dark-remove");
   std::fs::write(stage.folder.path().join("config.toml"), "theme_dark='other'\n").unwrap();

@@ -20,7 +20,7 @@ use gpui_kit::{
 use mako_docs::{Answer, Holds, Problem};
 use mako_monitor::{Docs, Lead, Monitor, Returned};
 
-use super::Screen;
+use super::{Screen, options::Page};
 use crate::{
   app::Mako,
   format,
@@ -154,6 +154,7 @@ impl Mako {
             if this.docs_folder.has_window {
               this.pick_folder(cx);
             } else {
+              this.options.tabs.open(Page::Docs);
               this.go(Screen::Options, window, cx);
             }
           }))
@@ -279,6 +280,16 @@ impl Mako {
           .text_size(palette.text_size(18.0))
           .child(WARNING),
       )
+  }
+
+  /// Whether something is wrong with the docs folder. Good news of it is no reason to look.
+  pub(super) fn docs_need_look(&self) -> bool {
+    let folder = self.settings.docs().as_ref();
+    folder.is_some_and(|folder| {
+      problems(&self.docs_folder.now, folder, true)
+        .iter()
+        .any(|notice| !notice.is_done)
+    })
   }
 
   /// What is wrong with the docs, for Options and for the docs of a host. Each problem is one box, however many hosts

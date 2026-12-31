@@ -10,7 +10,10 @@ use mako_monitor::{Omit, WatcherState};
 
 use crate::{
   app::Mako,
-  screens::{Screen, alerts::destinations::details},
+  screens::{
+    Screen,
+    alerts::{Page, destinations::details},
+  },
   widget::button,
 };
 
@@ -52,12 +55,7 @@ impl Mako {
     if required > 0 && optional > 0 {
       title += &format!(", and {optional} can wait");
     }
-    let watcher = self.alerts.watcher();
-    if (*watcher.state() != WatcherState::Watching || watcher.shown().as_ref().is_none_or(|shown| shown.is_old))
-      && lines
-        .iter()
-        .any(|l| matches!(l.job, Job::Destination(_) | Job::Outside))
-    {
+    if self.cannot_tell_needed() {
       title = "Mako cannot reach the watcher, so it cannot tell whether these are done.".into();
     }
     let mut body = div()
@@ -222,6 +220,20 @@ impl Mako {
     }
   }
 
+  /// Whether an import left something that only the user can do.
+  pub(super) fn setup_needs_user(&self) -> bool {
+    let mut lines = self.options.needed.lines.iter();
+    lines.any(|line| matches!(line.job, Job::Key(_) | Job::Destination(_))) && !self.cannot_tell_needed()
+  }
+
+  /// Whether a line is about the setup of a watcher that Mako cannot reach.
+  fn cannot_tell_needed(&self) -> bool {
+    let watcher = self.alerts.watcher();
+    let mut lines = self.options.needed.lines.iter();
+    (*watcher.state() != WatcherState::Watching || watcher.shown().as_ref().is_none_or(|shown| shown.is_old))
+      && lines.any(|line| matches!(line.job, Job::Destination(_) | Job::Outside))
+  }
+
   fn open_needed(&mut self, job: Job, window: &mut Window, cx: &mut Context<Self>) {
     let settings = self.monitor.settings();
     match job {
@@ -247,6 +259,11 @@ impl Mako {
         }
       }
       Job::Destination(_) | Job::Outside => {
+        self.alerts.tabs.open(if job == Job::Outside {
+          Page::Watcher
+        } else {
+          Page::Destinations
+        });
         self.show_screen(Screen::Alerts, window, cx);
         let watcher = self.alerts.watcher();
         let Some(shown) = watcher

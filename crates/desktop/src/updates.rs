@@ -720,6 +720,11 @@ impl Updates {
     false
   }
 
+  /// Whether there is a newer version that is not installed yet.
+  pub(crate) const fn is_waiting(&self) -> bool {
+    self.release().is_some()
+  }
+
   const fn release(&self) -> Option<&Release> {
     match &self.phase {
       Phase::Available(release)

@@ -184,6 +184,7 @@ fn it_fits_the_tabs_and_choices_with_both_faces() {
     for (font, plain) in [(PIXEL_FONT, false), (TEXT_FONT, true)] {
       for scale in [0.85, 1.0, 1.15, 1.3, 1.5] {
         stage.open(Screen::Options);
+        stage.turn_options(OptionsPage::Look);
         stage.fit_text(font, plain, scale);
         for layout in [
           Layout::Mac,
@@ -245,6 +246,7 @@ fn it_fits_the_tabs_and_choices_with_both_faces() {
 #[test]
 fn it_restores_the_bounds_on_every_page() {
   let mut stage = Stage::new(hosts());
+  stage.turn_options(OptionsPage::Look);
   for (screen, id) in [
     (Screen::Alerts, "alerts-title"),
     (Screen::Help, "whats-new"),

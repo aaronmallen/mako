@@ -24,205 +24,100 @@ use mako_config::{
 
 use crate::{
   app::Mako,
+  screens::Screen,
+  tabs::{Tab, Tabs},
   widget::{button, heading, panel, panel_header, segment},
 };
 
 const ON_OFF: [(&str, bool); 2] = [("On", true), ("Off", false)];
+/// The tabs of the page, in their order.
+const TABS: [Page; 5] = [Page::General, Page::Look, Page::Graphs, Page::Docs, Page::Updates];
 
 impl Mako {
   pub(crate) fn render_options(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
     self.prepare_needed(window, cx);
-    let settings = &self.settings;
-    let appearance = [
-      self.option(
-        "Mode",
-        "System follows your computer’s light or dark setting",
-        settings.mode(),
-        &[("System", Mode::System), ("Dark", Mode::Dark), ("Light", Mode::Light)],
-        Settings::with_mode,
-        cx,
-      ),
-      self.theme_option(true, cx),
-      self.theme_option(false, cx),
-      self.font_option(cx),
-      self.option(
-        "Text size",
-        "Buttons and rows grow with it",
-        settings.text_size(),
-        &[
-          ("85%", TextSize::Small),
-          ("100%", TextSize::Normal),
-          ("115%", TextSize::Large),
-          ("130%", TextSize::VeryLarge),
-          ("150%", TextSize::Largest),
-        ],
-        Settings::with_text_size,
-        cx,
-      ),
-      self.option(
-        "Pixel titles",
-        "Off draws titles in the font above",
-        settings.pixel_titles(),
-        &ON_OFF,
-        Settings::with_pixel_titles,
-        cx,
-      ),
-      self.orb_option(cx),
-      self.option(
-        "Clock",
-        "How times are shown",
-        settings.clock().clone(),
-        &[("24h", Clock::TwentyFour), ("12h", Clock::Twelve)],
-        Settings::with_clock,
-        cx,
-      ),
-      self.option(
-        "Temperature",
-        "Unit for CPU and GPU temperatures",
-        settings.temperature(),
-        &[
-          ("°C", Temperature::Celsius),
-          ("°F", Temperature::Fahrenheit),
-          ("K", Temperature::Kelvin),
-        ],
-        Settings::with_temperature,
-        cx,
-      ),
-      self.option(
-        "Graph style",
-        "Smooth draws each line as it is. Pixel draws it in hard pixel steps. Pointing at a graph shows its values in \
-         both",
-        settings.graph_style(),
-        &[("Smooth", GraphStyle::Smooth), ("Pixel", GraphStyle::SixteenBit)],
-        Settings::with_graph_style,
-        cx,
-      ),
-      self.option(
-        "Sizes",
-        "Base 2 shows GiB, base 10 shows GB",
-        settings.units(),
-        &[("Base 2", Units::Binary), ("Base 10", Units::Decimal)],
-        Settings::with_units,
-        cx,
-      ),
-    ];
-    let refresh = [
-      self.redraw_option(cx),
-      self.option(
-        "Update in the background",
-        "Keep collecting while the window is hidden",
-        settings.background_update(),
-        &ON_OFF,
-        Settings::with_background_update,
-        cx,
-      ),
-      self.option(
-        "Keep history for",
-        "Older readings are dropped from the local database",
-        settings.history(),
-        &[
-          ("7d", History::Week),
-          ("30d", History::Month),
-          ("90d", History::Quarter),
-        ],
-        Settings::with_history,
-        cx,
-      ),
-    ];
-    let host = [
-      self.option(
-        "Disk I/O scale",
-        "Auto fits the graph to recent activity. Fixed tops out at 200 MB/s",
-        settings.disk_scale(),
-        &[("Auto", DiskScale::Auto), ("Fixed", DiskScale::Fixed)],
-        Settings::with_disk_scale,
-        cx,
-      ),
-      self.option(
-        "Network scale",
-        "Auto fits each direction. Shared uses one scale for down and up. Fixed uses the maximum you set",
-        settings.network_scale(),
-        &[
-          ("Auto", NetworkScale::Auto),
-          ("Shared", NetworkScale::Shared),
-          ("Fixed", NetworkScale::Fixed),
-        ],
-        Settings::with_network_scale,
-        cx,
-      ),
-      self.network_maximum(cx),
-      self.option(
-        "Network rates in",
-        "Bytes shows MB/s. Bits shows Mbit/s",
-        settings.network_units(),
-        &[("Bytes", NetworkUnits::Bytes), ("Bits", NetworkUnits::Bits)],
-        Settings::with_network_units,
-        cx,
-      ),
-    ];
-    let input = [
-      self.option(
-        "Vim keys",
-        "Use h, j, k and l to move",
-        settings.vim_keys(),
-        &ON_OFF,
-        Settings::with_vim_keys,
-        cx,
-      ),
-      self.option(
-        "Log level",
-        "How much the app writes to its log",
-        settings.log_level(),
-        &[
-          ("Error", LevelFilter::Error),
-          ("Warn", LevelFilter::Warn),
-          ("Info", LevelFilter::Info),
-          ("Debug", LevelFilter::Debug),
-        ],
-        Settings::with_log_level,
-        cx,
-      ),
-    ];
-    let updates = [
-      self.option(
-        "Check for updates automatically",
-        "Looks once a day for a new Mako and for new agents. While this is off, no host is marked as behind",
-        settings.check_for_updates(),
-        &ON_OFF,
-        Settings::with_check_for_updates,
-        cx,
-      ),
-      self.option(
-        "When a Mako update is found",
-        "For Mako itself, not its agents. Ask first, or download it and install when you quit Mako. An agent updates only \
-         when you press Update on its host",
-        settings.install_updates(),
-        &[
-          ("Ask me", InstallUpdates::Ask),
-          ("Install on quit", InstallUpdates::OnQuit),
-        ],
-        Settings::with_install_updates,
-        cx,
-      ),
-    ];
-    let (version, status, is_bad, buttons) = self.update_status(cx);
-    let color = if is_bad { self.palette.warn } else { self.palette.muted };
-    let status = self
-      .option_row(version, status, color)
-      .child(div().flex().flex_wrap().gap(px(8.0)).children(buttons));
-    div()
+    let tabs = self.options.tabs.row(
+      "Options",
+      self.option_tabs(),
+      |mako| &mut mako.options.tabs,
+      &self.palette,
+      cx,
+    );
+    let page = div()
       .flex()
       .flex_col()
       .gap(px(24.0))
       .child(heading("Options", 18.0, &self.palette))
-      .child(self.group("Appearance", appearance))
-      .child(self.group("Refresh and history", refresh))
-      .child(self.group("Host view", host))
-      .child(self.group("Input and logging", input))
-      .child(self.docs_options(cx))
-      .child(self.setup_options(cx))
-      .child(self.group("Overview", [self.graph_layout(cx)]))
-      .child(self.group("Updates", std::iter::once(status).chain(updates)))
+      .child(tabs);
+    match self.options.tabs.chosen() {
+      Page::Docs => page.child(self.docs_options(cx)).child(self.setup_options(cx)),
+      Page::General => self.general_options(page, cx),
+      Page::Graphs => self.graph_options(page, cx),
+      Page::Look => self.look_options(page, cx),
+      Page::Updates => page.child(self.group("Updates", self.update_options(cx))),
+    }
+  }
+
+  /// Whether the user sees the part that moves a setup, so that it may take the keyboard.
+  pub(crate) fn shows_setup(&self) -> bool {
+    self.screen == Screen::Options && self.options.tabs.chosen() == Page::Docs
+  }
+
+  fn general_options(&self, page: Div, cx: &Context<Self>) -> Div {
+    let settings = &self.settings;
+    page
+      .child(self.group(
+        "Refresh and history",
+        [
+          self.redraw_option(cx),
+          self.option(
+            "Update in the background",
+            "Keep collecting while the window is hidden",
+            settings.background_update(),
+            &ON_OFF,
+            Settings::with_background_update,
+            cx,
+          ),
+          self.option(
+            "Keep history for",
+            "Older readings are dropped from the local database",
+            settings.history(),
+            &[
+              ("7d", History::Week),
+              ("30d", History::Month),
+              ("90d", History::Quarter),
+            ],
+            Settings::with_history,
+            cx,
+          ),
+        ],
+      ))
+      .child(self.group(
+        "Keys and log",
+        [
+          self.option(
+            "Vim keys",
+            "Use h, j, k and l to move",
+            settings.vim_keys(),
+            &ON_OFF,
+            Settings::with_vim_keys,
+            cx,
+          ),
+          self.option(
+            "Log level",
+            "How much the app writes to its log",
+            settings.log_level(),
+            &[
+              ("Error", LevelFilter::Error),
+              ("Warn", LevelFilter::Warn),
+              ("Info", LevelFilter::Info),
+              ("Debug", LevelFilter::Debug),
+            ],
+            Settings::with_log_level,
+            cx,
+          ),
+        ],
+      ))
   }
 
   fn graph_layout(&self, cx: &Context<Self>) -> Div {
@@ -247,6 +142,79 @@ impl Mako {
     )
   }
 
+  fn graph_options(&self, page: Div, cx: &Context<Self>) -> Div {
+    let settings = &self.settings;
+    page.child(self.group("Units", [
+      self.option(
+        "Clock",
+        "How times are shown",
+        settings.clock().clone(),
+        &[("24h", Clock::TwentyFour), ("12h", Clock::Twelve)],
+        Settings::with_clock,
+        cx,
+      ),
+      self.option(
+        "Temperature",
+        "Unit for CPU and GPU temperatures",
+        settings.temperature(),
+        &[
+          ("°C", Temperature::Celsius),
+          ("°F", Temperature::Fahrenheit),
+          ("K", Temperature::Kelvin),
+        ],
+        Settings::with_temperature,
+        cx,
+      ),
+      self.option(
+        "Sizes",
+        "Base 2 shows GiB, base 10 shows GB",
+        settings.units(),
+        &[("Base 2", Units::Binary), ("Base 10", Units::Decimal)],
+        Settings::with_units,
+        cx,
+      ),
+      self.option(
+        "Network rates in",
+        "Bytes shows MB/s. Bits shows Mbit/s",
+        settings.network_units(),
+        &[("Bytes", NetworkUnits::Bytes), ("Bits", NetworkUnits::Bits)],
+        Settings::with_network_units,
+        cx,
+      ),
+])).child(self.group("Graphs", [
+      self.option(
+        "Graph style",
+        "Smooth draws each line as it is. Pixel draws it in hard pixel steps. Pointing at a graph shows its values in \
+         both",
+        settings.graph_style(),
+        &[("Smooth", GraphStyle::Smooth), ("Pixel", GraphStyle::SixteenBit)],
+        Settings::with_graph_style,
+        cx,
+      ),
+      self.option(
+        "Disk I/O scale",
+        "Auto fits the graph to recent activity. Fixed tops out at 200 MB/s",
+        settings.disk_scale(),
+        &[("Auto", DiskScale::Auto), ("Fixed", DiskScale::Fixed)],
+        Settings::with_disk_scale,
+        cx,
+      ),
+      self.option(
+        "Network scale",
+        "Auto fits each direction. Shared uses one scale for down and up. Fixed uses the maximum you set",
+        settings.network_scale(),
+        &[
+          ("Auto", NetworkScale::Auto),
+          ("Shared", NetworkScale::Shared),
+          ("Fixed", NetworkScale::Fixed),
+        ],
+        Settings::with_network_scale,
+        cx,
+      ),
+      self.network_maximum(cx),
+])).child(self.group("Overview graphs", [self.graph_layout(cx)]))
+  }
+
   fn group(&self, title: &'static str, options: impl IntoIterator<Item = Div>) -> Div {
     panel(&self.palette)
       .child(
@@ -255,6 +223,55 @@ impl Mako {
           .child(heading(title, 13.0, &self.palette)),
       )
       .children(options)
+  }
+
+  fn look_options(&self, page: Div, cx: &Context<Self>) -> Div {
+    let settings = &self.settings;
+    page
+      .child(self.group(
+        "Colors",
+        [
+          self.option(
+            "Mode",
+            "System follows your computer’s light or dark setting",
+            settings.mode(),
+            &[("System", Mode::System), ("Dark", Mode::Dark), ("Light", Mode::Light)],
+            Settings::with_mode,
+            cx,
+          ),
+          self.theme_option(true, cx),
+          self.theme_option(false, cx),
+          self.orb_option(cx),
+        ],
+      ))
+      .child(self.group(
+        "Text",
+        [
+          self.font_option(cx),
+          self.option(
+            "Text size",
+            "Buttons and rows grow with it",
+            settings.text_size(),
+            &[
+              ("85%", TextSize::Small),
+              ("100%", TextSize::Normal),
+              ("115%", TextSize::Large),
+              ("130%", TextSize::VeryLarge),
+              ("150%", TextSize::Largest),
+            ],
+            Settings::with_text_size,
+            cx,
+          ),
+          self.option(
+            "Pixel titles",
+            "Off draws titles in the font above",
+            settings.pixel_titles(),
+            &ON_OFF,
+            Settings::with_pixel_titles,
+            cx,
+          ),
+        ],
+      ))
   }
 
   fn network_maximum(&self, cx: &Context<Self>) -> Div {
@@ -268,6 +285,7 @@ impl Mako {
     };
     self.option_row("Fixed network maximum", hint, color).child(
       div()
+        .id("network-maximum")
         .bg(palette.ground)
         .border_2()
         .border_color(palette.line)
@@ -279,7 +297,8 @@ impl Mako {
             .h(crate::widget::scaled(40.0))
             .min_h(px(40.0))
             .text_size(palette.text_size(19.0)),
-        ),
+        )
+        .test_support(),
     )
   }
 
@@ -369,6 +388,27 @@ impl Mako {
       )
   }
 
+  /// What each tab says of the part behind it.
+  fn option_tabs(&self) -> Vec<Tab<Page>> {
+    TABS
+      .into_iter()
+      .map(|page| {
+        let (name, look) = match page {
+          Page::Docs if self.docs_need_look() => ("Docs and setup", Some("needs a look")),
+          Page::Docs => ("Docs and setup", self.setup_needs_user().then_some("needs you")),
+          Page::General => ("General", None),
+          Page::Graphs => ("Units and graphs", None),
+          Page::Look => ("Appearance", None),
+          Page::Updates => ("Updates", self.updates.is_waiting().then_some("an update waits")),
+        };
+        Tab {
+          look,
+          ..Tab::new(page, name)
+        }
+      })
+      .collect()
+  }
+
   fn outside_tag(&self, key: &str) -> impl IntoElement + use<> {
     let tag = format!("Set outside Mako, by MAKO_{}", key.to_uppercase());
     div()
@@ -377,6 +417,37 @@ impl Mako {
       .text_color(self.palette.muted)
       .child(tag)
       .test_support()
+  }
+
+  fn update_options(&self, cx: &Context<Self>) -> [Div; 3] {
+    let settings = &self.settings;
+    let (version, status, is_bad, buttons) = self.update_status(cx);
+    let color = if is_bad { self.palette.warn } else { self.palette.muted };
+    [
+      self
+        .option_row(version, status, color)
+        .child(div().flex().flex_wrap().gap(px(8.0)).children(buttons)),
+      self.option(
+        "Check for updates automatically",
+        "Looks once a day for a new Mako and for new agents. While this is off, no host is marked as behind",
+        settings.check_for_updates(),
+        &ON_OFF,
+        Settings::with_check_for_updates,
+        cx,
+      ),
+      self.option(
+        "When a Mako update is found",
+        "For Mako itself, not its agents. Ask first, or download it and install when you quit Mako. An agent updates only \
+         when you press Update on its host",
+        settings.install_updates(),
+        &[
+          ("Ask me", InstallUpdates::Ask),
+          ("Install on quit", InstallUpdates::OnQuit),
+        ],
+        Settings::with_install_updates,
+        cx,
+      ),
+    ]
   }
 }
 
@@ -390,6 +461,7 @@ pub struct OptionsScreen {
   redraw_plus: gpui_kit::FocusHandle,
   reveal: Cell<Option<&'static str>>,
   pub(crate) setup: setup::Setup,
+  pub(crate) tabs: Tabs<Page>,
   pub(crate) themes: themes::Choices,
 }
 
@@ -422,6 +494,7 @@ impl OptionsScreen {
       redraw_plus: cx.focus_handle().tab_index(0).tab_stop(true),
       reveal: Cell::new(None),
       setup: setup::Setup::new(window, cx),
+      tabs: Tabs::new(Page::General, cx),
       themes: themes::Choices::new(window, cx),
     }
   }
@@ -433,4 +506,19 @@ impl OptionsScreen {
       || self.themes.filter.focus_handle(cx).is_focused(window)
       || self.themes.name.focus_handle(cx).is_focused(window)
   }
+
+  /// Takes a key while the tabs have the keyboard.
+  pub fn press(&mut self, key: &str, window: &Window) -> bool {
+    self.tabs.press(key, &TABS, window)
+  }
+}
+
+/// The parts of the page, each behind a tab.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Page {
+  Docs,
+  General,
+  Graphs,
+  Look,
+  Updates,
 }

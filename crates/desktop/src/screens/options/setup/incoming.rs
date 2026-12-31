@@ -63,7 +63,9 @@ impl Mako {
           Err(ImportError::Changed) => this.read_setup(path, true, window, cx),
           Err(error) => {
             this.options.setup.incoming = refused(error);
-            window.focus(&this.options.setup.title, cx);
+            if this.shows_setup() {
+              window.focus(&this.options.setup.title, cx);
+            }
           }
         }
         cx.notify();
@@ -422,16 +424,21 @@ impl Mako {
   }
 
   pub(crate) fn take_import(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+    let is_shown = self.shows_setup();
     let setup = &mut self.options.setup;
     match pick {
       Pick::Cancelled => {
         setup.incoming = Incoming::Rest;
-        window.focus(&setup.import, cx);
+        if is_shown {
+          window.focus(&setup.import, cx);
+        }
       }
       Pick::Folder(path) => self.read_setup(path, false, window, cx),
       Pick::NoWindow => {
         setup.incoming = Incoming::Typed;
-        setup.typed.update(cx, |field, cx| field.focus(window, cx));
+        if is_shown {
+          setup.typed.update(cx, |field, cx| field.focus(window, cx));
+        }
       }
     }
     cx.notify();
@@ -458,6 +465,7 @@ impl Mako {
         .spawn(async move { monitor.read_import(&path) })
         .await;
       let _ = this.update_in(cx, |this, window, cx| {
+        let is_shown = this.shows_setup();
         let setup = &mut this.options.setup;
         if setup.read != read || !matches!(setup.incoming, Incoming::Reading(_)) || this.screen != Screen::Options {
           return;
@@ -466,7 +474,9 @@ impl Mako {
           Ok(question) => Incoming::Asking(Box::new(question), changed, Vec::new()),
           Err(error) => refused(error),
         };
-        window.focus(&setup.title, cx);
+        if is_shown {
+          window.focus(&setup.title, cx);
+        }
         cx.notify();
       });
     })

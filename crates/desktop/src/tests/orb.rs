@@ -7,6 +7,7 @@ fn it_changes_the_orb_and_returns_to_mako_green() {
   let mut stage = Stage::with_themes("orb = '#6cc6ff'", &[], hosts());
   stage.turn_theme(Mode::Dark);
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
   assert_eq!(stage.label("orb").unwrap(), "Color of the orb: #6cc6ff");
   stage.click("orb");
   stage.capture("orb-list");

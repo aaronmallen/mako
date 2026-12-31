@@ -904,6 +904,7 @@ fn it_reads_agents_then_their_files_and_returns_to_agents() {
   assert!(folder.path().join("box/log.md").exists());
   stage.resize(1360.0, 3000.0);
   stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Docs);
   stage.click("docs-stop");
   assert!(
     stage
@@ -1243,6 +1244,7 @@ fn it_shows_no_log_without_an_agent_and_links_to_options_without_a_folder_window
     stage.save(&format!("changes-none-{source}"));
     stage.click("docs-first-pick");
     assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Options);
+    assert!(stage.read(|mako| mako.options.tabs.chosen() == OptionsPage::Docs));
   }
 }
 
