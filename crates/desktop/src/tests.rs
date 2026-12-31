@@ -911,6 +911,35 @@ mod mako {
     assert_eq!(std::fs::read_to_string(&program).unwrap(), "the new version\n");
   }
 
+  #[cfg(target_os = "linux")]
+  #[test]
+  fn it_keeps_running_when_an_update_cannot_be_installed() {
+    let folder = tempfile::tempdir().unwrap();
+    let program = folder.path().join("mako.AppImage");
+    let (_releases, updater) = offer(Fault::None, &program);
+    let mut stage = Stage::with_updates(size(px(1360.0), px(1330.0)), hosts(), Updates::with(updater));
+    let restarts = Arc::new(AtomicBool::new(false));
+    let _watch = stage.cx.update(|cx| {
+      let restarts = restarts.clone();
+      cx.on_app_restart(move |_| restarts.store(true, Ordering::SeqCst))
+    });
+    stage.wait_for_update("Version 99.9.9 is available");
+    stage.click("banner: Update now");
+    stage.wait_for_update("Version 99.9.9 is downloaded");
+    // Somebody moves the program, so the new one has nothing to replace.
+    let moved = folder.path().join("moved.AppImage");
+    std::fs::rename(&program, &moved).unwrap();
+    let mako = stage.mako.clone();
+    stage.cx.update(|cx| mako.update(cx, |mako, cx| mako.restart(None, cx)));
+    stage.draw();
+    assert!(!restarts.load(Ordering::SeqCst), "it restarts");
+    assert!(stage.shows("GPU"), "the window is gone");
+    let error = stage.read(|mako| mako.error.clone()).unwrap();
+    assert!(error.starts_with("Mako 99.9.9 was not installed: "), "{error}");
+    assert_eq!(std::fs::read_to_string(&moved).unwrap(), "the old version");
+    assert!(!program.exists());
+  }
+
   #[test]
   fn it_names_each_key_that_stays_in_truenas_until_told_to_stop() {
     let mut stage = Stage::new(Vec::new());
