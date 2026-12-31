@@ -387,6 +387,22 @@ fn it_drops_a_look_from_before_the_answer_to_a_clash() {
 }
 
 #[test]
+fn it_explains_whole_notes_with_diagrams_in_notes_and_preview() {
+  for body in ["x".repeat(500_001), "x".repeat(1_040_000), "> ".repeat(45)] {
+    for marked in [true, false] {
+      let source = format!("{body}\n{}", if marked { DIAGRAM } else { "```rust\nmermaid\n```" });
+      let mut lab = Lab::new(1200., Some(&source));
+      lab.stage.wait("whole note", |s| s.shows("notes 0"));
+      assert_eq!(lab.stage.shows("notes 0 reason"), marked);
+      lab.start("edit-notes");
+      lab.stage.click("Preview");
+      lab.stage.wait("whole preview", |s| s.shows("preview 0"));
+      assert_eq!(lab.stage.shows("preview 0 reason"), marked);
+    }
+  }
+}
+
+#[test]
 fn it_fits_markdown_at_both_text_sizes() {
   let mut lab = Lab::new(560.0, Some(NOTES));
   let stage = &mut lab.stage;
@@ -558,6 +574,31 @@ fn it_never_loads_a_diagram_link_or_picture() {
     .stage
     .wait("preview", |s| s.shows("preview 0") && s.shows("preview 1"));
   assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+}
+
+#[test]
+fn it_shows_diagram_reasons_in_notes_and_preview() {
+  let source = "- ```mermaid\r\n  ---\r\n  title: net\r\n  ---\r\n  %% ignored\r\n  flowchart LR\r\n  A[\r\n  ```\r\n\r\n> ~~~mermaid\r\n> flowchrt\r\n> ~~~\r\n\r\n```mermaid\r\n```\r\n\r\n```rust\r\nbad\r\n```";
+  let mut lab = Lab::new(1200., Some(source));
+  for id in ["notes", "preview"] {
+    if id == "preview" {
+      lab.start("edit-notes");
+      lab.stage.click("Preview");
+    }
+    lab
+      .stage
+      .wait("invalid diagram", |s| s.find(format!("{id} 2 reason")).is_some());
+    assert_eq!(
+      lab.stage.label(&format!("{id} 0.0.0 reason")).as_deref(),
+      Some("Mako cannot read this diagram. Look at line 6.")
+    );
+    assert_eq!(
+      lab.stage.label(&format!("{id} 1.0 reason")).as_deref(),
+      Some("Mako does not know the diagram type “flowchrt”.")
+    );
+    assert!(lab.stage.find(format!("{id} 2 copy")).is_none());
+    assert!(lab.stage.find(format!("{id} 3 reason")).is_none());
+  }
 }
 
 #[test]

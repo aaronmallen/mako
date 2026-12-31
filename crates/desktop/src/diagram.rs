@@ -38,8 +38,39 @@ pub enum Error {
   Source(Option<usize>),
   TooLarge,
   TooLong,
-  Unknown,
+  TooMany,
+  Unknown(String),
   Unsupported(String),
+}
+
+impl Error {
+  pub fn reason(&self) -> String {
+    let name = |word: &str| {
+      let mut chars = word
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'));
+      let mut short = chars.by_ref().take(24).collect::<String>();
+      if chars.next().is_some() {
+        short.push('…');
+      }
+      short
+    };
+    match self {
+      Self::Cancelled | Self::Failed => "Mako failed to draw this diagram.".into(),
+      Self::Empty => "This diagram is empty.".into(),
+      Self::Part => "This diagram has a part that Mako does not draw, such as an icon or HTML in a label.".into(),
+      Self::Source(None) => "Mako cannot read this diagram.".into(),
+      Self::Source(Some(line)) => format!("Mako cannot read this diagram. Look at line {line}."),
+      Self::TooLarge => "This diagram is too large for Mako to draw.".into(),
+      Self::TooLong => "This diagram took more than 2 seconds, so Mako stopped drawing it.".into(),
+      Self::TooMany => "This note has more diagrams than Mako can draw.".into(),
+      Self::Unknown(word) => format!("Mako does not know the diagram type “{}”.", name(word)),
+      Self::Unsupported(word) => format!(
+        "Mako does not draw {} diagrams. It draws flowchart, sequence, state, class and ER.",
+        name(word)
+      ),
+    }
+  }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,7 +127,7 @@ pub fn read(
       "sequenceDiagram" => Kind::Sequence,
       "stateDiagram" | "stateDiagram-v2" => Kind::State,
       _ if other(word) => return Err(Error::Unsupported(word.to_owned())),
-      _ => return Err(Error::Unknown),
+      _ => return Err(Error::Unknown(word.into())),
     };
     let mut config = serde_json::json!({
       "look": "classic", "theme": "default", "htmlLabels": false,
@@ -122,18 +153,24 @@ pub fn read(
       .with_line_width_measurer(move |text, _| measure(text));
     let list = renderer
       .render_draw_list_with(&body, request, control)
-      .map_err(|error| match error {
-        RenderError::Cancelled(stop) => stopped(stop.reason),
-        RenderError::ResourceLimitExceeded(_) => Error::TooLarge,
-        RenderError::Parse(problem) if problem.is_resource_limit() => Error::TooLarge,
-        RenderError::Parse(problem) => Error::Source(
-          problem
-            .terminal_diagnostic_details()
-            .span
-            .map(|span| 1 + body.as_bytes().iter().take(span.start).filter(|&&b| b == b'\n').count()),
-        ),
-        RenderError::Svg(_) | RenderError::UnsupportedTarget(_) => Error::Part,
-        _ => Error::Failed,
+      .map_err(|error| {
+        // Diagnostics can quote private notes. Only the stable code belongs in the log.
+        if let RenderError::Parse(problem) = &error {
+          log::debug!("Mermaid: {}", problem.terminal_diagnostic_details().code);
+        }
+        match error {
+          RenderError::Cancelled(stop) => stopped(stop.reason),
+          RenderError::ResourceLimitExceeded(_) => Error::TooLarge,
+          RenderError::Parse(problem) if problem.is_resource_limit() => Error::TooLarge,
+          RenderError::Parse(problem) => Error::Source(
+            problem
+              .terminal_diagnostic_details()
+              .span
+              .map(|span| 1 + body.as_bytes().iter().take(span.start).filter(|&&b| b == b'\n').count()),
+          ),
+          RenderError::Svg(_) | RenderError::UnsupportedTarget(_) => Error::Part,
+          _ => Error::Failed,
+        }
       })?;
     let bounds = list.viewport().view_box;
     if !(bounds.width > 0. && bounds.height > 0.) {
@@ -301,6 +338,46 @@ mod tests {
     Some(text.chars().count() as f64 * 8.)
   }
 
+  mod error {
+    use super::*;
+
+    mod reason {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_explains_each_failure_without_quoting_library_errors() {
+        for (error, words) in [
+          (Error::Empty, "This diagram is empty."),
+          (Error::Failed, "Mako failed to draw this diagram."),
+          (
+            Error::Part,
+            "This diagram has a part that Mako does not draw, such as an icon or HTML in a label.",
+          ),
+          (Error::Source(None), "Mako cannot read this diagram."),
+          (Error::Source(Some(4)), "Mako cannot read this diagram. Look at line 4."),
+          (Error::TooLarge, "This diagram is too large for Mako to draw."),
+          (
+            Error::TooLong,
+            "This diagram took more than 2 seconds, so Mako stopped drawing it.",
+          ),
+          (Error::TooMany, "This note has more diagrams than Mako can draw."),
+          (
+            Error::Unknown("abc\u{0001}defghijklmnopqrstuvwxyz".into()),
+            "Mako does not know the diagram type “abcdefghijklmnopqrstuvwx…”.",
+          ),
+          (
+            Error::Unsupported("gantt".into()),
+            "Mako does not draw gantt diagrams. It draws flowchart, sequence, state, class and ER.",
+          ),
+        ] {
+          assert_eq!(error.reason(), words);
+        }
+      }
+    }
+  }
+
   mod read {
     use pretty_assertions::assert_eq;
 
@@ -450,7 +527,7 @@ mod tests {
     #[test]
     fn it_tells_unsupported_from_unknown_and_empty() {
       assert_eq!(draw("  ").unwrap_err(), Error::Empty);
-      assert_eq!(draw("what").unwrap_err(), Error::Unknown);
+      assert_eq!(draw("what").unwrap_err(), Error::Unknown("what".into()));
       assert_eq!(draw("pie\n\"used\": 50").unwrap_err(), Error::Unsupported("pie".into()));
       assert!(matches!(draw("flowchart LR\nA["), Err(Error::Source(_))));
     }

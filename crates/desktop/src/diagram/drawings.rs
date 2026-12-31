@@ -88,7 +88,7 @@ impl Drawings {
     }
     while let Some(source) = self.sources.get(self.entries.len()).cloned() {
       if self.entries.len() >= COUNT || self.shapes >= SHAPES {
-        self.entries.push(Err(Error::TooLarge));
+        self.entries.push(Err(Error::TooMany));
         continue;
       }
       if let Some(answer) = self.cache.get(&source) {
@@ -96,7 +96,7 @@ impl Drawings {
           self.shapes += drawing.count;
         }
         self.entries.push(if self.shapes > SHAPES {
-          Err(Error::TooLarge)
+          Err(Error::TooMany)
         } else {
           answer.clone()
         });

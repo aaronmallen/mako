@@ -47,6 +47,7 @@ enum Block {
   Rule,
   Table(Vec<Vec<Vec<Run>>>),
   Text(Vec<Run>),
+  Whole(String, &'static str),
 }
 
 /// What happens once somebody copied a block of code.
@@ -63,6 +64,28 @@ impl Document {
   pub fn parse(text: &str) -> Self {
     let whole = || vec![Block::Code(text.into())];
     if text.len() > LARGE || is_tangled(text) {
+      let marked = text.lines().any(|line| {
+        let rest = line.trim_start_matches(|c: char| c.is_whitespace() || c.is_ascii_digit() || ">-+*.)".contains(c));
+        let Some(mark @ ('`' | '~')) = rest.chars().next() else {
+          return false;
+        };
+        let info = rest.trim_start_matches(mark);
+        rest.len() - info.len() >= 3
+          && info
+            .split_whitespace()
+            .next()
+            .is_some_and(|s| s.eq_ignore_ascii_case("mermaid"))
+      });
+      if marked {
+        let reason = if text.len() > LARGE {
+          "These notes are too large for Mako to draw their diagrams."
+        } else {
+          "These notes have too many marks inside each other for Mako to draw their diagrams."
+        };
+        return Self {
+          blocks: vec![Block::Whole(text.into(), reason)],
+        };
+      }
       return Self {
         blocks: whole(),
       };
@@ -511,15 +534,20 @@ impl View<'_> {
         .child(self.line(runs, path))
         .test_support()
         .into_any_element(),
+      Block::Whole(source, reason) if self.drawings.is_some() => self.failure(source, id, reason),
+      Block::Whole(source, _) => self.code(source, id),
     }
   }
 
   fn code(&self, code: &str, id: SharedString) -> AnyElement {
+    self.code_box(code, id, true)
+  }
+
+  fn code_box(&self, code: &str, id: SharedString, framed: bool) -> AnyElement {
     let palette = self.palette;
     div()
       .bg(palette.ground)
-      .border_2()
-      .border_color(palette.grid)
+      .when(framed, |block| block.border_2().border_color(palette.grid))
       .flex()
       .gap(px(8.0))
       .items_start()
@@ -581,7 +609,7 @@ impl View<'_> {
       .border_color(palette.grid);
     let drawing = match drawings.get(index) {
       Some(Ok(drawing)) => drawing,
-      Some(Err(_)) => return self.code(source, id),
+      Some(Err(error)) => return self.failure(source, id, &error.reason()),
       None => {
         return frame
           .h(px(160.))
@@ -622,6 +650,35 @@ impl View<'_> {
           .child(drawing.kind.label())
           .child(self.copy(source, id, "Copy the source of this diagram")),
       )
+      .into_any_element()
+  }
+
+  fn failure(&self, source: &str, id: SharedString, reason: &str) -> AnyElement {
+    let has_source = !source.trim().is_empty();
+    div()
+      .id(SharedString::from(format!("{id} problem")))
+      .role(Role::Group)
+      .aria_label("Diagram that does not draw")
+      .min_w(px(0.))
+      .bg(self.palette.ground)
+      .border_2()
+      .border_dashed()
+      .border_color(self.palette.line)
+      .child(
+        div()
+          .id(SharedString::from(format!("{id} reason")))
+          .role(Role::Paragraph)
+          .aria_label(reason.to_owned())
+          .text_color(self.palette.text)
+          .p(px(12.))
+          .when(has_source, |message| {
+            message.border_b_2().border_dashed().border_color(self.palette.line)
+          })
+          .child(reason.to_owned())
+          .test_support(),
+      )
+      .when(has_source, |frame| frame.child(self.code_box(source, id, false)))
+      .test_support()
       .into_any_element()
   }
 
@@ -914,6 +971,19 @@ mod tests {
       );
       for source in ["```rust\none\n```", "```\none\n```", "    one"] {
         assert_eq!(Document::parse(source).blocks, vec![Block::Code("one".into())]);
+      }
+    }
+
+    #[test]
+    fn it_marks_only_fenced_diagrams_in_notes_too_large_or_tangled_to_parse() {
+      for body in ["x".repeat(500_001), "x".repeat(1_040_000), "> ".repeat(45)] {
+        for fence in ["```mermaid", "- ~~~MeRmAiD more", "> ``` mermaid"] {
+          let source = format!("{body}\n{fence}\nA");
+          let doc = Document::parse(&source);
+          assert!(matches!(&doc.blocks[..],[Block::Whole(text,_)] if text==&source));
+        }
+        let source = format!("{body}\n```rust\nmermaid");
+        assert_eq!(Document::parse(&source).blocks, vec![Block::Code(source)]);
       }
     }
 

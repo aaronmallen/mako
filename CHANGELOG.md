@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 ### Added
 
 - The notes of a host draw Mermaid diagrams: flowchart, sequence, state, class and ER. A wide one shrinks to fit.
+  When Mako cannot draw one, it shows the source and says why.
 - Compare round trips to your hosts in the Latency tab on Overview. Each host’s Network panel shows its own graph.
   Gaps show when Mako had no measurement.
 - Set a latency alert in milliseconds. The watcher measures the round trip from its own computer.
