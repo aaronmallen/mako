@@ -6,9 +6,11 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ## [Unreleased]
 
+## [26.12.4] - 2026-12-31
+
 ### Added
 
-- The notes of a host draw Mermaid diagrams: flowchart, sequence, state, class and ER. A wide one shrinks to fit.
+- Host notes now show Mermaid flowcharts and sequence, state, class and ER diagrams. Wide diagrams shrink to fit.
   When Mako cannot draw one, it shows the source and says why.
 - Click a diagram in your notes, or press Enter on it, to see it at full size. Escape closes it.
 - Compare round trips to your hosts in the Latency tab on Overview. Each host’s Network panel shows its own graph.
@@ -28,9 +30,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   Mako follows edits to the files. If you cannot read a theme, rename its file to get Mako's colors back.
 - Copy a theme in Options, including Mako's own two. Remove deletes a theme file after you confirm.
 - Pick a font and text size in Options. Turn off pixel titles to use the same font for titles.
-- Pick the color of the orb in Options. On macOS, the Dock uses that color while Mako runs.
-- On X11, the taskbar uses the orb color if your desktop shows window icons.
-- On Windows, Mako sets the window icons to the orb color. A pinned button may keep the installed icon.
+- Pick the orb color in Options. It also appears in the macOS Dock while Mako runs, on X11 taskbars that show window
+  icons and on the title bar on Windows. A pinned Windows button may keep the installed icon.
 - Edit a theme in Options. Pick each color or type its hex value. A sample shows your changes as you make them.
   Mako warns when colors are hard to tell apart and asks before you leave with unsaved changes.
   If another program changes the colors too, Mako shows what differs and asks which to keep.
@@ -80,7 +81,6 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 ### Fixed
 
 - Alert rules keep a TrueNAS host while it waits for a trusted certificate or a key.
-
 - Give each host in the settings file an ID of its own. Mako refuses a file in which two hosts have the same one, such
   as a copied entry, and names the one that needs another.
 - Mako refuses an address with a `#`, such as `box.lan#lab:2222`. It ignored all after the `#`, so it used the default
@@ -243,7 +243,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 - Initial release
 
-[Unreleased]: https://aaronmallen.dev/aaron/mako/compare/26.12.3...HEAD
+[Unreleased]: https://aaronmallen.dev/aaron/mako/compare/26.12.4...HEAD
+[26.12.4]: https://aaronmallen.dev/aaron/mako/compare/26.12.3...26.12.4
 [26.12.3]: https://aaronmallen.dev/aaron/mako/compare/26.12.2...26.12.3
 [26.12.2]: https://aaronmallen.dev/aaron/mako/compare/26.12.1...26.12.2
 [26.12.1]: https://aaronmallen.dev/aaron/mako/releases/tag/26.12.1
