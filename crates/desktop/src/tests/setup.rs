@@ -4,6 +4,8 @@ use pretty_assertions::assert_eq;
 use super::*;
 use crate::screens::docs_folder::Pick;
 
+const SAVED: &[u8] = include_bytes!("../../../config/tests-data/setup-1.json");
+
 fn answer(stage: &mut Stage, pick: Pick) {
   let mako = stage.mako.clone();
   stage
@@ -13,6 +15,24 @@ fn answer(stage: &mut Stage, pick: Pick) {
     })
     .unwrap();
   stage.draw();
+}
+
+fn ask(stage: &mut Stage, bytes: Option<&[u8]>) {
+  let file = stage.folder.path().join("from.json");
+  if let Some(bytes) = bytes {
+    std::fs::write(&file, bytes).unwrap();
+  }
+  stage.click("setup-import");
+  let mako = stage.mako.clone();
+  stage
+    .cx
+    .update_window(stage.window, |_, window, cx| {
+      mako.update(cx, |this, cx| this.take_import(Pick::Folder(file), window, cx))
+    })
+    .unwrap();
+  stage.wait("question", |stage| {
+    stage.shows("import-yes") || stage.shows("import-retry")
+  });
 }
 
 fn options() -> Stage {
@@ -99,6 +119,36 @@ fn it_asks_before_replacing_a_typed_path() {
 }
 
 #[test]
+fn it_checks_again_and_blocks_the_window_until_the_restart_times_out() {
+  let mut stage = options();
+  ask(&mut stage, Some(SAVED));
+  assert!(stage.shows("import-yes"), "{:?}", stage.label("import-summary"));
+  assert!(stage.label("import-list-1").unwrap().contains("Host down"));
+  stage.save("setup-question");
+  stage.monitor.update_settings(|s| s.with_network_maximum(50)).unwrap();
+  stage.click("import-yes");
+  stage.wait("changed", |stage| {
+    stage.label("import-question").is_some_and(|s| s.contains("Look again"))
+  });
+  assert!(!stage.monitor.copies_folder().exists());
+  stage.click("import-yes");
+  stage.wait("restart", |stage| {
+    stage.label("importing").is_some_and(|s| s.contains("closes")) || stage.shows("import-retry")
+  });
+  assert!(stage.shows("importing"), "{:?}", stage.label("import-summary"));
+  assert!(!stage.shows("Servers"));
+  stage.press(&["s", "escape"]);
+  assert!(stage.shows("importing"));
+  stage.cx.advance_clock(Duration::from_secs(11));
+  stage.wait("timeout", |stage| {
+    stage
+      .label("import-question")
+      .is_some_and(|s| s.contains("could not restart"))
+  });
+  assert!(!stage.folder.path().join("import/note.json").exists());
+}
+
+#[test]
 fn it_disables_export_until_the_watcher_returns() {
   let mut stage = options();
   stage.show_watcher(alerts::watcher(WatcherState::Stopped, None));
@@ -113,6 +163,46 @@ fn it_disables_export_until_the_watcher_returns() {
     stage.label("setup-answer").as_deref(),
     Some("Waiting for the file window…")
   );
+}
+
+#[test]
+fn it_does_not_change_anything_for_refused_files_or_cancel() {
+  let mut stage = options();
+  let path = stage.folder.path().join("config.toml");
+  let before = std::fs::read(&path).ok();
+  let watcher = stage.monitor.watcher();
+  let keys = stage.keyring.tokens.lock().unwrap().clone();
+  let mut file: serde_json::Value = serde_json::from_slice(SAVED).unwrap();
+  file["mako"] = "99.99.99".into();
+  let newer = serde_json::to_vec(&file).unwrap();
+  file = serde_json::from_slice(SAVED).unwrap();
+  file["destinations"][1]["name"] = "Place 0".into();
+  let twice = serde_json::to_vec(&file).unwrap();
+  let large = vec![0; 16 * 1024 * 1024 + 1];
+  for (bytes, word) in [
+    (None, "not there"),
+    (Some(&b"{}"[..]), "no setup"),
+    (Some(&b"{"[..]), "cannot read"),
+    (Some(&newer[..]), "newer"),
+    (Some(&twice[..]), "More than one"),
+    (Some(&large[..]), "too large"),
+    (Some(SAVED), "Replace this"),
+  ] {
+    ask(&mut stage, bytes);
+    let title = stage.label("import-question").unwrap();
+    assert!(title.contains(word), "{title}");
+    if word == "Replace this" {
+      stage.press(&["escape"]);
+    } else {
+      assert!(stage.label("import-summary").unwrap().contains("Nothing changed."));
+      stage.click("import-cancel");
+    }
+    assert!(!stage.shows("import-question"));
+    assert_eq!(std::fs::read(&path).ok(), before);
+    assert_eq!(*stage.keyring.tokens.lock().unwrap(), keys);
+    assert_eq!(stage.monitor.watcher(), watcher);
+    assert!(!stage.monitor.copies_folder().exists());
+  }
 }
 
 #[test]
@@ -143,6 +233,30 @@ fn it_folds_two_hundred_keys_after_eight() {
   assert!(!stage.shows("needed-open-8"));
   stage.click("needed-more");
   assert!(stage.shows("needed-open-199"));
+}
+
+#[test]
+fn it_handles_another_window_a_lost_watcher_and_a_failed_copy() {
+  let mut stage = options();
+  let other = Monitor::open_with(
+    Some(stage.folder.path().join("other.toml")),
+    Some(stage.folder.path().join("history.db")),
+    Arc::new(Shelf::default()),
+  )
+  .unwrap();
+  ask(&mut stage, Some(SAVED));
+  assert_eq!(stage.label("import-question").as_deref(), Some("Another Mako is open"));
+  drop(other);
+  stage.click("import-cancel");
+  ask(&mut stage, Some(SAVED));
+  let watcher = stage.monitor.watcher();
+  stage.show_watcher(alerts::watcher(WatcherState::Stopped, None));
+  assert!(stage.label("import-summary").unwrap().contains("cannot import"));
+  stage.show_watcher(watcher);
+  std::fs::write(stage.monitor.copies_folder(), b"blocked").unwrap();
+  stage.click("import-yes");
+  stage.wait("copy failure", |stage| stage.shows("import-retry"));
+  assert!(!stage.folder.path().join("import/note.json").exists());
 }
 
 #[test]
@@ -256,6 +370,55 @@ fn it_opens_the_answer_once_and_keeps_the_notices_until_dismissal() {
   stage.click("import-dismiss");
   assert!(stage.monitor.import_result().unwrap().is_none());
   assert!(!stage.shows("import-result"));
+}
+
+#[test]
+fn it_questions_an_empty_file_and_a_full_one_before_changing_anything() {
+  let mut stage = options();
+  let mut file: serde_json::Value = serde_json::from_slice(SAVED).unwrap();
+  let host = file["hosts"][0].clone();
+  let rule = file["rules"][0].clone();
+  for key in ["hosts", "rules", "destinations"] {
+    file[key] = serde_json::json!([]);
+  }
+  ask(&mut stage, Some(&serde_json::to_vec(&file).unwrap()));
+  assert_eq!(stage.label("import-yes").as_deref(), Some("Remove all of it"));
+  stage.click("import-cancel");
+  let mut watching = alerts::watching();
+  watching.setup = Default::default();
+  watching.alerts.clear();
+  let watcher = alerts::watcher(WatcherState::Watching, Some((watching, 0)));
+  stage.monitor.show_watcher(watcher.clone());
+  stage.show_watcher(watcher);
+  for i in 0..200 {
+    let mut server = host.clone();
+    server["name"] = format!("node-{i}").into();
+    file["hosts"].as_array_mut().unwrap().push(server);
+  }
+  for i in 0..100 {
+    let mut entry = rule.clone();
+    entry["name"] = format!("test-{i}").into();
+    entry["hosts"] = serde_json::Value::Null;
+    entry["starter"] = serde_json::Value::Null;
+    entry["destinations"] = serde_json::json!([]);
+    file["rules"].as_array_mut().unwrap().push(entry);
+  }
+  ask(&mut stage, Some(&serde_json::to_vec(&file).unwrap()));
+  assert!(
+    stage.label("import-question").unwrap().starts_with("Fill this Mako"),
+    "{:?}",
+    stage.label("import-summary")
+  );
+  assert!(stage.label("import-list-3").unwrap().contains("197 more"));
+  stage.click("import-more-3");
+  assert!(stage.label("import-list-3").unwrap().contains("node-199"));
+  stage.click("import-more-3");
+  stage.click("import-more-5");
+  assert!(stage.label("import-list-5").unwrap().contains("test-99"));
+  stage.open(Screen::Servers);
+  stage.open(Screen::Options);
+  assert!(!stage.shows("import-question"));
+  assert!(!stage.monitor.copies_folder().exists());
 }
 
 #[test]

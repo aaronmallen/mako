@@ -287,6 +287,7 @@ impl Stage {
         .cx
         .update_window(self.window, |_, window, cx| {
           mako.update(cx, |mako, cx| match way {
+            "import" => mako.leave(Way::Import, window, cx),
             "restart" => mako.leave(Way::Restart, window, cx),
             "close button" => mako.leave(Way::CloseWindow, window, cx),
             _ => {

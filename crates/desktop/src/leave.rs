@@ -37,6 +37,7 @@ impl Mako {
     self.gone.push(match way {
       Way::CloseWindow => "close",
       Way::Form(_) => "form",
+      Way::Import => "import",
       Way::News => "news",
       Way::Quit => "quit",
       Way::Restart => "restart",
@@ -46,6 +47,7 @@ impl Mako {
     match way {
       Way::CloseWindow => window.remove_window(),
       Way::Form(form) => self.show_alert_form(*form, window, cx),
+      Way::Import => self.begin_import(window, cx),
       Way::News => {
         self.updates.dismiss();
         // Help starts with the news, so its top has them in view.
@@ -61,7 +63,7 @@ impl Mako {
 
   /// Goes this way, or asks first and goes there once the user settled what to do with what they typed.
   pub(crate) fn leave(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
-    if !self.save_redraw(cx) {
+    if self.options.setup.importing().is_some() || !self.save_redraw(cx) {
       return;
     }
     let Some(way) = self.hold_for_theme(way, window, cx) else {
@@ -73,6 +75,7 @@ impl Mako {
     let from_docs = match &way {
       Way::CloseWindow => Some(Leave::Close),
       Way::Form(_) | Way::Up => None,
+      Way::Import => Some(Leave::Import),
       Way::News => Some(Leave::News),
       Way::Quit => Some(Leave::Quit),
       Way::Restart => Some(Leave::Restart),
@@ -85,7 +88,8 @@ impl Mako {
 
   /// Whether the system may close the window now. Otherwise the window asks what to do first.
   pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-    self.save_redraw(cx)
+    self.options.setup.importing().is_none()
+      && self.save_redraw(cx)
       && self.hold_for_theme(Way::CloseWindow, window, cx).is_some()
       && self.hold_for_form(Way::CloseWindow, window, cx).is_some()
       && self.may_leave(Leave::Close, window, cx)
@@ -97,6 +101,7 @@ pub enum Way {
   CloseWindow,
   /// Another form on the same page.
   Form(Box<Form>),
+  Import,
   /// To what is new in this version, in Help.
   News,
   Quit,

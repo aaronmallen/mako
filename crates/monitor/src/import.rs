@@ -336,6 +336,10 @@ pub struct ImportQuestion {
 }
 
 impl ImportQuestion {
+  pub const fn export(&self) -> &Export {
+    &self.export
+  }
+
   pub const fn plan(&self) -> &Plan {
     &self.plan
   }

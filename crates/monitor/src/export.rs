@@ -157,6 +157,7 @@ fn save(path: &Path, bytes: &[u8]) -> Result<(), ExportError> {
 #[cfg(feature = "stand-in")]
 impl Monitor {
   pub fn show_watcher(&self, watcher: crate::Watcher) {
+    let _ = self.watcher_folder.set(self.history.with_file_name("watcher"));
     *lock(&self.watcher) = watcher;
   }
 }

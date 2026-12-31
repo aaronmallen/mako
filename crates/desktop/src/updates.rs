@@ -91,6 +91,7 @@ impl Mako {
           .spawn(async move { monitor.cancel_import(&copy) })
           .await;
         let _ = this.update(cx, |this, cx| {
+          this.options.setup.restart_failed();
           this.error = Some(match result {
             Ok(()) => "Mako did not restart. Nothing changed.".into(),
             Err(error) => format!("Mako did not restart and could not cancel the import: {error}").into(),

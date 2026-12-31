@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   Older watchers cannot read the file while it holds a latency rule, an open latency alert or a waiting latency message.
 - Export your hosts, options, layouts and alert rules in Options. Keep the file private. It holds host addresses,
   but no keys, passwords, docs or history.
+- Import a setup in Options. Mako saves a copy, restarts and replaces the setup on this computer. The copy cannot
+  restore lost keys, approvals or history. Close every other Mako first.
 - After an import, Mako ignores any old key for a new TrueNAS host until you sign in or paste a key.
   This holds even if you change the host’s name, address or source.
 - Drag a panel by its title to move it on one host, or drop it on another panel to make tabs. Mako remembers each

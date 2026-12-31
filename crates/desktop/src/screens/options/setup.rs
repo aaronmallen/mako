@@ -1,3 +1,5 @@
+mod incoming;
+
 use std::{io::ErrorKind, path::PathBuf};
 
 use gpui_kit::{
@@ -9,6 +11,7 @@ use gpui_kit::{
   prelude::FluentBuilder,
   px,
 };
+use incoming::Incoming;
 use mako_monitor::{Counts, ExportError, Outcome, WatcherState};
 
 use crate::{
@@ -77,7 +80,10 @@ impl Mako {
       WatcherState::Stopped => Some("The watcher stopped by a fault"),
       _ => Some("Mako cannot reach the watcher"),
     };
-    let off = setup.answer.busy() || unavailable.is_some();
+    let read_only = *watcher.is_newer() || watcher.shown().as_ref().is_some_and(|s| !s.watching.can_write);
+    let blocked = unavailable.is_some() || read_only;
+    let off = setup.answer.busy() || unavailable.is_some() || !matches!(setup.incoming, Incoming::Rest);
+    let no_import = off || read_only;
     let row = div()
       .flex()
       .flex_wrap()
@@ -113,6 +119,17 @@ impl Mako {
           .child("Export")
           .test_support()
           .a11y_disabled(off),
+      )
+      .child(
+        button("setup-import", "Import", palette)
+          .track_focus(&setup.import)
+          .when(no_import, |b| palette.disabled(b.cursor_default(), 0.4))
+          .when(!no_import, |b| {
+            b.on_click(cx.listener(|this, _, window, cx| this.pick_import(window, cx)))
+          })
+          .child("Import")
+          .test_support()
+          .a11y_disabled(no_import),
       );
     let mut body = div()
       .track_focus(&setup.group)
@@ -135,6 +152,16 @@ impl Mako {
             .child("Folder of the copies"),
         ),
       );
+    }
+    if let Some(incoming) = self.incoming(blocked, cx) {
+      return self.group("Move this setup", [body.child(incoming)]);
+    }
+    if read_only && unavailable.is_none() {
+      body = body.child(if *watcher.is_newer() {
+        "The watcher is newer. Update Mako before importing."
+      } else {
+        "The watcher cannot save its file, so Mako cannot import."
+      });
     }
     if let Some(result) = &setup.result {
       body = body.child(self.import_answer(result, cx));
@@ -553,6 +580,9 @@ pub struct Setup {
   export: FocusHandle,
   pub(super) group: FocusHandle,
   has_copy: bool,
+  import: FocusHandle,
+  incoming: Incoming,
+  read: usize,
   result: Option<Outcome>,
   result_title: FocusHandle,
   title: FocusHandle,
@@ -569,7 +599,13 @@ impl Setup {
         }
         InputEvent::PressEnter {
           ..
-        } => this.typed_export(window, cx),
+        } => {
+          if matches!(this.options.setup.incoming, Incoming::Typed) {
+            this.typed_import(window, cx)
+          } else {
+            this.typed_export(window, cx)
+          }
+        }
         _ => return,
       }
       cx.notify();
@@ -581,6 +617,9 @@ impl Setup {
       export: cx.focus_handle().tab_index(0).tab_stop(true),
       group: cx.focus_handle(),
       has_copy: false,
+      import: cx.focus_handle().tab_index(0).tab_stop(true),
+      incoming: Incoming::Rest,
+      read: 0,
       result: None,
       result_title: cx.focus_handle(),
       title: cx.focus_handle(),

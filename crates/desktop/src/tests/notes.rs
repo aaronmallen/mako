@@ -217,7 +217,7 @@ fn it_asks_before_text_is_lost_on_each_way_out_of_the_app() {
   lab.stage.write("New ");
   lab.stage.press(&["escape"]);
   let before = lab.stage.gone();
-  for way in ["system close", "close button", "Quit", "restart"] {
+  for way in ["system close", "close button", "Quit", "restart", "import"] {
     lab.stage.leave_app(way);
     let asked = lab.ask();
     assert!(

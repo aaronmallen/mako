@@ -412,6 +412,9 @@ impl Mako {
       let (is_open, tab) = (host.is_some_and(Host::shows_docs), host.and_then(Host::docs_tab));
       self.docs.reset(name, is_open, tab, window, cx);
     }
+    if screen != Screen::Options {
+      self.cancel_question(window, cx);
+    }
     if screen != Screen::Servers {
       self.end_try(window, cx);
       self.leave_petitions();
@@ -727,6 +730,10 @@ impl Mako {
     if modifiers.control || modifiers.platform || modifiers.alt || modifiers.function {
       return;
     }
+    if stroke.key == "escape" && self.cancel_question(window, cx) {
+      cx.stop_propagation();
+      return;
+    }
     if stroke.key == "escape" && self.screen == Screen::Theme {
       self.go(Screen::Options, window, cx);
       cx.stop_propagation();
@@ -956,6 +963,16 @@ impl Mako {
 impl Render for Mako {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let palette = self.palette;
+    if let Some((title, text)) = self.options.setup.importing() {
+      return base(&palette, &self.fonts)
+        .id("importing")
+        .aria_label(title)
+        .p(px(32.))
+        .child(title)
+        .child(text)
+        .test_support()
+        .into_any_element();
+    }
     if let Some(id) = self.docs.from_changes {
       if let Some(host) = self.settings.hosts().iter().find(|host| host.id() == id) {
         if !matches!(&self.screen, Screen::Host(name) if name == host.name()) && !self.docs.is_editing() {
@@ -1102,6 +1119,7 @@ impl Render for Mako {
           page.into_any_element()
         }
       })
+      .into_any_element()
   }
 }
 

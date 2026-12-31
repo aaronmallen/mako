@@ -26,7 +26,7 @@ use crate::{
 pub(super) const MARK: &str = "00MARKED00";
 
 /// Every way out of a form but its own Cancel, and what Mako notes when it goes there.
-const WAYS: [(&str, &str); 9] = [
+const WAYS: [(&str, &str); 10] = [
   ("tab", "screen"),
   ("page key", "screen"),
   ("other form", "form"),
@@ -36,6 +36,7 @@ const WAYS: [(&str, &str); 9] = [
   ("q", "quit"),
   ("Quit", "quit"),
   ("restart", "restart"),
+  ("import", "import"),
 ];
 
 /// Mako on the Alerts page, with a watcher.
