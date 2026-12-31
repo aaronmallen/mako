@@ -1,14 +1,19 @@
+use gpui_kit::Rgba;
+
 use super::*;
 use crate::{
   chart::{Frame, Line, chart},
-  palette::{contrast, mix},
+  fonts::Face,
+  palette::{GEM_NAMES, contrast, mix},
   widget::{panel_header, segment},
 };
 
 impl Editor {
   pub(super) fn count(&self) -> String {
-    let count = (0..self.fields.len())
-      .map(|index| self.failures(index).len())
+    let count = self
+      .fields
+      .iter()
+      .map(|field| self.failures(field).len())
       .sum::<usize>();
     match count {
       0 => "All colors can be told apart.".into(),
@@ -18,21 +23,21 @@ impl Editor {
   }
 
   pub(super) fn warning(&self, index: usize, p: &Palette, cx: &Context<Mako>) -> Option<Div> {
-    let failures = self.failures(index);
+    let field = &self.fields[index];
+    let failures = self.failures(field);
     if failures.is_empty() {
       return None;
     }
-    let (need, on) = rule(index);
+    let (need, on) = rule(field.key);
     let pairs = failures
       .into_iter()
-      .map(|(i, ratio)| format!("{} to 1 on {}", below(ratio, need), LABELS[i].0))
+      .map(|(key, ratio)| format!("{} to 1 on {}", below(ratio, need), label(key)))
       .collect::<Vec<_>>()
       .join(", ");
     let text = format!("{pairs}. Needs {need:.1} to 1.");
-    let field = &self.fields[index];
     let fix = (1..=255)
       .flat_map(|step| [0, 0xffffff].map(move |target| mix(rgb(field.color), rgb(target), step as f32 / 255.0)))
-      .find(|color| on.iter().all(|i| contrast(*color, rgb(self.fields[*i].color)) >= need))
+      .find(|color| on.iter().all(|key| contrast(*color, self.color(key)) >= need))
       .map(hex);
     Some(
       div()
@@ -46,7 +51,7 @@ impl Editor {
         .child(
           div()
             .id(SharedString::from(format!("warn-{}", field.key)))
-            .aria_label(format!("{}: {text}", LABELS[index].0))
+            .aria_label(format!("{}: {text}", label(field.key)))
             .role(if self.announce.is_none() {
               Role::Status
             } else {
@@ -70,46 +75,28 @@ impl Editor {
     )
   }
 
-  fn failures(&self, index: usize) -> Vec<(usize, f32)> {
-    let (need, on) = rule(index);
-    let color = rgb(self.fields[index].color);
-    on.iter()
-      .filter_map(|&i| {
-        let ratio = contrast(color, rgb(self.fields[i].color));
-        fails(ratio, need).then_some((i, ratio))
-      })
-      .collect()
+  /// The color of the field with this key.
+  fn color(&self, key: &str) -> Rgba {
+    let field = self.fields.iter().find(|field| field.key == key);
+    rgb(field.map_or(0, |field| field.color))
   }
 
-  fn palette(&self, base: &Palette) -> Palette {
-    let color = |i: usize| rgb(self.fields[i].color);
-    Palette {
-      accent: color(11),
-      accent_ink: color(9),
-      bad: color(14),
-      face: base.face,
-      gems: std::array::from_fn(|i| color(15 + i)),
-      good: color(12),
-      grid: color(4),
-      ground: color(1),
-      is_file: true,
-      line: color(3),
-      muted: color(8),
-      on_accent: color(10),
-      panel: color(0),
-      shadow: color(5),
-      strong: color(7),
-      text: color(6),
-      warn: color(13),
-      wash: color(2),
-    }
+  fn failures(&self, field: &Field) -> Vec<(&'static str, f32)> {
+    let (need, on) = rule(field.key);
+    let color = rgb(field.color);
+    on.iter()
+      .filter_map(|&key| {
+        let ratio = contrast(color, self.color(key));
+        fails(ratio, need).then_some((key, ratio))
+      })
+      .collect()
   }
 }
 
 impl Mako {
   pub(crate) fn theme_sample(&self) -> Div {
     let editor = self.theme_editor.as_ref().unwrap();
-    let p = &editor.palette(&self.palette);
+    let p = &sampled(|key| editor.color(key), self.palette.face);
     let frame = Frame {
       grid: p.grid,
       height: 130.0,
@@ -214,13 +201,39 @@ fn fails(ratio: f32, need: f32) -> bool {
   ratio < need
 }
 
-fn rule(index: usize) -> (f32, &'static [usize]) {
-  match index {
-    6..=9 => (4.5, &[0, 1, 2]),
-    10 => (4.5, &[11]),
-    12..=14 => (4.5, &[0, 1]),
-    3 | 11 | 15..=22 => (3.0, &[0, 1]),
+/// How far the color with this key must stand out, and from which others.
+fn rule(key: &str) -> (f32, &'static [&'static str]) {
+  match key {
+    "inactive_fg" | "main_fg" | "mako_accent_ink" | "title" => (4.5, &["main_bg", "mako_ground", "selected_bg"]),
+    "mako_on_accent" => (4.5, &["hi_fg"]),
+    "mako_bad" | "mako_good" | "mako_warn" => (4.5, &["main_bg", "mako_ground"]),
+    "cpu_box" | "hi_fg" => (3.0, &["main_bg", "mako_ground"]),
+    gem if GEM_NAMES.contains(&gem) => (3.0, &["main_bg", "mako_ground"]),
     _ => (0.0, &[]),
+  }
+}
+
+/// The palette of the sample, from the color of each key.
+fn sampled(color: impl Fn(&'static str) -> Rgba, face: Face) -> Palette {
+  Palette {
+    accent: color("hi_fg"),
+    accent_ink: color("mako_accent_ink"),
+    bad: color("mako_bad"),
+    face,
+    gems: GEM_NAMES.map(&color),
+    good: color("mako_good"),
+    grid: color("div_line"),
+    ground: color("mako_ground"),
+    is_file: true,
+    line: color("cpu_box"),
+    muted: color("inactive_fg"),
+    on_accent: color("mako_on_accent"),
+    panel: color("main_bg"),
+    shadow: color("mako_shadow"),
+    strong: color("title"),
+    text: color("main_fg"),
+    warn: color("mako_warn"),
+    wash: color("selected_bg"),
   }
 }
 
@@ -248,9 +261,10 @@ mod tests {
     #[test]
     fn it_checks_each_pair_at_the_limit() {
       let mut totals = [0, 0];
-      for index in 0..LABELS.len() {
-        let (need, on) = rule(index);
-        let expected: f32 = if matches!(index, 3 | 11 | 15..=22) { 3.0 } else { 4.5 };
+      for (key, _) in Palette::dark().colors() {
+        let (need, on) = rule(key);
+        let is_mark = ["cpu_box", "hi_fg"].contains(&key) || GEM_NAMES.contains(&key);
+        let expected: f32 = if is_mark { 3.0 } else { 4.5 };
         for _ in on {
           totals[usize::from(expected == 4.5)] += 1;
           assert!(fails(expected.next_down(), need));
@@ -259,6 +273,26 @@ mod tests {
         }
       }
       assert_eq!(totals, [20, 19]);
+      assert_eq!(rule("mako_on_accent"), (4.5, &["hi_fg"][..]));
+    }
+  }
+
+  mod sampled {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_gives_each_color_to_the_field_of_its_key() {
+      let color = |key: &str| {
+        let shade = key
+          .bytes()
+          .fold(0, |shade, byte| (shade * 31 + u32::from(byte)) % 0xff_ff_ff);
+        rgb(shade)
+      };
+      for (key, shown) in sampled(color, Face::default()).colors() {
+        assert_eq!(hex(shown), hex(color(key)), "{key}");
+      }
     }
   }
 }

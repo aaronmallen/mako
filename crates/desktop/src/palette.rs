@@ -8,7 +8,7 @@ const BLACK: Rgba = Rgba {
   r: 0.0,
 };
 /// The names of the host colors in a theme file, in the order of `Gem::ALL`.
-const GEM_NAMES: [&str; 8] = [
+pub const GEM_NAMES: [&str; 8] = [
   "mako_gem_blue",
   "mako_gem_gold",
   "mako_gem_green",

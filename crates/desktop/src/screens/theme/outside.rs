@@ -85,9 +85,13 @@ impl Mako {
     let other = colors(editor.outside.changed.as_ref()?, editor.dark);
     let mut question = panel(p).p(px(14.0)).gap(px(8.0)).border_color(p.warn);
     if let Some(colors) = &other {
-      for (i, (field, color)) in editor.fields.iter().zip(colors).enumerate() {
+      for (field, color) in editor.fields.iter().zip(colors) {
         if field.color != *color {
-          let text = format!("{}: #{:06x} here, #{color:06x} in the file.", LABELS[i].0, field.color);
+          let text = format!(
+            "{}: #{:06x} here, #{color:06x} in the file.",
+            label(field.key),
+            field.color
+          );
           question = question.child(
             div()
               .id(SharedString::from(format!("diff-{}", field.key)))

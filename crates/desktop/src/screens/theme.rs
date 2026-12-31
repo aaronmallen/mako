@@ -23,32 +23,73 @@ use crate::{
   widget::{button, heading, panel},
 };
 
-const HOST: &str = "Gem and lines of a host with this color";
-const LABELS: [(&str, &str); 23] = [
-  ("Panel", "The background of every panel, the header and lists"),
-  ("Page", "The page behind the panels, buttons and fields"),
-  ("Marked row", "A row under the pointer or picked, and counts"),
-  ("Edge", "Edges of panels, buttons and fields, and marked text"),
-  ("Inner line", "Lines inside panels, graph lines, empty bars"),
-  ("Shadow", "The hard shadow of a panel"),
-  ("Text", "Normal text"),
-  ("Strong text", "Titles, names, and the edge of what has the keyboard"),
-  ("Quiet text", "Hints, labels, and what is off"),
-  ("Accent text", "Links, the open tab’s name, icons of panels"),
-  ("Text on the accent", "The name of a chosen button"),
-  ("Accent", "The chosen button, bars, the open tab, the caret"),
-  ("Good", "Live, connected, what came"),
-  ("Warning", "Notices, unsaved changes, what needs a look"),
-  ("Bad", "Failures, what went, the close button"),
-  ("Host: blue", HOST),
-  ("Host: gold", HOST),
-  ("Host: green", HOST),
-  ("Host: pink", HOST),
-  ("Host: coral", HOST),
-  ("Host: lime", HOST),
-  ("Host: teal", HOST),
-  ("Host: bone", HOST),
+/// The words about each color, by group.
+const GROUPS: [(&str, &[Words]); 4] = [
+  (
+    "Surfaces",
+    &[
+      (
+        "main_bg",
+        "Panel",
+        "The background of every panel, the header and lists",
+      ),
+      ("mako_ground", "Page", "The page behind the panels, buttons and fields"),
+      (
+        "selected_bg",
+        "Marked row",
+        "A row under the pointer or picked, and counts",
+      ),
+      (
+        "cpu_box",
+        "Edge",
+        "Edges of panels, buttons and fields, and marked text",
+      ),
+      ("div_line", "Inner line", "Lines inside panels, graph lines, empty bars"),
+      ("mako_shadow", "Shadow", "The hard shadow of a panel"),
+    ],
+  ),
+  (
+    "Text",
+    &[
+      ("main_fg", "Text", "Normal text"),
+      (
+        "title",
+        "Strong text",
+        "Titles, names, and the edge of what has the keyboard",
+      ),
+      ("inactive_fg", "Quiet text", "Hints, labels, and what is off"),
+      (
+        "mako_accent_ink",
+        "Accent text",
+        "Links, the open tab’s name, icons of panels",
+      ),
+      ("mako_on_accent", "Text on the accent", "The name of a chosen button"),
+    ],
+  ),
+  (
+    "Accent and states",
+    &[
+      ("hi_fg", "Accent", "The chosen button, bars, the open tab, the caret"),
+      ("mako_good", "Good", "Live, connected, what came"),
+      ("mako_warn", "Warning", "Notices, unsaved changes, what needs a look"),
+      ("mako_bad", "Bad", "Failures, what went, the close button"),
+    ],
+  ),
+  (
+    "Hosts",
+    &[
+      ("mako_gem_blue", "Host: blue", HOST),
+      ("mako_gem_gold", "Host: gold", HOST),
+      ("mako_gem_green", "Host: green", HOST),
+      ("mako_gem_pink", "Host: pink", HOST),
+      ("mako_gem_coral", "Host: coral", HOST),
+      ("mako_gem_lime", "Host: lime", HOST),
+      ("mako_gem_teal", "Host: teal", HOST),
+      ("mako_gem_bone", "Host: bone", HOST),
+    ],
+  ),
 ];
+const HOST: &str = "Gem and lines of a host with this color";
 
 pub(crate) struct Editor {
   announce: Option<Task<()>>,
@@ -220,16 +261,12 @@ impl Mako {
     if let Some(question) = self.theme_question(cx) {
       page = page.child(question);
     }
-    for (title, start, end) in [
-      ("Surfaces", 0, 6),
-      ("Text", 6, 11),
-      ("Accent and states", 11, 15),
-      ("Hosts", 15, 23),
-    ] {
+    for (title, colors) in GROUPS {
       let mut group = panel(p).child(div().p(px(16.0)).child(heading(title, 15.0, p)));
-      for index in start..end {
-        let field = &editor.fields[index];
-        let (label, hint) = LABELS[index];
+      for (index, field) in editor.fields.iter().enumerate() {
+        let Some(&(_, label, hint)) = colors.iter().find(|(key, ..)| *key == field.key) else {
+          continue;
+        };
         let mut row = div()
           .flex()
           .flex_wrap()
@@ -477,5 +514,39 @@ impl Mako {
       });
     })
     .detach();
+  }
+}
+
+/// The key of a color in a theme file, its name and its use.
+type Words = (&'static str, &'static str, &'static str);
+
+/// The name of the color with this key in a theme file.
+fn label(key: &str) -> &'static str {
+  let mut colors = GROUPS.iter().flat_map(|(_, colors)| *colors);
+  colors.find(|(name, ..)| *name == key).map_or("", |(_, label, _)| label)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod label {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_names_each_color() {
+      let mut names: Vec<_> = Palette::dark().colors().iter().map(|(key, _)| label(key)).collect();
+      assert_eq!(
+        names.len(),
+        GROUPS.iter().map(|(_, colors)| colors.len()).sum::<usize>()
+      );
+      assert!(!names.contains(&""));
+      names.sort_unstable();
+      names.dedup();
+      assert_eq!(names.len(), 23);
+      assert_eq!(label("mako_on_accent"), "Text on the accent");
+    }
   }
 }
