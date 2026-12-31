@@ -134,15 +134,15 @@ mod tests {
 
   #[cfg(unix)]
   mod has_no_flush {
+    use pretty_assertions::assert_eq;
     use rustix::io::Errno;
 
     use super::*;
 
     #[test]
     fn it_tells_a_folder_that_has_no_flush_from_one_that_failed() {
-      assert!(has_no_flush(&Errno::INVAL.into()));
-      assert!(has_no_flush(&Errno::NOTSUP.into()));
-      assert!(!has_no_flush(&Errno::IO.into()));
+      let errors = [Errno::INVAL, Errno::NOTSUP, Errno::IO];
+      assert_eq!(errors.map(|errno| has_no_flush(&errno.into())), [true, true, false]);
     }
   }
 
