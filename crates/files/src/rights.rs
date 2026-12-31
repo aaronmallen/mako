@@ -19,13 +19,15 @@ pub use windows::{create_file, create_folder, make_private, owner, read, stop_ot
 /// everything anyway.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Rights {
-  /// Whether the user of this program owns it.
+  /// Whether the user of this program owns it, by the effective user ID on Unix. On Windows, the system, its
+  /// administrators and the identities `CREATOR OWNER` and `OWNER RIGHTS` count as this user too.
   pub is_own: bool,
   pub is_read_by_others: bool,
   pub is_written_by_others: bool,
 }
 
-/// Makes sure that this user owns a file or folder and that no other user can change it.
+/// Makes sure that this user owns a file or folder and that no other user can change it. On Windows it takes the other
+/// owners that `Rights::is_own` names too.
 pub fn check_own(path: &Path) -> Result<()> {
   let rights = read(path)?;
   let problem = if !rights.is_own {
