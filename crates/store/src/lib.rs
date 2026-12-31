@@ -85,11 +85,11 @@ impl Change<'_> {
       [host, &serde_json::to_string(looked)?],
       |row| row.get(0),
     )?;
+    let mut insert = self
+      .connection
+      .prepare_cached("INSERT INTO changes (docs, entry) VALUES (?1, ?2)")?;
     for entry in found {
-      self.connection.execute(
-        "INSERT INTO changes (docs, entry) VALUES (?1, ?2)",
-        params![docs, serde_json::to_string(entry)?],
-      )?;
+      insert.execute(params![docs, serde_json::to_string(entry)?])?;
     }
     Ok(())
   }
@@ -317,8 +317,11 @@ impl Store {
   pub fn drop_changes(&self, changes: &[i64]) -> Result<(), Error> {
     let mut connection = self.lock()?;
     let transaction = connection.transaction()?;
-    for change in changes {
-      transaction.execute("DELETE FROM changes WHERE id = ?1", [change])?;
+    {
+      let mut delete = transaction.prepare_cached("DELETE FROM changes WHERE id = ?1")?;
+      for change in changes {
+        delete.execute([change])?;
+      }
     }
     Ok(transaction.commit()?)
   }
@@ -745,6 +748,7 @@ mod tests {
         let waiting = store.changes("berry").unwrap();
         let (numbers, waiting): (Vec<i64>, Vec<Entry>) = waiting.into_iter().unzip();
         assert_eq!(waiting, entries);
+        store.drop_changes(&[]).unwrap();
         store.drop_changes(&numbers[..3]).unwrap();
         assert_eq!(store.changes("berry").unwrap(), [(numbers[3], entry("m1-4"))]);
         let change = store.begin().unwrap();
