@@ -74,7 +74,22 @@ impl Lock {
         }
         Err(error) => return Err(error.into()),
       }
-      let owner = read_in(&dir, LOCK).unwrap_or_default();
+      let owner = match read_in(&dir, LOCK) {
+        Ok(owner) => owner,
+        // What was seen before says nothing about the next lock.
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+          seen = None;
+          continue;
+        }
+        Err(error) if is_passing(&error) && refusals < 20 => {
+          seen = None;
+          refusals += 1;
+          drop(dir);
+          std::thread::sleep(STEP);
+          continue;
+        }
+        Err(error) => return Err(error.into()),
+      };
       match &seen {
         Some((known, since)) if *known == owner => {
           if since.elapsed() >= forgotten {
@@ -362,6 +377,18 @@ pub mod tests {
         assert!(matches!(write(), Err(Problem::Other(_))));
         assert_eq!(read(folder.path(), "notes.md").unwrap().as_deref(), Some("second"));
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+      }
+
+      #[cfg(unix)]
+      #[test]
+      fn it_leaves_a_lock_that_it_cannot_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(LOCK);
+        // No program can read this, whatever its rights.
+        std::os::unix::fs::symlink("nowhere", &path).unwrap();
+        let taken = Lock::take_after(within(folder.path()), folder.path(), Duration::ZERO);
+        assert!(matches!(taken, Err(Problem::Other(_))), "{taken:?}");
+        assert!(path.is_symlink());
       }
 
       #[test]
