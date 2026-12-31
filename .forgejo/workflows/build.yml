@@ -31,6 +31,21 @@ jobs:
       - uses: ./.forgejo/actions/setup
       - run: mise run lint
 
+  # The Mac also hosts the other runners, and tests that time an answer fail while those are busy.
+  test-macos:
+    if: ${{ !cancelled() }}
+    needs:
+      - lint
+      - test
+    runs-on: aa-ci-rust-macos
+    timeout-minutes: 60
+    steps:
+      - uses: https://github.com/actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.forgejo/actions/setup
+      - run: mise run test
+
   test:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -39,7 +54,6 @@ jobs:
       matrix:
         runner:
           - aa-ci-rust-linux
-          - aa-ci-rust-macos
           - aa-ci-rust-windows
     steps:
       - uses: https://github.com/actions/checkout@v7
