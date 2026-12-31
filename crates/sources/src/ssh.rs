@@ -515,21 +515,56 @@ Host key verification failed.\r
 
     #[tokio::test]
     async fn it_reads_the_same_as_an_agent_would() {
-      let over_ssh = look_with("same", "exec sh -c \"$last\"").await.unwrap();
-      let direct = inventory::read().unwrap();
-      // Packages, addresses and ports can change between the two, and a disk can take too long. So this compares what
-      // was read, and not what came of it.
-      let kinds = |inventory: &Inventory| {
-        let facts = inventory.facts();
-        let software = inventory.software().iter().map(|source| source.name().clone());
-        let containers = inventory.containers().iter().map(|source| source.name().clone());
-        (
-          (facts.computer().clone(), facts.cpu().clone(), facts.kernel().clone()),
-          (facts.memory().clone(), facts.system().clone()),
-          software.chain(containers).collect::<Vec<_>>(),
-        )
-      };
-      assert_eq!(kinds(&over_ssh), kinds(&direct));
+      let folder = tempfile::tempdir().unwrap();
+      let file = |name: &str| folder.path().join(name);
+      let answer = [
+        "@@ on Linux",
+        "@@ system",
+        " PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"",
+        " 0",
+        "@@ kernel",
+        " 6.12.6-amd64",
+        " 0",
+        "@@ ports",
+        " tcp 00000000:0016 100",
+        " range 32768\t60999",
+        " 0",
+        "@@ pacman",
+        " zlib 1:1.3.1-2",
+        " 0",
+        "@@ docker",
+        " /db|postgres:18|sha256:bb|true|{}",
+        " 0",
+        "@@ end",
+      ];
+      // It hears the whole script first, as a shell on a host does.
+      let script = format!(
+        "[ \"$last\" = 'sh -s' ] && cat > '{}' && cat '{}'",
+        file("script").display(),
+        file("answer").display()
+      );
+      let text = answer.join("\n");
+      std::fs::write(file("answer"), &text).unwrap();
+      let inventory = look_with("same", &script).await.unwrap();
+      assert_eq!(inventory, inventory::parse(&text).unwrap());
+      assert_eq!(std::fs::read_to_string(file("script")).unwrap(), inventory::SCRIPT);
+      assert!(inventory.facts().kernel().read().is_some());
+      assert!(inventory.ports().read().is_some());
+      assert!(
+        inventory
+          .software()
+          .iter()
+          .any(|source| source.items().read().is_some())
+      );
+      assert!(
+        inventory
+          .containers()
+          .iter()
+          .any(|source| source.items().read().is_some())
+      );
+      std::fs::write(file("answer"), answer[..answer.len() - 1].join("\n")).unwrap();
+      let error = look_with("same", &script).await.unwrap_err();
+      assert_eq!(error, "the look ended half way");
     }
 
     #[tokio::test]
