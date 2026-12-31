@@ -176,10 +176,19 @@ fn it_sets_replaces_and_removes_the_address() {
   assert_eq!(lab.says("outside-origin"), "https://ping.example.com/…");
   assert!(lab.says("outside-summary").starts_with("Answers. Last call at "));
   lab.stage.save("outside-saved");
-  lab.pass("the badge stays", |stage| {
-    std::thread::sleep(Duration::from_millis(100));
-    !stage.shows("alert-saved")
-  });
+  let saved_at = lab.stage.read(|mako| mako.alerts.saved_at()).unwrap();
+  for (after, is_shown) in [(3999, true), (4000, false)] {
+    let mako = lab.stage.mako.clone();
+    lab.stage.cx.update(|cx| {
+      mako.update(cx, |mako, cx| {
+        let watcher = mako.monitor.watcher();
+        mako.alerts.follow(watcher, saved_at + after, cx);
+        cx.notify();
+      })
+    });
+    lab.stage.draw();
+    assert_eq!(lab.stage.shows("alert-saved"), is_shown, "after {after} ms");
+  }
 
   lab.stage.click("outside-main");
   assert!(!lab.stage.shows("outside-origin"));

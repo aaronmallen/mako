@@ -144,6 +144,12 @@ impl AlertsScreen {
   pub const fn filter(&self) -> &gpui_kit::Entity<gpui_kit::component::input::InputState> {
     self.open.filter()
   }
+
+  /// When the part that says "Saved" was saved.
+  #[cfg(test)]
+  pub fn saved_at(&self) -> Option<i64> {
+    self.saved.map(|(_, at)| at)
+  }
 }
 
 impl Mako {
