@@ -906,9 +906,12 @@ mod tests {
     fn it_answers_two_groups_while_the_third_takes_long() {
       let folder = without_awk();
       let check = |shell: &[&str], path, slow: &str| {
+        // The slow group ends when this file goes, so no slow computer lets it end before the others.
+        let hold = tempfile::NamedTempFile::new().unwrap();
+        let wait = format!("while [ -e '{}' ]; do sleep 0.1; done; ", hold.path().display());
         let functions: Vec<String> = ["gpu", "quick", "slow"]
           .iter()
-          .map(|name| format!("{name}() {{ {}echo; }}", if *name == slow { "sleep 2; " } else { "" }))
+          .map(|name| format!("{name}() {{ {}echo; }}", if *name == slow { wait.as_str() } else { "" }))
           .collect();
         let mut host = Host::start(shell, &with_functions(&functions.join("\n")), path);
         host.send(&format!("read {slow}\n"));
@@ -928,6 +931,7 @@ mod tests {
             }
           }
         }
+        drop(hold);
         while host.line() != format!("{slow} >") {}
       };
       std::thread::scope(|scope| {
