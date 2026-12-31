@@ -13,6 +13,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   `.watcher.json.backup`.
 - After you pick a docs folder, Changes and a host's log show the first entries at once. They could say "0 entries" and
   wait behind "Show them".
+- When an agent stands still for a while, such as in a paused container, it no longer drops your request for approval or
+  a stream faster than once a second. Update the agents on your hosts for it.
 
 ### Security
 

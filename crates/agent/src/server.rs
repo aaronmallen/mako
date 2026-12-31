@@ -314,6 +314,8 @@ async fn talk(
   let mut history_sent = heard;
   let mut ping = interval(PING);
   ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+  // The pings since it last said something. An agent that stood still sent none, and cannot blame a Mako for that time.
+  let mut unanswered = 0;
   let mut update = orders.subscribe();
   loop {
     tokio::select! {
@@ -336,14 +338,16 @@ async fn talk(
       }
       _ = ping.tick(), if asker.is_open() || feed.as_ref().is_some_and(|feed| feed.is_fast) => {
         let last = if asker.is_open() { heard } else { heard.max(history_sent) };
-        if last.elapsed() > SILENCE {
+        if unanswered >= 2 && last.elapsed() > SILENCE {
           return Ok(());
         }
         send(&mut socket, Message::Ping(Default::default())).await?;
+        unanswered += 1;
       }
       standing = visitor.news() => send(&mut socket, message(&Response::Approval(standing))).await?,
       incoming = socket.next() => {
         heard = Instant::now();
+        unanswered = 0;
         let text = match incoming.transpose()? {
           Some(Message::Text(text)) => text,
           Some(message) if !message.is_close() => continue,
@@ -2594,6 +2598,17 @@ mod tests {
       assert_eq!(seeded.count(), 2);
       assert!(first.memory().total() > 0);
       assert!(second.at() > first.at());
+    }
+
+    #[tokio::test]
+    async fn it_keeps_a_fast_stream_after_it_stood_still_itself() {
+      let agent = Agent::start_here();
+      let mut socket = agent.stream_at(200).await;
+      tokio::time::pause();
+      assert!(hold(&mut socket, 1).await);
+      tokio::time::advance(Duration::from_secs(60)).await;
+      assert!(hold(&mut socket, 1).await);
+      assert!(!hold(&mut socket, 29).await);
     }
 
     #[tokio::test]
