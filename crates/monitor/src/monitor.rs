@@ -3098,6 +3098,8 @@ pub mod tests {
     }
 
     mod follow_collecting {
+      use pretty_assertions::assert_eq;
+
       use super::{key_owner::wait, *};
 
       #[test]
