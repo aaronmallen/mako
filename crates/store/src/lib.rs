@@ -110,17 +110,32 @@ impl Change<'_> {
   pub fn trust(&self, host: &str, certificate: &str) -> Result<(), Error> {
     trust(&self.connection, host, certificate)
   }
+
+  /// Undoes what has no commit and puts the settings back. It gives each step that failed.
+  fn clean_up(&self) -> Vec<(&'static str, rusqlite::Error)> {
+    let connection = &self.connection;
+    let mut steps = vec![("roll back", roll_back(connection))];
+    if let Some((sync, full)) = self.restore {
+      steps.push((
+        "restore `synchronous` in",
+        connection.pragma_update(None, "synchronous", sync),
+      ));
+      steps.push((
+        "restore `fullfsync` in",
+        connection.pragma_update(None, "fullfsync", full),
+      ));
+    }
+    steps
+      .into_iter()
+      .filter_map(|(step, result)| Some((step, result.err()?)))
+      .collect()
+  }
 }
 
 impl Drop for Change<'_> {
   fn drop(&mut self) {
-    // A commit that worked leaves nothing to undo.
-    if !self.connection.is_autocommit() {
-      let _ = self.connection.execute_batch("ROLLBACK");
-    }
-    if let Some((sync, full)) = self.restore {
-      let _ = self.connection.pragma_update(None, "synchronous", sync);
-      let _ = self.connection.pragma_update(None, "fullfsync", full);
+    for (step, error) in self.clean_up() {
+      log::error!("cannot {step} the history after a change: {error}");
     }
   }
 }
@@ -236,7 +251,7 @@ impl Store {
 
   /// Waits for its turn to write, so a database that is locked fails here, before anything changed.
   pub fn begin(&self) -> Result<Change<'_>, Error> {
-    let connection = self.lock();
+    let connection = self.lock()?;
     connection.execute_batch("BEGIN IMMEDIATE")?;
     Ok(Change {
       connection,
@@ -246,7 +261,7 @@ impl Store {
 
   /// Commits the ID and the history together, with a sync of the write-ahead log before returning.
   pub fn begin_import(&self, id: &str) -> Result<Change<'_>, Error> {
-    let connection = self.lock();
+    let connection = self.lock()?;
     let sync = connection.pragma_query_value(None, "synchronous", |row| row.get(0))?;
     let full = connection.pragma_query_value(None, "fullfsync", |row| row.get(0))?;
     let change = Change {
@@ -266,7 +281,7 @@ impl Store {
   pub fn certificate(&self, host: &str) -> Result<Option<String>, Error> {
     Ok(
       self
-        .lock()
+        .lock()?
         .query_row("SELECT sha256 FROM certificates WHERE host = ?1", [host], |row| {
           row.get(0)
         })
@@ -276,7 +291,7 @@ impl Store {
 
   /// The changes of a host that wait for its docs, the oldest first, each with a number to drop it by.
   pub fn changes(&self, host: &str) -> Result<Vec<(i64, Entry)>, Error> {
-    let connection = self.lock();
+    let connection = self.lock()?;
     let mut statement = connection.prepare_cached(
       "SELECT changes.id, entry FROM changes JOIN docs ON docs.id = changes.docs WHERE host = ?1 ORDER BY changes.id",
     )?;
@@ -291,7 +306,7 @@ impl Store {
 
   /// Drops changes that are in the docs.
   pub fn drop_changes(&self, changes: &[i64]) -> Result<(), Error> {
-    let mut connection = self.lock();
+    let mut connection = self.lock()?;
     let transaction = connection.transaction()?;
     for change in changes {
       transaction.execute("DELETE FROM changes WHERE id = ?1", [change])?;
@@ -301,7 +316,7 @@ impl Store {
 
   /// What Mako remembers about the files of a host, or an empty text.
   pub fn files(&self, host: &str) -> Result<String, Error> {
-    files(&self.lock(), host)
+    files(&*self.lock()?, host)
   }
 
   /// The averages from `from` up to but not at `to`, in at most so many points.
@@ -313,7 +328,7 @@ impl Store {
     } else {
       "readings"
     };
-    let connection = self.lock();
+    let connection = self.lock()?;
     let mut statement = connection.prepare_cached(&format!(
       "SELECT (at - :from) / :bucket * :bucket + :from AS bucket_at, avg(cpu), avg(disk), avg(download), avg(gpu),
               avg(latency), avg(load), avg(memory), avg(upload)
@@ -336,7 +351,7 @@ impl Store {
       .filter(|reading| reading.at() / ROLLUP_MS * ROLLUP_MS >= oldest)
       .copied()
       .collect();
-    let mut connection = self.lock();
+    let mut connection = self.lock()?;
     let transaction = connection.transaction()?;
     record(&transaction, host, &kept)?;
     transaction.execute(
@@ -349,7 +364,7 @@ impl Store {
   /// Keeps what Mako remembers about the files of a host, unless that is no longer what it was. It returns whether it
   /// did.
   pub fn keep_files(&self, host: &str, before: &str, files: &str) -> Result<bool, Error> {
-    let connection = self.lock();
+    let connection = self.lock()?;
     if before.is_empty() {
       connection.execute("INSERT OR IGNORE INTO docs (host) VALUES (?1)", [host])?;
     }
@@ -363,7 +378,7 @@ impl Store {
   /// The time of the newest reading. When only averages are left, it is the start of the newest one, so up to ten
   /// minutes early.
   pub fn latest(&self, host: &str) -> Result<Option<i64>, Error> {
-    Ok(self.lock().query_row(
+    Ok(self.lock()?.query_row(
       "SELECT coalesce((SELECT max(at) FROM readings WHERE host = ?1), (SELECT max(at) FROM rollups WHERE host = ?1))",
       [host],
       |row| row.get(0),
@@ -372,29 +387,32 @@ impl Store {
 
   /// What the looks at a host left, or nothing before the first one.
   pub fn looked(&self, host: &str) -> Result<Looked, Error> {
-    looked(&self.lock(), host)
+    looked(&*self.lock()?, host)
   }
 
   pub fn prune(&self, now: i64, keep: Duration) -> Result<(), Error> {
-    let connection = self.lock();
+    let connection = self.lock()?;
     connection.execute("DELETE FROM readings WHERE at < ?1", [oldest_detail(now)])?;
     connection.execute("DELETE FROM rollups WHERE at < ?1", [now - keep.as_millis() as i64])?;
     Ok(())
   }
 
   pub fn record(&self, host: &str, readings: &[Reading]) -> Result<(), Error> {
-    let mut connection = self.lock();
+    let mut connection = self.lock()?;
     let transaction = connection.transaction()?;
     record(&transaction, host, readings)?;
     Ok(transaction.commit()?)
   }
 
   pub fn trust(&self, host: &str, certificate: &str) -> Result<(), Error> {
-    trust(&self.lock(), host, certificate)
+    trust(&*self.lock()?, host, certificate)
   }
 
-  fn lock(&self) -> MutexGuard<'_, Connection> {
-    self.connection.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+  /// Waits for the connection. When a change before could not undo itself, this tries again and gives none until it can.
+  fn lock(&self) -> Result<MutexGuard<'_, Connection>, Error> {
+    let connection = self.connection.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    roll_back(&connection)?;
+    Ok(connection)
   }
 }
 
@@ -491,6 +509,14 @@ fn record(connection: &Connection, host: &str, readings: &[Reading]) -> Result<(
   Ok(())
 }
 
+/// Ends a transaction that has no commit. After a commit there is none.
+fn roll_back(connection: &Connection) -> rusqlite::Result<()> {
+  if connection.is_autocommit() {
+    return Ok(());
+  }
+  connection.execute_batch("ROLLBACK")
+}
+
 fn trust(connection: &Connection, host: &str, certificate: &str) -> Result<(), Error> {
   connection.execute(
     "INSERT OR REPLACE INTO certificates (host, sha256) VALUES (?1, ?2)",
@@ -526,6 +552,64 @@ mod tests {
 
   mod change {
     use super::*;
+
+    mod clean_up {
+      use pretty_assertions::assert_eq;
+      use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
+
+      use super::*;
+
+      /// Lets the connection do nothing that this test turns down.
+      fn deny(connection: &mut Connection, is_denied: fn(&AuthAction<'_>) -> bool) {
+        connection
+          .authorizer(Some(move |context: AuthContext<'_>| {
+            if is_denied(&context.action) {
+              Authorization::Deny
+            } else {
+              Authorization::Allow
+            }
+          }))
+          .unwrap();
+      }
+
+      fn steps(change: &Change<'_>) -> Vec<&'static str> {
+        change.clean_up().into_iter().map(|(step, _)| step).collect()
+      }
+
+      #[test]
+      fn it_keeps_everyone_out_of_a_change_that_it_cannot_undo() {
+        let (_directory, store) = store();
+        store.trust("pi", "old").unwrap();
+        deny(&mut store.lock().unwrap(), |action| {
+          matches!(
+            action,
+            AuthAction::Transaction {
+              operation: TransactionOperation::Rollback
+            }
+          )
+        });
+        let change = store.begin().unwrap();
+        change.trust("pi", "new").unwrap();
+        assert_eq!(steps(&change), ["roll back"]);
+        drop(change);
+        assert!(store.certificate("pi").is_err());
+        assert!(store.trust("nas", "abc").is_err());
+        assert!(store.begin().is_err());
+        deny(&mut store.connection.lock().unwrap(), |_| false);
+        assert_eq!(store.certificate("pi").unwrap().as_deref(), Some("old"));
+        assert_eq!(store.certificate("nas").unwrap(), None);
+      }
+
+      #[test]
+      fn it_names_each_setting_that_it_cannot_restore() {
+        let (_directory, store) = store();
+        let mut change = store.begin_import("first").unwrap();
+        deny(&mut change.connection, |action| {
+          matches!(action, AuthAction::Pragma { .. })
+        });
+        assert_eq!(steps(&change), ["restore `synchronous` in", "restore `fullfsync` in"]);
+      }
+    }
 
     mod forget {
       use pretty_assertions::assert_eq;
@@ -587,7 +671,7 @@ mod tests {
         change.commit().unwrap();
         assert_eq!(store.looked("berry").unwrap(), Looked::default());
         assert_eq!(store.changes("berry").unwrap(), []);
-        let left: u32 = (store.lock())
+        let left: u32 = (store.lock().unwrap())
           .query_row("SELECT count(*) FROM changes", [], |row| row.get(0))
           .unwrap();
         assert_eq!(left, 0);
@@ -653,7 +737,7 @@ mod tests {
       fn it_keeps_the_id_and_the_history_together_and_restores_both_settings() {
         let (folder, store) = store();
         let path = folder.path().join("nested/history.db");
-        let before = sync(&store.lock());
+        let before = sync(&store.lock().unwrap());
         assert_eq!(before, (1, false));
         for (id, commit) in [("first", true), ("next", false)] {
           let change = store.begin_import(id).unwrap();
@@ -664,12 +748,12 @@ mod tests {
           } else {
             drop(change);
           }
-          assert_eq!(sync(&store.lock()), before);
+          assert_eq!(sync(&store.lock().unwrap()), before);
           assert_eq!(store.certificate(id).unwrap().is_some(), commit);
           assert_eq!(Store::has_import(&path, id).unwrap(), commit);
         }
         assert!(store.begin_import("first").is_err());
-        assert_eq!(sync(&store.lock()), before);
+        assert_eq!(sync(&store.lock().unwrap()), before);
         store.begin_import("last").unwrap().commit().unwrap();
         drop(store);
         assert!(Store::has_import(&path, "first").unwrap());

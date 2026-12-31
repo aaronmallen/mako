@@ -20,4 +20,5 @@ thiserror.workspace = true
 [dev-dependencies]
 mako-files = { features = ["stand-in"], workspace = true }
 pretty_assertions.workspace = true
+rusqlite = { features = ["hooks"], workspace = true }
 tempfile.workspace = true
