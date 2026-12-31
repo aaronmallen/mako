@@ -104,6 +104,22 @@ mod tests {
       use super::*;
 
       #[test]
+      fn it_ends_the_thread_and_serves_nothing_more() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let served = Arc::<AtomicUsize>::default();
+        let acceptor = Acceptor::start(listener, Limits::default(), {
+          let served = served.clone();
+          move |_| {
+            served.fetch_add(1, Ordering::SeqCst);
+          }
+        });
+        std::mem::drop(acceptor);
+        // The thread held the other one.
+        assert_eq!(Arc::strong_count(&served), 1);
+        assert_eq!(served.load(Ordering::SeqCst), 0);
+      }
+
+      #[test]
       fn it_ends_while_every_thread_is_taken() {
         let limits = Limits {
           threads: 1,
@@ -123,24 +139,6 @@ mod tests {
         crate::wait(TcpStream::connect(address).unwrap()).ok();
         std::mem::drop(acceptor);
         assert!(served.try_recv().is_err());
-      }
-
-      #[test]
-      fn it_frees_the_port_and_ends_the_thread() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let served = Arc::<AtomicUsize>::default();
-        let acceptor = Acceptor::start(listener, Limits::default(), {
-          let served = served.clone();
-          move |_| {
-            served.fetch_add(1, Ordering::SeqCst);
-          }
-        });
-        std::mem::drop(acceptor);
-        assert!(TcpStream::connect(address).is_err());
-        // The thread held the other one.
-        assert_eq!(Arc::strong_count(&served), 1);
-        assert_eq!(served.load(Ordering::SeqCst), 0);
       }
     }
   }

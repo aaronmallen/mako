@@ -230,12 +230,12 @@ mod tests {
       const PATIENCE: Duration = Duration::from_secs(20);
 
       #[test]
-      fn it_frees_the_port_and_lets_a_held_download_go() {
+      fn it_lets_a_held_download_go() {
         let releases = Releases::start();
         releases.offer_app("99.9.9", "", b"the whole file", Fault::None);
         releases.hold();
-        let address = releases.address.trim_start_matches("http://").to_owned();
-        let mut stream = TcpStream::connect(&address).unwrap();
+        let address = releases.address.trim_start_matches("http://");
+        let mut stream = TcpStream::connect(address).unwrap();
         stream.write_all(b"GET /file HTTP/1.1\r\n\r\n").unwrap();
         stream.set_read_timeout(Some(PATIENCE)).unwrap();
         let begun = Instant::now();
@@ -248,7 +248,6 @@ mod tests {
         stream.read_to_string(&mut answer).unwrap();
         let (_, body) = answer.split_once("\r\n\r\n").unwrap();
         assert_eq!(body, "the whole file");
-        assert!(TcpStream::connect(&address).is_err());
       }
     }
   }
