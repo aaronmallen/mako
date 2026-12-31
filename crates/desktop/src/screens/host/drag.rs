@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use gpui_kit::{CursorStyle, Render, canvas};
 use mako_config::Place;
 
@@ -7,7 +9,10 @@ use super::*;
 pub(super) struct Drag {
   bars: [Rc<Cell<Bounds<Pixels>>>; 6],
   boxes: [Rc<Cell<Bounds<Pixels>>>; 6],
+  last: Option<(Pixels, Instant)>,
+  offset: Pixels,
   pub(super) panel: Option<Panel>,
+  speed: f32,
 }
 
 impl Drag {
@@ -16,6 +21,40 @@ impl Drag {
     canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {})
       .absolute()
       .inset_0()
+  }
+
+  pub(super) fn scroll(&mut self, page: &ScrollHandle, window: &mut Window) {
+    let pointer = window.mouse_position();
+    let bounds = page.bounds();
+    let now = Instant::now();
+    self.offset = px(0.);
+    let Some((previous, at)) = self.last.replace((pointer.y, now)) else {
+      return;
+    };
+    let up = pointer.y < previous || self.speed > 0.;
+    let down = pointer.y > previous || self.speed < 0.;
+    let from_top = f32::from(pointer.y - bounds.top());
+    let from_bottom = f32::from(bounds.bottom() - pointer.y);
+    let speed = if pointer.x < bounds.left() || pointer.x > bounds.right() {
+      0.
+    } else if up && from_top < 48. {
+      900. * (1. - from_top.max(0.) / 48.)
+    } else if down && from_bottom < 48. {
+      -900. * (1. - from_bottom.max(0.) / 48.)
+    } else {
+      0.
+    };
+    let mut offset = page.offset();
+    let end = -page.max_offset().y;
+    if self.speed * speed > 0. {
+      offset.y = (offset.y + px(self.speed * now.duration_since(at).as_secs_f32())).clamp(end, px(0.));
+      self.offset = offset.y - page.offset().y;
+      page.set_offset(offset);
+    }
+    self.speed = speed;
+    if (speed > 0. && offset.y < px(0.)) || (speed < 0. && offset.y > end) {
+      window.request_animation_frame();
+    }
   }
 }
 
@@ -63,6 +102,8 @@ impl Mako {
       .cursor(CursorStyle::OpenHand)
       .on_drag(panel, move |_, _, _, cx| {
         mako.update(cx, |this, cx| {
+          this.host_screen.drag.last = None;
+          this.host_screen.drag.speed = 0.;
           this.host_screen.drag.panel = Some(panel);
           this.host_screen.hover = None;
           cx.notify();
@@ -149,7 +190,9 @@ impl Mako {
         })
         .child(div().min_w(px(0.)).w_full().whitespace_normal().child(text))
     };
-    let area = screen.drag.boxes[open as usize].get();
+    let mut area = screen.drag.boxes[open as usize].get();
+    // The measured box still has its position from the last frame.
+    area.origin.y += screen.drag.offset;
     let page = self.scroll.bounds();
     let bar = if tabs.len() > 1 {
       screen.drag.bars[open as usize].get().size.height

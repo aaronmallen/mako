@@ -522,6 +522,33 @@ fn it_reveals_an_app_when_the_keyboard_reaches_it() {
 }
 
 #[test]
+fn it_scrolls_a_drag_from_processes_to_above_cpu() {
+  let mut stage = arranged("");
+  stage.resize(1360., 860.);
+  stage.press(&["end"]);
+  let page = stage.read(|mako| mako.scroll.clone());
+  let mut edge = page.bounds().center();
+  edge.x = stage.area("panel-Cpu").center().x;
+  edge.y = page.bounds().top() + px(30.);
+  let start = page.offset();
+  stage.pointer(edge, false, false);
+  stage.draw();
+  assert_eq!(page.offset(), start);
+  begin(&mut stage, "handle-Tasks");
+  stage.pointer(edge, true, false);
+  stage.wait("CPU scrolled under the pointer", |stage| {
+    stage.area("panel-Cpu").top() < edge.y
+      && stage.area("panel-Cpu").bottom() > edge.y + px(180.)
+      && stage.area("Above: Cpu").contains(&edge)
+  });
+  stage.release(edge);
+  assert_eq!(
+    layout(&stage),
+    Layout::first(&Panel::ALL, &Panel::ALL).moved(Panel::Tasks, Panel::Cpu, Place::Above)
+  );
+}
+
+#[test]
 fn it_scrolls_apps_under_the_heading_and_keeps_the_offset_across_tabs() {
   let mut stage = arranged("layout = [[['tasks','cpu'],['gpu']]]");
   stage.change_host(1, &Event::Snapshot(Box::new(apps(200))));
@@ -545,6 +572,37 @@ fn it_scrolls_apps_under_the_heading_and_keeps_the_offset_across_tabs() {
     stage.label("tasks-empty").as_deref(),
     Some("No name matches this filter.")
   );
+}
+
+#[test]
+fn it_scrolls_down_until_the_pointer_leaves_the_edge_or_the_drag_ends() {
+  let mut stage = arranged("");
+  stage.resize(1360., 860.);
+  let page = stage.read(|mako| mako.scroll.clone());
+  let middle = page.bounds().center();
+  let mut edge = middle;
+  edge.y = page.bounds().bottom() - px(4.);
+  begin(&mut stage, "handle-Cpu");
+  stage.pointer(edge, true, false);
+  stage.wait("the page moved", |_| page.offset().y < px(-60.));
+  stage.pointer(middle, true, false);
+  let stopped = page.offset();
+  stage.draw();
+  assert_eq!(page.offset(), stopped);
+  stage.send(gpui_kit::PlatformInput::Scroll(gpui_kit::ScrollEvent {
+    delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-80.))),
+    position: middle,
+    ..Default::default()
+  }));
+  assert!(stage.shows("Above: Gpu"));
+  assert!(page.offset().y < stopped.y);
+  stage.pointer(edge, true, false);
+  stage.press(&["escape"]);
+  let stopped = page.offset();
+  stage.draw();
+  assert_eq!(page.offset(), stopped);
+  stage.release(edge);
+  assert_eq!(layout(&stage), None);
 }
 
 #[test]
