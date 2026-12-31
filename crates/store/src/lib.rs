@@ -634,6 +634,52 @@ mod tests {
       }
     }
 
+    mod forget_docs {
+      use mako_model::EntryKind;
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_forgets_the_docs_of_one_host_and_no_readings() {
+        let (_directory, store) = store();
+        let hosts = ["nas", "pi"];
+        let entry = |host: &str| Entry::new(EntryKind::Changes, 1, 7).with_id(format!("{host}-1"));
+        let looked = |host: &str| Looked::default().with_series(host.into()).with_number(1);
+        let change = store.begin().unwrap();
+        for host in hosts {
+          change.keep_look(host, &looked(host), &[entry(host)]).unwrap();
+        }
+        change.commit().unwrap();
+        for host in hosts {
+          store.record(host, &[cpu(1, 1.0)]).unwrap();
+        }
+        let change = store.begin().unwrap();
+        change.forget_docs("nas").unwrap();
+        change.commit().unwrap();
+        let entries = |host| {
+          let changes = store.changes(host).unwrap().into_iter();
+          changes.map(|(_, entry)| entry).collect::<Vec<_>>()
+        };
+        assert_eq!(
+          (store.looked("nas").unwrap(), entries("nas")),
+          (Looked::default(), vec![])
+        );
+        assert_eq!(
+          (store.looked("pi").unwrap(), entries("pi")),
+          (looked("pi"), vec![entry("pi")])
+        );
+        let left: u32 = (store.lock().unwrap())
+          .query_row("SELECT count(*) FROM changes", [], |row| row.get(0))
+          .unwrap();
+        assert_eq!(left, 1);
+        for host in hosts {
+          assert_eq!(store.latest(host).unwrap(), Some(1));
+          assert_eq!(averages(&store, host), [1.0]);
+        }
+      }
+    }
+
     mod keep_look {
       use mako_model::EntryKind;
       use pretty_assertions::assert_eq;
