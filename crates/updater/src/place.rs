@@ -3,7 +3,7 @@
 use std::{
   fs::{File, OpenOptions},
   io::{ErrorKind, Read, Seek},
-  path::Path,
+  path::{Path, PathBuf},
   process::{Command, Stdio},
   time::{Duration, Instant},
 };
@@ -122,8 +122,8 @@ pub fn printed_version(program: &Path) -> Result<String, Silence> {
     .ok_or_else(|| Silence::Broken("it printed no version".to_owned()))
 }
 
-/// Removes the versions that updates moved aside, and says whether all are gone. One that still runs stays. Only Windows
-/// has any.
+/// Removes the versions that updates moved aside, and says whether all are gone. One that still runs stays, and what
+/// this could not list counts as still there. Only Windows has any.
 pub fn remove_old(program: &Path) -> bool {
   let (Some(folder), Some(stem)) = (program.parent(), program.file_stem()) else {
     return true;
@@ -131,19 +131,10 @@ pub fn remove_old(program: &Path) -> bool {
   if !cfg!(windows) {
     return true;
   }
-  let stem = stem.to_string_lossy();
-  let mut are_gone = true;
-  for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-    let name = entry.file_name();
-    let name = name.to_string_lossy();
-    let middle = name.strip_prefix(&*stem).and_then(|rest| rest.strip_suffix(".old"));
-    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    // An agent at 26.12.1 gave the file no number.
-    if middle.is_some_and(|middle| middle.is_empty() || middle.strip_prefix('.').is_some_and(is_number)) {
-      are_gone &= std::fs::remove_file(entry.path()).is_ok();
-    }
-  }
-  are_gone
+  std::fs::read_dir(folder).is_ok_and(|entries| {
+    let files = entries.map(|entry| Ok(entry?.path()));
+    remove_old_files(files, &stem.to_string_lossy())
+  })
 }
 
 /// Moves a new program to `path`.
@@ -175,6 +166,25 @@ fn has_no_locks(error: &std::io::Error) -> bool {
 /// Whether the program did not start since the file, or what it needs to run, is no good.
 fn is_no_program(error: &std::io::Error) -> bool {
   error.kind() == ErrorKind::NotFound || error.raw_os_error().is_some_and(|code| NO_PROGRAM.contains(&code))
+}
+
+/// Removes the old files of the program with this name, and goes on after one that it could not list or remove.
+fn remove_old_files(files: impl Iterator<Item = std::io::Result<PathBuf>>, stem: &str) -> bool {
+  let mut are_gone = true;
+  for file in files {
+    let Ok(file) = file else {
+      are_gone = false;
+      continue;
+    };
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let middle = name.strip_prefix(stem).and_then(|rest| rest.strip_suffix(".old"));
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    // An agent at 26.12.1 gave the file no number.
+    if middle.is_some_and(|middle| middle.is_empty() || middle.strip_prefix('.').is_some_and(is_number)) {
+      are_gone &= std::fs::remove_file(&file).is_ok();
+    }
+  }
+  are_gone
 }
 
 fn text(file: &mut File) -> std::io::Result<String> {
@@ -292,6 +302,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn it_does_not_say_that_all_are_gone_from_a_folder_it_cannot_read() {
+      let folder = tempfile::tempdir().unwrap();
+      assert!(!remove_old(&folder.path().join("missing/mako-agent.exe")));
+    }
+
+    #[test]
     fn it_removes_only_what_an_update_moved_aside() {
       let folder = tempfile::tempdir().unwrap();
       let names = [
@@ -306,6 +322,21 @@ mod tests {
       assert!(remove_old(&folder.path().join("mako-agent.exe")));
       let is_there = names.map(|name| folder.path().join(name).exists());
       assert_eq!(is_there, [false, true, false, true]);
+    }
+  }
+
+  mod remove_old_files {
+    use super::*;
+
+    #[test]
+    fn it_goes_on_after_an_entry_that_it_cannot_read() {
+      let folder = tempfile::tempdir().unwrap();
+      let old = folder.path().join("mako-agent.0.old");
+      std::fs::write(&old, "").unwrap();
+      let files = [Err(ErrorKind::Other.into()), Ok(old.clone())];
+      assert!(!remove_old_files(files.into_iter(), "mako-agent"));
+      assert!(!old.exists());
+      assert!(remove_old_files(std::iter::empty(), "mako-agent"));
     }
   }
 
