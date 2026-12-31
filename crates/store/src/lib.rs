@@ -355,13 +355,12 @@ impl Store {
   /// Records readings from before now, of any age. It keeps only what `prune` would leave of them.
   pub fn import(&self, host: &str, readings: &[Reading], now: i64, keep: Duration) -> Result<(), Error> {
     let oldest = now - keep.as_millis() as i64;
-    let kept: Vec<Reading> = (readings.iter())
-      .filter(|reading| reading.at() / ROLLUP_MS * ROLLUP_MS >= oldest)
-      .copied()
-      .collect();
+    let kept = readings
+      .iter()
+      .filter(|reading| reading.at() / ROLLUP_MS * ROLLUP_MS >= oldest);
     let mut connection = self.lock()?;
     let transaction = connection.transaction()?;
-    record(&transaction, host, &kept)?;
+    record(&transaction, host, kept)?;
     transaction.execute(
       "DELETE FROM readings WHERE host = ?1 AND at < ?2",
       params![host, oldest_detail(now)],
@@ -503,19 +502,20 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Reading> {
 }
 
 /// Writes readings, and works out the averages that they change.
-fn record(connection: &Connection, host: &str, readings: &[Reading]) -> Result<(), Error> {
-  let (Some(first), Some(last)) = (
-    readings.iter().map(Reading::at).min(),
-    readings.iter().map(Reading::at).max(),
-  ) else {
-    return Ok(());
-  };
+fn record<'a>(
+  connection: &Connection,
+  host: &str,
+  readings: impl IntoIterator<Item = &'a Reading>,
+) -> Result<(), Error> {
+  let (mut first, mut last) = (i64::MAX, i64::MIN);
   {
     let mut insert = connection.prepare_cached(&format!(
       "INSERT INTO readings (host, at, cpu, disk, download, gpu, latency, load, memory, upload)
        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) {REPLACE}"
     ))?;
     for reading in readings {
+      first = first.min(reading.at());
+      last = last.max(reading.at());
       insert.execute(params![
         host,
         reading.at(),
@@ -529,6 +529,9 @@ fn record(connection: &Connection, host: &str, readings: &[Reading]) -> Result<(
         reading.upload(),
       ])?;
     }
+  }
+  if first > last {
+    return Ok(());
   }
   let mut average = connection.prepare_cached(&format!(
     "INSERT INTO rollups (host, at, cpu, disk, download, gpu, latency, load, memory, upload)
@@ -1027,6 +1030,18 @@ mod tests {
       use super::*;
 
       #[test]
+      fn it_clears_old_detail_also_when_it_keeps_no_reading() {
+        let (_directory, store) = store();
+        store.record("pi", &[cpu(0, 1.0), cpu(99 * HOUR, 2.0)]).unwrap();
+        store
+          .import("pi", &[cpu(HOUR, 3.0)], 100 * HOUR, Duration::from_secs(24 * 60 * 60))
+          .unwrap();
+        assert_eq!(cpus(&store.history("pi", 0, 24 * HOUR, 24).unwrap()), [0.0; 0]);
+        assert_eq!(store.latest("pi").unwrap(), Some(99 * HOUR));
+        assert_eq!(averages(&store, "pi"), [1.0]);
+      }
+
+      #[test]
       fn it_keeps_local_latency_even_after_pruning_the_detail() {
         let (_directory, store) = store();
         let keep = Duration::from_secs(7 * 24 * 60 * 60);
@@ -1272,6 +1287,22 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[test]
+      fn it_works_out_each_average_of_readings_in_any_order() {
+        let (_directory, store) = store();
+        store.record("pi", &[cpu(0, 1.0), cpu(3 * ROLLUP_MS, 1.0)]).unwrap();
+        let readings = [
+          cpu(2 * ROLLUP_MS, 5.0),
+          cpu(3 * ROLLUP_MS, 7.0),
+          cpu(0, 3.0),
+          cpu(ROLLUP_MS, 4.0),
+        ];
+        store.record("pi", &readings).unwrap();
+        assert_eq!(averages(&store, "pi"), [3.0, 4.0, 5.0, 7.0]);
+        store.record("pi", &[]).unwrap();
+        assert_eq!(averages(&store, "pi"), [3.0, 4.0, 5.0, 7.0]);
+      }
 
       #[test]
       fn it_works_out_the_average_again_when_a_reading_changes() {
