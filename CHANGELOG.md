@@ -42,7 +42,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   where to find it. A webhook address or key could have gone to that user.
 - Mako does not open a history that other users of the computer can open when it cannot stop that. It went on, and only
   its log said so. The error names the folder or file to close.
-- A host can no longer fill the memory of Mako with a false list of its ports.
+- A host can no longer fill the memory of Mako with a false list of its ports or packages.
 
 ## [26.12.4] - 2026-12-31
 

@@ -39,13 +39,14 @@ fn apk(lines: &[&str]) -> Vec<Package> {
     // An entry can also hold a version, a repository, or a `!` for what must stay out.
     .filter_map(|entry| entry.split(['<', '>', '=', '~', '@']).next())
     .collect();
-  let mut name = "";
+  let mut name = None;
   let mut packages = Vec::new();
   for line in lines {
     if let Some(found) = line.strip_prefix("P:") {
-      name = found;
+      name = Some(found);
     } else if let Some(version) = line.strip_prefix("V:")
-      && !name.starts_with('.')
+      // Each name counts for one version, or a host could make Mako copy a long one many times.
+      && let Some(name) = name.take().filter(|name| !name.starts_with('.'))
     {
       packages.push(Package::new(name, Some(version.to_owned()), Some(world.contains(name))));
     }
@@ -96,15 +97,22 @@ fn flatpak(lines: &[&str]) -> Vec<Package> {
     .collect()
 }
 
-fn homebrew(lines: &[&str], apps: &[Package]) -> Vec<Package> {
+/// Takes each app out of `apps` for the first cask that names it, and leaves nothing for the next one.
+fn homebrew(lines: &[&str], apps: &mut HashMap<String, Option<Package>>) -> Vec<Package> {
   lines
     .iter()
     .filter_map(|line| {
       let mut fields = line.split('\t');
       let (kind, name, version, detail) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
-      let app = apps.iter().find(|app| kind == "cask" && app.name() == detail);
-      let own = || Package::new(name, Some(version.to_owned()), Some(kind == "cask" || detail == "yes"));
-      Some(app.cloned().unwrap_or_else(own))
+      let is_cask = kind == "cask";
+      if let Some(app) = apps.get_mut(detail).filter(|_| is_cask) {
+        return app.take();
+      }
+      Some(Package::new(
+        name,
+        Some(version.to_owned()),
+        Some(is_cask || detail == "yes"),
+      ))
     })
     .collect()
 }
@@ -112,22 +120,27 @@ fn homebrew(lines: &[&str], apps: &[Package]) -> Vec<Package> {
 /// An app that Homebrew installed counts there alone, with the version that it has now. Many update themselves, and
 /// Homebrew does not notice.
 fn mac(frame: &Frame) -> Vec<Source<Package>> {
-  let casks: Vec<&str> = BREW
+  let casks: HashSet<&str> = BREW
     .iter()
     .flat_map(|section| frame.lines(section))
     .filter_map(|line| line.strip_prefix("cask\t")?.split('\t').nth(2))
     .collect();
-  let apps = frame.part("apps", |lines| Some(programs(lines)));
-  let (brewed, own): (Vec<Package>, Vec<Package>) = apps
-    .read()
-    .cloned()
-    .unwrap_or_default()
-    .into_iter()
-    .partition(|app| casks.contains(&app.name().as_str()));
+  let mut brewed = HashMap::new();
+  let apps = match frame.part("apps", |lines| Some(programs(lines))) {
+    Part::Read(all) => {
+      let (theirs, own): (Vec<Package>, Vec<Package>) =
+        all.into_iter().partition(|app| casks.contains(app.name().as_str()));
+      for app in theirs {
+        brewed.entry(app.name().clone()).or_insert(Some(app));
+      }
+      Part::Read(own)
+    }
+    part => part,
+  };
   let mut brew: Part<Vec<Package>> = Part::Missing;
   // A Mac with an Apple chip can have a second Homebrew for the programs of Intel.
   for section in BREW {
-    let packages = frame.part(section, |lines| Some(homebrew(lines, &brewed)));
+    let packages = frame.part(section, |lines| Some(homebrew(lines, &mut brewed)));
     brew = match (brew, packages) {
       (Part::Read(mut all), Part::Read(more)) => {
         all.extend(more);
@@ -138,10 +151,6 @@ fn mac(frame: &Frame) -> Vec<Source<Package>> {
       (_, packages) => packages,
     };
   }
-  let apps = match apps {
-    Part::Read(_) => Part::Read(own),
-    part => part,
-  };
   vec![
     Source::new("Applications", tidy(apps)),
     Source::new("Homebrew", tidy(brew)),
@@ -373,6 +382,28 @@ mod tests {
     }
 
     #[test]
+    fn it_reads_both_places_of_homebrew_and_shows_a_shared_app_once() {
+      let text = "@@ on Darwin\n@@ apps\n Firefox\t146.0.1\n Firefox\t99.0\n Keynote\t14.5\n 0\n\
+                  @@ brew/opt/homebrew\n formula\tFirefox\t1.0\tFirefox\n cask\tfirefox\t145.0\tFirefox\n \
+                  cask\tgone\t2.0\tGone\n 0\n@@ brew/usr/local\n cask\tfirefox\t144.0\tFirefox\n \
+                  cask\tfirefox-beta\t147.0\tFirefox\n formula\twget\t1.25\tyes\n 0\n@@ end";
+      let sources = super::super::parse(&Frame::parse(text).unwrap());
+      assert_eq!(
+        sources[0].items(),
+        &Part::Read(vec![package("Keynote", "14.5", Some(true))])
+      );
+      assert_eq!(
+        sources[1].items(),
+        &Part::Read(vec![
+          package("Firefox", "1.0", Some(false)),
+          package("Firefox", "146.0.1", Some(true)),
+          package("gone", "2.0", Some(true)),
+          package("wget", "1.25", Some(true)),
+        ])
+      );
+    }
+
+    #[test]
     fn it_reads_dnf_and_keeps_each_kernel() {
       let lines = "native|x86_64\nkernel-core|x86_64|6.12.5-200.fc45\nkernel-core|x86_64|6.12.6-200.fc45\n\
                    htop|x86_64|3.4.1-1.fc45\nglibc|x86_64|2.42-4.fc45\nglibc|i686|2.42-4.fc45\n\
@@ -390,6 +421,18 @@ mod tests {
           package("kernel-core", "6.12.6-200.fc45", Some(false)),
           package("by-hand", "1.0-1", Some(true)),
           package("htop", "3.4.1-1.fc45", Some(true)),
+        ]
+      );
+    }
+
+    #[test]
+    fn it_reads_one_version_for_each_name_of_apk() {
+      let lines = "P:busybox\nV:1.37.0-r30\nV:1.37.0-r31\nV:1.37.0-r32\nV:1.0\nP:zlib\nV:1.3.1-r2";
+      assert_eq!(
+        packages("apk", lines).1,
+        [
+          package("busybox", "1.37.0-r30", Some(false)),
+          package("zlib", "1.3.1-r2", Some(false)),
         ]
       );
     }
