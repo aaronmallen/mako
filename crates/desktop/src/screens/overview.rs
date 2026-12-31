@@ -52,7 +52,8 @@ pub enum Column {
 }
 
 struct History {
-  hosts: Vec<(String, Vec<Reading>)>,
+  /// The readings of each host, by its name.
+  hosts: HashMap<String, Vec<Reading>>,
   range: Range,
   span: (i64, i64),
 }
@@ -79,7 +80,7 @@ impl Mako {
           let readings = monitor.history(&name, span.0, span.1, POINTS)?;
           Ok((name, readings))
         })
-        .collect::<Result<Vec<_>, mako_monitor::Error>>()
+        .collect::<Result<HashMap<_, _>, mako_monitor::Error>>()
     });
     self.overview.loading = Some(cx.spawn(async move |this, cx| {
       let loaded = load.await;
@@ -988,10 +989,9 @@ impl Mako {
     Box::new(
       self
         .loaded_history()
+        .and_then(|history| history.hosts.get(host.host().name()))
         .into_iter()
-        .flat_map(|history| &history.hosts)
-        .filter(|(name, _)| name == host.host().name())
-        .flat_map(|(_, readings)| readings),
+        .flatten(),
     )
   }
 
