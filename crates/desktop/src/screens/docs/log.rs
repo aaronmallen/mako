@@ -654,7 +654,8 @@ impl LogScreen {
     };
     self.problem = None;
     let takes_next = std::mem::take(&mut self.takes_next);
-    if takes_next || is_fetching {
+    let is_first = self.seen.as_ref().is_some_and(Read::is_before_docs);
+    if takes_next || is_fetching || is_first {
       self.waiting = None;
       self.seen = Some(read);
     } else {
@@ -680,6 +681,16 @@ impl LogScreen {
   #[cfg(test)]
   pub(super) const fn asked(&self) -> Option<(Instant, bool)> {
     self.asked
+  }
+
+  #[cfg(test)]
+  pub(super) fn has_read_no_docs(&self) -> bool {
+    let is_reading = self.asked.is_none_or(|(_, is_reading)| is_reading);
+    let is_empty = match self.at {
+      LogPlace::Changes => self.round.has_host_without_docs(),
+      LogPlace::Host => self.seen.as_ref().is_some_and(Read::is_before_docs),
+    };
+    !is_reading && is_empty
   }
 
   #[cfg(test)]
@@ -1529,6 +1540,13 @@ impl Mako {
 struct Read {
   stamp: Stamp,
   things: Things,
+}
+
+impl Read {
+  /// Whether the host had no docs in the folder yet, so that what Mako writes there first is no news.
+  fn is_before_docs(&self) -> bool {
+    self.stamp == Stamp::default()
+  }
 }
 
 /// A row of the log.

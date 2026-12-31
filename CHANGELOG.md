@@ -11,6 +11,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - After you save a theme, its old colors no longer come back for a moment.
 - Mako and the watcher no longer delete a copy that you made beside a theme or `watcher.json` with a name such as
   `.watcher.json.backup`.
+- After you pick a docs folder, Changes and a host's log show the first entries at once. They could say "0 entries" and
+  wait behind "Show them".
 
 ### Security
 

@@ -185,6 +185,12 @@ impl DocsScreen {
     self.changes.asked()
   }
 
+  /// Whether the last read on this page found that a host has no docs yet.
+  #[cfg(test)]
+  pub fn has_read_no_docs(&self, at: LogPlace) -> bool {
+    self.log_on(at).has_read_no_docs()
+  }
+
   #[cfg(test)]
   pub const fn changes_joins(&self) -> usize {
     self.changes.joins

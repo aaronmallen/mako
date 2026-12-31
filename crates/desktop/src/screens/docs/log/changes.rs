@@ -82,7 +82,7 @@ impl LogScreen {
         .filter(|thing| {
           let of = thing.key.log.as_ref();
           thing.changes().is_none()
-            || !self.round.logs.contains_key(of)
+            || !self.round.has_log(of)
             || fetching.contains(of)
             || known.contains(&thing.key)
             || !find.lets_in(thing)
@@ -1050,6 +1050,12 @@ impl Round {
     }
   }
 
+  /// Whether Mako read a log of this host or the lab. With a folder, a host with no docs yet has none.
+  fn has_log(&self, of: &LogOf) -> bool {
+    let read = self.logs.get(of);
+    read.is_some_and(|read| self.folder.is_none() || !read.is_before_docs())
+  }
+
   fn joined(&self) -> Things {
     joined(
       self
@@ -1119,6 +1125,15 @@ impl Round {
     };
     self.read = self.logs.len() + self.problems.len();
     is_changed
+  }
+
+  #[cfg(test)]
+  pub(super) fn has_host_without_docs(&self) -> bool {
+    self.folder.is_some()
+      && self
+        .logs
+        .iter()
+        .any(|(of, read)| *of != LogOf::Lab && read.is_before_docs())
   }
 }
 

@@ -1269,3 +1269,71 @@ fn it_shows_one_warning_for_a_full_or_read_only_folder_or_lab_file() {
     assert!(!stage.shows("changes-less"));
   }
 }
+
+#[test]
+fn it_shows_the_first_logs_of_a_new_folder_however_late_they_come() {
+  let runtime = tokio::runtime::Runtime::new().unwrap();
+  let entry = |number: i64| {
+    Entry::new(EntryKind::Changes, (number - 1) * 3_600_000, number * 3_600_000)
+      .with_id(format!("a1-{number}"))
+      .with_lines(vec![Line::new(Sign::Came, format!("Installed tool-{number}"))])
+  };
+  for (is_host, count, newest) in [
+    (false, "changes-count", "log host \"box\" a1-"),
+    (true, "log-count", "log a1-"),
+  ] {
+    let agent = runtime.block_on(StandIn::start("26.12.3", None));
+    let stage = Stage::with_size(900.0, 1500.0, Vec::new());
+    stage.cx.allow_parking();
+    let host = Host::new("box", &agent.address, SourceType::Agent).unwrap();
+    stage.monitor.add_host(host, "").unwrap();
+    let mut lab = Lab {
+      docs: tempfile::tempdir().unwrap(),
+      stage,
+    };
+    lab.use_folder(true);
+    if is_host {
+      lab.stage.open(Screen::Host("box".into()));
+      lab.stage.press(&["d", "3"]);
+    } else {
+      lab.stage.press(&["t"]);
+    }
+    // The page reads the folder while the host has no docs in it.
+    let at = if is_host { LogPlace::Host } else { LogPlace::Changes };
+    lab.stage.wait("a read of the empty folder", |stage| {
+      stage.read(|mako| mako.docs.has_read_no_docs(at))
+    });
+    // The app stands still until Mako wrote everything, so no read can find the agent still sending.
+    let write = |lab: &Lab, look: i64, numbers: std::ops::RangeInclusive<i64>| {
+      let last = format!("mako a1-{} ", numbers.end());
+      agent.look(Look::new(look, Inventory::default()), numbers.map(entry));
+      let deadline = std::time::Instant::now() + Duration::from_secs(10);
+      let is_written = || {
+        let docs = lab.stage.monitor.docs();
+        let is_done = docs
+          .hosts
+          .get("box")
+          .and_then(|docs| docs.fetched)
+          .is_some_and(|fetched| fetched.is_done);
+        is_done && fs::read_to_string(lab.docs.path().join("box/log.md")).is_ok_and(|log| log.contains(&last))
+      };
+      while !is_written() {
+        assert!(std::time::Instant::now() < deadline, "Mako did not write a1-{}", last);
+        std::thread::sleep(Duration::from_millis(10));
+      }
+    };
+    write(&lab, 1, 1..=3);
+    lab.stage.wait("the first entries", |stage| {
+      stage.find(format!("{newest}3").into()).is_some()
+    });
+    assert!(!lab.stage.shows("log-news"));
+    assert!(lab.stage.label(count).unwrap().starts_with("3 entries"));
+    write(&lab, 2, 4..=4);
+    lab.stage.wait("the news", |stage| stage.shows("log-news"));
+    assert_eq!(
+      lab.stage.label("log-news").as_deref().map(|label| &label[..11]),
+      Some("1 new entry")
+    );
+    assert!(lab.stage.find(format!("{newest}4").into()).is_none());
+  }
+}
