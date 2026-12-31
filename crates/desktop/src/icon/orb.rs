@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+mod x11;
+
 use std::rc::Rc;
 
 use gpui_kit::{Bounds, IntoElement, Rgba, Styled, Window, canvas, fill, point, px, rgb, size};
@@ -10,6 +13,7 @@ const GREEN: [u32; 6] = [0x0f_6a_34, 0x1f_9a_43, 0x49_cc_41, 0x93_ec_52, 0xd4_ff
 pub struct Orb {
   pub failed: bool,
   pixels: Rc<image::RgbaImage>,
+  pub x11: bool,
 }
 
 impl Orb {
@@ -25,11 +29,23 @@ impl Orb {
         true
       }
     };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    let x11 = x11::id(_window);
+    #[cfg(target_os = "linux")]
+    let failed = x11.is_some_and(|id| {
+      x11::set(id, color)
+        .inspect_err(|error| log::error!("cannot set the X11 icon: {error}"))
+        .is_err()
+    });
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let failed = false;
     Self {
       failed,
       pixels: Rc::new(pixels),
+      #[cfg(target_os = "linux")]
+      x11: x11.is_some(),
+      #[cfg(not(target_os = "linux"))]
+      x11: false,
     }
   }
 

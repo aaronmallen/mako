@@ -43,6 +43,8 @@ impl Mako {
     let open = choices.open && !outside;
     let hint = if cfg!(target_os = "macos") {
       "Also in the Dock while Mako runs. Mako green is back when it quits"
+    } else if self.orb.x11 {
+      "Also in the taskbar, if your desktop shows it"
     } else {
       "Only here in the window. The taskbar stays green"
     };

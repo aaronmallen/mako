@@ -116,7 +116,9 @@ fn main() {
     .detach();
     let options = WindowOptions {
       app_id: Some("dev.aaronmallen.mako".into()),
-      icon: cfg!(target_os = "linux").then(window_icon).flatten(),
+      icon: cfg!(target_os = "linux")
+        .then(|| window_icon(monitor.as_ref().ok().and_then(|monitor| monitor.settings().orb())))
+        .flatten(),
       window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
         None,
         size(px(1360.0), px(960.0)),
@@ -212,11 +214,11 @@ fn set_dock_icon(bytes: &[u8]) -> bool {
 }
 
 /// The icon for X11, which is the one system that takes it from the window itself.
-fn window_icon() -> Option<Arc<RgbaImage>> {
-  let icon = image::load_from_memory(include_bytes!("../assets/icons/128x128.png"))
+fn window_icon(color: Option<mako_config::Gem>) -> Option<Arc<RgbaImage>> {
+  let icon = icon::orb::picture(color, 128)
     .inspect_err(|error| log::error!("cannot read the icon: {error}"))
     .ok()?;
-  Some(Arc::new(icon.into_rgba8()))
+  Some(Arc::new(icon))
 }
 
 // gpui opens windows on macOS only from the main thread, which is not where tests run.
