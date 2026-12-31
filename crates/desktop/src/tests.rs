@@ -668,6 +668,7 @@ mod scroll_bars;
 mod secret_field;
 mod setup;
 mod sign_in;
+mod tabs;
 mod text_size;
 mod themes;
 mod update_notes;
