@@ -50,6 +50,16 @@ fn focus(stage: &mut Stage, panel: Panel) {
   stage.draw();
 }
 
+fn focus_reset(stage: &mut Stage) {
+  for _ in 0..80 {
+    if stage.find("reset-host-layout".into()).unwrap().focused() == Some(true) {
+      return;
+    }
+    stage.press(&["tab"]);
+  }
+  panic!("Tab did not reach Reset layout");
+}
+
 fn layout(stage: &Stage) -> Option<Layout<Panel>> {
   stage.monitor.settings().hosts()[0].layout().clone()
 }
@@ -161,6 +171,17 @@ fn it_does_not_drag_controls_graphs_or_rows() {
   stage.click("List: Containers");
   stage.drag("handle-Tasks", "Onto: Cpu", "");
   assert!(stage.shows("tab-Tasks") && stage.shows("panel-Tasks"));
+}
+
+#[test]
+fn it_does_not_offer_reset_without_a_valid_layout() {
+  for source in ["", "layout = [[['cpu'],['cpu']]]"] {
+    let mut stage = arranged(source);
+    assert!(!stage.shows("reset-host-layout"));
+    assert!(stage.shows("handle-Cpu"));
+    stage.press(&["d"]);
+    assert!(!stage.shows("reset-host-layout"));
+  }
 }
 
 #[test]
@@ -322,6 +343,34 @@ fn it_keeps_a_drag_during_readings_and_uses_the_panels_shown_at_drop() {
 }
 
 #[test]
+fn it_keeps_notes_and_their_focus_on_a_reset_click() {
+  let mut lab = notes::Lab::new(1200., None);
+  let stage = &mut lab.stage;
+  stage
+    .monitor
+    .change_layout("box", &Panel::ALL, |layout| {
+      layout.moved(Panel::Gpu, Panel::Cpu, Place::Tabs)
+    })
+    .unwrap();
+  stage.open(Screen::Overview);
+  stage.open(Screen::Host("box".into()));
+  if !stage.read(|mako| mako.docs.is_open()) {
+    stage.press(&["d"]);
+  }
+  stage.press(&["e"]);
+  let field = stage.read(|mako| mako.docs.notes_field()).unwrap();
+  let before = stage.cx.update(|cx| field.read(cx).value().to_string());
+  stage.write("Keep");
+  stage.click("reset-host-layout");
+  stage.write(" this");
+  assert_eq!(
+    stage.cx.update(|cx| field.read(cx).value().to_string()),
+    format!("Keep this{before}")
+  );
+  assert_eq!(layout(stage), None);
+}
+
+#[test]
 fn it_keeps_readings_behind_tabs_and_clears_the_tip() {
   let mut stage = arranged("layout = [[['cpu','gpu'],['memory'],['storage']]]");
   stage.resize(1296., 1500.);
@@ -399,6 +448,18 @@ fn it_keeps_the_list_height_for_apps_containers_and_processes_with_no_rows() {
       assert!(stage.area("tasks").size.height >= px(300.));
     }
   }
+}
+
+#[test]
+fn it_keeps_the_reset_button_and_focus_when_the_write_fails() {
+  let mut stage = arranged(SIX);
+  let before = layout(&stage);
+  focus_reset(&mut stage);
+  std::fs::remove_file(stage.folder.path().join("config.toml")).unwrap();
+  stage.press(&["enter"]);
+  assert!(stage.shows("settings-error"));
+  assert_eq!(layout(&stage), before);
+  assert_eq!(stage.find("reset-host-layout".into()).unwrap().focused(), Some(true));
 }
 
 #[test]
@@ -498,6 +559,121 @@ fn it_refuses_a_fourth_box_including_a_hidden_one() {
     assert_eq!(layout(&stage).as_ref(), Some(&left));
     stage.drag("handle-Memory", "Right: Cpu", "");
     assert_eq!(layout(&stage), left.moved(Panel::Memory, Panel::Cpu, Place::Right));
+  }
+}
+
+#[test]
+fn it_resets_during_a_drag_and_drops_into_the_first_rows() {
+  let mut stage = arranged(THREE);
+  stage.resize(1360., 3000.);
+  begin(&mut stage, "handle-Tasks");
+  focus_reset(&mut stage);
+  stage.press(&["enter"]);
+  assert_eq!(layout(&stage), None);
+  drop_on(&mut stage, "Above: Memory");
+  assert_eq!(
+    layout(&stage),
+    Layout::first(&Panel::ALL, &Panel::ALL).moved(Panel::Tasks, Panel::Memory, Place::Above)
+  );
+}
+
+#[test]
+fn it_resets_in_live_and_all_docs_and_returns_keyboard_focus_to_the_name() {
+  for keys in [&[][..], &["d", "1"], &["d", "2"], &["d", "3"]] {
+    let mut stage = arranged(SIX);
+    stage.press(keys);
+    focus_reset(&mut stage);
+    stage.press(&["enter"]);
+    assert_eq!(layout(&stage), None, "{keys:?}");
+    assert!(!stage.shows("reset-host-layout"));
+    assert_eq!(
+      stage.find("host-name".into()).unwrap().focused(),
+      Some(true),
+      "{keys:?}"
+    );
+    assert_eq!(
+      stage.label("layout-reset").as_deref(),
+      Some("The panels of workstation are back in their first order.")
+    );
+  }
+}
+
+#[test]
+fn it_resets_only_the_middle_host_and_keeps_the_panel_order_while_paused() {
+  let mut source = String::from("panel_order = ['memory','gpu','cpu']\n");
+  for (i, name) in ["one", "workstation", "nas-01"].into_iter().enumerate() {
+    source.push_str(&format!(
+      "[[hosts]]\nname = '{name}'\nsource = 'ssh'\naddress = '127.0.0.1:{}'\n{SIX}\n",
+      i + 1
+    ));
+  }
+  let mut stage = Stage::with_themes(&source, &[], hosts());
+  stage.open(Screen::Host("workstation".into()));
+  let before = stage.monitor.settings();
+  stage.click("reset-host-layout");
+  let after = stage.monitor.settings();
+  assert_eq!(before.overview(), after.overview());
+  for i in [0, 2] {
+    assert_eq!(before.hosts()[i], after.hosts()[i]);
+  }
+  assert_eq!(after.hosts()[1].layout(), &None);
+  assert_eq!(stage.area("panel-Memory").top(), stage.area("panel-Gpu").top());
+  assert!(stage.area("panel-Cpu").top() > stage.area("panel-Memory").top());
+  stage.press(&["1", "1"]);
+  let edited = before.hosts()[1].clone().with_description("Changed".into());
+  stage.monitor.edit_host("workstation", edited, "").unwrap();
+  let saved = std::fs::read_to_string(stage.folder.path().join("config.toml")).unwrap();
+  let mut again = Stage::with_themes(&saved, &[], hosts());
+  again.open(Screen::Host("workstation".into()));
+  assert!(!again.shows("reset-host-layout"));
+}
+
+#[test]
+fn it_resets_with_all_panels_hidden_and_keeps_them_hidden() {
+  let mut stage = arranged(THREE);
+  stage.press(&["1", "2", "3", "4", "5", "6"]);
+  stage.click("reset-host-layout");
+  assert_eq!(layout(&stage), None);
+  assert_eq!(stage.monitor.settings().hosts()[0].panels(), &Some(vec![]));
+  assert!(!stage.shows("panel-Cpu"));
+  stage.press(&["1"]);
+  assert!(stage.shows("panel-Cpu") && !stage.shows("reset-host-layout"));
+}
+
+#[test]
+fn it_resets_without_a_reading_even_when_the_host_is_down() {
+  use mako_model::{Update, UpdateOrders, UpdateState};
+  for events in [
+    vec![],
+    vec![Event::Connected("up".into())],
+    vec![docs::offline()],
+    vec![Event::Disconnected {
+      cause: Cause::NoAnswer,
+      reason: "Stopped".into(),
+      stop: Some(Stop::KeyOwner),
+    }],
+    vec![
+      Event::Connected("up".into()),
+      docs::greeting(Some(true), Some(UpdateOrders::Accepted)),
+      Event::Update(Update {
+        attempt: 1,
+        state: UpdateState::Installing,
+      }),
+      docs::offline(),
+    ],
+  ] {
+    let name = "a".repeat(60);
+    let state = docs::made(&name, SourceType::Agent, &events);
+    let source = format!("[[hosts]]\nname = '{name}'\nsource = 'ssh'\naddress = '127.0.0.1:1'\n{SIX}");
+    let mut stage = Stage::with_themes(&source, &[], vec![state]);
+    stage.open(Screen::Host(name));
+    stage.resize(560., 1200.);
+    for id in ["host-name", "reset-host-layout", "Docs"] {
+      assert!(stage.area(id).right() <= px(560.));
+    }
+    stage.save("reset-narrow");
+    stage.click("reset-host-layout");
+    assert_eq!(layout(&stage), None);
   }
 }
 

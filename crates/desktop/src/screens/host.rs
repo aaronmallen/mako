@@ -110,6 +110,8 @@ pub struct HostScreen {
   over_rows: bool,
   panels: Vec<Panel>,
   /// The hosts that list their containers in place of their apps.
+  reset_focus: FocusHandle,
+  reset_layout: bool,
   showing_containers: HashSet<String>,
   sort: TaskSort,
   tab_focus: [FocusHandle; 6],
@@ -158,6 +160,8 @@ impl HostScreen {
       order: RefCell::default(),
       over_rows: false,
       panels: Panel::ALL.to_vec(),
+      reset_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+      reset_layout: false,
       showing_containers: HashSet::new(),
       sort: TaskSort::Cpu,
       tab_focus: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
@@ -192,6 +196,7 @@ impl HostScreen {
     self.over_rows = false;
     self.order.take();
     self.host = host.map(Host::id);
+    self.reset_layout = false;
     self.layout = host.and_then(|host| host.layout().clone());
     self.panels = host
       .and_then(|host| host.panels().clone())
@@ -335,7 +340,61 @@ impl Mako {
       )
       .child(self.source_badge(host))
       .child(div().text_color(palette.muted).max_w_full().children(meta))
-      .child(self.docs_switch(cx))
+      .child(
+        div()
+          .flex()
+          .flex_wrap()
+          .max_w_full()
+          .items_center()
+          .gap(px(12.0))
+          .child(self.docs_switch(cx))
+          .when(self.host_screen.layout.is_some(), |row| {
+            let hint = format!("Puts the panels of {name} back in the order Mako starts with");
+            row.child(
+              button("reset-host-layout", "Reset layout", &palette)
+                .border_dashed()
+                .px(px(12.0))
+                .text_size(palette.text_size(18.0))
+                .hover(move |style| style.bg(palette.wash).border_color(palette.accent))
+                .active(move |style| style.bg(palette.accent).text_color(palette.on_accent))
+                .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+                .on_click(cx.listener(|this, event: &gpui_kit::ClickEvent, window, cx| {
+                  let Screen::Host(name) = &this.screen else { return };
+                  let screen = &mut this.host_screen;
+                  match this.monitor.change_layout(name, &screen.panels, |_| None) {
+                    Ok(()) => {
+                      screen.layout = None;
+                      screen.reset_layout = true;
+                      screen.hover = None;
+                      if event.is_keyboard() {
+                        window.focus(&screen.name_focus, cx);
+                      }
+                    }
+                    Err(error) => this.error = Some(format!("The settings were not saved: {error}").into()),
+                  }
+                  cx.notify();
+                }))
+                .child("Reset layout")
+                .test_support()
+                .track_focus(&self.host_screen.reset_focus),
+            )
+          }),
+      )
+      .when(
+        self.host_screen.reset_layout && self.host_screen.layout.is_none(),
+        |title| {
+          title.child(
+            div()
+              .id("layout-reset")
+              .absolute()
+              .size(px(1.0))
+              .overflow_hidden()
+              .role(Role::Status)
+              .aria_label(format!("The panels of {name} are back in their first order."))
+              .test_support(),
+          )
+        },
+      )
       .when(snapshot.is_some() && !self.docs.is_open, |title| {
         title.child(self.panel_toggles(snapshot, cx))
       });
