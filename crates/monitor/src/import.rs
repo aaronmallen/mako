@@ -129,8 +129,8 @@ impl Asked {
         })
         .collect();
       result.came = Counts {
-        hosts: plan.hosts.come.len(),
-        destinations: plan.destinations.come.len(),
+        hosts: plan.servers.len(),
+        destinations: plan.places.len(),
         rules: plan.watch.len(),
       };
       result.keys = plan.keys.clone();
@@ -252,7 +252,11 @@ impl Changing {
     for (path, pair) in paths.iter().zip(copies.as_chunks::<2>().0) {
       let current = read(path, false).map_err(|e| problem(folder, path, e))?;
       if current.is_some() && !pair.contains(&current) {
-        return Err(problem(folder, path, "the file has changed"));
+        return Err(Error::Import(format!(
+          "Mako cannot tell which setup counts: the file has changed during the import ({}). Mako changed nothing. The old and the new setup are in {}. Until you settle this by hand, no alert goes out.",
+          path.display(),
+          folder.display()
+        )));
       }
       let wanted = &pair[usize::from(committed)];
       if &current != wanted {
@@ -270,7 +274,7 @@ impl Changing {
         Some(bytes) => write(path, bytes),
         None => remove(path),
       }
-      .map_err(|e| problem(folder, path, e))?;
+      .map_err(|e| write_error(folder, path, e))?;
       step();
     }
     let mut result = self.result;
@@ -290,7 +294,7 @@ impl Changing {
       &path,
       &serde_json::to_vec(&Note::Over(result)).map_err(io::Error::other)?,
     )
-    .map_err(|e| problem(folder, &path, e))?;
+    .map_err(|e| write_error(folder, &path, e))?;
     step();
     clean(folder, step)
   }
@@ -385,8 +389,10 @@ impl Monitor {
 
   pub fn dismiss_import(&self) -> Result<(), Error> {
     let folder = self.history.with_file_name("import");
-    if matches!(note(&folder)?, Some(Note::Over(_))) {
-      remove(&folder.join(NOTE))?;
+    match note(&folder)? {
+      Some(Note::Over(_)) => remove(&folder.join(NOTE))?,
+      None if !folder.join(NOTE).try_exists()? => {}
+      _ => return Err(Error::Import("The import note changed or cannot be read.".into())),
     }
     Ok(())
   }
@@ -413,6 +419,17 @@ impl Monitor {
     })
   }
 
+  pub fn see_import(&self) -> Result<(), Error> {
+    let folder = self.history.with_file_name("import");
+    if let Some(Note::Over(mut result)) = note(&folder)?
+      && !result.seen
+    {
+      result.seen = true;
+      write_note(&folder, &Note::Over(result))?;
+    }
+    Ok(())
+  }
+
   fn import_marks(&self) -> Result<Marks, ImportError> {
     if self.another_window()? {
       return Err(Error::AnotherWindow.into());
@@ -425,6 +442,13 @@ impl Monitor {
       return Err(ImportError::ReadOnly);
     }
     Ok(Marks::read(self.file.path(), &watching)?)
+  }
+
+  #[cfg(feature = "stand-in")]
+  pub fn show_result(&self, result: Outcome) -> Result<(), Error> {
+    let folder = self.history.with_file_name("import");
+    rights::create_folder(&folder)?;
+    write_note(&folder, &Note::Over(result))
   }
 }
 
@@ -447,6 +471,7 @@ pub struct Outcome {
   pub left: Vec<String>,
   pub lost: Vec<String>,
   pub outside: Vec<String>,
+  pub seen: bool,
 }
 
 pub(crate) fn open(history: &Path, settings: &Path, keyring: &dyn Keyring) -> Result<Windows, Error> {
@@ -583,6 +608,14 @@ fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
   match mako_files::save(path, bytes)? {
     Saved::Kept => Ok(()),
     Saved::Loose(error) => Err(error),
+  }
+}
+
+fn write_error(folder: &Path, path: &Path, error: io::Error) -> Error {
+  if error.kind() == ErrorKind::StorageFull {
+    Error::Import("The imported setup could not be put in place: the disk is full. Make room, then open Mako again. Until then no alert goes out.".into())
+  } else {
+    problem(folder, path, error)
   }
 }
 
@@ -1338,6 +1371,16 @@ mod tests {
       fs::create_dir(&parent).unwrap();
       lab.start().unwrap();
       assert_eq!(fs::read(parent.join("settings.toml")).unwrap(), DATA[1]);
+    }
+  }
+  mod write_error {
+    use super::*;
+
+    #[test]
+    fn it_tells_what_to_do_when_the_disk_is_full() {
+      let path = Path::new("import");
+      let error = write_error(path, path, ErrorKind::StorageFull.into());
+      assert!(error.to_string().contains("Make room"));
     }
   }
 }

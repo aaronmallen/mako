@@ -134,7 +134,12 @@ fn main() {
       .detach_and_log_err(cx),
       Err(error) => {
         cx.on_action(|_: &Quit, cx| cx.quit());
-        let message = error.to_string();
+        let message = match error {
+          mako_monitor::Error::AnotherWindow => {
+            "Another Mako imports a setup right now. Wait a moment, then open Mako again.".into()
+          }
+          _ => error.to_string(),
+        };
         // This window has no header, so the system draws its bar.
         let options = WindowOptions {
           app_owns_titlebar_drag: false,

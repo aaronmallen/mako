@@ -198,6 +198,7 @@ impl Mako {
     })
     .detach();
     this.follow_approval_notices();
+    this.show_import_result(window, cx);
     this.repaint(window, cx);
     let system = cx.text_system().clone();
     let families = cx.background_executor().spawn(async move {

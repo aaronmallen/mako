@@ -9,7 +9,7 @@ use gpui_kit::{
   prelude::FluentBuilder,
   px,
 };
-use mako_monitor::{Counts, ExportError, WatcherState};
+use mako_monitor::{Counts, ExportError, Outcome, WatcherState};
 
 use crate::{
   app::Mako,
@@ -40,19 +40,25 @@ impl Answer {
 impl Mako {
   pub(crate) fn list_copies(&mut self, cx: &mut Context<Self>) {
     let folder = self.monitor.copies_folder();
+    let copy = self.options.setup.result.as_ref().map(|result| result.copy.clone());
     let looking = cx.background_executor().spawn(async move {
       let count = folder
         .read_dir()
-        .ok()?
+        .into_iter()
+        .flatten()
         .flatten()
         .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json") && entry.path().is_file())
         .count();
-      (count > 0).then_some((count, folder))
+      (
+        (count > 0).then_some((count, folder)),
+        copy.is_some_and(|path| path.is_file()),
+      )
     });
     cx.spawn(async move |this, cx| {
-      let copies = looking.await;
+      let (copies, has_copy) = looking.await;
       let _ = this.update(cx, |this, cx| {
         this.options.setup.copies = copies;
+        this.options.setup.has_copy = has_copy;
         cx.notify();
       });
     })
@@ -123,6 +129,9 @@ impl Mako {
             .child("Folder of the copies"),
         ),
       );
+    }
+    if let Some(result) = &setup.result {
+      body = body.child(self.import_answer(result, cx));
     }
     let mut buttons = div().flex().flex_wrap().gap(px(8.0));
     let mut close = true;
@@ -264,6 +273,33 @@ impl Mako {
     self.group("Move this setup", [body.child(answer)])
   }
 
+  pub(crate) fn show_import_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let result = match self.monitor.import_result() {
+      Ok(Some(result)) => result,
+      Ok(None) => return,
+      Err(error) => {
+        self.error = Some(error.to_string().into());
+        return;
+      }
+    };
+    if result.failure.is_none() {
+      for key in &result.keys {
+        self.servers.key_notices.add(key.clone(), None);
+      }
+    }
+    let first = !result.seen;
+    self.options.setup.has_copy = result.copy.is_file();
+    self.options.setup.result = Some(result);
+    if first {
+      self.show_screen(Screen::Options, window, cx);
+      self.options.reveal.set(Some("Move this setup"));
+      window.focus(&self.options.setup.result_title, cx);
+      if let Err(error) = self.monitor.see_import() {
+        self.error = Some(format!("Mako could not mark the result as read: {error}").into());
+      }
+    }
+  }
+
   pub(crate) fn take_export(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
     let setup = &mut self.options.setup;
     match pick {
@@ -278,6 +314,149 @@ impl Mako {
       Pick::Folder(path) => self.save_export(path, false, window, cx),
     }
     cx.notify();
+  }
+
+  fn import_answer(&self, result: &Outcome, cx: &Context<Self>) -> Div {
+    let palette = &self.palette;
+    let setup = &self.options.setup;
+    let mut lines = Vec::new();
+    let (title, color) = if let Some(why) = &result.failure {
+      let (reason, next) = if why.contains("Another version") {
+        (
+          "another version of Mako opened after the restart",
+          "Import again with this one.",
+        )
+      } else if why.contains("setup changed") {
+        (
+          "the setup changed since the question",
+          "Import again to see the new facts.",
+        )
+      } else if why.starts_with("Stopping the watcher:") {
+        ("the watcher did not stop", why.as_str())
+      } else {
+        (why.as_str(), "")
+      };
+      lines.push(format!("{next} Nothing changed.").trim().to_owned());
+      (format!("Not imported: {reason}"), palette.bad)
+    } else {
+      let date = crate::format::local_day(result.at).strftime("%-d %b %Y").to_string();
+      lines.push(format!(
+        "Imported {date} at {}.",
+        crate::format::time(result.at, self.settings.clock())
+      ));
+      for name in &result.left {
+        lines.push(format!(
+          "{name}: Mako could not delete the old key. Delete the entry “Mako, {name}” in the keyring by hand."
+        ));
+      }
+      if setup.has_copy {
+        let name = result.copy.file_name().unwrap_or_default().to_string_lossy();
+        lines.push(format!(
+          "The old setup is in …/mako/setups/{name}. To go back, import that file."
+        ));
+      } else {
+        lines.push("The copy of the old setup is no longer in …/mako/setups.".into());
+      }
+      if !result.lost.is_empty() {
+        lines.push(format!("What the copy cannot bring back: {}.", result.lost.join(", ")));
+      }
+      for option in &result.outside {
+        lines.push(format!("The setting for {option} stays as this computer sets it."));
+      }
+      let notices = result.keys.len() + self.monitor.left_approvals().len();
+      if notices > 0 {
+        lines.push(format!(
+          "On Servers: {} about keys and approvals.",
+          count(notices, "notice")
+        ));
+      }
+      if self.settings.waiting().is_empty()
+        && notices == 0
+        && result.left.is_empty()
+        && *self.alerts.watcher().state() == WatcherState::Watching
+      {
+        lines.push("Nothing needs you.".into());
+      }
+      let counts = result.came;
+      let title = format!(
+        "The setup is in place: {}, {} and {}",
+        count(counts.hosts, "host"),
+        count(counts.rules, "rule"),
+        count(counts.destinations, "destination")
+      );
+      if result.left.is_empty() {
+        (title, palette.good)
+      } else {
+        lines.insert(0, title);
+        (
+          "The setup is in place, but old keys are still in the keyring".into(),
+          palette.warn,
+        )
+      }
+    };
+    let folder = result.copy.parent().map(PathBuf::from);
+    let mut buttons = div().flex().flex_wrap().gap(px(8.0));
+    if setup.has_copy
+      && let Some(folder) = folder
+    {
+      let label = "Open the folder of the copy";
+      buttons = buttons.child(
+        button("import-folder", label, palette)
+          .on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&folder)))
+          .child(label)
+          .test_support(),
+      );
+    }
+    let label = if result.failure.is_some() {
+      "Close"
+    } else {
+      "Put this away"
+    };
+    buttons = buttons.child(
+      button("import-dismiss", label, palette)
+        .on_click(cx.listener(|this, _, window, cx| {
+          match this.monitor.dismiss_import() {
+            Ok(()) => {
+              this.options.setup.result = None;
+              window.focus(&this.options.setup.export, cx);
+            }
+            Err(error) => this.error = Some(format!("Mako could not put the result away: {error}").into()),
+          }
+          cx.notify();
+        }))
+        .child(label)
+        .test_support(),
+    );
+    let text = lines.join("\n");
+    div()
+      .flex()
+      .flex_col()
+      .gap(px(8.0))
+      .border_2()
+      .border_color(color)
+      .py(px(14.0))
+      .px(px(16.0))
+      .child(
+        div()
+          .id("import-result")
+          .track_focus(&setup.result_title)
+          .aria_label(title.clone())
+          .text_color(palette.strong)
+          .child(title)
+          .test_support(),
+      )
+      .child(
+        div()
+          .id("import-details")
+          .aria_label(text.clone())
+          .child(text)
+          .test_support(),
+      )
+      .when(self.options.reveal.get() == Some("Move this setup"), |d| {
+        self.options.reveal.set(None);
+        d.child(self.scroll_into_view(&std::rc::Rc::new(std::cell::Cell::new(true))))
+      })
+      .child(buttons)
   }
 
   fn pick_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -365,6 +544,9 @@ pub struct Setup {
   answer: Answer,
   copies: Option<(usize, PathBuf)>,
   export: FocusHandle,
+  has_copy: bool,
+  result: Option<Outcome>,
+  result_title: FocusHandle,
   title: FocusHandle,
   pub(crate) typed: Entity<InputState>,
 }
@@ -389,6 +571,9 @@ impl Setup {
       answer: Answer::Rest,
       copies: None,
       export: cx.focus_handle().tab_index(0).tab_stop(true),
+      has_copy: false,
+      result: None,
+      result_title: cx.focus_handle(),
       title: cx.focus_handle(),
       typed,
     }
