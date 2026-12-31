@@ -137,10 +137,13 @@ impl Followed {
 
   fn start(&mut self, files: &Themes) {
     self.look(files);
+    let patience = PATIENCE;
+    #[cfg(test)]
+    let patience = tests::patience(patience);
     if let Some(answer) = self
       .answer
       .as_ref()
-      .and_then(|answer| answer.recv_timeout(PATIENCE).ok())
+      .and_then(|answer| answer.recv_timeout(patience).ok())
     {
       self.answer = None;
       self.take(answer);
@@ -191,6 +194,15 @@ pub mod tests {
 
   pub fn hold(is_held: bool) {
     IS_HELD.store(is_held, Ordering::SeqCst);
+  }
+
+  /// How long the window of a test waits. A look that nobody holds has its answer in time on a busy computer too.
+  pub(super) fn patience(patience: Duration) -> Duration {
+    if IS_HELD.load(Ordering::SeqCst) {
+      patience
+    } else {
+      Duration::from_secs(60)
+    }
   }
 
   pub(super) fn wait_while_held() {
