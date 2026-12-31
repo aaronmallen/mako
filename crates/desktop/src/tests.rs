@@ -1198,6 +1198,7 @@ mod mako {
 mod newest;
 mod notes;
 mod orb;
+#[cfg(not(windows))] // GPUI has no headless screenshot renderer on Windows.
 mod path_placement;
 mod petitions;
 mod redraw;
