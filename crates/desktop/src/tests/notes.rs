@@ -274,6 +274,55 @@ fn it_asks_for_a_folder_and_keeps_the_text_of_a_failed_save() {
 }
 
 #[test]
+fn it_changes_the_diagram_font_size_and_colors_while_open() {
+  let mut lab = Lab::new(
+    1200.,
+    Some("```mermaid\nsequenceDiagram\nparticipant A as Wide actor name here\nA->>B: hello\n```"),
+  );
+  lab.stage.wait("picture", |s| s.shows("notes 0"));
+  lab.stage.click("notes 0");
+  let picture = |s: &mut Stage| s.read(|m| m.docs.notes.drawings.full.as_ref().unwrap().drawing.clone());
+  let mut previous = picture(&mut lab.stage);
+  let mut widths = Vec::new();
+  let mako = lab.stage.mako.clone();
+  for name in [crate::widget::TEXT_FONT, crate::widget::PIXEL_FONT] {
+    for scale in [0.85, 1.5] {
+      lab.stage.cx.update(|cx| {
+        mako.update(cx, |m, cx| {
+          m.fonts.name = Some(name.into());
+          m.palette.face.custom = name != crate::widget::TEXT_FONT;
+          m.text_scale = scale;
+          cx.notify();
+        })
+      });
+      lab
+        .stage
+        .wait("new layout", |s| !std::sync::Arc::ptr_eq(&picture(s), &previous));
+      previous = picture(&mut lab.stage);
+      widths.push(previous.size.width);
+    }
+  }
+  assert!(
+    widths[1] > widths[0] && widths[3] > widths[2] && widths[2] > widths[0],
+    "{widths:?}"
+  );
+  let color = gpui_kit::rgb(0x345678);
+  lab.stage.cx.update(|cx| {
+    mako.update(cx, |m, cx| {
+      m.palette.ground = color;
+      cx.notify();
+    })
+  });
+  lab.stage.wait("theme", |s| picture(s).ground == color);
+  assert!(lab.stage.read(|m| std::sync::Arc::ptr_eq(
+    &m.docs.notes.drawings.full.as_ref().unwrap().drawing,
+    m.docs.notes.drawings.get(0).unwrap().as_ref().unwrap()
+  )));
+  lab.stage.press(&["escape", "enter"]);
+  assert!(lab.stage.shows("diagram-view"));
+}
+
+#[test]
 fn it_closes_a_diagram_before_showing_a_save_problem() {
   for conflict in [true, false] {
     let mut lab = Lab::new(1200., Some(DIAGRAM));
@@ -581,6 +630,45 @@ fn it_keeps_the_edit_open_while_a_save_runs() {
   assert_eq!(lab.file(), "Mine One\n");
   lab.stage.click("cancel-notes");
   assert!(!lab.is_editing());
+}
+
+#[test]
+fn it_keeps_the_open_diagram_when_a_wider_font_exceeds_the_limit() {
+  let actors = (0..40)
+    .map(|i| format!("participant A{i} as {}\n", "W".repeat(310)))
+    .collect::<String>();
+  let source = format!("```mermaid\nsequenceDiagram\n{actors}A0->>A1: hello\n```");
+  let mut lab = Lab::new(1200., Some(&source));
+  lab.stage.wait("picture", |s| s.shows("notes 0"));
+  assert!(
+    !lab.stage.shows("notes 0 reason"),
+    "{:?}",
+    lab.stage.label("notes 0 reason")
+  );
+  lab.stage.click("notes 0");
+  let before = lab
+    .stage
+    .read(|m| m.docs.notes.drawings.full.as_ref().unwrap().drawing.clone());
+  let mako = lab.stage.mako.clone();
+  lab.stage.cx.update(|cx| {
+    mako.update(cx, |m, cx| {
+      m.fonts.name = Some(crate::widget::PIXEL_FONT.into());
+      m.palette.face.custom = true;
+      m.text_scale = 1.5;
+      cx.notify();
+    })
+  });
+  lab.stage.wait("size limit", |s| s.shows("notes 0 reason"));
+  assert!(
+    lab
+      .stage
+      .read(|m| std::sync::Arc::ptr_eq(&before, &m.docs.notes.drawings.full.as_ref().unwrap().drawing))
+  );
+  lab.stage.press(&["escape"]);
+  assert_eq!(
+    lab.stage.label("notes 0 reason").as_deref(),
+    Some("This diagram is too large for Mako to draw.")
+  );
 }
 
 #[test]

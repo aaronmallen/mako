@@ -34,7 +34,6 @@ type Answer = Result<Arc<Drawing>, Error>;
 #[derive(Default)]
 pub struct Drawings {
   cache: HashMap<Arc<str>, Answer>,
-  dark: bool,
   document: Option<Arc<Document>>,
   entries: Vec<Answer>,
   pub focus: Vec<FocusHandle>,
@@ -44,30 +43,60 @@ pub struct Drawings {
   pub scales: Vec<Rc<Cell<f32>>>,
   shapes: usize,
   sources: Vec<Arc<str>>,
+  style: Option<(gpui_kit::SharedString, f32, [gpui_kit::Rgba; 9])>,
   turn: u64,
   pub waiting: bool,
 }
 
 impl Drawings {
   pub fn get(&self, index: usize) -> Option<&Answer> {
+    if index >= COUNT {
+      return Some(&Err(Error::TooMany));
+    }
     self
       .entries
       .get(index)
       .or_else(|| self.old.get(self.sources.get(index)?))
   }
 
-  pub fn sync(&mut self, document: Option<Arc<Document>>, palette: Palette, cx: &mut Context<Mako>) {
-    let dark = palette.is_dark();
-    if self.dark != dark
+  pub fn sync(
+    &mut self,
+    document: Option<Arc<Document>>,
+    palette: Palette,
+    fonts: &Fonts,
+    scale: f32,
+    cx: &mut Context<Mako>,
+  ) {
+    if document.is_none() && self.document.is_none() && self.full.is_none() && self.sources.is_empty() {
+      return;
+    }
+    let p = palette;
+    let family =
+      if p.face.custom { fonts.name.clone() } else { None }.unwrap_or_else(|| crate::widget::TEXT_FONT.into());
+    let style = (
+      family,
+      scale,
+      [
+        p.accent, p.grid, p.ground, p.line, p.muted, p.panel, p.strong, p.text, p.wash,
+      ],
+    );
+    let changed = self.style.as_ref() != Some(&style);
+    if changed
       || !match (&document, &self.document) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
         (None, None) => true,
         _ => false,
       }
     {
-      let sources = document.as_ref().map(|doc| doc.diagrams()).unwrap_or_default();
+      let mut sources = document.as_ref().map(|doc| doc.diagrams()).unwrap_or_default();
+      // An open diagram outlives its file and still follows the theme.
+      if let Some(full) = &self.full
+        && !sources.contains(&full.source)
+      {
+        sources.push(full.source.clone());
+      }
       self.document = document;
-      if self.dark != dark || sources != self.sources {
+      if changed || sources != self.sources {
         if let Some(control) = self.running.take() {
           control.cancel();
         }
@@ -87,8 +116,8 @@ impl Drawings {
         self
           .old
           .retain(|source, _| self.sources.iter().take(COUNT).any(|s| s == source));
-        if self.dark != dark {
-          self.dark = dark;
+        if changed {
+          self.style = Some(style);
           self.old.extend(self.cache.drain().filter(|(_, answer)| answer.is_ok()));
         }
       }
@@ -122,9 +151,10 @@ impl Drawings {
       self.running = Some(control.clone());
       let (send, receive) = oneshot::channel();
       let text = source.clone();
+      let font = fonts.text_font(p.face.custom);
       let _worker = thread::Builder::new().stack_size(STACK).spawn(move || {
-        let answer =
-          catch_unwind(AssertUnwindSafe(|| draw(&text, dark, system, control))).unwrap_or(Err(Error::Failed));
+        let answer = catch_unwind(AssertUnwindSafe(|| draw(&text, palette, font, scale, system, control)))
+          .unwrap_or(Err(Error::Failed));
         let _ = send.send(answer);
       });
       let turn = self.turn;
@@ -233,8 +263,16 @@ impl Element for Picture {
   }
 }
 
-fn draw(source: &str, dark: bool, system: Arc<TextSystem>, control: OperationControl) -> Result<Arc<Drawing>, Error> {
-  let (palette, font, size) = style(dark);
+fn draw(
+  source: &str,
+  palette: Palette,
+  font: Font,
+  scale: f32,
+  system: Arc<TextSystem>,
+  control: OperationControl,
+) -> Result<Arc<Drawing>, Error> {
+  // Scale the whole layout together, including families with fixed label sizes.
+  let size = 20.;
   let options = super::Style {
     fill: hex(palette.panel),
     font: font.family.to_string(),
@@ -254,9 +292,5 @@ fn draw(source: &str, dark: bool, system: Arc<TextSystem>, control: OperationCon
   if control.is_cancelled() {
     return Err(Error::Cancelled);
   }
-  Drawing::build(diagram, palette, font, &WindowTextSystem::new(system)).map(Arc::new)
-}
-
-fn style(dark: bool) -> (Palette, Font, f32) {
-  (Palette::own(dark), Fonts::default().text_font(false), 20.)
+  Drawing::build(diagram, palette, font, scale, &WindowTextSystem::new(system)).map(Arc::new)
 }

@@ -16,6 +16,8 @@ use merman::{
 const BYTES: usize = 50_000;
 const DEADLINE: Duration = Duration::from_secs(2);
 const DEPTH: usize = 32;
+/// Beyond this point f32 coordinates lose steps of 1/64 pixel.
+pub const EXTENT: f32 = 262_144.;
 const ITEMS: usize = 2_000;
 const SHAPES: usize = 5_000;
 pub const STACK: usize = 8 << 20;

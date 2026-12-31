@@ -205,7 +205,9 @@ impl Mako {
         .and_then(|seen| seen.as_ref().ok())
         .map(|seen| seen.document.clone())
     };
-    notes.drawings.sync(document, self.palette, cx);
+    let custom = self.palette.face.custom;
+    let scale = self.text_scale * if custom { 0.8 } else { 1. };
+    notes.drawings.sync(document, self.palette, &self.fonts, scale, cx);
   }
 
   /// The panel with the notes: to read, or to write.

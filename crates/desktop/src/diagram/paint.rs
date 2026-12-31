@@ -21,20 +21,31 @@ pub struct Drawing {
   pub ground: Rgba,
   pub kind: Kind,
   parts: Vec<Part>,
+  scale: f32,
   pub size: Size<Pixels>,
   pub title: Option<String>,
 }
 
 impl Drawing {
-  pub fn build(diagram: Diagram, palette: Palette, font: Font, system: &WindowTextSystem) -> Result<Self, Error> {
+  pub fn build(
+    diagram: Diagram,
+    palette: Palette,
+    font: Font,
+    scale: f32,
+    system: &WindowTextSystem,
+  ) -> Result<Self, Error> {
     let frame = area(diagram.bounds);
+    if frame.size.width.max(frame.size.height) * scale > px(super::EXTENT) {
+      return Err(Error::TooLarge);
+    }
     let mut drawing = Self {
       count: diagram.groups.iter().map(|group| group.items.len()).sum(),
       description: diagram.description,
       ground: palette.ground,
       kind: diagram.kind,
       parts: Vec::new(),
-      size: frame.size,
+      scale,
+      size: frame.size.map(|n| n * scale),
       title: diagram.title,
     };
     for group in &diagram.groups {
@@ -53,6 +64,7 @@ impl Drawing {
   }
 
   pub fn paint(&self, origin: Point<Pixels>, scale: f32, window: &mut Window) {
+    let scale = scale * self.scale;
     if !(scale > 0. && scale.is_finite()) {
       return;
     }
