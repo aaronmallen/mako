@@ -422,6 +422,8 @@ fn it_questions_an_empty_file_and_a_full_one_before_changing_anything() {
   assert!(stage.label("import-list-3").unwrap().contains("197 more"));
   stage.click("import-more-3");
   assert!(stage.label("import-list-3").unwrap().contains("node-199"));
+  // Expanding 200 hosts can push “Show fewer” below the window.
+  stage.press(&["end"]);
   stage.click("import-more-3");
   stage.click("import-more-5");
   assert!(stage.label("import-list-5").unwrap().contains("test-99"));
