@@ -6,7 +6,7 @@ use std::{
 };
 
 use rustls::{
-  ServerConfig, ServerConnection, StreamOwned,
+  ServerConfig, ServerConnection, Stream,
   crypto::CryptoProvider,
   pki_types::{CertificateDer, PrivatePkcs8KeyDer},
 };
@@ -181,10 +181,7 @@ impl Site {
       // A client that leaves early is part of some tests.
       match &config {
         Some(config) => serve_securely(stream, config.clone(), &shared).ok(),
-        None => stream
-          .try_clone()
-          .and_then(|socket| serve(stream, &socket, &shared))
-          .ok(),
+        None => serve(&stream, &stream, &shared).ok(),
       };
     });
     Self {
@@ -269,7 +266,8 @@ fn provider() -> Arc<CryptoProvider> {
   Arc::new(provider)
 }
 
-/// Handles one connection, which carries one request. `socket` is what `stream` runs over.
+/// Handles one connection, which carries one request. `socket` is what `stream` runs over, and no clone of it: on Windows
+/// a clone has time limits of its own.
 fn serve(mut stream: impl Read + Write, socket: &TcpStream, (state, changed): &(Mutex<State>, Condvar)) -> Result<()> {
   if state.lock().unwrap().refuses() {
     return Ok(());
@@ -296,11 +294,11 @@ fn serve_securely(mut stream: TcpStream, config: Arc<ServerConfig>, state: &(Mut
   while connection.is_handshaking() {
     connection.complete_io(&mut stream)?;
   }
-  let socket = stream.try_clone()?;
-  let mut stream = StreamOwned::new(connection, stream);
-  serve(&mut stream, &socket, state)?;
-  stream.conn.send_close_notify();
-  stream.flush()
+  let mut socket = &stream;
+  let mut secure = Stream::new(&mut connection, &mut socket);
+  serve(&mut secure, &stream, state)?;
+  secure.conn.send_close_notify();
+  secure.flush()
 }
 
 #[cfg(test)]
@@ -533,7 +531,7 @@ mod tests {
         while connection.is_handshaking() {
           connection.complete_io(&mut stream).map_err(|error| error.to_string())?;
         }
-        let mut stream = StreamOwned::new(connection, stream);
+        let mut stream = rustls::StreamOwned::new(connection, stream);
         stream.write_all(b"GET /a HTTP/1.1\r\n\r\n").unwrap();
         let mut answer = String::new();
         stream.read_to_string(&mut answer).unwrap();
