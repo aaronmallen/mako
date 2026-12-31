@@ -101,6 +101,9 @@ impl Change<'_> {
 
   /// Moves everything kept for one host to another name, over whatever that name held.
   pub fn rename(&self, from: &str, to: &str) -> Result<(), Error> {
+    if from == to {
+      return Ok(());
+    }
     self.forget(to)?;
     for table in ["certificates", "docs", "readings", "rollups"] {
       self
@@ -757,6 +760,24 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[test]
+      fn it_leaves_a_host_that_keeps_its_name() {
+        let (_directory, store) = store();
+        let looked = Looked::default().with_series("m1".into());
+        let entry = Entry::new(mako_model::EntryKind::Changes, 1, 7).with_id("m1-1".into());
+        store.record("pi", &[cpu(1, 1.0)]).unwrap();
+        store.trust("pi", "abc").unwrap();
+        let change = store.begin().unwrap();
+        change.keep_look("pi", &looked, std::slice::from_ref(&entry)).unwrap();
+        change.rename("pi", "pi").unwrap();
+        change.commit().unwrap();
+        assert_eq!(store.latest("pi").unwrap(), Some(1));
+        assert_eq!(averages(&store, "pi"), [1.0]);
+        assert_eq!(store.certificate("pi").unwrap().as_deref(), Some("abc"));
+        assert_eq!(store.looked("pi").unwrap(), looked);
+        assert_eq!(store.changes("pi").unwrap()[0].1, entry);
+      }
 
       #[test]
       fn it_moves_history_and_the_certificate_over_old_leftovers() {
