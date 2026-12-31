@@ -249,7 +249,8 @@ pub fn read(path: &Path) -> Result<Rights> {
   Ok(rights)
 }
 
-/// Takes the right of others to write, and leaves all else as it is.
+/// Takes the right of others to write, and leaves their other rights. What the folder above handed down becomes part of
+/// this list itself, and later changes to that folder no longer reach it.
 pub fn stop_others_writing(path: &Path) -> Result<()> {
   let security = Security::read(path)?;
   take_write(&security, &User::new()?)?;
