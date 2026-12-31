@@ -49,7 +49,8 @@ mod windows {
 
   /// Starts the new version with the arguments this one got, and stays until it ends.
   pub fn start(program: &Path) -> Result<ExitCode, Error> {
-    if std::env::var_os(ROLE).is_some() {
+    // Only a child has a first version that starts it again. A user can have the variable for another reason.
+    if std::env::var(ROLE).as_deref() == Ok(ROLE_CHILD) {
       return Ok(AGAIN.into());
     }
     loop {

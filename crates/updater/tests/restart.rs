@@ -23,6 +23,8 @@ const MANIFEST: &str = "STAND_IN_MANIFEST";
 /// Comes before the version at the end of a program. Its two halves keep it from being in the program twice.
 const MARK: [&str; 2] = ["stand-in", "-version:"];
 const NAME: &str = "it_updates_twice_in_a_row_and_leaves_nothing_behind";
+/// The variable that tells an agent on Windows that another one started it.
+const ROLE: &str = "MAKO_AGENT_ROLE";
 const VERSIONS: [&str; 3] = ["99.9.1", "99.9.2", "99.9.3"];
 
 fn agent(program: &Path, version: &str) -> ExitCode {
@@ -65,8 +67,13 @@ fn it_updates_twice_in_a_row_and_leaves_nothing_behind() {
   let own = fs::read(std::env::current_exe().unwrap()).unwrap();
   let make = |version: &str| [&own[..], MARK.concat().as_bytes(), version.as_bytes()].concat();
   // What stops: the program that the user started, or the newest one. Only on Windows are these two processes.
-  let cases: &[bool] = if cfg!(windows) { &[true, false] } else { &[true] };
-  for stops_first in cases {
+  // An agent that no other one started has no role that it knows.
+  let cases: &[(bool, &str)] = if cfg!(windows) {
+    &[(true, ""), (false, "unknown")]
+  } else {
+    &[(true, "")]
+  };
+  for (stops_first, role) in cases {
     let folder = tempfile::tempdir().unwrap();
     let (lock, log) = (
       tempfile::NamedTempFile::new().unwrap(),
@@ -84,6 +91,7 @@ fn it_updates_twice_in_a_row_and_leaves_nothing_behind() {
       .env(LOCK, lock.path())
       .env(LOG, log.path())
       .env(MANIFEST, releases.manifest())
+      .env(ROLE, role)
       .stdin(Stdio::null())
       .spawn()
       .unwrap();
