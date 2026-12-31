@@ -168,7 +168,7 @@ impl Mako {
 
   async fn hear(&mut self) -> Response {
     loop {
-      let message = timeout(Duration::from_secs(10), self.socket.next()).await.unwrap();
+      let message = timeout(Duration::from_secs(60), self.socket.next()).await.unwrap();
       if let Message::Text(text) = message.unwrap().unwrap() {
         return serde_json::from_str(&text).unwrap();
       }

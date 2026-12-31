@@ -589,7 +589,7 @@ mod tests {
         let task = tokio::spawn(source.run(sender));
         let mut events = Vec::new();
         while events.len() < count {
-          events.push(timeout(PATIENCE, receiver.recv()).await.unwrap().unwrap());
+          events.push(timeout(LIMIT, receiver.recv()).await.unwrap().unwrap());
         }
         task.abort();
         events
@@ -1076,7 +1076,7 @@ mod tests {
         tokio::spawn(source.run(sender));
         let mut protected = None;
         let mut hear = async || loop {
-          match timeout(PATIENCE, events.recv()).await.unwrap().unwrap() {
+          match timeout(LIMIT, events.recv()).await.unwrap().unwrap() {
             Event::Agent {
               protected: requests, ..
             } => protected = Some(requests),
@@ -1483,7 +1483,7 @@ mod tests {
           );
           let id = ApprovalId::random().unwrap();
           agent.approvals.approve(id, *key.public(), "desk").unwrap();
-          let approved = timeout(PATIENCE, async {
+          let approved = timeout(LIMIT, async {
             while hear_standing(&mut socket).await
               != (Standing::Approved {
                 id,
@@ -1806,7 +1806,7 @@ mod tests {
         let task = tokio::spawn(Source::new(target).with_looks(Schedule::after(None)).run(sender));
         let mut ask = None;
         let entries = loop {
-          match timeout(PATIENCE, receiver.recv()).await.unwrap().unwrap() {
+          match timeout(LIMIT, receiver.recv()).await.unwrap().unwrap() {
             Event::Agent {
               changes,
               looks: Some(true),
@@ -1927,7 +1927,7 @@ mod tests {
         }
 
         fn until_so(&self, what: &str, is_so: impl Fn(&HostState) -> bool) {
-          let end = std::time::Instant::now() + PATIENCE;
+          let end = std::time::Instant::now() + LIMIT;
           while !is_so(&self.state()) {
             assert!(std::time::Instant::now() < end, "{what}: {:?}", self.state().status());
             std::thread::sleep(Duration::from_millis(10));
@@ -2128,7 +2128,7 @@ mod tests {
 
         /// Waits until the agent hands over to the new version.
         async fn finish(self) {
-          let program = timeout(PATIENCE, self.agent.serving).await.unwrap().unwrap();
+          let program = timeout(LIMIT, self.agent.serving).await.unwrap().unwrap();
           assert_eq!(program, self.folder.path().join("mako-agent"));
           assert_eq!(std::fs::read(program).unwrap(), NEW);
           assert_eq!(self.releases.downloads(), 1);
@@ -2261,7 +2261,7 @@ mod tests {
           hear_old().await.unwrap();
         }
         lab.releases.let_go();
-        timeout(PATIENCE, async { while hear_old().await.is_some() {} })
+        timeout(LIMIT, async { while hear_old().await.is_some() {} })
           .await
           .unwrap();
         lab.finish().await;
