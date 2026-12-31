@@ -47,3 +47,7 @@ jobs:
           persist-credentials: false
       - uses: ./.forgejo/actions/setup
       - run: mise run test
+      - name: Test the icon on a virtual display
+        if: matrix.runner == 'aa-ci-rust-linux'
+        run: >-
+          xvfb-run --auto-servernum mbx nextest run --all-features --run-ignored only --filter-expr 'test(icon::orb::x11::tests)'

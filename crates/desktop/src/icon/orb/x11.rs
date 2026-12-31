@@ -44,10 +44,8 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "needs an X server, which CI starts for it"]
     fn it_replaces_both_sizes_and_reports_a_closed_window() {
-      if std::env::var_os("DISPLAY").is_none() {
-        return;
-      }
       let (server, screen) = x11rb::connect(None).unwrap();
       let id = server.generate_id().unwrap();
       server

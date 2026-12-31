@@ -32,7 +32,7 @@ if [ "$target" = x86_64-unknown-linux-gnu ] && [ "$native" != amd64 ]; then
     echo PKG_CONFIG_LIBDIR_x86_64_unknown_linux_gnu=/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig
   } >>"${GITHUB_ENV:-/dev/stdout}"
 else
-  packages+=(libegl1 libgl1 libglx0 libvulkan1 mesa-vulkan-drivers)
+  packages+=(libegl1 libgl1 libglx0 libvulkan1 mesa-vulkan-drivers xauth xvfb)
 fi
 
 export DEBIAN_FRONTEND=noninteractive
