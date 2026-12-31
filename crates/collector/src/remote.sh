@@ -49,7 +49,8 @@ linux_slow() {
   section pagesize && getconf PAGESIZE 2>/dev/null
   section users
   within ps -eo pid=,user:32= 2>/dev/null || within ps -o pid,user 2>/dev/null
-  section processes && cat /proc/[0-9]*/stat 2>/dev/null
+  # A name can hold line breaks. The space keeps each of its lines from passing for the start of a section.
+  section processes && cat /proc/[0-9]*/stat 2>/dev/null | sed 's/^/ /'
 }
 
 darwin_quick() {

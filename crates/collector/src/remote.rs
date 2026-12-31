@@ -718,6 +718,28 @@ mod tests {
       }
 
       #[test]
+      fn it_takes_no_line_of_a_process_name_for_a_section() {
+        let name = " 43 (a\n @@ late\n @@ volumes\n b) S 1 1\n";
+        let whole = |at: u64| format!("{}{GPU}{}", quick(at), slow_part(at / 4));
+        let read = |name: &str| {
+          let (mut one, mut other) = (Parser::default(), Parser::default());
+          answer(&mut one, Group::All, &format!("{}{name}", whole(1000)));
+          answer(&mut other, Group::Quick, &quick(1000));
+          for at in [1000, 1200] {
+            answer(&mut other, Group::Slow, &format!("{}{name}", slow(at)));
+          }
+          [
+            answer(&mut one, Group::All, &format!("{}{name}", whole(1200))),
+            answer(&mut other, Group::Quick, &quick(1200)),
+          ]
+          .map(|snapshot| snapshot.unwrap().with_at(0))
+        };
+        let expected = read("");
+        assert!(expected.iter().all(|snapshot| snapshot.volumes().len() == 1));
+        assert_eq!(read(name), expected);
+      }
+
+      #[test]
       fn it_tells_the_text_of_the_host_from_the_lines_of_the_script() {
         let mut parser = Parser::default();
         for line in ["", "Welcome to @@ ready Linux", "all >", "all |@@ stat"] {
@@ -1049,6 +1071,28 @@ mod tests {
           }
         }
       });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn it_keeps_a_process_name_apart_from_its_sections() {
+      let folder = tempfile::tempdir().unwrap();
+      let program = folder.path().join("a\n@@ late\nb");
+      std::fs::copy(find("sh"), &program).unwrap();
+      let mut child = Command::new(&program)
+        .args(["-c", "read line"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+      let mut host = Host::start(&["sh"], &super::super::script(true), None);
+      host.send(Group::Slow.request());
+      let lines: Vec<String> = std::iter::repeat_with(|| host.line())
+        .take_while(|line| line != "slow >")
+        .collect();
+      let _ = child.kill();
+      let _ = child.wait();
+      assert!(lines.iter().any(|line| line == "slow | @@ late"));
+      assert!(lines.iter().all(|line| line != "slow |@@ late"));
     }
 
     #[test]
