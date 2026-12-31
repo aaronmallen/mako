@@ -1,4 +1,8 @@
-use gpui_kit::{ClipboardItem, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div};
+use std::ops::Range;
+
+use gpui_kit::{
+  ClipboardItem, Context, Entity, EntityInputHandler, IntoElement, ParentElement, Render, Styled, Window, div,
+};
 use pretty_assertions::assert_eq;
 
 use super::*;
@@ -105,6 +109,28 @@ impl Page {
     }
   }
 
+  /// What the system reads for this range, and the range that it gets.
+  fn reads(&mut self, range: Range<usize>) -> (Option<String>, Option<Range<usize>>) {
+    let field = self.field.clone();
+    let read = |_, window: &mut Window, cx: &mut gpui_kit::App| {
+      field.update(cx, |field, cx| {
+        let mut adjusted = None;
+        let text = field.text_for_range(range, &mut adjusted, window, cx);
+        (text, adjusted)
+      })
+    };
+    self.cx.update_window(self.window, read).unwrap()
+  }
+
+  /// How long the text is that the system can read.
+  fn reads_length(&mut self) -> Option<usize> {
+    let field = self.field.clone();
+    let read = |_, window: &mut Window, cx: &mut gpui_kit::App| {
+      field.update(cx, |field, cx| field.text_length_utf16(window, cx))
+    };
+    self.cx.update_window(self.window, read).unwrap()
+  }
+
   fn save(&mut self, name: &str) {
     if let Some(folder) = std::env::var_os("MAKO_SCREENSHOTS") {
       let image = self.cx.capture_screenshot(self.window).unwrap();
@@ -156,6 +182,21 @@ fn it_gives_nothing_to_the_clipboard() {
   assert_eq!(page.text(), KEY);
   let copied = page.cx.update(|cx| cx.read_from_clipboard()).unwrap();
   assert_eq!(copied.text().unwrap(), "before");
+}
+
+#[test]
+fn it_gives_the_system_a_star_for_each_character() {
+  let mut page = Page::new(false, Palette::dark());
+  page.write("bé😀");
+  assert_eq!(page.text(), "bé😀");
+  assert_eq!(page.reads_length(), Some(3));
+  assert_eq!(page.reads(0..3), (Some("***".into()), Some(0..3)));
+  assert_eq!(page.reads(1..99), (Some("**".into()), Some(1..3)));
+  page.change(|field, cx| field.clear(cx));
+  assert_eq!(page.reads_length(), Some(0));
+  for range in [0..3, 1..99] {
+    assert_eq!(page.reads(range), (Some(String::new()), Some(0..0)));
+  }
 }
 
 #[test]
