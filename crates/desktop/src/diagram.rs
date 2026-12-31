@@ -1,3 +1,6 @@
+#[cfg_attr(test, allow(dead_code, reason = "the notes view does not use the painter yet"))]
+pub mod paint;
+
 use std::{
   panic::{AssertUnwindSafe, catch_unwind},
   time::Duration,
