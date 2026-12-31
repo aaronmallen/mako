@@ -446,4 +446,36 @@ mod tests {
       assert!(mask & READ != 0);
     }
   }
+  mod user {
+    use super::*;
+
+    mod is_trusted {
+      use pretty_assertions::assert_eq;
+      use windows_sys::Win32::Security::GetSecurityDescriptorOwner;
+
+      use super::*;
+
+      #[test]
+      fn it_takes_this_user_and_those_who_can_do_everything() {
+        let user = User::new().unwrap();
+        assert!(user.is_trusted(user.sid()));
+        // The system, its administrators, the two that stand for the owner, everyone, and the users of the computer.
+        let cases = [
+          ("SY", true),
+          ("BA", true),
+          ("CO", true),
+          ("OW", true),
+          ("WD", false),
+          ("BU", false),
+        ];
+        for (name, expected) in cases {
+          let descriptor = parse(&format!("O:{name}")).unwrap();
+          let (mut owner, mut is_default) = (null_mut(), 0);
+          // SAFETY: the descriptor lives as long as the owner, and each pointer is to a variable that outlives the call.
+          ok(unsafe { GetSecurityDescriptorOwner(descriptor.0, &mut owner, &mut is_default) }).unwrap();
+          assert_eq!(user.is_trusted(owner), expected, "{name}");
+        }
+      }
+    }
+  }
 }

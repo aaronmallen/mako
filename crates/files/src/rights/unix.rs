@@ -59,7 +59,7 @@ pub fn owner(path: &Path) -> Option<String> {
 pub fn read(path: &Path) -> Result<Rights> {
   let metadata = path.metadata()?;
   let rights = Rights {
-    is_own: metadata.uid() == rustix::process::geteuid().as_raw(),
+    is_own: is_this_user(metadata.uid()),
     is_read_by_others: metadata.mode() & OTHERS_READ != 0,
     is_written_by_others: metadata.mode() & OTHERS_WRITE != 0,
   };
@@ -81,6 +81,10 @@ pub fn stop_others_writing(path: &Path) -> Result<()> {
   #[cfg(target_os = "macos")]
   acl::limit(path, !acl::WRITE)?;
   std::fs::set_permissions(path, Permissions::from_mode(mode & !OTHERS_WRITE))
+}
+
+fn is_this_user(id: u32) -> bool {
+  id == rustix::process::geteuid().as_raw()
 }
 
 #[cfg(test)]
@@ -197,6 +201,19 @@ mod tests {
       );
     }
   }
+  mod is_this_user {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_takes_the_id_of_this_user_alone() {
+      let id = rustix::process::geteuid().as_raw();
+      let ids = [id, id ^ 1, id ^ 1000];
+      assert_eq!(ids.map(is_this_user), [true, false, false]);
+    }
+  }
+
   mod owner {
     use pretty_assertions::assert_eq;
 

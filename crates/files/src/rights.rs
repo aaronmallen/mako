@@ -29,7 +29,10 @@ pub struct Rights {
 /// Makes sure that this user owns a file or folder and that no other user can change it. On Windows it takes the other
 /// owners that `Rights::is_own` names too.
 pub fn check_own(path: &Path) -> Result<()> {
-  let rights = read(path)?;
+  check(path, read(path)?)
+}
+
+fn check(path: &Path, rights: Rights) -> Result<()> {
   let problem = if !rights.is_own {
     "belongs to another user"
   } else if rights.is_written_by_others {
@@ -87,25 +90,27 @@ mod tests {
     is_written_by_others: false,
   };
 
-  mod check_own {
+  mod check {
     use pretty_assertions::assert_eq;
 
     use super::*;
 
     #[test]
     fn it_refuses_what_another_user_owns() {
-      #[cfg(unix)]
-      let folder = "/".to_owned();
-      #[cfg(windows)]
-      let folder = std::env::var("SystemRoot").unwrap();
-      #[cfg(unix)]
-      if rustix::process::geteuid().is_root() {
-        return;
-      }
-      let error = check_own(folder.as_ref()).unwrap_err();
+      let rights = Rights {
+        is_own: false,
+        ..PRIVATE
+      };
+      let error = check("state".as_ref(), rights).unwrap_err();
       assert_eq!(error.kind(), ErrorKind::PermissionDenied);
-      assert!(error.to_string().contains("belongs to another user"), "{error}");
+      assert_eq!(error.to_string(), "state belongs to another user");
     }
+  }
+
+  mod check_own {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
 
     #[test]
     fn it_refuses_what_others_can_change_and_takes_what_they_can_read() {
@@ -186,15 +191,6 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-
-    #[test]
-    fn it_tells_that_another_user_owns_a_folder_of_the_system() {
-      #[cfg(unix)]
-      let (folder, is_own) = ("/", rustix::process::geteuid().is_root());
-      #[cfg(windows)]
-      let (folder, is_own) = (std::env::var("SystemRoot").unwrap(), false);
-      assert_eq!(read(folder.as_ref()).unwrap().is_own, is_own);
-    }
 
     #[test]
     fn it_tells_what_others_may_do() {
