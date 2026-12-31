@@ -9,13 +9,13 @@ use std::{
 };
 
 use mako_files::rights;
-use mako_model::{Alert, ChangeId, Saved, Setup, Unusable, WatchedHost, WatcherId};
+use mako_model::{Alert, ChangeId, Condition, RuleMetric, Saved, Setup, Trouble, Unusable, WatchedHost, WatcherId};
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::deliveries::Deliveries;
 
-/// The number of the format that this version writes. A file with a higher one is from a newer version.
-const FORMAT: u32 = 1;
+/// The newest format this watcher can read.
+const FORMAT: u32 = 2;
 const NAME: &str = "watcher.json";
 /// How long to wait after a save that failed.
 const PAUSE: Duration = Duration::from_secs(60);
@@ -31,7 +31,6 @@ pub(crate) struct Contents {
   pub(crate) changes: u64,
   #[serde(default)]
   pub(crate) deliveries: Deliveries,
-  format: u32,
   pub(crate) id: WatcherId,
   /// The last changes, the oldest first.
   #[serde(default)]
@@ -46,11 +45,41 @@ impl Contents {
       alerts: Vec::new(),
       changes: 0,
       deliveries: Deliveries::default(),
-      format: FORMAT,
       id: WatcherId::random().expect("the system gives random numbers"),
       remembered: VecDeque::new(),
       setup: Setup::default(),
     }
+  }
+
+  pub(crate) fn bytes(&self) -> serde_json::Result<Vec<u8>> {
+    #[derive(Serialize)]
+    struct File<'a> {
+      #[serde(flatten)]
+      contents: &'a Contents,
+      format: u32,
+    }
+
+    let latency = self.setup.rules.iter().any(|rule| {
+      matches!(
+        rule.value().condition(),
+        Condition::Metric {
+          metric: RuleMetric::Latency,
+          ..
+        }
+      )
+    }) || self.alerts.iter().any(|alert| {
+      matches!(
+        alert.trouble,
+        Trouble::Metric {
+          metric: RuleMetric::Latency,
+          ..
+        }
+      )
+    }) || self.deliveries.has_latency();
+    serde_json::to_vec(&File {
+      contents: self,
+      format: if latency { 2 } else { 1 },
+    })
   }
 }
 
@@ -168,7 +197,7 @@ impl Store {
 
   /// Saves what is not in the file yet, and says whether the file holds it now.
   pub(crate) fn save(&mut self, now: Duration, contents: &Contents) -> bool {
-    let bytes = serde_json::to_vec(contents).expect("all of it can be JSON");
+    let bytes = contents.bytes().expect("all of it can be JSON");
     let mut hasher = DefaultHasher::new();
     hasher.write(&bytes);
     let hash = Some(hasher.finish());
@@ -261,9 +290,11 @@ mod tests {
         atomic::{AtomicBool, Ordering},
       };
 
+      use mako_model::{Item, ItemId, Rule, RuleHosts};
       use pretty_assertions::assert_eq;
 
       use super::*;
+      use crate::message::{Outcome, Verdict, tests::change};
 
       /// A disk that can be full.
       struct Disk {
@@ -281,6 +312,122 @@ mod tests {
             return Err(ErrorKind::StorageFull.into());
           }
           self.file.write(contents)
+        }
+      }
+
+      #[test]
+      fn it_keeps_format_two_for_an_open_latency_alert_after_a_failed_save() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = StateFile::new(folder.path());
+        let full = Arc::new(AtomicBool::new(false));
+        let disk = Disk {
+          file: file.clone(),
+          is_full: full.clone(),
+        };
+        let format = || {
+          let bytes = file.read().unwrap().unwrap();
+          let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+          json["format"].as_u64().unwrap()
+        };
+        let (mut store, mut contents) = Store::open(disk, Duration::ZERO).unwrap();
+        assert_eq!(format(), 1);
+        let trouble = Trouble::Metric {
+          limit: 100.0,
+          metric: RuleMetric::Latency,
+          minutes: 5,
+          value: Some(240.0),
+        };
+        contents.alerts.push(change(trouble, false).alert);
+        full.store(true, Ordering::Relaxed);
+        assert!(!store.save(Duration::ZERO, &contents));
+        assert_eq!(format(), 1);
+        full.store(false, Ordering::Relaxed);
+        store.keep(PAUSE, &contents);
+        assert_eq!(format(), 2);
+        let (mut store, mut contents) = Store::open(file.clone(), Duration::ZERO).unwrap();
+        assert_eq!(contents.alerts.len(), 1);
+        contents.alerts.clear();
+        assert!(store.save(Duration::ZERO, &contents));
+        assert_eq!(format(), 1);
+      }
+
+      #[test]
+      fn it_keeps_the_format_of_a_waiting_latency_message_across_restarts() {
+        let now = Now::default();
+        let arrived = Outcome {
+          answer: Ok(200),
+          verdict: Verdict::Arrived(None),
+        };
+        for sent in [false, true] {
+          let folder = tempfile::tempdir().unwrap();
+          let file = StateFile::new(folder.path());
+          let restart = |store: &mut Store, contents: &Contents, format: u32| {
+            assert!(store.save(now.steady, contents));
+            let bytes = file.read().unwrap().unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(json["format"], format);
+            let (store, mut contents) = Store::open(file.clone(), now.steady).unwrap();
+            contents.deliveries.resume(now);
+            contents
+              .deliveries
+              .set_setup(now, &contents.setup, contents.alerts.iter());
+            (store, contents)
+          };
+          let (mut store, mut contents) = Store::open(file.clone(), now.steady).unwrap();
+          let metric = RuleMetric::Latency;
+          let mut start = change(
+            Trouble::Metric {
+              limit: 100.0,
+              metric,
+              minutes: 5,
+              value: Some(240.0),
+            },
+            false,
+          );
+          let destination = ItemId::random().unwrap();
+          let condition = Condition::Metric {
+            limit: 100.0,
+            metric,
+            minutes: 5,
+          };
+          let rule = Rule::new("Slow", condition, RuleHosts::Every, vec![destination], None);
+          let service = Service::Webhook {
+            address: Some(Secret::new("https://example.com")),
+            header: None,
+          };
+          contents
+            .setup
+            .destinations
+            .push(Item::new(destination, Destination::new("Home", service)));
+          contents.setup.rules.push(Item::new(start.alert.rule, rule));
+          let (mut store, mut contents) = restart(&mut store, &contents, 2);
+          contents.alerts.push(start.alert.clone());
+          contents.deliveries.take_changes(now, vec![start.clone()]);
+          let (mut store, mut contents) = restart(&mut store, &contents, 2);
+          let deliver = |contents: &mut Contents| {
+            let job = contents.deliveries.take(now).pop().unwrap();
+            contents.deliveries.done(now, job.place, arrived);
+          };
+          if sent {
+            deliver(&mut contents);
+          }
+          start.is_end = true;
+          contents.deliveries.take_changes(now, vec![start]);
+          contents.alerts.clear();
+          contents.setup.rules.clear();
+          contents
+            .deliveries
+            .set_setup(now, &contents.setup, contents.alerts.iter());
+          let (mut store, mut contents) = restart(&mut store, &contents, 2);
+          if sent {
+            deliver(&mut contents);
+          } else {
+            contents.setup.destinations.clear();
+            contents
+              .deliveries
+              .set_setup(now, &contents.setup, contents.alerts.iter());
+          }
+          let _ = restart(&mut store, &contents, 1);
         }
       }
 
@@ -362,7 +509,7 @@ mod tests {
         let id = "0".repeat(32);
         let whole = format!(r#"{{"format":1,"id":"{id}","setup":{marked}}}"#);
         assert!(parse(whole.as_bytes()).is_ok());
-        let newer = whole.replace(r#""format":1"#, r#""format":2"#);
+        let newer = whole.replace(r#""format":1"#, r#""format":3"#);
         let odd = whole.replace(r#""minutes":1"#, r#""minutes":0"#);
         let half = whole[..whole.len() / 2].to_owned();
         let wrong = whole.replace(r#""rules":["#, &format!(r#""rules":["{}","#, leaks::error()));

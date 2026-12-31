@@ -66,6 +66,10 @@ impl Deliveries {
     self.sweep(now);
   }
 
+  pub(crate) fn has_latency(&self) -> bool {
+    self.places.iter().any(Place::has_latency)
+  }
+
   /// The addresses that the user took away: those where the watcher still ends alerts, and those where some may be open.
   pub fn old_places(&self, now: Now) -> impl Iterator<Item = OldPlace> {
     let leaving = self.places.iter().filter_map(move |place| place.old(now));

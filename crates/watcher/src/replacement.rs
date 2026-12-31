@@ -43,7 +43,7 @@ impl Replacement {
     contents.deliveries.set_setup(now, &setup, alerts.open());
     contents.setup = setup;
     contents.changes = contents.changes.checked_add(1).ok_or(ReplaceError::Invalid)?;
-    Ok(serde_json::to_vec(&contents)?)
+    Ok(contents.bytes()?)
   }
 
   fn checked(self, old: &Setup) -> Result<Setup, ReplaceError> {

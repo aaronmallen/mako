@@ -15,7 +15,7 @@ use super::{Job, timer::Timer};
 use crate::{
   alerts::Now,
   destination,
-  message::{Message, Outcome, Scope, Verdict, Wait},
+  message::{Kind, Message, Outcome, Scope, Verdict, Wait},
 };
 
 /// The longest wait that a service can ask for.
@@ -179,6 +179,14 @@ impl Place {
     known.is_wanted = true;
     known.end = Some(push(&mut self.line, message.id(), What::End(message.clone())));
     self.limit(now);
+  }
+
+  pub(super) fn has_latency(&self) -> bool {
+    // Each queued end keeps the corresponding start until delivery.
+    self
+      .alerts
+      .values()
+      .any(|known| known.text.facts().is_some_and(|facts| facts.kind() == Kind::Latency))
   }
 
   /// Whether the time is up at an address that the user took away.
