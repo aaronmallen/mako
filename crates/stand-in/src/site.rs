@@ -65,7 +65,8 @@ pub enum Reply {
   Endless,
   /// It reads the request and ends the connection.
   Hangup,
-  /// It ends the connection before it reads the request.
+  /// It ends the connection before it reads the request. When it becomes the next reply while the site reads one, that
+  /// request does not count.
   Refusal,
   /// It reads the request and says nothing.
   Silence,
@@ -278,6 +279,10 @@ fn serve(mut stream: impl Read + Write, socket: &TcpStream, (state, changed): &(
   wait_for_ever(socket)?;
   let reply = {
     let mut state = state.lock().unwrap();
+    // Another request can have taken the reply that was next.
+    if state.refuses() {
+      return Ok(());
+    }
     state.requests.push(received);
     state.next()
   };
@@ -343,6 +348,63 @@ mod tests {
         assert_eq!(stream.flushed, vec![1; stream.flushed.len()]);
         assert_eq!(stream.waiting, 0);
       }
+    }
+  }
+
+  mod serve {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    /// A client that does something else before it sends its request.
+    struct Late<'a> {
+      act: &'a mut dyn FnMut(),
+      answer: Vec<u8>,
+      request: &'static [u8],
+    }
+
+    impl Read for Late<'_> {
+      fn read(&mut self, bytes: &mut [u8]) -> Result<usize> {
+        (self.act)();
+        self.request.read(bytes)
+      }
+    }
+
+    impl Write for Late<'_> {
+      fn flush(&mut self) -> Result<()> {
+        Ok(())
+      }
+
+      fn write(&mut self, bytes: &[u8]) -> Result<usize> {
+        self.answer.write(bytes)
+      }
+    }
+
+    #[test]
+    fn it_counts_no_request_whose_reply_became_a_refusal_while_it_came() {
+      let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+      let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+      let state = (Mutex::new(State::default()), Condvar::new());
+      state.0.lock().unwrap().replies = vec![Reply::status(204), Reply::Refusal, Reply::status(200)];
+      let ask = |request, act: &mut dyn FnMut()| {
+        let mut client = Late {
+          act,
+          answer: Vec::new(),
+          request,
+        };
+        serve(&mut client, &socket, &state).unwrap();
+        String::from_utf8(client.answer).unwrap()
+      };
+      let mut first = String::new();
+      let late = ask(b"GET /late HTTP/1.1\r\n\r\n", &mut || {
+        first = ask(b"GET /first HTTP/1.1\r\n\r\n", &mut || ());
+      });
+      assert!(first.starts_with("HTTP/1.1 204 "), "{first}");
+      assert_eq!(late, "");
+      let state = state.0.lock().unwrap();
+      let paths: Vec<_> = state.requests.iter().map(|request| request.path.as_str()).collect();
+      assert_eq!(paths, ["/first"]);
+      assert_eq!(state.replies.len(), 1);
     }
   }
 
