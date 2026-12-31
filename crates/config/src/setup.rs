@@ -451,7 +451,7 @@ mod tests {
         let (settings, setup) = filled();
         assert_eq!(
           keys(&settings),
-          "background_update check_for_updates clock disk_scale docs font graph_style graphs history hosts install_updates left_approvals log_level mode network_maximum network_scale network_units overview panel_order pixel_titles redraw temperature text_size theme_dark theme_light units vim_keys waiting"
+          "background_update check_for_updates clock disk_scale docs font graph_style graphs history hosts install_updates left_approvals log_level mode network_maximum network_scale network_units orb overview panel_order pixel_titles redraw temperature text_size theme_dark theme_light units vim_keys waiting"
         );
         assert_eq!(
           keys(&settings.hosts()[0]),

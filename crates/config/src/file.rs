@@ -288,8 +288,8 @@ mod tests {
       }
 
       #[test]
-      fn it_keeps_bad_text_settings_until_a_new_choice() {
-        let source = "font = 3\npixel_titles = 'yes'\ntext_size = '200%'\n";
+      fn it_keeps_bad_appearance_settings_until_a_new_choice() {
+        let source = "orb = 'red'\nfont = 3\npixel_titles = 'yes'\ntext_size = '200%'\n";
         let (_dir, file) = file(source);
         let settings = file.load().unwrap();
         assert_eq!(settings, Settings::default());
@@ -299,6 +299,7 @@ mod tests {
         let picked = changed
           .clone()
           .with_font(Some("Lab Mono".into()))
+          .with_orb(Some(crate::Gem::Custom(0x12_34_56)))
           .with_text_size(crate::TextSize::Largest)
           .with_pixel_titles(false);
         file.save(&changed, &picked).unwrap();

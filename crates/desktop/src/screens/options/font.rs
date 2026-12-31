@@ -109,6 +109,7 @@ impl Mako {
       .when(ready && !outside, |button| {
         button.on_click(cx.listener(move |this, _, window, cx| {
           this.options.themes.open = None;
+          this.options.orb.open = false;
           let choices = &mut this.options.font;
           choices.open = !open;
           choices.narrow(&this.fonts.families, "", this.text_scale);

@@ -373,6 +373,18 @@ impl Palette {
   }
 }
 
+/// How bright a color looks, from 0 for black to 1 for white, as WCAG measures it.
+pub fn brightness(color: Rgba) -> f32 {
+  let linear = |part: f32| {
+    if part <= 0.040_45 {
+      part / 12.92
+    } else {
+      ((part + 0.055) / 1.055).powf(2.4)
+    }
+  };
+  0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+}
+
 pub fn contrast(one: Rgba, other: Rgba) -> f32 {
   let (one, other) = (brightness(one) + 0.05, brightness(other) + 0.05);
   one.max(other) / one.min(other)
@@ -394,18 +406,6 @@ pub fn mix(from: Rgba, to: Rgba, share: f32) -> Rgba {
     g: part(from.g, to.g),
     r: part(from.r, to.r),
   }
-}
-
-/// How bright a color looks, from 0 for black to 1 for white, as WCAG measures it.
-fn brightness(color: Rgba) -> f32 {
-  let linear = |part: f32| {
-    if part <= 0.040_45 {
-      part / 12.92
-    } else {
-      ((part + 0.055) / 1.055).powf(2.4)
-    }
-  };
-  0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
 }
 
 fn color(hex: u32) -> Rgba {

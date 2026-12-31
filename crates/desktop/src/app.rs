@@ -18,7 +18,7 @@ use mako_monitor::{HostState, Monitor};
 use crate::{
   chrome::{self, Layout, drag_area, left_buttons, right_buttons},
   fonts::Fonts,
-  icon::orb,
+  icon::orb::Orb,
   leave::Way,
   palette::Palette,
   screens::{
@@ -93,6 +93,7 @@ pub struct Mako {
   pub(crate) monitor: Arc<Monitor>,
   pub(crate) open_reasons: OpenReasons,
   pub(crate) options: OptionsScreen,
+  pub(crate) orb: Orb,
   pub(crate) overview: OverviewScreen,
   pub(crate) palette: Palette,
   pub(crate) paused: bool,
@@ -168,6 +169,7 @@ impl Mako {
       monitor,
       open_reasons: OpenReasons::default(),
       options: OptionsScreen::new(&settings, window, cx),
+      orb: Orb::new(settings.orb(), window),
       overview: OverviewScreen::new(cx),
       palette: Palette::dark(),
       paused: false,
@@ -241,6 +243,9 @@ impl Mako {
           self.fonts.name = settings.font().clone().map(Into::into);
           self.fonts.plain_titles = !settings.pixel_titles();
           self.text_scale = settings.text_size().scale();
+        }
+        if settings.orb() != self.settings.orb() {
+          self.orb = Orb::new(settings.orb(), window);
         }
         self.settings = settings;
       }
@@ -409,6 +414,7 @@ impl Mako {
     self.help.leave();
     self.options.themes.leave();
     self.options.font.open = false;
+    self.options.orb.open = false;
     if screen == Screen::Options {
       self.list_themes(cx);
     }
@@ -638,7 +644,7 @@ impl Mako {
             .flex_none()
             .gap(px(10.0))
             .items_center()
-            .child(orb())
+            .child(self.orb.header())
             .child(heading("Mako", 16.0, palette).text_color(palette.accent_ink)),
         )
         .when(inline, |content| content.child(names(14.0, cx).flex_1()))
@@ -713,6 +719,10 @@ impl Mako {
     }
     if stroke.key == "escape" && self.options.themes.cancel(window, cx) {
       cx.stop_propagation();
+      return;
+    }
+    if stroke.key == "escape" && std::mem::take(&mut self.options.orb.open) {
+      cx.notify();
       return;
     }
     if stroke.key == "escape" && self.options.themes.open.take().is_some() {

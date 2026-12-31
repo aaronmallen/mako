@@ -277,6 +277,8 @@ mod tests {
       let file = File::new(Some(path.clone())).unwrap();
       let store = Store::open(&folder.path().join("history.db")).unwrap();
       for appearance in [
+        "orb = 3\n",
+        "orb = 'bad'\n",
         "font = 3\ntext_size = '200%'\npixel_titles = []\n",
         "theme_dark = 3\ntheme_light = []\n",
         "theme_dark = '../../etc/passwd'\n",

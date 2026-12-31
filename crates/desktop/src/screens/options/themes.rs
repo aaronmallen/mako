@@ -188,6 +188,7 @@ impl Mako {
       .when(!outside, |button| {
         button.on_click(cx.listener(move |this, _, window, cx| {
           this.options.font.open = false;
+          this.options.orb.open = false;
           let choices = &mut this.options.themes;
           choices.leave();
           choices.open = (!open).then_some(dark);

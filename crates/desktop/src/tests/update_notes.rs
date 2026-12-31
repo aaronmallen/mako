@@ -225,7 +225,7 @@ fn it_keeps_the_notes_as_they_are_until_somebody_checks() {
   lab.stage.turn_wheel(middle, -9000.0);
   lab.stage.turn_wheel(middle, -100.0);
   assert_eq!(lab.stage.page_offset(), px(0.0));
-  lab.stage.resize(1360.0, 3000.0);
+  lab.stage.resize(1360.0, 3300.0);
   lab.stage.click("options: Check now");
   lab.stage.wait_for_update("Version 99.9.10 is available");
   assert!(!lab.stage.shows("update-notes"));

@@ -1,4 +1,5 @@
 mod font;
+mod orb;
 mod redraw;
 mod themes;
 
@@ -63,6 +64,7 @@ impl Mako {
         Settings::with_pixel_titles,
         cx,
       ),
+      self.orb_option(cx),
       self.option(
         "Clock",
         "How times are shown",
@@ -378,6 +380,7 @@ pub struct OptionsScreen {
   pub(crate) font: font::Choices,
   pub(crate) holding: Option<Task<()>>,
   network_maximum: Entity<InputState>,
+  pub(crate) orb: orb::Choices,
   redraw_minus: gpui_kit::FocusHandle,
   redraw_plus: gpui_kit::FocusHandle,
   reveal: Cell<Option<&'static str>>,
@@ -407,6 +410,7 @@ impl OptionsScreen {
       font: font::Choices::new(window, cx),
       holding: None,
       network_maximum,
+      orb: orb::Choices::new(settings, window, cx),
       redraw_minus: cx.focus_handle().tab_index(0).tab_stop(true),
       redraw_plus: cx.focus_handle().tab_index(0).tab_stop(true),
       reveal: Cell::new(None),

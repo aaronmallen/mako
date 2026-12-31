@@ -81,6 +81,7 @@ fn it_keeps_choices_set_outside_mako() {
       .args(["--exact", &name])
       .env(CHILD, "1")
       .env("MAKO_FONT", "VT323")
+      .env("MAKO_ORB", "gold")
       .env("MAKO_TEXT_SIZE", "115%")
       .env("MAKO_PIXEL_TITLES", "false")
       .output()
@@ -95,7 +96,7 @@ fn it_keeps_choices_set_outside_mako() {
   let mut stage = Stage::new(hosts());
   stage.open(Screen::Options);
   stage.wait("no fonts", |stage| stage.read(|mako| !mako.fonts.families.is_empty()));
-  for key in ["font", "pixel_titles", "text_size"] {
+  for key in ["font", "orb", "pixel_titles", "text_size"] {
     assert!(
       stage
         .label(&format!("{key}-outside"))
@@ -105,6 +106,9 @@ fn it_keeps_choices_set_outside_mako() {
   }
   stage.click("font");
   assert!(!stage.shows("font-list"));
+  stage.click("orb");
+  assert!(!stage.shows("orb-Blue"));
+  assert_eq!(stage.monitor.settings().orb(), Some(Gem::Gold));
   stage.click("Pixel titles: On");
   stage.click("Text size: 85%");
   assert_eq!(

@@ -291,6 +291,9 @@ pub struct Settings {
   network_scale: NetworkScale,
   #[getset(get_copy = "pub")]
   network_units: NetworkUnits,
+  #[getset(get_copy = "pub")]
+  #[serde(deserialize_with = "orb")]
+  orb: Option<Gem>,
   /// Kept as it was for versions that know only the original metrics.
   #[getset(skip)]
   overview: Layout,
@@ -538,6 +541,7 @@ impl Default for Settings {
       network_maximum: 1000,
       network_scale: NetworkScale::default(),
       network_units: NetworkUnits::default(),
+      orb: None,
       overview: Layout::default(),
       panel_order: Panel::ALL.to_vec(),
       pixel_titles: true,
@@ -587,6 +591,17 @@ fn font<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D:
     Some(Lenient::Known(name)) if !name.trim().is_empty() && !name.contains(char::is_control) => Some(name),
     Some(_) => {
       log::warn!("Invalid font. Mako uses VT323.");
+      None
+    }
+    None => None,
+  })
+}
+
+fn orb<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Gem>, D::Error> {
+  Ok(match Option::<Lenient<Gem>>::deserialize(deserializer)? {
+    Some(Lenient::Known(color)) => Some(color),
+    Some(_) => {
+      log::warn!("Invalid orb color. Mako uses its own green.");
       None
     }
     None => None,

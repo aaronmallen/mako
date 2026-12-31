@@ -100,7 +100,9 @@ fn main() {
     prepare(cx);
     cx.set_restart_arguments(restart_arguments);
     #[cfg(target_os = "macos")]
-    set_dock_icon();
+    if monitor.is_err() {
+      let _ = set_dock_icon(include_bytes!("../assets/icons/512x512.png"));
+    }
     cx.bind_keys([
       KeyBinding::new("cmd-q", Quit, None),
       KeyBinding::new("ctrl-q", Quit, None),
@@ -193,19 +195,20 @@ fn run_watcher(config: Option<PathBuf>) {
 /// Shows the orb without its tile in the Dock while Mako runs. macOS draws a gray tile behind such an icon in a bundle,
 /// but not behind one that the app sets itself.
 #[cfg(target_os = "macos")]
-fn set_dock_icon() {
+fn set_dock_icon(bytes: &[u8]) -> bool {
   use objc2::{AnyThread, MainThreadMarker};
   use objc2_app_kit::{NSApplication, NSImage};
   use objc2_foundation::NSData;
 
-  let data = NSData::with_bytes(include_bytes!("../assets/icons/512x512.png"));
+  let data = NSData::with_bytes(bytes);
   let (Some(main_thread), Some(image)) = (MainThreadMarker::new(), NSImage::initWithData(NSImage::alloc(), &data))
   else {
-    log::error!("cannot set the Dock icon");
-    return;
+    log::error!("cannot read the Dock image or reach the main thread");
+    return false;
   };
   // SAFETY: the image is not null, which is all that this asks for.
   unsafe { NSApplication::sharedApplication(main_thread).setApplicationIconImage(Some(&image)) };
+  true
 }
 
 /// The icon for X11, which is the one system that takes it from the window itself.

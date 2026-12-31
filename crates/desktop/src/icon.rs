@@ -1,6 +1,6 @@
-use std::sync::LazyLock;
+pub mod orb;
 
-use gpui_kit::{Bounds, IntoElement, Rgba, Styled, canvas, fill, point, px, size, white};
+use gpui_kit::{Bounds, IntoElement, Rgba, Styled, canvas, fill, point, size, white};
 use mako_model::Metric;
 
 use crate::widget::scaled;
@@ -232,19 +232,6 @@ pub const NOT_APPROVED: Icon = [
   "....###....",
 ];
 
-/// The app icon as single pixels, each with its place and color.
-static ORB: LazyLock<Vec<(f32, f32, Rgba)>> = LazyLock::new(|| {
-  image::load_from_memory(include_bytes!("../assets/icons/32x32.png"))
-    .map(|icon| {
-      let pixels = icon.into_rgba8();
-      let drawn = pixels.enumerate_pixels().filter(|(_, _, color)| color.0[3] > 0);
-      drawn
-        .map(|(x, y, color)| (x as f32, y as f32, gpui_kit::rgba(u32::from_be_bytes(color.0))))
-        .collect()
-    })
-    .unwrap_or_default()
-});
-
 const PEN: Icon = [
   "........##.",
   ".......####",
@@ -336,21 +323,6 @@ pub const fn metric(metric: Metric) -> &'static Icon {
     Metric::Memory => &MEMORY,
     Metric::Network => &NETWORK,
   }
-}
-
-/// Draws the app icon at 32 pixels.
-pub fn orb() -> impl IntoElement {
-  canvas(
-    |_, _, _| (),
-    |bounds, (), window, _| {
-      for (x, y, color) in ORB.iter() {
-        let origin = bounds.origin + point(px(*x), px(*y));
-        window.paint_quad(fill(Bounds::new(origin, size(px(1.0), px(1.0))), *color));
-      }
-    },
-  )
-  .flex_none()
-  .size(px(32.0))
 }
 
 /// The mark of what the user wrote.
