@@ -148,7 +148,7 @@ pub(crate) fn finished(file: &File, settings: &Mutex<Settings>, setup: &ShownSet
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
   use std::sync::{Arc, atomic::Ordering};
 
   use mako_config::{Host, Keyring, setup};
@@ -162,7 +162,7 @@ mod tests {
     monitor::tests::monitor::{StandIn, open_with},
   };
 
-  fn follow(monitor: &Monitor, folder: &tempfile::TempDir) -> Running {
+  pub(crate) fn follow(monitor: &Monitor, folder: &tempfile::TempDir) -> Running {
     let path = folder.path().join("watcher");
     std::fs::create_dir_all(&path).unwrap();
     let running = monitor.runtime.block_on(async {

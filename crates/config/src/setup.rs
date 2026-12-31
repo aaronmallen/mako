@@ -42,10 +42,21 @@ impl Export {
     let hosts = settings
       .hosts()
       .iter()
-      .map(Server::try_from)
+      .map(|host| {
+        let mut server = Server::try_from(host)?;
+        if server.source == SourceType::Agent && settings.waiting().approvals.contains(&host.id()) {
+          server.approval = true;
+        }
+        Ok::<_, Error>(server)
+      })
       .collect::<Result<_, _>>()?;
-    let destinations = setup
-      .destinations
+    let mut places = setup.destinations.clone();
+    for item in &settings.waiting().destinations {
+      if !places.iter().any(|saved| saved.id() == item.id()) {
+        places.push(item.map(|destination| destination.incomplete().shown()));
+      }
+    }
+    let destinations = places
       .iter()
       .map(|item| {
         let service = match item.value().service() {
@@ -80,8 +91,7 @@ impl Export {
         .map(|host| host.name().clone())
     };
     let destination = |id: &ItemId| {
-      setup
-        .destinations
+      places
         .iter()
         .find(|item| item.id() == *id)
         .map(|item| item.value().name().clone())
@@ -109,7 +119,7 @@ impl Export {
       kind: KIND.into(),
       mako: env!("CARGO_PKG_VERSION").into(),
       options: Options::from(settings),
-      outside: setup.outside.is_some(),
+      outside: setup.outside.is_some() || settings.waiting().outside,
       rules,
       saved_at,
     })

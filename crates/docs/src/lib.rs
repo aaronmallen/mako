@@ -9,7 +9,7 @@ mod problem;
 mod record;
 
 pub use folder::{Folder, Holds, Spot, Stamp, Unfit, look_into};
-pub use log::Id;
+pub use log::{Id, stamp};
 pub use name::folder_name;
 pub use notes::{Notes, Saved};
 pub use page::{Change, Item, ItemKind, Noted, Page, Place, Theirs};
