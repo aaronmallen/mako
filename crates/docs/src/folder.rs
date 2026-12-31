@@ -454,7 +454,7 @@ impl Folder {
     crate::tally::add(|tally| tally.ids += 1);
     match fs::File::open(self.root.join(folder).join(facts::NAME)) {
       Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-      file => Ok(facts::id(BufReader::new(file?))?),
+      file => facts::id(BufReader::new(file?)),
     }
   }
 

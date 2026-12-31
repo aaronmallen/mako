@@ -2,16 +2,18 @@
 
 use std::{
   collections::{BTreeMap, BTreeSet},
-  io::{self, BufRead, ErrorKind},
+  io::{BufRead, Read},
 };
 
 use mako_model::{Container, Disk, Inventory, Package, Part, Port, Protocol, Reach, Source, size};
 use ring::digest::{SHA256, digest};
 
-use crate::Problem;
+use crate::{Problem, file::LARGEST};
 
 const COMMENT: &str = "<!-- mako facts ";
 const INTRODUCTION: &str = "Mako writes this file. Put your own words in `notes.md`.";
+/// The most bytes in a line above the ID. Mako writes none that comes near.
+const LONGEST_LINE: u64 = 64 * 1024;
 pub const NAME: &str = "facts.md";
 const NONE: &str = "None.";
 const NOT_READ: &str = "Mako could not read this yet.";
@@ -87,14 +89,18 @@ impl Facts {
 
 /// The ID of the docs that a file belongs to, also when somebody changed the rest of it. This reads the file up to the
 /// comment that has it and no further.
-pub fn id(file: impl BufRead) -> io::Result<Option<String>> {
-  for line in file.lines() {
-    match line {
-      Ok(line) if line.trim().starts_with(COMMENT) => return Ok(comment(&line).map(|(_, id, _)| id)),
-      Ok(_) => {}
+pub fn id(file: impl BufRead) -> Result<Option<String>, Problem> {
+  let mut file = file.take(LARGEST);
+  let mut line = Vec::new();
+  while file.by_ref().take(LONGEST_LINE + 1).read_until(b'\n', &mut line)? > 0 {
+    if line.len() as u64 > LONGEST_LINE {
+      return Err(Problem::TooLarge(NAME.into()));
+    }
+    match str::from_utf8(&line) {
+      Ok(line) if line.trim().starts_with(COMMENT) => return Ok(comment(line).map(|(_, id, _)| id)),
+      Ok(_) => line.clear(),
       // It is no text.
-      Err(error) if error.kind() == ErrorKind::InvalidData => break,
-      Err(error) => return Err(error),
+      Err(_) => break,
     }
   }
   Ok(None)
@@ -423,6 +429,18 @@ pub mod tests {
       let moved = format!("{}\n\n{line}\n", text.replacen(line, "", 1));
       assert_eq!(id(moved.as_bytes()).unwrap().as_deref(), Some("5e0c41d29ab7"));
       assert_eq!(id("# media-box\n".as_bytes()).unwrap(), None);
+    }
+
+    #[test]
+    fn it_gives_up_on_a_line_without_end() {
+      let endless = BufReader::new(std::io::repeat(b'x'));
+      assert_eq!(id(endless), Err(Problem::TooLarge("facts.md".into())));
+      let text = file(&sample()).text();
+      let longest = "x".repeat(LONGEST_LINE as usize - 1);
+      assert_eq!(
+        id(format!("{longest}\n{text}").as_bytes()).unwrap().as_deref(),
+        Some("5e0c41d29ab7")
+      );
     }
 
     #[test]

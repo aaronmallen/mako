@@ -10,16 +10,21 @@ use std::{
 use crate::{
   Problem,
   bounds::{Bounds, Dir},
+  notes,
 };
 
 /// A lock that stays the same for this long is from a Mako that stopped in the middle. This looks at no clock but the
 /// one of this computer, since a share can have another.
 const FORGOTTEN: Duration = Duration::from_secs(10);
+/// The largest file that Mako reads, apart from the notes. The log of a hundred thousand changes has a third of this.
+pub const LARGEST: u64 = 64 * 1024 * 1024;
 const LOCK: &str = ".mako.lock";
 /// How long Mako waits for its turn in all. It is long enough to find out that a lock is forgotten.
 const PATIENCE: Duration = Duration::from_secs(30);
 const STEP: Duration = Duration::from_millis(50);
 const TEMPORARY: (&str, &str) = (".mako-", ".tmp");
+/// More than any token has, so that a lock with more in it is of nobody here.
+const TOKEN: u64 = 64;
 /// How often Mako starts again from a file that another program saves at the same time.
 pub const TRIES: usize = 10;
 
@@ -80,7 +85,7 @@ impl Lock {
         }
         Err(error) => return Err(error.into()),
       }
-      let owner = match read_in(&dir, LOCK) {
+      let owner = match read_in(&dir, LOCK, TOKEN) {
         Ok(owner) => owner,
         // What was seen before says nothing about the next lock.
         Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -169,6 +174,9 @@ impl Lock {
 
   /// Does as `write`, and gives a new file the rights of the one named `source`, if that is there.
   pub fn write_like(&self, source: &str, name: &str, old: Option<&str>, text: &str) -> Result<bool, Problem> {
+    if text.len() as u64 > largest(name) {
+      return Err(Problem::TooLarge(name.into()));
+    }
     let own = self.dir()?;
     let (elsewhere, name) = self.bounds.target(own, &self.folder, name)?;
     let dir = elsewhere.as_ref().unwrap_or(own);
@@ -194,7 +202,7 @@ impl Lock {
 
   /// Whether the lock is still its own. Another Mako can take it from one that slept for a while.
   fn is_held(&self) -> bool {
-    let owner = self.dir().and_then(|dir| Ok(read_in(dir, LOCK)?));
+    let owner = self.dir().and_then(|dir| Ok(read_in(dir, LOCK, TOKEN)?));
     owner.is_ok_and(|owner| owner == self.token.as_bytes())
   }
 
@@ -223,7 +231,8 @@ impl Lock {
     }
     #[cfg(test)]
     tests::act_meanwhile();
-    let now = match read_in(dir, to) {
+    // One byte more than there was tells that the file grew.
+    let now = match read_in(dir, to, old.map_or(0, str::len) as u64 + 1) {
       Err(error) if error.kind() == ErrorKind::NotFound => None,
       now => Some(now?),
     };
@@ -247,17 +256,22 @@ impl Drop for Lock {
   }
 }
 
-/// Reads a file, or nothing when it is not there.
+/// Reads a file, or nothing when it is not there. It refuses one that is too large, also when that grows meanwhile.
 pub fn read(folder: &Path, name: &str) -> Result<Option<String>, Problem> {
   #[cfg(any(test, feature = "stand-in"))]
   crate::tally::add(|tally| tally.files.push(name.into()));
-  match fs::read(folder.join(name)) {
-    Ok(bytes) => String::from_utf8(bytes)
-      .map(Some)
-      .map_err(|_| Problem::Broken(name.into())),
-    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-    Err(error) => Err(error.into()),
+  let file = match fs::File::open(folder.join(name)) {
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+    file => file?,
+  };
+  let mut bytes = Vec::new();
+  file.take(largest(name) + 1).read_to_end(&mut bytes)?;
+  if bytes.len() as u64 > largest(name) {
+    return Err(Problem::TooLarge(name.into()));
   }
+  String::from_utf8(bytes)
+    .map(Some)
+    .map_err(|_| Problem::Broken(name.into()))
 }
 
 /// Removes what a Mako that stopped in the middle left in the folder of a host.
@@ -274,6 +288,10 @@ fn is_passing(error: &io::Error) -> bool {
   cfg!(windows) && (error.kind() == ErrorKind::PermissionDenied || error.raw_os_error() == Some(32))
 }
 
+fn largest(name: &str) -> u64 {
+  if name == notes::NAME { notes::LARGEST } else { LARGEST }
+}
+
 /// The half-written files here. One that a link led to another folder stays there, since the lock is not for that.
 fn leftovers(dir: &Dir) -> Vec<String> {
   let is_ours = |name: &String| name.starts_with(TEMPORARY.0) && name.ends_with(TEMPORARY.1);
@@ -281,9 +299,10 @@ fn leftovers(dir: &Dir) -> Vec<String> {
   names.into_iter().filter(is_ours).collect()
 }
 
-fn read_in(dir: &Dir, name: &str) -> io::Result<Vec<u8>> {
+/// Reads this many bytes of a file at most.
+fn read_in(dir: &Dir, name: &str, most: u64) -> io::Result<Vec<u8>> {
   let mut bytes = Vec::new();
-  dir.read(name)?.read_to_end(&mut bytes)?;
+  dir.read(name)?.take(most).read_to_end(&mut bytes)?;
   Ok(bytes)
 }
 
@@ -439,6 +458,19 @@ pub mod tests {
         assert!(matches!(write(), Err(Problem::Other(_))));
         assert_eq!(read(folder.path(), "notes.md").unwrap().as_deref(), Some("second"));
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+      }
+
+      #[test]
+      fn it_takes_a_large_lock_for_one_of_another_mako() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(LOCK);
+        fs::File::create(&path).unwrap().set_len(1 << 20).unwrap();
+        let wait = Duration::from_millis(100);
+        let taken = Lock::take_within(within(folder.path()), folder.path(), PATIENCE, wait);
+        assert_eq!(taken.err(), Some(Problem::Busy(LOCK.into())));
+        assert!(path.exists());
+        drop(take_over(folder.path()).unwrap());
+        assert!(!path.exists());
       }
 
       #[test]
@@ -618,6 +650,33 @@ pub mod tests {
         assert_eq!(fs::read_dir(&moved).unwrap().count(), 1);
         assert_eq!(fs::read_to_string(elsewhere.path().join("notes.md")).unwrap(), "old");
         assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 1);
+      }
+    }
+  }
+
+  mod read {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_opens_a_file_at_the_limit_and_none_above_it() {
+      let folder = tempfile::tempdir().unwrap();
+      for (name, limit) in [("log.md", LARGEST), ("notes.md", 1 << 20)] {
+        let path = folder.path().join(name);
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(limit).unwrap();
+        let text = super::super::read(folder.path(), name).unwrap().unwrap();
+        assert_eq!(text.len() as u64, limit);
+        file.set_len(limit + 1).unwrap();
+        let too_large = Problem::TooLarge(name.into());
+        assert_eq!(super::super::read(folder.path(), name).err(), Some(too_large.clone()));
+        let lock = take(folder.path()).unwrap();
+        assert_eq!(lock.write(name, None, &(text + "x")), Err(too_large));
+        // It grew after Mako read it.
+        file.set_len(2 * limit).unwrap();
+        assert_eq!(lock.write(name, Some("\0"), "mine"), Ok(false));
+        assert_eq!(fs::metadata(&path).unwrap().len(), 2 * limit);
       }
     }
   }

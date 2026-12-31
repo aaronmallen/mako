@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// A file above this size is no notes.
-const LARGEST: u64 = 1024 * 1024;
+pub const LARGEST: u64 = 1024 * 1024;
 /// What some programs put at the start of a text on Windows.
 const MARK: &str = "\u{feff}";
 pub const NAME: &str = "notes.md";
@@ -93,9 +93,6 @@ pub enum Saved {
 
 /// Reads the notes in the folder of a host.
 pub fn read(folder: &Path) -> Result<Notes, Problem> {
-  if std::fs::metadata(folder.join(NAME)).is_ok_and(|data| data.len() > LARGEST) {
-    return Err(Problem::TooLarge(NAME.into()));
-  }
   Ok(Notes {
     file: file::read(folder, NAME)?,
   })

@@ -210,7 +210,7 @@ folder. Mako does not name that one as a second copy.
 ## When Mako cannot read or write
 
 Mako leaves a file alone and says so when it is not UTF-8 text, when its first comment is missing or broken, or when the
-sum of `facts.md` is wrong. The other files go on.
+sum of `facts.md` is wrong. It also leaves notes over 1 MiB and any other file over 64 MiB. The other files go on.
 
 When the folder is gone, Mako does not make it again. When it is gone, full or read-only, what Mako has to write waits
 in its database until it can.

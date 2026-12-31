@@ -45,6 +45,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Mako does not open a history that other users of the computer can open when it cannot stop that. It went on, and only
   its log said so. The error names the folder or file to close.
 - A host can no longer fill the memory of Mako with a false list of its ports or packages.
+- A huge or endless file in the docs folder can no longer fill the memory of Mako. It opens notes up to 1 MiB and any
+  other file up to 64 MiB, and says when one is too large.
 
 ## [26.12.4] - 2026-12-31
 
