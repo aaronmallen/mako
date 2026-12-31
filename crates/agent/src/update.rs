@@ -299,6 +299,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn it_leaves_a_program_whose_version_makes_no_sense() {
+      let place = Place::new();
+      place.releases.offer("99.9.9", &says("99.9.9"), Fault::None);
+      std::fs::write(place.program(), "#!/bin/sh\necho what\n").unwrap();
+      let error = place.install().await.unwrap_err().to_string();
+      assert!(error.contains("it says that it is what"), "{error}");
+      assert_eq!(std::fs::read(place.program()).unwrap(), b"#!/bin/sh\necho what\n");
+    }
+
+    #[tokio::test]
     async fn it_puts_the_new_version_in_place() {
       let place = Place::new();
       // An agent can run from the folder that holds its state, and has that folder for itself.
@@ -314,11 +324,9 @@ mod tests {
     async fn it_repairs_a_version_that_is_broken() {
       let place = Place::new();
       place.releases.offer("99.9.9", &says("99.9.9"), Fault::None);
-      for broken in ["#!/bin/sh\nexit 1\n", "#!/bin/sh\necho what\n"] {
-        std::fs::write(place.program(), broken).unwrap();
-        place.install().await.unwrap();
-        assert_eq!(std::fs::read(place.program()).unwrap(), says("99.9.9"), "{broken}");
-      }
+      std::fs::write(place.program(), "#!/bin/sh\nexit 1\n").unwrap();
+      place.install().await.unwrap();
+      assert_eq!(std::fs::read(place.program()).unwrap(), says("99.9.9"));
     }
 
     #[tokio::test]

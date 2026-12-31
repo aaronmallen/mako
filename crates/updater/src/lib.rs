@@ -50,8 +50,8 @@ impl Download {
 
   /// Puts the program inside this archive in the place of the one at `path`, once it has shown that it starts on this
   /// computer. If another update put the same version or a newer one there meanwhile, that one stays. A program there
-  /// that is broken goes, and one that cannot say its version now stops the update. It returns the version that is
-  /// there now, and the caller starts it.
+  /// that is broken goes, and one that cannot say its version now, or says something else, stops the update. It returns
+  /// the version that is there now, and the caller starts it.
   pub fn replace(&self, path: &Path) -> Result<String, Error> {
     let name = format!("mako-agent{EXE_SUFFIX}");
     let folder = path.parent().unwrap_or(Path::new("."));
@@ -84,6 +84,9 @@ impl Download {
     let _lock = place::lock(folder)?;
     match place::printed_version(path) {
       Ok(current) if current == *version || is_older(version, &current) => return Ok(current),
+      Ok(current) if current.parse::<semver::Version>().is_err() => {
+        return Err(Error::Installed(format!("it says that it is {current}")));
+      }
       Ok(_) | Err(Silence::Broken(_)) => {}
       Err(Silence::Unsure(reason)) => return Err(Error::Installed(reason)),
     }
@@ -315,7 +318,61 @@ fn program() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+  use mako_stand_in::{Fault, Releases};
+
   use super::*;
+
+  /// Fetches a release of 99.9.9 that holds this program.
+  #[cfg(unix)]
+  fn download(program: &[u8]) -> Download {
+    let releases = Releases::start();
+    releases.offer("99.9.9", program, Fault::None);
+    let updater = Updater::custom(releases.manifest(), releases.key(), "mako-agent").for_agent();
+    let release = updater.check().release.unwrap().unwrap();
+    release.download(&Progress::default()).unwrap()
+  }
+
+  #[cfg(unix)]
+  mod download {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    mod replace {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      fn answer(version: &str) -> String {
+        format!("#!/bin/sh\necho mako-agent {version}\n")
+      }
+
+      /// Puts a program in a new folder, and updates it to 99.9.9.
+      fn update(installed: &str) -> (Result<String, Error>, String) {
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("mako-agent");
+        std::fs::write(&program, installed).unwrap();
+        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+        let result = download(answer("99.9.9").as_bytes()).replace(&program);
+        (result, std::fs::read_to_string(program).unwrap())
+      }
+
+      #[test]
+      fn it_leaves_a_program_whose_version_it_cannot_read() {
+        let installed = answer("nightly");
+        let (result, left) = update(&installed);
+        assert!(matches!(result, Err(Error::Installed(_))), "{result:?}");
+        assert_eq!(left, installed);
+      }
+
+      #[test]
+      fn it_replaces_a_program_that_does_not_run() {
+        let (result, left) = update("#!/bin/sh\nexit 1\n");
+        assert_eq!(result.unwrap(), "99.9.9");
+        assert_eq!(left, answer("99.9.9"));
+      }
+    }
+  }
 
   mod is_older {
     use super::*;
@@ -340,7 +397,6 @@ mod tests {
     use super::*;
 
     mod download {
-      use mako_stand_in::{Fault, Releases};
       use pretty_assertions::assert_eq;
 
       use super::*;
