@@ -227,4 +227,29 @@ mod tests {
       assert_eq!(owner(&folder.path().join("gone")), None);
     }
   }
+  mod stop_others_writing {
+    use std::io::ErrorKind;
+
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::rights::check_own;
+
+    #[test]
+    fn it_takes_the_right_of_the_group_or_of_all_others() {
+      let folder = tempfile::tempdir().unwrap();
+      let file = folder.path().join("file");
+      create_file(&file).unwrap();
+      for mode in [0o620, 0o602] {
+        std::fs::set_permissions(&file, Permissions::from_mode(mode)).unwrap();
+        assert_eq!(
+          check_own(&file).unwrap_err().kind(),
+          ErrorKind::PermissionDenied,
+          "{mode:o}"
+        );
+        stop_others_writing(&file).unwrap();
+        assert_eq!(file.metadata().unwrap().mode() & 0o777, 0o600, "{mode:o}");
+      }
+    }
+  }
 }
