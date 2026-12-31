@@ -417,18 +417,26 @@ pub mod tests {
         fs::write(&path, "0").unwrap();
         let is_done = AtomicBool::new(false);
         std::thread::scope(|scope| {
-          scope.spawn(|| {
-            for number in 1.. {
-              if is_done.load(Ordering::Relaxed) {
-                break;
-              }
+          let writer = scope.spawn(|| {
+            let start = Instant::now();
+            let mut number = 0;
+            // It ends at some time, so that a Mako that waits for good fails the test.
+            while !is_done.load(Ordering::Relaxed) && start.elapsed() < PATIENCE {
+              number += 1;
               fs::write(&path, number.to_string()).unwrap();
               std::thread::sleep(Duration::from_millis(5));
             }
           });
-          let (forgotten, patience) = (Duration::from_millis(200), Duration::from_millis(500));
-          let taken = Lock::take_within(within(folder.path()), folder.path(), forgotten, patience);
+          // The writer can stall on a busy computer, and its lock must not count as forgotten then.
+          let taken = Lock::take_within(
+            within(folder.path()),
+            folder.path(),
+            PATIENCE,
+            Duration::from_millis(500),
+          );
+          let still_changes = !writer.is_finished();
           is_done.store(true, Ordering::Relaxed);
+          assert!(still_changes);
           assert_eq!(taken.err(), Some(Problem::Busy(LOCK.into())));
         });
         assert!(path.exists());
