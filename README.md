@@ -183,7 +183,8 @@ Only your user can read the file, and on Windows the administrators too. It is n
 hosts stay in the keyring, and the file holds the names and addresses of the hosts without them.
 
 To remove all of it, end the process `mako --watcher`, then delete the folder. Alerts that were open stay open at their
-services. When you open Mako, the watcher starts again with nothing set up.
+services. When you open Mako, the watcher starts again with nothing set up. To remove older setup copies too, delete
+the `setups` folder listed under [Move a setup](#move-a-setup).
 
 ### When something goes wrong
 
@@ -273,6 +274,47 @@ A restart, an update, or another name or address of the host needs none.
 The folder holds the certificate of the agent and its list of approved Makos. Whoever has a copy of it, or can write to
 it, can pass as that agent. So keep it out of shared places and treat a backup of it as a secret. The agent offers no
 approval while other users can write to its folder. It still sends stats, and its log says why.
+
+## Move a setup
+
+In Options, under "Move this setup", press "Export" and pick a place for the JSON file.
+
+> [!WARNING]
+> The file holds the addresses of your hosts and the names and descriptions you typed. Keep it out of public places.
+
+On the other computer, close every other Mako first. Mako cannot tell if an older version is open. In Options, press
+"Import" and pick the file. If a newer Mako wrote it, update this one first. Read what will go before you press
+"Replace it". An empty setup asks you to "Remove all of it".
+
+**An import replaces the setup on this computer.** Mako saves a copy first, then closes and opens again. Alerts pause
+for a few seconds. Open alerts end and can start again. If the import stops partway through, open this version once
+before you open an older one.
+
+| Part | In the file | Left out |
+| --- | --- | --- |
+| Options | Updates, clock, units, temperature, graphs, scales, redraw, history limit, mode, log level, Vim keys and layouts | Docs folder, approval notices and readings |
+| Hosts | Name, source, color, description, panels, Docs view and tab, and whether the agent gave approval | IDs, keys, key names and owners, approvals and trusted certificates |
+| Remote hosts | Address, network interface and CPU name | These three fields for "This machine" |
+| Rules | Name, condition, starter and names of hosts and destinations | Open alerts, deliveries and changes |
+| Destinations | Name, kind, PagerDuty region and webhook header name | Addresses, keys, DSNs and header values |
+| Outside address | Whether you set one | The address itself |
+
+Mako keeps the key and history of a host with the same name, address and source. "This machine" keeps its history
+even if its name changes. A shorter "Keep history for" drops older readings. A destination with the same name, kind,
+region and header name keeps its secrets.
+
+Options lists what you still need. On Servers, sign in to TrueNAS or paste a key and ask agents for approval again
+where needed. SSH uses your login on the new computer. On Alerts, give any missing keys and addresses to the
+destinations and set the outside address again if you use one.
+
+To go back, press "Open the folder of the copy" in Options and import that copy. It cannot bring back keys, approvals,
+certificates, alerts or readings that went away. Mako keeps the copies in:
+
+- Linux: `~/.local/share/mako/setups`
+- macOS: `~/Library/Application Support/mako/setups`
+- Windows: `%APPDATA%\mako\setups`
+
+If you set `XDG_DATA_HOME`, look for `mako/setups` under it instead.
 
 ## Docs for each host
 
