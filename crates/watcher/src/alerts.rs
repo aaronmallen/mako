@@ -440,7 +440,6 @@ fn is_same_kind(left: &HostSource, right: &HostSource) -> bool {
   std::mem::discriminant(left) == std::mem::discriminant(right)
 }
 
-/// Whether two conditions are about the same thing, whatever their limits and times.
 const fn minutes_long(minutes: u32) -> Duration {
   Duration::from_secs(minutes as u64 * 60)
 }
