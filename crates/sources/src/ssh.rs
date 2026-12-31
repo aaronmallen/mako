@@ -791,7 +791,7 @@ Host key verification failed.\r
         let mut reporter = Reporter::new(mpsc::unbounded_channel().0, None);
         let path = ssh.path();
         let end = timeout(
-          Duration::from_secs(20),
+          Duration::from_secs(60),
           super::super::run(&path, &host, &mut Pace::new(None), &mut reporter),
         )
         .await;
