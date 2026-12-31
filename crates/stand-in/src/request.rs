@@ -3,6 +3,11 @@ use std::{
   time::Instant,
 };
 
+/// How many bytes a body may have.
+const BODY_LIMIT: usize = 16 * 1024 * 1024;
+/// How many bytes the first line and the headers may have together.
+const HEAD_LIMIT: u64 = 64 * 1024;
+
 /// A request as a client sent it.
 #[derive(Clone, Debug)]
 pub struct Received {
@@ -16,13 +21,19 @@ pub struct Received {
 
 impl Received {
   /// Reads one request, with a body whose length its headers give. It fails when the client leaves before the end, and
-  /// when a header or that length makes no sense.
+  /// when a header or that length makes no sense or is over a limit.
   pub(crate) fn read(stream: impl Read) -> Result<Self> {
     let mut stream = BufReader::new(stream);
+    let mut head = stream.by_ref().take(HEAD_LIMIT);
     let mut line = || -> Result<String> {
       let mut line = String::new();
-      stream.read_line(&mut line)?;
-      let line = line.strip_suffix('\n').ok_or(ErrorKind::UnexpectedEof)?;
+      head.read_line(&mut line)?;
+      let is_too_long = head.limit() == 0;
+      let line = line.strip_suffix('\n').ok_or(if is_too_long {
+        ErrorKind::InvalidData
+      } else {
+        ErrorKind::UnexpectedEof
+      })?;
       Ok(line.strip_suffix('\r').unwrap_or(line).to_owned())
     };
     let first = line()?;
@@ -47,7 +58,8 @@ impl Received {
       path: path.to_owned(),
     };
     let length = received.header("content-length").map_or(Ok(0), str::parse);
-    received.body.resize(length.map_err(|_| ErrorKind::InvalidData)?, 0);
+    let length = length.ok().filter(|length| *length <= BODY_LIMIT);
+    received.body.resize(length.ok_or(ErrorKind::InvalidData)?, 0);
     stream.read_exact(&mut received.body)?;
     Ok(received)
   }
@@ -82,6 +94,45 @@ mod tests {
         ] {
           let error = Received::read(text.as_bytes()).unwrap_err();
           assert_eq!(error.kind(), ErrorKind::UnexpectedEof, "{text:?}");
+        }
+      }
+
+      #[test]
+      fn it_takes_a_request_at_the_limits_and_none_over_them() {
+        const START: &str = "POST /a HTTP/1.1\r\n";
+        let end = |length: usize| format!("Content-Length: {length}\r\n\r\n");
+        // Headers that fill up the head to so many bytes, with this many in each.
+        let head = |size: usize, each: usize, length: usize| {
+          let end = end(length);
+          let mut head = START.to_owned();
+          while head.len() + end.len() < size {
+            let space = size - head.len() - end.len();
+            let line = if space < 2 * each { space } else { each };
+            head += &format!("a:{}\r\n", "b".repeat(line - 4));
+          }
+          head + &end
+        };
+        let limit = HEAD_LIMIT as usize;
+        for each in [100, limit] {
+          let text = head(limit, each, 4);
+          assert_eq!(text.len(), limit);
+          let request = Received::read((text + "body").as_bytes()).unwrap();
+          assert_eq!(request.body, b"body");
+          let error = Received::read((head(limit + 1, each, 4) + "body").as_bytes()).unwrap_err();
+          assert_eq!(error.kind(), ErrorKind::InvalidData);
+        }
+        let endless = Received::read(std::io::repeat(b'a')).unwrap_err();
+        assert_eq!(endless.kind(), ErrorKind::InvalidData);
+        let body = |length| {
+          Received::read(
+            (START.to_owned() + &end(length))
+              .as_bytes()
+              .chain(std::io::repeat(b'a')),
+          )
+        };
+        assert_eq!(body(BODY_LIMIT).unwrap().body.len(), BODY_LIMIT);
+        for length in [BODY_LIMIT + 1, usize::MAX] {
+          assert_eq!(body(length).unwrap_err().kind(), ErrorKind::InvalidData, "{length}");
         }
       }
 
