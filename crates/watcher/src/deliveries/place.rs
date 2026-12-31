@@ -199,6 +199,31 @@ impl Place {
     self.leaving.is_some()
   }
 
+  /// Whether each alert and the messages about it in the line point at one another, as the rest of the code expects of
+  /// what it reads from the file.
+  pub(super) fn is_linked(&self) -> bool {
+    let has = |at: Option<i64>, id: AlertId, is_start: bool| {
+      at.is_none_or(|at| {
+        self
+          .line
+          .get(&at)
+          .is_some_and(|step| step.alert == id && matches!(step.what, What::Start) == is_start)
+      })
+    };
+    let mut alerts = self.alerts.iter();
+    let are_alerts_linked =
+      alerts.all(|(id, known)| known.text.id() == *id && has(known.start, *id, true) && has(known.end, *id, false));
+    are_alerts_linked
+      && self.line.iter().all(|(at, step)| {
+        let known = self.alerts.get(&step.alert);
+        match &step.what {
+          What::End(message) => message.id() == step.alert && known.is_some_and(|known| known.end == Some(*at)),
+          What::Start => known.is_some_and(|known| known.start == Some(*at)),
+          What::TestEnd(_) => true,
+        }
+      })
+  }
+
   /// Follows an address no more that the user took away, but for the ends of what it has or may have.
   pub(super) fn leave(&mut self, now: Now) {
     for known in self.alerts.values_mut() {

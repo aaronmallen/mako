@@ -70,6 +70,11 @@ impl Deliveries {
     self.places.iter().any(Place::has_latency)
   }
 
+  /// Whether the lines and the alerts in them belong together. A file that somebody changed can hold others.
+  pub(crate) fn is_linked(&self) -> bool {
+    self.places.iter().all(Place::is_linked)
+  }
+
   /// The addresses that the user took away: those where the watcher still ends alerts, and those where some may be open.
   pub fn old_places(&self, now: Now) -> impl Iterator<Item = OldPlace> {
     let leaving = self.places.iter().filter_map(move |place| place.old(now));

@@ -235,6 +235,9 @@ pub(crate) fn parse(bytes: &[u8]) -> std::result::Result<Contents, Unusable> {
   }
   let mut contents: Contents = serde_json::from_slice(bytes).map_err(|_| Unusable::Damaged)?;
   contents.setup = contents.setup.checked().map_err(|_| Unusable::Damaged)?;
+  if !contents.deliveries.is_linked() {
+    return Err(Unusable::Damaged);
+  }
   Ok(contents)
 }
 
@@ -486,9 +489,17 @@ mod tests {
 
     mod open {
       use mako_files::rights::share;
+      use mako_model::{Item, ItemId, Region, Rule, RuleHosts, WatcherReport};
+      use mako_updater::Updater;
       use pretty_assertions::assert_eq;
+      use serde_json::Value;
 
       use super::*;
+      use crate::{
+        Running,
+        alerts::Change,
+        message::tests::{change, disk},
+      };
 
       #[test]
       fn it_closes_a_file_that_others_can_read() {
@@ -558,6 +569,68 @@ mod tests {
         assert_eq!(rights::read(&path).unwrap(), before);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), WRITTEN);
         assert!(LINES.text().contains("open to changes by other users"));
+      }
+
+      #[test]
+      fn it_leaves_a_file_whose_queue_names_the_wrong_alerts() {
+        let (folder, place) = (tempfile::tempdir().unwrap(), ItemId::random().unwrap());
+        let path = folder.path().join(NAME);
+        let service = Service::PagerDuty {
+          key: Some(Secret::new("0".repeat(32))),
+          region: Region::Us,
+        };
+        let (mut contents, now) = (Contents::new(), Now::default());
+        let destination = Destination::new("Pager", service);
+        contents.setup.destinations.push(Item::new(place, destination));
+        let start = |name| change(disk(name, Some(95.0)), false);
+        let (first, second) = (start("/a"), start("/b"));
+        let rule = |change: &Change| {
+          let condition = Condition::Disk {
+            limit: 90.0,
+          };
+          let name = change.alert.id.to_string();
+          let rule = Rule::new(&name[..8], condition, RuleHosts::Every, vec![place], None);
+          Item::new(change.alert.rule, rule)
+        };
+        contents.setup.rules = vec![rule(&first), rule(&second)];
+        let deliveries = &mut contents.deliveries;
+        deliveries.set_setup(now, &contents.setup, [].into_iter());
+        // Both have a start in the line, the first has its end there too, and a test has only its closing.
+        let end = Change {
+          is_end: true,
+          ..first.clone()
+        };
+        deliveries.take_changes(now, vec![first.clone(), second.clone(), end]);
+        deliveries.test(now, place).unwrap();
+        assert_eq!(deliveries.take(now).len(), 1);
+        let whole: Value = serde_json::from_slice(&contents.bytes().unwrap()).unwrap();
+        let queue = |file: &mut Value| file["deliveries"]["places"][0].take();
+        assert_eq!(queue(&mut whole.clone())["line"].as_object().unwrap().len(), 4);
+        let (first, second) = (first.alert.id.to_string(), second.alert.id.to_string());
+        let report = |file: &Value| {
+          mako_files::save(&path, file.to_string().as_bytes()).unwrap();
+          let running = Running::start(StateFile::new(folder.path()), Updater::new()).unwrap();
+          let report = running.handle().follow().borrow().clone();
+          (report, running)
+        };
+        for damage in [
+          &|queue: &mut Value| drop(queue["alerts"].as_object_mut().unwrap().remove(&second)),
+          &|queue: &mut Value| queue["alerts"][&first]["start"] = queue["alerts"][&second]["start"].clone(),
+          &|queue: &mut Value| queue["alerts"][&second]["end"] = queue["alerts"][&first]["end"].clone(),
+          &|queue: &mut Value| queue["alerts"][&second]["start"] = 99.into(),
+          &|queue: &mut Value| queue["alerts"][&first]["end"] = Value::Null,
+        ] as [&dyn Fn(&mut Value); 5]
+        {
+          let mut file = whole.clone();
+          let mut damaged = queue(&mut file);
+          damage(&mut damaged);
+          file["deliveries"]["places"][0] = damaged;
+          let (report, _) = report(&file);
+          assert_eq!(*report, WatcherReport::CannotRead(Unusable::Damaged));
+          assert_eq!(std::fs::read_to_string(&path).unwrap(), file.to_string());
+        }
+        let (report, _running) = report(&whole);
+        assert!(matches!(*report, WatcherReport::Watching(_)));
       }
 
       #[test]
