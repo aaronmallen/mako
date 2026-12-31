@@ -63,6 +63,13 @@ struct Known {
   text: Arc<Message>,
 }
 
+impl Known {
+  /// Whether this destination should no longer have it and no end waits yet.
+  const fn is_left(&self) -> bool {
+    !self.is_wanted && self.end.is_none()
+  }
+}
+
 /// An address that the user took away, while the watcher ends what is open there.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 struct Leaving {
@@ -142,6 +149,7 @@ impl Place {
     let Some((at, was_unsure)) = self.sending.take() else {
       return self.done_test(now, outcome);
     };
+    let alert = self.line[&at].alert;
     let told = self.judge(now, outcome);
     match outcome.verdict {
       Verdict::Arrived(_) => self.arrive(at, now),
@@ -159,7 +167,12 @@ impl Place {
         self.give_up(at, false, now);
       }
     }
-    self.settle(now);
+    if self.is_leaving() {
+      self.settle(now);
+    } else {
+      // The answer changed nothing for the other alerts, and there can be thousands.
+      self.settle_alert(alert, now);
+    }
     told
   }
 
@@ -642,27 +655,33 @@ impl Place {
   /// Ends the alerts here that this destination should no longer have.
   fn settle(&mut self, now: Now) {
     self.drop_starts();
-    let is_left = |known: &&Known| !known.is_wanted && known.end.is_none();
-    let left = self.alerts.values().filter(is_left);
+    let left = self.alerts.values().filter(|known| known.is_left());
     let mut left: Vec<_> = left.map(|known| (known.text.time(), known.text.id())).collect();
     left.sort_unstable_by_key(|(time, _)| *time);
     for (_, id) in left {
-      let known = &self.alerts[&id];
-      match known.start {
-        // Its answer says whether an end has to follow.
-        Some(at) if self.sending.is_some_and(|(sending, _)| sending == at) => {}
-        Some(at) if !self.line[&at].is_unsure => {
-          self.line.remove(&at);
-          self.alerts.remove(&id);
-        }
-        None if !known.has => {
-          self.alerts.remove(&id);
-        }
-        _ => {
-          let end = Arc::new(known.text.ended(now.wall));
-          let at = push(&mut self.line, id, What::End(end));
-          self.alerts.get_mut(&id).expect("it was there").end = Some(at);
-        }
+      self.settle_alert(id, now);
+    }
+  }
+
+  /// Ends one alert, if this destination should no longer have it.
+  fn settle_alert(&mut self, id: AlertId, now: Now) {
+    let Some(known) = self.alerts.get(&id).filter(|known| known.is_left()) else {
+      return;
+    };
+    match known.start {
+      // Its answer says whether an end has to follow.
+      Some(at) if self.sending.is_some_and(|(sending, _)| sending == at) => {}
+      Some(at) if !self.line[&at].is_unsure => {
+        self.line.remove(&at);
+        self.alerts.remove(&id);
+      }
+      None if !known.has => {
+        self.alerts.remove(&id);
+      }
+      _ => {
+        let end = Arc::new(known.text.ended(now.wall));
+        let at = push(&mut self.line, id, What::End(end));
+        self.alerts.get_mut(&id).expect("it was there").end = Some(at);
       }
     }
   }
