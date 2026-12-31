@@ -21,6 +21,44 @@ pub struct Destination {
   pub service: Service,
 }
 
+impl Destination {
+  pub fn all(settings: &Settings, setup: &ShownSetup) -> Vec<Item<Self>> {
+    let mut places = setup.destinations.clone();
+    for item in &settings.waiting().destinations {
+      if !places.iter().any(|saved| saved.id() == item.id()) {
+        places.push(item.map(|destination| destination.incomplete().shown()));
+      }
+    }
+    places
+      .iter()
+      .map(|item| {
+        let service = match item.value().service() {
+          ShownService::Discord {
+            ..
+          } => Service::Discord,
+          ShownService::PagerDuty {
+            region, ..
+          } => Service::PagerDuty {
+            region: *region,
+          },
+          ShownService::Sentry {
+            ..
+          } => Service::Sentry,
+          ShownService::Webhook {
+            header, ..
+          } => Service::Webhook {
+            header: header.clone(),
+          },
+        };
+        item.map(|_| Destination {
+          name: item.value().name().clone(),
+          service,
+        })
+      })
+      .collect()
+  }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Export {
@@ -50,39 +88,8 @@ impl Export {
         Ok::<_, Error>(server)
       })
       .collect::<Result<_, _>>()?;
-    let mut places = setup.destinations.clone();
-    for item in &settings.waiting().destinations {
-      if !places.iter().any(|saved| saved.id() == item.id()) {
-        places.push(item.map(|destination| destination.incomplete().shown()));
-      }
-    }
-    let destinations = places
-      .iter()
-      .map(|item| {
-        let service = match item.value().service() {
-          ShownService::Discord {
-            ..
-          } => Service::Discord,
-          ShownService::PagerDuty {
-            region, ..
-          } => Service::PagerDuty {
-            region: *region,
-          },
-          ShownService::Sentry {
-            ..
-          } => Service::Sentry,
-          ShownService::Webhook {
-            header, ..
-          } => Service::Webhook {
-            header: header.clone(),
-          },
-        };
-        Destination {
-          name: item.value().name().clone(),
-          service,
-        }
-      })
-      .collect();
+    let places = Destination::all(settings, setup);
+    let destinations = places.iter().map(|item| item.value().clone()).collect();
     let host = |id: &ItemId| {
       settings
         .hosts()
@@ -94,7 +101,7 @@ impl Export {
       places
         .iter()
         .find(|item| item.id() == *id)
-        .map(|item| item.value().name().clone())
+        .map(|item| item.value().name.clone())
     };
     let rules = setup
       .rules
@@ -171,6 +178,43 @@ pub struct Options {
   pub vim_keys: Option<bool>,
 }
 
+impl Options {
+  /// Apply only options named by the file. The list records which ones the environment kept.
+  pub fn apply(&self, mut settings: Settings, kept: &mut Vec<String>) -> Settings {
+    macro_rules! take {
+      ($field:ident,$set:ident) => {
+        if let Some(value) = &self.$field {
+          let key = stringify!($field);
+          if crate::File::is_set_outside(key) || (key == "overview" && crate::File::is_set_outside("graphs")) {
+            kept.push(key.to_owned());
+          } else {
+            settings = settings.$set(value.to_owned());
+          }
+        }
+      };
+    }
+    take!(background_update, with_background_update);
+    take!(check_for_updates, with_check_for_updates);
+    take!(clock, with_clock);
+    take!(disk_scale, with_disk_scale);
+    take!(graph_style, with_graph_style);
+    take!(history, with_history);
+    take!(install_updates, with_install_updates);
+    take!(log_level, with_log_level);
+    take!(mode, with_mode);
+    take!(network_maximum, with_network_maximum);
+    take!(network_scale, with_network_scale);
+    take!(network_units, with_network_units);
+    take!(overview, with_overview);
+    take!(panel_order, with_panel_order);
+    take!(redraw, with_redraw);
+    take!(temperature, with_temperature);
+    take!(units, with_units);
+    take!(vim_keys, with_vim_keys);
+    settings
+  }
+}
+
 impl From<&Settings> for Options {
   fn from(settings: &Settings) -> Self {
     Self {
@@ -224,6 +268,32 @@ pub struct Server {
   pub panels: Option<Vec<Panel>>,
   pub shows_docs: bool,
   pub source: SourceType,
+}
+
+impl Server {
+  pub fn matches(&self, host: &Host) -> bool {
+    self.source == host.source()
+      && (self.source == SourceType::Local
+        || (self.name == *host.name() && self.address.as_ref() == Some(host.address())))
+  }
+
+  pub fn restore(&self, id: ItemId, before: &Settings) -> Result<Host, Error> {
+    let mut host = self.host()?;
+    host.id = Some(id);
+    if let Some(old) = before.hosts().iter().find(|old| old.id() == id) {
+      if !self.matches(old) {
+        return Err(Error::Invalid("The host changed since the import was planned.".into()));
+      }
+      host.approval = old.approval.clone();
+      host.key_name = old.key_name.clone();
+      host.key_owner = old.key_owner.clone();
+      if host.source() == SourceType::Local {
+        host.cpu_name = old.cpu_name.clone();
+        host.interface = old.interface.clone();
+      }
+    }
+    Ok(host)
+  }
 }
 
 impl TryFrom<&Host> for Server {

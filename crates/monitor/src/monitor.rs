@@ -80,7 +80,7 @@ pub enum Error {
 }
 
 /// A key that Mako made in TrueNAS and does not use.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct LeftKey {
   pub address: String,
   pub name: String,
