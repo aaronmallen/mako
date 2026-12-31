@@ -517,6 +517,33 @@ mod tests {
     }
   }
 
+  #[cfg(windows)]
+  mod output {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_keeps_each_program_on_a_line_of_its_own() {
+      let (command, script) = command();
+      let functions = script.split("\n'@@ on Windows'").next().unwrap();
+      let script = format!(
+        "{functions}\n'@@ on Windows'\nRun 'programs' {{ \"Tool`r`n@@ kernel`n!no`t1`n2\"; \"Other`t3\" }}\n\
+         Run 'kernel' {{ throw \"no`nkernel\" }}\n'@@ end'\n"
+      );
+      let inventory = super::super::parse(&super::super::output((command, &script), PATIENCE).unwrap()).unwrap();
+      let programs = inventory.software()[0].items().read().unwrap();
+      let named = programs
+        .iter()
+        .map(|program| (program.name().as_str(), program.version().as_deref()));
+      assert_eq!(
+        named.collect::<Vec<_>>(),
+        [("Other", Some("3")), ("Tool  @@ kernel !no", Some("1 2"))]
+      );
+      assert_eq!(inventory.facts().kernel(), &Part::Failed("no kernel".into()));
+    }
+  }
+
   mod parse {
     use pretty_assertions::assert_eq;
 

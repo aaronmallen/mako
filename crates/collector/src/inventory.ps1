@@ -6,7 +6,8 @@ $ProgressPreference = 'SilentlyContinue'
 function Run($name, [scriptblock]$block) {
   "@@ $name"
   try {
-    & $block | ForEach-Object { " $_" }
+    # The name of a program can hold line breaks, and its next line could pass for the start of a part.
+    & $block | ForEach-Object { ' ' + ("$_" -replace '[\r\n]', ' ') }
     ' 0'
   } catch {
     ' 1'
