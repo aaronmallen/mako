@@ -1,0 +1,25 @@
+{
+  "state": "changing",
+  "checks": [
+    "d30baf3615c0911e23a8264d5e3b7674f9a21b9dd465a851e71d53353f7b8894",
+    "0900f82c3798373d198e234a7cf9a7a45502287d46f50f2a107d8da7ca44020a",
+    "8dd44feb3391ffdf74675fcfc0fc7c014d9940a9d3226db36db5673369555f98",
+    "81f022e8ece0caefabdc97dfff297e4e0392f7b67d85c3110654028de0927d07"
+  ],
+  "entries": [
+    {
+      "address": "box.lan",
+      "name": "box",
+      "source": "truenas"
+    }
+  ],
+  "id": "test",
+  "result": {
+    "at": 1,
+    "copy": "copy.json",
+    "failure": null,
+    "left": []
+  },
+  "settings": "settings.toml",
+  "watcher": "watcher"
+}

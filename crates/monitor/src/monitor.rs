@@ -57,6 +57,8 @@ pub enum Error {
   CertificateMoved(String),
   #[error(transparent)]
   Configuration(#[from] mako_config::Error),
+  #[error("{0}")]
+  Import(String),
   #[error("Another Mako imports a setup right now. Wait a moment, then open Mako again.")]
   Importing,
   #[error("{0}")]
@@ -137,7 +139,7 @@ impl Monitor {
       Some(path) => path,
       None => history_path()?,
     };
-    let windows = Windows::shared(&history, Duration::from_secs(30))?;
+    let windows = crate::import::open(&history, &*keyring)?;
     let file = File::new(config)?;
     let settings = file.load()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()

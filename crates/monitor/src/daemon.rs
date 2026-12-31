@@ -51,6 +51,28 @@ pub fn folder(settings: &File) -> Option<PathBuf> {
   Some(dir_spec::state_home()?.join(format!("mako/watcher-{hash:016x}")))
 }
 
+/// Takes the folder for this watcher alone, or gives nothing when another one holds it for longer than an old watcher
+/// takes to stop. The system gives it back when the process ends in any way.
+pub(crate) fn hold(folder: &Path, patience: Duration) -> Result<Option<Lock>, Error> {
+  rights::create_folder(folder)?;
+  // It leaves a folder that is there as it is, and whoever can write in this one can change where the alerts go.
+  rights::check_own(folder)?;
+  let path = folder.join(LOCK);
+  let file = match rights::create_file(&path) {
+    Err(error) if error.kind() == ErrorKind::AlreadyExists => OpenOptions::new().read(true).write(true).open(&path),
+    file => file,
+  }?;
+  let deadline = Instant::now() + patience;
+  loop {
+    match file.try_lock() {
+      Ok(()) => return Ok(Some(file)),
+      Err(TryLockError::WouldBlock) if Instant::now() < deadline => std::thread::sleep(STEP),
+      Err(TryLockError::WouldBlock) => return Ok(None),
+      Err(TryLockError::Error(error)) => return Err(error.into()),
+    }
+  }
+}
+
 /// Starts `program --watcher` for this settings file, as a program that goes on after Mako, apart from its terminal.
 pub fn launcher(program: PathBuf, settings: &File) -> Start {
   let config = settings.path().clone();
@@ -89,6 +111,10 @@ pub(crate) fn run_with(
     log::info!("another watcher runs for these settings");
     return Ok(());
   };
+  if !crate::import::watcher_may_start(history)? {
+    log::warn!("the watcher waits for Mako to finish an import");
+    return Ok(());
+  }
   let store = Store::open(history)?;
   let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
   runtime.block_on(async {
@@ -144,28 +170,6 @@ async fn follow(file: File, keyring: Arc<dyn Keyring>, store: Arc<Store>, handle
       }
     }
     tokio::time::sleep(GLANCE).await;
-  }
-}
-
-/// Takes the folder for this watcher alone, or gives nothing when another one holds it for longer than an old watcher
-/// takes to stop. The system gives it back when the process ends in any way.
-fn hold(folder: &Path, patience: Duration) -> Result<Option<Lock>, Error> {
-  rights::create_folder(folder)?;
-  // It leaves a folder that is there as it is, and whoever can write in this one can change where the alerts go.
-  rights::check_own(folder)?;
-  let path = folder.join(LOCK);
-  let file = match rights::create_file(&path) {
-    Err(error) if error.kind() == ErrorKind::AlreadyExists => OpenOptions::new().read(true).write(true).open(&path),
-    file => file,
-  }?;
-  let deadline = Instant::now() + patience;
-  loop {
-    match file.try_lock() {
-      Ok(()) => return Ok(Some(file)),
-      Err(TryLockError::WouldBlock) if Instant::now() < deadline => std::thread::sleep(STEP),
-      Err(TryLockError::WouldBlock) => return Ok(None),
-      Err(TryLockError::Error(error)) => return Err(error.into()),
-    }
   }
 }
 
