@@ -19,7 +19,7 @@ use tokio::{
     mpsc::{self, UnboundedReceiver, UnboundedSender},
     oneshot, watch,
   },
-  task::{JoinError, JoinSet},
+  task::{JoinError, JoinSet, spawn_blocking},
   time::{Instant, MissedTickBehavior, interval, timeout},
 };
 
@@ -219,6 +219,19 @@ fn is_same(last: &WatcherReport, next: &mut WatcherReport) -> bool {
   }
 }
 
+/// Does what can save the file on another thread, so that the hosts and the messages on their way go on while the disk is
+/// slow. The watcher goes along and comes back, so one save follows the other.
+async fn on_worker<T: Send + 'static>(
+  mut watcher: Watcher,
+  act: impl FnOnce(&mut Watcher) -> T + Send + 'static,
+) -> (Watcher, T) {
+  let done = spawn_blocking(move || {
+    let result = act(&mut watcher);
+    (watcher, result)
+  });
+  unless_failed(done.await)
+}
+
 fn outside_address(setup: &Setup) -> Option<Secret> {
   setup.outside.as_ref().map(|item| item.value().address.clone())
 }
@@ -279,7 +292,11 @@ async fn work(
       }
       order = orders.recv() => match order {
         Some(Order::Change { answer, change, instruction, may_ask }) => {
-          let result = may_ask().then(|| watcher.change(clock.now(), change, instruction));
+          let result;
+          (watcher, result) = on_worker(watcher, move |watcher| {
+            may_ask().then(|| watcher.change(clock.now(), change, instruction))
+          })
+          .await;
           // The Mako may be gone.
           let _ = answer.send(result);
           hosts.set(&watcher.alerts().covered());
@@ -292,7 +309,7 @@ async fn work(
           false
         }
         Some(Order::Hosts(new, omitted)) => {
-          watcher.set_hosts(clock.now(), &new, &omitted);
+          (watcher, ()) = on_worker(watcher, move |watcher| watcher.set_hosts(clock.now(), &new, &omitted)).await;
           hosts.set(&watcher.alerts().covered());
           set_needs_newest.send_replace(watcher.alerts().needs_newest());
           true
@@ -320,7 +337,9 @@ async fn work(
     if !has_news {
       continue;
     }
-    for job in watcher.step(clock.now()) {
+    let jobs;
+    (watcher, jobs) = on_worker(watcher, move |watcher| watcher.step(clock.now())).await;
+    for job in jobs {
       let caller = caller.clone();
       sends.spawn(async move { (job.place, job.send(&caller, mako_model::now()).await) });
     }
@@ -376,34 +395,9 @@ mod tests {
   impl Lab {
     /// The rule sends to so many of the services, the first ones. `stand_ins` says who is in the place of whom.
     fn new(services: Vec<Service>, count: usize, stand_ins: &[(&str, &Site)]) -> Self {
-      let destinations = (1..).zip(services);
-      let destinations = destinations.map(|(at, service)| Item::new(id(at), Destination::new(&name(at), service)));
-      let host = WatchedHost::new("box", "127.0.0.1:9", HostSource::Agent);
-      let alert = Alert {
-        host: id(20),
-        host_name: "box".into(),
-        id: AlertId::random().unwrap(),
-        rule: id(30),
-        rule_name: "Down".into(),
-        started: mako_model::now(),
-        trouble: Trouble::HostDown {
-          reason: DownReason::NoAnswer,
-        },
-      };
-      let setup = Setup {
-        destinations: destinations.collect(),
-        hosts: vec![Item::new(id(20), host)],
-        rules: vec![Item::new(id(30), rule(count))],
-        ..Setup::default()
-      };
-      let contents = serde_json::json!({ "alerts": [alert], "format": 1, "id": "0".repeat(32), "setup": setup });
-      let folder = tempfile::tempdir().unwrap();
-      StateFile::new(folder.path())
-        .write(contents.to_string().as_bytes())
-        .unwrap();
       let pairs = stand_ins.iter().map(|(host, site)| format!("{host}={} ", site.url()));
       let mut lab = Self {
-        folder,
+        folder: folder(services, count),
         running: None,
         stand_ins: pairs.collect(),
       };
@@ -447,6 +441,37 @@ mod tests {
     Service::Discord {
       address: Some(Secret::new(format!("https://discord.com/api/webhooks/{number}/token"))),
     }
+  }
+
+  /// A folder with the file of a watcher with one open alert, which no destination has heard of. The rule sends to so
+  /// many of the services, the first ones.
+  fn folder(services: Vec<Service>, count: usize) -> tempfile::TempDir {
+    let destinations = (1..).zip(services);
+    let destinations = destinations.map(|(at, service)| Item::new(id(at), Destination::new(&name(at), service)));
+    let host = WatchedHost::new("box", "127.0.0.1:9", HostSource::Agent);
+    let alert = Alert {
+      host: id(20),
+      host_name: "box".into(),
+      id: AlertId::random().unwrap(),
+      rule: id(30),
+      rule_name: "Down".into(),
+      started: mako_model::now(),
+      trouble: Trouble::HostDown {
+        reason: DownReason::NoAnswer,
+      },
+    };
+    let setup = Setup {
+      destinations: destinations.collect(),
+      hosts: vec![Item::new(id(20), host)],
+      rules: vec![Item::new(id(30), rule(count))],
+      ..Setup::default()
+    };
+    let contents = serde_json::json!({ "alerts": [alert], "format": 1, "id": "0".repeat(32), "setup": setup });
+    let folder = tempfile::tempdir().unwrap();
+    StateFile::new(folder.path())
+      .write(contents.to_string().as_bytes())
+      .unwrap();
+    folder
   }
 
   fn id(number: u8) -> ItemId {
@@ -498,9 +523,32 @@ mod tests {
     use super::*;
 
     mod change {
+      use std::sync::mpsc::{Receiver, Sender, channel};
+
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      const WAIT: Duration = Duration::from_secs(20);
+
+      /// A disk whose saves wait for the test, until the test drops its end of `gate`.
+      struct Gated {
+        begins: Sender<()>,
+        file: StateFile,
+        gate: Receiver<()>,
+      }
+
+      impl Storage for Gated {
+        fn read(&self) -> std::io::Result<Option<Vec<u8>>> {
+          self.file.read()
+        }
+
+        fn write(&self, contents: &[u8]) -> std::io::Result<()> {
+          let _ = self.begins.send(());
+          let _ = self.gate.recv();
+          self.file.write(contents)
+        }
+      }
 
       #[tokio::test]
       async fn it_changes_nothing_for_a_mako_that_may_not_ask_any_more() {
@@ -527,6 +575,34 @@ mod tests {
         );
         let late = handle.change(id(), add("three"), Box::new(|| true)).await;
         assert_eq!(late, Some(ChangeResult::NotRunning));
+      }
+
+      #[tokio::test]
+      async fn it_lets_a_message_go_out_while_the_save_waits() {
+        let site = Arc::new(Site::http());
+        let folder = folder(vec![webhook(&site)], 1);
+        let ((begins, begun), (go, gate)) = (channel(), channel());
+        let disk = Gated {
+          begins,
+          file: StateFile::new(folder.path()),
+          gate,
+        };
+        let running = Running::start(disk, updater()).unwrap();
+        begun.recv_timeout(WAIT).unwrap();
+        let add = Edit::Destination(ItemEdit::Add(Destination::new("New", webhook(&site))));
+        let change = running
+          .handle()
+          .change(ChangeId::random().unwrap(), Instruction::Edit(add), Box::new(|| true));
+        let mut change = pin!(change);
+        // The first save has the message, which goes out after it. The next one is that of the change, and it waits.
+        go.send(()).unwrap();
+        begun.recv_timeout(WAIT).unwrap();
+        wait_for(&site, 1).await;
+        assert!(timeout(Duration::ZERO, &mut change).await.is_err());
+        drop(go);
+        let result = timeout(WAIT, change).await.unwrap();
+        assert!(matches!(result, Some(ChangeResult::Saved(_))), "{result:?}");
+        running.stop().await;
       }
 
       #[tokio::test]
