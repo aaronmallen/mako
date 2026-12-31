@@ -223,6 +223,8 @@ mod tests {
         time::{Duration, Instant},
       };
 
+      use pretty_assertions::assert_eq;
+
       use super::*;
 
       const PATIENCE: Duration = Duration::from_secs(20);
@@ -244,7 +246,8 @@ mod tests {
         std::mem::drop(releases);
         let mut answer = String::new();
         stream.read_to_string(&mut answer).unwrap();
-        assert!(answer.ends_with("the whole file"), "{answer}");
+        let (_, body) = answer.split_once("\r\n\r\n").unwrap();
+        assert_eq!(body, "the whole file");
         assert!(TcpStream::connect(&address).is_err());
       }
     }
