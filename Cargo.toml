@@ -82,6 +82,14 @@ x11rb = "0.13"
 zbus-secret-service-keyring-store = "1.0"
 zeroize = "1"
 
+# Keep the types shared by GPUI, its backends and Kit on the same revision as Path::placed_at.
+[patch.crates-io]
+gpui = { git = "https://github.com/aaronmallen/gpui", rev = "b711a75aeae84ca709aca683ca990f3d24f267d1" }
+gpui_http_client = { git = "https://github.com/aaronmallen/gpui", rev = "b711a75aeae84ca709aca683ca990f3d24f267d1" }
+gpui_scheduler = { git = "https://github.com/aaronmallen/gpui", rev = "b711a75aeae84ca709aca683ca990f3d24f267d1" }
+gpui_sum_tree = { git = "https://github.com/aaronmallen/gpui", rev = "b711a75aeae84ca709aca683ca990f3d24f267d1" }
+gpui_util = { git = "https://github.com/aaronmallen/gpui", rev = "b711a75aeae84ca709aca683ca990f3d24f267d1" }
+
 [profile.dev]
 debug = "line-tables-only"
 

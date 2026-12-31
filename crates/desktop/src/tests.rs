@@ -1198,6 +1198,7 @@ mod mako {
 mod newest;
 mod notes;
 mod orb;
+mod path_placement;
 mod petitions;
 mod redraw;
 mod rows;
