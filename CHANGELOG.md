@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Pick a font and text size in Options. Turn off pixel titles to use the same font for titles.
 - Pick the color of the orb in Options. On macOS, the Dock uses that color while Mako runs.
 - On X11, the taskbar uses the orb color if your desktop shows window icons.
+- On Windows, Mako sets the window icons to the orb color. A pinned button may keep the installed icon.
 - Edit a theme in Options. Pick each color or type its hex value. A sample shows your changes as you make them.
   Mako warns when colors are hard to tell apart and asks before you leave with unsaved changes.
   If another program changes the colors too, Mako shows what differs and asks which to keep.

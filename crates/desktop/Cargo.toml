@@ -8,7 +8,6 @@ repository.workspace = true
 version.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-raw-window-handle.workspace = true
 x11rb.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -16,9 +15,8 @@ objc2.workspace = true
 objc2-app-kit = { features = ["NSApplication", "NSImage", "NSResponder"], workspace = true }
 objc2-foundation = { features = ["NSData"], workspace = true }
 
-# The tests that use it open windows, which they cannot do on macOS.
-[target.'cfg(not(target_os = "macos"))'.dev-dependencies]
-mako-stand-in.workspace = true
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+raw-window-handle.workspace = true
 
 [package.metadata.packager]
 authors = ["Aaron Allen <hello@aaronmallen.me>"]
@@ -50,6 +48,10 @@ libs = [
   "libvulkan.so.1",
 ]
 
+# The tests that use it open windows, which they cannot do on macOS.
+[target.'cfg(not(target_os = "macos"))'.dev-dependencies]
+mako-stand-in.workspace = true
+
 # Debian and Arch each have a notification daemon named mako, so the packages take another name.
 [package.metadata.packager.deb]
 depends = ["libvulkan1", "libxcb1", "libxkbcommon-x11-0", "libxkbcommon0"]
@@ -62,6 +64,13 @@ signing-identity = "-"
 [package.metadata.packager.pacman]
 conflicts = ["mako"]
 depends = ["libxcb", "libxkbcommon", "libxkbcommon-x11", "vulkan-icd-loader"]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { features = [
+  "Win32_Foundation",
+  "Win32_UI_HiDpi",
+  "Win32_UI_WindowsAndMessaging",
+], workspace = true }
 
 [dependencies]
 clap = { features = ["derive"], workspace = true }
@@ -85,6 +94,9 @@ zeroize.workspace = true
 
 [build-dependencies]
 winresource.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { features = ["Win32_System_Threading"], workspace = true }
 
 [dev-dependencies]
 gpui-kit = { features = ["test-support"], workspace = true }

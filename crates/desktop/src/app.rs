@@ -245,7 +245,7 @@ impl Mako {
           self.text_scale = settings.text_size().scale();
         }
         if settings.orb() != self.settings.orb() {
-          self.orb = Orb::new(settings.orb(), window);
+          self.orb.change(settings.orb(), window);
         }
         self.settings = settings;
       }

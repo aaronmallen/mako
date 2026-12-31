@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod windows;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -13,14 +15,30 @@ const GREEN: [u32; 6] = [0x0f_6a_34, 0x1f_9a_43, 0x49_cc_41, 0x93_ec_52, 0xd4_ff
 pub struct Orb {
   pub failed: bool,
   pixels: Rc<image::RgbaImage>,
+  #[cfg(windows)]
+  windows: windows::Icons,
   pub x11: bool,
 }
 
 impl Orb {
   pub fn new(color: Option<Gem>, _window: &Window) -> Self {
-    let pixels = picture(color, 32)
-      .inspect_err(|error| log::error!("cannot draw the orb: {error}"))
-      .unwrap_or_default();
+    let mut orb = Self {
+      failed: false,
+      pixels: Rc::default(),
+      #[cfg(windows)]
+      windows: windows::Icons::default(),
+      x11: false,
+    };
+    orb.change(color, _window);
+    orb
+  }
+
+  pub fn change(&mut self, color: Option<Gem>, _window: &Window) {
+    self.pixels = Rc::new(
+      picture(color, 32)
+        .inspect_err(|error| log::error!("cannot draw the orb: {error}"))
+        .unwrap_or_default(),
+    );
     #[cfg(target_os = "macos")]
     let failed = match dock(color) {
       Ok(data) => !crate::set_dock_icon(&data),
@@ -37,15 +55,18 @@ impl Orb {
         .inspect_err(|error| log::error!("cannot set the X11 icon: {error}"))
         .is_err()
     });
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    let failed = self
+      .windows
+      .set(_window, color)
+      .inspect_err(|error| log::error!("cannot set the Windows icons: {error}"))
+      .is_err();
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     let failed = false;
-    Self {
-      failed,
-      pixels: Rc::new(pixels),
-      #[cfg(target_os = "linux")]
-      x11: x11.is_some(),
-      #[cfg(not(target_os = "linux"))]
-      x11: false,
+    self.failed = failed;
+    #[cfg(target_os = "linux")]
+    {
+      self.x11 = x11.is_some();
     }
   }
 
