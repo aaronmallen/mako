@@ -9,6 +9,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 ### Fixed
 
 - After you save a theme, its old colors no longer come back for a moment.
+- Mako and the watcher no longer delete a copy that you made beside a theme or `watcher.json` with a name such as
+  `.watcher.json.backup`.
 
 ### Security
 
@@ -17,6 +19,9 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - On macOS, Mako and the agent now also look at the access list of a file, which `chmod +a` adds. Others could read a
   key or change where alerts go through one, although the file looked private. If the agent now refuses its folder, run
   `chmod -RN` on it.
+- Look for old files such as `.watcher.json.Ab3dEf` in the folder of the watcher, and delete them. A watcher that
+  stopped during a save could leave one there, with keys in it. Mako now leaves such names alone, and removes only the
+  files that it names `.mako-save-` itself.
 
 ## [26.12.4] - 2026-12-31
 

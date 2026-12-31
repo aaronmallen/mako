@@ -6,7 +6,7 @@ use std::{
   path::Path,
 };
 
-/// How many random letters and digits end the name of a new file. `sweep` finds the files of older versions by it too.
+/// How many random letters and digits end the name of a new file.
 const RANDOM_LENGTH: usize = 6;
 
 /// How sure it is that a file which `save` wrote stays.
@@ -16,6 +16,12 @@ pub enum Saved {
   Kept,
   /// The file is in place, but the system could not flush its folder. A power cut could bring the old file back.
   Loose(Error),
+}
+
+/// How the name of each new file starts that is on its way to this place. Nobody else names a file like that, so `sweep`
+/// takes no copy that a person made.
+pub fn prefix(path: &Path) -> String {
+  format!(".mako-save-{}.", path.file_name().unwrap_or_default().to_string_lossy())
 }
 
 /// Writes a file that only this user can open. It goes to a new file, which then takes the place of the old one. So a
@@ -73,11 +79,6 @@ fn has_no_flush(error: &Error) -> bool {
 /// Whether this can be what the library puts after the prefix of a new file.
 fn is_random(end: &str) -> bool {
   end.len() == RANDOM_LENGTH && end.bytes().all(|byte| byte.is_ascii_alphanumeric())
-}
-
-/// How the name of each new file starts that is on its way to this place.
-fn prefix(path: &Path) -> String {
-  format!(".{}.", path.file_name().unwrap_or_default().to_string_lossy())
 }
 
 /// Calls `after_step` after each step, where a stop could come.
@@ -220,21 +221,42 @@ mod tests {
       let path = folder.path().join("file");
       let kept = [
         ".file",
-        ".file.Ab-dEf",
-        ".file.backup.old",
+        ".file.Ab3dEf",
+        ".file.backup",
         ".file.bak",
-        ".other.Ab3dEf",
+        ".mako-save-file",
+        ".mako-save-file.Ab-dEf",
+        ".mako-save-file.backup.old",
+        ".mako-save-other.Ab3dEf",
         "file",
       ];
-      for name in kept.into_iter().chain([".file.Ab3dEf", ".file.Zz9zZz"]) {
+      for name in kept
+        .into_iter()
+        .chain([".mako-save-file.Ab3dEf", ".mako-save-file.Zz9zZz"])
+      {
         std::fs::write(folder.path().join(name), "text").unwrap();
       }
-      std::fs::create_dir(folder.path().join(".file.Folder")).unwrap();
+      std::fs::create_dir(folder.path().join(".mako-save-file.Folder")).unwrap();
       sweep(&path).unwrap();
       let mut expected = kept.to_vec();
-      expected.push(".file.Folder");
+      expected.push(".mako-save-file.Folder");
       expected.sort_unstable();
       assert_eq!(names(folder.path()), expected);
+    }
+
+    #[test]
+    fn it_finds_what_a_stop_at_each_step_of_a_save_left() {
+      let folder = tempfile::tempdir().unwrap();
+      let path = folder.path().join("file");
+      let mut left = Vec::new();
+      save_in_steps(&path, b"text", || left.extend(names(folder.path()))).unwrap();
+      left.retain(|name| name != "file");
+      assert_eq!(left.len(), 3);
+      for name in &left {
+        std::fs::write(folder.path().join(name), "text").unwrap();
+      }
+      sweep(&path).unwrap();
+      assert_eq!(names(folder.path()), ["file"]);
     }
   }
 

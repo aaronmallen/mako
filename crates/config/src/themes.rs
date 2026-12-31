@@ -325,7 +325,7 @@ fn half_written(path: &Path, rights: Option<Permissions>, text: &[u8]) -> Result
   mako_files::sweep(path)?;
   let mut builder = tempfile::Builder::new();
   // `sweep` finds it by this name.
-  let prefix = format!(".{}.", path.file_name().unwrap_or_default().to_string_lossy());
+  let prefix = mako_files::prefix(path);
   builder.prefix(&prefix);
   #[cfg(unix)]
   {
@@ -743,7 +743,7 @@ mod tests {
         assert!(std::panic::catch_unwind(stopped).is_err());
         assert_eq!(themes.source("nord").unwrap(), GOOD.as_bytes());
         // A real stop leaves the new file too, and the next save clears it.
-        std::fs::write(themes.folder().join(".nord.theme.a1B2c3"), "half").unwrap();
+        std::fs::write(themes.folder().join(".mako-save-nord.theme.a1B2c3"), "half").unwrap();
         meanwhile(|| {});
         assert_eq!(themes.save("nord", GOOD.as_bytes(), b"new"), Ok(None));
         assert_eq!(files(&themes), ["nord.theme"]);
