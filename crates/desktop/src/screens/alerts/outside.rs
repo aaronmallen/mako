@@ -327,6 +327,11 @@ impl OutsidePart {
   }
 }
 
+/// Whether the calls fail, or nothing makes them.
+pub(super) fn is_failing(watching: &Watching, state: &WatcherState) -> bool {
+  call(watching, state, &Clock::default()).is_bad
+}
+
 fn call(watching: &Watching, state: &WatcherState, clock: &Clock) -> Call {
   let words = |is_bad, summary: String, line: String| Call {
     is_bad,

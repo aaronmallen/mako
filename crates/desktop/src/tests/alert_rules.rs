@@ -10,6 +10,7 @@ use super::{
   alerts::{id, watcher, watching},
   *,
 };
+use crate::screens::alerts::Page;
 
 const DOWN: Condition = Condition::HostDown {
   minutes: 5,
@@ -98,6 +99,7 @@ fn it_explains_why_a_latency_rule_for_this_computer_sends_nothing() {
   list.hosts[0].health.reports.latency = Reported::No;
   let mut stage = Stage::new(hosts());
   stage.open(Screen::Alerts);
+  stage.turn_to(Page::Rules);
   stage.rules(list);
   let said = stage.label(&row(20)).unwrap();
   assert!(
@@ -113,6 +115,7 @@ fn it_explains_why_a_latency_rule_for_this_computer_sends_nothing() {
 fn it_folds_many_rules_and_long_lists() {
   let mut stage = Stage::with_size(1360.0, 8000.0, hosts());
   stage.open(Screen::Alerts);
+  stage.turn_to(Page::Rules);
   stage.rules(with(Vec::new()));
   assert_eq!(
     stage.label("rules-summary").as_deref(),
@@ -169,6 +172,7 @@ fn it_folds_many_rules_and_long_lists() {
 fn it_leads_from_an_alert_to_its_rule_and_back() {
   let mut stage = Stage::with_size(1360.0, 900.0, hosts());
   stage.open(Screen::Alerts);
+  stage.turn_to(Page::Rules);
   let mut rules: Vec<_> = (0..14)
     .map(|number| rule(&format!("Rule {number}"), DOWN, RuleHosts::Every, vec![id(10)]))
     .collect();
@@ -179,16 +183,19 @@ fn it_leads_from_an_alert_to_its_rule_and_back() {
   list.all_alerts = 2;
   let alert_row = format!("alert-{}", alert_id(1));
   let to_rule = format!("alert-rule-{}", alert_id(1));
+  stage.turn_to(Page::Open);
   stage.rules(list.clone());
   // The rule is folded away and below the window, and the way there shows it.
   assert!(stage.find(row(34)).is_none());
   stage.click(SharedString::from(to_rule.clone()));
   stage.draw();
+  assert_eq!(stage.read(|mako| mako.alerts.tabs.chosen()), Page::Rules);
   let shown = stage.find(row(34)).unwrap();
   assert_eq!(shown.focused(), Some(true));
   assert!(shown.bounds().bottom() <= px(900.0), "{:?}", shown.bounds());
   stage.click(SharedString::from(of("alerts", 34)));
   stage.draw();
+  assert!(stage.find(to_rule.clone()).is_some());
   let shown = stage.find(alert_row).unwrap();
   assert_eq!(shown.focused(), Some(true));
   assert!(shown.bounds().top() >= px(0.0));
@@ -203,6 +210,7 @@ fn it_leads_from_an_alert_to_its_rule_and_back() {
 fn it_lets_nobody_change_an_old_list_or_one_that_cannot_be_saved() {
   let mut stage = Stage::with_size(1360.0, 2600.0, hosts());
   stage.open(Screen::Alerts);
+  stage.turn_to(Page::Rules);
   let lost = WatcherState::NoAnswer {
     since: None,
   };
@@ -231,6 +239,7 @@ fn it_lets_nobody_change_an_old_list_or_one_that_cannot_be_saved() {
 #[test]
 fn it_removes_a_rule_after_a_question_and_keeps_the_focus() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Rules);
   let mut list = watching();
   list.alerts = vec![alert(1, 1)];
   list.all_alerts = 1;
@@ -269,6 +278,7 @@ fn it_removes_a_rule_after_a_question_and_keeps_the_focus() {
 fn it_says_that_a_destination_that_was_told_to_wait_fails() {
   let mut stage = Stage::with_size(1360.0, 2600.0, hosts());
   stage.open(Screen::Alerts);
+  stage.turn_to(Page::Rules);
   for (delivery, fails) in [
     (Delivery::NeverUsed, false),
     (Delivery::Works, false),
@@ -351,6 +361,7 @@ fn it_says_what_each_rule_does_and_which_send_nothing() {
     let mut stage = Stage::with_size(width, 3200.0, hosts());
     stage.turn_theme(theme);
     stage.open(Screen::Alerts);
+    stage.turn_to(Page::Rules);
     stage.rules(list.clone());
     assert_eq!(
       stage.label("rules-summary").as_deref(),
@@ -377,6 +388,7 @@ fn it_shows_a_temperature_in_the_unit_from_options() {
   };
   let mut stage = Stage::with_size(1360.0, 2600.0, hosts());
   stage.open(Screen::Alerts);
+  stage.turn_to(Page::Rules);
   stage.rules(with(vec![rule("Heat", heat, RuleHosts::Every, vec![id(10)])]));
   for (unit, limit) in [
     (mako_config::Temperature::Celsius, "85 °C"),

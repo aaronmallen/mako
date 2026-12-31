@@ -10,6 +10,7 @@ use super::{
   alerts::{id, watching},
   *,
 };
+use crate::screens::alerts::Page;
 
 const UNITS: [Temperature; 4] = [
   Temperature::Celsius,
@@ -124,6 +125,7 @@ fn words(unit: Temperature, limit: u16) -> String {
 #[test]
 fn it_adds_a_rule_of_each_condition() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Rules);
   let on = ", on every host, to no destination.";
   for (picks, fields, says, name, sent) in [
     (
@@ -215,6 +217,7 @@ fn it_adds_a_rule_of_each_condition() {
 #[test]
 fn it_adds_no_rule_to_100() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Rules);
   let mut list = watching();
   let rules = (100..200).map(|number: u8| {
     let name = format!("Rule {number}");
@@ -237,6 +240,7 @@ fn it_adds_no_rule_to_100() {
 #[test]
 fn it_changes_a_latency_rule_after_the_watcher_returns_it() {
   let mut lab = Lab::with_size(560.0, 3200.0);
+  lab.stage.turn_to(Page::Rules);
   lab.stage.click("rules-add");
   lab.fill("rule-minutes", "12");
   lab.pick("Which metric", "Latency");
@@ -295,6 +299,7 @@ fn it_changes_a_latency_rule_after_the_watcher_returns_it() {
 #[test]
 fn it_chooses_hosts_and_destinations() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Rules);
   lab.stage.click("rules-add");
   assert!(
     lab
@@ -347,6 +352,7 @@ fn it_chooses_hosts_and_destinations() {
 #[test]
 fn it_goes_to_the_saved_rule_and_asks_nothing_about_an_untouched_one() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Rules);
   lab.stage.click("rules-add");
   // Nobody typed anything, so there is nothing to lose.
   lab.stage.click("alert-form-cancel");
@@ -371,6 +377,7 @@ fn it_goes_to_the_saved_rule_and_asks_nothing_about_an_untouched_one() {
 #[test]
 fn it_keeps_a_host_that_only_the_rule_knows() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Rules);
   let mut list = watching();
   let rule = Rule::new(
     "Both",
@@ -403,6 +410,7 @@ fn it_keeps_a_host_that_only_the_rule_knows() {
 fn it_keeps_a_waiting_destination_only_on_its_rule() {
   use mako_config::setup::{Destination, Service, Waiting};
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Rules);
   let settings = lab
     .stage
     .monitor
@@ -466,6 +474,7 @@ fn it_keeps_a_waiting_destination_only_on_its_rule() {
 #[test]
 fn it_keeps_a_waiting_host_on_a_rule_and_says_why_it_sends_nothing() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Rules);
   let host = mako_config::Host::new("waiting", "test.example", mako_config::SourceType::TrueNas).unwrap();
   let key = host.id();
   let settings = lab
@@ -517,6 +526,7 @@ fn it_keeps_a_waiting_host_on_a_rule_and_says_why_it_sends_nothing() {
 #[test]
 fn it_keeps_the_exact_temperature_in_every_unit() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Rules);
   for (number, unit) in (0_u32..).zip(UNITS) {
     lab.stage.click("rules-add");
     lab.set_unit(unit);
@@ -578,6 +588,7 @@ fn it_keeps_the_exact_temperature_in_every_unit() {
 #[test]
 fn it_keeps_what_the_next_condition_counts_too() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Rules);
   lab.stage.click("rules-add");
   lab.fill("rule-limit", "70");
   lab.fill("rule-minutes", "12");
@@ -605,6 +616,7 @@ fn it_keeps_what_the_next_condition_counts_too() {
 #[test]
 fn it_lets_go_of_what_another_mako_removes() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Rules);
   let mut list = watching();
   let rule = Rule::new(
     "Both",
@@ -665,6 +677,7 @@ fn it_lets_go_of_what_another_mako_removes() {
 #[test]
 fn it_says_at_each_field_what_is_wrong() {
   let mut lab = Lab::new(560.0);
+  lab.stage.turn_to(Page::Rules);
   lab.stage.turn_theme(Mode::Light);
   lab.stage.click("rules-add");
   let long = "n".repeat(101);
@@ -736,6 +749,7 @@ fn it_says_at_each_field_what_is_wrong() {
 #[test]
 fn it_says_in_which_unit_a_temperature_was_typed() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Rules);
   lab.set_unit(Temperature::Celsius);
   let heat = Condition::Temperature {
     limit: Temperature::Fahrenheit.limit_to_celsius(184),
@@ -763,6 +777,7 @@ fn it_says_in_which_unit_a_temperature_was_typed() {
 #[test]
 fn it_says_what_a_rule_with_open_alerts_does_next() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Rules);
   let down = Condition::HostDown {
     minutes: 5,
   };
@@ -790,6 +805,7 @@ fn it_says_what_a_rule_with_open_alerts_does_next() {
 #[test]
 fn it_says_which_alerts_end_and_settles_a_clash() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Rules);
   let down = Condition::HostDown {
     minutes: 5,
   };
@@ -837,6 +853,7 @@ fn it_says_which_alerts_end_and_settles_a_clash() {
 #[test]
 fn it_says_which_hosts_can_report_latency() {
   let mut lab = Lab::with_size(560.0, 3200.0);
+  lab.stage.turn_to(Page::Rules);
   lab.stage.turn_theme(Mode::Light);
   let mut list = watching();
   list.setup.hosts[0] = Item::new(id(1), WatchedHost::new("desk", "", HostSource::Local).shown());
@@ -875,6 +892,7 @@ fn it_says_which_hosts_can_report_latency() {
 #[test]
 fn it_says_which_hosts_cannot_report() {
   let mut lab = Lab::with_size(560.0, 4000.0);
+  lab.stage.turn_to(Page::Rules);
   let long = "h".repeat(100);
   let mut list = watching();
   let old = list.setup.hosts[1].value().clone();
@@ -924,6 +942,7 @@ fn it_says_which_hosts_cannot_report() {
 #[test]
 fn it_starts_with_the_only_destination() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Rules);
   let mut list = watching();
   list.setup.destinations.truncate(1);
   list.setup.hosts.clear();
@@ -955,6 +974,7 @@ fn it_starts_with_the_only_destination() {
 #[test]
 fn it_ticks_among_200_hosts_with_the_keyboard() {
   let mut lab = Lab::with_size(1360.0, 6000.0);
+  lab.stage.turn_to(Page::Rules);
   let mut list = watching();
   let host = list.setup.hosts[0].value().clone();
   let named = |number: usize| {

@@ -10,6 +10,7 @@ use super::{
   docs::made,
   notes, *,
 };
+use crate::screens::alerts::Page;
 
 impl Stage {
   pub(super) fn press_at(&mut self, at: Point<gpui_kit::Pixels>) {
@@ -148,6 +149,7 @@ fn it_keeps_the_width_of_a_list_and_of_a_text_field() {
   let mut list = watching();
   let first = list.setup.hosts[0].clone();
   let row = format!("rule-host-{}", String::from(first.id()));
+  lab.stage.turn_to(Page::Rules);
   lab.stage.click("rules-add");
   lab.pick("Hosts", "Some hosts");
   lab.pass("the hosts did not come", |stage| stage.find(row.clone()).is_some());

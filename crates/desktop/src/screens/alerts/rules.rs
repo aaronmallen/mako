@@ -11,6 +11,7 @@ use mako_model::{Condition, Edit, Item, ItemEdit, ItemId, ListKind, Reported, Ru
 use mako_monitor::{Shown, WatcherState};
 
 use super::{
+  Page,
   form::{Form, Part, Removal},
   hosts::{name, row, tag},
   rows::Rows,
@@ -39,6 +40,7 @@ impl Mako {
     let part = &mut self.alerts.rules;
     part.is_unfolded |= at >= FOLD;
     part.rows.focus(id, window, cx);
+    self.alerts.tabs.open(Page::Rules);
     cx.notify();
   }
 
@@ -581,6 +583,12 @@ impl RulesPart {
     };
     self.rows.follow(&rules(old), &rules(new), cx);
   }
+}
+
+/// Whether nothing comes of one of the rules.
+pub(super) fn is_any_silent(watching: &Watching, settings: &mako_config::Settings) -> bool {
+  let mut rules = watching.setup.rules.iter();
+  rules.any(|rule| Notes::of(rule.value(), watching, settings).sends_nothing.is_some())
 }
 
 fn alerts_of(watching: &Watching, id: ItemId) -> usize {

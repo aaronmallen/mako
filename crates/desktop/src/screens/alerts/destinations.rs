@@ -123,7 +123,7 @@ impl Mako {
     let can_test = *self.alerts.watcher.state() == WatcherState::Watching && !shown.is_old;
     let can_change = can_test && watching.can_write;
     part.move_on(watching, can_change, window, cx);
-    let failing = items.iter().filter(|item| watching.is_failing(item.id())).count();
+    let failing = failing(watching);
     let missing = &self.settings.waiting().destinations;
     let mut summary = match items.len() + missing.len() {
       0 => "None yet. Without one, no alert leaves the watcher.".to_owned(),
@@ -895,6 +895,12 @@ pub(crate) fn details(service: &Service) -> (String, &'static str) {
       header: None,
     } => ("Webhook".into(), "the address"),
   }
+}
+
+/// How many destinations take no messages now.
+pub(super) fn failing(watching: &Watching) -> usize {
+  let items = watching.setup.destinations.iter();
+  items.filter(|item| watching.is_failing(item.id())).count()
 }
 
 /// What the user reads when a press on "Dismiss" did not simply work.

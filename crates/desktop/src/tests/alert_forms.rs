@@ -19,7 +19,10 @@ use super::{
   *,
 };
 use crate::{
-  screens::alerts::form::{Base, Fields, Form, Part},
+  screens::alerts::{
+    Page,
+    form::{Base, Fields, Form, Part},
+  },
   secret_field::{SecretField, SecretState, secret_input},
 };
 
@@ -133,7 +136,7 @@ impl Lab {
       .stage
       .wait("Mako did not ask", |_| asked(watcher, "\"follow\"") == times);
     self.show(watching());
-    self.pass("the setup did not come", |stage| stage.shows("open-alerts-count"));
+    self.pass("the setup did not come", |stage| stage.shows("Alerts-tabs"));
   }
 
   /// Opens the made-up form for an item, or for a new one.
@@ -521,6 +524,11 @@ fn it_fits_rule_and_destination_fields_at_both_text_sizes() {
   ] {
     let mut lab = Lab::new(1360.0);
     let stage = &mut lab.stage;
+    stage.turn_to(if add == "rules-add" {
+      Page::Rules
+    } else {
+      Page::Destinations
+    });
     stage.click(add);
     if add == "destinations-add" {
       stage.click("alert-form-save");
@@ -563,10 +571,9 @@ fn it_fits_the_lists_and_keeps_the_draft_at_both_text_sizes() {
         stage.fit_text(font, plain, scale);
         for id in [
           "watcher-state",
-          "watcher-fact-Hosts",
-          "open-alerts-count",
-          "hosts-summary",
-          "rules-add",
+          "watcher-contact",
+          "Alerts-tabs",
+          "outside-summary",
           "alert-form",
           "alert-form-notice",
           "notice-Keep mine",
@@ -654,7 +661,7 @@ fn it_keeps_what_was_typed_while_the_watcher_is_away() {
   other.setup.rules.clear();
   lab.show(other);
   lab.pass("the setup did not change", |stage| {
-    stage.label("watcher-fact-Rules").as_deref() == Some("Rules: None yet")
+    stage.label("Alerts-tab-Rules").as_deref() == Some("Rules, 0")
   });
   assert!(!lab.stage.shows("alert-form-notice"));
 

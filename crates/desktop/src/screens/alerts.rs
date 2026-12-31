@@ -18,10 +18,10 @@ mod words;
 
 use gpui_kit::{
   App, Context, ElementId, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Rgba, Role,
-  SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px,
+  SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window, div, prelude::FluentBuilder, px,
 };
 use mako_model::Delivery;
-use mako_monitor::{Monitor, Watcher, WatcherState};
+use mako_monitor::{Monitor, Shown, Watcher, WatcherState};
 
 use self::{
   destinations::DestinationsPart,
@@ -30,7 +30,14 @@ use self::{
   outside::OutsidePart,
   rules::RulesPart,
 };
-use crate::{app::Mako, widget::heading};
+use crate::{
+  app::Mako,
+  tabs::{Tab, Tabs},
+  widget::heading,
+};
+
+/// The tabs of the page, in their order.
+const TABS: [Page; 5] = [Page::Open, Page::Rules, Page::Destinations, Page::Hosts, Page::Watcher];
 
 /// What the Alerts page holds between two frames.
 pub struct AlertsScreen {
@@ -45,6 +52,7 @@ pub struct AlertsScreen {
   saved: Option<(Part, i64)>,
   /// Everything on the page that comes from the setup.
   setup: FocusHandle,
+  pub(crate) tabs: Tabs<Page>,
   title: FocusHandle,
   watcher: Watcher,
   watcher_title: FocusHandle,
@@ -62,6 +70,7 @@ impl AlertsScreen {
       rules: RulesPart::new(cx),
       saved: None,
       setup: cx.focus_handle(),
+      tabs: Tabs::new(Page::Open, cx),
       title: cx.focus_handle(),
       watcher,
       watcher_title: cx.focus_handle(),
@@ -111,6 +120,11 @@ impl AlertsScreen {
     }
   }
 
+  /// Takes a key while the tabs have the keyboard.
+  pub fn press(&mut self, key: &str, window: &Window) -> bool {
+    self.tabs.press(key, &TABS, window)
+  }
+
   pub(crate) fn show(&mut self, watcher: Watcher, now: i64, cx: &mut App) {
     self
       .destinations
@@ -123,12 +137,21 @@ impl AlertsScreen {
       .rules
       .follow(self.watcher.shown().as_ref(), watcher.shown().as_ref(), cx);
     if let Some(form) = &mut self.form {
+      // Without a setup the form stood alone, so its tab is the one that the user was on.
+      if self.watcher.shown().is_none() && watcher.shown().is_some() {
+        self.tabs.open(form.part().page());
+      }
       form.follow(watcher.state());
       if let Some(shown) = watcher.shown() {
         form.see(&shown.watching, cx);
       }
     }
     self.watcher = watcher;
+  }
+
+  /// Whether the open tab is the one of this form. Without a setup the form stands alone.
+  pub(crate) fn shows(&self, form: &Form) -> bool {
+    self.watcher.shown().is_none() || self.tabs.chosen() == form.part().page()
   }
 
   /// The title of the page, where the focus goes first.
@@ -161,34 +184,98 @@ impl Mako {
       .role(Role::Heading)
       .test_support()
       .track_focus(&alerts.title);
-    let page = div()
-      .flex()
-      .flex_col()
-      .gap(px(24.0))
-      .child(title)
-      .child(self.watcher_panel());
+    let page = div().flex().flex_col().gap(px(24.0)).child(title);
     let Some(shown) = alerts.watcher.shown() else {
       // A form stays when the setup leaves, since it says what became of it.
       let part = alerts.form.as_ref().map(Form::part);
       let form = part.and_then(|part| self.render_form(part, window, cx));
-      if form.is_none() && alerts.setup.contains_focused(window, cx) {
+      let is_in_form = alerts.form.as_ref().is_some_and(|form| form.has_focus(window, cx));
+      if !is_in_form && alerts.setup.contains_focused(window, cx) {
         window.focus(&alerts.watcher_title, cx);
       }
-      return page.child(div().track_focus(&alerts.setup).children(form));
+      return page
+        .child(self.watcher_panel())
+        .child(div().track_focus(&alerts.setup).children(form));
     };
+    let tabs = alerts.tabs.row(
+      "Alerts",
+      self.alert_tabs(shown, cx),
+      |mako| &mut mako.alerts.tabs,
+      &self.palette,
+      cx,
+    );
     page.child(
       div()
         .flex()
         .flex_col()
         .gap(px(24.0))
         .track_focus(&alerts.setup)
-        .child(self.open_alerts(shown, window, cx))
-        .child(self.hosts_part(shown, cx))
-        .child(self.rules_part(shown, window, cx))
-        .child(self.destinations_part(shown, window, cx))
-        .child(self.outside_part(shown, window, cx)),
+        .child(tabs)
+        .map(|page| match alerts.tabs.chosen() {
+          Page::Destinations => page.child(self.destinations_part(shown, window, cx)),
+          Page::Hosts => page.child(self.hosts_part(shown, cx)),
+          Page::Open => page.child(self.open_alerts(shown, window, cx)),
+          Page::Rules => page.child(self.rules_part(shown, window, cx)),
+          Page::Watcher => page
+            .child(self.watcher_panel())
+            .child(self.outside_part(shown, window, cx)),
+        }),
     )
   }
+
+  /// What each tab says of the part behind it.
+  fn alert_tabs(&self, shown: &Shown, cx: &App) -> Vec<Tab<Page>> {
+    let watching = &*shown.watching;
+    let settings = self.monitor.settings();
+    let missing = self.settings.waiting().destinations.len();
+    TABS
+      .into_iter()
+      .map(|page| {
+        let (name, count, needs_look) = match page {
+          Page::Destinations => (
+            "Destinations",
+            Some(watching.setup.destinations.len() + missing),
+            missing > 0 || destinations::failing(watching) > 0,
+          ),
+          Page::Hosts => {
+            let hosts = hosts::Hosts::of(&settings, watching);
+            ("Hosts", Some(hosts.watched.len()), hosts.trouble().next().is_some())
+          }
+          Page::Open => ("Open now", Some(watching.all_alerts), false),
+          Page::Rules => (
+            "Rules",
+            Some(watching.setup.rules.len()),
+            rules::is_any_silent(watching, &self.settings),
+          ),
+          Page::Watcher => (
+            "Watcher",
+            None,
+            !panel::is_well(&self.alerts.watcher) || outside::is_failing(watching, self.alerts.watcher.state()),
+          ),
+        };
+        Tab {
+          count,
+          is_unsaved: self
+            .alerts
+            .form
+            .as_ref()
+            .is_some_and(|form| form.has_unsaved_on(page, cx)),
+          look: needs_look.then_some("needs a look"),
+          ..Tab::new(page, name)
+        }
+      })
+      .collect()
+  }
+}
+
+/// The parts of the page, each behind a tab.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Page {
+  Destinations,
+  Hosts,
+  Open,
+  Rules,
+  Watcher,
 }
 
 /// A line of text that a screen reader finds.

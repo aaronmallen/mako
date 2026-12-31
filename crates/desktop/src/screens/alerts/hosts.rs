@@ -23,7 +23,6 @@ impl Mako {
     let palette = &self.palette;
     let watching = &*shown.watching;
     let settings = self.monitor.settings();
-    let clock = settings.clock();
     let waiting = waiting_hosts(&settings, watching).count();
     let message = match waiting {
       0 => None,
@@ -32,36 +31,13 @@ impl Mako {
         "{n} TrueNAS hosts have no keys yet, so the watcher does not know them. Give the keys on Servers."
       )),
     };
-    let on_watcher: HashMap<_, _> = watching
-      .setup
-      .hosts
-      .iter()
-      .map(|shown| (shown.id(), shown.value()))
-      .collect();
-    let covered: HashSet<_> = watching.covered().map(Item::id).collect();
-    let healths: HashMap<_, _> = watching.hosts.iter().map(|host| (host.host, host.health)).collect();
-    let mut watched = Vec::new();
-    let mut others = Vec::new();
-    let mut reached = 0;
-    for host in settings.hosts() {
-      match on_watcher.get(&host.id()) {
-        None => others.push((
-          host,
-          "Not set up all the way on Servers, so the watcher cannot read it.",
-        )),
-        Some(shown) if covered.contains(&host.id()) => {
-          let health = healths.get(&host.id()).copied().unwrap_or_default();
-          reached += usize::from(health.contact == Contact::Connected);
-          watched.push((host, state(shown, health, clock)));
-        }
-        Some(_) => others.push((host, "No rule covers it.")),
-      }
-    }
-    let trouble: Vec<_> = watched
-      .iter()
-      .filter(|(_, state)| state.tone.needs_look())
-      .map(|(host, _)| host.name().as_str())
-      .collect();
+    let hosts = Hosts::of(&settings, watching);
+    let trouble: Vec<_> = hosts.trouble().collect();
+    let Hosts {
+      others,
+      reached,
+      watched,
+    } = &hosts;
     let mut summary = match watched.len() {
       0 => "None. A rule picks the hosts to watch.".to_owned(),
       count => format!("{count} watched, {reached} reached now."),
@@ -120,7 +96,7 @@ impl Mako {
       .collect();
     let watched = (!rows.is_empty()).then(|| group("Watched", palette).children(rows));
     let others: Vec<_> = others
-      .into_iter()
+      .iter()
       .enumerate()
       .map(|(index, (host, why))| own_row(index, host, why, palette))
       .collect();
@@ -232,9 +208,57 @@ impl Mako {
   }
 }
 
+/// The hosts of this Mako, by whether the watcher watches them.
+pub(super) struct Hosts<'a> {
+  /// Those that it does not watch, each with the reason.
+  others: Vec<(&'a Host, &'static str)>,
+  /// How many of the watched ones it reaches now.
+  reached: usize,
+  pub(super) watched: Vec<(&'a Host, State)>,
+}
+
+impl<'a> Hosts<'a> {
+  pub(super) fn of(settings: &'a mako_config::Settings, watching: &Watching) -> Self {
+    let on_watcher: HashMap<_, _> = watching
+      .setup
+      .hosts
+      .iter()
+      .map(|shown| (shown.id(), shown.value()))
+      .collect();
+    let covered: HashSet<_> = watching.covered().map(Item::id).collect();
+    let healths: HashMap<_, _> = watching.hosts.iter().map(|host| (host.host, host.health)).collect();
+    let mut hosts = Self {
+      others: Vec::new(),
+      reached: 0,
+      watched: Vec::new(),
+    };
+    for host in settings.hosts() {
+      match on_watcher.get(&host.id()) {
+        None => hosts.others.push((
+          host,
+          "Not set up all the way on Servers, so the watcher cannot read it.",
+        )),
+        Some(shown) if covered.contains(&host.id()) => {
+          let health = healths.get(&host.id()).copied().unwrap_or_default();
+          hosts.reached += usize::from(health.contact == Contact::Connected);
+          hosts.watched.push((host, state(shown, health, settings.clock())));
+        }
+        Some(_) => hosts.others.push((host, "No rule covers it.")),
+      }
+    }
+    hosts
+  }
+
+  /// The names of the watched hosts that need a look.
+  pub(super) fn trouble(&self) -> impl Iterator<Item = &str> {
+    let watched = self.watched.iter().filter(|(_, state)| state.tone.needs_look());
+    watched.map(|(host, _)| host.name().as_str())
+  }
+}
+
 /// How a host does at the watcher, in words.
 #[derive(Debug)]
-struct State {
+pub(super) struct State {
   /// What to type on this computer.
   command: Option<String>,
   help: Option<String>,

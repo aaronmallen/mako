@@ -20,7 +20,6 @@ mod palette;
 mod screens;
 mod scroll;
 mod secret_field;
-#[allow(dead_code, reason = "the first page to use it comes next")]
 mod tabs;
 mod themes;
 mod tip;

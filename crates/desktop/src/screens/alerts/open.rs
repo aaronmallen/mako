@@ -19,7 +19,7 @@ use mako_config::Settings;
 use mako_model::{Alert, AlertId, ItemId, Trouble, Watching};
 use mako_monitor::Shown;
 
-use super::words;
+use super::{Page, words};
 use crate::{
   app::Mako,
   format,
@@ -58,6 +58,7 @@ impl Mako {
     };
     open.shown = open.shown.max(at + 1);
     open.filter.update(cx, |filter, cx| filter.set_value(query, window, cx));
+    self.alerts.tabs.open(Page::Open);
     if let Some(row) = open.rows.get(&id) {
       window.focus(row, cx);
     }

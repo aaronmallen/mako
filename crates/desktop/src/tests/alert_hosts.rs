@@ -8,6 +8,7 @@ use super::{
   alerts::{watcher, watching},
   *,
 };
+use crate::screens::alerts::Page;
 
 /// Mako with an agent, an SSH host and a TrueNAS host that is not set up all the way, on the Alerts page. A rule
 /// covers the agent alone.
@@ -49,6 +50,7 @@ fn stage(contact: Contact) -> (Stage, ItemId, ItemId) {
     host: pi,
   }];
   stage.open(Screen::Alerts);
+  stage.turn_to(Page::Hosts);
   stage.show_watcher(watcher(WatcherState::Watching, Some((watching, 0))));
   (stage, pi, ssh)
 }

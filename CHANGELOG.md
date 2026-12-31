@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ## [Unreleased]
 
+### Changed
+
+- Alerts now has tabs for open alerts, rules, destinations, hosts and the watcher. A tab shows "!" when something behind
+  it needs a look, and "✎" while a form there is not saved.
+
 ### Fixed
 
 - After you save a theme, its old colors no longer come back for a moment.

@@ -821,7 +821,8 @@ impl Mako {
           Screen::Host(_) => self.press_on_host(key, window, cx),
           Screen::Lookup => self.press_on_lookup(key, window, cx),
           Screen::Overview => self.press_on_overview(key, window, cx),
-          Screen::Alerts | Screen::Help | Screen::Options | Screen::Servers | Screen::Theme => false,
+          Screen::Alerts => self.alerts.press(key, window),
+          Screen::Help | Screen::Options | Screen::Servers | Screen::Theme => false,
         };
         if !handled {
           match key {

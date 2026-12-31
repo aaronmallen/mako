@@ -8,6 +8,7 @@ use super::{
   alerts::{id, watching},
   *,
 };
+use crate::screens::alerts::Page;
 
 impl Lab {
   fn note(&mut self, key: &str) -> Option<String> {
@@ -40,6 +41,7 @@ fn with(starters: &[Starter]) -> Watching {
 #[test]
 fn it_adds_all_and_says_which_failed() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Rules);
   lab.offer(with(&[]), Some("Start with these four rules"));
   assert!(!lab.stage.shows("starters-toggle"));
   let all = [
@@ -121,6 +123,7 @@ fn it_adds_all_and_says_which_failed() {
 #[test]
 fn it_folds_and_says_what_is_missing() {
   let mut lab = Lab::new(560.0);
+  lab.stage.turn_to(Page::Rules);
   lab.stage.turn_theme(Mode::Light);
   let mut list = with(&[]);
   list.setup.destinations.clear();
@@ -147,6 +150,7 @@ fn it_folds_and_says_what_is_missing() {
   assert_eq!(asked(&lab.watcher, "\"destinations\":[]"), 1);
 
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Rules);
   lab.offer(
     with(&[Starter::HostDown, Starter::AppTrouble]),
     Some("2 starter rules are not added"),
@@ -180,6 +184,7 @@ fn it_folds_and_says_what_is_missing() {
 #[test]
 fn it_says_when_another_mako_was_first() {
   let mut lab = Lab::with_size(1360.0, 4000.0);
+  lab.stage.turn_to(Page::Rules);
   lab.offer(with(&[]), Some("Start with these four rules"));
   lab.say(taken(Field::Starter));
   lab.stage.click("starter-add-down");
@@ -227,6 +232,7 @@ fn it_says_when_another_mako_was_first() {
 #[test]
 fn it_waits_for_a_lost_answer_and_holds_the_rest() {
   let mut lab = Lab::with_size(1360.0, 4000.0);
+  lab.stage.turn_to(Page::Rules);
   lab.offer(with(&[]), Some("Start with these four rules"));
   lab.watcher.script().reaction = Reaction::Silent;
   lab.stage.click("starter-add-down");

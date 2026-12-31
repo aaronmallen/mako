@@ -5,7 +5,7 @@ use mako_stand_in::{Fault, Releases};
 use pretty_assertions::assert_eq;
 
 use super::{alert_forms, change_log, newest, notes, *};
-use crate::{news::News, widget::Opened};
+use crate::{news::News, screens::alerts::Page, widget::Opened};
 
 const NOTES: &str = "### Added\n\n- **Graph style** draws each `line` as it is.\n- [The README](https://a.example/readme) \
                      has the steps, and [this](file:///etc/passwd) goes nowhere.\n\n![A picture](https://a.example/a.png)\n\n\
@@ -129,6 +129,7 @@ fn it_asks_before_text_is_lost_on_the_way_to_what_is_new() {
 
   let mut lab = alert_forms::Lab::new(1360.0);
   lab.stage.set_updated(&changelog());
+  lab.stage.turn_to(Page::Rules);
   lab.stage.click("rules-add");
   lab.stage.write("Hot");
   lab.stage.click(SEE);

@@ -7,6 +7,7 @@ use super::{
   alerts::{id, watcher, watching},
   *,
 };
+use crate::screens::alerts::Page;
 
 impl Lab {
   fn says(&mut self, id: &str) -> String {
@@ -46,6 +47,7 @@ fn failing(failure: CallFailure, minutes: i64) -> Watching {
 #[test]
 fn it_says_at_the_field_what_is_wrong() {
   let mut lab = Lab::new(560.0);
+  lab.stage.turn_to(Page::Watcher);
   lab.stage.turn_theme(Mode::Light);
   lab.show_until(bare(), "Not set.");
   lab.stage.click("outside-main");
@@ -76,6 +78,7 @@ fn it_says_at_the_field_what_is_wrong() {
 fn it_says_how_the_calls_go() {
   let mut stage = Stage::with_size(1360.0, 2600.0, hosts());
   stage.open(Screen::Alerts);
+  stage.turn_to(Page::Watcher);
   let mut new = watching();
   new.pings = Pings::default();
   let running = WatcherState::Watching;
@@ -134,6 +137,7 @@ fn it_says_how_the_calls_go() {
 #[test]
 fn it_says_when_another_mako_was_first() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Watcher);
   lab.show_until(bare(), "Not set.");
   lab.stage.click("outside-main");
   lab.paste("https://a.example");
@@ -147,6 +151,7 @@ fn it_says_when_another_mako_was_first() {
 #[test]
 fn it_sets_replaces_and_removes_the_address() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Watcher);
   lab.show_until(bare(), "Not set.");
   assert_eq!(lab.says("outside-main"), "Add an address");
   assert!(!lab.stage.shows("outside-remove"));

@@ -5,7 +5,7 @@ use gpui_kit::{
   TestSupportExt, div, prelude::FluentBuilder, px, relative,
 };
 use mako_config::Clock;
-use mako_model::{Delivery, Unusable, Watching};
+use mako_model::Unusable;
 use mako_monitor::{Shown, Watcher, WatcherState};
 
 use crate::{
@@ -52,17 +52,12 @@ impl Mako {
         .aria_label(side)
         .test_support()
     });
-    let facts = facts(
-      &self.alerts.watcher,
-      self.settings.clock(),
-      self.settings.waiting().destinations.len(),
-    );
-    let is_old = self.alerts.watcher.shown().as_ref().is_some_and(|shown| shown.is_old);
-    let facts = (!facts.is_empty()).then(|| {
+    let contact = self.alerts.watcher.shown().as_ref().map(|shown| {
+      let value = format::moment(shown.at, mako_model::now(), self.settings.clock());
       div()
         .flex()
         .flex_col()
-        .when(is_old, |facts| {
+        .when(shown.is_old, |facts| {
           facts
             .border_color(palette.line)
             .border_dashed()
@@ -70,10 +65,10 @@ impl Mako {
             .when(!palette.is_file, |facts| facts.opacity(0.6))
             .pl(px(12.0))
         })
-        .children(facts.into_iter().map(|(name, value)| {
+        .child(
           div()
-            .id(SharedString::from(format!("watcher-fact-{name}")))
-            .aria_label(format!("{name}: {value}"))
+            .id("watcher-contact")
+            .aria_label(format!("Last contact: {value}"))
             .border_b_1()
             .border_color(palette.grid)
             .flex()
@@ -85,7 +80,7 @@ impl Mako {
                 .text_color(palette.muted)
                 .min_w(palette.text_width(150.0))
                 .max_w_full()
-                .child(name),
+                .child("Last contact"),
             )
             .child(
               div()
@@ -95,8 +90,8 @@ impl Mako {
                 .max_w_full()
                 .child(value),
             )
-            .test_support()
-        }))
+            .test_support(),
+        )
     });
     panel(palette)
       .child(
@@ -134,7 +129,7 @@ impl Mako {
               .child(line)
               .test_support()
           }))
-          .children(facts),
+          .children(contact),
       )
   }
 }
@@ -294,76 +289,8 @@ impl Words {
   }
 }
 
-fn destinations(watching: &Watching) -> String {
-  let count = watching.setup.destinations.len();
-  let fails = |delivery| matches!(delivery, Delivery::Fails | Delivery::Gone | Delivery::Refused);
-  let failing = watching.destinations.iter().filter(|health| fails(health.delivery));
-  match (count, failing.count()) {
-    (0, _) => "None yet".into(),
-    (count, 0) => count.to_string(),
-    (count, failing) => format!(
-      "{count}, of which {failing} {} now",
-      if failing == 1 { "fails" } else { "fail" }
-    ),
-  }
-}
-
-/// What the watcher does, as a name and a value on each line. It is empty without a setup.
-fn facts(watcher: &Watcher, clock: &Clock, missing: usize) -> Vec<(&'static str, String)> {
-  let Some(shown) = watcher.shown() else {
-    return Vec::new();
-  };
-  let watching = &shown.watching;
-  vec![
-    ("Last contact", format::moment(shown.at, mako_model::now(), clock)),
-    ("Hosts", hosts(watching)),
-    ("Rules", rules(watching)),
-    (
-      "Destinations",
-      match missing {
-        0 => destinations(watching),
-        1 => format!("{}. 1 is not complete", destinations(watching)),
-        n => format!("{}. {n} are not complete", destinations(watching)),
-      },
-    ),
-    ("Outside address", outside(watching, clock)),
-  ]
-}
-
-fn hosts(watching: &Watching) -> String {
-  let count = watching.covered().count();
-  // The watcher gives the health of the hosts that it reads alone.
-  let reached = watching
-    .hosts
-    .iter()
-    .filter(|host| host.health.contact == mako_model::Contact::Connected);
-  match count {
-    0 => "None that a rule covers".into(),
-    count => format!("{count} watched, {} reached now", reached.count()),
-  }
-}
-
-fn outside(watching: &Watching, clock: &Clock) -> String {
-  if watching.setup.outside.is_none() {
-    return "Not set".into();
-  }
-  let time = |at| format::moment(at, watching.now, clock);
-  match (watching.pings.last, watching.pings.failing_since) {
-    (_, Some(since)) => format!("Does not answer since {}", time(since)),
-    (Some(ping), None) => format!("Answers, last call at {}", time(ping.at)),
-    (None, None) => "Not called yet".into(),
-  }
-}
-
-fn rules(watching: &Watching) -> String {
-  let rules = &watching.setup.rules;
-  let silent = rules.iter().filter(|rule| watching.sends_nothing(rule.value()));
-  match (rules.len(), silent.count()) {
-    (0, _) => "None yet".into(),
-    (count, 0) => count.to_string(),
-    (count, silent) => format!(
-      "{count}, of which {silent} {} nothing",
-      if silent == 1 { "sends" } else { "send" }
-    ),
-  }
+/// Whether the watcher does all that it is for.
+pub(super) fn is_well(watcher: &Watcher) -> bool {
+  let words = Words::of(watcher, mako_model::now(), &Clock::default());
+  words.tone == Tone::Good && words.side.is_none()
 }

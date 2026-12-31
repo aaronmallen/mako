@@ -9,6 +9,7 @@ use super::{
   alerts::{id, watching},
   *,
 };
+use crate::screens::alerts::Page;
 
 const ADDRESS: &str = "https://discord.com/api/webhooks/123/";
 
@@ -73,6 +74,7 @@ fn hook(name: &str, has_header: bool) -> Item<ShownDestination> {
 #[test]
 fn it_adds_a_destination_from_a_rule_and_goes_back_to_it() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Rules);
   lab.stage.click("rules-add");
   lab.stage.click("rule-name");
   lab.paste("High CPU");
@@ -150,6 +152,7 @@ fn it_adds_a_destination_from_a_rule_and_goes_back_to_it() {
 #[test]
 fn it_adds_a_discord_destination_and_says_what_is_wrong() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Destinations);
   lab.stage.click("destinations-add");
   assert!(lab.stage.shows("destination-form-no-test"));
   lab.stage.save("destination-form-new");
@@ -203,6 +206,7 @@ fn it_adds_a_discord_destination_and_says_what_is_wrong() {
 #[test]
 fn it_adds_a_webhook_with_a_secret_header() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Destinations);
   lab.stage.click("destinations-add");
   lab.fill_destination_name("Hook");
   lab.fill_secret(&format!("{ADDRESS}{MARK}"));
@@ -271,6 +275,7 @@ fn it_adds_a_webhook_with_a_secret_header() {
 #[test]
 fn it_adds_pager_duty_and_asks_for_the_key_again_in_another_region() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Destinations);
   lab.stage.click("destinations-add");
   lab.stage.click("destination-form-kind-PagerDuty");
   lab.fill_destination_name("Pager duty");
@@ -343,6 +348,7 @@ fn it_adds_pager_duty_and_asks_for_the_key_again_in_another_region() {
 #[test]
 fn it_adds_sentry_and_says_that_mako_cannot_close_its_issues() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Destinations);
   lab.stage.click("destinations-add");
   lab.stage.click("destination-form-kind-Sentry");
   lab.fill_destination_name("Errors");
@@ -402,6 +408,7 @@ fn it_adds_sentry_and_says_that_mako_cannot_close_its_issues() {
 #[test]
 fn it_asks_once_and_names_both_when_the_user_leaves_from_a_rule() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Rules);
   lab.stage.click("rules-add");
   lab.stage.click("rule-name");
   lab.paste("High CPU");
@@ -440,6 +447,7 @@ fn it_completes_or_removes_each_imported_kind() {
     ),
   ] {
     let mut lab = Lab::new(1360.0);
+    lab.stage.turn_to(Page::Destinations);
     let settings = lab
       .stage
       .monitor
@@ -533,6 +541,7 @@ fn it_completes_or_removes_each_imported_kind() {
 #[test]
 fn it_counts_no_header_that_it_does_not_show() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Destinations);
   lab.open_hook(true);
   let is_save_off = |lab: &mut Lab| lab.stage.find("alert-form-save".into()).unwrap().disabled();
   assert_eq!(is_save_off(&mut lab), Some(true));
@@ -548,14 +557,14 @@ fn it_counts_no_header_that_it_does_not_show() {
 #[test]
 fn it_edits_the_name_without_the_secret_and_replaces_the_secret() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Destinations);
   let mut list = watching();
   // An open alert sends to Home.
   list.alerts = vec![super::alert_rules::alert(1, 1)];
   list.all_alerts = 1;
   lab.show(list.clone());
-  let to_alerts = format!("rule-alerts-{}", String::from(id(20)));
   lab.pass("the alert did not come", |stage| {
-    stage.find(to_alerts.clone()).is_some()
+    stage.label("Alerts-tab-Open now").as_deref() == Some("Open now, 1")
   });
   lab.stage.click(format!("destination-edit-{}", String::from(id(10))));
   assert_eq!(
@@ -603,6 +612,7 @@ fn it_edits_the_name_without_the_secret_and_replaces_the_secret() {
 #[test]
 fn it_keeps_replaces_and_removes_a_saved_header() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Destinations);
   lab.open_hook(true);
   assert_eq!(
     lab.stage.label("destination-form-saved").as_deref(),
@@ -642,6 +652,7 @@ fn it_keeps_replaces_and_removes_a_saved_header() {
 #[test]
 fn it_opens_the_form_on_the_kind_of_a_card() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Destinations);
   let mut list = watching();
   list.setup.destinations.clear();
   list.destinations.clear();
@@ -658,6 +669,7 @@ fn it_opens_the_form_on_the_kind_of_a_card() {
 #[test]
 fn it_says_why_add_is_off_with_twenty() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Destinations);
   let mut list = watching();
   let value = list.setup.destinations[0].value().clone();
   list.setup.destinations = (40..60).map(|number| Item::new(id(number), value.clone())).collect();
@@ -675,6 +687,7 @@ fn it_says_why_add_is_off_with_twenty() {
 fn it_shows_no_two_sides_that_hide_an_edit_of_the_header() {
   for has_header in [true, false] {
     let mut lab = Lab::new(1360.0);
+    lab.stage.turn_to(Page::Destinations);
     lab.open_hook(has_header);
     if has_header {
       lab.stage.click("destination-form-header-remove-it");

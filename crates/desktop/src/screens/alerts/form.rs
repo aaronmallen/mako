@@ -15,6 +15,7 @@ use gpui_kit::{
 use mako_model::{CheckError, Edit, EditRefusal, Instruction, Item, ItemId, ListKind, Rule, ShownItem, Watching};
 use mako_monitor::{AskNow, ChangeNews, WatcherState};
 
+use super::Page;
 use crate::{app::Mako, leave::Way, palette::Palette, screens::Screen, widget::button};
 
 /// How long "Saved" shows beside the title of a part.
@@ -189,6 +190,17 @@ impl Form {
     has_changed
   }
 
+  /// Whether the keyboard is somewhere in it.
+  pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+    self.focus.contains_focused(window, cx)
+  }
+
+  /// Whether this form, or one that waits under it, holds something for this part of the page that is not saved.
+  pub fn has_unsaved_on(&self, page: Page, cx: &App) -> bool {
+    let is_unsaved = self.part.page() == page && !self.is_removal && self.fields.has_changed(cx);
+    is_unsaved || self.under.as_ref().is_some_and(|under| under.has_unsaved_on(page, cx))
+  }
+
   /// Whether it shows fields to type in, and not the question of a removal.
   pub const fn is_edit(&self) -> bool {
     !self.is_removal
@@ -254,7 +266,7 @@ impl Mako {
 
   /// Leaves a field with `Esc`, or asks when what was typed is not saved. It returns whether there was anything to do.
   pub(crate) fn escape_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-    let Some(form) = &self.alerts.form else {
+    let Some(form) = self.alerts.form.as_ref().filter(|form| self.alerts.shows(form)) else {
       return false;
     };
     match form.notice {
@@ -358,9 +370,11 @@ impl Mako {
     if matches!(way, Way::Screen(Screen::Alerts)) || !form.has_unsaved(cx) {
       return Some(way);
     }
+    let page = form.part.page();
     if form.way.is_none() {
-      form.was_at = window.focused(cx);
+      form.was_at = window.focused(cx).filter(|_| self.alerts.tabs.chosen() == page);
     }
+    self.alerts.tabs.open(page);
     form.way = Some(way);
     match form.stage {
       Stage::Open => self.show_notice(Notice::Leave, window, cx),
@@ -585,6 +599,7 @@ impl Mako {
     } else {
       form.fields.start(cx)
     };
+    self.alerts.tabs.open(form.part.page());
     self.alerts.form = Some(form);
     window.focus(&start, cx);
     cx.notify();
@@ -593,6 +608,7 @@ impl Mako {
   /// Closes the form, and goes where the user wanted to go meanwhile.
   fn close_alert_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     if let Some(form) = self.alerts.form.take() {
+      let is_shown = self.alerts.shows(&form);
       self.alerts.form = form.under.map(|mut under| {
         if !form.told_under {
           let back = if form.has_failed {
@@ -604,7 +620,13 @@ impl Mako {
         }
         *under
       });
-      window.focus(&form.opener, cx);
+      // The user can be on another tab by the time the watcher answers, and stays there.
+      if is_shown {
+        if let Some(under) = &self.alerts.form {
+          self.alerts.tabs.open(under.part.page());
+        }
+        window.focus(&form.opener, cx);
+      }
       cx.notify();
       // A form that waited under this one can hold something too.
       if let Some(way) = form.way {
@@ -795,6 +817,7 @@ impl Mako {
   }
 
   fn show_notice(&mut self, notice: Notice, window: &mut Window, cx: &mut Context<Self>) {
+    let is_shown = self.alerts.form.as_ref().is_some_and(|form| self.alerts.shows(form));
     if let Some(form) = &mut self.alerts.form {
       form.has_failed |= matches!(
         notice,
@@ -807,7 +830,9 @@ impl Mako {
       );
       form.notice = Some(notice);
       form.notice_hides.set(true);
-      window.focus(&form.notice_focus, cx);
+      if is_shown {
+        window.focus(&form.notice_focus, cx);
+      }
       cx.notify();
     }
   }
@@ -982,6 +1007,17 @@ pub enum Part {
   Destinations,
   Outside,
   Rules,
+}
+
+impl Part {
+  /// The tab that shows it.
+  pub const fn page(self) -> Page {
+    match self {
+      Self::Destinations => Page::Destinations,
+      Self::Outside => Page::Watcher,
+      Self::Rules => Page::Rules,
+    }
+  }
 }
 
 /// What a button in the box does.

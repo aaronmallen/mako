@@ -14,6 +14,7 @@ use super::{
   alerts::{id, watcher, watching},
   *,
 };
+use crate::screens::alerts::Page;
 
 const MINUTE: i64 = 60_000;
 
@@ -131,6 +132,7 @@ fn with(destinations: Vec<(&str, Service, DestinationHealth)>) -> Watching {
 #[test]
 fn it_dismisses_messages_that_never_arrived_for_every_mako() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Destinations);
   let mut list = watching();
   let last = list.now - MINUTE;
   for health in &mut list.destinations {
@@ -181,6 +183,7 @@ fn it_dismisses_messages_that_never_arrived_for_every_mako() {
 fn it_has_words_for_each_reason() {
   let mut stage = Stage::with_size(1360.0, 2600.0, hosts());
   stage.open(Screen::Alerts);
+  stage.turn_to(Page::Destinations);
   for (failure, words) in [
     (CallFailure::NoAnswer, "no answer in 10 seconds"),
     (CallFailure::NoConnection, "no connection"),
@@ -215,6 +218,7 @@ fn it_has_words_for_each_reason() {
 fn it_lets_nobody_press_anything_in_an_old_list_or_one_that_cannot_be_saved() {
   let mut stage = Stage::with_size(1360.0, 2600.0, hosts());
   stage.open(Screen::Alerts);
+  stage.turn_to(Page::Destinations);
   let lost = DestinationHealth {
     lost: Some(Lost {
       count: 3,
@@ -243,6 +247,7 @@ fn it_lets_nobody_press_anything_in_an_old_list_or_one_that_cannot_be_saved() {
 #[test]
 fn it_names_the_rules_that_use_one_and_asks_again_when_more_do() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Destinations);
   let mut list = watching();
   let down = Condition::HostDown {
     minutes: 5,
@@ -258,7 +263,7 @@ fn it_names_the_rules_that_use_one_and_asks_again_when_more_do() {
   list.destinations[0].waiting = 2;
   lab.show(list.clone());
   lab.pass("the rules did not come", |stage| {
-    stage.find("rule-".to_owned() + &String::from(id(23))).is_some()
+    stage.label("Alerts-tab-Rules").as_deref() == Some("Rules, 3")
   });
   lab.stage.click(SharedString::from(of("remove-", 10)));
   assert_eq!(
@@ -284,6 +289,7 @@ fn it_names_the_rules_that_use_one_and_asks_again_when_more_do() {
 #[test]
 fn it_removes_one_that_no_rule_uses() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Destinations);
   let remove = SharedString::from(of("remove-", 11));
   lab.stage.click(remove);
   assert_eq!(
@@ -359,6 +365,7 @@ fn it_says_how_each_does_and_what_to_do() {
     let mut stage = Stage::with_size(width, 4200.0, hosts());
     stage.turn_theme(theme);
     stage.open(Screen::Alerts);
+    stage.turn_to(Page::Destinations);
     stage.destinations(list.clone());
     let (sent, since) = (
       stage.moment(now - MINUTE, list.now),
@@ -451,6 +458,7 @@ fn it_says_how_each_does_and_what_to_do() {
 fn it_says_when_discord_makes_all_its_destinations_wait() {
   let mut stage = Stage::with_size(1360.0, 2600.0, hosts());
   stage.open(Screen::Alerts);
+  stage.turn_to(Page::Destinations);
   let told = failing(Delivery::ToldToWait, CallFailure::Status(429));
   let alone = with(vec![
     ("Home", discord(), told),
@@ -475,6 +483,7 @@ fn it_says_when_discord_makes_all_its_destinations_wait() {
 #[test]
 fn it_says_while_a_test_runs_and_when_no_answer_came() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Destinations);
   lab.watcher.script().reaction = Reaction::Silent;
   lab.stage.click(SharedString::from(of("test-", 10)));
   lab.pass("nothing says that it runs", |stage| {
@@ -495,6 +504,7 @@ fn it_says_while_a_test_runs_and_when_no_answer_came() {
 #[test]
 fn it_sends_a_test_and_says_what_came_of_it() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Destinations);
   lab.watcher.script().answers = [tested(TestResult::Arrived(204))].into();
   let send = SharedString::from(of("test-", 11));
   lab.stage.click(send.clone());
@@ -530,6 +540,7 @@ fn it_sends_a_test_and_says_what_came_of_it() {
 #[test]
 fn it_sends_no_test_where_none_can_go() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Destinations);
   let mut list = watching();
   let until = list.now + 10 * MINUTE;
   list.destinations[0] = DestinationHealth {
@@ -559,6 +570,7 @@ fn it_sends_no_test_where_none_can_go() {
 fn it_shows_none_one_five_and_twenty() {
   let mut stage = Stage::with_size(560.0, 6000.0, hosts());
   stage.open(Screen::Alerts);
+  stage.turn_to(Page::Destinations);
   stage.destinations(with(Vec::new()));
   assert_eq!(
     stage.label("destinations-summary").as_deref(),
@@ -595,6 +607,7 @@ fn it_shows_none_one_five_and_twenty() {
 #[test]
 fn it_shows_the_test_of_another_mako() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Destinations);
   let mut list = watching();
   let started = mako_model::now();
   list.destinations[0].test = Some(TestState {
@@ -629,6 +642,7 @@ fn it_shows_the_test_of_another_mako() {
   // Leaving Alerts forgets it.
   lab.stage.open(Screen::Overview);
   lab.stage.open(Screen::Alerts);
+  lab.stage.turn_to(Page::Destinations);
   lab.stage.draw();
   assert!(lab.stage.find(of("result-", 10)).is_none());
 }
@@ -636,6 +650,7 @@ fn it_shows_the_test_of_another_mako() {
 #[test]
 fn it_shows_where_alerts_may_still_be_open() {
   let mut lab = Lab::new(1360.0);
+  lab.stage.turn_to(Page::Destinations);
   let mut list = watching();
   let now = list.now;
   list.old_places = vec![

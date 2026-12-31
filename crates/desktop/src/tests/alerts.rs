@@ -1,12 +1,13 @@
 use gpui_kit::Role;
 use mako_model::{
-  Alert, CallFailure, Condition, Contact, Delivery, Destination, DestinationHealth, DownReason, HostHealth, HostSource,
-  Item, ItemId, Outside, Ping, Pings, Reports, Rule, RuleHosts, Secret, Service, Setup, Trouble, Unusable,
-  WatchedHealth, WatchedHost, Watching,
+  Alert, Condition, Contact, Delivery, Destination, DestinationHealth, DownReason, HostHealth, HostSource, Item,
+  ItemId, Outside, Ping, Pings, Reports, Rule, RuleHosts, Secret, Service, Setup, Trouble, Unusable, WatchedHealth,
+  WatchedHost, Watching,
 };
 use mako_monitor::{Shown, Watcher, WatcherState};
 
 use super::*;
+use crate::screens::alerts::Page;
 
 const MINUTE: i64 = 60_000;
 
@@ -23,13 +24,16 @@ impl Stage {
     self.draw();
   }
 
-  /// What a screen reader says for each fact in the panel of the watcher.
-  fn facts(&mut self) -> Vec<String> {
-    let names = ["Last contact", "Hosts", "Rules", "Destinations", "Outside address"];
-    names
-      .iter()
-      .filter_map(|name| self.label(&format!("watcher-fact-{name}")))
-      .collect()
+  /// Opens a tab of Alerts.
+  pub(super) fn turn_to(&mut self, page: Page) {
+    let mako = self.mako.clone();
+    self.cx.update(|cx| {
+      mako.update(cx, |mako, cx| {
+        mako.alerts.tabs.open(page);
+        cx.notify();
+      });
+    });
+    self.draw();
   }
 }
 
@@ -246,7 +250,7 @@ mod open_alerts {
             .is_some_and(|element| element.focused() == Some(true))
         })
     };
-    stage.press(&["tab"]);
+    stage.press(&["tab", "tab"]);
     assert_eq!(focused(&mut stage), Some(name("alert", 1)));
     let third = alert(3, 1, 0, crashed("photos"));
     stage.show_watcher(with(vec![third.clone(), second.clone()]));
@@ -405,9 +409,10 @@ mod watcher_panel {
   use super::*;
 
   #[test]
-  fn it_counts_what_the_watcher_does() {
+  fn it_says_when_the_last_contact_was() {
     let mut stage = Stage::new(hosts());
     stage.open(Screen::Alerts);
+    stage.turn_to(Page::Watcher);
     // 14 Nov 2023 at 22:13 in UTC.
     let at = 1_700_000_000_000;
     let shown = Shown {
@@ -416,42 +421,14 @@ mod watcher_panel {
       watching: Arc::new(watching()),
     };
     stage.show_watcher(Watcher::new(Some(shown), WatcherState::Watching));
-    let facts = stage.facts();
     let here = jiff::Timestamp::from_millisecond(at)
       .unwrap()
       .to_zoned_datetime(jiff::tz::TimeZone::system());
-    assert_eq!(facts[0], here.strftime("Last contact: %b %-d %H:%M").to_string());
-    assert_eq!(
-      facts[1..4],
-      [
-        "Hosts: 3 watched, 2 reached now",
-        "Rules: 2, of which 1 sends nothing",
-        "Destinations: 2, of which 1 fails now",
-      ]
-    );
-    assert!(facts[4].starts_with("Outside address: Answers, last call at "));
-    let mut bad = watching();
-    bad.pings = Pings {
-      failing_since: Some(bad.now),
-      last: Some(Ping {
-        answer: Err(CallFailure::NoAnswer),
-        at: bad.now,
-      }),
-    };
-    stage.show_watcher(watcher(WatcherState::Watching, Some((bad, 0))));
-    assert!(stage.facts()[4].starts_with("Outside address: Does not answer since "));
+    let contact = here.strftime("Last contact: %b %-d %H:%M").to_string();
+    assert_eq!(stage.label("watcher-contact"), Some(contact));
     let mut empty = watching();
     (empty.setup, empty.hosts, empty.destinations) = (Setup::default().shown(), Vec::new(), Vec::new());
     stage.show_watcher(watcher(WatcherState::Watching, Some((empty, 0))));
-    assert_eq!(
-      stage.facts()[1..],
-      [
-        "Hosts: None that a rule covers",
-        "Rules: None yet",
-        "Destinations: None yet",
-        "Outside address: Not set"
-      ]
-    );
     stage.save("alerts-new");
   }
 
@@ -459,6 +436,7 @@ mod watcher_panel {
   fn it_fits_a_narrow_window_and_the_light_theme() {
     let mut stage = Stage::with_size(560.0, 900.0, hosts());
     stage.open(Screen::Alerts);
+    stage.turn_to(Page::Watcher);
     let away = watcher(
       WatcherState::NoAnswer {
         since: Some(mako_model::now()),
@@ -468,7 +446,7 @@ mod watcher_panel {
     stage.show_watcher(away);
     stage.turn_theme(Mode::Light);
     stage.save("alerts-narrow");
-    for name in ["watcher-state", "watcher-fact-Hosts"] {
+    for name in ["watcher-state", "watcher-contact"] {
       let bounds = stage.find(name.into()).unwrap().bounds();
       assert!(bounds.right() <= px(560.0), "{name}");
     }
@@ -478,6 +456,7 @@ mod watcher_panel {
   fn it_has_words_for_each_state() {
     let mut stage = Stage::new(hosts());
     stage.open(Screen::Alerts);
+    stage.turn_to(Page::Watcher);
     let now = mako_model::now();
     let gone = |minutes| WatcherState::NoAnswer {
       since: Some(now - minutes * MINUTE),
@@ -558,14 +537,15 @@ mod watcher_panel {
       ),
     ];
     for (shot, state, shown, words) in cases {
-      let has_facts = shown.is_some();
+      let has_setup = shown.is_some();
       let is_watching = state == WatcherState::Watching;
       stage.show_watcher(watcher(state, shown));
       let badge = stage.find("watcher-state".into()).unwrap();
       assert_eq!(badge.role(), Some(Role::Status));
       let spoken = badge.label().unwrap().to_owned();
       assert!(spoken.starts_with(words), "{spoken}");
-      assert_eq!(stage.facts().len(), if has_facts { 5 } else { 0 }, "{shot}");
+      assert_eq!(stage.shows("watcher-contact"), has_setup, "{shot}");
+      assert_eq!(stage.shows("Alerts-tabs"), has_setup, "{shot}");
       assert_eq!(stage.shows("watcher-side"), shot == "cannot-save");
       // Whenever the watcher runs, the page says that it stops while this computer sleeps.
       let lines: Vec<_> = (0..4)
