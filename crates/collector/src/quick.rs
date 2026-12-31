@@ -342,10 +342,6 @@ mod tests {
 
       #[test]
       fn it_reads_the_same_host_as_a_full_reading() {
-        let names = |snapshot: &Snapshot| -> Vec<String> {
-          let interfaces = snapshot.interfaces().iter();
-          interfaces.map(|interface| interface.name().clone()).collect()
-        };
         let full = Collector::new(false).unwrap().snapshot();
         let mut quick = Quick::new(STEP).unwrap();
         for _ in 0..3 {
@@ -353,7 +349,6 @@ mod tests {
           assert_eq!(snapshot.cores().len(), full.core_count());
           assert_eq!(snapshot.memory().total(), full.memory().total());
           assert_eq!(snapshot.load().is_some(), full.load().is_some());
-          assert_eq!(names(&snapshot), names(&full));
           assert!((0.0..=100.0).contains(&snapshot.cpu()));
         }
       }

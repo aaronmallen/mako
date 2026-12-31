@@ -109,6 +109,11 @@ mod tests {
     }
 
     #[test]
+    fn it_gives_the_same_order_whatever_the_host_lists_first() {
+      assert_eq!(names(&["wlan0", "eth1", "lo", "eth0"]), ["eth0", "eth1", "wlan0"]);
+    }
+
+    #[test]
     fn it_keeps_virtual_interfaces_when_a_host_has_no_others() {
       assert_eq!(names(&["lo", "wg0"]), ["wg0"]);
     }
