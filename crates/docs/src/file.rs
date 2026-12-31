@@ -16,6 +16,8 @@ use crate::{
 /// one of this computer, since a share can have another.
 const FORGOTTEN: Duration = Duration::from_secs(10);
 const LOCK: &str = ".mako.lock";
+/// How long Mako waits for its turn in all. It is long enough to find out that a lock is forgotten.
+const PATIENCE: Duration = Duration::from_secs(30);
 const STEP: Duration = Duration::from_millis(50);
 const TEMPORARY: (&str, &str) = (".mako-", ".tmp");
 /// How often Mako starts again from a file that another program saves at the same time.
@@ -37,14 +39,18 @@ impl Lock {
   /// Waits for its turn. Then no other Mako writes here, so what one left behind goes. It refuses a folder outside the
   /// bounds.
   pub fn take(bounds: Bounds, folder: &Path) -> Result<Self, Problem> {
-    Self::take_after(bounds, folder, FORGOTTEN)
+    Self::take_within(bounds, folder, FORGOTTEN, PATIENCE)
   }
 
-  fn take_after(bounds: Bounds, folder: &Path, forgotten: Duration) -> Result<Self, Problem> {
+  fn take_within(bounds: Bounds, folder: &Path, forgotten: Duration, patience: Duration) -> Result<Self, Problem> {
     let token = mako_model::random_digits()?;
+    let start = Instant::now();
     let mut seen: Option<(Vec<u8>, Instant)> = None;
     let mut refusals = 0;
     loop {
+      if start.elapsed() >= patience {
+        return Err(Problem::Busy(LOCK.into()));
+      }
       // Not held during a wait, since Windows would not let another Mako move the folder.
       let dir = bounds.open(folder)?;
       match dir.create(LOCK) {
@@ -323,6 +329,11 @@ pub mod tests {
     }
   }
 
+  /// Takes the lock of a folder soon from a Mako that holds it.
+  fn take_over(folder: &Path) -> Result<Lock, Problem> {
+    Lock::take_within(within(folder), folder, Duration::from_millis(100), PATIENCE)
+  }
+
   mod lock {
     use super::*;
 
@@ -361,22 +372,34 @@ pub mod tests {
     }
 
     mod take {
+      use std::sync::atomic::{AtomicBool, Ordering};
+
       use pretty_assertions::assert_eq;
 
       use super::*;
 
       #[test]
-      fn it_leaves_the_newer_text_to_a_mako_that_took_over() {
+      fn it_gives_up_on_a_lock_that_changes_hands_each_time() {
         let folder = tempfile::tempdir().unwrap();
-        let first = take(folder.path()).unwrap();
-        let second = Lock::take_after(within(folder.path()), folder.path(), Duration::from_millis(100)).unwrap();
-        assert!(second.write("notes.md", None, "second").unwrap());
-        let write = || first.write("notes.md", Some("second"), "first");
-        assert!(matches!(write(), Err(Problem::Other(_))));
-        drop(second);
-        assert!(matches!(write(), Err(Problem::Other(_))));
-        assert_eq!(read(folder.path(), "notes.md").unwrap().as_deref(), Some("second"));
-        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+        let path = folder.path().join(LOCK);
+        fs::write(&path, "0").unwrap();
+        let is_done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+          scope.spawn(|| {
+            for number in 1.. {
+              if is_done.load(Ordering::Relaxed) {
+                break;
+              }
+              fs::write(&path, number.to_string()).unwrap();
+              std::thread::sleep(Duration::from_millis(5));
+            }
+          });
+          let (forgotten, patience) = (Duration::from_millis(200), Duration::from_millis(500));
+          let taken = Lock::take_within(within(folder.path()), folder.path(), forgotten, patience);
+          is_done.store(true, Ordering::Relaxed);
+          assert_eq!(taken.err(), Some(Problem::Busy(LOCK.into())));
+        });
+        assert!(path.exists());
       }
 
       #[cfg(unix)]
@@ -386,9 +409,23 @@ pub mod tests {
         let path = folder.path().join(LOCK);
         // No program can read this, whatever its rights.
         std::os::unix::fs::symlink("nowhere", &path).unwrap();
-        let taken = Lock::take_after(within(folder.path()), folder.path(), Duration::ZERO);
+        let taken = Lock::take_within(within(folder.path()), folder.path(), Duration::ZERO, PATIENCE);
         assert!(matches!(taken, Err(Problem::Other(_))), "{taken:?}");
         assert!(path.is_symlink());
+      }
+
+      #[test]
+      fn it_leaves_the_newer_text_to_a_mako_that_took_over() {
+        let folder = tempfile::tempdir().unwrap();
+        let first = take(folder.path()).unwrap();
+        let second = take_over(folder.path()).unwrap();
+        assert!(second.write("notes.md", None, "second").unwrap());
+        let write = || first.write("notes.md", Some("second"), "first");
+        assert!(matches!(write(), Err(Problem::Other(_))));
+        drop(second);
+        assert!(matches!(write(), Err(Problem::Other(_))));
+        assert_eq!(read(folder.path(), "notes.md").unwrap().as_deref(), Some("second"));
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
       }
 
       #[test]
@@ -398,7 +435,7 @@ pub mod tests {
         fs::write(&left, "half").unwrap();
         fs::write(folder.path().join(LOCK), "gone").unwrap();
         fs::write(folder.path().join(".mako-mine"), "").unwrap();
-        let lock = Lock::take_after(within(folder.path()), folder.path(), Duration::from_millis(100)).unwrap();
+        let lock = take_over(folder.path()).unwrap();
         assert!(!left.exists());
         drop(lock);
         let kept: Vec<_> = fs::read_dir(folder.path()).unwrap().flatten().collect();
