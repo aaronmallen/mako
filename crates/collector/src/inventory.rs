@@ -237,8 +237,64 @@ mod tests {
   use super::*;
 
   #[cfg(unix)]
+  mod end {
+    use std::time::Instant;
+
+    use super::*;
+
+    const LONG: Duration = Duration::from_secs(60);
+
+    /// A look that ends with its test, also when that fails.
+    struct Look(Option<Child>);
+
+    impl Drop for Look {
+      fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+          super::super::end(&mut child);
+        }
+      }
+    }
+
+    /// Whether a process runs. A container may have nobody who clears away one that ended, which Linux marks with a Z.
+    fn is_running(id: &str) -> bool {
+      if let Ok(state) = std::fs::read_to_string(format!("/proc/{id}/stat")) {
+        return !state.rsplit(')').next().unwrap().trim_start().starts_with('Z');
+      }
+      let mut kill = Command::new("sh");
+      kill.args(["-c", "kill -0 \"$1\"", "sh", id]).stderr(Stdio::null());
+      kill.status().unwrap().success()
+    }
+
+    #[test]
+    fn it_ends_a_program_with_all_that_it_started() {
+      let folder = tempfile::tempdir().unwrap();
+      let path = folder.path().join("id");
+      // The file has its name only once it is whole.
+      let script = format!(
+        "sleep 600 & echo $! > '{0}.new'; mv '{0}.new' '{0}'; sleep 600",
+        path.display()
+      );
+      let (child, _output) = start(command().0, &script).unwrap();
+      let look = Look(Some(child));
+      let started = Instant::now();
+      while !path.exists() {
+        assert!(started.elapsed() < LONG);
+        std::thread::sleep(Duration::from_millis(10));
+      }
+      let id = std::fs::read_to_string(path).unwrap();
+      assert!(is_running(id.trim()));
+      drop(look);
+      let started = Instant::now();
+      while is_running(id.trim()) {
+        assert!(started.elapsed() < LONG);
+        std::thread::sleep(Duration::from_millis(10));
+      }
+    }
+  }
+
+  #[cfg(unix)]
   mod output {
-    use std::{os::unix::fs::PermissionsExt, path::Path, time::Instant};
+    use std::{os::unix::fs::PermissionsExt, path::Path};
 
     use mako_model::{Baseline, Container, Look};
     use pretty_assertions::assert_eq;
@@ -274,16 +330,6 @@ mod tests {
           "container inspect") echo '/web|nginx:1.27|sha256:aa|true|{{}}' ;;
         esac"#
       )
-    }
-
-    /// Whether a process runs. A container may have nobody who clears away one that ended, which Linux marks with a Z.
-    fn is_running(id: &str) -> bool {
-      if let Ok(state) = std::fs::read_to_string(format!("/proc/{id}/stat")) {
-        return !state.rsplit(')').next().unwrap().trim_start().starts_with('Z');
-      }
-      let mut kill = Command::new("sh");
-      kill.args(["-c", "kill -0 \"$1\"", "sh", id]).stderr(Stdio::null());
-      kill.status().unwrap().success()
     }
 
     /// Runs only these parts of the script, as on a Linux host.
@@ -347,22 +393,9 @@ mod tests {
     }
 
     #[test]
-    fn it_ends_a_look_that_hangs_with_all_that_it_started() {
-      let mut command = Command::new("sh");
-      std::os::unix::process::CommandExt::process_group(&mut command, 0);
-      command.arg("-s");
-      let folder = tempfile::tempdir().unwrap();
-      let path = folder.path().join("id");
-      let script = format!("sleep 600 & echo $! > '{}'; sleep 600", path.display());
-      let started = Instant::now();
-      let error = super::super::output((command, &script), Duration::from_secs(2)).unwrap_err();
+    fn it_ends_a_look_that_hangs() {
+      let error = super::super::output((command().0, "sleep 600"), Duration::from_millis(300)).unwrap_err();
       assert!(matches!(error, Error::Slow), "{error}");
-      let id = std::fs::read_to_string(path).unwrap();
-      while is_running(id.trim()) {
-        assert!(started.elapsed() < Duration::from_secs(60));
-        std::thread::sleep(Duration::from_millis(10));
-      }
-      assert!(started.elapsed() < Duration::from_secs(60));
     }
 
     #[test]
