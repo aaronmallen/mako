@@ -52,11 +52,7 @@ fn it_asks_for_fast_readings_only_while_the_host_shows() {
     stage.wait("no connection", |_| agent.has_connection());
     pace(&mut stage, 100);
     drop(stage);
-    let start = std::time::Instant::now();
-    while agent.has_connection() {
-      assert!(start.elapsed() < HANG);
-      std::thread::sleep(Duration::from_millis(20));
-    }
+    assert!(mako_sources::changes::wait(&runtime, HANG, || !agent.has_connection()));
   }
 }
 

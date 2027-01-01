@@ -448,7 +448,7 @@ fn it_retries_a_canceled_download_once_the_first_one_ends() {
   let mut stage = Stage::with_updates(size(px(1360.0), px(1330.0)), hosts(), Updates::with(updater));
   stage.wait_for_update("Version 99.9.9 is available");
   stage.click("banner: Update now");
-  stage.wait("the download did not start", |_| releases.downloads() == 1);
+  releases.until_downloads(1)();
   stage.click("banner: Cancel");
   stage.wait_for_update("Version 99.9.9 is available");
   stage.click("banner: Update now");

@@ -46,7 +46,9 @@ impl Lab {
   }
 
   pub(super) fn until_newest(&mut self, version: &str) {
-    self.until(version, |lab| lab.newest().as_deref() == Some(version));
+    self.stage.wait(version, |stage| {
+      stage.read(|mako| mako.updates.newest() == Some(version))
+    });
   }
 
   fn newest(&mut self) -> Option<String> {
@@ -59,15 +61,6 @@ impl Lab {
     self
       .stage
       .click(SharedString::from(format!("Check for updates automatically: {state}")));
-  }
-
-  fn until(&mut self, what: &str, is_done: impl Fn(&mut Self) -> bool) {
-    let begun = std::time::Instant::now();
-    while !is_done(self) {
-      assert!(begun.elapsed() < HANG, "{what}");
-      self.stage.draw();
-      std::thread::sleep(Duration::from_millis(10));
-    }
   }
 }
 

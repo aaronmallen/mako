@@ -52,11 +52,16 @@ impl Followed {
     }
     let (files, name) = (files.clone(), self.name.clone());
     let (sender, answer) = channel();
+    #[cfg(test)]
+    let waiting = std::thread::current();
     let started = std::thread::Builder::new().name("theme".into()).spawn(move || {
       #[cfg(test)]
       tests::wait_while_held();
       // Nobody listens once the settings name another theme.
       let _ = sender.send(files.read(&name));
+      // The app asks for the answer on a timer. A test waits for something to happen.
+      #[cfg(test)]
+      waiting.unpark();
     });
     match started {
       Ok(_) => self.answer = Some(answer),

@@ -681,12 +681,23 @@ pub mod stand_in {
     }
   }
 
+  /// Tells the tests when a connection is gone.
+  struct End<'a>(&'a Mutex<Script>);
+
+  impl Drop for End<'_> {
+    fn drop(&mut self) {
+      let _: &mut Script = &mut lock(self.0);
+    }
+  }
+
   async fn talk(
     mut socket: Client,
     certificate: &str,
     script: &Mutex<Script>,
     tell: &broadcast::Sender<Tell>,
   ) -> Option<()> {
+    // It drops after the receiver, which is what `has_connection` counts.
+    let _end = End(script);
     let mut told = tell.subscribe();
     let connection = approval::connection(socket.get_ref().get_ref().1);
     let Request::Hello {

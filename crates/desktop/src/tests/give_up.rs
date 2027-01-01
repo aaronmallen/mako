@@ -50,11 +50,8 @@ impl Lab {
 
   /// Waits until Mako knows this, and lets the screen not know it yet.
   fn until_known(&mut self, is_so: impl Fn(&HostState) -> bool) {
-    let begun = std::time::Instant::now();
-    while !is_so(&self.stage.monitor.hosts()[0]) {
-      assert!(begun.elapsed() < HANG, "Mako never knew");
-      std::thread::sleep(Duration::from_millis(20));
-    }
+    let monitor = &self.stage.monitor;
+    monitor.wait_until("Mako never knew", || is_so(&monitor.hosts()[0]));
   }
 
   fn until_told(&mut self) {

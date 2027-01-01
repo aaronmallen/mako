@@ -5,6 +5,7 @@ use std::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
   },
+  task::Waker,
   time::Duration,
 };
 
@@ -107,8 +108,19 @@ impl Keyring for Shelf {
 
 /// How long a test waits for what is sure to come. It only ends a test that hangs.
 const HANG: Duration = Duration::from_secs(120);
+/// How often a test looks after each change. With `STEP`, that is long enough for every timer that asks for news.
+const LOOKS: usize = 60;
 /// How far the clock of a test goes on with each look at what it waits for.
 const STEP: Duration = Duration::from_millis(50);
+
+/// Wakes the thread of a test.
+struct Unpark(std::thread::Thread);
+
+impl std::task::Wake for Unpark {
+  fn wake(self: Arc<Self>) {
+    self.0.unpark();
+  }
+}
 
 /// Mako in an offscreen window, with hosts made up for the test.
 struct Stage {
@@ -476,50 +488,58 @@ impl Stage {
   /// Draws until this is so.
   fn wait(&mut self, why: &str, mut is_so: impl FnMut(&mut Self) -> bool) {
     let begun = std::time::Instant::now();
-    while !is_so(self) {
-      assert!(begun.elapsed() < HANG, "{why}");
-      // Lets the threads of the app work.
-      std::thread::sleep(Duration::from_millis(10));
+    let mut changes = mako_monitor::changes();
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    if is_so(self) {
+      return;
+    }
+    loop {
+      changes.borrow_and_update();
       // The timers of the app follow a clock of the test, with the same steps on a busy computer.
-      self.cx.background_executor.advance_clock(STEP);
-      self.draw();
+      for _ in 0..LOOKS {
+        self.cx.background_executor.advance_clock(STEP);
+        self.draw();
+        if is_so(self) {
+          return;
+        }
+      }
+      // The draws woke this thread too. Whatever another thread sent before this is in the queue that `tick` looks at.
+      std::thread::park_timeout(Duration::ZERO);
+      if self.cx.background_executor.tick() {
+        continue;
+      }
+      let left = HANG.saturating_sub(begun.elapsed());
+      assert!(!left.is_zero(), "{why}");
+      // GPUI wakes this thread when a thread of the app is done, and the waker does when a monitor changes.
+      let mut change = std::pin::pin!(changes.changed());
+      if change
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(&waker))
+        .is_pending()
+      {
+        std::thread::park_timeout(left);
+      }
     }
   }
 
   /// Draws until the names of the saved hosts, in order, are these.
   fn wait_for_hosts(&mut self, names: &[&str]) {
     self.cx.allow_parking();
-    let begun = std::time::Instant::now();
-    loop {
-      self.draw();
-      let shown = self.read(|mako| {
-        let hosts = mako.hosts.iter().map(|host| host.host().name().clone());
-        hosts.collect::<Vec<_>>()
-      });
-      if shown == names {
-        return;
-      }
-      assert!(begun.elapsed() < HANG, "{shown:?} are not {names:?}");
-      std::thread::sleep(Duration::from_millis(20));
-    }
+    self.wait(&format!("the hosts are not {names:?}"), |stage| {
+      stage.read(|mako| mako.hosts.iter().map(|host| host.host().name()).eq(names))
+    });
   }
 
   /// Draws until the status line under Updates starts with this.
   fn wait_for_update(&mut self, status: &str) {
     self.cx.allow_parking();
-    let begun = std::time::Instant::now();
-    loop {
-      self.draw();
-      let mako = self.mako.clone();
-      let shown = self
+    self.wait(&format!("the status is not {status:?}"), |stage| {
+      let mako = stage.mako.clone();
+      let shown = stage
         .cx
         .update(|cx| mako.update(cx, |mako, cx| mako.update_status(cx).1));
-      if shown.starts_with(status) {
-        return;
-      }
-      assert!(begun.elapsed() < HANG, "{shown:?} is not {status:?}");
-      std::thread::sleep(Duration::from_millis(20));
-    }
+      shown.starts_with(status)
+    });
   }
 
   fn write(&mut self, text: &str) {
