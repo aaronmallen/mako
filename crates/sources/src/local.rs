@@ -145,6 +145,21 @@ impl Drop for Readers {
 /// Reads the computer Mako runs on.
 pub async fn run(pace: &mut Pace, reporter: &mut Reporter) -> Result<(), Error> {
   let mut readers = Readers::new(!reporter.is_watcher(), pace.fast());
+  read(&mut readers, pace, reporter).await
+}
+
+/// Looks at this computer when that is due, from a thread, so that Mako can quit in the middle.
+async fn look(looks: Looks) -> Result<Inventory, String> {
+  looks.due().await;
+  let (sender, receiver) = oneshot::channel();
+  std::thread::spawn(move || {
+    let _ = sender.send(inventory::read());
+  });
+  let result = receiver.await.map_err(|_| "the look broke off")?;
+  result.map_err(|error| error.to_string())
+}
+
+async fn read(readers: &mut Readers, pace: &mut Pace, reporter: &mut Reporter) -> Result<(), Error> {
   let mut connected = false;
   let next = look(reporter.looks());
   pin!(next);
@@ -165,17 +180,6 @@ pub async fn run(pace: &mut Pace, reporter: &mut Reporter) -> Result<(), Error> 
       }
     }
   }
-}
-
-/// Looks at this computer when that is due, from a thread, so that Mako can quit in the middle.
-async fn look(looks: Looks) -> Result<Inventory, String> {
-  looks.due().await;
-  let (sender, receiver) = oneshot::channel();
-  std::thread::spawn(move || {
-    let _ = sender.send(inventory::read());
-  });
-  let result = receiver.await.map_err(|_| "the look broke off")?;
-  result.map_err(|error| error.to_string())
 }
 
 /// Starts the thread that reads this computer once in each `step`.
@@ -268,25 +272,45 @@ mod tests {
 
     #[tokio::test]
     async fn it_changes_its_pace_without_a_new_connection() {
+      static HOLD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+      static STARTED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+      let hold = HOLD.lock().await;
       let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
-      let (wish, pace) = watch::channel(None);
-      let source = Source::new(Target::new("desk", "", SourceType::Local)).with_pace(pace);
-      let task = tokio::spawn(source.run(sender));
-      let mut connections = 0;
-      for (pace, count) in [(None, 1), (FAST, 20), (None, 2)] {
-        wish.send_replace(pace);
-        let mut snapshots = 0;
-        while snapshots < count {
-          match timeout(LONG, receiver.recv()).await.unwrap().unwrap() {
-            Event::Connected(_) => connections += 1,
-            Event::Snapshot(_) => snapshots += 1,
-            Event::Look(_) => {}
-            other => panic!("{other:?}"),
-          }
-        }
+      let (wish, pace) = watch::channel(FAST);
+      let mut readers = Readers::new(true, FAST);
+      // Says that the full reading starts, which then hangs and fails.
+      readers.make = |_| {
+        STARTED.notify_one();
+        drop(HOLD.blocking_lock());
+        Err("it hung".into())
+      };
+      let task = tokio::spawn(async move {
+        read(
+          &mut readers,
+          &mut Pace::new(Some(pace)),
+          &mut Reporter::new(sender, None),
+        )
+        .await
+      });
+      let first = timeout(LONG, receiver.recv()).await.unwrap();
+      assert!(matches!(first, Some(Event::Connected(_))), "{first:?}");
+      let second = timeout(LONG, receiver.recv()).await.unwrap();
+      assert!(matches!(second, Some(Event::Snapshot(_))), "{second:?}");
+      wish.send_replace(None);
+      timeout(LONG, STARTED.notified()).await.unwrap();
+      // The fast reader is gone now, and the full one hangs. So only what came before is left.
+      while let Ok(event) = receiver.try_recv() {
+        assert!(matches!(event, Event::Snapshot(_)), "{event:?}");
       }
-      assert_eq!(connections, 1);
-      task.abort();
+      wish.send_replace(FAST);
+      assert!(matches!(
+        timeout(LONG, receiver.recv()).await,
+        Ok(Some(Event::Snapshot(_)))
+      ));
+      wish.send_replace(None);
+      drop(hold);
+      // Only the full reading ends this.
+      timeout(LONG, task).await.unwrap().unwrap().unwrap_err();
     }
 
     #[tokio::test]

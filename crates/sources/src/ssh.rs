@@ -851,28 +851,45 @@ Host key verification failed.\r
     async fn it_changes_its_pace_without_a_new_connection() {
       let folder = tempfile::tempdir().unwrap();
       let ssh = stand_in::StandIn::new(folder.path());
+      let heard = folder.path().join("heard");
+      let mut lines = Pipe::new(&heard).lines();
+      ssh.run(&format!("tee '{}' | sh -s", heard.display()));
       let (wish, pace) = watch::channel(None);
       let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
       let source = crate::Source::new(Target::new("pi", "pi.lan", SourceType::Ssh));
       let task = tokio::spawn(source.with_ssh(ssh.path()).with_pace(pace).run(sender));
       let mut connections = 0;
       let mut last: Option<i64> = None;
-      for (pace, count) in [(None, 2), (Some(FAST), 30), (None, 2), (Some(FAST * 50), 3)] {
+      for (pace, group) in [
+        (None, Group::All),
+        (Some(FAST), Group::Quick),
+        (None, Group::All),
+        (Some(FAST * 50), Group::Quick),
+      ] {
         wish.send_replace(pace);
-        let mut snapshots = 0;
-        while snapshots < count {
-          match timeout(PATIENCE, receiver.recv()).await.unwrap().unwrap() {
-            Event::Connected(_) => connections += 1,
-            Event::Snapshot(snapshot) => {
-              snapshots += 1;
-              assert!(!snapshot.gpus_pending() && !snapshot.tasks_pending());
-              assert!(last.is_none_or(|last| last <= snapshot.at()));
-              last = Some(snapshot.at());
+        // The lines come in order, so this request came after the one that the pace before led to. A reading has to follow.
+        let asked = async {
+          let mut is_asked = false;
+          loop {
+            tokio::select! {
+              line = lines.recv() => is_asked |= line.unwrap() == group.request().trim_end(),
+              event = receiver.recv() => match event.unwrap() {
+                Event::Connected(_) => connections += 1,
+                Event::Snapshot(snapshot) => {
+                  assert!(!snapshot.gpus_pending() && !snapshot.tasks_pending());
+                  assert!(last.is_none_or(|last| last <= snapshot.at()));
+                  last = Some(snapshot.at());
+                  if is_asked {
+                    return;
+                  }
+                }
+                Event::Look(_) => {}
+                other => panic!("{other:?}"),
+              }
             }
-            Event::Look(_) => {}
-            other => panic!("{other:?}"),
           }
-        }
+        };
+        assert!(timeout(LONG, asked).await.is_ok(), "{pace:?}");
       }
       assert_eq!(connections, 1);
       task.abort();
