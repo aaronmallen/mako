@@ -473,6 +473,15 @@ mod tests {
         timeout(LONG, self.events.recv()).await.unwrap().unwrap()
       }
 
+      /// Waits until Mako lost the server for this reason and means to try again.
+      async fn lose(&mut self, why: &str) {
+        let event = self.event().await;
+        assert!(
+          matches!(&event, Event::Disconnected { reason, stop: None, .. } if reason.contains(why)),
+          "{event:?}"
+        );
+      }
+
       /// The latency in the next snapshot. The server sends one after each ping that it does not answer as usual.
       async fn sample(&mut self) -> Latency {
         loop {
@@ -1159,6 +1168,43 @@ mod tests {
       let first = |index: usize| script.received[index].1[0]["rfc_str"].clone();
       assert_ne!(first(0), first(2));
       assert_eq!(script.received[2].1[0]["scram_type"], "CLIENT_FIRST_MESSAGE");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn it_starts_over_when_the_live_stats_end() {
+      let mut link = Link::start(OLDER).await;
+      let usual = std::mem::take(&mut link.nas.script().updates);
+      link.nas.script().updates = vec![("reporting.realtime", Value::Null)];
+      // With this ping the server tells of the end.
+      link.nas.script().on_ping = OnPing::Silence;
+      tokio::time::advance(PING).await;
+      let start = Instant::now();
+      link.lose("ended the live stats").await;
+      assert_eq!(start.elapsed(), Duration::ZERO);
+      link.nas.script().updates = usual;
+      tokio::time::advance(Duration::from_secs(2)).await;
+      link.sample().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn it_starts_over_when_only_the_stats_of_apps_still_come() {
+      let mut link = Link::start(OLDER).await;
+      let start = Instant::now();
+      let usual = link.nas.script().updates.clone();
+      link.nas.script().updates.retain(|(name, _)| *name == "app.stats");
+      for _ in 0..19 {
+        // An answer to this brings the stats of the apps again.
+        tokio::time::advance(Duration::from_secs(1)).await;
+        link.nas.settle().await;
+      }
+      assert_eq!(link.nas.calls("app.query"), 2);
+      assert!(link.events.try_recv().is_err());
+      tokio::time::advance(Duration::from_secs(1)).await;
+      link.lose("stopped sending live stats").await;
+      assert_eq!(start.elapsed(), Duration::from_secs(20));
+      link.nas.script().updates = usual;
+      tokio::time::advance(Duration::from_secs(2)).await;
+      link.sample().await;
     }
 
     #[tokio::test(start_paused = true)]
