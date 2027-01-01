@@ -249,7 +249,7 @@ impl Session {
       // Mako sends one proof, so no agent has a reason to say this. The first proof still counts.
       Standing::SecondProof => return None,
     };
-    self.is_known = matches!(approval, Approval::Approved(_) | Approval::NotApproved);
+    self.is_known = matches!(standing, Standing::Approved { .. } | Standing::NotApproved);
     self.approved = match approval {
       Approval::Approved(id) => Some(id),
       _ => None,
@@ -659,6 +659,26 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[tokio::test]
+      async fn it_asks_for_nothing_after_a_wrong_proof() {
+        let mut lab = Lab::new().await;
+        let known = lab.run_with_key();
+        assert_eq!(lab.approval().await, Approval::Approved(known.id));
+        let give_up = || Protected::GiveUp {
+          id: known.id,
+        };
+        lab.agent.whisper(&mako_model::Response::Approval(Standing::WrongProof));
+        assert_eq!(lab.approval().await, Approval::NotApproved);
+        let error = lab.protected.ask(give_up(), LONG).await.unwrap_err();
+        assert_eq!(error, ProtectedError::NotSent(NotSent::NotApproved));
+        // The agent took the proof here, so its saved list may still have the approval.
+        lab
+          .agent
+          .whisper(&mako_model::Response::Approval(Standing::NotApproved));
+        assert_eq!(lab.approval().await, Approval::NotApproved);
+        assert!(lab.protected.ask(give_up(), LONG).await.is_ok());
+      }
 
       #[tokio::test]
       async fn it_believes_no_word_that_it_did_not_ask_for() {
