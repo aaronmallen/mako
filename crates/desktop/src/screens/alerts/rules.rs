@@ -597,10 +597,7 @@ fn alerts_of(watching: &Watching, id: ItemId) -> usize {
 
 fn waiting_names(settings: &mako_config::Settings, watching: &Watching, hosts: &RuleHosts) -> Vec<String> {
   super::hosts::waiting_hosts(settings, watching)
-    .filter(|h| match hosts {
-      RuleHosts::Every => true,
-      RuleHosts::Some(ids) => ids.contains(&h.id()),
-    })
+    .filter(|h| hosts.contains(h.id()))
     .map(|h| h.name().clone())
     .collect()
 }

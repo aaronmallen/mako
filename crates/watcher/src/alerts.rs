@@ -9,8 +9,8 @@ use std::{
 };
 
 use mako_model::{
-  Alert, AlertId, Cause, Condition, HostHealth, HostSource, Item, ItemId, Rule, RuleHosts, Setup, Snapshot, Trouble,
-  UpdateOrders, WatchedHost,
+  Alert, AlertId, Cause, Condition, HostHealth, HostSource, Item, ItemId, Rule, Setup, Snapshot, Trouble, UpdateOrders,
+  WatchedHost,
 };
 use sight::{Facts, Side, Sight, Subject};
 use track::{GAP, Track};
@@ -38,7 +38,7 @@ impl Alerts {
     alerts.set_setup(now, setup);
     for alert in open {
       let (rule, host) = (alert.rule, alert.host);
-      let is_covered = find(&alerts.setup.rules, rule).is_some_and(|rule| covers(rule, host));
+      let is_covered = find(&alerts.setup.rules, rule).is_some_and(|rule| rule.hosts().contains(host));
       if is_covered && let Some(track) = alerts.tracks.get_mut(&(rule, host)) {
         let subject = Subject::of(&alert.trouble);
         track.parts.entry(subject).or_default().open = Some(alert);
@@ -73,7 +73,7 @@ impl Alerts {
           .hosts
           .iter()
           .filter(is_agent)
-          .any(|host| covers(rule.value(), host.id()))
+          .any(|host| rule.value().hosts().contains(host.id()))
       })
   }
 
@@ -131,7 +131,7 @@ impl Alerts {
     }
     self.hosts = hosts;
     for ((rule_id, host_id), mut track) in std::mem::take(&mut self.tracks) {
-      let rule = find(&self.setup.rules, rule_id).filter(|rule| covers(rule, host_id));
+      let rule = find(&self.setup.rules, rule_id).filter(|rule| rule.hosts().contains(host_id));
       let host = find(&self.setup.hosts, host_id);
       let before = find(&old.hosts, host_id);
       let (Some(rule), Some(host), Some(before)) = (rule, host, before) else {
@@ -169,7 +169,7 @@ impl Alerts {
   }
 
   fn is_covered(&self, host: ItemId) -> bool {
-    self.setup.rules.iter().any(|rule| covers(rule.value(), host))
+    self.setup.rules.iter().any(|rule| rule.value().hosts().contains(host))
   }
 
   /// Starts all counting at zero after a gap on either clock. The computer of the watcher slept, or somebody set its
@@ -197,7 +197,12 @@ impl Alerts {
       let Some(watched) = self.hosts.get(&host.id()) else {
         continue;
       };
-      for rule in self.setup.rules.iter().filter(|rule| covers(rule.value(), host.id())) {
+      for rule in self
+        .setup
+        .rules
+        .iter()
+        .filter(|rule| rule.value().hosts().contains(host.id()))
+      {
         let track = self
           .tracks
           .entry((rule.id(), host.id()))
@@ -425,13 +430,6 @@ impl RuleTrack {
   }
 }
 
-fn covers(rule: &Rule, host: ItemId) -> bool {
-  match rule.hosts() {
-    RuleHosts::Every => true,
-    RuleHosts::Some(hosts) => hosts.contains(&host),
-  }
-}
-
 fn find<T>(items: &[Item<T>], id: ItemId) -> Option<&T> {
   items.iter().find(|item| item.id() == id).map(Item::value)
 }
@@ -446,6 +444,8 @@ const fn minutes_long(minutes: u32) -> Duration {
 
 #[cfg(test)]
 mod tests {
+  use mako_model::RuleHosts;
+
   use super::*;
 
   const NONE: [String; 0] = [];

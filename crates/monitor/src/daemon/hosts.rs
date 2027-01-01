@@ -55,12 +55,7 @@ impl Keys {
       };
       sources.push((host, source));
     }
-    let is_covered = |host: &Host| {
-      rules.iter().any(|hosts| match hosts {
-        RuleHosts::Every => true,
-        RuleHosts::Some(ids) => ids.contains(&host.id()),
-      })
-    };
+    let is_covered = |host: &Host| rules.iter().any(|hosts| hosts.contains(host.id()));
     let hosts = sources.iter().map(|(host, _)| *host);
     let needed: Vec<_> = hosts
       .filter(|host| host.source() == SourceType::TrueNas && is_covered(host))

@@ -294,10 +294,7 @@ impl Draft {
     let rule = self.rule(cx).ok()?;
     let id = self.id?;
     let is_other = !rule.condition().is_same_trouble(self.was.condition());
-    let covers = |host| match rule.hosts() {
-      RuleHosts::Every => true,
-      RuleHosts::Some(hosts) => hosts.contains(&host),
-    };
+    let covers = |host| rule.hosts().contains(host);
     let ended = self.watching.alerts.iter().filter(|alert| alert.rule == id);
     let ended: Vec<_> = ended.filter(|alert| is_other || !covers(alert.host)).collect();
     let mut hosts: Vec<_> = ended.iter().map(|alert| alert.host_name.as_str()).collect();

@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-  Alert, Bytes, Condition, Edit, EditRefusal, HostHealth, Item, ItemId, Reported, Rule, RuleHosts, ServiceKind,
-  ShownHost, ShownSetup, ShownSource,
+  Alert, Bytes, Condition, Edit, EditRefusal, HostHealth, Item, ItemId, Reported, Rule, ServiceKind, ShownHost,
+  ShownSetup, ShownSource,
 };
 
 /// Why a call to a service did not work. It holds no part of the call and none of the answer but its number.
@@ -282,20 +282,14 @@ impl Watching {
   /// The hosts that some rule covers, which are the ones that the watcher reads.
   pub fn covered(&self) -> impl Iterator<Item = &Item<ShownHost>> {
     let rules = &self.setup.rules;
-    self.setup.hosts.iter().filter(move |host| {
-      rules.iter().any(|rule| match rule.value().hosts() {
-        RuleHosts::Every => true,
-        RuleHosts::Some(hosts) => hosts.contains(&host.id()),
-      })
-    })
+    let hosts = self.setup.hosts.iter();
+    hosts.filter(move |host| rules.iter().any(|rule| rule.value().hosts().contains(host.id())))
   }
 
   /// The hosts that a rule is about.
   pub fn hosts_of<'a>(&'a self, rule: &'a Rule) -> impl Iterator<Item = &'a Item<ShownHost>> {
-    self.setup.hosts.iter().filter(move |host| match rule.hosts() {
-      RuleHosts::Every => true,
-      RuleHosts::Some(hosts) => hosts.contains(&host.id()),
-    })
+    let hosts = self.setup.hosts.iter();
+    hosts.filter(move |host| rule.hosts().contains(host.id()))
   }
 
   /// Whether messages do not arrive at a destination now.
@@ -387,7 +381,7 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
-      use crate::{Destination, HostSource, Reports, Service, WatchedHost};
+      use crate::{Destination, HostSource, Reports, RuleHosts, Service, WatchedHost};
 
       #[test]
       fn it_looks_at_hosts_destinations_and_what_the_hosts_report() {

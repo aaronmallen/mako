@@ -177,6 +177,15 @@ pub enum RuleHosts {
   Some(Vec<ItemId>),
 }
 
+impl RuleHosts {
+  pub fn contains(&self, host: ItemId) -> bool {
+    match self {
+      Self::Every => true,
+      Self::Some(hosts) => hosts.contains(&host),
+    }
+  }
+}
+
 /// A value that a rule can hold against a limit. Download and upload count in megabits a second.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -382,6 +391,28 @@ mod tests {
         );
         let error = serde_json::from_str::<Condition>(r#"{"moon_phase":{}}"#).unwrap_err();
         assert!(error.to_string().contains("moon_phase"), "{error}");
+      }
+    }
+  }
+
+  mod rule_hosts {
+    use super::*;
+
+    mod contains {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_covers_every_host_or_those_on_the_list() {
+        let [one, two]: [ItemId; 2] = [[1; 8], [2; 8]].map(Into::into);
+        for (hosts, covered) in [
+          (RuleHosts::Every, [true, true]),
+          (RuleHosts::Some(Vec::new()), [false, false]),
+          (RuleHosts::Some(vec![one]), [true, false]),
+        ] {
+          assert_eq!([one, two].map(|host| hosts.contains(host)), covered, "{hosts:?}");
+        }
       }
     }
   }
