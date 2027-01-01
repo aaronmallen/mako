@@ -292,6 +292,10 @@ mod tests {
     use super::*;
 
     mod take {
+      use std::cmp::Ordering;
+
+      use pretty_assertions::assert_eq;
+
       use super::*;
 
       #[test]
@@ -302,7 +306,8 @@ mod tests {
         for at in [100, 200, 1700, 1800, 1890] {
           // A steady 1000 bytes a second.
           let rate = (at - before) as f64 / lap.take(start + Duration::from_millis(at));
-          assert!((rate - 1000.0).abs() < 0.01, "{rate} at {at}");
+          let error = (rate - 1000.0).abs();
+          assert_eq!(error.partial_cmp(&0.01), Some(Ordering::Less), "{rate} at {at}");
           before = at;
         }
       }
@@ -420,6 +425,8 @@ mod tests {
     use super::*;
 
     mod next {
+      use pretty_assertions::assert_eq;
+
       use super::*;
 
       /// The times of 50 readings by a caller that asks on a fixed beat, but for call 20, which comes late.
@@ -449,7 +456,7 @@ mod tests {
             for (index, pair) in times.windows(2).enumerate() {
               let gap = pair[1] - pair[0];
               let longest = if index == 18 { step + late } else { step };
-              assert!((step..=longest).contains(&gap), "{step:?} {late:?} {index} {gap:?}");
+              assert_eq!(gap, gap.clamp(step, longest), "{step:?} {late:?} {index}");
             }
           }
         }

@@ -116,34 +116,40 @@ mod tests {
   }
 
   mod is_storage {
+    use pretty_assertions::assert_eq;
+
     use super::*;
+
+    /// Those of the mounts that hold files of a person.
+    fn shown<'a>(mounts: &[&'a str]) -> Vec<&'a str> {
+      let mounts = mounts.iter().filter(|mount| is_storage("ext4", mount));
+      mounts.copied().collect()
+    }
 
     #[test]
     fn it_hides_a_system_mount_and_all_below_it() {
-      for mount in [
+      let mounts = [
         "/boot",
         "/boot/efi",
         "/dev/shm",
         "/run/user/1000",
         "/snap/core24/1",
         "/System/Volumes/VM",
-      ] {
-        assert!(!is_storage("ext4", mount), "{mount}");
-      }
+      ];
+      assert_eq!(shown(&mounts), [""; 0]);
     }
 
     #[test]
     fn it_shows_a_mount_whose_name_only_starts_like_one() {
-      for mount in [
+      let mounts = [
         "/bootstrap",
         "/development",
         "/efiles",
         "/runtime",
         "/var/lib/docker",
         "/System/Volumes/Data",
-      ] {
-        assert!(is_storage("ext4", mount), "{mount}");
-      }
+      ];
+      assert_eq!(shown(&mounts), mounts);
     }
   }
 
