@@ -287,12 +287,7 @@ mod tests {
   use super::*;
   use crate::{
     changes::until,
-    monitor::tests::monitor::{
-      approval::{Lab, host},
-      block_settings,
-      key_owner::wait,
-      open_with,
-    },
+    monitor::tests::monitor::{Lab, block_settings, host, open_with, wait},
   };
 
   impl Lab {

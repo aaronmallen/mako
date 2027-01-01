@@ -487,12 +487,7 @@ mod tests {
   use mako_sources::agent_stand_in::StandIn as Agent;
 
   use super::*;
-  use crate::monitor::tests::monitor::{
-    approval::{Lab, host},
-    block_settings,
-    key_owner::wait,
-    open_with,
-  };
+  use crate::monitor::tests::monitor::{Lab, block_settings, host, open_with, wait};
 
   impl Lab {
     /// Asks for approval and waits for the code, which has to be the one at the host.
