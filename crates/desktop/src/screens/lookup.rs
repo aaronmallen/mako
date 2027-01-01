@@ -8,8 +8,7 @@ use std::{
 
 use gpui_kit::{
   AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement,
-  IntoElement, ParentElement, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, TestSupportExt,
-  Toggled, Window,
+  IntoElement, ParentElement, Rgba, Role, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
   component::input::{Input, InputState},
   div, list,
   prelude::FluentBuilder,
@@ -25,13 +24,15 @@ use crate::{
   app::Mako,
   format,
   long_page::{self, LongPage},
-  palette::Palette,
   scroll,
   ui::{
+    button,
     icon::{MEDIUM, dot},
+    link, link_button, main_button,
     section::{Piece, piece},
+    toggle_button,
   },
-  widget::{button, heading, link},
+  widget::heading,
 };
 
 /// What the README says about an agent that may read Docker.
@@ -277,12 +278,19 @@ impl Mako {
       ("Ports", Show::Ports),
     ]
     .map(|(label, show)| {
-      pill(label, lookup.show == show, palette)
-        .on_click(cx.listener(move |this, _, _, cx| {
-          this.lookup.show = show;
-          cx.notify();
-        }))
-        .test_support()
+      toggle_button(
+        SharedString::from(format!("lookup {label}")),
+        label,
+        lookup.show == show,
+        palette,
+      )
+      .max_w_full()
+      .child(label)
+      .on_click(cx.listener(move |this, _, _, cx| {
+        this.lookup.show = show;
+        cx.notify();
+      }))
+      .test_support()
     });
     let orders = [
       ("By host", Order::Host),
@@ -290,12 +298,19 @@ impl Mako {
       ("By port", Order::Port),
     ]
     .map(|(label, order)| {
-      pill(label, lookup.order == order, palette)
-        .on_click(cx.listener(move |this, _, _, cx| {
-          this.lookup.order = order;
-          cx.notify();
-        }))
-        .test_support()
+      toggle_button(
+        SharedString::from(format!("lookup {label}")),
+        label,
+        lookup.order == order,
+        palette,
+      )
+      .max_w_full()
+      .child(label)
+      .on_click(cx.listener(move |this, _, _, cx| {
+        this.lookup.order = order;
+        cx.notify();
+      }))
+      .test_support()
     });
     let group = |id: &'static str, label: &'static str| {
       div()
@@ -432,8 +447,7 @@ impl Mako {
           .child(div().max_w_full().text_color(palette.muted).child(body.clone()))
           .when(!has_hosts, |empty| {
             empty.child(
-              button("lookup-servers", "Add a host on Servers", palette)
-                .border_color(palette.accent)
+              main_button("lookup-servers", "Add a host on Servers", palette)
                 .on_click(cx.listener(|this, _, window, cx| this.go(Screen::Servers, window, cx)))
                 .child("Add a host on Servers")
                 .test_support(),
@@ -520,17 +534,13 @@ impl Mako {
           .items_center()
           .child(div().id("lookup-less-title").max_w_full().child(title).test_support())
           .child(
-            link(
-              "lookup-why".into(),
-              if is_open { "Hide why" } else { "Show why" },
-              palette,
-            )
-            .aria_expanded(is_open)
-            .on_click(cx.listener(move |this, _, _, cx| {
-              this.lookup.is_less_open = !is_open;
-              cx.notify();
-            }))
-            .test_support(),
+            link("lookup-why", if is_open { "Hide why" } else { "Show why" }, palette)
+              .aria_expanded(is_open)
+              .on_click(cx.listener(move |this, _, _, cx| {
+                this.lookup.is_less_open = !is_open;
+                cx.notify();
+              }))
+              .test_support(),
           ),
       )
       .when(is_open, |notice| {
@@ -556,17 +566,13 @@ impl Mako {
                   let words = "What giving the agent access to Docker means";
                   why.child(
                     div().flex().child(
-                      button(id, words, palette)
+                      link_button(id, words, palette)
                         .max_w_full()
                         .h_auto()
                         .min_h(px(44.0 * self.text_scale.max(1.0)))
                         .whitespace_normal()
-                        .bg(palette.panel)
-                        .border_color(palette.panel)
                         .on_click(|_, _, cx| cx.open_url(DOCKER_PAGE))
-                        .px(px(0.0))
                         .role(Role::Link)
-                        .text_color(palette.accent_ink)
                         .child(div().min_w(px(0.0)).underline().child(words))
                         .child(crate::widget::arrows("↗", palette.accent_ink))
                         .test_support(),
@@ -1181,21 +1187,6 @@ fn less(host: &HostState, clock: &Clock) -> Option<Less> {
     lacks_docker,
     why: whys.join(" "),
   })
-}
-
-/// A button that is one choice out of a few.
-fn pill(label: &'static str, is_on: bool, palette: &Palette) -> Stateful<Div> {
-  button(SharedString::from(format!("lookup {label}")), label, palette)
-    .max_w_full()
-    .aria_toggled(if is_on { Toggled::True } else { Toggled::False })
-    .text_size(palette.text_size(18.0))
-    .when(is_on, |button| {
-      button
-        .bg(palette.wash)
-        .border_color(palette.accent)
-        .text_color(palette.strong)
-    })
-    .child(label)
 }
 
 /// The ports as a row shows them, each one once.

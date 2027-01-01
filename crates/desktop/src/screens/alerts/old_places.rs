@@ -11,7 +11,10 @@ use mako_model::{Instruction, OldPlace, PlaceId, ServiceKind, Watching};
 use mako_monitor::ChangeNews;
 
 use super::{destinations::not_dismissed, said, words};
-use crate::{app::Mako, widget::button};
+use crate::{
+  app::Mako,
+  ui::{self, button},
+};
 
 const MINUTE: i64 = 60_000;
 
@@ -90,7 +93,7 @@ impl Mako {
         format!("{label}: {}", place.name),
         palette,
       )
-      .when(is_going, |button| button.text_color(palette.muted))
+      .when(is_going, |button| ui::off(button, palette))
       .when(!is_going, |button| {
         button.on_click(cx.listener(move |this, _, _, cx| this.dismiss_place(id, cx)))
       })

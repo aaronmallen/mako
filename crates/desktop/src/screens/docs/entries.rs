@@ -24,7 +24,11 @@ use super::{
   log::{Key, LogScreen, Thing, day_name, short_day, today, when},
   notes::{Leave, help, reason},
 };
-use crate::{app::Mako, format, scroll, widget::button};
+use crate::{
+  app::Mako,
+  format, scroll,
+  ui::{self, button, main_button},
+};
 
 /// The name of the file, as the user sees it.
 const FILE: &str = "log.md";
@@ -151,11 +155,8 @@ impl Mako {
     };
     let quiet = |id: String, name: String| {
       button(SharedString::from(id), name, palette)
-        .bg(palette.panel)
-        .border_color(palette.grid)
-        .text_color(palette.muted)
         .text_size(palette.text_size(18.0))
-        .when(!can_write, |button| palette.disabled(button.cursor_default(), 0.4))
+        .when(!can_write, |button| ui::off(button, palette))
     };
     let (key, found) = (&thing.key, thing.day);
     let [comment, edit, delete] = names;
@@ -327,12 +328,11 @@ impl Mako {
           .gap(px(8.0))
           .items_center()
           .child(
-            button("log-save", "Save", palette)
-              .border_color(palette.accent)
+            main_button("log-save", "Save", palette)
               .on_click(cx.listener(move |this, _, window, cx| this.save_entry(at, window, cx)))
               .px(px(14.0))
               .track_focus(&writing.focus)
-              .when(is_off, |button| palette.disabled(button.cursor_default(), 0.4))
+              .when(is_off, |button| ui::off(button, palette))
               .child("Save")
               .test_support()
               .a11y_disabled(is_off),
@@ -347,7 +347,7 @@ impl Mako {
                 _ => this.close_entry(at, window, cx),
               }))
               .px(px(14.0))
-              .when(writing.is_saving, |button| palette.disabled(button.cursor_default(), 0.4))
+              .when(writing.is_saving, |button| ui::off(button, palette))
               .child("Cancel")
               .test_support()
               .a11y_disabled(writing.is_saving),
@@ -402,8 +402,7 @@ impl Mako {
             .gap_y(px(8.0))
             .items_center()
             .child(
-              button("log-add", "Add an entry", palette)
-                .border_color(palette.accent)
+              main_button("log-add", "Add an entry", palette)
                 .on_click(cx.listener(move |this, _, window, cx| {
                   if can_write {
                     this.add_entry(at, window, cx);
@@ -414,7 +413,7 @@ impl Mako {
                   gpui_kit::component::tooltip::Tooltip::new("Press w to add an entry").build(window, cx)
                 })
                 .track_focus(&log.add_focus)
-                .when(!can_write, |button| palette.disabled(button.cursor_default(), 0.4))
+                .when(!can_write, |button| ui::off(button, palette))
                 .child("+ Add an entry")
                 .test_support()
                 .a11y_disabled(!can_write),

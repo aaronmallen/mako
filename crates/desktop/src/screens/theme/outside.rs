@@ -118,6 +118,7 @@ impl Mako {
               })
               .child("Keep mine")
               .test_support()
+              .when(invalid, |b| ui::off(b, p))
               .a11y_disabled(invalid),
           )
           .when(other.is_some(), |row| {

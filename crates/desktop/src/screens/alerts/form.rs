@@ -21,8 +21,7 @@ use crate::{
   leave::Way,
   palette::Palette,
   screens::Screen,
-  ui::{self, notice::Tone},
-  widget::button,
+  ui::{self, Kind, button, button_of, notice::Tone},
 };
 
 /// How long "Saved" shows beside the title of a part.
@@ -434,22 +433,23 @@ impl Mako {
       (false, Stage::Saving) => ("Saving…", "Cancel"),
       (false, _) => ("Save", "Cancel"),
     };
-    let edge = if form.is_removal { palette.warn } else { palette.accent };
+    let (edge, kind) = if form.is_removal {
+      (palette.warn, Kind::Sure)
+    } else {
+      (palette.accent, Kind::Main)
+    };
     let bar = div()
       .flex()
       .flex_wrap()
       .gap(px(12.0))
       .items_center()
       .child(
-        button("alert-form-save", save, palette)
+        button_of(kind, "alert-form-save", save, palette)
           .max_w_full()
           .whitespace_normal()
           .h_auto()
           .min_h(px(44.0 * self.text_scale.max(1.0)))
-          .border_color(edge)
-          .when(!can_save, |button| {
-            button.border_color(palette.line).text_color(palette.muted)
-          })
+          .when(!can_save, |button| ui::off(button, palette))
           .on_click(cx.listener(|this, _, window, cx| this.save_form(window, cx)))
           .child(save)
           .a11y_disabled(!can_save)
@@ -461,7 +461,7 @@ impl Mako {
           .whitespace_normal()
           .h_auto()
           .min_h(px(44.0 * self.text_scale.max(1.0)))
-          .when(form.stage == Stage::Saving, |button| button.text_color(palette.muted))
+          .when(form.stage == Stage::Saving, |button| ui::off(button, palette))
           .on_click(cx.listener(|this, _, window, cx| {
             let is_saving = this
               .alerts
@@ -703,12 +703,12 @@ impl Mako {
     };
     let buttons = words.buttons.iter().enumerate().map(|(index, (label, press))| {
       let press = *press;
-      button(SharedString::from(format!("notice-{label}")), *label, palette)
+      let kind = if index == 0 { Kind::Main } else { Kind::Plain };
+      button_of(kind, SharedString::from(format!("notice-{label}")), *label, palette)
         .max_w_full()
         .whitespace_normal()
         .h_auto()
         .min_h(px(44.0 * self.text_scale.max(1.0)))
-        .when(index == 0, |button| button.border_color(palette.accent))
         .on_click(cx.listener(move |this, _, window, cx| this.press_notice(press, window, cx)))
         .child(*label)
         .test_support()

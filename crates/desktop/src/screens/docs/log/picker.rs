@@ -4,7 +4,11 @@ use gpui_kit::{Anchor, KeyDownEvent, ScrollHandle, anchored, deferred};
 use mako_model::ItemId;
 
 use super::*;
-use crate::{scroll, ui, widget::panel};
+use crate::{
+  scroll,
+  ui::{self, marked},
+  widget::panel,
+};
 
 impl LogScreen {
   pub(super) fn picker_mut(&mut self, about: bool) -> &mut Picker {
@@ -33,7 +37,7 @@ impl Mako {
     let toggle = button(id, format!("{label}: {name}"), palette)
       .track_focus(&picker.button)
       .aria_expanded(picker.open)
-      .when(picker.of.is_some(), |button| button.border_color(palette.accent))
+      .when(picker.of.is_some(), |button| marked(button, palette))
       .on_click(cx.listener(move |this, _, window, cx| this.toggle_hosts(about, window, cx)))
       .h_auto()
       .min_h(crate::widget::scaled(44.0))

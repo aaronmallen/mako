@@ -16,7 +16,8 @@ use crate::{
   app::Mako,
   format,
   secret_field::{SecretField, SecretState, secret_input},
-  widget::{button, heading, panel, panel_header, panel_title},
+  ui::{self, Kind, button, button_of},
+  widget::{heading, panel, panel_header, panel_title},
 };
 
 /// From this many characters on, the hint says how long the address is.
@@ -257,15 +258,13 @@ impl Mako {
     let can_change = *self.alerts.watcher.state() == WatcherState::Watching && watching.can_write;
     let is_set = watching.setup.outside.is_some();
     let label = if is_set { "Replace" } else { "Add an address" };
-    let main = button("outside-main", label, palette)
+    let kind = if is_set { Kind::Plain } else { Kind::Main };
+    let main = button_of(kind, "outside-main", label, palette)
       .max_w_full()
       .whitespace_normal()
       .h_auto()
       .min_h(px(44.0 * self.text_scale.max(1.0)))
-      .when(!is_set, |button| button.border_color(palette.accent))
-      .when(!can_change, |button| {
-        button.border_color(palette.line).text_color(palette.muted)
-      })
+      .when(!can_change, |button| ui::off(button, palette))
       .when(can_change, |button| {
         button.on_click(cx.listener(|this, _, window, cx| this.open_outside_form(window, cx)))
       })
@@ -275,7 +274,7 @@ impl Mako {
       .a11y_disabled(!can_change);
     let remove = is_set.then(|| {
       button("outside-remove", "Remove", palette)
-        .when(!can_change, |button| button.text_color(palette.muted))
+        .when(!can_change, |button| ui::off(button, palette))
         .when(can_change, |button| {
           button.on_click(cx.listener(|this, _, window, cx| this.remove_outside(window, cx)))
         })

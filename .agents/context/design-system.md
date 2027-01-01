@@ -5,7 +5,7 @@ Mako has one look. Its values stand in one place, so that a new look changes the
 - The colors are in `Palette`, in `crates/desktop/src/palette.rs`.
 - The sizes, corners, gaps and the shadow are in `crates/desktop/src/ui.rs` and `ui/`. Nothing in there knows `Mako`, a
   screen or a host.
-- The older shared parts are in `crates/desktop/src/widget.rs`. New parts go in `ui/`.
+- `crates/desktop/src/widget.rs` holds what is left of the older shared parts. New parts go in `ui/`.
 
 **A screen sets no border, corner, shadow or text size itself.** It puts parts together and gives them gaps. When a part
 looks wrong on one screen, change the part.
@@ -112,6 +112,33 @@ Each takes the palette last. `widget.rs` gives the older ones under their old na
 - A row that gets a fill and can be the last of a section is a `last_row` there.
 - A list that is drawn in pieces ends with `Piece::Foot`, which is as tall as the corners.
 - Tabs at the top of a section stand `gap::WORD` from its edges.
+
+### What can be pressed
+
+Take these, and the badge and the count, from `crate::ui` itself. Each one shows the keyboard with a ring in `strong`
+that follows its corners and moves nothing, and a click on it leaves the focus where it was.
+
+| Part                                     | For                                                                 |
+| ---------------------------------------- | ------------------------------------------------------------------- |
+| `button(id, label, palette)`             | A button. `label` is what a screen reader says, and you add a child |
+| `main_button(..)`                        | The one that does what the page or the form is for                  |
+| `button_of(kind, ..)`                    | One whose `Kind` changes. `Kind::Sure` asks for the second press    |
+| `marked(button, palette)`                | A button that is switched on, or that somebody should see           |
+| `toggle_button(id, label, is_on, ..)`    | A button that stays on or off                                       |
+| `round_button(..)`, `gem_button(..)`     | A button with one icon or sign, or with the mark of a host          |
+| `choices(all, is_off, palette)`          | A group of which one is in force. It draws the frame and wraps      |
+| `choice(id, label, is_chosen, palette)`  | One in that group. It shows its label                               |
+| `check_box(id, label, is_ticked, ..)`    | A box to tick. You add the words after the box                      |
+| `link(..)`, `link_button(..)`            | Underlined words as tall as a button, and one that you fill         |
+| `text_link(id, text, palette)`           | A link as tall as the text around it                                |
+| `badge(text, (edge, ink))`               | The state of something, in a word or two                            |
+| `count(text, palette)`                   | How many there are of what a title names                            |
+| `off(part, palette)`                     | The look of a part that is off. The pointer does nothing on it      |
+
+- The look of a button comes from its kind, never from `.bg(..)`: the color under the pointer would not fit. gpui also
+  stops when a part gets a second `.hover(..)`.
+- `off` does not stop the keyboard. Give the part no click, and say `a11y_disabled`.
+- Use one main button for each form or question. A button that stands on every row is never a main one: use `marked`.
 
 ## When to add one
 

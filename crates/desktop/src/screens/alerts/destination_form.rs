@@ -25,7 +25,8 @@ use crate::{
   format,
   palette::Palette,
   secret_field::{SecretField, SecretState, secret_input},
-  widget::{heading, segment, text_link},
+  ui::{self, text_link},
+  widget::heading,
 };
 
 /// The kinds that the form offers so far, in the order in which it shows them.
@@ -51,19 +52,17 @@ impl DestinationFields {
         ("Replace it", HeaderMode::Replace),
         ("Remove it", HeaderMode::Remove),
       ];
-      let buttons = modes.into_iter().enumerate().map(|(index, (label, mode))| {
+      let buttons = modes.map(|(label, mode)| {
         let form = self.0.clone();
-        segment(
+        ui::choice(
           SharedString::from(format!(
             "destination-form-header-{}",
             label.to_lowercase().replace(' ', "-")
           )),
           label,
           draft.header_mode == mode,
-          index == 2,
           palette,
         )
-        .when(draft.is_locked, |button| palette.disabled(button.cursor_default(), 0.6))
         .on_click(cx.listener(move |_, _, _, cx| {
           form.update(cx, |draft, _| {
             if !draft.is_locked {
@@ -76,14 +75,7 @@ impl DestinationFields {
         }))
         .test_support()
       });
-      div().flex().child(
-        div()
-          .border_2()
-          .border_color(palette.line)
-          .flex()
-          .flex_wrap()
-          .children(buttons),
-      )
+      div().flex().child(ui::choices(buttons, draft.is_locked, palette))
     });
     let errors = &draft.errors;
     let fields = draft.shows_header_fields().then(|| {
@@ -152,16 +144,14 @@ impl DestinationFields {
 
   fn region_part(&self, draft: &Draft, palette: &Palette, cx: &Context<Mako>) -> Div {
     let regions = [("US", Region::Us), ("EU", Region::Eu)];
-    let buttons = regions.into_iter().enumerate().map(|(index, (label, region))| {
+    let buttons = regions.map(|(label, region)| {
       let form = self.0.clone();
-      segment(
+      ui::choice(
         SharedString::from(format!("destination-form-region-{label}")),
         label,
         draft.region == region,
-        index == 1,
         palette,
       )
-      .when(draft.is_locked, |button| palette.disabled(button.cursor_default(), 0.6))
       .on_click(cx.listener(move |_, _, _, cx| {
         form.update(cx, |draft, _| {
           if !draft.is_locked {
@@ -173,11 +163,11 @@ impl DestinationFields {
       }))
       .test_support()
     });
-    labelled("Region of the PagerDuty account", palette).child(
-      div()
-        .flex()
-        .child(div().border_2().border_color(palette.line).flex().children(buttons)),
-    )
+    labelled("Region of the PagerDuty account", palette).child(div().flex().child(ui::choices(
+      buttons,
+      draft.is_locked,
+      palette,
+    )))
   }
 }
 
@@ -259,18 +249,15 @@ impl Fields for DestinationFields {
     } else {
       "A new destination".into()
     };
-    let kinds = OFFERED.into_iter().enumerate().map(|(index, choice)| {
+    let kinds = OFFERED.map(|choice| {
       let form = self.0.clone();
       let label = kind_name(choice);
-      let is_off = draft.is_locked || (draft.id.is_some() && choice != kind);
-      segment(
+      ui::choice(
         SharedString::from(format!("destination-form-kind-{label}")),
         label,
         choice == kind,
-        index + 1 == OFFERED.len(),
         palette,
       )
-      .when(is_off, |button| palette.disabled(button.cursor_default(), 0.6))
       .on_click(cx.listener(move |_, _, window, cx| {
         form.update(cx, |draft, cx| draft.pick(choice, window, cx));
         cx.notify();
@@ -370,14 +357,9 @@ impl Fields for DestinationFields {
       .child(
         labelled("Kind", palette)
           .child(
-            div().flex().child(
-              div()
-                .border_2()
-                .border_color(palette.line)
-                .flex()
-                .flex_wrap()
-                .children(kinds),
-            ),
+            div()
+              .flex()
+              .child(ui::choices(kinds, draft.is_locked || draft.id.is_some(), palette)),
           )
           .children(kind_note.map(|note| said("destination-form-kind-note", note, palette.muted, Role::Status))),
       )

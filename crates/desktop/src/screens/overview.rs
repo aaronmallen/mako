@@ -32,10 +32,11 @@ use crate::{
   scroll,
   tip::{Mark, Pointer, Values, tip},
   ui::{
-    self,
+    self, choice, count,
     icon::{self, Icon, LARGE, MEDIUM, SMALL, dot, icon},
+    main_button,
   },
-  widget::{arrows, bar, button, count, heading, panel, panel_header, panel_title, segment, strong},
+  widget::{arrows, bar, heading, panel, panel_header, panel_title, strong},
 };
 
 /// The space between graphs.
@@ -668,13 +669,11 @@ impl Mako {
             .p(px(48.0))
             .child(heading("No hosts yet", 15.0, palette))
             .child(
-              button("first-host", "Add a host", palette)
-                .bg(palette.accent)
+              main_button("first-host", "Add a host", palette)
                 .on_click(cx.listener(|this, _, window, cx| {
                   this.go(Screen::Servers, window, cx);
                   this.open_form(window, cx);
                 }))
-                .text_color(palette.on_accent)
                 .child("+ Add host")
                 .test_support(),
             ),
@@ -1035,15 +1034,9 @@ impl Mako {
 
   fn ranges(&self, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
-    div()
-      .bg(palette.panel)
-      .border_2()
-      .border_color(palette.line)
-      .flex()
-      .flex_wrap()
-      .max_w_full()
-      .children(Range::ALL.into_iter().map(|(label, range)| {
-        segment(label, label, range == self.overview.range, true, palette)
+    ui::choices(
+      Range::ALL.into_iter().map(|(label, range)| {
+        choice(label, label, range == self.overview.range, palette)
           .on_click(cx.listener(move |this, _, _, cx| {
             this.overview.hover = None;
             this.overview.loading = None;
@@ -1051,9 +1044,11 @@ impl Mako {
             this.load_history(cx);
             cx.notify();
           }))
-          .px(px(16.0))
           .test_support()
-      }))
+      }),
+      false,
+      palette,
+    )
   }
 
   /// The reading of a host nearest to the pointer, unless its line has a gap there.

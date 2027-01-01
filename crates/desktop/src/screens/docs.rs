@@ -26,10 +26,12 @@ use crate::{
   app::Mako,
   format, scroll,
   ui::{
+    self, button, choice,
     empty::empty,
+    link,
     section::{Piece, piece},
   },
-  widget::{button, heading, link, panel, panel_header, segment},
+  widget::{heading, panel, panel_header},
 };
 
 /// How many disks or addresses show before the user asks for all.
@@ -295,22 +297,19 @@ impl Mako {
         "Notes, facts, software and the change log. Press d to switch",
       ),
     ];
-    div()
+    let buttons = choices.map(|(name, is_docs, hint)| {
+      let is_on = self.docs.is_open == is_docs;
+      choice(name, name, is_on, palette)
+        .on_click(cx.listener(move |this, _, window, cx| this.show_docs(is_docs, window, cx)))
+        .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
+        .when(is_on, |button| button.track_focus(&self.docs.switch_focus))
+        .test_support()
+    });
+    ui::choices(buttons, false, palette)
       .id("docs-switch")
       .aria_label("What this page shows")
-      .border_2()
-      .border_color(palette.line)
-      .flex()
       .flex_none()
       .role(Role::Group)
-      .children(choices.map(|(name, is_docs, hint)| {
-        let is_on = self.docs.is_open == is_docs;
-        segment(name, name, is_on, is_docs, palette)
-          .on_click(cx.listener(move |this, _, window, cx| this.show_docs(is_docs, window, cx)))
-          .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
-          .when(is_on, |button| button.track_focus(&self.docs.switch_focus))
-          .test_support()
-      }))
       .test_support()
   }
 
@@ -566,24 +565,20 @@ impl Mako {
 
   fn docs_tabs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
-    div()
+    let tabs = TABS.into_iter().map(|(tab, name)| {
+      let is_on = self.docs.tab == tab;
+      choice(name, name, is_on, palette)
+        .aria_selected(is_on)
+        .on_click(cx.listener(move |this, _, window, cx| this.show_tab(tab, window, cx)))
+        .role(Role::Tab)
+        .when(is_on, |button| button.track_focus(&self.docs.tab_focus))
+        .test_support()
+    });
+    ui::choices(tabs, false, palette)
       .id("docs-tabs")
       .aria_label("Docs of this host")
-      .border_2()
-      .border_color(palette.line)
-      .flex()
-      .flex_wrap()
       .role(Role::TabList)
       .self_start()
-      .children(TABS.into_iter().enumerate().map(|(index, (tab, name))| {
-        let is_on = self.docs.tab == tab;
-        segment(name, name, is_on, index + 1 == TABS.len(), palette)
-          .aria_selected(is_on)
-          .on_click(cx.listener(move |this, _, window, cx| this.show_tab(tab, window, cx)))
-          .role(Role::Tab)
-          .when(is_on, |button| button.track_focus(&self.docs.tab_focus))
-          .test_support()
-      }))
       .test_support()
   }
 

@@ -14,7 +14,7 @@ use mako_monitor::{ChangeNews, Shown, WatcherState, propose_names};
 use super::{form::is_saved_over, said, words};
 use crate::{
   app::Mako,
-  widget::{button, link},
+  ui::{self, button, link, main_button},
 };
 
 impl Mako {
@@ -59,7 +59,7 @@ impl Mako {
     };
     let toggle = (!rules.is_empty()).then(|| {
       let label = if part.is_unfolded { "Hide them" } else { "Show them" };
-      link("starters-toggle".into(), label, palette)
+      link("starters-toggle", label, palette)
         .aria_expanded(part.is_unfolded)
         .on_click(cx.listener(|this, _, _, cx| {
           let part = &mut this.alerts.rules.starters;
@@ -99,9 +99,8 @@ impl Mako {
         format!("Add all {free}")
       };
       let label = if free > 1 { label } else { "Add all".to_owned() };
-      button("starters-all", label.clone(), palette)
-        .border_color(if can_add { palette.accent } else { palette.line })
-        .when(!can_add, |button| button.text_color(palette.muted))
+      main_button("starters-all", label.clone(), palette)
+        .when(!can_add, |button| ui::off(button, palette))
         .when(can_add, |button| {
           button.on_click(cx.listener(|this, _, _, cx| this.add_starters(&Starter::ALL, cx)))
         })
@@ -115,7 +114,7 @@ impl Mako {
       .whitespace_normal()
       .h_auto()
       .min_h(px(44.0 * self.text_scale.max(1.0)))
-      .when(!can_add, |button| button.text_color(palette.muted))
+      .when(!can_add, |button| ui::off(button, palette))
       .when(can_add, |button| {
         button.on_click(cx.listener(|this, _, window, cx| this.add_rule(window, cx)))
       })
@@ -316,7 +315,7 @@ impl Mako {
           format!("{label}: the starter rule {name}"),
           palette,
         )
-        .when(!can_add, |button| button.text_color(palette.muted))
+        .when(!can_add, |button| ui::off(button, palette))
         .when(can_add, |button| {
           button.on_click(cx.listener(move |this, _, _, cx| this.add_starters(&[starter], cx)))
         })

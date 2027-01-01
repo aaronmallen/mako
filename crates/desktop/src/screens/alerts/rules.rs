@@ -21,7 +21,8 @@ use super::{
 };
 use crate::{
   app::Mako,
-  widget::{button, panel, panel_header, panel_title, text_link},
+  ui::{self, button, text_link},
+  widget::{panel, panel_header, panel_title},
 };
 
 /// How many rules show before the user asks for the rest.
@@ -96,7 +97,7 @@ impl Mako {
       .when(!shown.is_old, |header| {
         header.child(
           button("rules-add", "Add a rule", palette)
-            .when(!can_add, |button| button.text_color(palette.muted))
+            .when(!can_add, |button| ui::off(button, palette))
             .when(can_add, |button| {
               button.on_click(cx.listener(|this, _, window, cx| this.add_rule(window, cx)))
             })
@@ -206,7 +207,8 @@ impl Mako {
         Names::Hosts => "hosts",
       };
       let id = SharedString::from(format!("rule-{what}-{}", String::from(rule.id())));
-      text_link(id, format!("{label}: {what} of {}", rule.value().name()), palette)
+      text_link(id, label.clone(), palette)
+        .aria_label(format!("{label}: {what} of {}", rule.value().name()))
         .aria_expanded(is_whole)
         .on_click(cx.listener(move |this, _, _, cx| {
           let expanded = &mut this.alerts.rules.expanded;
@@ -215,7 +217,6 @@ impl Mako {
           }
           cx.notify();
         }))
-        .child(label)
         .test_support()
     });
     let text = match names.as_slice() {

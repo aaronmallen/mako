@@ -40,12 +40,11 @@ use crate::{
   scroll,
   tip::{Mark, Pointer, Values, tip},
   ui::{
-    self,
+    self, button, choice, count,
     icon::{self, Icon, LARGE, dot, icon},
+    marked, round_button, toggled,
   },
-  widget::{
-    arrows, bar, button, count, heading, meter, panel, panel_header, panel_title, parts, segment, strong, toggled,
-  },
+  widget::{arrows, bar, heading, meter, panel, panel_header, panel_title, parts, strong},
 };
 
 /// The least height of a graph. It grows with the tallest panel of its row.
@@ -348,7 +347,6 @@ impl Mako {
       .items_center()
       .child(
         button("back", back, &palette)
-          .bg(palette.panel)
           .on_click(cx.listener(move |this, _, window, cx| this.go(to.clone(), window, cx)))
           .child(arrows(label, palette.text))
           .test_support(),
@@ -385,10 +383,10 @@ impl Mako {
             let hint = format!("Puts the panels of {name} back in the order and the sizes Mako starts with");
             row.child(
               button("reset-host-layout", "Reset layout", &palette)
+                .border_color(palette.line)
                 .border_dashed()
                 .px(px(12.0))
                 .text_size(palette.text_size(18.0))
-                .hover(move |style| style.bg(palette.wash).border_color(palette.accent))
                 .active(move |style| style.bg(palette.accent).text_color(palette.on_accent))
                 .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
                 .on_click(cx.listener(|this, event: &gpui_kit::ClickEvent, window, cx| {
@@ -1292,13 +1290,11 @@ impl Mako {
         .when(host.is_up(), |body| body.child(self.latency(host, snapshot, cx)));
     };
     let step = |id: &'static str, label: &'static str, arrow: &'static str, by: isize| {
-      button(id, label, palette)
+      round_button(id, label, palette)
         .on_click(cx.listener(move |this, _, _, cx| {
           this.step_interface(by);
           cx.notify();
         }))
-        .w(crate::widget::scaled(44.0))
-        .min_w(px(44.0))
         .child(arrows(arrow, palette.text))
         .test_support()
     };
@@ -1596,9 +1592,12 @@ impl Mako {
                 if behind {
                   toggle.border_dashed().border_color(palette.accent)
                 } else if is_open {
-                  toggle.bg(palette.wash).text_color(palette.accent_ink)
+                  marked(toggle, palette)
                 } else {
-                  toggle.line_through().text_color(palette.muted)
+                  toggle
+                    .bg(gpui_kit::transparent_black())
+                    .line_through()
+                    .text_color(palette.muted)
                 }
               })
               .child(label)
@@ -1845,7 +1844,7 @@ impl Mako {
       .children(rest)
   }
 
-  /// A few joined buttons, of which one is on.
+  /// A few choices, of which one is in force.
   fn switch<T: Copy + PartialEq + 'static>(
     &self,
     label: &'static str,
@@ -1855,24 +1854,20 @@ impl Mako {
     cx: &Context<Self>,
   ) -> Div {
     let palette = &self.palette;
-    div()
-      .border_2()
-      .border_color(palette.line)
-      .flex()
-      .max_w_full()
-      .flex_wrap()
-      .children(choices.iter().enumerate().map(|(index, (name, value))| {
+    ui::choices(
+      choices.iter().map(|(name, value)| {
         let (set, value) = (set.clone(), *value);
         let id = SharedString::from(format!("{label}: {name}"));
-        segment(id, *name, value == now, index + 1 == choices.len(), palette)
+        choice(id, *name, value == now, palette)
           .on_click(cx.listener(move |this, _, _, cx| {
             set(this, value);
             cx.notify();
           }))
-          .px(px(12.0))
-          .text_size(palette.text_size(18.0))
           .test_support()
-      }))
+      }),
+      false,
+      palette,
+    )
   }
 
   /// A task's CPU in the unit the user chose. Hosts report it as a share of the whole host.

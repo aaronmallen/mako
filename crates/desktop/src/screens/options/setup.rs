@@ -21,7 +21,7 @@ use crate::{
     docs_folder::{Pick, typed_path},
     options::Page,
   },
-  widget::button,
+  ui::{self, button},
 };
 
 const WARNING: &str = "The file holds the addresses of your hosts. Keep it out of public places. It holds no key, no password, no docs and no history.";
@@ -113,7 +113,7 @@ impl Mako {
       .child(
         button("setup-export", "Export", palette)
           .track_focus(&setup.export)
-          .when(off, |b| palette.disabled(b.cursor_default(), 0.4))
+          .when(off, |b| ui::off(b, palette))
           .when(!off, |b| {
             b.on_click(cx.listener(|this, _, window, cx| this.pick_export(window, cx)))
           })
@@ -124,7 +124,7 @@ impl Mako {
       .child(
         button("setup-import", "Import", palette)
           .track_focus(&setup.import)
-          .when(no_import, |b| palette.disabled(b.cursor_default(), 0.4))
+          .when(no_import, |b| ui::off(b, palette))
           .when(!no_import, |b| {
             b.on_click(cx.listener(|this, _, window, cx| this.pick_import(window, cx)))
           })

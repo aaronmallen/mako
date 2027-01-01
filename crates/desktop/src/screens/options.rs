@@ -26,7 +26,8 @@ use crate::{
   app::Mako,
   screens::Screen,
   tabs::{Tab, Tabs},
-  widget::{button, heading, panel, panel_header, segment},
+  ui::{self, button, choice},
+  widget::{heading, panel, panel_header},
 };
 
 const ON_OFF: [(&str, bool); 2] = [("On", true), ("Off", false)];
@@ -132,7 +133,7 @@ impl Mako {
     self.option_row("Graph layout", hint, palette.muted).child(
       button("reset-layout", "Reset layout", palette)
         .px(px(16.0))
-        .when(is_default, |button| palette.disabled(button.cursor_default(), 0.35))
+        .when(is_default, |button| ui::off(button, palette))
         .when(!is_default, |button| {
           button.on_click(cx.listener(|this, _, window, cx| {
             this.change_settings(|settings| settings.with_overview(Layout::default()), window, cx);
@@ -319,7 +320,6 @@ impl Mako {
     cx: &Context<Self>,
   ) -> Div {
     let palette = &self.palette;
-    let last = choices.len() - 1;
     let key = match label {
       "Graph titles" => Some("graph_titles"),
       "Text size" => Some("text_size"),
@@ -332,28 +332,25 @@ impl Mako {
     };
     self
       .option_row(label, hint, palette.muted)
-      .child(
-        div()
-          .border_2()
-          .border_color(palette.line)
-          .flex()
-          .flex_wrap()
-          .children(choices.iter().enumerate().map(|(index, (name, value))| {
-            let (name, value) = (SharedString::from((*name).to_owned()), value.clone());
-            let id = SharedString::from(format!("{label}: {name}"));
-            segment(id, name, value == now, index == last, palette)
-              .when(key.is_none(), |button| {
-                button.on_click(cx.listener(move |this, _, window, cx| {
-                  if label == "Text size" {
-                    this.options.reveal.set(Some(label));
-                  }
-                  this.change_settings(|settings| set(settings, value.clone()), window, cx);
-                }))
-              })
-              .test_support()
-              .a11y_disabled(key.is_some())
-          })),
-      )
+      .child(ui::choices(
+        choices.iter().map(|(name, value)| {
+          let (name, value) = (SharedString::from((*name).to_owned()), value.clone());
+          let id = SharedString::from(format!("{label}: {name}"));
+          choice(id, name, value == now, palette)
+            .when(key.is_none(), |button| {
+              button.on_click(cx.listener(move |this, _, window, cx| {
+                if label == "Text size" {
+                  this.options.reveal.set(Some(label));
+                }
+                this.change_settings(|settings| set(settings, value.clone()), window, cx);
+              }))
+            })
+            .test_support()
+            .a11y_disabled(key.is_some())
+        }),
+        key.is_some(),
+        palette,
+      ))
       .children(key.map(|key| self.outside_tag(key)))
   }
 

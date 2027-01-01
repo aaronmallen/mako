@@ -1,4 +1,3 @@
-#![expect(dead_code, reason = "the parts that use these corners come with the next changes")]
 //! How round the corners of a part are.
 
 use gpui_kit::{Pixels, px};

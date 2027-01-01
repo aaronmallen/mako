@@ -7,6 +7,7 @@ use super::*;
 use crate::{
   palette::{Palette, hex},
   scroll,
+  ui::{self, Kind, button_of},
 };
 
 enum Action {
@@ -262,6 +263,7 @@ impl Mako {
             })
             .child("Copy and edit")
             .test_support()
+            .when(blocked, |button| ui::off(button, palette))
             .a11y_disabled(blocked),
         )
         .child(
@@ -271,6 +273,7 @@ impl Mako {
             }))
             .child("Cancel")
             .test_support()
+            .when(choices.busy, |button| ui::off(button, palette))
             .a11y_disabled(choices.busy),
         );
     } else if warning.is_none() || action.is_some() {
@@ -282,6 +285,7 @@ impl Mako {
           .on_click(cx.listener(move |this, _, window, cx| this.copy_theme(dark, window, cx)))
           .child("Copy")
           .test_support()
+          .when(choices.busy, |button| ui::off(button, palette))
           .a11y_disabled(choices.busy),
       );
       let asking = matches!(action, Some(Action::Remove { .. }));
@@ -326,25 +330,24 @@ impl Mako {
           notice = Some(format!("This deletes the file “{shown}.theme”. Mako takes {next}"));
         }
         actions = actions.child(
-          button(
+          button_of(
+            if asking { Kind::Sure } else { Kind::Plain },
             SharedString::from(format!("{key}-remove")),
             format!("{label} {shown}"),
             palette,
           )
           .when(asking, |button| {
-            button
-              .bg(palette.warn)
-              .text_color(palette.ground)
-              .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                if !this.options.themes.busy {
-                  this.options.themes.leave();
-                  cx.notify();
-                }
-              }))
+            button.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+              if !this.options.themes.busy {
+                this.options.themes.leave();
+                cx.notify();
+              }
+            }))
           })
           .on_click(cx.listener(move |this, _, window, cx| this.remove_theme(dark, window, cx)))
           .child(label)
           .test_support()
+          .when(choices.busy, |button| ui::off(button, palette))
           .a11y_disabled(choices.busy),
         );
       }
@@ -532,7 +535,8 @@ impl Mako {
         .w_full()
         .flex_wrap()
         .py(px(6.0))
-        .border_color(palette.ground)
+        .bg(palette.ground)
+        .rounded_none()
         .whitespace_normal()
         .justify_start()
         .child(div().max_w_full().child(shown))

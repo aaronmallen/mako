@@ -150,7 +150,8 @@ impl Mako {
           .text_size(palette.text_size(19.0))
           .w_full()
           .justify_start()
-          .when(selected, |row| row.bg(palette.wash))
+          .bg(if selected { palette.wash } else { palette.ground })
+          .rounded_none()
           .when(choices.active == Some(index), |row| row.border_color(palette.strong))
           .tooltip({
             let full = name.clone();

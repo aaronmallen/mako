@@ -1,11 +1,14 @@
 //! The row of tabs above a page that shows one part of itself at a time.
 
 use gpui_kit::{
-  App, BoxShadow, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-  StatefulInteractiveElement, Styled, TestSupportExt, Window, div, point, prelude::FluentBuilder, px,
+  App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+  StatefulInteractiveElement, Styled, TestSupportExt, Window, prelude::FluentBuilder, px,
 };
 
-use crate::{palette::Palette, widget::segment};
+use crate::{
+  palette::Palette,
+  ui::{choice, choices},
+};
 
 /// What a tab says of the part behind it.
 pub struct Tab<T> {
@@ -96,34 +99,17 @@ impl<T: Copy + PartialEq + 'static> Tabs<T> {
   ) -> impl IntoElement + use<T, V> {
     let tabs = tabs.into_iter().map(|tab| {
       let is_on = tab.id == self.chosen;
-      let ink = |color| if is_on { palette.on_accent } else { color };
-      let mark_ink = ink(if tab.is_unsaved {
-        palette.accent_ink
-      } else {
-        palette.warn
-      });
+      // The colors of a state are hard to read on this frame in Mako Light, so the mark has the color of the name.
+      let ink = if is_on { palette.on_accent } else { palette.text };
       let id = tab.id;
-      let button = segment(
+      choice(
         SharedString::from(format!("{page}-tab-{}", tab.name)),
         tab.name,
         is_on,
-        false,
         palette,
       )
       .aria_label(tab.spoken())
       .aria_selected(is_on)
-      .focus_visible({
-        let ring = palette.strong;
-        move |style| {
-          style.shadow(vec![BoxShadow {
-            blur_radius: px(0.0),
-            color: ring.into(),
-            inset: true,
-            offset: point(px(0.0), px(0.0)),
-            spread_radius: px(3.0),
-          }])
-        }
-      })
       .gap(px(8.0))
       .on_click(cx.listener(move |view, _, window, cx| {
         let tabs = of(view);
@@ -133,28 +119,18 @@ impl<T: Copy + PartialEq + 'static> Tabs<T> {
       }))
       .role(Role::Tab)
       .tab_stop(is_on)
-      .text_color(ink(palette.text))
+      .text_color(ink)
       .text_size(palette.text_size(20.0))
-      .children(
-        tab
-          .count
-          .map(|count| div().text_color(ink(palette.muted)).child(count.to_string())),
-      )
-      .children(tab.mark().map(|(mark, _)| div().text_color(mark_ink).child(mark)))
+      .children(tab.count.map(|count| count.to_string()))
+      .children(tab.mark().map(|(mark, _)| mark))
       .test_support()
-      .when(is_on, |button| button.track_focus(&self.focus));
-      // The lines of the tabs part them when they wrap. Those at the edges lie on the border of the row.
-      div().border_b_2().border_color(palette.line).child(button)
+      .when(is_on, |button| button.track_focus(&self.focus))
     });
-    div()
+    choices(tabs, false, palette)
       .id(SharedString::from(format!("{page}-tabs")))
       .aria_label(page)
-      .border_2()
-      .border_color(palette.line)
-      .max_w_full()
       .role(Role::TabList)
       .self_start()
-      .child(div().flex().flex_wrap().mb(px(-2.0)).mr(px(-2.0)).children(tabs))
       .test_support()
   }
 }

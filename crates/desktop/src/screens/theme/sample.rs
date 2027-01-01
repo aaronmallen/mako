@@ -5,7 +5,8 @@ use crate::{
   chart::{Frame, Line, chart},
   fonts::Face,
   palette::{GEM_NAMES, contrast, mix},
-  widget::{panel_header, segment},
+  ui::{self, button, choice},
+  widget::panel_header,
 };
 
 impl Editor {
@@ -140,7 +141,14 @@ impl Mako {
       .flex_wrap()
       .gap(px(8.0))
       .child(button("example-button", "Button", p).tab_stop(false).child("Button"))
-      .child(segment("example-chosen", "Chosen", true, true, p).tab_stop(false))
+      .child(ui::choices(
+        [
+          choice("example-chosen", "Chosen", true, p).tab_stop(false),
+          choice("example-other", "Other", false, p).tab_stop(false),
+        ],
+        false,
+        p,
+      ))
       .child(div().border_2().border_color(p.line).p(px(8.0)).child("A field"));
     let states = div().flex().flex_wrap().gap(px(12.0)).children(
       [

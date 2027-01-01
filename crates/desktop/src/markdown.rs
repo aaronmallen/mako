@@ -581,7 +581,6 @@ impl View<'_> {
     let is_copied = self.copied == Some(code);
     let (copy, text) = (Rc::clone(&self.on_copy), code.to_owned());
     button(SharedString::from(format!("{id} copy")), label, palette)
-      .bg(palette.panel)
       .m(px(6.0))
       .on_click(move |_, window, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));

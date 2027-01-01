@@ -8,7 +8,7 @@ use mako_config::{File, Redraw};
 
 use crate::{
   app::Mako,
-  widget::{button, scaled, segment},
+  ui::{self, choice, round_button},
 };
 
 const CHOICES: [Redraw; 6] = [
@@ -27,18 +27,13 @@ impl Mako {
     let palette = &self.palette;
     let now = self.redraw();
     let locked = File::is_set_outside("redraw");
-    let wash = palette.wash;
     let side = |id, label: &'static str, sign: &'static str, step| {
       let off = locked || now.shifted(step) == now;
-      button(id, label, palette)
-        .px(px(0.0))
-        .w(scaled(44.0))
-        .min_w(px(44.0))
+      round_button(id, label, palette)
         .text_size(palette.text_size(22.0))
-        .when(off, |item| palette.disabled(item.cursor_default(), 0.4))
+        .when(off, |item| ui::off(item, palette))
         .when(!off, |item| {
           item
-            .hover(move |style| style.bg(wash))
             .on_mouse_down(
               MouseButton::Left,
               cx.listener(move |this, _, _, cx| this.hold_redraw(step, cx)),
@@ -83,22 +78,19 @@ impl Mako {
       )
       .child(side("redraw-plus", "100 milliseconds longer", "+", 1))
       .test_support();
-    let choices = div()
-      .flex()
-      .flex_wrap()
-      .border_2()
-      .border_color(palette.line)
-      .children(CHOICES.map(|time| {
+    let choices = ui::choices(
+      CHOICES.map(|time| {
         let id = SharedString::from(format!("Redraw interval: {time}"));
-        segment(id, time.to_string(), time == now, time == Redraw::TEN, palette)
-          .when(locked, |item| palette.disabled(item.cursor_default(), 0.4))
+        choice(id, time.to_string(), time == now, palette)
           .when(!locked, |item| {
             item.on_click(cx.listener(move |this, _, _, cx| this.set_redraw(time, cx)))
           })
-          .when(!locked && time != now, |item| item.hover(move |style| style.bg(wash)))
           .a11y_disabled(locked)
           .test_support()
-      }));
+      }),
+      locked,
+      palette,
+    );
     self
       .option_row("Redraw interval", "How often Mako draws, on every page", palette.muted)
       .child(

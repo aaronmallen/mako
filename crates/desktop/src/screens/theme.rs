@@ -20,7 +20,8 @@ use crate::{
   app::Mako,
   leave::Way,
   palette::{Palette, hex},
-  widget::{button, heading, panel},
+  ui::{self, button, main_button},
+  widget::{heading, panel},
 };
 
 /// The words about each color, by group.
@@ -392,13 +393,13 @@ impl Mako {
             .test_support(),
         )
         .child(
-          button("theme-save", save, p)
+          main_button("theme-save", save, p)
             .when(!blocked, |b| {
-              b.border_color(p.accent)
-                .on_click(cx.listener(|this, _, window, cx| this.save_theme(false, window, cx)))
+              b.on_click(cx.listener(|this, _, window, cx| this.save_theme(false, window, cx)))
             })
             .child(save)
             .test_support()
+            .when(blocked, |b| ui::off(b, p))
             .a11y_disabled(blocked),
         )
         .child(
@@ -421,6 +422,7 @@ impl Mako {
             })
             .child("Discard")
             .test_support()
+            .when(!dirty || editor.saving, |b| ui::off(b, p))
             .a11y_disabled(!dirty || editor.saving),
         )
         .when(editor.leave.is_some(), |bar| {

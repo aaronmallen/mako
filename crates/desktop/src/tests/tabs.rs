@@ -221,7 +221,7 @@ fn it_wraps_onto_a_second_row() {
         );
       }
       if rows == 1 {
-        assert_eq!(list.size.height, px(48.0));
+        assert_eq!(list.size.height, px(52.0));
       }
       shown.save(&format!("tabs-{name}-{width}"));
       for _ in 0..2 {

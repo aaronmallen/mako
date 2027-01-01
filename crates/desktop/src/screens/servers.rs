@@ -27,7 +27,8 @@ use crate::{
   palette::{Palette, hex},
   scroll,
   secret_field::{SecretField, secret_input},
-  widget::{arrows, badge, button, gem_button, heading, panel, segment},
+  ui::{self, Kind, badge, button, button_of, choice, gem_button, main_button, marked, round_button},
+  widget::{arrows, heading, panel},
 };
 
 /// The padding of the page and the border of the table.
@@ -188,8 +189,7 @@ impl Mako {
           .child(heading("Servers", 18.0, &palette))
           .child(div().text_color(palette.muted).child(hosts))
           .child(
-            button("add-host", label, &palette)
-              .bg(palette.accent)
+            main_button("add-host", label, &palette)
               .ml_auto()
               .on_click(cx.listener(|this, _, window, cx| {
                 if this.servers.is_open {
@@ -199,7 +199,6 @@ impl Mako {
                 }
               }))
               .px(px(18.0))
-              .text_color(palette.on_accent)
               .child(label)
               .test_support()
               .when_some(self.approvals.add(), |button, focus| button.track_focus(focus)),
@@ -366,7 +365,9 @@ impl Mako {
     } else {
       "Trust the new one"
     };
-    let answer = button(
+    let kind = if is_asking { Kind::Sure } else { Kind::Plain };
+    let answer = button_of(
+      kind,
       SharedString::from(format!("trust-{name}")),
       format!("{label} for {name}"),
       palette,
@@ -376,7 +377,6 @@ impl Mako {
       cx.listener(move |this, _, _, cx| this.trust_certificate(&name, &presented, cx))
     })
     .px(px(16.0))
-    .when(is_asking, |button| button.bg(palette.warn).text_color(palette.ground))
     .child(label)
     .test_support();
     Some(
@@ -502,22 +502,20 @@ impl Mako {
           .text_color(palette.muted)
           .child("The address or the source changed. Is this still the same computer?"),
       )
-      .child(
-        div()
-          .border_2()
-          .border_color(palette.line)
-          .flex()
-          .children(choices.into_iter().enumerate().map(|(index, (label, computer))| {
-            segment(label, label, form.computer == Some(computer), index == 1, palette)
-              .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.servers.form.is_busy() {
-                  this.servers.form.computer = Some(computer);
-                  cx.notify();
-                }
-              }))
-              .test_support()
-          })),
-      )
+      .child(ui::choices(
+        choices.into_iter().map(|(label, computer)| {
+          choice(label, label, form.computer == Some(computer), palette)
+            .on_click(cx.listener(move |this, _, _, cx| {
+              if !this.servers.form.is_busy() {
+                this.servers.form.computer = Some(computer);
+                cx.notify();
+              }
+            }))
+            .test_support()
+        }),
+        form.is_busy(),
+        palette,
+      ))
       .child(
         div()
           .id("computer-hint")
@@ -589,29 +587,23 @@ impl Mako {
           .flex_col()
           .gap(px(6.0))
           .child(div().text_color(palette.muted).child("How it reports"))
-          .child(
-            div().flex().child(
-              div()
-                .border_2()
-                .border_color(palette.line)
-                .flex()
-                .max_w_full()
-                .flex_wrap()
-                .children(SOURCES.into_iter().enumerate().map(|(index, (label, source))| {
-                  let is_off = is_busy || (source == SourceType::Local && has_local);
-                  segment(label, label, source == form.source, index + 1 == SOURCES.len(), palette)
-                    .when(is_off, |choice| palette.disabled(choice.cursor_default(), 0.4))
-                    .when(!is_off, |choice| {
-                      choice.on_click(cx.listener(move |this, _, window, cx| {
-                        this.end_try(window, cx);
-                        this.servers.form.error = None;
-                        this.servers.form.source = source;
-                      }))
-                    })
-                    .test_support()
-                })),
-            ),
-          )
+          .child(div().flex().child(ui::choices(
+            SOURCES.into_iter().map(|(label, source)| {
+              let is_taken = source == SourceType::Local && has_local;
+              choice(label, label, source == form.source, palette)
+                .when(is_taken, |choice| ui::off(choice, palette))
+                .when(!is_busy && !is_taken, |choice| {
+                  choice.on_click(cx.listener(move |this, _, window, cx| {
+                    this.end_try(window, cx);
+                    this.servers.form.error = None;
+                    this.servers.form.source = source;
+                  }))
+                })
+                .test_support()
+            }),
+            is_busy,
+            palette,
+          )))
           .child(div().text_color(palette.muted).child(hint))
           .children(self.source_words().map(|words| {
             div()
@@ -661,11 +653,9 @@ impl Mako {
         row()
           .gap(px(12.0))
           .child(
-            button("save-host", save, palette)
-              .bg(palette.accent)
+            main_button("save-host", save, palette)
               .px(px(18.0))
-              .text_color(palette.on_accent)
-              .when(is_refused, |button| palette.disabled(button.cursor_default(), 0.4))
+              .when(is_refused, |button| ui::off(button, palette))
               .when(!is_refused, |button| {
                 button.on_click(cx.listener(|this, _, window, cx| this.save_host(window, cx)))
               })
@@ -746,15 +736,12 @@ impl Mako {
     };
     let step = |arrow: &'static str, direction: &'static str, by: isize, is_end: bool| {
       let name = name.clone();
-      button(
+      round_button(
         SharedString::from(format!("{direction}-{name}")),
         format!("Move {name} {direction}"),
         palette,
       )
-      .px(px(0.0))
-      .w(crate::widget::scaled(44.0))
-      .min_w(px(44.0))
-      .when(is_end, |button| palette.disabled(button.cursor_default(), 0.3))
+      .when(is_end, |button| ui::off(button, palette))
       .when(!is_end, |button| {
         button.on_click(cx.listener(move |this, _, _, cx| this.move_host(&name, by, cx)))
       })
@@ -790,7 +777,8 @@ impl Mako {
         .when_some(buttons, |button, (edit, _)| button.track_focus(edit)),
       )
       .child(
-        button(
+        button_of(
+          if is_asking { Kind::Sure } else { Kind::Plain },
           SharedString::from(format!("remove-{name}")),
           format!("{label} {name}"),
           palette,
@@ -801,12 +789,6 @@ impl Mako {
         })
         .px(px(12.0))
         .text_size(palette.text_size(18.0))
-        .when(is_asking, |button| {
-          button
-            .bg(palette.warn)
-            .border_color(palette.warn)
-            .text_color(palette.ground)
-        })
         .child(label)
         .test_support()
         .when_some(buttons, |button, (_, remove)| button.track_focus(remove)),
@@ -991,7 +973,7 @@ impl Mako {
       format!("Fix {name}"),
       palette,
     )
-    .border_color(palette.warn)
+    .map(|button| marked(button, palette).border_color(palette.warn))
     .on_click({
       let host = host.host().clone();
       cx.listener(move |this, _, window, cx| this.show_form(Some(&host), window, cx))

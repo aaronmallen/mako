@@ -31,9 +31,9 @@ use crate::{
   markdown::{Document, View},
   screens::Screen,
   scroll,
-  ui::empty::empty,
+  ui::{self, button, choice, empty::empty, link, main_button},
   updates::Action,
-  widget::{button, heading, link, panel, panel_header, segment},
+  widget::{heading, panel, panel_header},
 };
 
 /// How many blocks of long notes show before the user asks for more.
@@ -512,7 +512,7 @@ impl Mako {
     let can_save = is_dirty && !is_saving;
     let is_preview = edit.preview.is_some();
     let views = [("Write", false), ("Preview", true)].map(|(label, preview)| {
-      segment(label, label, is_preview == preview, preview, palette)
+      choice(label, label, is_preview == preview, palette)
         .on_click(cx.listener(move |this, _, window, cx| this.show_preview(preview, window, cx)))
         .test_support()
     });
@@ -532,14 +532,10 @@ impl Mako {
           .px(px(20.0))
           .py(px(12.0))
           .child(
-            div()
+            ui::choices(views, false, palette)
               .id("notes-views")
               .aria_label("Write or preview")
-              .border_2()
-              .border_color(palette.line)
-              .flex()
-              .role(Role::Group)
-              .children(views),
+              .role(Role::Group),
           )
           .child(
             div()
@@ -612,11 +608,10 @@ impl Mako {
           .px(px(20.0))
           .py(px(16.0))
           .child(
-            button("save-notes", "Save", palette)
-              .border_color(palette.accent)
+            main_button("save-notes", "Save", palette)
               .px(px(16.0))
               .track_focus(&self.docs.notes.focus)
-              .when(!can_save, |button| palette.disabled(button.cursor_default(), 0.4))
+              .when(!can_save, |button| ui::off(button, palette))
               .on_click(cx.listener(|this, _, window, cx| this.save_notes(window, cx)))
               .child("Save")
               .test_support()
@@ -632,7 +627,7 @@ impl Mako {
                 cx.notify();
               }))
               .px(px(16.0))
-              .when(is_saving, |button| palette.disabled(button.cursor_default(), 0.4))
+              .when(is_saving, |button| ui::off(button, palette))
               .child(cancel)
               .test_support()
               .a11y_disabled(is_saving),
@@ -645,7 +640,7 @@ impl Mako {
     let (count, all) = (self.docs.notes.count, document.len());
     (all > count).then(|| {
       let label = format!("Show {BLOCKS} more parts of {}", format::count(all));
-      link("notes-more".into(), label, &self.palette)
+      link("notes-more", label, &self.palette)
         .on_click(cx.listener(|this, _, _, cx| {
           this.docs.notes.count += BLOCKS;
           cx.notify();
@@ -698,8 +693,7 @@ impl Mako {
            headings.",
         ))
         .child(
-          button("start-notes", "Start the notes", palette)
-            .border_color(palette.accent)
+          main_button("start-notes", "Start the notes", palette)
             .on_click(cx.listener(|this, _, window, cx| this.edit_notes(window, cx)))
             .px(px(16.0))
             .track_focus(&self.docs.notes.focus)

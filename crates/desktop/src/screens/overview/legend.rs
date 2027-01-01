@@ -20,10 +20,11 @@ use crate::{
   palette::Palette,
   scroll,
   ui::{
-    self,
+    self, button,
     icon::{SMALL, dot},
+    toggled,
   },
-  widget::{button, panel, strong, toggled},
+  widget::{panel, strong},
 };
 
 /// The space between two entries.
@@ -283,7 +284,9 @@ impl Mako {
     }))
     .px(px(12.0))
     .w(width)
-    .when(!is_up, |entry| entry.bg(transparent_black()).border_dashed())
+    .when(!is_up, |entry| {
+      entry.bg(transparent_black()).border_color(palette.line).border_dashed()
+    })
     .when(is_hidden || !is_up, |entry| entry.text_color(palette.muted))
     .child(
       div()
@@ -532,15 +535,19 @@ fn legend_button(
   has_ring: bool,
   palette: &Palette,
 ) -> Stateful<Div> {
-  let (grid, wash) = (palette.grid, palette.wash);
+  let grid = palette.grid;
   button(id, spoken, palette)
     .active(move |style| style.bg(grid))
     .focus_visible(|style| style)
-    .hover(move |style| style.bg(wash))
+    .bg(palette.panel)
     .relative()
     .text_size(palette.text_size(18.0))
     .when(has_ring, |button| {
-      let ring = div().absolute().border_2().border_color(palette.strong);
+      let ring = div()
+        .absolute()
+        .border_2()
+        .border_color(palette.strong)
+        .rounded(ui::corner::FULL);
       button.child(ring.bottom(px(-6.0)).left(px(-6.0)).right(px(-6.0)).top(px(-6.0)))
     })
 }

@@ -20,7 +20,7 @@ use crate::{
   app::Mako,
   icon::{APPROVED, LOST, NOT_APPROVED, Sign, WAITING, sign},
   palette::Palette,
-  widget::button,
+  ui::{self, button, link_button, marked},
 };
 
 const HOLD: &str =
@@ -364,28 +364,28 @@ impl Mako {
     let (id, label, edge) = match control {
       Control::Ask {
         label, ..
-      } => ("ask", label, palette.accent),
-      Control::Close => ("close", "Close", palette.line),
+      } => ("ask", label, Some(palette.accent)),
+      Control::Close => ("close", "Close", None),
       Control::Forget {
         is_sure: false,
-      } => ("forget", "Forget it", palette.line),
+      } => ("forget", "Forget it", None),
       Control::Forget {
         is_sure: true,
-      } => ("forget", "Confirm: forget it", palette.warn),
-      Control::ForgetNow => ("forget-now", "Forget it", palette.accent),
+      } => ("forget", "Confirm: forget it", Some(palette.warn)),
+      Control::ForgetNow => ("forget-now", "Forget it", Some(palette.accent)),
       Control::GiveUp {
         ..
-      } => ("give-up", "Give up approval", palette.line),
+      } => ("give-up", "Give up approval", None),
       Control::GiveUpNow {
         is_again: false, ..
-      } => ("give-up-now", "Confirm: give it up", palette.warn),
+      } => ("give-up-now", "Confirm: give it up", Some(palette.warn)),
       Control::GiveUpNow {
         is_again: true, ..
-      } => ("give-up-now", "Try again", palette.accent),
-      Control::Keep => ("keep", "Keep it", palette.line),
-      Control::KeepHost => ("keep-host", "Keep the host", palette.line),
-      Control::RemoveOnly => ("remove-only", "Remove only, leave the approval", palette.line),
-      Control::Show => ("show", "Show the request", palette.accent),
+      } => ("give-up-now", "Try again", Some(palette.accent)),
+      Control::Keep => ("keep", "Keep it", None),
+      Control::KeepHost => ("keep-host", "Keep the host", None),
+      Control::RemoveOnly => ("remove-only", "Remove only, leave the approval", None),
+      Control::Show => ("show", "Show the request", Some(palette.accent)),
     };
     let is_on = match control {
       Control::Ask {
@@ -404,12 +404,12 @@ impl Mako {
       format!("{label}, {name}"),
       palette,
     )
-    .border_color(edge)
+    .when_some(edge, |button, edge| marked(button, palette).border_color(edge))
     .max_w_full()
     .whitespace_normal()
     .h_auto()
     .min_h(px(44.0 * self.text_scale.max(1.0)))
-    .when(!is_on, |button| palette.disabled(button.cursor_default(), 0.45))
+    .when(!is_on, |button| ui::off(button, palette))
     .when(is_on, |button| {
       button.on_click(cx.listener(move |this, _, window, cx| match control {
         Control::Ask {
@@ -461,10 +461,8 @@ impl Mako {
     let turned = (name.to_owned(), is_lost);
     let mut spoken = format!("Approval of {name}: {}", view.title);
     add_sentence(&mut spoken, "Shows the details.");
-    button(SharedString::from(format!("{id} {name}")), spoken, palette)
+    link_button(SharedString::from(format!("{id} {name}")), spoken, palette)
       .aria_expanded(self.is_approval_open(Place::Servers, name, view))
-      .bg(palette.panel)
-      .border_color(palette.panel)
       .gap(px(6.0))
       .h_auto()
       .justify_start()
@@ -480,9 +478,7 @@ impl Mako {
         this.approvals.forgetting = None;
         cx.notify();
       }))
-      .px(px(0.0))
       .text_color(ink)
-      .text_size(palette.text_size(18.0))
       .w_full()
       .whitespace_normal()
       .child(sign(view.tone.sign(), ink))

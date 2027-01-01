@@ -1,19 +1,13 @@
-use gpui_kit::{
-  App, Div, ElementId, FontWeight, InteractiveElement, MouseButton, ParentElement, Rgba, Role, SharedString, Stateful,
-  StatefulInteractiveElement, Styled, Toggled, div, prelude::FluentBuilder, px,
-};
+use gpui_kit::{App, Div, FontWeight, ParentElement, Rgba, Styled, div, px};
 
+use crate::icon::arrow;
+// The parts that moved to the design system. New code takes them from `ui`.
 pub use crate::ui::{
+  badge,
   bar::{bar, meter},
+  button,
   section::{heading, panel, panel_header, panel_title},
-};
-use crate::{
-  icon::arrow,
-  palette::Palette,
-  ui::{
-    self,
-    icon::{MEDIUM, dot},
-  },
+  text_link,
 };
 
 /// The width of a character at the size of text of a page, in text with many digits.
@@ -32,86 +26,6 @@ pub fn arrows(text: &str, color: Rgba) -> Div {
     }
   }
   line.child(plain)
-}
-
-pub fn badge(text: impl Into<SharedString>, (edge, ink): (Rgba, Rgba)) -> Div {
-  div()
-    .border_1()
-    .border_color(edge)
-    .flex_none()
-    .px(px(8.0))
-    .py(px(2.0))
-    .text_color(ink)
-    .text_size(ui::text::BADGE)
-    .whitespace_nowrap()
-    .child(text.into())
-}
-
-/// A flat 44 pixel button. The label is what a screen reader says. A click leaves the focus where it was.
-pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
-  let (label, ring) = (label.into(), palette.strong);
-  div()
-    .id(id)
-    .aria_label(label)
-    .bg(palette.ground)
-    .border_2()
-    .border_color(palette.line)
-    .cursor_pointer()
-    .flex()
-    .flex_none()
-    .focus_visible(move |style| style.border_color(ring))
-    .gap(px(8.0))
-    .h(scaled(44.0))
-    .min_h(px(44.0))
-    .items_center()
-    .justify_center()
-    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-    .px(px(14.0))
-    .role(Role::Button)
-    .tab_index(0)
-    .text_color(palette.text)
-    .text_size(ui::text::BUTTON)
-    .whitespace_nowrap()
-}
-
-pub fn count(text: impl Into<SharedString>, palette: &Palette) -> Div {
-  div()
-    .bg(palette.wash)
-    .px(px(8.0))
-    .py(px(2.0))
-    .text_color(palette.strong)
-    .text_size(ui::text::BADGE)
-    .child(text.into())
-}
-
-/// A square button that shows the dot of a host.
-pub fn gem_button(
-  id: impl Into<ElementId>,
-  label: impl Into<SharedString>,
-  color: Rgba,
-  chosen: bool,
-  palette: &Palette,
-) -> Stateful<Div> {
-  button(id, label, palette)
-    .aria_toggled(toggled(chosen))
-    .px(px(0.0))
-    .w(scaled(44.0))
-    .min_w(px(44.0))
-    .when(chosen, |button| button.bg(palette.wash).border_color(palette.accent))
-    .child(dot(MEDIUM, color))
-}
-
-/// A button that looks like underlined text.
-pub fn link(id: String, label: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
-  let label = label.into();
-  button(SharedString::from(id), label.clone(), palette)
-    .bg(palette.panel)
-    .border_color(palette.panel)
-    .px(px(0.0))
-    .text_color(palette.accent_ink)
-    .text_size(ui::text::HINT)
-    .underline()
-    .child(label)
 }
 
 /// Opens a page in the browser.
@@ -145,60 +59,8 @@ pub fn scaled(pixels: f32) -> gpui_kit::Rems {
   gpui_kit::rems(pixels / 16.0)
 }
 
-/// One choice in a row of joined buttons.
-pub fn segment(
-  id: impl Into<ElementId>,
-  label: impl Into<SharedString>,
-  chosen: bool,
-  is_last: bool,
-  palette: &Palette,
-) -> Stateful<Div> {
-  let label = label.into();
-  let ring = palette.strong;
-  div()
-    .id(id)
-    .aria_label(label.clone())
-    .aria_toggled(toggled(chosen))
-    .cursor_pointer()
-    .flex()
-    .flex_none()
-    .focus_visible(move |style| style.border_color(ring))
-    .h(scaled(44.0))
-    .min_h(px(44.0))
-    .items_center()
-    .justify_center()
-    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-    .px(px(14.0))
-    .role(Role::Button)
-    .tab_index(0)
-    .text_color(if chosen { palette.on_accent } else { palette.muted })
-    .text_size(ui::text::BUTTON)
-    .when(chosen, |segment| segment.bg(palette.accent))
-    .when(!is_last, |segment| segment.border_color(palette.line).border_r_2())
-    .child(label)
-}
-
 pub fn strong(element: Div) -> Div {
   element.font_weight(FontWeight::BOLD)
-}
-
-/// Text that leads to another place.
-pub fn text_link(id: impl Into<ElementId>, text: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
-  let (text, ring) = (text.into(), palette.strong);
-  div()
-    .id(id)
-    .aria_label(text.clone())
-    .cursor_pointer()
-    .focus_visible(move |style| style.text_color(ring))
-    .role(Role::Link)
-    .tab_index(0)
-    .text_color(palette.accent_ink)
-    .underline()
-    .child(text)
-}
-
-pub const fn toggled(on: bool) -> Toggled {
-  if on { Toggled::True } else { Toggled::False }
 }
 
 /// The pages that opened in the browser.

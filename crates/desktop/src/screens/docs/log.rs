@@ -38,10 +38,11 @@ use crate::{
   palette::Palette,
   screens::Screen,
   ui::{
-    self,
+    self, button, link_button, marked,
     notice::{Tone, buttons, notice},
+    toggle_button,
   },
-  widget::{arrows, button, heading, panel_header},
+  widget::{arrows, heading, panel_header},
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -981,8 +982,7 @@ impl Mako {
         .w_full()
         .child(
           button("log-news", label.clone(), palette)
-            .bg(palette.wash)
-            .border_color(palette.accent)
+            .map(|button| marked(button, palette))
             .on_click(cx.listener(move |this, _, window, cx| {
               let log = this.docs.log_on_mut(at);
               if let Some((read, _)) = log.waiting.take() {
@@ -1211,16 +1211,12 @@ impl Mako {
     let log = self.docs.log_on(at);
     let kinds = choices.iter().map(|kind| {
       let is_on = log.kind == *kind;
-      button(
+      toggle_button(
         SharedString::from(format!("log-{}", kind.label())),
         kind.label(),
+        is_on,
         palette,
       )
-      .aria_toggled(if is_on {
-        gpui_kit::Toggled::True
-      } else {
-        gpui_kit::Toggled::False
-      })
       .on_click(cx.listener(move |this, _, _, cx| {
         let log = this.docs.log_on_mut(at);
         log.kind = *kind;
@@ -1229,13 +1225,6 @@ impl Mako {
         }
         cx.notify();
       }))
-      .text_size(palette.text_size(18.0))
-      .when(is_on, |button| {
-        button
-          .bg(palette.wash)
-          .border_color(palette.accent)
-          .text_color(palette.strong)
-      })
       .child(kind.label())
       .test_support()
     });
@@ -1414,14 +1403,10 @@ impl Mako {
               .when(has_fold, |article| {
                 let mark = if open.is_some() { "▼" } else { "▶" };
                 article.child(
-                  button(SharedString::from(format!("log fold {id}")), fold.clone(), palette)
+                  link_button(SharedString::from(format!("log fold {id}")), fold.clone(), palette)
                     .aria_expanded(open.is_some())
-                    .bg(palette.panel)
-                    .border_color(palette.panel)
                     .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
-                    .px(px(0.0))
                     .self_start()
-                    .text_color(palette.accent_ink)
                     .child(arrows(mark, palette.accent_ink))
                     .child(div().underline().child(fold.clone()))
                     .test_support(),

@@ -12,8 +12,11 @@ use mako_sources::RequestEnd;
 use super::{Screen, approval::Line};
 use crate::{
   app::Mako,
-  ui::icon::{MEDIUM, dot},
-  widget::{button, panel, strong, toggled},
+  ui::{
+    self, Kind, button_of, check_box,
+    icon::{MEDIUM, dot},
+  },
+  widget::{panel, strong},
 };
 
 const COMMAND: &str = "mako-agent approve";
@@ -427,7 +430,9 @@ impl Mako {
   ) -> impl IntoElement + use<> {
     let palette = &self.palette;
     let owner = host.to_owned();
-    button(
+    let kind = if act.is_main() { Kind::Main } else { Kind::Plain };
+    button_of(
+      kind,
       SharedString::from(format!("petition {}: {host}", act.id())),
       match act {
         Act::Copy => SharedString::from(format!("Copy the command {COMMAND}")),
@@ -435,8 +440,7 @@ impl Mako {
       },
       palette,
     )
-    .when(act.is_main(), |button| button.border_color(palette.accent))
-    .when(!is_on, |button| palette.disabled(button.cursor_default(), 0.45))
+    .when(!is_on, |button| ui::off(button, palette))
     .when(is_on, |button| {
       button.on_click(cx.listener(move |this, _, window, cx| {
         match act {
@@ -728,42 +732,22 @@ impl Mako {
        say yes there?"
     );
     let label = format!("I compared both groups of {code} on {host}, and I approved it there.");
-    let ring = palette.strong;
     let owner = host.clone();
-    let tick = div()
-      .id(SharedString::from(format!("petition tick: {host}")))
-      .aria_label(label.clone())
-      .aria_toggled(toggled(is_ticked))
-      .border_2()
-      .border_color(palette.panel)
-      .cursor_pointer()
-      .flex()
-      .focus_visible(move |style| style.border_color(ring))
-      .gap(px(10.0))
-      .items_center()
-      .min_h(px(44.0 * self.text_scale.max(1.0)))
-      .px(px(6.0))
-      .on_click(cx.listener(move |this, _, _, cx| {
-        if let Some(panel) = this.approvals.petitions.panel_mut(&owner) {
-          panel.is_ticked = !panel.is_ticked;
-        }
-        cx.notify();
-      }))
-      .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _| window.prevent_default())
-      .role(Role::CheckBox)
-      .tab_index(0)
-      .child(
-        div()
-          .bg(palette.ground)
-          .border_2()
-          .border_color(palette.line)
-          .flex_none()
-          .p(px(3.0))
-          .size(px(22.0))
-          .child(div().size_full().when(is_ticked, |mark| mark.bg(palette.accent))),
-      )
-      .child(div().flex_1().min_w(px(0.0)).child(label))
-      .test_support();
+    let tick = check_box(
+      SharedString::from(format!("petition tick: {host}")),
+      label.clone(),
+      is_ticked,
+      palette,
+    )
+    .min_h(px(44.0 * self.text_scale.max(1.0)))
+    .on_click(cx.listener(move |this, _, _, cx| {
+      if let Some(panel) = this.approvals.petitions.panel_mut(&owner) {
+        panel.is_ticked = !panel.is_ticked;
+      }
+      cx.notify();
+    }))
+    .child(div().flex_1().min_w(px(0.0)).child(label))
+    .test_support();
     let no = self.petition_button(host, Act::No, "No, I did not", true, cx);
     let yes = self.petition_button(host, Act::Yes, "Yes, save the approval", is_ticked, cx);
     div()

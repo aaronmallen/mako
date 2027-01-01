@@ -14,7 +14,12 @@ use gpui_kit::{
 use mako_model::{Item, ItemId, Named};
 
 use super::said;
-use crate::{app::Mako, palette::Palette, scroll, widget::toggled};
+use crate::{
+  app::Mako,
+  palette::Palette,
+  scroll,
+  ui::{self, check_box},
+};
 
 /// From more items than this on, a field narrows the list.
 const NARROWS: usize = 12;
@@ -127,42 +132,17 @@ impl Ticks {
         .child(format!("No {what} has that in its name."))
     });
     let rows = shown.into_iter().map(|choice| {
-      let (id, form, ring) = (choice.id, form.clone(), palette.strong);
+      let (id, form) = (choice.id, form.clone());
       let is_chosen = self.chosen.contains(&id);
       let color = if choice.is_bad { palette.warn } else { palette.muted };
-      let mark = div()
-        .border_2()
-        .border_color(palette.line)
-        .bg(palette.ground)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(crate::widget::scaled(24.0))
-        .text_color(palette.strong)
-        .when(is_chosen, |mark| mark.child("×"));
-      div()
-        .id(SharedString::from(format!("rule-{what}-{}", String::from(id))))
-        .aria_label(format!("{}, {}", choice.name, choice.note))
-        .aria_toggled(toggled(is_chosen))
-        .border_2()
-        .border_color(palette.panel)
-        .flex()
-        .focus_visible(move |style| style.border_color(ring))
-        .gap(px(12.0))
-        .items_center()
-        .min_h(px(44.0))
-        .min_w(px(0.0))
-        .px(px(10.0))
-        .py(px(4.0))
-        .role(Role::CheckBox)
+      let id_of = SharedString::from(format!("rule-{what}-{}", String::from(id)));
+      check_box(id_of, format!("{}, {}", choice.name, choice.note), is_chosen, palette)
         .when(!is_locked, |row| {
-          row.cursor_pointer().on_click(cx.listener(move |_, _, _, cx| {
+          row.on_click(cx.listener(move |_, _, _, cx| {
             form.update(cx, |form, _| of(form).toggle(id));
             cx.notify();
           }))
         })
-        .child(mark)
         .child(
           div()
             .flex()
@@ -180,6 +160,7 @@ impl Ticks {
         )
         .test_support()
         .when_some(self.rows.get(&id), |row, focus| row.track_focus(focus))
+        .when(is_locked, |row| ui::off(row, palette))
         .a11y_disabled(is_locked)
     });
     let rows: Vec<_> = rows.collect();

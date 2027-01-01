@@ -15,8 +15,11 @@ use crate::{
   app::Mako,
   format,
   palette::Palette,
-  ui::icon::{MEDIUM, UPDATE, icon},
-  widget::button,
+  ui::{
+    self, button,
+    icon::{MEDIUM, UPDATE, icon},
+    link_button, marked,
+  },
 };
 
 /// About three lines under the name of a host.
@@ -41,20 +44,15 @@ impl Mako {
         ("Update", format!("Update the agent on {name} to {newest}"))
       }
     };
-    let (wash, strong) = (palette.wash, palette.strong);
     button(SharedString::from(format!("{place}: update {name}")), spoken, palette)
-      .border_color(palette.accent)
+      .map(|button| marked(button, palette))
       .px(px(if focus.is_some() { 16.0 } else { 12.0 }))
       .text_size(palette.text_size(if focus.is_some() { 19.0 } else { 18.0 }))
       .when_some(focus, |button, focus| button.track_focus(focus))
-      .when(press == Press::Busy, |button| {
-        palette.disabled(button.cursor_default(), 0.45)
-      })
+      .when(press == Press::Busy, |button| ui::off(button, palette))
       .when(press != Press::Busy, |button| {
         let name = name.to_owned();
-        button
-          .hover(move |style| style.bg(wash).text_color(strong))
-          .on_click(cx.listener(move |this, _, _, cx| this.order_update(&name, cx)))
+        button.on_click(cx.listener(move |this, _, _, cx| this.order_update(&name, cx)))
       })
       .child(label)
       .a11y_disabled(press == Press::Busy)
@@ -254,19 +252,14 @@ impl Mako {
         let id = SharedString::from(format!("{place}: reason {name}"));
         let owner = name.to_owned();
         words.child(
-          button(id, format!("{label}, {name}"), palette)
+          link_button(id, format!("{label}, {name}"), palette)
             .aria_expanded(is_open)
-            .bg(palette.panel)
-            .border_color(palette.panel)
             .on_click(cx.listener(move |this, _, _, cx| {
               if !this.open_reasons.remove(&owner) {
                 this.open_reasons.insert(owner.clone());
               }
               cx.notify();
             }))
-            .px(px(0.0))
-            .text_color(palette.accent_ink)
-            .text_size(palette.text_size(18.0))
             .underline()
             .child(label)
             .test_support(),

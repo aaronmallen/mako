@@ -15,8 +15,11 @@ use crate::{
   leave::Way,
   markdown::{Document, View},
   scroll,
-  ui::icon::{LARGE, UPDATE, icon},
-  widget::button,
+  ui::{
+    Kind, button, button_of,
+    icon::{LARGE, UPDATE, icon},
+    marked,
+  },
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -321,8 +324,7 @@ impl Mako {
         .whitespace_normal()
         .h_auto()
         .min_h(px(44.0 * self.text_scale.max(1.0)))
-        .bg(palette.wash)
-        .border_color(palette.accent)
+        .map(|chip| marked(chip, palette))
         .occlude()
         .on_click(cx.listener(|this, _, _, cx| {
           this.updates.is_shown = true;
@@ -528,7 +530,8 @@ impl Mako {
           action,
           Action::Install | Action::News | Action::OpenPage | Action::Restart
         );
-        button(SharedString::from(format!("{place}: {label}")), label, palette)
+        let kind = if is_main { Kind::Main } else { Kind::Plain };
+        button_of(kind, SharedString::from(format!("{place}: {label}")), label, palette)
           .max_w_full()
           .whitespace_normal()
           .when(palette.face.custom, |b| {
@@ -536,9 +539,6 @@ impl Mako {
           })
           .on_click(cx.listener(move |this, _, window, cx| this.run_update_action(action, window, cx)))
           .px(px(16.0))
-          .when(is_main, |button| {
-            button.bg(palette.accent).text_color(palette.on_accent)
-          })
           .child(label)
           .test_support()
           .when(matches!(action, Action::News), |button| {

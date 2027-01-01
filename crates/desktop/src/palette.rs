@@ -349,10 +349,6 @@ impl Palette {
   }
 
   /// What fills a button: the color of text, thin enough to let the color behind it through.
-  #[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the parts that use it come with the next changes")
-  )]
   pub fn soft(&self) -> Rgba {
     Rgba {
       a: 0.1,

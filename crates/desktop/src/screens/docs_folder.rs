@@ -24,7 +24,8 @@ use super::{Screen, options::Page};
 use crate::{
   app::Mako,
   format,
-  widget::{button, heading, link, panel, panel_header},
+  ui::{self, Kind, button, button_of, link, main_button},
+  widget::{heading, panel, panel_header},
 };
 
 /// How many letters of a long path show, from its end.
@@ -147,9 +148,8 @@ impl Mako {
       .child(div().max_w_full().text_color(palette.muted).child(why))
       .child(div().max_w_full().text_color(palette.muted).child(WARNING))
       .child(
-        button("docs-first-pick", label, palette)
-          .border_color(palette.accent)
-          .when(is_waiting, |button| palette.disabled(button.cursor_default(), 0.4))
+        main_button("docs-first-pick", label, palette)
+          .when(is_waiting, |button| ui::off(button, palette))
           .on_click(cx.listener(|this, _, window, cx| {
             if this.docs_folder.has_window {
               this.pick_folder(cx);
@@ -221,7 +221,7 @@ impl Mako {
           .children(folder.as_ref().filter(|folder| is_cut(folder)).map(|_| {
             let is_open = state.is_path_open;
             let label = if is_open { "Show less" } else { "Show all of it" };
-            link("docs-path-more".into(), label, palette)
+            link("docs-path-more", label, palette)
               .aria_expanded(is_open)
               .on_click(cx.listener(|this, _, _, cx| {
                 this.docs_folder.is_path_open = !this.docs_folder.is_path_open;
@@ -509,8 +509,7 @@ impl Mako {
           .flex_wrap()
           .gap(px(8.0))
           .child(
-            button("docs-ask-yes", yes, palette)
-              .border_color(palette.accent)
+            main_button("docs-ask-yes", yes, palette)
               .on_click(cx.listener(|this, _, _, cx| match this.docs_folder.ask.take() {
                 Some(Ask::Change {
                   folder, ..
@@ -537,9 +536,9 @@ impl Mako {
   fn docs_buttons(&self, has_folder: bool, is_outside: bool, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let is_off = self.docs_folder.is_waiting;
-    let choice = |id: &'static str, label: &'static str, act: fn(&mut Self, &mut Context<Self>)| {
-      button(id, label, palette)
-        .when(is_off, |button| palette.disabled(button.cursor_default(), 0.4))
+    let choice = |id: &'static str, label: &'static str, kind, act: fn(&mut Self, &mut Context<Self>)| {
+      button_of(kind, id, label, palette)
+        .when(is_off, |button| ui::off(button, palette))
         .when(!is_off, |button| {
           button.on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
         })
@@ -563,8 +562,7 @@ impl Mako {
       })
       .when(!is_outside && !has_folder, |buttons| {
         buttons.child(
-          choice("docs-pick", "Pick a folder…", Self::pick_folder)
-            .border_color(palette.accent)
+          choice("docs-pick", "Pick a folder…", Kind::Main, Self::pick_folder)
             .test_support()
             .a11y_disabled(is_off),
         )
@@ -576,12 +574,12 @@ impl Mako {
         };
         buttons
           .child(
-            choice("docs-change", "Change…", Self::pick_folder)
+            choice("docs-change", "Change…", Kind::Plain, Self::pick_folder)
               .test_support()
               .a11y_disabled(is_off),
           )
           .child(
-            choice("docs-stop", "Stop using it", stop)
+            choice("docs-stop", "Stop using it", Kind::Plain, stop)
               .test_support()
               .a11y_disabled(is_off),
           )

@@ -1,0 +1,132 @@
+//! Buttons. Each one is a pill of at least 44 pixels that grows with the text. A click leaves the focus where it was,
+//! and the keyboard shows as a ring that takes no room.
+
+use gpui_kit::{
+  BoxShadow, Div, ElementId, FontWeight, InteractiveElement, MouseButton, ParentElement, Rgba, Role, SharedString,
+  Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Toggled, div, point, prelude::FluentBuilder, px,
+};
+
+use super::icon::{MEDIUM, dot};
+use crate::{palette::Palette, ui, widget::scaled};
+
+/// What a button stands for.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum Kind {
+  /// The one that does what the page or the form is for.
+  Main,
+  Plain,
+  /// The second press of something that cannot be undone.
+  Sure,
+}
+
+/// A plain button. The label is what a screen reader says, and the caller adds what it shows.
+pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
+  button_of(Kind::Plain, id, label, palette)
+}
+
+pub fn button_of(
+  kind: Kind,
+  id: impl Into<ElementId>,
+  label: impl Into<SharedString>,
+  palette: &Palette,
+) -> Stateful<Div> {
+  let (ring, wash) = (palette.strong, palette.wash);
+  let button = pressed(id, label, palette).px(px(14.0)).rounded(ui::corner::FULL);
+  let filled = |button: Stateful<Div>, fill, ink| {
+    button
+      .bg(fill)
+      .focus_visible(move |style| ring_on(style, ring, ink))
+      .text_color(ink)
+  };
+  match kind {
+    Kind::Main => filled(button, palette.accent, palette.on_accent),
+    Kind::Plain => button
+      .bg(palette.soft())
+      .hover(move |style| style.bg(wash))
+      .text_color(palette.text),
+    Kind::Sure => filled(button, palette.warn, palette.panel),
+  }
+}
+
+/// A round button that shows the dot of a host.
+pub fn gem_button(
+  id: impl Into<ElementId>,
+  label: impl Into<SharedString>,
+  color: Rgba,
+  chosen: bool,
+  palette: &Palette,
+) -> Stateful<Div> {
+  round_button(id, label, palette)
+    .aria_toggled(toggled(chosen))
+    .when(chosen, |button| marked(button, palette))
+    .child(dot(MEDIUM, color))
+}
+
+pub fn main_button(id: impl Into<ElementId>, label: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
+  button_of(Kind::Main, id, label, palette)
+}
+
+/// Gives a plain button the look of one that is switched on, or that somebody should see.
+pub fn marked(button: Stateful<Div>, palette: &Palette) -> Stateful<Div> {
+  button
+    .bg(palette.wash)
+    .border_color(palette.accent)
+    .text_color(palette.strong)
+}
+
+/// What all that can be pressed shares: its size, its words, the keyboard and the pointer. Its edge has no color until
+/// it has the keyboard.
+pub(super) fn pressed(id: impl Into<ElementId>, label: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
+  let ring = palette.strong;
+  div()
+    .id(id)
+    .aria_label(label)
+    .border_2()
+    .cursor_pointer()
+    .flex()
+    .flex_none()
+    .focus_visible(move |style| style.border_color(ring))
+    .font_weight(FontWeight::SEMIBOLD)
+    .gap(ui::gap::WORD)
+    .h(scaled(44.0))
+    .items_center()
+    .justify_center()
+    .min_h(px(44.0))
+    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+    .role(Role::Button)
+    .tab_index(0)
+    .text_size(ui::text::BUTTON)
+    .whitespace_nowrap()
+}
+
+/// The ring on a strong fill. A line in the color of the text parts the two, since they can be nearly as bright.
+pub(super) fn ring_on(style: StyleRefinement, ring: Rgba, ink: Rgba) -> StyleRefinement {
+  style.border_color(ring).shadow(vec![BoxShadow {
+    blur_radius: px(0.0),
+    color: ink.into(),
+    inset: true,
+    offset: point(px(0.0), px(0.0)),
+    spread_radius: px(4.0),
+  }])
+}
+
+/// A round button for one icon or one sign.
+pub fn round_button(id: impl Into<ElementId>, label: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
+  button(id, label, palette).min_w(px(44.0)).px(px(0.0)).w(scaled(44.0))
+}
+
+/// A button that stays on or off.
+pub fn toggle_button(
+  id: impl Into<ElementId>,
+  label: impl Into<SharedString>,
+  is_on: bool,
+  palette: &Palette,
+) -> Stateful<Div> {
+  button(id, label, palette)
+    .aria_toggled(toggled(is_on))
+    .when(is_on, |button| marked(button, palette))
+}
+
+pub const fn toggled(on: bool) -> Toggled {
+  if on { Toggled::True } else { Toggled::False }
+}

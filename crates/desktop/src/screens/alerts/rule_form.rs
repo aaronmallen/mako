@@ -28,7 +28,8 @@ use crate::{
   app::Mako,
   format,
   palette::Palette,
-  widget::{button, heading, segment},
+  ui::{self, button},
+  widget::heading,
 };
 
 /// How long a value has to stay over its limit in a new rule, in minutes.
@@ -856,31 +857,17 @@ impl RuleFields {
     palette: &Palette,
     cx: &Context<Mako>,
   ) -> Div {
-    let is_locked = draft.is_locked;
-    let buttons = choices
-      .into_iter()
-      .enumerate()
-      .map(|(index, (label, is_chosen, choice))| {
-        let form = self.0.clone();
-        let id = SharedString::from(format!("{title}: {label}"));
-        segment(id, label, is_chosen, index + 1 == COUNT, palette)
-          .when(is_locked, |button| palette.disabled(button.cursor_default(), 0.6))
-          .on_click(cx.listener(move |_, _, window, cx| {
-            form.update(cx, |draft, cx| choose(draft, choice, window, cx));
-            cx.notify();
-          }))
-          .test_support()
-      });
-    labelled(title, palette).child(
-      div().flex().child(
-        div()
-          .border_2()
-          .border_color(palette.line)
-          .flex()
-          .flex_wrap()
-          .children(buttons),
-      ),
-    )
+    let buttons = choices.into_iter().map(|(label, is_chosen, choice)| {
+      let form = self.0.clone();
+      let id = SharedString::from(format!("{title}: {label}"));
+      ui::choice(id, label, is_chosen, palette)
+        .on_click(cx.listener(move |_, _, window, cx| {
+          form.update(cx, |draft, cx| choose(draft, choice, window, cx));
+          cx.notify();
+        }))
+        .test_support()
+    });
+    labelled(title, palette).child(div().flex().child(ui::choices(buttons, draft.is_locked, palette)))
   }
 
   fn destinations(&self, draft: &Draft, mako: &Mako, cx: &Context<Mako>) -> Div {
@@ -914,7 +901,7 @@ impl RuleFields {
       .whitespace_normal()
       .h_auto()
       .min_h(px(44.0 * mako.text_scale.max(1.0)))
-      .when(!can_add, |button| button.text_color(palette.muted))
+      .when(!can_add, |button| ui::off(button, palette))
       .when(can_add, |button| {
         button.on_click(cx.listener(|this, _, window, cx| this.add_destination_for_rule(window, cx)))
       })

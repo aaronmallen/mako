@@ -27,7 +27,8 @@ use crate::{
   app::Mako,
   format,
   palette::Palette,
-  widget::{button, panel, panel_header, panel_title},
+  ui::{self, button, marked},
+  widget::{panel, panel_header, panel_title},
 };
 
 /// From this age on, a message that waits is one that did not arrive at first. The watcher waits as long after a failure.
@@ -187,7 +188,7 @@ impl Mako {
             .whitespace_normal()
             .h_auto()
             .min_h(px(44.0 * self.text_scale.max(1.0)))
-            .when(!can_add, |button| button.text_color(palette.muted))
+            .when(!can_add, |button| ui::off(button, palette))
             .when(can_add, |button| {
               button.on_click(cx.listener(|this, _, window, cx| {
                 this.add_destination(ServiceKind::Discord, window, cx);
@@ -508,7 +509,7 @@ impl Mako {
         spoken,
         palette,
       )
-      .when(is_going, |button| button.text_color(palette.muted))
+      .when(is_going, |button| ui::off(button, palette))
       .when(!is_going, |button| {
         button.on_click(cx.listener(move |this, _, _, cx| this.dismiss_lost(id, cx)))
       })
@@ -709,7 +710,7 @@ impl Mako {
                   format!("{label}: {name}"),
                   palette,
                 )
-                .border_color(palette.accent)
+                .map(|button| marked(button, palette))
                 .on_click(cx.listener(move |this, _, window, cx| {
                   if asking {
                     this.omit_destination(id, cx)

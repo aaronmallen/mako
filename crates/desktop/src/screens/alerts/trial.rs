@@ -17,7 +17,11 @@ use super::{
   destinations::{Tone, reason},
   said, words,
 };
-use crate::{app::Mako, format, widget::button};
+use crate::{
+  app::Mako,
+  format,
+  ui::{self, button, marked},
+};
 
 /// How long after a test the next one to the same destination waits, in milliseconds.
 const PAUSE: i64 = 5_000;
@@ -71,8 +75,8 @@ impl Mako {
       format!("{label}: {name}"),
       palette,
     )
-    .when(is_fresh && !is_off, |button| button.border_color(palette.accent))
-    .when(is_off, |button| button.text_color(palette.muted))
+    .when(is_fresh && !is_off, |button| marked(button, palette))
+    .when(is_off, |button| ui::off(button, palette))
     .when(!is_off, |button| {
       button.on_click(cx.listener(move |this, _, _, cx| this.send_test(id, cx)))
     })

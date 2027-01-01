@@ -12,7 +12,8 @@ use crate::{
   app::Mako,
   markdown::View,
   news::News,
-  widget::{arrows, badge, button, heading, open_page, panel, panel_header},
+  ui::{badge, button, link_button},
+  widget::{arrows, heading, open_page, panel, panel_header},
 };
 
 /// What changed in every version. It is part of the program, so Help needs neither a file nor a network.
@@ -246,14 +247,12 @@ impl Mako {
       } else {
         format!("Show all {} changes", news.changes)
       };
-      let (ink, wash) = (palette.strong, palette.wash);
       button("news-more", label.clone(), palette)
         .max_w_full()
         .whitespace_normal()
         .h_auto()
         .min_h(px(44.0 * self.text_scale.max(1.0)))
         .aria_expanded(is_open)
-        .hover(move |style| style.bg(wash).text_color(ink))
         .on_click(cx.listener(|this, _, _, cx| {
           this.help.is_open = !this.help.is_open;
           cx.notify();
@@ -261,15 +260,9 @@ impl Mako {
         .child(label)
         .test_support()
     });
-    let (ink, wash) = (palette.strong, palette.wash);
-    let all = button("all-versions", "All versions, opens in your browser", palette)
-      .bg(palette.panel)
-      .border_color(palette.panel)
-      .hover(move |style| style.bg(wash).text_color(ink))
+    let all = link_button("all-versions", "All versions, opens in your browser", palette)
       .on_click(|_, _, cx| open_page(CHANGELOG_PAGE, cx))
-      .px(px(0.0))
       .role(Role::Link)
-      .text_color(palette.accent_ink)
       .child(div().underline().child("All versions"))
       .child(arrows("↗", palette.accent_ink))
       .test_support();

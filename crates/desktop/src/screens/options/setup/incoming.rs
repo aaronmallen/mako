@@ -21,7 +21,7 @@ use crate::{
     Screen,
     docs_folder::{Pick, typed_path},
   },
-  widget::button,
+  ui::{self, button, marked},
 };
 
 #[derive(Default)]
@@ -115,8 +115,8 @@ impl Mako {
         let label = if empty { "Remove all of it" } else { "Replace it" };
         buttons = buttons.child(
           button("import-yes", label, palette)
-            .border_color(color)
-            .when(off, |b| palette.disabled(b.cursor_default(), 0.4))
+            .map(|b| marked(b, palette).border_color(color))
+            .when(off, |b| ui::off(b, palette))
             .when(!off, |b| {
               b.on_click(cx.listener(|this, _, window, cx| this.leave(Way::Import, window, cx)))
             })
