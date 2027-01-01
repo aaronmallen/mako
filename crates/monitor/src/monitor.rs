@@ -4813,7 +4813,8 @@ pub mod tests {
           wait("no name", || {
             monitor.hosts()[0].host().key_owner().as_deref() == Some(stand_in::OWNER)
           });
-          wait("the save did not fail", || server.calls("core.subscribe") > 0);
+          // Mako takes one event after the other, and a reading comes after the owner that it could not save.
+          wait("no reading", || monitor.hosts()[0].snapshot().is_some());
           std::fs::remove_dir(&path).unwrap();
           std::fs::rename(&aside, &path).unwrap();
           assert_eq!(saved_owner(&monitor).0.as_deref(), Some(""));

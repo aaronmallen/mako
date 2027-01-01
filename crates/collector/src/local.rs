@@ -586,8 +586,11 @@ mod tests {
           let read = std::thread::scope(|scope| {
             let over = &over;
             scope.spawn(move || {
-              begun.wait();
-              over.store(is_over, Ordering::Relaxed);
+              // A slow computer can end the other one before it begins.
+              if is_over {
+                begun.wait();
+                over.store(true, Ordering::Relaxed);
+              }
               // One that nobody ends comes to its own end here, and then the result is a text.
               let _ = ended.recv_timeout(LONG);
               drop(hold);
