@@ -4,7 +4,7 @@
 //! state folder. Only the user of the agent can read that file, so whoever knows the secret is that user. Each side
 //! proves that it knows it, and the agent goes first: another program at the port learns nothing and cannot answer.
 
-use std::{io::ErrorKind, net::Ipv4Addr, path::Path, time::Duration};
+use std::{collections::VecDeque, io::ErrorKind, net::Ipv4Addr, path::Path, time::Duration};
 
 use mako_model::{ApprovalId, Bytes};
 use mako_updater::Updater;
@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
   io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
   net::{TcpListener, TcpStream},
+  sync::oneshot,
   time::{Instant, timeout, timeout_at},
 };
 
@@ -31,6 +32,8 @@ const QUESTION_LIMIT: u64 = 4096;
 /// How long a command waits while the agent saves something, since a disk can be slow.
 const SAVE_PATIENCE: Duration = Duration::from_secs(30);
 const STEP: Duration = Duration::from_millis(50);
+/// How many connections may be open that have not shown yet that they know the secret. A command needs a moment for that.
+const STRANGERS: usize = 64;
 
 /// What the agent says to a question.
 #[derive(Debug, Deserialize, Serialize)]
@@ -97,18 +100,26 @@ impl Control {
     open.await.map_err(Refusal::Way)
   }
 
-  /// Answers commands for as long as the agent runs.
+  /// Answers commands for as long as the agent runs. Every program on this computer can connect, so when too many say
+  /// nothing of use, the oldest of them goes.
   pub async fn serve(self, requests: Requests) {
+    let mut strangers = VecDeque::new();
     loop {
       let Ok((stream, _)) = self.listener.accept().await else {
         tokio::time::sleep(Duration::from_secs(1)).await;
         continue;
       };
       let (requests, secret) = (requests.clone(), self.secret);
+      strangers.retain(|stranger: &oneshot::Sender<()>| !stranger.is_closed());
+      if strangers.len() >= STRANGERS {
+        strangers.pop_front();
+      }
+      let (stay, leave) = oneshot::channel();
+      strangers.push_back(stay);
       // A command that hangs holds up nothing but its own task, and that ends soon.
       tokio::spawn(async move {
         let line = Line::new(stream, secret);
-        let _ = answer(line, requests).await;
+        let _ = answer(line, requests, leave).await;
       });
     }
   }
@@ -322,9 +333,12 @@ pub async fn ask(folder: &Path, question: Question) -> Result<Answer, Trouble> {
   }
 }
 
-/// Lets a command that knows the secret ask one question.
-async fn answer(mut line: Line, requests: Requests) -> std::io::Result<()> {
-  let (question, randoms) = timeout(PATIENCE, hear_question(&mut line)).await??;
+/// Lets a command that knows the secret ask one question. Until it has asked, it may have to leave.
+async fn answer(mut line: Line, requests: Requests, leave: oneshot::Receiver<()>) -> std::io::Result<()> {
+  let (question, randoms) = tokio::select! {
+    heard = timeout(PATIENCE, hear_question(&mut line)) => heard??,
+    _ = leave => return Ok(()),
+  };
   let said = match serde_json::from_str(&question) {
     // A disk can block, and the change goes on even when the command has gone.
     Ok(question) => tokio::task::spawn_blocking(move || carry_out(question, &requests)).await?,
@@ -493,6 +507,14 @@ mod tests {
     agent.await.unwrap_err();
   }
 
+  /// Stops the clock until the test drops what this returns, or for ten minutes if the test hangs.
+  fn stop_clock() -> std::sync::mpsc::Sender<()> {
+    tokio::time::pause();
+    let (still, ended) = std::sync::mpsc::channel();
+    tokio::task::spawn_blocking(move || ended.recv_timeout(Duration::from_secs(600)));
+    still
+  }
+
   mod ask {
     use super::*;
 
@@ -510,9 +532,7 @@ mod tests {
     #[tokio::test]
     async fn it_hears_from_the_agent_that_holds_the_folder_now() {
       // No limit ends an answer while this runs, however slow the computer is.
-      tokio::time::pause();
-      let (end, ended) = std::sync::mpsc::channel::<()>();
-      tokio::task::spawn_blocking(move || ended.recv_timeout(Duration::from_secs(600)));
+      let _still = stop_clock();
       let lab = Lab::new();
       for _ in 0..2 {
         let agent = lab.start().await;
@@ -527,7 +547,6 @@ mod tests {
         assert!(matches!(lab.list().await, Err(Trouble::NoAgent)));
         assert_eq!(started.elapsed(), Duration::ZERO);
       }
-      drop(end);
     }
 
     #[tokio::test]
@@ -752,6 +771,29 @@ mod tests {
         // The agent ends the last one, so it has as many as it takes.
         assert_eq!(strangers[39].read(&mut [0]).await.unwrap_or_default(), 0);
         assert!(lab.list().await.is_ok());
+      }
+
+      #[tokio::test]
+      async fn it_ends_the_oldest_of_too_many_that_say_nothing() {
+        // With a clock that goes, each would end by itself after a while.
+        let _still = stop_clock();
+        let lab = Lab::new();
+        let _agent = lab.start().await;
+        let place: Place = serde_json::from_slice(&std::fs::read(lab.state.join(FILE)).unwrap()).unwrap();
+        let mut strangers = Vec::new();
+        for _ in 0..3 * STRANGERS {
+          strangers.push(TcpStream::connect((Ipv4Addr::LOCALHOST, place.port)).await.unwrap());
+        }
+        // The command needs the place of one more.
+        assert!(matches!(lab.list().await, Ok(Answer::Approvals { .. })));
+        let (gone, kept) = strangers.split_at_mut(2 * STRANGERS + 1);
+        for stranger in gone {
+          assert_eq!(stranger.read(&mut [0]).await.unwrap(), 0);
+        }
+        for stranger in kept {
+          let error = stranger.try_read(&mut [0]).unwrap_err();
+          assert_eq!(error.kind(), ErrorKind::WouldBlock);
+        }
       }
     }
   }
