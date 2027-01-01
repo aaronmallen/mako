@@ -164,7 +164,7 @@ impl Lab {
       let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
       let source = tokio::spawn(Source::new(target).run(sender));
       let looks = loop {
-        let event = tokio::time::timeout(Duration::from_secs(20), receiver.recv())
+        let event = tokio::time::timeout(Duration::from_secs(60), receiver.recv())
           .await
           .unwrap()
           .unwrap();

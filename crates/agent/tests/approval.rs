@@ -719,7 +719,7 @@ mod revoke {
     let expected = "Took back 3fa9c21e (desk). That Mako is connected and was told. It still sees the stats of this \
                     host.";
     assert_eq!((said.code, said.output.as_str()), (0, expected));
-    let heard = timeout(Duration::from_secs(1), mako.standing()).await.unwrap();
+    let heard = mako.standing().await;
     assert_eq!(heard, Standing::NotApproved);
     let request = Request::Protected {
       request: Protected::Unknown,

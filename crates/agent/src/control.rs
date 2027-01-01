@@ -465,7 +465,7 @@ mod tests {
     }
 
     async fn list(&self) -> Result<Answer, Trouble> {
-      timeout(PATIENCE + Duration::from_secs(5), ask(&self.state, Question::Approvals))
+      timeout(Duration::from_secs(60), ask(&self.state, Question::Approvals))
         .await
         .unwrap()
     }
@@ -499,6 +499,10 @@ mod tests {
 
     #[tokio::test]
     async fn it_hears_from_the_agent_that_holds_the_folder_now() {
+      // No limit ends an answer while this runs, however slow the computer is.
+      tokio::time::pause();
+      let (end, ended) = std::sync::mpsc::channel::<()>();
+      tokio::task::spawn_blocking(move || ended.recv_timeout(Duration::from_secs(600)));
       let lab = Lab::new();
       for _ in 0..2 {
         let agent = lab.start().await;
@@ -511,8 +515,9 @@ mod tests {
         assert!(lab.state.join(FILE).exists());
         let started = Instant::now();
         assert!(matches!(lab.list().await, Err(Trouble::NoAgent)));
-        assert!(started.elapsed() < PATIENCE);
+        assert_eq!(started.elapsed(), Duration::ZERO);
       }
+      drop(end);
     }
 
     #[tokio::test]

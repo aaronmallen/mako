@@ -618,9 +618,13 @@ mod tests {
 
       /// Runs an agent on the runtime of the test, so that the test can step its clock.
       fn start_here() -> Self {
+        Self::start_here_at("127.0.0.1:0".parse().unwrap())
+      }
+
+      fn start_here_at(address: SocketAddr) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let identity = Identity::create(folder.path()).unwrap();
-        let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = bind(address).unwrap();
         let approvals = Approvals::open(folder::hold(folder.path()));
         let requests = Requests::new(&approvals, mako_model::fingerprint(&identity.certificate));
         let samples = sampler::start(folder.path()).0;
@@ -773,6 +777,17 @@ mod tests {
         deliver().await;
         tokio::time::advance(Duration::from_millis(250)).await;
       }
+    }
+
+    /// Runs a test while the clock stands still, so that no computer is too slow for the times of the agent. A test that
+    /// hangs gets the clock back in the end, and then the limits in it count.
+    async fn on_a_still_clock<T>(test: impl Future<Output = T>) -> T {
+      tokio::time::pause();
+      let (end, ended) = std::sync::mpsc::channel::<()>();
+      tokio::task::spawn_blocking(move || ended.recv_timeout(10 * LIMIT));
+      let result = test.await;
+      drop(end);
+      result
     }
 
     async fn say(socket: &mut Client, text: &str) {
@@ -1061,7 +1076,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
           }
         };
-        timeout(PATIENCE, gone).await.unwrap();
+        timeout(LIMIT, gone).await.unwrap();
       }
 
       #[tokio::test]
@@ -1140,132 +1155,147 @@ mod tests {
 
       #[tokio::test]
       async fn it_ends_a_connection_that_wants_nothing() {
-        let agent = Agent::start();
+        let agent = Agent::start_here();
         let (mut socket, offer) = greet(agent.dial().await).await;
         assert_eq!(offer, Some(Offer::Offered));
-        let ended = timeout(2 * PATIENCE, socket.next()).await.unwrap();
-        assert!(!matches!(ended, Some(Ok(Message::Text(_)))));
+        tokio::time::pause();
+        tokio::select! {
+          ended = socket.next() => assert!(!matches!(ended, Some(Ok(Message::Text(_))))),
+          () = pass(11) => panic!("it goes on"),
+        }
       }
 
       #[tokio::test]
       async fn it_forgets_a_mako_that_leaves_or_vanishes() {
-        let agent = Agent::start();
+        let agent = Agent::start_here();
         let left = Petition::to(&agent, "left").await;
         // This one reads nothing any more, so it answers no sign of life.
         let _silent = Petition::to(&agent, "silent").await;
+        tokio::time::pause();
         drop(left);
         let forget = async |count: usize| {
+          let start = std::time::Instant::now();
           while agent.requests.list().len() > count {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert!(start.elapsed() < LIMIT);
+            deliver().await;
           }
         };
-        timeout(PATIENCE, forget(1)).await.unwrap();
+        forget(1).await;
         assert_eq!(agent.requests.list()[0].name, "silent");
-        timeout(Duration::from_secs(30), forget(0)).await.unwrap();
+        pass(19).await;
+        assert_eq!(agent.requests.list().len(), 1);
+        pass(10).await;
+        forget(0).await;
       }
 
       /// A stranger at one address of this computer does all it can to hold every place, and a Mako comes from another.
-      #[tokio::test(flavor = "multi_thread")]
+      #[tokio::test]
       async fn it_has_room_for_a_mako_while_a_stranger_holds_every_connection() {
-        let agent = Agent::start_at("[::]:0".parse().unwrap(), UpdateOrders::Off, None, true);
-        let port = agent.address.port();
-        let stranger = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        let own = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port));
-        let certificate = agent.certificate.clone();
-        let streams = async |address| {
-          let mut socket = dial_at(address, &certificate, rustls::DEFAULT_VERSIONS).await;
-          say(&mut socket, r#"{"type":"hello"}"#).await;
-          say(&mut socket, r#"{"type":"stream","since":null}"#).await;
-          socket
-        };
-        let mut held = Vec::new();
-        for _ in 0..crate::room::LIMIT {
-          held.push(streams(stranger).await);
-        }
-        for socket in &mut held {
-          hear_snapshot(socket).await;
-        }
-        let attacks = tokio::spawn({
-          let certificate = certificate.clone();
-          async move {
-            let mut open = std::collections::VecDeque::new();
-            let mut index = 0_u64;
-            loop {
-              index += 1;
-              let mut stream = TcpStream::connect(stranger).await.unwrap();
-              match index % 4 {
-                0 => {}
-                // The start of a greeting in TLS that never goes on.
-                1 => drop(tokio::io::AsyncWriteExt::write_all(&mut stream, &[22, 3, 1]).await),
-                2 => continue,
-                _ => {
-                  let greets = tokio::spawn({
-                    let certificate = certificate.clone();
-                    async move {
-                      let mut socket = dial_at(stranger, &certificate, rustls::DEFAULT_VERSIONS).await;
-                      say(&mut socket, r#"{"type":"hello"}"#).await;
-                      say(&mut socket, r#"{"type":"stream","since":null}"#).await;
-                      std::future::pending::<()>().await;
-                    }
-                  });
-                  // The agent drops it, and then this task ends with an error.
-                  drop(greets);
-                }
-              }
-              open.push_back(stream);
-              if open.len() > 100 {
-                open.pop_front();
-              }
-              tokio::time::sleep(Duration::from_millis(2)).await;
-            }
+        on_a_still_clock(async {
+          let agent = Agent::start_here_at("[::]:0".parse().unwrap());
+          let port = agent.address.port();
+          let stranger = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+          let own = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port));
+          let certificate = agent.certificate.clone();
+          let streams = async |address| {
+            let mut socket = dial_at(address, &certificate, rustls::DEFAULT_VERSIONS).await;
+            say(&mut socket, r#"{"type":"hello"}"#).await;
+            say(&mut socket, r#"{"type":"stream","since":null}"#).await;
+            socket
+          };
+          let mut held = Vec::new();
+          for _ in 0..crate::room::LIMIT {
+            held.push(streams(stranger).await);
           }
-        });
-        let mut stats = streams(own).await;
-        hear_snapshot(&mut stats).await;
-        let socket = dial_at(own, &certificate, rustls::DEFAULT_VERSIONS).await;
-        let mut mako = Petition::new(socket, &certificate, "desk").await;
-        assert!(matches!(hear_asking(&mut mako.socket).await, Asking::Waits { .. }));
-        // A third one has room too.
-        let mut next = streams(own).await;
-        for _ in 0..5 {
+          for socket in &mut held {
+            hear_snapshot(socket).await;
+          }
+          let attacks = tokio::spawn({
+            let certificate = certificate.clone();
+            async move {
+              let mut open = std::collections::VecDeque::new();
+              let mut index = 0_u64;
+              loop {
+                index += 1;
+                let mut stream = TcpStream::connect(stranger).await.unwrap();
+                match index % 4 {
+                  0 => {}
+                  // The start of a greeting in TLS that never goes on.
+                  1 => drop(tokio::io::AsyncWriteExt::write_all(&mut stream, &[22, 3, 1]).await),
+                  2 => continue,
+                  _ => {
+                    let greets = tokio::spawn({
+                      let certificate = certificate.clone();
+                      async move {
+                        let mut socket = dial_at(stranger, &certificate, rustls::DEFAULT_VERSIONS).await;
+                        say(&mut socket, r#"{"type":"hello"}"#).await;
+                        say(&mut socket, r#"{"type":"stream","since":null}"#).await;
+                        std::future::pending::<()>().await;
+                      }
+                    });
+                    // The agent drops it, and then this task ends with an error.
+                    drop(greets);
+                  }
+                }
+                open.push_back(stream);
+                if open.len() > 100 {
+                  open.pop_front();
+                }
+                deliver().await;
+              }
+            }
+          });
+          let mut stats = streams(own).await;
           hear_snapshot(&mut stats).await;
-        }
-        hear_snapshot(&mut next).await;
-        assert!(!attacks.is_finished());
-        assert_eq!(agent.requests.list().len(), 1);
-        assert_eq!(agent.requests.confirm(mako.id), Ok(None));
-        let confirmed = Asking::Ended(Ending::Confirmed);
-        assert_eq!(hear_asking(&mut mako.socket).await, confirmed);
-        attacks.abort();
+          let socket = dial_at(own, &certificate, rustls::DEFAULT_VERSIONS).await;
+          let mut mako = Petition::new(socket, &certificate, "desk").await;
+          assert!(matches!(hear_asking(&mut mako.socket).await, Asking::Waits { .. }));
+          // A third one has room too.
+          let mut next = streams(own).await;
+          for _ in 0..5 {
+            hear_snapshot(&mut stats).await;
+          }
+          hear_snapshot(&mut next).await;
+          assert!(!attacks.is_finished());
+          assert_eq!(agent.requests.list().len(), 1);
+          assert_eq!(agent.requests.confirm(mako.id), Ok(None));
+          let confirmed = Asking::Ended(Ending::Confirmed);
+          assert_eq!(hear_asking(&mut mako.socket).await, confirmed);
+          attacks.abort();
+        })
+        .await;
       }
 
       #[tokio::test]
       async fn it_keeps_a_request_that_waits_among_a_thousand_others() {
-        let agent = Agent::start();
-        let mut mako = Petition::to(&agent, "desk").await;
-        // It answers each sign of life for as long as this takes.
-        let (stop, mut stopped) = watch::channel(());
-        let hears = tokio::spawn(async move {
-          loop {
-            tokio::select! {
-              _ = stopped.changed() => return mako,
-              message = mako.socket.next() => assert!(!message.unwrap().unwrap().is_text()),
+        on_a_still_clock(async {
+          let agent = Agent::start_here();
+          let mut mako = Petition::to(&agent, "desk").await;
+          // It must hear nothing before its end.
+          let (stop, mut stopped) = watch::channel(());
+          let hears = tokio::spawn(async move {
+            loop {
+              tokio::select! {
+                _ = stopped.changed() => return mako,
+                message = mako.socket.next() => assert!(!message.unwrap().unwrap().is_text()),
+              }
             }
+          });
+          for _ in 0..1000 {
+            let mut stranger = Petition::to(&agent, "desk").await;
+            let _ = stranger.socket.close(None).await;
           }
-        });
-        for _ in 0..1000 {
-          let mut stranger = Petition::to(&agent, "desk").await;
-          let _ = stranger.socket.close(None).await;
-        }
-        stop.send(()).unwrap();
-        let mut mako = hears.await.unwrap();
-        let list = agent.requests.list();
-        let listed = list.iter().find(|waiting| waiting.id == mako.id).unwrap();
-        assert_eq!(listed.code, mako.code);
-        assert_eq!(agent.requests.confirm(mako.id), Ok(None));
-        let confirmed = Asking::Ended(Ending::Confirmed);
-        assert_eq!(hear_asking(&mut mako.socket).await, confirmed);
-        assert_eq!(agent.approvals.list().len(), 1);
+          stop.send(()).unwrap();
+          let mut mako = hears.await.unwrap();
+          let list = agent.requests.list();
+          let listed = list.iter().find(|waiting| waiting.id == mako.id).unwrap();
+          assert_eq!(listed.code, mako.code);
+          assert_eq!(agent.requests.confirm(mako.id), Ok(None));
+          let confirmed = Asking::Ended(Ending::Confirmed);
+          assert_eq!(hear_asking(&mut mako.socket).await, confirmed);
+          assert_eq!(agent.approvals.list().len(), 1);
+        })
+        .await;
       }
 
       #[tokio::test]
@@ -2352,13 +2382,11 @@ mod tests {
       #[test]
       fn it_shows_two_makos_a_failure_and_then_an_update() {
         let wait = |what: &str, is_done: &dyn Fn() -> bool| {
-          for _ in 0..1000 {
-            if is_done() {
-              return;
-            }
+          let start = std::time::Instant::now();
+          while !is_done() {
+            assert!(start.elapsed() < LIMIT, "{what}");
             std::thread::sleep(Duration::from_millis(20));
           }
-          panic!("{what}");
         };
         let lab = tokio::runtime::Runtime::new().unwrap().block_on(Lab::current());
         let address = lab.agent.address;
@@ -2508,16 +2536,15 @@ mod tests {
       while snapshot.tasks_pending() {
         snapshot = next(None).await;
       }
-      let after = next(None).await;
-      assert!(!after.tasks_pending() && after.at() - snapshot.at() > 500);
-      let mut before = next(Some(r#"{"type":"pace","interval_ms":100}"#)).await;
-      loop {
-        let snapshot = next(None).await;
-        if snapshot.at() - before.at() < 500 {
-          break;
-        }
-        before = snapshot;
+      agent.wait_for_paces(&[]).await;
+      assert!(!next(None).await.tasks_pending());
+      next(Some(r#"{"type":"pace","interval_ms":100}"#)).await;
+      agent.wait_for_paces(&[100]).await;
+      for _ in 0..5 {
+        next(None).await;
       }
+      // A pace that nobody reads any more ends at its next reading.
+      assert_eq!(agent.samples.paces(), [100]);
     }
 
     #[tokio::test]
@@ -2713,22 +2740,16 @@ mod tests {
 
     #[tokio::test]
     async fn it_sends_a_slow_client_the_first_snapshot_at_once() {
-      let agent = Agent::start();
-      let mut fast = agent.connect().await.0;
-      hear_snapshot(&mut fast).await;
+      let address = "127.0.0.1:0".parse().unwrap();
+      let agent = Agent::start_on(address, UpdateOrders::Off, None, false, Samples::still);
+      // Nobody reads the host after this.
+      let snapshot = mako_model::Snapshot::default().with_at(10_000);
+      agent.samples.sample(10, || snapshot);
       let mut slow = agent.dial().await;
       say(&mut slow, r#"{"type":"hello"}"#).await;
       hear::<Response>(&mut slow).await.unwrap();
       say(&mut slow, r#"{"type":"stream","since":null,"interval_ms":10000}"#).await;
-      // The one that it gets at once is from the last step of ten seconds, and waits there already.
-      let step = agent.samples.subscribe(Some(10_000)).next().await.unwrap();
-      let Response::Snapshot {
-        snapshot: step,
-      } = serde_json::from_str(&step).unwrap()
-      else {
-        panic!("no snapshot");
-      };
-      assert!(hear_snapshot(&mut slow).await.at() <= step.at());
+      assert_eq!(hear_snapshot(&mut slow).await.at(), 10_000);
     }
 
     #[tokio::test]
