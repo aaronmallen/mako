@@ -810,9 +810,11 @@ mod tests {
   #[cfg(unix)]
   mod script {
     use std::{
-      io::{BufRead, BufReader, Lines, Write},
+      io::{BufRead, BufReader, Write},
       path::Path,
-      process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+      process::{Child, ChildStdin, Command, Stdio},
+      sync::mpsc,
+      time::Duration,
     };
 
     use pretty_assertions::assert_eq;
@@ -823,7 +825,7 @@ mod tests {
     struct Host {
       child: Child,
       input: Option<ChildStdin>,
-      output: Lines<BufReader<ChildStdout>>,
+      output: mpsc::Receiver<String>,
     }
 
     impl Host {
@@ -835,9 +837,12 @@ mod tests {
           command.env("PATH", path);
         }
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let (sender, output) = mpsc::channel();
+        std::thread::spawn(move || lines.map_while(Result::ok).try_for_each(|line| sender.send(line)));
         let mut host = Self {
           input: child.stdin.take(),
-          output: BufReader::new(child.stdout.take().unwrap()).lines(),
+          output,
           child,
         };
         host.send(script);
@@ -845,8 +850,9 @@ mod tests {
         host
       }
 
-      fn line(&mut self) -> String {
-        self.output.next().unwrap().unwrap()
+      /// The next line. The limit only ends a test that hangs.
+      fn line(&self) -> String {
+        self.output.recv_timeout(Duration::from_secs(120)).unwrap()
       }
 
       /// Asks for this many readings, one after the other.
@@ -857,7 +863,7 @@ mod tests {
         };
         for index in 0..count {
           if index == 1 {
-            std::thread::sleep(std::time::Duration::from_millis(210));
+            std::thread::sleep(Duration::from_millis(210));
           }
           self.send(&format!("ping {index}\n{}", Group::All.request()));
           assert_eq!(self.line(), format!("@@ pong {index}"));
@@ -1067,7 +1073,7 @@ mod tests {
         std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
       }
       let script = super::super::script(true)
-        .replace("timeout 30", "timeout 1")
+        .replace("timeout 30 \"$@\"", "timeout 1 \"$@\"")
         .replace("within df", "within test-df")
         .replace("within ps", "within test-ps");
       for shell in shells() {
@@ -1103,16 +1109,25 @@ mod tests {
     fn it_goes_on_while_a_reading_hangs() {
       let folder = without_awk();
       let check = |shell: &[&str], path| {
-        let mut host = Host::start(shell, &with_reading("echo; sleep 2; echo"), path);
+        // A reading ends when this file goes, so none ends by itself before the second one starts.
+        let hold = tempfile::NamedTempFile::new().unwrap();
+        let wait = format!("while [ -e '{}' ]; do sleep 0.1; done", hold.path().display());
+        let mut host = Host::start(shell, &with_reading(&format!("echo; {wait}; echo")), path);
         host.send(Group::All.request());
         while host.line() != "all <" {}
         host.send("nonsense\n\nread nothing\n");
         host.send(Group::All.request());
-        let lines: Vec<String> = (0..7).map(|_| host.line()).collect();
-        // The second one starts before the first one ends.
-        let second = lines.iter().position(|line| line == "all <").unwrap();
-        let end = lines.iter().position(|line| line == "all >").unwrap();
-        assert!(second < end, "{shell:?} {lines:?}");
+        loop {
+          let line = host.line();
+          assert_ne!(line, "all >", "{shell:?}");
+          if line == "all <" {
+            break;
+          }
+        }
+        drop(hold);
+        for _ in 0..2 {
+          while host.line() != "all >" {}
+        }
       };
       std::thread::scope(|scope| {
         for shell in shells() {
