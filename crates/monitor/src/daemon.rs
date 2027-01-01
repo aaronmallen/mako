@@ -212,9 +212,6 @@ fn rules(report: &WatcherReport) -> Vec<RuleHosts> {
 }
 
 #[cfg(test)]
-mod leaks;
-
-#[cfg(test)]
 mod tests {
   use super::*;
 
@@ -384,4 +381,6 @@ mod tests {
       assert_eq!(key(false).unwrap(), Some(Secret::new("zq-new")));
     }
   }
+
+  mod run_with;
 }

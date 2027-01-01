@@ -1,4 +1,4 @@
-# Each field that the watcher may say to a Mako on its way, after the type of the answer. `daemon/leaks.rs` fails on any
+# Each field that the watcher may say to a Mako on its way, after the type of the answer. `daemon/tests/run_with.rs` fails on any
 # other one. Before you add a field here, make sure that it holds no secret, and no address that others than the Mako
 # with the secret of the way can see.
 
