@@ -21,6 +21,8 @@ use crate::{
 
 /// The volume of macOS that holds the files of a person. It shares its space with "/", which Mako shows.
 const DATA_VOLUME: &str = "/System/Volumes/Data";
+/// How far ahead of the clock of Mako a reading may be, in milliseconds. Two clocks run apart a little in a long time.
+const FARTHEST: i64 = 300_000;
 /// How long the client waits for the next message of an agent, or for its next answer to a ping.
 const PATIENCE: Duration = Duration::from_secs(20);
 /// The time between two snapshots of an agent that nobody asks for less.
@@ -244,6 +246,7 @@ pub async fn run(
                 let at = reading.at().saturating_add(behind);
                 reading.with_at(at)
               })
+              .filter(|reading| is_possible(reading.at()))
               .collect(),
           ))
           .await
@@ -286,10 +289,15 @@ pub async fn run(
       Response::Snapshot {
         snapshot,
       } => {
+        let at = snapshot.at().saturating_add(behind);
+        if !is_possible(at) {
+          // The newest reading ends the gap that the next history fills, so this one may not count. Somebody may have set
+          // a clock right since the greeting, and a new connection compares the two again.
+          return Err(Error::Protocol("the clock of the host is not what it was".into()));
+        }
         let is_extra = interval.is_some_and(|interval| is_too_soon(last, snapshot.at(), interval));
         if !is_extra {
           last = Some(snapshot.at());
-          let at = snapshot.at().saturating_add(behind);
           // An agent at 26.12.4 or older sends the Data volume too at times.
           let volumes = snapshot.volumes().iter().filter(|volume| volume.name() != DATA_VOLUME);
           let volumes = volumes.cloned().collect();
@@ -332,6 +340,11 @@ fn clock_gap(milliseconds: i64) -> i64 {
   } else {
     milliseconds
   }
+}
+
+/// Whether a reading can be from this time.
+fn is_possible(at: i64) -> bool {
+  (0..=mako_model::now().saturating_add(FARTHEST)).contains(&at)
 }
 
 /// Whether an agent sent this snapshot before the interval was over, by its own clock. Half a second is for the time
@@ -1492,6 +1505,28 @@ mod tests {
       assert!(matches!(link.snapshot().await, Latency::Milliseconds(_)));
     }
 
+    #[tokio::test]
+    async fn it_goes_on_after_somebody_set_the_clock_of_the_host() {
+      let started = Instant::now();
+      let mut lab = Lab::start_with_clock(None, None, -3_600_000).await;
+      while !matches!(lab.event().await, Event::Snapshot(_)) {}
+      lab.agent.script().clock = 0;
+      let mut is_back = false;
+      loop {
+        match lab.event().await {
+          Event::Connected(_) => is_back = true,
+          Event::Snapshot(snapshot) => {
+            assert!((snapshot.at() - mako_model::now()).abs() <= slack(started) + 1000);
+            if is_back {
+              break;
+            }
+          }
+          Event::Slow => panic!("no reading counts"),
+          _ => {}
+        }
+      }
+    }
+
     /// An agent that guards gives this Mako a reading each second until it approves it, whatever Mako asked for.
     #[tokio::test]
     async fn it_keeps_a_fast_pace_and_sends_no_order_while_an_agent_holds_details_back() {
@@ -1761,6 +1796,54 @@ mod tests {
       assert_eq!(agent.script().orders, 0);
     }
 
+    /// An agent whose clock is an hour or a year off has to work as any other.
+    #[tokio::test]
+    async fn it_takes_no_reading_from_before_zero_or_from_the_future() {
+      const YEAR: i64 = 365 * 24 * 3_600_000;
+      let started = Instant::now();
+      for clock in [0, 3_600_000, -YEAR, YEAR] {
+        let mut lab = Lab::start_with_clock(None, None, clock).await;
+        let near = |at: i64| (at - mako_model::now()).abs() <= slack(started);
+        let theirs = mako_model::now() + clock;
+        while !matches!(lab.event().await, Event::Snapshot(snapshot) if near(snapshot.at())) {}
+        let times = [i64::MIN, clock - 60_000, theirs - 60_000, theirs + 3_600_000, i64::MAX];
+        lab.agent.whisper(&Response::History {
+          readings: times.map(|at| Reading::default().with_at(at)).to_vec(),
+        });
+        let readings = loop {
+          if let Event::History(readings) = lab.event().await {
+            break readings;
+          }
+        };
+        assert!(
+          readings.len() == 1 && near(readings[0].at() + 60_000),
+          "{clock}: {readings:?}"
+        );
+        for (count, at) in [theirs + 3_600_000, i64::MAX, i64::MIN].into_iter().enumerate() {
+          lab.agent.whisper(&Response::Snapshot {
+            snapshot: Box::new(mako_model::Snapshot::default().with_at(at)),
+          });
+          // It connects again, and asks for the history since the last good reading.
+          let mut is_back = false;
+          loop {
+            match lab.event().await {
+              Event::Connected(_) => is_back = true,
+              Event::Snapshot(snapshot) => {
+                assert!(near(snapshot.at()), "{clock}: {}", snapshot.at());
+                if is_back {
+                  break;
+                }
+              }
+              _ => {}
+            }
+          }
+          let histories = lab.agent.script().histories.clone();
+          assert_eq!(histories.len(), count + 2);
+          assert!(near(histories[count + 1].unwrap() - clock), "{clock}: {histories:?}");
+        }
+      }
+    }
+
     #[tokio::test]
     async fn it_takes_times_that_no_clock_has() {
       for (clock, at) in [(i64::MIN / 2, i64::MAX), (i64::MAX / 2, i64::MIN)] {
@@ -1776,13 +1859,13 @@ mod tests {
         let (mut history, mut looked) = (None, None);
         while looked.is_none() {
           match lab.event().await {
-            Event::History(readings) => history = Some(readings[0].at()),
+            Event::History(readings) => history = Some(readings.len()),
             Event::Looked(time) => looked = Some(time),
             Event::Snapshot(_) | Event::Newest(_) => {}
             other => panic!("{other:?}"),
           }
         }
-        assert_eq!((history, looked), (Some(at), Some(at)));
+        assert_eq!((history, looked), (Some(0), Some(at)));
       }
     }
   }
