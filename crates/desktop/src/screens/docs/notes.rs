@@ -748,24 +748,21 @@ impl Mako {
       return self.take_saved(Ok(Ok(seen)), window, cx);
     }
     let left = if keeps_mine { theirs.text() } else { mine.to_string() };
-    if let Err(problem) = self.monitor.keep_aside(&LogOf::Host(host), FILE, &left) {
-      edit.ask = Some(Ask::Failed(problem));
-      cx.notify();
-      return;
-    }
-    if keeps_mine {
-      edit.before = theirs;
-      // The text can be the one from the start, and still the file lacks it.
-      edit.from = SharedString::from(left);
-      self.save_notes(window, cx);
-    } else {
-      self.docs.notes.drop_look(cx.background_executor().now());
-      self.docs.notes.seen = Some(Ok(Seen {
-        document: Arc::new(Document::parse(&theirs.text())),
-        notes: theirs,
-      }));
-      self.close_notes(window, cx);
-    }
+    edit.ask = None;
+    edit.saving = Some(mine);
+    let (monitor, field) = (self.monitor.clone(), edit.field.clone());
+    let keeping = cx.background_executor().spawn(async move {
+      let kept = monitor.keep_aside(&LogOf::Host(host), FILE, &left);
+      kept.map(|_| theirs)
+    });
+    cx.spawn_in(window, async move |this, cx| {
+      let kept = keeping.await;
+      let _ = this.update_in(cx, |this, window, cx| {
+        this.take_kept(&field, kept, keeps_mine, window, cx);
+      });
+    })
+    .detach();
+    cx.notify();
   }
 
   fn show_preview(&mut self, is_preview: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -798,6 +795,45 @@ impl Mako {
       })
     };
     (notes.turn, look)
+  }
+
+  /// Goes on once the text that does not stay is in a file of its own, or could not go there.
+  fn take_kept(
+    &mut self,
+    field: &Entity<TextareaState>,
+    kept: Result<Notes, Problem>,
+    keeps_mine: bool,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) {
+    let Some(edit) = self.docs.notes.edit.as_mut().filter(|edit| edit.field == *field) else {
+      return;
+    };
+    let mine = edit.saving.take();
+    cx.notify();
+    let theirs = match kept {
+      Ok(theirs) => theirs,
+      Err(problem) => {
+        edit.ask = Some(Ask::Failed(problem));
+        return;
+      }
+    };
+    if keeps_mine {
+      // The text can be the one from the start, and still the file lacks it.
+      edit.from = SharedString::from(theirs.text());
+      edit.before = theirs;
+      self.save_notes(window, cx);
+    } else if mine.as_ref() != Some(&field.read(cx).value()) {
+      // The user went on writing meanwhile, and those words are in no file.
+      edit.ask = Some(Ask::Conflict(theirs));
+    } else {
+      self.docs.notes.drop_look(cx.background_executor().now());
+      self.docs.notes.seen = Some(Ok(Seen {
+        document: Arc::new(Document::parse(&theirs.text())),
+        notes: theirs,
+      }));
+      self.close_notes(window, cx);
+    }
   }
 
   /// Takes the answer of a look, unless it is too late.
@@ -876,6 +912,20 @@ impl Mako {
       window.focus(&self.docs.notes.answer, cx);
     }
     cx.notify();
+  }
+
+  /// Answers the question about two texts, and has the user write this before the answer is done.
+  #[cfg(test)]
+  pub(crate) fn answer_conflict(
+    &mut self,
+    keeps_mine: bool,
+    then: &'static str,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) {
+    self.settle_notes(keeps_mine, window, cx);
+    let field = self.docs.notes.edit.as_ref().unwrap().field.clone();
+    field.update(cx, |field, cx| field.set_value(then, window, cx));
   }
 
   #[cfg(test)]

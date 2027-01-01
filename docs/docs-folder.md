@@ -207,6 +207,15 @@ nothing. Copy over what you want to keep, then delete the copy.
 When you pick one of two versions in Mako, it saves the other one as `notes (not kept, 27 Dec 22-43).md`, in the same
 folder. Mako does not name that one as a second copy.
 
+## Two Linux computers on one SMB share
+
+On Linux, two computers that write to one SMB share at the same time can hang: a program that opens a file there waits
+and never goes on. This happens to other programs too. Mako then goes on with your hosts, but not with its docs, and the
+"Saving" of a note does not end.
+
+Let only one Linux computer write to a docs folder on an SMB share. Give each other Mako a docs folder of its own. If it
+hangs, copy any text that is not saved, then restart the computer that hangs.
+
 ## When Mako cannot read or write
 
 Mako leaves a file alone and says so when it is not UTF-8 text, when its first comment is missing or broken, or when the

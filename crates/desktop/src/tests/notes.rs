@@ -675,6 +675,42 @@ fn it_keeps_the_open_diagram_when_a_wider_font_exceeds_the_limit() {
 }
 
 #[test]
+fn it_keeps_the_other_text_away_from_the_window_thread() {
+  let mut lab = Lab::new(1200.0, Some("One\n"));
+  lab.start("edit-notes");
+  lab.stage.write("Mine ");
+  lab.write_file("Theirs\n");
+  lab.stage.click("save-notes");
+  lab.ask();
+  let folder = lab.docs.path().join("box");
+  let asides = || {
+    let files = std::fs::read_dir(&folder).unwrap().flatten();
+    let asides = files.filter(|file| file.file_name().to_string_lossy().starts_with("notes (not kept, "));
+    let mut texts: Vec<_> = asides
+      .map(|file| std::fs::read_to_string(file.path()).unwrap())
+      .collect();
+    texts.sort();
+    texts
+  };
+  let mako = lab.stage.mako.clone();
+  let window = lab.stage.window;
+  let answer = lab.stage.cx.update_window(window, |_, window, cx| {
+    mako.update(cx, |mako, cx| mako.answer_conflict(false, "More", window, cx));
+    // The tests run the work of other threads only after this.
+    assert_eq!(asides(), [""; 0]);
+  });
+  answer.unwrap();
+  // The new text is in no file yet.
+  lab.ask();
+  assert_eq!(asides(), ["Mine One\n"]);
+  lab.stage.click("notes-theirs");
+  lab
+    .stage
+    .wait("the end of the edit", |stage| !stage.shows("save-notes"));
+  assert_eq!(asides(), ["Mine One\n", "More"]);
+}
+
+#[test]
 fn it_loses_neither_text_when_the_file_changes_meanwhile() {
   for keeps_mine in [true, false] {
     let mut lab = Lab::new(1200.0, Some("One\n"));
@@ -692,6 +728,10 @@ fn it_loses_neither_text_when_the_file_changes_meanwhile() {
     lab.stage.click(if keeps_mine { "notes-mine" } else { "notes-theirs" });
     if keeps_mine {
       lab.status("Saved at ");
+    } else {
+      lab
+        .stage
+        .wait("the end of the edit", |stage| !stage.shows("save-notes"));
     }
     assert_eq!(lab.file(), if keeps_mine { "Mine One\n" } else { "Theirs\n" });
     let files = lab.files();

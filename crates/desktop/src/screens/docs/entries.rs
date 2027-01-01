@@ -681,6 +681,25 @@ impl Mako {
     .detach();
   }
 
+  fn end_conflict(
+    &mut self,
+    at: LogPlace,
+    theirs: Theirs,
+    keeps_mine: bool,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) {
+    if !keeps_mine {
+      self.read_log_now(at, None, cx);
+      return self.close_entry(at, window, cx);
+    }
+    if let Some(writing) = &mut self.docs.log_on_mut(at).writing {
+      writing.before = Some(theirs.text);
+      writing.found = theirs.day;
+    }
+    self.save_entry(at, window, cx);
+  }
+
   fn log_ask(&self, at: LogPlace, ask: &Ask, noun: &'static str, cx: &Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
     let where_to = match self.docs.log_on(at).writing.as_ref().map(|writing| &*writing.log) {
@@ -816,22 +835,42 @@ impl Mako {
     };
     let theirs = theirs.clone();
     let mine = writing.field.read(cx).value();
-    let left = if keeps_mine { &theirs.text } else { mine.as_str() };
     // After a move alone, no words are left over.
-    if theirs.text != mine.trim()
-      && let Err(problem) = self.monitor.keep_aside(&writing.log, FILE, left)
-    {
-      writing.ask = Some(Ask::Failed(problem));
-      return cx.notify();
+    if theirs.text == mine.trim() {
+      return self.end_conflict(at, theirs, keeps_mine, window, cx);
     }
-    if keeps_mine {
-      writing.before = Some(theirs.text);
-      writing.found = theirs.day;
-      self.save_entry(at, window, cx);
+    let left = if keeps_mine {
+      theirs.text.clone()
     } else {
-      self.read_log_now(at, None, cx);
-      self.close_entry(at, window, cx);
-    }
+      mine.to_string()
+    };
+    let ask = writing.ask.take();
+    writing.is_saving = true;
+    let (monitor, log, form) = (self.monitor.clone(), writing.log.clone(), writing.form.clone());
+    let keeping = cx
+      .background_executor()
+      .spawn(async move { monitor.keep_aside(&log, FILE, &left) });
+    cx.spawn_in(window, async move |this, cx| {
+      let kept = keeping.await;
+      let _ = this.update_in(cx, |this, window, cx| {
+        let writing = this.docs.log_on_mut(at).writing.as_mut();
+        let Some(writing) = writing.filter(|writing| writing.form == form) else {
+          return;
+        };
+        writing.is_saving = false;
+        cx.notify();
+        if let Err(problem) = kept {
+          writing.ask = Some(Ask::Failed(problem));
+        } else if !keeps_mine && writing.field.read(cx).value() != mine {
+          // The user went on writing meanwhile, and those words are in no file.
+          writing.ask = ask;
+        } else {
+          this.end_conflict(at, theirs, keeps_mine, window, cx);
+        }
+      });
+    })
+    .detach();
+    cx.notify();
   }
 
   /// Goes on after a save from this form. `saved` is the text and the day that were sent.
