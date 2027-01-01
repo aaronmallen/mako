@@ -34,6 +34,14 @@ impl Lab {
     self.stage.click(SharedString::from(id));
   }
 
+  /// Copies what is in a field.
+  fn copy(&mut self, field: &'static str) -> String {
+    self.stage.click(field);
+    self.stage.press(&["ctrl-a", "ctrl-c"]);
+    let copied = self.stage.cx.update(|cx| cx.read_from_clipboard());
+    copied.unwrap().text().unwrap()
+  }
+
   /// Types in a field.
   fn fill(&mut self, field: &'static str, text: &str) {
     self.stage.click(field);
@@ -53,10 +61,24 @@ impl Lab {
       .clone()
   }
 
-  /// Saves a new rule, and waits until the form is gone.
+  /// Saves the rule, shows the setup with it as a watcher does, and waits until the form is gone. The watcher calls each
+  /// rule that it saves 40.
   fn save_rule(&mut self) {
+    let changes = self.sent();
     self.say(saved_as(id(40), Some(1)));
     self.stage.click("alert-form-save");
+    let watcher = &self.watcher;
+    self
+      .stage
+      .wait("nothing went out", |_| asked(watcher, "\"type\":\"change\"") > changes);
+    let sent: serde_json::Value = serde_json::from_str(&self.last_sent()).unwrap();
+    let edit = &sent["instruction"]["edit"]["rule"];
+    let rule = edit.get("add").unwrap_or_else(|| &edit["replace"]["value"]);
+    let mut shown = (*self.stage.monitor.watcher().shown().as_ref().unwrap().watching).clone();
+    shown.setup.rules.retain(|rule| rule.id() != id(40));
+    let rule = serde_json::from_value(rule.clone()).unwrap();
+    shown.setup.rules.push(Item::new(id(40), rule));
+    self.show(shown);
     self.pass("the form stays", |stage| !stage.shows("alert-form"));
   }
 
@@ -363,7 +385,10 @@ fn it_goes_to_the_saved_rule_and_asks_nothing_about_an_untouched_one() {
   lab.stage.click("alert-form-cancel");
   lab.box_says("Discard what you typed?");
   lab.stage.click("notice-Keep editing");
-  lab.save_rule();
+  // The setup with the rule comes only after Mako stopped waiting for it.
+  lab.say(saved_as(id(40), Some(1)));
+  lab.stage.click("alert-form-save");
+  lab.pass("the form stays", |stage| !stage.shows("alert-form"));
   let mut list = watching();
   let rule = Rule::new("Updates", Condition::Update, RuleHosts::Every, Vec::new(), None);
   list.setup.rules.push(Item::new(id(40), rule));
@@ -566,10 +591,12 @@ fn it_keeps_the_exact_temperature_in_every_unit() {
         lab.sentence().contains(&words(shown, shown.limit(limit))),
         "{unit:?} {shown:?}"
       );
+      assert_eq!(lab.copy("rule-limit"), shown.limit(limit).to_string());
       // The unit can change while the form is open.
       for other in UNITS.into_iter().filter(|_| step == number) {
         lab.set_unit(other);
         assert!(lab.sentence().contains(&words(other, other.limit(limit))));
+        assert_eq!(lab.copy("rule-limit"), other.limit(limit).to_string());
       }
       lab.fill("rule-name", &format!("{name} new"));
       lab.save_rule();
