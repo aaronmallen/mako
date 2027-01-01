@@ -185,23 +185,29 @@ enum State {
 
 #[cfg(test)]
 pub mod tests {
-  use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+  use std::sync::{
+    Condvar, Mutex,
+    atomic::{AtomicUsize, Ordering},
+  };
 
   use super::*;
 
   /// Whether each look at a file goes on for good, as on a share that hangs. Each test has a process of its own.
-  static IS_HELD: AtomicBool = AtomicBool::new(false);
+  static IS_HELD: Mutex<bool> = Mutex::new(false);
+  /// Tells the looks that nobody holds them any more.
+  static LET_GO: Condvar = Condvar::new();
   /// How often the window waited for a look.
   static WAITS: AtomicUsize = AtomicUsize::new(0);
 
   pub fn hold(is_held: bool) {
-    IS_HELD.store(is_held, Ordering::SeqCst);
+    *IS_HELD.lock().unwrap() = is_held;
+    LET_GO.notify_all();
   }
 
   /// How long the window of a test waits. A look that nobody holds has its answer in time on a busy computer too.
   pub(super) fn patience(patience: Duration) -> Duration {
     WAITS.fetch_add(1, Ordering::SeqCst);
-    if IS_HELD.load(Ordering::SeqCst) {
+    if *IS_HELD.lock().unwrap() {
       patience
     } else {
       Duration::from_secs(60)
@@ -213,9 +219,7 @@ pub mod tests {
   }
 
   pub(super) fn wait_while_held() {
-    while IS_HELD.load(Ordering::SeqCst) {
-      std::thread::sleep(Duration::from_millis(5));
-    }
+    drop(LET_GO.wait_while(IS_HELD.lock().unwrap(), |is_held| *is_held).unwrap());
   }
 
   mod followed {
@@ -262,6 +266,16 @@ pub mod tests {
 
       use super::*;
 
+      /// Waits for the look that is under way in each mode, and takes what it found.
+      fn finish_looks(themes: &mut FollowedThemes) {
+        for is_dark in [true, false] {
+          let followed = themes.of_mut(is_dark);
+          let answer = followed.answer.take().unwrap();
+          // The limit only ends a test that hangs.
+          followed.take(answer.recv_timeout(Duration::from_secs(120)).unwrap());
+        }
+      }
+
       /// Both modes with one theme, and an answer from before under way for each.
       fn followed() -> (tempfile::TempDir, FollowedThemes) {
         let folder = tempfile::tempdir().unwrap();
@@ -299,18 +313,12 @@ pub mod tests {
         for is_dark in [true, false] {
           assert_eq!(themes.of_mut(is_dark).state, State::Shown(theme("#202020")));
         }
+        finish_looks(&mut themes);
         std::fs::write(&path, source("#303030")).unwrap();
-        let start = std::time::Instant::now();
-        while [true, false]
-          .iter()
-          .any(|is_dark| themes.of_mut(*is_dark).state != State::Shown(theme("#303030")))
-        {
-          assert!(
-            start.elapsed() < Duration::from_secs(120),
-            "the later edit does not show"
-          );
-          std::thread::sleep(Duration::from_millis(5));
-          themes.follow();
+        themes.follow();
+        finish_looks(&mut themes);
+        for is_dark in [true, false] {
+          assert_eq!(themes.of_mut(is_dark).state, State::Shown(theme("#303030")));
         }
       }
 
