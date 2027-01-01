@@ -116,6 +116,6 @@ fn it_keeps_the_counts_beside_a_long_name() {
   let name = "the-big-storage-box-in-the-hall-closet";
   let mut stage = Stage::with_size(560.0, 1330.0, vec![nas(name, &apps(12, 10, 0))]);
   let count = stage.find(format!("app-actions-{name}")).unwrap();
-  assert!(count.bounds().right() < px(24.0 + 281.0), "{:?}", count.bounds());
+  assert!(count.bounds().right() < px(24.0 + 1.08 * 281.0), "{:?}", count.bounds());
   stage.save("app-counts-narrow");
 }

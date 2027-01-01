@@ -35,7 +35,7 @@ impl Render for Page {
       .bg(palette.ground)
       .flex()
       .flex_col()
-      .font_family(crate::widget::TEXT_FONT)
+      .font_family(TEXT_FONT)
       .gap(px(12.0))
       .on_key_down(cx.listener(|page, event: &KeyDownEvent, window, cx| {
         if page.tabs.press(&event.keystroke.key, &ALL, window) {

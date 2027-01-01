@@ -13,7 +13,7 @@ use super::{Screen, approval::Line};
 use crate::{
   app::Mako,
   icon::gem,
-  widget::{PIXEL_FONT, button, panel, toggled},
+  widget::{button, panel, strong, toggled},
 };
 
 const COMMAND: &str = "mako-agent approve";
@@ -469,7 +469,7 @@ impl Mako {
   fn petition_code(&self, petition: &Petition, code: Code, window: &Window) -> Div {
     let palette = &self.palette;
     let code = code.to_string();
-    let size = (window.viewport_size().width * 0.054).clamp(px(22.0), px(36.0));
+    let size = f32::from(window.viewport_size().width * 0.064).clamp(26.0, 43.0);
     let spoken: Vec<String> = code.chars().filter(|c| *c != '-').map(String::from).collect();
     let time = time_left(petition).map(|minutes| match minutes {
       0 => ("Less than a minute left".to_owned(), palette.warn),
@@ -483,28 +483,27 @@ impl Mako {
       .gap_y(px(12.0))
       .items_center()
       .child(
-        div()
+        strong(div())
           .id(SharedString::from(format!("petition code: {}", petition.host)))
           .aria_label(format!("The code: {}", spoken.join(" ")))
           .bg(palette.ground)
           .border_2()
           .border_color(palette.line)
           .flex()
-          .font_family(PIXEL_FONT)
           .gap(px(18.0))
           .line_height(relative(1.2))
           .px(px(18.0))
           .py(px(14.0))
           .role(Role::Image)
           .text_color(palette.strong)
-          .text_size(crate::widget::scaled(f32::from(size)))
+          .text_size(crate::widget::scaled(size))
           .flex_wrap()
           .max_w_full()
-          .children(
-            code
-              .split('-')
-              .map(|group| div().flex_none().whitespace_nowrap().child(group.to_owned())),
-          )
+          .children(code.split('-').map(|group| {
+            let letters = group.chars().map(String::from);
+            let space = crate::widget::scaled(size * 0.08);
+            div().flex().flex_none().gap(space).children(letters)
+          }))
           .test_support(),
       )
       .children(time.map(|(time, color)| {

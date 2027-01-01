@@ -563,9 +563,7 @@ impl View<'_> {
             .px(px(12.0))
             .py(px(10.0))
             .role(Role::Code)
-            .when(palette.face.proportional, |code| {
-              code.font_family(crate::widget::TEXT_FONT)
-            })
+            .when_some(palette.face.code, Styled::font_family)
             .text_size(palette.text_size(19.0))
             .whitespace_nowrap()
             .child(div().flex_none().child(SelectableText::new(
@@ -717,7 +715,7 @@ impl View<'_> {
     let palette = self.palette;
     if runs
       .iter()
-      .all(|run| run.link.is_none() && !(palette.face.proportional && run.style.is_code))
+      .all(|run| run.link.is_none() && !(palette.face.code.is_some() && run.style.is_code))
     {
       let mut text = String::new();
       let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
@@ -946,9 +944,7 @@ fn styled(element: Div, style: Style, palette: &Palette) -> Div {
     .when(style.is_bold, |text| {
       text.font_weight(FontWeight::BOLD).text_color(palette.strong)
     })
-    .when(style.is_code && palette.face.proportional, |text| {
-      text.font_family(crate::widget::TEXT_FONT)
-    })
+    .when_some(palette.face.code.filter(|_| style.is_code), Styled::font_family)
     .when(style.is_code, |text| text.bg(palette.wash).text_color(palette.strong))
     .when(style.is_italic, Styled::italic)
     .when(style.is_struck, Styled::line_through)

@@ -91,11 +91,11 @@ until you quit Mako.
 
 ## Fonts and text size
 
-In Options, pick an installed font, set the text size or turn off pixel titles to use the same font for titles.
-Mako reads fonts at startup. If your font is missing, Mako uses VT323 and tries again the next time it starts.
+In Options, pick an installed font or set the text size. Mako reads fonts at startup. If your font is missing, Mako uses
+Figtree, its own font, and tries again the next time it starts.
 
-The settings are `font = "VT323"`, `text_size = "100%"` and `pixel_titles = true` by default. Choose `85%`, `100%`,
-`115%`, `130%` or `150%`. `MAKO_FONT`, `MAKO_TEXT_SIZE` and `MAKO_PIXEL_TITLES` override these settings.
+The settings are `font = "Figtree"` and `text_size = "100%"` by default. Choose `85%`, `100%`, `115%`, `130%` or `150%`.
+`MAKO_FONT` and `MAKO_TEXT_SIZE` override these settings.
 
 ## Themes
 
@@ -423,8 +423,7 @@ that you built with no update key, does not. Update it with one of the last two 
 
 Mako is licensed under the [AGPLv3 License]. Copyright © 2026 [Aaron Allen].
 
-The [Press Start 2P] and [VT323] fonts are under the SIL Open Font License. Their terms sit beside them in
-`crates/desktop/assets/fonts`.
+The [Figtree] font is under the SIL Open Font License. Its terms sit beside it in `crates/desktop/assets/fonts`.
 
 [Aaron Allen]: https://aaronmallen.me
 [AGPLv3 License]: LICENSE
@@ -433,10 +432,9 @@ The [Press Start 2P] and [VT323] fonts are under the SIL Open Font License. Thei
 [discord-badge]:
 https://img.shields.io/discord/1441938388780585062?style=for-the-badge&logo=discord&logoColor=white&label=Discord&labelColor=%235865F2
 [discord-link]: https://discord.gg/PqQdhf9VMF
+[Figtree]: https://github.com/erikdkennedy/figtree
 [mako.aaronmallen.dev]: https://mako.aaronmallen.dev
-[Press Start 2P]: https://fonts.google.com/specimen/Press+Start+2P
 [release-badge]: https://aaronmallen.dev/aaron/mako/badges/release.svg?style=for-the-badge
 [releases]: https://aaronmallen.dev/aaron/mako/releases
 [sponsor-badge]: https://img.shields.io/github/sponsors/aaronmallen?style=for-the-badge
 [sponsor-link]: https://github.com/sponsors/aaronmallen
-[VT323]: https://fonts.google.com/specimen/VT323

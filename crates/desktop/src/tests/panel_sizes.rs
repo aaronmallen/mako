@@ -225,7 +225,7 @@ fn it_stops_at_both_limits() {
           stage.resize(width, 6000.0);
         }
         if scale > 1.0 {
-          stage.fit_text(crate::widget::PIXEL_FONT, false, scale);
+          stage.fit_text(WIDE_FONT, scale);
         }
         let end = stage.hold("height-0-0", -3000.0);
         let chip = stage.label("size-chip").unwrap();

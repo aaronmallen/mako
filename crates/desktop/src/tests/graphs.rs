@@ -271,9 +271,9 @@ fn it_keeps_latency_separate_from_traffic() {
 fn it_keeps_the_box_in_view_at_each_text_size() {
   let mut stage = Stage::with_size(560.0, 1100.0, hosts());
   stage.wait("no fonts", |stage| stage.read(|mako| !mako.fonts.families.is_empty()));
-  for name in [crate::widget::PIXEL_FONT, crate::widget::TEXT_FONT] {
+  for name in [WIDE_FONT, TEXT_FONT] {
     for scale in [0.85, 1.5] {
-      stage.fit_text(name, false, scale);
+      stage.fit_text(name, scale);
       stage.press(&["home"]);
       if stage.area("chart-CPU").bottom() > px(1100.0) {
         stage.press(&["pagedown"]);

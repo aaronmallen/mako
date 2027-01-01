@@ -207,7 +207,7 @@ fn it_fits_the_code_in_whole_groups_at_both_text_sizes() {
         bounds.left() >= px(24.0) && bounds.right() <= px(width - 24.0),
         "{bounds:?}"
       );
-      let line = (width * 0.054).min(36.0) * scale * 1.2;
+      let line = (width * 0.064).min(43.0) * scale * 1.2;
       let height = f32::from(bounds.size.height) - 32.0;
       assert!(
         (height - line).abs() < 1.0 || (height - 2.0 * line - 18.0).abs() < 1.0,

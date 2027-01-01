@@ -21,8 +21,8 @@ pub use left_approval::{LeftApproval, LeftReason};
 pub use mako_model::{SourceType, Temperature};
 pub use own_key::{KeyError, load_key, make_key, replace_key};
 pub use settings::{
-  Clock, DiskScale, DocsTab, GraphSmoothing, History, InstallUpdates, Mode, NetworkScale, NetworkUnits, Panel, Redraw,
-  Settings, TextSize, Units,
+  Clock, DiskScale, DocsTab, GraphSmoothing, History, InstallUpdates, Mode, NetworkScale, NetworkUnits, OLD_FONT,
+  Panel, Redraw, Settings, TextSize, Units,
 };
 pub use theme::{Theme, ThemeError};
 pub use theme_text::{new_theme, recolor};

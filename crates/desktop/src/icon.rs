@@ -279,7 +279,7 @@ type Arrow = [&'static str; 6];
 
 pub type Icon = [&'static str; 11];
 
-/// Draws the arrows the text font lacks, or nothing for any other character.
+/// Draws an arrow, or nothing for any other character.
 pub fn arrow(character: char, color: Rgba) -> Option<impl IntoElement> {
   let rows = match character {
     '←' => &ARROW_LEFT,

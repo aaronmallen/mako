@@ -277,14 +277,6 @@ impl Mako {
             Settings::with_text_size,
             cx,
           ),
-          self.option(
-            "Pixel titles",
-            "Off draws titles in the font above",
-            settings.pixel_titles(),
-            &ON_OFF,
-            Settings::with_pixel_titles,
-            cx,
-          ),
         ],
       ))
   }
@@ -331,7 +323,6 @@ impl Mako {
     let key = match label {
       "Graph titles" => Some("graph_titles"),
       "Text size" => Some("text_size"),
-      "Pixel titles" => Some("pixel_titles"),
       _ => None,
     }
     .filter(|key| File::is_set_outside(key));
@@ -353,7 +344,7 @@ impl Mako {
             segment(id, name, value == now, index == last, palette)
               .when(key.is_none(), |button| {
                 button.on_click(cx.listener(move |this, _, window, cx| {
-                  if matches!(label, "Text size" | "Pixel titles") {
+                  if label == "Text size" {
                     this.options.reveal.set(Some(label));
                   }
                   this.change_settings(|settings| set(settings, value.clone()), window, cx);

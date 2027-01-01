@@ -127,7 +127,7 @@ fn it_gives_each_panel_a_low_the_normal_and_a_tall_height() {
     for hosts in kinds {
       let mut stage = page(width, &[], None, hosts());
       if scale != 1.0 {
-        stage.fit_text(crate::widget::PIXEL_FONT, false, scale);
+        stage.fit_text(WIDE_FONT, scale);
       }
       for pair in [["cpu", "gpu"], ["memory", "storage"], ["network", "tasks"]] {
         let heights = [Some(1), None, Some(2400)].map(|height| {

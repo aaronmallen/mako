@@ -8,7 +8,7 @@ const OVERDRAW: Pixels = px(400.0);
 /// The rows of a page and how far down it the user is. The first item of its list is the top of the page and the last one
 /// is its foot. The rows are between them.
 pub struct LongPage<T> {
-  layout: Option<(Pixels, Option<SharedString>, bool, bool)>,
+  layout: Option<(Pixels, Option<SharedString>, bool)>,
   row_height: Pixels,
   rows: Vec<T>,
   state: ListState,
@@ -82,12 +82,7 @@ impl<T: Row> LongPage<T> {
   /// Drop old measurements but keep the first visible row and its focus.
   pub fn size_for(&mut self, window: &Window, fonts: &crate::fonts::Fonts, custom: bool) {
     let height = crate::widget::scaled(39.0).to_pixels(window.rem_size());
-    let layout = (
-      window.viewport_size().width,
-      fonts.name.clone(),
-      fonts.plain_titles,
-      custom,
-    );
+    let layout = (window.viewport_size().width, fonts.name.clone(), custom);
     if height != self.row_height || self.layout.as_ref() != Some(&layout) {
       let at = self.state.logical_scroll_top();
       self.layout = Some(layout);

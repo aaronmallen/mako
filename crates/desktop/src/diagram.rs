@@ -322,7 +322,7 @@ mod tests {
   fn style() -> Style {
     Style {
       fill: 0x123456,
-      font: "VT323".into(),
+      font: "Figtree".into(),
       line: 0xabcdef,
       size: 20.,
       text: 0xffffff,

@@ -48,7 +48,6 @@ fn it_has_every_option_in_one_tab() {
     ("orb", OptionsPage::Look),
     ("font", OptionsPage::Look),
     ("Text size: 100%", OptionsPage::Look),
-    ("Pixel titles: On", OptionsPage::Look),
     ("Clock: 24h", OptionsPage::Graphs),
     ("Temperature: K", OptionsPage::Graphs),
     ("Sizes: Base 2", OptionsPage::Graphs),

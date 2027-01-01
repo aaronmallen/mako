@@ -34,7 +34,8 @@ impl Stage {
   fn height_of(&mut self, graph: &str) -> f32 {
     self
       .find(format!("graph-{graph}"))
-      .map(|graph| graph.bounds().size.height.into())
+      // A row whose text ends at half a pixel gets a whole height with its first change.
+      .map(|graph| f32::from(graph.bounds().size.height).round())
       .unwrap()
   }
 
@@ -274,7 +275,7 @@ fn it_stops_at_both_limits() {
   for (width, scale) in [(1360.0, 1.0), (1360.0, 1.5), (560.0, 1.0)] {
     let mut stage = page(width, 1600.0, NORMAL);
     if scale > 1.0 {
-      stage.fit_text(crate::widget::PIXEL_FONT, false, scale);
+      stage.fit_text(WIDE_FONT, scale);
     }
     let end = stage.hold("height-0-0", -900.0);
     let least = stage.height_of("CPU");

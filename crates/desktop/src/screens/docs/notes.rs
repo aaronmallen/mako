@@ -206,9 +206,9 @@ impl Mako {
         .and_then(|seen| seen.as_ref().ok())
         .map(|seen| seen.document.clone())
     };
-    let custom = self.palette.face.custom;
-    let scale = self.text_scale * if custom { 0.8 } else { 1. };
-    notes.drawings.sync(document, self.palette, &self.fonts, scale, cx);
+    notes
+      .drawings
+      .sync(document, self.palette, &self.fonts, self.text_scale * 0.8, cx);
   }
 
   /// The panel with the notes: to read, or to write.
@@ -568,9 +568,7 @@ impl Mako {
               .bg(palette.ground)
               .border_2()
               .border_color(palette.line)
-              .when(palette.face.proportional, |field| {
-                field.font_family(crate::widget::TEXT_FONT)
-              })
+              .when_some(palette.face.code, Styled::font_family)
               // Tab goes to the next button and types nothing.
               .capture_action(cx.listener(|_, _: &IndentInline, window, cx| {
                 window.focus_next(cx);

@@ -15,6 +15,7 @@ use mako_monitor::{HostState, Status};
 use super::{GAP, Range, name};
 use crate::{
   app::Mako,
+  diagram::paint::shape,
   format,
   icon::gem,
   palette::Palette,
@@ -109,7 +110,7 @@ impl Mako {
   /// Fills the row, and finds the keyboard a new place when what had it goes away.
   pub(super) fn follow_legend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     let names: Vec<String> = self.hosts.iter().map(|host| host.host().name().clone()).collect();
-    let shown = fitting(&self.legend_widths(), page_width(window), self.width_scale());
+    let shown = fitting(&self.legend_widths(), page_width(window), self.letter_scale());
     let count = names.len();
     let legend = &mut self.overview.legend;
     let held = legend
@@ -177,8 +178,8 @@ impl Mako {
     let more = if rest == 0 {
       -BETWEEN
     } else {
-      let least = (rest.to_string().len() + 1) as f32 * CHARACTER * self.width_scale() + 32.0;
-      more_width(rest, self.width_scale()).min((room - taken).max(least))
+      let least = (rest.to_string().len() + 1) as f32 * CHARACTER * self.letter_scale() + 32.0;
+      more_width(rest, self.letter_scale()).min((room - taken).max(least))
     };
     let mut left = GAP + page_width(window) - taken - more;
     let entries = self.hosts[..shown].iter().zip(&widths).map(|(host, width)| {
@@ -236,7 +237,6 @@ impl Mako {
     let has_ring = legend.focus.get(&name).is_some_and(|focus| has_ring(focus, window));
     let is_named = has_ring || legend.pointed.as_ref() == Some(&name);
     let is_cut = name.chars().count() > LONGEST_NAME;
-    let needs_name = is_cut || palette.face.custom || self.text_scale > 1.0;
     let short = if is_cut {
       let start: String = name.chars().take(LONGEST_NAME - 1).collect();
       format!("{start}…")
@@ -248,6 +248,7 @@ impl Mako {
     } else {
       palette.muted
     };
+    let needs_name = is_cut || self.is_too_wide(&name, window);
     let pointed = name.clone();
     legend_button(
       SharedString::from(format!("legend-{name}")),
@@ -314,6 +315,18 @@ impl Mako {
     .when_some(legend.focus.get(&name), |entry, focus| entry.track_focus(focus))
   }
 
+  /// Whether a name needs more than the room of its entry, as one with many wide letters does.
+  fn is_too_wide(&self, name: &str, window: &Window) -> bool {
+    let size = self.palette.text_size(18.0).to_pixels(window.rem_size());
+    let font = self.fonts.text_font(self.palette.face.custom);
+    let width = shape(window.text_system(), name, font, size.into()).width;
+    f32::from(width) > name.chars().count() as f32 * CHARACTER * self.letter_scale()
+  }
+
+  fn letter_scale(&self) -> f32 {
+    self.text_scale * self.palette.face.width()
+  }
+
   /// What a host says now or at the pointer, as it shows and as a screen reader says it.
   fn legend_value(&self, host: &HostState) -> (String, String) {
     let metric = self.legend_metric();
@@ -343,7 +356,7 @@ impl Mako {
     let width = |host: &HostState| {
       let name = host.host().name().chars().count().min(LONGEST_NAME);
       // The edges, the space inside them, the gem and the space around the name.
-      ((name as f32 + self.value_room()) * CHARACTER * self.width_scale()).ceil() + 58.0
+      ((name as f32 + self.value_room()) * CHARACTER * self.letter_scale()).ceil() + 58.0
     };
     self.hosts.iter().map(width).collect()
   }
@@ -380,9 +393,9 @@ impl Mako {
         button.bg(palette.wash).text_color(palette.accent_ink)
       })
       .child(
-        if width < (count.to_string().len() + 6) as f32 * CHARACTER * self.width_scale() + 32.0 {
+        if width < (count.to_string().len() + 6) as f32 * CHARACTER * self.letter_scale() + 32.0 {
           format!("+{count}")
-        } else if width < more_width(count, self.width_scale()) {
+        } else if width < more_width(count, self.letter_scale()) {
           format!("+{count} more")
         } else {
           label
@@ -466,7 +479,8 @@ fn fitting(widths: &[f32], room: f32, scale: f32) -> usize {
 /// The whole name of a host, above an entry whose left edge is this far from that of the window.
 fn full_name(name: String, left: f32, window: &Window, palette: &Palette) -> Div {
   let size = window.viewport_size();
-  let wide = (name.chars().count() as f32 * CHARACTER).ceil() + 26.0;
+  let letters = palette.text_width(name.chars().count() as f32 * CHARACTER);
+  let wide = f32::from(letters.to_pixels(window.rem_size())).ceil() + 26.0;
   let words = div()
     .id("full-name")
     .aria_label(name.clone())

@@ -117,7 +117,7 @@ fn it_wraps_beside_the_icons() {
   for (width, scale) in [(480.0, 1.0), (1360.0, 1.5)] {
     let mut stage = Stage::without_titles(width, ALONE, full());
     if scale > 1.0 {
-      stage.fit_text(crate::widget::PIXEL_FONT, false, scale);
+      stage.fit_text(WIDE_FONT, scale);
     }
     for (panel, parts) in [
       ("Cpu", &["CPU graph: Busiest core", "chart-Cpu"][..]),

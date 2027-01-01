@@ -17,6 +17,9 @@ use crate::{
   setup::{Destination, Waiting},
 };
 
+/// The font that Mako drew in up to 26.12. A file that names it means Mako's own font.
+pub const OLD_FONT: &str = "VT323";
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(into = "String", try_from = "String")]
 pub enum Clock {
@@ -328,9 +331,6 @@ pub struct Settings {
   #[getset(get = "pub")]
   panel_order: Vec<Panel>,
   #[getset(get_copy = "pub")]
-  #[serde(deserialize_with = "pixel_titles")]
-  pixel_titles: bool,
-  #[getset(get_copy = "pub")]
   redraw: Redraw,
   #[getset(get_copy = "pub")]
   temperature: Temperature,
@@ -603,7 +603,6 @@ impl Default for Settings {
       orb: None,
       overview: Layout::default(),
       panel_order: Panel::ALL.to_vec(),
-      pixel_titles: true,
       redraw: Redraw::default(),
       temperature: Temperature::default(),
       text_size: TextSize::default(),
@@ -647,9 +646,10 @@ pub enum Units {
 
 fn font<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
   Ok(match Option::<Lenient<String>>::deserialize(deserializer)? {
+    Some(Lenient::Known(name)) if name == OLD_FONT => None,
     Some(Lenient::Known(name)) if !name.trim().is_empty() && !name.contains(char::is_control) => Some(name),
     Some(_) => {
-      log::warn!("Invalid font. Mako uses VT323.");
+      log::warn!("Invalid font. Mako uses its own.");
       None
     }
     None => None,
@@ -672,13 +672,6 @@ fn orb<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Gem>, D::Err
     }
     None => None,
   })
-}
-
-fn pixel_titles<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-  Ok(bool::deserialize(deserializer).unwrap_or_else(|_| {
-    log::warn!("Invalid pixel_titles. Mako uses pixel titles.");
-    true
-  }))
 }
 
 fn text_size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<TextSize, D::Error> {

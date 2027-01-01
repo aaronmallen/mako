@@ -160,7 +160,7 @@ fn main() {
   });
 }
 
-/// Sets up the widget kit and the two pixel fonts. The theme names its font first, or the kit looks for a system font
+/// Sets up the widget kit and the font. The theme names its font first, or the kit looks for a system font
 /// and panics on a machine that has none it knows.
 fn prepare(cx: &mut App) {
   let mut theme = Theme::default();
@@ -178,12 +178,14 @@ fn prepare(cx: &mut App) {
     theme.font_family = TEXT_FONT.into();
     theme.mono_font_family = TEXT_FONT.into();
   });
-  let fonts = [
-    &include_bytes!("../assets/fonts/PressStart2P-Regular.ttf")[..],
-    &include_bytes!("../assets/fonts/VT323-Regular.ttf")[..],
+  let weights = [
+    &include_bytes!("../assets/fonts/Figtree-Regular.ttf")[..],
+    &include_bytes!("../assets/fonts/Figtree-Medium.ttf")[..],
+    &include_bytes!("../assets/fonts/Figtree-SemiBold.ttf")[..],
+    &include_bytes!("../assets/fonts/Figtree-Bold.ttf")[..],
   ];
-  if let Err(error) = cx.text_system().add_fonts(fonts.map(Cow::Borrowed).to_vec()) {
-    log::error!("cannot load the fonts: {error}");
+  if let Err(error) = cx.text_system().add_fonts(weights.map(Cow::Borrowed).to_vec()) {
+    log::error!("cannot load the font: {error}");
   }
 }
 

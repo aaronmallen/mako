@@ -29,6 +29,7 @@ use crate::{
   leave::Way,
   screens::{Screen, options::Page as OptionsPage},
   secret_field::SecretField,
+  widget::TEXT_FONT,
 };
 
 struct NoAssets;
@@ -112,6 +113,8 @@ const HANG: Duration = Duration::from_secs(120);
 const LOOKS: usize = 60;
 /// How far the clock of a test goes on with each look at what it waits for.
 const STEP: Duration = Duration::from_millis(50);
+/// A font with very wide letters. What holds it holds any font that a user picks.
+const WIDE_FONT: &str = "Press Start 2P";
 
 /// Wakes the thread of a test.
 struct Unpark(std::thread::Thread);
@@ -158,6 +161,9 @@ impl Stage {
       current_headless_renderer,
     );
     cx.update(crate::prepare);
+    let wide = include_bytes!("../tests-data/PressStart2P-Regular.ttf");
+    let wide = cx.update(|cx| cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(&wide[..])]));
+    wide.unwrap();
     let options = WindowOptions {
       focus: false,
       show: false,

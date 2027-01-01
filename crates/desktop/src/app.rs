@@ -39,7 +39,7 @@ use crate::{
   scroll,
   themes::FollowedThemes,
   updates::{Banner, Updates},
-  widget::{self, TEXT_FONT, button, heading},
+  widget::{self, button, heading},
 };
 
 /// Further than any page goes.
@@ -169,7 +169,6 @@ impl Mako {
       focus,
       fonts: Fonts {
         name: settings.font().clone().map(Into::into),
-        plain_titles: !settings.pixel_titles(),
         ..Fonts::default()
       },
       #[cfg(test)]
@@ -231,7 +230,12 @@ impl Mako {
     let system = cx.text_system().clone();
     let families = cx.background_executor().spawn(async move {
       let mut names = system.all_font_names();
-      names.retain(|name| !name.starts_with('.') && !name.trim().is_empty() && !name.contains(char::is_control));
+      names.retain(|name| {
+        !name.starts_with('.')
+          && !name.trim().is_empty()
+          && !name.contains(char::is_control)
+          && name != mako_config::OLD_FONT
+      });
       names.sort_by_cached_key(|name| name.to_lowercase());
       names.dedup_by(|left, right| left.to_lowercase() == right.to_lowercase());
       names.retain(|name| {
@@ -265,12 +269,8 @@ impl Mako {
     let checked = self.settings.check_for_updates();
     match self.monitor.update_settings(change) {
       Ok(settings) => {
-        if settings.font() != self.settings.font()
-          || settings.pixel_titles() != self.settings.pixel_titles()
-          || settings.text_size() != self.settings.text_size()
-        {
+        if settings.font() != self.settings.font() || settings.text_size() != self.settings.text_size() {
           self.fonts.name = settings.font().clone().map(Into::into);
-          self.fonts.plain_titles = !settings.pixel_titles();
           self.text_scale = settings.text_size().scale();
         }
         if settings.orb() != self.settings.orb() || self.orb.has_failed() {
@@ -370,11 +370,7 @@ impl Mako {
       theme.font_family = self.fonts.text_font(palette.face.custom).family;
       // The kit sets the window's rem from this on every draw.
       theme.font_size = px(16.0 * self.text_scale);
-      theme.mono_font_family = if palette.face.proportional {
-        TEXT_FONT.into()
-      } else {
-        theme.font_family.clone()
-      };
+      theme.mono_font_family = palette.face.code.map_or_else(|| theme.font_family.clone(), Into::into);
       theme.radius = px(0.0);
       palette.apply(theme);
     });
@@ -504,6 +500,7 @@ impl Mako {
     cx.notify();
   }
 
+  /// How much wider a page must be to take as many columns as at the normal text size.
   pub(crate) fn width_scale(&self) -> f32 {
     self.text_scale * if self.palette.face.custom { 1.2 } else { 1.0 }
   }

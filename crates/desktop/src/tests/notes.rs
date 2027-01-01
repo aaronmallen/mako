@@ -288,12 +288,12 @@ fn it_changes_the_diagram_font_size_and_colors_while_open() {
   let mut previous = picture(&mut lab.stage);
   let mut widths = Vec::new();
   let mako = lab.stage.mako.clone();
-  for name in [crate::widget::TEXT_FONT, crate::widget::PIXEL_FONT] {
+  for name in [TEXT_FONT, WIDE_FONT] {
     for scale in [0.85, 1.5] {
       lab.stage.cx.update(|cx| {
         mako.update(cx, |m, cx| {
           m.fonts.name = Some(name.into());
-          m.palette.face.custom = name != crate::widget::TEXT_FONT;
+          m.palette.face.custom = name != TEXT_FONT;
           m.text_scale = scale;
           cx.notify();
         })
@@ -488,9 +488,9 @@ fn it_fits_markdown_at_both_text_sizes() {
   stage.wait("the notes show", |stage| stage.shows("notes 0"));
   for width in [560.0, 1360.0] {
     stage.resize(width, 1700.0);
-    for (font, plain) in [(crate::widget::PIXEL_FONT, false), (crate::widget::TEXT_FONT, true)] {
+    for font in [WIDE_FONT, TEXT_FONT] {
       for scale in [0.85, 1.5] {
-        stage.fit_text(font, plain, scale);
+        stage.fit_text(font, scale);
         let panel = stage.area("panel-notes");
         for id in ["notes 0", "notes 4 copy", "notes 5"] {
           let bounds = stage.area(id);
@@ -499,7 +499,7 @@ fn it_fits_markdown_at_both_text_sizes() {
             "{id}: {bounds:?} {panel:?}"
           );
         }
-        stage.capture(&format!("notes-{width}-{plain}-{scale}"));
+        stage.capture(&format!("notes-{width}-{font}-{scale}"));
         for (key, id) in [("2", "software-top"), ("3", "log-top")] {
           stage.press(&[key]);
           let bounds = stage.area(id);
@@ -510,7 +510,7 @@ fn it_fits_markdown_at_both_text_sizes() {
           if key == "2" {
             assert!(stage.area("software-lookup").right() <= bounds.right());
           }
-          stage.capture(&format!("{id}-{width}-{plain}-{scale}"));
+          stage.capture(&format!("{id}-{width}-{font}-{scale}"));
         }
         stage.press(&["1"]);
       }
@@ -655,7 +655,7 @@ fn it_keeps_the_open_diagram_when_a_wider_font_exceeds_the_limit() {
   let mako = lab.stage.mako.clone();
   lab.stage.cx.update(|cx| {
     mako.update(cx, |m, cx| {
-      m.fonts.name = Some(crate::widget::PIXEL_FONT.into());
+      m.fonts.name = Some(WIDE_FONT.into());
       m.palette.face.custom = true;
       m.text_scale = 1.5;
       cx.notify();

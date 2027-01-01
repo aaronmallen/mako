@@ -33,10 +33,10 @@ fn it_fits_graphs_and_live_panels_for_every_source() {
   stage.wait("no fonts", |stage| stage.read(|mako| !mako.fonts.families.is_empty()));
   for width in [560.0, 1360.0] {
     stage.resize(width, 1750.0);
-    for (font, plain) in [(crate::widget::PIXEL_FONT, false), (crate::widget::TEXT_FONT, true)] {
+    for font in [WIDE_FONT, TEXT_FONT] {
       for scale in [0.85, 1.5] {
         stage.open(Screen::Overview);
-        stage.fit_text(font, plain, scale);
+        stage.fit_text(font, scale);
         let check = |stage: &mut Stage, id: &str| {
           let bounds = stage.find(id.into()).unwrap_or_else(|| panic!("no {id}")).bounds();
           assert!(
@@ -47,7 +47,7 @@ fn it_fits_graphs_and_live_panels_for_every_source() {
         for id in ["legend-nas-01", "CPU", "Memory", "Network", "chart-CPU"] {
           check(&mut stage, id);
         }
-        stage.capture(&format!("overview-{width}-{plain}-{scale}"));
+        stage.capture(&format!("overview-{width}-{font}-{scale}"));
         for host in ["nas-01", "media-box", "workstation", "pi", "laptop"] {
           stage.open(Screen::Host(host.into()));
           check(&mut stage, "host-name");
@@ -63,9 +63,9 @@ fn it_fits_graphs_and_live_panels_for_every_source() {
             }
           }
           if host == "nas-01" {
-            stage.capture(&format!("host-{width}-{plain}-{scale}"));
+            stage.capture(&format!("host-{width}-{font}-{scale}"));
             let height = f32::from(stage.area("host-name").size.height);
-            let expected = 27.0 * scale * if plain { 1.2 } else { 1.0 };
+            let expected = 32.4 * scale;
             assert!((height - expected).abs() <= 1.0, "{height} wanted {expected}");
             stage.press(&["f"]);
             assert!(stage.is_typing());
@@ -86,9 +86,9 @@ fn it_fits_the_server_form_and_color_picker() {
   stage.click("color-nas-01");
   for width in [560.0, 1360.0] {
     stage.resize(width, 3200.0);
-    for (font, plain) in [(crate::widget::PIXEL_FONT, false), (crate::widget::TEXT_FONT, true)] {
+    for font in [WIDE_FONT, TEXT_FONT] {
       for scale in [0.85, 1.5] {
-        stage.fit_text(font, plain, scale);
+        stage.fit_text(font, scale);
         for id in ["gem-Teal", "close-picker"] {
           let bounds = stage.area(id);
           assert!(
@@ -96,7 +96,7 @@ fn it_fits_the_server_form_and_color_picker() {
             "{id} {bounds:?}"
           );
         }
-        stage.capture(&format!("picker-{width}-{plain}-{scale}"));
+        stage.capture(&format!("picker-{width}-{font}-{scale}"));
       }
     }
   }
@@ -105,11 +105,11 @@ fn it_fits_the_server_form_and_color_picker() {
   stage.type_into("Password", "test input");
   for width in [560.0, 1360.0] {
     stage.resize(width, 3200.0);
-    for (font, plain) in [(crate::widget::PIXEL_FONT, false), (crate::widget::TEXT_FONT, true)] {
-      stage.fit_text(font, plain, 1.0);
+    for font in [WIDE_FONT, TEXT_FONT] {
+      stage.fit_text(font, 1.0);
       let normal = f32::from(stage.area("field Password").size.height);
       for scale in [0.85, 1.5] {
-        stage.fit_text(font, plain, scale);
+        stage.fit_text(font, scale);
         for id in [
           "TrueNAS API",
           "This machine",
@@ -129,7 +129,7 @@ fn it_fits_the_server_form_and_color_picker() {
         assert!((height - normal * scale).abs() <= 1.0, "{height} {normal}");
         let secret = stage.read(|mako| mako.servers.secret_named("Password")).unwrap();
         stage.cx.update(|cx| secret.read(cx).check_caret());
-        stage.capture(&format!("signin-{width}-{plain}-{scale}"));
+        stage.capture(&format!("signin-{width}-{font}-{scale}"));
       }
     }
   }
@@ -163,7 +163,7 @@ fn it_fits_the_start_error_in_a_small_window() {
         let bounds = window.find("start-title").bounds();
         assert!(bounds.right() <= px(560.0));
         assert!(
-          (f32::from(bounds.size.height) - 27.0 * scale).abs() <= 1.0,
+          (f32::from(bounds.size.height) - 32.4 * scale).abs() <= 1.0,
           "{bounds:?}"
         );
       })
@@ -173,19 +173,16 @@ fn it_fits_the_start_error_in_a_small_window() {
 
 #[test]
 fn it_fits_the_tabs_and_choices_with_both_faces() {
-  use crate::{
-    chrome::Layout,
-    widget::{PIXEL_FONT, TEXT_FONT},
-  };
+  use crate::chrome::Layout;
   let mut stage = Stage::with_size(560.0, 1200.0, Vec::new());
   stage.wait("no fonts", |stage| stage.read(|mako| !mako.fonts.families.is_empty()));
   for width in [560.0, 1360.0] {
     stage.resize(width, 1200.0);
-    for (font, plain) in [(PIXEL_FONT, false), (TEXT_FONT, true)] {
+    for font in [WIDE_FONT, TEXT_FONT] {
       for scale in [0.85, 1.0, 1.15, 1.3, 1.5] {
         stage.open(Screen::Options);
         stage.turn_options(OptionsPage::Look);
-        stage.fit_text(font, plain, scale);
+        stage.fit_text(font, scale);
         for layout in [
           Layout::Mac,
           Layout::Windows,
@@ -229,14 +226,14 @@ fn it_fits_the_tabs_and_choices_with_both_faces() {
           assert!((height - 44.0 * scale.max(1.0)).abs() <= 1.0, "{height}");
         }
         if scale == 1.5 {
-          stage.capture(&format!("options-{width}-{plain}"));
+          stage.capture(&format!("options-{width}-{font}"));
         }
         stage.open(Screen::Help);
         if scale == 1.5 {
-          stage.capture(&format!("help-{width}-{plain}"));
+          stage.capture(&format!("help-{width}-{font}"));
         }
         let height = f32::from(stage.area("whats-new").size.height);
-        let expected = 19.5 * scale * if plain { 1.2 } else { 1.0 };
+        let expected = 23.4 * scale;
         assert!((height - expected).abs() <= 1.0, "{height} wanted {expected}");
       }
     }
@@ -272,7 +269,7 @@ fn it_scales_a_line_and_keeps_buttons_at_least_as_tall() {
   for scale in [0.85_f32, 1.0, 1.15, 1.3, 1.5] {
     stage.scale_text(scale);
     stage.capture(&format!("text-{scale}"));
-    for (id, expected) in [("whats-new", 19.5 * scale), ("pause", 44.0 * scale.max(1.0))] {
+    for (id, expected) in [("whats-new", 23.4 * scale), ("pause", 44.0 * scale.max(1.0))] {
       let actual = f32::from(stage.find(id.into()).unwrap().bounds().size.height);
       assert!((actual - expected).abs() <= 1.0, "{id}: {actual} instead of {expected}");
     }

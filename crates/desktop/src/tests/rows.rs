@@ -7,7 +7,7 @@ use pretty_assertions::assert_eq;
 use super::{docs::made, *};
 
 /// The room below the graph in a panel of Overview: the times, the space around them and the edge.
-const FOOT: f32 = 48.5;
+const FOOT: f32 = 45.0;
 
 impl Stage {
   pub(super) fn area(&mut self, id: &str) -> Bounds<Pixels> {
@@ -35,8 +35,8 @@ fn line_at(height: f32, share: f32) -> f32 {
 /// Two hosts whose CPU never moves, at 30% and 60%. Neither has a GPU, and their names fill a few lines.
 fn steady_hosts() -> Vec<HostState> {
   [
-    ("the-old-tower-under-the-stairs", 30.0),
-    ("the-small-box-behind-the-television", 60.0),
+    ("the-old-tower-under-the-stairs-of-the-house", 30.0),
+    ("the-small-box-behind-the-television-upstairs", 60.0),
   ]
   .map(|(name, cpu)| {
     let now = mako_model::now();
@@ -146,7 +146,7 @@ fn it_marks_the_lines_of_a_graph_that_grew() {
     stage.turn_options(OptionsPage::Graphs);
     stage.click(SharedString::from(format!("Graph smoothing: {smoothing}")));
     stage.press(&["m"]);
-    for width in [1300.0, 800.0] {
+    for width in [1000.0, 800.0] {
       stage.resize(width, 1500.0);
       let area = stage.area("chart-CPU");
       let height = f32::from(area.size.height);

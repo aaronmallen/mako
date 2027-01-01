@@ -339,7 +339,7 @@ impl Mako {
     let title = div()
       .flex()
       .flex_wrap()
-      .gap_x(px(20.0))
+      .gap_x(px(12.0))
       .gap_y(px(12.0))
       .items_center()
       .child(
@@ -1377,7 +1377,7 @@ impl Mako {
           div()
             .text_color(palette.strong)
             .text_size(palette.text_size(26.0))
-            .min_w(crate::widget::scaled(94.0))
+            .min_w(palette.text_width(94.0))
             .text_right()
             .child(self.traffic(bytes)),
         )
@@ -1572,7 +1572,7 @@ impl Mako {
     div()
       .flex()
       .flex_wrap()
-      .gap(px(6.0))
+      .gap(px(4.0))
       .ml_auto()
       .children(
         Panel::ALL
@@ -1596,7 +1596,7 @@ impl Mako {
                 this.toggle_panel(panel, window, cx);
                 cx.notify();
               }))
-              .px(px(12.0))
+              .px(px(8.0))
               .text_size(palette.text_size(18.0))
               .map(|toggle| {
                 if behind {
@@ -1790,7 +1790,7 @@ impl Mako {
             div()
               .text_color(palette.strong)
               .text_size(palette.text_size(26.0))
-              .min_w(crate::widget::scaled(94.0))
+              .min_w(palette.text_width(94.0))
               .text_right()
               .child(format::rate(bytes)),
           )

@@ -174,13 +174,13 @@ fn it_closes_the_list_with_escape_and_leaves_the_page_where_it_is() {
 fn it_fills_the_row_and_lists_the_rest_in_the_order_of_servers() {
   let mut stage = Stage::new(lab(&LAB));
   let (row, rest) = stage.legend();
-  assert_eq!((row.len(), rest.len()), (6, 0));
-  assert_eq!(stage.label("more-hosts").unwrap(), "6 more hosts");
+  assert_eq!((row.len(), rest.len()), (5, 0));
+  assert_eq!(stage.label("more-hosts").unwrap(), "7 more hosts");
   stage.click("more-hosts");
   let (row, rest) = stage.legend();
-  assert_eq!((row.len(), rest.len()), (6, 6));
+  assert_eq!((row.len(), rest.len()), (5, 7));
   assert_eq!([row, rest].concat(), LAB);
-  for (width, shown) in [(1200.0, 5), (560.0, 1), (2560.0, 12)] {
+  for (width, shown) in [(1200.0, 4), (560.0, 1), (2560.0, 12)] {
     stage.resize(width, 900.0);
     assert_eq!(stage.read(|mako| mako.overview.legend.counts()), (shown, 12 - shown));
   }
@@ -190,7 +190,7 @@ fn it_fills_the_row_and_lists_the_rest_in_the_order_of_servers() {
 #[test]
 fn it_fits_the_last_host_to_the_pixel() {
   // The entries of both hosts, the space between them and the padding of the page.
-  let width = 174.0 + 8.0 + 210.0 + 48.0;
+  let width = 183.0 + 8.0 + 222.0 + 48.0;
   let mut stage = Stage::with_size(width, 700.0, lab(&LAB[..2]));
   assert_eq!(stage.entry("nas-01").unwrap().left(), px(24.0));
   assert_eq!(stage.entry("workstation").unwrap().right(), px(width - 24.0));
@@ -251,14 +251,14 @@ fn it_hides_a_host_in_the_list_and_moves_nothing() {
   assert!(stage.is_listing());
   assert_eq!(LAB.map(|name| stage.entry(name)), before);
   assert_eq!(stage.find("more-hosts".into()).unwrap().bounds(), button);
-  assert_eq!(stage.label("more-hosts").unwrap(), "6 more hosts, 1 hidden");
+  assert_eq!(stage.label("more-hosts").unwrap(), "7 more hosts, 1 hidden");
   let label = stage.label("legend-old-nas").unwrap();
   assert!(
     label.starts_with("old-nas, CPU ") && label.ends_with(", line hidden"),
     "{label}"
   );
   stage.click("legend-old-nas");
-  assert_eq!(stage.label("more-hosts").unwrap(), "6 more hosts");
+  assert_eq!(stage.label("more-hosts").unwrap(), "7 more hosts");
 }
 
 #[test]
@@ -316,7 +316,7 @@ fn it_looks_as_drawn_in_every_state() {
     stage.press(&["tab"]);
     stage.save(&format!("legend-pointer-{name}"));
     stage.tab_to("more");
-    stage.press(&["enter", "tab", "tab"]);
+    stage.press(&["enter", "tab", "tab", "tab"]);
     assert_eq!(stage.holder(), "rack-02-storage-shelf-07");
     assert!(stage.shows("full-name"));
     stage.save(&format!("legend-list-{name}"));
@@ -328,11 +328,11 @@ fn it_looks_as_drawn_in_every_state() {
 #[test]
 fn it_moves_the_keyboard_with_the_size_of_the_window() {
   let mut stage = Stage::new(lab(&LAB));
-  stage.tab_to("htpc");
+  stage.tab_to("build-01");
   stage.resize(1200.0, 1330.0);
   assert_eq!(stage.holder(), "more");
   stage.press(&["enter", "tab"]);
-  assert_eq!((stage.holder(), stage.is_listing()), ("htpc".into(), true));
+  assert_eq!((stage.holder(), stage.is_listing()), ("build-01".into(), true));
   // All of them fit, so the list closes and stays closed.
   stage.resize(2560.0, 1330.0);
   assert_eq!((stage.holder(), stage.is_listing()), ("router".into(), false));
@@ -465,7 +465,7 @@ fn it_shows_the_whole_name_of_a_cut_one() {
   let cut = "rack-02-storage-shelf-7";
   let long = "the-old-tower-under-the-stairs-".repeat(6);
   let mut stage = Stage::with_size(560.0, 700.0, lab(&[cut, whole, &long]));
-  assert_eq!(stage.entry(cut).unwrap().size.width, px(289.0));
+  assert_eq!(stage.entry(cut).unwrap().size.width, px(307.0));
   let check = |stage: &mut Stage, name: &str| {
     assert_eq!(stage.label("full-name").unwrap(), name);
     let (layer, entry) = (

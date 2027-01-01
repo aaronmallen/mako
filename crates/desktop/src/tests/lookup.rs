@@ -187,13 +187,13 @@ fn it_fits_the_filters_and_notices_at_both_text_sizes() {
   stage.click("lookup-why");
   for width in [560.0, 1360.0] {
     stage.resize(width, 1750.0);
-    for (font, plain) in [(crate::widget::PIXEL_FONT, false), (crate::widget::TEXT_FONT, true)] {
+    for font in [WIDE_FONT, TEXT_FONT] {
       for scale in [0.85, 1.5] {
-        stage.fit_text(font, plain, scale);
+        stage.fit_text(font, scale);
         let notice = stage.area("lookup-less");
         let title = stage.area("lookup-less-title");
         assert!(title.right() <= notice.right());
-        if plain && width == 1360.0 {
+        if font == TEXT_FONT && width == 1360.0 {
           let expected = 20.0 * 0.8 * 1.4 * scale;
           assert!((f32::from(title.size.height) - expected).abs() <= 1.0, "{title:?}");
         }
@@ -210,7 +210,7 @@ fn it_fits_the_filters_and_notices_at_both_text_sizes() {
             "{id}: {bounds:?}"
           );
         }
-        stage.capture(&format!("lookup-{width}-{plain}-{scale}"));
+        stage.capture(&format!("lookup-{width}-{font}-{scale}"));
       }
     }
   }

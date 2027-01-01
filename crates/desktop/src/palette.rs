@@ -358,12 +358,14 @@ impl Palette {
     }
   }
 
+  /// The size of text. The numbers are those of an older font, and this one is larger at the same size.
   pub fn text_size(&self, pixels: f32) -> gpui_kit::Rems {
-    crate::widget::scaled(if self.face.custom { pixels * 0.8 } else { pixels })
+    crate::widget::scaled(pixels * 0.8)
   }
 
+  /// A width that holds text.
   pub fn text_width(&self, pixels: f32) -> gpui_kit::Rems {
-    crate::widget::scaled(if self.face.custom { pixels * 1.2 } else { pixels })
+    crate::widget::scaled(pixels * self.face.width())
   }
 
   /// Moves a color toward white or black until it stands out from a panel. It keeps its hue.

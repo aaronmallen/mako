@@ -6,6 +6,7 @@
     "^crates/agent/tests-data/",
     "^crates/config/tests-data/btop/",
     "^crates/watcher/tests-data/",
-    "^crates/desktop/assets/fonts/"
+    "^crates/desktop/assets/fonts/",
+    "^crates/desktop/tests-data/"
   ]
 }

@@ -610,8 +610,7 @@ mod tests {
           names.join(" ")
         };
         // What a setup leaves out has to stand here. `overview` carries `graphs`, and the themes go beside the options.
-        let left =
-          "docs docs_links font graphs hosts left_approvals orb pixel_titles text_size theme_dark theme_light waiting";
+        let left = "docs docs_links font graphs hosts left_approvals orb text_size theme_dark theme_light waiting";
         assert_eq!(fields(&settings), both(keys(&Options::from(&settings)), left));
         assert_eq!(
           fields(host),

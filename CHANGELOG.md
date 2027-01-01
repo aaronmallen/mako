@@ -25,6 +25,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Changed
 
+- Text and titles are now in Figtree, which is easier to read. The option "Pixel titles" is gone, and titles use the
+  font you pick. A font of your own stays, and VT323 becomes Figtree.
 - Alerts now has tabs for open alerts, rules, destinations, hosts and the watcher. A tab shows "!" when something behind
   it needs a look, and "✎" while a form there is not saved. A line above the tabs says how the watcher does.
 - "Graph smoothing" in Options takes the place of "Graph style" and its pixel steps. It evens out small jumps in the

@@ -8,12 +8,12 @@ use crate::{
   palette::Palette,
 };
 
-/// The width of a character at the size of text of a page.
-const CHARACTER: f32 = 8.0;
-pub const PIXEL_FONT: &str = "Press Start 2P";
-pub const TEXT_FONT: &str = "VT323";
+/// The width of a character at the size of text of a page, in text with many digits.
+const CHARACTER: f32 = 9.0;
+/// The font that Mako brings.
+pub const TEXT_FONT: &str = "Figtree";
 
-/// Text on one line whose arrows are drawn as pixels, since the text font has none.
+/// Text on one line whose arrows are drawn as pixels.
 pub fn arrows(text: &str, color: Rgba) -> Div {
   let mut line = div().flex().items_center().text_color(color).whitespace_nowrap();
   let mut plain = String::new();
@@ -104,16 +104,10 @@ pub fn gem_button(
 }
 
 pub fn heading(text: impl Into<SharedString>, size: f32, palette: &Palette) -> Div {
-  div()
-    .when(!palette.face.plain_titles, |title| title.font_family(PIXEL_FONT))
-    .when(palette.face.plain_titles, strong)
+  strong(div())
     .line_height(relative(1.5))
     .text_color(palette.strong)
-    .text_size(if palette.face.plain_titles {
-      palette.text_size(size * 1.5)
-    } else {
-      scaled(size)
-    })
+    .text_size(palette.text_size(size * 1.5))
     .child(text.into())
 }
 
@@ -210,7 +204,7 @@ pub fn parts<const N: usize>(parts: [(String, u8); N], color: Rgba) -> Div {
       .max_w_full()
       .whitespace_normal()
   });
-  div().flex().flex_wrap().gap_x(px(CHARACTER)).children(parts)
+  div().flex().flex_wrap().gap_x(px(8.0)).children(parts)
 }
 
 /// Pixels in the design, at the window's text size.

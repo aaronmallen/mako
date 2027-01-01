@@ -1,10 +1,7 @@
 use gpui_kit::{FocusHandle, InteractiveElement, ListAlignment, ListState, Role, list};
 
 use super::*;
-use crate::{
-  scroll,
-  widget::{TEXT_FONT, scaled},
-};
+use crate::{scroll, widget::TEXT_FONT};
 
 pub(crate) struct Choices {
   active: Option<usize>,
@@ -150,7 +147,7 @@ impl Mako {
           .role(Role::ListBoxOption)
           .aria_selected(selected)
           .font_family(TEXT_FONT)
-          .text_size(scaled(19.0))
+          .text_size(palette.text_size(19.0))
           .w_full()
           .justify_start()
           .when(selected, |row| row.bg(palette.wash))
@@ -207,7 +204,7 @@ impl Mako {
         .child("Mako  CPU 42%  1.5 GiB/s")
         .when(missing, |sample| {
           let message = format!(
-            "The font “{name}” is not installed. Mako draws in VT323 until it is, and looks again when it starts."
+            "The font “{name}” is not installed. Mako draws in {TEXT_FONT} until it is, and looks again when it starts."
           );
           sample.child(
             div()

@@ -184,9 +184,9 @@ fn it_fits_the_banner_with_wide_and_narrow_text() {
   let stage = &mut lab.stage;
   for width in [560.0, 1360.0] {
     stage.resize(width, 1200.0);
-    for name in [crate::widget::PIXEL_FONT, crate::widget::TEXT_FONT] {
+    for name in [WIDE_FONT, TEXT_FONT] {
       for scale in [0.85, 1.5] {
-        stage.fit_text(name, false, scale);
+        stage.fit_text(name, scale);
         for id in ["update-title", "banner: What’s new", "banner: Later"] {
           let bounds = stage.area(id);
           assert!(

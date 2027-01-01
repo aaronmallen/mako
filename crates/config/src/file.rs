@@ -413,10 +413,21 @@ pub mod tests {
           .with_font(Some("Lab Mono".into()))
           .with_graph_titles(false)
           .with_orb(Some(crate::Gem::Custom(0x12_34_56)))
-          .with_text_size(crate::TextSize::Largest)
-          .with_pixel_titles(false);
+          .with_text_size(crate::TextSize::Largest);
         file.save(&changed, &picked).unwrap();
         assert_eq!(file.load().unwrap(), picked);
+      }
+
+      #[test]
+      fn it_keeps_the_settings_of_the_old_look_and_takes_none() {
+        let source = "font = \"VT323\"\npixel_titles = false\n";
+        let (_dir, file) = file(source);
+        let settings = file.load().unwrap();
+        assert_eq!(settings, Settings::default());
+        file
+          .save(&settings, &settings.clone().with_redraw(crate::Redraw::TWO))
+          .unwrap();
+        assert!(std::fs::read_to_string(file.path()).unwrap().starts_with(source));
       }
 
       #[test]

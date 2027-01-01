@@ -546,9 +546,9 @@ fn it_fits_rule_and_destination_fields_at_both_text_sizes() {
     }
     for width in [560.0, 1360.0] {
       stage.resize(width, 3000.0);
-      for (font, plain) in [(crate::widget::PIXEL_FONT, false), (crate::widget::TEXT_FONT, true)] {
+      for font in [WIDE_FONT, TEXT_FONT] {
         for scale in [0.85, 1.5] {
-          stage.fit_text(font, plain, scale);
+          stage.fit_text(font, scale);
           let form = stage.area("alert-form");
           for id in fields {
             let bounds = stage.area(id);
@@ -557,7 +557,7 @@ fn it_fits_rule_and_destination_fields_at_both_text_sizes() {
               "{id}: {bounds:?} in {form:?}"
             );
           }
-          show_form(stage, &format!("{add}-{width}-{plain}-{scale}"));
+          show_form(stage, &format!("{add}-{width}-{font}-{scale}"));
         }
       }
     }
@@ -575,11 +575,11 @@ fn it_fits_the_lists_and_keeps_the_draft_at_both_text_sizes() {
   let stage = &mut lab.stage;
   for width in [560.0, 1360.0] {
     stage.resize(width, 2600.0);
-    for (font, plain) in [(crate::widget::PIXEL_FONT, false), (crate::widget::TEXT_FONT, true)] {
-      stage.fit_text(font, plain, 1.0);
+    for font in [WIDE_FONT, TEXT_FONT] {
+      stage.fit_text(font, 1.0);
       let normal = f32::from(stage.area("alerts-title").size.height);
       for scale in [0.85, 1.5] {
-        stage.fit_text(font, plain, scale);
+        stage.fit_text(font, scale);
         for id in [
           "watcher-state",
           "watcher-contact",
@@ -600,7 +600,7 @@ fn it_fits_the_lists_and_keeps_the_draft_at_both_text_sizes() {
         let height = f32::from(stage.area("alerts-title").size.height);
         assert!((height - normal * scale).abs() <= 1.0, "{height} {normal}");
         assert_eq!(stage.cx.update(|cx| sample.name.read(cx).value().to_string()), "Flat");
-        show_form(stage, &format!("alerts-{width}-{plain}-{scale}"));
+        show_form(stage, &format!("alerts-{width}-{font}-{scale}"));
       }
     }
   }

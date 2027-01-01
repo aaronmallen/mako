@@ -3,26 +3,25 @@ use pretty_assertions::assert_eq;
 use super::*;
 
 impl Stage {
-  pub(super) fn fit_text(&mut self, name: &str, plain: bool, scale: f32) {
-    self.choose_font(name, plain);
+  pub(super) fn fit_text(&mut self, name: &str, scale: f32) {
+    self.choose_font(name);
     self.scale_text(scale);
     self.cx.update(|cx| {
       self.mako.update(cx, |mako, cx| {
-        mako.palette.face.custom = true;
+        mako.palette.face.custom = name != TEXT_FONT;
         cx.notify();
       })
     });
     self.draw();
   }
 
-  fn choose_font(&mut self, name: &str, plain_titles: bool) {
+  fn choose_font(&mut self, name: &str) {
     let mako = self.mako.clone();
     self
       .cx
       .update_window(self.window, |_, window, cx| {
         mako.update(cx, |mako, cx| {
           mako.fonts.name = Some(name.to_owned().into());
-          mako.fonts.plain_titles = plain_titles;
           mako.repaint(window, cx);
         });
       })
@@ -35,7 +34,7 @@ impl Stage {
 fn it_draws_each_page_when_the_font_is_missing() {
   let mut stage = Stage::new(hosts());
   let missing = "No such font for Mako";
-  stage.choose_font(missing, false);
+  stage.choose_font(missing);
   for screen in [
     Screen::Alerts,
     Screen::Help,
@@ -74,6 +73,33 @@ fn it_draws_only_the_visible_part_of_a_long_font_list() {
 }
 
 #[test]
+fn it_gives_every_digit_one_width() {
+  let mut stage = Stage::new(hosts());
+  for weight in [
+    gpui_kit::FontWeight::NORMAL,
+    gpui_kit::FontWeight::MEDIUM,
+    gpui_kit::FontWeight::SEMIBOLD,
+    gpui_kit::FontWeight::BOLD,
+  ] {
+    let widths = stage
+      .cx
+      .update_window(stage.window, |_, window, _| {
+        ('0'..='9')
+          .map(|digit| {
+            let font = gpui_kit::Font {
+              weight,
+              ..crate::fonts::Fonts::default().text_font(false)
+            };
+            crate::diagram::paint::shape(window.text_system(), &String::from(digit), font, 20.0).width
+          })
+          .collect::<Vec<_>>()
+      })
+      .unwrap();
+    assert!(widths.iter().all(|width| *width == widths[0]), "{weight:?}: {widths:?}");
+  }
+}
+
+#[test]
 fn it_keeps_choices_set_outside_mako() {
   const CHILD: &str = "MAKO_TEST_FONT_OPTIONS";
   if std::env::var_os(CHILD).is_none() {
@@ -81,7 +107,7 @@ fn it_keeps_choices_set_outside_mako() {
     let child = std::process::Command::new(std::env::current_exe().unwrap())
       .args(["--exact", &name])
       .env(CHILD, "1")
-      .env("MAKO_FONT", "VT323")
+      .env("MAKO_FONT", WIDE_FONT)
       .env("MAKO_ORB", "gold")
       .env("MAKO_TEXT_SIZE", "115%")
       .env("MAKO_PIXEL_TITLES", "false")
@@ -98,7 +124,7 @@ fn it_keeps_choices_set_outside_mako() {
   stage.open(Screen::Options);
   stage.turn_options(OptionsPage::Look);
   stage.wait("no fonts", |stage| stage.read(|mako| !mako.fonts.families.is_empty()));
-  for key in ["font", "orb", "pixel_titles", "text_size"] {
+  for key in ["font", "orb", "text_size"] {
     assert!(
       stage
         .label(&format!("{key}-outside"))
@@ -111,32 +137,26 @@ fn it_keeps_choices_set_outside_mako() {
   stage.click("orb");
   assert!(!stage.shows("orb-Blue"));
   assert_eq!(stage.monitor.settings().orb(), Some(Gem::Gold));
-  stage.click("Pixel titles: On");
   stage.click("Text size: 85%");
-  assert_eq!(
-    stage.read(|mako| (mako.text_scale, mako.palette.face.plain_titles)),
-    (1.15, true)
-  );
+  assert_eq!(stage.read(|mako| mako.text_scale), 1.15);
 }
 
 #[test]
 fn it_keeps_the_name_of_a_missing_font() {
-  let mut stage = Stage::with_themes(
-    "font='No such font for Mako'\ntext_size='130%'\npixel_titles=false",
-    &[],
-    hosts(),
-  );
+  let mut stage = Stage::with_themes("font='No such font for Mako'\ntext_size='130%'", &[], hosts());
   stage.open(Screen::Options);
   stage.turn_options(OptionsPage::Look);
   stage.wait("no warning", |stage| stage.shows("font-warning"));
   assert!(stage.label("font-warning").unwrap().contains("No such font for Mako"));
+  assert!(
+    stage
+      .label("font-warning")
+      .unwrap()
+      .contains("Mako draws in Figtree until it is")
+  );
   assert_eq!(
-    stage.read(|mako| (
-      mako.text_scale,
-      mako.palette.face.plain_titles,
-      mako.palette.face.custom
-    )),
-    (1.3, true, false)
+    stage.read(|mako| (mako.text_scale, mako.palette.face.custom)),
+    (1.3, false)
   );
 }
 
@@ -164,37 +184,40 @@ fn it_picks_the_font_and_size_in_options() {
   } else {
     stage.click("font-Press Start 2P");
   }
-  assert_eq!(
-    stage.monitor.settings().font().as_deref(),
-    Some(crate::widget::PIXEL_FONT)
-  );
-  stage.click("Pixel titles: Off");
+  assert_eq!(stage.monitor.settings().font().as_deref(), Some(WIDE_FONT));
   for size in [85, 100, 115, 130, 150] {
     stage.click(SharedString::from(format!("Text size: {size}%")));
     assert_eq!(stage.monitor.settings().text_size().scale(), size as f32 / 100.0);
   }
   assert_eq!(
-    stage.read(|mako| (
-      mako.text_scale,
-      mako.palette.face.plain_titles,
-      mako.palette.face.custom
-    )),
-    (1.5, true, true)
+    stage.read(|mako| (mako.text_scale, mako.palette.face.custom)),
+    (1.5, true)
   );
   stage.capture("font-wide");
 }
 
 #[test]
-fn it_uses_a_second_family_and_plain_titles() {
+fn it_takes_the_old_font_for_its_own() {
+  let mut stage = Stage::with_themes("font = 'VT323'\npixel_titles = false", &[], hosts());
+  stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
+  stage.wait("no fonts", |stage| stage.read(|mako| !mako.fonts.families.is_empty()));
+  assert_eq!(stage.label("font").unwrap(), "Font: Figtree");
+  assert!(!stage.shows("font-warning"));
+  assert!(!stage.read(|mako| mako.palette.face.custom));
+}
+
+#[test]
+fn it_uses_a_second_family_for_titles_too() {
   let mut stage = Stage::new(hosts());
   stage.wait("no fonts", |stage| stage.read(|mako| !mako.fonts.families.is_empty()));
   stage.open(Screen::Help);
-  let height = |stage: &mut Stage| f32::from(stage.find("whats-new".into()).unwrap().bounds().size.height);
-  let pixel = height(&mut stage);
-  stage.choose_font(crate::widget::PIXEL_FONT, false);
+  let title = |stage: &mut Stage| stage.find("whats-new".into()).unwrap().bounds().size;
+  let own = title(&mut stage);
+  stage.choose_font(WIDE_FONT);
   assert!(stage.read(|mako| mako.palette.face.custom));
-  assert_eq!(height(&mut stage), pixel);
-  stage.choose_font(crate::widget::PIXEL_FONT, true);
-  assert!((height(&mut stage) - pixel * 1.5 * 0.8).abs() <= 1.0);
-  stage.capture("plain-titles");
+  let wide = title(&mut stage);
+  assert_eq!(wide.height, own.height);
+  assert!(wide.width > own.width * 1.2, "{wide:?} {own:?}");
+  stage.capture("second-family");
 }

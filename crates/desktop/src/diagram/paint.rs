@@ -603,7 +603,7 @@ mod tests {
   fn diagram(source: &str) -> Diagram {
     let style = super::super::Style {
       fill: 0xffffff,
-      font: "VT323".into(),
+      font: "Figtree".into(),
       line: 0,
       size: 20.,
       text: 0,

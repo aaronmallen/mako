@@ -35,8 +35,7 @@ product-name = "Mako"
 resources = [
   "../../LICENSE",
   "assets/diagram-licenses.txt",
-  "assets/fonts/PressStart2P-OFL.txt",
-  "assets/fonts/VT323-OFL.txt",
+  "assets/fonts/Figtree-OFL.txt",
 ]
 
 [package.metadata.packager.appimage]

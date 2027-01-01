@@ -76,7 +76,7 @@ impl Mako {
       .child(side("redraw-minus", "100 milliseconds shorter", "−", -1))
       .child(
         div()
-          .min_w(scaled(76.0))
+          .min_w(palette.text_width(76.0))
           .text_center()
           .text_color(palette.strong)
           .child(now.to_string()),

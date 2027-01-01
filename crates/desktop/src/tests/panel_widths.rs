@@ -97,7 +97,7 @@ fn it_keeps_each_panel_wide_enough() {
       full(),
     );
     if scale > 1.0 {
-      stage.fit_text(crate::widget::PIXEL_FONT, false, scale);
+      stage.fit_text(WIDE_FONT, scale);
     }
     let least = 320.0 * stage.read(|mako| mako.width_scale());
     for (by, narrow) in [(-1200.0, 0), (1200.0, 1)] {

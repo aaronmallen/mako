@@ -91,7 +91,7 @@ fn it_keeps_each_graph_wide_enough() {
   ] {
     let mut stage = super::graph_sizes::page(1360.0, 1600.0, rows);
     if scale > 1.0 {
-      stage.fit_text(crate::widget::PIXEL_FONT, false, scale);
+      stage.fit_text(WIDE_FONT, scale);
     }
     let least = 280.0 * stage.read(|mako| mako.width_scale());
     for (by, narrow, name) in [(-900.0, 0, "CPU"), (900.0, 1, "Network")] {

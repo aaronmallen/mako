@@ -23,7 +23,7 @@ that work can be tested with no window, and a slow host cannot hold up the scree
 | `src/palette.rs`   | The colors in dark and light mode                                             |
 | `src/format.rs`    | How numbers read, such as rates, sizes and temperatures                       |
 | `src/tests/`       | Tests that open a window and use it as a person does                          |
-| `assets/`          | The fonts and icons                                                           |
+| `assets/`          | The font and icons                                                            |
 
 The window comes from [gpui], through `gpui-kit`. The tests that open one do not run on macOS, where gpui opens windows
 only from the main thread.

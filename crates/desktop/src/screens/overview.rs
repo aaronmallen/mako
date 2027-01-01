@@ -688,7 +688,7 @@ impl Mako {
           "hosts-bar",
           div().id("hosts").child(
             div()
-              .min_w(self.palette.text_width(1280.0))
+              .min_w(self.palette.text_width(1200.0))
               .text_size(palette.text_size(19.0))
               .w_full()
               .child(head)
@@ -965,7 +965,7 @@ impl Mako {
     if room < NARROW * self.text_scale {
       times = times.into_iter().step_by(2).collect();
     }
-    let character = if palette.face.custom { 13.6 } else { 6.8 } * self.text_scale;
+    let character = if palette.face.custom { 13.6 } else { 8.5 } * self.text_scale;
     while times.len() > 2 && times.iter().map(|time| time.chars().count() + 1).sum::<usize>() as f32 * character > room
     {
       times = times.into_iter().step_by(2).collect();
