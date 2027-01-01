@@ -1,9 +1,9 @@
 use std::{collections::HashMap, future::Future, time::Duration};
 
 use mako_model::{Cause, HostSource, Item, ItemId, Target, UpdateState, WatchedHost};
-use mako_sources::{Event, Source};
+use mako_sources::{Event, MOST_EVENTS, Source};
 use tokio::{
-  sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
+  sync::mpsc::{self, Sender, UnboundedReceiver, UnboundedSender},
   task::{AbortHandle, JoinSet},
   time::sleep,
 };
@@ -134,12 +134,12 @@ impl Drop for Running {
 }
 
 /// Reads one host for as long as it is wanted, and starts again when that ends in any way.
-async fn keep<F>(id: ItemId, run: impl Fn(UnboundedSender<Event>) -> F, tell: impl Fn(Event))
+async fn keep<F>(id: ItemId, run: impl Fn(Sender<Event>) -> F, tell: impl Fn(Event))
 where
   F: Future<Output = ()> + Send + 'static,
 {
   loop {
-    let (sender, mut events) = mpsc::unbounded_channel();
+    let (sender, mut events) = mpsc::channel(MOST_EVENTS);
     // The set stops its task when this function is dropped.
     let mut tasks = JoinSet::new();
     tasks.spawn(run(sender));
@@ -455,11 +455,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn it_starts_again_after_a_failure_and_after_a_stop() {
       let starts = AtomicUsize::new(0);
-      let run = |events: UnboundedSender<Event>| {
+      let run = |events: Sender<Event>| {
         let start = starts.fetch_add(1, Ordering::Relaxed);
         async move {
           assert!(start > 0, "nobody planned this");
-          events.send(Event::Snapshot(Box::default())).unwrap();
+          events.send(Event::Snapshot(Box::default())).await.unwrap();
         }
       };
       let told = std::cell::RefCell::new(Vec::new());

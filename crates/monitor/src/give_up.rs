@@ -7,7 +7,7 @@ use std::{
 
 use mako_config::{Host, Keyring, LeftApproval, LeftReason, Settings};
 use mako_model::{ApprovalId, GaveUp, KnownAgent, Outcome, Protected};
-use mako_sources::{Approval as Heard, AskKey, Event, ProtectedError, ProtectedRequests, Source};
+use mako_sources::{Approval as Heard, AskKey, Event, MOST_EVENTS, ProtectedError, ProtectedRequests, Source};
 use tokio::{
   sync::mpsc,
   time::{Instant, timeout_at},
@@ -240,28 +240,34 @@ fn same_agent(settings: &Settings, name: &str) -> Vec<String> {
 
 /// Connects to an agent for this one request, since the connection for its stats has ended with the host.
 async fn tell(source: Source, id: ApprovalId, patience: Duration) -> GiveUpEnd {
-  let (sender, mut events) = mpsc::unbounded_channel();
+  let (sender, mut events) = mpsc::channel(MOST_EVENTS);
   let deadline = Instant::now() + patience;
-  let greeting = async {
-    let mut requests = ProtectedRequests::default();
-    loop {
-      match events.recv().await? {
-        Event::Agent {
-          protected, ..
-        } => requests = protected,
-        Event::Approval(Heard::Approved(_) | Heard::NotApproved) => return Some(requests),
-        Event::Approval(_) => return None,
-        _ => {}
-      }
-    }
-  };
   let telling = async {
+    let greeting = async {
+      let mut requests = ProtectedRequests::default();
+      loop {
+        match events.recv().await? {
+          Event::Agent {
+            protected, ..
+          } => requests = protected,
+          Event::Approval(Heard::Approved(_) | Heard::NotApproved) => return Some(requests),
+          Event::Approval(_) => return None,
+          _ => {}
+        }
+      }
+    };
     let Ok(Some(requests)) = timeout_at(deadline, greeting).await else {
       return GiveUpEnd::NotPossible;
     };
-    timeout_at(deadline, ask(&requests, id, patience))
-      .await
-      .unwrap_or(GiveUpEnd::NoAnswer)
+    // The source sends nothing to the agent while its events wait for room.
+    let drain = async {
+      while events.recv().await.is_some() {}
+      std::future::pending().await
+    };
+    tokio::select! {
+      end = timeout_at(deadline, ask(&requests, id, patience)) => end.unwrap_or(GiveUpEnd::NoAnswer),
+      end = drain => end,
+    }
   };
   tokio::select! {
     end = telling => end,

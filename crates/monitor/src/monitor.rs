@@ -14,7 +14,7 @@ use mako_config::{
 };
 use mako_docs::{Answer, Noted, Notes, Page, Problem, Saved, Stamp};
 use mako_model::{ApprovalId, Averager, Cause, Key, KnownAgent, Look, Reading};
-use mako_sources::{Approval as Heard, AskKey, Event, KeyMissing, Looks, Source, Stop};
+use mako_sources::{Approval as Heard, AskKey, Event, KeyMissing, Looks, MOST_EVENTS, Source, Stop};
 use mako_store::{Change, Store};
 use tokio::{
   runtime::Runtime,
@@ -861,7 +861,7 @@ impl Monitor {
           return;
         }
       };
-      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
       let known = host.approval().cloned();
       let source = Source::new(host.target())
         .with_approval(known.clone())

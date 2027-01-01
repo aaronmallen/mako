@@ -192,7 +192,7 @@ mod tests {
     super::stand_in::{Answer, KEY, OLDER, OWNER, StandIn},
     *,
   };
-  use crate::{Event, Looks, clock::LONG};
+  use crate::{Event, Looks, MOST_EVENTS, clock::LONG};
 
   /// Fills in the answers as the documents of the API show them.
   fn answer(nas: &StandIn) {
@@ -239,7 +239,7 @@ mod tests {
   /// Runs a source until it looked, or until it sent so many snapshots and did all that was due. It counts them.
   async fn look_until(nas: &StandIn, looked: Option<i64>, most: usize) -> (Result<Inventory, String>, usize) {
     let host = Target::new("nas", &nas.address, SourceType::TrueNas).with_key_owner(Some(OWNER.into()));
-    let (sender, mut receiver) = mpsc::unbounded_channel();
+    let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
     let source = crate::Source::new(host)
       .with_looks(Looks::after(looked))
       .with_token(Some(Zeroizing::new(KEY.into())));

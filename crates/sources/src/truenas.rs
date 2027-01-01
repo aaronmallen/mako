@@ -148,7 +148,7 @@ pub async fn run(
     && certificate.as_ref() != Some(&presented)
   {
     *certificate = Some(presented.clone());
-    reporter.send(Event::Trusted(presented));
+    reporter.send(Event::Trusted(presented)).await;
   }
   if let Some(owner) = &owner {
     scram::login(&mut client, owner, token).await?;
@@ -174,7 +174,7 @@ async fn ask_once(client: &mut Client, host: &mut Target, token: &str, reporter:
     return Err(Error::MissingKeyOwner);
   }
   let (saved, mut is_saved) = mpsc::unbounded_channel();
-  reporter.send(Event::AskingKeyOwner(saved));
+  reporter.send(Event::AskingKeyOwner(saved)).await;
   is_saved.recv().await.ok_or(Error::NotSaved)?;
   *host = host.clone().with_key_owner(Some(String::new()));
   if client.call("auth.login_with_api_key", [token]).await? != Value::Bool(true) {
@@ -253,21 +253,23 @@ async fn stream(
     info: decode(reporter, "system.info", client.call("system.info", json!([])).await),
     ..State::default()
   };
-  reporter.send(Event::Connected(format!(
-    "API {version}{}",
-    if read_only { " · read-only login" } else { "" }
-  )));
+  reporter
+    .send(Event::Connected(format!(
+      "API {version}{}",
+      if read_only { " · read-only login" } else { "" }
+    )))
+    .await;
   if needs_owner
     && !reporter.is_watcher()
     && let Some(owner) = key_owner(client, host).await
   {
     *host = host.clone().with_key_owner(Some(owner.clone()));
-    reporter.send(Event::KeyOwner(owner));
+    reporter.send(Event::KeyOwner(owner)).await;
   }
   if !reporter.is_watcher() {
     let memory = state.info.as_ref().and_then(|info| info.physmem);
     match history::load(client, reporter.latest(), memory).await {
-      Ok(readings) => reporter.send(Event::History(readings)),
+      Ok(readings) => reporter.send(Event::History(readings)).await,
       Err(error) => log::warn!("{}: no history: {error}", host.name()),
     }
   }
@@ -311,13 +313,13 @@ async fn stream(
     if look.as_ref().is_some_and(Look::is_done)
       && let Some(look) = look.take()
     {
-      reporter.look(look.finish());
+      reporter.look(look.finish()).await;
     }
     let looks = reporter.looks();
     tokio::select! {
       () = looks.due(), if has_stats && look.is_none() => look = Some(Look::start(client).await?),
       () = async { if let Some(look) = &look { look.end().await } }, if look.is_some() => {
-        reporter.look(look.take().map_or_else(|| Err(String::new()), Look::finish));
+        reporter.look(look.take().map_or_else(|| Err(String::new()), Look::finish)).await;
       }
       now = refresh.tick() => {
         requests.retain(|(_, _, asked)| now - *asked < PATIENCE);
@@ -355,10 +357,12 @@ async fn stream(
         match message["method"].as_str() {
           Some("collection_update") if collection.starts_with("reporting.realtime") => {
             let metrics: Metrics = serde_json::from_value(message["params"]["fields"].clone())?;
-            updated = Instant::now();
             has_stats = true;
-            let latency = client.ping.as_ref().map_or(Latency::NoAnswer, |ping| ping.latency(updated));
-            reporter.send(Event::Snapshot(Box::new(state.snapshot(&metrics).with_latency(latency))));
+            let now = Instant::now();
+            let latency = client.ping.as_ref().map_or(Latency::NoAnswer, |ping| ping.latency(now));
+            reporter.send(Event::Snapshot(Box::new(state.snapshot(&metrics).with_latency(latency)))).await;
+            // Counts from here, since a slow listener is no fault of the host.
+            updated = Instant::now();
           }
           Some("collection_update") if collection.starts_with("app.stats") => {
             if let Some(stats) = decode(reporter, "app.stats", Ok(message["params"]["fields"].clone())) {
@@ -406,7 +410,7 @@ mod tests {
     *,
   };
   use crate::{
-    Source,
+    MOST_EVENTS, Source,
     clock::{self, LONG},
   };
 
@@ -421,7 +425,7 @@ mod tests {
     /// A server whose clock advances only when the test says so. The test starts with a paused clock.
     struct Link {
       _clock: clock::Stopped,
-      events: mpsc::UnboundedReceiver<Event>,
+      events: mpsc::Receiver<Event>,
       nas: StandIn,
       task: tokio::task::JoinHandle<()>,
     }
@@ -432,7 +436,7 @@ mod tests {
         let nas = StandIn::start(version).await;
         let host = Target::new("nas", &nas.address, SourceType::TrueNas).with_key_owner(Some(OWNER.into()));
         let source = Source::new(host).with_token(Some(Zeroizing::new(KEY.into())));
-        let (sender, mut events) = mpsc::unbounded_channel();
+        let (sender, mut events) = mpsc::channel(MOST_EVENTS);
         let task = tokio::spawn(source.run(sender));
         let first = loop {
           if let Event::Snapshot(snapshot) = events.recv().await.unwrap() {
@@ -478,7 +482,7 @@ mod tests {
 
     async fn collect(address: &str, certificate: Option<String>) -> Vec<Event> {
       let host = Target::new("nas", address, SourceType::TrueNas);
-      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
       let task = tokio::spawn(
         Source::new(host)
           .with_certificate(certificate)
@@ -515,7 +519,7 @@ mod tests {
     async fn collect_owned(nas: &StandIn, scheme: &str, key: &str) -> Vec<Event> {
       let host = Target::new("nas", &format!("{scheme}://{}", nas.address), SourceType::TrueNas)
         .with_key_owner(Some(OWNER.into()));
-      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
       let source = Source::new(host).with_token(Some(Zeroizing::new(key.into())));
       let task = tokio::spawn(source.run(sender));
       let mut events = Vec::new();
@@ -533,7 +537,7 @@ mod tests {
     /// `method`. It returns that and how many seconds went by.
     async fn collect_until<T>(nas: &StandIn, method: &str, mut read: impl FnMut(&Snapshot) -> Option<T>) -> (T, u64) {
       let host = Target::new("nas", &nas.address, SourceType::TrueNas).with_key_owner(Some(OWNER.into()));
-      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
       let source = Source::new(host).with_token(Some(Zeroizing::new(KEY.into())));
       let stopped = clock::stop();
       let task = tokio::spawn(source.run(sender));
@@ -567,7 +571,7 @@ mod tests {
     /// Connects once, for as long as the server lets it, and says why that ended.
     async fn connect_once(nas: &StandIn, certificate: &mut Option<String>) -> Error {
       let mut host = Target::new("nas", &nas.address, SourceType::TrueNas);
-      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
       tokio::spawn(async move {
         while let Some(event) = receiver.recv().await {
           if let Event::AskingKeyOwner(saved) = event {
@@ -812,7 +816,7 @@ mod tests {
         });
         nas.on("core.subscribe", |_| Answer::HangUp);
         let mut host = Target::new("nas", &nas.address, SourceType::TrueNas).with_key_owner(saved.map(Into::into));
-        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
         let mut reporter = Reporter::new(sender, None);
         let connection = async {
           run(&mut host, Some(&"key".into()), &mut None, &mut 0, &mut reporter)
@@ -998,7 +1002,7 @@ mod tests {
         let nas = StandIn::start(version).await;
         nas.on("app.query", move |_| kind(answer.clone()));
         let host = Target::new("nas", &nas.address, SourceType::TrueNas).with_key_owner(Some(OWNER.into()));
-        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
         let source = Source::new(host).with_token(Some(Zeroizing::new(KEY.into())));
         let task = tokio::spawn(source.run(sender));
         // The second connection starts with no more than the first did.
@@ -1070,7 +1074,7 @@ mod tests {
     async fn it_sends_no_key_to_27_when_that_was_not_saved_first() {
       let nas = StandIn::start(NEWEST).await;
       let mut host = Target::new("nas", &nas.address, SourceType::TrueNas);
-      let (sender, receiver) = mpsc::unbounded_channel();
+      let (sender, receiver) = mpsc::channel(MOST_EVENTS);
       drop(receiver);
       let mut reporter = Reporter::new(sender, None);
       let error = run(&mut host, Some(&KEY.into()), &mut None, &mut 0, &mut reporter)
@@ -1281,7 +1285,7 @@ mod tests {
 
       #[test]
       fn it_keeps_the_last_app_list_when_the_next_cannot_be_read() {
-        let reporter = Reporter::new(mpsc::unbounded_channel().0, None);
+        let reporter = Reporter::new(mpsc::channel(MOST_EVENTS).0, None);
         let mut state = State::default();
         let count = |state: &State| state.applications.as_ref().map(Vec::len);
         state.learn(&reporter, "app.query", Err(Error::Closed));

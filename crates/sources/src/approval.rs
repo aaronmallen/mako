@@ -316,12 +316,12 @@ pub fn connection<T>(session: &ConnectionCommon<T>) -> Option<[u8; 32]> {
 #[cfg(test)]
 mod tests {
   use mako_model::{GaveUp, SourceType, Target};
-  use tokio::sync::mpsc::UnboundedReceiver;
+  use tokio::sync::mpsc::Receiver;
   use zeroize::Zeroizing;
 
   use super::*;
   use crate::{
-    Event, Source,
+    Event, MOST_EVENTS, Source,
     agent::stand_in::{Reaction, Script, StandIn},
     clock::{self, LONG},
   };
@@ -331,7 +331,7 @@ mod tests {
     agent: StandIn,
     /// How often Mako asked for the key.
     asked: Arc<std::sync::Mutex<usize>>,
-    events: UnboundedReceiver<Event>,
+    events: Receiver<Event>,
     protected: ProtectedRequests,
     seed: Zeroizing<String>,
   }
@@ -343,7 +343,7 @@ mod tests {
       Self {
         agent,
         asked: Arc::default(),
-        events: mpsc::unbounded_channel().1,
+        events: mpsc::channel(MOST_EVENTS).1,
         protected: ProtectedRequests::default(),
         seed: Key::random().unwrap().to_text(),
       }
@@ -408,7 +408,7 @@ mod tests {
         ask()
       });
       let token = mako_model::Token::new([7; 32], &self.agent.certificate()).to_string();
-      let (sender, events) = mpsc::unbounded_channel();
+      let (sender, events) = mpsc::channel(MOST_EVENTS);
       self.events = events;
       let target = Target::new("box", &self.agent.address, SourceType::Agent);
       let source = Source::new(target)

@@ -14,7 +14,7 @@ use std::{
 
 use mako_config::SourceType;
 use mako_model::{Key, Target, UpdateOrders};
-use mako_sources::{ApprovalRequest, Cancel, Event, Source};
+use mako_sources::{ApprovalRequest, Cancel, Event, MOST_EVENTS, Source};
 use pretty_assertions::assert_eq;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_mako-agent");
@@ -171,7 +171,7 @@ impl Lab {
       .build()
       .unwrap();
     runtime.block_on(async {
-      let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+      let (sender, mut receiver) = tokio::sync::mpsc::channel(MOST_EVENTS);
       let source = tokio::spawn(Source::new(target).run(sender));
       // It tries again until the agent takes connections.
       let greeting = async {

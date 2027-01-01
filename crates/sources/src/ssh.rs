@@ -138,14 +138,17 @@ pub async fn run(program: &Path, host: &Target, pace: &mut Pace, reporter: &mut 
               if let Some(started) = started.take() {
                 ping.reading_ended(now - started);
               }
-              lost_at = now + PATIENCE;
             }
             if let Some(snapshot) = snapshot {
               if !connected {
-                reporter.send(Event::Connected("key login · no agent".into()));
+                reporter.send(Event::Connected("key login · no agent".into())).await;
                 connected = true;
               }
-              reporter.send(Event::Snapshot(Box::new(snapshot.with_latency(ping.latency(Instant::now())))));
+              reporter.send(Event::Snapshot(Box::new(snapshot.with_latency(ping.latency(Instant::now()))))).await;
+            }
+            if matches!(group, Group::All | Group::Quick) {
+              // Counts from here, since a slow listener is no fault of the host.
+              lost_at = Instant::now() + PATIENCE;
             }
           }
           Heard::Other => {}
@@ -180,7 +183,7 @@ pub async fn run(program: &Path, host: &Target, pace: &mut Pace, reporter: &mut 
         outgoing.extend_from_slice(group.request().as_bytes());
       },
       result = &mut next, if connected => {
-        reporter.look(result);
+        reporter.look(result).await;
         next.set(look(program, host, reporter.looks()));
       }
     }
@@ -683,7 +686,10 @@ Host key verification failed.\r
     use tokio::sync::{mpsc, watch};
 
     use super::*;
-    use crate::clock::{self, LONG};
+    use crate::{
+      MOST_EVENTS,
+      clock::{self, LONG},
+    };
 
     const FAST: Duration = Duration::from_millis(100);
     const REFUSED: &str = "me@pi.lan: Permission denied (publickey).";
@@ -742,7 +748,7 @@ Host key verification failed.\r
         done"#,
         folder.path().display()
       ));
-      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
       let source = crate::Source::new(Target::new("pi", address, SourceType::Ssh));
       let task = tokio::spawn(source.with_ssh(ssh.path()).run(sender));
       let answered = async {
@@ -806,7 +812,7 @@ Host key verification failed.\r
         folder.path().display()
       ));
       let host = Target::new("pi", "pi.lan", SourceType::Ssh);
-      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
       let mut reporter = Reporter::new(sender, None);
       let path = ssh.path();
       let mut pace = Pace::new(None);
@@ -846,7 +852,7 @@ Host key verification failed.\r
       let folder = tempfile::tempdir().unwrap();
       let ssh = stand_in::StandIn::new(folder.path());
       let (wish, pace) = watch::channel(None);
-      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
       let source = crate::Source::new(Target::new("pi", "pi.lan", SourceType::Ssh));
       let task = tokio::spawn(source.with_ssh(ssh.path()).with_pace(pace).run(sender));
       let mut connections = 0;
@@ -877,7 +883,7 @@ Host key verification failed.\r
       let folder = tempfile::tempdir().unwrap();
       let ssh = stand_in::StandIn::new(folder.path());
       ssh.fail(&format!("No entry.\n{REFUSED}\n"), 255);
-      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
       let source = crate::Source::new(Target::new("pi", "pi.lan", SourceType::Ssh)).with_ssh(ssh.path());
       let task = tokio::spawn(source.run(sender));
       let mut next = async || timeout(LONG, receiver.recv()).await.unwrap().unwrap();
@@ -902,7 +908,7 @@ Host key verification failed.\r
         let ssh = stand_in::StandIn::new(folder.path());
         ssh.run(&format!("{output} 2>/dev/null"));
         let host = Target::new("pi", "pi.lan", SourceType::Ssh);
-        let mut reporter = Reporter::new(mpsc::unbounded_channel().0, None);
+        let mut reporter = Reporter::new(mpsc::channel(MOST_EVENTS).0, None);
         // So much takes a slow computer longer than Mako waits for a reading.
         let _stopped = clock::stop();
         let end = super::super::run(&ssh.path(), &host, &mut Pace::new(None), &mut reporter).await;
@@ -931,7 +937,7 @@ Host key verification failed.\r
           folder.path().display()
         ));
         let host = Target::new("pi", "pi.lan", SourceType::Ssh);
-        let mut reporter = Reporter::new(mpsc::unbounded_channel().0, None);
+        let mut reporter = Reporter::new(mpsc::channel(MOST_EVENTS).0, None);
         let path = ssh.path();
         let mut pace = Pace::new(Some(watch::channel(Some(FAST)).1));
         let start = Instant::now();
@@ -969,7 +975,7 @@ Host key verification failed.\r
          yes 'all |12' | head -c 8000000; echo 'all >'; done",
       );
       let host = Target::new("pi", "pi.lan", SourceType::Ssh);
-      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
       let mut reporter = Reporter::new(sender, None);
       let end = super::super::run(&ssh.path(), &host, &mut Pace::new(None), &mut reporter).await;
       assert_eq!(end.unwrap_err().to_string(), "connection closed");

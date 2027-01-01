@@ -424,7 +424,7 @@ async fn talk(
 mod tests {
   use mako_config::SourceType;
   use mako_model::{Inventory, Package, Part, Token, Update, UpdateOrders, UpdateState};
-  use mako_sources::{Event, Source};
+  use mako_sources::{Event, MOST_EVENTS, Source};
   use tokio::sync::mpsc;
   use zeroize::Zeroizing;
 
@@ -598,7 +598,7 @@ mod tests {
 
       async fn events(&self, token: Option<String>, count: usize) -> Vec<Event> {
         let host = mako_config::Host::new("box", &self.address.to_string(), SourceType::Agent).unwrap();
-        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
         let source = Source::new(host.target())
           .with_token(token.map(Zeroizing::new))
           .with_latest(Some(20_000));
@@ -1187,7 +1187,7 @@ mod tests {
           key: key.public().id(),
         };
         let seed = key.to_text();
-        let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let (sender, mut events) = mpsc::channel(MOST_EVENTS);
         let source = Source::new(target(agent.address))
           .with_approval(Some(known))
           .with_key(AskKey::new(move || Ok(seed.parse().unwrap())));
@@ -1939,7 +1939,7 @@ mod tests {
         let mut agent = Agent::start();
         agent.looks.as_mut().unwrap().look(1000, "1");
         let target = mako_model::Target::new("box", &agent.address.to_string(), SourceType::Agent);
-        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
         let task = tokio::spawn(Source::new(target).with_looks(Schedule::after(None)).run(sender));
         let mut ask = None;
         let entries = loop {

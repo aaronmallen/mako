@@ -3,7 +3,7 @@ use std::{path::PathBuf, time::Duration};
 use getset::WithSetters;
 use mako_model::{Inventory, KnownAgent, Look, SourceType, Target};
 use tokio::{
-  sync::{mpsc::UnboundedSender, watch},
+  sync::{mpsc::Sender, watch},
   time::{Instant, sleep},
 };
 use zeroize::Zeroizing;
@@ -12,6 +12,8 @@ use crate::{AskKey, Error, Event, agent, local, pace::Pace, ssh, truenas};
 
 /// How long Mako waits after a look that failed.
 const LOOK_AGAIN: Duration = Duration::from_secs(600);
+/// How many events may wait for whoever listens to a source. Then the source reads no more from its host.
+pub const MOST_EVENTS: usize = 64;
 const WATCHER_INTERVAL: Duration = Duration::from_secs(10);
 
 /// When a host needs its next look. It outlives a connection, so that a host that comes and goes is not read each time.
@@ -57,11 +59,11 @@ pub struct Reporter {
   is_watcher: bool,
   latest: Option<i64>,
   looks: Looks,
-  sender: UnboundedSender<Event>,
+  sender: Sender<Event>,
 }
 
 impl Reporter {
-  pub fn new(sender: UnboundedSender<Event>, latest: Option<i64>) -> Self {
+  pub fn new(sender: Sender<Event>, latest: Option<i64>) -> Self {
     Self {
       connected: false,
       is_watcher: false,
@@ -90,7 +92,7 @@ impl Reporter {
     self.latest
   }
 
-  pub fn look(&mut self, result: Result<Inventory, String>) {
+  pub async fn look(&mut self, result: Result<Inventory, String>) {
     let at = mako_model::now();
     self.looks = match result {
       Ok(_) => Looks::after(Some(at)),
@@ -99,20 +101,23 @@ impl Reporter {
         ..self.looks
       },
     };
-    self.send(Event::Look(result.map(|inventory| Box::new(Look::new(at, inventory)))));
+    self
+      .send(Event::Look(result.map(|inventory| Box::new(Look::new(at, inventory)))))
+      .await;
   }
 
   pub const fn looks(&self) -> Looks {
     self.looks
   }
 
-  pub fn send(&mut self, event: Event) {
+  /// Waits for room in the channel. It drops the event when nobody listens any more.
+  pub async fn send(&mut self, event: Event) {
     match &event {
       Event::Connected(_) => self.connected = true,
       Event::Snapshot(snapshot) => self.latest = Some(snapshot.at()),
       _ => {}
     }
-    if self.sender.send(event).is_err() {
+    if self.sender.send(event).await.is_err() {
       log::debug!("nobody is listening to this host");
     }
   }
@@ -174,7 +179,9 @@ impl Source {
     }
   }
 
-  pub async fn run(mut self, sender: UnboundedSender<Event>) {
+  /// Reads the host until it cannot, or nobody listens. It waits while the channel is full, so make one for
+  /// `MOST_EVENTS`.
+  pub async fn run(mut self, sender: Sender<Event>) {
     let mut reporter = Reporter::new(sender, self.latest);
     reporter.is_watcher = self.is_watcher;
     reporter.looks = self.looks;
@@ -216,18 +223,22 @@ impl Source {
         presented,
       } = error
       {
-        reporter.send(Event::CertificateChanged {
-          known,
-          presented,
-        });
+        reporter
+          .send(Event::CertificateChanged {
+            known,
+            presented,
+          })
+          .await;
         return;
       }
       let stop = error.stop();
-      reporter.send(Event::Disconnected {
-        cause: error.cause(),
-        reason: error.to_string(),
-        stop,
-      });
+      reporter
+        .send(Event::Disconnected {
+          cause: error.cause(),
+          reason: error.to_string(),
+          stop,
+        })
+        .await;
       if stop.is_some() || reporter.sender.is_closed() {
         return;
       }
@@ -261,6 +272,33 @@ mod tests {
     truenas::stand_in::{Answer, KEY, NEWEST, OLDER, OWNER, StandIn as Nas},
   };
 
+  mod reporter {
+    use super::*;
+
+    mod send {
+      use super::*;
+
+      #[tokio::test(start_paused = true)]
+      async fn it_waits_while_the_channel_is_full_and_not_when_nobody_listens() {
+        let (sender, mut receiver) = mpsc::channel(1);
+        let mut reporter = Reporter::new(sender, None);
+        reporter.send(Event::Looked(1)).await;
+        {
+          let second = reporter.send(Event::Looked(2));
+          tokio::pin!(second);
+          assert!(timeout(Duration::from_secs(60), &mut second).await.is_err());
+          assert!(matches!(receiver.recv().await, Some(Event::Looked(1))));
+          second.await;
+        }
+        assert!(matches!(receiver.recv().await, Some(Event::Looked(2))));
+        drop(receiver);
+        for at in 3..6 {
+          reporter.send(Event::Looked(at)).await;
+        }
+      }
+    }
+  }
+
   mod source {
     use super::*;
 
@@ -277,13 +315,13 @@ mod tests {
       const MARK: &str = "marked-text";
 
       struct Watch {
-        receiver: mpsc::UnboundedReceiver<Event>,
+        receiver: mpsc::Receiver<Event>,
         task: tokio::task::JoinHandle<()>,
       }
 
       impl Watch {
         fn start(source: Source) -> Self {
-          let (sender, receiver) = mpsc::unbounded_channel();
+          let (sender, receiver) = mpsc::channel(MOST_EVENTS);
           Self {
             receiver,
             task: tokio::spawn(source.run(sender)),
@@ -551,7 +589,7 @@ mod tests {
 
       /// Runs a source until it loses the host, and returns the cause and whether it stopped.
       async fn lose(source: Source) -> (Cause, bool) {
-        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
         let task = tokio::spawn(source.run(sender));
         loop {
           let event = timeout(LONG, receiver.recv()).await.unwrap().unwrap();
@@ -588,7 +626,7 @@ mod tests {
         for version in [OLDER, NEWEST] {
           let nas = Nas::start(version).await;
           let host = Target::new("nas", &nas.address, SourceType::TrueNas).with_key_owner(Some(OWNER.into()));
-          let (sender, mut receiver) = mpsc::unbounded_channel();
+          let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
           let source = Source::new(host)
             .with_pace(watch::channel(Some(Duration::from_millis(100))).1)
             .with_token(Some(Zeroizing::new(KEY.into())));

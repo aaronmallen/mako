@@ -154,13 +154,13 @@ pub async fn run(pace: &mut Pace, reporter: &mut Reporter) -> Result<(), Error> 
       snapshot = readers.next() => {
         let snapshot = snapshot?;
         if !connected {
-          reporter.send(Event::Connected("read directly · no agent".into()));
+          reporter.send(Event::Connected("read directly · no agent".into())).await;
           connected = true;
         }
-        reporter.send(Event::Snapshot(Box::new(snapshot.with_latency(Latency::Local))));
+        reporter.send(Event::Snapshot(Box::new(snapshot.with_latency(Latency::Local)))).await;
       }
       result = &mut next, if connected => {
-        reporter.look(result);
+        reporter.look(result).await;
         next.set(look(reporter.looks()));
       }
     }
@@ -196,7 +196,7 @@ mod tests {
   use tokio::time::timeout;
 
   use super::*;
-  use crate::{Source, clock::LONG};
+  use crate::{MOST_EVENTS, Source, clock::LONG};
 
   const FAST: Option<Duration> = Some(Duration::from_millis(100));
 
@@ -268,7 +268,7 @@ mod tests {
 
     #[tokio::test]
     async fn it_changes_its_pace_without_a_new_connection() {
-      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
       let (wish, pace) = watch::channel(None);
       let source = Source::new(Target::new("desk", "", SourceType::Local)).with_pace(pace);
       let task = tokio::spawn(source.run(sender));
@@ -291,7 +291,7 @@ mod tests {
 
     #[tokio::test]
     async fn it_reads_the_computer_it_runs_on() {
-      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
       let source = Source::new(Target::new("desk", "", SourceType::Local));
       let task = tokio::spawn(source.run(sender));
       let mut next = async || timeout(LONG, receiver.recv()).await.unwrap().unwrap();

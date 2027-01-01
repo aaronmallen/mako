@@ -72,10 +72,12 @@ pub async fn run(
   let certificate = verifier.certificate();
   let mut session = Session::new(known.cloned(), certificate.as_deref(), exported(&socket));
   if let Some(known) = known.filter(|_| session.is_other_agent()) {
-    reporter.send(Event::Approval(Approval::CertificateChanged {
-      known: known.certificate.to_string(),
-      presented: certificate.clone().unwrap_or_default(),
-    }));
+    reporter
+      .send(Event::Approval(Approval::CertificateChanged {
+        known: known.certificate.to_string(),
+        presented: certificate.clone().unwrap_or_default(),
+      }))
+      .await;
   }
   // Only an agent at 26.12.1 asks for the secret, and only a host added by Mako 26.12.1 has one. The token names the
   // certificate of its agent, and no other agent gets the secret.
@@ -135,21 +137,25 @@ pub async fn run(
   .await?;
   let (order, mut ordered) = mpsc::unbounded_channel();
   let (changes, mut wanted) = mpsc::unbounded_channel();
-  reporter.send(Event::Agent {
-    changes: changes.clone(),
-    looks,
-    offer,
-    order: order.clone(),
-    orders,
-    protected: session.requests(),
-    version: version.clone(),
-  });
-  reporter.send(Event::Connected(format!(
-    "agent {version} · pushes every {}s",
-    interval_ms as f64 / 1000.0
-  )));
+  reporter
+    .send(Event::Agent {
+      changes: changes.clone(),
+      looks,
+      offer,
+      order: order.clone(),
+      orders,
+      protected: session.requests(),
+      version: version.clone(),
+    })
+    .await;
+  reporter
+    .send(Event::Connected(format!(
+      "agent {version} · pushes every {}s",
+      interval_ms as f64 / 1000.0
+    )))
+    .await;
   if let Some(approval) = session.greet(offer, key) {
-    reporter.send(Event::Approval(approval));
+    reporter.send(Event::Approval(approval)).await;
   }
   let patience = if interval.is_some() { SLOW_PATIENCE } else { PATIENCE };
   let mut last = None;
@@ -161,7 +167,7 @@ pub async fn run(
       next = session.next() => {
         match next {
           Ok(request) => send(&mut socket, &request).await?,
-          Err(approval) => reporter.send(Event::Approval(approval)),
+          Err(approval) => reporter.send(Event::Approval(approval)).await,
         }
         continue;
       }
@@ -185,19 +191,22 @@ pub async fn run(
       }
     };
     let now = Instant::now();
-    deadline = now + patience;
     match serde_json::from_str(&text)? {
       Response::History {
         readings,
-      } => reporter.send(Event::History(
-        readings
-          .into_iter()
-          .map(|reading| {
-            let at = reading.at() + behind;
-            reading.with_at(at)
-          })
-          .collect(),
-      )),
+      } => {
+        reporter
+          .send(Event::History(
+            readings
+              .into_iter()
+              .map(|reading| {
+                let at = reading.at() + behind;
+                reading.with_at(at)
+              })
+              .collect(),
+          ))
+          .await
+      }
       Response::Changes {
         entries,
         failure,
@@ -207,46 +216,50 @@ pub async fn run(
           let (from, to) = (entry.from() + behind, entry.to() + behind);
           entry.with_from(from).with_to(to)
         });
-        reporter.send(Event::Changes {
-          entries: entries.collect(),
-          failure,
-          is_last,
-        });
+        reporter
+          .send(Event::Changes {
+            entries: entries.collect(),
+            failure,
+            is_last,
+          })
+          .await;
       }
       Response::Look {
         look,
         newest,
       } => {
         let at = look.at() + behind;
-        reporter.send(Event::Look(Ok(Box::new(look.with_at(at)))));
-        reporter.send(Event::Newest(newest));
+        reporter.send(Event::Look(Ok(Box::new(look.with_at(at))))).await;
+        reporter.send(Event::Newest(newest)).await;
       }
       Response::LookFailed {
         reason,
-      } => reporter.send(Event::Look(Err(reason))),
+      } => reporter.send(Event::Look(Err(reason))).await,
       Response::Looked {
         at,
         newest,
       } => {
-        reporter.send(Event::Looked(at + behind));
-        reporter.send(Event::Newest(newest));
+        reporter.send(Event::Looked(at + behind)).await;
+        reporter.send(Event::Newest(newest)).await;
       }
       Response::Snapshot {
         snapshot,
       } => {
-        if interval.is_some_and(|interval| is_too_soon(last, snapshot.at(), interval)) {
-          continue;
+        let is_extra = interval.is_some_and(|interval| is_too_soon(last, snapshot.at(), interval));
+        if !is_extra {
+          last = Some(snapshot.at());
+          let at = snapshot.at() + behind;
+          reporter
+            .send(Event::Snapshot(Box::new(
+              snapshot.with_at(at).with_latency(ping.latency(now)),
+            )))
+            .await;
         }
-        last = Some(snapshot.at());
-        let at = snapshot.at() + behind;
-        reporter.send(Event::Snapshot(Box::new(
-          snapshot.with_at(at).with_latency(ping.latency(now)),
-        )));
       }
-      Response::Update(update) => reporter.send(Event::Update(update)),
+      Response::Update(update) => reporter.send(Event::Update(update)).await,
       Response::Approval(standing) => {
         if let Some(approval) = session.stand(standing) {
-          reporter.send(Event::Approval(approval));
+          reporter.send(Event::Approval(approval)).await;
         }
       }
       Response::Outcome {
@@ -260,6 +273,8 @@ pub async fn run(
         ..
       } => return Err(Error::Protocol("the agent greeted Mako twice".into())),
     }
+    // Counts from here, since a slow listener is no fault of the agent.
+    deadline = Instant::now() + patience;
   }
 }
 
@@ -874,6 +889,7 @@ mod tests {
 
   use super::*;
   use crate::{
+    MOST_EVENTS,
     clock::{self, LONG},
     truenas::stand_in::{Certificate, acceptor},
   };
@@ -902,7 +918,7 @@ mod tests {
     /// A source that reads a stand-in, with a pace that a test can change.
     struct Lab {
       agent: stand_in::StandIn,
-      events: mpsc::UnboundedReceiver<Event>,
+      events: mpsc::Receiver<Event>,
       /// How many messages of Mako the test has seen.
       seen: usize,
       task: tokio::task::JoinHandle<()>,
@@ -919,7 +935,7 @@ mod tests {
         agent.script().clock = clock;
         agent.script().shortest_ms = shortest_ms;
         let host = Target::new("box", &agent.address, SourceType::Agent);
-        let (sender, events) = mpsc::unbounded_channel();
+        let (sender, events) = mpsc::channel(MOST_EVENTS);
         let (wish, pace) = watch::channel(pace);
         Self {
           agent,
@@ -954,7 +970,7 @@ mod tests {
     /// A peer whose clock advances only when the test says so. The test starts with a paused clock.
     struct Link {
       _clock: clock::Stopped,
-      events: mpsc::UnboundedReceiver<Event>,
+      events: mpsc::Receiver<Event>,
       socket: WebSocketStream<tokio_rustls::server::TlsStream<TcpStream>>,
     }
 
@@ -963,7 +979,7 @@ mod tests {
         let stopped = clock::stop();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let host = Target::new("box", &listener.local_addr().unwrap().to_string(), SourceType::Agent);
-        let (sender, events) = mpsc::unbounded_channel();
+        let (sender, events) = mpsc::channel(MOST_EVENTS);
         tokio::spawn(crate::Source::new(host).run(sender));
         let (stream, _) = listener.accept().await.unwrap();
         stream.set_nodelay(true).unwrap();
@@ -1048,7 +1064,7 @@ mod tests {
         socket.send(Message::text(answer)).await.unwrap();
         socket.next().await;
       });
-      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
       let error = run(
         &host,
         token.as_ref(),
@@ -1109,7 +1125,7 @@ mod tests {
           assert!(message.is_ping());
         }
       });
-      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
       let mut reporter = Reporter::new(sender, None);
       let key = AskKey::default();
       // It knows no wish for less than a second.
@@ -1154,7 +1170,7 @@ mod tests {
       tokio::time::pause();
       let start = tokio::time::Instant::now();
       let host = Target::new("box", &format!("{}:{port}", connect::DUAL_STACK), SourceType::Agent);
-      let mut reporter = Reporter::new(mpsc::unbounded_channel().0, None);
+      let mut reporter = Reporter::new(mpsc::channel(MOST_EVENTS).0, None);
       let error = run(
         &host,
         None,
@@ -1354,7 +1370,7 @@ mod tests {
       let agent = stand_in::StandIn::start("26.12.3", None).await;
       agent.script().clock = 3_600_000;
       let host = Target::new("box", &agent.address, SourceType::Agent);
-      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
       let task = tokio::spawn(crate::Source::new(host).with_latest(Some(20_000)).run(sender));
       let mut event = async || timeout(LONG, receiver.recv()).await.unwrap().unwrap();
       // The agent has read the cutoff once it sends a snapshot.
@@ -1381,7 +1397,7 @@ mod tests {
       let entry = Entry::new(EntryKind::Started, 3_601_000, 3_602_000).with_id("a1-1".into());
       agent.look(Look::new(3_602_000, Inventory::default()), [entry]);
       let host = Target::new("box", &agent.address, SourceType::Agent);
-      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
       let task = tokio::spawn(
         crate::Source::new(host)
           .with_looks(crate::Looks::after(None))
@@ -1414,7 +1430,7 @@ mod tests {
       let agent = stand_in::StandIn::start("26.12.3", None).await;
       let port = agent.address.rsplit(':').next().unwrap();
       let host = Target::new("box", &format!("{}:{port}", connect::DUAL_STACK), SourceType::Agent);
-      let (sender, mut receiver) = mpsc::unbounded_channel();
+      let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
       let task = tokio::spawn(crate::Source::new(host).run(sender));
       timeout(LONG, async {
         loop {

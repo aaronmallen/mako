@@ -18,7 +18,7 @@ pub use approval::{Approval, AskKey, KeyMissing, NotSent, ProtectedError, Protec
 pub use approval_request::{ApprovalRequest, Cancel, RequestEnd};
 pub use error::Error;
 pub use event::{Event, Stop};
-pub use source::{Looks, Source};
+pub use source::{Looks, MOST_EVENTS, Source};
 #[cfg(all(feature = "stand-in", unix))]
 pub use ssh::stand_in as ssh_stand_in;
 #[cfg(feature = "stand-in")]
