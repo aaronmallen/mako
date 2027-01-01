@@ -101,8 +101,8 @@ impl Key {
 
 /// The changes that the log has, to find those that two Makos saw.
 struct Known {
-  /// Who found each line, and between which looks.
-  lines: HashMap<String, Vec<(String, i64, i64)>>,
+  /// Who found each line, and between which looks each time.
+  lines: HashMap<String, BTreeMap<String, Vec<(i64, i64)>>>,
   /// The parts that a mark says are known, and when.
   marks: Vec<(String, String, i64)>,
   /// The time of the first entry.
@@ -123,8 +123,9 @@ impl Known {
         known.marks.push((heading.into(), entry.id.series.into(), entry.to));
       }
       for line in entry.lines() {
-        let place = (entry.id.series.to_owned(), entry.from, entry.to);
-        known.lines.entry(line.to_owned()).or_default().push(place);
+        let places = known.lines.entry(line.to_owned()).or_default();
+        let own = places.entry(entry.id.series.to_owned()).or_default();
+        own.push((entry.from, entry.to));
       }
     }
     known
@@ -155,11 +156,13 @@ impl Known {
       let mut kept = Vec::new();
       for line in lines {
         let places = self.lines.entry(change(line)).or_default();
-        let is_known = places
+        let mut others = places
           .iter()
-          .any(|(by, from, to)| by != series && *from < entry.to() && entry.from() < *to);
-        if !is_known {
-          places.push((series.to_owned(), entry.from(), entry.to()));
+          .filter(|(by, _)| *by != series)
+          .flat_map(|(_, times)| times);
+        if !others.any(|(from, to)| *from < entry.to() && entry.from() < *to) {
+          let own = places.entry(series.to_owned()).or_default();
+          own.push((entry.from(), entry.to()));
           kept.push(line.clone());
         }
       }
@@ -870,6 +873,22 @@ pub mod tests {
           headings[..3],
           ["2026-12-05", "In the hour before 03:00", "In the hour before 02:00"]
         );
+      }
+
+      #[test]
+      fn it_takes_a_change_that_comes_back_a_hundred_thousand_times() {
+        let entry = |id: String, number: i64| {
+          let entry = Entry::new(EntryKind::Changes, (number - 1) * 3_600_000, number * 3_600_000);
+          entry.with_id(id).with_lines(vec![to_line("~ x")])
+        };
+        let entries: Vec<Entry> = (1..=100_000)
+          .map(|number| entry(format!("a1-{number}"), number))
+          .collect();
+        let text = log(&entries);
+        assert_eq!(text.matches("- `~` x\n").count(), 100_000);
+        // Another Mako saw the last one too, and then a new one.
+        let more = with(&text, &[entry("m1-1".into(), 100_000), entry("m1-2".into(), 100_001)]);
+        assert_eq!(more.matches("- `~` x\n").count(), 100_001);
       }
 
       #[test]
