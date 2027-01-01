@@ -659,39 +659,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn it_says_when_the_setup_does_not_show_a_saved_change_in_time() {
-      let save = async |mode| {
-        let lab = Lab::start().await;
-        lab.set(mode);
-        // Nobody brings this one up to date.
-        let frozen = Arc::new(Mutex::new(lab.watcher.lock().unwrap().clone()));
-        let runtime = tokio::runtime::Handle::current();
-        let between = Some(lab.folder.path().join("between"));
-        let mut change = change(between, frozen.clone(), add("Hook"), LOOK_EVERY, &runtime);
-        if mode == Mode::LoseAnswer {
-          assert_eq!(next(&mut change).await, Some(ChangeNews::NoAnswer));
-          lab.set(Mode::Pass);
-          change.ask_now().ask();
-        }
-        let news = next(&mut change).await;
-        let Some(ChangeNews::SavedNotShown(saved)) = news else {
-          panic!("{mode:?}: {news:?}");
-        };
-        assert_eq!(next(&mut change).await, None);
-        let version = |watcher: &Mutex<Watcher>| {
-          let watcher = watcher.lock().unwrap();
-          watcher.shown().as_ref().unwrap().watching.setup.version_of(saved.item)
-        };
-        assert_eq!(version(&frozen), None);
-        lab.until(|| version(&lab.watcher) == saved.version).await;
-        let count = lab.watcher.lock().unwrap().shown().as_ref().unwrap().watching.changes;
-        assert_eq!(count, 1);
-        lab.running.stop().await;
-      };
-      tokio::join!(save(Mode::Pass), save(Mode::LoseAnswer));
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
     async fn it_says_that_a_change_with_a_lost_answer_is_not_the_newest() {
       let lab = Lab::start().await;
       lab.set(Mode::LoseAnswer);
@@ -728,6 +695,39 @@ mod tests {
       assert_eq!(next(&mut lost).await, Some(ChangeNews::MovedOn(first)));
       assert_eq!(next(&mut lost).await, None);
       lab.running.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_says_when_the_setup_does_not_show_a_saved_change_in_time() {
+      let save = async |mode| {
+        let lab = Lab::start().await;
+        lab.set(mode);
+        // Nobody brings this one up to date.
+        let frozen = Arc::new(Mutex::new(lab.watcher.lock().unwrap().clone()));
+        let runtime = tokio::runtime::Handle::current();
+        let between = Some(lab.folder.path().join("between"));
+        let mut change = change(between, frozen.clone(), add("Hook"), LOOK_EVERY, &runtime);
+        if mode == Mode::LoseAnswer {
+          assert_eq!(next(&mut change).await, Some(ChangeNews::NoAnswer));
+          lab.set(Mode::Pass);
+          change.ask_now().ask();
+        }
+        let news = next(&mut change).await;
+        let Some(ChangeNews::SavedNotShown(saved)) = news else {
+          panic!("{mode:?}: {news:?}");
+        };
+        assert_eq!(next(&mut change).await, None);
+        let version = |watcher: &Mutex<Watcher>| {
+          let watcher = watcher.lock().unwrap();
+          watcher.shown().as_ref().unwrap().watching.setup.version_of(saved.item)
+        };
+        assert_eq!(version(&frozen), None);
+        lab.until(|| version(&lab.watcher) == saved.version).await;
+        let count = lab.watcher.lock().unwrap().shown().as_ref().unwrap().watching.changes;
+        assert_eq!(count, 1);
+        lab.running.stop().await;
+      };
+      tokio::join!(save(Mode::Pass), save(Mode::LoseAnswer));
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -4004,12 +4004,14 @@ pub mod tests {
         crate::looks::keep(&monitor.store, &desk, look, true).unwrap();
         monitor.set_collecting(true);
         monitor.show(&["mute", "desk"], FAST);
-        let start = Instant::now();
-        // At one a second these would take twice as long.
-        while monitor.hosts()[1].samples().len() < 30 {
-          assert!(start.elapsed() < Duration::from_secs(15));
-          std::thread::sleep(Duration::from_millis(10));
-        }
+        // At one a second the thread rests that long after each reading, so no two are closer on any computer. Only the
+        // first of the fast ones can come right after such a reading.
+        let close = || {
+          let hosts = monitor.hosts();
+          let times: Vec<i64> = hosts[1].samples().iter().map(|sample| sample.at()).collect();
+          times.windows(2).filter(|pair| pair[1] - pair[0] < 900).count()
+        };
+        super::key_owner::wait("no fast readings", || close() > 2);
       }
 
       #[test]

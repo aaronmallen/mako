@@ -705,10 +705,13 @@ mod tests {
       #[test]
       fn it_goes_on_while_mako_collects_nothing_and_ends_with_mako() {
         let lab = Lab::new();
-        let agent = lab.ready("box");
+        let (agent, other) = (lab.ready("box"), lab.ready("other"));
         lab.ask("box", &agent);
+        let id = lab.ask("other", &other);
         lab.monitor.set_collecting(false);
-        std::thread::sleep(Duration::from_millis(200));
+        // Somebody says yes at the other host, and Mako hears it.
+        other.confirm(id);
+        lab.until_confirmed("other");
         assert!(matches!(lab.step("box"), PetitionStep::Code { .. }));
         assert_eq!(agent.script().petitions.len(), 1);
         let Lab {
@@ -1007,7 +1010,7 @@ mod tests {
   mod run_out {
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn it_goes_by_the_clock_on_the_wall() {
       let is_over = async |deadline| {
         let limit = Duration::from_millis(100);

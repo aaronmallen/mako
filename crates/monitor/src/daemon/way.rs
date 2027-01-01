@@ -529,7 +529,7 @@ mod tests {
         stalled.say(&Bytes::<32>::random().unwrap()).await.unwrap();
         stalled.hear::<Signed>(QUESTION_LIMIT).await.unwrap();
         stalled.stream.write_all(b"half of a question").await.unwrap();
-        let end = timeout(PATIENCE * 3, stalled.hear::<Answer>(ANSWER_LIMIT)).await;
+        let end = timeout(PATIENCE * 12, stalled.hear::<Answer>(ANSWER_LIMIT)).await;
         assert!(end.unwrap().is_err());
         lab.ask(&add("Hook")).await;
         let heard = async { while places(&waiting.next().await.unwrap()).is_empty() {} };

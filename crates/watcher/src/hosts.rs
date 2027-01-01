@@ -378,9 +378,13 @@ mod tests {
             Reported::No
           ]
         );
-        // On a slow computer the wait for the silent host ends before the others are there.
-        let silent = health(&alerts)[0].contact;
-        assert!(matches!(silent, Contact::Waiting | Contact::NoAnswer), "{silent:?}");
+        // From here on nothing moves but the clock, until Mako has waited long enough for the silent host.
+        tokio::time::pause();
+        while health(&alerts)[0].contact == Contact::Waiting {
+          let (host, report) = hosts.next().await;
+          alerts.report(Now::default(), host, report);
+        }
+        assert_eq!(health(&alerts)[0].contact, Contact::NoAnswer);
       }
     }
 
