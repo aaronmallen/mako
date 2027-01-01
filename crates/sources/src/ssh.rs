@@ -484,7 +484,7 @@ Host key verification failed.\r
 
   #[cfg(unix)]
   mod look {
-    use std::{os::unix::fs::PermissionsExt, path::PathBuf};
+    use std::os::unix::fs::PermissionsExt;
 
     use mako_model::SourceType;
     use pretty_assertions::assert_eq;
@@ -495,24 +495,23 @@ Host key verification failed.\r
     static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// Looks through a program that takes the place of `ssh`. `$last` is the command for the host.
-    async fn look_with(name: &str, script: &str) -> Result<Inventory, String> {
+    async fn look_with(script: &str) -> Result<Inventory, String> {
       let _turn = ONE_AT_A_TIME.lock().await;
-      let path: PathBuf = std::env::temp_dir().join(format!("mako-ssh-{}-{name}", std::process::id()));
+      let folder = tempfile::tempdir().unwrap();
+      let path = folder.path().join("ssh");
       let text = format!("#!/bin/sh\nfor last; do :; done\n{script}\n");
       std::fs::write(&path, text).unwrap();
       std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
       let host = Target::new("pi", "pi@192.0.2.7", SourceType::Ssh);
-      let result = super::super::look(&path, &host, Looks::after(None)).await;
-      std::fs::remove_file(&path).unwrap();
-      result
+      super::super::look(&path, &host, Looks::after(None)).await
     }
 
     #[tokio::test]
     async fn it_fails_when_the_connection_breaks_half_way() {
       let half = "cat > /dev/null; printf '@@ on Linux\\n@@ kernel\\n 6.1\\n 0\\n'";
-      assert_eq!(look_with("half", half).await, Err("the look ended half way".into()));
+      assert_eq!(look_with(half).await, Err("the look ended half way".into()));
       let broken = format!("{half}; echo 'client_loop: send disconnect: Broken pipe' >&2; exit 255");
-      let error = look_with("broken", &broken).await.unwrap_err();
+      let error = look_with(&broken).await.unwrap_err();
       assert_eq!(error, "client_loop: send disconnect: Broken pipe");
     }
 
@@ -548,7 +547,7 @@ Host key verification failed.\r
       );
       let text = answer.join("\n");
       std::fs::write(file("answer"), &text).unwrap();
-      let inventory = look_with("same", &script).await.unwrap();
+      let inventory = look_with(&script).await.unwrap();
       assert_eq!(inventory, inventory::parse(&text).unwrap());
       assert_eq!(std::fs::read_to_string(file("script")).unwrap(), inventory::SCRIPT);
       assert!(inventory.facts().kernel().read().is_some());
@@ -566,13 +565,13 @@ Host key verification failed.\r
           .any(|source| source.items().read().is_some())
       );
       std::fs::write(file("answer"), answer[..answer.len() - 1].join("\n")).unwrap();
-      let error = look_with("same", &script).await.unwrap_err();
+      let error = look_with(&script).await.unwrap_err();
       assert_eq!(error, "the look ended half way");
     }
 
     #[tokio::test]
     async fn it_refuses_far_too_much() {
-      let error = look_with("much", "echo '@@ on Linux'; echo '@@ kernel'; yes 2>/dev/null").await;
+      let error = look_with("echo '@@ on Linux'; echo '@@ kernel'; yes 2>/dev/null").await;
       assert_eq!(error, Err(inventory::Error::TooLong.to_string()));
     }
   }
