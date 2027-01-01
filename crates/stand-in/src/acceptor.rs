@@ -35,6 +35,8 @@ impl Acceptor {
         {
           let (serve, slot) = (serve.clone(), slots.clone());
           std::thread::spawn(move || {
+            // This drops after the slot, so a client that sees the end of its connection finds the thread free.
+            let _end = stream.try_clone();
             let _slot = slot;
             serve(stream);
           });
@@ -143,8 +145,6 @@ mod tests {
     }
 
     mod start {
-      use std::time::Instant;
-
       use pretty_assertions::assert_eq;
 
       use super::*;
@@ -163,18 +163,13 @@ mod tests {
           let patience = [stream.read_timeout(), stream.write_timeout()];
           sender.send(patience.map(Result::unwrap)).unwrap();
         });
-        let (begun, mut served) = (Instant::now(), Vec::new());
-        while served.len() < 3 {
+        for _ in 0..3 {
+          let stream = TcpStream::connect(address).unwrap();
           // Only ends a test that hangs.
-          assert!(
-            begun.elapsed() < Duration::from_secs(60),
-            "{} connections",
-            served.len()
-          );
-          // The server ends it at once while the one before still has the thread.
-          crate::wait(TcpStream::connect(address).unwrap()).ok();
-          served.extend(receiver.try_iter());
+          stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+          crate::wait(stream).unwrap();
         }
+        let served: Vec<_> = receiver.try_iter().collect();
         assert_eq!(served, [[Some(patience); 2]; 3]);
       }
     }

@@ -59,14 +59,14 @@ pub enum Reply {
     headers: Vec<(String, String)>,
     status: u16,
   },
-  /// It sends a good answer one byte at a time, with this pause before each.
-  Drip(Duration),
   /// It starts a good answer whose body never ends.
   Endless,
   /// It reads the request and ends the connection.
   Hangup,
   /// It reads the request and answers 200 once the test meets it here.
   Held(Arc<Barrier>),
+  /// It says again and again that an answer comes, and never sends it.
+  Promises,
   /// It ends the connection before it reads the request. When it becomes the next reply while the site reads one, that
   /// request does not count.
   Refusal,
@@ -129,14 +129,6 @@ impl Reply {
         stream.write_all(&body)?;
         stream.flush()
       }
-      Self::Drip(pause) => {
-        for byte in b"HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 2\r\n\r\nok" {
-          std::thread::sleep(pause);
-          stream.write_all(&[*byte])?;
-          stream.flush()?;
-        }
-        Ok(())
-      }
       Self::Endless => {
         stream.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n")?;
         loop {
@@ -148,6 +140,9 @@ impl Reply {
         gate.wait();
         Self::status(200).send(stream)
       }
+      Self::Promises => loop {
+        stream.write_all(b"HTTP/1.1 103 Early Hints\r\n\r\n")?;
+      },
       Self::Silence => wait(stream),
     }
   }
@@ -315,36 +310,11 @@ mod tests {
     use super::*;
 
     mod send {
-      use std::{io::Cursor, time::Instant};
+      use std::io::Cursor;
 
       use pretty_assertions::assert_eq;
 
       use super::*;
-
-      /// Notes how many bytes come before each flush.
-      #[derive(Default)]
-      struct Recorder {
-        flushed: Vec<usize>,
-        waiting: usize,
-      }
-
-      impl Read for Recorder {
-        fn read(&mut self, _: &mut [u8]) -> Result<usize> {
-          Ok(0)
-        }
-      }
-
-      impl Write for Recorder {
-        fn flush(&mut self) -> Result<()> {
-          self.flushed.push(std::mem::take(&mut self.waiting));
-          Ok(())
-        }
-
-        fn write(&mut self, bytes: &[u8]) -> Result<usize> {
-          self.waiting += bytes.len();
-          Ok(bytes.len())
-        }
-      }
 
       #[test]
       fn it_goes_on_until_the_client_leaves() {
@@ -355,22 +325,19 @@ mod tests {
       }
 
       #[test]
+      fn it_promises_an_answer_until_the_client_leaves() {
+        let mut much = vec![0; 1 << 16];
+        Reply::Promises.send(Cursor::new(&mut much[..])).unwrap_err();
+        let text = String::from_utf8(much).unwrap();
+        assert!(text.starts_with("HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 103 "));
+        assert!(!text.contains("200"));
+      }
+
+      #[test]
       fn it_says_nothing_and_stays_until_the_client_leaves() {
         let mut stream = Cursor::new(b"more".to_vec());
         Reply::Silence.send(&mut stream).unwrap();
         assert_eq!((stream.position(), stream.get_ref().as_slice()), (4, &b"more"[..]));
-      }
-
-      #[test]
-      fn it_sends_each_byte_of_a_drip_by_itself_after_a_pause() {
-        let (mut stream, pause) = (Recorder::default(), Duration::from_millis(1));
-        let begun = Instant::now();
-        Reply::Drip(pause).send(&mut stream).unwrap();
-        // A busy computer only takes longer.
-        assert!(begun.elapsed() >= pause * stream.flushed.len() as u32);
-        assert!(stream.flushed.len() > 10);
-        assert_eq!(stream.flushed, vec![1; stream.flushed.len()]);
-        assert_eq!(stream.waiting, 0);
       }
     }
   }

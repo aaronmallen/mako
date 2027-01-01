@@ -3,6 +3,7 @@ use std::{
   io::Write,
   net::{TcpListener, TcpStream},
   sync::{Arc, Condvar, Mutex},
+  time::Duration,
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -14,6 +15,9 @@ use crate::{
   acceptor::{Acceptor, Limits, wait_for_ever},
   wait,
 };
+
+/// How long a wait for a client goes on. It only ends a test that hangs.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// What goes wrong with a release.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -68,14 +72,12 @@ impl Releases {
 
   /// How often a client asked which release is the newest.
   pub fn checks(&self) -> usize {
-    let requests = &self.state.0.lock().unwrap().requests;
-    requests.iter().filter(|path| !path.starts_with("/file")).count()
+    self.state.0.lock().unwrap().count(false)
   }
 
   /// How often a client asked for the file of a release.
   pub fn downloads(&self) -> usize {
-    let requests = self.requests();
-    requests.iter().filter(|path| path.starts_with("/file")).count()
+    self.state.0.lock().unwrap().count(true)
   }
 
   /// Makes downloads of the release that is on offer wait, also when another takes its place.
@@ -114,6 +116,17 @@ impl Releases {
     self.state.0.lock().unwrap().requests.clone()
   }
 
+  /// Gives a wait until clients asked so many times in all which release is the newest. It blocks its thread, so an async
+  /// test hands it to `spawn_blocking`.
+  pub fn until_checks(&self, count: usize) -> impl FnOnce() + Send + use<> {
+    self.until(false, count)
+  }
+
+  /// The same for the file of a release. A download that is on hold counts too.
+  pub fn until_downloads(&self, count: usize) -> impl FnOnce() + Send + use<> {
+    self.until(true, count)
+  }
+
   fn publish(&self, version: &str, notes: &str, system: &str, archive: Vec<u8>, fault: Fault) {
     let format = if system.starts_with("agent") { "app" } else { "appimage" };
     let signed: &[u8] = if fault == Fault::WrongSignature {
@@ -142,6 +155,25 @@ impl Releases {
     state.manifest = manifest.to_string();
     state.version = version.to_owned();
   }
+
+  fn until(&self, is_file: bool, count: usize) -> impl FnOnce() + Send + use<> {
+    let shared = self.state.clone();
+    move || {
+      let (state, changed) = &*shared;
+      let is_short = |state: &mut State| state.count(is_file) < count;
+      let (mut state, waited) = changed
+        .wait_timeout_while(state.lock().unwrap(), PATIENCE, is_short)
+        .unwrap();
+      if waited.timed_out() {
+        // A client that waits for its download would keep the test from its end.
+        state.held = None;
+        changed.notify_all();
+        let (checks, downloads) = (state.count(false), state.count(true));
+        drop(state);
+        panic!("{checks} checks and {downloads} downloads came");
+      }
+    }
+  }
 }
 
 impl Drop for Releases {
@@ -160,6 +192,14 @@ struct State {
   manifest: String,
   requests: Vec<String>,
   version: String,
+}
+
+impl State {
+  /// How many requests were for the file of a release, or for the newest release.
+  fn count(&self, is_file: bool) -> usize {
+    let requests = self.requests.iter();
+    requests.filter(|path| path.starts_with("/file") == is_file).count()
+  }
 }
 
 fn answer(mut stream: TcpStream, (state, changed): &(Mutex<State>, Condvar)) -> std::io::Result<()> {
@@ -219,14 +259,11 @@ mod tests {
     use super::*;
 
     mod drop {
-      use std::{io::Read, time::Duration};
+      use std::io::Read;
 
       use pretty_assertions::assert_eq;
 
       use super::*;
-
-      /// Only ends a test that hangs.
-      const PATIENCE: Duration = Duration::from_secs(60);
 
       #[test]
       fn it_lets_a_held_download_go() {
@@ -237,15 +274,44 @@ mod tests {
         let mut stream = TcpStream::connect(address).unwrap();
         stream.write_all(b"GET /file HTTP/1.1\r\n\r\n").unwrap();
         stream.set_read_timeout(Some(PATIENCE)).unwrap();
-        let (state, changed) = &*releases.state;
-        let has_none = |state: &mut State| state.requests.is_empty();
-        let waited = changed.wait_timeout_while(state.lock().unwrap(), PATIENCE, has_none);
-        assert!(!waited.unwrap().1.timed_out(), "the server counts no download");
+        releases.until_downloads(1)();
         std::mem::drop(releases);
         let mut answer = String::new();
         stream.read_to_string(&mut answer).unwrap();
         let (_, body) = answer.split_once("\r\n\r\n").unwrap();
         assert_eq!(body, "the whole file");
+      }
+    }
+
+    mod until_checks {
+      use std::sync::mpsc::{TryRecvError, channel};
+
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_waits_for_checks_alone() {
+        let releases = Releases::start();
+        releases.offer_app("99.9.9", "", b"file", Fault::None);
+        let ask = |path: &str| {
+          let address = releases.address.trim_start_matches("http://");
+          let mut stream = TcpStream::connect(address).unwrap();
+          write!(stream, "GET {path} HTTP/1.1\r\n\r\n").unwrap();
+          wait(stream).unwrap();
+        };
+        let (until, (tell, told)) = (releases.until_checks(2), channel());
+        let waiting = std::thread::spawn(move || {
+          until();
+          tell.send(()).unwrap();
+        });
+        ask("/latest.json");
+        ask("/file");
+        ask("/file");
+        assert_eq!(told.try_recv(), Err(TryRecvError::Empty));
+        ask("/latest.json");
+        waiting.join().unwrap();
+        assert_eq!((releases.checks(), releases.downloads()), (2, 2));
       }
     }
   }

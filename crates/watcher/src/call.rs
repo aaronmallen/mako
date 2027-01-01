@@ -384,9 +384,9 @@ mod tests {
       }
 
       #[tokio::test]
-      async fn it_ends_in_time_also_when_the_answer_drips_in() {
+      async fn it_ends_in_time_also_when_the_service_goes_on_for_ever() {
         let site = Site::http();
-        for reply in [Reply::Silence, Reply::Drip(Duration::from_millis(50))] {
+        for reply in [Reply::Silence, Reply::Promises] {
           site.answer([reply]);
           let start = std::time::Instant::now();
           let call = Call::own(Method::Get, &site.url());
