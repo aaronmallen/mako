@@ -17,7 +17,7 @@ use crate::{
   approvals::{self, Approvals, TakenBack, Unsaved},
   control::{self, Answer, Listed, Question, Trouble},
   folder::{self, Refusal},
-  requests::{Ended, Waiting},
+  requests::{Ended, Opens, Waiting},
 };
 
 /// How often a command asks when agents start and stop at the same moment.
@@ -178,13 +178,19 @@ pub async fn revoke(folder: &Path, id: Option<&str>) -> Reply {
 }
 
 /// The text for a request that is approved now.
-fn approved(id: ApprovalId, before: Option<ApprovalId>) -> Reply {
+fn approved(id: ApprovalId, before: Option<ApprovalId>, opens: Opens) -> Reply {
   let before = before.map_or_else(String::new, |before| {
     format!("This Mako was approved before, as {before}. The new approval takes its place.\n")
   });
+  let docs = if opens.docs {
+    ", hardware, software, containers, open ports and change log"
+  } else {
+    ""
+  };
+  let update = if opens.update { ", and update its agent" } else { "" };
   Reply::shown(format!(
-    "Approved. This Mako can use features that need approval, once you turn\nthem on at this host. Approval alone turns \
-     nothing on.\n\n{before}  ID      {id}\n\nGo back to Mako. It asks you one more thing before it saves the \
+    "Approved. This Mako can see the processes{docs} of this host{update}.\n\n{before}  ID      {id}\n\n\
+     Go back to Mako. It asks you one more thing before it saves the \
      approval.\nTo take this back later: {}",
     whole(&format!("mako-agent revoke {id}"))
   ))
@@ -239,7 +245,8 @@ async fn confirm(folder: &Path, seen: &[Waiting], id: ApprovalId) -> Reply {
   let how = match control::ask(folder, question).await {
     Ok(Answer::Answered {
       before,
-    }) => return approved(id, before),
+      opens,
+    }) => return approved(id, before, opens),
     Ok(Answer::Damaged) => return damaged(folder),
     Ok(Answer::Unread {
       reason,
@@ -525,7 +532,7 @@ fn revoked(folder: &Path, id: ApprovalId, answer: Answer) -> Reply {
     } => Reply::shown(format!(
       "Took back {id} ({name}). {}",
       if is_connected {
-        "That Mako is connected and was told. It still sees the stats of this host."
+        "That Mako is connected and was told. It sees only the basics of this host now."
       } else {
         "That Mako is not connected. It learns of this when it connects."
       }
@@ -733,6 +740,43 @@ mod tests {
       is_connected: at == 0,
       is_taken_back: false,
       name: name.into(),
+    }
+  }
+
+  mod approved {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_names_only_what_the_approval_opens() {
+      // The last one is the answer of an agent that does not say it.
+      let cases = [
+        (
+          r#"{"type":"answered","before":null,"opens":{"docs":true,"update":true}}"#,
+          "Approved. This Mako can see the processes, hardware, software, containers,\nopen ports and change log of \
+           this host, and update its agent.",
+        ),
+        (
+          r#"{"type":"answered","before":null,"opens":{"docs":false,"update":true}}"#,
+          "Approved. This Mako can see the processes of this host, and update its agent.",
+        ),
+        (
+          r#"{"type":"answered","before":null}"#,
+          "Approved. This Mako can see the processes of this host.",
+        ),
+      ];
+      for (answer, expected) in cases {
+        let Answer::Answered {
+          before,
+          opens,
+        } = serde_json::from_str(answer).unwrap()
+        else {
+          panic!("{answer}");
+        };
+        let said = wrap(&super::super::approved("3fa9c21e".parse().unwrap(), before, opens).text);
+        assert_eq!(said.split("\n\n").next(), Some(expected));
+      }
     }
   }
 

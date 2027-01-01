@@ -29,7 +29,7 @@ use error::Error;
 use identity::Identity;
 use mako_model::UpdateOrders;
 use mako_updater::Updater;
-use requests::Requests;
+use requests::{Opens, Requests};
 use update::Orders;
 
 const APPROVALS_HELP: &str = "\
@@ -205,7 +205,16 @@ async fn run(cli: Cli) -> Result<End, Error> {
       if let Some(refusal) = approvals.refusal() {
         eprintln!("mako-agent: offering no approval: {refusal}");
       }
-      let requests = Requests::new(&approvals, mako_model::fingerprint(&identity.certificate));
+      let updater = (!no_update).then(Updater::agent);
+      let orders = Orders::new(match &updater {
+        None => UpdateOrders::Off,
+        Some(updater) if updater.can_install() => UpdateOrders::Accepted,
+        Some(_) => UpdateOrders::Impossible,
+      });
+      let requests = Requests::new(&approvals, mako_model::fingerprint(&identity.certificate)).with_opens(Opens {
+        docs: !no_inventory,
+        update: orders.answer() == UpdateOrders::Accepted,
+      });
       if let Some(control) = control {
         tokio::spawn(control.serve(requests.clone()));
       }
@@ -216,12 +225,6 @@ async fn run(cli: Cli) -> Result<End, Error> {
       } else {
         Some(looks::start(&folder))
       };
-      let updater = (!no_update).then(Updater::agent);
-      let orders = Orders::new(match &updater {
-        None => UpdateOrders::Off,
-        Some(updater) if updater.can_install() => UpdateOrders::Accepted,
-        Some(_) => UpdateOrders::Impossible,
-      });
       let updater = updater.filter(Updater::can_install);
       let update = update::watch(updater, &orders);
       let end = async {

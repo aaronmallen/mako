@@ -123,7 +123,7 @@ impl Mako {
     } else {
       (
         "Pick a folder for your docs",
-        "Notes and the change log live in a folder of plain files that you pick. Facts and software show without one.",
+        "Notes and the change log live in a folder of plain files that you pick. Facts and software need no folder.",
       )
     };
     let label = if state.has_window {

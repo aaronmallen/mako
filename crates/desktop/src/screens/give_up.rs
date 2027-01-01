@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use gpui_kit::{Context, Window};
 use mako_config::SourceType;
 use mako_model::ApprovalId;
-use mako_monitor::{Agent, Approval, Error, GiveUpEnd, HostState, LostApproval, Removal, SeenApproval, Status};
+use mako_monitor::{
+  Agent, Approval, Details, Error, GiveUpEnd, HostState, LostApproval, Removal, SeenApproval, Status,
+};
 
 use super::{
   approval::{Control, Line, Place},
@@ -145,9 +147,13 @@ impl Mako {
     };
     match step {
       Step::Asking if can_give_up(host) => {
+        let after = if host.details() == Some(Details::Unguarded) {
+          "Until its agent is updated, this host goes on to show everything. After that it shows the basics only."
+        } else {
+          "This host then shows this Mako the basics only, and takes no update from it."
+        };
         let mut lines = vec![Line::Text(format!(
-          "Give up the approval of {name}? Features that need approval stop on this host. Stats go on. You can ask \
-           again later."
+          "Give up the approval of {name}? {after} You can ask again later."
         ))];
         let others = self.monitor.same_agent(name);
         if !others.is_empty() {
@@ -411,7 +417,7 @@ fn left_id(host: &HostState) -> Option<ApprovalId> {
   host.host().approval().filter(|_| !is_gone).map(|known| known.id)
 }
 
-fn same_agent_words(others: &[String]) -> String {
+pub(super) fn same_agent_words(others: &[String]) -> String {
   let names = others.join(", ");
   if others.len() == 1 {
     format!("{names} is the same agent under another name")

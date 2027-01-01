@@ -132,7 +132,10 @@ const SOURCES: [(SourceType, &str); 4] = [
   (
     SourceType::Agent,
     "A small agent on the host pushes stats every second, and faster while you look at its host with a shorter redraw \
-     time. It keeps recent history while Mako is closed.",
+     time. It keeps recent history while Mako is closed. Without your approval it shows only the basics: CPU, GPU, \
+     memory, disk, network, load and temperatures. Approval opens its processes, hardware, software, containers, open \
+     ports and change log, faster readings, and updates from Mako. On Servers, press “Not approved” in the row of the host, \
+     then “Ask for approval”, and run mako-agent approve on the host.",
   ),
   (
     SourceType::Ssh,
@@ -182,6 +185,10 @@ impl Mako {
         .items_start()
         .child(badge(source.to_string(), palette.source(source)))
         .child(div().flex_1().min_w(palette.text_width(320.0)).max_w_full().child(text))
+        .id(gpui_kit::SharedString::from(format!("source {source}")))
+        .aria_label(text)
+        .role(Role::Paragraph)
+        .test_support()
     });
     let line = |row: Div, key: Div, action: &'static str, place: Div| {
       row

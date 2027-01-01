@@ -20,7 +20,7 @@ use tokio::{
 use crate::{
   approvals::{self, Approval, TakenBack},
   folder::{self, Refusal},
-  requests::{Ended, Requests, Waiting},
+  requests::{Ended, Opens, Requests, Waiting},
 };
 
 /// More than the longest list that a command can get.
@@ -43,6 +43,9 @@ pub enum Answer {
   Answered {
     /// The ID of the approval that this Mako had before.
     before: Option<ApprovalId>,
+    /// An agent at 26.12.4 or older does not say this, and then the command names less than the approval opens.
+    #[serde(default)]
+    opens: Opens,
   },
   Approvals {
     approvals: Vec<Listed>,
@@ -380,11 +383,13 @@ fn carry_out(question: Question, requests: &Requests) -> Answer {
       id,
     } => requests.confirm(id).map_or_else(ended, |before| Answer::Answered {
       before,
+      opens: requests.opens(),
     }),
     Question::Refuse {
       id,
     } => requests.refuse(id).map_or_else(ended, |()| Answer::Answered {
       before: None,
+      opens: requests.opens(),
     }),
     Question::Requests => Answer::Requests {
       requests: requests.list(),

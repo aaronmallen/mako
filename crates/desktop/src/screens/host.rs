@@ -32,6 +32,7 @@ use super::{
   Order, Screen,
   agent_update::is_refused,
   approval::Place,
+  kept_back::{self, keeps_back},
   overview,
   sizing::{self, EdgeRow},
 };
@@ -509,6 +510,14 @@ impl Mako {
           self.toggle_panel(Panel::Tasks, window, cx);
         }
         self.host_screen.open(Panel::Tasks);
+        let mut shown = self
+          .hosts
+          .iter()
+          .filter(|host| self.screen == Screen::Host(host.host().name().clone()));
+        // There is no list to narrow, and no field to type into.
+        if shown.any(holds_tasks_back) {
+          return true;
+        }
         self.host_screen.filtering = true;
         let filter = self.host_screen.filter.clone();
         filter.update(cx, |filter, cx| filter.focus(window, cx));
@@ -1238,6 +1247,11 @@ fn last_edge(visible: &[Panel], columns: usize) -> Option<usize> {
   let mut lines = visible.chunks(columns).enumerate().rev();
   let (line, panels) = lines.find(|(_, line)| **line != [Panel::Tasks])?;
   Some(line * columns + panels.len() - 1)
+}
+
+/// Whether a host sends no processes, since it has not approved this Mako.
+fn holds_tasks_back(host: &HostState) -> bool {
+  keeps_back(host) && host.snapshot().as_ref().is_some_and(Snapshot::tasks_withheld)
 }
 
 fn panel_icon(panel: Panel) -> &'static Icon {

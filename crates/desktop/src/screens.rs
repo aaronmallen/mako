@@ -7,6 +7,7 @@ pub mod docs_folder;
 pub mod give_up;
 pub mod help;
 pub mod host;
+pub mod kept_back;
 pub mod key_notices;
 pub mod lookup;
 pub mod options;

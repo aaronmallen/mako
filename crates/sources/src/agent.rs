@@ -467,6 +467,8 @@ pub mod stand_in {
     pub interval_ms: Option<u64>,
     /// Whether it ends each new connection at once.
     pub is_away: bool,
+    /// Whether it says nothing about which Mako it approved.
+    pub is_mute: bool,
     /// Whether it knows no TLS newer than 1.2.
     pub is_old_tls: bool,
     /// How old its readings are, in milliseconds.
@@ -553,6 +555,7 @@ pub mod stand_in {
         histories: Vec::new(),
         interval_ms: None,
         is_away: false,
+        is_mute: false,
         is_old_tls: false,
         lag: 0,
         look: None,
@@ -701,6 +704,12 @@ pub mod stand_in {
 
     pub fn script(&self) -> Guard<'_, Script> {
       lock(&self.script)
+    }
+
+    /// Ends `is_mute`, and tells the Makos that are connected how they stand.
+    pub fn speak(&self) {
+      self.script().is_mute = false;
+      let _ = self.tell.send(Tell::Standing);
     }
 
     /// Takes every approval back, and tells the Makos that are connected.
@@ -921,7 +930,8 @@ pub mod stand_in {
           }
           Tell::Ping => socket.send(Message::Ping(Default::default())).await.ok()?,
           Tell::Standing => {
-            let new = key.as_ref().map(|key| lock(script).standing(key));
+            let key = key.as_ref().filter(|_| !lock(script).is_mute);
+            let new = key.map(|key| lock(script).standing(key));
             if let Some(new) = new.filter(|_| new != standing) {
               standing = Some(new);
               answer(&mut socket, &Response::Approval(new)).await?;
@@ -973,8 +983,10 @@ pub mod stand_in {
             } else {
               Standing::WrongProof
             };
-            standing = Some(new);
-            answer(&mut socket, &Response::Approval(new)).await?;
+            if !lock(script).is_mute {
+              standing = Some(new);
+              answer(&mut socket, &Response::Approval(new)).await?;
+            }
           }
           Request::Stream { docs, interval_ms, since, updates } => {
             (has_docs, is_streaming) = (docs, true);

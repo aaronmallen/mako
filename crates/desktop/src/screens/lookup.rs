@@ -16,7 +16,11 @@ use mako_model::{Container, Look, Part, Port, Reach};
 use mako_monitor::{Agent, HostState, Status};
 use mako_sources::{Error, Stop};
 
-use super::{Screen, agent_update::is_refused};
+use super::{
+  Screen,
+  agent_update::is_refused,
+  kept_back::{self, keeps_docs_back},
+};
 use crate::{
   app::Mako,
   format,
@@ -406,6 +410,7 @@ impl Mako {
           "Mako is paused. Each list is from the last look at its host.".into(),
         ))
       })
+      .children(self.lookup_kept_back(cx))
       .when(!shown.less.is_empty() && shown.empty.is_none(), |head| {
         head.child(self.lookup_less(cx))
       })
@@ -476,6 +481,13 @@ impl Mako {
       )
       .child(frame(piece(Piece::Top, palette).child(self.lookup_head(cx))))
       .into_any_element()
+  }
+
+  fn lookup_kept_back(&self, cx: &Context<Self>) -> Option<Div> {
+    let names: Vec<_> = self.lookup.shown.kept_back.iter().map(String::as_str).collect();
+    let what = ("containers and ports", "containers and ports");
+    let words = self.kept_back_box("lookup-kept-back", &names, what, cx)?;
+    Some(div().mx(ui::gap::EDGE).child(words))
   }
 
   /// The box that folds the hosts that give less than a full list.
@@ -643,7 +655,9 @@ impl Mako {
       if is_blind {
         blind.push(name.as_str());
       }
-      if let Some(less) = less {
+      if keeps_docs_back(host) {
+        shown.kept_back.push(name.clone());
+      } else if let Some(less) = less {
         shown.less.push((name.clone(), less.why.clone(), less.lacks_docker));
       }
       let things: Vec<Arc<Thing>> = all.iter().filter(fits).cloned().collect();
@@ -653,14 +667,17 @@ impl Mako {
     let (all_things, all_ports) = counts.fold((0, 0), |sum, (things, ports)| (sum.0 + things, sum.1 + ports));
     let hits: usize = groups.iter().map(|(_, _, things)| things.len()).sum();
     let hit_hosts = groups.iter().filter(|(_, _, things)| !things.is_empty()).count();
-    if found == 0 && blind.is_empty() && query.is_empty() && shown.less.is_empty() {
+    if found == 0 && blind.is_empty() && query.is_empty() && shown.less.is_empty() && shown.kept_back.is_empty() {
       let looked = counted(hosts.len(), "host", "hosts");
       let body = format!("Mako looked at {looked} and found none. That is not an error.");
       shown.empty = Some(("No containers and no open ports".into(), body));
       return (Vec::new(), shown);
     }
     let on = counted(hit_hosts, "host", "hosts");
-    shown.count = if query.is_empty() {
+    shown.count = if query.is_empty() && !shown.kept_back.is_empty() && blind.len() == hosts.len() {
+      // No list came from any of them, so there is nothing to count.
+      String::new()
+    } else if query.is_empty() {
       format!(
         "{} and {} on {on}.",
         counted(all_things, "container or app", "containers and apps"),
@@ -890,6 +907,8 @@ struct Shown {
   count: String,
   /// The title and the text in the place of the list.
   empty: Option<(String, String)>,
+  /// The hosts that keep their list from this Mako.
+  kept_back: Vec<String>,
   less: Vec<(String, String, bool)>,
 }
 
@@ -988,7 +1007,11 @@ fn counted(number: usize, one: &str, more: &str) -> String {
 fn is_first_look(host: &HostState) -> bool {
   let agent = host.agent().as_ref();
   let looks = agent.is_none_or(|agent| agent.looks() == Some(true));
-  host.look().is_none() && host.look_failure().is_none() && looks && *host.status() == Status::Connected
+  host.look().is_none()
+    && host.look_failure().is_none()
+    && looks
+    && *host.status() == Status::Connected
+    && !keeps_docs_back(host)
 }
 
 /// The place of a row in its host.
@@ -1016,6 +1039,18 @@ fn less(host: &HostState, clock: &Clock) -> Option<Less> {
   }
   if is_agent && (is_refused(host) || agent.is_some_and(|agent| agent.looks().is_none())) {
     return blind("The agent is too old for docs. Update it on Servers.");
+  }
+  if keeps_docs_back(host) {
+    let title = kept_back::docs_title(host, "containers and ports");
+    let Some(look) = host.look() else {
+      return blind(&format!("{title}."));
+    };
+    let at = format::on_day(look.at(), mako_model::now(), clock);
+    return Some(Less {
+      is_blind: false,
+      lacks_docker: false,
+      why: format!("{title}. Its list is from the last look, {at}."),
+    });
   }
   let failure = host.look_failure().as_deref().map(format::sentence);
   let Some(look) = host.look() else {

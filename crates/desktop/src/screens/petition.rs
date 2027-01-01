@@ -90,7 +90,8 @@ impl Ending {
         Again::No,
         format!("{host} approved this Mako"),
         vec![Line::Text(format!(
-          "ID {id}. Approval turns nothing on by itself. This panel stays until you dismiss it or leave the page."
+          "ID {id}. This Mako now sees all that the host keeps for an approved one. This panel stays until you \
+           dismiss it or leave the page."
         ))],
       ),
       PetitionEnd::Approved {
@@ -326,7 +327,8 @@ impl Mako {
     let is_lost = match host.approval() {
       Some(Approval::Never) => true,
       Some(Approval::Lost(lost)) => !matches!(lost, LostApproval::OldAgent | LostApproval::Unavailable),
-      Some(Approval::Approved | Approval::NotKnown) | None => false,
+      Some(Approval::NotKnown) => host.gave_no_answer(),
+      Some(Approval::Approved) | None => false,
     };
     is_lost
       && is_reached(host)

@@ -14,7 +14,9 @@ use mako_monitor::{Agent, AgentUpdate, Cancel, Computer, HostState, Status};
 use mako_sources::Stop;
 use zeroize::Zeroizing;
 
-use super::{agent_update::is_refused, approval::Place, key_notices::KeyNotices, truenas_key::KeyForm};
+use super::{
+  agent_update::is_refused, approval::Place, kept_back::shows_to_anyone, key_notices::KeyNotices, truenas_key::KeyForm,
+};
 use crate::{
   app::Mako,
   format,
@@ -778,6 +780,16 @@ impl Mako {
           .child(div().text_color(palette.strong).child(name.clone()))
           .when(!host.host().description().is_empty(), |cell| {
             cell.child(hint(host.host().description().clone(), palette))
+          })
+          .when_some(shows_to_anyone(host), |cell, what| {
+            let words = format!("Shows {what} to anyone on its network until it is updated.");
+            cell.child(
+              hint(words.clone(), palette)
+                .id(SharedString::from(format!("servers: open {name}")))
+                .aria_label(words)
+                .role(Role::Note)
+                .test_support(),
+            )
           })
           .children(self.stop_note(host, cx))
           .children(notice.map(|notice| {

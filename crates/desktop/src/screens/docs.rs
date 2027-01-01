@@ -15,13 +15,17 @@ use gpui_kit::{
 use log::LogScreen;
 use mako_config::{DocsTab, SourceType};
 use mako_model::{Part, UpdateOrders, size};
-use mako_monitor::{Agent, AgentUpdate, HostState, Status};
+use mako_monitor::{Agent, AgentUpdate, Approval, HostState, Status};
 use mako_sources::Stop;
 pub use notes::Leave;
 use notes::NotesScreen;
 use software::Software;
 
-use super::{Screen, agent_update::is_refused};
+use super::{
+  Screen,
+  agent_update::is_refused,
+  kept_back::{self, has_other_certificate, keeps_docs_back},
+};
 use crate::{
   app::Mako,
   format, scroll,
@@ -29,7 +33,7 @@ use crate::{
     self, button, choice,
     empty::empty,
     link,
-    notice::{Tone, notice},
+    notice::{Tone, buttons, notice},
     row,
     section::{Piece, panel, panel_header, panel_title, piece},
     tabs::{self, Tab, Tabs},
@@ -259,10 +263,16 @@ impl DocsState {
     }
   }
 
-  fn none() -> Self {
+  fn none(host: &HostState) -> Self {
+    // Mako does not know whether an agent that it cannot reach keeps its docs back.
+    let first = if matches!(host.approval(), Some(Approval::Lost(_) | Approval::Never)) {
+      " Its agent may have to approve this Mako before that."
+    } else {
+      ""
+    };
     Self::blank(
       "Mako has no facts for this host yet",
-      "They show here after its first look.",
+      format!("They show here after its first look.{first}"),
     )
   }
 }
@@ -425,6 +435,14 @@ impl Mako {
     cx.notify();
   }
 
+  /// The button that asks for the docs that a host keeps back. They say so in one place at a time.
+  fn docs_approval(&self, host: &HostState, cx: &Context<Self>) -> Option<Div> {
+    let button = self
+      .approval_button("docs", host, cx)
+      .filter(|_| keeps_docs_back(host))?;
+    Some(buttons([button]))
+  }
+
   fn docs_state(&self, host: &HostState) -> DocsState {
     let agent = host.agent().as_ref();
     let tab = self.docs.tabs.chosen();
@@ -461,6 +479,9 @@ impl Mako {
       };
       return DocsState::blank("This agent is too old for docs", format!("{body}{notes}"));
     }
+    if keeps_docs_back(host) {
+      return self.kept_back_docs(host, pick);
+    }
     let failure = host.look_failure().as_deref();
     let Some(look) = host.look() else {
       return match (host.status(), failure) {
@@ -476,8 +497,8 @@ impl Mako {
             "The list shows here in a moment.",
           ),
         ),
-        (Status::Restarting(_), _) => DocsState::none(),
-        _ if host.last_seen().is_some() => DocsState::none(),
+        (Status::Restarting(_), _) => DocsState::none(host),
+        _ if host.last_seen().is_some() => DocsState::none(host),
         _ => DocsState::blank(
           "Mako has not reached this host yet",
           pick(
@@ -583,10 +604,11 @@ impl Mako {
         let body = if state.names_look { last } else { state.body.clone() };
         let body = body.trim().to_owned();
         let tone = if state.is_bad { Tone::Warning } else { Tone::Plain };
-        let label = format!("{} {body}", state.title);
+        let label = format!("{} {body}", format::sentence(&state.title));
         notice("docs-notice", tone, state.title.clone(), [body], palette)
           .aria_label(label)
           .role(Role::Status)
+          .children(self.docs_approval(host, cx))
           .test_support()
       }))
   }
@@ -681,9 +703,11 @@ impl Mako {
     let palette = &self.palette;
     let head = panel_header(palette).child(panel_title(None, "Facts", palette));
     if let Some((title, body)) = &state.blank {
-      return panel(palette)
-        .child(head)
-        .child(empty("no-facts", title.clone(), body.clone(), palette).test_support());
+      return panel(palette).child(head).child(
+        empty("no-facts", title.clone(), body.clone(), palette)
+          .children(self.docs_approval(host, cx))
+          .test_support(),
+      );
     }
     let is_nas = host.host().source() == SourceType::TrueNas;
     let foot = if is_nas {
@@ -779,6 +803,37 @@ impl Mako {
       )
       .child(frame(head))
       .into_any_element()
+  }
+
+  /// What the docs of a host say while its agent keeps the new ones back. Those from before still show.
+  fn kept_back_docs(
+    &self,
+    host: &HostState,
+    pick: impl Fn(&'static str, &'static str, &'static str) -> &'static str,
+  ) -> DocsState {
+    let why = self.why_kept_back(host);
+    let title = kept_back::docs_title(host, pick("change log", "hardware", "software, containers and ports"));
+    if host.look().is_none() {
+      let notes = pick("", " Notes still work.", "");
+      return DocsState::blank(&title, format!("{why}{notes}"));
+    }
+    let needs = if has_other_certificate(host) {
+      String::new()
+    } else {
+      format!(
+        " {} approval.",
+        pick("New entries need", "New ones need", "A new one needs")
+      )
+    };
+    DocsState {
+      blank: None,
+      notice: Some(Notice {
+        body: format!("{}{needs} {why}", self.last_look(host)),
+        is_bad: matches!(host.approval(), Some(Approval::Lost(_))),
+        names_look: false,
+        title,
+      }),
+    }
   }
 
   fn looked_at(&self, host: &HostState) -> String {

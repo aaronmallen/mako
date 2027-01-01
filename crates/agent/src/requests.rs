@@ -181,6 +181,15 @@ pub enum Ended {
   WentAway,
 }
 
+/// What an approval opens on this host beside the processes. Whoever runs the agent can turn both off.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Opens {
+  /// Whether the agent looks at what its host is.
+  pub docs: bool,
+  /// Whether it takes the order to update.
+  pub update: bool,
+}
+
 /// One request on the list.
 struct Request {
   address: IpAddr,
@@ -200,6 +209,7 @@ pub struct Requests {
   answering: Arc<Mutex<()>>,
   approvals: Approvals,
   certificate: Arc<str>,
+  opens: Opens,
   state: Arc<Mutex<State>>,
 }
 
@@ -210,8 +220,19 @@ impl Requests {
       answering: Arc::default(),
       approvals: approvals.clone(),
       certificate: certificate.into(),
+      opens: Opens::default(),
       state: Arc::default(),
     }
+  }
+
+  pub const fn with_opens(mut self, opens: Opens) -> Self {
+    self.opens = opens;
+    self
+  }
+
+  /// What an approval opens, for the command that gives one.
+  pub const fn opens(&self) -> Opens {
+    self.opens
   }
 
   /// The Makos that are approved already.

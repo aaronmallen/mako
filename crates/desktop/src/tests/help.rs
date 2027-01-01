@@ -62,6 +62,22 @@ fn it_leaves_out_a_version_with_no_changes() {
 }
 
 #[test]
+fn it_says_what_approval_opens() {
+  let mut stage = open(560.0, 2000.0, &made(""));
+  let words = stage.label("source Agent").unwrap();
+  for part in [
+    "Without your approval it shows only the basics: CPU, GPU, memory, disk, network, load and temperatures.",
+    "Approval opens its processes, hardware, software, containers, open ports and change log, faster readings, and \
+     updates from Mako.",
+    "On Servers, press “Not approved” in the row of the host, then “Ask for approval”, and run mako-agent approve on \
+     the host.",
+  ] {
+    assert!(words.contains(part), "{words}");
+  }
+  stage.save("help-approval");
+}
+
+#[test]
 fn it_shows_the_changes_of_the_version_that_runs() {
   let text = "### Added\n\n- To install the agent, run `curl -fsSL https://mako.aaronmallen.dev/install | sh`. [The \
               README](https://a.example/readme) has the steps.\n- Lookup lists every `container`.\n\n### Fixed\n\n- \

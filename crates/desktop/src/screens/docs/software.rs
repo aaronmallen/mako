@@ -67,6 +67,7 @@ impl Mako {
             .test_support(),
         )
       });
+      let none = none.children(state.blank.as_ref().and_then(|_| self.docs_approval(host, cx)));
       return head.child(none.test_support());
     }
     head

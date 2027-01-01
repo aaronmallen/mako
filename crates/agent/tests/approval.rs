@@ -561,7 +561,7 @@ mod approve {
       assert!(question.heard.contains("127.0.0.1"));
       let (code, said) = question.answer("Yes\n");
       assert_eq!(code, Some(0), "{said}");
-      assert!(said.contains("Approved. This Mako can use features"));
+      assert!(said.contains("Approved. This Mako can see the processes of this host. ID"));
       assert_eq!(one.mako.asking().await, Asking::Ended(Ending::Confirmed));
 
       for typed in ["n\n", "NO\n", "\n"] {
@@ -841,8 +841,8 @@ mod revoke {
     assert_eq!(command(&state, &["revoke"]).code, 2);
 
     let said = command(&state, &["revoke", "3fa9c21e"]);
-    let expected = "Took back 3fa9c21e (desk). That Mako is connected and was told. It still sees the stats of this \
-                    host.";
+    let expected = "Took back 3fa9c21e (desk). That Mako is connected and was told. It sees only the basics of this \
+                    host now.";
     assert_eq!((said.code, said.output.as_str()), (0, expected));
     let heard = mako.standing().await;
     assert_eq!(heard, Standing::NotApproved);

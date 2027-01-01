@@ -16,8 +16,8 @@ use super::{
 
 const GIVE_UP: &str = "servers: give-up box";
 const NOW: &str = "servers: give-up-now box";
-const QUESTION: &str = "Give up the approval of box? Features that need approval stop on this host. Stats go on. You \
-                        can ask again later.";
+const QUESTION: &str = "Give up the approval of box? Until its agent is updated, this host goes on to show everything. \
+                        After that it shows the basics only. You can ask again later.";
 const REMOVE: &str = "remove-box";
 const TELLS: &str = "Remove box? “Confirm” removes it and gives up its approval: Mako tells the agent to take this \
                      Mako off its list.";
@@ -84,7 +84,7 @@ impl Stage {
     self.find(id.to_owned()).unwrap().focused() == Some(true)
   }
 
-  fn refresh_now(&mut self) {
+  pub fn refresh_now(&mut self) {
     let mako = self.mako.clone();
     self.cx.update(|cx| mako.update(cx, |mako, cx| mako.refresh(cx)));
     self.draw();

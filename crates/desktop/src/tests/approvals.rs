@@ -323,7 +323,7 @@ fn it_moves_the_keyboard_to_the_line_when_the_box_goes() {
     stage.cx.advance_clock(Duration::from_millis(500));
     stage.draw();
     let details = stage.details("servers", "box").unwrap();
-    details.starts_with("Approval of box: Not approved. Approval lets this agent know")
+    details.starts_with("Approval of box: Not approved. This agent shows everything")
   });
 }
 
@@ -348,8 +348,8 @@ fn it_says_how_each_approval_stands() {
   let mut stage = stage(1360.0);
   let hold = |more: &str| {
     format!(
-      "Mako sends this agent nothing that needs approval, and does not tell it who it is. Stats still show. Saved: \
-       SHA-256 71:71:71:…:71:71. Now: SHA-256 c3:c3:c3:…:c3:c3. {more}"
+      "Mako sends this agent nothing that needs approval, takes no docs from it, and does not tell it who it is. The \
+       basics still show. Saved: SHA-256 71:71:71:…:71:71. Now: SHA-256 c3:c3:c3:…:c3:c3. {more}"
     )
   };
   let others = format!(
@@ -359,11 +359,11 @@ fn it_says_how_each_approval_stands() {
   );
   let changed = "Approval on hold: the certificate changed";
   let revoke = "run on the host: mako-agent revoke 3fa9c21e";
-  let optional = "Approval lets this agent know this Mako from any other program. It is optional, and it turns \
-                  nothing on by itself. Features that change a host, such as alerts, ask for it.";
+  let open = "This agent shows everything to anyone on its network until it is updated. From then on it needs your \
+              approval to show this Mako more than the basics. You can approve it now.";
   let away = "Mako checks again once it reaches this host. ID 3fa9c21e.";
   let expected: [(&str, bool, &str, String); 17] = [
-    ("ready", false, "Not approved", optional.into()),
+    ("ready", false, "Not approved", open.into()),
     (
       "too-old",
       false,

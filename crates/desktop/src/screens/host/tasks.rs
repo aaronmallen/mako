@@ -23,6 +23,9 @@ impl Mako {
     window: &Window,
     cx: &Context<Self>,
   ) -> Div {
+    if holds_tasks_back(host) {
+      return self.kept_back_tasks(host, snapshot, cx);
+    }
     let palette = &self.palette;
     let screen = &self.host_screen;
     let name = host.host().name();
@@ -166,7 +169,7 @@ impl Mako {
         }
       }))
       .when(is_empty, |panel| {
-        let text = if snapshot.tasks_pending() {
+        let text = if snapshot.tasks_pending() || snapshot.tasks_withheld() {
           "Waiting for its first reading."
         } else if filter.is_empty() {
           "Nothing to list."
@@ -403,6 +406,31 @@ impl Mako {
           })
           .child("Close")
           .test_support(),
+      )
+  }
+
+  /// What stands in the place of the processes that a host keeps back.
+  fn kept_back_tasks(&self, host: &HostState, snapshot: &Snapshot, cx: &Context<Self>) -> Div {
+    let words = empty(
+      "tasks-kept-back",
+      kept_back::title("processes"),
+      self.why_kept_back(host),
+      &self.palette,
+    );
+    self
+      .panel_box(Panel::Tasks, snapshot, cx)
+      .child(graph_header().children(self.panel_heading(Panel::Tasks, snapshot, cx)))
+      .child(
+        words
+          .pt(ui::gap::WORD)
+          .children(self.approval_button("tasks", host, cx))
+          .test_support(),
+      )
+      .child(
+        div()
+          .flex_1()
+          .relative()
+          .child(self.host_screen.give(Panel::Tasks, 0.0)),
       )
   }
 

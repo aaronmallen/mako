@@ -32,7 +32,7 @@ use crate::{
   format::{self, local_day},
   long_page::{self, LongPage},
   palette::Palette,
-  screens::Screen,
+  screens::{Screen, kept_back::keeps_docs_back},
   ui::{
     self, button, choice,
     empty::empty,
@@ -812,25 +812,29 @@ impl Mako {
     let log = &self.docs.log;
     let name = host.host().name();
     let head = div().child(panel_header(palette).child(panel_title(None, "Change log", palette)));
+    let state_box = state.blank.as_ref().map(|(title, body)| {
+      let last = host.look().is_some().then(|| self.last_look(host));
+      let body = format!("{body} {}", last.unwrap_or_default());
+      placed(
+        notice(
+          "log-state",
+          Tone::Plain,
+          title.clone(),
+          [body.trim().to_owned()],
+          palette,
+        )
+        .children(self.docs_approval(host, cx)),
+      )
+      .test_support()
+    });
     if self.settings.docs().is_none() {
-      return head.child(self.docs_first_use(cx));
+      let held = state_box.filter(|_| keeps_docs_back(host));
+      return head.children(held).child(self.docs_first_use(cx));
     }
     let head = head.children(self.docs_folder.has_folder_problem().then(|| {
       let problems = self.docs_problems(cx).into_iter();
       div().children(problems.map(|problem| placed(problem).test_support()))
     }));
-    let state_box = state.blank.as_ref().map(|(title, body)| {
-      let last = host.look().is_some().then(|| self.last_look(host));
-      let body = format!("{body} {}", last.unwrap_or_default());
-      placed(notice(
-        "log-state",
-        Tone::Plain,
-        title.clone(),
-        [body.trim().to_owned()],
-        palette,
-      ))
-      .test_support()
-    });
     if let Some(problem) = &log.problem {
       let (title, body) = unread(name, problem);
       let is_question = *problem == Problem::Unanswered;
@@ -915,7 +919,7 @@ impl Mako {
       .children(self.fetched(name).filter(|fetched| fetched.entries >= MANY).map(|fetched| {
         placed(waiting("log-progress", progress(name, &fetched), palette)).test_support()
       }))
-      .when(is_empty && !log.shown.is_narrowed, |head| {
+      .when(is_empty && !log.shown.is_narrowed && !keeps_docs_back(host), |head| {
         let body = format!("Mako looks {looks}, and writes here what is different from the look before.");
         head.child(empty("log-empty", "No changes yet", body, palette).test_support())
       })

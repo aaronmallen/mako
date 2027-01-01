@@ -12,7 +12,8 @@ use mako_monitor::{Approval, HostState, LostApproval, Offering};
 use super::{
   agent_update::Press,
   approval_notices::ApprovalNotices,
-  give_up::{GiveUps, can_give_up},
+  give_up::{GiveUps, can_give_up, same_agent_words},
+  kept_back::{keeps_back, opens, shows_to_anyone},
   petition::{Petitions, is_reached},
   servers::fingerprint,
 };
@@ -30,8 +31,8 @@ use crate::{
   },
 };
 
-const HOLD: &str =
-  "Mako sends this agent nothing that needs approval, and does not tell it who it is. Stats still show.";
+const HOLD: &str = "Mako sends this agent nothing that needs approval, takes no docs from it, and does not tell it who it \
+                    is. The basics still show.";
 
 /// What the user does with approvals on Servers and on the page of a host.
 #[derive(Default)]
@@ -290,6 +291,15 @@ impl Mako {
 
   /// Gives each agent on the screen its places for the keyboard, and notes where that goes when a control leaves.
   pub(crate) fn prepare_approvals(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+    // A question about an approval without an answer ends with the connection, so that a later press asks anew.
+    let unanswered = self
+      .approvals
+      .forgetting
+      .as_ref()
+      .filter(|(_, noted)| *noted == Approval::NotKnown);
+    if unanswered.is_some_and(|(name, _)| !self.gave_no_answer(name)) {
+      self.approvals.forgetting = None;
+    }
     let held_panel = self.approvals.petitions.prepare(&self.focus, window, cx);
     let names: Vec<String> = self.hosts.iter().map(|host| host.host().name().clone()).collect();
     let add = &mut self.approvals.add;
@@ -325,6 +335,23 @@ impl Mako {
     });
     let next = self.approvals.notices.prepare(after, window, cx);
     self.approvals.fallback = held.or(next_row).or(held_panel).or(next);
+  }
+
+  /// Why a host keeps its details back, in short where the box on its page says more.
+  pub(super) fn why_kept_back(&self, host: &HostState) -> String {
+    let Some(view) = self.approval_view(Place::Page, host) else {
+      return String::new();
+    };
+    if self.is_approval_open(Place::Page, host.host().name(), &view) {
+      let mut why = view.title.to_string();
+      add_sentence(&mut why, "The box at the top of this page says more.");
+      return why;
+    }
+    view
+      .lines
+      .first()
+      .map(|line| line.text().to_owned())
+      .unwrap_or_default()
   }
 
   fn approval_control(
@@ -476,6 +503,20 @@ impl Mako {
         let line = format!("This host approved this Mako. ID {id}.");
         View::new(Tone::Good, "Approved", vec![Line::Text(line)])
       }
+      Approval::NotKnown if is_here && host.gave_no_answer() => {
+        let shows = if keeps_back(host) {
+          ", so this host shows the basics only. The rest comes as soon as it does."
+        } else {
+          "."
+        };
+        let mut lines = vec![Line::Text(format!(
+          "The agent has not said whether it still approves this Mako{shows}"
+        ))];
+        if self.can_ask_approval(host) {
+          lines.push("You can wait for it, ask again for a new approval, or forget this one.".into());
+        }
+        View::new(Tone::Waiting, "Approval: no answer yet", lines)
+      }
       Approval::NotKnown if is_here => View::new(
         Tone::Waiting,
         "Approval: checking…",
@@ -490,11 +531,15 @@ impl Mako {
         let lines = match host.offering() {
           _ if !is_here => vec!["Mako can ask for approval once it reaches this host.".into()],
           Offering::NotHeard => vec!["Mako can ask for approval once it has heard from the agent.".into()],
-          Offering::Offered => vec![
-            "Approval lets this agent know this Mako from any other program. It is optional, and it turns nothing on \
-             by itself. Features that change a host, such as alerts, ask for it."
-              .into(),
-          ],
+          Offering::Offered => vec![Line::Text(shows_to_anyone(host).map_or_else(
+            || opens(host),
+            |what| {
+              format!(
+                "This agent shows {what} to anyone on its network until it is updated. From then on it needs your \
+                 approval to show this Mako more than the basics. You can approve it now."
+              )
+            },
+          ))],
           Offering::OldAgent => vec![
             "This agent is too old for approval.".into(),
             self.update_first(place, host),
@@ -503,7 +548,12 @@ impl Mako {
             vec!["This agent cannot offer approval now. The log of the agent on the host has the reason.".into()]
           }
         };
-        View::new(Tone::Quiet, "Not approved", lines)
+        let title = if keeps_back(host) {
+          "Not approved: shows the basics only"
+        } else {
+          "Not approved"
+        };
+        View::new(Tone::Quiet, title, lines)
       }
     };
     let is_on = self.can_ask_approval(host);
@@ -522,6 +572,10 @@ impl Mako {
         is_on,
         label: "Replace the key and ask again",
       }),
+      Approval::NotKnown if is_on => view.controls.push(Control::Ask {
+        is_on,
+        label: "Ask again",
+      }),
       Approval::Lost(
         LostApproval::AnotherKey
         | LostApproval::CertificateChanged {
@@ -538,16 +592,19 @@ impl Mako {
     let is_this = |noted: &Option<(String, Approval)>| {
       let noted = noted.as_ref();
       noted.is_some_and(|(host, noted)| host == name && *noted == approval)
+        && (approval != Approval::NotKnown || host.gave_no_answer())
     };
-    if let Approval::Lost(lost) = &approval
-      && !matches!(lost, LostApproval::KeyringLocked(_))
-      && !is_asking
-    {
+    let can_forget = match &approval {
+      Approval::Lost(lost) => !matches!(lost, LostApproval::KeyringLocked(_)),
+      Approval::NotKnown => is_here && host.gave_no_answer(),
+      Approval::Approved | Approval::Never => false,
+    };
+    if can_forget && !is_asking {
       let is_sure = is_this(&self.approvals.forgetting);
       view.controls.push(Control::Forget {
         is_sure,
       });
-      view.question = is_sure.then(|| forget_question(lost, &id));
+      view.question = is_sure.then(|| forget_question(&approval, &id, &self.monitor.same_agent(name)));
     }
     if !is_asking {
       if can_give_up(host) {
@@ -562,14 +619,19 @@ impl Mako {
       (view.lines, view.controls, view.question, view.is_called) = (lines, controls, None, true);
     }
     if is_this(&self.approvals.forget_failed) {
-      view.lines.push(Line::Warning(
-        "Mako could not save that: its config file may not be written. The approval still shows as lost.".into(),
-      ));
+      let stays = if approval == Approval::NotKnown {
+        "The approval stays as it was."
+      } else {
+        "The approval still shows as lost."
+      };
+      view.lines.push(Line::Warning(format!(
+        "Mako could not save that: its config file may not be written. {stays}"
+      )));
     }
     Some(view)
   }
 
-  /// Forgets a lost approval once the user has pressed twice.
+  /// Forgets an approval that is lost, or that the agent did not answer for, once the user has pressed twice.
   fn forget_approval(&mut self, name: &str, cx: &mut Context<Self>) {
     let host = self.hosts.iter().find(|host| host.host().name() == name);
     let Some(approval) = host.and_then(HostState::approval) else {
@@ -587,7 +649,7 @@ impl Mako {
     self.forget_now(name, approval, cx);
   }
 
-  /// Forgets the approval of a host, which is lost like this.
+  /// Forgets the approval of a host, which stands like this.
   fn forget_now(&mut self, name: &str, approval: Approval, cx: &mut Context<Self>) {
     self.approvals.forget_failed = None;
     let asked = (name.to_owned(), approval);
@@ -611,13 +673,19 @@ impl Mako {
     .detach();
   }
 
+  /// Whether the box of a host offers to ask again or forget, since the agent did not say how the approval stands.
+  fn gave_no_answer(&self, name: &str) -> bool {
+    let host = self.hosts.iter().find(|host| host.host().name() == name);
+    host.is_some_and(|host| is_reached(host) && host.gave_no_answer())
+  }
+
   fn is_approval_open(&self, place: Place, name: &str, view: &View) -> bool {
     let is_lost = view.tone.is_lost();
     if view.is_called {
       return true;
     }
     match place {
-      Place::Page => is_lost || self.approvals.petitions.running(name),
+      Place::Page => is_lost || self.approvals.petitions.running(name) || self.gave_no_answer(name),
       Place::Servers => is_lost != self.approvals.turned.contains(&(name.to_owned(), is_lost)),
     }
   }
@@ -744,7 +812,7 @@ impl Mako {
       (None, _) => " Run mako-agent update on the host.",
       (Some(Press::Update), Place::Page) => " The Update button is on this page.",
       (Some(Press::Update), Place::Servers) => " “Update” is in this row.",
-      (Some(Press::Again | Press::Busy), _) => "",
+      (Some(Press::Again | Press::Ask | Press::Busy), _) => "",
     };
     Line::Text(format!("Update the agent first.{how}"))
   }
@@ -848,12 +916,24 @@ fn add_sentence(spoken: &mut String, sentence: &str) {
   spoken.push_str(sentence);
 }
 
-fn forget_question(lost: &LostApproval, id: &str) -> Vec<Line> {
+/// What the user confirms. `others` are the hosts that are the same agent under another name.
+fn forget_question(approval: &Approval, id: &str, others: &[String]) -> Vec<Line> {
+  if *approval == Approval::NotKnown {
+    let question = "Forget this approval? Mako then treats this host as not approved, also if the agent answers later. \
+                    The host hears nothing";
+    // The notice has the command, and comes only when no other host in the list needs the approval.
+    return vec![Line::Text(if others.is_empty() {
+      format!("{question} and may still list it. A notice on Servers then says how to take it back there.")
+    } else {
+      let keep = if others.len() == 1 { "keeps" } else { "keep" };
+      format!("{question}. {} and {keep} using it.", same_agent_words(others))
+    })];
+  }
   let mut question = vec![
     "Forget this approval? Mako drops what it knows about it, and this warning goes away. The host hears nothing."
       .into(),
   ];
-  if *lost != LostApproval::NotListed {
+  if *approval != Approval::Lost(LostApproval::NotListed) {
     question.push("The host may still list it. To take it back there, run on the host:".into());
     question.push(Line::Command(format!("mako-agent revoke {id}")));
   }

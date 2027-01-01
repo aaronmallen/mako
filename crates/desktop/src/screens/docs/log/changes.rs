@@ -624,6 +624,10 @@ impl Mako {
     if log.round.progress().is_some() || log.problem.is_some() || log.finding(cx) != Find::default() {
       return None;
     }
+    // The box that counts them says why there is nothing.
+    if self.hosts.iter().any(keeps_docs_back) {
+      return None;
+    }
     let (title, body) = if self.settings.hosts().is_empty() {
       (
         "No hosts yet",
@@ -751,6 +755,7 @@ impl Mako {
             .mt(ui::gap::ROW)
             .pb(ui::gap::ROW)
             .child(self.changes_filters(cx))
+            .children(self.changes_kept_back(cx))
             .children(self.changes_less(cx))
             .children(self.changes_progress())
             .child(self.log_writer(
@@ -783,6 +788,13 @@ impl Mako {
       part.child(piece(Piece::Middle, palette).child(self.log_row(LogPlace::Changes, index - 1, cx)))
     };
     frame.child(body).into_any_element()
+  }
+
+  fn changes_kept_back(&self, cx: &Context<Self>) -> Option<Div> {
+    let hosts = self.hosts.iter().filter(|host| keeps_docs_back(host));
+    let names: Vec<_> = hosts.map(|host| host.host().name().as_str()).collect();
+    let words = self.kept_back_box("changes-kept-back", &names, ("change log", "change logs"), cx)?;
+    Some(div().mt(ui::gap::ROW).mx(ui::gap::EDGE).child(words))
   }
 
   fn changes_less(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -826,6 +838,10 @@ impl Mako {
               return Some((name, "Offline. No log yet.".into(), false));
             }
             let host = state?;
+            // A box of its own counts these.
+            if keeps_docs_back(host) {
+              return None;
+            }
             let has_log = log
               .round
               .logs

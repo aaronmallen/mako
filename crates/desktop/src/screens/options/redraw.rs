@@ -20,7 +20,8 @@ const CHOICES: [Redraw; 6] = [
   Redraw::TEN,
 ];
 const HINT: &str = "Below 1s Mako also reads each host that shows as often as it can, so Mako and those hosts work harder. \
-  Some hosts give their numbers less often: TrueNAS every 2 seconds, an older agent every second.";
+  Some hosts give their numbers less often: TrueNAS every 2 seconds, an older agent or one that has not \
+  approved this Mako every second.";
 
 impl Mako {
   pub(super) fn redraw_option(&self, cx: &Context<Self>) -> Div {

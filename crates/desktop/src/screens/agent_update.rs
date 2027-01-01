@@ -7,9 +7,10 @@ use gpui_kit::{
   StatefulInteractiveElement, Styled, TestSupportExt, base::A11yDisabledExt, div, prelude::FluentBuilder, px, relative,
 };
 use mako_model::UpdateOrders;
-use mako_monitor::{AgentUpdate, HostState, NoOrder, Status};
+use mako_monitor::{AgentUpdate, HostState, Status};
 use mako_sources::Error;
 
+use super::kept_back::{keeps_back, why_no_order};
 use crate::{
   app::Mako,
   format,
@@ -39,6 +40,7 @@ impl Mako {
     let palette = &self.palette;
     let (label, spoken) = match press {
       Press::Again => ("Try again", format!("Try the agent update on {name} again")),
+      Press::Ask => ("Ask for approval", format!("Ask for approval, {name}")),
       Press::Busy => ("Updating…", format!("Updating the agent on {name}")),
       Press::Update => {
         let newest = self.updates.newest().unwrap_or_default();
@@ -51,7 +53,10 @@ impl Mako {
       .when(press == Press::Busy, |button| ui::off(button, palette))
       .when(press != Press::Busy, |button| {
         let name = name.to_owned();
-        button.on_click(cx.listener(move |this, _, _, cx| this.order_update(&name, cx)))
+        button.on_click(cx.listener(move |this, _, window, cx| match press {
+          Press::Ask => this.ask_approval(&name, false, window, cx),
+          _ => this.order_update(&name, cx),
+        }))
       })
       .child(label)
       .a11y_disabled(press == Press::Busy)
@@ -158,19 +163,18 @@ impl Mako {
         Tone::Bad,
         "not sent",
         "Mako did not send the order to update",
-        NoOrder::NotApproved.to_string(),
-      ),
+        "The approval ended before it went out.",
+      )
+      .with_press(Press::Again),
       AgentUpdate::Restarting => {
         Notice::new(Tone::Busy, "restarting…", "The agent is restarting…", "").with_press(Press::Busy)
       }
       AgentUpdate::Sent => {
         Notice::new(Tone::Busy, "updating…", "Asking the agent to update…", "").with_press(Press::Busy)
       }
-      AgentUpdate::Newest | AgentUpdate::None => {
-        return self.idle_notice(host, newest.filter(|_| is_behind));
-      }
+      AgentUpdate::Newest | AgentUpdate::None => self.idle_notice(host, newest.filter(|_| is_behind))?,
     };
-    Some(notice)
+    Some(self.needs_approval(host, notice))
   }
 
   /// The strip on the page of a host, with the words and the button.
@@ -321,6 +325,25 @@ impl Mako {
       (None | Some(UpdateOrders::Accepted | UpdateOrders::Impossible), None) => None,
     }
   }
+
+  /// Offers the approval in place of an order that the agent would not take from this Mako.
+  fn needs_approval(&self, host: &HostState, notice: Notice) -> Notice {
+    if !keeps_back(host) || !matches!(notice.press, Some(Press::Again | Press::Update)) {
+      return notice;
+    }
+    let can_ask = self.offers_approval(host);
+    let how = if can_ask {
+      "Ask for approval, or run mako-agent update on the host."
+    } else {
+      "Run mako-agent update on the host."
+    };
+    let body = format!("{} {} {how}", notice.body, why_no_order(host));
+    Notice {
+      body: body.trim_start().to_owned(),
+      press: can_ask.then_some(Press::Ask),
+      ..notice
+    }
+  }
 }
 
 /// What there is to say about the agent of one host.
@@ -383,6 +406,8 @@ pub type OpenReasons = HashSet<String>;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Press {
   Again,
+  /// It asks for the approval that an order needs.
+  Ask,
   /// The update runs, so the button does nothing.
   Busy,
   Update,
