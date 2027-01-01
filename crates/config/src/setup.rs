@@ -805,9 +805,11 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+      use crate::file::tests::file::{CLEAN, program};
 
       #[test]
       fn it_keeps_the_sizes_that_fit_when_an_older_file_has_none() {
+        std::sync::LazyLock::force(&CLEAN);
         let sized = Layout::default().with_height(0, Some(300.0));
         let before = Settings::default()
           .with_overview(sized.clone())
@@ -836,12 +838,7 @@ mod tests {
             ("GRAPH_SIZES", "graph_sizes"),
             ("GRAPHS", "graph_sizes overview"),
           ] {
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-            // A variable of the shell would be kept too.
-            for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("MAKO_")) {
-              child.env_remove(name);
-            }
-            let child = child
+            let child = program()
               .args(["--exact", std::thread::current().name().unwrap()])
               .env(CHILD, kept)
               .env(format!("MAKO_{name}"), "1")

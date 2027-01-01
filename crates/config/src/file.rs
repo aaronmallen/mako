@@ -258,20 +258,20 @@ fn write(path: &Path, contents: &str) -> Result<(), Error> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
   use mako_model::{ApprovalId, Bytes, KnownAgent};
 
   use super::*;
   use crate::{Gem, LeftApproval, SourceType};
 
-  mod file {
+  pub mod file {
     use std::{process::Command, sync::LazyLock};
 
     use super::*;
 
     /// Starts this test program again without the settings that the shell gave it, and ends with the same code. A test
     /// that starts another one with settings of its own marks it with a variable that starts with `MARK`.
-    static CLEAN: LazyLock<()> = LazyLock::new(|| {
+    pub static CLEAN: LazyLock<()> = LazyLock::new(|| {
       let is_marked = |name: &std::ffi::OsString| name.to_string_lossy().starts_with(MARK);
       let inherited = inherited();
       if inherited.is_empty() || inherited.iter().any(is_marked) {
@@ -284,6 +284,15 @@ mod tests {
                          [[hosts]]\nname = 'box'\naddress = 'box.lan'\nsource = 'agent'\n# box\n\n\
                          [[hosts]]\nname = 'nas'\naddress = 'nas.lan'\nsource = 'truenas'\n# nas\n";
     const MARK: &str = "MAKO_TEST_";
+
+    /// This test program, without the settings of this one.
+    pub fn program() -> Command {
+      let mut program = Command::new(std::env::current_exe().unwrap());
+      inherited().iter().for_each(|name| {
+        program.env_remove(name);
+      });
+      program
+    }
 
     fn file(source: &str) -> (tempfile::TempDir, File) {
       LazyLock::force(&CLEAN);
@@ -318,15 +327,6 @@ mod tests {
         id,
         why: crate::LeftReason::Asked,
       }
-    }
-
-    /// This test program, without the settings of this one.
-    fn program() -> Command {
-      let mut program = Command::new(std::env::current_exe().unwrap());
-      inherited().iter().for_each(|name| {
-        program.env_remove(name);
-      });
-      program
     }
 
     mod load {
