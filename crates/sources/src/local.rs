@@ -28,8 +28,6 @@ enum Call {
   Rest,
 }
 
-type Readings = mpsc::Receiver<Result<Snapshot, Error>>;
-
 /// The thread that reads all of this computer each second. It rests while others read it faster.
 struct Full {
   calls: Sender<Call>,
@@ -144,6 +142,8 @@ impl Drop for Readers {
     self.slower.lock().unwrap_or_else(PoisonError::into_inner).rest();
   }
 }
+
+type Readings = mpsc::Receiver<Result<Snapshot, Error>>;
 
 /// Reads the computer Mako runs on.
 pub async fn run(pace: &mut Pace, reporter: &mut Reporter) -> Result<(), Error> {

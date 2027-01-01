@@ -85,15 +85,15 @@ impl Ping {
     }
   }
 
-  pub(crate) fn received(&mut self, bytes: usize) {
-    self.bytes = self.bytes.saturating_add(bytes);
-  }
-
   pub(crate) fn reading_ended(&mut self, elapsed: Duration) {
     if elapsed >= LIFE {
       self.last = None;
       self.missing = Latency::Busy;
     }
+  }
+
+  pub(crate) fn received(&mut self, bytes: usize) {
+    self.bytes = self.bytes.saturating_add(bytes);
   }
 
   /// Keeps measuring while the reader waits for a message, including the answer to a call.

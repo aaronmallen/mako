@@ -296,15 +296,6 @@ async fn read(program: &Path, host: &Target) -> Result<Inventory, Error> {
   })
 }
 
-/// The place of a group in `Requests::since`.
-fn slot(group: Group) -> usize {
-  match group {
-    Group::All | Group::Quick => 0,
-    Group::Slow => 1,
-    Group::Gpu => 2,
-  }
-}
-
 /// Starts a shell on the host that reads a script.
 fn shell(program: &Path, host: &Target) -> Result<Child, Error> {
   let (destination, port) = host.endpoint()?;
@@ -336,6 +327,15 @@ fn shell(program: &Path, host: &Target) -> Result<Child, Error> {
     .spawn()
     .map_err(Error::SshProgram)?;
   Ok(child)
+}
+
+/// The place of a group in `Requests::since`.
+fn slot(group: Group) -> usize {
+  match group {
+    Group::All | Group::Quick => 0,
+    Group::Slow => 1,
+    Group::Gpu => 2,
+  }
 }
 
 /// A stand-in for the `ssh` program in tests, which does what a test tells it to.

@@ -1171,22 +1171,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn it_starts_over_when_the_live_stats_end() {
-      let mut link = Link::start(OLDER).await;
-      let usual = std::mem::take(&mut link.nas.script().updates);
-      link.nas.script().updates = vec![("reporting.realtime", Value::Null)];
-      // With this ping the server tells of the end.
-      link.nas.script().on_ping = OnPing::Silence;
-      tokio::time::advance(PING).await;
-      let start = Instant::now();
-      link.lose("ended the live stats").await;
-      assert_eq!(start.elapsed(), Duration::ZERO);
-      link.nas.script().updates = usual;
-      tokio::time::advance(Duration::from_secs(2)).await;
-      link.sample().await;
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn it_starts_over_when_only_the_stats_of_apps_still_come() {
       let mut link = Link::start(OLDER).await;
       let start = Instant::now();
@@ -1202,6 +1186,22 @@ mod tests {
       tokio::time::advance(Duration::from_secs(1)).await;
       link.lose("stopped sending live stats").await;
       assert_eq!(start.elapsed(), Duration::from_secs(20));
+      link.nas.script().updates = usual;
+      tokio::time::advance(Duration::from_secs(2)).await;
+      link.sample().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn it_starts_over_when_the_live_stats_end() {
+      let mut link = Link::start(OLDER).await;
+      let usual = std::mem::take(&mut link.nas.script().updates);
+      link.nas.script().updates = vec![("reporting.realtime", Value::Null)];
+      // With this ping the server tells of the end.
+      link.nas.script().on_ping = OnPing::Silence;
+      tokio::time::advance(PING).await;
+      let start = Instant::now();
+      link.lose("ended the live stats").await;
+      assert_eq!(start.elapsed(), Duration::ZERO);
       link.nas.script().updates = usual;
       tokio::time::advance(Duration::from_secs(2)).await;
       link.sample().await;

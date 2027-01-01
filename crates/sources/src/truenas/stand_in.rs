@@ -107,16 +107,6 @@ impl Certificate {
   }
 }
 
-#[derive(Clone, Copy)]
-pub enum OnPing {
-  HangUp,
-  /// Answers once the test calls `answer_ping`.
-  Hold,
-  Large,
-  Silence,
-  Usual,
-}
-
 /// The server's side of a sign-in with a password.
 #[derive(Default)]
 struct Codes {
@@ -157,6 +147,16 @@ type Handler = Box<dyn FnMut(&Value) -> Answer + Send>;
 pub enum Nonces {
   JoinedBytes,
   JoinedText,
+}
+
+#[derive(Clone, Copy)]
+pub enum OnPing {
+  HangUp,
+  /// Answers once the test calls `answer_ping`.
+  Hold,
+  Large,
+  Silence,
+  Usual,
 }
 
 /// Counts a connection for as long as it is open.
@@ -346,15 +346,6 @@ impl StandIn {
     calls.filter(|(_, sent)| sent[0]["mechanism"] == mechanism).count()
   }
 
-  /// Closes every open connection.
-  #[cfg(test)]
-  pub async fn hang_up(&self) {
-    self.script().hang_up.notify_waiters();
-    self
-      .until("the end of every connection", |script| script.open == 0)
-      .await;
-  }
-
   /// Has the one connection that is open send a ping of its own.
   pub fn knock(&self) {
     self.script().knock.notify_one();
@@ -366,6 +357,15 @@ impl StandIn {
 
   pub fn script(&self) -> Guard<'_, Script> {
     lock(&self.script)
+  }
+
+  /// Closes every open connection.
+  #[cfg(test)]
+  pub async fn hang_up(&self) {
+    self.script().hang_up.notify_waiters();
+    self
+      .until("the end of every connection", |script| script.open == 0)
+      .await;
   }
 
   /// Waits until Mako has done all that is due: it asked, heard the answer, and did what came of that.

@@ -4,31 +4,6 @@ use mako_collector::inventory::{Listener, join};
 use mako_model::{App, AppState, DiskUse, Protocol};
 use serde::Deserialize;
 
-/// Bytes a second, not totals.
-#[derive(Deserialize)]
-struct AppNetwork {
-  rx_bytes: f64,
-  tx_bytes: f64,
-}
-
-/// A port of an app, and where it is on the host.
-#[derive(Deserialize)]
-struct AppPort {
-  host_ports: Vec<HostPort>,
-  protocol: String,
-}
-
-#[derive(Deserialize)]
-pub struct AppStats {
-  pub(super) app_name: String,
-  #[serde(default)]
-  blkio: Option<BlockIo>,
-  cpu_usage: f64,
-  memory: u64,
-  #[serde(default)]
-  networks: Vec<AppNetwork>,
-}
-
 #[derive(Deserialize)]
 pub struct Application {
   #[serde(default)]
@@ -118,6 +93,31 @@ impl Application {
       .with_revision(program.and_then(|_| filled(&self.version)))
       .with_version(filled(program.unwrap_or(&self.version)))
   }
+}
+
+/// Bytes a second, not totals.
+#[derive(Deserialize)]
+struct AppNetwork {
+  rx_bytes: f64,
+  tx_bytes: f64,
+}
+
+/// A port of an app, and where it is on the host.
+#[derive(Deserialize)]
+struct AppPort {
+  host_ports: Vec<HostPort>,
+  protocol: String,
+}
+
+#[derive(Deserialize)]
+pub struct AppStats {
+  pub(super) app_name: String,
+  #[serde(default)]
+  blkio: Option<BlockIo>,
+  cpu_usage: f64,
+  memory: u64,
+  #[serde(default)]
+  networks: Vec<AppNetwork>,
 }
 
 /// Bytes since the app started.

@@ -340,6 +340,15 @@ pub mod stand_in {
 
   type Client = WebSocketStream<tokio_rustls::server::TlsStream<TcpStream>>;
 
+  /// Tells the tests when a connection is gone.
+  struct End<'a>(&'a Mutex<Script>);
+
+  impl Drop for End<'_> {
+    fn drop(&mut self) {
+      let _: &mut Script = &mut lock(self.0);
+    }
+  }
+
   /// Keeps a request on the list for as long as its connection holds this.
   struct Listed<'a> {
     id: ApprovalId,
@@ -628,6 +637,15 @@ pub mod stand_in {
       let _ = self.tell.send(Tell::Standing);
     }
 
+    /// Sends this to every Mako, asked or not.
+    pub fn whisper(&self, response: &Response) {
+      self.whisper_text(serde_json::to_string(response).unwrap());
+    }
+
+    pub fn whisper_text(&self, text: String) {
+      let _ = self.tell.send(Tell::Text(text));
+    }
+
     /// Waits until this is true.
     #[cfg(test)]
     pub async fn until(&self, what: &str, is_true: impl Fn(&Script) -> bool) {
@@ -640,15 +658,6 @@ pub mod stand_in {
       let count = self.script().pongs;
       self.ping();
       self.until("an answer to a ping", |script| script.pongs > count).await;
-    }
-
-    /// Sends this to every Mako, asked or not.
-    pub fn whisper(&self, response: &Response) {
-      self.whisper_text(serde_json::to_string(response).unwrap());
-    }
-
-    pub fn whisper_text(&self, text: String) {
-      let _ = self.tell.send(Tell::Text(text));
     }
   }
 
@@ -722,15 +731,6 @@ pub mod stand_in {
         }))
       }
       (Reaction::Act, Protected::Unknown) => Some(Outcome::Refused(Refused::UnknownRequest)),
-    }
-  }
-
-  /// Tells the tests when a connection is gone.
-  struct End<'a>(&'a Mutex<Script>);
-
-  impl Drop for End<'_> {
-    fn drop(&mut self) {
-      let _: &mut Script = &mut lock(self.0);
     }
   }
 
@@ -1056,12 +1056,6 @@ mod tests {
       }
     }
 
-    /// How many milliseconds a time may be off. Mako and the agent read their clocks a moment apart, which is at most as
-    /// long as the test takes.
-    fn slack(started: Instant) -> i64 {
-      started.elapsed().as_millis() as i64 + 5
-    }
-
     /// Connects once to an agent that acts as 26.12.1 did, and says why that ended.
     async fn connect_once(
       certificate: Certificate,
@@ -1183,6 +1177,12 @@ mod tests {
       (wish.0, times)
     }
 
+    /// How many milliseconds a time may be off. Mako and the agent read their clocks a moment apart, which is at most as
+    /// long as the test takes.
+    fn slack(started: Instant) -> i64 {
+      started.elapsed().as_millis() as i64 + 5
+    }
+
     #[tokio::test]
     async fn it_answers_in_time_when_no_address_works() {
       let agent = stand_in::StandIn::start("26.12.3", None).await;
@@ -1203,13 +1203,6 @@ mod tests {
       .await;
       assert!(matches!(error, Err(Error::Timeout(_))), "{error:?}");
       assert_eq!(start.elapsed().as_secs(), 15);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn it_asks_as_before_when_it_wants_every_snapshot() {
-      let (wish, times) = connect_to_second_release(5, None, PATIENCE).await;
-      assert_eq!(wish, r#"{"type":"stream","since":null,"updates":true}"#);
-      assert_eq!(times, [0, 1000, 2000, 3000, 4000]);
     }
 
     #[tokio::test]
@@ -1250,6 +1243,13 @@ mod tests {
         lab.agent.until_read().await;
       }
       lab.hears(&[r#"{"type":"pace","interval_ms":200}"#]).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn it_asks_as_before_when_it_wants_every_snapshot() {
+      let (wish, times) = connect_to_second_release(5, None, PATIENCE).await;
+      assert_eq!(wish, r#"{"type":"stream","since":null,"updates":true}"#);
+      assert_eq!(times, [0, 1000, 2000, 3000, 4000]);
     }
 
     #[tokio::test]

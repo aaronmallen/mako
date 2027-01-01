@@ -610,18 +610,6 @@ mod tests {
       }
 
       #[tokio::test]
-      async fn it_gives_the_cause_of_a_lost_agent() {
-        let agent = Agent::start("26.12.1", None).await;
-        let source = || Source::new(Target::new("box", &agent.address, SourceType::Agent));
-        agent.script().secret = Some("0".repeat(64));
-        assert_eq!(lose(source()).await, (Cause::OldAgent, false));
-        agent.leave();
-        assert_eq!(lose(source()).await, (Cause::NoAnswer, false));
-        let wrong = Source::new(Target::new("box", "box.lan/path", SourceType::Agent));
-        assert_eq!(lose(wrong).await, (Cause::CannotRead, true));
-      }
-
-      #[tokio::test]
       async fn it_asks_truenas_for_no_interval_under_two_seconds() {
         for version in [OLDER, NEWEST] {
           let nas = Nas::start(version).await;
@@ -646,6 +634,18 @@ mod tests {
           );
           task.abort();
         }
+      }
+
+      #[tokio::test]
+      async fn it_gives_the_cause_of_a_lost_agent() {
+        let agent = Agent::start("26.12.1", None).await;
+        let source = || Source::new(Target::new("box", &agent.address, SourceType::Agent));
+        agent.script().secret = Some("0".repeat(64));
+        assert_eq!(lose(source()).await, (Cause::OldAgent, false));
+        agent.leave();
+        assert_eq!(lose(source()).await, (Cause::NoAnswer, false));
+        let wrong = Source::new(Target::new("box", "box.lan/path", SourceType::Agent));
+        assert_eq!(lose(wrong).await, (Cause::CannotRead, true));
       }
 
       #[cfg(unix)]
