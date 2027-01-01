@@ -78,6 +78,8 @@ darwin_quick() {
 
 darwin_slow() {
   section volumes && within df -Pkl
+  # It reads what the system has at hand and asks no disk.
+  section mounts && within mount
   [ "${processes:-}" = yes ] || return
   section processes && within ps -Aceo pid=,user=,pcpu=,rss=,comm=
 }

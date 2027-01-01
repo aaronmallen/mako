@@ -300,18 +300,20 @@ fn interfaces(now: &Counters, previous: Option<&Counters>) -> Vec<Interface> {
 }
 
 /// Reads the table of `df` from the column that tells what a volume is: its type on Linux, where the caller takes the
-/// device off, and its device on macOS.
-fn volumes<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Volume> {
+/// device off, and its device on macOS. Each line comes with its `filter::space`.
+fn volumes<'a>(lines: impl Iterator<Item = (&'a str, Option<String>)>) -> Vec<Volume> {
   filter::volumes(
     lines
       .skip(1)
-      .filter_map(|line| {
+      .filter_map(|(line, space)| {
         let fields: Vec<&str> = line.split_whitespace().collect();
         let size = |index: usize| fields.get(index)?.parse::<u64>().ok();
         let (total, available) = (size(1)?, size(3)?);
         let mount = fields.get(5..)?.join(" ");
-        filter::is_storage(fields[0], &mount)
-          .then(|| Volume::new(mount, total.saturating_sub(available) * 1024, total * 1024))
+        filter::is_storage(fields[0], &mount).then(|| {
+          let volume = Volume::new(mount, total.saturating_sub(available) * 1024, total * 1024);
+          (volume, space)
+        })
       })
       .collect(),
   )
@@ -346,6 +348,12 @@ mod tests {
 
       fn feed(parser: &mut Parser, frame: &str) -> Option<Snapshot> {
         answer(parser, Group::All, frame)
+      }
+
+      /// The names of the newest volumes.
+      fn names(parser: &Parser) -> Vec<&str> {
+        let volumes = parser.slow_values.as_ref().unwrap().volumes();
+        volumes.iter().map(|volume| volume.name().as_str()).collect()
       }
 
       /// The quick numbers after this many hundredths of a second, on a host that is busy half of the time and gets 1000
@@ -752,6 +760,44 @@ mod tests {
       fn it_refuses_a_system_it_has_no_commands_for() {
         let error = Parser::default().push("@@ ready FreeBSD").unwrap_err();
         assert!(error.to_string().contains("FreeBSD"));
+      }
+
+      #[test]
+      fn it_shows_each_disk_of_a_linux_host_once() {
+        // Each of these is text in the form of `df`, not from a host with such disks.
+        let table = "/dev/sda2 btrfs 1000 590 400 60% /home\n/dev/sda2 btrfs 1000 590 401 60% /\n\
+                     /dev/sdb1 ext4 500 100 400 20% /srv\n/dev/sdb1 ext4 500 101 399 21% /srv/files\n\
+                     /dev/sdc1 ext4 900 1 899 1% /new/a\n/dev/sdd1 ext4 900 1 899 1% /new/b\n\
+                     tank zfs 800 1 700 1% /tank\ntank/media zfs 750 50 700 7% /tank/media\n\
+                     share virtiofs 300 100 200 34% /mnt/one\nother virtiofs 300 100 200 34% /mnt/other\n";
+        let mut parser = Parser::default();
+        for at in [1000, 1200] {
+          let text = slow(at).replace("/dev/sda1 ext4 100 30 60 34% /\n", table);
+          answer(&mut parser, Group::Slow, &text);
+        }
+        assert_eq!(
+          names(&parser),
+          ["/", "/srv", "/tank", "/new/a", "/new/b", "/mnt/one", "/tank/media"]
+        );
+      }
+
+      #[test]
+      fn it_shows_each_disk_of_a_mac_once() {
+        let table = "@@ volumes\nFilesystem 1024-blocks Used Available Capacity Mounted on\n\
+                     /dev/disk3s1s1 1000 10 400 3% /\n/dev/disk3s7 1000 590 399 51% /Volumes/my work\n\
+                     /dev/disk4s1 900 1 899 1% /Volumes/a\n/dev/disk4s2 900 1 899 1% /Volumes/b\n";
+        let mounts = "@@ mounts\n/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)\n\
+                      /dev/disk3s7 on /Volumes/my work (apfs, local, journaled)\n\
+                      /dev/disk4s1 on /Volumes/a (exfat, local)\n/dev/disk4s2 on /Volumes/b (exfat, local)\n";
+        let mut parser = Parser {
+          is_mac: true,
+          ..Parser::default()
+        };
+        answer(&mut parser, Group::Slow, &format!("{table}{mounts}"));
+        assert_eq!(names(&parser), ["/", "/Volumes/a", "/Volumes/b"]);
+        // Without the types, nothing tells a container from a drive, and equal numbers decide.
+        answer(&mut parser, Group::Slow, table);
+        assert_eq!(names(&parser), ["/", "/Volumes/a", "/Volumes/my work"]);
       }
 
       #[test]

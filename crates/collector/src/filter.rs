@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use mako_model::{Interface, Volume};
 
 pub fn interfaces(all: Vec<Interface>) -> Vec<Interface> {
@@ -36,13 +34,35 @@ pub fn is_storage(filesystem: &str, mount: &str) -> bool {
   !system.iter().any(is_in) && !pseudo.iter().any(|prefix| filesystem.starts_with(prefix))
 }
 
-pub fn volumes(mut all: Vec<Volume>) -> Vec<Volume> {
-  all.retain(|volume| volume.total() > 0);
-  all.sort_by(|left, right| (left.name().len(), left.name()).cmp(&(right.name().len(), right.name())));
+/// What mounts that share their space have in common, or nothing when the device does not tell.
+pub fn space(filesystem: &str, device: &str) -> Option<String> {
+  if filesystem == "apfs" {
+    // All volumes of a container share its space: "/dev/disk3s1s1" and "/dev/disk3s5" are both in "disk3".
+    let rest = device.split_once("/dev/disk")?.1;
+    let number: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    return (!number.is_empty()).then(|| format!("disk{number}"));
+  }
+  // All FUSE mounts can name the first, and the second is another name of a disk.
+  let is_disk = device.starts_with("/dev/") && !["/dev/fuse", "/dev/root"].contains(&device);
+  // ZFS names the dataset, each of which has numbers of its own.
+  (is_disk || filesystem == "zfs").then(|| device.to_owned())
+}
+
+/// Takes each volume with its `space`. Two volumes of which one has none are the same when their numbers are equal.
+pub fn volumes(mut all: Vec<(Volume, Option<String>)>) -> Vec<Volume> {
+  all.retain(|(volume, _)| volume.total() > 0);
   // One filesystem can have many mounts, and the shortest name is the one that people know.
-  let mut seen = HashSet::new();
-  all.retain(|volume| seen.insert((volume.total(), volume.used())));
-  all
+  all.sort_by(|(left, _), (right, _)| (left.name().len(), left.name()).cmp(&(right.name().len(), right.name())));
+  let is_same = |(left, left_space): &(Volume, Option<String>), (right, right_space): &(Volume, Option<String>)| {
+    if left_space.is_some() && right_space.is_some() {
+      left_space == right_space
+    } else {
+      (left.total(), left.used()) == (right.total(), right.used())
+    }
+  };
+  let kept = all.iter().enumerate();
+  let kept = kept.filter(|(index, volume)| !all[..*index].iter().any(|before| is_same(before, volume)));
+  kept.map(|(_, (volume, _))| volume.clone()).collect()
 }
 
 fn is_loopback(name: &str) -> bool {
@@ -154,21 +174,75 @@ mod tests {
     }
   }
 
+  mod space {
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn it_names_nothing_when_the_device_does_not_tell() {
+      for (filesystem, device) in [
+        ("NTFS", "Data"),
+        ("ext4", "/dev/root"),
+        ("fuse", "/dev/fuse"),
+        ("overlay", "overlay"),
+        ("virtiofs", "share"),
+      ] {
+        assert_eq!(super::super::space(filesystem, device), None, "{device}");
+      }
+    }
+
+    #[test]
+    fn it_names_the_container_of_apfs_alone() {
+      for (filesystem, device, expected) in [
+        ("apfs", "/dev/disk3s1s1", Some("disk3")),
+        ("apfs", "/dev/disk3s5", Some("disk3")),
+        ("apfs", "/dev/disk31s5", Some("disk31")),
+        ("apfs", "com.apple.TimeMachine.backup@/dev/disk3s5", Some("disk3")),
+        ("apfs", "Backup", None),
+        ("exfat", "/dev/disk4s1", Some("/dev/disk4s1")),
+        ("exfat", "/dev/disk4s2", Some("/dev/disk4s2")),
+      ] {
+        assert_eq!(super::super::space(filesystem, device).as_deref(), expected, "{device}");
+      }
+    }
+
+    #[test]
+    fn it_names_the_device_or_the_dataset() {
+      for (filesystem, device) in [
+        ("btrfs", "/dev/mapper/root"),
+        ("ext4", "/dev/sda1"),
+        ("zfs", "tank/media"),
+      ] {
+        assert_eq!(super::super::space(filesystem, device).as_deref(), Some(device));
+      }
+    }
+  }
+
   mod volumes {
     use pretty_assertions::assert_eq;
 
     use super::*;
 
+    /// The names of those that show, each given by its name, its device and its used space of 1000.
+    fn shown(filesystem: &str, all: &[(&str, &str, u64)]) -> Vec<String> {
+      let all = all.iter().map(|(name, device, used)| {
+        let space = super::super::space(filesystem, device);
+        (Volume::new(*name, *used, 1000), space)
+      });
+      let kept = super::super::volumes(all.collect());
+      kept.iter().map(|volume| volume.name().clone()).collect()
+    }
+
     #[test]
     fn it_counts_one_filesystem_mounted_many_times_once() {
-      let kept = super::super::volumes(vec![
+      let kept = [
         Volume::new("/home", 40, 100),
         Volume::new("/", 40, 100),
         Volume::new("/media", 10, 900),
         Volume::new("/empty", 0, 0),
         Volume::new("/b", 10, 100),
         Volume::new("/a", 40, 900),
-      ]);
+      ];
+      let kept = super::super::volumes(kept.map(|volume| (volume, None)).to_vec());
       assert_eq!(
         kept,
         [
@@ -178,6 +252,47 @@ mod tests {
           Volume::new("/media", 10, 900),
         ]
       );
+    }
+
+    #[test]
+    fn it_goes_by_equal_numbers_when_one_names_no_device() {
+      for (first, second) in [("/dev/root", "/dev/sda1"), ("/dev/sda1", "/dev/root")] {
+        assert_eq!(shown("ext4", &[("/", first, 40), ("/srv", second, 40)]), ["/"]);
+        assert_eq!(shown("ext4", &[("/", first, 40), ("/srv", second, 41)]), ["/", "/srv"]);
+      }
+    }
+
+    #[test]
+    fn it_shows_one_mount_of_a_device_whatever_the_numbers_say() {
+      let disk = "/dev/sda2";
+      assert_eq!(shown("btrfs", &[("/home", disk, 41), ("/", disk, 40)]), ["/"]);
+      assert_eq!(shown("ext4", &[("/srv/files", disk, 41), ("/srv", disk, 40)]), ["/srv"]);
+      let volumes = [("/Volumes/work", "/dev/disk3s7", 41), ("/", "/dev/disk3s1s1", 40)];
+      assert_eq!(shown("apfs", &volumes), ["/"]);
+    }
+
+    #[test]
+    fn it_shows_two_disks_with_equal_numbers() {
+      for (filesystem, first, second) in [
+        ("apfs", "/dev/disk4s1", "/dev/disk5s1"),
+        ("exfat", "/dev/disk4s1", "/dev/disk4s2"),
+        ("ext4", "/dev/sda1", "/dev/sdb1"),
+        ("zfs", "tank/a", "tank/b"),
+      ] {
+        assert_eq!(
+          shown(filesystem, &[("/a", first, 40), ("/b", second, 40)]),
+          ["/a", "/b"]
+        );
+      }
+    }
+
+    #[test]
+    fn it_shows_windows_drives_as_before() {
+      // Windows gives the label of a drive, and two can have the same.
+      let drives = [("C:\\", "", 40), ("D:\\", "Data", 10), ("E:\\", "Data", 20)];
+      assert_eq!(shown("NTFS", &drives), ["C:\\", "D:\\", "E:\\"]);
+      let equal = [("C:\\", "", 40), ("D:\\", "Data", 40)];
+      assert_eq!(shown("NTFS", &equal), ["C:\\"]);
     }
   }
 }

@@ -1,5 +1,5 @@
 use std::{
-  collections::HashSet,
+  collections::{HashMap, HashSet},
   io::ErrorKind,
   path::Path,
   process::Command,
@@ -248,18 +248,23 @@ impl Collector {
   }
 
   fn volumes(&self) -> Vec<Volume> {
+    let devices = devices();
     filter::volumes(
       self
         .disks
         .iter()
         .filter_map(|disk| {
           let mount = disk.mount_point().to_string_lossy();
-          filter::is_storage(&disk.file_system().to_string_lossy(), &mount).then(|| {
-            Volume::new(
+          let filesystem = disk.file_system().to_string_lossy();
+          filter::is_storage(&filesystem, &mount).then(|| {
+            let name = disk.name().to_string_lossy();
+            let device = disk.id().and_then(|id| devices.get(&id)).map_or(&*name, String::as_str);
+            let volume = Volume::new(
               mount,
               disk.total_space().saturating_sub(disk.available_space()),
               disk.total_space(),
-            )
+            );
+            (volume, filter::space(&filesystem, device))
           })
         })
         .collect(),
@@ -366,6 +371,21 @@ pub fn read_gpus(is_over: &AtomicBool) -> Option<Vec<Gpu>> {
   let has_failed = !is_success || lines.contains(&"nvidia @@ failed");
   let mut found = FOUND.lock().unwrap_or_else(PoisonError::into_inner);
   settle(gpus, has_failed, &mut found, Instant::now())
+}
+
+/// The devices of a Mac by their IDs, since `sysinfo` gives the name of a volume there. Empty on any other system.
+fn devices() -> HashMap<u64, String> {
+  #[cfg(target_os = "macos")]
+  {
+    use std::os::unix::fs::MetadataExt;
+    let files = std::fs::read_dir("/dev").into_iter().flatten().flatten();
+    files
+      .filter(|file| file.file_name().to_string_lossy().starts_with("disk"))
+      .filter_map(|file| Some((file.metadata().ok()?.rdev(), file.path().to_string_lossy().into_owned())))
+      .collect()
+  }
+  #[cfg(not(target_os = "macos"))]
+  HashMap::new()
 }
 
 fn gpu_command() -> Command {
@@ -510,6 +530,20 @@ mod tests {
         };
         assert!(processes.iter().any(|process| process.memory() > 0));
       }
+    }
+  }
+
+  #[cfg(target_os = "macos")]
+  mod devices {
+    use super::*;
+
+    #[test]
+    fn it_finds_the_container_of_the_first_disk() {
+      let collector = Collector::without_gpus(false).unwrap();
+      let disk = collector.disks.iter().find(|disk| disk.mount_point() == Path::new("/"));
+      let device = &super::super::devices()[&disk.unwrap().id().unwrap()];
+      let space = filter::space("apfs", device).unwrap();
+      assert!(space.len() > "disk".len(), "{space}");
     }
   }
 

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use mako_model::{Memory, Process, Snapshot, Tasks};
 
 use super::{Counters, Error, Frame};
-use crate::{PROCESS_LIMIT, cores};
+use crate::{PROCESS_LIMIT, cores, filter};
 
 /// Reads the numbers that the system has at hand.
 pub fn quick(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Counters), Error> {
@@ -77,12 +77,10 @@ pub fn slow(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Cou
       cores::temperatures(frame.lines("cores").iter().copied()),
     )
     .with_tasks(Tasks::Processes(Process::busiest(processes, PROCESS_LIMIT)))
-    .with_volumes(super::volumes(
-      frame
-        .lines("volumes")
-        .iter()
-        .filter_map(|line| Some(line.split_once(' ')?.1)),
-    ));
+    .with_volumes(super::volumes(frame.lines("volumes").iter().filter_map(|line| {
+      let (device, rest) = line.split_once(' ')?;
+      Some((rest, filter::space(rest.split_whitespace().next()?, device)))
+    })));
   let now = Counters {
     busy,
     processes: counters,

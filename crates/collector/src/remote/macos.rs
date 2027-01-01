@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use mako_model::{Memory, Process, Snapshot, Tasks};
 
 use super::{Counters, Error, Frame};
-use crate::{PROCESS_LIMIT, gpu::number_after};
+use crate::{PROCESS_LIMIT, filter, gpu::number_after};
 
 pub fn parse(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Counters), Error> {
   let seconds = seconds(frame)?;
@@ -86,13 +86,30 @@ pub fn seconds(frame: &Frame) -> Result<f64, Error> {
 }
 
 pub fn slow(frame: &Frame) -> Snapshot {
+  // `df -Pkl` gives the device of each volume, but not its type.
+  let types: HashMap<&str, &str> = frame
+    .lines("mounts")
+    .iter()
+    .filter_map(|line| {
+      let (device, rest) = line.split_once(" on ")?;
+      Some((device, rest.rsplit_once(" (")?.1.split([',', ')']).next()?))
+    })
+    .collect();
+  let volumes = frame.lines("volumes").iter().map(|line| {
+    let device = line.split_whitespace().next().unwrap_or_default();
+    let filesystem = types.get(device);
+    (
+      *line,
+      filesystem.and_then(|filesystem| filter::space(filesystem, device)),
+    )
+  });
   let cores = value(frame.lines("memory"), "hw.ncpu").unwrap_or(1);
   Snapshot::default()
     .with_tasks(Tasks::Processes(Process::busiest(
       processes(frame.lines("processes"), cores as f64),
       PROCESS_LIMIT,
     )))
-    .with_volumes(super::volumes(frame.lines("volumes").iter().copied()))
+    .with_volumes(super::volumes(volumes))
 }
 
 /// Each disk has a line with its ID, and then one with its numbers.
