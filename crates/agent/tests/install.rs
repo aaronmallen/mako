@@ -682,8 +682,10 @@ fn it_shows_the_log_of_an_agent_that_does_not_start() {
   let taken = TcpListener::bind("127.0.0.1:0").unwrap();
   let address = taken.local_addr().unwrap().to_string();
   lab.variables.insert("MAKO_AGENT_LISTEN", address);
-  // It would wait 20 seconds.
-  lab.stand_in("sleep", "exec /bin/sleep 0.05");
+  // The script looks 20 times, a second apart. Here it looks again once the agent ended, however long that takes. One
+  // that never ends is stopped after a minute.
+  let wait = "tries=0; while runs && [ $((tries += 1)) -lt 1200 ]; do /bin/sleep 0.05; done; stop";
+  lab.stand_in("sleep", &format!("{START}{wait}"));
   let (is_installed, said) = lab.install(&[]);
   assert!(
     !is_installed && said.contains("in use") && said.contains("did not start"),
