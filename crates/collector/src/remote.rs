@@ -530,6 +530,7 @@ mod tests {
         let snapshot = feed(&mut parser, &frame(12, 150, 250, 5000, 100)).unwrap();
         assert_eq!(snapshot.cpu(), 25.0);
         assert_eq!(snapshot.cores(), &[25.0]);
+        assert!(parser.slow.0.iter().all(|counters| counters.busy.len() == 1));
         assert_eq!(snapshot.cpu_temperature(), Some(51.0));
         assert_eq!(snapshot.memory().used(), 400 * 1024);
         assert_eq!(snapshot.memory().cached(), 400 * 1024);

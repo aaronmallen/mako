@@ -64,7 +64,8 @@ pub fn seconds(frame: &Frame) -> Result<f64, Error> {
 
 /// Reads the tasks, the temperature and the volumes, and leaves the rest of the snapshot empty.
 pub fn slow(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Counters), Error> {
-  let busy = busy(frame.lines("stat"));
+  // The first line is that of the whole host. Only the quick numbers need the cores.
+  let busy = busy(frame.lines("stat").get(..1).unwrap_or_default());
   let total = busy.first().ok_or(Error::Missing("CPU"))?.1;
   let before = previous
     .and_then(|previous| previous.busy.first())
