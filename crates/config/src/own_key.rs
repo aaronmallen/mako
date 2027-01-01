@@ -75,7 +75,13 @@ fn turn(keyring: &dyn Keyring) -> (MutexGuard<'static, ()>, Option<File>) {
 
 #[cfg(test)]
 mod tests {
-  use std::path::{Path, PathBuf};
+  use std::{
+    fs::TryLockError,
+    io::{BufRead, BufReader},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::Arc,
+  };
 
   use zeroize::Zeroizing;
 
@@ -92,6 +98,8 @@ mod tests {
     is_leaky: bool,
     /// What stops each call, by its name.
     stopped: Mutex<Vec<&'static str>>,
+    /// Runs in the middle of a save.
+    while_saving: Box<dyn Fn() + Send + Sync>,
   }
 
   impl Shelf {
@@ -100,6 +108,7 @@ mod tests {
         folder: folder.into(),
         is_leaky: false,
         stopped: Mutex::default(),
+        while_saving: Box::new(|| ()),
       }
     }
 
@@ -139,8 +148,7 @@ mod tests {
 
     fn save_key(&self, text: &str) -> Result<(), Error> {
       self.check("save")?;
-      // A keyring takes a while, so that two processes meet here.
-      std::thread::sleep(std::time::Duration::from_millis(200));
+      (self.while_saving)();
       if !self.is_leaky {
         std::fs::write(self.entry(), text)?;
       }
@@ -210,31 +218,44 @@ mod tests {
       assert!(load_key(&shelf).unwrap().is_none());
     }
 
-    /// The second process is this test program once more, with a variable that names the folder.
+    /// The second process is this test program once more, with a variable that names the folder. It starts while the first
+    /// one saves its key.
     #[test]
     fn it_takes_turns_with_another_process() {
       if let Ok(folder) = std::env::var(FOLDER) {
-        let key = make_key(&Shelf::new(folder.as_ref())).unwrap();
-        println!("key {}", key.public().id());
+        let shelf = Shelf::new(folder.as_ref());
+        let lock = File::open(shelf.lock_path().unwrap()).unwrap();
+        println!("locked {}", matches!(lock.try_lock(), Err(TryLockError::WouldBlock)));
+        drop(lock);
+        println!("key {}", make_key(&shelf).unwrap().public().id());
         return;
       }
-      for _ in 0..5 {
-        let folder = tempfile::tempdir().unwrap();
-        let start = || {
-          std::process::Command::new(std::env::current_exe().unwrap())
+      let folder = tempfile::tempdir().unwrap();
+      let other = Arc::new(Mutex::new(None));
+      let mut shelf = Shelf::new(folder.path());
+      shelf.while_saving = Box::new({
+        let (folder, other) = (folder.path().to_owned(), other.clone());
+        move || {
+          let mut process = Command::new(std::env::current_exe().unwrap())
             .args(["it_takes_turns_with_another_process", "--nocapture"])
-            .env(FOLDER, folder.path())
-            .stdout(std::process::Stdio::piped())
+            .env(FOLDER, &folder)
+            .stdout(Stdio::piped())
             .spawn()
-            .unwrap()
-        };
-        let keys = [start(), start()].map(|process| {
-          let output = String::from_utf8(process.wait_with_output().unwrap().stdout).unwrap();
-          let (_, rest) = output.split_once("key ").unwrap();
-          rest.lines().next().unwrap().to_owned()
-        });
-        assert_eq!(keys[0], keys[1]);
-      }
+            .unwrap();
+          let mut lines = BufReader::new(process.stdout.take().unwrap())
+            .lines()
+            .map(Result::unwrap);
+          let line = lines.find(|line| line.contains("locked ")).unwrap();
+          assert!(line.ends_with("locked true"), "{line}");
+          *other.lock().unwrap() = Some((process, lines));
+        }
+      });
+      let key = make_key(&shelf).unwrap();
+      let (mut process, mut lines) = other.lock().unwrap().take().unwrap();
+      let line = lines.find(|line| line.starts_with("key ")).unwrap();
+      assert_eq!(line, format!("key {}", key.public().id()));
+      lines.for_each(drop);
+      assert!(process.wait().unwrap().success());
     }
   }
 
