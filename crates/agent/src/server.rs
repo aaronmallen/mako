@@ -2108,7 +2108,10 @@ mod tests {
         let makos = [Mako::new(), Mako::new()];
         for mako in &makos {
           mako.add(&agent, None);
-          mako.until_so("an offer", |state| state.offering() == Offering::Offered);
+          // The offer comes a moment before the host counts as online.
+          mako.until_so("an offer", |state| {
+            state.is_online() && state.offering() == Offering::Offered
+          });
           assert!(mako.monitor.ask_approval("box", false));
         }
         let ids = makos.each_ref().map(|mako| {
