@@ -516,6 +516,8 @@ mod tests {
   }
 
   mod ask {
+    use pretty_assertions::assert_eq;
+
     use super::*;
 
     #[tokio::test]
