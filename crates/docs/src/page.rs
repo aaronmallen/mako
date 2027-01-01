@@ -438,31 +438,35 @@ fn blocks(text: &str) -> Vec<Block> {
           entry,
           text: words,
         },
-        None => BlockKind::Typed(plain(&text[range.clone()])),
+        None => BlockKind::Typed(String::new()),
       };
       (kind, range)
     } else {
       lines.skip();
-      let mut range = start..start + line.trim_end().len();
+      let range = start..start + line.trim_end().len();
       // One text, also with empty lines in it.
       let last = blocks
         .last_mut()
         .filter(|last| !is_heading && last.day == day && text[last.range.end..start].trim().is_empty());
       if let Some(last) = last
-        && let BlockKind::Typed(words) = &mut last.kind
+        && matches!(last.kind, BlockKind::Typed(_))
       {
-        range.start = last.range.start;
-        *words = plain(&text[range.clone()]);
-        last.range = range;
+        last.range.end = range.end;
         continue;
       }
-      (BlockKind::Typed(plain(&text[range.clone()])), range)
+      (BlockKind::Typed(String::new()), range)
     };
     blocks.push(Block {
       day,
       kind,
       range,
     });
+  }
+  // Only now is the end of each text known.
+  for block in &mut blocks {
+    if let BlockKind::Typed(words) = &mut block.kind {
+      *words = plain(&text[block.range.clone()]);
+    }
   }
   join_comments(&mut blocks);
   blocks
@@ -874,6 +878,26 @@ mod tests {
 
   fn yours_place(on: &str, id: &str) -> Place {
     moved_place(on, on, id)
+  }
+
+  mod blocks {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_takes_a_long_text_as_one() {
+      let part = "Typed  \r\n\r\n \n* more\n";
+      let typed = part.repeat(50_000);
+      let text = format!("{}\n## 2026-12-27\n\n{typed}\n\n### Loose\n", log::empty("pi"));
+      let blocks = blocks(&text);
+      let [_, block, _] = &blocks[..] else {
+        panic!("there are {} blocks", blocks.len());
+      };
+      assert_eq!(&text[block.range.clone()], typed.trim_end());
+      let expected = typed.trim_end().replace("\r\n", "\n");
+      assert!(matches!(&block.kind, BlockKind::Typed(words) if *words == expected));
+    }
   }
 
   mod change {
