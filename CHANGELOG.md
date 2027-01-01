@@ -71,6 +71,9 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - If a link in your docs folder leads outside it, add the path it leads to to `docs_links` in the settings file.
   Until then, Mako reads through the link but writes nothing there. Someone who shares the folder could use a link to
   make Mako write to your other files.
+- When you give a TrueNAS host a new address, Mako sends the saved key there only if that address shows the same
+  certificate. If Mako has not seen the certificate yet, it asks you to sign in or paste the key again. Before, any
+  computer at the new address could get the key.
 - A new version of a private file in the docs folder starts private. Before, other users of the computer could open it
   for a moment and read it.
 - Mako no longer talks to its watcher when another user of the computer could have read or changed the file that says

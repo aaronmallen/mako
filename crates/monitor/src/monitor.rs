@@ -350,6 +350,20 @@ impl Monitor {
     } else {
       None
     };
+    // The saved key goes to a new address only behind the certificate that it went to before.
+    let pinned = if kept.is_some() && new.source() == SourceType::TrueNas && old.address() != new.address() {
+      let pinned = self.store.certificate(old.name())?;
+      Some(pinned.ok_or_else(|| {
+        Error::Token(
+          "Mako has not seen the certificate of this host yet, so it cannot tell whether the new address leads to the \
+           same TrueNAS. Sign in to TrueNAS or paste the key again."
+            .into(),
+        )
+      })?)
+    } else {
+      None
+    };
+    let certificate = certificate.or(pinned.as_deref());
     let token = kept.as_ref().map_or(token, |kept| kept.as_str());
     if !before.waiting().keys.contains(&old.id()) {
       check_token(&new, token)?;
@@ -2959,9 +2973,10 @@ pub mod tests {
     }
 
     mod edit_host {
+      use mako_sources::stand_in::{self, Certificate, StandIn as Server};
       use pretty_assertions::assert_eq;
 
-      use super::*;
+      use super::{key_owner::wait, *};
 
       #[test]
       fn it_keeps_the_connection_when_only_the_looks_change() {
@@ -3023,6 +3038,56 @@ pub mod tests {
       }
 
       #[test]
+      fn it_moves_the_key_of_a_truenas_host_only_behind_its_certificate() {
+        let runtime = Runtime::new().unwrap();
+        for version in [stand_in::NEWEST, stand_in::OLDER] {
+          for (has_met, is_same) in [(false, true), (true, false), (true, true)] {
+            let (old, new) = (
+              runtime.block_on(Server::start(version)),
+              runtime.block_on(Server::start(version)),
+            );
+            let certificate = Certificate::self_signed();
+            old.script().certificate = Some(certificate.clone());
+            new.script().certificate = Some(if is_same {
+              certificate
+            } else {
+              Certificate::self_signed()
+            });
+            let folder = tempfile::tempdir().unwrap();
+            let monitor = open(&folder);
+            monitor.set_collecting(has_met);
+            let host = |address: &str| Host::new("nas", address, SourceType::TrueNas).unwrap();
+            monitor.add_host(host(&old.address), stand_in::KEY).unwrap();
+            if has_met {
+              // It is online a moment before it knows whose key it has.
+              wait("no first login", || {
+                monitor.settings().hosts()[0].key_owner().as_deref() == Some(stand_in::OWNER)
+              });
+            }
+            let result = monitor.edit_host("nas", host(&new.address), "");
+            monitor.set_collecting(true);
+            if !has_met {
+              assert!(matches!(result, Err(Error::Token(_))), "{result:?}");
+              assert_eq!(*monitor.settings().hosts()[0].address(), old.address);
+              wait("the old address stands still", || monitor.hosts()[0].is_online());
+              assert!(new.script().received.is_empty());
+              monitor.edit_host("nas", host(&new.address), stand_in::KEY).unwrap();
+              wait("no login with the typed key", || monitor.hosts()[0].is_online());
+            } else if is_same {
+              result.unwrap();
+              wait("no second login", || monitor.hosts()[0].is_online());
+            } else {
+              result.unwrap();
+              wait("no other certificate", || {
+                matches!(monitor.hosts()[0].status(), Status::CertificateChanged { .. })
+              });
+              assert!(new.script().received.is_empty());
+            }
+          }
+        }
+      }
+
+      #[test]
       fn it_moves_the_token_of_an_old_agent_and_forgets_it_with_the_source() {
         let folder = tempfile::tempdir().unwrap();
         let keyring = Arc::default();
@@ -3057,6 +3122,7 @@ pub mod tests {
         monitor.edit_host("nas", second.clone(), "").unwrap();
         assert_eq!(keyring.token(&first), None);
         assert_eq!(keyring.token(&second).as_deref(), Some("1-key"));
+        monitor.store.trust("tank", "abc").unwrap();
         monitor.edit_host("tank", third.clone(), "").unwrap();
         assert_eq!(keyring.token(&second), None);
         assert_eq!(keyring.token(&third).as_deref(), Some("1-key"));
@@ -3623,6 +3689,7 @@ pub mod tests {
         let both = (Some("sam".to_owned()), Some("mako".to_owned()));
         monitor.edit_host("nas", nas("tank", "127.0.0.1:1"), "").unwrap();
         assert_eq!(saved(&monitor), both);
+        monitor.store.trust("tank", "abc").unwrap();
         monitor.edit_host("tank", nas("tank", "127.0.0.1:2"), "").unwrap();
         assert_eq!(saved(&monitor), both);
         let described = nas("tank", "127.0.0.1:2").with_description("Pools".into());
@@ -3687,6 +3754,7 @@ pub mod tests {
         let keyring = Arc::default();
         let monitor = made(&folder, &keyring);
         assert_eq!(monitor.edit_host("nas", nas("tank", "127.0.0.1:1"), "").unwrap(), None);
+        monitor.store.trust("tank", "abc").unwrap();
         assert_eq!(monitor.edit_host("tank", nas("tank", "127.0.0.1:2"), "").unwrap(), None);
         drop(monitor);
         let monitor = open_with(&folder, &keyring);
