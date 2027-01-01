@@ -11,13 +11,15 @@ use std::{
 use getset::Getters;
 use mako_model::{ShownSetup, Unusable, WatcherReport, Watching};
 use mako_updater::{Updater, is_older};
-use tokio::time::Instant;
+use tokio::time::{Instant, timeout};
 
 use crate::{
   changes::lock,
   daemon::way::{self, Answer, Question},
 };
 
+/// How long a watcher may take for its first report, or to say that it stops.
+const ANSWER_PATIENCE: Duration = Duration::from_secs(10);
 /// How long a watcher that Mako started may take before it answers.
 const PATIENCE: Duration = Duration::from_secs(10);
 /// How long Mako waits before it starts a watcher once more that did not come.
@@ -162,7 +164,8 @@ pub(crate) async fn follow(
 
 /// Asks a watcher to stop, and says whether it does.
 pub(crate) async fn stop(talk: way::Talk) -> bool {
-  matches!(talk.ask(&Question::Stop).await, Ok((Answer::Stopping, _)))
+  let answer = timeout(ANSWER_PATIENCE, talk.ask(&Question::Stop)).await;
+  matches!(answer, Ok(Ok((Answer::Stopping, _))))
 }
 
 /// Follows a watcher that runs until the connection ends. It gives what to show then, and whether the watcher stops.
@@ -176,10 +179,11 @@ async fn hear(
   received: &impl Fn(&ShownSetup),
 ) -> (Option<WatcherState>, bool) {
   let is_too_new = |error: &std::io::Error| error.kind() == ErrorKind::InvalidData && is_newer;
-  let (mut answer, mut talk) = match talk.ask(&Question::Follow).await {
-    Err(error) if is_too_new(&error) => return (Some(WatcherState::MakoTooOld), false),
-    Err(_) => return (None, false),
-    Ok(first) => first,
+  // The first report comes at once. The next ones come only when something changes.
+  let (mut answer, mut talk) = match timeout(ANSWER_PATIENCE, talk.ask(&Question::Follow)).await {
+    Ok(Err(error)) if is_too_new(&error) => return (Some(WatcherState::MakoTooOld), false),
+    Ok(Err(_)) | Err(_) => return (None, false),
+    Ok(Ok(first)) => first,
   };
   loop {
     let report = match answer {
@@ -358,9 +362,14 @@ mod tests {
     use super::*;
 
     async fn hear(lab: &Lab, is_newer: bool) -> Option<WatcherState> {
+      timeout(Duration::from_secs(20), hear_on(lab, is_newer)).await.unwrap()
+    }
+
+    /// Follows the watcher for as long as it stays.
+    async fn hear_on(lab: &Lab, is_newer: bool) -> Option<WatcherState> {
       let talk = way::meet(&lab.folder).await.unwrap();
       let (mut since, mut may_restart) = (None, false);
-      let heard = super::super::hear(
+      super::super::hear(
         talk,
         &lab.folder,
         &lab.watcher,
@@ -368,8 +377,49 @@ mod tests {
         &mut may_restart,
         is_newer,
         &|_| {},
-      );
-      timeout(Duration::from_secs(20), heard).await.unwrap().0
+      )
+      .await
+      .0
+    }
+
+    /// Waits until Mako asked this watcher something.
+    async fn until_asked(watcher: &way::stand_in::StandIn) {
+      while watcher.script().heard.is_empty() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+      }
+    }
+
+    #[tokio::test]
+    async fn it_gives_up_on_a_watcher_that_never_reports() {
+      let lab = Lab::new();
+      let watcher = way::stand_in::StandIn::start(&lab.folder).await;
+      let quiet = async {
+        until_asked(&watcher).await;
+        // From here on nothing moves but the clock.
+        tokio::time::pause();
+      };
+      let (state, ()) = tokio::join!(hear(&lab, true), quiet);
+      assert_eq!(state, None);
+    }
+
+    #[tokio::test]
+    async fn it_keeps_a_watcher_that_says_nothing_more_after_its_report() {
+      let lab = Lab::new();
+      let watcher = way::stand_in::StandIn::start(&lab.folder).await;
+      let damaged = WatcherReport::CannotRead(Unusable::Damaged);
+      watcher.show(damaged);
+      let watch = async {
+        let state = WatcherState::CannotRead(Unusable::Damaged);
+        lab.until(&state).await;
+        tokio::time::pause();
+        tokio::time::sleep(Duration::from_secs(24 * 60 * 60)).await;
+        tokio::time::resume();
+        watcher.show(WatcherReport::Stopped);
+        lab.until(&WatcherState::Stopped).await;
+        assert_eq!(watcher.script().heard.len(), 1);
+        watcher.leave();
+      };
+      tokio::join!(hear_on(&lab, false), watch);
     }
 
     #[tokio::test]
@@ -386,13 +436,32 @@ mod tests {
       let lab = Lab::new();
       let watcher = way::stand_in::StandIn::start(&lab.folder).await;
       let leave = async {
-        while watcher.script().heard.is_empty() {
-          tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        until_asked(&watcher).await;
         watcher.leave();
       };
       let (state, ()) = tokio::join!(hear(&lab, true), leave);
       assert_eq!(state, None);
+    }
+  }
+
+  mod stop {
+    use super::*;
+
+    #[tokio::test]
+    async fn it_gives_up_on_a_watcher_that_does_not_answer() {
+      let lab = Lab::new();
+      let watcher = way::stand_in::StandIn::start(&lab.folder).await;
+      watcher.script().reaction = way::stand_in::Reaction::Silent;
+      let talk = way::meet(&lab.folder).await.unwrap();
+      let quiet = async {
+        while watcher.script().heard.is_empty() {
+          tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // From here on nothing moves but the clock.
+        tokio::time::pause();
+      };
+      let (did_stop, ()) = tokio::join!(timeout(Duration::from_secs(20), stop(talk)), quiet);
+      assert_eq!(did_stop, Ok(false));
     }
   }
 }
