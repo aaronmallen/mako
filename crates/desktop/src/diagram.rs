@@ -10,7 +10,7 @@ use std::{
 use merman::{
   CancelReason, DrawListRequest, MermaidConfig, OperationControl, RenderError, Renderer,
   draw_list::{DrawBox, DrawGroup},
-  svg::{RenderResourcePolicy, ResourceLimitId},
+  svg::{RenderResourcePolicy, ResourceLimitId, TextStyle},
 };
 
 const BYTES: usize = 50_000;
@@ -108,7 +108,7 @@ pub struct Style {
 pub fn read(
   source: &str,
   style: &Style,
-  measure: impl Fn(&str) -> Option<f64> + Send + Sync + 'static,
+  measure: impl Fn(&str, &TextStyle) -> Option<f64> + Send + Sync + 'static,
   control: OperationControl,
 ) -> Result<Diagram, Error> {
   if source.len() > BYTES {
@@ -139,10 +139,28 @@ pub fn read(
         "fontFamily": style.font, "fontSize": format!("{}px", style.size),
         "primaryColor": format!("#{:06x}", style.fill),
         "primaryTextColor": format!("#{:06x}", style.text),
-        "primaryBorderColor": format!("#{:06x}", style.line)
+        "primaryBorderColor": format!("#{:06x}", style.line),
+        // Colors that `paint` swaps for those of the theme, by what they are for.
+        "activationBkgColor": "#ececff", "activationBorderColor": "#9370db",
+        "compositeBackground": "#ffffde", "compositeTitleBackground": "#ffffde",
+        "noteBkgColor": "#ececff", "noteBorderColor": "#9370db",
+        "rowEven": "#ffffde", "rowOdd": "#ececff"
       }
     });
-    if kind != Kind::Sequence {
+    if kind == Kind::Sequence {
+      // The label of a frame has one width for every word, and Mermaid does not measure it.
+      let words = ["alt", "break", "critical", "loop", "opt", "par", "par_over"];
+      let words = words
+        .into_iter()
+        .filter(|word| body.lines().any(|line| line.trim_start().starts_with(word)));
+      let label = TextStyle {
+        font_family: Some(style.font.clone()),
+        font_size: style.size.into(),
+        ..TextStyle::default()
+      };
+      let widest = words.filter_map(|word| measure(word, &label)).fold(0., f64::max);
+      config["sequence"] = serde_json::json!({ "labelBoxHeight": 24, "labelBoxWidth": (widest + 20.).max(50.) });
+    } else {
       config["layout"] = "shoal".into();
     }
     let renderer = Renderer::builder()
@@ -153,7 +171,7 @@ pub fn read(
     request.environment = request
       .environment
       .with_resource_policy(limits()?)
-      .with_line_width_measurer(move |text, _| measure(text));
+      .with_line_width_measurer(measure);
     let list = renderer
       .render_draw_list_with(&body, request, control)
       .map_err(|error| {
@@ -308,9 +326,9 @@ mod tests {
   /// Draws while this happens in the middle of a measurement, and then draws in full on the same thread.
   fn interrupt(control: OperationControl, event: impl Fn() + Send + Sync + 'static) -> Error {
     let worker = std::thread::Builder::new().stack_size(STACK).spawn(move || {
-      let measure = move |text: &str| {
+      let measure = move |text: &str, style: &TextStyle| {
         event();
-        width(text)
+        width(text, style)
       };
       let result = read(FLOW, &style(), measure, control);
       draw(FLOW).unwrap();
@@ -324,12 +342,12 @@ mod tests {
       fill: 0x123456,
       font: "Figtree".into(),
       line: 0xabcdef,
-      size: 20.,
+      size: 16.,
       text: 0xffffff,
     }
   }
 
-  fn width(text: &str) -> Option<f64> {
+  fn width(text: &str, _: &TextStyle) -> Option<f64> {
     Some(text.chars().count() as f64 * 8.)
   }
 
@@ -388,7 +406,7 @@ mod tests {
     #[test]
     fn it_catches_a_panic_and_draws_again() {
       assert_eq!(
-        read(FLOW, &style(), |_| panic!("no font"), OperationControl::new()).unwrap_err(),
+        read(FLOW, &style(), |_, _| panic!("no font"), OperationControl::new()).unwrap_err(),
         Error::Failed
       );
       draw(FLOW).unwrap();

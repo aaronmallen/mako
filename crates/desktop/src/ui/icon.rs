@@ -34,10 +34,6 @@ pub static DISK: Icon = Icon::new(
    M1.6 6h7.8M3.4 7.7h.1M5.6 7.7h1.8",
 );
 /// Opens a picture at its full size.
-#[cfg_attr(
-  not(test),
-  expect(dead_code, reason = "the diagrams in notes use it once they have the new look")
-)]
 pub static FULL: Icon = Icon::new("M1.5 3.8V1.5h2.3M7.2 1.5h2.3v2.3M9.5 7.2v2.3H7.2M3.8 9.5H1.5V7.2");
 pub static GPU: Icon = Icon::new(
   "M1.5 2.5h7.9a.6.6 0 0 1 .6.6v4a.6.6 0 0 1-.6.6H1.5M1.5 1.5v8\

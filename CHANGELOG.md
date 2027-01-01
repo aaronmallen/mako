@@ -43,6 +43,9 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - The lists of fonts, themes and orb colors now open over the page, so nothing below them moves. No list leaves the
   window, also with large text. Esc closes the list alone and puts the keyboard back on its button. Scroll bars are
   round.
+- Notes, "What's New" and the notes of an update have smaller headings, thinner lines and round boxes. Diagrams in notes
+  follow the theme in every part, such as notes and active bars, and their boxes grow with bold text.
+- Help now also says what you can do with the mouse, such as pointing at a graph or dragging one onto another.
 - Alerts now has tabs for open alerts, rules, destinations, hosts and the watcher. A tab shows "!" when something behind
   it needs a look, and a pen while a form there is not saved. A box above the tabs says how the watcher does. When Mako
   asks there before it removes or drops something, the keyboard starts on the button that changes nothing.

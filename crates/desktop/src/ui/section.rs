@@ -118,6 +118,16 @@ pub fn title(text: impl Into<SharedString>, palette: &Palette) -> Div {
   bold(text.into(), palette).text_size(text::TITLE)
 }
 
+/// A box for what is not Mako's own words, such as code or a diagram. It has the color of the page and no edge.
+pub fn well(palette: &Palette) -> Div {
+  div()
+    .bg(palette.ground)
+    .flex()
+    .flex_col()
+    .min_w(px(0.0))
+    .rounded(corner::BOX)
+}
+
 fn bold(text: SharedString, palette: &Palette) -> Div {
   div()
     .font_weight(FontWeight::BOLD)

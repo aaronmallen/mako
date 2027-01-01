@@ -6,6 +6,20 @@ use super::*;
 use crate::screens::docs_folder::Pick;
 
 const DIAGRAM: &str = "```mermaid\nflowchart LR\nA --> B\n```\n";
+/// A diagram of each kind that Mako draws, with long words, groups and notes.
+const KINDS: [&str; 5] = [
+  "flowchart LR\nsubgraph lab [Everything in the rack]\nA[Wide words with WWWW] -->|a label on a line| \
+   B{Is it up?}\nend\nB --> C([Mako])",
+  "sequenceDiagram\nparticipant A as Workstation in the office\nA->>+B: Asks for the newest readings\nNote over A,B: \
+   Only while the host shows\nloop Every second\nB-->>-A: Answers with WWWW\nend\ncritical \
+   Write it down\nB->>B: Save\nend",
+  "stateDiagram-v2\n[*] --> Waiting\nWaiting --> Running: the host answers\nstate Running {\n[*] --> \
+   ReadsTheSensors\n}\nRunning --> [*]",
+  "classDiagram\nclass HomeServerWithManyDisksAndTwoPowerSuppliesAtTheBottomOfTheRack {\n+String name\n+readTemperatures() List\n}\nRouter <|-- \
+   HomeServerWithManyDisksAndTwoPowerSuppliesAtTheBottomOfTheRack : is a",
+  "erDiagram\nWORKSTATION ||--o{ BACKUP_SNAPSHOT : writes\nBACKUP_SNAPSHOT {\nstring location_of_the_copy\nint \
+   size\n}",
+];
 const NOTES: &str = "\
 # What this host is for
 
@@ -529,6 +543,47 @@ fn it_fits_markdown_at_both_text_sizes() {
 }
 
 #[test]
+fn it_fits_the_words_of_each_diagram_in_its_shapes() {
+  let source = KINDS.map(|kind| format!("```mermaid\n{kind}\n```\n")).join("\n");
+  let mut lab = Lab::new(1360.0, Some(&source));
+  let stage = &mut lab.stage;
+  stage.resize(1360.0, 3400.0);
+  let mako = stage.mako.clone();
+  for font in [WIDE_FONT, TEXT_FONT] {
+    stage.cx.update(|cx| {
+      mako.update(cx, |mako, cx| {
+        mako.fonts.name = Some(font.into());
+        mako.palette.face.custom = font != TEXT_FONT;
+        cx.notify();
+      });
+    });
+    stage.draw();
+    stage.wait("all diagrams", |stage| {
+      stage.read(|mako| mako.docs.notes.drawings.is_done(KINDS.len()))
+    });
+    for (index, kind) in KINDS.iter().enumerate() {
+      let drawing = stage.read(|mako| mako.docs.notes.drawings.get(index).cloned());
+      let drawing = drawing.unwrap().unwrap_or_else(|error| panic!("{kind}: {error:?}"));
+      // Mermaid itself gives the words on a line of an ER diagram 14 pixels.
+      assert!(
+        drawing
+          .sizes()
+          .iter()
+          .all(|size| *size == px(16.0) || (index == 4 && *size == px(14.0)))
+      );
+      assert!(drawing.sizes().len() > 2, "{kind}");
+      assert_eq!(drawing.loose(), [], "{font}: {kind}");
+    }
+    stage.capture(&format!("diagrams-{font}"));
+  }
+  stage.turn_theme(Mode::Dark);
+  stage.wait("all diagrams", |stage| {
+    stage.read(|mako| mako.docs.notes.drawings.is_done(KINDS.len()))
+  });
+  stage.save("diagrams-dark");
+}
+
+#[test]
 fn it_follows_what_happens_to_the_file() {
   let mut lab = Lab::new(1200.0, Some("One\n"));
   lab.stage.wait("the notes show", |stage| stage.shows("edit-notes"));
@@ -881,6 +936,7 @@ fn it_shows_diagram_reasons_in_notes_and_preview() {
     );
     assert!(lab.stage.find(format!("{id} 2 copy")).is_none());
     assert!(lab.stage.find(format!("{id} 3 reason")).is_none());
+    lab.stage.save(&format!("diagram-reasons-{id}"));
   }
 }
 

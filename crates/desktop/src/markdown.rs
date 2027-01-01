@@ -21,15 +21,22 @@ use crate::{
   diagram::drawings::{Drawings, Picture},
   palette::Palette,
   scroll,
-  widget::{arrows, button, open_page},
+  ui::{
+    self, button, dead_link,
+    icon::{FULL, LARGE as LARGE_ICON, icon},
+    row,
+    section::{dashed, well},
+    text_link, tick,
+  },
+  widget::{open_page, scaled},
 };
 
 /// More lists and quotes than this inside each other are no text of a person, and reading them could take forever.
 const DEPTH: usize = 40;
-/// How large the headings are, from the first level to the sixth.
-const HEADINGS: [f32; 6] = [28.0, 24.0, 22.0, 21.0, 21.0, 21.0];
 /// From this many bytes on, a text shows as it is: the parser takes seconds for it.
 const LARGE: usize = 500_000;
+/// How tall a line is, next to the size of its text.
+const LINE: f32 = 1.4;
 /// More marks than this inside the words of one paragraph are no text of a person either.
 const MARKS: usize = 2000;
 
@@ -428,10 +435,10 @@ impl View<'_> {
     div()
       .flex()
       .flex_col()
-      .gap(px(12.0))
-      .line_height(relative(1.45))
+      .gap(ui::gap::ROW)
+      .line_height(relative(LINE))
       .min_w(px(0.0))
-      .text_size(self.palette.text_size(21.0))
+      .text_size(ui::text::TEXT)
       .children(blocks.map(|(index, block)| self.block(block, &index.to_string())))
   }
 
@@ -442,21 +449,22 @@ impl View<'_> {
       Block::Code(code) => self.code(code, id),
       Block::Diagram(index, source) => self.diagram(*index, source, id),
       Block::Heading(level, runs) => {
-        let level = usize::from(*level).clamp(1, HEADINGS.len());
+        let level = usize::from(*level).clamp(1, ui::text::HEADINGS.len());
         div()
           .id(id)
           .aria_label(plain(runs))
           .aria_level(level)
+          .flex()
+          .flex_col()
           .font_weight(FontWeight::BOLD)
+          .gap(ui::gap::TIGHT)
           .min_w(px(0.0))
           .mt(px(6.0))
           .role(Role::Heading)
           .text_color(palette.strong)
-          .text_size(palette.text_size(HEADINGS[level - 1]))
-          .when(level < 3, |heading| {
-            heading.border_b_2().border_color(palette.grid).pb(px(4.0))
-          })
+          .text_size(ui::text::HEADINGS[level - 1])
           .child(self.line(runs, path))
+          .when(level < 3, |heading| heading.child(rule(palette)))
           .test_support()
           .into_any_element()
       }
@@ -468,7 +476,7 @@ impl View<'_> {
           div()
             .id(SharedString::from(format!("{} {path}", self.id)))
             .flex()
-            .gap(px(10.0))
+            .gap(ui::gap::WORD)
             .role(Role::ListItem)
             .when_some(mark_words(*mark), |item, words| item.aria_label(words))
             .child(self.mark(*mark))
@@ -477,7 +485,7 @@ impl View<'_> {
                 .flex()
                 .flex_1()
                 .flex_col()
-                .gap(px(4.0))
+                .gap(ui::gap::TIGHT)
                 .min_w(px(0.0))
                 .children(inner),
             )
@@ -486,21 +494,15 @@ impl View<'_> {
           .id(id)
           .flex()
           .flex_col()
-          .gap(px(4.0))
-          .pl(px(8.0))
+          .gap(ui::gap::TIGHT)
+          .pl(ui::gap::WORD)
           .role(Role::List)
           .children(items)
           .into_any_element()
       }
-      Block::Note(text) => div()
+      Block::Note(text) => dashed(palette)
         .id(id)
         .aria_label(text.clone())
-        .border_2()
-        .border_color(palette.line)
-        .border_dashed()
-        .line_height(relative(1.4))
-        .px(px(12.0))
-        .py(px(10.0))
         .role(Role::Note)
         .text_color(palette.muted)
         .child(text.clone())
@@ -511,19 +513,24 @@ impl View<'_> {
         let blocks = blocks.map(|(index, block)| self.block(block, &format!("{path}.{index}")));
         div()
           .id(id)
-          .border_color(palette.line)
-          .border_l_4()
           .flex()
-          .flex_col()
-          .gap(px(8.0))
-          .px(px(12.0))
-          .py(px(4.0))
+          .gap(ui::gap::ROW)
           .role(Role::Blockquote)
           .text_color(palette.muted)
-          .children(blocks)
+          .child(div().bg(palette.line).flex_none().rounded(ui::corner::FULL).w(px(4.0)))
+          .child(
+            div()
+              .flex()
+              .flex_1()
+              .flex_col()
+              .gap(ui::gap::WORD)
+              .min_w(px(0.0))
+              .py(ui::gap::TIGHT)
+              .children(blocks),
+          )
           .into_any_element()
       }
-      Block::Rule => div().bg(palette.grid).h(px(2.0)).into_any_element(),
+      Block::Rule => rule(palette).into_any_element(),
       Block::Table(rows) => self.table(rows, id, path),
       Block::Text(runs) => div()
         .id(id)
@@ -539,40 +546,40 @@ impl View<'_> {
   }
 
   fn code(&self, code: &str, id: SharedString) -> AnyElement {
-    self.code_box(code, id, true)
+    well(self.palette).child(self.code_line(code, id)).into_any_element()
   }
 
-  fn code_box(&self, code: &str, id: SharedString, framed: bool) -> AnyElement {
+  /// Code with its button, for a box that has an edge or a fill already.
+  fn code_line(&self, code: &str, id: SharedString) -> Div {
     let palette = self.palette;
     div()
-      .bg(palette.ground)
-      .when(framed, |block| block.border_2().border_color(palette.grid))
       .flex()
-      .gap(px(8.0))
       .items_start()
       .min_w(px(0.0))
       .child(
-        div().flex_1().min_w(px(0.0)).child(scroll::Across::new(
-          SharedString::from(format!("{id} bar")),
-          div()
-            .id(id.clone())
-            .aria_label(code.to_owned())
-            .flex()
-            .line_height(relative(1.4))
-            .px(px(12.0))
-            .py(px(10.0))
-            .role(Role::Code)
-            .when_some(palette.face.code, Styled::font_family)
-            .text_size(palette.text_size(19.0))
-            .whitespace_nowrap()
-            .child(div().flex_none().child(SelectableText::new(
-              SharedString::from(format!("{id} text")),
-              code.to_owned(),
-            ))),
-        )),
+        div().flex_1().min_w(px(0.0)).child(
+          scroll::Across::new(
+            SharedString::from(format!("{id} bar")),
+            div()
+              .id(id.clone())
+              .aria_label(code.to_owned())
+              .flex()
+              .line_height(relative(LINE))
+              .px(ui::gap::EDGE)
+              .py(ui::gap::GROUP)
+              .role(Role::Code)
+              .when_some(palette.face.code, Styled::font_family)
+              .text_size(ui::text::CODE)
+              .whitespace_nowrap()
+              .child(div().flex_none().child(SelectableText::new(
+                SharedString::from(format!("{id} text")),
+                code.to_owned(),
+              ))),
+          )
+          .foot(),
+        ),
       )
       .child(self.copy(code, id, "Copy this block of code"))
-      .into_any_element()
   }
 
   fn copy(&self, code: &str, id: SharedString, label: &'static str) -> AnyElement {
@@ -585,8 +592,6 @@ impl View<'_> {
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         copy(&text, window, cx);
       })
-      .px(px(10.0))
-      .text_size(palette.text_size(18.0))
       .child(if is_copied { "Copied" } else { "Copy" })
       .test_support()
       .into_any_element()
@@ -597,21 +602,16 @@ impl View<'_> {
       return self.code(source, id);
     };
     let palette = self.palette;
-    let frame = div()
-      .min_w(px(0.))
-      .flex_none()
-      .bg(palette.ground)
-      .border_2()
-      .border_color(palette.grid);
+    let frame = well(palette).flex_none();
     let drawing = match drawings.get(index) {
       Some(Ok(drawing)) => drawing,
       Some(Err(error)) => return self.failure(source, id, &error.reason()),
       None => {
         return frame
           .h(px(160.))
-          .flex()
           .items_center()
           .justify_center()
+          .text_color(palette.muted)
           .when(drawings.waiting, |frame| frame.child("Drawing the diagram"))
           .into_any_element();
       }
@@ -634,45 +634,37 @@ impl View<'_> {
     };
     let entity = entity.clone();
     let wash = palette.wash;
-    let ring = palette.accent_ink;
     let text: Arc<str> = source.into();
     let picture = drawing.clone();
     frame
-      .flex()
-      .flex_col()
       .child(
-        div()
-          .id(id.clone())
+        row::ring(div().id(id.clone()), palette)
           .aria_label(name)
           .role(Role::Button)
           .track_focus(&drawings.focus[index])
           .tab_index(0)
           .cursor_pointer()
           .hover(move |s| s.bg(wash))
-          .border_2()
-          .border_color(drawing.ground)
-          .focus_visible(move |s| s.border_color(ring))
+          .rounded_t(ui::corner::BOX)
           .on_click(move |_, window, cx| {
             let _ = entity.update(cx, |this, cx| {
               this.open_diagram(index, text.clone(), picture.clone(), window, cx)
             });
           })
           .bg(drawing.ground)
-          .p(px(14.))
+          .p(ui::gap::GROUP)
           .child(Picture(drawing.clone(), scale))
           .test_support(),
       )
+      .child(rule(palette))
       .child(
         div()
           .flex()
           .items_center()
-          .justify_between()
-          .border_t_2()
-          .border_color(palette.grid)
-          .pl(px(12.))
-          .text_size(palette.text_size(18.))
-          .gap(px(10.))
-          .child(crate::diagram::full::corners(ring))
+          .pl(ui::gap::GROUP)
+          .text_size(ui::text::HINT)
+          .gap(ui::gap::ROW)
+          .child(icon(&FULL, LARGE_ICON, palette.accent_ink))
           .child(div().flex_1().min_w(px(0.)).child(hint))
           .child(self.copy(source, id, "Copy the source of this diagram")),
       )
@@ -681,29 +673,26 @@ impl View<'_> {
 
   fn failure(&self, source: &str, id: SharedString, reason: &str) -> AnyElement {
     let has_source = !source.trim().is_empty();
-    div()
+    dashed(self.palette)
       .id(SharedString::from(format!("{id} problem")))
       .role(Role::Group)
       .aria_label("Diagram that does not draw")
-      .min_w(px(0.))
       .bg(self.palette.ground)
-      .border_2()
-      .border_dashed()
-      .border_color(self.palette.line)
+      .p_0()
       .child(
         div()
           .id(SharedString::from(format!("{id} reason")))
           .role(Role::Paragraph)
           .aria_label(reason.to_owned())
           .text_color(self.palette.text)
-          .p(px(12.))
-          .when(has_source, |message| {
-            message.border_b_2().border_dashed().border_color(self.palette.line)
-          })
+          .px(ui::gap::EDGE)
+          .py(ui::gap::ROW)
           .child(reason.to_owned())
           .test_support(),
       )
-      .when(has_source, |frame| frame.child(self.code_box(source, id, false)))
+      .when(has_source, |frame| {
+        frame.child(rule(self.palette)).child(self.code_line(source, id))
+      })
       .test_support()
       .into_any_element()
   }
@@ -753,35 +742,22 @@ impl View<'_> {
     } else {
       format!("Mako does not open this kind of link: {url}")
     });
-    let (ring, target) = (palette.strong, url.to_owned());
-    let words = styled(div(), run.style, palette)
-      .max_w_full()
-      .text_color(if opens { palette.accent_ink } else { palette.muted })
-      .child(run.text.clone());
-    div()
-      .id(SharedString::from(format!("{} {id}", self.id)))
+    let id = SharedString::from(format!("{} {id}", self.id));
+    let (link, ink) = if opens {
+      let target = url.to_owned();
+      // The arrow stays on the line of the last word.
+      let link = text_link(id, format!("{}\u{a0}↗", run.text), palette)
+        .aria_label(run.text.clone())
+        .on_click(move |_, _, cx| open_page(&target, cx));
+      (link, palette.accent_ink)
+    } else {
+      (dead_link(id, run.text.clone(), palette), palette.muted)
+    };
+    styled(link, run.style, palette)
       .aria_description(hint.clone())
-      .aria_label(run.text.clone())
-      .border_b_2()
-      .border_color(if opens { palette.accent_ink } else { palette.muted })
-      .flex()
       .max_w_full()
-      .role(Role::Link)
-      .tooltip(crate::ui::tooltip(hint, palette))
-      .child(words)
-      .map(|link| {
-        if opens {
-          link
-            .cursor_pointer()
-            .focus_visible(move |style| style.border_color(ring))
-            .gap(px(4.0))
-            .on_click(move |_, _, cx| open_page(&target, cx))
-            .tab_index(0)
-            .child(arrows("↗", palette.accent_ink).flex_none())
-        } else {
-          link.border_dashed()
-        }
-      })
+      .text_color(ink)
+      .tooltip(ui::tooltip(hint, palette))
       .test_support()
       .a11y_disabled(!opens)
       .into_any_element()
@@ -792,25 +768,13 @@ impl View<'_> {
     let line = div()
       .flex()
       .flex_none()
-      .h(crate::widget::scaled(30.0))
-      .min_h(px(30.0))
-      .items_center();
+      .h(ui::text::TEXT * LINE)
+      .items_center()
+      .text_color(palette.muted);
     match mark {
-      Mark::Dot => line.child(div().bg(palette.muted).size(px(6.0))),
-      Mark::Number(number) => line.text_color(palette.muted).child(format!("{number}.")),
-      Mark::Task(is_done) => line.child(
-        div()
-          .border_2()
-          .border_color(palette.line)
-          .flex()
-          .items_center()
-          .justify_center()
-          .line_height(relative(1.0))
-          .size(crate::widget::scaled(16.0))
-          .text_color(palette.strong)
-          .text_size(palette.text_size(18.0))
-          .when(is_done, |mark| mark.child("x")),
-      ),
+      Mark::Dot => line.child(div().bg(palette.muted).rounded(ui::corner::FULL).size(scaled(6.0))),
+      Mark::Number(number) => line.child(format!("{number}.")),
+      Mark::Task(is_done) => line.child(tick(is_done, scaled(20.0), palette)),
     }
   }
 
@@ -823,17 +787,15 @@ impl View<'_> {
       let cells = rows.iter().enumerate().map(|(row, cells)| {
         let runs = cells.get(column).unwrap_or(&empty);
         div()
-          .border_b_2()
-          .border_color(palette.grid)
-          .h(crate::widget::scaled(42.0))
+          .h(scaled(42.0))
           .min_h(px(42.0))
-          .px(px(12.0))
-          .py(px(6.0))
+          .px(ui::gap::ROW)
+          .py(ui::gap::WORD)
           .text_color(if row == 0 { palette.muted } else { palette.text })
           .whitespace_nowrap()
           .child(self.line(runs, &format!("{path}.{row}.{column}")))
       });
-      div().flex().flex_col().flex_none().children(cells)
+      div().flex().flex_col().flex_none().children(row::lined(cells, palette))
     });
     let spoken: Vec<String> = rows
       .iter()
@@ -846,15 +808,7 @@ impl View<'_> {
       .flex()
       .max_w_full()
       .role(Role::Table)
-      .text_size(palette.text_size(19.0))
-      .child(
-        div()
-          .border_2()
-          .border_color(palette.grid)
-          .flex()
-          .flex_none()
-          .children(columns),
-      );
+      .child(div().flex().flex_none().children(columns));
     scroll::Across::new(bar, table).into_any_element()
   }
 }
@@ -937,7 +891,12 @@ fn plain(runs: &[Run]) -> String {
   runs.iter().map(|run| run.text.as_str()).collect()
 }
 
-fn styled(element: Div, style: Style, palette: &Palette) -> Div {
+/// A line between two parts.
+fn rule(palette: &Palette) -> Div {
+  div().bg(palette.grid).flex_none().h(px(1.0))
+}
+
+fn styled<T: FluentBuilder + Styled>(element: T, style: Style, palette: &Palette) -> T {
   element
     .when(style.is_bold, |text| {
       text.font_weight(FontWeight::BOLD).text_color(palette.strong)

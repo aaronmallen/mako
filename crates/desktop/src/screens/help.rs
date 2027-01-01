@@ -7,20 +7,24 @@ use gpui_kit::{
 use mako_config::SourceType;
 use mako_updater::Updater;
 
-use super::overview::{cell, row};
 use crate::{
   app::Mako,
   markdown::View,
   news::News,
-  ui::{badge, button, link_button},
-  widget::{arrows, heading, open_page, panel, panel_header},
+  ui::{
+    self, badge, button, link_button,
+    section::{page_title, panel, panel_header, panel_title},
+    signs::arrows,
+    table, wrapping,
+  },
+  widget::open_page,
 };
 
 /// What changed in every version. It is part of the program, so Help needs neither a file nor a network.
 const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
 const CHANGELOG_PAGE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/src/branch/main/CHANGELOG.md");
 
-const KEYS: [(&str, &str, &str); 33] = [
+const KEYS: [(&str, &str, &str); 39] = [
   ("Up and Down", "Select a host, or scroll", "Anywhere"),
   ("Page Up, Page Down, Home and End", "Move the page", "Anywhere"),
   (
@@ -34,6 +38,36 @@ const KEYS: [(&str, &str, &str); 33] = [
     "Overview",
   ),
   ("Esc", "Close the list of more hosts", "Overview"),
+  (
+    "Point at a graph",
+    "See the values of that time. On Overview, all graphs follow",
+    "Overview and host view",
+  ),
+  (
+    "Point at a host, or Tab to it",
+    "Its line stands out in every graph. Point at its name above the graphs or its row under them",
+    "Overview",
+  ),
+  (
+    "Drag the name of a graph or a panel",
+    "Move it beside, above or under another",
+    "Overview and host view",
+  ),
+  (
+    "Drop it at the top of another",
+    "Put both in one box, each behind a tab",
+    "Overview",
+  ),
+  (
+    "Drop it on the middle of another",
+    "Put both in one box, each behind a tab",
+    "Host view",
+  ),
+  (
+    "Left, Right, Home and End, on a tab",
+    "Open another tab of the same row",
+    "Anywhere",
+  ),
   (
     "Tab, then Up, Down, Home, End or Enter",
     "Make a row of graphs taller or lower. Shift goes faster, Enter gives the normal height and Esc the one from before",
@@ -85,8 +119,8 @@ const KEYS: [(&str, &str, &str); 33] = [
   ("g", "Go to a day in the change log", "Docs of a host, Changes"),
   (
     "/ or f",
-    "Find in the software or in the change log",
-    "Docs of a host, Changes",
+    "Find in the software, in the change log or in Lookup",
+    "Docs of a host, Changes, Lookup",
   ),
   ("Tab", "Move between buttons and fields", "Anywhere"),
   ("q", "Quit", "Anywhere"),
@@ -145,56 +179,57 @@ impl Mako {
   pub(crate) fn render_help(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
     let section =
-      |title: &'static str| panel(palette).child(panel_header(palette).child(heading(title, 13.0, palette)));
+      |title: &'static str| panel(palette).child(panel_header(palette).child(panel_title(None, title, palette)));
     let sources = SOURCES.map(|(source, text)| {
       div()
         .flex()
         .flex_wrap()
-        .gap(px(16.0))
+        .gap(ui::gap::GROUP)
         .items_start()
         .child(badge(source.to_string(), palette.source(source)))
         .child(div().flex_1().min_w(palette.text_width(320.0)).max_w_full().child(text))
     });
-    let line = |key: Div, action: &'static str, place: Div| {
-      row(palette)
-        .min_h(crate::widget::scaled(42.0))
-        .child(cell(0.26, 20.0, 12.0).child(key))
-        .child(cell(0.48, 12.0, 12.0).child(action))
-        .child(cell(0.26, 20.0, 20.0).child(place))
+    let line = |row: Div, key: Div, action: &'static str, place: Div| {
+      row
+        .child(table::cell(0.26, 20.0, 12.0).child(key))
+        .child(table::cell(0.48, 12.0, 12.0).child(action))
+        .child(table::cell(0.26, 12.0, 20.0).child(place))
     };
     div()
       .flex()
       .flex_col()
-      .gap(px(24.0))
-      .child(heading("Help", 18.0, palette))
+      .gap(ui::gap::SECTION)
+      .child(page_title("Help", palette))
       .children(self.help.news.as_ref().map(|news| self.whats_new(news, cx)))
       .child(
         section("How hosts report").child(
           div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(ui::gap::ROW)
             .line_height(relative(1.4))
-            .px(px(20.0))
-            .py(px(16.0))
+            .px(ui::gap::EDGE)
+            .py(ui::gap::GROUP)
             .children(sources),
         ),
       )
       .child(
-        section("Keys").child(
+        section("Keys and mouse").child(
           crate::scroll::Across::new(
             "keys-bar",
             div().id("keys").child(
               div()
+                .line_height(relative(1.4))
                 .min_w(palette.text_width(492.0))
-                .text_size(palette.text_size(19.0))
-                .child(
-                  line(div().child("Key"), "Action", div().child("Where"))
-                    .border_t_0()
-                    .text_color(palette.muted),
-                )
+                .child(line(
+                  table::head(palette),
+                  div().child("Key or mouse"),
+                  "Action",
+                  div().child("Where"),
+                ))
                 .children(KEYS.map(|(key, action, place)| {
                   line(
+                    table::row(palette).py(ui::gap::WORD),
                     div().text_color(palette.accent_ink).child(key),
                     action,
                     div().text_color(palette.muted).child(place),
@@ -221,7 +256,7 @@ impl Mako {
       on_copy: Rc::new(|_, _, _| {}),
       palette,
     };
-    let title = heading("What's New", 13.0, palette)
+    let title = panel_title(None, "What's New", palette)
       .id("whats-new")
       .aria_label("What's New")
       .aria_level(2)
@@ -236,7 +271,7 @@ impl Mako {
       .flex_wrap()
       .min_w(px(0.0))
       .max_w_full()
-      .gap_x(px(16.0))
+      .gap_x(ui::gap::GROUP)
       .role(Role::Paragraph)
       .child(div().max_w_full().child(version))
       .child(div().text_color(palette.muted).child(news.date.clone()))
@@ -247,11 +282,7 @@ impl Mako {
       } else {
         format!("Show all {} changes", news.changes)
       };
-      button("news-more", label.clone(), palette)
-        .max_w_full()
-        .whitespace_normal()
-        .h_auto()
-        .min_h(px(44.0 * self.text_scale.max(1.0)))
+      wrapping(button("news-more", label.clone(), palette), self.text_scale)
         .aria_expanded(is_open)
         .on_click(cx.listener(|this, _, _, cx| {
           this.help.is_open = !this.help.is_open;
@@ -269,8 +300,8 @@ impl Mako {
     panel(palette)
       .child(
         panel_header(palette)
-          .gap_x(px(16.0))
-          .gap_y(px(6.0))
+          .gap_x(ui::gap::GROUP)
+          .gap_y(ui::gap::TIGHT)
           .child(title)
           .child(about),
       )
@@ -278,22 +309,17 @@ impl Mako {
         div()
           .flex()
           .flex_col()
-          .gap(px(12.0))
+          .gap(ui::gap::ROW)
           .min_w(px(0.0))
-          .px(px(20.0))
-          .py(px(16.0))
-          .child(
-            view
-              .render(document, document.len())
-              .line_height(relative(1.4))
-              .text_size(palette.text_size(20.0)),
-          )
+          .px(ui::gap::EDGE)
+          .py(ui::gap::GROUP)
+          .child(view.render(document, document.len()))
           .child(
             div()
               .flex()
               .flex_wrap()
-              .gap_x(px(20.0))
-              .gap_y(px(8.0))
+              .gap_x(ui::gap::EDGE)
+              .gap_y(ui::gap::WORD)
               .items_center()
               .children(more)
               .child(all),

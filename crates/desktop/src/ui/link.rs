@@ -8,6 +8,20 @@ use gpui_kit::{
 use super::button::pressed;
 use crate::{palette::Palette, ui};
 
+/// Words that look like a link and lead nowhere. The line under them is dashed.
+pub fn dead_link(id: impl Into<ElementId>, text: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
+  let text = text.into();
+  div()
+    .id(id)
+    .aria_label(text.clone())
+    .border_b_1()
+    .border_color(palette.muted)
+    .border_dashed()
+    .role(Role::Link)
+    .text_color(palette.muted)
+    .child(ui::signs(text))
+}
+
 /// A button that looks like underlined text.
 pub fn link(id: impl Into<ElementId>, label: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
   let label = label.into();

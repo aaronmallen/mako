@@ -1,8 +1,8 @@
 //! A box to tick, with the words that say what it stands for.
 
 use gpui_kit::{
-  Div, ElementId, InteractiveElement, MouseButton, ParentElement, Role, SharedString, Stateful,
-  StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+  Div, ElementId, InteractiveElement, MouseButton, ParentElement, Rems, Role, SharedString, Stateful,
+  StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, relative,
 };
 
 use super::button::toggled;
@@ -16,18 +16,6 @@ pub fn check_box(
   palette: &Palette,
 ) -> Stateful<Div> {
   let ring = palette.strong;
-  let mark = div()
-    .bg(palette.ground)
-    .border_1()
-    .border_color(palette.line)
-    .flex()
-    .flex_none()
-    .items_center()
-    .justify_center()
-    .rounded(px(8.0))
-    .size(scaled(24.0))
-    .text_color(palette.strong)
-    .when(is_ticked, |mark| mark.child("×"));
   div()
     .id(id)
     .aria_label(label)
@@ -46,5 +34,23 @@ pub fn check_box(
     .role(Role::CheckBox)
     .rounded(ui::corner::BOX)
     .tab_index(0)
-    .child(mark)
+    .child(tick(is_ticked, scaled(24.0), palette))
+}
+
+/// The box alone, with this edge, for a list that nobody can tick here.
+pub fn tick(is_ticked: bool, edge: Rems, palette: &Palette) -> Div {
+  div()
+    .bg(palette.ground)
+    .border_1()
+    .border_color(palette.line)
+    .flex()
+    .flex_none()
+    .items_center()
+    .justify_center()
+    .line_height(relative(1.0))
+    .rounded(edge / 3.0)
+    .size(edge)
+    .text_color(palette.strong)
+    .text_size(edge / 1.5)
+    .when(is_ticked, |mark| mark.child("×"))
 }

@@ -49,7 +49,10 @@ Text grows with the text size of the user, and all else here stays as it is.
 | `.text_size(ui::text::TITLE)`               | 15.6  | The title of a section                        |
 | `.text_size(ui::text::BUTTON)`              | 15.2  | The name of a button, a tab or a choice       |
 | `.text_size(ui::text::HINT)`                | 14.4  | A hint, a label or a line that explains       |
+| `.text_size(ui::text::CODE)`                | 15    | Code in a block of its own                    |
 | `.text_size(ui::text::BADGE)`               | 13.6  | A badge, a count or the scale of a graph      |
+| `.text_size(ui::text::HEADINGS[level - 1])` | 22.4  | A heading in a text that somebody wrote, down |
+|                                             |       | to 16.8 for the fourth level and below        |
 | `.rounded(ui::corner::SECTION)`             | 28    | A section of a page                           |
 | `.rounded(ui::corner::FLOATING)`            | 18    | A list, a hint or a window that opens         |
 | `.rounded(ui::corner::BOX)`                 | 16    | A box or a field inside a section             |
@@ -115,6 +118,7 @@ Each takes the palette last. `widget.rs` gives the older ones under their old na
 | `section::page_title(text, ..)`              | The title of a page, such as the name of a host                       |
 | `section::boxed(edge, ..)`                   | A box inside a section, with an edge in this color                    |
 | `section::dashed(palette)`                   | The same box with a dashed edge, for how things stand or a first step |
+| `section::well(palette)`                     | A box for code or a diagram, in the color of the page and no edge     |
 | `row::row(words, aside, ..)`                 | A row with words, and something at its right                          |
 | `row::words(name, hint, ..)`                 | The name of a row with a hint under it, and what you add below        |
 | `row::hint(words, ..)`                       | Smaller words that explain something, on a line of their own          |
@@ -173,6 +177,14 @@ A `Line` in `crates/desktop/src/chart.rs` holds the readings of one line, and a 
   stands under it has room at its sides, and the graph has none.
 - Whether a line gets its fill is decided in `chart` alone. No screen decides it.
 
+### Texts and diagrams
+
+- `markdown.rs` draws every text that somebody wrote: notes, "What's New" and the notes of an update. Give its `View` no
+  size and no line height.
+- Mako lays a diagram out at 16 pixels in the font for text, and measures each label in its own weight and size.
+- Mermaid has colors of its own for each part. `diagram.rs` and `diagram/paint.rs` swap them for those of the theme by
+  what the part is for. A color that the author wrote stays.
+
 ### Tabs
 
 | Part                                        | For                                                                   |
@@ -230,8 +242,10 @@ that follows its corners and moves nothing, and a click on it leaves the focus w
 | `choices(all, is_off, palette)`          | A group of which one is in force. It draws the frame and wraps      |
 | `choice(id, label, is_chosen, palette)`  | One in that group. It shows its label                               |
 | `check_box(id, label, is_ticked, ..)`    | A box to tick. You add the words after the box                      |
+| `tick(is_ticked, edge, palette)`         | That box alone, for a list that nobody can tick here                |
 | `link(..)`, `link_button(..)`            | Underlined words as tall as a button, and one that you fill         |
 | `text_link(id, text, palette)`           | A link as tall as the text around it                                |
+| `dead_link(id, text, palette)`           | Words that look like one and lead nowhere, with a dashed line       |
 | `badge(text, (edge, ink))`               | The state of something, in a word or two                            |
 | `count(text, palette)`                   | How many there are of what a title names                            |
 | `mark(sign, (edge, ink))`                | One sign in a circle, for the kind of a row                         |

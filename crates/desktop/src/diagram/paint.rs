@@ -234,6 +234,23 @@ impl<'a> Painter<'a> {
     self.shape(&commands, *paint, &clips)
   }
 
+  /// Moves the title of a group up when the box of its content would hide the foot of it.
+  fn lift_title(&mut self, content: Area) {
+    let mut words = self.parts.iter_mut().rev();
+    let Some((part, base)) = words.find_map(|part| match &mut part.ink {
+      Ink::Shape(_) => None,
+      Ink::Words(_, base) => Some((&mut part.bounds, base)),
+    }) else {
+      return;
+    };
+    if part.top() < content.top() && part.bottom() > content.top() && part.intersects(&content) {
+      // The line around the content is 2 pixels wide.
+      let lift = part.bottom() - content.top() + px(1.);
+      base.y -= lift;
+      part.origin.y -= lift;
+    }
+  }
+
   fn shape(&mut self, commands: &[Command], paint: DrawPaint, clips: &[Area]) -> Result<(), Error> {
     let p = self.palette;
     let edge = self.role == DrawRole::Edge;
@@ -260,7 +277,17 @@ impl<'a> Painter<'a> {
       );
       if own {
         let alpha = color.a;
-        color = if pen.is_some() { stroke } else { fill };
+        color = match hex(color) {
+          // The start and the end of a state diagram.
+          0x333333 | 0x9370db if self.role == DrawRole::Node && pen.is_none() => p.muted,
+          0x333333 if self.role == DrawRole::Node => p.muted,
+          _ if pen.is_some() => stroke,
+          // Also every second row of a table.
+          0xffffde => p.ground,
+          // The label of a loop or a choice. No other group has this fill.
+          0xececff if self.role == DrawRole::Cluster => p.wash,
+          _ => fill,
+        };
         color.a = alpha;
       }
       color.a *= self.opacity;
@@ -274,6 +301,9 @@ impl<'a> Painter<'a> {
         s
       });
       let (path, bounds) = build(commands, pen, self.transform)?;
+      if self.role == DrawRole::Cluster && pen.is_none() {
+        self.lift_title(bounds);
+      }
       for &clip in clips {
         if bounds.intersects(&clip) {
           self.parts.push(Part {
@@ -331,8 +361,12 @@ impl<'a> Painter<'a> {
       .filter(|part| part.fill && part.bounds.contains(&center) && part.clip.contains(&center))
       .fold(self.palette.ground, |under, part| mix(under, part.color, part.color.a));
     let mut ink = rgba(style.fill);
-    if matches!(hex(ink), 0x333333 | 0x131300) {
-      ink = if matches!(self.role, DrawRole::Cluster | DrawRole::Note) || style.weight.unwrap_or_default() >= 600 {
+    if matches!(hex(ink), 0x000000 | 0x333333 | 0x131300) {
+      let is_strong = matches!(self.role, DrawRole::Cluster | DrawRole::Note)
+        || style.weight.unwrap_or_default() >= 600
+        // The label of a frame.
+        || hex(behind) == hex(self.palette.wash);
+      ink = if is_strong {
         self.palette.strong
       } else {
         self.palette.text
@@ -379,6 +413,19 @@ pub fn shape(system: &WindowTextSystem, text: &str, font: Font, size: f32) -> Ar
   system.layout_line(text, px(size), &[run], None)
 }
 
+/// Two corners of a box that holds an arc. Its ends alone do not tell how far a half circle reaches to the side.
+fn arc_room(from: [f64; 2], to: [f64; 2], [rx, ry]: [f64; 2], is_large: bool) -> [[f64; 2]; 2] {
+  let is = |a: f64, b: f64| (a - b).abs() < 0.01;
+  let [dx, dy] = [(to[0] - from[0]).abs(), (to[1] - from[1]).abs()];
+  // A round corner stays between its ends.
+  if !is_large && is(dx, rx) && is(dy, ry) {
+    return [from, to];
+  }
+  let reach = rx.max(ry) * if is_large { 2. } else { 1. };
+  let [x, y] = [(from[0] + to[0]) / 2., (from[1] + to[1]) / 2.];
+  [[x - reach, y - reach], [x + reach, y + reach]]
+}
+
 fn area(b: DrawBox) -> Area {
   Bounds::new(pos([b.x, b.y]), size(px(b.width as f32), px(b.height as f32)))
 }
@@ -414,6 +461,7 @@ fn build(commands: &[Command], pen: Option<DrawStroke>, transform: Transform) ->
     hi = hi.max(&v);
     v
   };
+  let mut from = [0., 0.];
   for &command in commands {
     match command {
       Command::MoveTo {
@@ -438,6 +486,9 @@ fn build(commands: &[Command], pen: Option<DrawStroke>, transform: Transform) ->
         clockwise,
         end,
       } => {
+        for corner in arc_room(from, end, radii, large_arc) {
+          track(corner);
+        }
         builder.arc_to(
           pos(radii),
           px(x_axis_rotation_deg as f32),
@@ -447,6 +498,24 @@ fn build(commands: &[Command], pen: Option<DrawStroke>, transform: Transform) ->
         );
       }
       Command::Close => builder.close(),
+    }
+    if let Command::MoveTo {
+      end,
+    }
+    | Command::LineTo {
+      end,
+    }
+    | Command::QuadTo {
+      end, ..
+    }
+    | Command::CubicTo {
+      end, ..
+    }
+    | Command::ArcTo {
+      end, ..
+    } = command
+    {
+      from = end;
     }
   }
   builder.transform(transform);
@@ -597,6 +666,47 @@ fn subtract(clips: &mut Vec<Area>, hole: Area) -> Result<(), Error> {
 }
 
 #[cfg(test)]
+impl Drawing {
+  /// The words that are wider than the smallest shape behind them, that a later shape hides, or that the edge of the
+  /// diagram cuts.
+  pub fn loose(&self) -> Vec<(Area, Area)> {
+    let slack = px(0.5);
+    let words = self.parts.iter().enumerate();
+    let words = words.filter(|(_, part)| matches!(part.ink, Ink::Words(..)));
+    let loose = words.filter_map(|(at, part)| {
+      let mut later = self.parts[at..].iter().filter(|shape| shape.fill);
+      if let Some(cover) = later.find(|shape| shape.bounds.intersects(&part.bounds)) {
+        return Some((part.bounds, cover.bounds));
+      }
+      let center = part.bounds.center();
+      let shapes = self.parts.iter().filter(|shape| shape.fill).map(|shape| shape.bounds);
+      let behind = shapes
+        .filter(|shape| shape.contains(&center))
+        .reduce(|least, shape| {
+          if shape.size.width < least.size.width {
+            shape
+          } else {
+            least
+          }
+        })
+        .unwrap_or(part.clip);
+      let fits = |room: Area| part.bounds.left() >= room.left() - slack && part.bounds.right() <= room.right() + slack;
+      (!fits(behind) || !fits(part.clip)).then_some((part.bounds, behind))
+    });
+    loose.collect()
+  }
+
+  /// The size of each line of words.
+  pub fn sizes(&self) -> Vec<Pixels> {
+    let sizes = self.parts.iter().filter_map(|part| match &part.ink {
+      Ink::Shape(_) => None,
+      Ink::Words(line, _) => Some(line.font_size),
+    });
+    sizes.collect()
+  }
+}
+
+#[cfg(test)]
 mod tests {
   use super::*;
 
@@ -605,13 +715,13 @@ mod tests {
       fill: 0xffffff,
       font: "Figtree".into(),
       line: 0,
-      size: 20.,
+      size: 16.,
       text: 0,
     };
     super::super::read(
       source,
       &style,
-      |s| Some(s.len() as f64 * 8.),
+      |s, _| Some(s.len() as f64 * 8.),
       merman::OperationControl::new(),
     )
     .unwrap()
@@ -634,6 +744,20 @@ mod tests {
       }
     }
     n
+  }
+
+  mod arc_room {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_holds_the_sides_of_a_half_circle_and_no_more_than_a_round_corner() {
+      let half = arc_room([10., 0.], [10., 12.], [6., 6.], false);
+      assert_eq!(half, [[4., 0.], [16., 12.]]);
+      let corner = arc_room([10., 0.], [14., 4.], [4., 4.], false);
+      assert_eq!(corner, [[10., 0.], [14., 4.]]);
+    }
   }
 
   mod build {

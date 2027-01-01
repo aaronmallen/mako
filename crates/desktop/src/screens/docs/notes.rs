@@ -215,7 +215,7 @@ impl Mako {
     };
     notes
       .drawings
-      .sync(document, self.palette, &self.fonts, self.text_scale * 0.8, cx);
+      .sync(document, self.palette, &self.fonts, self.text_scale, cx);
   }
 
   /// The panel with the notes: to read, or to write.

@@ -9,10 +9,10 @@ use std::{
 };
 
 use gpui_kit::{
-  App, AvailableSpace, Bounds, Context, Element, ElementId, FocusHandle, Font, GlobalElementId, InspectorElementId,
-  LayoutId, Pixels, Style, TextSystem, Window, WindowTextSystem, point, px, size,
+  App, AvailableSpace, Bounds, Context, Element, ElementId, FocusHandle, Font, FontStyle, FontWeight, GlobalElementId,
+  InspectorElementId, LayoutId, Pixels, Style, TextSystem, Window, WindowTextSystem, point, px, size,
 };
-use merman::OperationControl;
+use merman::{OperationControl, svg::TextStyle};
 use tokio::sync::oneshot;
 
 use super::{
@@ -272,7 +272,7 @@ fn draw(
   control: OperationControl,
 ) -> Result<Arc<Drawing>, Error> {
   // Scale the whole layout together, including families with fixed label sizes.
-  let size = 20.;
+  let size = 16.;
   let options = super::Style {
     fill: hex(palette.panel),
     font: font.family.to_string(),
@@ -282,10 +282,15 @@ fn draw(
   };
   let measure_font = font.clone();
   let measure_system = system.clone();
-  let measure = move |text: &str| {
+  let measure = move |text: &str, style: &TextStyle| {
     let system = WindowTextSystem::new(measure_system.clone());
+    let mut font = measure_font.clone();
+    font.weight = weight(style.font_weight.as_deref());
+    if matches!(style.font_style.as_deref(), Some("italic" | "oblique")) {
+      font.style = FontStyle::Italic;
+    }
     Some(f64::from(f32::from(
-      shape(&system, text, measure_font.clone(), size).width,
+      shape(&system, text, font, style.font_size as f32).width,
     )))
   };
   let diagram = super::read(source, &options, measure, control.clone())?;
@@ -293,4 +298,41 @@ fn draw(
     return Err(Error::Cancelled);
   }
   Drawing::build(diagram, palette, font, scale, &WindowTextSystem::new(system)).map(Arc::new)
+}
+
+/// The weight that a label asks for, in the words of CSS.
+fn weight(asked: Option<&str>) -> FontWeight {
+  match asked {
+    Some("bold" | "bolder") => FontWeight::BOLD,
+    asked => asked
+      .and_then(|weight| weight.parse().ok())
+      .map_or(FontWeight::NORMAL, FontWeight),
+  }
+}
+
+#[cfg(test)]
+impl Drawings {
+  /// Whether this many diagrams have their answer in the look that shows now.
+  pub fn is_done(&self, count: usize) -> bool {
+    self.running.is_none() && self.entries.len() == count
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod weight {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_reads_words_and_numbers() {
+      assert_eq!(weight(None), FontWeight::NORMAL);
+      assert_eq!(weight(Some("normal")), FontWeight::NORMAL);
+      assert_eq!(weight(Some("bolder")), FontWeight::BOLD);
+      assert_eq!(weight(Some("600")), FontWeight::SEMIBOLD);
+    }
+  }
 }

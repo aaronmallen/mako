@@ -2,7 +2,7 @@ use gpui_kit::{App, Div, FontWeight, Styled};
 
 // The parts that moved to the design system. New code takes them from `ui`.
 pub use crate::ui::{
-  badge, button,
+  badge,
   section::{heading, panel, panel_header, panel_title},
   signs::arrows,
 };

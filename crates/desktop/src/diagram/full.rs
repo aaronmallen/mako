@@ -1,16 +1,16 @@
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui_kit::{
-  ClipboardItem, Context, Div, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Pixels, Rgba, Role,
-  ScrollHandle, Size, StatefulInteractiveElement, Styled, TestSupportExt, Window, base::FocusTrapElement, canvas, div,
-  point, px, rgba,
+  ClipboardItem, Context, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Pixels, Role, ScrollHandle,
+  Size, StatefulInteractiveElement, Styled, TestSupportExt, Window, base::FocusTrapElement, canvas, div, point, px,
+  rgba,
 };
 
 use super::paint::Drawing;
 use crate::{
   app::Mako,
   scroll,
-  ui::{self, button},
+  ui::{self, button, section::panel_header},
 };
 
 pub struct Full {
@@ -81,15 +81,9 @@ impl Mako {
     let scroll = full.scroll.clone();
     let last = full.last.clone();
     let natural = drawing.size;
-    let header = div()
-      .flex()
+    let header = panel_header(&palette)
       .flex_none()
-      .items_center()
-      .gap(ui::gap::ROW)
-      .px(ui::gap::EDGE)
-      .py(ui::gap::ROW)
-      .border_b_1()
-      .border_color(palette.grid)
+      .flex_nowrap()
       .child(
         div()
           .flex_1()
@@ -249,26 +243,3 @@ impl Mako {
 }
 
 type Sizes = (Size<Pixels>, Size<Pixels>);
-
-pub fn corners(color: Rgba) -> Div {
-  let mark = || div().size(px(7.)).border_color(color);
-  div()
-    .flex()
-    .flex_col()
-    .gap(px(4.))
-    .flex_none()
-    .child(
-      div()
-        .flex()
-        .gap(px(4.))
-        .child(mark().border_l_2().border_t_2())
-        .child(mark().border_r_2().border_t_2()),
-    )
-    .child(
-      div()
-        .flex()
-        .gap(px(4.))
-        .child(mark().border_l_2().border_b_2())
-        .child(mark().border_r_2().border_b_2()),
-    )
-}

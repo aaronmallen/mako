@@ -3,7 +3,7 @@ use std::{ffi::OsString, path::Path, rc::Rc, sync::Arc, thread, time::Duration};
 use gpui_kit::{
   AnyElement, App, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels, Role,
   ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, div, point,
-  prelude::FluentBuilder, px, relative,
+  prelude::FluentBuilder, px,
 };
 use mako_config::InstallUpdates;
 use mako_updater::{Check, Download, Progress, Release, Updater};
@@ -554,14 +554,7 @@ impl Mako {
       .role(Role::Region)
       .tab_index(0)
       .track_focus(&self.banner.notes)
-      .child(
-        view
-          .render(notes, notes.len())
-          .gap(px(10.0))
-          .line_height(relative(1.4))
-          .px(ui::gap::EDGE)
-          .py(px(2.0)),
-      );
+      .child(view.render(notes, notes.len()).px(ui::gap::EDGE).py(px(2.0)));
     // The padding keeps the bar and the cut text clear of the round corners.
     boxed(if has_focus { palette.strong } else { palette.line }, palette)
       .px(ui::gap::TIGHT)
