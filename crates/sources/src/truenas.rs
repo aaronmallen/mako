@@ -213,6 +213,12 @@ fn decode<T: serde::de::DeserializeOwned>(
     .ok()
 }
 
+/// Takes the news out of an update, or null when there is none.
+fn fields(mut message: Value) -> Value {
+  let fields = message.get_mut("params").and_then(|params| params.get_mut("fields"));
+  fields.map(Value::take).unwrap_or_default()
+}
+
 /// Whether TrueNAS does not know a method or does not let this key use it, so that asking again is no use. It sends
 /// -32000 when it has too much to do, which passes.
 const fn is_refusal(error: &Error) -> bool {
@@ -360,7 +366,7 @@ async fn stream(
         let collection = message["params"]["collection"].as_str().unwrap_or_default();
         match message["method"].as_str() {
           Some("collection_update") if collection.starts_with("reporting.realtime") => {
-            let metrics: Metrics = serde_json::from_value(message["params"]["fields"].clone())?;
+            let metrics: Metrics = serde_json::from_value(fields(message))?;
             has_stats = true;
             let now = Instant::now();
             let latency = client.ping.as_ref().map_or(Latency::NoAnswer, |ping| ping.latency(now));
@@ -369,12 +375,12 @@ async fn stream(
             updated = Instant::now();
           }
           Some("collection_update") if collection.starts_with("app.stats") => {
-            if let Some(stats) = decode(reporter, "app.stats", Ok(message["params"]["fields"].clone())) {
+            if let Some(stats) = decode(reporter, "app.stats", Ok(fields(message))) {
               state.stats = by_app(stats);
             }
           }
           Some("collection_update") if collection.starts_with("container.metrics") => {
-            if let Some(stats) = decode(reporter, "container.metrics", Ok(message["params"]["fields"].clone())) {
+            if let Some(stats) = decode(reporter, "container.metrics", Ok(fields(message))) {
               state.container_stats = stats;
             }
           }
@@ -417,6 +423,20 @@ mod tests {
     MOST_EVENTS, Source,
     clock::{self, LONG},
   };
+
+  mod fields {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_gives_null_when_there_are_none() {
+      assert_eq!(fields(json!({"params":{"fields":[1]}})), json!([1]));
+      for message in [json!({"params":{}}), json!({"params":[1]}), json!({}), json!(5)] {
+        assert_eq!(fields(message), Value::Null);
+      }
+    }
+  }
 
   mod run {
     use pretty_assertions::assert_eq;
