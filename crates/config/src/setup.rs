@@ -807,6 +807,38 @@ mod tests {
       use super::*;
 
       #[test]
+      fn it_keeps_the_approval_and_the_key_of_the_same_host_alone() {
+        let (settings, _) = filled();
+        let host = &settings.hosts()[0];
+        let server = Server::try_from(host).unwrap();
+        let restored = server.restore(host.id(), &settings).unwrap();
+        assert!(restored.approval().is_some() && restored.key_name().is_some() && restored.key_owner().is_some());
+        assert_eq!(
+          (restored.approval(), restored.key_name(), restored.key_owner()),
+          (host.approval(), host.key_name(), host.key_owner())
+        );
+        let others = [
+          Server {
+            name: "other".into(),
+            ..server.clone()
+          },
+          Server {
+            address: Some("other.lan".into()),
+            ..server.clone()
+          },
+          Server {
+            source: SourceType::Ssh,
+            ..server
+          },
+        ];
+        for other in others {
+          assert!(other.host().is_ok());
+          let error = other.restore(host.id(), &settings).unwrap_err().to_string();
+          assert_eq!(error, "The host changed since the import was planned.");
+        }
+      }
+
+      #[test]
       fn it_takes_the_layout_of_the_file_or_keeps_the_one_here() {
         let (settings, _) = filled();
         let host = &settings.hosts()[0];
