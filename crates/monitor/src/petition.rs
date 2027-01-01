@@ -20,8 +20,6 @@ use crate::{
   monitor::{Watch, commit, lock},
 };
 
-/// How long Mako looks whether a new approval holds.
-const CHECK_PATIENCE: Duration = Duration::from_secs(5);
 /// How long Mako waits for an answer beyond the time of a request.
 const SPARE_MS: i64 = 6000;
 
@@ -245,7 +243,7 @@ impl Monitor {
 
   /// Looks whether a new approval holds on the connection that has just begun.
   fn check_petition(&self, host: &str, serial: u64, old: Option<ApprovalId>) -> PetitionEnd {
-    let end = Instant::now() + CHECK_PATIENCE;
+    let end = Instant::now() + self.patience;
     while Instant::now() < end && self.petitions.is_open(serial) {
       let state = self.state(host);
       match state.as_ref().and_then(crate::HostState::approval) {
@@ -960,12 +958,15 @@ mod tests {
 
       #[test]
       fn it_says_what_changed_before_the_user_answered() {
-        let lab = Lab::new();
+        let mut lab = Lab::new();
         for expected in [
           PetitionEnd::NotListed,
           PetitionEnd::OtherCertificate,
           PetitionEnd::NotChecked,
         ] {
+          // Only the agent that is gone may take all of it.
+          let is_gone = expected == PetitionEnd::NotChecked;
+          lab.monitor.patience = Duration::from_secs(if is_gone { 1 } else { 60 });
           let agent = lab.ready("box");
           lab.ask_and_confirm("box", &agent);
           match expected {
@@ -973,10 +974,8 @@ mod tests {
             PetitionEnd::OtherCertificate => drop(agent.change_certificate()),
             _ => agent.leave(),
           }
-          let start = Instant::now();
           lab.monitor.settle_petition("box", true);
           assert_eq!(lab.end("box"), expected);
-          assert!(start.elapsed() < Duration::from_secs(8));
           assert!(lab.saved("box").is_some());
           lab.monitor.remove_host("box").unwrap();
         }

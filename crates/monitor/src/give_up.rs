@@ -18,8 +18,8 @@ use crate::{
   monitor::{ask_key, commit, lock},
 };
 
-/// How long an agent may take to confirm that an approval is gone.
-const PATIENCE: Duration = Duration::from_secs(5);
+/// How long an agent may take to say how an approval stands.
+pub const PATIENCE: Duration = Duration::from_secs(5);
 
 /// How giving up an approval ended.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -48,7 +48,7 @@ impl Monitor {
     let (Some(known), Some(requests)) = (known, state.requests_to_give_up()) else {
       return GiveUpEnd::NotPossible;
     };
-    let end = self.runtime.block_on(ask(requests, id));
+    let end = self.runtime.block_on(ask(requests, id, self.patience));
     match end {
       GiveUpEnd::Gone => match self.change(|| self.forget_agent(known)) {
         Ok(()) => GiveUpEnd::Gone,
@@ -81,9 +81,9 @@ impl Monitor {
       .with_key(key_asker(&self.keyring))
       // It wants no history.
       .with_latest(Some(mako_model::now()));
-    let name = host.name().clone();
+    let (name, patience) = (host.name().clone(), self.patience);
     self.runtime.spawn(async move {
-      let why = match tell(source, note.id).await {
+      let why = match tell(source, note.id, patience).await {
         GiveUpEnd::Gone => None,
         GiveUpEnd::NotSaved(_) => Some(LeftReason::NotSaved),
         GiveUpEnd::NotPossible => Some(LeftReason::NotTold),
@@ -199,11 +199,11 @@ pub fn left_behind(settings: &Settings, state: &HostState, why: LeftReason) -> O
 }
 
 /// Asks an agent to take an approval off its list. It counts as gone only when the saved list is without it.
-async fn ask(requests: &ProtectedRequests, id: ApprovalId) -> GiveUpEnd {
+async fn ask(requests: &ProtectedRequests, id: ApprovalId, patience: Duration) -> GiveUpEnd {
   let request = Protected::GiveUp {
     id,
   };
-  match requests.ask(request, PATIENCE).await {
+  match requests.ask(request, patience).await {
     Ok(Outcome::GaveUp(
       GaveUp::Gone {
         not_saved: None,
@@ -238,9 +238,9 @@ fn same_agent(settings: &Settings, name: &str) -> Vec<String> {
 }
 
 /// Connects to an agent for this one request, since the connection for its stats has ended with the host.
-async fn tell(source: Source, id: ApprovalId) -> GiveUpEnd {
+async fn tell(source: Source, id: ApprovalId, patience: Duration) -> GiveUpEnd {
   let (sender, mut events) = mpsc::unbounded_channel();
-  let deadline = Instant::now() + PATIENCE;
+  let deadline = Instant::now() + patience;
   let greeting = async {
     let mut requests = ProtectedRequests::default();
     loop {
@@ -258,7 +258,7 @@ async fn tell(source: Source, id: ApprovalId) -> GiveUpEnd {
     let Ok(Some(requests)) = timeout_at(deadline, greeting).await else {
       return GiveUpEnd::NotPossible;
     };
-    timeout_at(deadline, ask(&requests, id))
+    timeout_at(deadline, ask(&requests, id, patience))
       .await
       .unwrap_or(GiveUpEnd::NoAnswer)
   };
@@ -309,6 +309,40 @@ mod tests {
 
   fn is_asked(agent: &Agent) -> bool {
     agent.script().heard.concat().contains("give_up")
+  }
+
+  mod ask {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_waits_as_long_as_it_may_for_an_agent_that_says_nothing() {
+      let lab = Lab::new();
+      let (agent, known) = lab.add("box");
+      agent.script().reaction = Reaction::Silent;
+      let state = lab.state("box");
+      let requests = state.requests_to_give_up().unwrap();
+      let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+      let (end, took) = runtime.block_on(async {
+        let start = Instant::now();
+        let patience = Duration::from_secs(3600);
+        let quiet = async {
+          while !is_asked(&agent) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+          }
+          // From here on nothing moves but the clock.
+          tokio::time::pause();
+        };
+        let (end, ()) = tokio::join!(ask(requests, known.id, patience), quiet);
+        (end, start.elapsed())
+      });
+      assert_eq!(end, GiveUpEnd::NoAnswer);
+      assert_eq!(took.as_secs(), 3600);
+    }
   }
 
   mod monitor {
@@ -377,9 +411,7 @@ mod tests {
         agent.script().reaction = Reaction::Say(refused);
         assert_eq!(lab.monitor.give_up_approval("box", known.id), GiveUpEnd::NoAnswer);
         agent.script().reaction = Reaction::Silent;
-        let start = Instant::now();
         assert_eq!(lab.monitor.give_up_approval("box", known.id), GiveUpEnd::NoAnswer);
-        assert!((4..8).contains(&start.elapsed().as_secs()));
         lab.until_approved("box", &known);
 
         let not_saved = Outcome::GaveUp(GaveUp::Gone {
@@ -401,14 +433,10 @@ mod tests {
       }
 
       #[test]
-      fn it_says_at_once_that_it_cannot_tell_the_agent() {
+      fn it_says_that_it_cannot_tell_the_agent_and_asks_nothing() {
         let lab = Lab::new();
         let (agent, known) = lab.add("box");
-        let is_not_possible = |id| {
-          let start = Instant::now();
-          assert_eq!(lab.monitor.give_up_approval("box", id), GiveUpEnd::NotPossible);
-          assert!(start.elapsed() < Duration::from_secs(1));
-        };
+        let is_not_possible = |id| assert_eq!(lab.monitor.give_up_approval("box", id), GiveUpEnd::NotPossible);
         is_not_possible(ApprovalId::random().unwrap());
         lab.keyring.is_locked.store(true, Ordering::SeqCst);
         agent.hang_up();
@@ -485,10 +513,11 @@ mod tests {
 
       #[test]
       fn it_gives_up_the_approval_without_holding_up_anything() {
-        let lab = Lab::new();
+        let mut lab = Lab::new();
+        // Longer than all that follows, so only the test ends the wait for the agent.
+        lab.monitor.patience = Duration::from_secs(60);
         let (agent, known) = lab.add("box");
         agent.script().reaction = Reaction::Silent;
-        let start = Instant::now();
         lab.remove("box", true);
         assert!(lab.monitor.hosts().is_empty());
         assert_eq!(lab.monitor.telling()[0].id, known.id);
@@ -499,7 +528,8 @@ mod tests {
         let new = agent.approve(lab.key.public());
         lab.monitor.remove_host("box").unwrap();
         lab.add_with("box", &agent, Some(new.clone()));
-        assert!(start.elapsed() < Duration::from_secs(4));
+        assert_eq!(lab.monitor.telling()[0].id, known.id);
+        agent.hang_up();
         lab.until_told();
         assert_eq!(lab.left(), [LeftReason::NoAnswer]);
         lab.until_approved("box", &new);

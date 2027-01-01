@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 use crate::{
   AgentPage, Approval, Docs, HostState, LIVE_WINDOW_MS, LogOf, Offering, SeenApproval, Status, Watcher, Windows,
   docs::Keeper,
-  give_up::{Telling, left_behind},
+  give_up::{PATIENCE, Telling, left_behind},
   looks,
   petition::Petitions,
   watcher::{self, Start},
@@ -111,6 +111,8 @@ pub struct Monitor {
   pub(crate) history: PathBuf,
   keeper: Keeper,
   pub(crate) keyring: Arc<dyn Keyring>,
+  /// How long an agent may take to say how an approval stands, which a test can change.
+  pub(crate) patience: Duration,
   pub(crate) petitions: Petitions,
   pub(crate) runtime: Runtime,
   pub(crate) settings: Arc<Mutex<Settings>>,
@@ -160,6 +162,7 @@ impl Monitor {
       history,
       keeper: Keeper::start(shared.clone(), store.clone())?,
       keyring,
+      patience: PATIENCE,
       petitions: Petitions::default(),
       runtime,
       settings: shared,
