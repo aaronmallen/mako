@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use mako_model::{Gpu, Interface, Snapshot, Volume};
 
-use crate::{filter, gpu, inventory::OUTPUT_LIMIT};
+use crate::{filter, gpu, inventory::OUTPUT_LIMIT, with_slow};
 
 /// The least time that a rate covers, in seconds. Linux counts CPU time in steps of 10 ms. It is a little less than
 /// 200 ms, since the difference of two times is not exact.
@@ -196,15 +196,8 @@ impl Parser {
     let snapshot = snapshot
       .with_at(mako_model::now())
       .with_gpus(self.gpus.clone().unwrap_or_default())
-      .with_gpus_pending(self.gpus.is_none())
-      .with_tasks_pending(self.slow_values.is_none());
-    match &self.slow_values {
-      None => snapshot,
-      Some(slow) => snapshot
-        .with_cpu_temperature(slow.cpu_temperature())
-        .with_tasks(slow.tasks().clone())
-        .with_volumes(slow.volumes().clone()),
-    }
+      .with_gpus_pending(self.gpus.is_none());
+    with_slow(snapshot, self.slow_values.as_ref())
   }
 
   /// Takes what a whole answer says.

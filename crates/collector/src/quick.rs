@@ -12,7 +12,7 @@ use sysinfo::{
   CpuRefreshKind, Disk, DiskRefreshKind, Disks, MINIMUM_CPU_UPDATE_INTERVAL, MemoryRefreshKind, Networks, System,
 };
 
-use crate::local;
+use crate::{local, with_slow};
 
 /// The time between two looks for disks that came or went.
 const DISK_REST: Duration = Duration::from_secs(10);
@@ -90,15 +90,8 @@ impl Quick {
       .with_disk_write(write)
       .with_gpus_pending(gpus.is_none())
       .with_gpus(gpus.unwrap_or_default())
-      .with_interfaces(local::interfaces(&self.networks, elapsed))
-      .with_tasks_pending(slow.is_none());
-    match slow {
-      None => snapshot,
-      Some(slow) => snapshot
-        .with_cpu_temperature(slow.cpu_temperature())
-        .with_tasks(slow.tasks().clone())
-        .with_volumes(slow.volumes().clone()),
-    }
+      .with_interfaces(local::interfaces(&self.networks, elapsed));
+    with_slow(snapshot, slow)
   }
 
   /// Waits until the next reading may start.
