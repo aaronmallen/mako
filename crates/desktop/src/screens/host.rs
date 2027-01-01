@@ -589,6 +589,7 @@ impl Mako {
         };
         ("Mako stopped talking to this host", Some(reason.to_owned()))
       }
+      Status::Connected if host.is_slow() => ("This host is slow to read", None),
       Status::Connected if agent.is_some_and(Agent::is_updated) => (updated.as_str(), None),
       Status::Connected => ("Waiting for its first reading", None),
       Status::Pending => ("Waiting for this host", None),
@@ -603,6 +604,7 @@ impl Mako {
         },
         _,
       ) => "",
+      _ if host.is_slow() => "Its agent answers, but has sent no reading for a while. The next one shows here.",
       (Status::Connected, SourceType::Agent) => "The agent is back. Waiting for its first reading.",
       (Status::Connected, _) => "Mako is connected. The first reading comes in a moment.",
       (Status::Restarting(_), _) => "Readings come back in a few seconds. The history it kept stays.",

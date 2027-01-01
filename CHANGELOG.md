@@ -66,6 +66,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   "connection closed".
 - When a program such as `diskutil` or `flatpak` hangs, the docs of a host lose only the part that needs it, and Mako or
   its agent ends that program. All of the look failed before, and the program could stay behind.
+- Mako no longer drops an agent that answers while its host is slow to read. The host stays connected, and Mako says
+  that it is slow to read and hides its old numbers. Alerts no longer call such a host down.
 
 ### Security
 

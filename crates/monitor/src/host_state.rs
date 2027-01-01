@@ -106,6 +106,8 @@ pub struct HostState {
   gone: VecDeque<String>,
   #[getset(get = "pub")]
   pub(crate) host: Host,
+  /// Whether the agent answered last and had no reading.
+  is_slow: bool,
   /// Whether this connection has not yet said anything about an update.
   is_update_awaited: bool,
   #[getset(get_copy = "pub")]
@@ -141,6 +143,7 @@ impl HostState {
       },
       gone: VecDeque::new(),
       host,
+      is_slow: false,
       is_update_awaited: false,
       last_seen,
       link: Link::default(),
@@ -193,6 +196,7 @@ impl HostState {
     }
     self.agent.clone_from(&newer.agent);
     self.detail.clone_from(&newer.detail);
+    self.is_slow = newer.is_slow;
     self.last_seen = newer.last_seen;
     self.status = newer.status.clone();
     true
@@ -235,6 +239,11 @@ impl HostState {
 
   pub fn is_online(&self) -> bool {
     self.status == Status::Connected
+  }
+
+  /// Whether the agent of this host answers and has sent no reading for a while.
+  pub fn is_slow(&self) -> bool {
+    self.is_online() && self.is_slow
   }
 
   /// Whether the approval that the agent does not list any more is still in its file.
@@ -334,6 +343,7 @@ impl HostState {
     while samples.front().is_some_and(|sample| sample.at < oldest) {
       samples.pop_front();
     }
+    self.is_slow = false;
     self.last_seen = Some(at);
     self.snapshot = Arc::new(Some(snapshot));
   }
@@ -423,6 +433,7 @@ impl HostState {
       }
       Event::Connected(detail) => {
         self.detail.clone_from(detail);
+        self.is_slow = false;
         self.status = Status::Connected;
       }
       Event::Disconnected {
@@ -472,6 +483,11 @@ impl HostState {
           .take()
           .map(|look| Arc::new(Arc::unwrap_or_clone(look).with_at(*at)));
         self.look_failure = None;
+      }
+      Event::Slow => {
+        self.is_slow = true;
+        // Nobody knows whether the old numbers still hold.
+        self.snapshot = Arc::default();
       }
       Event::Snapshot(snapshot) => self.record(snapshot.as_ref().clone()),
       Event::KeyOwner(owner) => self.host = self.host.clone().with_key_owner(Some(owner.clone())),
@@ -684,6 +700,30 @@ mod tests {
         assert_eq!(host.samples[0].at(), 65_000);
         assert_eq!((shown.live.len(), shown.samples.len()), (1, 1));
         assert_eq!(shown.snapshot().as_ref().unwrap().at(), 0);
+      }
+    }
+
+    mod is_slow {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_stays_online_without_old_numbers_until_the_next_reading() {
+        let connected = || Event::Connected("agent".into());
+        for end in [connected(), snapshot(90_000, 1.0)] {
+          let mut state = state();
+          state.apply(&connected());
+          state.apply(&snapshot(1000, 5.0));
+          for _ in 0..2 {
+            state.apply(&Event::Slow);
+            assert!(state.is_slow() && state.is_online());
+            assert!(state.snapshot().is_none());
+            assert_eq!((state.last_seen(), state.live().len()), (Some(1000), 1));
+          }
+          state.apply(&end);
+          assert!(!state.is_slow() && state.is_online());
+        }
       }
     }
 

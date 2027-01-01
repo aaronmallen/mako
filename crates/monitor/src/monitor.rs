@@ -921,7 +921,8 @@ impl Monitor {
             }
             | Event::Disconnected {
               ..
-            } => record(&store, &name, averager.flush().as_slice()),
+            }
+            | Event::Slow => record(&store, &name, averager.flush().as_slice()),
             Event::History(readings) => {
               let keep = kept_for(&settings);
               tokio::task::block_in_place(|| store.import(&name, &readings, mako_model::now(), keep))

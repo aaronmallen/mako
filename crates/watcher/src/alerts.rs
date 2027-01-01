@@ -93,11 +93,7 @@ impl Alerts {
       return Vec::new();
     };
     watched.take(now, &report);
-    let snapshot = match &report {
-      Report::Reading(snapshot) => Some(&**snapshot),
-      _ => None,
-    };
-    self.look(now, Some(host), snapshot)
+    self.look(now, Some(host), Some(&report))
   }
 
   /// Takes in the newest release of the agent. The next reading of each agent is held against it.
@@ -185,8 +181,13 @@ impl Alerts {
     }
   }
 
-  /// Holds the hosts against the rules that cover them: one host or all, and with or without a new reading.
-  fn look(&mut self, now: Now, only: Option<ItemId>, snapshot: Option<&Snapshot>) -> Vec<Change> {
+  /// Holds the hosts against the rules that cover them: one host or all, and with or without a new report.
+  fn look(&mut self, now: Now, only: Option<ItemId>, report: Option<&Report>) -> Vec<Change> {
+    let snapshot = match report {
+      Some(Report::Reading(snapshot)) => Some(&**snapshot),
+      _ => None,
+    };
+    let is_here = matches!(report, Some(Report::Reading(_) | Report::Slow));
     let mut changes = Vec::new();
     for host in self
       .setup
@@ -210,6 +211,7 @@ impl Alerts {
         let mut look = Look {
           changes: &mut changes,
           host,
+          is_here,
           newest: self.newest.as_deref(),
           now,
           rule,
@@ -248,6 +250,8 @@ impl Change {
 struct Look<'a> {
   changes: &'a mut Vec<Change>,
   host: &'a Item<WatchedHost>,
+  /// Whether the host answered just now, with a reading or without.
+  is_here: bool,
   newest: Option<&'a str>,
   now: Now,
   rule: &'a Item<Rule>,
@@ -339,7 +343,7 @@ impl Look<'_> {
 
   fn take_host_down(&mut self, minutes: u32) {
     let is_open = self.track.is_open(&Subject::Host);
-    if self.snapshot.is_some() {
+    if self.is_here {
       self.end(&Subject::Host, None);
     } else if !is_open && let Some(reason) = self.watched.down(self.now, self.track.since, minutes) {
       self.start(
@@ -374,6 +378,8 @@ pub enum Report {
   Installing(bool),
   Lost(Cause),
   Reading(Box<Snapshot>),
+  /// Its agent answers, and takes long to read the host.
+  Slow,
 }
 
 /// What a rule knows about one host.
@@ -1730,6 +1736,18 @@ mod tests {
           });
           assert_eq!(told, NONE);
           assert_eq!(lab.pass_with(3600, reading), NONE);
+        }
+
+        #[test]
+        fn it_starts_nothing_for_a_host_that_is_slow_to_read() {
+          let mut lab = lab(1);
+          lab.read(Snapshot::default());
+          let told = lab.pass_with(3600, |_, second| second.is_multiple_of(20).then_some(Report::Slow));
+          assert_eq!(told, NONE);
+          assert_eq!(lab.pass(59), NONE);
+          assert_eq!(lab.pass(1), ["start down: NoAnswer"]);
+          // It is there again, also before it has a reading.
+          assert_eq!(lab.report(Report::Slow), ["end down: NoAnswer"]);
         }
       }
 

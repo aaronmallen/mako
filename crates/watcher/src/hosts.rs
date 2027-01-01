@@ -174,6 +174,7 @@ fn report(event: Event) -> Option<Report> {
       orders,
       version,
     }),
+    Event::Slow => Some(Report::Slow),
     Event::Snapshot(snapshot) => Some(Report::Reading(snapshot)),
     Event::Update(update) => Some(Report::Installing(update.state == UpdateState::Installing)),
     _ => None,

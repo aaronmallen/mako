@@ -15,6 +15,8 @@ const WAKE: Duration = Duration::from_millis(20);
 pub(crate) struct Ping {
   bytes: usize,
   checked: Instant,
+  /// When the last answer came, late or not.
+  heard: Instant,
   last: Option<(Instant, f64)>,
   missing: Latency,
   next: Instant,
@@ -28,6 +30,7 @@ impl Ping {
     Self {
       bytes: 0,
       checked: now,
+      heard: now,
       last: None,
       missing: Latency::Pending,
       next: now + EVERY,
@@ -78,6 +81,10 @@ impl Ping {
     self.number == 1 && self.sent.is_some()
   }
 
+  pub(crate) const fn heard(&self) -> Instant {
+    self.heard
+  }
+
   pub(crate) fn latency(&self, now: Instant) -> Latency {
     match self.last {
       Some((at, ms)) if now - at < LIFE => Latency::Milliseconds(ms),
@@ -109,6 +116,7 @@ impl Ping {
       };
       match message {
         Message::Pong(payload) => {
+          self.heard = Instant::now();
           if let Ok(bytes) = payload.as_ref().try_into() {
             self.answer(Instant::now(), u64::from_be_bytes(bytes));
           }

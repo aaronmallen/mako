@@ -19,7 +19,7 @@ use crate::{
   tls::{Trust, Verifier},
 };
 
-/// How long the client waits for the next message of an agent.
+/// How long the client waits for the next message of an agent, or for its next answer to a ping.
 const PATIENCE: Duration = Duration::from_secs(20);
 /// The time between two snapshots of an agent that nobody asks for less.
 const SECOND: Duration = Duration::from_secs(1);
@@ -163,7 +163,22 @@ pub async fn run(
   let mut ping = Ping::new(Instant::now());
   loop {
     let text = tokio::select! {
-      text = timeout_at(deadline, ping.text(&mut socket)) => text??,
+      text = timeout_at(deadline, ping.text(&mut socket)) => match text {
+        Ok(text) => text?,
+        // While it answers pings, it is there, and its host may take long to read.
+        Err(error) => {
+          let left = (ping.heard() + patience).saturating_duration_since(Instant::now());
+          if left.is_zero() {
+            return Err(error.into());
+          }
+          // An old answer can be the last one of an agent that is gone.
+          if left > patience / 2 {
+            reporter.send(Event::Slow).await;
+          }
+          deadline = Instant::now() + left;
+          continue;
+        }
+      },
       next = session.next() => {
         match next {
           Ok(request) => send(&mut socket, &request).await?,
@@ -888,8 +903,8 @@ pub mod stand_in {
 
 #[cfg(test)]
 mod tests {
-  use mako_model::{Entry, EntryKind, Inventory, Latency, Look, Reading, SourceType};
-  use tokio::sync::mpsc;
+  use mako_model::{Cause, Entry, EntryKind, Inventory, Latency, Look, Reading, SourceType};
+  use tokio::{io::AsyncReadExt, sync::mpsc};
 
   use super::*;
   use crate::{
@@ -990,7 +1005,7 @@ mod tests {
 
     /// A peer whose clock advances only when the test says so. The test starts with a paused clock.
     struct Link {
-      _clock: clock::Stopped,
+      clock: clock::Stopped,
       events: mpsc::Receiver<Event>,
       socket: WebSocketStream<tokio_rustls::server::TlsStream<TcpStream>>,
     }
@@ -1015,7 +1030,7 @@ mod tests {
           .unwrap();
         socket.next().await.unwrap().unwrap();
         let mut link = Self {
-          _clock: stopped,
+          clock: stopped,
           events,
           socket,
         };
@@ -1053,6 +1068,12 @@ mod tests {
             _ => {}
           }
         }
+      }
+
+      /// Waits until Mako has read all that came before.
+      async fn until_read(&mut self) {
+        self.socket.send(Message::Ping(Default::default())).await.unwrap();
+        while !matches!(self.socket.next().await.unwrap().unwrap(), Message::Pong(_)) {}
       }
     }
 
@@ -1136,8 +1157,10 @@ mod tests {
         let answer = socket.next().await;
         assert!(matches!(answer, Some(Ok(Message::Pong(_)))), "{answer:?}");
         tell.send(wish.to_text().unwrap().to_owned()).unwrap();
-        while let Some(Ok(message)) = socket.next().await {
-          assert!(message.is_ping());
+        // The socket would answer each ping, so this reads the bytes below it. Mako sends nothing but pings.
+        let mut ping = [0; 14];
+        while socket.get_mut().read_exact(&mut ping).await.is_ok() {
+          assert_eq!(ping[0], 0x89);
         }
       });
       let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
@@ -1319,6 +1342,31 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn it_drops_an_agent_that_answers_nothing_as_soon_as_before() {
+      let mut link = Link::start().await;
+      let last = link.ping(PING).await;
+      link.pong(last).await;
+      link.until_read().await;
+      let heard = Instant::now();
+      // From here the clock jumps to each limit of Mako. Nobody reads the socket, since that would answer a ping.
+      drop(link.clock);
+      // It never says that the host is slow.
+      let event = link.events.recv().await.unwrap();
+      assert!(
+        matches!(
+          &event,
+          Event::Disconnected {
+            cause: Cause::NoAnswer,
+            ..
+          }
+        ),
+        "{event:?}"
+      );
+      let waited = heard.elapsed();
+      assert!((PATIENCE..PATIENCE + SECOND / 2).contains(&waited), "{waited:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn it_expires_an_unanswered_ping_and_resumes_on_the_next_answer() {
       let mut link = Link::start().await;
       assert_eq!(link.snapshot().await, Latency::Pending);
@@ -1334,6 +1382,24 @@ mod tests {
       link.pong(second).await;
       assert_eq!(link.snapshot().await, Latency::NoAnswer);
       link.pong(third).await;
+      assert!(matches!(link.snapshot().await, Latency::Milliseconds(_)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn it_keeps_an_agent_that_answers_pings_and_sends_no_reading() {
+      let mut link = Link::start().await;
+      let started = Instant::now();
+      while started.elapsed() < Duration::from_secs(70) {
+        let number = link.ping(PING).await;
+        link.pong(number).await;
+      }
+      link.until_read().await;
+      let mut count = 0;
+      while let Ok(event) = link.events.try_recv() {
+        assert!(matches!(event, Event::Slow), "{event:?}");
+        count += 1;
+      }
+      assert_eq!(count, 3);
       assert!(matches!(link.snapshot().await, Latency::Milliseconds(_)));
     }
 

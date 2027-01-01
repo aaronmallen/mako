@@ -717,6 +717,7 @@ mod scroll_bars;
 mod secret_field;
 mod setup;
 mod sign_in;
+mod slow;
 mod tabs;
 mod text_size;
 mod themes;

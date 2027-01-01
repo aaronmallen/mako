@@ -56,6 +56,9 @@ pub enum Event {
   Looked(i64),
   /// The name of the newest entry in the change log of an agent, or nothing for an empty log. It follows each look.
   Newest(Option<String>),
+  /// An agent answers pings and has sent nothing else for a while, since its host is slow to read. It comes again and
+  /// again until the next message of the agent.
+  Slow,
   Snapshot(Box<Snapshot>),
   Trusted(String),
   /// What the agent says about its newest try to update. It repeats the last of these to each new connection.

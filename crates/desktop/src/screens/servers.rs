@@ -714,6 +714,7 @@ impl Mako {
       Status::CertificateChanged {
         ..
       } => ("Certificate changed".to_owned(), palette.warn, host.detail().clone()),
+      _ if host.is_slow() => ("Slow to read".to_owned(), palette.warn, host.detail().clone()),
       Status::Connected => ("Connected".to_owned(), palette.good, host.detail().clone()),
       Status::Offline(_) if is_refused(host) => ("Refused".to_owned(), palette.warn, "version unknown".to_owned()),
       Status::Offline(_) if has_gone => {

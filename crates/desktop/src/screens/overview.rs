@@ -493,6 +493,7 @@ impl Mako {
           Stop::PlainHttp => "http:// address".to_owned(),
         },
         (Status::Restarting(_), _) => "restarting".to_owned(),
+        _ if host.is_slow() => "slow to read".to_owned(),
         (Status::Offline(_), _) if has_gone => "not back after its update".to_owned(),
         (Status::Offline(_), _) if is_refused(host) => "agent too old".to_owned(),
         (_, Some(at)) => format!(

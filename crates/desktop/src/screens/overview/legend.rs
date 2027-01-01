@@ -333,6 +333,7 @@ impl Mako {
       ) => state("offline"),
       (None, Status::Pending) => state("pending"),
       (None, Status::Restarting(_)) => state("restarting"),
+      (None, Status::Connected) if host.is_slow() => state("slow"),
       (None, Status::Connected) => value("n/a".to_owned()),
     }
   }

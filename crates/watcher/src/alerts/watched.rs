@@ -17,7 +17,7 @@ pub(super) struct Watched {
   /// Why it is lost, until the next reading.
   cause: Option<Cause>,
   counts: Counts,
-  /// The time of the last reading, or when the watcher began to watch it.
+  /// When it last answered with a reading or without one, or when the watcher began to watch it.
   heard: Duration,
   is_installing: bool,
   /// Whether nothing came since the watcher began to connect.
@@ -116,14 +116,20 @@ impl Watched {
       }
       Report::Reading(snapshot) => {
         self.counts.take(snapshot, self.agent.as_ref());
-        self.cause = None;
-        self.heard = now.steady;
-        self.is_waiting = false;
         self.last_reading = Some(now.wall);
-        self.left = None;
-        self.lost = None;
+        self.hear(now);
       }
+      Report::Slow => self.hear(now),
     }
+  }
+
+  /// Notes that the host is there.
+  const fn hear(&mut self, now: Now) {
+    self.cause = None;
+    self.heard = now.steady;
+    self.is_waiting = false;
+    self.left = None;
+    self.lost = None;
   }
 
   fn is_restarting(&self, now: Now) -> bool {
