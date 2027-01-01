@@ -312,8 +312,14 @@ impl Monitor {
     let offers_approval = state
       .as_ref()
       .is_some_and(|state| state.offering() == Offering::Offered);
+    // The form asks which computer it is only while there are docs. Nobody said it is a new one otherwise, and an address
+    // can change for the same one.
+    let is_new = computer == Computer::New && before.docs().is_some() && {
+      let mut hosts = before.hosts().iter();
+      hosts.any(|old| old.name() == name && old.address() != host.address())
+    };
     let note = state
-      .filter(|_| host.source() != SourceType::Agent)
+      .filter(|_| is_new || host.source() != SourceType::Agent)
       .and_then(|state| left_behind(&before, &state, LeftReason::OtherSource));
     // Reads the settings anew each time it runs, because the old watch may save who owns the key until it stops.
     let has_new_key = !token.trim().is_empty();
@@ -327,6 +333,12 @@ impl Monitor {
         settings.without_key_owner(name)
       } else {
         settings.with_changed_host_by(name, |saved| with_learned_owner(saved, shown.as_ref()))
+      };
+      // Another computer would count as one that took the place of the approved agent.
+      let settings = if is_new {
+        settings.without_approval(name)
+      } else {
+        settings
       };
       let settings = settings.with_changed_host(name, host.clone())?;
       Ok(note.clone().into_iter().fold(settings, Settings::with_left_approval))
@@ -3083,6 +3095,56 @@ pub mod tests {
         assert_eq!(saved_owner(&monitor).0.as_deref(), Some("alex"));
         assert_eq!(monitor.keyring.load(&theirs).unwrap().unwrap().as_str(), "1-key");
         assert_eq!(monitor.store.certificate("nas").unwrap().as_deref(), Some("abc"));
+      }
+
+      #[test]
+      fn it_forgets_the_approval_only_when_the_user_says_that_it_is_a_new_computer() {
+        for (computer, has_docs) in [
+          (Computer::New, true),
+          (Computer::Same, true),
+          // The form does not ask without docs.
+          (Computer::New, false),
+        ] {
+          let lab = super::Lab::new();
+          let docs = tempfile::tempdir().unwrap();
+          let folder = has_docs.then(|| docs.path().to_owned());
+          lab
+            .monitor
+            .update_settings(|settings| settings.with_docs(folder))
+            .unwrap();
+          let agent = lab.agent();
+          let known = agent.approve(lab.key.public());
+          lab.add_with("box", &agent, Some(known.clone()));
+          lab.until_approved("box", &known);
+          let old = lab.state("box").host().address().clone();
+          // Neither the name nor the looks say anything about the computer.
+          let host = Host::new("crate", &old, SourceType::Agent).unwrap();
+          lab.monitor.edit_host("box", host.clone(), "").unwrap();
+          let host = host.with_description("Another one".into());
+          lab.monitor.edit_host("crate", host, "").unwrap();
+          assert_eq!(lab.saved("crate"), Some(known.clone()));
+          assert!(lab.monitor.left_approvals().is_empty());
+
+          let other = lab.agent();
+          other.look(look("6.9"), []);
+          let host = Host::new("crate", &other.address, SourceType::Agent).unwrap();
+          lab.monitor.edit_host_as("crate", host, "", computer).unwrap();
+          let is_forgotten = computer == Computer::New && has_docs;
+          assert_eq!(lab.saved("crate"), (!is_forgotten).then(|| known.clone()));
+          let left = lab.monitor.left_approvals();
+          assert_eq!(left.len(), usize::from(is_forgotten));
+          if is_forgotten {
+            assert_eq!(
+              (&left[0].address, left[0].id, left[0].why),
+              (&old, known.id, LeftReason::OtherSource)
+            );
+            assert_eq!(lab.state("crate").approval(), Some(Approval::Never));
+            let facts = docs.path().join("crate/facts.md");
+            lab.monitor.wait_until("the docs of the new computer", || {
+              std::fs::read_to_string(&facts).is_ok_and(|facts| facts.contains("6.9"))
+            });
+          }
+        }
       }
 
       #[test]
