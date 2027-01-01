@@ -10,6 +10,7 @@ pub mod corner;
 pub mod empty;
 pub mod field;
 pub mod gap;
+pub mod graph;
 pub mod icon;
 mod link;
 pub mod notice;

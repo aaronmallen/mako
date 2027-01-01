@@ -42,6 +42,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   it needs a look, and a pen while a form there is not saved. A line above the tabs says how the watcher does.
 - The tabs of graphs, panels and docs now answer the same keys as those of Alerts and Options: Left, Right, Home and End
   go to the others, and Tab stops once in each row. Home and End scroll the docs of a host after you click beside them.
+- Each graph now runs from one edge of its box to the other, and its scale stands on the graph. The lines of the grid
+  and the line at the pointer are no longer dashed.
 - "Graph smoothing" in Options takes the place of "Graph style" and its pixel steps. It evens out small jumps in the
   lines, and the numbers stay exact. Pick Off to draw each reading as it is.
 - Options now has the tabs General, Appearance, Units and graphs, Docs and setup, and Updates. A "!" shows when an

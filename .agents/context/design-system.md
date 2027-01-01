@@ -49,7 +49,7 @@ Text grows with the text size of the user, and all else here stays as it is.
 | `.text_size(ui::text::TITLE)`               | 15.6  | The title of a section                        |
 | `.text_size(ui::text::BUTTON)`              | 15.2  | The name of a button, a tab or a choice       |
 | `.text_size(ui::text::HINT)`                | 14.4  | A hint, a label or a line that explains       |
-| `.text_size(ui::text::BADGE)`               | 13.6  | A badge or a count                            |
+| `.text_size(ui::text::BADGE)`               | 13.6  | A badge, a count or the scale of a graph      |
 | `.rounded(ui::corner::SECTION)`             | 28    | A section of a page                           |
 | `.rounded(ui::corner::FLOATING)`            | 18    | A list, a hint or a window that opens         |
 | `.rounded(ui::corner::BOX)`                 | 16    | A box or a field inside a section             |
@@ -128,6 +128,8 @@ Each takes the palette last. `widget.rs` gives the older ones under their old na
 | `field::text_area(input, label, height, ..)` | A field of many lines                                                 |
 | `field::frame(input, ..)`                    | The same frame for an input that the kit does not draw                |
 | `field::picker(id, label, picked, ..)`       | The button that opens a list, with what is picked                     |
+| `graph::graph(id, lines, look, area, ..)`    | A graph as wide as its box. You give it a height                      |
+| `graph::times(labels, ..)`                   | The times under a graph, for one that has them                        |
 
 - A field shows the keyboard with a ring by itself. `.wrong(true)` colors its edge, and the words go to `field::field`,
   which draws them under the input. The ids of its lines are `<id>-error` and `<id>-hint`.
@@ -140,6 +142,19 @@ Each takes the palette last. `widget.rs` gives the older ones under their old na
 - A row that gets a fill and can be the last of a section is a `last_row` there.
 - A list that is drawn in pieces ends with `Piece::Foot`, which is as tall as the corners.
 - Tabs at the top of a section stand `gap::WORD` from its edges.
+- A graph at the foot of a section gets the color behind the section as `corners` in its `Look`.
+
+### Graphs
+
+A `Line` in `crates/desktop/src/chart.rs` holds the readings of one line, and a `Look` says what else the graph shows.
+
+- **Lines:** 2 pixels wide, in the color you give. `.wide(3.0)` and `.faded(0.5)` set the width and the strength,
+  `.dashed()` is for a second line, and `.filled()` asks for a fill of 18% under it. A line lies over those before it.
+- **Scale:** `values` are the values to show, each with its share of the height. They stand on the graph, each under its
+  line of the grid, so leave out the lowest one. Say the whole scale to screen readers in a child of the graph.
+- **Pointer:** `pointer` is where the line at the pointer is, as a share of the width. Any graph can give it.
+- In a part with room at its sides, the graph takes `.mx(-ui::gap::EDGE)` to reach the edges of its box.
+- Whether a line gets its fill is decided in `chart` alone. No screen decides it.
 
 ### Tabs
 

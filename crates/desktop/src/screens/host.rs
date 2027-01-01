@@ -31,7 +31,7 @@ use super::{
 };
 use crate::{
   app::Mako,
-  chart::{Frame, Line, Scale, chart},
+  chart::{Frame, Line, Scale},
   format,
   icon::metric as metric_icon,
   scroll,
@@ -39,6 +39,7 @@ use crate::{
   ui::{
     self, button, choice, count,
     field::text_input,
+    graph::{Look, graph},
     icon::{self, Icon, LARGE, dot, icon},
     marked, round_button,
     tabs::{self, Tab, landing, pill, pills},
@@ -1185,12 +1186,16 @@ impl Mako {
         self,
       )
     });
-    div()
-      .id(SharedString::from(panel.map_or_else(
-        || "chart-Latency".to_owned(),
-        |panel| format!("chart-{panel:?}"),
-      )))
-      .cursor_crosshair()
+    let id = panel.map_or_else(|| "chart-Latency".to_owned(), |panel| format!("chart-{panel:?}"));
+    let look = Look {
+      corners: None,
+      frame,
+      pointer: pointer.map(|(_, pointer)| pointer.x),
+      values: Vec::new(),
+    };
+    graph(SharedString::from(id), drawn_lines, look, area, palette)
+      // The graph runs to both edges of its box.
+      .mx(-ui::gap::EDGE)
       .when(latency, |graph| {
         graph
           .flex_none()
@@ -1222,8 +1227,6 @@ impl Mako {
           cx.notify();
         }
       }))
-      .relative()
-      .child(chart(drawn_lines, frame, area))
       .children(values)
   }
 

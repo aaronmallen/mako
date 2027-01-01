@@ -696,6 +696,8 @@ mod fast_rows;
 mod fields;
 mod fonts;
 mod give_up;
+#[cfg(not(windows))] // GPUI has no headless screenshot renderer on Windows.
+mod graph;
 mod graph_sizes;
 mod graph_titles;
 mod graph_widths;

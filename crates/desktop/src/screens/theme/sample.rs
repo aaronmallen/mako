@@ -2,10 +2,13 @@ use gpui_kit::Rgba;
 
 use super::*;
 use crate::{
-  chart::{Frame, Line, chart},
+  chart::{Frame, Line},
   fonts::Face,
   palette::{GEM_NAMES, contrast, mix},
-  ui::{self, button, choice},
+  ui::{
+    self, button, choice,
+    graph::{Look, graph},
+  },
   widget::panel_header,
 };
 
@@ -98,10 +101,15 @@ impl Mako {
   pub(crate) fn theme_sample(&self) -> Div {
     let editor = self.theme_editor.as_ref().unwrap();
     let p = &sampled(|key| editor.color(key), self.palette.face);
-    let frame = Frame {
-      grid: p.grid,
-      height: 130.0,
-      rows: 4,
+    let look = Look {
+      corners: None,
+      frame: Frame {
+        grid: p.grid,
+        height: 130.0,
+        rows: 2,
+      },
+      pointer: None,
+      values: vec![(1.0, "100%".into()), (0.5, "50%".into())],
     };
     let lines = p
       .gems
@@ -109,14 +117,16 @@ impl Mako {
       .enumerate()
       .map(|(i, &color)| {
         let n = i as f64;
-        Line::new(
+        let line = Line::new(
           (0..40).map(|k| (k, Some(90.0 - n * 11.0 + 7.0 * (k as f64 * 0.5 + n * 1.3).sin()))),
           (0, 39),
-          104.0,
+          100.0,
           1,
           color,
           self.settings.graph_smoothing(),
-        )
+        );
+        // The highest host stands out, as in a small graph.
+        if i == 0 { line.filled().wide(3.0) } else { line }
       })
       .collect();
     let graph = panel(p)
@@ -127,9 +137,15 @@ impl Mako {
       )
       .child(
         div()
-          .p(px(12.0))
-          .child(div().h(px(130.0)).child(chart(lines, frame, Default::default())))
-          .child(div().text_color(p.muted).child("c0   62%")),
+          .py(ui::gap::ROW)
+          .child(graph("sample-graph", lines, look, Default::default(), p).h(px(130.0)))
+          .child(
+            div()
+              .pt(ui::gap::WORD)
+              .px(ui::gap::EDGE)
+              .text_color(p.muted)
+              .child("c0   62%"),
+          ),
       );
     let table = panel(p)
       .child(div().p(px(8.0)).text_color(p.muted).child("Host"))

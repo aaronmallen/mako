@@ -29,7 +29,7 @@ impl Stage {
 
 /// How far below the top of a graph of Overview a line at this share should be.
 fn line_at(height: f32, share: f32) -> f32 {
-  height - 1.0 - (height - 3.0) * share
+  height - 2.0 - (height - 4.0) * share
 }
 
 /// Two hosts whose CPU never moves, at 30% and 60%. Neither has a GPU, and their names fill a few lines.

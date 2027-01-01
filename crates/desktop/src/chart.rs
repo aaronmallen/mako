@@ -1,16 +1,23 @@
 use std::{borrow::Cow, cell::Cell, rc::Rc};
 
 use gpui_kit::{
-  Bounds, ContentMask, IntoElement, PathBuilder, Pixels, Point, Rgba, Styled, Window, canvas, fill, point, px, size,
+  Bounds, ContentMask, IntoElement, LineJoin, PathBuilder, PathStyle, Pixels, Point, Rgba, StrokeOptions, Styled,
+  Window, canvas, fill, point, px, size,
 };
 use mako_config::GraphSmoothing;
 
-/// The side of the mark for a reading that stands alone.
-const DOT: f32 = 3.0;
+/// The space between two readings, in pixels, from which a line has bends and round corners.
+const CLOSE: f32 = 3.0;
+/// How strong the fill under a line is, next to the line.
+const FILL: f32 = 0.18;
 /// The least height of a graph with more than one line inside it.
 const LEAST_FULL: f32 = 200.0;
+/// From an edge of the graph to the middle of the lowest or the highest line, so that neither is cut off.
+const MARGIN: f32 = 2.0;
 /// The most space between two lines of the grid.
 const WIDEST_ROW: f32 = 120.0;
+/// The normal width of a line.
+const WIDTH: f32 = 2.0;
 
 /// The look of a graph, apart from its lines.
 #[derive(Clone, Copy)]
@@ -45,50 +52,62 @@ impl Frame {
     }
   }
 
+  /// How far below the top of the graph the line of the grid for this share of the scale is.
+  pub fn grid_top(self, share: f32) -> Pixels {
+    px(((self.height - 1.0) * (1.0 - share)).round())
+  }
+
   /// How far below the top of the graph the middle of a line is at this share of its height.
   pub fn top(self, share: f32) -> Pixels {
-    px(self.height - 1.0 - (self.height - 3.0) * share)
+    px(self.height - MARGIN - (self.height - 2.0 * MARGIN) * share)
   }
 
   /// Marks a reading that stands alone, inside the graph.
-  fn draw_dot(self, spot: Spot, color: Rgba, bounds: Bounds<Pixels>, window: &mut Window) {
-    let (spot, half) = (self.place(spot, bounds), px(DOT / 2.0));
-    let y = spot.y.clamp(bounds.top() + half, bounds.bottom() - half);
-    let corner = point(spot.x - half, y - half);
-    window.paint_quad(fill(Bounds::new(corner, size(px(DOT), px(DOT))), color));
+  fn draw_dot(self, spot: Spot, line: &Line, bounds: Bounds<Pixels>, window: &mut Window) {
+    let side = px(line.width + 1.0);
+    let corner = self.place(spot, bounds) - point(side / 2.0, side / 2.0);
+    window.paint_quad(fill(Bounds::new(corner, size(side, side)), line.color));
+  }
+
+  /// Fills the room between a line and the foot of the graph.
+  fn draw_fill(self, part: &[Spot], line: &Line, bounds: Bounds<Pixels>, window: &mut Window) {
+    let mut path = PathBuilder::fill();
+    self.trace(&mut path, part, line, bounds);
+    for spot in [part[part.len() - 1], part[0]] {
+      path.line_to(point(self.place(spot, bounds).x, bounds.bottom()));
+    }
+    path.close();
+    if let Ok(path) = path.build() {
+      let color = Rgba {
+        a: line.color.a * FILL,
+        ..line.color
+      };
+      window.paint_path(path, color);
+    }
   }
 
   fn draw_grid(self, bounds: Bounds<Pixels>, window: &mut Window) {
-    let row = (bounds.size.height - px(1.0)) / self.rows as f32;
-    for index in 0..self.rows {
-      let y = bounds.top() + (row * index as f32).round();
-      let mut x = bounds.left();
-      while x < bounds.right() {
-        let width = px(2.0).min(bounds.right() - x);
-        window.paint_quad(fill(Bounds::new(point(x, y), size(width, px(2.0))), self.grid));
-        x += px(8.0);
-      }
+    for step in 0..=self.rows {
+      let y = bounds.top() + self.grid_top(step as f32 / self.rows as f32);
+      let line = Bounds::new(point(bounds.left(), y), size(bounds.size.width, px(1.0)));
+      window.paint_quad(fill(line, self.grid));
     }
-    let bottom = point(bounds.left(), bounds.bottom() - px(1.0));
-    window.paint_quad(fill(Bounds::new(bottom, size(bounds.size.width, px(1.0))), self.grid));
   }
 
   fn draw_line(self, part: &[Spot], line: &Line, bounds: Bounds<Pixels>, window: &mut Window) {
-    let mut path = PathBuilder::stroke(px(2.0));
+    // Nobody can see a round corner where the readings are this close, and it takes longer to draw. A pointed one there
+    // stays so short that it ends inside the graph.
+    let is_close = bounds.size.width < px(CLOSE) * part.len();
+    let mut path = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+      line_join: if is_close { LineJoin::Miter } else { LineJoin::Round },
+      line_width: line.width,
+      miter_limit: 1.3,
+      ..StrokeOptions::default()
+    }));
     if line.dashed {
       path = path.dash_array(&[px(6.0), px(4.0)]);
     }
-    path.move_to(self.place(part[0], bounds));
-    for (index, pair) in part.windows(2).enumerate() {
-      let to = self.place(pair[1], bounds);
-      // Nobody can see a bend within a pixel, and straight pieces draw faster.
-      if line.bends && bounds.size.width * (pair[1].0 - pair[0].0) > px(1.0) {
-        let [first, second] = handles(part, index).map(|spot| self.place(spot, bounds));
-        path.cubic_bezier_to(to, first, second);
-      } else {
-        path.line_to(to);
-      }
-    }
+    self.trace(&mut path, part, line, bounds);
     if let Ok(path) = path.build() {
       window.paint_path(path, line.color);
     }
@@ -101,6 +120,21 @@ impl Frame {
       bounds.top() + self.top(spot.1),
     )
   }
+
+  /// Takes a path along a line.
+  fn trace(self, path: &mut PathBuilder, part: &[Spot], line: &Line, bounds: Bounds<Pixels>) {
+    path.move_to(self.place(part[0], bounds));
+    for (index, pair) in part.windows(2).enumerate() {
+      let to = self.place(pair[1], bounds);
+      // Nobody can see so short a bend, and straight pieces draw faster.
+      if line.bends && bounds.size.width * (pair[1].0 - pair[0].0) > px(CLOSE) {
+        let [first, second] = handles(part, index).map(|spot| self.place(spot, bounds));
+        path.cubic_bezier_to(to, first, second);
+      } else {
+        path.line_to(to);
+      }
+    }
+  }
 }
 
 /// One line of a chart. Each part of the line stands on its own, with a gap between.
@@ -110,7 +144,9 @@ pub struct Line {
   bends: bool,
   color: Rgba,
   dashed: bool,
+  has_fill: bool,
   parts: Vec<Vec<Spot>>,
+  width: f32,
 }
 
 impl Line {
@@ -147,7 +183,9 @@ impl Line {
       bends: smoothing != GraphSmoothing::Off,
       color,
       dashed: false,
+      has_fill: false,
       parts,
+      width: WIDTH,
     };
     if live && values.last().is_some_and(|(_, value)| value.is_some()) {
       line.live()
@@ -188,7 +226,9 @@ impl Line {
       bends: smoothing != GraphSmoothing::Off,
       color,
       dashed: false,
+      has_fill: false,
       parts: parts.collect(),
+      width: WIDTH,
     }
   }
 
@@ -218,6 +258,22 @@ impl Line {
     self
   }
 
+  /// Makes the line and its fill weaker, down to this share of their strength.
+  #[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the small graphs of Overview use it once each has its own box")
+  )]
+  pub fn faded(mut self, strength: f32) -> Self {
+    self.color.a *= strength;
+    self
+  }
+
+  /// Asks for a fill between the line and the foot of the graph.
+  pub fn filled(mut self) -> Self {
+    self.has_fill = true;
+    self
+  }
+
   /// Carry the last live value to now without filling a gap in history.
   pub fn live(mut self) -> Self {
     if let Some(part) = self.parts.last_mut()
@@ -232,6 +288,12 @@ impl Line {
   /// Draws straight pieces between the smoothed readings.
   pub fn straight(mut self) -> Self {
     self.bends = false;
+    self
+  }
+
+  /// Draws the line this wide. The graph has room for 4 pixels at its top and its foot.
+  pub fn wide(mut self, width: f32) -> Self {
+    self.width = width;
     self
   }
 
@@ -266,8 +328,8 @@ impl Scale {
 /// A point of a line, as shares of the width of its graph from the left and of its height from the bottom.
 pub type Spot = (f32, f32);
 
-/// Draws lines over a grid in all the room of its parent, and records where it was drawn so a pointer can be matched to
-/// a time.
+/// Draws lines over a grid in all the room of its parent, each over the ones before it, and records where it was drawn so
+/// a pointer can be matched to a time. A screen takes `ui::graph` instead.
 pub fn chart(lines: Vec<Line>, frame: Frame, area: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
   canvas(
     move |bounds, window, _| {
@@ -285,13 +347,18 @@ pub fn chart(lines: Vec<Line>, frame: Frame, area: Rc<Cell<Bounds<Pixels>>>) -> 
         }),
         |window| {
           let width = f32::from(bounds.size.width) * window.scale_factor();
-          for line in &lines {
-            for part in &line.parts {
-              let points = columns(part, width);
-              match &points[..] {
-                [only] => frame.draw_dot(*only, line.color, bounds, window),
-                part => frame.draw_line(part, line, bounds, window),
-              }
+          let parts = lines
+            .iter()
+            .flat_map(|line| line.parts.iter().map(move |part| (line, part)));
+          let parts: Vec<_> = parts.map(|(line, part)| (line, columns(part, width))).collect();
+          // Nothing else decides whether a line gets its fill.
+          for (line, part) in parts.iter().filter(|(line, part)| line.has_fill && part.len() > 1) {
+            frame.draw_fill(part, line, bounds, window);
+          }
+          for (line, part) in &parts {
+            match &part[..] {
+              [only] => frame.draw_dot(*only, line, bounds, window),
+              part => frame.draw_line(part, line, bounds, window),
             }
           }
         },
@@ -437,8 +504,8 @@ mod tests {
         for (height, rows) in [(240.0, 4), (200.0, 4), (199.0, 2), (120.0, 2)] {
           let frame = normal.fitted(px(height));
           assert_eq!((frame.height, frame.rows), (height, rows));
-          // The highest line and the lowest one stay inside.
-          assert!(frame.top(1.0) >= px(1.0) && frame.top(0.0) <= px(height - 1.0));
+          // The highest line and the lowest one stay inside, also when they are 3 pixels wide.
+          assert!(frame.top(1.0) >= px(1.5) && frame.top(0.0) <= px(height - 1.5));
         }
       }
     }

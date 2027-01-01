@@ -1,7 +1,6 @@
 use gpui_kit::{
   AnyElement, Bounds, Div, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Rgba, SharedString,
-  StatefulInteractiveElement, Styled, TestSupportExt, anchored, canvas, deferred, div, fill, point,
-  prelude::FluentBuilder, px, relative, size,
+  StatefulInteractiveElement, Styled, TestSupportExt, anchored, deferred, div, prelude::FluentBuilder, px, relative,
 };
 
 use crate::{
@@ -11,9 +10,9 @@ use crate::{
   widget::{heading, panel, strong},
 };
 
-/// The space between the dashed line and the box.
+/// The space between the line at the pointer and the box.
 const AWAY: f32 = 14.0;
-/// The least room beside the dashed line that a box needs before it goes to the other side.
+/// The least room beside that line that a box needs before it goes to the other side.
 const ROOM: f32 = 200.0;
 const WIDEST: f32 = 280.0;
 
@@ -66,8 +65,9 @@ impl Values {
   }
 }
 
-/// Marks a moment on a graph with a dashed line and a square on each of its lines. The graph under the pointer gives the
-/// time, and also has a box with every value. The view is the part of the window that the page scrolls in.
+/// Marks a moment on a graph with a square on each of its lines. The graph itself draws the line at the pointer. The
+/// graph under the pointer gives the time, and also has a box with every value. The view is the part of the window that
+/// the page scrolls in.
 pub fn tip(
   pointer: Pointer,
   time: Option<String>,
@@ -100,21 +100,6 @@ pub fn tip(
         .test_support(),
     )
   });
-  let strong = palette.strong;
-  let line = canvas(
-    |_, _, _| (),
-    move |bounds, (), window, _| {
-      let mut y = bounds.top();
-      while y < bounds.bottom() {
-        let height = px(4.0).min(bounds.bottom() - y);
-        window.paint_quad(fill(
-          Bounds::new(point(bounds.left(), y), size(px(2.0), height)),
-          strong,
-        ));
-        y += px(8.0);
-      }
-    },
-  );
   let squares: Vec<_> = squares.collect();
   div()
     .absolute()
@@ -122,15 +107,6 @@ pub fn tip(
     .left_0()
     .right_0()
     .top_0()
-    .child(
-      line
-        .absolute()
-        .bottom_0()
-        .left(relative(pointer.x))
-        .ml(px(-1.0))
-        .top_0()
-        .w(px(2.0)),
-    )
     .children(squares)
     .children(
       time

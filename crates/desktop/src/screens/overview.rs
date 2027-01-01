@@ -25,13 +25,14 @@ use super::{
 pub use crate::ui::table::{cell, row};
 use crate::{
   app::Mako,
-  chart::{Frame, Line, Scale, chart},
+  chart::{Frame, Line, Scale},
   format,
   icon::metric as metric_icon,
   scroll,
   tip::{Mark, Pointer, Values, tip},
   ui::{
     self, choice, count,
+    graph::{self, Look, graph},
     icon::{self, Icon, LARGE, MEDIUM, SMALL, dot, icon},
     main_button,
     tabs::{self, landing, pill, pills},
@@ -51,8 +52,6 @@ const LEAST_HEIGHT: f32 = 120.0;
 const MOST_BENDING: usize = 24;
 /// The least width of a graph that shares its row.
 const NARROWEST: f32 = 340.0;
-/// The least width of a graph with a time at each quarter.
-const NARROW: f32 = 200.0;
 const POINTS: i64 = 120;
 /// The share of the table each column takes, from Host to Load.
 const WIDTHS: [f32; 9] = [0.22, 0.13, 0.055, 0.1, 0.1, 0.1, 0.1, 0.125, 0.07];
@@ -902,97 +901,88 @@ impl Mako {
       let marks = overview.tips[metric as usize].at(pointer, self.captured_at, || self.marks(pointer, metric, &lines));
       tip(pointer, time, marks, fitted, drawn, self)
     });
-    let y_labels = (0..=fitted.rows).rev();
-    let y_labels = y_labels.map(|step| format::mark(metric, top / fitted.rows as f64 * step as f64, units));
-    let y_labels: Vec<String> = y_labels.collect();
-    let axis = |labels: Vec<String>| {
-      div()
-        .flex()
-        .justify_between()
-        .text_color(palette.muted)
-        .text_size(palette.text_size(17.0))
-        .children(labels)
-    };
+    let marks = (0..=fitted.rows).rev().map(|step| {
+      let share = step as f32 / fitted.rows as f32;
+      (share, format::mark(metric, top * f64::from(share), units))
+    });
+    let mut marks: Vec<_> = marks.collect();
+    let scale = marks
+      .iter()
+      .map(|(_, mark)| mark.as_str())
+      .collect::<Vec<_>>()
+      .join(", ");
+    // The lowest value would stand below the graph.
+    marks.pop();
     let mut times = self.time_labels(span);
-    let room = f32::from(drawn.size.width);
-    if room < NARROW * self.text_scale {
-      times = times.into_iter().step_by(2).collect();
-    }
     let character = if palette.face.custom { 13.6 } else { 8.5 } * self.text_scale;
-    while times.len() > 2 && times.iter().map(|time| time.chars().count() + 1).sum::<usize>() as f32 * character > room
-    {
+    let longest = times.iter().map(|time| time.chars().count()).max().unwrap_or_default();
+    // The first time starts at the edge of the content, and half of the next one reaches toward it.
+    let room = f32::from(ui::gap::EDGE) + 1.5 * longest as f32 * character;
+    while times.len() > 2 && (times.len() - 1) as f32 * room > f32::from(drawn.size.width) {
       times = times.into_iter().step_by(2).collect();
     }
-    let y_axis = |labels| {
-      axis(labels)
-        .flex_col()
-        .flex_none()
-        .min_w(self.palette.text_width(64.0))
-        .text_right()
+    let look = Look {
+      corners: None,
+      frame,
+      pointer: overview.hover.map(|pointer| pointer.x),
+      values: marks,
     };
     div()
       .flex()
       .flex_auto()
       .flex_col()
-      .gap(px(8.0))
+      .gap(ui::gap::WORD)
+      // The graph runs to both edges of its box.
+      .mx(-ui::gap::EDGE)
       .child(
-        div()
-          .flex()
-          .flex_auto()
-          .gap(px(12.0))
-          .min_h(px(if is_sized { LEAST_HEIGHT } else { GRAPH_HEIGHT }))
-          .child(
-            y_axis(y_labels.clone())
-              .id(SharedString::from(format!("axis-{}", name(metric))))
-              .aria_label(y_labels.join(", "))
-              .test_support(),
-          )
-          .child(
-            div()
-              .id(SharedString::from(format!("chart-{}", name(metric))))
-              .cursor_crosshair()
-              .flex_1()
-              .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
-                if !is_over && this.overview.pointed == metric {
-                  this.overview.hover = None;
-                  cx.notify();
-                }
-              }))
-              .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
-                let area = this.overview.areas[metric as usize].get();
-                if let Some(pointer) = Pointer::over(area, event.position).filter(|_| !cx.has_active_drag()) {
-                  this.overview.hover = Some(pointer);
-                  this.overview.pointed = metric;
-                  cx.notify();
-                }
-              }))
-              .relative()
-              .child(chart(lines, frame, area))
-              .children(empty.map(|text| {
-                div()
-                  .id("latency-empty")
-                  .aria_label(text)
-                  .absolute()
-                  .inset_0()
-                  .flex()
-                  .items_center()
-                  .justify_center()
-                  .text_color(palette.muted)
-                  .child(text)
-                  .test_support()
-              }))
-              .children(values)
-              .test_support(),
-          ),
+        graph(
+          SharedString::from(format!("chart-{}", name(metric))),
+          lines,
+          look,
+          area,
+          palette,
+        )
+        .flex_auto()
+        .min_h(px(if is_sized { LEAST_HEIGHT } else { GRAPH_HEIGHT }))
+        .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
+          if !is_over && this.overview.pointed == metric {
+            this.overview.hover = None;
+            cx.notify();
+          }
+        }))
+        .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+          let area = this.overview.areas[metric as usize].get();
+          if let Some(pointer) = Pointer::over(area, event.position).filter(|_| !cx.has_active_drag()) {
+            this.overview.hover = Some(pointer);
+            this.overview.pointed = metric;
+            cx.notify();
+          }
+        }))
+        .child(
+          div()
+            .id(SharedString::from(format!("axis-{}", name(metric))))
+            .aria_label(scale)
+            .absolute()
+            .inset_0()
+            .test_support(),
+        )
+        .children(empty.map(|text| {
+          div()
+            .id("latency-empty")
+            .aria_label(text)
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(palette.muted)
+            .child(text)
+            .test_support()
+        }))
+        .children(values)
+        .test_support(),
       )
-      .child(
-        div()
-          .flex()
-          .gap(px(12.0))
-          // The same labels again, unseen, give the times the left edge of the graph.
-          .child(y_axis(y_labels).h(px(0.0)).invisible())
-          .child(axis(times).flex_1().min_w(px(0.0))),
-      )
+      .child(graph::times(times, palette))
   }
 
   fn ranges(&self, cx: &Context<Self>) -> Div {

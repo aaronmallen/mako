@@ -3,7 +3,7 @@
 
 use gpui_kit::{Rems, rems};
 
-/// A badge or a count.
+/// A badge, a count or the scale of a graph.
 pub const BADGE: Rems = pixels(13.6);
 /// The name of a button, a tab or a choice.
 pub const BUTTON: Rems = pixels(15.2);

@@ -161,7 +161,9 @@ fn it_draws_low_graphs_with_their_marks_on_the_lines() {
       let expected = match height {
         1 => "100%, 50%, 0%",
         460 => "100%, 75%, 50%, 25%, 0%",
-        _ => "100%, 93.75%",
+        // No two lines of the grid are more than 120 pixels apart.
+        _ if chart.size.height > px(960.0) => "100%, 93.75%",
+        _ => "100%, 87.5%",
       };
       assert!(labels.starts_with(expected), "{labels}");
       for (y, name, percent) in [(0.01, "top", 100), (0.99, "low", 0), (0.7, "middle", 30)] {
