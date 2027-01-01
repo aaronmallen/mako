@@ -1194,6 +1194,10 @@ mod tests {
       async fn it_has_room_for_a_mako_while_a_stranger_holds_every_connection() {
         on_a_still_clock(async {
           let agent = Agent::start_here_at("[::]:0".parse().unwrap());
+          if agent.address.is_ipv4() {
+            // Without IPv6 this computer has no second address that the agent tells from the first.
+            return;
+          }
           let port = agent.address.port();
           let stranger = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
           let own = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port));
