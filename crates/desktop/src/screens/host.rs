@@ -762,6 +762,7 @@ impl Mako {
   fn panel_box(&self, open: Panel, snapshot: &Snapshot, cx: &Context<Self>) -> Div {
     let palette = self.palette;
     let tabs = self.host_screen.tabs(open);
+    let has_title = self.settings.graph_titles();
     panel(&palette).when(tabs.len() > 1, |body| {
       let row = tabs.into_iter().map(|tab| {
         let label = panel_name(tab, Some(snapshot));
@@ -769,12 +770,13 @@ impl Mako {
           SharedString::from(format!("tab-{tab:?}")),
           &Tab::new(tab, label),
           panel_icon(tab),
+          has_title,
           tab == open,
           &self.host_screen.tab_focus[tab as usize],
           &palette,
         )
         // "Processes" is longer than the name of any graph.
-        .min_w(palette.text_width(120.0))
+        .when(has_title, |part| part.min_w(palette.text_width(120.0)))
         .on_click(cx.listener(move |this, _, window, cx| this.show_panel(tab, window, cx)));
         self
           .panel_handle(part, tab, label, cx)

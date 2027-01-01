@@ -357,10 +357,17 @@ impl Mako {
         Place::Tabs => format!("Onto {}, as a tab", name(onto)),
         _ => label.to_owned(),
       };
+      let shown = if is_open && place == Place::Tabs && !self.settings.graph_titles() {
+        "As a tab".to_owned()
+      } else {
+        words.clone()
+      };
       let id = SharedString::from(format!("{label}: {}", name(onto)));
-      drop::zone::<Tab>(id, words, is_open, &self.palette).when(is_open, |zone| {
-        zone.on_drop(cx.listener(move |this, tab: &Tab, window, cx| this.drop_tab(tab.0, onto, place, window, cx)))
-      })
+      drop::zone::<Tab>(id, shown, is_open, &self.palette)
+        .aria_label(words)
+        .when(is_open, |zone| {
+          zone.on_drop(cx.listener(move |this, tab: &Tab, window, cx| this.drop_tab(tab.0, onto, place, window, cx)))
+        })
     };
     let places = if is_own && tabs.len() == 1 {
       only_place(zone)
@@ -922,6 +929,7 @@ impl Mako {
       name(metric),
       &tabs::Tab::new(metric, name(metric)),
       metric_icon(metric),
+      self.settings.graph_titles(),
       is_chosen,
       &self.overview.tab_focus[metric as usize],
       &self.palette,

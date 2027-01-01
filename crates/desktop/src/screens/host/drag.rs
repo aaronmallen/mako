@@ -138,22 +138,32 @@ impl Mako {
       [a, b, c] => format!("{}, {} and {}", name(*a), name(*b), name(*c)),
       _ => target.to_owned(),
     };
+    let has_title = self.settings.graph_titles();
     let zone = |label: &'static str, place: Place<Panel>| {
       let accepted = !(own && (tabs.len() < 2 || place == Place::Tabs)) && layout.moved(moving, open, place).is_some();
-      let text = match place {
+      let words = |target: &str, row: &str| match place {
         Place::Left | Place::Right if !accepted && hidden => "Row is full. It also holds a hidden panel".into(),
         Place::Left | Place::Right if !accepted => "Row is full".into(),
         _ if !accepted => "It is here now".into(),
         Place::Above | Place::Below if wrapped => format!("{label} {row}"),
         Place::Left if wrapped || columns == 1 => format!("Right before {target}. To its left in a wide window"),
         Place::Right if wrapped || columns == 1 => format!("Right after {target}. To its right in a wide window"),
+        Place::Tabs if target == "it" => "As a tab".into(),
         Place::Tabs => format!("Onto {target}, as a tab"),
         _ => label.to_owned(),
       };
+      let named = words(target, &row);
+      let shown = if has_title {
+        named.clone()
+      } else {
+        words("it", "the row")
+      };
       let id = SharedString::from(format!("{label}: {open:?}"));
-      drop::zone::<Panel>(id, text, accepted, &palette).when(accepted, |zone| {
-        zone.on_drop(cx.listener(move |this, tab: &Panel, _, cx| this.drop_panel(*tab, open, place, cx)))
-      })
+      drop::zone::<Panel>(id, shown, accepted, &palette)
+        .aria_label(named)
+        .when(accepted, |zone| {
+          zone.on_drop(cx.listener(move |this, tab: &Panel, _, cx| this.drop_panel(*tab, open, place, cx)))
+        })
     };
     let bar = if tabs.len() > 1 {
       screen.drag.bars[open as usize].get().size.height

@@ -38,7 +38,7 @@ fn it_drags_a_panel_by_its_icon() {
     assert_eq!(storage.unwrap().len(), if place == "Onto" { 2 } else { 1 }, "{place}");
     let from = rows.iter().find(|row| row.contains(&vec![mako_config::Panel::Memory]));
     assert_eq!(from.unwrap().len(), 1, "{place}");
-    // A box with tabs has names and no icon.
+    // A box with tabs has one of them as its handle.
     assert_eq!(stage.shows("handle-Storage"), place != "Onto");
     assert_eq!(stage.shows("tab-Storage"), place == "Onto");
   }

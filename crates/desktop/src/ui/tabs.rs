@@ -178,12 +178,13 @@ pub fn page(name: &'static str, is_open: bool, palette: &Palette) -> Stateful<Di
     .child(name)
 }
 
-/// One tab of a graph or a panel, to put in `pills`. The caller adds what a drag and a click do, and its click gives the
-/// keyboard to `focus`.
+/// One tab of a graph or a panel, to put in `pills`. Without its name it is an icon, and its tip says the name. The
+/// caller adds what a drag and a click do, and its click gives the keyboard to `focus`.
 pub fn pill<T>(
   id: impl Into<ElementId>,
   tab: &Tab<T>,
   sign: &'static Icon,
+  has_name: bool,
   is_chosen: bool,
   focus: &FocusHandle,
   palette: &Palette,
@@ -196,18 +197,26 @@ pub fn pill<T>(
   };
   let part = pressed(id, tab.name, palette)
     .cursor(CursorStyle::OpenHand)
-    .flex_1()
     .h(scaled(50.0))
     .hover(move |style| style.bg(wash).text_color(pointed))
     .min_h(px(50.0))
-    .min_w(palette.text_width(110.0))
     .px(ui::gap::TIGHT)
     .relative()
     .rounded(ui::corner::FULL)
     .text_color(ink)
     .when(is_chosen, |part| part.bg(wash))
     .child(icon(sign, LARGE, None))
-    .child(tab.name);
+    .map(|part| {
+      if has_name {
+        part.flex_1().min_w(palette.text_width(110.0)).child(tab.name)
+      } else {
+        part
+          .flex_none()
+          .min_w(px(56.0))
+          .tooltip(ui::tooltip(format!("{}. Drag to move it", tab.name), palette))
+          .w(scaled(56.0))
+      }
+    });
   // The keyboard stops once in each row, as in `Tabs`.
   told(part, tab, is_chosen).track_focus(&focus.clone().tab_stop(is_chosen))
 }

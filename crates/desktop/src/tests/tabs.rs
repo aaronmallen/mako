@@ -5,7 +5,7 @@ use mako_config::Panel;
 use mako_model::Metric;
 use pretty_assertions::assert_eq;
 
-use super::*;
+use super::{drawn_names::was_drawn, *};
 use crate::{
   palette::Palette,
   ui::{
@@ -72,6 +72,17 @@ struct Boxes {
 }
 
 impl Boxes {
+  /// The page of a host and Overview, each with names on its tabs and with icons alone.
+  fn all() -> impl Iterator<Item = Self> {
+    [true, false].into_iter().flat_map(|has_titles| {
+      let mut both = Self::both();
+      for boxes in &mut both {
+        boxes.stage.turn_graph_titles(has_titles);
+      }
+      both
+    })
+  }
+
   /// The page of a host, and Overview.
   fn both() -> [Self; 2] {
     let config = "overview = [[['cpu', 'gpu', 'memory']], [['disk', 'network', 'latency', 'load']]]\n\
@@ -225,7 +236,7 @@ impl Stage {
 
 #[test]
 fn it_gives_the_keyboard_one_stop_in_each_box() {
-  for mut boxes in Boxes::both() {
+  for mut boxes in Boxes::all() {
     boxes.stage.click(boxes.tabs[1]);
     assert_eq!(boxes.open(), (1, true));
     boxes.stage.press(&["tab"]);
@@ -238,7 +249,7 @@ fn it_gives_the_keyboard_one_stop_in_each_box() {
 #[test]
 #[cfg(not(windows))] // Windows cannot draw an image in a test.
 fn it_marks_where_a_dragged_tab_lands() {
-  for mut boxes in Boxes::both() {
+  for mut boxes in Boxes::all() {
     let accent = boxes.stage.read(|mako| {
       let accent = mako.palette.accent;
       [accent.r, accent.g, accent.b].map(|part| (part * 255.0).round() as u8)
@@ -281,6 +292,44 @@ fn it_marks_where_a_dragged_tab_lands() {
 }
 
 #[test]
+fn it_makes_a_tab_an_icon_without_its_name() {
+  for (at, mut boxes) in Boxes::both().into_iter().enumerate() {
+    let list = if at == 0 { "panel-Cpu" } else { "tabs-CPU" };
+    let areas = |boxes: &mut Boxes| boxes.tabs.map(|tab| boxes.stage.area(tab));
+    let before = areas(&mut boxes);
+    boxes.stage.turn_graph_titles(false);
+    for scale in [1.0, 1.5, 0.85] {
+      boxes.stage.scale_text(scale);
+      let (list, tabs) = (boxes.stage.area(list), areas(&mut boxes));
+      let grown = scale.max(1.0);
+      for (index, tab) in tabs.iter().enumerate() {
+        assert_eq!(tab.size, size(px(56.0 * grown), px(50.0 * grown)), "{scale}");
+        let left = list.left() + px(8.0) + px(56.0 * grown + 4.0) * index as f32;
+        assert!((tab.left() - left).abs() < px(1.0), "{tab:?} {left:?}");
+        assert_eq!(tab.top(), tabs[0].top());
+      }
+    }
+    boxes.stage.scale_text(1.0);
+    assert_eq!(areas(&mut boxes)[0].size.height, before[0].size.height);
+    // The tip and a screen reader have the name.
+    assert_eq!(boxes.stage.label(boxes.tabs[2]).as_deref(), Some("Memory"));
+    let tip = "Memory. Drag to move it";
+    was_drawn(tip);
+    boxes.stage.draw();
+    assert!(!was_drawn(tip));
+    let over = boxes.stage.center(boxes.tabs[2].into());
+    boxes.stage.pointer(over, false, false);
+    boxes.stage.cx.advance_clock(Duration::from_secs(1));
+    boxes.stage.draw();
+    boxes.stage.save(&format!("tabs-icons-tip-{}", boxes.tabs[0]));
+    assert!(was_drawn(tip));
+    boxes.stage.pointer(gpui_kit::point(px(2.0), px(2.0)), false, false);
+    boxes.stage.turn_graph_titles(true);
+    assert_eq!(areas(&mut boxes), before);
+  }
+}
+
+#[test]
 fn it_opens_a_tab_with_a_click() {
   let mut shown = Shown::new(900.0, Palette::dark());
   let window = shown.window;
@@ -314,7 +363,7 @@ fn it_says_each_tab_with_its_count_and_mark() {
 
 #[test]
 fn it_turns_through_the_tabs_of_a_box_with_the_keyboard() {
-  for mut boxes in Boxes::both() {
+  for mut boxes in Boxes::all() {
     assert_eq!(boxes.open(), (0, false));
     boxes.stage.click(boxes.tabs[0]);
     for (key, to) in [
@@ -381,6 +430,28 @@ fn it_wraps_graphs_and_docs_in_a_narrow_window() {
     }
     stage.assert_wraps("Docs of this host-tabs", &docs);
     stage.save(&format!("tabs-docs-{mode:?}"));
+  }
+}
+
+#[test]
+fn it_wraps_icons_in_a_narrow_window() {
+  let all = Panel::ALL.map(|panel| format!("{panel:?}").to_lowercase());
+  let layout = format!("layout = [[{all:?}]]");
+  let panels = Panel::ALL.map(|panel| format!("tab-{panel:?}"));
+  let graphs = ["CPU", "GPU", "Memory", "Disk", "Network", "Latency", "Load"].map(str::to_owned);
+  let mut overview = Stage::with_one_box(400.0, 1400.0, hosts());
+  let mut host = super::panel_sizes::page(400.0, &layout, hosts());
+  for mode in [Mode::Dark, Mode::Light] {
+    for (stage, list, tabs, name) in [
+      (&mut overview, "tabs-CPU", &graphs[..], "overview"),
+      (&mut host, "panel-Cpu", &panels[..], "host"),
+    ] {
+      stage.turn_theme(mode);
+      stage.turn_graph_titles(false);
+      stage.scale_text(1.5);
+      stage.assert_wraps(list, tabs);
+      stage.save(&format!("tabs-icons-narrow-{name}-{mode:?}"));
+    }
   }
 }
 

@@ -48,11 +48,11 @@ fn it_leaves_the_titles_of_graphs_out() {
     stage.click("Graph titles: Off");
     assert!(!stage.monitor.settings().graph_titles());
     stage.press(&["m"]);
-    // Only the icon stays of a graph that is alone, in a box of the same size. Tabs keep their names.
+    // Only the icon stays of a graph that is alone, in a box of the same size. So does each tab.
     assert_eq!(shown(&mut stage), [true; 5]);
     assert!(!stage.shows("about-Network"));
     let after = widths(&mut stage);
-    assert_eq!(after[0], before[0]);
+    assert!(after[0] == px(56.0) && before[0] > px(80.0), "{before:?} {after:?}");
     assert!(after[1] == px(44.0) && before[1] > px(80.0), "{before:?} {after:?}");
     assert_eq!(stage.area("chart-Network"), graph);
     // A screen reader still hears the names.

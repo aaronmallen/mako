@@ -205,6 +205,8 @@ A `Line` in `crates/desktop/src/chart.rs` holds the readings of one line, and a 
 | `tabs::Tab`                                 | The name of a tab, its count and its mark, for the eye and the ear    |
 | `tabs::next(key, all, chosen)`              | Where Left, Right, Home and End lead                                  |
 
+- A `pill` shows its name, or its icon alone when `settings.graph_titles()` is off. It is 56 wide then, stands at the
+  left and has its name in its tip.
 - Tab stops once in each row, at the open tab. A click or a key that opens a tab gives it the keyboard.
 - A screen with `pills` keeps a `FocusHandle` for each tab, and asks `tabs::next` before its own keys.
 - Put the count and the mark in the `Tab`, never beside it, so that a screen reader says them too.
