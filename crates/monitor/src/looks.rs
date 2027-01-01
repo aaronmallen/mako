@@ -1,11 +1,10 @@
 //! Keeps what the looks at a host found, for its docs.
 
 use mako_config::{Host, SourceType};
-use mako_docs::Record;
 use mako_model::{Baseline, Entry, EntryKind, Look};
 use mako_store::{Change, Error, Looked, Store};
 
-use crate::Computer;
+use crate::{Computer, docs::read_record};
 
 /// Starts the log of a host that was read before there was one, and starts it again when the docs have none of it. An
 /// agent has a log of its own.
@@ -91,9 +90,9 @@ pub fn move_to(store: &Change, host: &Host, computer: Computer) -> Result<(), Er
     return store.keep_look(name, &looked, &[]);
   }
   let files = store.files(name)?;
+  let mut record = read_record(&files)?;
   store.forget_docs(name)?;
   if !files.is_empty() {
-    let mut record: Record = serde_json::from_str(&files).unwrap_or_default();
     record.start_anew(mako_model::now());
     store.keep_files(name, &serde_json::to_string(&record)?)?;
   }
@@ -343,6 +342,30 @@ mod tests {
       other.execute_batch("DROP TRIGGER full").unwrap();
       keep(&store, &pi, look(3, "6.2", 22), true).unwrap();
       assert_eq!(waiting(&store)[1].1..=waiting(&store)[1].2, 1..=3);
+    }
+  }
+  mod move_to {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_starts_a_record_anew_and_leaves_a_broken_one() {
+      let folder = tempfile::tempdir().unwrap();
+      let store = open(&folder);
+      for (before, retires) in [("{", None), ("", Some(0)), (r#"{"folder":"pi"}"#, Some(1))] {
+        let saved = store.files("pi").unwrap();
+        assert!(store.keep_files("pi", &saved, before).unwrap());
+        let change = store.begin().unwrap();
+        let result = move_to(&change, &host(SourceType::Ssh, "new.lan"), Computer::New);
+        change.commit().unwrap();
+        assert_eq!(result.is_ok(), retires.is_some());
+        let after = store.files("pi").unwrap();
+        match retires {
+          None => assert_eq!(after, before),
+          Some(count) => assert_eq!(after.matches(r#""folder":"pi""#).count(), count),
+        }
+      }
     }
   }
 }

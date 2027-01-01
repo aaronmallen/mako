@@ -217,11 +217,7 @@ impl Files {
 
   fn record(&self, host: &Host) -> Result<(String, Record), Problem> {
     let text = self.store.files(host.name()).map_err(unread)?;
-    let record = if text.is_empty() {
-      Record::default()
-    } else {
-      serde_json::from_str(&text).map_err(|error| Problem::Other(error.to_string()))?
-    };
+    let record = read_record(&text).map_err(|error| Problem::Other(error.to_string()))?;
     Ok((text, record))
   }
 
@@ -996,6 +992,15 @@ impl Writer {
     }
     agent.ask_after(&has);
     Ok(())
+  }
+}
+
+/// Reads what Mako remembers about the docs of a host. With no text there are none yet.
+pub fn read_record(text: &str) -> Result<Record, serde_json::Error> {
+  if text.is_empty() {
+    Ok(Record::default())
+  } else {
+    serde_json::from_str(text)
   }
 }
 

@@ -12,7 +12,7 @@ use mako_config::{
   DocsTab, File, Gem, Host, KeyError, Keyring, Layout, LeftReason, Panel, Remembering, Settings, SourceType,
   SystemKeyring, Themes,
 };
-use mako_docs::{Answer, Noted, Notes, Page, Problem, Record, Saved, Stamp};
+use mako_docs::{Answer, Noted, Notes, Page, Problem, Saved, Stamp};
 use mako_model::{ApprovalId, Averager, Cause, Key, KnownAgent, Look, Reading};
 use mako_sources::{Approval as Heard, AskKey, Event, KeyMissing, Looks, Source, Stop};
 use mako_store::{Change, Store};
@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 use crate::{
   AgentPage, Approval, Docs, HostState, LIVE_WINDOW_MS, LogOf, Offering, SeenApproval, Status, Watcher, Windows,
   changes::{Guard, lock},
-  docs::Keeper,
+  docs::{Keeper, read_record},
   give_up::{PATIENCE, Telling, left_behind},
   looks,
   petition::Petitions,
@@ -220,7 +220,7 @@ impl Monitor {
     for host in hosts {
       loop {
         let files = self.store.files(host)?;
-        let mut record: Record = serde_json::from_str(&files).unwrap_or_default();
+        let mut record = read_record(&files).map_err(mako_store::Error::from)?;
         record.answer(answer);
         let record = serde_json::to_string(&record).map_err(mako_store::Error::from)?;
         if self.store.keep_files(host, &files, &record)? {
@@ -1450,6 +1450,31 @@ pub mod tests {
         monitor.remove_host("pi").unwrap();
         drop(monitor);
         assert!(open(&folder).hosts().is_empty());
+      }
+    }
+
+    mod answer_docs {
+      use mako_docs::Record;
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_answers_for_a_host_with_a_record_or_none_and_leaves_a_broken_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        assert!(monitor.store.keep_files("broken", "", "{").unwrap());
+        assert!(monitor.answer_docs(&["broken".into()], Answer::Use).is_err());
+        assert_eq!(monitor.store.files("broken").unwrap(), "{");
+        for answer in [Answer::Use, Answer::KeepApart] {
+          monitor.answer_docs(&["pi".into()], answer).unwrap();
+          let mut expected = Record::default();
+          expected.answer(answer);
+          assert_eq!(
+            monitor.store.files("pi").unwrap(),
+            serde_json::to_string(&expected).unwrap()
+          );
+        }
       }
     }
 
