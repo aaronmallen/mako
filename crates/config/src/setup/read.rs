@@ -1,4 +1,4 @@
-use std::{io::Read, path::Path};
+use std::{collections::HashSet, io::Read, path::Path};
 
 use mako_model::{Header, Item, ListKind, Metric, check_name, clean};
 use serde_json::Value;
@@ -78,7 +78,7 @@ impl Export {
     {
       return Err(broken("options"));
     }
-    let mut settings = Settings::default();
+    let (mut has_local, mut ids, mut names) = (false, HashSet::new(), HashSet::new());
     for (i, server) in export.hosts.iter().enumerate() {
       let wrong = || broken(&format!("host {}", i + 1));
       if server.approval && server.source != SourceType::Agent
@@ -101,10 +101,14 @@ impl Export {
       if host.name() != &server.name || host.address() != server.address.as_deref().unwrap_or_default() {
         return Err(wrong());
       }
-      if settings.hosts().iter().any(|known| known.name() == host.name()) {
+      if !names.insert(&server.name) {
         return Err(duplicate("host", &server.name));
       }
-      settings = settings.with_host(host).map_err(|_| wrong())?;
+      let is_local = server.source == SourceType::Local;
+      if !ids.insert(host.id()) || is_local && has_local {
+        return Err(wrong());
+      }
+      has_local |= is_local;
     }
     let mut destinations = Vec::new();
     for (i, item) in export.destinations.iter().enumerate() {
@@ -464,7 +468,7 @@ mod tests {
         input["hosts"][1] = local.clone();
         input["hosts"][1]["name"] = json!("other");
         input["hosts"].as_array_mut().unwrap().push(local);
-        assert!(matches!(parse(&input), Err(Refusal::Broken(_))));
+        assert!(matches!(parse(&input), Err(Refusal::Broken(what)) if what == "host 3"));
       }
 
       #[test]
