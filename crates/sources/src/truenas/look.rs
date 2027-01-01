@@ -233,17 +233,11 @@ mod tests {
 
   /// Runs a source until it looked.
   async fn look(nas: &StandIn) -> Result<Inventory, String> {
-    look_until(nas, None, usize::MAX, LONG).await.0
+    look_until(nas, None, usize::MAX).await.0
   }
 
-  /// Runs a source until it looked, sent so many snapshots, or sent nothing for so long after the first one. It counts
-  /// the snapshots.
-  async fn look_until(
-    nas: &StandIn,
-    looked: Option<i64>,
-    most: usize,
-    patience: Duration,
-  ) -> (Result<Inventory, String>, usize) {
+  /// Runs a source until it looked, or until it sent so many snapshots and did all that was due. It counts them.
+  async fn look_until(nas: &StandIn, looked: Option<i64>, most: usize) -> (Result<Inventory, String>, usize) {
     let host = Target::new("nas", &nas.address, SourceType::TrueNas).with_key_owner(Some(OWNER.into()));
     let (sender, mut receiver) = mpsc::unbounded_channel();
     let source = crate::Source::new(host)
@@ -253,10 +247,10 @@ mod tests {
     let mut snapshots = 0;
     let result = loop {
       if snapshots == most {
+        nas.settle().await;
         break Err("no look".into());
       }
-      let patience = if snapshots == 0 { LONG } else { patience };
-      match timeout(patience, receiver.recv()).await {
+      match timeout(LONG, receiver.recv()).await {
         Ok(Some(Event::Look(result))) => break result.map(|look| look.inventory().clone()),
         Ok(Some(Event::Snapshot(_))) => snapshots += 1,
         Ok(Some(_)) => {}
@@ -303,8 +297,8 @@ mod tests {
       #[tokio::test]
       async fn it_does_not_look_again_within_the_hour() {
         let nas = StandIn::start(OLDER).await;
-        let (_, snapshots) = look_until(&nas, Some(mako_model::now()), usize::MAX, Duration::from_secs(3)).await;
-        assert!(snapshots > 0);
+        let (result, _) = look_until(&nas, Some(mako_model::now()), 1).await;
+        assert_eq!(result, Err("no look".into()));
         assert_eq!(nas.calls("disk.query"), 0);
       }
 
@@ -313,7 +307,7 @@ mod tests {
         let nas = StandIn::start(OLDER).await;
         answer(&nas);
         nas.on("disk.query", |_| Answer::Silence);
-        let (result, snapshots) = look_until(&nas, None, 2, LONG).await;
+        let (result, snapshots) = look_until(&nas, None, 2).await;
         assert_eq!(result, Err("no look".into()));
         assert_eq!(snapshots, 2);
       }

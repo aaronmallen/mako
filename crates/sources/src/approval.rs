@@ -322,7 +322,7 @@ mod tests {
   use super::*;
   use crate::{
     Event, Source,
-    agent::stand_in::{Reaction, StandIn},
+    agent::stand_in::{Reaction, Script, StandIn},
     clock::{self, LONG},
   };
 
@@ -377,7 +377,8 @@ mod tests {
     /// Waits until the agent got so many protected requests.
     async fn heard_protected(&self, count: usize) {
       let what = format!("{count} protected requests");
-      clock::until(&what, || self.heard().matches("protected").count() == count).await;
+      let has_heard = |script: &Script| script.heard.join("\n").matches("protected").count() == count;
+      self.agent.until(&what, has_heard).await;
     }
 
     fn key(&self) -> Key {
@@ -524,13 +525,16 @@ mod tests {
         lab.agent.script().reaction = Reaction::Say(Outcome::Done);
         assert_eq!(lab.protected().await, Ok(Outcome::Done));
         lab.agent.script().reaction = Reaction::Silent;
+        tokio::time::pause();
         let stopped = clock::stop();
         let patience = Duration::from_secs(5);
         let (answer, ()) = tokio::join!(lab.protected.ask(Protected::Unknown, patience), async {
           lab.heard_protected(3).await;
-          tokio::time::advance(patience).await;
+          // This clock stopped between two milliseconds.
+          tokio::time::advance(patience + Duration::from_millis(1)).await;
         });
         drop(stopped);
+        tokio::time::resume();
         assert_eq!(answer, Err(ProtectedError::NoAnswer));
         // The answer to the one before comes late, and counts for nothing.
         lab.agent.whisper(&mako_model::Response::Outcome {

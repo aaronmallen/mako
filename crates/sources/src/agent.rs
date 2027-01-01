@@ -383,6 +383,8 @@ pub mod stand_in {
     pub orders: usize,
     /// The requests for approval that wait.
     pub petitions: Vec<Petition>,
+    /// How many answers came to a ping.
+    pub pongs: usize,
     pub reaction: Reaction,
     /// What an agent at 26.12.1 asks for.
     pub secret: Option<String>,
@@ -458,6 +460,7 @@ pub mod stand_in {
         offer: None,
         orders: 0,
         petitions: Vec::new(),
+        pongs: 0,
         reaction: Reaction::Act,
         secret: None,
         shortest_ms: None,
@@ -573,6 +576,11 @@ pub mod stand_in {
       let _ = self.tell.send(Tell::Look);
     }
 
+    /// Asks every Mako for a sign of life.
+    pub fn ping(&self) {
+      let _ = self.tell.send(Tell::Ping);
+    }
+
     /// Takes connections again as another version, which has not tried to update yet.
     pub fn return_as(&self, version: &str) {
       let mut script = self.script();
@@ -601,6 +609,20 @@ pub mod stand_in {
       let _ = self.tell.send(Tell::Standing);
     }
 
+    /// Waits until this is true.
+    #[cfg(test)]
+    pub async fn until(&self, what: &str, is_true: impl Fn(&Script) -> bool) {
+      crate::clock::until(what, || is_true(&self.script())).await;
+    }
+
+    /// Waits until the one Mako that is connected has read all that came before, and has sent what it had to say.
+    #[cfg(test)]
+    pub async fn until_read(&self) {
+      let count = self.script().pongs;
+      self.ping();
+      self.until("an answer to a ping", |script| script.pongs > count).await;
+    }
+
     /// Sends this to every Mako, asked or not.
     pub fn whisper(&self, response: &Response) {
       self.whisper_text(serde_json::to_string(response).unwrap());
@@ -623,6 +645,7 @@ pub mod stand_in {
     Ended(ApprovalId, Ending),
     HangUp,
     Look,
+    Ping,
     /// The list of approvals changed.
     Standing,
     Text(String),
@@ -643,7 +666,9 @@ pub mod stand_in {
   async fn hear(socket: &mut Client, script: &Mutex<Script>) -> Option<Request> {
     let message = loop {
       let message = socket.next().await?.ok()?;
-      if !message.is_pong() && !message.is_ping() {
+      if message.is_pong() {
+        lock(script).pongs += 1;
+      } else if !message.is_ping() {
         break message;
       }
     };
@@ -749,6 +774,7 @@ pub mod stand_in {
               answer(&mut socket, &news).await?;
             }
           }
+          Tell::Ping => socket.send(Message::Ping(Default::default())).await.ok()?,
           Tell::Standing => {
             let new = key.as_ref().map(|key| lock(script).standing(key));
             if let Some(new) = new.filter(|_| new != standing) {
@@ -869,6 +895,8 @@ mod tests {
     use super::*;
 
     const FAST: Duration = Duration::from_millis(100);
+    /// How long Mako waits after a ping before it sends the next one.
+    const PING: Duration = Duration::from_secs(2);
     const SLOW: Option<Duration> = Some(Duration::from_secs(10));
 
     /// A source that reads a stand-in, with a pace that a test can change.
@@ -910,7 +938,8 @@ mod tests {
       /// Waits until Mako has said these next, and nothing else.
       async fn hears(&mut self, next: &[&str]) {
         let count = self.seen + next.len();
-        clock::until(&format!("{next:?}"), || self.agent.script().heard.len() >= count).await;
+        let has_heard = |script: &stand_in::Script| script.heard.len() >= count;
+        self.agent.until(&format!("{next:?}"), has_heard).await;
         assert_eq!(self.agent.script().heard[self.seen..], *next);
         self.seen += next.len();
       }
@@ -922,7 +951,7 @@ mod tests {
       }
     }
 
-    /// A peer whose clock advances only when the test says so.
+    /// A peer whose clock advances only when the test says so. The test starts with a paused clock.
     struct Link {
       _clock: clock::Stopped,
       events: mpsc::UnboundedReceiver<Event>,
@@ -948,26 +977,24 @@ mod tests {
           .await
           .unwrap();
         socket.next().await.unwrap().unwrap();
-        Self {
+        let mut link = Self {
           _clock: stopped,
           events,
           socket,
-        }
+        };
+        // Mako counts the time to its first ping from here.
+        assert_eq!(link.snapshot().await, Latency::Pending);
+        link
       }
 
-      async fn ping(&mut self) -> Vec<u8> {
-        for _ in 0..1150 {
-          tokio::select! {
-            biased;
-            message = self.socket.next() => {
-              let Message::Ping(payload) = message.unwrap().unwrap() else { panic!("expected ping") };
-              return payload.to_vec();
-            }
-            () = tokio::task::yield_now() => {}
-          }
-          tokio::time::advance(Duration::from_millis(10)).await;
-        }
-        panic!("no ping")
+      /// The next ping, which is due after this time.
+      async fn ping(&mut self, time: Duration) -> Vec<u8> {
+        tokio::time::advance(time).await;
+        let message = timeout(LONG, self.socket.next()).await.unwrap();
+        let Message::Ping(payload) = message.unwrap().unwrap() else {
+          panic!("expected ping")
+        };
+        payload.to_vec()
       }
 
       async fn pong(&mut self, payload: Vec<u8>) {
@@ -1141,7 +1168,7 @@ mod tests {
       assert_eq!(start.elapsed().as_secs(), 15);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn it_asks_as_before_when_it_wants_every_snapshot() {
       let (wish, times) = connect_to_second_release(5, None, PATIENCE).await;
       assert_eq!(wish, r#"{"type":"stream","since":null,"updates":true}"#);
@@ -1173,15 +1200,18 @@ mod tests {
       assert_eq!(lab.agent.script().histories.len(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn it_asks_as_before_from_a_second_up() {
+      let _clock = clock::stop();
       let mut lab = Lab::start(Some(100), Some(SECOND)).await;
       lab.hears(&[r#"{"type":"stream","since":null,"updates":true}"#]).await;
-      for pace in [Some(SECOND * 5), None, Some(SECOND * 2)] {
+      // Mako follows a pace once it stood for a while.
+      for pace in [Some(SECOND * 5), None, Some(SECOND * 2), Some(FAST * 2)] {
         lab.wish.send_replace(pace);
-        tokio::time::sleep(FAST * 3).await;
+        lab.agent.until_read().await;
+        tokio::time::advance(FAST * 3).await;
+        lab.agent.until_read().await;
       }
-      lab.wish.send_replace(Some(FAST * 2));
       lab.hears(&[r#"{"type":"pace","interval_ms":200}"#]).await;
     }
 
@@ -1219,19 +1249,19 @@ mod tests {
       lab.hears(&[]).await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn it_drops_a_ping_after_the_reader_stalls() {
       let mut link = Link::start().await;
-      let number = link.ping().await;
+      let number = link.ping(PING).await;
       link.pong(number).await;
       tokio::time::advance(Duration::from_millis(300)).await;
       assert_eq!(link.snapshot().await, Latency::Busy);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn it_drops_a_ping_behind_a_large_history() {
       let mut link = Link::start().await;
-      let number = link.ping().await;
+      let number = link.ping(PING).await;
       link.pong(vec![]).await;
       let history = format!(
         r#"{{"type":"history","readings":[{{"at":1,"latency":5}}{}]}}"#,
@@ -1251,18 +1281,19 @@ mod tests {
       assert_eq!(link.snapshot().await, Latency::Busy);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn it_expires_an_unanswered_ping_and_resumes_on_the_next_answer() {
       let mut link = Link::start().await;
       assert_eq!(link.snapshot().await, Latency::Pending);
-      let first = link.ping().await;
+      let first = link.ping(PING).await;
       link.pong(first.clone()).await;
       let measured = link.snapshot().await;
       assert!(matches!(measured, Latency::Milliseconds(ms) if ms > 0.0));
-      let second = link.ping().await;
+      let second = link.ping(PING).await;
       link.pong(first).await;
       assert_eq!(link.snapshot().await, measured);
-      let third = link.ping().await;
+      // The second one has no answer for as long as Mako waits for one.
+      let third = link.ping(Duration::from_secs(10)).await;
       link.pong(second).await;
       assert_eq!(link.snapshot().await, Latency::NoAnswer);
       link.pong(third).await;
@@ -1285,7 +1316,7 @@ mod tests {
       }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn it_keeps_one_snapshot_in_ten_seconds_from_an_agent_that_sends_each_second() {
       let (wish, times) = connect_to_second_release(35, SLOW, SLOW_PATIENCE).await;
       assert_eq!(
@@ -1295,13 +1326,13 @@ mod tests {
       assert_eq!(times, [0, 10_000, 20_000, 30_000]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn it_measures_both_ways_on_a_quiet_link() {
       let mut link = Link::start().await;
       for delay in [40, 120] {
         let mut lowest = f64::INFINITY;
         for _ in 0..5 {
-          let number = link.ping().await;
+          let number = link.ping(PING).await;
           for _ in 0..2 {
             for _ in 0..delay / 10 {
               tokio::time::advance(Duration::from_millis(10)).await;

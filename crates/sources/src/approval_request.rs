@@ -309,7 +309,7 @@ mod tests {
   use super::*;
   use crate::{
     agent::stand_in::{Asked, StandIn},
-    clock, recorder,
+    recorder,
   };
 
   /// An agent that offers approval, and a Mako with a key.
@@ -359,7 +359,7 @@ mod tests {
     /// Waits until the agent got so many messages.
     async fn heard(&self, count: usize) {
       let what = format!("{count} messages");
-      clock::until(&what, || self.agent.script().heard.len() >= count).await;
+      self.agent.until(&what, |script| script.heard.len() >= count).await;
     }
   }
 
@@ -400,7 +400,11 @@ mod tests {
       #[tokio::test]
       async fn it_ends_the_connection_at_once_when_cancelled_or_dropped() {
         let lab = Lab::new().await;
-        let gone = || clock::until("the end of the request", || lab.agent.script().petitions.is_empty());
+        let gone = || {
+          lab
+            .agent
+            .until("the end of the request", |script| script.petitions.is_empty())
+        };
         let request = lab.ask().await.unwrap();
         assert_eq!(lab.agent.script().petitions.len(), 1);
         drop(request);
@@ -560,7 +564,7 @@ mod tests {
         let lab = Lab::silent().await;
         let (result, ()) = tokio::join!(lab.ask(), async {
           lab.heard(2).await;
-          tokio::time::sleep(Duration::from_millis(500)).await;
+          lab.agent.until_read().await;
           let heard = lab.agent.script().heard.clone();
           assert_eq!(heard.len(), 2);
           let commitment = commitment(&heard);
@@ -605,15 +609,24 @@ mod tests {
 
     /// An agent that gives so many signs of life, one every eight seconds, and then nothing more.
     async fn listen_to(signs: usize) -> (RequestEnd, u64) {
-      let signs = futures_util::stream::unfold(0, move |count| async move {
-        if count == signs {
-          std::future::pending::<()>().await;
-        }
-        tokio::time::sleep(Duration::from_secs(8)).await;
-        Some((Ok(Message::Ping(Default::default())), count + 1))
-      });
+      let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+      let messages =
+        futures_util::stream::unfold(receiver, async |mut receiver| Some((receiver.recv().await?, receiver)));
       let start = Instant::now();
-      let ending = listen(Box::pin(signs), start + WAIT + SPARE).await;
+      let live = async {
+        for _ in 0..signs {
+          for _ in 0..8 {
+            tokio::time::advance(Duration::from_secs(1)).await;
+          }
+          sender.send(Ok(Message::Ping(Default::default()))).unwrap();
+        }
+        std::future::pending().await
+      };
+      let ending = tokio::select! {
+        biased;
+        ending = listen(Box::pin(messages), start + WAIT + SPARE) => ending,
+        never = live => never,
+      };
       (ending, start.elapsed().as_secs())
     }
 
@@ -624,7 +637,7 @@ mod tests {
       };
       assert_eq!(listen_to(0).await, (broken.clone(), 25));
       assert_eq!(listen_to(10).await, (broken, 105));
-      assert_eq!(listen_to(usize::MAX).await, (RequestEnd::RanOut, 605));
+      assert_eq!(listen_to(100).await, (RequestEnd::RanOut, 605));
     }
   }
 }

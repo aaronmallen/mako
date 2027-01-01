@@ -1,47 +1,30 @@
 //! The clock of a test that talks to a real server or program.
 
-use std::time::{Duration, Instant};
+use std::{sync::mpsc, time::Duration};
 
-use tokio::task::{JoinHandle, spawn_blocking, yield_now};
+use tokio::{task::spawn_blocking, time::timeout};
+
+use crate::changes;
 
 /// Ends a test that hangs. No result may depend on it.
 pub const LONG: Duration = Duration::from_secs(120);
 
-/// A clock that as good as stands still until this is gone, so that none of Mako's own limits ends while a slow computer
-/// works. A test can still move it.
-pub struct Stopped(JoinHandle<()>);
+/// Holds the clock until it is gone.
+pub type Stopped = mpsc::Sender<()>;
 
-impl Drop for Stopped {
-  fn drop(&mut self) {
-    self.0.abort();
-    tokio::time::resume();
-  }
-}
-
+/// Keeps a paused clock where it is while nothing runs, so that none of Mako's own limits ends while a slow computer
+/// works. Only the test moves it then. A test should start with a paused clock and move it by whole milliseconds, since
+/// a wait that is over at once never ends between two of them.
+#[must_use]
 pub fn stop() -> Stopped {
-  tokio::time::pause();
-  // With nothing to run, the clock would jump to the next limit.
-  Stopped(tokio::spawn(async {
-    let start = Instant::now();
-    let mut moved = start;
-    while start.elapsed() < LONG {
-      // A wait that is over at once ends only with the next millisecond of the clock.
-      if moved.elapsed() > Duration::from_millis(20) {
-        tokio::time::advance(Duration::from_millis(1)).await;
-        moved = Instant::now();
-      }
-      yield_now().await;
-    }
-  }))
+  let (stopped, gone) = mpsc::channel();
+  // The clock jumps to no limit while this runs. A test that hangs gets its limits back in the end.
+  spawn_blocking(move || gone.recv_timeout(LONG));
+  stopped
 }
 
-/// Waits until this is true, whether the clock runs or not.
-pub async fn until(what: &str, is_true: impl Fn() -> bool) {
-  let start = Instant::now();
-  while !is_true() {
-    assert!(start.elapsed() < LONG, "waited in vain for {what}");
-    spawn_blocking(|| std::thread::sleep(Duration::from_millis(5)))
-      .await
-      .unwrap();
-  }
+/// Waits until this is so for a stand-in, and looks again after each change.
+pub async fn until(what: &str, is_so: impl FnMut() -> bool) {
+  let result = timeout(LONG, changes::until(is_so)).await;
+  assert!(result.is_ok(), "waited in vain for {what}");
 }

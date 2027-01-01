@@ -196,10 +196,7 @@ mod tests {
   use tokio::time::timeout;
 
   use super::*;
-  use crate::{
-    Source,
-    clock::{self, LONG},
-  };
+  use crate::{Source, clock::LONG};
 
   const FAST: Option<Duration> = Some(Duration::from_millis(100));
 
@@ -207,6 +204,8 @@ mod tests {
     use super::*;
 
     mod follow {
+      use futures_util::FutureExt;
+
       use super::*;
 
       async fn next(readers: &mut Readers) -> Snapshot {
@@ -214,14 +213,14 @@ mod tests {
       }
 
       #[tokio::test]
-      async fn it_goes_back_to_the_full_reading_and_ends_the_fast_ones() {
+      async fn it_goes_back_to_the_full_reading() {
         let mut readers = Readers::new(true, FAST);
         while next(&mut readers).await.tasks_pending() {}
         assert!(readers.full.is_none());
         readers.follow(None);
         let full = next(&mut readers).await;
         assert!(!full.gpus_pending() && !full.tasks_pending());
-        clock::until("the end of the fast ones", || Arc::strong_count(&readers.slower) == 1).await;
+        assert!(readers.fast.is_none());
         // It reads once a second again. Two may be there already, so their own times count.
         let (first, second) = (next(&mut readers).await, next(&mut readers).await);
         assert!(second.at() - first.at() > 900, "{} {}", first.at(), second.at());
@@ -254,7 +253,7 @@ mod tests {
         };
         next(&mut readers).await;
         readers.follow(None);
-        assert!(timeout(INTERVAL * 2, readers.next()).await.is_err());
+        assert!(readers.next().now_or_never().is_none());
         readers.follow(FAST);
         next(&mut readers).await;
       }
@@ -303,6 +302,20 @@ mod tests {
       assert_eq!(snapshot.latency(), Latency::Local);
       assert!(snapshot.core_count() > 0 && snapshot.memory().total() > 0);
       task.abort();
+    }
+  }
+
+  mod start_fast {
+    use super::*;
+
+    #[tokio::test]
+    async fn it_ends_once_nobody_listens() {
+      let mut readings = super::super::start_fast(FAST.unwrap(), Arc::new(Mutex::new(Slower::new(false))));
+      timeout(LONG, readings.recv()).await.unwrap().unwrap().unwrap();
+      readings.close();
+      // The channel ends with the thread, which has the only other end.
+      let end = async { while readings.recv().await.is_some() {} };
+      timeout(LONG, end).await.unwrap();
     }
   }
 }

@@ -673,6 +673,11 @@ Host key verification failed.\r
 
   #[cfg(unix)]
   mod run {
+    use std::{
+      fs::File,
+      io::{BufRead, Write},
+    };
+
     use mako_model::{Latency, SourceType};
     use pretty_assertions::assert_eq;
     use tokio::sync::{mpsc, watch};
@@ -682,6 +687,36 @@ Host key verification failed.\r
 
     const FAST: Duration = Duration::from_millis(100);
     const REFUSED: &str = "me@pi.lan: Permission denied (publickey).";
+
+    /// A named pipe between a test and the script of a host.
+    struct Pipe(File);
+
+    impl Pipe {
+      fn new(path: &Path) -> Self {
+        let status = std::process::Command::new("mkfifo").arg(path).status();
+        assert!(status.unwrap().success());
+        // With both ends here, it never looks closed to the script.
+        Self(File::options().read(true).write(true).open(path).unwrap())
+      }
+
+      /// Lets a script go on that reads a line.
+      fn go_on(&mut self) {
+        self.0.write_all(b"\n").unwrap();
+      }
+
+      /// Each line that a script writes.
+      fn lines(self) -> mpsc::UnboundedReceiver<String> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        std::thread::spawn(move || {
+          for line in std::io::BufReader::new(self.0).lines() {
+            if sender.send(line.unwrap()).is_err() {
+              return;
+            }
+          }
+        });
+        receiver
+      }
+    }
 
     /// Reads a host that answers each ping with its number, until a reading shows that an answer came. How long one took
     /// is for the tests of `Ping`.
@@ -737,14 +772,38 @@ Host key verification failed.\r
     async fn it_asks_again_after_each_answer_and_never_twice() {
       let folder = tempfile::tempdir().unwrap();
       let ssh = stand_in::StandIn::new(folder.path());
-      let asked = folder.path().join("asked");
+      let mut heard = Pipe::new(&folder.path().join("heard")).lines();
+      let mut turn = Pipe::new(&folder.path().join("turn"));
+      // The third answer waits for the test, and the host hears more requests meanwhile. What hears them outlives `ssh`,
+      // so it reads all that Mako wrote. An answer that nobody takes any more ends with its own shell.
       ssh.run(&format!(
-        "while read -r line && [ \"$line\" != serve ]; do :; done; echo Welcome.; echo '@@ ready Linux'; \
-         while read -r line; do case \"$line\" in ping\\ *) continue ;; esac; echo \"$line\" >> '{}'; [ \"$(wc -l < '{}')\" -lt 3 ] || continue; \
-         printf 'all %s\\n' '<' '|@@ uptime' \"|$(wc -l < '{}') 1\" '|@@ stat' '|cpu 1 1 1 1 1 1 1 1' '|@@ load' '|1 1 1' '>'; done",
-        asked.display(),
-        asked.display(),
-        asked.display()
+        r#"
+        cd '{}'
+        exec 3<&0 4>heard
+        trap '' PIPE
+        answer() (
+          printf 'all %s\n' '<' '|@@ uptime' "|$1 1" '|@@ stat' '|cpu 1 1 1 1 1 1 1 1' '|@@ load' '|1 1 1' '>'
+        )
+        while read -r line && [ "$line" != serve ]; do :; done
+        echo Welcome.
+        echo '@@ ready Linux'
+        count=0
+        {{
+          while read -r line; do
+            case "$line" in ping\ *) continue ;; esac
+            echo "$line" >&4
+            count=$((count + 1))
+            if [ $count = 3 ]; then
+              {{ read -r _ <turn; echo answers >&4; answer 3; }} &
+            else
+              answer $count
+            fi
+          done
+          echo end >&4
+        }} <&3 &
+        exec 3<&-
+        wait"#,
+        folder.path().display()
       ));
       let host = Target::new("pi", "pi.lan", SourceType::Ssh);
       let (sender, mut receiver) = mpsc::unbounded_channel();
@@ -752,20 +811,33 @@ Host key verification failed.\r
       let path = ssh.path();
       let mut pace = Pace::new(None);
       let run = super::super::run(&path, &host, &mut pace, &mut reporter);
-      let count = || std::fs::read_to_string(&asked).unwrap_or_default().lines().count();
-      tokio::select! {
+      let listen = async {
+        let mut lines = Vec::new();
+        for _ in 0..3 {
+          lines.push(heard.recv().await.unwrap());
+        }
+        assert!(matches!(receiver.recv().await, Some(Event::Connected(_))));
+        assert!(matches!(receiver.recv().await, Some(Event::Snapshot(_))));
+        tokio::time::pause();
+        let stopped = clock::stop();
+        tokio::time::advance(REST * 2).await;
+        turn.go_on();
+        lines.push(heard.recv().await.unwrap());
+        assert!(matches!(receiver.recv().await, Some(Event::Snapshot(_))));
+        // This clock stopped between two milliseconds.
+        tokio::time::advance(REST + Duration::from_millis(1)).await;
+        lines.push(heard.recv().await.unwrap());
+        (lines, stopped)
+      };
+      let (mut lines, _stopped) = tokio::select! {
         end = run => panic!("{end:?}"),
-        // The third request gets no answer, so no other one follows.
-        () = async {
-          clock::until("three requests", || count() == 3).await;
-          tokio::time::sleep(REST * 2).await;
-        } => {}
+        lines = timeout(LONG, listen) => lines.unwrap(),
+      };
+      while lines.last().unwrap() != "end" {
+        lines.push(timeout(LONG, heard.recv()).await.unwrap().unwrap());
       }
-      assert_eq!(std::fs::read_to_string(&asked).unwrap(), Group::All.request().repeat(3));
-      assert!(matches!(receiver.recv().await, Some(Event::Connected(_))));
-      assert!(matches!(receiver.recv().await, Some(Event::Snapshot(_))));
-      drop(reporter);
-      assert!(receiver.recv().await.is_none());
+      let request = Group::All.request().trim_end();
+      assert_eq!(lines, [request, request, request, "answers", request, "end"]);
     }
 
     #[cfg(target_os = "linux")]
@@ -823,7 +895,7 @@ Host key verification failed.\r
       task.abort();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn it_ends_a_connection_that_sends_a_sample_with_no_end() {
       for output in ["yes", "tr '\\0' x </dev/zero"] {
         let folder = tempfile::tempdir().unwrap();
@@ -838,41 +910,46 @@ Host key verification failed.\r
       }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn it_loses_a_host_that_sends_no_reading() {
+      // Each says when it has done a turn. One that prints then prints more than a pipe holds, so Mako has read of it.
       for script in [
-        "exec sleep 60",
-        "while echo Welcome.; do sleep 0.01; done",
-        "echo '@@ ready Linux'; while echo '@@ pong 1'; do sleep 0.01; done",
-        // It answers for the GPUs alone.
+        "turns :",
+        "turns 'yes Welcome. | head -n 20000'",
+        "echo '@@ ready Linux'; turns \"yes '@@ pong 1' | head -n 20000\"",
+        // It answers for the GPUs alone. Mako asks again only once it has read the answer.
         "echo '@@ ready Linux'; while read -r word group; do \
-         [ \"$word $group\" != 'read gpu' ] || printf 'gpu <\\ngpu >\\n'; done",
+         [ \"$word $group\" != 'read gpu' ] || { printf 'gpu <\\ngpu >\\n'; echo >&4; }; done",
       ] {
+        let _stopped = clock::stop();
         let folder = tempfile::tempdir().unwrap();
         let ssh = stand_in::StandIn::new(folder.path());
-        ssh.run(script);
+        let mut heard = Pipe::new(&folder.path().join("heard")).lines();
+        let mut turn = Pipe::new(&folder.path().join("turn"));
+        ssh.run(&format!(
+          "cd '{}'; exec 4>heard; turns() {{ while read -r _; do eval \"$1\"; echo >&4; done <turn; }}\n{script}",
+          folder.path().display()
+        ));
         let host = Target::new("pi", "pi.lan", SourceType::Ssh);
         let mut reporter = Reporter::new(mpsc::unbounded_channel().0, None);
         let path = ssh.path();
         let mut pace = Pace::new(Some(watch::channel(Some(FAST)).1));
-        let run = super::super::run(&path, &host, &mut pace, &mut reporter);
-        pin!(run);
-        // Lets real lines come between the steps of the clock.
-        tokio::time::pause();
-        let mut waited = 0;
-        let end = loop {
-          tokio::select! {
-            biased;
-            end = &mut run => break end,
-            _ = tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(50))) => {
-              tokio::time::advance(Duration::from_secs(5)).await;
-              waited += 5;
-            }
+        let start = Instant::now();
+        let turns = async {
+          for _ in 0..20 {
+            turn.go_on();
+            heard.recv().await.unwrap();
+            tokio::time::advance(Duration::from_secs(5)).await;
           }
         };
-        tokio::time::resume();
+        let end = tokio::select! {
+          biased;
+          end = super::super::run(&path, &host, &mut pace, &mut reporter) => end,
+          () = turns => panic!("{script}: it still waits"),
+        };
         assert_eq!(end.unwrap_err().to_string(), "the host stopped answering");
-        assert!((45..=50).contains(&waited), "{waited}");
+        let waited = start.elapsed().as_secs();
+        assert!((45..=50).contains(&waited), "{script}: {waited}");
       }
     }
 

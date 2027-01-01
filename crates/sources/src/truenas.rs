@@ -402,7 +402,7 @@ mod tests {
   use zeroize::Zeroizing;
 
   use super::{
-    stand_in::{Answer, Authority, Certificate, KEY, Nonces, OLDER, OWNER, OnPing, StandIn},
+    stand_in::{Answer, Authority, Certificate, KEY, Nonces, OLDER, OWNER, OnPing, Script, StandIn},
     *,
   };
   use crate::{
@@ -415,6 +415,10 @@ mod tests {
 
     use super::*;
 
+    /// How long Mako waits after a ping before it sends the next one.
+    const PING: Duration = Duration::from_secs(2);
+
+    /// A server whose clock advances only when the test says so. The test starts with a paused clock.
     struct Link {
       _clock: clock::Stopped,
       events: mpsc::UnboundedReceiver<Event>,
@@ -445,18 +449,15 @@ mod tests {
         }
       }
 
+      async fn event(&mut self) -> Event {
+        timeout(LONG, self.events.recv()).await.unwrap().unwrap()
+      }
+
+      /// The latency in the next snapshot. The server sends one after each ping that it does not answer as usual.
       async fn sample(&mut self) -> Latency {
-        let start = Instant::now();
         loop {
-          assert!(start.elapsed() < Duration::from_secs(40));
-          tokio::time::advance(Duration::from_millis(10)).await;
-          for _ in 0..5 {
-            tokio::task::yield_now().await;
-          }
-          while let Ok(event) = self.events.try_recv() {
-            if let Event::Snapshot(snapshot) = event {
-              return snapshot.latency();
-            }
+          if let Event::Snapshot(snapshot) = self.event().await {
+            return snapshot.latency();
           }
         }
       }
@@ -536,15 +537,13 @@ mod tests {
       let source = Source::new(host).with_token(Some(Zeroizing::new(KEY.into())));
       let stopped = clock::stop();
       let task = tokio::spawn(source.run(sender));
-      clock::until(method, || nas.calls(method) > 0).await;
+      let has_called = |script: &Script| script.received.iter().any(|(received, _)| received == method);
+      nas.until(method, has_called).await;
       let start = Instant::now();
       let found = 'found: loop {
         assert!(start.elapsed() < Duration::from_secs(60), "nothing came");
-        // The clock stands still while a blocking task runs, which gives the sockets time to deliver.
-        tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(5)))
-          .await
-          .unwrap();
         tokio::time::advance(Duration::from_millis(250)).await;
+        nas.settle().await;
         while let Ok(event) = receiver.try_recv() {
           match event {
             Event::Snapshot(snapshot) => {
@@ -586,7 +585,7 @@ mod tests {
       nas.on("auth.login_with_api_key", |_| Answer::HangUp);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn it_asks_again_for_containers_after_a_failure_that_passes() {
       for failure in [
         Answer::Silence,
@@ -611,7 +610,7 @@ mod tests {
       }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn it_asks_again_when_an_answer_never_comes() {
       let nas = StandIn::start(OLDER).await;
       let mut is_first = true;
@@ -627,7 +626,7 @@ mod tests {
       assert!((29..40).contains(&seconds), "{seconds}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn it_asks_once_for_containers_that_it_may_not_list() {
       for code in [-32001, -32601] {
         let nas = StandIn::start(NEWEST).await;
@@ -643,14 +642,15 @@ mod tests {
       }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn it_drops_a_ping_behind_a_large_reply() {
       let mut link = Link::start(OLDER).await;
       link.nas.script().on_ping = OnPing::Large;
+      tokio::time::advance(PING).await;
       assert_eq!(link.sample().await, Latency::Busy);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn it_drops_the_usage_of_apps_and_containers_when_their_stream_ends() {
       for ended in ["app.stats", "container.metrics"] {
         let nas = StandIn::start(NEWEST).await;
@@ -762,17 +762,16 @@ mod tests {
       ));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn it_keeps_stats_when_pings_go_unanswered() {
       let mut link = Link::start(OLDER).await;
       link.nas.script().on_ping = OnPing::Silence;
+      tokio::time::advance(PING).await;
       assert_eq!(link.sample().await, Latency::Pending);
-      while link.nas.script().pings < 2 {
-        if link.sample().await == Latency::NoAnswer {
-          break;
-        }
-      }
+      // Mako waits no longer than this for an answer.
+      tokio::time::advance(Duration::from_secs(10)).await;
       assert_eq!(link.sample().await, Latency::NoAnswer);
+      link.nas.until("a second ping", |script| script.pings == 2).await;
       assert_eq!(link.nas.calls("auth.login_with_api_key"), 1);
     }
 
@@ -853,21 +852,20 @@ mod tests {
       assert_eq!(containers[1].state(), AppState::Suspended);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn it_measures_both_ways_on_each_version() {
       for version in [OLDER, NEWEST] {
         let mut link = Link::start(version).await;
-        link.nas.on("app.query", |_| Answer::Silence);
-        for delay in [40, 120] {
-          link.nas.script().on_ping = OnPing::Delay(Duration::from_millis(delay));
-          let mut lowest = f64::INFINITY;
-          for _ in 0..5 {
-            if let Latency::Milliseconds(ms) = link.sample().await {
-              lowest = lowest.min(ms);
-            }
+        link.nas.script().on_ping = OnPing::Hold;
+        for (count, round_trip) in [(1, 80), (2, 240)] {
+          tokio::time::advance(PING).await;
+          link.nas.until("a ping", |script| script.pings == count).await;
+          for _ in 0..round_trip / 10 {
+            tokio::time::advance(Duration::from_millis(10)).await;
           }
-          let round_trip = (delay * 2) as f64;
-          assert!((round_trip..=round_trip + 50.0).contains(&lowest), "{version} {lowest}");
+          link.nas.answer_ping();
+          let latency = link.sample().await;
+          assert_eq!(latency, Latency::Milliseconds(f64::from(round_trip)), "{version}");
         }
       }
     }
@@ -1126,12 +1124,19 @@ mod tests {
       assert_eq!(script.received[2].1[0]["scram_type"], "CLIENT_FIRST_MESSAGE");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn it_stops_pinging_after_two_connections_end_at_the_first_ping() {
       let mut link = Link::start(OLDER).await;
       link.nas.script().on_ping = OnPing::HangUp;
-      assert_eq!(link.sample().await, Latency::Pending);
-      assert_eq!(link.sample().await, Latency::NoAnswer);
+      for latency in [Latency::Pending, Latency::NoAnswer] {
+        tokio::time::advance(PING).await;
+        while !matches!(link.event().await, Event::Disconnected { .. }) {}
+        // Mako tries again after this time.
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert_eq!(link.sample().await, latency);
+      }
+      // By now it has asked for the apps once more, and the live stats come with them.
+      tokio::time::advance(Duration::from_secs(10)).await;
       assert_eq!(link.sample().await, Latency::NoAnswer);
       assert_eq!(link.nas.script().pings, 2);
       assert_eq!(link.nas.calls("auth.login_with_api_key"), 3);
@@ -1223,7 +1228,7 @@ mod tests {
       }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn it_takes_an_answer_that_comes_after_the_next_requests() {
       let nas = StandIn::start(OLDER).await;
       nas.on("app.query", |_| {

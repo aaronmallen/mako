@@ -111,6 +111,8 @@ impl Certificate {
 pub enum OnPing {
   Delay(Duration),
   HangUp,
+  /// Answers once the test calls `answer_ping`.
+  Hold,
   Large,
   Silence,
   Usual,
@@ -156,6 +158,22 @@ type Handler = Box<dyn FnMut(&Value) -> Answer + Send>;
 pub enum Nonces {
   JoinedBytes,
   JoinedText,
+}
+
+/// Counts a connection for as long as it is open.
+struct Open<'a>(&'a Mutex<Script>);
+
+impl<'a> Open<'a> {
+  fn new(script: &'a Mutex<Script>) -> Self {
+    lock(script).open += 1;
+    Self(script)
+  }
+}
+
+impl Drop for Open<'_> {
+  fn drop(&mut self) {
+    lock(self.0).open -= 1;
+  }
 }
 
 /// The server's side of one login that sends no key.
@@ -214,6 +232,8 @@ impl Scram {
 }
 
 pub struct Script {
+  /// Lets a ping have its answer.
+  answer_ping: Arc<Notify>,
   /// Whether the user has two-factor login.
   pub asks_for_code: bool,
   /// Absent for a server that speaks plain HTTP.
@@ -222,13 +242,19 @@ pub struct Script {
   hang_up: Arc<Notify>,
   /// The key that it takes, and who owns that.
   pub key: (String, String),
+  /// Has the connection send a ping of its own.
+  knock: Arc<Notify>,
   /// Takes the place of the certificate after one connection.
   pub next_certificate: Option<Certificate>,
   pub nonces: Nonces,
   pub on_ping: OnPing,
+  /// How many connections are open.
+  open: usize,
   /// The path of each connection that came, refused ones too.
   pub paths: Vec<String>,
   pub pings: usize,
+  /// How many answers came to a ping.
+  pongs: usize,
   /// The method and the parameters of each call, in order.
   pub received: Vec<(String, Value)>,
   /// The live stats: the name of each collection and its fields. One without fields ends.
@@ -249,16 +275,20 @@ impl StandIn {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let script = Arc::new(Mutex::new(Script {
+      answer_ping: Arc::default(),
       asks_for_code: false,
       certificate: Some(Certificate::self_signed()),
       handlers: HashMap::new(),
       hang_up: Arc::default(),
       key: (KEY.into(), OWNER.into()),
+      knock: Arc::default(),
       next_certificate: None,
       nonces: Nonces::JoinedText,
       on_ping: OnPing::Usual,
+      open: 0,
       paths: Vec::new(),
       pings: 0,
+      pongs: 0,
       received: Vec::new(),
       updates: updates().into(),
       versions: HashMap::from([(version, StatusCode::OK)]),
@@ -295,6 +325,11 @@ impl StandIn {
     }
   }
 
+  /// Answers the ping that `OnPing::Hold` holds, or the next one.
+  pub fn answer_ping(&self) {
+    self.script().answer_ping.notify_one();
+  }
+
   /// How many calls came to these methods.
   pub fn calls(&self, method: &str) -> usize {
     self
@@ -313,10 +348,17 @@ impl StandIn {
   }
 
   /// Closes every open connection.
+  #[cfg(test)]
   pub async fn hang_up(&self) {
-    let hang_up = self.script().hang_up.clone();
-    hang_up.notify_waiters();
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    self.script().hang_up.notify_waiters();
+    self
+      .until("the end of every connection", |script| script.open == 0)
+      .await;
+  }
+
+  /// Has the one connection that is open send a ping of its own.
+  pub fn knock(&self) {
+    self.script().knock.notify_one();
   }
 
   pub fn on(&self, method: &'static str, handler: impl FnMut(&Value) -> Answer + Send + 'static) {
@@ -325,6 +367,22 @@ impl StandIn {
 
   pub fn script(&self) -> Guard<'_, Script> {
     lock(&self.script)
+  }
+
+  /// Waits until Mako has done all that is due: it asked, heard the answer, and did what came of that.
+  #[cfg(test)]
+  pub async fn settle(&self) {
+    for _ in 0..3 {
+      let count = self.script().pongs;
+      self.knock();
+      self.until("an answer to a ping", |script| script.pongs > count).await;
+    }
+  }
+
+  /// Waits until this is true.
+  #[cfg(test)]
+  pub async fn until(&self, what: &str, is_true: impl Fn(&Script) -> bool) {
+    crate::clock::until(what, || is_true(&self.script())).await;
   }
 }
 
@@ -398,7 +456,13 @@ async fn send_updates(socket: &mut WebSocketStream<impl AsyncRead + AsyncWrite +
 }
 
 async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script>) {
-  let hang_up = lock(script).hang_up.clone();
+  let (answer_ping, hang_up, knock) = {
+    let script = lock(script);
+    (script.answer_ping.clone(), script.hang_up.clone(), script.knock.clone())
+  };
+  // It hears of an end that comes while it answers something, too.
+  let mut end = std::pin::pin!(hang_up.notified());
+  let _open = Open::new(script);
   let is_newest = AtomicBool::new(false);
   let choose = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
     let path = request.uri().path().to_owned();
@@ -425,7 +489,11 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
   let mut timer = interval(Duration::from_secs(2));
   loop {
     let message = tokio::select! {
-      () = hang_up.notified() => return,
+      () = &mut end => return,
+      () = knock.notified() => {
+        let _ = socket.send(Message::Ping(Default::default())).await;
+        continue;
+      }
       _ = timer.tick(), if late.is_some() => {
         if let Some((_, answer)) = late.take_if(|(at, _)| *at <= Instant::now()) {
           let _ = socket.send(Message::text(answer.to_string())).await;
@@ -435,6 +503,10 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
       }
       message = socket.next() => message,
     };
+    if let Some(Ok(Message::Pong(_))) = message {
+      lock(script).pongs += 1;
+      continue;
+    }
     if let Some(Ok(Message::Ping(payload))) = message {
       let action = {
         let mut script = lock(script);
@@ -448,6 +520,13 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
           let _ = socket.flush().await;
         }
         OnPing::HangUp => return,
+        OnPing::Hold => {
+          tokio::select! {
+            () = &mut end => return,
+            () = answer_ping.notified() => {}
+          }
+          let _ = socket.flush().await;
+        }
         OnPing::Large | OnPing::Silence => {
           // Replace the automatic answer with one that has no matching number.
           let _ = socket.send(Message::Pong(Default::default())).await;
