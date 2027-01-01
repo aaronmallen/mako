@@ -69,7 +69,11 @@ start() {
     "$HOME/.local/bin/mako-agent" >/dev/null 2>>"$log" &
   echo $! >"$LAB/pid"
 }
-runs() { [ -f "$LAB/pid" ] && kill -0 "$(cat "$LAB/pid")" 2>/dev/null; }
+# In a container without an init, a process that ended keeps its ID. It does not run any more.
+runs() {
+  [ -f "$LAB/pid" ] && kill -0 "$(cat "$LAB/pid")" 2>/dev/null &&
+    ! grep -qs '^State:[[:space:]]*Z' "/proc/$(cat "$LAB/pid")/status"
+}
 "#;
 
 const SYSTEMCTL: &str = r#"
