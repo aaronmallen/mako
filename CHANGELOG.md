@@ -58,6 +58,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - When `mako-agent` cannot read its list of approvals, it now says why. It called the list damaged and told you to
   delete it, although it could be sound.
 - `mako-agent approvals` no longer counts an approval that you took back while the agent could not save that.
+- When SSH to a host fails, Mako shows why also if the host greets you in an encoding other than UTF-8. It showed only
+  "connection closed".
 
 ### Security
 

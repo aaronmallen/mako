@@ -197,11 +197,11 @@ pub async fn run(program: &Path, host: &Target, pace: &mut Pace, reporter: &mut 
   })
 }
 
-/// What `ssh` or the host complained about.
+/// What `ssh` or the host complained about. A host can send a text of its own in any encoding.
 async fn complaint(stderr: impl AsyncReadExt + Unpin) -> String {
-  let mut text = String::new();
-  let _ = stderr.take(64 * 1024).read_to_string(&mut text).await;
-  text
+  let mut bytes = Vec::new();
+  let _ = stderr.take(64 * 1024).read_to_end(&mut bytes).await;
+  String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// Says why `ssh` ended before the host sent anything. It ends with the same number for a refused login and for a host
@@ -387,6 +387,18 @@ pub mod stand_in {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  mod complaint {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn it_keeps_what_follows_a_text_in_another_encoding() {
+      let text = super::super::complaint(&b"Gr\xfc\xdfe\nPermission denied (publickey).\n"[..]).await;
+      assert_eq!(last_line(&text), "Permission denied (publickey).");
+    }
+  }
 
   mod explain {
     use pretty_assertions::assert_eq;
