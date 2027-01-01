@@ -5,10 +5,18 @@ Mako has one look. Its values stand in one place, so that a new look changes the
 - The colors are in `Palette`, in `crates/desktop/src/palette.rs`.
 - The sizes, corners, gaps and the shadow are in `crates/desktop/src/ui.rs` and `ui/`. Nothing in there knows `Mako`, a
   screen or a host.
-- `crates/desktop/src/widget.rs` holds what is left of the older shared parts. New parts go in `ui/`.
+- The font is in `crates/desktop/src/fonts.rs`, as `TEXT_FONT`.
 
 **A screen sets no border, corner, shadow or text size itself.** It puts parts together and gives them gaps. When a part
 looks wrong on one screen, change the part.
+
+`mise run lint` holds you to that. `crates/desktop/clippy.toml` names each method of gpui that sets one of the four, and
+Clippy fails where a file outside `ui` calls it. When the lint stops you, take a part or add one.
+
+- An exception needs `#[expect(clippy::disallowed_methods, reason = "..")]` on the smallest item that holds it. `ui.rs`
+  has one for all parts. The only other one, in `tests/icons.rs`, measures signs beside text of a known size.
+- The lint does not see most tests on macOS, since they do not build there.
+- When an update of gpui adds such a method, add it to `clippy.toml`.
 
 ## Colors
 
@@ -41,36 +49,49 @@ such text on `panel` or `wash`, or use `text`.
 
 Text grows with the text size of the user, and all else here stays as it is.
 
-| Call                                        | Size  | For                                           |
-| ------------------------------------------- | ----- | --------------------------------------------- |
-| `.text_size(ui::text::PAGE_TITLE)`          | 21.6  | The title of a page                           |
-| `.text_size(ui::text::FIGURE)`              | 20.8  | A number that stands out                      |
-| `.text_size(ui::text::TEXT)`                | 16    | Normal text                                   |
-| `.text_size(ui::text::TITLE)`               | 15.6  | The title of a section                        |
-| `.text_size(ui::text::BUTTON)`              | 15.2  | The name of a button, a tab or a choice       |
-| `.text_size(ui::text::HINT)`                | 14.4  | A hint, a label or a line that explains       |
-| `.text_size(ui::text::CODE)`                | 15    | Code in a block of its own                    |
-| `.text_size(ui::text::BADGE)`               | 13.6  | A badge, a count or the scale of a graph      |
-| `.text_size(ui::text::HEADINGS[level - 1])` | 22.4  | A heading in a text that somebody wrote, down |
-|                                             |       | to 16.8 for the fourth level and below        |
-| `.rounded(ui::corner::SECTION)`             | 28    | A section of a page                           |
-| `.rounded(ui::corner::FLOATING)`            | 18    | A list, a hint or a window that opens         |
-| `.rounded(ui::corner::BOX)`                 | 16    | A box or a field inside a section             |
-| `.rounded(ui::corner::BADGE)`               | 12    | A badge, or a button of the window            |
-| `.rounded(ui::corner::FULL)`                | round | A button or a bar                             |
-| `.gap(ui::gap::SECTION)`                    | 24    | Between two sections                          |
-| `.px(ui::gap::EDGE)`                        | 20    | From the sides of a box to its content        |
-| `.gap(ui::gap::GROUP)`                      | 16    | Between groups of one section                 |
-| `.gap(ui::gap::ROW)`                        | 12    | Between the parts of a row                    |
-| `.gap(ui::gap::WORD)`                       | 8     | Between an icon and its word, or two buttons  |
-| `.gap(ui::gap::TIGHT)`                      | 4     | Between lines or choices that belong together |
-| `.shadow(ui::shadow::soft(palette.shadow))` |       | A layer that floats, and nothing else         |
+A screen gives its text a size by what the text is for, with the trait `ui::TextRole`:
 
+| Call                   | Size | For                                                                                  |
+| ---------------------- | ---- | ------------------------------------------------------------------------------------ |
+| `.text_figure()`       | 20.8 | A number that stands out                                                             |
+| `.text_brand()`        | 19.2 | The name "Mako" in the header, and nothing else                                      |
+| `.text_normal()`       | 16   | Normal text                                                                          |
+| `.text_button()`       | 15.2 | The name of a button, a tab or a choice                                              |
+| `.text_code()`         | 15   | Code in a block of its own                                                           |
+| `.text_hint()`         | 14.4 | A hint, a label or a line that explains                                              |
+| `.text_badge()`        | 13.6 | A badge, a count or the scale of a graph                                             |
+| `.text_heading(level)` | 22.4 | A heading in a text that somebody wrote, down to 16.8 for the fourth level and below |
+
+Gaps are for everyone:
+
+| Call                     | Size | For                                           |
+| ------------------------ | ---- | --------------------------------------------- |
+| `.gap(ui::gap::SECTION)` | 24   | Between two sections                          |
+| `.px(ui::gap::EDGE)`     | 20   | From the sides of a box to its content        |
+| `.gap(ui::gap::GROUP)`   | 16   | Between groups of one section                 |
+| `.gap(ui::gap::ROW)`     | 12   | Between the parts of a row                    |
+| `.gap(ui::gap::WORD)`    | 8    | Between an icon and its word, or two buttons  |
+| `.gap(ui::gap::TIGHT)`   | 4    | Between lines or choices that belong together |
+
+These are for the parts in `ui/` alone:
+
+| Value                              | Size  | For                                                                    |
+| ---------------------------------- | ----- | ---------------------------------------------------------------------- |
+| `ui::text::PAGE_TITLE`             | 21.6  | The title of a page, in `section::page_title`                          |
+| `ui::text::TITLE`                  | 15.6  | The title of a section, in `section::panel_title` and `section::title` |
+| `ui::corner::SECTION`              | 28    | A section of a page                                                    |
+| `ui::corner::FLOATING`             | 18    | A list, a hint or a window that opens                                  |
+| `ui::corner::BOX`                  | 16    | A box or a field inside a section                                      |
+| `ui::corner::BADGE`                | 12    | A badge, or a button of the window                                     |
+| `ui::corner::FULL`                 | round | A button or a bar                                                      |
+| `ui::shadow::soft(palette.shadow)` |       | A layer that floats, and nothing else                                  |
+
+- `ui::scaled(size)` is a size of the design that grows with the text, for what is no text. It is for widths, heights
+  and icons.
+- `ui::text::strong(..)` makes text bold, such as a value beside its name.
 - The content of every box and table starts and ends at `gap::EDGE`: icon, title, graph scale, cells.
 - Titles are bold. The names of buttons are semibold.
 - `palette.text_width(..)` gives a width that holds text. It grows with the text and allows for a wider font.
-- `palette.text_size(..)` takes a size of the older design, and so does `heading(.., size, ..)`. Use neither in new
-  code.
 
 ## Icons
 
@@ -102,10 +123,12 @@ capitals.
 - `ui::signs::status(text, is_unsaved)` is the line beside a button that saves. A pen stands before "Not saved yet".
 - `ui::signs::arrows(text, color)` is such a text on one line in a color. `ui::signs::parts(..)` is a line that breaks
   only between its parts, with room for numbers that change.
+- Do not center such a text or put it at the right when it can wrap: its drawings would stand in the wrong place. No
+  screen does so now. `signs::arrows`, which never wraps, can stand anywhere.
 
 ## Parts
 
-Each takes the palette last. `widget.rs` gives the older ones under their old names too.
+Each that needs a color takes the palette last.
 
 | Part                                         | For                                                                   |
 | -------------------------------------------- | --------------------------------------------------------------------- |
@@ -117,8 +140,10 @@ Each takes the palette last. `widget.rs` gives the older ones under their old na
 | `section::piece(Piece::Top, ..)`             | One part of a section whose rows are drawn one by one                 |
 | `section::page_title(text, ..)`              | The title of a page, such as the name of a host                       |
 | `section::boxed(edge, ..)`                   | A box inside a section, with an edge in this color                    |
-| `section::dashed(palette)`                   | The same box with a dashed edge, for how things stand or a first step |
+| `section::dashed_box(palette)`               | The same box with a dashed edge, for how things stand or a first step |
 | `section::well(palette)`                     | A box for code or a diagram, in the color of the page and no edge     |
+| `section::handle(title, hint, ..)`           | The title or the icon that moves its whole box. You add the drag      |
+| `section::top(part)`                         | Gives what fills the top of a box its round corners                   |
 | `row::row(words, aside, ..)`                 | A row with words, and something at its right                          |
 | `row::words(name, hint, ..)`                 | The name of a row with a hint under it, and what you add below        |
 | `row::hint(words, ..)`                       | Smaller words that explain something, on a line of their own          |
@@ -127,6 +152,7 @@ Each takes the palette last. `widget.rs` gives the older ones under their old na
 | `row::opens(id, label, ..)`                  | A row that opens something. You give it the keyboard                  |
 | `row::note(palette)`                         | A line of a list that is no row of it, between two dashed lines       |
 | `row::ring(row, ..)`                         | Shows the keyboard on a row or a box that takes it                    |
+| `row::held(part, ..)`                        | The same ring on a box while something inside it has the keyboard     |
 | `table::head`, `row`, `last_row`, `cell`     | A table. `last_row` is for a row with a fill at the foot of a section |
 | `empty::empty(id, title, body, ..)`          | What stands where there is nothing to list                            |
 | `bar::bar(percent, ..)`, `bar::colored`      | A bar in `accent`, or in a color of its own                           |
@@ -139,6 +165,7 @@ Each takes the palette last. `widget.rs` gives the older ones under their old na
 | `quote::yours(label, text, ..)`              | Words of the user, with a thick rule at the left and a pen            |
 | `quote::outside(label, text, ..)`            | Words that came from outside Mako, with a double rule                 |
 | `quote::under(palette)`                      | What belongs to the line above it, with a thin rule                   |
+| `quote::rule(palette)`                       | The rule at the left of a quote in a text that somebody wrote         |
 | `notice::words(tone, title, ..)`             | The words of a notice that is a row of a section                      |
 | `notice::command(text, ..)`                  | Something to type in a terminal                                       |
 | `notice::strip(tone, title, lines, ..)`      | A notice under the header. You add its button, role and spoken words  |
@@ -154,6 +181,12 @@ Each takes the palette last. `widget.rs` gives the older ones under their old na
 | `field::picker(id, label, picked, ..)`       | The button that opens a list, with what is picked                     |
 | `graph::graph(id, lines, look, area, ..)`    | A graph as wide as its box. You give it a height                      |
 | `graph::times(labels, ..)`                   | The times under a graph, for one that has them                        |
+| `graph::moment(time, ..)`                    | The time at the top of the box at the pointer                         |
+| `graph::key(color, ..)`                      | The dot before a name in that box, dashed when there is no reading    |
+| `graph::mark(color, is_nearest, ..)`         | The dot on a line at the pointer                                      |
+| `edge::bar(is_flat, color)`                  | The bar that shows in an edge that somebody can drag                  |
+| `edge::chip(id, size, color, ..)`            | The size that such an edge gives while it changes                     |
+| `edge::ring(edge, ..)`                       | Shows the keyboard on such an edge                                    |
 
 - A field shows the keyboard with a ring by itself. `.wrong(true)` colors its edge, and the words go to `field::field`,
   which draws them under the input. The ids of its lines are `<id>-error` and `<id>-hint`.
@@ -204,6 +237,7 @@ A `Line` in `crates/desktop/src/chart.rs` holds the readings of one line, and a 
 | `tabs::pills(id, label, pills)`             | The tabs at the top of a box, `gap::WORD` from its edges              |
 | `tabs::pill(id, tab, icon, state, ..)`      | One of them. The open one has `wash`                                  |
 | `tabs::landing(is_after, palette)`          | The half of a pill that takes a dragged tab, with a mark at its edge  |
+| `tabs::moving(sign, name, palette)`         | What the pointer shows of a dragged tab or panel. You set the font    |
 | `tabs::page(name, is_open, palette)`        | The name of a page in the header. You set the room at its sides       |
 | `tabs::Tab`                                 | The name of a tab, its count and its mark, for the eye and the ear    |
 | `tabs::next(key, all, chosen)`              | Where Left, Right, Home and End lead                                  |
@@ -221,6 +255,7 @@ A `Line` in `crates/desktop/src/chart.rs` holds the readings of one line, and a 
 | `drop::zone::<D>(id, words, is_open, ..)` | A place that takes a dragged `D`, or that says in words why it does not      |
 | `drop::in_view(places, page)`             | Lays the places over a part, as far as the page shows it                     |
 | `drop::edge(palette)`                     | The dashed edge of a head that takes a drop too. The head needs `relative()` |
+| `drop::cover(is_whole, palette)`          | What lies over a box while its places show, or over its foot alone           |
 
 - Give `on_drop` only to a zone that is open. One that is not says "Row is full" or "It is here now".
 - `places` and `only_place` in `screens/overview.rs` put the zones of a box together for Overview and for a host.
@@ -238,6 +273,7 @@ A `Line` in `crates/desktop/src/chart.rs` holds the readings of one line, and a 
 | `tooltip(text, palette)`                    | A hint, for `.tooltip(..)`. It draws arrows as `ui::signs` does          |
 | `layer::surface(palette)`                   | The look of a layer: its fill, edge, corners and shadow                  |
 | `layer::by(corner, priority, build)`        | A layer beside a part, which never leaves the window                     |
+| `layer::shade()`                            | What covers the page behind a layer as large as the window               |
 | `scroll::upright(id, list, handle)`         | A list with its scroll bar, from `scroll.rs`                             |
 
 - `menu` closes the list on a press elsewhere, on Esc and on a Tab that leaves it. Esc closes the list alone and gives
@@ -259,9 +295,10 @@ that follows its corners and moves nothing, and a click on it leaves the focus w
 | `marked(button, palette)`                | A button that is switched on, or that somebody should see           |
 | `dashed(part, edge)`                     | A plain button for what happens once, or a badge or mark for less   |
 | `line_toggle(id, label, is_on, ..)`      | A toggle as low as its line, such as an app in a list               |
-| `round_button(..)`, `gem_button(..)`     | A button with one icon or sign, or with the mark of a host          |
+| `round_button(..)`, `dot_button(..)`     | A button with one icon or sign, or with the mark of a host          |
 | `card(id, label, palette)`               | A large button that says more than its name, as tall as its content |
-| `wrapping(button, scale)`                | Lets a long name of a button go on a second line                    |
+| `wrapping(button, name, scale)`          | Gives a button a name that goes on a second line when it is long    |
+| `outer_ring(palette)`                    | The ring for a button whose own edge says something else            |
 | `choices(all, is_off, palette)`          | A group of which one is in force. It draws the frame and wraps      |
 | `choice(id, label, is_chosen, palette)`  | One in that group. It shows its label                               |
 | `check_box(id, label, is_ticked, ..)`    | A box to tick. You add the words after the box                      |
@@ -269,15 +306,18 @@ that follows its corners and moves nothing, and a click on it leaves the focus w
 | `link(..)`, `link_button(..)`            | Underlined words as tall as a button, and one that you fill         |
 | `text_link(id, text, palette)`           | A link as tall as the text around it                                |
 | `dead_link(id, text, palette)`           | Words that look like one and lead nowhere, with a dashed line       |
+| `open_page(url, cx)`                     | Opens a page in the browser. Tests see it in `ui::link::Opened`     |
 | `badge(text, (edge, ink))`               | The state of something, in a word or two                            |
 | `count(text, palette)`                   | How many there are of what a title names, or a name on a fill       |
 | `limited(text, palette)`                 | Small words for what has a limit, with a dashed line under them     |
+| `lit(words, is_lit, palette)`            | Words that stand out for a moment when they change                  |
 | `mark(sign, (edge, ink))`                | One sign in a circle, for the kind of a row                         |
 | `tag(text, palette)`                     | What sets a choice outside Mako. Put it under the hint of its row   |
 | `swatches(colors, palette)`              | Small samples of colors side by side, such as those of a theme      |
 | `window_button(part, icon, closes, ..)`  | The look of a window button. You set its size and its click         |
 | `room(name)`                             | The empty room of a button that comes and goes and moves nothing    |
 | `off(part, palette)`                     | The look of a part that is off. The pointer does nothing on it      |
+| `old(part, palette)`                     | The look of a part whose values are old                             |
 
 - The look of a button comes from its kind, never from `.bg(..)`: the color under the pointer would not fit. gpui also
   stops when a part gets a second `.hover(..)`.

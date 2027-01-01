@@ -31,23 +31,19 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Changed
 
+- Mako has a new look, on every page and in your own themes. Boxes, buttons and fields are round, lines are thin, and
+  the hard shadow under each panel is gone. Choices that belong together stand in one frame, the open page shows as a
+  round name in the header, and what is off looks the same everywhere.
 - Live graphs now slide to the left between two readings, where they jumped. They stand still when the redraw time is
   over 2 seconds or when your system asks for less motion. On Linux, Mako can read that setting on X11 only.
 - Text and titles are now in Figtree, which is easier to read. The option "Pixel titles" is gone, and titles use the
   font you pick. A font of your own stays, and VT323 becomes Figtree.
 - Mako Dark and Mako Light have new colors. The colors that you wrote in a theme file stay. Where a file leaves one out,
   Mako now fills it in from the new ones.
-- The icons, arrows and marks are now thin lines with round ends, and a round dot in the color of a host takes the place
-  of its gem. A shield shows how the approval of a host stands.
-- Buttons are round now, and plain ones change color under the pointer. Choices that belong together stand in one frame.
-  What is off looks the same everywhere. That goes for your own themes too.
-- The header has no box of its own now, and the open page shows as a round name in it. The window buttons lost their
-  borders. News of an update and of settings that Mako could not save stands in round boxes under the header.
-- Text fields look the same everywhere, with round corners and a thin edge, and grow with the text. The edge shows which
-  one has the keyboard and which one has a mistake. The buttons that open a list match them, and look off when a
-  variable outside Mako sets the choice.
-- Panels and notices have round corners, panels have no border, and the lines between rows are thinner. The hard shadow
-  under each panel is gone. A list or a hint that opens has round corners and a soft one.
+- The icons, arrows and marks are now thin lines with round ends. A round dot takes the place of the gem of a host, and
+  the form of a host says "Color" in place of "Gem color". A shield shows how the approval of a host stands.
+- Text fields grow with the text. The edge shows which one has the keyboard and which one has a mistake. A button that
+  opens a list looks off when a variable outside Mako sets the choice.
 - The lists of fonts, themes and orb colors now open over the page, so nothing below them moves. No list leaves the
   window, also with large text. Esc closes the list alone and puts the keyboard back on its button. Scroll bars are
   round.
@@ -78,11 +74,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Options now has the tabs General, Appearance, Units and graphs, Docs and setup, and Updates. A "!" shows when an
   update waits, the docs folder has a problem or an import left something for you to do. A dashed mark names the
   variable that sets an option outside Mako.
-- Servers, its form and the steps of an approval have round boxes with a thin edge. A command to run on a host stands on
-  a fill of its own. "Confirm: forget it" and "Confirm: give it up" are now filled, like the button that removes a host.
-- Lookup and Changes have the new look too. The kinds and the order on Lookup, and the kinds on Changes, stand in one
-  frame each. Lines part the rows of Lookup, and a row lights up with round corners under the pointer. The name of a
-  host on Changes is now a link in place of a button.
+- "Confirm: forget it" and "Confirm: give it up" on Servers are now filled, like the button that removes a host.
+- The name of a host on Changes is now a link in place of a button.
 - The sample beside a theme that you edit now shows the same panels, tables, notices and lists as the pages of Mako.
 - The CPU temperature of a Linux or TrueNAS host, and the alerts on it, now go by the hottest core when the host reports
   one for each. For TrueNAS it was the average. Update the agents on your hosts for it.

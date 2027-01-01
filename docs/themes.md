@@ -31,15 +31,15 @@ Mako shares the first eight names with btop. btop skips the names that start wit
 | --- | --- |
 | `main_bg` | Panels |
 | `main_fg` | Text |
-| `title` | Titles and strong text |
-| `inactive_fg` | Quiet text |
-| `hi_fg` | Accent and focus marks |
-| `selected_bg` | Marked rows |
-| `cpu_box` | Edges |
-| `div_line` | Inner lines |
+| `title` | Titles, names and the ring of what has the keyboard |
+| `inactive_fg` | Hints, labels and other quiet text |
+| `hi_fg` | The accent: the chosen button and bars |
+| `selected_bg` | Marked rows: the one under the pointer, and the open tab |
+| `cpu_box` | Edges of fields, boxes and lists |
+| `div_line` | Inner lines: between rows, in a graph, and the empty part of a bar |
 | `mako_ground` | Page behind the panels |
 | `mako_shadow` | The shadow of a list or a window that opens |
-| `mako_accent_ink` | Accent text |
+| `mako_accent_ink` | Accent text: links and icons |
 | `mako_on_accent` | Text on the accent |
 | `mako_good` | Good |
 | `mako_warn` | Warning |
