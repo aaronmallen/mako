@@ -66,7 +66,8 @@ impl Default for AskKey {
 
 /// One protected request on its way to the agent.
 struct Errand {
-  is_sent: Arc<AtomicBool>,
+  /// Whether it went out or nobody waits for it any more. Whoever sets this first decides which of the two it is.
+  is_settled: Arc<AtomicBool>,
   request: Protected,
   tell: oneshot::Sender<Result<Outcome, NotSent>>,
 }
@@ -111,9 +112,9 @@ impl ProtectedRequests {
   /// Asks for something that only an approved Mako may have, and waits so long for the answer.
   pub async fn ask(&self, request: Protected, patience: Duration) -> Result<Outcome, ProtectedError> {
     let (tell, told) = oneshot::channel();
-    let is_sent = Arc::new(AtomicBool::new(false));
+    let is_settled = Arc::new(AtomicBool::new(false));
     let errand = Errand {
-      is_sent: is_sent.clone(),
+      is_settled: is_settled.clone(),
       request,
       tell,
     };
@@ -123,7 +124,7 @@ impl ProtectedRequests {
       Ok(Ok(Ok(Outcome::Refused(why)))) => Err(ProtectedError::Refused(why)),
       Ok(Ok(Ok(outcome))) => Ok(outcome),
       Ok(Ok(Err(why))) => Err(ProtectedError::NotSent(why)),
-      Ok(Err(_)) | Err(_) if is_sent.load(Ordering::SeqCst) => Err(ProtectedError::NoAnswer),
+      Ok(Err(_)) | Err(_) if is_settled.swap(true, Ordering::SeqCst) => Err(ProtectedError::NoAnswer),
       Ok(Err(_)) | Err(_) => Err(ProtectedError::NotSent(NotSent::NotConnected)),
     }
   }
@@ -291,12 +292,11 @@ impl Session {
     }
     // Nobody waits for these any more.
     self.waiting.retain(|_, tell| !tell.is_closed());
-    if errand.tell.is_closed() {
+    if errand.tell.is_closed() || errand.is_settled.swap(true, Ordering::SeqCst) {
       return None;
     }
     let ticket = self.next_ticket;
     self.next_ticket += 1;
-    errand.is_sent.store(true, Ordering::SeqCst);
     self.waiting.insert(ticket, errand.tell);
     Some(Request::Protected {
       request: errand.request,
@@ -696,6 +696,29 @@ mod tests {
         let again = lab.agent.approve(lab.key().public());
         assert_eq!(lab.approval().await, Approval::Approved(again.id));
         assert!(!lab.heard().contains("protected"));
+      }
+    }
+
+    mod take {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_sends_nothing_that_ran_out_of_time_a_moment_before() {
+        let mut session = Session::new(None, None, None);
+        session.offer = Some(Offer::Offered);
+        session.approved = Some(ApprovalId::random().unwrap());
+        for is_settled in [false, true] {
+          // The one who asked still holds this for a moment after it gave up.
+          let (tell, _told) = oneshot::channel();
+          let request = session.take(Errand {
+            is_settled: Arc::new(AtomicBool::new(is_settled)),
+            request: Protected::Unknown,
+            tell,
+          });
+          assert_eq!(request.is_none(), is_settled);
+        }
       }
     }
   }
