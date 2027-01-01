@@ -202,10 +202,15 @@ pub struct Snapshot {
   containers: Option<Vec<App>>,
   #[getset(get_copy = "pub")]
   core_count: usize,
+  /// In °C, one for each of `cores` and in the same order. Empty on a host that reports none for each core.
+  #[getset(get = "pub")]
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  core_temperatures: Vec<Option<f64>>,
   #[getset(get = "pub")]
   cores: Vec<f64>,
   #[getset(get_copy = "pub")]
   cpu: f64,
+  /// The highest of the temperature of the whole CPU and those of its cores.
   #[getset(get_copy = "pub")]
   cpu_temperature: Option<f64>,
   #[getset(get_copy = "pub")]
@@ -229,7 +234,7 @@ pub struct Snapshot {
   memory: Memory,
   #[getset(get = "pub")]
   tasks: Tasks,
-  /// The same as `gpus_pending` for `tasks`, and for the temperature and the volumes, which come with them.
+  /// The same as `gpus_pending` for `tasks`, and for the temperatures and the volumes, which come with them.
   #[getset(get_copy = "pub")]
   #[serde(skip_serializing_if = "std::ops::Not::not")]
   tasks_pending: bool,
@@ -284,6 +289,24 @@ impl Snapshot {
       .with_load(self.load.map(|[one, ..]| one))
       .with_memory(percent(self.memory.used.into(), self.memory.total.into()))
       .with_upload(Some(sum(Interface::upload)))
+  }
+
+  /// Takes the temperature of the whole CPU and that of each core. One that is zero or not a number counts as none.
+  pub fn with_temperatures(self, cpu: Option<f64>, mut cores: Vec<Option<f64>>) -> Self {
+    let real = |value: &f64| value.is_finite() && *value > 0.0;
+    for core in &mut cores {
+      *core = core.filter(real);
+    }
+    if cores.iter().all(Option::is_none) {
+      cores.clear();
+    }
+    let highest = cores
+      .iter()
+      .copied()
+      .chain([cpu.filter(real)])
+      .flatten()
+      .reduce(f64::max);
+    self.with_core_temperatures(cores).with_cpu_temperature(highest)
   }
 }
 
@@ -427,6 +450,23 @@ mod tests {
       }
     }
 
+    mod core_temperatures {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_is_written_only_for_a_host_that_has_them() {
+        let whole = serde_json::to_string(&Snapshot::default()).unwrap();
+        assert!(!whole.contains("core_temperatures"), "{whole}");
+        assert_eq!(serde_json::from_str::<Snapshot>(&whole).unwrap(), Snapshot::default());
+        let some = Snapshot::default().with_core_temperatures(vec![Some(40.5), None]);
+        let written = serde_json::to_string(&some).unwrap();
+        assert!(written.contains(r#""core_temperatures":[40.5,null]"#), "{written}");
+        assert_eq!(serde_json::from_str::<Snapshot>(&written).unwrap(), some);
+      }
+    }
+
     mod gpus_pending {
       use pretty_assertions::assert_eq;
 
@@ -492,6 +532,36 @@ mod tests {
         assert_eq!(reading.download(), Some(15.0));
         assert_eq!(reading.upload(), Some(3.0));
         assert_eq!(reading.gpu(), Some(70.0));
+      }
+    }
+
+    mod with_temperatures {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      fn read(cpu: Option<f64>, cores: &[Option<f64>]) -> (Option<f64>, Vec<Option<f64>>) {
+        let snapshot = Snapshot::default().with_temperatures(cpu, cores.to_vec());
+        (snapshot.cpu_temperature(), snapshot.core_temperatures().clone())
+      }
+
+      #[test]
+      fn it_counts_a_reading_that_cannot_be_as_none() {
+        let cores = [Some(0.0), Some(f64::NAN), Some(50.0), Some(f64::INFINITY), None];
+        assert_eq!(
+          read(Some(f64::NAN), &cores),
+          (Some(50.0), vec![None, None, Some(50.0), None, None])
+        );
+        assert_eq!(read(Some(0.0), &[Some(0.0), None]), (None, Vec::new()));
+      }
+
+      #[test]
+      fn it_takes_the_highest_of_the_whole_and_the_cores() {
+        let cores = [Some(50.0), Some(60.0)];
+        assert_eq!(read(Some(55.0), &cores).0, Some(60.0));
+        assert_eq!(read(Some(65.0), &cores).0, Some(65.0));
+        assert_eq!(read(None, &cores).0, Some(60.0));
+        assert_eq!(read(Some(51.0), &[]), (Some(51.0), Vec::new()));
       }
     }
   }

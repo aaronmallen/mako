@@ -11,7 +11,7 @@ use std::{collections::HashMap, time::Duration};
 use client::{Client, NEWEST};
 use look::Look;
 use mako_model::{CacheType, Interface, Latency, Memory, Reading, Snapshot, Target, Tasks, Volume};
-use model::{AppStats, Application, Container, ContainerStats, Metrics, SystemInfo};
+use model::{AppStats, Application, Container, ContainerStats, Cpu, Metrics, SystemInfo};
 use serde_json::{Value, json};
 use tokio::{
   sync::mpsc,
@@ -55,12 +55,18 @@ impl State {
     let cores: Vec<_> = (0..)
       .map_while(|index| metrics.cpu.get(&format!("cpu{index}")))
       .collect();
-    let temperature = metrics
-      .cpu
-      .get("cpu")
-      .and_then(|cpu| cpu.temp)
-      .or_else(|| cores.iter().filter_map(|core| core.temp).max_by(f64::total_cmp));
-    Snapshot::default()
+    let snapshot = Snapshot::default().with_temperatures(
+      metrics.cpu.get("cpu").and_then(Cpu::temperature),
+      cores.iter().map(|core| core.temperature()).collect(),
+    );
+    // An AMD CPU has no sensor for each core. TrueNAS gives each one the temperature of the whole CPU or of its part.
+    let model = self.info.as_ref().and_then(|info| info.model.as_deref());
+    let snapshot = if model.is_some_and(|model| model.contains("AMD")) {
+      snapshot.with_core_temperatures(Vec::new())
+    } else {
+      snapshot
+    };
+    snapshot
       .with_apps_known(self.applications.is_some())
       .with_at(mako_model::now())
       .with_can_need_action(self.can_need_action)
@@ -73,7 +79,6 @@ impl State {
       .with_core_count(cores.len())
       .with_cores(cores.iter().map(|core| core.usage.clamp(0.0, 100.0)).collect())
       .with_cpu(metrics.cpu.get("cpu").map_or(0.0, |cpu| cpu.usage.clamp(0.0, 100.0)))
-      .with_cpu_temperature(temperature)
       .with_disk_read(metrics.disks.as_ref().map(|disks| disks.read_bytes))
       .with_disk_write(metrics.disks.as_ref().map(|disks| disks.write_bytes))
       .with_interfaces(mako_collector::interfaces(
@@ -727,6 +732,7 @@ mod tests {
       assert_eq!(history[0].memory(), Some(25.0));
       assert_eq!(history[0].download(), Some(1000.0));
       assert_eq!(snapshot.cores(), &[20.0, 40.0]);
+      assert_eq!(snapshot.core_temperatures(), &[Some(40.0), Some(45.0)]);
       assert_eq!(snapshot.cpu_temperature(), Some(45.0));
       assert_eq!(snapshot.memory().used(), 250);
       assert_eq!(snapshot.memory().free(), 500);
@@ -1437,6 +1443,41 @@ mod tests {
         assert_eq!(shown(&state), named([3, 0, 2]).collect::<Vec<_>>());
         state.stats.clear();
         assert_eq!(shown(&state), named([0, 0, 0]).collect::<Vec<_>>());
+      }
+
+      #[test]
+      fn it_takes_a_temperature_for_each_core_and_the_highest_for_the_cpu() {
+        let read = |model: &str, temperatures: [Value; 4]| {
+          let names = ["cpu", "cpu0", "cpu1", "cpu2"];
+          let cpu: HashMap<_, _> = names
+            .into_iter()
+            .zip(temperatures)
+            .map(|(name, temperature)| (name, json!({"usage":5,"temp":temperature})))
+            .collect();
+          let metrics = json!({"cpu":cpu,"interfaces":{},"memory":{
+            "arc_size":0,"physical_memory_available":0,"physical_memory_total":0}});
+          let state = State {
+            info: serde_json::from_value(json!({"loadavg":[0,0,0],"uptime_seconds":1,"model":model})).unwrap(),
+            ..State::default()
+          };
+          let snapshot = state.snapshot(&serde_json::from_value(metrics).unwrap());
+          (snapshot.cpu_temperature(), snapshot.core_temperatures().clone())
+        };
+        let cores = || [json!(50), json!(40), json!(60), json!(50)];
+        // TrueNAS gives the average for the whole CPU.
+        assert_eq!(
+          read("Intel(R) Xeon(R)", cores()),
+          (Some(60.0), vec![Some(40.0), Some(60.0), Some(50.0)])
+        );
+        assert_eq!(read("AMD Ryzen 7 5700G", cores()), (Some(60.0), Vec::new()));
+        assert_eq!(
+          read("Intel(R) Xeon(R)", [Value::Null, json!(0), json!("hot"), json!(50)]),
+          (Some(50.0), vec![None, None, Some(50.0)])
+        );
+        assert_eq!(
+          read("Intel(R) Xeon(R)", [json!(45), Value::Null, Value::Null, Value::Null]),
+          (Some(45.0), Vec::new())
+        );
       }
     }
   }

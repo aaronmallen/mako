@@ -29,6 +29,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   it needs a look, and "✎" while a form there is not saved. A line above the tabs says how the watcher does.
 - Options now has the tabs General, Appearance, Units and graphs, Docs and setup, and Updates. A "!" shows when an
   update waits, the docs folder has a problem or an import left something for you to do.
+- The CPU temperature of a Linux or TrueNAS host, and the alerts on it, now go by the hottest core when the host reports
+  one for each. For TrueNAS it was the average. Update the agents on your hosts for it.
 
 ### Fixed
 

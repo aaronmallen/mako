@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use mako_model::{Memory, Process, Snapshot, Tasks};
 
 use super::{Counters, Error, Frame};
-use crate::PROCESS_LIMIT;
+use crate::{PROCESS_LIMIT, cores};
 
 /// Reads the numbers that the system has at hand.
 pub fn quick(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Counters), Error> {
@@ -62,7 +62,7 @@ pub fn seconds(frame: &Frame) -> Result<f64, Error> {
   super::clock(frame.first("uptime")?)
 }
 
-/// Reads the tasks, the temperature and the volumes, and leaves the rest of the snapshot empty.
+/// Reads the tasks, the temperatures and the volumes, and leaves the rest of the snapshot empty.
 pub fn slow(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Counters), Error> {
   // The first line is that of the whole host. Only the quick numbers need the cores.
   let busy = busy(frame.lines("stat").get(..1).unwrap_or_default());
@@ -72,7 +72,10 @@ pub fn slow(frame: &Frame, previous: Option<&Counters>) -> Result<(Snapshot, Cou
     .map_or(0, |busy| busy.1);
   let (processes, counters) = processes(frame, previous, total.saturating_sub(before).max(1));
   let snapshot = Snapshot::default()
-    .with_cpu_temperature(temperature(frame.lines("temperature")))
+    .with_temperatures(
+      temperature(frame.lines("temperature")),
+      cores::temperatures(frame.lines("cores").iter().copied()),
+    )
     .with_tasks(Tasks::Processes(Process::busiest(processes, PROCESS_LIMIT)))
     .with_volumes(super::volumes(
       frame
@@ -199,10 +202,15 @@ fn temperature(lines: &[&str]) -> Option<f64> {
   ["coretemp", "k10temp", "zenpower", "cpu_thermal", "zone"]
     .iter()
     .find_map(|sensor| {
-      lines.iter().find_map(|line| {
-        let (name, value) = line.split_once(' ')?;
-        (name == *sensor).then(|| value.parse::<f64>().ok())?
-      })
+      // A host has one for each CPU.
+      lines
+        .iter()
+        .filter_map(|line| {
+          let (name, value) = line.split_once(' ')?;
+          (name == *sensor).then(|| value.parse::<f64>().ok())?
+        })
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .reduce(f64::max)
     })
     .map(|millidegrees| millidegrees / 1000.0)
 }
@@ -227,6 +235,26 @@ mod tests {
       ];
       let disks = super::super::disks(&lines.each_ref().map(String::as_str));
       assert_eq!(disks, BTreeMap::from([("sda".to_owned(), (largest * 512, 512))]));
+    }
+  }
+
+  mod temperature {
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn it_takes_the_hottest_cpu_and_passes_over_a_bad_reading() {
+      let lines = [
+        "nvme 90000",
+        "coretemp 51000",
+        "coretemp 61000",
+        "coretemp ",
+        "zone 70000",
+      ];
+      assert_eq!(super::super::temperature(&lines), Some(61.0));
+      for bad in ["coretemp 0", "coretemp NaN", "coretemp "] {
+        assert_eq!(super::super::temperature(&[bad, "zone 40000"]), Some(40.0), "{bad}");
+        assert_eq!(super::super::temperature(&[bad]), None, "{bad}");
+      }
     }
   }
 }

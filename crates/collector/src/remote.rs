@@ -68,7 +68,7 @@ pub enum Group {
   Gpu,
   /// All that the system has at hand.
   Quick,
-  /// The processes, the temperature and the disk space.
+  /// The processes, the temperatures and the disk space.
   Slow,
 }
 
@@ -142,7 +142,7 @@ pub struct Parser {
   is_ready: bool,
   quick: History,
   slow: History,
-  /// The newest tasks, temperature and volumes.
+  /// The newest tasks, temperatures and volumes.
   slow_values: Option<Snapshot>,
   /// The answer of each group so far. One text, since a string for each short line would take many times the room.
   texts: [String; 4],
@@ -1160,6 +1160,24 @@ mod tests {
         host.send(&Group::All.request().repeat(20));
         let lines: Vec<String> = (0..40).map(|_| host.line()).collect();
         assert_eq!(lines.iter().filter(|line| *line == "all >").count(), 20);
+      }
+    }
+
+    #[test]
+    fn it_reads_the_temperature_of_each_core() {
+      let sys = crate::cores::write_sys(&crate::cores::two_packages());
+      let script = with_functions("slow() { linux_heat; }").replace("/sys/", &format!("{}/", sys.path().display()));
+      for shell in shells() {
+        let mut host = Host::start(&shell, &script, None);
+        host.send("read slow\n");
+        let lines: Vec<String> = std::iter::repeat_with(|| host.line())
+          .take_while(|line| line != "slow >")
+          .filter_map(|line| Some(line.strip_prefix("slow |")?.to_owned()))
+          .collect();
+        let text = format!("@@ uptime\n10.00 1\n@@ stat\ncpu 1 1\n{}", lines.join("\n"));
+        let (snapshot, _) = linux::slow(&Frame::parse(&text), None).unwrap();
+        assert_eq!(snapshot.core_temperatures(), &crate::cores::TWO_PACKAGES, "{shell:?}");
+        assert_eq!(snapshot.cpu_temperature(), Some(62.0));
       }
     }
 

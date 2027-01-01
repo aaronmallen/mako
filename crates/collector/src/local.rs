@@ -1,6 +1,7 @@
 use std::{
   collections::HashSet,
   io::ErrorKind,
+  path::Path,
   process::Command,
   sync::{
     Arc, Mutex, PoisonError,
@@ -16,7 +17,7 @@ use sysinfo::{
   UpdateKind, Users,
 };
 
-use crate::{PROCESS_LIMIT, filter, gpu, inventory};
+use crate::{PROCESS_LIMIT, cores, filter, gpu, inventory};
 
 /// How long a program that reads the GPUs may take.
 const GPU_PATIENCE: Duration = Duration::from_secs(30);
@@ -94,7 +95,7 @@ impl Collector {
     self.refresh();
   }
 
-  /// Reads only what `Quick` leaves out: the temperature, the tasks and the volumes.
+  /// Reads only what `Quick` leaves out: the temperatures, the tasks and the volumes.
   pub(crate) fn slow_snapshot(&mut self) -> Snapshot {
     self.refresh_slow();
     self.slow()
@@ -118,6 +119,16 @@ impl Collector {
       .with_memory(memory(&self.system))
       .with_uptime(System::uptime().unwrap_or_default())
       .with_cores(cores)
+  }
+
+  fn core_temperatures(&self) -> Vec<Option<f64>> {
+    let temperatures = cores::read(Path::new("/sys"));
+    // A container can see only some of the cores, under other numbers.
+    if temperatures.len() == self.system.cpus().len() {
+      temperatures
+    } else {
+      Vec::new()
+    }
   }
 
   fn cpu_temperature(&self) -> Option<f64> {
@@ -231,7 +242,7 @@ impl Collector {
 
   fn slow(&self) -> Snapshot {
     Snapshot::default()
-      .with_cpu_temperature(self.cpu_temperature())
+      .with_temperatures(self.cpu_temperature(), self.core_temperatures())
       .with_tasks(Tasks::Processes(self.processes()))
       .with_volumes(self.volumes())
   }
@@ -464,6 +475,7 @@ mod tests {
         assert!(processes.iter().any(|process| process.memory() > 0));
         let tasks = slow.tasks().clone();
         let expected = Snapshot::default()
+          .with_core_temperatures(slow.core_temperatures().clone())
           .with_cpu_temperature(slow.cpu_temperature())
           .with_tasks(tasks)
           .with_volumes(slow.volumes().clone());

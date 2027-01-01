@@ -2949,6 +2949,20 @@ mod tests {
       }
     }
 
+    #[test]
+    fn it_tells_an_older_mako_of_the_cores_without_harm() {
+      let snapshot = mako_model::Snapshot::default().with_temperatures(Some(50.0), vec![Some(60.0), None]);
+      let text = serde_json::to_string(&Response::Snapshot {
+        snapshot: Box::new(snapshot),
+      })
+      .unwrap();
+      assert!(text.contains("core_temperatures"), "{text}");
+      let first = serde_json::from_str(&text).unwrap();
+      assert!(matches!(first, first_release::Response::Snapshot { .. }));
+      let second = serde_json::from_str(&text).unwrap();
+      assert!(matches!(second, second_release::Response::Snapshot { .. }));
+    }
+
     #[tokio::test]
     async fn it_understands_the_words_of_the_first_release() {
       let agent = Agent::start();

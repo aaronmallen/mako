@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, net::Ipv4Addr};
 use mako_collector::inventory::{Listener, join};
 use mako_model::{App, AppState, DiskUse, Protocol};
 use serde::Deserialize;
+use serde_json::Value;
 
 #[derive(Deserialize)]
 pub struct Application {
@@ -199,9 +200,16 @@ struct ContainerStatus {
 
 #[derive(Deserialize)]
 pub struct Cpu {
+  /// Not always a number.
   #[serde(default)]
-  pub(super) temp: Option<f64>,
+  temp: Value,
   pub(super) usage: f64,
+}
+
+impl Cpu {
+  pub fn temperature(&self) -> Option<f64> {
+    self.temp.as_f64()
+  }
 }
 
 #[derive(Deserialize)]
@@ -262,6 +270,9 @@ pub struct Pool {
 #[derive(Deserialize)]
 pub struct SystemInfo {
   pub(super) loadavg: [f64; 3],
+  /// The name of the CPU.
+  #[serde(default)]
+  pub(super) model: Option<String>,
   /// The size of the memory in bytes.
   #[serde(default)]
   pub(super) physmem: Option<f64>,

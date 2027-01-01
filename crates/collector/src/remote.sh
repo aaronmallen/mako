@@ -36,15 +36,30 @@ linux_quick() {
   section diskio && cat /proc/diskstats 2>/dev/null
 }
 
+# The shell reads the small files itself, and one program reads all those of the cores.
+linux_heat() {
+  section temperature
+  set --
+  for sensor in /sys/class/hwmon/hwmon*; do
+    name='' heat=''
+    [ -r "$sensor/name" ] && read -r name <"$sensor/name"
+    [ -r "$sensor/temp1_input" ] && read -r heat <"$sensor/temp1_input"
+    printf '%s %s\n' "$name" "$heat"
+    [ "$name" = coretemp ] && set -- "$@" "$sensor"/temp*_input "$sensor"/temp*_label
+  done
+  heat=''
+  [ -r /sys/class/thermal/thermal_zone0/temp ] && read -r heat </sys/class/thermal/thermal_zone0/temp
+  printf 'zone %s\n' "$heat"
+  [ $# -gt 0 ] || return
+  section cores
+  grep -H . "$@" /sys/devices/system/cpu/cpu[0-9]*/topology/core_id \
+    /sys/devices/system/cpu/cpu[0-9]*/topology/physical_package_id 2>/dev/null
+}
+
 linux_slow() {
   section volumes
   within df -PklT 2>/dev/null || within df -PkT 2>/dev/null
-  section temperature
-  for sensor in /sys/class/hwmon/hwmon*; do
-    [ -r "$sensor/name" ] || continue
-    printf '%s %s\n' "$(cat "$sensor/name")" "$(cat "$sensor/temp1_input" 2>/dev/null)"
-  done
-  [ -r /sys/class/thermal/thermal_zone0/temp ] && printf 'zone %s\n' "$(cat /sys/class/thermal/thermal_zone0/temp)"
+  linux_heat
   [ "${processes:-}" = yes ] || return
   section pagesize && getconf PAGESIZE 2>/dev/null
   section users

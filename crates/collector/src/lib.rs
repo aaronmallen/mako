@@ -1,3 +1,4 @@
+mod cores;
 mod fast;
 mod filter;
 mod gpu;
@@ -27,10 +28,17 @@ pub fn computer_name() -> String {
 
 /// Puts what only a slow reading has into the quick numbers, or says that it has not come yet.
 pub(crate) fn with_slow(snapshot: Snapshot, slow: Option<&Snapshot>) -> Snapshot {
+  // A core can come or go between the two readings, and a container can see only some of them. Nothing tells then which
+  // temperature belongs to which core.
+  let core_temperatures = slow
+    .map(|slow| slow.core_temperatures().clone())
+    .filter(|temperatures| temperatures.len() == snapshot.cores().len())
+    .unwrap_or_default();
   let snapshot = snapshot.with_tasks_pending(slow.is_none());
   match slow {
     None => snapshot,
     Some(slow) => snapshot
+      .with_core_temperatures(core_temperatures)
       .with_cpu_temperature(slow.cpu_temperature())
       .with_tasks(slow.tasks().clone())
       .with_volumes(slow.volumes().clone()),
@@ -72,6 +80,18 @@ mod tests {
           .with_tasks_pending(false)
           .with_volumes(slow.volumes().clone())
       );
+    }
+
+    #[test]
+    fn it_leaves_out_temperatures_of_other_cores() {
+      let slow = Snapshot::default().with_temperatures(None, vec![Some(40.0), Some(45.0)]);
+      let read = |cores: usize| {
+        let quick = Snapshot::default().with_cores(vec![1.0; cores]);
+        super::super::with_slow(quick, Some(&slow))
+      };
+      assert_eq!(read(2).core_temperatures(), slow.core_temperatures());
+      assert_eq!(read(1).core_temperatures(), &[]);
+      assert_eq!(read(1).cpu_temperature(), Some(45.0));
     }
   }
 }
