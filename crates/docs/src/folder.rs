@@ -1551,6 +1551,41 @@ mod tests {
         assert_eq!(after, Page::parse(&edited).unwrap());
         assert_eq!(folder.log_at(&record, Some(stamp), later), Ok(None));
       }
+
+      #[test]
+      fn it_reads_the_log_of_another_host_that_looks_the_same() {
+        let shared = tempfile::tempdir().unwrap();
+        let folder = Folder::open(shared.path()).unwrap();
+        for (name, words) in [("pi", "Mine"), ("nas", "Nine")] {
+          fs::create_dir(shared.path().join(name)).unwrap();
+          let path = shared.path().join(name).join("log.md");
+          fs::write(&path, format!("{}\n{words}\n", crate::log::empty("pi"))).unwrap();
+          let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+          file.set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000)).unwrap();
+        }
+        let record = Record {
+          folder: Some("pi".into()),
+          id: "1".into(),
+          ..Record::default()
+        };
+        let now = Instant::now();
+        let (stamp, page) = folder.log_at(&record, None, now).unwrap().unwrap();
+        let other_id = Record {
+          id: "2".into(),
+          ..record.clone()
+        };
+        let other_folder = Record {
+          folder: Some("nas".into()),
+          ..record.clone()
+        };
+        let read = |record: &Record| folder.log_at(record, Some(stamp), now).unwrap().map(|(_, page)| page);
+        assert_eq!(read(&record), None);
+        assert_eq!(read(&other_id).as_ref(), Some(&page));
+        let other = read(&other_folder).unwrap();
+        assert_ne!(other, page);
+        let text = fs::read_to_string(shared.path().join("nas/log.md")).unwrap();
+        assert_eq!(other, Page::parse(&text).unwrap());
+      }
     }
 
     mod open {
