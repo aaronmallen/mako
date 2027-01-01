@@ -707,13 +707,7 @@ mod tests {
 
       async fn settle(&mut self, words: &[u32]) {
         let payload: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
-        self.stream.send(Message::Ping(payload.clone().into())).await.unwrap();
-        loop {
-          match timeout(LIMIT, self.stream.next()).await.unwrap().unwrap().unwrap() {
-            Message::Pong(answer) if answer[..] == payload[..] => return,
-            _ => {}
-          }
-        }
+        check_open(&mut self.stream, &payload).await;
       }
     }
 
@@ -757,6 +751,20 @@ mod tests {
       }
     }
 
+    /// Makes sure that the agent still answers this connection, and skips all that it sent before.
+    async fn check_open(socket: &mut Client, payload: &[u8]) {
+      socket.send(Message::Ping(payload.to_vec().into())).await.unwrap();
+      let answered = async {
+        loop {
+          match socket.next().await.unwrap().unwrap() {
+            Message::Pong(answer) if answer[..] == *payload => return,
+            _ => {}
+          }
+        }
+      };
+      timeout(LIMIT, answered).await.unwrap();
+    }
+
     /// Opens a connection to what shows this certificate.
     async fn dial_at(
       address: SocketAddr,
@@ -772,13 +780,17 @@ mod tests {
 
     /// The next message, or nothing once the agent has ended the connection the right way.
     async fn hear<T: serde::de::DeserializeOwned>(socket: &mut Client) -> Option<T> {
-      loop {
-        match timeout(LIMIT, socket.next()).await.unwrap()?.unwrap() {
-          Message::Close(_) => return None,
-          Message::Ping(_) => {}
-          message => return Some(serde_json::from_str(message.to_text().unwrap()).unwrap()),
+      let heard = async {
+        loop {
+          match socket.next().await?.unwrap() {
+            Message::Close(_) => return None,
+            Message::Ping(_) => {}
+            message => return Some(serde_json::from_str(message.to_text().unwrap()).unwrap()),
+          }
         }
-      }
+      };
+      // Pings come again and again, so the limit is for all of them together.
+      timeout(LIMIT, heard).await.unwrap()
     }
 
     /// The next message about a look or the change log.
@@ -2908,21 +2920,17 @@ mod tests {
     #[tokio::test]
     async fn it_takes_no_long_history_for_silence() {
       let agent = Agent::start_here();
-      agent.remember((0..24_000).map(|step| step * 10_000));
+      // Few enough parts for the system to hold, so the agent sends them all at once.
+      agent.remember((0..4 * HISTORY_CHUNK as i64).map(|step| step * 10_000));
       let mut socket = agent.stream_at(200).await;
       let mut clock = Clock::stop(&agent).await;
-      // It takes a part each three seconds, long after the agent has sent them all.
-      let mut parts = 0;
-      while parts < 12 {
-        clock.pass(3).await;
-        if let Some(Response::History {
-          ..
-        }) = hear(&mut socket).await
-        {
-          parts += 1;
-        }
+      // It takes them all in more than the time for silence, and each one in less.
+      for _ in 0..4 {
+        clock.pass(9).await;
+        assert!(matches!(hear(&mut socket).await, Some(Response::History { .. })));
       }
-      assert_eq!(agent.samples.paces(), [200]);
+      // What it took could have come before the agent ended the connection.
+      check_open(&mut socket, b"still here").await;
     }
 
     #[tokio::test]

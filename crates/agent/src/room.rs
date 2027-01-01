@@ -328,7 +328,9 @@ mod tests {
           gone.push(loser);
           assert_eq!(room.entries.lock().unwrap().len(), LIMIT);
           assert!(room.admit(stranger).await.is_none());
-          (&mut strangers[loser]).await.unwrap();
+          // Only ends a test that hangs.
+          let left = tokio::time::timeout(Duration::from_secs(60), &mut strangers[loser]).await;
+          left.expect("another one went").unwrap();
           for (index, task) in strangers.iter().enumerate() {
             assert_eq!(task.is_finished(), gone.contains(&index), "{index}");
           }
