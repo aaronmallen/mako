@@ -1,5 +1,7 @@
 use std::{
   collections::HashSet,
+  ffi::OsStr,
+  path::Path,
   sync::{
     Arc, Mutex, PoisonError,
     mpsc::{self, RecvTimeoutError},
@@ -60,26 +62,50 @@ impl<T: Send + 'static> Lists<T> {
   }
 }
 
+/// What `Drive` asks of a disk.
+trait Counted {
+  /// The bytes read and written up to now, which it asks the system for.
+  fn count(&mut self) -> (u64, u64);
+  /// The same without asking again.
+  fn counted(&self) -> (u64, u64);
+  /// Its name and where it is mounted.
+  fn place(&self) -> (&OsStr, &Path);
+}
+
+impl Counted for Disk {
+  fn count(&mut self) -> (u64, u64) {
+    self.refresh_specifics(DiskRefreshKind::nothing().with_io_usage());
+    self.counted()
+  }
+
+  fn counted(&self) -> (u64, u64) {
+    let usage = self.usage();
+    (usage.total_read_bytes, usage.total_written_bytes)
+  }
+
+  fn place(&self) -> (&OsStr, &Path) {
+    (self.name(), self.mount_point())
+  }
+}
+
 /// A disk and the bytes that it had read and written at the last reading.
-struct Drive {
-  disk: Disk,
+struct Drive<D> {
+  disk: D,
   read: u64,
   written: u64,
 }
 
-impl Drive {
+impl<D: Counted> Drive<D> {
   /// The disks of a new list. One that was there before goes on from its last reading.
-  fn follow(old: Vec<Self>, list: Vec<Disk>) -> Vec<Self> {
+  fn follow(old: Vec<Self>, list: Vec<D>) -> Vec<Self> {
     let mut seen = HashSet::new();
     list
       .into_iter()
-      .filter(|disk| seen.insert(disk.name().to_owned()))
+      .filter(|disk| seen.insert(disk.place().0.to_owned()))
       // The system counts nothing for a disk such as a ZFS dataset, and each one costs a read.
-      .filter(|disk| disk.usage().total_read_bytes + disk.usage().total_written_bytes > 0)
+      .filter(|disk| disk.counted() != (0, 0))
       .map(|disk| {
-        let before = old
-          .iter()
-          .find(|old| old.disk.name() == disk.name() && old.disk.mount_point() == disk.mount_point());
+        let before = old.iter().find(|old| old.disk.place() == disk.place());
         let mut drive = Self {
           disk,
           read: 0,
@@ -98,13 +124,9 @@ impl Drive {
 
   /// The bytes read and written since the last call.
   fn moved(&mut self) -> (u64, u64) {
-    self.disk.refresh_specifics(DiskRefreshKind::nothing().with_io_usage());
-    let usage = self.disk.usage();
-    let moved = (
-      usage.total_read_bytes.saturating_sub(self.read),
-      usage.total_written_bytes.saturating_sub(self.written),
-    );
-    (self.read, self.written) = (usage.total_read_bytes, usage.total_written_bytes);
+    let (read, written) = self.disk.count();
+    let moved = (read.saturating_sub(self.read), written.saturating_sub(self.written));
+    (self.read, self.written) = (read, written);
     moved
   }
 }
@@ -125,7 +147,7 @@ impl Lap {
 /// thread that it does not wait for.
 pub struct Quick {
   /// Absent until the first list of the disks has come.
-  drives: Option<Vec<Drive>>,
+  drives: Option<Vec<Drive<Disk>>>,
   lap: Lap,
   lists: Lists<Vec<Disk>>,
   networks: Networks,
@@ -269,21 +291,39 @@ mod tests {
 
       use super::*;
 
+      /// A disk with a name, a mount and the bytes that it read and wrote.
+      struct Fake(&'static str, &'static str, (u64, u64));
+
+      impl Counted for Fake {
+        fn count(&mut self) -> (u64, u64) {
+          self.2
+        }
+
+        fn counted(&self) -> (u64, u64) {
+          self.2
+        }
+
+        fn place(&self) -> (&OsStr, &Path) {
+          (self.0.as_ref(), self.1.as_ref())
+        }
+      }
+
       #[test]
       fn it_goes_on_with_a_disk_that_was_there_and_starts_a_new_one_at_nothing() {
-        let list = || {
-          let kind = DiskRefreshKind::nothing().with_io_usage();
-          Vec::from(Disks::new_with_refreshed_list_specifics(kind).unwrap())
-        };
-        // A container may show no disk that the system counts for.
-        let mut drives = Drive::follow(Vec::new(), list());
-        let Some(first) = drives.first_mut() else {
-          return;
-        };
-        assert!(first.read + first.written > 0);
-        (first.read, first.written) = (1, 2);
-        let drives = Drive::follow(drives, list());
-        assert_eq!((drives[0].read, drives[0].written), (1, 2));
+        let before = vec![Fake("a", "/", (10, 20)), Fake("b", "/b", (30, 40))];
+        let after = vec![
+          Fake("b", "/b", (35, 46)),
+          Fake("new", "/new", (7, 8)),
+          Fake("a", "/moved", (11, 21)),
+          Fake("b", "/again", (35, 46)),
+          Fake("dataset", "/dataset", (0, 0)),
+        ];
+        let drives = Drive::follow(Drive::follow(Vec::new(), before), after);
+        let moved = drives.into_iter().map(|mut drive| (drive.disk.0, drive.moved()));
+        assert_eq!(
+          moved.collect::<Vec<_>>(),
+          [("b", (5, 6)), ("new", (0, 0)), ("a", (0, 0))]
+        );
       }
     }
   }
