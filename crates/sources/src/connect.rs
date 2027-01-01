@@ -62,6 +62,16 @@ const STALLED: [std::net::Ipv6Addr; 2] = [
   std::net::Ipv6Addr::new(0x100, 0, 0, 0, 0, 0, 0, 2),
 ];
 
+/// An address that refuses each connection for as long as the caller holds the other value. It is the near end of an
+/// open connection, so no other program gets its port meanwhile.
+#[cfg(test)]
+pub async fn refusing() -> ((tokio::net::TcpListener, TcpStream), String) {
+  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let stream = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+  let place = stream.local_addr().unwrap().to_string();
+  ((listener, stream), place)
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -75,9 +85,7 @@ mod tests {
 
     #[tokio::test]
     async fn it_gives_the_error_when_every_address_refuses() {
-      let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-      let place = listener.local_addr().unwrap().to_string();
-      drop(listener);
+      let (_connection, place) = refusing().await;
       let error = tcp(&place).await.unwrap_err();
       assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
     }

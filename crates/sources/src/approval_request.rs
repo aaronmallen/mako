@@ -542,9 +542,7 @@ mod tests {
         assert_eq!(result.unwrap_err(), RequestEnd::NoAnswer);
         tokio::time::resume();
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap().to_string();
-        drop(listener);
+        let (_connection, address) = connect::refusing().await;
         let host = Target::new("box", &address, SourceType::Agent);
         let result = ApprovalRequest::start(&host, &lab.key, "desk", &lab.cancel).await;
         assert!(matches!(result, Err(RequestEnd::NotReached(_))), "{result:?}");
