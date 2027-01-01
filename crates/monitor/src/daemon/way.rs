@@ -595,7 +595,12 @@ mod tests {
           greeted.push(line);
         }
         let mut next = lab.stranger().await;
-        let greeting = timeout(Duration::from_millis(100), next.stream.fill_buf()).await;
+        // Another watcher on this thread greets those that came later, so this one had its turn too.
+        let other = Lab::start().await;
+        for _ in 0..HANDSHAKES {
+          other.stranger().await.hear::<Signed>(QUESTION_LIMIT).await.unwrap();
+        }
+        let greeting = timeout(Duration::ZERO, next.stream.fill_buf()).await;
         assert!(greeting.is_err(), "{greeting:?}");
         // One that leaves makes room, and so does one that proves nothing.
         greeted.pop();
@@ -611,6 +616,7 @@ mod tests {
           .await
           .unwrap();
         last.hear::<Signed>(QUESTION_LIMIT).await.unwrap();
+        other.running.stop().await;
         lab.running.stop().await;
       }
 

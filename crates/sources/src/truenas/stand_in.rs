@@ -109,7 +109,6 @@ impl Certificate {
 
 #[derive(Clone, Copy)]
 pub enum OnPing {
-  Delay(Duration),
   HangUp,
   /// Answers once the test calls `answer_ping`.
   Hold,
@@ -514,11 +513,6 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
         script.on_ping
       };
       match action {
-        OnPing::Delay(delay) => {
-          tokio::time::sleep(delay).await;
-          tokio::time::sleep(delay).await;
-          let _ = socket.flush().await;
-        }
         OnPing::HangUp => return,
         OnPing::Hold => {
           tokio::select! {

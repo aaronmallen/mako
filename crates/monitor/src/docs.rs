@@ -1178,15 +1178,18 @@ mod tests {
           turn: Mutex::new(()),
         };
         let order = Mutex::new(Vec::new());
+        let (tell, told) = channel();
         std::thread::scope(|scope| {
           let turn = files.turn();
           scope.spawn(|| {
-            let _turn = files.turn();
+            // This is what `turn` does, and the test has to know when it is halfway.
+            let next = lock(&files.next);
+            tell.send(()).unwrap();
+            let _turn = lock(&files.turn);
             lock(&order).push("save");
+            drop(next);
           });
-          while files.next.try_lock().is_ok() {
-            std::thread::yield_now();
-          }
+          told.recv().unwrap();
           drop(turn);
           let _turn = files.turn();
           lock(&order).push("round");

@@ -19,7 +19,7 @@ use mako_model::{
 };
 use mako_sources::{
   agent_stand_in::StandIn as OtherAgent,
-  stand_in::{Answer as NasAnswer, NEWEST, OnPing, StandIn as Nas},
+  stand_in::{Answer as NasAnswer, NEWEST, StandIn as Nas},
 };
 use mako_stand_in::{
   Certificate, Received, Reply, Site,
@@ -287,7 +287,6 @@ impl Hosts {
     {
       let mut script = nas.script();
       script.key = (key(), Place::KeyOwner.mark());
-      script.on_ping = OnPing::Delay(Duration::from_millis(100));
       script.updates = stats(90);
     }
     nas.on("app.query", |_| NasAnswer::Result(json!([app("CRASHED", true)])));
@@ -981,7 +980,9 @@ async fn stranger(folder: &Path) -> Vec<u8> {
   let question = json!({ "proof": proof, "text": json!({ "type": "follow" }).to_string() });
   stream.write_all(format!("{question}\n").as_bytes()).await.unwrap();
   let mut rest = Vec::new();
-  let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut rest)).await;
+  let end = tokio::time::timeout(PATIENCE, stream.read_to_end(&mut rest)).await;
+  // The watcher can also end it with an error.
+  assert!(end.is_ok(), "the watcher still listens to a stranger");
   assert_eq!(String::from_utf8_lossy(&rest), "");
   greeting
 }
@@ -1127,7 +1128,7 @@ async fn it_lets_no_secret_and_no_address_out() {
   let saved = mako.change(add("More")).await;
   assert!(matches!(saved, Some(ChangeResult::Saved(_))), "{saved:?}");
 
-  let started: BTreeSet<_> = [
+  let mut started: BTreeSet<_> = [
     "app_crashed",
     "app_needs_action",
     "app_update",
@@ -1139,6 +1140,10 @@ async fn it_lets_no_secret_and_no_address_out() {
   ]
   .map(str::to_owned)
   .into();
+  if hosts.ssh.is_none() {
+    // Only the host behind `ssh` answers late.
+    started.remove("latency");
+  }
   until_told(&sites.webhook, "started", |kinds| *kinds == started);
   let everything = [hosts.addresses(), sites.addresses()].concat();
   check_file(&std::fs::read_to_string(&file).unwrap(), &everything);
