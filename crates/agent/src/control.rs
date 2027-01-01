@@ -570,6 +570,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn it_says_when_it_cannot_tell_how_a_change_went() {
+      let lab = Lab::new();
+      let _hold = folder::hold(&lab.state).unwrap();
+      let control = Control::open(&lab.state).await.unwrap();
+      let (tell, mut heard) = tokio::sync::mpsc::unbounded_channel();
+      // An agent that ends each time between a question and its answer.
+      tokio::spawn(async move {
+        loop {
+          let (stream, _) = control.listener.accept().await.unwrap();
+          let mut line = Line::new(stream, control.secret);
+          tell.send(hear_question(&mut line).await.unwrap().0).unwrap();
+        }
+      });
+      let revoke = Question::Revoke {
+        id: ApprovalId::random().unwrap(),
+      };
+      assert!(matches!(ask(&lab.state, revoke).await, Err(Trouble::Unsure)));
+      assert!(matches!(lab.list().await, Err(Trouble::NoAnswer)));
+      // It asks each of them once.
+      assert_eq!(heard.recv().await, Some(serde_json::to_string(&revoke).unwrap()));
+      let list = serde_json::to_string(&Question::Approvals).unwrap();
+      assert_eq!(heard.recv().await, Some(list));
+      assert!(heard.try_recv().is_err());
+    }
+
+    #[tokio::test]
     async fn it_says_when_the_folder_is_not_private() {
       let lab = Lab::new();
       share(&lab.state, "w");
