@@ -53,6 +53,9 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Overview now starts with a box for each graph. The line at the top of a box names the graph and the host with the
   highest readings, and you drag the graph by its name. Small boxes lift the line of that host and leave out the times.
   A layout that you saved stays. Pick "Reset layout" in Options to get the new one.
+- Point at a host above the graphs or in the table of Overview, or press Tab until you reach it, and its line stands out
+  in every graph while the others fade. A graph that has nothing for it says "n/a".
+- While you point at a graph on Overview, the host at the top right of each box is the highest one at that time.
 - The GPU graph no longer lists the hosts that report no GPU.
 - Each graph now runs from one edge of its box to the other, and its scale stands on the graph. The lines of the grid
   and the line at the pointer are no longer dashed.
@@ -73,6 +76,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Fixed
 
+- The rows of a list keep their order while the pointer or the keyboard is on one of them, at every redraw time. At `1s`
+  and above they moved.
 - On Windows, Mako no longer fails to start with "Access is denied" when the watcher or another Mako closed the history
   a moment before.
 - Tab now reaches the buttons for the font and the themes in Options, and the "Copy" button of each theme.

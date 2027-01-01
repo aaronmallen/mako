@@ -1,4 +1,5 @@
 mod legend;
+mod pointing;
 
 use std::{
   cell::{Cell, RefCell},
@@ -16,7 +17,10 @@ use mako_model::{Metric, Reading, Snapshot, SourceType};
 use mako_monitor::{AgentUpdate, HostState, LIVE_WINDOW_MS, Status};
 use mako_sources::Stop;
 
-use self::legend::Legend;
+use self::{
+  legend::Legend,
+  pointing::{Place as Spot, Pointing},
+};
 use super::{
   Order, Screen,
   agent_update::is_refused,
@@ -214,6 +218,7 @@ impl Mako {
     }
     self.follow_focus(window, cx);
     self.follow_legend(window, cx);
+    self.follow_pointing(window);
     let palette = self.palette;
     let up = self.hosts.iter().filter(|host| host.is_up()).count();
     let clock = format::clock(self.captured_at, self.settings.clock());
@@ -234,7 +239,7 @@ impl Mako {
       lines.map(move |(line, graphs)| (at, row, line * fitting, graphs))
     });
     let metric = name(self.legend_metric());
-    let readout = if self.overview.hover.is_some() {
+    let readout = if self.overview.pointing.graph().is_some() {
       format!("Values at the pointer for {metric}. Click a host to hide or show its line")
     } else {
       format!("Latest values for {metric}. Click a host to hide or show its line")
@@ -414,6 +419,19 @@ impl Mako {
     }
   }
 
+  /// Finds the host with the keyboard, and lets go of a host that went away.
+  fn follow_pointing(&mut self, window: &Window) {
+    let overview = &mut self.overview;
+    let mut all = overview.focus.iter().chain(&overview.legend.focus);
+    let held = all.find(|(_, focus)| focus.is_focused(window));
+    overview.pointing.keyboard = held.map(|(name, _)| name.clone());
+    let hosts = &self.hosts;
+    overview
+      .pointing
+      .pointer
+      .take_if(|place| matches!(place, Spot::Row(name) if hosts.iter().all(|host| host.host().name() != name)));
+  }
+
   /// One box of the overview. It can be lower than normal in a row with a height of its own.
   fn graph(
     &self,
@@ -425,11 +443,11 @@ impl Mako {
     let metric = self.overview.metric(tabs);
     let (title, subtitle) = describe(metric);
     let is_roomy = self.is_roomy(width, height);
-    let highest = self.highest(metric);
+    let lead = self.lead(metric);
     let head = if tabs.len() > 1 {
       self.metric_tabs(tabs, cx)
     } else {
-      self.graph_line(metric, highest, is_roomy, cx)
+      self.graph_line(metric, lead, is_roomy, cx)
     };
     panel(&self.palette)
       .id(SharedString::from(format!("graph-{}", name(tabs[0]))))
@@ -444,16 +462,16 @@ impl Mako {
           .flex_col()
           .pt(ui::gap::WORD)
           .relative()
-          .child(self.plot(metric, highest.map(|(host, _)| host), (height.is_some(), is_roomy), cx))
+          .child(self.plot(metric, lead.map(|(host, _)| host), (height.is_some(), is_roomy), cx))
           .children(self.overview.dragging.map(|tab| self.drop_zones(tab, tabs, row, cx))),
       )
   }
 
-  /// The head of a graph that is alone in its box: what it is, which also drags it, and the highest host.
+  /// The head of a graph that is alone in its box: what it is, which also drags it, and the host that leads it.
   fn graph_line(
     &self,
     metric: Metric,
-    highest: Option<(&HostState, f64)>,
+    lead: Option<(&HostState, Option<f64>)>,
     is_roomy: bool,
     cx: &Context<Self>,
   ) -> Stateful<Div> {
@@ -489,25 +507,32 @@ impl Mako {
       .role(Role::Heading)
       .rounded(ui::corner::FULL)
       .tooltip(ui::tooltip(hint, palette));
-    let highest = highest.map(|(host, value)| {
-      let value = format::value(metric, value, self.settings.network_units());
+    let why = match (self.lit_host(), self.overview.pointing.graph()) {
+      (Some(_), _) => None,
+      (None, Some(_)) => Some("Highest at the pointer"),
+      (None, None) => Some("Highest now"),
+    };
+    let lead = lead.map(|(host, value)| {
+      let value = value.map(|value| format::value(metric, value, self.settings.network_units()));
+      let value = value.unwrap_or_else(|| "n/a".into());
+      let name = host.host().name();
       div()
         .id(SharedString::from(format!("highest-{label}")))
-        .aria_label(format!("Highest now: {}, {value}", host.host().name()))
+        .aria_label(why.map_or_else(|| format!("{name}, {value}"), |why| format!("{why}: {name}, {value}")))
         .flex()
         .gap(ui::gap::WORD)
         .items_center()
         .min_w(px(0.0))
         .ml_auto()
         .text_size(ui::text::BUTTON)
-        .tooltip(ui::tooltip("Highest now", palette))
+        .when_some(why, |lead, why| lead.tooltip(ui::tooltip(why, palette)))
         .child(dot(SMALL, palette.gem(host.host().color())))
         .child(
           div()
             .min_w(px(0.0))
             .text_color(palette.muted)
             .truncate()
-            .child(host.host().name().clone()),
+            .child(name.clone()),
         )
         .child(
           strong(div())
@@ -540,24 +565,28 @@ impl Mako {
             .test_support(),
         )
       })
-      .children(highest);
+      .children(lead);
     self.takes_tabs(line, &[metric], cx)
   }
 
-  /// The shown host whose last readings are the highest on average, and its value now.
+  /// The shown host whose last readings are the highest on average, and its value now. At the pointer, only the reading
+  /// there counts.
   fn highest(&self, metric: Metric) -> Option<(&HostState, f64)> {
     let hosts = self.hosts.iter();
     let shown = hosts.filter(|host| !self.overview.hidden.contains(host.host().name()));
     let means = shown.filter_map(|host| {
-      let now = self.latest(host, metric)?;
+      let value = self.value_at_cursor(host, metric)?;
+      if self.overview.pointing.graph().is_some() {
+        return Some((value, host, value));
+      }
       let newest = self.readings(host).rev().take(NEWEST);
       let newest: Vec<_> = newest.filter_map(|reading| reading.value(metric)).collect();
       let mean = newest.iter().sum::<f64>() / newest.len() as f64;
-      (!newest.is_empty()).then_some((mean, host, now))
+      (!newest.is_empty()).then_some((mean, host, value))
     });
     // The first one stays when two are the same.
     let highest = means.reduce(|best, next| if next.0 > best.0 { next } else { best });
-    highest.map(|(_, host, now)| (host, now))
+    highest.map(|(_, host, value)| (host, value))
   }
 
   fn host_row(&self, host: &HostState, is_last: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -682,6 +711,13 @@ impl Mako {
         let name = name.clone();
         cx.listener(move |this, _, window, cx| this.go(Screen::Host(name.clone()), window, cx))
       })
+      .on_hover({
+        let name = name.clone();
+        cx.listener(move |this, is_over: &bool, _, cx| {
+          this.overview.pointing.hover(Spot::Row(name.clone()), *is_over);
+          cx.notify();
+        })
+      })
       .role(Role::Button)
       .tab_index(0)
       .when(is_selected, |row| row.bg(wash))
@@ -800,18 +836,12 @@ impl Mako {
                 .w_full()
                 .child(head)
                 .child(
-                  div()
-                    .id("host-rows")
-                    .on_hover(cx.listener(|this, over: &bool, _, cx| {
-                      this.overview.over_rows = *over;
-                      cx.notify();
-                    }))
-                    .children(
-                      hosts
-                        .iter()
-                        .enumerate()
-                        .map(|(at, host)| self.host_row(host, at + 1 == hosts.len(), cx)),
-                    ),
+                  div().children(
+                    hosts
+                      .iter()
+                      .enumerate()
+                      .map(|(at, host)| self.host_row(host, at + 1 == hosts.len(), cx)),
+                  ),
                 ),
             ),
           )
@@ -834,11 +864,26 @@ impl Mako {
     host.snapshot().as_ref()?.reading().value(metric)
   }
 
+  /// The host that the head of a graph names, and its value: the one that lights up, or else the highest.
+  fn lead(&self, metric: Metric) -> Option<(&HostState, Option<f64>)> {
+    match self.lit_host() {
+      Some(host) => Some((host, self.value_at_cursor(host, metric))),
+      None => self.highest(metric).map(|(host, value)| (host, Some(value))),
+    }
+  }
+
   /// What the legend shows values of: the graph the pointer was last over.
   fn legend_metric(&self) -> Metric {
     let mut graphs = self.settings.overview().rows().iter().flatten();
-    let pointed = graphs.find(|tabs| tabs.contains(&self.overview.pointed));
+    let pointed = graphs.find(|tabs| tabs.contains(&self.overview.pointing.metric));
     self.overview.metric(pointed.map_or(&[], Vec::as_slice))
+  }
+
+  /// The host that lights up in every graph: the one pointed at, when it is up and its line shows.
+  fn lit_host(&self) -> Option<&HostState> {
+    let name = self.overview.pointing.host()?;
+    let host = self.hosts.iter().find(|host| host.host().name() == name)?;
+    (host.is_up() && !self.overview.hidden.contains(name)).then_some(host)
   }
 
   fn loaded_history(&self) -> Option<&History> {
@@ -881,7 +926,7 @@ impl Mako {
     part.on_drag(Tab(metric), move |_, _, _, cx| {
       mako.update(cx, |this, cx| {
         this.overview.dragging = Some(metric);
-        this.overview.hover = None;
+        this.overview.hide_marks();
         cx.notify();
       });
       cx.new(|_| DraggedTab {
@@ -927,12 +972,12 @@ impl Mako {
     self.takes_tabs(row, tabs, cx)
   }
 
-  /// The graph, which runs to the edges of its box, and the times under it where there is room. A small one shows the
-  /// highest host over the others.
+  /// The graph, which runs to the edges of its box, and the times under it where there is room. The host that lights up
+  /// shows over the others, and so does the highest one in a small graph.
   fn plot(
     &self,
     metric: Metric,
-    highest: Option<&HostState>,
+    lead: Option<&HostState>,
     (is_sized, is_roomy): (bool, bool),
     cx: &Context<Self>,
   ) -> Div {
@@ -945,7 +990,8 @@ impl Mako {
       .iter()
       .filter(|host| !overview.hidden.contains(host.host().name()))
       .collect::<Vec<_>>();
-    let lifted = highest.filter(|_| !is_roomy).map(|host| host.host().name());
+    let is_lit = self.lit_host().is_some();
+    let lifted = lead.filter(|_| is_lit || !is_roomy).map(|host| host.host().name());
     let lifted = lifted.and_then(|name| hosts.iter().position(|host| host.host().name() == name));
     let shown = hosts
       .into_iter()
@@ -1004,9 +1050,9 @@ impl Mako {
     };
     let drawn = area.get();
     let fitted = frame.fitted(drawn.size.height);
-    let values = overview.hover.map(|pointer| {
-      let is_here = self.legend_metric() == metric;
-      let time = is_here.then(|| format::ago(self.captured_at - self.time_at(pointer)));
+    let pointer = overview.pointing.graph();
+    let values = pointer.filter(|_| self.legend_metric() == metric).map(|pointer| {
+      let time = Some(format::ago(self.captured_at - self.time_at(pointer)));
       let marks = overview.tips[metric as usize].at(pointer, self.captured_at, || self.marks(pointer, metric, &lines));
       tip(pointer, time, marks, fitted, drawn, self)
     });
@@ -1028,7 +1074,8 @@ impl Mako {
     }
     if let Some(at) = lifted {
       let first = lines.remove(at);
-      lines = lines.into_iter().map(|line| line.faded(0.5)).collect();
+      let strength = if is_lit { 0.14 } else { 0.5 };
+      lines = lines.into_iter().map(|line| line.faded(strength)).collect();
       lines.push(first.filled().wide(3.0));
     }
     let times = is_roomy.then(|| self.times(span, drawn.size.width));
@@ -1036,7 +1083,7 @@ impl Mako {
       // The times keep a graph off the round corners of its box.
       corners: (!is_roomy).then_some(palette.ground),
       frame,
-      pointer: overview.hover.map(|pointer| pointer.x),
+      pointer: pointer.map(|pointer| pointer.x),
       values: marks,
     };
     div()
@@ -1055,16 +1102,16 @@ impl Mako {
         .flex_auto()
         .min_h(px(if is_sized { LEAST_HEIGHT } else { GRAPH_HEIGHT }))
         .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
-          if !is_over && this.overview.pointed == metric {
-            this.overview.hover = None;
+          if !is_over {
+            this.overview.pointing.leave_graph(metric);
             cx.notify();
           }
         }))
         .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
           let area = this.overview.areas[metric as usize].get();
           if let Some(pointer) = Pointer::over(area, event.position).filter(|_| !cx.has_active_drag()) {
-            this.overview.hover = Some(pointer);
-            this.overview.pointed = metric;
+            this.overview.pointing.hover(Spot::Graph(pointer), true);
+            this.overview.pointing.metric = metric;
             cx.notify();
           }
         }))
@@ -1101,7 +1148,7 @@ impl Mako {
       Range::ALL.into_iter().map(|(label, range)| {
         choice(label, label, range == self.overview.range, palette)
           .on_click(cx.listener(move |this, _, _, cx| {
-            this.overview.hover = None;
+            this.overview.hide_marks();
             this.overview.loading = None;
             this.overview.range = range;
             this.load_history(cx);
@@ -1199,7 +1246,7 @@ impl Mako {
     Order::sort(
       &self.overview.order,
       self,
-      self.overview.over_rows || self.overview.has_row_focus,
+      self.overview.pointing.is_on_row() || self.overview.has_row_focus,
       (column, is_down),
       &mut hosts,
       |host| host.host().name(),
@@ -1275,7 +1322,7 @@ impl Mako {
   }
 
   fn value_at_cursor(&self, host: &HostState, metric: Metric) -> Option<f64> {
-    match self.overview.hover {
+    match self.overview.pointing.graph() {
       Some(pointer) => self.reading_at(pointer, host)?.value(metric),
       None => self.latest(host, metric),
     }
@@ -1292,17 +1339,13 @@ pub struct OverviewScreen {
   has_row_focus: bool,
   hidden: HashSet<String>,
   history: Option<History>,
-  /// Where the pointer is on the graph it was last over.
-  hover: Option<Pointer>,
   pub(crate) legend: Legend,
   loading: Option<Task<()>>,
   network: Scale,
   /// The tabs the user opened, newest first. Each graph shows the newest of its own.
   opened: Vec<Metric>,
   order: RefCell<Option<Order<(Column, bool)>>>,
-  over_rows: bool,
-  /// A metric of the graph the pointer was last over, whose values the legend shows.
-  pointed: Metric,
+  pointing: Pointing,
   range: Range,
   selected: Option<String>,
   sort: Option<(Column, bool)>,
@@ -1320,14 +1363,12 @@ impl OverviewScreen {
       has_row_focus: false,
       hidden: HashSet::new(),
       history: None,
-      hover: None,
       legend: Legend::new(cx),
       loading: None,
       network: Scale::default(),
       opened: Vec::new(),
       order: RefCell::default(),
-      over_rows: false,
-      pointed: Metric::default(),
+      pointing: Pointing::default(),
       range: Range::default(),
       selected: None,
       sort: None,
@@ -1342,14 +1383,14 @@ impl OverviewScreen {
     self.loading = None;
   }
 
-  /// Takes the values at the pointer away.
+  /// Lets go of what the pointer is on, until it moves.
   pub fn hide_marks(&mut self) {
-    self.hover = None;
+    self.pointing.pointer = None;
   }
 
   pub fn leave(&mut self) {
-    self.hover = None;
-    self.over_rows = false;
+    self.hide_marks();
+    self.pointing.keyboard = None;
     self.order.take();
     self.tips = Default::default();
     self.network = Scale::default();
@@ -1365,7 +1406,7 @@ impl OverviewScreen {
   fn open(&mut self, metric: Metric) {
     self.opened.retain(|opened| *opened != metric);
     self.opened.insert(0, metric);
-    self.pointed = metric;
+    self.pointing.metric = metric;
   }
 
   /// The span of the loaded history, and whether a load runs.

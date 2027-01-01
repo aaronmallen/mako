@@ -3,15 +3,18 @@
 use std::collections::HashMap;
 
 use gpui_kit::{
-  Anchor, Context, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, Length, ParentElement, Point, Role,
-  ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, TestSupportExt, Window, div,
+  Anchor, Context, Div, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, Length, ParentElement,
+  Point, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, TestSupportExt, Window, div,
   prelude::FluentBuilder, px, relative, transparent_black,
 };
 use mako_config::NetworkUnits;
 use mako_model::{Latency, Metric};
 use mako_monitor::{HostState, Status};
 
-use super::{GAP, Range, name};
+use super::{
+  GAP, Range, name,
+  pointing::Place::{self, Entry},
+};
 use crate::{
   app::Mako,
   diagram::paint::shape,
@@ -30,8 +33,8 @@ use crate::{
 
 /// The space between two entries.
 const BETWEEN: f32 = 8.0;
-/// The width of one character in the row and in the list.
-const CHARACTER: f32 = 7.2;
+/// The width of one character in the row and in the list. `Face::width` makes it 7.8 pixels in the font of Mako.
+const CHARACTER: f32 = 7.8 / 1.08;
 /// How many characters of a name show.
 const LONGEST_NAME: usize = 22;
 
@@ -44,15 +47,13 @@ enum Holder {
 
 pub struct Legend {
   /// The keyboard focus of each host.
-  focus: HashMap<String, FocusHandle>,
+  pub(super) focus: HashMap<String, FocusHandle>,
   /// What had the keyboard in the last frame.
   focused: Option<FocusHandle>,
   is_open: bool,
   more: FocusHandle,
   /// The hosts of the last frame, and how many of them were in the row.
   names: Vec<String>,
-  /// The host under the pointer.
-  pointed: Option<String>,
   scroll: ScrollHandle,
   shown: usize,
 }
@@ -65,7 +66,6 @@ impl Legend {
       is_open: false,
       more: stop(cx),
       names: Vec::new(),
-      pointed: None,
       scroll: ScrollHandle::new(),
       shown: 0,
     }
@@ -73,7 +73,6 @@ impl Legend {
 
   pub fn close(&mut self) {
     self.is_open = false;
-    self.pointed = None;
   }
 
   /// Counts the hosts in the row and in the list.
@@ -163,10 +162,12 @@ impl Mako {
       }
     }
     let drawn = if legend.is_open { count } else { shown };
-    legend.pointed.take_if(|pointed| !names[..drawn].contains(pointed));
     legend.focused = focused;
     legend.names = names;
     legend.shown = shown;
+    let legend = &self.overview.legend;
+    let is_gone = |place: &mut Place| matches!(place, Entry(name) if !legend.names[..drawn].contains(name));
+    self.overview.pointing.pointer.take_if(is_gone);
   }
 
   pub(super) fn legend(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
@@ -218,7 +219,7 @@ impl Mako {
     let (value, mut spoken) = self.legend_value(host);
     let reason = if self.legend_metric() == Metric::Latency
       && is_up
-      && self.overview.hover.is_none()
+      && self.overview.pointing.graph().is_none()
       && self.overview.range == Range::Live
     {
       format::latency_reason(
@@ -235,7 +236,7 @@ impl Mako {
     }
     let line = if is_hidden { "hidden" } else { "shown" };
     let has_ring = legend.focus.get(&name).is_some_and(|focus| has_ring(focus, window));
-    let is_named = has_ring || legend.pointed.as_ref() == Some(&name);
+    let is_named = has_ring || self.overview.pointing.pointer == Some(Entry(name.clone()));
     let is_cut = name.chars().count() > LONGEST_NAME;
     let short = if is_cut {
       let start: String = name.chars().take(LONGEST_NAME - 1).collect();
@@ -270,12 +271,7 @@ impl Mako {
       })
     })
     .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
-      let legend = &mut this.overview.legend;
-      if *is_over {
-        legend.pointed = Some(pointed.clone());
-      } else {
-        legend.pointed.take_if(|name| *name == pointed);
-      }
+      this.overview.pointing.hover(Entry(pointed.clone()), *is_over);
       cx.notify();
     }))
     .px(px(12.0))
@@ -319,8 +315,9 @@ impl Mako {
 
   /// Whether a name needs more than the room of its entry, as one with many wide letters does.
   fn is_too_wide(&self, name: &str, window: &Window) -> bool {
-    let size = self.palette.text_size(18.0).to_pixels(window.rem_size());
-    let font = self.fonts.text_font(self.palette.face.custom);
+    let size = ui::text::HINT.to_pixels(window.rem_size());
+    let mut font = self.fonts.text_font(self.palette.face.custom);
+    font.weight = FontWeight::SEMIBOLD;
     let width = shape(window.text_system(), name, font, size.into()).width;
     f32::from(width) > name.chars().count() as f32 * CHARACTER * self.letter_scale()
   }
@@ -357,8 +354,9 @@ impl Mako {
   fn legend_widths(&self) -> Vec<f32> {
     let width = |host: &HostState| {
       let name = host.host().name().chars().count().min(LONGEST_NAME);
-      // The edges, the space inside them, the dot and the space around the name.
-      ((name as f32 + self.value_room()) * CHARACTER * self.letter_scale()).ceil() + 58.0
+      // The edges, the space inside them, the dot, which grows with the text, and the space around the name.
+      ((name as f32 + self.value_room()) * CHARACTER * self.letter_scale()).ceil()
+        + (44.0 + 14.0 * self.text_scale).ceil()
     };
     self.hosts.iter().map(width).collect()
   }
@@ -446,8 +444,8 @@ impl Mako {
   /// How many characters the value of a host has room for.
   fn value_room(&self) -> f32 {
     match self.settings.network_units() {
-      NetworkUnits::Bits => 12.0,
-      NetworkUnits::Bytes => 10.0,
+      NetworkUnits::Bits => 10.0,
+      NetworkUnits::Bytes => 8.0,
     }
   }
 }
@@ -508,7 +506,7 @@ fn legend_button(
     .focus_visible(|style| style)
     .bg(palette.panel)
     .relative()
-    .text_size(palette.text_size(18.0))
+    .text_size(ui::text::HINT)
     .when(has_ring, |button| {
       let ring = div()
         .absolute()

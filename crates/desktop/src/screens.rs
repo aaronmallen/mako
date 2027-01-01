@@ -63,14 +63,10 @@ impl<K: PartialEq> Order<K> {
     sort: impl FnOnce(&mut Vec<T>),
   ) {
     let mut order = saved.borrow_mut();
-    if mako.redraw().interval() >= Duration::from_secs(1) {
-      *order = None;
-      sort(rows);
-      return;
-    }
+    let is_fast = mako.redraw().interval() < Duration::from_secs(1);
     if let Some(last) = order.as_ref()
       && last.key == key
-      && (held || mako.captured_at - last.at < 1000)
+      && (held || is_fast && mako.captured_at - last.at < 1000)
     {
       rows.retain(|row| last.places.contains_key(name(row)));
       rows.sort_by_key(|row| last.places[name(row)]);

@@ -10,7 +10,7 @@ const ALL: [&str; 7] = ["CPU", "Memory", "GPU", "Disk", "Network", "Latency", "L
 impl Stage {
   /// Whether the middle of the CPU graph has this color at this share of its scale.
   #[cfg(not(windows))] // Windows cannot draw an image in a test.
-  fn has_line(&mut self, share: f32, color: gpui_kit::Rgba) -> bool {
+  pub(super) fn has_line(&mut self, share: f32, color: gpui_kit::Rgba) -> bool {
     let chart = self.area("chart-CPU");
     let scale = self
       .cx
@@ -33,7 +33,7 @@ impl Stage {
 }
 
 /// A host whose CPU was at the first value, and is at the second one now.
-fn steady(name: &str, color: Gem, (before, now): (f64, f64)) -> HostState {
+pub(super) fn steady(name: &str, color: Gem, (before, now): (f64, f64)) -> HostState {
   let host = Host::new(name, "box.lan", SourceType::Agent).unwrap().with_color(color);
   let mut state = HostState::new(host, None, Vec::new());
   state.apply(&Event::Connected("agent".into()));

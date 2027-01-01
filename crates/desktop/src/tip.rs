@@ -7,7 +7,7 @@ use crate::{
   app::Mako,
   chart::{Frame, Spot},
   ui,
-  widget::{heading, strong},
+  widget::strong,
 };
 
 /// The space between the line at the pointer and the box.
@@ -65,7 +65,7 @@ impl Values {
   }
 }
 
-/// Marks a moment on a graph with a square on each of its lines. The graph itself draws the line at the pointer. The
+/// Marks a moment on a graph with a dot on each of its lines. The graph itself draws the line at the pointer. The
 /// graph under the pointer gives the time, and also has a box with every value. The view is the part of the window that
 /// the page scrolls in.
 pub fn tip(
@@ -78,7 +78,7 @@ pub fn tip(
 ) -> Div {
   let palette = &mako.palette;
   let near = time.as_ref().and_then(|_| nearest(&marks, frame, pointer));
-  let squares = marks.iter().enumerate().filter_map(|(index, mark)| {
+  let dots = marks.iter().enumerate().filter_map(|(index, mark)| {
     let (x, y) = mark.spot?;
     let is_near = near == Some(index);
     let side = if is_near { 14.0 } else { 10.0 };
@@ -91,23 +91,24 @@ pub fn tip(
         })
         .absolute()
         .bg(mark.color)
-        .border_2()
+        .border_1()
         .border_color(if is_near { palette.strong } else { palette.panel })
         .left(relative(x))
         .ml(px(-side / 2.0))
+        .rounded(ui::corner::FULL)
         .size(px(side))
         .top(frame.top(y) - px(side / 2.0))
         .test_support(),
     )
   });
-  let squares: Vec<_> = squares.collect();
+  let dots: Vec<_> = dots.collect();
   div()
     .absolute()
     .bottom_0()
     .left_0()
     .right_0()
     .top_0()
-    .children(squares)
+    .children(dots)
     .children(
       time
         .filter(|_| !marks.is_empty())
@@ -179,10 +180,11 @@ fn values(
       .child(
         div()
           .flex_none()
+          .rounded(ui::corner::FULL)
           .size(px(10.0))
           .when(mark.spot.is_some(), |dot| dot.bg(mark.color))
           .when(mark.spot.is_none(), |dot| {
-            dot.border_2().border_color(palette.muted).border_dashed()
+            dot.border_1().border_color(palette.muted).border_dashed()
           }),
       )
       .child(div().flex_1().min_w(px(0.0)).truncate().child(mark.name.clone()))
@@ -197,14 +199,17 @@ fn values(
     .px(ui::gap::ROW)
     .py(px(8.0))
     .text_color(palette.text)
-    .text_size(palette.text_size(18.0))
+    .text_size(ui::text::HINT)
     .whitespace_nowrap()
     .child(
-      heading(time, 10.0, palette)
+      strong(div())
         .border_b_1()
         .border_color(palette.grid)
         .mb(px(4.0))
-        .pb(px(6.0)),
+        .pb(px(6.0))
+        .text_color(palette.strong)
+        .text_size(ui::text::BADGE)
+        .child(time),
     )
     .children(rows)
     .test_support();
