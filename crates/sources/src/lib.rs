@@ -29,4 +29,6 @@ pub use truenas::{
 };
 
 #[cfg(test)]
+mod clock;
+#[cfg(test)]
 mod recorder;

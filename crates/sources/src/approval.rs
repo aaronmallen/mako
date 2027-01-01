@@ -323,9 +323,8 @@ mod tests {
   use crate::{
     Event, Source,
     agent::stand_in::{Reaction, StandIn},
+    clock::{self, LONG},
   };
-
-  const PATIENCE: Duration = Duration::from_secs(5);
 
   /// A source that runs until the test ends, and an agent that offers approval.
   struct Lab {
@@ -360,10 +359,7 @@ mod tests {
 
     /// The next event. It also notes how to ask for something on the newest connection.
     async fn event(&mut self) -> Event {
-      let event = timeout(Duration::from_secs(20), self.events.recv())
-        .await
-        .unwrap()
-        .unwrap();
+      let event = timeout(LONG, self.events.recv()).await.unwrap().unwrap();
       if let Event::Agent {
         protected, ..
       } = &event
@@ -378,13 +374,19 @@ mod tests {
       self.agent.script().heard.join("\n")
     }
 
+    /// Waits until the agent got so many protected requests.
+    async fn heard_protected(&self, count: usize) {
+      let what = format!("{count} protected requests");
+      clock::until(&what, || self.heard().matches("protected").count() == count).await;
+    }
+
     fn key(&self) -> Key {
       self.seed.parse().unwrap()
     }
 
     /// Asks for something that only an approved Mako may have.
     async fn protected(&self) -> Result<Outcome, ProtectedError> {
-      self.protected.ask(Protected::Unknown, PATIENCE).await
+      self.protected.ask(Protected::Unknown, LONG).await
     }
 
     /// Connects to the agent, which approved the key of this Mako, and which `ask` gives.
@@ -501,7 +503,7 @@ mod tests {
         lab.approval().await;
         lab.agent.script().reaction = Reaction::Silent;
         let (answer, ()) = tokio::join!(lab.protected(), async {
-          tokio::time::sleep(Duration::from_millis(200)).await;
+          lab.heard_protected(1).await;
           lab.agent.leave();
         });
         assert_eq!(answer, Err(ProtectedError::NoAnswer));
@@ -521,8 +523,13 @@ mod tests {
         lab.agent.script().reaction = Reaction::Say(Outcome::Done);
         assert_eq!(lab.protected().await, Ok(Outcome::Done));
         lab.agent.script().reaction = Reaction::Silent;
-        let short = Duration::from_millis(200);
-        let answer = lab.protected.ask(Protected::Unknown, short).await;
+        let stopped = clock::stop();
+        let patience = Duration::from_secs(5);
+        let (answer, ()) = tokio::join!(lab.protected.ask(Protected::Unknown, patience), async {
+          lab.heard_protected(3).await;
+          tokio::time::advance(patience).await;
+        });
+        drop(stopped);
         assert_eq!(answer, Err(ProtectedError::NoAnswer));
         // The answer to the one before comes late, and counts for nothing.
         lab.agent.whisper(&mako_model::Response::Outcome {
@@ -536,7 +543,7 @@ mod tests {
         let gone = Outcome::GaveUp(GaveUp::Gone {
           not_saved: None,
         });
-        assert_eq!(lab.protected.ask(request, PATIENCE).await, Ok(gone));
+        assert_eq!(lab.protected.ask(request, LONG).await, Ok(gone));
         assert_eq!(lab.approval().await, Approval::NotApproved);
         let not_approved = Err(ProtectedError::NotSent(NotSent::NotApproved));
         assert_eq!(lab.protected().await, not_approved);
