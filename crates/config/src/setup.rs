@@ -4,13 +4,14 @@ mod colors;
 mod read;
 
 pub use colors::Selection;
-use mako_model::{Condition, Item, ItemId, Region, RuleHosts, ShownService, ShownSetup, Starter};
+use mako_model::{Condition, Item, ItemId, Metric, Region, RuleHosts, ShownService, ShownSetup, Starter};
 pub use read::Refusal;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 
 use crate::{
   Clock, DiskScale, DocsTab, Error, Gem, GraphStyle, History, Host, InstallUpdates, Layout, Mode, NetworkScale,
   NetworkUnits, Panel, Redraw, Settings, SourceType, Temperature, Units,
+  layout::{SavedSize, read_sizes},
 };
 
 const HOSTS: usize = 200;
@@ -153,8 +154,13 @@ pub struct Options {
   pub clock: Option<Clock>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub disk_scale: Option<DiskScale>,
+  /// Empty for the normal sizes, and absent from a file of an older Mako.
+  #[serde(default, deserialize_with = "known_sizes", skip_serializing_if = "Option::is_none")]
+  pub graph_sizes: Option<Vec<SavedSize<Metric>>>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub graph_style: Option<GraphStyle>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub graph_titles: Option<bool>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub history: Option<History>,
   #[serde(skip_serializing_if = "Option::is_none")]
@@ -190,7 +196,7 @@ impl Options {
       ($field:ident,$set:ident) => {
         if let Some(value) = &self.$field {
           let key = stringify!($field);
-          if crate::File::is_set_outside(key) || (key == "overview" && crate::File::is_set_outside("graphs")) {
+          if crate::File::is_set_outside(key) {
             kept.push(key.to_owned());
           } else {
             settings = settings.$set(value.to_owned());
@@ -203,6 +209,7 @@ impl Options {
     take!(clock, with_clock);
     take!(disk_scale, with_disk_scale);
     take!(graph_style, with_graph_style);
+    take!(graph_titles, with_graph_titles);
     take!(history, with_history);
     take!(install_updates, with_install_updates);
     take!(log_level, with_log_level);
@@ -210,7 +217,21 @@ impl Options {
     take!(network_maximum, with_network_maximum);
     take!(network_scale, with_network_scale);
     take!(network_units, with_network_units);
-    take!(overview, with_overview);
+    let holds_rows = ["graphs", "overview"].into_iter().any(crate::File::is_set_outside);
+    let holds_sizes = holds_rows || crate::File::is_set_outside("graph_sizes");
+    if holds_sizes && self.graph_sizes.is_some() {
+      kept.push("graph_sizes".to_owned());
+    }
+    if let Some(overview) = &self.overview {
+      if holds_rows {
+        kept.push("overview".to_owned());
+      } else {
+        let own = settings.overview().sizes();
+        // A file of an older Mako says nothing of sizes, so those that still fit its rows stay.
+        let sizes = self.graph_sizes.as_ref().filter(|_| !holds_sizes).unwrap_or(&own);
+        settings = settings.with_overview(overview.clone().with_sizes(sizes));
+      }
+    }
     take!(panel_order, with_panel_order);
     take!(redraw, with_redraw);
     take!(temperature, with_temperature);
@@ -227,7 +248,9 @@ impl From<&Settings> for Options {
       check_for_updates: Some(settings.check_for_updates()),
       clock: Some(settings.clock().clone()),
       disk_scale: Some(settings.disk_scale()),
+      graph_sizes: Some(settings.overview().sizes()),
       graph_style: Some(settings.graph_style()),
+      graph_titles: Some(settings.graph_titles()),
       history: Some(settings.history()),
       install_updates: Some(settings.install_updates()),
       log_level: Some(settings.log_level()),
@@ -235,7 +258,7 @@ impl From<&Settings> for Options {
       network_maximum: Some(settings.network_maximum()).filter(|value| (1..=999_999).contains(value)),
       network_scale: Some(settings.network_scale()),
       network_units: Some(settings.network_units()),
-      overview: Some(settings.overview().clone()),
+      overview: Some(settings.overview().clone().with_sizes(&[])),
       panel_order: Some(once(settings.panel_order())),
       redraw: Some(settings.redraw()),
       temperature: Some(settings.temperature()),
@@ -269,9 +292,15 @@ pub struct Server {
   pub docs_tab: Option<DocsTab>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub interface: Option<String>,
+  /// Holds nothing for the first layout, and is absent from a file of an older Mako.
+  #[serde(default, deserialize_with = "known_layout", skip_serializing_if = "Option::is_none")]
+  pub layout: Option<Option<Layout<Panel>>>,
   pub name: String,
   pub panels: Option<Vec<Panel>>,
   pub shows_docs: bool,
+  /// The sizes of the rows of its layout.
+  #[serde(default, deserialize_with = "known_sizes", skip_serializing_if = "Option::is_none")]
+  pub sizes: Option<Vec<SavedSize<Panel>>>,
   pub source: SourceType,
 }
 
@@ -292,6 +321,9 @@ impl Server {
       host.approval = old.approval.clone();
       host.key_name = old.key_name.clone();
       host.key_owner = old.key_owner.clone();
+      if self.layout.is_none() {
+        host = host.with_layout(old.layout().clone());
+      }
       if host.source() == SourceType::Local {
         host.cpu_name = old.cpu_name.clone();
         host.interface = old.interface.clone();
@@ -320,9 +352,11 @@ impl TryFrom<&Host> for Server {
       description: host.description().clone(),
       docs_tab: host.docs_tab(),
       interface: host.interface().clone().filter(|_| remote),
+      layout: Some(host.layout().clone().map(|layout| layout.with_sizes(&[]))),
       name: host.name().clone(),
       panels: host.panels().as_deref().map(once),
       shows_docs: host.shows_docs(),
+      sizes: Some(host.layout().as_ref().map(Layout::sizes).unwrap_or_default()),
       source: host.source(),
     })
   }
@@ -351,6 +385,20 @@ impl Waiting {
   pub fn is_empty(&self) -> bool {
     self.approvals.is_empty() && self.destinations.is_empty() && self.keys.is_empty() && !self.outside
   }
+}
+
+fn known_layout<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<Layout<Panel>>>, D::Error> {
+  let Some(names) = Option::deserialize(deserializer)? else {
+    return Ok(Some(None));
+  };
+  let layout = Layout::from_names(names).ok_or_else(|| serde::de::Error::custom("no layout"))?;
+  Ok(Some(Some(layout)))
+}
+
+fn known_sizes<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+  deserializer: D,
+) -> Result<Option<Vec<SavedSize<T>>>, D::Error> {
+  read_sizes(deserializer).map(Some)
 }
 
 /// Each panel once. A settings file can repeat one, and a setup cannot.
@@ -393,7 +441,13 @@ mod tests {
       .with_shows_docs(true);
     host.cpu_name = Some("CPU".into());
     let settings = Settings::default()
-      .with_overview(Layout::default())
+      .with_overview(
+        Layout::default()
+          .moved(Metric::Gpu, Metric::Cpu, crate::Place::Right)
+          .unwrap()
+          .with_height(0, Some(300.0))
+          .with_shares(0, &[0.64, 0.36]),
+      )
       .with_theme_dark(Some("night".into()))
       .with_theme_light(Some("day".into()))
       .with_docs(Some("zq-docs".into()))
@@ -482,18 +536,22 @@ mod tests {
       #[test]
       fn it_accounts_for_every_source_field() {
         let (settings, setup) = filled();
+        let host = &settings.hosts()[0];
+        let both = |carried: String, left: &str| {
+          let mut names: Vec<_> = carried.split(' ').chain(left.split(' ')).collect();
+          names.sort_unstable();
+          names.join(" ")
+        };
+        // What a setup leaves out has to stand here. `overview` carries `graphs`, and the themes go beside the options.
+        let left =
+          "docs docs_links font graphs hosts left_approvals orb pixel_titles text_size theme_dark theme_light waiting";
+        assert_eq!(fields(&settings), both(keys(&Options::from(&settings)), left));
         assert_eq!(
-          keys(&settings),
-          "background_update check_for_updates clock disk_scale docs docs_links font graph_style graph_titles graphs history hosts install_updates left_approvals log_level mode network_maximum network_scale network_units orb overview panel_order pixel_titles redraw temperature text_size theme_dark theme_light units vim_keys waiting"
+          fields(host),
+          both(keys(&Server::try_from(host).unwrap()), "id key_name key_owner")
         );
-        assert_eq!(
-          keys(&settings.hosts()[0]),
-          "address approval color cpu_name description docs_tab id interface key_name key_owner layout name panels shows_docs sizes source"
-        );
-        // A file leaves out a field that is not set, so `filled` has to set each one.
-        assert_eq!(keys(&settings.hosts()[0]), fields(&settings.hosts()[0]));
-        let server = serde_json::to_value(Server::try_from(&settings.hosts()[0]).unwrap()).unwrap();
-        assert_eq!((server.get("layout"), server.get("sizes")), (None, None));
+        // A settings file leaves out a field that is not set, so `filled` has to set each one.
+        assert_eq!((keys(&settings), keys(host)), (fields(&settings), fields(host)));
         assert_eq!(keys(&setup), "destinations hosts outside rules");
         assert_eq!(
           keys(setup.rules[0].value()),
@@ -557,7 +615,9 @@ mod tests {
     "check_for_updates": true,
     "clock": "24h",
     "disk_scale": "auto",
+    "graph_sizes": [],
     "graph_style": "smooth",
+    "graph_titles": true,
     "history": "30d",
     "install_updates": "ask",
     "log_level": "WARN",
@@ -674,6 +734,94 @@ mod tests {
             .to_string()
             .contains("200")
         );
+      }
+    }
+  }
+
+  mod options {
+    use super::*;
+
+    mod apply {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_keeps_the_sizes_that_fit_when_an_older_file_has_none() {
+        let sized = Layout::default().with_height(0, Some(300.0));
+        let before = Settings::default()
+          .with_overview(sized.clone())
+          .with_graph_titles(false);
+        let mut options = Options::from(&Settings::default());
+        options.graph_sizes = None;
+        options.graph_titles = None;
+        let after = options.apply(before.clone(), &mut Vec::new());
+        assert_eq!((after.overview(), after.graph_titles()), (&sized, false));
+        let split = Layout::default()
+          .moved(Metric::Gpu, Metric::Cpu, crate::Place::Right)
+          .unwrap();
+        options.overview = Some(split.clone());
+        assert_eq!(options.apply(before.clone(), &mut Vec::new()).overview(), &split);
+        // A newer file says that the sizes are the normal ones.
+        let after = Options::from(&Settings::default()).apply(before, &mut Vec::new());
+        assert_eq!((after.overview(), after.graph_titles()), (&Layout::default(), true));
+      }
+
+      #[test]
+      fn it_keeps_what_is_set_outside_and_names_it() {
+        const CHILD: &str = "MAKO_TEST_KEPT";
+        let Ok(names) = std::env::var(CHILD) else {
+          for (name, kept) in [
+            ("GRAPH_TITLES", "graph_titles"),
+            ("GRAPH_SIZES", "graph_sizes"),
+            ("GRAPHS", "graph_sizes overview"),
+          ] {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+              .args(["--exact", std::thread::current().name().unwrap()])
+              .env(CHILD, kept)
+              .env(format!("MAKO_{name}"), "1")
+              .output()
+              .unwrap();
+            assert!(child.status.success(), "{name}: {child:?}");
+          }
+          return;
+        };
+        let (settings, _) = filled();
+        let mut kept = Vec::new();
+        let after = Options::from(&settings).apply(Settings::default(), &mut kept);
+        assert_eq!(kept.join(" "), names);
+        assert_eq!(after.overview().height(0), (names == "graph_titles").then_some(300));
+      }
+    }
+  }
+
+  mod server {
+    use super::*;
+
+    mod restore {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_takes_the_layout_of_the_file_or_keeps_the_one_here() {
+        let (settings, _) = filled();
+        let host = &settings.hosts()[0];
+        let server = Server::try_from(host).unwrap();
+        let plain = settings
+          .clone()
+          .with_changed_host_by("box", |host| host.with_layout(None));
+        let restored = |server: &Server, before| server.restore(host.id(), before).unwrap().layout().clone();
+        assert_eq!(&restored(&server, &plain), host.layout());
+        // The normal layout comes back too.
+        let first = Server::try_from(&plain.hosts()[0]).unwrap();
+        assert_eq!(restored(&first, &settings), None);
+        let older = Server {
+          layout: None,
+          sizes: None,
+          ..server
+        };
+        assert_eq!(&restored(&older, &settings), host.layout());
       }
     }
   }

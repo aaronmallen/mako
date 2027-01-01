@@ -70,6 +70,11 @@ impl Export {
         .overview
         .as_ref()
         .is_some_and(|layout| !matches_layout(layout, &raw["options"]["overview"]))
+      || !matches_sizes(
+        &options.graph_sizes,
+        options.overview.as_ref(),
+        &raw["options"]["graph_sizes"],
+      )
     {
       return Err(broken("options"));
     }
@@ -80,6 +85,15 @@ impl Export {
         || server.source == SourceType::Local
           && (raw["hosts"][i].get("address").is_some() || server.cpu_name.is_some() || server.interface.is_some())
         || server.panels.as_ref().is_some_and(|panels| repeated(panels))
+        || server
+          .layout
+          .as_ref()
+          .is_some_and(|layout| json_value(layout) != raw["hosts"][i]["layout"])
+        || !matches_sizes(
+          &server.sizes,
+          server.layout.as_ref().and_then(Option::as_ref),
+          &raw["hosts"][i]["sizes"],
+        )
       {
         return Err(wrong());
       }
@@ -179,6 +193,13 @@ impl Server {
       .with_description(self.description.clone())
       .with_docs_tab(self.docs_tab)
       .with_interface(self.interface.clone())
+      .with_layout(
+        self
+          .layout
+          .clone()
+          .flatten()
+          .map(|layout| layout.with_sizes(self.sizes.as_deref().unwrap_or_default())),
+      )
       .with_panels(self.panels.clone())
       .with_shows_docs(self.shows_docs);
     host.cpu_name = self.cpu_name.clone();
@@ -236,6 +257,17 @@ fn matches_layout(layout: &Layout, raw: &Value) -> bool {
   json_value(&older) == *raw
 }
 
+/// Whether the sizes are as the file has them, and belong to the rows beside them.
+fn matches_sizes<T: Copy + Eq + Serialize>(
+  sizes: &Option<Vec<SavedSize<T>>>,
+  layout: Option<&Layout<T>>,
+  raw: &Value,
+) -> bool {
+  sizes
+    .as_ref()
+    .is_none_or(|sizes| json_value(sizes) == *raw && layout.map_or(sizes.is_empty(), |layout| layout.fits(sizes)))
+}
+
 fn repeated<T: Eq>(items: &[T]) -> bool {
   items.iter().enumerate().any(|(i, item)| items[..i].contains(item))
 }
@@ -286,7 +318,15 @@ mod tests {
           ("hosts", "address", json!("user:private@pi.lan")),
           ("hosts", "extra", json!(true)),
           ("hosts", "color", json!("none")),
+          ("hosts", "layout", json!([[["cpu", "cpu"]]])),
+          ("hosts", "layout", json!([[["cpu"]]])),
+          (
+            "hosts",
+            "layout",
+            json!([[["cpu", "gpu", "memory", "storage", "network", "tasks", "fan"]]]),
+          ),
           ("hosts", "panels", json!(["cpu", "cpu"])),
+          ("hosts", "sizes", json!([{"height":300,"row":[["cpu"]]}])),
           ("hosts", "source", json!("ssh")),
           ("destinations", "service", json!({"webhook":{"header":"Bad Name"}})),
           ("destinations", "name", json!("")),
@@ -315,6 +355,11 @@ mod tests {
           ("overview", json!([[["cpu"]]])),
           ("panel_order", json!(["gpu", "gpu"])),
           ("unknown", json!(true)),
+          ("graph_titles", json!("no")),
+          ("graph_sizes", json!("tall")),
+          ("graph_sizes", json!([{"height":0,"row":[["cpu"]]}])),
+          ("graph_sizes", json!([{"height":300,"row":[["cpu"]]}])),
+          ("graph_sizes", json!([{"height":300,"row":[["cpu","fan"]]}])),
         ] {
           let mut input = saved();
           input["options"][key] = value;
@@ -370,6 +415,31 @@ mod tests {
         let (settings, setup) = crate::setup::tests::filled();
         let export = Export::new(&settings, &setup, 7).unwrap();
         assert_eq!(Export::parse(&export.bytes().unwrap()).unwrap(), export);
+      }
+
+      #[test]
+      fn it_refuses_sizes_that_do_not_fit_their_row() {
+        let (settings, setup) = crate::setup::tests::filled();
+        let export = json_value(&Export::new(&settings, &setup, 7).unwrap());
+        assert!(parse(&export).is_ok());
+        for (key, value) in [
+          ("height", json!(-1)),
+          ("height", json!("tall")),
+          ("row", json!([["gpu"], ["cpu"]])),
+          ("shares", json!([0.5])),
+          ("shares", json!([0.5, 2.0])),
+          ("unknown", json!(1)),
+        ] {
+          for (part, at) in [("options", "/options/graph_sizes/0"), ("host 1", "/hosts/0/sizes/0")] {
+            let mut input = export.clone();
+            input.pointer_mut(at).unwrap()[key] = value.clone();
+            let error = parse(&input).unwrap_err();
+            assert!(
+              matches!(&error, Refusal::Broken(what) if what == part),
+              "{part} {key}: {error}"
+            );
+          }
+        }
       }
 
       #[test]

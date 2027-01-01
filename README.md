@@ -316,9 +316,9 @@ before you open an older one.
 
 | Part | In the file | Left out |
 | --- | --- | --- |
-| Options | Updates, clock, units, temperature, graphs, scales, redraw, history limit, mode, log level, Vim keys and layouts | Docs folder, approval notices and readings |
+| Options | Updates, clock, units, temperature, graphs, graph titles, scales, redraw, history limit, mode, log level, Vim keys, and the layout and sizes of Overview | Docs folder, approval notices and readings |
 | Themes | Names for dark and light, and colors Mako can read from each chosen theme | Other themes, comments and the colors of missing or broken themes |
-| Hosts | Name, source, color, description, panels, Docs view and tab, and whether the agent gave approval | IDs, keys, key names and owners, approvals and trusted certificates |
+| Hosts | Name, source, color, description, panels with their layout and sizes, Docs view and tab, and whether the agent gave approval | IDs, keys, key names and owners, approvals and trusted certificates |
 | Remote hosts | Address, network interface and CPU name | These three fields for "This machine" |
 | Rules | Name, condition, starter and names of hosts and destinations | Open alerts, deliveries and changes |
 | Destinations | Name, kind, PagerDuty region and webhook header name | Addresses, keys, DSNs and header values |

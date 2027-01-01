@@ -734,7 +734,7 @@ mod tests {
   }
 
   mod asked {
-    use mako_config::{Settings, setup::Export};
+    use mako_config::{Layout, Panel, Settings, setup::Export};
     use mako_model::{ShownSetup, WatcherId};
 
     use super::*;
@@ -1028,11 +1028,13 @@ mod tests {
               if settings {
                 before = before.with_host(host("old", SourceType::Ssh)).unwrap();
               }
-              let lab = ask(
-                before,
-                Settings::default().with_host(host("new", SourceType::Ssh)).unwrap(),
-                watcher,
-              );
+              let layout = Layout::first(&Panel::ALL, &Panel::ALL).with_height(0, Some(300.0));
+              let after = Settings::default()
+                .with_graph_titles(false)
+                .with_host(host("new", SourceType::Ssh).with_layout(Some(layout.clone())))
+                .unwrap()
+                .with_overview(Layout::default().with_height(0, Some(400.0)));
+              let lab = ask(before, after, watcher);
               choose(&lab, false);
               Store::open(&lab.history).unwrap().trust("new", "old").unwrap();
               let old = lab.paths.each_ref().map(|p| read(p, false).unwrap());
@@ -1063,6 +1065,10 @@ mod tests {
                 for path in &lab.paths {
                   assert!(fs::read_to_string(path).unwrap().contains("new"));
                 }
+                let loaded = File::new(Some(lab.paths[0].clone())).unwrap().load().unwrap();
+                assert!(!loaded.graph_titles());
+                assert_eq!(loaded.overview().height(0), Some(400));
+                assert_eq!(loaded.hosts()[0].layout(), &Some(layout));
               } else {
                 assert_eq!(lab.paths.each_ref().map(|p| read(p, false).unwrap()), old);
               }

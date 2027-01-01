@@ -30,6 +30,11 @@ impl<T> Layout<T> {
 }
 
 impl<T: Copy + Eq> Layout<T> {
+  /// Whether each of these sizes belongs to a row here, with nothing left out or changed.
+  pub(crate) fn fits(&self, sizes: &[SavedSize<T>]) -> bool {
+    self.clone().with_sizes(sizes).sizes() == sizes
+  }
+
   /// Moves a tab to a place on a box, or returns nothing when it cannot go there.
   pub fn moved(&self, tab: T, onto: T, place: Place<T>) -> Option<Self> {
     let (from, to) = (self.find(tab)?, self.find(onto)?);

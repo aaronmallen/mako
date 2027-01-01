@@ -15,6 +15,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   narrower.
 - Turn off "Graph titles" in Options to leave more room for the graphs, on Overview and on the page of a host. A panel
   of a host then has only its icon, and you drag it by that.
+- A setup that you export now also holds "Graph titles", the sizes of the graphs on Overview, and the layout and sizes
+  of the panels of each host. A file from an older version still opens, and leaves those as they are here.
 - On Linux, the color of the orb now also shows in the dock, and stays there when Mako quits. GNOME takes about
   eight seconds to show it. An AppImage has no launcher of its own, so any color but Mako green adds Mako to the app
   menu, and Mako green takes it out again.
