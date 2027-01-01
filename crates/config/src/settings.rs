@@ -278,6 +278,9 @@ pub struct Settings {
   graph_sizes: Vec<SavedSize<Metric>>,
   #[getset(get_copy = "pub")]
   graph_style: GraphStyle,
+  #[getset(get_copy = "pub")]
+  #[serde(deserialize_with = "graph_titles")]
+  graph_titles: bool,
   #[getset(skip)]
   #[serde(skip_serializing_if = "Option::is_none")]
   graphs: Option<Layout>,
@@ -565,6 +568,7 @@ impl Default for Settings {
       font: None,
       graph_sizes: Vec::new(),
       graph_style: GraphStyle::default(),
+      graph_titles: true,
       graphs: None,
       history: History::default(),
       hosts: Vec::new(),
@@ -629,6 +633,13 @@ fn font<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D:
     }
     None => None,
   })
+}
+
+fn graph_titles<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+  Ok(bool::deserialize(deserializer).unwrap_or_else(|_| {
+    log::warn!("Invalid graph_titles. Mako shows the titles of graphs.");
+    true
+  }))
 }
 
 fn orb<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Gem>, D::Error> {

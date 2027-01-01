@@ -79,6 +79,9 @@ gets its width back when it shows again. Processes and Apps are as long as their
 alone, so they have no line then. "Reset layout" beside the host's name puts its panels back in their first order and
 size.
 
+Under Units and graphs in Options, turn off "Graph titles" to leave more room for the graphs. The setting is
+`graph_titles = true` by default, and `MAKO_GRAPH_TITLES` overrides it.
+
 In Options, under Units and graphs, "Reset layout" puts every graph back in its first place and size. The settings file
 keeps the places as `graphs` and the sizes as `graph_sizes`. With `MAKO_GRAPHS` or `MAKO_OVERVIEW` set, a new size lasts
 until you quit Mako.

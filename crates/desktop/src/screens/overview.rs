@@ -404,7 +404,12 @@ impl Mako {
     let metric = self.overview.metric(tabs);
     let (title, subtitle) = describe(metric);
     let note = (metric == Metric::Gpu).then(|| self.gpu_note()).flatten();
-    let graph = panel(palette).id(SharedString::from(format!("graph-{}", name(tabs[0]))));
+    let has_title = self.settings.graph_titles();
+    let graph = panel(palette)
+      .id(SharedString::from(format!("graph-{}", name(tabs[0]))))
+      .when(!has_title, |graph| {
+        graph.aria_label(format!("{title}. {subtitle}")).role(Role::Group)
+      });
     graph.child(self.metric_tabs(tabs, cx).test_support()).child(
       div()
         .flex()
@@ -414,14 +419,16 @@ impl Mako {
         .px(px(24.0))
         .py(px(20.0))
         .relative()
-        .child(
-          div()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .child(heading(title, 15.0, palette))
-            .child(div().text_color(palette.muted).child(subtitle)),
-        )
+        .when(has_title, |graph| {
+          graph.child(
+            div()
+              .flex()
+              .flex_col()
+              .gap(px(4.0))
+              .child(heading(title, 15.0, palette))
+              .child(div().text_color(palette.muted).child(subtitle)),
+          )
+        })
         .child(self.plot(metric, is_sized, cx))
         .children(note.map(|note| {
           div()

@@ -670,6 +670,7 @@ mod fast_rows;
 mod fonts;
 mod give_up;
 mod graph_sizes;
+mod graph_titles;
 mod graph_widths;
 mod graphs;
 mod header;

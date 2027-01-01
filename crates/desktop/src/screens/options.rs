@@ -193,6 +193,15 @@ impl Mako {
         cx,
       ),
       self.option(
+        "Graph titles",
+        "Off leaves more room. Overview drops the title and the line under it. The page of a host keeps only the icon of \
+         each panel",
+        settings.graph_titles(),
+        &ON_OFF,
+        Settings::with_graph_titles,
+        cx,
+      ),
+      self.option(
         "Disk I/O scale",
         "Auto fits the graph to recent activity. Fixed tops out at 200 MB/s",
         settings.disk_scale(),
@@ -315,11 +324,16 @@ impl Mako {
     let palette = &self.palette;
     let last = choices.len() - 1;
     let key = match label {
+      "Graph titles" => Some("graph_titles"),
       "Text size" => Some("text_size"),
       "Pixel titles" => Some("pixel_titles"),
       _ => None,
     }
     .filter(|key| File::is_set_outside(key));
+    let hint = match key {
+      Some("graph_titles") => "Unset the variable to change it here",
+      _ => hint,
+    };
     self
       .option_row(label, hint, palette.muted)
       .child(
