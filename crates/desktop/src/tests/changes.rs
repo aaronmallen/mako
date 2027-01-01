@@ -1309,7 +1309,7 @@ fn it_shows_the_first_logs_of_a_new_folder_however_late_they_come() {
     let write = |lab: &Lab, look: i64, numbers: std::ops::RangeInclusive<i64>| {
       let last = format!("mako a1-{} ", numbers.end());
       agent.look(Look::new(look, Inventory::default()), numbers.map(entry));
-      let deadline = std::time::Instant::now() + Duration::from_secs(10);
+      let begun = std::time::Instant::now();
       let is_written = || {
         let docs = lab.stage.monitor.docs();
         let is_done = docs
@@ -1320,7 +1320,7 @@ fn it_shows_the_first_logs_of_a_new_folder_however_late_they_come() {
         is_done && fs::read_to_string(lab.docs.path().join("box/log.md")).is_ok_and(|log| log.contains(&last))
       };
       while !is_written() {
-        assert!(std::time::Instant::now() < deadline, "Mako did not write a1-{}", last);
+        assert!(begun.elapsed() < HANG, "Mako did not write a1-{}", last);
         std::thread::sleep(Duration::from_millis(10));
       }
     };

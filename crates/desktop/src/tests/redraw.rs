@@ -54,7 +54,7 @@ fn it_asks_for_fast_readings_only_while_the_host_shows() {
     drop(stage);
     let start = std::time::Instant::now();
     while agent.has_connection() {
-      assert!(start.elapsed() < Duration::from_secs(5));
+      assert!(start.elapsed() < HANG);
       std::thread::sleep(Duration::from_millis(20));
     }
   }

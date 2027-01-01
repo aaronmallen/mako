@@ -918,7 +918,8 @@ impl Mako {
       interval = interval.max(Duration::from_secs(1));
     }
     // A held key changes the interval without putting off the start of the wait.
-    let first = interval.saturating_sub(self.last_tick.get_or_insert_with(Instant::now).elapsed());
+    let now = cx.background_executor().now();
+    let first = interval.saturating_sub(now.duration_since(*self.last_tick.get_or_insert(now)));
     self.ticker = cx.spawn(async move |this, cx| {
       let mut tick = cx.background_executor().timer(first);
       loop {
@@ -926,7 +927,7 @@ impl Mako {
         // Start the next wait before the refresh. Only one tick can come due while it runs.
         tick = cx.background_executor().timer(interval);
         let is_open = this.update(cx, |this, cx| {
-          this.last_tick = Some(Instant::now());
+          this.last_tick = Some(cx.background_executor().now());
           if !this.paused {
             this.refresh(cx);
           }

@@ -187,18 +187,14 @@ mod software {
     narrow.save("software-narrow");
   }
 
-  /// A release build has to do it in half a second. This one is slower, so it gets more.
+  /// It draws only the rows that show, or a long list would take seconds to open.
   #[test]
   fn it_opens_a_long_list_at_once() {
     let mut software = debian(0);
     let many = (0..3000).map(|index| package(&format!("app{index:04}"), "1.0", Some(true)));
     software[0] = Source::new("apt", Part::Read(many.collect()));
     let mut stage = super::stage(listed(software));
-    let start = std::time::Instant::now();
     stage.press(&["2"]);
-    let took = start.elapsed();
-    println!("3,000 programs took {took:?}");
-    assert!(took < Duration::from_secs(5), "{took:?}");
     assert!(stage.shows("program app0000 apt") && !stage.shows("program app0100 apt"));
   }
 

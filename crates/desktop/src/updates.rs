@@ -427,6 +427,8 @@ impl Mako {
         }
       });
       let turn = transfer.lock_owned().await;
+      #[cfg(test)]
+      let _ = this.update(cx, |this, _| this.updates.transfers += 1);
       let (send, receive) = oneshot::channel();
       let new = release.clone();
       // When no thread starts, or it panics, `receive` gives an error.
@@ -623,6 +625,9 @@ pub struct Updates {
   task: Task<()>,
   /// Held by the thread that downloads a release, also after a cancel, so that there is never more than one.
   transfer: Arc<Mutex<()>>,
+  /// How many transfers began.
+  #[cfg(test)]
+  pub(crate) transfers: usize,
   /// Absent in tests, which must not reach for the network.
   updater: Option<Updater>,
 }
@@ -665,6 +670,8 @@ impl Updates {
       shows_notes: false,
       task: Task::ready(()),
       transfer: Arc::default(),
+      #[cfg(test)]
+      transfers: 0,
       updater: None,
     }
   }

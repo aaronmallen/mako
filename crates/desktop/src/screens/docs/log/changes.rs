@@ -114,7 +114,7 @@ impl LogScreen {
     if self
       .searching
       .as_ref()
-      .is_some_and(|(_, at)| at.elapsed() >= Duration::from_millis(300))
+      .is_some_and(|(_, at)| cx.background_executor().now().duration_since(*at) >= Duration::from_millis(300))
     {
       return format!("Searching every log for “{words}”…");
     }
@@ -188,7 +188,7 @@ impl LogScreen {
     if self.searching.as_ref().is_some_and(|(pending, _)| *pending == made) {
       return;
     }
-    self.searching = Some((made.clone(), Instant::now()));
+    self.searching = Some((made.clone(), cx.background_executor().now()));
     let work = cx.background_executor().spawn(async move {
       let answer = rows(&things, &made);
       (made, answer)
@@ -218,7 +218,7 @@ impl LogScreen {
     .detach();
   }
 
-  fn update_news(&mut self) {
+  fn update_news(&mut self, now: Instant) {
     let (Some((read, count)), Some(seen)) = (&self.waiting, &self.seen) else {
       self.news_label = None;
       return;
@@ -226,7 +226,7 @@ impl LogScreen {
     if self
       .news_label
       .as_ref()
-      .is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(60))
+      .is_some_and(|(at, _)| now.duration_since(*at) < Duration::from_secs(60))
     {
       return;
     }
@@ -246,7 +246,7 @@ impl LogScreen {
         counted(hosts.len(), "host", "hosts")
       )
     };
-    self.news_label = Some((Instant::now(), label));
+    self.news_label = Some((now, label));
   }
 }
 
@@ -462,7 +462,7 @@ impl Mako {
           log.round.logs = round.logs;
           log.round.problems = round.problems;
           log.problem = None;
-          log.update_news();
+          log.update_news(cx.background_executor().now());
           log.asked = Some((cx.background_executor().now(), false));
           if this.screen == Screen::Changes {
             log.arrive(cx);
@@ -509,7 +509,7 @@ impl Mako {
     log.page.size_for(window, &self.fonts, self.palette.face.custom);
     log.search_changes(cx);
     if log.news_label.is_none() && log.waiting.is_some() && !log.asked.is_some_and(|(_, busy)| busy) {
-      log.update_news();
+      log.update_news(cx.background_executor().now());
     }
     let state = log.page.state().clone();
     let draw = cx.processor(|this, index: usize, _, cx| this.changes_item(index, cx));

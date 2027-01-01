@@ -14,7 +14,7 @@ use merman::{
 };
 
 const BYTES: usize = 50_000;
-const DEADLINE: Duration = Duration::from_secs(2);
+const DEADLINE: Duration = Duration::from_secs(if cfg!(test) { 120 } else { 2 });
 const DEPTH: usize = 32;
 /// Beyond this point f32 coordinates lose steps of 1/64 pixel.
 pub const EXTENT: f32 = 262_144.;
@@ -322,7 +322,7 @@ mod tests {
         send.send(result.unwrap_err()).unwrap();
       })
       .unwrap();
-    let error = receive.recv_timeout(Duration::from_secs(10)).unwrap();
+    let error = receive.recv_timeout(Duration::from_secs(120)).unwrap();
     worker.join().unwrap();
     error
   }

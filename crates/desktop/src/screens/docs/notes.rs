@@ -149,15 +149,16 @@ impl Mako {
 
   /// Looks for a change to the notes that show. The answer comes later, since a share can be slow.
   pub(crate) fn follow_notes(&mut self, cx: &mut Context<Self>) {
+    let now = cx.background_executor().now();
     let notes = &mut self.docs.notes;
     let is_due = notes
       .asked
-      .is_none_or(|(at, is_waiting)| !is_waiting && at.elapsed() >= EVERY);
+      .is_none_or(|(at, is_waiting)| !is_waiting && now.duration_since(at) >= EVERY);
     let is_shown = matches!(&self.screen, Screen::Host(name) if *name == notes.host);
     if !is_due || !is_shown || !self.docs.shows(DocsTab::Notes) || self.settings.docs().is_none() {
       return;
     }
-    let (turn, look) = self.start_look();
+    let (turn, look) = self.start_look(now);
     let reading = cx.background_executor().spawn(async move { look() });
     cx.spawn(async move |this, cx| {
       let read = reading.await;
@@ -758,7 +759,7 @@ impl Mako {
       edit.from = SharedString::from(left);
       self.save_notes(window, cx);
     } else {
-      self.docs.notes.drop_look();
+      self.docs.notes.drop_look(cx.background_executor().now());
       self.docs.notes.seen = Some(Ok(Seen {
         document: Arc::new(Document::parse(&theirs.text())),
         notes: theirs,
@@ -781,9 +782,9 @@ impl Mako {
   }
 
   /// Counts a new look at the notes, and returns its number and what reads the file.
-  fn start_look(&mut self) -> (u64, impl FnOnce() -> Result<Seen, Problem> + Send + use<>) {
+  fn start_look(&mut self, now: Instant) -> (u64, impl FnOnce() -> Result<Seen, Problem> + Send + use<>) {
     let notes = &mut self.docs.notes;
-    notes.asked = Some((Instant::now(), true));
+    notes.asked = Some((now, true));
     notes.turn += 1;
     let (monitor, host) = (self.monitor.clone(), notes.host.clone());
     let known = notes.seen.as_ref().and_then(|seen| seen.as_ref().ok()).cloned();
@@ -806,7 +807,7 @@ impl Mako {
     if notes.turn != turn || notes.asked.is_none() {
       return;
     }
-    notes.asked = Some((Instant::now(), false));
+    notes.asked = Some((cx.background_executor().now(), false));
     // The save that runs says what the file has now.
     if notes.edit.as_ref().is_none_or(|edit| edit.saving.is_none()) {
       self.take_notes(read, cx);
@@ -844,7 +845,7 @@ impl Mako {
   fn take_saved(&mut self, saved: Result<Result<Seen, Notes>, Problem>, window: &mut Window, cx: &mut Context<Self>) {
     let now = mako_model::now();
     let notes = &mut self.docs.notes;
-    notes.drop_look();
+    notes.drop_look(cx.background_executor().now());
     let Some(edit) = &mut notes.edit else {
       return;
     };
@@ -891,8 +892,8 @@ impl Mako {
 
   /// Starts a look that reads the file now, and returns what brings its answer.
   #[cfg(test)]
-  pub(crate) fn hold_look(&mut self) -> impl FnOnce(&mut Self, &mut Context<Self>) + use<> {
-    let (turn, look) = self.start_look();
+  pub(crate) fn hold_look(&mut self, cx: &Context<Self>) -> impl FnOnce(&mut Self, &mut Context<Self>) + use<> {
+    let (turn, look) = self.start_look(cx.background_executor().now());
     let read = look();
     move |this, cx| this.take_look(turn, read, cx)
   }
@@ -963,10 +964,10 @@ impl NotesScreen {
   }
 
   /// Lets the answer of a look on its way count for nothing. The next look comes as usual.
-  fn drop_look(&mut self) {
+  fn drop_look(&mut self, now: Instant) {
     self.turn += 1;
     if let Some((at, is_waiting)) = &mut self.asked {
-      (*at, *is_waiting) = (Instant::now(), false);
+      (*at, *is_waiting) = (now, false);
     }
   }
 

@@ -452,13 +452,12 @@ fn it_retries_a_canceled_download_once_the_first_one_ends() {
   stage.click("banner: Cancel");
   stage.wait_for_update("Version 99.9.9 is available");
   stage.click("banner: Update now");
-  // A second transfer would ask the server at once.
-  let begun = std::time::Instant::now();
-  stage.wait("time stands still", |_| begun.elapsed() > Duration::from_millis(500));
+  // The second transfer does not start while the first one runs.
   stage.wait_for_update("Downloading 99.9.9");
-  assert_eq!(releases.downloads(), 1);
+  assert_eq!(stage.read(|mako| mako.updates.transfers), 1);
   releases.let_go();
   stage.wait_for_update("Version 99.9.9 is downloaded");
+  assert_eq!(stage.read(|mako| mako.updates.transfers), 2);
   assert_eq!(releases.downloads(), 2);
 }
 

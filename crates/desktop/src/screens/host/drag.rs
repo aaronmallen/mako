@@ -23,10 +23,9 @@ impl Drag {
       .inset_0()
   }
 
-  pub(super) fn scroll(&mut self, page: &ScrollHandle, window: &mut Window) {
+  pub(super) fn scroll(&mut self, page: &ScrollHandle, now: Instant, window: &mut Window) {
     let pointer = window.mouse_position();
     let bounds = page.bounds();
-    let now = Instant::now();
     self.offset = px(0.);
     let Some((previous, at)) = self.last.replace((pointer.y, now)) else {
       return;

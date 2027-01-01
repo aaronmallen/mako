@@ -185,12 +185,14 @@ enum State {
 
 #[cfg(test)]
 pub mod tests {
-  use std::sync::atomic::{AtomicBool, Ordering};
+  use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
   use super::*;
 
   /// Whether each look at a file goes on for good, as on a share that hangs. Each test has a process of its own.
   static IS_HELD: AtomicBool = AtomicBool::new(false);
+  /// How often the window waited for a look.
+  static WAITS: AtomicUsize = AtomicUsize::new(0);
 
   pub fn hold(is_held: bool) {
     IS_HELD.store(is_held, Ordering::SeqCst);
@@ -198,11 +200,16 @@ pub mod tests {
 
   /// How long the window of a test waits. A look that nobody holds has its answer in time on a busy computer too.
   pub(super) fn patience(patience: Duration) -> Duration {
+    WAITS.fetch_add(1, Ordering::SeqCst);
     if IS_HELD.load(Ordering::SeqCst) {
       patience
     } else {
       Duration::from_secs(60)
     }
+  }
+
+  pub fn waits() -> usize {
+    WAITS.load(Ordering::SeqCst)
   }
 
   pub(super) fn wait_while_held() {
@@ -299,7 +306,7 @@ pub mod tests {
           .any(|is_dark| themes.of_mut(*is_dark).state != State::Shown(theme("#303030")))
         {
           assert!(
-            start.elapsed() < Duration::from_secs(10),
+            start.elapsed() < Duration::from_secs(120),
             "the later edit does not show"
           );
           std::thread::sleep(Duration::from_millis(5));

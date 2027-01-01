@@ -62,9 +62,9 @@ impl Lab {
   }
 
   fn until(&mut self, what: &str, is_done: impl Fn(&mut Self) -> bool) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let begun = std::time::Instant::now();
     while !is_done(self) {
-      assert!(std::time::Instant::now() < deadline, "{what}");
+      assert!(begun.elapsed() < HANG, "{what}");
       self.stage.draw();
       std::thread::sleep(Duration::from_millis(10));
     }

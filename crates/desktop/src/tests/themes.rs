@@ -3,7 +3,10 @@
 use pretty_assertions::assert_eq;
 
 use super::*;
-use crate::{palette::hex, themes::tests::hold};
+use crate::{
+  palette::hex,
+  themes::tests::{hold, waits},
+};
 
 const NORD: &str = "theme[main_bg]=\"#2e3440\"\ntheme[main_fg]=\"#eceff4\"\n";
 const SETTINGS: &str = "theme_dark = 'nord'\ntheme_light = 'chalk'\nmode = 'dark'\n";
@@ -608,15 +611,15 @@ fn it_names_the_missing_or_broken_choice() {
 #[test]
 fn it_opens_in_its_own_colors_when_the_file_hangs() {
   hold(true);
-  let start = std::time::Instant::now();
   let mut stage = stage(SETTINGS, &[("nord.theme", NORD)]);
   assert_eq!(panel(&mut stage), 0x16_26_28);
+  let before = waits();
   // Later looks do not hold up the window either.
   for _ in 0..100 {
     stage.cx.background_executor.advance_clock(Duration::from_millis(500));
     stage.draw();
   }
-  assert!(start.elapsed() < Duration::from_secs(8), "{:?}", start.elapsed());
+  assert_eq!(waits(), before);
   // The settings name another one meanwhile, so the answer about the first counts for nothing.
   write(&stage, "coal.theme", "theme[main_bg]=\"#111111\"\n");
   let mako = stage.mako.clone();

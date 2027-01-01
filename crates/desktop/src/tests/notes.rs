@@ -125,7 +125,10 @@ impl Lab {
   /// Starts a look at the notes as the file has them now, and returns what brings its answer.
   fn hold_look(&mut self) -> impl FnOnce(&mut Self) + use<> {
     let mako = self.stage.mako.clone();
-    let answer = self.stage.cx.update(|cx| mako.update(cx, |mako, _| mako.hold_look()));
+    let answer = self
+      .stage
+      .cx
+      .update(|cx| mako.update(cx, |mako, cx| mako.hold_look(cx)));
     move |lab| {
       lab.stage.cx.update(|cx| mako.update(cx, answer));
     }

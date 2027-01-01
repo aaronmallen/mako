@@ -105,6 +105,11 @@ impl Keyring for Shelf {
   }
 }
 
+/// How long a test waits for what is sure to come. It only ends a test that hangs.
+const HANG: Duration = Duration::from_secs(120);
+/// How far the clock of a test goes on with each look at what it waits for.
+const STEP: Duration = Duration::from_millis(50);
+
 /// Mako in an offscreen window, with hosts made up for the test.
 struct Stage {
   cx: HeadlessAppContext,
@@ -470,15 +475,13 @@ impl Stage {
 
   /// Draws until this is so.
   fn wait(&mut self, why: &str, mut is_so: impl FnMut(&mut Self) -> bool) {
-    let mut last = std::time::Instant::now();
-    let deadline = last + Duration::from_secs(10);
+    let begun = std::time::Instant::now();
     while !is_so(self) {
-      assert!(std::time::Instant::now() < deadline, "{why}");
-      std::thread::sleep(Duration::from_millis(20));
-      // The timers of the app follow a clock of the test. It keeps up with the real one, also when a draw is slow.
-      let now = std::time::Instant::now();
-      self.cx.background_executor.advance_clock(now - last);
-      last = now;
+      assert!(begun.elapsed() < HANG, "{why}");
+      // Lets the threads of the app work.
+      std::thread::sleep(Duration::from_millis(10));
+      // The timers of the app follow a clock of the test, with the same steps on a busy computer.
+      self.cx.background_executor.advance_clock(STEP);
       self.draw();
     }
   }
@@ -486,7 +489,7 @@ impl Stage {
   /// Draws until the names of the saved hosts, in order, are these.
   fn wait_for_hosts(&mut self, names: &[&str]) {
     self.cx.allow_parking();
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let begun = std::time::Instant::now();
     loop {
       self.draw();
       let shown = self.read(|mako| {
@@ -496,7 +499,7 @@ impl Stage {
       if shown == names {
         return;
       }
-      assert!(std::time::Instant::now() < deadline, "{shown:?} are not {names:?}");
+      assert!(begun.elapsed() < HANG, "{shown:?} are not {names:?}");
       std::thread::sleep(Duration::from_millis(20));
     }
   }
@@ -504,7 +507,7 @@ impl Stage {
   /// Draws until the status line under Updates starts with this.
   fn wait_for_update(&mut self, status: &str) {
     self.cx.allow_parking();
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let begun = std::time::Instant::now();
     loop {
       self.draw();
       let mako = self.mako.clone();
@@ -514,7 +517,7 @@ impl Stage {
       if shown.starts_with(status) {
         return;
       }
-      assert!(std::time::Instant::now() < deadline, "{shown:?} is not {status:?}");
+      assert!(begun.elapsed() < HANG, "{shown:?} is not {status:?}");
       std::thread::sleep(Duration::from_millis(20));
     }
   }

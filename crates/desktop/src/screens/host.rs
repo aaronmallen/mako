@@ -441,7 +441,8 @@ impl Mako {
     {
       self.host_screen.drag.panel = None;
     } else if self.host_screen.drag.panel.is_some() {
-      self.host_screen.drag.scroll(&self.scroll, window);
+      let now = cx.background_executor().now();
+      self.host_screen.drag.scroll(&self.scroll, now, window);
     }
     let mut before = std::mem::take(&mut self.host_screen.app_focus);
     if let Some(snapshot) = host.snapshot().as_ref() {
