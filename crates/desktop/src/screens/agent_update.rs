@@ -14,8 +14,8 @@ use mako_sources::Error;
 use crate::{
   app::Mako,
   format,
-  icon::{UPDATE, icon},
   palette::Palette,
+  ui::icon::{MEDIUM, UPDATE, icon},
   widget::button,
 };
 
@@ -86,7 +86,7 @@ impl Mako {
         .items_center()
         .text_color(color)
         .tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
-        .child(icon(&UPDATE, color))
+        .child(icon(&UPDATE, MEDIUM, color))
         .when(!text.is_empty(), |mark| mark.child(text))
         .test_support()
     })
@@ -237,7 +237,9 @@ impl Mako {
           .items_center()
           .max_w_full()
           .text_color(color)
-          .when(notice.tone.has_mark(), |title| title.child(icon(&UPDATE, color)))
+          .when(notice.tone.has_mark(), |title| {
+            title.child(icon(&UPDATE, MEDIUM, color))
+          })
           .child(div().min_w(px(0.0)).child(notice.title.clone())),
       )
       .children(notice.reason.clone().map(|reason| {

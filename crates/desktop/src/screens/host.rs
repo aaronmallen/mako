@@ -36,9 +36,10 @@ use crate::{
   app::Mako,
   chart::{Frame, Line, Scale, chart},
   format,
-  icon::{self, gem, icon},
+  icon::metric as metric_icon,
   scroll,
   tip::{Mark, Pointer, Values, tip},
+  ui::icon::{self, Icon, LARGE, dot, icon},
   widget::{
     arrows, bar, button, count, heading, meter, panel, panel_header, panel_title, parts, segment, strong, toggled,
   },
@@ -349,8 +350,8 @@ impl Mako {
           .child(arrows(label, palette.text))
           .test_support(),
       )
-      .child(gem(
-        22.0,
+      .child(dot(
+        LARGE,
         if host.is_up() {
           palette.gem(host.host().color())
         } else {
@@ -1519,7 +1520,7 @@ impl Mako {
                 cx.notify();
               }))
               .map(|element| self.panel_handle(element, tab, label, cx))
-              .child(icon(panel_icon(tab), ink))
+              .child(icon(panel_icon(tab), LARGE, ink))
               .child(label)
               .when(
                 self.host_screen.drag.panel.is_some_and(|moving| moving != tab),
@@ -1547,7 +1548,7 @@ impl Mako {
           .mx(px(-11.0))
           .my(px(-8.0))
           .size(crate::widget::scaled(44.0))
-          .child(icon(panel_icon(panel), self.palette.accent_ink))
+          .child(icon(panel_icon(panel), LARGE, self.palette.accent_ink))
       };
       let title = title
         .id(SharedString::from(format!("handle-{panel:?}")))
@@ -1976,7 +1977,7 @@ impl Mako {
         .gap(px(8.0))
         .items_center()
         .text_color(color)
-        .child(icon(symbol, color))
+        .child(icon(symbol, LARGE, color))
         .child(text)
         .test_support()
     };
@@ -2270,8 +2271,12 @@ impl Mako {
           .items_center()
           .text_color(palette.strong)
           .child(name)
-          .when(has_update, |name| name.child(icon(&icon::UPDATE, palette.accent_ink)))
-          .when(needs_action, |name| name.child(icon(&icon::ACTION, palette.warn))),
+          .when(has_update, |name| {
+            name.child(icon(&icon::UPDATE, LARGE, palette.accent_ink))
+          })
+          .when(needs_action, |name| {
+            name.child(icon(&icon::ACTION, LARGE, palette.warn))
+          }),
       )
       .child(
         cell(0.18, 12.0, 12.0)
@@ -2439,13 +2444,13 @@ fn last_edge(visible: &[Panel], columns: usize) -> Option<usize> {
   Some(line * columns + panels.len() - 1)
 }
 
-fn panel_icon(panel: Panel) -> &'static icon::Icon {
+fn panel_icon(panel: Panel) -> &'static Icon {
   match panel {
-    Panel::Cpu => icon::metric(Metric::Cpu),
-    Panel::Gpu => icon::metric(Metric::Gpu),
-    Panel::Memory => icon::metric(Metric::Memory),
-    Panel::Network => icon::metric(Metric::Network),
-    Panel::Storage => icon::metric(Metric::Disk),
+    Panel::Cpu => metric_icon(Metric::Cpu),
+    Panel::Gpu => metric_icon(Metric::Gpu),
+    Panel::Memory => metric_icon(Metric::Memory),
+    Panel::Network => metric_icon(Metric::Network),
+    Panel::Storage => metric_icon(Metric::Disk),
     Panel::Tasks => &icon::LIST,
   }
 }

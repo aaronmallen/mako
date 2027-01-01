@@ -12,10 +12,10 @@ use tokio::sync::{Mutex, oneshot};
 use crate::{
   app::Mako,
   format,
-  icon::{UPDATE, icon},
   leave::Way,
   markdown::{Document, View},
   scroll,
+  ui::icon::{LARGE, UPDATE, icon},
   widget::button,
 };
 
@@ -261,7 +261,7 @@ impl Mako {
         .items_center()
         .px(px(24.0))
         .py(px(10.0))
-        .child(icon(&UPDATE, palette.accent_ink))
+        .child(icon(&UPDATE, LARGE, palette.accent_ink))
         .child(
           div()
             .id("update-title")
@@ -331,7 +331,7 @@ impl Mako {
         .px(px(12.0))
         .text_color(palette.accent_ink)
         .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
-        .child(icon(&UPDATE, palette.accent_ink))
+        .child(icon(&UPDATE, LARGE, palette.accent_ink))
         .child(div().min_w(px(0.0)).child(label))
         .test_support()
         .into_any_element()

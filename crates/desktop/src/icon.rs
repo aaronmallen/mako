@@ -1,26 +1,15 @@
 pub mod orb;
 
-use gpui_kit::{Bounds, IntoElement, Rgba, Styled, canvas, fill, point, size, white};
+use gpui_kit::{Bounds, IntoElement, Rgba, Styled, canvas, fill, point, size};
 use mako_model::Metric;
 
-use crate::widget::scaled;
-
-pub const ACTION: Icon = [
-  ".....#.....",
-  "....###....",
-  "...##.##...",
-  "...#.#.#...",
-  "..##.#.##..",
-  "..#..#..#..",
-  ".##..#..##.",
-  ".#.......#.",
-  "##...#...##",
-  "###########",
-  "...........",
-];
+use crate::{
+  ui::{self, icon::Icon},
+  widget::scaled,
+};
 
 /// An approval that holds. The signs of approvals are round, so none reads as the mark of an update.
-pub const APPROVED: Icon = [
+pub const APPROVED: Sign = [
   "....###....",
   ".##.....##.",
   ".#.......#.",
@@ -39,116 +28,13 @@ const ARROW_OUT: Arrow = [".######", ".....##", "....#.#", "...#..#", "..#...#",
 const ARROW_RIGHT: Arrow = [".......", "....#..", "....##.", "#######", "....##.", "....#.."];
 const ARROW_UP: Arrow = ["...#...", "..###..", ".#####.", "...#...", "...#...", "...#..."];
 
-pub const CLOSE: Icon = [
-  "...........",
-  "...........",
-  "..#.....#..",
-  "...#...#...",
-  "....#.#....",
-  ".....#.....",
-  "....#.#....",
-  "...#...#...",
-  "..#.....#..",
-  "...........",
-  "...........",
-];
-
-const CPU: Icon = [
-  "..#.#.#.#..",
-  ".#########.",
-  "##.......##",
-  ".#.#####.#.",
-  "##.#####.##",
-  ".#.#####.#.",
-  "##.#####.##",
-  ".#.#####.#.",
-  "##.......##",
-  ".#########.",
-  "..#.#.#.#..",
-];
-
-const DISK: Icon = [
-  "...........",
-  ".#########.",
-  ".#.......#.",
-  ".#.......#.",
-  ".#.......#.",
-  ".#########.",
-  ".#.......#.",
-  ".#.#...#.#.",
-  ".#.......#.",
-  ".#########.",
-  "...........",
-];
-
-pub const DOT: [&str; 7] = [
-  "..###..", ".#####.", "#######", "#######", "#######", ".#####.", "..###..",
-];
-
-const GEM: [&str; 7] = [
-  "...a...", "..aca..", ".abaaa.", "aaaaaaa", ".aaada.", "..ada..", "...a...",
-];
-
-const GPU: Icon = [
-  "...........",
-  "###########",
-  "#.........#",
-  "#..###....#",
-  "#.#.#.#..##",
-  "#.##.##...#",
-  "#.#.#.#..##",
-  "#..###....#",
-  "#.........#",
-  "###########",
-  ".#.#.......",
-];
 const HEAD_DOWN: Arrow = [".......", "#######", ".#####.", "..###..", "...#...", "......."];
 const HEAD_LEFT: Arrow = ["....#..", "...##..", "..###..", "...##..", "....#..", "......."];
 const HEAD_RIGHT: Arrow = ["..#....", "..##...", "..###..", "..##...", "..#....", "......."];
 const HEAD_UP: Arrow = [".......", "...#...", "..###..", ".#####.", "#######", "......."];
 
-const LATENCY: Icon = [
-  "....###....",
-  ".....#.....",
-  "...#####...",
-  "..#.....#..",
-  ".#...#...#.",
-  ".#...#...#.",
-  ".#...##..#.",
-  ".#.......#.",
-  "..#.....#..",
-  "...#####...",
-  "...........",
-];
-pub const LIST: Icon = [
-  "...........",
-  "##.########",
-  "##.########",
-  "...........",
-  "##.########",
-  "##.########",
-  "...........",
-  "##.########",
-  "##.########",
-  "...........",
-  "...........",
-];
-const LOAD: Icon = [
-  "...........",
-  "...#####...",
-  "..#.....#..",
-  ".#......##.",
-  "#......#..#",
-  "#.....#...#",
-  "#....#....#",
-  "#....#....#",
-  "###########",
-  "...........",
-  "...........",
-];
-
 /// An approval that Mako has and cannot use.
-pub const LOST: Icon = [
+pub const LOST: Sign = [
   "...#####...",
   "..#.....#..",
   ".#...#...#.",
@@ -162,63 +48,7 @@ pub const LOST: Icon = [
   "...#####...",
 ];
 
-pub const MAXIMIZE: Icon = [
-  "...........",
-  "...........",
-  "..#######..",
-  "..#.....#..",
-  "..#.....#..",
-  "..#.....#..",
-  "..#.....#..",
-  "..#.....#..",
-  "..#######..",
-  "...........",
-  "...........",
-];
-
-const MEMORY: Icon = [
-  "...........",
-  "...........",
-  "###########",
-  "#.........#",
-  "#.##.##.#.#",
-  "#.##.##.#.#",
-  "#.........#",
-  "####.######",
-  ".#.#.#.#.#.",
-  "...........",
-  "...........",
-];
-
-pub const MINIMIZE: Icon = [
-  "...........",
-  "...........",
-  "...........",
-  "...........",
-  "...........",
-  "...........",
-  "...........",
-  "...........",
-  "..#######..",
-  "...........",
-  "...........",
-];
-
-const NETWORK: Icon = [
-  "...........",
-  "..#.....#..",
-  ".###....#..",
-  "#####...#..",
-  "..#.....#..",
-  "..#.....#..",
-  "..#.....#..",
-  "..#...#####",
-  "..#....###.",
-  "..#.....#..",
-  "...........",
-];
-
-pub const NOT_APPROVED: Icon = [
+pub const NOT_APPROVED: Sign = [
   "....###....",
   ".##.....##.",
   ".#.......#.",
@@ -232,7 +62,7 @@ pub const NOT_APPROVED: Icon = [
   "....###....",
 ];
 
-const PEN: Icon = [
+const PEN: Sign = [
   "........##.",
   ".......####",
   "......#.###",
@@ -246,22 +76,8 @@ const PEN: Icon = [
   "...........",
 ];
 
-pub const UPDATE: Icon = [
-  "###########",
-  "#.........#",
-  "#....#....#",
-  "#...###...#",
-  "#..#####..#",
-  "#....#....#",
-  "#....#....#",
-  "#....#....#",
-  "#.........#",
-  "#.........#",
-  "###########",
-];
-
 /// Mako waits to hear about an approval.
-pub const WAITING: Icon = [
+pub const WAITING: Sign = [
   "....###....",
   ".##.....##.",
   ".#.......#.",
@@ -277,7 +93,8 @@ pub const WAITING: Icon = [
 
 type Arrow = [&'static str; 6];
 
-pub type Icon = [&'static str; 11];
+/// A sign that has no drawing in strokes yet.
+pub type Sign = [&'static str; 11];
 
 /// Draws an arrow, or nothing for any other character.
 pub fn arrow(character: char, color: Rgba) -> Option<impl IntoElement> {
@@ -293,63 +110,43 @@ pub fn arrow(character: char, color: Rgba) -> Option<impl IntoElement> {
     '◀' => &HEAD_LEFT,
     _ => return None,
   };
-  Some(pixels(rows, scaled(14.0), move |_, _| [Some(color.into()), None]))
-}
-
-pub fn gem(edge: f32, color: Rgba) -> impl IntoElement {
-  let shade = gpui_kit::black().opacity(0.3);
-  pixels(&GEM, scaled(edge), move |pixel, _| {
-    let overlay = match pixel {
-      b'b' => Some(white().opacity(0.75)),
-      b'c' => Some(white().opacity(0.45)),
-      b'd' => Some(shade),
-      _ => None,
-    };
-    [Some(color.into()), overlay]
-  })
-}
-
-pub fn icon(rows: &'static Icon, color: Rgba) -> impl IntoElement {
-  pixels(rows, scaled(22.0), move |_, _| [Some(color.into()), None])
+  Some(pixels(rows, 14.0, color))
 }
 
 pub const fn metric(metric: Metric) -> &'static Icon {
   match metric {
-    Metric::Cpu => &CPU,
-    Metric::Disk => &DISK,
-    Metric::Gpu => &GPU,
-    Metric::Latency => &LATENCY,
-    Metric::Load => &LOAD,
-    Metric::Memory => &MEMORY,
-    Metric::Network => &NETWORK,
+    Metric::Cpu => &ui::icon::CPU,
+    Metric::Disk => &ui::icon::DISK,
+    Metric::Gpu => &ui::icon::GPU,
+    Metric::Latency => &ui::icon::LATENCY,
+    Metric::Load => &ui::icon::LOAD,
+    Metric::Memory => &ui::icon::MEMORY,
+    Metric::Network => &ui::icon::NETWORK,
   }
 }
 
 /// The mark of what the user wrote.
 pub fn pen(edge: f32, color: Rgba) -> impl IntoElement {
-  pixels(&PEN, scaled(edge), move |_, _| [Some(color.into()), None])
+  pixels(&PEN, edge, color)
 }
 
-pub fn pixels(
-  rows: &'static [&'static str],
-  edge: impl Into<gpui_kit::Length>,
-  layers: impl Fn(u8, gpui_kit::Hsla) -> [Option<gpui_kit::Hsla>; 2] + 'static,
-) -> impl IntoElement {
+pub fn sign(rows: &'static Sign, color: Rgba) -> impl IntoElement {
+  pixels(rows, 22.0, color)
+}
+
+fn pixels(rows: &'static [&'static str], edge: f32, color: Rgba) -> impl IntoElement {
   canvas(
     |_, _, _| (),
     move |bounds, (), window, _| {
-      let ink = window.text_style().color;
       let step = bounds.size.width / rows[0].len() as f32;
       for (y, row) in rows.iter().enumerate() {
-        for (x, pixel) in row.bytes().enumerate().filter(|(_, pixel)| *pixel != b'.') {
+        for (x, _) in row.bytes().enumerate().filter(|(_, pixel)| *pixel != b'.') {
           let origin = bounds.origin + point(step * x as f32, step * y as f32);
-          for color in layers(pixel, ink).into_iter().flatten() {
-            window.paint_quad(fill(Bounds::new(origin, size(step, step)), color));
-          }
+          window.paint_quad(fill(Bounds::new(origin, size(step, step)), color));
         }
       }
     },
   )
   .flex_none()
-  .size(edge.into())
+  .size(scaled(edge))
 }

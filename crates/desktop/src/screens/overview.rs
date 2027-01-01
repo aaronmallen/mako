@@ -27,10 +27,11 @@ use crate::{
   app::Mako,
   chart::{Frame, Line, Scale, chart},
   format,
-  icon::{self, Icon, gem, icon},
+  icon::metric as metric_icon,
   palette::Palette,
   scroll,
   tip::{Mark, Pointer, Values, tip},
+  ui::icon::{self, Icon, LARGE, MEDIUM, SMALL, dot, icon},
   widget::{arrows, bar, button, count, heading, panel, segment, strong},
 };
 
@@ -82,7 +83,7 @@ impl Render for DraggedTab {
       .py(px(8.0))
       .text_color(palette.accent_ink)
       .text_size(palette.text_size(20.0))
-      .child(icon(icon::metric(self.metric), palette.accent_ink))
+      .child(icon(metric_icon(self.metric), LARGE, palette.accent_ink))
       .child(name(self.metric))
   }
 }
@@ -526,7 +527,7 @@ impl Mako {
           .items_center()
           .text_color(color)
           .tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
-          .child(icon(shape, color))
+          .child(icon(shape, MEDIUM, color))
           .child(count.to_string())
           .test_support()
       })
@@ -567,8 +568,8 @@ impl Mako {
           .flex()
           .gap(px(10.0))
           .items_center()
-          .child(div().flex_none().when(!is_up, |gem| gem.opacity(0.6)).child(gem(
-            14.0,
+          .child(div().flex_none().when(!is_up, |dot| dot.opacity(0.6)).child(dot(
+            SMALL,
             if is_up {
               palette.gem(host.host().color())
             } else {
@@ -829,7 +830,7 @@ impl Mako {
             .w(px(2.0)),
         )
       })
-      .child(icon(icon::metric(metric), color))
+      .child(icon(metric_icon(metric), LARGE, color))
       .child(label)
       .children(landing.map(|(_, is_after)| {
         let edge = div()

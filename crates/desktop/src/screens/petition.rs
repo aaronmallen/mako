@@ -12,7 +12,7 @@ use mako_sources::RequestEnd;
 use super::{Screen, approval::Line};
 use crate::{
   app::Mako,
-  icon::gem,
+  ui::icon::{MEDIUM, dot},
   widget::{button, panel, strong, toggled},
 };
 
@@ -619,7 +619,7 @@ impl Mako {
           .items_center()
           .max_w_full()
           .min_w(px(0.0))
-          .children(state.map(|state| gem(18.0, palette.gem(state.host().color()))))
+          .children(state.map(|state| dot(MEDIUM, palette.gem(state.host().color()))))
           .child(
             div()
               .id(SharedString::from(format!("petition title: {host}")))

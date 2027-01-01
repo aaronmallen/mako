@@ -6,9 +6,9 @@ use gpui_kit::{
 
 use crate::{
   app::Mako,
-  icon::{CLOSE, DOT, Icon, MAXIMIZE, MINIMIZE, pixels},
   leave::Way,
   palette::Palette,
+  ui::icon::{self, Icon, dot, icon},
 };
 
 /// What a window button does.
@@ -30,9 +30,9 @@ impl Action {
 
   const fn icon(self) -> &'static Icon {
     match self {
-      Self::Close => &CLOSE,
-      Self::Maximize => &MAXIMIZE,
-      Self::Minimize => &MINIMIZE,
+      Self::Close => &icon::CLOSE,
+      Self::Maximize => &icon::MAXIMIZE,
+      Self::Minimize => &icon::MINIMIZE,
     }
   }
 
@@ -151,12 +151,12 @@ pub fn left_buttons(layout: Layout, palette: &Palette, window: &Window, cx: &Con
     return linux_buttons(left, palette, window, cx).map(|buttons| buttons.pl(px(24.0)));
   }
   (layout == Layout::Mac).then(|| {
-    let dot = |action: Action, color: Rgba| {
+    let button = |action: Action, color: Rgba| {
       control(action, cx)
         .h(px(44.0))
         .hover(|button| button.opacity(0.8))
         .w(px(20.0))
-        .child(pixels(&DOT, px(14.0), move |_, _| [Some(color.into()), None]))
+        .child(dot(px(14.0), color))
         .test_support()
     };
     div()
@@ -165,9 +165,9 @@ pub fn left_buttons(layout: Layout, palette: &Palette, window: &Window, cx: &Con
       .gap(px(6.0))
       .pl(px(24.0))
       .py(px(12.0))
-      .child(dot(Action::Close, palette.bad))
-      .child(dot(Action::Minimize, palette.warn))
-      .child(dot(Action::Maximize, palette.good))
+      .child(button(Action::Close, palette.bad))
+      .child(button(Action::Minimize, palette.warn))
+      .child(button(Action::Maximize, palette.good))
   })
 }
 
@@ -214,7 +214,7 @@ fn boxed(action: Action, palette: &Palette, cx: &Context<Mako>) -> Stateful<Div>
       Action::Close => button.bg(bad).text_color(ink),
       Action::Maximize | Action::Minimize => button.bg(wash),
     })
-    .child(pixels(action.icon(), px(22.0), |_, color| [Some(color), None]))
+    .child(icon(action.icon(), px(22.0), None))
 }
 
 fn control(action: Action, cx: &Context<Mako>) -> Stateful<Div> {

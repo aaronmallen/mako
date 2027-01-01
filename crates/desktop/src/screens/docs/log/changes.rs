@@ -8,7 +8,12 @@ use mako_sources::Stop;
 use tokio::sync::watch;
 
 use super::{super::Leave, *};
-use crate::{icon::gem, screens::agent_update::is_refused, scroll, widget::panel};
+use crate::{
+  screens::agent_update::is_refused,
+  scroll,
+  ui::icon::{SMALL, dot},
+  widget::panel,
+};
 
 /// How long logs gather between two that show, since each time joins and sorts all of them.
 const GATHER: Duration = Duration::from_millis(100);
@@ -322,7 +327,7 @@ impl Mako {
     } else {
       host.clone()
     };
-    let tag = div().flex().items_center().gap(px(8.0)).child(gem(14.0, color)).child(
+    let tag = div().flex().items_center().gap(px(8.0)).child(dot(SMALL, color)).child(
       div()
         .id("change-host")
         .text_color(palette.accent_ink)

@@ -4,9 +4,12 @@ use gpui_kit::{
 };
 
 use crate::{
-  icon::{Icon, arrow, gem, icon},
+  icon::arrow,
   palette::Palette,
-  ui,
+  ui::{
+    self,
+    icon::{Icon, LARGE, MEDIUM, dot, icon},
+  },
 };
 
 /// The width of a character at the size of text of a page, in text with many digits.
@@ -87,7 +90,7 @@ pub fn count(text: impl Into<SharedString>, palette: &Palette) -> Div {
     .child(text.into())
 }
 
-/// A square button that shows a gem.
+/// A square button that shows the dot of a host.
 pub fn gem_button(
   id: impl Into<ElementId>,
   label: impl Into<SharedString>,
@@ -101,7 +104,7 @@ pub fn gem_button(
     .w(scaled(44.0))
     .min_w(px(44.0))
     .when(chosen, |button| button.bg(palette.wash).border_color(palette.accent))
-    .child(gem(18.0, color))
+    .child(dot(MEDIUM, color))
 }
 
 pub fn heading(text: impl Into<SharedString>, size: f32, palette: &Palette) -> Div {
@@ -184,7 +187,7 @@ pub fn panel_title(symbol: Option<&'static Icon>, text: impl Into<SharedString>,
     .flex()
     .gap(px(12.0))
     .items_center()
-    .children(symbol.map(|symbol| icon(symbol, palette.accent_ink)))
+    .children(symbol.map(|symbol| icon(symbol, LARGE, palette.accent_ink)))
     .child(heading(text, 13.0, palette))
 }
 

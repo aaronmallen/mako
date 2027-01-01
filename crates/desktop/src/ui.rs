@@ -3,5 +3,6 @@
 
 pub mod corner;
 pub mod gap;
+pub mod icon;
 pub mod shadow;
 pub mod text;

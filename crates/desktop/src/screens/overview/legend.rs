@@ -17,9 +17,12 @@ use crate::{
   app::Mako,
   diagram::paint::shape,
   format,
-  icon::gem,
   palette::Palette,
-  scroll, ui,
+  scroll,
+  ui::{
+    self,
+    icon::{SMALL, dot},
+  },
   widget::{button, panel, strong, toggled},
 };
 
@@ -285,8 +288,8 @@ impl Mako {
     .child(
       div()
         .flex_none()
-        .when(is_hidden, |gem| gem.opacity(0.3))
-        .child(gem(14.0, color)),
+        .when(is_hidden, |dot| dot.opacity(0.3))
+        .child(dot(SMALL, color)),
     )
     .child(
       div()
@@ -355,7 +358,7 @@ impl Mako {
   fn legend_widths(&self) -> Vec<f32> {
     let width = |host: &HostState| {
       let name = host.host().name().chars().count().min(LONGEST_NAME);
-      // The edges, the space inside them, the gem and the space around the name.
+      // The edges, the space inside them, the dot and the space around the name.
       ((name as f32 + self.value_room()) * CHARACTER * self.letter_scale()).ceil() + 58.0
     };
     self.hosts.iter().map(width).collect()

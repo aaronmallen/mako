@@ -24,10 +24,10 @@ use super::{Screen, agent_update::is_refused};
 use crate::{
   app::Mako,
   format,
-  icon::gem,
   long_page::{self, LongPage},
   palette::Palette,
   scroll,
+  ui::icon::{MEDIUM, dot},
   widget::{button, heading, link, panel},
 };
 
@@ -620,7 +620,7 @@ impl Mako {
                 .max_w_full()
                 .text_color(palette.strong)
                 .text_size(palette.text_size(22.0))
-                .child(gem(18.0, *color))
+                .child(dot(MEDIUM, *color))
                 .child(div().min_w(px(0.0)).child(name.clone())),
             )
             .child(div().child(count.clone()))

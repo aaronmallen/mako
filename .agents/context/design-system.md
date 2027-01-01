@@ -69,6 +69,20 @@ Text grows with the text size of the user, and all else here stays as it is.
 - `palette.text_size(..)` takes a size of the older design, and so does `heading(.., size, ..)`. Use neither in new
   code.
 
+## Icons
+
+An icon is a name, a size and a color: `icon(&ui::icon::CPU, ui::icon::LARGE, palette.accent_ink)`. With `None` as the
+color it takes that of the text around it, also under the pointer.
+
+- The sizes are `LARGE` (22) for the title of a panel or a page, `MEDIUM` (18) for a button or a mark beside a name, and
+  `SMALL` (14) for a row of a table or a list. They grow with the text. A size in `px(..)` does not, and only the window
+  buttons have one.
+- `ui::icon::dot(size, palette.gem(..))` marks a host.
+- A new icon is one path on a grid of 11 by 11, in the words of an SVG file. Its strokes are 1.1 wide with round ends
+  and corners, and nothing is filled. Add it to the two lists in the tests, and look at the picture `icons-4` that
+  `tests/icons.rs` saves.
+- The signs of approvals, the pen and the arrows are still pixel drawings, in `crates/desktop/src/icon.rs`.
+
 ## When to add one
 
 - **A part:** when two screens draw the same thing, or when one screen needs a border, a corner, a shadow or a text

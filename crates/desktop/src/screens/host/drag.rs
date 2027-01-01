@@ -83,7 +83,7 @@ impl Render for Dragged {
       .text_color(palette.accent_ink)
       .text_size(palette.text_size(20.0))
       .cursor(CursorStyle::ClosedHand)
-      .child(icon(panel_icon(self.panel), palette.accent_ink))
+      .child(icon(panel_icon(self.panel), LARGE, palette.accent_ink))
       .child(self.label)
   }
 }

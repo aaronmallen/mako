@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
   app::Mako,
-  icon::{APPROVED, Icon, LOST, NOT_APPROVED, WAITING, icon},
+  icon::{APPROVED, LOST, NOT_APPROVED, Sign, WAITING, sign},
   palette::Palette,
   widget::button,
 };
@@ -244,7 +244,7 @@ impl Mako {
             .items_center()
             .max_w_full()
             .text_color(title)
-            .child(icon(view.tone.sign(), title))
+            .child(sign(view.tone.sign(), title))
             .child(div().min_w(px(0.0)).child(view.title.clone())),
         )
         .children(lines)
@@ -485,7 +485,7 @@ impl Mako {
       .text_size(palette.text_size(18.0))
       .w_full()
       .whitespace_normal()
-      .child(icon(view.tone.sign(), ink))
+      .child(sign(view.tone.sign(), ink))
       .child(
         div()
           .flex_1()
@@ -827,7 +827,7 @@ impl Tone {
     matches!(self, Self::Bad | Self::Warn)
   }
 
-  const fn sign(self) -> &'static Icon {
+  const fn sign(self) -> &'static Sign {
     match self {
       Self::Bad | Self::Warn => &LOST,
       Self::Good => &APPROVED,
