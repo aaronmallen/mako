@@ -16,19 +16,8 @@ impl Mako {
       } else {
         "This host reports no GPU."
       };
-      let rest = div().flex_1().relative().child(self.host_screen.give(Panel::Gpu, 0.0));
-      let body = self.panel_box(Panel::Gpu, snapshot, cx).child(header).child(
-        div()
-          .id("gpu-empty")
-          .aria_label(text)
-          .px(ui::gap::EDGE)
-          .pb(px(32.0))
-          .pt(ui::gap::WORD)
-          .text_color(palette.muted)
-          .child(text)
-          .test_support(),
-      );
-      return body.child(rest);
+      let body = self.panel_box(Panel::Gpu, snapshot, cx).child(header);
+      return body.children(self.no_graph(Panel::Gpu, "gpu-empty", text.into()));
     }
     let cards = snapshot.gpus().iter().map(|gpu| {
       let mut meters = Vec::new();

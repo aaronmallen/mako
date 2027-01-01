@@ -3,7 +3,7 @@ use pretty_assertions::assert_eq;
 
 use super::*;
 
-const NAMES: [&str; 6] = ["cpu", "gpu", "memory", "storage", "network", "tasks"];
+const NAMES: [&str; 8] = ["cpu", "gpu", "memory", "storage", "network", "tasks", "latency", "load"];
 /// The space between two rows.
 const GAP: f32 = 24.0;
 
@@ -129,7 +129,12 @@ fn it_gives_each_panel_a_low_the_normal_and_a_tall_height() {
       if scale != 1.0 {
         stage.fit_text(WIDE_FONT, scale);
       }
-      for pair in [["cpu", "gpu"], ["memory", "storage"], ["network", "tasks"]] {
+      for pair in [
+        ["cpu", "gpu"],
+        ["memory", "storage"],
+        ["latency", "load"],
+        ["network", "tasks"],
+      ] {
         let heights = [Some(1), None, Some(2400)].map(|height| {
           stage.arrange(&[&pair], height);
           let areas = pair.map(|name| whole(&mut stage, name));
@@ -165,9 +170,7 @@ fn it_keeps_the_height_when_a_panel_hides_or_comes_forward() {
   assert_eq!(height(&mut stage, "panel-Memory"), 1200.0);
   stage.press(&["1"]);
   assert_eq!(height(&mut stage, "panel-Cpu"), 1200.0);
-  // The big graph takes the room, and the small one of the latency has its own height.
-  let small = stage.find("chart-Latency".into());
-  assert!(small.is_none_or(|small| small.bounds().size.height == px(80.0)));
+  // The graph takes the room.
   assert!(height(&mut stage, "chart-Network") > 300.0);
 }
 
@@ -177,7 +180,12 @@ fn it_shows_low_and_tall_rows() {
     for height in [1, 640] {
       let mut stage = page(
         width,
-        &[&["cpu", "gpu"], &["memory", "storage"], &["network", "tasks"]],
+        &[
+          &["cpu", "gpu"],
+          &["memory", "storage"],
+          &["latency", "load"],
+          &["network", "tasks"],
+        ],
         Some(height),
         full(),
       );

@@ -17,20 +17,6 @@ impl Mako {
     let gap = f32::from(ui::gap::ROW);
     let room = width - 2.0 * f32::from(ui::gap::EDGE - CORE_SIDE) + gap;
     let columns = (room / (CORE_WIDTH * scale + gap)).floor().clamp(1.0, MOST_COLUMNS) as u16;
-    let load = match snapshot.load() {
-      Some([one, five, fifteen]) => parts(
-        [
-          ("Load average ".into(), 0),
-          (format!("1m {one:.2}"), 8),
-          ("· ".into(), 0),
-          (format!("5m {five:.2}"), 8),
-          ("· ".into(), 0),
-          (format!("15m {fifteen:.2}"), 9),
-        ],
-        palette.muted,
-      ),
-      None => div().text_color(palette.muted).child("Load average  n/a"),
-    };
     let name = host.host().name().clone();
     let cores = snapshot.cores();
     let graph = self
@@ -50,7 +36,7 @@ impl Mako {
       CpuGraph::Total => self.usage_chart(host, Panel::Cpu, Metric::Cpu, cx),
       graph => {
         let values = host.samples().iter().map(|sample| (sample.at(), graph.value(sample)));
-        self.live_chart(Some(Panel::Cpu), vec![self.usage(host, "CPU", values)], cx)
+        self.live_chart(Panel::Cpu, vec![self.usage(host, "CPU", values)], cx)
       }
     };
     let muted = |text: String| div().text_color(palette.muted).child(text);
@@ -149,17 +135,7 @@ impl Mako {
                 .children(cores),
             )
           })
-          .child(
-            div()
-              .flex()
-              .flex_wrap()
-              .gap_x(ui::gap::SECTION)
-              .gap_y(ui::gap::TIGHT)
-              .justify_between()
-              .text_size(ui::text::HINT)
-              .child(words)
-              .child(load),
-          ),
+          .child(words.text_size(ui::text::HINT)),
       )
   }
 }

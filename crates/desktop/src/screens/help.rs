@@ -93,7 +93,7 @@ const KEYS: [(&str, &str, &str); 39] = [
   ),
   ("d", "Switch between the live panels and the docs", "Host view"),
   (
-    "1 to 6",
+    "1 to 8",
     "Show or hide a panel. Bring one behind a tab to the front",
     "Host view",
   ),

@@ -54,7 +54,7 @@ impl Mako {
           self.rate("read", format::rate(read)),
           self.rate("write", format::rate(write)),
         ],
-        self.live_chart(Some(Panel::Storage), lines, cx).test_support(),
+        self.live_chart(Panel::Storage, lines, cx).test_support(),
         words.text_size(ui::text::HINT),
       )
     });

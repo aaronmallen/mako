@@ -3,7 +3,7 @@ use pretty_assertions::assert_eq;
 
 use super::*;
 
-const SIX: &str = "layout = [[['cpu','gpu','memory','storage','network','tasks']]]";
+const EIGHT: &str = "layout = [[['cpu','gpu','memory','storage','network','latency','load','tasks']]]";
 const THREE: &str = "layout = [[['cpu'],['gpu'],['memory']], [['storage'],['network']], [['tasks']]]";
 
 fn apps(count: usize) -> Snapshot {
@@ -188,7 +188,7 @@ fn it_does_not_offer_reset_without_a_valid_layout() {
 fn it_drags_titles_and_tabs_to_each_place() {
   let mut stage = arranged("");
   stage.resize(1360., 2800.);
-  let mut expected = Layout::first(&Panel::ALL, &Panel::ALL);
+  let mut expected = Layout::first(&Panel::FIRST, &Panel::ALL);
   for (from, tab, to, onto, place) in [
     ("handle-Gpu", Panel::Gpu, "Onto: Cpu", Panel::Cpu, Place::Tabs),
     (
@@ -233,7 +233,7 @@ fn it_drags_titles_and_tabs_to_each_place() {
 }
 
 #[test]
-fn it_draws_low_graphs_and_leaves_the_latency_graph_alone() {
+fn it_draws_low_graphs() {
   for smoothing in ["Off", "High"] {
     for (height, chart) in [(1, Some(60.0)), (900, None)] {
       let sizes = format!("sizes = [{{ row = [['network'], ['memory']], height = {height} }}]");
@@ -262,7 +262,7 @@ fn it_drops_in_a_narrow_window_using_the_wide_rows() {
   let mut stage = arranged("");
   stage.resize(560., 4200.);
   stage.drag("handle-Tasks", "Above: Memory", "");
-  let first = Layout::first(&Panel::ALL, &Panel::ALL);
+  let first = Layout::first(&Panel::FIRST, &Panel::ALL);
   assert_eq!(layout(&stage), first.moved(Panel::Tasks, Panel::Memory, Place::Above));
   stage.resize(1360., 2400.);
   assert_eq!(stage.area("panel-Cpu").top(), stage.area("panel-Gpu").top());
@@ -289,7 +289,7 @@ fn it_ends_a_drag_without_a_drop_when_a_panel_or_the_page_goes_away() {
 #[test]
 fn it_filters_a_list_behind_a_tab_or_hidden() {
   for key in ["f", "/"] {
-    let mut stage = arranged(SIX);
+    let mut stage = arranged(EIGHT);
     stage.press(&[key]);
     assert!(stage.is_typing() && stage.shows("panel-Tasks"));
     stage.press(&["escape", "6"]);
@@ -300,16 +300,16 @@ fn it_filters_a_list_behind_a_tab_or_hidden() {
 }
 
 #[test]
-fn it_fits_six_tabs_and_three_boxes_in_both_themes() {
-  for (kind, line) in [("tabs", SIX), ("boxes", THREE)] {
+fn it_fits_eight_tabs_and_three_boxes_in_both_themes() {
+  for (kind, line) in [("tabs", EIGHT), ("boxes", THREE)] {
     let mut stage = arranged(line);
     for mode in [Mode::Dark, Mode::Light] {
       stage.turn_theme(mode);
       for width in [560., 1000., 1360.] {
         stage.resize(width, 1400.);
         let cpu = stage.area("panel-Cpu");
-        if line == SIX {
-          for name in ["Cpu", "Gpu", "Memory", "Storage", "Network", "Tasks"] {
+        if line == EIGHT {
+          for name in ["Cpu", "Gpu", "Memory", "Storage", "Network", "Latency", "Load", "Tasks"] {
             let tab = stage.area(&format!("tab-{name}"));
             assert!(tab.left() >= cpu.left() && tab.right() <= cpu.right());
             assert!(tab.size.width >= px(120.) && tab.size.height >= px(48.));
@@ -357,7 +357,7 @@ fn it_keeps_a_drag_during_readings_and_uses_the_panels_shown_at_drop() {
     .into_iter()
     .filter(|panel| *panel != Panel::Gpu)
     .collect::<Vec<_>>();
-  let first = Layout::first(&Panel::ALL, &shown);
+  let first = Layout::first(&Panel::FIRST, &shown);
   assert_eq!(layout(&stage), first.moved(Panel::Tasks, Panel::Cpu, Place::Above));
   assert_eq!(stage.monitor.settings().hosts()[0].panels(), Some(shown));
   stage.press(&["2"]);
@@ -415,7 +415,7 @@ fn it_keeps_readings_behind_tabs_and_clears_the_tip() {
 
 #[test]
 fn it_keeps_tabs_per_host_without_writing_them() {
-  let mut stage = arranged(SIX);
+  let mut stage = arranged(EIGHT);
   let before = stage.monitor.settings();
   stage.click("tab-Gpu");
   assert!(stage.shows("panel-Gpu"));
@@ -477,7 +477,7 @@ fn it_keeps_the_list_height_for_apps_containers_and_processes_with_no_rows() {
 
 #[test]
 fn it_keeps_the_reset_button_and_focus_when_the_write_fails() {
-  let mut stage = arranged(SIX);
+  let mut stage = arranged(EIGHT);
   let before = layout(&stage);
   focus_reset(&mut stage);
   std::fs::remove_file(stage.folder.path().join("config.toml")).unwrap();
@@ -506,27 +506,41 @@ fn it_keeps_the_rows_short_beside_a_graph_and_full_length_alone() {
 }
 
 #[test]
-fn it_lays_out_unarranged_panels_in_pairs_and_tasks_alone() {
+fn it_lays_out_unarranged_panels_in_pairs_then_three_and_tasks_alone() {
   let mut stage = arranged("");
   stage.resize(1360., 3000.);
   let mut top = stage.area("panel-Cpu").top();
-  for (left, right) in [
-    ("panel-Cpu", Some("panel-Gpu")),
-    ("panel-Memory", Some("panel-Storage")),
-    ("panel-Network", None),
-    ("panel-Tasks", None),
+  for row in [
+    &["panel-Cpu", "panel-Gpu"][..],
+    &["panel-Memory", "panel-Storage"],
+    &["panel-Network", "panel-Latency", "panel-Load"],
+    &["panel-Tasks"],
   ] {
-    let area = stage.area(left);
-    assert_eq!((area.left(), area.top()), (px(24.), top));
-    assert_eq!(area.size.width, px(if left == "panel-Tasks" { 1312. } else { 644. }));
-    if let Some(right) = right {
-      let other = stage.area(right);
-      assert_eq!((other.left(), other.top(), other.size.width), (px(692.), top, px(644.)));
+    let width = (1312. - 24. * (row.len() as f32 - 1.)) / row.len() as f32;
+    let areas: Vec<_> = row.iter().map(|panel| stage.area(panel)).collect();
+    for (place, area) in areas.iter().enumerate() {
+      let left = 24. + place as f32 * (width + 24.);
+      assert_eq!(area.top(), top, "{row:?}");
+      // A screen at double scale has half pixels.
+      assert!((f32::from(area.left()) - left).abs() <= 0.5, "{row:?}: {area:?}");
+      assert!((f32::from(area.size.width) - width).abs() <= 0.5, "{row:?}: {area:?}");
     }
-    top = area.bottom() + px(24.);
+    top = areas[0].bottom() + px(24.);
   }
   stage.press(&["2"]);
   assert_eq!(stage.area("panel-Memory").left(), px(692.));
+  // Six are left, so no row has three.
+  let [network, latency, load] = ["panel-Network", "panel-Latency", "panel-Load"].map(|id| stage.area(id));
+  assert_eq!(latency.top(), load.top());
+  assert!(network.top() < latency.top());
+  // Where three do not fit, the third goes under the other two.
+  stage.press(&["2"]);
+  stage.resize(1000., 5000.);
+  let [network, latency, load] = ["panel-Network", "panel-Latency", "panel-Load"].map(|id| stage.area(id));
+  assert_eq!(network.top(), latency.top());
+  assert_eq!(load.top(), network.bottom() + px(24.));
+  assert!(load.bottom() < stage.area("panel-Tasks").top());
+  stage.press(&["2"]);
   stage.resize(560., 5000.);
   let cpu = stage.area("panel-Cpu");
   assert_eq!(cpu.size.width, px(512.));
@@ -618,14 +632,14 @@ fn it_resets_during_a_drag_and_drops_into_the_first_rows() {
   drop_on(&mut stage, "Above: Memory");
   assert_eq!(
     layout(&stage),
-    Layout::first(&Panel::ALL, &Panel::ALL).moved(Panel::Tasks, Panel::Memory, Place::Above)
+    Layout::first(&Panel::FIRST, &Panel::ALL).moved(Panel::Tasks, Panel::Memory, Place::Above)
   );
 }
 
 #[test]
 fn it_resets_in_live_and_all_docs_and_returns_keyboard_focus_to_the_name() {
   for keys in [&[][..], &["d", "1"], &["d", "2"], &["d", "3"]] {
-    let mut stage = arranged(SIX);
+    let mut stage = arranged(EIGHT);
     stage.press(keys);
     focus_reset(&mut stage);
     stage.press(&["enter"]);
@@ -648,7 +662,7 @@ fn it_resets_only_the_middle_host_and_keeps_the_panel_order_while_paused() {
   let mut source = String::from("panel_order = ['memory','gpu','cpu']\n");
   for (i, name) in ["one", "workstation", "nas-01"].into_iter().enumerate() {
     source.push_str(&format!(
-      "[[hosts]]\nname = '{name}'\nsource = 'ssh'\naddress = '127.0.0.1:{}'\n{SIX}\n",
+      "[[hosts]]\nname = '{name}'\nsource = 'ssh'\naddress = '127.0.0.1:{}'\n{EIGHT}\n",
       i + 1
     ));
   }
@@ -676,7 +690,11 @@ fn it_resets_only_the_middle_host_and_keeps_the_panel_order_while_paused() {
 #[test]
 fn it_resets_with_all_panels_hidden_and_keeps_them_hidden() {
   let mut stage = arranged(THREE);
-  stage.press(&["1", "2", "3", "4", "5", "6"]);
+  stage.press(&["1", "2", "3", "4", "5", "6", "7", "8"]);
+  assert_eq!(
+    stage.label("no-panels").as_deref(),
+    Some("All eight panels are hidden. Press 1 to 8 to bring one back.")
+  );
   stage.click("reset-host-layout");
   assert_eq!(layout(&stage), None);
   assert_eq!(stage.monitor.settings().hosts()[0].panels(), Some(vec![]));
@@ -709,7 +727,7 @@ fn it_resets_without_a_reading_even_when_the_host_is_down() {
   ] {
     let name = "a".repeat(60);
     let state = docs::made(&name, SourceType::Agent, &events);
-    let source = format!("[[hosts]]\nname = '{name}'\nsource = 'ssh'\naddress = '127.0.0.1:1'\n{SIX}");
+    let source = format!("[[hosts]]\nname = '{name}'\nsource = 'ssh'\naddress = '127.0.0.1:1'\n{EIGHT}");
     let mut stage = Stage::with_themes(&source, &[], vec![state]);
     stage.open(Screen::Host(name));
     stage.resize(560., 1200.);
@@ -765,7 +783,7 @@ fn it_scrolls_a_drag_from_processes_to_above_cpu() {
   stage.release(edge);
   assert_eq!(
     layout(&stage),
-    Layout::first(&Panel::ALL, &Panel::ALL).moved(Panel::Tasks, Panel::Cpu, Place::Above)
+    Layout::first(&Panel::FIRST, &Panel::ALL).moved(Panel::Tasks, Panel::Cpu, Place::Above)
   );
 }
 

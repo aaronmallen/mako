@@ -12,8 +12,7 @@ impl Mako {
       let words = "This host reports no network traffic.";
       return self
         .panel_box(Panel::Network, snapshot, cx)
-        .child(head.child(div().min_w(px(0.0)).text_color(palette.muted).child(words)))
-        .when(host.is_up(), |body| body.child(self.latency(host, snapshot, cx)));
+        .child(head.child(div().min_w(px(0.0)).text_color(palette.muted).child(words)));
     };
     let step = |id: &'static str, label: &'static str, arrow: &'static str, by: isize| {
       round_button(id, label, palette)
@@ -118,7 +117,7 @@ impl Mako {
           .child(self.rate("↑ up", self.traffic(interface.upload())))
           .child(choice),
       )
-      .child(self.live_chart(Some(Panel::Network), lines, cx).test_support())
+      .child(self.live_chart(Panel::Network, lines, cx).test_support())
       .child(
         under_graph().child(scale.text_size(ui::text::HINT)).child(
           div()
@@ -147,7 +146,6 @@ impl Mako {
             ),
         ),
       )
-      .when(host.is_up(), |body| body.child(self.latency(host, snapshot, cx)))
   }
 
   pub(super) fn step_interface(&mut self, by: isize) {
@@ -182,90 +180,5 @@ impl Mako {
       .iter()
       .find(|interface| Some(interface.name()) == chosen)
       .or(interfaces.first())
-  }
-
-  fn latency(&self, host: &HostState, snapshot: &Snapshot, cx: &Context<Self>) -> Div {
-    let palette = &self.palette;
-    let latency = if host.host().source() == SourceType::Local {
-      Latency::Local
-    } else {
-      snapshot.latency()
-    };
-    let reason = format::latency_reason(latency);
-    let value = match latency {
-      Latency::Milliseconds(ms) => format::milliseconds(ms),
-      _ => "n/a".into(),
-    };
-    let label = format!(
-      "Latency to this host, {value}{}",
-      reason.map_or_else(String::new, |why| format!(", {why}"))
-    );
-    let values: Vec<_> = host
-      .live()
-      .iter()
-      .filter(|reading| reading.at() >= self.captured_at - LIVE_WINDOW_MS)
-      .map(|reading| (reading.at(), reading.latency()))
-      .collect();
-    let highest = values.iter().filter_map(|(_, value)| *value).reduce(f64::max);
-    div()
-      .border_t_1()
-      .border_color(palette.grid)
-      .pt(ui::gap::ROW)
-      .mx(ui::gap::EDGE)
-      .mb(ui::gap::GROUP)
-      .flex()
-      .flex_col()
-      .gap(ui::gap::WORD)
-      .child(
-        div()
-          .id("host-latency")
-          .role(Role::Group)
-          .aria_label(label)
-          .flex()
-          .flex_wrap()
-          .items_baseline()
-          .gap_x(ui::gap::ROW)
-          .child(div().text_color(palette.muted).child("Latency to this host"))
-          .child(
-            div()
-              .text_color(palette.strong)
-              .text_size(ui::text::FIGURE)
-              .child(value),
-          )
-          .children(reason)
-          .test_support(),
-      )
-      .when_some(highest, |body, highest| {
-        let top = format::latency_ceiling(highest);
-        let series = Series {
-          color: palette.gem(host.host().color()),
-          dashed: false,
-          filled: false,
-          name: "Latency",
-          text: Box::new(format::milliseconds),
-          top,
-          values,
-        };
-        let scale = format!(
-          "Top of graph: {} ms. The interface above does not change it.",
-          format::count(top as usize)
-        );
-        body
-          .child(
-            self
-              .live_chart(None, vec![series], cx)
-              .mx(-ui::gap::EDGE)
-              .test_support(),
-          )
-          .child(
-            div()
-              .id("latency-scale")
-              .aria_label(scale.clone())
-              .text_color(palette.muted)
-              .text_size(ui::text::HINT)
-              .child(scale)
-              .test_support(),
-          )
-      })
   }
 }

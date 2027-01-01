@@ -7,7 +7,7 @@ use super::{
 };
 
 const ALONE: &str = "layout = [[['cpu'],['gpu']], [['memory'],['storage']], [['network'],['tasks']]]";
-const PANELS: [&str; 6] = ["Cpu", "Gpu", "Memory", "Storage", "Network", "Tasks"];
+const PANELS: [&str; 8] = ["Cpu", "Gpu", "Memory", "Storage", "Network", "Latency", "Load", "Tasks"];
 
 impl Stage {
   /// The page of nas-01 with the titles off.
@@ -72,7 +72,7 @@ fn it_keeps_only_the_icon_of_each_panel() {
       let before = PANELS.map(|panel| stage.area(&format!("handle-{panel}")).size);
       stage.mako.update(&mut stage.cx, |mako, _| mako.paused = true);
       stage.turn_titles("Off");
-      let names = ["CPU", "GPU", "Memory", "Pools", "Network", "Apps"];
+      let names = ["CPU", "GPU", "Memory", "Pools", "Network", "Latency", "Load", "Apps"];
       for (panel, name) in PANELS.into_iter().zip(names) {
         let handle = stage.area(&format!("handle-{panel}"));
         assert_eq!(handle.size, size(px(44.0), px(44.0)), "{panel}");

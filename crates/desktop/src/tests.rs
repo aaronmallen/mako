@@ -728,6 +728,7 @@ mod graphs;
 mod header;
 mod help;
 mod host_heights;
+mod host_latency_load;
 mod host_layout;
 mod host_panels;
 #[cfg(not(windows))] // GPUI has no headless screenshot renderer on Windows.

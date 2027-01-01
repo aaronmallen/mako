@@ -26,6 +26,14 @@ impl Stage {
   }
 }
 
+/// These hosts, of which the first answers its pings.
+fn answered(mut hosts: Vec<HostState>) -> Vec<HostState> {
+  let snapshot = hosts[0].snapshot().clone().unwrap();
+  let snapshot = snapshot.with_latency(mako_model::Latency::Milliseconds(0.4));
+  hosts[0] = host("nas-01", SourceType::TrueNas, Gem::Blue, 38.0, &snapshot);
+  hosts
+}
+
 /// A host with this many cores.
 fn many(cores: usize) -> Vec<HostState> {
   let mut hosts = hosts();
@@ -40,12 +48,12 @@ fn many(cores: usize) -> Vec<HostState> {
 #[test]
 fn it_gives_each_graph_all_the_width_of_its_box() {
   for (kind, hosts) in [("full", full()), ("plain", hosts())] {
-    let mut stage = page(1360.0, ALONE, hosts);
+    let mut stage = page(1360.0, ALONE, answered(hosts));
     for (mode, width) in [(Mode::Dark, 1360.0), (Mode::Light, 1000.0), (Mode::Dark, 560.0)] {
       stage.turn_theme(mode);
       stage.resize(width, 5200.0);
       // The plain host has no GPU.
-      for panel in ["Cpu", "Gpu", "Memory", "Storage", "Network"] {
+      for panel in ["Cpu", "Gpu", "Memory", "Storage", "Network", "Latency", "Load"] {
         if panel == "Gpu" && kind == "plain" {
           assert_eq!(stage.label("gpu-empty").as_deref(), Some("This host reports no GPU."));
           assert!(!stage.shows("chart-Gpu"));
@@ -79,14 +87,14 @@ fn it_keeps_the_head_of_each_graph_on_one_line() {
   let snapshot = named[0].snapshot().clone().unwrap();
   let snapshot = snapshot.with_interfaces(vec![Interface::new("enp5s0", 113.0e6, 9.9e6)]);
   named[0] = host("nas-01", SourceType::TrueNas, Gem::Blue, 38.0, &snapshot);
-  let mut stage = page(1360.0, ALONE, named);
-  for panel in ["Cpu", "Memory", "Storage", "Network"] {
+  let mut stage = page(1360.0, ALONE, answered(named));
+  for panel in ["Cpu", "Memory", "Storage", "Network", "Latency", "Load"] {
     assert_eq!(stage.head(panel), HEAD, "{panel}");
   }
   stage.save("heads-two");
-  // The numbered buttons stand beside the name too, with room for "Reset layout".
-  let (name, button) = (stage.area("host-name"), stage.numbered("panel", 0));
-  assert!(button.top() < name.bottom(), "{name:?} {button:?}");
+  // The numbered buttons stand on one line.
+  let (first, last) = (stage.numbered("panel", 0), stage.numbered("panel", 7));
+  assert_eq!(first.top(), last.top());
   // A title keeps its place when the rest of its head goes to a second line.
   let title = stage.area("handle-Network").top() - stage.area("panel-Network").top();
   stage.resize(560.0, 5200.0);

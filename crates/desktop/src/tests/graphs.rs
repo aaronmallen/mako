@@ -16,7 +16,7 @@ impl Stage {
   }
 
   /// Sets the clock of Mako to the newest reading, however long the window took to open.
-  fn set_clock(&mut self) {
+  pub fn set_clock(&mut self) {
     let mako = self.mako.clone();
     self.cx.update(|cx| {
       mako.update(cx, |mako, cx| {
@@ -28,7 +28,7 @@ impl Stage {
     self.draw();
   }
 
-  fn tip(&mut self) -> String {
+  pub fn tip(&mut self) -> String {
     self.label("graph-tip").unwrap_or_default()
   }
 }
@@ -188,31 +188,6 @@ fn it_draws_low_graphs_with_their_marks_on_the_lines() {
 }
 
 #[test]
-fn it_explains_missing_latency_without_an_interface() {
-  for (latency, reason) in [
-    (Latency::Busy, "Too busy to time"),
-    (Latency::Local, "This is the computer Mako runs on"),
-    (Latency::NoAnswer, "No answer to the last ping"),
-    (Latency::Pending, "Not measured yet"),
-  ] {
-    let source = if latency == Latency::Local {
-      SourceType::Local
-    } else {
-      SourceType::Agent
-    };
-    let snapshot = Snapshot::default().with_latency(latency);
-    let mut stage = Stage::new(vec![host("pi", source, Gem::Lime, 1.0, &snapshot)]);
-    stage.open(Screen::Host("pi".into()));
-    assert_eq!(
-      stage.label("host-latency").unwrap(),
-      format!("Latency to this host, n/a, {reason}")
-    );
-    assert!(!stage.shows("chart-Latency"));
-    assert!(!stage.shows("chart-Network"));
-  }
-}
-
-#[test]
 fn it_keeps_latency_separate_from_traffic() {
   let snapshot = Snapshot::default()
     .with_latency(Latency::Milliseconds(0.4))
@@ -239,14 +214,7 @@ fn it_keeps_latency_separate_from_traffic() {
       stage.click("next-interface");
       stage.click("reset-totals");
       assert_eq!(stage.label("host-latency").unwrap(), "Latency to this host, 0.4 ms");
-      assert_eq!(
-        stage.label("latency-scale").unwrap(),
-        "Top of graph: 4 ms. The interface above does not change it."
-      );
-      assert_eq!(
-        stage.find("chart-Latency".into()).unwrap().bounds().size.height,
-        px(80.)
-      );
+      assert_eq!(stage.label("latency-scale").unwrap(), "Top of graph: 4 ms");
       stage.point_at("chart-Latency", 0.5, 0.5);
       assert_eq!(stage.tip(), "60s ago: Latency 0.4 ms, nearest");
       stage.save(&format!("host-latency-{width}"));

@@ -3,7 +3,7 @@ use pretty_assertions::assert_eq;
 
 use super::{host_heights::full, *};
 
-const ALL: [&str; 6] = ["Cpu", "Gpu", "Memory", "Storage", "Network", "Tasks"];
+const ALL: [&str; 8] = ["Cpu", "Gpu", "Memory", "Storage", "Network", "Latency", "Load", "Tasks"];
 pub(super) const THREE: &str = "layout = [[['cpu'],['memory'],['storage']], [['network','gpu']], [['tasks']]]";
 
 impl Stage {
@@ -143,20 +143,22 @@ fn it_moves_an_edge_with_the_keyboard() {
 
 #[test]
 fn it_moves_no_panel_on_the_first_resize() {
-  // Network has no other beside it, and then CPU once the next one hides.
-  for (keys, row, alone) in [(&[][..], 2, "Network"), (&["2", "3", "4", "5"][..], 0, "Cpu")] {
+  // Network has two others beside it, and CPU none once the others hide.
+  let others = &["2", "3", "4", "5", "7", "8"][..];
+  for (keys, row, panel, width) in [(&[][..], 2, "Network", 1264.0 / 3.0), (others, 0, "Cpu", 644.0)] {
     let mut stage = page(1360.0, "", hosts());
     stage.press(keys);
     let before = stage.bounds();
-    let half = stage.area(&format!("panel-{alone}")).size.width;
-    assert_eq!(half, px(644.0));
+    let shown = f32::from(stage.area(&format!("panel-{panel}")).size.width);
+    assert!((shown - width).abs() <= 0.5, "{panel}: {shown}");
     let end = stage.hold(&format!("height-{row}-0"), 50.0);
     stage.release(end);
     let after = stage.bounds();
     for (before, after) in before.iter().zip(&after) {
       assert_eq!((before.left(), before.size.width), (after.left(), after.size.width));
       let by = after.top() - before.top();
-      assert!(by == px(0.0) || by == px(50.0), "{by}");
+      // A saved height has no half pixels.
+      assert!(by == px(0.0) || (f32::from(by) - 50.0).abs() <= 0.5, "{by}");
     }
     assert!(stage.saved_layout().is_some());
     // The same once Mako reads the file again.

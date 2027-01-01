@@ -71,6 +71,15 @@ pub fn latency_reason(latency: Latency) -> Option<&'static str> {
   })
 }
 
+/// The top of a load graph, with 5% of room over the highest value.
+pub fn load_ceiling(highest: f64) -> f64 {
+  let mut top = 0.5;
+  while top < highest * 1.05 {
+    top *= 2.0;
+  }
+  top
+}
+
 /// The day of a time, on this computer.
 pub fn local_day(at: i64) -> Date {
   local(at).date()
@@ -340,6 +349,27 @@ mod tests {
       }
       assert_eq!(mark(Metric::Latency, 0., NetworkUnits::Bits), "0");
       assert_eq!(mark(Metric::Latency, 2000., NetworkUnits::Bits), "2,000 ms");
+    }
+  }
+
+  mod load_ceiling {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_doubles_until_there_is_room_over_the_highest_load() {
+      for (highest, top) in [
+        (0.0, 0.5),
+        (0.47, 0.5),
+        (0.48, 1.0),
+        (1.0, 2.0),
+        (3.8, 4.0),
+        (3.9, 8.0),
+        (300.0, 512.0),
+      ] {
+        assert_eq!(load_ceiling(highest), top, "{highest}");
+      }
     }
   }
 

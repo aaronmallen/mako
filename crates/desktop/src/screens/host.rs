@@ -1,6 +1,8 @@
 mod cpu;
 mod drag;
 mod gpu;
+mod latency;
+mod load;
 mod memory;
 mod network;
 mod storage;
@@ -13,7 +15,7 @@ use std::{
 };
 
 use gpui_kit::{
-  App, AppContext, Bounds, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+  AnyElement, App, AppContext, Bounds, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
   MouseMoveEvent, ParentElement, Pixels, Rgba, Role, ScrollHandle, SharedString, Size, Stateful,
   StatefulInteractiveElement, Styled, TestSupportExt, Window, canvas, component::input::InputState, div,
   prelude::FluentBuilder, px, relative,
@@ -37,6 +39,7 @@ use crate::{
   chart::{Frame, Line, Scale},
   format,
   icon::metric as metric_icon,
+  palette::Palette,
   scroll,
   tip::{Mark, Pointer, Values, tip},
   ui::{
@@ -58,8 +61,6 @@ use crate::{
 
 /// The least height of a graph. It grows with the tallest panel of its row.
 const CHART_HEIGHT: f32 = 240.0;
-/// The height of the graph of the latency, which has no panel of its own.
-const LATENCY_HEIGHT: f32 = 80.0;
 /// The least height of a graph in a row with a height of its own.
 const LEAST_CHART: f32 = 60.0;
 const LIVE_GAP: i64 = 15_000;
@@ -93,7 +94,7 @@ impl CpuGraph {
 pub struct HostScreen {
   app_focus: HashMap<String, FocusHandle>,
   /// Where the graph of each panel was drawn, in the order of `Panel`.
-  areas: [Rc<Cell<Bounds<Pixels>>>; Panel::ALL.len() + 1],
+  areas: [Rc<Cell<Bounds<Pixels>>>; Panel::ALL.len()],
   baselines: HashMap<String, Baseline>,
   busiest: Cell<Option<(i64, usize, f64)>>,
   cpu_graphs: HashMap<String, CpuGraph>,
@@ -129,7 +130,7 @@ pub struct HostScreen {
   tab_focus: [FocusHandle; Panel::ALL.len()],
   task_focus: Cell<Option<usize>>,
   task_scroll: ScrollHandle,
-  tips: [Values; Panel::ALL.len() + 1],
+  tips: [Values; Panel::ALL.len()],
   /// The focus of the button that updates the agent.
   pub(super) update_focus: FocusHandle,
   upload: Scale,
@@ -494,7 +495,7 @@ impl Mako {
       return true;
     }
     match key {
-      "1" | "2" | "3" | "4" | "5" | "6" => {
+      "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" => {
         let index = usize::from(key.as_bytes()[0] - b'1');
         self.toggle_panel(Panel::ALL[index], window, cx);
       }
@@ -665,16 +666,15 @@ impl Mako {
   }
 
   /// The graph of a panel over the last two minutes, with the values at the pointer while that is over it.
-  fn live_chart(&self, panel: Option<Panel>, lines: Vec<Series>, cx: &Context<Self>) -> Stateful<Div> {
+  fn live_chart(&self, panel: Panel, lines: Vec<Series>, cx: &Context<Self>) -> Stateful<Div> {
     let palette = &self.palette;
-    // Latency shares the Network panel but has its own pointer and cached values.
-    let index = panel.map_or(Panel::ALL.len(), |panel| panel as usize);
-    let latency = panel.is_none();
+    let index = panel as usize;
+    let latency = panel == Panel::Latency;
     let area = self.host_screen.areas[index].clone();
     let drawn = area.get();
     let frame = Frame {
       grid: palette.grid,
-      height: if latency { LATENCY_HEIGHT } else { CHART_HEIGHT },
+      height: CHART_HEIGHT,
       rows: 2,
     };
     let span = (self.captured_at - LIVE_WINDOW_MS, self.captured_at);
@@ -707,31 +707,26 @@ impl Mako {
         self,
       )
     });
-    let id = panel.map_or_else(|| "chart-Latency".to_owned(), |panel| format!("chart-{panel:?}"));
+    let least = if self.is_sized(panel) {
+      LEAST_CHART
+    } else {
+      CHART_HEIGHT
+    };
     let look = Look {
       corners: None,
       frame,
       pointer: pointer.map(|(_, pointer)| pointer.x),
       values: Vec::new(),
     };
-    graph(SharedString::from(id), drawn_lines, look, area, palette)
-      .when(latency, |graph| {
+    let id = SharedString::from(format!("chart-{panel:?}"));
+    graph(id, drawn_lines, look, area, palette)
+      .flex_auto()
+      .min_h(px(least))
+      .child(self.host_screen.give(panel, LEAST_CHART))
+      .when(matches!(panel, Panel::Latency | Panel::Load), |graph| {
         graph
-          .flex_none()
-          .h(px(frame.height))
           .role(Role::Image)
-          .aria_label("Latency over the last two minutes, graph")
-      })
-      .when_some(panel, |graph, panel| {
-        let least = if self.is_sized(panel) {
-          LEAST_CHART
-        } else {
-          CHART_HEIGHT
-        };
-        graph
-          .flex_auto()
-          .min_h(px(least))
-          .child(self.host_screen.give(panel, LEAST_CHART))
+          .aria_label(format!("{} over the last two minutes, graph", panel_name(panel, None)))
       })
       .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
         if !is_over && this.host_screen.hover.is_some_and(|(over, _)| over == index) {
@@ -747,6 +742,21 @@ impl Mako {
         }
       }))
       .children(values)
+  }
+
+  /// What stands in a panel in place of its graph, and the room under it that a lower row takes away.
+  fn no_graph(&self, panel: Panel, id: &'static str, words: String) -> [AnyElement; 2] {
+    let words = div()
+      .id(id)
+      .aria_label(words.clone())
+      .pb(px(32.0))
+      .pt(ui::gap::WORD)
+      .px(ui::gap::EDGE)
+      .text_color(self.palette.muted)
+      .child(words)
+      .test_support();
+    let rest = div().flex_1().relative().child(self.host_screen.give(panel, 0.0));
+    [words.into_any_element(), rest.into_any_element()]
   }
 
   fn panel_box(&self, open: Panel, snapshot: &Snapshot, cx: &Context<Self>) -> Div {
@@ -875,7 +885,7 @@ impl Mako {
                 this.toggle_panel(panel, window, cx);
                 cx.notify();
               }))
-              // All six stand on one line with the name of a host in a window of 1360 pixels.
+              // All eight stand on one line in a window of 1000 pixels.
               .px(ui::gap::WORD)
               .map(|toggle| {
                 if behind {
@@ -897,13 +907,18 @@ impl Mako {
     let columns = self.host_columns(window);
     let screen = &self.host_screen;
     if screen.panels.is_empty() {
-      return boxed(self.palette.line, &self.palette)
+      let words = "All eight panels are hidden. Press 1 to 8 to bring one back.";
+      let empty = boxed(self.palette.line, &self.palette)
         .border_dashed()
         .items_center()
         .py(px(32.0))
         .text_center()
         .text_color(self.palette.muted)
-        .child("All six panels are hidden. Press 1 to 6 to bring one back.");
+        .id("no-panels")
+        .aria_label(words)
+        .child(words)
+        .test_support();
+      return div().child(empty);
     }
     let layout = self.sizing.apply(self.host_layout());
     let mut rows = div().flex().flex_col().gap(ui::gap::SECTION);
@@ -956,7 +971,8 @@ impl Mako {
           let panel = match open {
             Panel::Cpu => self.cpu_panel(host, snapshot, width, cx),
             Panel::Gpu => self.gpu_panel(host, snapshot, cx),
-            Panel::Latency | Panel::Load => self.panel_box(open, snapshot, cx),
+            Panel::Latency => self.latency_panel(host, snapshot, cx),
+            Panel::Load => self.load_panel(host, snapshot, cx),
             Panel::Memory => self.memory_panel(host, snapshot, cx),
             Panel::Network => self.network_panel(host, snapshot, cx),
             Panel::Storage => self.storage_panel(host, snapshot, cx),
@@ -1120,7 +1136,7 @@ impl Mako {
 
   fn usage_chart(&self, host: &HostState, panel: Panel, metric: Metric, cx: &Context<Self>) -> Stateful<Div> {
     let values = host.live().iter().map(|reading| (reading.at(), reading.value(metric)));
-    self.live_chart(Some(panel), vec![self.usage(host, overview::name(metric), values)], cx)
+    self.live_chart(panel, vec![self.usage(host, overview::name(metric), values)], cx)
   }
 }
 
@@ -1148,11 +1164,12 @@ impl Series {
   }
 
   fn line(&self, span: (i64, i64), smoothing: GraphSmoothing, is_latency: bool) -> Line {
-    if is_latency {
-      return Line::latency(&self.values, span, self.top, LIVE_GAP, self.color, smoothing, true);
-    }
-    let values = self.values.iter().copied();
-    let line = Line::new(values, span, self.top, LIVE_GAP, self.color, smoothing).live();
+    let line = if is_latency {
+      Line::latency(&self.values, span, self.top, LIVE_GAP, self.color, smoothing, true)
+    } else {
+      let values = self.values.iter().copied();
+      Line::new(values, span, self.top, LIVE_GAP, self.color, smoothing).live()
+    };
     let line = if self.dashed { line.dashed() } else { line };
     if self.filled { line.filled() } else { line }
   }
@@ -1189,6 +1206,27 @@ enum TaskSort {
 /// The width that the panels have.
 fn available(window: &Window) -> f32 {
   f32::from(window.viewport_size().width).min(1360.0) - 48.0
+}
+
+/// A line under a graph, with room for this many characters.
+fn caption(id: &'static str, text: String, room: u8, palette: &Palette) -> impl IntoElement + use<> {
+  parts([(text.clone(), room)], palette.muted)
+    .id(id)
+    .aria_label(text)
+    .text_size(ui::text::HINT)
+    .test_support()
+}
+
+/// Two lines under a graph, beside each other where they fit.
+fn captions(left: impl IntoElement, right: impl IntoElement) -> Div {
+  div()
+    .flex()
+    .flex_wrap()
+    .gap_x(ui::gap::SECTION)
+    .gap_y(ui::gap::TIGHT)
+    .justify_between()
+    .child(left)
+    .child(right)
 }
 
 /// The place of the last of these panels with an edge under it. A list that is alone in its line is as tall as what it
