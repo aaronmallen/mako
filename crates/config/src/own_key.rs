@@ -6,8 +6,9 @@ use std::{
 };
 
 use mako_model::Key;
+use zeroize::Zeroizing;
 
-use crate::{Keyring, keyring};
+use crate::{Error, Keyring, keyring};
 
 /// Lets one thread of this Mako make a key at a time, also where the system cannot lock a file.
 static TURN: Mutex<()> = Mutex::new(());
@@ -28,10 +29,7 @@ pub enum KeyError {
 
 /// The key of this Mako, or nothing when it has none yet.
 pub fn load_key(keyring: &dyn Keyring) -> Result<Option<Key>, KeyError> {
-  let text = keyring
-    .load_key()
-    .map_err(|error| KeyError::NoAnswer(error.to_string()))?;
-  text.map(|text| text.parse().map_err(|_| KeyError::Damaged)).transpose()
+  parse(keyring.load_key())
 }
 
 /// The key of this Mako, which this makes when there is none. It never writes over anything.
@@ -47,11 +45,17 @@ pub fn make_key(keyring: &dyn Keyring) -> Result<Key, KeyError> {
 /// Mako again. A sound key stays, so of two Makos that both do this the second one gets the key of the first.
 pub fn replace_key(keyring: &dyn Keyring) -> Result<Key, KeyError> {
   let _turn = turn(keyring);
-  match load_key(keyring) {
+  // Another Mako can have made the key since this one saw the damage.
+  match parse(keyring.load_key_anew()) {
     Ok(Some(key)) => Ok(key),
     Ok(None) | Err(KeyError::Damaged) => save_new(keyring),
     Err(error) => Err(error),
   }
+}
+
+fn parse(text: Result<Option<Zeroizing<String>>, Error>) -> Result<Option<Key>, KeyError> {
+  let text = text.map_err(|error| KeyError::NoAnswer(error.to_string()))?;
+  text.map(|text| text.parse().map_err(|_| KeyError::Damaged)).transpose()
 }
 
 /// Gives what the keyring kept, since that is what the next start of Mako reads.
@@ -80,13 +84,15 @@ mod tests {
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Arc,
+    sync::{
+      Arc,
+      atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
   };
 
-  use zeroize::Zeroizing;
-
   use super::*;
-  use crate::{Error, Host};
+  use crate::{Host, Remembering};
 
   /// Where the second process finds the folder that both use.
   const FOLDER: &str = "MAKO_TEST_KEY_FOLDER";
@@ -97,7 +103,7 @@ mod tests {
     /// Whether a save is lost without a word.
     is_leaky: bool,
     /// What stops each call, by its name.
-    stopped: Mutex<Vec<&'static str>>,
+    stopped: Arc<Mutex<Vec<&'static str>>>,
     /// Runs in the middle of a save.
     while_saving: Box<dyn Fn() + Send + Sync>,
   }
@@ -107,7 +113,7 @@ mod tests {
       Self {
         folder: folder.into(),
         is_leaky: false,
-        stopped: Mutex::default(),
+        stopped: Arc::default(),
         while_saving: Box::new(|| ()),
       }
     }
@@ -263,6 +269,32 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[test]
+    fn it_keeps_the_key_that_another_mako_just_made() {
+      let folder = tempfile::tempdir().unwrap();
+      let (saves, stopped) = (Arc::new(AtomicUsize::new(0)), Arc::<Mutex<Vec<_>>>::default());
+      let makos = [(); 2].map(|()| {
+        let mut shelf = Shelf::new(folder.path());
+        let saves = saves.clone();
+        shelf.stopped = stopped.clone();
+        shelf.while_saving = Box::new(move || {
+          saves.fetch_add(1, Ordering::SeqCst);
+        });
+        Remembering::new(shelf, Duration::MAX)
+      });
+      let entry = folder.path().join("key");
+      std::fs::write(&entry, "mako-damaged").unwrap();
+      for mako in &makos {
+        assert_eq!(load_key(mako).unwrap_err(), KeyError::Damaged);
+      }
+      stopped.lock().unwrap().push("load");
+      assert!(matches!(replace_key(&makos[0]), Err(KeyError::NoAnswer(_))));
+      assert_eq!(std::fs::read(&entry).unwrap(), b"mako-damaged");
+      stopped.lock().unwrap().clear();
+      let [first, second] = makos.map(|mako| *replace_key(&mako).unwrap().public());
+      assert_eq!((first, saves.load(Ordering::SeqCst)), (second, 1));
+    }
 
     #[test]
     fn it_takes_the_place_of_a_damaged_key_alone() {

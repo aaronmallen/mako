@@ -26,6 +26,10 @@ pub trait Keyring: Send + Sync {
   }
   /// What the entry for the key of this Mako holds. `load_key` in this crate reads it.
   fn load_key(&self) -> Result<Option<Zeroizing<String>>, Error>;
+  /// The same from the keyring itself, for a keyring that remembers the key.
+  fn load_key_anew(&self) -> Result<Option<Zeroizing<String>>, Error> {
+    self.load_key()
+  }
   /// A file to lock while a key is made, if other processes use this keyring too.
   fn lock_path(&self) -> Option<PathBuf>;
   fn save(&self, host: &Host, token: &str) -> Result<(), Error>;
@@ -82,6 +86,11 @@ impl<K: Keyring> Keyring for Remembering<K> {
     // Nothing, or an error, is read again next time, so a key that comes later counts at once.
     *kept = key.clone().map(|key| (Instant::now(), key));
     Ok(key)
+  }
+
+  fn load_key_anew(&self) -> Result<Option<Zeroizing<String>>, Error> {
+    self.forget();
+    self.load_key()
   }
 
   fn lock_path(&self) -> Option<PathBuf> {

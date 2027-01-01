@@ -32,6 +32,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Fixed
 
+- When two Makos repair a damaged key at once, the second one now keeps the key that the first one made, so agents need
+  not approve Mako again.
 - Mako now exports a setup that it can import again when the settings file names a panel twice.
 - On Linux, the launcher of Mako now names its window, so that a dock shows Mako's icon and one button for both.
 - After you save a theme, its old colors no longer come back for a moment.
