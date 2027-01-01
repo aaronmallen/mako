@@ -575,6 +575,7 @@ pub fn look_into(root: &Path, hosts: &[&str]) -> Result<Holds, Unfit> {
     known: None,
     root: root.into(),
   };
+  let folder = folder.listed().map_err(|_| Unfit::NoAccess)?;
   let mut count = 0;
   for host in hosts {
     let found = folder.of_name(host).map_err(|_| Unfit::NoAccess)?;
@@ -1878,6 +1879,27 @@ mod tests {
         let has = folder.logged(mako.record("berry")).unwrap();
         assert_eq!(has, [("a1".to_owned(), 1)].into());
       }
+    }
+  }
+
+  mod look_into {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_lists_the_folder_once_for_all_hosts() {
+      let shared = tempfile::tempdir().unwrap();
+      for folder in ["pi", "lab-log.md", "other"] {
+        fs::create_dir(shared.path().join(folder)).unwrap();
+      }
+      for folder in ["pi", "lab-log.md"] {
+        fs::write(shared.path().join(folder).join("notes.md"), "Mine").unwrap();
+      }
+      crate::tally::take();
+      let hosts = ["Pi", "nas", "Lab-log.md", "other"];
+      assert_eq!(look_into(shared.path(), &hosts), Ok(Holds::Docs(2)));
+      assert_eq!(crate::tally::take().lists, 1);
     }
   }
 }
