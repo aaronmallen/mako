@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use gpui_kit::{
   App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
   StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, base::A11yDisabledExt, div, prelude::FluentBuilder,
-  px, relative,
+  relative,
 };
 use mako_config::Clock;
 use mako_model::{
@@ -13,14 +13,16 @@ use mako_model::{
 };
 use mako_monitor::{Shown, TestNews};
 
-use super::{
-  destinations::{Tone, reason},
-  said, words,
-};
+use super::{destinations::reason, said, words};
 use crate::{
   app::Mako,
   format,
-  ui::{self, button, marked},
+  ui::{
+    self, button, marked,
+    notice::{Tone, notice},
+    row::ring,
+    section::dashed,
+  },
 };
 
 /// How long after a test the next one to the same destination waits, in milliseconds.
@@ -85,16 +87,9 @@ impl Mako {
     .when_some(trial, |button, trial| button.track_focus(&trial.button))
     .a11y_disabled(is_off);
     let running = is_running.then(|| {
-      div()
-        .border_1()
-        .border_color(palette.grid)
-        .border_dashed()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
+      dashed(palette)
+        .gap(ui::gap::TIGHT)
         .line_height(relative(1.4))
-        .px(px(10.0))
-        .py(px(8.0))
         .child(said(
           SharedString::from(format!("destination-testing-{number}")),
           format!("{name}: Sending a test from the watcher… up to 25 seconds"),
@@ -113,28 +108,11 @@ impl Mako {
           .lines
           .push("Another Mako sent a test at the same moment. One test went out, and this is its result.".into());
       }
-      let color = words.tone.color(palette);
       let spoken = format!("{name}: {}. {}", words.title, words.lines.join(" "));
-      div()
-        .id(SharedString::from(format!("destination-result-{number}")))
+      let id = SharedString::from(format!("destination-result-{number}"));
+      ring(notice(id, words.tone, words.title, words.lines, palette), palette)
         .aria_label(spoken)
-        .border_2()
-        .border_color(color)
-        .flex()
-        .flex_col()
-        .focus_visible(|style| style.underline())
-        .gap(px(4.0))
-        .line_height(relative(1.4))
-        .px(px(10.0))
-        .py(px(8.0))
         .role(Role::Status)
-        .child(div().text_color(color).child(words.title))
-        .children(
-          words
-            .lines
-            .into_iter()
-            .map(|line| div().text_color(palette.muted).child(line)),
-        )
         .test_support()
         .when_some(trial, |result, trial| result.track_focus(&trial.result))
     });
@@ -149,7 +127,7 @@ impl Mako {
     let boxes = div()
       .flex()
       .flex_col()
-      .gap(px(8.0))
+      .gap(ui::gap::WORD)
       .children(running)
       .children(result)
       .children(no_test);

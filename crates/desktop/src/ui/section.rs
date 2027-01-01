@@ -32,9 +32,19 @@ pub fn boxed(edge: Rgba, palette: &Palette) -> Div {
     .rounded(corner::BOX)
 }
 
+/// A box with a dashed edge, for a line that says how things stand or for something to start with.
+pub fn dashed(palette: &Palette) -> Div {
+  boxed(palette.line, palette).border_dashed()
+}
+
 /// A title in a size of the older design.
 pub fn heading(text: impl Into<SharedString>, size: f32, palette: &Palette) -> Div {
   bold(text.into(), palette).text_size(palette.text_size(size * 1.5))
+}
+
+/// The title of a page.
+pub fn page_title(title: impl Into<SharedString>, palette: &Palette) -> Div {
+  bold(title.into(), palette).text_size(text::PAGE_TITLE)
 }
 
 /// A section. gpui cuts to a rectangle, so a child that fills an edge of it needs round corners of its own.

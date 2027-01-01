@@ -3,9 +3,9 @@
 use std::collections::VecDeque;
 
 use gpui_kit::{
-  App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+  App, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
   StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, base::A11yDisabledExt, div, prelude::FluentBuilder,
-  px, relative,
+  relative,
 };
 use mako_config::Temperature;
 use mako_model::{Edit, EditRefusal, Field, Instruction, Item, ItemEdit, ListKind, Problem, Rule, Starter, Watching};
@@ -14,7 +14,12 @@ use mako_monitor::{ChangeNews, Shown, WatcherState, propose_names};
 use super::{form::is_saved_over, said, words};
 use crate::{
   app::Mako,
-  ui::{self, button, link, main_button},
+  ui::{
+    self, button, link, main_button,
+    row::{lined, row},
+    section::dashed,
+    wrapping,
+  },
 };
 
 impl Mako {
@@ -109,11 +114,8 @@ impl Mako {
         .track_focus(&part.add_all)
         .a11y_disabled(!can_add)
     });
-    let own = button("starters-own", "Write a rule of your own", palette)
-      .max_w_full()
-      .whitespace_normal()
-      .h_auto()
-      .min_h(px(44.0 * self.text_scale.max(1.0)))
+    let own = button("starters-own", "Write a rule of your own", palette);
+    let own = wrapping(own, self.text_scale)
       .when(!can_add, |button| ui::off(button, palette))
       .when(can_add, |button| {
         button.on_click(cx.listener(|this, _, window, cx| this.add_rule(window, cx)))
@@ -121,26 +123,18 @@ impl Mako {
       .child("Write a rule of your own")
       .test_support()
       .a11y_disabled(!can_add);
-    let frame = div()
+    let frame = dashed(palette)
       .id("starters")
       .aria_label(title.clone())
-      .border_2()
-      .border_color(palette.line)
-      .border_dashed()
-      .flex()
-      .flex_col()
-      .gap(px(10.0))
+      .gap(ui::gap::WORD)
       .line_height(relative(1.4))
-      .min_w(px(0.0))
-      .px(px(14.0))
-      .py(px(12.0))
       .role(Role::Group)
       .test_support()
       .child(
         div()
           .flex()
           .flex_wrap()
-          .gap_x(px(14.0))
+          .gap_x(ui::gap::ROW)
           .items_center()
           .child(said("starters-title", title, palette.strong, Role::Label))
           .children(toggle),
@@ -149,10 +143,10 @@ impl Mako {
       frame
         .child(said("starters-lead", lead, palette.muted, Role::Label))
         .children(note.map(|note| said("starters-note", note, palette.warn, Role::Label)))
-        .children(rows)
-        .child(div().flex().flex_wrap().gap(px(8.0)).children(all).child(own))
+        .child(div().flex().flex_col().children(lined(rows, palette)))
+        .child(div().flex().flex_wrap().gap(ui::gap::WORD).children(all).child(own))
     });
-    Some(div().px(px(20.0)).py(px(14.0)).child(frame))
+    Some(div().px(ui::gap::EDGE).py(ui::gap::ROW).child(frame))
   }
 
   fn add_next(&mut self, cx: &mut Context<Self>) {
@@ -225,13 +219,7 @@ impl Mako {
     cx.notify();
   }
 
-  fn starter_row(
-    &self,
-    offer: &Offer,
-    watching: &Watching,
-    can_add: bool,
-    cx: &Context<Self>,
-  ) -> impl IntoElement + use<> {
+  fn starter_row(&self, offer: &Offer, watching: &Watching, can_add: bool, cx: &Context<Self>) -> Div {
     let (palette, starter) = (&self.palette, offer.starter);
     let key = key(starter);
     // One that was just added has its own name in the list by now.
@@ -271,59 +259,44 @@ impl Mako {
       Some(Progress::NoAnswer | Progress::Now | Progress::Waiting) => "Adding…",
     };
     let can_add = can_add && offer.is_free();
-    div()
-      .border_color(palette.grid)
-      .border_t_1()
+    let words = div()
       .flex()
-      .flex_wrap()
-      .gap_x(px(14.0))
-      .gap_y(px(6.0))
-      .items_center()
-      .py(px(8.0))
+      .flex_col()
+      .gap(ui::gap::TIGHT)
+      .child(said(
+        SharedString::from(format!("starter-name-{key}")),
+        name.clone(),
+        palette.strong,
+        Role::Label,
+      ))
       .child(
         div()
-          .flex()
-          .flex_auto()
-          .flex_col()
-          .gap(px(2.0))
-          .w(palette.text_width(200.0))
-          .min_w(px(0.0))
-          .max_w_full()
-          .child(said(
-            SharedString::from(format!("starter-name-{key}")),
-            name.clone(),
-            palette.strong,
-            Role::Label,
-          ))
-          .child(
-            div()
-              .text_color(palette.muted)
-              .child(what(starter, self.settings.temperature())),
-          )
-          .children(note.map(|note| {
-            said(
-              SharedString::from(format!("starter-note-{key}")),
-              note,
-              color,
-              Role::Status,
-            )
-          })),
+          .text_color(palette.muted)
+          .child(what(starter, self.settings.temperature())),
       )
-      .child(
-        button(
-          SharedString::from(format!("starter-add-{key}")),
-          format!("{label}: the starter rule {name}"),
-          palette,
+      .children(note.map(|note| {
+        said(
+          SharedString::from(format!("starter-note-{key}")),
+          note,
+          color,
+          Role::Status,
         )
-        .when(!can_add, |button| ui::off(button, palette))
-        .when(can_add, |button| {
-          button.on_click(cx.listener(move |this, _, _, cx| this.add_starters(&[starter], cx)))
-        })
-        .child(label)
-        .test_support()
-        .track_focus(&offer.focus)
-        .a11y_disabled(!can_add),
-      )
+      }));
+    let add = button(
+      SharedString::from(format!("starter-add-{key}")),
+      format!("{label}: the starter rule {name}"),
+      palette,
+    )
+    .when(!can_add, |button| ui::off(button, palette))
+    .when(can_add, |button| {
+      button.on_click(cx.listener(move |this, _, _, cx| this.add_starters(&[starter], cx)))
+    })
+    .child(label)
+    .test_support()
+    .track_focus(&offer.focus)
+    .a11y_disabled(!can_add);
+    // The box around the rows has the space at their sides.
+    row(words, add, palette).px_0()
   }
 }
 

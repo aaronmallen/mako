@@ -9,7 +9,6 @@ use gpui_kit::{
   component::input::{InputEvent, InputState},
   div,
   prelude::FluentBuilder,
-  px,
 };
 use mako_config::Temperature;
 use mako_model::{
@@ -31,8 +30,9 @@ use crate::{
   ui::{
     self, button,
     field::{field, named, text_input},
+    section::{dashed, panel_title},
+    wrapping,
   },
-  widget::heading,
 };
 
 /// How long a value has to stay over its limit in a new rule, in minutes.
@@ -899,11 +899,8 @@ impl RuleFields {
       .destinations
       .render("destination", &choices, owner, draft.is_locked, palette, cx);
     let can_add = !draft.is_locked && draft.watching.setup.destinations.len() < ListKind::Destinations.most();
-    let add = button("rule-add-destination", "Add a destination for this rule", palette)
-      .max_w_full()
-      .whitespace_normal()
-      .h_auto()
-      .min_h(px(44.0 * mako.text_scale.max(1.0)))
+    let label = "Add a destination for this rule";
+    let add = wrapping(button("rule-add-destination", label, palette), mako.text_scale)
       .when(!can_add, |button| ui::off(button, palette))
       .when(can_add, |button| {
         button.on_click(cx.listener(|this, _, window, cx| this.add_destination_for_rule(window, cx)))
@@ -1152,22 +1149,14 @@ impl Fields for RuleFields {
     div()
       .flex()
       .flex_col()
-      .gap(px(14.0))
-      .child(heading(title, 11.0, palette))
-      .child(
-        div()
-          .border_1()
-          .border_color(palette.line)
-          .border_dashed()
-          .px(px(12.0))
-          .py(px(8.0))
-          .child(said(
-            "rule-sentence",
-            draft.sentence(mako, cx),
-            palette.strong,
-            Role::Status,
-          )),
-      )
+      .gap(ui::gap::GROUP)
+      .child(panel_title(None, title, palette))
+      .child(dashed(palette).child(said(
+        "rule-sentence",
+        draft.sentence(mako, cx),
+        palette.strong,
+        Role::Status,
+      )))
       .child(self.choices("What it alerts on", kinds, Draft::choose, draft, palette, cx))
       .when(kind == Kind::Metric, |form| {
         form.child(self.choices("Which metric", metrics, Draft::choose, draft, palette, cx))
@@ -1176,7 +1165,14 @@ impl Fields for RuleFields {
         form.child(self.choices("Whose temperature", sensors, Draft::choose, draft, palette, cx))
       })
       .when(limit.is_some() || minutes.is_some(), |form| {
-        form.child(div().flex().flex_wrap().gap(px(24.0)).children(limit).children(minutes))
+        form.child(
+          div()
+            .flex()
+            .flex_wrap()
+            .gap(ui::gap::SECTION)
+            .children(limit)
+            .children(minutes),
+        )
       })
       .child(said("rule-hint", draft.hint(), palette.muted, Role::Label))
       .children(
@@ -1317,7 +1313,7 @@ fn number_field(
   let input = div()
     .flex()
     .flex_wrap()
-    .gap(px(10.0))
+    .gap(ui::gap::ROW)
     .items_center()
     .child(
       div()

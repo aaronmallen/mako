@@ -10,12 +10,17 @@ use mako_config::{Clock, Host, SourceType};
 use mako_model::{Contact, HostHealth, Item, RuleHosts, ShownHost, ShownSource, Watching};
 use mako_monitor::Shown;
 
+use super::tag;
 use crate::{
   app::Mako,
   format,
   palette::Palette,
   screens::Screen,
-  widget::{badge, button, heading, panel, panel_header, panel_title},
+  ui::{
+    self, badge, button,
+    row::lined,
+    section::{boxed, panel, panel_header, panel_title},
+  },
 };
 
 impl Mako {
@@ -82,7 +87,7 @@ impl Mako {
       );
     let lead = "The watcher reads the hosts of Servers that a rule covers. Add, edit and remove hosts on Servers, and \
                 the watcher follows.";
-    let lead = div().px(px(20.0)).pt(px(14.0)).child(
+    let lead = div().px(ui::gap::EDGE).pt(ui::gap::ROW).child(
       div()
         .id("hosts-lead")
         .aria_label(lead)
@@ -94,18 +99,19 @@ impl Mako {
       .iter()
       .map(|(host, state)| self.watched_row(host, state, watching, shown.is_old, cx))
       .collect();
-    let watched = (!rows.is_empty()).then(|| group("Watched", palette).children(rows));
+    let watched = (!rows.is_empty()).then(|| group("Watched", palette).children(lined(rows, palette)));
     let others: Vec<_> = others
       .iter()
       .enumerate()
       .map(|(index, (host, why))| own_row(index, host, why, palette))
       .collect();
-    let others = (!others.is_empty()).then(|| group("Not watched", palette).children(others));
+    let others = (!others.is_empty()).then(|| group("Not watched", palette).children(lined(others, palette)));
     panel(palette)
+      .when(watched.is_none() && others.is_none(), |panel| panel.pb(ui::gap::ROW))
       .child(header)
       .child(lead)
       .children(message.map(|text| {
-        div().px(px(20.0)).text_size(palette.text_size(18.0)).child(super::said(
+        div().px(ui::gap::EDGE).text_size(ui::text::HINT).child(super::said(
           "hosts-waiting",
           text,
           palette.muted,
@@ -123,7 +129,7 @@ impl Mako {
     watching: &Watching,
     is_old: bool,
     cx: &Context<Self>,
-  ) -> impl IntoElement + use<> {
+  ) -> impl FluentBuilder + IntoElement + Styled + use<> {
     let palette = &self.palette;
     let id = host.id();
     let rules = watching
@@ -150,7 +156,7 @@ impl Mako {
     ]
     .concat();
     let said = format!("{}. {}", said.join(", "), state.text);
-    let tags = tags.into_iter().map(|text| tag(text, palette));
+    let tags = tags.into_iter().map(|text| tag(text, (palette.line, palette.muted)));
     let number = String::from(id);
     let page = host.name().clone();
     let open = button(
@@ -162,28 +168,24 @@ impl Mako {
     .child("Open its page")
     .test_support();
     let command = state.command.clone().map(|command| {
-      div()
+      boxed(palette.line, palette)
         .id(SharedString::from(format!("host-command-{number}")))
-        .max_w_full()
         .aria_label(command.clone())
         .bg(palette.ground)
-        .border_1()
-        .border_color(palette.grid)
-        .px(px(8.0))
-        .py(px(4.0))
+        .max_w_full()
         .role(Role::Label)
         .self_start()
         .child(command)
         .test_support()
     });
-    row(SharedString::from(format!("host-{number}")), said, palette)
+    row(SharedString::from(format!("host-{number}")), said)
       .when(is_old, |row| palette.old(row))
       .child(
         div()
           .flex()
           .flex_wrap()
-          .gap_x(px(12.0))
-          .gap_y(px(4.0))
+          .gap_x(ui::gap::ROW)
+          .gap_y(ui::gap::TIGHT)
           .items_center()
           .min_w(px(0.0))
           .child(name(host.name(), palette))
@@ -204,7 +206,7 @@ impl Mako {
           .map(|help| div().text_color(palette.muted).child(help)),
       )
       .children(command)
-      .child(div().flex().pt(px(4.0)).child(open))
+      .child(div().flex().pt(ui::gap::TIGHT).child(open))
   }
 }
 
@@ -297,33 +299,19 @@ pub(super) fn name(name: &str, palette: &Palette) -> Div {
 pub(super) fn row<I: Into<ElementId>>(
   id: I,
   said: String,
-  palette: &Palette,
-) -> impl InteractiveElement + IntoElement + ParentElement + Styled + use<I> {
+) -> impl FluentBuilder + InteractiveElement + IntoElement + ParentElement + Styled + use<I> {
   div()
     .id(id)
     .aria_label(said)
-    .border_b_1()
-    .border_color(palette.grid)
     .flex()
     .flex_col()
-    .gap(px(4.0))
+    .gap(ui::gap::TIGHT)
     .line_height(relative(1.4))
     .min_w(px(0.0))
-    .px(px(20.0))
-    .py(px(12.0))
+    .px(ui::gap::EDGE)
+    .py(ui::gap::ROW)
     .role(Role::ListItem)
     .test_support()
-}
-
-pub(super) fn tag(text: String, palette: &Palette) -> Div {
-  div()
-    .border_1()
-    .border_color(palette.grid)
-    .border_dashed()
-    .px(px(6.0))
-    .text_color(palette.muted)
-    .text_size(palette.text_size(17.0))
-    .child(text)
 }
 
 pub(super) fn waiting_hosts<'a>(
@@ -348,24 +336,29 @@ fn address(host: &Host) -> &str {
 fn group(title: &'static str, palette: &Palette) -> Div {
   div().flex().flex_col().child(
     div()
-      .pb(px(4.0))
-      .pt(px(14.0))
-      .px(px(20.0))
-      .child(heading(title, 11.0, palette)),
+      .pb(ui::gap::TIGHT)
+      .pt(ui::gap::ROW)
+      .px(ui::gap::EDGE)
+      .child(panel_title(None, title, palette)),
   )
 }
 
 /// A host of this Mako that the watcher does not watch, and why.
-fn own_row(index: usize, host: &Host, why: &str, palette: &Palette) -> impl IntoElement + use<> {
+fn own_row(
+  index: usize,
+  host: &Host,
+  why: &str,
+  palette: &Palette,
+) -> impl FluentBuilder + IntoElement + Styled + use<> {
   let address = address(host);
   let said = format!("{}, {}, {address}. {why}", host.name(), host.source());
-  row(SharedString::from(format!("own-host-{index}")), said, palette)
+  row(SharedString::from(format!("own-host-{index}")), said)
     .child(
       div()
         .flex()
         .flex_wrap()
-        .gap_x(px(12.0))
-        .gap_y(px(4.0))
+        .gap_x(ui::gap::ROW)
+        .gap_y(ui::gap::TIGHT)
         .items_center()
         .min_w(px(0.0))
         .child(name(host.name(), palette))

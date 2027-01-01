@@ -16,13 +16,19 @@ use mako_config::Settings;
 use mako_model::{Alert, AlertId, ItemId, Trouble, Watching};
 use mako_monitor::Shown;
 
-use super::{Page, words};
+use super::{Page, tag, words};
 use crate::{
   app::Mako,
   format,
   screens::Screen,
-  ui::{self, field::text_input},
-  widget::{button, panel, panel_header, panel_title, text_link},
+  ui::{
+    self, button,
+    field::text_input,
+    mark,
+    row::{lined, ring},
+    section::{panel, panel_header, panel_title},
+    text_link, wrapping,
+  },
 };
 
 /// The same for the name of a host.
@@ -135,7 +141,7 @@ impl Mako {
       .test_support()
       .track_focus(&open.title);
     let filter = (list.len() > PAGE || !query.is_empty()).then(|| {
-      div().px(px(20.0)).pt(px(12.0)).child(
+      div().px(ui::gap::EDGE).pt(ui::gap::ROW).child(
         div()
           .id("open-alerts-filter")
           .child(text_input(
@@ -159,27 +165,27 @@ impl Mako {
         .id("no-open-alerts")
         .aria_label(line.clone())
         .flex()
-        .gap(px(12.0))
+        .gap(ui::gap::ROW)
         .line_height(relative(1.4))
-        .p(px(20.0))
-        .child(div().bg(palette.good).flex_none().mt(px(8.0)).size(px(12.0)))
+        .p(ui::gap::EDGE)
+        .child(
+          div()
+            .mt(ui::gap::TIGHT)
+            .child(ui::icon::dot(ui::icon::SMALL, palette.good)),
+        )
         .child(div().flex_1().min_w(px(0.0)).child(line))
         .test_support()
     });
     let no_hit = (hits.is_empty() && !list.is_empty()).then(|| {
       div()
-        .p(px(20.0))
+        .p(ui::gap::EDGE)
         .text_color(palette.muted)
         .child("No open alert has that in it.")
     });
     let more = (hits.len() > page.len()).then(|| {
       let label = format!("Show {} more of {}", PAGE.min(hits.len() - page.len()), hits.len());
-      div().flex().px(px(20.0)).py(px(12.0)).child(
-        button("more-open-alerts", label.clone(), palette)
-          .max_w_full()
-          .whitespace_normal()
-          .h_auto()
-          .min_h(px(44.0 * self.text_scale.max(1.0)))
+      div().flex().px(ui::gap::EDGE).py(ui::gap::ROW).child(
+        wrapping(button("more-open-alerts", label.clone(), palette), self.text_scale)
           .on_click(cx.listener(|this, _, _, cx| {
             this.alerts.open.shown += PAGE;
             cx.notify();
@@ -201,7 +207,9 @@ impl Mako {
           .flex_col()
           .role(Role::List)
           .when(shown.is_old, |list| palette.old(list))
-          .children(rows),
+          // The ring of the last row stays clear of the round corners.
+          .pb(ui::gap::ROW)
+          .children(lined(rows, palette)),
       )
       .children(more)
   }
@@ -213,7 +221,7 @@ impl Mako {
     settings: &Settings,
     watching: &Watching,
     cx: &Context<Self>,
-  ) -> impl IntoElement + use<> {
+  ) -> impl FluentBuilder + IntoElement + Styled + use<> {
     let (palette, open) = (&self.palette, &self.alerts.open);
     let (id, clock) = (alert.id, self.settings.clock());
     let is_down = matches!(alert.trouble, Trouble::HostDown { .. });
@@ -229,12 +237,12 @@ impl Mako {
       format!("{}: {words}", alert.host_name)
     };
     let since = format::since(alert.started, mako_model::now(), clock);
-    let tag = match ended {
+    let state = match ended {
       Some(at) => Some(format!("ended at {}", format::time(at, clock))),
       None => open.new.contains_key(&id).then(|| "new".to_owned()),
     };
     let name = |part: &str| SharedString::from(format!("{part}-{id}"));
-    let spoken_tag = tag.as_ref().map(|tag| format!(", {tag}")).unwrap_or_default();
+    let spoken_tag = state.as_ref().map(|state| format!(", {state}")).unwrap_or_default();
     let spoken = format!(
       "{} on {}. {words} {since}{spoken_tag}. Rule {}.",
       words::kind(&alert.trouble),
@@ -244,7 +252,7 @@ impl Mako {
 
     let is_long = words.chars().count() > LONG_TEXT || alert.host_name.chars().count() > LONG_NAME;
     let is_whole = !is_long || open.expanded.contains(&id);
-    let ring = palette.accent_ink;
+    let ink = palette.accent_ink;
     let full = text.clone();
     let text = div()
       .id(name("alert-text"))
@@ -260,7 +268,7 @@ impl Mako {
             "Show all of it"
           })
           .cursor_pointer()
-          .focus_visible(move |style| style.text_color(ring).whitespace_normal())
+          .focus_visible(move |style| style.text_color(ink).whitespace_normal())
           .tooltip(ui::tooltip(full, palette))
           .on_click(cx.listener(move |this, _, _, cx| {
             let expanded = &mut this.alerts.open.expanded;
@@ -304,71 +312,46 @@ impl Mako {
         .into_any_element()
     };
     let tag_colors = if ended.is_some() {
-      (palette.muted, palette.muted)
+      (palette.line, palette.muted)
     } else {
       (palette.accent, palette.accent_ink)
     };
-    let strong = palette.strong;
     let reveal = open.reveal.as_ref().filter(|(at, _)| *at == id);
-    div()
-      .id(name("alert"))
+    ring(div().id(name("alert")), palette)
       .aria_label(spoken)
-      .border_b_1()
-      .border_color(palette.grid)
       .flex()
-      .focus_visible(move |style| style.border_color(strong))
-      .gap(px(12.0))
+      .gap(ui::gap::ROW)
       .items_start()
       .line_height(relative(1.4))
       .min_w(px(0.0))
-      .px(px(20.0))
-      .py(px(10.0))
+      .px(ui::gap::EDGE)
+      .py(ui::gap::ROW)
       .relative()
       .role(Role::ListItem)
       .tab_index(0)
       .children(reveal.map(|(_, hides)| self.scroll_into_view(hides)))
-      .child(
-        div()
-          .border_2()
-          .border_color(color)
-          .flex()
-          .flex_none()
-          .items_center()
-          .justify_center()
-          .line_height(relative(1.0))
-          .mt(px(2.0))
-          .size(crate::widget::scaled(22.0))
-          .text_color(color)
-          .text_size(palette.text_size(18.0))
-          .child(if is_down { "×" } else { "!" }),
-      )
+      .child(mark(if is_down { "×" } else { "!" }, (color, color)))
       .child(
         div()
           .flex()
           .flex_1()
           .flex_col()
-          .gap(px(2.0))
+          .gap(ui::gap::TIGHT)
           .min_w(px(0.0))
           .child(text)
           .child(
             div()
               .flex()
               .flex_wrap()
-              .gap_x(px(14.0))
-              .gap_y(px(2.0))
+              .gap_x(ui::gap::ROW)
+              .gap_y(ui::gap::TIGHT)
               .text_color(palette.muted)
-              .text_size(palette.text_size(18.0))
+              .items_center()
+              .text_size(ui::text::HINT)
               .child(div().max_w_full().child(since))
               .child(host)
               .child(rule)
-              .children(tag.map(|tag| {
-                div()
-                  .border_1()
-                  .border_color(tag_colors.0)
-                  .px(px(6.0))
-                  .text_color(tag_colors.1)
-                  .child(tag)
-              })),
+              .children(state.map(|state| tag(state, tag_colors))),
           ),
       )
       .test_support()

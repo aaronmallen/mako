@@ -255,6 +255,18 @@ impl Stage {
     self.draw();
   }
 
+  /// Clicks and draws, and lets nothing in that came from another thread since.
+  fn click_before_news(&mut self, id: &'static str) {
+    self
+      .cx
+      .update_window(self.window, |_, window, cx| window.click(id, cx))
+      .unwrap();
+    self
+      .cx
+      .update_window(self.window, |_, window, cx| window.render_frame(cx))
+      .unwrap();
+  }
+
   /// Drags one element onto another with the mouse, by way of where the pointer is halfway.
   fn drag(&mut self, from: &'static str, to: &str, shot: &str) {
     let to = SharedString::from(to.to_owned());

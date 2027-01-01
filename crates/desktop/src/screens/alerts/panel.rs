@@ -8,12 +8,16 @@ use mako_config::Clock;
 use mako_model::Unusable;
 use mako_monitor::{Shown, Watcher, WatcherState};
 
-use super::Page;
+use super::{Page, tag};
 use crate::{
   app::Mako,
   format,
   palette::Palette,
-  widget::{button, panel, panel_header, panel_title},
+  ui::{
+    self, button,
+    row::row,
+    section::{boxed, panel, panel_header, panel_title},
+  },
 };
 
 /// How long nobody reached the watcher before that looks bad: longer than a restart of its host.
@@ -36,7 +40,7 @@ impl Mako {
       .role(Role::Status)
       .test_support();
     let side = words.side.map(|side| {
-      tag(side, palette.warn, palette)
+      tag(side, (palette.warn, palette.warn))
         .id("watcher-side")
         .aria_label(side)
         .role(Role::Status)
@@ -47,24 +51,16 @@ impl Mako {
       div()
         .flex()
         .flex_col()
-        .when(shown.is_old, |facts| {
-          facts
-            .border_color(palette.line)
-            .border_dashed()
-            .border_l_4()
-            .when(!palette.is_file, |facts| facts.opacity(0.6))
-            .pl(px(12.0))
-        })
+        .when(shown.is_old, |facts| palette.old(facts))
+        // The colors of a file mark old facts with a line at their left.
+        .when(shown.is_old && palette.is_file, |facts| facts.pl(ui::gap::ROW))
         .child(
           div()
             .id("watcher-contact")
             .aria_label(format!("Last contact: {value}"))
-            .border_b_1()
-            .border_color(palette.grid)
             .flex()
             .flex_wrap()
-            .gap_x(px(12.0))
-            .py(px(6.0))
+            .gap_x(ui::gap::ROW)
             .child(
               div()
                 .text_color(palette.muted)
@@ -102,16 +98,11 @@ impl Mako {
         div()
           .flex()
           .flex_col()
-          .gap(px(10.0))
+          .gap(ui::gap::ROW)
           .line_height(relative(1.4))
-          .px(px(20.0))
-          .py(px(16.0))
-          .child(
-            div()
-              .text_color(palette.strong)
-              .text_size(palette.text_size(22.0))
-              .child(words.title),
-          )
+          .px(ui::gap::EDGE)
+          .py(ui::gap::GROUP)
+          .child(div().text_color(palette.strong).child(words.title))
           .children(words.body.into_iter().enumerate().map(|(at, line)| {
             div()
               .id(SharedString::from(format!("watcher-line-{at}")))
@@ -154,50 +145,46 @@ impl Mako {
       _ if words.side.is_some() => palette.warn,
       Tone::Good | Tone::Quiet => palette.line,
     };
-    div()
-      .id("watcher-strip")
-      .aria_label(spoken.into_iter().flatten().collect::<Vec<_>>().join(". "))
-      .bg(palette.panel)
-      .border_2()
-      .border_color(line)
+    let said = div()
       .flex()
       .flex_wrap()
-      .gap_x(px(16.0))
-      .gap_y(px(8.0))
+      .gap_x(ui::gap::GROUP)
+      .gap_y(ui::gap::TIGHT)
       .items_center()
-      .line_height(relative(1.4))
-      .px(px(16.0))
-      .py(px(10.0))
-      .role(Role::Status)
       .child(words.tag(palette))
       .child(
         div()
           .flex()
           .flex_auto()
           .flex_col()
-          .gap(px(2.0))
+          .gap(ui::gap::TIGHT)
           .w(palette.text_width(280.0))
           .min_w(px(0.0))
           .max_w_full()
           .child(div().text_color(palette.strong).child(words.title))
           .children(note),
-      )
-      .child(
-        button("watcher-strip-open", label, palette)
-          .on_click(cx.listener(move |this, _, window, cx| {
-            this.alerts.tabs.open(to);
-            // The strip leaves or says something else, so the focus goes on to what it led to.
-            let title = if to == Page::Watcher {
-              &this.alerts.watcher_title
-            } else {
-              this.alerts.destinations.title()
-            };
-            window.focus(title, cx);
-            cx.notify();
-          }))
-          .child(label)
-          .test_support(),
-      )
+      );
+    let open = button("watcher-strip-open", label, palette)
+      .on_click(cx.listener(move |this, _, window, cx| {
+        this.alerts.tabs.open(to);
+        // The strip leaves or says something else, so the focus goes on to what it led to.
+        let title = if to == Page::Watcher {
+          &this.alerts.watcher_title
+        } else {
+          this.alerts.destinations.title()
+        };
+        window.focus(title, cx);
+        cx.notify();
+      }))
+      .child(label)
+      .test_support();
+    boxed(line, palette)
+      .id("watcher-strip")
+      .aria_label(spoken.into_iter().flatten().collect::<Vec<_>>().join(". "))
+      .line_height(relative(1.4))
+      .p_0()
+      .role(Role::Status)
+      .child(row(said, open, palette))
       .test_support()
   }
 }
@@ -327,10 +314,10 @@ impl Words {
     }
   }
 
-  /// The badge in a box of its color.
+  /// The badge in the color of its tone.
   fn tag(&self, palette: &Palette) -> Div {
-    let tag = tag(self.badge, self.tone.color(palette), palette);
-    tag.when(self.tone == Tone::Quiet, Styled::border_dashed)
+    let color = self.tone.color(palette);
+    tag(self.badge, (color, color))
   }
 
   fn watching(shown: Option<&Shown>) -> Self {
@@ -371,16 +358,4 @@ impl Words {
 /// Whether the watcher does all that it is for.
 pub(super) fn is_well(watcher: &Watcher) -> bool {
   Words::of(watcher, mako_model::now(), &Clock::default()).is_well()
-}
-
-fn tag(text: &'static str, color: Rgba, palette: &Palette) -> Div {
-  div()
-    .border_2()
-    .border_color(color)
-    .px(px(10.0))
-    .py(px(2.0))
-    .text_color(color)
-    .text_size(palette.text_size(18.0))
-    .max_w_full()
-    .child(text)
 }

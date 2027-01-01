@@ -28,9 +28,9 @@ use crate::{
   ui::{
     self,
     field::{field, named, text_input},
+    section::{dashed, panel_title},
     text_link,
   },
-  widget::heading,
 };
 
 /// The kinds that the form offers so far, in the order in which it shows them.
@@ -86,7 +86,7 @@ impl DestinationFields {
       div()
         .flex()
         .flex_wrap()
-        .gap(px(12.0))
+        .gap(ui::gap::ROW)
         .child(
           field(
             "destination-form-header-name",
@@ -341,28 +341,22 @@ impl Fields for DestinationFields {
     div()
       .flex()
       .flex_col()
-      .gap(px(14.0))
-      .child(heading(title, 11.0, palette))
+      .gap(ui::gap::GROUP)
+      .child(panel_title(None, title, palette))
       .children(draft.waits.as_ref().map(|rule| {
         let rule = if rule.is_empty() {
           "The rule".to_owned()
         } else {
           format!("The rule “{rule}”")
         };
-        div()
-          .border_1()
-          .border_color(palette.line)
-          .border_dashed()
-          .px(px(12.0))
-          .py(px(8.0))
-          .child(said(
-            "destination-form-waits",
-            format!(
-              "{rule} waits for this destination. What you typed there is kept. Save and Cancel both lead back to it."
-            ),
-            palette.text,
-            Role::Label,
-          ))
+        dashed(palette).child(said(
+          "destination-form-waits",
+          format!(
+            "{rule} waits for this destination. What you typed there is kept. Save and Cancel both lead back to it."
+          ),
+          palette.text,
+          Role::Label,
+        ))
       }))
       .child(
         named("Kind", palette)
@@ -397,7 +391,7 @@ impl Fields for DestinationFields {
           div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(ui::gap::TIGHT)
             .children(saved.map(|saved| said("destination-form-saved", saved, palette.muted, Role::Label)))
             .when(needs_new, |field| {
               let note = match draft.health() {

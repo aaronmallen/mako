@@ -16,7 +16,6 @@ pub mod layer;
 mod link;
 pub mod menu;
 pub mod notice;
-#[cfg_attr(not(test), expect(dead_code, reason = "the questions move here with their screens"))]
 pub mod question;
 pub mod row;
 pub mod section;
@@ -30,9 +29,10 @@ mod tooltip;
 use gpui_kit::{InteractiveElement, ParentElement, Styled, div, px};
 
 pub use self::{
-  badge::{badge, count},
+  badge::{badge, count, mark},
   button::{
-    Kind, button, button_of, gem_button, main_button, marked, room, round_button, toggle_button, toggled, window_button,
+    Kind, button, button_of, card, gem_button, main_button, marked, room, round_button, toggle_button, toggled,
+    window_button, wrapping,
   },
   check_box::check_box,
   choices::{choice, choices},

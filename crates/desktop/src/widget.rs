@@ -7,7 +7,6 @@ pub use crate::ui::{
   button,
   section::{heading, panel, panel_header, panel_title},
   signs::{arrows, parts},
-  text_link,
 };
 
 /// The font that Mako brings.

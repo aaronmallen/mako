@@ -10,12 +10,19 @@ use gpui_kit::{
 use mako_model::{CheckError, Edit, EditRefusal, Instruction, Item, ItemId, ListKind, Rule, ShownItem, Watching};
 use mako_monitor::{AskNow, ChangeNews, WatcherState};
 
-use super::Page;
+use super::{Page, tag};
 use crate::{
   app::Mako,
   leave::Way,
   screens::Screen,
-  ui::{self, Kind, button, button_of, notice::Tone},
+  ui::{
+    self, Kind, button, button_of,
+    field::status,
+    notice::{self, Tone},
+    question::{self, Asking},
+    section::boxed,
+    wrapping,
+  },
 };
 
 /// How long "Saved" shows beside the title of a part.
@@ -66,6 +73,11 @@ pub trait Fields {
   /// What the form is about, as it stands in a sentence.
   fn item(&self) -> String;
 
+  /// The question before the item goes, and what goes with it. Only a removal has one, in place of fields.
+  fn question(&self) -> Option<[String; 2]> {
+    None
+  }
+
   fn render(&self, mako: &Mako, window: &mut Window, cx: &mut Context<Mako>) -> AnyElement;
 
   /// Stops all changes while the form saves.
@@ -90,6 +102,7 @@ pub trait Fields {
 pub struct Form {
   after_removal: Option<FocusHandle>,
   ask_now: AskNow,
+  asking: Asking,
   base: Base,
   fields: Box<dyn Fields>,
   fields_focus: FocusHandle,
@@ -114,8 +127,6 @@ pub struct Form {
   told_under: bool,
   /// The form that handed over to this one. It comes back when this one closes.
   under: Option<Box<Self>>,
-  /// Where the focus was when Mako asked what to do with what was typed.
-  was_at: Option<FocusHandle>,
   /// Where the user wants to go once this form is settled.
   way: Option<Way>,
 }
@@ -125,6 +136,7 @@ impl Form {
     Self {
       after_removal: None,
       ask_now: AskNow::default(),
+      asking: Asking::new(cx),
       base,
       fields: Box::new(fields),
       fields_focus: cx.focus_handle(),
@@ -141,7 +153,6 @@ impl Form {
       task: Task::ready(()),
       told_under: false,
       under: None,
-      was_at: None,
       way: None,
     }
   }
@@ -249,7 +260,7 @@ impl Form {
 }
 
 type MakeEdit = Box<dyn Fn(ItemId, u64, Vec<ItemId>) -> Edit>;
-type MakeQuestion = Box<dyn Fn(&[Item<Rule>]) -> String>;
+type MakeQuestion = Box<dyn Fn(&[Item<Rule>]) -> [String; 2]>;
 
 impl Mako {
   /// Asks whether to drop what was typed, or closes the form when there is nothing to lose.
@@ -373,8 +384,10 @@ impl Mako {
       return Some(way);
     }
     let page = form.part.page();
-    if form.way.is_none() {
-      form.was_at = window.focused(cx).filter(|_| self.alerts.tabs.chosen() == page);
+    // What has the focus on another tab goes with that tab, so the focus cannot go back to it.
+    if form.stage == Stage::Open && self.alerts.tabs.chosen() != page {
+      let start = form.fields.start(cx);
+      window.focus(&start, cx);
     }
     self.alerts.tabs.open(page);
     form.way = Some(way);
@@ -405,7 +418,7 @@ impl Mako {
     let is_busy = form.stage != Stage::Open;
     let is_changed = form.is_removal || form.fields.can_save(cx);
     let can_save = !is_busy && is_changed && is_watching;
-    let (status, status_color) = match (form.stage, is_changed) {
+    let (said, color) = match (form.stage, is_changed) {
       (Stage::Saving, _) if form.way.is_some() => (
         "Saving. This can take up to 10 seconds. Mako goes on once it is saved.",
         palette.muted,
@@ -435,14 +448,10 @@ impl Mako {
     let bar = div()
       .flex()
       .flex_wrap()
-      .gap(px(12.0))
+      .gap(ui::gap::ROW)
       .items_center()
       .child(
-        button_of(kind, "alert-form-save", save, palette)
-          .max_w_full()
-          .whitespace_normal()
-          .h_auto()
-          .min_h(px(44.0 * self.text_scale.max(1.0)))
+        wrapping(button_of(kind, "alert-form-save", save, palette), self.text_scale)
           .when(!can_save, |button| ui::off(button, palette))
           .on_click(cx.listener(|this, _, window, cx| this.save_form(window, cx)))
           .child(save)
@@ -450,11 +459,7 @@ impl Mako {
           .test_support(),
       )
       .child(
-        button("alert-form-cancel", cancel, palette)
-          .max_w_full()
-          .whitespace_normal()
-          .h_auto()
-          .min_h(px(44.0 * self.text_scale.max(1.0)))
+        wrapping(button("alert-form-cancel", cancel, palette), self.text_scale)
           .when(form.stage == Stage::Saving, |button| ui::off(button, palette))
           .on_click(cx.listener(|this, _, window, cx| {
             let is_saving = this
@@ -468,51 +473,43 @@ impl Mako {
           }))
           .child(cancel)
           .a11y_disabled(form.stage == Stage::Saving)
-          .test_support(),
+          .test_support()
+          .when(form.is_removal && form.notice.is_none(), |button| {
+            button.track_focus(form.asking.answer())
+          }),
       )
-      .when(!status.is_empty(), |bar| {
+      .when(!said.is_empty(), |bar| {
         bar.child(
-          div()
-            .id("alert-form-status")
-            .aria_label(status)
+          status("alert-form-status", said, !is_busy && is_changed, color)
             .flex_auto()
-            .w(palette.text_width(200.0))
-            .min_w(px(0.0))
             .max_w_full()
-            .role(Role::Status)
-            .text_color(status_color)
-            .child(ui::signs::status(status, !is_busy && is_changed))
+            .min_w(px(0.0))
+            .w(palette.text_width(200.0))
             .test_support(),
         )
       });
     let notice = form.notice.as_ref().map(|notice| self.notice_box(form, notice, cx));
-    let fields = form.fields.render(self, window, cx);
+    let body = match form.fields.question() {
+      Some([title, line]) => question::question("removal-question", Tone::Warning, title, [line], palette),
+      None => {
+        let fields = form.fields.render(self, window, cx);
+        boxed(edge, palette)
+          .id("alert-form-fields")
+          .gap(ui::gap::GROUP)
+          .line_height(relative(1.4))
+          .py(ui::gap::GROUP)
+          .child(div().track_focus(&form.fields_focus).child(fields))
+      }
+    };
     Some(
       div()
         .id("alert-form")
-        .border_2()
-        .border_color(edge)
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
-        .line_height(relative(1.4))
         .min_w(px(0.0))
-        .px(px(16.0))
-        .py(px(14.0))
         .test_support()
         .relative()
         .track_focus(&form.focus)
         .child(self.scroll_into_view(&form.hides))
-        .child(
-          // A form that removes has no field to start at, so the focus goes to its question.
-          div()
-            .when(form.is_removal && form.notice.is_none(), |fields| {
-              fields.track_focus(&form.notice_focus)
-            })
-            .child(div().track_focus(&form.fields_focus).child(fields)),
-        )
-        .children(notice)
-        .child(bar)
+        .child(body.children(notice).child(bar).test_support())
         .into_any_element(),
     )
   }
@@ -560,17 +557,10 @@ impl Mako {
     }
     .unwrap_or_else(|| "Saved".into());
     is_saved.then(|| {
-      div()
+      tag(text.clone(), (palette.good, palette.good))
         .id("alert-saved")
-        .aria_label(text.clone())
-        .border_2()
-        .border_color(palette.good)
-        .px(px(10.0))
-        .py(px(2.0))
+        .aria_label(text)
         .role(Role::Status)
-        .text_color(palette.good)
-        .text_size(palette.text_size(18.0))
-        .child(text)
         .test_support()
     })
   }
@@ -597,14 +587,14 @@ impl Mako {
   }
 
   pub(crate) fn show_alert_form(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) {
-    let start = if form.is_removal {
-      form.notice_focus.clone()
-    } else {
-      form.fields.start(cx)
-    };
     self.alerts.tabs.open(form.part.page());
-    self.alerts.form = Some(form);
-    window.focus(&start, cx);
+    let form = self.alerts.form.insert(form);
+    if form.is_removal {
+      form.asking.ask(window, cx);
+    } else {
+      let start = form.fields.start(cx);
+      window.focus(&start, cx);
+    }
     cx.notify();
   }
 
@@ -698,14 +688,14 @@ impl Mako {
     let buttons = words.buttons.iter().enumerate().map(|(index, (label, press))| {
       let press = *press;
       let kind = if index == 0 { Kind::Main } else { Kind::Plain };
-      button_of(kind, SharedString::from(format!("notice-{label}")), *label, palette)
-        .max_w_full()
-        .whitespace_normal()
-        .h_auto()
-        .min_h(px(44.0 * self.text_scale.max(1.0)))
+      let button = button_of(kind, SharedString::from(format!("notice-{label}")), *label, palette);
+      wrapping(button, self.text_scale)
         .on_click(cx.listener(move |this, _, window, cx| this.press_notice(press, window, cx)))
         .child(*label)
         .test_support()
+        .when(notice.is_question() && press.is_safe(), |button| {
+          button.track_focus(form.asking.answer())
+        })
     });
     let panes = panes.map(|panes| {
       let titles = ["Yours, not saved", "On the watcher now"];
@@ -726,13 +716,19 @@ impl Mako {
       });
       div().flex().flex_wrap().gap(ui::gap::GROUP).children(panes)
     });
-    ui::notice::notice("alert-form-notice", tone, words.title, words.body, palette)
-      .test_support()
-      .track_focus(&form.notice_focus)
+    let id = "alert-form-notice";
+    let frame = if notice.is_question() {
+      question::question(id, tone, words.title, words.body, palette).test_support()
+    } else {
+      notice::notice(id, tone, words.title, words.body, palette)
+        .test_support()
+        .track_focus(&form.notice_focus)
+    };
+    frame
       .relative()
       .child(self.scroll_into_view(&form.notice_hides))
       .children(panes)
-      .child(ui::notice::buttons(buttons))
+      .child(notice::buttons(buttons))
   }
 
   fn press_notice(&mut self, press: Press, window: &mut Window, cx: &mut Context<Self>) {
@@ -744,11 +740,14 @@ impl Mako {
       Press::AskNow => form.ask_now.ask(),
       Press::Close => self.close_alert_form(window, cx),
       Press::KeepEditing => {
-        form.notice = None;
+        let was_asked = form.notice.take().is_some_and(|notice| notice.is_question());
         form.way = None;
-        let start = form.was_at.take().unwrap_or_else(|| form.fields.start(cx));
         form.follow(&state);
+        let start = form.fields.start(cx);
         window.focus(&start, cx);
+        if was_asked {
+          form.asking.end(window, cx);
+        }
         cx.notify();
       }
       Press::Leave => {
@@ -762,7 +761,6 @@ impl Mako {
       }
       Press::Stay => {
         form.way = None;
-        form.was_at = None;
         self.show_notice(Notice::NoAnswer, window, cx);
       }
       Press::KeepMine => {
@@ -801,10 +799,16 @@ impl Mako {
           | Notice::NotSent { .. }
           | Notice::Refused(_)
       );
+      let was_asked = form.notice.as_ref().is_some_and(Notice::is_question);
+      let asks = notice.is_question();
       form.notice = Some(notice);
       form.notice_hides.set(true);
-      if is_shown {
-        window.focus(&form.notice_focus, cx);
+      match (is_shown, asks) {
+        (false, _) => {}
+        (true, false) => window.focus(&form.notice_focus, cx),
+        // The focus is in the question that stood there, which goes.
+        (true, true) if was_asked => window.focus(form.asking.answer(), cx),
+        (true, true) => form.asking.ask(window, cx),
       }
       cx.notify();
     }
@@ -839,6 +843,11 @@ enum Notice {
 }
 
 impl Notice {
+  /// Whether it waits for an answer, and not only says what happened.
+  const fn is_question(&self) -> bool {
+    matches!(self, Self::Discard | Self::Leave | Self::LeaveUnknown)
+  }
+
   /// `is_hidden` says that another Mako has something there that cannot be shown.
   fn words(&self, form: &Form, is_hidden: bool) -> Words {
     let item = form.fields.item();
@@ -1009,13 +1018,20 @@ enum Press {
   Stay,
 }
 
+impl Press {
+  /// Whether it answers a question and changes nothing.
+  const fn is_safe(self) -> bool {
+    matches!(self, Self::KeepEditing | Self::Stay)
+  }
+}
+
 /// The question before an item goes.
 pub struct Removal {
   /// Makes the change, with the rules that the user saw.
   pub edit: MakeEdit,
   /// What goes, as it stands in a sentence.
   pub item: String,
-  /// Asks, and says what the change does to these rules.
+  /// Asks, and says what goes with it. These rules name it.
   pub question: MakeQuestion,
   /// The rules that name it.
   pub rules: Vec<Item<Rule>>,
@@ -1041,16 +1057,12 @@ impl Fields for Removal {
     self.item.clone()
   }
 
-  fn render(&self, mako: &Mako, _: &mut Window, _: &mut Context<Mako>) -> AnyElement {
-    let question = (self.question)(&self.rules);
-    div()
-      .id("removal-question")
-      .aria_label(question.clone())
-      .role(Role::Label)
-      .text_color(mako.palette.warn)
-      .child(question)
-      .test_support()
-      .into_any_element()
+  fn question(&self) -> Option<[String; 2]> {
+    Some((self.question)(&self.rules))
+  }
+
+  fn render(&self, _: &Mako, _: &mut Window, _: &mut Context<Mako>) -> AnyElement {
+    div().into_any_element()
   }
 
   fn set_locked(&mut self, _: bool, _: &mut App) {}

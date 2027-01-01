@@ -17,8 +17,8 @@ mod trial;
 mod words;
 
 use gpui_kit::{
-  App, Context, ElementId, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Rgba, Role,
-  SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window, div, prelude::FluentBuilder, px,
+  App, Context, Div, ElementId, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Rgba, Role,
+  SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window, div, prelude::FluentBuilder,
 };
 use mako_model::Delivery;
 use mako_monitor::{Monitor, Shown, Watcher, WatcherState};
@@ -32,8 +32,11 @@ use self::{
 };
 use crate::{
   app::Mako,
-  ui::tabs::{Tab, Tabs},
-  widget::heading,
+  ui::{
+    self,
+    section::page_title,
+    tabs::{Tab, Tabs},
+  },
 };
 
 /// The tabs of the page, in their order.
@@ -178,13 +181,13 @@ impl AlertsScreen {
 impl Mako {
   pub(crate) fn render_alerts(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
     let alerts = &self.alerts;
-    let title = heading("Alerts", 18.0, &self.palette)
+    let title = page_title("Alerts", &self.palette)
       .id("alerts-title")
       .aria_label("Alerts")
       .role(Role::Heading)
       .test_support()
       .track_focus(&alerts.title);
-    let page = div().flex().flex_col().gap(px(24.0)).child(title);
+    let page = div().flex().flex_col().gap(ui::gap::SECTION).child(title);
     let Some(shown) = alerts.watcher.shown() else {
       // A form stays when the setup leaves, since it says what became of it.
       let part = alerts.form.as_ref().map(Form::part);
@@ -208,7 +211,7 @@ impl Mako {
       div()
         .flex()
         .flex_col()
-        .gap(px(24.0))
+        .gap(ui::gap::SECTION)
         .track_focus(&alerts.setup)
         .when(alerts.tabs.chosen() != Page::Watcher, |page| {
           page.child(self.watcher_strip(shown, cx))
@@ -296,4 +299,9 @@ fn said<I: Into<ElementId>, T: Into<SharedString>>(
     .text_color(color)
     .child(text)
     .test_support()
+}
+
+/// A badge that wraps when it is long. The colors are those of its edge and its text.
+fn tag(text: impl Into<SharedString>, colors: (Rgba, Rgba)) -> Div {
+  ui::badge(text, colors).max_w_full().whitespace_normal()
 }

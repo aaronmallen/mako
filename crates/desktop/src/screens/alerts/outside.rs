@@ -4,20 +4,27 @@ use std::{cell::RefCell, rc::Rc};
 
 use gpui_kit::{
   AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement,
-  Rgba, Role, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window, base::A11yDisabledExt,
+  Role, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window, base::A11yDisabledExt,
   component::input::InputEvent, div, prelude::FluentBuilder, px, relative,
 };
 use mako_config::Clock;
 use mako_model::{CallFailure, CheckError, Edit, Field, ItemEdit, Origin, Outside, Problem, ShownItem, Watching};
 use mako_monitor::{Shown, WatcherState};
 
-use super::form::{Base, Fields, Form, Part, Removal};
+use super::{
+  form::{Base, Fields, Form, Part, Removal},
+  said,
+};
 use crate::{
   app::Mako,
   format,
   secret_field::{SecretField, SecretState, secret_input},
-  ui::{self, Kind, button, button_of, field::field},
-  widget::{heading, panel, panel_header, panel_title},
+  ui::{
+    self, Kind, button, button_of,
+    field::field,
+    section::{panel, panel_header, panel_title},
+    wrapping,
+  },
 };
 
 /// From this many characters on, the hint says how long the address is.
@@ -106,12 +113,12 @@ impl Fields for Address {
     let input = div()
       .flex()
       .flex_col()
-      .gap(px(6.0))
+      .gap(ui::gap::TIGHT)
       .children(note.map(|note| div().text_color(palette.muted).child(note)))
       .child(input);
     field(
       "outside",
-      heading(title, 11.0, palette),
+      panel_title(None, title, palette),
       input,
       error.map(Into::into),
       Some(hint.into()),
@@ -206,10 +213,10 @@ impl Mako {
       div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(ui::gap::ROW)
         .line_height(relative(1.4))
-        .px(px(20.0))
-        .py(px(16.0))
+        .px(ui::gap::EDGE)
+        .py(ui::gap::GROUP)
         .when(!is_editing, |body| {
           let body = match watching.setup.outside.as_ref() {
           None => body
@@ -254,11 +261,7 @@ impl Mako {
     let is_set = watching.setup.outside.is_some();
     let label = if is_set { "Replace" } else { "Add an address" };
     let kind = if is_set { Kind::Plain } else { Kind::Main };
-    let main = button_of(kind, "outside-main", label, palette)
-      .max_w_full()
-      .whitespace_normal()
-      .h_auto()
-      .min_h(px(44.0 * self.text_scale.max(1.0)))
+    let main = wrapping(button_of(kind, "outside-main", label, palette), self.text_scale)
       .when(!can_change, |button| ui::off(button, palette))
       .when(can_change, |button| {
         button.on_click(cx.listener(|this, _, window, cx| this.open_outside_form(window, cx)))
@@ -278,7 +281,7 @@ impl Mako {
         .track_focus(&part.remove)
         .a11y_disabled(!can_change)
     });
-    div().flex().flex_wrap().gap(px(12.0)).child(main).children(remove)
+    div().flex().flex_wrap().gap(ui::gap::ROW).child(main).children(remove)
   }
 
   fn remove_outside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -294,9 +297,11 @@ impl Mako {
       }),
       item: "the outside address".into(),
       question: Box::new(|_| {
-        "Remove the outside address? The watcher stops calling it, and the service behind it will raise its alarm \
-         unless you pause it there."
-          .into()
+        [
+          "Remove the outside address?".into(),
+          "The watcher stops calling it, and the service behind it will raise its alarm unless you pause it there."
+            .into(),
+        ]
       }),
       rules: Vec::new(),
     };
@@ -408,18 +413,6 @@ fn reason(failure: CallFailure) -> String {
     CallFailure::Status(status) => format!("it answered {status}"),
     failure => failure.to_string(),
   }
-}
-
-/// A line of text that a screen reader finds.
-fn said<T: Into<SharedString>>(id: &'static str, text: T, color: Rgba, role: Role) -> impl IntoElement + use<T> {
-  let text: SharedString = text.into();
-  div()
-    .id(id)
-    .aria_label(text.clone())
-    .role(role)
-    .text_color(color)
-    .child(text)
-    .test_support()
 }
 
 fn start_of(origin: &Origin) -> String {

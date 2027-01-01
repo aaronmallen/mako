@@ -5,16 +5,15 @@ use gpui_kit::{
   StatefulInteractiveElement, Styled, div, px, relative,
 };
 
-use super::{corner, gap, section::boxed};
+use super::{
+  corner, gap,
+  section::{boxed, dashed},
+};
 use crate::palette::Palette;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Tone {
   Bad,
-  #[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the notices that need it move here with their screens")
-  )]
   Good,
   Plain,
   Warning,
@@ -96,10 +95,9 @@ pub fn strip(
 /// A line about something that goes on by itself. Its edge is dashed.
 pub fn waiting(id: impl Into<ElementId>, text: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
   let text = text.into();
-  boxed(palette.line, palette)
+  dashed(palette)
     .id(id)
     .aria_label(text.clone())
-    .border_dashed()
     .line_height(relative(1.4))
     .role(Role::Status)
     .child(text)

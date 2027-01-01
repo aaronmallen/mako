@@ -83,7 +83,21 @@ impl Lab {
         .is_some_and(|label| label.starts_with(words))
     });
     let notice = self.stage.find("alert-form-notice".into()).unwrap();
-    assert_eq!((notice.role(), notice.focused()), (Some(Role::Alert), Some(true)));
+    // A question gives the keyboard to the answer that changes nothing, and other news takes it itself.
+    let safe = [
+      ("Discard what you typed?", "notice-Keep editing"),
+      ("This change is not saved", "notice-Keep editing"),
+      ("Not known yet whether this is saved", "notice-Stay"),
+    ];
+    let label = notice.label().unwrap();
+    let (role, focused) = match safe.into_iter().find(|(title, _)| label.starts_with(title)) {
+      Some((_, answer)) => (
+        Role::AlertDialog,
+        self.stage.find(answer.into()).and_then(|answer| answer.focused()),
+      ),
+      None => (Role::Alert, notice.focused()),
+    };
+    assert_eq!((notice.role(), focused), (Some(role), Some(true)));
     notice.label().unwrap().to_owned()
   }
 
@@ -730,11 +744,13 @@ fn it_saves_once_and_closes() {
   lab.type_secret(&sample);
   lab.watcher.script().reaction = Reaction::Silent;
   lab.stage.save("form-changed");
-  lab.stage.click("alert-form-save");
+  // A save gives up after 10 real seconds, and its news must not come between these presses on a slow computer.
+  lab.stage.click_before_news("alert-form-save");
   assert!(lab.status().starts_with("Saving. This can take up to 10 seconds."));
-  lab.stage.save("form-saving");
-  lab.stage.click("alert-form-save");
-  lab.stage.click("alert-form-cancel");
+  lab.stage.capture("form-saving");
+  lab.stage.click_before_news("alert-form-save");
+  lab.stage.click_before_news("alert-form-cancel");
+  assert!(lab.status().starts_with("Saving. This can take up to 10 seconds."));
   let watcher = &lab.watcher;
   lab.stage.wait("nothing went out", |_| asked(watcher, MARK) == 1);
   assert!(lab.stage.shows("alert-form"));

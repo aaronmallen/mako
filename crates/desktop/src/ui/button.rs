@@ -48,6 +48,23 @@ pub fn button_of(
   }
 }
 
+/// A large button that says more than its name, such as one of a few kinds to start with. It is as tall as its content.
+pub fn card(id: impl Into<ElementId>, label: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
+  let wash = palette.wash;
+  pressed(id, label, palette)
+    .bg(palette.soft())
+    .flex_col()
+    .font_weight(FontWeight::NORMAL)
+    .h_auto()
+    .hover(move |style| style.bg(wash))
+    .items_start()
+    .justify_start()
+    .p(ui::gap::ROW)
+    .rounded(ui::corner::BOX)
+    .text_color(palette.text)
+    .whitespace_normal()
+}
+
 /// A round button that shows the dot of a host.
 pub fn gem_button(
   id: impl Into<ElementId>,
@@ -122,6 +139,15 @@ pub fn toggle_button(
 
 pub const fn toggled(on: bool) -> Toggled {
   if on { Toggled::True } else { Toggled::False }
+}
+
+/// Lets the name of a button go on a second line when it does not fit. `scale` is the text size of the user.
+pub fn wrapping(button: Stateful<Div>, scale: f32) -> Stateful<Div> {
+  button
+    .h_auto()
+    .max_w_full()
+    .min_h(px(44.0 * scale.max(1.0)))
+    .whitespace_normal()
 }
 
 /// Gives a button of the window its drawing and its look. It lights up under the pointer, red when it closes the

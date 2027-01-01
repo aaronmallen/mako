@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use gpui_kit::{
   App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-  StatefulInteractiveElement, Styled, Task, TestSupportExt, base::A11yDisabledExt, div, prelude::FluentBuilder, px,
+  StatefulInteractiveElement, Styled, Task, TestSupportExt, base::A11yDisabledExt, div, prelude::FluentBuilder,
   relative,
 };
 use mako_model::{Instruction, OldPlace, PlaceId, ServiceKind, Watching};
@@ -13,7 +13,7 @@ use mako_monitor::ChangeNews;
 use super::{destinations::not_dismissed, said, words};
 use crate::{
   app::Mako,
-  ui::{self, button},
+  ui::{self, button, row::row, section::boxed},
 };
 
 const MINUTE: i64 = 60_000;
@@ -44,9 +44,9 @@ impl Mako {
       div()
         .flex()
         .flex_col()
-        .gap(px(8.0))
-        .px(px(20.0))
-        .pt(px(14.0))
+        .gap(ui::gap::WORD)
+        .px(ui::gap::EDGE)
+        .pt(ui::gap::ROW)
         .children(boxes)
     })
   }
@@ -107,42 +107,29 @@ impl Mako {
     } else {
       palette.warn
     };
-    div()
-      .border_2()
-      .border_color(color)
+    let edge = if place.until.is_some() { palette.line } else { color };
+    let words = div()
       .flex()
-      .flex_wrap()
-      .gap_x(px(14.0))
-      .gap_y(px(8.0))
-      .items_center()
+      .flex_col()
+      .gap(ui::gap::TIGHT)
+      .child(said(
+        SharedString::from(format!("old-place-{number}")),
+        text,
+        color,
+        Role::Status,
+      ))
+      .children(note.map(|note| {
+        said(
+          SharedString::from(format!("old-place-note-{number}")),
+          note,
+          palette.warn,
+          Role::Status,
+        )
+      }));
+    boxed(edge, palette)
       .line_height(relative(1.4))
-      .px(px(10.0))
-      .py(px(8.0))
-      .child(
-        div()
-          .flex()
-          .flex_auto()
-          .flex_col()
-          .gap(px(4.0))
-          .w(palette.text_width(240.0))
-          .min_w(px(0.0))
-          .max_w_full()
-          .child(said(
-            SharedString::from(format!("old-place-{number}")),
-            text,
-            color,
-            Role::Status,
-          ))
-          .children(note.map(|note| {
-            said(
-              SharedString::from(format!("old-place-note-{number}")),
-              note,
-              palette.warn,
-              Role::Status,
-            )
-          })),
-      )
-      .children(dismiss)
+      .p_0()
+      .child(row(words, div().children(dismiss), palette))
   }
 }
 

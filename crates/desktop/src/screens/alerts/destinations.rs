@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use gpui_kit::{
-  AnyElement, App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Rgba, Role, SharedString,
+  AnyElement, App, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Rgba, Role, SharedString,
   StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, base::A11yDisabledExt, div, prelude::FluentBuilder,
   px, relative,
 };
@@ -16,10 +16,10 @@ use mako_monitor::{ChangeNews, Shown, WatcherState};
 
 use super::{
   form::{Form, Part, Removal},
-  hosts::{name, row, tag},
+  hosts::{name, row},
   old_places::OldPlaces,
   rows::Rows,
-  said,
+  said, tag,
   trial::Trials,
   words,
 };
@@ -27,8 +27,14 @@ use crate::{
   app::Mako,
   format,
   palette::Palette,
-  ui::{self, button, marked},
-  widget::{panel, panel_header, panel_title},
+  ui::{
+    self, Kind, button, button_of, marked,
+    notice::{self, buttons},
+    question::{self, Asking},
+    row::{self, lined},
+    section::{boxed, panel, panel_header, panel_title},
+    wrapping,
+  },
 };
 
 /// From this age on, a message that waits is one that did not arrive at first. The watcher waits as long after a failure.
@@ -38,10 +44,16 @@ const LATE: i64 = 10_000;
 pub struct DestinationsPart {
   /// The button that adds one.
   pub(super) add: FocusHandle,
+  /// The one that is not complete and that Mako asked last whether to remove.
   asked: Option<ItemId>,
+  asking: Asking,
   pub(super) completed: Option<String>,
   dismissals: HashMap<ItemId, Dismissal>,
+  /// Whether that question still stands.
+  is_asking: bool,
   pub(super) old_places: OldPlaces,
+  /// The button that asked it.
+  omit: FocusHandle,
   removing: bool,
   pub(super) rows: Rows,
   pub(super) trials: Trials,
@@ -52,8 +64,11 @@ impl DestinationsPart {
     Self {
       add: cx.focus_handle().tab_index(0).tab_stop(true),
       asked: None,
+      asking: Asking::new(cx),
       completed: None,
       dismissals: HashMap::new(),
+      is_asking: false,
+      omit: cx.focus_handle().tab_index(0).tab_stop(true),
       old_places: OldPlaces::default(),
       removing: false,
       rows: Rows::new(cx),
@@ -183,11 +198,7 @@ impl Mako {
           "Add a destination"
         };
         header.child(
-          button("destinations-add", label, palette)
-            .max_w_full()
-            .whitespace_normal()
-            .h_auto()
-            .min_h(px(44.0 * self.text_scale.max(1.0)))
+          wrapping(button("destinations-add", label, palette), self.text_scale)
             .when(!can_add, |button| ui::off(button, palette))
             .when(can_add, |button| {
               button.on_click(cx.listener(|this, _, window, cx| {
@@ -220,12 +231,11 @@ impl Mako {
       None
     };
     let lead = lead.map(|(text, color)| {
-      div().px(px(20.0)).pt(px(14.0)).line_height(relative(1.4)).child(said(
-        "destinations-lead",
-        text,
-        color,
-        Role::Label,
-      ))
+      div()
+        .px(ui::gap::EDGE)
+        .pt(ui::gap::ROW)
+        .line_height(relative(1.4))
+        .child(said("destinations-lead", text, color, Role::Label))
     });
     let open = self
       .alerts
@@ -245,21 +255,20 @@ impl Mako {
         self.destination_row(item, shown, can_test, can_change, form, cx)
       })
       .collect();
+    let waiting = missing
+      .iter()
+      .map(|item| self.waiting_row(item, watching, can_change, cx));
+    let rows = rows.into_iter().chain(waiting);
     let old_places = self.old_places(watching, can_change, cx);
     panel(palette)
       .child(header)
       .children(lead)
-      .children(above.map(|form| div().px(px(20.0)).pt(px(14.0)).child(form)))
+      .children(above.map(|form| div().px(ui::gap::EDGE).pt(ui::gap::ROW).child(form)))
       .children(old_places)
       .children(
         (items.is_empty() && missing.is_empty()).then(|| self.kinds(can_change && self.alerts.form.is_none(), cx)),
       )
-      .children(rows)
-      .children(
-        missing
-          .iter()
-          .map(|item| self.waiting_row(item, watching, can_change, cx)),
-      )
+      .children(lined(rows, palette))
   }
 
   fn destination_row(
@@ -270,7 +279,7 @@ impl Mako {
     can_change: bool,
     form: Option<AnyElement>,
     cx: &Context<Self>,
-  ) -> impl IntoElement + use<> {
+  ) -> Div {
     let (palette, watching, id, destination) = (&self.palette, &*shown.watching, item.id(), item.value());
     let (number, service) = (String::from(id), destination.service());
     let kind = words::service(service);
@@ -339,14 +348,14 @@ impl Mako {
       div()
         .flex()
         .flex_wrap()
-        .gap(px(8.0))
-        .pt(px(4.0))
+        .gap(ui::gap::WORD)
+        .pt(ui::gap::TIGHT)
         .child(send)
         .children(edit)
         .children(remove)
     });
-    let form = form.map(|form| div().pt(px(8.0)).child(form));
-    row(SharedString::from(format!("destination-{number}")), spoken, palette)
+    let form = form.map(|form| div().pt(ui::gap::WORD).child(form));
+    let row = row(SharedString::from(format!("destination-{number}")), spoken)
       .when_some(self.alerts.destinations.rows.get(id), |row, focus| {
         row.track_focus(&focus.row)
       })
@@ -355,27 +364,24 @@ impl Mako {
         div()
           .flex()
           .flex_wrap()
-          .gap_x(px(12.0))
-          .gap_y(px(4.0))
+          .gap_x(ui::gap::ROW)
+          .gap_y(ui::gap::TIGHT)
           .items_center()
           .min_w(px(0.0))
           .child(mark(service, palette))
           .child(name(destination.name(), palette))
           .child(div().child(kind))
           .child(div().min_w(px(0.0)).text_color(palette.muted).child(place))
-          .children(is_plain.then(|| {
-            tag(plain.into(), palette)
-              .border_color(palette.warn)
-              .text_color(palette.warn)
-          }))
-          .child(tag(rules, palette)),
+          .children(is_plain.then(|| tag(plain, (palette.warn, palette.warn))))
+          .child(tag(rules, (palette.line, palette.muted))),
       )
       .child(line)
       .children(help)
       .children(lost)
       .child(trial)
       .children(buttons)
-      .children(form)
+      .children(form);
+    div().child(row)
   }
 
   fn dismiss_lost(&mut self, id: ItemId, cx: &mut Context<Self>) {
@@ -429,48 +435,37 @@ impl Mako {
       (ServiceKind::Webhook, "Webhook", "Sends JSON to an address of your own."),
     ];
     let cards = kinds.map(|(service, kind, what)| {
-      div()
-        .id(SharedString::from(format!("destination-kind-{kind}")))
-        .aria_label(format!("{kind}. {what}"))
-        .border_2()
-        .border_color(palette.line)
-        .flex()
+      let id = SharedString::from(format!("destination-kind-{kind}"));
+      ui::card(id, format!("{kind}. {what}"), palette)
         .flex_auto()
-        .flex_col()
-        .focus_visible(|style| style.border_color(palette.strong))
-        .gap(px(6.0))
-        .w(palette.text_width(220.0))
-        .min_w(px(0.0))
         .max_w_full()
-        .px(px(14.0))
-        .py(px(12.0))
-        .role(Role::Button)
+        .min_w(px(0.0))
+        .w(palette.text_width(220.0))
+        .when(!can_add, |card| ui::off(card, palette))
         .when(can_add, |card| {
-          card
-            .cursor_pointer()
-            .tab_index(0)
-            .on_click(cx.listener(move |this, _, window, cx| this.add_destination(service, window, cx)))
+          card.on_click(cx.listener(move |this, _, window, cx| this.add_destination(service, window, cx)))
         })
         .child(
           div()
             .flex()
-            .gap(px(10.0))
+            .gap(ui::gap::ROW)
             .items_center()
             .child(mark_of(kind, palette))
             .child(div().text_color(palette.strong).child(kind)),
         )
-        .child(div().text_color(palette.muted).child(what))
+        .child(div().max_w_full().child(what))
         .test_support()
+        .a11y_disabled(!can_add)
     });
     div()
       .flex()
       .flex_col()
-      .gap(px(10.0))
+      .gap(ui::gap::ROW)
       .line_height(relative(1.4))
-      .px(px(20.0))
-      .py(px(16.0))
+      .px(ui::gap::EDGE)
+      .py(ui::gap::GROUP)
       .child("A destination is where alerts go. Without one, no alert leaves the watcher. Pick the kind you use:")
-      .child(div().flex().flex_wrap().gap(px(10.0)).children(cards))
+      .child(div().flex().flex_wrap().gap(ui::gap::ROW).children(cards))
   }
 
   /// The box about the messages that never arrived.
@@ -518,55 +513,44 @@ impl Mako {
       .when_some(dismissal, |button, dismissal| button.track_focus(&dismissal.focus))
       .a11y_disabled(is_going)
     });
-    div()
-      .border_2()
-      .border_color(palette.warn)
+    let words = div()
       .flex()
-      .flex_wrap()
-      .gap_x(px(14.0))
-      .gap_y(px(8.0))
-      .items_center()
-      .min_w(px(0.0))
-      .px(px(10.0))
-      .py(px(8.0))
-      .child(
-        div()
-          .flex()
-          .flex_auto()
-          .flex_col()
-          .gap(px(4.0))
-          .w(palette.text_width(240.0))
-          .min_w(px(0.0))
-          .max_w_full()
-          .child(said(
-            SharedString::from(format!("destination-lost-{number}")),
-            text,
-            palette.warn,
-            Role::Label,
-          ))
-          .children(note.map(|note| {
-            said(
-              SharedString::from(format!("destination-lost-note-{number}")),
-              note,
-              palette.warn,
-              Role::Status,
-            )
-          })),
-      )
-      .children(dismiss)
+      .flex_col()
+      .gap(ui::gap::TIGHT)
+      .child(said(
+        SharedString::from(format!("destination-lost-{number}")),
+        text,
+        palette.warn,
+        Role::Label,
+      ))
+      .children(note.map(|note| {
+        said(
+          SharedString::from(format!("destination-lost-note-{number}")),
+          note,
+          palette.warn,
+          Role::Status,
+        )
+      }));
+    boxed(palette.warn, palette)
+      .p_0()
+      .child(row::row(words, div().children(dismiss), palette))
   }
 
-  fn omit_destination(&mut self, id: ItemId, cx: &mut Context<Self>) {
+  fn omit_destination(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
     let part = &mut self.alerts.destinations;
     if part.removing {
       return;
     }
-    if part.asked != Some(id) {
-      part.asked = Some(id);
+    if !(part.is_asking && part.asked == Some(id)) {
+      (part.asked, part.is_asking) = (Some(id), true);
+      window.focus(&part.omit, cx);
+      part.asking.ask(window, cx);
       cx.notify();
       return;
     }
     part.removing = true;
+    // The row goes, and the question with it.
+    window.focus(part.rows.title(), cx);
     let monitor = self.monitor.clone();
     cx.spawn(async move |this, cx| {
       let result = cx
@@ -575,7 +559,7 @@ impl Mako {
         .await;
       let _ = this.update(cx, |this, cx| {
         this.alerts.destinations.removing = false;
-        this.alerts.destinations.asked = None;
+        this.alerts.destinations.is_asking = false;
         if result.is_err() {
           this.error = Some("Mako could not remove the destination. Check Alerts and try again.".into());
         }
@@ -631,7 +615,7 @@ impl Mako {
     watching: &Watching,
     can_change: bool,
     cx: &Context<Self>,
-  ) -> impl IntoElement + use<> {
+  ) -> Div {
     let palette = &self.palette;
     let id = item.id();
     let place = item.value();
@@ -650,19 +634,16 @@ impl Mako {
     };
     let full = watching.setup.destinations.len() >= ListKind::Destinations.most();
     let part = &self.alerts.destinations;
-    let asking = part.asked == Some(id);
+    let asks = part.is_asking && part.asked == Some(id);
     let enabled = can_change && !part.removing && self.alerts.form.is_none();
-    let label = if asking { "Remove" } else { "Complete it" };
-    let other = if asking { "Cancel" } else { "Remove" };
-    let question = if asking {
-      format!(
-        "Remove “{name}”? {} A rule with no other destination then sends nothing.",
-        match uses {
-          0 => "No rule uses it.".into(),
-          1 => "1 rule uses it and loses it.".into(),
-          n => format!("{n} rules use it and lose it."),
-        }
-      )
+    let title = format!("Remove “{name}”?");
+    let note = if asks {
+      let loses = match uses {
+        0 => "No rule uses it.".to_owned(),
+        1 => "1 rule uses it and loses it.".into(),
+        n => format!("{n} rules use it and lose it."),
+      };
+      format!("{loses} A rule with no other destination then sends nothing.")
     } else if !can_change {
       if watching.can_write {
         "Mako cannot reach the watcher, so nothing can be completed now.".into()
@@ -672,77 +653,68 @@ impl Mako {
     } else if full {
       "The watcher holds 20 destinations, which is the most. Remove one to complete this.".into()
     } else {
-      "It came with a setup file, which holds no key and no address. Nothing is sent there, and no message waits. Once complete, it gets the alerts that are open then.".into()
+      "It came with a setup file, which holds no key and no address. Nothing is sent there, and no message waits. Once \
+       complete, it gets the alerts that are open then."
+        .into()
     };
     let text = format!("Not complete: it needs {need}");
     let key = String::from(id);
-    div()
-      .id(SharedString::from(format!("incomplete-{key}")))
-      .aria_label(format!("{name}. {kind}. {users}. {text}. {question}"))
-      .flex()
-      .flex_col()
-      .gap(px(8.0))
-      .p(px(20.0))
-      .border_t_2()
-      .border_dashed()
-      .border_color(palette.line)
+    let asked = if asks { format!("{title} {note}") } else { note.clone() };
+    let spoken = format!("{name}. {kind}. {users}. {text}. {asked}");
+    let button_for = |kind, part: &str, label: &'static str| {
+      let id = SharedString::from(format!("{part}-{key}"));
+      button_of(kind, id, format!("{label}: {name}"), palette).child(label)
+    };
+    let answers = (asks && enabled).then(|| {
+      buttons([
+        button_for(Kind::Sure, "complete", "Remove")
+          .on_click(cx.listener(move |this, _, window, cx| this.omit_destination(id, window, cx)))
+          .test_support(),
+        button_for(Kind::Plain, "omit", "Cancel")
+          .on_click(cx.listener(|this, _, window, cx| {
+            this.alerts.destinations.is_asking = false;
+            this.alerts.destinations.asking.end(window, cx);
+            cx.notify();
+          }))
+          .test_support()
+          .track_focus(part.asking.answer()),
+      ])
+    });
+    let actions = (!asks && enabled).then(|| {
+      let complete = (!full).then(|| {
+        marked(button_for(Kind::Plain, "complete", "Complete it"), palette)
+          .on_click(cx.listener(move |this, _, window, cx| this.edit_destination(id, window, cx)))
+          .test_support()
+      });
+      let remove = button_for(Kind::Plain, "omit", "Remove")
+        .on_click(cx.listener(move |this, _, window, cx| this.omit_destination(id, window, cx)))
+        .test_support()
+        .when(part.asked == Some(id), |button| button.track_focus(&part.omit));
+      buttons(complete.into_iter().chain([remove]))
+    });
+    let row = row(SharedString::from(format!("incomplete-{key}")), spoken)
       .child(
         div()
           .flex()
           .flex_wrap()
-          .gap(px(12.0))
-          .child(name.clone())
+          .gap_x(ui::gap::ROW)
+          .gap_y(ui::gap::TIGHT)
+          .items_center()
+          .child(self::name(name, palette))
           .child(kind)
-          .child(users),
+          .child(tag(users, (palette.line, palette.muted))),
       )
       .child(div().text_color(palette.warn).child(text))
-      .child(div().text_color(palette.muted).child(question))
-      .when(enabled, |row| {
-        row.child(
-          div()
-            .flex()
-            .flex_wrap()
-            .gap(px(8.0))
-            .when(!full || asking, |d| {
-              d.child(
-                button(
-                  SharedString::from(format!("complete-{key}")),
-                  format!("{label}: {name}"),
-                  palette,
-                )
-                .map(|button| marked(button, palette))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                  if asking {
-                    this.omit_destination(id, cx)
-                  } else {
-                    this.alerts.destinations.asked = None;
-                    this.edit_destination(id, window, cx)
-                  }
-                }))
-                .child(label)
-                .test_support(),
-              )
-            })
-            .child(
-              button(
-                SharedString::from(format!("omit-{key}")),
-                format!("{other}: {name}"),
-                palette,
-              )
-              .on_click(cx.listener(move |this, _, _, cx| {
-                if asking {
-                  this.alerts.destinations.asked = None;
-                  cx.notify();
-                } else {
-                  this.omit_destination(id, cx)
-                }
-              }))
-              .child(other)
-              .test_support(),
-            ),
-        )
-      })
-      .test_support()
+      .map(|row| {
+        if asks {
+          let id = SharedString::from(format!("omit-question-{key}"));
+          let question = question::question(id, notice::Tone::Warning, title, [note], palette);
+          row.child(question.children(answers))
+        } else {
+          row.child(div().text_color(palette.muted).child(note)).children(actions)
+        }
+      });
+    div().child(row)
   }
 }
 
@@ -986,20 +958,7 @@ fn mark_of(kind: &str, palette: &Palette) -> impl IntoElement + use<> {
     "Sentry" => "◇",
     _ => "↗",
   };
-  div()
-    .border_2()
-    .border_color(palette.line)
-    .flex()
-    .flex_none()
-    .items_center()
-    .justify_center()
-    .line_height(relative(1.0))
-    .size(crate::widget::scaled(22.0))
-    .text_color(palette.strong)
-    .text_size(palette.text_size(18.0))
-    .when(kind == "PagerDuty", Styled::rounded_full)
-    .when(kind == "Webhook", Styled::border_dashed)
-    .child(ui::signs(sign))
+  ui::mark(sign, (palette.line, palette.strong))
 }
 
 const fn origin(service: &ShownService) -> Option<&Origin> {
@@ -1097,13 +1056,12 @@ fn removal_question(
   waiting: usize,
   open: usize,
   incomplete: &[ItemId],
-) -> String {
-  let mut said = format!("Remove “{name}”?");
-  match rules.len() {
-    0 => said += " No rule uses it.",
-    1 => said += " 1 rule uses it and loses it.",
-    count => said += &format!(" {count} rules use it and lose it."),
-  }
+) -> [String; 2] {
+  let mut said = match rules.len() {
+    0 => "No rule uses it.".to_owned(),
+    1 => "1 rule uses it and loses it.".into(),
+    count => format!("{count} rules use it and lose it."),
+  };
   let silent: Vec<_> = rules
     .iter()
     .filter(|rule| {
@@ -1134,7 +1092,7 @@ fn removal_question(
       );
     }
   }
-  said
+  [format!("Remove “{name}”?"), said]
 }
 
 /// Whether another Discord destination waits for the same time.

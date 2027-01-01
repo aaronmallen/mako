@@ -107,13 +107,16 @@ Each takes the palette last. `widget.rs` gives the older ones under their old na
 | Part                                         | For                                                                   |
 | -------------------------------------------- | --------------------------------------------------------------------- |
 | `section::panel`                             | A section of a page                                                   |
+| `section::page_title(title, ..)`             | The title of a page                                                   |
 | `section::panel_header`                      | The head of a section, with a line under it                           |
 | `section::panel_title`                       | The icon and the title in a head                                      |
 | `section::piece(Piece::Top, ..)`             | One part of a section whose rows are drawn one by one                 |
 | `section::boxed(edge, ..)`                   | A box inside a section, with an edge in this color                    |
+| `section::dashed(palette)`                   | The same box with a dashed edge, for how things stand or a first step |
 | `row::row(words, aside, ..)`                 | A row with words, and something at its right                          |
 | `row::words(name, hint, ..)`                 | The name of a row with a hint under it                                |
 | `row::lined(rows, ..)`                       | Rows with a line between them, and none under the last                |
+| `row::ring(row, ..)`                         | Shows the keyboard on a row or a box that takes it                    |
 | `table::head`, `row`, `last_row`, `cell`     | A table. `last_row` is for a row with a fill at the foot of a section |
 | `empty::empty(id, title, body, ..)`          | What stands where there is nothing to list                            |
 | `bar::bar(percent, ..)`, `bar::colored`      | A bar in `accent`, or in a color of its own                           |
@@ -128,6 +131,7 @@ Each takes the palette last. `widget.rs` gives the older ones under their old na
 | `field::named(name, ..)`                     | A name above something else, such as a group of choices               |
 | `field::text_input(input, label, ..)`        | A field of one line, also one that searches                           |
 | `field::text_area(input, label, height, ..)` | A field of many lines                                                 |
+| `field::status(id, text, is_unsaved, color)` | What a form says beside its buttons, with a pen when it is not saved  |
 | `field::frame(input, ..)`                    | The same frame for an input that the kit does not draw                |
 | `field::picker(id, label, picked, ..)`       | The button that opens a list, with what is picked                     |
 | `graph::graph(id, lines, look, area, ..)`    | A graph as wide as its box. You give it a height                      |
@@ -209,6 +213,8 @@ that follows its corners and moves nothing, and a click on it leaves the focus w
 | `marked(button, palette)`                | A button that is switched on, or that somebody should see           |
 | `toggle_button(id, label, is_on, ..)`    | A button that stays on or off                                       |
 | `round_button(..)`, `gem_button(..)`     | A button with one icon or sign, or with the mark of a host          |
+| `card(id, label, palette)`               | A large button that says more than its name, as tall as its content |
+| `wrapping(button, scale)`                | Lets a long name of a button go on a second line                    |
 | `choices(all, is_off, palette)`          | A group of which one is in force. It draws the frame and wraps      |
 | `choice(id, label, is_chosen, palette)`  | One in that group. It shows its label                               |
 | `check_box(id, label, is_ticked, ..)`    | A box to tick. You add the words after the box                      |
@@ -216,6 +222,7 @@ that follows its corners and moves nothing, and a click on it leaves the focus w
 | `text_link(id, text, palette)`           | A link as tall as the text around it                                |
 | `badge(text, (edge, ink))`               | The state of something, in a word or two                            |
 | `count(text, palette)`                   | How many there are of what a title names                            |
+| `mark(sign, (edge, ink))`                | One sign in a circle, for the kind of a row                         |
 | `window_button(part, icon, closes, ..)`  | The look of a window button. You set its size and its click         |
 | `off(part, palette)`                     | The look of a part that is off. The pointer does nothing on it      |
 

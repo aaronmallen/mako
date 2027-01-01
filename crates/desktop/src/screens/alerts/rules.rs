@@ -13,16 +13,20 @@ use mako_monitor::{Shown, WatcherState};
 use super::{
   Page,
   form::{Form, Part, Removal},
-  hosts::{name, row, tag},
+  hosts::{name, row},
   rows::Rows,
   said,
   starters::Starters,
-  words,
+  tag, words,
 };
 use crate::{
   app::Mako,
-  ui::{self, button, text_link},
-  widget::{panel, panel_header, panel_title},
+  ui::{
+    self, button,
+    row::lined,
+    section::{panel, panel_header, panel_title},
+    text_link, wrapping,
+  },
 };
 
 /// How many rules show before the user asks for the rest.
@@ -121,8 +125,8 @@ impl Mako {
     };
     let lead = lead.map(|text| {
       div()
-        .px(px(20.0))
-        .pt(px(14.0))
+        .px(ui::gap::EDGE)
+        .pt(ui::gap::ROW)
         .child(said("rules-lead", text, palette.warn, Role::Label))
     });
 
@@ -150,17 +154,13 @@ impl Mako {
         let form = if Some(rule.id()) == open { form.take() } else { None };
         self
           .rule_row(rule, notes, shown, cx)
-          .children(form.map(|form| div().pt(px(8.0)).child(form)))
+          .children(form.map(|form| div().pt(ui::gap::WORD).child(form)))
       })
       .collect();
     let more = (count < rules.len()).then(|| {
       let label = format!("Show all {} rules", rules.len());
-      div().px(px(20.0)).py(px(12.0)).flex().child(
-        button("rules-more", label.clone(), palette)
-          .max_w_full()
-          .whitespace_normal()
-          .h_auto()
-          .min_h(px(44.0 * self.text_scale.max(1.0)))
+      div().px(ui::gap::EDGE).py(ui::gap::ROW).flex().child(
+        wrapping(button("rules-more", label.clone(), palette), self.text_scale)
           .on_click(cx.listener(|this, _, window, cx| {
             this.alerts.rules.is_unfolded = true;
             // The button goes, so the focus goes on to the first of the new rows.
@@ -178,8 +178,8 @@ impl Mako {
     panel(palette)
       .child(header)
       .children(lead)
-      .children(above.map(|form| div().px(px(20.0)).py(px(14.0)).child(form)))
-      .children(rows)
+      .children(above.map(|form| div().px(ui::gap::EDGE).py(ui::gap::ROW).child(form)))
+      .children(lined(rows, palette))
       .children(more)
       .children(self.starters_box(shown, window, cx))
   }
@@ -226,7 +226,7 @@ impl Mako {
     };
     div()
       .flex()
-      .gap(px(8.0))
+      .gap(ui::gap::WORD)
       .min_w(px(0.0))
       .child(
         div()
@@ -240,7 +240,7 @@ impl Mako {
           .flex()
           .flex_1()
           .flex_wrap()
-          .gap_x(px(8.0))
+          .gap_x(ui::gap::WORD)
           .min_w(px(0.0))
           .child(div().min_w(px(0.0)).child(text))
           .children(toggle),
@@ -271,7 +271,7 @@ impl Mako {
         })
       }),
       item: format!("the rule “{name}”"),
-      question: Box::new(move |_| format!("Remove the rule “{name}”? {ends}")),
+      question: Box::new(move |_| [format!("Remove the rule “{name}”?"), ends.clone()]),
       rules: Vec::new(),
     };
     let after = self.alerts.rules.rows.after(&watching.setup.rules, id);
@@ -285,7 +285,7 @@ impl Mako {
     notes: Notes,
     shown: &Shown,
     cx: &Context<Self>,
-  ) -> impl IntoElement + ParentElement + use<> {
+  ) -> impl FluentBuilder + IntoElement + ParentElement + Styled + use<> {
     let (palette, watching, id, rule) = (&self.palette, &*shown.watching, item.id(), item.value());
     let number = String::from(id);
     let alerts = alerts_of(watching, id);
@@ -370,15 +370,15 @@ impl Mako {
       div()
         .flex()
         .flex_wrap()
-        .gap(px(8.0))
-        .pt(px(4.0))
+        .gap(ui::gap::WORD)
+        .pt(ui::gap::TIGHT)
         .children(edit)
         .children(to_alerts)
         .children(remove)
     });
     let hosts = self.names(item, Names::Hosts, "On", hosts, "no host", cx);
     let destinations = self.names(item, Names::Destinations, "To", destinations, "no destination", cx);
-    row(SharedString::from(format!("rule-{number}")), said, palette)
+    row(SharedString::from(format!("rule-{number}")), said)
       .relative()
       .children(
         self
@@ -394,23 +394,19 @@ impl Mako {
         div()
           .flex()
           .flex_wrap()
-          .gap_x(px(12.0))
-          .gap_y(px(4.0))
+          .gap_x(ui::gap::ROW)
+          .gap_y(ui::gap::TIGHT)
           .items_center()
           .min_w(px(0.0))
           .child(name(rule.name(), palette))
-          .children(sends_nothing.then(|| {
-            tag("sends nothing".into(), palette)
-              .border_color(palette.warn)
-              .text_color(palette.warn)
-          }))
+          .children(sends_nothing.then(|| tag("sends nothing", (palette.warn, palette.warn))))
           .children((alerts > 0).then(|| {
             let text = if alerts == 1 {
               "1 open alert".to_owned()
             } else {
               format!("{alerts} open alerts")
             };
-            tag(text, palette)
+            tag(text, (palette.line, palette.muted))
           })),
       )
       .child(div().child(condition))

@@ -14,7 +14,7 @@ use crate::{
   app::Mako,
   palette::Palette,
   scroll,
-  ui::{self, check_box, field::text_input},
+  ui::{self, check_box, field::text_input, section::boxed},
 };
 
 /// From more items than this on, a field narrows the list.
@@ -118,7 +118,7 @@ impl Ticks {
     });
     let nothing = shown.is_empty().then(|| {
       div()
-        .p(px(12.0))
+        .p(ui::gap::ROW)
         .text_color(palette.muted)
         .child(format!("No {what} has that in its name."))
     });
@@ -139,7 +139,7 @@ impl Ticks {
             .flex()
             .flex_1()
             .flex_wrap()
-            .gap_x(px(12.0))
+            .gap_x(ui::gap::ROW)
             .min_w(px(0.0))
             .child(
               div()
@@ -163,7 +163,7 @@ impl Ticks {
     div()
       .flex()
       .flex_col()
-      .gap(px(8.0))
+      .gap(ui::gap::WORD)
       .min_w(px(0.0))
       .children(filter)
       .when(!choices.is_empty(), |list| {
@@ -174,10 +174,12 @@ impl Ticks {
           .children(rows)
           .children(nothing);
         list.child(
-          scroll::upright(SharedString::from(format!("rule-{what}-bar")), rows, &self.scroll)
-            .border_2()
-            .border_color(palette.line)
-            .max_h(px(360.0)),
+          boxed(palette.line, palette)
+            .px(ui::gap::TIGHT)
+            .py(ui::gap::TIGHT)
+            .child(
+              scroll::upright(SharedString::from(format!("rule-{what}-bar")), rows, &self.scroll).max_h(px(360.0)),
+            ),
         )
       })
       .children(gone)

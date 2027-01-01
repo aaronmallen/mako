@@ -153,6 +153,17 @@ pub fn ring(color: Rgba) -> Vec<BoxShadow> {
   }]
 }
 
+/// What a form says beside its buttons, such as "Not saved yet". A pen stands before that.
+pub fn status(id: impl Into<ElementId>, text: impl Into<SharedString>, is_unsaved: bool, color: Rgba) -> Stateful<Div> {
+  let text = text.into();
+  div()
+    .id(id)
+    .aria_label(text.clone())
+    .role(Role::Status)
+    .text_color(color)
+    .child(ui::signs::status(text, is_unsaved))
+}
+
 /// A field of many lines, as tall as `height` at the normal size of text.
 pub fn text_area(
   input: &Entity<TextareaState>,

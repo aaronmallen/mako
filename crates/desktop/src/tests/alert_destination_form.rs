@@ -506,8 +506,12 @@ fn it_completes_or_removes_each_imported_kind() {
         .unwrap()
         .contains("Remove “Pending”")
     );
-    lab.stage.click(format!("omit-{key}"));
-    lab.stage.click(format!("omit-{key}"));
+    // The keyboard is on Cancel, and goes back to the button that asked.
+    for label in ["Cancel: Pending", "Remove: Pending"] {
+      let button = lab.stage.find(format!("omit-{key}")).unwrap();
+      assert_eq!((button.label(), button.focused()), (Some(label), Some(true)));
+      lab.stage.click(format!("omit-{key}"));
+    }
     lab.stage.click(format!("complete-{key}"));
     lab.pass("remove", |stage| stage.find(format!("incomplete-{key}")).is_none());
     let settings = lab

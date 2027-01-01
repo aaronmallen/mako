@@ -1,15 +1,26 @@
 //! The rows of a section.
 
-use gpui_kit::{Div, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder, px, relative};
+use gpui_kit::{
+  Div, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder, px, relative,
+};
 
-use super::{gap, text};
+use super::{corner, field, gap, text};
 use crate::palette::Palette;
 
 /// Puts a line between rows, and none under the last one.
-pub fn lined(rows: impl IntoIterator<Item = Div>, palette: &Palette) -> impl Iterator<Item = Div> {
+pub fn lined<T: FluentBuilder + Styled>(
+  rows: impl IntoIterator<Item = T>,
+  palette: &Palette,
+) -> impl Iterator<Item = T> {
   let grid = palette.grid;
   let rows = rows.into_iter().enumerate();
   rows.map(move |(at, row)| row.when(at > 0, |row| row.border_color(grid).border_t_1()))
+}
+
+/// Shows the keyboard on a row or a box that takes it.
+pub fn ring<T: InteractiveElement>(row: T, palette: &Palette) -> T {
+  let strong = palette.strong;
+  row.focus_visible(move |style| style.rounded(corner::BOX).shadow(field::ring(strong)))
 }
 
 /// Words, and what belongs to them at the right. That goes under the words when both do not fit.
