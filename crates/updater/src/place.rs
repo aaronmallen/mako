@@ -35,7 +35,8 @@ const NO_PROGRAM: &[i32] = if cfg!(windows) {
 };
 /// How much of what a program printed goes into the reason why it does not start.
 const REASON_LENGTH: usize = 200;
-const START_PATIENCE: Duration = Duration::from_secs(10);
+/// How long a program may take to say its version. In a test this only ends a hang.
+const START_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 300 } else { 10 });
 const STEP: Duration = Duration::from_millis(20);
 
 /// Why a program did not say its version.

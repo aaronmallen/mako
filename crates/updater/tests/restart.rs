@@ -4,26 +4,27 @@
 use std::{
   env::consts::EXE_SUFFIX,
   fs,
-  io::Write,
+  io::{BufRead, BufReader},
   path::{Path, PathBuf},
   process::{Command, ExitCode, Stdio},
+  sync::mpsc::channel,
   time::{Duration, Instant},
 };
 
 use mako_stand_in::{Fault, Releases};
-use mako_updater::{Progress, Updater};
+use mako_updater::{Error, Progress, Updater};
 use pretty_assertions::assert_eq;
 
 const ARGUMENTS: [&str; 2] = ["run", "two words"];
 const KEY: &str = "STAND_IN_KEY";
 /// A file that each version locks, as `mako-agent` does with its folder.
 const LOCK: &str = "STAND_IN_LOCK";
-const LOG: &str = "STAND_IN_LOG";
 const MANIFEST: &str = "STAND_IN_MANIFEST";
 /// Comes before the version at the end of a program. Its two halves keep it from being in the program twice.
 const MARK: [&str; 2] = ["stand-in", "-version:"];
 const NAME: &str = "it_updates_twice_in_a_row_and_leaves_nothing_behind";
-/// Each step takes a second or two, and more than a minute on a computer with far too much to do.
+/// Only ends a test that hangs. Each step takes a second or two, and more than a minute on a computer with far too much
+/// to do.
 const PATIENCE: Duration = Duration::from_secs(300);
 /// The variable that tells an agent on Windows that another one started it.
 const ROLE: &str = "MAKO_AGENT_ROLE";
@@ -38,20 +39,18 @@ fn agent(program: &Path, version: &str) -> ExitCode {
   }
   let variable = |name| std::env::var(name).unwrap();
   let lock = fs::File::open(variable(LOCK)).unwrap();
-  until(|| lock.try_lock().is_ok());
+  lock.lock().unwrap();
   let updater = Updater::custom(variable(MANIFEST), variable(KEY), program).for_agent();
-  let mut log = fs::File::options().append(true).open(variable(LOG)).unwrap();
-  // In one piece, since the test reads this file meanwhile.
-  let line = format!("{version} {arguments:?} {}\n", std::process::id());
-  log.write_all(line.as_bytes()).unwrap();
+  println!("{version} {arguments:?} {}", std::process::id());
   loop {
     let release = updater.check().release.unwrap().unwrap();
     if release.version() != version {
-      release
-        .download(&Progress::default())
-        .unwrap()
-        .replace(program)
-        .unwrap();
+      let download = release.download(&Progress::default()).unwrap();
+      // On a computer with far too much to do, a program can take too long to say its version. The next try can be good.
+      until(|| match download.replace(program) {
+        Err(Error::DoesNotStart(reason) | Error::Installed(reason)) if reason.starts_with("it did not answer") => false,
+        result => !result.unwrap().is_empty(),
+      });
       // On Windows this version stays while the new one runs.
       drop(lock);
       return mako_updater::start(program).unwrap();
@@ -109,10 +108,7 @@ fn it_updates_twice_in_a_row_and_leaves_nothing_behind() {
   };
   for (stops_first, role) in cases {
     let folder = tempfile::tempdir().unwrap();
-    let (lock, log) = (
-      tempfile::NamedTempFile::new().unwrap(),
-      tempfile::NamedTempFile::new().unwrap(),
-    );
+    let lock = tempfile::NamedTempFile::new().unwrap();
     let program = folder.path().join(format!("mako-agent{EXE_SUFFIX}"));
     fs::write(&program, make(VERSIONS[0])).unwrap();
     #[cfg(unix)]
@@ -123,41 +119,33 @@ fn it_updates_twice_in_a_row_and_leaves_nothing_behind() {
       .args(ARGUMENTS)
       .env(KEY, releases.key())
       .env(LOCK, lock.path())
-      .env(LOG, log.path())
       .env(MANIFEST, releases.manifest())
       .env(ROLE, role)
       .stdin(Stdio::null())
+      .stdout(Stdio::piped())
       .spawn()
       .unwrap();
-    // Waits until this many versions have started, and returns the process of the last.
-    let mut started = |count: usize| {
-      let deadline = Instant::now() + PATIENCE;
-      let lines = loop {
-        let ended = first.try_wait().unwrap();
-        let lines = fs::read_to_string(log.path()).unwrap();
-        if lines.ends_with('\n') && lines.lines().count() == count {
-          break lines;
-        }
-        if let Some(status) = ended {
-          panic!("the agent ended with {status} before {count} versions started, and its log is:\n{lines}");
-        }
-        assert!(
-          Instant::now() < deadline,
-          "{count} versions did not start in time, and the log is:\n{lines}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-      };
-      let mut last = String::new();
-      for (line, version) in lines.lines().zip(VERSIONS) {
-        let (start, process) = line.rsplit_once(' ').unwrap();
-        assert_eq!(start, format!("{version} {ARGUMENTS:?}"));
-        process.clone_into(&mut last);
-      }
-      last
+    // Every version writes to the output of the first. The lines end when no version runs any more.
+    let output = BufReader::new(first.stdout.take().unwrap());
+    let (sender, lines) = channel();
+    std::thread::spawn(move || {
+      output
+        .lines()
+        .map_while(Result::ok)
+        .try_for_each(|line| sender.send(line))
+    });
+    // Waits until the next version has started, and returns its process.
+    let started = |version: &str| {
+      let line = lines.recv_timeout(PATIENCE);
+      let line = line.unwrap_or_else(|error| panic!("{version} did not start: {error}"));
+      let (start, process) = line.rsplit_once(' ').unwrap();
+      assert_eq!(start, format!("{version} {ARGUMENTS:?}"));
+      process.to_owned()
     };
-    started(2);
+    started(VERSIONS[0]);
+    started(VERSIONS[1]);
     releases.offer(VERSIONS[2], &make(VERSIONS[2]), Fault::None);
-    let newest = started(3);
+    let newest = started(VERSIONS[2]);
     assert!(first.try_wait().unwrap().is_none());
     assert_eq!(version(&program).as_deref(), Some(VERSIONS[2]));
     if *stops_first {
