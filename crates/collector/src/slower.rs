@@ -415,11 +415,19 @@ mod tests {
     use super::*;
 
     mod newest {
-      use mako_model::Tasks;
+      use mako_model::{Process, Tasks};
       use pretty_assertions::assert_eq;
 
       use super::*;
       use crate::Quick;
+
+      /// Has the group read this value each time.
+      fn answer<T: Clone + Send + Sync + 'static>(group: &mut Group<T>, value: T) {
+        group.make = Arc::new(move || {
+          let value = value.clone();
+          Box::new(move |_| Some(value.clone()))
+        });
+      }
 
       fn block<T: Send + 'static>(group: &mut Group<T>) -> mpsc::Sender<()> {
         let (hold, held) = mpsc::channel::<()>();
@@ -452,9 +460,11 @@ mod tests {
       fn it_gives_the_gpus_while_the_slow_group_hangs_from_the_start() {
         let mut slower = Slower::new(true);
         let _hold = block(&mut slower.slow);
+        let gpus = vec![Gpu::new("card", 12.0)];
+        answer(&mut slower.gpus, gpus.clone());
         read(&mut slower, |snapshot| {
           assert!(snapshot.tasks_pending());
-          !snapshot.gpus_pending()
+          !snapshot.gpus_pending() && *snapshot.gpus() == gpus
         });
       }
 
@@ -462,12 +472,11 @@ mod tests {
       fn it_gives_the_slow_group_while_the_gpus_hang_from_the_start() {
         let mut slower = Slower::new(true);
         let _hold = block(&mut slower.gpus);
+        let tasks = Tasks::Processes(vec![Process::new(1, "init", "root", 0.0, 9)]);
+        answer(&mut slower.slow, Snapshot::default().with_tasks(tasks.clone()));
         read(&mut slower, |snapshot| {
           assert!(snapshot.gpus_pending());
-          let Tasks::Processes(processes) = snapshot.tasks() else {
-            panic!("a host lists processes");
-          };
-          !processes.is_empty()
+          !snapshot.tasks_pending() && *snapshot.tasks() == tasks
         });
       }
 
