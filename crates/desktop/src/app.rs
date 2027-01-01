@@ -213,9 +213,13 @@ impl Mako {
       this.leave_edges(cx);
       this.rescue_notes(cx);
       this.updates.finish();
+      #[cfg(target_os = "linux")]
+      this.orb.dock.files.finish();
       std::future::ready(())
     })
     .detach();
+    #[cfg(target_os = "linux")]
+    this.settle_dock(this.settings.orb(), std::time::Duration::ZERO, window, cx);
     this.follow_approval_notices();
     this.show_import_result(window, cx);
     this.repaint(window, cx);
@@ -264,8 +268,10 @@ impl Mako {
           self.fonts.plain_titles = !settings.pixel_titles();
           self.text_scale = settings.text_size().scale();
         }
-        if settings.orb() != self.settings.orb() {
+        if settings.orb() != self.settings.orb() || self.orb.has_failed() {
           self.orb.change(settings.orb(), window);
+          #[cfg(target_os = "linux")]
+          self.settle_dock(settings.orb(), crate::icon::orb::dock::PAUSE, window, cx);
         }
         self.settings = settings;
       }

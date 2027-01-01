@@ -1,5 +1,5 @@
 use gpui_kit::{
-  ScrollHandle,
+  Role, ScrollHandle,
   component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
 };
 use mako_config::Gem;
@@ -41,14 +41,10 @@ impl Mako {
     let chosen = self.settings.orb();
     let outside = File::is_set_outside("orb");
     let open = choices.open && !outside;
-    let hint = if cfg!(target_os = "macos") {
-      "Also in the Dock while Mako runs. Mako green is back when it quits"
-    } else if cfg!(windows) {
-      "The taskbar may keep the icon of the installed app"
-    } else if self.orb.x11 {
-      "Also in the taskbar, if your desktop shows it"
+    let hint = if outside {
+      "Unset the variable to change it here"
     } else {
-      "Only here in the window. The taskbar stays green"
+      self.orb.hint()
     };
     let select = button("orb", format!("Color of the orb: {}", name(chosen)), palette)
       .aria_expanded(open)
@@ -121,13 +117,16 @@ impl Mako {
           ),
       );
     }
-    row.when(self.orb.failed, |row| {
+    row.when_some(self.orb.warning(chosen), |row, warning| {
       row.child(
         div()
           .id("orb-warning")
+          .role(Role::Status)
+          .aria_label(warning)
           .px(px(20.0))
+          .pb(px(12.0))
           .text_color(palette.warn)
-          .child("The system did not take the new color. The icon has not changed.")
+          .child(warning)
           .test_support(),
       )
     })

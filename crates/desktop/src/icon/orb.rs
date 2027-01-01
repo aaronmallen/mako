@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+pub mod dock;
 #[cfg(windows)]
 mod windows;
 #[cfg(target_os = "linux")]
@@ -13,20 +15,26 @@ use crate::palette::{Palette, brightness, hex, mix};
 const GREEN: [u32; 6] = [0x0f_6a_34, 0x1f_9a_43, 0x49_cc_41, 0x93_ec_52, 0xd4_ff_9a, 0xe2_ff_b0];
 
 pub struct Orb {
+  #[cfg(target_os = "linux")]
+  pub dock: dock::Dock,
   pub failed: bool,
   pixels: Rc<image::RgbaImage>,
   #[cfg(windows)]
   windows: windows::Icons,
+  #[cfg(target_os = "linux")]
   pub x11: bool,
 }
 
 impl Orb {
   pub fn new(color: Option<Gem>, _window: &Window) -> Self {
     let mut orb = Self {
+      #[cfg(target_os = "linux")]
+      dock: dock::Dock::new(dock::Files::new()),
       failed: false,
       pixels: Rc::default(),
       #[cfg(windows)]
       windows: windows::Icons::default(),
+      #[cfg(target_os = "linux")]
       x11: false,
     };
     orb.change(color, _window);
@@ -40,7 +48,7 @@ impl Orb {
         .unwrap_or_default(),
     );
     #[cfg(target_os = "macos")]
-    let failed = match dock(color) {
+    let failed = match png(color) {
       Ok(data) => !crate::set_dock_icon(&data),
       Err(error) => {
         log::error!("cannot make the Dock image: {error}");
@@ -70,6 +78,15 @@ impl Orb {
     }
   }
 
+  /// Whether the last change did not reach all places, so that the same color is worth another try.
+  pub const fn has_failed(&self) -> bool {
+    #[cfg(target_os = "linux")]
+    let has_failed = self.failed || self.dock.failed;
+    #[cfg(not(target_os = "linux"))]
+    let has_failed = self.failed;
+    has_failed
+  }
+
   pub fn header(&self) -> impl IntoElement + use<> {
     let pixels = self.pixels.clone();
     canvas(
@@ -88,6 +105,45 @@ impl Orb {
     )
     .flex_none()
     .size(px(32.0))
+  }
+
+  /// What Options says about where the color shows.
+  pub const fn hint(&self) -> &'static str {
+    #[cfg(target_os = "linux")]
+    let hint = match self.dock.home {
+      dock::Home::Foreign => {
+        "Only in Mako's window. The dock keeps its icon, because Mako did not make the launcher there"
+      }
+      dock::Home::Missing if self.x11 => {
+        "Also in the taskbar while Mako runs. It does not stay, because Mako is not installed here"
+      }
+      dock::Home::Missing => "Only in Mako's window. The dock keeps its icon, because Mako is not installed here",
+      dock::Home::Package => "Also in the dock, and it stays there when Mako quits",
+    };
+    #[cfg(not(target_os = "linux"))]
+    let hint = if cfg!(windows) {
+      "The taskbar may keep the icon of the installed app"
+    } else {
+      "Also in the Dock while Mako runs. Mako green is back when it quits"
+    };
+    hint
+  }
+
+  /// What did not get the color, and what to do about it.
+  pub fn warning(&self, _color: Option<Gem>) -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    if self.dock.failed {
+      return Some(if _color.is_some() {
+        "The dock still has the old color: Mako could not write its launcher. The log says why. Pick the color again to \
+          try once more."
+      } else {
+        "The dock may keep the old color: Mako could not remove its launcher. The log says why. Pick Mako green again \
+          to try once more."
+      });
+    }
+    self
+      .failed
+      .then_some("The system did not take the new color. The icon has not changed.")
   }
 }
 
@@ -142,8 +198,8 @@ pub fn shades(color: Option<Gem>) -> [Rgba; 6] {
   ]
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn dock(color: Option<Gem>) -> image::ImageResult<Vec<u8>> {
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn png(color: Option<Gem>) -> image::ImageResult<Vec<u8>> {
   let mut bytes = std::io::Cursor::new(Vec::new());
   picture(color, 512)?.write_to(&mut bytes, image::ImageFormat::Png)?;
   Ok(bytes.into_inner())
@@ -152,23 +208,6 @@ fn dock(color: Option<Gem>) -> image::ImageResult<Vec<u8>> {
 #[cfg(test)]
 mod tests {
   use super::*;
-
-  mod dock {
-    use pretty_assertions::assert_eq;
-
-    use super::*;
-
-    #[test]
-    fn it_keeps_the_pixels_of_the_original() {
-      let original = image::load_from_memory(include_bytes!("../../assets/icons/512x512.png"))
-        .unwrap()
-        .into_rgba8();
-      assert_eq!(
-        image::load_from_memory(&dock(None).unwrap()).unwrap().into_rgba8(),
-        original
-      );
-    }
-  }
 
   mod picture {
     use pretty_assertions::assert_eq;
@@ -196,6 +235,23 @@ mod tests {
           assert_eq!(u32::from_be_bytes(after.0), expected);
         }
       }
+    }
+  }
+
+  mod png {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_keeps_the_pixels_of_the_original() {
+      let original = image::load_from_memory(include_bytes!("../../assets/icons/512x512.png"))
+        .unwrap()
+        .into_rgba8();
+      assert_eq!(
+        image::load_from_memory(&png(None).unwrap()).unwrap().into_rgba8(),
+        original
+      );
     }
   }
 

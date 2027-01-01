@@ -15,6 +15,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   narrower.
 - Turn off "Graph titles" in Options to leave more room for the graphs, on Overview and on the page of a host. A panel
   of a host then has only its icon, and you drag it by that.
+- On Linux, the color of the orb now also shows in the dock, and stays there when Mako quits. This works for the deb and
+  pacman packages. GNOME takes about eight seconds to show it.
 
 ### Changed
 
