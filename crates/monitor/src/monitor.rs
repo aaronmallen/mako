@@ -418,12 +418,16 @@ impl Monitor {
   pub fn follow_agents(&self, hosts: &mut [HostState]) -> bool {
     let now = Instant::now();
     let mut has_changed = false;
-    for watch in self.watches().iter() {
+    for (index, watch) in self.watches().iter().enumerate() {
       let state = watch.settled(now);
-      if let Some(shown) = hosts
-        .iter_mut()
-        .find(|shown| shown.host().name() == state.host().name())
-      {
+      let is_it = |shown: &HostState| shown.host().name() == state.host().name();
+      // The two lists are nearly always the same.
+      let place = if hosts.get(index).is_some_and(is_it) {
+        Some(index)
+      } else {
+        hosts.iter().position(is_it)
+      };
+      if let Some(shown) = place.map(|place| &mut hosts[place]) {
         has_changed |= shown.follow_agent(&state) | shown.follow_approval(&state) | shown.follow_look(&state);
       }
     }
@@ -3258,6 +3262,40 @@ pub mod tests {
         let taken = Host::new("nas", "127.0.0.1:2", SourceType::Ssh).unwrap();
         assert!(monitor.edit_host("berry", taken, "").is_err());
         assert_eq!(monitor.hosts().len(), 2);
+      }
+    }
+
+    mod follow_agents {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_finds_each_host_by_its_name_also_in_another_list() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open(&folder);
+        monitor.set_collecting(false);
+        for name in ["a", "b", "c", "d"] {
+          let host = Host::new(name, "127.0.0.1:1", SourceType::Ssh).unwrap();
+          monitor.add_host(host, "").unwrap();
+        }
+        let mut same = monitor.hosts();
+        // One host is gone, and the next two changed places.
+        let mut other = monitor.hosts();
+        other.remove(0);
+        other.swap(0, 1);
+        for watch in monitor.watches().iter() {
+          let mut state = lock(&watch.state);
+          let failure = state.host().name().clone();
+          state.apply(&Event::Look(Err(failure)));
+        }
+        for shown in [&mut same, &mut other] {
+          assert!(monitor.follow_agents(shown));
+          for host in shown.iter() {
+            assert_eq!(host.look_failure().as_ref(), Some(host.host().name()));
+          }
+          assert!(!monitor.follow_agents(shown));
+        }
       }
     }
 
