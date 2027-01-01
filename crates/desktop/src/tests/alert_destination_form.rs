@@ -116,16 +116,29 @@ fn it_adds_a_destination_from_a_rule_and_goes_back_to_it() {
     lab.stage.label("rule-back").as_deref(),
     Some("The destination could not be saved, so it is not here. What you typed in this rule is as you left it.")
   );
-  // Save goes back with the new one chosen.
+  // Save goes back, and the rule chooses the new one once the watcher shows it.
   lab.stage.click("rule-add-destination");
   lab.fill_destination_name("Phone");
   lab.fill_secret(&format!("{ADDRESS}{MARK}"));
   lab.say(saved_as(id(12), Some(1)));
   lab.stage.click("alert-form-save");
   lab.pass("the rule did not come back", |stage| {
-    stage.label("rule-back").as_deref() == Some("“Phone” was saved and is chosen for this rule.")
+    stage.label("rule-back").as_deref()
+      == Some("“Phone” was saved. Mako chooses it for this rule once the watcher shows it.")
   });
+  // A report from before the save changes nothing.
   let mut list = watching();
+  list.changes += 1;
+  lab.show(list.clone());
+  lab.pass("the old report did not come", |stage| {
+    let shown = stage
+      .monitor
+      .watcher()
+      .shown()
+      .as_ref()
+      .map(|shown| shown.watching.changes);
+    shown == Some(list.changes)
+  });
   let service = Service::Discord {
     address: Some(Secret::new(format!("{ADDRESS}{MARK}"))),
   };
@@ -139,6 +152,10 @@ fn it_adds_a_destination_from_a_rule_and_goes_back_to_it() {
     stage.find(row.clone()).is_some()
   });
   assert_eq!(lab.stage.find(row).unwrap().checked(), Some(true));
+  assert_eq!(
+    lab.stage.label("rule-back").as_deref(),
+    Some("“Phone” was saved and is chosen for this rule.")
+  );
   // What was typed in the rule is still there, with the new destination.
   lab.say(saved_as(id(40), Some(2)));
   lab.stage.click("alert-form-save");

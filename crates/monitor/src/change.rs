@@ -77,6 +77,8 @@ pub enum ChangeNews {
   Refused(EditRefusal),
   /// It is in force, and the setup that Mako shows has it.
   Saved(Saved),
+  /// It is in force, but its report did not come in time, so the setup that Mako shows does not have it yet.
+  SavedNotShown(Saved),
 }
 
 /// What the setup shows once a change is in it.
@@ -180,10 +182,7 @@ impl Sent {
         Fate::Saved {
           has_moved_on: false,
           saved,
-        } => {
-          self.wait_for(saved).await;
-          ChangeNews::Saved(saved)
-        }
+        } => self.saved(saved).await,
       };
     }
   }
@@ -206,10 +205,7 @@ impl Sent {
       ))) => match result {
         ChangeResult::NotRunning => ChangeNews::NotRunning,
         ChangeResult::Refused(why) => ChangeNews::Refused(why),
-        ChangeResult::Saved(saved) => {
-          self.wait_for(saved).await;
-          ChangeNews::Saved(saved)
-        }
+        ChangeResult::Saved(saved) => self.saved(saved).await,
       },
       // A newer watcher that cannot read the question did nothing with it.
       Ok(Ok((Answer::Unknown, _))) => ChangeNews::NotSent(WatcherState::MakoTooOld),
@@ -229,8 +225,8 @@ impl Sent {
     let _ = tell.send(news);
   }
 
-  /// Waits until the setup that Mako shows has the change.
-  async fn wait_for(&self, saved: Saved) {
+  /// Waits until the setup that Mako shows has the change, but not for longer than a report may take.
+  async fn saved(&self, saved: Saved) -> ChangeNews {
     let end = Instant::now() + REPORT_PATIENCE;
     while Instant::now() < end {
       let is_there = {
@@ -239,10 +235,11 @@ impl Sent {
         shown.is_some_and(|shown| self.expected.is_in(&shown.watching, saved))
       };
       if is_there {
-        return;
+        return ChangeNews::Saved(saved);
       }
       sleep(LOOK_EVERY).await;
     }
+    ChangeNews::SavedNotShown(saved)
   }
 }
 
@@ -647,6 +644,39 @@ mod tests {
       let news = next(&mut lab.change(rule("RULE 1", Condition::Update))).await;
       assert!(matches!(news, Some(ChangeNews::Refused(_))), "{news:?}");
       lab.running.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_says_when_the_setup_does_not_show_a_saved_change_in_time() {
+      let save = async |mode| {
+        let lab = Lab::start().await;
+        lab.set(mode);
+        // Nobody brings this one up to date.
+        let frozen = Arc::new(Mutex::new(lab.watcher.lock().unwrap().clone()));
+        let runtime = tokio::runtime::Handle::current();
+        let between = Some(lab.folder.path().join("between"));
+        let mut change = change(between, frozen.clone(), add("Hook"), &runtime);
+        if mode == Mode::LoseAnswer {
+          assert_eq!(next(&mut change).await, Some(ChangeNews::NoAnswer));
+          lab.set(Mode::Pass);
+          change.ask_now().ask();
+        }
+        let news = next(&mut change).await;
+        let Some(ChangeNews::SavedNotShown(saved)) = news else {
+          panic!("{mode:?}: {news:?}");
+        };
+        assert_eq!(next(&mut change).await, None);
+        let version = |watcher: &Mutex<Watcher>| {
+          let watcher = watcher.lock().unwrap();
+          watcher.shown().as_ref().unwrap().watching.setup.version_of(saved.item)
+        };
+        assert_eq!(version(&frozen), None);
+        lab.until(|| version(&lab.watcher) == saved.version).await;
+        let count = lab.watcher.lock().unwrap().shown().as_ref().unwrap().watching.changes;
+        assert_eq!(count, 1);
+        lab.running.stop().await;
+      };
+      tokio::join!(save(Mode::Pass), save(Mode::LoseAnswer));
     }
 
     #[tokio::test(flavor = "multi_thread")]

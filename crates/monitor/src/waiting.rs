@@ -64,7 +64,7 @@ impl Monitor {
         });
         let mut change = self.change_watcher(Instruction::Edit(edit));
         let answer = change.next().await.unwrap_or(ChangeNews::CannotTell);
-        if !matches!(answer, ChangeNews::Saved(_)) {
+        if !matches!(answer, ChangeNews::Saved(_) | ChangeNews::SavedNotShown(_)) {
           return Err(OmitError::Watcher(answer));
         }
       }

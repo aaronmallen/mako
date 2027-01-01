@@ -910,7 +910,7 @@ pub(super) fn failing(watching: &Watching) -> usize {
 /// What the user reads when a press on "Dismiss" did not simply work.
 pub(super) fn not_dismissed(news: &ChangeNews) -> Option<String> {
   let text = match news {
-    ChangeNews::MovedOn(_) | ChangeNews::Saved(_) => return None,
+    ChangeNews::MovedOn(_) | ChangeNews::Saved(_) | ChangeNews::SavedNotShown(_) => return None,
     ChangeNews::CannotTell => "Mako cannot tell whether the watcher dismissed it. If it still shows, press again.",
     ChangeNews::NoAnswer => {
       "The watcher did not answer. It may or may not have dismissed this. Mako asks once it reaches the watcher."

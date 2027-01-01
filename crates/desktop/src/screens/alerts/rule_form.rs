@@ -38,6 +38,8 @@ const PERCENT: &str = "90";
 
 /// A rule while somebody edits it.
 struct Draft {
+  /// A destination that was saved for this rule and is not in the list yet, with its name. It is chosen once it comes.
+  awaited: Option<(ItemId, String)>,
   /// What came of the destination form that this rule waited for.
   back: Option<String>,
   destinations: Ticks,
@@ -99,6 +101,7 @@ impl Draft {
     let hosts = Ticks::new(hosts, &watching.setup.hosts, window, cx);
     let mut field = |text: &str| cx.new(|cx| InputState::new(window, cx).default_value(text.to_owned()));
     let mut draft = Self {
+      awaited: None,
       back: None,
       destinations,
       errors: Errors::default(),
@@ -145,6 +148,14 @@ impl Draft {
       self.limit.update(cx, |limit, cx| limit.set_value(start, window, cx));
     }
     self.fill_name(window, cx);
+  }
+
+  /// Chooses a destination that was saved for this rule, and gives the words for it.
+  fn choose_saved(&mut self, id: ItemId, name: &str) -> String {
+    if !self.destinations.chosen.contains(&id) {
+      self.destinations.toggle(id);
+    }
+    format!("“{name}” was saved and is chosen for this rule.")
   }
 
   /// The condition, or what is wrong with its numbers.
@@ -334,6 +345,9 @@ impl Draft {
     self
       .destinations
       .follow(&old.setup.destinations, &watching.setup.destinations, destinations, cx);
+    if let Some((id, name)) = self.awaited.take_if(|(id, _)| watching.setup.version_of(*id).is_some()) {
+      self.back = Some(self.choose_saved(id, &name));
+    }
     let now = now?;
     let hosts = match self.was.hosts() {
       RuleHosts::Every => RuleHosts::Every,
@@ -991,10 +1005,13 @@ impl Fields for RuleFields {
     self.0.update(cx, |draft, _| {
       draft.back = Some(match back {
         Back::Saved(ListKind::Destinations, id, name) => {
-          if !draft.destinations.chosen.contains(&id) {
-            draft.destinations.toggle(id);
+          if draft.watching.setup.version_of(id).is_some() {
+            draft.choose_saved(id, &name)
+          } else {
+            let text = format!("“{name}” was saved. Mako chooses it for this rule once the watcher shows it.");
+            draft.awaited = Some((id, name));
+            text
           }
-          format!("“{name}” was saved and is chosen for this rule.")
         }
         Back::Saved(..) | Back::Cancelled => "You are back from Destinations. Nothing changed.".into(),
         Back::NotSaved => {

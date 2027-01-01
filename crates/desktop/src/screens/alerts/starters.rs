@@ -212,7 +212,7 @@ impl Mako {
   fn hear_starter(&mut self, starter: Starter, news: &ChangeNews, cx: &mut Context<Self>) {
     let now = mako_model::now();
     let progress = match news {
-      ChangeNews::MovedOn(_) | ChangeNews::Saved(_) => Progress::Added(now),
+      ChangeNews::MovedOn(_) | ChangeNews::Saved(_) | ChangeNews::SavedNotShown(_) => Progress::Added(now),
       ChangeNews::NoAnswer => Progress::NoAnswer,
       ChangeNews::Refused(EditRefusal::Check(error)) if error.field == Field::Starter => Progress::WasThere(now),
       news => Progress::Failed(failure(news)),
@@ -447,9 +447,11 @@ fn failure(news: &ChangeNews) -> String {
     ChangeNews::Refused(EditRefusal::Gone {
       ..
     }) => "Not added: a destination went from the watcher a moment ago. Try again.".into(),
-    ChangeNews::MovedOn(_) | ChangeNews::NoAnswer | ChangeNews::Refused(_) | ChangeNews::Saved(_) => {
-      "Not added: the watcher refused it.".into()
-    }
+    ChangeNews::MovedOn(_)
+    | ChangeNews::NoAnswer
+    | ChangeNews::Refused(_)
+    | ChangeNews::Saved(_)
+    | ChangeNews::SavedNotShown(_) => "Not added: the watcher refused it.".into(),
   }
 }
 

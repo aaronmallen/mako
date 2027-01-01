@@ -300,7 +300,7 @@ impl Mako {
     };
     form.fields.set_locked(form.stage != Stage::Open, cx);
     let is_leaving = form.way.is_some();
-    if form.stage == Stage::Open && !matches!(news, ChangeNews::Saved(_)) {
+    if form.stage == Stage::Open && !matches!(news, ChangeNews::Saved(_) | ChangeNews::SavedNotShown(_)) {
       form.way = None;
     }
     let notice = match news {
@@ -357,7 +357,9 @@ impl Mako {
           Notice::StillUsed
         }
       },
-      ChangeNews::Saved(saved) => return self.finish_form(Some(saved.item), window, cx),
+      ChangeNews::Saved(saved) | ChangeNews::SavedNotShown(saved) => {
+        return self.finish_form(Some(saved.item), window, cx);
+      }
     };
     self.show_notice(notice, window, cx);
   }
