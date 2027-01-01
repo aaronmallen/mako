@@ -1565,7 +1565,7 @@ mod tests {
     /// The answers as Mako 26.12.1 reads them. These stay as they are when the types in `mako-model` change.
     #[expect(dead_code, reason = "the tests read their shape alone")]
     mod first_release {
-      use serde::Deserialize;
+      use super::*;
 
       #[derive(Debug, Default, Deserialize)]
       #[serde(default)]
@@ -2442,9 +2442,10 @@ mod tests {
     /// The answers as Mako 26.12.2 reads them. Its snapshots and readings are those of 26.12.1.
     #[expect(dead_code, reason = "the tests read their shape alone")]
     mod second_release {
-      use serde::Deserialize;
-
-      use super::first_release::{Reading, Snapshot};
+      use super::{
+        first_release::{Reading, Snapshot},
+        *,
+      };
 
       #[derive(Debug, Deserialize)]
       #[serde(rename_all = "snake_case", tag = "type")]
