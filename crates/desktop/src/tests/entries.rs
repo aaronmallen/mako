@@ -68,6 +68,8 @@ fn it_adds_changes_and_deletes_an_entry() {
       .unwrap()
       .starts_with("Discard what you wrote?")
   );
+  lab.has_keyboard("log-go-on");
+  lab.stage.save("entry-discard");
   lab.stage.click("log-discard");
   wait_for_form(&mut lab, false);
   // An entry for last week goes under that day.
@@ -119,7 +121,8 @@ fn it_asks_before_words_are_lost_and_keeps_them_when_a_save_fails() {
       .unwrap()
       .starts_with("Your entry is not saved.")
   );
-  lab.stage.click("log-go-on");
+  lab.has_keyboard("log-go-on");
+  lab.stage.press(&["enter"]);
   assert_eq!(text(&mut lab), "New fan");
   let away = lab.docs.path().with_extension("away");
   std::fs::rename(lab.docs.path(), &away).unwrap();
@@ -130,6 +133,12 @@ fn it_asks_before_words_are_lost_and_keeps_them_when_a_save_fails() {
     asked.starts_with("Your entry was not saved: Mako cannot find the docs folder."),
     "{asked}"
   );
+  // It takes the keyboard from nobody who types, but does from the button that saves.
+  lab.stage.write(" here");
+  assert_eq!(text(&mut lab), "New fan here");
+  lab.stage.press(&["escape", "enter"]);
+  lab.has_keyboard("log-go-on");
+  lab.stage.press(&["enter"]);
   std::fs::rename(&away, lab.docs.path()).unwrap();
   lab.stage.press(&["escape", "s"]);
   lab.stage.click("log-save-first");
@@ -454,7 +463,8 @@ fn it_says_what_is_wrong_with_an_entry() {
   lab.stage.write("New fan");
   set_day(&mut lab, "soon");
   lab.stage.press(&[SAVE]);
-  let error = lab.stage.label("log-error").unwrap();
+  assert!(!lab.stage.shows("log-error"));
+  let error = lab.stage.label("log-day-error").unwrap();
   assert_eq!(error, "Mako cannot read this date. Pick a day, such as 27 Dec 2026.");
   let tomorrow = days_from_today(1);
   lab
@@ -465,7 +475,7 @@ fn it_says_what_is_wrong_with_an_entry() {
   assert!(
     lab
       .stage
-      .label("log-error")
+      .label("log-day-error")
       .unwrap()
       .starts_with("That day has not come yet.")
   );

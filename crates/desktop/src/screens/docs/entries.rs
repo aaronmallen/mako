@@ -12,7 +12,7 @@ use gpui_kit::{
   component::input::InputState,
   div,
   prelude::FluentBuilder,
-  px, relative,
+  relative,
 };
 use jiff::civil::Date;
 use mako_docs::{Change, ItemKind, Noted, Place, Problem, Theirs};
@@ -29,8 +29,11 @@ use crate::{
   format, scroll,
   ui::{
     self, button,
-    field::{text_area, text_input},
+    field::{self, field, text_area, text_input},
     main_button,
+    notice::{self, Tone},
+    question::{self, Asking},
+    section::boxed,
   },
 };
 
@@ -158,9 +161,7 @@ impl Mako {
       | ItemKind::Typed(_) => return None,
     };
     let quiet = |id: String, name: String| {
-      button(SharedString::from(id), name, palette)
-        .text_size(palette.text_size(18.0))
-        .when(!can_write, |button| ui::off(button, palette))
+      button(SharedString::from(id), name, palette).when(!can_write, |button| ui::off(button, palette))
     };
     let (key, found) = (&thing.key, thing.day);
     let [comment, edit, delete] = names;
@@ -176,13 +177,13 @@ impl Mako {
         }
       })
     };
-    let row = div().flex().flex_wrap().gap(px(8.0)).mt(px(4.0));
+    let row = div().flex().flex_wrap().gap(ui::gap::WORD).mt(ui::gap::TIGHT);
     let Some(text) = text else {
       return Some(
         row.child(
           quiet(format!("log comment {id}"), comment)
             .on_click(write)
-            .child(ui::signs::arrows("✎", palette.muted))
+            .child(ui::signs("✎"))
             .child("Comment")
             .test_support()
             .a11y_disabled(!can_write),
@@ -245,35 +246,50 @@ impl Mako {
       ""
     };
     let label = if is_comment { "Your comment" } else { "What changed" };
-    let field = text_area(&writing.field, label, 130.0, palette)
-      .bg(palette.panel)
-      .wrong(writing.error.is_some() && !writing.is_day_wrong);
-    let form = div()
+    let error = writing.error.map(SharedString::from);
+    let (day_error, text_error) = if writing.is_day_wrong {
+      (error, None)
+    } else {
+      (None, error)
+    };
+    let text = text_area(&writing.field, label, 130.0, palette).wrong(text_error.is_some());
+    let form = boxed(palette.accent, palette)
       .id("log-form")
       .aria_label(title)
-      .bg(palette.ground)
-      .border_2()
-      .border_color(palette.accent)
-      .flex()
-      .flex_col()
-      .gap(px(10.0))
-      .line_height(relative(1.4))
-      .min_w(px(0.0))
-      .px(px(14.0))
-      .py(px(12.0))
+      .gap(ui::gap::ROW)
       .role(Role::Form)
       .track_focus(&writing.form)
       .child(div().text_color(palette.strong).child(title))
       .when(at == LogPlace::Changes, |form| {
-        let about = div().flex().flex_wrap().items_center().gap(px(8.0)).child("About");
-        let about = if writing.can_choose() { about.child(self.host_picker(true, cx)) } else { about.child(subject(&writing.log).to_owned()) };
-        form.child(about).children(writing.rename.clone()).when_some(blocked, |form, why| {
-          let text = writing.field.read(cx).value();
-          form.child(div().id("log-blocked").role(Role::Status).aria_label(why.clone()).text_color(palette.warn).child(why).test_support())
-            .child(button("log-copy", "Copy the text", palette).on_click(cx.listener(move |_, _, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))).child("Copy the text").test_support())
-        })
+        let about = field::named("About", palette);
+        let about = if writing.can_choose() {
+          about.child(div().flex().child(self.host_picker(true, cx)))
+        } else {
+          about.child(subject(&writing.log).to_owned())
+        };
+        form
+          .child(about)
+          .children(writing.rename.clone())
+          .when_some(blocked, |form, why| {
+            let text = writing.field.read(cx).value();
+            let copy = button("log-copy", "Copy the text", palette)
+              .on_click(cx.listener(move |_, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+              }))
+              .child("Copy the text")
+              .test_support();
+            form.child(
+              notice::notice("log-blocked", Tone::Warning, why.clone(), [""; 0], palette)
+                .aria_label(why)
+                .role(Role::Status)
+                .child(notice::buttons([copy]))
+                .test_support(),
+            )
+          })
       })
-      .child(
+      .child(field(
+        "log",
+        label,
         div()
           // Tab goes to the next field and types nothing.
           .capture_action(cx.listener(|_, _: &IndentInline, window, cx| {
@@ -284,79 +300,67 @@ impl Mako {
             window.focus_prev(cx);
             cx.stop_propagation();
           }))
-          .child(field),
-      )
-      .children(writing.date.as_ref().map(|date| {
-        div()
-          .flex()
-          .flex_wrap()
-          .gap(px(8.0))
-          .items_center()
-          .text_color(palette.muted)
-          .child("Day it happened")
-          .child(
-            text_input(date, "Day it happened, such as 27 Dec 2026", false, palette)
-              .bg(palette.panel)
-              .max_w_full()
-              .w(palette.text_width(170.0))
-              .wrong(writing.is_day_wrong),
-          )
-          .child(div().text_size(palette.text_size(18.0)).child("A day, with no time."))
-      }))
-      .child(div().max_w_full().text_color(palette.muted).text_size(palette.text_size(18.0)).child(
-        "Plain text. Line breaks stay. Markdown is not rendered here, so the log reads the same in Mako and in the file.",
+          .child(text),
+        text_error,
+        Some(
+          "Plain text. Line breaks stay. Markdown is not rendered here, so the log reads the same in Mako and in the \
+           file."
+            .into(),
+        ),
+        palette,
       ))
-      .children(writing.error.map(|error| {
-        div()
-          .id("log-error")
-          .aria_label(error)
-          .max_w_full()
-          .role(Role::Alert)
-          .text_color(palette.warn)
-          .child(error)
-          .test_support()
+      .children(writing.date.as_ref().map(|date| {
+        field(
+          "log-day",
+          "Day it happened",
+          text_input(date, "Day it happened, such as 27 Dec 2026", false, palette)
+            .max_w_full()
+            .w(palette.text_width(170.0))
+            .wrong(writing.is_day_wrong),
+          day_error,
+          Some("A day, with no time.".into()),
+          palette,
+        )
       }))
-      .children(writing.ask.as_ref().map(|ask| self.log_ask(at, ask, writing.target.noun(), cx)))
+      .children(
+        writing
+          .ask
+          .as_ref()
+          .map(|ask| self.log_ask(at, ask, writing.target.noun(), cx)),
+      )
       .child(
         div()
           .flex()
           .flex_wrap()
-          .gap(px(8.0))
+          .gap(ui::gap::WORD)
           .items_center()
           .child(
             main_button("log-save", "Save", palette)
               .on_click(cx.listener(move |this, _, window, cx| this.save_entry(at, window, cx)))
-              .px(px(14.0))
-              .track_focus(&writing.focus)
               .when(is_off, |button| ui::off(button, palette))
               .child("Save")
               .test_support()
+              .track_focus(&writing.focus)
               .a11y_disabled(is_off),
           )
           .child(
             button("log-cancel", "Cancel", palette)
-              .on_click(cx.listener(move |this, _, window, cx| match &mut this.docs.log_on_mut(at).writing {
-                Some(writing) if writing.is_dirty(cx) && !writing.is_saving => {
-                  writing.ask = Some(Ask::Discard);
-                  cx.notify();
-                }
-                _ => this.close_entry(at, window, cx),
-              }))
-              .px(px(14.0))
+              .on_click(
+                cx.listener(move |this, _, window, cx| match &mut this.docs.log_on_mut(at).writing {
+                  Some(writing) if writing.is_dirty(cx) && !writing.is_saving => {
+                    writing.ask = Some(Ask::Discard);
+                    writing.asking.ask(window, cx);
+                    cx.notify();
+                  }
+                  _ => this.close_entry(at, window, cx),
+                }),
+              )
               .when(writing.is_saving, |button| ui::off(button, palette))
               .child("Cancel")
               .test_support()
               .a11y_disabled(writing.is_saving),
           )
-          .child(
-            div()
-              .id("log-status")
-              .aria_label(status)
-              .role(Role::Status)
-              .text_color(palette.muted)
-              .child(ui::signs::status(status, is_dirty && !writing.is_saving))
-              .test_support(),
-          ),
+          .child(field::status("log-status", status, is_dirty && !writing.is_saving, palette.muted).test_support()),
       );
     Some(form)
   }
@@ -383,9 +387,9 @@ impl Mako {
     div()
       .flex()
       .flex_col()
-      .gap(px(10.0))
-      .pt(px(12.0))
-      .px(px(20.0))
+      .gap(ui::gap::ROW)
+      .pt(ui::gap::ROW)
+      .px(ui::gap::EDGE)
       .map(|writer| {
         if is_adding {
           return writer.children(self.log_form(at, cx));
@@ -394,8 +398,8 @@ impl Mako {
           div()
             .flex()
             .flex_wrap()
-            .gap_x(px(14.0))
-            .gap_y(px(8.0))
+            .gap_x(ui::gap::ROW)
+            .gap_y(ui::gap::WORD)
             .items_center()
             .child(
               main_button("log-add", "Add an entry", palette)
@@ -404,12 +408,11 @@ impl Mako {
                     this.add_entry(at, window, cx);
                   }
                 }))
-                .px(px(14.0))
                 .tooltip(ui::tooltip("Press w to add an entry", palette))
-                .track_focus(&log.add_focus)
                 .when(!can_write, |button| ui::off(button, palette))
                 .child("+ Add an entry")
                 .test_support()
+                .track_focus(&log.add_focus)
                 .a11y_disabled(!can_write),
             )
             .child(
@@ -435,27 +438,22 @@ impl Mako {
       })
       .children(log.undo.as_ref().map(|undo| {
         let line = format!("Your {} was deleted.", undo.noun);
-        div()
+        boxed(palette.grid, palette)
           .id("log-deleted")
           .aria_label(line.clone())
-          .border_2()
-          .border_color(palette.grid)
-          .flex()
+          .flex_row()
           .flex_wrap()
-          .gap_x(px(14.0))
-          .gap_y(px(8.0))
+          .gap_x(ui::gap::ROW)
+          .gap_y(ui::gap::WORD)
           .items_center()
-          .px(px(12.0))
-          .py(px(8.0))
           .role(Role::Status)
           .child(line)
           .child(
             button("log-undo", "Undo", palette)
               .on_click(cx.listener(move |this, _, window, cx| this.undo_delete(at, window, cx)))
-              .px(px(14.0))
-              .track_focus(&undo.focus)
               .child("Undo")
-              .test_support(),
+              .test_support()
+              .track_focus(&undo.focus),
           )
           .test_support()
       }))
@@ -477,7 +475,7 @@ impl Mako {
       writing.leave = Some(leave);
       if !writing.is_saving {
         writing.ask = Some(Ask::Leave);
-        window.focus(&writing.focus, cx);
+        writing.asking.ask(window, cx);
       }
       cx.notify();
       return false;
@@ -751,13 +749,21 @@ impl Mako {
           .into(),
       ),
     };
+    let answer = self
+      .docs
+      .log_on(at)
+      .writing
+      .as_ref()
+      .map(|writing| writing.asking.answer());
     let choice =
       |id: &'static str, label: &'static str, act: fn(&mut Self, LogPlace, &mut Window, &mut Context<Self>)| {
         button(id, label, palette)
           .on_click(cx.listener(move |this, _, window, cx| act(this, at, window, cx)))
-          .px(px(14.0))
           .child(label)
           .test_support()
+          .when_some(answer.filter(|_| id == "log-go-on"), |button, answer| {
+            button.track_focus(answer)
+          })
       };
     let go_on = choice("log-go-on", "Keep writing", |this, at, window, cx| {
       if let Some(writing) = &mut this.docs.log_on_mut(at).writing {
@@ -803,20 +809,8 @@ impl Mako {
       Ask::Leave => vec![choice("log-save-first", "Save", Self::save_entry), discard(), go_on],
       Ask::Twins => vec![go_on, discard()],
     };
-    div()
-      .id("log-ask")
-      .aria_label(format!("{title}. {body}"))
-      .border_2()
-      .border_color(palette.warn)
-      .flex()
-      .flex_col()
-      .gap(px(8.0))
-      .px(px(14.0))
-      .py(px(12.0))
-      .role(Role::AlertDialog)
-      .child(div().max_w_full().text_color(palette.warn).child(title))
-      .child(div().max_w_full().child(body))
-      .child(div().flex().flex_wrap().gap(px(8.0)).children(buttons))
+    question::question("log-ask", Tone::Warning, title, [body], palette)
+      .child(notice::buttons(buttons))
       .test_support()
   }
 
@@ -848,6 +842,7 @@ impl Mako {
     cx.spawn_in(window, async move |this, cx| {
       let kept = keeping.await;
       let _ = this.update_in(cx, |this, window, cx| {
+        let is_free = this.shows_log(at) && !this.docs.is_typing(window, cx);
         let writing = this.docs.log_on_mut(at).writing.as_mut();
         let Some(writing) = writing.filter(|writing| writing.form == form) else {
           return;
@@ -855,10 +850,12 @@ impl Mako {
         writing.is_saving = false;
         cx.notify();
         if let Err(problem) = kept {
-          writing.ask = Some(Ask::Failed(problem));
+          writing.ask_late(Ask::Failed(problem), is_free, window, cx);
         } else if !keeps_mine && writing.field.read(cx).value() != mine {
           // The user went on writing meanwhile, and those words are in no file.
-          writing.ask = ask;
+          if let Some(ask) = ask {
+            writing.ask_late(ask, is_free, window, cx);
+          }
         } else {
           this.end_conflict(at, theirs, keeps_mine, window, cx);
         }
@@ -878,6 +875,7 @@ impl Mako {
     cx: &mut Context<Self>,
   ) {
     let is_shown = self.shows_log(at);
+    let is_free = is_shown && !self.docs.is_typing(window, cx);
     let writing = self.docs.log_on_mut(at).writing.as_mut();
     let Some(writing) = writing.filter(|writing| writing.form == *form) else {
       return;
@@ -889,25 +887,16 @@ impl Mako {
       Ok(Noted::Changed(Some(theirs))) => {
         let has_moved =
           writing.before.is_some() && matches!(writing.target, Target::Yours(..)) && theirs.day != writing.found;
-        writing.ask = Some(if has_moved {
+        let ask = if has_moved {
           Ask::Moved(theirs)
         } else {
           Ask::Conflict(theirs)
-        });
-        return;
+        };
+        return writing.ask_late(ask, is_free, window, cx);
       }
-      Ok(Noted::Changed(None)) => {
-        writing.ask = Some(Ask::Gone);
-        return;
-      }
-      Ok(Noted::Twins) => {
-        writing.ask = Some(Ask::Twins);
-        return;
-      }
-      Err(problem) => {
-        writing.ask = Some(Ask::Failed(problem));
-        return;
-      }
+      Ok(Noted::Changed(None)) => return writing.ask_late(Ask::Gone, is_free, window, cx),
+      Ok(Noted::Twins) => return writing.ask_late(Ask::Twins, is_free, window, cx),
+      Err(problem) => return writing.ask_late(Ask::Failed(problem), is_free, window, cx),
     };
     let is_comment = matches!(writing.target, Target::Comment(_));
     let said = match (at, is_comment) {
@@ -928,7 +917,9 @@ impl Mako {
       writing.before = Some(saved.0.trim().to_owned());
       writing.found = format::read_day(&saved.1, today());
       writing.from = saved;
-      writing.ask = writing.leave.is_some().then_some(Ask::Leave);
+      if writing.leave.is_some() {
+        writing.ask_late(Ask::Leave, is_free, window, cx);
+      }
       return self.read_log_now(at, None, cx);
     }
     let leave = writing.leave.take();
@@ -1007,10 +998,12 @@ impl Mako {
     let open = self.docs.log_on_mut(at).writing.as_mut();
     if let Some(writing) = open.filter(|writing| writing.is_dirty(cx) || writing.is_saving) {
       // One form at a time. This leads back to the words that are not saved.
-      if !writing.is_saving {
+      if writing.is_saving {
+        window.focus(&writing.focus, cx);
+      } else {
         writing.ask = Some(Ask::Leave);
+        writing.asking.ask(window, cx);
       }
-      window.focus(&writing.focus, cx);
       return cx.notify();
     }
     let hint = match target {
@@ -1048,6 +1041,7 @@ impl Mako {
     }
     log.writing = Some(Writing {
       ask: None,
+      asking: Asking::new(cx),
       before: text,
       date,
       error: None,
@@ -1114,6 +1108,8 @@ pub(super) struct Undo {
 /// The form that is open.
 pub(super) struct Writing {
   ask: Option<Ask>,
+  /// The keyboard while Mako asks.
+  asking: Asking,
   /// What the file had when the form opened, or nothing for something new.
   before: Option<String>,
   /// The day of an entry, as the user types it.
@@ -1184,6 +1180,15 @@ impl Writing {
       }),
       Target::New => None,
       Target::Yours(key, _) => Some(key.clone()),
+    }
+  }
+
+  /// Asks something once a save ended. It takes the keyboard only when that is free: somebody who still types would lose
+  /// the next letters.
+  fn ask_late(&mut self, ask: Ask, is_free: bool, window: &mut Window, cx: &mut App) {
+    self.ask = Some(ask);
+    if is_free {
+      self.asking.ask(window, cx);
     }
   }
 

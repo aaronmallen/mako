@@ -9,8 +9,8 @@ use std::collections::HashSet;
 
 use gpui_kit::{
   AnyElement, App, ClipboardItem, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels,
-  Role, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window, base::SelectableText, div, list,
-  prelude::FluentBuilder, px, relative,
+  Role, SharedString, Stateful, StatefulInteractiveElement, Styled, TestSupportExt, Window, base::SelectableText, div,
+  list, prelude::FluentBuilder, px, relative,
 };
 use log::LogScreen;
 use mako_config::{DocsTab, SourceType};
@@ -29,10 +29,11 @@ use crate::{
     self, button, choice,
     empty::empty,
     link,
-    section::{Piece, piece},
+    notice::{Tone, notice},
+    row,
+    section::{Piece, panel, panel_header, panel_title, piece},
     tabs::{self, Tab, Tabs},
   },
-  widget::{heading, panel, panel_header},
 };
 
 /// How many disks or addresses show before the user asks for all.
@@ -357,7 +358,7 @@ impl Mako {
     self.docs_top(host, &state, cx).child(
       div()
         .flex()
-        .gap(px(24.0))
+        .gap(ui::gap::SECTION)
         .when(!is_wide, Styled::flex_col)
         .children(panels),
     )
@@ -575,43 +576,22 @@ impl Mako {
     div()
       .flex()
       .flex_col()
-      .gap(px(24.0))
+      .gap(ui::gap::SECTION)
       .when(TABS.len() > 1, |docs| docs.child(self.docs_tabs(cx)))
-      .children(state.notice.as_ref().map(|notice| {
-        let last = format!("{} {}", notice.body, self.last_look(host));
-        let body = if notice.names_look { last } else { notice.body.clone() };
-        let color = if notice.is_bad { palette.warn } else { palette.line };
-        div()
-          .id("docs-notice")
-          .aria_label(format!("{} {}", notice.title, body.trim()))
-          .bg(palette.panel)
-          .border_2()
-          .border_color(color)
-          .flex()
-          .flex_wrap()
-          .gap_x(px(12.0))
-          .gap_y(px(4.0))
-          .line_height(relative(1.4))
-          .px(px(16.0))
-          .py(px(12.0))
+      .children(state.notice.as_ref().map(|state| {
+        let last = format!("{} {}", state.body, self.last_look(host));
+        let body = if state.names_look { last } else { state.body.clone() };
+        let body = body.trim().to_owned();
+        let tone = if state.is_bad { Tone::Warning } else { Tone::Plain };
+        let label = format!("{} {body}", state.title);
+        notice("docs-notice", tone, state.title.clone(), [body], palette)
+          .aria_label(label)
           .role(Role::Status)
-          .child(
-            div()
-              .max_w_full()
-              .text_color(if notice.is_bad { palette.warn } else { palette.strong })
-              .child(notice.title.clone()),
-          )
-          .child(
-            div()
-              .max_w_full()
-              .text_color(palette.muted)
-              .child(body.trim().to_owned()),
-          )
           .test_support()
       }))
   }
 
-  fn fact(&self, host: &str, fact: Fact, cx: &Context<Self>) -> impl IntoElement + use<> {
+  fn fact(&self, host: &str, fact: Fact, cx: &Context<Self>) -> Stateful<Div> {
     let palette = &self.palette;
     let label = fact.label;
     let key = (host.to_owned(), label);
@@ -633,14 +613,12 @@ impl Mako {
           this.docs.copied = Some(text.clone());
           cx.notify();
         }))
-        .px(px(10.0))
-        .text_size(palette.text_size(18.0))
         .child(if is_done { "Copied" } else { "Copy" })
         .test_support()
       });
       div()
         .flex()
-        .gap(px(10.0))
+        .gap(ui::gap::ROW)
         .items_center()
         .max_w_full()
         .child(div().min_w(px(0.0)).child(SelectableText::new(id, value.clone())))
@@ -650,12 +628,10 @@ impl Mako {
     div()
       .id(SharedString::from(format!("fact {label}")))
       .aria_label(format!("{label}: {spoken}"))
-      .border_b_2()
-      .border_color(palette.grid)
       .flex()
-      .gap(px(16.0))
-      .px(px(20.0))
-      .py(px(10.0))
+      .gap(ui::gap::GROUP)
+      .px(ui::gap::EDGE)
+      .py(ui::gap::ROW)
       .role(Role::Group)
       .child(
         div()
@@ -671,7 +647,7 @@ impl Mako {
           .flex()
           .flex_1()
           .flex_col()
-          .gap(px(4.0))
+          .gap(ui::gap::TIGHT)
           .items_start()
           .min_w(px(0.0))
           .children(
@@ -699,12 +675,11 @@ impl Mako {
             )
           }),
       )
-      .test_support()
   }
 
   fn facts_panel(&self, host: &HostState, state: &DocsState, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
-    let head = panel_header(palette).child(heading("Facts", 13.0, palette));
+    let head = panel_header(palette).child(panel_title(None, "Facts", palette));
     if let Some((title, body)) = &state.blank {
       return panel(palette)
         .child(head)
@@ -716,30 +691,14 @@ impl Mako {
     } else {
       "A fact the host does not give is left out. No serial numbers are kept."
     };
+    let foot = row::hint(foot, palette).px(ui::gap::EDGE).py(ui::gap::ROW);
+    let rows = facts(host)
+      .into_iter()
+      .map(|fact| self.fact(host.host().name(), fact, cx));
+    let rows = rows.chain([foot.id("facts-foot")]);
     panel(palette)
-      .child(
-        head.child(
-          div()
-            .ml_auto()
-            .text_color(palette.muted)
-            .text_size(palette.text_size(18.0))
-            .child(format!("Last looked {}", self.looked_at(host))),
-        ),
-      )
-      .children(
-        facts(host)
-          .into_iter()
-          .map(|fact| self.fact(host.host().name(), fact, cx)),
-      )
-      .child(
-        div()
-          .line_height(relative(1.4))
-          .px(px(20.0))
-          .py(px(10.0))
-          .text_color(palette.muted)
-          .text_size(palette.text_size(18.0))
-          .child(foot),
-      )
+      .child(head.child(row::hint(format!("Last looked {}", self.looked_at(host)), palette).ml_auto()))
+      .children(row::lined(rows, palette).map(TestSupportExt::test_support))
   }
 
   /// What the box about a host that is away says of the open tab.
@@ -763,17 +722,17 @@ impl Mako {
     };
     let frame = |part: Div| {
       div()
-        .px(px(24.0))
+        .px(ui::gap::SECTION)
         .w_full()
         .child(div().max_w(px(1312.0)).mx_auto().w_full().child(part))
     };
     if index > count {
       if !is_log && let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) {
         let foot = piece(Piece::Foot, palette).child(self.software_foot(host, cx));
-        return div().pb(px(24.0)).child(frame(foot)).into_any_element();
+        return div().pb(ui::gap::SECTION).child(frame(foot)).into_any_element();
       }
       return div()
-        .pb(px(24.0))
+        .pb(ui::gap::SECTION)
         .child(frame(piece(Piece::Foot, palette)))
         .into_any_element();
     }
@@ -787,7 +746,7 @@ impl Mako {
     }
     let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) else {
       return div()
-        .p(px(24.0))
+        .p(ui::gap::SECTION)
         .child(format!("There is no host named {name}."))
         .into_any_element();
     };
@@ -801,16 +760,16 @@ impl Mako {
     div()
       .flex()
       .flex_col()
-      .gap(px(24.0))
-      .pt(px(24.0))
+      .gap(ui::gap::SECTION)
+      .pt(ui::gap::SECTION)
       .track_focus(top)
       .w_full()
       .child(
-        div().px(px(24.0)).w_full().child(
+        div().px(ui::gap::SECTION).w_full().child(
           div()
             .flex()
             .flex_col()
-            .gap(px(24.0))
+            .gap(ui::gap::SECTION)
             .max_w(px(1312.0))
             .mx_auto()
             .w_full()

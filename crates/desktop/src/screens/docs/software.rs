@@ -8,7 +8,7 @@ use std::{
 use gpui_kit::{
   AnyElement, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Role,
   SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window, component::input::InputState, div,
-  prelude::FluentBuilder, px, relative,
+  prelude::FluentBuilder, relative,
 };
 use mako_config::SourceType;
 use mako_model::{Look, Package, Source};
@@ -20,8 +20,15 @@ use crate::{
   format,
   long_page::{self, LongPage},
   palette::Palette,
-  ui::{empty::empty, field::text_input},
-  widget::{button, heading, panel_header},
+  ui::{
+    self, button,
+    empty::empty,
+    field::text_input,
+    notice::{Tone, notice},
+    row,
+    section::{panel_header, panel_title},
+    table, wrapping,
+  },
 };
 
 /// How many of the others show at first, and how many more with each press.
@@ -38,32 +45,12 @@ impl Mako {
       "Containers and open ports are on a screen of their own, for all hosts at once."
     };
     let name = host.host().name().clone();
-    div()
-      .border_color(palette.grid)
-      .border_t_2()
-      .flex()
-      .flex_wrap()
-      .gap_x(px(16.0))
-      .gap_y(px(8.0))
-      .items_center()
-      .px(px(20.0))
-      .py(px(12.0))
-      .child(
-        small(words, palette)
-          .flex_1()
-          .min_w(palette.text_width(280.0))
-          .max_w_full(),
-      )
-      .child(
-        button("software-lookup", "Containers and ports of this host", palette)
-          .max_w_full()
-          .h_auto()
-          .min_h(px(44.0 * self.text_scale.max(1.0)))
-          .whitespace_normal()
-          .on_click(cx.listener(move |this, _, window, cx| this.open_lookup(Some(name.clone()), window, cx)))
-          .child("Containers and ports of this host")
-          .test_support(),
-      )
+    let lookup = button("software-lookup", "Containers and ports of this host", palette);
+    let lookup = wrapping(lookup, self.text_scale)
+      .on_click(cx.listener(move |this, _, window, cx| this.open_lookup(Some(name.clone()), window, cx)))
+      .child(div().min_w_0().child("Containers and ports of this host"))
+      .test_support();
+    table::row(palette).child(row::row(row::hint(words, palette), lookup, palette).w_full())
   }
 
   /// What is above the list of software: its title, the search and what could not be read.
@@ -71,33 +58,21 @@ impl Mako {
     let palette = &self.palette;
     let software = &self.docs.software;
     let shown = &software.shown;
-    let head = div().child(panel_header(palette).child(heading("Software", 13.0, palette)));
+    let head = div().child(panel_header(palette).child(panel_title(None, "Software", palette)));
     if let Some((title, body, goes_live)) = no_list(host, state, shown) {
-      return head
-        .child(empty("no-software", title, body, palette).test_support())
-        .when(goes_live, |head| {
-          head.child(
-            div().flex().pb(px(32.0)).px(px(20.0)).child(
-              button("go-live", "Go to its apps on Live", palette)
-                .on_click(cx.listener(|this, _, window, cx| this.show_docs(false, window, cx)))
-                .child("Go to its apps on Live")
-                .test_support(),
-            ),
-          )
-        });
+      let none = empty("no-software", title, body, palette).when(goes_live, |none| {
+        none.child(
+          button("go-live", "Go to its apps on Live", palette)
+            .on_click(cx.listener(|this, _, window, cx| this.show_docs(false, window, cx)))
+            .child("Go to its apps on Live")
+            .test_support(),
+        )
+      });
+      return head.child(none.test_support());
     }
     head
       .child(
-        div()
-          .border_b_1()
-          .border_color(palette.grid)
-          .flex()
-          .flex_wrap()
-          .gap_x(px(16.0))
-          .gap_y(px(10.0))
-          .items_center()
-          .px(px(20.0))
-          .py(px(12.0))
+        panel_header(palette)
           .child(div().text_color(palette.muted).child("Find by name"))
           .child(
             text_input(&software.find, "Find by name", false, palette)
@@ -117,33 +92,18 @@ impl Mako {
       )
       .children((!shown.failures.is_empty()).then(|| {
         let (title, body) = failure_words(shown);
-        div()
-          .id("software-failed")
-          .aria_label(format!("{title} {body}"))
-          .border_2()
-          .border_color(palette.warn)
-          .flex()
-          .flex_col()
-          .line_height(relative(1.4))
-          .mt(px(16.0))
-          .mx(px(20.0))
-          .px(px(16.0))
-          .py(px(12.0))
+        let label = format!("{title} {body}");
+        notice("software-failed", Tone::Warning, title, [body], palette)
+          .aria_label(label)
+          .mt(ui::gap::GROUP)
+          .mx(ui::gap::EDGE)
           .role(Role::Status)
-          .child(div().text_color(palette.warn).child(title))
-          .child(div().text_color(palette.muted).child(body))
           .test_support()
       }))
       .children(shown.missed.as_ref().map(|query| {
         let text = format!("Nothing installed here has \"{query}\" in its name.");
-        div()
-          .id("software-missed")
-          .aria_label(text.clone())
-          .px(px(20.0))
-          .py(px(24.0))
-          .role(Role::Status)
-          .text_color(palette.muted)
-          .child(text)
+        empty("software-missed", text.clone(), "", palette)
+          .aria_label(text)
           .test_support()
       }))
   }
@@ -154,10 +114,12 @@ impl Mako {
       return div().into_any_element();
     };
     match row {
-      Row::Columns(_) => columns(["Name", "Version", "From"].map(SharedString::from), palette)
-        .py(px(10.0))
-        .text_color(palette.muted)
-        .into_any_element(),
+      Row::Columns(_) => columns(
+        table::head(palette),
+        ["Name", "Version", "From"].map(SharedString::from),
+        palette,
+      )
+      .into_any_element(),
       Row::Group {
         hint,
         label,
@@ -165,21 +127,16 @@ impl Mako {
       } => div()
         .id("software-group")
         .aria_label(label.clone())
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .pb(px(8.0))
-        .pt(px(14.0))
-        .px(px(20.0))
+        .pb(ui::gap::WORD)
+        .pt(ui::gap::GROUP)
+        .px(ui::gap::EDGE)
         .role(Role::Heading)
-        .child(div().text_color(palette.strong).child(*title))
-        .child(small(hint.clone(), palette))
+        .child(row::words(*title, hint.clone(), palette))
         .test_support()
         .into_any_element(),
-      Row::More(label) => div()
-        .flex()
-        .px(px(20.0))
-        .py(px(12.0))
+      Row::More(label) => table::row(palette)
+        .px(ui::gap::EDGE)
+        .py(ui::gap::ROW)
         .child(
           button("software-more", label.clone(), palette)
             .on_click(cx.listener(|this, _, _, cx| {
@@ -193,39 +150,15 @@ impl Mako {
       Row::Others {
         button: is_open,
         title,
-      } => div()
-        .border_color(palette.grid)
-        .border_t_2()
-        .flex()
-        .flex_wrap()
-        .gap_x(px(16.0))
-        .gap_y(px(8.0))
-        .items_center()
-        .px(px(20.0))
-        .py(px(14.0))
-        .child(
-          div()
-            .flex()
-            .flex_1()
-            .flex_col()
-            .gap(px(2.0))
-            .min_w(palette.text_width(280.0))
-            .max_w_full()
-            .child(
-              div()
-                .id("software-others")
-                .aria_label(title.clone())
-                .role(Role::Heading)
-                .text_color(palette.strong)
-                .child(title.clone())
-                .test_support(),
-            )
-            .child(small(
-              "Software that came with the system, or that something you chose needed.",
-              palette,
-            )),
-        )
-        .children(is_open.map(|is_open| {
+      } => {
+        let hint = "Software that came with the system, or that something you chose needed.";
+        let words = div()
+          .id("software-others")
+          .aria_label(title.clone())
+          .role(Role::Heading)
+          .child(row::words(title.clone(), hint, palette))
+          .test_support();
+        let open = is_open.map(|is_open| {
           let text = if is_open { "Hide them" } else { "Show them" };
           button("software-open", format!("{text}: {title}"), palette)
             .aria_expanded(is_open)
@@ -235,19 +168,25 @@ impl Mako {
             }))
             .child(text)
             .test_support()
-        }))
-        .into_any_element(),
+        });
+        table::row(palette)
+          .child(row::row(words, div().children(open), palette).w_full())
+          .into_any_element()
+      }
       Row::Program {
         from,
         name,
         version,
-      } => columns([name.clone(), version.clone(), from.clone()], palette)
-        .id(SharedString::from(format!("program {name} {from}")))
-        .aria_label(format!("{name}, {version}, {from}"))
-        .py(px(8.0))
-        .role(Role::ListItem)
-        .test_support()
-        .into_any_element(),
+      } => columns(
+        table::row(palette),
+        [name.clone(), version.clone(), from.clone()],
+        palette,
+      )
+      .id(SharedString::from(format!("program {name} {from}")))
+      .aria_label(format!("{name}, {version}, {from}"))
+      .role(Role::ListItem)
+      .test_support()
+      .into_any_element(),
     }
   }
 }
@@ -384,24 +323,13 @@ impl Software {
 }
 
 /// Three cells of the table. A long name wraps inside its own.
-fn columns([name, version, from]: [SharedString; 3], palette: &Palette) -> Div {
-  let cell = |width: f32, text: SharedString| {
-    div()
-      .flex_none()
-      .min_w(px(0.0))
-      .px(px(12.0))
-      .w(relative(width))
-      .child(text)
-  };
-  div()
-    .border_b_2()
-    .border_color(palette.grid)
-    .flex()
-    .line_height(relative(1.2))
-    .text_size(palette.text_size(19.0))
-    .child(cell(0.44, name).pl(px(20.0)))
-    .child(cell(0.36, version))
-    .child(cell(0.2, from).text_color(palette.muted))
+fn columns(row: Div, [name, version, from]: [SharedString; 3], palette: &Palette) -> Div {
+  row
+    .line_height(relative(1.4))
+    .py(ui::gap::WORD)
+    .child(table::cell(0.44, 20.0, 12.0).child(name))
+    .child(table::cell(0.36, 12.0, 12.0).child(version))
+    .child(table::cell(0.2, 12.0, 20.0).text_color(palette.muted).child(from))
 }
 
 fn failure_words(shown: &Shown) -> (String, String) {
@@ -557,14 +485,6 @@ fn rows(sources: &[Source<Package>], query: &str, is_open: bool, step: usize) ->
     }
   }
   (rows, shown)
-}
-
-fn small(text: impl Into<SharedString>, palette: &Palette) -> Div {
-  div()
-    .line_height(relative(1.4))
-    .text_color(palette.muted)
-    .text_size(palette.text_size(18.0))
-    .child(text.into())
 }
 
 /// The name of a source on the screen.

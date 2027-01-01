@@ -37,7 +37,7 @@ use crate::{
     self, button,
     field::text_input,
     link_button, marked,
-    notice::{Tone, buttons, notice},
+    notice::{Tone, buttons, notice, waiting},
     toggle_button,
   },
   widget::{arrows, heading, panel_header},
@@ -918,20 +918,7 @@ impl Mako {
         placed(notice("log-missing", Tone::Warning, title, [body], palette)).test_support()
       }))
       .children(self.fetched(name).filter(|fetched| fetched.entries >= MANY).map(|fetched| {
-        let text = progress(name, &fetched);
-        div()
-          .id("log-progress")
-          .aria_label(text.clone())
-          .border_1()
-          .border_color(palette.grid)
-          .line_height(relative(1.4))
-          .mt(px(12.0))
-          .mx(px(20.0))
-          .px(px(14.0))
-          .py(px(10.0))
-          .role(Role::Status)
-          .child(text)
-          .test_support()
+        placed(waiting("log-progress", progress(name, &fetched), palette)).test_support()
       }))
       .when(is_empty && !log.shown.is_narrowed, |head| {
         let body = format!("Mako looks {looks}, and writes here what is different from the look before.");
@@ -1296,6 +1283,7 @@ impl Mako {
         .px(px(8.0))
         .py(px(8.0))
         .role(Role::Article)
+        .rounded(ui::corner::BOX)
         .when(thing.changes().is_none(), |row| row.children(origin()))
         .when(is_current, |article| article.track_focus(&log.row_focus))
     };
@@ -1682,23 +1670,11 @@ fn change(line: &Line, id: String, palette: &Palette) -> impl IntoElement + use<
     Sign::Changed => palette.accent_ink,
     Sign::Went => palette.bad,
   };
-  let mark = div()
-    .border_2()
-    .border_color(color)
-    .flex()
-    .flex_none()
-    .items_center()
-    .justify_center()
-    .line_height(relative(1.0))
-    .mt(px(5.0))
-    .size(px(18.0))
-    .text_color(color)
-    .text_size(palette.text_size(18.0))
-    .when(line.sign() == Sign::Changed, Styled::border_dashed)
-    .child(match line.sign() {
-      Sign::Went => "-".to_owned(),
-      sign => sign.to_string(),
-    });
+  let sign = match line.sign() {
+    Sign::Went => "-".to_owned(),
+    sign => sign.to_string(),
+  };
+  let mark = ui::mark(sign, (color, color)).when(line.sign() == Sign::Changed, Styled::border_dashed);
   let text = line.text();
   div()
     .id(SharedString::from(id))

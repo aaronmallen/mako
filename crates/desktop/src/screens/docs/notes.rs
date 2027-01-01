@@ -15,7 +15,6 @@ use gpui_kit::{
   },
   div,
   prelude::FluentBuilder,
-  px, relative,
 };
 use mako_config::DocsTab;
 use mako_docs::{Notes, Problem, Saved, notes::STARTER};
@@ -30,9 +29,17 @@ use crate::{
   markdown::{Document, View},
   screens::Screen,
   scroll,
-  ui::{self, button, choice, empty::empty, field::text_area, link, main_button},
+  ui::{
+    self, button, choice,
+    empty::empty,
+    field::{self, text_area},
+    link, main_button,
+    notice::{self, Tone},
+    question::{self, Asking},
+    row,
+    section::{boxed, panel, panel_header, panel_title},
+  },
   updates::Action,
-  widget::{heading, panel, panel_header},
 };
 
 /// How many blocks of long notes show before the user asks for more.
@@ -182,7 +189,7 @@ impl Mako {
     // A save on its way goes on to the end, and then Mako leaves.
     if edit.saving.is_none() {
       edit.ask = Some(Ask::Leave);
-      window.focus(&self.docs.notes.answer, cx);
+      self.docs.notes.asking.ask(window, cx);
     }
     cx.notify();
     false
@@ -220,16 +227,16 @@ impl Mako {
     let can_edit =
       has_folder && notes.edit.is_none() && matches!(&notes.seen, Some(Ok(seen)) if !seen.notes.is_empty());
     let head = panel_header(palette)
-      .child(heading("Notes", 13.0, palette))
+      .child(panel_title(None, "Notes", palette))
       .when(can_edit, |head| {
         head.child(
           button("edit-notes", "Edit", palette)
             .ml_auto()
             .on_click(cx.listener(|this, _, window, cx| this.edit_notes(window, cx)))
             .tooltip(ui::tooltip("Press e to edit", palette))
-            .track_focus(&notes.focus)
             .child("Edit")
-            .test_support(),
+            .test_support()
+            .track_focus(&notes.focus),
         )
       });
     let panel = panel(palette).child(head);
@@ -239,7 +246,7 @@ impl Mako {
     let panel = panel.children(
       problems
         .into_iter()
-        .map(|problem| problem.mt(px(16.0)).mx(px(20.0)).test_support()),
+        .map(|problem| problem.mt(ui::gap::GROUP).mx(ui::gap::EDGE).test_support()),
     );
     match (&notes.edit, &notes.seen) {
       (Some(edit), _) => panel.child(self.notes_editor(edit, cx)),
@@ -354,12 +361,11 @@ impl Mako {
     let choice = |id: &'static str, label: &'static str, act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
       button(id, label, palette)
         .on_click(cx.listener(move |this, _, window, cx| act(this, window, cx)))
-        .when(id == "notes-go-on", |button| {
-          button.track_focus(&self.docs.notes.answer)
-        })
-        .px(px(16.0))
         .child(label)
         .test_support()
+        .when(id == "notes-go-on", |button| {
+          button.track_focus(self.docs.notes.asking.answer())
+        })
     };
     let save: fn(&mut Self, &mut Window, &mut Context<Self>) = Self::save_notes;
     let discard = |label| choice("notes-discard", label, Self::close_notes);
@@ -368,6 +374,9 @@ impl Mako {
         edit.ask = None;
         if edit.leave.take() == Some(Leave::News) {
           window.focus(&this.banner.news, cx);
+        } else if edit.preview.is_some() {
+          // The text does not show, so it cannot take the keyboard.
+          window.focus(&this.docs.notes.focus, cx);
         } else {
           edit.field.update(cx, |field, cx| field.focus(window, cx));
         }
@@ -392,46 +401,23 @@ impl Mako {
         keep_writing,
       ],
     };
-    div()
-      .id("notes-ask")
-      .aria_label(format!("{title}. {body}"))
-      .border_2()
-      .border_color(palette.warn)
-      .flex()
-      .flex_col()
-      .gap(px(10.0))
-      .line_height(relative(1.4))
-      .mt(px(16.0))
-      .mx(px(20.0))
-      .px(px(16.0))
-      .py(px(14.0))
-      .role(Role::AlertDialog)
-      .child(div().text_color(palette.warn).child(title))
-      .child(body)
+    question::question("notes-ask", Tone::Warning, title, [body], palette)
+      .mt(ui::gap::GROUP)
+      .mx(ui::gap::EDGE)
       .children(two.map(|texts| {
         div()
           .flex()
           .flex_wrap()
-          .gap(px(12.0))
+          .gap(ui::gap::ROW)
           .children(texts.map(|(title, text)| {
-            div()
-              .border_2()
-              .border_color(palette.grid)
+            boxed(palette.grid, palette)
               .flex_1()
               .min_w(palette.text_width(240.0))
               .max_w_full()
-              .px(px(10.0))
-              .py(px(8.0))
-              .child(div().text_color(palette.strong).child(title))
-              .child(
-                div()
-                  .text_color(palette.muted)
-                  .text_size(palette.text_size(18.0))
-                  .child(text),
-              )
+              .child(row::words(title, text, palette))
           }))
       }))
-      .child(div().flex().flex_wrap().gap(px(8.0)).children(buttons))
+      .child(notice::buttons(buttons))
       .test_support()
   }
 
@@ -445,7 +431,9 @@ impl Mako {
         "It leaves the file alone. Open the docs folder to look at it.".to_owned(),
       ),
       // The box above has these words already.
-      Problem::Full | Problem::Gone | Problem::ReadOnly if self.docs_folder.has_problem() => return div().h(px(16.0)),
+      Problem::Full | Problem::Gone | Problem::ReadOnly if self.docs_folder.has_problem() => {
+        return div().h(ui::gap::GROUP);
+      }
       Problem::TooLarge(_) => (
         format!("{FILE} is too large for Mako to open"),
         "It is over 1 MB. Open it in another program.".into(),
@@ -461,29 +449,13 @@ impl Mako {
     };
     let is_question = *problem == Problem::Unanswered;
     div().child(
-      div()
-        .id("notes-blocked")
-        .aria_label(format!("{title}. {body}"))
-        .border_2()
-        .border_color(palette.warn)
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .items_start()
-        .line_height(relative(1.4))
-        .m(px(20.0))
-        .px(px(16.0))
-        .py(px(12.0))
-        .role(Role::Alert)
-        .child(div().max_w_full().text_color(palette.warn).child(title))
-        .child(div().max_w_full().child(body))
-        .when(is_question, |notice| {
-          notice.child(
-            button("docs-answer", "Open Servers", palette)
-              .on_click(cx.listener(|this, _, window, cx| this.go(Screen::Servers, window, cx)))
-              .child("Open Servers")
-              .test_support(),
-          )
+      notice::notice("notes-blocked", Tone::Warning, title, [body], palette)
+        .m(ui::gap::EDGE)
+        .when(is_question, |blocked| {
+          blocked.child(notice::buttons([button("docs-answer", "Open Servers", palette)
+            .on_click(cx.listener(|this, _, window, cx| this.go(Screen::Servers, window, cx)))
+            .child("Open Servers")
+            .test_support()]))
         })
         .test_support(),
     )
@@ -520,16 +492,7 @@ impl Mako {
       .flex()
       .flex_col()
       .child(
-        div()
-          .border_b_2()
-          .border_color(palette.grid)
-          .flex()
-          .flex_wrap()
-          .gap_x(px(16.0))
-          .gap_y(px(8.0))
-          .items_center()
-          .px(px(20.0))
-          .py(px(12.0))
+        panel_header(palette)
           .child(
             ui::choices(views, false, palette)
               .id("notes-views")
@@ -537,28 +500,28 @@ impl Mako {
               .role(Role::Group),
           )
           .child(
-            div()
-              .id("notes-status")
-              .aria_label(status.clone())
-              .role(Role::Status)
-              .text_color(if is_warning { palette.warn } else { palette.muted })
-              .child(ui::signs::status(status, is_warning && !is_deleted))
-              .test_support(),
+            field::status(
+              "notes-status",
+              status,
+              is_warning && !is_deleted,
+              if is_warning { palette.warn } else { palette.muted },
+            )
+            .test_support(),
           ),
       )
       .child(match &edit.preview {
         Some(document) => div()
           .id("notes-preview")
           .aria_label("Preview of the notes")
-          .pt(px(16.0))
-          .px(px(20.0))
+          .pt(ui::gap::GROUP)
+          .px(ui::gap::EDGE)
           .role(Role::Group)
           .child(self.notes_view("preview", cx).render(document, self.docs.notes.count))
           .children(self.notes_more(document, cx))
           .into_any_element(),
         None => div()
-          .pt(px(16.0))
-          .px(px(20.0))
+          .pt(ui::gap::GROUP)
+          .px(ui::gap::EDGE)
           .child(
             div()
               .when_some(palette.face.code, Styled::font_family)
@@ -581,45 +544,43 @@ impl Mako {
           .into_any_element(),
       })
       .child(
-        div()
-          .line_height(relative(1.4))
-          .pt(px(10.0))
-          .px(px(20.0))
-          .text_color(palette.muted)
-          .text_size(palette.text_size(18.0))
-          .child(
-            "Markdown: # heading, **bold**, - list, - [ ] task, `code`. A blank line starts a new paragraph. Tab moves \
-             on, and Esc goes to the buttons.",
-          ),
+        row::hint(
+          "Markdown: # heading, **bold**, - list, - [ ] task, `code`. A blank line starts a new paragraph. Tab moves \
+           on, and Esc goes to the buttons.",
+          palette,
+        )
+        .pt(ui::gap::WORD)
+        .px(ui::gap::EDGE),
       )
       .children(edit.ask.as_ref().map(|ask| self.notes_ask(edit, ask, cx)))
       .child(
         div()
           .flex()
           .flex_wrap()
-          .gap(px(8.0))
-          .px(px(20.0))
-          .py(px(16.0))
+          .gap(ui::gap::WORD)
+          .px(ui::gap::EDGE)
+          .py(ui::gap::GROUP)
           .child(
             main_button("save-notes", "Save", palette)
-              .px(px(16.0))
-              .track_focus(&self.docs.notes.focus)
               .when(!can_save, |button| ui::off(button, palette))
               .on_click(cx.listener(|this, _, window, cx| this.save_notes(window, cx)))
               .child("Save")
               .test_support()
+              .track_focus(&self.docs.notes.focus)
               .a11y_disabled(!can_save),
           )
           .child(
             button("cancel-notes", cancel, palette)
               .on_click(cx.listener(move |this, _, window, cx| {
                 match &mut this.docs.notes.edit {
-                  Some(edit) if edit.is_dirty(cx) && edit.saving.is_none() => edit.ask = Some(Ask::Discard),
+                  Some(edit) if edit.is_dirty(cx) && edit.saving.is_none() => {
+                    edit.ask = Some(Ask::Discard);
+                    this.docs.notes.asking.ask(window, cx);
+                  }
                   _ => this.close_notes(window, cx),
                 }
                 cx.notify();
               }))
-              .px(px(16.0))
               .when(is_saving, |button| ui::off(button, palette))
               .child(cancel)
               .test_support()
@@ -645,24 +606,18 @@ impl Mako {
   fn notes_read(&self, seen: &Seen, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let body = div().children(self.docs.notes.line.clone().map(|line| {
-      div()
+      panel_header(palette)
         .id("notes-line")
         .aria_label(line.clone())
-        .border_b_2()
-        .border_color(palette.grid)
-        .line_height(relative(1.4))
-        .px(px(20.0))
-        .py(px(10.0))
         .role(Role::Status)
-        .text_color(palette.muted)
-        .child(line)
+        .child(row::hint(line, palette))
         .test_support()
     }));
     if !seen.notes.is_empty() {
       return body.child(
         div()
-          .px(px(20.0))
-          .py(px(16.0))
+          .px(ui::gap::EDGE)
+          .py(ui::gap::GROUP)
           .child(
             self
               .notes_view("notes", cx)
@@ -672,27 +627,19 @@ impl Mako {
       );
     }
     body.child(
-      div()
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .items_start()
-        .line_height(relative(1.4))
-        .px(px(20.0))
-        .py(px(28.0))
-        .child(div().text_color(palette.strong).child("No notes yet for this host"))
-        .child(div().max_w_full().text_color(palette.muted).child(
-          "Write what a machine cannot know: what this host is for and how to fix it. The page starts with four \
-           headings.",
-        ))
-        .child(
-          main_button("start-notes", "Start the notes", palette)
-            .on_click(cx.listener(|this, _, window, cx| this.edit_notes(window, cx)))
-            .px(px(16.0))
-            .track_focus(&self.docs.notes.focus)
-            .child("Start the notes")
-            .test_support(),
-        ),
+      empty(
+        "notes-none",
+        "No notes yet for this host",
+        "Write what a machine cannot know: what this host is for and how to fix it. The page starts with four headings.",
+        palette,
+      )
+      .child(
+        main_button("start-notes", "Start the notes", palette)
+          .on_click(cx.listener(|this, _, window, cx| this.edit_notes(window, cx)))
+          .child("Start the notes")
+          .test_support()
+          .track_focus(&self.docs.notes.focus),
+      ),
     )
   }
 
@@ -751,6 +698,15 @@ impl Mako {
     cx.notify();
   }
 
+  /// Gives the keyboard to a question that comes once a save ended. Somebody who still types keeps it, or the next
+  /// letters would be lost.
+  fn show_late_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let was_full = self.docs.notes.drawings.full.take().is_some();
+    if was_full || !self.docs.is_typing(window, cx) {
+      self.docs.notes.asking.ask(window, cx);
+    }
+  }
+
   fn show_preview(&mut self, is_preview: bool, window: &mut Window, cx: &mut Context<Self>) {
     let Some(edit) = &mut self.docs.notes.edit else {
       return;
@@ -801,7 +757,7 @@ impl Mako {
       Ok(theirs) => theirs,
       Err(problem) => {
         edit.ask = Some(Ask::Failed(problem));
-        return;
+        return self.show_late_ask(window, cx);
       }
     };
     if keeps_mine {
@@ -812,6 +768,7 @@ impl Mako {
     } else if mine.as_ref() != Some(&field.read(cx).value()) {
       // The user went on writing meanwhile, and those words are in no file.
       edit.ask = Some(Ask::Conflict(theirs));
+      self.show_late_ask(window, cx);
     } else {
       self.docs.notes.drop_look(cx.background_executor().now());
       self.docs.notes.seen = Some(Ok(Seen {
@@ -892,10 +849,8 @@ impl Mako {
       Ok(Err(changed)) => edit.ask = Some(Ask::Conflict(changed)),
       Err(problem) => edit.ask = Some(Ask::Failed(problem)),
     }
-    if self.docs.notes.edit.as_ref().is_some_and(|edit| edit.ask.is_some())
-      && self.docs.notes.drawings.full.take().is_some()
-    {
-      window.focus(&self.docs.notes.answer, cx);
+    if self.docs.notes.edit.as_ref().is_some_and(|edit| edit.ask.is_some()) {
+      self.show_late_ask(window, cx);
     }
     cx.notify();
   }
@@ -936,9 +891,10 @@ impl Mako {
 }
 
 pub struct NotesScreen {
-  answer: FocusHandle,
   /// When Mako last asked for the notes, and whether the answer is on its way.
   asked: Option<(Instant, bool)>,
+  /// The keyboard while Mako asks what to do with the text.
+  asking: Asking,
   /// The block of code that was copied last.
   pub(crate) copied: Option<String>,
   count: usize,
@@ -957,8 +913,8 @@ pub struct NotesScreen {
 impl NotesScreen {
   pub fn new(cx: &App) -> Self {
     Self {
-      answer: cx.focus_handle().tab_index(0).tab_stop(true),
       asked: None,
+      asking: Asking::new(cx),
       copied: None,
       count: BLOCKS,
       drawings: Drawings::default(),

@@ -130,7 +130,7 @@ mod software {
   fn it_keeps_the_place_and_the_search_when_a_new_look_comes() {
     let mut stage = stage(listed(debian(250)));
     stage.click("software-open");
-    stage.press(&["pagedown", "pagedown", "pagedown"]);
+    stage.press(&["pagedown"; 4]);
     let place = |stage: &mut Stage| stage.find("program lib0050 apt".into()).unwrap().bounds();
     let before = place(&mut stage);
     let mut newer = debian(250);

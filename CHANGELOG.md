@@ -46,6 +46,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Alerts now has tabs for open alerts, rules, destinations, hosts and the watcher. A tab shows "!" when something behind
   it needs a look, and a pen while a form there is not saved. A box above the tabs says how the watcher does. When Mako
   asks there before it removes or drops something, the keyboard starts on the button that changes nothing.
+- When Mako asks before your notes, an entry or a comment in a change log get lost, the keyboard now starts on "Keep
+  writing". In the form of an entry, each mistake stands under its own field.
 - The tabs of graphs, panels and docs now answer the same keys as those of Alerts and Options: Left, Right, Home and End
   go to the others, and Tab stops once in each row. Home and End scroll the docs of a host after you click beside them.
 - Overview now starts with a box for each graph. The line at the top of a box names the graph and the host with the

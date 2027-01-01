@@ -83,6 +83,13 @@ impl Lab {
     lab
   }
 
+  /// Waits until this button has the keyboard.
+  pub fn has_keyboard(&mut self, id: &'static str) {
+    self.stage.wait(id, |stage| {
+      stage.find(id.into()).and_then(|button| button.focused()) == Some(true)
+    });
+  }
+
   pub fn log(&self) -> String {
     std::fs::read_to_string(self.docs.path().join("box/log.md")).unwrap_or_default()
   }
@@ -550,6 +557,40 @@ fn it_follows_what_happens_to_the_file() {
       .is_some_and(|words| words.starts_with("notes.md is too large"))
   });
   lab.stage.save("notes-large");
+}
+
+#[test]
+fn it_gives_the_keyboard_to_the_answer_that_loses_nothing() {
+  let mut lab = Lab::new(1200.0, Some("One\n"));
+  lab.start("edit-notes");
+  lab.stage.write("Mine ");
+  lab.stage.click("cancel-notes");
+  lab.has_keyboard("notes-go-on");
+  lab.stage.save("notes-discard");
+  lab.stage.press(&["enter"]);
+  assert!(!lab.stage.shows("notes-ask"));
+  lab.stage.write("more ");
+  assert_eq!(lab.text(), "Mine more One\n");
+  // The preview has no text to go back to.
+  lab.stage.click("Preview");
+  lab.stage.click("cancel-notes");
+  lab.has_keyboard("notes-go-on");
+  lab.stage.press(&["enter"]);
+  lab.has_keyboard("save-notes");
+  lab.stage.click("Write");
+  // A save that fails takes the keyboard from nobody who types.
+  let away = lab.docs.path().with_extension("away");
+  std::fs::rename(lab.docs.path(), &away).unwrap();
+  lab
+    .stage
+    .press(&[if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }]);
+  lab.ask();
+  let before = lab.text().len();
+  lab.stage.write("still ");
+  assert_eq!(lab.text().len(), before + "still ".len());
+  lab.stage.press(&["escape", "enter"]);
+  lab.has_keyboard("notes-go-on");
+  std::fs::rename(&away, lab.docs.path()).unwrap();
 }
 
 #[test]
