@@ -19,6 +19,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   of the panels of each host. A file from an older version still opens, and leaves those as they are here.
 - Latency and Load now have panels of their own on the page of a host, each with a graph. Move, size and hide them like
   the others, with the keys 7 and 8. A layout that you saved gets both in a new row under Network.
+- On the page of a host that reports a temperature for each core, each core now shows its own, in another color from
+  85 °C. The top of the CPU panel names the hottest core.
 - On Linux, the color of the orb now also shows in the dock, and stays there when Mako quits. GNOME takes about
   eight seconds to show it. An AppImage has no launcher of its own, so any color but Mako green adds Mako to the app
   menu, and Mako green takes it out again.

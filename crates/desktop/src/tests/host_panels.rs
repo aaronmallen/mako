@@ -9,20 +9,20 @@ const ALONE: &str = "layout = [[['cpu'],['gpu']], [['memory'],['storage']], [['n
 const HEAD: f32 = 68.0;
 
 impl Stage {
-  /// From the top of a panel to its graph.
-  fn head(&mut self, panel: &str) -> f32 {
-    let top = self.area(&format!("panel-{panel}")).top();
-    (self.area(&format!("chart-{panel}")).top() - top).into()
-  }
-
   /// A part whose id is a name and a number.
-  fn numbered(&mut self, name: &'static str, at: usize) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+  pub(super) fn numbered(&mut self, name: &'static str, at: usize) -> gpui_kit::Bounds<gpui_kit::Pixels> {
     self
       .cx
       .update_window(self.window, |_, window, _| {
         window.find(gpui_kit::ElementId::from((name, at))).bounds()
       })
       .unwrap()
+  }
+
+  /// From the top of a panel to its graph.
+  fn head(&mut self, panel: &str) -> f32 {
+    let top = self.area(&format!("panel-{panel}")).top();
+    (self.area(&format!("chart-{panel}")).top() - top).into()
   }
 }
 

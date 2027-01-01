@@ -4,6 +4,8 @@ use super::*;
 const CORE_SIDE: Pixels = px(6.0);
 /// The least width of a core.
 const CORE_WIDTH: f32 = 116.0;
+/// The least width of a core with its temperature.
+const CORE_WIDTH_WITH_TEMPERATURE: f32 = 168.0;
 /// The most cores beside each other.
 const MOST_COLUMNS: f32 = 8.0;
 /// The least width of a panel whose title, choices and values stand on one line.
@@ -16,7 +18,14 @@ impl Mako {
     // The columns reach from edge to edge, with a gap between two. In a wide panel the bars need more than the least.
     let gap = f32::from(ui::gap::ROW);
     let room = width - 2.0 * f32::from(ui::gap::EDGE - CORE_SIDE) + gap;
-    let columns = (room / (CORE_WIDTH * scale + gap)).floor().clamp(1.0, MOST_COLUMNS) as u16;
+    // Empty on a host that reports none for each core.
+    let temperatures = snapshot.core_temperatures();
+    let least = if temperatures.is_empty() {
+      CORE_WIDTH
+    } else {
+      CORE_WIDTH_WITH_TEMPERATURE
+    };
+    let columns = (room / (least * scale + gap)).floor().clamp(1.0, MOST_COLUMNS) as u16;
     let name = host.host().name().clone();
     let cores = snapshot.cores();
     let graph = self
@@ -39,6 +48,8 @@ impl Mako {
         self.live_chart(Panel::Cpu, vec![self.usage(host, "CPU", values)], cx)
       }
     };
+    let warmth = |core: usize| temperatures.get(core).copied().flatten();
+    let degrees = |celsius| format::temperature(celsius, self.settings.temperature());
     let muted = |text: String| div().text_color(palette.muted).child(text);
     let caption = match graph {
       CpuGraph::Busiest => {
@@ -64,7 +75,8 @@ impl Mako {
         )
       }
       CpuGraph::Core(core) => muted(format!(
-        "Graph shows core c{core}. Click it again to go back to the total"
+        "Graph shows core c{core}{}. Click it again to go back to the total",
+        warmth(core).map_or_else(String::new, |celsius| format!(", now at {}", degrees(celsius)))
       )),
       CpuGraph::Total => muted("Graph shows the total. Click a core to graph it".into()),
     };
@@ -75,7 +87,12 @@ impl Mako {
       } else {
         CpuGraph::Core(core)
       };
-      line_toggle(("core", core), format!("Graph core {core}"), is_shown, palette)
+      let celsius = warmth(core);
+      let label = format!(
+        "Graph core {core}{}",
+        celsius.map_or_else(String::new, |celsius| format!(", {}", degrees(celsius)))
+      );
+      line_toggle(("core", core), label, is_shown, palette)
         .on_click({
           let set_graph = set_graph.clone();
           cx.listener(move |this, _, _, cx| {
@@ -97,6 +114,25 @@ impl Mako {
             .text_right()
             .child(format::percent(percent)),
         )
+        .when(!temperatures.is_empty(), |cell| {
+          let color = if celsius.is_some_and(is_hot) {
+            palette.warn
+          } else {
+            palette.muted
+          };
+          // Each place is as wide as three digits, also with no reading, so that the bars stay in line.
+          cell.child(
+            div()
+              .id(("core-temperature", core))
+              .flex_none()
+              .text_color(color)
+              .text_right()
+              .whitespace_nowrap()
+              .child(div().h_0().invisible().child(degrees(100.0)))
+              .children(celsius.map(degrees))
+              .test_support(),
+          )
+        })
         .test_support()
     };
     let switch = (!cores.is_empty()).then(|| {
@@ -112,7 +148,33 @@ impl Mako {
       let below = div().flex().flex_wrap().gap(ui::gap::WORD).w_full();
       (name, Some(below.children(model).children(switch)))
     };
-    let head = self.panel_head(name, snapshot.cpu_temperature(), Some(format::percent(snapshot.cpu())));
+    let temperature = snapshot.cpu_temperature().map(|celsius| {
+      let text = degrees(celsius);
+      if temperatures.is_empty() {
+        return text.into_any_element();
+      }
+      // The highest reading is that of a core or that of the whole CPU.
+      let hottest = temperatures.iter().position(|core| *core == Some(celsius));
+      let text = hottest.map_or_else(|| text.clone(), |core| format!("hottest c{core} {text}"));
+      div()
+        .id("cpu-temperature")
+        .aria_label(text.clone())
+        .role(Role::Group)
+        // In a narrow panel it takes a second line, which fits in the head.
+        .line_height(relative(1.2))
+        .min_w(px(0.0))
+        .text_right()
+        .tooltip(ui::tooltip(
+          "This host reports a temperature for each core. This is the highest",
+          palette,
+        ))
+        // With room for the longest, so that another core moves nothing.
+        .w(palette.text_width(150.0))
+        .child(text)
+        .test_support()
+        .into_any_element()
+    });
+    let head = self.panel_head(name, temperature, Some(format::percent(snapshot.cpu())));
     let words = if cores.is_empty() {
       muted("This host does not report each core over SSH.".into())
     } else {
@@ -137,5 +199,26 @@ impl Mako {
           })
           .child(words.text_size(ui::text::HINT)),
       )
+  }
+}
+
+/// Whether a core is as hot as what the ready-made alert warns of, by the whole number that shows in °C.
+fn is_hot(celsius: f64) -> bool {
+  celsius.round() >= Starter::HOT
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod is_hot {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_rounds_before_it_compares() {
+      assert_eq!([84.4, 84.5, 85.0].map(is_hot), [false, true, true]);
+    }
   }
 }

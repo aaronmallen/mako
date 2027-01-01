@@ -713,6 +713,7 @@ mod app_counts;
 mod approvals;
 mod change_log;
 mod changes;
+mod core_temperatures;
 mod docs;
 mod docs_folder;
 mod drawn_names;

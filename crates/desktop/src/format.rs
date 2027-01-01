@@ -207,7 +207,8 @@ pub fn temperature(celsius: f64, unit: Temperature) -> String {
     Temperature::Kelvin => " K",
     Temperature::Rankine => "°R",
   };
-  format!("{:.0}{sign}", unit.from_celsius(celsius))
+  // `{:.0}` alone would make 84 of 84.5.
+  format!("{:.0}{sign}", unit.from_celsius(celsius).round())
 }
 
 pub fn time(at: i64, clock: &Clock) -> String {
@@ -527,6 +528,12 @@ mod tests {
     fn it_converts_from_celsius() {
       assert_eq!(temperature(61.0, Temperature::Fahrenheit), "142°F");
       assert_eq!(temperature(61.0, Temperature::Kelvin), "334 K");
+    }
+
+    #[test]
+    fn it_rounds_a_half_up() {
+      let shown = [84.4, 84.5, 85.0].map(|celsius| temperature(celsius, Temperature::Celsius));
+      assert_eq!(shown, ["84°C", "85°C", "85°C"]);
     }
   }
 

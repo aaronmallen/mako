@@ -7,7 +7,9 @@ impl Mako {
     let value = busiest.map_or_else(|| "n/a".into(), |gpu| format::percent(gpu.usage()));
     let header = self.panel_head(
       div().children(self.panel_heading(Panel::Gpu, snapshot, cx)),
-      busiest.and_then(|gpu| gpu.temperature()),
+      busiest
+        .and_then(|gpu| gpu.temperature())
+        .map(|celsius| format::temperature(celsius, self.settings.temperature()).into_any_element()),
       (!snapshot.gpus_pending()).then_some(value),
     );
     if busiest.is_none() {

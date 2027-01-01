@@ -22,7 +22,8 @@ use gpui_kit::{
 };
 use mako_config::{DiskScale, GraphSmoothing, Host, Layout, NetworkScale, Panel, SourceType};
 use mako_model::{
-  App as Application, AppState, CacheType, DiskUse, Interface, ItemId, Latency, Metric, Process, Snapshot, Tasks,
+  App as Application, AppState, CacheType, DiskUse, Interface, ItemId, Latency, Metric, Process, Snapshot, Starter,
+  Tasks,
 };
 use mako_monitor::{Agent, HostState, LIVE_WINDOW_MS, Sample, Status};
 use mako_sources::Stop;
@@ -827,9 +828,8 @@ impl Mako {
   }
 
   /// The head of a panel with a graph: what belongs to its name, and its values at the right of the first line.
-  fn panel_head(&self, name: Div, temperature: Option<f64>, value: Option<String>) -> Div {
+  fn panel_head(&self, name: Div, temperature: Option<AnyElement>, value: Option<String>) -> Div {
     let palette = &self.palette;
-    let temperature = temperature.map(|celsius| format::temperature(celsius, self.settings.temperature()));
     graph_header()
       .items_start()
       .child(
@@ -849,10 +849,12 @@ impl Mako {
           .flex_none()
           .gap(ui::gap::ROW)
           .items_center()
+          // Leaves room for the name in a narrow panel.
+          .max_w(relative(0.75))
           .min_h(scaled(52.0))
           .text_color(palette.muted)
           .children(temperature)
-          .children(value.map(|value| self.reading(value))),
+          .children(value.map(|value| self.reading(value).flex_none())),
       )
   }
 
