@@ -92,6 +92,9 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - The error for an address that Mako cannot use no longer repeats the address, which can hold a password or a key.
 - When an agent cannot open or save its change log, it no longer tells other computers the path of that file, which can
   hold your user name. Update the agents on your hosts for it.
+- When others could read the key of an agent, `mako-agent approvals` and the other commands now tell you to delete it,
+  so that the agent makes a new one. They only told you to close the folder, and the agent kept a key that others may
+  know.
 
 ## [26.12.4] - 2026-12-31
 

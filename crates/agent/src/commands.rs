@@ -632,9 +632,15 @@ fn trouble(folder: &Path, trouble: Trouble, command: &str) -> Reply {
       }
     ),
     Trouble::Refused(Refusal::Foreign(path)) => foreign(folder, &path, command),
-    Trouble::Refused(Refusal::Key(_) | Refusal::Open(_)) => format!(
-      "others can write to {shown}, or read the key of the agent in it, so the agent offers no approval.\nOn Linux and \
-       macOS: {}, and {} on the files in it.\nOn macOS also: {}, which takes away access lists.\n\
+    Trouble::Refused(Refusal::Key(path)) => format!(
+      "others can read or write {}, so the key of the agent in it is no secret, and the agent offers no approval. Do \
+       not only close the file, since somebody may have a copy.\nStop the agent, delete that file and start the agent \
+       again. It then makes a new key, and each Mako that it approved has to ask again.\nUntil then it goes on showing \
+       its stats with the old key.",
+      path.display()
+    ),
+    Trouble::Refused(Refusal::Open(_)) => format!(
+      "others can write to {shown}, so the agent offers no approval.\nOn Linux and macOS: {}, and {} on the files in it.\nOn macOS also: {}, which takes away access lists.\n\
        On Windows: in the Security tab of the folder, leave only the user that the agent runs as, SYSTEM and \
        Administrators.\nThen restart the agent.",
       whole(&format!("chmod 700 {}", quote(&folder.to_string_lossy()))),
@@ -862,6 +868,22 @@ mod tests {
 
   mod trouble {
     use super::*;
+
+    #[test]
+    fn it_asks_for_a_new_key_when_others_could_read_the_old_one() {
+      let folder = Path::new("state");
+      let trouble = |refusal| {
+        let said = super::super::trouble(folder, Trouble::Refused(refusal), "approvals").text;
+        // The lines can break anywhere.
+        said.split_whitespace().collect::<Vec<_>>().join(" ")
+      };
+      let said = trouble(Refusal::Key(folder.join("identity.json")));
+      let file = folder.join("identity.json").display().to_string();
+      assert!(said.contains(&file) && said.contains("delete that file"), "{said}");
+      assert!(!said.contains("chmod"), "{said}");
+      let said = trouble(Refusal::Open(folder.into()));
+      assert!(said.contains("chmod 700") && !said.contains("delete"), "{said}");
+    }
 
     #[test]
     fn it_says_which_of_two_versions_is_the_older_one() {
