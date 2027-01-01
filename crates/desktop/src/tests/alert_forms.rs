@@ -114,6 +114,17 @@ impl Lab {
     self.watcher.script().reaction = Reaction::Say(answer);
   }
 
+  /// Saves the form, and waits until the watcher heard it. The form goes once the watcher shows a setup with the change.
+  pub(super) fn send(&mut self, answer: Answer) {
+    let changes = self.sent();
+    self.say(answer);
+    self.stage.click("alert-form-save");
+    let watcher = &self.watcher;
+    self
+      .stage
+      .wait("nothing went out", |_| asked(watcher, "\"type\":\"change\"") > changes);
+  }
+
   /// How many changes went out.
   pub(super) fn sent(&self) -> usize {
     asked(&self.watcher, "\"type\":\"change\"")

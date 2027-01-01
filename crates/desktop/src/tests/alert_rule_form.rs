@@ -64,13 +64,7 @@ impl Lab {
   /// Saves the rule, shows the setup with it as a watcher does, and waits until the form is gone. The watcher calls each
   /// rule that it saves 40.
   fn save_rule(&mut self) {
-    let changes = self.sent();
-    self.say(saved_as(id(40), Some(1)));
-    self.stage.click("alert-form-save");
-    let watcher = &self.watcher;
-    self
-      .stage
-      .wait("nothing went out", |_| asked(watcher, "\"type\":\"change\"") > changes);
+    self.send(saved_as(id(40), Some(1)));
     let sent: serde_json::Value = serde_json::from_str(&self.last_sent()).unwrap();
     let edit = &sent["instruction"]["edit"]["rule"];
     let rule = edit.get("add").unwrap_or_else(|| &edit["replace"]["value"]);
@@ -292,14 +286,13 @@ fn it_changes_a_latency_rule_after_the_watcher_returns_it() {
   lab.fill("rule-name", "Mine");
   lab.fill("rule-limit", "99");
   assert!(lab.sentence().contains("Latency over 99 ms for 12 minutes"));
-  lab.say(saved_as(id(40), Some(2)));
-  lab.stage.click("alert-form-save");
-  lab.pass("the form stays", |stage| !stage.shows("alert-form"));
+  lab.send(saved_as(id(40), Some(2)));
   assert!(lab.last_sent().contains(r#""limit":99.0,"metric":"latency""#));
   let sent: serde_json::Value = serde_json::from_str(&lab.last_sent()).unwrap();
   let changed: Rule = serde_json::from_value(sent["instruction"]["edit"]["rule"]["replace"]["value"].clone()).unwrap();
   list.setup.rules[2] = list.setup.rules[2].changed(changed);
   lab.show(list);
+  lab.pass("the form stays", |stage| !stage.shows("alert-form"));
   lab.pass("the edit did not come", |stage| {
     stage.label(&row).is_some_and(|s| s.contains("Mine"))
   });
@@ -312,8 +305,8 @@ fn it_changes_a_latency_rule_after_the_watcher_returns_it() {
   lab
     .stage
     .click(SharedString::from(format!("rule-remove-{}", String::from(id(40)))));
-  lab.say(saved_as(id(40), None));
-  lab.stage.click("alert-form-save");
+  lab.send(saved_as(id(40), None));
+  lab.show(watching());
   lab.pass("the form stays", |stage| !stage.shows("alert-form"));
   assert!(lab.last_sent().contains(r#""rule":{"remove""#));
 }
@@ -854,7 +847,7 @@ fn it_says_which_alerts_end_and_settles_a_clash() {
   lab.alerts_on("Host down");
   let theirs = Rule::new("Theirs", down, RuleHosts::Some(vec![id(1)]), Vec::new(), None);
   let theirs = list.setup.rules[0].changed(theirs);
-  lab.say(refused(EditRefusal::Moved(Some(ShownItem::Rule(theirs)))));
+  lab.say(refused(EditRefusal::Moved(Some(ShownItem::Rule(theirs.clone())))));
   lab.stage.click("alert-form-save");
   lab.box_says("Another Mako changed the rule while this form was open");
   let pane = |stage: &mut Stage, index: usize| {
@@ -873,8 +866,17 @@ fn it_says_which_alerts_end_and_settles_a_clash() {
   lab.stage.save("rule-form-clash");
   lab.say(saved_as(id(20), Some(3)));
   lab.stage.click("notice-Keep mine");
+  let watcher = &lab.watcher;
+  lab
+    .stage
+    .wait("nothing went out", |_| asked(watcher, "\"version\":2") == 1);
+  let longer = Condition::HostDown {
+    minutes: 7,
+  };
+  let mine = Rule::new("Down", longer, RuleHosts::Every, vec![id(10)], None);
+  list.setup.rules = vec![theirs.changed(mine)];
+  lab.show(list);
   lab.pass("the form stays", |stage| !stage.shows("alert-form"));
-  assert_eq!(asked(&lab.watcher, "\"version\":2"), 1);
 }
 
 #[test]

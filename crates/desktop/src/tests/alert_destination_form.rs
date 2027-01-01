@@ -326,8 +326,6 @@ fn it_adds_pager_duty_and_asks_for_the_key_again_in_another_region() {
   lab
     .stage
     .wait("it did not go out", |_| asked(watcher, "\"region\":\"eu\"") == 1);
-  // The next click opens a form only once this one is closed.
-  lab.pass("the form stays", |stage| !stage.shows("alert-form"));
 
   let mut list = watching();
   let service = Service::PagerDuty {
@@ -339,6 +337,8 @@ fn it_adds_pager_duty_and_asks_for_the_key_again_in_another_region() {
     .destinations
     .push(Item::new(id(12), Destination::new("Pager duty", service)).map(Destination::shown));
   lab.show(list);
+  // The next click opens a form only once this one is closed.
+  lab.pass("the form stays", |stage| !stage.shows("alert-form"));
   let edit = format!("destination-edit-{}", String::from(id(12)));
   lab.pass("it did not come", |stage| stage.find(edit.clone()).is_some());
   lab.stage.click(edit);
@@ -399,8 +399,6 @@ fn it_adds_sentry_and_says_that_mako_cannot_close_its_issues() {
   lab
     .stage
     .wait("it did not go out", |_| asked(watcher, "\"sentry\":{\"dsn\":") == 1);
-  // The next click opens a form only once this one is closed.
-  lab.pass("the form stays", |stage| !stage.shows("alert-form"));
 
   let mut list = watching();
   let service = Service::Sentry {
@@ -413,6 +411,8 @@ fn it_adds_sentry_and_says_that_mako_cannot_close_its_issues() {
     .destinations
     .push(Item::new(id(12), Destination::new("Errors", service)).map(Destination::shown));
   lab.show(list);
+  // The next click opens a form only once this one is closed.
+  lab.pass("the form stays", |stage| !stage.shows("alert-form"));
   let edit = format!("destination-edit-{}", String::from(id(12)));
   lab.pass("it did not come", |stage| stage.find(edit.clone()).is_some());
   lab.stage.click(edit);
@@ -547,6 +547,12 @@ fn it_completes_or_removes_each_imported_kind() {
     let watcher = &lab.watcher;
     lab.stage.wait("completion", |_| asked(watcher, "\"version\":0") == 1);
     assert_eq!(asked(watcher, &key), 1);
+    let sent: serde_json::Value = serde_json::from_str(watcher.script().heard.last().unwrap()).unwrap();
+    let value = &sent["instruction"]["edit"]["destination"]["replace"]["value"];
+    let complete: Destination = serde_json::from_value(value.clone()).unwrap();
+    let mut list = watching();
+    list.setup.destinations.push(Item::new(id(12), complete.shown()));
+    lab.show(list);
     lab.pass("saved", |stage| {
       stage
         .label("alert-saved")
@@ -594,8 +600,13 @@ fn it_edits_the_name_without_the_secret_and_replaces_the_secret() {
   );
   lab.fill_destination_name("House");
   assert!(!lab.stage.shows("destination-form-moves"));
-  lab.say(saved_as(id(10), Some(2)));
-  lab.stage.click("alert-form-save");
+  lab.send(saved_as(id(10), Some(2)));
+  let service = Service::Discord {
+    address: Some(Secret::new(ADDRESS)),
+  };
+  let house = Destination::new("House", service).shown();
+  list.setup.destinations[0] = list.setup.destinations[0].changed(house);
+  lab.show(list);
   lab.pass("the form stays", |stage| !stage.shows("alert-form"));
   let sent = lab.watcher.script().heard.last().cloned().unwrap();
   assert!(

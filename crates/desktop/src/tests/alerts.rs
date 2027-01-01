@@ -229,6 +229,23 @@ mod open_alerts {
   }
 
   #[test]
+  fn it_lets_go_of_an_old_mark_by_itself() {
+    let mut stage = Stage::new(hosts());
+    stage.open(Screen::Alerts);
+    stage.show_watcher(with(vec![alert(1, 1, 5, down())]));
+    let (mako, ended) = (stage.mako.clone(), with(Vec::new()));
+    stage.cx.update(|cx| {
+      mako.update(cx, |mako, cx| {
+        mako.alerts.show(ended, mako_model::now() - MINUTE, cx);
+        cx.notify();
+      });
+    });
+    stage.draw();
+    assert!(stage.label(&name("alert", 1)).unwrap().contains(", ended at "));
+    stage.wait("the mark stays", |stage| stage.label(&name("alert", 1)).is_none());
+  }
+
+  #[test]
   fn it_marks_what_starts_and_ends_and_keeps_the_focus() {
     let mut stage = Stage::new(hosts());
     stage.open(Screen::Alerts);

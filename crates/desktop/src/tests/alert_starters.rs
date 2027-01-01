@@ -11,6 +11,16 @@ use super::{
 use crate::screens::alerts::Page;
 
 impl Lab {
+  /// Shows a setup with one more starter, which the watcher calls by this number, once the watcher heard of it `times`.
+  fn add(&mut self, mut before: Watching, number: u8, starter: Starter, name: &str, times: usize) {
+    let (watcher, sent) = (&self.watcher, format!("\"name\":\"{name}\",\"starter\":"));
+    self.stage.wait("nothing went out", |_| asked(watcher, &sent) == times);
+    let destinations = before.setup.destinations.iter().map(Item::id).collect();
+    let rule = Item::new(id(number), starter.rule(name, destinations));
+    before.setup.rules.push(rule);
+    self.show(before);
+  }
+
   fn note(&mut self, key: &str) -> Option<String> {
     self.stage.label(&format!("starter-note-{key}"))
   }
@@ -20,6 +30,19 @@ impl Lab {
     self.show(watching);
     self.pass("the box did not change", |stage| {
       stage.label("starters-title").as_deref() == title
+    });
+    self.stage.draw();
+  }
+
+  /// Goes on to when the user has read "Added."
+  fn read(&mut self) {
+    let mako = self.stage.mako.clone();
+    self.stage.cx.update(|cx| {
+      mako.update(cx, |mako, cx| {
+        let watcher = mako.monitor.watcher();
+        mako.alerts.follow(watcher, mako_model::now() + 4000, cx);
+        cx.notify();
+      });
     });
     self.stage.draw();
   }
@@ -105,6 +128,7 @@ fn it_adds_all_and_says_which_failed() {
     with(&[Starter::HostDown, Starter::CpuTemperature, Starter::AppTrouble]),
     Some("1 starter rule is not added"),
   );
+  lab.read();
   lab.pass("what was added stays", |stage| {
     stage.find("starter-add-down".into()).is_none() && stage.find("starters-all".into()).is_none()
   });
@@ -113,9 +137,12 @@ fn it_adds_all_and_says_which_failed() {
   lab.stage.save("starters-one-left");
   lab.watcher.script().answers = [saved_as(id(24), Some(1))].into();
   lab.stage.press(&["enter"]);
+  let three = with(&[Starter::HostDown, Starter::CpuTemperature, Starter::AppTrouble]);
+  lab.add(three, 24, Starter::DiskFull, "Disk nearly full", 2);
   lab.pass("it is not added", |stage| {
     stage.label("starter-note-disk").as_deref() == Some("Added.")
   });
+  lab.read();
   lab.offer(with(&Starter::ALL), None);
   assert_eq!(lab.stage.find("rules-title".into()).unwrap().focused(), Some(true));
 }
@@ -133,7 +160,7 @@ fn it_folds_and_says_what_is_missing() {
       == Some("There is no destination yet. A starter you add now sends nothing until it gets one.")
   });
   list.setup.hosts.clear();
-  lab.show(list);
+  lab.show(list.clone());
   lab.pass("nothing says that there is no host", |stage| {
     stage
       .label("starters-note")
@@ -144,6 +171,7 @@ fn it_folds_and_says_what_is_missing() {
   lab.stage.save("starters-narrow");
   lab.watcher.script().answers = [saved_as(id(20), Some(1))].into();
   lab.stage.click("starter-add-app");
+  lab.add(list, 20, Starter::AppTrouble, "App trouble", 1);
   lab.pass("it is not added", |stage| {
     stage.label("starter-note-app").as_deref() == Some("Added.")
   });
@@ -217,6 +245,7 @@ fn it_says_when_another_mako_was_first() {
   assert_eq!(lab.note("app").as_deref(), Some(note));
   lab.say(saved_as(id(24), Some(1)));
   lab.stage.click("starter-add-disk");
+  // The setup with the rule does not come, and Mako stops waiting for it.
   lab.pass("it is not added", |stage| {
     stage.label("starter-note-disk").as_deref() == Some("Added.")
   });

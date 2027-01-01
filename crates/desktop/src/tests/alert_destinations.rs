@@ -296,8 +296,11 @@ fn it_removes_one_that_no_rule_uses() {
     lab.stage.label("removal-question").as_deref(),
     Some("Remove “Pager”? No rule uses it.")
   );
-  lab.say(saved_as(id(11), None));
-  lab.stage.click("alert-form-save");
+  lab.send(saved_as(id(11), None));
+  let mut list = watching();
+  list.setup.destinations.remove(1);
+  list.destinations.remove(1);
+  lab.show(list);
   lab.pass("the form stays", |stage| !stage.shows("alert-form"));
   assert_eq!(asked(&lab.watcher, "\"remove\""), 1);
 }
