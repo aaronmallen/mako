@@ -307,7 +307,7 @@ mod tests {
   use super::*;
   use crate::{
     agent::stand_in::{Asked, StandIn},
-    recorder,
+    clock, recorder,
   };
 
   /// An agent that offers approval, and a Mako with a key.
@@ -356,9 +356,8 @@ mod tests {
 
     /// Waits until the agent got so many messages.
     async fn heard(&self, count: usize) {
-      while self.agent.script().heard.len() < count {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-      }
+      let what = format!("{count} messages");
+      clock::until(&what, || self.agent.script().heard.len() >= count).await;
     }
   }
 
@@ -399,20 +398,16 @@ mod tests {
       #[tokio::test]
       async fn it_ends_the_connection_at_once_when_cancelled_or_dropped() {
         let lab = Lab::new().await;
-        let gone = async || {
-          while !lab.agent.script().petitions.is_empty() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-          }
-        };
+        let gone = || clock::until("the end of the request", || lab.agent.script().petitions.is_empty());
         let request = lab.ask().await.unwrap();
         assert_eq!(lab.agent.script().petitions.len(), 1);
         drop(request);
-        timeout(Duration::from_secs(5), gone()).await.unwrap();
+        gone().await;
         let request = lab.ask().await.unwrap();
         assert_eq!(lab.agent.script().petitions.len(), 1);
         lab.cancel.cancel();
         assert_eq!(request.end(&lab.cancel).await, RequestEnd::Cancelled);
-        timeout(Duration::from_secs(5), gone()).await.unwrap();
+        gone().await;
         // One that was cancelled before it began sends nothing.
         let heard = lab.agent.script().heard.len();
         assert_eq!(lab.ask().await.unwrap_err(), RequestEnd::Cancelled);
@@ -582,13 +577,13 @@ mod tests {
         let lab = Lab::new().await;
         let mut codes = Vec::new();
         for _ in 0..2 {
+          let asked = Instant::now();
           let request = lab.ask().await.unwrap();
           let petition = lab.agent.script().petitions[0];
           assert_eq!((request.code, request.id), (petition.code, petition.id));
           assert_eq!(petition.key, *lab.key.public());
           assert_eq!(request.certificate, lab.agent.script().certificate.fingerprint());
-          let left = request.deadline - Instant::now();
-          assert!((590..=600).contains(&left.as_secs()));
+          assert!((asked + WAIT..=Instant::now() + WAIT).contains(&request.deadline));
           codes.push(request.code.to_string());
           let shown = format!("{request:?} {}", recorder::text());
           assert!(codes.iter().all(|code| !shown.contains(code)) && !shown.contains(&*lab.key.to_text()));

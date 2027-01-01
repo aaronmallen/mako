@@ -405,7 +405,10 @@ mod tests {
     stand_in::{Answer, Authority, Certificate, KEY, Nonces, OLDER, OWNER, OnPing, StandIn},
     *,
   };
-  use crate::Source;
+  use crate::{
+    Source,
+    clock::{self, LONG},
+  };
 
   mod run {
     use pretty_assertions::assert_eq;
@@ -413,6 +416,7 @@ mod tests {
     use super::*;
 
     struct Link {
+      _clock: clock::Stopped,
       events: mpsc::UnboundedReceiver<Event>,
       nas: StandIn,
       task: tokio::task::JoinHandle<()>,
@@ -420,19 +424,21 @@ mod tests {
 
     impl Link {
       async fn start(version: &'static str) -> Self {
+        let stopped = clock::stop();
         let nas = StandIn::start(version).await;
         let host = Target::new("nas", &nas.address, SourceType::TrueNas).with_key_owner(Some(OWNER.into()));
         let source = Source::new(host).with_token(Some(Zeroizing::new(KEY.into())));
         let (sender, mut events) = mpsc::unbounded_channel();
         let task = tokio::spawn(source.run(sender));
-        while let Some(event) = events.recv().await {
-          if let Event::Snapshot(snapshot) = event {
-            assert_eq!(snapshot.latency(), Latency::Pending);
-            break;
+        let first = loop {
+          if let Event::Snapshot(snapshot) = events.recv().await.unwrap() {
+            break snapshot.latency();
           }
-        }
-        tokio::time::pause();
+        };
+        // The clock stood still, so Mako has sent no ping.
+        assert_eq!(first, Latency::Pending);
         Self {
+          _clock: stopped,
           events,
           nas,
           task,
@@ -459,7 +465,6 @@ mod tests {
     impl Drop for Link {
       fn drop(&mut self) {
         self.task.abort();
-        tokio::time::resume();
       }
     }
 
@@ -480,7 +485,7 @@ mod tests {
           .run(sender),
       );
       let mut events = Vec::new();
-      while let Some(event) = timeout(Duration::from_secs(10), receiver.recv()).await.unwrap() {
+      while let Some(event) = timeout(LONG, receiver.recv()).await.unwrap() {
         if let Event::AskingKeyOwner(saved) = &event {
           saved.send(()).unwrap();
           continue;
@@ -513,7 +518,7 @@ mod tests {
       let source = Source::new(host).with_token(Some(Zeroizing::new(key.into())));
       let task = tokio::spawn(source.run(sender));
       let mut events = Vec::new();
-      while let Some(event) = timeout(Duration::from_secs(10), receiver.recv()).await.unwrap() {
+      while let Some(event) = timeout(LONG, receiver.recv()).await.unwrap() {
         events.push(event);
         if matches!(events.last(), Some(Event::Snapshot(_))) {
           break;
@@ -529,11 +534,9 @@ mod tests {
       let host = Target::new("nas", &nas.address, SourceType::TrueNas).with_key_owner(Some(OWNER.into()));
       let (sender, mut receiver) = mpsc::unbounded_channel();
       let source = Source::new(host).with_token(Some(Zeroizing::new(KEY.into())));
+      let stopped = clock::stop();
       let task = tokio::spawn(source.run(sender));
-      while nas.calls(method) == 0 {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-      }
-      tokio::time::pause();
+      clock::until(method, || nas.calls(method) > 0).await;
       let start = Instant::now();
       let found = 'found: loop {
         assert!(start.elapsed() < Duration::from_secs(60), "nothing came");
@@ -557,8 +560,9 @@ mod tests {
         }
       };
       task.abort();
-      tokio::time::resume();
-      (found, start.elapsed().as_secs())
+      let seconds = start.elapsed().as_secs();
+      drop(stopped);
+      (found, seconds)
     }
 
     /// Connects once, for as long as the server lets it, and says why that ended.
@@ -1002,11 +1006,7 @@ mod tests {
         for _ in 0..2 {
           let mut lists = Vec::new();
           while lists.len() < expected.len() {
-            match timeout(Duration::from_secs(10), receiver.recv())
-              .await
-              .unwrap()
-              .unwrap()
-            {
+            match timeout(LONG, receiver.recv()).await.unwrap().unwrap() {
               Event::Snapshot(snapshot) => {
                 assert_eq!(snapshot.can_need_action(), version == NEWEST);
                 assert!(matches!(snapshot.tasks(), Tasks::Apps(_)));
@@ -1020,7 +1020,8 @@ mod tests {
           }
           assert_eq!(lists, expected);
           nas.hang_up().await;
-          while !matches!(receiver.recv().await.unwrap(), Event::Disconnected { .. }) {}
+          let lost = async { while !matches!(receiver.recv().await.unwrap(), Event::Disconnected { .. }) {} };
+          timeout(LONG, lost).await.unwrap();
         }
         task.abort();
       }
