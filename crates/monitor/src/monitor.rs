@@ -2977,7 +2977,7 @@ pub mod tests {
       fn it_keeps_the_connection_when_only_the_looks_change() {
         let folder = tempfile::tempdir().unwrap();
         let monitor = open(&folder);
-        let host = Host::new("desk", "", SourceType::Local).unwrap();
+        let host = Host::new("desk", "127.0.0.1:1", SourceType::Agent).unwrap();
         monitor.add_host(host.clone(), "").unwrap();
         let task = monitor.watches()[0].task.as_ref().unwrap().id();
         monitor
@@ -3727,7 +3727,10 @@ pub mod tests {
 
     mod looks {
       use mako_model::{Entry, EntryKind, Facts, Inventory, Part};
-      use mako_sources::agent_stand_in::StandIn as Agent;
+      use mako_sources::{
+        agent_stand_in::StandIn as Agent,
+        stand_in::{self, Answer, StandIn as Nas},
+      };
       use pretty_assertions::assert_eq;
 
       use super::*;
@@ -3794,20 +3797,23 @@ pub mod tests {
       }
 
       #[test]
-      fn it_reads_this_computer_once_an_hour() {
-        let folder = tempfile::tempdir().unwrap();
+      fn it_looks_once_an_hour_also_on_a_new_connection() {
+        let (folder, runtime) = (tempfile::tempdir().unwrap(), Runtime::new().unwrap());
+        let nas = runtime.block_on(Nas::start(stand_in::NEWEST));
+        let system = serde_json::json!({ "cores": 4, "model": "N100", "physmem": 1024, "version": "27.0" });
+        nas.on("system.info", move |_| Answer::Result(system.clone()));
         let monitor = open(&folder);
-        monitor
-          .add_host(Host::new("desk", "", SourceType::Local).unwrap(), "")
-          .unwrap();
+        let host = Host::new("nas", &nas.address, SourceType::TrueNas).unwrap();
+        let host = host.with_key_owner(Some(stand_in::OWNER.into()));
+        monitor.add_host(host, stand_in::KEY).unwrap();
         wait(&monitor, |host| host.look().is_some());
-        let at = || monitor.hosts()[0].look().as_ref().map(|look| look.at());
-        let first = at();
+        assert_eq!(nas.calls("disk.query"), 1);
         monitor.set_collecting(false);
-        monitor.set_collecting(true);
         let samples = monitor.hosts()[0].samples().len();
+        monitor.set_collecting(true);
+        // A look that is due starts after the first of these. The second comes with the next questions, 10 seconds later.
         wait(&monitor, |host| host.samples().len() > samples + 1);
-        assert_eq!(at(), first);
+        assert_eq!(nas.calls("disk.query"), 1);
       }
     }
 
@@ -3991,9 +3997,13 @@ pub mod tests {
         monitor
           .add_host(Host::new("mute", &address, SourceType::Agent).unwrap(), "")
           .unwrap();
-        monitor
-          .add_host(Host::new("desk", "", SourceType::Local).unwrap(), "")
-          .unwrap();
+        monitor.set_collecting(false);
+        let desk = Host::new("desk", "", SourceType::Local).unwrap();
+        monitor.add_host(desk.clone(), "").unwrap();
+        // With a look from just now, Mako starts none at the real computer, which can take a minute.
+        let look = Look::new(mako_model::now(), mako_model::Inventory::default());
+        crate::looks::keep(&monitor.store, &desk, look, true).unwrap();
+        monitor.set_collecting(true);
         monitor.show(&["mute", "desk"], FAST);
         let start = Instant::now();
         // At one a second these would take twice as long.
