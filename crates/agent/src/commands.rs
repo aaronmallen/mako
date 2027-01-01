@@ -534,8 +534,8 @@ fn revoked(folder: &Path, id: ApprovalId, answer: Answer) -> Reply {
       not_saved: Some(reason),
       ..
     } => Reply::error(&format!(
-      "took back {id} in the running agent, but could not save that: {reason}. The approval would come back at the \
-       next start of the agent. Fix that, then run this again."
+      "took back {id} in the running agent, but could not save that: {reason}. The approval may come back when \
+       the agent restarts. Fix that, then run this again."
     )),
     _ => trouble(folder, Trouble::Unsure, "revoke"),
   }
@@ -561,7 +561,9 @@ fn table(mut list: Vec<Listed>, is_running: bool) -> String {
   ]];
   let mut names = BTreeMap::<&str, usize>::new();
   for listed in &list {
-    *names.entry(&listed.name).or_default() += 1;
+    if !listed.is_taken_back {
+      *names.entry(&listed.name).or_default() += 1;
+    }
     let state = match (listed.is_taken_back, is_running, listed.is_connected) {
       (true, ..) => "taken back, not saved",
       (_, false, _) => "not known",
@@ -575,7 +577,8 @@ fn table(mut list: Vec<Listed>, is_running: bool) -> String {
       state.into(),
     ]);
   }
-  let head = match list.len() {
+  let head = match names.values().sum() {
+    0 => "No Mako is approved on this agent.".into(),
     1 => "1 Mako is approved on this agent.".into(),
     count => format!("{count} Makos are approved on this agent."),
   };
@@ -593,7 +596,7 @@ fn table(mut list: Vec<Listed>, is_running: bool) -> String {
   }
   for listed in list.iter().filter(|listed| listed.is_taken_back) {
     text += &format!(
-      "\n{0} was taken back, but that is not saved. It would come back when the agent restarts. Run {1} again.",
+      "\n{0} was taken back, but that is not saved. It may come back when the agent restarts. Run {1} again.",
       listed.id,
       whole(&format!("mako-agent revoke {}", listed.id))
     );
@@ -810,14 +813,35 @@ mod tests {
 
     use super::*;
 
+    /// One that was taken back, but is still in the file.
+    fn lost() -> Listed {
+      let mut lost = listed(2, "51c0d2ef", "desk");
+      lost.is_taken_back = true;
+      lost
+    }
+
+    #[test]
+    fn it_counts_no_approval_that_was_taken_back() {
+      let text = table(vec![lost()], true);
+      assert!(text.starts_with("No Mako is approved on this agent."), "{text}");
+      assert!(text.contains("taken back, not saved"));
+      assert!(text.contains(&whole("mako-agent revoke 51c0d2ef")));
+      assert!(!text.contains("are named"));
+      let one = table(vec![lost(), listed(0, "9d04b7aa", "desk")], true);
+      assert!(one.starts_with("1 Mako is approved on this agent."), "{one}");
+      assert!(!one.contains("are named"));
+    }
+
     #[test]
     fn it_says_what_is_special_about_a_row() {
-      let mut lost = listed(1, "3fa9c21e", "desk");
-      lost.is_taken_back = true;
-      let text = table(vec![lost, listed(0, "9d04b7aa", "desk")], false);
+      let text = table(
+        vec![listed(1, "3fa9c21e", "desk"), listed(0, "9d04b7aa", "desk"), lost()],
+        false,
+      );
       assert!(text.contains("taken back, not saved") && text.contains("not known"));
       assert!(text.contains("Two are named desk."));
-      assert!(text.contains("3fa9c21e was taken back, but that is not saved."));
+      assert!(text.starts_with("2 Makos are approved on this agent."), "{text}");
+      assert!(text.contains("51c0d2ef was taken back, but that is not saved. It may come back"));
       assert_eq!(table(Vec::new(), true), "No Mako is approved on this agent.");
       assert!(table(vec![listed(0, "9d04b7aa", "desk")], true).starts_with("1 Mako is approved"));
     }

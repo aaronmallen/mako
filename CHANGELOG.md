@@ -36,6 +36,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - When `nvidia-smi` fails once, the GPUs of a host no longer go away for a minute.
 - When `mako-agent` cannot read its list of approvals, it now says why. It called the list damaged and told you to
   delete it, although it could be sound.
+- `mako-agent approvals` no longer counts an approval that you took back while the agent could not save that.
 
 ### Security
 
