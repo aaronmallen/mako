@@ -4424,7 +4424,7 @@ pub mod tests {
           let lab = Lab::new(Some(UpdateOrders::Accepted));
           let begin = |name: &str| {
             lab.agent.script().is_away = false;
-            wait("no connection", || lab.monitor.hosts()[0].is_online());
+            lab.connected();
             if state == AgentUpdate::Sent {
               assert!(lab.monitor.update_agent(name));
             } else {
