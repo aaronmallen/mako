@@ -284,7 +284,8 @@ mod approvals {
     let (_folder, state) = state();
     let name = "desk\u{1b}[2J\r\n  9d04b7aa   laptop\u{202e}\u{7}";
     prepare(&state, &[("3fa9c21e", &Key::random().unwrap(), name)]);
-    for _agent in [None, Some(started(&state))] {
+    for is_running in [false, true] {
+      let _agent = is_running.then(|| started(&state));
       let output = Command::new(AGENT).args(["approvals", "--state"]).arg(&state).output();
       let output = String::from_utf8(output.unwrap().stdout).unwrap();
       assert!(!output.contains(|character: char| character != '\n' && character.is_control()));
@@ -321,7 +322,8 @@ mod approvals {
     prepare(&state, &[]);
     let file = state.join("approvals.json");
     std::fs::write(&file, "{").unwrap();
-    for _agent in [None, Some(started(&state))] {
+    for is_running in [false, true] {
+      let _agent = is_running.then(|| started(&state));
       for args in [&["approvals"][..], &["revoke", "3fa9c21e"]] {
         let said = command(&state, args);
         assert_eq!((said.code, said.output.as_str()), (1, ""));
