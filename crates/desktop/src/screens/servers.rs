@@ -864,7 +864,7 @@ impl Mako {
       .child(cell(WIDTHS[3], 12.0, 12.0).child(address))
       .child(
         cell(WIDTHS[4], 12.0, 12.0).flex().child(
-          badge(palette, source.to_string(), palette.source(source))
+          badge(source.to_string(), palette.source(source))
             .max_w_full()
             .whitespace_normal(),
         ),

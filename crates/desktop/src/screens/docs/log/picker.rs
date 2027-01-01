@@ -4,7 +4,7 @@ use gpui_kit::{Anchor, KeyDownEvent, ScrollHandle, anchored, deferred};
 use mako_model::ItemId;
 
 use super::*;
-use crate::{scroll, widget::panel};
+use crate::{scroll, ui, widget::panel};
 
 impl LogScreen {
   pub(super) fn picker_mut(&mut self, about: bool) -> &mut Picker {
@@ -93,6 +93,7 @@ impl Mako {
         let list = panel(palette)
           .id("changes-hosts")
           .occlude()
+          .shadow(ui::shadow::soft(palette.shadow))
           .w(palette.text_width(340.0))
           .max_w(px(512.0))
           .max_h(px(280.0))

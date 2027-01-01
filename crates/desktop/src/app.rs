@@ -38,6 +38,7 @@ use crate::{
   },
   scroll,
   themes::FollowedThemes,
+  ui,
   updates::{Banner, Updates},
   widget::{self, button, heading},
 };
@@ -658,7 +659,7 @@ impl Mako {
                             .bg(palette.panel)
                             .border_2()
                             .border_color(palette.line)
-                            .shadow(widget::shadow(palette))
+                            .shadow(ui::shadow::soft(palette.shadow))
                             .px(px(10.0))
                             .py(px(6.0))
                             .text_size(palette.text_size(18.0))

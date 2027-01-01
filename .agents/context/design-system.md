@@ -1,0 +1,78 @@
+# Design system
+
+Mako has one look. Its values stand in one place, so that a new look changes them there and no screen.
+
+- The colors are in `Palette`, in `crates/desktop/src/palette.rs`.
+- The sizes, corners, gaps and the shadow are in `crates/desktop/src/ui.rs` and `ui/`. Nothing in there knows `Mako`, a
+  screen or a host.
+- The older shared parts are in `crates/desktop/src/widget.rs`. New parts go in `ui/`.
+
+**A screen sets no border, corner, shadow or text size itself.** It puts parts together and gives them gaps. When a part
+looks wrong on one screen, change the part.
+
+## Colors
+
+| Color        | For                                                            |
+| ------------ | -------------------------------------------------------------- |
+| `ground`     | The page                                                       |
+| `panel`      | A section, and a layer that floats                             |
+| `wash`       | A row under the pointer or picked, the open tab, a count       |
+| `soft()`     | What fills a button or a group of choices. It is `text` at 10% |
+| `line`       | The edge of a field                                            |
+| `grid`       | Lines between rows, lines of a graph, the empty part of a bar  |
+| `shadow`     | The color to give to `ui::shadow::soft`                        |
+| `text`       | Normal text                                                    |
+| `strong`     | Titles, names, and the edge of what has the keyboard           |
+| `muted`      | Hints, labels, and what is off                                 |
+| `accent`     | The chosen button, bars                                        |
+| `on_accent`  | Text on `accent`                                               |
+| `accent_ink` | Links, the open tab, icons                                     |
+| `good`       | Live, connected                                                |
+| `warn`       | What needs a look, and changes not saved                       |
+| `bad`        | Failures                                                       |
+| `gem(..)`    | The color of a host                                            |
+
+A theme file can change each of these but `soft()`, which follows `text`. Write no color as a number.
+
+In Mako Light, `muted`, `accent_ink`, `good`, `warn` and `bad` have less than 4.5 to 1 on `soft()` over `ground`. Put
+such text on `panel` or `wash`, or use `text`.
+
+## Values
+
+Text grows with the text size of the user, and all else here stays as it is.
+
+| Call                                        | Size  | For                                           |
+| ------------------------------------------- | ----- | --------------------------------------------- |
+| `.text_size(ui::text::PAGE_TITLE)`          | 21.6  | The title of a page                           |
+| `.text_size(ui::text::FIGURE)`              | 20.8  | A number that stands out                      |
+| `.text_size(ui::text::TEXT)`                | 16    | Normal text                                   |
+| `.text_size(ui::text::TITLE)`               | 15.6  | The title of a section                        |
+| `.text_size(ui::text::BUTTON)`              | 15.2  | The name of a button, a tab or a choice       |
+| `.text_size(ui::text::HINT)`                | 14.4  | A hint, a label or a line that explains       |
+| `.text_size(ui::text::BADGE)`               | 13.6  | A badge or a count                            |
+| `.rounded(ui::corner::SECTION)`             | 28    | A section of a page                           |
+| `.rounded(ui::corner::FLOATING)`            | 18    | A list, a hint or a window that opens         |
+| `.rounded(ui::corner::BOX)`                 | 16    | A box or a field inside a section             |
+| `.rounded(ui::corner::BADGE)`               | 12    | A badge                                       |
+| `.rounded(ui::corner::FULL)`                | round | A button or a bar                             |
+| `.gap(ui::gap::SECTION)`                    | 24    | Between two sections                          |
+| `.px(ui::gap::EDGE)`                        | 20    | From the sides of a box to its content        |
+| `.gap(ui::gap::GROUP)`                      | 16    | Between groups of one section                 |
+| `.gap(ui::gap::ROW)`                        | 12    | Between the parts of a row                    |
+| `.gap(ui::gap::WORD)`                       | 8     | Between an icon and its word, or two buttons  |
+| `.gap(ui::gap::TIGHT)`                      | 4     | Between lines or choices that belong together |
+| `.shadow(ui::shadow::soft(palette.shadow))` |       | A layer that floats, and nothing else         |
+
+- The content of every box and table starts and ends at `gap::EDGE`: icon, title, graph scale, cells.
+- Titles are bold. The names of buttons are semibold.
+- `palette.text_width(..)` gives a width that holds text. It grows with the text and allows for a wider font.
+- `palette.text_size(..)` takes a size of the older design, and so does `heading(.., size, ..)`. Use neither in new
+  code.
+
+## When to add one
+
+- **A part:** when two screens draw the same thing, or when one screen needs a border, a corner, a shadow or a text
+  size. It goes in a file of its own in `ui/`. It takes the palette and its content, and no `Mako`.
+- **A value:** only when the design names a new role. A number that one part needs stays inside that part.
+- A value that nothing uses yet stands under `expect(dead_code)`. When the last one of a file has a use, the compiler
+  asks you to delete that line.

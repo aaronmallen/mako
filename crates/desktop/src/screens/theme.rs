@@ -28,24 +28,20 @@ const GROUPS: [(&str, &[Words]); 4] = [
   (
     "Surfaces",
     &[
-      (
-        "main_bg",
-        "Panel",
-        "The background of every panel, the header and lists",
-      ),
-      ("mako_ground", "Page", "The page behind the panels, buttons and fields"),
+      ("main_bg", "Panel", "Behind every panel, the header and lists"),
+      ("mako_ground", "Page", "Behind the panels, in buttons and fields"),
       (
         "selected_bg",
         "Marked row",
         "A row under the pointer or picked, and counts",
       ),
-      (
-        "cpu_box",
-        "Edge",
-        "Edges of panels, buttons and fields, and marked text",
-      ),
+      ("cpu_box", "Edge", "Edges of panels, buttons and fields"),
       ("div_line", "Inner line", "Lines inside panels, graph lines, empty bars"),
-      ("mako_shadow", "Shadow", "The hard shadow of a panel"),
+      (
+        "mako_shadow",
+        "Shadow",
+        "The soft shadow of a list or a window that opens",
+      ),
     ],
   ),
   (
@@ -58,18 +54,14 @@ const GROUPS: [(&str, &[Words]); 4] = [
         "Titles, names, and the edge of what has the keyboard",
       ),
       ("inactive_fg", "Quiet text", "Hints, labels, and what is off"),
-      (
-        "mako_accent_ink",
-        "Accent text",
-        "Links, the open tab’s name, icons of panels",
-      ),
+      ("mako_accent_ink", "Accent text", "Links, the open tab, icons of panels"),
       ("mako_on_accent", "Text on the accent", "The name of a chosen button"),
     ],
   ),
   (
     "Accent and states",
     &[
-      ("hi_fg", "Accent", "The chosen button, bars, the open tab, the caret"),
+      ("hi_fg", "Accent", "The chosen button, bars, the open tab"),
       ("mako_good", "Good", "Live, connected, what came"),
       ("mako_warn", "Warning", "Notices, unsaved changes, what needs a look"),
       ("mako_bad", "Bad", "Failures, what went, the close button"),
@@ -78,18 +70,18 @@ const GROUPS: [(&str, &[Words]); 4] = [
   (
     "Hosts",
     &[
-      ("mako_gem_blue", "Host: blue", HOST),
-      ("mako_gem_gold", "Host: gold", HOST),
-      ("mako_gem_green", "Host: green", HOST),
-      ("mako_gem_pink", "Host: pink", HOST),
-      ("mako_gem_coral", "Host: coral", HOST),
-      ("mako_gem_lime", "Host: lime", HOST),
-      ("mako_gem_teal", "Host: teal", HOST),
-      ("mako_gem_bone", "Host: bone", HOST),
+      ("mako_gem_blue", "Blue", HOST),
+      ("mako_gem_gold", "Gold", HOST),
+      ("mako_gem_green", "Green", HOST),
+      ("mako_gem_pink", "Pink", HOST),
+      ("mako_gem_coral", "Coral", HOST),
+      ("mako_gem_lime", "Lime", HOST),
+      ("mako_gem_teal", "Teal", HOST),
+      ("mako_gem_bone", "Bone", HOST),
     ],
   ),
 ];
-const HOST: &str = "Gem and lines of a host with this color";
+const HOST: &str = "Dot and lines of a host with this color";
 
 pub(crate) struct Editor {
   announce: Option<Task<()>>,

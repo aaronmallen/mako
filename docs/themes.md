@@ -38,7 +38,7 @@ Mako shares the first eight names with btop. btop skips the names that start wit
 | `cpu_box` | Edges |
 | `div_line` | Inner lines |
 | `mako_ground` | Page behind the panels |
-| `mako_shadow` | Shadows |
+| `mako_shadow` | The shadow of a list or a window that opens |
 | `mako_accent_ink` | Accent text |
 | `mako_on_accent` | Text on the accent |
 | `mako_good` | Good |
@@ -61,21 +61,21 @@ the colors you wrote**, even if they are hard to read. It still works out missin
 Save this as `harbor.theme`:
 
 ```text
-theme[main_bg]="#162628"
-theme[main_fg]="#f0ead6"
+theme[main_bg]="#1d353f"
+theme[main_fg]="#eaf4f3"
 theme[title]="#ffffff"
-theme[inactive_fg]="#a9bdb9"
-theme[hi_fg]="#ffc83d"
-theme[selected_bg]="#1f3d3c"
-theme[cpu_box]="#4f7a78"
-theme[div_line]="#23393b"
-theme[mako_ground]="#0f1a1c"
-theme[mako_shadow]="#060d0e"
-theme[mako_accent_ink]="#ffd970"
-theme[mako_on_accent]="#162628"
-theme[mako_good]="#6ee7a8"
-theme[mako_warn]="#ff9e64"
-theme[mako_bad]="#ff6b6b"
+theme[inactive_fg]="#a9c0c4"
+theme[hi_fg]="#8fe08d"
+theme[selected_bg]="#2b4954"
+theme[cpu_box]="#6b909a"
+theme[div_line]="#36535e"
+theme[mako_ground]="#14272f"
+theme[mako_shadow]="#0b181e"
+theme[mako_accent_ink]="#a5eba3"
+theme[mako_on_accent]="#10231a"
+theme[mako_good]="#7be3ac"
+theme[mako_warn]="#ffb37a"
+theme[mako_bad]="#ff9797"
 theme[mako_gem_blue]="#6cc6ff"
 theme[mako_gem_gold]="#ffc83d"
 theme[mako_gem_green]="#6ee7a8"

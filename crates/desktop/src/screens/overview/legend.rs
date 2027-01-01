@@ -19,8 +19,8 @@ use crate::{
   format,
   icon::gem,
   palette::Palette,
-  scroll,
-  widget::{button, panel, shadow, strong, toggled},
+  scroll, ui,
+  widget::{button, panel, strong, toggled},
 };
 
 /// The space between two entries.
@@ -436,6 +436,7 @@ impl Mako {
       .aria_label("More hosts")
       .max_h(px((height - 2.0 * EDGE).min(320.0)))
       .occlude()
+      .shadow(ui::shadow::soft(palette.shadow))
       .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
         // A press on the button closes the list by itself.
         if !this.overview.legend.area.get().contains(&event.position) {
@@ -491,7 +492,7 @@ fn full_name(name: String, left: f32, window: &Window, palette: &Palette) -> Div
     .px(px(10.0))
     .py(px(6.0))
     .role(Role::Tooltip)
-    .shadow(shadow(palette))
+    .shadow(ui::shadow::soft(palette.shadow))
     .text_color(palette.strong)
     .text_size(palette.text_size(18.0))
     .whitespace_normal()

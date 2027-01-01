@@ -187,7 +187,7 @@ impl Mako {
           .items_center()
           .min_w(px(0.0))
           .child(name(host.name(), palette))
-          .child(badge(palette, host.source().to_string(), palette.source(host.source())))
+          .child(badge(host.source().to_string(), palette.source(host.source())))
           .child(
             div()
               .min_w(px(0.0))
@@ -369,7 +369,7 @@ fn own_row(index: usize, host: &Host, why: &str, palette: &Palette) -> impl Into
         .items_center()
         .min_w(px(0.0))
         .child(name(host.name(), palette))
-        .child(badge(palette, host.source().to_string(), palette.source(host.source())))
+        .child(badge(host.source().to_string(), palette.source(host.source())))
         .child(div().min_w(px(0.0)).text_color(palette.muted).child(address.to_owned())),
     )
     .child(div().text_color(palette.muted).child(why.to_owned()))

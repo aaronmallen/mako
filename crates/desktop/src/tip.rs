@@ -7,6 +7,7 @@ use gpui_kit::{
 use crate::{
   app::Mako,
   chart::{Frame, Spot},
+  ui,
   widget::{heading, panel, strong},
 };
 
@@ -214,6 +215,7 @@ fn values(
   let list = panel(palette)
     .id("graph-tip")
     .aria_label(label)
+    .shadow(ui::shadow::soft(palette.shadow))
     .line_height(relative(1.25))
     .max_w(px(widest))
     .min_w(px(widest.min(150.0 * scale)))

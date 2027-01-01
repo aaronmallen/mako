@@ -21,6 +21,7 @@ that work can be tested with no window, and a slow host cannot hold up the scree
 | `src/chart.rs`     | The graphs                                                                    |
 | `src/chrome.rs`    | The title bar and its buttons                                                 |
 | `src/palette.rs`   | The colors in dark and light mode                                             |
+| `src/ui.rs`        | The design system: sizes, corners, gaps and the shadow                        |
 | `src/format.rs`    | How numbers read, such as rates, sizes and temperatures                       |
 | `src/tests/`       | Tests that open a window and use it as a person does                          |
 | `assets/`          | The font and icons                                                            |

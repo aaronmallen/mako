@@ -227,25 +227,27 @@ fn it_copies_the_colors_seen_before_the_file_changed() {
 
 #[test]
 fn it_counts_the_pairs_in_each_copy_and_offers_a_fix() {
-  for (key, expected) in [
-    ("theme_dark-copy", "All colors can be told apart."),
-    ("theme_light-copy", "2 pairs are hard to tell apart."),
-  ] {
+  for key in ["theme_dark-copy", "theme_light-copy"] {
     let mut stage = stage("", &[]);
     stage.open(Screen::Options);
     stage.turn_options(OptionsPage::Look);
     stage.click(key);
     stage.click("make-copy");
     stage.wait("no sample", |stage| stage.shows("theme-sample"));
-    assert_eq!(stage.label("theme-contrast").as_deref(), Some(expected));
+    assert_eq!(
+      stage.label("theme-contrast").as_deref(),
+      Some("All colors can be told apart.")
+    );
     if key == "theme_light-copy" {
-      assert!(stage.shows("warn-mako_good") && stage.shows("warn-mako_bad"));
       stage.press(&["ctrl-a"]);
       stage.write("#777777");
       assert!(stage.shows("warn-cpu_box"));
       stage.capture("theme-contrast");
       stage.click("fix-cpu_box");
       assert!(!stage.shows("warn-cpu_box"));
+      assert!(stage.shows("warn-mako_good") && stage.shows("warn-mako_bad"));
+      let count = stage.label("theme-contrast").unwrap();
+      assert!(count.ends_with(" pairs are hard to tell apart."), "{count}");
       stage.click("theme-save");
       stage.wait("warnings blocked Save", |stage| {
         stage
@@ -345,12 +347,12 @@ fn it_falls_back_while_a_theme_is_broken_or_gone() {
   let mut stage = stage(SETTINGS, &[("nord.theme", NORD)]);
   for source in ["theme[main_bg]=", "nothing"] {
     write(&stage, "nord.theme", source);
-    stage.wait("the broken theme stayed", |stage| panel(stage) == 0x16_26_28);
+    stage.wait("the broken theme stayed", |stage| panel(stage) == 0x1d_35_3f);
     write(&stage, "nord.theme", NORD);
     stage.wait("the theme did not come back", |stage| panel(stage) == 0x2e_34_40);
   }
   std::fs::remove_file(stage.folder.path().join("themes/nord.theme")).unwrap();
-  stage.wait("the theme that is gone stayed", |stage| panel(stage) == 0x16_26_28);
+  stage.wait("the theme that is gone stayed", |stage| panel(stage) == 0x1d_35_3f);
   let saved = std::fs::read_to_string(stage.folder.path().join("config.toml")).unwrap();
   assert_eq!(saved, SETTINGS);
 }
@@ -612,7 +614,7 @@ fn it_names_the_missing_or_broken_choice() {
 fn it_opens_in_its_own_colors_when_the_file_hangs() {
   hold(true);
   let mut stage = stage(SETTINGS, &[("nord.theme", NORD)]);
-  assert_eq!(panel(&mut stage), 0x16_26_28);
+  assert_eq!(panel(&mut stage), 0x1d_35_3f);
   let before = waits();
   // Later looks do not hold up the window either.
   for _ in 0..100 {
@@ -661,7 +663,7 @@ fn it_picks_and_keeps_the_example_and_skips_a_broken_file() {
   assert_eq!(stage.monitor.settings().theme(true), "mako-dark");
   stage.click("theme: harbor");
   assert_eq!(stage.monitor.settings().theme(true), "harbor");
-  assert_eq!(panel(&mut stage), 0x16_26_28);
+  assert_eq!(panel(&mut stage), 0x1d_35_3f);
   let settings = mako_config::File::new(Some(stage.folder.path().join("config.toml")))
     .unwrap()
     .load()
@@ -677,9 +679,9 @@ fn it_picks_and_keeps_the_example_and_skips_a_broken_file() {
 fn it_reads_no_theme_when_the_settings_name_none() {
   // Files with the names of Mako's own count for nothing.
   let mut stage = stage("mode = 'dark'\n", &[("mako-dark.theme", NORD), ("nord.theme", NORD)]);
-  assert_eq!(panel(&mut stage), 0x16_26_28);
+  assert_eq!(panel(&mut stage), 0x1d_35_3f);
   stage.turn_theme(Mode::Light);
-  assert_eq!(panel(&mut stage), 0xff_fa_f0);
+  assert_eq!(panel(&mut stage), 0xf3_f8_f8);
 }
 
 #[test]

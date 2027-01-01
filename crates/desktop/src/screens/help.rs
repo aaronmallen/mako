@@ -151,7 +151,7 @@ impl Mako {
         .flex_wrap()
         .gap(px(16.0))
         .items_start()
-        .child(badge(palette, source.to_string(), palette.source(source)))
+        .child(badge(source.to_string(), palette.source(source)))
         .child(div().flex_1().min_w(palette.text_width(320.0)).max_w_full().child(text))
     });
     let line = |key: Div, action: &'static str, place: Div| {

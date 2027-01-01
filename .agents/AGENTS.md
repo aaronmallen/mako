@@ -38,6 +38,9 @@ is down.
 Read `.agents/context/code-style.md` before you write or change Rust. It sets the order of declarations and the shape of
 tests, which no task checks.
 
+Read `.agents/context/design-system.md` before you build or change a screen or a part of one. It names the colors,
+sizes, corners and gaps to use.
+
 ## Agent files
 
 `./.agents/` holds the source of these files. `mise run setup:agents` copies them into the folder of each agent tool,

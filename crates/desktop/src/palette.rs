@@ -57,27 +57,27 @@ pub struct Palette {
 impl Palette {
   pub fn dark() -> Self {
     Self {
-      accent: color(0xffc83d),
-      accent_ink: color(0xffd970),
-      bad: color(0xff6b6b),
-      good: color(0x6ee7a8),
-      grid: color(0x23393b),
-      ground: color(0x0f1a1c),
+      accent: color(0x8fe08d),
+      accent_ink: color(0xa5eba3),
+      bad: color(0xff9797),
+      good: color(0x7be3ac),
+      grid: color(0x36535e),
+      ground: color(0x14272f),
       face: crate::fonts::Face::default(),
       gems: [
         0x6cc6ff, 0xffc83d, 0x6ee7a8, 0xff8fb3, 0xff7f50, 0xb8e04a, 0x35d0c5, 0xe8dcc0,
       ]
       .map(color),
       is_file: false,
-      line: color(0x4f7a78),
-      muted: color(0xa9bdb9),
-      on_accent: color(0x0f1a1c),
-      panel: color(0x162628),
-      shadow: color(0x060d0e),
+      line: color(0x6b909a),
+      muted: color(0xa9c0c4),
+      on_accent: color(0x10231a),
+      panel: color(0x1d353f),
+      shadow: color(0x0b181e),
       strong: color(0xffffff),
-      text: color(0xf0ead6),
-      warn: color(0xff9e64),
-      wash: color(0x1f3d3c),
+      text: color(0xeaf4f3),
+      warn: color(0xffb37a),
+      wash: color(0x2b4954),
     }
   }
 
@@ -192,27 +192,27 @@ impl Palette {
 
   pub fn light() -> Self {
     Self {
-      accent: color(0xb4420c),
-      accent_ink: color(0x9a3412),
-      bad: color(0xc92a2a),
-      good: color(0x1f7a4d),
-      grid: color(0xd9cfb8),
-      ground: color(0xefe6d0),
+      accent: color(0x1f7a4d),
+      accent_ink: color(0x1a6a42),
+      bad: color(0xc02a2a),
+      good: color(0x1a6a42),
+      grid: color(0xc6d6d8),
+      ground: color(0xd8e5e6),
       face: crate::fonts::Face::default(),
       gems: [
         0x1d5fb8, 0xa36a00, 0x1f7a4d, 0xc02667, 0xd9480f, 0x5b7a00, 0x007a85, 0x6b6259,
       ]
       .map(color),
       is_file: false,
-      line: color(0x25393a),
-      muted: color(0x4f6160),
+      line: color(0x66838a),
+      muted: color(0x48636b),
       on_accent: color(0xffffff),
-      panel: color(0xfffaf0),
-      shadow: color(0xc4b898),
-      strong: color(0x0f1a1c),
-      text: color(0x1f2b2c),
-      warn: color(0xa14a00),
-      wash: color(0xf6dcc6),
+      panel: color(0xf3f8f8),
+      shadow: color(0xa9bcbf),
+      strong: color(0x0a232b),
+      text: color(0x12303a),
+      warn: color(0xa8430a),
+      wash: color(0xdce9e8),
     }
   }
 
@@ -348,6 +348,18 @@ impl Palette {
     }
   }
 
+  /// What fills a button: the color of text, thin enough to let the color behind it through.
+  #[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the parts that use it come with the next changes")
+  )]
+  pub fn soft(&self) -> Rgba {
+    Rgba {
+      a: 0.1,
+      ..self.text
+    }
+  }
+
   /// The border and text colors of a badge for one kind of source.
   pub fn source(&self, source: SourceType) -> (Rgba, Rgba) {
     match source {
@@ -358,7 +370,8 @@ impl Palette {
     }
   }
 
-  /// The size of text. The numbers are those of an older font, and this one is larger at the same size.
+  /// The size of text. The numbers are those of an older font, and this one is larger at the same size. A new part takes
+  /// a size from `ui::text` instead.
   pub fn text_size(&self, pixels: f32) -> gpui_kit::Rems {
     crate::widget::scaled(pixels * 0.8)
   }
@@ -901,7 +914,11 @@ mod tests {
 
       #[test]
       fn it_changes_the_sign_only_when_it_would_be_hard_to_read() {
+        assert_eq!(Palette::light().close_ink(), Palette::light().text);
+        // The bad color of the dark palette is too light for its text.
+        assert_eq!(Palette::dark().close_ink(), Palette::dark().panel);
         for mut palette in [Palette::dark(), Palette::light()] {
+          palette.bad = palette.ground;
           assert_eq!(palette.close_ink(), palette.text);
           palette.bad = palette.text;
           assert_eq!(palette.close_ink(), palette.panel);
@@ -919,9 +936,9 @@ mod tests {
         assert_eq!(
           numbers(&Palette::dark()),
           [
-            0x162628, 0x0f1a1c, 0x1f3d3c, 0x4f7a78, 0x23393b, 0x060d0e, 0xf0ead6, 0xffffff, 0xa9bdb9, 0xffd970,
-            0x0f1a1c, 0xffc83d, 0x6ee7a8, 0xff9e64, 0xff6b6b, 0x6cc6ff, 0xffc83d, 0x6ee7a8, 0xff8fb3, 0xff7f50,
-            0xb8e04a, 0x35d0c5, 0xe8dcc0,
+            0x1d353f, 0x14272f, 0x2b4954, 0x6b909a, 0x36535e, 0x0b181e, 0xeaf4f3, 0xffffff, 0xa9c0c4, 0xa5eba3,
+            0x10231a, 0x8fe08d, 0x7be3ac, 0xffb37a, 0xff9797, 0x6cc6ff, 0xffc83d, 0x6ee7a8, 0xff8fb3, 0xff7f50,
+            0xb8e04a, 0x35d0c5, 0xe8dcc0
           ]
         );
       }
@@ -968,11 +985,42 @@ mod tests {
         assert_eq!(
           numbers(&Palette::light()),
           [
-            0xfffaf0, 0xefe6d0, 0xf6dcc6, 0x25393a, 0xd9cfb8, 0xc4b898, 0x1f2b2c, 0x0f1a1c, 0x4f6160, 0x9a3412,
-            0xffffff, 0xb4420c, 0x1f7a4d, 0xa14a00, 0xc92a2a, 0x1d5fb8, 0xa36a00, 0x1f7a4d, 0xc02667, 0xd9480f,
-            0x5b7a00, 0x007a85, 0x6b6259,
+            0xf3f8f8, 0xd8e5e6, 0xdce9e8, 0x66838a, 0xc6d6d8, 0xa9bcbf, 0x12303a, 0x0a232b, 0x48636b, 0x1a6a42,
+            0xffffff, 0x1f7a4d, 0x1a6a42, 0xa8430a, 0xc02a2a, 0x1d5fb8, 0xa36a00, 0x1f7a4d, 0xc02667, 0xd9480f,
+            0x5b7a00, 0x007a85, 0x6b6259
           ]
         );
+      }
+    }
+
+    mod own {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_can_be_read() {
+        for is_dark in [true, false] {
+          assert_eq!(unreadable(&Palette::own(is_dark)), [""; 0]);
+        }
+      }
+    }
+
+    mod soft {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_is_a_tenth_of_the_text_and_no_name_in_a_file() {
+        for palette in [
+          Palette::dark(),
+          Palette::light(),
+          palette(&[("main_bg", "#2e3440"), ("main_fg", "#eceff4")]),
+        ] {
+          assert_eq!((hex(palette.soft()), palette.soft().a), (hex(palette.text), 0.1));
+          assert_eq!(palette.colors().len(), 23);
+        }
       }
     }
   }
