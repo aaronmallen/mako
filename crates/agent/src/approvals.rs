@@ -114,7 +114,8 @@ impl Approvals {
   /// Takes back the approval with this ID for the Mako that has this key, and never the one of another Mako.
   pub fn give_up(&self, id: ApprovalId, key: &PublicKey) -> GaveUp {
     let is_own = self
-      .list()
+      .list
+      .borrow()
       .iter()
       .any(|approval| approval.id == id && approval.key == *key);
     match is_own.then(|| self.take_back(id)).flatten() {
@@ -186,7 +187,7 @@ impl Approvals {
   pub fn take_back(&self, id: ApprovalId) -> Option<TakenBack> {
     let folder = self.grip.folder().ok()?;
     let _changing = self.changing.lock().unwrap();
-    let approval = self.list().into_iter().find(|approval| approval.id == id)?;
+    let approval = self.list.borrow().iter().find(|approval| approval.id == id).cloned()?;
     self.list.send_modify(|list| {
       for approval in list.iter_mut().filter(|approval| approval.id == id) {
         approval.is_taken_back = true;
