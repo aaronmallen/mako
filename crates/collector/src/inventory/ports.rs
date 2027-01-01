@@ -347,7 +347,7 @@ mod tests {
 
       let (port, script) = (
         std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
-        "sleep 60 # hunter2",
+        "sleep 600 # hunter2",
       );
       let socket = std::os::fd::OwnedFd::from(port.try_clone().unwrap());
       let mut child = std::process::Command::new("sh")

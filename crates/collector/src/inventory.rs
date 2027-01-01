@@ -339,13 +339,11 @@ mod tests {
       super::super::parse(&super::super::output((command, &script), PATIENCE).unwrap()).unwrap()
     }
 
-    /// Looks at this computer as if it had this `docker`.
-    fn look_with_docker(program: &str) -> Inventory {
+    /// Looks at a host that has this `docker` and a kernel.
+    fn look_with_docker(script: &str, program: &str) -> Inventory {
       let folder = tempfile::tempdir().unwrap();
       write_program(folder.path(), "docker", program);
-      let script = SCRIPT.replace("limit 10 ", "limit 1 ");
-      let text = super::super::output((with_programs(folder.path()), &script), PATIENCE).unwrap();
-      super::super::parse(&text).unwrap()
+      look_on_linux(with_programs(folder.path()), script, "engines\nrun kernel uname -r")
     }
 
     /// The command that runs a script which finds the programs of this folder first.
@@ -368,6 +366,7 @@ mod tests {
     fn it_asks_docker_for_nothing_that_holds_secrets() {
       // It answers only when it is asked for these fields and no other.
       let inventory = look_with_docker(
+        SCRIPT,
         r#"case "$1 $2" in
           "context inspect") echo unix:///var/run/docker.sock ;;
           "ps -aq") echo 0a1b ;;
@@ -386,7 +385,8 @@ mod tests {
 
     #[test]
     fn it_ends_a_docker_that_hangs_and_reads_the_rest() {
-      let inventory = look_with_docker("exec sleep 600");
+      let script = SCRIPT.replace("limit 10 ", "limit 1 ");
+      let inventory = look_with_docker(&script, "exec sleep 600");
       let docker = inventory.containers()[0].items();
       assert_eq!(docker, &Part::Failed("it did not answer in time".into()));
       assert!(inventory.facts().kernel().read().is_some());
