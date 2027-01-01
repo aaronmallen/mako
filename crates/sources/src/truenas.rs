@@ -32,7 +32,8 @@ struct State {
   /// Absent on a version that has none, or for a key that may not list them.
   containers: Option<Vec<Container>>,
   info: Option<SystemInfo>,
-  stats: Vec<AppStats>,
+  /// By the name of the app.
+  stats: HashMap<String, AppStats>,
 }
 
 impl State {
@@ -96,10 +97,7 @@ impl State {
           .applications
           .iter()
           .flatten()
-          .map(|application| {
-            let stats = self.stats.iter().find(|stats| stats.app_name == application.name);
-            application.app(stats)
-          })
+          .map(|application| application.app(self.stats.get(&application.name)))
           .collect(),
       ))
       .with_uptime(self.info.as_ref().map_or(0, |info| info.uptime_seconds as u64))
@@ -196,6 +194,12 @@ async fn become_read_only(client: &mut Client, host: &Target, reporter: &Reporte
       false
     }
   }
+}
+
+/// Finds the stats of each app by its name. The first ones count when a name comes twice.
+fn by_app(stats: Vec<AppStats>) -> HashMap<String, AppStats> {
+  let last_first = stats.into_iter().rev();
+  last_first.map(|stats| (stats.app_name.clone(), stats)).collect()
 }
 
 fn decode<T: serde::de::DeserializeOwned>(
@@ -366,7 +370,7 @@ async fn stream(
           }
           Some("collection_update") if collection.starts_with("app.stats") => {
             if let Some(stats) = decode(reporter, "app.stats", Ok(message["params"]["fields"].clone())) {
-              state.stats = stats;
+              state.stats = by_app(stats);
             }
           }
           Some("collection_update") if collection.starts_with("container.metrics") => {
@@ -1301,6 +1305,38 @@ mod tests {
         }
         state.learn(&reporter, "app.query", Ok(json!([])));
         assert_eq!(count(&state), Some(0));
+      }
+    }
+
+    mod snapshot {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_gives_each_app_the_first_stats_of_its_name() {
+        let apps = ["photos", "files", "music"].map(|name| json!({"name":name,"state":"RUNNING"}));
+        let stats = [("gone", 1), ("music", 2), ("photos", 3), ("music", 4)]
+          .map(|(name, memory)| json!({"app_name":name,"cpu_usage":0.0,"memory":memory}));
+        let metrics = json!({"cpu":{},"interfaces":{},"memory":{
+          "arc_size":0,"physical_memory_available":0,"physical_memory_total":0}});
+        let mut state = State {
+          applications: serde_json::from_value(json!(apps)).unwrap(),
+          stats: by_app(serde_json::from_value(json!(stats)).unwrap()),
+          ..State::default()
+        };
+        let metrics = serde_json::from_value(metrics).unwrap();
+        let shown = |state: &State| {
+          let snapshot = state.snapshot(&metrics);
+          let apps = snapshot.apps().unwrap().iter();
+          apps
+            .map(|app| (app.name().to_owned(), app.memory()))
+            .collect::<Vec<_>>()
+        };
+        let named = |memory: [u64; 3]| ["photos", "files", "music"].map(str::to_owned).into_iter().zip(memory);
+        assert_eq!(shown(&state), named([3, 0, 2]).collect::<Vec<_>>());
+        state.stats.clear();
+        assert_eq!(shown(&state), named([0, 0, 0]).collect::<Vec<_>>());
       }
     }
   }
