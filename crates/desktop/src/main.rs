@@ -20,7 +20,6 @@ mod palette;
 mod screens;
 mod scroll;
 mod secret_field;
-mod tabs;
 mod themes;
 mod tip;
 mod ui;

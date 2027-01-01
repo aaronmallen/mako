@@ -25,8 +25,11 @@ use mako_config::{
 use crate::{
   app::Mako,
   screens::Screen,
-  tabs::{Tab, Tabs},
-  ui::{self, button, choice, field::text_input},
+  ui::{
+    self, button, choice,
+    field::text_input,
+    tabs::{Tab, Tabs},
+  },
   widget::{heading, panel, panel_header},
 };
 
@@ -40,7 +43,7 @@ impl Mako {
     let tabs = self.options.tabs.row(
       "Options",
       self.option_tabs(),
-      |mako| &mut mako.options.tabs,
+      |mako, tab, window, cx| mako.options.tabs.show(tab, window, cx),
       &self.palette,
       cx,
     );

@@ -40,9 +40,11 @@ use crate::{
     self, button, choice, count,
     field::text_input,
     icon::{self, Icon, LARGE, dot, icon},
-    marked, round_button, toggled,
+    marked, round_button,
+    tabs::{self, Tab, landing, pill, pills},
+    toggled,
   },
-  widget::{arrows, bar, heading, meter, panel, panel_header, panel_title, parts, strong},
+  widget::{arrows, bar, heading, meter, panel, panel_header, panel_title, parts},
 };
 
 /// The least height of a graph. It grows with the tallest panel of its row.
@@ -171,7 +173,7 @@ impl HostScreen {
       reset_layout: false,
       showing_containers: HashSet::new(),
       sort: TaskSort::Cpu,
-      tab_focus: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
+      tab_focus: std::array::from_fn(|_| cx.focus_handle().tab_index(0)),
       task_focus: Cell::default(),
       task_scroll: ScrollHandle::new(),
       tips: Default::default(),
@@ -500,6 +502,14 @@ impl Mako {
     }
     if self.docs.is_open {
       return self.press_on_docs(key, window, cx);
+    }
+    let focus = &self.host_screen.tab_focus;
+    let held = Panel::ALL
+      .into_iter()
+      .find(|tab| focus[*tab as usize].is_focused(window));
+    if let Some(next) = held.and_then(|held| tabs::next(key, &self.host_screen.tabs(held), held)) {
+      self.show_panel(next, window, cx);
+      return true;
     }
     match key {
       "1" | "2" | "3" | "4" | "5" | "6" => {
@@ -1462,60 +1472,29 @@ impl Mako {
     let palette = self.palette;
     let tabs = self.host_screen.tabs(open);
     panel(&palette).when(tabs.len() > 1, |body| {
-      body.child(
-        div()
-          .id(("panel-tabs", open as usize))
-          .relative()
-          .child(self.host_screen.drag.measure(open, true))
-          .role(Role::TabList)
-          .aria_label("Panels in this box")
-          .flex()
-          .flex_wrap()
-          .gap(ui::gap::TIGHT)
-          // The fill of a tab stays clear of the round corners of its box.
-          .pt(ui::gap::WORD)
-          .px(ui::gap::WORD)
-          .children(tabs.into_iter().map(|tab| {
-            let selected = tab == open;
-            let label = panel_name(tab, Some(snapshot));
-            let ink = if selected { palette.accent_ink } else { palette.muted };
-            strong(div())
-              .id(SharedString::from(format!("tab-{tab:?}")))
-              .role(Role::Tab)
-              .aria_label(label)
-              .aria_selected(selected)
-              .track_focus(&self.host_screen.tab_focus[tab as usize])
-              .flex()
-              .flex_1()
-              .items_center()
-              .justify_center()
-              .gap(px(10.0))
-              .min_w(palette.text_width(120.0))
-              .min_h(px((48.0 * self.text_scale).max(48.0)))
-              .rounded(ui::corner::FULL)
-              .text_size(palette.text_size(20.0))
-              .text_color(ink)
-              .when(selected, |tab| tab.bg(palette.wash))
-              .hover(move |style| style.bg(palette.wash).text_color(palette.text))
-              .relative()
-              .focus_visible(move |style| style.border(px(3.0)).border_color(palette.accent))
-              .on_click(cx.listener(move |this, _, window, cx| {
-                this.host_screen.open(tab);
-                if this.host_screen.is_typing(window, cx) && tab != Panel::Tasks {
-                  this.focus_page(window, cx);
-                }
-                cx.notify();
-              }))
-              .map(|element| self.panel_handle(element, tab, label, cx))
-              .child(icon(panel_icon(tab), LARGE, ink))
-              .child(label)
-              .when(
-                self.host_screen.drag.panel.is_some_and(|moving| moving != tab),
-                |element| element.children(self.tab_places(tab, cx)),
-              )
-              .test_support()
-          })),
-      )
+      let row = tabs.into_iter().map(|tab| {
+        let label = panel_name(tab, Some(snapshot));
+        let part = pill(
+          SharedString::from(format!("tab-{tab:?}")),
+          &Tab::new(tab, label),
+          panel_icon(tab),
+          (tab == open, false),
+          &self.host_screen.tab_focus[tab as usize],
+          &palette,
+        )
+        // "Processes" is longer than the name of any graph.
+        .min_w(palette.text_width(120.0))
+        .on_click(cx.listener(move |this, _, window, cx| this.show_panel(tab, window, cx)));
+        self
+          .panel_handle(part, tab, label, cx)
+          .when(
+            self.host_screen.drag.panel.is_some_and(|moving| moving != tab),
+            |part| part.children(self.tab_places(tab, cx)),
+          )
+          .test_support()
+      });
+      let bar = pills(("panel-tabs", open as usize), "Panels in this box", row);
+      body.child(bar.child(self.host_screen.drag.measure(open, true)))
     })
   }
 
@@ -1707,6 +1686,13 @@ impl Mako {
 
   fn size(&self, bytes: u64) -> String {
     format::size(bytes as f64, self.settings.units())
+  }
+
+  /// Opens a panel that shares its box, and gives its tab the keyboard.
+  fn show_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+    self.host_screen.open(panel);
+    window.focus(&self.host_screen.tab_focus[panel as usize], cx);
+    cx.notify();
   }
 
   fn step_interface(&mut self, by: isize) {

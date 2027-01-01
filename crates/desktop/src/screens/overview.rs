@@ -7,10 +7,9 @@ use std::{
 };
 
 use gpui_kit::{
-  AnyElement, AppContext, Bounds, Context, Div, DragMoveEvent, Entity, FocusHandle, FontWeight, InteractiveElement,
-  IntoElement, MouseMoveEvent, ParentElement, Pixels, Render, Rgba, Role, SharedString, Size, Stateful,
-  StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, component::tooltip::Tooltip, div,
-  prelude::FluentBuilder, px, relative,
+  AnyElement, AppContext, Bounds, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+  MouseMoveEvent, ParentElement, Pixels, Render, Rgba, Role, SharedString, Size, Stateful, StatefulInteractiveElement,
+  Styled, Task, TestSupportExt, Window, component::tooltip::Tooltip, div, prelude::FluentBuilder, px, relative,
 };
 use mako_config::Place;
 use mako_model::{Metric, Reading, Snapshot, SourceType};
@@ -35,6 +34,7 @@ use crate::{
     self, choice, count,
     icon::{self, Icon, LARGE, MEDIUM, SMALL, dot, icon},
     main_button,
+    tabs::{self, landing, pill, pills},
   },
   widget::{arrows, bar, heading, panel, panel_header, panel_title, strong},
 };
@@ -153,6 +153,19 @@ impl Mako {
   }
 
   pub(crate) fn press_on_overview(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    let focus = &self.overview.tab_focus;
+    let held = Metric::ALL
+      .into_iter()
+      .find(|tab| focus[*tab as usize].is_focused(window));
+    let layout = self.settings.overview().rows();
+    let next = held.and_then(|held| {
+      let tabs = layout.iter().flatten().find(|tabs| tabs.contains(&held))?;
+      tabs::next(key, tabs, held)
+    });
+    if let Some(next) = next {
+      self.show_metric(next, window, cx);
+      return true;
+    }
     let names: Vec<String> = self
       .sorted_hosts()
       .iter()
@@ -184,7 +197,6 @@ impl Mako {
   pub(crate) fn render_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
     if !cx.has_active_drag() {
       self.overview.dragging = None;
-      self.overview.landing = None;
     }
     self.follow_focus(window, cx);
     self.follow_legend(window, cx);
@@ -751,122 +763,73 @@ impl Mako {
     marks.collect()
   }
 
-  fn metric_tab(&self, metric: Metric, is_chosen: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
-    let palette = &self.palette;
-    let label = name(metric);
-    let color = if is_chosen { palette.accent_ink } else { palette.muted };
-    let ring = palette.strong;
+  fn metric_tab(
+    &self,
+    metric: Metric,
+    (is_chosen, is_alone): (bool, bool),
+    cx: &Context<Self>,
+  ) -> impl IntoElement + use<> {
     let mako = cx.entity();
-    let landing = self.overview.landing.filter(|(tab, _)| *tab == metric);
-    strong(div())
-      .id(label)
-      .aria_label(label)
-      .aria_selected(is_chosen)
-      .border_2()
-      .border_color(palette.panel.opacity(0.0))
-      .cursor_pointer()
-      .flex()
-      .flex_1()
-      .focus_visible(move |style| style.border_color(ring))
-      .gap(px(10.0))
-      .h(crate::widget::scaled(50.0))
-      .min_h(px(50.0))
-      .items_center()
-      .justify_center()
-      .min_w(palette.text_width(110.0))
-      .on_click(cx.listener(move |this, _, _, cx| {
-        this.overview.open(metric);
+    let tab = pill(
+      name(metric),
+      &tabs::Tab::new(metric, name(metric)),
+      metric_icon(metric),
+      (is_chosen, is_alone),
+      &self.overview.tab_focus[metric as usize],
+      &self.palette,
+    )
+    .on_click(cx.listener(move |this, _, window, cx| this.show_metric(metric, window, cx)))
+    .on_drag(Tab(metric), move |_, _, _, cx| {
+      mako.update(cx, |this, cx| {
+        this.overview.dragging = Some(metric);
+        this.overview.hover = None;
         cx.notify();
-      }))
-      .on_drag(Tab(metric), move |_, _, _, cx| {
-        mako.update(cx, |this, cx| {
-          this.overview.dragging = Some(metric);
-          this.overview.hover = None;
-          cx.notify();
-        });
-        cx.new(|_| DraggedTab {
-          mako: mako.clone(),
-          metric,
-        })
+      });
+      cx.new(|_| DraggedTab {
+        mako: mako.clone(),
+        metric,
       })
-      .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<Tab>, _, cx| {
-        let (bounds, pointer) = (event.bounds, event.event.position);
-        let landing = if this.overview.dragging != Some(metric) && bounds.contains(&pointer) {
-          Some((metric, pointer.x > bounds.center().x))
-        } else {
-          this.overview.landing.filter(|(tab, _)| *tab != metric)
-        };
-        if landing != this.overview.landing {
-          this.overview.landing = landing;
-          cx.notify();
-        }
-      }))
-      .on_drop(cx.listener(move |this, tab: &Tab, window, cx| {
-        let is_after = this.overview.landing.is_some_and(|(_, is_after)| is_after);
-        let place = if is_after {
-          Place::After(metric)
-        } else {
-          Place::Before(metric)
-        };
-        this.drop_tab(tab.0, metric, place, window, cx);
-      }))
-      .relative()
-      .role(Role::Tab)
-      .tab_index(0)
-      .text_color(color)
-      .rounded(ui::corner::FULL)
-      .when(is_chosen, |tab| tab.bg(palette.wash))
-      .child(icon(metric_icon(metric), LARGE, color))
-      .child(label)
-      .children(landing.map(|(_, is_after)| {
-        let edge = div()
-          .absolute()
-          .bg(palette.accent)
-          .h(crate::widget::scaled(50.0))
-          .min_h(px(50.0))
-          .top_0()
-          .w(px(4.0));
-        if is_after { edge.right_0() } else { edge.left_0() }
-      }))
-      .test_support()
+    });
+    let tab = match self.overview.dragging {
+      // A tab that lands on itself stays, and does not go to the end of its row.
+      Some(moving) if moving == metric => tab.on_drop(cx.listener(|_, _: &Tab, _, cx| cx.notify())),
+      Some(_) => tab.children([Place::Before(metric), Place::After(metric)].map(|place| {
+        landing::<Tab>(matches!(place, Place::After(_)), &self.palette)
+          .on_drop(cx.listener(move |this, tab: &Tab, window, cx| this.drop_tab(tab.0, metric, place, window, cx)))
+      })),
+      None => tab,
+    };
+    tab.test_support()
   }
 
   fn metric_tabs(&self, tabs: &[Metric], cx: &Context<Self>) -> Stateful<Div> {
-    let palette = &self.palette;
     let (chosen, onto) = (self.overview.metric(tabs), tabs[0]);
     let is_target = self.overview.dragging.is_some_and(|tab| !tabs.contains(&tab));
-    div()
-      .id(SharedString::from(format!("tabs-{}", name(onto))))
-      .flex()
-      .flex_wrap()
-      .gap(ui::gap::TIGHT)
-      .on_drop(cx.listener(move |this, tab: &Tab, window, cx| {
-        this.drop_tab(tab.0, onto, Place::Tabs, window, cx);
-      }))
-      .overflow_hidden()
-      // The fill of a tab stays clear of the round corners of its box.
-      .pt(ui::gap::WORD)
-      .px(ui::gap::WORD)
-      .relative()
-      .children(
-        tabs
-          .iter()
-          .map(|metric| self.metric_tab(*metric, *metric == chosen, cx)),
+    let row = tabs
+      .iter()
+      .map(|metric| self.metric_tab(*metric, (*metric == chosen, tabs.len() == 1), cx));
+    pills(
+      SharedString::from(format!("tabs-{}", name(onto))),
+      "Graphs in this box",
+      row,
+    )
+    .on_drop(cx.listener(move |this, tab: &Tab, window, cx| {
+      this.drop_tab(tab.0, onto, Place::Tabs, window, cx);
+    }))
+    .when(is_target, |bar| {
+      bar.child(
+        div()
+          .absolute()
+          .border_1()
+          .border_color(self.palette.accent)
+          .border_dashed()
+          .rounded(ui::corner::SECTION)
+          .bottom(px(2.0))
+          .left(px(2.0))
+          .right(px(2.0))
+          .top(px(2.0)),
       )
-      .when(is_target, |bar| {
-        bar.child(
-          div()
-            .absolute()
-            .border_1()
-            .border_color(palette.accent)
-            .border_dashed()
-            .rounded(ui::corner::SECTION)
-            .bottom(px(2.0))
-            .left(px(2.0))
-            .right(px(2.0))
-            .top(px(2.0)),
-        )
-      })
+    })
   }
 
   fn plot(&self, metric: Metric, is_sized: bool, cx: &Context<Self>) -> Div {
@@ -1078,6 +1041,13 @@ impl Mako {
       .map_or_else(|| self.overview.range.span(self.captured_at), |history| history.span)
   }
 
+  /// Opens a tab and gives it the keyboard.
+  fn show_metric(&mut self, metric: Metric, window: &mut Window, cx: &mut Context<Self>) {
+    self.overview.open(metric);
+    window.focus(&self.overview.tab_focus[metric as usize], cx);
+    cx.notify();
+  }
+
   fn sort_button(&self, label: &'static str, column: Column, cx: &Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
     let strong = palette.strong;
@@ -1188,8 +1158,6 @@ pub struct OverviewScreen {
   history: Option<History>,
   /// Where the pointer is on the graph it was last over.
   hover: Option<Pointer>,
-  /// The tab under a dragged one, and whether that one would land after it.
-  landing: Option<(Metric, bool)>,
   pub(crate) legend: Legend,
   loading: Option<Task<()>>,
   network: Scale,
@@ -1202,6 +1170,8 @@ pub struct OverviewScreen {
   range: Range,
   selected: Option<String>,
   sort: Option<(Column, bool)>,
+  /// The keyboard focus of each tab, in the order of `Metric::ALL`.
+  tab_focus: [FocusHandle; Metric::ALL.len()],
   tips: [Values; Metric::ALL.len()],
 }
 
@@ -1215,7 +1185,6 @@ impl OverviewScreen {
       hidden: HashSet::new(),
       history: None,
       hover: None,
-      landing: None,
       legend: Legend::new(cx),
       loading: None,
       network: Scale::default(),
@@ -1226,6 +1195,7 @@ impl OverviewScreen {
       range: Range::default(),
       selected: None,
       sort: None,
+      tab_focus: std::array::from_fn(|_| cx.focus_handle().tab_index(0)),
       tips: Default::default(),
     }
   }
@@ -1269,6 +1239,11 @@ impl OverviewScreen {
       self.history.as_ref().map(|history| history.span),
       self.loading.is_some(),
     )
+  }
+
+  #[cfg(test)]
+  pub fn metric_focus(&self, metric: Metric) -> FocusHandle {
+    self.tab_focus[metric as usize].clone()
   }
 
   #[cfg(test)]

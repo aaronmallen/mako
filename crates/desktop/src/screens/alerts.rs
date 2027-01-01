@@ -32,7 +32,7 @@ use self::{
 };
 use crate::{
   app::Mako,
-  tabs::{Tab, Tabs},
+  ui::tabs::{Tab, Tabs},
   widget::heading,
 };
 
@@ -200,7 +200,7 @@ impl Mako {
     let tabs = alerts.tabs.row(
       "Alerts",
       self.alert_tabs(shown, cx),
-      |mako| &mut mako.alerts.tabs,
+      |mako, tab, window, cx| mako.alerts.tabs.show(tab, window, cx),
       &self.palette,
       cx,
     );

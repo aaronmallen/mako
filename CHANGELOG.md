@@ -39,6 +39,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   under each panel is gone. A list or a hint that opens has a soft one.
 - Alerts now has tabs for open alerts, rules, destinations, hosts and the watcher. A tab shows "!" when something behind
   it needs a look, and "✎" while a form there is not saved. A line above the tabs says how the watcher does.
+- The tabs of graphs, panels and docs now answer the same keys as those of Alerts and Options: Left, Right, Home and End
+  go to the others, and Tab stops once in each row. Home and End scroll the docs of a host after you click beside them.
 - "Graph smoothing" in Options takes the place of "Graph style" and its pixel steps. It evens out small jumps in the
   lines, and the numbers stay exact. Pick Off to draw each reading as it is.
 - Options now has the tabs General, Appearance, Units and graphs, Docs and setup, and Updates. A "!" shows when an

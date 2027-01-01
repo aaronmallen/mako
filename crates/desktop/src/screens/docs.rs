@@ -30,6 +30,7 @@ use crate::{
     empty::empty,
     link,
     section::{Piece, piece},
+    tabs::{self, Tab, Tabs},
   },
   widget::{heading, panel, panel_header},
 };
@@ -60,8 +61,7 @@ pub struct DocsScreen {
   open_facts: HashSet<(String, &'static str)>,
   software: Software,
   switch_focus: FocusHandle,
-  tab: DocsTab,
-  tab_focus: FocusHandle,
+  tabs: Tabs<DocsTab>,
 }
 
 impl DocsScreen {
@@ -76,8 +76,7 @@ impl DocsScreen {
       open_facts: HashSet::new(),
       software: Software::new(window, cx),
       switch_focus: cx.focus_handle().tab_index(0).tab_stop(true),
-      tab: DocsTab::default(),
-      tab_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+      tabs: Tabs::new(DocsTab::default(), cx),
     }
   }
 
@@ -103,7 +102,7 @@ impl DocsScreen {
 
   /// Whether what shows has too many rows for the page to draw them all.
   pub fn is_long(&self) -> bool {
-    self.is_open && matches!(self.tab, DocsTab::Log | DocsTab::Software)
+    self.is_open && matches!(self.tabs.chosen(), DocsTab::Log | DocsTab::Software)
   }
 
   pub const fn is_open(&self) -> bool {
@@ -127,7 +126,7 @@ impl DocsScreen {
   }
 
   pub(crate) fn rename_visit(&mut self, host: &str, window: &mut Window, cx: &mut App) {
-    self.reset(host, self.is_open, Some(self.tab), window, cx);
+    self.reset(host, self.is_open, Some(self.tabs.chosen()), window, cx);
   }
 
   /// Opens the page of a host as it was left.
@@ -138,12 +137,12 @@ impl DocsScreen {
     self.software.reset(window, cx);
     self.is_open = is_open;
     let is_known = |tab: &DocsTab| TABS.iter().any(|(known, _)| known == tab);
-    self.tab = tab.filter(is_known).unwrap_or_default();
+    self.tabs.open(tab.filter(is_known).unwrap_or_default());
   }
 
   /// Moves a long page. A positive distance goes down.
   pub fn scroll_by(&self, distance: Pixels) {
-    let page = if self.tab == DocsTab::Log {
+    let page = if self.tabs.chosen() == DocsTab::Log {
       self.log.page.state()
     } else {
       self.software.page.state()
@@ -153,7 +152,7 @@ impl DocsScreen {
 
   /// Whether this part of the docs shows.
   pub fn shows(&self, tab: DocsTab) -> bool {
-    self.is_open && self.tab == tab
+    self.is_open && self.tabs.chosen() == tab
   }
 
   pub fn stop_search(&self, window: &mut Window, cx: &mut App) {
@@ -314,29 +313,29 @@ impl Mako {
   }
 
   pub(super) fn press_on_docs(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-    let now = TABS
-      .iter()
-      .position(|(tab, _)| *tab == self.docs.tab)
-      .unwrap_or_default();
-    if self.docs.tab == DocsTab::Log && self.press_in_log(LogPlace::Host, key, window, cx) {
+    let all = TABS.map(|(tab, _)| tab);
+    if let Some(tab) = self.docs.tabs.next(key, &all, window) {
+      self.show_tab(tab, window, cx);
+      return true;
+    }
+    if self.docs.tabs.chosen() == DocsTab::Log && self.press_in_log(LogPlace::Host, key, window, cx) {
       return true;
     }
     let next = match key {
-      "1" | "2" | "3" => usize::from(key.as_bytes()[0] - b'1'),
-      "left" => now.saturating_sub(1),
-      "right" => now + 1,
-      "/" | "f" if self.docs.tab == DocsTab::Software => {
+      "1" | "2" | "3" => all.get(usize::from(key.as_bytes()[0] - b'1')).copied(),
+      "left" | "right" => tabs::next(key, &all, self.docs.tabs.chosen()),
+      "/" | "f" if self.docs.tabs.chosen() == DocsTab::Software => {
         self.docs.software.search(window, cx);
         return true;
       }
-      "e" if self.docs.tab == DocsTab::Notes => {
+      "e" if self.docs.tabs.chosen() == DocsTab::Notes => {
         self.edit_notes(window, cx);
         return true;
       }
       _ => return false,
     };
-    if let Some((tab, _)) = TABS.get(next) {
-      self.show_tab(*tab, window, cx);
+    if let Some(tab) = next {
+      self.show_tab(tab, window, cx);
     }
     true
   }
@@ -369,7 +368,7 @@ impl Mako {
     self.prepare_host(name, window, cx);
     let look = self.hosts.iter().find(|host| host.host().name() == name);
     let look = look.and_then(|host| host.look().clone());
-    let is_log = self.docs.tab == DocsTab::Log;
+    let is_log = self.docs.tabs.chosen() == DocsTab::Log;
     let state = if is_log {
       self
         .docs
@@ -414,12 +413,11 @@ impl Mako {
     }
     self.docs.is_open = is_open;
     self.show_hosts();
-    let focus = if is_open && TABS.len() > 1 {
-      &self.docs.tab_focus
+    if is_open && TABS.len() > 1 {
+      self.docs.tabs.show(self.docs.tabs.chosen(), window, cx);
     } else {
-      &self.docs.switch_focus
-    };
-    window.focus(focus, cx);
+      window.focus(&self.docs.switch_focus, cx);
+    }
     self.remember_docs();
     self.follow_notes(cx);
     self.follow_log(cx);
@@ -428,7 +426,7 @@ impl Mako {
 
   fn docs_state(&self, host: &HostState) -> DocsState {
     let agent = host.agent().as_ref();
-    let tab = self.docs.tab;
+    let tab = self.docs.tabs.chosen();
     // Each part of the docs says what it lacks.
     let pick = |log: &'static str, notes: &'static str, software: &'static str| match tab {
       DocsTab::Log => log,
@@ -564,22 +562,11 @@ impl Mako {
   }
 
   fn docs_tabs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-    let palette = &self.palette;
-    let tabs = TABS.into_iter().map(|(tab, name)| {
-      let is_on = self.docs.tab == tab;
-      choice(name, name, is_on, palette)
-        .aria_selected(is_on)
-        .on_click(cx.listener(move |this, _, window, cx| this.show_tab(tab, window, cx)))
-        .role(Role::Tab)
-        .when(is_on, |button| button.track_focus(&self.docs.tab_focus))
-        .test_support()
-    });
-    ui::choices(tabs, false, palette)
-      .id("docs-tabs")
-      .aria_label("Docs of this host")
-      .role(Role::TabList)
-      .self_start()
-      .test_support()
+    let tabs = TABS.map(|(tab, name)| Tab::new(tab, name)).into();
+    self
+      .docs
+      .tabs
+      .row("Docs of this host", tabs, Self::show_tab, &self.palette, cx)
   }
 
   /// The tabs, and the box that says how the host is.
@@ -758,7 +745,7 @@ impl Mako {
   /// What the box about a host that is away says of the open tab.
   fn last_look(&self, host: &HostState) -> String {
     let at = self.looked_at(host);
-    match self.docs.tab {
+    match self.docs.tabs.chosen() {
       DocsTab::Log => format!("The log ends at the last look, {at}."),
       DocsTab::Notes => format!("These facts are from the last look, {at}."),
       DocsTab::Software => format!("This list is from the last look, {at}."),
@@ -768,7 +755,7 @@ impl Mako {
   /// The top of a long page, one of its rows, or its foot.
   fn long_docs_item(&self, name: &str, index: usize, cx: &Context<Self>) -> AnyElement {
     let palette = &self.palette;
-    let is_log = self.docs.tab == DocsTab::Log;
+    let is_log = self.docs.tabs.chosen() == DocsTab::Log;
     let (count, top) = if is_log {
       (self.docs.log.page.rows().len(), self.docs.log.page.top())
     } else {
@@ -844,23 +831,25 @@ impl Mako {
     let Screen::Host(name) = &self.screen else {
       return;
     };
-    if let Err(error) = self.monitor.set_docs_tab(name, self.docs.is_open, self.docs.tab) {
+    if let Err(error) = self
+      .monitor
+      .set_docs_tab(name, self.docs.is_open, self.docs.tabs.chosen())
+    {
       ::log::warn!("cannot remember the docs of {name}: {error}");
     }
   }
 
   fn show_tab(&mut self, tab: DocsTab, window: &mut Window, cx: &mut Context<Self>) {
-    if self.docs.tab != tab && !self.may_leave(Leave::Tab(tab), window, cx) {
+    if self.docs.tabs.chosen() != tab && !self.may_leave(Leave::Tab(tab), window, cx) {
       return;
     }
-    window.focus(&self.docs.tab_focus, cx);
-    if self.docs.tab != tab {
-      self.docs.tab = tab;
+    let is_new = self.docs.tabs.chosen() != tab;
+    self.docs.tabs.show(tab, window, cx);
+    if is_new {
       self.remember_docs();
       self.follow_notes(cx);
       self.follow_log(cx);
     }
-    cx.notify();
   }
 }
 

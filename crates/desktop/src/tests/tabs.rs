@@ -1,13 +1,17 @@
 use gpui_kit::{
   Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, Styled, Window, div,
 };
+use mako_config::Panel;
+use mako_model::Metric;
 use pretty_assertions::assert_eq;
 
 use super::*;
 use crate::{
   palette::Palette,
-  tabs::{Tab, Tabs},
-  widget::button,
+  ui::{
+    button,
+    tabs::{Tab, Tabs},
+  },
 };
 
 const ALL: [u8; 5] = [0, 1, 2, 3, 4];
@@ -46,8 +50,73 @@ impl Render for Page {
       .size_full()
       .track_focus(&self.focus)
       .child(button("before", "Before", palette))
-      .child(self.tabs.row("Alerts", tabs, |page| &mut page.tabs, palette, cx))
+      .child(self.tabs.row(
+        "Alerts",
+        tabs,
+        |page, tab, window, cx| page.tabs.show(tab, window, cx),
+        palette,
+        cx,
+      ))
       .child(button("after", "After", palette))
+  }
+}
+
+/// A page with a box of three tabs: what it shows when each of them is open, and the tabs by their ID.
+struct Boxes {
+  focus: [FocusHandle; 3],
+  /// A tab of another box.
+  other: &'static str,
+  parts: [&'static str; 3],
+  stage: Stage,
+  tabs: [&'static str; 3],
+}
+
+impl Boxes {
+  /// The page of a host, and Overview.
+  fn both() -> [Self; 2] {
+    let config = "overview = [[['cpu', 'gpu', 'memory']], [['disk', 'network', 'latency', 'load']]]\n\
+      [[hosts]]\nname = 'nas-01'\nsource = 'ssh'\naddress = '127.0.0.1:1'\n\
+      layout = [[['cpu', 'gpu', 'memory'], ['storage', 'network', 'tasks']]]\n";
+    let mut host = Stage::with_themes(config, &[], hosts());
+    host.open(Screen::Host("nas-01".into()));
+    let mut overview = Stage::with_themes(config, &[], hosts());
+    [
+      Self {
+        focus: host
+          .read(|mako| [Panel::Cpu, Panel::Gpu, Panel::Memory].map(|panel| mako.host_screen.panel_focus(panel))),
+        other: "tab-Network",
+        parts: ["panel-Cpu", "panel-Gpu", "panel-Memory"],
+        stage: host,
+        tabs: ["tab-Cpu", "tab-Gpu", "tab-Memory"],
+      },
+      Self {
+        focus: overview
+          .read(|mako| [Metric::Cpu, Metric::Gpu, Metric::Memory].map(|metric| mako.overview.metric_focus(metric))),
+        other: "Network",
+        parts: ["chart-CPU", "chart-GPU", "chart-Memory"],
+        stage: overview,
+        tabs: ["CPU", "GPU", "Memory"],
+      },
+    ]
+  }
+
+  /// Which of the tabs has the keyboard.
+  fn held(&mut self) -> Option<usize> {
+    let focus = &self.focus;
+    let held = |_, window: &mut Window, _: &mut gpui_kit::App| focus.iter().position(|tab| tab.is_focused(window));
+    self.stage.cx.update_window(self.stage.window, held).unwrap()
+  }
+
+  /// Which of the tabs is open, when the others are not, and whether it has the keyboard.
+  fn open(&mut self) -> (usize, bool) {
+    let shown = self.parts.map(|part| self.stage.shows(part));
+    let at = shown.iter().position(|is_shown| *is_shown).unwrap();
+    assert_eq!(shown, std::array::from_fn(|other| other == at));
+    let tabs = self.tabs.map(|tab| self.stage.find(tab.into()).unwrap());
+    for (other, tab) in tabs.iter().enumerate() {
+      assert_eq!((tab.role(), tab.selected()), (Some(Role::Tab), Some(other == at)));
+    }
+    (at, self.held() == Some(at))
   }
 }
 
@@ -139,6 +208,78 @@ impl Shown {
   }
 }
 
+impl Stage {
+  /// Checks that these tabs take more than one line, and that none is cut.
+  fn assert_wraps(&mut self, list: &str, tabs: &[String]) {
+    let list = self.area(list);
+    let tabs: Vec<_> = tabs.iter().map(|tab| self.area(tab)).collect();
+    assert!(tabs[0].top() < tabs[tabs.len() - 1].top(), "{tabs:?}");
+    for tab in tabs {
+      assert!(
+        tab.left() >= list.left() && tab.right() <= list.right() && tab.bottom() <= list.bottom(),
+        "{tab:?} is cut by {list:?}"
+      );
+    }
+  }
+}
+
+#[test]
+fn it_gives_the_keyboard_one_stop_in_each_box() {
+  for mut boxes in Boxes::both() {
+    boxes.stage.click(boxes.tabs[1]);
+    assert_eq!(boxes.open(), (1, true));
+    boxes.stage.press(&["tab"]);
+    assert_eq!(boxes.held(), None);
+    boxes.stage.press(&["shift-tab"]);
+    assert_eq!(boxes.open(), (1, true));
+  }
+}
+
+#[test]
+#[cfg(not(windows))] // Windows cannot draw an image in a test.
+fn it_marks_where_a_dragged_tab_lands() {
+  for mut boxes in Boxes::both() {
+    let accent = boxes.stage.read(|mako| {
+      let accent = mako.palette.accent;
+      [accent.r, accent.g, accent.b].map(|part| (part * 255.0).round() as u8)
+    });
+    let start = boxes.stage.center(boxes.tabs[0].into());
+    // The box that a panel comes from is faint, so the tab goes to another.
+    let onto = boxes.stage.area(boxes.other);
+    boxes.stage.pointer(start, false, true);
+    boxes
+      .stage
+      .pointer(start + gpui_kit::point(px(12.0), px(6.0)), true, false);
+    for is_after in [false, true] {
+      // The pointer is low in the tab, so that what it carries does not cover the top of the edge.
+      let side = if is_after { 0.75 } else { 0.25 };
+      let at = gpui_kit::point(onto.left() + onto.size.width * side, onto.bottom() - px(6.0));
+      for _ in 0..2 {
+        boxes.stage.pointer(at, true, false);
+      }
+      let scale = boxes
+        .stage
+        .cx
+        .update_window(boxes.stage.window, |_, window, _| window.scale_factor())
+        .unwrap();
+      boxes.stage.save(&format!("tabs-landing-{}-{is_after}", boxes.tabs[0]));
+      let image = boxes.stage.cx.capture_screenshot(boxes.stage.window).unwrap();
+      let is_marked = |x: gpui_kit::Pixels| {
+        // The edge of the tab is 2 pixels wide, and the mark stands inside it.
+        let (x, y) = (f32::from(x) * scale, f32::from(onto.top() + px(10.0)) * scale);
+        image.get_pixel(x as u32, y as u32).0[..3] == accent
+      };
+      assert_eq!(
+        [is_marked(onto.left() + px(4.0)), is_marked(onto.right() - px(4.0))],
+        [!is_after, is_after],
+        "{}",
+        boxes.tabs[0]
+      );
+    }
+    boxes.stage.release(gpui_kit::point(px(2.0), px(2.0)));
+  }
+}
+
 #[test]
 fn it_opens_a_tab_with_a_click() {
   let mut shown = Shown::new(900.0, Palette::dark());
@@ -172,6 +313,25 @@ fn it_says_each_tab_with_its_count_and_mark() {
 }
 
 #[test]
+fn it_turns_through_the_tabs_of_a_box_with_the_keyboard() {
+  for mut boxes in Boxes::both() {
+    assert_eq!(boxes.open(), (0, false));
+    boxes.stage.click(boxes.tabs[0]);
+    for (key, to) in [
+      ("left", 2),
+      ("right", 0),
+      ("right", 1),
+      ("end", 2),
+      ("home", 0),
+      ("enter", 0),
+    ] {
+      boxes.stage.press(&[key]);
+      assert_eq!(boxes.open(), (to, true), "{key}");
+    }
+  }
+}
+
+#[test]
 fn it_turns_through_the_tabs_with_the_keyboard() {
   let mut shown = Shown::new(900.0, Palette::light());
   // The keys do nothing until the row has the keyboard.
@@ -201,6 +361,26 @@ fn it_turns_through_the_tabs_with_the_keyboard() {
   for key in ["enter", "space"] {
     shown.press(key);
     assert_eq!((shown.chosen(), shown.held()), (1, Some(1)), "{key}");
+  }
+}
+
+#[test]
+fn it_wraps_graphs_and_docs_in_a_narrow_window() {
+  let mut stage = Stage::with_size(400.0, 1400.0, hosts());
+  stage.scale_text(1.5);
+  let graphs = ["CPU", "GPU", "Memory", "Disk", "Network", "Latency", "Load"].map(str::to_owned);
+  let docs = ["Notes and facts", "Software", "Change log"].map(|name| format!("Docs of this host-tab-{name}"));
+  for mode in [Mode::Dark, Mode::Light] {
+    stage.turn_theme(mode);
+    stage.open(Screen::Overview);
+    stage.assert_wraps("tabs-CPU", &graphs);
+    stage.save(&format!("tabs-graphs-{mode:?}"));
+    stage.open(Screen::Host("nas-01".into()));
+    if !stage.read(|mako| mako.docs.is_open()) {
+      stage.press(&["d"]);
+    }
+    stage.assert_wraps("Docs of this host-tabs", &docs);
+    stage.save(&format!("tabs-docs-{mode:?}"));
   }
 }
 

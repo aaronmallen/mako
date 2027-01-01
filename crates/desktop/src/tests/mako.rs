@@ -574,6 +574,9 @@ fn it_splits_merges_and_reorders_graphs_by_dragging_tabs() {
     rows(&stage),
     [vec![vec![Memory], vec![Cpu, Disk, Network, Latency, Load], vec![Gpu]]]
   );
+  // A tab that lands on itself stays.
+  stage.drag("Disk", "Disk", "");
+  assert_eq!(rows(&stage)[0][1], [Cpu, Disk, Network, Latency, Load]);
   stage.click("CPU");
   assert_eq!(rows(&stage)[0].len(), 3);
   stage.press(&["o"]);

@@ -223,28 +223,9 @@ impl Mako {
   }
 
   pub(super) fn tab_places(&self, tab: Panel, cx: &Context<Self>) -> [impl IntoElement + use<>; 2] {
-    let accent = self.palette.accent;
-    [false, true].map(|after| {
-      let (label, place) = if after {
-        ("After", Place::After(tab))
-      } else {
-        ("Before", Place::Before(tab))
-      };
-      div()
+    [("Before", Place::Before(tab)), ("After", Place::After(tab))].map(|(label, place)| {
+      landing::<Panel>(matches!(place, Place::After(_)), &self.palette)
         .id(SharedString::from(format!("{label}: {tab:?}")))
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .w(relative(0.5))
-        .map(|edge| if after { edge.right_0() } else { edge.left_0() })
-        .drag_over::<Panel>(move |style, _, _, _| {
-          let style = style.border_color(accent);
-          if after {
-            style.border_r(px(4.))
-          } else {
-            style.border_l(px(4.))
-          }
-        })
         .on_drop(cx.listener(move |this, moving: &Panel, _, cx| this.drop_panel(*moving, tab, place, cx)))
         .test_support()
     })

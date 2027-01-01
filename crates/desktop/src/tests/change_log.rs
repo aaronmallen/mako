@@ -477,7 +477,7 @@ fn it_shows_each_kind_of_entry() {
   lab.stage.press(&["pagedown"]);
   lab.stage.click("log more a1b2-8");
   assert_eq!(lab.stage.read(|mako| mako.docs.open_changes("a1b2-8")), Some(100));
-  lab.stage.press(&["end"]);
+  lab.stage.press(&["/", "escape", "end"]);
   lab.stage.save("log-end");
   let mark = lab.stage.label("log a1b2-1").unwrap();
   assert!(

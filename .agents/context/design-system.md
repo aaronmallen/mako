@@ -124,6 +124,21 @@ Each takes the palette last. `widget.rs` gives the older ones under their old na
 - A list that is drawn in pieces ends with `Piece::Foot`, which is as tall as the corners.
 - Tabs at the top of a section stand `gap::WORD` from its edges.
 
+### Tabs
+
+| Part                                        | For                                                                   |
+| ------------------------------------------- | --------------------------------------------------------------------- |
+| `tabs::Tabs`, with its `row(..)`            | The parts of a page. It looks like `choices` and holds which is open  |
+| `tabs::pills(id, label, pills)`             | The tabs at the top of a box, `gap::WORD` from its edges              |
+| `tabs::pill(id, tab, icon, state, ..)`      | One of them. The open one has `wash`, and one alone has no fill       |
+| `tabs::landing(is_after, palette)`          | The half of a pill that takes a dragged tab, with a mark at its edge  |
+| `tabs::Tab`                                 | The name of a tab, its count and its mark, for the eye and the ear    |
+| `tabs::next(key, all, chosen)`              | Where Left, Right, Home and End lead                                  |
+
+- Tab stops once in each row, at the open tab. A click or a key that opens a tab gives it the keyboard.
+- A screen with `pills` keeps a `FocusHandle` for each tab, and asks `tabs::next` before its own keys.
+- Put the count and the mark in the `Tab`, never beside it, so that a screen reader says them too.
+
 ### What can be pressed
 
 Take these, and the badge and the count, from `crate::ui` itself. Each one shows the keyboard with a ring in `strong`

@@ -17,6 +17,7 @@ pub mod row;
 pub mod section;
 pub mod shadow;
 pub mod table;
+pub mod tabs;
 pub mod text;
 
 use gpui_kit::{InteractiveElement, ParentElement, Styled, div, px};

@@ -612,7 +612,7 @@ impl Mako {
     });
     self.docs.changes.visit = Some((target.clone(), after));
     self.docs.is_open = true;
-    self.docs.tab = DocsTab::Log;
+    self.docs.tabs.open(DocsTab::Log);
     self.docs.log.forget();
     self.docs.log.visit = Some((target, None));
     self.docs.log.take_focus(window, cx);

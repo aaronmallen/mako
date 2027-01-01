@@ -301,7 +301,7 @@ fn it_narrows_to_a_kind_and_to_one_host() {
   );
   stage.open(Screen::Host("media-box".into()));
   stage.press(&["d", "2"]);
-  stage.press(&["end"]);
+  stage.press(&["pagedown"; 3]);
   stage.save("lookup-foot");
   stage.click("software-lookup");
   assert_eq!(count(&mut stage), "11 containers and apps and 14 open ports on 1 host.");

@@ -163,7 +163,8 @@ mod software {
     assert!(stage.shows("program lib0000 apt"));
     // Only what is in view is drawn.
     assert!(!stage.shows("program lib0099 apt"));
-    stage.press(&["end"]);
+    // The list has Home and End once the keyboard leaves the tabs.
+    stage.press(&["/", "escape", "end"]);
     assert!(
       stage.shows("program lib0099 apt") && !stage.shows("program lib0100 apt") && !stage.shows("program curl apt")
     );
