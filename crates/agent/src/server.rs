@@ -434,7 +434,7 @@ mod tests {
   mod serve {
     use std::path::{Path, PathBuf};
 
-    use mako_collector::{Collector, Slower};
+    use mako_collector::Slower;
     use mako_updater::Updater;
     use pretty_assertions::assert_eq;
     use tokio::sync::oneshot;
@@ -466,7 +466,7 @@ mod tests {
       }
 
       fn start_at(address: SocketAddr, answer: UpdateOrders, updater: Option<Updater>, has_looks: bool) -> Self {
-        Self::start_on(address, answer, updater, has_looks, |folder| sampler::start(folder).0)
+        Self::start_on(address, answer, updater, has_looks, made_up)
       }
 
       fn start_on(
@@ -540,27 +540,13 @@ mod tests {
       }
 
       /// Reads the host with these.
-      fn start_reading(slower: Slower, make: impl FnOnce() -> Result<Collector, String> + Send + 'static) -> Self {
+      fn start_reading<R: FnMut() -> mako_model::Snapshot>(
+        slower: Slower,
+        make: impl FnOnce() -> Result<R, String> + Send + 'static,
+      ) -> Self {
         let address = "127.0.0.1:0".parse().unwrap();
         Self::start_on(address, UpdateOrders::Off, None, false, |folder| {
           sampler::start_with(folder, slower, make).0
-        })
-      }
-
-      /// Runs an agent that has a new reading at every moment, the first at 100 seconds. On a busy computer a real one can
-      /// take longer than a Mako waits.
-      fn start_steady() -> Self {
-        let address = "127.0.0.1:0".parse().unwrap();
-        Self::start_on(address, UpdateOrders::Off, None, true, |folder| {
-          let samples = Samples::still(folder);
-          let host = samples.clone();
-          tokio::spawn(async move {
-            for at in (100_000..).step_by(1000) {
-              host.sample(0, || mako_model::Snapshot::default().with_at(at));
-              tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-          });
-          samples
         })
       }
 
@@ -628,7 +614,7 @@ mod tests {
         let listener = bind(address).unwrap();
         let approvals = Approvals::open(folder::hold(folder.path()));
         let requests = Requests::new(&approvals, mako_model::fingerprint(&identity.certificate));
-        let samples = sampler::start(folder.path()).0;
+        let samples = made_up(folder.path());
         let agent = Self {
           address: listener.local_addr().unwrap(),
           approvals,
@@ -646,6 +632,14 @@ mod tests {
           serve(listener, &identity, &samples, None, &orders, &requests, end).await
         });
         agent
+      }
+
+      /// Puts a reading at each of these times in the history. The lock keeps the new ones of the host from coming between.
+      fn remember(&self, times: impl Iterator<Item = i64>) {
+        let mut history = self.samples.history.lock().unwrap();
+        for at in times {
+          history.push(Reading::default().with_at(at).with_cpu(Some(1.0)));
+        }
       }
 
       /// Waits until somebody reads the host at these times alone, in milliseconds. The readers are threads, which know
@@ -772,6 +766,11 @@ mod tests {
       Inventory::default().with_software(vec![mako_model::Source::new("apt", Part::Read(vec![package]))])
     }
 
+    /// The samples of a made-up host. On a busy computer a real reading can take longer than a test waits.
+    fn made_up(folder: &Path) -> Samples {
+      sampler::start_with(folder, Slower::new(true), || Ok(read_made_up)).0
+    }
+
     /// Lets this many seconds pass on a clock that stands still otherwise.
     async fn pass(seconds: u64) {
       for _ in 0..seconds * 4 {
@@ -789,6 +788,10 @@ mod tests {
       let result = test.await;
       drop(end);
       result
+    }
+
+    fn read_made_up() -> mako_model::Snapshot {
+      mako_model::Snapshot::default().with_at(mako_model::now())
     }
 
     async fn say(socket: &mut Client, text: &str) {
@@ -1030,10 +1033,7 @@ mod tests {
       async fn it_answers_a_proof_before_the_history() {
         let agent = Agent::start();
         let (key, id) = approve(&agent);
-        for second in 0..60 {
-          let reading = Reading::default().with_at(second * 1000).with_cpu(Some(1.0));
-          agent.samples.history.lock().unwrap().push(reading);
-        }
+        agent.remember((0..60).map(|second| second * 1000));
         let (mut socket, _) = greet(agent.dial().await).await;
         let prove = Request::Prove {
           key: *key.public(),
@@ -2516,13 +2516,8 @@ mod tests {
 
     #[tokio::test]
     async fn it_changes_the_pace_of_a_stream_and_sends_no_history_again() {
-      let agent = Agent::start_reading(Slower::that_hangs(true, true), || {
-        Collector::new(true).map_err(|error| error.to_string())
-      });
-      for second in 0..60 {
-        let reading = Reading::default().with_at(second * 1000).with_cpu(Some(1.0));
-        agent.samples.history.lock().unwrap().push(reading);
-      }
+      let agent = Agent::start_reading(Slower::that_hangs(true, true), || Ok(read_made_up));
+      agent.remember((0..60).map(|second| second * 1000));
       let mut socket = agent.stream_at(100).await;
       let history = hear::<Response>(&mut socket).await;
       assert!(matches!(history, Some(Response::History { .. })));
@@ -2623,11 +2618,8 @@ mod tests {
 
     #[tokio::test]
     async fn it_fills_the_gap_and_then_pushes_snapshots() {
-      let agent = Agent::start_steady();
-      for second in 0..60 {
-        let reading = Reading::default().with_at(second * 1000).with_cpu(Some(1.0));
-        agent.samples.history.lock().unwrap().push(reading);
-      }
+      let agent = Agent::start();
+      agent.remember((0..60).map(|second| second * 1000));
       let events = agent.events(None, 6).await;
       let [
         Event::Agent {
@@ -2694,14 +2686,13 @@ mod tests {
     #[tokio::test]
     async fn it_sends_the_quick_numbers_while_the_others_hang() {
       let (_hold, held) = std::sync::mpsc::channel::<()>();
-      let collector = || Collector::new(true).map_err(|error| error.to_string());
       let agents = [
         Agent::start_reading(Slower::new(true), move || {
           let _ = held.recv();
-          Err(String::new())
+          Err::<fn() -> mako_model::Snapshot, _>(String::new())
         }),
-        Agent::start_reading(Slower::that_hangs(false, true), collector),
-        Agent::start_reading(Slower::that_hangs(true, false), collector),
+        Agent::start_reading(Slower::that_hangs(false, true), || Ok(read_made_up)),
+        Agent::start_reading(Slower::that_hangs(true, false), || Ok(read_made_up)),
       ];
       for agent in agents {
         let mut socket = agent.stream_at(100).await;
@@ -2717,10 +2708,7 @@ mod tests {
     #[tokio::test]
     async fn it_sends_a_long_history_in_parts_and_none_from_the_end_of_time() {
       let agent = Agent::start();
-      for step in 0..=4500 {
-        let reading = Reading::default().with_at(step * 10_000).with_cpu(Some(1.0));
-        agent.samples.history.lock().unwrap().push(reading);
-      }
+      agent.remember((0..=4500).map(|step| step * 10_000));
       let histories = async |since: &str| {
         let mut socket = agent.dial().await;
         say(&mut socket, r#"{"type":"hello"}"#).await;
@@ -2760,7 +2748,7 @@ mod tests {
 
     #[tokio::test]
     async fn it_serves_every_mako_at_once_whatever_token_it_has() {
-      let agent = Agent::start_steady();
+      let agent = Agent::start();
       // From before the agent was installed again, so its certificate is another one too.
       let stale = Token::new([9; 32], b"another certificate");
       let (known, other, none) = tokio::join!(
@@ -2792,10 +2780,7 @@ mod tests {
     #[tokio::test]
     async fn it_takes_no_long_history_for_silence() {
       let agent = Agent::start_here();
-      for step in 0..24_000 {
-        let reading = Reading::default().with_at(step * 10_000).with_cpu(Some(1.0));
-        agent.samples.history.lock().unwrap().push(reading);
-      }
+      agent.remember((0..24_000).map(|step| step * 10_000));
       let mut socket = agent.stream_at(200).await;
       tokio::time::pause();
       // It takes a part each three seconds, long after the agent has sent them all.
@@ -2815,10 +2800,7 @@ mod tests {
     #[tokio::test]
     async fn it_understands_the_words_of_the_first_release() {
       let agent = Agent::start();
-      for second in 0..60 {
-        let reading = Reading::default().with_at(second * 1000).with_cpu(Some(1.0));
-        agent.samples.history.lock().unwrap().push(reading);
-      }
+      agent.remember((0..60).map(|second| second * 1000));
       let secret = agent.token.secret();
       for hello in [
         &format!(r#"{{"type":"hello","secret":"{secret}"}}"#),

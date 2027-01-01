@@ -244,15 +244,16 @@ impl Snapshots {
 /// host cannot be read, the reason comes later.
 pub fn start(folder: &Path) -> (Samples, oneshot::Receiver<Error>) {
   start_with(folder, Slower::new(true), || {
-    Collector::new(true).map_err(|error| error.to_string())
+    let mut collector = Collector::new(true).map_err(|error| error.to_string())?;
+    Ok(move || collector.snapshot())
   })
 }
 
-/// Does the same with these readers.
-pub fn start_with(
+/// Does the same with these readers. The thread that reads makes its own.
+pub fn start_with<R: FnMut() -> Snapshot>(
   folder: &Path,
   slower: Slower,
-  make: impl FnOnce() -> Result<Collector, String> + Send + 'static,
+  make: impl FnOnce() -> Result<R, String> + Send + 'static,
 ) -> (Samples, oneshot::Receiver<Error>) {
   let follow = |step, slower: &_, give: &mut dyn FnMut(Snapshot) -> bool| {
     // It takes no lock here. `give` holds that of the readers when it lets `slower` rest.
@@ -268,8 +269,8 @@ pub fn start_with(
   );
   let (fail, failure) = oneshot::channel();
   std::thread::spawn(move || {
-    let mut collector = match make() {
-      Ok(collector) => collector,
+    let mut read = match make() {
+      Ok(read) => read,
       Err(error) => {
         let _ = fail.send(Error::Sampler(error));
         return;
@@ -286,7 +287,7 @@ pub fn start_with(
         history,
         live: live.clone(),
       };
-      samples.sample(tick, || collector.snapshot());
+      samples.sample(tick, &mut read);
       tick += 1;
       drop(samples);
       std::thread::sleep(INTERVAL.saturating_sub(started.elapsed()));
