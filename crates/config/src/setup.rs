@@ -3,6 +3,8 @@
 mod colors;
 mod read;
 
+use std::path::Path;
+
 pub use colors::Selection;
 use mako_model::{Condition, Item, ItemId, Metric, Region, RuleHosts, ShownService, ShownSetup, Starter};
 pub use read::Refusal;
@@ -59,6 +61,33 @@ impl Destination {
         })
       })
       .collect()
+  }
+
+  pub fn incomplete(&self) -> mako_model::Destination {
+    let service = match &self.service {
+      Service::Discord => mako_model::Service::Discord {
+        address: None,
+      },
+      Service::PagerDuty {
+        region,
+      } => mako_model::Service::PagerDuty {
+        key: None,
+        region: *region,
+      },
+      Service::Sentry => mako_model::Service::Sentry {
+        dsn: None,
+      },
+      Service::Webhook {
+        header,
+      } => mako_model::Service::Webhook {
+        address: None,
+        header: header.as_ref().map(|name| mako_model::Header {
+          name: name.clone(),
+          value: None,
+        }),
+      },
+    };
+    mako_model::Destination::new(&self.name, service)
   }
 }
 
@@ -136,6 +165,14 @@ impl Export {
       saved_at,
       themes: None,
     })
+  }
+
+  pub fn parse(bytes: &[u8]) -> Result<Self, Refusal> {
+    read::parse(bytes)
+  }
+
+  pub fn read(path: &Path) -> Result<Self, Refusal> {
+    read::read(path)
   }
 
   pub fn bytes(&self) -> Result<Vec<u8>, Error> {
@@ -305,6 +342,26 @@ pub struct Server {
 }
 
 impl Server {
+  pub fn host(&self) -> Result<Host, Error> {
+    let mut host = Host::new(&self.name, self.address.as_deref().unwrap_or_default(), self.source)?
+      .with_color(self.color)
+      .with_description(self.description.clone())
+      .with_docs_tab(self.docs_tab)
+      .with_interface(self.interface.clone())
+      .with_layout(
+        self
+          .layout
+          .clone()
+          .flatten()
+          .map(|layout| layout.with_sizes(self.sizes.as_deref().unwrap_or_default())),
+      )
+      .with_panels(self.panels.clone())
+      .with_shows_docs(self.shows_docs);
+    host.cpu_name = self.cpu_name.clone();
+    host.validate()?;
+    Ok(host)
+  }
+
   pub fn matches(&self, host: &Host) -> bool {
     self.source == host.source()
       && (self.source == SourceType::Local
