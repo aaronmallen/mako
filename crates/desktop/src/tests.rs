@@ -711,6 +711,9 @@ mod alert_tabs;
 mod alerts;
 mod app_counts;
 mod approvals;
+mod area_overlay;
+#[cfg(not(windows))] // Windows cannot draw an image in a test.
+mod area_shades;
 mod change_log;
 mod changes;
 mod core_temperatures;

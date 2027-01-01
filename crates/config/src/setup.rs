@@ -187,6 +187,8 @@ impl Export {
 #[serde(deny_unknown_fields)]
 pub struct Options {
   #[serde(skip_serializing_if = "Option::is_none")]
+  pub area_overlay: Option<bool>,
+  #[serde(skip_serializing_if = "Option::is_none")]
   pub background_update: Option<bool>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub check_for_updates: Option<bool>,
@@ -247,6 +249,7 @@ impl Options {
         }
       };
     }
+    take!(area_overlay, with_area_overlay);
     take!(background_update, with_background_update);
     take!(check_for_updates, with_check_for_updates);
     take!(clock, with_clock);
@@ -293,6 +296,7 @@ impl Options {
 impl From<&Settings> for Options {
   fn from(settings: &Settings) -> Self {
     Self {
+      area_overlay: Some(settings.area_overlay()),
       background_update: Some(settings.background_update()),
       check_for_updates: Some(settings.check_for_updates()),
       clock: Some(settings.clock().clone()),
@@ -688,6 +692,7 @@ mod tests {
   "kind": "mako-setup",
   "mako": "26.12.3",
   "options": {
+    "area_overlay": true,
     "background_update": true,
     "check_for_updates": true,
     "clock": "24h",
@@ -900,10 +905,12 @@ mod tests {
         std::sync::LazyLock::force(&CLEAN);
         let sized = Layout::in_one_box().with_height(0, Some(300.0));
         let before = Settings::default()
+          .with_area_overlay(false)
           .with_overview(sized.clone())
           .with_graph_smoothing(GraphSmoothing::High)
           .with_graph_titles(false);
         let mut options = Options::from(&Settings::default());
+        options.area_overlay = None;
         options.graph_sizes = None;
         options.graph_smoothing = None;
         options.graph_titles = None;
@@ -911,6 +918,7 @@ mod tests {
         let after = options.apply(before.clone(), &mut Vec::new());
         assert_eq!((after.overview(), after.graph_titles()), (&sized, false));
         assert_eq!(after.graph_smoothing(), GraphSmoothing::High);
+        assert!(!after.area_overlay());
         let split = Layout::in_one_box()
           .moved(Metric::Gpu, Metric::Cpu, crate::Place::Right)
           .unwrap();
@@ -920,6 +928,7 @@ mod tests {
         let after = Options::from(&Settings::default()).apply(before, &mut Vec::new());
         assert_eq!((after.overview(), after.graph_titles()), (&Layout::default(), true));
         assert_eq!(after.graph_smoothing(), GraphSmoothing::Medium);
+        assert!(after.area_overlay());
       }
 
       #[test]
@@ -927,6 +936,7 @@ mod tests {
         const CHILD: &str = "MAKO_TEST_KEPT";
         let Ok(names) = std::env::var(CHILD) else {
           for (name, kept) in [
+            ("AREA_OVERLAY", "area_overlay"),
             ("GRAPH_TITLES", "graph_titles"),
             ("GRAPH_SIZES", "graph_sizes"),
             ("GRAPHS", "graph_sizes overview"),
@@ -947,7 +957,7 @@ mod tests {
         assert_eq!(kept.join(" "), names);
         let height = match names.as_str() {
           "graph_sizes" => None,
-          "graph_titles" => Some(300),
+          "area_overlay" | "graph_titles" => Some(300),
           _ => Layout::default().height(0),
         };
         assert_eq!(after.overview().height(0), height);

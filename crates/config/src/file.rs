@@ -407,7 +407,7 @@ pub mod tests {
 
       #[test]
       fn it_keeps_bad_appearance_settings_until_a_new_choice() {
-        let source = "orb = 'red'\nfont = 3\ngraph_titles = 'red'\npixel_titles = 'yes'\ntext_size = '200%'\n";
+        let source = "orb = 'red'\narea_overlay = 'red'\nfont = 3\ngraph_titles = 'red'\npixel_titles = 'yes'\ntext_size = '200%'\n";
         let (_dir, file) = file(source);
         let settings = file.load().unwrap();
         assert_eq!(settings, Settings::default());
@@ -417,6 +417,7 @@ pub mod tests {
         let picked = changed
           .clone()
           .with_font(Some("Lab Mono".into()))
+          .with_area_overlay(false)
           .with_graph_titles(false)
           .with_orb(Some(crate::Gem::Custom(0x12_34_56)))
           .with_text_size(crate::TextSize::Largest);
@@ -719,6 +720,21 @@ pub mod tests {
           std::fs::read_to_string(file.path()).unwrap(),
           "# keep\nredraw = \"2s\" # slow\nunknown = 1\n"
         );
+      }
+
+      #[test]
+      fn it_writes_the_area_overlay_as_one_line_that_an_older_mako_skips() {
+        // `later` stands for a key that this Mako does not know, as an older one does not know `area_overlay`.
+        let (_directory, file) = file("later = false\n");
+        let before = file.load().unwrap();
+        assert_eq!(before, Settings::default());
+        let after = before.clone().with_area_overlay(false);
+        file.save(&before, &after).unwrap();
+        assert_eq!(
+          std::fs::read_to_string(file.path()).unwrap(),
+          "later = false\narea_overlay = false\n"
+        );
+        assert_eq!(file.load().unwrap(), after);
       }
 
       #[test]

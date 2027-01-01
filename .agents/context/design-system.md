@@ -183,7 +183,8 @@ A `Line` in `crates/desktop/src/chart.rs` holds the readings of one line, and a 
 - In a part with room at its sides, the graph takes `.mx(-ui::gap::EDGE)` to reach the edges of its box.
 - A graph with a head takes `section::graph_header`, and no margin between the two: its own top line parts them. What
   stands under it has room at its sides, and the graph has none.
-- Whether a line gets its fill is decided in `chart` alone. No screen decides it.
+- Whether a line gets its fill is decided in `chart` alone. No screen decides it. With "Area overlay" off,
+  `chart::shade` takes the fill from every line, also from those with `.filled()`.
 
 ### Texts and diagrams
 

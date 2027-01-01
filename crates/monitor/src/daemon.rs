@@ -276,7 +276,7 @@ mod tests {
       for appearance in [
         "orb = 3\n",
         "orb = 'bad'\n",
-        "font = 3\ngraph_titles = 3\ntext_size = '200%'\npixel_titles = []\n",
+        "area_overlay = 3\nfont = 3\ngraph_titles = 3\ntext_size = '200%'\npixel_titles = []\n",
         "theme_dark = 3\ntheme_light = []\n",
         "theme_dark = '../../etc/passwd'\n",
       ] {

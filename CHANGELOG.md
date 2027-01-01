@@ -15,8 +15,10 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   narrower.
 - Turn off "Graph titles" in Options to keep only the icon of each graph, on Overview and on the page of a host. You
   drag a graph or a panel by its icon then.
-- A setup that you export now also holds "Graph titles", the sizes of the graphs on Overview, and the layout and sizes
-  of the panels of each host. A file from an older version still opens, and leaves those as they are here.
+- Turn off "Area overlay" in Options to take away the shaded area under the lines of every graph.
+- A setup that you export now also holds "Graph titles", "Area overlay", the sizes of the graphs on Overview, and the
+  layout and sizes of the panels of each host. A file from an older version still opens, and leaves those as they are
+  here.
 - Latency and Load now have panels of their own on the page of a host, each with a graph. Move, size and hide them like
   the others, with the keys 7 and 8. A layout that you saved gets both in a new row under Network.
 - On the page of a host that reports a temperature for each core, each core now shows its own, in another color from

@@ -289,6 +289,10 @@ impl TryFrom<String> for Redraw {
 #[getset(set_with = "pub")]
 #[serde(default)]
 pub struct Settings {
+  /// Whether graphs shade the area under their lines.
+  #[getset(get_copy = "pub")]
+  #[serde(deserialize_with = "area_overlay")]
+  area_overlay: bool,
   #[getset(get_copy = "pub")]
   background_update: bool,
   #[getset(get_copy = "pub")]
@@ -635,6 +639,7 @@ impl Settings {
 impl Default for Settings {
   fn default() -> Self {
     Self {
+      area_overlay: true,
       background_update: true,
       check_for_updates: true,
       clock: Clock::default(),
@@ -697,6 +702,13 @@ pub enum Units {
   #[default]
   Binary,
   Decimal,
+}
+
+fn area_overlay<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+  Ok(bool::deserialize(deserializer).unwrap_or_else(|_| {
+    log::warn!("Invalid area_overlay. Mako shades the area under the lines of graphs.");
+    true
+  }))
 }
 
 fn font<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {

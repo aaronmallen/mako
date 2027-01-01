@@ -86,6 +86,9 @@ then. The setting is `graph_titles = true` by default, and `MAKO_GRAPH_TITLES` o
 "Graph smoothing" evens out small jumps in the lines. The setting is `graph_smoothing = "medium"` by default. It can
 also be `off`, `low` or `high`, and `MAKO_GRAPH_SMOOTHING` overrides it.
 
+Turn off "Area overlay" to take away the shaded area under the lines. The setting is `area_overlay = true` by default,
+and `MAKO_AREA_OVERLAY` overrides it.
+
 In Options, under Units and graphs, "Reset layout" puts every graph back in its first place and size. The settings file
 keeps the places as `graphs` and the sizes as `graph_sizes`. With `MAKO_GRAPHS` or `MAKO_OVERVIEW` set, a new size lasts
 until you quit Mako.
@@ -320,7 +323,7 @@ before you open an older one.
 
 | Part | In the file | Left out |
 | --- | --- | --- |
-| Options | Updates, clock, units, temperature, graphs, graph titles, scales, redraw, history limit, mode, log level, Vim keys, and the layout and sizes of Overview | Docs folder, approval notices and readings |
+| Options | Updates, clock, units, temperature, graphs, graph titles, area overlay, scales, redraw, history limit, mode, log level, Vim keys, and the layout and sizes of Overview | Docs folder, approval notices and readings |
 | Themes | Names for dark and light, and colors Mako can read from each chosen theme | Other themes, comments and the colors of missing or broken themes |
 | Hosts | Name, source, color, description, panels with their layout and sizes, Docs view and tab, and whether the agent gave approval | IDs, keys, key names and owners, approvals and trusted certificates |
 | Remote hosts | Address, network interface and CPU name | These three fields for "This machine" |

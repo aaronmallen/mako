@@ -1,8 +1,8 @@
 use std::{borrow::Cow, cell::Cell, rc::Rc};
 
 use gpui_kit::{
-  Bounds, ContentMask, IntoElement, LineJoin, PathBuilder, PathStyle, Pixels, Point, Rgba, StrokeOptions, Styled,
-  Window, canvas, fill, point, px, size,
+  App, Bounds, ContentMask, Global, IntoElement, LineJoin, PathBuilder, PathStyle, Pixels, Point, Rgba, StrokeOptions,
+  Styled, Window, canvas, fill, point, px, size,
 };
 use mako_config::GraphSmoothing;
 
@@ -18,6 +18,11 @@ const MARGIN: f32 = 2.0;
 const WIDEST_ROW: f32 = 120.0;
 /// The normal width of a line.
 const WIDTH: f32 = 2.0;
+
+/// Whether a line that asks for a fill gets it, in every graph. On until `shade` says otherwise.
+struct AreaOverlay(bool);
+
+impl Global for AreaOverlay {}
 
 /// The look of a graph, apart from its lines.
 #[derive(Clone, Copy)]
@@ -334,7 +339,7 @@ pub fn chart(lines: Vec<Line>, frame: Frame, area: Rc<Cell<Bounds<Pixels>>>) -> 
         window.request_animation_frame();
       }
     },
-    move |bounds, (), window, _| {
+    move |bounds, (), window, cx| {
       let frame = frame.fitted(bounds.size.height);
       frame.draw_grid(bounds, window);
       window.with_content_mask(
@@ -348,7 +353,11 @@ pub fn chart(lines: Vec<Line>, frame: Frame, area: Rc<Cell<Bounds<Pixels>>>) -> 
             .flat_map(|line| line.parts.iter().map(move |part| (line, part)));
           let parts: Vec<_> = parts.map(|(line, part)| (line, columns(part, width))).collect();
           // Nothing else decides whether a line gets its fill.
-          for (line, part) in parts.iter().filter(|(line, part)| line.has_fill && part.len() > 1) {
+          let has_overlay = cx.try_global::<AreaOverlay>().is_none_or(|overlay| overlay.0);
+          for (line, part) in parts
+            .iter()
+            .filter(|(line, part)| has_overlay && line.has_fill && part.len() > 1)
+          {
             frame.draw_fill(part, line, bounds, window);
           }
           for (line, part) in &parts {
@@ -363,6 +372,11 @@ pub fn chart(lines: Vec<Line>, frame: Frame, area: Rc<Cell<Bounds<Pixels>>>) -> 
   )
   .absolute()
   .size_full()
+}
+
+/// Turns the fill under the lines of every graph on or off.
+pub fn shade(is_on: bool, cx: &mut App) {
+  cx.set_global(AreaOverlay(is_on));
 }
 
 /// Keep the ends and both extremes of each pixel in time order. Only the drawing drops points.

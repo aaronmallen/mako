@@ -205,6 +205,14 @@ impl Mako {
         cx,
       ),
       self.option(
+        "Area overlay",
+        "Shades the area under the lines of a graph",
+        settings.area_overlay(),
+        &ON_OFF,
+        Settings::with_area_overlay,
+        cx,
+      ),
+      self.option(
         "Graph titles",
         "Off keeps only the icon of each graph, on Overview and on the page of a host",
         settings.graph_titles(),
@@ -316,13 +324,14 @@ impl Mako {
   ) -> Div {
     let palette = &self.palette;
     let key = match label {
+      "Area overlay" => Some("area_overlay"),
       "Graph titles" => Some("graph_titles"),
       "Text size" => Some("text_size"),
       _ => None,
     }
     .filter(|key| File::is_set_outside(key));
     let hint = match key {
-      Some("graph_titles") => "Unset the variable to change it here",
+      Some("area_overlay" | "graph_titles") => "Unset the variable to change it here",
       _ => hint,
     };
     self.option_row(

@@ -385,6 +385,7 @@ impl Mako {
       palette.apply(theme);
     });
     scroll::color(&palette, cx);
+    crate::chart::shade(self.settings.area_overlay(), cx);
     cx.notify();
   }
 
