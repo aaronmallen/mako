@@ -287,6 +287,53 @@ impl HostState {
     is_approved.then(|| self.link.requests())
   }
 
+  /// Takes in a new reading, as `apply` does, with no copy of it.
+  pub(crate) fn record(&mut self, snapshot: Snapshot) {
+    let at = snapshot.at();
+    if let Some(before) = self.samples.back() {
+      let seconds = (at - before.at).clamp(0, LONGEST_STEP_MS) as f64 / 1000.0;
+      for interface in snapshot.interfaces() {
+        let (down, up) = (interface.download() * seconds, interface.upload() * seconds);
+        if let Some(total) = self.totals.get_mut(interface.name()) {
+          *total = (total.0 + down, total.1 + up);
+        } else {
+          self.totals.insert(interface.name().clone(), (down, up));
+        }
+      }
+      let is_here = |name: &String| snapshot.interfaces().iter().any(|interface| interface.name() == name);
+      self.gone.retain(|name| !is_here(name));
+      let left = before
+        .interfaces
+        .iter()
+        .map(Interface::name)
+        .filter(|name| !is_here(name));
+      self.gone.extend(left.cloned());
+      let surplus = self.gone.len().saturating_sub(KEPT_INTERFACES);
+      for name in self.gone.drain(..surplus) {
+        self.totals.remove(&name);
+      }
+    }
+    let live = Arc::make_mut(&mut self.live);
+    let samples = Arc::make_mut(&mut self.samples);
+    live.push_back(snapshot.reading());
+    samples.push_back(Arc::new(Sample {
+      at,
+      cores: snapshot.cores().clone(),
+      disk_read: snapshot.disk_read(),
+      disk_write: snapshot.disk_write(),
+      interfaces: snapshot.interfaces().clone(),
+    }));
+    let oldest = at - LIVE_WINDOW_MS - LONGEST_STEP_MS;
+    while live.front().is_some_and(|reading| reading.at() < oldest) {
+      live.pop_front();
+    }
+    while samples.front().is_some_and(|sample| sample.at < oldest) {
+      samples.pop_front();
+    }
+    self.last_seen = Some(at);
+    self.snapshot = Arc::new(Some(snapshot));
+  }
+
   /// The way to give up the approval. It is open also when the agent does not list it any more, for another try to save.
   pub(crate) fn requests_to_give_up(&self) -> Option<&ProtectedRequests> {
     let is_known = matches!(
@@ -422,7 +469,7 @@ impl HostState {
           .map(|look| Arc::new(Arc::unwrap_or_clone(look).with_at(*at)));
         self.look_failure = None;
       }
-      Event::Snapshot(snapshot) => self.record(snapshot),
+      Event::Snapshot(snapshot) => self.record(snapshot.as_ref().clone()),
       Event::KeyOwner(owner) => self.host = self.host.clone().with_key_owner(Some(owner.clone())),
       Event::Update(update) => {
         let is_first = std::mem::take(&mut self.is_update_awaited);
@@ -465,52 +512,6 @@ impl HostState {
       },
       version: version.to_owned(),
     });
-  }
-
-  fn record(&mut self, snapshot: &Snapshot) {
-    let at = snapshot.at();
-    if let Some(before) = self.samples.back() {
-      let seconds = (at - before.at).clamp(0, LONGEST_STEP_MS) as f64 / 1000.0;
-      for interface in snapshot.interfaces() {
-        let (down, up) = (interface.download() * seconds, interface.upload() * seconds);
-        if let Some(total) = self.totals.get_mut(interface.name()) {
-          *total = (total.0 + down, total.1 + up);
-        } else {
-          self.totals.insert(interface.name().clone(), (down, up));
-        }
-      }
-      let is_here = |name: &String| snapshot.interfaces().iter().any(|interface| interface.name() == name);
-      self.gone.retain(|name| !is_here(name));
-      let left = before
-        .interfaces
-        .iter()
-        .map(Interface::name)
-        .filter(|name| !is_here(name));
-      self.gone.extend(left.cloned());
-      let surplus = self.gone.len().saturating_sub(KEPT_INTERFACES);
-      for name in self.gone.drain(..surplus) {
-        self.totals.remove(&name);
-      }
-    }
-    let live = Arc::make_mut(&mut self.live);
-    let samples = Arc::make_mut(&mut self.samples);
-    live.push_back(snapshot.reading());
-    samples.push_back(Arc::new(Sample {
-      at,
-      cores: snapshot.cores().clone(),
-      disk_read: snapshot.disk_read(),
-      disk_write: snapshot.disk_write(),
-      interfaces: snapshot.interfaces().clone(),
-    }));
-    let oldest = at - LIVE_WINDOW_MS - LONGEST_STEP_MS;
-    while live.front().is_some_and(|reading| reading.at() < oldest) {
-      live.pop_front();
-    }
-    while samples.front().is_some_and(|sample| sample.at < oldest) {
-      samples.pop_front();
-    }
-    self.last_seen = Some(at);
-    self.snapshot = Arc::new(Some(snapshot.clone()));
   }
 }
 
@@ -679,6 +680,34 @@ mod tests {
         assert_eq!(host.samples[0].at(), 65_000);
         assert_eq!((shown.live.len(), shown.samples.len()), (1, 1));
         assert_eq!(shown.snapshot().as_ref().unwrap().at(), 0);
+      }
+    }
+
+    mod record {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_does_what_apply_does_and_leaves_an_older_copy_alone() {
+        let (mut applied, mut recorded) = (state(), state());
+        for (at, download) in [(0, 5.0), (2000, 10.0), (4000, 1.0)] {
+          let shown = recorded.clone();
+          let event = snapshot(at, download);
+          applied.apply(&event);
+          let Event::Snapshot(snapshot) = event else {
+            unreachable!();
+          };
+          recorded.record(*snapshot);
+          assert_eq!(shown.samples().len() + 1, recorded.samples().len());
+          assert_ne!(shown.snapshot(), recorded.snapshot());
+        }
+        let samples = |state: &HostState| format!("{:?}", state.samples());
+        assert_eq!(recorded.snapshot(), applied.snapshot());
+        assert_eq!(recorded.live(), applied.live());
+        assert_eq!(recorded.totals(), applied.totals());
+        assert_eq!(recorded.last_seen(), applied.last_seen());
+        assert_eq!(samples(&recorded), samples(&applied));
       }
     }
 

@@ -871,7 +871,9 @@ impl Monitor {
       let mut averager = Averager::default();
       let ingest = async {
         while let Some(event) = receiver.recv().await {
-          lock(&state).apply(&event);
+          if !matches!(event, Event::Snapshot(_)) {
+            lock(&state).apply(&event);
+          }
           if let Event::Agent {
             changes, ..
           } = &event
@@ -920,7 +922,11 @@ impl Monitor {
               let keep = kept_for(&settings);
               tokio::task::block_in_place(|| store.import(&name, &readings, mako_model::now(), keep))
             }
-            Event::Snapshot(snapshot) => record(&store, &name, averager.push(snapshot.reading()).as_slice()),
+            Event::Snapshot(snapshot) => {
+              let reading = snapshot.reading();
+              lock(&state).record(*snapshot);
+              record(&store, &name, averager.push(reading).as_slice())
+            }
             Event::Look(Ok(look)) => tokio::task::block_in_place(|| {
               let has_log = lock(&settings).docs().is_some();
               looks::keep(&store, &host, *look, has_log)?;
