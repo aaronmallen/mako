@@ -1343,9 +1343,10 @@ pub mod tests {
     }
 
     mod add_host {
+      use mako_sources::agent_stand_in::StandIn as Agent;
       use pretty_assertions::assert_eq;
 
-      use super::*;
+      use super::{key_owner::wait, *};
 
       #[test]
       fn it_keeps_a_token_until_the_host_is_removed() {
@@ -1399,17 +1400,14 @@ pub mod tests {
         let keyring: Arc<StandIn> = Arc::default();
         keyring.is_locked.store(true, Ordering::SeqCst);
         *lock(&keyring.saves_left) = Some(0);
+        let runtime = Runtime::new().unwrap();
+        let agent = runtime.block_on(Agent::start("26.12.3", None));
         let monitor = open_with(&folder, &keyring);
-        let host = Host::new("box", "127.0.0.1:1", SourceType::Agent).unwrap();
+        let host = Host::new("box", &agent.address, SourceType::Agent).unwrap();
         monitor.add_host(host, "a key typed for TrueNAS").unwrap();
         assert!(lock(&keyring.entries).is_empty());
-        let reason = loop {
-          if let Status::Offline(reason) = monitor.hosts()[0].status() {
-            break reason.clone();
-          }
-          std::thread::sleep(Duration::from_millis(10));
-        };
-        assert!(!reason.contains("keyring"), "{reason}");
+        wait("no connection with a locked keyring", || monitor.hosts()[0].is_online());
+        assert!(keyring.is_locked.load(Ordering::SeqCst));
       }
 
       #[test]
