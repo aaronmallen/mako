@@ -349,6 +349,8 @@ mod tests {
         let (result, snapshots) = look_until(&nas, None, 2).await;
         assert_eq!(result, Err("no look".into()));
         assert_eq!(snapshots, 2);
+        // A second connection would bring a snapshot too.
+        assert_eq!(nas.calls("auth.login_with_api_key"), 1);
       }
 
       #[tokio::test]

@@ -185,15 +185,18 @@ async fn read(readers: &mut Readers, pace: &mut Pace, reporter: &mut Reporter) -
   }
 }
 
+/// Reads this computer once in each `step`, until nobody listens.
+fn send_fast(step: Duration, slower: &Mutex<Slower>, sender: &mpsc::Sender<Result<Snapshot, Error>>) {
+  let give = |snapshot| drop(sender.blocking_send(Ok(snapshot)));
+  if let Err(error) = read_fast(step, slower, || sender.is_closed(), give) {
+    let _ = sender.blocking_send(Err(Error::Local(error.to_string())));
+  }
+}
+
 /// Starts the thread that reads this computer once in each `step`.
 fn start_fast(step: Duration, slower: Arc<Mutex<Slower>>) -> Readings {
   let (sender, readings) = mpsc::channel(1);
-  std::thread::spawn(move || {
-    let give = |snapshot| drop(sender.blocking_send(Ok(snapshot)));
-    if let Err(error) = read_fast(step, &slower, || sender.is_closed(), give) {
-      let _ = sender.blocking_send(Err(Error::Local(error.to_string())));
-    }
-  });
+  std::thread::spawn(move || send_fast(step, &slower, &sender));
   readings
 }
 
@@ -347,17 +350,19 @@ mod tests {
     }
   }
 
-  mod start_fast {
+  mod send_fast {
     use super::*;
 
     #[tokio::test]
     async fn it_ends_once_nobody_listens() {
-      let mut readings = super::super::start_fast(FAST.unwrap(), Arc::new(Mutex::new(Slower::new(false))));
+      let ((sender, mut readings), (end, ended)) = (mpsc::channel(1), oneshot::channel());
+      std::thread::spawn(move || {
+        super::super::send_fast(FAST.unwrap(), &Mutex::new(Slower::new(false)), &sender);
+        end.send(())
+      });
       timeout(LONG, readings.recv()).await.unwrap().unwrap().unwrap();
-      readings.close();
-      // The channel ends with the thread, which has the only other end.
-      let end = async { while readings.recv().await.is_some() {} };
-      timeout(LONG, end).await.unwrap();
+      drop(readings);
+      timeout(LONG, ended).await.unwrap().unwrap();
     }
   }
 }
