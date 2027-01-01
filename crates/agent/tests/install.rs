@@ -51,21 +51,29 @@ const MACOS: &str = "Library/LaunchAgents/dev.aaronmallen.mako-agent.plist";
 const START: &str = r#"
 stop() {
   # A real service manager waits too, so the port is free for the next start.
-  if [ -f "$LAB/pid" ] && kill "$(cat "$LAB/pid")" 2>/dev/null; then wait_for_end; fi
+  if [ -f "$LAB/pid" ] && kill "$(cat "$LAB/pid")" 2>/dev/null; then wait_for end; fi
   rm -f "$LAB/pid"
 }
 start() {
   log=$(cat "$LAB/log")
   no_inventory=$(cat "$LAB/no-inventory")
   no_update=$(cat "$LAB/no-update")
-  rm -f "$LAB/end"
-  mkfifo "$LAB/end"
-  exec 9<>"$LAB/end"
+  rm -f "$LAB/end" "$LAB/said" "$LAB/up"
+  mkfifo "$LAB/end" "$LAB/said" "$LAB/up"
+  exec 6<>"$LAB/up" 9<>"$LAB/end"
+  # This one writes the log, and holds its pipe open until the program listens or has said its last.
+  (
+    while IFS= read -r line; do
+      printf '%s\n' "$line" >>"$log"
+      case $line in *"listens on"*) exec 6>&- ;; esac
+    done <"$LAB/said"
+  ) >/dev/null 2>&1 9>&- &
+  exec 6>&-
   # This shell holds the pipe open until the program has ended.
   (
     env -i HOME="$HOME" MAKO_AGENT_STATE="$(cat "$LAB/state")" MAKO_AGENT_LISTEN="$(cat "$LAB/listen")" \
       ${no_inventory:+MAKO_AGENT_NO_INVENTORY="$no_inventory"} ${no_update:+MAKO_AGENT_NO_UPDATE="$no_update"} \
-      "$HOME/.local/bin/mako-agent" 2>>"$log" 9>&- &
+      "$HOME/.local/bin/mako-agent" 2>"$LAB/said" 9>&- &
     echo $! >&9
     wait $!
   ) >/dev/null 2>&1 &
@@ -78,11 +86,11 @@ runs() {
   [ -f "$LAB/pid" ] && kill -0 "$(cat "$LAB/pid")" 2>/dev/null &&
     ! grep -qs '^State:[[:space:]]*Z' "/proc/$(cat "$LAB/pid")/status"
 }
-# Gives up after a minute.
-wait_for_end() {
-  [ -p "$LAB/end" ] || return 0
+# Waits until nothing holds this pipe open any more, and gives up after a minute.
+wait_for() {
+  [ -p "$LAB/$1" ] || return 0
   # A pipe that nobody writes to cannot be opened to read alone.
-  exec 8<>"$LAB/end" 7<"$LAB/end" 8>&-
+  exec 8<>"$LAB/$1" 7<"$LAB/$1" 8>&-
   perl -e 'alarm 60; 1 while <STDIN>' <&7
   exec 7<&-
 }
@@ -116,7 +124,8 @@ struct Lab {
 }
 
 impl Lab {
-  fn new(system: &'static str) -> Self {
+  /// A computer with this system, and no release to download.
+  fn bare(system: &'static str) -> Self {
     // A space, since the folder for state on macOS has one.
     let folder = tempfile::Builder::new().prefix("mako lab").tempdir().unwrap();
     let (port, lock) = take_port();
@@ -134,12 +143,20 @@ impl Lab {
       "loginctl",
       "[ \"$1\" != show-user ] || cat \"$LAB/linger\" 2>/dev/null || echo no",
     );
+    // The script looks again each second. Here it looks again once the agent listens or has ended.
+    lab.stand_in("sleep", &format!("{START}wait_for up"));
     lab.stand_in("sysctl", "echo 1");
     lab.stand_in("systemctl", &format!("{START}{SYSTEMCTL}"));
     lab.stand_in(
       "uname",
       &format!("case \"$1\" in -s) echo {system} ;; -m) echo x86_64 ;; *) echo squid ;; esac"),
     );
+    lab
+  }
+
+  /// The same, with a release that holds this agent.
+  fn new(system: &'static str) -> Self {
+    let lab = Self::bare(system);
     lab.release(AGENT.as_ref());
     lab
   }
@@ -263,11 +280,17 @@ impl Lab {
     // A build cache can make the program read-only, and so its last copy too.
     let _ = fs::remove_file(&copy);
     fs::copy(program, copy).unwrap();
-    let packed = Command::new("tar")
-      .current_dir(&release)
-      .args(["-czf", &format!("{name}.tar.gz"), &name])
-      .status();
-    assert!(packed.unwrap().success());
+    // The least compression, since each test packs its own.
+    for command in [
+      &["tar", "-cf", &format!("{name}.tar"), &name][..],
+      &["gzip", "-1f", &format!("{name}.tar")],
+    ] {
+      let done = Command::new(command[0])
+        .current_dir(&release)
+        .args(&command[1..])
+        .status();
+      assert!(done.unwrap().success());
+    }
     let archive = fs::read(release.join(format!("{name}.tar.gz"))).unwrap();
     let hash = ring::digest::digest(&ring::digest::SHA256, &archive);
     let hash: String = hash.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
@@ -351,13 +374,15 @@ fn it_changes_nothing_when_it_cannot_go_on() {
     assert!(!is_installed && said.contains(why), "{said}");
     lab.assert_untouched();
   };
-  assert_stops(&Lab::new("FreeBSD"), "knows Linux and macOS");
+  assert_stops(&Lab::bare("FreeBSD"), "knows Linux and macOS");
 
-  let lab = Lab::new("Linux");
+  let lab = Lab::bare("Linux");
   lab.stand_in("uname", "case \"$1\" in -s) echo Linux ;; *) echo riscv64 ;; esac");
   assert_stops(&lab, "no mako-agent for riscv64");
 
-  let lab = Lab::new("Linux");
+  let lab = Lab::bare("Linux");
+  lab.stand_in("small", "exit 0");
+  lab.release(&lab.path("bin/small"));
   let sums = lab.path("release/SHA256SUMS");
   let wrong = fs::read_to_string(&sums).unwrap().replace(['0', '1'], "2");
   fs::write(&sums, wrong).unwrap();
@@ -365,18 +390,18 @@ fn it_changes_nothing_when_it_cannot_go_on() {
   fs::write(&sums, "").unwrap();
   assert_stops(&lab, "does not match SHA256SUMS");
 
-  let lab = Lab::new("Linux");
+  let lab = Lab::bare("Linux");
   lab.stand_in("broken", "echo 'no such library' >&2; exit 1");
   lab.release(&lab.path("bin/broken"));
   assert_stops(&lab, "cannot run mako-agent");
 
-  let mut lab = Lab::new("Linux");
+  let mut lab = Lab::bare("Linux");
   lab.variables.insert("MAKO_AGENT_VERSION", "../27".into());
   assert_stops(&lab, "is not a version");
   lab.variables.insert("MAKO_AGENT_VERSION", "26.12.1".into());
   assert_stops(&lab, "Cannot download");
 
-  let mut lab = Lab::new("Linux");
+  let mut lab = Lab::bare("Linux");
   lab.variables.insert("MAKO_AGENT_STATE", "/tmp/a\"b".into());
   assert_stops(&lab, "because of a character");
 }
@@ -444,7 +469,9 @@ fn it_keeps_the_approvals_for_the_next_run() {
     assert!(approved.starts_with("Approved."), "{approved}");
 
     for version in [VERSION, "99.1.1"] {
-      lab.release_as(version, AGENT.as_ref());
+      if version != VERSION {
+        lab.release_as(version, AGENT.as_ref());
+      }
       lab.variables.insert("MAKO_AGENT_VERSION", version.into());
       let (is_installed, said) = lab.install(&[]);
       assert!(is_installed, "{said}");
@@ -474,7 +501,7 @@ fn it_keeps_the_approvals_for_the_next_run() {
 
 #[test]
 fn it_runs_nothing_of_a_script_that_breaks_off() {
-  let lab = Lab::new("Linux");
+  let lab = Lab::bare("Linux");
   let script = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../site/install")).unwrap();
   let end = script.trim_end().len();
   for length in [end / 2, end - 8, end - 1] {
@@ -551,7 +578,7 @@ fn it_says_what_an_administrator_has_to_do_for_lingering() {
 #[test]
 fn it_says_what_others_can_do_with_the_agent() {
   let last = |settings: &[(&'static str, &str)], version: &str| {
-    let mut lab = Lab::new("Linux");
+    let mut lab = Lab::bare("Linux");
     lab.variables.insert("MAKO_AGENT_LISTEN", "127.0.0.1:7332".into());
     // Nothing starts, so that the port may be in use here.
     fs::write(lab.path("no-systemd"), "").unwrap();
@@ -668,9 +695,8 @@ fn it_shows_the_log_of_an_agent_that_does_not_start() {
   let taken = TcpListener::bind("127.0.0.1:0").unwrap();
   let address = taken.local_addr().unwrap().to_string();
   lab.variables.insert("MAKO_AGENT_LISTEN", address);
-  // The script looks 20 times, a second apart. Here it looks again once the agent ended, however long that takes. One
-  // that never ends is stopped after a minute.
-  lab.stand_in("sleep", &format!("{START}wait_for_end; stop"));
+  // The script looks 20 times. An agent that never ends is stopped after a minute.
+  lab.stand_in("sleep", &format!("{START}wait_for up; wait_for end; stop"));
   let (is_installed, said) = lab.install(&[]);
   assert!(
     !is_installed && said.contains("in use") && said.contains("did not start"),
@@ -687,7 +713,7 @@ fn it_starts_as_the_first_release_was_started() {
     (&["run"], Some("true")),
     (&[], Some("true")),
   ] {
-    let lab = Lab::new("Linux");
+    let lab = Lab::bare("Linux");
     let state = lab.path("state");
     let listen = &lab.variables["MAKO_AGENT_LISTEN"];
     let mut command = Command::new(AGENT);
@@ -709,7 +735,7 @@ fn it_starts_as_the_first_release_was_started() {
 
 #[test]
 fn it_stops_with_no_tool_to_check_the_download() {
-  let mut lab = Lab::new("Linux");
+  let mut lab = Lab::bare("Linux");
   fs::create_dir(lab.path("few")).unwrap();
   for tool in [
     "awk", "basename", "cat", "cp", "grep", "id", "mktemp", "rm", "sed", "tar",
