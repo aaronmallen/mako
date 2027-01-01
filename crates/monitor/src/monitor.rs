@@ -597,11 +597,6 @@ impl Monitor {
     lock(&self.settings).clone()
   }
 
-  /// The folder with the themes of the user.
-  pub fn themes(&self) -> Themes {
-    self.file.themes()
-  }
-
   /// Says which hosts show and how often Mako draws them. Each of them is read that often, as far as it can be. The rest
   /// go back to the pace of a host that nobody looks at.
   pub fn show(&self, names: &[&str], redraw: Duration) {
@@ -642,6 +637,11 @@ impl Monitor {
     if let Some((task, state)) = watch {
       self.stop(task, &state);
     }
+  }
+
+  /// The folder with the themes of the user.
+  pub fn themes(&self) -> Themes {
+    self.file.themes()
   }
 
   /// Trusts the certificate that the user saw, if the host still shows it, and connects again.
@@ -2164,10 +2164,6 @@ pub mod tests {
         super::key_owner::wait("the folder is in use", || std::fs::rename(from, to).is_ok());
       }
 
-      fn ssh(name: &str, port: u16) -> Host {
-        Host::new(name, &format!("127.0.0.1:{port}"), SourceType::Ssh).unwrap()
-      }
-
       /// One round of all logs, and what came of each: the number of its entries, or nothing when it is as before.
       fn round(
         monitor: &Monitor,
@@ -2186,6 +2182,10 @@ pub mod tests {
         };
         monitor.logs(&before, take).unwrap();
         came
+      }
+
+      fn ssh(name: &str, port: u16) -> Host {
+        Host::new(name, &format!("127.0.0.1:{port}"), SourceType::Ssh).unwrap()
       }
 
       /// A new entry of the user.

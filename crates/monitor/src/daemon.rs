@@ -291,6 +291,30 @@ mod tests {
     }
 
     #[test]
+    fn it_ignores_panel_layouts() {
+      let folder = tempfile::tempdir().unwrap();
+      let path = folder.path().join("config.toml");
+      let file = File::new(Some(path.clone())).unwrap();
+      let store = Store::open(&folder.path().join("history.db")).unwrap();
+      let (keyring, mut keys) = (StandIn::default(), Keys::default());
+      let mut read = |line: &str| {
+        std::fs::write(
+          &path,
+          format!("[[hosts]]\nname = 'pi'\naddress = 'pi.lan'\nsource = 'ssh'\n{line}\n"),
+        )
+        .unwrap();
+        read_hosts(&file, true, &mut keys, &keyring, &store, &[RuleHosts::Every]).unwrap()
+      };
+      let before = read("");
+      assert_eq!(before.watched.len(), 1);
+      for line in ["layout = [[['cpu', 'gpu']]]", "", "layout = 4"] {
+        let after = read(line);
+        assert_eq!(after.omitted, before.omitted);
+        assert_eq!(after.watched, before.watched);
+      }
+    }
+
+    #[test]
     fn it_lists_each_host_that_the_watcher_leaves_out() {
       let folder = tempfile::tempdir().unwrap();
       let file = File::new(Some(folder.path().join("config.toml"))).unwrap();
@@ -325,30 +349,6 @@ mod tests {
       .unwrap();
       assert!(hosts.watched.is_empty());
       assert_eq!(hosts.omitted, settings.hosts().iter().map(Host::id).collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn it_ignores_panel_layouts() {
-      let folder = tempfile::tempdir().unwrap();
-      let path = folder.path().join("config.toml");
-      let file = File::new(Some(path.clone())).unwrap();
-      let store = Store::open(&folder.path().join("history.db")).unwrap();
-      let (keyring, mut keys) = (StandIn::default(), Keys::default());
-      let mut read = |line: &str| {
-        std::fs::write(
-          &path,
-          format!("[[hosts]]\nname = 'pi'\naddress = 'pi.lan'\nsource = 'ssh'\n{line}\n"),
-        )
-        .unwrap();
-        read_hosts(&file, true, &mut keys, &keyring, &store, &[RuleHosts::Every]).unwrap()
-      };
-      let before = read("");
-      assert_eq!(before.watched.len(), 1);
-      for line in ["layout = [[['cpu', 'gpu']]]", "", "layout = 4"] {
-        let after = read(line);
-        assert_eq!(after.omitted, before.omitted);
-        assert_eq!(after.watched, before.watched);
-      }
     }
 
     #[test]

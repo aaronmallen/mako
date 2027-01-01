@@ -580,15 +580,6 @@ mod tests {
       use super::*;
 
       #[test]
-      fn it_adds_up_traffic_but_not_across_a_gap() {
-        let mut state = state();
-        for event in [snapshot(0, 5.0), snapshot(2000, 10.0), snapshot(3_602_000, 1.0)] {
-          state.apply(&event);
-        }
-        assert_eq!(state.totals()["eth0"], (35.0, 17.0));
-      }
-
-      #[test]
       fn it_adds_up_the_same_traffic_at_any_pace() {
         for pace in [100, 1000, 5000] {
           let mut state = HostState::new(Host::new("pi", "pi.lan", SourceType::Agent).unwrap(), None, Vec::new());
@@ -597,6 +588,15 @@ mod tests {
           }
           assert!((state.totals()["eth0"].0 - 6000.0).abs() < 1e-6, "{:?}", state.totals());
         }
+      }
+
+      #[test]
+      fn it_adds_up_traffic_but_not_across_a_gap() {
+        let mut state = state();
+        for event in [snapshot(0, 5.0), snapshot(2000, 10.0), snapshot(3_602_000, 1.0)] {
+          state.apply(&event);
+        }
+        assert_eq!(state.totals()["eth0"], (35.0, 17.0));
       }
 
       #[test]

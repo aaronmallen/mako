@@ -256,6 +256,41 @@ mod tests {
       }
 
       #[test]
+      fn it_keeps_only_the_chosen_colors_in_the_copy_and_reports_a_broken_theme() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = open_with(&folder, &Arc::default());
+        let running = follow(&monitor, &folder);
+        let themes = monitor.themes();
+        themes
+          .create(
+            "north",
+            b"# private comment\ntheme[main_bg]=\"#123456\"\ntheme[private]=\"#abcdef\"",
+          )
+          .unwrap();
+        monitor
+          .update_settings(|s| {
+            s.with_theme_dark(Some("north".into()))
+              .with_theme_light(Some("north".into()))
+          })
+          .unwrap();
+        let copy = monitor.backup().unwrap();
+        assert!(!copy.counts.missing_theme);
+        let bytes = fs::read(copy.path).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("private"));
+        let choice = Export::parse(&bytes).unwrap().themes.unwrap();
+        assert_eq!(choice.colors.len(), 1);
+        assert_eq!(choice.colors["north"]["main_bg"], 0x123456);
+        let path = themes.folder().join("north.theme");
+        fs::write(&path, "broken").unwrap();
+        assert!(monitor.backup().unwrap().counts.missing_theme);
+        fs::remove_file(path).unwrap();
+        let copy = monitor.backup().unwrap();
+        assert!(copy.counts.missing_theme);
+        assert_eq!(Export::read(&copy.path).unwrap().themes.unwrap().dark, "north");
+        monitor.runtime.block_on(running.stop());
+      }
+
+      #[test]
       fn it_keeps_what_waits_and_the_rules_that_name_it() {
         let folder = tempfile::tempdir().unwrap();
         let monitor = open_with(&folder, &Arc::default());
@@ -289,41 +324,6 @@ mod tests {
         assert!(file.outside && file.hosts[0].approval);
         assert_eq!(file.destinations[0].name, "Place");
         assert_eq!(file.rules[0].destinations, ["Place"]);
-        monitor.runtime.block_on(running.stop());
-      }
-
-      #[test]
-      fn it_keeps_only_the_chosen_colors_in_the_copy_and_reports_a_broken_theme() {
-        let folder = tempfile::tempdir().unwrap();
-        let monitor = open_with(&folder, &Arc::default());
-        let running = follow(&monitor, &folder);
-        let themes = monitor.themes();
-        themes
-          .create(
-            "north",
-            b"# private comment\ntheme[main_bg]=\"#123456\"\ntheme[private]=\"#abcdef\"",
-          )
-          .unwrap();
-        monitor
-          .update_settings(|s| {
-            s.with_theme_dark(Some("north".into()))
-              .with_theme_light(Some("north".into()))
-          })
-          .unwrap();
-        let copy = monitor.backup().unwrap();
-        assert!(!copy.counts.missing_theme);
-        let bytes = fs::read(copy.path).unwrap();
-        assert!(!String::from_utf8_lossy(&bytes).contains("private"));
-        let choice = Export::parse(&bytes).unwrap().themes.unwrap();
-        assert_eq!(choice.colors.len(), 1);
-        assert_eq!(choice.colors["north"]["main_bg"], 0x123456);
-        let path = themes.folder().join("north.theme");
-        fs::write(&path, "broken").unwrap();
-        assert!(monitor.backup().unwrap().counts.missing_theme);
-        fs::remove_file(path).unwrap();
-        let copy = monitor.backup().unwrap();
-        assert!(copy.counts.missing_theme);
-        assert_eq!(Export::read(&copy.path).unwrap().themes.unwrap().dark, "north");
         monitor.runtime.block_on(running.stop());
       }
 
