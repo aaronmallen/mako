@@ -2860,13 +2860,12 @@ pub mod tests {
           scope.spawn(|| {
             // It goes on until a write met the folder gone, and then for a few more.
             let (mut number, mut left) = (0, 5);
+            let deadline = Instant::now() + Duration::from_secs(60);
             while left > 0 {
+              assert!(Instant::now() < deadline, "no write of {number} met the folder gone");
               // The user presses "Save" again after a failure.
-              while lab
-                .monitor
-                .note(&LogOf::Lab, &words(&format!("Entry {number}.")))
-                .is_err()
-              {
+              while let Err(problem) = lab.monitor.note(&LogOf::Lab, &words(&format!("Entry {number}."))) {
+                assert!(Instant::now() < deadline, "entry {number} never got in: {problem}");
                 failed.store(true, Ordering::SeqCst);
                 std::thread::sleep(Duration::from_millis(10));
               }
