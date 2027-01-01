@@ -32,6 +32,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Fixed
 
+- On macOS, a key that you deleted no longer comes back when Mako cannot lock its file for the keys. Mako then changes
+  no key and says so.
 - When another program changes where the link of a theme leads while you save the theme, Mako no longer writes over the
   file that the link led to.
 - Damage to the list of what an import still needs no longer lets Mako use an old key of a host. Mako keeps the parts of

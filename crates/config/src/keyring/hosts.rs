@@ -5,7 +5,12 @@
 //! there too, so that an older Mako still finds it. A new key removes the old entry, so that no Mako uses one that is
 //! out of date.
 
-use std::{collections::BTreeMap, path::Path, sync::Mutex};
+use std::{
+  collections::BTreeMap,
+  fs::File,
+  path::Path,
+  sync::{Mutex, MutexGuard},
+};
 
 use zeroize::{Zeroize, Zeroizing};
 
@@ -14,7 +19,7 @@ use crate::Error;
 /// The name of the entry. The name of the entry of one host always has a space, so none can match this.
 pub const NAME: &str = "hosts";
 
-/// Lets one thread of this Mako change the entries at a time, also where the system cannot lock a file.
+/// Lets one thread of this Mako change the entries at a time. The lock on the file is for the other Makos.
 static TURN: Mutex<()> = Mutex::new(());
 
 /// The entries of a keyring, by name.
@@ -45,7 +50,7 @@ type Loaded = Result<Option<Zeroizing<String>>, Error>;
 
 /// Takes the key of a host out of both places.
 pub fn delete(entries: &impl Entries, lock: Option<&Path>, host: &str) -> Result<(), Error> {
-  let _turn = super::turn(&TURN, lock);
+  let _turn = turn(lock)?;
   change(entries, |keys| {
     // The removed key wipes itself.
     keys.0.remove(host).map(Zeroizing::new).is_some()
@@ -79,7 +84,7 @@ pub fn load_all(entries: &impl Entries, lock: Option<&Path>, hosts: &[String]) -
 
 /// Keeps a new key for a host.
 pub fn save(entries: &impl Entries, lock: Option<&Path>, host: &str, key: &str) -> Result<(), Error> {
-  let _turn = super::turn(&TURN, lock);
+  let _turn = turn(lock)?;
   change(entries, |keys| {
     let old = keys.0.insert(host.to_owned(), key.to_owned()).map(Zeroizing::new);
     old.is_none_or(|old| *old != key)
@@ -103,7 +108,7 @@ fn change(entries: &impl Entries, edit: impl FnOnce(&mut Keys) -> bool) -> Resul
 /// Takes the key of a host from its old entry into the shared one, which did not hold it a moment ago.
 fn move_old(entries: &impl Entries, lock: Option<&Path>, host: &str) -> Loaded {
   // Another thread or Mako can move or delete the key until this has the lock, so it reads the shared entry again.
-  let _turn = super::turn(&TURN, lock);
+  let (_turn, file) = super::turn(&TURN, lock);
   let mut keys = read(entries)?;
   if let Some(key) = keys.key(host) {
     return Ok(Some(key));
@@ -113,6 +118,10 @@ fn move_old(entries: &impl Entries, lock: Option<&Path>, host: &str) -> Loaded {
     Err(::keyring::Error::NoEntry) => return Ok(None),
     Err(error) => return Err(error.into()),
   };
+  if file.is_none() {
+    // Another Mako can write the shared entry now, so the key moves at a later read.
+    return Ok(Some(key));
+  }
   keys.0.insert(host.to_owned(), key.to_string());
   // The old entry still holds it, so the next read tries again.
   if let Err(error) = write(entries, &keys) {
@@ -138,6 +147,15 @@ fn read(entries: &impl Entries) -> Result<Keys, Error> {
   }))
 }
 
+/// Waits for the turn to change the entries. The shared one is read and written as a whole. So without the lock, a Mako
+/// could put back a key that another one just deleted.
+fn turn(lock: Option<&Path>) -> Result<(MutexGuard<'static, ()>, File), Error> {
+  let (turn, file) = super::turn(&TURN, lock);
+  let file =
+    file.ok_or_else(|| Error::Invalid("Mako cannot lock its file for the keys, so it changed no key".into()))?;
+  Ok((turn, file))
+}
+
 fn write(entries: &impl Entries, keys: &Keys) -> Result<(), Error> {
   let text =
     Zeroizing::new(serde_json::to_string(&keys.0).map_err(|error| ::keyring::Error::PlatformFailure(error.into()))?);
@@ -147,8 +165,9 @@ fn write(entries: &impl Entries, keys: &Keys) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
   use std::{
+    path::PathBuf,
     sync::{
-      Arc, TryLockError,
+      Arc, OnceLock, TryLockError,
       atomic::{AtomicBool, Ordering},
       mpsc::{Receiver, Sender, channel},
     },
@@ -161,6 +180,8 @@ mod tests {
   #[derive(Default)]
   struct Memory {
     entries: Mutex<BTreeMap<String, String>>,
+    /// Where its lock is, once a test asks for it.
+    folder: OnceLock<tempfile::TempDir>,
     /// Tells a test that the first thread is at the old entry of a host, and holds it there until the test lets it go on.
     gate: Mutex<Option<(Sender<()>, Receiver<()>)>>,
     /// Whether the shared entry takes no write.
@@ -181,6 +202,11 @@ mod tests {
 
     fn entry(&self, name: &str) -> Option<String> {
       self.entries.lock().unwrap().get(name).cloned()
+    }
+
+    fn lock(&self) -> PathBuf {
+      let folder = self.folder.get_or_init(|| tempfile::tempdir().unwrap());
+      folder.path().join("hosts.lock")
     }
 
     fn reads(&self, name: &str) -> usize {
@@ -242,7 +268,9 @@ mod tests {
   }
 
   fn load_text(entries: &Memory, host: &str) -> Option<String> {
-    load(entries, None, host).unwrap().map(|key| key.to_string())
+    load(entries, Some(&entries.lock()), host)
+      .unwrap()
+      .map(|key| key.to_string())
   }
 
   mod delete {
@@ -254,11 +282,11 @@ mod tests {
     const PATIENCE: Duration = Duration::from_secs(60);
 
     fn delete_nas(entries: &Memory) {
-      delete(entries, None, "nas nas.lan").unwrap();
+      delete(entries, Some(&entries.lock()), "nas nas.lan").unwrap();
     }
 
     fn load_nas(entries: &Memory) {
-      load(entries, None, "nas nas.lan").unwrap();
+      load(entries, Some(&entries.lock()), "nas nas.lan").unwrap();
     }
 
     /// Runs both at once, the second when the first is at the old entry, and gives the keyring they leave.
@@ -300,10 +328,10 @@ mod tests {
     #[test]
     fn it_takes_the_key_out_of_both_places() {
       let entries = Memory::holding(&[("nas nas.lan", "1-old"), ("pi pi.lan", "2-old")]);
-      save(&entries, None, "pi pi.lan", "2-new").unwrap();
-      load(&entries, None, "nas nas.lan").unwrap();
-      delete(&entries, None, "nas nas.lan").unwrap();
-      delete(&entries, None, "box box.lan").unwrap();
+      save(&entries, Some(&entries.lock()), "pi pi.lan", "2-new").unwrap();
+      load(&entries, Some(&entries.lock()), "nas nas.lan").unwrap();
+      delete(&entries, Some(&entries.lock()), "nas nas.lan").unwrap();
+      delete(&entries, Some(&entries.lock()), "box box.lan").unwrap();
       assert_eq!(entries.entry("nas nas.lan"), None);
       assert_eq!(entries.shared(), keys(&[("pi pi.lan", "2-new")]));
     }
@@ -356,7 +384,7 @@ mod tests {
       let entries = Memory::holding(&[(NAME, shared), ("nas nas.lan", "2-old"), ("pi pi.lan", "3-key")]);
       let load = |hosts: &[&str]| -> Vec<_> {
         let hosts: Vec<_> = hosts.iter().map(ToString::to_string).collect();
-        let keys = load_all(&entries, None, &hosts).into_iter();
+        let keys = load_all(&entries, Some(&entries.lock()), &hosts).into_iter();
         keys.map(|key| key.unwrap().map(|key| key.to_string())).collect()
       };
       assert_eq!(
@@ -377,13 +405,13 @@ mod tests {
 
     #[test]
     fn it_keeps_each_key_that_threads_save_at_once() {
-      let folder = tempfile::tempdir().unwrap();
-      let lock = folder.path().join("hosts.lock");
       let entries = Arc::new(Memory::default());
       let threads: Vec<_> = (0..8)
         .map(|number| {
-          let (entries, lock) = (entries.clone(), lock.clone());
-          std::thread::spawn(move || save(&*entries, Some(&lock), &format!("host-{number} a"), "key").unwrap())
+          let entries = entries.clone();
+          std::thread::spawn(move || {
+            save(&*entries, Some(&entries.lock()), &format!("host-{number} a"), "key").unwrap();
+          })
         })
         .collect();
       threads.into_iter().for_each(|thread| thread.join().unwrap());
@@ -395,7 +423,7 @@ mod tests {
       let shared = r#"{"pi pi.lan":"2-key"}"#;
       let entries = Memory::holding(&[(NAME, shared), ("nas nas.lan", "1-old")]);
       entries.is_full.store(true, Ordering::SeqCst);
-      assert!(save(&entries, None, "nas nas.lan", "1-new").is_err());
+      assert!(save(&entries, Some(&entries.lock()), "nas nas.lan", "1-new").is_err());
       assert_eq!(entries.entry("nas nas.lan").as_deref(), Some("1-old"));
       assert_eq!(entries.entry(NAME).as_deref(), Some(shared));
     }
@@ -405,20 +433,50 @@ mod tests {
       // Mako writes no spaces, so a write would show.
       let text = r#"{ "nas nas.lan": "1-key" }"#;
       let entries = Memory::holding(&[(NAME, text)]);
-      save(&entries, None, "nas nas.lan", "1-key").unwrap();
-      delete(&entries, None, "pi pi.lan").unwrap();
+      save(&entries, Some(&entries.lock()), "nas nas.lan", "1-key").unwrap();
+      delete(&entries, Some(&entries.lock()), "pi pi.lan").unwrap();
       assert_eq!(entries.entry(NAME).as_deref(), Some(text));
-      save(&entries, None, "nas nas.lan", "1-new").unwrap();
+      save(&entries, Some(&entries.lock()), "nas nas.lan", "1-new").unwrap();
       assert_eq!(entries.shared(), keys(&[("nas nas.lan", "1-new")]));
     }
 
     #[test]
     fn it_puts_the_key_in_the_shared_entry_and_removes_the_old_one() {
       let entries = Memory::holding(&[("nas nas.lan", "1-old")]);
-      save(&entries, None, "nas nas.lan", "1-new").unwrap();
+      save(&entries, Some(&entries.lock()), "nas nas.lan", "1-new").unwrap();
       assert_eq!(entries.entry("nas nas.lan"), None);
       assert_eq!(entries.shared(), keys(&[("nas nas.lan", "1-new")]));
       assert_eq!(load_text(&entries, "nas nas.lan").as_deref(), Some("1-new"));
+    }
+  }
+
+  mod turn {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_changes_no_entry_without_the_lock_and_still_reads() {
+      let held = [
+        (NAME, r#"{"pi pi.lan":"2-key"}"#),
+        ("nas nas.lan", "1-key"),
+        ("pi pi.lan", "2-old"),
+      ];
+      let entries = Memory::holding(&held);
+      // A file in the place of the folder, so nobody can open the one to lock.
+      std::fs::write(entries.lock(), "").unwrap();
+      let unusable = entries.lock().join("hosts.lock");
+      for lock in [None, Some(unusable.as_path())] {
+        for host in ["nas nas.lan", "pi pi.lan"] {
+          assert!(save(&entries, lock, host, "3-key").is_err());
+          assert!(delete(&entries, lock, host).is_err());
+        }
+        let found = load(&entries, lock, "nas nas.lan").unwrap();
+        assert_eq!(found.as_deref().map(String::as_str), Some("1-key"));
+        for (name, text) in held {
+          assert_eq!(entries.entry(name).as_deref(), Some(text));
+        }
+      }
     }
   }
 }
