@@ -28,9 +28,9 @@ struct Fast {
   follow: Box<Follow>,
   /// The newest full reading, for the first of the threads to begin with.
   full: Mutex<Option<Snapshot>>,
-  /// A thread takes its own out when it ends. Whoever changes this holds the lock, so no client can get a thread that is
-  /// about to end.
-  readers: Mutex<Readers>,
+  /// A thread takes its own out when it ends. Whoever changes this locks it, so no client can get a thread that is about
+  /// to end.
+  readers: watch::Sender<Readers>,
   slower: Mutex<Slower>,
 }
 
@@ -39,7 +39,7 @@ impl Fast {
     Self {
       follow,
       full: Mutex::default(),
-      readers: Mutex::default(),
+      readers: watch::Sender::default(),
       slower: Mutex::new(slower),
     }
   }
@@ -54,37 +54,43 @@ impl Fast {
   /// Sends a snapshot to all who asked for this time, or returns false when nobody does any more.
   fn give(&self, step: Duration, snapshot: &Snapshot) -> bool {
     let text = message(snapshot);
-    let mut readers = self.readers.lock().unwrap();
-    match readers.get(&step) {
+    let has_ended = self.readers.send_if_modified(|readers| match readers.get(&step) {
       Some(reader) if reader.receiver_count() > 0 => {
         reader.send_replace(text);
-        true
-      }
-      _ => {
-        self.end(step, &mut readers);
         false
       }
-    }
+      _ => {
+        self.end(step, readers);
+        true
+      }
+    });
+    !has_ended
   }
 
   fn subscribe(self: &Arc<Self>, step: Duration) -> Newest {
-    let mut readers = self.readers.lock().unwrap();
-    if let Some(reader) = readers.get(&step) {
-      return reader.subscribe();
+    let (sender, mut snapshots) = watch::channel(None);
+    let is_new = self.readers.send_if_modified(|readers| {
+      if let Some(reader) = readers.get(&step) {
+        snapshots = reader.subscribe();
+        return false;
+      }
+      if readers.is_empty() {
+        let full = self.full.lock().unwrap();
+        self.slower.lock().unwrap().start(full.as_ref());
+      }
+      readers.insert(step, sender);
+      true
+    });
+    if !is_new {
+      return snapshots;
     }
-    if readers.is_empty() {
-      let full = self.full.lock().unwrap();
-      self.slower.lock().unwrap().start(full.as_ref());
-    }
-    let (sender, snapshots) = watch::channel(None);
-    readers.insert(step, sender);
     let fast = self.clone();
     std::thread::spawn(move || {
       let result = (fast.follow)(step, &fast.slower, &mut |snapshot| fast.give(step, &snapshot));
       if let Err(error) = result {
         eprintln!("mako-agent: {}", Error::Sampler(error));
         // Its clients lose their connection, and can try again.
-        fast.end(step, &mut fast.readers.lock().unwrap());
+        fast.readers.send_modify(|readers| fast.end(step, readers));
       }
     });
     snapshots
@@ -159,8 +165,16 @@ impl Samples {
   /// The times under a second that something reads the host at, in milliseconds.
   #[cfg(test)]
   pub(crate) fn paces(&self) -> Vec<u128> {
-    let readers = self.fast.readers.lock().unwrap();
+    let readers = self.fast.readers.borrow();
     readers.keys().map(Duration::as_millis).collect()
+  }
+
+  /// Waits until these are the paces.
+  #[cfg(test)]
+  pub(crate) async fn until_paces(&self, paces: &[u128]) {
+    let mut readers = self.fast.readers.subscribe();
+    let are_so = |readers: &Readers| readers.keys().map(Duration::as_millis).eq(paces.iter().copied());
+    drop(readers.wait_for(are_so).await.unwrap());
   }
 
   /// Reads the host in this second if a client wants a full reading, or if it is time for the slowest pace.
@@ -354,8 +368,7 @@ mod tests {
     /// Waits until every reader waits for a time that is still to come.
     fn settle(&self, fast: &Fast) {
       let is_busy = |hands: &mut Hands| {
-        hands.waiting.len() != fast.readers.lock().unwrap().len()
-          || hands.waiting.values().any(|next| *next <= hands.now)
+        hands.waiting.len() != fast.readers.borrow().len() || hands.waiting.values().any(|next| *next <= hands.now)
       };
       let hands = self.hands.lock().unwrap();
       let (_hands, waited) = self.changed.wait_timeout_while(hands, LIMIT, is_busy).unwrap();
@@ -410,7 +423,7 @@ mod tests {
 
     /// The times under a second that something reads the host at.
     fn paces(&self) -> Vec<u128> {
-      let readers = self.samples.fast.readers.lock().unwrap();
+      let readers = self.samples.fast.readers.borrow();
       readers.keys().map(Duration::as_millis).collect()
     }
 

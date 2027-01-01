@@ -642,14 +642,10 @@ mod tests {
         }
       }
 
-      /// Waits until somebody reads the host at these times alone, in milliseconds. The readers are threads, which know
-      /// nothing of the clock of a test. The agent goes on meanwhile, and a paused clock stands still.
+      /// Waits until somebody reads the host at these times alone, in milliseconds.
       async fn wait_for_paces(&self, paces: &[u128]) {
-        let start = std::time::Instant::now();
-        while self.samples.paces() != paces {
-          assert!(start.elapsed() < LIMIT, "{:?}", self.samples.paces());
-          deliver().await;
-        }
+        let so = timeout(LIMIT, self.samples.until_paces(paces)).await;
+        assert!(so.is_ok(), "{:?}", self.samples.paces());
       }
 
       /// Asks for a reading this often, in milliseconds.
@@ -672,6 +668,53 @@ mod tests {
 
     type Client = WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>;
 
+    /// A clock that only a test moves. After each step the agent answers a slow stream of its own, so by then it has done
+    /// what the step asks of it.
+    struct Clock {
+      _still: std::sync::mpsc::Sender<()>,
+      stream: Client,
+    }
+
+    impl Clock {
+      async fn stop(agent: &Agent) -> Self {
+        let mut stream = agent.dial().await;
+        say(&mut stream, r#"{"type":"hello"}"#).await;
+        assert!(matches!(hear(&mut stream).await, Some(Response::Welcome { .. })));
+        // It wants no history.
+        let wish = format!(r#"{{"type":"stream","since":{}}}"#, i64::MAX);
+        say(&mut stream, &wish).await;
+        let mut clock = Self {
+          _still: stop_clock(),
+          stream,
+        };
+        // The agent ends a connection that has asked for nothing in time, so it has to read the wish before a step.
+        clock.settle(&[]).await;
+        clock
+      }
+
+      /// Lets this many seconds pass.
+      async fn pass(&mut self, seconds: u32) {
+        for step in 0..seconds * 4 {
+          tokio::time::advance(Duration::from_millis(250)).await;
+          // The answer of another Mako to a ping takes one way more than that of the agent, so this asks twice.
+          for turn in 0..2 {
+            self.settle(&[seconds, step, turn]).await;
+          }
+        }
+      }
+
+      async fn settle(&mut self, words: &[u32]) {
+        let payload: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        self.stream.send(Message::Ping(payload.clone().into())).await.unwrap();
+        loop {
+          match timeout(LIMIT, self.stream.next()).await.unwrap().unwrap().unwrap() {
+            Message::Pong(answer) if answer[..] == payload[..] => return,
+            _ => {}
+          }
+        }
+      }
+    }
+
     /// The change log of an agent, and the way to tell its connections about a look.
     struct Host {
       folder: PathBuf,
@@ -684,12 +727,6 @@ mod tests {
         self.log.push(at, host(version)).unwrap();
         self.latest.send_replace(Latest::of(&self.log));
       }
-    }
-
-    /// Gives the sockets a moment to deliver. A paused clock stands still meanwhile, as it does for every blocking task.
-    async fn deliver() {
-      let moment = || std::thread::sleep(Duration::from_millis(5));
-      tokio::task::spawn_blocking(moment).await.unwrap();
     }
 
     /// Opens a connection to what shows this certificate.
@@ -771,23 +808,10 @@ mod tests {
       sampler::start_with(folder, Slower::new(true), || Ok(read_made_up)).0
     }
 
-    /// Lets this many seconds pass on a clock that stands still otherwise.
-    async fn pass(seconds: u64) {
-      for _ in 0..seconds * 4 {
-        deliver().await;
-        tokio::time::advance(Duration::from_millis(250)).await;
-      }
-    }
-
-    /// Runs a test while the clock stands still, so that no computer is too slow for the times of the agent. A test that
-    /// hangs gets the clock back in the end, and then the limits in it count.
+    /// Runs a test while the clock stands still, so that no computer is too slow for the times of the agent.
     async fn on_a_still_clock<T>(test: impl Future<Output = T>) -> T {
-      tokio::time::pause();
-      let (end, ended) = std::sync::mpsc::channel::<()>();
-      tokio::task::spawn_blocking(move || ended.recv_timeout(10 * LIMIT));
-      let result = test.await;
-      drop(end);
-      result
+      let _still = stop_clock();
+      test.await
     }
 
     fn read_made_up() -> mako_model::Snapshot {
@@ -817,6 +841,15 @@ mod tests {
         .connect("mako-agent".try_into().unwrap(), stream)
         .await
         .unwrap()
+    }
+
+    /// Stops the clock until the test drops what this returns. A paused clock would run on by itself whenever all tasks
+    /// wait, if no blocking task ran. A test that hangs gets the clock back in the end, and then the limits in it count.
+    fn stop_clock() -> std::sync::mpsc::Sender<()> {
+      tokio::time::pause();
+      let (still, ended) = std::sync::mpsc::channel();
+      tokio::task::spawn_blocking(move || ended.recv_timeout(10 * LIMIT));
+      still
     }
 
     mod approval {
@@ -1021,6 +1054,22 @@ mod tests {
         (socket, standing)
       }
 
+      /// Passes one connection on to the agent, and ends once the agent has ended it. By then the agent has forgotten what
+      /// that Mako asked.
+      async fn relay(agent: SocketAddr) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let passing = tokio::spawn(async move {
+          let (mut near, _) = listener.accept().await.unwrap();
+          let mut far = TcpStream::connect(agent).await.unwrap();
+          let _ = copy_bidirectional(&mut near, &mut far).await;
+          // A Mako that leaves can break that off before the agent is done.
+          let _ = tokio::io::AsyncWriteExt::shutdown(&mut far).await;
+          let _ = tokio::io::copy(&mut far, &mut tokio::io::sink()).await;
+        });
+        (address, passing)
+      }
+
       fn target(address: SocketAddr) -> mako_model::Target {
         mako_model::Target::new("box", &address.to_string(), mako_model::SourceType::Agent)
       }
@@ -1053,8 +1102,8 @@ mod tests {
       async fn it_approves_a_mako_and_tells_it_how_the_request_ended() {
         let agent = Agent::start();
         let (cancel, key) = (Cancel::default(), Key::random().unwrap());
-        let ask = async || {
-          let request = ApprovalRequest::start(&target(agent.address), &key, "desk", &cancel).await;
+        let ask = async |address| {
+          let request = ApprovalRequest::start(&target(address), &key, "desk", &cancel).await;
           let request = request.unwrap();
           let waiting = agent.requests.list().remove(0);
           assert_eq!((request.code, request.id), (waiting.code, waiting.id));
@@ -1062,22 +1111,19 @@ mod tests {
           assert_eq!(request.certificate, mako_model::fingerprint(&agent.certificate));
           request
         };
-        let request = ask().await;
+        let request = ask(agent.address).await;
         agent.requests.refuse(request.id).unwrap();
         assert_eq!(request.end(&cancel).await, RequestEnd::Refused);
-        let request = ask().await;
+        let request = ask(agent.address).await;
         agent.requests.confirm(request.id).unwrap();
         assert_eq!(agent.approvals.approved(key.public()), Some(request.id));
         assert_eq!(request.end(&cancel).await, RequestEnd::Confirmed);
-        let request = ask().await;
+        let (address, ended) = relay(agent.address).await;
+        let request = ask(address).await;
         cancel.cancel();
         assert_eq!(request.end(&cancel).await, RequestEnd::Cancelled);
-        let gone = async {
-          while !agent.requests.list().is_empty() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-          }
-        };
-        timeout(LIMIT, gone).await.unwrap();
+        timeout(LIMIT, ended).await.unwrap().unwrap();
+        assert!(agent.requests.list().is_empty());
       }
 
       #[tokio::test]
@@ -1159,34 +1205,31 @@ mod tests {
         let agent = Agent::start_here();
         let (mut socket, offer) = greet(agent.dial().await).await;
         assert_eq!(offer, Some(Offer::Offered));
-        tokio::time::pause();
+        let mut clock = Clock::stop(&agent).await;
         tokio::select! {
           ended = socket.next() => assert!(!matches!(ended, Some(Ok(Message::Text(_))))),
-          () = pass(11) => panic!("it goes on"),
+          () = clock.pass(11) => panic!("it goes on"),
         }
       }
 
       #[tokio::test]
       async fn it_forgets_a_mako_that_leaves_or_vanishes() {
         let agent = Agent::start_here();
-        let left = Petition::to(&agent, "left").await;
-        // This one reads nothing any more, so it answers no sign of life.
-        let _silent = Petition::to(&agent, "silent").await;
-        tokio::time::pause();
+        let (address, ended) = relay(agent.address).await;
+        let socket = dial_at(address, &agent.certificate, rustls::DEFAULT_VERSIONS).await;
+        let mut left = Petition::new(socket, &agent.certificate, "left").await;
+        assert!(matches!(hear_asking(&mut left.socket).await, Asking::Waits { .. }));
+        let mut silent = Petition::to(&agent, "silent").await;
+        let mut clock = Clock::stop(&agent).await;
+        assert_eq!(agent.requests.list().len(), 2);
         drop(left);
-        let forget = async |count: usize| {
-          let start = std::time::Instant::now();
-          while agent.requests.list().len() > count {
-            assert!(start.elapsed() < LIMIT);
-            deliver().await;
-          }
-        };
-        forget(1).await;
-        assert_eq!(agent.requests.list()[0].name, "silent");
-        pass(19).await;
+        timeout(LIMIT, ended).await.unwrap().unwrap();
         assert_eq!(agent.requests.list().len(), 1);
-        pass(10).await;
-        forget(0).await;
+        assert_eq!(agent.requests.list()[0].name, "silent");
+        assert!(hold(&mut silent.socket, clock.pass(19)).await);
+        assert_eq!(agent.requests.list().len(), 1);
+        assert!(!hold(&mut silent.socket, clock.pass(10)).await);
+        assert!(agent.requests.list().is_empty());
       }
 
       /// A stranger at one address of this computer does all it can to hold every place, and a Mako comes from another.
@@ -1202,15 +1245,16 @@ mod tests {
           let stranger = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
           let own = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port));
           let certificate = agent.certificate.clone();
-          let streams = async |address| {
+          let streams = async |address, interval: u64| {
             let mut socket = dial_at(address, &certificate, rustls::DEFAULT_VERSIONS).await;
             say(&mut socket, r#"{"type":"hello"}"#).await;
-            say(&mut socket, r#"{"type":"stream","since":null}"#).await;
+            let stream = format!(r#"{{"type":"stream","since":null,"interval_ms":{interval}}}"#);
+            say(&mut socket, &stream).await;
             socket
           };
           let mut held = Vec::new();
           for _ in 0..crate::room::LIMIT {
-            held.push(streams(stranger).await);
+            held.push(streams(stranger, 1000).await);
           }
           for socket in &mut held {
             hear_snapshot(socket).await;
@@ -1229,34 +1273,36 @@ mod tests {
                   1 => drop(tokio::io::AsyncWriteExt::write_all(&mut stream, &[22, 3, 1]).await),
                   2 => continue,
                   _ => {
-                    let greets = tokio::spawn({
+                    let (greeted, done) = oneshot::channel();
+                    tokio::spawn({
                       let certificate = certificate.clone();
                       async move {
                         let mut socket = dial_at(stranger, &certificate, rustls::DEFAULT_VERSIONS).await;
                         say(&mut socket, r#"{"type":"hello"}"#).await;
                         say(&mut socket, r#"{"type":"stream","since":null}"#).await;
+                        let _ = greeted.send(());
                         std::future::pending::<()>().await;
                       }
                     });
-                    // The agent drops it, and then this task ends with an error.
-                    drop(greets);
+                    // The agent lets it in or drops it, and then that task ends with an error. Without this wait the
+                    // stranger would use up the ports of this computer.
+                    let _ = done.await;
                   }
                 }
                 open.push_back(stream);
                 if open.len() > 100 {
                   open.pop_front();
                 }
-                deliver().await;
               }
             }
           });
-          let mut stats = streams(own).await;
+          let mut stats = streams(own, 100).await;
           hear_snapshot(&mut stats).await;
           let socket = dial_at(own, &certificate, rustls::DEFAULT_VERSIONS).await;
           let mut mako = Petition::new(socket, &certificate, "desk").await;
           assert!(matches!(hear_asking(&mut mako.socket).await, Asking::Waits { .. }));
           // A third one has room too.
-          let mut next = streams(own).await;
+          let mut next = streams(own, 100).await;
           for _ in 0..5 {
             hear_snapshot(&mut stats).await;
           }
@@ -1991,17 +2037,13 @@ mod tests {
         }
 
         fn until(&self, approval: &Approval) {
-          self.until_so(&format!("never {approval:?}"), |state| {
+          self.until_so(&format!("{approval:?}"), |state| {
             state.approval().as_ref() == Some(approval)
           });
         }
 
         fn until_so(&self, what: &str, is_so: impl Fn(&HostState) -> bool) {
-          let end = std::time::Instant::now() + LIMIT;
-          while !is_so(&self.state()) {
-            assert!(std::time::Instant::now() < end, "{what}: {:?}", self.state().status());
-            std::thread::sleep(Duration::from_millis(10));
-          }
+          self.monitor.wait_until(what, || is_so(&self.state()));
         }
       }
 
@@ -2045,11 +2087,11 @@ mod tests {
         let makos = [Mako::new(), Mako::new()];
         for mako in &makos {
           mako.add(&agent, None);
-          mako.until_so("no offer", |state| state.offering() == Offering::Offered);
+          mako.until_so("an offer", |state| state.offering() == Offering::Offered);
           assert!(mako.monitor.ask_approval("box", false));
         }
         let ids = makos.each_ref().map(|mako| {
-          mako.until_so("no code", |_| matches!(mako.step(), PetitionStep::Code { .. }));
+          mako.until_so("a code", |_| matches!(mako.step(), PetitionStep::Code { .. }));
           let PetitionStep::Code {
             code,
             id,
@@ -2065,7 +2107,7 @@ mod tests {
         assert_eq!(agent.requests.list().len(), 2);
         for (mako, id) in makos.iter().zip(ids) {
           agent.requests.confirm(id).unwrap();
-          mako.until_so("not confirmed", |_| {
+          mako.until_so("a confirmed request", |_| {
             matches!(mako.step(), PetitionStep::Confirmed { .. })
           });
           assert_eq!(mako.state().approval(), Some(Approval::Never));
@@ -2094,18 +2136,15 @@ mod tests {
         assert_eq!(first.monitor.give_up_approval("box", id), GiveUpEnd::Gone);
         assert_eq!(first.state().approval(), Some(Approval::Never));
         assert_eq!(agent.approvals.list().len(), 1);
-        first.until_so("no stats", HostState::is_online);
+        first.until_so("stats", HostState::is_online);
         assert_eq!(second.state().approval(), Some(Approval::Approved));
         assert!(second.state().is_online());
 
         let seen = SeenApproval::of(&second.state());
         second.monitor.remove_approved_host("box", &seen, true).unwrap();
         assert_eq!(second.monitor.telling()[0].id, second_id);
-        let end = std::time::Instant::now() + LIMIT;
-        while !second.monitor.telling().is_empty() {
-          assert!(std::time::Instant::now() < end);
-          std::thread::sleep(Duration::from_millis(10));
-        }
+        let is_told = || second.monitor.telling().is_empty();
+        second.monitor.wait_until("an agent that was told", is_told);
         assert!(agent.approvals.list().is_empty());
         assert!(second.monitor.left_approvals().is_empty());
       }
@@ -2117,7 +2156,7 @@ mod tests {
         let other = Mako::new();
         other.add(&agent, None);
         approved.until(&Approval::Approved);
-        other.until_so("no stats", |state| state.snapshot().is_some());
+        other.until_so("stats", |state| state.snapshot().is_some());
         assert_eq!(other.state().approval(), Some(Approval::Never));
         assert!(other.state().protected().is_none());
 
@@ -2386,13 +2425,6 @@ mod tests {
 
       #[test]
       fn it_shows_two_makos_a_failure_and_then_an_update() {
-        let wait = |what: &str, is_done: &dyn Fn() -> bool| {
-          let start = std::time::Instant::now();
-          while !is_done() {
-            assert!(start.elapsed() < LIMIT, "{what}");
-            std::thread::sleep(Duration::from_millis(20));
-          }
-        };
         let lab = tokio::runtime::Runtime::new().unwrap().block_on(Lab::current());
         let address = lab.agent.address;
         let folder = tempfile::tempdir().unwrap();
@@ -2404,7 +2436,7 @@ mod tests {
           mako
         });
         let all = |update: &AgentUpdate| {
-          wait(&format!("never {update:?}"), &|| {
+          makos[0].wait_until(&format!("{update:?}"), || {
             makos.iter().all(|mako| {
               let hosts = mako.hosts();
               hosts[0].agent().as_ref().is_some_and(|agent| agent.update() == update)
@@ -2412,7 +2444,7 @@ mod tests {
           });
         };
         let are_online = || makos.iter().all(|mako| mako.hosts()[0].snapshot().is_some());
-        wait("not online", &are_online);
+        makos[0].wait_until("both online", are_online);
         let agent = makos[0].hosts()[0].agent().clone().unwrap();
         assert_eq!(agent.version(), Updater::VERSION);
         assert_eq!(agent.orders(), Some(UpdateOrders::Accepted));
@@ -2438,7 +2470,7 @@ mod tests {
         all(&AgentUpdate::Restarting);
         lab.agent.serving.blocking_recv().unwrap();
         let _next = Agent::start_at(address, UpdateOrders::Accepted, None, true);
-        wait("not online again", &are_online);
+        makos[0].wait_until("both online again", are_online);
         all(&AgentUpdate::None);
       }
     }
@@ -2552,17 +2584,17 @@ mod tests {
     async fn it_checks_a_stream_only_while_that_is_fast() {
       let agent = Agent::start_here();
       let mut socket = agent.stream_at(1000).await;
-      tokio::time::pause();
-      assert!(hold(&mut socket, pass(30)).await);
+      let mut clock = Clock::stop(&agent).await;
+      assert!(hold(&mut socket, clock.pass(30)).await);
       say(&mut socket, r#"{"type":"pace","interval_ms":200}"#).await;
       assert!(hold(&mut socket, agent.wait_for_paces(&[200])).await);
-      assert!(hold(&mut socket, pass(19)).await);
+      assert!(hold(&mut socket, clock.pass(19)).await);
       say(&mut socket, r#"{"type":"pace","interval_ms":1000}"#).await;
       assert!(hold(&mut socket, agent.wait_for_paces(&[])).await);
-      assert!(hold(&mut socket, pass(40)).await);
+      assert!(hold(&mut socket, clock.pass(40)).await);
       say(&mut socket, r#"{"type":"pace","interval_ms":200}"#).await;
       assert!(hold(&mut socket, agent.wait_for_paces(&[200])).await);
-      assert!(!hold(&mut socket, pass(29)).await);
+      assert!(!hold(&mut socket, clock.pass(29)).await);
       agent.wait_for_paces(&[]).await;
     }
 
@@ -2599,12 +2631,12 @@ mod tests {
       let mut mute = agent.stream_at(200).await;
       let (slow, mut of_slow) = listen(agent.stream_at(1000).await);
       let (fast, mut of_fast) = listen(agent.stream_at(100).await);
-      tokio::time::pause();
+      let mut clock = Clock::stop(&agent).await;
       assert!(hold(&mut mute, agent.wait_for_paces(&[100, 200])).await);
-      assert!(hold(&mut mute, pass(19)).await);
-      assert!(!hold(&mut mute, pass(10)).await);
+      assert!(hold(&mut mute, clock.pass(19)).await);
+      assert!(!hold(&mut mute, clock.pass(10)).await);
       agent.wait_for_paces(&[100]).await;
-      pass(40).await;
+      clock.pass(40).await;
       tokio::time::resume();
       for told in [&mut of_slow, &mut of_fast] {
         let (snapshots, _) = *told.borrow_and_update();
@@ -2650,11 +2682,11 @@ mod tests {
     async fn it_keeps_a_fast_stream_after_it_stood_still_itself() {
       let agent = Agent::start_here();
       let mut socket = agent.stream_at(200).await;
-      tokio::time::pause();
+      let mut clock = Clock::stop(&agent).await;
       assert!(hold(&mut socket, agent.wait_for_paces(&[200])).await);
       tokio::time::advance(Duration::from_secs(60)).await;
-      assert!(hold(&mut socket, pass(1)).await);
-      assert!(!hold(&mut socket, pass(29)).await);
+      assert!(hold(&mut socket, clock.pass(1)).await);
+      assert!(!hold(&mut socket, clock.pass(29)).await);
     }
 
     #[tokio::test]
@@ -2782,11 +2814,11 @@ mod tests {
       let agent = Agent::start_here();
       agent.remember((0..24_000).map(|step| step * 10_000));
       let mut socket = agent.stream_at(200).await;
-      tokio::time::pause();
+      let mut clock = Clock::stop(&agent).await;
       // It takes a part each three seconds, long after the agent has sent them all.
       let mut parts = 0;
       while parts < 12 {
-        pass(3).await;
+        clock.pass(3).await;
         if let Some(Response::History {
           ..
         }) = hear(&mut socket).await

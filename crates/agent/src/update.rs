@@ -157,20 +157,6 @@ mod tests {
       format!("#!/bin/sh\necho mako-agent {version}\n").into_bytes()
     }
 
-    /// Waits until a client asked for the file of a release. Without a limit a client that fails before that would hang
-    /// the test, and the held downloads let go so that they end too.
-    async fn until_download(releases: &Releases) {
-      let asked = async {
-        while releases.downloads() == 0 {
-          tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-      };
-      if tokio::time::timeout(Duration::from_secs(30), asked).await.is_err() {
-        releases.let_go();
-        panic!("{} downloads and {} checks", releases.downloads(), releases.checks());
-      }
-    }
-
     #[tokio::test(start_paused = true)]
     async fn it_asks_for_no_release_until_an_order_comes() {
       let place = Place::new();
@@ -234,7 +220,9 @@ mod tests {
       // It answers its own update, and is slow once a file says so.
       let newer = b"#!/bin/sh\n[ -e \"${0%/*}/busy\" ] && kill -STOP $$\necho mako-agent 99.9.10\n";
       let install_newer = async {
-        until_download(&place.releases).await;
+        tokio::task::spawn_blocking(place.releases.until_downloads(1))
+          .await
+          .unwrap();
         place.releases.offer("99.9.10", newer, Fault::None);
         let installed = place.install().await;
         std::fs::write(place.folder.path().join("busy"), "").unwrap();
@@ -259,7 +247,9 @@ mod tests {
       place.releases.offer("99.9.9", &says("99.9.9"), Fault::None);
       place.releases.hold();
       let newer = async {
-        until_download(&place.releases).await;
+        tokio::task::spawn_blocking(place.releases.until_downloads(1))
+          .await
+          .unwrap();
         place.releases.offer("99.9.10", &says("99.9.10"), Fault::None);
         let installed = place.install().await;
         place.releases.let_go();
