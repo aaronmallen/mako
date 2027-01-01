@@ -357,12 +357,18 @@ mod tests {
         .unwrap();
       let number = port.local_addr().unwrap().port();
       drop(port);
-      let text = format!("{:?}", crate::inventory::read().unwrap().ports());
+      let inventory = crate::inventory::read();
       crate::inventory::end(&mut child);
-      assert!(
-        text.contains(&format!("number: {number}")) && !text.contains("hunter2"),
-        "{text}"
-      );
+      let inventory = inventory.unwrap();
+      let ports = inventory.ports().read().unwrap();
+      let port = ports
+        .iter()
+        .find(|port| (port.number(), port.protocol()) == (number, Protocol::Tcp))
+        .unwrap();
+      // Some shells become the program that they run last.
+      assert!(matches!(port.program().as_deref(), Some("cat" | "sh")), "{port:?}");
+      let text = format!("{ports:?}");
+      assert!(!text.contains("hunter2"), "{text}");
     }
 
     #[test]
