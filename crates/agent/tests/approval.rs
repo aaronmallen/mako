@@ -14,12 +14,12 @@ use std::{
   time::Duration,
 };
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt, stream::SplitSink};
 use mako_model::{
   ApprovalId, Asking, CONNECTION_LABEL, Code, Ending, Introduction, Key, Outcome, Protected, Purpose, Refused, Request,
   Response, Standing,
 };
-use tokio::{io::AsyncWriteExt, net::TcpStream, time::timeout};
+use tokio::{net::TcpStream, sync::mpsc, task::JoinSet, time::timeout};
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
 const AGENT: &str = env!("CARGO_BIN_EXE_mako-agent");
@@ -117,7 +117,12 @@ impl Drop for Agent {
 
 /// A Mako that is connected and has proven its key.
 struct Mako {
-  socket: WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>,
+  /// The bytes that this connection alone has.
+  connection: [u8; 32],
+  /// Reads for as long as this Mako is there. The agent drops one that answers no ping.
+  _reader: JoinSet<()>,
+  said: mpsc::UnboundedReceiver<String>,
+  socket: SplitSink<WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>, Message>,
 }
 
 impl Mako {
@@ -140,7 +145,7 @@ impl Mako {
       panic!("no number");
     };
     let code = introduction.code(&mako_model::fingerprint(&certificate(state)), &random);
-    let proof = key.prove(Purpose::Ask, &mako.connection()).unwrap();
+    let proof = key.prove(Purpose::Ask, &mako.connection).unwrap();
     mako
       .say(&Request::Introduce {
         introduction,
@@ -158,7 +163,7 @@ impl Mako {
 
   async fn connect(agent: &Agent, state: &Path, key: &Key) -> Self {
     let mut mako = Self::greet(agent, state).await;
-    let proof = key.prove(Purpose::Connect, &mako.connection()).unwrap();
+    let proof = key.prove(Purpose::Connect, &mako.connection).unwrap();
     mako
       .say(&Request::Prove {
         key: *key.public(),
@@ -186,7 +191,22 @@ impl Mako {
     let (socket, _) = tokio_tungstenite::client_async("wss://mako-agent/", stream)
       .await
       .unwrap();
+    let (_, session) = socket.get_ref().get_ref();
+    let connection = session.export_keying_material([0; 32], CONNECTION_LABEL, None).unwrap();
+    let (socket, mut stream) = socket.split();
+    let (sender, said) = mpsc::unbounded_channel();
+    let mut reader = JoinSet::new();
+    reader.spawn(async move {
+      while let Some(Ok(message)) = stream.next().await {
+        if let Message::Text(text) = message {
+          let _ = sender.send(text.to_string());
+        }
+      }
+    });
     let mut mako = Self {
+      connection,
+      _reader: reader,
+      said,
       socket,
     };
     mako.socket.send(Message::text(r#"{"type":"hello"}"#)).await.unwrap();
@@ -202,27 +222,15 @@ impl Mako {
     }
   }
 
-  /// The bytes that this connection alone has.
-  fn connection(&self) -> [u8; 32] {
-    let (_, session) = self.socket.get_ref().get_ref();
-    session.export_keying_material([0; 32], CONNECTION_LABEL, None).unwrap()
-  }
-
   async fn hear(&mut self) -> Response {
-    loop {
-      let message = timeout(Duration::from_secs(60), self.socket.next()).await.unwrap();
-      if let Message::Text(text) = message.unwrap().unwrap() {
-        return serde_json::from_str(&text).unwrap();
-      }
-    }
+    let text = timeout(LIMIT, self.said.recv()).await.unwrap();
+    serde_json::from_str(&text.unwrap()).unwrap()
   }
 
   /// Leaves, and waits until the agent knows that. It forgets a Mako before it ends the connection.
   async fn leave(mut self) {
-    let stream = self.socket.get_mut();
-    let _ = stream.shutdown().await;
-    let mut rest = tokio::io::sink();
-    let _ = timeout(LIMIT, tokio::io::copy(stream, &mut rest)).await.unwrap();
+    let _ = self.socket.close().await;
+    while timeout(LIMIT, self.said.recv()).await.unwrap().is_some() {}
   }
 
   async fn say(&mut self, request: &Request) {
