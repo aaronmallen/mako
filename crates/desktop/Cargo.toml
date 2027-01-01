@@ -55,6 +55,8 @@ mako-stand-in.workspace = true
 # Debian and Arch each have a notification daemon named mako, so the packages take another name.
 [package.metadata.packager.deb]
 depends = ["libvulkan1", "libxcb1", "libxkbcommon-x11-0", "libxkbcommon0"]
+# The launcher of each Linux package. It names the window of Mako, and is otherwise the one cargo-packager writes.
+desktop-template = "assets/linux/mako.desktop"
 package-name = "mako-desktop"
 
 [package.metadata.packager.macos]

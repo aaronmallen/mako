@@ -677,6 +677,7 @@ mod header;
 mod help;
 mod host_heights;
 mod host_layout;
+mod launcher;
 mod legend;
 mod lookup;
 mod mako;

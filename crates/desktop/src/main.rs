@@ -40,6 +40,9 @@ use mako_monitor::Monitor;
 use updates::Updates;
 use widget::TEXT_FONT;
 
+/// The name of the window for the dock of Linux. The launcher in `assets/linux` has the same.
+const APP_ID: &str = "dev.aaronmallen.mako";
+
 actions!(mako, [Quit]);
 
 /// Shows the CPU, GPU, memory, disk, network and load of every host in your home lab.
@@ -115,7 +118,7 @@ fn main() {
     })
     .detach();
     let options = WindowOptions {
-      app_id: Some("dev.aaronmallen.mako".into()),
+      app_id: Some(APP_ID.into()),
       icon: cfg!(target_os = "linux")
         .then(|| window_icon(monitor.as_ref().ok().and_then(|monitor| monitor.settings().orb())))
         .flatten(),
