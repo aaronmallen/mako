@@ -19,6 +19,8 @@ use crate::{
   tls::{Trust, Verifier},
 };
 
+/// The volume of macOS that holds the files of a person. It shares its space with "/", which Mako shows.
+const DATA_VOLUME: &str = "/System/Volumes/Data";
 /// How long the client waits for the next message of an agent, or for its next answer to a ping.
 const PATIENCE: Duration = Duration::from_secs(20);
 /// The time between two snapshots of an agent that nobody asks for less.
@@ -264,9 +266,15 @@ pub async fn run(
         if !is_extra {
           last = Some(snapshot.at());
           let at = snapshot.at().saturating_add(behind);
+          // An agent at 26.12.4 or older sends the Data volume too at times.
+          let volumes = snapshot.volumes().iter().filter(|volume| volume.name() != DATA_VOLUME);
+          let volumes = volumes.cloned().collect();
           reporter
             .send(Event::Snapshot(Box::new(
-              snapshot.with_at(at).with_latency(ping.latency(now)),
+              snapshot
+                .with_at(at)
+                .with_latency(ping.latency(now))
+                .with_volumes(volumes),
             )))
             .await;
         }
@@ -903,7 +911,7 @@ pub mod stand_in {
 
 #[cfg(test)]
 mod tests {
-  use mako_model::{Cause, Entry, EntryKind, Inventory, Latency, Look, Reading, SourceType};
+  use mako_model::{Cause, Entry, EntryKind, Inventory, Latency, Look, Reading, Snapshot, SourceType, Volume};
   use tokio::{io::AsyncReadExt, sync::mpsc};
 
   use super::*;
@@ -1364,6 +1372,24 @@ mod tests {
       );
       let waited = heard.elapsed();
       assert!((PATIENCE..PATIENCE + SECOND / 2).contains(&waited), "{waited:?}");
+    }
+
+    #[tokio::test]
+    async fn it_drops_the_data_volume_that_an_older_agent_on_a_mac_sends() {
+      let agent = stand_in::StandIn::start("26.12.4", None).await;
+      let volumes = [("/", 600), ("/Volumes/backup", 10), (DATA_VOLUME, 601)];
+      let volumes = volumes.map(|(name, used)| Volume::new(name, used, 1000));
+      agent.script().snapshot = Snapshot::default().with_volumes(volumes.to_vec());
+      let host = Target::new("box", &agent.address, SourceType::Agent);
+      let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
+      let task = tokio::spawn(crate::Source::new(host).run(sender));
+      let snapshot = loop {
+        if let Event::Snapshot(snapshot) = timeout(LONG, receiver.recv()).await.unwrap().unwrap() {
+          break snapshot;
+        }
+      };
+      task.abort();
+      assert_eq!(snapshot.volumes(), &volumes[..2]);
     }
 
     #[tokio::test(start_paused = true)]

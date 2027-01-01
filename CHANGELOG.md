@@ -126,6 +126,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   its agent ends that program. All of the look failed before, and the program could stay behind.
 - Mako no longer drops an agent that answers while its host is slow to read. The host stays connected, and Mako says
   that it is slow to read and hides its old numbers. Alerts no longer call such a host down.
+- On a Mac, `/System/Volumes/Data` no longer comes and goes in the list of disks. It shares its space with `/`, which
+  shows all of it. An alert that is open on `/System/Volumes/Data` ends by itself, and `/` keeps its own.
 
 ### Security
 

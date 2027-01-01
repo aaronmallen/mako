@@ -608,7 +608,7 @@ mod tests {
              en0 1500 <Link#8> aa:bb 5 0 {bytes} 5 0 {bytes} 0\nen0 1500 10.0 10.0.0.1 5 - {bytes} 5 - {bytes} -\n\
              @@ diskio\n\"Statistics\" = {{\"Bytes (Read)\"={bytes},\"Bytes (Write)\"={bytes}}}\n\
              @@ volumes\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3s1s1 1000 10 400 3% /\n\
-             /dev/disk3s5 1000 590 400 51% /System/Volumes/Data\n\
+             /dev/disk3s5 1000 590 399 51% /System/Volumes/Data\n\
              @@ processes\n  341 root 20.0 8752 Google Chrome He\n@@ gpu"
           )
         };
@@ -622,8 +622,8 @@ mod tests {
         assert_eq!(snapshot.memory().swap_used(), 512 * 1024 * 1024);
         assert_eq!(snapshot.interfaces(), &[Interface::new("en0", 1000.0, 1000.0)]);
         assert_eq!(snapshot.disk_write(), Some(1000.0));
-        assert_eq!(snapshot.volumes().len(), 1);
-        assert_eq!(snapshot.volumes()[0].percent(), 60.0);
+        // A write between the two lines changes what is left, and "/" has the space of the whole pool.
+        assert_eq!(snapshot.volumes(), &[Volume::new("/", 600 * 1024, 1000 * 1024)]);
         let mako_model::Tasks::Processes(processes) = snapshot.tasks() else {
           panic!("a host lists processes");
         };

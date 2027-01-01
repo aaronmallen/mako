@@ -33,8 +33,7 @@ pub fn is_storage(filesystem: &str, mount: &str) -> bool {
     let rest = mount.strip_prefix(*place);
     rest.is_some_and(|rest| place.ends_with('/') || rest.is_empty() || rest.starts_with('/'))
   };
-  let hidden = system.iter().any(is_in) && mount != "/System/Volumes/Data";
-  !hidden && !pseudo.iter().any(|prefix| filesystem.starts_with(prefix))
+  !system.iter().any(is_in) && !pseudo.iter().any(|prefix| filesystem.starts_with(prefix))
 }
 
 pub fn volumes(mut all: Vec<Volume>) -> Vec<Volume> {
@@ -134,6 +133,8 @@ mod tests {
         "/dev/shm",
         "/run/user/1000",
         "/snap/core24/1",
+        // It shares its space with "/".
+        "/System/Volumes/Data",
         "/System/Volumes/VM",
       ];
       assert_eq!(shown(&mounts), [""; 0]);
@@ -147,7 +148,7 @@ mod tests {
         "/efiles",
         "/runtime",
         "/var/lib/docker",
-        "/System/Volumes/Data",
+        "/System/Volumes",
       ];
       assert_eq!(shown(&mounts), mounts);
     }
