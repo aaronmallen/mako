@@ -353,11 +353,15 @@ mod tests {
     }
 
     mod new {
+      use pretty_assertions::assert_eq;
+
       use super::*;
 
       #[test]
       fn it_needs_no_address_for_this_machine() {
-        assert!(Host::new("desk", "", SourceType::Local).is_ok());
+        for address in ["", "desk.lan"] {
+          assert_eq!(Host::new("desk", address, SourceType::Local).unwrap().address(), "");
+        }
         assert!(Host::new(" ", "", SourceType::Local).is_err());
         assert!(Host::new("desk", "", SourceType::Agent).is_err());
       }
@@ -388,12 +392,16 @@ mod tests {
     }
 
     mod validate {
+      use pretty_assertions::assert_eq;
+
       use super::*;
 
       #[test]
       fn it_refuses_control_characters_in_the_owner_of_a_key() {
         let host = Host::new("nas", "nas.lan", SourceType::TrueNas).unwrap();
-        assert!(host.clone().with_key_owner(Some("sam=,é".into())).validate().is_ok());
+        let owned = host.clone().with_key_owner(Some("sam=,é".into()));
+        assert!(owned.validate().is_ok());
+        assert_eq!(owned.target().key_owner().as_deref(), Some("sam=,é"));
         assert!(host.clone().with_key_owner(Some("sam\n".into())).validate().is_err());
         assert!(host.with_key_name(Some("mako\0".into())).validate().is_err());
       }

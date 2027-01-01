@@ -329,6 +329,8 @@ mod tests {
     }
 
     mod is_for_mako {
+      use pretty_assertions::assert_eq;
+
       use super::*;
 
       #[test]
@@ -337,10 +339,13 @@ mod tests {
           let source = format!("theme[main_bg]=\"#11\"\n{line}");
           Theme::parse(source.as_bytes()).unwrap().is_for_mako()
         };
-        assert!(is_for_mako("theme[mako_ground]=\"#22\""));
-        for line in ["", "theme[mako_ground]=\"\"", "theme[mako_other]=\"#22\""] {
-          assert!(!is_for_mako(line), "{line}");
-        }
+        let lines = [
+          "theme[mako_ground]=\"#22\"",
+          "",
+          "theme[mako_ground]=\"\"",
+          "theme[mako_other]=\"#22\"",
+        ];
+        assert_eq!(lines.map(is_for_mako), [true, false, false, false]);
       }
     }
 
