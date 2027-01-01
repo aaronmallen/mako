@@ -64,11 +64,11 @@ alerts.
 
 ## Arrange and size the graphs
 
-On Overview, each graph starts in a box of its own. Drag its name to another place to move it, or onto the name of
-another graph to make both tabs of one box. Drag a tab to move it out again. Drag the space under a graph to make its
-row taller or lower. Double-click there to get the normal height back. With the keyboard, press Tab until the line under
-the row shows. Up and Down change the height by 10 pixels, and by 50 with Shift. Home gives the least height, End the
-greatest and Enter the normal one. Esc puts back the height from before.
+On Overview, each graph starts in a box of its own. Drag its name to another place to move it, or to the middle or the
+name of another graph to make both tabs of one box. Drag a tab to move it out again. Drag the space under a graph to
+make its row taller or lower. Double-click there to get the normal height back. With the keyboard, press Tab until the
+line under the row shows. Up and Down change the height by 10 pixels, and by 50 with Shift. Home gives the least height,
+End the greatest and Enter the normal one. Esc puts back the height from before.
 
 Drag the space between two graphs to give one of them room from the other. Double-click there to make the two equally
 wide. With the keyboard, press Left or Right on the line under the row to reach the lines between its graphs, then Left

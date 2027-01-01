@@ -785,7 +785,7 @@ impl Mako {
           .test_support()
       });
       let bar = pills(("panel-tabs", open as usize), "Panels in this box", row);
-      body.child(bar.child(self.host_screen.drag.measure(open, true)))
+      body.child(bar.child(self.host_screen.drag.measure(open)))
     })
   }
 
@@ -983,7 +983,6 @@ impl Mako {
             .aria_label(panel_name(open, Some(snapshot)))
             .role(Role::Group)
             .relative()
-            .child(screen.drag.measure(open, false))
             .when_some(screen.drag.panel, |body, moving| {
               let own = open == moving || screen.tabs(open).contains(&moving);
               body

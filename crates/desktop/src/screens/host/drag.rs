@@ -4,21 +4,19 @@ use gpui_kit::{CursorStyle, Render, canvas};
 use mako_config::Place;
 
 use super::*;
-use crate::ui::corner;
+use crate::ui::{corner, drop};
 
 #[derive(Default)]
 pub(super) struct Drag {
   bars: [Rc<Cell<Bounds<Pixels>>>; Panel::ALL.len()],
-  boxes: [Rc<Cell<Bounds<Pixels>>>; Panel::ALL.len()],
   last: Option<(Pixels, Instant)>,
-  offset: Pixels,
   pub(super) panel: Option<Panel>,
   speed: f32,
 }
 
 impl Drag {
-  pub(super) fn measure(&self, panel: Panel, bar: bool) -> impl IntoElement + use<> {
-    let bounds = if bar { &self.bars } else { &self.boxes }[panel as usize].clone();
+  pub(super) fn measure(&self, panel: Panel) -> impl IntoElement + use<> {
+    let bounds = self.bars[panel as usize].clone();
     canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {})
       .absolute()
       .inset_0()
@@ -27,7 +25,6 @@ impl Drag {
   pub(super) fn scroll(&mut self, page: &ScrollHandle, now: Instant, window: &mut Window) {
     let pointer = window.mouse_position();
     let bounds = page.bounds();
-    self.offset = px(0.);
     let Some((previous, at)) = self.last.replace((pointer.y, now)) else {
       return;
     };
@@ -48,7 +45,6 @@ impl Drag {
     let end = -page.max_offset().y;
     if self.speed * speed > 0. {
       offset.y = (offset.y + px(self.speed * now.duration_since(at).as_secs_f32())).clamp(end, px(0.));
-      self.offset = offset.y - page.offset().y;
       page.set_offset(offset);
     }
     self.speed = speed;
@@ -154,59 +150,18 @@ impl Mako {
         Place::Tabs => format!("Onto {target}, as a tab"),
         _ => label.to_owned(),
       };
-      div()
-        .id(SharedString::from(format!("{label}: {open:?}")))
-        .aria_label(text.clone())
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_center()
-        .whitespace_normal()
-        .min_w(px(0.0))
-        .border_1()
-        .border_dashed()
-        .rounded(corner::BOX)
-        .p(px(4.))
-        .text_size(ui::text::BUTTON)
-        .map(|zone| {
-          if accepted {
-            zone
-              .border_color(palette.accent)
-              .bg(palette.wash)
-              .text_color(palette.accent_ink)
-              .drag_over::<Panel>(move |style, _, _, _| {
-                style.bg(palette.wash.blend(Rgba {
-                  a: 0.3,
-                  ..palette.accent
-                }))
-              })
-              .on_drop(cx.listener(move |this, tab: &Panel, _, cx| this.drop_panel(*tab, open, place, cx)))
-          } else {
-            zone
-              .border_color(palette.line)
-              .bg(palette.ground)
-              .text_color(palette.muted)
-          }
-        })
-        .child(div().min_w(px(0.)).w_full().whitespace_normal().child(text))
+      let id = SharedString::from(format!("{label}: {open:?}"));
+      drop::zone::<Panel>(id, text, accepted, &palette).when(accepted, |zone| {
+        zone.on_drop(cx.listener(move |this, tab: &Panel, _, cx| this.drop_panel(*tab, open, place, cx)))
+      })
     };
-    let mut area = screen.drag.boxes[open as usize].get();
-    // The measured box still has its position from the last frame.
-    area.origin.y += screen.drag.offset;
-    let page = self.scroll.bounds();
     let bar = if tabs.len() > 1 {
       screen.drag.bars[open as usize].get().size.height
     } else {
       px(0.)
     };
-    let top = bar.max(page.top() + px(8.) - area.top());
-    let bottom = (area.bottom() - page.bottom() + px(8.)).max(px(0.));
     let places = if own && tabs.len() < 2 {
-      div()
-        .absolute()
-        .inset_0()
-        .p(px(6.))
-        .child(zone("Here", Place::Tabs).size_full().test_support())
+      overview::only_place(zone)
     } else {
       overview::places(zone, true)
     };
@@ -218,7 +173,7 @@ impl Mako {
       .overflow_hidden()
       .rounded_b(corner::SECTION)
       .when(bar == px(0.), |cover| cover.rounded_t(corner::SECTION))
-      .child(places.top(top - bar).bottom(bottom))
+      .child(drop::in_view(places, &self.scroll))
   }
 
   pub(super) fn tab_places(&self, tab: Panel, cx: &Context<Self>) -> [impl IntoElement + use<>; 2] {

@@ -209,6 +209,17 @@ A `Line` in `crates/desktop/src/chart.rs` holds the readings of one line, and a 
 - A screen with `pills` keeps a `FocusHandle` for each tab, and asks `tabs::next` before its own keys.
 - Put the count and the mark in the `Tab`, never beside it, so that a screen reader says them too.
 
+### Where a drag lands
+
+| Part                                      | For                                                                          |
+| ----------------------------------------- | ---------------------------------------------------------------------------- |
+| `drop::zone::<D>(id, words, is_open, ..)` | A place that takes a dragged `D`, or that says in words why it does not      |
+| `drop::in_view(places, page)`             | Lays the places over a part, as far as the page shows it                     |
+| `drop::edge(palette)`                     | The dashed edge of a head that takes a drop too. The head needs `relative()` |
+
+- Give `on_drop` only to a zone that is open. One that is not says "Row is full" or "It is here now".
+- `places` and `only_place` in `screens/overview.rs` put the zones of a box together for Overview and for a host.
+
 ### What floats
 
 | Part                                        | For                                                                      |

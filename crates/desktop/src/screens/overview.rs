@@ -35,7 +35,7 @@ use crate::{
   scroll,
   tip::{Mark, Pointer, Values, tip},
   ui::{
-    self, bar, choice, count,
+    self, bar, choice, count, drop,
     graph::{self, Look, graph},
     icon::{self, Icon, LARGE, MEDIUM, SMALL, dot, icon},
     main_button,
@@ -324,7 +324,7 @@ impl Mako {
                 let edges = self.overview.dragging.is_none().then_some(&edges);
                 let edges = edges.map(|row| self.edges(row, first + place, window, cx));
                 self
-                  .graph(tabs, graphs.len(), (widths[place], height), cx)
+                  .graph(tabs, (widths[place], height), cx)
                   .children(edges.into_iter().flatten())
                   .when(is_even, |graph| graph.flex_1())
                   .when(!is_even, |graph| graph.flex_none().w(px(widths[place])))
@@ -344,43 +344,30 @@ impl Mako {
     cx.notify();
   }
 
-  /// The places where a dragged tab can split out next to a graph.
-  fn drop_zones(&self, tab: Metric, tabs: &[Metric], row: usize, cx: &Context<Self>) -> Div {
-    let palette = &self.palette;
+  /// The places of a box that take a dragged tab.
+  fn drop_zones(&self, tab: Metric, tabs: &[Metric], cx: &Context<Self>) -> impl IntoElement + use<> {
     let onto = tabs[0];
+    let is_own = tabs.contains(&tab);
     let zone = |label: &'static str, place: Place| {
-      let is_open = self.settings.overview().moved(tab, onto, place).is_some();
-      let is_side = matches!(place, Place::Left | Place::Right);
-      let accent = palette.accent;
-      let lit = palette.wash.blend(Rgba {
-        a: 0.3,
-        ..accent
-      });
-      div()
-        .id(SharedString::from(format!("{label}: {}", name(onto))))
-        .bg(palette.wash)
-        .border_1()
-        .border_color(accent)
-        .border_dashed()
-        .rounded(ui::corner::BOX)
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(palette.accent_ink)
-        .text_size(ui::text::BUTTON)
-        .when(!is_open, |zone| zone.opacity(0.3))
-        .when(is_open, |zone| {
-          zone
-            .drag_over::<Tab>(move |style, _, _, _| style.bg(lit))
-            .on_drop(cx.listener(move |this, tab: &Tab, window, cx| this.drop_tab(tab.0, onto, place, window, cx)))
-        })
-        .child(if is_side && !is_open && row >= 3 {
-          "Row is full"
-        } else {
-          label
-        })
+      let is_open = !(is_own && place == Place::Tabs) && self.settings.overview().moved(tab, onto, place).is_some();
+      let words = match place {
+        Place::Left | Place::Right if !is_open => "Row is full".into(),
+        _ if !is_open => "It is here now".into(),
+        Place::Tabs if tabs.len() > 1 => "As a tab".into(),
+        Place::Tabs => format!("Onto {}, as a tab", name(onto)),
+        _ => label.to_owned(),
+      };
+      let id = SharedString::from(format!("{label}: {}", name(onto)));
+      drop::zone::<Tab>(id, words, is_open, &self.palette).when(is_open, |zone| {
+        zone.on_drop(cx.listener(move |this, tab: &Tab, window, cx| this.drop_tab(tab.0, onto, place, window, cx)))
+      })
     };
-    places(zone, false)
+    let places = if is_own && tabs.len() == 1 {
+      only_place(zone)
+    } else {
+      places(zone, false)
+    };
+    drop::in_view(places, &self.scroll)
   }
 
   /// Makes the row with the keyboard focus the selected one.
@@ -433,13 +420,7 @@ impl Mako {
   }
 
   /// One box of the overview. It can be lower than normal in a row with a height of its own.
-  fn graph(
-    &self,
-    tabs: &[Metric],
-    row: usize,
-    (width, height): (f32, Option<u32>),
-    cx: &Context<Self>,
-  ) -> Stateful<Div> {
+  fn graph(&self, tabs: &[Metric], (width, height): (f32, Option<u32>), cx: &Context<Self>) -> Stateful<Div> {
     let metric = self.overview.metric(tabs);
     let (title, subtitle) = describe(metric);
     let is_roomy = self.is_roomy(width, height);
@@ -463,7 +444,7 @@ impl Mako {
           .pt(ui::gap::WORD)
           .relative()
           .child(self.plot(metric, lead.map(|(host, _)| host), (height.is_some(), is_roomy), cx))
-          .children(self.overview.dragging.map(|tab| self.drop_zones(tab, tabs, row, cx))),
+          .children(self.overview.dragging.map(|tab| self.drop_zones(tab, tabs, cx))),
       )
   }
 
@@ -1271,20 +1252,7 @@ impl Mako {
       .on_drop(cx.listener(move |this, tab: &Tab, window, cx| {
         this.drop_tab(tab.0, onto, Place::Tabs, window, cx);
       }))
-      .when(is_target, |bar| {
-        bar.child(
-          div()
-            .absolute()
-            .border_1()
-            .border_color(self.palette.accent)
-            .border_dashed()
-            .rounded(ui::corner::SECTION)
-            .bottom(px(2.0))
-            .left(px(2.0))
-            .right(px(2.0))
-            .top(px(2.0)),
-        )
-      })
+      .when(is_target, |head| head.child(drop::edge(&self.palette)))
   }
 
   fn time_at(&self, pointer: Pointer) -> i64 {
@@ -1496,31 +1464,31 @@ pub const fn name(metric: Metric) -> &'static str {
   }
 }
 
-/// The split places of both pages. A host also takes a tab in the middle of a box.
-pub(super) fn places<T>(zone: impl Fn(&'static str, Place<T>) -> Stateful<Div>, middle: bool) -> Div {
-  let share = relative(0.26);
-  let side = |zone: Stateful<Div>| if middle { zone.flex_1() } else { zone.w(share) };
+/// The one place of a box that holds nothing but what is dragged, on both pages.
+pub(super) fn only_place<T>(zone: impl Fn(&'static str, Place<T>) -> Stateful<Div>) -> Div {
   div()
-    .absolute()
-    .bottom_0()
+    .p(px(6.0))
+    .child(zone("Here", Place::Tabs).size_full().test_support())
+}
+
+/// The five places of a box on both pages. The middle one is as wide as those beside it, or takes what they leave.
+pub(super) fn places<T>(zone: impl Fn(&'static str, Place<T>) -> Stateful<Div>, is_even: bool) -> Div {
+  let share = relative(0.26);
+  let side = |zone: Stateful<Div>| if is_even { zone.flex_1() } else { zone.w(share) };
+  div()
     .flex()
     .flex_col()
     .gap(px(6.0))
-    .left_0()
     .p(px(6.0))
-    .right_0()
-    .top_0()
     .child(zone("Above", Place::Above).h(share).w_full().test_support())
     .child(
       div()
         .flex()
         .flex_1()
         .gap(px(6.0))
-        .justify_between()
+        .min_h(px(0.0))
         .child(side(zone("Left", Place::Left)).h_full().test_support())
-        .when(middle, |row| {
-          row.child(zone("Onto", Place::Tabs).flex_1().h_full().test_support())
-        })
+        .child(zone("Onto", Place::Tabs).flex_1().h_full().test_support())
         .child(side(zone("Right", Place::Right)).h_full().test_support()),
     )
     .child(zone("Below", Place::Below).h(share).w_full().test_support())

@@ -1,6 +1,6 @@
 //! The boxes of the graphs on Overview.
 
-use mako_model::Metric::{Cpu, Latency, Load, Memory};
+use mako_model::Metric::{Cpu, Gpu, Latency, Load, Memory};
 use pretty_assertions::assert_eq;
 
 use super::{graph_sizes::page, *};
@@ -21,6 +21,18 @@ impl Stage {
     let x = (f32::from(chart.center().x) * scale) as u32;
     let y = (f32::from(chart.top() + chart.size.height * (1.0 - share)) * scale) as u32;
     (y - 4..=y + 4).any(|y| image.get_pixel(x, y).0[..3] == color)
+  }
+
+  /// Starts to drag a graph by its name.
+  fn lift(&mut self, graph: &'static str) {
+    let start = self.center(graph.into());
+    self.pointer(start, false, true);
+    self.pointer(start + gpui_kit::point(px(12.0), px(6.0)), true, false);
+  }
+
+  /// Ends a drag where nothing takes it.
+  fn let_go(&mut self) {
+    self.release(gpui_kit::point(px(2.0), px(2.0)));
   }
 
   /// Whether a graph has the times under it. With none, it runs to the foot of its box.
@@ -44,6 +56,39 @@ pub(super) fn steady(name: &str, color: Gem, (before, now): (f64, f64)) -> HostS
     state.apply(&Event::Snapshot(Box::new(snapshot)));
   }
   state
+}
+
+#[test]
+fn it_drops_a_graph_in_the_middle_of_a_box() {
+  for mode in [Mode::Dark, Mode::Light] {
+    let mut stage = Stage::with_size(1360.0, 1700.0, hosts());
+    stage.turn_theme(mode);
+    let rows = |stage: &Stage| stage.monitor.settings().overview().rows().to_vec();
+    let first = rows(&stage);
+    stage.lift("Memory");
+    assert_eq!(stage.label("Onto: CPU").as_deref(), Some("Onto CPU, as a tab"));
+    assert_eq!(stage.label("Here: Memory").as_deref(), Some("It is here now"));
+    assert!(!stage.shows("Onto: Memory") && !stage.shows("Above: Memory"));
+    stage.let_go();
+    // The box that it came from takes nothing.
+    stage.drag("Memory", "Here: Memory", "");
+    assert_eq!(rows(&stage), first);
+    stage.drag("Memory", "Onto: CPU", &format!("middle-one-{mode:?}"));
+    assert_eq!(rows(&stage)[0], [[Cpu, Memory]]);
+    assert!(stage.shows("chart-Memory") && !stage.shows("Onto: CPU"));
+    stage.lift("GPU");
+    assert_eq!(stage.label("Onto: CPU").as_deref(), Some("As a tab"));
+    stage.let_go();
+    stage.drag("GPU", "Onto: CPU", &format!("middle-tabs-{mode:?}"));
+    assert_eq!(rows(&stage)[0], [[Cpu, Memory, Gpu]]);
+    stage.lift("CPU");
+    assert_eq!(stage.label("Onto: CPU").as_deref(), Some("It is here now"));
+    assert_eq!(stage.label("Above: CPU").as_deref(), Some("Above"));
+    stage.let_go();
+    // It does not go to the end of its own tabs.
+    stage.drag("CPU", "Onto: CPU", &format!("middle-own-{mode:?}"));
+    assert_eq!(rows(&stage)[0], [[Cpu, Memory, Gpu]]);
+  }
 }
 
 #[test]
@@ -88,6 +133,46 @@ fn it_gives_the_times_to_a_box_with_room() {
     stage.scale_text(scale);
     assert_eq!(stage.has_times("CPU"), has_times, "{width} {height} {scale}");
   }
+}
+
+#[test]
+fn it_keeps_the_places_in_view_in_a_box_taller_than_the_window() {
+  let config = "graphs = [[['gpu'], ['memory']], [['cpu']]]\n\
+    graph_sizes = [{ row = [['cpu']], height = 1600 }]\n";
+  let mut stage = page(1000.0, 1000.0, config);
+  let scroll = stage.read(|mako| mako.scroll.clone());
+  let view = scroll.bounds();
+  stage.lift("Memory");
+  // The places stay as the page moves under the pointer.
+  for (name, scrolled) in [("head", 0.0), ("middle", -600.0), ("foot", -1500.0)] {
+    stage.send(gpui_kit::PlatformInput::Scroll(gpui_kit::ScrollEvent {
+      delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(scrolled) - scroll.offset().y)),
+      position: view.center(),
+      ..Default::default()
+    }));
+    assert_eq!(scroll.offset().y, px(scrolled));
+    let graph = stage.area("graph-CPU");
+    assert!(graph.size.height > view.size.height, "{graph:?}");
+    let (above, onto, below) = (
+      stage.area("Above: CPU"),
+      stage.area("Onto: CPU"),
+      stage.area("Below: CPU"),
+    );
+    assert!(
+      above.top() >= view.top() && below.bottom() <= view.bottom(),
+      "{name}: {above:?} {below:?}"
+    );
+    assert!(above.bottom() < onto.top() && onto.bottom() < below.top(), "{name}");
+    assert!(onto.size.height > px(60.0), "{name}: {onto:?}");
+    // The last step shows the foot of the box, and the places end there.
+    assert_eq!(graph.bottom() < view.bottom(), name == "foot");
+    assert!(below.bottom() < graph.bottom(), "{name}");
+    stage.save(&format!("places-{name}"));
+  }
+  let onto = stage.center("Onto: CPU".into());
+  stage.pointer(onto, true, false);
+  stage.release(onto);
+  assert_eq!(stage.monitor.settings().overview().rows()[1], [[Cpu, Memory]]);
 }
 
 #[cfg(not(windows))] // Windows cannot draw an image in a test.
@@ -150,4 +235,24 @@ fn it_names_the_host_with_the_highest_mean_and_its_value_now() {
   assert_eq!(highest(&mut stage), None);
   // No host has a GPU.
   assert!(!stage.shows("highest-GPU") && !stage.shows("gpu-note"));
+}
+
+#[test]
+fn it_says_that_a_row_is_full() {
+  for (width, height) in [(1360.0, 1700.0), (560.0, 3000.0)] {
+    let mut stage = Stage::with_size(width, height, hosts());
+    let before = stage.monitor.settings().overview().clone();
+    stage.lift("CPU");
+    for place in ["Left: Disk", "Right: Disk"] {
+      assert_eq!(stage.label(place).as_deref(), Some("Row is full"), "{width}");
+    }
+    assert_eq!(stage.label("Onto: Disk").as_deref(), Some("Onto Disk, as a tab"));
+    stage.let_go();
+    stage.drag("CPU", "Left: Disk", &format!("full-{width}"));
+    assert_eq!(*stage.monitor.settings().overview(), before);
+    // A graph of the same row only changes its place there.
+    stage.lift("GPU");
+    assert_eq!(stage.label("Right: Disk").as_deref(), Some("Right"));
+    stage.let_go();
+  }
 }

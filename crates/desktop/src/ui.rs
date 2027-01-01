@@ -8,6 +8,7 @@ mod check_box;
 mod choices;
 mod code;
 pub mod corner;
+pub mod drop;
 pub mod empty;
 pub mod field;
 pub mod gap;

@@ -24,7 +24,7 @@ use crate::{
 const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
 const CHANGELOG_PAGE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/src/branch/main/CHANGELOG.md");
 
-const KEYS: [(&str, &str, &str); 39] = [
+const KEYS: [(&str, &str, &str); 38] = [
   ("Up and Down", "Select a host, or scroll", "Anywhere"),
   ("Page Up, Page Down, Home and End", "Move the page", "Anywhere"),
   (
@@ -54,14 +54,9 @@ const KEYS: [(&str, &str, &str); 39] = [
     "Overview and host view",
   ),
   (
-    "Drop it at the top of another",
-    "Put both in one box, each behind a tab",
-    "Overview",
-  ),
-  (
     "Drop it on the middle of another",
     "Put both in one box, each behind a tab",
-    "Host view",
+    "Overview and host view",
   ),
   (
     "Left, Right, Home and End, on a tab",
