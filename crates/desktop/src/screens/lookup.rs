@@ -23,14 +23,14 @@ use crate::{
   long_page::{self, LongPage},
   scroll,
   ui::{
-    button,
+    self, button, choice, choices,
+    empty::empty,
     field::text_input,
     icon::{MEDIUM, dot},
-    link, link_button, main_button,
-    section::{Piece, piece},
-    toggle_button,
+    link, link_button, main_button, notice, row,
+    section::{Piece, page_title, panel_header, piece},
+    table, wrapping,
   },
-  widget::heading,
 };
 
 /// What the README says about an agent that may read Docker.
@@ -276,14 +276,12 @@ impl Mako {
       ("Ports", Show::Ports),
     ]
     .map(|(label, show)| {
-      toggle_button(
+      choice(
         SharedString::from(format!("lookup {label}")),
         label,
         lookup.show == show,
         palette,
       )
-      .max_w_full()
-      .child(label)
       .on_click(cx.listener(move |this, _, _, cx| {
         this.lookup.show = show;
         cx.notify();
@@ -296,36 +294,24 @@ impl Mako {
       ("By port", Order::Port),
     ]
     .map(|(label, order)| {
-      toggle_button(
+      choice(
         SharedString::from(format!("lookup {label}")),
         label,
         lookup.order == order,
         palette,
       )
-      .max_w_full()
-      .child(label)
       .on_click(cx.listener(move |this, _, _, cx| {
         this.lookup.order = order;
         cx.notify();
       }))
       .test_support()
     });
-    let group = |id: &'static str, label: &'static str| {
-      div()
-        .id(id)
-        .aria_label(label)
-        .flex()
-        .flex_wrap()
-        .gap(px(8.0))
-        .items_center()
-        .role(Role::Group)
-    };
     let line = |id: &'static str, text: String| {
       div()
         .id(id)
         .aria_label(text.clone())
         .line_height(relative(1.4))
-        .px(px(20.0))
+        .px(ui::gap::EDGE)
         .role(Role::Status)
         .text_color(palette.muted)
         .child(text)
@@ -335,18 +321,9 @@ impl Mako {
     div()
       .flex()
       .flex_col()
-      .gap(px(10.0))
-      .pb(px(4.0))
+      .gap(ui::gap::ROW)
       .child(
-        div()
-          .border_b_1()
-          .border_color(palette.grid)
-          .flex()
-          .flex_wrap()
-          .gap(px(12.0))
-          .items_center()
-          .px(px(20.0))
-          .py(px(12.0))
+        panel_header(palette)
           .child(
             text_input(
               &lookup.find,
@@ -374,32 +351,41 @@ impl Mako {
         div()
           .flex()
           .flex_wrap()
-          .gap_x(px(20.0))
-          .gap_y(px(8.0))
-          .px(px(20.0))
-          .child(group("lookup-shows", "What to show").children(shows))
+          .gap_x(ui::gap::SECTION)
+          .gap_y(ui::gap::WORD)
+          .px(ui::gap::EDGE)
           .child(
-            group("lookup-orders", "Order")
+            choices(shows, false, palette)
+              .id("lookup-shows")
+              .aria_label("What to show")
+              .role(Role::Group),
+          )
+          .child(
+            div()
+              .id("lookup-orders")
+              .aria_label("Order")
+              .flex()
+              .flex_wrap()
+              .gap(ui::gap::WORD)
+              .items_center()
+              .max_w_full()
+              .role(Role::Group)
               .child(div().text_color(palette.muted).child("Order"))
-              .children(orders),
+              .child(choices(orders, false, palette)),
           ),
       )
       .children(lookup.only.as_ref().map(|only| {
         div()
           .flex()
           .flex_wrap()
-          .gap(px(12.0))
+          .gap(ui::gap::ROW)
           .items_center()
-          .px(px(20.0))
+          .px(ui::gap::EDGE)
           .child(
-            div()
+            ui::badge(format!("Only {only}"), (palette.accent, palette.strong))
               .bg(palette.wash)
-              .border_2()
-              .border_color(palette.accent)
-              .px(px(10.0))
-              .py(px(4.0))
-              .text_color(palette.strong)
-              .child(format!("Only {only}")),
+              .max_w_full()
+              .whitespace_normal(),
           )
           .child(
             button("lookup-widen", "Show all hosts", palette)
@@ -424,19 +410,7 @@ impl Mako {
         head.child(self.lookup_less(cx))
       })
       .children(shown.empty.as_ref().map(|(title, body)| {
-        div()
-          .id("lookup-empty")
-          .aria_label(format!("{title}. {body}"))
-          .flex()
-          .flex_col()
-          .gap(px(8.0))
-          .items_start()
-          .line_height(relative(1.4))
-          .px(px(20.0))
-          .py(px(24.0))
-          .role(Role::Status)
-          .child(div().text_color(palette.strong).child(title.clone()))
-          .child(div().max_w_full().text_color(palette.muted).child(body.clone()))
+        empty("lookup-empty", title.clone(), body.clone(), palette)
           .when(!has_hosts, |empty| {
             empty.child(
               main_button("lookup-servers", "Add a host on Servers", palette)
@@ -455,37 +429,45 @@ impl Mako {
     let page = &self.lookup.page;
     let frame = |part: Div| {
       div()
-        .px(px(24.0))
+        .px(ui::gap::SECTION)
         .w_full()
         .child(div().max_w(px(1312.0)).mx_auto().w_full().child(part))
     };
     if index > page.rows().len() {
       return div()
-        .pb(px(24.0))
+        .pb(ui::gap::SECTION)
         .child(frame(piece(Piece::Foot, palette)))
         .into_any_element();
     }
     if index > 0 {
-      return frame(piece(Piece::Middle, palette).child(self.lookup_row(&page.rows()[index - 1], is_wide, cx)))
-        .into_any_element();
+      let row = &page.rows()[index - 1];
+      let above = index.checked_sub(2).and_then(|above| page.rows().get(above));
+      let part = self.lookup_row(row, is_wide, cx);
+      let part = if matches!((above, row), (Some(Row::Thing(..)), Row::Thing(..))) {
+        // A row is as low as its words, and not as tall as one of a table.
+        table::row(palette).min_h_0().child(part).into_any_element()
+      } else {
+        part
+      };
+      return frame(piece(Piece::Middle, palette).child(part)).into_any_element();
     }
     div()
       .flex()
       .flex_col()
-      .gap(px(24.0))
-      .pt(px(24.0))
+      .gap(ui::gap::SECTION)
+      .pt(ui::gap::SECTION)
       .track_focus(page.top())
       .w_full()
       .child(
-        div().px(px(24.0)).w_full().child(
+        div().px(ui::gap::SECTION).w_full().child(
           div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(ui::gap::ROW)
             .max_w(px(1312.0))
             .mx_auto()
             .w_full()
-            .child(heading("Lookup", 18.0, palette))
+            .child(page_title("Lookup", palette))
             .child(div().line_height(relative(1.4)).text_color(palette.muted).child(
               "The containers, apps and open ports of every host. A list to look things up in. It changes nothing on a \
                host.",
@@ -505,73 +487,43 @@ impl Mako {
       1 => "1 host gives less than a full list.".to_owned(),
       count => format!("{count} hosts give less than a full list."),
     };
-    div()
+    let toggle = link("lookup-why", if is_open { "Hide why" } else { "Show why" }, palette)
+      .aria_expanded(is_open)
+      .on_click(cx.listener(move |this, _, _, cx| {
+        this.lookup.is_less_open = !is_open;
+        cx.notify();
+      }))
+      .test_support();
+    let words = div()
+      .id("lookup-less-title")
+      .max_w_full()
+      .child(title.clone())
+      .test_support();
+    notice::folded(words, toggle, palette)
       .id("lookup-less")
-      .aria_label(title.clone())
-      .border_1()
-      .border_color(palette.grid)
-      .flex()
-      .flex_col()
-      .gap(px(6.0))
-      .line_height(relative(1.4))
-      .mx(px(20.0))
-      .px(px(14.0))
-      .py(px(4.0))
+      .aria_label(title)
+      .mx(ui::gap::EDGE)
       .role(Role::Status)
-      .child(
-        div()
-          .flex()
-          .flex_wrap()
-          .gap_x(px(14.0))
-          .items_center()
-          .child(div().id("lookup-less-title").max_w_full().child(title).test_support())
-          .child(
-            link("lookup-why", if is_open { "Hide why" } else { "Show why" }, palette)
-              .aria_expanded(is_open)
-              .on_click(cx.listener(move |this, _, _, cx| {
-                this.lookup.is_less_open = !is_open;
-                cx.notify();
-              }))
-              .test_support(),
-          ),
-      )
       .when(is_open, |notice| {
         notice.children(less.iter().map(|(name, why, lacks_docker)| {
-          div()
+          let reason = div().child(why.clone()).when(*lacks_docker, |why| {
+            let id = SharedString::from(format!("docker {name}"));
+            let words = "What giving the agent access to Docker means";
+            why.child(
+              div().flex().child(
+                wrapping(link_button(id, words, palette), self.text_scale)
+                  .on_click(|_, _, cx| cx.open_url(DOCKER_PAGE))
+                  .role(Role::Link)
+                  .child(div().min_w_0().underline().child(words))
+                  .child(ui::signs("↗"))
+                  .test_support(),
+              ),
+            )
+          });
+          notice::reason(name.clone(), reason, palette)
             .id(SharedString::from(format!("less {name}")))
             .aria_label(format!("{name}: {why}"))
-            .flex()
-            .flex_wrap()
-            .gap_x(px(10.0))
-            .pb(px(6.0))
             .role(Role::ListItem)
-            .child(div().text_color(palette.strong).child(name.clone()))
-            .child(
-              div()
-                .flex_1()
-                .min_w(palette.text_width(280.0))
-                .max_w_full()
-                .text_color(palette.muted)
-                .child(why.clone())
-                .when(*lacks_docker, |why| {
-                  let id = SharedString::from(format!("docker {name}"));
-                  let words = "What giving the agent access to Docker means";
-                  why.child(
-                    div().flex().child(
-                      link_button(id, words, palette)
-                        .max_w_full()
-                        .h_auto()
-                        .min_h(px(44.0 * self.text_scale.max(1.0)))
-                        .whitespace_normal()
-                        .on_click(|_, _, cx| cx.open_url(DOCKER_PAGE))
-                        .role(Role::Link)
-                        .child(div().min_w(px(0.0)).underline().child(words))
-                        .child(crate::widget::arrows("↗", palette.accent_ink))
-                        .test_support(),
-                    ),
-                  )
-                }),
-            )
             .test_support()
         }))
       })
@@ -581,72 +533,64 @@ impl Mako {
   fn lookup_row(&self, row: &Row, is_wide: bool, cx: &Context<Self>) -> AnyElement {
     let palette = &self.palette;
     match row {
-      Row::Foot => div()
-        .line_height(relative(1.4))
-        .px(px(20.0))
-        .py(px(14.0))
-        .text_color(palette.muted)
-        .text_size(palette.text_size(18.0))
-        .child("A row opens the docs of its host. Mako draws no link to a port: it cannot know which ports serve a web page.")
-        .into_any_element(),
+      Row::Foot => row::hint(
+        "A row opens the docs of its host. Mako draws no link to a port: it cannot know which ports serve a web page.",
+        palette,
+      )
+      .pt(ui::gap::ROW)
+      .px(ui::gap::EDGE)
+      .into_any_element(),
       Row::Host {
         color,
         count,
         name,
         note,
-      } => div()
-        .px(px(20.0))
+      } => row::heading(palette)
+        .id(SharedString::from(format!("lookup host {name}")))
+        .aria_label(format!("{name}, {count}. {note}"))
+        .aria_level(2)
+        .role(Role::Heading)
         .child(
           div()
-            .id(SharedString::from(format!("lookup host {name}")))
-            .aria_label(format!("{name}, {count}. {note}"))
-            .aria_level(2)
-            .border_b_1()
-            .border_color(palette.grid)
             .flex()
-            .flex_wrap()
-            .gap_x(px(14.0))
-            .gap_y(px(4.0))
+            .gap(ui::gap::WORD)
             .items_center()
-            .line_height(relative(1.35))
-            .mt(px(14.0))
-            .pb(px(4.0))
-            .role(Role::Heading)
-            .text_color(palette.muted)
-            .text_size(palette.text_size(18.0))
-            .child(
-              div()
-                .flex()
-                .gap(px(8.0))
-                .items_center()
-                .max_w_full()
-                .text_color(palette.strong)
-                .text_size(palette.text_size(22.0))
-                .child(dot(MEDIUM, *color))
-                .child(div().min_w(px(0.0)).child(name.clone())),
-            )
-            .child(div().child(count.clone()))
-            .when(!note.is_empty(), |head| {
-              head.child(div().flex_1().min_w(palette.text_width(260.0)).max_w_full().child(note.clone()))
-            })
-            .test_support(),
+            .max_w_full()
+            .text_color(palette.strong)
+            .child(dot(MEDIUM, *color))
+            .child(div().min_w_0().child(name.clone())),
         )
+        .child(row::hint(count.clone(), palette))
+        .when(!note.is_empty(), |head| {
+          head.child(
+            row::hint(note.clone(), palette)
+              .flex_1()
+              .min_w(palette.text_width(260.0)),
+          )
+        })
+        .test_support()
         .into_any_element(),
       Row::More(host, count) => {
         let (label, host) = (format!("Show all {} on {host}", format::count(*count)), host.clone());
         div()
           .flex()
-          .pt(px(8.0))
-          .px(px(20.0))
+          .pt(ui::gap::WORD)
+          .px(ui::gap::EDGE)
           .child(
-            button(SharedString::from(format!("lookup more {host}")), label.clone(), palette)
-              .max_w_full()
-              .on_click(cx.listener(move |this, _, _, cx| {
-                this.lookup.open.insert(host.clone());
-                cx.notify();
-              }))
-              .child(label)
-              .test_support(),
+            wrapping(
+              button(
+                SharedString::from(format!("lookup more {host}")),
+                label.clone(),
+                palette,
+              ),
+              self.text_scale,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+              this.lookup.open.insert(host.clone());
+              cx.notify();
+            }))
+            .child(div().min_w_0().child(label))
+            .test_support(),
           )
           .into_any_element()
       }
@@ -792,24 +736,17 @@ impl Mako {
     let palette = &self.palette;
     let key = thing.key();
     let is_current = self.lookup.current.as_ref() == Some(&key);
-    let (wash, ring) = (palette.wash, palette.strong);
     let is_faint = thing.is_stopped || thing.name.is_empty();
-    let small = |text: &str| {
-      div()
-        .px(px(6.0))
-        .text_color(palette.muted)
-        .text_size(palette.text_size(17.0))
-        .child(text.to_owned())
+    let kind = ui::badge(thing.kind_name(), (palette.line, palette.muted));
+    let kind = if thing.kind == Kind::Port {
+      ui::dashed(kind, palette.line)
+    } else {
+      kind
     };
-    let kind = small(thing.kind_name())
-      .border_1()
-      .border_color(palette.line)
-      .flex_none()
-      .when(thing.kind == Kind::Port, Styled::border_dashed);
     let column = |share: f32| {
       let column = div().min_w(px(0.0));
       if is_wide {
-        column.flex_none().w(relative(share)).pr(px(16.0))
+        column.flex_none().w(relative(share)).pr(ui::gap::GROUP)
       } else {
         column.w_full()
       }
@@ -817,51 +754,34 @@ impl Mako {
     let ports = thing.ports.iter().map(|(_, port, reach, is_local)| {
       div()
         .flex()
-        .gap(px(6.0))
+        .gap(ui::gap::WORD)
         .items_baseline()
         .max_w_full()
         .child(div().text_color(palette.strong).child(port.clone()))
-        .child(
-          div()
-            .min_w(px(0.0))
-            .text_color(palette.muted)
-            .text_size(palette.text_size(17.0))
-            .when(*is_local, |reach| {
-              reach.border_b_1().border_color(palette.muted).border_dashed()
-            })
-            .child(reach.clone()),
-        )
+        .child(if *is_local {
+          ui::limited(reach.clone(), palette)
+        } else {
+          row::hint(reach.clone(), palette).min_w_0()
+        })
     });
     let host = thing.host.clone();
-    div()
-      .id(SharedString::from(key))
-      .aria_label(thing.said())
-      .border_2()
-      .border_color(palette.panel)
-      .cursor_pointer()
+    row::opens(SharedString::from(key), thing.said(), palette)
       .flex()
       .flex_wrap()
-      .focus_visible(move |style| style.bg(wash).border_color(ring))
-      .gap_y(px(4.0))
-      .hover(move |style| style.bg(wash))
+      .gap_y(ui::gap::TIGHT)
       .items_start()
-      .line_height(relative(1.35))
-      .min_h(px(44.0 * self.text_scale.max(1.0)))
       .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
         let host = host.to_string();
         this.go(Screen::Host(host), window, cx);
         this.show_docs(true, window, cx);
       }))
-      .px(px(18.0))
-      .py(px(8.0))
-      .role(Role::Button)
       .when(is_current, |row| row.track_focus(&self.lookup.row_focus))
       .child(
         column(0.26)
           .flex()
           .flex_wrap()
-          .gap_x(px(8.0))
-          .gap_y(px(4.0))
+          .gap_x(ui::gap::WORD)
+          .gap_y(ui::gap::TIGHT)
           .items_baseline()
           .child(kind)
           .child(
@@ -875,22 +795,27 @@ impl Mako {
               }),
           )
           .when(thing.is_stopped, |name| {
-            name.child(small("stopped").border_1().border_color(palette.muted).border_dashed())
+            name.child(ui::dashed(
+              ui::badge("stopped", (palette.muted, palette.muted)),
+              palette.muted,
+            ))
           }),
       )
+      // The badge beside the name moves the name down by two pixels, so the other columns follow.
       .child(
         column(0.38)
-          .pt(px(1.0))
+          .pt(px(2.0))
           .text_color(palette.muted)
           .child(thing.what.clone()),
       )
       .child(
         column(0.36)
-          .pt(px(1.0))
+          .pt(px(2.0))
           .flex()
           .flex_wrap()
-          .gap_x(px(12.0))
-          .gap_y(px(4.0))
+          .gap_x(ui::gap::ROW)
+          .gap_y(ui::gap::TIGHT)
+          .items_baseline()
           .children(ports)
           .when(thing.ports.is_empty(), |ports| {
             ports.child(div().text_color(palette.muted).child("no ports"))

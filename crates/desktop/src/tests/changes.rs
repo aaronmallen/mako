@@ -618,7 +618,8 @@ fn it_keeps_the_lab_when_twenty_logs_fail_and_when_no_hosts_remain() {
   lab.stage.resize(560.0, 1200.0);
   lab.stage.press(&["t"]);
   lab.stage.wait("lab alone", |stage| stage.shows("log lab you-000001"));
-  assert_eq!(lab.stage.label("changes-empty").unwrap(), "No hosts yet");
+  let empty = lab.stage.label("changes-empty").unwrap();
+  assert!(empty.starts_with("No hosts yet. Add the computers"), "{empty}");
 }
 
 #[test]
@@ -1257,7 +1258,8 @@ fn it_shows_no_log_without_an_agent_and_links_to_options_without_a_folder_window
     let mut stage = Stage::with_themes(&settings, &[], Vec::new());
     stage.resize(560.0, 1500.0);
     stage.press(&["t"]);
-    stage.wait(title, |stage| stage.label("changes-empty").as_deref() == Some(title));
+    let said = format!("{title}. Only hosts with an agent keep a log without a docs folder.");
+    stage.wait(title, |stage| stage.label("changes-empty").as_ref() == Some(&said));
     stage.click("docs-first-pick");
     stage.answer(Pick::NoWindow);
     stage.wait("a host with no log", |stage| stage.shows("changes-less"));

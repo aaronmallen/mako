@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use gpui_kit::{Pixels, list};
+use gpui_kit::list;
 use mako_monitor::{Agent, AgentUpdate, Came, Status};
 use mako_sources::Stop;
 use tokio::sync::watch;
@@ -12,10 +12,9 @@ use crate::{
   screens::agent_update::is_refused,
   scroll,
   ui::{
-    self,
-    field::text_input,
     icon::{SMALL, dot},
-    section::{Piece, piece},
+    notice,
+    section::{Piece, page_title, piece},
   },
 };
 
@@ -314,12 +313,7 @@ impl Mako {
     let palette = &self.palette;
     let label = name(of);
     let LogOf::Host(host) = of else {
-      return div()
-        .self_start()
-        .bg(palette.wash)
-        .px(px(8.0))
-        .child(label)
-        .into_any_element();
+      return ui::count(label, palette).self_start().into_any_element();
     };
     let color = self
       .hosts
@@ -331,18 +325,23 @@ impl Mako {
     } else {
       host.clone()
     };
-    let tag = div().flex().items_center().gap(px(8.0)).child(dot(SMALL, color)).child(
-      div()
-        .id("change-host")
-        .text_color(palette.accent_ink)
-        .tooltip(ui::tooltip(label, palette))
-        .child(short),
-    );
+    let tag = div()
+      .flex()
+      .items_center()
+      .gap(ui::gap::WORD)
+      .child(dot(SMALL, color))
+      .child(
+        div()
+          .id("change-host")
+          .when(self.settings.docs().is_some(), Styled::underline)
+          .tooltip(ui::tooltip(label, palette))
+          .child(short),
+      );
     if self.settings.docs().is_none() {
       return tag.into_any_element();
     }
     let target = thing.clone();
-    button(
+    link_button(
       SharedString::from(format!("visit {id}")),
       format!("Show this entry in the log of {host}"),
       palette,
@@ -540,14 +539,12 @@ impl Mako {
         sticky.filter(|_| !matches!(log.page.rows().get(first), Some(Row::Day(_)))),
         |page, day| {
           page.child(
-            div().absolute().top_0().w_full().px(px(24.0)).child(
+            div().absolute().top_0().w_full().px(ui::gap::SECTION).child(
               div()
                 .max_w(px(1312.0))
                 .mx_auto()
                 .bg(self.palette.panel)
-                .px(px(20.0))
-                .text_color(self.palette.muted)
-                .child(day),
+                .child(row::heading(&self.palette).mt_0().pt(ui::gap::TIGHT).child(day)),
             ),
           )
         },
@@ -622,7 +619,7 @@ impl Mako {
     self.follow_log(cx);
   }
 
-  fn changes_empty(&self, cx: &App) -> Option<Div> {
+  fn changes_empty(&self, cx: &App) -> Option<impl IntoElement + use<>> {
     let log = &self.docs.changes;
     if log.round.progress().is_some() || log.problem.is_some() || log.finding(cx) != Find::default() {
       return None;
@@ -652,19 +649,7 @@ impl Mako {
     } else {
       return None;
     };
-    Some(
-      div()
-        .px(px(20.0))
-        .pt(px(12.0))
-        .child(
-          div()
-            .id("changes-empty")
-            .aria_label(title)
-            .child(heading(title, 8.0, &self.palette))
-            .test_support(),
-        )
-        .child(body),
-    )
+    Some(empty("changes-empty", title, body, &self.palette).test_support())
   }
 
   fn changes_filters(&self, cx: &Context<Self>) -> Div {
@@ -676,12 +661,7 @@ impl Mako {
       .flex()
       .flex_col()
       .child(
-        div()
-          .flex()
-          .flex_wrap()
-          .items_center()
-          .gap(px(12.0))
-          .px(px(20.0))
+        panel_header(palette)
           .child(
             text_input(&log.find, "Search every change log", false, palette)
               .flex_1()
@@ -709,9 +689,9 @@ impl Mako {
           .flex()
           .flex_wrap()
           .items_center()
-          .gap(px(12.0))
-          .px(px(20.0))
-          .pt(px(10.0))
+          .gap(ui::gap::ROW)
+          .px(ui::gap::EDGE)
+          .pt(ui::gap::WORD)
           .child(
             div()
               .id("changes-count")
@@ -719,6 +699,7 @@ impl Mako {
                 line.role(Role::Status)
               })
               .aria_label(count.clone())
+              .line_height(relative(1.4))
               .text_color(palette.muted)
               .min_w(palette.text_width(200.0))
               .max_w_full()
@@ -726,18 +707,19 @@ impl Mako {
               .child(count)
               .test_support(),
           )
-          .when(narrowed, |line| {
-            line.child(
-              button("changes-reset", "Show everything", palette)
-                .on_click(cx.listener(|this, _, window, cx| {
-                  let log = &mut this.docs.changes;
-                  log.kind = Kind::All;
-                  log.stop_search(window, cx);
-                  this.pick_host(false, None, window, cx);
-                }))
-                .child("Show everything")
-                .test_support(),
-            )
+          .child(if narrowed {
+            button("changes-reset", "Show everything", palette)
+              .on_click(cx.listener(|this, _, window, cx| {
+                let log = &mut this.docs.changes;
+                log.kind = Kind::All;
+                log.stop_search(window, cx);
+                this.pick_host(false, None, window, cx);
+              }))
+              .child("Show everything")
+              .test_support()
+              .into_any_element()
+          } else {
+            ui::room("Show everything").into_any_element()
           }),
       )
   }
@@ -745,16 +727,16 @@ impl Mako {
   fn changes_item(&self, index: usize, cx: &Context<Self>) -> AnyElement {
     let log = &self.docs.changes;
     let palette = &self.palette;
-    let frame = div().w_full().px(px(24.0));
+    let frame = div().w_full().px(ui::gap::SECTION);
     let part = div().w_full().max_w(px(1312.0)).mx_auto();
     let body = if index == 0 {
       part
         .flex()
         .flex_col()
-        .gap(px(12.0))
-        .pt(px(24.0))
+        .gap(ui::gap::ROW)
+        .pt(ui::gap::SECTION)
         .track_focus(log.page.top())
-        .child(heading("Changes", 16.0, palette))
+        .child(page_title("Changes", palette))
         .child(
           div()
             .text_color(palette.muted)
@@ -766,7 +748,8 @@ impl Mako {
         .children(self.changes_warnings())
         .child(
           piece(Piece::Top, palette)
-            .py(px(12.0))
+            .mt(ui::gap::ROW)
+            .pb(ui::gap::ROW)
             .child(self.changes_filters(cx))
             .children(self.changes_less(cx))
             .children(self.changes_progress())
@@ -778,10 +761,10 @@ impl Mako {
             .children(self.changes_empty(cx)),
         )
     } else if index > log.page.rows().len() {
-      part.pb(px(24.0)).child(
+      part.pb(ui::gap::SECTION).child(
         piece(Piece::Foot, palette)
-          .px(px(20.0))
-          .py(px(12.0))
+          .px(ui::gap::EDGE)
+          .py(ui::gap::ROW)
           .text_color(palette.muted)
           .when_some(
             log
@@ -867,42 +850,34 @@ impl Mako {
     let open = log.round.is_open;
     let verb = if less.len() == 1 { "gives" } else { "give" };
     let action = if open { "Hide why" } else { "Show why" };
-    let label = format!(
-      "{} of {} {verb} less than a full log. {action}",
+    let title = format!(
+      "{} of {} {verb} less than a full log.",
       less.len(),
       counted(hosts.len(), "host", "hosts")
     );
+    let toggle = link_button("changes-less", format!("{title} {action}"), palette)
+      .aria_expanded(open)
+      .on_click(cx.listener(move |this, _, _, cx| {
+        this.docs.changes.round.is_open = !open;
+        cx.notify();
+      }))
+      .child(div().underline().child(action))
+      .test_support();
     Some(
-      div()
-        .mx(px(20.0))
-        .mt(px(12.0))
-        .px(px(14.0))
-        .py(px(8.0))
-        .border_2()
-        .border_color(palette.grid)
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(
-          button("changes-less", label.clone(), palette)
-            .h_auto()
-            .aria_expanded(open)
-            .on_click(cx.listener(move |this, _, _, cx| {
-              this.docs.changes.round.is_open = !open;
-              cx.notify();
-            }))
-            .child(label)
-            .test_support(),
-        )
+      notice::folded(div().max_w_full().child(title), toggle, palette)
+        .mt(ui::gap::ROW)
+        .mx(ui::gap::EDGE)
         .when(open, |panel| {
           panel.children(less.into_iter().map(|(name, why, question)| {
             let line = format!("{name}: {why}");
-            div()
-              .id(SharedString::from(format!("changes-why-{name}")))
-              .aria_label(line.clone())
-              .child(line)
-              .when(question, |row| {
-                row.child(
+            let reason = div()
+              .flex()
+              .flex_col()
+              .gap(ui::gap::WORD)
+              .items_start()
+              .child(why)
+              .when(question, |reason| {
+                reason.child(
                   button(
                     SharedString::from(format!("changes-servers-{name}")),
                     "Say on Servers whose they are",
@@ -912,7 +887,10 @@ impl Mako {
                   .child("Say on Servers whose they are")
                   .test_support(),
                 )
-              })
+              });
+            notice::reason(name.clone(), reason, palette)
+              .id(SharedString::from(format!("changes-why-{name}")))
+              .aria_label(line)
               .test_support()
           }))
         }),
@@ -944,16 +922,7 @@ impl Mako {
         "Getting the logs from the agents of {names} and {last}: {entries} so far. You can read while it runs. Older entries join at the bottom."
       )
     };
-    Some(
-      div()
-        .id("changes-progress")
-        .role(Role::Status)
-        .aria_label(text.clone())
-        .px(px(20.0))
-        .pt(px(12.0))
-        .child(text)
-        .test_support(),
-    )
+    Some(placed(waiting("changes-progress", text, &self.palette)).test_support())
   }
 
   fn changes_warnings(&self) -> Option<impl IntoElement + use<>> {
@@ -985,7 +954,7 @@ impl Mako {
     } else {
       return None;
     };
-    Some(notice("changes-warning", Tone::Warning, title, [body], palette).test_support())
+    Some(notice::notice("changes-warning", Tone::Warning, title, [body], palette).test_support())
   }
 
   /// Starts a round that reads nothing, and returns what brings it a log with this many changes of a host. Dropping that ends the round.

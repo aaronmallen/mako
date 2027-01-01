@@ -80,6 +80,24 @@ pub fn command(text: impl Into<SharedString>, palette: &Palette) -> Div {
     .child(text.into())
 }
 
+/// A box that says in one line how many things fall short, with the link that shows each of them. Those go in as
+/// children, one `reason` each.
+pub fn folded(title: impl IntoElement, link: impl IntoElement, palette: &Palette) -> Div {
+  boxed(palette.grid, palette)
+    .gap(gap::WORD)
+    .line_height(relative(1.4))
+    .py(gap::WORD)
+    .child(
+      div()
+        .flex()
+        .flex_wrap()
+        .gap_x(gap::ROW)
+        .items_center()
+        .child(title)
+        .child(link),
+    )
+}
+
 /// A notice that a screen reader reads out at once. What else it holds goes in as children, and its buttons last.
 pub fn notice(
   id: impl Into<ElementId>,
@@ -98,6 +116,24 @@ pub fn notice(
     .role(Role::Alert)
     .child(heading(tone, title, palette))
     .children(lines.into_iter().map(|line| div().child(line)))
+}
+
+/// A name, and why it falls short. The reason goes under the name when both do not fit.
+pub fn reason(name: impl Into<SharedString>, why: impl IntoElement, palette: &Palette) -> Div {
+  div()
+    .flex()
+    .flex_wrap()
+    .gap_x(gap::ROW)
+    .pb(gap::WORD)
+    .child(div().max_w_full().text_color(palette.strong).child(name.into()))
+    .child(
+      div()
+        .flex_1()
+        .max_w_full()
+        .min_w(palette.text_width(280.0))
+        .text_color(palette.muted)
+        .child(why),
+    )
 }
 
 /// A notice under the header, above the page. The caller adds the button that closes it.

@@ -12,8 +12,8 @@ use std::{
 
 use gpui_kit::{
   AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement,
-  IntoElement, ListOffset, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Task,
-  TestSupportExt, Window, base::input::InputEvent, component::input::InputState, div, prelude::FluentBuilder, px,
+  IntoElement, ListOffset, ParentElement, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+  Task, TestSupportExt, Window, base::input::InputEvent, component::input::InputState, div, prelude::FluentBuilder, px,
   relative,
 };
 use jiff::civil::Date;
@@ -34,16 +34,20 @@ use crate::{
   palette::Palette,
   screens::Screen,
   ui::{
-    self, button,
+    self, button, choice,
+    empty::empty,
     field::text_input,
     link_button, marked,
     notice::{Tone, buttons, notice, waiting},
-    toggle_button,
+    quote, row,
+    section::{boxed, panel_header, panel_title},
+    wrapping,
   },
-  widget::{arrows, heading, panel_header},
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// From the edge of an entry to its words.
+const ENTRY: Pixels = px(10.0);
 /// How often Mako looks for a change to the file while the log shows.
 const EVERY: Duration = Duration::from_secs(2);
 /// How many folded changes show at first, and how many more with each press.
@@ -807,13 +811,13 @@ impl Mako {
     let palette = &self.palette;
     let log = &self.docs.log;
     let name = host.host().name();
-    let head = div().child(panel_header(palette).child(heading("Change log", 13.0, palette)));
+    let head = div().child(panel_header(palette).child(panel_title(None, "Change log", palette)));
     if self.settings.docs().is_none() {
       return head.child(self.docs_first_use(cx));
     }
     let head = head.children(self.docs_folder.has_folder_problem().then(|| {
       let problems = self.docs_problems(cx).into_iter();
-      div().children(problems.map(|problem| problem.mt(px(16.0)).mx(px(20.0)).test_support()))
+      div().children(problems.map(|problem| placed(problem).test_support()))
     }));
     let state_box = state.blank.as_ref().map(|(title, body)| {
       let last = host.look().is_some().then(|| self.last_look(host));
@@ -844,7 +848,7 @@ impl Mako {
               .test_support(),
           )
         })
-        .child(div().h(px(16.0)));
+        .child(div().h(ui::gap::GROUP));
     }
     let head = head.when(log.found.is_none(), |head| {
       head.children(log.gap.as_ref().map(|_| {
@@ -873,16 +877,7 @@ impl Mako {
     let failure = docs.and_then(|docs| docs.agent_failure.as_ref());
     head
       .child(
-        div()
-          .border_b_1()
-          .border_color(palette.grid)
-          .flex()
-          .flex_wrap()
-          .gap_x(px(12.0))
-          .gap_y(px(8.0))
-          .items_center()
-          .px(px(20.0))
-          .py(px(12.0))
+        panel_header(palette)
           .child(
             text_input(&log.find, "Search the change log", false, palette)
               .flex_1()
@@ -896,8 +891,8 @@ impl Mako {
           .id("log-count")
           .aria_label(count.clone())
           .line_height(relative(1.4))
-          .pt(px(10.0))
-          .px(px(20.0))
+          .pt(ui::gap::ROW)
+          .px(ui::gap::EDGE)
           .role(Role::Status)
           .text_color(palette.muted)
           .child(count)
@@ -922,26 +917,12 @@ impl Mako {
       }))
       .when(is_empty && !log.shown.is_narrowed, |head| {
         let body = format!("Mako looks {looks}, and writes here what is different from the look before.");
-        head.child(
-          div()
-            .id("log-empty")
-            .aria_label(format!("No changes yet. {body}"))
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .line_height(relative(1.4))
-            .px(px(20.0))
-            .py(px(24.0))
-            .role(Role::Status)
-            .child(div().text_color(palette.strong).child("No changes yet"))
-            .child(div().text_color(palette.muted).child(body))
-            .test_support(),
-        )
+        head.child(empty("log-empty", "No changes yet", body, palette).test_support())
       })
       .when(log.seen.is_none(), |head| {
-        head.child(div().px(px(20.0)).py(px(24.0)).text_color(palette.muted).child("Reading the change log…"))
+        head.child(div().px(ui::gap::EDGE).py(ui::gap::SECTION).text_color(palette.muted).child("Reading the change log…"))
       })
-      .child(div().h(px(8.0)))
+      .child(div().h(ui::gap::WORD))
   }
 
   /// The button that shows entries that came while the user reads.
@@ -958,8 +939,8 @@ impl Mako {
       div()
         .absolute()
         .map(|bar| match at {
-          LogPlace::Changes => bar.top(px(8.0)),
-          LogPlace::Host => bar.bottom(px(16.0)),
+          LogPlace::Changes => bar.top(ui::gap::WORD),
+          LogPlace::Host => bar.bottom(ui::gap::GROUP),
         })
         .flex()
         .justify_center()
@@ -999,9 +980,7 @@ impl Mako {
               }
               cx.notify();
             }))
-            .px(px(14.0))
             .role(Role::Status)
-            .text_color(palette.strong)
             .child(label)
             .test_support(),
         ),
@@ -1014,40 +993,29 @@ impl Mako {
     let row = log.page.rows().get(index);
     match row {
       None => div().into_any_element(),
-      Some(Row::Day(label)) => div()
-        .px(px(20.0))
-        .child(
-          div()
-            .id(SharedString::from(format!("log day {label}")))
-            .aria_label(label.clone())
-            .aria_level(3)
-            .border_b_1()
-            .border_color(palette.grid)
-            .mb(px(6.0))
-            .mt(px(16.0))
-            .pb(px(4.0))
-            .role(Role::Heading)
-            .text_color(palette.muted)
-            .text_size(palette.text_size(21.0))
-            .child(label.clone())
-            .test_support(),
-        )
+      Some(Row::Day(label)) => row::heading(palette)
+        .id(SharedString::from(format!("log day {label}")))
+        .aria_label(label.clone())
+        .aria_level(3)
+        .mb(ui::gap::TIGHT)
+        .role(Role::Heading)
+        .child(label.clone())
+        .test_support()
         .into_any_element(),
       Some(Row::Older(line)) => div()
         .flex()
         .flex_wrap()
-        .gap_x(px(16.0))
-        .gap_y(px(8.0))
+        .gap_x(ui::gap::GROUP)
+        .gap_y(ui::gap::WORD)
         .items_center()
-        .px(px(20.0))
-        .py(px(16.0))
+        .px(ui::gap::EDGE)
+        .py(ui::gap::GROUP)
         .child(
           button("log-older", "Show older", palette)
             .on_click(cx.listener(move |this, _, _, cx| {
               this.docs.log_on_mut(at).count += STEP;
               cx.notify();
             }))
-            .px(px(14.0))
             .child("Show older")
             .test_support(),
         )
@@ -1063,23 +1031,12 @@ impl Mako {
           hosts.len(),
           hosts.join(", ")
         );
-        div()
-          .px(px(20.0))
-          .py(px(6.0))
-          .child(
-            div()
-              .id(SharedString::from(format!("starts {:?}", starts[0].day)))
-              .aria_label(text.clone())
-              .role(Role::Note)
-              .border_y_1()
-              .border_color(palette.line)
-              .border_dashed()
-              .px(px(12.0))
-              .py(px(8.0))
-              .text_color(palette.muted)
-              .child(text)
-              .test_support(),
-          )
+        row::note(palette)
+          .id(SharedString::from(format!("starts {:?}", starts[0].day)))
+          .aria_label(text.clone())
+          .role(Role::Note)
+          .child(text)
+          .test_support()
           .into_any_element()
       }
       Some(Row::Thing {
@@ -1097,8 +1054,9 @@ impl Mako {
               div()
                 .id("changes-gap")
                 .aria_label(gap.clone())
+                .line_height(relative(1.4))
                 .role(Role::Status)
-                .px(px(20.0))
+                .px(ui::gap::EDGE)
                 .text_color(palette.muted)
                 .child(gap.clone())
                 .test_support(),
@@ -1196,7 +1154,7 @@ impl Mako {
     let log = self.docs.log_on(at);
     let kinds = choices.iter().map(|kind| {
       let is_on = log.kind == *kind;
-      toggle_button(
+      choice(
         SharedString::from(format!("log-{}", kind.label())),
         kind.label(),
         is_on,
@@ -1210,19 +1168,14 @@ impl Mako {
         }
         cx.notify();
       }))
-      .child(kind.label())
       .test_support()
     });
-    div()
-      .id("log-kinds")
-      .aria_label("Kinds of change to show")
-      .flex()
-      .flex_wrap()
-      .gap(px(8.0))
-      .pt(px(12.0))
-      .px(px(20.0))
-      .role(Role::Group)
-      .children(kinds)
+    div().flex().pt(ui::gap::ROW).px(ui::gap::EDGE).child(
+      ui::choices(kinds, false, palette)
+        .id("log-kinds")
+        .aria_label("Kinds of change to show")
+        .role(Role::Group),
+    )
   }
 
   fn log_thing(
@@ -1245,7 +1198,6 @@ impl Mako {
     let day = thing
       .day
       .map_or_else(|| "No date".to_owned(), |day| day_name(day, today()));
-    let ring = palette.strong;
     let key = thing.key.clone();
     let id = match (&*key.log, at) {
       (LogOf::Host(name), LogPlace::Changes) => format!("host {name:?} {key}"),
@@ -1262,17 +1214,12 @@ impl Mako {
     };
     let article = |say: String| {
       let key = key.clone();
-      div()
+      let edge = if is_found { palette.accent } else { palette.panel };
+      row::ring(boxed(edge, palette), palette)
         .id(SharedString::from(format!("log {id}")))
         .aria_label(say_where(say))
-        .border_2()
-        .border_color(if is_found { palette.accent } else { palette.panel })
-        .flex()
-        .flex_col()
-        .focus_visible(move |style| style.border_color(ring))
-        .gap(px(4.0))
+        .gap(ui::gap::TIGHT)
         .line_height(relative(1.4))
-        .min_w(px(0.0))
         .on_mouse_down(
           gpui_kit::MouseButton::Left,
           cx.listener({
@@ -1280,14 +1227,14 @@ impl Mako {
             move |this, _, _, _| this.docs.log_on_mut(at).current = Some(key.clone())
           }),
         )
-        .px(px(8.0))
-        .py(px(8.0))
+        .px(ENTRY)
+        .py(ui::gap::WORD)
         .role(Role::Article)
-        .rounded(ui::corner::BOX)
         .when(thing.changes().is_none(), |row| row.children(origin()))
         .when(is_current, |article| article.track_focus(&log.row_focus))
     };
-    let outer = div().px(px(10.0)).py(px(2.0));
+    // The words of an entry start where the others of the section do. Its edge takes the last pixel.
+    let outer = div().px(ui::gap::EDGE - ENTRY - px(1.0)).py(px(2.0));
     let buttons = || {
       if has_form || (at == LogPlace::Changes && self.settings.docs().is_none()) {
         return None;
@@ -1307,12 +1254,6 @@ impl Mako {
       }))
     };
     let form = || has_form.then(|| self.log_form(at, cx)).flatten();
-    let small = |text: String| {
-      div()
-        .text_color(palette.muted)
-        .text_size(palette.text_size(18.0))
-        .child(text)
-    };
     match &thing.item.kind {
       ItemKind::Found {
         comment,
@@ -1370,12 +1311,12 @@ impl Mako {
                 div()
                   .flex()
                   .flex_wrap()
-                  .gap_x(px(12.0))
-                  .gap_y(px(4.0))
-                  .items_baseline()
+                  .gap_x(ui::gap::ROW)
+                  .gap_y(ui::gap::TIGHT)
+                  .items_center()
                   .children(origin())
                   .child(div().text_color(palette.strong).child(when))
-                  .children(why(entry).map(|why| small(why.into()))),
+                  .children(why(entry).map(|why| row::hint(why, palette))),
               )
               .children(
                 (!is_narrowed)
@@ -1389,23 +1330,25 @@ impl Mako {
               .when(has_fold, |article| {
                 let mark = if open.is_some() { "▼" } else { "▶" };
                 article.child(
-                  link_button(SharedString::from(format!("log fold {id}")), fold.clone(), palette)
-                    .aria_expanded(open.is_some())
-                    .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
-                    .self_start()
-                    .child(arrows(mark, palette.accent_ink))
-                    .child(div().underline().child(fold.clone()))
-                    .test_support(),
+                  wrapping(
+                    link_button(SharedString::from(format!("log fold {id}")), fold.clone(), palette),
+                    self.text_scale,
+                  )
+                  .aria_expanded(open.is_some())
+                  .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
+                  .self_start()
+                  .child(ui::signs(mark))
+                  .child(div().min_w_0().underline().child(fold.clone()))
+                  .test_support(),
                 )
               })
               .when_some(open.filter(|_| !others.is_empty()), |article, open| {
                 article.child(
-                  list("log others")
-                    .aria_label(fold)
-                    .border_color(palette.grid)
-                    .border_l_1()
-                    .pl(px(12.0))
-                    .children(changes(&others, open, "other ")),
+                  quote::under(palette).child(
+                    list("log others")
+                      .aria_label(fold)
+                      .children(changes(&others, open, "other ")),
+                  ),
                 )
               })
               .when(more > 0 || more_lines > 0, |article| {
@@ -1418,16 +1361,17 @@ impl Mako {
                       this.docs.log_on_mut(at).opened.insert(key.clone(), next);
                       cx.notify();
                     }))
-                    .px(px(14.0))
                     .self_start()
                     .child(label)
                     .test_support(),
                 )
               })
               .map(|article| match comment {
-                Some(comment) if !has_form => {
-                  article.child(yours("Your comment", comment, palette).mt(px(4.0)).children(buttons()))
-                }
+                Some(comment) if !has_form => article.child(
+                  quote::yours("Your comment", comment.clone(), palette)
+                    .mt(ui::gap::TIGHT)
+                    .children(buttons()),
+                ),
                 _ => article.children(buttons()),
               })
               .children(form())
@@ -1439,26 +1383,13 @@ impl Mako {
         entry, ..
       } => {
         let text = mark_words(entry, clock);
-        div()
-          .px(px(20.0))
-          .py(px(6.0))
-          .child(
-            div()
-              .id(SharedString::from(format!("log {id}")))
-              .aria_label(say_where(text.clone()))
-              .border_b_1()
-              .border_color(palette.line)
-              .border_dashed()
-              .border_t_1()
-              .line_height(relative(1.4))
-              .px(px(12.0))
-              .py(px(8.0))
-              .role(Role::Note)
-              .children(origin())
-              .text_color(palette.muted)
-              .child(text)
-              .test_support(),
-          )
+        row::note(palette)
+          .id(SharedString::from(format!("log {id}")))
+          .aria_label(say_where(text.clone()))
+          .role(Role::Note)
+          .children(origin())
+          .child(text)
+          .test_support()
           .into_any_element()
       }
       ItemKind::Lost {
@@ -1470,28 +1401,17 @@ impl Mako {
         outer
           .child(
             article(format!("{label}: {comment}"))
-              .child(yours(&label, comment, palette))
+              .child(quote::yours(&label, comment.clone(), palette))
               .test_support(),
           )
           .into_any_element()
       }
       ItemKind::Typed(text) => {
         let label = "Typed into the file, not by Mako";
-        let line = || div().border_color(palette.line).border_l_1();
         outer
           .child(
             article(format!("{day}, {label}: {text}"))
-              .child(
-                line().pl(px(2.0)).child(
-                  line()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .px(px(12.0))
-                    .child(small(label.into()))
-                    .child(div().max_w_full().child(text.clone())),
-                ),
-              )
+              .child(quote::outside(label, text.clone(), palette))
               .test_support(),
           )
           .into_any_element()
@@ -1505,7 +1425,7 @@ impl Mako {
             article(format!("Your entry of {day}: {first}"))
               .map(|article| match form() {
                 Some(form) => article.child(form),
-                None => article.child(yours("Your entry", text, palette).children(buttons())),
+                None => article.child(quote::yours("Your entry", text.clone(), palette).children(buttons())),
               })
               .test_support(),
           )
@@ -1674,13 +1594,18 @@ fn change(line: &Line, id: String, palette: &Palette) -> impl IntoElement + use<
     Sign::Went => "-".to_owned(),
     sign => sign.to_string(),
   };
-  let mark = ui::mark(sign, (color, color)).when(line.sign() == Sign::Changed, Styled::border_dashed);
+  let mark = ui::mark(sign, (color, color));
+  let mark = if line.sign() == Sign::Changed {
+    ui::dashed(mark, color)
+  } else {
+    mark
+  };
   let text = line.text();
   div()
     .id(SharedString::from(id))
     .aria_label(text.clone())
     .flex()
-    .gap(px(10.0))
+    .gap(ui::gap::WORD)
     .min_w(px(0.0))
     .role(Role::ListItem)
     .child(mark)
@@ -1718,8 +1643,9 @@ fn fold_words(entry: &Entry) -> String {
 fn go_to(log: &LogScreen, palette: &Palette) -> Div {
   div()
     .flex()
-    .gap(px(8.0))
+    .gap(ui::gap::WORD)
     .items_center()
+    .max_w_full()
     .text_color(palette.muted)
     .child("Go to")
     .child(
@@ -2101,30 +2027,6 @@ fn why(entry: &Entry) -> Option<&'static str> {
       "Mako was closed, so the time is not known closer."
     }
   })
-}
-
-/// Words of the user, which no other part of the log looks like.
-fn yours(label: &str, text: &str, palette: &Palette) -> Div {
-  div()
-    .border_color(palette.accent)
-    .border_l_4()
-    .flex()
-    .flex_col()
-    .gap(px(2.0))
-    .min_w(px(0.0))
-    .px(px(12.0))
-    .py(px(6.0))
-    .child(
-      div()
-        .flex()
-        .gap(px(6.0))
-        .items_center()
-        .text_color(palette.muted)
-        .text_size(palette.text_size(18.0))
-        .child(ui::signs("✎"))
-        .child(div().min_w(px(0.0)).child(label.to_owned())),
-    )
-    .child(div().max_w_full().child(text.to_owned()))
 }
 
 #[cfg(test)]

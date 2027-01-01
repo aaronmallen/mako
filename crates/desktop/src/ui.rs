@@ -18,6 +18,7 @@ mod link;
 pub mod menu;
 pub mod notice;
 pub mod question;
+pub mod quote;
 pub mod row;
 pub mod section;
 pub mod shadow;
@@ -31,10 +32,10 @@ mod tooltip;
 use gpui_kit::{InteractiveElement, ParentElement, Styled, div, px};
 
 pub use self::{
-  badge::{badge, count, mark, tag},
+  badge::{badge, count, limited, mark, tag},
   button::{
-    Kind, button, button_of, card, dashed, gem_button, line_toggle, main_button, marked, room, round_button,
-    toggle_button, toggled, window_button, wrapping,
+    Kind, button, button_of, card, dashed, gem_button, line_toggle, main_button, marked, room, round_button, toggled,
+    window_button, wrapping,
   },
   check_box::{check_box, tick},
   choices::{choice, choices},

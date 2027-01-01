@@ -123,6 +123,9 @@ Each takes the palette last. `widget.rs` gives the older ones under their old na
 | `row::words(name, hint, ..)`                 | The name of a row with a hint under it, and what you add below        |
 | `row::hint(words, ..)`                       | Smaller words that explain something, on a line of their own          |
 | `row::lined(rows, ..)`                       | Rows with a line between them, and none under the last                |
+| `row::heading(palette)`                      | The heading of the rows that follow in a long list, such as a day     |
+| `row::opens(id, label, ..)`                  | A row that opens something. You give it the keyboard                  |
+| `row::note(palette)`                         | A line of a list that is no row of it, between two dashed lines       |
 | `row::ring(row, ..)`                         | Shows the keyboard on a row or a box that takes it                    |
 | `table::head`, `row`, `last_row`, `cell`     | A table. `last_row` is for a row with a fill at the foot of a section |
 | `empty::empty(id, title, body, ..)`          | What stands where there is nothing to list                            |
@@ -131,6 +134,11 @@ Each takes the palette last. `widget.rs` gives the older ones under their old na
 | `notice::notice(id, tone, title, lines, ..)` | A box that says what is wrong. A screen reader reads it at once       |
 | `notice::buttons(..)`                        | The buttons of a notice, its last child                               |
 | `notice::waiting(id, text, ..)`              | A line about something that goes on by itself, with a dashed edge     |
+| `notice::folded(title, link, ..)`            | How many things fall short, in one line, with a link that shows each  |
+| `notice::reason(name, why, ..)`              | One of those: its name, and why                                       |
+| `quote::yours(label, text, ..)`              | Words of the user, with a thick rule at the left and a pen            |
+| `quote::outside(label, text, ..)`            | Words that came from outside Mako, with a double rule                 |
+| `quote::under(palette)`                      | What belongs to the line above it, with a thin rule                   |
 | `notice::words(tone, title, ..)`             | The words of a notice that is a row of a section                      |
 | `notice::command(text, ..)`                  | Something to type in a terminal                                       |
 | `notice::strip(tone, title, lines, ..)`      | A notice under the header. You add its button, role and spoken words  |
@@ -233,8 +241,7 @@ that follows its corners and moves nothing, and a click on it leaves the focus w
 | `main_button(..)`                        | The one that does what the page or the form is for                  |
 | `button_of(kind, ..)`                    | One whose `Kind` changes. `Kind::Sure` asks for the second press    |
 | `marked(button, palette)`                | A button that is switched on, or that somebody should see           |
-| `dashed(button, edge)`                   | A plain button for what happens once, or brings back what is behind |
-| `toggle_button(id, label, is_on, ..)`    | A button that stays on or off                                       |
+| `dashed(part, edge)`                     | A plain button for what happens once, or a badge or mark for less   |
 | `line_toggle(id, label, is_on, ..)`      | A toggle as low as its line, such as an app in a list               |
 | `round_button(..)`, `gem_button(..)`     | A button with one icon or sign, or with the mark of a host          |
 | `card(id, label, palette)`               | A large button that says more than its name, as tall as its content |
@@ -247,7 +254,8 @@ that follows its corners and moves nothing, and a click on it leaves the focus w
 | `text_link(id, text, palette)`           | A link as tall as the text around it                                |
 | `dead_link(id, text, palette)`           | Words that look like one and lead nowhere, with a dashed line       |
 | `badge(text, (edge, ink))`               | The state of something, in a word or two                            |
-| `count(text, palette)`                   | How many there are of what a title names                            |
+| `count(text, palette)`                   | How many there are of what a title names, or a name on a fill       |
+| `limited(text, palette)`                 | Small words for what has a limit, with a dashed line under them     |
 | `mark(sign, (edge, ink))`                | One sign in a circle, for the kind of a row                         |
 | `tag(text, palette)`                     | What sets a choice outside Mako. Put it under the hint of its row   |
 | `swatches(colors, palette)`              | Small samples of colors side by side, such as those of a theme      |

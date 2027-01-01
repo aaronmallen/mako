@@ -75,10 +75,10 @@ pub fn card(id: impl Into<ElementId>, label: impl Into<SharedString>, palette: &
     .whitespace_normal()
 }
 
-/// Gives a plain button a dashed edge in this color: one that does something once, or that brings back what stands
-/// behind something else.
-pub fn dashed(button: Stateful<Div>, edge: Rgba) -> Stateful<Div> {
-  button.border_color(edge).border_dashed()
+/// Gives a part a dashed edge in this color: a plain button that does something once or that brings back what stands
+/// behind something else, or a badge or a mark that says less than one with a whole edge.
+pub fn dashed<T: Styled>(part: T, edge: Rgba) -> T {
+  part.border_color(edge).border_dashed()
 }
 
 /// A round button that shows the dot of a host.
@@ -161,18 +161,6 @@ pub fn room(name: impl Into<SharedString>) -> Div {
 /// A round button for one icon or one sign.
 pub fn round_button(id: impl Into<ElementId>, label: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
   button(id, label, palette).min_w(px(44.0)).px(px(0.0)).w(scaled(44.0))
-}
-
-/// A button that stays on or off.
-pub fn toggle_button(
-  id: impl Into<ElementId>,
-  label: impl Into<SharedString>,
-  is_on: bool,
-  palette: &Palette,
-) -> Stateful<Div> {
-  button(id, label, palette)
-    .aria_toggled(toggled(is_on))
-    .when(is_on, |button| marked(button, palette))
 }
 
 pub const fn toggled(on: bool) -> Toggled {

@@ -15,17 +15,7 @@ use crate::{
 };
 
 /// What can be pressed, apart from the two groups of choices.
-const PRESSED: [&str; 9] = [
-  "plain",
-  "main",
-  "sure",
-  "marked",
-  "on",
-  "gem",
-  "round",
-  "link",
-  "box-ticked",
-];
+const PRESSED: [&str; 8] = ["plain", "main", "sure", "marked", "gem", "round", "link", "box-ticked"];
 
 /// A made-up page with one of each part.
 struct Page {
@@ -78,11 +68,6 @@ impl Render for Page {
             "marked",
             ui::marked(ui::button("marked", "Marked", palette), palette).child("Marked"),
           ))
-          .child(pressed("on", ui::toggle_button("on", "On", true, palette).child("On")))
-          .child(pressed(
-            "not-on",
-            ui::toggle_button("not-on", "Not on", false, palette).child("Not on"),
-          ))
           .child(pressed(
             "gem",
             ui::gem_button("gem", "Gem", palette.accent, true, palette),
@@ -120,6 +105,10 @@ impl Render for Page {
             ui::off(ui::check_box("box-off", "Off", true, palette).child("Off"), palette),
           )),
       )
+      .child(pressed(
+        "opens",
+        ui::row::opens("opens", "A row that opens something", palette).child("A row that opens something"),
+      ))
       .child(group("group", ["One", "Two", "Three"], false))
       .child(group("group-off", ["Uno", "Dos", "Tres"], true))
       .child(
@@ -163,7 +152,7 @@ impl Shown {
           focus,
           held: PRESSED
             .into_iter()
-            .chain(["words", "One", "Two"])
+            .chain(["words", "opens", "One", "Two"])
             .map(|id| (id, cx.focus_handle().tab_index(0).tab_stop(true)))
             .collect(),
           palette,
@@ -314,8 +303,6 @@ fn it_fills_each_part_by_its_state() {
       ("main", palette.accent, palette.accent),
       ("sure", palette.warn, palette.warn),
       ("marked", palette.wash, palette.accent),
-      ("on", palette.wash, palette.accent),
-      ("not-on", soft, soft),
       ("gem", palette.wash, palette.accent),
       ("round", soft, soft),
       ("link", palette.panel, palette.panel),
@@ -348,8 +335,9 @@ fn it_grows_with_the_text_and_never_gets_lower_than_44_pixels() {
 fn it_has_round_corners() {
   for (name, palette) in palettes() {
     let mut shown = Shown::new(palette, 1.0);
-    for id in ["plain", "main", "marked", "round", "group"] {
+    for id in ["plain", "main", "marked", "round", "group", "opens"] {
       let bounds = shown.bounds(id);
+      shown.point_at(bounds.center());
       let corner = shown.pixel(bounds.left() + px(2.0), bounds.top() + px(2.0));
       assert_near(corner, palette.panel, &format!("{name}, the corner of {id}"));
     }
@@ -390,12 +378,11 @@ fn it_says_what_each_part_is() {
   let mut shown = Shown::new(Palette::dark(), 1.0);
   for (id, role, label, is_on) in [
     ("plain", Role::Button, "Plain", None),
-    ("on", Role::Button, "On", Some(true)),
-    ("not-on", Role::Button, "Not on", Some(false)),
     ("One", Role::Button, "One", Some(true)),
     ("Two", Role::Button, "Two", Some(false)),
     ("link", Role::Button, "A link", None),
     ("words", Role::Link, "Words that lead", None),
+    ("opens", Role::Button, "A row that opens something", None),
     ("box", Role::CheckBox, "Box", Some(false)),
     ("box-ticked", Role::CheckBox, "Ticked", Some(true)),
   ] {
@@ -412,7 +399,7 @@ fn it_says_what_each_part_is() {
 fn it_shows_the_keyboard_with_a_ring_that_moves_nothing() {
   for (name, palette) in palettes() {
     let mut shown = Shown::new(palette, 1.0);
-    for id in PRESSED.into_iter().chain(["words", "One", "Two"]) {
+    for id in PRESSED.into_iter().chain(["words", "opens", "One", "Two"]) {
       let before = shown.bounds(id);
       assert_ne!(shown.edge(id), bytes(palette.strong), "{name}, {id}");
       shown.hold(id);
@@ -421,6 +408,9 @@ fn it_shows_the_keyboard_with_a_ring_that_moves_nothing() {
       // The ring follows the corner, so it leaves the corner itself empty.
       let corner = shown.pixel(before.left(), before.top());
       assert_ne!(corner, bytes(palette.strong), "{name}, {id}");
+      if id == "opens" {
+        assert_near(shown.fill(id), palette.wash, &format!("{name}, the fill of {id}"));
+      }
       if id == "main" {
         shown.save(&format!("parts-{name}-ring"));
         let between = shown.pixel(before.center().x, before.top() + px(3.0));
@@ -438,6 +428,7 @@ fn it_washes_what_is_under_the_pointer() {
     for (id, fill) in [
       ("plain", palette.wash),
       ("round", palette.wash),
+      ("opens", palette.wash),
       ("main", palette.accent),
       ("sure", palette.warn),
       ("One", palette.accent),

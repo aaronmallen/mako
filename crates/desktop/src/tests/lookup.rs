@@ -141,6 +141,7 @@ fn it_finds_names_images_ports_and_hosts() {
   assert!(stage.shows("build-01 port 22/tcp") && !stage.shows("lookup host build-01"));
   // New data changes neither the search nor the row in use.
   stage.press(&["down", "down"]);
+  stage.save("lookup-row");
   let current = |stage: &mut Stage| stage.read(|mako| mako.lookup.current());
   let before = current(&mut stage);
   assert!(before.is_some());

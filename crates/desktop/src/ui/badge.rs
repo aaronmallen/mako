@@ -49,6 +49,17 @@ pub fn mark(sign: impl Into<SharedString>, (edge, ink): (Rgba, Rgba)) -> Div {
     .child(ui::signs(sign))
 }
 
+/// Small words with a dashed line under them, for what has a limit, such as a port that only its own host can reach.
+pub fn limited(text: impl Into<SharedString>, palette: &Palette) -> Div {
+  div()
+    .border_b_1()
+    .border_color(palette.muted)
+    .border_dashed()
+    .text_color(palette.muted)
+    .text_size(ui::text::HINT)
+    .child(text.into())
+}
+
 /// Says what sets a choice in place of the user, such as a variable. It wraps when it must.
 pub fn tag(text: impl Into<SharedString>, palette: &Palette) -> Div {
   badge(text, (palette.line, palette.strong))

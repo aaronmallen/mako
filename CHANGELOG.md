@@ -73,6 +73,9 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   variable that sets an option outside Mako.
 - Servers, its form and the steps of an approval have round boxes with a thin edge. A command to run on a host stands on
   a fill of its own. "Confirm: forget it" and "Confirm: give it up" are now filled, like the button that removes a host.
+- Lookup and Changes have the new look too. The kinds and the order on Lookup, and the kinds on Changes, stand in one
+  frame each. Lines part the rows of Lookup, and a row lights up with round corners under the pointer. The name of a
+  host on Changes is now a link in place of a button.
 - The sample beside a theme that you edit now shows the same panels, tables, notices and lists as the pages of Mako.
 - The CPU temperature of a Linux or TrueNAS host, and the alerts on it, now go by the hottest core when the host reports
   one for each. For TrueNAS it was the average. Update the agents on your hosts for it.
