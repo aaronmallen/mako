@@ -6,7 +6,7 @@ use getset::{CopyGetters, Getters};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use super::sign_in::Session;
+use super::{client::Client, sign_in::Session};
 
 /// The longest name that TrueNAS takes, in characters.
 const LONGEST_NAME: usize = 200;
@@ -61,52 +61,14 @@ enum Refusal {
   Unclear,
 }
 
-impl Session {
-  /// Deletes a key that this Mako just made.
-  pub async fn delete_key(&mut self, key: &NewKey) -> Result<(), KeyError> {
-    match self.client.call("api_key.delete", json!([key.id])).await {
-      Ok(Value::Bool(true)) => Ok(()),
-      _ => Err(KeyError::MayRemain {
-        address: key.address.clone(),
-        name: key.name.clone(),
-      }),
-    }
-  }
-
-  /// Makes a key that belongs to the account that signed in and never ends. Another key that has the name already stays
-  /// as it is, and this one gets a number.
-  pub async fn make_key(&mut self, computer: &str) -> Result<NewKey, KeyError> {
-    for number in 1..=MOST_NAMES {
-      let name = key_name(computer, number);
-      let may_remain = KeyError::MayRemain {
-        address: self.address.clone(),
-        name: name.clone(),
-      };
-      let params = json!([{"name":name,"username":self.owner}]);
-      let Ok(mut answer) = self.client.exchange("api_key.create", params).await else {
-        return Err(may_remain);
-      };
-      if let Some(error) = answer.get("error") {
-        match refusal(error) {
-          Refusal::NameTaken => continue,
-          Refusal::NotAllowed => return Err(KeyError::NotAllowed),
-          Refusal::Other(reason) => return Err(KeyError::Refused(reason)),
-          Refusal::Unclear => return Err(may_remain),
-        }
-      }
-      let Some((id, key)) = made(&mut answer["result"]) else {
-        return Err(may_remain);
-      };
-      return Ok(NewKey {
-        address: self.address.clone(),
-        certificate: self.certificate.clone(),
-        id,
-        key,
-        name,
-        owner: self.owner.clone(),
-      });
-    }
-    Err(KeyError::NamesTaken(key_name(computer, 1)))
+/// Deletes a key that this Mako just made.
+pub(super) async fn delete(client: &mut Client, key: &NewKey) -> Result<(), KeyError> {
+  match client.call("api_key.delete", json!([key.id])).await {
+    Ok(Value::Bool(true)) => Ok(()),
+    _ => Err(KeyError::MayRemain {
+      address: key.address.clone(),
+      name: key.name.clone(),
+    }),
   }
 }
 
@@ -127,6 +89,42 @@ pub fn key_name(computer: &str, number: usize) -> String {
     .take(LONGEST_NAME - suffix.len())
     .collect();
   format!("{}{suffix}", name.trim_end())
+}
+
+/// Makes a key that belongs to the account that signed in and never ends. Another key that has the name already stays
+/// as it is, and this one gets a number.
+pub(super) async fn make(session: &mut Session, computer: &str) -> Result<NewKey, KeyError> {
+  for number in 1..=MOST_NAMES {
+    let name = key_name(computer, number);
+    let may_remain = KeyError::MayRemain {
+      address: session.address.clone(),
+      name: name.clone(),
+    };
+    let params = json!([{"name":name,"username":session.owner}]);
+    let Ok(mut answer) = session.client.exchange("api_key.create", params).await else {
+      return Err(may_remain);
+    };
+    if let Some(error) = answer.get("error") {
+      match refusal(error) {
+        Refusal::NameTaken => continue,
+        Refusal::NotAllowed => return Err(KeyError::NotAllowed),
+        Refusal::Other(reason) => return Err(KeyError::Refused(reason)),
+        Refusal::Unclear => return Err(may_remain),
+      }
+    }
+    let Some((id, key)) = made(&mut answer["result"]) else {
+      return Err(may_remain);
+    };
+    return Ok(NewKey {
+      address: session.address.clone(),
+      certificate: session.certificate.clone(),
+      id,
+      key,
+      name,
+      owner: session.owner.clone(),
+    });
+  }
+  Err(KeyError::NamesTaken(key_name(computer, 1)))
 }
 
 /// Takes the key out of a good answer. Its number stands in front, and must be the one that TrueNAS names.

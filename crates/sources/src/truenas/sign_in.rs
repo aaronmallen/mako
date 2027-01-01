@@ -11,7 +11,10 @@ use serde_json::{Value, json};
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
 
-use super::client::{Client, NEWEST};
+use super::{
+  client::{Client, NEWEST},
+  new_key::{self, KeyError, NewKey},
+};
 use crate::{Error, tls::Trust};
 
 /// How many codes a person can try before the password is asked for again. TrueNAS 25.10 allows one more.
@@ -56,6 +59,16 @@ impl Session {
   /// The certificate that TrueNAS showed during the whole sign-in.
   pub fn certificate(&self) -> &str {
     &self.certificate
+  }
+
+  /// Deletes a key that this Mako just made.
+  pub async fn delete_key(&mut self, key: &NewKey) -> Result<(), KeyError> {
+    new_key::delete(&mut self.client, key).await
+  }
+
+  /// Makes a key that belongs to the account that signed in. When another key has its name, this one gets a number.
+  pub async fn make_key(&mut self, computer: &str) -> Result<NewKey, KeyError> {
+    new_key::make(self, computer).await
   }
 
   /// The name of the account, as TrueNAS writes it.
