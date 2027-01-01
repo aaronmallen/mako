@@ -74,6 +74,7 @@ struct Readers {
   fast: Option<Readings>,
   full: Option<Full>,
   make: fn(bool) -> Result<Collector, String>,
+  /// What the next reader starts with. A watcher keeps none, since nothing changes its pace.
   newest: Option<Snapshot>,
   slower: Arc<Mutex<Slower>>,
   /// A watcher gets no processes, since no alert reads them.
@@ -130,7 +131,9 @@ impl Readers {
       (None, None) => return Err(Error::Closed),
     };
     let snapshot = readings.recv().await.ok_or(Error::Closed)??;
-    self.newest = Some(snapshot.clone());
+    if self.with_processes {
+      self.newest = Some(snapshot.clone());
+    }
     Ok(snapshot)
   }
 }
@@ -260,6 +263,21 @@ mod tests {
         assert!(readers.next().now_or_never().is_none());
         readers.follow(FAST);
         next(&mut readers).await;
+      }
+    }
+
+    mod next {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[tokio::test]
+      async fn it_keeps_a_copy_only_where_the_pace_can_change() {
+        for with_processes in [false, true] {
+          let mut readers = Readers::new(with_processes, None);
+          timeout(LONG, readers.next()).await.unwrap().unwrap();
+          assert_eq!(readers.newest.is_some(), with_processes);
+        }
       }
     }
   }
