@@ -444,8 +444,12 @@ mod tests {
   }
 
   fn key() -> Key {
+    key_of([7; 32])
+  }
+
+  fn key_of(seed: [u8; 32]) -> Key {
     let mut key = Key::random().unwrap();
-    key.seed = Zeroizing::new([7; 32]);
+    key.seed = Zeroizing::new(seed);
     let pair = pair(&key.seed).unwrap();
     key.public.0.0.copy_from_slice(pair.public_key().as_ref());
     key
@@ -595,15 +599,18 @@ mod tests {
           change(&mut mako);
           mako.code("aa", &agent)
         };
-        for changed in [
+        assert_eq!(code.to_string(), "1S83-WXY7");
+        let changed = [
           mako.code("ab", &agent),
           mako.code("aa", &Bytes([4; 32])),
-          another(|mako| mako.key = *Key::random().unwrap().public()),
+          another(|mako| mako.key = *key_of([8; 32]).public()),
           another(|mako| mako.name.push('s')),
           another(|mako| mako.random = Bytes([4; 32])),
-        ] {
-          assert_ne!(changed, code);
-        }
+        ];
+        assert_eq!(
+          changed.map(|code| code.to_string()),
+          ["1V5J-787Z", "N2JX-7WGF", "EARD-D3ZQ", "517N-63MH", "377T-XEGA"]
+        );
       }
 
       /// An older version would show another code if this changed.
