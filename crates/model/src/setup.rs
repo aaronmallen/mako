@@ -311,7 +311,6 @@ mod tests {
         Err(CheckError::new(Field::List, full))
       );
       assert_eq!(check_name(&new, Some(id(3)), &places(20)), Ok(()));
-      assert_eq!([ListKind::Hosts.most(), ListKind::Rules.most()], [200, 100]);
     }
   }
 
@@ -385,6 +384,27 @@ mod tests {
         }
       }
     }
+
+    mod deserialize {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_skips_a_field_and_names_a_service_that_it_does_not_know() {
+        let known = r#"{"name":"a","color":1,"service":{"sentry":{"dsn":null,"tier":2}}}"#;
+        let expected = Destination::new(
+          "a",
+          Service::Sentry {
+            dsn: None,
+          },
+        );
+        assert_eq!(serde_json::from_str::<Destination>(known).unwrap(), expected);
+        let unknown = r#"{"name":"a","service":{"pigeon":{}}}"#;
+        let error = serde_json::from_str::<Destination>(unknown).unwrap_err().to_string();
+        assert!(error.contains("pigeon"), "{error}");
+      }
+    }
   }
 
   mod item {
@@ -453,6 +473,22 @@ mod tests {
     }
   }
 
+  mod list_kind {
+    use super::*;
+
+    mod most {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_gives_each_list_its_own() {
+        let most = [ListKind::Destinations, ListKind::Hosts, ListKind::Rules].map(ListKind::most);
+        assert_eq!(most, [20, 200, 100]);
+      }
+    }
+  }
+
   mod origin {
     use super::*;
 
@@ -465,11 +501,21 @@ mod tests {
       fn it_drops_all_but_the_start_of_an_address() {
         let origin: Origin = serde_json::from_str(r#""https://sam:pass@box.lan:8443/path?key=1#part""#).unwrap();
         assert_eq!(origin.to_string(), "https://box.lan:8443");
+        assert!(serde_json::from_str::<Origin>(r#""ftp://box.lan""#).is_err());
+      }
+    }
+
+    mod of {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_leaves_out_the_usual_port() {
         assert_eq!(
           Origin::of("http://[fd00::9]:80/a").unwrap().to_string(),
           "http://[fd00::9]"
         );
-        assert!(serde_json::from_str::<Origin>(r#""ftp://box.lan""#).is_err());
       }
     }
   }
@@ -590,23 +636,6 @@ mod tests {
       fn it_reads_back_what_it_wrote() {
         let written = serde_json::to_string(&setup()).unwrap();
         assert_eq!(serde_json::from_str::<Setup>(&written).unwrap(), setup());
-        let shown = serde_json::to_string(&setup().shown()).unwrap();
-        assert_eq!(serde_json::from_str::<ShownSetup>(&shown).unwrap(), setup().shown());
-      }
-
-      #[test]
-      fn it_skips_a_field_and_names_a_service_that_it_does_not_know() {
-        let known = r#"{"name":"a","color":1,"service":{"sentry":{"dsn":null,"tier":2}}}"#;
-        let expected = Destination::new(
-          "a",
-          Service::Sentry {
-            dsn: None,
-          },
-        );
-        assert_eq!(serde_json::from_str::<Destination>(known).unwrap(), expected);
-        let unknown = r#"{"name":"a","service":{"pigeon":{}}}"#;
-        let error = serde_json::from_str::<Destination>(unknown).unwrap_err().to_string();
-        assert!(error.contains("pigeon"), "{error}");
       }
     }
 
@@ -671,6 +700,22 @@ mod tests {
     }
   }
 
+  mod shown_setup {
+    use super::*;
+
+    mod deserialize {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_reads_back_what_it_wrote() {
+        let shown = serde_json::to_string(&setup().shown()).unwrap();
+        assert_eq!(serde_json::from_str::<ShownSetup>(&shown).unwrap(), setup().shown());
+      }
+    }
+  }
+
   mod watched_host {
     use super::*;
 
@@ -690,6 +735,7 @@ mod tests {
           ("nas.lan/ui", true_nas(None), Err(Problem::WrongAddress)),
           ("http://nas.lan", true_nas(None), Err(Problem::PlainHttp)),
           ("", HostSource::Agent, Err(Problem::Missing)),
+          ("", HostSource::Local, Ok(())),
         ] {
           let host = WatchedHost::new("box", address, source);
           let expected = expected.map_err(|problem| CheckError::new(Field::Address, problem));

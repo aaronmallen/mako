@@ -454,6 +454,29 @@ mod tests {
   mod approval_id {
     use super::*;
 
+    /// Texts that are no ID.
+    const WRONG: [&str; 8] = [
+      "",
+      "3fa9c21",
+      "3fa9c21e0",
+      "3FA9C21E",
+      "+fa9c21e",
+      " fa9c21e",
+      "3fa9; ls",
+      "éééé",
+    ];
+
+    mod deserialize {
+      use super::*;
+
+      #[test]
+      fn it_refuses_what_is_no_id() {
+        for wrong in WRONG {
+          assert!(serde_json::from_value::<ApprovalId>(wrong.into()).is_err(), "{wrong}");
+        }
+      }
+    }
+
     mod from_str {
       use pretty_assertions::assert_eq;
 
@@ -466,18 +489,8 @@ mod tests {
         }
         let random = ApprovalId::random().unwrap();
         assert_eq!(random.to_string().parse(), Ok(random));
-        for wrong in [
-          "",
-          "3fa9c21",
-          "3fa9c21e0",
-          "3FA9C21E",
-          "+fa9c21e",
-          " fa9c21e",
-          "3fa9; ls",
-          "éééé",
-        ] {
+        for wrong in WRONG {
           assert!(wrong.parse::<ApprovalId>().is_err(), "{wrong}");
-          assert!(serde_json::from_value::<ApprovalId>(wrong.into()).is_err(), "{wrong}");
         }
       }
     }
@@ -665,7 +678,6 @@ mod tests {
         let key = Key::random().unwrap();
         let read: Key = format!(" {}\n", *key.to_text()).parse().unwrap();
         assert_eq!((read.public, *read.seed), (key.public, *key.seed));
-        assert_ne!(Key::random().unwrap().public.id(), key.public.id());
       }
 
       #[test]
@@ -685,6 +697,16 @@ mod tests {
           assert!(wrong.parse::<Key>().is_err());
         }
         assert!(format!("{}AAAA", *text).parse::<Key>().is_err());
+      }
+    }
+
+    mod random {
+      use super::*;
+
+      #[test]
+      fn it_makes_another_key_each_time() {
+        let id = || Key::random().unwrap().public.id();
+        assert_ne!(id(), id());
       }
     }
   }

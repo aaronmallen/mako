@@ -376,69 +376,126 @@ mod tests {
 
   mod watching {
     use super::*;
+    use crate::{Destination, HostSource, Reports, RuleHosts, Secret, Service, WatchedHost};
 
-    mod sends_nothing {
+    const DOWN: Condition = Condition::HostDown {
+      minutes: 5,
+    };
+
+    fn health(number: u8, apps: Reported) -> WatchedHealth {
+      WatchedHealth {
+        health: HostHealth {
+          reports: Reports {
+            agent_update: Reported::Yes,
+            apps,
+            ..Reports::default()
+          },
+          ..HostHealth::default()
+        },
+        host: id(number),
+      }
+    }
+
+    fn id(number: u8) -> ItemId {
+      format!("{number:016x}").try_into().unwrap()
+    }
+
+    fn rule(hosts: RuleHosts, destinations: Vec<ItemId>, condition: Condition) -> Rule {
+      Rule::new("Rule", condition, hosts, destinations, None)
+    }
+
+    /// Two hosts with an agent, of which only the second has apps, this computer, and a destination.
+    fn whole() -> Watching {
+      let mut watching = watching();
+      let hosts = [
+        ("one", "box.lan", HostSource::Agent),
+        ("two", "box.lan", HostSource::Agent),
+        ("desk", "", HostSource::Local),
+      ];
+      watching.setup.hosts = (1..)
+        .zip(hosts)
+        .map(|(number, (name, address, source))| Item::new(id(number), WatchedHost::new(name, address, source).shown()))
+        .collect();
+      watching.hosts = vec![
+        health(1, Reported::No),
+        health(2, Reported::Yes),
+        health(3, Reported::No),
+      ];
+      let place = Destination::new(
+        "Home",
+        Service::Discord {
+          address: Some(Secret::new("https://discord.com/api/webhooks/1/abc")),
+        },
+      );
+      watching.setup.destinations.push(Item::new(id(9), place.shown()));
+      watching
+    }
+
+    mod covered {
       use pretty_assertions::assert_eq;
 
       use super::*;
-      use crate::{Destination, HostSource, Reports, RuleHosts, Service, WatchedHost};
+
+      #[test]
+      fn it_gives_the_hosts_of_all_rules() {
+        let covered = |rules: &[RuleHosts]| {
+          let mut watching = whole();
+          watching.setup.rules = (20..)
+            .zip(rules)
+            .map(|(number, hosts)| Item::new(id(number), rule(hosts.clone(), Vec::new(), DOWN)))
+            .collect();
+          watching.covered().map(Item::id).collect::<Vec<_>>()
+        };
+        let only = |number| RuleHosts::Some(vec![id(number)]);
+        assert_eq!(covered(&[]), []);
+        assert_eq!(covered(&[RuleHosts::Some(Vec::new())]), []);
+        assert_eq!(covered(&[only(2)]), [id(2)]);
+        assert_eq!(covered(&[only(2), only(1)]), [id(1), id(2)]);
+        assert_eq!(covered(&[only(2), RuleHosts::Every]), [id(1), id(2), id(3)]);
+        assert_eq!(watching().covered().count(), 0);
+      }
+    }
+
+    mod reports {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_says_what_each_host_reports() {
+        let watching = whole();
+        let apps = [1, 2].map(|number| watching.reports(id(number), Condition::AppTrouble));
+        assert_eq!(apps, [Reported::No, Reported::Yes]);
+        assert_eq!(watching.reports(id(4), Condition::AppTrouble), Reported::Unknown);
+        // The watcher stops with the computer it runs on, so it never sees that one go down.
+        let down = [1, 3].map(|number| watching.reports(id(number), DOWN));
+        assert_eq!(down, [Reported::Yes, Reported::No]);
+      }
+    }
+
+    mod sends_nothing {
+      use super::*;
 
       #[test]
       fn it_looks_at_hosts_destinations_and_what_the_hosts_report() {
-        let mut watching = watching();
-        let id = |number: u8| format!("{number:016x}").try_into().unwrap();
-        let rule = |hosts, destinations, condition| Rule::new("Rule", condition, hosts, destinations, None);
         let (apps, update) = (Condition::AppTrouble, Condition::Update);
-        assert!(watching.sends_nothing(&rule(RuleHosts::Every, vec![id(9)], update)));
-        assert_eq!(watching.covered().count(), 0);
-        watching.setup.hosts = [1, 2]
-          .map(|number| {
-            let host = WatchedHost::new(&number.to_string(), "box.lan", HostSource::Agent);
-            Item::new(id(number), host.shown())
-          })
-          .into();
-        assert!(watching.sends_nothing(&rule(RuleHosts::Every, vec![id(9)], apps)));
-        let place = Destination::new(
-          "Home",
-          Service::Discord {
-            address: Some(crate::Secret::new("https://discord.com/api/webhooks/1/abc")),
-          },
-        );
-        watching.setup.destinations.push(Item::new(id(9), place.shown()));
-        assert!(!watching.sends_nothing(&rule(RuleHosts::Every, vec![id(9)], apps)));
-        assert_eq!(watching.covered().count(), 0);
-        watching.setup.rules = vec![Item::new(id(8), rule(RuleHosts::Some(vec![id(2)]), Vec::new(), apps))];
-        let covered: Vec<_> = watching.covered().map(Item::id).collect();
-        assert_eq!(covered, [id(2)]);
+        let only = |number| RuleHosts::Some(vec![id(number)]);
+        let every = |condition| rule(RuleHosts::Every, vec![id(9)], condition);
+        let mut watching = whole();
+        assert!(!watching.sends_nothing(&every(apps)));
+        assert!(!watching.sends_nothing(&rule(only(1), vec![id(9)], update)));
+        assert!(watching.sends_nothing(&rule(only(1), vec![id(9)], apps)));
+        assert!(watching.sends_nothing(&rule(only(3), vec![id(9)], DOWN)));
         assert!(watching.sends_nothing(&rule(RuleHosts::Every, Vec::new(), apps)));
         assert!(watching.sends_nothing(&rule(RuleHosts::Some(Vec::new()), vec![id(9)], apps)));
-        let health = |number, apps| WatchedHealth {
-          health: HostHealth {
-            reports: Reports {
-              agent_update: Reported::Yes,
-              apps,
-              ..Reports::default()
-            },
-            ..HostHealth::default()
-          },
-          host: id(number),
-        };
-        watching.hosts = vec![health(1, Reported::No), health(2, Reported::Yes)];
-        assert_eq!(watching.reports(id(1), apps), Reported::No);
-        assert!(!watching.sends_nothing(&rule(RuleHosts::Every, vec![id(9)], apps)));
-        assert!(watching.sends_nothing(&rule(RuleHosts::Some(vec![id(1)]), vec![id(9)], apps)));
-        assert!(!watching.sends_nothing(&rule(RuleHosts::Some(vec![id(1)]), vec![id(9)], update)));
-        // The watcher stops with the computer it runs on, so it never sees that one go down.
-        let local = WatchedHost::new("desk", "", HostSource::Local);
-        assert_eq!(local.check(), Ok(()));
-        watching.setup.hosts.push(Item::new(id(3), local.shown()));
-        watching.hosts.push(health(3, Reported::No));
-        let down = Condition::HostDown {
-          minutes: 5,
-        };
-        assert_eq!(watching.reports(id(3), down), Reported::No);
-        assert_eq!(watching.reports(id(1), down), Reported::Yes);
-        assert!(watching.sends_nothing(&rule(RuleHosts::Some(vec![id(3)]), vec![id(9)], down)));
+        // The watcher does not know yet what these hosts report.
+        watching.hosts.clear();
+        assert!(!watching.sends_nothing(&every(apps)));
+        watching.setup.destinations.clear();
+        assert!(watching.sends_nothing(&every(apps)));
+        watching = whole();
+        watching.setup.hosts.clear();
+        assert!(watching.sends_nothing(&every(update)));
       }
     }
   }
