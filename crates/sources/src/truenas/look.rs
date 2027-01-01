@@ -192,7 +192,7 @@ mod tests {
     super::stand_in::{Answer, KEY, OLDER, OWNER, StandIn},
     *,
   };
-  use crate::{Event, Looks};
+  use crate::{Event, Looks, clock::LONG};
 
   /// Fills in the answers as the documents of the API show them.
   fn answer(nas: &StandIn) {
@@ -231,8 +231,19 @@ mod tests {
     });
   }
 
-  /// Runs a source until it looked, and counts the snapshots that came before that.
-  async fn look(nas: &StandIn, looked: Option<i64>) -> (Result<Inventory, String>, usize) {
+  /// Runs a source until it looked.
+  async fn look(nas: &StandIn) -> Result<Inventory, String> {
+    look_until(nas, None, usize::MAX, LONG).await.0
+  }
+
+  /// Runs a source until it looked, sent so many snapshots, or sent nothing for so long after the first one. It counts
+  /// the snapshots.
+  async fn look_until(
+    nas: &StandIn,
+    looked: Option<i64>,
+    most: usize,
+    patience: Duration,
+  ) -> (Result<Inventory, String>, usize) {
     let host = Target::new("nas", &nas.address, SourceType::TrueNas).with_key_owner(Some(OWNER.into()));
     let (sender, mut receiver) = mpsc::unbounded_channel();
     let source = crate::Source::new(host)
@@ -241,9 +252,11 @@ mod tests {
     let task = tokio::spawn(source.run(sender));
     let mut snapshots = 0;
     let result = loop {
-      // The answers come right after the first snapshot, or not at all.
-      let patience = if snapshots == 0 { 20 } else { 3 };
-      match timeout(Duration::from_secs(patience), receiver.recv()).await {
+      if snapshots == most {
+        break Err("no look".into());
+      }
+      let patience = if snapshots == 0 { LONG } else { patience };
+      match timeout(patience, receiver.recv()).await {
         Ok(Some(Event::Look(result))) => break result.map(|look| look.inventory().clone()),
         Ok(Some(Event::Snapshot(_))) => snapshots += 1,
         Ok(Some(_)) => {}
@@ -290,7 +303,7 @@ mod tests {
       #[tokio::test]
       async fn it_does_not_look_again_within_the_hour() {
         let nas = StandIn::start(OLDER).await;
-        let (_, snapshots) = look(&nas, Some(mako_model::now())).await;
+        let (_, snapshots) = look_until(&nas, Some(mako_model::now()), usize::MAX, Duration::from_secs(3)).await;
         assert!(snapshots > 0);
         assert_eq!(nas.calls("disk.query"), 0);
       }
@@ -300,7 +313,7 @@ mod tests {
         let nas = StandIn::start(OLDER).await;
         answer(&nas);
         nas.on("disk.query", |_| Answer::Silence);
-        let (result, snapshots) = look(&nas, None).await;
+        let (result, snapshots) = look_until(&nas, None, 2, LONG).await;
         assert_eq!(result, Err("no look".into()));
         assert_eq!(snapshots, 2);
       }
@@ -312,7 +325,7 @@ mod tests {
         for method in ["container.query", "disk.query"] {
           nas.on(method, |_| Answer::Error(json!({"code":-32001})));
         }
-        let inventory = look(&nas, None).await.0.unwrap();
+        let inventory = look(&nas).await.unwrap();
         let reason = "disk.query failed (RPC -32001); check the roles of this API key";
         assert_eq!(inventory.facts().disks(), &Part::Failed(reason.into()));
         assert!(matches!(inventory.containers()[0].items(), Part::Failed(_)));
@@ -323,7 +336,7 @@ mod tests {
       async fn it_reads_25_10_with_no_serial_number() {
         let nas = StandIn::start(OLDER).await;
         answer(&nas);
-        let inventory = look(&nas, None).await.0.unwrap();
+        let inventory = look(&nas).await.unwrap();
         assert_eq!(
           inventory.facts(),
           &Facts::default()
@@ -362,7 +375,7 @@ mod tests {
       async fn it_reads_the_containers_of_27() {
         let nas = StandIn::start(NEWEST).await;
         answer(&nas);
-        let inventory = look(&nas, None).await.0.unwrap();
+        let inventory = look(&nas).await.unwrap();
         let containers = inventory.containers()[0].items().read().unwrap();
         assert_eq!(
           (containers[0].name().as_str(), containers[0].is_running()),

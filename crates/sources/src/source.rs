@@ -257,6 +257,7 @@ mod tests {
   use super::*;
   use crate::{
     agent::stand_in::StandIn as Agent,
+    clock::LONG,
     truenas::stand_in::{Answer, KEY, NEWEST, OLDER, OWNER, StandIn as Nas},
   };
 
@@ -310,10 +311,7 @@ mod tests {
         }
 
         async fn next(&mut self) -> Event {
-          let event = timeout(Duration::from_secs(60), self.receiver.recv())
-            .await
-            .unwrap()
-            .unwrap();
+          let event = timeout(LONG, self.receiver.recv()).await.unwrap().unwrap();
           assert!(
             !matches!(
               event,
@@ -556,10 +554,7 @@ mod tests {
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let task = tokio::spawn(source.run(sender));
         loop {
-          let event = timeout(Duration::from_secs(20), receiver.recv())
-            .await
-            .unwrap()
-            .unwrap();
+          let event = timeout(LONG, receiver.recv()).await.unwrap().unwrap();
           let Some(cause) = event.cause() else {
             continue;
           };
@@ -599,7 +594,7 @@ mod tests {
             .with_token(Some(Zeroizing::new(KEY.into())));
           let task = tokio::spawn(source.run(sender));
           let mut next = async || while !matches!(receiver.recv().await, Some(Event::Snapshot(_))) {};
-          timeout(Duration::from_secs(20), next()).await.unwrap();
+          timeout(LONG, next()).await.unwrap();
           let script = nas.script();
           let subscribed = script.received.iter().filter(|(method, _)| method == "core.subscribe");
           let realtime: Vec<&str> = subscribed

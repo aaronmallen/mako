@@ -833,7 +833,10 @@ mod tests {
   use tokio::sync::mpsc;
 
   use super::*;
-  use crate::truenas::stand_in::{Certificate, acceptor};
+  use crate::{
+    clock::{self, LONG},
+    truenas::stand_in::{Certificate, acceptor},
+  };
 
   mod clock_gap {
     use pretty_assertions::assert_eq;
@@ -887,16 +890,13 @@ mod tests {
       }
 
       async fn event(&mut self) -> Event {
-        timeout(PATIENCE, self.events.recv()).await.unwrap().unwrap()
+        timeout(LONG, self.events.recv()).await.unwrap().unwrap()
       }
 
       /// Waits until Mako has said these next, and nothing else.
       async fn hears(&mut self, next: &[&str]) {
-        let start = tokio::time::Instant::now();
-        while self.agent.script().heard.len() < self.seen + next.len() {
-          assert!(start.elapsed() < PATIENCE, "{:?}", self.agent.script().heard);
-          tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        let count = self.seen + next.len();
+        clock::until(&format!("{next:?}"), || self.agent.script().heard.len() >= count).await;
         assert_eq!(self.agent.script().heard[self.seen..], *next);
         self.seen += next.len();
       }
@@ -910,12 +910,14 @@ mod tests {
 
     /// A peer whose clock advances only when the test says so.
     struct Link {
+      _clock: clock::Stopped,
       events: mpsc::UnboundedReceiver<Event>,
       socket: WebSocketStream<tokio_rustls::server::TlsStream<TcpStream>>,
     }
 
     impl Link {
       async fn start() -> Self {
+        let stopped = clock::stop();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let host = Target::new("box", &listener.local_addr().unwrap().to_string(), SourceType::Agent);
         let (sender, events) = mpsc::unbounded_channel();
@@ -932,15 +934,8 @@ mod tests {
           .await
           .unwrap();
         socket.next().await.unwrap().unwrap();
-        tokio::time::pause();
-        // A runnable task keeps the clock from jumping to a timeout during socket I/O.
-        tokio::spawn(async {
-          let start = std::time::Instant::now();
-          while start.elapsed() < PATIENCE {
-            tokio::task::yield_now().await;
-          }
-        });
         Self {
+          _clock: stopped,
           events,
           socket,
         }
@@ -981,6 +976,12 @@ mod tests {
           }
         }
       }
+    }
+
+    /// How many milliseconds a time may be off. Mako and the agent read their clocks a moment apart, which is at most as
+    /// long as the test takes.
+    fn slack(started: Instant) -> i64 {
+      started.elapsed().as_millis() as i64 + 5
     }
 
     /// Connects once to an agent that acts as 26.12.1 did, and says why that ended.
@@ -1030,8 +1031,13 @@ mod tests {
     }
 
     /// Connects to an agent that acts as 26.12.2 did and has a snapshot for each of these seconds. It returns what the
-    /// agent was asked for, the times of the snapshots that arrived, and how long Mako waited for more.
-    async fn connect_to_second_release(seconds: i64, interval: Option<Duration>) -> (String, Vec<i64>, Duration) {
+    /// agent was asked for and the times of the snapshots that arrived. Mako has to wait so long for more.
+    async fn connect_to_second_release(
+      seconds: i64,
+      interval: Option<Duration>,
+      patience: Duration,
+    ) -> (String, Vec<i64>) {
+      let stopped = clock::stop();
       let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
       let host = Target::new("box", &listener.local_addr().unwrap().to_string(), SourceType::Agent);
       let (tell, told) = oneshot::channel();
@@ -1075,9 +1081,11 @@ mod tests {
         },
         async {
           let wish = told.await.unwrap();
-          // Lets the clock run ahead.
-          tokio::time::pause();
-          (wish, tokio::time::Instant::now())
+          let heard = tokio::time::Instant::now();
+          tokio::time::advance(patience - SECOND).await;
+          tokio::task::yield_now().await;
+          tokio::time::advance(SECOND).await;
+          (wish, heard)
         }
       );
       assert!(matches!(ended.0, Err(Error::Timeout(_))));
@@ -1088,7 +1096,13 @@ mod tests {
           times.push(snapshot.at());
         }
       }
-      (wish.0, times, ended.1 - wish.1)
+      drop(stopped);
+      let waited = ended.1 - wish.1;
+      assert!(
+        (patience - SECOND / 2..patience + SECOND / 2).contains(&waited),
+        "{waited:?}"
+      );
+      (wish.0, times)
     }
 
     #[tokio::test]
@@ -1115,10 +1129,9 @@ mod tests {
 
     #[tokio::test]
     async fn it_asks_as_before_when_it_wants_every_snapshot() {
-      let (wish, times, waited) = connect_to_second_release(5, None).await;
+      let (wish, times) = connect_to_second_release(5, None, PATIENCE).await;
       assert_eq!(wish, r#"{"type":"stream","since":null,"updates":true}"#);
       assert_eq!(times, [0, 1000, 2000, 3000, 4000]);
-      assert!((15..=20).contains(&waited.as_secs()), "{waited:?}");
     }
 
     #[tokio::test]
@@ -1244,13 +1257,14 @@ mod tests {
 
     #[tokio::test]
     async fn it_keeps_fast_readings_in_order_and_sets_their_time_right() {
+      let started = Instant::now();
       let mut lab = Lab::start_with_clock(Some(100), Some(FAST), 3_600_000).await;
       let mut last = mako_model::now() - 2000;
       let mut count = 0;
       while count < 10 {
         if let Event::Snapshot(snapshot) = lab.event().await {
           let at = snapshot.at();
-          assert!(at >= last && at <= mako_model::now() + 1000, "{last} {at}");
+          assert!(at >= last && at <= mako_model::now() + slack(started), "{last} {at}");
           last = at;
           count += 1;
         }
@@ -1259,13 +1273,12 @@ mod tests {
 
     #[tokio::test]
     async fn it_keeps_one_snapshot_in_ten_seconds_from_an_agent_that_sends_each_second() {
-      let (wish, times, waited) = connect_to_second_release(35, SLOW).await;
+      let (wish, times) = connect_to_second_release(35, SLOW, SLOW_PATIENCE).await;
       assert_eq!(
         wish,
         r#"{"type":"stream","interval_ms":10000,"since":null,"updates":true}"#
       );
       assert_eq!(times, [0, 10_000, 20_000, 30_000]);
-      assert!((25..=30).contains(&waited.as_secs()), "{waited:?}");
     }
 
     #[tokio::test]
@@ -1292,17 +1305,13 @@ mod tests {
 
     #[tokio::test]
     async fn it_moves_the_history_by_the_gap_between_the_clocks() {
+      let started = Instant::now();
       let agent = stand_in::StandIn::start("26.12.3", None).await;
       agent.script().clock = 3_600_000;
       let host = Target::new("box", &agent.address, SourceType::Agent);
       let (sender, mut receiver) = mpsc::unbounded_channel();
       let task = tokio::spawn(crate::Source::new(host).with_latest(Some(20_000)).run(sender));
-      let mut event = async || {
-        timeout(Duration::from_secs(10), receiver.recv())
-          .await
-          .unwrap()
-          .unwrap()
-      };
+      let mut event = async || timeout(LONG, receiver.recv()).await.unwrap().unwrap();
       // The agent has read the cutoff once it sends a snapshot.
       while !matches!(event().await, Event::Snapshot(_)) {}
       let since = agent.script().histories[0].unwrap();
@@ -1315,13 +1324,13 @@ mod tests {
         }
       };
       task.abort();
-      // The two clocks are read a moment apart.
-      let near = |time: i64, wanted: i64| (time - wanted).abs() < 1000;
+      let near = |time: i64, wanted: i64| (time - wanted).abs() <= slack(started);
       assert!(near(since, 3_620_000) && near(at, 30_000), "{since} {at}");
     }
 
     #[tokio::test]
     async fn it_moves_the_times_of_a_look_by_the_gap_between_the_clocks() {
+      let started = Instant::now();
       let agent = stand_in::StandIn::start("26.12.3", None).await;
       agent.script().clock = 3_600_000;
       let entry = Entry::new(EntryKind::Started, 3_601_000, 3_602_000).with_id("a1-1".into());
@@ -1348,8 +1357,7 @@ mod tests {
         }
       };
       task.abort();
-      // The two clocks are read a moment apart.
-      let near = |time: i64, wanted: i64| (time - wanted).abs() < 1000;
+      let near = |time: i64, wanted: i64| (time - wanted).abs() <= slack(started);
       assert!(
         near(looked, 2000) && near(entry.from(), 1000) && near(entry.to(), 2000),
         "{looked} {entry:?}"
@@ -1363,7 +1371,7 @@ mod tests {
       let host = Target::new("box", &format!("{}:{port}", connect::DUAL_STACK), SourceType::Agent);
       let (sender, mut receiver) = mpsc::unbounded_channel();
       let task = tokio::spawn(crate::Source::new(host).run(sender));
-      timeout(Duration::from_secs(10), async {
+      timeout(LONG, async {
         loop {
           match receiver.recv().await.unwrap() {
             Event::Snapshot(_) => break,

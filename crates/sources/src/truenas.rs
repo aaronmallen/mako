@@ -755,9 +755,10 @@ mod tests {
       client.ping = Some(Ping::new(Instant::now()));
       let answer = client.call("system.info", json!([])).await.unwrap();
       assert_eq!(answer["uptime_seconds"], 123);
+      // On a busy computer Mako throws the time of an answer away, and says so.
       assert!(matches!(
         client.ping.unwrap().latency(Instant::now()),
-        Latency::Milliseconds(_)
+        Latency::Busy | Latency::Milliseconds(_)
       ));
     }
 

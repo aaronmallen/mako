@@ -193,14 +193,15 @@ fn start_fast(step: Duration, slower: Arc<Mutex<Slower>>) -> Readings {
 #[cfg(test)]
 mod tests {
   use mako_model::{SourceType, Target, Tasks};
-  use tokio::time::{Instant, timeout};
+  use tokio::time::timeout;
 
   use super::*;
-  use crate::Source;
+  use crate::{
+    Source,
+    clock::{self, LONG},
+  };
 
   const FAST: Option<Duration> = Some(Duration::from_millis(100));
-  /// Long enough for a slow computer.
-  const LONG: Duration = Duration::from_secs(20);
 
   mod readers {
     use super::*;
@@ -220,16 +221,10 @@ mod tests {
         readers.follow(None);
         let full = next(&mut readers).await;
         assert!(!full.gpus_pending() && !full.tasks_pending());
-        let start = Instant::now();
-        while Arc::strong_count(&readers.slower) > 1 {
-          assert!(start.elapsed() < LONG);
-          tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        // It reads once a second again.
-        let start = Instant::now();
-        next(&mut readers).await;
-        next(&mut readers).await;
-        assert!(start.elapsed() > INTERVAL);
+        clock::until("the end of the fast ones", || Arc::strong_count(&readers.slower) == 1).await;
+        // It reads once a second again. Two may be there already, so their own times count.
+        let (first, second) = (next(&mut readers).await, next(&mut readers).await);
+        assert!(second.at() - first.at() > 900, "{} {}", first.at(), second.at());
       }
 
       #[tokio::test]

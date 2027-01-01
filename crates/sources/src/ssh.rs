@@ -678,6 +678,7 @@ Host key verification failed.\r
     use tokio::sync::{mpsc, watch};
 
     use super::*;
+    use crate::clock::{self, LONG};
 
     const FAST: Duration = Duration::from_millis(100);
     const REFUSED: &str = "me@pi.lan: Permission denied (publickey).";
@@ -751,8 +752,15 @@ Host key verification failed.\r
       let path = ssh.path();
       let mut pace = Pace::new(None);
       let run = super::super::run(&path, &host, &mut pace, &mut reporter);
-      // The third request gets no answer, so no other one follows.
-      assert!(timeout(REST * 5, run).await.is_err());
+      let count = || std::fs::read_to_string(&asked).unwrap_or_default().lines().count();
+      tokio::select! {
+        end = run => panic!("{end:?}"),
+        // The third request gets no answer, so no other one follows.
+        () = async {
+          clock::until("three requests", || count() == 3).await;
+          tokio::time::sleep(REST * 2).await;
+        } => {}
+      }
       assert_eq!(std::fs::read_to_string(&asked).unwrap(), Group::All.request().repeat(3));
       assert!(matches!(receiver.recv().await, Some(Event::Connected(_))));
       assert!(matches!(receiver.recv().await, Some(Event::Snapshot(_))));
@@ -800,12 +808,7 @@ Host key verification failed.\r
       let (sender, mut receiver) = mpsc::unbounded_channel();
       let source = crate::Source::new(Target::new("pi", "pi.lan", SourceType::Ssh)).with_ssh(ssh.path());
       let task = tokio::spawn(source.run(sender));
-      let mut next = async || {
-        timeout(Duration::from_secs(60), receiver.recv())
-          .await
-          .unwrap()
-          .unwrap()
-      };
+      let mut next = async || timeout(LONG, receiver.recv()).await.unwrap().unwrap();
       let Event::Disconnected {
         reason,
         stop: None,
@@ -828,16 +831,10 @@ Host key verification failed.\r
         ssh.run(&format!("{output} 2>/dev/null"));
         let host = Target::new("pi", "pi.lan", SourceType::Ssh);
         let mut reporter = Reporter::new(mpsc::unbounded_channel().0, None);
-        let path = ssh.path();
-        let end = timeout(
-          Duration::from_secs(60),
-          super::super::run(&path, &host, &mut Pace::new(None), &mut reporter),
-        )
-        .await;
-        assert_eq!(
-          end.unwrap().unwrap_err().to_string(),
-          "the host sent far more than Mako reads"
-        );
+        // So much takes a slow computer longer than Mako waits for a reading.
+        let _stopped = clock::stop();
+        let end = super::super::run(&ssh.path(), &host, &mut Pace::new(None), &mut reporter).await;
+        assert_eq!(end.unwrap_err().to_string(), "the host sent far more than Mako reads");
       }
     }
 

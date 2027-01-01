@@ -71,6 +71,7 @@ mod tests {
     use tokio::{net::TcpListener, time::timeout};
 
     use super::*;
+    use crate::clock::LONG;
 
     #[tokio::test]
     async fn it_gives_the_error_when_every_address_refuses() {
@@ -86,7 +87,7 @@ mod tests {
       let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
       let address = listener.local_addr().unwrap();
       let place = format!("{DUAL_STACK}:{}", address.port());
-      let stream = timeout(Duration::from_secs(5), tcp(&place)).await.unwrap().unwrap();
+      let stream = timeout(LONG, tcp(&place)).await.unwrap().unwrap();
       assert_eq!(stream.peer_addr().unwrap(), address);
     }
   }
