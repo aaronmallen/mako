@@ -20,8 +20,13 @@ use crate::{
   app::Mako,
   leave::Way,
   palette::{Palette, hex},
-  ui::{self, button, field::text_input, main_button},
-  widget::{heading, panel},
+  ui::{
+    self, button,
+    field::text_input,
+    main_button, notice,
+    row::{self, row},
+    section::{panel, panel_header, panel_title},
+  },
 };
 
 /// The words about each color, by group.
@@ -29,14 +34,14 @@ const GROUPS: [(&str, &[Words]); 4] = [
   (
     "Surfaces",
     &[
-      ("main_bg", "Panel", "Behind every panel, the header and lists"),
-      ("mako_ground", "Page", "Behind the panels, in buttons and fields"),
+      ("main_bg", "Panel", "Behind every panel, notice and list"),
+      ("mako_ground", "Page", "Behind the header and the panels, and in fields"),
       (
         "selected_bg",
         "Marked row",
         "A row under the pointer or picked, and counts",
       ),
-      ("cpu_box", "Edge", "Edges of panels, buttons and fields"),
+      ("cpu_box", "Edge", "Edges of fields, notices and lists"),
       ("div_line", "Inner line", "Lines inside panels, graph lines, empty bars"),
       (
         "mako_shadow",
@@ -93,6 +98,8 @@ pub(crate) struct Editor {
   leave: Option<Way>,
   name: String,
   outside: outside::Outside,
+  /// Gives the sample the frame of a field. Nobody can type in it.
+  sample_field: Entity<InputState>,
   pub(crate) sample_scroll: gpui_kit::ScrollHandle,
   saved: bool,
   saving: bool,
@@ -224,6 +231,7 @@ impl Mako {
       leave: None,
       name,
       outside: outside::Outside::default(),
+      sample_field: cx.new(|cx| InputState::new(window, cx)),
       sample_scroll: gpui_kit::ScrollHandle::new(),
       saved: false,
       saving: false,
@@ -250,31 +258,21 @@ impl Mako {
   pub(crate) fn render_theme(&self, cx: &Context<Self>) -> Div {
     let editor = self.theme_editor.as_ref().unwrap();
     let p = &self.palette;
-    let mut page = div().flex().flex_col().gap(px(16.0));
+    let mut page = div().flex().flex_col().gap(ui::gap::SECTION);
     if let Some(question) = self.theme_question(cx) {
       page = page.child(question);
     }
     for (title, colors) in GROUPS {
-      let mut group = panel(p).child(div().p(px(16.0)).child(heading(title, 15.0, p)));
+      let mut rows = Vec::new();
       for (index, field) in editor.fields.iter().enumerate() {
         let Some(&(_, label, hint)) = colors.iter().find(|(key, ..)| *key == field.key) else {
           continue;
         };
-        let mut row = div()
+        let mut choices = div()
           .flex()
           .flex_wrap()
+          .gap(ui::gap::ROW)
           .items_center()
-          .gap(px(10.0))
-          .border_t_2()
-          .border_color(p.grid)
-          .p(px(12.0))
-          .child(
-            div()
-              .flex_1()
-              .min_w(px(210.0))
-              .child(div().text_color(p.strong).child(label))
-              .child(div().text_size(p.text_size(18.0)).text_color(p.muted).child(hint)),
-          )
           .child(ColorPicker::new(&field.picker).accessibility_label(format!("Pick the color of {label}")))
           .child(
             div()
@@ -287,7 +285,7 @@ impl Mako {
               .test_support(),
           );
         if field.changed() && !editor.saving {
-          row = row.child(
+          choices = choices.child(
             button(
               SharedString::from(format!("back-{}", field.key)),
               format!("Put {label} back to #{:06x}", field.saved),
@@ -302,6 +300,7 @@ impl Mako {
             .test_support(),
           );
         }
+        let mut row = row(row::words(label, hint, p), choices, p);
         if field.invalid {
           let reason = if field.input.read(cx).value().is_empty() {
             format!("Type a color, such as #6cc6ff. The sample keeps #{:06x}.", field.color)
@@ -313,9 +312,10 @@ impl Mako {
         if let Some(warning) = editor.warning(index, p, cx) {
           row = row.child(warning);
         }
-        group = group.child(row);
+        rows.push(row);
       }
-      page = page.child(group);
+      let head = panel_header(p).child(panel_title(None, title, p));
+      page = page.child(panel(p).child(head).children(row::lined(rows, p)));
     }
     page
   }
@@ -354,14 +354,7 @@ impl Mako {
     let save = if editor.error.is_some() { "Try again" } else { "Save" };
     let count = editor.count();
     Some(
-      div()
-        .flex()
-        .flex_none()
-        .flex_wrap()
-        .gap(px(10.0))
-        .items_center()
-        .bg(p.panel)
-        .p(px(12.0))
+      notice::bar(p)
         .child(
           button("theme-back", "Options", p)
             .on_click(cx.listener(|this, _, window, cx| this.go(Screen::Options, window, cx)))
@@ -370,12 +363,9 @@ impl Mako {
         )
         .child(div().max_w_full().text_color(p.strong).child(editor.label.clone()))
         .child(
-          div()
+          row::hint(count.clone(), p)
             .id("theme-contrast")
-            .aria_label(count.clone())
-            .text_color(p.muted)
-            .text_size(p.text_size(18.0))
-            .child(count)
+            .aria_label(count)
             .test_support(),
         )
         .child(

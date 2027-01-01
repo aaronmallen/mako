@@ -52,6 +52,16 @@ pub fn banner(palette: &Palette) -> Div {
     .rounded(corner::SECTION)
 }
 
+/// The box under the header that stays while somebody edits a page, with its state and the button that saves. Its parts
+/// wrap.
+pub fn bar(palette: &Palette) -> Div {
+  under_header(boxed(palette.line, palette))
+    .flex_row()
+    .flex_wrap()
+    .gap_x(gap::GROUP)
+    .gap_y(gap::WORD)
+}
+
 /// The buttons at the foot of a notice.
 pub fn buttons(buttons: impl IntoIterator<Item = impl IntoElement>) -> Div {
   div().flex().flex_wrap().gap(gap::WORD).children(buttons)

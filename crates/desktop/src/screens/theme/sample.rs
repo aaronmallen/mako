@@ -1,4 +1,5 @@
 use gpui_kit::Rgba;
+use mako_config::SourceType;
 
 use super::*;
 use crate::{
@@ -6,10 +7,18 @@ use crate::{
   fonts::Face,
   palette::{GEM_NAMES, contrast, mix},
   ui::{
-    self, button, choice,
+    self,
+    bar::meter,
+    button, choice,
+    field::frame,
     graph::{Look, graph},
+    layer,
+    menu::{self, Row},
+    notice::{self, Tone},
+    row,
+    section::{panel, panel_header, panel_title},
+    table, text_link,
   },
-  widget::panel_header,
 };
 
 impl Editor {
@@ -48,12 +57,11 @@ impl Editor {
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(8.0))
+        .gap(ui::gap::WORD)
         .w_full()
-        .text_color(p.warn)
-        .text_size(p.text_size(18.0))
         .child(
-          div()
+          row::hint(text.clone(), p)
+            .text_color(p.warn)
             .id(SharedString::from(format!("warn-{}", field.key)))
             .aria_label(format!("{}: {text}", label(field.key)))
             .role(if self.announce.is_none() {
@@ -61,7 +69,6 @@ impl Editor {
             } else {
               Role::Label
             })
-            .child(text)
             .test_support(),
         )
         .when_some(fix.filter(|_| !self.saving), |row, color| {
@@ -132,30 +139,49 @@ impl Mako {
     let graph = panel(p)
       .child(
         panel_header(p)
-          .child(div().text_color(p.strong).child("CPU"))
+          .justify_between()
+          .child(panel_title(Some(&ui::icon::CPU), "CPU", p))
           .child(div().text_color(p.good).child("Live")),
       )
+      .child(graph("sample-graph", lines, look, Default::default(), p).h(px(130.0)))
       .child(
         div()
+          .px(ui::gap::EDGE)
           .py(ui::gap::ROW)
-          .child(graph("sample-graph", lines, look, Default::default(), p).h(px(130.0)))
-          .child(
-            div()
-              .pt(ui::gap::WORD)
-              .px(ui::gap::EDGE)
-              .text_color(p.muted)
-              .child("c0   62%"),
-          ),
+          .child(meter("c0", 62.0, "62%", p)),
       );
+    let cells = |row: Div, host: Div, source: Div| {
+      row
+        .child(table::cell(0.5, 20.0, 8.0).child(host))
+        .child(table::cell(0.5, 8.0, 20.0).child(source))
+    };
+    let host = |name: &'static str, color| {
+      div()
+        .flex()
+        .gap(ui::gap::WORD)
+        .items_center()
+        .text_color(p.strong)
+        .child(ui::icon::dot(ui::icon::SMALL, color))
+        .child(name)
+    };
+    let source = |source: SourceType| div().flex().child(ui::badge(source.to_string(), p.source(source)));
     let table = panel(p)
-      .child(div().p(px(8.0)).text_color(p.muted).child("Host"))
-      .child(div().p(px(8.0)).child("media-box"))
-      .child(div().p(px(8.0)).bg(p.wash).child("nas-01   TrueNAS API"))
-      .child(div().p(px(8.0)).text_color(p.accent_ink).child("Open the log"));
+      .child(cells(table::head(p), div().child("Host"), div().child("Source")))
+      .child(cells(
+        table::row(p),
+        host("media-box", p.gems[1]),
+        source(SourceType::Agent),
+      ))
+      .child(cells(
+        table::last_row(p).bg(p.wash),
+        host("nas-01", p.gems[0]),
+        source(SourceType::TrueNas),
+      ));
     let controls = div()
       .flex()
       .flex_wrap()
-      .gap(px(8.0))
+      .gap(ui::gap::WORD)
+      .items_center()
       .child(button("example-button", "Button", p).tab_stop(false).child("Button"))
       .child(ui::choices(
         [
@@ -165,47 +191,69 @@ impl Mako {
         false,
         p,
       ))
-      .child(div().border_2().border_color(p.line).p(px(8.0)).child("A field"));
-    let states = div().flex().flex_wrap().gap(px(12.0)).children(
-      [
-        (p.good, "+ Connected"),
-        (p.warn, "! Update"),
-        (p.bad, "− Failed"),
-        (p.text, "Text on Page"),
-      ]
-      .map(|(color, label)| div().text_color(color).child(label)),
-    );
+      .child(
+        frame(&editor.sample_field, p)
+          .flex()
+          .flex_auto()
+          .items_center()
+          .px(ui::gap::ROW)
+          .w(p.text_width(120.0))
+          .child("A field"),
+      );
+    let state = Row {
+      is_picked: true,
+      ..Row::default()
+    };
+    let list = layer::surface(p).p(ui::gap::WORD).children([
+      menu::row("example-picked", "A list that opens", state, p)
+        .tab_stop(false)
+        .child("A list that opens"),
+      menu::row("example-row", "Another choice", Row::default(), p)
+        .tab_stop(false)
+        .child("Another choice"),
+    ]);
+    let link = text_link("example-link", "Open the log", p).tab_stop(false);
+    let notice = notice::notice(
+      "example-notice",
+      Tone::Warning,
+      "A notice that needs a look",
+      ["Normal text stands under it."],
+      p,
+    )
+    // Nothing happened, so a screen reader must not read it out.
+    .role(Role::Group)
+    .child(div().flex().child(link));
+    let states = div()
+      .flex()
+      .flex_wrap()
+      .gap(ui::gap::ROW)
+      .items_center()
+      .children(
+        [(p.good, "Connected"), (p.warn, "Update"), (p.bad, "Failed")].map(|(ink, text)| ui::badge(text, (ink, ink))),
+      )
+      .child("Text on Page");
     div()
       .flex()
       .flex_col()
-      .gap(px(8.0))
+      .gap(ui::gap::WORD)
       .child(div().text_color(self.palette.muted).child(format!(
         "Sample of {}. The rest of the window keeps the theme in use",
         editor.label
       )))
       .child(
-        div()
+        panel(p)
           .id("theme-sample")
           .role(Role::Image)
           .aria_label("Sample of the theme, with a graph, a table, buttons and notices")
-          .flex()
-          .flex_col()
-          .gap(px(16.0))
-          .p(px(16.0))
           .bg(p.ground)
+          .gap(ui::gap::GROUP)
+          .p(ui::gap::GROUP)
           .text_color(p.text)
           .child(graph)
           .child(table)
           .child(controls)
-          .child(
-            div()
-              .bg(p.panel)
-              .border_2()
-              .border_color(p.warn)
-              .text_color(p.warn)
-              .p(px(8.0))
-              .child("A notice that needs a look"),
-          )
+          .child(notice)
+          .child(list)
           .child(states)
           .test_support(),
       )
