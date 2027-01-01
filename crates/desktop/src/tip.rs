@@ -215,6 +215,9 @@ fn values(
   let list = panel(palette)
     .id("graph-tip")
     .aria_label(label)
+    .border_1()
+    .border_color(palette.line)
+    .rounded(ui::corner::FLOATING)
     .shadow(ui::shadow::soft(palette.shadow))
     .line_height(relative(1.25))
     .max_w(px(widest))
@@ -226,7 +229,7 @@ fn values(
     .whitespace_nowrap()
     .child(
       heading(time, 10.0, palette)
-        .border_b_2()
+        .border_b_1()
         .border_color(palette.grid)
         .mb(px(4.0))
         .pb(px(6.0)),

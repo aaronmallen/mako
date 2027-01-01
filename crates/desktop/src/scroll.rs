@@ -14,7 +14,7 @@ use gpui_kit::{
   px,
 };
 
-use crate::palette::Palette;
+use crate::{palette::Palette, ui};
 
 /// The space around the block at rest.
 const INSET: f32 = 3.0;
@@ -30,6 +30,7 @@ pub const WIDTH: f32 = 16.0;
 pub struct Across {
   area: Stateful<Div>,
   fill: bool,
+  foot: bool,
   handle: Option<ScrollHandle>,
   id: ElementId,
 }
@@ -39,6 +40,7 @@ impl Across {
     Self {
       area,
       fill: false,
+      foot: false,
       handle: None,
       id: id.into(),
     }
@@ -47,6 +49,12 @@ impl Across {
   /// Let the table grow with the other boxes of its row.
   pub fn fill(mut self) -> Self {
     self.fill = true;
+    self
+  }
+
+  /// Keeps the bar and the cut edge of the table clear of the round corners at the foot of a section.
+  pub fn foot(mut self) -> Self {
+    self.foot = true;
     self
   }
 
@@ -64,6 +72,8 @@ impl RenderOnce for Across {
       own.read(cx).clone()
     });
     let is_cut = handle.max_offset().x > px(0.0);
+    let bar = px(if is_cut { WIDTH } else { 0.0 });
+    let room = if self.foot && is_cut { ui::corner::SECTION } else { bar };
     div()
       .flex()
       .flex_col()
@@ -80,9 +90,14 @@ impl RenderOnce for Across {
       .child(
         div()
           .flex_none()
-          .h(px(if is_cut { WIDTH } else { 0.0 }))
-          .relative()
-          .child(Bar::new(self.id, Axis::Horizontal, handle)),
+          .h(room)
+          .when(self.foot, |foot| foot.px(ui::gap::EDGE))
+          .child(
+            div()
+              .h(bar)
+              .relative()
+              .child(Bar::new(self.id, Axis::Horizontal, handle)),
+          ),
       )
   }
 }

@@ -1,14 +1,18 @@
 use gpui_kit::{
   App, Div, ElementId, FontWeight, InteractiveElement, MouseButton, ParentElement, Rgba, Role, SharedString, Stateful,
-  StatefulInteractiveElement, Styled, Toggled, div, prelude::FluentBuilder, px, relative,
+  StatefulInteractiveElement, Styled, Toggled, div, prelude::FluentBuilder, px,
 };
 
+pub use crate::ui::{
+  bar::{bar, meter},
+  section::{heading, panel, panel_header, panel_title},
+};
 use crate::{
   icon::arrow,
   palette::Palette,
   ui::{
     self,
-    icon::{Icon, LARGE, MEDIUM, dot, icon},
+    icon::{MEDIUM, dot},
   },
 };
 
@@ -41,16 +45,6 @@ pub fn badge(text: impl Into<SharedString>, (edge, ink): (Rgba, Rgba)) -> Div {
     .text_size(ui::text::BADGE)
     .whitespace_nowrap()
     .child(text.into())
-}
-
-pub fn bar(percent: f64, palette: &Palette) -> Div {
-  let share = (percent / 100.0).clamp(0.0, 1.0) as f32;
-  div()
-    .bg(palette.grid)
-    .flex_1()
-    .h(px(8.0))
-    .min_w(px(0.0))
-    .child(div().bg(palette.accent).h_full().w(relative(share)))
 }
 
 /// A flat 44 pixel button. The label is what a screen reader says. A click leaves the focus where it was.
@@ -107,14 +101,6 @@ pub fn gem_button(
     .child(dot(MEDIUM, color))
 }
 
-pub fn heading(text: impl Into<SharedString>, size: f32, palette: &Palette) -> Div {
-  strong(div())
-    .line_height(relative(1.5))
-    .text_color(palette.strong)
-    .text_size(palette.text_size(size * 1.5))
-    .child(text.into())
-}
-
 /// A button that looks like underlined text.
 pub fn link(id: String, label: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
   let label = label.into();
@@ -128,67 +114,11 @@ pub fn link(id: String, label: impl Into<SharedString>, palette: &Palette) -> St
     .child(label)
 }
 
-/// A name, a bar and a value on one row.
-pub fn meter(name: impl Into<SharedString>, percent: f64, value: impl Into<SharedString>, palette: &Palette) -> Div {
-  div()
-    .flex()
-    .flex_wrap()
-    .gap(px(12.0))
-    .items_center()
-    .child(
-      div()
-        .max_w(palette.text_width(180.0))
-        .min_w(palette.text_width(80.0))
-        .text_color(palette.muted)
-        .child(name.into()),
-    )
-    .child(bar(percent, palette))
-    .child(
-      div()
-        .flex_none()
-        .min_w(palette.text_width(150.0))
-        .text_right()
-        .max_w_full()
-        .child(value.into()),
-    )
-}
-
 /// Opens a page in the browser.
 pub fn open_page(url: &str, cx: &mut App) {
   #[cfg(test)]
   cx.default_global::<Opened>().0.push(url.to_owned());
   cx.open_url(url);
-}
-
-pub fn panel(palette: &Palette) -> Div {
-  div()
-    .bg(palette.panel)
-    .border_2()
-    .border_color(palette.line)
-    .flex()
-    .flex_col()
-    .min_w(px(0.0))
-}
-
-pub fn panel_header(palette: &Palette) -> Div {
-  div()
-    .border_b_2()
-    .border_color(palette.grid)
-    .flex()
-    .flex_wrap()
-    .gap(px(12.0))
-    .items_center()
-    .px(px(20.0))
-    .py(px(12.0))
-}
-
-pub fn panel_title(symbol: Option<&'static Icon>, text: impl Into<SharedString>, palette: &Palette) -> Div {
-  div()
-    .flex()
-    .gap(px(12.0))
-    .items_center()
-    .children(symbol.map(|symbol| icon(symbol, LARGE, palette.accent_ink)))
-    .child(heading(text, 13.0, palette))
 }
 
 /// A line of text that breaks only between its parts. A part with a number has room for this many characters, so that a

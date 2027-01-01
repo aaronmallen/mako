@@ -27,8 +27,11 @@ use crate::{
   long_page::{self, LongPage},
   palette::Palette,
   scroll,
-  ui::icon::{MEDIUM, dot},
-  widget::{button, heading, link, panel},
+  ui::{
+    icon::{MEDIUM, dot},
+    section::{Piece, piece},
+  },
+  widget::{button, heading, link},
 };
 
 /// What the README says about an agent that may read Docker.
@@ -445,19 +448,20 @@ impl Mako {
     let palette = &self.palette;
     let page = &self.lookup.page;
     let frame = |part: Div| {
-      let part = part.border_color(palette.line).border_x_2();
       div()
         .px(px(24.0))
         .w_full()
         .child(div().max_w(px(1312.0)).mx_auto().w_full().child(part))
     };
     if index > page.rows().len() {
-      let foot = panel(palette).border_t_0().h(px(2.0));
-      return div().pb(px(24.0)).child(frame(foot)).into_any_element();
+      return div()
+        .pb(px(24.0))
+        .child(frame(piece(Piece::Foot, palette)))
+        .into_any_element();
     }
-    let part = || panel(palette).border_y_0();
     if index > 0 {
-      return frame(part().child(self.lookup_row(&page.rows()[index - 1], is_wide, cx))).into_any_element();
+      return frame(piece(Piece::Middle, palette).child(self.lookup_row(&page.rows()[index - 1], is_wide, cx)))
+        .into_any_element();
     }
     div()
       .flex()
@@ -482,7 +486,7 @@ impl Mako {
             )),
         ),
       )
-      .child(frame(part().border_t_2().child(self.lookup_head(cx))))
+      .child(frame(piece(Piece::Top, palette).child(self.lookup_head(cx))))
       .into_any_element()
   }
 

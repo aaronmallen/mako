@@ -35,8 +35,8 @@ fn line_at(height: f32, share: f32) -> f32 {
 /// Two hosts whose CPU never moves, at 30% and 60%. Neither has a GPU, and their names fill a few lines.
 fn steady_hosts() -> Vec<HostState> {
   [
-    ("the-old-tower-under-the-stairs-of-the-house", 30.0),
-    ("the-small-box-behind-the-television-upstairs", 60.0),
+    ("the-old-tower-under-the-stairs-of-the-house-by-the-lake", 30.0),
+    ("the-small-box-behind-the-television-upstairs-by-the-door", 60.0),
   ]
   .map(|(name, cpu)| {
     let now = mako_model::now();
@@ -83,7 +83,7 @@ fn it_ends_the_graphs_of_a_row_at_one_height() {
     let (panel, tabs) = (stage.area("graph-Load"), stage.area("tabs-Load"));
     let (above, below) = (stage.area("Above: Load"), stage.area("Below: Load"));
     assert_eq!(above.top() - tabs.bottom(), px(6.0));
-    assert_eq!(panel.bottom() - below.bottom(), px(8.0));
+    assert_eq!(panel.bottom() - below.bottom(), px(6.0));
     stage.release(gpui_kit::point(px(2.0), px(2.0)));
     stage.drag("Load", "Memory", "");
     stage.drag("GPU", "Memory", "");
@@ -146,7 +146,7 @@ fn it_marks_the_lines_of_a_graph_that_grew() {
     stage.turn_options(OptionsPage::Graphs);
     stage.click(SharedString::from(format!("Graph smoothing: {smoothing}")));
     stage.press(&["m"]);
-    for width in [1000.0, 800.0] {
+    for width in [1000.0, 840.0] {
       stage.resize(width, 1500.0);
       let area = stage.area("chart-CPU");
       let height = f32::from(area.size.height);

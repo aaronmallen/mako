@@ -4,6 +4,7 @@ use gpui_kit::{CursorStyle, Render, canvas};
 use mako_config::Place;
 
 use super::*;
+use crate::ui::corner;
 
 #[derive(Default)]
 pub(super) struct Drag {
@@ -163,8 +164,9 @@ impl Mako {
         .text_center()
         .whitespace_normal()
         .min_w(px(0.0))
-        .border_2()
+        .border_1()
         .border_dashed()
+        .rounded(corner::BOX)
         .p(px(4.))
         .text_size(palette.text_size(19.0))
         .map(|zone| {
@@ -215,6 +217,8 @@ impl Mako {
       .top(bar)
       .bg(palette.panel)
       .overflow_hidden()
+      .rounded_b(corner::SECTION)
+      .when(bar == px(0.), |cover| cover.rounded_t(corner::SECTION))
       .child(places.top(top - bar).bottom(bottom))
   }
 

@@ -949,7 +949,11 @@ impl Mako {
               .flatten(),
           ),
       );
-    panel(palette).child(scroll::Across::new("servers-bar", table).track(&self.servers.table))
+    panel(palette).child(
+      scroll::Across::new("servers-bar", table)
+        .track(&self.servers.table)
+        .foot(),
+    )
   }
 
   /// Shows the hosts as a change left them, even while Mako is paused.

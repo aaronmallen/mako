@@ -1,11 +1,14 @@
 use gpui_kit::{
-  Context, Div, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, div,
-  prelude::FluentBuilder, px, relative,
+  Context, Div, ParentElement, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, div, px,
 };
 use mako_monitor::LeftKey;
 
 use crate::{
   app::Mako,
+  ui::{
+    notice::{Tone, words},
+    row::{lined, row},
+  },
   widget::{button, panel},
 };
 
@@ -51,38 +54,20 @@ impl Mako {
     let dismiss = |id: SharedString, name: String, label: &'static str| {
       button(id, name, palette).flex_none().px(px(16.0)).child(label)
     };
-    let row = || {
-      div()
-        .border_color(palette.grid)
-        .flex()
-        .flex_wrap()
-        .gap_x(px(20.0))
-        .gap_y(px(12.0))
-        .items_center()
-        .px(px(20.0))
-        .py(px(14.0))
-    };
-    let count = row()
-      .border_b_2()
-      .py(px(10.0))
-      .child(
-        div()
-          .flex_1()
-          .text_color(palette.warn)
-          .child(format!("{} notices about keys in TrueNAS", shown.len())),
+    let count = (last > 0).then(|| {
+      let title = format!("{} notices about keys in TrueNAS", shown.len());
+      let dismiss = dismiss(
+        "dismiss-keys".into(),
+        "Dismiss all notices about keys".into(),
+        "Dismiss all",
       )
-      .child(
-        dismiss(
-          "dismiss-keys".into(),
-          "Dismiss all notices about keys".into(),
-          "Dismiss all",
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-          this.servers.key_notices.shown.clear();
-          cx.notify();
-        }))
-        .test_support(),
-      );
+      .on_click(cx.listener(|this, _, _, cx| {
+        this.servers.key_notices.shown.clear();
+        cx.notify();
+      }))
+      .test_support();
+      row(words(Tone::Warning, title, palette), dismiss, palette)
+    });
     let notices = shown.iter().enumerate().map(|(at, notice)| {
       let LeftKey {
         address,
@@ -106,47 +91,23 @@ impl Mako {
           ),
         )
       };
-      row()
-        .when(at < last, |row| row.border_b_2())
-        .child(
-          div()
-            .flex()
-            .flex_auto()
-            .flex_col()
-            .gap(px(4.0))
-            .line_height(relative(1.4))
-            .w(palette.text_width(320.0))
-            .min_w(px(0.0))
-            .max_w_full()
-            .child(div().text_color(palette.warn).child(title))
-            .child(text)
-            .children(
-              notice
-                .error
-                .clone()
-                .map(|error| div().text_color(palette.bad).child(error)),
-            ),
-        )
-        .child(
-          dismiss(
-            format!("dismiss-key-{at}").into(),
-            format!("Dismiss the notice about {address}"),
-            "Dismiss",
-          )
-          .on_click(cx.listener(move |this, _, _, cx| {
-            this.servers.key_notices.shown.retain(|notice| notice.id != id);
-            cx.notify();
-          }))
-          .test_support(),
-        )
-        .into_any_element()
+      let error = notice.error.clone();
+      let text = words(Tone::Warning, title, palette)
+        .child(text)
+        .children(error.map(|error| div().text_color(palette.bad).child(error)));
+      let dismiss = dismiss(
+        format!("dismiss-key-{at}").into(),
+        format!("Dismiss the notice about {address}"),
+        "Dismiss",
+      )
+      .on_click(cx.listener(move |this, _, _, cx| {
+        this.servers.key_notices.shown.retain(|notice| notice.id != id);
+        cx.notify();
+      }))
+      .test_support();
+      row(text, dismiss, palette)
     });
-    Some(
-      panel(palette)
-        .border_color(palette.warn)
-        .when(last > 0, |panel| panel.child(count))
-        .children(notices),
-    )
+    Some(panel(palette).children(lined(count.into_iter().chain(notices), palette)))
   }
 }
 

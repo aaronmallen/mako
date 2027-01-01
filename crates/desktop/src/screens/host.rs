@@ -39,7 +39,10 @@ use crate::{
   icon::metric as metric_icon,
   scroll,
   tip::{Mark, Pointer, Values, tip},
-  ui::icon::{self, Icon, LARGE, dot, icon},
+  ui::{
+    self,
+    icon::{self, Icon, LARGE, dot, icon},
+  },
   widget::{
     arrows, bar, button, count, heading, meter, panel, panel_header, panel_title, parts, segment, strong, toggled,
   },
@@ -1474,8 +1477,10 @@ impl Mako {
           .aria_label("Panels in this box")
           .flex()
           .flex_wrap()
-          .border_b_2()
-          .border_color(palette.grid)
+          .gap(ui::gap::TIGHT)
+          // The fill of a tab stays clear of the round corners of its box.
+          .pt(ui::gap::WORD)
+          .px(ui::gap::WORD)
           .children(tabs.into_iter().map(|tab| {
             let selected = tab == open;
             let label = panel_name(tab, Some(snapshot));
@@ -1493,25 +1498,13 @@ impl Mako {
               .gap(px(10.0))
               .min_w(palette.text_width(120.0))
               .min_h(px((48.0 * self.text_scale).max(48.0)))
-              .border_r_2()
-              .border_color(palette.line)
+              .rounded(ui::corner::FULL)
               .text_size(palette.text_size(20.0))
               .text_color(ink)
               .when(selected, |tab| tab.bg(palette.wash))
               .hover(move |style| style.bg(palette.wash).text_color(palette.text))
               .relative()
               .focus_visible(move |style| style.border(px(3.0)).border_color(palette.accent))
-              .when(selected, |tab| {
-                tab.child(
-                  div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(3.0))
-                    .bg(palette.accent),
-                )
-              })
               .on_click(cx.listener(move |this, _, window, cx| {
                 this.host_screen.open(tab);
                 if this.host_screen.is_typing(window, cx) && tab != Panel::Tasks {
@@ -2082,6 +2075,8 @@ impl Mako {
       div()
         .relative()
         .flex_1()
+        // The bar at the right stays clear of the round corner.
+        .when(!capped, |list| list.mb(ui::corner::SECTION))
         .min_h(px(if self.is_sized(Panel::Tasks) { LEAST_LIST } else { 320.0 }))
         .child(screen.give(Panel::Tasks, LEAST_LIST))
         .child(
@@ -2095,10 +2090,7 @@ impl Mako {
         )
         .child(scroll::upright_bar("task-list-bar", &screen.task_scroll))
     } else {
-      div().child(scroll::Across::new(
-        "tasks-bar",
-        div().id("tasks").child(table.child(list)),
-      ))
+      div().child(scroll::Across::new("tasks-bar", div().id("tasks").child(table.child(list))).foot())
     };
     self
       .panel_box(Panel::Tasks, snapshot, cx)

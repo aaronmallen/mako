@@ -12,7 +12,7 @@ use std::{
 
 use gpui_kit::{
   AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement,
-  IntoElement, ListOffset, ParentElement, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Task,
+  IntoElement, ListOffset, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Task,
   TestSupportExt, Window,
   base::input::InputEvent,
   component::input::{Input, InputState},
@@ -37,6 +37,10 @@ use crate::{
   long_page::{self, LongPage},
   palette::Palette,
   screens::Screen,
+  ui::{
+    self,
+    notice::{Tone, buttons, notice},
+  },
   widget::{arrows, button, heading, panel_header},
 };
 
@@ -815,7 +819,14 @@ impl Mako {
     let state_box = state.blank.as_ref().map(|(title, body)| {
       let last = host.look().is_some().then(|| self.last_look(host));
       let body = format!("{body} {}", last.unwrap_or_default());
-      notice("log-state", title, body.trim(), palette.line, palette.strong).test_support()
+      placed(notice(
+        "log-state",
+        Tone::Plain,
+        title.clone(),
+        [body.trim().to_owned()],
+        palette,
+      ))
+      .test_support()
     });
     if let Some(problem) = &log.problem {
       let (title, body) = unread(name, problem);
@@ -824,14 +835,12 @@ impl Mako {
         .children(state_box)
         .when(!self.docs_folder.has_folder_problem(), |head| {
           head.child(
-            notice("log-problem", &title, &body, palette.warn, palette.warn)
+            placed(notice("log-problem", Tone::Warning, title, [body], palette))
               .when(is_question, |notice| {
-                notice.child(
-                  button("docs-answer", "Open Servers", palette)
-                    .on_click(cx.listener(|this, _, window, cx| this.go(Screen::Servers, window, cx)))
-                    .child("Open Servers")
-                    .test_support(),
-                )
+                notice.child(buttons([button("docs-answer", "Open Servers", palette)
+                  .on_click(cx.listener(|this, _, window, cx| this.go(Screen::Servers, window, cx)))
+                  .child("Open Servers")
+                  .test_support()]))
               })
               .test_support(),
           )
@@ -840,13 +849,13 @@ impl Mako {
     }
     let head = head.when(log.found.is_none(), |head| {
       head.children(log.gap.as_ref().map(|_| {
-        notice(
+        placed(notice(
           "log-gone",
+          Tone::Warning,
           "The entry you came for is no longer in this log",
-          "It was deleted meanwhile. The log shows the day it was on.",
-          palette.warn,
-          palette.strong,
-        )
+          ["It was deleted meanwhile. The log shows the day it was on."],
+          palette,
+        ))
         .test_support()
       }))
     });
@@ -902,12 +911,12 @@ impl Mako {
         let body = format!(
           "{reason} The entries so far show below. New changes wait in Mako and go into the file once it can be written."
         );
-        notice("log-unwritten", &title, &body, palette.warn, palette.warn).test_support()
+        placed(notice("log-unwritten", Tone::Warning, title, [body], palette)).test_support()
       }))
       .children(failure.map(|reason| {
         let title = format!("Entries may be missing from the log of {name}");
         let body = missing(reason, self.fetched(name).as_ref());
-        notice("log-missing", &title, &body, palette.warn, palette.warn).test_support()
+        placed(notice("log-missing", Tone::Warning, title, [body], palette)).test_support()
       }))
       .children(self.fetched(name).filter(|fetched| fetched.entries >= MANY).map(|fetched| {
         let text = progress(name, &fetched);
@@ -1910,25 +1919,9 @@ fn news(old: &[Arc<Thing>], new: &[Arc<Thing>], find: &Find) -> usize {
     .count()
 }
 
-/// A box that says what is wrong, or why there is no log.
-fn notice(id: &'static str, title: &str, body: &str, line: Rgba, ink: Rgba) -> Stateful<Div> {
-  div()
-    .id(id)
-    .aria_label(format!("{title}. {body}"))
-    .border_2()
-    .border_color(line)
-    .flex()
-    .flex_col()
-    .gap(px(6.0))
-    .items_start()
-    .line_height(relative(1.4))
-    .mt(px(12.0))
-    .mx(px(20.0))
-    .px(px(16.0))
-    .py(px(12.0))
-    .role(Role::Alert)
-    .child(div().max_w_full().text_color(ink).child(title.to_owned()))
-    .child(div().max_w_full().child(body.to_owned()))
+/// Gives a notice its place between the other parts of the log.
+fn placed(notice: Stateful<Div>) -> Stateful<Div> {
+  notice.mt(ui::gap::ROW).mx(ui::gap::EDGE)
 }
 
 /// The package that a line about software names.

@@ -22,7 +22,7 @@ use mako_config::DocsTab;
 use mako_docs::{Notes, Problem, Saved, notes::STARTER};
 use mako_monitor::{HostState, LogOf};
 
-use super::{LogPlace, blank};
+use super::LogPlace;
 use crate::{
   app::Mako,
   diagram::drawings::Drawings,
@@ -31,6 +31,7 @@ use crate::{
   markdown::{Document, View},
   screens::Screen,
   scroll,
+  ui::empty::empty,
   updates::Action,
   widget::{button, heading, link, panel, panel_header, segment},
 };
@@ -245,7 +246,7 @@ impl Mako {
       (Some(edit), _) => panel.child(self.notes_editor(edit, cx)),
       (None, Some(Ok(seen))) => panel.child(self.notes_read(seen, cx)),
       (None, Some(Err(problem))) => panel.child(self.notes_blocked(host, problem, cx)),
-      (None, None) => panel.child(blank("notes-waiting", "Reading the notes…", "", palette)),
+      (None, None) => panel.child(empty("notes-waiting", "Reading the notes…", "", palette).test_support()),
     }
   }
 

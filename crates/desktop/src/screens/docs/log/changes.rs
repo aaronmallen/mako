@@ -11,8 +11,10 @@ use super::{super::Leave, *};
 use crate::{
   screens::agent_update::is_refused,
   scroll,
-  ui::icon::{SMALL, dot},
-  widget::panel,
+  ui::{
+    icon::{SMALL, dot},
+    section::{Piece, piece},
+  },
 };
 
 /// How long logs gather between two that show, since each time joins and sorts all of them.
@@ -761,8 +763,7 @@ impl Mako {
         })
         .children(self.changes_warnings())
         .child(
-          panel(palette)
-            .border_b_0()
+          piece(Piece::Top, palette)
             .py(px(12.0))
             .child(self.changes_filters(cx))
             .children(self.changes_less(cx))
@@ -776,8 +777,7 @@ impl Mako {
         )
     } else if index > log.page.rows().len() {
       part.pb(px(24.0)).child(
-        panel(palette)
-          .border_t_0()
+        piece(Piece::Foot, palette)
           .px(px(20.0))
           .py(px(12.0))
           .text_color(palette.muted)
@@ -795,11 +795,7 @@ impl Mako {
           ),
       )
     } else {
-      part.child(
-        panel(palette)
-          .border_y_0()
-          .child(self.log_row(LogPlace::Changes, index - 1, cx)),
-      )
+      part.child(piece(Piece::Middle, palette).child(self.log_row(LogPlace::Changes, index - 1, cx)))
     };
     frame.child(body).into_any_element()
   }
@@ -987,7 +983,7 @@ impl Mako {
     } else {
       return None;
     };
-    Some(notice("changes-warning", title, &body, palette.warn, palette.warn).test_support())
+    Some(notice("changes-warning", Tone::Warning, title, [body], palette).test_support())
   }
 
   /// Starts a round that reads nothing, and returns what brings it a log with this many changes of a host. Dropping that ends the round.

@@ -17,12 +17,13 @@ use mako_config::SourceType;
 use mako_model::{Look, Package, Source};
 use mako_monitor::HostState;
 
-use super::{DocsState, blank};
+use super::DocsState;
 use crate::{
   app::Mako,
   format,
   long_page::{self, LongPage},
   palette::Palette,
+  ui::empty::empty,
   widget::{button, heading, panel_header},
 };
 
@@ -76,7 +77,7 @@ impl Mako {
     let head = div().child(panel_header(palette).child(heading("Software", 13.0, palette)));
     if let Some((title, body, goes_live)) = no_list(host, state, shown) {
       return head
-        .child(blank("no-software", &title, &body, palette))
+        .child(empty("no-software", title, body, palette).test_support())
         .when(goes_live, |head| {
           head.child(
             div().flex().pb(px(32.0)).px(px(20.0)).child(

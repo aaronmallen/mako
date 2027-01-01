@@ -16,7 +16,14 @@ use mako_model::{CheckError, Edit, EditRefusal, Instruction, Item, ItemId, ListK
 use mako_monitor::{AskNow, ChangeNews, WatcherState};
 
 use super::Page;
-use crate::{app::Mako, leave::Way, palette::Palette, screens::Screen, widget::button};
+use crate::{
+  app::Mako,
+  leave::Way,
+  palette::Palette,
+  screens::Screen,
+  ui::{self, notice::Tone},
+  widget::button,
+};
 
 /// How long "Saved" shows beside the title of a part.
 const SAVED: i64 = 4000;
@@ -689,12 +696,11 @@ impl Mako {
     };
     let panes = theirs.and_then(|theirs| form.fields.compare(theirs, cx));
     let words = notice.words(form, theirs.is_some() && panes.is_none());
-    let color = match (notice, words.is_bad) {
-      (Notice::Discard, _) => palette.line,
-      (_, true) => palette.bad,
-      (_, false) => palette.warn,
+    let tone = match (notice, words.is_bad) {
+      (Notice::Discard, _) => Tone::Plain,
+      (_, true) => Tone::Bad,
+      (_, false) => Tone::Warning,
     };
-    let spoken = format!("{}. {}", words.title, words.body.join(" "));
     let buttons = words.buttons.iter().enumerate().map(|(index, (label, press))| {
       let press = *press;
       button(SharedString::from(format!("notice-{label}")), *label, palette)
@@ -713,55 +719,26 @@ impl Mako {
         div()
           .id(("notice-pane", index))
           .aria_label(format!("{title}: {text}"))
-          .border_2()
-          .border_color(palette.grid)
           .flex()
           .flex_auto()
           .flex_col()
-          .gap(px(4.0))
+          .gap(ui::gap::TIGHT)
           .w(palette.text_width(220.0))
           .min_w(px(0.0))
           .max_w_full()
-          .px(px(12.0))
-          .py(px(8.0))
-          .child(
-            div()
-              .text_color(palette.muted)
-              .text_size(palette.text_size(18.0))
-              .child(title),
-          )
+          .child(div().text_color(palette.muted).text_size(ui::text::HINT).child(title))
           .children(text.lines().map(|line| div().child(line.to_owned())))
           .test_support()
       });
-      div().flex().flex_wrap().gap(px(12.0)).children(panes)
+      div().flex().flex_wrap().gap(ui::gap::GROUP).children(panes)
     });
-    div()
-      .id("alert-form-notice")
-      .aria_label(spoken)
-      .border_2()
-      .border_color(color)
-      .flex()
-      .flex_col()
-      .gap(px(8.0))
-      .px(px(14.0))
-      .py(px(12.0))
-      .role(Role::Alert)
+    ui::notice::notice("alert-form-notice", tone, words.title, words.body, palette)
       .test_support()
       .track_focus(&form.notice_focus)
       .relative()
       .child(self.scroll_into_view(&form.notice_hides))
-      .child(
-        div()
-          .text_color(if *notice == Notice::Discard {
-            palette.strong
-          } else {
-            color
-          })
-          .child(words.title),
-      )
-      .children(words.body.into_iter().map(|line| div().child(line)))
       .children(panes)
-      .child(div().flex().flex_wrap().gap(px(8.0)).children(buttons))
+      .child(ui::notice::buttons(buttons))
   }
 
   fn press_notice(&mut self, press: Press, window: &mut Window, cx: &mut Context<Self>) {

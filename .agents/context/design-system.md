@@ -83,6 +83,36 @@ color it takes that of the text around it, also under the pointer.
   `tests/icons.rs` saves.
 - The signs of approvals, the pen and the arrows are still pixel drawings, in `crates/desktop/src/icon.rs`.
 
+## Parts
+
+Each takes the palette last. `widget.rs` gives the older ones under their old names too.
+
+| Part                                         | For                                                                   |
+| -------------------------------------------- | --------------------------------------------------------------------- |
+| `section::panel`                             | A section of a page                                                   |
+| `section::panel_header`                      | The head of a section, with a line under it                           |
+| `section::panel_title`                       | The icon and the title in a head                                      |
+| `section::piece(Piece::Top, ..)`             | One part of a section whose rows are drawn one by one                 |
+| `section::boxed(edge, ..)`                   | A box inside a section, with an edge in this color                    |
+| `row::row(words, aside, ..)`                 | A row with words, and something at its right                          |
+| `row::words(name, hint, ..)`                 | The name of a row with a hint under it                                |
+| `row::lined(rows, ..)`                       | Rows with a line between them, and none under the last                |
+| `table::head`, `row`, `last_row`, `cell`     | A table. `last_row` is for a row with a fill at the foot of a section |
+| `empty::empty(id, title, body, ..)`          | What stands where there is nothing to list                            |
+| `bar::bar(percent, ..)`, `bar::colored`      | A bar in `accent`, or in a color of its own                           |
+| `bar::meter(name, percent, value, ..)`       | A name, a bar and a value on one row                                  |
+| `notice::notice(id, tone, title, lines, ..)` | A box that says what is wrong. A screen reader reads it at once       |
+| `notice::buttons(..)`                        | The buttons of a notice, its last child                               |
+| `notice::waiting(id, text, ..)`              | A line about something that goes on by itself, with a dashed edge     |
+| `notice::words(tone, title, ..)`             | The words of a notice that is a row of a section                      |
+
+**gpui cuts to a rectangle, not to round corners.** What fills a section to its edge shows outside the corners. So:
+
+- A table that scrolls sideways at the foot of a section is an `Across` with `.foot()`.
+- A row that gets a fill and can be the last of a section is a `last_row` there.
+- A list that is drawn in pieces ends with `Piece::Foot`, which is as tall as the corners.
+- Tabs at the top of a section stand `gap::WORD` from its edges.
+
 ## When to add one
 
 - **A part:** when two screens draw the same thing, or when one screen needs a border, a corner, a shadow or a text

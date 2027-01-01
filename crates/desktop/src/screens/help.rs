@@ -180,26 +180,29 @@ impl Mako {
         ),
       )
       .child(
-        section("Keys").child(crate::scroll::Across::new(
-          "keys-bar",
-          div().id("keys").child(
-            div()
-              .min_w(palette.text_width(492.0))
-              .text_size(palette.text_size(19.0))
-              .child(
-                line(div().child("Key"), "Action", div().child("Where"))
-                  .border_t_0()
-                  .text_color(palette.muted),
-              )
-              .children(KEYS.map(|(key, action, place)| {
-                line(
-                  div().text_color(palette.accent_ink).child(key),
-                  action,
-                  div().text_color(palette.muted).child(place),
+        section("Keys").child(
+          crate::scroll::Across::new(
+            "keys-bar",
+            div().id("keys").child(
+              div()
+                .min_w(palette.text_width(492.0))
+                .text_size(palette.text_size(19.0))
+                .child(
+                  line(div().child("Key"), "Action", div().child("Where"))
+                    .border_t_0()
+                    .text_color(palette.muted),
                 )
-              })),
-          ),
-        )),
+                .children(KEYS.map(|(key, action, place)| {
+                  line(
+                    div().text_color(palette.accent_ink).child(key),
+                    action,
+                    div().text_color(palette.muted).child(place),
+                  )
+                })),
+            ),
+          )
+          .foot(),
+        ),
       )
   }
 

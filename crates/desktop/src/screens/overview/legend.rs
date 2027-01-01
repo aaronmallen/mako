@@ -439,6 +439,9 @@ impl Mako {
       .aria_label("More hosts")
       .max_h(px((height - 2.0 * EDGE).min(320.0)))
       .occlude()
+      .border_1()
+      .border_color(palette.line)
+      .rounded_none()
       .shadow(ui::shadow::soft(palette.shadow))
       .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
         // A press on the button closes the list by itself.

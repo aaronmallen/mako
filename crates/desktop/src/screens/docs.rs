@@ -24,9 +24,11 @@ use software::Software;
 use super::{Screen, agent_update::is_refused};
 use crate::{
   app::Mako,
-  format,
-  palette::Palette,
-  scroll,
+  format, scroll,
+  ui::{
+    empty::empty,
+    section::{Piece, piece},
+  },
   widget::{button, heading, link, panel, panel_header, segment},
 };
 
@@ -724,7 +726,7 @@ impl Mako {
     if let Some((title, body)) = &state.blank {
       return panel(palette)
         .child(head)
-        .child(blank("no-facts", title, body, palette));
+        .child(empty("no-facts", title.clone(), body.clone(), palette).test_support());
     }
     let is_nas = host.host().source() == SourceType::TrueNas;
     let foot = if is_nas {
@@ -778,7 +780,6 @@ impl Mako {
       (self.docs.software.page.rows().len(), self.docs.software.page.top())
     };
     let frame = |part: Div| {
-      let part = part.border_color(palette.line).border_x_2();
       div()
         .px(px(24.0))
         .w_full()
@@ -786,20 +787,21 @@ impl Mako {
     };
     if index > count {
       if !is_log && let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) {
-        let foot = panel(palette).border_t_0().child(self.software_foot(host, cx));
+        let foot = piece(Piece::Foot, palette).child(self.software_foot(host, cx));
         return div().pb(px(24.0)).child(frame(foot)).into_any_element();
       }
-      let foot = panel(palette).border_t_0().h(px(if is_log { 16.0 } else { 2.0 }));
-      return div().pb(px(24.0)).child(frame(foot)).into_any_element();
+      return div()
+        .pb(px(24.0))
+        .child(frame(piece(Piece::Foot, palette)))
+        .into_any_element();
     }
-    let part = || panel(palette).border_y_0();
     if index > 0 {
       let row = if is_log {
         self.log_row(LogPlace::Host, index - 1, cx)
       } else {
         self.software_row(index - 1, cx)
       };
-      return frame(part().child(row)).into_any_element();
+      return frame(piece(Piece::Middle, palette).child(row)).into_any_element();
     }
     let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) else {
       return div()
@@ -813,7 +815,7 @@ impl Mako {
     } else {
       ("software-top", self.software_head(host, &state, cx))
     };
-    let head = part().border_t_2().child(head.id(id).test_support());
+    let head = piece(Piece::Top, palette).child(head.id(id).test_support());
     div()
       .flex()
       .flex_col()
@@ -874,23 +876,6 @@ struct Notice {
   /// Whether it goes on with the time of the last look.
   names_look: bool,
   title: String,
-}
-
-/// Two lines in the place of a list that is not there.
-fn blank(id: &'static str, title: &str, body: &str, palette: &Palette) -> impl IntoElement + use<> {
-  div()
-    .id(id)
-    .aria_label(format!("{title}. {body}"))
-    .flex()
-    .flex_col()
-    .gap(px(8.0))
-    .line_height(relative(1.4))
-    .px(px(20.0))
-    .py(px(32.0))
-    .role(Role::Status)
-    .child(div().text_color(palette.strong).child(title.to_owned()))
-    .child(div().text_color(palette.muted).child(body.to_owned()))
-    .test_support()
 }
 
 /// The facts that a host gives, and those that could not be read.

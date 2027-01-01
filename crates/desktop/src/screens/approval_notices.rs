@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use gpui_kit::{
   Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-  StatefulInteractiveElement, Styled, TestSupportExt, Window, div, prelude::FluentBuilder, px, relative,
+  StatefulInteractiveElement, Styled, TestSupportExt, Window, prelude::FluentBuilder, px,
 };
 use mako_config::{LeftApproval, LeftReason, Settings};
 use mako_model::ApprovalId;
@@ -12,6 +12,10 @@ use mako_model::ApprovalId;
 use super::approval::Line;
 use crate::{
   app::Mako,
+  ui::{
+    notice::{self, Tone},
+    row::{lined, row},
+  },
   widget::{button, panel},
 };
 
@@ -71,17 +75,6 @@ impl Mako {
     let palette = &self.palette;
     let notices = &self.approvals.notices;
     let last = notices.left.len().checked_sub(1)?;
-    let row = || {
-      div()
-        .border_color(palette.grid)
-        .flex()
-        .flex_wrap()
-        .gap_x(px(20.0))
-        .gap_y(px(12.0))
-        .items_center()
-        .px(px(20.0))
-        .py(px(14.0))
-    };
     let count = format!("{} notices about approvals left on hosts", notices.left.len());
     let dismiss_all = button("dismiss-approvals", "Dismiss all notices about approvals", palette)
       .on_click(cx.listener(|this, _, _, cx| {
@@ -92,19 +85,7 @@ impl Mako {
       .child("Dismiss all")
       .test_support()
       .when_some(notices.dismiss_all.as_ref(), |button, focus| button.track_focus(focus));
-    let head = row()
-      .border_b_2()
-      .py(px(10.0))
-      .child(
-        div()
-          .flex_auto()
-          .w(palette.text_width(240.0))
-          .min_w(px(0.0))
-          .max_w_full()
-          .text_color(palette.warn)
-          .child(count),
-      )
-      .child(dismiss_all);
+    let head = (last > 0).then(|| row(notice::words(Tone::Warning, count, palette), dismiss_all, palette));
     let rows = notices.left.iter().enumerate().map(|(at, left)| {
       let (title, mut lines) = words(left);
       if notices.stuck.contains(&key(left)) {
@@ -126,34 +107,15 @@ impl Mako {
       .child("Dismiss")
       .test_support()
       .when_some(notices.buttons.get(at), |button, (_, focus)| button.track_focus(focus));
-      row()
-        .when(at < last, |row| row.border_b_2())
-        .child(
-          div()
-            .id(SharedString::from(format!("approval-notice-{at}")))
-            .aria_label(spoken)
-            .flex()
-            .flex_auto()
-            .flex_col()
-            .gap(px(4.0))
-            .items_start()
-            .line_height(relative(1.4))
-            .w(palette.text_width(320.0))
-            .min_w(px(0.0))
-            .max_w_full()
-            .role(Role::Status)
-            .child(div().max_w_full().min_w(px(0.0)).text_color(palette.warn).child(title))
-            .children(lines.iter().map(|line| line.draw(palette)))
-            .test_support(),
-        )
-        .child(dismiss)
+      let text = notice::words(Tone::Warning, title, palette)
+        .id(SharedString::from(format!("approval-notice-{at}")))
+        .aria_label(spoken)
+        .role(Role::Status)
+        .children(lines.iter().map(|line| line.draw(palette)))
+        .test_support();
+      row(text, dismiss, palette)
     });
-    Some(
-      panel(palette)
-        .border_color(palette.warn)
-        .when(last > 0, |panel| panel.child(head))
-        .children(rows),
-    )
+    Some(panel(palette).children(lined(head.into_iter().chain(rows), palette)))
   }
 
   /// Takes over what the settings say about approvals that are left. It returns whether that changed anything.
@@ -179,18 +141,7 @@ impl Mako {
         "Telling {} to take this Mako off its list… You can go on working.",
         owner(told)
       );
-      div()
-        .id(SharedString::from(format!("telling-{at}")))
-        .aria_label(line.clone())
-        .border_2()
-        .border_color(palette.line)
-        .border_dashed()
-        .line_height(relative(1.4))
-        .px(px(16.0))
-        .py(px(10.0))
-        .role(Role::Status)
-        .child(line)
-        .test_support()
+      notice::waiting(SharedString::from(format!("telling-{at}")), line, palette).test_support()
     });
     lines.collect()
   }

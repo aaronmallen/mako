@@ -23,16 +23,19 @@ use super::{
   agent_update::is_refused,
   sizing::{self, EdgeRow},
 };
+pub use crate::ui::table::{cell, row};
 use crate::{
   app::Mako,
   chart::{Frame, Line, Scale, chart},
   format,
   icon::metric as metric_icon,
-  palette::Palette,
   scroll,
   tip::{Mark, Pointer, Values, tip},
-  ui::icon::{self, Icon, LARGE, MEDIUM, SMALL, dot, icon},
-  widget::{arrows, bar, button, count, heading, panel, segment, strong},
+  ui::{
+    self,
+    icon::{self, Icon, LARGE, MEDIUM, SMALL, dot, icon},
+  },
+  widget::{arrows, bar, button, count, heading, panel, panel_header, panel_title, segment, strong},
 };
 
 /// The space between graphs.
@@ -324,9 +327,10 @@ impl Mako {
       div()
         .id(SharedString::from(format!("{label}: {}", name(onto))))
         .bg(palette.wash)
-        .border_2()
+        .border_1()
         .border_color(accent)
         .border_dashed()
+        .rounded(ui::corner::BOX)
         .flex()
         .items_center()
         .justify_center()
@@ -417,7 +421,7 @@ impl Mako {
         .flex_auto()
         .flex_col()
         .gap(px(16.0))
-        .px(px(24.0))
+        .px(ui::gap::EDGE)
         .py(px(20.0))
         .relative()
         .when(has_title, |graph| {
@@ -444,7 +448,7 @@ impl Mako {
     )
   }
 
-  fn host_row(&self, host: &HostState, cx: &Context<Self>) -> impl IntoElement + use<> {
+  fn host_row(&self, host: &HostState, is_last: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
     let name = host.host().name().clone();
     let is_up = host.is_up();
@@ -545,7 +549,12 @@ impl Mako {
       .map(|reading| reading.load().map_or_else(|| "n/a".into(), |load| format!("{load:.2}")));
     let wash = palette.wash;
     let is_selected = self.overview.selected.as_ref() == Some(&name);
-    row(palette)
+    let row = if is_last {
+      ui::table::last_row(palette)
+    } else {
+      row(palette)
+    };
+    row
       .id(SharedString::from(format!("host-{name}")))
       .aria_label(match (&notice, app_words.is_empty()) {
         (Some(notice), _) => format!("Open {name}, {}", notice.spoken()),
@@ -564,7 +573,7 @@ impl Mako {
       .tab_index(0)
       .when(is_selected, |row| row.bg(wash))
       .child(
-        strong(cell(WIDTHS[0], 24.0, 12.0))
+        strong(cell(WIDTHS[0], ui::gap::EDGE.into(), 12.0))
           .flex()
           .gap(px(10.0))
           .items_center()
@@ -603,7 +612,7 @@ impl Mako {
           .justify_end()
           .children(network.map(|network| arrows(&network, palette.text))),
       )
-      .child(cell(WIDTHS[8], 12.0, 24.0).text_right().children(load))
+      .child(cell(WIDTHS[8], 12.0, ui::gap::EDGE.into()).text_right().children(load))
       .test_support()
       .when_some(self.overview.focus.get(&name), |row, focus| row.track_focus(focus))
   }
@@ -611,7 +620,7 @@ impl Mako {
   fn host_table(&self, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let columns = [
-      ("Host", Some(Column::Name), 24.0, false),
+      ("Host", Some(Column::Name), ui::gap::EDGE.into(), false),
       ("Source", None, 12.0, false),
       ("Cores", Some(Column::Cores), 12.0, true),
       ("CPU", Some(Column::Metric(Metric::Cpu)), 12.0, false),
@@ -621,37 +630,24 @@ impl Mako {
       ("Network", Some(Column::Metric(Metric::Network)), 12.0, true),
       ("Load", Some(Column::Metric(Metric::Load)), 12.0, true),
     ];
-    let head = row(palette)
-      .border_t_0()
-      .text_color(palette.muted)
-      .children(
-        columns
-          .into_iter()
-          .zip(WIDTHS)
-          .map(|((label, column, left, is_right), width)| {
-            let right = if label == "Load" { 24.0 } else { 12.0 };
-            let cell = cell(width, left, right)
-              .flex()
-              .when(is_right, |cell| cell.justify_end());
-            match column {
-              Some(column) => cell.child(self.sort_button(label, column, cx)).into_any_element(),
-              None => cell.items_center().child(label).into_any_element(),
-            }
-          }),
-      );
+    let head = ui::table::head(palette).children(columns.into_iter().zip(WIDTHS).map(
+      |((label, column, left, is_right), width)| {
+        let right = if label == "Load" { ui::gap::EDGE.into() } else { 12.0 };
+        let cell = cell(width, left, right)
+          .flex()
+          .when(is_right, |cell| cell.justify_end());
+        match column {
+          Some(column) => cell.child(self.sort_button(label, column, cx)).into_any_element(),
+          None => cell.items_center().child(label).into_any_element(),
+        }
+      },
+    ));
     let hosts = self.sorted_hosts();
     panel(palette)
       .child(
-        div()
-          .border_b_2()
-          .border_color(palette.grid)
-          .flex()
-          .flex_wrap()
-          .gap(px(12.0))
-          .items_center()
-          .px(px(24.0))
+        panel_header(palette)
           .py(px(16.0))
-          .child(heading("Hosts", 13.0, palette))
+          .child(panel_title(None, "Hosts", palette))
           .child(count(hosts.len().to_string(), palette))
           .child(
             div()
@@ -685,25 +681,33 @@ impl Mako {
         )
       })
       .when(!hosts.is_empty(), |panel| {
-        panel.child(scroll::Across::new(
-          "hosts-bar",
-          div().id("hosts").child(
-            div()
-              .min_w(self.palette.text_width(1200.0))
-              .text_size(palette.text_size(19.0))
-              .w_full()
-              .child(head)
-              .child(
-                div()
-                  .id("host-rows")
-                  .on_hover(cx.listener(|this, over: &bool, _, cx| {
-                    this.overview.over_rows = *over;
-                    cx.notify();
-                  }))
-                  .children(hosts.into_iter().map(|host| self.host_row(host, cx))),
-              ),
-          ),
-        ))
+        panel.child(
+          scroll::Across::new(
+            "hosts-bar",
+            div().id("hosts").child(
+              div()
+                .min_w(self.palette.text_width(1200.0))
+                .text_size(palette.text_size(19.0))
+                .w_full()
+                .child(head)
+                .child(
+                  div()
+                    .id("host-rows")
+                    .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                      this.overview.over_rows = *over;
+                      cx.notify();
+                    }))
+                    .children(
+                      hosts
+                        .iter()
+                        .enumerate()
+                        .map(|(at, host)| self.host_row(host, at + 1 == hosts.len(), cx)),
+                    ),
+                ),
+            ),
+          )
+          .foot(),
+        )
       })
   }
 
@@ -748,13 +752,7 @@ impl Mako {
     marks.collect()
   }
 
-  fn metric_tab(
-    &self,
-    metric: Metric,
-    is_chosen: bool,
-    is_first: bool,
-    cx: &Context<Self>,
-  ) -> impl IntoElement + use<> {
+  fn metric_tab(&self, metric: Metric, is_chosen: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
     let label = name(metric);
     let color = if is_chosen { palette.accent_ink } else { palette.muted };
@@ -765,8 +763,8 @@ impl Mako {
       .id(label)
       .aria_label(label)
       .aria_selected(is_chosen)
-      .border_b(px(3.0))
-      .border_color(if is_chosen { palette.accent } else { palette.panel })
+      .border_2()
+      .border_color(palette.panel.opacity(0.0))
       .cursor_pointer()
       .flex()
       .flex_1()
@@ -817,19 +815,8 @@ impl Mako {
       .role(Role::Tab)
       .tab_index(0)
       .text_color(color)
+      .rounded(ui::corner::FULL)
       .when(is_chosen, |tab| tab.bg(palette.wash))
-      .when(!is_first, |tab| {
-        tab.child(
-          div()
-            .absolute()
-            .bg(palette.line)
-            .h(crate::widget::scaled(50.0))
-            .min_h(px(50.0))
-            .left(px(-2.0))
-            .top_0()
-            .w(px(2.0)),
-        )
-      })
       .child(icon(metric_icon(metric), LARGE, color))
       .child(label)
       .children(landing.map(|(_, is_after)| {
@@ -851,27 +838,30 @@ impl Mako {
     let is_target = self.overview.dragging.is_some_and(|tab| !tabs.contains(&tab));
     div()
       .id(SharedString::from(format!("tabs-{}", name(onto))))
-      .border_b_2()
-      .border_color(palette.grid)
       .flex()
       .flex_wrap()
+      .gap(ui::gap::TIGHT)
       .on_drop(cx.listener(move |this, tab: &Tab, window, cx| {
         this.drop_tab(tab.0, onto, Place::Tabs, window, cx);
       }))
       .overflow_hidden()
+      // The fill of a tab stays clear of the round corners of its box.
+      .pt(ui::gap::WORD)
+      .px(ui::gap::WORD)
       .relative()
       .children(
         tabs
           .iter()
-          .map(|metric| self.metric_tab(*metric, *metric == chosen, *metric == onto, cx)),
+          .map(|metric| self.metric_tab(*metric, *metric == chosen, cx)),
       )
       .when(is_target, |bar| {
         bar.child(
           div()
             .absolute()
-            .border_2()
+            .border_1()
             .border_color(palette.accent)
             .border_dashed()
+            .rounded(ui::corner::SECTION)
             .bottom(px(2.0))
             .left(px(2.0))
             .right(px(2.0))
@@ -1347,15 +1337,6 @@ impl Range {
 /// A metric tab on its way to another place.
 struct Tab(Metric);
 
-pub fn cell(width: f32, left: f32, right: f32) -> Div {
-  div()
-    .flex_none()
-    .min_w(px(0.0))
-    .pl(px(left))
-    .pr(px(right))
-    .w(relative(width))
-}
-
 pub const fn name(metric: Metric) -> &'static str {
   match metric {
     Metric::Cpu => "CPU",
@@ -1396,16 +1377,6 @@ pub(super) fn places<T>(zone: impl Fn(&'static str, Place<T>) -> Stateful<Div>, 
         .child(side(zone("Right", Place::Right)).h_full().test_support()),
     )
     .child(zone("Below", Place::Below).h(share).w_full().test_support())
-}
-
-pub fn row(palette: &Palette) -> Div {
-  div()
-    .border_color(palette.grid)
-    .border_t_2()
-    .flex()
-    .items_center()
-    .min_h(px(52.0))
-    .w_full()
 }
 
 const fn describe(metric: Metric) -> (&'static str, &'static str) {
