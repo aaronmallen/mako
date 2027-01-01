@@ -32,6 +32,9 @@ use crate::{
   widget::TEXT_FONT,
 };
 
+/// The layout that Mako started with before each graph had its own box.
+const ONE_BOX: &str = "graphs = [[['cpu', 'gpu', 'memory', 'disk', 'network', 'latency', 'load']]]\n";
+
 struct NoAssets;
 
 impl AssetSource for NoAssets {
@@ -199,6 +202,13 @@ impl Stage {
     };
     stage.draw();
     stage
+  }
+
+  /// Mako with all graphs as tabs of one box, as it started before each had its own.
+  fn with_one_box(width: f32, height: f32, hosts: Vec<HostState>) -> Self {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("config.toml"), ONE_BOX).unwrap();
+    Self::with_folder(folder, size(px(width), px(height)), hosts, Updates::off())
   }
 
   fn with_size(width: f32, height: f32, hosts: Vec<HostState>) -> Self {
@@ -710,6 +720,7 @@ mod fonts;
 mod give_up;
 #[cfg(not(windows))] // GPUI has no headless screenshot renderer on Windows.
 mod graph;
+mod graph_boxes;
 mod graph_sizes;
 mod graph_titles;
 mod graph_widths;

@@ -194,7 +194,8 @@ fn it_puts_the_old_height_back_without_saving() {
 #[test]
 fn it_reaches_one_edge_for_each_row_with_tab() {
   let mut stage = page(1360.0, 1600.0, NORMAL);
-  stage.click("Network");
+  // Latency and Load are alone in their boxes, and have no tab for the keyboard.
+  stage.click("CPU");
   stage.press(&["tab"]);
   let is_on = |stage: &mut Stage, row| {
     let mako = stage.mako.clone();
@@ -206,7 +207,7 @@ fn it_reaches_one_edge_for_each_row_with_tab() {
       .unwrap()
   };
   assert!(is_on(&mut stage, 0));
-  stage.press(&["tab", "tab", "tab"]);
+  stage.press(&["tab"]);
   assert!(is_on(&mut stage, 1));
 }
 
@@ -241,10 +242,12 @@ fn it_resets_a_layout_that_only_has_sizes() {
     stage.turn_options(OptionsPage::Graphs);
     stage.save("size-reset");
     stage.click("reset-layout");
+    // The choice made outside Mako is back with the next start, and the file says nothing of it.
     let saved = std::fs::read_to_string(&path).unwrap();
-    assert!(!saved.contains("graph_sizes"), "{saved}");
+    assert_eq!(saved.contains("graph_sizes"), !is_outside, "{saved}");
+    assert_eq!(*stage.monitor.settings().overview(), mako_config::Layout::default());
     stage.press(&["m"]);
-    assert_eq!(stage.height_of("CPU"), from);
+    assert_eq!(stage.height_of("CPU"), 360.0);
   }
 }
 

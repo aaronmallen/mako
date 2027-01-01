@@ -1,4 +1,4 @@
-use mako_model::Metric::{self, Cpu, Disk, Gpu, Latency, Load, Memory, Network};
+use mako_model::Metric::{Cpu, Disk, Gpu, Latency, Load, Memory, Network};
 use pretty_assertions::assert_eq;
 
 use super::*;
@@ -89,7 +89,7 @@ fn it_draws_each_tenth_of_a_second() {
 
 #[test]
 fn it_draws_every_screen_in_both_modes() {
-  let mut stage = Stage::new(hosts());
+  let mut stage = Stage::with_size(1360.0, 1700.0, hosts());
   for (mode, name) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
     stage.press(&["o"]);
     stage.turn_options(OptionsPage::Look);
@@ -225,7 +225,7 @@ fn it_fills_the_window_with_the_overview() {
     stage
       .cx
       .update_window(stage.window, |_, window, _| {
-        window.find("chart-CPU").bounds().size.width
+        window.find("chart-CPU").bounds().size.width + window.find("chart-Memory").bounds().size.width
       })
       .unwrap()
   });
@@ -550,7 +550,7 @@ fn it_shows_more_of_a_host_on_request() {
 
 #[test]
 fn it_splits_merges_and_reorders_graphs_by_dragging_tabs() {
-  let mut stage = Stage::with_size(1360.0, 2400.0, hosts());
+  let mut stage = Stage::with_one_box(1360.0, 2400.0, hosts());
   let rows = |stage: &Stage| stage.monitor.settings().overview().rows().to_vec();
   stage.drag("GPU", "Right: CPU", "drag-split");
   assert_eq!(
@@ -583,12 +583,12 @@ fn it_splits_merges_and_reorders_graphs_by_dragging_tabs() {
   stage.turn_options(OptionsPage::Graphs);
   stage.press(&["down"; 14]);
   stage.click("reset-layout");
-  assert_eq!(rows(&stage), [vec![Metric::ALL.to_vec()]]);
+  assert_eq!(*stage.monitor.settings().overview(), mako_config::Layout::default());
 }
 
 #[test]
 fn it_stacks_graphs_that_do_not_fit_a_narrow_window() {
-  let mut stage = Stage::with_size(800.0, 1330.0, hosts());
+  let mut stage = Stage::with_one_box(800.0, 1330.0, hosts());
   stage.drag("GPU", "Right: CPU", "");
   stage.drag("Load", "Right: GPU", "");
   stage.save("overview-narrow");

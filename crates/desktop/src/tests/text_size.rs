@@ -18,7 +18,7 @@ impl Stage {
 #[test]
 fn it_drags_a_metric_at_both_text_sizes() {
   for scale in [0.85, 1.5] {
-    let mut stage = Stage::with_size(1360.0, 1600.0, hosts());
+    let mut stage = Stage::with_one_box(1360.0, 1600.0, hosts());
     stage.scale_text(scale);
     stage.drag("GPU", "Right: CPU", "");
     assert_eq!(stage.monitor.settings().overview().rows()[0].len(), 2);

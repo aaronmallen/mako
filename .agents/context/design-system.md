@@ -174,7 +174,7 @@ A `Line` in `crates/desktop/src/chart.rs` holds the readings of one line, and a 
 | ------------------------------------------- | --------------------------------------------------------------------- |
 | `tabs::Tabs`, with its `row(..)`            | The parts of a page. It looks like `choices` and holds which is open  |
 | `tabs::pills(id, label, pills)`             | The tabs at the top of a box, `gap::WORD` from its edges              |
-| `tabs::pill(id, tab, icon, state, ..)`      | One of them. The open one has `wash`, and one alone has no fill       |
+| `tabs::pill(id, tab, icon, state, ..)`      | One of them. The open one has `wash`                                  |
 | `tabs::landing(is_after, palette)`          | The half of a pill that takes a dragged tab, with a mark at its edge  |
 | `tabs::page(name, is_open, palette)`        | The name of a page in the header. You set the room at its sides       |
 | `tabs::Tab`                                 | The name of a tab, its count and its mark, for the eye and the ear    |

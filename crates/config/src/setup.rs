@@ -265,15 +265,21 @@ impl Options {
     if holds_sizes && self.graph_sizes.is_some() {
       kept.push("graph_sizes".to_owned());
     }
-    if let Some(overview) = &self.overview {
-      if holds_rows {
-        kept.push("overview".to_owned());
-      } else {
-        let own = settings.overview().sizes();
+    if !holds_rows {
+      let own = settings.overview().sizes();
+      let overview = match &self.overview {
         // A file of an older Mako says nothing of sizes, so those that still fit its rows stay.
-        let sizes = self.graph_sizes.as_ref().filter(|_| !holds_sizes).unwrap_or(&own);
-        settings = settings.with_overview(overview.clone().with_sizes(sizes));
-      }
+        Some(overview) => {
+          let sizes = self.graph_sizes.as_ref().filter(|_| !holds_sizes).unwrap_or(&own);
+          overview.clone().with_sizes(sizes)
+        }
+        // With no layout in the file, the graphs go to their first places.
+        None if holds_sizes => Layout::default().with_sizes(&own),
+        None => Layout::default(),
+      };
+      settings = settings.with_overview(overview);
+    } else if self.overview.is_some() {
+      kept.push("overview".to_owned());
     }
     take!(panel_order, with_panel_order);
     take!(redraw, with_redraw);
@@ -509,7 +515,7 @@ mod tests {
     host.cpu_name = Some("CPU".into());
     let settings = Settings::default()
       .with_overview(
-        Layout::default()
+        Layout::in_one_box()
           .moved(Metric::Gpu, Metric::Cpu, crate::Place::Right)
           .unwrap()
           .with_height(0, Some(300.0))
@@ -681,7 +687,48 @@ mod tests {
     "check_for_updates": true,
     "clock": "24h",
     "disk_scale": "auto",
-    "graph_sizes": [],
+    "graph_sizes": [
+      {
+        "height": 360,
+        "row": [
+          [
+            "cpu"
+          ],
+          [
+            "memory"
+          ]
+        ],
+        "shares": [
+          0.64,
+          0.36
+        ]
+      },
+      {
+        "height": 210,
+        "row": [
+          [
+            "gpu"
+          ],
+          [
+            "disk"
+          ],
+          [
+            "network"
+          ]
+        ]
+      },
+      {
+        "height": 210,
+        "row": [
+          [
+            "latency"
+          ],
+          [
+            "load"
+          ]
+        ]
+      }
+    ],
     "graph_smoothing": "medium",
     "graph_titles": true,
     "history": "30d",
@@ -694,12 +741,28 @@ mod tests {
     "overview": [
       [
         [
-          "cpu",
-          "gpu",
-          "memory",
-          "disk",
-          "network",
-          "latency",
+          "cpu"
+        ],
+        [
+          "memory"
+        ]
+      ],
+      [
+        [
+          "gpu"
+        ],
+        [
+          "disk"
+        ],
+        [
+          "network"
+        ]
+      ],
+      [
+        [
+          "latency"
+        ],
+        [
           "load"
         ]
       ]
@@ -814,9 +877,21 @@ mod tests {
       use crate::file::tests::file::{CLEAN, program};
 
       #[test]
+      fn it_goes_to_the_first_layout_when_the_file_has_none() {
+        std::sync::LazyLock::force(&CLEAN);
+        let (settings, _) = filled();
+        assert_ne!(settings.overview(), &Layout::default());
+        let mut options = Options::from(&settings);
+        options.graph_sizes = None;
+        options.overview = None;
+        let after = options.apply(settings, &mut Vec::new());
+        assert_eq!(after.overview(), &Layout::default());
+      }
+
+      #[test]
       fn it_keeps_the_sizes_that_fit_when_an_older_file_has_none() {
         std::sync::LazyLock::force(&CLEAN);
-        let sized = Layout::default().with_height(0, Some(300.0));
+        let sized = Layout::in_one_box().with_height(0, Some(300.0));
         let before = Settings::default()
           .with_overview(sized.clone())
           .with_graph_smoothing(GraphSmoothing::High)
@@ -825,15 +900,16 @@ mod tests {
         options.graph_sizes = None;
         options.graph_smoothing = None;
         options.graph_titles = None;
+        options.overview = Some(Layout::in_one_box());
         let after = options.apply(before.clone(), &mut Vec::new());
         assert_eq!((after.overview(), after.graph_titles()), (&sized, false));
         assert_eq!(after.graph_smoothing(), GraphSmoothing::High);
-        let split = Layout::default()
+        let split = Layout::in_one_box()
           .moved(Metric::Gpu, Metric::Cpu, crate::Place::Right)
           .unwrap();
         options.overview = Some(split.clone());
         assert_eq!(options.apply(before.clone(), &mut Vec::new()).overview(), &split);
-        // A newer file says that the sizes are the normal ones.
+        // A newer file says what the sizes are.
         let after = Options::from(&Settings::default()).apply(before, &mut Vec::new());
         assert_eq!((after.overview(), after.graph_titles()), (&Layout::default(), true));
         assert_eq!(after.graph_smoothing(), GraphSmoothing::Medium);
@@ -862,7 +938,12 @@ mod tests {
         let mut kept = Vec::new();
         let after = Options::from(&settings).apply(Settings::default(), &mut kept);
         assert_eq!(kept.join(" "), names);
-        assert_eq!(after.overview().height(0), (names == "graph_titles").then_some(300));
+        let height = match names.as_str() {
+          "graph_sizes" => None,
+          "graph_titles" => Some(300),
+          _ => Layout::default().height(0),
+        };
+        assert_eq!(after.overview().height(0), height);
       }
     }
   }

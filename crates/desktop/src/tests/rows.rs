@@ -6,9 +6,6 @@ use pretty_assertions::assert_eq;
 
 use super::{docs::made, *};
 
-/// The room below the graph in a panel of Overview: the times, the space around them and the edge.
-const FOOT: f32 = 45.0;
-
 impl Stage {
   pub(super) fn area(&mut self, id: &str) -> Bounds<Pixels> {
     self.draw();
@@ -52,7 +49,7 @@ fn steady_hosts() -> Vec<HostState> {
 #[test]
 fn it_ends_the_graphs_of_a_row_at_one_height() {
   for (width, mode) in [(1360.0, Mode::Dark), (1120.0, Mode::Light)] {
-    let mut stage = Stage::with_size(width, 1700.0, hosts());
+    let mut stage = Stage::with_one_box(width, 1700.0, hosts());
     stage.turn_theme(mode);
     let alone = stage.area("graph-CPU").size.height;
     assert_eq!(stage.height("chart-CPU"), 240.0);
@@ -71,16 +68,14 @@ fn it_ends_the_graphs_of_a_row_at_one_height() {
     for chart in ["chart-CPU", "chart-Load"] {
       let (area, panel) = (stage.area(chart), stage.area("graph-CPU"));
       assert!(area.size.height >= px(240.0), "{chart}: {area:?}");
-      assert!(
-        (panel.bottom() - area.bottom() - px(FOOT)).abs() < px(3.0),
-        "{chart}: {area:?} in {panel:?}"
-      );
+      // A box so narrow has no times, and its graph ends where it ends.
+      assert_eq!(area.bottom(), panel.bottom(), "{chart}");
     }
     stage.save(&format!("rows-overview-three-{width}"));
     let tab = stage.center("GPU".into());
     stage.pointer(tab, false, true);
     stage.pointer(tab + gpui_kit::point(px(12.0), px(6.0)), true, false);
-    let (panel, tabs) = (stage.area("graph-Load"), stage.area("tabs-Load"));
+    let (panel, tabs) = (stage.area("graph-Load"), stage.area("line-Load"));
     let (above, below) = (stage.area("Above: Load"), stage.area("Below: Load"));
     assert_eq!(above.top() - tabs.bottom(), px(6.0));
     assert_eq!(panel.bottom() - below.bottom(), px(6.0));
@@ -138,15 +133,16 @@ fn it_ends_the_panels_of_a_host_at_one_height() {
 
 #[test]
 fn it_marks_the_lines_of_a_graph_that_grew() {
-  let mut stage = Stage::with_size(1300.0, 1500.0, steady_hosts());
-  stage.drag("GPU", "Right: CPU", "");
+  let mut stage = Stage::with_one_box(1300.0, 1500.0, steady_hosts());
+  // The tabs beside it wrap, and make the row higher.
+  stage.drag("CPU", "Right: CPU", "");
   let mut heights = Vec::new();
   for smoothing in ["Off", "High"] {
     stage.press(&["o"]);
     stage.turn_options(OptionsPage::Graphs);
     stage.click(SharedString::from(format!("Graph smoothing: {smoothing}")));
     stage.press(&["m"]);
-    for width in [1000.0, 840.0] {
+    for width in [1000.0, 760.0] {
       stage.resize(width, 1500.0);
       let area = stage.area("chart-CPU");
       let height = f32::from(area.size.height);

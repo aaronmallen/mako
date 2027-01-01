@@ -289,8 +289,10 @@ pub struct Settings {
   #[serde(deserialize_with = "font")]
   font: Option<String>,
   /// The sizes of the rows of Overview, as the file holds them. `overview` gives a layout that has them.
+  ///
+  /// A file without it holds none, also when it says where the graphs are, and not the sizes of the first layout.
   #[getset(skip)]
-  #[serde(deserialize_with = "read_sizes", skip_serializing_if = "Vec::is_empty")]
+  #[serde(default, deserialize_with = "read_sizes", skip_serializing_if = "Vec::is_empty")]
   graph_sizes: Vec<SavedSize<Metric>>,
   #[getset(get_copy = "pub")]
   graph_smoothing: GraphSmoothing,
@@ -522,9 +524,14 @@ impl Settings {
   }
 
   pub fn with_overview(mut self, layout: Layout) -> Self {
+    if *self.overview() == layout {
+      return self;
+    }
     let sizes = layout.sizes();
-    // New sizes alone leave the rows where the file has them.
-    if self.graphs.is_none() && self.overview.rows() == layout.rows() && self.graph_sizes != sizes {
+    // New sizes alone leave the rows where the file has them. It may have none, which stands for the first layout, or for
+    // one box when there are sizes of that. So the rows go into the file with any other sizes.
+    let is_first = self.overview.rows() == Layout::default().rows();
+    if self.graphs.is_none() && self.overview.rows() == layout.rows() && !is_first && !sizes.is_empty() {
       self.overview = layout;
     } else {
       self.overview = self.overview.with_sizes(&[]);
@@ -536,8 +543,20 @@ impl Settings {
 
   /// Gives the layouts from a file the sizes beside them, as far as they still fit.
   pub(crate) fn with_sizes(mut self) -> Self {
+    if self.graphs.is_some() {
+      self.overview = self.overview.with_sizes(&[]);
+    }
     let layout = self.graphs.as_mut().unwrap_or(&mut self.overview);
-    *layout = std::mem::take(layout).with_sizes(&self.graph_sizes);
+    if *layout == Layout::default() {
+      // Rows from a file have no sizes yet, so these are not from there. Sizes with no rows are those of the one box that
+      // Mako started with before, or come from a variable.
+      let sized = [Layout::in_one_box(), Layout::default()].map(|layout| layout.with_sizes(&self.graph_sizes));
+      if let Some(sized) = sized.into_iter().find(|layout| !layout.sizes().is_empty()) {
+        *layout = sized;
+      }
+    } else {
+      *layout = std::mem::take(layout).with_sizes(&self.graph_sizes);
+    }
     self.graph_sizes = layout.sizes();
     for host in &mut self.hosts {
       let layout = host.layout.take().map(|layout| layout.with_sizes(&host.sizes));
@@ -587,7 +606,7 @@ impl Default for Settings {
       docs: None,
       docs_links: Vec::new(),
       font: None,
-      graph_sizes: Vec::new(),
+      graph_sizes: Layout::default().sizes(),
       graph_smoothing: GraphSmoothing::default(),
       graph_titles: true,
       graphs: None,

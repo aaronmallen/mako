@@ -263,7 +263,7 @@ fn it_hides_a_host_in_the_list_and_moves_nothing() {
 
 #[test]
 fn it_keeps_each_entry_where_it_is_whatever_a_host_says() {
-  let mut stage = Stage::new(lab(&LAB[..7]));
+  let mut stage = Stage::with_one_box(1360.0, 1330.0, lab(&LAB[..7]));
   stage.press(&["o"]);
   stage.turn_options(OptionsPage::Graphs);
   stage.press(&["down"; 14]);
@@ -396,7 +396,7 @@ fn it_shows_latency_and_explains_only_the_current_gap() {
     let local = latency == Latency::Local;
     let source = if local { SourceType::Local } else { SourceType::Agent };
     let snapshot = Snapshot::default().with_latency(latency);
-    let mut stage = Stage::with_size(560.0, 900.0, vec![host("pi", source, Gem::ALL[0], 1.0, &snapshot)]);
+    let mut stage = Stage::with_one_box(560.0, 900.0, vec![host("pi", source, Gem::ALL[0], 1.0, &snapshot)]);
     stage.click("Latency");
     let empty = if local {
       "No other host to measure yet"
@@ -436,7 +436,7 @@ fn it_shows_latency_in_the_past_independently_of_the_last_reply() {
       )));
       hosts.push(state);
     }
-    let mut stage = Stage::new(hosts);
+    let mut stage = Stage::with_one_box(1360.0, 1330.0, hosts);
     stage.turn_theme(mode);
     stage.click("Latency");
     assert!(stage.label("legend-old").unwrap().contains("No answer"));

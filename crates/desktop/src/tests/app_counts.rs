@@ -60,7 +60,7 @@ fn it_counts_the_apps_of_each_truenas_host() {
     host("ssh", SourceType::Ssh, Gem::Teal, 24.0, &Snapshot::default()),
     host("local", SourceType::Local, Gem::Gold, 24.0, &Snapshot::default()),
   ];
-  let mut stage = Stage::new(hosts);
+  let mut stage = Stage::with_size(1360.0, 2000.0, hosts);
   let expected = [
     ("both", Some("2"), Some("1"), ", 2 app updates, 1 app needs action"),
     ("one", None, Some("1"), ", 1 app needs action"),

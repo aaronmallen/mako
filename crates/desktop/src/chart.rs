@@ -259,10 +259,6 @@ impl Line {
   }
 
   /// Makes the line and its fill weaker, down to this share of their strength.
-  #[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the small graphs of Overview use it once each has its own box")
-  )]
   pub fn faded(mut self, strength: f32) -> Self {
     self.color.a *= strength;
     self

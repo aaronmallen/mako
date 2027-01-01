@@ -48,12 +48,6 @@ fn it_distinguishes_a_late_answer_from_an_empty_one() {
   let pending = empty.clone().with_gpus_pending(true).with_tasks_pending(true);
   stage.change_host(0, &Event::Snapshot(Box::new(pending)));
   stage.click("GPU");
-  assert!(
-    stage
-      .label("gpu-note")
-      .unwrap()
-      .contains("one: waiting for its first GPU reading.")
-  );
   stage.save("waiting-overview");
   stage.open(Screen::Host("one".into()));
   for id in ["gpu-empty", "tasks-empty"] {

@@ -153,6 +153,13 @@ impl<T: Copy + Eq> Layout<T> {
   }
 }
 
+impl Layout {
+  /// All graphs in one box of the normal size. Mako started with it up to 26.12.4.
+  pub(crate) fn in_one_box() -> Self {
+    Self::plain(vec![vec![Metric::ALL.to_vec()]])
+  }
+}
+
 impl Layout<Panel> {
   /// Pair the shown panels as on a wide page. Hidden panels keep a row without taking a place in a pair.
   pub fn first(order: &[Panel], shown: &[Panel]) -> Self {
@@ -225,8 +232,19 @@ impl Layout<Panel> {
 }
 
 impl Default for Layout {
+  /// Each graph in a box of its own.
   fn default() -> Self {
-    Self::plain(vec![vec![Metric::ALL.to_vec()]])
+    let rows: [&[Metric]; 3] = [
+      &[Metric::Cpu, Metric::Memory],
+      &[Metric::Gpu, Metric::Disk, Metric::Network],
+      &[Metric::Latency, Metric::Load],
+    ];
+    let rows = rows.map(|row| row.iter().map(|metric| vec![*metric]).collect());
+    Self::plain(rows.into())
+      .with_height(0, Some(360.0))
+      .with_shares(0, &[0.64, 0.36])
+      .with_height(1, Some(210.0))
+      .with_height(2, Some(210.0))
   }
 }
 
@@ -451,6 +469,33 @@ mod tests {
 
     use super::*;
 
+    mod default {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_gives_every_graph_its_own_box_in_three_rows() {
+        let layout = Layout::default();
+        assert_eq!(
+          layout.rows(),
+          [
+            vec![vec![Cpu], vec![Memory]],
+            vec![vec![Gpu], vec![Disk], vec![Network]],
+            vec![vec![Latency], vec![Load]]
+          ]
+        );
+        assert_eq!(
+          [0, 1, 2].map(|row| (layout.height(row), layout.shares(row))),
+          [
+            (Some(360), Some(vec![0.64, 0.36])),
+            (Some(210), None),
+            (Some(210), None)
+          ]
+        );
+      }
+    }
+
     mod from {
       use pretty_assertions::assert_eq;
 
@@ -477,14 +522,14 @@ mod tests {
       }
 
       #[test]
-      fn it_falls_back_to_one_graph_when_the_rows_make_no_sense() {
+      fn it_falls_back_to_the_first_layout_when_the_rows_make_no_sense() {
         let kept = vec![
           vec![vec![Cpu, Gpu, Memory]],
           vec![vec![Disk], vec![Network, Latency, Load]],
         ];
         assert_eq!(Layout::from(kept.clone()).rows(), kept);
         let four = vec![vec![vec![Cpu, Gpu, Memory], vec![Disk], vec![Network], vec![Load]]];
-        for wrong in [Vec::new(), vec![vec![vec![Cpu]]], vec![vec![vec![Cpu; 6]]], four] {
+        for wrong in [Vec::new(), vec![vec![vec![Cpu; 6]]], four] {
           assert_eq!(Layout::from(wrong), Layout::default());
         }
       }
@@ -497,18 +542,18 @@ mod tests {
 
       #[test]
       fn it_closes_a_graph_that_loses_its_last_tab() {
-        let split = Layout::default().moved(Gpu, Cpu, Place::Below).unwrap();
+        let split = Layout::in_one_box().moved(Gpu, Cpu, Place::Below).unwrap();
         assert_eq!(
           split.rows(),
           [vec![vec![Cpu, Memory, Disk, Network, Latency, Load]], vec![vec![Gpu]]]
         );
         let merged = split.moved(Gpu, Load, Place::After(Cpu)).unwrap();
-        assert_eq!(merged, Layout::default());
+        assert_eq!(merged, Layout::in_one_box());
       }
 
       #[test]
       fn it_fits_three_graphs_in_a_row() {
-        let full = Layout::default()
+        let full = Layout::in_one_box()
           .moved(Gpu, Cpu, Place::Right)
           .and_then(|layout| layout.moved(Memory, Cpu, Place::Left))
           .unwrap();
@@ -574,7 +619,7 @@ mod tests {
 
       #[test]
       fn it_reorders_tabs_in_one_graph() {
-        let layout = Layout::default();
+        let layout = Layout::in_one_box();
         let moved = layout.moved(Cpu, Cpu, Place::After(Load)).unwrap();
         assert_eq!(moved.rows()[0][0], [Gpu, Memory, Disk, Network, Latency, Load, Cpu]);
         assert_eq!(moved.moved(Cpu, Gpu, Place::Before(Gpu)), Some(layout.clone()));

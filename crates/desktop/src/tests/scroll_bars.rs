@@ -209,9 +209,9 @@ fn it_keeps_the_width_of_a_list_and_of_a_text_field() {
 
 #[test]
 fn it_puts_a_bar_under_a_table_that_is_cut_off() {
-  let mut stage = Stage::with_size(1400.0, 1800.0, hosts());
+  let mut stage = Stage::with_size(1400.0, 2400.0, hosts());
   assert!(!stage.has_bar("hosts-bar"));
-  stage.resize(900.0, 1800.0);
+  stage.resize(900.0, 2400.0);
   assert!(stage.has_bar("hosts-bar"));
   let (bar, last) = (stage.area("hosts-bar"), stage.area("host-laptop"));
   assert!(bar.top() >= last.bottom() - px(1.0), "{bar:?} covers {last:?}");

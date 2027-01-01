@@ -366,7 +366,7 @@ fn it_turns_through_the_tabs_with_the_keyboard() {
 
 #[test]
 fn it_wraps_graphs_and_docs_in_a_narrow_window() {
-  let mut stage = Stage::with_size(400.0, 1400.0, hosts());
+  let mut stage = Stage::with_one_box(400.0, 1400.0, hosts());
   stage.scale_text(1.5);
   let graphs = ["CPU", "GPU", "Memory", "Disk", "Network", "Latency", "Load"].map(str::to_owned);
   let docs = ["Notes and facts", "Software", "Change log"].map(|name| format!("Docs of this host-tab-{name}"));

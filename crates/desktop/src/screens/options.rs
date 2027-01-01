@@ -131,8 +131,8 @@ impl Mako {
     let hint = if is_default {
       "Mako remembers how you arrange and size the graphs. Both are at their default now."
     } else {
-      "Mako remembers how you arranged and sized the graphs. Reset puts every tab back in one graph of the normal \
-       size, in the first order."
+      "Mako remembers how you arranged and sized the graphs. Reset gives every graph its own box again, in \
+       the first order and size."
     };
     self.option_row(
       "Graph layout",
@@ -206,8 +206,7 @@ impl Mako {
       ),
       self.option(
         "Graph titles",
-        "Off leaves more room. Overview drops the title and the line under it. The page of a host keeps only the icon of \
-         each panel",
+        "Off keeps only the icon of each graph, on Overview and on the page of a host",
         settings.graph_titles(),
         &ON_OFF,
         Settings::with_graph_titles,

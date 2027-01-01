@@ -36,28 +36,38 @@ fn it_leaves_the_titles_of_graphs_out() {
   for mode in [Mode::Dark, Mode::Light] {
     let mut stage = super::graph_sizes::page(1360.0, 1600.0, ROWS);
     stage.turn_theme(mode);
-    let parts = ["CPU", "GPU", "Network", "chart-CPU", "chart-Load"];
+    let parts = ["tabs-CPU", "GPU", "Network", "chart-CPU", "chart-Load"];
     let shown = |stage: &mut Stage| parts.map(|part| stage.shows(part));
-    let before = (stage.area("graph-CPU"), stage.area("chart-CPU"));
+    let widths = |stage: &mut Stage| ["CPU", "Network"].map(|tab| stage.area(tab).size.width);
+    let (before, graph) = (widths(&mut stage), stage.area("chart-Network"));
     assert_eq!(shown(&mut stage), [true; 5]);
-    assert_eq!(stage.label("graph-CPU"), None);
+    assert!(stage.shows("about-Network") && !stage.shows("about-CPU"));
     stage.press(&["o"]);
     stage.turn_options(OptionsPage::Graphs);
     stage.save(&format!("titles-option-{mode:?}"));
     stage.click("Graph titles: Off");
     assert!(!stage.monitor.settings().graph_titles());
     stage.press(&["m"]);
-    // The box is lower, and its graph as it was.
-    let after = (stage.area("graph-CPU"), stage.area("chart-CPU"));
-    assert!(after.0.size.height < before.0.size.height);
-    assert_eq!(after.1.size, before.1.size);
+    // Only the icon stays of a graph that is alone, in a box of the same size. Tabs keep their names.
     assert_eq!(shown(&mut stage), [true; 5]);
+    assert!(!stage.shows("about-Network"));
+    let after = widths(&mut stage);
+    assert_eq!(after[0], before[0]);
+    assert!(after[1] == px(44.0) && before[1] > px(80.0), "{before:?} {after:?}");
+    assert_eq!(stage.area("chart-Network"), graph);
+    // A screen reader still hears the names.
+    assert_eq!(stage.label("Network").as_deref(), Some("Network"));
     assert_eq!(
       stage.label("graph-CPU").as_deref(),
       Some("CPU usage. Total busy time per host")
     );
     stage.save(&format!("titles-off-{mode:?}"));
-    // Tabs still go to other places.
+    // Tabs and icons still go to other places.
+    stage.drag("Load", "Left: Latency", "");
+    assert_eq!(
+      stage.monitor.settings().overview().rows()[1],
+      [[mako_model::Metric::Load], [mako_model::Metric::Latency]]
+    );
     stage.drag("GPU", "Above: CPU", "");
     assert_eq!(stage.monitor.settings().overview().rows().len(), 3);
     assert!(stage.label("graph-GPU").unwrap().starts_with("GPU usage. "));
@@ -65,6 +75,6 @@ fn it_leaves_the_titles_of_graphs_out() {
     stage.press(&["o"]);
     stage.click("Graph titles: On");
     stage.press(&["m"]);
-    assert_eq!(stage.label("graph-CPU"), None);
+    assert!(stage.shows("about-Network"));
   }
 }

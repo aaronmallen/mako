@@ -4,7 +4,7 @@ use std::{
   path::{Path, PathBuf},
 };
 
-use compote::{Compote, Env, Serialized, Toml};
+use compote::{Compote, Env, Toml};
 use getset::Getters;
 use mako_model::ItemId;
 use serde::de::{DeserializeOwned, IntoDeserializer};
@@ -44,8 +44,7 @@ impl File {
     if let Ok(metadata) = std::fs::metadata(&self.path) {
       check(&metadata)?;
     }
-    let settings: Settings = Compote::from(Serialized::defaults(Settings::default()))
-      .merge(Toml::path(&self.path))
+    let settings: Settings = Compote::from(Toml::path(&self.path))
       .merge(Env::prefixed("MAKO_").split("__").ignore(env::COMPOTE_IGNORE))
       .extract()?;
     settings.validate()?;
@@ -68,8 +67,15 @@ impl File {
     let (rows, sizes) = (before.overview().rows(), before.overview().sizes());
     if after.overview().rows() == rows && after.overview().sizes() != sizes && !is_outside("graph_sizes") {
       let saved = document.get("graphs").or_else(|| document.get("overview"));
-      let saved = saved.map_or_else(|| Some(Layout::default()), read::<Layout>);
-      if saved.is_none_or(|saved| saved.rows() != rows) {
+      // Both layouts that a file without rows can stand for.
+      let is_first = || {
+        [Layout::default(), Layout::in_one_box()]
+          .iter()
+          .any(|first| first.rows() == rows)
+      };
+      if !saved.map_or_else(is_first, |saved| {
+        read::<Layout>(saved).is_some_and(|saved| saved.rows() == rows)
+      }) {
         return Err(moved_meanwhile());
       }
     }
@@ -900,6 +906,33 @@ pub mod tests {
       }
 
       #[test]
+      fn it_keeps_one_box_that_has_only_a_size_in_the_file() {
+        use mako_model::Metric;
+
+        let first =
+          "graph_sizes = [{ height = 300, row = [['cpu', 'gpu', 'memory', 'disk', 'network', 'latency', 'load']] }]\n";
+        let (_directory, file) = file(first);
+        let before = file.load().unwrap();
+        assert_eq!(before.overview().rows(), [vec![Metric::ALL.to_vec()]]);
+        assert_eq!(before.overview().height(0), Some(300));
+        // It stays one box with another height, and with the normal one.
+        let mut before = before;
+        for height in [Some(400), None] {
+          let layout = before.overview().clone();
+          let after = before
+            .clone()
+            .with_overview(layout.with_height(0, height.map(|height| height as f32)));
+          file.save(&before, &after).unwrap();
+          before = file.load().unwrap();
+          assert_eq!(before.overview().rows(), [vec![Metric::ALL.to_vec()]]);
+          assert_eq!(before.overview().height(0), height);
+        }
+        let reset = before.clone().with_overview(Layout::default());
+        file.save(&before, &reset).unwrap();
+        assert_eq!(file.load().unwrap().overview(), &Layout::default());
+      }
+
+      #[test]
       fn it_keeps_the_form_of_a_redraw_time() {
         let (_directory, file) = file("redraw = '0.5s' # fast\n");
         let before = file.load().unwrap();
@@ -934,6 +967,23 @@ pub mod tests {
         let after = before.clone().with_overview(Layout::default());
         file.save(&before, &after).unwrap();
         assert_eq!(file.load().unwrap(), after);
+      }
+
+      #[test]
+      fn it_keeps_the_rows_that_the_file_has_with_no_sizes() {
+        let all = "[[['cpu', 'gpu', 'memory', 'disk', 'network', 'latency', 'load']]]";
+        let first = "[[['cpu'], ['memory']], [['gpu'], ['disk'], ['network']], [['latency'], ['load']]]";
+        for (key, rows, count) in [
+          ("overview", all, 1),
+          ("graphs", all, 1),
+          ("overview", first, 3),
+          ("graphs", first, 3),
+        ] {
+          let (_directory, file) = file(&format!("{key} = {rows}\n"));
+          let settings = file.load().unwrap();
+          assert_eq!(settings.overview().rows().len(), count, "{key}");
+          assert!(settings.overview().sizes().is_empty(), "{key}");
+        }
       }
 
       #[test]
@@ -1002,7 +1052,7 @@ pub mod tests {
         file.save(&settings, &moved).unwrap();
         assert_eq!(file.load().unwrap(), moved);
         assert_eq!(moved.overview().height(0), Some(300));
-        let cleared = moved.clone().with_overview(Layout::default());
+        let cleared = moved.clone().with_overview(Layout::in_one_box());
         let cleared = cleared.with_changed_host_by("rack", |host| host.with_layout(None));
         file.save(&moved, &cleared).unwrap();
         assert_eq!(file.load().unwrap(), cleared);
@@ -1043,6 +1093,42 @@ pub mod tests {
         let settings = file.load().unwrap();
         let host = &settings.hosts()[0];
         assert_eq!((host.interface(), host.shows_docs()), (&None, true));
+      }
+
+      #[test]
+      fn it_leaves_the_first_layout_out_until_somebody_changes_it() {
+        use mako_model::Metric;
+
+        /// How 26.12.4 reads the rows.
+        #[derive(serde::Deserialize)]
+        struct Old {
+          graphs: Vec<Vec<Vec<Metric>>>,
+        }
+
+        // What nobody can read counts as nothing.
+        for source in ["", HOSTS, "graph_sizes = 'tall'\n", "overview = [[['cpu', 'cpu']]]\n"] {
+          let (_directory, file) = file(source);
+          let before = file.load().unwrap();
+          assert_eq!(before.overview(), &Layout::default(), "{source}");
+          let other = before.clone().with_vim_keys(!before.vim_keys());
+          file.save(&before, &other).unwrap();
+          let text = std::fs::read_to_string(file.path()).unwrap();
+          assert!(text.contains(source) && !text.contains("graphs"), "{text}");
+          // The rows go along with a size, so that an older Mako and a later one show the same ones.
+          let mut before = other;
+          for layout in [
+            Layout::default().with_height(0, Some(400.0)),
+            Layout::default().with_sizes(&[]),
+            Layout::default(),
+          ] {
+            let after = before.clone().with_overview(layout.clone());
+            file.save(&before, &after).unwrap();
+            before = file.load().unwrap();
+            assert_eq!(before.overview(), &layout);
+            let old: Old = Compote::from(Toml::path(file.path())).extract().unwrap();
+            assert_eq!(old.graphs, layout.rows());
+          }
+        }
       }
 
       #[test]

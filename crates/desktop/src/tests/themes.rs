@@ -140,7 +140,7 @@ fn it_colors_a_tab_that_is_dragged() {
   let start = stage.center("GPU".into());
   stage.pointer(start, false, true);
   stage.pointer(start + gpui_kit::point(px(12.0), px(6.0)), true, false);
-  stage.pointer(start + gpui_kit::point(px(60.0), px(6.0)), true, false);
+  stage.pointer(start + gpui_kit::point(px(150.0), px(6.0)), true, false);
   let before = stage.read(|mako| hex(mako.palette.wash));
   write(
     &stage,
@@ -152,14 +152,14 @@ fn it_colors_a_tab_that_is_dragged() {
   });
   let wash = stage.read(|mako| hex(mako.palette.wash));
   let image = stage.cx.capture_screenshot(stage.window).unwrap();
-  // The drag began 12 pixels from the press, so the tab is 48 pixels right of its place. This is in its left padding.
+  // The drag began 12 pixels from the press, so the tab is 138 pixels right of its place. This is in its left padding.
   let (left, scale) = stage
     .cx
     .update_window(stage.window, |_, window, _| {
       (window.find("GPU").bounds().left(), window.scale_factor())
     })
     .unwrap();
-  let x = (f32::from(left) + 48.0 + 8.0) * scale;
+  let x = (f32::from(left) + 138.0 + 8.0) * scale;
   let pixel = image.get_pixel(x as u32, (f32::from(start.y) * scale) as u32).0;
   let away = |color: u32| i32::from(pixel[0]).abs_diff((color >> 16) as i32);
   // The tab is a little see-through.

@@ -218,7 +218,7 @@ fn it_puts_the_old_widths_back() {
   stage.press(&["o"]);
   stage.turn_options(OptionsPage::Graphs);
   stage.click("reset-layout");
-  assert_eq!(stage.saved_shares(), None);
+  assert_eq!(*stage.monitor.settings().overview(), mako_config::Layout::default());
 }
 
 #[test]

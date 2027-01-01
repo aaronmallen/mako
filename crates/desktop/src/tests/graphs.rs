@@ -271,7 +271,7 @@ fn it_keeps_latency_separate_from_traffic() {
 
 #[test]
 fn it_keeps_the_box_in_view_at_each_text_size() {
-  let mut stage = Stage::with_size(560.0, 1100.0, hosts());
+  let mut stage = Stage::with_one_box(560.0, 1100.0, hosts());
   stage.wait("no fonts", |stage| stage.read(|mako| !mako.fonts.families.is_empty()));
   for name in [WIDE_FONT, TEXT_FONT] {
     for scale in [0.85, 1.5] {
@@ -385,7 +385,7 @@ fn it_loads_history_only_while_overview_shows() {
 
 #[test]
 fn it_shows_the_values_at_the_pointer_in_a_box() {
-  let mut stage = Stage::with_size(1360.0, 1800.0, broken_hosts());
+  let mut stage = Stage::with_one_box(1360.0, 1800.0, broken_hosts());
   stage.set_clock();
   stage.drag("GPU", "Right: CPU", "");
   assert_eq!(stage.tip(), "");

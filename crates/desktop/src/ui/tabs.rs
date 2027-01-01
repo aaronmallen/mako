@@ -178,13 +178,13 @@ pub fn page(name: &'static str, is_open: bool, palette: &Palette) -> Stateful<Di
     .child(name)
 }
 
-/// One tab of a graph or a panel, to put in `pills`. One that is alone in its box has no fill. The caller adds what a
-/// drag and a click do, and its click gives the keyboard to `focus`.
+/// One tab of a graph or a panel, to put in `pills`. The caller adds what a drag and a click do, and its click gives the
+/// keyboard to `focus`.
 pub fn pill<T>(
   id: impl Into<ElementId>,
   tab: &Tab<T>,
   sign: &'static Icon,
-  (is_chosen, is_alone): (bool, bool),
+  is_chosen: bool,
   focus: &FocusHandle,
   palette: &Palette,
 ) -> Stateful<Div> {
@@ -205,7 +205,7 @@ pub fn pill<T>(
     .relative()
     .rounded(ui::corner::FULL)
     .text_color(ink)
-    .when(is_chosen && !is_alone, |part| part.bg(wash))
+    .when(is_chosen, |part| part.bg(wash))
     .child(icon(sign, LARGE, None))
     .child(tab.name);
   // The keyboard stops once in each row, as in `Tabs`.

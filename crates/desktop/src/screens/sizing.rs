@@ -14,7 +14,7 @@ use super::Screen;
 use crate::{
   app::Mako,
   ui::{
-    button,
+    self, button,
     notice::{self, Tone},
   },
 };
@@ -484,7 +484,7 @@ impl Mako {
       .when(is_tall, |strip| strip.h(px(16.0)).left(px(-2.0)).right(px(-2.0)))
       .when(!is_tall, |strip| strip.right(px(-22.0)).top(px(-2.0)).w(px(16.0)))
       .when(is_lit, |strip| {
-        let bar = div().bg(color);
+        let bar = div().bg(color).rounded(ui::corner::FULL);
         strip.child(if is_tall {
           bar.h(px(4.0)).w_full()
         } else {
@@ -496,14 +496,15 @@ impl Mako {
           .id("size-chip")
           .aria_label(chip.clone())
           .bg(palette.panel)
-          .border_2()
+          .border_1()
           .border_color(color)
           .flex_none()
           .line_height(relative(1.4))
           .px(px(10.0))
           .py(px(2.0))
+          .rounded(ui::corner::BADGE)
           .text_color(palette.strong)
-          .text_size(palette.text_size(18.0))
+          .text_size(ui::text::HINT)
           .whitespace_nowrap()
           .child(chip)
           .test_support();
@@ -798,7 +799,7 @@ impl Mako {
       Ok(()) => true,
       Err(error) => {
         self.sizing.change = None;
-        self.sizing.error = Some(format!("The new size was not saved: {error}.").into());
+        self.sizing.error = Some(format!("The new size was not saved: {error}").into());
         false
       }
     }

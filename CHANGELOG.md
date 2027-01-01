@@ -13,8 +13,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - The live panels of a host can be taller or lower in the same way, and each host keeps its own heights.
 - You can also drag the space between two graphs on Overview, or two panels of a host, to make one wider and the other
   narrower.
-- Turn off "Graph titles" in Options to leave more room for the graphs, on Overview and on the page of a host. A panel
-  of a host then has only its icon, and you drag it by that.
+- Turn off "Graph titles" in Options to keep only the icon of each graph, on Overview and on the page of a host. You
+  drag a graph or a panel by its icon then.
 - A setup that you export now also holds "Graph titles", the sizes of the graphs on Overview, and the layout and sizes
   of the panels of each host. A file from an older version still opens, and leaves those as they are here.
 - On Linux, the color of the orb now also shows in the dock, and stays there when Mako quits. GNOME takes about
@@ -48,6 +48,10 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   asks there before it removes or drops something, the keyboard starts on the button that changes nothing.
 - The tabs of graphs, panels and docs now answer the same keys as those of Alerts and Options: Left, Right, Home and End
   go to the others, and Tab stops once in each row. Home and End scroll the docs of a host after you click beside them.
+- Overview now starts with a box for each graph. The line at the top of a box names the graph and the host with the
+  highest readings, and you drag the graph by its name. Small boxes lift the line of that host and leave out the times.
+  A layout that you saved stays. Pick "Reset layout" in Options to get the new one.
+- The GPU graph no longer lists the hosts that report no GPU.
 - Each graph now runs from one edge of its box to the other, and its scale stands on the graph. The lines of the grid
   and the line at the pointer are no longer dashed.
 - "Graph smoothing" in Options takes the place of "Graph style" and its pixel steps. It evens out small jumps in the

@@ -1485,7 +1485,7 @@ impl Mako {
           SharedString::from(format!("tab-{tab:?}")),
           &Tab::new(tab, label),
           panel_icon(tab),
-          (tab == open, false),
+          tab == open,
           &self.host_screen.tab_focus[tab as usize],
           &palette,
         )

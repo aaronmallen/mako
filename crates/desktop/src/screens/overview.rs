@@ -7,9 +7,9 @@ use std::{
 };
 
 use gpui_kit::{
-  AnyElement, AppContext, Bounds, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-  MouseMoveEvent, ParentElement, Pixels, Render, Rgba, Role, SharedString, Size, Stateful, StatefulInteractiveElement,
-  Styled, Task, TestSupportExt, Window, component::tooltip::Tooltip, div, prelude::FluentBuilder, px, relative,
+  AnyElement, AppContext, Bounds, Context, CursorStyle, Div, Entity, FocusHandle, FontWeight, InteractiveElement,
+  IntoElement, MouseMoveEvent, ParentElement, Pixels, Render, Rgba, Role, SharedString, Size, Stateful,
+  StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, div, prelude::FluentBuilder, px, relative,
 };
 use mako_config::Place;
 use mako_model::{Metric, Reading, Snapshot, SourceType};
@@ -31,13 +31,13 @@ use crate::{
   scroll,
   tip::{Mark, Pointer, Values, tip},
   ui::{
-    self, choice, count,
+    self, bar, choice, count,
     graph::{self, Look, graph},
     icon::{self, Icon, LARGE, MEDIUM, SMALL, dot, icon},
     main_button,
     tabs::{self, landing, pill, pills},
   },
-  widget::{arrows, bar, heading, panel, panel_header, panel_title, strong},
+  widget::{arrows, panel, panel_header, panel_title, scaled, strong},
 };
 
 /// The space between graphs.
@@ -52,7 +52,13 @@ const LEAST_HEIGHT: f32 = 120.0;
 const MOST_BENDING: usize = 24;
 /// The least width of a graph that shares its row.
 const NARROWEST: f32 = 340.0;
+/// How many of the last readings of a host say which one is the highest.
+const NEWEST: usize = 8;
 const POINTS: i64 = 120;
+/// The least size of a graph that has the times under it and its whole scale. The width grows with the text.
+const ROOMY: (f32, f32) = (560.0, 300.0);
+/// How tall the times under a graph are, at the normal text size.
+const TIMES: f32 = 16.0;
 /// The share of the table each column takes, from Host to Load.
 const WIDTHS: [f32; 9] = [0.22, 0.13, 0.055, 0.1, 0.1, 0.1, 0.1, 0.125, 0.07];
 
@@ -75,17 +81,18 @@ impl Render for DraggedTab {
     let palette = &self.mako.read(cx).palette;
     div()
       .bg(palette.wash)
-      .border_2()
+      .border_1()
       .border_color(palette.accent)
       .flex()
       .font(self.mako.read(cx).fonts.text_font(palette.face.custom))
-      .gap(px(10.0))
+      .gap(ui::gap::WORD)
       .items_center()
       .opacity(0.9)
-      .px(px(14.0))
-      .py(px(8.0))
+      .px(ui::gap::GROUP)
+      .py(ui::gap::WORD)
+      .rounded(ui::corner::FULL)
       .text_color(palette.accent_ink)
-      .text_size(palette.text_size(20.0))
+      .text_size(ui::text::BUTTON)
       .child(icon(metric_icon(self.metric), LARGE, palette.accent_ink))
       .child(name(self.metric))
   }
@@ -99,12 +106,20 @@ struct History {
 }
 
 impl Mako {
-  /// The least height of a row: all that its tallest box holds beside a low graph.
+  /// The least height of a row: all that its tallest box holds beside a low graph. So low a box has no times.
   pub(super) fn least_graph_row(&self, row: usize, boxes: &HashMap<(usize, usize), Size<Pixels>>) -> f32 {
+    let height = self.sizing.apply(self.settings.overview().clone()).height(row);
+    let times = TIMES * self.text_scale + f32::from(ui::gap::WORD + ui::gap::ROW);
     let graphs = self.settings.overview().rows().get(row).into_iter().flatten();
     let least = graphs.enumerate().filter_map(|(place, tabs)| {
       let graph = self.overview.areas[self.overview.metric(tabs) as usize].get();
-      Some(f32::from(boxes.get(&(row, place))?.height - graph.size.height) + LEAST_HEIGHT)
+      let size = boxes.get(&(row, place))?;
+      let times = if self.is_roomy(size.width.into(), height) {
+        times
+      } else {
+        0.0
+      };
+      Some(f32::from(size.height - graph.size.height) - times + LEAST_HEIGHT)
     });
     least.fold(0.0, f32::max)
   }
@@ -258,10 +273,10 @@ impl Mako {
               // The room for two lines, so that no other words move the graphs.
               div()
                 .line_height(relative(1.25))
-                .min_h(crate::widget::scaled(42.5))
+                .min_h(scaled(34.0))
                 .text_color(palette.muted)
                 .text_right()
-                .text_size(palette.text_size(17.0))
+                .text_size(ui::text::BADGE)
                 .child(readout),
             ),
         )
@@ -304,7 +319,7 @@ impl Mako {
                 let edges = self.overview.dragging.is_none().then_some(&edges);
                 let edges = edges.map(|row| self.edges(row, first + place, window, cx));
                 self
-                  .graph(tabs, graphs.len(), height.is_some(), cx)
+                  .graph(tabs, graphs.len(), (widths[place], height), cx)
                   .children(edges.into_iter().flatten())
                   .when(is_even, |graph| graph.flex_1())
                   .when(!is_even, |graph| graph.flex_none().w(px(widths[place])))
@@ -347,7 +362,7 @@ impl Mako {
         .items_center()
         .justify_center()
         .text_color(palette.accent_ink)
-        .text_size(palette.text_size(19.0))
+        .text_size(ui::text::BUTTON)
         .when(!is_open, |zone| zone.opacity(0.3))
         .when(is_open, |zone| {
           zone
@@ -378,6 +393,20 @@ impl Mako {
       self.overview.selected = None;
       self.focus_page(window, cx);
     }
+    // A graph that is alone in its box has no tab for the keyboard.
+    let alone = self
+      .settings
+      .overview()
+      .rows()
+      .iter()
+      .flatten()
+      .filter(|tabs| tabs.len() == 1);
+    if alone
+      .flatten()
+      .any(|tab| self.overview.tab_focus[*tab as usize].is_focused(window))
+    {
+      self.focus_page(window, cx);
+    }
     let focused = self.overview.focus.iter().find(|(_, focus)| focus.is_focused(window));
     self.overview.has_row_focus = focused.is_some();
     if focused.is_some() || !self.focus.is_focused(window) {
@@ -385,79 +414,150 @@ impl Mako {
     }
   }
 
-  fn gpu_note(&self) -> Option<String> {
-    let pending = self
-      .hosts
-      .iter()
-      .filter(|host| host.snapshot().as_ref().is_some_and(|s| s.gpus_pending()))
-      .map(|host| format!("{}: waiting for its first GPU reading.", host.host().name()))
-      .collect::<Vec<_>>();
-    let names: Vec<&str> = self
-      .hosts
-      .iter()
-      .filter(|host| {
-        host
-          .snapshot()
-          .as_ref()
-          .is_some_and(|snapshot| snapshot.gpus().is_empty() && !snapshot.gpus_pending())
-      })
-      .map(|host| host.host().name().as_str())
-      .collect();
-    let missing = match names[..] {
-      [] => None,
-      [only] => Some(format!("{only} reports no GPU, so it has no line here.")),
-      [ref rest @ .., last] => Some(format!(
-        "{} and {last} report no GPU, so they have no line here.",
-        rest.join(", ")
-      )),
-    };
-    let text = pending.into_iter().chain(missing).collect::<Vec<_>>().join(" ");
-    (!text.is_empty()).then_some(text)
-  }
-
-  /// One graph of the overview, with its tabs. It can be lower than normal in a row with a height of its own.
-  fn graph(&self, tabs: &[Metric], row: usize, is_sized: bool, cx: &Context<Self>) -> Stateful<Div> {
-    let palette = &self.palette;
+  /// One box of the overview. It can be lower than normal in a row with a height of its own.
+  fn graph(
+    &self,
+    tabs: &[Metric],
+    row: usize,
+    (width, height): (f32, Option<u32>),
+    cx: &Context<Self>,
+  ) -> Stateful<Div> {
     let metric = self.overview.metric(tabs);
     let (title, subtitle) = describe(metric);
-    let note = (metric == Metric::Gpu).then(|| self.gpu_note()).flatten();
-    let has_title = self.settings.graph_titles();
-    let graph = panel(palette)
+    let is_roomy = self.is_roomy(width, height);
+    let highest = self.highest(metric);
+    let head = if tabs.len() > 1 {
+      self.metric_tabs(tabs, cx)
+    } else {
+      self.graph_line(metric, highest, is_roomy, cx)
+    };
+    panel(&self.palette)
       .id(SharedString::from(format!("graph-{}", name(tabs[0]))))
-      .when(!has_title, |graph| {
-        graph.aria_label(format!("{title}. {subtitle}")).role(Role::Group)
-      });
-    graph.child(self.metric_tabs(tabs, cx).test_support()).child(
-      div()
+      // What shows of the two depends on the room and on "Graph titles".
+      .aria_label(format!("{title}. {subtitle}"))
+      .role(Role::Group)
+      .child(head.test_support())
+      .child(
+        div()
+          .flex()
+          .flex_auto()
+          .flex_col()
+          .pt(ui::gap::WORD)
+          .relative()
+          .child(self.plot(metric, highest.map(|(host, _)| host), (height.is_some(), is_roomy), cx))
+          .children(self.overview.dragging.map(|tab| self.drop_zones(tab, tabs, row, cx))),
+      )
+  }
+
+  /// The head of a graph that is alone in its box: what it is, which also drags it, and the highest host.
+  fn graph_line(
+    &self,
+    metric: Metric,
+    highest: Option<(&HostState, f64)>,
+    is_roomy: bool,
+    cx: &Context<Self>,
+  ) -> Stateful<Div> {
+    let palette = &self.palette;
+    let label = name(metric);
+    let has_title = self.settings.graph_titles();
+    let sign = metric_icon(metric);
+    let (title, hint) = if has_title {
+      let title = panel_title(Some(sign), label, palette)
+        .mx(-ui::gap::WORD)
+        .px(ui::gap::WORD)
+        .py(px(6.0));
+      (title, format!("Drag to move {label}"))
+    } else {
+      // The icon alone is easy to press, and stands where it stands with the name.
+      let title = div()
         .flex()
-        .flex_auto()
-        .flex_col()
-        .gap(px(16.0))
-        .px(ui::gap::EDGE)
-        .py(px(20.0))
-        .relative()
-        .when(has_title, |graph| {
-          graph.child(
-            div()
-              .flex()
-              .flex_col()
-              .gap(px(4.0))
-              .child(heading(title, 15.0, palette))
-              .child(div().text_color(palette.muted).child(subtitle)),
-          )
-        })
-        .child(self.plot(metric, is_sized, cx))
-        .children(note.map(|note| {
+        .items_center()
+        .justify_center()
+        .mx(px(-11.0))
+        .my(px(-2.0))
+        .size(scaled(44.0))
+        .child(icon(sign, LARGE, palette.accent_ink));
+      (title, format!("{label}. Drag to move it"))
+    };
+    let wash = palette.wash;
+    let handle = title
+      .id(label)
+      .aria_label(label)
+      .cursor(CursorStyle::OpenHand)
+      .flex_none()
+      .hover(move |style| style.bg(wash))
+      .role(Role::Heading)
+      .rounded(ui::corner::FULL)
+      .tooltip(ui::tooltip(hint, palette));
+    let highest = highest.map(|(host, value)| {
+      let value = format::value(metric, value, self.settings.network_units());
+      div()
+        .id(SharedString::from(format!("highest-{label}")))
+        .aria_label(format!("Highest now: {}, {value}", host.host().name()))
+        .flex()
+        .gap(ui::gap::WORD)
+        .items_center()
+        .min_w(px(0.0))
+        .ml_auto()
+        .text_size(ui::text::BUTTON)
+        .tooltip(ui::tooltip("Highest now", palette))
+        .child(dot(SMALL, palette.gem(host.host().color())))
+        .child(
           div()
-            .id("gpu-note")
-            .aria_label(note.clone())
+            .min_w(px(0.0))
             .text_color(palette.muted)
-            .text_size(palette.text_size(18.0))
-            .child(note)
-            .test_support()
-        }))
-        .children(self.overview.dragging.map(|tab| self.drop_zones(tab, tabs, row, cx))),
-    )
+            .truncate()
+            .child(host.host().name().clone()),
+        )
+        .child(
+          strong(div())
+            .flex_none()
+            .text_color(palette.strong)
+            .whitespace_nowrap()
+            .child(value),
+        )
+        .test_support()
+    });
+    let line = div()
+      .id(SharedString::from(format!("line-{label}")))
+      .flex()
+      .gap(ui::gap::ROW)
+      .items_center()
+      .min_h(scaled(50.0))
+      .pt(px(10.0))
+      .px(ui::gap::EDGE)
+      .relative()
+      .child(self.metric_handle(handle, metric, cx).test_support())
+      .when(has_title && is_roomy, |line| {
+        line.child(
+          div()
+            .id(SharedString::from(format!("about-{label}")))
+            .flex_1()
+            .min_w(px(0.0))
+            .text_color(palette.muted)
+            .truncate()
+            .child(describe(metric).1)
+            .test_support(),
+        )
+      })
+      .children(highest);
+    self.takes_tabs(line, &[metric], cx)
+  }
+
+  /// The shown host whose last readings are the highest on average, and its value now.
+  fn highest(&self, metric: Metric) -> Option<(&HostState, f64)> {
+    let hosts = self.hosts.iter();
+    let shown = hosts.filter(|host| !self.overview.hidden.contains(host.host().name()));
+    let means = shown.filter_map(|host| {
+      let now = self.latest(host, metric)?;
+      let newest = self.readings(host).rev().take(NEWEST);
+      let newest: Vec<_> = newest.filter_map(|reading| reading.value(metric)).collect();
+      let mean = newest.iter().sum::<f64>() / newest.len() as f64;
+      (!newest.is_empty()).then_some((mean, host, now))
+    });
+    // The first one stays when two are the same.
+    let highest = means.reduce(|best, next| if next.0 > best.0 { next } else { best });
+    highest.map(|(_, host, now)| (host, now))
   }
 
   fn host_row(&self, host: &HostState, is_last: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -471,6 +571,7 @@ impl Mako {
       .is_some_and(|agent| *agent.update() == AgentUpdate::NotBack);
     let snapshot = host.snapshot().as_ref();
     let reading = snapshot.map(|snapshot| snapshot.reading());
+    let color = palette.gem(host.host().color());
     let share = |metric: Metric| -> AnyElement {
       let Some(reading) = &reading else {
         return div().into_any_element();
@@ -482,7 +583,7 @@ impl Mako {
         .flex()
         .gap(px(10.0))
         .items_center()
-        .child(bar(value, palette))
+        .child(bar::colored(value, color, palette))
         .child(
           div()
             .min_w(self.palette.text_width(44.0))
@@ -542,7 +643,7 @@ impl Mako {
           .gap(px(4.0))
           .items_center()
           .text_color(color)
-          .tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
+          .tooltip(ui::tooltip(words, palette))
           .child(icon(shape, MEDIUM, color))
           .child(count.to_string())
           .test_support()
@@ -589,14 +690,12 @@ impl Mako {
           .flex()
           .gap(px(10.0))
           .items_center()
-          .child(div().flex_none().when(!is_up, |dot| dot.opacity(0.6)).child(dot(
-            SMALL,
-            if is_up {
-              palette.gem(host.host().color())
-            } else {
-              palette.muted
-            },
-          )))
+          .child(
+            div()
+              .flex_none()
+              .when(!is_up, |dot| dot.opacity(0.6))
+              .child(dot(SMALL, if is_up { color } else { palette.muted })),
+          )
           .child(
             div()
               .max_w(palette.text_width(NAME_WIDTH))
@@ -665,7 +764,7 @@ impl Mako {
             div()
               .ml_auto()
               .text_color(palette.muted)
-              .text_size(palette.text_size(18.0))
+              .text_size(ui::text::HINT)
               .max_w_full()
               .child("Click a host for its full btop view"),
           ),
@@ -678,7 +777,7 @@ impl Mako {
             .gap(px(16.0))
             .items_center()
             .p(px(48.0))
-            .child(heading("No hosts yet", 15.0, palette))
+            .child(panel_title(None, "No hosts yet", palette))
             .child(
               main_button("first-host", "Add a host", palette)
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -697,7 +796,7 @@ impl Mako {
             div().id("hosts").child(
               div()
                 .min_w(self.palette.text_width(1200.0))
-                .text_size(palette.text_size(19.0))
+                .text_size(ui::text::BUTTON)
                 .w_full()
                 .child(head)
                 .child(
@@ -719,6 +818,20 @@ impl Mako {
           .foot(),
         )
       })
+  }
+
+  /// Whether a box of this width in a row of this height has room for the times and the whole scale. A row of the normal
+  /// height is tall enough.
+  fn is_roomy(&self, width: f32, height: Option<u32>) -> bool {
+    width >= ROOMY.0 * self.width_scale() && height.is_none_or(|height| height as f32 >= ROOMY.1)
+  }
+
+  /// The value that a host has now. A long range takes the latency from its last point.
+  fn latest(&self, host: &HostState, metric: Metric) -> Option<f64> {
+    if metric == Metric::Latency && self.overview.range != Range::Live {
+      return self.readings(host).next_back()?.latency();
+    }
+    host.snapshot().as_ref()?.reading().value(metric)
   }
 
   /// What the legend shows values of: the graph the pointer was last over.
@@ -762,23 +875,10 @@ impl Mako {
     marks.collect()
   }
 
-  fn metric_tab(
-    &self,
-    metric: Metric,
-    (is_chosen, is_alone): (bool, bool),
-    cx: &Context<Self>,
-  ) -> impl IntoElement + use<> {
+  /// Lets a part of the head of a box drag the graph of this metric to another place.
+  fn metric_handle(&self, part: Stateful<Div>, metric: Metric, cx: &Context<Self>) -> Stateful<Div> {
     let mako = cx.entity();
-    let tab = pill(
-      name(metric),
-      &tabs::Tab::new(metric, name(metric)),
-      metric_icon(metric),
-      (is_chosen, is_alone),
-      &self.overview.tab_focus[metric as usize],
-      &self.palette,
-    )
-    .on_click(cx.listener(move |this, _, window, cx| this.show_metric(metric, window, cx)))
-    .on_drag(Tab(metric), move |_, _, _, cx| {
+    part.on_drag(Tab(metric), move |_, _, _, cx| {
       mako.update(cx, |this, cx| {
         this.overview.dragging = Some(metric);
         this.overview.hover = None;
@@ -788,7 +888,20 @@ impl Mako {
         mako: mako.clone(),
         metric,
       })
-    });
+    })
+  }
+
+  fn metric_tab(&self, metric: Metric, is_chosen: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+    let tab = pill(
+      name(metric),
+      &tabs::Tab::new(metric, name(metric)),
+      metric_icon(metric),
+      is_chosen,
+      &self.overview.tab_focus[metric as usize],
+      &self.palette,
+    )
+    .on_click(cx.listener(move |this, _, window, cx| this.show_metric(metric, window, cx)));
+    let tab = self.metric_handle(tab, metric, cx);
     let tab = match self.overview.dragging {
       // A tab that lands on itself stays, and does not go to the end of its row.
       Some(moving) if moving == metric => tab.on_drop(cx.listener(|_, _: &Tab, _, cx| cx.notify())),
@@ -802,50 +915,46 @@ impl Mako {
   }
 
   fn metric_tabs(&self, tabs: &[Metric], cx: &Context<Self>) -> Stateful<Div> {
-    let (chosen, onto) = (self.overview.metric(tabs), tabs[0]);
-    let is_target = self.overview.dragging.is_some_and(|tab| !tabs.contains(&tab));
+    let chosen = self.overview.metric(tabs);
     let row = tabs
       .iter()
-      .map(|metric| self.metric_tab(*metric, (*metric == chosen, tabs.len() == 1), cx));
-    pills(
-      SharedString::from(format!("tabs-{}", name(onto))),
+      .map(|metric| self.metric_tab(*metric, *metric == chosen, cx));
+    let row = pills(
+      SharedString::from(format!("tabs-{}", name(tabs[0]))),
       "Graphs in this box",
       row,
-    )
-    .on_drop(cx.listener(move |this, tab: &Tab, window, cx| {
-      this.drop_tab(tab.0, onto, Place::Tabs, window, cx);
-    }))
-    .when(is_target, |bar| {
-      bar.child(
-        div()
-          .absolute()
-          .border_1()
-          .border_color(self.palette.accent)
-          .border_dashed()
-          .rounded(ui::corner::SECTION)
-          .bottom(px(2.0))
-          .left(px(2.0))
-          .right(px(2.0))
-          .top(px(2.0)),
-      )
-    })
+    );
+    self.takes_tabs(row, tabs, cx)
   }
 
-  fn plot(&self, metric: Metric, is_sized: bool, cx: &Context<Self>) -> Div {
+  /// The graph, which runs to the edges of its box, and the times under it where there is room. A small one shows the
+  /// highest host over the others.
+  fn plot(
+    &self,
+    metric: Metric,
+    highest: Option<&HostState>,
+    (is_sized, is_roomy): (bool, bool),
+    cx: &Context<Self>,
+  ) -> Div {
     let palette = &self.palette;
     let overview = &self.overview;
     let units = self.settings.network_units();
     let span = self.shown_span();
-    let shown = self
+    let hosts = self
       .hosts
       .iter()
       .filter(|host| !overview.hidden.contains(host.host().name()))
+      .collect::<Vec<_>>();
+    let lifted = highest.filter(|_| !is_roomy).map(|host| host.host().name());
+    let lifted = lifted.and_then(|name| hosts.iter().position(|host| host.host().name() == name));
+    let shown = hosts
+      .into_iter()
       .map(|host| {
         let values = self.readings(host).map(|reading| (reading.at(), reading.value(metric)));
         (palette.gem(host.host().color()), values.collect::<Vec<_>>())
       })
       .collect::<Vec<_>>();
-    let highest = || {
+    let greatest = || {
       shown
         .iter()
         .flat_map(|(_, values)| values)
@@ -854,15 +963,15 @@ impl Mako {
         .fold(0.0, f64::max)
     };
     let top = match metric {
-      Metric::Latency => format::latency_ceiling(highest()),
-      Metric::Load => format::ceiling(highest(), 1.0),
+      Metric::Latency => format::latency_ceiling(greatest()),
+      Metric::Load => format::ceiling(greatest(), 1.0),
       Metric::Network if overview.range == Range::Live => overview
         .network
-        .fit(self.captured_at, format::traffic_ceiling(highest(), 1e6, units)),
-      Metric::Network => format::traffic_ceiling(highest(), 1e6, units),
+        .fit(self.captured_at, format::traffic_ceiling(greatest(), 1e6, units)),
+      Metric::Network => format::traffic_ceiling(greatest(), 1e6, units),
       _ => 100.0,
     };
-    let empty = (metric == Metric::Latency && highest() == 0.0).then(|| {
+    let empty = (metric == Metric::Latency && greatest() == 0.0).then(|| {
       if self.hosts.iter().all(|host| host.host().source() == SourceType::Local) {
         "No other host to measure yet"
       } else {
@@ -871,7 +980,7 @@ impl Mako {
     });
     let (gap, is_live) = (overview.range.gap(), overview.range == Range::Live);
     let smoothing = self.settings.graph_smoothing();
-    let lines: Vec<_> = shown
+    let mut lines: Vec<_> = shown
       .into_iter()
       .map(|(color, values)| {
         let line = if metric == Metric::Latency {
@@ -913,16 +1022,19 @@ impl Mako {
       .join(", ");
     // The lowest value would stand below the graph.
     marks.pop();
-    let mut times = self.time_labels(span);
-    let character = if palette.face.custom { 13.6 } else { 8.5 } * self.text_scale;
-    let longest = times.iter().map(|time| time.chars().count()).max().unwrap_or_default();
-    // The first time starts at the edge of the content, and half of the next one reaches toward it.
-    let room = f32::from(ui::gap::EDGE) + 1.5 * longest as f32 * character;
-    while times.len() > 2 && (times.len() - 1) as f32 * room > f32::from(drawn.size.width) {
-      times = times.into_iter().step_by(2).collect();
+    if !is_roomy {
+      let middle = marks.len() / 2;
+      marks = marks.into_iter().step_by(middle).collect();
     }
+    if let Some(at) = lifted {
+      let first = lines.remove(at);
+      lines = lines.into_iter().map(|line| line.faded(0.5)).collect();
+      lines.push(first.filled().wide(3.0));
+    }
+    let times = is_roomy.then(|| self.times(span, drawn.size.width));
     let look = Look {
-      corners: None,
+      // The times keep a graph off the round corners of its box.
+      corners: (!is_roomy).then_some(palette.ground),
       frame,
       pointer: overview.hover.map(|pointer| pointer.x),
       values: marks,
@@ -932,8 +1044,6 @@ impl Mako {
       .flex_auto()
       .flex_col()
       .gap(ui::gap::WORD)
-      // The graph runs to both edges of its box.
-      .mx(-ui::gap::EDGE)
       .child(
         graph(
           SharedString::from(format!("chart-{}", name(metric))),
@@ -982,7 +1092,7 @@ impl Mako {
         .children(values)
         .test_support(),
       )
-      .child(graph::times(times, palette))
+      .children(times.map(|times| graph::times(times, palette).mb(ui::gap::ROW)))
   }
 
   fn ranges(&self, cx: &Context<Self>) -> Div {
@@ -1012,7 +1122,7 @@ impl Mako {
   }
 
   /// The readings behind one host's line, from memory for the live view and from the database for the rest.
-  fn readings<'a>(&'a self, host: &'a HostState) -> Box<dyn Iterator<Item = &'a Reading> + 'a> {
+  fn readings<'a>(&'a self, host: &'a HostState) -> Box<dyn DoubleEndedIterator<Item = &'a Reading> + 'a> {
     if self.overview.range == Range::Live {
       return Box::new(host.live().iter());
     }
@@ -1052,7 +1162,7 @@ impl Mako {
       .flex()
       .focus_visible(move |style| style.text_color(strong))
       .gap(px(6.0))
-      .h(crate::widget::scaled(44.0))
+      .h(scaled(44.0))
       .min_h(px(44.0))
       .hover(move |style| style.text_color(strong))
       .items_center()
@@ -1106,6 +1216,30 @@ impl Mako {
     hosts
   }
 
+  /// Lets the head of a box take a dragged graph as its last tab.
+  fn takes_tabs(&self, head: Stateful<Div>, tabs: &[Metric], cx: &Context<Self>) -> Stateful<Div> {
+    let onto = tabs[0];
+    let is_target = self.overview.dragging.is_some_and(|tab| !tabs.contains(&tab));
+    head
+      .on_drop(cx.listener(move |this, tab: &Tab, window, cx| {
+        this.drop_tab(tab.0, onto, Place::Tabs, window, cx);
+      }))
+      .when(is_target, |bar| {
+        bar.child(
+          div()
+            .absolute()
+            .border_1()
+            .border_color(self.palette.accent)
+            .border_dashed()
+            .rounded(ui::corner::SECTION)
+            .bottom(px(2.0))
+            .left(px(2.0))
+            .right(px(2.0))
+            .top(px(2.0)),
+        )
+      })
+  }
+
   fn time_at(&self, pointer: Pointer) -> i64 {
     let (from, to) = self.shown_span();
     from + ((to - from) as f64 * f64::from(pointer.x)) as i64
@@ -1127,11 +1261,23 @@ impl Mako {
       .collect()
   }
 
+  /// The times under a graph this wide, as many as it has room for.
+  fn times(&self, span: (i64, i64), width: Pixels) -> Vec<String> {
+    let mut times = self.time_labels(span);
+    let character = if self.palette.face.custom { 13.6 } else { 8.5 } * self.text_scale;
+    let longest = times.iter().map(|time| time.chars().count()).max().unwrap_or_default();
+    // The first time starts at the edge of the content, and half of the next one reaches toward it.
+    let room = f32::from(ui::gap::EDGE) + 1.5 * longest as f32 * character;
+    while times.len() > 2 && (times.len() - 1) as f32 * room > f32::from(width) {
+      times = times.into_iter().step_by(2).collect();
+    }
+    times
+  }
+
   fn value_at_cursor(&self, host: &HostState, metric: Metric) -> Option<f64> {
     match self.overview.hover {
       Some(pointer) => self.reading_at(pointer, host)?.value(metric),
-      None if metric == Metric::Latency && self.overview.range != Range::Live => self.readings(host).last()?.latency(),
-      None => host.snapshot().as_ref()?.reading().value(metric),
+      None => self.latest(host, metric),
     }
   }
 }
