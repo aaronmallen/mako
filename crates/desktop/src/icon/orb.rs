@@ -108,9 +108,15 @@ impl Orb {
   }
 
   /// What Options says about where the color shows.
-  pub const fn hint(&self) -> &'static str {
+  pub const fn hint(&self, _color: Option<Gem>) -> &'static str {
     #[cfg(target_os = "linux")]
     let hint = match self.dock.home {
+      dock::Home::AppImage if _color.is_none() => {
+        "Also in the dock. For that, any color but Mako green adds Mako to your app menu"
+      }
+      dock::Home::AppImage => {
+        "Also in the dock and your app menu, and it stays there when Mako quits. Mako green takes Mako out of the menu"
+      }
       dock::Home::Foreign => {
         "Only in Mako's window. The dock keeps its icon, because Mako did not make the launcher there"
       }

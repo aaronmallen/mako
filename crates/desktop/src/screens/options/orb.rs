@@ -44,7 +44,7 @@ impl Mako {
     let hint = if outside {
       "Unset the variable to change it here"
     } else {
-      self.orb.hint()
+      self.orb.hint(chosen)
     };
     let select = button("orb", format!("Color of the orb: {}", name(chosen)), palette)
       .aria_expanded(open)

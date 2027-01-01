@@ -142,3 +142,22 @@ fn it_puts_the_last_color_in_the_dock_also_when_mako_quits_right_after_the_pick(
   stage.cx.update(|cx| cx.shutdown());
   assert!(data.join("applications/mako.desktop").exists());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn it_says_that_a_color_adds_the_appimage_to_the_app_menu() {
+  let mut stage = Stage::new(hosts());
+  let (files, _root) = dock::tests::Place::with_appimage("Mako.AppImage").split();
+  let launcher = files.data.join("applications/dev.aaronmallen.mako.desktop");
+  install(&mut stage, files);
+  stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
+  stage.capture("orb-appimage-green");
+  stage.click("orb");
+  stage.click("orb-Blue");
+  settle(&mut stage);
+  assert!(launcher.exists());
+  stage.capture("orb-appimage-blue");
+  stage.resize(560.0, 1330.0);
+  stage.capture("orb-appimage-narrow");
+}

@@ -1,5 +1,5 @@
 use std::{
-  ffi::OsStr,
+  ffi::{OsStr, OsString},
   fs::{self, File},
   io::{Error, ErrorKind, Result},
   path::{Path, PathBuf},
@@ -16,6 +16,8 @@ use crate::{APP_ID, app::Mako, palette::hex};
 const GNOME_DELAY: Duration = Duration::from_secs(7);
 /// The line of each launcher that Mako wrote. It changes and removes no other.
 const MARK: &str = "X-Mako-Orb=true";
+/// The launcher of an AppImage. A dock takes a launcher with the name of the window before any other.
+const NAMED: &str = "dev.aaronmallen.mako.desktop";
 const PACKAGED: &str = "mako.desktop";
 /// How long a color must stand before it goes to the files, since a drag in the picker gives many.
 pub const PAUSE: Duration = Duration::from_millis(300);
@@ -49,6 +51,8 @@ impl Drop for Dock {
 /// The colored icon and the launcher in the folders of this user. They take the place of the packaged ones.
 #[derive(Default)]
 pub struct Files {
+  /// The AppImage that runs, if Mako came in one.
+  pub appimage: Option<PathBuf>,
   /// The data folder of this user.
   pub data: PathBuf,
   /// The program that runs.
@@ -63,12 +67,40 @@ pub struct Files {
 
 impl Files {
   pub fn new() -> Self {
-    let system = std::env::var_os("XDG_DATA_DIRS").filter(|dirs| !dirs.is_empty());
+    Self::with(
+      dir_spec::data_home().unwrap_or_default(),
+      std::env::current_exe().unwrap_or_default(),
+      |name| std::env::var_os(name),
+    )
+  }
+
+  fn with(data: PathBuf, program: PathBuf, variable: impl Fn(&str) -> Option<OsString>) -> Self {
+    // A program that another AppImage starts has its variables too.
+    let mount = variable("APPDIR")
+      .and_then(|folder| PathBuf::from(folder).canonicalize().ok())
+      .filter(|folder| program.starts_with(folder));
+    // An AppImage puts its own folders before those of the system, and they go when it quits.
+    let is_inside = |path: &Path| match (path.canonicalize(), &mount) {
+      (Ok(path), Some(mount)) => path.starts_with(mount),
+      _ => false,
+    };
+    let split = |name| -> Vec<PathBuf> {
+      std::env::split_paths(&variable(name).unwrap_or_default())
+        .filter(|path| path.is_absolute() && !is_inside(path))
+        .collect()
+    };
+    let mut system = split("XDG_DATA_DIRS");
+    if system.is_empty() {
+      system = vec!["/usr/local/share".into(), "/usr/share".into()];
+    }
     Self {
-      data: dir_spec::data_home().unwrap_or_default(),
-      program: std::env::current_exe().unwrap_or_default(),
-      programs: split(&std::env::var_os("PATH").unwrap_or_default()),
-      system: split(system.as_deref().unwrap_or(OsStr::new("/usr/local/share:/usr/share"))),
+      appimage: variable("APPIMAGE")
+        .map(PathBuf::from)
+        .filter(|path| mount.is_some() && path.is_absolute()),
+      programs: split("PATH"),
+      data,
+      program,
+      system,
       ..Self::default()
     }
   }
@@ -82,17 +114,18 @@ impl Files {
 
   /// What stands for this Mako in the dock.
   pub fn home(&self) -> Home {
-    let own = self.launcher();
-    let named = format!("{APP_ID}.desktop");
     let is_foreign = |path: PathBuf| path.symlink_metadata().is_ok() && !is_ours(&path);
-    if self.data.as_os_str().is_empty() || self.packaged().is_none() {
+    if self.data.as_os_str().is_empty() {
       Home::Missing
-    } else if is_foreign(own)
-      || std::iter::once(&self.data)
-        .chain(&self.system)
-        // A dock takes a launcher with the name of the window before any other.
-        .any(|data| is_foreign(data.join("applications").join(&named)))
-    {
+    } else if let Some(image) = &self.appimage {
+      if is_foreign(self.launcher(NAMED)) || self.has_other(image) {
+        Home::Foreign
+      } else {
+        Home::AppImage
+      }
+    } else if self.packaged().is_none() {
+      Home::Missing
+    } else if is_foreign(self.launcher(PACKAGED)) || self.folders().any(|folder| is_foreign(folder.join(NAMED))) {
       Home::Foreign
     } else {
       Home::Package
@@ -111,62 +144,128 @@ impl Files {
   }
 
   fn apply(&self, color: Option<Gem>) -> Result<bool> {
-    if self.home() != Home::Package {
+    let folder = self.data.join("mako");
+    let (own, other) = if self.appimage.is_some() {
+      (self.launcher(NAMED), self.launcher(PACKAGED))
+    } else {
+      (self.launcher(PACKAGED), self.launcher(NAMED))
+    };
+    let home = self.home();
+    if home == Home::Missing || home == Home::Foreign && self.appimage.is_none() {
       return Ok(false);
     }
-    let folder = self.data.join("mako");
-    let launcher = self.launcher();
-    let Some(color) = color else {
-      if launcher.symlink_metadata().is_err() && icons(&folder)?.is_empty() {
+    // Once a package is there, its launcher stands for the window of each Mako. The one of the AppImage would take it.
+    let is_over = home == Home::Package && is_ours(&other);
+    let Some(color) = color.filter(|_| home != Home::Foreign) else {
+      let has_icons = !is_ours(&other) || is_over;
+      if !is_ours(&own) && !is_over && (!has_icons || icons(&folder)?.is_empty()) {
         return Ok(false);
       }
       let _turn = turn(&folder);
-      if is_ours(&launcher) {
-        remove(&launcher)?;
+      for launcher in std::iter::once(&own).chain(is_over.then_some(&other)) {
+        if is_ours(launcher) {
+          remove(launcher)?;
+        }
       }
-      remove_icons(&folder, None)?;
+      if has_icons {
+        remove_icons(&folder, None)?;
+      }
       return Ok(true);
     };
     make_folder(&folder)?;
     let _turn = turn(&folder);
-    let Some((text, program)) = self.packaged().filter(|_| self.home() == Home::Package) else {
-      return Ok(false);
-    };
     // Each color has a name of its own, since GNOME keeps the picture that it read under a name.
     let icon = folder.join(format!("orb-{:06x}.png", hex(super::shades(Some(color))[2])));
     let picture = super::png(Some(color)).map_err(Error::other)?;
-    let text = colored(&text, as_text(&icon)?, as_text(&program)?);
+    let Some(text) = self.text(&icon)? else {
+      return Ok(false);
+    };
     make_folder(&self.data.join("applications"))?;
     // The icon goes first and the old one last, so that a launcher always names one that is there.
-    let changed = write(&icon, &picture)? | write(&launcher, text.as_bytes())?;
+    let changed = write(&icon, &picture)? | write(&own, text.as_bytes())?;
+    if is_over {
+      remove(&other)?;
+    }
     remove_icons(&folder, Some(&icon))?;
     Ok(changed)
   }
 
-  fn launcher(&self) -> PathBuf {
-    self.data.join("applications").join(PACKAGED)
+  /// The program that a launcher starts, if it is there.
+  fn find(&self, name: &str) -> Option<PathBuf> {
+    // Joined to a folder, a whole path stays as it is.
+    let mut paths = self.programs.iter().map(|folder| folder.join(name));
+    paths.find(|path| path.is_file())
+  }
+
+  fn folders(&self) -> impl Iterator<Item = PathBuf> {
+    std::iter::once(&self.data)
+      .chain(&self.system)
+      .map(|data| data.join("applications"))
+  }
+
+  /// Whether a launcher that this AppImage did not write starts it, or stands for the window of Mako. One whose program
+  /// is gone does neither.
+  fn has_other(&self, image: &Path) -> bool {
+    let entries = self.folders().filter_map(|folder| folder.read_dir().ok());
+    entries.flatten().flatten().map(|entry| entry.path()).any(|path| {
+      let is_named = path.file_name() == Some(OsStr::new(NAMED));
+      if path.extension() != Some(OsStr::new("desktop")) || is_named && is_ours(&path) {
+        return false;
+      }
+      let Ok(text) = fs::read_to_string(&path) else {
+        return false;
+      };
+      let program = value(&text, "Exec").and_then(|command| self.find(&first_word(&command)));
+      let is_alive = value(&text, "TryExec").is_none_or(|name| self.find(&name).is_some())
+        && value(&text, "Hidden").as_deref() != Some("true");
+      is_alive
+        && program.is_some_and(|program| {
+          is_named || value(&text, "StartupWMClass").as_deref() == Some(APP_ID) || is_same(&program, image)
+        })
+    })
+  }
+
+  fn launcher(&self, name: &str) -> PathBuf {
+    self.data.join("applications").join(name)
   }
 
   /// The launcher of the package this Mako came with, and the program that it starts.
   fn packaged(&self) -> Option<(String, PathBuf)> {
-    let text = self
-      .system
-      .iter()
-      .find_map(|data| fs::read_to_string(data.join("applications").join(PACKAGED)).ok())?;
-    let command = text.lines().find_map(|line| line.strip_prefix("Exec="))?;
-    let name = command.split_whitespace().next()?.trim_matches('"');
-    // Joined to a folder, a whole path stays as it is.
-    let program = self
-      .programs
-      .iter()
-      .map(|folder| folder.join(name))
-      .find(|path| path.is_file())?;
-    (program.canonicalize().ok()? == self.program.canonicalize().ok()?).then_some((text, program))
+    let mut paths = self.system.iter().map(|data| data.join("applications").join(PACKAGED));
+    let text = paths.find_map(|path| fs::read_to_string(path).ok())?;
+    let program = self.find(&first_word(&value(&text, "Exec")?))?;
+    is_same(&program, &self.program).then_some((text, program))
+  }
+
+  /// The text of the launcher with this icon, unless there is no place for one any more.
+  fn text(&self, icon: &Path) -> Result<Option<String>> {
+    let icon = as_text(icon)?;
+    Ok(match (self.home(), &self.appimage) {
+      (Home::AppImage, Some(image)) => {
+        // The AppImage holds the launcher of the packages.
+        let path = self
+          .program
+          .parent()
+          .unwrap_or(&self.program)
+          .join("../share/applications")
+          .join(PACKAGED);
+        let text = at(&path, fs::read_to_string(&path))?;
+        let image = as_text(image)?;
+        Some(colored(&text, icon, image, Some(&quoted(image))))
+      }
+      (Home::Package, None) => match self.packaged() {
+        Some((text, program)) => Some(colored(&text, icon, as_text(&program)?, None)),
+        None => None,
+      },
+      _ => None,
+    })
   }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Home {
+  /// An AppImage, which brings no launcher. A color adds one.
+  AppImage,
   /// A launcher that Mako did not write.
   Foreign,
   /// No launcher starts this program.
@@ -201,7 +300,7 @@ impl Mako {
         cx.notify();
       });
       // A pick may have stopped the wait below after an earlier one, so it waits also when nothing changed.
-      let has_changed = result.is_ok_and(|changed| changed || home == Home::Package && !pause.is_zero());
+      let has_changed = result.is_ok_and(|changed| changed || home != Home::Missing && !pause.is_zero());
       if has_changed && is_gnome(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()) {
         // GNOME keeps the old launcher for an open window until the window changes its name. A busy GNOME may miss the
         // first time.
@@ -234,17 +333,18 @@ fn at<T>(path: &Path, result: Result<T>) -> Result<T> {
   result.map_err(|error| Error::new(error.kind(), format!("{}: {error}", path.display())))
 }
 
-/// The packaged launcher with this icon. `TryExec` hides it from the menus once the program is gone.
-fn colored(text: &str, icon: &str, program: &str) -> String {
+/// The packaged launcher with this icon, and with this command if it starts another program. `TryExec` hides it from the
+/// menus once the program is gone.
+fn colored(text: &str, icon: &str, program: &str, command: Option<&str>) -> String {
   let escape = |value: &str| value.replace('\\', r"\\");
-  let own = [
+  let mut own = vec![
     format!("Icon={}", escape(icon)),
     format!("StartupWMClass={APP_ID}"),
     format!("TryExec={}", escape(program)),
     MARK.to_owned(),
   ];
-  let key = |line: &str| line.split('=').next().unwrap_or_default().trim_end().to_owned();
-  let keys = own.each_ref().map(|line| key(line));
+  own.extend(command.map(|command| format!("Exec={}", escape(command))));
+  let keys: Vec<_> = own.iter().map(|line| key(line)).collect();
   let mut lines = Vec::new();
   let mut is_entry = false;
   for line in text.lines() {
@@ -259,6 +359,22 @@ fn colored(text: &str, icon: &str, program: &str) -> String {
     }
   }
   lines.join("\n") + "\n"
+}
+
+/// The program in the command of a launcher, without its quotes.
+fn first_word(command: &str) -> String {
+  let mut chars = command.trim_start().chars();
+  let mut word = String::new();
+  let mut is_quoted = false;
+  while let Some(char) = chars.next() {
+    match char {
+      '"' => is_quoted = !is_quoted,
+      '\\' => word.extend(chars.next()),
+      char if char.is_whitespace() && !is_quoted => break,
+      char => word.push(char),
+    }
+  }
+  word.replace("%%", "%")
 }
 
 fn icons(folder: &Path) -> Result<Vec<PathBuf>> {
@@ -287,12 +403,35 @@ fn is_ours(path: &Path) -> bool {
     && fs::read_to_string(path).is_ok_and(|text| text.lines().any(|line| line == MARK))
 }
 
+fn is_same(left: &Path, right: &Path) -> bool {
+  matches!((left.canonicalize(), right.canonicalize()), (Ok(left), Ok(right)) if left == right)
+}
+
+fn key(line: &str) -> &str {
+  line.split('=').next().unwrap_or_default().trim_end()
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
   mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn make_folder(path: &Path) -> Result<()> {
   at(path, fs::create_dir_all(path))
+}
+
+/// A path as the command of a launcher, where some signs have a meaning.
+fn quoted(path: &str) -> String {
+  // GNOME looks for the program before it reads `%%` as one sign, and drops a launcher whose program it does not find.
+  // shortcut: env takes a path with `=` too for a variable, so use another program if one with both signs turns up.
+  let mut command = String::from(if path.contains('%') { "env \"" } else { "\"" });
+  for char in path.chars() {
+    match char {
+      '"' | '$' | '\\' | '`' => command.extend(['\\', char]),
+      '%' => command.push_str("%%"),
+      char => command.push(char),
+    }
+  }
+  command + "\""
 }
 
 fn remove(path: &Path) -> Result<()> {
@@ -309,16 +448,24 @@ fn remove_icons(folder: &Path, kept: Option<&Path>) -> Result<()> {
     .try_for_each(|icon| remove(icon))
 }
 
-fn split(paths: &OsStr) -> Vec<PathBuf> {
-  std::env::split_paths(paths).filter(|path| path.is_absolute()).collect()
-}
-
 /// Waits until no other Mako changes these files. Where the system locks no folder it goes on without.
 fn turn(folder: &Path) -> Option<File> {
   let file = File::open(folder).and_then(|file| file.lock().map(|()| file));
   file
     .inspect_err(|error| log::warn!("cannot lock {}: {error}", folder.display()))
     .ok()
+}
+
+/// What a launcher says under this key.
+fn value(text: &str, name: &str) -> Option<String> {
+  let entry = text
+    .lines()
+    .skip_while(|line| line.trim_end() != "[Desktop Entry]")
+    .skip(1);
+  let line = entry
+    .take_while(|line| !line.starts_with('['))
+    .find(|line| key(line) == name)?;
+  Some(line.split_once('=')?.1.trim().replace(r"\\", "\\"))
 }
 
 /// Writes the file unless it holds this already.
@@ -365,6 +512,38 @@ pub mod tests {
       }
     }
 
+    /// An AppImage with this name on a system without a package.
+    pub fn with_appimage(name: &str) -> Self {
+      let mut place = Self::new();
+      let mount = place.root.path().join("mount");
+      fs::create_dir(&mount).unwrap();
+      fs::rename(place.root.path().join("usr"), mount.join("usr")).unwrap();
+      let image = place.root.path().join(name);
+      fs::write(&image, "").unwrap();
+      place.files.appimage = Some(image);
+      place.files.program = mount.join("usr/bin/mako");
+      place
+    }
+
+    /// Puts a launcher with this text where the system or the user has theirs.
+    fn add(&self, folder: &Path, name: &str, text: &str) -> PathBuf {
+      let path = folder.join("applications").join(name);
+      fs::create_dir_all(path.parent().unwrap()).unwrap();
+      fs::write(&path, text).unwrap();
+      path
+    }
+
+    /// Puts the package beside the AppImage.
+    fn add_package(&self) {
+      fs::create_dir_all(&self.programs[0]).unwrap();
+      fs::write(self.programs[0].join("mako"), "").unwrap();
+      self.add(
+        &self.system[0],
+        PACKAGED,
+        &format!("{PACKAGE}StartupWMClass={APP_ID}\n"),
+      );
+    }
+
     /// The names of what is in the folders of the user.
     pub fn names(&self) -> Vec<String> {
       let mut names: Vec<_> = ["applications", "mako"]
@@ -388,7 +567,7 @@ pub mod tests {
     }
 
     fn text(&self) -> String {
-      fs::read_to_string(self.launcher()).unwrap()
+      fs::read_to_string(self.launcher(PACKAGED)).unwrap()
     }
   }
 
@@ -400,8 +579,8 @@ pub mod tests {
     }
   }
 
-  const PACKAGE: &str = "[Desktop Entry]\nExec=mako \nIcon=mako\nName=Mako\nTerminal=false\nType=Application\n\n\
-    [Desktop Action new]\nIcon=new\nName=New\n";
+  const PACKAGE: &str = "[Desktop Action new]\nIcon=new\nName=New\n\n\
+    [Desktop Entry]\nExec=mako \nIcon=mako\nName=Mako\nTerminal=false\nType=Application\n";
 
   mod colored {
     use pretty_assertions::assert_eq;
@@ -411,10 +590,10 @@ pub mod tests {
     #[test]
     fn it_keeps_the_other_lines_and_escapes_the_paths() {
       assert_eq!(
-        colored(PACKAGE, r"/a\b.png", "/usr/bin/mako"),
-        "[Desktop Entry]\nIcon=/a\\\\b.png\nStartupWMClass=dev.aaronmallen.mako\nTryExec=/usr/bin/mako\n\
-          X-Mako-Orb=true\nExec=mako \nName=Mako\nTerminal=false\nType=Application\n\n\
-          [Desktop Action new]\nIcon=new\nName=New\n"
+        colored(PACKAGE, r"/a\b.png", "/usr/bin/mako", None),
+        "[Desktop Action new]\nIcon=new\nName=New\n\n\
+          [Desktop Entry]\nIcon=/a\\\\b.png\nStartupWMClass=dev.aaronmallen.mako\nTryExec=/usr/bin/mako\n\
+          X-Mako-Orb=true\nExec=mako \nName=Mako\nTerminal=false\nType=Application\n"
       );
     }
   }
@@ -426,6 +605,24 @@ pub mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[test]
+      fn it_finds_another_launcher_for_the_appimage_while_its_program_is_there() {
+        let place = Place::with_appimage("Mako.AppImage");
+        assert_eq!(place.home(), Home::AppImage);
+        let image = quoted(place.appimage.as_ref().unwrap().to_str().unwrap());
+        let other = format!("[Desktop Entry]\nExec={image} %U\n");
+        let path = place.add(&place.data, "appimagekit-mako.desktop", &other);
+        assert_eq!(place.home(), Home::Foreign);
+        fs::write(&path, other + "TryExec=/gone\n").unwrap();
+        assert_eq!(place.home(), Home::AppImage);
+        // The colored launcher of a package that is gone.
+        let dead = format!("[Desktop Entry]\nExec=mako\nStartupWMClass={APP_ID}\n{MARK}\n");
+        place.add(&place.data, PACKAGED, &dead);
+        assert_eq!(place.home(), Home::AppImage);
+        place.add_package();
+        assert_eq!(place.home(), Home::Foreign);
+      }
 
       #[test]
       fn it_finds_the_launcher_that_starts_this_program() {
@@ -455,6 +652,32 @@ pub mod tests {
       use super::*;
 
       #[test]
+      fn it_adds_a_launcher_for_an_appimage_with_hard_signs_in_its_path_and_green_removes_it() {
+        let mut place = Place::with_appimage(r#"my "Mako" 100% $HOME \`1`.AppImage"#);
+        place.pick(None).unwrap();
+        assert!(!place.data.exists());
+        place.pick(Some(Gem::Blue)).unwrap();
+        assert_eq!(place.names().len(), 2);
+        let read = |place: &Place| fs::read_to_string(place.launcher(NAMED)).unwrap();
+        let image = place.files.appimage.clone().unwrap();
+        let text = read(&place);
+        let command = value(&text, "Exec").unwrap();
+        assert_eq!(
+          first_word(command.strip_prefix("env ").unwrap()),
+          image.to_str().unwrap()
+        );
+        assert_eq!(value(&text, "TryExec").unwrap(), image.to_str().unwrap());
+        // The next start after a move corrects the path.
+        let moved = image.with_file_name("Mako.AppImage");
+        fs::rename(&image, &moved).unwrap();
+        place.files.appimage = Some(moved.clone());
+        assert!(place.pick(Some(Gem::Blue)).unwrap());
+        assert_eq!(value(&read(&place), "TryExec").unwrap(), moved.to_str().unwrap());
+        assert!(place.pick(None).unwrap());
+        assert_eq!(place.names(), [""; 0]);
+      }
+
+      #[test]
       fn it_brings_a_change_of_the_package_to_the_colored_launcher() {
         let place = Place::new();
         place.pick(Some(Gem::Blue)).unwrap();
@@ -468,7 +691,7 @@ pub mod tests {
       #[test]
       fn it_changes_and_removes_no_launcher_of_someone_else() {
         let place = Place::new();
-        let path = place.launcher();
+        let path = place.launcher(PACKAGED);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, PACKAGE).unwrap();
         for color in [Some(Gem::Blue), None] {
@@ -486,6 +709,22 @@ pub mod tests {
           assert_eq!(fs::read_to_string(&target).unwrap(), MARK);
         }
         assert_eq!(place.names(), [PACKAGED]);
+      }
+
+      #[test]
+      fn it_gives_the_window_back_to_a_package_that_comes_beside_the_appimage() {
+        for by_package in [false, true] {
+          let mut place = Place::with_appimage("Mako.AppImage");
+          place.pick(Some(Gem::Blue)).unwrap();
+          place.add_package();
+          if by_package {
+            place.files.appimage = None;
+            place.files.program = place.programs[0].join("mako");
+          }
+          assert!(place.pick(Some(Gem::Blue)).unwrap());
+          assert!(!place.launcher(NAMED).exists());
+          assert_eq!(place.names().len(), if by_package { 2 } else { 0 });
+        }
       }
 
       #[test]
@@ -580,6 +819,51 @@ pub mod tests {
         assert!(!place.pick(Some(Gem::Blue)).unwrap());
         assert!(!place.data.exists());
       }
+    }
+
+    mod with {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_looks_past_the_folders_that_the_appimage_mounts() {
+        let place = Place::with_appimage("Mako.AppImage");
+        let mount = place.root.path().join("mount").canonicalize().unwrap();
+        let program = mount.join("usr/bin/mako");
+        let variable = |name: &str| {
+          let mount = mount.display();
+          Some(match name {
+            "APPDIR" => mount.to_string().into(),
+            "APPIMAGE" => place.appimage.clone()?.into(),
+            "PATH" => format!("{mount}/usr/bin:/usr/bin").into(),
+            "XDG_DATA_DIRS" => format!("{mount}/usr/share:/nowhere").into(),
+            _ => return None,
+          })
+        };
+        let files = Files::with(place.data.clone(), program.clone(), variable);
+        assert_eq!(files.system, [PathBuf::from("/nowhere")]);
+        assert_eq!((files.home(), &files.program), (Home::AppImage, &program));
+        // Another AppImage started this one.
+        let files = Files::with(place.data.clone(), std::env::current_exe().unwrap(), variable);
+        assert_eq!((files.appimage.as_ref(), files.home()), (None, Home::Missing));
+      }
+    }
+  }
+
+  mod first_word {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_reads_back_each_quoted_path() {
+      for path in ["/a b", r#"/"a" 'b'"#, r"/a\b", "/$HOME/`c`", "/100%"] {
+        let command = format!("{} --config x", quoted(path));
+        assert_eq!(first_word(command.trim_start_matches("env ")), path);
+      }
+      assert!(quoted("/100%").starts_with("env "));
+      assert_eq!(first_word("mako --config x"), "mako");
     }
   }
 
