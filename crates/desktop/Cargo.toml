@@ -106,6 +106,7 @@ gpui-kit = { features = ["test-support"], workspace = true }
 mako-files = { features = ["stand-in"], workspace = true }
 mako-monitor = { features = ["stand-in"], workspace = true }
 mako-sources = { features = ["stand-in"], workspace = true }
+merman-model = { features = ["test-support"], workspace = true }
 pretty_assertions.workspace = true
 tempfile.workspace = true
 tokio = { features = ["rt-multi-thread"], workspace = true }

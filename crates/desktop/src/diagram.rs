@@ -289,6 +289,14 @@ fn stopped(reason: CancelReason) -> Error {
 
 #[cfg(test)]
 mod tests {
+  use std::{
+    sync::{
+      Arc,
+      atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+  };
+
   use super::*;
 
   const FLOW: &str = "flowchart LR\nA[router] --> B[server]";
@@ -297,34 +305,18 @@ mod tests {
     read(source, &style(), width, OperationControl::new())
   }
 
-  fn interrupt(deadline: bool) -> Error {
-    use std::{sync::mpsc, thread};
-
-    let (send, receive) = mpsc::channel();
-    let worker = thread::Builder::new()
-      .stack_size(STACK)
-      .spawn(move || {
-        let control = OperationControl::new();
-        let stop = control.clone();
-        let measure = move |text: &str| {
-          if deadline {
-            thread::sleep(Duration::from_millis(100));
-          } else {
-            stop.cancel();
-          }
-          width(text)
-        };
-        if deadline {
-          control.set_deadline(Duration::from_millis(80));
-        }
-        let result = read(FLOW, &style(), measure, control);
-        draw(FLOW).unwrap();
-        send.send(result.unwrap_err()).unwrap();
-      })
-      .unwrap();
-    let error = receive.recv_timeout(Duration::from_secs(120)).unwrap();
-    worker.join().unwrap();
-    error
+  /// Draws while this happens in the middle of a measurement, and then draws in full on the same thread.
+  fn interrupt(control: OperationControl, event: impl Fn() + Send + Sync + 'static) -> Error {
+    let worker = std::thread::Builder::new().stack_size(STACK).spawn(move || {
+      let measure = move |text: &str| {
+        event();
+        width(text)
+      };
+      let result = read(FLOW, &style(), measure, control);
+      draw(FLOW).unwrap();
+      result.unwrap_err()
+    });
+    worker.unwrap().join().unwrap()
   }
 
   fn style() -> Style {
@@ -388,7 +380,9 @@ mod tests {
 
     #[test]
     fn it_cancels_during_measurement() {
-      assert_eq!(interrupt(false), Error::Cancelled);
+      let control = OperationControl::new();
+      let stop = control.clone();
+      assert_eq!(interrupt(control, move || stop.cancel()), Error::Cancelled);
     }
 
     #[test]
@@ -419,7 +413,19 @@ mod tests {
 
     #[test]
     fn it_expires_during_measurement() {
-      assert_eq!(interrupt(true), Error::TooLong);
+      let (begun, is_late) = (Instant::now(), Arc::new(AtomicBool::new(false)));
+      let late = is_late.clone();
+      let clock = move || {
+        begun
+          + if late.load(Ordering::SeqCst) {
+            DEADLINE
+          } else {
+            Duration::ZERO
+          }
+      };
+      let control = OperationControl::with_test_clock(Arc::new(clock));
+      let pass = move || is_late.store(true, Ordering::SeqCst);
+      assert_eq!(interrupt(control, pass), Error::TooLong);
     }
 
     #[test]
