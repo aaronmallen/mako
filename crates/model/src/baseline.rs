@@ -530,14 +530,17 @@ fn list<T: Clone>(part: &Part<Vec<T>>) -> Option<Vec<T>> {
   }
 }
 
-/// Finds what has the same name in two lists, in the order of the names.
+/// Finds what has the same name in two lists, in the order of the names. Of two with the same name in one list, it takes
+/// the first.
 fn pairs<'a, T>(old: &'a [T], new: &'a [T], name: fn(&T) -> &String) -> Vec<(&'a str, Option<&'a T>, Option<&'a T>)> {
-  let names: BTreeSet<&str> = old.iter().chain(new).map(|item| name(item).as_str()).collect();
-  let find = |items: &'a [T], wanted: &str| items.iter().find(|item| name(item) == wanted);
-  names
-    .into_iter()
-    .map(|wanted| (wanted, find(old, wanted), find(new, wanted)))
-    .collect()
+  let mut pairs: BTreeMap<&str, [Option<&T>; 2]> = BTreeMap::new();
+  for (at, items) in [old, new].into_iter().enumerate() {
+    for item in items {
+      pairs.entry(name(item)).or_default()[at].get_or_insert(item);
+    }
+  }
+  let pairs = pairs.into_iter();
+  pairs.map(|(name, [old, new])| (name, old, new)).collect()
 }
 
 /// Joins words with a space, and leaves out the empty ones.
@@ -903,6 +906,31 @@ mod tests {
         assert!(is_older(old, new), "{old} {new}");
       }
       assert!(!is_older("a1b2", "c3d4") && !is_older("1.0", "1.0rc1"));
+    }
+  }
+
+  mod pairs {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_takes_the_first_of_each_name_in_the_order_of_the_names() {
+      let app = |(name, version): (&str, &str)| {
+        Container::default()
+          .with_name(name.into())
+          .with_version(Some(version.into()))
+      };
+      let old = [("c", "1"), ("a", "1"), ("a", "2")].map(app);
+      let new = [("b", "1"), ("a", "3"), ("a", "4")].map(app);
+      assert_eq!(
+        pairs(&old, &new, Container::name),
+        [
+          ("a", Some(&old[1]), Some(&new[1])),
+          ("b", None, Some(&new[0])),
+          ("c", Some(&old[0]), None),
+        ]
+      );
     }
   }
 }
