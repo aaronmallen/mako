@@ -28,7 +28,7 @@ use crate::{
   ui::{
     self,
     field::{field, named, text_input},
-    section::{dashed, panel_title},
+    section::{dashed_box, panel_title},
     text_link,
   },
 };
@@ -349,7 +349,7 @@ impl Fields for DestinationFields {
         } else {
           format!("The rule “{rule}”")
         };
-        dashed(palette).child(said(
+        dashed_box(palette).child(said(
           "destination-form-waits",
           format!(
             "{rule} waits for this destination. What you typed there is kept. Save and Cancel both lead back to it."

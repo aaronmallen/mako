@@ -26,6 +26,11 @@ pub fn heading(palette: &Palette) -> Div {
     .text_color(palette.muted)
 }
 
+/// Shows the keyboard on a box while what is inside it has the keyboard.
+pub fn held<T: Styled>(part: T, palette: &Palette) -> T {
+  part.border_color(palette.strong).shadow(field::ring(palette.strong))
+}
+
 /// Smaller words that explain something, such as the line under a name.
 pub fn hint(words: impl IntoElement, palette: &Palette) -> Div {
   div()

@@ -20,7 +20,7 @@ use crate::{
   app::Mako,
   palette::Palette,
   ui::{
-    self, Kind, button_of,
+    self, Kind, TextRole, button_of,
     icon::{APPROVED, Icon, LOST, MEDIUM, NOT_APPROVED, WAITING, icon},
     link_button, marked,
     notice::{self, command},
@@ -220,7 +220,7 @@ impl Mako {
         .items_start()
         .line_height(relative(1.4))
         .role(Role::Status)
-        .text_size(ui::text::HINT)
+        .text_hint()
         .when(place == Place::Page, |details| details.max_w(palette.text_width(900.0)))
         .child(
           div()
@@ -381,7 +381,7 @@ impl Mako {
       format!("{label}, {name}"),
       palette,
     );
-    wrapping(button, self.text_scale)
+    wrapping(button, label, self.text_scale)
       .when(look == Look::Marked, |button| marked(button, palette))
       .when(!is_on, |button| ui::off(button, palette))
       .when(is_on, |button| {
@@ -412,7 +412,6 @@ impl Mako {
           Control::Show => this.show_petition(&owner, window, cx),
         }))
       })
-      .child(label)
       .a11y_disabled(!is_on)
       .test_support()
   }
@@ -434,30 +433,27 @@ impl Mako {
     let mut spoken = format!("Approval of {name}: {}", view.title);
     add_sentence(&mut spoken, "Shows the details.");
     let line = link_button(SharedString::from(format!("{id} {name}")), spoken, palette);
-    wrapping(line, self.text_scale)
-      .aria_expanded(self.is_approval_open(Place::Servers, name, view))
-      .justify_start()
-      .line_height(relative(1.2))
-      .on_click(cx.listener(move |this, _, _, cx| {
-        // A question or a result closes first.
-        let was_called = this.approvals.give_ups.put_away(&turned.0) || is_called;
-        if !was_called && !this.approvals.turned.remove(&turned) {
-          this.approvals.turned.insert(turned.clone());
-        }
-        this.approvals.forget_failed = None;
-        this.approvals.forgetting = None;
-        cx.notify();
-      }))
-      .text_color(ink)
-      .w_full()
-      .child(icon(view.tone.sign(), MEDIUM, ink))
-      .child(
-        div()
-          .flex_1()
-          .min_w(px(0.0))
-          .when(!is_lost, Styled::underline)
-          .child(label),
-      )
+    let line = line.child(icon(view.tone.sign(), MEDIUM, ink));
+    wrapping(
+      line,
+      div().when(!is_lost, Styled::underline).child(label),
+      self.text_scale,
+    )
+    .aria_expanded(self.is_approval_open(Place::Servers, name, view))
+    .justify_start()
+    .line_height(relative(1.2))
+    .on_click(cx.listener(move |this, _, _, cx| {
+      // A question or a result closes first.
+      let was_called = this.approvals.give_ups.put_away(&turned.0) || is_called;
+      if !was_called && !this.approvals.turned.remove(&turned) {
+        this.approvals.turned.insert(turned.clone());
+      }
+      this.approvals.forget_failed = None;
+      this.approvals.forgetting = None;
+      cx.notify();
+    }))
+    .text_color(ink)
+    .w_full()
   }
 
   /// What to say about the approval of a host, or nothing for a source that has none.

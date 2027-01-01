@@ -443,7 +443,7 @@ impl Mako {
       },
       palette,
     );
-    wrapping(button, self.text_scale)
+    wrapping(button, label, self.text_scale)
       .when(!is_on, |button| ui::off(button, palette))
       .when(is_on, |button| {
         button.on_click(cx.listener(move |this, _, window, cx| {
@@ -465,7 +465,6 @@ impl Mako {
           cx.notify();
         }))
       })
-      .child(label)
       .a11y_disabled(!is_on)
       .test_support()
   }

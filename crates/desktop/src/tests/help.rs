@@ -4,7 +4,7 @@ use gpui_kit::Role;
 use pretty_assertions::assert_eq;
 
 use super::*;
-use crate::{news::News, widget::Opened};
+use crate::{news::News, ui::link::Opened};
 
 impl Stage {
   /// Gives Help other changes than those of this build.

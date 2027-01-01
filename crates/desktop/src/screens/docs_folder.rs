@@ -27,7 +27,7 @@ use crate::{
     notice::{self, Tone},
     question::{Asking, question},
     row::{self, row},
-    section::{dashed, panel, panel_header, panel_title},
+    section::{dashed_box, panel, panel_header, panel_title},
   },
 };
 
@@ -132,7 +132,7 @@ impl Mako {
       "Pick a folder in Options"
     };
     let is_waiting = state.is_waiting;
-    dashed(palette)
+    dashed_box(palette)
       .id("docs-first-use")
       .aria_label(format!("{title}. {why} {WARNING}"))
       .gap(ui::gap::ROW)

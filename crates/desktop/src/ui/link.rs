@@ -1,8 +1,8 @@
 //! Words that can be pressed.
 
 use gpui_kit::{
-  Div, ElementId, InteractiveElement, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
-  div, px,
+  App, Div, ElementId, InteractiveElement, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement,
+  Styled, div, px,
 };
 
 use super::button::pressed;
@@ -38,6 +38,13 @@ pub fn link_button(id: impl Into<ElementId>, label: impl Into<SharedString>, pal
     .text_size(ui::text::HINT)
 }
 
+/// Opens a page in the browser.
+pub fn open_page(url: &str, cx: &mut App) {
+  #[cfg(test)]
+  cx.default_global::<Opened>().0.push(url.to_owned());
+  cx.open_url(url);
+}
+
 /// Text that leads to another place. It is as tall as the text around it.
 pub fn text_link(id: impl Into<ElementId>, text: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
   let (text, ring) = (text.into(), palette.strong);
@@ -56,3 +63,11 @@ pub fn text_link(id: impl Into<ElementId>, text: impl Into<SharedString>, palett
     .underline()
     .child(ui::signs(text))
 }
+
+/// The pages that opened in the browser.
+#[cfg(test)]
+#[derive(Default)]
+pub struct Opened(pub Vec<String>);
+
+#[cfg(test)]
+impl gpui_kit::Global for Opened {}

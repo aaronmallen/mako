@@ -6,7 +6,7 @@ use gpui_kit::{
 };
 
 use super::{corner, gap};
-use crate::{palette::Palette, widget::scaled};
+use crate::{palette::Palette, ui::scaled};
 
 /// A large code in groups, which the dashes in it part. A group never breaks, and the next one goes under it when both
 /// do not fit. The letters grow with the window and with the text. A screen reader says them one by one.

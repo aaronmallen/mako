@@ -511,12 +511,15 @@ impl Mako {
             let words = "What giving the agent access to Docker means";
             why.child(
               div().flex().child(
-                wrapping(link_button(id, words, palette), self.text_scale)
-                  .on_click(|_, _, cx| cx.open_url(DOCKER_PAGE))
-                  .role(Role::Link)
-                  .child(div().min_w_0().underline().child(words))
-                  .child(ui::signs("↗"))
-                  .test_support(),
+                wrapping(
+                  link_button(id, words, palette),
+                  div().underline().child(words),
+                  self.text_scale,
+                )
+                .on_click(|_, _, cx| cx.open_url(DOCKER_PAGE))
+                .role(Role::Link)
+                .child(ui::signs("↗"))
+                .test_support(),
               ),
             )
           });
@@ -583,13 +586,13 @@ impl Mako {
                 label.clone(),
                 palette,
               ),
+              label,
               self.text_scale,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
               this.lookup.open.insert(host.clone());
               cx.notify();
             }))
-            .child(div().min_w_0().child(label))
             .test_support(),
           )
           .into_any_element()

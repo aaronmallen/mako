@@ -261,12 +261,11 @@ impl Mako {
     let is_set = watching.setup.outside.is_some();
     let label = if is_set { "Replace" } else { "Add an address" };
     let kind = if is_set { Kind::Plain } else { Kind::Main };
-    let main = wrapping(button_of(kind, "outside-main", label, palette), self.text_scale)
+    let main = wrapping(button_of(kind, "outside-main", label, palette), label, self.text_scale)
       .when(!can_change, |button| ui::off(button, palette))
       .when(can_change, |button| {
         button.on_click(cx.listener(|this, _, window, cx| this.open_outside_form(window, cx)))
       })
-      .child(label)
       .test_support()
       .track_focus(&part.main)
       .a11y_disabled(!can_change);

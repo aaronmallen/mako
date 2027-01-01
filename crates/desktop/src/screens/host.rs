@@ -45,20 +45,19 @@ use crate::{
   slide::Slide,
   tip::{Mark, Pointer, Values, tip},
   ui::{
-    self, Kind,
+    self, Kind, TextRole,
     bar::{bar, meter},
     button, button_of, choice, count, dashed,
     empty::empty,
     field::text_input,
     graph::{Look, graph},
     icon::{self, Icon, LARGE, dot, icon},
-    line_toggle, marked, round_button,
-    section::{boxed, graph_header, page_title, panel, panel_title},
+    line_toggle, marked, round_button, scaled,
+    section::{self, dashed_box, graph_header, page_title, panel, panel_title},
     signs::{arrows, parts},
     table::{cell, head, row},
     tabs::{self, Tab, landing, pill, pills},
   },
-  widget::scaled,
 };
 
 /// The least height of a graph. It grows with the tallest panel of its row.
@@ -384,13 +383,7 @@ impl Mako {
           .track_focus(&self.host_screen.name_focus),
       )
       .child(self.source_badge(host))
-      .child(
-        div()
-          .max_w_full()
-          .text_color(palette.muted)
-          .text_size(ui::text::HINT)
-          .children(meta),
-      )
+      .child(div().max_w_full().text_color(palette.muted).text_hint().children(meta))
       .child(
         div()
           .flex()
@@ -399,11 +392,11 @@ impl Mako {
           .items_center()
           .gap(ui::gap::WORD)
           .child(self.docs_switch(cx))
-          .child(if self.host_screen.layout.is_some() {
-            self.reset_button(name, cx).into_any_element()
+          .children(if self.host_screen.layout.is_some() {
+            Some(self.reset_button(name, cx).into_any_element())
           } else {
-            // The button keeps its room, so that it moves no panel when it comes.
-            ui::room("Reset layout").into_any_element()
+            // The button keeps its room, so that it moves no panel when it comes. It never comes while the docs show.
+            (!self.docs.is_open).then(|| ui::room("Reset layout").into_any_element())
           }),
       )
       .when(
@@ -708,7 +701,7 @@ impl Mako {
           })
         })
       });
-      let time = Some(format::ago(back));
+      let time = format::ago(back);
       tip(
         pointer,
         time,
@@ -829,11 +822,8 @@ impl Mako {
       } else {
         format!("{label}. Drag to move it")
       };
-      let wash = self.palette.wash;
       self
-        .panel_handle(title, panel, label, cx)
-        .hover(move |style| style.bg(wash))
-        .tooltip(ui::tooltip(hint, &self.palette))
+        .panel_handle(section::handle(title, hint, &self.palette), panel, label, cx)
         .test_support()
     })
   }
@@ -923,8 +913,7 @@ impl Mako {
     let screen = &self.host_screen;
     if screen.panels.is_empty() {
       let words = "All eight panels are hidden. Press 1 to 8 to bring one back.";
-      let empty = boxed(self.palette.line, &self.palette)
-        .border_dashed()
+      let empty = dashed_box(&self.palette)
         .items_center()
         .py(px(32.0))
         .text_center()
@@ -1019,7 +1008,7 @@ impl Mako {
       .flex()
       .gap(ui::gap::TIGHT)
       .items_baseline()
-      .child(arrows(name, self.palette.muted).text_size(ui::text::HINT))
+      .child(arrows(name, self.palette.muted).text_hint())
       .child(self.reading(value).min_w(self.palette.text_width(94.0)))
   }
 
@@ -1028,7 +1017,7 @@ impl Mako {
       .min_w(self.palette.text_width(56.0))
       .text_color(self.palette.strong)
       .text_right()
-      .text_size(ui::text::FIGURE)
+      .text_figure()
       .child(text)
   }
 
@@ -1227,7 +1216,7 @@ fn caption(id: &'static str, text: String, room: u8, palette: &Palette) -> impl 
   parts([(text.clone(), room)], palette.muted)
     .id(id)
     .aria_label(text)
-    .text_size(ui::text::HINT)
+    .text_hint()
     .test_support()
 }
 

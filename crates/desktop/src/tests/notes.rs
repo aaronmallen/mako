@@ -1005,3 +1005,11 @@ fn it_starts_saves_and_reads_notes() {
   assert!(!lab.is_editing());
   assert!(lab.stage.shows("notes 0"));
 }
+
+#[test]
+fn it_leaves_no_empty_row_above_the_tabs() {
+  let mut lab = Lab::new(560.0, Some(NOTES));
+  lab.stage.scale_text(1.5);
+  let gap = lab.stage.area("Docs of this host-tabs").top() - lab.stage.area("docs-switch").bottom();
+  assert!(gap < px(40.0), "{gap:?}");
+}

@@ -6,7 +6,10 @@ use gpui_kit::{
 };
 
 use super::button::{pressed, ring_on, toggled};
-use crate::{palette::Palette, ui, widget::scaled};
+use crate::{
+  palette::Palette,
+  ui::{self, scaled},
+};
 
 /// One choice, to put in `choices`.
 pub fn choice(

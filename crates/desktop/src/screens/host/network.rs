@@ -119,7 +119,7 @@ impl Mako {
       )
       .child(self.live_chart(Panel::Network, lines, cx).test_support())
       .child(
-        under_graph().child(scale.text_size(ui::text::HINT)).child(
+        under_graph().child(scale.text_hint()).child(
           div()
             .flex()
             .flex_wrap()

@@ -3,14 +3,16 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 use gpui_kit::{
   ClipboardItem, Context, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Pixels, Role, ScrollHandle,
   Size, StatefulInteractiveElement, Styled, TestSupportExt, Window, base::FocusTrapElement, canvas, div, point, px,
-  rgba,
 };
 
 use super::paint::Drawing;
 use crate::{
   app::Mako,
   scroll,
-  ui::{self, button, section::panel_header},
+  ui::{
+    self, button,
+    section::{self, panel_header},
+  },
 };
 
 pub struct Full {
@@ -85,14 +87,10 @@ impl Mako {
       .flex_none()
       .flex_nowrap()
       .child(
-        div()
+        section::title(title.clone(), &palette)
           .flex_1()
           .min_w(px(0.))
-          .truncate()
-          .font_weight(gpui_kit::FontWeight::BOLD)
-          .text_color(palette.strong)
-          .text_size(ui::text::TITLE)
-          .child(title.clone()),
+          .truncate(),
       )
       .child(
         button("diagram-copy", "Copy the source of this diagram", &palette)
@@ -193,12 +191,8 @@ impl Mako {
       .test_support()
       .focus_trap("diagram-view", &full.container);
     Some(
-      div()
+      ui::layer::shade()
         .id("diagram-shade")
-        .absolute()
-        .inset_0()
-        .occlude()
-        .bg(rgba(0x00000099))
         .p((window.viewport_size().width * 0.03).min(px(24.)))
         .on_click(cx.listener(|this, _, window, cx| this.close_diagram(window, cx)))
         .child(panel)

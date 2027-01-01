@@ -415,7 +415,6 @@ pub fn secret_input(
     .px(ui::gap::ROW)
     .size_full()
     .text_color(if is_locked { palette.muted } else { palette.text })
-    .text_size(ui::text::TEXT)
     .child(characters(field.clone(), placeholder, dim, *palette));
   frame(field, palette).w_full().child(element)
 }

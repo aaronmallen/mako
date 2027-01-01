@@ -160,7 +160,7 @@ impl Mako {
     let more = (count < rules.len()).then(|| {
       let label = format!("Show all {} rules", rules.len());
       div().px(ui::gap::EDGE).py(ui::gap::ROW).flex().child(
-        wrapping(button("rules-more", label.clone(), palette), self.text_scale)
+        wrapping(button("rules-more", label.clone(), palette), label, self.text_scale)
           .on_click(cx.listener(|this, _, window, cx| {
             this.alerts.rules.is_unfolded = true;
             // The button goes, so the focus goes on to the first of the new rows.
@@ -171,7 +171,6 @@ impl Mako {
             }
             cx.notify();
           }))
-          .child(label)
           .test_support(),
       )
     });
@@ -389,7 +388,7 @@ impl Mako {
           .map(|hides| self.scroll_into_view(&hides)),
       )
       .when_some(focus, |row, focus| row.track_focus(&focus.row))
-      .when(shown.is_old, |row| palette.old(row))
+      .when(shown.is_old, |row| ui::old(row, palette))
       .child(
         div()
           .flex()

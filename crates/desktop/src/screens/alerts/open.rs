@@ -22,7 +22,7 @@ use crate::{
   format,
   screens::Screen,
   ui::{
-    self, button,
+    self, TextRole, button,
     field::text_input,
     mark,
     row::{lined, ring},
@@ -185,13 +185,16 @@ impl Mako {
     let more = (hits.len() > page.len()).then(|| {
       let label = format!("Show {} more of {}", PAGE.min(hits.len() - page.len()), hits.len());
       div().flex().px(ui::gap::EDGE).py(ui::gap::ROW).child(
-        wrapping(button("more-open-alerts", label.clone(), palette), self.text_scale)
-          .on_click(cx.listener(|this, _, _, cx| {
-            this.alerts.open.shown += PAGE;
-            cx.notify();
-          }))
-          .child(label)
-          .test_support(),
+        wrapping(
+          button("more-open-alerts", label.clone(), palette),
+          label,
+          self.text_scale,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+          this.alerts.open.shown += PAGE;
+          cx.notify();
+        }))
+        .test_support(),
       )
     });
     panel(palette)
@@ -206,7 +209,7 @@ impl Mako {
           .flex()
           .flex_col()
           .role(Role::List)
-          .when(shown.is_old, |list| palette.old(list))
+          .when(shown.is_old, |list| ui::old(list, palette))
           // The ring of the last row stays clear of the round corners.
           .pb(ui::gap::ROW)
           .children(lined(rows, palette)),
@@ -347,7 +350,7 @@ impl Mako {
               .gap_y(ui::gap::TIGHT)
               .text_color(palette.muted)
               .items_center()
-              .text_size(ui::text::HINT)
+              .text_hint()
               .child(div().max_w_full().child(since))
               .child(host)
               .child(rule)

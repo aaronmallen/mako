@@ -9,7 +9,10 @@ use gpui_kit::{
 };
 
 use super::{button::pressed, corner, gap, layer, text};
-use crate::{palette::Palette, ui, widget::scaled};
+use crate::{
+  palette::Palette,
+  ui::{self, scaled},
+};
 
 actions!(menu, [Next, Previous]);
 

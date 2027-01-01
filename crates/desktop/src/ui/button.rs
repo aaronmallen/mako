@@ -2,13 +2,16 @@
 //! and the keyboard shows as a ring that takes no room.
 
 use gpui_kit::{
-  BoxShadow, Div, ElementId, FontWeight, InteractiveElement, MouseButton, ParentElement, Pixels, Rgba, Role,
-  SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Toggled, div, point,
+  BoxShadow, Div, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Rgba,
+  Role, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Toggled, div, point,
   prelude::FluentBuilder, px,
 };
 
 use super::icon::{Icon, MEDIUM, dot, icon};
-use crate::{palette::Palette, ui, widget::scaled};
+use crate::{
+  palette::Palette,
+  ui::{self, scaled},
+};
 
 /// From the edge of a button to its name.
 const SIDE: Pixels = px(14.0);
@@ -82,7 +85,7 @@ pub fn dashed<T: Styled>(part: T, edge: Rgba) -> T {
 }
 
 /// A round button that shows the dot of a host.
-pub fn gem_button(
+pub fn dot_button(
   id: impl Into<ElementId>,
   label: impl Into<SharedString>,
   color: Rgba,
@@ -129,6 +132,16 @@ pub fn marked(button: Stateful<Div>, palette: &Palette) -> Stateful<Div> {
     .text_color(palette.strong)
 }
 
+/// A ring around a button, for one whose own edge says something else. Add it as a child. The button needs `relative()`.
+pub fn outer_ring(palette: &Palette) -> Div {
+  div()
+    .absolute()
+    .border_2()
+    .border_color(palette.strong)
+    .inset(px(-6.0))
+    .rounded(ui::corner::FULL)
+}
+
 /// What all that can be pressed shares: its size, its words, the keyboard and the pointer. Its edge has no color until
 /// it has the keyboard.
 pub(super) fn pressed(id: impl Into<ElementId>, label: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
@@ -167,13 +180,15 @@ pub const fn toggled(on: bool) -> Toggled {
   if on { Toggled::True } else { Toggled::False }
 }
 
-/// Lets the name of a button go on a second line when it does not fit. `scale` is the text size of the user.
-pub fn wrapping(button: Stateful<Div>, scale: f32) -> Stateful<Div> {
+/// Gives a button its name, which goes on a second line when it does not fit. `scale` is the text size of the user.
+pub fn wrapping(button: Stateful<Div>, name: impl IntoElement, scale: f32) -> Stateful<Div> {
   button
     .h_auto()
     .max_w_full()
     .min_h(px(44.0 * scale.max(1.0)))
     .whitespace_normal()
+    // Text alone is never narrower than its one line.
+    .child(div().min_w(px(0.0)).child(name))
 }
 
 /// Gives a button of the window its drawing and its look. It lights up under the pointer, red when it closes the

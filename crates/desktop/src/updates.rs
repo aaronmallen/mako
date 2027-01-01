@@ -19,10 +19,11 @@ use crate::{
     self, Kind,
     bar::bar,
     button, button_of,
-    field::ring,
     icon::{LARGE, UPDATE, icon},
     marked, notice,
+    row::held,
     section::boxed,
+    wrapping,
   },
 };
 
@@ -514,14 +515,9 @@ impl Mako {
           Action::Install | Action::News | Action::OpenPage | Action::Restart
         );
         let kind = if is_main { Kind::Main } else { Kind::Plain };
-        button_of(kind, SharedString::from(format!("{place}: {label}")), label, palette)
-          .max_w_full()
-          .whitespace_normal()
-          .when(palette.face.custom, |b| {
-            b.h_auto().min_h(px(44.0 * self.text_scale.max(1.0)))
-          })
+        let button = button_of(kind, SharedString::from(format!("{place}: {label}")), label, palette);
+        wrapping(button, label, self.text_scale)
           .on_click(cx.listener(move |this, _, window, cx| this.run_update_action(action, window, cx)))
-          .child(div().min_w(px(0.0)).child(label))
           .test_support()
           .when(matches!(action, Action::News), |button| {
             button.track_focus(&self.banner.news)
@@ -556,11 +552,11 @@ impl Mako {
       .track_focus(&self.banner.notes)
       .child(view.render(notes, notes.len()).px(ui::gap::EDGE).py(px(2.0)));
     // The padding keeps the bar and the cut text clear of the round corners.
-    boxed(if has_focus { palette.strong } else { palette.line }, palette)
+    boxed(palette.line, palette)
       .px(ui::gap::TIGHT)
       .py(ui::gap::WORD)
       .w_full()
-      .when(has_focus, |frame| frame.shadow(ring(palette.strong)))
+      .when(has_focus, |frame| held(frame, palette))
       .child(scroll::upright("update-notes-bar", area, &self.updates.notes_scroll))
   }
 }

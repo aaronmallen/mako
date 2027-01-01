@@ -51,7 +51,7 @@ impl Mako {
       div()
         .flex()
         .flex_col()
-        .when(shown.is_old, |facts| palette.old(facts))
+        .when(shown.is_old, |facts| ui::old(facts, palette))
         // The colors of a file mark old facts with a line at their left.
         .when(shown.is_old && palette.is_file, |facts| facts.pl(ui::gap::ROW))
         .child(

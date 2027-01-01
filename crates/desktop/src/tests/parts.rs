@@ -11,11 +11,10 @@ use super::*;
 use crate::{
   palette::Palette,
   ui::{self, Kind},
-  widget::scaled,
 };
 
 /// What can be pressed, apart from the two groups of choices.
-const PRESSED: [&str; 8] = ["plain", "main", "sure", "marked", "gem", "round", "link", "box-ticked"];
+const PRESSED: [&str; 8] = ["plain", "main", "sure", "marked", "dot", "round", "link", "box-ticked"];
 
 /// A made-up page with one of each part.
 struct Page {
@@ -69,8 +68,8 @@ impl Render for Page {
             ui::marked(ui::button("marked", "Marked", palette), palette).child("Marked"),
           ))
           .child(pressed(
-            "gem",
-            ui::gem_button("gem", "Gem", palette.accent, true, palette),
+            "dot",
+            ui::dot_button("dot", "Dot", palette.accent, true, palette),
           ))
           .child(pressed("round", ui::round_button("round", "Round", palette).child("+"))),
       )
@@ -113,7 +112,7 @@ impl Render for Page {
       .child(group("group-off", ["Uno", "Dos", "Tres"], true))
       .child(
         div()
-          .w(scaled(150.0))
+          .w(ui::scaled(150.0))
           .child(group("group-narrow", ["First", "Second", "Third"], false)),
       )
       .when(self.scale > 1.0, |page| page.gap(px(8.0)))
@@ -303,7 +302,7 @@ fn it_fills_each_part_by_its_state() {
       ("main", palette.accent, palette.accent),
       ("sure", palette.warn, palette.warn),
       ("marked", palette.wash, palette.accent),
-      ("gem", palette.wash, palette.accent),
+      ("dot", palette.wash, palette.accent),
       ("round", soft, soft),
       ("link", palette.panel, palette.panel),
       ("One", palette.accent, palette.accent),

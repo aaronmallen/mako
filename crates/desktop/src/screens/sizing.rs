@@ -6,7 +6,7 @@ use gpui_kit::{
   Along, AnyElement, Axis, Context, CursorStyle, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
   MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Orientation, ParentElement, Pixels, Point, Role,
   SharedString, Size, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, canvas, deferred, div,
-  prelude::FluentBuilder, px, relative,
+  prelude::FluentBuilder, px,
 };
 use mako_config::Layout;
 
@@ -14,7 +14,7 @@ use super::Screen;
 use crate::{
   app::Mako,
   ui::{
-    self, button,
+    button, edge,
     notice::{self, Tone},
   },
 };
@@ -455,7 +455,6 @@ impl Mako {
         RowSize::Shares(_) => format!("{}% · {}%{end}", part(place), part(place + 1)),
       }
     });
-    let ring = palette.strong;
     let strip = div()
       .id(edge.id())
       .absolute()
@@ -483,31 +482,9 @@ impl Mako {
       )
       .when(is_tall, |strip| strip.h(px(16.0)).left(px(-2.0)).right(px(-2.0)))
       .when(!is_tall, |strip| strip.right(px(-22.0)).top(px(-2.0)).w(px(16.0)))
-      .when(is_lit, |strip| {
-        let bar = div().bg(color).rounded(ui::corner::FULL);
-        strip.child(if is_tall {
-          bar.h(px(4.0)).w_full()
-        } else {
-          bar.h_full().w(px(4.0))
-        })
-      })
+      .when(is_lit, |strip| strip.child(edge::bar(is_tall, color)))
       .children(chip.map(|chip| {
-        let text = div()
-          .id("size-chip")
-          .aria_label(chip.clone())
-          .bg(palette.panel)
-          .border_1()
-          .border_color(color)
-          .flex_none()
-          .line_height(relative(1.4))
-          .px(px(10.0))
-          .py(px(2.0))
-          .rounded(ui::corner::BADGE)
-          .text_color(palette.strong)
-          .text_size(ui::text::HINT)
-          .whitespace_nowrap()
-          .child(chip)
-          .test_support();
+        let text = edge::chip("size-chip", chip, color, palette).test_support();
         div()
           .absolute()
           .bottom_0()
@@ -553,11 +530,10 @@ impl Mako {
         Orientation::Vertical,
       )
     };
-    strip
+    edge::ring(strip, palette)
       .aria_label(label)
       .aria_orientation(orientation)
       .aria_value(value)
-      .focus_visible(move |strip| strip.border_2().border_color(ring))
       .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| this.press_edge(edge, event, window, cx)))
       .role(Role::Splitter)
       .test_support()

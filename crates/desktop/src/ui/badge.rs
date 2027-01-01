@@ -2,7 +2,10 @@
 
 use gpui_kit::{Div, ParentElement, Rgba, SharedString, Styled, div, px, relative};
 
-use crate::{palette::Palette, ui, widget::scaled};
+use crate::{
+  palette::Palette,
+  ui::{self, scaled},
+};
 
 /// A word or two about the state of something, with the colors of its edge and its text.
 pub fn badge(text: impl Into<SharedString>, (edge, ink): (Rgba, Rgba)) -> Div {
@@ -32,6 +35,27 @@ pub fn count(text: impl Into<SharedString>, palette: &Palette) -> Div {
     .child(text.into())
 }
 
+/// Small words with a dashed line under them, for what has a limit, such as a port that only its own host can reach.
+pub fn limited(text: impl Into<SharedString>, palette: &Palette) -> Div {
+  div()
+    .border_b_1()
+    .border_color(palette.muted)
+    .border_dashed()
+    .text_color(palette.muted)
+    .text_size(ui::text::HINT)
+    .child(text.into())
+}
+
+/// Words that stand out for a moment when they change, such as how often the readings come.
+pub fn lit<T: Styled>(words: T, is_lit: bool, palette: &Palette) -> T {
+  let words = words.px(px(6.0)).py(px(2.0)).rounded(ui::corner::BADGE);
+  if is_lit {
+    words.bg(palette.wash).text_color(palette.strong)
+  } else {
+    words
+  }
+}
+
 /// One sign in a circle, for the kind of a row. The colors are those of its edge and of the sign.
 pub fn mark(sign: impl Into<SharedString>, (edge, ink): (Rgba, Rgba)) -> Div {
   div()
@@ -47,17 +71,6 @@ pub fn mark(sign: impl Into<SharedString>, (edge, ink): (Rgba, Rgba)) -> Div {
     .text_color(ink)
     .text_size(ui::text::HINT)
     .child(ui::signs(sign))
-}
-
-/// Small words with a dashed line under them, for what has a limit, such as a port that only its own host can reach.
-pub fn limited(text: impl Into<SharedString>, palette: &Palette) -> Div {
-  div()
-    .border_b_1()
-    .border_color(palette.muted)
-    .border_dashed()
-    .text_color(palette.muted)
-    .text_size(ui::text::HINT)
-    .child(text.into())
 }
 
 /// Says what sets a choice in place of the user, such as a variable. It wraps when it must.

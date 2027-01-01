@@ -12,7 +12,10 @@ use super::{
   choices::{choice, choices},
   icon::{Icon, LARGE, icon},
 };
-use crate::{palette::Palette, ui, widget::scaled};
+use crate::{
+  palette::Palette,
+  ui::{self, scaled},
+};
 
 /// What a tab says of the part behind it.
 pub struct Tab<T> {
@@ -141,6 +144,27 @@ pub fn landing<D: 'static>(is_after: bool, palette: &Palette) -> Div {
     .top_0()
     .w(relative(0.5))
     .map(|half| if is_after { half.right_0() } else { half.left_0() })
+}
+
+/// What the pointer shows of a tab or a panel on its way to another place. The caller sets the font, since this stands
+/// outside the page.
+pub fn moving(sign: &'static Icon, name: impl Into<SharedString>, palette: &Palette) -> Div {
+  div()
+    .bg(palette.wash)
+    .border_1()
+    .border_color(palette.accent)
+    .cursor(CursorStyle::ClosedHand)
+    .flex()
+    .gap(ui::gap::WORD)
+    .items_center()
+    .opacity(0.9)
+    .px(ui::gap::GROUP)
+    .py(ui::gap::WORD)
+    .rounded(ui::corner::FULL)
+    .text_color(palette.accent_ink)
+    .text_size(ui::text::BUTTON)
+    .child(icon(sign, LARGE, palette.accent_ink))
+    .child(name.into())
 }
 
 /// The tab that this key leads to from the chosen one. A row with one tab has no other.

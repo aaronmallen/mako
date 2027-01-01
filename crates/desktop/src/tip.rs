@@ -7,8 +7,7 @@ use mako_monitor::LIVE_WINDOW_MS;
 use crate::{
   app::Mako,
   chart::{Frame, Spot},
-  ui,
-  widget::strong,
+  ui::{self, TextRole, graph, text::strong},
 };
 
 /// The space between the line at the pointer and the box.
@@ -74,38 +73,25 @@ impl Values {
   }
 }
 
-/// Marks a moment on a graph with a dot on each of its lines. The graph itself draws the line at the pointer. The
-/// graph under the pointer gives the time, and also has a box with every value. The view is the part of the window that
+/// Marks a moment on a graph with a dot on each of its lines. The graph itself draws the line at the pointer. A
+/// box beside that line has the time and every value. The view is the part of the window that
 /// the page scrolls in.
-pub fn tip(
-  pointer: Pointer,
-  time: Option<String>,
-  marks: Vec<Mark>,
-  frame: Frame,
-  area: Bounds<Pixels>,
-  mako: &Mako,
-) -> Div {
+pub fn tip(pointer: Pointer, time: String, marks: Vec<Mark>, frame: Frame, area: Bounds<Pixels>, mako: &Mako) -> Div {
   let palette = &mako.palette;
-  let near = time.as_ref().and_then(|_| nearest(&marks, frame, pointer));
+  let near = nearest(&marks, frame, pointer);
   let dots = marks.iter().enumerate().filter_map(|(index, mark)| {
     let (x, y) = mark.spot?;
     let is_near = near == Some(index);
     let side = if is_near { 14.0 } else { 10.0 };
     Some(
-      div()
+      graph::mark(mark.color, is_near, palette)
         .id(if is_near {
           "tip-nearest".into()
         } else {
           SharedString::from(format!("tip-{index}"))
         })
-        .absolute()
-        .bg(mark.color)
-        .border_1()
-        .border_color(if is_near { palette.strong } else { palette.panel })
         .left(relative(x))
         .ml(px(-side / 2.0))
-        .rounded(ui::corner::FULL)
-        .size(px(side))
         .top(frame.top(y) - px(side / 2.0))
         .test_support(),
     )
@@ -118,11 +104,9 @@ pub fn tip(
     .right_0()
     .top_0()
     .children(dots)
-    .children(
-      time
-        .filter(|_| !marks.is_empty())
-        .map(|time| values(pointer, time, marks, near, area, mako)),
-    )
+    .when(!marks.is_empty(), |tip| {
+      tip.child(values(pointer, time, marks, near, area, mako))
+    })
 }
 
 /// The line that is drawn nearest to the pointer.
@@ -186,16 +170,7 @@ fn values(
         strong(row).bg(palette.wash).text_color(palette.strong)
       })
       .when(mark.spot.is_none(), |row| row.text_color(palette.muted))
-      .child(
-        div()
-          .flex_none()
-          .rounded(ui::corner::FULL)
-          .size(px(10.0))
-          .when(mark.spot.is_some(), |dot| dot.bg(mark.color))
-          .when(mark.spot.is_none(), |dot| {
-            dot.border_1().border_color(palette.muted).border_dashed()
-          }),
-      )
+      .child(graph::key(mark.spot.map(|_| mark.color), palette))
       .child(div().flex_1().min_w(px(0.0)).truncate().child(mark.name.clone()))
       .child(div().flex_none().child(mark.text.clone()))
   });
@@ -208,18 +183,9 @@ fn values(
     .px(ui::gap::ROW)
     .py(px(8.0))
     .text_color(palette.text)
-    .text_size(ui::text::HINT)
+    .text_hint()
     .whitespace_nowrap()
-    .child(
-      strong(div())
-        .border_b_1()
-        .border_color(palette.grid)
-        .mb(px(4.0))
-        .pb(px(6.0))
-        .text_color(palette.strong)
-        .text_size(ui::text::BADGE)
-        .child(time),
-    )
+    .child(graph::moment(time, palette))
     .children(rows)
     .test_support();
   let corner = if is_left {

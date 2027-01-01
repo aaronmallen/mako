@@ -16,7 +16,7 @@ use crate::{
   leave::Way,
   screens::Screen,
   ui::{
-    self, Kind, button, button_of,
+    self, Kind, TextRole, button, button_of,
     field::status,
     notice::{self, Tone},
     question::{self, Asking},
@@ -451,15 +451,14 @@ impl Mako {
       .gap(ui::gap::ROW)
       .items_center()
       .child(
-        wrapping(button_of(kind, "alert-form-save", save, palette), self.text_scale)
+        wrapping(button_of(kind, "alert-form-save", save, palette), save, self.text_scale)
           .when(!can_save, |button| ui::off(button, palette))
           .on_click(cx.listener(|this, _, window, cx| this.save_form(window, cx)))
-          .child(save)
           .a11y_disabled(!can_save)
           .test_support(),
       )
       .child(
-        wrapping(button("alert-form-cancel", cancel, palette), self.text_scale)
+        wrapping(button("alert-form-cancel", cancel, palette), cancel, self.text_scale)
           .when(form.stage == Stage::Saving, |button| ui::off(button, palette))
           .on_click(cx.listener(|this, _, window, cx| {
             let is_saving = this
@@ -471,7 +470,6 @@ impl Mako {
               this.cancel_form(window, cx);
             }
           }))
-          .child(cancel)
           .a11y_disabled(form.stage == Stage::Saving)
           .test_support()
           .when(form.is_removal && form.notice.is_none(), |button| {
@@ -689,9 +687,8 @@ impl Mako {
       let press = *press;
       let kind = if index == 0 { Kind::Main } else { Kind::Plain };
       let button = button_of(kind, SharedString::from(format!("notice-{label}")), *label, palette);
-      wrapping(button, self.text_scale)
+      wrapping(button, *label, self.text_scale)
         .on_click(cx.listener(move |this, _, window, cx| this.press_notice(press, window, cx)))
-        .child(*label)
         .test_support()
         .when(notice.is_question() && press.is_safe(), |button| {
           button.track_focus(form.asking.answer())
@@ -710,7 +707,7 @@ impl Mako {
           .w(palette.text_width(220.0))
           .min_w(px(0.0))
           .max_w_full()
-          .child(div().text_color(palette.muted).text_size(ui::text::HINT).child(title))
+          .child(div().text_color(palette.muted).text_hint().child(title))
           .children(text.lines().map(|line| div().child(line.to_owned())))
           .test_support()
       });

@@ -2,13 +2,14 @@ use gpui_kit::{Anchor, FocusHandle, InteractiveElement, ListAlignment, ListState
 
 use super::*;
 use crate::{
+  fonts::TEXT_FONT,
   scroll,
   ui::{
     self,
     field::{picker, text_input},
     menu::{self, Row, menu},
+    scaled,
   },
-  widget::{TEXT_FONT, scaled},
 };
 
 pub(crate) struct Choices {

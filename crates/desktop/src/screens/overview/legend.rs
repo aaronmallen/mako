@@ -22,13 +22,13 @@ use crate::{
   palette::Palette,
   scroll,
   ui::{
-    self, button,
+    self, TextRole, button,
     icon::{SMALL, dot},
     layer,
     menu::{self, menu},
+    text::strong,
     toggled,
   },
-  widget::strong,
 };
 
 /// The space between two entries.
@@ -276,9 +276,7 @@ impl Mako {
     }))
     .px(px(12.0))
     .w(width)
-    .when(!is_up, |entry| {
-      entry.bg(transparent_black()).border_color(palette.line).border_dashed()
-    })
+    .when(!is_up, |entry| ui::dashed(entry.bg(transparent_black()), palette.line))
     .when(is_hidden || !is_up, |entry| entry.text_color(palette.muted))
     .child(
       div()
@@ -476,7 +474,7 @@ fn full_name(name: String, left: f32, window: &Window, palette: &Palette) -> imp
     .py(px(6.0))
     .role(Role::Tooltip)
     .text_color(palette.strong)
-    .text_size(ui::text::HINT)
+    .text_hint()
     .whitespace_normal()
     .w(px(wide.min(480.0)).min(size.width - 2.0 * layer::EDGE))
     .child(name)
@@ -506,15 +504,8 @@ fn legend_button(
     .focus_visible(|style| style)
     .bg(palette.panel)
     .relative()
-    .text_size(ui::text::HINT)
-    .when(has_ring, |button| {
-      let ring = div()
-        .absolute()
-        .border_2()
-        .border_color(palette.strong)
-        .rounded(ui::corner::FULL);
-      button.child(ring.bottom(px(-6.0)).left(px(-6.0)).right(px(-6.0)).top(px(-6.0)))
-    })
+    .text_hint()
+    .when(has_ring, |button| button.child(ui::outer_ring(palette)))
 }
 
 /// The width of the button for this many hosts. It keeps the room to say that all of them are hidden.

@@ -15,7 +15,7 @@ use crate::{
   format,
   palette::Palette,
   ui::{
-    self, button,
+    self, TextRole, button,
     icon::{MEDIUM, UPDATE, icon},
     link_button, marked,
     row::{hint, row},
@@ -209,7 +209,7 @@ impl Mako {
       .min_w(px(0.0))
       .aria_label(notice.spoken())
       .role(Role::Status)
-      .text_size(ui::text::HINT)
+      .text_hint()
       .child(
         div()
           .flex()

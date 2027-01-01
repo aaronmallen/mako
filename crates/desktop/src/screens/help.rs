@@ -12,12 +12,11 @@ use crate::{
   markdown::View,
   news::News,
   ui::{
-    self, badge, button, link_button,
+    self, badge, button, link_button, open_page,
     section::{page_title, panel, panel_header, panel_title},
     signs::arrows,
     table, wrapping,
   },
-  widget::open_page,
 };
 
 /// What changed in every version. It is part of the program, so Help needs neither a file nor a network.
@@ -277,13 +276,12 @@ impl Mako {
       } else {
         format!("Show all {} changes", news.changes)
       };
-      wrapping(button("news-more", label.clone(), palette), self.text_scale)
+      wrapping(button("news-more", label.clone(), palette), label, self.text_scale)
         .aria_expanded(is_open)
         .on_click(cx.listener(|this, _, _, cx| {
           this.help.is_open = !this.help.is_open;
           cx.notify();
         }))
-        .child(label)
         .test_support()
     });
     let all = link_button("all-versions", "All versions, opens in your browser", palette)

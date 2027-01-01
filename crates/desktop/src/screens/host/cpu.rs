@@ -15,7 +15,8 @@ impl Mako {
   pub(super) fn cpu_panel(&self, host: &HostState, snapshot: &Snapshot, width: f32, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let scale = self.width_scale();
-    // The columns reach from edge to edge, with a gap between two. In a wide panel the bars need more than the least.
+    // The columns reach from edge to edge, with a gap between two. Small text leaves the spaces as they are, so a core
+    // is never narrower than its least. In a wide panel the bars need more than the least.
     let gap = f32::from(ui::gap::ROW);
     let room = width - 2.0 * f32::from(ui::gap::EDGE - CORE_SIDE) + gap;
     // Empty on a host that reports none for each core.
@@ -25,7 +26,7 @@ impl Mako {
     } else {
       CORE_WIDTH_WITH_TEMPERATURE
     };
-    let columns = (room / (least * scale + gap)).floor().clamp(1.0, MOST_COLUMNS) as u16;
+    let columns = (room / (least * scale.max(1.0) + gap)).floor().clamp(1.0, MOST_COLUMNS) as u16;
     let name = host.host().name().clone();
     let cores = snapshot.cores();
     let graph = self
@@ -197,7 +198,7 @@ impl Mako {
                 .children(cores),
             )
           })
-          .child(words.text_size(ui::text::HINT)),
+          .child(words.text_hint()),
       )
   }
 }

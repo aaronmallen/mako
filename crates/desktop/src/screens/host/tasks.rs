@@ -110,7 +110,7 @@ impl Mako {
         .flex()
         .focus_visible(move |style| style.text_color(strong))
         .gap(px(6.0))
-        .h(crate::widget::scaled(44.0))
+        .h(crate::ui::scaled(44.0))
         .min_h(px(44.0))
         .hover(move |style| style.text_color(strong))
         .items_center()
@@ -306,7 +306,7 @@ impl Mako {
           row(palette)
             .px(ui::gap::EDGE)
             .text_color(palette.muted)
-            .text_size(ui::text::HINT)
+            .text_hint()
             .child(format!("Showing {limit} of the processes, sorted by {sort}.")),
         )
       })

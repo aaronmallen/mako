@@ -198,17 +198,20 @@ impl Mako {
           "Add a destination"
         };
         header.child(
-          wrapping(button("destinations-add", label, palette), self.text_scale)
-            .when(!can_add, |button| ui::off(button, palette))
-            .when(can_add, |button| {
-              button.on_click(cx.listener(|this, _, window, cx| {
-                this.add_destination(ServiceKind::Discord, window, cx);
-              }))
-            })
-            .child("+ Add a destination")
-            .test_support()
-            .track_focus(&part.add)
-            .a11y_disabled(!can_add),
+          wrapping(
+            button("destinations-add", label, palette),
+            "+ Add a destination",
+            self.text_scale,
+          )
+          .when(!can_add, |button| ui::off(button, palette))
+          .when(can_add, |button| {
+            button.on_click(cx.listener(|this, _, window, cx| {
+              this.add_destination(ServiceKind::Discord, window, cx);
+            }))
+          })
+          .test_support()
+          .track_focus(&part.add)
+          .a11y_disabled(!can_add),
         )
       });
     let lead = if shown.is_old {
@@ -359,7 +362,7 @@ impl Mako {
       .when_some(self.alerts.destinations.rows.get(id), |row, focus| {
         row.track_focus(&focus.row)
       })
-      .when(shown.is_old, |row| palette.old(row))
+      .when(shown.is_old, |row| ui::old(row, palette))
       .child(
         div()
           .flex()

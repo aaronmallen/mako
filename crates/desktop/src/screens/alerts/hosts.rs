@@ -17,7 +17,7 @@ use crate::{
   palette::Palette,
   screens::Screen,
   ui::{
-    self, badge, button,
+    self, TextRole, badge, button,
     row::lined,
     section::{boxed, panel, panel_header, panel_title},
   },
@@ -111,12 +111,10 @@ impl Mako {
       .child(header)
       .child(lead)
       .children(message.map(|text| {
-        div().px(ui::gap::EDGE).text_size(ui::text::HINT).child(super::said(
-          "hosts-waiting",
-          text,
-          palette.muted,
-          Role::Status,
-        ))
+        div()
+          .px(ui::gap::EDGE)
+          .text_hint()
+          .child(super::said("hosts-waiting", text, palette.muted, Role::Status))
       }))
       .children(watched)
       .children(others)
@@ -179,7 +177,7 @@ impl Mako {
         .test_support()
     });
     row(SharedString::from(format!("host-{number}")), said)
-      .when(is_old, |row| palette.old(row))
+      .when(is_old, |row| ui::old(row, palette))
       .child(
         div()
           .flex()

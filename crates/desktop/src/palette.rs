@@ -37,7 +37,7 @@ pub struct Palette {
   pub accent_ink: Rgba,
   pub bad: Rgba,
   pub face: crate::fonts::Face,
-  /// One color for each gem, in the order of `Gem::ALL`.
+  /// The colors that a host can have, in the order of `Gem::ALL`.
   pub(crate) gems: [Rgba; 8],
   pub good: Rgba,
   pub grid: Rgba,
@@ -313,19 +313,6 @@ impl Palette {
     named.into_iter().chain(gems).collect()
   }
 
-  pub fn disabled<T: gpui_kit::Styled>(&self, item: T, opacity: f32) -> T {
-    if self.is_file {
-      item
-        .bg(self.ground)
-        .border_2()
-        .border_color(self.line)
-        .border_dashed()
-        .text_color(self.muted)
-    } else {
-      item.opacity(opacity)
-    }
-  }
-
   pub fn gem(&self, gem: Gem) -> Rgba {
     match gem {
       Gem::Custom(custom) => self.readable(color(custom)),
@@ -338,14 +325,6 @@ impl Palette {
 
   pub fn is_dark(&self) -> bool {
     is_dark(self.panel)
-  }
-
-  pub fn old<T: gpui_kit::Styled>(&self, item: T) -> T {
-    if self.is_file {
-      item.border_l_4().border_color(self.line).border_dashed()
-    } else {
-      item.opacity(0.6)
-    }
   }
 
   /// What fills a button: the color of text, thin enough to let the color behind it through.
@@ -366,15 +345,9 @@ impl Palette {
     }
   }
 
-  /// The size of text. The numbers are those of an older font, and this one is larger at the same size. A new part takes
-  /// a size from `ui::text` instead.
-  pub fn text_size(&self, pixels: f32) -> gpui_kit::Rems {
-    crate::widget::scaled(pixels * 0.8)
-  }
-
   /// A width that holds text.
   pub fn text_width(&self, pixels: f32) -> gpui_kit::Rems {
-    crate::widget::scaled(pixels * self.face.width())
+    crate::ui::scaled(pixels * self.face.width())
   }
 
   /// Moves a color toward white or black until it stands out from a panel. It keeps its hue.

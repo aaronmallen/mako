@@ -3,7 +3,7 @@
 use gpui_kit::{Div, ParentElement, SharedString, Styled, div, px};
 
 use super::{
-  gap,
+  corner, gap,
   row::hint,
   signs::{Signs, signs},
 };
@@ -15,6 +15,11 @@ pub fn outside(label: impl Into<SharedString>, text: impl Into<SharedString>, pa
   rule()
     .pl(px(2.0))
     .child(said(rule(), signs(label), text.into(), palette))
+}
+
+/// The rule at the left of a quote in a text that somebody wrote.
+pub fn rule(palette: &Palette) -> Div {
+  div().bg(palette.line).flex_none().rounded(corner::FULL).w(px(4.0))
 }
 
 /// What belongs to the line above it, such as the rest of a list, with a thin rule.

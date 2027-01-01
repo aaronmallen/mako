@@ -46,7 +46,7 @@ impl Mako {
               .min_w(px(0.0))
               .text_color(palette.muted)
               .text_right()
-              .text_size(ui::text::HINT)
+              .text_hint()
               .child(why)
           }))
           .child(self.reading(value).flex_none())

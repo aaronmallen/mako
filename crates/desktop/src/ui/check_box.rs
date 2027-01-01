@@ -6,7 +6,10 @@ use gpui_kit::{
 };
 
 use super::button::toggled;
-use crate::{palette::Palette, ui, widget::scaled};
+use crate::{
+  palette::Palette,
+  ui::{self, scaled},
+};
 
 /// The whole row can be pressed. The label is what a screen reader says, and the caller adds the words after the box.
 pub fn check_box(

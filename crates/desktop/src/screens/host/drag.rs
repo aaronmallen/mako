@@ -1,10 +1,10 @@
 use std::time::Instant;
 
-use gpui_kit::{CursorStyle, Render, canvas};
+use gpui_kit::{Render, canvas};
 use mako_config::Place;
 
 use super::*;
-use crate::ui::{corner, drop};
+use crate::ui::drop;
 
 #[derive(Default)]
 pub(super) struct Drag {
@@ -67,20 +67,7 @@ impl Render for Dragged {
       return div();
     }
     let palette = &mako.palette;
-    div()
-      .bg(palette.wash)
-      .flex()
-      .gap(ui::gap::WORD)
-      .items_center()
-      .font(mako.fonts.text_font(palette.face.custom))
-      .px(px(14.0))
-      .py(ui::gap::WORD)
-      .rounded(corner::FULL)
-      .text_color(palette.accent_ink)
-      .text_size(ui::text::BUTTON)
-      .cursor(CursorStyle::ClosedHand)
-      .child(icon(panel_icon(self.panel), LARGE, palette.accent_ink))
-      .child(self.label)
+    tabs::moving(panel_icon(self.panel), self.label, palette).font(mako.fonts.text_font(palette.face.custom))
   }
 }
 
@@ -93,22 +80,20 @@ impl Mako {
     cx: &Context<Self>,
   ) -> Stateful<Div> {
     let mako = cx.entity();
-    element
-      .cursor(CursorStyle::OpenHand)
-      .on_drag(panel, move |_, _, _, cx| {
-        mako.update(cx, |this, cx| {
-          this.host_screen.drag.last = None;
-          this.host_screen.drag.speed = 0.;
-          this.host_screen.drag.panel = Some(panel);
-          this.host_screen.hover = None;
-          cx.notify();
-        });
-        cx.new(|_| Dragged {
-          label,
-          mako: mako.clone(),
-          panel,
-        })
+    element.on_drag(panel, move |_, _, _, cx| {
+      mako.update(cx, |this, cx| {
+        this.host_screen.drag.last = None;
+        this.host_screen.drag.speed = 0.;
+        this.host_screen.drag.panel = Some(panel);
+        this.host_screen.hover = None;
+        cx.notify();
+      });
+      cx.new(|_| Dragged {
+        label,
+        mako: mako.clone(),
+        panel,
       })
+    })
   }
 
   pub(super) fn panel_places(
@@ -175,14 +160,8 @@ impl Mako {
     } else {
       overview::places(zone, true)
     };
-    div()
-      .absolute()
-      .inset_0()
+    drop::cover(bar == px(0.), &palette)
       .top(bar)
-      .bg(palette.panel)
-      .overflow_hidden()
-      .rounded_b(corner::SECTION)
-      .when(bar == px(0.), |cover| cover.rounded_t(corner::SECTION))
       .child(drop::in_view(places, &self.scroll))
   }
 

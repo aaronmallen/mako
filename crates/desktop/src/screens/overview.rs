@@ -8,7 +8,7 @@ use std::{
 };
 
 use gpui_kit::{
-  AnyElement, AppContext, Context, CursorStyle, Div, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+  AnyElement, AppContext, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
   MouseMoveEvent, ParentElement, Pixels, Render, Rgba, Role, SharedString, Size, Stateful, StatefulInteractiveElement,
   Styled, Task, TestSupportExt, Window, div, prelude::FluentBuilder, px, relative,
 };
@@ -35,13 +35,15 @@ use crate::{
   scroll,
   tip::{Mark, Pointer, Values, tip},
   ui::{
-    self, bar, choice, count, drop,
+    self, TextRole, bar, choice, count, drop,
     graph::{self, Look, graph},
     icon::{self, Icon, LARGE, MEDIUM, SMALL, dot, icon},
-    main_button,
+    main_button, scaled,
+    section::{self, panel, panel_header, panel_title},
+    signs::arrows,
     tabs::{self, landing, pill, pills},
+    text::strong,
   },
-  widget::{arrows, panel, panel_header, panel_title, scaled, strong},
 };
 
 /// The space between graphs.
@@ -83,22 +85,8 @@ impl Render for DraggedTab {
   fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     // The theme can change while the tab is on its way.
     let palette = &self.mako.read(cx).palette;
-    div()
-      .bg(palette.wash)
-      .border_1()
-      .border_color(palette.accent)
-      .flex()
-      .font(self.mako.read(cx).fonts.text_font(palette.face.custom))
-      .gap(ui::gap::WORD)
-      .items_center()
-      .opacity(0.9)
-      .px(ui::gap::GROUP)
-      .py(ui::gap::WORD)
-      .rounded(ui::corner::FULL)
-      .text_color(palette.accent_ink)
-      .text_size(ui::text::BUTTON)
-      .child(icon(metric_icon(self.metric), LARGE, palette.accent_ink))
-      .child(name(self.metric))
+    let font = self.mako.read(cx).fonts.text_font(palette.face.custom);
+    tabs::moving(metric_icon(self.metric), name(self.metric), palette).font(font)
   }
 }
 
@@ -281,7 +269,7 @@ impl Mako {
                 .min_h(scaled(34.0))
                 .text_color(palette.muted)
                 .text_right()
-                .text_size(ui::text::BADGE)
+                .text_badge()
                 .child(readout),
             ),
         )
@@ -485,16 +473,10 @@ impl Mako {
         .child(icon(sign, LARGE, palette.accent_ink));
       (title, format!("{label}. Drag to move it"))
     };
-    let wash = palette.wash;
-    let handle = title
-      .id(label)
+    let handle = section::handle(title.id(label), hint, palette)
       .aria_label(label)
-      .cursor(CursorStyle::OpenHand)
       .flex_none()
-      .hover(move |style| style.bg(wash))
-      .role(Role::Heading)
-      .rounded(ui::corner::FULL)
-      .tooltip(ui::tooltip(hint, palette));
+      .role(Role::Heading);
     let why = match (self.lit_host(), self.overview.pointing.graph()) {
       (Some(_), _) => None,
       (None, Some(_)) => Some("Highest at the pointer"),
@@ -512,7 +494,7 @@ impl Mako {
         .items_center()
         .min_w(px(0.0))
         .ml_auto()
-        .text_size(ui::text::BUTTON)
+        .text_button()
         .when_some(why, |lead, why| lead.tooltip(ui::tooltip(why, palette)))
         .child(dot(SMALL, palette.gem(host.host().color())))
         .child(
@@ -788,7 +770,7 @@ impl Mako {
             div()
               .ml_auto()
               .text_color(palette.muted)
-              .text_size(ui::text::HINT)
+              .text_hint()
               .max_w_full()
               .child("Click a host for its full btop view"),
           ),
@@ -820,7 +802,7 @@ impl Mako {
             div().id("hosts").child(
               div()
                 .min_w(self.palette.text_width(1200.0))
-                .text_size(ui::text::BUTTON)
+                .text_button()
                 .w_full()
                 .child(head)
                 .child(
@@ -1041,7 +1023,7 @@ impl Mako {
     let fitted = frame.fitted(drawn.size.height);
     let pointer = overview.pointing.graph();
     let values = pointer.filter(|_| self.legend_metric() == metric).map(|pointer| {
-      let time = Some(format::ago(self.shown_at() - self.time_at(pointer)));
+      let time = format::ago(self.shown_at() - self.time_at(pointer));
       let marks = overview.tips[metric as usize].at(pointer, self.shown_at(), is_live, || {
         self.marks(pointer, metric, &lines)
       });
@@ -1062,6 +1044,10 @@ impl Mako {
     if !is_roomy {
       let middle = marks.len() / 2;
       marks = marks.into_iter().step_by(middle).collect();
+    }
+    if empty.is_some() {
+      // The words stand in the middle, so only the highest value has room.
+      marks.truncate(1);
     }
     if let Some(at) = lifted {
       let first = lines.remove(at);
@@ -1124,8 +1110,19 @@ impl Mako {
             .flex()
             .items_center()
             .justify_center()
+            .px(ui::gap::EDGE)
+            .text_center()
             .text_color(palette.muted)
-            .child(text)
+            // The fill keeps the line of the graph out of the words.
+            .child(
+              div()
+                .id("latency-words")
+                .min_w_0()
+                .bg(palette.panel)
+                .px(ui::gap::WORD)
+                .child(text)
+                .test_support(),
+            )
             .test_support()
         }))
         .children(values)

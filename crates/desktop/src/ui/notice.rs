@@ -7,7 +7,7 @@ use gpui_kit::{
 
 use super::{
   corner, gap,
-  section::{boxed, dashed},
+  section::{boxed, dashed_box},
 };
 use crate::palette::Palette;
 
@@ -157,7 +157,7 @@ pub fn strip(
 /// A line about something that goes on by itself. Its edge is dashed.
 pub fn waiting(id: impl Into<ElementId>, text: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
   let text = text.into();
-  dashed(palette)
+  dashed_box(palette)
     .id(id)
     .aria_label(text.clone())
     .gap(gap::WORD)

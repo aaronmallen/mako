@@ -22,9 +22,9 @@ use crate::{
   scroll,
   secret_field::{SecretField, secret_input},
   ui::{
-    self, Kind, badge, button, button_of, choice,
+    self, Kind, TextRole, badge, button, button_of, choice, dot_button,
     field::{field, named, text_input},
-    gem_button, main_button, marked,
+    main_button, marked,
     notice::{self, Tone},
     round_button,
     row::{self, hint},
@@ -49,7 +49,7 @@ const TABLE_WIDTH: f32 = 1100.0;
 
 /// The share of the table each column takes, from Order to Actions. The buttons, badges and words fit when the table is
 /// at its narrowest, but the buttons take two lines while an agent updates.
-const WIDTHS: [f32; 8] = [0.096, 0.049, 0.18, 0.1, 0.105, 0.116, 0.092, 0.262];
+const WIDTHS: [f32; 8] = [0.096, 0.049, 0.18, 0.1, 0.115, 0.116, 0.092, 0.252];
 
 pub(super) struct Form {
   pub(super) address: Entity<InputState>,
@@ -422,7 +422,7 @@ impl Mako {
             .gap(ui::gap::WORD)
             .flex_wrap()
             .max_w_full()
-            .child("Gem color for")
+            .child("Color for")
             .child(div().text_color(palette.strong).child(name.clone())),
         )
         .child(self.swatches("gem", host.host().color(), custom, pick, cx))
@@ -480,7 +480,7 @@ impl Mako {
         .aria_label(hint.clone())
         .role(if is_missing { Role::Alert } else { Role::Status })
         .text_color(if is_missing { palette.warn } else { palette.muted })
-        .text_size(ui::text::HINT)
+        .text_hint()
         .child(hint)
         .test_support(),
     )
@@ -581,7 +581,7 @@ impl Mako {
           })),
       )
       .child(
-        named("Gem color", palette).child(
+        named("Color", palette).child(
           self
             .swatches(
               "form-gem",
@@ -593,7 +593,7 @@ impl Mako {
               },
               cx,
             )
-            .when(is_busy, |swatches| palette.disabled(swatches, 0.4)),
+            .when(is_busy, |swatches| ui::off(swatches, palette)),
         ),
       )
       .when(form.source == SourceType::TrueNas, |panel| {
@@ -756,9 +756,9 @@ impl Mako {
       )
       .child(
         cell(WIDTHS[1], 12.0, 0.0).child(
-          gem_button(
+          dot_button(
             SharedString::from(format!("color-{name}")),
-            format!("Change gem color for {name}"),
+            format!("Change the color of {name}"),
             palette.gem(host.host().color()),
             is_picking,
             palette,
@@ -833,7 +833,7 @@ impl Mako {
     let details_width = (width - px(PAGE_EDGES) - ui::gap::EDGE * 2.0).min(px(760.0));
     let columns = [
       ("Order", 20.0),
-      ("Gem", 12.0),
+      ("Color", 12.0),
       ("Host", 12.0),
       ("Address", 12.0),
       ("Source", 12.0),
@@ -846,7 +846,7 @@ impl Mako {
       .child(
         div()
           .min_w(px(TABLE_WIDTH * self.width_scale().max(1.0)))
-          .text_size(ui::text::BUTTON)
+          .text_button()
           .w_full()
           .child(
             table::head(palette)
@@ -936,7 +936,7 @@ impl Mako {
     )
   }
 
-  /// A row of the eight gems to pick from.
+  /// The eight colors of a host to pick from, and one of its own.
   fn swatches(
     &self,
     id: &'static str,
@@ -955,7 +955,7 @@ impl Mako {
       .children(Gem::ALL.map(|color| {
         let pick = pick.clone();
         let label = color.to_string();
-        gem_button(
+        dot_button(
           SharedString::from(format!("{id}-{label}")),
           label,
           palette.gem(color),
@@ -975,7 +975,7 @@ impl Mako {
         .px(ui::gap::ROW)
         .py(ui::gap::TIGHT)
         .child("Custom")
-        .child(ColorPicker::new(custom).accessibility_label("Custom gem color")),
+        .child(ColorPicker::new(custom).accessibility_label("Custom color")),
     )
   }
 
@@ -1004,7 +1004,7 @@ pub struct ServersScreen {
   pub(super) form: Form,
   is_open: bool,
   pub key_notices: KeyNotices,
-  /// The host whose gem color is being picked.
+  /// The host whose color is being picked.
   picking: Option<(String, Entity<ColorPickerState>)>,
   /// How far the table is scrolled sideways.
   table: ScrollHandle,

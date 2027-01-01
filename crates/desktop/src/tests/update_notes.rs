@@ -5,7 +5,7 @@ use mako_stand_in::{Fault, Releases};
 use pretty_assertions::assert_eq;
 
 use super::{alert_forms, change_log, newest, notes, *};
-use crate::{news::News, screens::alerts::Page, widget::Opened};
+use crate::{news::News, screens::alerts::Page, ui::link::Opened};
 
 const NOTES: &str = "### Added\n\n- **Graph style** draws each `line` as it is.\n- [The README](https://a.example/readme) \
                      has the steps, and [this](file:///etc/passwd) goes nowhere.\n\n![A picture](https://a.example/a.png)\n\n\

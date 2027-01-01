@@ -22,13 +22,12 @@ use crate::{
   palette::Palette,
   scroll,
   ui::{
-    self, button, dead_link,
-    icon::{FULL, LARGE as LARGE_ICON, icon},
-    row,
-    section::{dashed, well},
+    self, TextRole, button, dead_link,
+    icon::{FULL, LARGE as LARGE_ICON, dot, icon},
+    open_page, quote, row, scaled,
+    section::{self, dashed_box, well},
     text_link, tick,
   },
-  widget::{open_page, scaled},
 };
 
 /// More lists and quotes than this inside each other are no text of a person, and reading them could take forever.
@@ -438,7 +437,7 @@ impl View<'_> {
       .gap(ui::gap::ROW)
       .line_height(relative(LINE))
       .min_w(px(0.0))
-      .text_size(ui::text::TEXT)
+      .text_normal()
       .children(blocks.map(|(index, block)| self.block(block, &index.to_string())))
   }
 
@@ -449,7 +448,7 @@ impl View<'_> {
       Block::Code(code) => self.code(code, id),
       Block::Diagram(index, source) => self.diagram(*index, source, id),
       Block::Heading(level, runs) => {
-        let level = usize::from(*level).clamp(1, ui::text::HEADINGS.len());
+        let level = usize::from(*level);
         div()
           .id(id)
           .aria_label(plain(runs))
@@ -462,7 +461,7 @@ impl View<'_> {
           .mt(px(6.0))
           .role(Role::Heading)
           .text_color(palette.strong)
-          .text_size(ui::text::HEADINGS[level - 1])
+          .text_heading(level)
           .child(self.line(runs, path))
           .when(level < 3, |heading| heading.child(rule(palette)))
           .test_support()
@@ -500,7 +499,7 @@ impl View<'_> {
           .children(items)
           .into_any_element()
       }
-      Block::Note(text) => dashed(palette)
+      Block::Note(text) => dashed_box(palette)
         .id(id)
         .aria_label(text.clone())
         .role(Role::Note)
@@ -517,7 +516,7 @@ impl View<'_> {
           .gap(ui::gap::ROW)
           .role(Role::Blockquote)
           .text_color(palette.muted)
-          .child(div().bg(palette.line).flex_none().rounded(ui::corner::FULL).w(px(4.0)))
+          .child(quote::rule(palette))
           .child(
             div()
               .flex()
@@ -569,7 +568,7 @@ impl View<'_> {
               .py(ui::gap::GROUP)
               .role(Role::Code)
               .when_some(palette.face.code, Styled::font_family)
-              .text_size(ui::text::CODE)
+              .text_code()
               .whitespace_nowrap()
               .child(div().flex_none().child(SelectableText::new(
                 SharedString::from(format!("{id} text")),
@@ -638,14 +637,13 @@ impl View<'_> {
     let picture = drawing.clone();
     frame
       .child(
-        row::ring(div().id(id.clone()), palette)
+        section::top(row::ring(div().id(id.clone()), palette))
           .aria_label(name)
           .role(Role::Button)
           .track_focus(&drawings.focus[index])
           .tab_index(0)
           .cursor_pointer()
           .hover(move |s| s.bg(wash))
-          .rounded_t(ui::corner::BOX)
           .on_click(move |_, window, cx| {
             let _ = entity.update(cx, |this, cx| {
               this.open_diagram(index, text.clone(), picture.clone(), window, cx)
@@ -662,7 +660,7 @@ impl View<'_> {
           .flex()
           .items_center()
           .pl(ui::gap::GROUP)
-          .text_size(ui::text::HINT)
+          .text_hint()
           .gap(ui::gap::ROW)
           .child(icon(&FULL, LARGE_ICON, palette.accent_ink))
           .child(div().flex_1().min_w(px(0.)).child(hint))
@@ -673,7 +671,7 @@ impl View<'_> {
 
   fn failure(&self, source: &str, id: SharedString, reason: &str) -> AnyElement {
     let has_source = !source.trim().is_empty();
-    dashed(self.palette)
+    dashed_box(self.palette)
       .id(SharedString::from(format!("{id} problem")))
       .role(Role::Group)
       .aria_label("Diagram that does not draw")
@@ -772,7 +770,7 @@ impl View<'_> {
       .items_center()
       .text_color(palette.muted);
     match mark {
-      Mark::Dot => line.child(div().bg(palette.muted).rounded(ui::corner::FULL).size(scaled(6.0))),
+      Mark::Dot => line.child(dot(scaled(7.0), palette.muted)),
       Mark::Number(number) => line.child(format!("{number}.")),
       Mark::Task(is_done) => line.child(tick(is_done, scaled(20.0), palette)),
     }

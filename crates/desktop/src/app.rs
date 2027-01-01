@@ -41,13 +41,13 @@ use crate::{
   slide::Slide,
   themes::FollowedThemes,
   ui::{
-    self, button,
+    self, TextRole, button,
     icon::dot,
     notice::{self, Tone},
+    section::page_title,
     tabs,
   },
   updates::{Banner, Updates},
-  widget::{self, heading},
 };
 
 /// Further than any page goes.
@@ -75,7 +75,7 @@ impl Render for Broken {
       .gap(px(16.0))
       .p(px(24.0))
       .child(
-        heading("Mako cannot start", 18.0, &palette)
+        page_title("Mako cannot start", &palette)
           .id("start-title")
           .test_support(),
       )
@@ -625,18 +625,11 @@ impl Mako {
         )
         .children(self.update_chip(cx))
         .child(
-          div()
-            .id("redraw")
+          ui::lit(div().id("redraw"), self.redraw_notice.is_some(), palette)
             .aria_label(interval.clone())
             .flex_none()
-            .px(px(6.0))
-            .py(px(2.0))
-            .rounded(ui::corner::BADGE)
             .w(interval_width + px(12.0))
             .whitespace_nowrap()
-            .when(self.redraw_notice.is_some(), |item| {
-              item.bg(palette.wash).text_color(palette.strong)
-            })
             .child(interval.clone())
             .child(
               div()
@@ -654,7 +647,7 @@ impl Mako {
                   .px(ui::gap::ROW)
                   .py(px(6.0))
                   .text_color(palette.strong)
-                  .text_size(ui::text::HINT)
+                  .text_hint()
                   .child(*note)
                   .test_support();
                 item
@@ -687,7 +680,7 @@ impl Mako {
             .gap(px(10.0))
             .items_center()
             .child(self.orb.header())
-            .child(heading("Mako", 16.0, palette).text_color(palette.accent_ink)),
+            .child(page_title("Mako", palette).text_brand().text_color(palette.accent_ink)),
         )
         .when(inline, |content| content.child(names(14.0, cx).flex_1()))
         .child(status);
@@ -736,7 +729,7 @@ impl Mako {
     if self.banner.notes.contains_focused(window, cx) {
       return self.updates.notes_scroll.bounds().size.height - line(window) / 2.0;
     }
-    let header = widget::scaled(200.0).to_pixels(window.rem_size()).max(px(200.0));
+    let header = ui::scaled(200.0).to_pixels(window.rem_size()).max(px(200.0));
     (window.viewport_size().height - header).max(line(window))
   }
 
@@ -764,16 +757,6 @@ impl Mako {
       && self.options.tabs.chosen() == options::Page::Look
       && self.options.themes.cancel(window, cx)
     {
-      cx.stop_propagation();
-      return;
-    }
-    if stroke.key == "escape" && std::mem::take(&mut self.options.orb.open) {
-      cx.notify();
-      return;
-    }
-    if stroke.key == "escape" && self.options.themes.open.take().is_some() {
-      window.focus(&self.focus, cx);
-      cx.notify();
       cx.stop_propagation();
       return;
     }
@@ -1172,7 +1155,7 @@ const fn is_dark(mode: Mode, system: WindowAppearance) -> bool {
 }
 
 fn line(window: &Window) -> Pixels {
-  widget::scaled(60.0).to_pixels(window.rem_size())
+  ui::scaled(60.0).to_pixels(window.rem_size())
 }
 
 fn move_by(handle: &ScrollHandle, distance: Pixels) {
@@ -1185,5 +1168,5 @@ fn text_base(palette: &Palette, fonts: &Fonts) -> gpui_kit::Div {
   div()
     .font(fonts.text_font(palette.face.custom))
     .line_height(relative(1.1))
-    .text_size(palette.text_size(20.0))
+    .text_normal()
 }

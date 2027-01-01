@@ -72,7 +72,7 @@ impl Drawings {
     }
     let p = palette;
     let family =
-      if p.face.custom { fonts.name.clone() } else { None }.unwrap_or_else(|| crate::widget::TEXT_FONT.into());
+      if p.face.custom { fonts.name.clone() } else { None }.unwrap_or_else(|| crate::fonts::TEXT_FONT.into());
     let style = (
       family,
       scale,

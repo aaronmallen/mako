@@ -75,6 +75,39 @@ pub fn graph(
   )
 }
 
+/// The dot before a name in the box at the pointer. A line with no reading there has a dashed one.
+pub fn key(color: Option<Rgba>, palette: &Palette) -> Div {
+  let dot = div().flex_none().rounded(corner::FULL).size(px(10.0));
+  match color {
+    Some(color) => dot.bg(color),
+    None => dot.border_1().border_color(palette.muted).border_dashed(),
+  }
+}
+
+/// The dot on a line at the pointer, in the color of the line. The nearest one is larger. The caller puts its middle on
+/// the line.
+pub fn mark(color: Rgba, is_nearest: bool, palette: &Palette) -> Div {
+  div()
+    .absolute()
+    .bg(color)
+    .border_1()
+    .border_color(if is_nearest { palette.strong } else { palette.panel })
+    .rounded(corner::FULL)
+    .size(px(if is_nearest { 14.0 } else { 10.0 }))
+}
+
+/// The time at the top of the box at the pointer, with a line under it.
+pub fn moment(time: impl Into<SharedString>, palette: &Palette) -> Div {
+  text::strong(div())
+    .border_b_1()
+    .border_color(palette.grid)
+    .mb(gap::TIGHT)
+    .pb(px(6.0))
+    .text_color(palette.strong)
+    .text_size(text::BADGE)
+    .child(time.into())
+}
+
 /// The times under a graph, at even steps from its left edge to its right edge.
 pub fn times(labels: Vec<String>, palette: &Palette) -> Div {
   let last = labels.len().saturating_sub(1);

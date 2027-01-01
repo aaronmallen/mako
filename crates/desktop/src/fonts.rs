@@ -2,8 +2,6 @@ use std::sync::Arc;
 
 use gpui_kit::{App, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, SharedString, font, px};
 
-use crate::widget::TEXT_FONT;
-
 /// Fonts for code that the systems bring, the best first.
 const CODE_FONTS: [&str; 7] = [
   "Menlo",
@@ -14,6 +12,9 @@ const CODE_FONTS: [&str; 7] = [
   "Ubuntu Mono",
   "Adwaita Mono",
 ];
+
+/// The font that Mako brings.
+pub const TEXT_FONT: &str = "Figtree";
 
 /// What to draw while the list loads, or when the requested family is missing.
 #[derive(Clone, Copy, Default)]

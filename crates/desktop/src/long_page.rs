@@ -81,7 +81,7 @@ impl<T: Row> LongPage<T> {
 
   /// Drop old measurements but keep the first visible row and its focus.
   pub fn size_for(&mut self, window: &Window, fonts: &crate::fonts::Fonts, custom: bool) {
-    let height = crate::widget::scaled(39.0).to_pixels(window.rem_size());
+    let height = crate::ui::scaled(39.0).to_pixels(window.rem_size());
     let layout = (window.viewport_size().width, fonts.name.clone(), custom);
     if height != self.row_height || self.layout.as_ref() != Some(&layout) {
       let at = self.state.logical_scroll_top();

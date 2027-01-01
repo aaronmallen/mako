@@ -26,12 +26,12 @@ mod themes;
 mod tip;
 mod ui;
 mod updates;
-mod widget;
 
 use std::{borrow::Cow, path::PathBuf, sync::Arc};
 
 use app::{Broken, Mako};
 use clap::Parser;
+use fonts::TEXT_FONT;
 use gpui_kit::{
   App, AppContext, Bounds, KeyBinding, Menu, MenuItem, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, actions,
   component::Theme, px, size,
@@ -40,7 +40,6 @@ use image::RgbaImage;
 use logger::Logger;
 use mako_monitor::Monitor;
 use updates::Updates;
-use widget::TEXT_FONT;
 
 /// The name of the window for the dock of Linux. The launcher in `assets/linux` has the same.
 const APP_ID: &str = "dev.aaronmallen.mako";

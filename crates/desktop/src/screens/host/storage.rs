@@ -55,7 +55,7 @@ impl Mako {
           self.rate("write", format::rate(write)),
         ],
         self.live_chart(Panel::Storage, lines, cx).test_support(),
-        words.text_size(ui::text::HINT),
+        words.text_hint(),
       )
     });
     let volumes = snapshot.volumes().iter().map(|volume| {

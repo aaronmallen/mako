@@ -12,8 +12,7 @@ use gpui_kit::{
 use super::button::pressed;
 use crate::{
   palette::Palette,
-  ui,
-  widget::{arrows, scaled},
+  ui::{self, scaled, signs::arrows},
 };
 
 /// The frame around an input. Its edge shows when something is wrong, and a ring shows the keyboard.
@@ -91,7 +90,7 @@ pub fn field(
 /// The frame of one line, for an input that the kit does not draw.
 pub fn frame<T: Focusable>(input: &Entity<T>, palette: &Palette) -> Frame<T> {
   let frame = bare(input, palette);
-  frame.h(scaled(44.0)).min_h(px(44.0))
+  frame.h(scaled(44.0)).min_h(px(44.0)).text_size(ui::text::TEXT)
 }
 
 /// A name above what it stands for, such as an input or a group of choices.

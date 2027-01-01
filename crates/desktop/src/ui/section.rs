@@ -1,13 +1,16 @@
 //! The sections of a page, and the boxes inside them.
 
-use gpui_kit::{Div, FontWeight, ParentElement, Rgba, SharedString, Styled, div, px, relative};
+use gpui_kit::{
+  CursorStyle, Div, FontWeight, InteractiveElement, ParentElement, Rgba, SharedString, Stateful,
+  StatefulInteractiveElement, Styled, div, px, relative,
+};
 
 use super::{
   corner, gap,
   icon::{Icon, LARGE, icon},
-  text,
+  scaled, text, tooltip,
 };
-use crate::{palette::Palette, widget::scaled};
+use crate::palette::Palette;
 
 /// A part of a section whose rows are drawn one by one, such as a long log.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -33,7 +36,7 @@ pub fn boxed(edge: Rgba, palette: &Palette) -> Div {
 }
 
 /// A box with a dashed edge, for what is not there yet, how things stand, or something to start with.
-pub fn dashed(palette: &Palette) -> Div {
+pub fn dashed_box(palette: &Palette) -> Div {
   boxed(palette.line, palette).border_dashed().line_height(relative(1.4))
 }
 
@@ -51,9 +54,15 @@ pub fn graph_header() -> Div {
     .py(gap::WORD)
 }
 
-/// A title in a size of the older design.
-pub fn heading(text: impl Into<SharedString>, size: f32, palette: &Palette) -> Div {
-  bold(text.into(), palette).text_size(palette.text_size(size * 1.5))
+/// What moves a whole box: its title, or the icon alone. It has the color `wash` under the pointer, and a tip that says
+/// so. The caller adds the drag.
+pub fn handle(title: Stateful<Div>, hint: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
+  let wash = palette.wash;
+  title
+    .cursor(CursorStyle::OpenHand)
+    .hover(move |style| style.bg(wash))
+    .rounded(corner::FULL)
+    .tooltip(tooltip(hint, palette))
 }
 
 /// The title of a page, such as the name of a host.
@@ -116,6 +125,11 @@ pub fn piece(piece: Piece, palette: &Palette) -> Div {
 /// The title of a section without its icon, such as that of a form.
 pub fn title(text: impl Into<SharedString>, palette: &Palette) -> Div {
   bold(text.into(), palette).text_size(text::TITLE)
+}
+
+/// Gives what fills the top of a box the round corners of that box.
+pub fn top<T: Styled>(part: T) -> T {
+  part.rounded_t(corner::BOX)
 }
 
 /// A box for what is not Mako's own words, such as code or a diagram. It has the color of the page and no edge.

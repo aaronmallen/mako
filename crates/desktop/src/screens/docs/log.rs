@@ -1331,14 +1331,14 @@ impl Mako {
                 let mark = if open.is_some() { "▼" } else { "▶" };
                 article.child(
                   wrapping(
-                    link_button(SharedString::from(format!("log fold {id}")), fold.clone(), palette),
+                    link_button(SharedString::from(format!("log fold {id}")), fold.clone(), palette)
+                      .child(ui::signs(mark)),
+                    div().underline().child(fold.clone()),
                     self.text_scale,
                   )
                   .aria_expanded(open.is_some())
                   .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
                   .self_start()
-                  .child(ui::signs(mark))
-                  .child(div().min_w_0().underline().child(fold.clone()))
                   .test_support(),
                 )
               })

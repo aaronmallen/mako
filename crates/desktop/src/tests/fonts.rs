@@ -181,10 +181,10 @@ fn it_picks_the_font_and_size_in_options() {
   assert!(stage.shows("font-list"));
   stage.capture("font-list");
   if stage.read(|mako| mako.fonts.families.len()) >= 9 {
-    stage.write("press start");
+    stage.write(&WIDE_FONT.to_lowercase());
     stage.press(&["down", "enter"]);
   } else {
-    stage.click("font-Press Start 2P");
+    stage.click(SharedString::from(format!("font-{WIDE_FONT}")));
   }
   assert_eq!(stage.monitor.settings().font().as_deref(), Some(WIDE_FONT));
   for size in [85, 100, 115, 130, 150] {

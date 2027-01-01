@@ -11,7 +11,7 @@ use crate::{
   left_approval::Lenient,
 };
 
-/// The color of a host's gem and of its lines.
+/// The color of a host's dot and of its lines.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(into = "String", try_from = "String")]
 pub enum Gem {
@@ -72,7 +72,7 @@ impl TryFrom<String> for Gem {
       .or_else(custom)
       .ok_or_else(|| {
         Error::Invalid(format!(
-          "{name} is not a gem color. Use a name such as blue, or a color such as #6cc6ff."
+          "{name} is not a color of a host. Use a name such as blue, or a color such as #6cc6ff."
         ))
       })
   }

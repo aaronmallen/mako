@@ -1,6 +1,25 @@
+use gpui_kit::{Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, TestSupportExt, Window, div};
 use pretty_assertions::assert_eq;
 
 use super::*;
+use crate::{palette::Palette, ui};
+
+/// A button in a box that is narrower than its name.
+struct Narrow;
+
+impl Render for Narrow {
+  fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    let name = "A name that is much longer than one line";
+    let button = ui::button("long", name, &Palette::dark());
+    let words = div().id("words").child(name).test_support();
+    div().size_full().child(
+      div()
+        .flex()
+        .w(px(200.0))
+        .child(ui::wrapping(button, words, 1.0).test_support()),
+    )
+  }
+}
 
 impl Stage {
   pub(super) fn scale_text(&mut self, scale: f32) {
@@ -274,4 +293,35 @@ fn it_scales_a_line_and_keeps_buttons_at_least_as_tall() {
       assert!((actual - expected).abs() <= 1.0, "{id}: {actual} instead of {expected}");
     }
   }
+}
+
+#[test]
+fn it_keeps_long_words_in_their_box() {
+  let mut stage = Stage::with_size(560.0, 2600.0, hosts());
+  stage.fit_text(WIDE_FONT, 1.5);
+  let (words, graph) = (stage.area("latency-words"), stage.area("chart-Latency"));
+  assert!(
+    words.left() >= graph.left() && words.right() <= graph.right() && words.size.height > px(44.0),
+    "{words:?} {graph:?}"
+  );
+  let options = WindowOptions {
+    show: false,
+    ..WindowOptions::default()
+  };
+  let opening = stage
+    .cx
+    .update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Narrow)));
+  stage.cx.run_until_parked();
+  let (window, _) = stage.cx.foreground_executor().block_on(opening).unwrap();
+  stage.window = window;
+  stage
+    .cx
+    .update_window(window, |_, window, cx| window.render_frame(cx))
+    .unwrap();
+  let (words, button) = (stage.area("words"), stage.area("long"));
+  assert!(
+    button.size.width <= px(200.0) && words.left() >= button.left() && words.right() <= button.right(),
+    "{words:?} {button:?}"
+  );
+  assert!(button.size.height > px(44.0), "{button:?}");
 }

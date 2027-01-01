@@ -10,8 +10,8 @@ use super::{
   icon::{
     ARROW_DOWN, ARROW_LEFT, ARROW_OUT, ARROW_RIGHT, ARROW_UP, HEAD_DOWN, HEAD_LEFT, HEAD_RIGHT, HEAD_UP, Icon, PEN,
   },
+  scaled,
 };
-use crate::widget::scaled;
 
 /// The width of a character at the size of text of a page, in text with many digits.
 const CHARACTER: f32 = 9.0;

@@ -45,10 +45,9 @@ impl Mako {
       "Containers and open ports are on a screen of their own, for all hosts at once."
     };
     let name = host.host().name().clone();
-    let lookup = button("software-lookup", "Containers and ports of this host", palette);
-    let lookup = wrapping(lookup, self.text_scale)
+    let label = "Containers and ports of this host";
+    let lookup = wrapping(button("software-lookup", label, palette), label, self.text_scale)
       .on_click(cx.listener(move |this, _, window, cx| this.open_lookup(Some(name.clone()), window, cx)))
-      .child(div().min_w_0().child("Containers and ports of this host"))
       .test_support();
     table::row(palette).child(row::row(row::hint(words, palette), lookup, palette).w_full())
   }

@@ -21,7 +21,7 @@ use crate::{
     self, button, marked,
     notice::{Tone, notice},
     row::ring,
-    section::dashed,
+    section::dashed_box,
   },
 };
 
@@ -87,7 +87,7 @@ impl Mako {
     .when_some(trial, |button, trial| button.track_focus(&trial.button))
     .a11y_disabled(is_off);
     let running = is_running.then(|| {
-      dashed(palette)
+      dashed_box(palette)
         .gap(ui::gap::TIGHT)
         .line_height(relative(1.4))
         .child(said(

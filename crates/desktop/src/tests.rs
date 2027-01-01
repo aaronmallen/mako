@@ -26,10 +26,10 @@ use zeroize::Zeroizing;
 
 use super::*;
 use crate::{
+  fonts::TEXT_FONT,
   leave::Way,
   screens::{Screen, options::Page as OptionsPage},
   secret_field::SecretField,
-  widget::TEXT_FONT,
 };
 
 /// The layout that Mako started with before each graph had its own box.

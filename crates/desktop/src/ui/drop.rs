@@ -8,6 +8,21 @@ use gpui_kit::{
 use super::{corner, gap, text};
 use crate::palette::Palette;
 
+/// What lies over a part while its places show. It is a whole section, or only the foot of one that has tabs at its top.
+pub fn cover(is_whole: bool, palette: &Palette) -> Div {
+  let cover = div()
+    .absolute()
+    .bg(palette.panel)
+    .inset_0()
+    .overflow_hidden()
+    .rounded_b(corner::SECTION);
+  if is_whole {
+    cover.rounded_t(corner::SECTION)
+  } else {
+    cover
+  }
+}
+
 /// The dashed edge inside the head of a box that takes a drop. The head needs `relative()`.
 pub fn edge(palette: &Palette) -> Div {
   div()

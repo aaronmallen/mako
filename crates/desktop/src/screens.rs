@@ -22,7 +22,7 @@ use std::{cell::RefCell, collections::HashMap, time::Duration};
 use gpui_kit::Div;
 use mako_monitor::{HostState, Status};
 
-use crate::{app::Mako, widget::badge};
+use crate::{app::Mako, ui::badge};
 
 impl Mako {
   /// How a host reports, and whether it does.

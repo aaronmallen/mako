@@ -30,7 +30,7 @@ use crate::{
   ui::{
     self, button,
     field::{field, named, text_input},
-    section::{dashed, panel_title},
+    section::{dashed_box, panel_title},
     wrapping,
   },
 };
@@ -900,15 +900,18 @@ impl RuleFields {
       .render("destination", &choices, owner, draft.is_locked, palette, cx);
     let can_add = !draft.is_locked && draft.watching.setup.destinations.len() < ListKind::Destinations.most();
     let label = "Add a destination for this rule";
-    let add = wrapping(button("rule-add-destination", label, palette), mako.text_scale)
-      .when(!can_add, |button| ui::off(button, palette))
-      .when(can_add, |button| {
-        button.on_click(cx.listener(|this, _, window, cx| this.add_destination_for_rule(window, cx)))
-      })
-      .child("+ Add a destination")
-      .test_support()
-      .track_focus(add)
-      .a11y_disabled(!can_add);
+    let add = wrapping(
+      button("rule-add-destination", label, palette),
+      "+ Add a destination",
+      mako.text_scale,
+    )
+    .when(!can_add, |button| ui::off(button, palette))
+    .when(can_add, |button| {
+      button.on_click(cx.listener(|this, _, window, cx| this.add_destination_for_rule(window, cx)))
+    })
+    .test_support()
+    .track_focus(add)
+    .a11y_disabled(!can_add);
     named("Destinations", palette)
       .child(list)
       .child(div().flex().child(add))
@@ -1151,7 +1154,7 @@ impl Fields for RuleFields {
       .flex_col()
       .gap(ui::gap::GROUP)
       .child(panel_title(None, title, palette))
-      .child(dashed(palette).child(said(
+      .child(dashed_box(palette).child(said(
         "rule-sentence",
         draft.sentence(mako, cx),
         palette.strong,

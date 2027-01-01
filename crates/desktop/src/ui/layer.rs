@@ -1,8 +1,8 @@
 //! What floats above the page: a list, a question, a window or a hint.
 
 use gpui_kit::{
-  Anchor, AnyElement, Axis, Bounds, Canvas, Div, ParentElement, Pixels, Styled, Window, anchored, canvas, deferred,
-  div, point, px,
+  Anchor, AnyElement, Axis, Bounds, Canvas, Div, InteractiveElement, ParentElement, Pixels, Styled, Window, anchored,
+  black, canvas, deferred, div, point, px,
 };
 
 use super::{corner, gap, shadow};
@@ -47,6 +47,11 @@ pub fn by(
   canvas(hang, |_, mut layer, window, cx| layer.paint(window, cx))
     .absolute()
     .inset_0()
+}
+
+/// What covers the page behind a layer that takes the whole window. The caller adds its id and its click.
+pub fn shade() -> Div {
+  div().absolute().bg(black().opacity(0.6)).inset_0().occlude()
 }
 
 /// The look that every layer has.

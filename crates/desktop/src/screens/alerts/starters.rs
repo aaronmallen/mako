@@ -17,7 +17,7 @@ use crate::{
   ui::{
     self, button, link, main_button,
     row::{lined, row},
-    section::dashed,
+    section::dashed_box,
     wrapping,
   },
 };
@@ -114,16 +114,15 @@ impl Mako {
         .track_focus(&part.add_all)
         .a11y_disabled(!can_add)
     });
-    let own = button("starters-own", "Write a rule of your own", palette);
-    let own = wrapping(own, self.text_scale)
+    let words = "Write a rule of your own";
+    let own = wrapping(button("starters-own", words, palette), words, self.text_scale)
       .when(!can_add, |button| ui::off(button, palette))
       .when(can_add, |button| {
         button.on_click(cx.listener(|this, _, window, cx| this.add_rule(window, cx)))
       })
-      .child("Write a rule of your own")
       .test_support()
       .a11y_disabled(!can_add);
-    let frame = dashed(palette)
+    let frame = dashed_box(palette)
       .id("starters")
       .aria_label(title.clone())
       .gap(ui::gap::WORD)
