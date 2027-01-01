@@ -270,8 +270,8 @@ mod tests {
               service: setup::Service::Discord,
             },
           )],
-          keys: vec![],
           outside: true,
+          ..Waiting::default()
         };
         monitor.add_host(host, "").unwrap();
         monitor.update_settings(|s| s.with_waiting(waiting)).unwrap();

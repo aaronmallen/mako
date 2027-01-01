@@ -67,6 +67,7 @@ pub(super) fn waiting(stage: &mut Stage) {
     )],
     keys: vec![nas.id()],
     outside: true,
+    ..Waiting::default()
   };
   let settings = stage
     .monitor

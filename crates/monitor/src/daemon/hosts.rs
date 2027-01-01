@@ -181,6 +181,24 @@ mod tests {
       }
 
       #[test]
+      fn it_ignores_each_key_when_the_marks_are_damaged() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = store(&folder);
+        let (nas, settings) = nas();
+        let keyring = StandIn::default();
+        keyring.save(&nas, "zq-key").unwrap();
+        let path = folder.path().join("config.toml");
+        let file = mako_config::File::new(Some(path.clone())).unwrap();
+        file.save(&Settings::default(), &settings).unwrap();
+        let sound = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("waiting = 'bad'\n{sound}")).unwrap();
+        let settings = file.load().unwrap();
+        let watched = Keys::default().watched(&settings, &keyring, &store, &[RuleHosts::Every]);
+        assert!(watched.unwrap().is_empty());
+        assert_eq!(keyring.loads.load(Ordering::SeqCst), 0);
+      }
+
+      #[test]
       fn it_keeps_the_last_key_while_the_keyring_does_not_answer() {
         let folder = tempfile::tempdir().unwrap();
         let store = store(&folder);

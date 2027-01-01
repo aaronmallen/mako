@@ -378,6 +378,9 @@ pub struct Waiting {
   pub approvals: Vec<ItemId>,
   pub destinations: Vec<Item<Destination>>,
   pub keys: Vec<ItemId>,
+  /// Whether nobody can read `keys` in the settings file. `Settings::with_marks` then marks every host.
+  #[serde(skip)]
+  pub lost_keys: bool,
   pub outside: bool,
 }
 

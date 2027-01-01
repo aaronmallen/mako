@@ -263,8 +263,8 @@ pub(crate) mod tests {
             s.with_waiting(Waiting {
               approvals: vec![id],
               destinations: vec![item.clone()],
-              keys: vec![],
               outside: true,
+              ..Waiting::default()
             })
           })
           .unwrap();
@@ -340,6 +340,29 @@ pub(crate) mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[test]
+      fn it_asks_for_a_new_key_once_when_the_marks_are_damaged() {
+        let folder = tempfile::tempdir().unwrap();
+        let keyring = Arc::new(StandIn::default());
+        let nas = Host::new("box", "127.0.0.1:1", SourceType::TrueNas).unwrap();
+        keyring.save(&nas, "1-old").unwrap();
+        let path = folder.path().join("config.toml");
+        let file = File::new(Some(path.clone())).unwrap();
+        let settings = Settings::default().with_host(nas.clone()).unwrap();
+        file.save(&Settings::default(), &settings).unwrap();
+        let sound = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("waiting = {{ keys = 'bad' }}\n{sound}")).unwrap();
+        let monitor = open_with(&folder, &keyring);
+        assert_eq!(monitor.waiting().unwrap().waiting.keys, [nas.id()]);
+        let renamed = Host::new("other", "127.0.0.1:1", SourceType::TrueNas).unwrap();
+        monitor.edit_host("box", renamed.clone(), "").unwrap();
+        assert_eq!(keyring.loads.load(Ordering::SeqCst), 0);
+        monitor.edit_host("other", renamed, "1-new").unwrap();
+        drop(monitor);
+        let monitor = open_with(&folder, &keyring);
+        assert!(monitor.waiting().unwrap().waiting.keys.is_empty());
+      }
 
       #[test]
       fn it_ignores_a_damaged_list() {

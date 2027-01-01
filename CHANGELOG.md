@@ -32,6 +32,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Fixed
 
+- Damage to the list of what an import still needs no longer lets Mako use an old key of a host. Mako keeps the parts of
+  the list that it can read, and asks for the key of each TrueNAS host when it cannot tell which ones are old.
 - When two Makos repair a damaged key at once, the second one now keeps the key that the first one made, so agents need
   not approve Mako again.
 - Mako now exports a setup that it can import again when the settings file names a panel twice.

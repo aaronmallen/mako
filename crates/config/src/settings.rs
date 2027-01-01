@@ -7,14 +7,14 @@ use std::{
 
 use getset::{CopyGetters, Getters, WithSetters};
 use jiff::{ZonedDateTime, fmt::strtime};
-use mako_model::{ApprovalId, ItemId, Metric};
+use mako_model::{ApprovalId, Item, ItemId, Metric};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
   Error, Gem, Host, Layout, LeftApproval, OwnTheme, SourceType, Temperature,
   layout::{SavedSize, read_sizes},
   left_approval::Lenient,
-  setup::Waiting,
+  setup::{Destination, Waiting},
 };
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -490,6 +490,14 @@ impl Settings {
     settings
   }
 
+  /// Marks every host when the marks in the file are damaged, so that Mako reads no key that an import left behind.
+  pub fn with_marks(mut self) -> Self {
+    if std::mem::take(&mut self.waiting.lost_keys) {
+      self.waiting.keys = self.hosts.iter().map(Host::id).collect();
+    }
+    self
+  }
+
   /// Moves a host up or down the list, and leaves the list alone at its ends.
   pub fn with_moved_host(mut self, name: &str, by: isize) -> Self {
     if let Some(at) = self.hosts.iter().position(|host| host.name() == name)
@@ -682,14 +690,40 @@ fn theme<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D
   })
 }
 
-fn waiting<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Waiting, D::Error> {
-  match Lenient::deserialize(deserializer)? {
-    Lenient::Known(waiting) => Ok(waiting),
-    Lenient::Other(_) => {
-      log::warn!("the list of what waits after an import is damaged");
-      Ok(Waiting::default())
+/// Reads each part alone, so that damage to one loses no other.
+fn waiting<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Waiting, D::Error> {
+  fn part<T: Default>(value: Option<Lenient<T>>) -> (T, bool) {
+    match value {
+      Some(Lenient::Known(value)) => (value, false),
+      Some(Lenient::Other(_)) => {
+        log::warn!("the list of what waits after an import is damaged");
+        (T::default(), true)
+      }
+      None => (T::default(), false),
     }
   }
+
+  #[derive(Default, Deserialize)]
+  #[serde(default)]
+  struct Parts {
+    approvals: Option<Lenient<Vec<ItemId>>>,
+    destinations: Option<Lenient<Vec<Item<Destination>>>>,
+    keys: Option<Lenient<Vec<ItemId>>>,
+    outside: Option<Lenient<bool>>,
+    /// Lets this read only a table. Without it, an empty list would count as sound.
+    #[serde(flatten)]
+    _rest: HashMap<String, serde::de::IgnoredAny>,
+  }
+
+  let (parts, is_damaged) = part(Some(Lenient::<Parts>::deserialize(deserializer)?));
+  let (keys, lost_keys) = part(parts.keys);
+  Ok(Waiting {
+    approvals: part(parts.approvals).0,
+    destinations: part(parts.destinations).0,
+    keys,
+    lost_keys: lost_keys || is_damaged,
+    outside: part(parts.outside).0,
+  })
 }
 
 /// Writes out the two codes that Mako took up to 26.12.3 and no longer knows. `%%` is no start of a code.

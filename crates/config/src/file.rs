@@ -5,6 +5,7 @@ use std::{
 
 use compote::{Compote, Env, Serialized, Toml};
 use getset::Getters;
+use mako_model::ItemId;
 use serde::de::{DeserializeOwned, IntoDeserializer};
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
 
@@ -40,7 +41,7 @@ impl File {
       .merge(Env::prefixed("MAKO_").split("__").ignore(env::COMPOTE_IGNORE))
       .extract()?;
     settings.validate()?;
-    Ok(settings.with_colors().with_sizes())
+    Ok(settings.with_colors().with_marks().with_sizes())
   }
 
   pub fn save(&self, before: &Settings, after: &Settings) -> Result<(), Error> {
@@ -64,8 +65,11 @@ impl File {
         return Err(moved_meanwhile());
       }
     }
+    // A key saved now would count as an old one at the next start, if the marks stayed damaged.
+    let has_lost_marks = document.get("waiting").is_some_and(has_lost_marks);
     for (key, item) in new.iter() {
-      if key == "hosts" || old.get(key).map(ToString::to_string) == Some(item.to_string()) || is_outside(key) {
+      let is_same = old.get(key).map(ToString::to_string) == Some(item.to_string());
+      if key == "hosts" || is_same && !(key == "waiting" && has_lost_marks) || is_outside(key) {
         continue;
       }
       let Ok(mut value) = item.clone().into_value() else {
@@ -122,6 +126,14 @@ fn changed(mut table: Table, old: &Table, new: &Table) -> Table {
     }
   }
   table
+}
+
+/// Whether nobody can read which hosts wait for a key.
+fn has_lost_marks(waiting: &Item) -> bool {
+  !waiting.is_table_like()
+    || waiting
+      .get("keys")
+      .is_some_and(|keys| read::<Vec<ItemId>>(keys).is_none())
 }
 
 fn is_named(table: &Table, host: &Host) -> bool {
@@ -354,6 +366,38 @@ mod tests {
             vec![left("pi.lan", "3fa9c21e".parse().unwrap()); expected]
           );
           assert_eq!(settings.hosts().len(), 3);
+        }
+      }
+
+      #[test]
+      fn it_marks_every_host_when_nobody_can_read_the_marks() {
+        let load = |waiting: &str| file(&format!("{waiting}\n{HOSTS}")).1.load().unwrap();
+        let clean = load("");
+        assert!(clean.waiting().is_empty());
+        let all: Vec<_> = clean.hosts().iter().map(Host::id).collect();
+        let one = format!("['{}']", all[2]);
+        for (waiting, marked, outside) in [
+          (format!("{{ keys = {one}, outside = true }}"), &all[2..], true),
+          (
+            format!("{{ destinations = ['bad'], keys = {one}, outside = true }}"),
+            &all[2..],
+            true,
+          ),
+          (
+            format!("{{ approvals = 4, keys = {one}, outside = 'bad' }}"),
+            &all[2..],
+            false,
+          ),
+          ("{ outside = true }".into(), &all[..0], true),
+          ("{ keys = ['bad'], outside = true }".into(), &all[..], true),
+          ("{ keys = 'bad' }".into(), &all[..], false),
+          ("'bad'".into(), &all[..], false),
+          ("[]".into(), &all[..], false),
+        ] {
+          let settings = load(&format!("waiting = {waiting}"));
+          assert_eq!(settings.waiting().keys, marked, "{waiting}");
+          assert_eq!(settings.waiting().outside, outside, "{waiting}");
+          assert_eq!(settings.hosts(), clean.hosts());
         }
       }
 
