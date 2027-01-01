@@ -1,7 +1,7 @@
 use std::{
   collections::HashSet,
   sync::{
-    Mutex,
+    Arc, Mutex, PoisonError,
     mpsc::{self, RecvTimeoutError},
   },
   time::{Duration, Instant},
@@ -28,7 +28,7 @@ pub struct Quick {
   /// Absent until the first list of the disks has come.
   drives: Option<Vec<Drive>>,
   lap: Lap,
-  lists: DiskLists,
+  lists: Lists<Vec<Disk>>,
   networks: Networks,
   systems: Vec<System>,
   turns: Turns,
@@ -54,7 +54,7 @@ impl Quick {
     Ok(Self {
       drives: None,
       lap: Lap(Instant::now()),
-      lists: DiskLists::start(list),
+      lists: Lists::start(DISK_REST, list),
       networks,
       systems,
       turns,
@@ -106,7 +106,7 @@ impl Quick {
       })
     });
     // A new disk counts from here on.
-    if let Some(list) = self.lists.newest() {
+    if let Some(list) = self.lists.take() {
       self.drives = Some(Drive::follow(self.drives.take().unwrap_or_default(), list));
     }
     rates
@@ -114,22 +114,25 @@ impl Quick {
 }
 
 /// A thread that lists the disks now and then. To list them touches each, and one can hang.
-struct DiskLists {
-  lists: mpsc::Receiver<Vec<Disk>>,
+struct Lists<T> {
+  /// Holds nothing once a reading has taken it.
+  newest: Arc<Mutex<Option<T>>>,
   /// The thread ends once this is gone.
   _use: mpsc::Sender<()>,
 }
 
-impl DiskLists {
-  fn start(list: impl Fn() -> Option<Vec<Disk>> + Send + 'static) -> Self {
-    let (sender, lists) = mpsc::channel();
+impl<T: Send + 'static> Lists<T> {
+  fn start(rest: Duration, list: impl Fn() -> Option<T> + Send + 'static) -> Self {
+    let newest = Arc::new(Mutex::new(None));
     let (in_use, uses) = mpsc::channel::<()>();
+    let shared = newest.clone();
     std::thread::spawn(move || {
       loop {
+        // No lock is held here.
         let found = list();
-        let rest = if found.is_some() { DISK_REST } else { DISK_RETRY };
-        if found.is_some_and(|found| sender.send(found).is_err()) {
-          return;
+        let rest = if found.is_some() { rest } else { DISK_RETRY };
+        if found.is_some() {
+          *shared.lock().unwrap_or_else(PoisonError::into_inner) = found;
         }
         if uses.recv_timeout(rest) != Err(RecvTimeoutError::Timeout) {
           return;
@@ -137,13 +140,14 @@ impl DiskLists {
       }
     });
     Self {
-      lists,
+      newest,
       _use: in_use,
     }
   }
 
-  fn newest(&self) -> Option<Vec<Disk>> {
-    self.lists.try_iter().last()
+  /// The last list that came since the last call.
+  fn take(&self) -> Option<T> {
+    self.newest.lock().unwrap_or_else(PoisonError::into_inner).take()
   }
 }
 
@@ -301,6 +305,54 @@ mod tests {
           assert!((rate - 1000.0).abs() < 0.01, "{rate} at {at}");
           before = at;
         }
+      }
+    }
+  }
+
+  mod lists {
+    use super::*;
+
+    mod take {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      type Lab = (Lists<Arc<u32>>, mpsc::Sender<Option<Arc<u32>>>, mpsc::Receiver<()>);
+
+      /// Lists what a test sends, one after the other, and says when it asks for the next one.
+      fn start() -> Lab {
+        let (sender, results) = mpsc::channel();
+        let (ask, asked) = mpsc::channel();
+        let lists = Lists::start(Duration::ZERO, move || {
+          let _ = ask.send(());
+          results.recv().ok()?
+        });
+        (lists, sender, asked)
+      }
+
+      #[test]
+      fn it_ends_the_thread_with_its_reader() {
+        let (lists, sender, asked) = start();
+        asked.recv().unwrap();
+        drop(lists);
+        sender.send(Some(Arc::new(1))).unwrap();
+        assert!(asked.recv().is_err());
+      }
+
+      #[test]
+      fn it_gives_the_newest_list_once_and_keeps_no_other() {
+        let (lists, sender, asked) = start();
+        let found: Vec<_> = (0..4).map(Arc::new).collect();
+        asked.recv().unwrap();
+        assert_eq!(lists.take(), None);
+        for list in &found {
+          sender.send(Some(list.clone())).unwrap();
+          asked.recv().unwrap();
+        }
+        assert_eq!(found.iter().map(Arc::strong_count).collect::<Vec<_>>(), [1, 1, 1, 2]);
+        // The thread waits for the next list all the while.
+        assert_eq!(lists.take().as_deref(), Some(&3));
+        assert_eq!(lists.take(), None);
       }
     }
   }
