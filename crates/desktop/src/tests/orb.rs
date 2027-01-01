@@ -54,6 +54,29 @@ fn it_changes_the_orb_and_returns_to_mako_green() {
   assert!(stage.shows("orb-warning"));
 }
 
+#[test]
+fn it_draws_the_orb_in_the_header_once_for_each_scale_and_color() {
+  fn header(stage: &mut Stage) -> std::sync::Arc<gpui_kit::RenderImage> {
+    stage.draw();
+    stage.cx.update(|cx| stage.mako.read(cx).orb.header.clone())
+  }
+  let mut stage = Stage::new(hosts());
+  for (scale, edge) in [(1.0, 34), (1.5, 51), (2.0, 68)] {
+    stage.cx.simulate_window_scale_factor_change(stage.window, scale);
+    stage.cx.run_until_parked();
+    let drawn = header(&mut stage);
+    assert_eq!(drawn.size(0).width.0, edge);
+    stage.capture(&format!("orb-header-{edge}"));
+    assert_eq!(header(&mut stage).id, drawn.id);
+  }
+  let green = header(&mut stage);
+  stage.open(Screen::Options);
+  stage.turn_options(OptionsPage::Look);
+  stage.click("orb");
+  stage.click("orb-Blue");
+  assert_ne!(header(&mut stage).id, green.id);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn it_puts_the_color_in_the_dock_and_says_when_that_failed() {

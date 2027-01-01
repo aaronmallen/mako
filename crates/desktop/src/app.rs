@@ -129,8 +129,9 @@ impl Mako {
     window.focus(&focus, cx);
     let settings = monitor.settings();
     chrome::hide_system_buttons(window);
-    cx.observe_window_bounds(window, |_, window, cx| {
+    cx.observe_window_bounds(window, |this, window, cx| {
       chrome::hide_system_buttons(window);
+      this.orb.fit(window);
       cx.notify();
     })
     .detach();

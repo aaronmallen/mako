@@ -99,6 +99,7 @@ mako-sources.workspace = true
 mako-updater.workspace = true
 markdown.workspace = true
 merman.workspace = true
+resvg.workspace = true
 serde_json.workspace = true
 tokio = { features = ["sync"], workspace = true }
 zeroize.workspace = true

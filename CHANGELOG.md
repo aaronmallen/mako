@@ -31,6 +31,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   update waits, the docs folder has a problem or an import left something for you to do.
 - The CPU temperature of a Linux or TrueNAS host, and the alerts on it, now go by the hottest core when the host reports
   one for each. For TrueNAS it was the average. Update the agents on your hosts for it.
+- Mako has a new icon: the orb now has smooth edges and fewer parts at small sizes. The header shows it too, and "Color
+  of the orb" still changes its liquid.
 
 ### Fixed
 

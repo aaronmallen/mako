@@ -57,6 +57,7 @@ pretty_assertions = "1"
 raw-window-handle = "0.6"
 rcgen = "0.14"
 reqwest = { default-features = false, version = "0.12" }
+resvg = { default-features = false, version = "0.49" }
 ring = "0.17"
 rusqlite = "0.44"
 rustix = "1.1"

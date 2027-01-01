@@ -4596,6 +4596,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "pretty_assertions",
  "raw-window-handle",
+ "resvg",
  "serde_json",
  "tempfile",
  "tokio",
