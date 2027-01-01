@@ -218,7 +218,7 @@ fn read_slow(has_processes: bool) -> Read<Snapshot> {
       None => (Collector::without_gpus(has_processes).ok()?, Instant::now()),
     };
     std::thread::sleep(MINIMUM_CPU_UPDATE_INTERVAL.saturating_sub(read.elapsed()));
-    let snapshot = collector.snapshot();
+    let snapshot = collector.slow_snapshot();
     last = Some((collector, Instant::now()));
     Some(snapshot)
   })

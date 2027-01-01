@@ -94,25 +94,29 @@ impl Collector {
     self.refresh();
   }
 
+  /// Reads only what `Quick` leaves out: the temperature, the tasks and the volumes.
+  pub(crate) fn slow_snapshot(&mut self) -> Snapshot {
+    self.refresh_slow();
+    self.slow()
+  }
+
   pub fn snapshot(&mut self) -> Snapshot {
     let elapsed = self.refreshed.elapsed().as_secs_f64().max(0.001);
     self.refresh();
     let cores: Vec<f64> = self.system.cpus().iter().map(|cpu| cpu.usage().into()).collect();
     let (read, write) = self.disk_rates(elapsed);
-    Snapshot::default()
+    self
+      .slow()
       .with_at(mako_model::now())
       .with_core_count(cores.len())
       .with_cpu(f64::from(self.system.global_cpu_usage()).clamp(0.0, 100.0))
-      .with_cpu_temperature(self.cpu_temperature())
       .with_disk_read(Some(read))
       .with_disk_write(Some(write))
       .with_gpus(self.gpus())
       .with_interfaces(interfaces(&self.networks, elapsed))
       .with_load(load())
       .with_memory(memory(&self.system))
-      .with_tasks(Tasks::Processes(self.processes(cores.len())))
       .with_uptime(System::uptime().unwrap_or_default())
-      .with_volumes(self.volumes())
       .with_cores(cores)
   }
 
@@ -168,7 +172,8 @@ impl Collector {
     gpus.1.clone()
   }
 
-  fn processes(&self, cores: usize) -> Vec<Process> {
+  fn processes(&self) -> Vec<Process> {
+    let cores = self.system.cpus().len().max(1);
     Process::busiest(
       self
         .system
@@ -181,7 +186,7 @@ impl Collector {
             process.pid().as_u32(),
             process.name().to_string_lossy(),
             user.map_or("", |user| user.name()),
-            f64::from(process.cpu_usage()) / cores.max(1) as f64,
+            f64::from(process.cpu_usage()) / cores as f64,
             process.memory(),
           )
         })
@@ -192,15 +197,20 @@ impl Collector {
 
   fn refresh(&mut self) {
     self.refreshed = Instant::now();
+    self.system.refresh_memory_specifics(MemoryRefreshKind::everything());
+    self.networks.refresh(true);
+    self.refresh_slow();
+  }
+
+  fn refresh_slow(&mut self) {
+    // The CPU time of a process counts as a part of that of the host.
     self
       .system
       .refresh_cpu_specifics(CpuRefreshKind::nothing().with_usage());
-    self.system.refresh_memory_specifics(MemoryRefreshKind::everything());
     if let Some(components) = &mut self.components {
       components.refresh(false);
     }
     self.disks.refresh(true);
-    self.networks.refresh(true);
     if !self.has_processes {
       return;
     }
@@ -217,6 +227,13 @@ impl Collector {
       self.users.refresh();
       self.users_refreshed = Instant::now();
     }
+  }
+
+  fn slow(&self) -> Snapshot {
+    Snapshot::default()
+      .with_cpu_temperature(self.cpu_temperature())
+      .with_tasks(Tasks::Processes(self.processes()))
+      .with_volumes(self.volumes())
   }
 
   fn volumes(&self) -> Vec<Volume> {
@@ -424,6 +441,34 @@ mod tests {
         assert_eq!(collector.snapshot().gpus(), newest.gpus());
         collector.resume(&Snapshot::default().with_gpus_pending(true));
         assert_eq!(collector.snapshot().gpus(), newest.gpus());
+      }
+    }
+
+    mod slow_snapshot {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_reads_no_memory_and_no_network() {
+        let mut collector = Collector::without_gpus(true).unwrap();
+        collector.system = System::new().unwrap();
+        collector.networks = Networks::new().unwrap();
+        let slow = collector.slow_snapshot();
+        assert_eq!(collector.system.total_memory(), 0);
+        assert_eq!(collector.networks.len(), 0);
+        assert!(!collector.system.cpus().is_empty());
+        let Tasks::Processes(processes) = slow.tasks() else {
+          panic!("a host lists processes");
+        };
+        assert!(processes.iter().any(|process| process.memory() > 0));
+        let tasks = slow.tasks().clone();
+        let expected = Snapshot::default()
+          .with_cpu_temperature(slow.cpu_temperature())
+          .with_tasks(tasks)
+          .with_volumes(slow.volumes().clone());
+        assert_eq!(slow, expected);
+        assert!(collector.snapshot().memory().total() > 0);
       }
     }
 
