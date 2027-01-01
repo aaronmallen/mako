@@ -386,6 +386,10 @@ mod tests {
       .with_panels(Some(vec![Panel::Cpu]))
       .with_interface(Some("eth1".into()))
       .with_docs_tab(Some(DocsTab::Notes))
+      .with_description("Server".into())
+      .with_layout(Some(
+        Layout::first(&Panel::ALL, &Panel::ALL).with_height(0, Some(300.0)),
+      ))
       .with_shows_docs(true);
     host.cpu_name = Some("CPU".into());
     let settings = Settings::default()
@@ -448,6 +452,18 @@ mod tests {
     (settings, setup.shown())
   }
 
+  /// The names of all fields of a struct, also of those that a file leaves out.
+  fn fields(value: &impl std::fmt::Debug) -> String {
+    let text = format!("{value:#?}");
+    let lines = text.lines().filter_map(|line| line.strip_prefix("    "));
+    let mut fields: Vec<_> = lines
+      .filter(|line| line.starts_with(|start: char| start.is_ascii_lowercase()))
+      .filter_map(|line| line.split_once(':').map(|(name, _)| name))
+      .collect();
+    fields.sort_unstable();
+    fields.join(" ")
+  }
+
   fn keys(value: &impl Serialize) -> String {
     let value = serde_json::to_value(value).unwrap();
     let mut keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
@@ -472,8 +488,12 @@ mod tests {
         );
         assert_eq!(
           keys(&settings.hosts()[0]),
-          "address approval color cpu_name description docs_tab id interface key_name key_owner name panels shows_docs source"
+          "address approval color cpu_name description docs_tab id interface key_name key_owner layout name panels shows_docs sizes source"
         );
+        // A file leaves out a field that is not set, so `filled` has to set each one.
+        assert_eq!(keys(&settings.hosts()[0]), fields(&settings.hosts()[0]));
+        let server = serde_json::to_value(Server::try_from(&settings.hosts()[0]).unwrap()).unwrap();
+        assert_eq!((server.get("layout"), server.get("sizes")), (None, None));
         assert_eq!(keys(&setup), "destinations hosts outside rules");
         assert_eq!(
           keys(setup.rules[0].value()),
