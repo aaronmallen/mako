@@ -318,11 +318,23 @@ pub fn reason(error: &std::io::Error) -> String {
     .unwrap_or_default()
 }
 
-fn write(folder: &Path, approvals: &[Approval]) -> std::io::Result<Saved> {
+/// The words of the file, which are never more than `read` takes.
+fn encode(approvals: &[Approval], limit: u64) -> std::io::Result<Vec<u8>> {
   let contents = Contents {
     approvals: approvals.to_vec(),
   };
-  mako_files::save(&folder.join(FILE), &serde_json::to_vec_pretty(&contents)?)
+  let mut text = serde_json::to_vec_pretty(&contents)?;
+  if text.len() as u64 > limit {
+    text = serde_json::to_vec(&contents)?;
+  }
+  if text.len() as u64 > limit {
+    return Err(std::io::Error::other("the list would be too long to read again"));
+  }
+  Ok(text)
+}
+
+fn write(folder: &Path, approvals: &[Approval]) -> std::io::Result<Saved> {
+  mako_files::save(&folder.join(FILE), &encode(approvals, SIZE_LIMIT)?)
 }
 
 #[cfg(test)]
@@ -697,6 +709,29 @@ pub mod tests {
         assert!(approvals.is_free(one));
         assert_eq!(approvals.list().len(), 1);
       }
+    }
+  }
+
+  mod encode {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_leaves_out_spaces_before_it_gives_up() {
+      let lab = Lab::new();
+      let approvals = lab.start();
+      for _ in 0..3 {
+        approvals.approve(id(), key(), "desk").unwrap();
+      }
+      let list = approvals.list();
+      let pretty = encode(&list, SIZE_LIMIT).unwrap();
+      let short = encode(&list, pretty.len() as u64 - 1).unwrap();
+      assert!(short.len() < pretty.len());
+      lab.write(std::str::from_utf8(&short).unwrap());
+      assert_eq!(read(lab.0.path()).unwrap().len(), 3);
+      assert_eq!(encode(&list, short.len() as u64).unwrap(), short);
+      assert!(encode(&list, short.len() as u64 - 1).is_err());
     }
   }
 
