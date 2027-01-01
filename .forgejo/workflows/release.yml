@@ -15,8 +15,6 @@ env:
   GIT_CONFIG_VALUE_0: main
   GITHUB_TOKEN: ""
   MAKO_UPDATE_PUBLIC_KEY: ${{ vars.MAKO_UPDATE_PUBLIC_KEY }}
-  # No cache server answers on the runners, and each compile waits for it.
-  MBX_REMOTE_URL: ""
   MISE_SKILLS_AUTO_SYNC: "false"
   MISE_SKILLS_FETCH: "false"
 

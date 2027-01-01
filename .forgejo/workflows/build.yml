@@ -17,8 +17,6 @@ env:
   GIT_CONFIG_KEY_0: init.defaultBranch
   GIT_CONFIG_VALUE_0: main
   GITHUB_TOKEN: ""
-  # No cache server answers on the runners, and each compile waits for it.
-  MBX_REMOTE_URL: ""
   MISE_SKILLS_AUTO_SYNC: "false"
   MISE_SKILLS_FETCH: "false"
 
@@ -30,6 +28,12 @@ jobs:
       - uses: https://github.com/actions/checkout@v7
         with:
           persist-credentials: false
+      # The release workflow packages without this cache, since other jobs can write to it.
+      - name: Forward the build cache
+        run: |
+          if [ -n "${MBX_CACHE_UPSTREAM:-}" ]; then
+            setsid nohup socat TCP-LISTEN:9000,fork,reuseaddr,bind=127.0.0.1 "TCP:$MBX_CACHE_UPSTREAM" > /dev/null 2>&1 &
+          fi
       - uses: ./.forgejo/actions/setup
       - run: mise run lint
 
@@ -47,6 +51,12 @@ jobs:
       - uses: https://github.com/actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Forward the build cache
+        if: matrix.runner == 'aa-ci-rust-linux'
+        run: |
+          if [ -n "${MBX_CACHE_UPSTREAM:-}" ]; then
+            setsid nohup socat TCP-LISTEN:9000,fork,reuseaddr,bind=127.0.0.1 "TCP:$MBX_CACHE_UPSTREAM" > /dev/null 2>&1 &
+          fi
       - uses: ./.forgejo/actions/setup
       - run: mise run test
       - name: Test the icon on a virtual display
