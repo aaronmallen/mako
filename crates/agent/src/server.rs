@@ -1147,29 +1147,33 @@ mod tests {
 
       #[tokio::test]
       async fn it_approves_a_mako_that_a_person_confirms() {
-        let agent = Agent::start();
-        let mut mako = Petition::to(&agent, "desk").await;
-        let mut other = Petition::to(&agent, "desk").await;
-        let list = agent.requests.list();
-        assert_eq!(list.len(), 2);
-        let listed = list.iter().find(|waiting| waiting.id == mako.id).unwrap();
-        assert_eq!((listed.code, listed.name.as_str()), (mako.code, "desk"));
-        assert!(listed.address.is_loopback());
-        assert_eq!(agent.requests.confirm(mako.id), Ok(None));
-        let confirmed = Asking::Ended(Ending::Confirmed);
-        assert_eq!(hear_asking(&mut mako.socket).await, confirmed);
-        agent.requests.refuse(other.id).unwrap();
-        let refused = Asking::Ended(Ending::Refused);
-        assert_eq!(hear_asking(&mut other.socket).await, refused);
-        let (_, standing) = prove_to(&agent, &mako.key, true).await;
-        assert_eq!(
-          standing,
-          Standing::Approved {
-            id: mako.id
-          }
-        );
-        let (_, standing) = prove_to(&agent, &other.key, true).await;
-        assert_eq!(standing, Standing::NotApproved);
+        // A Mako waits here and answers no ping meanwhile. The agent ends it only by this clock.
+        on_a_still_clock(async {
+          let agent = Agent::start_here();
+          let mut mako = Petition::to(&agent, "desk").await;
+          let mut other = Petition::to(&agent, "desk").await;
+          let list = agent.requests.list();
+          assert_eq!(list.len(), 2);
+          let listed = list.iter().find(|waiting| waiting.id == mako.id).unwrap();
+          assert_eq!((listed.code, listed.name.as_str()), (mako.code, "desk"));
+          assert!(listed.address.is_loopback());
+          assert_eq!(agent.requests.confirm(mako.id), Ok(None));
+          let confirmed = Asking::Ended(Ending::Confirmed);
+          assert_eq!(hear_asking(&mut mako.socket).await, confirmed);
+          agent.requests.refuse(other.id).unwrap();
+          let refused = Asking::Ended(Ending::Refused);
+          assert_eq!(hear_asking(&mut other.socket).await, refused);
+          let (_, standing) = prove_to(&agent, &mako.key, true).await;
+          assert_eq!(
+            standing,
+            Standing::Approved {
+              id: mako.id
+            }
+          );
+          let (_, standing) = prove_to(&agent, &other.key, true).await;
+          assert_eq!(standing, Standing::NotApproved);
+        })
+        .await;
       }
 
       /// The code of Mako itself is at the other end here.
@@ -1452,7 +1456,14 @@ mod tests {
           serde_json::from_str::<Request>(message.to_text().unwrap()).unwrap()
         };
         assert!(matches!(hear().await, Request::Hello { .. }));
-        let between = Petition::to(&agent, "desk").await;
+        let Petition {
+          code,
+          id,
+          mut socket,
+          ..
+        } = Petition::to(&agent, "desk").await;
+        // It answers the pings of the agent.
+        tokio::spawn(async move { while let Some(Ok(_)) = socket.next().await {} });
         let answer = async |socket: &mut Stream, response: Response| socket.send(message(&response)).await.unwrap();
         drop(hear);
         let welcome = Response::Welcome {
@@ -1468,7 +1479,7 @@ mod tests {
         victim.next().await.unwrap().unwrap();
         let random = mako_model::Bytes::random().unwrap();
         let number = Asking::Answered {
-          id: between.id,
+          id,
           random,
         };
         answer(&mut victim, Response::Asking(number)).await;
@@ -1489,7 +1500,7 @@ mod tests {
         assert_eq!(mako.certificate, certificate);
         let list = agent.requests.list();
         assert_eq!(list.len(), 1);
-        assert_eq!(list[0].code, between.code);
+        assert_eq!(list[0].code, code);
         assert_ne!(list[0].code, mako.code);
       }
 
@@ -2367,16 +2378,22 @@ mod tests {
       async fn it_ends_a_request_for_approval_before_it_restarts() {
         let lab = Lab::start("99.9.9", Fault::None, true);
         let mut mako = approval::Petition::to(&lab.agent, "desk").await;
+        let id = mako.id;
+        // It answers the pings of the agent meanwhile.
+        let hears = tokio::spawn(async move {
+          let ended = hear::<Response>(&mut mako.socket).await;
+          (ended, hear::<Response>(&mut mako.socket).await)
+        });
         let mut socket = lab.connect(0, UpdateState::Idle).await;
         say(&mut socket, ORDER).await;
         lab.releases.let_go();
-        let ended = hear(&mut mako.socket).await.unwrap();
+        let (ended, after) = hears.await.unwrap();
         assert!(matches!(
           ended,
-          Response::Asking(mako_model::Asking::Ended(Ending::Restarting))
+          Some(Response::Asking(mako_model::Asking::Ended(Ending::Restarting)))
         ));
-        assert!(hear::<Response>(&mut mako.socket).await.is_none());
-        assert!(lab.agent.requests.confirm(mako.id).is_err());
+        assert!(after.is_none());
+        assert!(lab.agent.requests.confirm(id).is_err());
         assert!(lab.agent.approvals.list().is_empty());
         lab.finish().await;
       }

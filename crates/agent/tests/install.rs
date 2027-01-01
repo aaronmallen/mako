@@ -156,7 +156,10 @@ impl Lab {
     let request = runtime
       .block_on(ApprovalRequest::start(&target, &key, "desk", &cancel))
       .unwrap();
-    self.paste(&format!("{command} {}", request.code))
+    let code = request.code;
+    // It answers the pings of the agent meanwhile, as Mako does.
+    runtime.spawn(async move { request.end(&cancel).await });
+    self.paste(&format!("{command} {code}"))
   }
 
   fn assert_untouched(&self) {
