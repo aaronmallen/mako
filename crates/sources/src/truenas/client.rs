@@ -1,9 +1,14 @@
-use std::{collections::VecDeque, io::Write, sync::Arc, time::Duration};
+use std::{
+  collections::VecDeque,
+  io::{self, Write},
+  sync::Arc,
+  time::Duration,
+};
 
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use serde_json::Value;
-use tokio::{net::TcpStream, time::timeout};
+use tokio::{net::TcpStream, task::spawn_blocking, time::timeout};
 use tokio_tungstenite::{
   MaybeTlsStream, WebSocketStream,
   tungstenite::{self, Bytes, Message, Utf8Bytes, http::StatusCode},
@@ -30,7 +35,8 @@ pub struct Client {
 
 impl Client {
   pub async fn connect(url: &Url, trust: Trust) -> Result<Self, Error> {
-    let verifier = Verifier::new(trust);
+    // It may read the certificates of this computer from many files.
+    let verifier = spawn_blocking(|| Verifier::new(trust)).await.map_err(io::Error::from)?;
     let mut url = url.clone();
     let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
     url
@@ -142,11 +148,11 @@ impl Client {
 struct Length(usize);
 
 impl Write for Length {
-  fn flush(&mut self) -> std::io::Result<()> {
+  fn flush(&mut self) -> io::Result<()> {
     Ok(())
   }
 
-  fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+  fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
     self.0 += bytes.len();
     Ok(bytes.len())
   }
@@ -182,4 +188,38 @@ fn message(request: &impl Serialize) -> Result<Message, Error> {
   serde_json::to_writer(&mut *text, request)?;
   let text = Utf8Bytes::try_from(Bytes::from_owner(text)).map_err(|_| Error::Protocol("invalid request".into()))?;
   Ok(Message::Text(text))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod client {
+    use super::*;
+
+    mod connect {
+      use std::pin::pin;
+
+      use futures_util::FutureExt;
+
+      use super::{
+        super::super::super::stand_in::{OLDER, StandIn},
+        *,
+      };
+      use crate::tls::TEST_ROOTS;
+
+      #[tokio::test]
+      async fn it_blocks_no_other_work_while_it_reads_the_certificates_of_this_computer() {
+        let nas = StandIn::start(OLDER).await;
+        let url = format!("https://{}", nas.address).parse().unwrap();
+        let mut connection = pin!(Client::connect(&url, Trust::Remembered(None)));
+        {
+          // Nobody can read them as long as this is held.
+          let _roots = TEST_ROOTS.lock().unwrap();
+          assert!(connection.as_mut().now_or_never().is_none());
+        }
+        assert!(connection.await.unwrap().certificate().is_some());
+      }
+    }
+  }
 }
