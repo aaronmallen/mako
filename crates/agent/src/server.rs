@@ -490,24 +490,7 @@ mod tests {
             let address = listener.local_addr().unwrap();
             let approvals = Approvals::open(folder::hold(folder.path()));
             let requests = Requests::new(&approvals, mako_model::fingerprint(&identity.certificate));
-            let (host, looks) = has_looks
-              .then(|| {
-                let log = ChangeLog::open(folder.path()).unwrap();
-                let (sender, latest) = watch::channel(Latest::default());
-                let folder = folder.path().to_owned();
-                (
-                  Host {
-                    folder: folder.clone(),
-                    latest: sender,
-                    log,
-                  },
-                  Looks {
-                    folder,
-                    latest,
-                  },
-                )
-              })
-              .unzip();
+            let (host, looks) = has_looks.then(|| Host::new(folder.path())).unzip();
             tell
               .send((
                 address,
@@ -623,11 +606,12 @@ mod tests {
         let approvals = Approvals::open(folder::hold(folder.path()));
         let requests = Requests::new(&approvals, mako_model::fingerprint(&identity.certificate));
         let samples = made_up(folder.path());
+        let (host, looks) = Host::new(folder.path());
         let agent = Self {
           address: listener.local_addr().unwrap(),
           approvals,
           certificate: identity.certificate.clone(),
-          looks: None,
+          looks: Some(host),
           requests: requests.clone(),
           samples: samples.clone(),
           _running: Running(None),
@@ -638,7 +622,7 @@ mod tests {
           let _folder = folder;
           let orders = Orders::new(UpdateOrders::Off);
           let end = std::future::pending::<()>();
-          serve(listener, &identity, &samples, None, &orders, &requests, end).await
+          serve(listener, &identity, &samples, Some(&looks), &orders, &requests, end).await
         });
         agent
       }
@@ -732,6 +716,20 @@ mod tests {
     }
 
     impl Host {
+      fn new(folder: &Path) -> (Self, Looks) {
+        let (sender, latest) = watch::channel(Latest::default());
+        let host = Self {
+          folder: folder.into(),
+          latest: sender,
+          log: ChangeLog::open(folder).unwrap(),
+        };
+        let looks = Looks {
+          folder: folder.into(),
+          latest,
+        };
+        (host, looks)
+      }
+
       fn look(&mut self, at: i64, version: &str) {
         self.log.push(at, host(version)).unwrap();
         self.latest.send_replace(Latest::of(&self.log));
@@ -1932,6 +1930,59 @@ mod tests {
             .unwrap()
             .look(2000 + snapshots, &format!("1.{snapshots}"));
         }
+      }
+
+      #[tokio::test]
+      async fn it_lets_no_reading_wait_behind_a_long_log() {
+        const PARTS: usize = 40;
+
+        // The agent ends a connection that takes nothing for ten seconds.
+        on_a_still_clock(async {
+          let agent = Agent::start_here();
+          // Each entry fills a part of its own, and all of them are more than the connection can hold.
+          let lines: String = (0..PARTS)
+            .map(|number| {
+              let line = mako_model::Line::new(mako_model::Sign::Changed, "x".repeat(1_000_000));
+              let entry = Entry::new(EntryKind::Changes, 1, 2).with_id(format!("a1-{number}"));
+              serde_json::to_string(&entry.with_lines(vec![line])).unwrap() + "\n"
+            })
+            .collect();
+          std::fs::write(agent.looks.as_ref().unwrap().folder.join("changes.jsonl"), lines).unwrap();
+          let mut socket = agent.dial().await;
+          say(&mut socket, r#"{"type":"hello"}"#).await;
+          say(
+            &mut socket,
+            r#"{"type":"stream","docs":true,"interval_ms":100,"since":null}"#,
+          )
+          .await;
+          say(&mut socket, ALL).await;
+          hear_changes(&mut socket).await;
+          // It takes nothing until the agent has a newer reading for it.
+          let mut readings = agent.samples.at_pace(Some(100));
+          let mut at = 0;
+          for _ in 0..2 {
+            let text = timeout(LIMIT, readings.next()).await.unwrap().unwrap();
+            let Response::Snapshot {
+              snapshot,
+            } = serde_json::from_str(&text).unwrap()
+            else {
+              panic!("{text}");
+            };
+            at = snapshot.at();
+          }
+          loop {
+            match hear(&mut socket).await.unwrap() {
+              Response::Snapshot {
+                snapshot,
+              } if snapshot.at() >= at => break,
+              Response::Changes {
+                is_last, ..
+              } => assert!(!is_last, "the reading waited behind the whole log"),
+              _ => {}
+            }
+          }
+        })
+        .await;
       }
 
       #[tokio::test]
