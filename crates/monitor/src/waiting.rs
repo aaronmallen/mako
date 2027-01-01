@@ -149,7 +149,7 @@ pub(crate) mod tests {
   use std::sync::{Arc, atomic::Ordering};
 
   use mako_config::{Host, Keyring, setup};
-  use mako_model::{Condition, Item, RuleHosts, Secret, Service};
+  use mako_model::{Condition, EditRefusal, Item, RuleHosts, Secret, Service};
   use mako_updater::Updater;
   use mako_watcher::{Now, Replacement, Running, StateFile, Storage};
 
@@ -176,6 +176,36 @@ pub(crate) mod tests {
       std::thread::sleep(std::time::Duration::from_millis(10));
     }
     panic!("the watcher never came");
+  }
+
+  /// Two rules that name a destination which waits for its secret, and a watcher that has them.
+  fn follow_rules(monitor: &Monitor, folder: &tempfile::TempDir, item: &Item<setup::Destination>) -> Running {
+    monitor
+      .update_settings(|s| {
+        s.with_waiting(Waiting {
+          destinations: vec![item.clone()],
+          ..Waiting::default()
+        })
+      })
+      .unwrap();
+    let rules = ["One", "Two"].map(|name| {
+      let rule = Rule::new(name, Condition::Update, RuleHosts::Every, vec![item.id()], None);
+      Item::new(ItemId::random().unwrap(), rule)
+    });
+    let next = Replacement {
+      destinations: vec![item.clone().map(setup::Destination::incomplete)],
+      hosts: vec![],
+      omitted: vec![],
+      rules: rules.into(),
+    };
+    let now = Now {
+      steady: std::time::Duration::ZERO,
+      wall: mako_model::now(),
+    };
+    let path = folder.path().join("watcher");
+    std::fs::create_dir(&path).unwrap();
+    StateFile::new(&path).write(&next.apply(None, now).unwrap()).unwrap();
+    follow(monitor, folder)
   }
 
   fn place() -> Item<setup::Destination> {
@@ -285,47 +315,66 @@ pub(crate) mod tests {
       }
 
       #[test]
+      fn it_goes_on_after_another_change_with_the_rules_that_are_left() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut monitor = open_with(&folder, &Arc::default());
+        let item = place();
+        let id = item.id();
+        let running = follow_rules(&monitor, &folder, &item);
+        let rules = |watcher: &crate::Watcher| watcher.shown().as_ref().unwrap().watching.setup.rules.clone();
+        let old = monitor.watcher();
+        let two = rules(&old).remove(1);
+        assert_eq!(two.value().name(), "Two");
+        // Another Mako changes the second rule, and this one has not heard of it when it starts.
+        let value = Rule::new("Changed", Condition::AppTrouble, RuleHosts::Every, vec![id], None);
+        let mut change = monitor.change_watcher(Instruction::Edit(Edit::Rule(ItemEdit::Replace {
+          id: two.id(),
+          value,
+          version: two.version(),
+        })));
+        let Some(ChangeNews::Saved(changed)) = monitor.runtime.block_on(change.next()) else {
+          panic!("not saved")
+        };
+        let followed = std::mem::replace(&mut monitor.watcher, Arc::new(Mutex::new(old)));
+        let hear = async {
+          while !rules(&lock(&followed))[0].value().destinations().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+          }
+          let news = lock(&followed).clone();
+          *lock(&monitor.watcher) = news;
+        };
+        let both = async { tokio::join!(monitor.omit(Omit::Destination(id)), hear) };
+        let both = async { tokio::time::timeout(std::time::Duration::from_secs(20), both).await };
+        let (first, ()) = monitor.runtime.block_on(both).unwrap();
+        let Err(OmitError::Watcher(ChangeNews::Refused(EditRefusal::Moved(_)))) = first else {
+          panic!("{first:?}")
+        };
+        assert_eq!(monitor.file.load().unwrap().waiting().destinations, [item]);
+        monitor.watcher = followed;
+        let half = rules(&monitor.watcher());
+        assert!(half[0].value().destinations().is_empty());
+        assert_eq!(half[1].value().destinations(), &[id]);
+
+        monitor.runtime.block_on(monitor.omit(Omit::Destination(id))).unwrap();
+        let done = rules(&monitor.watcher());
+        assert_eq!(done[0], half[0]);
+        assert_eq!(
+          (done[1].id(), done[1].version()),
+          (two.id(), changed.version.unwrap() + 1)
+        );
+        let value = Rule::new("Changed", Condition::AppTrouble, RuleHosts::Every, vec![], None);
+        assert_eq!(*done[1].value(), value);
+        assert!(monitor.file.load().unwrap().waiting().is_empty());
+        monitor.runtime.block_on(running.stop());
+      }
+
+      #[test]
       fn it_takes_the_destination_off_each_rule_before_it_forgets_it() {
         let folder = tempfile::tempdir().unwrap();
         let monitor = open_with(&folder, &Arc::default());
         let item = place();
         let id = item.id();
-        monitor
-          .update_settings(|s| {
-            s.with_waiting(Waiting {
-              destinations: vec![item.clone()],
-              ..Waiting::default()
-            })
-          })
-          .unwrap();
-        let rules = ["One", "Two"].map(|name| {
-          Item::new(
-            ItemId::random().unwrap(),
-            Rule::new(name, Condition::Update, RuleHosts::Every, vec![id], None),
-          )
-        });
-        let next = Replacement {
-          destinations: vec![item.map(setup::Destination::incomplete)],
-          hosts: vec![],
-          omitted: vec![],
-          rules: rules.into(),
-        };
-        let path = folder.path().join("watcher");
-        std::fs::create_dir(&path).unwrap();
-        StateFile::new(&path)
-          .write(
-            &next
-              .apply(
-                None,
-                Now {
-                  steady: std::time::Duration::ZERO,
-                  wall: mako_model::now(),
-                },
-              )
-              .unwrap(),
-          )
-          .unwrap();
-        let running = follow(&monitor, &folder);
+        let running = follow_rules(&monitor, &folder, &item);
         monitor.runtime.block_on(monitor.omit(Omit::Destination(id))).unwrap();
         let watcher = monitor.watcher();
         let rules = &watcher.shown().as_ref().unwrap().watching.setup.rules;
