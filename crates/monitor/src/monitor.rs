@@ -1990,6 +1990,34 @@ pub mod tests {
         Host::new(name, address, SourceType::Agent).unwrap()
       }
 
+      /// Sends what follows the last entry that Mako has, each time that it asks an agent for more, until this is so. It
+      /// gives how often Mako asked.
+      fn answer_until(
+        requests: &mut mpsc::UnboundedReceiver<Option<String>>,
+        answer: impl Fn(i64),
+        is_so: impl Fn() -> bool,
+      ) -> usize {
+        let mut requested = 0;
+        let answering = async {
+          let mut changes = crate::changes::changes();
+          while !is_so() {
+            tokio::select! {
+              _ = changes.changed() => {}
+              after = requests.recv() => {
+                requested += 1;
+                answer(after.unwrap().unwrap()[3..].parse().unwrap());
+              }
+            }
+          }
+        };
+        let answering = async { tokio::time::timeout(crate::changes::HANG, answering).await };
+        Runtime::new()
+          .unwrap()
+          .block_on(answering)
+          .expect("the rest never came");
+        requested
+      }
+
       /// Waits for the next request that an agent gets.
       fn asked(requests: &mut mpsc::UnboundedReceiver<Option<String>>) -> Option<String> {
         let next = async { tokio::time::timeout(crate::changes::HANG, requests.recv()).await };
@@ -2288,21 +2316,12 @@ pub mod tests {
           keeper.take_changes(&host, Vec::new(), None, true);
         };
         keeper.follow_agent(&host, Some("a1-20".into()), ask.clone());
-        let mut after = asked(&mut requests);
-        assert_eq!(after, None);
+        assert_eq!(asked(&mut requests), None);
         // The queue can fill up before the log does, and then Mako asks for the rest.
         answer(0);
-        let page = loop {
-          let log = lab.monitor.agent_log("box", None).unwrap();
-          if log.came == Came::Full {
-            break log.page.unwrap();
-          }
-          if let Ok(more) = requests.try_recv() {
-            answer(more.unwrap()[3..].parse().unwrap());
-          }
-          std::thread::sleep(Duration::from_millis(10));
-        };
-        assert_eq!(page.items.len(), 6);
+        let log = || lab.monitor.agent_log("box", None).unwrap();
+        answer_until(&mut requests, answer, || log().came == Came::Full);
+        assert_eq!(log().page.unwrap().items.len(), 6);
         // News of the agent brings nothing more while there is no room.
         keeper.follow_agent(&host, Some("a1-20".into()), ask);
         // The thread takes its orders one after the other, so it is done with that once it asks this one.
@@ -2317,15 +2336,7 @@ pub mod tests {
         // Mako makes the folder of a host once it has looked at it.
         lab.look(&host, "6.1");
         lab.pick(lab.docs.path());
-        let mut requested = 0;
-        while !lab.log("box").contains("tool-20 ") {
-          after = asked(&mut requests);
-          requested += 1;
-          answer(after.as_ref().unwrap()[3..].parse().unwrap());
-          wait("no more came", || {
-            lab.log("box").contains("tool-20 ") || !requests.is_empty()
-          });
-        }
+        let requested = answer_until(&mut requests, answer, || lab.log("box").contains("tool-20 "));
         assert!(requested >= 2, "{requested}");
         let log = lab.log("box");
         for number in 1..=20 {
