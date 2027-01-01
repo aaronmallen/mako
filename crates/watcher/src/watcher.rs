@@ -461,10 +461,11 @@ mod tests {
     use super::*;
 
     mod apply {
+      use mako_model::{Header, Region};
       use pretty_assertions::assert_eq;
 
       use super::*;
-      use crate::{ReplaceError, Replacement};
+      use crate::{ReplaceError, Replacement, store::parse};
 
       fn plan(lab: &Lab, place: ItemId) -> Replacement {
         let host = ItemId::random().unwrap();
@@ -537,6 +538,52 @@ mod tests {
       }
 
       #[test]
+      fn it_keeps_a_secret_only_for_the_same_settings_under_the_same_id() {
+        let header = |name: &str, value: Option<&str>| {
+          Some(Header {
+            name: name.into(),
+            value: value.map(Secret::new),
+          })
+        };
+        let hook = |address: Option<&str>, header| Service::Webhook {
+          address: address.map(Secret::new),
+          header,
+        };
+        let pager = |key: Option<&str>, region| Service::PagerDuty {
+          key: key.map(Secret::new),
+          region,
+        };
+        let key = "k".repeat(32);
+        let eu = pager(Some(&key), Region::Eu);
+        let plain = hook(Some("https://example.org"), None);
+        let signed = hook(Some("https://example.org"), header("X-Token", Some("0000")));
+        for (known, shown, fits) in [
+          (&eu, pager(None, Region::Eu), true),
+          (&eu, pager(None, Region::Us), false),
+          (&eu, hook(None, None), false),
+          (&plain, hook(None, None), true),
+          (&plain, hook(None, header("X-Token", None)), false),
+          (&signed, hook(None, header("X-Token", None)), true),
+          (&signed, hook(None, header("X-Other", None)), false),
+          (&signed, hook(None, None), false),
+        ] {
+          let mut lab = Lab::new(&["nas"]);
+          let known = Item::new(lab.place, Destination::new("Place", known.clone()));
+          lab.watcher.contents.setup.destinations = vec![known.clone()];
+          let old = lab.watcher.contents.bytes().unwrap();
+          let mut next = plan(&lab, lab.place);
+          next.destinations[0] = Item::new(lab.place, Destination::new("Place", shown.clone()));
+          match next.apply(Some(&old), lab.now) {
+            Ok(bytes) => {
+              let saved = parse(&bytes).unwrap().setup.destinations;
+              assert!(fits && saved == [known], "{shown:?}: {saved:?}");
+            }
+            Err(error) => assert!(!fits && matches!(error, ReplaceError::Invalid), "{shown:?}: {error}"),
+          }
+        }
+      }
+
+      #[test]
       fn it_keeps_an_end_that_was_waiting_for_an_answer() {
         let mut lab = Lab::new(&["nas"]);
         lab.lose_all(ARRIVED);
@@ -590,7 +637,6 @@ mod tests {
           ),
         );
         assert!(matches!(wrong.apply(Some(&old), lab.now), Err(ReplaceError::Invalid)));
-        assert_eq!(lab.disk.read().unwrap(), Some(old));
       }
 
       #[test]

@@ -943,6 +943,33 @@ mod tests {
       }
 
       #[test]
+      fn it_leaves_both_files_when_the_watcher_refuses_the_plan() {
+        use mako_model::{Condition, Item, ItemId, Rule, RuleHosts};
+        let after = Settings::default().with_host(host("new", SourceType::Ssh)).unwrap();
+        let lab = ask(Settings::default(), after, true);
+        let Some(Note::Asked(mut asked)) = note(&lab.folder).unwrap() else {
+          panic!()
+        };
+        // No destination has this ID.
+        let gone = vec![ItemId::random().unwrap()];
+        let rule = Rule::new("Updates", Condition::Update, RuleHosts::Every, gone, None);
+        asked.plan["watch"] = serde_json::to_value([Item::new(ItemId::random().unwrap(), rule)]).unwrap();
+        write_note(&lab.folder, &Note::Asked(asked)).unwrap();
+        let old = lab.paths.each_ref().map(|path| read(path, false).unwrap());
+        assert!(old[1].is_some());
+        lab.start().unwrap();
+        let Some(Note::Over(result)) = note(&lab.folder).unwrap() else {
+          panic!()
+        };
+        let failure = result.failure.unwrap();
+        assert!(
+          failure.starts_with("Preparing the watcher file: The rules"),
+          "{failure}"
+        );
+        assert_eq!(lab.paths.each_ref().map(|path| read(path, false).unwrap()), old);
+      }
+
+      #[test]
       fn it_refuses_a_changed_setup_and_leaves_another_file_for_its_own_start() {
         for kind in ["version", "settings", "id", "changes"] {
           let lab = ask(Settings::default(), Settings::default(), true);
