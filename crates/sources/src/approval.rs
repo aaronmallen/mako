@@ -473,16 +473,17 @@ mod tests {
       async fn it_holds_up_no_stats() {
         let mut lab = Lab::new().await;
         let seed = lab.seed.clone();
-        let started = tokio::time::Instant::now();
+        let (open, opened) = std::sync::mpsc::channel();
+        let opened = std::sync::Mutex::new(opened);
         let known = lab.run(move || {
-          std::thread::sleep(Duration::from_secs(10));
+          // The keyring waits for the test. The limit only ends a test that hangs, since this then ends the source.
+          opened.lock().unwrap().recv_timeout(LONG * 2).unwrap();
           Ok(seed.parse().unwrap())
         });
-        // One comes each second.
         for _ in 0..3 {
           lab.snapshot().await;
         }
-        assert!(started.elapsed() < Duration::from_secs(9));
+        open.send(()).unwrap();
         assert_eq!(lab.approval().await, Approval::Approved(known.id));
       }
     }
