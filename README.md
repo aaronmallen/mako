@@ -1,4 +1,4 @@
-# Mako
+# ![The Mako orb](crates/desktop/assets/icons/32x32.png) Mako
 
 [![Build][build-badge]][build-workflow]
 [![Version][release-badge]][releases]
