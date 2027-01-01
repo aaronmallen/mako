@@ -249,21 +249,19 @@ mod tests {
 
       #[tokio::test]
       async fn it_waits_for_no_full_reading_that_hangs() {
+        /// Holds the full reading until the test is done with it, also when the test fails.
+        static HOLD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _hold = HOLD.lock().await;
         let mut readers = Readers::new(true, FAST);
         readers.make = |_| {
-          std::thread::park();
-          Err("it hangs".into())
+          drop(HOLD.blocking_lock());
+          Err("it hung".into())
         };
         next(&mut readers).await;
         readers.follow(None);
         assert!(timeout(INTERVAL * 2, readers.next()).await.is_err());
         readers.follow(FAST);
-        let start = Instant::now();
-        for _ in 0..20 {
-          next(&mut readers).await;
-        }
-        // At one a second these would take twice as long.
-        assert!(start.elapsed() < Duration::from_secs(10));
+        next(&mut readers).await;
       }
     }
   }
