@@ -15,7 +15,7 @@ use std::{
 use mako_config::{File, Host, Keyring, Settings, SourceType};
 use mako_model::{
   Bytes, ChangeId, ChangeResult, Condition, Destination, Instruction, Item, ItemId, Outside, Rule, RuleHosts,
-  RuleMetric, Secret, Service, Setup, UpdateOrders, UpdateState, Volume,
+  RuleMetric, Secret, Service, Setup, UpdateOrders, UpdateState, Volume, WatcherReport,
 };
 use mako_sources::{
   agent_stand_in::StandIn as OtherAgent,
@@ -405,6 +405,8 @@ struct Mako {
   folder: PathBuf,
   /// All that the watcher said on each connection.
   heard: Heard,
+  /// What passes on each connection what the watcher says.
+  passing: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
 
 impl Mako {
@@ -416,6 +418,8 @@ impl Mako {
     std::fs::write(between.join("port"), listener.local_addr().unwrap().port().to_string()).unwrap();
     let heard: Heard = Arc::default();
     let all = heard.clone();
+    let passing = Arc::<Mutex<Vec<_>>>::default();
+    let every = passing.clone();
     tokio::spawn(async move {
       while let Ok((mako, _)) = listener.accept().await {
         // The watcher can have started anew, on another port.
@@ -429,7 +433,7 @@ impl Mako {
         let (mut from_mako, mut to_mako) = mako.into_split();
         let (mut from_watcher, mut to_watcher) = watcher.into_split();
         tokio::spawn(async move { tokio::io::copy(&mut from_mako, &mut to_watcher).await });
-        tokio::spawn(async move {
+        let pass = tokio::spawn(async move {
           let mut buffer = [0; 8192];
           while let Ok(count @ 1..) = from_watcher.read(&mut buffer).await {
             said.lock().unwrap().extend_from_slice(&buffer[..count]);
@@ -438,22 +442,23 @@ impl Mako {
             }
           }
         });
+        every.lock().unwrap().push(pass);
       }
     });
     Self {
       between: between.to_owned(),
       folder: folder.to_owned(),
       heard,
+      passing,
     }
   }
 
-  /// Each line that the watcher said, after the greeting.
+  /// Each whole line that the watcher said, after the greeting. More of the last one can be on its way.
   fn answers(&self) -> Vec<Vec<u8>> {
     let heard = self.heard.lock().unwrap();
     let lines = heard.iter().flat_map(|said| {
-      let said = said.lock().unwrap().clone();
-      let lines: Vec<_> = said.split(|byte| *byte == b'\n').map(<[u8]>::to_vec).collect();
-      lines.into_iter().skip(1).filter(|line| !line.is_empty())
+      let (lines, _) = split(&said.lock().unwrap());
+      lines.into_iter().skip(1)
     });
     lines.collect()
   }
@@ -511,6 +516,20 @@ impl Mako {
     answers.filter(|answer| answer["type"] == "report").collect()
   }
 
+  /// Waits until the watcher, which stopped, has said all, and gives what it left unfinished.
+  async fn rest(&self) -> Vec<String> {
+    let passing = std::mem::take(&mut *self.passing.lock().unwrap());
+    for passing in passing {
+      tokio::time::timeout(PATIENCE, passing).await.unwrap().unwrap();
+    }
+    let heard = self.heard.lock().unwrap();
+    let rests = heard.iter().map(|said| split(&said.lock().unwrap()).1);
+    rests
+      .filter(|rest| !rest.is_empty())
+      .map(|rest| String::from_utf8_lossy(&rest).into_owned())
+      .collect()
+  }
+
   async fn talk(&self) -> Talk {
     meet(&self.between).await.unwrap()
   }
@@ -522,6 +541,23 @@ impl Mako {
       })
       .await;
     assert!(matches!(answer, Answer::Tested { .. }), "{answer:?}");
+  }
+
+  /// Waits until no message waits for a destination.
+  async fn until_all_went_out(&self) {
+    let gone = async {
+      while let Answer::Report {
+        report: WatcherReport::Watching(watching),
+      } = self.ask(&Question::Follow).await
+      {
+        if watching.destinations.iter().all(|health| health.waiting == 0) {
+          return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+      }
+      panic!("the watcher does not watch");
+    };
+    tokio::time::timeout(PATIENCE, gone).await.unwrap();
   }
 }
 
@@ -854,6 +890,13 @@ fn setup(sites: &Sites) -> Setup {
   }
 }
 
+/// The whole lines, and what came after the last of them.
+fn split(said: &[u8]) -> (Vec<Vec<u8>>, Vec<u8>) {
+  let mut lines: Vec<_> = said.split(|byte| *byte == b'\n').map(<[u8]>::to_vec).collect();
+  let rest = lines.pop().unwrap_or_default();
+  (lines, rest)
+}
+
 /// Puts a program into a folder that stands in for `ssh`, and has every watcher use it. One host sends readings, and
 /// the other never lets anyone in.
 #[cfg(unix)]
@@ -1048,7 +1091,7 @@ mod run_with {
     }
     until("each end", || kinds(&sites.webhook, "ended") == started).await;
     // The others may be a message behind.
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    mako.until_all_went_out().await;
     check_file(&std::fs::read_to_string(&file).unwrap(), &everything);
 
     daemon.stop().await;
@@ -1075,6 +1118,7 @@ mod run_with {
     for greeting in mako.greetings() {
       check_greeting(&greeting);
     }
+    assert_eq!(mako.rest().await, Vec::<String>::new());
     let seen = check_answers(&mako.answers(), &everything);
     // The Mako with the secret sees the address of each host, and of a service of the user alone.
     let mut may_see = &places(&MAY_SEE) | &places(&MAY_LEAVE);
@@ -1082,5 +1126,23 @@ mod run_with {
     may_see.extend([&sites.outside, &sites.sentry, &sites.webhook].map(address));
     assert_eq!(&seen - &may_see, BTreeSet::new());
     check_services(&sites, &everything);
+  }
+}
+
+mod split {
+  use pretty_assertions::assert_eq;
+
+  use super::*;
+
+  #[test]
+  fn it_keeps_apart_what_came_after_the_last_whole_line() {
+    let line = |text: &str| text.as_bytes().to_vec();
+    for (said, lines, rest) in [
+      ("", vec![], ""),
+      ("one\ntw", vec![line("one")], "tw"),
+      ("one\ntwo\n", vec![line("one"), line("two")], ""),
+    ] {
+      assert_eq!(split(said.as_bytes()), (lines, line(rest)));
+    }
   }
 }
