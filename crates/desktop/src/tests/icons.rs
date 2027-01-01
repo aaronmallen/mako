@@ -46,6 +46,10 @@ const LINE: f32 = 30.0;
 /// Signs in lines of text that is 20 pixels tall.
 struct Lines;
 
+#[expect(
+  clippy::disallowed_methods,
+  reason = "the test measures signs beside text of a known size"
+)]
 impl Render for Lines {
   fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
     let line = |id: &'static str, text: &'static str| div().id(id).child(signs(text));

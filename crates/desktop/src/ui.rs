@@ -1,6 +1,11 @@
 //! The design system: the sizes, corners, gaps and shadow that every screen shares. The colors are in `Palette`.
 //! Nothing here knows `Mako`, a screen or a host. See `.agents/context/design-system.md`.
 
+#![expect(
+  clippy::disallowed_methods,
+  reason = "the parts set the borders, corners, shadows and sizes of text that `clippy.toml` keeps from the screens"
+)]
+
 mod badge;
 pub mod bar;
 mod button;
