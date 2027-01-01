@@ -2,6 +2,7 @@ use gpui_kit::{
   AnyElement, Bounds, Div, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Rgba, SharedString,
   StatefulInteractiveElement, Styled, TestSupportExt, anchored, deferred, div, prelude::FluentBuilder, px, relative,
 };
+use mako_monitor::LIVE_WINDOW_MS;
 
 use crate::{
   app::Mako,
@@ -46,18 +47,26 @@ impl Pointer {
   }
 }
 
-/// Moving the pointer takes a new reading at once. A still pointer updates at most four times a second.
+/// Moving the pointer takes a new reading at once. A still pointer updates at most four times a second,
+/// while the dots stay on lines that move.
 #[derive(Default)]
 pub struct Values(std::cell::RefCell<Option<(Pointer, i64, Vec<Mark>)>>);
 
 impl Values {
-  pub fn at(&self, pointer: Pointer, now: i64, read: impl FnOnce() -> Vec<Mark>) -> Vec<Mark> {
+  pub fn at(&self, pointer: Pointer, now: i64, is_live: bool, read: impl FnOnce() -> Vec<Mark>) -> Vec<Mark> {
     let mut saved = self.0.borrow_mut();
     if let Some((place, at, marks)) = saved.as_ref()
       && *place == pointer
       && now - at < 250
     {
-      return marks.clone();
+      let mut marks = marks.clone();
+      if is_live {
+        let moved = (now - at) as f32 / LIVE_WINDOW_MS as f32;
+        for (x, _) in marks.iter_mut().filter_map(|mark| mark.spot.as_mut()) {
+          *x = (*x - moved).max(0.0);
+        }
+      }
+      return marks;
     }
     let marks = read();
     *saved = Some((pointer, now, marks.clone()));
@@ -320,14 +329,18 @@ mod tests {
               y: 0.5,
             },
             at,
+            true,
             || marks(&[at as f64]),
           )[0]
-            .value
+            .clone()
         };
-        assert_eq!(read(0.5, 0), 0.0);
-        assert_eq!(read(0.5, 249), 0.0);
-        assert_eq!(read(0.5, 250), 250.0);
-        assert_eq!(read(0.6, 251), 251.0);
+        assert_eq!(read(0.5, 0).value, 0.0);
+        assert_eq!(read(0.5, 249).value, 0.0);
+        assert_eq!(read(0.5, 250).value, 250.0);
+        assert_eq!(read(0.6, 251).value, 251.0);
+        // The dot went on to the left with its line.
+        let spot = read(0.6, 251 + 120).spot.unwrap();
+        assert!((spot.0 - 0.499).abs() < 1e-6, "{spot:?}");
       }
     }
   }

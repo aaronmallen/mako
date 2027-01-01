@@ -37,11 +37,12 @@ use super::{
 };
 use crate::{
   app::Mako,
-  chart::{Frame, Line, Scale},
+  chart::{Area, Frame, Line, Scale},
   format,
   icon::metric as metric_icon,
   palette::Palette,
   scroll,
+  slide::Slide,
   tip::{Mark, Pointer, Values, tip},
   ui::{
     self, Kind,
@@ -95,7 +96,7 @@ impl CpuGraph {
 pub struct HostScreen {
   app_focus: HashMap<String, FocusHandle>,
   /// Where the graph of each panel was drawn, in the order of `Panel`.
-  areas: [Rc<Cell<Bounds<Pixels>>>; Panel::ALL.len()],
+  areas: [Rc<Area>; Panel::ALL.len()],
   baselines: HashMap<String, Baseline>,
   busiest: Cell<Option<(i64, usize, f64)>>,
   cpu_graphs: HashMap<String, CpuGraph>,
@@ -194,6 +195,15 @@ impl HostScreen {
 
   pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
     self.filter.focus_handle(cx).is_focused(window)
+  }
+
+  /// The width of the widest graph in view.
+  pub fn live_width(&self) -> Option<Pixels> {
+    self
+      .areas
+      .iter()
+      .filter_map(|area| area.take_width())
+      .reduce(Pixels::max)
   }
 
   /// Opens with these panels, or with all of them when none are remembered.
@@ -688,7 +698,7 @@ impl Mako {
     let values = pointer.map(|(_, pointer)| {
       let back = (LIVE_WINDOW_MS as f64 * f64::from(1.0 - pointer.x)) as i64;
       let marks = lines.iter().zip(&drawn_lines).filter_map(|(line, drawn)| {
-        line.mark(self.captured_at - back, span, drawn).or_else(|| {
+        line.mark(self.shown_at() - back, span, drawn, &self.slide).or_else(|| {
           latency.then(|| Mark {
             color: line.color,
             name: line.name.into(),
@@ -702,7 +712,7 @@ impl Mako {
       tip(
         pointer,
         time,
-        self.host_screen.tips[index].at(pointer, self.captured_at, || marks.collect()),
+        self.host_screen.tips[index].at(pointer, self.shown_at(), true, || marks.collect()),
         frame.fitted(drawn.size.height),
         drawn,
         self,
@@ -717,6 +727,7 @@ impl Mako {
       corners: None,
       frame,
       pointer: pointer.map(|(_, pointer)| pointer.x),
+      slide: self.slide.share(),
       values: Vec::new(),
     };
     let id = SharedString::from(format!("chart-{panel:?}"));
@@ -1179,13 +1190,13 @@ impl Series {
 
   /// The value nearest to a moment, unless the line has a gap there or that reading has no value. Its mark stands on the
   /// line as it is drawn.
-  fn mark(&self, at: i64, span: (i64, i64), line: &Line) -> Option<Mark> {
+  fn mark(&self, at: i64, span: (i64, i64), line: &Line, slide: &Slide) -> Option<Mark> {
     let (read, value) = self.values.iter().min_by_key(|(read, _)| (read - at).abs())?;
     let value = value.filter(|_| (read - at).abs() <= LIVE_GAP)?;
     Some(Mark {
       color: self.color,
       name: self.name.into(),
-      spot: line.at(*read, span),
+      spot: slide.spot(line, *read, span),
       text: (self.text)(value),
       value,
     })
@@ -1319,7 +1330,12 @@ mod tests {
       }
 
       fn mark(series: &Series, at: i64, span: (i64, i64)) -> Option<Mark> {
-        series.mark(at, span, &series.line(span, GraphSmoothing::Low, false))
+        series.mark(
+          at,
+          span,
+          &series.line(span, GraphSmoothing::Low, false),
+          &Slide::new(std::time::Instant::now()),
+        )
       }
 
       #[test]

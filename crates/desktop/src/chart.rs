@@ -1,15 +1,22 @@
-use std::{borrow::Cow, cell::Cell, rc::Rc};
+use std::{
+  borrow::Cow,
+  cell::{Cell, RefCell},
+  rc::Rc,
+};
 
 use gpui_kit::{
-  App, Bounds, ContentMask, Global, IntoElement, LineJoin, PathBuilder, PathStyle, Pixels, Point, Rgba, StrokeOptions,
-  Styled, Window, canvas, fill, point, px, size,
+  App, Bounds, ContentMask, Global, IntoElement, LineJoin, Path, PathBuilder, PathStyle, Pixels, Point, Rgba, Size,
+  StrokeOptions, Styled, Window, canvas, fill, point, px, size,
 };
 use mako_config::GraphSmoothing;
+use mako_monitor::LIVE_WINDOW_MS;
 
 /// The space between two readings, in pixels, from which a line has bends and round corners.
 const CLOSE: f32 = 3.0;
 /// How strong the fill under a line is, next to the line.
 const FILL: f32 = 0.18;
+/// How far past the right edge a live line goes, in milliseconds, so that it still reaches the edge when it slid.
+pub const HOLD: i64 = 2500;
 /// The least height of a graph with more than one line inside it.
 const LEAST_FULL: f32 = 200.0;
 /// From an edge of the graph to the middle of the lowest or the highest line, so that neither is cut off.
@@ -19,10 +26,38 @@ const WIDEST_ROW: f32 = 120.0;
 /// The normal width of a line.
 const WIDTH: f32 = 2.0;
 
+/// Where a graph was drawn, and the lines that it drew there.
+#[derive(Default)]
+pub struct Area {
+  bounds: Cell<Bounds<Pixels>>,
+  drawn: RefCell<Option<Drawn>>,
+  has_lines: Cell<bool>,
+}
+
+impl Area {
+  pub const fn get(&self) -> Bounds<Pixels> {
+    self.bounds.get()
+  }
+
+  /// The width of the graph if the last frame had lines of it in view. It forgets that, so that a graph which is gone
+  /// counts once at most.
+  pub fn take_width(&self) -> Option<Pixels> {
+    self.has_lines.take().then(|| self.get().size.width)
+  }
+}
+
 /// Whether a line that asks for a fill gets it, in every graph. On until `shade` says otherwise.
 struct AreaOverlay(bool);
 
 impl Global for AreaOverlay {}
+
+/// Lines that are ready to paint. Another frame moves them, which takes far less time than to build them again.
+struct Drawn {
+  lines: Vec<Line>,
+  paths: Vec<(Path, Rgba)>,
+  scale: f32,
+  size: Size<Pixels>,
+}
 
 /// The look of a graph, apart from its lines.
 #[derive(Clone, Copy)]
@@ -67,28 +102,16 @@ impl Frame {
     px(self.height - MARGIN - (self.height - 2.0 * MARGIN) * share)
   }
 
-  /// Marks a reading that stands alone, inside the graph.
-  fn draw_dot(self, spot: Spot, line: &Line, bounds: Bounds<Pixels>, window: &mut Window) {
-    let side = px(line.width + 1.0);
-    let corner = self.place(spot, bounds) - point(side / 2.0, side / 2.0);
-    window.paint_quad(fill(Bounds::new(corner, size(side, side)), line.color));
-  }
-
-  /// Fills the room between a line and the foot of the graph.
-  fn draw_fill(self, part: &[Spot], line: &Line, bounds: Bounds<Pixels>, window: &mut Window) {
+  /// The mark of a reading that stands alone, inside the graph.
+  fn dot(self, spot: Spot, line: &Line, size: Size<Pixels>) -> Option<(Path, Rgba)> {
+    let (at, half) = (self.place(spot, size), px((line.width + 1.0) / 2.0));
     let mut path = PathBuilder::fill();
-    self.trace(&mut path, part, line, bounds);
-    for spot in [part[part.len() - 1], part[0]] {
-      path.line_to(point(self.place(spot, bounds).x, bounds.bottom()));
-    }
+    path.move_to(at + point(-half, -half));
+    path.line_to(at + point(half, -half));
+    path.line_to(at + point(half, half));
+    path.line_to(at + point(-half, half));
     path.close();
-    if let Ok(path) = path.build() {
-      let color = Rgba {
-        a: line.color.a * FILL,
-        ..line.color
-      };
-      window.paint_path(path, color);
-    }
+    Some((path.build().ok()?, line.color))
   }
 
   fn draw_grid(self, bounds: Bounds<Pixels>, window: &mut Window) {
@@ -99,10 +122,46 @@ impl Frame {
     }
   }
 
-  fn draw_line(self, part: &[Spot], line: &Line, bounds: Bounds<Pixels>, window: &mut Window) {
+  /// The fill of the room between a line and the foot of the graph.
+  fn fill(self, part: &[Spot], line: &Line, size: Size<Pixels>) -> Option<(Path, Rgba)> {
+    let mut path = PathBuilder::fill();
+    self.trace(&mut path, part, line, size);
+    for spot in [part[part.len() - 1], part[0]] {
+      path.line_to(point(self.place(spot, size).x, size.height));
+    }
+    path.close();
+    let color = Rgba {
+      a: line.color.a * FILL,
+      ..line.color
+    };
+    Some((path.build().ok()?, color))
+  }
+
+  /// Builds what a graph of this size shows of its lines, each over the ones before it.
+  fn paths(self, lines: &[Line], size: Size<Pixels>, scale: f32) -> Vec<(Path, Rgba)> {
+    let width = f32::from(size.width) * scale;
+    let parts = lines
+      .iter()
+      .flat_map(|line| line.parts.iter().map(move |part| (line, columns(part, width))));
+    let parts: Vec<_> = parts.collect();
+    let filled = parts.iter().filter(|(line, part)| line.has_fill && part.len() > 1);
+    let fills = filled.filter_map(|(line, part)| self.fill(part, line, size));
+    let strokes = parts.iter().filter_map(|(line, part)| match &part[..] {
+      [only] => self.dot(*only, line, size),
+      part => self.stroke(part, line, size),
+    });
+    fills.chain(strokes).collect()
+  }
+
+  /// Where a point of a line is in a graph of this size, by the middle of the line.
+  fn place(self, spot: Spot, size: Size<Pixels>) -> Point<Pixels> {
+    point(size.width * spot.0, self.top(spot.1))
+  }
+
+  fn stroke(self, part: &[Spot], line: &Line, size: Size<Pixels>) -> Option<(Path, Rgba)> {
     // Nobody can see a round corner where the readings are this close, and it takes longer to draw. A pointed one there
     // stays so short that it ends inside the graph.
-    let is_close = bounds.size.width < px(CLOSE) * part.len();
+    let is_close = size.width < px(CLOSE) * part.len();
     let mut path = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
       line_join: if is_close { LineJoin::Miter } else { LineJoin::Round },
       line_width: line.width,
@@ -112,28 +171,18 @@ impl Frame {
     if line.dashed {
       path = path.dash_array(&[px(6.0), px(4.0)]);
     }
-    self.trace(&mut path, part, line, bounds);
-    if let Ok(path) = path.build() {
-      window.paint_path(path, line.color);
-    }
-  }
-
-  /// Where a point of a line is on the screen, by the middle of the line.
-  fn place(self, spot: Spot, bounds: Bounds<Pixels>) -> Point<Pixels> {
-    point(
-      bounds.left() + bounds.size.width * spot.0,
-      bounds.top() + self.top(spot.1),
-    )
+    self.trace(&mut path, part, line, size);
+    Some((path.build().ok()?, line.color))
   }
 
   /// Takes a path along a line.
-  fn trace(self, path: &mut PathBuilder, part: &[Spot], line: &Line, bounds: Bounds<Pixels>) {
-    path.move_to(self.place(part[0], bounds));
+  fn trace(self, path: &mut PathBuilder, part: &[Spot], line: &Line, size: Size<Pixels>) {
+    path.move_to(self.place(part[0], size));
     for (index, pair) in part.windows(2).enumerate() {
-      let to = self.place(pair[1], bounds);
+      let to = self.place(pair[1], size);
       // Nobody can see so short a bend, and straight pieces draw faster.
-      if line.bends && bounds.size.width * (pair[1].0 - pair[0].0) > px(CLOSE) {
-        let [first, second] = handles(part, index).map(|spot| self.place(spot, bounds));
+      if line.bends && size.width * (pair[1].0 - pair[0].0) > px(CLOSE) {
+        let [first, second] = handles(part, index).map(|spot| self.place(spot, size));
         path.cubic_bezier_to(to, first, second);
       } else {
         path.line_to(to);
@@ -143,7 +192,7 @@ impl Frame {
 }
 
 /// One line of a chart. Each part of the line stands on its own, with a gap between.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Line {
   /// Whether the line bends through its points. Otherwise it has straight pieces.
   bends: bool,
@@ -275,13 +324,13 @@ impl Line {
     self
   }
 
-  /// Carry the last live value to now without filling a gap in history.
+  /// Carry the last live value to now, and on for as long as the line can slide, without filling a gap in history.
   pub fn live(mut self) -> Self {
     if let Some(part) = self.parts.last_mut()
       && let Some(&(x, y)) = part.last()
       && (0.0..1.0).contains(&x)
     {
-      part.push((1.0, y));
+      part.push((1.0 + HOLD as f32 / LIVE_WINDOW_MS as f32, y));
     }
     self
   }
@@ -331,43 +380,51 @@ pub type Spot = (f32, f32);
 
 /// Draws lines over a grid in all the room of its parent, each over the ones before it, and records where it was drawn so
 /// a pointer can be matched to a time. A screen takes `ui::graph` instead.
-pub fn chart(lines: Vec<Line>, frame: Frame, area: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
+///
+/// The lines stand `slide` of the width further to the left than their readings say.
+pub fn chart(mut lines: Vec<Line>, frame: Frame, slide: f32, area: Rc<Area>) -> impl IntoElement {
+  let place = area.clone();
   canvas(
     move |bounds, window, _| {
       // The labels and the values at the pointer were laid out for the place it had before.
-      if area.replace(bounds) != bounds {
+      if place.bounds.replace(bounds) != bounds {
         window.request_animation_frame();
       }
     },
     move |bounds, (), window, cx| {
       let frame = frame.fitted(bounds.size.height);
       frame.draw_grid(bounds, window);
-      window.with_content_mask(
-        Some(ContentMask {
-          bounds,
-        }),
-        |window| {
-          let width = f32::from(bounds.size.width) * window.scale_factor();
-          let parts = lines
-            .iter()
-            .flat_map(|line| line.parts.iter().map(move |part| (line, part)));
-          let parts: Vec<_> = parts.map(|(line, part)| (line, columns(part, width))).collect();
-          // Nothing else decides whether a line gets its fill.
-          let has_overlay = cx.try_global::<AreaOverlay>().is_none_or(|overlay| overlay.0);
-          for (line, part) in parts
-            .iter()
-            .filter(|(line, part)| has_overlay && line.has_fill && part.len() > 1)
-          {
-            frame.draw_fill(part, line, bounds, window);
-          }
-          for (line, part) in &parts {
-            match &part[..] {
-              [only] => frame.draw_dot(*only, line, bounds, window),
-              part => frame.draw_line(part, line, bounds, window),
-            }
-          }
-        },
-      );
+      let is_in_view = window.content_mask().bounds.intersects(&bounds);
+      area
+        .has_lines
+        .set(is_in_view && lines.iter().any(|line| !line.parts.is_empty()));
+      // Nothing else decides whether a line gets its fill.
+      let has_overlay = cx.try_global::<AreaOverlay>().is_none_or(|overlay| overlay.0);
+      for line in &mut lines {
+        line.has_fill &= has_overlay;
+      }
+      let (size, scale) = (bounds.size, window.scale_factor());
+      let mut drawn = area.drawn.borrow_mut();
+      if drawn
+        .as_ref()
+        .is_none_or(|drawn| (drawn.size, drawn.scale) != (size, scale) || drawn.lines != lines)
+      {
+        *drawn = Some(Drawn {
+          paths: frame.paths(&lines, size, scale),
+          lines,
+          scale,
+          size,
+        });
+      }
+      let origin = bounds.origin - point(size.width * slide, px(0.0));
+      let mask = ContentMask {
+        bounds,
+      };
+      window.with_content_mask(Some(mask), |window| {
+        for (path, color) in drawn.iter().flat_map(|drawn| &drawn.paths) {
+          window.paint_path(path.placed_at(origin, 1.0), *color);
+        }
+      });
     },
   )
   .absolute()
@@ -601,7 +658,7 @@ mod tests {
       use super::*;
 
       #[test]
-      fn it_holds_only_the_last_reading_to_the_edge() {
+      fn it_holds_only_the_last_reading_past_the_edge() {
         let values = [(10, Some(10.0)), (90, Some(30.0))];
         let line = Line::new(
           values.into_iter(),
@@ -612,7 +669,10 @@ mod tests {
           GraphSmoothing::Off,
         )
         .live();
-        assert_eq!(line.parts(), &[vec![(0.1, 0.1)], vec![(0.9, 0.3), (1.0, 0.3)]]);
+        assert_eq!(
+          line.parts(),
+          &[vec![(0.1, 0.1)], vec![(0.9, 0.3), (1.0 + 2500.0 / 120_000.0, 0.3)]]
+        );
       }
     }
 

@@ -31,6 +31,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Changed
 
+- Live graphs now slide to the left between two readings, where they jumped. They stand still when the redraw time is
+  over 2 seconds or when your system asks for less motion. On Linux, Mako can read that setting on X11 only.
 - Text and titles are now in Figtree, which is easier to read. The option "Pixel titles" is gone, and titles use the
   font you pick. A font of your own stays, and VT323 becomes Figtree.
 - Mako Dark and Mako Light have new colors. The colors that you wrote in a theme file stay. Where a file leaves one out,

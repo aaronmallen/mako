@@ -20,6 +20,7 @@ use crate::{
   fonts::Fonts,
   icon::orb::Orb,
   leave::Way,
+  motion,
   palette::Palette,
   screens::{
     Screen,
@@ -37,6 +38,7 @@ use crate::{
     sizing::Sizing,
   },
   scroll,
+  slide::Slide,
   themes::FollowedThemes,
   ui::{
     self, button,
@@ -106,7 +108,7 @@ pub struct Mako {
   pub(crate) hosts: Vec<HostState>,
   /// Whether the left button went down on the header, so that the next move drags the window.
   pub(crate) is_moving: bool,
-  is_visible: bool,
+  pub(crate) is_visible: bool,
   last_tick: Option<Instant>,
   pub(crate) lookup: Lookup,
   pub(crate) monitor: Arc<Monitor>,
@@ -125,6 +127,7 @@ pub struct Mako {
   pub(crate) servers: ServersScreen,
   pub(crate) settings: Settings,
   pub(crate) sizing: Sizing,
+  pub(crate) slide: Slide,
   pub(crate) text_scale: f32,
   pub(crate) theme_editor: Option<crate::screens::theme::Editor>,
   pub(crate) themes: FollowedThemes,
@@ -138,6 +141,7 @@ impl Mako {
     window.focus(&focus, cx);
     let settings = monitor.settings();
     chrome::hide_system_buttons(window);
+    motion::follow(window, cx);
     cx.observe_window_bounds(window, |this, window, cx| {
       chrome::hide_system_buttons(window);
       this.orb.fit(window);
@@ -155,7 +159,9 @@ impl Mako {
     cx.observe_window_appearance(window, |this, window, cx| this.repaint(window, cx))
       .detach();
     cx.observe_window_activation(window, |this, window, cx| {
-      if !window.is_window_active() && this.sizing.cancel_drag() {
+      if window.is_window_active() {
+        motion::follow(window, cx);
+      } else if this.sizing.cancel_drag() {
         cx.notify();
       }
     })
@@ -208,6 +214,7 @@ impl Mako {
       servers: ServersScreen::new(window, cx),
       settings,
       sizing: Sizing::default(),
+      slide: Slide::new(cx.background_executor().now()),
       text_scale,
       theme_editor: None,
       themes,
@@ -356,6 +363,7 @@ impl Mako {
   /// Takes the newest readings from the monitor, whether or not Mako is paused.
   pub fn refresh(&mut self, cx: &mut Context<Self>) {
     self.captured_at = mako_model::now();
+    self.slide.restart(cx.background_executor().now());
     self.hosts = self.monitor.hosts();
     self.follow_approval_notices();
     self.follow_petitions();
@@ -981,6 +989,7 @@ impl Mako {
 
 impl Render for Mako {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    self.slide(cx);
     let palette = self.palette;
     if let Some((title, text)) = self.options.setup.importing() {
       return base(&palette, &self.fonts)

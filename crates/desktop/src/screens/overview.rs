@@ -2,15 +2,15 @@ mod legend;
 mod pointing;
 
 use std::{
-  cell::{Cell, RefCell},
+  cell::RefCell,
   collections::{HashMap, HashSet},
   rc::Rc,
 };
 
 use gpui_kit::{
-  AnyElement, AppContext, Bounds, Context, CursorStyle, Div, Entity, FocusHandle, FontWeight, InteractiveElement,
-  IntoElement, MouseMoveEvent, ParentElement, Pixels, Render, Rgba, Role, SharedString, Size, Stateful,
-  StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, div, prelude::FluentBuilder, px, relative,
+  AnyElement, AppContext, Context, CursorStyle, Div, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+  MouseMoveEvent, ParentElement, Pixels, Render, Rgba, Role, SharedString, Size, Stateful, StatefulInteractiveElement,
+  Styled, Task, TestSupportExt, Window, div, prelude::FluentBuilder, px, relative,
 };
 use mako_config::Place;
 use mako_model::{Metric, Reading, Snapshot, SourceType};
@@ -29,7 +29,7 @@ use super::{
 pub use crate::ui::table::{cell, row};
 use crate::{
   app::Mako,
-  chart::{Frame, Line, Scale},
+  chart::{Area, Frame, Line, Scale},
   format,
   icon::metric as metric_icon,
   scroll,
@@ -890,7 +890,7 @@ impl Mako {
       let reading = self.reading_at(pointer, host);
       let (spot, text, value) = match reading.and_then(|reading| Some((reading.at(), reading.value(metric)?))) {
         Some((at, value)) => (
-          line.at(at, self.shown_span()),
+          self.slide.spot(line, at, self.shown_span()),
           format::value(metric, value, self.settings.network_units()),
           value,
         ),
@@ -1041,8 +1041,10 @@ impl Mako {
     let fitted = frame.fitted(drawn.size.height);
     let pointer = overview.pointing.graph();
     let values = pointer.filter(|_| self.legend_metric() == metric).map(|pointer| {
-      let time = Some(format::ago(self.captured_at - self.time_at(pointer)));
-      let marks = overview.tips[metric as usize].at(pointer, self.captured_at, || self.marks(pointer, metric, &lines));
+      let time = Some(format::ago(self.shown_at() - self.time_at(pointer)));
+      let marks = overview.tips[metric as usize].at(pointer, self.shown_at(), is_live, || {
+        self.marks(pointer, metric, &lines)
+      });
       tip(pointer, time, marks, fitted, drawn, self)
     });
     let marks = (0..=fitted.rows).rev().map(|step| {
@@ -1073,6 +1075,7 @@ impl Mako {
       corners: (!is_roomy).then_some(palette.ground),
       frame,
       pointer: pointer.map(|pointer| pointer.x),
+      slide: self.slide.share(),
       values: marks,
     };
     div()
@@ -1265,7 +1268,7 @@ impl Mako {
 
   fn time_at(&self, pointer: Pointer) -> i64 {
     let (from, to) = self.shown_span();
-    from + ((to - from) as f64 * f64::from(pointer.x)) as i64
+    from + self.slide.moved_ms() + ((to - from) as f64 * f64::from(pointer.x)) as i64
   }
 
   fn time_labels(&self, (from, to): (i64, i64)) -> Vec<String> {
@@ -1307,7 +1310,7 @@ impl Mako {
 
 pub struct OverviewScreen {
   /// Where the graph of each metric was drawn, in the order of `Metric::ALL`.
-  areas: [Rc<Cell<Bounds<Pixels>>>; Metric::ALL.len()],
+  areas: [Rc<Area>; Metric::ALL.len()],
   /// The tab the user is dragging.
   dragging: Option<Metric>,
   /// The keyboard focus of the row of each host.
@@ -1371,6 +1374,12 @@ impl OverviewScreen {
     self.tips = Default::default();
     self.network = Scale::default();
     self.legend.close();
+  }
+
+  /// The width of the widest graph in view, when the graphs show live readings.
+  pub fn live_width(&self) -> Option<Pixels> {
+    let widths = self.areas.iter().filter_map(|area| area.take_width());
+    widths.reduce(Pixels::max).filter(|_| self.range == Range::Live)
   }
 
   /// Which of its tabs a graph shows.

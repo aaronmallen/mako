@@ -23,6 +23,7 @@ const BOX: (f32, f32, f32, f32) = (20.0, 20.0, 400.0, 200.0);
 struct Drawn {
   lines: Vec<Line>,
   pointer: Option<f32>,
+  slide: f32,
   times: Vec<String>,
   values: Vec<(f32, String)>,
 }
@@ -41,6 +42,7 @@ impl Render for Page {
         rows: 2,
       },
       pointer: drawn.pointer,
+      slide: drawn.slide,
       values: drawn.values,
     };
     let graph = graph("graph", drawn.lines, look, Default::default(), palette);
@@ -324,5 +326,30 @@ fn it_keeps_to_the_round_corners_at_the_foot() {
         }
       }
     }
+  }
+}
+
+#[test]
+fn it_slides_the_lines_and_leaves_the_rest() {
+  let (palette, color) = (Palette::dark(), Palette::dark().gems[0]);
+  // One line that ends at the middle, and one that lives on past the right edge.
+  let values = |from, to| (from..=to).map(|at| (at, Some(75.0)));
+  let line = |from, to| Line::new(values(from, to), (0, 120), 100.0, 1, color, GraphSmoothing::Off);
+  for (slide, end) in [(0.0, 200.0), (0.02, 192.0)] {
+    let picture = draw(
+      &format!("slide-{slide}"),
+      1.0,
+      Drawn {
+        lines: vec![line(0, 60), line(90, 119).live()],
+        slide,
+        values: vec![(0.5, "50%".into())],
+        ..Drawn::default()
+      },
+    );
+    let y = 2.0 + 196.0 * 0.25;
+    assert_eq!(picture.at(end - 2.0, y), hex(color));
+    assert_eq!(picture.at(end + 2.0, y), hex(palette.panel));
+    assert_eq!(picture.at(398.0, y), hex(color));
+    assert_eq!(picture.at(300.0, 100.0), hex(palette.grid));
   }
 }

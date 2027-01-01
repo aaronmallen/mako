@@ -116,6 +116,7 @@ impl Mako {
         rows: 2,
       },
       pointer: None,
+      slide: 0.0,
       values: vec![(1.0, "100%".into()), (0.5, "50%".into())],
     };
     let lines = p

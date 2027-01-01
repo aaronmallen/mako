@@ -1,6 +1,6 @@
 //! The graph that fills its box, and the strip of times under it.
 
-use std::{cell::Cell, rc::Rc};
+use std::rc::Rc;
 
 use gpui_kit::{
   App, Bounds, Div, ElementId, InteractiveElement, ParentElement, PathBuilder, Pixels, Rgba, SharedString, Stateful,
@@ -9,7 +9,7 @@ use gpui_kit::{
 
 use super::{corner, gap, text};
 use crate::{
-  chart::{Frame, Line, chart},
+  chart::{Area, Frame, Line, chart},
   palette::Palette,
 };
 
@@ -25,6 +25,8 @@ pub struct Look {
   pub frame: Frame,
   /// Where the line at the pointer is, as a share of the width. Another graph can give it.
   pub pointer: Option<f32>,
+  /// How far the lines moved to the left since they were placed, as a share of the width.
+  pub slide: f32,
   /// The values of the scale to show, each with its share of the height. One at 0 has no room under its line.
   pub values: Vec<(f32, String)>,
 }
@@ -34,7 +36,7 @@ pub fn graph(
   id: impl Into<ElementId>,
   lines: Vec<Line>,
   look: Look,
-  area: Rc<Cell<Bounds<Pixels>>>,
+  area: Rc<Area>,
   palette: &Palette,
 ) -> Stateful<Div> {
   let (panel, mark) = (
@@ -44,7 +46,7 @@ pub fn graph(
       ..palette.text
     },
   );
-  let chart = chart(lines, look.frame, area);
+  let chart = chart(lines, look.frame, look.slide, area);
   let over = canvas(
     |_, _, _| (),
     move |bounds, (), window, cx| {

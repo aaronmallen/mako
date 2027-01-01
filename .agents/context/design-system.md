@@ -180,6 +180,8 @@ A `Line` in `crates/desktop/src/chart.rs` holds the readings of one line, and a 
 - **Scale:** `values` are the values to show, each with its share of the height. They stand on the graph, each under its
   line of the grid, so leave out the lowest one. Say the whole scale to screen readers in a child of the graph.
 - **Pointer:** `pointer` is where the line at the pointer is, as a share of the width. Any graph can give it.
+- **Slide:** `slide` is how far the lines moved to the left since the last readings. `slide.rs` counts it and asks for
+  the frames. An `Area` keeps the built lines, so another frame only moves them. Place a dot with `Slide::spot`.
 - In a part with room at its sides, the graph takes `.mx(-ui::gap::EDGE)` to reach the edges of its box.
 - A graph with a head takes `section::graph_header`, and no margin between the two: its own top line parts them. What
   stands under it has room at its sides, and the graph has none.
