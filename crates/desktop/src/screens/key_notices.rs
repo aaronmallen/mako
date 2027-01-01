@@ -1,15 +1,14 @@
-use gpui_kit::{
-  Context, Div, ParentElement, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, div, px,
-};
+use gpui_kit::{Context, Div, ParentElement, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, div};
 use mako_monitor::LeftKey;
 
 use crate::{
   app::Mako,
   ui::{
+    button,
     notice::{Tone, words},
     row::{lined, row},
+    section::panel,
   },
-  widget::{button, panel},
 };
 
 /// The notices about keys that Mako made and that are still in TrueNAS. Each one stays until the user dismisses it.
@@ -51,9 +50,7 @@ impl Mako {
     let palette = &self.palette;
     let shown = &self.servers.key_notices.shown;
     let last = shown.len().checked_sub(1)?;
-    let dismiss = |id: SharedString, name: String, label: &'static str| {
-      button(id, name, palette).flex_none().px(px(16.0)).child(label)
-    };
+    let dismiss = |id: SharedString, name: String, label: &'static str| button(id, name, palette).child(label);
     let count = (last > 0).then(|| {
       let title = format!("{} notices about keys in TrueNAS", shown.len());
       let dismiss = dismiss(

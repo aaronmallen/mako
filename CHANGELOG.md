@@ -61,6 +61,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Options now has the tabs General, Appearance, Units and graphs, Docs and setup, and Updates. A "!" shows when an
   update waits, the docs folder has a problem or an import left something for you to do. A dashed mark names the
   variable that sets an option outside Mako.
+- Servers, its form and the steps of an approval have round boxes with a thin edge. A command to run on a host stands on
+  a fill of its own. "Confirm: forget it" and "Confirm: give it up" are now filled, like the button that removes a host.
 - The sample beside a theme that you edit now shows the same panels, tables, notices and lists as the pages of Mako.
 - The CPU temperature of a Linux or TrueNAS host, and the alerts on it, now go by the hottest core when the host reports
   one for each. For TrueNAS it was the average. Update the agents on your hosts for it.

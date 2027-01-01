@@ -6,6 +6,7 @@ pub mod bar;
 mod button;
 mod check_box;
 mod choices;
+mod code;
 pub mod corner;
 pub mod empty;
 pub mod field;
@@ -37,6 +38,7 @@ pub use self::{
   },
   check_box::check_box,
   choices::{choice, choices},
+  code::code,
   link::{link, link_button, text_link},
   signs::signs,
   swatch::swatches,

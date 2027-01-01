@@ -18,6 +18,8 @@ use crate::{
     self, button,
     icon::{MEDIUM, UPDATE, icon},
     link_button, marked,
+    row::{hint, row},
+    section::boxed,
   },
 };
 
@@ -45,8 +47,6 @@ impl Mako {
     };
     button(SharedString::from(format!("{place}: update {name}")), spoken, palette)
       .map(|button| marked(button, palette))
-      .px(px(if focus.is_some() { 16.0 } else { 12.0 }))
-      .text_size(palette.text_size(if focus.is_some() { 19.0 } else { 18.0 }))
       .when_some(focus, |button, focus| button.track_focus(focus))
       .when(press == Press::Busy, |button| ui::off(button, palette))
       .when(press != Press::Busy, |button| {
@@ -79,7 +79,7 @@ impl Mako {
         .flex()
         .flex_none()
         .font_weight(FontWeight::NORMAL)
-        .gap(px(4.0))
+        .gap(ui::gap::TIGHT)
         .items_center()
         .text_color(color)
         .tooltip(ui::tooltip(words, &self.palette))
@@ -176,29 +176,12 @@ impl Mako {
       Tone::Busy | Tone::Quiet | Tone::Refused => palette.line,
     };
     let focus = &self.host_screen.update_focus;
-    div()
-      .bg(palette.panel)
-      .border_2()
-      .border_color(edge)
-      .flex()
-      .flex_wrap()
-      .gap_x(px(20.0))
-      .gap_y(px(12.0))
-      .items_center()
-      .px(px(16.0))
-      .py(px(12.0))
-      .child(
-        div()
-          .flex_1()
-          .min_w(self.palette.text_width(320.0))
-          .max_w_full()
-          .child(self.agent_words("host", name, notice, cx)),
-      )
-      .children(
-        notice
-          .press
-          .map(|press| self.agent_button("host", name, press, Some(focus), cx)),
-      )
+    let words = self.agent_words("host", name, notice, cx);
+    let press = notice.press;
+    let button = press.map(|press| self.agent_button("host", name, press, Some(focus), cx));
+    boxed(edge, palette)
+      .p_0()
+      .child(row(words, div().children(button), palette))
   }
 
   /// The words of a notice, with the mark before them.
@@ -220,17 +203,17 @@ impl Mako {
       .id(SharedString::from(format!("{place}: agent {name}")))
       .flex()
       .flex_col()
-      .gap(px(4.0))
+      .gap(ui::gap::TIGHT)
       .items_start()
-      .line_height(relative(1.35))
+      .line_height(relative(1.4))
       .min_w(px(0.0))
       .aria_label(notice.spoken())
       .role(Role::Status)
-      .text_size(palette.text_size(18.0))
+      .text_size(ui::text::HINT)
       .child(
         div()
           .flex()
-          .gap(px(6.0))
+          .gap(ui::gap::WORD)
           .items_center()
           .max_w_full()
           .text_color(color)
@@ -265,7 +248,7 @@ impl Mako {
         )
       })
       .when(!notice.body.is_empty(), |words| {
-        words.child(div().text_color(palette.muted).w_full().child(notice.body.clone()))
+        words.child(hint(notice.body.clone(), palette).w_full())
       })
       .test_support()
   }

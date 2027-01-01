@@ -67,6 +67,19 @@ pub fn buttons(buttons: impl IntoIterator<Item = impl IntoElement>) -> Div {
   div().flex().flex_wrap().gap(gap::WORD).children(buttons)
 }
 
+/// Something to type in a terminal. A long one wraps.
+pub fn command(text: impl Into<SharedString>, palette: &Palette) -> Div {
+  div()
+    .bg(palette.ground)
+    .max_w_full()
+    .min_w(px(0.0))
+    .px(gap::ROW)
+    .py(gap::TIGHT)
+    .rounded(corner::BADGE)
+    .text_color(palette.text)
+    .child(text.into())
+}
+
 /// A notice that a screen reader reads out at once. What else it holds goes in as children, and its buttons last.
 pub fn notice(
   id: impl Into<ElementId>,

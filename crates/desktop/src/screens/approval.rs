@@ -20,9 +20,13 @@ use crate::{
   app::Mako,
   palette::Palette,
   ui::{
-    self, button,
+    self, Kind, button_of,
     icon::{APPROVED, Icon, LOST, MEDIUM, NOT_APPROVED, WAITING, icon},
     link_button, marked,
+    notice::{self, command},
+    row::ring,
+    section::boxed,
+    wrapping,
   },
 };
 
@@ -165,12 +169,7 @@ impl Line {
   pub(super) fn draw(&self, palette: &Palette) -> Div {
     let line = div().max_w_full().min_w(px(0.0)).child(self.text().to_owned());
     match self {
-      Self::Command(_) => line
-        .bg(palette.ground)
-        .border_1()
-        .border_color(palette.grid)
-        .px(px(8.0))
-        .py(px(4.0)),
+      Self::Command(text) => command(text.clone(), palette),
       Self::Quiet(_) => line.text_color(palette.muted),
       Self::Text(_) => line,
       Self::Warning(_) => line.text_color(palette.warn),
@@ -213,37 +212,20 @@ impl Mako {
     };
     let title = if is_lost { ink } else { palette.strong };
     let details = self.approvals.focus.get(name).map(|focus| &focus.details);
+    let id = SharedString::from(format!("{}: approval {name}", place.id()));
     Some(
-      div()
-        .id(SharedString::from(format!("{}: approval {name}", place.id())))
+      ring(boxed(edge, palette).id(id), palette)
         .aria_label(view.spoken(name))
-        .border_2()
-        .border_color(edge)
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
+        .gap(ui::gap::WORD)
         .items_start()
-        .line_height(relative(1.35))
-        .min_w(px(0.0))
-        .px(px(12.0))
-        .py(px(10.0))
+        .line_height(relative(1.4))
         .role(Role::Status)
-        .text_size(palette.text_size(18.0))
-        .when(place == Place::Page, |details| {
-          details
-            .bg(palette.panel)
-            .max_w(palette.text_width(900.0))
-            .px(px(16.0))
-            .py(px(12.0))
-        })
-        .focus_visible({
-          let ring = palette.strong;
-          move |style| style.border_color(ring)
-        })
+        .text_size(ui::text::HINT)
+        .when(place == Place::Page, |details| details.max_w(palette.text_width(900.0)))
         .child(
           div()
             .flex()
-            .gap(px(8.0))
+            .gap(ui::gap::WORD)
             .items_center()
             .max_w_full()
             .text_color(title)
@@ -252,27 +234,17 @@ impl Mako {
         )
         .children(lines)
         .children(view.question.map(|question| {
-          div()
-            .border_2()
-            .border_color(palette.warn)
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
+          boxed(palette.warn, palette)
+            .gap(ui::gap::TIGHT)
             .items_start()
-            .px(px(10.0))
-            .py(px(8.0))
             .w_full()
             .children(question.iter().map(|line| line.draw(palette)))
         }))
         .when(!view.controls.is_empty(), |details| {
-          details.child(
-            div().flex().flex_wrap().gap(px(8.0)).children(
-              view
-                .controls
-                .iter()
-                .map(|control| self.approval_control(place, name, *control, cx)),
-            ),
-          )
+          let controls = view.controls.iter();
+          details.child(notice::buttons(
+            controls.map(|control| self.approval_control(place, name, *control, cx)),
+          ))
         })
         .test_support()
         .when_some(details, |details, focus| details.track_focus(focus)),
@@ -305,7 +277,7 @@ impl Mako {
       .tone
       .is_lost()
       .then(|| self.approval_toggle("approval lost", host.host().name(), &view, title, cx))?;
-    Some(line.mt(px(6.0)).test_support())
+    Some(line.mt(ui::gap::TIGHT).test_support())
   }
 
   pub(crate) fn open_approval(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -364,31 +336,31 @@ impl Mako {
   ) -> impl IntoElement + use<> {
     let palette = &self.palette;
     let owner = name.to_owned();
-    let (id, label, edge) = match control {
+    let (id, label, look) = match control {
       Control::Ask {
         label, ..
-      } => ("ask", label, Some(palette.accent)),
-      Control::Close => ("close", "Close", None),
+      } => ("ask", label, Look::Marked),
+      Control::Close => ("close", "Close", Look::Plain),
       Control::Forget {
         is_sure: false,
-      } => ("forget", "Forget it", None),
+      } => ("forget", "Forget it", Look::Plain),
       Control::Forget {
         is_sure: true,
-      } => ("forget", "Confirm: forget it", Some(palette.warn)),
-      Control::ForgetNow => ("forget-now", "Forget it", Some(palette.accent)),
+      } => ("forget", "Confirm: forget it", Look::Sure),
+      Control::ForgetNow => ("forget-now", "Forget it", Look::Marked),
       Control::GiveUp {
         ..
-      } => ("give-up", "Give up approval", None),
+      } => ("give-up", "Give up approval", Look::Plain),
       Control::GiveUpNow {
         is_again: false, ..
-      } => ("give-up-now", "Confirm: give it up", Some(palette.warn)),
+      } => ("give-up-now", "Confirm: give it up", Look::Sure),
       Control::GiveUpNow {
         is_again: true, ..
-      } => ("give-up-now", "Try again", Some(palette.accent)),
-      Control::Keep => ("keep", "Keep it", None),
-      Control::KeepHost => ("keep-host", "Keep the host", None),
-      Control::RemoveOnly => ("remove-only", "Remove only, leave the approval", None),
-      Control::Show => ("show", "Show the request", Some(palette.accent)),
+      } => ("give-up-now", "Try again", Look::Marked),
+      Control::Keep => ("keep", "Keep it", Look::Plain),
+      Control::KeepHost => ("keep-host", "Keep the host", Look::Plain),
+      Control::RemoveOnly => ("remove-only", "Remove only, leave the approval", Look::Plain),
+      Control::Show => ("show", "Show the request", Look::Marked),
     };
     let is_on = match control {
       Control::Ask {
@@ -402,50 +374,47 @@ impl Mako {
       } => is_on,
       _ => true,
     };
-    button(
+    let kind = if look == Look::Sure { Kind::Sure } else { Kind::Plain };
+    let button = button_of(
+      kind,
       SharedString::from(format!("{}: {id} {name}", place.id())),
       format!("{label}, {name}"),
       palette,
-    )
-    .when_some(edge, |button, edge| marked(button, palette).border_color(edge))
-    .max_w_full()
-    .whitespace_normal()
-    .h_auto()
-    .min_h(px(44.0 * self.text_scale.max(1.0)))
-    .when(!is_on, |button| ui::off(button, palette))
-    .when(is_on, |button| {
-      button.on_click(cx.listener(move |this, _, window, cx| match control {
-        Control::Ask {
-          ..
-        } => this.ask_approval(&owner, false, window, cx),
-        Control::Close | Control::Keep | Control::KeepHost => {
-          this.approvals.give_ups.put_away(&owner);
-          cx.notify();
-        }
-        Control::Forget {
-          ..
-        } => this.forget_approval(&owner, cx),
-        Control::ForgetNow => {
-          let host = this.hosts.iter().find(|host| host.host().name() == &owner);
-          if let Some(approval) = host.and_then(HostState::approval) {
-            this.forget_now(&owner, approval, cx);
+    );
+    wrapping(button, self.text_scale)
+      .when(look == Look::Marked, |button| marked(button, palette))
+      .when(!is_on, |button| ui::off(button, palette))
+      .when(is_on, |button| {
+        button.on_click(cx.listener(move |this, _, window, cx| match control {
+          Control::Ask {
+            ..
+          } => this.ask_approval(&owner, false, window, cx),
+          Control::Close | Control::Keep | Control::KeepHost => {
+            this.approvals.give_ups.put_away(&owner);
+            cx.notify();
           }
-        }
-        Control::GiveUp {
-          ..
-        } => this.ask_to_give_up(&owner, window, cx),
-        Control::GiveUpNow {
-          ..
-        } => this.give_up_approval(&owner, window, cx),
-        Control::RemoveOnly => this.remove_host(&owner, false, window, cx),
-        Control::Show => this.show_petition(&owner, window, cx),
-      }))
-    })
-    .px(px(12.0))
-    .text_size(palette.text_size(18.0))
-    .child(label)
-    .a11y_disabled(!is_on)
-    .test_support()
+          Control::Forget {
+            ..
+          } => this.forget_approval(&owner, cx),
+          Control::ForgetNow => {
+            let host = this.hosts.iter().find(|host| host.host().name() == &owner);
+            if let Some(approval) = host.and_then(HostState::approval) {
+              this.forget_now(&owner, approval, cx);
+            }
+          }
+          Control::GiveUp {
+            ..
+          } => this.ask_to_give_up(&owner, window, cx),
+          Control::GiveUpNow {
+            ..
+          } => this.give_up_approval(&owner, window, cx),
+          Control::RemoveOnly => this.remove_host(&owner, false, window, cx),
+          Control::Show => this.show_petition(&owner, window, cx),
+        }))
+      })
+      .child(label)
+      .a11y_disabled(!is_on)
+      .test_support()
   }
 
   /// A line of a row that opens and closes the box.
@@ -464,13 +433,11 @@ impl Mako {
     let turned = (name.to_owned(), is_lost);
     let mut spoken = format!("Approval of {name}: {}", view.title);
     add_sentence(&mut spoken, "Shows the details.");
-    link_button(SharedString::from(format!("{id} {name}")), spoken, palette)
+    let line = link_button(SharedString::from(format!("{id} {name}")), spoken, palette);
+    wrapping(line, self.text_scale)
       .aria_expanded(self.is_approval_open(Place::Servers, name, view))
-      .gap(px(6.0))
-      .h_auto()
       .justify_start()
       .line_height(relative(1.2))
-      .min_h(px(44.0 * self.text_scale.max(1.0)))
       .on_click(cx.listener(move |this, _, _, cx| {
         // A question or a result closes first.
         let was_called = this.approvals.give_ups.put_away(&turned.0) || is_called;
@@ -483,7 +450,6 @@ impl Mako {
       }))
       .text_color(ink)
       .w_full()
-      .whitespace_normal()
       .child(icon(view.tone.sign(), MEDIUM, ink))
       .child(
         div()
@@ -786,6 +752,16 @@ impl Mako {
     };
     Line::Text(format!("Update the agent first.{how}"))
   }
+}
+
+/// How the button of a control looks.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Look {
+  /// It goes on from how the approval stands.
+  Marked,
+  Plain,
+  /// The second press of something that cannot be undone.
+  Sure,
 }
 
 /// Where the words of an approval show.

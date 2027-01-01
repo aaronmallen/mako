@@ -107,13 +107,12 @@ Each takes the palette last. `widget.rs` gives the older ones under their old na
 | Part                                         | For                                                                   |
 | -------------------------------------------- | --------------------------------------------------------------------- |
 | `section::panel`                             | A section of a page                                                   |
-| `section::page_title(title, ..)`             | The title of a page                                                   |
 | `section::panel_header`                      | The head of a section, with a line under it                           |
 | `section::panel_title`                       | The icon and the title in a head                                      |
+| `section::title(text, ..)`                   | That title alone, such as the one of a form                           |
 | `section::graph_header`                      | The head of a section whose graph begins right under it, with no line |
-| `section::page_title`                        | The title of a page, such as the name of a host                       |
 | `section::piece(Piece::Top, ..)`             | One part of a section whose rows are drawn one by one                 |
-| `section::page_title(text, ..)`              | The title of a page                                                   |
+| `section::page_title(text, ..)`              | The title of a page, such as the name of a host                       |
 | `section::boxed(edge, ..)`                   | A box inside a section, with an edge in this color                    |
 | `section::dashed(palette)`                   | The same box with a dashed edge, for how things stand or a first step |
 | `row::row(words, aside, ..)`                 | A row with words, and something at its right                          |
@@ -129,9 +128,11 @@ Each takes the palette last. `widget.rs` gives the older ones under their old na
 | `notice::buttons(..)`                        | The buttons of a notice, its last child                               |
 | `notice::waiting(id, text, ..)`              | A line about something that goes on by itself, with a dashed edge     |
 | `notice::words(tone, title, ..)`             | The words of a notice that is a row of a section                      |
+| `notice::command(text, ..)`                  | Something to type in a terminal                                       |
 | `notice::strip(tone, title, lines, ..)`      | A notice under the header. You add its button, role and spoken words  |
 | `notice::banner(palette)`                    | The box under the header that tells of an update                      |
 | `notice::bar(palette)`                       | The box under the header with the button that saves a page            |
+| `code(id, code, window, ..)`                 | A large code to compare, from `crate::ui` itself. No group breaks     |
 | `field::field(id, name, input, ..)`          | A field of a form: its name, the input, what is wrong and a hint      |
 | `field::named(name, ..)`                     | A name above something else, such as a group of choices               |
 | `field::text_input(input, label, ..)`        | A field of one line, also one that searches                           |

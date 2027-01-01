@@ -14,13 +14,7 @@ use mako_monitor::{Agent, AgentUpdate, Cancel, Computer, HostState, Status};
 use mako_sources::Stop;
 use zeroize::Zeroizing;
 
-use super::{
-  agent_update::is_refused,
-  approval::Place,
-  key_notices::KeyNotices,
-  overview::{cell, row},
-  truenas_key::KeyForm,
-};
+use super::{agent_update::is_refused, approval::Place, key_notices::KeyNotices, truenas_key::KeyForm};
 use crate::{
   app::Mako,
   format,
@@ -29,14 +23,19 @@ use crate::{
   secret_field::{SecretField, secret_input},
   ui::{
     self, Kind, badge, button, button_of, choice,
-    field::{field, text_input},
-    gem_button, main_button, marked, round_button,
+    field::{field, named, text_input},
+    gem_button, main_button, marked,
+    notice::{self, Tone},
+    round_button,
+    row::{self, hint},
+    section::{self, boxed, page_title, panel},
+    signs::arrows,
+    table::{self, cell},
   },
-  widget::{arrows, heading, panel},
 };
 
-/// The padding of the page and the border of the table.
-const PAGE_EDGES: f32 = 52.0;
+/// The space at both sides of the page.
+const PAGE_EDGES: f32 = 48.0;
 
 const SOURCES: [(&str, SourceType); 4] = [
   ("TrueNAS API", SourceType::TrueNas),
@@ -49,8 +48,8 @@ const SOURCES: [(&str, SourceType); 4] = [
 const TABLE_WIDTH: f32 = 1100.0;
 
 /// The share of the table each column takes, from Order to Actions. The buttons, badges and words fit when the table is
-/// at its narrowest.
-const WIDTHS: [f32; 8] = [0.105, 0.05, 0.198, 0.1, 0.105, 0.116, 0.092, 0.234];
+/// at its narrowest, but the buttons take two lines while an agent updates.
+const WIDTHS: [f32; 8] = [0.096, 0.049, 0.18, 0.1, 0.105, 0.116, 0.092, 0.262];
 
 pub(super) struct Form {
   pub(super) address: Entity<InputState>,
@@ -182,14 +181,14 @@ impl Mako {
     div()
       .flex()
       .flex_col()
-      .gap(px(24.0))
+      .gap(ui::gap::SECTION)
       .child(
         div()
           .flex()
           .flex_wrap()
-          .gap(px(20.0))
+          .gap(ui::gap::GROUP)
           .items_center()
-          .child(heading("Servers", 18.0, &palette))
+          .child(page_title("Servers", &palette))
           .child(div().text_color(palette.muted).child(hosts))
           .child(
             main_button("add-host", label, &palette)
@@ -201,7 +200,6 @@ impl Mako {
                   this.open_form(window, cx);
                 }
               }))
-              .px(px(18.0))
               .child(label)
               .test_support()
               .when_some(self.approvals.add(), |button, focus| button.track_focus(focus)),
@@ -219,14 +217,12 @@ impl Mako {
         page.child(self.server_table(is_narrow, width, cx))
       })
       .child(
-        div()
-          .line_height(relative(1.5))
-          .max_w(palette.text_width(820.0))
-          .text_color(palette.muted)
-          .child(
-            "Keys are kept in the operating system keyring, never in the config file. Mako never saves a TrueNAS \
-             password or code. TrueNAS logins drop to a read-only role where TrueNAS offers it.",
-          ),
+        hint(
+          "Keys are kept in the operating system keyring, never in the config file. Mako never saves a TrueNAS \
+           password or code. TrueNAS logins drop to a read-only role where TrueNAS offers it.",
+          &palette,
+        )
+        .max_w(palette.text_width(820.0)),
       )
   }
 
@@ -379,60 +375,25 @@ impl Mako {
       let (name, presented) = (name.clone(), presented.clone());
       cx.listener(move |this, _, _, cx| this.trust_certificate(&name, &presented, cx))
     })
-    .px(px(16.0))
     .child(label)
     .test_support();
-    Some(
-      panel(palette)
-        .border_color(palette.warn)
-        .flex_row()
-        .flex_wrap()
-        .gap_x(px(20.0))
-        .gap_y(px(12.0))
-        .items_center()
-        .px(px(20.0))
-        .py(px(16.0))
-        .child(
-          div()
-            .flex()
-            .flex_auto()
-            .flex_col()
-            .gap(px(4.0))
-            .w(palette.text_width(420.0))
-            .min_w(px(0.0))
-            .max_w_full()
-            .child(
-              div()
-                .text_color(palette.warn)
-                .child(format!("{name} has a new certificate")),
-            )
-            .child(div().line_height(relative(1.4)).child(format!(
-              "Mako stopped talking to it. It was {}, and now it is {}. Trust the new one only if you renewed the \
-               certificate or reinstalled TrueNAS yourself.",
-              fingerprint(known),
-              fingerprint(presented)
-            ))),
-        )
-        .child(
-          div()
-            .flex()
-            .flex_wrap()
-            .gap(px(8.0))
-            .child(answer)
-            .when(is_asking, |buttons| {
-              buttons.child(
-                button("trust-cancel", "Cancel", palette)
-                  .on_click(cx.listener(|this, _, _, cx| {
-                    this.servers.trusting = None;
-                    cx.notify();
-                  }))
-                  .px(px(16.0))
-                  .child("Cancel")
-                  .test_support(),
-              )
-            }),
-        ),
-    )
+    let words = notice::words(Tone::Warning, format!("{name} has a new certificate"), palette).child(format!(
+      "Mako stopped talking to it. It was {}, and now it is {}. Trust the new one only if you renewed the certificate \
+       or reinstalled TrueNAS yourself.",
+      fingerprint(known),
+      fingerprint(presented)
+    ));
+    let cancel = is_asking.then(|| {
+      button("trust-cancel", "Cancel", palette)
+        .on_click(cx.listener(|this, _, _, cx| {
+          this.servers.trusting = None;
+          cx.notify();
+        }))
+        .child("Cancel")
+        .test_support()
+    });
+    let answers = notice::buttons(std::iter::once(answer).chain(cancel));
+    Some(panel(palette).child(row::row(words, answers, palette)))
   }
 
   fn color_picker(&self, cx: &Context<Self>) -> Option<Div> {
@@ -450,15 +411,15 @@ impl Mako {
       panel(palette)
         .flex_row()
         .flex_wrap()
-        .gap_x(px(20.0))
-        .gap_y(px(12.0))
+        .gap_x(ui::gap::GROUP)
+        .gap_y(ui::gap::ROW)
         .items_center()
-        .px(px(20.0))
-        .py(px(12.0))
+        .px(ui::gap::EDGE)
+        .py(ui::gap::ROW)
         .child(
           div()
             .flex()
-            .gap(px(8.0))
+            .gap(ui::gap::WORD)
             .flex_wrap()
             .max_w_full()
             .child("Gem color for")
@@ -472,7 +433,6 @@ impl Mako {
               this.servers.picking = None;
               cx.notify();
             }))
-            .px(px(18.0))
             .child("Done")
             .test_support(),
         ),
@@ -495,45 +455,41 @@ impl Mako {
       Some(Computer::Same) => "Its docs go on: notes, facts and the change log stay with it.".into(),
     };
     let choices = [("The same computer", Computer::Same), ("A new computer", Computer::New)];
-    div()
-      .flex()
-      .flex_col()
-      .gap(px(6.0))
-      .items_start()
-      .child(
-        div()
-          .text_color(palette.muted)
-          .child("The address or the source changed. Is this still the same computer?"),
-      )
-      .child(ui::choices(
-        choices.into_iter().map(|(label, computer)| {
-          choice(label, label, form.computer == Some(computer), palette)
-            .on_click(cx.listener(move |this, _, _, cx| {
-              if !this.servers.form.is_busy() {
-                this.servers.form.computer = Some(computer);
-                cx.notify();
-              }
-            }))
-            .test_support()
-        }),
-        form.is_busy(),
-        palette,
-      ))
-      .child(
-        div()
-          .id("computer-hint")
-          .aria_label(hint.clone())
-          .role(if is_missing { Role::Alert } else { Role::Status })
-          .text_color(if is_missing { palette.warn } else { palette.muted })
-          .child(hint)
-          .test_support(),
-      )
+    named(
+      "The address or the source changed. Is this still the same computer?",
+      palette,
+    )
+    .items_start()
+    .child(ui::choices(
+      choices.into_iter().map(|(label, computer)| {
+        choice(label, label, form.computer == Some(computer), palette)
+          .on_click(cx.listener(move |this, _, _, cx| {
+            if !this.servers.form.is_busy() {
+              this.servers.form.computer = Some(computer);
+              cx.notify();
+            }
+          }))
+          .test_support()
+      }),
+      form.is_busy(),
+      palette,
+    ))
+    .child(
+      div()
+        .id("computer-hint")
+        .aria_label(hint.clone())
+        .role(if is_missing { Role::Alert } else { Role::Status })
+        .text_color(if is_missing { palette.warn } else { palette.muted })
+        .text_size(ui::text::HINT)
+        .child(hint)
+        .test_support(),
+    )
   }
 
   fn form(&self, window: &Window, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let form = &self.servers.form;
-    let hint = match form.source {
+    let words = match form.source {
       SourceType::Agent => "Install mako-agent on the host, then type its address here. It needs no token.",
       SourceType::Local => {
         "Reads the computer Mako runs on directly. No agent, no SSH, no address. History is kept only while Mako is \
@@ -550,10 +506,10 @@ impl Mako {
       .hosts()
       .iter()
       .any(|host| host.source() == SourceType::Local && Some(host.name()) != form.editing.as_ref());
-    let hint = if has_local && !is_local {
-      format!("{hint} This machine is already in the list.")
+    let words = if has_local && !is_local {
+      format!("{words} This machine is already in the list.")
     } else {
-      hint.to_owned()
+      words.to_owned()
     };
     let title = match &form.editing {
       Some(name) => format!("Edit {name}"),
@@ -569,13 +525,15 @@ impl Mako {
     };
     let is_busy = form.is_busy();
     let is_refused = self.is_address_refused(cx);
-    let row = || div().flex().flex_wrap().gap(px(16.0));
     panel(palette)
-      .gap(px(16.0))
-      .p(px(20.0))
-      .child(heading(title, 13.0, palette))
+      .gap(ui::gap::GROUP)
+      .p(ui::gap::EDGE)
+      .child(section::title(title, palette))
       .child(
-        row()
+        div()
+          .flex()
+          .flex_wrap()
+          .gap(ui::gap::GROUP)
           .child(self.field("Name", None, &form.name, cx))
           .when(!is_local, |row| {
             row.child(self.field("Address", None, &form.address, cx))
@@ -592,11 +550,7 @@ impl Mako {
           .w_full(),
       )
       .child(
-        div()
-          .flex()
-          .flex_col()
-          .gap(px(6.0))
-          .child(div().text_color(palette.muted).child("How it reports"))
+        named("How it reports", palette)
           .child(div().flex().child(ui::choices(
             SOURCES.into_iter().map(|(label, source)| {
               let is_taken = source == SourceType::Local && has_local;
@@ -614,7 +568,7 @@ impl Mako {
             is_busy,
             palette,
           )))
-          .child(div().text_color(palette.muted).child(hint))
+          .child(hint(words, palette))
           .children(self.source_words().map(|words| {
             div()
               .id("source-words")
@@ -627,25 +581,20 @@ impl Mako {
           })),
       )
       .child(
-        div()
-          .flex()
-          .flex_col()
-          .gap(px(6.0))
-          .child(div().text_color(palette.muted).child("Gem color"))
-          .child(
-            self
-              .swatches(
-                "form-gem",
-                form.color,
-                &form.custom,
-                |this, color, cx| {
-                  this.servers.form.recolor(color);
-                  cx.notify();
-                },
-                cx,
-              )
-              .when(is_busy, |swatches| palette.disabled(swatches, 0.4)),
-          ),
+        named("Gem color", palette).child(
+          self
+            .swatches(
+              "form-gem",
+              form.color,
+              &form.custom,
+              |this, color, cx| {
+                this.servers.form.recolor(color);
+                cx.notify();
+              },
+              cx,
+            )
+            .when(is_busy, |swatches| palette.disabled(swatches, 0.4)),
+        ),
       )
       .when(form.source == SourceType::TrueNas, |panel| {
         panel.child(self.key_fields(window, cx))
@@ -660,11 +609,9 @@ impl Mako {
         panel.child(self.computer_choice(cx))
       })
       .child(if form.key.is_idle() {
-        row()
-          .gap(px(12.0))
+        notice::buttons(None::<Div>)
           .child(
             main_button("save-host", save, palette)
-              .px(px(18.0))
               .when(is_refused, |button| ui::off(button, palette))
               .when(!is_refused, |button| {
                 button.on_click(cx.listener(|this, _, window, cx| this.save_host(window, cx)))
@@ -675,7 +622,6 @@ impl Mako {
           .child(
             button("cancel-host", "Cancel", palette)
               .on_click(cx.listener(|this, _, window, cx| this.close_form(window, cx)))
-              .px(px(18.0))
               .child("Cancel")
               .test_support(),
           )
@@ -768,7 +714,7 @@ impl Mako {
       .max_w_full()
       .flex_wrap()
       .justify_end()
-      .gap(px(8.0))
+      .gap(ui::gap::WORD)
       .children(press.map(|press| self.agent_button("servers", &name, press, None, cx)))
       .child(
         button(
@@ -780,8 +726,6 @@ impl Mako {
           let host = host.host().clone();
           cx.listener(move |this, _, window, cx| this.show_form(Some(&host), window, cx))
         })
-        .px(px(12.0))
-        .text_size(palette.text_size(18.0))
         .child("Edit")
         .test_support()
         .when_some(buttons, |button, (edit, _)| button.track_focus(edit)),
@@ -797,18 +741,16 @@ impl Mako {
           let name = name.clone();
           cx.listener(move |this, _, window, cx| this.remove_host(&name, true, window, cx))
         })
-        .px(px(12.0))
-        .text_size(palette.text_size(18.0))
         .child(label)
         .test_support()
         .when_some(buttons, |button, (_, remove)| button.track_focus(remove)),
       );
-    row(palette)
-      .py(px(8.0))
+    table::row(palette)
+      .py(ui::gap::WORD)
       .child(
         cell(WIDTHS[0], 20.0, 0.0)
           .flex()
-          .gap(px(6.0))
+          .gap(ui::gap::TIGHT)
           .child(step("▲", "up", -1, index == 0))
           .child(step("▼", "down", 1, index + 1 == self.hosts.len())),
       )
@@ -835,20 +777,18 @@ impl Mako {
         cell(WIDTHS[2], 12.0, 12.0)
           .child(div().text_color(palette.strong).child(name.clone()))
           .when(!host.host().description().is_empty(), |cell| {
-            cell.child(
-              div()
-                .mt(px(2.0))
-                .text_color(palette.muted)
-                .text_size(palette.text_size(18.0))
-                .child(host.host().description().clone()),
-            )
+            cell.child(hint(host.host().description().clone(), palette))
           })
           .children(self.stop_note(host, cx))
-          .children(notice.map(|notice| div().mt(px(6.0)).child(self.agent_words("servers", &name, &notice, cx))))
+          .children(notice.map(|notice| {
+            div()
+              .mt(ui::gap::TIGHT)
+              .child(self.agent_words("servers", &name, &notice, cx))
+          }))
           .when(is_narrow, |cell| {
             cell.children(press.map(|press| {
               let update = self.agent_button("servers, narrow", &name, press, None, cx);
-              div().flex().mt(px(6.0)).child(update)
+              div().flex().mt(ui::gap::TIGHT).child(update)
             }))
           })
           .children(self.approval_warning(host, cx)),
@@ -872,18 +812,15 @@ impl Mako {
         cell(WIDTHS[7], 0.0, 20.0)
           .flex()
           .flex_col()
-          .gap(px(4.0))
+          .gap(ui::gap::TIGHT)
           .items_end()
           .child(actions)
           .when(is_asking && !note.is_empty(), |cell| {
             cell.child(
-              div()
+              hint(note.clone(), palette)
                 .id(SharedString::from(format!("servers: note {name}")))
-                .text_color(palette.muted)
+                .aria_label(note)
                 .text_right()
-                .text_size(palette.text_size(18.0))
-                .aria_label(note.clone())
-                .child(note)
                 .test_support(),
             )
           }),
@@ -893,7 +830,7 @@ impl Mako {
   fn server_table(&self, is_narrow: bool, width: Pixels, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     // The box about an approval stays in view while the table scrolls under it.
-    let details_width = (width - px(PAGE_EDGES + 40.0)).min(px(760.0));
+    let details_width = (width - px(PAGE_EDGES) - ui::gap::EDGE * 2.0).min(px(760.0));
     let columns = [
       ("Order", 20.0),
       ("Gem", 12.0),
@@ -909,18 +846,15 @@ impl Mako {
       .child(
         div()
           .min_w(px(TABLE_WIDTH * self.width_scale().max(1.0)))
-          .text_size(palette.text_size(19.0))
+          .text_size(ui::text::BUTTON)
           .w_full()
           .child(
-            row(palette)
-              .border_t_0()
-              .min_h(px(44.0))
-              .text_color(palette.muted)
+            table::head(palette)
               .children(
                 columns
                   .into_iter()
                   .zip(WIDTHS)
-                  .map(|((label, left), width)| cell(width, left, 12.0).child(label)),
+                  .map(|((label, left), width)| cell(width, left, 0.0).child(label)),
               )
               .child(cell(WIDTHS[7], 12.0, 20.0).text_right().child("Actions")),
           )
@@ -932,8 +866,8 @@ impl Mako {
               .flat_map(|(index, host)| {
                 let details = self.approval_box(Place::Servers, host, cx).map(|details| {
                   div()
-                    .pb(px(12.0))
-                    .pl(-self.servers.table.offset().x + px(20.0))
+                    .pb(ui::gap::ROW)
+                    .pl(-self.servers.table.offset().x + ui::gap::EDGE)
                     .child(div().w(details_width).child(details))
                 });
                 [Some(self.server_row(index, host, is_narrow, cx)), details]
@@ -983,29 +917,21 @@ impl Mako {
       format!("Fix {name}"),
       palette,
     )
-    .map(|button| marked(button, palette).border_color(palette.warn))
+    .map(|button| marked(button, palette))
     .on_click({
       let host = host.host().clone();
       cx.listener(move |this, _, window, cx| this.show_form(Some(&host), window, cx))
     })
-    .px(px(12.0))
-    .text_size(palette.text_size(18.0))
     .child("Fix it")
     .test_support();
     Some(
       div()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui::gap::WORD)
         .items_start()
-        .mt(px(6.0))
-        .text_size(palette.text_size(18.0))
-        .child(
-          div()
-            .line_height(relative(1.35))
-            .text_color(palette.warn)
-            .child(reason.to_owned()),
-        )
+        .mt(ui::gap::TIGHT)
+        .child(hint(reason.to_owned(), palette).text_color(palette.warn))
         .child(fix),
     )
   }
@@ -1025,7 +951,7 @@ impl Mako {
       .max_w_full()
       .flex()
       .flex_wrap()
-      .gap(px(8.0))
+      .gap(ui::gap::WORD)
       .children(Gem::ALL.map(|color| {
         let pick = pick.clone();
         let label = color.to_string();
@@ -1040,17 +966,14 @@ impl Mako {
         .test_support()
       }));
     swatches.child(
-      div()
-        .bg(if is_custom { palette.wash } else { palette.ground })
-        .border_2()
-        .border_color(if is_custom { palette.accent } else { palette.line })
-        .flex()
-        .gap(px(8.0))
-        .h(crate::widget::scaled(44.0))
-        .min_h(px(44.0))
+      boxed(if is_custom { palette.accent } else { palette.line }, palette)
+        .when(is_custom, |custom| custom.bg(palette.wash))
+        .flex_row()
+        .gap(ui::gap::WORD)
         .items_center()
-        .px(px(10.0))
-        .text_size(palette.text_size(18.0))
+        .min_h(px(44.0))
+        .px(ui::gap::ROW)
+        .py(ui::gap::TIGHT)
         .child("Custom")
         .child(ColorPicker::new(custom).accessibility_label("Custom gem color")),
     )

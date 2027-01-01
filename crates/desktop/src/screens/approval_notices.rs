@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use gpui_kit::{
   Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-  StatefulInteractiveElement, Styled, TestSupportExt, Window, prelude::FluentBuilder, px,
+  StatefulInteractiveElement, Styled, TestSupportExt, Window, prelude::FluentBuilder,
 };
 use mako_config::{LeftApproval, LeftReason, Settings};
 use mako_model::ApprovalId;
@@ -13,10 +13,11 @@ use super::approval::Line;
 use crate::{
   app::Mako,
   ui::{
+    button,
     notice::{self, Tone},
     row::{lined, row},
+    section::panel,
   },
-  widget::{button, panel},
 };
 
 /// The most of a name or an address that a notice shows. Somebody can write any text into the settings file.
@@ -81,7 +82,6 @@ impl Mako {
         let all = this.approvals.notices.left.clone();
         this.dismiss_approvals(&all, cx);
       }))
-      .px(px(16.0))
       .child("Dismiss all")
       .test_support()
       .when_some(notices.dismiss_all.as_ref(), |button, focus| button.track_focus(focus));
@@ -103,13 +103,13 @@ impl Mako {
         palette,
       )
       .on_click(cx.listener(move |this, _, _, cx| this.dismiss_approvals(std::slice::from_ref(&dismissed), cx)))
-      .px(px(16.0))
       .child("Dismiss")
       .test_support()
       .when_some(notices.buttons.get(at), |button, (_, focus)| button.track_focus(focus));
       let text = notice::words(Tone::Warning, title, palette)
         .id(SharedString::from(format!("approval-notice-{at}")))
         .aria_label(spoken)
+        .items_start()
         .role(Role::Status)
         .children(lines.iter().map(|line| line.draw(palette)))
         .test_support();

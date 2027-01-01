@@ -84,7 +84,7 @@ pub fn panel_title(symbol: Option<&'static Icon>, text: impl Into<SharedString>,
     .gap(gap::ROW)
     .items_center()
     .children(symbol.map(|symbol| icon(symbol, LARGE, palette.accent_ink)))
-    .child(bold(text.into(), palette).text_size(text::TITLE))
+    .child(title(text, palette))
 }
 
 /// One part of a section that is drawn in parts.
@@ -111,6 +111,11 @@ pub fn piece(piece: Piece, palette: &Palette) -> Div {
     Piece::Middle => plain(palette),
     Piece::Top => plain(palette).rounded_t(corner::SECTION),
   }
+}
+
+/// The title of a section without its icon, such as that of a form.
+pub fn title(text: impl Into<SharedString>, palette: &Palette) -> Div {
+  bold(text.into(), palette).text_size(text::TITLE)
 }
 
 fn bold(text: SharedString, palette: &Palette) -> Div {

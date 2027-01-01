@@ -15,8 +15,11 @@ use crate::{
   ui::{
     self, Kind, button_of, check_box,
     icon::{MEDIUM, dot},
+    notice::{self, Tone, command, waiting},
+    row::hint,
+    section::{self, boxed, panel},
+    wrapping,
   },
-  widget::{panel, strong},
 };
 
 const COMMAND: &str = "mako-agent approve";
@@ -122,7 +125,7 @@ impl Ending {
         ],
       ),
       PetitionEnd::HostChanged => new(
-        Tone::Quiet,
+        Tone::Plain,
         Again::No,
         "The request ended, because this host changed in Mako".into(),
         vec![
@@ -132,13 +135,13 @@ impl Ending {
       ),
       // The panel asks about this one in place of an ending.
       PetitionEnd::KeyDamaged => new(
-        Tone::Warn,
+        Tone::Warning,
         Again::No,
         "Mako’s key in the keyring is damaged".into(),
         Vec::new(),
       ),
       PetitionEnd::KeyringLocked(reason) => new(
-        Tone::Warn,
+        Tone::Warning,
         Again::Yes,
         "The keyring is locked, so Mako cannot use its key".into(),
         vec![
@@ -147,7 +150,7 @@ impl Ending {
         ],
       ),
       PetitionEnd::NoNewKey(reason) => new(
-        Tone::Warn,
+        Tone::Warning,
         Again::Yes,
         "Mako could not make and save a new key".into(),
         vec![
@@ -156,13 +159,13 @@ impl Ending {
         ],
       ),
       PetitionEnd::NotChecked => new(
-        Tone::Quiet,
+        Tone::Plain,
         Again::No,
         format!("Saved. Mako could not check with {host} yet"),
         vec!["Mako checks as soon as it reaches the host, and the row then says whether the approval holds.".into()],
       ),
       PetitionEnd::NotListed => new(
-        Tone::Warn,
+        Tone::Warning,
         Again::No,
         format!("{host} does not list this Mako after all"),
         vec![
@@ -225,7 +228,7 @@ impl Ending {
         let safe = "Asking again is safe. It leaves one approval on the host, not two.";
         let first = if *may_be_approved { "" } else { "Mako saved nothing." };
         let title = format!("The connection to {host} broke while the request waited");
-        (Tone::Warn, Again::Yes, title, maybe(first, safe, *may_be_approved))
+        (Tone::Warning, Again::Yes, title, maybe(first, safe, *may_be_approved))
       }
       RequestEnd::Cancelled => {
         let line = if id.is_some() {
@@ -234,23 +237,23 @@ impl Ending {
           "Nothing was saved.".into()
         };
         let title = "You cancelled the request".into();
-        (Tone::Quiet, Again::Yes, title, vec![Line::Text(line)])
+        (Tone::Plain, Again::Yes, title, vec![Line::Text(line)])
       }
       RequestEnd::Confirmed | RequestEnd::Malformed => {
         let line = "Nothing was saved. You can ask again. If it happens again, the agent needs an update, or what \
                     answers at this address is not an agent.";
         let title = format!("Mako stopped the request: {host} gave an answer that makes no sense");
-        (Tone::Warn, Again::Yes, title, vec![line.into()])
+        (Tone::Warning, Again::Yes, title, vec![line.into()])
       }
       RequestEnd::NoAnswer => {
         let title = format!("{host} did not answer the request");
         let line = "Mako reached it and heard nothing in time. Nothing was saved.";
-        (Tone::Warn, Again::Yes, title, vec![line.into()])
+        (Tone::Warning, Again::Yes, title, vec![line.into()])
       }
       RequestEnd::NotReached(reason) => {
         let title = format!("Mako could not reach {host} to ask");
         let lines = vec![nothing.into(), Line::Quiet(reason.clone())];
-        (Tone::Warn, Again::Yes, title, lines)
+        (Tone::Warning, Again::Yes, title, lines)
       }
       RequestEnd::NotSaved(reason) => {
         let lines = vec![
@@ -259,22 +262,22 @@ impl Ending {
           "Fix that on the host, then ask again.".into(),
         ];
         let title = format!("{host} could not save the approval");
-        (Tone::Warn, Again::Yes, title, lines)
+        (Tone::Warning, Again::Yes, title, lines)
       }
       RequestEnd::OldAgent => {
         let line = "It changed since you pressed. Update the agent first, then ask again.";
         let title = format!("The agent of {host} is too old for approval now");
-        (Tone::Warn, Again::No, title, vec![line.into()])
+        (Tone::Warning, Again::No, title, vec![line.into()])
       }
       RequestEnd::RanOut => {
         let title = format!("Nobody confirmed on {host} within 10 minutes");
         let line = "The request ran out. Nothing was saved.";
-        (Tone::Warn, Again::Yes, title, vec![line.into()])
+        (Tone::Warning, Again::Yes, title, vec![line.into()])
       }
       RequestEnd::Refused => {
         let title = format!("The person at {host} said no");
         let line = "Nothing was saved, here or there.";
-        (Tone::Warn, Again::Yes, title, vec![line.into()])
+        (Tone::Warning, Again::Yes, title, vec![line.into()])
       }
       RequestEnd::Restarting {
         may_be_approved,
@@ -286,12 +289,12 @@ impl Ending {
           "Mako saved nothing. It comes back by itself in a moment."
         };
         let title = format!("{host} restarts, so the request ended");
-        (Tone::Quiet, Again::Yes, title, maybe(first, safe, *may_be_approved))
+        (Tone::Plain, Again::Yes, title, maybe(first, safe, *may_be_approved))
       }
       RequestEnd::Unavailable => {
         let line = "It changed since you pressed. The log of the agent on the host has the reason.";
         let title = format!("The agent of {host} can no longer offer approval");
-        (Tone::Warn, Again::No, title, vec![line.into()])
+        (Tone::Warning, Again::No, title, vec![line.into()])
       }
     };
     Self {
@@ -431,7 +434,7 @@ impl Mako {
     let palette = &self.palette;
     let owner = host.to_owned();
     let kind = if act.is_main() { Kind::Main } else { Kind::Plain };
-    button_of(
+    let button = button_of(
       kind,
       SharedString::from(format!("petition {}: {host}", act.id())),
       match act {
@@ -439,42 +442,37 @@ impl Mako {
         _ => SharedString::from(format!("{label}, {host}")),
       },
       palette,
-    )
-    .when(!is_on, |button| ui::off(button, palette))
-    .when(is_on, |button| {
-      button.on_click(cx.listener(move |this, _, window, cx| {
-        match act {
-          Act::Again => this.ask_approval(&owner, false, window, cx),
-          Act::Cancel => this.monitor.cancel_petition(&owner),
-          Act::Copy => {
-            cx.write_to_clipboard(ClipboardItem::new_string(COMMAND.into()));
-            if let Some(panel) = this.approvals.petitions.panel_mut(&owner) {
-              panel.is_copied = true;
+    );
+    wrapping(button, self.text_scale)
+      .when(!is_on, |button| ui::off(button, palette))
+      .when(is_on, |button| {
+        button.on_click(cx.listener(move |this, _, window, cx| {
+          match act {
+            Act::Again => this.ask_approval(&owner, false, window, cx),
+            Act::Cancel => this.monitor.cancel_petition(&owner),
+            Act::Copy => {
+              cx.write_to_clipboard(ClipboardItem::new_string(COMMAND.into()));
+              if let Some(panel) = this.approvals.petitions.panel_mut(&owner) {
+                panel.is_copied = true;
+              }
             }
+            Act::Dismiss => this.monitor.dismiss_petition(&owner),
+            Act::No => this.answer_petition(&owner, false, cx),
+            Act::Replace => this.ask_approval(&owner, true, window, cx),
+            Act::Yes => return this.answer_petition(&owner, true, cx),
           }
-          Act::Dismiss => this.monitor.dismiss_petition(&owner),
-          Act::No => this.answer_petition(&owner, false, cx),
-          Act::Replace => this.ask_approval(&owner, true, window, cx),
-          Act::Yes => return this.answer_petition(&owner, true, cx),
-        }
-        this.follow_agents(cx);
-        cx.notify();
-      }))
-    })
-    .max_w_full()
-    .whitespace_normal()
-    .h_auto()
-    .min_h(px(44.0 * self.text_scale.max(1.0)))
-    .child(label)
-    .a11y_disabled(!is_on)
-    .test_support()
+          this.follow_agents(cx);
+          cx.notify();
+        }))
+      })
+      .child(label)
+      .a11y_disabled(!is_on)
+      .test_support()
   }
 
   fn petition_code(&self, petition: &Petition, code: Code, window: &Window) -> Div {
     let palette = &self.palette;
-    let code = code.to_string();
-    let size = f32::from(window.viewport_size().width * 0.064).clamp(26.0, 43.0);
-    let spoken: Vec<String> = code.chars().filter(|c| *c != '-').map(String::from).collect();
+    let id = SharedString::from(format!("petition code: {}", petition.host));
     let time = time_left(petition).map(|minutes| match minutes {
       0 => ("Less than a minute left".to_owned(), palette.warn),
       1 => ("Waits 1 more minute".to_owned(), palette.muted),
@@ -483,33 +481,10 @@ impl Mako {
     div()
       .flex()
       .flex_wrap()
-      .gap_x(px(28.0))
-      .gap_y(px(12.0))
+      .gap_x(ui::gap::SECTION)
+      .gap_y(ui::gap::ROW)
       .items_center()
-      .child(
-        strong(div())
-          .id(SharedString::from(format!("petition code: {}", petition.host)))
-          .aria_label(format!("The code: {}", spoken.join(" ")))
-          .bg(palette.ground)
-          .border_2()
-          .border_color(palette.line)
-          .flex()
-          .gap(px(18.0))
-          .line_height(relative(1.2))
-          .px(px(18.0))
-          .py(px(14.0))
-          .role(Role::Image)
-          .text_color(palette.strong)
-          .text_size(crate::widget::scaled(size))
-          .flex_wrap()
-          .max_w_full()
-          .children(code.split('-').map(|group| {
-            let letters = group.chars().map(String::from);
-            let space = crate::widget::scaled(size * 0.08);
-            div().flex().flex_none().gap(space).children(letters)
-          }))
-          .test_support(),
-      )
+      .child(ui::code(id, &code.to_string(), window, palette).test_support())
       .children(time.map(|(time, color)| {
         div()
           .id(SharedString::from(format!("petition time: {}", petition.host)))
@@ -530,12 +505,6 @@ impl Mako {
       title,
       tone,
     } = Ending::of(petition, end);
-    let color = match tone {
-      Tone::Bad => palette.bad,
-      Tone::Good => palette.good,
-      Tone::Quiet => palette.strong,
-      Tone::Warn => palette.warn,
-    };
     let spoken = lines
       .iter()
       .fold(format!("{title}."), |spoken, line| format!("{spoken} {}", line.text()));
@@ -557,40 +526,29 @@ impl Mako {
     };
     let again = (asks_again != Again::No).then(|| self.petition_button(host, Act::Again, again, can_ask, cx));
     let dismiss = self.petition_button(host, Act::Dismiss, "Dismiss", true, cx);
-    let buttons = div().flex().flex_wrap().gap(px(8.0));
+    let words = notice::words(tone, title, palette).gap(ui::gap::WORD).items_start();
+    let words = words.children(lines.iter().map(|line| line.draw(palette)));
+    let words = if tone == Tone::Bad {
+      boxed(palette.bad, palette).child(words)
+    } else {
+      words
+    };
     div()
       .flex()
       .flex_col()
-      .gap(px(12.0))
+      .gap(ui::gap::ROW)
       .child(
-        div()
+        words
           .id(SharedString::from(format!("petition end: {host}")))
           .aria_label(spoken)
-          .flex()
-          .flex_col()
-          .gap(px(6.0))
-          .items_start()
-          .line_height(relative(1.4))
           .role(Role::Alert)
-          .when(tone == Tone::Bad, |end| {
-            end.border_2().border_color(palette.bad).px(px(14.0)).py(px(12.0))
-          })
-          .child(
-            div()
-              .max_w_full()
-              .min_w(px(0.0))
-              .text_color(color)
-              .text_size(palette.text_size(21.0))
-              .child(title),
-          )
-          .children(lines.iter().map(|line| line.draw(palette)))
           .test_support(),
       )
       // The way out comes first where asking again is a bad idea.
       .child(if asks_again == Again::Anyway {
-        buttons.child(dismiss).children(again)
+        notice::buttons(std::iter::once(dismiss).chain(again))
       } else {
-        buttons.children(again).child(dismiss)
+        notice::buttons(again.into_iter().chain([dismiss]))
       })
   }
 
@@ -598,44 +556,31 @@ impl Mako {
     let palette = &self.palette;
     let host = &petition.host;
     let state = self.hosts.iter().find(|state| state.host().name() == host);
-    let edge = match &petition.step {
-      PetitionStep::Ended(PetitionEnd::KeyDamaged) => palette.accent,
-      PetitionStep::Ended(end) => match Ending::of(petition, end).tone {
-        Tone::Bad => palette.bad,
-        Tone::Good => palette.good,
-        Tone::Quiet => palette.line,
-        Tone::Warn => palette.warn,
-      },
-      _ => palette.accent,
-    };
     let title = format!("Approval of {host}");
     let places = self.approvals.petitions.panel(host);
     let head = div()
       .flex()
       .flex_wrap()
-      .gap_x(px(14.0))
-      .gap_y(px(4.0))
+      .gap_x(ui::gap::GROUP)
+      .gap_y(ui::gap::TIGHT)
       .items_center()
       .child(
         div()
           .flex()
-          .gap(px(8.0))
+          .gap(ui::gap::WORD)
           .items_center()
           .max_w_full()
           .min_w(px(0.0))
           .children(state.map(|state| dot(MEDIUM, palette.gem(state.host().color()))))
           .child(
-            div()
+            section::title(title.clone(), palette)
               .id(SharedString::from(format!("petition title: {host}")))
-              .aria_label(title.clone())
+              .aria_label(title)
               .focus_visible(Styled::underline)
               .min_w(px(0.0))
               .role(Role::Heading)
-              .text_color(palette.strong)
-              .text_size(palette.text_size(22.0))
               .test_support()
-              .when_some(places, |title, places| title.track_focus(&places.title))
-              .child(title),
+              .when_some(places, |title, places| title.track_focus(&places.title)),
           ),
       )
       .child(
@@ -649,21 +594,9 @@ impl Mako {
       let cancel = self.petition_button(host, Act::Cancel, "Cancel the request", true, cx);
       div().flex().child(cancel)
     };
-    let wait = |line: String| {
-      div()
-        .id(SharedString::from(format!("petition wait: {host}")))
-        .aria_label(line.clone())
-        .border_2()
-        .border_color(palette.line)
-        .border_dashed()
-        .line_height(relative(1.4))
-        .px(px(12.0))
-        .py(px(10.0))
-        .role(Role::Status)
-        .child(line)
-        .test_support()
-    };
-    let body = div().flex().flex_col().gap(px(12.0)).min_w(px(0.0));
+    let wait =
+      |line: String| waiting(SharedString::from(format!("petition wait: {host}")), line, palette).test_support();
+    let body = div().flex().flex_col().gap(ui::gap::ROW).min_w(px(0.0));
     let body = match &petition.step {
       PetitionStep::Asking => body
         .child(wait(format!(
@@ -696,18 +629,18 @@ impl Mako {
           .child(wait(format!(
             "Mako’s key in the keyring is damaged. To ask, Mako has to replace it. {others}"
           )))
-          .child(div().flex().flex_wrap().gap(px(8.0)).child(replace).child(dismiss))
+          .child(notice::buttons([replace, dismiss]))
       }
       PetitionStep::Ended(end) => body.child(self.petition_end(petition, end, cx)),
     };
-    panel(palette).border_color(edge).child(
+    panel(palette).child(
       div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(ui::gap::ROW)
         .min_w(px(0.0))
-        .px(px(20.0))
-        .py(px(16.0))
+        .px(ui::gap::EDGE)
+        .py(ui::gap::GROUP)
         .when_some(places, |panel, places| panel.track_focus(&places.focus))
         .child(head)
         .child(body),
@@ -750,23 +683,16 @@ impl Mako {
     .test_support();
     let no = self.petition_button(host, Act::No, "No, I did not", true, cx);
     let yes = self.petition_button(host, Act::Yes, "Yes, save the approval", is_ticked, cx);
-    div()
+    boxed(palette.accent, palette)
       .id(SharedString::from(format!("petition question: {host}")))
       .aria_label(format!("{heard} {question}"))
-      .border_2()
-      .border_color(palette.accent)
-      .flex()
-      .flex_col()
-      .gap(px(10.0))
+      .gap(ui::gap::WORD)
       .line_height(relative(1.4))
-      .min_w(px(0.0))
-      .px(px(14.0))
-      .py(px(12.0))
       .role(Role::Status)
       .child(div().text_color(palette.strong).child(heard))
       .child(question)
       .child(tick)
-      .child(div().flex().flex_wrap().gap(px(8.0)).child(no).child(yes))
+      .child(notice::buttons([no, yes]))
       .test_support()
   }
 
@@ -787,39 +713,32 @@ impl Mako {
     let step = |number: &'static str, content: Div| {
       div()
         .flex()
-        .gap(px(8.0))
+        .gap(ui::gap::WORD)
         .child(div().flex_none().child(number))
         .child(content.flex_1().min_w(px(0.0)))
     };
     let run = div()
       .flex()
       .flex_col()
-      .gap(px(6.0))
+      .gap(ui::gap::WORD)
       .child(format!("Go to {host}, in a terminal, and run:"))
       .child(
         div()
           .flex()
           .flex_wrap()
-          .gap(px(8.0))
+          .gap(ui::gap::WORD)
           .items_center()
-          .child(
-            div()
-              .bg(palette.ground)
-              .border_2()
-              .border_color(palette.grid)
-              .px(px(10.0))
-              .py(px(8.0))
-              .child(COMMAND),
-          )
+          .child(command(COMMAND, palette))
           .child(copy),
       )
-      .child(div().text_color(palette.muted).text_size(palette.text_size(18.0)).child(
+      .child(hint(
         "An agent with a folder of its own needs --state and that folder. The command says so when it finds no agent.",
+        palette,
       ));
     div()
       .flex()
       .flex_col()
-      .gap(px(8.0))
+      .gap(ui::gap::WORD)
       .line_height(relative(1.4))
       .child(step("1.", run))
       .child(step(
@@ -964,14 +883,6 @@ impl Stage {
       PetitionStep::Ended(_) => Self::Ended,
     }
   }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Tone {
-  Bad,
-  Good,
-  Quiet,
-  Warn,
 }
 
 /// Whether the agent of a host is there and stays for now.

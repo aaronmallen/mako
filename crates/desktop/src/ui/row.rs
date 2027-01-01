@@ -30,7 +30,12 @@ pub fn lined<T: FluentBuilder + Styled>(
 /// Shows the keyboard on a row or a box that takes it.
 pub fn ring<T: InteractiveElement>(row: T, palette: &Palette) -> T {
   let strong = palette.strong;
-  row.focus_visible(move |style| style.rounded(corner::BOX).shadow(field::ring(strong)))
+  row.focus_visible(move |style| {
+    style
+      .border_color(strong)
+      .rounded(corner::BOX)
+      .shadow(field::ring(strong))
+  })
 }
 
 /// Words, and what belongs to them at the right. That goes under the words when both do not fit.

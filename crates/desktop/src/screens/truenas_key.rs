@@ -6,7 +6,7 @@ use gpui_kit::{
   component::input::{InputEvent, InputState},
   div,
   prelude::FluentBuilder,
-  px, relative,
+  relative,
 };
 use mako_config::{Host, SourceType};
 use mako_monitor::{Cancel, Cause, Computer, LeftKey, Pending, Progress, SignInFailed};
@@ -16,7 +16,14 @@ use zeroize::Zeroizing;
 use crate::{
   app::Mako,
   secret_field::{SecretField, SecretState},
-  ui::{self, button, choice, main_button},
+  ui::{
+    self, button, choice,
+    field::named,
+    main_button,
+    notice::waiting,
+    row::{hint, row},
+    section::boxed,
+  },
 };
 
 const OWNER_MISSING: &str = "Enter the name of the account that owns the key. TrueNAS 27 needs it to log in.";
@@ -237,7 +244,7 @@ impl Mako {
     } else {
       &[("Sign in", KeyMode::SignIn), ("Paste a key", KeyMode::Paste)]
     };
-    let hint = match form.mode {
+    let words = match form.mode {
       KeyMode::Keep => match form.saved.as_ref().and_then(|host| host.key_name().as_ref()) {
         Some(name) => format!("Mako keeps using “{name}”, the key it made on this host."),
         None => "Mako keeps using the key you pasted.".into(),
@@ -249,7 +256,7 @@ impl Mako {
         form.new_name
       ),
     };
-    let row = || div().flex().flex_wrap().gap(px(16.0));
+    let fields_row = || div().flex().flex_wrap().gap(ui::gap::GROUP);
     let message = if is_idle && self.is_address_refused(cx) {
       Some((PLAIN_ADDRESS.into(), None))
     } else {
@@ -261,13 +268,9 @@ impl Mako {
     div()
       .flex()
       .flex_col()
-      .gap(px(16.0))
+      .gap(ui::gap::GROUP)
       .child(
-        div()
-          .flex()
-          .flex_col()
-          .gap(px(6.0))
-          .child(div().text_color(palette.muted).child("How Mako gets its key"))
+        named("How Mako gets its key", palette)
           .child(div().flex().child(ui::choices(
             modes.iter().map(|&(label, mode)| {
               choice(label, label, mode == form.mode, palette)
@@ -279,33 +282,26 @@ impl Mako {
             is_busy,
             palette,
           )))
-          .child(
-            div()
-              .line_height(relative(1.4))
-              .max_w(palette.text_width(820.0))
-              .text_color(palette.muted)
-              .child(hint),
-          ),
+          .child(hint(words, palette).max_w(palette.text_width(820.0))),
       )
       .when(is_idle && form.mode == KeyMode::SignIn, |fields| {
         fields
           .child(
-            row()
+            fields_row()
               .child(self.field("TrueNAS username", None, &form.username, cx))
               .child(self.secret_field("Password", None, "", &form.password, window, cx)),
           )
           .child(
-            div()
-              .line_height(relative(1.4))
-              .max_w(palette.text_width(820.0))
-              .text_color(palette.muted)
-              .text_size(palette.text_size(18.0))
-              .child("The key gets the same rights as this account. An account with read access is a good choice."),
+            hint(
+              "The key gets the same rights as this account. An account with read access is a good choice.",
+              palette,
+            )
+            .max_w(palette.text_width(820.0)),
           )
       })
       .when(is_idle && form.mode == KeyMode::Paste, |fields| {
         fields.child(
-          row()
+          fields_row()
             .child(self.secret_field(
               "API key",
               Some("Kept in the operating system keyring, never in the config file.".into()),
@@ -324,14 +320,15 @@ impl Mako {
       })
       .when(is_idle && form.mode == KeyMode::Keep, |fields| {
         let is_known = form.saved.as_ref().is_some_and(|host| !known_owner(host).is_empty());
-        let hint = if is_known {
+        let words = if is_known {
           "The TrueNAS account that owns the key. Correct it if it is wrong."
         } else {
           "Mako does not know which account owns this key. TrueNAS 27 needs the name to log in."
         };
         fields.child(
           self
-            .field("Key owner", Some(hint.into()), &form.owner, cx)
+            .field("Key owner", Some(words.into()), &form.owner, cx)
+            .w_full()
             .max_w(palette.text_width(640.0)),
         )
       })
@@ -342,62 +339,35 @@ impl Mako {
             1 => "1 try left".to_owned(),
             left => format!("{left} tries left"),
           };
-          let hint = format!("From your authenticator app. {tries}.");
+          let words = format!("From your authenticator app. {tries}.");
           fields.child(
             self
-              .field("Two-factor code", Some(hint.into()), &form.code, cx)
+              .field("Two-factor code", Some(words.into()), &form.code, cx)
+              .w_full()
               .max_w(palette.text_width(640.0)),
           )
         }
-        Phase::Waiting(text) => fields.child(
-          div()
-            .border_2()
-            .border_color(palette.line)
-            .border_dashed()
-            .flex()
-            .gap(px(12.0))
-            .items_center()
-            .max_w(palette.text_width(820.0))
-            .px(px(16.0))
-            .py(px(12.0))
-            .text_color(palette.strong)
-            .child(div().bg(palette.accent).flex_none().size(px(10.0)))
-            .child(div().flex_1().min_w(px(0.0)).child(text.clone())),
-        ),
+        Phase::Waiting(text) => {
+          let waiting = waiting("sign-in-wait", text.clone(), palette);
+          fields.child(waiting.max_w(palette.text_width(820.0)).test_support())
+        }
       })
       .children(message.map(|(text, remedy)| {
-        div()
-          .border_2()
-          .border_color(palette.warn)
-          .flex()
-          .flex_wrap()
-          .gap_x(px(16.0))
-          .gap_y(px(10.0))
-          .items_center()
+        let button = remedy.map(|remedy| {
+          let label = match remedy {
+            Remedy::Address(_) => "Use that address",
+            Remedy::Paste => "Paste a key instead",
+          };
+          button("key-remedy", label, palette)
+            .on_click(cx.listener(move |this, _, window, cx| this.remedy(remedy.clone(), window, cx)))
+            .child(label)
+            .test_support()
+        });
+        let words = div().line_height(relative(1.4)).text_color(palette.warn).child(text);
+        boxed(palette.warn, palette)
           .max_w(palette.text_width(820.0))
-          .px(px(16.0))
-          .py(px(12.0))
-          .child(
-            div()
-              .flex_auto()
-              .line_height(relative(1.4))
-              .w(palette.text_width(320.0))
-              .min_w(px(0.0))
-              .max_w_full()
-              .text_color(palette.warn)
-              .child(text),
-          )
-          .children(remedy.map(|remedy| {
-            let label = match remedy {
-              Remedy::Address(_) => "Use that address",
-              Remedy::Paste => "Paste a key instead",
-            };
-            button("key-remedy", label, palette)
-              .on_click(cx.listener(move |this, _, window, cx| this.remedy(remedy.clone(), window, cx)))
-              .px(px(18.0))
-              .child(label)
-              .test_support()
-          }))
+          .p_0()
+          .child(row(words, div().children(button), palette))
       }))
   }
 
@@ -503,12 +473,11 @@ impl Mako {
     div()
       .flex()
       .flex_wrap()
-      .gap(px(12.0))
-      .when(is_code, |row| {
-        row.child(
+      .gap(ui::gap::WORD)
+      .when(is_code, |buttons| {
+        buttons.child(
           main_button("send-code", "Send code", palette)
             .on_click(cx.listener(|this, _, window, cx| this.send_code(window, cx)))
-            .px(px(18.0))
             .child("Send code")
             .test_support(),
         )
@@ -516,7 +485,6 @@ impl Mako {
       .child(
         button("cancel-sign-in", "Cancel sign-in", palette)
           .on_click(cx.listener(|this, _, window, cx| this.end_try(window, cx)))
-          .px(px(18.0))
           .child("Cancel sign-in")
           .test_support(),
       )
