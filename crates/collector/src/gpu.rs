@@ -26,7 +26,7 @@ pub fn nvidia(line: &str) -> Option<Gpu> {
   let [name, usage, temperature, used, total, fan, power, limit] = fields[..] else {
     return None;
   };
-  let mebibytes = |field: &str| field.parse::<u64>().ok().map(|size| size * 1024 * 1024);
+  let mebibytes = |field: &str| field.parse::<u64>().ok()?.checked_mul(1024 * 1024);
   Some(
     Gpu::new(name, usage.parse().ok()?)
       .with_fan(fan.parse().ok())
@@ -98,6 +98,16 @@ mod tests {
       assert_eq!(gpus[1].usage(), 12.0);
       assert_eq!(gpus[1].temperature(), Some(45.0));
       assert_eq!(gpus[1].power(), None);
+    }
+
+    #[test]
+    fn it_leaves_out_a_memory_size_that_is_too_large() {
+      let largest = u64::MAX / (1024 * 1024);
+      let line = format!("nvidia Tesla P4, 5, 40, {}, {largest}, 30, 90, 200", largest + 1);
+      let gpus = parse(&[&line]);
+      assert_eq!(gpus[0].memory_used(), None);
+      assert_eq!(gpus[0].memory_total(), Some(largest * 1024 * 1024));
+      assert_eq!(gpus[0].temperature(), Some(40.0));
     }
 
     #[test]

@@ -110,9 +110,9 @@ fn disks(lines: &[&str]) -> BTreeMap<String, (u64, u64)> {
     .iter()
     .filter_map(|line| {
       let fields: Vec<&str> = line.split_whitespace().collect();
-      let sectors = |index: usize| fields.get(index)?.parse::<u64>().ok();
+      let bytes = |index: usize| fields.get(index)?.parse::<u64>().ok()?.checked_mul(512);
       let name = *fields.get(2)?;
-      is_whole_disk(name).then_some((name.to_owned(), (sectors(5)? * 512, sectors(9)? * 512)))
+      is_whole_disk(name).then_some((name.to_owned(), (bytes(5)?, bytes(9)?)))
     })
     .collect()
 }
@@ -204,4 +204,28 @@ fn temperature(lines: &[&str]) -> Option<f64> {
       })
     })
     .map(|millidegrees| millidegrees / 1000.0)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod disks {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_leaves_out_a_disk_whose_count_is_too_large() {
+      let largest = u64::MAX / 512;
+      let line = |name: &str, read: u64, written: u64| format!("8 0 {name} 1 0 {read} 0 1 0 {written} 0");
+      let lines = [
+        line("sda", largest, 1),
+        line("sdb", largest + 1, 1),
+        line("sdc", 1, largest + 1),
+      ];
+      let disks = super::super::disks(&lines.each_ref().map(String::as_str));
+      assert_eq!(disks, BTreeMap::from([("sda".to_owned(), (largest * 512, 512))]));
+    }
+  }
 }
