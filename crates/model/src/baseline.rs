@@ -1,8 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Container, Disk, Entry, EntryKind, Inventory, Line, Look, Package, Part, Port, Protocol, Sign, size};
+use crate::{
+  Container, Disk, Entry, EntryKind, Inventory, Line, Look, Package, Part, Port, Sign, inventory::by_key, size,
+};
 
 /// Some systems count only the memory that the kernel leaves over, which moves a little with each kernel. Less than this
 /// part of the memory is no change.
@@ -85,10 +87,10 @@ impl Baseline {
       return;
     };
     let waiting = std::mem::take(&mut self.waiting);
-    let was_waiting = |port: &Port, is_open: bool| {
-      let mut waiting = waiting.iter();
-      waiting.find(|waiting| waiting.is_open == is_open && key(&waiting.port) == key(port))
-    };
+    let mut waited = HashMap::new();
+    for waiting in &waiting {
+      waited.entry((waiting.port.key(), waiting.is_open)).or_insert(waiting);
+    }
     // What was open the first time was so before, but whether it stays takes a second look too.
     let is_silent = self.ports.is_none();
     if is_silent && !found.is_first && !ports.is_empty() {
@@ -96,11 +98,13 @@ impl Baseline {
     }
     let known = self.ports.take();
     let from = known.as_ref().map_or(found.at, |known| known.at);
-    let mut open = Vec::new();
+    let (mut open, mut open_keys) = (Vec::new(), HashSet::new());
+    let now = by_key(&ports);
     for old in known.into_iter().flat_map(|known| known.value) {
-      if let Some(new) = ports.iter().find(|new| key(new) == key(&old)) {
+      if let Some(new) = now.get(&old.key()) {
+        open_keys.insert(old.key());
         open.push(found.program(from, &old, new));
-      } else if let Some(waited) = was_waiting(&old, false) {
+      } else if let Some(waited) = waited.get(&(old.key(), false)) {
         let was = old.program().as_ref();
         let text = format!(
           "Port closed: {old}, {}",
@@ -114,14 +118,15 @@ impl Baseline {
         self
           .waiting
           .push(Waiting::new(old.clone(), false, false, from, found.at));
+        open_keys.insert(old.key());
         open.push(old);
       }
     }
     for new in ports {
-      if open.iter().any(|port| key(port) == key(&new)) {
+      if open_keys.contains(&new.key()) {
         continue;
       }
-      let Some(waited) = was_waiting(&new, true) else {
+      let Some(waited) = waited.get(&(new.key(), true)) else {
         self.waiting.push(Waiting::new(new, true, is_silent, from, found.at));
         continue;
       };
@@ -136,9 +141,10 @@ impl Baseline {
           .ports
           .push(Line::new(Sign::Came, text));
       }
+      open_keys.insert(new.key());
       open.push(new);
     }
-    open.sort_by_key(key);
+    open.sort_by_key(Port::key);
     self.ports = Some(Known {
       at: found.at,
       value: open,
@@ -515,10 +521,6 @@ fn is_older(version: &str, than: &str) -> bool {
   }
 }
 
-fn key(port: &Port) -> (u16, Protocol) {
-  (port.number(), port.protocol())
-}
-
 /// What a look says about a list: nothing when it could not read it, and an empty one when the host has none.
 fn list<T: Clone>(part: &Part<Vec<T>>) -> Option<Vec<T>> {
   match part {
@@ -555,7 +557,7 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
-      use crate::{Facts, Reach, Source};
+      use crate::{Facts, Protocol, Reach, Source};
 
       fn apt(packages: &[(&str, &str, bool)]) -> Inventory {
         let packages = packages.iter();
@@ -799,6 +801,28 @@ mod tests {
             "1-2 other + Installed linux-image 6.2 (apt)",
           ]
         );
+      }
+
+      #[test]
+      fn it_keeps_the_ports_of_two_protocols_apart_and_the_first_of_two_programs() {
+        let port = |protocol, program: &str| Port::new(53, protocol, Reach::Any).with_program(Some(program.into()));
+        let ports = |ports| Inventory::default().with_ports(Part::Read(ports));
+        let udp = port(Protocol::Udp, "dnsmasq");
+        let both = ports(vec![
+          port(Protocol::Tcp, "dns"),
+          port(Protocol::Tcp, "later"),
+          udp.clone(),
+        ]);
+        let looks = follow([
+          ports(vec![udp.clone()]),
+          both.clone(),
+          both,
+          ports(vec![udp.clone()]),
+          ports(vec![udp]),
+        ]);
+        assert_eq!(looks[2], ["1-2 + Port opened: 53/tcp, by dns"]);
+        assert_eq!(looks[4], ["3-4 − Port closed: 53/tcp, was dns"]);
+        assert_eq!([&looks[1..2], &looks[3..4]].concat().concat(), Vec::<String>::new());
       }
 
       #[test]

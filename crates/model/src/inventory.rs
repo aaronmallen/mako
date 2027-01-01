@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{collections::HashMap, fmt};
 
 use getset::{CopyGetters, Getters, WithSetters};
 use serde::{Deserialize, Serialize};
@@ -243,6 +243,11 @@ impl Port {
       reach,
     }
   }
+
+  /// What tells it from the other ports of a host.
+  pub(crate) const fn key(&self) -> (u16, Protocol) {
+    (self.number, self.protocol)
+  }
 }
 
 impl fmt::Display for Port {
@@ -296,6 +301,15 @@ impl<T> Source<T> {
   }
 }
 
+/// Finds ports by their key. Of two with the same key it finds the first.
+pub fn by_key<'a>(ports: impl IntoIterator<Item = &'a Port>) -> HashMap<(u16, Protocol), &'a Port> {
+  let mut found = HashMap::new();
+  for port in ports {
+    found.entry(port.key()).or_insert(port);
+  }
+  found
+}
+
 /// Writes a size the same way on every computer, whatever its settings say.
 pub fn size(bytes: u64) -> String {
   let gibibytes = bytes as f64 / f64::from(1 << 30);
@@ -325,18 +339,14 @@ fn kept_sources<T: Clone>(new: &[Source<T>], old: &[Source<T>]) -> Vec<Source<T>
   sources.collect()
 }
 
-fn key(port: &Port) -> (u16, Protocol) {
-  (port.number(), port.protocol())
-}
-
 fn ports(new: &Part<Vec<Port>>, before: &[Port], shown: &Part<Vec<Port>>) -> Part<Vec<Port>> {
   let (Part::Read(new), Part::Read(shown)) = (new, shown) else {
     return kept(new, Some(shown));
   };
-  let find = |ports: &[Port], wanted: &Port| ports.iter().find(|port| key(port) == key(wanted)).cloned();
+  let (is_new, was_before, was_shown) = (by_key(new), by_key(before), by_key(shown));
   let open = new.iter().filter_map(|port| {
-    let Some(old) = find(shown, port) else {
-      return find(before, port).map(|_| port.clone());
+    let Some(old) = was_shown.get(&port.key()) else {
+      return was_before.contains_key(&port.key()).then(|| port.clone());
     };
     // The last program that anyone saw there, and not the one that only holds the port for it.
     let program = port.program().clone().filter(|name| !STARTERS.contains(&name.as_str()));
@@ -347,9 +357,9 @@ fn ports(new: &Part<Vec<Port>>, before: &[Port], shown: &Part<Vec<Port>>) -> Par
   });
   let closing = shown
     .iter()
-    .filter(|port| find(new, port).is_none() && find(before, port).is_some());
+    .filter(|port| !is_new.contains_key(&port.key()) && was_before.contains_key(&port.key()));
   let mut ports: Vec<Port> = open.chain(closing.cloned()).collect();
-  ports.sort_by_key(key);
+  ports.sort_by_key(Port::key);
   Part::Read(ports)
 }
 
@@ -372,6 +382,21 @@ mod tests {
           Port::new(*number, Protocol::Tcp, Reach::Any).with_program(program)
         });
         Inventory::default().with_ports(Part::Read(ports.collect()))
+      }
+
+      #[test]
+      fn it_keeps_the_ports_of_two_protocols_apart_and_the_first_of_two_programs() {
+        let port = |protocol, program: &str| Port::new(53, protocol, Reach::Any).with_program(Some(program.into()));
+        let open = |ports| Inventory::default().with_ports(Part::Read(ports));
+        let (tcp, udp) = (port(Protocol::Tcp, "dns"), port(Protocol::Udp, "dnsmasq"));
+        let shown = open(vec![tcp.clone(), port(Protocol::Tcp, "later"), udp.clone()]);
+        let unnamed = Port::new(53, Protocol::Tcp, Reach::Any);
+        let look = open(vec![udp, unnamed]);
+        let before = look.ports().read().unwrap();
+        assert_eq!(
+          look.shown_after(before, Some(&shown)),
+          open(vec![tcp, port(Protocol::Udp, "dnsmasq")])
+        );
       }
 
       #[test]
