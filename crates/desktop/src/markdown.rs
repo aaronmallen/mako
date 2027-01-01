@@ -7,7 +7,6 @@ use gpui_kit::{
   AnyElement, App, ClipboardItem, Div, FontStyle, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
   ParentElement, Role, SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, TestSupportExt, Window,
   base::{A11yDisabledExt, SelectableText},
-  component::tooltip::Tooltip,
   div,
   prelude::FluentBuilder,
   px, relative,
@@ -768,7 +767,7 @@ impl View<'_> {
       .flex()
       .max_w_full()
       .role(Role::Link)
-      .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+      .tooltip(crate::ui::tooltip(hint, palette))
       .child(words)
       .map(|link| {
         if opens {

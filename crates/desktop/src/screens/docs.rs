@@ -9,8 +9,8 @@ use std::collections::HashSet;
 
 use gpui_kit::{
   AnyElement, App, ClipboardItem, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels,
-  Role, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window, base::SelectableText,
-  component::tooltip::Tooltip, div, list, prelude::FluentBuilder, px, relative,
+  Role, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window, base::SelectableText, div, list,
+  prelude::FluentBuilder, px, relative,
 };
 use log::LogScreen;
 use mako_config::{DocsTab, SourceType};
@@ -300,7 +300,7 @@ impl Mako {
       let is_on = self.docs.is_open == is_docs;
       choice(name, name, is_on, palette)
         .on_click(cx.listener(move |this, _, window, cx| this.show_docs(is_docs, window, cx)))
-        .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
+        .tooltip(ui::tooltip(hint, palette))
         .when(is_on, |button| button.track_focus(&self.docs.switch_focus))
         .test_support()
     });

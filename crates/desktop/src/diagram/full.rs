@@ -7,7 +7,11 @@ use gpui_kit::{
 };
 
 use super::paint::Drawing;
-use crate::{app::Mako, scroll, widget::button};
+use crate::{
+  app::Mako,
+  scroll,
+  ui::{self, button},
+};
 
 pub struct Full {
   container: FocusHandle,
@@ -81,18 +85,19 @@ impl Mako {
       .flex()
       .flex_none()
       .items_center()
-      .gap(px(12.))
-      .py(px(8.))
-      .pl(px(20.))
-      .pr(px(12.))
-      .border_b_2()
+      .gap(ui::gap::ROW)
+      .px(ui::gap::EDGE)
+      .py(ui::gap::ROW)
+      .border_b_1()
       .border_color(palette.grid)
       .child(
         div()
           .flex_1()
           .min_w(px(0.))
           .truncate()
+          .font_weight(gpui_kit::FontWeight::BOLD)
           .text_color(palette.strong)
+          .text_size(ui::text::TITLE)
           .child(title.clone()),
       )
       .child(
@@ -162,31 +167,35 @@ impl Mako {
         .flex_none(),
       )
       .test_support();
-    let panel = div()
+    let panel = ui::layer::surface(&palette)
       .id("diagram-view")
       .role(Role::Dialog)
       .aria_label(format!("{title}, at full size"))
       .track_focus(&full.container)
       .tab_stop(false)
-      .flex()
-      .flex_col()
       .size_full()
-      .min_w(px(0.))
-      .bg(palette.panel)
-      .border_2()
-      .border_color(palette.line)
       .on_click(|_, _, cx| cx.stop_propagation())
       .child(header)
       .child(
+        // The bars stay clear of the round corners.
         div()
+          .flex()
           .flex_1()
+          .flex_col()
           .min_h(px(0.))
-          .relative()
-          .pr(px(scroll::WIDTH))
-          .child(area)
-          .child(scroll::upright_bar("diagram-y", &full.scroll)),
+          .pb(ui::gap::WORD)
+          .px(ui::gap::WORD)
+          .child(
+            div()
+              .flex_1()
+              .min_h(px(0.))
+              .relative()
+              .pr(px(scroll::WIDTH))
+              .child(area)
+              .child(scroll::upright_bar("diagram-y", &full.scroll)),
+          )
+          .child(scroll::horizontal("diagram-x", &full.scroll)),
       )
-      .child(scroll::horizontal("diagram-x", &full.scroll))
       .test_support()
       .focus_trap("diagram-view", &full.container);
     Some(

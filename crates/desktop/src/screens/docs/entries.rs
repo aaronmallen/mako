@@ -405,9 +405,7 @@ impl Mako {
                   }
                 }))
                 .px(px(14.0))
-                .tooltip(|window, cx| {
-                  gpui_kit::component::tooltip::Tooltip::new("Press w to add an entry").build(window, cx)
-                })
+                .tooltip(ui::tooltip("Press w to add an entry", palette))
                 .track_focus(&log.add_focus)
                 .when(!can_write, |button| ui::off(button, palette))
                 .child("+ Add an entry")

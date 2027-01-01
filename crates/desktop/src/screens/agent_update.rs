@@ -4,8 +4,7 @@ use std::collections::HashSet;
 
 use gpui_kit::{
   Context, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Rgba, Role, SharedString,
-  StatefulInteractiveElement, Styled, TestSupportExt, base::A11yDisabledExt, component::tooltip::Tooltip, div,
-  prelude::FluentBuilder, px, relative,
+  StatefulInteractiveElement, Styled, TestSupportExt, base::A11yDisabledExt, div, prelude::FluentBuilder, px, relative,
 };
 use mako_model::UpdateOrders;
 use mako_monitor::{AgentUpdate, HostState, Status};
@@ -83,13 +82,7 @@ impl Mako {
         .gap(px(4.0))
         .items_center()
         .text_color(color)
-        .tooltip(move |window, cx| {
-          Tooltip::element({
-            let words = words.clone();
-            move |_, _| ui::signs(words.clone())
-          })
-          .build(window, cx)
-        })
+        .tooltip(ui::tooltip(words, &self.palette))
         .child(icon(&UPDATE, MEDIUM, color))
         .when(!text.is_empty(), |mark| mark.child(text))
         .test_support()

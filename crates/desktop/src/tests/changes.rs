@@ -807,6 +807,33 @@ fn it_names_broken_logs_and_reads_them_again_after_a_fix() {
 }
 
 #[test]
+fn it_keeps_the_host_list_in_the_smallest_window_at_each_text_size() {
+  let mut lab = three(560.0);
+  let stage = &mut lab.stage;
+  for scale in [0.85, 1.0, 1.5] {
+    stage.resize(560.0, 400.0);
+    stage.scale_text(scale);
+    for _ in 0..80 {
+      if stage.find("changes-host".into()).unwrap().focused() == Some(true) {
+        break;
+      }
+      stage.press(&["tab"]);
+    }
+    stage.press(&["down"]);
+    let list = stage.area("changes-hosts");
+    assert!(
+      list.left() >= px(8.0) && list.right() <= px(552.0) && list.top() >= px(8.0) && list.bottom() <= px(392.0),
+      "{scale}: {list:?}"
+    );
+    stage.save(&format!("changes-hosts-small-{scale}"));
+    stage.press(&["escape"]);
+    assert!(!stage.shows("changes-hosts"));
+    assert_eq!(stage.find("changes-host".into()).unwrap().focused(), Some(true));
+    assert_eq!(stage.read(|mako| mako.screen.clone()), Screen::Changes);
+  }
+}
+
+#[test]
 fn it_narrows_a_long_host_list_by_name_and_follows_a_rename() {
   let mut lab = three(560.0);
   lab.stage.open(Screen::Servers);

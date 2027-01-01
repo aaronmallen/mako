@@ -1,10 +1,14 @@
-use gpui_kit::{FocusHandle, InteractiveElement, ListAlignment, ListState, Role, list};
+use gpui_kit::{Anchor, FocusHandle, InteractiveElement, ListAlignment, ListState, Role, Stateful, list};
 
 use super::*;
 use crate::{
   scroll,
-  ui::field::{picker, text_input},
-  widget::TEXT_FONT,
+  ui::{
+    self,
+    field::{picker, text_input},
+    menu::{self, Row, menu},
+  },
+  widget::{TEXT_FONT, scaled},
 };
 
 pub(crate) struct Choices {
@@ -31,7 +35,7 @@ impl Choices {
     .detach();
     Self {
       active: None,
-      button: cx.focus_handle(),
+      button: cx.focus_handle().tab_index(0).tab_stop(true),
       filter,
       matches: Vec::new(),
       open: false,
@@ -100,7 +104,6 @@ impl Mako {
     let open = choices.open && !outside;
     let is_off = outside || !ready;
     let select = picker("font", format!("Font: {name}"), name.to_owned(), open, palette)
-      .track_focus(&choices.button)
       .when(!is_off, |button| {
         button.on_click(cx.listener(move |this, _, window, cx| {
           this.options.themes.open = None;
@@ -119,9 +122,16 @@ impl Mako {
         }))
       })
       .test_support()
+      .track_focus(&choices.button)
       .when(is_off, |button| ui::off(button, palette))
       .a11y_disabled(is_off);
-    let mut row = div().child(
+    let list = open.then(|| self.font_list(search, cx));
+    let close = cx.listener(|this, (), _, cx| {
+      this.options.font.open = false;
+      cx.notify();
+    });
+    let select = menu("font-menu", select, &choices.button, Anchor::BottomRight, list, close);
+    let row = div().child(
       self
         .option_row(
           "Font",
@@ -131,67 +141,6 @@ impl Mako {
         .child(select)
         .children(outside.then(|| self.outside_tag("font"))),
     );
-    if open {
-      let spoken = choices
-        .active
-        .map(|index| self.fonts.families[choices.matches[index]].clone())
-        .unwrap_or_default();
-      let draw = cx.processor(|this, index: usize, _, cx| {
-        let choices = &this.options.font;
-        let at = choices.matches[index];
-        let name = this.fonts.families[at].clone();
-        let selected = this.settings.font().as_deref().unwrap_or(TEXT_FONT) == name;
-        let palette = &this.palette;
-        button(SharedString::from(format!("font-{name}")), name.clone(), palette)
-          .role(Role::ListBoxOption)
-          .aria_selected(selected)
-          .font_family(TEXT_FONT)
-          .text_size(palette.text_size(19.0))
-          .w_full()
-          .justify_start()
-          .bg(if selected { palette.wash } else { palette.ground })
-          .rounded_none()
-          .when(choices.active == Some(index), |row| row.border_color(palette.strong))
-          .tooltip({
-            let full = name.clone();
-            move |window, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
-          })
-          .on_click(cx.listener(move |this, _, window, cx| this.pick_font(at, window, cx)))
-          .child(div().min_w(px(0.0)).truncate().child(name))
-          .test_support()
-          .into_any_element()
-      });
-      let height = (choices.matches.len() as f32 * 44.0 * self.text_scale.max(1.0)).min(280.0);
-      let menu = div()
-        .w(px(440.0))
-        .max_w_full()
-        .bg(palette.ground)
-        .border_2()
-        .border_color(palette.line)
-        .child(
-          div()
-            .absolute()
-            .size(px(1.0))
-            .overflow_hidden()
-            .child(gpui_kit::component::live_region::LiveRegion::new("font-speech", spoken)),
-        )
-        .when(search, |menu| {
-          menu.child(text_input(&choices.filter, "Narrow by name", false, palette).m(ui::gap::WORD))
-        })
-        .when(choices.matches.is_empty(), |menu| menu.child("No name matches."))
-        .child(
-          div()
-            .id("font-list")
-            .role(Role::ListBox)
-            .aria_label("Font")
-            .relative()
-            .h(px(height))
-            .child(list(choices.rows.clone(), draw).size_full())
-            .child(scroll::page(&choices.rows))
-            .test_support(),
-        );
-      row = row.child(div().flex().justify_end().px(px(20.0)).child(menu));
-    }
     let missing = ready && name != TEXT_FONT && !palette.face.custom;
     row.child(
       div()
@@ -213,6 +162,62 @@ impl Mako {
           )
         }),
     )
+  }
+
+  fn font_list(&self, search: bool, cx: &Context<Self>) -> Stateful<Div> {
+    let (choices, palette) = (&self.options.font, &self.palette);
+    let spoken = choices
+      .active
+      .map(|index| self.fonts.families[choices.matches[index]].clone())
+      .unwrap_or_default();
+    let draw = cx.processor(|this, index: usize, _, cx| {
+      let choices = &this.options.font;
+      let at = choices.matches[index];
+      let name = this.fonts.families[at].clone();
+      let state = Row {
+        is_active: choices.active == Some(index),
+        is_picked: this.settings.font().as_deref().unwrap_or(TEXT_FONT) == name,
+        ..Row::default()
+      };
+      let palette = &this.palette;
+      menu::row(SharedString::from(format!("font-{name}")), name.clone(), state, palette)
+        .font_family(TEXT_FONT)
+        .h(scaled(44.0))
+        .tooltip(ui::tooltip(name.clone(), palette))
+        .on_click(cx.listener(move |this, _, window, cx| this.pick_font(at, window, cx)))
+        .child(div().min_w(px(0.0)).truncate().child(name))
+        .test_support()
+        .into_any_element()
+    });
+    let height = choices.matches.len() as f32 * 44.0 * self.text_scale.max(1.0);
+    menu::list("font-box", palette)
+      .w(palette.text_width(440.0))
+      .child(
+        div()
+          .absolute()
+          .size(px(1.0))
+          .overflow_hidden()
+          .child(gpui_kit::component::live_region::LiveRegion::new("font-speech", spoken)),
+      )
+      .when(search, |menu| {
+        menu.child(text_input(&choices.filter, "Narrow by name", false, palette).flex_none())
+      })
+      .when(choices.matches.is_empty(), |list| {
+        list.child(menu::note("No name matches.", palette))
+      })
+      .child(
+        div()
+          .id("font-list")
+          .role(Role::ListBox)
+          .aria_label("Font")
+          .h(px(height))
+          .min_h(px(0.0))
+          .pr(px(scroll::WIDTH))
+          .relative()
+          .child(list(choices.rows.clone(), draw).size_full())
+          .child(scroll::upright_bar("font-bar", &choices.rows))
+          .test_support(),
+      )
   }
 
   fn pick_font(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {

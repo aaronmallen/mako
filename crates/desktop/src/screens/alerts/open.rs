@@ -261,13 +261,7 @@ impl Mako {
           })
           .cursor_pointer()
           .focus_visible(move |style| style.text_color(ring).whitespace_normal())
-          .tooltip(move |window, cx| {
-            gpui_kit::component::tooltip::Tooltip::element({
-              let full = full.clone();
-              move |_, _| ui::signs(full.clone())
-            })
-            .build(window, cx)
-          })
+          .tooltip(ui::tooltip(full, palette))
           .on_click(cx.listener(move |this, _, _, cx| {
             let expanded = &mut this.alerts.open.expanded;
             if !expanded.remove(&id) {

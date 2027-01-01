@@ -9,10 +9,7 @@ use gpui_kit::{
   App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, PathPromptOptions,
   Role, SharedString, Stateful, StatefulInteractiveElement, Styled, TestSupportExt, Window,
   base::A11yDisabledExt,
-  component::{
-    input::{InputEvent, InputState},
-    tooltip::Tooltip,
-  },
+  component::input::{InputEvent, InputState},
   div,
   prelude::FluentBuilder,
   px, relative,
@@ -585,7 +582,7 @@ impl Mako {
       .aria_label(whole.clone())
       .max_w_full()
       .role(Role::Label)
-      .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
+      .tooltip(ui::tooltip(whole, &self.palette))
       .child(shown)
       .test_support()
   }

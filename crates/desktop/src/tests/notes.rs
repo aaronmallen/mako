@@ -770,6 +770,10 @@ fn it_opens_a_diagram_by_click_and_enter_and_returns_focus() {
     lab.stage.label("diagram-view").as_deref(),
     Some("Flowchart, at full size")
   );
+  for (mode, name) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
+    lab.stage.turn_theme(mode);
+    lab.stage.save(&format!("diagram-{name}"));
+  }
   lab.stage.press(&["escape"]);
   assert!(!lab.stage.shows("diagram-view"));
   lab.stage.press(&["enter"]);

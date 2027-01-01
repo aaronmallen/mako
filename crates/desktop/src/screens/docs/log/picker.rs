@@ -1,13 +1,15 @@
 //! The list of hosts on Changes.
 
-use gpui_kit::{Anchor, KeyDownEvent, ScrollHandle, anchored, deferred};
+use gpui_kit::{Anchor, KeyDownEvent, ScrollHandle, Stateful, base::A11yDisabledExt};
 use mako_model::ItemId;
 
 use super::*;
 use crate::{
   scroll,
-  ui::{self, marked},
-  widget::panel,
+  ui::{
+    self, marked,
+    menu::{self, Row, menu},
+  },
 };
 
 impl LogScreen {
@@ -36,86 +38,27 @@ impl Mako {
     let label = if about { "About" } else { "Show changes" };
     let picked = div().max_w(palette.text_width(240.0)).child(name.clone());
     let toggle = ui::field::picker(id, format!("{label}: {name}"), picked, picker.open, palette)
-      .track_focus(&picker.button)
       .when(picker.of.is_some(), |button| marked(button, palette))
       .on_click(cx.listener(move |this, _, window, cx| this.toggle_hosts(about, window, cx)))
-      .test_support();
+      .test_support()
+      .track_focus(&picker.button);
+    let list = picker.open.then(|| self.host_list(about, cx));
+    let close = cx.listener(move |this, (), _, cx| {
+      this.docs.changes.picker_mut(about).open = false;
+      cx.notify();
+    });
     div()
-      .relative()
       .flex_none()
-      .child(toggle)
+      .max_w_full()
       .capture_key_down(cx.listener(move |this, event, window, cx| this.picker_key(about, event, window, cx)))
-      .when(picker.open, |anchor| {
-        let items = self.host_choices(about, cx).into_iter().enumerate().map(|(index, of)| {
-          let name = of.as_ref().map_or("All hosts".into(), changes::name);
-          let selected = of == picker.of;
-          let active = index == picker.active;
-          let why = if about {
-            of.as_ref().and_then(|of| self.cannot_write(of))
-          } else {
-            (of == Some(LogOf::Lab) && self.settings.docs().is_none()).then(|| "Needs a docs folder.".into())
-          };
-          let disabled = why.is_some();
-          let label = if let Some(why) = why {
-            format!("{name}. {why}")
-          } else {
-            name.to_string()
-          };
-          div()
-            .id(SharedString::from(format!("changes-choice-{index}")))
-            .aria_label(label.clone())
-            .aria_selected(selected)
-            .role(Role::ListBoxOption)
-            .border_2()
-            .border_color(if active { palette.strong } else { palette.panel })
-            .when(selected, |row| row.bg(palette.wash))
-            .flex_none()
-            .min_h(px(44.0))
-            .px(px(10.0))
-            .py(px(8.0))
-            .when(!disabled, |row| {
-              row
-                .cursor_pointer()
-                .hover(move |style| style.underline())
-                .on_click(cx.listener(move |this, _, window, cx| this.pick_host(about, of.clone(), window, cx)))
-            })
-            .child(label)
-            .test_support()
-        });
-        let rows = div()
-          .id("changes-choices")
-          .role(Role::ListBox)
-          .aria_label("Hosts")
-          .flex()
-          .flex_col()
-          .children(items);
-        let list = panel(palette)
-          .id("changes-hosts")
-          .occlude()
-          .border_1()
-          .border_color(palette.line)
-          .rounded_none()
-          .shadow(ui::shadow::soft(palette.shadow))
-          .w(palette.text_width(340.0))
-          .max_w(px(512.0))
-          .max_h(px(280.0))
-          .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
-            this.docs.changes.picker_mut(about).open = false;
-            cx.notify();
-          }))
-          .when(self.settings.hosts().len() >= 9, |list| {
-            list.child(text_input(&picker.narrow, "Narrow by name", false, palette).m(ui::gap::WORD))
-          })
-          .child(scroll::upright("changes-hosts-bar", rows, &picker.scroll))
-          .test_support();
-        anchor.child(
-          div()
-            .absolute()
-            .left_0()
-            .top(relative(1.0))
-            .child(deferred(anchored().anchor(Anchor::TopLeft).snap_to_window().child(list)).with_priority(1)),
-        )
-      })
+      .child(menu(
+        SharedString::from(format!("{id}-menu")),
+        toggle,
+        &picker.button,
+        Anchor::BottomLeft,
+        list,
+        close,
+      ))
   }
 
   pub(in crate::screens::docs) fn pick_host(
@@ -169,6 +112,55 @@ impl Mako {
       .collect()
   }
 
+  fn host_list(&self, about: bool, cx: &Context<Self>) -> Stateful<Div> {
+    let (log, palette) = (&self.docs.changes, &self.palette);
+    let picker = if about { &log.about } else { &log.picker };
+    let items = self.host_choices(about, cx).into_iter().enumerate().map(|(index, of)| {
+      let name = of.as_ref().map_or("All hosts".into(), changes::name);
+      let why = if about {
+        of.as_ref().and_then(|of| self.cannot_write(of))
+      } else {
+        (of == Some(LogOf::Lab) && self.settings.docs().is_none()).then(|| "Needs a docs folder.".into())
+      };
+      let state = Row {
+        is_active: index == picker.active,
+        is_off: why.is_some(),
+        is_picked: of == picker.of,
+      };
+      let label = if let Some(why) = why {
+        format!("{name}. {why}")
+      } else {
+        name.to_string()
+      };
+      menu::row(
+        SharedString::from(format!("changes-choice-{index}")),
+        label.clone(),
+        state,
+        palette,
+      )
+      .tab_stop(false)
+      .when(!state.is_off, |row| {
+        row.on_click(cx.listener(move |this, _, window, cx| this.pick_host(about, of.clone(), window, cx)))
+      })
+      .child(label)
+      .test_support()
+      .a11y_disabled(state.is_off)
+    });
+    let rows = div()
+      .id("changes-choices")
+      .role(Role::ListBox)
+      .aria_label("Hosts")
+      .flex()
+      .flex_col()
+      .children(items);
+    menu::list("changes-hosts", palette)
+      .w(palette.text_width(340.0))
+      .when(self.settings.hosts().len() >= 9, |list| {
+        list.child(text_input(&picker.narrow, "Narrow by name", false, palette).flex_none())
+      })
+      .child(scroll::upright("changes-hosts-bar", rows, &picker.scroll))
+  }
+
   fn picker_key(&mut self, about: bool, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
     let key = event.keystroke.key.as_str();
     if !self.docs.changes.picker_mut(about).open {
@@ -182,12 +174,6 @@ impl Mako {
     let picker = self.docs.changes.picker_mut(about);
     let last = choices.len().saturating_sub(1);
     match key {
-      "tab" => {
-        picker.open = false;
-        cx.notify();
-        return;
-      }
-      "escape" => self.toggle_hosts(about, window, cx),
       "enter" => {
         if let Some(of) = choices.get(picker.active)
           && (of != &Some(LogOf::Lab) || self.settings.docs().is_some())

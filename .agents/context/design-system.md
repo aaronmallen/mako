@@ -175,6 +175,27 @@ A `Line` in `crates/desktop/src/chart.rs` holds the readings of one line, and a 
 - A screen with `pills` keeps a `FocusHandle` for each tab, and asks `tabs::next` before its own keys.
 - Put the count and the mark in the `Tab`, never beside it, so that a screen reader says them too.
 
+### What floats
+
+| Part                                        | For                                                                      |
+| ------------------------------------------- | ------------------------------------------------------------------------ |
+| `menu::menu(id, button, focus, corner, ..)` | A button, and the list that hangs from a corner of it while there is one |
+| `menu::list(id, palette)`                   | The box of that list. It takes the rows, and a field that narrows them   |
+| `menu::row(id, label, Row {..}, ..)`        | A row that somebody can pick                                             |
+| `menu::note(text, palette)`                 | What stands in a list without rows                                       |
+| `question::question(id, tone, title, ..)`   | A question in the page. Its last child is `notice::buttons`              |
+| `question::Asking`                          | Gives the keyboard to the safe answer, and back when the question ends   |
+| `tooltip(text, palette)`                    | A hint, for `.tooltip(..)`. It draws arrows as `ui::signs` does          |
+| `layer::surface(palette)`                   | The look of a layer: its fill, edge, corners and shadow                  |
+| `layer::by(corner, priority, build)`        | A layer beside a part, which never leaves the window                     |
+| `scroll::upright(id, list, handle)`         | A list with its scroll bar, from `scroll.rs`                             |
+
+- `menu` closes the list on a press elsewhere, on Esc and on a Tab that leaves it. Esc closes the list alone and gives
+  the keyboard to the button. Do the same when somebody picks a row.
+- The button and its `menu` share one `FocusHandle`, made with `.tab_index(0).tab_stop(true)`. Without those two, Tab
+  passes the button by.
+- Call `.test_support()` before `.track_focus(..)`, or a test cannot see which part has the keyboard.
+
 ### What can be pressed
 
 Take these, and the badge and the count, from `crate::ui` itself. Each one shows the keyboard with a ring in `strong`

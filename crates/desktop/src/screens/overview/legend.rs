@@ -1,12 +1,11 @@
 //! The hosts above the graphs of Overview. Those that do not fit in one row are in a list behind "+N more".
 
-use std::{cell::Cell, collections::HashMap, rc::Rc};
+use std::collections::HashMap;
 
 use gpui_kit::{
-  Anchor, Bounds, Context, Deferred, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, Length,
-  MouseDownEvent, ParentElement, Pixels, Point, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement,
-  Styled, TestSupportExt, Window, anchored, canvas, deferred, div, prelude::FluentBuilder, px, relative,
-  transparent_black,
+  Anchor, Context, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, Length, ParentElement, Point, Role,
+  ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, TestSupportExt, Window, div,
+  prelude::FluentBuilder, px, relative, transparent_black,
 };
 use mako_config::NetworkUnits;
 use mako_model::{Latency, Metric};
@@ -22,17 +21,17 @@ use crate::{
   ui::{
     self, button,
     icon::{SMALL, dot},
+    layer,
+    menu::{self, menu},
     toggled,
   },
-  widget::{panel, strong},
+  widget::strong,
 };
 
 /// The space between two entries.
 const BETWEEN: f32 = 8.0;
 /// The width of one character in the row and in the list.
 const CHARACTER: f32 = 7.2;
-/// The least space between a layer and the edge of the window.
-const EDGE: f32 = 8.0;
 /// How many characters of a name show.
 const LONGEST_NAME: usize = 22;
 
@@ -44,8 +43,6 @@ enum Holder {
 }
 
 pub struct Legend {
-  /// Where "+N more" was drawn.
-  area: Rc<Cell<Bounds<Pixels>>>,
   /// The keyboard focus of each host.
   focus: HashMap<String, FocusHandle>,
   /// What had the keyboard in the last frame.
@@ -63,7 +60,6 @@ pub struct Legend {
 impl Legend {
   pub fn new(cx: &Context<Mako>) -> Self {
     Self {
-      area: Rc::default(),
       focus: HashMap::new(),
       focused: None,
       is_open: false,
@@ -385,7 +381,6 @@ impl Mako {
         format!("{count} more {hosts}, {hidden} hidden"),
       ),
     };
-    let area = legend.area.clone();
     let more = legend_button("more-hosts", spoken, has_ring(&legend.more, window), palette)
       .aria_expanded(legend.is_open)
       .on_click(cx.listener(|this, _, _, cx| {
@@ -407,25 +402,29 @@ impl Mako {
           label
         },
       )
-      .child(
-        canvas(move |bounds, _, _| area.set(bounds), |_, (), _, _| ())
-          .absolute()
-          .size_full(),
-      )
       .test_support()
       .track_focus(&legend.more);
-    div().flex_none().relative().child(more).when(legend.is_open, |anchor| {
-      anchor.child(self.more_hosts_list(rest, widths, window, cx))
-    })
+    let list = legend.is_open.then(|| self.more_hosts_list(rest, widths, window, cx));
+    let close = cx.listener(|this, (), _, cx| {
+      this.overview.legend.close();
+      cx.notify();
+    });
+    div().flex_none().child(menu(
+      "more-hosts-menu",
+      more,
+      &legend.more,
+      Anchor::BottomRight,
+      list,
+      close,
+    ))
   }
 
-  fn more_hosts_list(&self, rest: &[HostState], widths: &[f32], window: &Window, cx: &Context<Self>) -> Div {
+  fn more_hosts_list(&self, rest: &[HostState], widths: &[f32], window: &Window, cx: &Context<Self>) -> Stateful<Div> {
     let (legend, palette) = (&self.overview.legend, &self.palette);
-    let height = f32::from(window.viewport_size().height);
     // The edges, the space inside them and the room of the scroll bar.
-    let widest = widths.iter().copied().fold(0.0, f32::max) + 36.0;
+    let widest = widths.iter().copied().fold(0.0, f32::max) + 42.0;
     let width = widest.max(300.0).min(page_width(window));
-    let left = GAP + page_width(window) - width + 10.0;
+    let left = GAP + page_width(window) - width + 13.0;
     let entries = rest.iter().map(|host| {
       let entry = self.legend_entry(host, left, relative(1.0).into(), window, cx);
       div().flex_none().mr(px(4.0)).py(px(3.0)).child(entry)
@@ -434,34 +433,14 @@ impl Mako {
       .id("more-hosts-scroll")
       .flex()
       .flex_col()
-      .pl(px(8.0))
-      .py(px(5.0))
+      .pl(px(4.0))
+      .py(px(1.0))
       .children(entries);
-    let list = panel(palette)
-      .id("more-hosts-list")
+    menu::list("more-hosts-list", palette)
       .aria_label("More hosts")
-      .max_h(px((height - 2.0 * EDGE).min(320.0)))
-      .occlude()
-      .border_1()
-      .border_color(palette.line)
-      .rounded_none()
-      .shadow(ui::shadow::soft(palette.shadow))
-      .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
-        // A press on the button closes the list by itself.
-        if !this.overview.legend.area.get().contains(&event.position) {
-          this.overview.legend.close();
-          cx.notify();
-        }
-      }))
       .role(Role::Group)
       .w(px(width))
       .child(scroll::upright("more-hosts-bar", entries, &legend.scroll))
-      .test_support();
-    div()
-      .absolute()
-      .right_0()
-      .top(px(50.0 - EDGE))
-      .child(layer(Anchor::TopRight, 1, div().py(px(EDGE)).child(list)))
   }
 
   /// How many characters the value of a host has room for.
@@ -487,46 +466,34 @@ fn fitting(widths: &[f32], room: f32, scale: f32) -> usize {
 }
 
 /// The whole name of a host, above an entry whose left edge is this far from that of the window.
-fn full_name(name: String, left: f32, window: &Window, palette: &Palette) -> Div {
+fn full_name(name: String, left: f32, window: &Window, palette: &Palette) -> impl IntoElement + use<> {
   let size = window.viewport_size();
   let letters = palette.text_width(name.chars().count() as f32 * CHARACTER);
   let wide = f32::from(letters.to_pixels(window.rem_size())).ceil() + 26.0;
-  let words = div()
+  let words = layer::surface(palette)
     .id("full-name")
     .aria_label(name.clone())
-    .bg(palette.panel)
-    .border_2()
-    .border_color(palette.line)
     .line_height(relative(1.25))
-    .px(px(10.0))
+    .px(ui::gap::ROW)
     .py(px(6.0))
     .role(Role::Tooltip)
-    .shadow(ui::shadow::soft(palette.shadow))
     .text_color(palette.strong)
-    .text_size(palette.text_size(18.0))
+    .text_size(ui::text::HINT)
     .whitespace_normal()
-    .w(px(wide.min(480.0).min(f32::from(size.width) - 2.0 * EDGE)))
+    .w(px(wide.min(480.0)).min(size.width - 2.0 * layer::EDGE))
     .child(name)
     .test_support();
-  let words = div().pb(px(6.0)).pt(px(EDGE)).px(px(EDGE)).child(words);
-  // The corner is that of the entry, which has an edge of 2 pixels.
-  let corner = div().absolute().top(px(-2.0));
-  if left > f32::from(size.width) / 2.0 {
-    corner
-      .right(px(-2.0 - EDGE))
-      .child(layer(Anchor::BottomRight, 2, words))
+  let corner = if left > f32::from(size.width) / 2.0 {
+    Anchor::TopRight
   } else {
-    corner.left(px(-2.0 - EDGE)).child(layer(Anchor::BottomLeft, 2, words))
-  }
+    Anchor::TopLeft
+  };
+  // The corner is that of the entry, which has an edge of 2 pixels.
+  layer::by(corner, 2, |_, _| words.into_any_element()).inset(px(-2.0))
 }
 
 fn has_ring(focus: &FocusHandle, window: &Window) -> bool {
   focus.is_focused(window) && window.last_input_was_keyboard()
-}
-
-/// Something that hangs from this corner over the whole window, and moves as far as it must to stay inside.
-fn layer(corner: Anchor, priority: usize, content: Div) -> Deferred {
-  deferred(anchored().anchor(corner).snap_to_window().child(content)).with_priority(priority)
 }
 
 fn legend_button(

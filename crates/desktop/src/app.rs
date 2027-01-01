@@ -380,7 +380,8 @@ impl Mako {
       // The kit sets the window's rem from this on every draw.
       theme.font_size = px(16.0 * self.text_scale);
       theme.mono_font_family = palette.face.code.map_or_else(|| theme.font_family.clone(), Into::into);
-      theme.radius = px(0.0);
+      // The kit draws the block of a scroll bar square while this is zero.
+      theme.radius = ui::corner::FLOATING;
       palette.apply(theme);
     });
     scroll::color(&palette, cx);
@@ -638,34 +639,20 @@ impl Mako {
             .when_some(
               self.redraw_notice.as_ref().filter(|(note, _)| !note.is_empty()),
               |item, (note, _)| {
-                item.child(
-                  div()
-                    .absolute()
-                    .right(px(0.0))
-                    .top(relative(1.0))
-                    .mt(px(8.0))
-                    .child(gpui_kit::deferred(
-                      gpui_kit::anchored()
-                        .anchor(gpui_kit::Anchor::TopRight)
-                        .snap_to_window_with_margin(px(8.0))
-                        .child(
-                          div()
-                            .id("redraw-note")
-                            .aria_label(*note)
-                            .bg(palette.panel)
-                            .border_1()
-                            .border_color(palette.line)
-                            .rounded(ui::corner::FLOATING)
-                            .shadow(ui::shadow::soft(palette.shadow))
-                            .px(ui::gap::ROW)
-                            .py(px(6.0))
-                            .text_size(ui::text::HINT)
-                            .text_color(palette.strong)
-                            .child(*note)
-                            .test_support(),
-                        ),
-                    )),
-                )
+                let note = ui::layer::surface(palette)
+                  .id("redraw-note")
+                  .aria_label(*note)
+                  .px(ui::gap::ROW)
+                  .py(px(6.0))
+                  .text_color(palette.strong)
+                  .text_size(ui::text::HINT)
+                  .child(*note)
+                  .test_support();
+                item
+                  .relative()
+                  .child(ui::layer::by(gpui_kit::Anchor::BottomRight, 1, |_, _| {
+                    note.into_any_element()
+                  }))
               },
             )
             .test_support(),

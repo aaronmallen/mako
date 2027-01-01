@@ -7,7 +7,7 @@ use crate::{
   app::Mako,
   chart::{Frame, Spot},
   ui,
-  widget::{heading, panel, strong},
+  widget::{heading, strong},
 };
 
 /// The space between the line at the pointer and the box.
@@ -188,17 +188,13 @@ fn values(
       .child(div().flex_1().min_w(px(0.0)).truncate().child(mark.name.clone()))
       .child(div().flex_none().child(mark.text.clone()))
   });
-  let list = panel(palette)
+  let list = ui::layer::surface(palette)
     .id("graph-tip")
     .aria_label(label)
-    .border_1()
-    .border_color(palette.line)
-    .rounded(ui::corner::FLOATING)
-    .shadow(ui::shadow::soft(palette.shadow))
     .line_height(relative(1.25))
     .max_w(px(widest))
     .min_w(px(widest.min(150.0 * scale)))
-    .px(px(10.0))
+    .px(ui::gap::ROW)
     .py(px(8.0))
     .text_color(palette.text)
     .text_size(palette.text_size(18.0))

@@ -7,7 +7,7 @@ use std::{
 
 use gpui_kit::{
   Context, Div, InteractiveElement, ParentElement, PathPromptOptions, SharedString, StatefulInteractiveElement, Styled,
-  TestSupportExt, Window, base::A11yDisabledExt, component::tooltip::Tooltip, div, prelude::FluentBuilder, px,
+  TestSupportExt, Window, base::A11yDisabledExt, div, prelude::FluentBuilder, px,
 };
 use mako_config::setup::Refusal;
 use mako_monitor::{ImportError, ImportQuestion};
@@ -224,7 +224,7 @@ impl Mako {
             div()
               .id(SharedString::from(format!("import-list-{at}")))
               .aria_label(text.clone())
-              .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
+              .tooltip(ui::tooltip(whole, palette))
               .child(text)
               .test_support(),
           );

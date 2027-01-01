@@ -168,6 +168,7 @@ fn prepare(cx: &mut App) {
   theme.mono_font_family = TEXT_FONT.into();
   cx.set_global(theme);
   gpui_kit::init(cx);
+  ui::menu::bind(cx);
   // Installing our font before init skips the kit's first choice of light and dark themes.
   let registry = gpui_kit::component::ThemeRegistry::global(cx);
   let dark = registry.default_dark_theme().clone();

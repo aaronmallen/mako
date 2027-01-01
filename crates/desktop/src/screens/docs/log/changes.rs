@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use gpui_kit::{Pixels, component::tooltip::Tooltip, list};
+use gpui_kit::{Pixels, list};
 use mako_monitor::{Agent, AgentUpdate, Came, Status};
 use mako_sources::Stop;
 use tokio::sync::watch;
@@ -12,6 +12,7 @@ use crate::{
   screens::agent_update::is_refused,
   scroll,
   ui::{
+    self,
     field::text_input,
     icon::{SMALL, dot},
     section::{Piece, piece},
@@ -334,7 +335,7 @@ impl Mako {
       div()
         .id("change-host")
         .text_color(palette.accent_ink)
-        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+        .tooltip(ui::tooltip(label, palette))
         .child(short),
     );
     if self.settings.docs().is_none() {

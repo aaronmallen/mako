@@ -1,6 +1,6 @@
 use std::io::ErrorKind;
 
-use gpui_kit::{FocusHandle, InteractiveElement, ScrollHandle, base::A11yDisabledExt};
+use gpui_kit::{Anchor, FocusHandle, InteractiveElement, Role, ScrollHandle, Stateful, base::A11yDisabledExt};
 use mako_config::{File, ListedTheme, OwnTheme, ThemeError, check_name};
 
 use super::*;
@@ -10,6 +10,7 @@ use crate::{
   ui::{
     self, Kind, button_of,
     field::{named, picker, text_input},
+    menu::{self, Row, menu},
   },
 };
 
@@ -55,7 +56,7 @@ impl Choices {
     Self {
       action: None,
       busy: false,
-      copy: std::array::from_fn(|_| cx.focus_handle()),
+      copy: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
       error: None,
       files: None,
       filter,
@@ -65,7 +66,7 @@ impl Choices {
       open: None,
       previews: Vec::new(),
       scroll: ScrollHandle::new(),
-      select: std::array::from_fn(|_| cx.focus_handle()),
+      select: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
     }
   }
 
@@ -183,7 +184,6 @@ impl Mako {
       .child(div().min_w(px(0.0)).child(shown))
       .child(swatches(&preview, palette));
     let select = picker(SharedString::from(key), select_label, picked, open && !outside, palette)
-      .track_focus(&choices.select[usize::from(dark)])
       .when(!outside, |button| {
         button.on_click(cx.listener(move |this, _, window, cx| {
           this.options.font.open = false;
@@ -199,17 +199,31 @@ impl Mako {
             }
           });
           choices.scroll.set_offset(Default::default());
+          if !search {
+            window.focus(&choices.select[usize::from(dark)], cx);
+          }
           cx.notify();
         }))
       })
       .test_support()
+      .track_focus(&choices.select[usize::from(dark)])
       .when(outside, |button| ui::off(button, palette))
       .a11y_disabled(outside);
+    let list = (open && !outside).then(|| self.theme_list(dark, cx));
+    let close = cx.listener(|this, (), _, cx| {
+      this.options.themes.open = None;
+      cx.notify();
+    });
+    let select = menu(
+      SharedString::from(format!("{key}-menu")),
+      select,
+      &choices.select[usize::from(dark)],
+      Anchor::BottomRight,
+      list,
+      close,
+    );
     let row = self.option_row(label, hint, palette.muted).child(select);
     let mut body = div().flex().flex_col().child(row);
-    if open && !outside {
-      body = body.child(self.theme_list(dark, cx));
-    }
     let mut actions = div()
       .flex()
       .flex_wrap()
@@ -432,7 +446,7 @@ impl Mako {
       return;
     }
     self.options.themes.open = None;
-    window.focus(&self.focus, cx);
+    window.focus(&self.options.themes.select[usize::from(dark)], cx);
     self.change_settings(
       |settings| {
         if dark {
@@ -487,7 +501,7 @@ impl Mako {
     cx.notify();
   }
 
-  fn theme_list(&self, dark: bool, cx: &Context<Self>) -> Div {
+  fn theme_list(&self, dark: bool, cx: &Context<Self>) -> Stateful<Div> {
     let choices = &self.options.themes;
     let palette = &self.palette;
     let files = choices.entries();
@@ -507,7 +521,7 @@ impl Mako {
       };
       (file.name.as_str(), colors, note)
     });
-    let mut list = div().id("theme-list").max_h(px(280.0));
+    let mut list = div().id("theme-list").aria_label("Themes").role(Role::ListBox);
     let mut count = 0;
     for (name, colors, note) in own.into_iter().chain(entries) {
       let shown = if matches!(colors, Err(ThemeError::OwnName)) {
@@ -524,16 +538,12 @@ impl Mako {
         .map_or("", |colors| if colors.is_dark() { "Dark" } else { "Light" });
       let id = SharedString::from(format!("theme: {name}"));
       let name = name.to_owned();
-      let row = button(id, format!("{shown} {kind} {note}"), palette)
-        .h_auto()
-        .min_h(px(44.0))
-        .w_full()
+      let state = Row {
+        is_picked: colors.is_ok() && name == self.settings.theme(dark),
+        ..Row::default()
+      };
+      let row = menu::row(id, format!("{shown} {kind} {note}"), state, palette)
         .flex_wrap()
-        .py(px(6.0))
-        .bg(palette.ground)
-        .rounded_none()
-        .whitespace_normal()
-        .justify_start()
         .child(div().max_w_full().child(shown))
         .when_some(colors.ok(), |row, colors| {
           row
@@ -556,24 +566,22 @@ impl Mako {
       _ if count == 0 => Some("No name matches.".into()),
       _ => None,
     };
-    div().flex().justify_end().px(px(20.0)).pb(px(12.0)).child(
-      div()
-        .w(px(440.0))
-        .max_w_full()
-        .bg(palette.ground)
-        .border_2()
-        .border_color(palette.line)
-        .when(search, |menu| {
-          menu.child(
-            div()
-              .id("theme-filter")
-              .p(ui::gap::WORD)
-              .child(text_input(&choices.filter, "Narrow by name", false, palette))
-              .test_support(),
-          )
-        })
-        .child(scroll::upright("themes-bar", list.children(status), &choices.scroll)),
-    )
+    menu::list("theme-box", palette)
+      .w(palette.text_width(440.0))
+      .when(search, |menu| {
+        menu.child(
+          div()
+            .id("theme-filter")
+            .flex_none()
+            .child(text_input(&choices.filter, "Narrow by name", false, palette))
+            .test_support(),
+        )
+      })
+      .child(scroll::upright(
+        "themes-bar",
+        list.children(status.map(|status| menu::note(status, palette))),
+        &choices.scroll,
+      ))
   }
 
   fn write_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {

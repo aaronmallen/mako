@@ -2,8 +2,8 @@ use std::{ffi::OsString, path::Path, rc::Rc, sync::Arc, thread, time::Duration};
 
 use gpui_kit::{
   AnyElement, App, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels, Role,
-  ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window,
-  component::tooltip::Tooltip, div, point, prelude::FluentBuilder, px, relative,
+  ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, div, point,
+  prelude::FluentBuilder, px, relative,
 };
 use mako_config::InstallUpdates;
 use mako_updater::{Check, Download, Progress, Release, Updater};
@@ -315,7 +315,7 @@ impl Mako {
           cx.notify();
         }))
         .text_color(palette.accent_ink)
-        .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+        .tooltip(ui::tooltip(hint, palette))
         .child(icon(&UPDATE, LARGE, palette.accent_ink))
         .child(div().min_w(px(0.0)).child(label))
         .test_support()

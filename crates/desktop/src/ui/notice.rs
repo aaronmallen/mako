@@ -28,7 +28,7 @@ impl Tone {
     }
   }
 
-  const fn ink(self, palette: &Palette) -> Rgba {
+  pub(super) const fn ink(self, palette: &Palette) -> Rgba {
     match self {
       Self::Bad => palette.bad,
       Self::Good => palette.good,

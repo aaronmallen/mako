@@ -13,7 +13,6 @@ use gpui_kit::{
     A11yDisabledExt,
     input::{IndentInline, InputEvent, OutdentInline, TextareaState},
   },
-  component::tooltip::Tooltip,
   div,
   prelude::FluentBuilder,
   px, relative,
@@ -227,7 +226,7 @@ impl Mako {
           button("edit-notes", "Edit", palette)
             .ml_auto()
             .on_click(cx.listener(|this, _, window, cx| this.edit_notes(window, cx)))
-            .tooltip(|window, cx| Tooltip::new("Press e to edit").build(window, cx))
+            .tooltip(ui::tooltip("Press e to edit", palette))
             .track_focus(&notes.focus)
             .child("Edit")
             .test_support(),

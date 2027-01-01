@@ -253,7 +253,7 @@ impl<H: ScrollbarHandle> ScrollbarHandle for Steady<H> {
 /// Gives every bar its look, that of the text fields too. The widget kit sets its own look with each change of its
 /// theme, so call this after one.
 pub fn color(palette: &Palette, cx: &mut App) {
-  let (at_rest, pointed) = (palette.grid.into(), palette.wash.into());
+  let (at_rest, pointed) = (palette.ground.into(), palette.wash.into());
   let (block, block_pointed, block_held) = (palette.muted, palette.text, palette.accent_ink);
   let styles = ScrollbarStyles::default()
     .track(|track| track.bg(at_rest).width(px(WIDTH)))
@@ -261,7 +261,7 @@ pub fn color(palette: &Palette, cx: &mut App) {
     .track_hover(|track| track.bg(pointed))
     .thumb(|thumb| {
       let thumb = thumb.bg(block).inset(px(INSET)).min_length(px(SHORTEST));
-      thumb.radius(px(0.0)).width(px(WIDTH - 2.0 * INSET))
+      thumb.radius(ui::corner::FULL).width(px(WIDTH - 2.0 * INSET))
     })
     .thumb_active(|thumb| {
       let thumb = thumb.bg(block_held).inset(px(INSET_HELD));
@@ -327,7 +327,7 @@ pub fn upright_area(area: Stateful<Div>, handle: &ScrollHandle) -> Div {
     )
 }
 
-pub fn upright_bar(id: impl Into<ElementId>, handle: &ScrollHandle) -> Div {
+pub fn upright_bar<H: ScrollbarHandle + Clone>(id: impl Into<ElementId>, handle: &H) -> Div {
   strip().right_0().child(Bar::new(id, Axis::Vertical, handle.clone()))
 }
 

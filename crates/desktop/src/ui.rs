@@ -12,8 +12,12 @@ pub mod field;
 pub mod gap;
 pub mod graph;
 pub mod icon;
+pub mod layer;
 mod link;
+pub mod menu;
 pub mod notice;
+#[cfg_attr(not(test), expect(dead_code, reason = "the questions move here with their screens"))]
+pub mod question;
 pub mod row;
 pub mod section;
 pub mod shadow;
@@ -21,6 +25,7 @@ pub mod signs;
 pub mod table;
 pub mod tabs;
 pub mod text;
+mod tooltip;
 
 use gpui_kit::{InteractiveElement, ParentElement, Styled, div, px};
 
@@ -33,6 +38,7 @@ pub use self::{
   choices::{choice, choices},
   link::{link, link_button, text_link},
   signs::signs,
+  tooltip::tooltip,
 };
 use crate::palette::Palette;
 

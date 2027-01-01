@@ -39,7 +39,10 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   one has the keyboard and which one has a mistake. The buttons that open a list match them, and look off when a
   variable outside Mako sets the choice.
 - Panels and notices have round corners, panels have no border, and the lines between rows are thinner. The hard shadow
-  under each panel is gone. A list or a hint that opens has a soft one.
+  under each panel is gone. A list or a hint that opens has round corners and a soft one.
+- The lists of fonts, themes and orb colors now open over the page, so nothing below them moves. No list leaves the
+  window, also with large text. Esc closes the list alone and puts the keyboard back on its button. Scroll bars are
+  round.
 - Alerts now has tabs for open alerts, rules, destinations, hosts and the watcher. A tab shows "!" when something behind
   it needs a look, and a pen while a form there is not saved. A line above the tabs says how the watcher does.
 - The tabs of graphs, panels and docs now answer the same keys as those of Alerts and Options: Left, Right, Home and End
@@ -59,6 +62,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 - On Windows, Mako no longer fails to start with "Access is denied" when the watcher or another Mako closed the history
   a moment before.
+- Tab now reaches the buttons for the font and the themes in Options, and the "Copy" button of each theme.
 - The panels of a host no longer move down when "Reset layout" appears after you first drag or resize one.
 - Mako's window no longer stops while a slow or stuck share holds up your answer to "Keep mine" or "Take the file's" in
   the notes and the change logs.

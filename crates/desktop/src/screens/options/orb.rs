@@ -1,13 +1,23 @@
 use gpui_kit::{
-  Role, ScrollHandle,
+  Anchor, FocusHandle, Role, ScrollHandle, Stateful,
   component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
 };
 use mako_config::Gem;
 
 use super::*;
-use crate::{icon::orb::shades, palette::hex, scroll, ui::field::picker};
+use crate::{
+  icon::orb::shades,
+  palette::hex,
+  scroll,
+  ui::{
+    self,
+    field::picker,
+    menu::{self, Row, menu},
+  },
+};
 
 pub(crate) struct Choices {
+  button: FocusHandle,
   custom: Entity<ColorPickerState>,
   pub(crate) open: bool,
   scroll: ScrollHandle,
@@ -27,6 +37,7 @@ impl Choices {
     })
     .detach();
     Self {
+      button: cx.focus_handle().tab_index(0).tab_stop(true),
       custom,
       open: false,
       scroll: ScrollHandle::new(),
@@ -55,18 +66,26 @@ impl Mako {
     let label = format!("Color of the orb: {}", name(chosen));
     let select = picker("orb", label, picked, open, palette)
       .when(!outside, |button| {
-        button.on_click(cx.listener(move |this, _, _, cx| {
+        button.on_click(cx.listener(move |this, _, window, cx| {
           this.options.font.open = false;
           this.options.themes.open = None;
           this.options.orb.open = !open;
           this.options.orb.scroll.set_offset(Default::default());
+          window.focus(&this.options.orb.button, cx);
           cx.notify();
         }))
       })
       .test_support()
+      .track_focus(&choices.button)
       .when(outside, |button| ui::off(button, palette))
       .a11y_disabled(outside);
-    let mut row = div().child(
+    let list = open.then(|| self.orb_list(chosen, cx));
+    let close = cx.listener(|this, (), _, cx| {
+      this.options.orb.open = false;
+      cx.notify();
+    });
+    let select = menu("orb-menu", select, &choices.button, Anchor::BottomRight, list, close);
+    let row = div().child(
       self
         .option_row("Color of the orb", hint, palette.muted)
         .child(
@@ -89,39 +108,6 @@ impl Mako {
         )
         .children(outside.then(|| self.outside_tag("orb"))),
     );
-    if open {
-      let list = div()
-        .id("orb-list")
-        .max_h(px(280.0))
-        .children(std::iter::once(None).chain(Gem::ALL.map(Some)).map(|color| {
-          let label = name(color);
-          button(SharedString::from(format!("orb-{label}")), label.clone(), palette)
-            .w_full()
-            .justify_start()
-            .bg(if color == chosen { palette.wash } else { palette.ground })
-            .rounded_none()
-            .aria_selected(color == chosen)
-            .child(dots(color, palette.line))
-            .child(label)
-            .on_click(cx.listener(move |this, _, window, cx| {
-              this.options.orb.open = false;
-              this.pick_orb(color, window, cx);
-            }))
-            .test_support()
-        }));
-      row = row.child(
-        div()
-          .flex()
-          .justify_end()
-          .px(px(20.0))
-          .child(
-            div()
-              .w(px(440.0))
-              .max_w_full()
-              .child(scroll::upright("orb-bar", list, &choices.scroll)),
-          ),
-      );
-    }
     row.when_some(self.orb.warning(chosen), |row, warning| {
       row.child(
         div()
@@ -135,6 +121,39 @@ impl Mako {
           .test_support(),
       )
     })
+  }
+
+  fn orb_list(&self, chosen: Option<Gem>, cx: &Context<Self>) -> Stateful<Div> {
+    let palette = &self.palette;
+    let rows = std::iter::once(None).chain(Gem::ALL.map(Some)).map(|color| {
+      let label = name(color);
+      let state = Row {
+        is_picked: color == chosen,
+        ..Row::default()
+      };
+      menu::row(
+        SharedString::from(format!("orb-{label}")),
+        label.clone(),
+        state,
+        palette,
+      )
+      .child(dots(color, palette.line))
+      .child(label)
+      .on_click(cx.listener(move |this, _, window, cx| {
+        this.options.orb.open = false;
+        window.focus(&this.options.orb.button, cx);
+        this.pick_orb(color, window, cx);
+      }))
+      .test_support()
+    });
+    let rows = div()
+      .id("orb-list")
+      .aria_label("Color of the orb")
+      .role(Role::ListBox)
+      .children(rows);
+    menu::list("orb-box", palette)
+      .w(palette.text_width(440.0))
+      .child(scroll::upright("orb-bar", rows, &self.options.orb.scroll))
   }
 
   fn pick_orb(&mut self, color: Option<Gem>, window: &mut Window, cx: &mut Context<Self>) {

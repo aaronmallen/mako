@@ -709,6 +709,7 @@ mod host_layout;
 #[cfg(not(windows))] // GPUI has no headless screenshot renderer on Windows.
 mod icons;
 mod launcher;
+mod layers;
 mod legend;
 mod lookup;
 mod mako;
