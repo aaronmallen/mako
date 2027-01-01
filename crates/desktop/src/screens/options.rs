@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 use log::LevelFilter;
 use mako_config::{
-  Clock, DiskScale, File, GraphStyle, History, InstallUpdates, Layout, Mode, NetworkScale, NetworkUnits, Settings,
+  Clock, DiskScale, File, GraphSmoothing, History, InstallUpdates, Layout, Mode, NetworkScale, NetworkUnits, Settings,
   Temperature, TextSize, Units,
 };
 
@@ -184,12 +184,17 @@ impl Mako {
       ),
 ])).child(self.group("Graphs", [
       self.option(
-        "Graph style",
-        "Smooth draws each line as it is. Pixel draws it in hard pixel steps. Pointing at a graph shows its values in \
-         both",
-        settings.graph_style(),
-        &[("Smooth", GraphStyle::Smooth), ("Pixel", GraphStyle::SixteenBit)],
-        Settings::with_graph_style,
+        "Graph smoothing",
+        "Evens out small jumps, so the trend is easier to see. Short peaks look lower the more you smooth. Numbers stay \
+         exact",
+        settings.graph_smoothing(),
+        &[
+          ("Off", GraphSmoothing::Off),
+          ("Low", GraphSmoothing::Low),
+          ("Medium", GraphSmoothing::Medium),
+          ("High", GraphSmoothing::High),
+        ],
+        Settings::with_graph_smoothing,
         cx,
       ),
       self.option(

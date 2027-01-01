@@ -79,14 +79,27 @@ pub enum DocsTab {
   Software,
 }
 
+/// How much the lines of the graphs even out small jumps. The readings stay as they are.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub enum GraphStyle {
-  /// Hard pixel steps. Options calls it "Pixel", and settings files keep the name it had before.
-  #[serde(rename = "16-bit")]
-  SixteenBit,
+#[serde(rename_all = "lowercase")]
+pub enum GraphSmoothing {
+  High,
+  Low,
   #[default]
-  #[serde(rename = "smooth")]
-  Smooth,
+  Medium,
+  Off,
+}
+
+impl GraphSmoothing {
+  /// How many times each reading becomes the mean of itself and its neighbors.
+  pub const fn passes(self) -> usize {
+    match self {
+      Self::High => 12,
+      Self::Low => 1,
+      Self::Medium => 4,
+      Self::Off => 0,
+    }
+  }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -277,7 +290,7 @@ pub struct Settings {
   #[serde(deserialize_with = "read_sizes", skip_serializing_if = "Vec::is_empty")]
   graph_sizes: Vec<SavedSize<Metric>>,
   #[getset(get_copy = "pub")]
-  graph_style: GraphStyle,
+  graph_smoothing: GraphSmoothing,
   #[getset(get_copy = "pub")]
   #[serde(deserialize_with = "graph_titles")]
   graph_titles: bool,
@@ -575,7 +588,7 @@ impl Default for Settings {
       docs_links: Vec::new(),
       font: None,
       graph_sizes: Vec::new(),
-      graph_style: GraphStyle::default(),
+      graph_smoothing: GraphSmoothing::default(),
       graph_titles: true,
       graphs: None,
       history: History::default(),

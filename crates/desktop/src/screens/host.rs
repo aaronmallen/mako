@@ -18,7 +18,7 @@ use gpui_kit::{
   prelude::FluentBuilder,
   px, relative,
 };
-use mako_config::{DiskScale, Host, Layout, NetworkScale, Panel, SourceType};
+use mako_config::{DiskScale, GraphSmoothing, Host, Layout, NetworkScale, Panel, SourceType};
 use mako_model::{
   App as Application, AppState, CacheType, DiskUse, Interface, ItemId, Latency, Metric, Process, Snapshot, Tasks,
 };
@@ -34,7 +34,7 @@ use super::{
 };
 use crate::{
   app::Mako,
-  chart::{Frame, Line, Scale, chart, spot},
+  chart::{Frame, Line, Scale, chart},
   format,
   icon::{self, gem, icon},
   scroll,
@@ -46,8 +46,6 @@ use crate::{
 
 /// The least height of a graph. It grows with the tallest panel of its row.
 const CHART_HEIGHT: f32 = 120.0;
-/// How many heights a line can have in 16-bit.
-const CHART_STEPS: f32 = 39.0;
 /// The top of the disk graph when its scale is fixed, in bytes a second.
 const DISK_TOP: f64 = 200e6;
 /// The least height of a graph in a row with a height of its own.
@@ -1142,15 +1140,18 @@ impl Mako {
       grid: palette.grid,
       height: if latency { 80.0 } else { CHART_HEIGHT },
       rows: 2,
-      steps: CHART_STEPS,
-      style: self.settings.graph_style(),
     };
     let span = (self.captured_at - LIVE_WINDOW_MS, self.captured_at);
     let pointer = self.host_screen.hover.filter(|(over, _)| *over == index);
+    let smoothing = self.settings.graph_smoothing();
+    let drawn_lines: Vec<_> = lines
+      .iter()
+      .map(|series| series.line(span, smoothing, latency))
+      .collect();
     let values = pointer.map(|(_, pointer)| {
       let back = (LIVE_WINDOW_MS as f64 * f64::from(1.0 - pointer.x)) as i64;
-      let marks = lines.iter().filter_map(|line| {
-        line.mark(self.captured_at - back, span).or_else(|| {
+      let marks = lines.iter().zip(&drawn_lines).filter_map(|(line, drawn)| {
+        line.mark(self.captured_at - back, span, drawn).or_else(|| {
           latency.then(|| Mark {
             color: line.color,
             name: line.name.into(),
@@ -1169,13 +1170,6 @@ impl Mako {
         drawn,
         self,
       )
-    });
-    let lines = lines.into_iter().map(|series| {
-      if latency {
-        return Line::latency(&series.values, span, series.top, LIVE_GAP, series.color, true);
-      }
-      let line = Line::new(series.values.into_iter(), span, series.top, LIVE_GAP, series.color).live();
-      if series.dashed { line.dashed() } else { line }
     });
     div()
       .id(SharedString::from(panel.map_or_else(
@@ -1215,7 +1209,7 @@ impl Mako {
         }
       }))
       .relative()
-      .child(chart(lines.collect(), frame, area))
+      .child(chart(drawn_lines, frame, area))
       .children(values)
   }
 
@@ -2384,15 +2378,24 @@ impl Series {
     self
   }
 
-  /// The value nearest to a moment, unless the line has a gap there or that reading has no value.
-  fn mark(&self, at: i64, span: (i64, i64)) -> Option<Mark> {
+  fn line(&self, span: (i64, i64), smoothing: GraphSmoothing, is_latency: bool) -> Line {
+    if is_latency {
+      return Line::latency(&self.values, span, self.top, LIVE_GAP, self.color, smoothing, true);
+    }
+    let values = self.values.iter().copied();
+    let line = Line::new(values, span, self.top, LIVE_GAP, self.color, smoothing).live();
+    if self.dashed { line.dashed() } else { line }
+  }
+
+  /// The value nearest to a moment, unless the line has a gap there or that reading has no value. Its mark stands on the
+  /// line as it is drawn.
+  fn mark(&self, at: i64, span: (i64, i64), line: &Line) -> Option<Mark> {
     let (read, value) = self.values.iter().min_by_key(|(read, _)| (read - at).abs())?;
     let value = value.filter(|_| (read - at).abs() <= LIVE_GAP)?;
-    let (x, y) = spot(*read, value, span, self.top);
     Some(Mark {
       color: self.color,
       name: self.name.into(),
-      spot: Some((x.clamp(0.0, 1.0), y)),
+      spot: line.at(*read, span),
       text: (self.text)(value),
       value,
     })
@@ -2510,11 +2513,15 @@ mod tests {
         }
       }
 
+      fn mark(series: &Series, at: i64, span: (i64, i64)) -> Option<Mark> {
+        series.mark(at, span, &series.line(span, GraphSmoothing::Low, false))
+      }
+
       #[test]
       fn it_places_each_line_on_its_own_scale() {
         let down = series(100e6, vec![(50, Some(20e6))]);
         let up = series(1e6, vec![(50, Some(5e5))]);
-        let marks = [down, up].map(|line| line.mark(50, (0, 100)).unwrap());
+        let marks = [down, up].map(|line| mark(&line, 50, (0, 100)).unwrap());
         assert_eq!(
           marks.each_ref().map(|mark| mark.spot),
           [Some((0.5, 0.2)), Some((0.5, 0.5))]
@@ -2528,9 +2535,11 @@ mod tests {
       #[test]
       fn it_takes_no_value_from_another_moment() {
         let line = series(100.0, vec![(0, Some(1.0)), (1000, None), (2000, Some(3.0))]);
-        assert!(line.mark(1100, (0, 2000)).is_none());
-        assert_eq!(line.mark(1600, (0, 2000)).unwrap().value, 3.0);
-        assert!(line.mark(2001 + LIVE_GAP, (0, 2000)).is_none());
+        assert!(mark(&line, 1100, (0, 2000)).is_none());
+        // The mark stands on the smoothed line, and its value is the reading.
+        let last = mark(&line, 1600, (0, 2000)).unwrap();
+        assert_eq!((last.value, last.spot), (3.0, Some((1.0, 0.025))));
+        assert!(mark(&line, 2001 + LIVE_GAP, (0, 2000)).is_none());
       }
     }
   }

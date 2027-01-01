@@ -1,4 +1,4 @@
-use mako_config::GraphStyle;
+use mako_config::GraphSmoothing;
 use mako_model::Latency;
 use pretty_assertions::assert_eq;
 
@@ -61,7 +61,7 @@ fn broken_hosts() -> Vec<HostState> {
 }
 
 #[test]
-fn it_draws_a_single_fast_spike_and_keeps_its_value_at_the_pointer() {
+fn it_draws_a_single_fast_spike_lower_and_keeps_its_value_at_the_pointer() {
   let host = Host::new("peak", "peak.lan", SourceType::Agent).unwrap();
   let mut state = HostState::new(host, None, Vec::new());
   state.apply(&Event::Connected("agent".into()));
@@ -73,36 +73,43 @@ fn it_draws_a_single_fast_spike_and_keeps_its_value_at_the_pointer() {
   }
   let mut stage = Stage::with_size(560.0, 1600.0, vec![state]);
   stage.set_clock();
-  for style in ["Smooth", "Pixel"] {
+  for smoothing in ["Off", "High"] {
     stage.press(&["o"]);
     stage.turn_options(OptionsPage::Graphs);
-    stage.click(SharedString::from(format!("Graph style: {style}")));
+    stage.click(SharedString::from(format!("Graph smoothing: {smoothing}")));
     stage.press(&["m"]);
-    stage.save(&format!("peak-{style}"));
+    stage.save(&format!("peak-{smoothing}"));
     stage.point_at("chart-CPU", 0.5, 0.5);
     assert!(stage.tip().contains("peak 100%"), "{}", stage.tip());
+    let chart = stage.area("chart-CPU");
+    let down = (stage.area("tip-nearest").center().y - chart.top()) / chart.size.height;
+    // 12 passes leave 16% of a spike of one reading.
+    assert!(
+      (down - if smoothing == "Off" { 0.0 } else { 0.84 }).abs() < 0.02,
+      "{down}"
+    );
   }
 }
 
 #[test]
-fn it_draws_every_graph_in_the_style_from_options() {
+fn it_draws_every_graph_as_smooth_as_options_says() {
   for (width, mode) in [(1200.0, Mode::Dark), (560.0, Mode::Light)] {
     let mut stage = Stage::with_size(width, 2400.0, broken_hosts());
     stage.turn_theme(mode);
-    assert_eq!(stage.monitor.settings().graph_style(), GraphStyle::Smooth);
-    for style in ["Smooth", "Pixel"] {
+    assert_eq!(stage.monitor.settings().graph_smoothing(), GraphSmoothing::Medium);
+    for smoothing in ["Off", "High"] {
       stage.press(&["o"]);
       stage.turn_options(OptionsPage::Graphs);
-      stage.click(SharedString::from(format!("Graph style: {style}")));
+      stage.click(SharedString::from(format!("Graph smoothing: {smoothing}")));
       stage.save(&format!("graphs-options-{width}"));
       stage.press(&["m"]);
-      stage.save(&format!("graphs-overview-{style}-{width}"));
+      stage.save(&format!("graphs-overview-{smoothing}-{width}"));
       for host in ["gaps", "workstation"] {
         stage.open(Screen::Host(host.into()));
-        stage.save(&format!("graphs-{host}-{style}-{width}"));
+        stage.save(&format!("graphs-{host}-{smoothing}-{width}"));
       }
     }
-    assert_eq!(stage.monitor.settings().graph_style(), GraphStyle::SixteenBit);
+    assert_eq!(stage.monitor.settings().graph_smoothing(), GraphSmoothing::High);
   }
 }
 
@@ -128,7 +135,7 @@ fn it_draws_low_graphs_with_their_marks_on_the_lines() {
     ]
   };
   let names = "[['cpu', 'gpu', 'memory', 'disk', 'network', 'load']], [['latency']]";
-  for (width, mode, style) in [(1360.0, Mode::Dark, "Pixel"), (560.0, Mode::Light, "Smooth")] {
+  for (width, mode, smoothing) in [(1360.0, Mode::Dark, "High"), (560.0, Mode::Light, "Off")] {
     // The least, one between and the greatest height of a row.
     for height in [1, 460, 1200] {
       let folder = tempfile::tempdir().unwrap();
@@ -141,7 +148,7 @@ fn it_draws_low_graphs_with_their_marks_on_the_lines() {
       stage.turn_theme(mode);
       stage.press(&["o"]);
       stage.turn_options(OptionsPage::Graphs);
-      stage.click(SharedString::from(format!("Graph style: {style}")));
+      stage.click(SharedString::from(format!("Graph smoothing: {smoothing}")));
       stage.press(&["m"]);
       stage.set_clock();
       let row = stage.area("graph-CPU").size.height;
@@ -171,7 +178,7 @@ fn it_draws_low_graphs_with_their_marks_on_the_lines() {
           "{name} at {height}: {mark:?} is not {line:?}"
         );
       }
-      stage.save(&format!("low-overview-{style}-{height}"));
+      stage.save(&format!("low-overview-{smoothing}-{height}"));
       let empty = stage.area("latency-empty");
       assert_eq!(empty, stage.area("chart-Latency"));
     }
@@ -208,7 +215,7 @@ fn it_keeps_latency_separate_from_traffic() {
   let snapshot = Snapshot::default()
     .with_latency(Latency::Milliseconds(0.4))
     .with_interfaces(vec![Interface::new("a", 10., 20.), Interface::new("b", 100., 200.)]);
-  for (width, mode, style) in [(560., Mode::Light, "Pixel"), (1200., Mode::Dark, "Smooth")] {
+  for (width, mode, smoothing) in [(560., Mode::Light, "High"), (1200., Mode::Dark, "Off")] {
     let mut stage = Stage::with_size(
       width,
       3200.,
@@ -219,7 +226,7 @@ fn it_keeps_latency_separate_from_traffic() {
       stage.press(&["o"]);
       stage.turn_options(OptionsPage::Graphs);
       stage.click(SharedString::from(format!("Network scale: {scale}")));
-      stage.click(SharedString::from(format!("Graph style: {style}")));
+      stage.click(SharedString::from(format!("Graph smoothing: {smoothing}")));
       stage.click(if scale == "Fixed" {
         "Network rates in: Bits"
       } else {
@@ -432,13 +439,13 @@ fn it_shows_the_values_at_the_pointer_on_the_page_of_a_host() {
   stage.press(&["o"]);
   stage.turn_options(OptionsPage::Graphs);
   stage.click("Network rates in: Bits");
-  stage.click("Graph style: Pixel");
+  stage.click("Graph smoothing: High");
   stage.open(Screen::Host("workstation".into()));
   assert_eq!(stage.tip(), "");
   stage.point_at("chart-Network", 0.5, 0.95);
   let tip = stage.tip();
   assert!(tip.contains("Mbit/s") && tip.find("Down") < tip.find("Up"), "{tip}");
-  stage.save("tip-network-pixel");
+  stage.save("tip-network-high");
   stage.press(&["5"]);
   assert_eq!(stage.tip(), "");
   stage.click(gpui_kit::ElementId::from(("core", 3_usize)));

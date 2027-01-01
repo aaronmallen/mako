@@ -101,8 +101,6 @@ impl Mako {
       grid: p.grid,
       height: 130.0,
       rows: 4,
-      steps: 24.0,
-      style: self.settings.graph_style(),
     };
     let lines = p
       .gems
@@ -116,6 +114,7 @@ impl Mako {
           104.0,
           1,
           color,
+          self.settings.graph_smoothing(),
         )
       })
       .collect();

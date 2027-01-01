@@ -27,6 +27,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 - Alerts now has tabs for open alerts, rules, destinations, hosts and the watcher. A tab shows "!" when something behind
   it needs a look, and "✎" while a form there is not saved. A line above the tabs says how the watcher does.
+- "Graph smoothing" in Options takes the place of "Graph style" and its pixel steps. It evens out small jumps in the
+  lines, and the numbers stay exact. Pick Off to draw each reading as it is.
 - Options now has the tabs General, Appearance, Units and graphs, Docs and setup, and Updates. A "!" shows when an
   update waits, the docs folder has a problem or an import left something for you to do.
 - The CPU temperature of a Linux or TrueNAS host, and the alerts on it, now go by the hottest core when the host reports

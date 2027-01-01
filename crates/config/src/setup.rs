@@ -8,10 +8,13 @@ use std::path::Path;
 pub use colors::Selection;
 use mako_model::{Condition, Item, ItemId, Metric, Region, RuleHosts, ShownService, ShownSetup, Starter};
 pub use read::Refusal;
-use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use serde::{
+  Deserialize, Deserializer, Serialize,
+  de::{DeserializeOwned, IgnoredAny},
+};
 
 use crate::{
-  Clock, DiskScale, DocsTab, Error, Gem, GraphStyle, History, Host, InstallUpdates, Layout, Mode, NetworkScale,
+  Clock, DiskScale, DocsTab, Error, Gem, GraphSmoothing, History, Host, InstallUpdates, Layout, Mode, NetworkScale,
   NetworkUnits, Panel, Redraw, Settings, SourceType, Temperature, Units,
   layout::{SavedSize, read_sizes},
 };
@@ -195,7 +198,10 @@ pub struct Options {
   #[serde(default, deserialize_with = "known_sizes", skip_serializing_if = "Option::is_none")]
   pub graph_sizes: Option<Vec<SavedSize<Metric>>>,
   #[serde(skip_serializing_if = "Option::is_none")]
-  pub graph_style: Option<GraphStyle>,
+  pub graph_smoothing: Option<GraphSmoothing>,
+  /// Older versions of Mako wrote it. This one has no such option and takes any value.
+  #[serde(default, skip_serializing)]
+  pub graph_style: IgnoredAny,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub graph_titles: Option<bool>,
   #[serde(skip_serializing_if = "Option::is_none")]
@@ -245,7 +251,7 @@ impl Options {
     take!(check_for_updates, with_check_for_updates);
     take!(clock, with_clock);
     take!(disk_scale, with_disk_scale);
-    take!(graph_style, with_graph_style);
+    take!(graph_smoothing, with_graph_smoothing);
     take!(graph_titles, with_graph_titles);
     take!(history, with_history);
     take!(install_updates, with_install_updates);
@@ -286,7 +292,8 @@ impl From<&Settings> for Options {
       clock: Some(settings.clock().clone()),
       disk_scale: Some(settings.disk_scale()),
       graph_sizes: Some(settings.overview().sizes()),
-      graph_style: Some(settings.graph_style()),
+      graph_smoothing: Some(settings.graph_smoothing()),
+      graph_style: IgnoredAny,
       graph_titles: Some(settings.graph_titles()),
       history: Some(settings.history()),
       install_updates: Some(settings.install_updates()),
@@ -676,7 +683,7 @@ mod tests {
     "clock": "24h",
     "disk_scale": "auto",
     "graph_sizes": [],
-    "graph_style": "smooth",
+    "graph_smoothing": "medium",
     "graph_titles": true,
     "history": "30d",
     "install_updates": "ask",
@@ -813,12 +820,15 @@ mod tests {
         let sized = Layout::default().with_height(0, Some(300.0));
         let before = Settings::default()
           .with_overview(sized.clone())
+          .with_graph_smoothing(GraphSmoothing::High)
           .with_graph_titles(false);
         let mut options = Options::from(&Settings::default());
         options.graph_sizes = None;
+        options.graph_smoothing = None;
         options.graph_titles = None;
         let after = options.apply(before.clone(), &mut Vec::new());
         assert_eq!((after.overview(), after.graph_titles()), (&sized, false));
+        assert_eq!(after.graph_smoothing(), GraphSmoothing::High);
         let split = Layout::default()
           .moved(Metric::Gpu, Metric::Cpu, crate::Place::Right)
           .unwrap();
@@ -827,6 +837,7 @@ mod tests {
         // A newer file says that the sizes are the normal ones.
         let after = Options::from(&Settings::default()).apply(before, &mut Vec::new());
         assert_eq!((after.overview(), after.graph_titles()), (&Layout::default(), true));
+        assert_eq!(after.graph_smoothing(), GraphSmoothing::Medium);
       }
 
       #[test]

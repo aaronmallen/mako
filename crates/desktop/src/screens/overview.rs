@@ -25,7 +25,7 @@ use super::{
 };
 use crate::{
   app::Mako,
-  chart::{Frame, Line, Scale, chart, spot},
+  chart::{Frame, Line, Scale, chart},
   format,
   icon::{self, Icon, gem, icon},
   palette::Palette,
@@ -38,12 +38,12 @@ use crate::{
 const GAP: f32 = 24.0;
 /// The least height of a graph in a row that nobody resized. It grows with the tallest graph of its row.
 const GRAPH_HEIGHT: f32 = 240.0;
-/// How many heights a line can have in 16-bit.
-const GRAPH_STEPS: f32 = 70.0;
 /// About 22 characters.
 const NAME_WIDTH: f32 = 168.0;
 /// The least height of a graph in a row with a height of its own.
 const LEAST_HEIGHT: f32 = 120.0;
+/// The most hosts whose lines bend. With more of them the lines have straight pieces, which draw faster.
+const MOST_BENDING: usize = 24;
 /// The least width of a graph that shares its row.
 const NARROWEST: f32 = 340.0;
 /// The least width of a graph with a time at each quarter.
@@ -721,21 +721,18 @@ impl Mako {
       .filter(|history| history.range == self.overview.range)
   }
 
-  /// The value of each shown host at the pointer, on a graph with this top.
-  fn marks(&self, pointer: Pointer, metric: Metric, top: f64) -> Vec<Mark> {
+  /// The value of each shown host at the pointer, on a graph with a line for each of them.
+  fn marks(&self, pointer: Pointer, metric: Metric, lines: &[Line]) -> Vec<Mark> {
     let hosts = self.hosts.iter();
     let shown = hosts.filter(|host| !self.overview.hidden.contains(host.host().name()));
-    let marks = shown.filter_map(|host| {
+    let marks = shown.zip(lines).filter_map(|(host, line)| {
       let reading = self.reading_at(pointer, host);
       let (spot, text, value) = match reading.and_then(|reading| Some((reading.at(), reading.value(metric)?))) {
-        Some((at, value)) => {
-          let (x, y) = spot(at, value, self.shown_span(), top);
-          (
-            Some((x.clamp(0.0, 1.0), y)),
-            format::value(metric, value, self.settings.network_units()),
-            value,
-          )
-        }
+        Some((at, value)) => (
+          line.at(at, self.shown_span()),
+          format::value(metric, value, self.settings.network_units()),
+          value,
+        ),
         None if metric == Metric::Latency => (None, "n/a".into(), 0.0),
         None => return None,
       };
@@ -920,22 +917,19 @@ impl Mako {
         "No latency in this time"
       }
     });
-    let lines = shown
+    let (gap, is_live) = (overview.range.gap(), overview.range == Range::Live);
+    let smoothing = self.settings.graph_smoothing();
+    let lines: Vec<_> = shown
       .into_iter()
       .map(|(color, values)| {
-        if metric == Metric::Latency {
-          return Line::latency(
-            &values,
-            span,
-            top,
-            overview.range.gap(),
-            color,
-            overview.range == Range::Live,
-          );
-        }
-        let line = Line::new(values.into_iter(), span, top, overview.range.gap(), color);
-        if overview.range == Range::Live {
-          line.live()
+        let line = if metric == Metric::Latency {
+          Line::latency(&values, span, top, gap, color, smoothing, is_live)
+        } else {
+          let line = Line::new(values.into_iter(), span, top, gap, color, smoothing);
+          if is_live { line.live() } else { line }
+        };
+        if self.hosts.len() > MOST_BENDING {
+          line.straight()
         } else {
           line
         }
@@ -946,11 +940,15 @@ impl Mako {
       grid: palette.grid,
       height: GRAPH_HEIGHT,
       rows: 4,
-      steps: GRAPH_STEPS,
-      style: self.settings.graph_style(),
     };
     let drawn = area.get();
     let fitted = frame.fitted(drawn.size.height);
+    let values = overview.hover.map(|pointer| {
+      let is_here = self.legend_metric() == metric;
+      let time = is_here.then(|| format::ago(self.captured_at - self.time_at(pointer)));
+      let marks = overview.tips[metric as usize].at(pointer, self.captured_at, || self.marks(pointer, metric, &lines));
+      tip(pointer, time, marks, fitted, drawn, self)
+    });
     let y_labels = (0..=fitted.rows).rev();
     let y_labels = y_labels.map(|step| format::mark(metric, top / fitted.rows as f64 * step as f64, units));
     let y_labels: Vec<String> = y_labels.collect();
@@ -1030,13 +1028,7 @@ impl Mako {
                   .child(text)
                   .test_support()
               }))
-              .children(overview.hover.map(|pointer| {
-                let is_here = self.legend_metric() == metric;
-                let time = is_here.then(|| format::ago(self.captured_at - self.time_at(pointer)));
-                let marks =
-                  overview.tips[metric as usize].at(pointer, self.captured_at, || self.marks(pointer, metric, top));
-                tip(pointer, time, marks, fitted, drawn, self)
-              }))
+              .children(values)
               .test_support(),
           ),
       )

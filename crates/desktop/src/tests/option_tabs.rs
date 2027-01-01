@@ -53,7 +53,7 @@ fn it_has_every_option_in_one_tab() {
     ("Temperature: K", OptionsPage::Graphs),
     ("Sizes: Base 2", OptionsPage::Graphs),
     ("Network rates in: Bits", OptionsPage::Graphs),
-    ("Graph style: Pixel", OptionsPage::Graphs),
+    ("Graph smoothing: High", OptionsPage::Graphs),
     ("Disk I/O scale: Auto", OptionsPage::Graphs),
     ("Network scale: Auto", OptionsPage::Graphs),
     ("network-maximum", OptionsPage::Graphs),

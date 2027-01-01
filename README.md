@@ -82,6 +82,9 @@ size.
 Under Units and graphs in Options, turn off "Graph titles" to leave more room for the graphs. The setting is
 `graph_titles = true` by default, and `MAKO_GRAPH_TITLES` overrides it.
 
+"Graph smoothing" evens out small jumps in the lines. The setting is `graph_smoothing = "medium"` by default. It can
+also be `off`, `low` or `high`, and `MAKO_GRAPH_SMOOTHING` overrides it.
+
 In Options, under Units and graphs, "Reset layout" puts every graph back in its first place and size. The settings file
 keeps the places as `graphs` and the sizes as `graph_sizes`. With `MAKO_GRAPHS` or `MAKO_OVERVIEW` set, a new size lasts
 until you quit Mako.

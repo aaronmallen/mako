@@ -28,12 +28,8 @@ impl Stage {
 }
 
 /// How far below the top of a graph of Overview a line at this share should be.
-fn line_at(height: f32, share: f32, style: &str) -> f32 {
-  if style == "Smooth" {
-    return height - 1.0 - (height - 3.0) * share;
-  }
-  let steps = (height * 70.0 / 240.0).round();
-  height - 1.5 - (height - 3.0) * (share * steps).round() / steps
+fn line_at(height: f32, share: f32) -> f32 {
+  height - 1.0 - (height - 3.0) * share
 }
 
 /// Two hosts whose CPU never moves, at 30% and 60%. Neither has a GPU, and their names fill a few lines.
@@ -145,10 +141,10 @@ fn it_marks_the_lines_of_a_graph_that_grew() {
   let mut stage = Stage::with_size(1300.0, 1500.0, steady_hosts());
   stage.drag("GPU", "Right: CPU", "");
   let mut heights = Vec::new();
-  for style in ["Smooth", "Pixel"] {
+  for smoothing in ["Off", "High"] {
     stage.press(&["o"]);
     stage.turn_options(OptionsPage::Graphs);
-    stage.click(SharedString::from(format!("Graph style: {style}")));
+    stage.click(SharedString::from(format!("Graph smoothing: {smoothing}")));
     stage.press(&["m"]);
     for width in [1300.0, 800.0] {
       stage.resize(width, 1500.0);
@@ -162,13 +158,16 @@ fn it_marks_the_lines_of_a_graph_that_grew() {
         let nearest = tip.split("; ").find(|line| line.ends_with(", nearest"));
         assert!(
           nearest.is_some_and(|line| line.contains(name)),
-          "{width} {style}: {tip}"
+          "{width} {smoothing}: {tip}"
         );
         let square = f32::from(stage.area("tip-nearest").center().y - area.top());
-        let line = line_at(height, share, style);
-        assert!((square - line).abs() < 1.0, "{width} {style}: {square} is not {line}");
+        let line = line_at(height, share);
+        assert!(
+          (square - line).abs() < 1.0,
+          "{width} {smoothing}: {square} is not {line}"
+        );
       }
-      stage.save(&format!("rows-tip-{style}-{width}"));
+      stage.save(&format!("rows-tip-{smoothing}-{width}"));
     }
   }
   assert!(

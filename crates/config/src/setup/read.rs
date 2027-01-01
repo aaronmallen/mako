@@ -354,6 +354,8 @@ mod tests {
       input["mako"] = json!("26.1.1");
       let options = parse(&input).unwrap().options;
       assert_eq!(options.units, None);
+      // The file has a `graph_style`, which means nothing now.
+      assert_eq!(options.graph_smoothing, None);
       assert_eq!(options.overview.unwrap().rows()[0][0], Metric::ALL);
       let mut windows = vec![0xef, 0xbb, 0xbf];
       windows.extend(std::str::from_utf8(SAVED).unwrap().replace('\n', "\r\n").as_bytes());

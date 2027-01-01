@@ -444,10 +444,10 @@ fn it_shows_latency_in_the_past_independently_of_the_last_reply() {
     stage.save(&format!("latency-{name}"));
     stage.press(&["o"]);
     stage.turn_options(OptionsPage::Graphs);
-    stage.click("Graph style: Pixel");
+    stage.click("Graph smoothing: High");
     stage.press(&["m"]);
     stage.click("Latency");
-    stage.save(&format!("latency-pixel-{name}"));
+    stage.save(&format!("latency-high-{name}"));
     let chart = stage.center("chart-Latency".into());
     stage.pointer(chart, false, false);
     assert_eq!(stage.label("legend-old").unwrap(), "old, Latency 23 ms, line shown");

@@ -705,15 +705,16 @@ pub mod tests {
       }
 
       #[test]
-      fn it_draws_smooth_graphs_until_the_file_says_otherwise() {
-        let (_directory, file) = file("redraw = '5s' # slow\n");
+      fn it_smooths_graphs_and_ignores_the_style_of_an_older_mako() {
+        let (_directory, file) = file("graph_style = '16-bit' # old\n");
         let before = file.load().unwrap();
-        assert_eq!(before.graph_style(), crate::GraphStyle::Smooth);
-        let after = before.clone().with_graph_style(crate::GraphStyle::SixteenBit);
+        assert_eq!(before, Settings::default());
+        assert_eq!(before.graph_smoothing(), crate::GraphSmoothing::Medium);
+        let after = before.clone().with_graph_smoothing(crate::GraphSmoothing::Off);
         file.save(&before, &after).unwrap();
         assert_eq!(
           std::fs::read_to_string(file.path()).unwrap(),
-          "redraw = '5s' # slow\ngraph_style = \"16-bit\"\n"
+          "graph_style = '16-bit' # old\ngraph_smoothing = \"off\"\n"
         );
         assert_eq!(file.load().unwrap(), after);
       }

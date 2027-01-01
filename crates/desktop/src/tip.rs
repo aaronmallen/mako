@@ -252,8 +252,6 @@ fn values(
 
 #[cfg(test)]
 mod tests {
-  use mako_config::GraphStyle;
-
   use super::*;
 
   const FRAME: Frame = Frame {
@@ -265,8 +263,6 @@ mod tests {
     },
     height: 103.0,
     rows: 2,
-    steps: 10.0,
-    style: GraphStyle::Smooth,
   };
 
   /// Lines with these values, on a graph whose top is 100.
