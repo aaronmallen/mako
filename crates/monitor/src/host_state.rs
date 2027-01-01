@@ -17,6 +17,9 @@ use crate::approval::{Approval, Link, LostApproval, Offering};
 /// How long an agent may take to confirm an order.
 const ANSWER_PATIENCE: Duration = Duration::from_secs(10);
 
+/// How many interfaces that are gone keep their totals, in case they come back. Containers bring a new name each time.
+const KEPT_INTERFACES: usize = 64;
+
 pub const LIVE_WINDOW_MS: i64 = 120_000;
 
 /// Counts a rate for at most this long, so a gap does not add traffic nobody measured.
@@ -99,6 +102,8 @@ pub struct HostState {
   pub(crate) agent: Option<Agent>,
   #[getset(get = "pub")]
   detail: String,
+  /// The interfaces with a total that are gone now, the one that went first at the front.
+  gone: VecDeque<String>,
   #[getset(get = "pub")]
   pub(crate) host: Host,
   /// Whether this connection has not yet said anything about an update.
@@ -134,6 +139,7 @@ impl HostState {
         SourceType::Local => "waiting for first reading".into(),
         SourceType::Agent | SourceType::Ssh | SourceType::TrueNas => "waiting for first contact".into(),
       },
+      gone: VecDeque::new(),
       host,
       is_update_awaited: false,
       last_seen,
@@ -466,9 +472,24 @@ impl HostState {
     if let Some(before) = self.samples.back() {
       let seconds = (at - before.at).clamp(0, LONGEST_STEP_MS) as f64 / 1000.0;
       for interface in snapshot.interfaces() {
-        let (down, up) = self.totals.entry(interface.name().clone()).or_default();
-        *down += interface.download() * seconds;
-        *up += interface.upload() * seconds;
+        let (down, up) = (interface.download() * seconds, interface.upload() * seconds);
+        if let Some(total) = self.totals.get_mut(interface.name()) {
+          *total = (total.0 + down, total.1 + up);
+        } else {
+          self.totals.insert(interface.name().clone(), (down, up));
+        }
+      }
+      let is_here = |name: &String| snapshot.interfaces().iter().any(|interface| interface.name() == name);
+      self.gone.retain(|name| !is_here(name));
+      let left = before
+        .interfaces
+        .iter()
+        .map(Interface::name)
+        .filter(|name| !is_here(name));
+      self.gone.extend(left.cloned());
+      let surplus = self.gone.len().saturating_sub(KEPT_INTERFACES);
+      for name in self.gone.drain(..surplus) {
+        self.totals.remove(&name);
       }
     }
     let live = Arc::make_mut(&mut self.live);
@@ -571,6 +592,30 @@ mod tests {
           }
           assert!((state.totals()["eth0"].0 - 6000.0).abs() < 1e-6, "{:?}", state.totals());
         }
+      }
+
+      #[test]
+      fn it_drops_the_totals_of_the_interfaces_that_went_first() {
+        let mut state = state();
+        let mut second = 0;
+        let mut read = |state: &mut HostState, names: &[&str]| {
+          second += 1;
+          let interfaces = names.iter().map(|name| Interface::new(*name, 1.0, 2.0)).collect();
+          let snapshot = Snapshot::default().with_at(second * 1000).with_interfaces(interfaces);
+          state.apply(&Event::Snapshot(Box::new(snapshot)));
+        };
+        read(&mut state, &["eth0", "back"]);
+        for number in 0..500 {
+          let name = format!("veth{number}");
+          // One of them comes and goes, and so is never among those that went first.
+          let names = ["eth0", &name, "back"];
+          read(&mut state, if number % 50 == 0 { &names } else { &names[..2] });
+        }
+        assert_eq!(state.totals()["eth0"], (500.0, 1000.0));
+        assert_eq!(state.totals()["back"], (10.0, 20.0));
+        // Those two, the newest name, and the ones that are gone and not "back".
+        assert_eq!(state.totals().len(), KEPT_INTERFACES + 2);
+        assert!(state.totals().contains_key("veth499") && !state.totals().contains_key("veth400"));
       }
 
       #[test]
