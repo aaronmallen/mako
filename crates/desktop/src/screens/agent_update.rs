@@ -7,7 +7,7 @@ use gpui_kit::{
   StatefulInteractiveElement, Styled, TestSupportExt, base::A11yDisabledExt, div, prelude::FluentBuilder, px, relative,
 };
 use mako_model::UpdateOrders;
-use mako_monitor::{AgentUpdate, HostState, Status};
+use mako_monitor::{AgentUpdate, HostState, NoOrder, Status};
 use mako_sources::Error;
 
 use crate::{
@@ -154,6 +154,12 @@ impl Mako {
           format!("It stopped to restart{since} and has not answered since. Check the host."),
         )
       }
+      AgentUpdate::NotSent => Notice::new(
+        Tone::Bad,
+        "not sent",
+        "Mako did not send the order to update",
+        NoOrder::NotApproved.to_string(),
+      ),
       AgentUpdate::Restarting => {
         Notice::new(Tone::Busy, "restarting…", "The agent is restarting…", "").with_press(Press::Busy)
       }
@@ -261,7 +267,9 @@ impl Mako {
 
   /// Sends the order to update to the agent of a host. The screens show how that goes, also while Mako is paused.
   pub(crate) fn order_update(&mut self, name: &str, cx: &mut Context<Self>) {
-    self.monitor.update_agent(name);
+    if let Err(why) = self.monitor.update_agent(name) {
+      log::info!("{name}: no order to update went out: {why}");
+    }
     self.follow_agents(cx);
     cx.notify();
   }
@@ -362,7 +370,7 @@ impl Notice {
 
   fn with_reason(self, reason: &str) -> Self {
     Self {
-      reason: Some(reason.to_owned()),
+      reason: Some(reason.to_owned()).filter(|reason| !reason.is_empty()),
       ..self
     }
   }

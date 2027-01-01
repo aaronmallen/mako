@@ -14,6 +14,7 @@ const HOUR: i64 = 3_600_000;
 pub(super) fn greeting(looks: Option<bool>, orders: Option<UpdateOrders>) -> Event {
   Event::Agent {
     changes: mpsc::unbounded_channel().0,
+    guards: false,
     looks,
     offer: None,
     order: mpsc::unbounded_channel().0,

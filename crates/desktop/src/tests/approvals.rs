@@ -113,6 +113,7 @@ pub fn agent(name: &str, is_approved: bool, version: &str, offer: Option<Offer>,
   let mut state = HostState::new(host, None, Vec::new());
   state.apply(&Event::Agent {
     changes: mpsc::unbounded_channel().0,
+    guards: false,
     looks: None,
     offer,
     order: mpsc::unbounded_channel().0,

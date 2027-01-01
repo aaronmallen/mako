@@ -15,16 +15,54 @@ pub enum Approval {
   NotKnown,
 }
 
+/// Where more than the basics of a host stand: its processes, containers, docs and change log, readings faster than once
+/// a second, and the order to update. What the agent sends says nothing about it, since something from before the end of
+/// an approval can arrive late.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Details {
+  /// The agent keeps them from this Mako, and the approval says why. That is `NotKnown` when the agent does not answer
+  /// the proof. What came before stays.
+  HeldBack,
+  /// The agent has not said on this connection whether this Mako may have them, or there is no connection.
+  NotDecided,
+  /// The agent approved this Mako.
+  Open,
+  /// The agent gives them to anyone who can reach it, as every older one does.
+  Unguarded,
+}
+
 /// What this connection with an agent said about approval. A new connection starts with nothing.
 #[derive(Clone, Debug, Default)]
 pub struct Link {
+  /// Whether the agent guards the details, once it has greeted Mako.
+  guards: Option<bool>,
   offer: Option<Option<Offer>>,
   requests: ProtectedRequests,
   said: Option<Heard>,
 }
 
 impl Link {
-  pub fn greet(&mut self, offer: Option<Offer>, requests: &ProtectedRequests) {
+  /// Where the details stand for a host with this approval.
+  pub const fn details(&self, approval: &Approval) -> Details {
+    match (self.guards, approval) {
+      (None, _) => Details::NotDecided,
+      // Whatever another agent says about itself, it is not the one that approved this Mako.
+      (
+        _,
+        Approval::Lost(LostApproval::CertificateChanged {
+          ..
+        }),
+      ) => Details::HeldBack,
+      (Some(false), _) => Details::Unguarded,
+      (Some(true), Approval::Approved) => Details::Open,
+      (Some(true), Approval::NotKnown) if self.said.is_none() => Details::NotDecided,
+      // Without an approval Mako sends no proof, so there is nothing to wait for.
+      (Some(true), Approval::Lost(_) | Approval::Never | Approval::NotKnown) => Details::HeldBack,
+    }
+  }
+
+  pub fn greet(&mut self, guards: bool, offer: Option<Offer>, requests: &ProtectedRequests) {
+    self.guards = Some(guards);
     self.offer = Some(offer);
     self.requests = requests.clone();
   }
@@ -78,6 +116,7 @@ impl Link {
       Heard::KeyMissing(KeyMissing::Locked(reason)) => LostApproval::KeyringLocked(reason),
       Heard::KeyMissing(KeyMissing::None) => LostApproval::NoKey,
       Heard::KeyMissing(KeyMissing::Other) => LostApproval::AnotherKey,
+      Heard::NoAnswer => return Approval::NotKnown,
       Heard::NotApproved => LostApproval::NotListed,
       Heard::NotOffered | Heard::OldTls => LostApproval::Unavailable,
       Heard::OldAgent => LostApproval::OldAgent,

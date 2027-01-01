@@ -188,6 +188,23 @@ mod tests {
       }
 
       #[test]
+      fn it_says_the_same_of_an_agent_that_sends_only_the_basics() {
+        let agent = agent(UpdateOrders::Accepted);
+        let process = mako_model::Process::new(7, "sshd", "sam", 1.0, 2);
+        let whole = Snapshot::default()
+          .with_can_need_action(true)
+          .with_containers(Some(Vec::new()))
+          .with_load(Some([1.0, 1.0, 1.0]))
+          .with_tasks(Tasks::Processes(vec![process]));
+        let reports = [whole.basics(), whole].map(|snapshot| {
+          let mut counts = Counts::default();
+          counts.take(&snapshot, Some(&agent));
+          counts.reports(Some(&agent))
+        });
+        assert_eq!(reports[0], reports[1]);
+      }
+
+      #[test]
       fn it_waits_for_the_app_list_of_truenas() {
         for (can_need_action, needs_action) in [(false, Reported::No), (true, Reported::Yes)] {
           let mut counts = Counts::default();

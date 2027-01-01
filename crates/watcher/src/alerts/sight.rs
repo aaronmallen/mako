@@ -306,6 +306,75 @@ fn timed(value: Option<f64>, limit: f64, minutes: u32, trouble: Trouble) -> Sigh
 mod tests {
   use super::*;
 
+  mod all {
+    use mako_model::{Gpu, Memory, Process, Volume};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    /// An agent keeps all but the basics from the watcher, which proves no key.
+    #[test]
+    fn it_needs_only_the_basics_of_an_agent() {
+      let agent = Agent {
+        orders: Some(UpdateOrders::Accepted),
+        version: "26.12.2".into(),
+      };
+      let whole = Snapshot::default()
+        .with_apps_known(true)
+        .with_can_need_action(true)
+        .with_containers(Some(vec![App::default().with_name("photos".into())]))
+        .with_cpu(99.0)
+        .with_cpu_temperature(Some(90.0))
+        .with_gpus(vec![Gpu::new("gpu", 80.0).with_temperature(Some(91.0))])
+        .with_load(Some([9.0, 9.0, 9.0]))
+        .with_memory(Memory::default().with_used(3).with_total(4))
+        .with_tasks(Tasks::Processes(vec![Process::new(7, "sshd", "sam", 1.0, 2)]))
+        .with_volumes(vec![Volume::new("tank", 95, 100)]);
+      let basics = whole.basics();
+      assert!(basics.tasks_withheld() && basics != whole);
+      let metric = |metric| Condition::Metric {
+        limit: 1.0,
+        metric,
+        minutes: 1,
+      };
+      let temperature = |sensor| Condition::Temperature {
+        limit: 1.0,
+        minutes: 1,
+        sensor,
+      };
+      let conditions = [
+        Condition::AppTrouble,
+        Condition::Disk {
+          limit: 1.0,
+        },
+        Condition::HostDown {
+          minutes: 1,
+        },
+        metric(RuleMetric::Cpu),
+        metric(RuleMetric::Download),
+        metric(RuleMetric::Gpu),
+        metric(RuleMetric::Latency),
+        metric(RuleMetric::Load),
+        metric(RuleMetric::Memory),
+        metric(RuleMetric::Upload),
+        temperature(Sensor::Cpu),
+        temperature(Sensor::Gpu),
+        Condition::Update,
+      ];
+      for condition in conditions {
+        let sights = [&whole, &basics].map(|snapshot| {
+          let facts = Facts {
+            agent: Some(&agent),
+            newest: Some("26.12.9"),
+            snapshot,
+          };
+          all(condition, facts)
+        });
+        assert_eq!(sights[0], sights[1], "{condition:?}");
+      }
+    }
+  }
+
   mod metric_value {
     use mako_model::{Gpu, Interface, Memory};
     use pretty_assertions::assert_eq;

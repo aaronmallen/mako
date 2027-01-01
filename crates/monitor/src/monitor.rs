@@ -24,7 +24,8 @@ use tokio::{
 use zeroize::Zeroizing;
 
 use crate::{
-  AgentPage, Approval, Docs, HostState, LIVE_WINDOW_MS, LogOf, Offering, SeenApproval, Status, Watcher, Windows,
+  AgentPage, Approval, Docs, HostState, LIVE_WINDOW_MS, LogOf, NoOrder, Offering, SeenApproval, Status, Watcher,
+  Windows,
   changes::{Guard, lock},
   docs::{Keeper, read_record},
   give_up::{PATIENCE, Telling, left_behind},
@@ -661,13 +662,13 @@ impl Monitor {
     self.change(|| self.trust(name, fingerprint))
   }
 
-  /// Tells the agent of a host to update, and returns whether it did. It sends nothing to a host that is not connected,
-  /// that takes no order or that updates already. `hosts` shows how it goes.
-  pub fn update_agent(&self, name: &str) -> bool {
+  /// Tells the agent of a host to update, or says why it did not. Every order goes through here, for one host or for
+  /// many, and none goes to an agent that guards the host and has not approved this Mako. `hosts` shows how it goes.
+  pub fn update_agent(&self, name: &str) -> Result<(), NoOrder> {
     let watches = self.watches();
     let mut states = watches.iter().map(|watch| lock(&watch.state));
     let state = states.find(|state| state.host().name() == name);
-    state.is_some_and(|mut state| state.order_update(Instant::now()))
+    state.ok_or(NoOrder::NotConnected)?.order_update(Instant::now())
   }
 
   pub fn update_settings(&self, change: impl FnOnce(Settings) -> Settings) -> Result<Settings, Error> {
@@ -927,6 +928,7 @@ impl Monitor {
             }
             | Event::Approval(_)
             | Event::Connected(_)
+            | Event::OrderDropped
             | Event::Update(_) => Ok(()),
             Event::CertificateChanged {
               ..
@@ -1261,7 +1263,7 @@ pub mod tests {
     };
 
     use super::*;
-    use crate::LostApproval;
+    use crate::{Details, LostApproval};
 
     static LOG: Mutex<String> = Mutex::new(String::new());
 
@@ -1334,6 +1336,13 @@ pub mod tests {
         wait(&format!("{name}: never approved"), || {
           let state = self.state(name);
           state.approval() == Some(Approval::Approved) && state.host().approval() == Some(known)
+        });
+      }
+
+      /// Waits until the details of a host stand like this.
+      pub fn until_details(&self, name: &str, expected: Details) {
+        wait(&format!("{name}: never {expected:?}"), || {
+          self.state(name).details() == Some(expected)
         });
       }
 
@@ -2243,6 +2252,76 @@ pub mod tests {
         agent.look(look(4), []);
         lab.wait_for_log("other/box", "tool-6");
         assert_eq!(lab.log("other/box"), text);
+      }
+
+      /// The docs go on where they were, and say nothing about the time between.
+      #[test]
+      fn it_changes_nothing_while_an_agent_holds_its_docs_back() {
+        let lab = super::Lab::new();
+        let docs = tempfile::tempdir().unwrap();
+        let folder = Some(docs.path().to_owned());
+        lab
+          .monitor
+          .update_settings(|settings| settings.with_docs(folder))
+          .unwrap();
+        let file = |name: &str| std::fs::read_to_string(docs.path().join("box").join(name)).unwrap_or_default();
+        let look = |hour: i64, kernel: &str| {
+          let facts = Facts::default().with_kernel(Part::Read(kernel.into()));
+          Look::new(hour * 3_600_000, Inventory::default().with_facts(facts))
+        };
+        let agent = lab.agent();
+        {
+          let mut script = agent.script();
+          (script.guards, script.looks) = (true, Some(true));
+        }
+        agent.look(look(2, "6.1"), [entry(1), entry(2)]);
+        let known = agent.approve(lab.key.public());
+        lab.add_with("box", &agent, Some(known));
+        lab.monitor.wait_until("the docs", || {
+          file("facts.md").contains("6.1") && file("log.md").contains("tool-2")
+        });
+        let notes = lab.monitor.notes("box").unwrap();
+        lab.monitor.save_notes("box", &notes, "Mine.").unwrap();
+        let host = lab.state("box").host().clone();
+        let saved = || {
+          let looked = looks::load(&lab.monitor.store, &host).unwrap();
+          let files = ["facts.md", "log.md", "notes.md"].map(file);
+          (
+            looked.look().clone(),
+            files,
+            lab.monitor.store.changes("box").unwrap().len(),
+          )
+        };
+        let before = saved();
+        assert_eq!((&before.0, before.2), (&Some(look(2, "6.1")), 0));
+
+        agent.take_back();
+        lab.until_details("box", Details::HeldBack);
+        agent.look(look(3, "6.2"), [entry(3)]);
+        for connection in 2..4 {
+          agent.hang_up();
+          wait("no new connection", || {
+            let state = lab.state("box");
+            agent.script().histories.len() == connection && state.snapshot().is_some()
+          });
+          lab.until_details("box", Details::HeldBack);
+        }
+        assert_eq!(saved(), before);
+        assert!(lab.state("box").look().is_some());
+
+        agent.approve(lab.key.public());
+        lab.monitor.wait_until("the rest of the docs", || {
+          file("facts.md").contains("6.2") && file("log.md").contains("tool-3")
+        });
+        for number in 1..=3 {
+          assert_eq!(file("log.md").matches(&format!("tool-{number}")).count(), 1);
+        }
+        assert_eq!(agent.script().wanted, [None, Some("a1-2".into())]);
+        assert_eq!(saved().2, 0);
+        // The thread of the docs did all from before by now, and added nothing of its own.
+        let log = lab.monitor.log(&LogOf::Host("box".into()), None).unwrap().unwrap().1;
+        assert_eq!(log.items.len(), 3);
+        assert!(file("notes.md").contains("Mine."));
       }
 
       #[test]
@@ -4510,7 +4589,7 @@ pub mod tests {
 
         /// Sends the order and waits until the agent has it.
         fn order(&self, count: usize) {
-          assert!(self.monitor.update_agent("box"));
+          assert_eq!(self.monitor.update_agent("box"), Ok(()));
           wait("no order", || self.agent.script().orders == count);
         }
 
@@ -4581,17 +4660,19 @@ pub mod tests {
           let presses = [(); 2].map(|()| scope.spawn(|| lab.monitor.update_agent("box")));
           presses.map(|press| press.join().unwrap())
         });
-        assert_eq!(sent.iter().filter(|is_sent| **is_sent).count(), 1);
+        assert_eq!(sent.iter().filter(|sent| sent.is_ok()).count(), 1);
         assert_eq!(lab.update(), Some(AgentUpdate::Sent));
         lab.agent.say(1, UpdateState::Installing);
         lab.until(&AgentUpdate::Installing);
         wait("the other Mako sees nothing", || others() == AgentUpdate::Installing);
-        assert!(!lab.monitor.update_agent("box") && !other.update_agent("other"));
+        for sent in [lab.monitor.update_agent("box"), other.update_agent("other")] {
+          assert_eq!(sent, Err(NoOrder::Updating));
+        }
         lab.agent.leave();
         lab.until(&AgentUpdate::Restarting);
         wait("the other Mako sees no restart", || others() == AgentUpdate::Restarting);
         assert!(matches!(lab.monitor.hosts()[0].status(), Status::Restarting(_)));
-        assert!(!lab.monitor.update_agent("box"));
+        assert_eq!(lab.monitor.update_agent("box"), Err(NoOrder::NotConnected));
         lab.agent.return_as(NEW);
         lab.until(&AgentUpdate::None);
         assert_eq!(lab.version().as_deref(), Some(NEW));
@@ -4606,7 +4687,7 @@ pub mod tests {
             lab.agent.script().is_away = false;
             lab.connected();
             if state == AgentUpdate::Sent {
-              assert!(lab.monitor.update_agent(name));
+              assert_eq!(lab.monitor.update_agent(name), Ok(()));
             } else {
               lab.agent.say(1, UpdateState::Installing);
               lab.until(&AgentUpdate::Installing);
@@ -4677,6 +4758,48 @@ pub mod tests {
         }
       }
 
+      /// As somebody does who updates every agent at once.
+      #[test]
+      fn it_passes_over_a_host_that_has_not_approved_this_mako_and_says_so() {
+        let lab = super::Lab::new();
+        let add = |name: &str, guards: bool, is_approved: bool| {
+          let agent = lab.agent();
+          {
+            let mut script = agent.script();
+            (script.answer, script.guards) = (Some(UpdateOrders::Accepted), guards);
+          }
+          let known = is_approved.then(|| agent.approve(lab.key.public()));
+          lab.add_with(name, &agent, known);
+          agent
+        };
+        let agents = [
+          add("approved", true, true),
+          add("held back", true, false),
+          add("older", false, false),
+        ];
+        lab.until_details("approved", Details::Open);
+        lab.until_details("held back", Details::HeldBack);
+        lab.until_details("older", Details::Unguarded);
+        wait("offline", || lab.monitor.hosts().iter().all(HostState::is_online));
+        let order = || ["approved", "held back", "older"].map(|name| lab.monitor.update_agent(name));
+        assert_eq!(order(), [Ok(()), Err(NoOrder::NotApproved), Ok(())]);
+        wait("no order", || [0, 2].iter().all(|at| agents[*at].script().orders == 1));
+        for agent in &agents {
+          agent.say(1, UpdateState::Newest);
+        }
+        let is_done = |name: &str| !lab.state(name).agent().as_ref().unwrap().is_updating();
+        wait("still updating", || is_done("approved") && is_done("older"));
+        agents[0].take_back();
+        lab.until_details("approved", Details::HeldBack);
+        assert_eq!(order(), [Err(NoOrder::NotApproved), Err(NoOrder::NotApproved), Ok(())]);
+        wait("no order", || agents[2].script().orders == 2);
+        assert_eq!([0, 1].map(|at| agents[at].script().orders), [1, 0]);
+
+        // Nobody knows yet whether it still approves this Mako.
+        lab.monitor.set_collecting(false);
+        assert_eq!(lab.monitor.update_agent("approved"), Err(NoOrder::NotDecided));
+      }
+
       #[test]
       fn it_reads_an_agent_at_the_first_release_and_connects_once_that_is_updated() {
         let lab = Lab::new(None);
@@ -4701,16 +4824,17 @@ pub mod tests {
           let hosts = lab.monitor.hosts();
           assert_eq!(hosts[0].agent().as_ref().unwrap().orders(), answer);
           assert_eq!(lab.version().as_deref(), Some(OLD));
-          assert!(!lab.monitor.update_agent("box") && !lab.monitor.update_agent("nobody"));
+          assert_eq!(lab.monitor.update_agent("box"), Err(NoOrder::NotTaken));
+          assert_eq!(lab.monitor.update_agent("nobody"), Err(NoOrder::NotConnected));
         }
         let lab = Lab::new(Some(UpdateOrders::Accepted));
         let pi = Host::new("pi", "127.0.0.1:1", SourceType::Ssh).unwrap();
         lab.monitor.add_host(pi, "").unwrap();
-        assert!(!lab.monitor.update_agent("pi"));
+        assert_eq!(lab.monitor.update_agent("pi"), Err(NoOrder::NotConnected));
         assert!(lab.monitor.hosts()[1].agent().is_none());
         lab.agent.leave();
         wait("still online", || !lab.monitor.hosts()[0].is_online());
-        assert!(!lab.monitor.update_agent("box"));
+        assert_eq!(lab.monitor.update_agent("box"), Err(NoOrder::NotConnected));
         assert_eq!(lab.agent.script().orders, 0);
       }
 
@@ -4822,6 +4946,53 @@ pub mod tests {
         agent.script().offer = Some(Offer::Offered);
         agent.hang_up();
         lab.until_approved("box", &again);
+      }
+
+      /// Only an agent that says that it does not look makes Mako forget the last look.
+      #[test]
+      fn it_follows_the_details_and_keeps_the_look_whatever_happens_to_the_approval() {
+        let lab = Lab::new();
+        let agent = lab.agent();
+        agent.script().guards = true;
+        agent.look(look("6.1"), []);
+        let known = agent.approve(lab.key.public());
+        lab.add_with("box", &agent, Some(known));
+        let check = |details: Details, connections: usize| {
+          lab.until_details("box", details);
+          wait("no stats", || lab.state("box").snapshot().is_some());
+          wait("no look", || lab.state("box").look().is_some());
+          let state = lab.state("box");
+          assert!(state.is_online() && !state.is_slow());
+          assert_eq!(agent.script().histories.len(), connections);
+          wait("the look is not saved", || {
+            looks::load(&lab.monitor.store, state.host()).unwrap().look().is_some()
+          });
+        };
+        check(Details::Open, 1);
+        agent.take_back();
+        check(Details::HeldBack, 1);
+        agent.approve(lab.key.public());
+        check(Details::Open, 1);
+        let again = |connections: usize| {
+          agent.hang_up();
+          wait("no new connection", || agent.script().histories.len() == connections);
+        };
+        lab.lose_key();
+        again(2);
+        check(Details::HeldBack, 2);
+        *lock(&lab.keyring.own_key) = Some(lab.key.to_text().to_string());
+        again(3);
+        check(Details::Open, 3);
+        // The same agent in an older version, and the newer one again.
+        agent.script().guards = false;
+        again(4);
+        check(Details::Unguarded, 4);
+        agent.script().guards = true;
+        again(5);
+        check(Details::Open, 5);
+        agent.change_certificate();
+        again(6);
+        check(Details::HeldBack, 6);
       }
 
       #[test]

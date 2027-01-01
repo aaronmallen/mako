@@ -17,8 +17,11 @@ use mako_model::{
 use rustls::{ConnectionCommon, ProtocolVersion};
 use tokio::{
   sync::{mpsc, oneshot},
-  time::timeout,
+  time::{Instant, sleep_until, timeout},
 };
+
+/// How long an agent may take to say what it makes of a proof.
+const ANSWER_PATIENCE: Duration = Duration::from_secs(10);
 
 /// What stands between Mako and the approval of an agent. An agent that approved this Mako gives one on each connection.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -29,6 +32,8 @@ pub enum Approval {
   CertificateChanged { known: String, presented: String },
   /// There is no key to prove who this Mako is, so Mako sent no proof.
   KeyMissing(KeyMissing),
+  /// The agent has not said for a while what it makes of the proof. It still can.
+  NoAnswer,
   /// The agent does not list this Mako any more.
   NotApproved,
   /// The agent knows approval and cannot offer it now.
@@ -145,6 +150,8 @@ impl Default for ProtectedRequests {
 
 /// What one connection with an agent knows about the approval.
 pub struct Session {
+  /// When Mako stops to wait for the answer to its proof.
+  answer_by: Option<Instant>,
   /// The approval that the agent named on this connection.
   approved: Option<ApprovalId>,
   /// The bytes that belong to this connection alone, or nothing on a TLS that has none.
@@ -171,6 +178,7 @@ impl Session {
       (known, is_same)
     });
     Self {
+      answer_by: None,
       approved: None,
       connection,
       errands,
@@ -208,6 +216,11 @@ impl Session {
     }
   }
 
+  /// Whether the agent said last on this connection that it approves this Mako.
+  pub const fn is_approved(&self) -> bool {
+    self.approved.is_some()
+  }
+
   /// Whether another agent approved this Mako than the one at the other end. It then gets nothing that names this Mako.
   pub fn is_other_agent(&self) -> bool {
     matches!(self.known, Some((_, false)))
@@ -221,6 +234,10 @@ impl Session {
           self.key = None;
           return self.prove(key.unwrap_or_else(|| Err(KeyMissing::Locked("the keyring stopped".into()))))
             .map_err(Approval::KeyMissing);
+        }
+        () = sleep_until(self.answer_by.unwrap_or_else(Instant::now)), if self.answer_by.is_some() => {
+          self.answer_by = None;
+          return Err(Approval::NoAnswer);
         }
         // This session holds a sender itself, so the channel never closes.
         Some(errand) = self.errands.recv() => if let Some(request) = self.take(errand) {
@@ -249,6 +266,7 @@ impl Session {
       // Mako sends one proof, so no agent has a reason to say this. The first proof still counts.
       Standing::SecondProof => return None,
     };
+    self.answer_by = None;
     self.is_known = matches!(standing, Standing::Approved { .. } | Standing::NotApproved);
     self.approved = match approval {
       Approval::Approved(id) => Some(id),
@@ -269,6 +287,7 @@ impl Session {
     let proof = key
       .prove(Purpose::Connect, connection)
       .map_err(|_| KeyMissing::Damaged)?;
+    self.answer_by = Some(Instant::now() + ANSWER_PATIENCE);
     self.is_proven = true;
     Ok(Request::Prove {
       key: *key.public(),
@@ -652,6 +671,38 @@ mod tests {
             .all(|(heard, start)| heard.starts_with(start))
         );
         assert_eq!(*lab.asked.lock().unwrap(), 1);
+      }
+    }
+
+    mod next {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[tokio::test(start_paused = true)]
+      async fn it_waits_only_so_long_for_the_answer_to_its_proof() {
+        let key = Key::random().unwrap();
+        let (seed, public) = (key.to_text(), key.public().id());
+        let known = KnownAgent {
+          certificate: "71".repeat(32).try_into().unwrap(),
+          id: ApprovalId::random().unwrap(),
+          key: public,
+        };
+        let id = known.id;
+        let mut session = Session::new(Some(known), Some(&"71".repeat(32)), Some([1; 32]));
+        let ask = AskKey::new(move || Ok(seed.parse().unwrap()));
+        assert_eq!(session.greet(Some(Offer::Offered), &ask), None);
+        assert!(matches!(session.next().await, Ok(Request::Prove { .. })));
+        // No agent has a reason to say this, and it is no answer.
+        assert_eq!(session.stand(Standing::SecondProof), None);
+        let next = timeout(LONG, session.next()).await.unwrap();
+        assert_eq!(next.err(), Some(Approval::NoAnswer));
+        let approved = Standing::Approved {
+          id,
+        };
+        assert_eq!(session.stand(approved), Some(Approval::Approved(id)));
+        // It waits for nothing more.
+        assert!(timeout(ANSWER_PATIENCE * 2, session.next()).await.is_err());
       }
     }
 

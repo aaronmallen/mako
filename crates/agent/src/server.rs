@@ -3260,7 +3260,7 @@ mod tests {
 
         lab.releases.offer("99.9.9", NEW, Fault::None);
         std::fs::remove_file(lab.folder.path().join("mako-agent")).unwrap();
-        assert!(makos[0].update_agent("box"));
+        assert_eq!(makos[0].update_agent("box"), Ok(()));
         all(&AgentUpdate::Failed(
           "The agent cannot put the new version in its place.".into(),
         ));
@@ -3273,7 +3273,7 @@ mod tests {
         .unwrap();
         lab.releases.hold();
         // The other one tries again.
-        assert!(makos[1].update_agent("box"));
+        assert_eq!(makos[1].update_agent("box"), Ok(()));
         all(&AgentUpdate::Installing);
         lab.releases.let_go();
         all(&AgentUpdate::Restarting);

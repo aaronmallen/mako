@@ -12,7 +12,7 @@ use mako_model::{
 use mako_sources::{Approval as Heard, Event, ProtectedRequests, Stop};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::approval::{Approval, Link, LostApproval, Offering};
+use crate::approval::{Approval, Details, Link, LostApproval, Offering};
 
 /// How long an agent may take to confirm an order.
 const ANSWER_PATIENCE: Duration = Duration::from_secs(10);
@@ -63,8 +63,13 @@ impl Agent {
   /// Takes in what the agent says. `is_first` is set for the first words on a connection, which can be old.
   fn hear(&mut self, update: &Update, is_first: bool) {
     let is_known = self.heard.as_ref() == Some(update);
+    // The reason can differ, since only an approved Mako hears it. A new try has a new number.
+    let is_same_failure = self.heard.as_ref().is_some_and(|heard| {
+      let have_failed = [heard, update].map(|update| matches!(update.state, UpdateState::Failed(_)));
+      heard.attempt == update.attempt && have_failed == [true; 2]
+    });
     self.heard = Some(update.clone());
-    if is_first && is_known && self.update == AgentUpdate::NoAnswer {
+    if self.update == AgentUpdate::NoAnswer && (is_first && is_known || is_same_failure) {
       return;
     }
     self.update = match &update.state {
@@ -80,7 +85,7 @@ impl Agent {
 /// How the update of an agent goes, as Mako sees it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AgentUpdate {
-  /// The reason, as the agent gave it.
+  /// The reason, as the agent gave it. It is empty while Mako does not know whether the agent will tell it.
   Failed(String),
   Installing,
   /// The agent found nothing newer.
@@ -90,6 +95,8 @@ pub enum AgentUpdate {
   None,
   /// The agent went away to restart and is still gone.
   NotBack,
+  /// The approval ended before the order went out, so the agent has not had it.
+  NotSent,
   Restarting,
   /// The order is on its way.
   Sent,
@@ -178,6 +185,12 @@ impl HostState {
     }
   }
 
+  /// Where more than the basics of this host stand. Every other source than an agent has no such state. This is the one
+  /// place that decides it, for the screens, the docs and the order to update.
+  pub fn details(&self) -> Option<Details> {
+    Some(self.link.details(&self.approval()?))
+  }
+
   /// Takes over how the agent of this host does from a newer state of it, and leaves the readings as they are. It
   /// returns whether that changed anything.
   pub(crate) fn follow_agent(&mut self, newer: &Self) -> bool {
@@ -207,7 +220,8 @@ impl HostState {
   pub(crate) fn follow_approval(&mut self, newer: &Self) -> bool {
     let shown = |state: &Self| {
       let approval = state.host.approval().cloned();
-      (approval, state.approval(), state.offering(), state.unsaved)
+      let details = state.details();
+      (approval, state.approval(), details, state.offering(), state.unsaved)
     };
     if self.host.source() != newer.host.source() || shown(self) == shown(newer) {
       return false;
@@ -278,20 +292,27 @@ impl HostState {
     self.link.offering()
   }
 
-  /// Sends the order to update, if this host can take it now, and returns whether it did.
-  pub(crate) fn order_update(&mut self, now: Instant) -> bool {
+  /// Sends the order to update, or says why this host cannot take it now.
+  pub(crate) fn order_update(&mut self, now: Instant) -> Result<(), NoOrder> {
     self.settle(now);
-    let is_online = self.is_online();
-    let Some(agent) = &mut self.agent else {
-      return false;
-    };
-    let can_send = is_online && agent.orders == Some(UpdateOrders::Accepted) && !agent.is_updating();
-    if !can_send || agent.order.send(()).is_err() {
-      return false;
+    let (details, is_online) = (self.details(), self.is_online());
+    let agent = self.agent.as_mut().filter(|_| is_online).ok_or(NoOrder::NotConnected)?;
+    // An approval does not help an agent that takes no order, so that goes first.
+    if agent.orders != Some(UpdateOrders::Accepted) {
+      return Err(NoOrder::NotTaken);
     }
+    if agent.is_updating() {
+      return Err(NoOrder::Updating);
+    }
+    match details {
+      Some(Details::Open | Details::Unguarded) => {}
+      Some(Details::HeldBack) => return Err(NoOrder::NotApproved),
+      Some(Details::NotDecided) | None => return Err(NoOrder::NotDecided),
+    }
+    agent.order.send(()).map_err(|_| NoOrder::NotConnected)?;
     agent.since = now;
     agent.update = AgentUpdate::Sent;
-    true
+    Ok(())
   }
 
   /// The way to ask the agent for something that needs approval, while the approval holds.
@@ -392,6 +413,7 @@ impl HostState {
   fn apply_at(&mut self, event: &Event, now: Instant) {
     match event {
       Event::Agent {
+        guards,
         looks,
         offer,
         order,
@@ -401,7 +423,7 @@ impl HostState {
         ..
       } => {
         self.greet(order, *orders, version, now);
-        self.link.greet(*offer, protected);
+        self.link.greet(*guards, *offer, protected);
         if let Some(agent) = &mut self.agent {
           agent.looks = *looks;
         }
@@ -419,6 +441,16 @@ impl HostState {
             ..known.clone()
           };
           self.host = self.host.clone().with_approval(Some(known));
+        }
+        let details = self.details();
+        if let Some(agent) = &mut self.agent {
+          match (details, &agent.update) {
+            (Some(Details::HeldBack), AgentUpdate::Failed(reason)) if reason.is_empty() => {
+              agent.update = AgentUpdate::Failed(Update::KEPT_BACK.into());
+            }
+            (Some(Details::Open), AgentUpdate::NotSent) => agent.update = AgentUpdate::None,
+            _ => {}
+          }
         }
       }
       Event::CertificateChanged {
@@ -452,7 +484,9 @@ impl HostState {
             AgentUpdate::Sent => AgentUpdate::NoAnswer,
             update @ (AgentUpdate::NoAnswer | AgentUpdate::NotBack | AgentUpdate::Restarting) => update,
             // The agent says this again when it is back.
-            AgentUpdate::Failed(_) | AgentUpdate::Newest | AgentUpdate::None => AgentUpdate::None,
+            AgentUpdate::Failed(_) | AgentUpdate::Newest | AgentUpdate::None | AgentUpdate::NotSent => {
+              AgentUpdate::None
+            }
           };
           agent.update == AgentUpdate::Restarting
         });
@@ -484,6 +518,14 @@ impl HostState {
           .map(|look| Arc::new(Arc::unwrap_or_clone(look).with_at(*at)));
         self.look_failure = None;
       }
+      Event::OrderDropped => {
+        // The agent can update all the same, by the order of another Mako.
+        if let Some(agent) = &mut self.agent
+          && matches!(agent.update, AgentUpdate::NoAnswer | AgentUpdate::Sent)
+        {
+          agent.update = AgentUpdate::NotSent;
+        }
+      }
       Event::Slow => {
         self.is_slow = true;
         // Nobody knows whether the old numbers still hold.
@@ -492,9 +534,15 @@ impl HostState {
       Event::Snapshot(snapshot) => self.record(snapshot.as_ref().clone()),
       Event::KeyOwner(owner) => self.host = self.host.clone().with_key_owner(Some(owner.clone())),
       Event::Update(update) => {
+        let is_kept_back = matches!(&update.state, UpdateState::Failed(reason) if reason == Update::KEPT_BACK);
+        let mut update = update.clone();
+        // An approved Mako hears the reason next.
+        if is_kept_back && self.details() == Some(Details::NotDecided) {
+          update.state = UpdateState::Failed(String::new());
+        }
         let is_first = std::mem::take(&mut self.is_update_awaited);
         if let Some(agent) = &mut self.agent {
-          agent.hear(update, is_first);
+          agent.hear(&update, is_first);
         }
       }
       Event::AskingKeyOwner(_)
@@ -535,6 +583,24 @@ impl HostState {
   }
 }
 
+/// Why Mako sent no order to update.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum NoOrder {
+  #[error("The agent takes this order only from a Mako that somebody approved on its host.")]
+  NotApproved,
+  /// There is no connection, or no agent at all.
+  #[error("Mako is not connected to an agent on this host.")]
+  NotConnected,
+  /// It can work in a moment.
+  #[error("The agent has not said yet whether it approves this Mako.")]
+  NotDecided,
+  /// Updates are off, or the agent can take no order.
+  #[error("The agent takes no order to update.")]
+  NotTaken,
+  #[error("The agent updates already.")]
+  Updating,
+}
+
 /// The parts of a snapshot that a host view graphs and the history does not keep.
 #[derive(Clone, CopyGetters, Debug, Getters)]
 pub struct Sample {
@@ -571,12 +637,56 @@ pub enum Status {
 
 #[cfg(test)]
 mod tests {
-  use mako_model::Cause;
+  use mako_model::{Cause, Offer};
 
   use super::*;
 
   mod host_state {
+    use tokio::sync::mpsc::unbounded_channel;
+
     use super::*;
+
+    fn approved() -> Event {
+      Event::Approval(Heard::Approved(known().id))
+    }
+
+    fn gone() -> Event {
+      Event::Disconnected {
+        cause: Cause::NoAnswer,
+        reason: "closed".into(),
+        stop: None,
+      }
+    }
+
+    fn greeting(guards: bool) -> Event {
+      Event::Agent {
+        changes: unbounded_channel().0,
+        guards,
+        looks: Some(true),
+        offer: Some(Offer::Offered),
+        order: unbounded_channel().0,
+        orders: Some(UpdateOrders::Accepted),
+        protected: ProtectedRequests::default(),
+        version: "26.12.5".into(),
+      }
+    }
+
+    fn host(approval: Option<KnownAgent>) -> HostState {
+      let host = Host::new("pi", "pi.lan", SourceType::Agent).unwrap();
+      HostState::new(host.with_approval(approval), None, Vec::new())
+    }
+
+    fn known() -> KnownAgent {
+      KnownAgent {
+        certificate: "71".repeat(32).try_into().unwrap(),
+        id: "3fa9c21e".parse().unwrap(),
+        key: "01".repeat(32).try_into().unwrap(),
+      }
+    }
+
+    fn lost(why: Heard) -> Event {
+      Event::Approval(why)
+    }
 
     fn snapshot(at: i64, download: f64) -> Event {
       Event::Snapshot(Box::new(
@@ -703,6 +813,180 @@ mod tests {
       }
     }
 
+    mod details {
+      use mako_model::{Inventory, Process, Tasks};
+      use mako_sources::KeyMissing;
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_follows_each_word_of_the_agent_and_starts_anew_with_a_connection() {
+        let mut state = host(Some(known()));
+        assert_eq!(state.details(), Some(Details::NotDecided));
+        for (event, details) in [
+          (greeting(true), Details::NotDecided),
+          (Event::Connected("agent".into()), Details::NotDecided),
+          (approved(), Details::Open),
+          (lost(Heard::NotApproved), Details::HeldBack),
+          (approved(), Details::Open),
+          (gone(), Details::NotDecided),
+          // An older agent, and then a newer one, in its place.
+          (greeting(false), Details::Unguarded),
+          (lost(Heard::NotApproved), Details::Unguarded),
+          (gone(), Details::NotDecided),
+          (greeting(true), Details::NotDecided),
+          (lost(Heard::KeyMissing(KeyMissing::None)), Details::HeldBack),
+          (gone(), Details::NotDecided),
+          // This word comes before the greeting.
+          (
+            lost(Heard::CertificateChanged {
+              known: String::new(),
+              presented: String::new(),
+            }),
+            Details::NotDecided,
+          ),
+          (greeting(true), Details::HeldBack),
+          (gone(), Details::NotDecided),
+          (
+            lost(Heard::CertificateChanged {
+              known: String::new(),
+              presented: String::new(),
+            }),
+            Details::NotDecided,
+          ),
+          // Another agent can say what it likes.
+          (greeting(false), Details::HeldBack),
+          (gone(), Details::NotDecided),
+          (greeting(true), Details::NotDecided),
+          (lost(Heard::NoAnswer), Details::HeldBack),
+          (approved(), Details::Open),
+        ] {
+          let mut shown = state.clone();
+          let before = state.details();
+          state.apply(&event);
+          assert_eq!(state.details(), Some(details), "{event:?}");
+          // A paused window hears of it too.
+          assert!(shown.follow_approval(&state) || before == state.details());
+          assert_eq!(shown.details(), state.details());
+        }
+      }
+
+      #[test]
+      fn it_is_held_back_at_once_without_an_approval_and_when_the_key_is_another_one() {
+        let mut state = host(None);
+        assert_eq!(state.details(), Some(Details::NotDecided));
+        state.apply(&greeting(true));
+        assert_eq!(state.details(), Some(Details::HeldBack));
+        let mut state = host(Some(known()));
+        [greeting(true), approved()].iter().for_each(|event| state.apply(event));
+        state.compare_key(&"02".repeat(32).try_into().unwrap());
+        assert_eq!(state.details(), Some(Details::HeldBack));
+      }
+
+      #[test]
+      fn it_is_nothing_for_a_host_without_an_agent() {
+        assert_eq!(state().details(), None);
+      }
+
+      #[test]
+      fn it_takes_late_data_for_no_approval() {
+        let mut state = host(Some(known()));
+        let process = Process::new(7, "sshd", "sam", 1.0, 2);
+        let snapshot = Snapshot::default()
+          .with_at(1000)
+          .with_tasks(Tasks::Processes(vec![process]));
+        for event in [
+          greeting(true),
+          Event::Connected("agent".into()),
+          approved(),
+          lost(Heard::NotApproved),
+          Event::Snapshot(Box::new(snapshot)),
+          Event::Look(Ok(Box::new(Look::new(1, Inventory::default())))),
+          Event::Looked(2),
+        ] {
+          state.apply(&event);
+        }
+        assert_eq!(state.details(), Some(Details::HeldBack));
+        // What came stays on the screen, also through a reading without the rest.
+        state.apply(&Event::Snapshot(Box::new(Snapshot::default().with_at(2000).basics())));
+        assert_eq!(state.look().as_ref().unwrap().at(), 2);
+        assert!(state.is_online() && !state.is_slow());
+      }
+    }
+
+    mod hear_update {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      fn failed(attempt: u64, reason: &str) -> Event {
+        Event::Update(Update {
+          attempt,
+          state: UpdateState::Failed(reason.into()),
+        })
+      }
+
+      fn update(state: &HostState) -> AgentUpdate {
+        state.agent().as_ref().unwrap().update().clone()
+      }
+
+      /// The agent says how its update went before Mako can prove its key.
+      #[test]
+      fn it_shows_a_failure_at_once_and_its_reason_when_that_is_known() {
+        let begin = || {
+          let mut state = host(Some(known()));
+          let installing = Event::Update(Update {
+            attempt: 1,
+            state: UpdateState::Installing,
+          });
+          [greeting(true), installing, failed(1, Update::KEPT_BACK)]
+            .iter()
+            .for_each(|event| state.apply(event));
+          assert_eq!(update(&state), AgentUpdate::Failed(String::new()));
+          state
+        };
+        let mut state = begin();
+        [approved(), failed(1, "no space")]
+          .iter()
+          .for_each(|event| state.apply(event));
+        assert_eq!(update(&state), AgentUpdate::Failed("no space".into()));
+        let mut state = begin();
+        state.apply(&lost(Heard::NotApproved));
+        assert_eq!(update(&state), AgentUpdate::Failed(Update::KEPT_BACK.into()));
+        let mut state = begin();
+        [gone(), greeting(true), lost(Heard::NotApproved)]
+          .iter()
+          .for_each(|event| state.apply(event));
+        assert_eq!(update(&state), AgentUpdate::None);
+      }
+
+      /// The order went out after that failure, and the connection broke before an answer.
+      #[test]
+      fn it_takes_an_old_failure_for_no_answer_with_or_without_its_reason() {
+        for word in [approved(), lost(Heard::NotApproved)] {
+          let mut state = host(Some(known()));
+          for event in [
+            greeting(true),
+            Event::Connected("agent".into()),
+            approved(),
+            failed(1, "no space"),
+          ] {
+            state.apply(&event);
+          }
+          state.agent.as_mut().unwrap().update = AgentUpdate::Sent;
+          for event in [gone(), greeting(true), failed(1, Update::KEPT_BACK), word] {
+            state.apply(&event);
+          }
+          assert_eq!(update(&state), AgentUpdate::NoAnswer);
+          state.apply(&failed(1, "no space"));
+          assert_eq!(update(&state), AgentUpdate::NoAnswer);
+          state.apply(&failed(2, "no space"));
+          assert_eq!(update(&state), AgentUpdate::Failed("no space".into()));
+        }
+      }
+    }
+
     mod is_slow {
       use pretty_assertions::assert_eq;
 
@@ -724,6 +1008,32 @@ mod tests {
           state.apply(&end);
           assert!(!state.is_slow() && state.is_online());
         }
+      }
+    }
+
+    mod order_update {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_says_that_no_order_went_out_when_the_approval_ended_on_its_way() {
+        let mut state = host(Some(known()));
+        let (order, _orders) = unbounded_channel();
+        for event in [greeting(true), Event::Connected("agent".into()), approved()] {
+          state.apply(&event);
+        }
+        state.agent.as_mut().unwrap().order = order;
+        let now = Instant::now();
+        assert_eq!(state.order_update(now), Ok(()));
+        state.apply(&lost(Heard::NotApproved));
+        state.apply(&Event::OrderDropped);
+        state.settle(now + ANSWER_PATIENCE);
+        assert_eq!(state.agent().as_ref().unwrap().update(), &AgentUpdate::NotSent);
+        assert_eq!(state.order_update(now), Err(NoOrder::NotApproved));
+        state.apply(&approved());
+        assert_eq!(state.agent().as_ref().unwrap().update(), &AgentUpdate::None);
+        assert_eq!(state.order_update(now), Ok(()));
       }
     }
 
@@ -757,13 +1067,14 @@ mod tests {
 
     mod settle {
       use pretty_assertions::assert_eq;
-      use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+      use tokio::sync::mpsc::UnboundedReceiver;
 
       use super::*;
 
       /// A host whose agent takes orders, at a moment that a test moves on from.
       fn connected() -> (HostState, UnboundedReceiver<()>, Instant) {
-        let (mut state, now) = (state(), Instant::now());
+        let host = Host::new("pi", "pi.lan", SourceType::Agent).unwrap();
+        let (mut state, now) = (HostState::new(host, None, Vec::new()), Instant::now());
         let (order, orders) = unbounded_channel();
         state.apply_at(&greeting(order), now);
         state.apply_at(&Event::Connected("agent".into()), now);
@@ -782,6 +1093,7 @@ mod tests {
       fn greeting(order: UnboundedSender<()>) -> Event {
         Event::Agent {
           changes: tokio::sync::mpsc::unbounded_channel().0,
+          guards: false,
           looks: None,
           offer: None,
           order,
@@ -827,8 +1139,8 @@ mod tests {
       #[test]
       fn it_gives_up_on_an_order_after_ten_seconds_until_the_agent_speaks() {
         let (mut state, mut orders, start) = connected();
-        assert!(state.order_update(start));
-        assert!(!state.order_update(start));
+        assert_eq!(state.order_update(start), Ok(()));
+        assert_eq!(state.order_update(start), Err(NoOrder::Updating));
         assert_eq!(orders.len(), 1);
         orders.try_recv().unwrap();
         state.settle(start + Duration::from_millis(9_900));

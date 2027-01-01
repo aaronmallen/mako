@@ -17,14 +17,14 @@ mod waiting;
 mod watcher;
 mod windows;
 
-pub use approval::{Approval, LostApproval, Offering};
+pub use approval::{Approval, Details, LostApproval, Offering};
 pub use change::{AskNow, Change, ChangeNews, TestNews};
 #[cfg(any(test, feature = "stand-in"))]
 pub use changes::changes;
 pub use docs::{AgentPage, Came, Docs, Fetched, HostDocs, LabDocs, Lead, LogOf, Question, Returned};
 pub use export::{Backup, Counts, ExportError, Marks};
 pub use give_up::{GiveUpEnd, SeenApproval};
-pub use host_state::{Agent, AgentUpdate, HostState, LIVE_WINDOW_MS, Sample, Status};
+pub use host_state::{Agent, AgentUpdate, HostState, LIVE_WINDOW_MS, NoOrder, Sample, Status};
 pub use import::{ImportError, ImportQuestion, Outcome};
 pub use mako_sources::Cancel;
 pub use monitor::{Computer, Error, LeftKey, Monitor, Removal};

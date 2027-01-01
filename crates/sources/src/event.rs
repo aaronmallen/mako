@@ -10,6 +10,8 @@ pub enum Event {
     /// Asks for the entries of the change log after the one with this name, or for all of them. The answers come as
     /// `Changes`.
     changes: UnboundedSender<Option<String>>,
+    /// Whether it keeps all but the basics from a Mako that it has not approved. An older agent does not.
+    guards: bool,
     /// Whether it looks at what its host is. An agent at 26.12.2 or before says nothing, since it cannot. It is always
     /// true when another agent answers than the one that approved this Mako, since its word counts for nothing.
     looks: Option<bool>,
@@ -57,6 +59,8 @@ pub enum Event {
   Looked(i64),
   /// The name of the newest entry in the change log of an agent, or nothing for an empty log. It follows each look.
   Newest(Option<String>),
+  /// The order to update did not go out, since the approval ended on its way or another agent answers.
+  OrderDropped,
   /// An agent answers pings and has sent nothing else for a while, since its host is slow to read. It comes again and
   /// again until the next message of the agent.
   Slow,
