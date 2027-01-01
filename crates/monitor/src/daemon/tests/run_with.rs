@@ -327,16 +327,20 @@ impl Hosts {
     .into()
   }
 
-  /// Ends all trouble that can end.
+  /// Ends the trouble of the app at TrueNAS, and updates it.
+  fn get_app_well(&self) {
+    self
+      .nas
+      .on("app.query", |_| NasAnswer::Result(json!([app("RUNNING", false)])));
+  }
+
+  /// Ends all trouble that can end but that of the app.
   fn get_well(&self) {
     let snapshot = self.busy.script().snapshot.clone();
     let snapshot = snapshot.with_cpu(1.0).with_cpu_temperature(Some(20.0));
     self.busy.script().snapshot = snapshot.with_volumes(vec![Volume::new(name(Place::Disk), 1, 100)]);
     self.away.script().is_away = false;
     self.nas.script().updates = stats(1);
-    self
-      .nas
-      .on("app.query", |_| NasAnswer::Result(json!([app("RUNNING", false)])));
     if let Some(ssh) = &self.ssh {
       std::fs::write(ssh.join("well"), "").unwrap();
     }
@@ -846,8 +850,15 @@ fn kinds(site: &Site, state: &str) -> BTreeSet<String> {
 
 /// Every mark and every one of these addresses that is in the bytes.
 fn leaked(bytes: &[u8], addresses: &[String]) -> BTreeSet<String> {
-  let marks = leaks::find(bytes).into_iter().map(|place| format!("{place:?}"));
-  marks.chain(leaks::find_texts(bytes, addresses)).collect()
+  let marks = Place::ALL.map(Place::mark);
+  // One search for both, since it reads the bytes in many forms.
+  let found = leaks::find_texts(bytes, &[&marks, addresses].concat());
+  let named = Place::ALL.into_iter().zip(marks);
+  let marks = named
+    .filter(|(_, mark)| found.contains(mark))
+    .map(|(place, _)| format!("{place:?}"));
+  let addresses = addresses.iter().filter(|address| found.contains(*address)).cloned();
+  marks.chain(addresses).collect()
 }
 
 fn marked_address(host: &str, password: Place, path: Place) -> String {
@@ -1128,25 +1139,7 @@ async fn it_lets_no_secret_and_no_address_out() {
   let saved = mako.change(add("More")).await;
   assert!(matches!(saved, Some(ChangeResult::Saved(_))), "{saved:?}");
 
-  let mut started: BTreeSet<_> = [
-    "app_crashed",
-    "app_needs_action",
-    "app_update",
-    "cpu",
-    "cpu_temperature",
-    "disk",
-    "host_down",
-    "latency",
-  ]
-  .map(str::to_owned)
-  .into();
-  if hosts.ssh.is_none() {
-    // Only the host behind `ssh` answers late.
-    started.remove("latency");
-  }
-  until_told(&sites.webhook, "started", |kinds| *kinds == started);
   let everything = [hosts.addresses(), sites.addresses()].concat();
-  check_file(&std::fs::read_to_string(&file).unwrap(), &everything);
 
   // A program without the secret learns nothing, also not whether the watcher watches anything.
   let busy = stranger(&folder).await;
@@ -1166,7 +1159,28 @@ async fn it_lets_no_secret_and_no_address_out() {
   };
   assert_eq!(shape(&busy), shape(&quiet));
 
+  let mut started: BTreeSet<_> = [
+    "app_crashed",
+    "app_needs_action",
+    "app_update",
+    "cpu",
+    "cpu_temperature",
+    "disk",
+    "host_down",
+    "latency",
+  ]
+  .map(str::to_owned)
+  .into();
+  if hosts.ssh.is_none() {
+    // Only the host behind `ssh` answers late.
+    started.remove("latency");
+  }
+  until_told(&sites.webhook, "started", |kinds| *kinds == started);
+  check_file(&std::fs::read_to_string(&file).unwrap(), &everything);
+
   daemon.stop().await;
+  // The watcher reads the apps at the start and then every ten seconds.
+  hosts.get_app_well();
   let daemon = Daemon::start(&folder, &settings, &keyring, &stand_ins).await;
   mako.follow().await;
   hosts.get_well();
