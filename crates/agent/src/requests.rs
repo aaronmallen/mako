@@ -48,7 +48,9 @@ impl Asker {
     if !matches!(self.stage, Stage::New) {
       return self.end(Ending::Malformed);
     }
-    let (Some(id), Ok(random)) = (self.requests.reserve(), Bytes::random()) else {
+    // An ID is taken from here on, so this needs the random bytes first.
+    let drawn = Bytes::random().ok();
+    let Some((random, id)) = drawn.and_then(|random| Some((random, self.requests.reserve()?))) else {
       return self.end(Ending::Unavailable);
     };
     self.stage = Stage::Fixed {
