@@ -134,6 +134,11 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Security
 
+- Approve your Mako on each host that runs an agent: press "Not approved" of the host on Servers, then "Ask for
+  approval", and run `mako-agent approve` on the host. Once you update an agent, it shows a Mako that is not approved
+  only the basics: CPU, GPU, memory, disk, network, load and temperatures. Processes, containers, docs, the change log,
+  readings faster than once a second and the order to update need approval. Before, anyone who could reach port 7332 had
+  all of it. An approval from before counts, and `mako-agent update` on the host works as before.
 - When another computer answers at the address of a host that approved your Mako, it can no longer change or delete the
   docs and the change log of that host. Mako takes them only from the agent that you approved, until you approve the new
   one.

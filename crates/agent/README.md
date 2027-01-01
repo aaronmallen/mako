@@ -10,21 +10,20 @@ can fill the gap for the time it was closed. It also works on Windows, which Mak
 
 ## What it does
 
-- **Reads the host** through `mako-collector` every ten seconds with no client or just a watcher at that pace.
-  Mako normally asks for a reading every second. While the host shows, Mako can ask for readings as often as every
-  100 ms, in steps of 100 ms. CPU, memory, network and disk speeds then come each time, and processes, temperatures,
-  disk space and GPUs as fast as the host gives them.
+- **Reads the host** through `mako-collector` every ten seconds with no client or just a watcher at that pace. Mako
+  normally asks for a reading every second. While the host shows, an approved Mako can ask for readings as often as
+  every 100 ms, in steps of 100 ms. CPU, memory, network and disk speeds then come each time, and processes,
+  temperatures, disk space and GPUs as fast as the host gives them.
 - **Keeps seven days of readings** in `history.jsonl`, one for each ten seconds.
 - **Looks at what the host is** each hour: its hardware, software, containers and open ports. It keeps every change for
-  good, and sends both to a Mako that asks. `--no-inventory` turns that off: the agent does not look, sends nothing and
-  forgets the last look. The changes from before stay in the folder. Once it is on again, the log says for which time it
-  was off and starts anew.
+  good, and sends both to an approved Mako that asks. `--no-inventory` turns that off: the agent does not look, sends
+  nothing and forgets the last look. The changes from before stay in the folder. Once it is on again, the log says for
+  which time it was off and starts anew.
 - **Serves them** over a WebSocket with TLS on port 7332. It asks for no token, so anyone who can reach the port can see
-  the stats and make the agent read the host ten times a second. The [main README] says how to limit that.
-- **Knows which Makos a person approved** on this host, and does what a protected request asks only for those. The stats
-  and the order to update need no approval.
-- **Installs a signed release when told to**, by Mako or by `mako-agent update`. `--no-update` refuses the order from
-  Mako.
+  the basics. The [main README] says how to limit that.
+- **Knows which Makos a person approved** on this host, and keeps all but the basics for those.
+- **Installs a signed release when told to**, by an approved Mako or by `mako-agent update`. `--no-update` refuses the
+  order from Mako.
 
 ## The state folder
 
@@ -69,7 +68,24 @@ A Mako proves its key once for each connection, over TLS 1.3 alone. A proof hold
 a program in between cannot pass it on. The agent then looks at its list again for each protected request, and tells
 the Mako when its approval ends. So far there is one protected request: a Mako gives up its own approval.
 
-Every Mako, approved or not, still gets stats and can order an update.
+| Any Mako | Only an approved Mako |
+| --- | --- |
+| CPU, GPU, memory, disk, network and load, now and for the last seven days | Processes and their users, and containers |
+| Temperatures and the space of each disk | What the host is, and the change log |
+| The name and version of the agent, whether an update runs or failed, and how many tries there were | The order to update, and why an update failed |
+| One reading a second at most | Readings as often as every 100 ms |
+
+`Line::send` is the only way out for a message. It asks `Visitor` at the moment when the message goes out, and sends
+what `Response::basics` and `Snapshot::basics` leave when the Mako is not approved. Those name every kind of message and
+every field of a snapshot, so a new one does not build before somebody has sorted it. A snapshot without its processes
+says so in `tasks_withheld`.
+
+What a Mako asked for before its approval starts with the approval, on the same connection, and stops when that ends. If
+it ends while a message waits for a slow reader, the agent ends the connection and drops what is left of that message.
+
+**What the agent has handed to the system can still arrive after the approval ended.** The system keeps it until the
+other side reads it, and the agent cannot tell how much is left. That can be a few hundred kilobytes, such as a whole
+look at a small host. It is from before the end, and nothing newer follows.
 
 ## How a Mako asks for approval
 
@@ -125,6 +141,7 @@ since the agent could then not read its own file.
 | `control.rs`     | The way from a command on this host to the agent           |
 | `folder.rs`      | The lock on the state folder, and who else may use it      |
 | `identity.rs`    | The certificate, and the secret that Mako 26.12.1 asks for |
+| `line.rs`        | The way out to a Mako, and what it may hear                |
 | `looks.rs`       | The thread that looks at the host each hour                |
 | `main.rs`        | The command line                                           |
 | `sampler.rs`     | The thread that reads the host                             |

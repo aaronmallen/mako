@@ -17,7 +17,7 @@ use std::{
 use futures_util::{SinkExt, StreamExt, stream::SplitSink};
 use mako_model::{
   ApprovalId, Asking, CONNECTION_LABEL, Code, Ending, Introduction, Key, Outcome, Protected, Purpose, Refused, Request,
-  Response, Standing,
+  Response, Standing, Tasks,
 };
 use tokio::{net::TcpStream, sync::mpsc, task::JoinSet, time::timeout};
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
@@ -758,6 +758,49 @@ mod folder {
       assert!(logs.iter().all(|log| log.contains("listens on")));
       let refusals = logs.iter().filter(|log| log.contains("offering no approval"));
       assert_eq!(refusals.count(), 1);
+    }
+  }
+}
+
+mod guard {
+  use pretty_assertions::assert_eq;
+
+  use super::*;
+
+  /// The list is as an agent from before wrote it, and nobody does anything after the update.
+  #[tokio::test(flavor = "multi_thread")]
+  async fn it_goes_by_an_older_list_and_gives_only_the_basics_when_that_is_damaged() {
+    let (_folder, state) = state();
+    let key = Key::random().unwrap();
+    prepare(&state, &[("3fa9c21e", &key, "desk")]);
+    for is_damaged in [false, true] {
+      if is_damaged {
+        let mut file = File::options().append(true).open(state.join("approvals.json")).unwrap();
+        file.write_all(b"}").unwrap();
+      }
+      let agent = started(&state);
+      let mut mako = Mako::connect(&agent, &state, &key).await;
+      let is_approved = matches!(mako.standing().await, Standing::Approved { .. });
+      assert_eq!(is_approved, !is_damaged);
+      mako
+        .say(&Request::Stream {
+          docs: true,
+          interval_ms: None,
+          since: None,
+          updates: true,
+        })
+        .await;
+      let snapshot = loop {
+        if let Response::Snapshot {
+          snapshot,
+        } = mako.hear().await
+        {
+          break snapshot;
+        }
+      };
+      let has_processes = matches!(snapshot.tasks(), Tasks::Processes(processes) if !processes.is_empty());
+      assert_eq!((snapshot.tasks_withheld(), has_processes), (is_damaged, !is_damaged));
+      assert!(snapshot.memory().total() > 0);
     }
   }
 }

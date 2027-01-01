@@ -76,6 +76,34 @@ pub struct Reading {
 }
 
 impl Reading {
+  /// What an agent sends of this to a Mako that it has not approved, which is all of it so far. It names every field, so
+  /// that a new one does not build before somebody has sorted it here.
+  #[must_use]
+  pub const fn basics(self) -> Self {
+    let Self {
+      at,
+      cpu,
+      disk,
+      download,
+      gpu,
+      latency,
+      load,
+      memory,
+      upload,
+    } = self;
+    Self {
+      at,
+      cpu,
+      disk,
+      download,
+      gpu,
+      latency,
+      load,
+      memory,
+      upload,
+    }
+  }
+
   pub fn value(&self, metric: Metric) -> Option<f64> {
     match metric {
       Metric::Cpu => self.cpu,

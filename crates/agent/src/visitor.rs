@@ -44,6 +44,23 @@ impl Visitor {
     }
   }
 
+  /// Whether this Mako is approved now. Ask again for each thing that it may have, since the answer can change.
+  pub fn is_approved(&self) -> bool {
+    self.key.is_some_and(|key| self.approvals.approved(&key).is_some())
+  }
+
+  /// Waits until this Mako is not approved. It holds no borrow, so that the connection can wait for `news` meanwhile.
+  pub fn loss(&self) -> impl Future<Output = ()> + use<> {
+    let (approvals, mut changes, key) = (self.approvals.clone(), self.changes.clone(), self.key);
+    async move {
+      while key.is_some_and(|key| approvals.approved(&key).is_some()) {
+        if changes.changed().await.is_err() {
+          std::future::pending::<()>().await;
+        }
+      }
+    }
+  }
+
   /// Waits until this Mako gets or loses its approval. It never ends for one that has proven nothing.
   pub async fn news(&mut self) -> Standing {
     loop {

@@ -22,6 +22,27 @@ pub enum Asking {
   },
 }
 
+impl Asking {
+  /// What a Mako that is not approved hears of this, which is all of it, since no other Mako has to ask.
+  fn basics(self) -> Self {
+    match self {
+      Self::Answered {
+        id,
+        random,
+      } => Self::Answered {
+        id,
+        random,
+      },
+      Self::Ended(ending) => Self::Ended(ending.basics()),
+      Self::Waits {
+        seconds,
+      } => Self::Waits {
+        seconds,
+      },
+    }
+  }
+}
+
 /// How a request for approval ended.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "ending")]
@@ -40,6 +61,26 @@ pub enum Ending {
   Restarting,
   /// This agent offers no approval now.
   Unavailable,
+}
+
+impl Ending {
+  /// Does for this what `Asking::basics` does.
+  fn basics(self) -> Self {
+    match self {
+      Self::Confirmed => Self::Confirmed,
+      Self::Malformed => Self::Malformed,
+      // It says what kind of error it was, and names no path.
+      Self::NotSaved {
+        reason,
+      } => Self::NotSaved {
+        reason,
+      },
+      Self::RanOut => Self::RanOut,
+      Self::Refused => Self::Refused,
+      Self::Restarting => Self::Restarting,
+      Self::Unavailable => Self::Unavailable,
+    }
+  }
 }
 
 /// How giving up an approval went.
@@ -109,7 +150,8 @@ pub enum Refused {
 pub enum Request {
   /// Begins to ask for approval, with the hash that `Introduction::commitment` gives.
   Ask { commitment: Bytes<32> },
-  /// Asks for the entries of the change log after the one with this name, or for all of them.
+  /// Asks for the entries of the change log after the one with this name, or for all of them. It counts once the agent
+  /// approves this Mako on the same connection.
   Changes { after: Option<String> },
   Hello {
     /// The secret that an agent at 26.12.1 asks for. Later ones let anyone in who can reach them.
@@ -123,7 +165,7 @@ pub enum Request {
     proof: Bytes<64>,
   },
   /// Changes how often the snapshots of a running stream come, with the same range as in `Stream`. Only an agent that
-  /// says its `shortest_ms` knows it.
+  /// says its `shortest_ms` knows it. One that `guards` gives less than a second only to a Mako that it approved.
   Pace { interval_ms: u64 },
   /// Asks for something that only an approved Mako may have. The answer has the same ticket.
   Protected { request: Protected, ticket: u64 },
@@ -131,7 +173,7 @@ pub enum Request {
   Prove { key: PublicKey, proof: Bytes<64> },
   Stream {
     /// Whether this Mako knows the messages about looks and the change log, which one at 26.12.2 would end the
-    /// connection over.
+    /// connection over. An agent that `guards` sends them only to a Mako that it approved.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     docs: bool,
     /// How long the client wants the agent to wait between two snapshots, from 100 ms to ten seconds. Under a second it
@@ -145,8 +187,8 @@ pub enum Request {
     #[serde(default)]
     updates: bool,
   },
-  /// Asks the agent to install the newest release now. It names no version and no address, so a stranger can only
-  /// install a signed release early.
+  /// Asks the agent to install the newest release now. An agent that `guards` does that only for a Mako that it
+  /// approved. The request names no version and no address, so it can only install a signed release early.
   Update,
 }
 
@@ -199,6 +241,9 @@ pub enum Response {
     /// Absent from an agent at 26.12.2 or older, which knows no approval.
     #[serde(default)]
     approval: Option<Offer>,
+    /// Whether it keeps all but the basics from a Mako that it has not approved. An older agent does not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    guards: bool,
     interval_ms: u64,
     /// Whether it looks at what its host is, or whoever runs it turned that off. An agent at 26.12.2 says nothing here,
     /// since it cannot.
@@ -213,6 +258,72 @@ pub enum Response {
     shortest_ms: Option<u64>,
     version: String,
   },
+}
+
+impl Response {
+  /// What of this an agent sends to a Mako that it has not approved, or nothing. It names every kind and its fields, so
+  /// that a new one does not build before somebody has sorted it here. `Standing` and `Outcome` go out whole.
+  pub fn basics(self) -> Option<Self> {
+    Some(match self {
+      Self::Changes {
+        entries: _,
+        failure: _,
+        is_last: _,
+      }
+      | Self::Look {
+        look: _,
+        newest: _,
+      }
+      | Self::LookFailed {
+        reason: _,
+      }
+      | Self::Looked {
+        at: _,
+        newest: _,
+      } => return None,
+      Self::Approval(standing) => Self::Approval(standing),
+      Self::Asking(asking) => Self::Asking(asking.basics()),
+      Self::History {
+        readings,
+      } => Self::History {
+        readings: readings.into_iter().map(Reading::basics).collect(),
+      },
+      // A Mako that lost its approval still hears how its last request went.
+      Self::Outcome {
+        outcome,
+        ticket,
+      } => Self::Outcome {
+        outcome,
+        ticket,
+      },
+      Self::Refused => Self::Refused,
+      Self::Snapshot {
+        snapshot,
+      } => Self::Snapshot {
+        snapshot: Box::new(snapshot.basics()),
+      },
+      Self::Update(update) => Self::Update(update.basics()),
+      Self::Welcome {
+        approval,
+        guards,
+        interval_ms,
+        looks,
+        now,
+        orders,
+        shortest_ms,
+        version,
+      } => Self::Welcome {
+        approval,
+        guards,
+        interval_ms,
+        looks,
+        now,
+        orders,
+        shortest_ms,
+        version,
+      },
+    })
+  }
 }
 
 /// What an agent says to the proof of a Mako.
@@ -237,6 +348,29 @@ pub struct Update {
   /// Goes up by one with each try, so that a Mako can tell the answer to its order from an older result.
   pub attempt: u64,
   pub state: UpdateState,
+}
+
+impl Update {
+  /// What a Mako that is not approved hears in place of the reason.
+  pub const KEPT_BACK: &str = "The agent tells the reason only to an approved Mako.";
+
+  /// The same without the reason of a failure. A Mako without approval still has to hear that an update runs, since the
+  /// agent goes away for it.
+  fn basics(self) -> Self {
+    let Self {
+      attempt,
+      state,
+    } = self;
+    Self {
+      attempt,
+      state: match state {
+        UpdateState::Failed(_) => UpdateState::Failed(Self::KEPT_BACK.into()),
+        UpdateState::Idle => UpdateState::Idle,
+        UpdateState::Installing => UpdateState::Installing,
+        UpdateState::Newest => UpdateState::Newest,
+      },
+    }
+  }
 }
 
 /// What an agent does with the order to update.
@@ -369,6 +503,76 @@ mod tests {
 
   mod response {
     use super::*;
+
+    mod basics {
+      use pretty_assertions::assert_eq;
+      use serde_json::{Value, json};
+
+      use super::*;
+
+      /// The kinds that serde knows, from what it says about one that it does not.
+      fn kinds() -> Vec<String> {
+        let error = serde_json::from_str::<Response>(r#"{"type":"?"}"#)
+          .unwrap_err()
+          .to_string();
+        let (_, known) = error.split_once("expected one of").unwrap();
+        known.split('`').skip(1).step_by(2).map(Into::into).collect()
+      }
+
+      #[test]
+      fn it_sorts_every_kind() {
+        let failed = |reason| json!({"type": "update", "attempt": 2, "state": {"failed": reason}});
+        // What the agent has to say, and what of it goes to a Mako that is not approved.
+        let open = |message: Value| (message.clone(), Some(message));
+        let sorted = [
+          open(json!({"type": "approval", "state": "not_approved"})),
+          open(json!({"type": "asking", "step": "waits", "seconds": 600})),
+          (
+            json!({"type": "changes", "entries": [], "failure": "no", "is_last": true}),
+            None,
+          ),
+          open(json!({"type": "history", "readings": [Reading::default()]})),
+          (json!({"type": "look", "look": Look::default(), "newest": "a1-1"}), None),
+          (json!({"type": "look_failed", "reason": "no"}), None),
+          (json!({"type": "looked", "at": 1, "newest": "a1-1"}), None),
+          open(json!({"type": "outcome", "outcome": {"type": "done"}, "ticket": 1})),
+          open(json!({"type": "refused"})),
+          // `Snapshot::basics` has a test of its own.
+          (
+            json!({"type": "snapshot", "snapshot": Snapshot::default()}),
+            Some(json!({"type": "snapshot", "snapshot": Snapshot::default().basics()})),
+          ),
+          (failed("/srv/mako-agent"), Some(failed(Update::KEPT_BACK))),
+          open(json!({
+            "type": "welcome", "approval": "offered", "guards": true, "interval_ms": 1000, "looks": true, "now": 5,
+            "orders": "accepted", "shortest_ms": 100, "version": "26.12.4",
+          })),
+        ];
+        let names: Vec<_> = sorted
+          .iter()
+          .map(|(message, _)| message["type"].as_str().unwrap())
+          .collect();
+        assert_eq!(names, kinds());
+        for (message, expected) in sorted {
+          let response: Response = serde_json::from_value(message.clone()).unwrap();
+          assert_eq!(serde_json::to_value(&response).unwrap(), message);
+          let basics = response.basics().map(|basics| serde_json::to_value(basics).unwrap());
+          assert_eq!(basics, expected);
+        }
+      }
+
+      #[test]
+      fn it_tells_that_an_update_runs() {
+        for state in [UpdateState::Idle, UpdateState::Installing, UpdateState::Newest] {
+          let update = Update {
+            attempt: 3,
+            state,
+          };
+          let basics = Response::Update(update.clone()).basics();
+          assert!(matches!(basics, Some(Response::Update(same)) if same == update));
+        }
+      }
+    }
 
     mod deserialize {
       use pretty_assertions::assert_eq;

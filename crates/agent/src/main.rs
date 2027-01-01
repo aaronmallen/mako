@@ -5,6 +5,7 @@ mod control;
 mod error;
 mod folder;
 mod identity;
+mod line;
 mod looks;
 mod requests;
 mod ring_buffer;
@@ -123,10 +124,10 @@ struct Run {
   #[arg(default_value_t = every_address(), env = "MAKO_AGENT_LISTEN", long)]
   listen: SocketAddr,
   /// Keep to yourself what this host is and what runs on it: its hardware, software, containers and open ports; without
-  /// this, anyone who can reach the port can read that and every change to it
+  /// this, every Mako that you approved can read that and every change to it
   #[arg(env = "MAKO_AGENT_NO_INVENTORY", long)]
   no_inventory: bool,
-  /// Refuse the order to update that Mako can send; without this, anyone who can reach the port can send it
+  /// Refuse the order to update that Mako can send; without this, every Mako that you approved can send it
   #[arg(env = "MAKO_AGENT_NO_UPDATE", long)]
   no_update: bool,
 }

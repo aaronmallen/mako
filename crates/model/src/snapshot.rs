@@ -238,6 +238,11 @@ pub struct Snapshot {
   #[getset(get_copy = "pub")]
   #[serde(skip_serializing_if = "std::ops::Not::not")]
   tasks_pending: bool,
+  /// Whether an agent left out `tasks` and `containers`, since it has not approved this Mako. They do not come later
+  /// unless it does.
+  #[getset(get_copy = "pub")]
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  tasks_withheld: bool,
   /// Why an agent at 26.12.1 could not update itself. Later ones wait for an order and never say this.
   #[getset(get = "pub")]
   update_error: Option<String>,
@@ -262,6 +267,64 @@ impl Snapshot {
     match &self.tasks {
       Tasks::Apps(apps) if self.apps_known => Some(apps),
       _ => None,
+    }
+  }
+
+  /// What an agent sends of this to a Mako that it has not approved. It names every field, so that a new one does not
+  /// build before somebody has sorted it here.
+  #[must_use]
+  pub fn basics(&self) -> Self {
+    let Self {
+      apps_known: _,
+      at,
+      can_need_action: _,
+      containers: _,
+      core_count,
+      core_temperatures,
+      cores,
+      cpu,
+      cpu_temperature,
+      disk_read,
+      disk_write,
+      gpus,
+      gpus_pending,
+      interfaces,
+      latency,
+      load,
+      memory,
+      tasks: _,
+      tasks_pending,
+      tasks_withheld: _,
+      // It can name a path.
+      update_error: _,
+      uptime,
+      volumes,
+    } = self;
+    Self {
+      apps_known: false,
+      at: *at,
+      can_need_action: false,
+      containers: None,
+      core_count: *core_count,
+      core_temperatures: core_temperatures.clone(),
+      cores: cores.clone(),
+      cpu: *cpu,
+      cpu_temperature: *cpu_temperature,
+      disk_read: *disk_read,
+      disk_write: *disk_write,
+      gpus: gpus.clone(),
+      gpus_pending: *gpus_pending,
+      interfaces: interfaces.clone(),
+      latency: *latency,
+      load: *load,
+      memory: *memory,
+      tasks: Tasks::default(),
+      // The temperatures and the volumes wait for it too.
+      tasks_pending: *tasks_pending,
+      tasks_withheld: true,
+      update_error: None,
+      uptime: *uptime,
+      volumes: volumes.clone(),
     }
   }
 
@@ -448,6 +511,97 @@ mod tests {
         assert_eq!(snapshot.apps(), None);
         assert_eq!(snapshot.with_apps_known(true).apps(), Some(&[][..]));
         assert_eq!(Snapshot::default().with_apps_known(true).apps(), None);
+      }
+    }
+
+    mod basics {
+      use std::collections::BTreeSet;
+
+      use pretty_assertions::assert_eq;
+      use serde_json::{Value, json};
+
+      use super::*;
+
+      /// The names of all fields, also of those inside others.
+      fn names(value: &Value, found: &mut BTreeSet<String>) {
+        match value {
+          Value::Array(items) => items.iter().for_each(|item| names(item, found)),
+          Value::Object(fields) => fields.iter().for_each(|(name, value)| {
+            found.insert(name.clone());
+            names(value, found);
+          }),
+          _ => {}
+        }
+      }
+
+      /// `Snapshot::basics` does not build without a new field of its own. This also finds one inside another field, and
+      /// one that `basics` lets through: it is in neither list below. `Debug` names it even when it is left out of the
+      /// JSON for being empty.
+      #[test]
+      fn it_sorts_every_field() {
+        let open = json!({
+          "at": 5,
+          "core_count": 1,
+          "core_temperatures": [45.0],
+          "cores": [3.5],
+          "cpu": 3.5,
+          "cpu_temperature": 45.0,
+          "disk_read": 10.0,
+          "disk_write": 20.0,
+          "gpus": [
+            {"fan": 30.0, "memory_total": 8, "memory_used": 4, "name": "card", "power": 90.0, "power_limit": 200.0,
+              "temperature": 50.0, "usage": 12.5}
+          ],
+          "gpus_pending": true,
+          "interfaces": [{"download": 7.0, "name": "eno1", "upload": 3.0}],
+          "load": [1.5, 1.0, 0.5],
+          "memory": {"arc_free": 1, "cache": "arc", "cached": 2, "swap_total": 4, "swap_used": 3, "total": 9, "used": 5},
+          "tasks_pending": true,
+          "uptime": 120,
+          "volumes": [{"name": "tank", "total": 100, "used": 40}],
+        });
+        let app = json!({"action_required": true, "cpu": 2.5, "disk": null, "memory": 64, "name": "photos",
+          "network": null, "state": "RUNNING", "update": "0.9.1", "version": "0.9.0"});
+        let process = json!({"cpu": 1.0, "memory": 2, "name": "sshd", "pid": 7, "user": "sam"});
+        // Each guarded field, and what goes out in its place.
+        let guarded = [
+          ("apps_known", json!(true), json!(false)),
+          ("can_need_action", json!(true), json!(false)),
+          ("containers", json!([app]), Value::Null),
+          (
+            "tasks",
+            json!({"type": "processes", "items": [process]}),
+            json!({"type": "processes", "items": []}),
+          ),
+          ("tasks_withheld", json!(true), json!(true)),
+          ("update_error", json!("no room in /srv"), Value::Null),
+        ];
+        let (mut full, mut expected) = (open.clone(), open);
+        for (name, value, kept) in guarded {
+          full[name] = value;
+          expected[name] = kept;
+        }
+        let snapshot: Snapshot = serde_json::from_value(full.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&snapshot).unwrap(), full);
+        // It never leaves the reader of the host.
+        let mut sorted = BTreeSet::from(["latency".to_owned()]);
+        names(&full, &mut sorted);
+        let printed = format!("{snapshot:#?}");
+        let fields = printed
+          .lines()
+          .filter_map(|line| line.trim().split_once(": "))
+          .map(|(name, _)| name);
+        let new: Vec<_> = fields.filter(|name| !sorted.contains(*name)).collect();
+        assert_eq!(new, Vec::<&str>::new());
+        assert_eq!(serde_json::to_value(snapshot.basics()).unwrap(), expected);
+      }
+
+      #[test]
+      fn it_says_that_tasks_are_left_out_and_not_that_they_come() {
+        let whole = Snapshot::default();
+        assert!(!serde_json::to_string(&whole).unwrap().contains("withheld"));
+        let basics = whole.basics();
+        assert!(basics.tasks_withheld() && !basics.tasks_pending());
       }
     }
 

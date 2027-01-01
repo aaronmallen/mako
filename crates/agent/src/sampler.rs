@@ -8,11 +8,9 @@ use std::{
 
 use mako_collector::{Collector, Slower, read_fast};
 use mako_model::Snapshot;
-use serde::Serialize;
 use tokio::sync::{oneshot, watch};
-use tokio_tungstenite::tungstenite::Utf8Bytes;
 
-use crate::{Error, ring_buffer::RingBuffer};
+use crate::{Error, line::Words, ring_buffer::RingBuffer};
 
 pub const INTERVAL: Duration = Duration::from_secs(1);
 /// The shortest time between two readings that a client can ask for. Each time below `INTERVAL` is a multiple of it.
@@ -53,10 +51,10 @@ impl Fast {
 
   /// Sends a snapshot to all who asked for this time, or returns false when nobody does any more.
   fn give(&self, step: Duration, snapshot: &Snapshot) -> bool {
-    let text = message(snapshot);
+    let words = Words::new(snapshot);
     let has_ended = self.readers.send_if_modified(|readers| match readers.get(&step) {
       Some(reader) if reader.receiver_count() > 0 => {
-        reader.send_replace(text);
+        reader.send_replace(words);
         false
       }
       _ => {
@@ -102,11 +100,11 @@ type Follow = dyn Fn(Duration, &Mutex<Slower>, &mut dyn FnMut(Snapshot) -> bool)
 
 /// The newest message with a snapshot, for each pace: the first is for a reading each second, the last for one every
 /// ten.
-type Live = Arc<[watch::Sender<Option<Utf8Bytes>>; SLOWEST]>;
+type Live = Arc<[watch::Sender<Option<Words>>; SLOWEST]>;
 
-type Newest = watch::Receiver<Option<Utf8Bytes>>;
+type Newest = watch::Receiver<Option<Words>>;
 
-type Readers = BTreeMap<Duration, watch::Sender<Option<Utf8Bytes>>>;
+type Readers = BTreeMap<Duration, watch::Sender<Option<Words>>>;
 
 #[derive(Clone)]
 pub struct Samples {
@@ -149,13 +147,13 @@ impl Samples {
     }
     let snapshot = read();
     let step = self.history.push(snapshot.reading());
-    let text = message(&snapshot);
+    let words = Words::new(&snapshot);
     *self.fast.full.lock().unwrap() = Some(snapshot);
-    if text.is_some() {
+    if words.is_some() {
       for (pace, is_due) in due {
         // Each pace keeps the newest one for a client that comes later, and wakes its clients only at its own times.
         pace.send_if_modified(|newest| {
-          newest.clone_from(&text);
+          newest.clone_from(&words);
           is_due
         });
       }
@@ -234,7 +232,7 @@ impl Snapshots {
   }
 
   /// The next message with a snapshot. It gives nothing once no more can come.
-  pub async fn next(&mut self) -> Option<Utf8Bytes> {
+  pub async fn next(&mut self) -> Option<Words> {
     loop {
       let before = async {
         match &mut self.before {
@@ -242,18 +240,18 @@ impl Snapshots {
           Some(before) => before.changed().await.map(|()| before.borrow().clone()),
         }
       };
-      let text = tokio::select! {
+      let words = tokio::select! {
         biased;
         // The new one goes first, since an old one that waits with it could be the later of the two.
         changed = self.now.changed() => {
           changed.ok()?;
           self.now.borrow_and_update().clone()
         }
-        text = before => text.unwrap_or_default(),
+        words = before => words.unwrap_or_default(),
       };
       self.before = None;
-      if text.is_some() {
-        return text;
+      if words.is_some() {
+        return words;
       }
     }
   }
@@ -313,20 +311,6 @@ pub fn start_with<R: FnMut() -> Snapshot>(
     }
   });
   (samples, failure)
-}
-
-/// The words of `Response::Snapshot`.
-fn message(snapshot: &Snapshot) -> Option<Utf8Bytes> {
-  #[derive(Serialize)]
-  #[serde(rename_all = "snake_case", tag = "type")]
-  enum Message<'a> {
-    Snapshot { snapshot: &'a Snapshot },
-  }
-
-  let text = serde_json::to_string(&Message::Snapshot {
-    snapshot,
-  });
-  text.ok().map(Utf8Bytes::from)
 }
 
 #[cfg(test)]
@@ -460,8 +444,8 @@ mod tests {
 
   /// The time of the newest snapshot, if one came since the last call.
   fn heard(snapshots: &mut Snapshots) -> Option<i64> {
-    let text = snapshots.next().now_or_never()?.unwrap();
-    match serde_json::from_str(&text).unwrap() {
+    let words = snapshots.next().now_or_never()?.unwrap();
+    match serde_json::from_str(words.all()).unwrap() {
       Response::Snapshot {
         snapshot,
       } => Some(snapshot.at()),

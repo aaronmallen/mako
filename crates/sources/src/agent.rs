@@ -99,6 +99,8 @@ pub async fn run(
   let (interval_ms, behind, looks, offer, orders, shortest, version) = match receive(&mut socket, PATIENCE).await? {
     Response::Welcome {
       approval,
+      // Nothing shows this yet.
+      guards: _,
       interval_ms,
       looks,
       now,
@@ -430,6 +432,8 @@ pub mod stand_in {
     pub entries: Vec<Entry>,
     /// After how many entries it cannot read its change log any more, and why.
     pub failure: Option<(usize, String)>,
+    /// Whether it says that it keeps all but the basics from a Mako that it has not approved.
+    pub guards: bool,
     /// Every message that came, as it came.
     pub heard: Vec<String>,
     /// The start of the history that each connection asked for.
@@ -516,6 +520,7 @@ pub mod stand_in {
         clock: 0,
         entries: Vec::new(),
         failure: None,
+        guards: false,
         heard: Vec::new(),
         histories: Vec::new(),
         interval_ms: None,
@@ -799,6 +804,7 @@ pub mod stand_in {
       } else {
         Response::Welcome {
           approval: script.offer,
+          guards: script.guards,
           interval_ms: 1000,
           looks: script.looks,
           now: mako_model::now() + script.clock,
