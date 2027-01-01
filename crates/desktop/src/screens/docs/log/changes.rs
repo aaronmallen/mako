@@ -395,7 +395,7 @@ impl Mako {
     if agents_only {
       monitor.ask_agents();
       for (of, (_, came)) in &log.round.agents {
-        if *came != Came::All {
+        if !matches!(came, Came::All | Came::Full) {
           fetching.insert(of.clone());
         }
       }
@@ -1035,6 +1035,13 @@ impl Round {
         "Its agent could not send the log: {} Mako asks again.",
         format::sentence(reason)
       )),
+      Some(Came::Full) => Some(match latest {
+        Some(entry) => format!(
+          "This log is here only up to {}, since the rest takes too much memory. A docs folder keeps all of it.",
+          format::on_day(entry.to(), mako_model::now(), clock)
+        ),
+        None => "This log takes too much memory. A docs folder keeps all of it.".into(),
+      }),
       Some(Came::Short) => Some(match latest {
         Some(entry) => format!(
           "Its agent sent its log only up to {}. Mako asks again.",
@@ -1245,7 +1252,8 @@ mod tests {
         );
         for (came, words) in [
           (Came::Part, "sending its log"),
-          (Came::Short, "only up to"),
+          (Came::Full, "too much memory"),
+          (Came::Short, "Mako asks again"),
           (Came::Failed("busy".into()), "busy"),
         ] {
           round.agents.insert(of.clone(), (1, came));

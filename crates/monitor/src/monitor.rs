@@ -2411,6 +2411,72 @@ pub mod tests {
       }
 
       #[test]
+      fn it_holds_no_more_of_a_log_than_it_has_room_for() {
+        let lab = Lab::new();
+        lab.drop_folder();
+        let (host, keeper) = (agent("box", "127.0.0.1:1"), &lab.monitor.keeper);
+        lab.monitor.add_host(host.clone(), "").unwrap();
+        lab.monitor.ask_agents();
+        let (ask, mut requests) = mpsc::unbounded_channel();
+        // Six of these fit, and not seven.
+        let text = "x".repeat(crate::docs::LOG_LIMIT * 3 / 20);
+        let long = |number: i64| {
+          let words = Line::new(Sign::Came, format!("tool-{number} {text}"));
+          entry(number).with_lines(vec![words])
+        };
+        let answer = |after: i64| {
+          for number in after + 1..=20 {
+            keeper.take_changes(&host, vec![long(number)], None, false);
+          }
+          keeper.take_changes(&host, Vec::new(), None, true);
+        };
+        keeper.follow_agent(&host, Some("a1-20".into()), ask.clone());
+        let mut after = asked(&mut requests);
+        assert_eq!(after, None);
+        // The queue can fill up before the log does, and then Mako asks for the rest.
+        answer(0);
+        let page = loop {
+          let log = lab.monitor.agent_log("box", None).unwrap();
+          if log.came == Came::Full {
+            break log.page.unwrap();
+          }
+          if let Ok(more) = requests.try_recv() {
+            answer(more.unwrap()[3..].parse().unwrap());
+          }
+          std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(page.items.len(), 6);
+        // News of the agent brings nothing more while there is no room.
+        keeper.follow_agent(&host, Some("a1-20".into()), ask);
+        // The thread takes its orders one after the other, so it is done with that once it asks this one.
+        let other = agent("other", "127.0.0.1:2");
+        lab.monitor.add_host(other.clone(), "").unwrap();
+        let (ask, mut others) = mpsc::unbounded_channel();
+        keeper.follow_agent(&other, Some("a1-1".into()), ask);
+        assert_eq!(asked(&mut others), None);
+        assert!(requests.try_recv().is_err());
+
+        // A folder has room for all of it, which comes in parts that fit.
+        // Mako makes the folder of a host once it has looked at it.
+        lab.look(&host, "6.1");
+        lab.pick(lab.docs.path());
+        let mut requested = 0;
+        while !lab.log("box").contains("tool-20 ") {
+          after = asked(&mut requests);
+          requested += 1;
+          answer(after.as_ref().unwrap()[3..].parse().unwrap());
+          super::key_owner::wait("no more came", || {
+            lab.log("box").contains("tool-20 ") || !requests.is_empty()
+          });
+        }
+        assert!(requested >= 2, "{requested}");
+        let log = lab.log("box");
+        for number in 1..=20 {
+          assert_eq!(log.matches(&format!("tool-{number} ")).count(), 1, "{number}");
+        }
+      }
+
+      #[test]
       fn it_keeps_the_entries_of_an_agent_as_long_as_it_is_the_same_computer() {
         let lab = Lab::new();
         lab.drop_folder();

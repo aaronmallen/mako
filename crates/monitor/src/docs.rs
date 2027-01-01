@@ -12,7 +12,7 @@ use std::{
 
 use mako_config::{Host, Settings, SourceType};
 use mako_docs::{Change, Folder, Id, Noted, Notes, Page, Problem, Record, Saved, Spot, Stamp, notes};
-use mako_model::{Entry, Look};
+use mako_model::{Entry, EntryKind, Line, Look};
 use mako_store::Store;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -31,6 +31,10 @@ const ASK_AGAIN: Duration = if cfg!(test) {
   Duration::from_secs(300)
 };
 
+/// How many bytes of the log of one agent Mako holds in memory in each place: on their way to the thread that writes the
+/// docs, as they wait for the folder, and as the log that has none.
+pub(crate) const LOG_LIMIT: usize = if cfg!(test) { 64 * 1024 } else { 32 * 1024 * 1024 };
+
 /// The log of an agent, as far as this Mako knows it.
 struct AgentLog {
   /// Where the agent answers, which tells it from the agent of another computer that takes the name of its host.
@@ -47,12 +51,16 @@ struct AgentLog {
   has_news: bool,
   /// Whether this Mako asked for what it lacks since it heard of the newest entry.
   is_asked: bool,
+  /// Whether there was no room for more, so that what came after `entries` is lost and Mako has to ask for it again.
+  is_full: bool,
   /// Whether the answer on its way is of no use, since the folder that has its first part is gone from the settings.
   is_late: bool,
   /// Whether an answer is on its way. The agent drops it for a new request, so there is one at a time.
   is_open: bool,
   /// The name of the newest entry, which is empty for an empty log.
   newest: String,
+  /// How many bytes `entries` takes.
+  size: usize,
 }
 
 impl AgentLog {
@@ -66,9 +74,11 @@ impl AgentLog {
       fetched: None,
       has_news: false,
       is_asked: false,
+      is_full: false,
       is_late: false,
       is_open: false,
       newest: String::new(),
+      size: 0,
     }
   }
 
@@ -80,6 +90,9 @@ impl AgentLog {
       self.failure = None;
       return false;
     };
+    if self.is_full && !self.is_open {
+      (self.is_asked, self.is_full) = (false, false);
+    }
     if !self.is_asked && !self.is_open {
       // Nobody listens when the connection ended, and the next one tells the newest again.
       let after = (last > 0).then(|| format!("{}-{last}", newest.series));
@@ -98,7 +111,11 @@ impl AgentLog {
       return;
     }
     let fetched = self.fetched.get_or_insert_with(Fetched::default);
-    for entry in &entries {
+    for entry in entries {
+      self.is_full |= !fits(self.size, &entry, LOG_LIMIT);
+      if self.is_full {
+        break;
+      }
       fetched.from = if fetched.entries == 0 {
         entry.to()
       } else {
@@ -106,9 +123,10 @@ impl AgentLog {
       };
       fetched.to = fetched.to.max(entry.to());
       fetched.entries += 1;
+      self.size += size(&entry);
+      self.entries.push(entry);
     }
-    fetched.is_done = is_last;
-    self.entries.extend(entries);
+    fetched.is_done = is_last && !self.is_full;
     if is_last {
       self.is_asked &= !std::mem::take(&mut self.has_news) || failure.is_some();
       self.again = failure.as_ref().map(|_| Instant::now() + ASK_AGAIN);
@@ -139,6 +157,8 @@ pub enum Came {
   All,
   /// The agent could not read on, for this reason. Mako asks again.
   Failed(String),
+  /// Mako has no room in memory for more. A docs folder brings the rest.
+  Full,
   /// Mako asked, and more is to come. When the connection ends, that is after the next one.
   #[default]
   Part,
@@ -308,11 +328,12 @@ pub struct Keeper {
   files: Arc<Files>,
   kept: Kept,
   orders: Sender<Order>,
+  queued: Queued,
 }
 
 impl Keeper {
   pub fn start(settings: Arc<Mutex<Settings>>, store: Arc<Store>) -> std::io::Result<Self> {
-    let (docs, kept) = (Arc::default(), Kept::default());
+    let (docs, kept, queued) = (Arc::default(), Kept::default(), Queued::default());
     let (orders, inbox) = channel();
     let files = Arc::new(Files {
       next: Mutex::new(()),
@@ -329,6 +350,7 @@ impl Keeper {
       kept: Arc::clone(&kept),
       known: None,
       mark: 0,
+      queued: Arc::clone(&queued),
       swept: PathBuf::new(),
     };
     std::thread::Builder::new()
@@ -339,6 +361,7 @@ impl Keeper {
       files,
       kept,
       orders,
+      queued,
     })
   }
 
@@ -478,13 +501,30 @@ impl Keeper {
   }
 
   /// Writes entries that came from the log of an agent. `failure` says why the agent could not read on.
-  pub fn take_changes(&self, host: &Host, entries: Vec<Entry>, failure: Option<String>, is_last: bool) {
+  pub fn take_changes(&self, host: &Host, mut entries: Vec<Entry>, failure: Option<String>, is_last: bool) {
+    let mut size = entries.iter().map(size).sum();
+    let is_cut = {
+      let mut queued = lock(&self.queued);
+      let queue = queued.entry(host.name().clone()).or_default();
+      let is_cut = queue.size > 0 && queue.size.saturating_add(size) > LOG_LIMIT;
+      if is_cut {
+        // The thread knows already that it misses something.
+        if std::mem::replace(&mut queue.is_cut, true) && !is_last {
+          return;
+        }
+        (entries, size) = (Vec::new(), 0);
+      }
+      queue.size += size;
+      is_cut
+    };
     let _ = self.orders.send(Order::Changes {
       address: host.address().clone(),
       entries,
       failure,
       host: host.name().clone(),
+      is_cut,
       is_last,
+      size,
     });
   }
 
@@ -531,11 +571,15 @@ type Kept = Arc<Mutex<BTreeMap<String, KeptLog>>>;
 struct KeptLog {
   address: String,
   came: Came,
-  /// The oldest first.
-  entries: Vec<Entry>,
+  /// The oldest first. A screen that reads them holds them for as long as it takes, and nothing waits for it.
+  entries: Arc<Vec<Entry>>,
   /// The number of the newest entry of each series.
   has: BTreeMap<String, u64>,
+  /// Whether there was no room for the entries that come next.
+  is_full: bool,
   mark: u64,
+  /// How many bytes `entries` takes.
+  size: usize,
 }
 
 /// How the log of the lab does.
@@ -574,7 +618,11 @@ enum Order {
     entries: Vec<Entry>,
     failure: Option<String>,
     host: String,
+    /// Whether there was no room for these entries, so that they are lost.
+    is_cut: bool,
     is_last: bool,
+    /// How many bytes they take in the queue.
+    size: usize,
   },
   Forget(String),
   Host(String),
@@ -618,6 +666,18 @@ pub struct Question {
   pub lead: Lead,
 }
 
+/// What is on its way from the agent of a host to the thread that writes the docs.
+#[derive(Default)]
+struct Queue {
+  /// Whether something was left out that the thread has not heard of.
+  is_cut: bool,
+  /// How many bytes the entries take.
+  size: usize,
+}
+
+/// By the names of the hosts.
+type Queued = Arc<Mutex<BTreeMap<String, Queue>>>;
+
 /// The hosts that changed while the docs folder was gone, by the names from before.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Returned {
@@ -638,6 +698,7 @@ struct Writer {
   known: Option<(PathBuf, BTreeSet<String>)>,
   /// The last mark that a kept log got.
   mark: u64,
+  queued: Queued,
   /// The folder that has nothing left from a Mako that stopped in the middle.
   swept: PathBuf,
 }
@@ -647,7 +708,8 @@ impl Writer {
   fn enter_folder(&mut self) {
     for (name, log) in std::mem::take(&mut *lock(&self.kept)) {
       if let Some(agent) = self.agents.get_mut(&name).filter(|agent| agent.address == log.address) {
-        agent.entries.splice(..0, log.entries);
+        agent.entries.splice(..0, Arc::unwrap_or_clone(log.entries));
+        agent.size += log.size;
       }
     }
   }
@@ -771,14 +833,23 @@ impl Writer {
         let Some(id) = Id::parse(entry.id()) else {
           continue;
         };
-        let last = log.has.entry(id.series.to_owned()).or_default();
-        if id.number > *last {
-          *last = id.number;
-          log.entries.push(entry);
+        if id.number <= log.has.get(id.series).copied().unwrap_or_default() {
+          continue;
         }
+        log.is_full |= !fits(log.size, &entry, LOG_LIMIT);
+        if log.is_full {
+          break;
+        }
+        log.has.insert(id.series.to_owned(), id.number);
+        log.size += size(&entry);
+        Arc::make_mut(&mut log.entries).push(entry);
       }
-      let is_missing = agent.ask_after(&log.has);
+      agent.size = 0;
+      // What comes after a gap is of no use, now or for a folder that the user chooses later.
+      agent.is_full |= log.is_full;
+      let is_missing = log.is_full || agent.ask_after(&log.has);
       log.came = match &agent.failure {
+        _ if log.is_full => Came::Full,
         _ if !is_missing => Came::All,
         Some(failure) => Came::Failed(failure.clone()),
         None if agent.is_asked && !agent.is_open => Came::Short,
@@ -801,7 +872,9 @@ impl Writer {
       agent.failure = None;
       agent.fetched = None;
       agent.is_asked = false;
+      agent.is_full = false;
       agent.is_late = agent.is_open;
+      agent.size = 0;
     }
   }
 
@@ -849,9 +922,16 @@ impl Writer {
             entries,
             failure,
             host,
+            is_cut,
             is_last,
+            size,
           } => {
+            if let Some(queue) = lock(&self.queued).get_mut(&host) {
+              queue.size -= size;
+              queue.is_cut &= !is_cut;
+            }
             if let Some(agent) = self.agents.get_mut(&host).filter(|agent| agent.address == address) {
+              agent.is_full |= is_cut;
               agent.take(entries, failure, is_last);
             }
             new.entry(host).or_insert(false);
@@ -984,6 +1064,7 @@ impl Writer {
       return Ok(());
     };
     let mut has = has;
+    agent.size = 0;
     for entry in std::mem::take(&mut agent.entries) {
       if let Some(id) = Id::parse(entry.id()) {
         let last = has.entry(id.series.to_owned()).or_default();
@@ -1004,6 +1085,11 @@ pub fn read_record(text: &str) -> Result<Record, serde_json::Error> {
   }
 }
 
+/// Whether an entry still has room beside those that take `used` bytes. The first one always does.
+fn fits(used: usize, entry: &Entry, limit: usize) -> bool {
+  used == 0 || used.saturating_add(size(entry)) <= limit
+}
+
 /// What led to docs under the name of this host. `known` holds the hosts of before, when the folder is still the same.
 fn lead(host: &Host, known: Option<&BTreeSet<String>>, names: &BTreeSet<String>) -> Lead {
   match known {
@@ -1019,6 +1105,17 @@ fn lead(host: &Host, known: Option<&BTreeSet<String>>, names: &BTreeSet<String>)
 fn open(settings: &Settings) -> Result<Folder, Problem> {
   let folder = Folder::open(settings.docs().as_deref().ok_or(Problem::Gone)?)?;
   Ok(folder.with_links(settings.docs_links()))
+}
+
+/// How many bytes an entry takes, or nearly so.
+fn size(entry: &Entry) -> usize {
+  let lines = entry.lines().iter().chain(entry.others());
+  let lines: usize = lines.map(|line| size_of::<Line>() + line.text().len()).sum();
+  let parts = match entry.kind() {
+    EntryKind::Known(parts) => parts.iter().map(|part| size_of::<String>() + part.len()).sum(),
+    EntryKind::Changes | EntryKind::Off | EntryKind::Started => 0,
+  };
+  size_of::<Entry>() + entry.id().len() + lines + parts
 }
 
 fn unread(error: mako_store::Error) -> Problem {
