@@ -2579,8 +2579,11 @@ pub mod tests {
         std::fs::remove_file(&path).unwrap();
         lab.look(&ssh("pi", 1), "6.2");
         lab.wait_for("pi", "Kernel: 6.2");
-        until(None);
-        assert_eq!(lab.monitor.docs().lab.copies, ["lab-log 2.md"]);
+        // A pass from before can have listed the copies too early, and read the log after the test removed it.
+        super::key_owner::wait("the copy and no problem", || {
+          let docs = lab.monitor.docs().lab;
+          docs.problem.is_none() && docs.copies == ["lab-log 2.md"]
+        });
         // A folder in the way reads as an empty log, and Mako still tells of it.
         std::fs::create_dir(&path).unwrap();
         lab.look(&ssh("pi", 1), "6.2");
