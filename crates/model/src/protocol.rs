@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{ApprovalId, Bytes, Entry, Introduction, Look, PublicKey, Reading, Snapshot};
+use crate::{ApprovalId, Bytes, Entry, Introduction, Look, PublicKey, Reading, Secret, Snapshot};
 
 /// What Mako and an agent export from TLS 1.3 for a proof, as RFC 9266 names it. No other connection has the same bytes.
 pub const CONNECTION_LABEL: &[u8] = b"EXPORTER-Channel-Binding";
@@ -114,7 +114,7 @@ pub enum Request {
   Hello {
     /// The secret that an agent at 26.12.1 asks for. Later ones let anyone in who can reach them.
     #[serde(default)]
-    secret: String,
+    secret: Secret,
   },
   /// Says what the hash in `Ask` fixed, with a proof that `Purpose::Ask` made for this connection. A Mako sends it only
   /// after it got the number of the agent.
@@ -310,6 +310,59 @@ mod tests {
           read(r#"{"type":"refused","why":"not_approved"}"#),
           Outcome::Refused(Refused::NotApproved)
         );
+      }
+    }
+  }
+
+  mod request {
+    use super::*;
+
+    mod deserialize {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_takes_a_greeting_with_and_without_a_secret() {
+        for (text, expected) in [
+          (r#"{"type":"hello","secret":"0000"}"#, "0000"),
+          (r#"{"type":"hello"}"#, ""),
+        ] {
+          let Request::Hello {
+            secret,
+          } = serde_json::from_str(text).unwrap()
+          else {
+            panic!("another message");
+          };
+          assert_eq!(secret.expose(), expected);
+        }
+      }
+    }
+
+    mod fmt {
+      use super::*;
+
+      #[test]
+      fn it_prints_no_secret() {
+        let hello = Request::Hello {
+          secret: Secret::new("0000-marked"),
+        };
+        assert!(!format!("{hello:?} {hello:#?}").contains("0000"));
+      }
+    }
+
+    mod serialize {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_sends_the_secret_as_text() {
+        let hello = Request::Hello {
+          secret: Secret::new("0000"),
+        };
+        let sent = serde_json::to_string(&hello).unwrap();
+        assert_eq!(sent, r#"{"type":"hello","secret":"0000"}"#);
       }
     }
   }

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use mako_model::{KnownAgent, Request, Response, Target, Token};
+use mako_model::{KnownAgent, Request, Response, Secret, Target, Token};
 use tokio::{
   net::TcpStream,
   sync::mpsc,
@@ -83,7 +83,7 @@ pub async fn run(
     .filter(|_| !session.is_other_agent())
     .and_then(|token| token.parse::<Token>().ok())
     .filter(|token| Some(token.certificate()) == certificate.as_ref())
-    .map_or_else(String::new, |token| token.secret().clone());
+    .map_or_else(Secret::default, |token| Secret::new(token.secret()));
   send(
     &mut socket,
     &Request::Hello {
@@ -694,7 +694,11 @@ pub mod stand_in {
     };
     let greeting = {
       let script = script.lock().unwrap();
-      if script.secret.as_ref().is_some_and(|expected| *expected != secret) {
+      if script
+        .secret
+        .as_ref()
+        .is_some_and(|expected| expected != secret.expose())
+      {
         Response::Refused
       } else {
         Response::Welcome {

@@ -7,7 +7,9 @@
 use std::time::Duration;
 
 use futures_util::{SinkExt, Stream, StreamExt};
-use mako_model::{ApprovalId, Asking, Code, Ending, Introduction, Key, Offer, Purpose, Request, Response, Target};
+use mako_model::{
+  ApprovalId, Asking, Code, Ending, Introduction, Key, Offer, Purpose, Request, Response, Secret, Target,
+};
 use tokio::{
   sync::watch,
   time::{Instant, timeout, timeout_at},
@@ -168,7 +170,7 @@ async fn ask(host: &Target, key: &Key, name: &str, is_reached: &mut bool) -> Res
 
   // It names no secret, so an agent at 26.12.1 refuses it, and one at 26.12.2 says nothing about approval.
   let hello = Request::Hello {
-    secret: String::new(),
+    secret: Secret::default(),
   };
   send(&mut socket, &hello).await?;
   match receive(&mut socket).await? {
