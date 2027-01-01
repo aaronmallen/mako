@@ -117,9 +117,9 @@ esac
 const VERSION: &str = "27.1.1";
 
 struct Lab {
-  folder: tempfile::TempDir,
   /// Keeps the port for this test. The lock goes with the file.
   _port: fs::File,
+  folder: tempfile::TempDir,
   system: &'static str,
   variables: HashMap<&'static str, String>,
 }

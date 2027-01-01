@@ -20,8 +20,8 @@ const STEP: Duration = Duration::from_millis(50);
 /// The right of one agent to this folder. The system takes it back when the process ends in any way.
 #[derive(Debug)]
 pub struct Hold {
-  pub folder: PathBuf,
   _lock: File,
+  pub folder: PathBuf,
 }
 
 /// Why this agent offers no approval.

@@ -125,12 +125,6 @@ impl Samples {
     }
   }
 
-  /// Samples of a host that nobody reads until a test does.
-  #[cfg(test)]
-  pub fn still(folder: &Path) -> Self {
-    Self::new(folder, Fast::new(Slower::new(false), Box::new(|_, _, _| Ok(()))))
-  }
-
   /// Gives the snapshots at the pace that a client asked for. From a second up they are full readings, in whole seconds.
   /// Below that they are quick ones, in steps of `SHORTEST`.
   pub fn at_pace(&self, interval_ms: Option<u64>) -> Snapshots {
@@ -138,40 +132,6 @@ impl Samples {
       before: None,
       now: self.newest(interval_ms),
     }
-  }
-
-  /// The same for a client that has no snapshot yet. If it waits longer than a second between two, it gets the last one
-  /// at once.
-  pub fn subscribe(&self, interval_ms: Option<u64>) -> Snapshots {
-    let mut snapshots = self.at_pace(interval_ms);
-    if interval_ms.is_some_and(|interval| interval >= 2000) && snapshots.now.borrow().is_some() {
-      snapshots.now.mark_changed();
-    }
-    snapshots
-  }
-
-  fn newest(&self, interval_ms: Option<u64>) -> Newest {
-    let interval = interval_ms.map_or(INTERVAL, Duration::from_millis);
-    if interval < INTERVAL {
-      let steps = (interval.as_millis() / SHORTEST.as_millis()).max(1);
-      return self.fast.subscribe(SHORTEST * steps as u32);
-    }
-    self.live[interval.as_secs().min(SLOWEST as u64) as usize - 1].subscribe()
-  }
-
-  /// The times under a second that something reads the host at, in milliseconds.
-  #[cfg(test)]
-  pub(crate) fn paces(&self) -> Vec<u128> {
-    let readers = self.fast.readers.borrow();
-    readers.keys().map(Duration::as_millis).collect()
-  }
-
-  /// Waits until these are the paces.
-  #[cfg(test)]
-  pub(crate) async fn until_paces(&self, paces: &[u128]) {
-    let mut readers = self.fast.readers.subscribe();
-    let are_so = |readers: &Readers| readers.keys().map(Duration::as_millis).eq(paces.iter().copied());
-    drop(readers.wait_for(are_so).await.unwrap());
   }
 
   /// Reads the host in this second if a client wants a full reading, or if it is time for the slowest pace.
@@ -204,6 +164,46 @@ impl Samples {
     if let Some(step) = step {
       self.history.save(&step);
     }
+  }
+
+  /// Does what `at_pace` does for a client that has no snapshot yet. If it waits longer than a second between two, it
+  /// gets the last one at once.
+  pub fn subscribe(&self, interval_ms: Option<u64>) -> Snapshots {
+    let mut snapshots = self.at_pace(interval_ms);
+    if interval_ms.is_some_and(|interval| interval >= 2000) && snapshots.now.borrow().is_some() {
+      snapshots.now.mark_changed();
+    }
+    snapshots
+  }
+
+  fn newest(&self, interval_ms: Option<u64>) -> Newest {
+    let interval = interval_ms.map_or(INTERVAL, Duration::from_millis);
+    if interval < INTERVAL {
+      let steps = (interval.as_millis() / SHORTEST.as_millis()).max(1);
+      return self.fast.subscribe(SHORTEST * steps as u32);
+    }
+    self.live[interval.as_secs().min(SLOWEST as u64) as usize - 1].subscribe()
+  }
+
+  /// Samples of a host that nobody reads until a test does.
+  #[cfg(test)]
+  pub fn still(folder: &Path) -> Self {
+    Self::new(folder, Fast::new(Slower::new(false), Box::new(|_, _, _| Ok(()))))
+  }
+
+  /// The times under a second that something reads the host at, in milliseconds.
+  #[cfg(test)]
+  pub(crate) fn paces(&self) -> Vec<u128> {
+    let readers = self.fast.readers.borrow();
+    readers.keys().map(Duration::as_millis).collect()
+  }
+
+  /// Waits until these are the paces.
+  #[cfg(test)]
+  pub(crate) async fn until_paces(&self, paces: &[u128]) {
+    let mut readers = self.fast.readers.subscribe();
+    let are_so = |readers: &Readers| readers.keys().map(Duration::as_millis).eq(paces.iter().copied());
+    drop(readers.wait_for(are_so).await.unwrap());
   }
 }
 
@@ -420,16 +420,16 @@ mod tests {
       self.clock.hands.lock().unwrap().now.as_millis() as i64
     }
 
-    fn pass(&mut self, seconds: usize) {
-      for _ in 0..seconds * 10 {
-        self.step();
-      }
-    }
-
     /// The times under a second that something reads the host at.
     fn paces(&self) -> Vec<u128> {
       let readers = self.samples.fast.readers.borrow();
       readers.keys().map(Duration::as_millis).collect()
+    }
+
+    fn pass(&mut self, seconds: usize) {
+      for _ in 0..seconds * 10 {
+        self.step();
+      }
     }
 
     /// Reads all of the host if a second begins now.
@@ -514,14 +514,6 @@ mod tests {
       }
 
       #[test]
-      fn it_gives_a_slow_client_the_last_snapshot_at_once() {
-        let mut lab = Lab::new();
-        lab.pass(15);
-        assert_eq!(heard(&mut lab.samples.subscribe(Some(10_000))), Some(10_000));
-        assert_eq!(heard(&mut lab.samples.subscribe(None)), None);
-      }
-
-      #[test]
       fn it_gives_a_slow_client_no_reading_between_its_own_times() {
         for seconds in 1..=SLOWEST {
           let mut lab = Lab::new();
@@ -536,6 +528,14 @@ mod tests {
             );
           }
         }
+      }
+
+      #[test]
+      fn it_gives_a_slow_client_the_last_snapshot_at_once() {
+        let mut lab = Lab::new();
+        lab.pass(15);
+        assert_eq!(heard(&mut lab.samples.subscribe(Some(10_000))), Some(10_000));
+        assert_eq!(heard(&mut lab.samples.subscribe(None)), None);
       }
 
       #[test]

@@ -73,15 +73,6 @@ impl RingBuffer {
     self.memory.lock().unwrap().push(reading)
   }
 
-  /// Does the same with many, and nothing comes between them.
-  #[cfg(test)]
-  pub fn push_all(&self, readings: impl Iterator<Item = Reading>) {
-    let mut memory = self.memory.lock().unwrap();
-    for reading in readings {
-      memory.push(reading);
-    }
-  }
-
   /// Puts a step into the file. This can take as long as the disk does.
   pub fn save(&self, step: &Reading) {
     self.store.lock().unwrap().save(step, &self.memory);
@@ -95,6 +86,15 @@ impl RingBuffer {
       .filter(|reading| at.is_none_or(|at| reading.at() > at))
       .copied()
       .collect()
+  }
+
+  /// Keeps many readings in memory, and lets nothing come between them.
+  #[cfg(test)]
+  pub fn push_all(&self, readings: impl Iterator<Item = Reading>) {
+    let mut memory = self.memory.lock().unwrap();
+    for reading in readings {
+      memory.push(reading);
+    }
   }
 }
 

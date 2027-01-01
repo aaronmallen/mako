@@ -87,11 +87,11 @@ impl From<IpAddr> for Network {
 
 /// The place of one connection, which is free again once this goes.
 pub struct Place {
+  _slot: OwnedSemaphorePermit,
   entries: Arc<Mutex<Vec<Entry>>>,
   id: u64,
   leave: Arc<Notify>,
   stage: Arc<AtomicU8>,
-  _slot: OwnedSemaphorePermit,
 }
 
 impl Place {

@@ -117,10 +117,10 @@ impl Drop for Agent {
 
 /// A Mako that is connected and has proven its key.
 struct Mako {
-  /// The bytes that this connection alone has.
-  connection: [u8; 32],
   /// Reads for as long as this Mako is there. The agent drops one that answers no ping.
   _reader: JoinSet<()>,
+  /// The bytes that this connection alone has.
+  connection: [u8; 32],
   said: mpsc::UnboundedReceiver<String>,
   socket: SplitSink<WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>, Message>,
 }

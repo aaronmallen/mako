@@ -24,8 +24,8 @@ const STATE: &str = "inventory.json";
 /// The log of one agent, which holds it alone.
 #[derive(Debug)]
 pub struct ChangeLog {
-  folder: PathBuf,
   _lock: Option<File>,
+  folder: PathBuf,
   state: State,
   /// The entries of the state that the log does not have yet.
   unwritten: Vec<Entry>,

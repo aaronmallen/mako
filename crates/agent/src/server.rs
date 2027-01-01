@@ -470,6 +470,39 @@ mod tests {
         Self::start_on(address, answer, updater, has_looks, made_up)
       }
 
+      /// Runs an agent on the runtime of the test, so that the test can step its clock.
+      fn start_here() -> Self {
+        Self::start_here_at("127.0.0.1:0".parse().unwrap())
+      }
+
+      fn start_here_at(address: SocketAddr) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let identity = Identity::create(folder.path()).unwrap();
+        let listener = bind(address).unwrap();
+        let approvals = Approvals::open(folder::hold(folder.path()));
+        let requests = Requests::new(&approvals, mako_model::fingerprint(&identity.certificate));
+        let samples = made_up(folder.path());
+        let (host, looks) = Host::new(folder.path());
+        let agent = Self {
+          address: listener.local_addr().unwrap(),
+          approvals,
+          certificate: identity.certificate.clone(),
+          looks: Some(host),
+          requests: requests.clone(),
+          samples: samples.clone(),
+          _running: Running(None),
+          serving: oneshot::channel().1,
+          token: identity.token(),
+        };
+        tokio::spawn(async move {
+          let _folder = folder;
+          let orders = Orders::new(UpdateOrders::Off);
+          let end = std::future::pending::<()>();
+          serve(listener, &identity, &samples, Some(&looks), &orders, &requests, end).await
+        });
+        agent
+      }
+
       fn start_on(
         address: SocketAddr,
         answer: UpdateOrders,
@@ -594,49 +627,10 @@ mod tests {
         events
       }
 
-      /// Runs an agent on the runtime of the test, so that the test can step its clock.
-      fn start_here() -> Self {
-        Self::start_here_at("127.0.0.1:0".parse().unwrap())
-      }
-
-      fn start_here_at(address: SocketAddr) -> Self {
-        let folder = tempfile::tempdir().unwrap();
-        let identity = Identity::create(folder.path()).unwrap();
-        let listener = bind(address).unwrap();
-        let approvals = Approvals::open(folder::hold(folder.path()));
-        let requests = Requests::new(&approvals, mako_model::fingerprint(&identity.certificate));
-        let samples = made_up(folder.path());
-        let (host, looks) = Host::new(folder.path());
-        let agent = Self {
-          address: listener.local_addr().unwrap(),
-          approvals,
-          certificate: identity.certificate.clone(),
-          looks: Some(host),
-          requests: requests.clone(),
-          samples: samples.clone(),
-          _running: Running(None),
-          serving: oneshot::channel().1,
-          token: identity.token(),
-        };
-        tokio::spawn(async move {
-          let _folder = folder;
-          let orders = Orders::new(UpdateOrders::Off);
-          let end = std::future::pending::<()>();
-          serve(listener, &identity, &samples, Some(&looks), &orders, &requests, end).await
-        });
-        agent
-      }
-
       /// Puts a reading at each of these times in the history. The lock keeps the new ones of the host from coming between.
       fn remember(&self, times: impl Iterator<Item = i64>) {
         let reading = |at| Reading::default().with_at(at).with_cpu(Some(1.0));
         self.samples.history.push_all(times.map(reading));
-      }
-
-      /// Waits until somebody reads the host at these times alone, in milliseconds.
-      async fn wait_for_paces(&self, paces: &[u128]) {
-        let so = timeout(LIMIT, self.samples.until_paces(paces)).await;
-        assert!(so.is_ok(), "{:?}", self.samples.paces());
       }
 
       /// Asks for a reading this often, in milliseconds.
@@ -654,6 +648,12 @@ mod tests {
         let stream = format!(r#"{{"type":"stream","since":null,"interval_ms":{interval}}}"#);
         say(&mut socket, &stream).await;
         socket
+      }
+
+      /// Waits until somebody reads the host at these times alone, in milliseconds.
+      async fn wait_for_paces(&self, paces: &[u128]) {
+        let so = timeout(LIMIT, self.samples.until_paces(paces)).await;
+        assert!(so.is_ok(), "{:?}", self.samples.paces());
       }
     }
 
@@ -2815,28 +2815,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn it_sends_the_quick_numbers_while_the_others_hang() {
-      let (_hold, held) = std::sync::mpsc::channel::<()>();
-      let agents = [
-        Agent::start_reading(Slower::new(true), move || {
-          let _ = held.recv();
-          Err::<fn() -> mako_model::Snapshot, _>(String::new())
-        }),
-        Agent::start_reading(Slower::that_hangs(false, true), || Ok(read_made_up)),
-        Agent::start_reading(Slower::that_hangs(true, false), || Ok(read_made_up)),
-      ];
-      for agent in agents {
-        let mut socket = agent.stream_at(100).await;
-        let mut last = 0;
-        for _ in 0..10 {
-          let snapshot = hear_snapshot(&mut socket).await;
-          assert!(snapshot.memory().total() > 0 && snapshot.at() > last);
-          last = snapshot.at();
-        }
-      }
-    }
-
-    #[tokio::test]
     async fn it_sends_a_long_history_in_parts_and_none_from_the_end_of_time() {
       let agent = Agent::start();
       agent.remember((0..=4500).map(|step| step * 10_000));
@@ -2878,6 +2856,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn it_sends_the_quick_numbers_while_the_others_hang() {
+      let (_hold, held) = std::sync::mpsc::channel::<()>();
+      let agents = [
+        Agent::start_reading(Slower::new(true), move || {
+          let _ = held.recv();
+          Err::<fn() -> mako_model::Snapshot, _>(String::new())
+        }),
+        Agent::start_reading(Slower::that_hangs(false, true), || Ok(read_made_up)),
+        Agent::start_reading(Slower::that_hangs(true, false), || Ok(read_made_up)),
+      ];
+      for agent in agents {
+        let mut socket = agent.stream_at(100).await;
+        let mut last = 0;
+        for _ in 0..10 {
+          let snapshot = hear_snapshot(&mut socket).await;
+          assert!(snapshot.memory().total() > 0 && snapshot.at() > last);
+          last = snapshot.at();
+        }
+      }
+    }
+
+    #[tokio::test]
     async fn it_serves_every_mako_at_once_whatever_token_it_has() {
       let agent = Agent::start();
       // From before the agent was installed again, so its certificate is another one too.
@@ -2889,22 +2889,6 @@ mod tests {
       );
       for events in [known, other, none] {
         assert!(matches!(events.last(), Some(Event::Snapshot(_))), "{events:?}");
-      }
-    }
-
-    #[tokio::test]
-    async fn it_takes_no_order_when_updates_are_off_or_impossible() {
-      for answer in [UpdateOrders::Off, UpdateOrders::Impossible] {
-        let agent = Agent::start_with(answer, None);
-        let (mut socket, orders) = agent.connect().await;
-        assert_eq!(orders, Some(answer));
-        assert_eq!(hear_update(&mut socket).await, Some((0, UpdateState::Idle)));
-        say(&mut socket, ORDER).await;
-        // The agent reads an order before it sends another snapshot.
-        hear_snapshot(&mut socket).await;
-        hear_snapshot(&mut socket).await;
-        let (mut other, _) = agent.connect().await;
-        assert_eq!(hear_update(&mut other).await, Some((0, UpdateState::Idle)));
       }
     }
 
@@ -2926,6 +2910,22 @@ mod tests {
         }
       }
       assert_eq!(agent.samples.paces(), [200]);
+    }
+
+    #[tokio::test]
+    async fn it_takes_no_order_when_updates_are_off_or_impossible() {
+      for answer in [UpdateOrders::Off, UpdateOrders::Impossible] {
+        let agent = Agent::start_with(answer, None);
+        let (mut socket, orders) = agent.connect().await;
+        assert_eq!(orders, Some(answer));
+        assert_eq!(hear_update(&mut socket).await, Some((0, UpdateState::Idle)));
+        say(&mut socket, ORDER).await;
+        // The agent reads an order before it sends another snapshot.
+        hear_snapshot(&mut socket).await;
+        hear_snapshot(&mut socket).await;
+        let (mut other, _) = agent.connect().await;
+        assert_eq!(hear_update(&mut other).await, Some((0, UpdateState::Idle)));
+      }
     }
 
     #[tokio::test]
