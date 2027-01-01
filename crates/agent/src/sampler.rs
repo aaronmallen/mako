@@ -184,8 +184,8 @@ impl Samples {
       .live
       .iter()
       .zip(1..)
-      .filter(|(pace, seconds)| is_step || tick.is_multiple_of(*seconds) && pace.receiver_count() > 0)
-      .map(|(pace, _)| pace)
+      .map(|(pace, seconds)| (pace, tick.is_multiple_of(seconds)))
+      .filter(|(pace, is_due)| is_step || *is_due && pace.receiver_count() > 0)
       .collect();
     if due.is_empty() {
       return;
@@ -195,8 +195,12 @@ impl Samples {
     let text = message(&snapshot);
     *self.fast.full.lock().unwrap() = Some(snapshot);
     if text.is_some() {
-      for pace in due {
-        pace.send_replace(text.clone());
+      for (pace, is_due) in due {
+        // Each pace keeps the newest one for a client that comes later, and wakes its clients only at its own times.
+        pace.send_if_modified(|newest| {
+          newest.clone_from(&text);
+          is_due
+        });
       }
     }
   }
@@ -514,6 +518,23 @@ mod tests {
         lab.pass(15);
         assert_eq!(heard(&mut lab.samples.subscribe(Some(10_000))), Some(10_000));
         assert_eq!(heard(&mut lab.samples.subscribe(None)), None);
+      }
+
+      #[test]
+      fn it_gives_a_slow_client_no_reading_between_its_own_times() {
+        for seconds in 1..=SLOWEST {
+          let mut lab = Lab::new();
+          let mut snapshots = lab.samples.subscribe(Some(seconds as u64 * 1000));
+          for second in 0..61 {
+            lab.pass(1);
+            let is_due = second % seconds == 0;
+            assert_eq!(
+              heard(&mut snapshots),
+              is_due.then_some(second as i64 * 1000),
+              "{seconds}"
+            );
+          }
+        }
       }
 
       #[test]
