@@ -1,6 +1,7 @@
 //! Keeps the docs folder up to date, in a thread of its own, so that a slow share holds nothing else up.
 
 use std::{
+  borrow::Cow,
   collections::{BTreeMap, BTreeSet},
   path::{Path, PathBuf},
   sync::{
@@ -204,12 +205,12 @@ impl Files {
     open(&lock(&self.settings).clone())
   }
 
-  /// Reads a log, unless it is as it was at `seen`. `listed` is a folder that was listed a moment ago.
-  fn log(&self, of: &LogOf, seen: Option<Stamp>, listed: Option<&Folder>) -> Result<Option<(Stamp, Page)>, Problem> {
+  /// Reads a log, unless it is as it was at `seen`.
+  fn log(&self, of: &LogOf, seen: Option<Stamp>, round: Option<&Round>) -> Result<Option<(Stamp, Page)>, Problem> {
     match of {
       LogOf::Host(host) => self.read(
         host,
-        listed,
+        round,
         |folder, record| folder.log(record, seen),
         || Ok((seen != Some(Stamp::default())).then(Default::default)),
       ),
@@ -221,11 +222,11 @@ impl Files {
   fn read<T>(
     &self,
     name: &str,
-    listed: Option<&Folder>,
+    round: Option<&Round>,
     read: impl FnOnce(&Folder, &Record) -> Result<T, Problem>,
     none: impl FnOnce() -> Result<T, Problem>,
   ) -> Result<T, Problem> {
-    self.with(name, false, listed, |place| match place.spot.clone() {
+    self.with(name, false, round, |place| match place.spot.clone() {
       Ok(Spot::Ready(_)) => read(place.folder, place.record),
       Ok(Spot::Nothing) => none(),
       Ok(Spot::Question(_)) => Err(Problem::Unanswered),
@@ -247,31 +248,33 @@ impl Files {
     lock(&self.turn)
   }
 
-  /// Does something with the docs of a host, after what waits for its folder. `makes` tells whether to make a folder,
-  /// and `listed` is a folder that was listed a moment ago.
+  /// Does something with the docs of a host, after what waits for its folder. `makes` tells whether to make a folder.
   fn with<T>(
     &self,
     name: &str,
     makes: bool,
-    listed: Option<&Folder>,
+    round: Option<&Round>,
     act: impl FnOnce(&mut Place) -> Result<T, Problem>,
   ) -> Result<T, Problem> {
     let _turn = self.turn();
-    let mut settings = lock(&self.settings).clone();
+    let mut settings = round.map_or_else(
+      || Cow::Owned(lock(&self.settings).clone()),
+      |round| Cow::Borrowed(&round.settings),
+    );
     let (host, (saved, mut record)) = loop {
       let host = settings.hosts().iter().find(|host| host.name() == name).cloned();
       let host = host.ok_or_else(|| Problem::Other(format!("There is no host named {name}.")))?;
       let record = self.record(&host)?;
       // When another computer took the name between the two reads, the record is of the other one.
-      let now = lock(&self.settings).clone();
-      if now == settings {
+      let now = lock(&self.settings);
+      if *now == *settings {
         break (host, record);
       }
-      settings = now;
+      settings = Cow::Owned(now.clone());
     };
     let mut folder = open(&settings)?;
-    if let Some(listed) = listed {
-      folder = folder.sharing(listed);
+    if let Some(round) = round {
+      folder = folder.sharing(&round.folder);
     }
     let others = || {
       let mut others = BTreeSet::new();
@@ -368,8 +371,10 @@ impl Keeper {
   /// The log of the agent of a host, as far as it came since `ask_agents`. There is none for another kind of host, for
   /// an agent that told of no log since Mako started, or with a docs folder.
   pub fn agent_log(&self, host: &str, seen: Option<u64>) -> Option<AgentPage> {
-    let settings = lock(&self.files.settings).clone();
-    let host = settings.hosts().iter().find(|known| known.name() == host)?;
+    let host = {
+      let settings = lock(&self.files.settings);
+      settings.hosts().iter().find(|known| known.name() == host)?.clone()
+    };
     let (mut page, entries) = {
       let kept = lock(&self.kept);
       let log = kept.get(host.name()).filter(|log| log.address == *host.address())?;
@@ -435,12 +440,19 @@ impl Keeper {
     seen: &BTreeMap<LogOf, Stamp>,
     mut take: impl FnMut(LogOf, Result<Option<(Stamp, Page)>, Problem>),
   ) -> Result<(), Problem> {
-    let listed = self.files.folder()?.listed()?;
     let settings = lock(&self.files.settings).clone();
-    let hosts = settings.hosts().iter().map(|host| LogOf::Host(host.name().clone()));
+    let round = Round {
+      folder: open(&settings)?.listed()?,
+      settings,
+    };
+    let hosts = round
+      .settings
+      .hosts()
+      .iter()
+      .map(|host| LogOf::Host(host.name().clone()));
     for of in hosts.chain([LogOf::Lab]) {
       let stamp = seen.get(&of).copied();
-      let mut read = self.files.log(&of, stamp, Some(&listed));
+      let mut read = self.files.log(&of, stamp, Some(&round));
       if read == Err(Problem::Gone) {
         // Somebody renamed the folder of this host since the list, or the whole docs folder is gone.
         self.files.folder()?;
@@ -683,6 +695,14 @@ type Queued = Arc<Mutex<BTreeMap<String, Queue>>>;
 pub struct Returned {
   pub removed: Vec<String>,
   pub renamed: Vec<String>,
+}
+
+/// What the reads of one round share.
+struct Round {
+  /// The docs folder, which was listed at the start.
+  folder: Folder,
+  /// The settings from the start. They can be old by the time of a read, which looks at that.
+  settings: Settings,
 }
 
 struct Writer {
