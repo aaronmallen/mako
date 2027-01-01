@@ -236,7 +236,7 @@ impl From<&Settings> for Options {
       network_scale: Some(settings.network_scale()),
       network_units: Some(settings.network_units()),
       overview: Some(settings.overview().clone()),
-      panel_order: Some(settings.panel_order().clone()),
+      panel_order: Some(once(settings.panel_order())),
       redraw: Some(settings.redraw()),
       temperature: Some(settings.temperature()),
       units: Some(settings.units()),
@@ -321,7 +321,7 @@ impl TryFrom<&Host> for Server {
       docs_tab: host.docs_tab(),
       interface: host.interface().clone().filter(|_| remote),
       name: host.name().clone(),
-      panels: host.panels().clone(),
+      panels: host.panels().as_deref().map(once),
       shows_docs: host.shows_docs(),
       source: host.source(),
     })
@@ -351,6 +351,17 @@ impl Waiting {
   pub fn is_empty(&self) -> bool {
     self.approvals.is_empty() && self.destinations.is_empty() && self.keys.is_empty() && !self.outside
   }
+}
+
+/// Each panel once. A settings file can repeat one, and a setup cannot.
+fn once(panels: &[Panel]) -> Vec<Panel> {
+  let mut kept = Vec::new();
+  for panel in panels {
+    if !kept.contains(panel) {
+      kept.push(*panel);
+    }
+  }
+  kept
 }
 
 #[cfg(test)]
@@ -588,6 +599,30 @@ mod tests {
         let text = String::from_utf8(export.bytes().unwrap()).unwrap();
         assert!(!text.contains("zq-") && !text.contains("network_maximum"));
         assert_eq!(export.hosts[1].address.as_deref(), Some("me@pi.lan"));
+      }
+
+      #[test]
+      fn it_names_each_panel_once_and_adds_none() {
+        let host = |name: &str, panels| {
+          Host::new(name, "box.lan", SourceType::Agent)
+            .unwrap()
+            .with_panels(panels)
+        };
+        let repeated = vec![Panel::Gpu, Panel::Cpu, Panel::Gpu, Panel::Cpu];
+        let settings = Settings::default()
+          .with_panel_order(repeated.clone())
+          .with_host(host("some", Some(repeated)))
+          .unwrap()
+          .with_host(host("hidden", Some(Vec::new())))
+          .unwrap()
+          .with_host(host("untouched", None))
+          .unwrap();
+        let export = Export::new(&settings, &ShownSetup::default(), 1).unwrap();
+        let read = Export::parse(&export.bytes().unwrap()).unwrap();
+        let once = Some(vec![Panel::Gpu, Panel::Cpu]);
+        assert_eq!(read.options.panel_order, once);
+        let panels: Vec<_> = read.hosts.iter().map(|server| server.panels.clone()).collect();
+        assert_eq!(panels, [once, Some(Vec::new()), None]);
       }
 
       #[test]
