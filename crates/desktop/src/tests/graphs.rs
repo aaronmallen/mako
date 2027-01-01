@@ -6,7 +6,7 @@ use super::*;
 
 impl Stage {
   /// Moves the pointer to this share of the width and height of a graph.
-  fn point_at(&mut self, chart: &'static str, x: f32, y: f32) {
+  pub fn point_at(&mut self, chart: &'static str, x: f32, y: f32) {
     let area = self
       .cx
       .update_window(self.window, |_, window, _| window.find(chart).bounds())

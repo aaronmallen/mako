@@ -62,6 +62,17 @@ Shorter intervals use more CPU on this computer and the hosts you see, and send 
 Above a second, only the drawing slows down. The interval does not change how often Mako saves history or checks
 alerts.
 
+## Arrange and size the graphs
+
+On Overview, drag a tab to another place to move its graph. Drag the space under a graph to make its row taller or
+lower. Double-click there to get the normal height back. With the keyboard, press Tab until the line under the row
+shows. Up and Down change the height by 10 pixels, and by 50 with Shift. Home gives the least height, End the greatest
+and Enter the normal one. Esc puts back the height from before.
+
+In Options, under Units and graphs, "Reset layout" puts every graph back in its first place and size. The settings file
+keeps the places as `graphs` and the sizes as `graph_sizes`. With `MAKO_GRAPHS` or `MAKO_OVERVIEW` set, a new size lasts
+until you quit Mako.
+
 ## Fonts and text size
 
 In Options, pick an installed font, set the text size or turn off pixel titles to use the same font for titles.

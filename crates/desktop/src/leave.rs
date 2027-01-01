@@ -63,7 +63,7 @@ impl Mako {
 
   /// Goes this way, or asks first and goes there once the user settled what to do with what they typed.
   pub(crate) fn leave(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
-    if self.options.setup.importing().is_some() || !self.save_redraw(cx) {
+    if self.options.setup.importing().is_some() || !self.save_redraw(cx) || !self.settle_size(cx) {
       return;
     }
     let Some(way) = self.hold_for_theme(way, window, cx) else {
@@ -90,6 +90,7 @@ impl Mako {
   pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
     self.options.setup.importing().is_none()
       && self.save_redraw(cx)
+      && self.settle_size(cx)
       && self.hold_for_theme(Way::CloseWindow, window, cx).is_some()
       && self.hold_for_form(Way::CloseWindow, window, cx).is_some()
       && self.may_leave(Leave::Close, window, cx)

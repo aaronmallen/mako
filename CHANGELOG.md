@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ## [Unreleased]
 
+### Added
+
+- On Overview, you can now make a row of graphs taller or lower. Drag the space under a graph, or press Tab until the
+  line under the row shows and use Up and Down. Mako keeps the height, and "Reset layout" in Options puts it back.
+
 ### Changed
 
 - Alerts now has tabs for open alerts, rules, destinations, hosts and the watcher. A tab shows "!" when something behind

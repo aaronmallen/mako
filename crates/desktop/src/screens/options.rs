@@ -124,9 +124,10 @@ impl Mako {
     let palette = &self.palette;
     let is_default = *self.settings.overview() == Layout::default();
     let hint = if is_default {
-      "Mako remembers how you arrange the graphs. The layout is at its default now."
+      "Mako remembers how you arrange and size the graphs. Both are at their default now."
     } else {
-      "Mako remembers how you arranged the graphs. Reset puts every tab back in one graph, in the first order."
+      "Mako remembers how you arranged and sized the graphs. Reset puts every tab back in one graph of the normal \
+       size, in the first order."
     };
     self.option_row("Graph layout", hint, palette.muted).child(
       button("reset-layout", "Reset layout", palette)

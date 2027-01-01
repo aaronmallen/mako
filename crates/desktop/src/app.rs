@@ -34,6 +34,7 @@ use crate::{
     options::{self, OptionsScreen},
     overview::OverviewScreen,
     servers::ServersScreen,
+    sizing::Sizing,
   },
   scroll,
   themes::FollowedThemes,
@@ -114,6 +115,7 @@ pub struct Mako {
   pub(crate) scroll: ScrollHandle,
   pub(crate) servers: ServersScreen,
   pub(crate) settings: Settings,
+  pub(crate) sizing: Sizing,
   pub(crate) text_scale: f32,
   pub(crate) theme_editor: Option<crate::screens::theme::Editor>,
   pub(crate) themes: FollowedThemes,
@@ -142,6 +144,12 @@ impl Mako {
       .detach();
     cx.observe_window_appearance(window, |this, window, cx| this.repaint(window, cx))
       .detach();
+    cx.observe_window_activation(window, |this, window, cx| {
+      if !window.is_window_active() && this.sizing.cancel_drag() {
+        cx.notify();
+      }
+    })
+    .detach();
     cx.observe_window_visibility(window, |this, visibility, _, cx| {
       this.set_visible(visibility == WindowVisibility::Visible, cx);
     })
@@ -190,6 +198,7 @@ impl Mako {
       scroll: ScrollHandle::new(),
       servers: ServersScreen::new(window, cx),
       settings,
+      sizing: Sizing::default(),
       text_scale,
       theme_editor: None,
       themes,
@@ -201,6 +210,7 @@ impl Mako {
       if let Err(error) = this.write_redraw() {
         log::error!("The settings were not saved: {error}");
       }
+      this.leave_edges(cx);
       this.rescue_notes(cx);
       this.updates.finish();
       std::future::ready(())
@@ -443,6 +453,7 @@ impl Mako {
       self.alerts.leave();
     }
     self.options.holding = None;
+    self.leave_edges(cx);
     self.overview.leave();
     self.servers.leave();
     if screen == Screen::Changes {
@@ -1033,6 +1044,11 @@ impl Render for Mako {
     base(&palette, &self.fonts)
       .id("mako")
       .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+        if event.keystroke.key == "escape" && this.sizing.cancel_drag() {
+          cx.stop_propagation();
+          cx.notify();
+          return;
+        }
         if this.diagram_key(event, window, cx) {
           return;
         }
@@ -1087,6 +1103,7 @@ impl Render for Mako {
               .child("Dismiss"),
           )
       }))
+      .children(self.size_notice(cx))
       .children(self.theme_bar(cx))
       .child(if self.is_long() {
         div().flex_1().min_h(px(0.0)).child(screen).into_any_element()
@@ -1138,6 +1155,7 @@ impl Render for Mako {
         }
       })
       .children(self.diagram_view(window, cx))
+      .children(self.watch_edge(cx))
       .into_any_element()
   }
 }

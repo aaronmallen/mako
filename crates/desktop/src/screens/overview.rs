@@ -91,6 +91,16 @@ struct History {
 }
 
 impl Mako {
+  /// The least height of a row: all that its tallest box holds beside a low graph.
+  pub(super) fn least_graph_row(&self, row: usize, boxes: &HashMap<(usize, usize), Pixels>) -> f32 {
+    let graphs = self.settings.overview().rows().get(row).into_iter().flatten();
+    let least = graphs.enumerate().filter_map(|(place, tabs)| {
+      let graph = self.overview.areas[self.overview.metric(tabs) as usize].get();
+      Some(f32::from(*boxes.get(&(row, place))? - graph.size.height) + LEAST_HEIGHT)
+    });
+    least.fold(0.0, f32::max)
+  }
+
   /// Loads the readings a long range needs, once per point of its chart. Only Overview shows them.
   pub(crate) fn load_history(&mut self, cx: &mut Context<Self>) {
     let range = self.overview.range;
@@ -176,9 +186,13 @@ impl Mako {
     let fitting = ((width + GAP) / (NARROWEST * self.width_scale() + GAP))
       .floor()
       .max(1.0) as usize;
-    let layout = self.settings.overview();
+    let layout = self.sizing.apply(self.settings.overview().clone());
+    self.follow_edges(layout.rows().len(), window, cx);
     let rows = layout.rows().iter().enumerate();
-    let rows = rows.flat_map(|(at, row)| row.chunks(fitting).map(move |graphs| (graphs, layout.height(at))));
+    let rows = rows.flat_map(|(at, row)| {
+      let lines = row.chunks(fitting).enumerate();
+      lines.map(move |(line, graphs)| (at, row, line * fitting, graphs))
+    });
     let metric = name(self.legend_metric());
     let readout = if self.overview.hover.is_some() {
       format!("Values at the pointer for {metric}. Click a host to hide or show its line")
@@ -234,15 +248,25 @@ impl Mako {
           .flex_col()
           .gap(px(GAP))
           .tab_group()
-          .children(rows.map(|(row, height)| {
-            let graphs = row.iter();
+          .children(rows.map(|(at, row, first, graphs)| {
+            let height = layout.height(at);
+            let names: Vec<_> = row.iter().map(|tabs| name(self.overview.metric(tabs))).collect();
+            let boxes = self.sizing.boxes.clone();
             div()
+              .on_children_prepainted(move |bounds, _, _| {
+                let heights = bounds.iter().map(|bounds| bounds.size.height).enumerate();
+                let heights = heights.map(|(place, height)| ((at, first + place), height));
+                boxes.borrow_mut().extend(heights);
+              })
               .flex()
               .gap(px(GAP))
               .when_some(height, |row, height| row.min_h(px(height as f32)))
-              .children(graphs.map(|tabs| {
+              .children(graphs.iter().enumerate().map(|(place, tabs)| {
+                let edge = self.overview.dragging.is_none();
+                let edge = edge.then(|| self.height_edge((at, first + place), &names, height, window, cx));
                 self
-                  .graph(tabs, row.len(), height.is_some(), cx)
+                  .graph(tabs, graphs.len(), height.is_some(), cx)
+                  .children(edge)
                   .flex_1()
                   .test_support()
               }))
@@ -1200,6 +1224,11 @@ impl OverviewScreen {
   pub fn forget_history(&mut self) {
     self.history = None;
     self.loading = None;
+  }
+
+  /// Takes the values at the pointer away.
+  pub fn hide_marks(&mut self) {
+    self.hover = None;
   }
 
   pub fn leave(&mut self) {

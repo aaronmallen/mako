@@ -666,6 +666,7 @@ mod entries;
 mod fast_rows;
 mod fonts;
 mod give_up;
+mod graph_sizes;
 mod graphs;
 mod header;
 mod help;

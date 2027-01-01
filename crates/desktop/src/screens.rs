@@ -13,6 +13,7 @@ pub mod options;
 pub mod overview;
 pub mod petition;
 pub mod servers;
+pub mod sizing;
 pub mod theme;
 pub mod truenas_key;
 
