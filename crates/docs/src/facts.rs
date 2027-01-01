@@ -70,10 +70,14 @@ impl Facts {
       .map(|(_, part)| part)
   }
 
-  pub fn set_part(&mut self, heading: &str, text: String) {
+  /// Says whether the part had another text.
+  pub fn set_part(&mut self, heading: &str, text: String) -> bool {
     match self.parts.iter_mut().find(|(name, _)| name == heading) {
-      Some((_, part)) => *part = text,
-      None => self.parts.push((heading.into(), text)),
+      Some((_, part)) => std::mem::replace(part, text) != *part,
+      None => {
+        self.parts.push((heading.into(), text));
+        true
+      }
     }
   }
 
@@ -87,23 +91,18 @@ impl Facts {
   }
 }
 
+/// Refuses the facts of a newer Mako. Like `id`, this reads no further than the comment.
+pub fn check(file: impl BufRead) -> Result<(), Problem> {
+  match first_comment(file)? {
+    Some((version, ..)) if version > VERSION => Err(Problem::Newer),
+    _ => Ok(()),
+  }
+}
+
 /// The ID of the docs that a file belongs to, also when somebody changed the rest of it. This reads the file up to the
 /// comment that has it and no further.
 pub fn id(file: impl BufRead) -> Result<Option<String>, Problem> {
-  let mut file = file.take(LARGEST);
-  let mut line = Vec::new();
-  while file.by_ref().take(LONGEST_LINE + 1).read_until(b'\n', &mut line)? > 0 {
-    if line.len() as u64 > LONGEST_LINE {
-      return Err(Problem::TooLarge(NAME.into()));
-    }
-    match str::from_utf8(&line) {
-      Ok(line) if line.trim().starts_with(COMMENT) => return Ok(comment(line).map(|(_, id, _)| id)),
-      Ok(_) => line.clear(),
-      // It is no text.
-      Err(_) => break,
-    }
-  }
-  Ok(None)
+  Ok(first_comment(file)?.map(|(_, id, _)| id))
 }
 
 /// The text of each part, or nothing for a part that no look has read. Two Makos that see the same host get the same.
@@ -232,6 +231,24 @@ fn facts(host: &Inventory) -> Option<String> {
   (!lines.is_empty()).then(|| bullets(lines))
 }
 
+/// What `comment` gives of a file, without the rest of it.
+fn first_comment(file: impl BufRead) -> Result<Option<(u32, String, String)>, Problem> {
+  let mut file = file.take(LARGEST);
+  let mut line = Vec::new();
+  while file.by_ref().take(LONGEST_LINE + 1).read_until(b'\n', &mut line)? > 0 {
+    if line.len() as u64 > LONGEST_LINE {
+      return Err(Problem::TooLarge(NAME.into()));
+    }
+    match str::from_utf8(&line) {
+      Ok(line) if line.trim().starts_with(COMMENT) => return Ok(comment(line)),
+      Ok(_) => line.clear(),
+      // It is no text.
+      Err(_) => break,
+    }
+  }
+  Ok(None)
+}
+
 fn is_known<T>(sources: &[Source<T>]) -> bool {
   let mut sources = sources.iter();
   sources.any(|source| matches!(source.items(), Part::Missing | Part::Read(_)))
@@ -301,6 +318,15 @@ fn software(sources: &[Source<Package>]) -> Option<String> {
 pub mod tests {
   use super::*;
 
+  /// The rest of a file, which nobody may read.
+  pub struct Rest;
+
+  impl Read for Rest {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+      panic!("the comment was there already")
+    }
+  }
+
   /// The host of the sample on the page about the docs folder.
   pub fn sample() -> Inventory {
     let facts = mako_model::Facts::default()
@@ -352,6 +378,27 @@ pub mod tests {
         .map(|(name, part)| (name.to_owned(), part.unwrap_or_else(unread)))
         .collect(),
       title: "media-box".into(),
+    }
+  }
+
+  mod check {
+    use std::io::BufReader;
+
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_reads_no_further_than_the_comment() {
+      let text = file(&sample()).text();
+      for (text, expected) in [
+        (text.replace("mako facts 1", "mako facts 2"), Err(Problem::Newer)),
+        (text, Ok(())),
+      ] {
+        let head: String = text.split_inclusive('\n').take(3).collect();
+        assert_eq!(check(BufReader::new(head.as_bytes().chain(Rest))), expected);
+      }
+      assert_eq!(check("Mine".as_bytes()), Ok(()));
     }
   }
 
@@ -407,20 +454,11 @@ pub mod tests {
   }
 
   mod id {
-    use std::io::{BufReader, Read};
+    use std::io::BufReader;
 
     use pretty_assertions::assert_eq;
 
     use super::*;
-
-    /// What nobody may read.
-    struct Rest;
-
-    impl Read for Rest {
-      fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-        panic!("the ID was there already")
-      }
-    }
 
     #[test]
     fn it_finds_a_comment_that_somebody_moved() {

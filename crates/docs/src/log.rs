@@ -7,12 +7,13 @@ use std::{
   cmp::Reverse,
   collections::{BTreeMap, HashMap},
   fmt::Write,
+  io::BufRead,
 };
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use mako_model::{Entry, EntryKind, Line};
 
-use crate::{Problem, page};
+use crate::{Problem, file::LARGEST, page};
 
 pub const COMMENT: &str = "<!-- mako ";
 /// The longest time between two looks that is still an hour, since a look can start late.
@@ -186,6 +187,7 @@ pub struct Log<'a> {
 
 impl<'a> Log<'a> {
   pub fn parse(text: &'a str) -> Result<Self, Problem> {
+    check(text.as_bytes())?;
     let mut log = Self {
       days: Vec::new(),
       is_windows: text.contains("\r\n"),
@@ -194,9 +196,8 @@ impl<'a> Log<'a> {
     let (mut head, mut piece, mut offset) = (Head::Start, 0, 0);
     for line in text.split_inclusive('\n') {
       let next = offset + line.len();
-      let new = if let Some(heading) = line.strip_prefix("## ") {
-        let date = Date::strptime("%Y-%m-%d", heading.trim());
-        date.ok().map(Head::Day)
+      let new = if line.starts_with("## ") {
+        date(line).map(Head::Day)
       } else if line.starts_with("### ") {
         // The comment is the first line under the heading that says anything.
         let below = text[next..].lines().find(|line| !line.trim().is_empty());
@@ -211,11 +212,7 @@ impl<'a> Log<'a> {
       offset = next;
     }
     log.push(head, &text[piece..]);
-    match log.version() {
-      Some(version) if version > VERSION => Err(Problem::Newer),
-      Some(_) => Ok(log),
-      None => Err(Problem::Broken(NAME.into())),
-    }
+    Ok(log)
   }
 
   /// The number of the newest entry of each series that this log has had, also when somebody deleted it.
@@ -361,19 +358,6 @@ impl<'a> Log<'a> {
     });
     std::iter::once(self.start).chain(days).collect()
   }
-
-  fn version(&self) -> Option<u32> {
-    let mut lines = self.start.lines();
-    lines.find_map(|line| {
-      line
-        .trim()
-        .strip_prefix("<!-- mako log ")?
-        .strip_suffix("-->")?
-        .trim()
-        .parse()
-        .ok()
-    })
-  }
 }
 
 /// The file that is written, piece by piece.
@@ -433,6 +417,32 @@ impl Out {
       self.is_new = false;
     }
   }
+}
+
+/// Refuses what is no log, and the log of a newer Mako. This reads no further than the comment that tells, which stands
+/// above the first day and the first entry.
+pub fn check(log: impl BufRead) -> Result<(), Problem> {
+  let mut is_below_heading = false;
+  for line in log.take(LARGEST).lines() {
+    let line = line?;
+    let words = line.trim();
+    if words.is_empty() {
+      continue;
+    }
+    if date(&line).is_some() || (is_below_heading && found(words).is_some()) {
+      break;
+    }
+    if let Some(version) = version(words) {
+      return if version > VERSION { Err(Problem::Newer) } else { Ok(()) };
+    }
+    is_below_heading = line.starts_with("### ");
+  }
+  Err(Problem::Broken(NAME.into()))
+}
+
+/// The day that a line is the heading of.
+pub fn date(line: &str) -> Option<Date> {
+  Date::strptime("%Y-%m-%d", line.strip_prefix("## ")?.trim()).ok()
 }
 
 pub fn day(at: i64) -> Date {
@@ -617,6 +627,12 @@ fn time(at: i64) -> Timestamp {
   Timestamp::from_millisecond(at).unwrap_or_default()
 }
 
+/// The version in the first comment of a log.
+fn version(line: &str) -> Option<u32> {
+  let words = line.strip_prefix("<!-- mako log ")?.strip_suffix("-->")?;
+  words.trim().parse().ok()
+}
+
 #[cfg(test)]
 pub mod tests {
   use mako_model::Sign;
@@ -678,6 +694,42 @@ pub mod tests {
 
   fn with(text: &str, entries: &[Entry]) -> String {
     Log::parse(text).unwrap().with(entries)
+  }
+
+  mod check {
+    use std::io::{BufReader, Read};
+
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::facts::tests::Rest;
+
+    #[test]
+    fn it_finds_the_version_only_above_the_first_day_and_entry() {
+      let broken = Err(Problem::Broken("log.md".into()));
+      let entry = "### Mine\n\n<!-- mako a1-1 2026-12-27T21:00:04Z 2026-12-27T22:00:04Z -->\n";
+      for (above, expected) in [
+        ("", Ok(())),
+        ("\u{feff}# Mine\r\n## Plans\r\n### Loose\r\n\r\n", Ok(())),
+        ("<!-- mako log x -->\n", Ok(())),
+        ("## 2026-12-27\n", broken.clone()),
+        (entry, broken.clone()),
+      ] {
+        let text = format!("{above}<!-- mako log 1 -->\n");
+        assert_eq!(check(text.as_bytes()), expected, "{above}");
+        assert_eq!(Log::parse(&text).map(|_| ()), expected, "{above}");
+      }
+      assert_eq!(check(&[][..]), broken);
+    }
+
+    #[test]
+    fn it_reads_no_further_than_the_comment() {
+      let log = empty("pi");
+      for (text, expected) in [(log.replace("log 1", "log 2"), Err(Problem::Newer)), (log, Ok(()))] {
+        let head: String = text.split_inclusive('\n').take(3).collect();
+        assert_eq!(check(BufReader::new(head.as_bytes().chain(Rest))), expected);
+      }
+    }
   }
 
   mod log {

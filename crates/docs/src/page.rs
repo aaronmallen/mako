@@ -5,10 +5,7 @@ use std::{cmp::Reverse, collections::HashMap, ops::Range};
 use jiff::civil::Date;
 use mako_model::{Entry, EntryKind, Line, Sign};
 
-use crate::{
-  Problem,
-  log::{self, Log},
-};
+use crate::{Problem, log};
 
 const COMMENT: &str = "Comment:";
 const YOURS: &str = "### You wrote";
@@ -119,12 +116,13 @@ impl File {
 
   /// Puts a block at the top of a day, and makes that day when it is not there.
   fn insert_in(&mut self, day: Date, block: &str) {
-    let blocks = blocks(&self.text);
-    let mut days = blocks.iter().filter(|block| matches!(block.kind, BlockKind::Day));
-    if let Some(found) = days.clone().find(|found| found.day == Some(day)) {
-      return self.insert(found.range.end, block);
+    let found = days(&self.text).find(|(date, _)| *date == day);
+    if let Some((_, found)) = found {
+      return self.insert(found.end, block);
     }
-    let older = days.find(|other| other.day < Some(day)).map(|other| other.range.start);
+    let older = days(&self.text)
+      .find(|(date, _)| *date < day)
+      .map(|(_, range)| range.start);
     self.insert(older.unwrap_or(self.text.len()), &format!("## {day}\n\n{block}"));
   }
 
@@ -132,16 +130,14 @@ impl File {
   fn remove(&mut self, range: Range<usize>) {
     let rest = &self.text[range.end..];
     let end = self.text.len() - rest.trim_start_matches(['\n', '\r']).len();
-    let day = blocks(&self.text)
-      .into_iter()
-      .rfind(|block| matches!(block.kind, BlockKind::Day) && block.range.end <= range.start);
+    let day = days(&self.text[..range.start]).last();
     let start = day
-      .filter(|day| self.text[day.range.end..range.start].trim().is_empty())
+      .filter(|(_, day)| self.text[day.end..range.start].trim().is_empty())
       .filter(|_| {
         let line = self.text[end..].lines().next();
-        line.is_none_or(|line| date(line).is_some())
+        line.is_none_or(|line| log::date(line).is_some())
       })
-      .map_or(range.start, |day| day.range.start);
+      .map_or(range.start, |(_, day)| day.start);
     self.text.replace_range(start..end, "");
     if end >= self.text.len() + (end - start) {
       let length = self.text.trim_end().len();
@@ -243,7 +239,7 @@ impl Page {
   }
 
   pub fn parse(text: &str) -> Result<Self, Problem> {
-    Log::parse(text)?;
+    log::check(text.as_bytes())?;
     Ok(Self::read(text))
   }
 
@@ -290,7 +286,7 @@ pub struct Theirs {
 
 /// Puts the words of a person in the file, or says that they changed meanwhile. All else keeps its place.
 pub fn change(text: &str, change: &Change) -> Result<(String, Noted), Problem> {
-  Log::parse(text)?;
+  log::check(text.as_bytes())?;
   let blocks = blocks(text);
   let words = change.text.as_deref().map(clean);
   let (spot, id) = match &change.place {
@@ -404,7 +400,7 @@ fn blocks(text: &str) -> Vec<Block> {
     if is_heading {
       entry = None;
     }
-    let (kind, range) = if let Some(date) = date(line) {
+    let (kind, range) = if let Some(date) = log::date(line) {
       lines.skip();
       day = Some(date);
       (BlockKind::Day, start..start + line.trim_end().len())
@@ -513,8 +509,14 @@ fn comment_on(blocks: &[Block], id: &str) -> Option<Spot> {
   })
 }
 
-fn date(line: &str) -> Option<Date> {
-  Date::strptime("%Y-%m-%d", line.strip_prefix("## ")?.trim()).ok()
+/// Each heading of a day, without the end of its line.
+fn days(text: &str) -> impl Iterator<Item = (Date, Range<usize>)> {
+  let mut at = 0;
+  text.split_inclusive('\n').filter_map(move |line| {
+    let start = at;
+    at += line.len();
+    Some((log::date(line)?, start..start + line.trim_end().len()))
+  })
 }
 
 /// Puts a `\` before each line that this file would take for something else.
@@ -784,7 +786,7 @@ fn yours(blocks: &[Block], from: Option<Date>, id: &str, before: Option<&str>) -
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::log::tests::sample;
+  use crate::log::{Log, tests::sample};
 
   /// What each mark and heading of the file looks like.
   const TRICKS: &str = "## 2026-12-24\n### You wrote\n<!-- mako you-8c1f03 -->\n### In the hour before 22:00\n\n\

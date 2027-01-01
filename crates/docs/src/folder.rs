@@ -65,12 +65,10 @@ impl Folder {
   /// Refuses to write among files that a newer Mako wrote.
   pub fn check(&self, record: &Record) -> Result<(), Problem> {
     let folder = self.path(record);
-    let is_newer = |result: Result<bool, Problem>| result == Err(Problem::Newer);
-    let facts =
-      file::read(&folder, facts::NAME).and_then(|text| text.map_or(Ok(true), |text| Facts::parse(&text).map(|_| true)));
-    let log =
-      file::read(&folder, log::NAME).and_then(|text| text.map_or(Ok(true), |text| Log::parse(&text).map(|_| true)));
-    if is_newer(facts) || is_newer(log) {
+    let open = |name| Ok(BufReader::new(fs::File::open(folder.join(name))?));
+    let facts = open(facts::NAME).and_then(facts::check);
+    let log = open(log::NAME).and_then(log::check);
+    if [facts, log].contains(&Err(Problem::Newer)) {
       return Err(Problem::Newer);
     }
     Ok(())
@@ -287,6 +285,7 @@ impl Folder {
           .map_or(0, |time| time.as_millis() as i64)
       });
       let is_newest = is_new || at >= modified;
+      let mut is_changed = old.is_none();
       let mut facts = match old {
         Some(text) => Facts::parse(text)?,
         None => Facts {
@@ -295,27 +294,27 @@ impl Folder {
           title: record.name.clone(),
         },
       };
-      if record.renamed.contains(facts::NAME) {
+      if record.renamed.contains(facts::NAME) && facts.title != record.name {
         facts.title.clone_from(&record.name);
+        is_changed = true;
       }
       let mut written = record.written.clone();
       for (name, text) in &parts {
         let sum = text.as_ref().map(|text| facts::sum(text));
         let is_known = sum.as_ref() == record.written.get(*name);
         if facts.part(name).is_none() {
-          facts.set_part(name, text.clone().unwrap_or_else(facts::unread));
+          is_changed |= facts.set_part(name, text.clone().unwrap_or_else(facts::unread));
         } else if let Some(text) = text
           && !is_known
           && is_newest
         {
-          facts.set_part(name, text.clone());
+          is_changed |= facts.set_part(name, text.clone());
         } else {
           continue;
         }
         written.extend(sum.map(|sum| ((*name).to_owned(), sum)));
       }
-      let is_same = old.is_some_and(|old| Facts::parse(old).as_ref() == Ok(&facts));
-      Ok(((!is_same).then(|| facts.text()), written))
+      Ok((is_changed.then(|| facts.text()), written))
     };
     let (new, mut written) = make(file::read(&folder, facts::NAME)?.as_deref())?;
     if new.is_some() {
@@ -1044,6 +1043,20 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[test]
+      fn it_reads_no_file_whole() {
+        let shared = tempfile::tempdir().unwrap();
+        let mut mako = Mako::new(shared.path());
+        mako.sync("pi", "6.1", 1, true).unwrap();
+        // What follows the comment of a log can be anything.
+        let log = [crate::log::empty("pi").as_bytes(), &[0xff]].concat();
+        fs::write(shared.path().join("pi/log.md"), log).unwrap();
+        crate::tally::take();
+        let folder = Folder::open(shared.path()).unwrap();
+        assert_eq!(folder.check(mako.record("pi")), Ok(()));
+        assert_eq!(crate::tally::take(), crate::tally::Tally::default());
+      }
 
       #[test]
       fn it_refuses_the_docs_of_a_newer_mako() {
