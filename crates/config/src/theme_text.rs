@@ -117,17 +117,18 @@ fn add(text: &mut Vec<u8>, name: &str, color: u32, end: &[u8]) {
 fn with_value(line: &[u8], color: Option<u32>) -> Vec<u8> {
   let (start, value) = line.split_at(value_start(line).unwrap_or(line.len()));
   let mut parts = value.splitn(3, |byte| *byte == b'"');
-  let is_quoted = value.trim_ascii_start().starts_with(b"\"");
+  // `setting` skips every kind of space here, also those that are not ASCII.
+  let text = String::from_utf8_lossy(value);
+  let is_quoted = text.trim_start().starts_with('"');
   let (old, rest) = match (parts.next(), parts.next(), parts.next()) {
     (_, Some(old), Some(rest)) if is_quoted => (old, rest),
     _ => {
-      let old = value.trim_ascii();
       let ending = value
         .iter()
         .rev()
         .take_while(|byte| matches!(byte, b'\r' | b'\n'))
         .count();
-      (old, &value[value.len() - ending..])
+      (text.trim().as_bytes(), &value[value.len() - ending..])
     }
   };
   let value = color.map_or_else(|| old.to_vec(), |color| written(color).into_bytes());
@@ -325,6 +326,19 @@ pub mod tests {
           assert_eq!(Theme::parse(new.as_bytes()).unwrap().bad_lines(), &[] as &[usize]);
         }
       }
+    }
+
+    #[test]
+    fn it_keeps_a_color_after_a_space_that_is_not_ascii() {
+      let source = "theme[cpu_mid]=\u{a0}\"#12\" # \u{a0}\"why\"\r\ntheme[cpu_end]=\u{a0}#33\u{a0}\r\n";
+      let new = recolored(source);
+      let expected = "theme[cpu_mid]=\"#12\" # \u{a0}\"why\"\r\ntheme[cpu_end]=\"#33\"\r\n";
+      assert!(new.starts_with(expected), "{new:?}");
+      let theme = Theme::parse(new.as_bytes()).unwrap();
+      assert_eq!(
+        (theme.color("cpu_mid"), theme.color("cpu_end")),
+        (Some(0x12_12_12), Some(0x33_33_33))
+      );
     }
 
     #[test]
