@@ -3,13 +3,12 @@ mod incoming;
 use std::{io::ErrorKind, path::PathBuf};
 
 use gpui_kit::{
-  AppContext, Context, Div, Entity, FocusHandle, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled,
-  TestSupportExt, Window,
+  AppContext, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+  StatefulInteractiveElement, Styled, TestSupportExt, Window,
   base::A11yDisabledExt,
   component::input::{InputEvent, InputState},
   div,
   prelude::FluentBuilder,
-  px,
 };
 use incoming::Incoming;
 use mako_monitor::{Counts, ExportError, Outcome, WatcherState};
@@ -21,7 +20,12 @@ use crate::{
     docs_folder::{Pick, typed_path},
     options::Page,
   },
-  ui::{self, button, field::text_input},
+  ui::{
+    self, Kind, button, button_of,
+    field::text_input,
+    notice::{self, Tone, notice},
+    row::{self, row},
+  },
 };
 
 const WARNING: &str = "The file holds the addresses of your hosts. Keep it out of public places. It holds no key, no password, no docs and no history.";
@@ -85,60 +89,31 @@ impl Mako {
     let blocked = unavailable.is_some() || read_only;
     let off = setup.answer.busy() || unavailable.is_some() || !matches!(setup.incoming, Incoming::Rest);
     let no_import = off || read_only;
-    let row = div()
-      .flex()
-      .flex_wrap()
-      .gap(px(8.0))
-      .items_center()
-      .child(
-        div()
-          .flex_1()
-          .min_w(palette.text_width(300.0))
-          .max_w_full()
-          .child(
-            div()
-              .text_color(palette.strong)
-              .child("Hosts, options, layouts and alert rules in one file"),
-          )
-          .child(
-            div()
-              .id("setup-warning")
-              .aria_label(WARNING)
-              .text_color(palette.muted)
-              .text_size(palette.text_size(18.0))
-              .child(WARNING)
-              .test_support(),
-          ),
-      )
-      .child(
-        button("setup-export", "Export", palette)
-          .track_focus(&setup.export)
-          .when(off, |b| ui::off(b, palette))
-          .when(!off, |b| {
-            b.on_click(cx.listener(|this, _, window, cx| this.pick_export(window, cx)))
-          })
-          .child("Export")
-          .test_support()
-          .a11y_disabled(off),
-      )
-      .child(
-        button("setup-import", "Import", palette)
-          .track_focus(&setup.import)
-          .when(no_import, |b| ui::off(b, palette))
-          .when(!no_import, |b| {
-            b.on_click(cx.listener(|this, _, window, cx| this.pick_import(window, cx)))
-          })
-          .child("Import")
-          .test_support()
-          .a11y_disabled(no_import),
-      );
-    let mut body = div()
-      .track_focus(&setup.group)
-      .flex()
-      .flex_col()
-      .gap(px(10.0))
-      .p(px(16.0))
-      .child(row);
+    let warning = div()
+      .id("setup-warning")
+      .aria_label(WARNING)
+      .child(WARNING)
+      .test_support();
+    let words = row::words("Hosts, options, layouts and alert rules in one file", warning, palette);
+    let export = button("setup-export", "Export", palette)
+      .track_focus(&setup.export)
+      .when(off, |b| ui::off(b, palette))
+      .when(!off, |b| {
+        b.on_click(cx.listener(|this, _, window, cx| this.pick_export(window, cx)))
+      })
+      .child("Export")
+      .test_support()
+      .a11y_disabled(off);
+    let import = button("setup-import", "Import", palette)
+      .track_focus(&setup.import)
+      .when(no_import, |b| ui::off(b, palette))
+      .when(!no_import, |b| {
+        b.on_click(cx.listener(|this, _, window, cx| this.pick_import(window, cx)))
+      })
+      .child("Import")
+      .test_support()
+      .a11y_disabled(no_import);
+    let mut rows = vec![row(words, notice::buttons([export, import]), palette).track_focus(&setup.group)];
     if let Some((count, path)) = &setup.copies {
       let text = if *count == 1 {
         "1 copy of an older setup is in …/mako/setups.".into()
@@ -146,35 +121,43 @@ impl Mako {
         format!("{count} copies of older setups are in …/mako/setups.")
       };
       let path = path.clone();
-      body = body.child(
-        div().flex().flex_wrap().gap(px(8.0)).items_center().child(text).child(
-          button("setup-copies", "Folder of the copies", palette)
-            .on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&path)))
-            .child("Folder of the copies"),
-        ),
-      );
+      let folder = button("setup-copies", "Folder of the copies", palette)
+        .on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&path)))
+        .child("Folder of the copies");
+      rows.push(row(text, folder, palette));
     }
+    let title = "Move this setup";
     if let Some(incoming) = self.incoming(blocked, cx) {
-      return self.group("Move this setup", [body.child(incoming)]);
+      rows.push(part(incoming));
+      return self.group(title, rows);
     }
     if read_only && unavailable.is_none() {
-      body = body.child(if *watcher.is_newer() {
+      let why = if *watcher.is_newer() {
         "The watcher is newer. Update Mako before importing."
       } else {
         "The watcher cannot save its file, so Mako cannot import."
-      });
+      };
+      rows.push(part(notice::words(Tone::Warning, why, palette)));
     }
     if let Some(result) = &setup.result {
-      body = body.child(self.import_answer(result, cx));
+      rows.push(part(self.import_answer(result, cx)));
     }
-    body = body.children(self.needed(cx));
-    let mut buttons = div().flex().flex_wrap().gap(px(8.0));
+    rows.extend(self.needed(cx));
+    let answer = self.export_answer(unavailable, cx);
+    rows.extend(answer.map(part));
+    self.group(title, rows)
+  }
+
+  /// What came of an export, or why nothing can be moved now.
+  fn export_answer(&self, unavailable: Option<&'static str>, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+    let palette = &self.palette;
+    let setup = &self.options.setup;
+    let watcher = self.alerts.watcher();
+    let mut buttons = notice::buttons(None::<Div>);
     let mut close = true;
-    let (title, line, color) = match &setup.answer {
+    let (title, line, tone) = match &setup.answer {
       Answer::Rest => {
-        let Some(title) = unavailable else {
-          return self.group("Move this setup", [body]);
-        };
+        let title = unavailable?;
         close = false;
         buttons = buttons.child(
           button("setup-alerts", "Go to Alerts", palette)
@@ -186,19 +169,19 @@ impl Mako {
           WatcherState::MakoTooOld => "Update Mako, then try again.",
           _ => "The alert rules live there, so neither button works now. Alerts says what to do.",
         };
-        (title.to_owned(), line.to_owned(), palette.warn)
+        (title.to_owned(), line.to_owned(), Tone::Warning)
       }
       Answer::Window(name) => {
         close = false;
         (
           "Waiting for the file window…".into(),
           format!("Mako suggests the name {name}."),
-          palette.line,
+          Tone::Plain,
         )
       }
       Answer::Saving => {
         close = false;
-        ("Saving the setup…".into(), String::new(), palette.line)
+        ("Saving the setup…".into(), String::new(), Tone::Plain)
       }
       Answer::Saved(path, counts) => {
         let path = path.clone();
@@ -226,20 +209,20 @@ impl Mako {
           (
             title,
             format!("{text}\nMako saved a missing or broken theme by name alone."),
-            palette.warn,
+            Tone::Warning,
           )
         } else {
-          (title, text, palette.good)
+          (title, text, Tone::Good)
         }
       }
       Answer::Typed(error, existing) => {
-        let label = if existing.is_some() {
-          "Confirm: write over it"
+        let (kind, label) = if existing.is_some() {
+          (Kind::Sure, "Confirm: write over it")
         } else {
-          "Save"
+          (Kind::Plain, "Save")
         };
         buttons = buttons.child(
-          button("setup-save", label, palette)
+          button_of(kind, "setup-save", label, palette)
             .on_click(cx.listener(|this, _, window, cx| this.typed_export(window, cx)))
             .child(label)
             .test_support(),
@@ -248,15 +231,15 @@ impl Mako {
           (
             "A file with that name is there already".into(),
             "Press again to write over it.".into(),
-            palette.warn,
+            Tone::Warning,
           )
         } else if let Some(error) = error {
-          (error.clone(), String::new(), palette.warn)
+          (error.clone(), String::new(), Tone::Warning)
         } else {
           (
             "This desktop offers no file window. Type where the file goes".into(),
             String::new(),
-            palette.line,
+            Tone::Plain,
           )
         }
       }
@@ -280,7 +263,7 @@ impl Mako {
               .child(label),
           );
         }
-        (title.clone(), reason.clone(), palette.bad)
+        (title.clone(), reason.clone(), Tone::Bad)
       }
     };
     let typed = matches!(setup.answer, Answer::Typed(..));
@@ -293,30 +276,17 @@ impl Mako {
           .test_support(),
       );
     }
-    let answer = div()
-      .flex()
-      .flex_col()
-      .gap(px(8.0))
-      .border_2()
-      .border_color(color)
-      .py(px(14.0))
-      .px(px(16.0))
-      .child(
-        div()
-          .id("setup-answer")
-          .track_focus(&setup.title)
-          .aria_label(title.clone())
-          .text_color(palette.strong)
-          .child(title)
-          .test_support(),
-      )
-      .when(!line.is_empty(), |d| d.child(line))
-      .when(typed, |d| {
-        let is_wrong = matches!(setup.answer, Answer::Typed(Some(_), _));
-        d.child(text_input(&setup.typed, "Where the file goes", false, palette).wrong(is_wrong))
-      })
-      .child(buttons);
-    self.group("Move this setup", [body.child(answer)])
+    let is_wrong = matches!(setup.answer, Answer::Typed(Some(_), _));
+    let input = typed.then(|| text_input(&setup.typed, "Where the file goes", false, palette).wrong(is_wrong));
+    let answer = if setup.answer.busy() {
+      notice::waiting("setup-answer", title, palette).when(!line.is_empty(), |answer| answer.child(line))
+    } else {
+      let lines = Some(line).filter(|line| !line.is_empty());
+      notice("setup-answer", tone, title.clone(), lines, palette).aria_label(title)
+    };
+    let buttons = (!setup.answer.busy()).then_some(buttons);
+    let answer = answer.test_support().track_focus(&setup.title);
+    Some(answer.children(input).children(buttons))
   }
 
   pub(crate) fn show_import_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -368,11 +338,11 @@ impl Mako {
     cx.notify();
   }
 
-  fn import_answer(&self, result: &Outcome, cx: &Context<Self>) -> Div {
+  fn import_answer(&self, result: &Outcome, cx: &Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
     let setup = &self.options.setup;
     let mut lines = Vec::new();
-    let (title, color) = if let Some(why) = &result.failure {
+    let (title, tone) = if let Some(why) = &result.failure {
       let (reason, next) = if why.contains("Another version") {
         (
           "another version of Mako opened after the restart",
@@ -389,7 +359,7 @@ impl Mako {
         (why.as_str(), "")
       };
       lines.push(format!("{next} Nothing changed.").trim().to_owned());
-      (format!("Not imported: {reason}"), palette.bad)
+      (format!("Not imported: {reason}"), Tone::Bad)
     } else {
       let date = crate::format::local_day(result.at).strftime("%-d %b %Y").to_string();
       lines.push(format!(
@@ -438,17 +408,17 @@ impl Mako {
         count(counts.destinations, "destination")
       );
       if result.left.is_empty() {
-        (title, palette.good)
+        (title, Tone::Good)
       } else {
         lines.insert(0, title);
         (
           "The setup is in place, but old keys are still in the keyring".into(),
-          palette.warn,
+          Tone::Warning,
         )
       }
     };
     let folder = result.copy.parent().map(PathBuf::from);
-    let mut buttons = div().flex().flex_wrap().gap(px(8.0));
+    let mut buttons = notice::buttons(None::<Div>);
     if setup.has_copy
       && let Some(folder) = folder
     {
@@ -481,23 +451,11 @@ impl Mako {
         .test_support(),
     );
     let text = lines.join("\n");
-    div()
-      .flex()
-      .flex_col()
-      .gap(px(8.0))
-      .border_2()
-      .border_color(color)
-      .py(px(14.0))
-      .px(px(16.0))
-      .child(
-        div()
-          .id("import-result")
-          .track_focus(&setup.result_title)
-          .aria_label(title.clone())
-          .text_color(palette.strong)
-          .child(title)
-          .test_support(),
-      )
+    notice("import-result", tone, title.clone(), [""; 0], palette)
+      .aria_label(title)
+      .relative()
+      .test_support()
+      .track_focus(&setup.result_title)
       .child(
         div()
           .id("import-details")
@@ -505,9 +463,9 @@ impl Mako {
           .child(text)
           .test_support(),
       )
-      .when(self.options.reveal.get() == Some("Move this setup"), |d| {
+      .when(self.options.reveal.get() == Some("Move this setup"), |answer| {
         self.options.reveal.set(None);
-        d.child(self.scroll_into_view(&std::rc::Rc::new(std::cell::Cell::new(true))))
+        answer.child(self.scroll_into_view(&std::rc::Rc::new(std::cell::Cell::new(true))))
       })
       .child(buttons)
   }
@@ -688,4 +646,9 @@ fn failed(error: ExportError, path: PathBuf, hosts: &[mako_config::Host]) -> Ans
     _ => (error.to_string(), old, Retry::Pick),
   };
   Answer::Failed(format!("Not saved: {reason}"), detail.into(), retry)
+}
+
+/// A row of the group that is one box, or one line.
+fn part(content: impl IntoElement) -> Div {
+  div().px(ui::gap::EDGE).py(ui::gap::ROW).child(content)
 }

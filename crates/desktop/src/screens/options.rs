@@ -8,7 +8,7 @@ mod themes;
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
-  App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Rgba, SharedString,
+  App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, SharedString,
   StatefulInteractiveElement, Styled, Task, TestSupportExt, Window,
   base::A11yDisabledExt,
   component::input::{InputEvent, InputState},
@@ -28,9 +28,10 @@ use crate::{
   ui::{
     self, button, choice,
     field::text_input,
+    row::{self, row},
+    section::{page_title, panel, panel_header, panel_title},
     tabs::{Tab, Tabs},
   },
-  widget::{heading, panel, panel_header},
 };
 
 const ON_OFF: [(&str, bool); 2] = [("On", true), ("Off", false)];
@@ -50,8 +51,8 @@ impl Mako {
     let page = div()
       .flex()
       .flex_col()
-      .gap(px(24.0))
-      .child(heading("Options", 18.0, &self.palette))
+      .gap(ui::gap::SECTION)
+      .child(page_title("Options", &self.palette))
       .child(tabs);
     match self.options.tabs.chosen() {
       Page::Docs => page.child(self.docs_options(cx)).child(self.setup_options(cx)),
@@ -133,9 +134,11 @@ impl Mako {
       "Mako remembers how you arranged and sized the graphs. Reset puts every tab back in one graph of the normal \
        size, in the first order."
     };
-    self.option_row("Graph layout", hint, palette.muted).child(
+    self.option_row(
+      "Graph layout",
+      hint,
+      None,
       button("reset-layout", "Reset layout", palette)
-        .px(px(16.0))
         .when(is_default, |button| ui::off(button, palette))
         .when(!is_default, |button| {
           button.on_click(cx.listener(|this, _, window, cx| {
@@ -235,13 +238,10 @@ impl Mako {
   }
 
   fn group(&self, title: &'static str, options: impl IntoIterator<Item = Div>) -> Div {
-    panel(&self.palette)
-      .child(
-        panel_header(&self.palette)
-          .border_b_0()
-          .child(heading(title, 13.0, &self.palette)),
-      )
-      .children(options)
+    let palette = &self.palette;
+    panel(palette)
+      .child(panel_header(palette).child(panel_title(None, title, palette)))
+      .children(row::lined(options, palette))
   }
 
   fn look_options(&self, page: Div, cx: &Context<Self>) -> Div {
@@ -294,7 +294,10 @@ impl Mako {
     } else {
       ("Type a whole number of Mbit/s, from 1 to 999999", palette.warn)
     };
-    self.option_row("Fixed network maximum", hint, color).child(
+    self.option_row(
+      "Fixed network maximum",
+      div().text_color(color).child(hint),
+      None,
       div()
         .id("network-maximum")
         .w(palette.text_width(120.0))
@@ -323,9 +326,11 @@ impl Mako {
       Some("graph_titles") => "Unset the variable to change it here",
       _ => hint,
     };
-    self
-      .option_row(label, hint, palette.muted)
-      .child(ui::choices(
+    self.option_row(
+      label,
+      hint,
+      key,
+      ui::choices(
         choices.iter().map(|(name, value)| {
           let (name, value) = (SharedString::from((*name).to_owned()), value.clone());
           let id = SharedString::from(format!("{label}: {name}"));
@@ -343,50 +348,26 @@ impl Mako {
         }),
         key.is_some(),
         palette,
-      ))
-      .children(key.map(|key| self.outside_tag(key)))
+      ),
+    )
   }
 
-  /// The name of an option and what it does, for the choices to follow.
-  fn option_row(&self, label: impl Into<SharedString>, hint: impl Into<SharedString>, color: Rgba) -> Div {
+  /// The name of an option, what it does and its choices. `outside` is the key of one that a variable sets.
+  fn option_row(
+    &self,
+    label: impl Into<SharedString>,
+    hint: impl IntoElement,
+    outside: Option<&str>,
+    choices: impl IntoElement,
+  ) -> Div {
     let palette = &self.palette;
     let label = label.into();
-    div()
-      .border_color(palette.grid)
-      .border_t_1()
-      .relative()
-      .when(
-        self.options.reveal.get().is_some_and(|target| target == label.as_ref()),
-        |row| {
-          self.options.reveal.set(None);
-          row.child(self.scroll_into_view(&Rc::new(Cell::new(true))))
-        },
-      )
-      .flex()
-      .flex_wrap()
-      .gap_x(px(24.0))
-      .gap_y(px(8.0))
-      .items_center()
-      .justify_between()
-      .px(px(20.0))
-      .py(px(12.0))
-      .child(
-        div()
-          .flex()
-          .flex_auto()
-          .flex_col()
-          .gap(px(2.0))
-          .w(palette.text_width(280.0))
-          .min_w(px(0.0))
-          .max_w_full()
-          .child(div().text_color(palette.strong).child(label))
-          .child(
-            div()
-              .text_color(color)
-              .text_size(palette.text_size(18.0))
-              .child(hint.into()),
-          ),
-      )
+    let is_target = self.options.reveal.get().is_some_and(|target| target == label.as_ref());
+    let words = row::words(label, hint, palette).children(outside.map(|key| self.outside_tag(key)));
+    row(words, choices, palette).relative().when(is_target, |row| {
+      self.options.reveal.set(None);
+      row.child(self.scroll_into_view(&Rc::new(Cell::new(true))))
+    })
   }
 
   /// What each tab says of the part behind it.
@@ -412,11 +393,9 @@ impl Mako {
 
   fn outside_tag(&self, key: &str) -> impl IntoElement + use<> {
     let tag = format!("Set outside Mako, by MAKO_{}", key.to_uppercase());
-    div()
+    ui::tag(tag.clone(), &self.palette)
       .id(SharedString::from(format!("{key}-outside")))
-      .aria_label(tag.clone())
-      .text_color(self.palette.muted)
-      .child(tag)
+      .aria_label(tag)
       .test_support()
   }
 
@@ -425,9 +404,12 @@ impl Mako {
     let (version, status, is_bad, buttons) = self.update_status(cx);
     let color = if is_bad { self.palette.warn } else { self.palette.muted };
     [
-      self
-        .option_row(version, status, color)
-        .child(div().flex().flex_wrap().gap(px(8.0)).children(buttons)),
+      self.option_row(
+        version,
+        div().text_color(color).child(status),
+        None,
+        ui::notice::buttons(buttons),
+      ),
       self.option(
         "Check for updates automatically",
         "Looks once a day for a new Mako and for new agents. While this is off, no host is marked as behind",

@@ -1,8 +1,10 @@
 //! What still needs a key, an address or approval on this computer.
 
+use std::iter;
+
 use gpui_kit::{
-  Context, Div, FocusHandle, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
-  TestSupportExt, Window, div, px,
+  Context, Div, FocusHandle, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement,
+  TestSupportExt, Window, div,
 };
 use mako_config::SourceType;
 use mako_model::{ItemId, ListKind};
@@ -14,7 +16,11 @@ use crate::{
     Screen,
     alerts::{Page, destinations::details},
   },
-  widget::button,
+  ui::{
+    button,
+    notice::{self, Tone},
+    row::row,
+  },
 };
 
 const FIRST: usize = 8;
@@ -35,11 +41,12 @@ struct Line {
 }
 
 impl Mako {
-  pub(super) fn needed(&self, cx: &Context<Self>) -> Option<Div> {
+  /// The rows about what an import left to do.
+  pub(super) fn needed(&self, cx: &Context<Self>) -> Vec<Div> {
     let state = &self.options.needed;
     let lines = &state.lines;
     if lines.is_empty() {
-      return None;
+      return Vec::new();
     }
     let palette = &self.palette;
     let required = lines
@@ -58,22 +65,12 @@ impl Mako {
     if self.cannot_tell_needed() {
       title = "Mako cannot reach the watcher, so it cannot tell whether these are done.".into();
     }
-    let mut body = div()
-      .flex()
-      .flex_col()
-      .border_2()
-      .border_color(palette.line)
-      .p(px(14.0))
-      .gap(px(8.0))
-      .child(
-        div()
-          .id("needed-title")
-          .aria_label(title.clone())
-          .role(Role::Status)
-          .text_color(palette.strong)
-          .child(title)
-          .test_support(),
-      );
+    let title = notice::words(Tone::Plain, title.clone(), palette)
+      .id("needed-title")
+      .aria_label(title)
+      .role(Role::Status)
+      .test_support();
+    let mut rows = vec![row(title, div(), palette)];
     for (at, line) in lines
       .iter()
       .take(if state.all { lines.len() } else { FIRST })
@@ -84,42 +81,36 @@ impl Mako {
         Job::Approval(_) | Job::Key(_) => "Open on Servers",
         _ => "Open on Alerts",
       };
-      let mut row = div()
-        .flex()
-        .flex_wrap()
-        .gap(px(8.0))
-        .items_center()
-        .child(div().flex_auto().min_w(px(0.0)).child(line.text.clone()))
-        .child(
-          button(
-            SharedString::from(format!("needed-open-{at}")),
-            format!("{label}: {}", line.text),
-            palette,
-          )
-          .track_focus(&line.open)
-          .on_click(cx.listener(move |this, _, window, cx| this.open_needed(job, window, cx)))
-          .child(label)
-          .test_support(),
-        );
+      let open = button(
+        SharedString::from(format!("needed-open-{at}")),
+        format!("{label}: {}", line.text),
+        palette,
+      )
+      .track_focus(&line.open)
+      .on_click(cx.listener(move |this, _, window, cx| this.open_needed(job, window, cx)))
+      .child(label)
+      .test_support();
       let skip = match job {
         Job::Approval(id) => Some(Omit::Approval(id)),
         Job::Outside => Some(Omit::Outside),
         _ => None,
       };
-      if let Some(skip) = skip {
-        row = row.child(
-          button(
-            SharedString::from(format!("needed-skip-{at}")),
-            format!("Not needed: {}", line.text),
-            palette,
-          )
-          .track_focus(&line.skip)
-          .on_click(cx.listener(move |this, _, _, cx| this.skip_needed(skip, cx)))
-          .child("Not needed")
-          .test_support(),
-        );
-      }
-      body = body.child(row);
+      let skip = skip.map(|skip| {
+        button(
+          SharedString::from(format!("needed-skip-{at}")),
+          format!("Not needed: {}", line.text),
+          palette,
+        )
+        .track_focus(&line.skip)
+        .on_click(cx.listener(move |this, _, _, cx| this.skip_needed(skip, cx)))
+        .child("Not needed")
+        .test_support()
+      });
+      rows.push(row(
+        line.text.clone(),
+        notice::buttons(iter::once(open).chain(skip)),
+        palette,
+      ));
     }
     if lines.len() > FIRST {
       let label = if state.all { "Show fewer" } else { "Show all" };
@@ -128,20 +119,17 @@ impl Mako {
       } else {
         format!("And {} more.", lines.len() - FIRST)
       };
-      body = body.child(
-        div().flex().items_center().gap(px(8.0)).child(text).child(
-          button("needed-more", label, palette)
-            .on_click(cx.listener(|this, _, _, cx| {
-              let state = &mut this.options.needed;
-              state.all = !state.all;
-              cx.notify();
-            }))
-            .child(label)
-            .test_support(),
-        ),
-      );
+      let more = button("needed-more", label, palette)
+        .on_click(cx.listener(|this, _, _, cx| {
+          let state = &mut this.options.needed;
+          state.all = !state.all;
+          cx.notify();
+        }))
+        .child(label)
+        .test_support();
+      rows.push(row(text, more, palette));
     }
-    Some(body)
+    rows
   }
 
   pub(super) fn prepare_needed(&mut self, window: &mut Window, cx: &mut Context<Self>) {

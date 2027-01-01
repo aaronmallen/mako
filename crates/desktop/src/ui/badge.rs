@@ -1,4 +1,4 @@
-//! Small marks of text: a badge with an edge, a count on a fill, and a sign in a circle.
+//! Small marks of text: a badge with an edge, a count on a fill, a sign in a circle, and a tag with a dashed edge.
 
 use gpui_kit::{Div, ParentElement, Rgba, SharedString, Styled, div, px, relative};
 
@@ -47,4 +47,14 @@ pub fn mark(sign: impl Into<SharedString>, (edge, ink): (Rgba, Rgba)) -> Div {
     .text_color(ink)
     .text_size(ui::text::HINT)
     .child(ui::signs(sign))
+}
+
+/// Says what sets a choice in place of the user, such as a variable. It wraps when it must.
+pub fn tag(text: impl Into<SharedString>, palette: &Palette) -> Div {
+  badge(text, (palette.line, palette.strong))
+    .border_dashed()
+    .flex_shrink(1.0)
+    .line_height(relative(1.4))
+    .max_w_full()
+    .whitespace_normal()
 }

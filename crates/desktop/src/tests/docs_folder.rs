@@ -15,7 +15,10 @@ impl Stage {
     let mako = self.mako.clone();
     self
       .cx
-      .update(|cx| mako.update(cx, |mako, cx| mako.take_pick(pick, cx)));
+      .update_window(self.window, |_, window, cx| {
+        mako.update(cx, |mako, cx| mako.take_pick(pick, window, cx));
+      })
+      .unwrap();
     self.draw();
   }
 
@@ -212,6 +215,10 @@ fn it_picks_changes_and_stops_using_a_folder() {
   );
   stage.click("docs-ask-yes");
   assert_eq!(stage.saved_folder(), Some(second.path().into()));
+  // The keyboard is on "Cancel".
+  stage.click("docs-stop");
+  stage.press(&["enter"]);
+  assert!(!stage.shows("docs-ask") && stage.saved_folder().is_some());
   stage.click("docs-stop");
   assert!(stage.label("docs-ask").unwrap().starts_with("Stop using "));
   stage.click("docs-ask-yes");

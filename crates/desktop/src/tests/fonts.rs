@@ -120,7 +120,8 @@ fn it_keeps_choices_set_outside_mako() {
     );
     return;
   }
-  let mut stage = Stage::new(hosts());
+  // High enough for the sizes to show, also where the path of the themes takes more lines.
+  let mut stage = Stage::with_size(1360.0, 1700.0, hosts());
   stage.open(Screen::Options);
   stage.turn_options(OptionsPage::Look);
   stage.wait("no fonts", |stage| stage.read(|mako| !mako.fonts.families.is_empty()));

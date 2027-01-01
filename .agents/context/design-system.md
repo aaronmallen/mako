@@ -111,10 +111,12 @@ Each takes the palette last. `widget.rs` gives the older ones under their old na
 | `section::panel_header`                      | The head of a section, with a line under it                           |
 | `section::panel_title`                       | The icon and the title in a head                                      |
 | `section::piece(Piece::Top, ..)`             | One part of a section whose rows are drawn one by one                 |
+| `section::page_title(text, ..)`              | The title of a page                                                   |
 | `section::boxed(edge, ..)`                   | A box inside a section, with an edge in this color                    |
 | `section::dashed(palette)`                   | The same box with a dashed edge, for how things stand or a first step |
 | `row::row(words, aside, ..)`                 | A row with words, and something at its right                          |
-| `row::words(name, hint, ..)`                 | The name of a row with a hint under it                                |
+| `row::words(name, hint, ..)`                 | The name of a row with a hint under it, and what you add below        |
+| `row::hint(words, ..)`                       | Smaller words that explain something, on a line of their own          |
 | `row::lined(rows, ..)`                       | Rows with a line between them, and none under the last                |
 | `row::ring(row, ..)`                         | Shows the keyboard on a row or a box that takes it                    |
 | `table::head`, `row`, `last_row`, `cell`     | A table. `last_row` is for a row with a fill at the foot of a section |
@@ -139,6 +141,8 @@ Each takes the palette last. `widget.rs` gives the older ones under their old na
 
 - A field shows the keyboard with a ring by itself. `.wrong(true)` colors its edge, and the words go to `field::field`,
   which draws them under the input. The ids of its lines are `<id>-error` and `<id>-hint`.
+- `Tone::Ask` is for a notice that asks something where nothing is wrong. Its edge has the color `accent`.
+- What belongs to a row and needs its full width is one more child of the row, with `.w_full()`.
 - A field in a row gets a width and `flex_auto`, so that it takes a line of its own when it does not fit.
 - `field::ring(color)` is the ring of a field, for a box that takes the keyboard without an input.
 - For a secret, use `secret_input` of `secret_field.rs`. It has the same frame.
@@ -223,6 +227,8 @@ that follows its corners and moves nothing, and a click on it leaves the focus w
 | `badge(text, (edge, ink))`               | The state of something, in a word or two                            |
 | `count(text, palette)`                   | How many there are of what a title names                            |
 | `mark(sign, (edge, ink))`                | One sign in a circle, for the kind of a row                         |
+| `tag(text, palette)`                     | What sets a choice outside Mako. Put it under the hint of its row   |
+| `swatches(colors, palette)`              | Small samples of colors side by side, such as those of a theme      |
 | `window_button(part, icon, closes, ..)`  | The look of a window button. You set its size and its click         |
 | `off(part, palette)`                     | The look of a part that is off. The pointer does nothing on it      |
 

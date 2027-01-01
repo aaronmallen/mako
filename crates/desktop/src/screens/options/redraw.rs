@@ -2,13 +2,13 @@ use std::time::Duration;
 
 use gpui_kit::{
   ClickEvent, Context, Div, InteractiveElement, MouseButton, ParentElement, Role, SharedString,
-  StatefulInteractiveElement, Styled, TestSupportExt, base::A11yDisabledExt, div, prelude::FluentBuilder, px, relative,
+  StatefulInteractiveElement, Styled, TestSupportExt, base::A11yDisabledExt, div, prelude::FluentBuilder,
 };
 use mako_config::{File, Redraw};
 
 use crate::{
   app::Mako,
-  ui::{self, choice, round_button},
+  ui::{self, choice, round_button, row},
 };
 
 const CHOICES: [Redraw; 6] = [
@@ -30,7 +30,6 @@ impl Mako {
     let side = |id, label: &'static str, sign: &'static str, step| {
       let off = locked || now.shifted(step) == now;
       round_button(id, label, palette)
-        .text_size(palette.text_size(22.0))
         .when(off, |item| ui::off(item, palette))
         .when(!off, |item| {
           item
@@ -91,42 +90,22 @@ impl Mako {
       locked,
       palette,
     );
+    let hint = if locked {
+      "Unset the variable to change it here"
+    } else {
+      "How often Mako draws, on every page"
+    };
+    let controls = div()
+      .flex()
+      .flex_wrap()
+      .gap_x(ui::gap::ROW)
+      .gap_y(ui::gap::WORD)
+      .justify_end()
+      .child(stepper)
+      .child(choices);
     self
-      .option_row("Redraw interval", "How often Mako draws, on every page", palette.muted)
-      .child(
-        div()
-          .flex()
-          .flex_wrap()
-          .gap_x(px(12.0))
-          .gap_y(px(8.0))
-          .justify_end()
-          .child(stepper)
-          .child(choices),
-      )
-      .when(locked, |row| {
-        row.child(
-          div()
-            .flex()
-            .flex_wrap()
-            .gap(px(12.0))
-            .child(
-              div()
-                .border_2()
-                .border_color(palette.line)
-                .px(px(8.0))
-                .child("MAKO_REDRAW"),
-            )
-            .child("Unset the variable to change it here."),
-        )
-      })
-      .child(
-        div()
-          .w_full()
-          .text_color(palette.muted)
-          .text_size(palette.text_size(18.0))
-          .line_height(relative(1.4))
-          .child(HINT),
-      )
+      .option_row("Redraw interval", hint, locked.then_some("redraw"), controls)
+      .child(row::hint(HINT, palette).w_full())
   }
 
   fn hold_redraw(&mut self, step: i8, cx: &mut Context<Self>) {

@@ -131,21 +131,16 @@ impl Mako {
       cx.notify();
     });
     let select = menu("font-menu", select, &choices.button, Anchor::BottomRight, list, close);
-    let row = div().child(
-      self
-        .option_row(
-          "Font",
-          "For all text. Mako reads the fonts when it starts",
-          palette.muted,
-        )
-        .child(select)
-        .children(outside.then(|| self.outside_tag("font"))),
-    );
     let missing = ready && name != TEXT_FONT && !palette.face.custom;
+    let row = self.option_row(
+      "Font",
+      "For all text. Mako reads the fonts when it starts",
+      outside.then_some("font"),
+      select,
+    );
     row.child(
       div()
-        .px(px(20.0))
-        .pb(px(12.0))
+        .w_full()
         .child("Mako  CPU 42%  1.5 GiB/s")
         .when(missing, |sample| {
           let message = format!(

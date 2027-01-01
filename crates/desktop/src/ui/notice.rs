@@ -13,6 +13,8 @@ use crate::palette::Palette;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Tone {
+  /// It asks something that is no fault.
+  Ask,
   Bad,
   Good,
   Plain,
@@ -22,6 +24,7 @@ pub enum Tone {
 impl Tone {
   const fn edge(self, palette: &Palette) -> Rgba {
     match self {
+      Self::Ask => palette.accent,
       Self::Plain => palette.line,
       _ => self.ink(palette),
     }
@@ -29,9 +32,9 @@ impl Tone {
 
   pub(super) const fn ink(self, palette: &Palette) -> Rgba {
     match self {
+      Self::Ask | Self::Plain => palette.strong,
       Self::Bad => palette.bad,
       Self::Good => palette.good,
-      Self::Plain => palette.strong,
       Self::Warning => palette.warn,
     }
   }
@@ -98,7 +101,7 @@ pub fn waiting(id: impl Into<ElementId>, text: impl Into<SharedString>, palette:
   dashed(palette)
     .id(id)
     .aria_label(text.clone())
-    .line_height(relative(1.4))
+    .gap(gap::WORD)
     .role(Role::Status)
     .child(text)
 }
@@ -136,6 +139,7 @@ mod tests {
     fn it_has_a_thin_edge_in_the_color_of_its_tone() {
       let palette = Palette::dark();
       let tones = [
+        (Tone::Ask, palette.accent),
         (Tone::Bad, palette.bad),
         (Tone::Good, palette.good),
         (Tone::Plain, palette.line),

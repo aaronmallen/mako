@@ -21,6 +21,7 @@ pub mod row;
 pub mod section;
 pub mod shadow;
 pub mod signs;
+mod swatch;
 pub mod table;
 pub mod tabs;
 pub mod text;
@@ -29,7 +30,7 @@ mod tooltip;
 use gpui_kit::{InteractiveElement, ParentElement, Styled, div, px};
 
 pub use self::{
-  badge::{badge, count, mark},
+  badge::{badge, count, mark, tag},
   button::{
     Kind, button, button_of, card, gem_button, main_button, marked, room, round_button, toggle_button, toggled,
     window_button, wrapping,
@@ -38,6 +39,7 @@ pub use self::{
   choices::{choice, choices},
   link::{link, link_button, text_link},
   signs::signs,
+  swatch::swatches,
   tooltip::tooltip,
 };
 use crate::palette::Palette;

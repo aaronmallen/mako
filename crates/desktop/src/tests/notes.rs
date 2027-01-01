@@ -258,7 +258,10 @@ fn it_asks_for_a_folder_and_keeps_the_text_of_a_failed_save() {
   lab
     .stage
     .cx
-    .update(|cx| mako.update(cx, |mako, cx| mako.take_pick(Pick::Folder(folder), cx)));
+    .update_window(lab.stage.window, |_, window, cx| {
+      mako.update(cx, |mako, cx| mako.take_pick(Pick::Folder(folder), window, cx));
+    })
+    .unwrap();
   lab.start("edit-notes");
   lab.stage.write("Mine ");
   let away = lab.docs.path().with_extension("away");

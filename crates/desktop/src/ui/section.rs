@@ -32,9 +32,9 @@ pub fn boxed(edge: Rgba, palette: &Palette) -> Div {
     .rounded(corner::BOX)
 }
 
-/// A box with a dashed edge, for a line that says how things stand or for something to start with.
+/// A box with a dashed edge, for what is not there yet, how things stand, or something to start with.
 pub fn dashed(palette: &Palette) -> Div {
-  boxed(palette.line, palette).border_dashed()
+  boxed(palette.line, palette).border_dashed().line_height(relative(1.4))
 }
 
 /// A title in a size of the older design.

@@ -53,7 +53,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - "Graph smoothing" in Options takes the place of "Graph style" and its pixel steps. It evens out small jumps in the
   lines, and the numbers stay exact. Pick Off to draw each reading as it is.
 - Options now has the tabs General, Appearance, Units and graphs, Docs and setup, and Updates. A "!" shows when an
-  update waits, the docs folder has a problem or an import left something for you to do.
+  update waits, the docs folder has a problem or an import left something for you to do. A dashed mark names the
+  variable that sets an option outside Mako.
 - The CPU temperature of a Linux or TrueNAS host, and the alerts on it, now go by the hottest core when the host reports
   one for each. For TrueNAS it was the average. Update the agents on your hosts for it.
 - Mako has a new icon: the orb now has smooth edges and fewer parts at small sizes. The header shows it too, and "Color

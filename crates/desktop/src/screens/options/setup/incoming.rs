@@ -6,8 +6,8 @@ use std::{
 };
 
 use gpui_kit::{
-  Context, Div, InteractiveElement, ParentElement, PathPromptOptions, SharedString, StatefulInteractiveElement, Styled,
-  TestSupportExt, Window, base::A11yDisabledExt, div, prelude::FluentBuilder, px,
+  Context, Div, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Role, SharedString,
+  StatefulInteractiveElement, Styled, TestSupportExt, Window, base::A11yDisabledExt, div, prelude::FluentBuilder,
 };
 use mako_config::setup::Refusal;
 use mako_monitor::{ImportError, ImportQuestion};
@@ -21,7 +21,12 @@ use crate::{
     Screen,
     docs_folder::{Pick, typed_path},
   },
-  ui::{self, button, field::text_input, marked},
+  ui::{
+    self, Kind, button, button_of,
+    field::text_input,
+    link,
+    notice::{self, Tone, notice},
+  },
 };
 
 #[derive(Default)]
@@ -85,12 +90,13 @@ impl Mako {
     true
   }
 
-  pub(super) fn incoming(&self, off: bool, cx: &Context<Self>) -> Option<Div> {
+  pub(super) fn incoming(&self, off: bool, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
     let setup = &self.options.setup;
     let palette = &self.palette;
-    let mut buttons = div().flex().flex_wrap().gap(px(8.0));
-    let mut facts = div().flex().flex_col().gap(px(8.0));
-    let mut color = palette.line;
+    let mut buttons = notice::buttons(None::<Div>);
+    let mut facts = div().flex().flex_col().gap(ui::gap::ROW);
+    let mut tone = Tone::Plain;
+    let mut has_facts = false;
     let mut close = "Cancel";
     let (title, text) = match &setup.incoming {
       Incoming::Asking(question, changed, expanded) => {
@@ -111,11 +117,16 @@ impl Mako {
         } else {
           "Replace this setup with the one in the file?"
         };
-        color = if empty { palette.bad } else { palette.warn };
+        tone = if empty {
+          Tone::Bad
+        } else if *changed {
+          Tone::Warning
+        } else {
+          Tone::Ask
+        };
         let label = if empty { "Remove all of it" } else { "Replace it" };
         buttons = buttons.child(
-          button("import-yes", label, palette)
-            .map(|b| marked(b, palette).border_color(color))
+          button_of(Kind::Sure, "import-yes", label, palette)
             .when(off, |b| ui::off(b, palette))
             .when(!off, |b| {
               b.on_click(cx.listener(|this, _, window, cx| this.leave(Way::Import, window, cx)))
@@ -206,7 +217,7 @@ impl Mako {
           if !all && names.len() > 3 {
             text += &format!(" and {} more", names.len() - 3);
           }
-          let mut row = div().flex().flex_col().items_start().gap(px(4.0)).child(
+          let mut row = div().flex().flex_col().items_start().gap(ui::gap::TIGHT).child(
             div()
               .text_color(if at < 3 { palette.warn } else { palette.strong })
               .child(head),
@@ -235,7 +246,8 @@ impl Mako {
               format!("Show all {}", names.len())
             };
             row = row.child(
-              button(SharedString::from(format!("import-more-{at}")), label.clone(), palette)
+              link(SharedString::from(format!("import-more-{at}")), label, palette)
+                .aria_expanded(all)
                 .on_click(cx.listener(move |this, _, _, cx| {
                   if let Incoming::Asking(_, _, expanded) = &mut this.options.setup.incoming {
                     if all {
@@ -246,7 +258,6 @@ impl Mako {
                     cx.notify();
                   }
                 }))
-                .child(label)
                 .test_support(),
             );
           }
@@ -327,10 +338,11 @@ impl Mako {
           ));
         }
         facts = facts.children(notes);
+        has_facts = true;
         (title.to_owned(), lines.join("\n"))
       }
       Incoming::Failed(title, text) => {
-        color = palette.warn;
+        tone = Tone::Warning;
         close = "Close";
         buttons = buttons.child(
           button("import-retry", "Pick another file", palette)
@@ -362,35 +374,36 @@ impl Mako {
         .child(close)
         .test_support(),
     );
-    Some(
+    let is_busy = matches!(setup.incoming, Incoming::Picking | Incoming::Reading(_));
+    let role = if matches!(setup.incoming, Incoming::Asking(..)) {
+      Role::AlertDialog
+    } else {
+      Role::Alert
+    };
+    let input =
+      matches!(setup.incoming, Incoming::Typed).then(|| text_input(&setup.typed, "Where the file is", false, palette));
+    let summary = (!text.is_empty()).then(|| {
       div()
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .border_2()
-        .border_color(color)
-        .p(px(16.))
-        .child(
-          div()
-            .id("import-question")
-            .track_focus(&setup.title)
-            .aria_label(title.clone())
-            .text_color(palette.strong)
-            .child(title)
-            .test_support(),
-        )
-        .child(
-          div()
-            .id("import-summary")
-            .aria_label(text.clone())
-            .child(text)
-            .test_support(),
-        )
-        .when(matches!(setup.incoming, Incoming::Typed), |d| {
-          d.child(text_input(&setup.typed, "Where the file is", false, palette))
-        })
+        .id("import-summary")
+        .aria_label(text.clone())
+        .child(text)
+        .test_support()
+    });
+    let question = if is_busy {
+      notice::waiting("import-question", title, palette)
+    } else {
+      notice("import-question", tone, title.clone(), [""; 0], palette)
+        .aria_label(title)
+        .role(role)
+    };
+    Some(
+      question
+        .test_support()
+        .track_focus(&setup.title)
+        .children(summary)
+        .children(input)
         .child(buttons)
-        .child(facts),
+        .when(has_facts, |question| question.child(facts)),
     )
   }
 

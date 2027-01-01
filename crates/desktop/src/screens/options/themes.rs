@@ -9,7 +9,7 @@ use crate::{
   scroll,
   ui::{
     self, Kind, button_of,
-    field::{named, picker, text_input},
+    field::{field, picker, text_input},
     menu::{self, Row, menu},
   },
 };
@@ -182,7 +182,7 @@ impl Mako {
       .items_center()
       .min_w(px(0.0))
       .child(div().min_w(px(0.0)).child(shown))
-      .child(swatches(&preview, palette));
+      .child(theme_swatches(&preview, palette));
     let select = picker(SharedString::from(key), select_label, picked, open && !outside, palette)
       .when(!outside, |button| {
         button.on_click(cx.listener(move |this, _, window, cx| {
@@ -222,18 +222,8 @@ impl Mako {
       list,
       close,
     );
-    let row = self.option_row(label, hint, palette.muted).child(select);
-    let mut body = div().flex().flex_col().child(row);
-    let mut actions = div()
-      .flex()
-      .flex_wrap()
-      .justify_end()
-      .gap(px(8.0))
-      .px(px(20.0))
-      .pb(px(12.0));
-    if outside {
-      actions = actions.child(self.outside_tag(key));
-    }
+    let mut row = self.option_row(label, hint, outside.then_some(key), select);
+    let mut actions = div().flex().flex_wrap().gap(ui::gap::WORD).justify_end().w_full();
     let action = choices
       .action
       .as_ref()
@@ -251,19 +241,13 @@ impl Mako {
       let name = choices.name.read(cx).value();
       let invalid = check_name(&name, choices.entries().iter().map(|file| file.name.as_str())).err();
       let label = format!("Name of the copy of {label}");
-      body = body.child(
-        named(label.clone(), palette)
-          .pb(px(8.0))
-          .px(px(20.0))
-          .child(text_input(&choices.name, label, choices.busy, palette).wrong(invalid.is_some())),
-      );
       let blocked = choices.busy || invalid.is_some();
-      if let Some(reason) = invalid {
-        notice = Some(reason.to_string());
-      }
-      if choices.busy {
-        notice = Some("Making the copy…".into());
-      }
+      let failed = notice.take();
+      let wrong = invalid.map(|reason| reason.to_string()).or(failed);
+      let input = text_input(&choices.name, label.clone(), choices.busy, palette).wrong(wrong.is_some());
+      let wrong = wrong.filter(|_| !choices.busy).map(SharedString::from);
+      let hint = choices.busy.then(|| "Making the copy…".into());
+      row = row.child(field(&format!("{key}-copy"), label, input, wrong, hint, palette).w_full());
       actions = actions
         .child(
           button("make-copy", "Copy and edit", palette)
@@ -375,13 +359,12 @@ impl Mako {
       .map(|text| (format!("{key}-warning"), text))
       .into_iter()
       .chain(folder.map(|text| ("themes-error".to_string(), text)));
-    body.child(actions).children(warnings.map(|(id, text)| {
+    row.child(actions).children(warnings.map(|(id, text)| {
       div()
         .id(SharedString::from(id))
         .aria_label(text.clone())
-        .px(px(20.0))
-        .pb(px(12.0))
         .text_color(palette.warn)
+        .w_full()
         .child(text)
         .test_support()
     }))
@@ -547,7 +530,7 @@ impl Mako {
         .child(div().max_w_full().child(shown))
         .when_some(colors.ok(), |row, colors| {
           row
-            .child(swatches(&colors, palette))
+            .child(theme_swatches(&colors, palette))
             .child(kind)
             .on_click(cx.listener(move |this, _, window, cx| {
               this.pick_theme(dark, name.clone(), window, cx);
@@ -705,25 +688,16 @@ fn lines(bad: &[usize]) -> String {
   format!("{subject} cannot be read. Mako worked out those colors.")
 }
 
-fn swatches(colors: &Palette, palette: &Palette) -> Div {
-  div().flex().flex_none().children(
-    [
-      colors.panel,
-      colors.text,
-      colors.accent,
-      colors.good,
-      colors.warn,
-      colors.bad,
-    ]
-    .map(|color| {
-      div()
-        .w(px(12.0))
-        .h(px(18.0))
-        .bg(color)
-        .border_1()
-        .border_color(palette.line)
-    }),
-  )
+fn theme_swatches(colors: &Palette, palette: &Palette) -> Div {
+  let colors = [
+    colors.panel,
+    colors.text,
+    colors.accent,
+    colors.good,
+    colors.warn,
+    colors.bad,
+  ];
+  ui::swatches(colors, palette)
 }
 
 #[cfg(test)]

@@ -532,7 +532,7 @@ fn it_keeps_the_copy_name_after_a_write_failure() {
   stage.click("make-copy");
   stage.wait("no write failure", |stage| {
     stage
-      .label("theme_dark-warning")
+      .label("theme_dark-copy-error")
       .is_some_and(|text| text.contains("not made"))
   });
   std::fs::remove_dir(&path).unwrap();
@@ -717,7 +717,7 @@ fn it_refuses_a_taken_name_and_returns_to_copy_on_cancel() {
   stage.write("coal");
   stage.wait("missing refusal", |stage| {
     stage
-      .label("theme_light-warning")
+      .label("theme_light-copy-error")
       .is_some_and(|text| text.contains("already"))
   });
   stage.click("cancel-copy");

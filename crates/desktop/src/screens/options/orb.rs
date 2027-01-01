@@ -61,7 +61,7 @@ impl Mako {
       .flex()
       .gap(ui::gap::WORD)
       .items_center()
-      .child(dots(chosen, palette.line))
+      .child(ui::swatches(shades(chosen).into_iter().take(4), palette))
       .child(name(chosen));
     let label = format!("Color of the orb: {}", name(chosen));
     let select = picker("orb", label, picked, open, palette)
@@ -85,38 +85,31 @@ impl Mako {
       cx.notify();
     });
     let select = menu("orb-menu", select, &choices.button, Anchor::BottomRight, list, close);
-    let row = div().child(
-      self
-        .option_row("Color of the orb", hint, palette.muted)
-        .child(
+    let controls = div()
+      .flex()
+      .flex_wrap()
+      .gap(ui::gap::ROW)
+      .items_center()
+      .child(select)
+      .when(!outside, |controls| {
+        controls.child(
           div()
             .flex()
-            .flex_wrap()
-            .gap(px(8.0))
             .items_center()
-            .child(select)
-            .when(!outside, |controls| {
-              controls.child(
-                div()
-                  .flex()
-                  .items_center()
-                  .gap(px(8.0))
-                  .child("Custom")
-                  .child(ColorPicker::new(&choices.custom).accessibility_label("Custom orb color")),
-              )
-            }),
+            .gap(ui::gap::WORD)
+            .child("Custom")
+            .child(ColorPicker::new(&choices.custom).accessibility_label("Custom orb color")),
         )
-        .children(outside.then(|| self.outside_tag("orb"))),
-    );
+      });
+    let row = self.option_row("Color of the orb", hint, outside.then_some("orb"), controls);
     row.when_some(self.orb.warning(chosen), |row, warning| {
       row.child(
         div()
           .id("orb-warning")
           .role(Role::Status)
           .aria_label(warning)
-          .px(px(20.0))
-          .pb(px(12.0))
           .text_color(palette.warn)
+          .w_full()
           .child(warning)
           .test_support(),
       )
@@ -137,7 +130,7 @@ impl Mako {
         state,
         palette,
       )
-      .child(dots(color, palette.line))
+      .child(ui::swatches(shades(color).into_iter().take(4), palette))
       .child(label)
       .on_click(cx.listener(move |this, _, window, cx| {
         this.options.orb.open = false;
@@ -161,15 +154,6 @@ impl Mako {
       self.change_settings(|settings| settings.with_orb(color), window, cx);
     }
   }
-}
-
-fn dots(color: Option<Gem>, line: Rgba) -> Div {
-  div().flex().children(
-    shades(color)
-      .into_iter()
-      .take(4)
-      .map(|shade| div().w(px(12.0)).h(px(18.0)).border_1().border_color(line).bg(shade)),
-  )
 }
 
 fn name(color: Option<Gem>) -> String {

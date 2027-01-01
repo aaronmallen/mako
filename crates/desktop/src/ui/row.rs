@@ -7,6 +7,16 @@ use gpui_kit::{
 use super::{corner, field, gap, text};
 use crate::palette::Palette;
 
+/// Smaller words that explain something, such as the line under a name.
+pub fn hint(words: impl IntoElement, palette: &Palette) -> Div {
+  div()
+    .line_height(relative(1.4))
+    .max_w_full()
+    .text_color(palette.muted)
+    .text_size(text::HINT)
+    .child(words)
+}
+
 /// Puts a line between rows, and none under the last one.
 pub fn lined<T: FluentBuilder + Styled>(
   rows: impl IntoIterator<Item = T>,
@@ -44,19 +54,16 @@ pub fn row(words: impl IntoElement, aside: impl IntoElement, palette: &Palette) 
     .child(aside)
 }
 
-/// The name of a row with a hint under it.
-#[cfg_attr(
-  not(test),
-  expect(dead_code, reason = "the rows of Options move here with their screen")
-)]
-pub fn words(name: impl Into<SharedString>, hint: impl Into<SharedString>, palette: &Palette) -> Div {
+/// The name of a row with a hint under it. What else belongs there goes in as children.
+pub fn words(name: impl Into<SharedString>, explained: impl IntoElement, palette: &Palette) -> Div {
   div()
     .flex()
     .flex_col()
     .gap(gap::TIGHT)
+    .items_start()
     .line_height(relative(1.4))
-    .child(div().text_color(palette.strong).child(name.into()))
-    .child(div().text_color(palette.muted).text_size(text::HINT).child(hint.into()))
+    .child(div().max_w_full().text_color(palette.strong).child(name.into()))
+    .child(hint(explained, palette))
 }
 
 #[cfg(test)]

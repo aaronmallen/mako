@@ -12,7 +12,6 @@ use gpui_kit::{
   component::input::{InputEvent, InputState},
   div,
   prelude::FluentBuilder,
-  px, relative,
 };
 use mako_docs::{Answer, Holds, Problem};
 use mako_monitor::{Docs, Lead, Monitor, Returned};
@@ -25,8 +24,11 @@ use crate::{
     self, Kind, button, button_of,
     field::{field, text_input},
     link, main_button,
+    notice::{self, Tone},
+    question::{Asking, question},
+    row::{self, row},
+    section::{dashed, panel, panel_header, panel_title},
   },
-  widget::{heading, panel, panel_header},
 };
 
 /// How many letters of a long path show, from its end.
@@ -43,7 +45,7 @@ enum Ask {
 }
 
 pub struct DocsFolder {
-  ask: Option<Ask>,
+  ask: Option<(Ask, Asking)>,
   has_window: bool,
   is_hosts_open: bool,
   is_path_open: bool,
@@ -59,12 +61,12 @@ pub struct DocsFolder {
 impl DocsFolder {
   pub fn new(window: &mut Window, cx: &mut Context<Mako>) -> Self {
     let typed = cx.new(|cx| InputState::new(window, cx).placeholder("~/Documents/lab-docs"));
-    cx.subscribe_in(&typed, window, |this, _, event: &InputEvent, _, cx| {
+    cx.subscribe_in(&typed, window, |this, _, event: &InputEvent, window, cx| {
       match event {
         InputEvent::Change => this.docs_folder.typed_error = None,
         InputEvent::PressEnter {
           ..
-        } => this.use_typed_folder(cx),
+        } => this.use_typed_folder(window, cx),
         _ => return,
       }
       cx.notify();
@@ -130,30 +132,21 @@ impl Mako {
       "Pick a folder in Options"
     };
     let is_waiting = state.is_waiting;
-    div()
+    dashed(palette)
       .id("docs-first-use")
       .aria_label(format!("{title}. {why} {WARNING}"))
-      .border_2()
-      .border_color(palette.line)
-      .border_dashed()
-      .flex()
-      .flex_col()
-      .gap(px(10.0))
+      .gap(ui::gap::ROW)
       .items_start()
-      .line_height(relative(1.4))
-      .m(px(20.0))
-      .px(px(20.0))
-      .py(px(24.0))
+      .m(ui::gap::EDGE)
       .role(Role::Group)
-      .child(div().text_color(palette.strong).child(title))
-      .child(div().max_w_full().text_color(palette.muted).child(why))
-      .child(div().max_w_full().text_color(palette.muted).child(WARNING))
+      .child(row::words(title, why, palette))
+      .child(row::hint(WARNING, palette))
       .child(
         main_button("docs-first-pick", label, palette)
           .when(is_waiting, |button| ui::off(button, palette))
           .on_click(cx.listener(|this, _, window, cx| {
             if this.docs_folder.has_window {
-              this.pick_folder(cx);
+              this.pick_folder(window, cx);
             } else {
               this.options.tabs.open(Page::Docs);
               this.go(Screen::Options, window, cx);
@@ -192,95 +185,53 @@ impl Mako {
     } else {
       "Notes, the change logs and your entries for the whole lab live in a folder of plain files that you pick. Until then Mako shows facts, software, containers and ports. Changes shows only what connected agents keep."
     };
-    let part = || div().border_color(palette.grid).border_t_2().px(px(20.0)).py(px(12.0));
-    let row = part()
-      .flex()
-      .flex_wrap()
-      .gap_x(px(24.0))
-      .gap_y(px(8.0))
-      .items_center()
-      .justify_between()
-      .child(
-        div()
-          .flex()
-          .flex_1()
-          .flex_col()
-          .gap(px(4.0))
-          .items_start()
-          .min_w(palette.text_width(280.0))
-          .max_w_full()
-          .child(div().text_color(palette.strong).child("Docs folder"))
-          .child(
-            div()
-              .line_height(relative(1.4))
-              .max_w_full()
-              .text_color(palette.muted)
-              .text_size(palette.text_size(18.0))
-              .child(hint),
-          )
-          .children(folder.as_ref().map(|folder| self.docs_path(folder)))
-          .children(folder.as_ref().filter(|folder| is_cut(folder)).map(|_| {
-            let is_open = state.is_path_open;
-            let label = if is_open { "Show less" } else { "Show all of it" };
-            link("docs-path-more", label, palette)
-              .aria_expanded(is_open)
-              .on_click(cx.listener(|this, _, _, cx| {
-                this.docs_folder.is_path_open = !this.docs_folder.is_path_open;
-                cx.notify();
-              }))
-              .test_support()
+    let words = row::words("Docs folder", hint, palette)
+      .children(folder.as_ref().map(|folder| self.docs_path(folder)))
+      .children(folder.as_ref().filter(|folder| is_cut(folder)).map(|_| {
+        let is_open = state.is_path_open;
+        let label = if is_open { "Show less" } else { "Show all of it" };
+        link("docs-path-more", label, palette)
+          .aria_expanded(is_open)
+          .on_click(cx.listener(|this, _, _, cx| {
+            this.docs_folder.is_path_open = !this.docs_folder.is_path_open;
+            cx.notify();
           }))
-          .when(is_outside, |words| {
-            words.child(
-              div()
-                .border_2()
-                .border_color(palette.line)
-                .border_dashed()
-                .px(px(10.0))
-                .py(px(2.0))
-                .text_color(palette.strong)
-                .text_size(palette.text_size(18.0))
-                .child("Set outside Mako, by MAKO_DOCS"),
-            )
-          }),
-      )
-      .child(self.docs_buttons(folder.is_some(), is_outside, cx));
-    panel(palette)
-      .child(panel_header(palette).border_b_0().child(heading("Docs", 13.0, palette)))
-      .child(row)
-      .when(!state.has_window && !is_outside, |group| {
-        group.child(part().child(self.docs_path_field(cx)))
-      })
-      .when(state.is_waiting, |group| {
-        group.child(
-          part()
-            .id("docs-waiting")
-            .aria_label(WAITING)
-            .role(Role::Status)
-            .text_color(palette.strong)
-            .child(WAITING)
-            .test_support(),
-        )
-      })
-      .children(
-        state
-          .ask
-          .as_ref()
-          .map(|ask| self.docs_ask(ask, folder.as_deref().unwrap_or_default(), cx)),
-      )
-      .children(
-        self
-          .docs_problems(cx)
-          .into_iter()
-          .map(|problem| problem.mb(px(16.0)).mx(px(20.0)).test_support()),
-      )
-      .child(
+          .test_support()
+      }))
+      .children(is_outside.then(|| ui::tag("Set outside Mako, by MAKO_DOCS", palette)));
+    let part = || {
+      div()
+        .flex()
+        .flex_col()
+        .gap(ui::gap::ROW)
+        .px(ui::gap::EDGE)
+        .py(ui::gap::ROW)
+    };
+    let mut rows = vec![row(words, self.docs_buttons(folder.is_some(), is_outside, cx), palette)];
+    if !state.has_window && !is_outside {
+      rows.push(part().child(self.docs_path_field(cx)));
+    }
+    let now = folder.as_deref().unwrap_or_default();
+    let waiting = state
+      .is_waiting
+      .then(|| notice::waiting("docs-waiting", WAITING, palette).test_support());
+    let ask = state
+      .ask
+      .as_ref()
+      .map(|(ask, asking)| self.docs_ask(ask, asking, now, cx));
+    let problems = self.docs_problems(cx);
+    if waiting.is_some() || ask.is_some() || !problems.is_empty() {
+      rows.push(
         part()
-          .line_height(relative(1.4))
-          .text_color(palette.muted)
-          .text_size(palette.text_size(18.0))
-          .child(WARNING),
-      )
+          .children(waiting)
+          .children(ask)
+          .children(problems.into_iter().map(TestSupportExt::test_support)),
+      );
+    }
+    rows.push(part().child(row::hint(WARNING, palette)));
+    panel(palette)
+      .child(panel_header(palette).child(panel_title(None, "Docs", palette)))
+      .children(row::lined(rows, palette))
   }
 
   /// Whether something is wrong with the docs folder. Good news of it is no reason to look.
@@ -306,28 +257,16 @@ impl Mako {
       .enumerate();
     let is_open = self.docs_folder.is_hosts_open;
     notices
-      .map(|(index, notice)| {
+      .map(|(index, problem)| {
         let label = if is_open { "Hide the hosts" } else { "Show the hosts" };
-        div()
-          .id(SharedString::from(format!("docs-problem-{index}")))
-          .aria_label(format!("{}. {}", notice.title, notice.body))
-          .border_2()
-          .border_color(palette.warn)
-          .flex()
-          .flex_col()
-          .gap(px(6.0))
-          .items_start()
-          .line_height(relative(1.4))
-          .px(px(16.0))
-          .py(px(12.0))
-          .role(Role::Alert)
-          .child(div().max_w_full().text_color(palette.warn).child(notice.title))
-          .child(div().max_w_full().child(notice.body))
-          .when(notice.hosts.len() > 1, |notice_box| {
+        let id = SharedString::from(format!("docs-problem-{index}"));
+        notice::notice(id, Tone::Warning, problem.title, [problem.body], palette)
+          .when(problem.hosts.len() > 1, |notice_box| {
             notice_box
               .child(
                 link(format!("docs-hosts-{index}"), label, palette)
                   .aria_expanded(is_open)
+                  .self_start()
                   .on_click(cx.listener(|this, _, _, cx| {
                     this.docs_folder.is_hosts_open = !this.docs_folder.is_hosts_open;
                     cx.notify();
@@ -335,21 +274,19 @@ impl Mako {
                   .test_support(),
               )
               .when(is_open, |notice_box| {
-                let hosts = notice.hosts.join(", ");
+                let hosts = problem.hosts.join(", ");
                 notice_box.child(div().max_w_full().text_color(palette.muted).child(hosts))
               })
           })
-          .when(notice.is_done, |notice_box| {
-            notice_box.child(
-              button("docs-returned", "Dismiss", palette)
-                .on_click(cx.listener(|this, _, _, cx| {
-                  this.monitor.forget_docs_return();
-                  this.follow_docs();
-                  cx.notify();
-                }))
-                .child("Dismiss")
-                .test_support(),
-            )
+          .when(problem.is_done, |notice_box| {
+            notice_box.child(notice::buttons([button("docs-returned", "Dismiss", palette)
+              .on_click(cx.listener(|this, _, _, cx| {
+                this.monitor.forget_docs_return();
+                this.follow_docs();
+                cx.notify();
+              }))
+              .child("Dismiss")
+              .test_support()]))
           })
       })
       .collect()
@@ -383,7 +320,7 @@ impl Mako {
   }
 
   /// Opens the folder window of the system.
-  pub(crate) fn pick_folder(&mut self, cx: &mut Context<Self>) {
+  pub(crate) fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     if self.docs_folder.is_waiting || Monitor::has_docs_from_outside() {
       return;
     }
@@ -400,24 +337,24 @@ impl Mako {
       multiple: false,
       prompt: Some("Use this folder".into()),
     });
-    cx.spawn(async move |this, cx| {
+    cx.spawn_in(window, async move |this, cx| {
       let pick = Pick::from_answer(
         picking
           .await
           .ok()
           .map(|answer| answer.map(|folders| folders.and_then(|folders| folders.into_iter().next()))),
       );
-      let _ = this.update(cx, |this, cx| this.take_pick(pick, cx));
+      let _ = this.update_in(cx, |this, window, cx| this.take_pick(pick, window, cx));
     })
     .detach();
   }
 
   /// Takes what the user picked. A first folder counts at once, and another one only after a question.
-  pub(crate) fn take_pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
+  pub(crate) fn take_pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
     self.docs_folder.is_waiting = false;
     match pick {
       Pick::Cancelled => {}
-      Pick::Folder(folder) => self.look_into(folder, false, cx),
+      Pick::Folder(folder) => self.look_into(folder, false, window, cx),
       Pick::NoWindow => self.docs_folder.has_window = false,
     }
     cx.notify();
@@ -436,7 +373,17 @@ impl Mako {
     cx.notify();
   }
 
-  fn docs_ask(&self, ask: &Ask, now: &str, cx: &Context<Self>) -> impl IntoElement + use<> {
+  /// Asks in Options, and puts the keyboard on the answer that changes nothing.
+  fn ask_docs(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
+    let mut asking = Asking::new(cx);
+    if self.shows_setup() {
+      asking.ask(window, cx);
+    }
+    self.docs_folder.ask = Some((ask, asking));
+    cx.notify();
+  }
+
+  fn docs_ask(&self, ask: &Ask, asking: &Asking, now: &str, cx: &Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
     let (title, body, note, yes) = match ask {
       Ask::Change {
@@ -468,68 +415,51 @@ impl Mako {
         "Stop using it",
       ),
     };
-    div()
-      .id("docs-ask")
-      .aria_label(format!("{title} {body} {note}"))
-      .border_2()
-      .border_color(palette.accent)
-      .flex()
-      .flex_col()
-      .gap(px(8.0))
-      .line_height(relative(1.4))
-      .mb(px(16.0))
-      .mx(px(20.0))
-      .px(px(16.0))
-      .py(px(14.0))
-      .role(Role::AlertDialog)
-      .child(div().text_color(palette.strong).child(title))
-      .child(body)
-      .child(div().text_color(palette.muted).child(note))
-      .child(
-        div()
-          .flex()
-          .flex_wrap()
-          .gap(px(8.0))
-          .child(
-            main_button("docs-ask-yes", yes, palette)
-              .on_click(cx.listener(|this, _, _, cx| match this.docs_folder.ask.take() {
-                Some(Ask::Change {
-                  folder, ..
-                }) => this.set_folder(Some(folder), cx),
-                Some(Ask::Stop) => this.set_folder(None, cx),
-                None => {}
-              }))
-              .child(yes)
-              .test_support(),
-          )
-          .child(
-            button("docs-ask-no", "Cancel", palette)
-              .on_click(cx.listener(|this, _, _, cx| {
-                this.docs_folder.ask = None;
-                cx.notify();
-              }))
-              .child("Cancel")
-              .test_support(),
-          ),
-      )
+    let sure = main_button("docs-ask-yes", yes, palette)
+      .on_click(cx.listener(|this, _, window, cx| {
+        let Some((ask, mut asking)) = this.docs_folder.ask.take() else {
+          return;
+        };
+        asking.end(window, cx);
+        match ask {
+          Ask::Change {
+            folder, ..
+          } => this.set_folder(Some(folder), cx),
+          Ask::Stop => this.set_folder(None, cx),
+        }
+      }))
+      .child(yes)
+      .test_support();
+    let cancel = button("docs-ask-no", "Cancel", palette)
+      .on_click(cx.listener(|this, _, window, cx| {
+        if let Some((_, mut asking)) = this.docs_folder.ask.take() {
+          asking.end(window, cx);
+        }
+        cx.notify();
+      }))
+      .child("Cancel")
+      .test_support()
+      .track_focus(asking.answer());
+    question("docs-ask", Tone::Plain, title, [body, note.to_owned()], palette)
+      .child(notice::buttons([sure, cancel]))
       .test_support()
   }
 
   fn docs_buttons(&self, has_folder: bool, is_outside: bool, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let is_off = self.docs_folder.is_waiting;
-    let choice = |id: &'static str, label: &'static str, kind, act: fn(&mut Self, &mut Context<Self>)| {
+    let choice = |id: &'static str, label: &'static str, kind, act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
       button_of(kind, id, label, palette)
         .when(is_off, |button| ui::off(button, palette))
         .when(!is_off, |button| {
-          button.on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
+          button.on_click(cx.listener(move |this, _, window, cx| act(this, window, cx)))
         })
         .child(label)
     };
     div()
       .flex()
       .flex_wrap()
-      .gap(px(8.0))
+      .gap(ui::gap::WORD)
       .when(has_folder, |buttons| {
         buttons.child(
           button("docs-open", "Open folder", palette)
@@ -550,10 +480,7 @@ impl Mako {
         )
       })
       .when(!is_outside && has_folder, |buttons| {
-        let stop = |this: &mut Self, cx: &mut Context<Self>| {
-          this.docs_folder.ask = Some(Ask::Stop);
-          cx.notify();
-        };
+        let stop = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.ask_docs(Ask::Stop, window, cx);
         buttons
           .child(
             choice("docs-change", "Change…", Kind::Plain, Self::pick_folder)
@@ -595,7 +522,7 @@ impl Mako {
     let input = div()
       .flex()
       .flex_wrap()
-      .gap(px(8.0))
+      .gap(ui::gap::WORD)
       .child(
         text_input(&self.docs_folder.typed, label, false, palette)
           .flex_1()
@@ -605,7 +532,7 @@ impl Mako {
       )
       .child(
         button("docs-use-path", "Use this path", palette)
-          .on_click(cx.listener(|this, _, _, cx| this.use_typed_folder(cx)))
+          .on_click(cx.listener(|this, _, window, cx| this.use_typed_folder(window, cx)))
           .child("Use this path")
           .test_support(),
       );
@@ -668,55 +595,39 @@ impl Mako {
       .child(label)
       .test_support()
     });
-    panel(palette)
-      .id(SharedString::from(format!("docs-question-{first}")))
-      .aria_label(format!("{title}. {body} {note}"))
-      .border_color(palette.accent)
-      .gap(px(8.0))
-      .line_height(relative(1.4))
-      .px(px(20.0))
-      .py(px(14.0))
+    let split = is_many.then(|| {
+      button("docs-split", "Decide one by one", palette)
+        .on_click(cx.listener(move |this, _, _, cx| {
+          this.docs_folder.split.extend(names.iter().cloned());
+          cx.notify();
+        }))
+        .child("Decide one by one")
+        .test_support()
+    });
+    let id = SharedString::from(format!("docs-question-{first}"));
+    notice::notice(id, Tone::Ask, title, [body, note], palette)
       .role(Role::Group)
-      .child(div().text_color(palette.strong).child(title))
-      .child(body)
-      .child(div().text_color(palette.muted).child(note))
-      .child(
-        div()
-          .flex()
-          .flex_wrap()
-          .gap(px(8.0))
-          .children(answers)
-          .when(is_many, |buttons| {
-            buttons.child(
-              button("docs-split", "Decide one by one", palette)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                  this.docs_folder.split.extend(names.iter().cloned());
-                  cx.notify();
-                }))
-                .child("Decide one by one")
-                .test_support(),
-            )
-          }),
-      )
+      .child(notice::buttons(answers.into_iter().chain(split)))
       .test_support()
   }
 
   /// Looks what a folder holds, away from the screen, since a share can be slow. Then Mako uses it, or asks first.
-  fn look_into(&mut self, folder: PathBuf, is_typed: bool, cx: &mut Context<Self>) {
+  fn look_into(&mut self, folder: PathBuf, is_typed: bool, window: &mut Window, cx: &mut Context<Self>) {
     let monitor = self.monitor.clone();
     let path = folder.clone();
     let looking = cx.background_executor().spawn(async move { monitor.docs_in(&path) });
-    cx.spawn(async move |this, cx| {
+    cx.spawn_in(window, async move |this, cx| {
       let holds = looking.await;
-      let _ = this.update(cx, |this, cx| {
+      let _ = this.update_in(cx, |this, window, cx| {
         match holds {
           Ok(_) if this.settings.docs().is_none() => this.set_folder(Some(folder), cx),
           Ok(_) if this.settings.docs().as_ref() == Some(&folder) => {}
           Ok(holds) => {
-            this.docs_folder.ask = Some(Ask::Change {
+            let ask = Ask::Change {
               folder,
               holds,
-            });
+            };
+            this.ask_docs(ask, window, cx);
           }
           Err(unfit) if is_typed => this.docs_folder.typed_error = Some(unfit.to_string().into()),
           Err(unfit) => this.error = Some(format!("Mako cannot use {}. {unfit}", folder.display()).into()),
@@ -742,13 +653,13 @@ impl Mako {
     cx.notify();
   }
 
-  fn use_typed_folder(&mut self, cx: &mut Context<Self>) {
+  fn use_typed_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     let Some(folder) = typed_path(&self.docs_folder.typed.read(cx).value()) else {
       self.docs_folder.typed_error = Some("Type a path first.".into());
       cx.notify();
       return;
     };
-    self.look_into(folder, true, cx);
+    self.look_into(folder, true, window, cx);
   }
 }
 
