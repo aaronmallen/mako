@@ -265,19 +265,42 @@ mod tests {
   use crate::{Gem, LeftApproval, SourceType};
 
   mod file {
+    use std::{process::Command, sync::LazyLock};
+
     use super::*;
 
+    /// Starts this test program again without the settings that the shell gave it, and ends with the same code. A test
+    /// that starts another one with settings of its own marks it with a variable that starts with `MARK`.
+    static CLEAN: LazyLock<()> = LazyLock::new(|| {
+      let is_marked = |name: &std::ffi::OsString| name.to_string_lossy().starts_with(MARK);
+      let inherited = inherited();
+      if inherited.is_empty() || inherited.iter().any(is_marked) {
+        return;
+      }
+      let status = program().args(std::env::args_os().skip(1)).status().unwrap();
+      std::process::exit(status.code().unwrap_or(1));
+    });
     const HOSTS: &str = "[[hosts]]\nname = 'pi'\naddress = 'pi.lan'\nsource = 'agent'\n# pi\n\n\
                          [[hosts]]\nname = 'box'\naddress = 'box.lan'\nsource = 'agent'\n# box\n\n\
                          [[hosts]]\nname = 'nas'\naddress = 'nas.lan'\nsource = 'truenas'\n# nas\n";
+    const MARK: &str = "MAKO_TEST_";
 
     fn file(source: &str) -> (tempfile::TempDir, File) {
+      LazyLock::force(&CLEAN);
       let directory = tempfile::tempdir().unwrap();
       let path = directory.path().join("nested/config.toml");
       if !source.is_empty() {
         write(&path, source).unwrap();
       }
       (directory, File::new(Some(path)).unwrap())
+    }
+
+    /// The names of the variables that set something in Mako.
+    fn inherited() -> Vec<std::ffi::OsString> {
+      let names = std::env::vars_os().map(|(name, _)| name);
+      names
+        .filter(|name| name.to_string_lossy().to_uppercase().starts_with("MAKO_"))
+        .collect()
     }
 
     fn known() -> KnownAgent {
@@ -295,6 +318,15 @@ mod tests {
         id,
         why: crate::LeftReason::Asked,
       }
+    }
+
+    /// This test program, without the settings of this one.
+    fn program() -> Command {
+      let mut program = Command::new(std::env::current_exe().unwrap());
+      inherited().iter().for_each(|name| {
+        program.env_remove(name);
+      });
+      program
     }
 
     mod load {
@@ -449,7 +481,7 @@ mod tests {
         if std::env::var_os("MAKO_TEST_REDRAW").is_none() {
           let name = std::thread::current().name().unwrap().to_owned();
           for text in ["300ms", "250ms"] {
-            let child = std::process::Command::new(std::env::current_exe().unwrap())
+            let child = program()
               .args(["--exact", &name])
               .env("MAKO_TEST_REDRAW", "1")
               .env("MAKO_REDRAW", text)
@@ -500,7 +532,7 @@ mod tests {
         if std::env::var_os(CHILD).is_none() {
           // Variables count for the whole process, so this test runs once more in one of its own.
           let name = std::thread::current().name().unwrap().to_owned();
-          let child = std::process::Command::new(std::env::current_exe().unwrap())
+          let child = program()
             .args(["--exact", &name])
             .env(CHILD, "1")
             .env("MAKO_THEME_DARK", "coal")
