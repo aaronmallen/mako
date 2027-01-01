@@ -1,6 +1,6 @@
 //! The hosts of Mako as the watcher reads them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use mako_config::{Host, Keyring, Settings, SourceType};
 use mako_model::{HostSource, Item, ItemId, RuleHosts, Secret, WatchedHost};
@@ -12,9 +12,9 @@ use mako_store::Store;
 /// it, and then not again until the settings change.
 #[derive(Default)]
 pub struct Keys {
-  kept: HashMap<ItemId, Secret>,
+  kept: HashMap<ItemId, (Origin, Secret)>,
   /// The hosts whose key it read since the settings changed.
-  read: HashSet<ItemId>,
+  read: HashMap<ItemId, Origin>,
 }
 
 impl Keys {
@@ -56,9 +56,17 @@ impl Keys {
       sources.push((host, source));
     }
     let is_covered = |host: &Host| rules.iter().any(|hosts| hosts.contains(host.id()));
-    let hosts = sources.iter().map(|(host, _)| *host);
-    let needed: Vec<_> = hosts
-      .filter(|host| host.source() == SourceType::TrueNas && is_covered(host))
+    let origins: HashMap<_, _> = sources
+      .iter()
+      .filter_map(|(host, source)| Some((host.id(), Origin::of(host, source)?)))
+      .collect();
+    // A host that changed, or that Mako did not finish, may not get the key from before, also not later.
+    self.kept.retain(|id, (origin, _)| origins.get(id) == Some(origin));
+    self.read.retain(|id, origin| origins.get(id) == Some(origin));
+    let needed: Vec<_> = sources
+      .iter()
+      .filter(|(host, _)| is_covered(host))
+      .filter_map(|(host, _)| Some((*host, origins.get(&host.id())?)))
       .collect();
     self.read(keyring, needed);
     let mut watched = Vec::new();
@@ -67,7 +75,7 @@ impl Keys {
         key, ..
       } = &mut source
       {
-        *key = self.kept.get(&host.id()).cloned();
+        *key = self.kept.get(&host.id()).map(|(_, key)| key.clone());
       }
       let value = WatchedHost::new(host.name(), host.address(), source);
       match value.check() {
@@ -81,16 +89,18 @@ impl Keys {
 
   /// Reads the keys of these hosts that it did not read since the settings changed. A host keeps the key that it had
   /// while the keyring does not answer.
-  fn read(&mut self, keyring: &dyn Keyring, mut hosts: Vec<&Host>) {
+  fn read(&mut self, keyring: &dyn Keyring, mut needed: Vec<(&Host, &Origin)>) {
     // Also after an error, so that a keyring that asks the user does not ask again and again.
-    hosts.retain(|host| self.read.insert(host.id()));
-    if hosts.is_empty() {
+    needed.retain(|(host, origin)| self.read.insert(host.id(), (*origin).clone()).is_none());
+    if needed.is_empty() {
       return;
     }
-    for (host, key) in hosts.iter().zip(keyring.load_all(&hosts)) {
+    let hosts: Vec<_> = needed.iter().map(|(host, _)| *host).collect();
+    for ((host, origin), key) in needed.into_iter().zip(keyring.load_all(&hosts)) {
       match key {
         Ok(Some(key)) => {
-          self.kept.insert(host.id(), Secret::new(key.as_str()));
+          let key = Secret::new(key.as_str());
+          self.kept.insert(host.id(), (origin.clone(), key));
         }
         Ok(None) => {
           self.kept.remove(&host.id());
@@ -98,6 +108,34 @@ impl Keys {
         Err(error) => log::warn!("the keyring does not give the key of a host: {error}"),
       }
     }
+  }
+}
+
+/// The host that a key is for. The keyring keeps a key under the name and the address.
+#[derive(Clone, Eq, PartialEq)]
+struct Origin {
+  address: String,
+  certificate: String,
+  key_owner: String,
+  name: String,
+}
+
+impl Origin {
+  fn of(host: &Host, source: &HostSource) -> Option<Self> {
+    let HostSource::TrueNas {
+      certificate,
+      key_owner,
+      ..
+    } = source
+    else {
+      return None;
+    };
+    Some(Self {
+      address: host.address().clone(),
+      certificate: certificate.clone(),
+      key_owner: key_owner.clone(),
+      name: host.name().clone(),
+    })
   }
 }
 
@@ -144,6 +182,50 @@ mod tests {
           certificate: "ab".repeat(32),
           key: key.map(Secret::new),
           key_owner: "root".into(),
+        }
+      }
+
+      #[test]
+      fn it_gives_a_kept_key_to_no_host_whose_details_changed() {
+        let new_host = |name, address, owner: &str| {
+          let host = Host::new(name, address, SourceType::TrueNas).unwrap();
+          let host = host.with_key_owner(Some(owner.into()));
+          move |settings: Settings, _: &Store| settings.with_changed_host("nas", host.clone()).unwrap()
+        };
+        let new_name = new_host("tank", "nas.lan", "root");
+        let new_address = new_host("nas", "other.lan", "root");
+        let new_owner = new_host("nas", "nas.lan", "sam");
+        let new_certificate = |settings: Settings, store: &Store| {
+          store.trust("nas", &"cd".repeat(32)).unwrap();
+          settings
+        };
+        type Change<'a> = &'a dyn Fn(Settings, &Store) -> Settings;
+        let changes: [Change; 4] = [&new_name, &new_address, &new_owner, &new_certificate];
+        for (index, change) in changes.into_iter().enumerate() {
+          let folder = tempfile::tempdir().unwrap();
+          let store = store(&folder);
+          store.trust("tank", &"ab".repeat(32)).unwrap();
+          let (nas, settings) = nas();
+          let keyring = StandIn::default();
+          keyring.save(&nas, "zq-key").unwrap();
+          let mut keys = Keys::default();
+          let mut key = |settings: &Settings, rules: &[RuleHosts]| {
+            let watched = keys.watched(settings, &keyring, &store, rules).unwrap();
+            match watched[0].value().source() {
+              HostSource::TrueNas {
+                key, ..
+              } => key.as_ref().map(|key| key.expose().to_owned()),
+              source => panic!("{source:?}"),
+            }
+          };
+          let known = Some("zq-key".to_owned());
+          assert_eq!(key(&settings, &[RuleHosts::Every]), known);
+          keyring.is_locked.store(true, Ordering::SeqCst);
+          assert_eq!(key(&settings, &[]), known);
+          let changed = change(settings, &store);
+          // No rule covers it at first, and one does later.
+          assert_eq!(key(&changed, &[]), None, "{index}");
+          assert_eq!(key(&changed, &[RuleHosts::Every]), None, "{index}");
         }
       }
 
