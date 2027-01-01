@@ -2165,7 +2165,7 @@ fn verb(lines: &[Line]) -> &'static str {
 
 /// Why the time of a change is not known closer.
 fn why(entry: &Entry) -> Option<&'static str> {
-  (entry.to() - entry.from() > SHORT_MS).then(|| {
+  (entry.to().saturating_sub(entry.from()) > SHORT_MS).then(|| {
     if entry.id().starts_with('a') {
       "The agent was off, so the time is not known closer."
     } else {

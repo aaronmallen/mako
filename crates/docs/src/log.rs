@@ -496,7 +496,7 @@ fn found(line: &str) -> Option<Found<'_>> {
 fn heading(entry: &Entry, is_agent: bool) -> String {
   let (from, to) = (time(entry.from()), time(entry.to()));
   match entry.kind() {
-    EntryKind::Changes if is_agent && entry.to() - entry.from() <= HOUR_MS => {
+    EntryKind::Changes if is_agent && entry.to().saturating_sub(entry.from()) <= HOUR_MS => {
       format!("In the hour before {}", to.strftime("%H:%M"))
     }
     EntryKind::Changes if day(entry.from()) == day(entry.to()) => {
@@ -557,7 +557,7 @@ fn text(entry: &Entry, id: Id) -> String {
     stamp(entry.to())
   );
   let paragraph = match entry.kind() {
-    EntryKind::Changes if entry.to() - entry.from() <= SHORT_MS => String::new(),
+    EntryKind::Changes if entry.to().saturating_sub(entry.from()) <= SHORT_MS => String::new(),
     EntryKind::Changes => {
       let who = if is_agent {
         "The agent was off"
@@ -895,6 +895,18 @@ pub mod tests {
           text.len()
         );
         assert_eq!(more.matches("### ").count(), 100_001);
+      }
+
+      #[test]
+      fn it_writes_a_change_between_the_most_distant_times() {
+        let entry = Entry::new(EntryKind::Changes, -1, i64::MAX).with_id("a1-1".into());
+        let text = log(&[entry.with_lines(vec![to_line("+ x")])]);
+        assert!(
+          text.contains("The agent was off, so the time is not known closer.\n"),
+          "{text}"
+        );
+        assert!(!text.contains("In the hour before"), "{text}");
+        assert_eq!(Page::parse(&text).unwrap().items.len(), 1);
       }
 
       #[test]
