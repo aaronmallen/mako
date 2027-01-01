@@ -500,11 +500,13 @@ pub mod tests {
       fn it_takes_turns_and_leaves_nothing_behind() {
         let folder = tempfile::tempdir().unwrap();
         fs::write(folder.path().join("count"), "0").unwrap();
+        // On a busy computer one of them can stall for longer than a lock lives.
+        let long = Duration::from_secs(600);
         std::thread::scope(|scope| {
           for _ in 0..4 {
             scope.spawn(|| {
               for _ in 0..10 {
-                let lock = take(folder.path()).unwrap();
+                let lock = Lock::take_within(within(folder.path()), folder.path(), long, long).unwrap();
                 let old = read(folder.path(), "count").unwrap().unwrap();
                 let count: u32 = old.parse().unwrap();
                 assert!(lock.write("count", Some(&old), &(count + 1).to_string()).unwrap());

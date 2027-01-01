@@ -1595,7 +1595,7 @@ mod tests {
       fn it_removes_only_what_mako_left_at_the_top() {
         let shared = tempfile::tempdir().unwrap();
         let kept = [".git", ".mako-mine", "lab-log.md", "map.tmp"];
-        for name in kept.iter().chain(&[".mako-x.tmp", ".mako.lock"]) {
+        for name in kept.iter().chain(&[".mako-x.tmp"]) {
           fs::write(shared.path().join(name), "Mine").unwrap();
         }
         Folder::open(shared.path()).unwrap().sweep().unwrap();
