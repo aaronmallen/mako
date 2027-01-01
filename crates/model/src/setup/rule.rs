@@ -393,6 +393,37 @@ mod tests {
         assert!(error.to_string().contains("moon_phase"), "{error}");
       }
     }
+
+    mod is_same_trouble {
+      use super::*;
+
+      const fn metric(metric: RuleMetric, limit: f64, minutes: u32) -> Condition {
+        Condition::Metric {
+          limit,
+          metric,
+          minutes,
+        }
+      }
+
+      const fn temperature(sensor: Sensor, limit: f64, minutes: u32) -> Condition {
+        Condition::Temperature {
+          limit,
+          minutes,
+          sensor,
+        }
+      }
+
+      #[test]
+      fn it_looks_at_what_is_measured_and_not_at_the_numbers() {
+        let (cpu, hot) = (metric(RuleMetric::Cpu, 90.0, 5), temperature(Sensor::Cpu, 85.0, 5));
+        assert!(cpu.is_same_trouble(metric(RuleMetric::Cpu, 95.0, 5)));
+        assert!(cpu.is_same_trouble(metric(RuleMetric::Cpu, 90.0, 6)));
+        assert!(!cpu.is_same_trouble(metric(RuleMetric::Memory, 90.0, 5)));
+        assert!(hot.is_same_trouble(temperature(Sensor::Cpu, 80.0, 6)));
+        assert!(!hot.is_same_trouble(temperature(Sensor::Gpu, 85.0, 5)));
+        assert!(!hot.is_same_trouble(cpu));
+      }
+    }
   }
 
   mod rule_hosts {

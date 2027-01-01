@@ -191,3 +191,67 @@ impl Trouble {
     }
   }
 }
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod trouble {
+    use super::*;
+
+    mod set_condition {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      /// The trouble and the condition of a metric and of a temperature with these numbers.
+      fn both(limit: f64, minutes: u32) -> [(Trouble, Condition); 2] {
+        let (metric, sensor) = (RuleMetric::Cpu, Sensor::Gpu);
+        [
+          (
+            Trouble::Metric {
+              limit,
+              metric,
+              minutes,
+              value: Some(99.0),
+            },
+            Condition::Metric {
+              limit,
+              metric,
+              minutes,
+            },
+          ),
+          (
+            Trouble::Temperature {
+              limit,
+              minutes,
+              sensor,
+              value: Some(99.0),
+            },
+            Condition::Temperature {
+              limit,
+              minutes,
+              sensor,
+            },
+          ),
+        ]
+      }
+
+      #[test]
+      fn it_gives_a_new_limit() {
+        for ((mut trouble, _), (expected, new)) in both(90.0, 5).into_iter().zip(both(80.0, 5)) {
+          assert_eq!(trouble.set_condition(new), Some(80.0));
+          assert_eq!(trouble, expected);
+        }
+      }
+
+      #[test]
+      fn it_takes_new_minutes_and_gives_no_limit() {
+        for ((mut trouble, _), (expected, new)) in both(90.0, 5).into_iter().zip(both(90.0, 10)) {
+          assert_eq!(trouble.set_condition(new), None);
+          assert_eq!(trouble, expected);
+        }
+      }
+    }
+  }
+}
