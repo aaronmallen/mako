@@ -83,7 +83,13 @@ impl Mako {
         .gap(px(4.0))
         .items_center()
         .text_color(color)
-        .tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
+        .tooltip(move |window, cx| {
+          Tooltip::element({
+            let words = words.clone();
+            move |_, _| ui::signs(words.clone())
+          })
+          .build(window, cx)
+        })
         .child(icon(&UPDATE, MEDIUM, color))
         .when(!text.is_empty(), |mark| mark.child(text))
         .test_support()
@@ -238,7 +244,7 @@ impl Mako {
           .when(notice.tone.has_mark(), |title| {
             title.child(icon(&UPDATE, MEDIUM, color))
           })
-          .child(div().min_w(px(0.0)).child(notice.title.clone())),
+          .child(div().min_w(px(0.0)).child(ui::signs(notice.title.clone()))),
       )
       .children(notice.reason.clone().map(|reason| {
         div()

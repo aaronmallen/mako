@@ -222,7 +222,7 @@ fn told<T>(part: Stateful<Div>, tab: &Tab<T>, is_chosen: bool) -> Stateful<Div> 
     .role(Role::Tab)
     .tab_stop(is_chosen)
     .children(tab.count.map(|count| count.to_string()))
-    .children(tab.mark().map(|(mark, _)| mark))
+    .children(tab.mark().map(|(mark, _)| ui::signs(mark)))
 }
 
 #[cfg(test)]

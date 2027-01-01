@@ -365,7 +365,7 @@ impl Mako {
         .child(
           button("theme-back", "Options", p)
             .on_click(cx.listener(|this, _, window, cx| this.go(Screen::Options, window, cx)))
-            .child("← Options")
+            .child(ui::signs("← Options"))
             .test_support(),
         )
         .child(div().max_w_full().text_color(p.strong).child(editor.label.clone()))
@@ -385,7 +385,7 @@ impl Mako {
             .text_color(ink)
             .flex_1()
             .min_w(px(180.0))
-            .child(status)
+            .child(ui::signs::status(status.clone(), status == "Not saved yet"))
             .test_support(),
         )
         .child(

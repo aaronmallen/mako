@@ -999,7 +999,7 @@ fn mark_of(kind: &str, palette: &Palette) -> impl IntoElement + use<> {
     .text_size(palette.text_size(18.0))
     .when(kind == "PagerDuty", Styled::rounded_full)
     .when(kind == "Webhook", Styled::border_dashed)
-    .child(sign)
+    .child(ui::signs(sign))
 }
 
 const fn origin(service: &ShownService) -> Option<&Origin> {

@@ -182,7 +182,7 @@ impl Mako {
         row.child(
           quiet(format!("log comment {id}"), comment)
             .on_click(write)
-            .child(crate::icon::pen(14.0, palette.muted))
+            .child(ui::signs::arrows("✎", palette.muted))
             .child("Comment")
             .test_support()
             .a11y_disabled(!can_write),
@@ -354,7 +354,7 @@ impl Mako {
               .aria_label(status)
               .role(Role::Status)
               .text_color(palette.muted)
-              .child(status)
+              .child(ui::signs::status(status, is_dirty && !writing.is_saving))
               .test_support(),
           ),
       );

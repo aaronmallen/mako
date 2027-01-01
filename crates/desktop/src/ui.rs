@@ -16,6 +16,7 @@ pub mod notice;
 pub mod row;
 pub mod section;
 pub mod shadow;
+pub mod signs;
 pub mod table;
 pub mod tabs;
 pub mod text;
@@ -28,6 +29,7 @@ pub use self::{
   check_box::check_box,
   choices::{choice, choices},
   link::{link, link_button, text_link},
+  signs::signs,
 };
 use crate::palette::Palette;
 

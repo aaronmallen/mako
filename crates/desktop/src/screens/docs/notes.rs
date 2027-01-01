@@ -543,7 +543,7 @@ impl Mako {
               .aria_label(status.clone())
               .role(Role::Status)
               .text_color(if is_warning { palette.warn } else { palette.muted })
-              .child(status)
+              .child(ui::signs::status(status, is_warning && !is_deleted))
               .test_support(),
           ),
       )

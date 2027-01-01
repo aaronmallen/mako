@@ -29,7 +29,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   font you pick. A font of your own stays, and VT323 becomes Figtree.
 - Mako Dark and Mako Light have new colors. The colors that you wrote in a theme file stay. Where a file leaves one out,
   Mako now fills it in from the new ones.
-- The icons are now thin lines with round ends, and a round dot in the color of a host takes the place of its gem.
+- The icons, arrows and marks are now thin lines with round ends, and a round dot in the color of a host takes the place
+  of its gem. A shield shows how the approval of a host stands.
 - Buttons are round now, and plain ones change color under the pointer. Choices that belong together stand in one frame.
   What is off looks the same everywhere. That goes for your own themes too.
 - Text fields look the same everywhere, with round corners and a thin edge, and grow with the text. The edge shows which
@@ -38,7 +39,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Panels and notices have round corners, panels have no border, and the lines between rows are thinner. The hard shadow
   under each panel is gone. A list or a hint that opens has a soft one.
 - Alerts now has tabs for open alerts, rules, destinations, hosts and the watcher. A tab shows "!" when something behind
-  it needs a look, and "✎" while a form there is not saved. A line above the tabs says how the watcher does.
+  it needs a look, and a pen while a form there is not saved. A line above the tabs says how the watcher does.
 - The tabs of graphs, panels and docs now answer the same keys as those of Alerts and Options: Left, Right, Home and End
   go to the others, and Tab stops once in each row. Home and End scroll the docs of a host after you click beside them.
 - "Graph smoothing" in Options takes the place of "Graph style" and its pixel steps. It evens out small jumps in the

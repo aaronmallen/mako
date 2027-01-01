@@ -81,7 +81,24 @@ color it takes that of the text around it, also under the pointer.
 - A new icon is one path on a grid of 11 by 11, in the words of an SVG file. Its strokes are 1.1 wide with round ends
   and corners, and nothing is filled. Add it to the two lists in the tests, and look at the picture `icons-4` that
   `tests/icons.rs` saves.
-- The signs of approvals, the pen and the arrows are still pixel drawings, in `crates/desktop/src/icon.rs`.
+- An approval is a shield: `APPROVED`, `NOT_APPROVED`, `LOST`, and `WAITING` while Mako asks or checks. `LOST` is in
+  `warn` or `bad`, and the others are in `muted`.
+- The pen stands for the words of a person, and for what they have not saved yet.
+
+### In a line of text
+
+`ui::signs("27.3.1 → 27.4.0")` is text in which each of these letters is a drawing: ← ↑ → ↓ ↗ ▲ ▶ ▼ ◀ ✎. It takes its
+color and wraps as other text does. A drawing is 1.15 times as large as the text, and stands at the middle of its
+capitals.
+
+- **Never show one of these letters in any other way.** Few fonts have them. Give `ui::signs` each text that can hold
+  one, also the text of a tooltip. What a screen reader says, a log and a file keep the letter.
+- `▼` stands on a button that opens a list, on an open fold and on a column sorted from high to low. `▶` stands on a
+  closed fold. `◀` and `▶` are steps back and on, and `▲` and `▼` move a row.
+- `↗` follows the name of what opens outside Mako.
+- `ui::signs::status(text, is_unsaved)` is the line beside a button that saves. A pen stands before "Not saved yet".
+- `ui::signs::arrows(text, color)` is such a text on one line in a color. `ui::signs::parts(..)` is a line that breaks
+  only between its parts, with room for numbers that change.
 
 ## Parts
 

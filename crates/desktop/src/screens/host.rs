@@ -377,7 +377,7 @@ impl Mako {
           .flex_wrap()
           .max_w_full()
           .items_center()
-          .gap(px(12.0))
+          .gap(ui::gap::WORD)
           .child(self.docs_switch(cx))
           .when(self.host_screen.layout.is_some(), |row| {
             let hint = format!("Puts the panels of {name} back in the order and the sizes Mako starts with");

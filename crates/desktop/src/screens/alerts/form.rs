@@ -481,7 +481,7 @@ impl Mako {
             .max_w_full()
             .role(Role::Status)
             .text_color(status_color)
-            .child(status)
+            .child(ui::signs::status(status, !is_busy && is_changed))
             .test_support(),
         )
       });

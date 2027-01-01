@@ -138,7 +138,7 @@ pub fn picker(
         .py(ui::gap::TIGHT)
         .child(div().min_w(px(0.0)).child(picked)),
     )
-    .child(arrows("▾", palette.muted))
+    .child(arrows("▼", palette.muted))
 }
 
 /// A field of many lines, as tall as `height` at the normal size of text.

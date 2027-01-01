@@ -40,5 +40,5 @@ pub fn text_link(id: impl Into<ElementId>, text: impl Into<SharedString>, palett
     .tab_index(0)
     .text_color(palette.accent_ink)
     .underline()
-    .child(text)
+    .child(ui::signs(text))
 }

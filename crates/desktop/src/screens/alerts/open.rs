@@ -21,7 +21,7 @@ use crate::{
   app::Mako,
   format,
   screens::Screen,
-  ui::field::text_input,
+  ui::{self, field::text_input},
   widget::{button, panel, panel_header, panel_title, text_link},
 };
 
@@ -261,7 +261,13 @@ impl Mako {
           })
           .cursor_pointer()
           .focus_visible(move |style| style.text_color(ring).whitespace_normal())
-          .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx))
+          .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::element({
+              let full = full.clone();
+              move |_, _| ui::signs(full.clone())
+            })
+            .build(window, cx)
+          })
           .on_click(cx.listener(move |this, _, _, cx| {
             let expanded = &mut this.alerts.open.expanded;
             if !expanded.remove(&id) {
@@ -272,7 +278,7 @@ impl Mako {
           .role(Role::Button)
           .tab_index(0)
       })
-      .child(text)
+      .child(ui::signs(text))
       .test_support();
     let host = match settings.hosts().iter().find(|host| host.id() == alert.host) {
       Some(host) => {

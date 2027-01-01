@@ -1675,7 +1675,7 @@ pub(super) fn when(entry: &Entry, clock: &Clock) -> String {
   format!("Between {first} at {} and {last} at {}{apart}", time(from), time(to))
 }
 
-/// One change with its mark. The arrow between two versions is drawn, since the font lacks it.
+/// One change with its mark.
 fn change(line: &Line, id: String, palette: &Palette) -> impl IntoElement + use<> {
   let color = match line.sign() {
     Sign::Came => palette.good,
@@ -1700,18 +1700,6 @@ fn change(line: &Line, id: String, palette: &Palette) -> impl IntoElement + use<
       sign => sign.to_string(),
     });
   let text = line.text();
-  let words = if text.contains('→') {
-    let words = text.split_inclusive(' ').map(|word| {
-      if word.trim() == "→" {
-        div().flex().items_center().pr(px(8.0)).child(arrows("→", palette.text))
-      } else {
-        div().max_w_full().child(word.to_owned())
-      }
-    });
-    div().flex().flex_wrap().children(words)
-  } else {
-    div().child(text.clone())
-  };
   div()
     .id(SharedString::from(id))
     .aria_label(text.clone())
@@ -1720,7 +1708,7 @@ fn change(line: &Line, id: String, palette: &Palette) -> impl IntoElement + use<
     .min_w(px(0.0))
     .role(Role::ListItem)
     .child(mark)
-    .child(words.flex_1().min_w(px(0.0)))
+    .child(div().flex_1().min_w(px(0.0)).child(ui::signs(text)))
     .test_support()
 }
 
@@ -2157,7 +2145,7 @@ fn yours(label: &str, text: &str, palette: &Palette) -> Div {
         .items_center()
         .text_color(palette.muted)
         .text_size(palette.text_size(18.0))
-        .child(crate::icon::pen(14.0, palette.muted))
+        .child(ui::signs("✎"))
         .child(div().min_w(px(0.0)).child(label.to_owned())),
     )
     .child(div().max_w_full().child(text.to_owned()))
