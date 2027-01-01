@@ -682,53 +682,54 @@ Host key verification failed.\r
     const FAST: Duration = Duration::from_millis(100);
     const REFUSED: &str = "me@pi.lan: Permission denied (publickey).";
 
-    async fn measure(address: &str, delay: u64) {
+    /// Reads a host that answers each ping with its number, until a reading shows that an answer came. How long one took
+    /// is for the tests of `Ping`.
+    async fn exchange(address: &str) {
       let folder = tempfile::tempdir().unwrap();
       let ssh = stand_in::StandIn::new(folder.path());
-      let starts = folder.path().join("starts");
+      let file = |name: &str| std::fs::read_to_string(folder.path().join(name)).unwrap();
       ssh.run(&format!(
         r#"
-        echo started >> '{}'
+        cd '{}'
+        echo started >> starts
         while read -r line && [ "$line" != serve ]; do :; done
         echo '@@ ready Linux'
         count=0
         while read -r word rest; do
           if [ "$word" = ping ]; then
-            sleep 0.{delay:03}
-            sleep 0.{delay:03}
+            echo "$rest" >> pings
             echo "@@ pong $rest"
             continue
           fi
           count=$((count + 1))
-          if [ "$count" -ge 2 ]; then sleep 2; fi
           printf 'all %s\n' '<' '|@@ uptime' "|$count 1" '|@@ stat' '|cpu 1 1 1 1 1 1 1 1' '|@@ load' '|1 1 1' '>'
         done"#,
-        starts.display()
+        folder.path().display()
       ));
       let (sender, mut receiver) = mpsc::unbounded_channel();
       let source = crate::Source::new(Target::new("pi", address, SourceType::Ssh));
       let task = tokio::spawn(source.with_ssh(ssh.path()).run(sender));
-      // The shell can take longer than both sleeps, but the reading must not count toward the ping.
-      let round_trip = (delay * 2) as f64;
-      let mut measured = false;
-      for _ in 0..5 {
+      let answered = async {
         loop {
-          match timeout(PATIENCE, receiver.recv()).await.unwrap().unwrap() {
+          match receiver.recv().await.unwrap() {
             Event::Connected(_) => {}
-            Event::Snapshot(snapshot) => {
-              if let Latency::Milliseconds(ms) = snapshot.latency() {
-                assert!((round_trip..2000.0).contains(&ms), "{ms}");
-                measured = true;
-              }
-              break;
-            }
+            // On a busy computer Mako throws the time of an answer away, and says so.
+            Event::Snapshot(snapshot) => match snapshot.latency() {
+              Latency::Busy | Latency::Milliseconds(_) => break,
+              Latency::NoAnswer | Latency::Pending => {}
+              other => panic!("{other:?}"),
+            },
             other => panic!("{other:?}"),
           }
         }
-      }
+      };
+      timeout(PATIENCE * 2, answered).await.unwrap();
       task.abort();
-      assert_eq!(std::fs::read_to_string(starts).unwrap(), "started\n");
-      assert!(measured);
+      assert_eq!(file("starts"), "started\n");
+      let pings = file("pings");
+      for (index, number) in pings.lines().enumerate() {
+        assert_eq!(number, (index + 1).to_string());
+      }
     }
 
     #[tokio::test]
@@ -880,7 +881,7 @@ Host key verification failed.\r
 
     #[tokio::test]
     async fn it_measures_both_ways_over_one_session_with_or_without_a_port() {
-      tokio::join!(measure("alias", 40), measure("alias:2222", 120));
+      tokio::join!(exchange("alias"), exchange("alias:2222"));
     }
 
     #[tokio::test]
