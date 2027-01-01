@@ -101,6 +101,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - When others could read the key of an agent, `mako-agent approvals` and the other commands now tell you to delete it,
   so that the agent makes a new one. They only told you to close the folder, and the agent kept a key that others may
   know.
+- On Linux, this version has the fixes for two new security notices about the library that Mako uses to talk to the
+  desktop and its keyring. Another program of yours could make that part of Mako stop answering or use up memory.
 
 ## [26.12.4] - 2026-12-31
 
