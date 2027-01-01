@@ -1125,8 +1125,14 @@ async fn it_lets_no_secret_and_no_address_out() {
 
   // Nothing can take the place of a folder that holds something.
   let kept = folder.join("kept.json");
-  std::fs::rename(&file, &kept).unwrap();
-  std::fs::create_dir(&file).unwrap();
+  loop {
+    std::fs::rename(&file, &kept).unwrap();
+    match std::fs::create_dir(&file) {
+      // The watcher saved meanwhile, so the newer file has to go too.
+      Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+      result => break result.unwrap(),
+    }
+  }
   std::fs::write(file.join("something"), "").unwrap();
   let add = |name: &str| {
     let rule = Rule::new(name, mako_model::Condition::Update, RuleHosts::Every, Vec::new(), None);
