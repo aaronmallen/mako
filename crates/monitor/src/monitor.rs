@@ -1657,7 +1657,6 @@ pub mod tests {
       fn it_is_not_known_while_nobody_can_hear_the_agent() {
         let lab = Lab::new();
         let (agent, known) = lab.add("box");
-        wait("no stats", || lab.state("box").snapshot().is_some());
         // What a paused window has on screen.
         wait("no stats", || lab.state("box").snapshot().is_some());
         let mut shown = lab.monitor.hosts();
