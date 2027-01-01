@@ -5,7 +5,7 @@
 //! the port after the watcher stopped learns nothing that Mako sends, such as the key of a destination. Mako proves it
 //! next, so nobody else can change the setup.
 
-use std::{io::ErrorKind, net::Ipv4Addr, path::Path, time::Duration};
+use std::{io::ErrorKind, net::Ipv4Addr, path::Path, sync::Arc, time::Duration};
 
 use mako_files::rights;
 use mako_model::{Bytes, ChangeId, ChangeResult, Fate, Instruction, ItemId, TestAnswer, WatcherReport};
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
   io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
   net::{TcpListener, TcpStream},
-  sync::mpsc,
+  sync::{OwnedSemaphorePermit, Semaphore, mpsc},
   time::timeout,
 };
 
@@ -25,6 +25,10 @@ const ANSWER_LIMIT: u64 = 16 * 1024 * 1024;
 const FILE: &str = "way.json";
 /// More than the file of any watcher.
 const FILE_LIMIT: u64 = 4 * 1024;
+/// How many programs may be about to prove who they are at once. Any program on this computer can reach the port.
+const HANDSHAKES: usize = 16;
+/// More than the random number that Mako opens with.
+const OPENING_LIMIT: u64 = 1024;
 /// How long each side waits for the other to prove who it is.
 const PATIENCE: Duration = Duration::from_secs(5);
 /// More than the longest change, with all the secrets of a destination.
@@ -215,6 +219,8 @@ impl Talk {
 /// The end of the way that the watcher holds.
 pub struct Way {
   listener: TcpListener,
+  /// How long a Mako may take to prove who it is, which a test can change.
+  patience: Duration,
   secret: Bytes<32>,
   /// The version that it says it is, which a test can change.
   version: String,
@@ -232,6 +238,7 @@ impl Way {
     mako_files::save(&folder.join(FILE), &serde_json::to_vec(&place)?)?;
     Ok(Self {
       listener,
+      patience: PATIENCE,
       secret,
       version: Updater::VERSION.into(),
     })
@@ -239,15 +246,21 @@ impl Way {
 
   /// Answers Mako for as long as the watcher runs. A `Question::Stop` goes to `stop`.
   pub async fn serve(self, handle: Handle, stop: mpsc::Sender<()>) {
+    let handshakes = Arc::new(Semaphore::new(HANDSHAKES));
     loop {
+      // The system holds the next ones until there is room.
+      let Ok(room) = handshakes.clone().acquire_owned().await else {
+        return;
+      };
       let Ok((stream, _)) = self.listener.accept().await else {
         tokio::time::sleep(Duration::from_secs(1)).await;
         continue;
       };
       let (handle, stop, secret, version) = (handle.clone(), stop.clone(), self.secret, self.version.clone());
+      let handshake = (room, self.patience);
       // One Mako that hangs holds up nothing but its own task.
       tokio::spawn(async move {
-        let _ = answer(Line::new(stream, secret), version, handle, stop).await;
+        let _ = answer(Line::new(stream, secret), handshake, version, handle, stop).await;
       });
     }
   }
@@ -287,11 +300,18 @@ pub async fn meet(folder: &Path) -> std::io::Result<Talk> {
   timeout(PATIENCE, meet).await?
 }
 
-/// Greets a Mako, and answers what it asks once it proved that it knows the secret.
-async fn answer(mut line: Line, version: String, handle: Handle, stop: mpsc::Sender<()>) -> std::io::Result<()> {
+/// Greets a Mako, and answers what it asks once it proved that it knows the secret. It gives its room back once that is
+/// settled.
+async fn answer(
+  mut line: Line,
+  (room, patience): (OwnedSemaphorePermit, Duration),
+  version: String,
+  handle: Handle,
+  stop: mpsc::Sender<()>,
+) -> std::io::Result<()> {
   let greet = async {
     let randoms = Randoms {
-      mako: line.hear(QUESTION_LIMIT).await?,
+      mako: line.hear(OPENING_LIMIT).await?,
       watcher: Bytes::random().map_err(std::io::Error::other)?,
     };
     let greeting = Greeting {
@@ -304,7 +324,9 @@ async fn answer(mut line: Line, version: String, handle: Handle, stop: mpsc::Sen
     // Only the question proves that this is Mako, so until then it may not take long.
     line.hear_signed(Step::Question, &randoms, QUESTION_LIMIT).await
   };
-  let question = timeout(PATIENCE, greet).await??;
+  let question = timeout(patience, greet).await;
+  drop(room);
+  let question = question??;
   let Ok(question) = serde_json::from_str(&question) else {
     return line.say(&Answer::Unknown).await;
   };
@@ -370,6 +392,12 @@ pub mod stand_in;
 
 #[cfg(test)]
 impl Way {
+  /// Waits this long for a Mako to prove who it is.
+  fn with_patience(mut self, patience: Duration) -> Self {
+    self.patience = patience;
+    self
+  }
+
   /// Says that it is another version.
   pub(crate) fn with_version(mut self, version: &str) -> Self {
     self.version = version.into();
@@ -393,10 +421,14 @@ mod tests {
 
   impl Lab {
     async fn start() -> Self {
+      Self::start_with(PATIENCE).await
+    }
+
+    async fn start_with(patience: Duration) -> Self {
       let folder = tempfile::tempdir().unwrap();
       let running = Running::start(StateFile::new(folder.path()), Updater::new()).unwrap();
       let (stop, stopped) = mpsc::channel(1);
-      let way = Way::open(folder.path()).await.unwrap();
+      let way = Way::open(folder.path()).await.unwrap().with_patience(patience);
       tokio::spawn(way.serve(running.handle(), stop));
       Self {
         folder,
@@ -407,6 +439,15 @@ mod tests {
 
     async fn ask(&self, question: &Question) -> Answer {
       meet(self.folder.path()).await.unwrap().ask(question).await.unwrap().0
+    }
+
+    /// Connects as a program does that does not know the secret, and opens the talk.
+    async fn stranger(&self) -> Line {
+      let place: Place = serde_json::from_slice(&std::fs::read(self.folder.path().join(FILE)).unwrap()).unwrap();
+      let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, place.port)).await.unwrap();
+      let mut line = Line::new(stream, Bytes::random().unwrap());
+      line.say(&Bytes::<32>::random().unwrap()).await.unwrap();
+      line
     }
   }
 
@@ -534,6 +575,57 @@ mod tests {
         lab.ask(&add("Hook")).await;
         let heard = async { while places(&waiting.next().await.unwrap()).is_empty() {} };
         timeout(Duration::from_secs(10), heard).await.unwrap();
+        lab.running.stop().await;
+      }
+
+      #[tokio::test]
+      async fn it_greets_no_more_at_once_than_it_has_room_for() {
+        const HOUR: Duration = Duration::from_secs(3600);
+        let lab = Lab::start_with(HOUR).await;
+        // Those that proved who they are take up no room.
+        let mut feeds = Vec::new();
+        for _ in 0..=HANDSHAKES {
+          let talk = meet(lab.folder.path()).await.unwrap();
+          feeds.push(talk.ask(&Question::Follow).await.unwrap());
+        }
+        let mut greeted = Vec::new();
+        for _ in 0..HANDSHAKES {
+          let mut line = lab.stranger().await;
+          line.hear::<Signed>(QUESTION_LIMIT).await.unwrap();
+          greeted.push(line);
+        }
+        let mut next = lab.stranger().await;
+        let greeting = timeout(Duration::from_millis(100), next.stream.fill_buf()).await;
+        assert!(greeting.is_err(), "{greeting:?}");
+        // One that leaves makes room, and so does one that proves nothing.
+        greeted.pop();
+        next.hear::<Signed>(QUESTION_LIMIT).await.unwrap();
+        let mut last = lab.stranger().await;
+        let proof = Bytes::random().unwrap();
+        let text = serde_json::to_string(&Question::Stop).unwrap();
+        next
+          .say(&Signed {
+            proof,
+            text,
+          })
+          .await
+          .unwrap();
+        last.hear::<Signed>(QUESTION_LIMIT).await.unwrap();
+        lab.running.stop().await;
+      }
+
+      #[tokio::test]
+      async fn it_makes_room_again_after_programs_that_say_nothing() {
+        let lab = Lab::start_with(Duration::from_secs(1)).await;
+        let mut silent = Vec::new();
+        for _ in 0..HANDSHAKES * 2 {
+          silent.push(lab.stranger().await);
+        }
+        let greeted = async {
+          // On a slow computer its own time can be over before it is greeted.
+          while lab.stranger().await.hear::<Signed>(QUESTION_LIMIT).await.is_err() {}
+        };
+        timeout(Duration::from_secs(60), greeted).await.unwrap();
         lab.running.stop().await;
       }
 
