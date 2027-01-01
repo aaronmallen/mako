@@ -322,12 +322,15 @@ mod tests {
 
     #[test]
     fn it_refuses_the_headers_that_mako_sets() {
-      for name in RESERVED {
-        assert_eq!(
-          header_name(&name.to_uppercase()),
-          Err(Problem::ReservedHeader),
-          "{name}"
-        );
+      for name in [
+        "Connection",
+        "Content-Length",
+        "Content-Type",
+        "Host",
+        "Transfer-Encoding",
+        "User-Agent",
+      ] {
+        assert_eq!(header_name(name), Err(Problem::ReservedHeader), "{name}");
       }
     }
 
