@@ -97,6 +97,8 @@ pub struct EdgeRow<'a> {
   /// Whether all of its boxes stand side by side.
   pub is_flat: bool,
   pub names: &'a [&'a str],
+  /// The place of the last box with an edge under it. That one takes the keyboard for the row.
+  pub stop: usize,
   pub widths: &'a [f32],
 }
 
@@ -126,7 +128,7 @@ pub struct Sizing {
   drag: Option<Drag>,
   /// Why the last size was not saved.
   error: Option<SharedString>,
-  /// How many boxes of each row stand side by side.
+  /// How many boxes of each row stand side by side. None in a row with no edge.
   flat: Vec<usize>,
   /// The keyboard focus of each edge. Those under the boxes of a row have one together.
   focus: HashMap<Edge, FocusHandle>,
@@ -155,10 +157,18 @@ impl Sizing {
     was_held
   }
 
+  /// Forgets what nobody saved yet.
+  pub fn drop_change(&mut self) {
+    self.change = None;
+    self.drag = None;
+    self.save = None;
+    self.was = None;
+  }
+
   fn exists(&self, edge: Edge) -> bool {
     let count = self.flat.get(edge.row());
     match edge {
-      Edge::Height(..) => count.is_some(),
+      Edge::Height(..) => count.is_some_and(|count| *count > 0),
       Edge::Width(_, place) => count.is_some_and(|count| place + 1 < *count),
     }
   }
@@ -282,29 +292,35 @@ impl Mako {
     std::iter::once(foot).chain(side)
   }
 
-  /// Keeps up with the edges of a page, where these numbers of boxes stand side by side in each row. Forgets a saved
-  /// size once the keyboard went elsewhere.
+  /// Keeps up with the edges of a page, where these numbers of boxes stand side by side in each row. A row with no edge
+  /// has none. Forgets a saved size once the keyboard went elsewhere.
   pub(super) fn follow_edges(&mut self, flat: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) {
     let sizing = &mut self.sizing;
     sizing.flat = flat;
     if sizing.drag.as_ref().is_some_and(|drag| !sizing.exists(drag.edge)) {
       sizing.cancel_drag();
     }
+    // The next frame measures them again.
+    sizing.boxes.borrow_mut().clear();
     for row in 0..sizing.flat.len() {
-      let foot = Edge::Height(row, 0);
-      let foot = sizing
-        .focus
-        .entry(foot)
-        .or_insert_with(|| cx.focus_handle().tab_index(0).tab_stop(true))
-        .clone();
-      for place in 0..ROW {
+      let foot = sizing.focus.entry(Edge::Height(row, 0));
+      foot.or_insert_with(|| cx.focus_handle().tab_index(0).tab_stop(true));
+      for place in 0..ROW - 1 {
         let side = sizing.focus.entry(Edge::Width(row, place));
-        let side = side.or_insert_with(|| cx.focus_handle()).clone();
-        if side.is_focused(window) && !sizing.exists(Edge::Width(row, place)) {
-          window.focus(&foot, cx);
-        }
+        side.or_insert_with(|| cx.focus_handle());
       }
     }
+    let mut edges = sizing.focus.iter();
+    let lost = edges.find(|(edge, focus)| focus.is_focused(window) && !sizing.exists(**edge));
+    if let Some((edge, _)) = lost {
+      let foot = Edge::Height(edge.row(), 0);
+      if sizing.exists(foot) {
+        window.focus(&sizing.focus[&foot], cx);
+      } else {
+        self.focus_page(window, cx);
+      }
+    }
+    let sizing = &mut self.sizing;
     let has_left = sizing
       .was
       .as_ref()
@@ -401,7 +417,7 @@ impl Mako {
     let sizing = &self.sizing;
     let (Edge::Height(_, place) | Edge::Width(_, place)) = edge;
     let is_tall = matches!(edge, Edge::Height(..));
-    let is_stop = !is_tall || place + 1 == row.names.len();
+    let is_stop = !is_tall || place == row.stop;
     let is_focused = sizing.is_focused(edge, window);
     let held = sizing.drag.as_ref().map(|drag| drag.edge);
     let is_held = held.is_some_and(|held| held.whole() == edge.whole());
@@ -548,6 +564,7 @@ impl Mako {
         let from = f32::from(boxes.get(&(row, place))?.height);
         let least = match self.screen {
           Screen::Overview => self.least_graph_row(row, &boxes),
+          Screen::Host(_) => self.least_panel_row(row, &boxes),
           _ => return None,
         };
         Some(Start::Height {
@@ -566,7 +583,7 @@ impl Mako {
   }
 
   /// Saves what the edge before did, and starts again.
-  fn finish_edge(&mut self, cx: &mut Context<Self>) {
+  pub(super) fn finish_edge(&mut self, cx: &mut Context<Self>) {
     self.save_size(cx);
     self.sizing.change = None;
     self.sizing.was = None;
@@ -582,6 +599,7 @@ impl Mako {
       self.finish_edge(cx);
     } else {
       self.overview.hide_marks();
+      self.host_screen.hide_marks();
       self.sizing.drag = Some(Drag {
         edge,
         from,
@@ -708,10 +726,15 @@ impl Mako {
 
   /// The size of a row as the settings have it.
   fn saved_size(&self, edge: Edge) -> RowSize {
-    let layout = self.settings.overview();
+    let (row, panels) = (edge.row(), self.host_layout());
+    let graphs = self.settings.overview();
+    let (height, shares) = match self.screen {
+      Screen::Host(_) => (panels.height(row), panels.shares(row)),
+      _ => (graphs.height(row), graphs.shares(row)),
+    };
     match edge {
-      Edge::Height(row, _) => RowSize::Height(layout.height(row).map(|height| height as f32)),
-      Edge::Width(row, _) => RowSize::Shares(layout.shares(row).unwrap_or_default()),
+      Edge::Height(..) => RowSize::Height(height.map(|height| height as f32)),
+      Edge::Width(..) => RowSize::Shares(shares.unwrap_or_default()),
     }
   }
 
@@ -721,19 +744,26 @@ impl Mako {
     let Some(change) = self.sizing.change.clone() else {
       return true;
     };
-    if change.apply(self.settings.overview().clone()) == *self.settings.overview() {
-      return true;
-    }
-    let saved = self.monitor.update_settings(|settings| {
-      let layout = change.apply(settings.overview().clone());
-      settings.with_overview(layout)
-    });
+    let saved = if let Screen::Host(name) = self.screen.clone() {
+      let layout = self.host_layout();
+      if change.apply(layout.clone()) == layout {
+        return true;
+      }
+      self.save_host_layout(&name, |layout| change.apply(layout))
+    } else {
+      let layout = self.settings.overview();
+      if change.apply(layout.clone()) == *layout {
+        return true;
+      }
+      let saved = self.monitor.update_settings(|settings| {
+        let layout = change.apply(settings.overview().clone());
+        settings.with_overview(layout)
+      });
+      saved.map(|settings| self.settings = settings)
+    };
     cx.notify();
     match saved {
-      Ok(settings) => {
-        self.settings = settings;
-        true
-      }
+      Ok(()) => true,
       Err(error) => {
         self.sizing.change = None;
         self.sizing.error = Some(format!("The new size was not saved: {error}.").into());

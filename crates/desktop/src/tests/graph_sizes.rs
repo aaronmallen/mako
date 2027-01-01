@@ -39,7 +39,7 @@ impl Stage {
   }
 
   /// Holds an edge and moves the pointer down by this much, and says where it is then.
-  fn hold(&mut self, edge: &str, by: f32) -> Point<Pixels> {
+  pub(super) fn hold(&mut self, edge: &str, by: f32) -> Point<Pixels> {
     let start = self.center(SharedString::from(edge.to_owned()));
     self.pointer(start, false, true);
     let end = start + gpui_kit::point(px(0.0), px(by));

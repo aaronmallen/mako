@@ -8,8 +8,8 @@ use std::{
 
 use gpui_kit::{
   App, AppContext, Bounds, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-  MouseMoveEvent, ParentElement, Pixels, Rgba, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement,
-  Styled, TestSupportExt, Window,
+  MouseMoveEvent, ParentElement, Pixels, Rgba, Role, ScrollHandle, SharedString, Size, Stateful,
+  StatefulInteractiveElement, Styled, TestSupportExt, Window, canvas,
   component::{
     input::{Input, InputState},
     tooltip::Tooltip,
@@ -30,6 +30,7 @@ use super::{
   agent_update::is_refused,
   approval::Place,
   overview::{self, cell, row},
+  sizing::EdgeRow,
 };
 use crate::{
   app::Mako,
@@ -105,6 +106,8 @@ pub struct HostScreen {
   host: Option<ItemId>,
   /// Where the pointer is, and on the graph of which panel.
   hover: Option<(usize, Pointer)>,
+  /// How much of its height each panel can give away, and what it needs of that.
+  gives: [Rc<Cell<(Pixels, f32)>>; Panel::ALL.len()],
   interfaces: HashMap<String, String>,
   layout: Option<Layout<Panel>>,
   /// Whether tasks show memory as a share of all the host has.
@@ -156,6 +159,7 @@ impl HostScreen {
       filtering: false,
       fronts: HashMap::new(),
       host: None,
+      gives: Default::default(),
       hover: None,
       interfaces: HashMap::new(),
       layout: None,
@@ -213,6 +217,11 @@ impl HostScreen {
     self.filter.update(cx, |filter, cx| filter.set_value("", window, cx));
   }
 
+  /// Hides what the pointer shows on a graph.
+  pub(super) fn hide_marks(&mut self) {
+    self.hover = None;
+  }
+
   fn apps<'a>(&self, name: &str, snapshot: &'a Snapshot) -> (bool, &'a [Application]) {
     if let Some(containers) = snapshot
       .containers()
@@ -242,13 +251,12 @@ impl HostScreen {
       .copied()
   }
 
-  /// Whether the row of a panel has a height of its own.
-  fn is_sized(&self, panel: Panel) -> bool {
-    self.layout.as_ref().is_some_and(|layout| {
-      let mut rows = layout.rows().iter();
-      let row = rows.position(|row| row.iter().flatten().any(|other| *other == panel));
-      row.is_some_and(|row| layout.height(row).is_some())
-    })
+  /// Measures the part of a panel that can get lower, down to this height.
+  fn give(&self, panel: Panel, least: f32) -> impl IntoElement + use<> {
+    let give = self.gives[panel as usize].clone();
+    canvas(move |area, _, _| give.set((area.size.height, least)), |_, _, _, _| {})
+      .absolute()
+      .inset_0()
   }
 
   fn open(&mut self, panel: Panel) {
@@ -286,6 +294,11 @@ impl HostScreen {
     let is_open = |open: Panel| self.panels.contains(&open) != (open == panel);
     self.panels = Panel::ALL.into_iter().filter(|open| is_open(*open)).collect();
     self.hover = None;
+  }
+
+  /// The panels of a row that show, from left to right.
+  fn visible(&self, row: &[Vec<Panel>]) -> Vec<Panel> {
+    row.iter().filter_map(|tabs| self.front(tabs)).collect()
   }
 
   #[cfg(test)]
@@ -362,7 +375,7 @@ impl Mako {
           .gap(px(12.0))
           .child(self.docs_switch(cx))
           .when(self.host_screen.layout.is_some(), |row| {
-            let hint = format!("Puts the panels of {name} back in the order Mako starts with");
+            let hint = format!("Puts the panels of {name} back in the order and the sizes Mako starts with");
             row.child(
               button("reset-host-layout", "Reset layout", &palette)
                 .border_dashed()
@@ -376,6 +389,7 @@ impl Mako {
                   let screen = &mut this.host_screen;
                   match this.monitor.change_layout(name, &screen.panels, |_| None) {
                     Ok(()) => {
+                      this.sizing.drop_change();
                       screen.layout = None;
                       screen.reset_layout = true;
                       screen.hover = None;
@@ -403,7 +417,7 @@ impl Mako {
               .size(px(1.0))
               .overflow_hidden()
               .role(Role::Status)
-              .aria_label(format!("The panels of {name} are back in their first order."))
+              .aria_label(format!("The panels of {name} are back in their first order and size."))
               .test_support(),
           )
         },
@@ -434,11 +448,12 @@ impl Mako {
     let Some(host) = self.hosts.iter().find(|host| host.host().name() == name) else {
       return;
     };
-    if !cx.has_active_drag()
-      || self.docs.is_open
-      || host.snapshot().is_none()
-      || !matches!(host.status(), Status::Connected)
-    {
+    let has_panels = !self.docs.is_open && host.snapshot().is_some();
+    let is_live = has_panels && matches!(host.status(), Status::Connected);
+    if !is_live {
+      self.sizing.cancel_drag();
+    }
+    if !cx.has_active_drag() || !is_live {
       self.host_screen.drag.panel = None;
     } else if self.host_screen.drag.panel.is_some() {
       let now = cx.background_executor().now();
@@ -461,6 +476,14 @@ impl Mako {
     if !has_button && self.host_screen.update_focus.is_focused(window) {
       window.focus(&self.host_screen.name_focus, cx);
     }
+    let columns = self.host_columns(window);
+    let flat = |row: &Vec<Vec<Panel>>| {
+      let visible = self.host_screen.visible(row);
+      usize::from(last_edge(&visible, columns).is_some())
+    };
+    let layout = self.host_layout();
+    let rows = layout.rows().iter().filter(|_| has_panels);
+    self.follow_edges(rows.map(flat).collect(), window, cx);
   }
 
   pub(crate) fn press_on_host(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -912,7 +935,8 @@ impl Mako {
       } else {
         "This host reports no GPU."
       };
-      return self.panel_box(Panel::Gpu, snapshot, cx).child(header).child(
+      let rest = div().flex_1().relative().child(self.host_screen.give(Panel::Gpu, 0.0));
+      let body = self.panel_box(Panel::Gpu, snapshot, cx).child(header).child(
         div()
           .id("gpu-empty")
           .aria_label(text)
@@ -922,6 +946,7 @@ impl Mako {
           .child(text)
           .test_support(),
       );
+      return body.child(rest);
     }
     let cards = snapshot.gpus().iter().map(|gpu| {
       let mut meters = Vec::new();
@@ -963,6 +988,49 @@ impl Mako {
   }
 
   /// The interface a host view shows: the one the user chose, or the first.
+  /// The rows of a host that nobody arranged.
+  fn first_host_layout(&self) -> Layout<Panel> {
+    let shown = &self.host_screen.panels;
+    Layout::first(&self.settings.arranged(&Panel::ALL), shown).with_halves(shown)
+  }
+
+  /// How many panels stand side by side at most.
+  fn host_columns(&self, window: &Window) -> usize {
+    let room = available(window) / self.width_scale();
+    if room >= 1248.0 {
+      3
+    } else if room >= 904.0 {
+      2
+    } else {
+      1
+    }
+  }
+
+  /// The saved rows of the shown host, or its first ones.
+  pub(super) fn host_layout(&self) -> Layout<Panel> {
+    let saved = self.host_screen.layout.clone();
+    saved.unwrap_or_else(|| self.first_host_layout())
+  }
+
+  /// Whether the row of a panel has a height of its own.
+  fn is_sized(&self, panel: Panel) -> bool {
+    let layout = self.sizing.apply(self.host_layout());
+    let mut rows = layout.rows().iter();
+    let row = rows.position(|row| row.iter().flatten().any(|other| *other == panel));
+    row.is_some_and(|row| layout.height(row).is_some())
+  }
+
+  /// The least height of a row: all that its tallest panel holds beside a low graph or list.
+  pub(super) fn least_panel_row(&self, row: usize, boxes: &HashMap<(usize, usize), Size<Pixels>>) -> f32 {
+    let layout = self.host_layout();
+    let visible = layout.rows().get(row).map(|row| self.host_screen.visible(row));
+    let least = visible.iter().flatten().enumerate().filter_map(|(place, panel)| {
+      let (give, least) = self.host_screen.gives[*panel as usize].get();
+      Some(f32::from(boxes.get(&(row, place))?.height - give) + least)
+    });
+    least.fold(0.0, f32::max)
+  }
+
   fn interface<'a>(&self, host: &HostState, interfaces: &'a [Interface]) -> Option<&'a Interface> {
     let chosen = self.host_screen.interfaces.get(host.host().name());
     let chosen = chosen.or(host.host().interface().as_ref());
@@ -1112,12 +1180,15 @@ impl Mako {
           .aria_label("Latency over the last two minutes, graph")
       })
       .when_some(panel, |graph, panel| {
-        let least = if self.host_screen.is_sized(panel) {
+        let least = if self.is_sized(panel) {
           LEAST_CHART
         } else {
           CHART_HEIGHT
         };
-        graph.flex_auto().min_h(px(least))
+        graph
+          .flex_auto()
+          .min_h(px(least))
+          .child(self.host_screen.give(panel, LEAST_CHART))
       })
       .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
         if !is_over && this.host_screen.hover.is_some_and(|(over, _)| over == index) {
@@ -1503,15 +1574,8 @@ impl Mako {
   }
 
   fn panels(&self, host: &HostState, snapshot: &Snapshot, window: &Window, cx: &Context<Self>) -> Div {
-    let available = f32::from(window.viewport_size().width).min(1360.0) - 48.0;
-    let room = available / self.width_scale();
-    let columns = if room >= 1248.0 {
-      3
-    } else if room >= 904.0 {
-      2
-    } else {
-      1
-    };
+    let available = available(window);
+    let columns = self.host_columns(window);
     let screen = &self.host_screen;
     if screen.panels.is_empty() {
       return div()
@@ -1524,28 +1588,41 @@ impl Mako {
         .py(px(32.0))
         .child("All six panels are hidden. Press 1 to 6 to bring one back.");
     }
-    let first;
-    let layout = match &screen.layout {
-      Some(layout) => layout,
-      None => {
-        first = Layout::first(&self.settings.arranged(&Panel::ALL), &screen.panels);
-        &first
-      }
-    };
+    let layout = self.sizing.apply(self.host_layout());
     let mut rows = div().flex().flex_col().gap(px(24.0));
     for (at, row) in layout.rows().iter().enumerate() {
-      let visible: Vec<_> = row.iter().filter_map(|tabs| screen.front(tabs)).collect();
-      for chunk in visible.chunks(columns) {
+      let visible = screen.visible(row);
+      let names: Vec<_> = visible.iter().map(|open| panel_name(*open, Some(snapshot))).collect();
+      let edges = last_edge(&visible, columns).map(|stop| EdgeRow {
+        at,
+        height: layout.height(at),
+        is_flat: false,
+        names: &names,
+        stop,
+        widths: &[],
+      });
+      let edges = edges.as_ref().filter(|_| screen.drag.panel.is_none());
+      for (index, chunk) in visible.chunks(columns).enumerate() {
+        let first = index * columns;
         // A list alone in its row is as tall as what it lists.
-        let height = layout.height(at).filter(|_| *chunk != [Panel::Tasks]);
-        let half = screen.layout.is_none() && columns > 1 && chunk.len() == 1 && chunk[0] != Panel::Tasks;
+        let is_list = *chunk == [Panel::Tasks];
+        let height = layout.height(at).filter(|_| !is_list);
+        let half = columns > 1 && row.len() == 1 && layout.shares(at).is_some() && !is_list;
         let count = if half { 2 } else { chunk.len() } as f32;
         let width = (available - 24.0 * (count - 1.0)) / count;
+        let boxes = self.sizing.boxes.clone();
         let line = div()
           .flex()
           .gap(px(24.0))
+          .on_children_prepainted(move |bounds, _, _| {
+            let sizes = bounds.iter().map(|bounds| bounds.size).enumerate();
+            let sizes = sizes.map(|(place, size)| ((at, first + place), size));
+            boxes.borrow_mut().extend(sizes);
+          })
           .when_some(height, |line, height| line.min_h(px(height as f32)));
-        rows = rows.child(line.children(chunk.iter().map(|&open| {
+        rows = rows.child(line.children(chunk.iter().enumerate().map(|(place, &open)| {
+          let edges = edges.filter(|_| !is_list);
+          let edges = edges.map(|row| self.edges(row, first + place, window, cx));
           let panel = match open {
             Panel::Cpu => self.cpu_panel(host, snapshot, width, cx),
             Panel::Gpu => self.gpu_panel(host, snapshot, cx),
@@ -1564,8 +1641,9 @@ impl Mako {
               let own = open == moving || screen.tabs(open).contains(&moving);
               body
                 .when(own, |body| body.opacity(0.6))
-                .child(self.panel_places(open, layout, &visible, columns, snapshot, cx))
+                .child(self.panel_places(open, &layout, &visible, columns, snapshot, cx))
             })
+            .children(edges.into_iter().flatten())
             .w(px(width))
             .test_support()
         })));
@@ -1686,6 +1764,12 @@ impl Mako {
           palette.muted,
         ))
     });
+    let rest = rates.is_none().then(|| {
+      div()
+        .flex_1()
+        .relative()
+        .child(self.host_screen.give(Panel::Storage, 0.0))
+    });
     let volumes = snapshot.volumes().iter().map(|volume| {
       let percent = volume.percent();
       let text = format!("{percent:.0}% of {}", self.size(volume.total()));
@@ -1701,7 +1785,7 @@ impl Mako {
       .child(
         div()
           .flex()
-          .flex_auto()
+          .when(rest.is_none(), |body| body.flex_auto())
           .flex_col()
           .gap(px(16.0))
           .px(px(20.0))
@@ -1709,6 +1793,7 @@ impl Mako {
           .children(rates)
           .child(div().flex().flex_col().gap(px(6.0)).children(volumes)),
       )
+      .children(rest)
   }
 
   /// A few joined buttons, of which one is on.
@@ -1941,11 +2026,8 @@ impl Mako {
       div()
         .relative()
         .flex_1()
-        .min_h(px(if screen.is_sized(Panel::Tasks) {
-          LEAST_LIST
-        } else {
-          320.0
-        }))
+        .min_h(px(if self.is_sized(Panel::Tasks) { LEAST_LIST } else { 320.0 }))
+        .child(screen.give(Panel::Tasks, LEAST_LIST))
         .child(
           div()
             .absolute()
@@ -2178,6 +2260,9 @@ impl Mako {
       }
       return;
     }
+    // The rows change with the panels.
+    self.sizing.cancel_drag();
+    self.finish_edge(cx);
     if self.host_screen.drag.panel == Some(panel) {
       self.host_screen.drag.panel = None;
     }
@@ -2275,6 +2360,19 @@ struct TaskRow {
 enum TaskSort {
   Cpu,
   Memory,
+}
+
+/// The width that the panels have.
+fn available(window: &Window) -> f32 {
+  f32::from(window.viewport_size().width).min(1360.0) - 48.0
+}
+
+/// The place of the last of these panels with an edge under it. A list that is alone in its line is as tall as what it
+/// lists, and has none.
+fn last_edge(visible: &[Panel], columns: usize) -> Option<usize> {
+  let mut lines = visible.chunks(columns).enumerate().rev();
+  let (line, panels) = lines.find(|(_, line)| **line != [Panel::Tasks])?;
+  Some(line * columns + panels.len() - 1)
 }
 
 fn panel_icon(panel: Panel) -> &'static icon::Icon {

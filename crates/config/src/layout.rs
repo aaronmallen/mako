@@ -73,7 +73,8 @@ impl<T: Copy + Eq> Layout<T> {
     &self.rows
   }
 
-  /// How much of the width each box of a row has, or nothing when they share it evenly. They need not add up to one.
+  /// How much of the width each box of a row has, or nothing when they share it evenly. They need not add up to one. A
+  /// box alone in its row has one when it takes only half of the width.
   pub fn shares(&self, row: usize) -> Option<Vec<f32>> {
     let shares = &self.sizes.get(row)?.shares;
     (!shares.is_empty()).then(|| shares.iter().map(|share| of_one(*share) as f32).collect())
@@ -166,6 +167,19 @@ impl Layout<Panel> {
       rows.push(vec![vec![panel]]);
     }
     Self::plain(rows)
+  }
+
+  /// Keeps each shown panel that is alone in its row at half of the width, as the page shows it at first. A list takes
+  /// all of it.
+  pub fn with_halves(mut self, shown: &[Panel]) -> Self {
+    for (row, size) in self.rows.iter().zip(&mut self.sizes) {
+      if let [tabs] = row.as_slice()
+        && tabs.iter().any(|tab| shown.contains(tab) && *tab != Panel::Tasks)
+      {
+        size.shares = to_share(0.5).into_iter().collect();
+      }
+    }
+    self
   }
 
   /// Ignore names from newer versions and give each missing panel its own row.
@@ -879,6 +893,31 @@ mod tests {
           assert_eq!(layout().moved(Tasks, Memory, place), None);
           assert_eq!(layout().moved(Gpu, Memory, place), None);
         }
+      }
+    }
+
+    mod with_halves {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_halves_only_a_shown_panel_that_is_alone() {
+        let shown = [Cpu, Gpu, Memory, Tasks];
+        let layout = Layout::first(&Panel::ALL, &shown).with_halves(&shown);
+        let shares: Vec<_> = layout
+          .rows()
+          .iter()
+          .zip(0..)
+          .map(|(row, at)| (row.len(), layout.shares(at)))
+          .collect();
+        assert_eq!(
+          shares,
+          [(2, None), (1, Some(vec![0.5])), (1, None), (1, None), (1, None)]
+        );
+        // A panel that comes beside it takes half of the row, as anywhere.
+        let moved = layout.moved(Network, Memory, Place::Left).unwrap();
+        assert_eq!((moved.rows()[1].len(), moved.shares(1)), (2, None));
       }
     }
   }

@@ -619,7 +619,7 @@ fn it_resets_in_live_and_all_docs_and_returns_keyboard_focus_to_the_name() {
     );
     assert_eq!(
       stage.label("layout-reset").as_deref(),
-      Some("The panels of workstation are back in their first order.")
+      Some("The panels of workstation are back in their first order and size.")
     );
   }
 }

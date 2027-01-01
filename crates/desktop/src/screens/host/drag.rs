@@ -246,8 +246,33 @@ impl Mako {
     })
   }
 
+  /// Changes and saves the rows of a host, and shows them.
+  pub(in crate::screens) fn save_host_layout(
+    &mut self,
+    name: &str,
+    change: impl FnOnce(Layout<Panel>) -> Layout<Panel>,
+  ) -> Result<(), mako_monitor::Error> {
+    // Nobody is left to save it for when the host is gone.
+    if !self.monitor.settings().hosts().iter().any(|host| host.name() == name) {
+      return Ok(());
+    }
+    let first = self.first_host_layout();
+    let is_first = self.host_screen.layout.is_none();
+    let shown = &self.host_screen.panels;
+    self.monitor.change_layout(name, shown, |layout| {
+      let layout = layout.clone();
+      let next = change(if is_first { layout.with_halves(shown) } else { layout });
+      (next != first).then_some(next)
+    })?;
+    self.read_host_layout(name);
+    Ok(())
+  }
+
   fn drop_panel(&mut self, moving: Panel, onto: Panel, place: Place<Panel>, cx: &mut Context<Self>) {
-    let Screen::Host(name) = &self.screen else { return };
+    let Screen::Host(name) = self.screen.clone() else {
+      return;
+    };
+    self.finish_edge(cx);
     let screen = &mut self.host_screen;
     if screen.drag.panel.take() != Some(moving)
       || self.docs.is_open
@@ -257,22 +282,22 @@ impl Mako {
       return;
     }
     // A refused move on a changed layout must never clear the saved rows.
-    let result = self.monitor.change_layout(name, &screen.panels, |layout| {
+    let result = self.monitor.change_layout(&name, &screen.panels, |layout| {
       Some(layout.moved(moving, onto, place).unwrap_or_else(|| layout.clone()))
     });
     match result {
       Ok(()) => {
-        screen.layout = self
-          .monitor
-          .settings()
-          .hosts()
-          .iter()
-          .find(|host| host.name() == name)
-          .and_then(|host| host.layout().clone());
-        screen.open(moving);
+        self.read_host_layout(&name);
+        self.host_screen.open(moving);
       }
       Err(error) => self.error = Some(format!("The settings were not saved: {error}").into()),
     }
     cx.notify();
+  }
+
+  fn read_host_layout(&mut self, name: &str) {
+    let settings = self.monitor.settings();
+    let host = settings.hosts().iter().find(|host| host.name() == name);
+    self.host_screen.layout = host.and_then(|host| host.layout().clone());
   }
 }

@@ -74,6 +74,10 @@ wide. With the keyboard, press Left or Right on the line under the row to reach 
 and Right to move one. Up or Down goes back. Graphs that stand under each other in a narrow window take all of its
 width, and get their own widths back when the window is wide again.
 
+The live panels of a host do the same, for that host only. Processes and Apps are as long as their list when they stand
+alone, so they have no line then. "Reset layout" beside the host's name puts its panels back in their first order and
+size.
+
 In Options, under Units and graphs, "Reset layout" puts every graph back in its first place and size. The settings file
 keeps the places as `graphs` and the sizes as `graph_sizes`. With `MAKO_GRAPHS` or `MAKO_OVERVIEW` set, a new size lasts
 until you quit Mako.

@@ -34,7 +34,7 @@ fn page(width: f32, rows: &[&[&str]], height: Option<u32>, hosts: Vec<HostState>
 }
 
 /// A host with much to show: many cores, disks and apps, containers and two GPUs.
-fn full() -> Vec<HostState> {
+pub(super) fn full() -> Vec<HostState> {
   let mut hosts = hosts();
   let snapshot = hosts[0].snapshot().clone().unwrap();
   let gpus = hosts[1].snapshot().as_ref().unwrap().gpus()[0].clone();

@@ -36,7 +36,7 @@ const KEYS: [(&str, &str, &str); 33] = [
   (
     "Tab, then Up, Down, Home, End or Enter",
     "Make a row of graphs taller or lower. Shift goes faster, Enter gives the normal height and Esc the one from before",
-    "Overview",
+    "Overview and host view",
   ),
   (
     "Left and Right, on the line under a row",

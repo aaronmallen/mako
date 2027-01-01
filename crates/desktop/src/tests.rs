@@ -684,6 +684,7 @@ mod notes;
 mod option_tabs;
 mod orb;
 #[cfg(not(windows))] // GPUI has no headless screenshot renderer on Windows.
+mod panel_sizes;
 mod path_placement;
 mod petitions;
 mod redraw;

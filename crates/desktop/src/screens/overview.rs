@@ -271,6 +271,7 @@ impl Mako {
               height,
               is_flat,
               names: &names,
+              stop: names.len() - 1,
               widths: &widths,
             };
             let boxes = self.sizing.boxes.clone();
