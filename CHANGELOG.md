@@ -13,7 +13,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - The live panels of a host can be taller or lower in the same way, and each host keeps its own heights.
 - You can also drag the space between two graphs on Overview, or two panels of a host, to make one wider and the other
   narrower.
-- Turn off "Graph titles" in Options to leave more room for the graphs on Overview.
+- Turn off "Graph titles" in Options to leave more room for the graphs, on Overview and on the page of a host. A panel
+  of a host then has only its icon, and you drag it by that.
 
 ### Changed
 

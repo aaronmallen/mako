@@ -1265,22 +1265,30 @@ impl Mako {
   fn network_panel(&self, host: &HostState, snapshot: &Snapshot, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let interfaces = snapshot.interfaces();
-    let header = panel_header(palette)
-      .py(px(8.0))
-      .children(self.panel_heading(Panel::Network, snapshot, cx));
+    let has_title = self.settings.graph_titles();
+    let heading = self.panel_heading(Panel::Network, snapshot, cx);
     let Some(interface) = self.interface(host, interfaces) else {
       return self
         .panel_box(Panel::Network, snapshot, cx)
-        .when(self.host_screen.tabs(Panel::Network).len() < 2, |body| {
-          body.child(header)
-        })
-        .child(
-          div()
-            .px(px(20.0))
-            .py(px(32.0))
+        .map(|body| {
+          let text = div()
             .text_color(palette.muted)
-            .child("This host reports no network traffic."),
-        )
+            .child("This host reports no network traffic.");
+          let words = div().px(px(20.0)).py(px(32.0));
+          match heading {
+            Some(title) if has_title => body
+              .child(panel_header(palette).py(px(8.0)).child(title))
+              .child(words.child(text)),
+            title => body.child(
+              words
+                .flex()
+                .gap(px(32.0))
+                .items_center()
+                .children(title)
+                .child(text.min_w(px(0.0))),
+            ),
+          }
+        })
         .when(host.is_up(), |body| body.child(self.latency(host, snapshot, cx)));
     };
     let step = |id: &'static str, label: &'static str, arrow: &'static str, by: isize| {
@@ -1378,28 +1386,31 @@ impl Mako {
             .child(self.traffic(bytes)),
         )
     };
+    let choice = div()
+      .flex()
+      .gap(px(8.0))
+      .items_center()
+      .ml_auto()
+      .max_w_full()
+      .child(step("previous-interface", "Previous interface", "◀", -1))
+      .child(
+        div()
+          .min_w(px(0.0))
+          .whitespace_normal()
+          .text_center()
+          .text_color(palette.strong)
+          .child(interface.name().clone()),
+      )
+      .child(step("next-interface", "Next interface", "▶", 1));
+    let (header, beside) = if has_title {
+      (Some((heading, choice)), None)
+    } else {
+      (None, Some((heading, choice)))
+    };
+    let (title, choice) = beside.map_or((None, None), |(title, choice)| (title, Some(choice)));
     self
       .panel_box(Panel::Network, snapshot, cx)
-      .child(
-        header.child(
-          div()
-            .flex()
-            .gap(px(8.0))
-            .items_center()
-            .ml_auto()
-            .max_w_full()
-            .child(step("previous-interface", "Previous interface", "◀", -1))
-            .child(
-              div()
-                .min_w(px(0.0))
-                .whitespace_normal()
-                .text_center()
-                .text_color(palette.strong)
-                .child(interface.name().clone()),
-            )
-            .child(step("next-interface", "Next interface", "▶", 1)),
-        ),
-      )
+      .children(header.map(|(title, choice)| panel_header(palette).py(px(8.0)).children(title).child(choice)))
       .child(
         div()
           .flex()
@@ -1414,8 +1425,11 @@ impl Mako {
               .flex_wrap()
               .gap_x(px(32.0))
               .gap_y(px(8.0))
+              .when(!has_title, |line| line.items_center())
+              .children(title)
               .child(rate("↓ down", interface.download()))
-              .child(rate("↑ up", interface.upload())),
+              .child(rate("↑ up", interface.upload()))
+              .children(choice),
           )
           .child(self.live_chart(Some(Panel::Network), lines, cx).test_support())
           .child(scale)
@@ -1524,13 +1538,34 @@ impl Mako {
   fn panel_heading(&self, panel: Panel, snapshot: &Snapshot, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
     (self.host_screen.tabs(panel).len() < 2).then(|| {
       let label = panel_name(panel, Some(snapshot));
-      let title =
-        panel_title(Some(panel_icon(panel)), label, &self.palette).id(SharedString::from(format!("handle-{panel:?}")));
+      let has_title = self.settings.graph_titles();
+      let title = if has_title {
+        panel_title(Some(panel_icon(panel)), label, &self.palette)
+      } else {
+        // The icon alone is easy to press, and takes the room of a line of text.
+        div()
+          .flex()
+          .flex_none()
+          .items_center()
+          .justify_center()
+          .mx(px(-11.0))
+          .my(px(-8.0))
+          .size(crate::widget::scaled(44.0))
+          .child(icon(panel_icon(panel), self.palette.accent_ink))
+      };
+      let title = title
+        .id(SharedString::from(format!("handle-{panel:?}")))
+        .when(!has_title, |title| title.aria_label(label).role(Role::Heading));
+      let hint = if has_title {
+        format!("Drag to move {label}")
+      } else {
+        format!("{label}. Drag to move it")
+      };
       let wash = self.palette.wash;
       self
         .panel_handle(title, panel, label, cx)
         .hover(move |style| style.bg(wash))
-        .tooltip(move |window, cx| Tooltip::new(format!("Drag to move {label}")).build(window, cx))
+        .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
         .test_support()
     })
   }
@@ -1713,6 +1748,9 @@ impl Mako {
 
   fn storage_panel(&self, host: &HostState, snapshot: &Snapshot, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
+    let has_title = self.settings.graph_titles();
+    let heading = self.panel_heading(Panel::Storage, snapshot, cx);
+    let (header, mut title) = if has_title { (heading, None) } else { (None, heading) };
     let rates = snapshot.disk_read().zip(snapshot.disk_write()).map(|(read, write)| {
       let highest = host
         .samples()
@@ -1772,6 +1810,8 @@ impl Mako {
             .flex_wrap()
             .gap_x(px(32.0))
             .gap_y(px(8.0))
+            .when(!has_title, |line| line.items_center())
+            .children(title.take())
             .child(rate("read", read))
             .child(rate("write", write)),
         )
@@ -1799,11 +1839,7 @@ impl Mako {
     });
     self
       .panel_box(Panel::Storage, snapshot, cx)
-      .children(
-        self
-          .panel_heading(Panel::Storage, snapshot, cx)
-          .map(|title| panel_header(palette).child(title)),
-      )
+      .children(header.map(|title| panel_header(palette).child(title)))
       .child(
         div()
           .flex()
@@ -1812,6 +1848,7 @@ impl Mako {
           .gap(px(16.0))
           .px(px(20.0))
           .py(px(16.0))
+          .children(title.map(|title| div().flex().child(title)))
           .children(rates)
           .child(div().flex().flex_col().gap(px(6.0)).children(volumes)),
       )
