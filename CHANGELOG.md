@@ -44,6 +44,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Mako now exports a setup that it can import again when the settings file names a panel twice.
 - On Linux, the launcher of Mako now names its window, so that a dock shows Mako's icon and one button for both.
 - After you save a theme, its old colors no longer come back for a moment.
+- The change log of a host no longer leaves out a change because you copied the same line below an entry.
 - When you save a theme, Mako no longer spoils a color that has a nonbreaking space before it in the file.
 - Mako and the watcher no longer delete a copy that you made beside a theme or `watcher.json` with a name such as
   `.watcher.json.backup`.

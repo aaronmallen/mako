@@ -377,6 +377,15 @@ pub fn change(text: &str, change: &Change) -> Result<(String, Noted), Problem> {
   Ok((file.text, Noted::Done(id)))
 }
 
+/// The part of an entry that Mako wrote, without what people put below it.
+pub fn own_part(entry: &str) -> &str {
+  let mut lines = Lines {
+    at: 0,
+    text: entry,
+  };
+  take_entry(&mut lines).map_or("", |(_, range)| &entry[range])
+}
+
 /// Takes the file apart.
 fn blocks(text: &str) -> Vec<Block> {
   let mut lines = Lines {

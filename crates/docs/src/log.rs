@@ -12,7 +12,7 @@ use std::{
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use mako_model::{Entry, EntryKind, Line};
 
-use crate::Problem;
+use crate::{Problem, page};
 
 pub const COMMENT: &str = "<!-- mako ";
 /// The longest time between two looks that is still an hour, since a look can start late.
@@ -48,9 +48,10 @@ struct Found<'a> {
 }
 
 impl<'a> Found<'a> {
-  /// The lines about changes, with their marks.
+  /// The lines about changes, with their marks. What people wrote below them does not count.
   fn lines(&self) -> impl Iterator<Item = &'a str> + use<'a> {
-    self.text.lines().filter_map(|line| line.trim_end().strip_prefix("- "))
+    let own = page::own_part(self.text);
+    own.lines().filter_map(|line| line.trim_end().strip_prefix("- "))
   }
 }
 
@@ -728,6 +729,23 @@ pub mod tests {
         let more = with(&merged, &[hour("a1-13", 5, 13, "+ y")]);
         assert_eq!(more.matches("### ").count(), 3);
         assert!(more.contains("<!-- mako has a1 13 -->"), "{more}");
+      }
+
+      #[test]
+      fn it_keeps_a_change_that_a_person_copied_below_an_entry() {
+        let first = log(&[hour("m1-1", 5, 5, "+ y")]);
+        for words in [
+          "### You wrote\n\n<!-- mako you-8c1f03 -->\n\n- `+` x\n",
+          "Mine\n\n- `+` x\n",
+        ] {
+          let text = format!("{first}\n{words}");
+          let after = with(&text, &[hour("m2-1", 5, 5, "+ x")]);
+          assert!(after.contains(words), "{after}");
+          assert_eq!(after.matches("- `+` x\n").count(), 2, "{after}");
+          // What Mako itself wrote still counts.
+          let again = with(&after, &[hour("m3-1", 5, 5, "+ x")]);
+          assert_eq!(again.matches("- `+` x\n").count(), 2, "{again}");
+        }
       }
 
       #[test]
