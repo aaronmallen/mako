@@ -499,7 +499,7 @@ mod tests {
   }
 
   mod change {
-    use pretty_assertions::assert_eq;
+    use pretty_assertions::{assert_eq, assert_ne};
 
     use super::*;
 
@@ -677,6 +677,45 @@ mod tests {
         lab.running.stop().await;
       };
       tokio::join!(save(Mode::Pass), save(Mode::LoseAnswer));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_says_that_a_change_with_a_lost_answer_is_not_the_newest() {
+      let lab = Lab::start().await;
+      lab.set(Mode::LoseAnswer);
+      let mut lost = lab.change(add("Hook"));
+      assert_eq!(next(&mut lost).await, Some(ChangeNews::NoAnswer));
+      let there = || {
+        let watcher = lab.watcher.lock().unwrap().clone();
+        let shown = watcher.shown().as_ref()?;
+        let item = shown.watching.setup.destinations.first()?;
+        Some((item.id(), item.version()))
+      };
+      lab.until(|| there().is_some()).await;
+      let (id, version) = there().unwrap();
+      // Another Mako changes it before this one hears what became of its own change.
+      let Instruction::Edit(Edit::Destination(ItemEdit::Add(value))) = add("Other") else {
+        unreachable!();
+      };
+      let replace = Instruction::Edit(Edit::Destination(ItemEdit::Replace {
+        id,
+        value,
+        version,
+      }));
+      let real = Some(lab.folder.path().join("real"));
+      let runtime = tokio::runtime::Handle::current();
+      let news = next(&mut change(real, lab.watcher.clone(), replace, &runtime)).await;
+      assert!(matches!(news, Some(ChangeNews::Saved(_))), "{news:?}");
+      assert_ne!(there(), Some((id, version)));
+      lab.set(Mode::Pass);
+      lost.ask_now().ask();
+      let first = Saved {
+        item: id,
+        version: Some(version),
+      };
+      assert_eq!(next(&mut lost).await, Some(ChangeNews::MovedOn(first)));
+      assert_eq!(next(&mut lost).await, None);
+      lab.running.stop().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
