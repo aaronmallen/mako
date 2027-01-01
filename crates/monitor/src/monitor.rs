@@ -4910,6 +4910,21 @@ pub mod tests {
       use super::*;
 
       #[test]
+      fn it_asks_for_the_gap_before_a_saved_reading_from_the_future() {
+        let lab = Lab::new();
+        let agent = lab.agent();
+        lab.add_with("box", &agent, None);
+        wait("no stats", || lab.state("box").snapshot().is_some());
+        lab.monitor.set_collecting(false);
+        let now = mako_model::now();
+        let readings = [now, now + 3_600_000].map(|at| Reading::default().with_at(at));
+        lab.monitor.store.record("box", &readings).unwrap();
+        lab.monitor.set_collecting(true);
+        wait("no new connection", || agent.script().histories.len() == 2);
+        assert_eq!(agent.script().histories[1], Some(now));
+      }
+
+      #[test]
       fn it_follows_an_approval_through_the_agent_and_the_keyring() {
         let lab = Lab::new();
         let (agent, known) = lab.add("box");

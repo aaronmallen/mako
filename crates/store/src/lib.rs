@@ -388,11 +388,14 @@ impl Store {
   }
 
   /// The time of the newest reading. When only averages are left, it is the start of the newest one, so up to ten
-  /// minutes early.
+  /// minutes early. It passes over readings from the future, which an older Mako or a wrong clock can have left, so that
+  /// the gap before them still fills. They stay, since it can be the clock of this computer that is wrong now.
   pub fn latest(&self, host: &str) -> Result<Option<i64>, Error> {
     Ok(self.lock()?.query_row(
-      "SELECT coalesce((SELECT max(at) FROM readings WHERE host = ?1), (SELECT max(at) FROM rollups WHERE host = ?1))",
-      [host],
+      "SELECT coalesce(
+         (SELECT max(at) FROM readings WHERE host = ?1 AND at <= ?2),
+         (SELECT max(at) FROM rollups WHERE host = ?1 AND at <= ?2))",
+      params![host, mako_model::now() + mako_model::FARTHEST_AHEAD],
       |row| row.get(0),
     )?)
   }
@@ -1194,6 +1197,21 @@ mod tests {
         store.prune(100 * HOUR, Duration::from_secs(30 * 24 * 60 * 60)).unwrap();
         assert_eq!(store.latest("pi").unwrap(), Some(HOUR));
         assert_eq!(store.latest("nas").unwrap(), None);
+      }
+
+      #[test]
+      fn it_passes_over_readings_from_the_future_and_keeps_them() {
+        let (_directory, store) = store();
+        let now = mako_model::now();
+        let future = now + HOUR;
+        store.record("pi", &[cpu(future, 1.0), cpu(i64::MAX / 2, 1.0)]).unwrap();
+        assert_eq!(store.latest("pi").unwrap(), None);
+        // Two clocks can be a little apart.
+        for at in [now - 30 * 24 * HOUR, now - HOUR, now + 60_000] {
+          store.record("pi", &[cpu(at, 2.0)]).unwrap();
+          assert_eq!(store.latest("pi").unwrap(), Some(at));
+        }
+        assert_eq!(store.history("pi", future, future + 1, 1).unwrap().len(), 1);
       }
     }
 

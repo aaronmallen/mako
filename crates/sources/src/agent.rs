@@ -21,8 +21,7 @@ use crate::{
 
 /// The volume of macOS that holds the files of a person. It shares its space with "/", which Mako shows.
 const DATA_VOLUME: &str = "/System/Volumes/Data";
-/// How far ahead of the clock of Mako a reading may be, in milliseconds. Two clocks run apart a little in a long time.
-const FARTHEST: i64 = 300_000;
+const FARTHEST: i64 = mako_model::FARTHEST_AHEAD;
 /// How long the client waits for the next message of an agent, or for its next answer to a ping.
 const PATIENCE: Duration = Duration::from_secs(20);
 /// The time between two snapshots of an agent that nobody asks for less.

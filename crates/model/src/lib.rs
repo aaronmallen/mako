@@ -52,6 +52,9 @@ pub use watching::{
 };
 
 pub const AGENT_PORT: u16 = 7332;
+/// How far ahead of the clock of this computer the time of a reading may be, in milliseconds. Two clocks run apart a
+/// little in a long time.
+pub const FARTHEST_AHEAD: i64 = 300_000;
 
 pub fn now() -> i64 {
   std::time::SystemTime::now()
