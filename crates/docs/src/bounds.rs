@@ -71,7 +71,7 @@ pub struct Dir {
   #[cfg(unix)]
   handle: rustix::fd::OwnedFd,
   #[cfg(windows)]
-  path: PathBuf,
+  pub path: PathBuf,
 }
 
 #[cfg(unix)]

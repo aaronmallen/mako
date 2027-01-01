@@ -148,14 +148,17 @@ impl Lock {
   /// Follows the folder to its new name.
   pub fn move_to(&mut self, folder: &Path) -> Result<(), Problem> {
     let mut refusals = 0;
-    // Windows moves no folder that is open.
-    if cfg!(windows) {
-      self.dir = None;
-    }
+    // Windows moves no folder that is open. The folder can have another name since right before this took the lock, and
+    // then only `dir` knows that.
+    #[cfg(windows)]
+    let real = self.dir.take().map(|dir| dir.path);
     while let Err(error) = fs::rename(&self.folder, folder) {
       // Windows moves no folder while another Mako looks at the lock in it, which takes a moment.
       if !is_passing(&error) || refusals == 20 {
-        self.dir = self.dir.take().or_else(|| self.bounds.open(&self.folder).ok());
+        #[cfg(windows)]
+        {
+          self.dir = real.and_then(|real| self.bounds.open(&real).ok());
+        }
         return Err(error.into());
       }
       refusals += 1;
@@ -402,6 +405,26 @@ pub mod tests {
         let add = |old: Option<&str>| Ok((Some(old.unwrap_or_default().to_owned() + "mine"), ()));
         lock.edit("log.md", add).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "theirs, mine");
+      }
+    }
+
+    mod move_to {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_leaves_no_lock_in_a_folder_that_moved_before() {
+        let shared = tempfile::tempdir().unwrap();
+        let moved = shared.path().join("moved");
+        fs::create_dir(&moved).unwrap();
+        let mut lock = Lock::take(within(shared.path()), &moved).unwrap();
+        // Another Mako moved it between the moment this one looked for it and the moment it took the lock.
+        lock.folder = shared.path().join("old");
+        assert!(lock.move_to(&shared.path().join("new")).is_err());
+        assert!(moved.join(LOCK).exists());
+        drop(lock);
+        assert_eq!(fs::read_dir(&moved).unwrap().count(), 0);
       }
     }
 
