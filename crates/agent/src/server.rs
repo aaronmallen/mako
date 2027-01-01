@@ -146,6 +146,9 @@ pub async fn serve<T>(
         continue;
       }
     };
+    // A short message, such as a ping, goes at once. The system could hold it back until the other end has confirmed the
+    // one before.
+    let _ = stream.set_nodelay(true);
     let Some(place) = room.admit(peer.ip()).await else {
       continue;
     };
@@ -854,6 +857,8 @@ mod tests {
         .with_root_certificates(roots)
         .with_no_client_auth();
       let stream = TcpStream::connect(address).await.unwrap();
+      // As Mako does.
+      stream.set_nodelay(true).unwrap();
       tokio_rustls::TlsConnector::from(Arc::new(config))
         .connect("mako-agent".try_into().unwrap(), stream)
         .await
