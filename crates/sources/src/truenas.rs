@@ -286,26 +286,21 @@ async fn stream(
   client
     .call("core.subscribe", json!(["reporting.realtime:{\"interval\":2}"]))
     .await?;
-  // No alert reads what an app uses, or any container.
-  if !reporter.is_watcher()
-    && let Err(error) = client
-      .call("core.subscribe", json!(["app.stats:{\"interval\":2}"]))
-      .await
-  {
-    log::warn!("{}: no app stats: {}", host.name(), reporter.explain(&error));
-  }
+  // Each request that waits for an answer, with its method or the live stats that it asks for.
+  let mut requests: Vec<(u64, &str, Instant)> = Vec::new();
   let mut methods = vec!["system.info", "app.query"];
-  if version == NEWEST && !reporter.is_watcher() {
-    let answer = client.call("container.query", json!([])).await;
-    if !answer.as_ref().is_err_and(is_refusal) {
-      methods.push("container.query");
+  // No alert reads what an app uses, or any container. The live readings wait for none of these answers.
+  if !reporter.is_watcher() {
+    let params = json!(["app.stats:{\"interval\":2}"]);
+    let id = client.request("core.subscribe", params).await?;
+    requests.push((id, "app.stats", Instant::now()));
+    if version == NEWEST {
+      methods.insert(0, "container.query");
     }
-    state.learn(reporter, "container.query", answer);
   }
   let mut refresh = interval(Duration::from_secs(10));
   refresh.set_missed_tick_behavior(MissedTickBehavior::Skip);
   let mut updated = Instant::now();
-  let mut requests: Vec<(u64, &str, Instant)> = Vec::new();
   let mut look: Option<Look> = None;
   let mut has_stats = false;
   let mut asks_for_metrics = false;
@@ -314,11 +309,8 @@ async fn stream(
     if state.containers.is_some() && !asks_for_metrics {
       asks_for_metrics = true;
       let params = json!(["container.metrics:{\"interval\":2}"]);
-      requests.push((
-        client.request("core.subscribe", params).await?,
-        "core.subscribe",
-        Instant::now(),
-      ));
+      let id = client.request("core.subscribe", params).await?;
+      requests.push((id, "container.metrics", Instant::now()));
     }
     if look.as_ref().is_some_and(Look::is_done)
       && let Some(look) = look.take()
@@ -351,9 +343,9 @@ async fn stream(
         if let Some(index) = requests.iter().position(|(id, ..)| message["id"].as_u64() == Some(*id)) {
           let (_, method, _) = requests.swap_remove(index);
           let answer = client::result(message, method);
-          if method == "core.subscribe" {
+          if let "app.stats" | "container.metrics" = method {
             if let Err(error) = answer {
-              log::warn!("{}: no container stats: {}", host.name(), reporter.explain(&error));
+              log::warn!("{}: no {method}: {}", host.name(), reporter.explain(&error));
             }
             continue;
           }
@@ -1054,6 +1046,23 @@ mod tests {
       }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn it_sends_live_stats_while_apps_and_containers_say_nothing() {
+      let nas = StandIn::start(NEWEST).await;
+      nas.on("container.query", |_| Answer::Silence);
+      nas.on("core.subscribe", |params| {
+        if params[0].as_str().unwrap().starts_with("app.stats") {
+          Answer::Silence
+        } else {
+          Answer::Usual
+        }
+      });
+      let (containers, seconds) =
+        collect_until(&nas, "app.query", |snapshot| Some(snapshot.containers().clone())).await;
+      assert!(containers.is_none());
+      assert_eq!(seconds, 0);
+    }
+
     #[tokio::test]
     async fn it_sends_no_key_over_plain_http() {
       for version in [OLDER, NEWEST] {
@@ -1150,6 +1159,31 @@ mod tests {
       let first = |index: usize| script.received[index].1[0]["rfc_str"].clone();
       assert_ne!(first(0), first(2));
       assert_eq!(script.received[2].1[0]["scram_type"], "CLIENT_FIRST_MESSAGE");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn it_starts_the_stats_of_containers_once_when_their_list_is_late() {
+      let nas = StandIn::start(NEWEST).await;
+      let list = json!([{"id":15,"name":"dev-shell","status":{"state":"RUNNING"}}]);
+      nas.on("container.query", move |_| {
+        Answer::After(Duration::from_secs(12), list.clone())
+      });
+      let (mut without, mut with) = (0, 0);
+      collect_until(&nas, "container.query", |snapshot| {
+        let count = if snapshot.containers().is_some() {
+          &mut with
+        } else {
+          &mut without
+        };
+        *count += 1;
+        (with == 3).then_some(())
+      })
+      .await;
+      assert!(without > 0);
+      let script = nas.script();
+      let calls = script.received.iter();
+      let metrics = calls.filter(|(_, sent)| sent.to_string().contains("container.metrics"));
+      assert_eq!(metrics.count(), 1);
     }
 
     #[tokio::test(start_paused = true)]

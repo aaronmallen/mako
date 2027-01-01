@@ -32,6 +32,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Fixed
 
+- The live readings of a TrueNAS host no longer wait for its apps and containers. When TrueNAS was slow to answer about
+  those, the readings could start a minute late.
 - Mako no longer hangs when a pipe takes the place of its settings file, and it refuses settings larger than 32 MB.
 - On macOS, a key that you deleted no longer comes back when Mako cannot lock its file for the keys. Mako then changes
   no key and says so.
