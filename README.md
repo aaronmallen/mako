@@ -69,6 +69,11 @@ lower. Double-click there to get the normal height back. With the keyboard, pres
 shows. Up and Down change the height by 10 pixels, and by 50 with Shift. Home gives the least height, End the greatest
 and Enter the normal one. Esc puts back the height from before.
 
+Drag the space between two graphs to give one of them room from the other. Double-click there to make the two equally
+wide. With the keyboard, press Left or Right on the line under the row to reach the lines between its graphs, then Left
+and Right to move one. Up or Down goes back. Graphs that stand under each other in a narrow window take all of its
+width, and get their own widths back when the window is wide again.
+
 In Options, under Units and graphs, "Reset layout" puts every graph back in its first place and size. The settings file
 keeps the places as `graphs` and the sizes as `graph_sizes`. With `MAKO_GRAPHS` or `MAKO_OVERVIEW` set, a new size lasts
 until you quit Mako.

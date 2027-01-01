@@ -8,7 +8,7 @@ use std::{
 
 use gpui_kit::{
   AnyElement, AppContext, Bounds, Context, Div, DragMoveEvent, Entity, FocusHandle, FontWeight, InteractiveElement,
-  IntoElement, MouseMoveEvent, ParentElement, Pixels, Render, Rgba, Role, SharedString, Stateful,
+  IntoElement, MouseMoveEvent, ParentElement, Pixels, Render, Rgba, Role, SharedString, Size, Stateful,
   StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, component::tooltip::Tooltip, div,
   prelude::FluentBuilder, px, relative,
 };
@@ -18,7 +18,11 @@ use mako_monitor::{AgentUpdate, HostState, LIVE_WINDOW_MS, Status};
 use mako_sources::Stop;
 
 use self::legend::Legend;
-use super::{Order, Screen, agent_update::is_refused};
+use super::{
+  Order, Screen,
+  agent_update::is_refused,
+  sizing::{self, EdgeRow},
+};
 use crate::{
   app::Mako,
   chart::{Frame, Line, Scale, chart, spot},
@@ -92,11 +96,11 @@ struct History {
 
 impl Mako {
   /// The least height of a row: all that its tallest box holds beside a low graph.
-  pub(super) fn least_graph_row(&self, row: usize, boxes: &HashMap<(usize, usize), Pixels>) -> f32 {
+  pub(super) fn least_graph_row(&self, row: usize, boxes: &HashMap<(usize, usize), Size<Pixels>>) -> f32 {
     let graphs = self.settings.overview().rows().get(row).into_iter().flatten();
     let least = graphs.enumerate().filter_map(|(place, tabs)| {
       let graph = self.overview.areas[self.overview.metric(tabs) as usize].get();
-      Some(f32::from(*boxes.get(&(row, place))? - graph.size.height) + LEAST_HEIGHT)
+      Some(f32::from(boxes.get(&(row, place))?.height - graph.size.height) + LEAST_HEIGHT)
     });
     least.fold(0.0, f32::max)
   }
@@ -186,8 +190,13 @@ impl Mako {
     let fitting = ((width + GAP) / (NARROWEST * self.width_scale() + GAP))
       .floor()
       .max(1.0) as usize;
+    let flat = self.settings.overview().rows().iter().map(Vec::len);
+    self.follow_edges(
+      flat.map(|count| if count > fitting { 1 } else { count }).collect(),
+      window,
+      cx,
+    );
     let layout = self.sizing.apply(self.settings.overview().clone());
-    self.follow_edges(layout.rows().len(), window, cx);
     let rows = layout.rows().iter().enumerate();
     let rows = rows.flat_map(|(at, row)| {
       let lines = row.chunks(fitting).enumerate();
@@ -251,23 +260,37 @@ impl Mako {
           .children(rows.map(|(at, row, first, graphs)| {
             let height = layout.height(at);
             let names: Vec<_> = row.iter().map(|tabs| name(self.overview.metric(tabs))).collect();
+            let is_flat = graphs.len() == row.len();
+            let shares = layout.shares(at).filter(|_| is_flat);
+            let is_even = shares.is_none();
+            let shares = shares.unwrap_or_else(|| vec![1.0; graphs.len()]);
+            let room = width - GAP * (graphs.len() as f32 - 1.0);
+            let widths = sizing::widths(&shares, room, self.least_width());
+            let edges = EdgeRow {
+              at,
+              height,
+              is_flat,
+              names: &names,
+              widths: &widths,
+            };
             let boxes = self.sizing.boxes.clone();
             div()
               .on_children_prepainted(move |bounds, _, _| {
-                let heights = bounds.iter().map(|bounds| bounds.size.height).enumerate();
-                let heights = heights.map(|(place, height)| ((at, first + place), height));
-                boxes.borrow_mut().extend(heights);
+                let sizes = bounds.iter().map(|bounds| bounds.size).enumerate();
+                let sizes = sizes.map(|(place, size)| ((at, first + place), size));
+                boxes.borrow_mut().extend(sizes);
               })
               .flex()
               .gap(px(GAP))
               .when_some(height, |row, height| row.min_h(px(height as f32)))
               .children(graphs.iter().enumerate().map(|(place, tabs)| {
-                let edge = self.overview.dragging.is_none();
-                let edge = edge.then(|| self.height_edge((at, first + place), &names, height, window, cx));
+                let edges = self.overview.dragging.is_none().then_some(&edges);
+                let edges = edges.map(|row| self.edges(row, first + place, window, cx));
                 self
                   .graph(tabs, graphs.len(), height.is_some(), cx)
-                  .children(edge)
-                  .flex_1()
+                  .children(edges.into_iter().flatten())
+                  .when(is_even, |graph| graph.flex_1())
+                  .when(!is_even, |graph| graph.flex_none().w(px(widths[place])))
                   .test_support()
               }))
           }))

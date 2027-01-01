@@ -6,7 +6,20 @@ use super::*;
 const NORMAL: &str = "graphs = [[['cpu', 'gpu', 'memory', 'disk'], ['network']], [['latency'], ['load']]]\n";
 
 impl Stage {
-  fn focus_edge(&mut self, row: usize) {
+  pub(super) fn click_twice(&mut self, edge: &str) {
+    let position = self.center(SharedString::from(edge.to_owned()));
+    for click_count in [1, 2] {
+      self.send(gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+        button: gpui_kit::MouseButton::Left,
+        click_count,
+        position,
+        ..Default::default()
+      }));
+      self.release(position);
+    }
+  }
+
+  pub(super) fn focus_edge(&mut self, row: usize) {
     let mako = self.mako.clone();
     self
       .cx
@@ -40,7 +53,7 @@ impl Stage {
   }
 }
 
-fn page(width: f32, height: f32, settings: &str) -> Stage {
+pub(super) fn page(width: f32, height: f32, settings: &str) -> Stage {
   let folder = tempfile::tempdir().unwrap();
   std::fs::write(folder.path().join("config.toml"), settings).unwrap();
   Stage::with_folder(folder, size(px(width), px(height)), hosts(), Updates::off())
@@ -91,16 +104,7 @@ fn it_gives_a_row_its_normal_height_on_a_double_click() {
   let from = stage.height_of("CPU");
   let end = stage.hold("height-0-0", 60.0);
   stage.release(end);
-  let position = stage.center("height-0-0".into());
-  for click_count in [1, 2] {
-    stage.send(gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
-      button: gpui_kit::MouseButton::Left,
-      click_count,
-      position,
-      ..Default::default()
-    }));
-    stage.release(position);
-  }
+  stage.click_twice("height-0-0");
   assert_eq!((stage.height_of("CPU"), stage.saved_height()), (from, None));
 }
 

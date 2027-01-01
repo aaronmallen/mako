@@ -1,11 +1,12 @@
-//! How a person makes a row of graphs or panels taller or lower.
+//! How a person changes the height of a row of graphs or panels, and the width of two boxes in it.
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
 use gpui_kit::{
-  AnyElement, Context, CursorStyle, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-  MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Role, SharedString, StatefulInteractiveElement,
-  Styled, Task, TestSupportExt, Window, canvas, deferred, div, prelude::FluentBuilder, px, relative,
+  Along, AnyElement, Axis, Context, CursorStyle, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+  MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Orientation, ParentElement, Pixels, Point, Role,
+  SharedString, Size, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, canvas, deferred, div,
+  prelude::FluentBuilder, px, relative,
 };
 use mako_config::Layout;
 
@@ -14,62 +15,132 @@ use crate::{app::Mako, widget::button};
 
 /// The greatest height of a row, unless its contents need more.
 const GREATEST: f32 = 1200.0;
+/// The least width of a box beside another. Rows wrap before they have less room than this for each of their boxes.
+const NARROWEST: f32 = 280.0;
+/// How many boxes fit in a row.
+const ROW: usize = 3;
 /// How far a key moves an edge, and how far it does with Shift.
 const STEP: (f32, f32) = (10.0, 50.0);
 /// How long after the last key Mako saves the size.
 const WAIT: Duration = Duration::from_millis(500);
 
+/// The size of each box in the last frame, by its row and its place there.
+pub type Boxes = Rc<RefCell<HashMap<(usize, usize), Size<Pixels>>>>;
+
 /// A size that shows and may not be saved yet.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Change {
-  height: Option<f32>,
   limit: Option<Limit>,
   row: usize,
+  size: RowSize,
 }
 
 impl Change {
-  fn apply<T: Copy + Eq>(self, layout: Layout<T>) -> Layout<T> {
-    layout.with_height(self.row, self.height)
+  fn apply<T: Copy + Eq>(&self, layout: Layout<T>) -> Layout<T> {
+    match &self.size {
+      RowSize::Height(height) => layout.with_height(self.row, *height),
+      RowSize::Shares(shares) => layout.with_shares(self.row, shares),
+    }
   }
 }
 
 /// An edge under the pointer with the button down.
 struct Drag {
-  /// The row and the box in it.
-  at: (usize, usize),
-  from: f32,
-  least: f32,
-  start: Pixels,
+  edge: Edge,
+  from: Start,
+  start: Point<Pixels>,
+}
+
+/// What a person takes hold of, by the row and the place of a box in it.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Edge {
+  /// Under a box.
+  Height(usize, usize),
+  /// Between a box and the one after it.
+  Width(usize, usize),
+}
+
+impl Edge {
+  const fn axis(self) -> Axis {
+    match self {
+      Self::Height(..) => Axis::Vertical,
+      Self::Width(..) => Axis::Horizontal,
+    }
+  }
+
+  fn id(self) -> SharedString {
+    match self {
+      Self::Height(row, place) => format!("height-{row}-{place}").into(),
+      Self::Width(row, place) => format!("width-{row}-{place}").into(),
+    }
+  }
+
+  const fn row(self) -> usize {
+    match self {
+      Self::Height(row, _) | Self::Width(row, _) => row,
+    }
+  }
+
+  /// The edge that stands for it where a row has only one.
+  const fn whole(self) -> Self {
+    match self {
+      Self::Height(row, _) => Self::Height(row, 0),
+      Self::Width(..) => self,
+    }
+  }
+}
+
+/// A row of boxes as the page draws it.
+pub struct EdgeRow<'a> {
+  pub at: usize,
+  pub height: Option<u32>,
+  /// Whether all of its boxes stand side by side.
+  pub is_flat: bool,
+  pub names: &'a [&'a str],
+  pub widths: &'a [f32],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Limit {
   Greatest,
+  /// The box before the edge is as narrow as it gets.
+  Left,
   Least,
+  /// The box after the edge is.
+  Right,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum RowSize {
+  Height(Option<f32>),
+  /// None when the boxes share the width evenly.
+  Shares(Vec<f32>),
 }
 
 /// What a person does with the edges of the shown page.
 #[derive(Default)]
 pub struct Sizing {
-  /// The height of each box in the last frame, by its row and its place there.
-  pub boxes: Rc<RefCell<HashMap<(usize, usize), Pixels>>>,
+  /// The size of each box in the last frame, by its row and its place there.
+  pub boxes: Boxes,
   change: Option<Change>,
   drag: Option<Drag>,
   /// Why the last size was not saved.
   error: Option<SharedString>,
-  /// The keyboard focus of the edge of each row.
-  focus: Vec<FocusHandle>,
-  /// The row whose edge the pointer is over.
-  over: Option<usize>,
+  /// How many boxes of each row stand side by side.
+  flat: Vec<usize>,
+  /// The keyboard focus of each edge. Those under the boxes of a row have one together.
+  focus: HashMap<Edge, FocusHandle>,
+  /// The edge that the pointer is over.
+  over: Option<Edge>,
   save: Option<Task<()>>,
-  /// The height from before the first key on the edge that has the keyboard.
-  was: Option<Option<f32>>,
+  /// The edge that keys move, and the size from before the first one.
+  was: Option<(Edge, RowSize)>,
 }
 
 impl Sizing {
   /// The layout with the size that the person is choosing.
   pub fn apply<T: Copy + Eq>(&self, layout: Layout<T>) -> Layout<T> {
-    match self.change {
+    match &self.change {
       Some(change) => change.apply(layout),
       None => layout,
     }
@@ -84,145 +155,164 @@ impl Sizing {
     was_held
   }
 
+  fn exists(&self, edge: Edge) -> bool {
+    let count = self.flat.get(edge.row());
+    match edge {
+      Edge::Height(..) => count.is_some(),
+      Edge::Width(_, place) => count.is_some_and(|count| place + 1 < *count),
+    }
+  }
+
+  fn is_focused(&self, edge: Edge, window: &Window) -> bool {
+    let focus = self.focus.get(&edge.whole());
+    focus.is_some_and(|focus| focus.is_focused(window))
+  }
+
   #[cfg(test)]
   pub fn edge_focus(&self, row: usize) -> FocusHandle {
-    self.focus[row].clone()
+    self.focus[&Edge::Height(row, 0)].clone()
+  }
+
+  #[cfg(test)]
+  pub fn width_focus(&self, row: usize, place: usize) -> FocusHandle {
+    self.focus[&Edge::Width(row, place)].clone()
+  }
+}
+
+/// The sizes at the start of a drag or before a key.
+enum Start {
+  Height { from: f32, least: f32 },
+  Widths { least: f32, widths: Vec<f32> },
+}
+
+impl Start {
+  /// The row when its edge moves by this much.
+  fn moved(&self, edge: Edge, by: f32) -> Change {
+    match (self, edge) {
+      (
+        Self::Height {
+          from,
+          least,
+        },
+        _,
+      ) => {
+        let greatest = GREATEST.max(*least);
+        let height = from + by;
+        let limit = if height <= *least {
+          Some(Limit::Least)
+        } else if height >= greatest {
+          Some(Limit::Greatest)
+        } else {
+          None
+        };
+        Change {
+          limit,
+          row: edge.row(),
+          size: RowSize::Height(Some(height.clamp(*least, greatest).round())),
+        }
+      }
+      (
+        Self::Widths {
+          least,
+          widths,
+        },
+        Edge::Width(row, place) | Edge::Height(row, place),
+      ) => {
+        let both = widths[place] + widths[place + 1];
+        // Two boxes that have less than they need keep half of it each.
+        let least = least.min(both / 2.0);
+        let width = widths[place] + by;
+        let limit = if width <= least {
+          Some(Limit::Left)
+        } else if width >= both - least {
+          Some(Limit::Right)
+        } else {
+          None
+        };
+        let mut widths = widths.clone();
+        widths[place] = width.clamp(least, both - least);
+        widths[place + 1] = both - widths[place];
+        Change {
+          limit,
+          row,
+          size: RowSize::Shares(shares(&widths)),
+        }
+      }
+    }
+  }
+
+  /// The normal height, or the same width for the two boxes at the edge.
+  fn normal(&self, edge: Edge) -> Change {
+    let size = match (self, edge) {
+      (
+        Self::Widths {
+          widths, ..
+        },
+        Edge::Width(_, place),
+      ) => {
+        let mut widths = widths.clone();
+        let half = (widths[place] + widths[place + 1]) / 2.0;
+        widths[place] = half;
+        widths[place + 1] = half;
+        let is_even = widths.iter().all(|width| (width - half).abs() < 1.0);
+        RowSize::Shares(if is_even { Vec::new() } else { shares(&widths) })
+      }
+      _ => RowSize::Height(None),
+    };
+    Change {
+      limit: None,
+      row: edge.row(),
+      size,
+    }
   }
 }
 
 impl Mako {
-  /// Makes sure that each row has a place for the keyboard, and forgets a saved size once the keyboard went elsewhere.
-  pub(super) fn follow_edges(&mut self, rows: usize, window: &Window, cx: &Context<Self>) {
-    while self.sizing.focus.len() < rows {
-      let focus = cx.focus_handle().tab_index(0).tab_stop(true);
-      self.sizing.focus.push(focus);
-    }
-    let is_done = self.sizing.drag.is_none() && self.sizing.save.is_none();
-    let has_left = |change: Change| {
-      !self
-        .sizing
-        .focus
-        .get(change.row)
-        .is_some_and(|focus| focus.is_focused(window))
-    };
-    if is_done && self.sizing.change.is_some_and(has_left) {
-      self.sizing.change = None;
-      self.sizing.was = None;
-    }
-  }
-
-  /// The strip under a box that makes its row taller or lower. The one after the last box takes the keyboard.
-  pub(super) fn height_edge(
+  /// The strips at a box that change the height of its row, and the width of it and of the next box.
+  pub(super) fn edges(
     &self,
-    at: (usize, usize),
-    names: &[&str],
-    height: Option<u32>,
+    row: &EdgeRow<'_>,
+    place: usize,
     window: &Window,
     cx: &Context<Self>,
-  ) -> AnyElement {
-    let palette = &self.palette;
-    let (row, place) = at;
-    let is_stop = place + 1 == names.len();
-    let focus = self.sizing.focus.get(row);
-    let is_focused = focus.is_some_and(|focus| focus.is_focused(window));
-    let held = self.sizing.drag.as_ref().map(|drag| drag.at);
-    let change = self.sizing.change.filter(|change| change.row == row);
-    let limit = change.and_then(|change| change.limit);
-    let color = if limit.is_some() {
-      palette.warn
-    } else if change.is_some() || held.is_some_and(|held| held.0 == row) {
-      palette.accent
-    } else {
-      palette.accent_ink
-    };
-    let is_lit = is_focused || self.sizing.over == Some(row) || held.is_some_and(|held| held.0 == row);
-    let is_mine = held.map_or(is_focused && is_stop, |held| held == at);
-    let chip = change
-      .filter(|_| is_mine)
-      .and_then(|change| change.height)
-      .map(|height| {
-        let end = match limit {
-          Some(Limit::Greatest) => " · greatest",
-          Some(Limit::Least) => " · least",
-          None => "",
-        };
-        format!("{height} px{end}")
-      });
-    let ring = palette.strong;
-    let strip = div()
-      .id(SharedString::from(format!("height-{row}-{place}")))
-      .absolute()
-      .bottom(px(-18.0))
-      .cursor(CursorStyle::ResizeUpDown)
-      .flex()
-      .h(px(16.0))
-      .items_center()
-      .left(px(-2.0))
-      .occlude()
-      .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-        if *over {
-          this.sizing.over = Some(row);
-        } else if this.sizing.over == Some(row) {
-          this.sizing.over = None;
+  ) -> impl Iterator<Item = AnyElement> + use<> {
+    let foot = self.edge(Edge::Height(row.at, place), row, window, cx);
+    let has_side = row.is_flat && place + 1 < row.names.len();
+    let side = has_side.then(|| self.edge(Edge::Width(row.at, place), row, window, cx));
+    std::iter::once(foot).chain(side)
+  }
+
+  /// Keeps up with the edges of a page, where these numbers of boxes stand side by side in each row. Forgets a saved
+  /// size once the keyboard went elsewhere.
+  pub(super) fn follow_edges(&mut self, flat: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    let sizing = &mut self.sizing;
+    sizing.flat = flat;
+    if sizing.drag.as_ref().is_some_and(|drag| !sizing.exists(drag.edge)) {
+      sizing.cancel_drag();
+    }
+    for row in 0..sizing.flat.len() {
+      let foot = Edge::Height(row, 0);
+      let foot = sizing
+        .focus
+        .entry(foot)
+        .or_insert_with(|| cx.focus_handle().tab_index(0).tab_stop(true))
+        .clone();
+      for place in 0..ROW {
+        let side = sizing.focus.entry(Edge::Width(row, place));
+        let side = side.or_insert_with(|| cx.focus_handle()).clone();
+        if side.is_focused(window) && !sizing.exists(Edge::Width(row, place)) {
+          window.focus(&foot, cx);
         }
-        cx.notify();
-      }))
-      .on_mouse_down(
-        MouseButton::Left,
-        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-          // The keyboard stays where it is.
-          window.prevent_default();
-          this.hold_edge(at, event, cx);
-        }),
-      )
-      .right(px(-2.0))
-      .when(is_lit, |strip| strip.child(div().bg(color).h(px(4.0)).w_full()))
-      .children(chip.map(|chip| {
-        let text = div()
-          .id("size-chip")
-          .aria_label(chip.clone())
-          .bg(palette.panel)
-          .border_2()
-          .border_color(color)
-          .flex_none()
-          .line_height(relative(1.4))
-          .px(px(10.0))
-          .py(px(2.0))
-          .text_color(palette.strong)
-          .text_size(palette.text_size(18.0))
-          .whitespace_nowrap()
-          .child(chip)
-          .test_support();
-        div()
-          .absolute()
-          .bottom_0()
-          .flex()
-          .items_center()
-          .justify_center()
-          .left_0()
-          .right_0()
-          .top_0()
-          .child(deferred(text))
-      }));
-    let Some(focus) = focus.filter(|_| is_stop) else {
-      return strip.test_support().into_any_element();
-    };
-    let value = height.map_or_else(|| "normal".into(), |height| format!("{height} pixels"));
-    let end = match limit {
-      Some(Limit::Greatest) => ", the greatest",
-      Some(Limit::Least) => ", the least",
-      None => "",
-    };
-    strip
-      .aria_label(format!("Height of the row with {}", listed(names)))
-      .aria_orientation(gpui_kit::Orientation::Horizontal)
-      .aria_value(format!("{value}{end}"))
-      .focus_visible(move |strip| strip.border_2().border_color(ring))
-      .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| this.press_edge(at, event, cx)))
-      .role(Role::Splitter)
-      .test_support()
-      .track_focus(focus)
-      .into_any_element()
+      }
+    }
+    let has_left = sizing
+      .was
+      .as_ref()
+      .is_none_or(|(edge, _)| !sizing.is_focused(*edge, window));
+    if sizing.drag.is_none() && sizing.save.is_none() && has_left {
+      sizing.change = None;
+      sizing.was = None;
+    }
   }
 
   /// Ends what a person does with the edges, for when the page goes away.
@@ -276,17 +366,17 @@ impl Mako {
 
   /// Follows the pointer over the whole window while it holds an edge.
   pub(crate) fn watch_edge(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-    self.sizing.drag.as_ref()?;
+    let cursor = cursor(self.sizing.drag.as_ref()?.edge);
     let mako = cx.entity();
     let watch = canvas(
       |_, _, _| (),
       move |_, (), window, _| {
-        window.set_window_cursor_style(CursorStyle::ResizeUpDown);
+        window.set_window_cursor_style(cursor);
         let shared = mako.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
           if phase.capture() {
             shared.update(cx, |this, cx| match event.pressed_button {
-              Some(MouseButton::Left) => this.pull_edge(event.position.y, cx),
+              Some(MouseButton::Left) => this.pull_edge(event.position, cx),
               // The button came up where Mako does not hear it.
               _ => this.release_edge(cx),
             });
@@ -296,7 +386,7 @@ impl Mako {
         window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
           if phase.capture() && event.button == MouseButton::Left {
             mako.update(cx, |this, cx| {
-              this.pull_edge(event.position.y, cx);
+              this.pull_edge(event.position, cx);
               this.release_edge(cx);
             });
           }
@@ -306,87 +396,274 @@ impl Mako {
     Some(watch.absolute().size_0())
   }
 
-  /// How tall a box is, and the least height of its row.
-  fn edge_range(&self, at: (usize, usize)) -> Option<(f32, f32)> {
-    let boxes = self.sizing.boxes.borrow();
-    let from = f32::from(*boxes.get(&at)?);
-    let least = match self.screen {
-      Screen::Overview => self.least_graph_row(at.0, &boxes),
-      _ => return None,
+  fn edge(&self, edge: Edge, row: &EdgeRow<'_>, window: &Window, cx: &Context<Self>) -> AnyElement {
+    let palette = &self.palette;
+    let sizing = &self.sizing;
+    let (Edge::Height(_, place) | Edge::Width(_, place)) = edge;
+    let is_tall = matches!(edge, Edge::Height(..));
+    let is_stop = !is_tall || place + 1 == row.names.len();
+    let is_focused = sizing.is_focused(edge, window);
+    let held = sizing.drag.as_ref().map(|drag| drag.edge);
+    let is_held = held.is_some_and(|held| held.whole() == edge.whole());
+    let is_mine = held.map_or(is_focused && is_stop, |held| held == edge);
+    let moved = held.or_else(|| sizing.was.as_ref().map(|(edge, _)| *edge));
+    let change = sizing.change.as_ref();
+    let change = change.filter(|_| moved.is_some_and(|moved| moved.whole() == edge.whole()));
+    let limit = change.and_then(|change| change.limit);
+    let color = if limit.is_some() {
+      palette.warn
+    } else if change.is_some() || is_held {
+      palette.accent
+    } else {
+      palette.accent_ink
     };
-    Some((from, least.ceil()))
+    let is_lit = is_focused || sizing.over == Some(edge.whole()) || is_held;
+    let whole: f32 = row.widths.iter().sum();
+    let part = |place: usize| (row.widths.get(place).copied().unwrap_or_default() / whole * 100.0).round();
+    let chip = change.filter(|_| is_mine).map(|change| {
+      let end = match limit {
+        Some(Limit::Greatest) => " · greatest",
+        Some(_) => " · least",
+        None => "",
+      };
+      match &change.size {
+        RowSize::Height(height) => format!("{} px{end}", height.unwrap_or_default()),
+        RowSize::Shares(_) => format!("{}% · {}%{end}", part(place), part(place + 1)),
+      }
+    });
+    let ring = palette.strong;
+    let strip = div()
+      .id(edge.id())
+      .absolute()
+      .bottom(px(if is_tall { -18.0 } else { -2.0 }))
+      .cursor(cursor(edge))
+      .flex()
+      .items_center()
+      .justify_center()
+      .occlude()
+      .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+        if *over {
+          this.sizing.over = Some(edge.whole());
+        } else if this.sizing.over == Some(edge.whole()) {
+          this.sizing.over = None;
+        }
+        cx.notify();
+      }))
+      .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+          // The keyboard stays where it is.
+          window.prevent_default();
+          this.hold_edge(edge, event, cx);
+        }),
+      )
+      .when(is_tall, |strip| strip.h(px(16.0)).left(px(-2.0)).right(px(-2.0)))
+      .when(!is_tall, |strip| strip.right(px(-22.0)).top(px(-2.0)).w(px(16.0)))
+      .when(is_lit, |strip| {
+        let bar = div().bg(color);
+        strip.child(if is_tall {
+          bar.h(px(4.0)).w_full()
+        } else {
+          bar.h_full().w(px(4.0))
+        })
+      })
+      .children(chip.map(|chip| {
+        let text = div()
+          .id("size-chip")
+          .aria_label(chip.clone())
+          .bg(palette.panel)
+          .border_2()
+          .border_color(color)
+          .flex_none()
+          .line_height(relative(1.4))
+          .px(px(10.0))
+          .py(px(2.0))
+          .text_color(palette.strong)
+          .text_size(palette.text_size(18.0))
+          .whitespace_nowrap()
+          .child(chip)
+          .test_support();
+        div()
+          .absolute()
+          .bottom_0()
+          .flex()
+          .items_center()
+          .justify_center()
+          .left_0()
+          .right_0()
+          .top_0()
+          .child(deferred(text))
+      }));
+    let Some(focus) = sizing.focus.get(&edge.whole()).filter(|_| is_stop) else {
+      return strip.test_support().into_any_element();
+    };
+    let (label, value, orientation) = if is_tall {
+      let value = row
+        .height
+        .map_or_else(|| "normal".into(), |height| format!("{height} pixels"));
+      let end = match limit {
+        Some(Limit::Greatest) => ", the greatest",
+        Some(_) => ", the least",
+        None => "",
+      };
+      (
+        format!("Height of the row with {}", listed(row.names)),
+        format!("{value}{end}"),
+        Orientation::Horizontal,
+      )
+    } else {
+      let (left, right) = (row.names[place], row.names[place + 1]);
+      let end = match limit {
+        Some(Limit::Left) => format!(", {left} is as narrow as it gets"),
+        Some(Limit::Right) => format!(", {right} is as narrow as it gets"),
+        _ => String::new(),
+      };
+      (
+        format!("Width of {left} and {right}"),
+        format!(
+          "{left} {} percent, {right} {} percent{end}",
+          part(place),
+          part(place + 1)
+        ),
+        Orientation::Vertical,
+      )
+    };
+    strip
+      .aria_label(label)
+      .aria_orientation(orientation)
+      .aria_value(value)
+      .focus_visible(move |strip| strip.border_2().border_color(ring))
+      .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| this.press_edge(edge, event, window, cx)))
+      .role(Role::Splitter)
+      .test_support()
+      .track_focus(focus)
+      .into_any_element()
   }
 
-  fn hold_edge(&mut self, at: (usize, usize), event: &MouseDownEvent, cx: &mut Context<Self>) {
+  /// The sizes that an edge changes, as the last frame showed them.
+  fn edge_start(&self, edge: Edge) -> Option<Start> {
+    let boxes = self.sizing.boxes.borrow();
+    match edge {
+      Edge::Height(row, place) => {
+        let from = f32::from(boxes.get(&(row, place))?.height);
+        let least = match self.screen {
+          Screen::Overview => self.least_graph_row(row, &boxes),
+          _ => return None,
+        };
+        Some(Start::Height {
+          from,
+          least: least.ceil(),
+        })
+      }
+      Edge::Width(row, _) => {
+        let widths = (0..*self.sizing.flat.get(row)?).map(|place| Some(f32::from(boxes.get(&(row, place))?.width)));
+        Some(Start::Widths {
+          least: self.least_width(),
+          widths: widths.collect::<Option<_>>()?,
+        })
+      }
+    }
+  }
+
+  /// Saves what the edge before did, and starts again.
+  fn finish_edge(&mut self, cx: &mut Context<Self>) {
     self.save_size(cx);
     self.sizing.change = None;
     self.sizing.was = None;
+  }
+
+  fn hold_edge(&mut self, edge: Edge, event: &MouseDownEvent, cx: &mut Context<Self>) {
+    self.finish_edge(cx);
+    let Some(from) = self.edge_start(edge) else {
+      return;
+    };
     if event.click_count >= 2 {
-      self.sizing.change = Some(Change {
-        height: None,
-        limit: None,
-        row: at.0,
-      });
-      self.save_size(cx);
-      self.sizing.change = None;
-    } else if let Some((from, least)) = self.edge_range(at) {
+      self.sizing.change = Some(from.normal(edge));
+      self.finish_edge(cx);
+    } else {
       self.overview.hide_marks();
       self.sizing.drag = Some(Drag {
-        at,
+        edge,
         from,
-        least,
-        start: event.position.y,
+        start: event.position,
       });
     }
     cx.notify();
   }
 
-  fn press_edge(&mut self, at: (usize, usize), event: &KeyDownEvent, cx: &mut Context<Self>) {
+  fn press_edge(&mut self, edge: Edge, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
     let stroke = &event.keystroke;
     let modifiers = stroke.modifiers;
     if modifiers.control || modifiers.platform || modifiers.alt || modifiers.function || self.sizing.drag.is_some() {
       return;
     }
     let key = match stroke.key.as_str() {
+      "h" if self.settings.vim_keys() => "left",
       "j" if self.settings.vim_keys() => "down",
       "k" if self.settings.vim_keys() => "up",
+      "l" if self.settings.vim_keys() => "right",
       key => key,
     };
-    let Some((drawn, least)) = self.edge_range(at) else {
+    let row = edge.row();
+    let next = match (edge, key) {
+      (Edge::Height(..), "left") => Some(Edge::Width(row, 0)),
+      (Edge::Height(..), "right") => Some(Edge::Width(row, self.sizing.flat[row].saturating_sub(2))),
+      (Edge::Width(..), "down" | "up") => Some(Edge::Height(row, 0)),
+      _ => None,
+    };
+    if let Some(next) = next {
+      if let Some(focus) = self.sizing.focus.get(&next).filter(|_| self.sizing.exists(next)) {
+        window.focus(focus, cx);
+      }
+      cx.stop_propagation();
+      cx.notify();
+      return;
+    }
+    if self.sizing.was.as_ref().is_some_and(|(before, _)| *before != edge) {
+      self.finish_edge(cx);
+    }
+    let Some(mut from) = self.edge_start(edge) else {
       return;
     };
-    if self.sizing.change.is_some_and(|change| change.row != at.0) {
-      self.save_size(cx);
-      self.sizing.change = None;
-      self.sizing.was = None;
+    // Keys can come faster than frames.
+    match (&mut from, self.sizing.change.as_ref().map(|change| &change.size)) {
+      (
+        Start::Height {
+          from, ..
+        },
+        Some(RowSize::Height(Some(height))),
+      ) => *from = *height,
+      (
+        Start::Widths {
+          widths, ..
+        },
+        Some(RowSize::Shares(shares)),
+      ) if shares.len() == widths.len() => {
+        let whole: f32 = widths.iter().sum();
+        *widths = shares.iter().map(|share| share * whole).collect();
+      }
+      _ => {}
     }
-    let chosen = self.sizing.change.and_then(|change| change.height);
-    let from = chosen.unwrap_or(drawn);
     let step = if modifiers.shift { STEP.1 } else { STEP.0 };
     let change = match key {
-      "down" => sized(at.0, from + step, least),
-      "end" => sized(at.0, f32::INFINITY, least),
-      "home" => sized(at.0, 0.0, least),
-      "up" => sized(at.0, from - step, least),
-      "enter" => Change {
-        height: None,
-        limit: None,
-        row: at.0,
-      },
+      "down" | "right" => from.moved(edge, step),
+      "end" => from.moved(edge, f32::INFINITY),
+      "enter" => from.normal(edge),
       "escape" => match self.sizing.was.take() {
-        Some(height) => Change {
-          height,
+        Some((_, size)) => Change {
           limit: None,
-          row: at.0,
+          row,
+          size,
         },
         None => return,
       },
+      "home" => from.moved(edge, f32::NEG_INFINITY),
+      "left" | "up" => from.moved(edge, -step),
       _ => return,
     };
     cx.stop_propagation();
-    if key != "escape" {
-      let saved = self.settings.overview().height(at.0).map(|height| height as f32);
-      self.sizing.was.get_or_insert(saved);
+    if key != "escape" && self.sizing.was.is_none() {
+      self.sizing.was = Some((edge, self.saved_size(edge)));
     }
     self.sizing.change = Some(change);
     if matches!(key, "enter" | "escape") {
@@ -401,16 +678,16 @@ impl Mako {
     cx.notify();
   }
 
-  fn pull_edge(&mut self, to: Pixels, cx: &mut Context<Self>) {
+  fn pull_edge(&mut self, to: Point<Pixels>, cx: &mut Context<Self>) {
     let Some(drag) = &self.sizing.drag else {
       return;
     };
-    let by = f32::from(to - drag.start);
+    let by = f32::from((to - drag.start).along(drag.edge.axis()));
     // A press that shakes a little is no drag.
     if self.sizing.change.is_none() && by.abs() < 2.0 {
       return;
     }
-    let change = Some(sized(drag.at.0, drag.from + by, drag.least));
+    let change = Some(drag.from.moved(drag.edge, by));
     if self.sizing.change != change {
       self.sizing.change = change;
       cx.notify();
@@ -419,16 +696,29 @@ impl Mako {
 
   fn release_edge(&mut self, cx: &mut Context<Self>) {
     if self.sizing.drag.take().is_some() {
-      self.save_size(cx);
-      self.sizing.change = None;
+      self.finish_edge(cx);
       cx.notify();
+    }
+  }
+
+  /// The least width of a box beside another.
+  pub(super) fn least_width(&self) -> f32 {
+    NARROWEST * self.width_scale()
+  }
+
+  /// The size of a row as the settings have it.
+  fn saved_size(&self, edge: Edge) -> RowSize {
+    let layout = self.settings.overview();
+    match edge {
+      Edge::Height(row, _) => RowSize::Height(layout.height(row).map(|height| height as f32)),
+      Edge::Width(row, _) => RowSize::Shares(layout.shares(row).unwrap_or_default()),
     }
   }
 
   /// Saves the size that shows, if it is a new one. The old size comes back when that fails.
   fn save_size(&mut self, cx: &mut Context<Self>) -> bool {
     self.sizing.save = None;
-    let Some(change) = self.sizing.change else {
+    let Some(change) = self.sizing.change.clone() else {
       return true;
     };
     if change.apply(self.settings.overview().clone()) == *self.settings.overview() {
@@ -453,6 +743,29 @@ impl Mako {
   }
 }
 
+/// The widths of boxes side by side: these shares of the room, with no box under the least. The others give way, and each
+/// has an even part of a room that is too small.
+pub fn widths(shares: &[f32], room: f32, least: f32) -> Vec<f32> {
+  let whole: f32 = shares.iter().sum();
+  let least = least.min(room / shares.len() as f32);
+  let mut widths: Vec<_> = shares.iter().map(|share| share / whole * room).collect();
+  let lack: f32 = widths.iter().map(|width| (least - width).max(0.0)).sum();
+  let spare: f32 = widths.iter().map(|width| (width - least).max(0.0)).sum();
+  if lack > 0.0 {
+    for width in &mut widths {
+      *width = least + (*width - least).max(0.0) * (1.0 - lack / spare.max(lack));
+    }
+  }
+  widths
+}
+
+const fn cursor(edge: Edge) -> CursorStyle {
+  match edge {
+    Edge::Height(..) => CursorStyle::ResizeUpDown,
+    Edge::Width(..) => CursorStyle::ResizeLeftRight,
+  }
+}
+
 /// The names in one phrase, such as "CPU, GPU and Memory".
 fn listed(names: &[&str]) -> String {
   match names {
@@ -462,19 +775,8 @@ fn listed(names: &[&str]) -> String {
   }
 }
 
-/// A row at this height, or at the limit it is past.
-fn sized(row: usize, height: f32, least: f32) -> Change {
-  let greatest = GREATEST.max(least);
-  let limit = if height <= least {
-    Some(Limit::Least)
-  } else if height >= greatest {
-    Some(Limit::Greatest)
-  } else {
-    None
-  };
-  Change {
-    height: Some(height.clamp(least, greatest).round()),
-    limit,
-    row,
-  }
+/// How much of the whole each width is.
+fn shares(widths: &[f32]) -> Vec<f32> {
+  let whole: f32 = widths.iter().sum();
+  widths.iter().map(|width| width / whole).collect()
 }

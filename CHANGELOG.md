@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 - On Overview, you can now make a row of graphs taller or lower. Drag the space under a graph, or press Tab until the
   line under the row shows and use Up and Down. Mako keeps the height, and "Reset layout" in Options puts it back.
+- You can also drag the space between two graphs on Overview to make one wider and the other narrower.
 
 ### Changed
 

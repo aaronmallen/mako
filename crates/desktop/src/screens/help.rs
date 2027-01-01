@@ -19,7 +19,7 @@ use crate::{
 const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
 const CHANGELOG_PAGE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/src/branch/main/CHANGELOG.md");
 
-const KEYS: [(&str, &str, &str); 32] = [
+const KEYS: [(&str, &str, &str); 33] = [
   ("Up and Down", "Select a host, or scroll", "Anywhere"),
   ("Page Up, Page Down, Home and End", "Move the page", "Anywhere"),
   (
@@ -36,6 +36,11 @@ const KEYS: [(&str, &str, &str); 32] = [
   (
     "Tab, then Up, Down, Home, End or Enter",
     "Make a row of graphs taller or lower. Shift goes faster, Enter gives the normal height and Esc the one from before",
+    "Overview",
+  ),
+  (
+    "Left and Right, on the line under a row",
+    "Go to the lines between its graphs. There, Left and Right change the widths, and Up or Down goes back",
     "Overview",
   ),
   ("Esc or m", "Back to the overview", "Anywhere"),
