@@ -62,7 +62,7 @@ impl Feed {
     let history = if since == Some(i64::MAX) {
       Vec::new()
     } else {
-      samples.history.lock().unwrap().since(since)
+      samples.history.since(since)
     };
     Self {
       history: history.into_iter(),
@@ -629,10 +629,8 @@ mod tests {
 
       /// Puts a reading at each of these times in the history. The lock keeps the new ones of the host from coming between.
       fn remember(&self, times: impl Iterator<Item = i64>) {
-        let mut history = self.samples.history.lock().unwrap();
-        for at in times {
-          history.push(Reading::default().with_at(at).with_cpu(Some(1.0)));
-        }
+        let reading = |at| Reading::default().with_at(at).with_cpu(Some(1.0));
+        self.samples.history.push_all(times.map(reading));
       }
 
       /// Waits until somebody reads the host at these times alone, in milliseconds.

@@ -111,7 +111,7 @@ type Readers = BTreeMap<Duration, watch::Sender<Option<Utf8Bytes>>>;
 #[derive(Clone)]
 pub struct Samples {
   fast: Arc<Fast>,
-  pub(crate) history: Arc<Mutex<RingBuffer>>,
+  pub(crate) history: Arc<RingBuffer>,
   live: Live,
 }
 
@@ -120,10 +120,7 @@ impl Samples {
   fn new(folder: &Path, fast: Fast) -> Self {
     Self {
       fast: Arc::new(fast),
-      history: Arc::new(Mutex::new(RingBuffer::open(
-        folder.join("history.jsonl"),
-        WEEK_OF_STEPS,
-      ))),
+      history: Arc::new(RingBuffer::open(folder.join("history.jsonl"), WEEK_OF_STEPS)),
       live: Arc::default(),
     }
   }
@@ -191,7 +188,7 @@ impl Samples {
       return;
     }
     let snapshot = read();
-    self.history.lock().unwrap().push(snapshot.reading());
+    let step = self.history.push(snapshot.reading());
     let text = message(&snapshot);
     *self.fast.full.lock().unwrap() = Some(snapshot);
     if text.is_some() {
@@ -202,6 +199,10 @@ impl Samples {
           is_due
         });
       }
+    }
+    // shortcut: a disk that takes longer than a second holds up the next reading, give this a thread if that matters
+    if let Some(step) = step {
+      self.history.save(&step);
     }
   }
 }
@@ -609,8 +610,6 @@ mod tests {
         let times: Vec<i64> = lab
           .samples
           .history
-          .lock()
-          .unwrap()
           .since(None)
           .iter()
           .map(mako_model::Reading::at)
