@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{Client, Error, Reading};
+use crate::agent::is_possible;
 
 const DAY: i64 = 24 * 60 * 60;
 /// The shortest time that Mako asks the history of, in seconds.
@@ -69,6 +70,8 @@ pub async fn load(client: &mut Client, latest: Option<i64>, memory: Option<f64>)
     let graphs = serde_json::from_value(client.call("reporting.get_data", query).await?)?;
     readings.extend(merge(graphs, memory.unwrap_or_default()));
   }
+  // The ranges end now by the clock of Mako, so also a NAS whose clock is ahead has no reason to send later ones.
+  readings.retain(|reading| is_possible(reading.at()));
   Ok(readings)
 }
 
@@ -196,6 +199,35 @@ mod tests {
     #[tokio::test]
     async fn it_asks_nothing_after_a_gap_of_under_a_minute() {
       assert_eq!(load_since(Some(10)).await, (Vec::new(), Vec::new(), 0));
+    }
+
+    /// A NAS knows the time only by its own clock, and Mako asks by its own. So one that is an hour ahead gives its newest
+    /// hour late, and all that it gives counts.
+    #[tokio::test]
+    async fn it_drops_times_from_the_future_and_nothing_of_a_nas_whose_clock_is_ahead() {
+      for lies in [false, true] {
+        let nas = StandIn::start(OLDER).await;
+        let now = mako_model::now() / 1000;
+        nas.on("reporting.get_data", move |asked| {
+          let time = |name: &str| asked[1][name].as_i64().unwrap();
+          // It holds a reading for each minute until an hour from now.
+          let mut times: Vec<_> = (now - 7200..=now + 3600)
+            .step_by(60)
+            .filter(|at| (time("start")..=time("end")).contains(at))
+            .collect();
+          if lies {
+            times.extend([-60, now + 3600, now + 1000 * 365 * DAY]);
+          }
+          let rows: Vec<_> = times.iter().map(|at| json!([at, 25])).collect();
+          Answer::Result(json!([{"name":"cpu","legend":["time","cpu"],"data":rows}]))
+        });
+        let url = format!("https://{}", nas.address).parse().unwrap();
+        let mut client = Client::connect(&url, Trust::Any).await.unwrap();
+        let readings = load(&mut client, Some((now - 1800) * 1000), None).await.unwrap();
+        let times: Vec<_> = readings.iter().map(|reading| now - reading.at() / 1000).collect();
+        let wanted: Vec<_> = (0..=30).rev().map(|minute| minute * 60).collect();
+        assert!(are_near(&times, &wanted), "{times:?}");
+      }
     }
 
     #[tokio::test]

@@ -342,7 +342,7 @@ fn clock_gap(milliseconds: i64) -> i64 {
 }
 
 /// Whether a reading can be from this time.
-fn is_possible(at: i64) -> bool {
+pub fn is_possible(at: i64) -> bool {
   (0..=mako_model::now().saturating_add(FARTHEST)).contains(&at)
 }
 
