@@ -962,8 +962,8 @@ impl Mako {
       .filter(|host| !overview.hidden.contains(host.host().name()))
       .collect::<Vec<_>>();
     let is_lit = self.lit_host().is_some();
-    let lifted = lead.filter(|_| is_lit || !is_roomy).map(|host| host.host().name());
-    let lifted = lifted.and_then(|name| hosts.iter().position(|host| host.host().name() == name));
+    let lead = lead.map(|host| host.host().name());
+    let lead = lead.and_then(|name| hosts.iter().position(|host| host.host().name() == name));
     let shown = hosts
       .into_iter()
       .map(|host| {
@@ -1049,11 +1049,16 @@ impl Mako {
       // The words stand in the middle, so only the highest value has room.
       marks.truncate(1);
     }
-    if let Some(at) = lifted {
-      let first = lines.remove(at);
-      let strength = if is_lit { 0.14 } else { 0.5 };
-      lines = lines.into_iter().map(|line| line.faded(strength)).collect();
-      lines.push(first.filled().wide(3.0));
+    if let Some(at) = lead {
+      let first = lines.remove(at).filled();
+      if is_roomy && !is_lit {
+        // There is room for every line, so each keeps its place and its strength.
+        lines.insert(at, first);
+      } else {
+        let strength = if is_lit { 0.14 } else { 0.5 };
+        lines = lines.into_iter().map(|line| line.faded(strength)).collect();
+        lines.push(first.wide(3.0));
+      }
     }
     let times = is_roomy.then(|| self.times(span, drawn.size.width));
     let look = Look {

@@ -7,7 +7,7 @@ use pretty_assertions::assert_eq;
 use super::*;
 use crate::palette::{Palette, hex, mix};
 
-/// The graphs of Overview that are small in every window. The one of the CPU is large in a wide window.
+/// The graphs of Overview that are small in a window of 1360 pixels. The one of the CPU is large there.
 const SMALL: [&str; 6] = [
   "chart-Memory",
   "chart-GPU",
@@ -132,7 +132,7 @@ fn level(name: &str, color: Gem, percent: u32) -> HostState {
 }
 
 #[test]
-fn it_shades_small_graphs_and_a_host_that_is_pointed_at() {
+fn it_shades_the_highest_host_and_the_one_that_is_pointed_at() {
   for (mode, palette) in [(Mode::Dark, Palette::dark()), (Mode::Light, Palette::light())] {
     let (high, low) = (palette.gem(Gem::Pink), palette.gem(Gem::Lime));
     for (width, is_small) in [(1360.0, false), (560.0, true)] {
@@ -146,19 +146,42 @@ fn it_shades_small_graphs_and_a_host_that_is_pointed_at() {
       let (cpu, small) = (stage.area("chart-CPU"), SMALL.map(|id| stage.area(id)));
       let all = [&[cpu][..], &small].concat();
       let rest = stage.both(&format!("rest-{width}-{mode:?}"));
-      if is_small {
-        rest.assert_shaded(cpu, 0.9, (high, 3.0), palette.panel);
-        rest.assert_changed_in(&all);
-      } else {
-        // A large graph has no shaded area until somebody points at a host.
-        rest.assert_changed_in(&small);
-      }
+      // A large graph has room for every line, so the highest one is no wider there.
+      rest.assert_shaded(cpu, 0.9, (high, if is_small { 3.0 } else { 2.0 }), palette.panel);
+      rest.assert_changed_in(&all);
       let entry = stage.center("legend-low".into());
       stage.pointer(entry, false, false);
       let pointed = stage.both(&format!("pointed-{width}-{mode:?}"));
       pointed.assert_shaded(cpu, 0.4, (low, 3.0), palette.panel);
       pointed.assert_changed_in(&all);
     }
+  }
+}
+
+/// Three boxes in a row of a large window are all large, with a height of the row and without one.
+#[test]
+fn it_shades_each_graph_of_a_large_window() {
+  let settings = "graph_smoothing = 'high'\ngraph_titles = false\n\
+                  overview = [[['cpu'], ['load'], ['memory']], [['network', 'latency'], ['gpu'], ['disk']]]\n\
+                  graph_sizes = [{ height = 440, row = [['cpu'], ['load'], ['memory']] }]\n";
+  let folder = tempfile::tempdir().unwrap();
+  std::fs::write(folder.path().join("config.toml"), settings).unwrap();
+  let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+  let hosts = names.iter().zip(Gem::ALL).zip(1..);
+  let hosts = hosts.map(|((name, color), place)| level(name, color, place * 11));
+  let mut stage = Stage::with_folder(folder, size(px(3360.0), px(1860.0)), hosts.collect(), Updates::off());
+  for (mode, palette) in [(Mode::Dark, Palette::dark()), (Mode::Light, Palette::light())] {
+    stage.turn_theme(mode);
+    stage.set_clock();
+    let charts = ["CPU", "Load", "Memory", "Network", "GPU", "Disk"].map(|name| stage.area(&format!("chart-{name}")));
+    let pair = stage.both(&format!("large-{mode:?}"));
+    for index in [0, 2, 4, 5] {
+      pair.assert_shaded(charts[index], 0.88, (palette.gem(Gem::ALL[7]), 2.0), palette.panel);
+    }
+    pair.assert_changed_in(&charts);
+    // Each other line keeps its color.
+    let shown = pair.column(&pair.on, charts[0]);
+    assert!(Gem::ALL.iter().all(|gem| shown.contains(&hex(palette.gem(*gem)))));
   }
 }
 

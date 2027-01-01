@@ -59,8 +59,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   go to the others, and Tab stops once in each row. Home and End scroll the docs of a host after you click beside them.
 - Overview now starts with a box for each graph. The line at the top of a box names the graph and the host with the
   highest readings, and you drag the graph by its name. Drop it in the middle of another box, or on the line at its top,
-  and both share that box with tabs. Small boxes lift the line of that host and leave out the times. A layout that you
-  saved stays. Pick "Reset layout" in Options to get the new one.
+  and both share that box with tabs. Each graph shades the area under the line of that host. Small boxes also lift that
+  line and leave out the times. A layout that you saved stays. Pick "Reset layout" in Options to get the new one.
 - Point at a host above the graphs or in the table of Overview, or press Tab until you reach it, and its line stands out
   in every graph while the others fade. A graph that has nothing for it says "n/a".
 - While you point at a graph on Overview, the host at the top right of each box is the highest one at that time.
