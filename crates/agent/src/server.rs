@@ -697,6 +697,14 @@ mod tests {
         }
       }
 
+      /// Lets this many seconds pass, in which the agent has to end a connection. The system can take a moment to tell the
+      /// other end, so this then waits for that by the real clock.
+      async fn run_out(&mut self, seconds: u32) {
+        self.pass(seconds).await;
+        let (_waits, left) = std::sync::mpsc::channel::<()>();
+        let _ = tokio::task::spawn_blocking(move || left.recv_timeout(LIMIT)).await;
+      }
+
       async fn settle(&mut self, words: &[u32]) {
         let payload: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
         self.stream.send(Message::Ping(payload.clone().into())).await.unwrap();
@@ -1234,7 +1242,7 @@ mod tests {
         let mut clock = Clock::stop(&agent).await;
         tokio::select! {
           ended = socket.next() => assert!(!matches!(ended, Some(Ok(Message::Text(_))))),
-          () = clock.pass(11) => panic!("it goes on"),
+          () = clock.run_out(11) => panic!("it goes on"),
         }
       }
 
@@ -1254,7 +1262,7 @@ mod tests {
         assert_eq!(agent.requests.list()[0].name, "silent");
         assert!(hold(&mut silent.socket, clock.pass(19)).await);
         assert_eq!(agent.requests.list().len(), 1);
-        assert!(!hold(&mut silent.socket, clock.pass(10)).await);
+        assert!(!hold(&mut silent.socket, clock.run_out(10)).await);
         assert!(agent.requests.list().is_empty());
       }
 
@@ -2689,7 +2697,7 @@ mod tests {
       assert!(hold(&mut socket, clock.pass(40)).await);
       say(&mut socket, r#"{"type":"pace","interval_ms":200}"#).await;
       assert!(hold(&mut socket, agent.wait_for_paces(&[200])).await);
-      assert!(!hold(&mut socket, clock.pass(29)).await);
+      assert!(!hold(&mut socket, clock.run_out(29)).await);
       agent.wait_for_paces(&[]).await;
     }
 
@@ -2729,7 +2737,7 @@ mod tests {
       let mut clock = Clock::stop(&agent).await;
       assert!(hold(&mut mute, agent.wait_for_paces(&[100, 200])).await);
       assert!(hold(&mut mute, clock.pass(19)).await);
-      assert!(!hold(&mut mute, clock.pass(10)).await);
+      assert!(!hold(&mut mute, clock.run_out(10)).await);
       agent.wait_for_paces(&[100]).await;
       clock.pass(40).await;
       tokio::time::resume();
@@ -2790,7 +2798,7 @@ mod tests {
       assert!(hold(&mut socket, agent.wait_for_paces(&[200])).await);
       tokio::time::advance(Duration::from_secs(60)).await;
       assert!(hold(&mut socket, clock.pass(1)).await);
-      assert!(!hold(&mut socket, clock.pass(29)).await);
+      assert!(!hold(&mut socket, clock.run_out(29)).await);
     }
 
     #[tokio::test]
