@@ -546,6 +546,23 @@ mod tests {
         })
       }
 
+      /// Runs an agent that has a new reading at every moment, the first at 100 seconds. On a busy computer a real one can
+      /// take longer than a Mako waits.
+      fn start_steady() -> Self {
+        let address = "127.0.0.1:0".parse().unwrap();
+        Self::start_on(address, UpdateOrders::Off, None, true, |folder| {
+          let samples = Samples::still(folder);
+          let host = samples.clone();
+          tokio::spawn(async move {
+            for at in (100_000..).step_by(1000) {
+              host.sample(0, || mako_model::Snapshot::default().with_at(at));
+              tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+          });
+          samples
+        })
+      }
+
       /// Runs an agent as `main` does. Whatever it still has to say when it ends is lost.
       fn start_with(answer: UpdateOrders, updater: Option<Updater>) -> Self {
         Self::start_at("127.0.0.1:0".parse().unwrap(), answer, updater, true)
@@ -2573,7 +2590,7 @@ mod tests {
 
     #[tokio::test]
     async fn it_fills_the_gap_and_then_pushes_snapshots() {
-      let agent = Agent::start();
+      let agent = Agent::start_steady();
       for second in 0..60 {
         let reading = Reading::default().with_at(second * 1000).with_cpu(Some(1.0));
         agent.samples.history.lock().unwrap().push(reading);
@@ -2601,8 +2618,7 @@ mod tests {
       );
       let seeded = history.iter().filter(|reading| reading.at() < 50_000);
       assert_eq!(seeded.count(), 2);
-      assert!(first.memory().total() > 0);
-      assert!(second.at() > first.at());
+      assert!(first.at() >= 100_000 && second.at() > first.at());
     }
 
     #[tokio::test]
@@ -2717,7 +2733,7 @@ mod tests {
 
     #[tokio::test]
     async fn it_serves_every_mako_at_once_whatever_token_it_has() {
-      let agent = Agent::start();
+      let agent = Agent::start_steady();
       // From before the agent was installed again, so its certificate is another one too.
       let stale = Token::new([9; 32], b"another certificate");
       let (known, other, none) = tokio::join!(

@@ -122,6 +122,12 @@ impl Samples {
     }
   }
 
+  /// Samples of a host that nobody reads until a test does.
+  #[cfg(test)]
+  pub fn still(folder: &Path) -> Self {
+    Self::new(folder, Fast::new(Slower::new(false), Box::new(|_, _, _| Ok(()))))
+  }
+
   /// Gives the snapshots at the pace that a client asked for. From a second up they are full readings, in whole seconds.
   /// Below that they are quick ones, in steps of `SHORTEST`.
   pub fn at_pace(&self, interval_ms: Option<u64>) -> Snapshots {
@@ -158,7 +164,7 @@ impl Samples {
   }
 
   /// Reads the host in this second if a client wants a full reading, or if it is time for the slowest pace.
-  fn sample(&self, tick: usize, read: impl FnOnce() -> Snapshot) {
+  pub(crate) fn sample(&self, tick: usize, read: impl FnOnce() -> Snapshot) {
     let is_step = tick.is_multiple_of(SLOWEST);
     let due: Vec<_> = self
       .live
