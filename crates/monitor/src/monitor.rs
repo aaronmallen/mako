@@ -1881,11 +1881,11 @@ pub mod tests {
     mod docs {
       use std::path::Path;
 
-      use mako_model::{Entry, EntryKind, Facts, Inventory, Line, Part, Sign};
+      use mako_model::{Entry, EntryKind, Facts, Inventory, Line, Part, Response, Sign, UpdateOrders, UpdateState};
       use pretty_assertions::assert_eq;
 
       use super::*;
-      use crate::{Came, HostDocs, Lead, Returned};
+      use crate::{AgentUpdate, Came, HostDocs, Lead, Returned};
 
       struct Lab {
         docs: tempfile::TempDir,
@@ -2775,6 +2775,121 @@ pub mod tests {
         lab.look(&ssh("pi", 1), "6.3");
         lab.wait_for_log("other/pi", "Kernel: 6.2 → 6.3");
         assert!(!lab.log("pi").contains("6.3"));
+      }
+
+      /// Another computer can answer at the address of the host. The docs go on with the approved agent, or with a new one
+      /// once the user approved that.
+      #[test]
+      fn it_takes_nothing_from_an_agent_with_another_certificate() {
+        let lab = super::Lab::new();
+        let docs = tempfile::tempdir().unwrap();
+        let folder = Some(docs.path().to_owned());
+        lab
+          .monitor
+          .update_settings(|settings| settings.with_docs(folder))
+          .unwrap();
+        let file = |name: &str| std::fs::read_to_string(docs.path().join("box").join(name)).unwrap_or_default();
+        let look = |hour: i64, kernel: &str| {
+          let facts = Facts::default().with_kernel(Part::Read(kernel.into()));
+          Look::new(hour * 3_600_000, Inventory::default().with_facts(facts))
+        };
+        let agent = lab.agent();
+        agent.script().answer = Some(UpdateOrders::Accepted);
+        agent.look(look(2, "6.1"), [entry(1), entry(2)]);
+        let known = agent.approve(lab.key.public());
+        lab.add_with("box", &agent, Some(known));
+        lab.monitor.wait_until("the docs", || {
+          file("facts.md").contains("6.1") && file("log.md").contains("tool-2")
+        });
+        let real = agent.script().certificate.clone();
+        let host = lab.state("box").host().clone();
+        let saved = || {
+          let looked = looks::load(&lab.monitor.store, &host).unwrap();
+          (looked.look().clone(), ["facts.md", "log.md"].map(file))
+        };
+        let before = saved();
+
+        for (attempt, looks) in [(1, Some(false)), (2, Some(true)), (3, None)] {
+          agent.change_certificate();
+          {
+            let mut script = agent.script();
+            script.looks = looks;
+            script.look = Some(look(900_000, "another"));
+            script.entries = vec![entry(1_000_000)];
+          }
+          agent.hang_up();
+          wait("no new connection", || agent.script().histories.len() == attempt + 1);
+          wait("offline", || lab.state("box").is_online());
+          for response in [
+            Response::Look {
+              look: Box::new(look(900_000, "another")),
+              newest: Some("a1-1000000".into()),
+            },
+            Response::Changes {
+              entries: vec![entry(1_000_000)],
+              failure: None,
+              is_last: true,
+            },
+            Response::Looked {
+              at: 7,
+              newest: Some("a1-1000000".into()),
+            },
+            Response::LookFailed {
+              reason: "no".into(),
+            },
+          ] {
+            agent.whisper(&response);
+          }
+          // Mako has taken in all of that once it hears this.
+          agent.say(attempt as u64, UpdateState::Newest);
+          wait("no word about the update", || {
+            lab.state("box").agent().as_ref().unwrap().update() == &AgentUpdate::Newest
+          });
+          let state = lab.state("box");
+          assert_eq!(state.look().as_deref(), Some(&look(2, "6.1")));
+          assert_eq!((state.look_failure(), saved()), (&None, before.clone()));
+          // Else the screens would say that docs are off or that the agent is too old.
+          assert_eq!(state.agent().as_ref().unwrap().looks(), Some(true));
+          assert!(!agent.script().heard.last().unwrap().contains("docs"));
+        }
+
+        {
+          let mut script = agent.script();
+          (script.certificate, script.looks) = (real, Some(true));
+          (script.entries, script.look) = (vec![entry(1), entry(2), entry(3)], Some(look(3, "6.2")));
+        }
+        agent.hang_up();
+        lab.monitor.wait_until("the docs of the approved agent", || {
+          file("facts.md").contains("6.2") && file("log.md").contains("tool-3")
+        });
+
+        agent.change_certificate();
+        {
+          let mut script = agent.script();
+          script.entries = vec![entry(9).with_id("a7-1".into())];
+          script.look = Some(look(9, "6.3"));
+        }
+        let asked = agent.script().histories.len();
+        agent.hang_up();
+        wait("no new agent", || agent.script().histories.len() > asked);
+        // As a request for approval does it.
+        let known = agent.approve(lab.key.public());
+        let settings = lab.monitor.update_settings(|settings| {
+          settings.with_changed_host_by("box", |host| host.with_approval(Some(known.clone())))
+        });
+        lab.monitor.stop_watch("box");
+        lab.monitor.show_changes(settings.unwrap().hosts());
+        lab.monitor.follow_collecting();
+        lab.monitor.wait_until("the docs of the new agent", || {
+          file("facts.md").contains("6.3") && file("log.md").contains("tool-9")
+        });
+        let log = file("log.md");
+        assert!(
+          ["tool-1\n", "tool-2", "tool-3"].iter().all(|tool| log.contains(tool)),
+          "{log}"
+        );
+        assert!(!log.contains("tool-1000000"), "{log}");
+        assert_eq!(agent.script().wanted, [None, Some("a1-2".into()), None]);
       }
 
       #[test]

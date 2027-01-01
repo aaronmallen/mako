@@ -10,7 +10,8 @@ pub enum Event {
     /// Asks for the entries of the change log after the one with this name, or for all of them. The answers come as
     /// `Changes`.
     changes: UnboundedSender<Option<String>>,
-    /// Whether it looks at what its host is. An agent at 26.12.2 or before says nothing, since it cannot.
+    /// Whether it looks at what its host is. An agent at 26.12.2 or before says nothing, since it cannot. It is always
+    /// true when another agent answers than the one that approved this Mako, since its word counts for nothing.
     looks: Option<bool>,
     /// Whether the agent offers approval, or nothing from one that is too old for it.
     offer: Option<Offer>,

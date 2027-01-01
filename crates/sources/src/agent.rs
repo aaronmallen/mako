@@ -53,7 +53,8 @@ pub fn exported(socket: &Socket) -> Option<[u8; 32]> {
 /// that does not know such a wish. Without one, it follows `pace` below a second, if the agent offers that.
 ///
 /// Mako takes any certificate, since stats are worth nothing to a thief. When an agent approved this Mako, the approval
-/// has the certificate of that one, and any other agent hears nothing that tells which Mako this is.
+/// has the certificate of that one. Any other agent hears nothing that tells which Mako this is, and what it says about
+/// the docs and the change log counts for nothing.
 pub async fn run(
   host: &Target,
   token: Option<&String>,
@@ -130,7 +131,7 @@ pub async fn run(
   send(
     &mut socket,
     &Request::Stream {
-      docs: reporter.looks().is_on(),
+      docs: reporter.looks().is_on() && !session.is_other_agent(),
       interval_ms: interval.or(asked).map(|interval| interval.as_millis() as u64),
       since,
       updates: true,
@@ -142,7 +143,8 @@ pub async fn run(
   reporter
     .send(Event::Agent {
       changes: changes.clone(),
-      looks,
+      // So it can neither turn the docs off nor make the approved one look too old for them.
+      looks: if session.is_other_agent() { Some(true) } else { looks },
       offer,
       order: order.clone(),
       orders,
@@ -209,6 +211,19 @@ pub async fn run(
     };
     let now = Instant::now();
     match serde_json::from_str(&text)? {
+      // They would take the place of what the approved agent sent.
+      Response::Changes {
+        ..
+      }
+      | Response::Look {
+        ..
+      }
+      | Response::LookFailed {
+        ..
+      }
+      | Response::Looked {
+        ..
+      } if session.is_other_agent() => {}
       Response::History {
         readings,
       } => {

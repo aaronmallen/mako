@@ -134,6 +134,9 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Security
 
+- When another computer answers at the address of a host that approved your Mako, it can no longer change or delete the
+  docs and the change log of that host. Mako takes them only from the agent that you approved, until you approve the new
+  one.
 - Only you can read the log that Mako writes about itself. Other users of the computer could read the names of hosts
   and errors in it. Mako also closes the logs that it already has.
 - On macOS, Mako and the agent now also look at the access list of a file, which `chmod +a` adds. Others could read a
