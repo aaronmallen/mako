@@ -271,7 +271,8 @@ mod tests {
     #[test]
     fn it_ends_a_program_with_all_that_it_started() {
       let (begun, hold) = (Pipe::new(), Pipe::new());
-      let script = format!("cat {0} & echo >{1}; cat {0}", hold.path(), begun.path());
+      // The system can miss a program that starts just as it ends the others, so both run before the sign.
+      let script = format!("cat {0} & cat {0} & echo >{1}; wait", hold.path(), begun.path());
       let (child, output) = start(command().0, &script).unwrap();
       let look = Look(Some(child));
       begun.wait();
@@ -289,7 +290,8 @@ mod tests {
     #[test]
     fn it_ends_a_look_when_mako_ends() {
       let (begun, hold) = (Pipe::new(), Pipe::new());
-      let script = format!("cat {0} & echo >{1}; cat {0}", hold.path(), begun.path());
+      // The system can miss a program that starts just as it ends the others, so both run before the sign.
+      let script = format!("cat {0} & cat {0} & echo >{1}; wait", hold.path(), begun.path());
       let (mut child, output) = super::super::start(command().0, &script).unwrap();
       begun.wait();
       // The system closes this too, however Mako ends.
