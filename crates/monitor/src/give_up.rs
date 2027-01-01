@@ -15,7 +15,8 @@ use tokio::{
 
 use crate::{
   Approval, Error, HostState, LostApproval, Monitor,
-  monitor::{ask_key, commit, lock},
+  changes::lock,
+  monitor::{ask_key, commit},
 };
 
 /// How long an agent may take to say how an approval stands.

@@ -12,7 +12,7 @@ use mako_files::{Saved, rights};
 use mako_model::{WatcherId, Watching, fingerprint, now};
 use serde::{Deserialize, Serialize};
 
-use crate::{Monitor, WatcherState, monitor::lock};
+use crate::{Monitor, WatcherState, changes::lock};
 
 pub struct Backup {
   pub counts: Counts,

@@ -5,10 +5,7 @@ use std::sync::Mutex;
 use mako_config::{File, Settings, SourceType, setup::Waiting};
 use mako_model::{Destination, Edit, Instruction, ItemEdit, ItemId, Rule, ShownSetup};
 
-use crate::{
-  Change, ChangeNews, Error, Monitor, WatcherState,
-  monitor::{commit, lock},
-};
+use crate::{Change, ChangeNews, Error, Monitor, WatcherState, changes::lock, monitor::commit};
 
 impl Monitor {
   pub fn complete_destination(&self, id: ItemId, value: Destination) -> Change {

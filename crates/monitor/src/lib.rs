@@ -1,5 +1,6 @@
 mod approval;
 mod change;
+mod changes;
 pub mod daemon;
 mod docs;
 mod export;
@@ -18,6 +19,8 @@ mod windows;
 
 pub use approval::{Approval, LostApproval, Offering};
 pub use change::{AskNow, Change, ChangeNews, TestNews};
+#[cfg(any(test, feature = "stand-in"))]
+pub use changes::changes;
 pub use docs::{AgentPage, Came, Docs, Fetched, HostDocs, LabDocs, Lead, LogOf, Question, Returned};
 pub use export::{Backup, Counts, ExportError, Marks};
 pub use give_up::{GiveUpEnd, SeenApproval};

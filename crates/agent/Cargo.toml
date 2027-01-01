@@ -43,7 +43,7 @@ rustix = { features = ["process", "pty"], workspace = true }
 mako-collector = { features = ["stand-in"], workspace = true }
 mako-config.workspace = true
 mako-files = { features = ["stand-in"], workspace = true }
-mako-monitor.workspace = true
+mako-monitor = { features = ["stand-in"], workspace = true }
 mako-sources.workspace = true
 mako-stand-in.workspace = true
 pretty_assertions.workspace = true

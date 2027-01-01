@@ -4,7 +4,7 @@ use std::{
   collections::{BTreeMap, BTreeSet},
   path::{Path, PathBuf},
   sync::{
-    Arc, Mutex, MutexGuard,
+    Arc, Mutex,
     mpsc::{Receiver, RecvTimeoutError, Sender, channel},
   },
   time::{Duration, Instant},
@@ -16,7 +16,10 @@ use mako_model::{Entry, Look};
 use mako_store::Store;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::{looks, monitor::lock};
+use crate::{
+  changes::{Guard, lock},
+  looks,
+};
 
 /// How often Mako looks whether a folder that was gone is back, and tries again what failed.
 const AGAIN: Duration = Duration::from_secs(15);
@@ -223,7 +226,7 @@ impl Files {
   }
 
   /// Waits for a turn. Those that wait get it before the one that has it gets it again.
-  fn turn(&self) -> MutexGuard<'_, ()> {
+  fn turn(&self) -> Guard<'_, ()> {
     let _next = lock(&self.next);
     lock(&self.turn)
   }

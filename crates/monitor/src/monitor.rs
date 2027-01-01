@@ -2,7 +2,7 @@ use std::{
   collections::BTreeMap,
   path::PathBuf,
   sync::{
-    Arc, Mutex, MutexGuard, OnceLock, TryLockError,
+    Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError,
     atomic::{AtomicBool, Ordering},
   },
   time::{Duration, Instant},
@@ -25,6 +25,7 @@ use zeroize::Zeroizing;
 
 use crate::{
   AgentPage, Approval, Docs, HostState, LIVE_WINDOW_MS, LogOf, Offering, SeenApproval, Status, Watcher, Windows,
+  changes::{Guard, lock},
   docs::Keeper,
   give_up::{PATIENCE, Telling, left_behind},
   looks,
@@ -404,8 +405,7 @@ impl Monitor {
     let now = Instant::now();
     let mut has_changed = false;
     for watch in self.watches().iter() {
-      let mut state = lock(&watch.state);
-      state.settle(now);
+      let state = watch.settled(now);
       if let Some(shown) = hosts
         .iter_mut()
         .find(|shown| shown.host().name() == state.host().name())
@@ -484,12 +484,7 @@ impl Monitor {
   pub fn hosts(&self) -> Vec<HostState> {
     let now = Instant::now();
     let watches = self.watches();
-    let states = watches.iter().map(|watch| {
-      let mut state = lock(&watch.state);
-      state.settle(now);
-      state.clone()
-    });
-    states.collect()
+    watches.iter().map(|watch| watch.settled(now).clone()).collect()
   }
 
   /// Keeps a text that the user did not choose in a file beside `file`, and returns the name of the new one. For the lab
@@ -656,7 +651,7 @@ impl Monitor {
     lock(&self.watcher).clone()
   }
 
-  pub(crate) fn watches(&self) -> MutexGuard<'_, Vec<Watch>> {
+  pub(crate) fn watches(&self) -> Guard<'_, Vec<Watch>> {
     lock(&self.watches)
   }
 
@@ -1059,6 +1054,16 @@ pub(crate) struct Watch {
   task: Option<JoinHandle<()>>,
 }
 
+impl Watch {
+  /// The state after Mako gave up on what took too long. Time does that, so this tells no test of a change: one that
+  /// looks here after each change would wake itself for ever.
+  fn settled(&self, now: Instant) -> MutexGuard<'_, HostState> {
+    let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+    state.settle(now);
+    state
+  }
+}
+
 /// Reads the key of this Mako for an agent that approved it.
 pub(crate) fn ask_key(keyring: &dyn Keyring) -> Result<Key, KeyMissing> {
   match mako_config::load_key(keyring) {
@@ -1084,10 +1089,6 @@ pub(crate) fn commit(
 pub(crate) fn history_path() -> Result<PathBuf, Error> {
   let folder = dir_spec::data_home().ok_or(mako_config::Error::XdgDirNotFound("data"))?;
   Ok(folder.join("mako/history.db"))
-}
-
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-  mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Reads the token of a host to connect with. An agent does without one, so there a keyring that does not answer is no
@@ -1189,6 +1190,21 @@ impl Monitor {
   pub(crate) fn set_collecting(&self, collecting: bool) {
     self.ask_collecting(collecting);
     self.follow_collecting();
+  }
+}
+
+#[cfg(any(test, feature = "stand-in"))]
+impl Monitor {
+  /// Blocks a test until this is so. It looks again after each change to what `hosts`, `petitions`, `telling`, `docs`,
+  /// `agent_log`, `settings` or `watcher` give, and after Mako wrote docs, whatever thread did it. `what` says what never
+  /// came when the test hangs. Only time changes some states, such as an update that takes too long: those wake nobody.
+  /// `is_so` must change nothing in a monitor, or it wakes itself. Never call this in an async test, since it blocks.
+  pub fn wait_until(&self, what: &str, is_so: impl FnMut() -> bool) {
+    if !crate::changes::wait(&self.runtime, crate::changes::HANG, is_so) {
+      let hosts = self.hosts();
+      let hosts: Vec<_> = hosts.iter().map(|host| (host.host().name(), host.status())).collect();
+      panic!("nothing came of this: {what}. The hosts: {hosts:?}");
+    }
   }
 }
 
@@ -3723,15 +3739,13 @@ pub mod tests {
 
       /// The kernel that a host shows, once this holds for it.
       fn wait(monitor: &Monitor, until: impl Fn(&HostState) -> bool) -> Option<String> {
-        for _ in 0..3000 {
-          let hosts = monitor.hosts();
-          if until(&hosts[0]) {
-            let look = hosts[0].look().as_ref()?;
-            return look.inventory().facts().kernel().read().cloned();
-          }
-          std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("{:?}", monitor.hosts()[0].status());
+        let mut host = None;
+        monitor.wait_until("the host is not so", || {
+          host = monitor.hosts().into_iter().next().filter(|host| until(host));
+          host.is_some()
+        });
+        let look = host?.look().clone()?;
+        look.inventory().facts().kernel().read().cloned()
       }
 
       #[test]
@@ -4133,7 +4147,7 @@ pub mod tests {
           assert_eq!(server.calls_with("SCRAM"), 4 - 2 * old_logins);
           assert_eq!(server.calls_with("PASSWORD_PLAIN"), 1);
           drop(monitor);
-          let mut kept = format!("{:?} {}", lock(&keyring.entries), lock(&LOG));
+          let mut kept = format!("{:?} {}", *lock(&keyring.entries), *lock(&LOG));
           for file in std::fs::read_dir(folder.path()).unwrap() {
             // The store can delete a file of its own meanwhile, and then it holds nothing.
             if let Ok(bytes) = std::fs::read(file.unwrap().path()) {
@@ -4707,6 +4721,52 @@ pub mod tests {
         lab.agent.say(3, UpdateState::Newest);
         lab.until(&AgentUpdate::Newest);
         lab.order(3);
+      }
+    }
+
+    mod wait_until {
+      use super::*;
+
+      fn monitor(folder: &tempfile::TempDir) -> Monitor {
+        let monitor = open(folder);
+        let host = Host::new("pi", "127.0.0.1:1", SourceType::Ssh).unwrap();
+        monitor.add_host(host, "").unwrap();
+        monitor.set_collecting(false);
+        monitor
+      }
+
+      #[test]
+      fn it_is_not_woken_by_its_own_look() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = monitor(&folder);
+        // The thread of the docs can still change something, but not during each look.
+        monitor.wait_until("each look is a change", || {
+          let changes = crate::changes();
+          let mut hosts = monitor.hosts();
+          monitor.follow_agents(&mut hosts);
+          let _ = (monitor.docs(), monitor.petitions(), monitor.telling());
+          let _ = (monitor.agent_log("pi", None), monitor.settings(), monitor.watcher());
+          !changes.has_changed().unwrap()
+        });
+      }
+
+      #[test]
+      fn it_sees_what_another_thread_does() {
+        let folder = tempfile::tempdir().unwrap();
+        let monitor = monitor(&folder);
+        std::thread::scope(|scope| {
+          let (looked, first) = std::sync::mpsc::channel();
+          let monitor = &monitor;
+          scope.spawn(move || {
+            first.recv().unwrap();
+            monitor.set_color("pi", Gem::Pink).unwrap();
+          });
+          monitor.wait_until("no new color", || {
+            let is_so = monitor.hosts()[0].host().color() == Gem::Pink;
+            let _ = looked.send(());
+            is_so
+          });
+        });
       }
     }
   }

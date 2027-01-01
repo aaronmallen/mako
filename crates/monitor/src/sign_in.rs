@@ -6,7 +6,8 @@ use zeroize::Zeroizing;
 
 use crate::{
   Computer, Error, Monitor,
-  monitor::{LeftKey, lock, saved_token},
+  changes::lock,
+  monitor::{LeftKey, saved_token},
 };
 
 /// A host as it was when the sign-in began.

@@ -5,7 +5,7 @@
 //! an approval.
 
 use std::{
-  sync::{Arc, Mutex, MutexGuard},
+  sync::{Arc, Mutex},
   time::{Duration, Instant},
 };
 
@@ -16,8 +16,9 @@ use tokio::sync::oneshot;
 
 use crate::{
   Approval, Error, LostApproval, Monitor, Offering,
+  changes::{Guard, lock},
   give_up::{is_told, left_approval},
-  monitor::{Watch, commit, lock},
+  monitor::{Watch, commit},
 };
 
 /// How long Mako waits for an answer beyond the time of a request.
@@ -453,7 +454,7 @@ impl Petitions {
     entries.iter().any(|entry| entry.serial == serial && entry.is_open())
   }
 
-  fn lock(&self) -> MutexGuard<'_, (u64, Vec<Entry>)> {
+  fn lock(&self) -> Guard<'_, (u64, Vec<Entry>)> {
     lock(&self.0)
   }
 

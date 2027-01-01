@@ -14,8 +14,8 @@ use mako_updater::{Updater, is_older};
 use tokio::time::Instant;
 
 use crate::{
+  changes::lock,
   daemon::way::{self, Answer, Question},
-  monitor::lock,
 };
 
 /// How long a watcher that Mako started may take before it answers.

@@ -16,8 +16,8 @@ use tokio::{
 
 use crate::{
   Monitor, Watcher, WatcherState,
+  changes::lock,
   daemon::way::{self, Answer, Question},
-  monitor::lock,
 };
 
 /// How long Mako waits between two questions about a change whose answer got lost.

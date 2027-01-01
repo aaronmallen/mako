@@ -8,7 +8,7 @@ repository.workspace = true
 version.workspace = true
 
 [features]
-# A watcher for the tests of other crates.
+# A watcher and a wait for changes, for the tests of other crates.
 stand-in = []
 
 [dependencies]
